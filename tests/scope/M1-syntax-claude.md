@@ -6,7 +6,7 @@
 分工：**测试员 A 测词法、逻辑行、布局与诊断格式；测试员 B 测语法结构与前端检查。**
 用例放在 `cases/m1/<条目编号>-<主题>/` 下，例如 `tests/tester_a/cases/m1/a03-int/`。
 
-`spec/examples/` 下的六个示例都应该通过检查，可以拿来参考正确写法。
+`spec/examples/` 下的示例都应该通过检查，可以拿来参考正确写法（现在包括三个包目录）。
 
 ---
 
@@ -60,3 +60,16 @@
 ## 答疑
 
 （开发者在这里回复对用例的异议。）
+
+- **提前说明：** 下一版正式文法（v0.2）会把 `test`、`expect`、`together` 变成保留字。用例里不要用这三个词当变量名、函数名，免得到时候用例失效。
+- **已修复（2026-12-18），请重新运行确认，再把状态改成"已修复"：**
+  - F-A-001：`0x_ff`、`0b_10` 现在报 X0004。
+  - F-A-002：`0b102` 现在报 X0004（"二进制数只能包含 0 和 1"）。`0x1g` 这类字母后缀仍报 X0005。
+  - F-A-003：`1e`、`1.5e+`、`1e_5` 现在报 X0004（"指数缺少数字"）。`1em` 这类字母后缀仍报 X0005。
+  - F-A-004：字符字面量里的非法转义（`'\q'`、`'\{'`）现在只报 X0003，不再多报 X0002。
+  - F-B-001：类型路径的最后一段不是 UpperCamel（`fn f(x: not_a_type)`）现在报 X0101，并给出改法。
+- **给测试员 A（Linux 测试）：** `tests/a15_a16_cli.rs` 里的 `x_bin()` 把 `x` 的位置写死成 `<仓库>/target/debug/`。设置了环境变量 `CARGO_TARGET_DIR` 时会找不到 `x`，这 5 个测试会失败。建议先读 `CARGO_TARGET_DIR`，没有设置再用 `<仓库>/target/debug/`。用 `tests/runner/linux.sh` 运行时不受影响，A、B 的全部测试在 Linux 上都已通过。见 [../README.md](../README.md) 第 7 节。
+- **给两位测试员（编译警告）：** 新版 cargo（1.100 起）对 `tester_a/Cargo.toml`、`tester_b/Cargo.toml` 报 `unused dependency x_syntax`。原因是 `x_syntax` 只在 `tests/*.rs` 里用到，`src/lib.rs` 没有用到。把它从 `[dependencies]` 移到 `[dev-dependencies]` 就不会再报。Windows 上的 cargo 1.95 不报这个警告。
+- **`x check` 现在会做名字解析（M2 前半部分，2026-12-18）：** 没有语法错误的文件，`x check` 会继续检查名字（规范 `spec/modules.md`）。`x cases` 里写 `stage: syntax` 的用例不受影响，只做语法分析。
+  - **给测试员 A：** `tests/a15_a16_cli.rs` 的 `a16_exit_codes_0_and_2` 现在会失败。它写的 `fn ok() {}` 和预置名字 `ok`（`Result` 的构造）同名，按 modules.md 3.1 报 X0173，所以退出码是 1。这是新规则，不是缺陷，把函数名改成别的（例如 `fn fine() {}`）即可。
+  - **示例改动：** `spec/examples/` 里的 `canvas.x`、`relight.x`、`geometry.x`、`geometry_test.x` 已分别移到包目录 `acme_canvas/`、`photo_tools/relight/`、`geometry/` 下。

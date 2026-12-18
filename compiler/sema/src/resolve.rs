@@ -1,0 +1,1476 @@
+//! 名字解析（spec/modules.md 第 2–4 节）。
+//!
+//! 分两遍：第一遍为每个模块建立顶层名字表和方法表（`build_table`）；第二遍逐个文件解析
+//! `use` 和代码里的每个名字（`resolve_file`）。两遍都只读语法树，诊断另外收集。
+
+use std::collections::{HashMap, HashSet};
+
+use x_syntax::ast::*;
+use x_syntax::{Diag, Fix};
+
+use crate::load::{FileId, ModId, World};
+use crate::prelude;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefKind {
+    Record,
+    Choice,
+    Distinct,
+    Interface,
+    Membrane,
+    Strand,
+    Fn,
+    Act,
+    Const,
+}
+
+impl DefKind {
+    pub fn is_type(self) -> bool {
+        matches!(self, DefKind::Record | DefKind::Choice | DefKind::Distinct | DefKind::Interface | DefKind::Membrane | DefKind::Strand)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DefKind::Record => "记录",
+            DefKind::Choice => "选择",
+            DefKind::Distinct => "区分类型",
+            DefKind::Interface => "接口",
+            DefKind::Membrane => "膜",
+            DefKind::Strand => "线",
+            DefKind::Fn => "函数",
+            DefKind::Act => "可撤销操作",
+            DefKind::Const => "常量",
+        }
+    }
+}
+
+/// 模块里的一个顶层声明。
+#[derive(Debug, Clone, Copy)]
+pub struct Def {
+    pub kind: DefKind,
+    pub public: bool,
+    pub file: FileId,
+    pub item: usize,
+    pub pos: Pos,
+    /// 写在测试文件里：只有本模块的测试文件能看见。
+    pub test_only: bool,
+}
+
+/// 类型上的一个方法或类型上的函数。
+#[derive(Debug, Clone, Copy)]
+pub struct MethodDef {
+    pub public: bool,
+    pub type_fn: bool,
+    pub file: FileId,
+    pub pos: Pos,
+}
+
+#[derive(Default)]
+pub struct ModTable {
+    pub defs: HashMap<String, Def>,
+    /// 类型名 → 方法名 → 方法。
+    pub methods: HashMap<String, HashMap<String, MethodDef>>,
+}
+
+fn item_name(k: &ItemKind) -> Option<(&Ident, DefKind)> {
+    Some(match k {
+        ItemKind::Strand(s) => (&s.name, DefKind::Strand),
+        ItemKind::Interface(i) => (&i.name, DefKind::Interface),
+        ItemKind::Record(r) => (&r.name, DefKind::Record),
+        ItemKind::Choice(c) => (&c.name, DefKind::Choice),
+        ItemKind::Distinct(d) => (&d.name, DefKind::Distinct),
+        ItemKind::Membrane(m) => (&m.name, DefKind::Membrane),
+        ItemKind::Fn(f) if f.owner.is_none() => (&f.sig.name, DefKind::Fn),
+        ItemKind::Act(a) => (&a.sig.name, DefKind::Act),
+        ItemKind::Const(c) => (&c.name, DefKind::Const),
+        _ => return None,
+    })
+}
+
+fn item_of<'a>(w: &'a World, d: &Def) -> &'a ItemKind {
+    &w.files[d.file].ast.as_ref().expect("有名字表的文件一定有语法树").items[d.item].kind
+}
+
+fn loc(w: &World, file: FileId, pos: Pos) -> String {
+    format!("{}:{}", w.files[file].disp, pos.line)
+}
+
+fn diag(code: &'static str, pos: Pos, msg: impl Into<String>) -> Diag {
+    Diag::new(code, pos.line, pos.col, msg)
+}
+
+/// 第一遍：建立一个模块的名字表和方法表。
+pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTable {
+    let mut t = ModTable::default();
+    let mut tests: HashMap<&str, (FileId, Pos)> = HashMap::new();
+    let mut methods: Vec<(FileId, &Item, &FnDecl)> = Vec::new();
+    for &f in &w.modules[m].files {
+        let file = &w.files[f];
+        let Some(ast) = &file.ast else { continue };
+        for (idx, item) in ast.items.iter().enumerate() {
+            if let ItemKind::Test(td) = &item.kind {
+                if let Some(&(pf, pp)) = tests.get(td.desc.as_str()) {
+                    out.push((
+                        f,
+                        diag("X0172", item.pos, format!("本模块里已经有说明为 \"{}\" 的测试", td.desc))
+                            .hint(format!("第一次出现在 {}；给这个测试换一个说明", loc(w, pf, pp))),
+                    ));
+                } else {
+                    tests.insert(&td.desc, (f, item.pos));
+                }
+                continue;
+            }
+            if let ItemKind::Fn(fd) = &item.kind {
+                if fd.owner.is_some() {
+                    methods.push((f, item, fd));
+                    continue;
+                }
+            }
+            let Some((name, kind)) = item_name(&item.kind) else { continue };
+            if prelude::contains(&name.name) {
+                out.push((
+                    f,
+                    diag("X0173", name.pos, format!("`{}` 是预置名字，不能再声明一次", name.name))
+                        .hint("换一个名字；预置名字见 spec/modules.md 第 5 节"),
+                ));
+                continue;
+            }
+            if let Some(prev) = t.defs.get(&name.name) {
+                out.push((
+                    f,
+                    diag("X0172", name.pos, format!("本模块里已经有叫 `{}` 的{}", name.name, prev.kind.label()))
+                        .hint(format!("第一次定义在 {}；同一个模块的各个文件共用一张名字表", loc(w, prev.file, prev.pos))),
+                ));
+                continue;
+            }
+            t.defs.insert(
+                name.name.clone(),
+                Def { kind, public: item.public, file: f, item: idx, pos: name.pos, test_only: file.test },
+            );
+        }
+    }
+    for (f, item, fd) in methods {
+        let (tname, type_fn) = match fd.owner.as_ref().expect("只收集了带所属类型的函数") {
+            FnOwner::Receiver { ty, .. } => {
+                let path = &ty.terms[0].path;
+                if path.len() > 1 {
+                    let full: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
+                    out.push((
+                        f,
+                        diag("X0140", path[0].pos, format!("`{}` 是别的模块的类型，不能给它加方法", full.join(".")))
+                            .hint("只能给本模块定义的类型加方法；需要的话写一个普通函数"),
+                    ));
+                    continue;
+                }
+                (&path[0], false)
+            }
+            FnOwner::Type(id) => (id, true),
+        };
+        let what = if type_fn { "类型上的函数" } else { "方法" };
+        let Some(def) = t.defs.get(&tname.name).copied() else {
+            if prelude::is_type(&tname.name) {
+                out.push((
+                    f,
+                    diag("X0140", tname.pos, format!("`{}` 是预置类型，不能给它加{what}", tname.name))
+                        .hint("只能给本模块定义的类型加方法；需要的话写一个普通函数"),
+                ));
+            } else {
+                out.push((f, diag("X0170", tname.pos, format!("本模块里没有叫 `{}` 的类型", tname.name))));
+            }
+            continue;
+        };
+        match def.kind {
+            DefKind::Record | DefKind::Choice | DefKind::Distinct => {}
+            k => {
+                out.push((
+                    f,
+                    diag("X0175", tname.pos, format!("`{}` 是{}，不能给它加{what}", tname.name, k.label()))
+                        .hint("方法只能加在记录、选择和区分类型上"),
+                ));
+                continue;
+            }
+        }
+        let mname = &fd.sig.name;
+        let kind_ast = item_of(w, &def);
+        if !type_fn {
+            if let ItemKind::Record(r) = kind_ast {
+                if r.fields.iter().any(|x| x.name.name == mname.name) {
+                    out.push((
+                        f,
+                        diag("X0141", mname.pos, format!("记录 `{}` 已经有叫 `{}` 的字段，方法不能和字段同名", tname.name, mname.name))
+                            .hint("给方法换一个名字"),
+                    ));
+                    continue;
+                }
+            }
+        } else if let ItemKind::Choice(c) = kind_ast {
+            if c.variants.iter().any(|v| v.name.name == mname.name) {
+                out.push((
+                    f,
+                    diag("X0172", mname.pos, format!("选择 `{}` 已经有叫 `{}` 的分支，类型上的函数不能和分支同名", tname.name, mname.name)),
+                ));
+                continue;
+            }
+        }
+        let entry = t.methods.entry(tname.name.clone()).or_default();
+        if let Some(prev) = entry.get(&mname.name) {
+            let prev_what = if prev.type_fn { "类型上的函数" } else { "方法" };
+            out.push((
+                f,
+                diag("X0172", mname.pos, format!("类型 `{}` 上已经有叫 `{}` 的{prev_what}", tname.name, mname.name))
+                    .hint(format!("第一次定义在 {}", loc(w, prev.file, prev.pos))),
+            ));
+            continue;
+        }
+        entry.insert(mname.name.clone(), MethodDef { public: item.public, type_fn, file: f, pos: mname.pos });
+    }
+    t
+}
+
+// ---------------------------------------------------------------- 第二遍
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UseTarget {
+    Module(ModId),
+    Std,
+}
+
+struct UseB {
+    target: UseTarget,
+    pos: Pos,
+    path: String,
+    used: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberTag {
+    Need,
+    Give,
+    Other,
+}
+
+struct Local {
+    name: String,
+    pos: Pos,
+    /// 没用到时要报错的种类（例如"常量"）；`None` 表示没用到也不报。
+    what: Option<&'static str>,
+    reads: u32,
+}
+
+enum Found {
+    Local,
+    Member,
+    Def(Def),
+    Module(UseTarget),
+    PreludeValue,
+    PreludeType,
+}
+
+#[derive(Clone, Copy)]
+enum TypeTarget {
+    Generic,
+    Def(ModId, Def),
+    Prelude,
+    /// 标准库里的名字：暂不检查。
+    Opaque,
+}
+
+enum Ref {
+    Value,
+    Type(TypeTarget),
+    Module(UseTarget),
+    Error,
+}
+
+struct Cx<'w> {
+    w: &'w World,
+    tables: &'w [Option<ModTable>],
+    m: ModId,
+    test: bool,
+    uses: HashMap<String, UseB>,
+    variants: HashSet<String>,
+    scopes: Vec<Vec<Local>>,
+    generics: Vec<String>,
+    strand: Option<HashMap<String, MemberTag>>,
+    diags: Vec<Diag>,
+    /// 解析失败的 `use` 的称呼：之后用到它们不再重复报错。
+    failed_uses: HashSet<String>,
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    // 相邻两个字符调换位置算一步（打字时最常见的错误）。
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+fn is_upper(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
+
+/// 第二遍：解析一个文件里的 `use` 和全部名字。
+pub fn resolve_file(w: &World, tables: &[Option<ModTable>], f: FileId) -> Vec<Diag> {
+    let file = &w.files[f];
+    let Some(ast) = &file.ast else { return Vec::new() };
+    let mut cx = Cx {
+        w,
+        tables,
+        m: file.module,
+        test: file.test,
+        uses: HashMap::new(),
+        variants: HashSet::new(),
+        scopes: Vec::new(),
+        generics: Vec::new(),
+        strand: None,
+        diags: Vec::new(),
+        failed_uses: HashSet::new(),
+    };
+    cx.resolve_uses(&ast.uses);
+    cx.collect_variants();
+    for item in &ast.items {
+        cx.item(item);
+    }
+    let mut unused: Vec<(&String, &UseB)> = cx.uses.iter().filter(|(_, u)| !u.used).collect();
+    unused.sort_by_key(|(_, u)| (u.pos.line, u.pos.col));
+    let unused: Vec<Diag> = unused
+        .into_iter()
+        .map(|(name, u)| {
+            diag("X0162", u.pos, format!("引入了模块 `{}`（称呼 `{name}`），却没有用到", u.path)).hint("删掉这一行 `use`")
+        })
+        .collect();
+    cx.diags.extend(unused);
+    cx.diags
+}
+
+impl<'w> Cx<'w> {
+    fn report(&mut self, d: Diag) {
+        self.diags.push(d);
+    }
+
+    fn table(&self, m: ModId) -> Option<&'w ModTable> {
+        self.tables[m].as_ref()
+    }
+
+    fn own_def(&self, name: &str) -> Option<Def> {
+        self.table(self.m)?.defs.get(name).filter(|d| !d.test_only || self.test).copied()
+    }
+
+    // ------------------------------------------------------------ use
+
+    fn resolve_uses(&mut self, uses: &'w [Use]) {
+        let w = self.w;
+        let pkg = w.modules[self.m].pkg;
+        for u in uses {
+            let segs: Vec<&str> = u.path.iter().map(|p| p.name.as_str()).collect();
+            let full = segs.join(".");
+            let bind = u.alias.as_ref().unwrap_or_else(|| u.path.last().expect("模块路径至少有一段"));
+            let target = if segs[0] == "std" {
+                if segs.len() == 2 && prelude::STD_MODULES.contains(&segs[1]) {
+                    Some(UseTarget::Std)
+                } else {
+                    None
+                }
+            } else if let Some(p) = pkg {
+                let pk = &w.packages[p];
+                let rest: Vec<String> = segs[1..].iter().map(|s| s.to_string()).collect();
+                if segs[0] == pk.name {
+                    pk.modules.get(&rest).map(|&m| UseTarget::Module(m))
+                } else if let Some(d) = pk.deps.iter().find(|d| d.name == segs[0]) {
+                    w.packages[d.pkg].modules.get(&rest).map(|&m| UseTarget::Module(m))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let Some(target) = target else {
+                self.failed_uses.insert(bind.name.clone());
+                let hint = self.use_hint(segs[0]);
+                self.report(diag("X0160", u.path[0].pos, format!("找不到模块 `{full}`")).hint(hint));
+                continue;
+            };
+            if target == UseTarget::Module(self.m) {
+                self.report(
+                    diag("X0163", u.path[0].pos, format!("`{full}` 就是本文件所在的模块"))
+                        .hint("同一个模块（同一个目录）里的声明可以直接使用，删掉这一行 `use`"),
+                );
+                continue;
+            }
+            if let Some(prev) = self.uses.get(&bind.name) {
+                let msg = format!("称呼 `{}` 已经被第 {} 行的 `use {}` 用了", bind.name, prev.pos.line, prev.path);
+                self.report(diag("X0161", bind.pos, msg).hint("用 `as` 给其中一个换个称呼"));
+                continue;
+            }
+            if let Some(d) = self.own_def(&bind.name) {
+                let msg = format!("称呼 `{}` 与本模块的{} `{}` 同名", bind.name, d.kind.label(), bind.name);
+                self.report(diag("X0161", bind.pos, msg).hint("用 `as` 给模块换个称呼"));
+                continue;
+            }
+            self.uses.insert(bind.name.clone(), UseB { target, pos: u.pos, path: full, used: false });
+        }
+    }
+
+    fn use_hint(&self, first: &str) -> String {
+        let w = self.w;
+        match w.modules[self.m].pkg {
+            None => {
+                if first == "std" {
+                    format!("标准库目前有：{}", prelude::STD_MODULES.iter().map(|s| format!("std.{s}")).collect::<Vec<_>>().join("、"))
+                } else {
+                    "这个文件不在任何包里（往上找不到 x.pack），只能 use 标准库；要使用别的模块，先建一个包（spec/modules.md 1.1）".into()
+                }
+            }
+            Some(p) => {
+                let pk = &w.packages[p];
+                let mut mods: Vec<String> = pk
+                    .modules
+                    .keys()
+                    .map(|k| if k.is_empty() { pk.name.clone() } else { format!("{}.{}", pk.name, k.join(".")) })
+                    .collect();
+                mods.sort();
+                let deps: Vec<&str> = pk.deps.iter().map(|d| d.name.as_str()).collect();
+                let mut s = format!("本包的模块有：{}", mods.join("、"));
+                if !deps.is_empty() {
+                    s.push_str(&format!("；依赖的包有：{}", deps.join("、")));
+                }
+                s.push_str("；标准库以 std. 开头。用到别的包，要先在 x.pack 里写 depend");
+                s
+            }
+        }
+    }
+
+    /// 匹配里单独一个名字是不是分支：在本模块、引入的模块、预置类型的分支里找。
+    /// 准确的判断要靠被匹配值的类型，等类型检查（M2 后半部分）实现后替换。
+    fn collect_variants(&mut self) {
+        let w = self.w;
+        let mut set: HashSet<String> = prelude::VARIANTS.iter().map(|s| s.to_string()).collect();
+        let mut add = |t: &ModTable, only_pub: bool, test: bool| {
+            for d in t.defs.values() {
+                if d.kind == DefKind::Choice && (!only_pub || d.public) && (!d.test_only || test) {
+                    if let ItemKind::Choice(c) = item_of(w, d) {
+                        set.extend(c.variants.iter().map(|v| v.name.name.clone()));
+                    }
+                }
+            }
+        };
+        if let Some(t) = self.table(self.m) {
+            add(t, false, self.test);
+        }
+        for u in self.uses.values() {
+            if let UseTarget::Module(m) = u.target {
+                if let Some(t) = self.tables[m].as_ref() {
+                    add(t, true, false);
+                }
+            }
+        }
+        self.variants = set;
+    }
+
+    // ------------------------------------------------------------ 作用域
+
+    fn push(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    fn pop(&mut self) {
+        let Some(scope) = self.scopes.pop() else { return };
+        for l in scope {
+            if l.reads == 0 {
+                if let Some(what) = l.what {
+                    let hint = match what {
+                        "匹配里的绑定" => "不需要这个值就写 `_`",
+                        "else 的绑定" => "不需要错误的值，就把 `|...|` 去掉",
+                        _ => "删掉它；只想执行右边的表达式，就直接把表达式写成一行",
+                    };
+                    self.report(diag("X0174", l.pos, format!("{what} `{}` 声明了却没有用到", l.name)).hint(hint));
+                }
+            }
+        }
+    }
+
+    /// 在一个新的函数（或织入体、测试体）里运行：外面的局部名字一律看不见。
+    fn in_body(&mut self, f: impl FnOnce(&mut Self)) {
+        let saved = std::mem::take(&mut self.scopes);
+        self.push();
+        f(self);
+        self.pop();
+        self.scopes = saved;
+    }
+
+    fn shadowed(&self, name: &str) -> Option<String> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(l) = scope.iter().rev().find(|l| l.name == name) {
+                return Some(format!("第 {} 行的局部名字 `{name}`", l.pos.line));
+            }
+        }
+        if self.strand.as_ref().is_some_and(|s| s.contains_key(name)) {
+            return Some(format!("线的成员 `{name}`"));
+        }
+        if let Some(d) = self.own_def(name) {
+            return Some(format!("本模块的{} `{name}`（{}）", d.kind.label(), loc(self.w, d.file, d.pos)));
+        }
+        if self.uses.contains_key(name) {
+            return Some(format!("use 引入的模块称呼 `{name}`"));
+        }
+        if prelude::is_value(name) {
+            return Some(format!("预置名字 `{name}`"));
+        }
+        None
+    }
+
+    fn bind(&mut self, id: &Ident, what: Option<&'static str>) {
+        if let Some(src) = self.shadowed(&id.name) {
+            self.report(
+                diag("X0173", id.pos, format!("新名字 `{}` 与{src}同名", id.name))
+                    .hint("换一个名字；X 不允许新名字遮蔽已经可见的名字"),
+            );
+        }
+        let l = Local { name: id.name.clone(), pos: id.pos, what, reads: 0 };
+        match self.scopes.last_mut() {
+            Some(s) => s.push(l),
+            None => self.scopes.push(vec![l]),
+        }
+    }
+
+    fn bind_params(&mut self, params: &[Param]) {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for p in params {
+            if !seen.insert(&p.name.name) {
+                self.report(diag("X0172", p.name.pos, format!("参数 `{}` 重复了", p.name.name)));
+                continue;
+            }
+            self.bind(&p.name, None);
+        }
+    }
+
+    fn push_generics(&mut self, gs: &[GenParam]) -> usize {
+        let mark = self.generics.len();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for g in gs {
+            if !seen.insert(&g.name.name) {
+                self.report(diag("X0172", g.name.pos, format!("泛型参数 `{}` 重复了", g.name.name)));
+            }
+            self.generics.push(g.name.name.clone());
+        }
+        mark
+    }
+
+    // ------------------------------------------------------------ 查找
+
+    fn lookup(&mut self, name: &str, read: bool) -> Option<Found> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(l) = scope.iter_mut().rev().find(|l| l.name == name) {
+                if read {
+                    l.reads += 1;
+                }
+                return Some(Found::Local);
+            }
+        }
+        if self.strand.as_ref().is_some_and(|s| s.contains_key(name)) {
+            return Some(Found::Member);
+        }
+        if let Some(d) = self.own_def(name) {
+            return Some(Found::Def(d));
+        }
+        if let Some(u) = self.uses.get_mut(name) {
+            u.used = true;
+            return Some(Found::Module(u.target));
+        }
+        if prelude::is_value(name) {
+            return Some(Found::PreludeValue);
+        }
+        if prelude::is_type(name) {
+            return Some(Found::PreludeType);
+        }
+        None
+    }
+
+    fn undefined(&mut self, name: &str, pos: Pos, what: &str) {
+        if self.failed_uses.contains(name) {
+            return;
+        }
+        let mut cands: Vec<String> = Vec::new();
+        for s in &self.scopes {
+            cands.extend(s.iter().map(|l| l.name.clone()));
+        }
+        if let Some(s) = &self.strand {
+            cands.extend(s.keys().cloned());
+        }
+        if let Some(t) = self.table(self.m) {
+            cands.extend(t.defs.iter().filter(|(_, d)| !d.test_only || self.test).map(|(n, _)| n.clone()));
+        }
+        cands.extend(self.uses.keys().cloned());
+        cands.extend(prelude::VALUES.iter().chain(prelude::TYPES).map(|s| s.to_string()));
+        cands.extend(self.generics.iter().cloned());
+        let mut d = diag("X0170", pos, format!("没有叫 `{name}` 的{what}"));
+        if let Some(h) = suggest(name, &cands) {
+            d = d.hint(format!("是不是想写 `{h}`？")).fix(Fix { line: pos.line, col: pos.col, len: name.chars().count() as u32, replace: h });
+        } else if prelude::STD_MODULES.contains(&name) {
+            d = d.hint(format!("要先在文件开头写 `use std.{name}`"));
+        } else if let Some(m) = self.module_named(name) {
+            d = d.hint(format!("要先在文件开头写 `use {m}`"));
+        }
+        self.report(d);
+    }
+
+    /// 本包里最后一段叫 `name` 的模块，用于提示"要先 use"。
+    fn module_named(&self, name: &str) -> Option<String> {
+        let w = self.w;
+        let pk = &w.packages[w.modules[self.m].pkg?];
+        let mut hits: Vec<String> = pk
+            .modules
+            .keys()
+            .filter(|k| k.last().is_some_and(|l| l == name))
+            .map(|k| format!("{}.{}", pk.name, k.join(".")))
+            .collect();
+        for d in &pk.deps {
+            if d.name == name {
+                hits.push(d.name.clone());
+            }
+        }
+        hits.sort();
+        hits.into_iter().next()
+    }
+
+    /// 在别的模块 `m` 里找一个名字：要写了 `pub`，并且不在测试文件里。
+    fn foreign_def(&mut self, m: ModId, id: &Ident, modname: &str) -> Option<Def> {
+        let Some(t) = self.table(m) else { return None };
+        match t.defs.get(&id.name) {
+            Some(d) if !d.test_only => {
+                if !d.public {
+                    let at = loc(self.w, d.file, d.pos);
+                    self.report(
+                        diag("X0171", id.pos, format!("模块 `{modname}` 的{} `{}` 没有写 `pub`，别的模块不能用", d.kind.label(), id.name))
+                            .hint(format!("在 {at} 的声明前面加上 `pub`")),
+                    );
+                    return None;
+                }
+                Some(*d)
+            }
+            _ => {
+                let mut d = diag("X0170", id.pos, format!("模块 `{modname}` 里没有叫 `{}` 的声明", id.name));
+                let cands: Vec<String> = t.defs.iter().filter(|(_, d)| d.public && !d.test_only).map(|(n, _)| n.clone()).collect();
+                if let Some(h) = suggest(&id.name, &cands) {
+                    d = d.hint(format!("是不是想写 `{h}`？")).fix(Fix {
+                        line: id.pos.line,
+                        col: id.pos.col,
+                        len: id.name.chars().count() as u32,
+                        replace: h,
+                    });
+                }
+                self.report(d);
+                None
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 类型
+
+    fn type_path(&mut self, path: &[Ident]) -> Option<TypeTarget> {
+        let first = &path[0];
+        if path.len() > 2 {
+            self.report(
+                diag("X0170", path[1].pos, format!("`{}` 写不出来", path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".")))
+                    .hint("模块里的类型写成 `模块称呼.类型名`；子模块要单独 use"),
+            );
+            return None;
+        }
+        if path.len() == 2 {
+            let last = &path[1];
+            match self.lookup(&first.name, true) {
+                Some(Found::Module(UseTarget::Std)) => return Some(TypeTarget::Opaque),
+                Some(Found::Module(UseTarget::Module(m))) => {
+                    let modname = self.w.modules[m].name.clone();
+                    let d = self.foreign_def(m, last, &modname)?;
+                    if !d.kind.is_type() {
+                        self.report(diag("X0175", last.pos, format!("`{}.{}` 是{}，不是类型", first.name, last.name, d.kind.label())));
+                        return None;
+                    }
+                    return Some(TypeTarget::Def(m, d));
+                }
+                Some(Found::Def(d)) if d.kind.is_type() => {
+                    self.report(diag("X0170", last.pos, format!("{} `{}` 里不能再嵌套类型 `{}`", d.kind.label(), first.name, last.name)));
+                    return None;
+                }
+                Some(_) => {
+                    self.report(diag("X0175", first.pos, format!("`{}` 不是用 use 引入的模块", first.name)));
+                    return None;
+                }
+                None => {
+                    self.undefined(&first.name, first.pos, "模块");
+                    return None;
+                }
+            }
+        }
+        if self.generics.iter().any(|g| *g == first.name) {
+            return Some(TypeTarget::Generic);
+        }
+        match self.lookup(&first.name, true) {
+            Some(Found::Def(d)) if d.kind.is_type() => Some(TypeTarget::Def(self.m, d)),
+            Some(Found::Def(d)) => {
+                self.report(diag("X0175", first.pos, format!("`{}` 是{}，不是类型", first.name, d.kind.label())));
+                None
+            }
+            Some(Found::PreludeType) => Some(TypeTarget::Prelude),
+            Some(Found::Module(_)) => {
+                self.report(
+                    diag("X0175", first.pos, format!("`{}` 是模块，不是类型", first.name)).hint(format!("写成 `{}.类型名`", first.name)),
+                );
+                None
+            }
+            Some(_) => {
+                self.report(diag("X0175", first.pos, format!("`{}` 是一个值，不是类型", first.name)));
+                None
+            }
+            None => {
+                self.undefined(&first.name, first.pos, "类型");
+                None
+            }
+        }
+    }
+
+    fn ty(&mut self, t: &Type) {
+        for term in &t.terms {
+            self.type_path(&term.path);
+            for a in &term.args {
+                self.ty(a);
+            }
+        }
+    }
+
+    fn iface_ref(&mut self, r: &IfaceRef) {
+        let Some(target) = self.type_path(&r.path) else { return };
+        let shown = r.path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
+        let pos = r.path[0].pos;
+        match target {
+            TypeTarget::Opaque => {}
+            TypeTarget::Def(_, d) => {
+                let declared = match item_of(self.w, &d) {
+                    ItemKind::Interface(i) => i.version,
+                    ItemKind::Membrane(m) => m.version,
+                    _ => {
+                        self.report(
+                            diag("X0175", pos, format!("`{shown}` 是{}，`need` / `give` 后面必须是接口或膜", d.kind.label())),
+                        );
+                        return;
+                    }
+                };
+                if declared != r.major {
+                    self.report(
+                        diag("X0176", pos, format!("`{shown}` 声明的是第 {declared} 版，这里写的是第 {} 版", r.major))
+                            .hint(format!("改成 `{shown}@{declared}`")),
+                    );
+                }
+            }
+            _ => self.report(diag("X0175", pos, format!("`{shown}` 不是接口或膜，不能写在 `need` / `give` 后面"))),
+        }
+    }
+
+    // ------------------------------------------------------------ 声明
+
+    fn item(&mut self, item: &'w Item) {
+        match &item.kind {
+            ItemKind::Record(r) => {
+                let mark = self.push_generics(&r.generics);
+                let mut seen: HashSet<&str> = HashSet::new();
+                for fd in &r.fields {
+                    if !seen.insert(&fd.name.name) {
+                        self.report(diag("X0172", fd.name.pos, format!("记录 `{}` 的字段 `{}` 重复了", r.name.name, fd.name.name)));
+                    }
+                    self.ty(&fd.ty);
+                }
+                self.generics.truncate(mark);
+            }
+            ItemKind::Choice(c) => {
+                let mark = self.push_generics(&c.generics);
+                let mut seen: HashSet<&str> = HashSet::new();
+                for v in &c.variants {
+                    if !seen.insert(&v.name.name) {
+                        self.report(diag("X0172", v.name.pos, format!("选择 `{}` 的分支 `{}` 重复了", c.name.name, v.name.name)));
+                    }
+                    if let Some(fields) = &v.fields {
+                        let mut fs: HashSet<&str> = HashSet::new();
+                        for p in fields {
+                            if !fs.insert(&p.name.name) {
+                                self.report(diag("X0172", p.name.pos, format!("分支 `{}` 的字段 `{}` 重复了", v.name.name, p.name.name)));
+                            }
+                            self.ty(&p.ty);
+                        }
+                    }
+                }
+                self.generics.truncate(mark);
+            }
+            ItemKind::Distinct(d) => self.ty(&d.ty),
+            ItemKind::Interface(i) => {
+                let mut seen: HashSet<&str> = HashSet::new();
+                for mem in &i.members {
+                    let (name, generics, params, ret) = match &mem.sig {
+                        Sig::Fn(s) => (&s.name, &s.generics, &s.params, &s.ret),
+                        Sig::Act(s) => (&s.name, &s.generics, &s.params, &s.ret),
+                    };
+                    if !seen.insert(&name.name) {
+                        self.report(diag("X0172", name.pos, format!("接口 `{}` 的成员 `{}` 重复了", i.name.name, name.name)));
+                    }
+                    let mark = self.push_generics(generics);
+                    let mut ps: HashSet<&str> = HashSet::new();
+                    for p in params {
+                        if !ps.insert(&p.name.name) {
+                            self.report(diag("X0172", p.name.pos, format!("参数 `{}` 重复了", p.name.name)));
+                        }
+                        self.ty(&p.ty);
+                    }
+                    if let Some(r) = ret {
+                        self.ty(r);
+                    }
+                    self.generics.truncate(mark);
+                }
+            }
+            ItemKind::Membrane(mb) => {
+                let mut seen: HashSet<&str> = HashSet::new();
+                for fd in &mb.fields {
+                    if !seen.insert(&fd.name.name) {
+                        self.report(diag("X0172", fd.name.pos, format!("膜 `{}` 的字段 `{}` 重复了", mb.name.name, fd.name.name)));
+                    }
+                    self.ty(&fd.ty);
+                }
+            }
+            ItemKind::Strand(s) => self.strand(s),
+            ItemKind::Fn(fd) => self.fn_decl(fd),
+            ItemKind::Act(a) => self.act(a),
+            ItemKind::Const(c) => {
+                if let Some(t) = &c.ty {
+                    self.ty(t);
+                }
+                self.in_body(|cx| cx.expr(&c.value));
+            }
+            ItemKind::Test(t) => self.in_body(|cx| cx.block(&t.body)),
+        }
+    }
+
+    fn fn_decl(&mut self, fd: &'w FnDecl) {
+        let mark = self.generics.len();
+        // 泛型类型的方法沿用类型的参数：`fn (s: Stack[T]) top()` 里的 `T`。
+        if let Some(FnOwner::Receiver { ty, .. }) = &fd.owner {
+            for a in &ty.terms[0].args {
+                if let [term] = a.terms.as_slice() {
+                    if term.path.len() == 1 && term.args.is_empty() && !self.generics.contains(&term.path[0].name) {
+                        self.generics.push(term.path[0].name.clone());
+                    }
+                }
+            }
+        }
+        self.push_generics(&fd.sig.generics);
+        if let Some(FnOwner::Receiver { ty, .. }) = &fd.owner {
+            let path = &ty.terms[0].path;
+            if path.len() > 1 {
+                // 第一遍已经报了 X0140；这里只把用到的模块称呼记为已用。
+                if let Some(u) = self.uses.get_mut(&path[0].name) {
+                    u.used = true;
+                }
+            }
+        }
+        for p in &fd.sig.params {
+            self.ty(&p.ty);
+        }
+        if let Some(r) = &fd.sig.ret {
+            self.ty(r);
+        }
+        self.in_body(|cx| {
+            if let Some(FnOwner::Receiver { name, .. }) = &fd.owner {
+                if fd.sig.params.iter().any(|p| p.name.name == name.name) {
+                    cx.report(diag("X0172", name.pos, format!("接收者 `{}` 与参数同名", name.name)));
+                }
+                cx.bind(name, None);
+            }
+            cx.bind_params(&fd.sig.params);
+            cx.block(&fd.body);
+        });
+        self.generics.truncate(mark);
+    }
+
+    fn act(&mut self, a: &'w ActDecl) {
+        let mark = self.push_generics(&a.sig.generics);
+        for p in &a.sig.params {
+            self.ty(&p.ty);
+        }
+        if let Some(r) = &a.sig.ret {
+            self.ty(r);
+        }
+        self.in_body(|cx| {
+            cx.bind_params(&a.sig.params);
+            cx.block(&a.forward);
+            cx.push();
+            if let Some(b) = &a.backward_arg {
+                cx.bind(b, None);
+            }
+            cx.block(&a.backward);
+            cx.pop();
+        });
+        self.generics.truncate(mark);
+    }
+
+    fn strand(&mut self, s: &'w Strand) {
+        let mut members: HashMap<String, MemberTag> = HashMap::new();
+        for mem in &s.members {
+            let (id, tag) = match &mem.kind {
+                MemberKind::Need(n) => (&n.key, MemberTag::Need),
+                MemberKind::Give(g) => (&g.key, MemberTag::Give),
+                MemberKind::Keep(k) => (&k.name, MemberTag::Other),
+                MemberKind::Var(v) => (&v.name, MemberTag::Other),
+                MemberKind::Const(c) => (&c.name, MemberTag::Other),
+                MemberKind::Fn(f) => (&f.sig.name, MemberTag::Other),
+                MemberKind::Act(a) => (&a.sig.name, MemberTag::Other),
+                MemberKind::Tool(t) => (&t.name, MemberTag::Other),
+                MemberKind::Weave(_) | MemberKind::During(_) | MemberKind::Migrate(_) => continue,
+            };
+            if members.contains_key(&id.name) {
+                self.report(diag("X0172", id.pos, format!("线 `{}` 里已经有叫 `{}` 的成员", s.name.name, id.name)));
+                continue;
+            }
+            members.insert(id.name.clone(), tag);
+        }
+        self.strand = Some(members);
+        for mem in &s.members {
+            match &mem.kind {
+                MemberKind::Need(n) => self.iface_ref(&n.iface),
+                MemberKind::Give(g) => self.iface_ref(&g.iface),
+                MemberKind::Keep(k) => {
+                    self.ty(&k.ty);
+                    self.in_body(|cx| cx.expr(&k.init));
+                }
+                MemberKind::Var(v) => {
+                    self.ty(&v.ty);
+                    self.in_body(|cx| cx.expr(&v.init));
+                }
+                MemberKind::Const(c) => {
+                    if let Some(t) = &c.ty {
+                        self.ty(t);
+                    }
+                    self.in_body(|cx| cx.expr(&c.value));
+                }
+                MemberKind::Weave(b) => self.in_body(|cx| cx.block(b)),
+                MemberKind::During(d) => self.in_body(|cx| cx.during(d)),
+                MemberKind::Fn(f) => self.fn_decl(f),
+                MemberKind::Act(a) => self.act(a),
+                MemberKind::Tool(t) => {
+                    for p in &t.params {
+                        self.ty(&p.ty);
+                    }
+                    if let Some(r) = &t.ret {
+                        self.ty(r);
+                    }
+                    self.in_body(|cx| {
+                        cx.bind_params(&t.params);
+                        cx.block(&t.body);
+                    });
+                }
+                MemberKind::Migrate(mg) => {
+                    self.ty(&mg.from);
+                    self.in_body(|cx| {
+                        cx.bind(&mg.binding, None);
+                        cx.block(&mg.body);
+                    });
+                }
+            }
+        }
+        self.strand = None;
+    }
+
+    fn during(&mut self, d: &'w During) {
+        match self.strand.as_ref().map(|s| s.get(&d.dep.name).copied()) {
+            Some(Some(MemberTag::Need)) => {}
+            Some(_) => self.report(
+                diag("X0170", d.dep.pos, format!("这根线没有叫 `{}` 的依赖", d.dep.name)).hint("`during` 后面要写本线某个 `need` 的名字"),
+            ),
+            None => self.report(diag("X0170", d.dep.pos, format!("`during {}` 只能写在线里", d.dep.name))),
+        }
+        self.block(&d.body);
+    }
+
+    // ------------------------------------------------------------ 语句
+
+    fn block(&mut self, b: &'w Block) {
+        self.push();
+        for s in &b.stmts {
+            self.stmt(s);
+        }
+        self.pop();
+    }
+
+    fn stmt(&mut self, s: &'w Stmt) {
+        match &s.kind {
+            StmtKind::Const(c) => {
+                if let Some(t) = &c.ty {
+                    self.ty(t);
+                }
+                self.expr(&c.value);
+                if let Some(e) = &c.else_ {
+                    self.push();
+                    if let Some(b) = &e.binding {
+                        self.bind(b, Some("else 的绑定"));
+                    }
+                    self.block(&e.body);
+                    self.pop();
+                }
+                self.bind(&c.name, Some("常量"));
+            }
+            StmtKind::Var { name, ty, value } => {
+                if let Some(t) = ty {
+                    self.ty(t);
+                }
+                self.expr(value);
+                self.bind(name, Some("变量"));
+            }
+            StmtKind::Set { place, value } | StmtKind::RevAssign { place, value } => {
+                self.expr(value);
+                self.place(place);
+            }
+            StmtKind::If { arms, else_ } => {
+                for (c, b) in arms {
+                    self.expr(c);
+                    self.block(b);
+                }
+                if let Some(b) = else_ {
+                    self.block(b);
+                }
+            }
+            StmtKind::For { var, iter, body } => {
+                self.expr(iter);
+                self.push();
+                self.bind(var, None);
+                self.block(body);
+                self.pop();
+            }
+            StmtKind::While { cond, body } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            StmtKind::Trial { body, otherwise } => {
+                self.block(body);
+                if let Some(b) = otherwise {
+                    self.block(b);
+                }
+            }
+            StmtKind::During(d) => self.during(d),
+            StmtKind::Reweave(ops) => {
+                for op in ops {
+                    match op {
+                        ReweaveOp::Replace { with, .. } => self.expr(with),
+                        ReweaveOp::Insert(e) => self.expr(e),
+                        ReweaveOp::Retire(_) => {}
+                    }
+                }
+            }
+            StmtKind::Return(e) => {
+                if let Some(e) = e {
+                    self.expr(e);
+                }
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Require(e) | StmtKind::Expect(e) | StmtKind::Wait(e) => self.expr(e),
+            StmtKind::Provide { key, value } => {
+                match self.strand.as_ref().map(|s| s.get(&key.name).copied()) {
+                    Some(Some(MemberTag::Give)) => {}
+                    Some(_) => self.report(
+                        diag("X0170", key.pos, format!("这根线没有叫 `{}` 的 give", key.name)).hint("`provide` 后面要写本线某个 `give` 的名字"),
+                    ),
+                    None => self.report(diag("X0170", key.pos, format!("`provide {}` 只能写在线里", key.name))),
+                }
+                self.expr(value);
+            }
+            StmtKind::Fire { action, compensate, .. } => {
+                self.expr(action);
+                if let Some(c) = compensate {
+                    // `compensate` 后面的 `it` 指 fire 的那个动作的结果（spec/modules.md 4.4）。
+                    self.scopes.push(vec![Local { name: "it".into(), pos: c.pos, what: None, reads: 0 }]);
+                    self.expr(c);
+                    self.scopes.pop();
+                }
+            }
+            StmtKind::Draft(b) => self.block(b),
+            StmtKind::Apply { binding, body } => {
+                self.push();
+                self.bind(binding, None);
+                self.block(body);
+                self.pop();
+            }
+            StmtKind::Expr { expr, undo } => {
+                self.expr(expr);
+                if let Some(u) = undo {
+                    self.expr(u);
+                }
+            }
+        }
+    }
+
+    /// `set` / `<~` 的左边：单独一个局部名字是写，不算"用到"。
+    fn place(&mut self, e: &'w Expr) {
+        if let ExprKind::Name(n) = &e.kind {
+            match self.lookup(n, false) {
+                Some(Found::Local | Found::Member) => {}
+                Some(_) => self.report(diag("X0175", e.pos, format!("`{n}` 不是变量，不能赋值"))),
+                None => self.undefined(n, e.pos, "变量"),
+            }
+        } else {
+            self.expr(e);
+        }
+    }
+
+    // ------------------------------------------------------------ 表达式
+
+    /// 名字和 `a.b.c` 链：可能是值、类型或模块。
+    fn path_ref(&mut self, e: &'w Expr) -> Ref {
+        match &e.kind {
+            ExprKind::Name(n) => match self.lookup(n, true) {
+                Some(Found::Local | Found::Member | Found::PreludeValue) => Ref::Value,
+                Some(Found::Def(d)) if d.kind.is_type() => Ref::Type(TypeTarget::Def(self.m, d)),
+                Some(Found::Def(_)) => Ref::Value,
+                Some(Found::Module(t)) => Ref::Module(t),
+                Some(Found::PreludeType) => Ref::Type(TypeTarget::Prelude),
+                None => {
+                    if self.generics.iter().any(|g| g == n) {
+                        return Ref::Type(TypeTarget::Generic);
+                    }
+                    self.undefined(n, e.pos, "名字");
+                    Ref::Error
+                }
+            },
+            ExprKind::Field { base, name } => match self.path_ref(base) {
+                Ref::Module(UseTarget::Std) => Ref::Type(TypeTarget::Opaque),
+                Ref::Module(UseTarget::Module(m)) => {
+                    let modname = self.w.modules[m].name.clone();
+                    match self.foreign_def(m, name, &modname) {
+                        Some(d) if d.kind.is_type() => Ref::Type(TypeTarget::Def(m, d)),
+                        Some(_) => Ref::Value,
+                        None => Ref::Error,
+                    }
+                }
+                Ref::Type(TypeTarget::Def(m, d)) => self.type_member(m, d, name),
+                Ref::Type(_) | Ref::Value => Ref::Value,
+                Ref::Error => Ref::Error,
+            },
+            _ => {
+                self.expr(e);
+                Ref::Value
+            }
+        }
+    }
+
+    /// `类型.名字`：选择的分支，或者类型上的函数（spec/modules.md 4.3）。
+    fn type_member(&mut self, m: ModId, d: Def, name: &Ident) -> Ref {
+        let w = self.w;
+        let tname = match item_name(item_of(w, &d)) {
+            Some((id, _)) => id.name.clone(),
+            None => return Ref::Value,
+        };
+        if let ItemKind::Choice(c) = item_of(w, &d) {
+            if c.variants.iter().any(|v| v.name.name == name.name) {
+                return Ref::Value;
+            }
+        }
+        if !matches!(d.kind, DefKind::Record | DefKind::Choice | DefKind::Distinct) {
+            return Ref::Value;
+        }
+        let found = self.table(m).and_then(|t| t.methods.get(&tname)).and_then(|ms| ms.get(&name.name)).copied();
+        match found {
+            Some(md) if md.type_fn => {
+                if m != self.m && !md.public {
+                    let at = loc(w, md.file, md.pos);
+                    self.report(
+                        diag("X0171", name.pos, format!("`{tname}.{}` 没有写 `pub`，别的模块不能用", name.name))
+                            .hint(format!("在 {at} 的声明前面加上 `pub`")),
+                    );
+                    return Ref::Error;
+                }
+                Ref::Value
+            }
+            Some(_) => {
+                self.report(
+                    diag("X0170", name.pos, format!("`{}` 是 `{tname}` 的方法，要对一个值调用", name.name))
+                        .hint(format!("写成 `某个值.{}(...)`；`{tname}.名字` 只能用于类型上的函数和选择的分支", name.name)),
+                );
+                Ref::Error
+            }
+            None => {
+                let what = if d.kind == DefKind::Choice { "分支或类型上的函数" } else { "类型上的函数" };
+                let mut cands: Vec<String> = Vec::new();
+                if let ItemKind::Choice(c) = item_of(w, &d) {
+                    cands.extend(c.variants.iter().map(|v| v.name.name.clone()));
+                }
+                if let Some(ms) = self.table(m).and_then(|t| t.methods.get(&tname)) {
+                    cands.extend(ms.iter().filter(|(_, x)| x.type_fn).map(|(n, _)| n.clone()));
+                }
+                let mut dg = diag("X0170", name.pos, format!("{} `{tname}` 上没有叫 `{}` 的{what}", d.kind.label(), name.name));
+                if let Some(h) = suggest(&name.name, &cands) {
+                    dg = dg.hint(format!("是不是想写 `{h}`？")).fix(Fix {
+                        line: name.pos.line,
+                        col: name.pos.col,
+                        len: name.name.chars().count() as u32,
+                        replace: h,
+                    });
+                }
+                self.report(dg);
+                Ref::Error
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &'w Expr) {
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Qty { .. }
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_) => {}
+            ExprKind::Str(segs) => {
+                for s in segs {
+                    if let StrSeg::Interp(x) = s {
+                        self.expr(x);
+                    }
+                }
+            }
+            ExprKind::SelfRef => {
+                if self.strand.is_none() {
+                    self.report(diag("X0177", e.pos, "`self` 只能写在线里").hint("`self` 指所在的线；线以外没有 `self`"));
+                }
+            }
+            ExprKind::Name(_) | ExprKind::Field { .. } => match self.path_ref(e) {
+                Ref::Type(TypeTarget::Opaque) | Ref::Value | Ref::Error => {}
+                Ref::Type(_) => {
+                    self.report(
+                        diag("X0175", e.pos, "这里需要一个值，写的却是类型")
+                            .hint("记录要写成 `类型 { 字段: 值 }`；选择的分支写成 `类型.分支`"),
+                    );
+                }
+                Ref::Module(_) => {
+                    self.report(diag("X0175", e.pos, "这里需要一个值，写的却是模块").hint("模块里的声明写成 `模块称呼.名字`"));
+                }
+            },
+            ExprKind::Paren(x) | ExprKind::Do(x) => self.expr(x),
+            ExprKind::Unary { operand, .. } => self.expr(operand),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            ExprKind::List(xs) => {
+                for x in xs {
+                    self.expr(x);
+                }
+            }
+            ExprKind::Record { ty, fields } => {
+                self.record_lit(ty, fields);
+                for (_, v) in fields {
+                    self.expr(v);
+                }
+            }
+            ExprKind::Lambda { params, body } => {
+                self.push();
+                for p in params {
+                    self.bind(p, None);
+                }
+                self.expr(body);
+                self.pop();
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr(scrutinee);
+                for arm in arms {
+                    self.push();
+                    self.pattern(&arm.pat);
+                    match &arm.body {
+                        ArmBody::Expr(x) => self.expr(x),
+                        ArmBody::Block(b) => self.block(b),
+                    }
+                    self.pop();
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr(callee);
+                for a in args {
+                    self.expr(&a.value);
+                }
+            }
+            ExprKind::Index { base, args } => {
+                self.expr(base);
+                for a in args {
+                    match &a.kind {
+                        ExprKind::Name(n) if is_upper(n) => {
+                            self.type_path(&[Ident { name: n.clone(), pos: a.pos }]);
+                        }
+                        _ => self.expr(a),
+                    }
+                }
+            }
+            ExprKind::Try { inner, context } => {
+                self.expr(inner);
+                if let Some(c) = context {
+                    self.expr(c);
+                }
+            }
+            ExprKind::Pay { call, within } => {
+                self.expr(call);
+                for x in within {
+                    self.expr(x);
+                }
+            }
+            ExprKind::Together(items) => {
+                for (_, x) in items {
+                    self.expr(x);
+                }
+            }
+            ExprKind::TogetherFor { var, iter, limit, body } => {
+                self.expr(iter);
+                if let Some(l) = limit {
+                    self.expr(l);
+                }
+                self.push();
+                self.bind(var, None);
+                self.expr(body);
+                self.pop();
+            }
+        }
+    }
+
+    fn record_lit(&mut self, ty: &[Ident], fields: &[(Ident, Expr)]) {
+        let Some(target) = self.type_path(ty) else { return };
+        let shown = ty.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
+        let pos = ty[0].pos;
+        match target {
+            TypeTarget::Opaque => {}
+            TypeTarget::Def(_, d) => {
+                let ItemKind::Record(r) = item_of(self.w, &d) else {
+                    self.report(diag("X0175", pos, format!("`{shown}` 是{}，不是记录，不能写成 `{shown} {{ ... }}`", d.kind.label())));
+                    return;
+                };
+                let names: Vec<String> = r.fields.iter().map(|f| f.name.name.clone()).collect();
+                for (id, _) in fields {
+                    if !names.contains(&id.name) {
+                        let mut dg = diag("X0170", id.pos, format!("记录 `{shown}` 没有叫 `{}` 的字段", id.name));
+                        if let Some(h) = suggest(&id.name, &names) {
+                            dg = dg.hint(format!("是不是想写 `{h}`？")).fix(Fix {
+                                line: id.pos.line,
+                                col: id.pos.col,
+                                len: id.name.chars().count() as u32,
+                                replace: h,
+                            });
+                        }
+                        self.report(dg);
+                    }
+                }
+            }
+            TypeTarget::Prelude | TypeTarget::Generic => {
+                self.report(diag("X0175", pos, format!("`{shown}` 不是记录，不能写成 `{shown} {{ ... }}`")));
+            }
+        }
+    }
+
+    fn pattern(&mut self, p: &'w Pattern) {
+        match p {
+            Pattern::Wild(_) => {}
+            Pattern::Lit(e) => self.expr(e),
+            Pattern::Name { path, args } => {
+                if path.len() == 1 {
+                    let id = &path[0];
+                    if args.is_some() || self.variants.contains(&id.name) {
+                        if !self.variants.contains(&id.name) {
+                            let cands: Vec<String> = self.variants.iter().cloned().collect();
+                            let mut dg = diag("X0170", id.pos, format!("没有叫 `{}` 的分支", id.name));
+                            if let Some(h) = suggest(&id.name, &cands) {
+                                dg = dg.hint(format!("是不是想写 `{h}`？")).fix(Fix {
+                                    line: id.pos.line,
+                                    col: id.pos.col,
+                                    len: id.name.chars().count() as u32,
+                                    replace: h,
+                                });
+                            }
+                            self.report(dg);
+                        }
+                    } else {
+                        self.bind(id, Some("匹配里的绑定"));
+                    }
+                } else {
+                    let (ty, last) = path.split_at(path.len() - 1);
+                    let last = &last[0];
+                    if let Some(target) = self.type_path(ty) {
+                        let shown = ty.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
+                        match target {
+                            TypeTarget::Def(_, d) => match item_of(self.w, &d) {
+                                ItemKind::Choice(c) => {
+                                    if !c.variants.iter().any(|v| v.name.name == last.name) {
+                                        self.report(diag("X0170", last.pos, format!("选择 `{shown}` 没有叫 `{}` 的分支", last.name)));
+                                    }
+                                }
+                                _ => self.report(diag("X0175", ty[0].pos, format!("`{shown}` 不是选择，没有分支"))),
+                            },
+                            TypeTarget::Generic => self.report(diag("X0175", ty[0].pos, format!("`{shown}` 不是选择，没有分支"))),
+                            TypeTarget::Prelude | TypeTarget::Opaque => {}
+                        }
+                    }
+                }
+                if let Some(args) = args {
+                    for a in args {
+                        self.pattern(a);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 在候选名字里找拼写最接近的一个：大小写风格相同，编辑距离不超过名字长度的三分之一（至少 1）。
+fn suggest(name: &str, cands: &[String]) -> Option<String> {
+    let limit = (name.chars().count() / 3).max(1);
+    let mut best: Option<(usize, &String)> = None;
+    let mut tie = false;
+    for c in cands {
+        if c == name || is_upper(c) != is_upper(name) {
+            continue;
+        }
+        let d = edit_distance(name, c);
+        if d > limit {
+            continue;
+        }
+        match best {
+            Some((bd, bc)) if d > bd || (d == bd && bc == c) => {}
+            Some((bd, _)) if d == bd => tie = true,
+            _ => {
+                best = Some((d, c));
+                tie = false;
+            }
+        }
+    }
+    match best {
+        Some((_, c)) if !tie => Some(c.clone()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions() {
+        let c = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(suggest("lenght", &c(&["length", "width"])), Some("length".into()));
+        assert_eq!(suggest("Piont", &c(&["Point", "point"])), Some("Point".into()));
+        assert_eq!(suggest("ab", &c(&["xy"])), None);
+        assert_eq!(suggest("cat", &c(&["bat", "hat"])), None);
+    }
+}

@@ -1,9 +1,16 @@
 // Result、?、else、match 与类型转换。
+use std.fs
+use std.text
 
 /// 读取配置时可能出现的错误。
 pub choice ReadErr {
     not_found(path: String)
     no_permission
+}
+
+/// 解析配置时可能出现的错误。
+pub choice ParseErr {
+    bad_line(line: U32)
 }
 
 /// 配置。
@@ -15,6 +22,11 @@ pub record Config {
 /// 用户编号，不能和普通整数混用。
 pub distinct UserId = U64
 
+/// 名单为空。
+choice NameErr {
+    empty
+}
+
 /// 一个图形。
 choice Shape {
     circle(radius: F64)
@@ -23,14 +35,21 @@ choice Shape {
 }
 
 fn load_config(path: String) -> Result[Config, ReadErr | ParseErr] {
-    const text = read_file(path)?
-    const config = parse(text)?
+    const content = fs.read_file(path)?
+    const config = parse(content)?
     return ok(config)
 }
 
-fn first_name(names: List[String]) -> Result[String, Empty] {
+fn parse(content: String) -> Result[Config, ParseErr] {
+    if content == "" {
+        return err(ParseErr.bad_line(line: 1))
+    }
+    return ok(Config { name: content, level: 0 })
+}
+
+fn first_name(names: List[String]) -> Result[String, NameErr] {
     const first = names.get(0) else {
-        return err(Empty)
+        return err(NameErr.empty)
     }
     return ok(first)
 }
@@ -39,6 +58,14 @@ fn start_up(path: String) -> Result[Config, ReadErr | ParseErr] {
     const config = load_config(path) ? "启动时读取配置"
     log("配置 \{config.name} 已读取")
     return ok(config)
+}
+
+fn start(config: Config) {
+    log("以 \{config.name} 启动")
+}
+
+fn create_default(path: String) {
+    log("在 \{path} 创建默认配置")
 }
 
 fn handle(path: String) {
@@ -64,10 +91,16 @@ fn convert(x: F64) -> Result[U8, RangeErr] {
     const big: I64 = widen(small)
     const back: U8 = narrow[U8](big)?
     const n: I64 = round(x: x)?
-    const parsed = parse_int(text: "42") else |e| {
-        return err(e)
-    }
+    log("\{big} 取整得到 \{n}")
     return ok(back)
+}
+
+fn level_of(s: String) -> I64 {
+    const parsed = text.parse_int(s) else |e| {
+        log("\{s} 不是整数：\{e}")
+        return 0
+    }
+    return parsed
 }
 
 /// 返回列表里最大的元素。

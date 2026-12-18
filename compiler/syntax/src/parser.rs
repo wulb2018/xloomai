@@ -16,10 +16,18 @@ pub struct Parser {
     pub(crate) i: usize,
     pub(crate) diags: Vec<Diag>,
     pub(crate) trial_depth: u32,
+    /// 正在分析的是不是测试文件（`_test.x`）。
+    pub(crate) test_file: bool,
+    /// 在几层 `test` 块里（`expect` 只能写在里面）。
+    pub(crate) test_depth: u32,
+    /// 在几层语句块里（`together` 只能写在里面）。
+    pub(crate) block_depth: u32,
 }
 
-pub fn parse(tokens: Vec<Token>) -> (File, Vec<Diag>) {
+/// `test_file`：是不是测试文件（文件名以 `_test.x` 结尾），只有测试文件能写 `test` 块。
+pub fn parse(tokens: Vec<Token>, test_file: bool) -> (File, Vec<Diag>) {
     let mut p = Parser::new(tokens);
+    p.test_file = test_file;
     let file = p.file();
     (file, p.diags)
 }
@@ -60,6 +68,11 @@ fn to_camel(s: &str) -> String {
         .collect()
 }
 
+/// 诊断里用的类型名：取第一项路径的最后一段，例如 `Stack[T]` → `Stack`。
+fn type_label(ty: &Type) -> String {
+    ty.terms.first().and_then(|t| t.path.last()).map(|i| i.name.clone()).unwrap_or_default()
+}
+
 /// 能放在 `set` / `<~` 左边的表达式：变量、字段、下标。
 pub fn is_place(e: &Expr) -> bool {
     match &e.kind {
@@ -71,7 +84,7 @@ pub fn is_place(e: &Expr) -> bool {
 
 impl Parser {
     pub(crate) fn new(toks: Vec<Token>) -> Self {
-        Parser { toks, i: 0, diags: Vec::new(), trial_depth: 0 }
+        Parser { toks, i: 0, diags: Vec::new(), trial_depth: 0, test_file: false, test_depth: 0, block_depth: 0 }
     }
 
     // ---------- 基础操作 ----------
@@ -278,7 +291,7 @@ impl Parser {
 
     // ---------- 文档注释 ----------
 
-    fn docs(&mut self) -> Option<Doc> {
+    pub(crate) fn docs(&mut self) -> Option<Doc> {
         let mut lines = Vec::new();
         let mut pos = None;
         while let Tok::Doc(text) = self.peek().clone() {
@@ -292,7 +305,7 @@ impl Parser {
         pos.map(|pos| Doc { lines, pos })
     }
 
-    fn dangling_doc(&mut self, doc: &Option<Doc>) {
+    pub(crate) fn dangling_doc(&mut self, doc: &Option<Doc>) {
         if let Some(d) = doc {
             self.error(
                 Diag::new("X0903", d.pos.line, d.pos.col, "文档注释后面必须紧跟一个声明")
@@ -405,7 +418,20 @@ impl Parser {
             Tok::Kw(Kw::Fn) => ItemKind::Fn(self.fn_decl()?),
             Tok::Kw(Kw::Act) => ItemKind::Act(self.act_decl()?),
             Tok::Kw(Kw::Const) => ItemKind::Const(self.const_decl(false)?),
-            _ => return self.fail("声明（strand、interface、record、choice、distinct、membrane、fn、act、const）"),
+            Tok::Kw(Kw::Test) => {
+                if public {
+                    self.error(Diag::new("X0020", pos.line, pos.col, "`test` 前面不能加 `pub`").hint("测试不对外公开，去掉 pub"));
+                }
+                if !self.test_file {
+                    let t = self.pos();
+                    self.error(
+                        Diag::new("X0026", t.line, t.col, "`test` 只能写在测试文件里")
+                            .hint("测试文件的文件名以 _test.x 结尾，例如 shapes_test.x"),
+                    );
+                }
+                ItemKind::Test(self.test_decl()?)
+            }
+            _ => return self.fail("声明（strand、interface、record、choice、distinct、membrane、fn、act、const、test）"),
         };
         self.expect_nl()?;
         let (label, must) = match &kind {
@@ -415,15 +441,26 @@ impl Parser {
             ItemKind::Record(x) => (format!("公开的记录 {} ", x.name.name), public),
             ItemKind::Choice(x) => (format!("公开的选择 {} ", x.name.name), public),
             ItemKind::Distinct(x) => (format!("公开的类型 {} ", x.name.name), public),
-            ItemKind::Fn(x) => (format!("公开的函数 {} ", x.sig.name.name), public),
+            ItemKind::Fn(x) => match &x.owner {
+                Some(FnOwner::Receiver { ty, .. }) => (format!("公开的方法 {}.{} ", type_label(ty), x.sig.name.name), public),
+                Some(FnOwner::Type(t)) => (format!("公开的函数 {}.{} ", t.name, x.sig.name.name), public),
+                None => (format!("公开的函数 {} ", x.sig.name.name), public),
+            },
             ItemKind::Act(x) => (format!("公开的操作 {} ", x.sig.name.name), public),
             ItemKind::Const(x) => (format!("公开的常量 {} ", x.name.name), public),
+            ItemKind::Test(_) => (String::new(), false),
         };
         if must {
             self.require_doc(&doc, pos, &label);
         }
         match &kind {
-            ItemKind::Fn(f) => self.check_param_docs(&doc, &f.sig.params),
+            ItemKind::Fn(f) => {
+                let mut params = f.sig.params.clone();
+                if let Some(FnOwner::Receiver { name, ty, .. }) = &f.owner {
+                    params.push(Param { name: name.clone(), ty: ty.clone() });
+                }
+                self.check_param_docs(&doc, &params)
+            }
             ItemKind::Act(a) => self.check_param_docs(&doc, &a.sig.params),
             _ => {}
         }
@@ -534,6 +571,12 @@ impl Parser {
             Tok::Kw(Kw::During) => MemberKind::During(self.during()?),
             Tok::Kw(Kw::Fn) => {
                 let f = self.fn_decl()?;
+                if f.owner.is_some() {
+                    self.error(
+                        Diag::new("X0025", pos.line, pos.col, "方法和类型上的函数只能写在文件顶层，不能写在线里")
+                            .hint("线里的 fn 本来就属于这根线，去掉接收者；要给类型加方法，移到文件顶层"),
+                    );
+                }
                 self.check_param_docs(&doc, &f.sig.params);
                 MemberKind::Fn(f)
             }
@@ -557,6 +600,13 @@ impl Parser {
                 let body = self.block()?;
                 MemberKind::Migrate(Migrate { from, binding, body })
             }
+            Tok::Kw(Kw::Test) => {
+                self.error(
+                    Diag::new("X0026", pos.line, pos.col, "`test` 只能写在测试文件的顶层，不能写在线里")
+                        .hint("把它移到文件名以 _test.x 结尾的文件里，写在最外层"),
+                );
+                return Err(());
+            }
             _ => return self.fail("线的成员（need、give、keep、var、const、weave、during、fn、act、tool、migrate）"),
         };
         self.expect_nl()?;
@@ -578,7 +628,20 @@ impl Parser {
                 let pos = self.pos();
                 let start = self.i;
                 let sig = match self.peek() {
-                    Tok::Kw(Kw::Fn) => self.fn_sig().map(Sig::Fn),
+                    Tok::Kw(Kw::Fn) => {
+                        self.bump();
+                        match self.fn_owner() {
+                            Ok(Some(_)) => {
+                                self.error(
+                                    Diag::new("X0025", pos.line, pos.col, "接口里只能写函数签名，不能写方法或类型上的函数")
+                                        .hint("去掉 fn 后面的接收者或类型名"),
+                                );
+                                self.fn_sig_rest().map(Sig::Fn)
+                            }
+                            Ok(None) => self.fn_sig_rest().map(Sig::Fn),
+                            Err(()) => Err(()),
+                        }
+                    }
                     Tok::Kw(Kw::Act) => self.act_sig().map(Sig::Act),
                     _ => self.fail("接口成员（fn 或 act 的签名）"),
                 };
@@ -817,8 +880,26 @@ impl Parser {
         }
     }
 
-    fn fn_sig(&mut self) -> PResult<FnSig> {
-        self.bump();
+    /// `fn` 之后、函数名之前：`(接收者: 类型)` 或 `类型名.`。
+    fn fn_owner(&mut self) -> PResult<Option<FnOwner>> {
+        if self.eat_p(P::LParen) {
+            let mutable = self.eat_kw(Kw::Var);
+            let name = self.value_name("接收者")?;
+            self.expect_p(P::Colon, " `:`（接收者必须写类型）")?;
+            let ty = self.type_()?;
+            self.expect_p(P::RParen, " `)`")?;
+            return Ok(Some(FnOwner::Receiver { name, ty, mutable }));
+        }
+        if matches!(self.peek(), Tok::Ident(_)) && *self.peek_n(1) == Tok::P(P::Dot) {
+            let ty = self.type_name("类型")?;
+            self.bump();
+            return Ok(Some(FnOwner::Type(ty)));
+        }
+        Ok(None)
+    }
+
+    /// 函数签名中函数名及其后的部分（`fn` 和所属类型已经读过）。
+    fn fn_sig_rest(&mut self) -> PResult<FnSig> {
         let name = self.value_name("函数")?;
         let generics = self.generics()?;
         let params = self.params()?;
@@ -828,9 +909,41 @@ impl Parser {
     }
 
     fn fn_decl(&mut self) -> PResult<FnDecl> {
-        let sig = self.fn_sig()?;
+        self.bump();
+        let owner = self.fn_owner()?;
+        let sig = self.fn_sig_rest()?;
         let body = self.block()?;
-        Ok(FnDecl { sig, body })
+        Ok(FnDecl { owner, sig, body })
+    }
+
+    fn test_decl(&mut self) -> PResult<TestDecl> {
+        self.bump();
+        let t = self.cur().clone();
+        let desc = match &t.tok {
+            Tok::Str(parts) => {
+                let mut s = String::new();
+                for part in parts {
+                    match part {
+                        crate::token::StrPart::Lit(x) => s.push_str(x),
+                        crate::token::StrPart::Interp { .. } => {
+                            self.error(Diag::new("X0020", t.line, t.col, "测试的说明不能含插值").hint("写成普通的字符串"));
+                            return Err(());
+                        }
+                    }
+                }
+                if s.is_empty() {
+                    self.error(Diag::new("X0020", t.line, t.col, "测试的说明不能为空").hint("用一句话说明这个测试检查什么"));
+                    return Err(());
+                }
+                self.bump();
+                s
+            }
+            _ => return self.fail("测试的说明（字符串）"),
+        };
+        self.test_depth += 1;
+        let body = self.block();
+        self.test_depth -= 1;
+        Ok(TestDecl { desc, body: body? })
     }
 
     fn act_sig(&mut self) -> PResult<ActSig> {
@@ -929,6 +1042,16 @@ impl Parser {
         while self.eat_p(P::Dot) {
             path.push(self.ident("类型")?);
         }
+        // 类型路径的最后一段是类型名，必须是 UpperCamel（5.10）；前面几段是模块名。
+        let last = path.last().expect("路径至少有一段");
+        if !is_upper_camel(&last.name) {
+            let (name, pos) = (last.name.clone(), last.pos);
+            self.error(
+                Diag::new("X0101", pos.line, pos.col, format!("类型名 `{name}` 必须是 UpperCamel"))
+                    .hint(format!("改成 `{}`；类型路径的最后一段是类型名，前面几段是模块名", to_camel(&name)))
+                    .fix(Fix { line: pos.line, col: pos.col, len: name.chars().count() as u32, replace: to_camel(&name) }),
+            );
+        }
         let mut args = Vec::new();
         if self.eat_p(P::LBracket) {
             loop {
@@ -988,6 +1111,13 @@ impl Parser {
 
     /// `tool_top`：这是工具体的顶层，允许 `draft` / `apply`。
     fn block_with(&mut self, tool_top: bool) -> PResult<Block> {
+        self.block_depth += 1;
+        let r = self.block_inner(tool_top);
+        self.block_depth -= 1;
+        r
+    }
+
+    fn block_inner(&mut self, tool_top: bool) -> PResult<Block> {
         let pos = self.pos();
         let mut stmts = Vec::new();
         if self.body_open()? {
@@ -1089,6 +1219,16 @@ impl Parser {
                 }
                 self.bump();
                 StmtKind::Require(self.expr()?)
+            }
+            Tok::Kw(Kw::Expect) => {
+                if self.test_depth == 0 {
+                    self.error(
+                        Diag::new("X0027", pos.line, pos.col, "`expect` 只能写在 `test` 块里")
+                            .hint("普通代码里的检查用 if；trial 块里用 require"),
+                    );
+                }
+                self.bump();
+                StmtKind::Expect(self.expr()?)
             }
             Tok::Kw(Kw::Wait) => {
                 self.bump();

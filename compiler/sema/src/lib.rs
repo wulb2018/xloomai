@@ -1,0 +1,210 @@
+//! X 语言语义分析。目前实现的是 M2 的前半部分：包与模块、`use`、名字解析。
+//!
+//! 规范见仓库的 `spec/modules.md`。类型检查（M2 的后半部分）以后加在这里。
+
+pub mod load;
+pub mod pack;
+pub mod prelude;
+pub mod resolve;
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use x_syntax::Diag;
+
+use load::{FileId, PkgId, World};
+
+/// 一条诊断和它所在的文件。
+#[derive(Debug, Clone)]
+pub struct FileDiag {
+    /// 规范化后的绝对路径。
+    pub path: PathBuf,
+    /// 显示用的路径。
+    pub file: String,
+    pub diag: Diag,
+}
+
+pub struct Report {
+    /// 检查了多少个 `.x` 文件。
+    pub files: usize,
+    /// 按文件、行、列排序。
+    pub diags: Vec<FileDiag>,
+    /// 读不了的文件（不存在、不是 UTF-8 等）。
+    pub io_errors: Vec<String>,
+}
+
+fn hidden(p: &Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'))
+}
+
+fn walk(dir: &Path, xs: &mut BTreeSet<PathBuf>, packs: &mut BTreeSet<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = load::normalize(&e.path());
+        if p.is_dir() {
+            if !hidden(&p) {
+                walk(&p, xs, packs);
+            }
+        } else if p.extension().is_some_and(|x| x == "x") {
+            xs.insert(p);
+        } else if p.file_name().is_some_and(|n| n == "x.pack") {
+            packs.insert(p);
+        }
+    }
+}
+
+/// 检查一组文件和目录（`x check`）。目录递归查找 `.x` 文件和 `x.pack`。
+///
+/// 包里的文件会连同整个包和它的依赖一起读入；只报告选中的文件里的诊断。
+pub fn check_paths(paths: &[&str]) -> Result<Report, String> {
+    let mut w = World::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut explicit: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut xs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut packs: BTreeSet<PathBuf> = BTreeSet::new();
+    for p in paths {
+        let abs = w.abs(Path::new(p));
+        if abs.is_dir() {
+            walk(&abs, &mut xs, &mut packs);
+            dirs.push(abs);
+        } else if abs.is_file() {
+            explicit.insert(abs.clone());
+            xs.insert(abs);
+        } else {
+            return Err(format!("{p}: 文件或目录不存在"));
+        }
+    }
+
+    for x in &xs {
+        if let Some(root) = World::find_pack_root(x) {
+            w.load_package(&root);
+        }
+        if w.file_id(x).is_none() {
+            w.load_single(x);
+        }
+    }
+    for p in &packs {
+        if let Some(root) = p.parent() {
+            w.load_package(root);
+        }
+    }
+
+    analyze(&mut w);
+
+    let selected = |path: &Path| explicit.contains(path) || dirs.iter().any(|d| path.starts_with(d));
+    let mut diags = Vec::new();
+    let mut io_errors = Vec::new();
+    let mut touched: BTreeSet<PkgId> = BTreeSet::new();
+    for f in &w.files {
+        if !selected(&f.path) {
+            continue;
+        }
+        if let Some(pk) = w.modules[f.module].pkg {
+            touched.insert(pk);
+        }
+        if let Some(e) = &f.io_error {
+            io_errors.push(e.clone());
+        }
+        for d in &f.diags {
+            diags.push(FileDiag { path: f.path.clone(), file: f.disp.clone(), diag: d.clone() });
+        }
+    }
+    for (id, pk) in w.packages.iter().enumerate() {
+        if touched.contains(&id) || selected(&pk.pack_path) {
+            for d in &pk.pack_diags {
+                diags.push(FileDiag { path: pk.pack_path.clone(), file: pk.pack_disp.clone(), diag: d.clone() });
+            }
+        }
+    }
+    // 只检查包里的某个文件时，包里别的文件的语法错误也要报：有它们在，整个包都不做名字解析
+    // （spec/modules.md 第 6 节），不报出来的话，用户会误以为名字都没问题。
+    for &id in &touched {
+        for &m in w.packages[id].modules.values() {
+            for &f in &w.modules[m].files {
+                let file = &w.files[f];
+                if selected(&file.path) || !(file.syntax_errors || file.io_error.is_some()) {
+                    continue;
+                }
+                if let Some(e) = &file.io_error {
+                    io_errors.push(e.clone());
+                }
+                for d in &file.diags {
+                    diags.push(FileDiag { path: file.path.clone(), file: file.disp.clone(), diag: d.clone() });
+                }
+            }
+        }
+    }
+    diags.sort_by(|a, b| (&a.file, a.diag.line, a.diag.col).cmp(&(&b.file, b.diag.line, b.diag.col)));
+    Ok(Report { files: xs.len(), diags, io_errors })
+}
+
+/// 对读入的所有包和单文件模块做名字解析，把诊断追加到各个文件上。
+fn analyze(w: &mut World) {
+    // 包本身干净：所有文件都读得出、没有语法错误，包清单没有问题，依赖也都干净。
+    let mut clean: HashMap<PkgId, bool> = HashMap::new();
+    fn pkg_clean(w: &World, p: PkgId, memo: &mut HashMap<PkgId, bool>) -> bool {
+        if let Some(&c) = memo.get(&p) {
+            return c;
+        }
+        memo.insert(p, false);
+        let pk = &w.packages[p];
+        let own = pk.pack_diags.is_empty()
+            && pk.modules.values().all(|&m| w.modules[m].files.iter().all(|&f| file_clean(w, f)));
+        let c = own && pk.deps.iter().all(|d| pkg_clean(w, d.pkg, memo));
+        memo.insert(p, c);
+        c
+    }
+    fn file_clean(w: &World, f: FileId) -> bool {
+        let file = &w.files[f];
+        file.io_error.is_none() && !file.syntax_errors && file.ast.is_some()
+    }
+
+    let mut tables: Vec<Option<resolve::ModTable>> = Vec::with_capacity(w.modules.len());
+    let mut out: Vec<(FileId, Diag)> = Vec::new();
+    for m in 0..w.modules.len() {
+        let ok = match w.modules[m].pkg {
+            Some(p) => pkg_clean(w, p, &mut clean),
+            None => w.modules[m].files.iter().all(|&f| file_clean(w, f)),
+        };
+        tables.push(ok.then(|| resolve::build_table(w, m, &mut out)));
+    }
+    for m in 0..w.modules.len() {
+        if tables[m].is_none() {
+            continue;
+        }
+        for &f in &w.modules[m].files {
+            for d in resolve::resolve_file(w, &tables, f) {
+                out.push((f, d));
+            }
+        }
+    }
+    for (f, d) in out {
+        w.files[f].diags.push(d);
+    }
+
+    // 依赖本身有错误时，在依赖它的包的 x.pack 上说明（spec/modules.md 1.4）。
+    let counts: Vec<usize> = (0..w.packages.len())
+        .map(|p| {
+            let pk = &w.packages[p];
+            pk.pack_diags.len()
+                + pk.modules.values().flat_map(|&m| &w.modules[m].files).map(|&f| w.files[f].diags.len() + usize::from(w.files[f].io_error.is_some())).sum::<usize>()
+        })
+        .collect();
+    for p in 0..w.packages.len() {
+        let extra: Vec<Diag> = w.packages[p]
+            .deps
+            .iter()
+            .filter(|d| counts[d.pkg] > 0)
+            .map(|d| {
+                Diag::new("X0151", d.line, 1, format!("依赖 `{}` 本身有 {} 个错误", d.name, counts[d.pkg]))
+                    .hint(format!("先修好它：x check {}", w.disp(&w.packages[d.pkg].root)))
+            })
+            .collect();
+        w.packages[p].pack_diags.extend(extra);
+    }
+}
+
+/// 把命令行给的路径换成规范化的绝对路径（与诊断里的 `path` 一致）。
+pub fn abs_path(p: &Path) -> PathBuf {
+    World::new().abs(p)
+}

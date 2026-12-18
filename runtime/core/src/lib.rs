@@ -1,0 +1,38 @@
+//! X 运行时。
+//!
+//! 把论文《A Programming Paradigm for Spatiotemporal Composability》的演算落到原生代码上：
+//! - [`runtime`]：线的生命周期状态机（论文第 4.2 节、算法 4/5）、效应账本、依赖表；
+//! - [`region`]：每根线一块内存区，卸载时整块回收；
+//! - [`mapper`]：默认 PE 镜像映射器，拒绝 DllMain，调用 ABI 入口读取描述符；
+//! - [`loader`]：系统加载器（LoadLibrary）对照实现，并核实镜像确实解除了映射；
+//! - [`guard`]：故障隔离，线里的 panic / 硬件异常只让该线失败，进程照常；
+//! - [`tools`]：工具表，注销时等待在途调用结束，保证不会调用已卸载的代码；
+//! - [`desk`]：草稿台，offer 先出草稿，凭一次性许可提交，换代或目标变化时显式报告。
+//!
+//! 目前只支持 Windows x64 MSVC。镜像运行在宿主进程内，仅加载可信的原生代码。
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+compile_error!("x_runtime 目前只支持 Windows x64 MSVC");
+
+pub mod desk;
+pub mod guard;
+pub mod iface;
+pub mod loader;
+pub mod mapper;
+pub mod region;
+pub mod runtime;
+mod sync;
+pub mod tools;
+pub mod wake;
+mod win;
+
+pub use desk::{CommitError, Desk, Permit, Preview};
+pub use loader::LoaderKind;
+pub use runtime::{Catalog, Change, Event, Runtime, State, StrandId};
+pub use tools::{CallError, ToolRef};
+pub use x_execution::{Branch, Budget, Effects, GroupError, OverBudget, QueueError};
+
+/// 当前进程的私有提交内存（字节），用于检查反复加载卸载后是否增长。
+pub fn private_bytes() -> usize {
+    win::private_bytes()
+}

@@ -1,0 +1,312 @@
+//! 读入源文件，组成包和模块（spec/modules.md 第 1 节）。
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+
+use x_syntax::{ast, Diag};
+
+use crate::pack::{self, SemVer, Source};
+
+pub type FileId = usize;
+pub type ModId = usize;
+pub type PkgId = usize;
+
+pub struct SrcFile {
+    /// 规范化后的绝对路径。
+    pub path: PathBuf,
+    /// 显示用的路径：在当前目录下时是相对路径，分隔符一律是 `/`。
+    pub disp: String,
+    pub test: bool,
+    pub ast: Option<ast::File>,
+    /// 语法诊断，之后追加语义诊断。
+    pub diags: Vec<Diag>,
+    pub syntax_errors: bool,
+    pub io_error: Option<String>,
+    pub module: ModId,
+}
+
+pub struct Module {
+    /// 模块全名，例如 `photo_tools.shapes`；单文件模块是文件名（不含 `.x`）。
+    pub name: String,
+    pub pkg: Option<PkgId>,
+    pub files: Vec<FileId>,
+}
+
+pub struct DepLink {
+    pub name: String,
+    pub pkg: PkgId,
+    pub line: u32,
+}
+
+pub struct Package {
+    pub name: String,
+    pub version: SemVer,
+    pub root: PathBuf,
+    pub pack_path: PathBuf,
+    pub pack_disp: String,
+    pub pack_diags: Vec<Diag>,
+    pub deps: Vec<DepLink>,
+    /// 包根到模块目录的各级目录名 → 模块。
+    pub modules: HashMap<Vec<String>, ModId>,
+}
+
+pub struct World {
+    pub cwd: PathBuf,
+    pub files: Vec<SrcFile>,
+    pub modules: Vec<Module>,
+    pub packages: Vec<Package>,
+    pkg_by_root: HashMap<PathBuf, PkgId>,
+    file_by_path: HashMap<PathBuf, FileId>,
+    loading: Vec<PathBuf>,
+}
+
+/// 按词法规范化路径：去掉 `.`，消掉 `..`。不访问文件系统，也不解析符号链接。
+pub fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+pub fn is_snake(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn hidden(p: &Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'))
+}
+
+impl World {
+    pub fn new() -> World {
+        let cwd = std::env::current_dir().map(|p| normalize(&p)).unwrap_or_default();
+        World {
+            cwd,
+            files: Vec::new(),
+            modules: Vec::new(),
+            packages: Vec::new(),
+            pkg_by_root: HashMap::new(),
+            file_by_path: HashMap::new(),
+            loading: Vec::new(),
+        }
+    }
+
+    pub fn abs(&self, p: &Path) -> PathBuf {
+        normalize(&self.cwd.join(p))
+    }
+
+    pub fn disp(&self, abs: &Path) -> String {
+        let shown = abs.strip_prefix(&self.cwd).unwrap_or(abs);
+        let s = shown.to_string_lossy().replace('\\', "/");
+        if s.is_empty() {
+            ".".into()
+        } else {
+            s
+        }
+    }
+
+    pub fn file_id(&self, abs: &Path) -> Option<FileId> {
+        self.file_by_path.get(abs).copied()
+    }
+
+    pub fn pkg_id(&self, root: &Path) -> Option<PkgId> {
+        self.pkg_by_root.get(root).copied()
+    }
+
+    /// 从文件所在目录往上找 `x.pack`，返回包的根目录。
+    pub fn find_pack_root(abs_file: &Path) -> Option<PathBuf> {
+        let mut dir = abs_file.parent();
+        while let Some(d) = dir {
+            if d.join("x.pack").is_file() {
+                return Some(d.to_path_buf());
+            }
+            dir = d.parent();
+        }
+        None
+    }
+
+    fn add_file(&mut self, abs: PathBuf, module: ModId) -> FileId {
+        let disp = self.disp(&abs);
+        let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let test = x_syntax::is_test_file(&name);
+        let mut file =
+            SrcFile { path: abs.clone(), disp, test, ast: None, diags: Vec::new(), syntax_errors: false, io_error: None, module };
+        match std::fs::read(&abs) {
+            Err(e) => file.io_error = Some(format!("{}: 无法读取：{e}", file.disp)),
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Err(_) => file.io_error = Some(format!("{}: 不是有效的 UTF-8 文本", file.disp)),
+                Ok(src) => {
+                    let parsed = x_syntax::parse_source_as(&src, test);
+                    file.syntax_errors = !parsed.diags.is_empty();
+                    file.diags = parsed.diags;
+                    file.ast = parsed.file;
+                }
+            },
+        }
+        let id = self.files.len();
+        self.files.push(file);
+        self.file_by_path.insert(abs, id);
+        id
+    }
+
+    /// 读入一个不在任何包里的文件，它自己是一个模块。
+    pub fn load_single(&mut self, abs: &Path) -> FileId {
+        if let Some(id) = self.file_id(abs) {
+            return id;
+        }
+        let name = abs.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let m = self.modules.len();
+        self.modules.push(Module { name, pkg: None, files: Vec::new() });
+        let f = self.add_file(abs.to_path_buf(), m);
+        self.modules[m].files.push(f);
+        f
+    }
+
+    /// 读入根目录为 `root` 的包和它的全部依赖。返回 `None` 表示出现了循环依赖。
+    pub fn load_package(&mut self, root: &Path) -> Option<PkgId> {
+        // 先查"正在读入"：包在处理依赖之前就已经登记了，必须先判断是不是绕回了自己。
+        if self.loading.iter().any(|r| r == root) {
+            return None;
+        }
+        if let Some(id) = self.pkg_id(root) {
+            return Some(id);
+        }
+        self.loading.push(root.to_path_buf());
+
+        let pack_path = root.join("x.pack");
+        let pack_disp = self.disp(&pack_path);
+        let (pack, mut pack_diags) = match std::fs::read(&pack_path) {
+            Err(e) => (None, vec![Diag::new("X0150", 1, 1, format!("无法读取包清单：{e}"))]),
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Err(_) => (None, vec![Diag::new("X0150", 1, 1, "包清单不是有效的 UTF-8 文本")]),
+                Ok(src) => pack::parse(&src),
+            },
+        };
+        let fallback = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "pack".into());
+        let (name, version, deps) = match &pack {
+            Some(p) => (p.name.clone(), p.version, p.deps.clone()),
+            None => (fallback, SemVer { major: 0, minor: 0, patch: 0 }, Vec::new()),
+        };
+        let id = self.packages.len();
+        self.packages.push(Package {
+            name: name.clone(),
+            version,
+            root: root.to_path_buf(),
+            pack_path,
+            pack_disp,
+            pack_diags: Vec::new(),
+            deps: Vec::new(),
+            modules: HashMap::new(),
+        });
+        self.pkg_by_root.insert(root.to_path_buf(), id);
+
+        self.walk(id, root, Vec::new());
+
+        let mut links = Vec::new();
+        for d in deps {
+            let path = match &d.source {
+                Source::Git(url) => {
+                    pack_diags.push(
+                        Diag::new("X0151", d.line, 1, format!("依赖 `{}` 来自 git（{url}），目前还不能使用", d.name))
+                            .hint("git 依赖要等包管理（排期表 T2）实现；现在可以先把它放到本地，用 `from path \"...\"` 引入"),
+                    );
+                    continue;
+                }
+                Source::Path(p) => p.clone(),
+            };
+            let dep_root = normalize(&root.join(&path));
+            if !dep_root.join("x.pack").is_file() {
+                pack_diags.push(
+                    Diag::new("X0151", d.line, 1, format!("依赖 `{}` 的路径 `{path}` 下没有 x.pack", d.name))
+                        .hint("路径相对于本包的根目录（x.pack 所在的目录）"),
+                );
+                continue;
+            }
+            let Some(dep) = self.load_package(&dep_root) else {
+                pack_diags.push(
+                    Diag::new("X0152", d.line, 1, format!("依赖 `{}` 又直接或间接地依赖了本包，形成了循环", d.name))
+                        .hint("把两个包共同需要的部分拆成第三个包"),
+                );
+                continue;
+            };
+            let dp = &self.packages[dep];
+            if dp.name != d.name {
+                pack_diags.push(Diag::new(
+                    "X0151",
+                    d.line,
+                    1,
+                    format!("路径 `{path}` 下的包叫 `{}`，不是 `{}`", dp.name, d.name),
+                ));
+                continue;
+            }
+            if let Some(req) = &d.req {
+                if !req.accepts(dp.version) {
+                    pack_diags.push(Diag::new(
+                        "X0151",
+                        d.line,
+                        1,
+                        format!("依赖 `{}` 要求版本 @{}，但找到的是 {}", d.name, req.text, dp.version),
+                    ));
+                    continue;
+                }
+            }
+            links.push(DepLink { name: d.name.clone(), pkg: dep, line: d.line });
+        }
+        let pkg = &mut self.packages[id];
+        pkg.pack_diags = pack_diags;
+        pkg.deps = links;
+        self.loading.pop();
+        Some(id)
+    }
+
+    fn walk(&mut self, pkg: PkgId, dir: &Path, rel: Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        entries.sort();
+        let xs: Vec<PathBuf> =
+            entries.iter().filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "x")).cloned().collect();
+        if !xs.is_empty() {
+            let pname = self.packages[pkg].name.clone();
+            let name = if rel.is_empty() { pname } else { format!("{pname}.{}", rel.join(".")) };
+            let m = self.modules.len();
+            self.modules.push(Module { name, pkg: Some(pkg), files: Vec::new() });
+            for x in xs {
+                let f = self.add_file(normalize(&x), m);
+                self.modules[m].files.push(f);
+            }
+            if let Some(bad) = rel.iter().find(|s| !is_snake(s)) {
+                let first = self.modules[m].files[0];
+                self.files[first].diags.push(
+                    Diag::new("X0153", 1, 1, format!("目录名 `{bad}` 不是 snake_case，不能当模块名"))
+                        .hint("模块的目录名只能用小写字母、数字和下划线，并以小写字母开头"),
+                );
+            }
+            self.packages[pkg].modules.insert(rel.clone(), m);
+        }
+        for sub in entries.iter().filter(|p| p.is_dir()) {
+            if hidden(sub) || sub.join("x.pack").is_file() {
+                continue;
+            }
+            let mut r = rel.clone();
+            r.push(sub.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            self.walk(pkg, sub, r);
+        }
+    }
+}
+
+impl Default for World {
+    fn default() -> Self {
+        World::new()
+    }
+}

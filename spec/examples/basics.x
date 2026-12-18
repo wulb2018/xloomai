@@ -2,6 +2,31 @@
 use std.text
 use std.collections as coll
 
+/// 一个待处理的条目。
+record Item {
+    name: String
+}
+
+/// 调用模型时可能出现的错误。
+choice AskErr {
+    timeout
+    refused
+}
+
+/// 邮件服务。
+interface Mail @1 {
+    /// 发一封邮件，返回邮件编号。
+    fn send(to: String, body: String) -> U64 uses fire
+    /// 撤回一封邮件。
+    fn recall(id: U64) uses fire
+}
+
+/// 会回答问题的模型。
+interface Model @1 {
+    /// 回答一个问题。
+    fn ask(prompt: String) -> Result[String, AskErr] uses pay
+}
+
 fn counting(items: List[Item], paused: Bool) {
     const name = "relight"
     var count: I64 = 0
@@ -11,7 +36,7 @@ fn counting(items: List[Item], paused: Bool) {
     } else if count == 0 {
         log("还没开始")
     } else {
-        log("还好")
+        log("\{name} 还好")
     }
     for item in items {
         log(item.name)
@@ -45,6 +70,9 @@ fn strings() -> String {
         \\WHERE active = 1
     const doubled = parts.map(|p| "\{p}\{p}")
     const pair = coll.pair(left: -1, right: 0xff + 0b1010)
+    log("\{joined} \{c} \{newline} \{escaped}")
+    log(query)
+    log("\{doubled.len()} \{pair.left}")
     return greeting
 }
 
@@ -57,8 +85,8 @@ strand Mailer @1 {
         log("mailer 已织入")
     }
 
-    fn notify(addr: String, text: String) uses fire {
-        fire mail.send(to: addr, body: text)
+    fn notify(addr: String, content: String) uses fire {
+        fire mail.send(to: addr, body: content)
             compensate mail.recall(id: it)
             after quiet
     }

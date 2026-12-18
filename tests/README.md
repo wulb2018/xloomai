@@ -1,6 +1,6 @@
 # 测试规则
 
-开发者（Claude、Codex）不写测试用例，只写**测试范围**；测试员 A、B 按测试范围写用例。协作总规则见 [../AGENTS.md](../AGENTS.md)。
+开发者（Claude、Codex）不写测试用例，只写**测试范围**；测试员 A（Gemini）、测试员 B（Grok）按测试范围写用例。协作总规则见 [../AGENTS.md](../AGENTS.md)。
 
 ## 1　目录
 
@@ -8,6 +8,7 @@
 tests/
 ├── README.md          本文件（Claude 维护）
 ├── scope/             测试范围：<里程碑>-<claude|codex>.md，由开发者写
+├── runner/            运行测试的脚本（Claude 维护），例如 Linux 测试脚本 linux.sh（第 7 节）
 ├── tester_a/          测试员 A 专用，别人不碰
 │   ├── cases/         X 源码用例（.x），用 x cases 运行
 │   ├── tests/         Rust 集成测试（可选），用 cargo test 运行
@@ -36,16 +37,18 @@ tests/tester_a/cases/m1/a06-string/003-bad-escape.x
 ```x
 // case: 字符串里出现不认识的转义 \q
 // stage: syntax
-// expect: error X0003 @ 4
+// expect: error X0003 @ 5
 fn f() {
     const a = "a\qb"
 }
 ```
 
+**测试文件用例：** 文件名以 `_test.x` 结尾的用例（例如 `002-expect-in-for_test.x`）会按测试文件分析，里面才能写 `test` 块（规范 2.1、5.11）。其他用例按普通文件分析。
+
 | 指令 | 含义 |
 |---|---|
 | `// case: 说明` | 必写。一句话说明测什么 |
-| `// stage: 阶段` | 可省略，默认 `syntax`。尚未实现的阶段（如 `sema`）会显示 SKIP，等实现后自动生效 |
+| `// stage: 阶段` | 可省略，默认 `syntax`。见下面的阶段表。尚未实现的阶段会显示 SKIP，等实现后自动生效 |
 | `// expect: ok` | 期望没有任何诊断 |
 | `// expect: error XNNNN @ 行号` | 期望在该行报这个错误码。`@ 行号` 可省略；可以写多行，表示期望多个错误 |
 
@@ -56,6 +59,46 @@ fn f() {
 - `expect: ok` 和 `expect: error` 不能同时出现。
 
 **行号从文件第 1 行算起，包括开头的注释行。** 写完用例先数清楚行号。
+
+阶段表：
+
+| 阶段 | 检查什么 | 状态 |
+|---|---|---|
+| `syntax` | 词法、布局、语法分析（grammar.md） | ✅ 已实现 |
+| `names` | 在 `syntax` 之上，再做包、模块、`use` 和名字解析（modules.md） | ✅ 已实现 |
+| `types` | 类型检查（M2 的后半部分）。旧写法 `sema` 等同于 `types` | 尚未实现，SKIP |
+
+单文件用例按**单文件模块**分析（modules.md 1.2）：同一个目录里的几个用例互相看不见，只能 `use` 标准库。
+
+### 3.1　包用例：测多文件、`use` 和依赖
+
+一个目录里有 `x.pack`，并且 `x.pack` 开头写了 `// case:`，**整个目录算一个用例**。目录里的文件不再各自算用例。
+
+```
+tests/tester_b/cases/m2/d02-use/004-private-item/
+├── x.pack              // case、stage、expect: ok 写在这里
+├── money/money.x       // 模块 shop.money
+└── cart/cart.x         // 模块 shop.cart；它自己的 expect: error 写在它自己开头
+```
+
+```
+// case: 别的模块用了没写 pub 的函数
+// stage: names
+pack shop @1.0.0
+```
+
+```x
+// expect: error X0171 @ 4
+use shop.money
+fn total() -> I64 {
+    return money.helper()
+}
+```
+
+- `// case:` 和 `// stage:` 只写在根目录的 `x.pack` 开头。
+- 每个 `.x` 文件和每个 `x.pack`，各自在开头用 `// expect: error XNNNN @ 行号` 写**它自己**里面期望的错误，行号按它自己的行数算。没写的文件期望没有错误。
+- 整个用例一个错误都不期望时，在根目录的 `x.pack` 里写 `// expect: ok`。
+- 依赖的包放在用例目录里面（例如 `libs/lib/x.pack`），用 `depend lib from path "libs/lib"` 引入。它的 `x.pack` 不写 `// case:`，就不会被当成另一个用例。
 
 ## 4　运行
 
@@ -74,6 +117,15 @@ cargo run -p x -- check 某个文件.x --json
 ```rust
 let parsed = x_syntax::parse_source("fn f() {\n}\n");
 assert!(parsed.diags.is_empty());
+```
+
+要连同名字解析一起检查（和 `x check` 一样），用 `x_sema` 库，需要先在自己的 `Cargo.toml` 的 `[dev-dependencies]` 里加上 `x_sema = { path = "../../compiler/sema" }`：
+
+```rust
+let report = x_sema::check_paths(&["某个目录或文件"]).unwrap();
+for d in &report.diags {
+    println!("{}:{}:{} {}", d.file, d.diag.line, d.diag.col, d.diag.code);
+}
 ```
 
 ```powershell
@@ -105,3 +157,64 @@ cargo test -p tester_a
 - 边界值要测：空的块、空的参数表、只有一个元素、末尾逗号、文件末尾没有换行等。
 - 错误用例要写行号，并且尽量让一个用例只触发一个错误码。
 - 不要复制粘贴大段相同的代码凑数，每个用例都要测一个新的点。
+
+## 7　在 Linux（WSL）上测试
+
+X 要同时支持 Windows 和 Linux。编译器的行为在两个系统上必须完全一致：诊断、行号列号、退出码、`--json` 输出都一样。所以**每个里程碑除了在 Windows 上跑，还要在 Linux 上跑一遍**。本机的 Linux 环境是 WSL 2 里的 Ubuntu。
+
+### 7.1　第一次使用：安装工具链
+
+在 WSL 里装 Rust（只装在 WSL 的用户目录，不需要 `sudo`）。在 PowerShell 里运行：
+
+```powershell
+wsl.exe bash -lc "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
+```
+
+装好后检查：
+
+```powershell
+wsl.exe bash -lc "source ~/.cargo/env && cargo --version && cc --version"
+```
+
+`cc` 是链接器。如果提示找不到，先在 WSL 里装上 `sudo apt install build-essential`。本机已经装好了 Rust 1.100 和 gcc，可以跳过这一步。
+
+### 7.2　运行
+
+在仓库根目录打开 PowerShell，运行：
+
+```powershell
+wsl.exe bash tests/runner/linux.sh
+```
+
+这个脚本依次检查：规范示例（`x check spec/examples`）、两位测试员的全部用例（`x cases`）、全部 Rust 测试（`cargo test`）。全部通过时最后一行是"Linux 上全部通过。"，退出码为 0；有失败时会列出没通过的用例，退出码为 1。
+
+只想跑一部分时，在脚本后面写上 `x` 的参数：
+
+```powershell
+wsl.exe bash tests/runner/linux.sh cases tests/tester_b/cases/g2
+```
+
+```powershell
+wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin-invalid-digit.x --json
+```
+
+已经在 WSL 的终端里时，进入仓库目录（`cd /mnt/e/AI_Projects/claude/Xlang/xloomai.com`）后运行 `bash tests/runner/linux.sh`，效果相同。
+
+### 7.3　脚本做了什么
+
+- 仓库在 Windows 磁盘上（WSL 里路径以 `/mnt/` 开头）时，脚本先把源码复制到 WSL 自己的磁盘 `~/.cache/xloom-linux`，不复制 `target/` 和 `.git/`，然后在那里编译和测试。
+- 这样做有三个原因：WSL 读写 Windows 磁盘很慢；Linux 的编译产物不会混进 Windows 的 `target/`；其他 agent 同时在 Windows 上编译也互不干扰。
+- 每次运行都会重新复制，所以 Windows 上刚改的用例会立即生效，删掉的用例也不会残留。**脚本不会往 Windows 的仓库里写任何东西。**
+- `runtime/` 目前只支持 Windows，所以脚本只编译编译器（`x_syntax`、`x_sema`）、命令行和两位测试员的 crate，不编译整个工作区。在 Linux 上运行 `cargo build --workspace` 会在 `x_runtime` 处失败，这是预期的。
+
+### 7.4　写跨平台的测试
+
+用例和 Rust 测试都要在两个系统上通过。写 Rust 测试时注意：
+
+- **找 `x` 可执行文件**：文件名在 Windows 上是 `x.exe`，在 Linux 上是 `x`（用 `cfg!(windows)` 区分）。位置优先读环境变量 `CARGO_TARGET_DIR`，没有设置时才用 `<仓库>/target/debug/`。
+- **拼路径**用 `Path::join`，不要手写 `\` 或 `/`；比较输出里的路径时，两种分隔符都要接受。
+- **临时文件**放在 `std::env::temp_dir()` 下，不要写死 `C:\` 或 `/tmp`。
+- **换行**：不要假设源码文件是 CRLF 还是 LF。要测换行时，在测试代码里直接写 `\r\n` 或 `\n`。
+- **非 UTF-8 文件名**在两个系统上表现不同，不要用。
+
+在 Windows 上通过、在 Linux 上失败（或者反过来）的用例，照样记进 `FINDINGS.md`，在"实际"一行写明平台，例如"Linux（WSL）上第 5 行报 X0002，Windows 上正常"。

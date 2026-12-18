@@ -20,9 +20,47 @@ dependencies = [
 name = "x"
 version = "0.1.0"
 dependencies = [
+ "x_sema",
  "x_syntax",
+]
+
+[[package]]
+name = "x_abi"
+version = "0.1.0"
+
+[[package]]
+name = "x_execution"
+version = "0.1.0"
+
+[[package]]
+name = "x_runtime"
+version = "0.1.0"
+dependencies = [
+ "x_abi",
+ "x_execution",
+]
+
+[[package]]
+name = "x_sema"
+version = "0.1.0"
+dependencies = [
+ "x_syntax",
+]
+
+[[package]]
+name = "x_support"
+version = "0.1.0"
+dependencies = [
+ "x_abi",
 ]
 
 [[package]]
 name = "x_syntax"
 version = "0.1.0"
+
+[[package]]
+name = "xhost"
+version = "0.1.0"
+dependencies = [
+ "x_runtime",
+]

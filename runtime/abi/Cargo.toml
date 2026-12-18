@@ -1,0 +1,7 @@
+[package]
+name = "x_abi"
+version.workspace = true
+edition.workspace = true
+description = "X 线 ABI v4：运行时与原生线之间唯一的接口"
+
+[dependencies]

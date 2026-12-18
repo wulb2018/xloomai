@@ -1,0 +1,12 @@
+[package]
+name = "x_support"
+version.workspace = true
+edition.workspace = true
+description = "线运行时支撑：no_std 线镜像需要的最少几样东西（panic 处理、内存函数）"
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+x_abi = { path = "../abi" }

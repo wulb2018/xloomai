@@ -1,0 +1,315 @@
+//! 包清单 `x.pack` 的读取（spec/grammar.md 第 8 节）。
+//!
+//! 这里只读出名字解析需要的内容：包名、版本和依赖。锁文件和 git 依赖由包管理（排期表 T2）负责。
+
+use x_syntax::Diag;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl std::fmt::Display for SemVer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// `depend` 后面的版本要求，例如 `@2.1`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerReq {
+    pub parts: Vec<u64>,
+    pub text: String,
+}
+
+impl VerReq {
+    /// 主版本号相同，并且不低于要求的版本；主版本号是 0 时，次版本号也必须相同（spec/modules.md 1.4）。
+    pub fn accepts(&self, v: SemVer) -> bool {
+        let want = SemVer {
+            major: self.parts[0],
+            minor: self.parts.get(1).copied().unwrap_or(0),
+            patch: self.parts.get(2).copied().unwrap_or(0),
+        };
+        if v.major != want.major {
+            return false;
+        }
+        if want.major == 0 && self.parts.len() >= 2 && v.minor != want.minor {
+            return false;
+        }
+        v >= want
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Path(String),
+    Git(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Depend {
+    pub name: String,
+    pub req: Option<VerReq>,
+    pub source: Source,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pack {
+    pub name: String,
+    pub version: SemVer,
+    pub deps: Vec<Depend>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tok {
+    Word(String),
+    Str(String),
+    At,
+}
+
+fn tokens(line: &str) -> Result<Vec<(Tok, u32)>, (u32, String)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let col = i as u32 + 1;
+        if c == ' ' {
+            i += 1;
+        } else if c == '@' {
+            out.push((Tok::At, col));
+            i += 1;
+        } else if c == '"' {
+            i += 1;
+            let mut s = String::new();
+            loop {
+                match chars.get(i) {
+                    None => return Err((col, "字符串没有结束".into())),
+                    Some('"') => {
+                        i += 1;
+                        break;
+                    }
+                    Some('\\') if matches!(chars.get(i + 1), Some('"' | '\\')) => {
+                        s.push(chars[i + 1]);
+                        i += 2;
+                    }
+                    Some(&x) => {
+                        s.push(x);
+                        i += 1;
+                    }
+                }
+            }
+            out.push((Tok::Str(s), col));
+        } else if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
+            let mut s = String::new();
+            while let Some(&x) = chars.get(i).filter(|x| x.is_ascii_alphanumeric() || **x == '_' || **x == '.') {
+                s.push(x);
+                i += 1;
+            }
+            out.push((Tok::Word(s), col));
+        } else {
+            return Err((col, format!("不认识的字符 `{c}`")));
+        }
+    }
+    Ok(out)
+}
+
+fn is_snake(s: &str) -> bool {
+    let mut cs = s.chars();
+    cs.next().is_some_and(|c| c.is_ascii_lowercase())
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn parse_nums(s: &str) -> Option<Vec<u64>> {
+    s.split('.').map(|p| if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) { None } else { p.parse().ok() }).collect()
+}
+
+fn err(line: u32, col: u32, msg: impl Into<String>) -> Diag {
+    Diag::new("X0150", line, col, msg)
+}
+
+/// 读取包清单。出错时尽量继续读，返回能读出的部分和诊断。
+pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let mut diags = Vec::new();
+    let mut head: Option<(String, SemVer)> = None;
+    let mut deps: Vec<Depend> = Vec::new();
+    let mut seen_pack_line = false;
+    for (n, raw) in src.lines().enumerate() {
+        let line_no = n as u32 + 1;
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trimmed = line.trim_start_matches(' ');
+        if trimmed.is_empty() || (trimmed.starts_with("//") && !trimmed.starts_with("///")) || trimmed.starts_with("////") {
+            continue;
+        }
+        if line.contains('\t') {
+            diags.push(err(line_no, 1, "包清单里不能有制表符").hint("用空格代替制表符"));
+            continue;
+        }
+        if trimmed.starts_with("///") {
+            if !seen_pack_line {
+                diags.push(err(line_no, 1, "文档注释要写在 `pack` 那一行的后面"));
+            }
+            continue;
+        }
+        let toks = match tokens(trimmed) {
+            Ok(t) => t,
+            Err((col, msg)) => {
+                diags.push(err(line_no, col + (line.len() - trimmed.len()) as u32, msg));
+                continue;
+            }
+        };
+        let indent = (line.chars().count() - trimmed.chars().count()) as u32;
+        let col_of = |c: u32| c + indent;
+        let word = |i: usize| match toks.get(i) {
+            Some((Tok::Word(w), _)) => Some(w.as_str()),
+            _ => None,
+        };
+        match word(0) {
+            Some("pack") => {
+                if seen_pack_line {
+                    diags.push(err(line_no, col_of(1), "`pack` 只能写一次"));
+                    continue;
+                }
+                seen_pack_line = true;
+                if !deps.is_empty() {
+                    diags.push(err(line_no, col_of(1), "`pack` 必须写在第一行（注释和空行除外）"));
+                }
+                let Some(name) = word(1) else {
+                    diags.push(err(line_no, col_of(1), "`pack` 后面要写包名，例如 `pack photo_tools @1.0.0`"));
+                    continue;
+                };
+                if !is_snake(name) {
+                    diags.push(err(line_no, col_of(toks[1].1), format!("包名 `{name}` 必须是 snake_case")));
+                }
+                let ver = match (toks.get(2), word(3)) {
+                    (Some((Tok::At, _)), Some(v)) => parse_nums(v).filter(|p| p.len() == 3),
+                    _ => None,
+                };
+                let Some(ver) = ver else {
+                    diags.push(err(line_no, col_of(1), "包的版本号要写成 `@主.次.修订`，例如 `@1.4.0`"));
+                    continue;
+                };
+                if toks.len() > 4 {
+                    diags.push(err(line_no, col_of(toks[4].1), "`pack` 这一行多写了东西"));
+                }
+                head = Some((name.to_string(), SemVer { major: ver[0], minor: ver[1], patch: ver[2] }));
+            }
+            Some("depend") => {
+                if !seen_pack_line {
+                    diags.push(err(line_no, col_of(1), "`depend` 要写在 `pack` 那一行的后面"));
+                }
+                match parse_depend(&toks, line_no) {
+                    Ok(d) => {
+                        if deps.iter().any(|x| x.name == d.name) {
+                            diags.push(err(line_no, col_of(toks[1].1), format!("依赖 `{}` 写了两次", d.name)));
+                        } else if head.as_ref().is_some_and(|(n, _)| *n == d.name) {
+                            diags.push(err(line_no, col_of(toks[1].1), format!("包不能依赖它自己 `{}`", d.name)));
+                        } else {
+                            deps.push(d);
+                        }
+                    }
+                    Err((col, msg)) => diags.push(err(line_no, col_of(col), msg)),
+                }
+            }
+            _ => {
+                diags.push(
+                    err(line_no, col_of(1), "看不懂这一行")
+                        .hint("包清单里只能写 `pack`、`depend`、`///` 文档注释和 `//` 注释"),
+                );
+            }
+        }
+    }
+    if !seen_pack_line {
+        diags.push(err(1, 1, "包清单缺少 `pack` 那一行").hint("第一行写 `pack 包名 @1.0.0`"));
+    }
+    let pack = head.map(|(name, version)| Pack { name, version, deps });
+    (pack, diags)
+}
+
+fn parse_depend(toks: &[(Tok, u32)], line: u32) -> Result<Depend, (u32, String)> {
+    let word = |i: usize| match toks.get(i) {
+        Some((Tok::Word(w), _)) => Some(w.as_str()),
+        _ => None,
+    };
+    let col = |i: usize| toks.get(i).map_or(1, |t| t.1);
+    let name = word(1).ok_or((1, "`depend` 后面要写依赖的包名".to_string()))?;
+    if !is_snake(name) {
+        return Err((col(1), format!("包名 `{name}` 必须是 snake_case")));
+    }
+    let mut i = 2;
+    let mut req = None;
+    if matches!(toks.get(i), Some((Tok::At, _))) {
+        let text = word(i + 1).ok_or((col(i), "`@` 后面要写版本要求，例如 `@2.1`".to_string()))?;
+        let parts = parse_nums(text).filter(|p| (1..=3).contains(&p.len())).ok_or((col(i + 1), format!("版本要求 `{text}` 的格式不对，应为 `主[.次[.修订]]`")))?;
+        req = Some(VerReq { parts, text: text.to_string() });
+        i += 2;
+    }
+    if word(i) != Some("from") {
+        return Err((col(i), "这里应该写 `from path \"...\"` 或 `from git \"...\"`".into()));
+    }
+    let kind = word(i + 1);
+    let target = match toks.get(i + 2) {
+        Some((Tok::Str(s), _)) => s.clone(),
+        _ => return Err((col(i + 2), "`from path` / `from git` 后面要写一个带引号的字符串".into())),
+    };
+    let source = match kind {
+        Some("path") => {
+            if toks.len() > i + 3 {
+                return Err((col(i + 3), "本地路径依赖后面不能再写别的".into()));
+            }
+            Source::Path(target)
+        }
+        Some("git") => {
+            let rest = &toks[i + 3..];
+            match rest {
+                [] => {}
+                [(Tok::Word(k), _), (Tok::Str(_), _)] if matches!(k.as_str(), "tag" | "rev" | "branch") => {}
+                _ => return Err((col(i + 3), "git 依赖后面只能写 `tag`、`rev` 或 `branch` 加一个字符串".into())),
+            }
+            Source::Git(target)
+        }
+        _ => return Err((col(i + 1), "`from` 后面只能是 `path` 或 `git`".into())),
+    };
+    Ok(Depend { name: name.to_string(), req, source, line })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_full_pack() {
+        let src = "// 注释\npack photo_tools @1.4.0\n/// 一组图像处理线。\n\ndepend acme_canvas @2.1 from git \"https://x\" tag \"v2.1.0\"\ndepend shapes from path \"../shapes\"\n";
+        let (p, d) = parse(src);
+        assert!(d.is_empty(), "{d:?}");
+        let p = p.unwrap();
+        assert_eq!(p.name, "photo_tools");
+        assert_eq!(p.version, SemVer { major: 1, minor: 4, patch: 0 });
+        assert_eq!(p.deps.len(), 2);
+        assert_eq!(p.deps[1].source, Source::Path("../shapes".into()));
+        assert_eq!(p.deps[1].line, 6);
+    }
+
+    #[test]
+    fn version_requirements() {
+        let r = |s: &str| VerReq { parts: parse_nums(s).unwrap(), text: s.into() };
+        let v = |a, b, c| SemVer { major: a, minor: b, patch: c };
+        assert!(r("2.1").accepts(v(2, 3, 0)));
+        assert!(!r("2.1").accepts(v(2, 0, 9)));
+        assert!(!r("2").accepts(v(3, 0, 0)));
+        assert!(r("0.3").accepts(v(0, 3, 5)));
+        assert!(!r("0.3").accepts(v(0, 4, 0)));
+    }
+
+    #[test]
+    fn reports_errors() {
+        assert_eq!(parse("").1[0].code, "X0150");
+        assert_eq!(parse("pack a @1.0\n").1.len(), 1);
+        assert_eq!(parse("pack a @1.0.0\ndepend b from path \"x\"\ndepend b from path \"y\"\n").1[0].line, 3);
+        assert_eq!(parse("pack a @1.0.0\nfoo\n").1[0].line, 2);
+    }
+}

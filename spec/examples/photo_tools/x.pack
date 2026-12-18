@@ -1,0 +1,5 @@
+// 包 photo_tools：依赖本地的包 acme_canvas，要求版本不低于 2.1（主版本号相同）。
+pack photo_tools @1.4.0
+/// 一组图像处理线。
+
+depend acme_canvas @2.1 from path "../acme_canvas"

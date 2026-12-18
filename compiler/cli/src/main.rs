@@ -1,7 +1,7 @@
 //! X 语言命令行工具 `x`。
 //!
 //! ```text
-//! x check <文件或目录>... [--json]   检查源码，报告诊断；有错误时退出码为 1
+//! x check <文件或目录>... [--json]   检查源码（语法与名字解析），报告诊断；有错误时退出码为 1
 //! x parse <文件>                     打印语法树
 //! x cases <文件或目录>...            运行用例（格式见 tests/README.md）
 //! ```
@@ -78,38 +78,30 @@ pub fn display(path: &Path) -> String {
 }
 
 fn check(paths: &[&str], json: bool) -> ExitCode {
-    let files = match collect(paths) {
-        Ok(f) => f,
+    let report = match x_sema::check_paths(paths) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
-    let mut errors = 0;
-    for f in &files {
-        let src = match read(f) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("{e}");
-                errors += 1;
-                continue;
-            }
-        };
-        let name = display(f);
-        for d in x_syntax::parse_source(&src).diags {
-            errors += 1;
-            if json {
-                println!("{}", d.render_json(&name));
-            } else {
-                println!("{}", d.render(&name));
-            }
+    let mut errors = report.io_errors.len();
+    for e in &report.io_errors {
+        eprintln!("{e}");
+    }
+    for fd in &report.diags {
+        errors += 1;
+        if json {
+            println!("{}", fd.diag.render_json(&fd.file));
+        } else {
+            println!("{}", fd.diag.render(&fd.file));
         }
     }
     if !json {
         if errors == 0 {
-            eprintln!("检查了 {} 个文件，没有错误", files.len());
+            eprintln!("检查了 {} 个文件，没有错误", report.files);
         } else {
-            eprintln!("检查了 {} 个文件，共 {errors} 个错误", files.len());
+            eprintln!("检查了 {} 个文件，共 {errors} 个错误", report.files);
         }
     }
     if errors == 0 {
@@ -127,7 +119,7 @@ fn parse(path: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let parsed = x_syntax::parse_source(&src);
+    let parsed = x_syntax::parse_file(path, &src);
     for d in &parsed.diags {
         eprintln!("{}", d.render(path));
     }

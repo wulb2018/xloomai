@@ -1,0 +1,9 @@
+//! 与镜像格式无关的 X 执行机制。这里只持有宿主资源，不直接执行镜像函数。
+#![forbid(unsafe_code)]
+
+mod queue;
+pub use queue::{CallQueue, QueueError, Turn};
+mod effects;
+pub use effects::{Branch, Effects, GroupError};
+mod budget;
+pub use budget::{Budget, OverBudget};

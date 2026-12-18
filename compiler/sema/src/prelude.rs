@@ -1,0 +1,26 @@
+//! 预置名字与标准库模块名单（spec/modules.md 第 2.2、5 节）。
+
+pub const TYPES: &[&str] = &[
+    "Bool", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64", "Char", "String", "Bytes", "Unit",
+    "Duration", "Tokens", "List", "Map", "Option", "Result", "RangeErr", "Preview",
+];
+
+pub const VALUES: &[&str] = &["some", "none", "ok", "err", "log", "fail", "widen", "narrow", "round", "floor", "ceil", "trunc"];
+
+/// 预置类型 `Option`、`Result` 的分支。
+pub const VARIANTS: &[&str] = &["some", "none", "ok", "err"];
+
+/// 标准库写成之前，编译器认识的标准库模块。
+pub const STD_MODULES: &[&str] = &["text", "collections", "math", "fs", "time", "json"];
+
+pub fn is_type(name: &str) -> bool {
+    TYPES.contains(&name)
+}
+
+pub fn is_value(name: &str) -> bool {
+    VALUES.contains(&name)
+}
+
+pub fn contains(name: &str) -> bool {
+    is_type(name) || is_value(name)
+}

@@ -331,6 +331,7 @@ impl Parser {
                 ExprKind::Lambda { params, body: Box::new(body) }
             }
             Tok::Kw(Kw::Match) => return self.match_expr(),
+            Tok::Kw(Kw::Together) => return self.together_expr(),
             _ => return self.fail("表达式"),
         };
         Ok(Expr { kind, pos })
@@ -379,6 +380,74 @@ impl Parser {
             arms.push(Arm { pat, body });
         }
         Ok(Expr { kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, pos })
+    }
+
+    /// `together { 名字: 表达式 ... }` 或 `together for x in 列表 [limit N] { 表达式 }`（6.7）。
+    fn together_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        if self.block_depth == 0 {
+            self.error(
+                Diag::new("X0028", pos.line, pos.col, "`together` 只能写在语句块里（函数体、工具体、织入体等）")
+                    .hint("顶层常量和线的字段初始值里不能同时做几件事；把它移到 weave 块或函数里"),
+            );
+        }
+        self.bump();
+        if self.eat_kw(Kw::For) {
+            let var = self.value_name("循环变量")?;
+            self.expect_kw(Kw::In)?;
+            let iter = self.expr()?;
+            let limit = if self.at_ident("limit") {
+                self.bump();
+                Some(Box::new(self.expr()?))
+            } else {
+                None
+            };
+            self.expect_p(P::LBrace, " `{`")?;
+            self.expect_nl()?;
+            self.skip_nl();
+            let body = self.expr()?;
+            self.expect_nl()?;
+            self.skip_nl();
+            if !self.eat_p(P::RBrace) {
+                return self.fail(" `}`（together for 的块里只能写一个表达式）");
+            }
+            let kind = ExprKind::TogetherFor { var, iter: Box::new(iter), limit, body: Box::new(body) };
+            return Ok(Expr { kind, pos });
+        }
+        self.expect_p(P::LBrace, " `{` 或 `for`")?;
+        let mut items: Vec<(Ident, Expr)> = Vec::new();
+        if !self.at_p(P::RBrace) {
+            self.expect_nl()?;
+        }
+        loop {
+            self.skip_nl();
+            if self.eat_p(P::RBrace) {
+                break;
+            }
+            if *self.peek() == Tok::Eof {
+                return self.fail(" `}`");
+            }
+            if matches!(self.peek(), Tok::Doc(_)) {
+                let d = self.docs();
+                self.dangling_doc(&d);
+                continue;
+            }
+            let name = self.value_name("together 的一项")?;
+            self.expect_p(P::Colon, " `:`（together 的每一项写成 名字: 表达式）")?;
+            let value = self.expr()?;
+            self.expect_nl()?;
+            if items.iter().any(|(n, _)| n.name == name.name) {
+                self.error(
+                    Diag::new("X0431", name.pos.line, name.pos.col, format!("`together` 里已经有一项叫 `{}`", name.name))
+                        .hint("每一项的名字就是结果里的字段名，不能重复"),
+                );
+            }
+            items.push((name, value));
+        }
+        if items.is_empty() {
+            self.error(Diag::new("X0020", pos.line, pos.col, "`together` 块里至少要有一项").hint("每一项写成 名字: 表达式"));
+        }
+        Ok(Expr { kind: ExprKind::Together(items), pos })
     }
 
     pub(crate) fn pattern(&mut self) -> PResult<Pattern> {
@@ -433,6 +502,9 @@ impl Parser {
                         return Err(());
                     }
                     let mut sub = Parser::new(lexed.tokens);
+                    sub.test_file = self.test_file;
+                    sub.test_depth = self.test_depth;
+                    sub.block_depth = self.block_depth;
                     if *sub.peek() == Tok::NL || *sub.peek() == Tok::Eof {
                         self.error(Diag::new("X0006", line, col, "插值 `\\{}` 里没有表达式"));
                         return Err(());

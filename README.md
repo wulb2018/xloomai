@@ -29,10 +29,11 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 
 | 路径 | 内容 | 状态 |
 |---|---|---|
-| `spec/` | 语言规范：文法 `grammar.md`、诊断 `diagnostics.md`、示例 `examples/` | 文法 v0.1 |
-| `compiler/syntax/` | 前端：词法、布局检查、语法分析、AST | ✅ M1 |
-| `compiler/cli/` | 命令行 `x`：`check` / `parse` / `cases` | ✅ M1 |
-| `compiler/` 其余 | 语义、XIR、降级、代码生成（Cranelift）、`.xs` 镜像 | 待写 |
+| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、诊断 `diagnostics.md`、示例 `examples/` | 文法 v0.2，模块 v0.1 |
+| `compiler/syntax/` | 前端：词法、布局检查、语法分析、AST | ✅ M1、G2 |
+| `compiler/sema/` | 语义：读取 `x.pack` 与本地路径依赖、模块、`use`、名字解析；之后加类型检查 | 🟡 M2 前半部分完成 |
+| `compiler/cli/` | 命令行 `x`：`check` / `parse` / `cases` | ✅ M1，`check` 已接上名字解析 |
+| `compiler/` 其余 | XIR、降级、代码生成（Cranelift）、`.xs` 镜像 | 待写 |
 | `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离 | 待写（从原型 xrt 移植） |
 | `tests/` | 测试规则、测试范围、两位测试员各自的用例目录 | 见 `tests/README.md` |
 | `std/` | 标准库 | 待写 |

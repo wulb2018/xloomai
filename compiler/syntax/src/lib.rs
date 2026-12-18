@@ -20,8 +20,23 @@ pub struct Parsed {
     pub diags: Vec<Diag>,
 }
 
-/// 对一个源文件做完整的前端分析。
+/// 文件名以 `_test.x` 结尾的是测试文件，只有测试文件里能写 `test` 块。
+pub fn is_test_file(name: &str) -> bool {
+    name.ends_with("_test.x")
+}
+
+/// 按文件名决定是否当作测试文件，再做完整的前端分析。
+pub fn parse_file(name: &str, src: &str) -> Parsed {
+    parse_source_as(src, is_test_file(name))
+}
+
+/// 把源码当作普通文件（不是测试文件）做完整的前端分析。
 pub fn parse_source(src: &str) -> Parsed {
+    parse_source_as(src, false)
+}
+
+/// 对一个源文件做完整的前端分析。`test_file` 表示它是不是测试文件。
+pub fn parse_source_as(src: &str, test_file: bool) -> Parsed {
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let lexed = lexer::lex(src);
     if !lexed.diags.is_empty() {
@@ -30,7 +45,7 @@ pub fn parse_source(src: &str) -> Parsed {
     if let Some(d) = layout::check(&lexed.tokens) {
         return Parsed { file: None, diags: vec![d] };
     }
-    let (file, diags) = parser::parse(lexed.tokens);
+    let (file, diags) = parser::parse(lexed.tokens, test_file);
     Parsed { file: Some(file), diags: sorted(diags) }
 }
 

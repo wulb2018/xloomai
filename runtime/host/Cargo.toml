@@ -1,0 +1,8 @@
+[package]
+name = "xhost"
+version.workspace = true
+edition.workspace = true
+description = "织入 X 线镜像并打印生命周期事件"
+
+[dependencies]
+x_runtime = { path = "../core" }

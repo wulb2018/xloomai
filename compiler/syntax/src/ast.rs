@@ -50,6 +50,14 @@ pub enum ItemKind {
     Fn(FnDecl),
     Act(ActDecl),
     Const(ConstDecl),
+    Test(TestDecl),
+}
+
+/// `test "说明" { ... }`：只能写在 `_test.x` 文件的顶层。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestDecl {
+    pub desc: String,
+    pub body: Block,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -185,8 +193,18 @@ pub struct ActSig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDecl {
+    /// 方法的接收者，或类型上的函数所属的类型；普通函数为 `None`。
+    pub owner: Option<FnOwner>,
     pub sig: FnSig,
     pub body: Block,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FnOwner {
+    /// `fn (p: Point) dist(...)`；`mutable` 为 true 表示 `(var p: Point)`。
+    Receiver { name: Ident, ty: Type, mutable: bool },
+    /// `fn Point.origin()`
+    Type(Ident),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -343,6 +361,8 @@ pub enum StmtKind {
     Break,
     Continue,
     Require(Expr),
+    /// `expect 条件`：只能写在 `test` 块里。
+    Expect(Expr),
     Wait(Expr),
     Provide { key: Ident, value: Expr },
     /// `compensate` 为 `None` 表示写的是 `compensate none`。
@@ -449,4 +469,8 @@ pub enum ExprKind {
     Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
     Do(Box<Expr>),
     Pay { call: Box<Expr>, within: Vec<Expr> },
+    /// `together { a: 表达式 ... }`：各项同时进行，结果是按名字取值的记录。
+    Together(Vec<(Ident, Expr)>),
+    /// `together for x in 列表 [limit N] { 表达式 }`：结果是列表，顺序与原列表一致。
+    TogetherFor { var: Ident, iter: Box<Expr>, limit: Option<Box<Expr>>, body: Box<Expr> },
 }

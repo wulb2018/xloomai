@@ -1,0 +1,3 @@
+// 包 geometry：演示同一目录的文件互相可见、子模块和测试文件（spec/modules.md）。
+pack geometry @0.1.0
+/// 平面几何：点、方向，以及一个通用的栈。

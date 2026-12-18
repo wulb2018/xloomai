@@ -101,6 +101,13 @@ impl Lexer {
         }
     }
 
+    /// 数字出错后，把紧跟着的字母、数字、下划线一起吃掉，免得剩下的部分再引出一个错误。
+    fn skip_ident_chars(&mut self) {
+        while self.peek().is_some_and(is_ident_char) {
+            self.adv();
+        }
+    }
+
     /// 读到行尾（不含换行符），去掉末尾的 `\r`。
     fn rest_of_line(&mut self) -> String {
         let mut s = String::new();
@@ -266,9 +273,18 @@ impl Lexer {
                 self.adv();
             }
             let digits: String = raw.chars().filter(|x| *x != '_').collect();
-            if digits.is_empty() || raw.ends_with('_') {
-                let p = if radix == 16 { "0x" } else { "0b" };
-                self.err(Diag::new("X0004", l, c, format!("`{p}` 后面的数字格式不对")));
+            let p = if radix == 16 { "0x" } else { "0b" };
+            if digits.is_empty() || raw.ends_with('_') || raw.starts_with('_') {
+                self.err(
+                    Diag::new("X0004", l, c, format!("`{p}` 后面的数字格式不对"))
+                        .hint(format!("`{p}` 后面要紧跟数字；下划线只能夹在两个数字之间")),
+                );
+                self.skip_ident_chars();
+                return;
+            }
+            if radix == 2 && self.peek().is_some_and(|x| x.is_ascii_digit()) {
+                self.err(Diag::new("X0004", l, c, "二进制数只能包含 0 和 1").hint("其他数字请用十进制或十六进制书写"));
+                self.skip_ident_chars();
                 return;
             }
             if self.peek().is_some_and(is_ident_char) {
@@ -280,7 +296,6 @@ impl Lexer {
                 self.err(Diag::new("X0005", l, c, format!("数字后面不能跟 `{suf}`")).hint("十六进制和二进制数不能带单位"));
                 return;
             }
-            let p = if radix == 16 { "0x" } else { "0b" };
             self.push(Tok::Int(format!("{p}{digits}")), l, c);
             return;
         }
@@ -300,6 +315,21 @@ impl Lexer {
             let d1 = self.peek_at(1);
             let ok = d1.is_some_and(|x| x.is_ascii_digit())
                 || (matches!(d1, Some('+' | '-')) && self.peek_at(2).is_some_and(|x| x.is_ascii_digit()));
+            // `1e`、`1e+`、`1e_5`：像是指数，但缺少数字。`1em` 这类则按"不认识的后缀"处理。
+            let bad = !ok && (matches!(d1, Some('+' | '-' | '_')) || !d1.is_some_and(is_ident_char));
+            if bad {
+                self.adv();
+                if matches!(self.peek(), Some('+' | '-')) {
+                    self.adv();
+                }
+                let raw: String = self.c[start..self.i].iter().collect();
+                self.err(
+                    Diag::new("X0004", l, c, format!("数字 `{raw}` 的指数缺少数字"))
+                        .hint("指数写成 e 加数字，例如 1e3、1.5e-3"),
+                );
+                self.skip_ident_chars();
+                return;
+            }
             if ok {
                 float = true;
                 self.adv();
@@ -451,18 +481,46 @@ impl Lexer {
 
     fn char_lit(&mut self, l: u32, c: u32) {
         self.adv();
+        // 转义出错时 escape 已经报过 X0003，这里不再追加 X0002。
+        let mut escape_failed = false;
         let value = match self.peek() {
             None | Some('\n') | Some('\'') => None,
             Some('\\') => {
                 self.adv();
-                self.escape()
+                if self.peek() == Some('{') {
+                    self.err(
+                        Diag::new("X0003", self.line, self.col.saturating_sub(1), "字符字面量里不能插值")
+                            .hint("插值 \\{...} 只能用在双引号字符串里"),
+                    );
+                    self.adv();
+                    escape_failed = true;
+                    None
+                } else {
+                    let v = self.escape();
+                    escape_failed = v.is_none();
+                    v
+                }
             }
             Some(x) => {
                 self.adv();
                 Some(x)
             }
         };
+        if escape_failed && self.peek() == Some('\'') {
+            self.adv();
+            return;
+        }
         if self.peek() != Some('\'') || value.is_none() {
+            if escape_failed {
+                // 转义已报错，只把这个字面量剩下的部分跳过。
+                while self.peek().is_some_and(|x| x != '\'' && x != '\n') {
+                    self.adv();
+                }
+                if self.peek() == Some('\'') {
+                    self.adv();
+                }
+                return;
+            }
             self.err(Diag::new("X0002", l, c, "字符字面量没有结束，或者不是恰好一个字符").hint("字符用单引号括起一个字符，例如 'x'；多个字符请用双引号写成字符串"));
             while self.peek().is_some_and(|x| x != '\'' && x != '\n') {
                 self.adv();

@@ -1,0 +1,8 @@
+[package]
+name = "x_sema"
+description = "X 语言语义分析：包与模块、use、名字解析（spec/modules.md）"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+x_syntax = { path = "../syntax" }

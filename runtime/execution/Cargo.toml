@@ -1,0 +1,5 @@
+[package]
+name = "x_execution"
+version.workspace = true
+edition.workspace = true
+description = "X 的跨平台调用队列、效应撤销与并行调度"

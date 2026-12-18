@@ -1,8 +1,16 @@
 # X 语言规范 · 文法
 
-版本：v0.1　适用于第一版编译器（阶段 1）。
+版本：v0.2　适用于第一版编译器（阶段 1）。
 
-本文是 X 文法的**唯一权威定义**。编译器前端（`compiler/syntax`）必须与本文一致；两者不一致时，以本文为准，并修正前端。诊断码的含义见 [diagnostics.md](diagnostics.md)，完整示例见 [examples/](examples/)。
+v0.2 相对 v0.1 的变化：
+
+- 方法：带接收者的函数 `fn (p: Point) dist(...)`，以及类型上的函数 `fn Point.origin()`（5.6）；
+- 单元测试：`_test.x` 测试文件、`test` 块（5.11）、`expect` 语句（6.2）；
+- `together` 块：几件事同时进行（6.7）；
+- 新增保留字 `expect`、`test`、`together`，新增上下文词 `limit`（2.4）；
+- 新增诊断码：X0025–X0028、X0431（语法）；X0140、X0141、X0430、X0711（语义）。
+
+本文是 X 文法的**唯一权威定义**。模块、`use` 和名字解析见 [modules.md](modules.md)。编译器前端（`compiler/syntax`）必须与本文一致；两者不一致时，以本文为准，并修正前端。诊断码的含义见 [diagnostics.md](diagnostics.md)，完整示例见 [examples/](examples/)。
 
 ---
 
@@ -26,6 +34,7 @@
 ### 2.1　源文件
 
 - 源文件扩展名为 `.x`，编码为 UTF-8。
+- 文件名以 `_test.x` 结尾的是**测试文件**。只有测试文件里能写 `test` 块（5.11）；除此之外，测试文件的文法和普通源文件相同。
 - 换行符可以是 LF 或 CRLF。
 - 制表符只能出现在字符串和注释里，出现在其他任何地方都会报 `X0010`。
 
@@ -64,10 +73,11 @@ IDENT = ( 字母 | "_" ) { 字母 | 数字 | "_" }      // 字母只限 A–Z、
 
 ```
 act after and apply as backward break choice commutes compensate const
-continue distinct do draft during else false fire fn for forward from give
-if in interface keep match membrane migrate need not optional or otherwise
-pay provide pub record require return reweave self set strand tool trial
-true undo unweave use uses var view wait weave while within
+continue distinct do draft during else expect false fire fn for forward from
+give if in interface keep match membrane migrate need not optional or
+otherwise pay provide pub record require return reweave self set strand test
+together tool trial true undo unweave use uses var view wait weave while
+within
 ```
 
 以下单词只在特定位置有特殊含义，其他地方可以当普通名字使用（称为**上下文词**）：
@@ -79,6 +89,7 @@ true undo unweave use uses var view wait weave while within
 | `quiet` | `fire ... after quiet`（6.4） |
 | `none` | `fire ... compensate none`（6.4） |
 | `replace` `with` `retire` `insert` | `reweave` 块（6.4） |
+| `limit` | `together for ... limit N`（6.7） |
 
 ### 2.5　字面量
 
@@ -207,7 +218,7 @@ File      = { NL } { Use } { Item } EOF
 Use       = "use" ModPath [ "as" IDENT ] NL
 ModPath   = IDENT { "." IDENT }
 Item      = { DOC NL } [ "pub" ] ItemBody
-ItemBody  = Strand | Interface | Record | Choice | Distinct | Membrane | Fn | Act | ConstDecl
+ItemBody  = Strand | Interface | Record | Choice | Distinct | Membrane | Fn | Act | ConstDecl | Test
 ```
 
 - `use` 只能写在文件开头，写在声明之后报 `X0022`。
@@ -266,7 +277,9 @@ Distinct  = "distinct" IDENT "=" Type NL
 
 ```
 FnSig     = "fn" IDENT [ Generics ] "(" [ Params ] ")" [ "->" Type ] [ Uses ]
-Fn        = FnSig Block NL
+Fn        = "fn" [ Owner ] IDENT [ Generics ] "(" [ Params ] ")" [ "->" Type ] [ Uses ] Block NL
+Owner     = "(" [ "var" ] IDENT ":" Type ")"      // 接收者：这是一个方法
+          | IDENT "."                            // 类型名：这是类型上的函数
 ActSig    = "act" IDENT [ Generics ] "(" [ Params ] ")" [ "->" Type ] [ "commutes" ]
 Act       = ActSig "{" NL
                 "forward" Block NL
@@ -286,6 +299,38 @@ Bound     = "Eq" | "Order" | "Hash"
 - `backward(x)` 里的 `x` 是 `forward` 的返回值。`forward` 没有返回值时，`backward` 不带括号。
 - 泛型约束只能是 `Eq`、`Order`、`Hash` 三者之一，写其他名字报 `X0120`。
 - `draft` / `apply` 只能直接写在工具体里（6.4），写在别处报 `X0403`。
+
+**方法与类型上的函数。** X 没有类。要写成 `值.函数()` 的形式，就在 `fn` 后面写上所属的类型：
+
+```x
+/// 到另一个点的距离。
+pub fn (p: Point) dist(to: Point) -> F64 {
+    const dx = p.x - to.x
+    const dy = p.y - to.y
+    return sqrt((dx * dx) + (dy * dy))
+}
+
+/// 平移。
+/// dx: 横向移动多少
+/// dy: 纵向移动多少
+pub fn (var p: Point) shift(dx: F64, dy: F64) {
+    set p.x = p.x + dx
+    set p.y = p.y + dy
+}
+
+/// 原点。
+pub fn Point.origin() -> Point {
+    return Point { x: 0.0, y: 0.0 }
+}
+```
+
+- `(p: Point)` 是**接收者**，调用时写 `a.dist(to: b)`。接收者不算参数，所以这里只有一个参数，名字可写可不写（6.5）。
+- `(var p: Point)` 表示方法会修改接收者。这样的方法只能对 `var` 变量或线的 `var` 字段调用，对 `const` 的值调用报 `X0711`。
+- `fn Point.origin()` 是**类型上的函数**，不需要现成的值，调用时写 `Point.origin()`。构造函数都用这种写法。
+- 方法和类型上的函数**只能写在文件顶层**。写在线或接口里报 `X0025`：线里的 `fn` 本来就属于这根线，接口只写签名。
+- 只能给本模块（同一个目录）定义的类型加方法，否则报 `X0140`。方法名不能和字段名相同，否则报 `X0141`。
+- 泛型类型的方法直接沿用类型的参数，例如 `fn (s: Stack[T]) top() -> Option[T]`。
+- 文档里可以用 `接收者名: 说明` 说明接收者，和参数的写法一样（第 7 节）。
 
 ### 5.7　膜
 
@@ -331,6 +376,25 @@ Lit        = [ "-" ] ( INT | FLOAT )
 
 `|` 把几个类型并列，目前只用来写 `Result` 的错误部分。
 
+### 5.11　测试
+
+```
+Test = "test" STR Block NL
+```
+
+```x
+// shapes/area_test.x
+test "圆的面积" {
+    const a = area(Shape.circle(radius: 2.0))
+    expect a > 12.56 and a < 12.57
+}
+```
+
+- `test` 只能写在测试文件（文件名以 `_test.x` 结尾，2.1）的顶层。写在普通文件里，或者写在线里，报 `X0026`。
+- 说明是一个不含插值的非空字符串，可以用中文。`test` 前面不能加 `pub`。
+- 测试体里用 `expect` 检查条件（6.2）。
+- 测试文件里也可以写记录、函数等普通声明，供测试使用。
+
 ---
 
 ## 6　语句与表达式
@@ -354,6 +418,7 @@ Stmt = ConstDecl
      | "return" [ Expr ] NL
      | "break" NL | "continue" NL
      | "require" Expr NL
+     | "expect" Expr NL
      | "wait" Expr NL
      | "provide" IDENT "=" Expr NL
      | Fire NL
@@ -366,6 +431,7 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 - 写成 `名字 = 值` 而没有 `set`，报 `X0102`，诊断会附带改正后的写法。
 - `undo` 只能跟在以 `do` 开头的表达式后面（报 `X0402`）。
 - `require` 只能写在 `trial` 块里（报 `X0404`）。
+- `expect` 只能写在 `test` 块里（包括其中的 `if`、`for` 等块），写在别处报 `X0027`。条件不成立，这个测试就失败并停止。
 - `<~` 的左边必须是一个位置（变量、字段或下标），否则报 `X0405`。
 
 ### 6.3　控制流
@@ -392,6 +458,7 @@ Apply   = "apply" "(" IDENT ")" Block
 
 - `fire` 必须写 `compensate`；确实没有补救办法，就写 `compensate none`。漏写报 `X0410`。
 - `compensate` 和 `after` 通常另起一行写（续接行，见第 3 节）。
+- `compensate` 后面的表达式里，`it` 指 `fire` 的那个动作的结果（modules.md 4.4）。
 - 一个工具里最多有一个 `draft` 和一个 `apply`。只有 `apply` 没有 `draft`，或者重复出现，都报 `X0406`。
 
 ### 6.5　表达式与运算
@@ -427,6 +494,7 @@ Primary  = INT | FLOAT | QTY | STR | CHAR | MSTR | "true" | "false" | "self"
          | RecordLit
          | Lambda
          | Match
+         | Together
 RecordLit = TypePath "{" [ FieldInit { "," FieldInit } [ "," ] ] "}"
 FieldInit = IDENT ":" Expr
 Lambda   = "|" [ IDENT { "," IDENT } ] "|" Expr
@@ -436,7 +504,7 @@ Arm      = Pattern "=>" ( Block | Expr )
 
 规则：
 
-- **调用写参数名：** 参数有两个及以上时，每个参数都必须写名字，否则报 `X0201`。只有一个参数时可以写，也可以不写。
+- **调用写参数名：** 参数有两个及以上时，每个参数都必须写名字，否则报 `X0201`。只有一个参数时可以写，也可以不写。调用方法时，`.` 前面的接收者不算参数。
 - **`pay` 必须带 `within`**，漏写报 `X0420`。
 - **`名字[...]` 的含义由语义分析决定：** 方括号既可能是下标（`items[0]`），也可能是类型参数（`narrow[U8](x)`）。
 - **记录字面量与块的区分：** 一个路径的最后一段是 `UpperCamel`，并且紧跟 `{`，就是记录字面量（`CounterState { value: 0 }`）。由于值的名字必须是 `snake_case`，`if ready {` 里的 `{` 不会被误认为记录字面量。记录字面量的大括号里可以换行。
@@ -452,13 +520,40 @@ Pattern = "_" | INT | STR | CHAR | "true" | "false"
 
 单独一个名字，是选择的一个分支（例如 `empty`）还是一个新绑定（例如 `other`），由语义分析根据被匹配值的类型决定。
 
+### 6.7　`together`：几件事同时进行
+
+```
+Together     = "together" "{" NL { TogetherItem NL } "}"
+             | "together" "for" IDENT "in" Expr [ "limit" Expr ] "{" NL Expr NL "}"
+TogetherItem = IDENT ":" Expr
+```
+
+```x
+const r = together {
+    a: pay model_a.ask(prompt: q) within 2000tok, 8s
+    b: pay model_b.ask(prompt: q) within 2000tok, 8s
+}
+// r.a、r.b
+
+const summaries = together for doc in docs limit 4 {
+    pay model.summarize(text: doc) within 1000tok, 10s
+}
+```
+
+- **第一种写法：** 每一项写成 `名字: 表达式`，各项同时开始，全部完成后，整个块的值是一个记录，按名字取各项的结果。名字用 `snake_case`，同一个块里不能重复（报 `X0431`）。块里至少要有一项。
+- **第二种写法：** 对列表的每一项各做一次。块里只能写一个表达式。结果是一个列表，顺序和原列表一致。`limit N` 表示最多同时进行 N 项，不写就全部同时开始。
+- 每一项都只能是一个表达式；要做好几步，就写成一个函数再调用它。
+- `together` 只能出现在语句块里（函数体、工具体、织入体等），不能写在顶层常量或线的字段初始值里（报 `X0028`）。
+- 各项不能修改块外的变量（报 `X0430`，语义分析检查）。
+- 运行时的含义（出错时取消其他项、撤回已做的效应）见设计稿 `design/concurrency.md`，定稿后写入运行时规范。
+
 ---
 
 ## 7　文档注释
 
 - 紧挨在声明上方的连续 `DOC` 行，就是这个声明的文档。中间空出一行 `///` 表示分段。
 - **必须写文档的声明：** `strand`、`interface`、`give`、`tool`、`membrane`，以及所有 `pub` 声明。缺少文档报 `X0901`。
-- 形如 `参数名: 说明` 的文档行，是该参数的说明，会生成到工具说明里每个参数的描述中。参数名必须是这个声明真实存在的参数，否则报 `X0902`。
+- 形如 `参数名: 说明` 的文档行，是该参数的说明，会生成到工具说明里每个参数的描述中。参数名必须是这个声明真实存在的参数（方法的接收者也算），否则报 `X0902`。
 - 文档注释后面必须紧跟一个声明。悬空的文档注释报 `X0903`。
 
 ---
@@ -485,6 +580,8 @@ depend shapes from path "../shapes"
 
 依赖目前只支持 git 和本地路径。编译时生成 `x.lock`，记录每个依赖实际使用的提交号。
 
+`x.pack` 里可以写 `//` 注释，必须独占一行。包、模块和依赖的规则见 [modules.md](modules.md) 第 1 节。
+
 ---
 
 ## 9　前端检查汇总
@@ -501,6 +598,8 @@ depend shapes from path "../shapes"
 | 括号不配对 / 文件结束时括号未关 | X0013 / X0014 |
 | 语法错误 / 分号 | X0020 / X0021 |
 | `use` 的位置、`pub strand`、`else` 另起一行 | X0022 / X0023 / X0024 |
+| 方法、`test`、`expect`、`together` 的位置 | X0025 / X0026 / X0027 / X0028 |
+| `together` 里名字重复 | X0431 |
 | 命名风格 | X0101 / X0103 |
 | 修改变量没写 `set` | X0102 |
 | 泛型约束 | X0120 |

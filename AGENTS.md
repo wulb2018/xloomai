@@ -1,6 +1,8 @@
 # 协作规则（所有 agent 开工前必读）
 
-这个仓库由多个 agent 同时开发：Claude 和 Codex 写代码，测试员 A 和测试员 B 写测试用例。下面的规则保证大家**不会覆盖彼此的工作**。
+这个仓库由多个 agent 同时开发：Claude 和 Codex 写代码，测试员 A（Gemini）和测试员 B（Grok）写测试用例。下面的规则保证大家**不会覆盖彼此的工作**。
+
+Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；其他 agent 开工时请先读本文件。
 
 排期表在工作区的 `../design/schedule.md`（仓库外的非正式文档）。agent 之间的需求单放在 `../coord/`。
 
@@ -28,9 +30,9 @@
 | `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |
 | `tests/scope/*-claude.md` | Claude | Claude 负责部分的测试范围 |
 | `tests/scope/*-codex.md` | Codex | Codex 负责部分的测试范围 |
-| `tests/tester_a/` | 测试员 A | 只有测试员 A 能写 |
-| `tests/tester_b/` | 测试员 B | 只有测试员 B 能写 |
-| 根目录的 `Cargo.toml`、`README.md`、`AGENTS.md`、`CLAUDE.md`、`.gitignore` | Claude | 例外：Codex 建第一个 runtime crate 时，可以在 `Cargo.toml` 的 `members` 里加上 `"runtime/*"` 这一行 |
+| `tests/tester_a/` | 测试员 A（Gemini） | 只有测试员 A 能写 |
+| `tests/tester_b/` | 测试员 B（Grok） | 只有测试员 B 能写 |
+| 根目录的 `Cargo.toml`、`README.md`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`.gitignore`、`.gitattributes` | Claude | 例外：Codex 建第一个 runtime crate 时，可以在 `Cargo.toml` 的 `members` 里加上 `"runtime/*"` 这一行 |
 | `Cargo.lock` | 共享 | 由 cargo 自动生成，谁都不要手改 |
 
 `compiler/*`、`runtime/*` 都是通配写进工作区的，所以**这两个目录下的每个子目录都必须是一个 crate**（有自己的 `Cargo.toml`）。否则整个工作区都会构建失败。

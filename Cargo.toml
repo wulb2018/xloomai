@@ -1,7 +1,7 @@
 # X 语言工作区。compiler/* 和 runtime/* 下的每个子目录都必须是一个 crate。
 [workspace]
 resolver = "2"
-members = ["compiler/*", "tests/tester_a", "tests/tester_b"]
+members = ["compiler/*", "runtime/*", "tests/tester_a", "tests/tester_b"]
 
 [workspace.package]
 version = "0.1.0"

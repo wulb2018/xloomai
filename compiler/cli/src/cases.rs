@@ -1,6 +1,6 @@
 //! 用例运行器：`x cases`。用例格式见 tests/README.md。
 //!
-//! 用例文件开头的注释行写明期望：
+//! 单文件用例：文件开头的注释行写明期望：
 //!
 //! ```text
 //! // case: 一句话说明
@@ -8,14 +8,26 @@
 //! // expect: ok
 //! // expect: error X0012 @ 5
 //! ```
+//!
+//! 包用例：一个目录里有 `x.pack`，并且 `x.pack` 开头写了 `// case:`，整个目录算一个用例。
+//! 目录里每个 `.x` 文件（以及 `x.pack` 自己）各自用 `// expect: error ...` 写明自己这个文件里期望的错误；
+//! 没写的文件期望没有错误。
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::{collect, display, read};
+use x_syntax::Diag;
 
-/// 目前已实现的阶段。其他阶段的用例会被跳过，等实现后自动生效。
-const STAGES: &[&str] = &["syntax"];
+use crate::{display, read};
+
+/// 目前已实现的阶段。其他阶段（`types` 类型检查等）的用例会被跳过，等实现后自动生效。
+///
+/// - `syntax`：只做词法、布局和语法分析；
+/// - `names`：再加上包、模块、`use` 和名字解析（spec/modules.md）。
+///
+/// 旧写法 `sema` 指完整的语义分析，等同于 `types`。
+const STAGES: &[&str] = &["syntax", "names"];
 
 #[derive(Debug, PartialEq)]
 struct Expected {
@@ -23,15 +35,17 @@ struct Expected {
     line: Option<u32>,
 }
 
-struct Case {
-    stage: String,
+#[derive(Default)]
+struct Header {
+    has_case: bool,
+    stage: Option<String>,
     ok: bool,
     errors: Vec<Expected>,
 }
 
-fn parse_header(src: &str) -> Result<Case, String> {
-    let mut case = Case { stage: "syntax".into(), ok: false, errors: Vec::new() };
-    let mut has_case = false;
+fn parse_header(src: &str) -> Result<Header, String> {
+    let mut h = Header::default();
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     for raw in src.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -45,11 +59,11 @@ fn parse_header(src: &str) -> Result<Case, String> {
         let Some((key, value)) = body.split_once(':') else { continue };
         let value = value.trim();
         match key.trim() {
-            "case" => has_case = true,
-            "stage" => case.stage = value.to_string(),
+            "case" => h.has_case = true,
+            "stage" => h.stage = Some(value.to_string()),
             "expect" => {
                 if value == "ok" {
-                    case.ok = true;
+                    h.ok = true;
                 } else if let Some(rest) = value.strip_prefix("error") {
                     let rest = rest.trim();
                     let (code, line) = match rest.split_once('@') {
@@ -63,7 +77,7 @@ fn parse_header(src: &str) -> Result<Case, String> {
                     if !valid {
                         return Err(format!("`expect: {value}` 里的错误码格式不对，应为 X 加 4 位数字"));
                     }
-                    case.errors.push(Expected { code: code.to_string(), line });
+                    h.errors.push(Expected { code: code.to_string(), line });
                 } else {
                     return Err(format!("看不懂 `expect: {value}`；应为 `ok` 或 `error XNNNN [@ 行号]`"));
                 }
@@ -71,17 +85,7 @@ fn parse_header(src: &str) -> Result<Case, String> {
             _ => {}
         }
     }
-    if !has_case {
-        return Err("缺少 `// case: 说明`".into());
-    }
-    if case.ok == !case.errors.is_empty() {
-        return Err(if case.ok {
-            "`expect: ok` 不能和 `expect: error` 同时出现".into()
-        } else {
-            "缺少 `// expect: ...`".into()
-        });
-    }
-    Ok(case)
+    Ok(h)
 }
 
 enum Outcome {
@@ -90,21 +94,10 @@ enum Outcome {
     Fail(Vec<String>),
 }
 
-fn run_case(path: &Path) -> Outcome {
-    let src = match read(path) {
-        Ok(s) => s,
-        Err(e) => return Outcome::Fail(vec![e]),
-    };
-    let case = match parse_header(&src) {
-        Ok(c) => c,
-        Err(e) => return Outcome::Fail(vec![format!("用例头格式错误：{e}")]),
-    };
-    if !STAGES.contains(&case.stage.as_str()) {
-        return Outcome::Skip(format!("阶段 `{}` 尚未实现", case.stage));
-    }
-    let diags = x_syntax::parse_source(&src).diags;
+/// 比较期望和实际的诊断，返回不一致之处。
+fn compare(expected: &[Expected], diags: &[Diag]) -> Vec<String> {
     let mut problems = Vec::new();
-    for e in &case.errors {
+    for e in expected {
         let found = diags.iter().any(|d| d.code == e.code && e.line.map_or(true, |l| d.line == l));
         if !found {
             match e.line {
@@ -113,26 +106,215 @@ fn run_case(path: &Path) -> Outcome {
             }
         }
     }
-    for d in &diags {
-        if !case.errors.iter().any(|e| e.code == d.code) {
+    for d in diags {
+        if !expected.iter().any(|e| e.code == d.code) {
             problems.push(format!("意外的诊断 {}:{}: {} {}", d.line, d.col, d.code, d.message));
+        }
+    }
+    if !problems.is_empty() && !diags.is_empty() {
+        problems.push("实际诊断：".into());
+        for d in diags {
+            problems.push(format!("  {}:{}: {} {}", d.line, d.col, d.code, d.message));
+        }
+    }
+    problems
+}
+
+fn stage_of(h: &Header) -> Result<String, Outcome> {
+    let stage = h.stage.clone().unwrap_or_else(|| "syntax".into());
+    if STAGES.contains(&stage.as_str()) {
+        Ok(stage)
+    } else {
+        Err(Outcome::Skip(format!("阶段 `{stage}` 尚未实现")))
+    }
+}
+
+fn run_file_case(path: &Path) -> Outcome {
+    let src = match read(path) {
+        Ok(s) => s,
+        Err(e) => return Outcome::Fail(vec![e]),
+    };
+    let h = match parse_header(&src) {
+        Ok(h) => h,
+        Err(e) => return Outcome::Fail(vec![format!("用例头格式错误：{e}")]),
+    };
+    if !h.has_case {
+        return Outcome::Fail(vec!["用例头格式错误：缺少 `// case: 说明`".into()]);
+    }
+    if h.ok == !h.errors.is_empty() {
+        return Outcome::Fail(vec![if h.ok {
+            "用例头格式错误：`expect: ok` 不能和 `expect: error` 同时出现".into()
+        } else {
+            "用例头格式错误：缺少 `// expect: ...`".into()
+        }]);
+    }
+    let stage = match stage_of(&h) {
+        Ok(s) => s,
+        Err(o) => return o,
+    };
+    let diags = if stage == "syntax" {
+        // 文件名以 `_test.x` 结尾的用例按测试文件分析。
+        x_syntax::parse_file(&display(path), &src).diags
+    } else {
+        let name = path.to_string_lossy().into_owned();
+        match x_sema::check_paths(&[&name]) {
+            Err(e) => return Outcome::Fail(vec![e]),
+            Ok(r) => {
+                let abs = x_sema::abs_path(path);
+                r.diags.into_iter().filter(|fd| fd.path == abs).map(|fd| fd.diag).collect()
+            }
+        }
+    };
+    let problems = compare(&h.errors, &diags);
+    if problems.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(problems)
+    }
+}
+
+/// 目录里的全部 `.x` 文件和 `x.pack`（递归，排序）。
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            files_under(&p, out);
+        } else if p.extension().is_some_and(|e| e == "x") || p.file_name().is_some_and(|n| n == "x.pack") {
+            out.push(p);
+        }
+    }
+}
+
+fn run_pack_case(dir: &Path) -> Outcome {
+    let pack = dir.join("x.pack");
+    let root = match read(&pack).and_then(|s| parse_header(&s)) {
+        Ok(h) => h,
+        Err(e) => return Outcome::Fail(vec![format!("x.pack 的用例头格式错误：{e}")]),
+    };
+    let mut files = Vec::new();
+    files_under(dir, &mut files);
+    let mut expected: Vec<(PathBuf, Vec<Expected>)> = Vec::new();
+    for f in &files {
+        let h = match read(f).and_then(|s| parse_header(&s)) {
+            Ok(h) => h,
+            Err(e) => return Outcome::Fail(vec![format!("{}：用例头格式错误：{e}", rel(dir, f))]),
+        };
+        if f != &pack && (h.ok || h.has_case) {
+            return Outcome::Fail(vec![format!(
+                "{}：`case:` 和 `expect: ok` 只能写在 x.pack 里，其他文件只写 `expect: error`",
+                rel(dir, f)
+            )]);
+        }
+        expected.push((f.clone(), h.errors));
+    }
+    let any_error = expected.iter().any(|(_, e)| !e.is_empty());
+    if root.ok == any_error {
+        return Outcome::Fail(vec![if root.ok {
+            "用例头格式错误：写了 `expect: ok`，又有文件写了 `expect: error`".into()
+        } else {
+            "用例头格式错误：x.pack 里要写 `// expect: ok`，或者在某个文件里写 `// expect: error ...`".into()
+        }]);
+    }
+    let stage = match stage_of(&root) {
+        Ok(s) => s,
+        Err(o) => return o,
+    };
+    let mut actual: HashMap<PathBuf, Vec<Diag>> = HashMap::new();
+    if stage == "syntax" {
+        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "x")) {
+            match read(f) {
+                Ok(src) => {
+                    actual.insert(x_sema::abs_path(f), x_syntax::parse_file(&display(f), &src).diags);
+                }
+                Err(e) => return Outcome::Fail(vec![e]),
+            }
+        }
+    } else {
+        let name = dir.to_string_lossy().into_owned();
+        match x_sema::check_paths(&[&name]) {
+            Err(e) => return Outcome::Fail(vec![e]),
+            Ok(r) => {
+                if let Some(e) = r.io_errors.first() {
+                    return Outcome::Fail(vec![e.clone()]);
+                }
+                for fd in r.diags {
+                    actual.entry(fd.path).or_default().push(fd.diag);
+                }
+            }
+        }
+    }
+    let mut problems = Vec::new();
+    for (f, exp) in &expected {
+        let got = actual.remove(&x_sema::abs_path(f)).unwrap_or_default();
+        for p in compare(exp, &got) {
+            problems.push(format!("{}：{p}", rel(dir, f)));
         }
     }
     if problems.is_empty() {
         Outcome::Pass
     } else {
-        if !diags.is_empty() {
-            problems.push("实际诊断：".into());
-            for d in &diags {
-                problems.push(format!("  {}:{}: {} {}", d.line, d.col, d.code, d.message));
-            }
-        }
         Outcome::Fail(problems)
     }
 }
 
+fn rel(dir: &Path, f: &Path) -> String {
+    display(f.strip_prefix(dir).unwrap_or(f))
+}
+
+/// 目录里有 `x.pack`，并且它开头写了 `// case:`：这是一个包用例。
+fn is_pack_case(dir: &Path) -> bool {
+    read(&dir.join("x.pack")).ok().and_then(|s| parse_header(&s).ok()).is_some_and(|h| h.has_case)
+}
+
+enum Case {
+    File(PathBuf),
+    Pack(PathBuf),
+}
+
+impl Case {
+    fn path(&self) -> &Path {
+        match self {
+            Case::File(p) | Case::Pack(p) => p,
+        }
+    }
+}
+
+fn collect_cases(paths: &[&str]) -> Result<Vec<Case>, String> {
+    fn walk(dir: &Path, out: &mut Vec<Case>) -> Result<(), String> {
+        if is_pack_case(dir) {
+            out.push(Case::Pack(dir.to_path_buf()));
+            return Ok(());
+        }
+        let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: 无法读取目录：{e}", dir.display()))?;
+        for entry in rd {
+            let p = entry.map_err(|e| e.to_string())?.path();
+            if p.is_dir() {
+                walk(&p, out)?;
+            } else if p.extension().is_some_and(|e| e == "x") {
+                out.push(Case::File(p));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    for p in paths {
+        let path = Path::new(p);
+        if path.is_dir() {
+            walk(path, &mut out)?;
+        } else if path.is_file() {
+            out.push(Case::File(path.to_path_buf()));
+        } else {
+            return Err(format!("{p}: 文件或目录不存在"));
+        }
+    }
+    out.sort_by(|a, b| a.path().cmp(b.path()));
+    Ok(out)
+}
+
 pub fn run(paths: &[&str]) -> ExitCode {
-    let files = match collect(paths) {
+    let cases = match collect_cases(paths) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");
@@ -140,9 +322,12 @@ pub fn run(paths: &[&str]) -> ExitCode {
         }
     };
     let (mut pass, mut fail, mut skip) = (0, 0, 0);
-    for f in &files {
-        let name = display(f);
-        match run_case(f) {
+    for c in &cases {
+        let (name, outcome) = match c {
+            Case::File(p) => (display(p), run_file_case(p)),
+            Case::Pack(d) => (format!("{}/（包用例）", display(d)), run_pack_case(d)),
+        };
+        match outcome {
             Outcome::Pass => {
                 pass += 1;
                 println!("PASS {name}");
@@ -160,7 +345,7 @@ pub fn run(paths: &[&str]) -> ExitCode {
             }
         }
     }
-    println!("\n共 {} 个用例：通过 {pass}，失败 {fail}，跳过 {skip}", files.len());
+    println!("\n共 {} 个用例：通过 {pass}，失败 {fail}，跳过 {skip}", cases.len());
     if fail == 0 {
         ExitCode::SUCCESS
     } else {

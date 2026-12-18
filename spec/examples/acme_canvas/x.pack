@@ -1,0 +1,3 @@
+// 包 acme_canvas：提供画布接口，被包 photo_tools 依赖（见 ../photo_tools/x.pack）。
+pack acme_canvas @2.1.0
+/// 8 位灰度画布的接口，以及一个放在内存里的实现。
