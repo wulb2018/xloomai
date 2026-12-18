@@ -10,7 +10,7 @@
 - 期望：第 5 行报 `X0004`
 - 实际：没有任何诊断，直接通过
 - 复现：`cargo run -p x -- check tests/tester_a/cases/m1/a03-int/008-hex-leading-underscore.x`
-- 状态：待修
+- 状态：已修复
 
 ## F-A-002　二进制整数出现非 0/1 数字（`0b102`）报了 X0005 而非 X0004
 
@@ -20,7 +20,7 @@
 - 期望：第 5 行报 `X0004`
 - 实际：第 5 行报 `X0005 数字后面不能跟 '2'`
 - 复现：`cargo run -p x -- check tests/tester_a/cases/m1/a03-int/012-bin-invalid-digit.x`
-- 状态：待修
+- 状态：已修复
 
 ## F-A-003　科学计数法指数缺少数字（`1e`、`1.5e+`）报了 X0005 而非 X0004
 
@@ -30,7 +30,7 @@
 - 期望：第 5 行报 `X0004`
 - 实际：第 5 行报 `X0005 数字后面不能跟 'e'`
 - 复现：`cargo run -p x -- check tests/tester_a/cases/m1/a04-float/005-exp-sign-no-digits.x`
-- 状态：待修
+- 状态：已修复
 
 ## F-A-004　字符字面量中的非法转义额外多报了一条 X0002
 
@@ -40,4 +40,4 @@
 - 期望：只报 `X0003`
 - 实际：同时报了 `5:15: X0002` 和 `5:16: X0003`
 - 复现：`cargo run -p x -- check tests/tester_a/cases/m1/a07-char/005-unknown-escape.x`
-- 状态：待修
+- 状态：已修复

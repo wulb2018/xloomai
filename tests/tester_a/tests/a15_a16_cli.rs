@@ -5,11 +5,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn x_bin() -> PathBuf {
-    // cargo test 运行时，target/debug/x.exe 在 workspace target 目录下
+    // 优先使用 CARGO_TARGET_DIR，否则回退到 <仓库>/target/debug/
+    let exe = if cfg!(windows) { "x.exe" } else { "x" };
+    if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
+        let p = PathBuf::from(target_dir).join("debug").join(exe);
+        if p.exists() {
+            return p;
+        }
+    }
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     dir.pop(); // tests
     dir.pop(); // workspace root
-    let exe = if cfg!(windows) { "x.exe" } else { "x" };
     dir.join("target").join("debug").join(exe)
 }
 
@@ -163,7 +169,7 @@ fn a16_exit_codes_0_and_2() {
     assert!(bin.exists(), "请先构建 x: {:?}", bin);
     let dir = temp_dir("exit_codes");
     let ok_file = dir.join("ok.x");
-    fs::write(&ok_file, "fn ok() {\n}\n").unwrap();
+    fs::write(&ok_file, "fn fine() {\n}\n").unwrap();
 
     // 正常文件 -> 0
     let out_ok = Command::new(&bin).args(["check"]).arg(&ok_file).output().unwrap();

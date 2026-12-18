@@ -5,5 +5,10 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[dependencies]
+[dev-dependencies]
 x_syntax = { path = "../../compiler/syntax" }
+x_abi = { path = "../../runtime/abi" }
+x_execution = { path = "../../runtime/execution" }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+x_runtime = { path = "../../runtime/core" }
