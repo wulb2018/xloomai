@@ -1,0 +1,452 @@
+//! 抽象语法树（spec/grammar.md 第 5、6 节）。
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Pos {
+    pub line: u32,
+    pub col: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ident {
+    pub name: String,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Doc {
+    pub lines: Vec<String>,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct File {
+    pub uses: Vec<Use>,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Use {
+    pub path: Vec<Ident>,
+    pub alias: Option<Ident>,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub doc: Option<Doc>,
+    pub public: bool,
+    pub kind: ItemKind,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemKind {
+    Strand(Strand),
+    Interface(Interface),
+    Record(Record),
+    Choice(Choice),
+    Distinct(Distinct),
+    Membrane(Membrane),
+    Fn(FnDecl),
+    Act(ActDecl),
+    Const(ConstDecl),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strand {
+    pub name: Ident,
+    pub version: u64,
+    pub members: Vec<Member>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Member {
+    pub doc: Option<Doc>,
+    pub kind: MemberKind,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MemberKind {
+    Need(Need),
+    Give(Give),
+    Keep(Keep),
+    Var(FieldVar),
+    Const(ConstDecl),
+    Weave(Block),
+    During(During),
+    Fn(FnDecl),
+    Act(ActDecl),
+    Tool(Tool),
+    Migrate(Migrate),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IfaceRef {
+    pub path: Vec<Ident>,
+    pub major: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Need {
+    pub key: Ident,
+    pub iface: IfaceRef,
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Give {
+    pub key: Ident,
+    pub iface: IfaceRef,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keep {
+    pub name: Ident,
+    pub ty: Type,
+    pub init: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldVar {
+    pub name: Ident,
+    pub ty: Type,
+    pub init: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Migrate {
+    pub from: Type,
+    pub binding: Ident,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct During {
+    pub dep: Ident,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interface {
+    pub name: Ident,
+    pub version: u64,
+    pub members: Vec<IfaceMember>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IfaceMember {
+    pub doc: Option<Doc>,
+    pub sig: Sig,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sig {
+    Fn(FnSig),
+    Act(ActSig),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Pay,
+    Fire,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: Ident,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenParam {
+    pub name: Ident,
+    pub bounds: Vec<Ident>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnSig {
+    pub name: Ident,
+    pub generics: Vec<GenParam>,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub uses: Vec<Effect>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActSig {
+    pub name: Ident,
+    pub generics: Vec<GenParam>,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub commutes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnDecl {
+    pub sig: FnSig,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActDecl {
+    pub sig: ActSig,
+    pub forward: Block,
+    pub backward_arg: Option<Ident>,
+    pub backward: Block,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tool {
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub uses: Vec<Effect>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Record {
+    pub name: Ident,
+    pub generics: Vec<GenParam>,
+    pub version: Option<u64>,
+    pub fields: Vec<RecField>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecField {
+    pub doc: Option<Doc>,
+    pub name: Ident,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub name: Ident,
+    pub generics: Vec<GenParam>,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variant {
+    pub doc: Option<Doc>,
+    pub name: Ident,
+    pub fields: Option<Vec<Param>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Distinct {
+    pub name: Ident,
+    pub ty: Type,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    WriteLayered,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Membrane {
+    pub name: Ident,
+    pub version: u64,
+    pub source: String,
+    pub fields: Vec<MemField>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemField {
+    pub doc: Option<Doc>,
+    pub name: Ident,
+    pub ty: Type,
+    pub offset: String,
+    pub access: Access,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstDecl {
+    pub name: Ident,
+    pub ty: Option<Type>,
+    pub value: Expr,
+    pub else_: Option<ElseClause>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ElseClause {
+    pub binding: Option<Ident>,
+    pub body: Block,
+}
+
+// ---------- 类型 ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Type {
+    pub terms: Vec<TypeTerm>,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeTerm {
+    pub view: bool,
+    pub path: Vec<Ident>,
+    pub args: Vec<Type>,
+    pub version: Option<u64>,
+    pub refine: Option<Refine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefineKind {
+    /// `in lo..hi`：数值范围。
+    In,
+    /// `len lo..hi`：长度范围。
+    Len,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refine {
+    pub kind: RefineKind,
+    pub lo: String,
+    pub hi: String,
+    pub inclusive: bool,
+}
+
+// ---------- 语句 ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StmtKind {
+    Const(ConstDecl),
+    Var { name: Ident, ty: Option<Type>, value: Expr },
+    Set { place: Expr, value: Expr },
+    /// `位置 <~ 值`：可撤销赋值。
+    RevAssign { place: Expr, value: Expr },
+    If { arms: Vec<(Expr, Block)>, else_: Option<Block> },
+    For { var: Ident, iter: Expr, body: Block },
+    While { cond: Expr, body: Block },
+    Trial { body: Block, otherwise: Option<Block> },
+    During(During),
+    Reweave(Vec<ReweaveOp>),
+    Return(Option<Expr>),
+    Break,
+    Continue,
+    Require(Expr),
+    Wait(Expr),
+    Provide { key: Ident, value: Expr },
+    /// `compensate` 为 `None` 表示写的是 `compensate none`。
+    Fire { action: Expr, compensate: Option<Expr>, after_quiet: bool },
+    Draft(Block),
+    Apply { binding: Ident, body: Block },
+    Expr { expr: Expr, undo: Option<Expr> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReweaveOp {
+    Replace { target: Ident, with: Expr },
+    Retire(Ident),
+    Insert(Expr),
+}
+
+// ---------- 表达式 ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub pos: Pos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    And,
+    Or,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Range,
+    RangeIncl,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StrSeg {
+    Lit(String),
+    Interp(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arg {
+    pub name: Option<Ident>,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArmBody {
+    Expr(Expr),
+    Block(Block),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arm {
+    pub pat: Pattern,
+    pub body: ArmBody,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pattern {
+    Wild(Pos),
+    Lit(Expr),
+    /// 选择的分支或新绑定（由语义分析区分），可带子模式。
+    Name { path: Vec<Ident>, args: Option<Vec<Pattern>> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    Int(String),
+    Float(String),
+    Qty { num: String, unit: String },
+    Str(Vec<StrSeg>),
+    Char(char),
+    Bool(bool),
+    SelfRef,
+    Name(String),
+    Paren(Box<Expr>),
+    List(Vec<Expr>),
+    Record { ty: Vec<Ident>, fields: Vec<(Ident, Expr)> },
+    Lambda { params: Vec<Ident>, body: Box<Expr> },
+    Match { scrutinee: Box<Expr>, arms: Vec<Arm> },
+    Field { base: Box<Expr>, name: Ident },
+    Call { callee: Box<Expr>, args: Vec<Arg> },
+    /// `a[...]`：下标或类型参数，由语义分析区分。
+    Index { base: Box<Expr>, args: Vec<Expr> },
+    /// `e?` 或 `e ? "说明"`；说明是一个字符串表达式（可以含插值）。
+    Try { inner: Box<Expr>, context: Option<Box<Expr>> },
+    Unary { op: UnOp, operand: Box<Expr> },
+    Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
+    Do(Box<Expr>),
+    Pay { call: Box<Expr>, within: Vec<Expr> },
+}

@@ -1,0 +1,542 @@
+//! 词法分析（spec/grammar.md 第 2、3 节）。
+//!
+//! 产出的 `NL` 已按逻辑行规则处理：圆括号、方括号内的换行被忽略；以 `compensate`、
+//! `after`、`\\` 开头的续接行并入上一行。
+
+use crate::diag::{Diag, Fix};
+use crate::token::{Kw, StrPart, Tok, Token, P};
+
+/// 量的单位后缀。
+pub const UNITS: &[&str] = &["ns", "us", "ms", "s", "min", "h", "tok"];
+
+pub struct Lexed {
+    pub tokens: Vec<Token>,
+    pub diags: Vec<Diag>,
+}
+
+/// 对整个源文件做词法分析。
+pub fn lex(src: &str) -> Lexed {
+    Lexer::new(src, 1, 1, false).run()
+}
+
+/// 对插值里的表达式做词法分析；位置从 (`line`, `col`) 开始计。
+pub fn lex_fragment(src: &str, line: u32, col: u32) -> Lexed {
+    Lexer::new(src, line, col, true).run()
+}
+
+struct Lexer {
+    c: Vec<char>,
+    i: usize,
+    line: u32,
+    col: u32,
+    /// 未闭合的 `(` 与 `[` 个数；大于 0 时换行被忽略。
+    depth: u32,
+    toks: Vec<Token>,
+    diags: Vec<Diag>,
+    /// 下一个词法单元是否是本物理行的第一个。
+    line_first: bool,
+    indent: u32,
+    fragment: bool,
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+impl Lexer {
+    fn new(src: &str, line: u32, col: u32, fragment: bool) -> Self {
+        Lexer {
+            c: src.chars().collect(),
+            i: 0,
+            line,
+            col,
+            depth: 0,
+            toks: Vec::new(),
+            diags: Vec::new(),
+            line_first: true,
+            indent: 0,
+            fragment,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.c.get(self.i).copied()
+    }
+
+    fn peek_at(&self, n: usize) -> Option<char> {
+        self.c.get(self.i + n).copied()
+    }
+
+    fn adv(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.i += 1;
+        if ch == '\n' {
+            self.line += 1;
+            self.col = 1;
+        } else {
+            self.col += 1;
+        }
+        Some(ch)
+    }
+
+    fn err(&mut self, d: Diag) {
+        self.diags.push(d);
+    }
+
+    fn push(&mut self, tok: Tok, line: u32, col: u32) {
+        let first = self.line_first;
+        self.line_first = false;
+        self.toks.push(Token { tok, line, col, first_on_line: first, indent: self.indent, cont_lines: Vec::new() });
+    }
+
+    fn push_nl(&mut self, line: u32, col: u32) {
+        if self.depth == 0 && matches!(self.toks.last(), Some(t) if t.tok != Tok::NL) {
+            self.toks.push(Token { tok: Tok::NL, line, col, first_on_line: false, indent: 0, cont_lines: Vec::new() });
+        }
+    }
+
+    fn pop_nl(&mut self) {
+        if matches!(self.toks.last(), Some(t) if t.tok == Tok::NL) {
+            self.toks.pop();
+        }
+    }
+
+    /// 读到行尾（不含换行符），去掉末尾的 `\r`。
+    fn rest_of_line(&mut self) -> String {
+        let mut s = String::new();
+        while let Some(ch) = self.peek() {
+            if ch == '\n' {
+                break;
+            }
+            s.push(ch);
+            self.adv();
+        }
+        if s.ends_with('\r') {
+            s.pop();
+        }
+        s
+    }
+
+    fn word_at_cursor(&self, w: &str) -> bool {
+        let n = w.chars().count();
+        w.chars().enumerate().all(|(k, ch)| self.peek_at(k) == Some(ch))
+            && !self.peek_at(n).is_some_and(is_ident_char)
+    }
+
+    fn run(mut self) -> Lexed {
+        if !self.fragment {
+            self.start_line();
+        }
+        while let Some(ch) = self.peek() {
+            match ch {
+                '\n' => {
+                    let (l, c) = (self.line, self.col);
+                    self.adv();
+                    self.push_nl(l, c);
+                    self.start_line();
+                }
+                '\r' | ' ' => {
+                    self.adv();
+                }
+                '\t' => {
+                    let (l, c) = (self.line, self.col);
+                    self.err(Diag::new("X0010", l, c, "字符串和注释以外不能出现制表符").hint("缩进和间隔都用空格"));
+                    self.adv();
+                }
+                '/' if self.peek_at(1) == Some('/') => {
+                    if self.peek_at(2) == Some('/') && self.peek_at(3) != Some('/') {
+                        let (l, c) = (self.line, self.col);
+                        self.err(
+                            Diag::new("X0007", l, c, "文档注释 `///` 必须独占一行")
+                                .hint("把 `///` 移到它所说明的声明的上一行；行尾注释用 `//`"),
+                        );
+                    }
+                    self.rest_of_line();
+                }
+                _ => self.token(),
+            }
+        }
+        let (l, c) = (self.line, self.col);
+        self.push_nl(l, c);
+        self.toks.push(Token { tok: Tok::Eof, line: l, col: c, first_on_line: false, indent: 0, cont_lines: Vec::new() });
+        Lexed { tokens: self.toks, diags: self.diags }
+    }
+
+    /// 物理行开头：量缩进，处理文档注释行、多行字符串行和续接行。
+    fn start_line(&mut self) {
+        self.line_first = true;
+        let mut n = 0;
+        loop {
+            match self.peek() {
+                Some(' ') => {
+                    self.adv();
+                    n += 1;
+                }
+                Some('\t') => {
+                    let (l, c) = (self.line, self.col);
+                    self.err(Diag::new("X0010", l, c, "缩进里不能有制表符").hint("缩进只用空格，每层 4 个"));
+                    self.adv();
+                    n += 4;
+                }
+                _ => break,
+            }
+        }
+        self.indent = n;
+        let (l, c) = (self.line, self.col);
+        match (self.peek(), self.peek_at(1), self.peek_at(2), self.peek_at(3)) {
+            (Some('/'), Some('/'), Some('/'), d) if d != Some('/') => {
+                for _ in 0..3 {
+                    self.adv();
+                }
+                if self.peek() == Some(' ') {
+                    self.adv();
+                }
+                let text = self.rest_of_line();
+                self.push(Tok::Doc(text), l, c);
+            }
+            (Some('\\'), Some('\\'), _, _) => {
+                self.adv();
+                self.adv();
+                let text = self.rest_of_line();
+                self.pop_nl();
+                let line_first = self.line_first;
+                if let Some(last) = self.toks.last_mut() {
+                    if let Tok::MStr(s) = &mut last.tok {
+                        let last_line = last.cont_lines.last().map_or(last.line, |x| x.0);
+                        if last_line + 1 == l {
+                            s.push('\n');
+                            s.push_str(&text);
+                            last.cont_lines.push((l, n));
+                            self.line_first = false;
+                            return;
+                        }
+                    }
+                }
+                self.line_first = line_first;
+                self.push(Tok::MStr(text), l, c);
+            }
+            _ => {
+                if self.word_at_cursor("compensate") || self.word_at_cursor("after") {
+                    self.pop_nl();
+                }
+            }
+        }
+    }
+
+    fn token(&mut self) {
+        let (l, c) = (self.line, self.col);
+        let ch = self.peek().unwrap();
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let mut s = String::new();
+            while let Some(x) = self.peek().filter(|x| is_ident_char(*x)) {
+                s.push(x);
+                self.adv();
+            }
+            let tok = Kw::from_str(&s).map_or(Tok::Ident(s), Tok::Kw);
+            self.push(tok, l, c);
+        } else if ch.is_ascii_digit() {
+            self.number(l, c);
+        } else if ch == '"' {
+            self.string(l, c);
+        } else if ch == '\'' {
+            self.char_lit(l, c);
+        } else if !ch.is_ascii() {
+            self.err(
+                Diag::new("X0001", l, c, format!("字符串和注释以外不能出现非 ASCII 字符 `{ch}`"))
+                    .hint("名字只能用英文字母、数字和下划线；中文请写在字符串或注释里"),
+            );
+            self.adv();
+        } else {
+            self.punct(l, c);
+        }
+    }
+
+    fn number(&mut self, l: u32, c: u32) {
+        let radix = match (self.peek(), self.peek_at(1)) {
+            (Some('0'), Some('x' | 'X')) => 16,
+            (Some('0'), Some('b' | 'B')) => 2,
+            _ => 10,
+        };
+        if radix != 10 {
+            self.adv();
+            self.adv();
+            let mut raw = String::new();
+            while let Some(x) = self.peek().filter(|x| x.is_digit(radix) || *x == '_') {
+                raw.push(x);
+                self.adv();
+            }
+            let digits: String = raw.chars().filter(|x| *x != '_').collect();
+            if digits.is_empty() || raw.ends_with('_') {
+                let p = if radix == 16 { "0x" } else { "0b" };
+                self.err(Diag::new("X0004", l, c, format!("`{p}` 后面的数字格式不对")));
+                return;
+            }
+            if self.peek().is_some_and(is_ident_char) {
+                let mut suf = String::new();
+                while let Some(x) = self.peek().filter(|x| is_ident_char(*x)) {
+                    suf.push(x);
+                    self.adv();
+                }
+                self.err(Diag::new("X0005", l, c, format!("数字后面不能跟 `{suf}`")).hint("十六进制和二进制数不能带单位"));
+                return;
+            }
+            let p = if radix == 16 { "0x" } else { "0b" };
+            self.push(Tok::Int(format!("{p}{digits}")), l, c);
+            return;
+        }
+        let start = self.i;
+        let mut float = false;
+        while self.peek().is_some_and(|x| x.is_ascii_digit() || x == '_') {
+            self.adv();
+        }
+        if self.peek() == Some('.') && self.peek_at(1).is_some_and(|x| x.is_ascii_digit()) {
+            float = true;
+            self.adv();
+            while self.peek().is_some_and(|x| x.is_ascii_digit() || x == '_') {
+                self.adv();
+            }
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            let d1 = self.peek_at(1);
+            let ok = d1.is_some_and(|x| x.is_ascii_digit())
+                || (matches!(d1, Some('+' | '-')) && self.peek_at(2).is_some_and(|x| x.is_ascii_digit()));
+            if ok {
+                float = true;
+                self.adv();
+                if matches!(self.peek(), Some('+' | '-')) {
+                    self.adv();
+                }
+                while self.peek().is_some_and(|x| x.is_ascii_digit() || x == '_') {
+                    self.adv();
+                }
+            }
+        }
+        let raw: String = self.c[start..self.i].iter().collect();
+        if raw.ends_with('_') || raw.contains("_.") || raw.contains("._") || raw.contains("_e") || raw.contains("_E") {
+            self.err(Diag::new("X0004", l, c, format!("数字 `{raw}` 的下划线位置不对")).hint("下划线只能夹在两个数字之间"));
+            return;
+        }
+        let text: String = raw.chars().filter(|x| *x != '_').collect();
+        if self.peek().is_some_and(is_ident_char) {
+            let mut suf = String::new();
+            while let Some(x) = self.peek().filter(|x| is_ident_char(*x)) {
+                suf.push(x);
+                self.adv();
+            }
+            if UNITS.contains(&suf.as_str()) {
+                self.push(Tok::Qty { num: text, unit: suf }, l, c);
+            } else {
+                self.err(
+                    Diag::new("X0005", l, c, format!("数字后面不能跟 `{suf}`"))
+                        .hint("量的单位只能是 ns、us、ms、s、min、h、tok，并且要紧跟在数字后面"),
+                );
+            }
+            return;
+        }
+        self.push(if float { Tok::Float(text) } else { Tok::Int(text) }, l, c);
+    }
+
+    /// 读一个转义序列（反斜杠已读过）；插值不在这里处理。
+    fn escape(&mut self) -> Option<char> {
+        let (l, c) = (self.line, self.col.saturating_sub(1));
+        let ch = self.peek()?;
+        let out = match ch {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            '0' => '\0',
+            '\\' => '\\',
+            '"' => '"',
+            '\'' => '\'',
+            'u' => {
+                self.adv();
+                if self.peek() != Some('{') {
+                    self.err(Diag::new("X0003", l, c, "`\\u` 后面要写 `{码点}`，例如 `\\u{1F600}`"));
+                    return None;
+                }
+                self.adv();
+                let mut hex = String::new();
+                while let Some(x) = self.peek().filter(|x| x.is_ascii_hexdigit()) {
+                    hex.push(x);
+                    self.adv();
+                }
+                if self.peek() != Some('}') {
+                    self.err(Diag::new("X0003", l, c, "`\\u{...}` 没有结束"));
+                    return None;
+                }
+                self.adv();
+                return match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(x) => Some(x),
+                    None => {
+                        self.err(Diag::new("X0003", l, c, format!("`\\u{{{hex}}}` 不是有效的 Unicode 码点")));
+                        None
+                    }
+                };
+            }
+            other => {
+                self.adv();
+                self.err(
+                    Diag::new("X0003", l, c, format!("不认识的转义 `\\{other}`"))
+                        .hint("可用的转义：\\n \\r \\t \\0 \\\\ \\\" \\' \\u{码点}，插值写作 \\{表达式}"),
+                );
+                return None;
+            }
+        };
+        self.adv();
+        Some(out)
+    }
+
+    fn string(&mut self, l: u32, c: u32) {
+        self.adv();
+        let mut parts = Vec::new();
+        let mut cur = String::new();
+        loop {
+            match self.peek() {
+                None | Some('\n') => {
+                    self.err(Diag::new("X0002", l, c, "字符串没有结束").hint("字符串只能写在一行里；多行文字请用 `\\\\` 开头的多行字符串"));
+                    return;
+                }
+                Some('"') => {
+                    self.adv();
+                    break;
+                }
+                Some('\\') => {
+                    self.adv();
+                    if self.peek() == Some('{') {
+                        self.adv();
+                        let (il, ic) = (self.line, self.col);
+                        let mut src = String::new();
+                        let mut depth = 0;
+                        loop {
+                            match self.peek() {
+                                None | Some('\n') => {
+                                    self.err(Diag::new("X0006", il, ic, "插值 `\\{...}` 没有结束"));
+                                    return;
+                                }
+                                Some('"') => {
+                                    self.err(Diag::new("X0006", il, ic, "插值里不能写字符串字面量").hint("先把字符串放进一个 const，再插入它"));
+                                    // 这一行剩下的引号已无法配对，跳过，免得引出一串连锁错误。
+                                    self.rest_of_line();
+                                    return;
+                                }
+                                Some('{') => depth += 1,
+                                Some('}') if depth == 0 => {
+                                    self.adv();
+                                    break;
+                                }
+                                Some('}') => depth -= 1,
+                                _ => {}
+                            }
+                            src.push(self.adv().unwrap());
+                        }
+                        if !cur.is_empty() {
+                            parts.push(StrPart::Lit(std::mem::take(&mut cur)));
+                        }
+                        parts.push(StrPart::Interp { src, line: il, col: ic });
+                    } else if let Some(x) = self.escape() {
+                        cur.push(x);
+                    }
+                }
+                Some(x) => {
+                    cur.push(x);
+                    self.adv();
+                }
+            }
+        }
+        if !cur.is_empty() || parts.is_empty() {
+            parts.push(StrPart::Lit(cur));
+        }
+        self.push(Tok::Str(parts), l, c);
+    }
+
+    fn char_lit(&mut self, l: u32, c: u32) {
+        self.adv();
+        let value = match self.peek() {
+            None | Some('\n') | Some('\'') => None,
+            Some('\\') => {
+                self.adv();
+                self.escape()
+            }
+            Some(x) => {
+                self.adv();
+                Some(x)
+            }
+        };
+        if self.peek() != Some('\'') || value.is_none() {
+            self.err(Diag::new("X0002", l, c, "字符字面量没有结束，或者不是恰好一个字符").hint("字符用单引号括起一个字符，例如 'x'；多个字符请用双引号写成字符串"));
+            while self.peek().is_some_and(|x| x != '\'' && x != '\n') {
+                self.adv();
+            }
+            if self.peek() == Some('\'') {
+                self.adv();
+            }
+            return;
+        }
+        self.adv();
+        self.push(Tok::Char(value.unwrap()), l, c);
+    }
+
+    fn punct(&mut self, l: u32, c: u32) {
+        let ch = self.peek().unwrap();
+        let (a1, a2) = (self.peek_at(1), self.peek_at(2));
+        let (p, n) = match (ch, a1, a2) {
+            ('.', Some('.'), Some('=')) => (P::DotDotEq, 3),
+            ('.', Some('.'), _) => (P::DotDot, 2),
+            ('.', _, _) => (P::Dot, 1),
+            ('=', Some('>'), _) => (P::FatArrow, 2),
+            ('=', Some('='), _) => (P::EqEq, 2),
+            ('=', _, _) => (P::Eq, 1),
+            ('-', Some('>'), _) => (P::Arrow, 2),
+            ('-', _, _) => (P::Minus, 1),
+            ('!', Some('='), _) => (P::NotEq, 2),
+            ('<', Some('='), _) => (P::Le, 2),
+            ('<', Some('~'), _) => (P::RevAssign, 2),
+            ('<', _, _) => (P::Lt, 1),
+            ('>', Some('='), _) => (P::Ge, 2),
+            ('>', _, _) => (P::Gt, 1),
+            ('+', _, _) => (P::Plus, 1),
+            ('*', _, _) => (P::Star, 1),
+            ('/', _, _) => (P::Slash, 1),
+            ('%', _, _) => (P::Percent, 1),
+            ('?', _, _) => (P::Question, 1),
+            ('|', _, _) => (P::Pipe, 1),
+            ('@', _, _) => (P::At, 1),
+            ('{', _, _) => (P::LBrace, 1),
+            ('}', _, _) => (P::RBrace, 1),
+            ('(', _, _) => (P::LParen, 1),
+            (')', _, _) => (P::RParen, 1),
+            ('[', _, _) => (P::LBracket, 1),
+            (']', _, _) => (P::RBracket, 1),
+            (',', _, _) => (P::Comma, 1),
+            (':', _, _) => (P::Colon, 1),
+            (';', _, _) => {
+                self.adv();
+                self.err(
+                    Diag::new("X0021", l, c, "X 不使用分号")
+                        .hint("一行只写一件事，换行就是语句的结束")
+                        .fix(Fix { line: l, col: c, len: 1, replace: String::new() }),
+                );
+                return;
+            }
+            (other, _, _) => {
+                self.adv();
+                let hint = match other {
+                    '!' => "取反写作 not",
+                    '&' => "逻辑与写作 and",
+                    _ => "这个字符不是 X 的符号",
+                };
+                self.err(Diag::new("X0001", l, c, format!("无法识别的字符 `{other}`")).hint(hint));
+                return;
+            }
+        };
+        for _ in 0..n {
+            self.adv();
+        }
+        match p {
+            P::LParen | P::LBracket => self.depth += 1,
+            P::RParen | P::RBracket => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
+        self.push(Tok::P(p), l, c);
+    }
+}

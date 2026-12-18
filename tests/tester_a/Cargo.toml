@@ -1,0 +1,9 @@
+# 测试员 A 的目录：只有测试员 A 能改。
+[package]
+name = "tester_a"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+x_syntax = { path = "../../compiler/syntax" }

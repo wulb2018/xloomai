@@ -1,0 +1,20 @@
+# X 语言正式仓库
+
+# Rust 构建产物（Cargo.lock 要提交：仓库里有可执行程序）
+/target/
+**/*.rs.bk
+
+# X 编译产物与测试运行时生成的临时输出
+*.xs
+tests/**/out/
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Claude Code 本机设置
+.claude/settings.local.json

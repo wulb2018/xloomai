@@ -1,0 +1,15 @@
+# X 语言工作区。compiler/* 和 runtime/* 下的每个子目录都必须是一个 crate。
+[workspace]
+resolver = "2"
+members = ["compiler/*", "tests/tester_a", "tests/tester_b"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# 线（.xs）是 no_std 镜像，不带展开运行库，panic 一律中止。
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

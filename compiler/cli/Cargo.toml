@@ -1,0 +1,12 @@
+[package]
+name = "x"
+description = "X 语言命令行工具"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "x"
+path = "src/main.rs"
+
+[dependencies]
+x_syntax = { path = "../syntax" }
