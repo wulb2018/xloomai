@@ -3,7 +3,7 @@ use anyhow::{ensure, Result};
 use cranelift_module::{DataDescription, DataId, FuncId, Module};
 use std::collections::HashSet;
 use std::mem::{align_of, offset_of, size_of};
-use x_abi::{self as abi, FieldDesc, Fingerprint, IfaceDesc, StrandDesc, XStr};
+use x_abi::{self as abi, v5, FieldDesc, Fingerprint, IfaceDesc, StrandDesc, XStr};
 
 /// 已完成物理布局的接口字段，ty 使用调用双方约定的规范类型文本。
 #[derive(Clone, Copy, Debug)]
@@ -73,9 +73,37 @@ pub struct Strand<'a> {
     pub frame_align: usize,
 }
 
+#[derive(Default)]
+pub struct Row {
+    pub kind: u32,
+    pub flags: u32,
+    pub key: String,
+    pub value: String,
+    pub a: usize,
+    pub b: usize,
+    pub entry: Option<FuncId>,
+    pub apply: Option<FuncId>,
+}
+pub struct Extension {
+    pub version: u32,
+    pub state_size: usize,
+    pub state_align: usize,
+    pub types: String,
+    pub rows: Vec<Row>,
+}
+
 impl Strand<'_> {
     /// 注册与 activate 关联的静态描述符，返回入口函数要引用的数据符号。
     pub fn define(&self, module: &mut impl Module, activate: FuncId) -> Result<DataId> {
+        self.define_image(module, activate, None)
+    }
+
+    pub fn define_image(
+        &self,
+        module: &mut impl Module,
+        activate: FuncId,
+        ext: Option<&Extension>,
+    ) -> Result<DataId> {
         ensure!(!self.name.is_empty(), "线名不能为空");
         ensure!(
             (self.frame_size == 0 && self.frame_align == 0)
@@ -85,8 +113,39 @@ impl Strand<'_> {
             "激活帧大小或对齐无效"
         );
         let mut b = Blob::default();
-        b.table::<StrandDesc>(1)?;
-        b.u32(offset_of!(StrandDesc, abi_version), abi::ABI_VERSION);
+        if let Some(e) = ext {
+            b.table::<v5::Descriptor>(1)?;
+            b.u32(offset_of!(StrandDesc, abi_version), v5::VERSION);
+            b.u32(offset_of!(v5::Descriptor, version), e.version);
+            b.word(offset_of!(v5::Descriptor, state_size), e.state_size);
+            b.word(offset_of!(v5::Descriptor, state_align), e.state_align);
+            b.text(offset_of!(v5::Descriptor, types), &e.types)?;
+            if !e.rows.is_empty() {
+                let start = b.table::<v5::Row>(e.rows.len())?;
+                b.pointers.push((offset_of!(v5::Descriptor, rows), start));
+                b.word(offset_of!(v5::Descriptor, count), e.rows.len());
+                for (i, r) in e.rows.iter().enumerate() {
+                    let at = start + i * size_of::<v5::Row>();
+                    b.u32(at + offset_of!(v5::Row, kind), r.kind);
+                    b.u32(at + offset_of!(v5::Row, flags), r.flags);
+                    b.text(at + offset_of!(v5::Row, key), &r.key)?;
+                    b.text(at + offset_of!(v5::Row, value), &r.value)?;
+                    b.word(at + offset_of!(v5::Row, a), r.a);
+                    b.word(at + offset_of!(v5::Row, b), r.b);
+                    for (off, id) in [
+                        (offset_of!(v5::Row, entry), r.entry),
+                        (offset_of!(v5::Row, apply), r.apply),
+                    ] {
+                        if let Some(id) = id {
+                            b.functions.push((at + off, id));
+                        }
+                    }
+                }
+            }
+        } else {
+            b.table::<StrandDesc>(1)?;
+            b.u32(offset_of!(StrandDesc, abi_version), abi::ABI_VERSION);
+        }
         b.text(offset_of!(StrandDesc, name), self.name)?;
         b.ports(offset_of!(StrandDesc, needs), self.needs, true)?;
         b.word(offset_of!(StrandDesc, needs_len), self.needs.len());
@@ -102,6 +161,7 @@ impl Strand<'_> {
 struct Blob {
     bytes: Vec<u8>,
     pointers: Vec<(usize, usize)>,
+    functions: Vec<(usize, FuncId)>,
 }
 
 impl Blob {
@@ -198,6 +258,10 @@ impl Blob {
         let base = module.declare_data_in_data(id, &mut data);
         for (at, to) in self.pointers {
             data.write_data_addr(at as u32, base, to as i64);
+        }
+        for (off, id) in self.functions {
+            let f = module.declare_func_in_data(id, &mut data);
+            data.write_function_addr(off as u32, f);
         }
         let f = module.declare_func_in_data(activate, &mut data);
         data.write_function_addr(offset_of!(StrandDesc, activate) as u32, f);

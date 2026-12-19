@@ -7,3 +7,4 @@ description = "X 运行时：线状态机、效应账本、依赖表、线内存
 [dependencies]
 x_abi = { path = "../abi" }
 x_execution = { path = "../execution" }
+x_native = { path = "../../std/native" }

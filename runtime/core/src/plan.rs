@@ -26,13 +26,21 @@ pub(crate) struct Act {
 /// 每次织入、重新激活或事务回滚都复用同一份静态定义。
 #[derive(Clone, Default)]
 pub struct Plan {
+    pub(crate) native: Option<Arc<crate::runtime::v5::Metadata>>,
     pub(crate) fields: Vec<Field>,
+    pub(crate) inputs: Vec<Field>,
     pub(crate) acts: Vec<Act>,
     pub(crate) during: Vec<During>,
     pub(crate) weave: Option<Hook>,
 }
 
 impl Plan {
+    /// 将膜字段作为只读输入绑定，不取得写占用。字段名为 依赖键.字段名。
+    pub fn input(mut self, field: Field) -> Self {
+        self.inputs.push(field);
+        self
+    }
+
     pub fn write(mut self, field: Field) -> Self {
         if !self.fields.iter().any(|f| f.same_location(&field)) {
             self.fields.push(field);

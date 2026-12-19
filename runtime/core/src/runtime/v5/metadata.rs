@@ -1,0 +1,232 @@
+use super::*;
+use crate::Access;
+use std::task::Poll;
+
+/// 从镜像复制出的说明，不暴露卸载后可能失效的入口地址。
+#[derive(Clone, Debug, Default)]
+pub struct ImageInfo {
+    pub version: u32,
+    pub state_size: usize,
+    pub state_align: usize,
+    pub types: String,
+    pub tools: BTreeMap<String, String>,
+    pub sources: BTreeMap<String, String>,
+    pub fields: BTreeMap<String, (String, usize)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Metadata {
+    pub(super) info: ImageInfo,
+    pub(super) needs: Vec<String>,
+    pub(super) fields: HashMap<(usize, usize), (String, bool)>,
+    pub(super) acts: HashSet<(String, String)>,
+    pub(super) tools: HashMap<String, (usize, usize)>,
+}
+
+fn frame(n: usize, align: usize) -> Result<(), String> {
+    if align > 4096
+        || std::alloc::Layout::from_size_align(n, align).is_err()
+        || !n.is_multiple_of(align)
+    {
+        return Err("v5 状态区或帧布局无效".into());
+    }
+    Ok(())
+}
+
+impl Runtime {
+    pub fn image_info(&self, id: StrandId) -> Option<ImageInfo> {
+        Some(
+            self.st()
+                .strands
+                .get(&id)?
+                .plan
+                .native
+                .as_ref()?
+                .info
+                .clone(),
+        )
+    }
+
+    pub(in crate::runtime) fn prepare_v5(
+        &self,
+        lib: &Image,
+        desc: *const StrandDesc,
+        h: &Header,
+        plan: Arc<Plan>,
+    ) -> Result<Arc<Plan>, String> {
+        if unsafe { (*desc).abi_version } != abi::VERSION || plan.native.is_some() {
+            return Ok(plan);
+        }
+        let d = unsafe { &lib.table(desc.cast::<abi::Descriptor>(), 1)?[0] };
+        frame(d.state_size, d.state_align)?;
+        frame(d.base.frame_size, d.base.frame_align)?;
+        if d.base.frame_size < 4 {
+            return Err("v5 激活帧缺少恢复点".into());
+        }
+        let mut m = Metadata {
+            info: ImageInfo {
+                version: d.version,
+                state_size: d.state_size,
+                state_align: d.state_align,
+                types: lib.text(d.types)?,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut p = (*plan).clone();
+        let mut interfaces = h.needs.iter();
+        let mut membranes = HashSet::new();
+        let mut paths = HashSet::new();
+        for r in unsafe { lib.table(d.rows, d.count)? } {
+            let key = lib.text(r.key)?;
+            let value = lib.text(r.value)?;
+            if key.is_empty()
+                || [r.entry, r.apply]
+                    .into_iter()
+                    .any(|pc| pc != 0 && !lib.owns_code(pc))
+            {
+                return Err("v5 扩展表名字或代码地址无效".into());
+            }
+            match r.kind {
+                abi::NEED => {
+                    if m.needs.contains(&key) || r.flags > 3 {
+                        return Err("v5 依赖重复或标志无效".into());
+                    }
+                    if r.flags & 2 != 0 {
+                        membranes.insert(key.clone());
+                    } else {
+                        let n = interfaces.next().ok_or("v5 多余的接口依赖")?;
+                        if n.key != key
+                            || n.optional != (r.flags & 1 != 0)
+                            || n.iface.name != value
+                            || n.iface.major as usize != r.a
+                        {
+                            return Err("v5 依赖顺序或版本与接口不符".into());
+                        }
+                    }
+                    m.needs.push(key);
+                }
+                abi::SOURCE => {
+                    if !membranes.remove(&key) || value.is_empty() {
+                        return Err("无效的膜来源".into());
+                    }
+                    m.info.sources.insert(key, value);
+                }
+                abi::FIELD => {
+                    let (port, _) = key.split_once('.').ok_or("膜字段缺少端口")?;
+                    let i = m
+                        .needs
+                        .iter()
+                        .position(|s| s == port)
+                        .ok_or("膜依赖不存在")?;
+                    if !m.info.sources.contains_key(port)
+                        || !matches!(r.flags, 0 | 1 | 3 | 5 | 7)
+                        || m.fields
+                            .insert((i, r.b), (key.clone(), r.flags & 4 != 0))
+                            .is_some()
+                        || m.info
+                            .fields
+                            .insert(key.clone(), (value.clone(), r.a))
+                            .is_some()
+                    {
+                        return Err("膜字段声明无效".into());
+                    }
+                    let field = p
+                        .fields
+                        .iter()
+                        .chain(&p.inputs)
+                        .find(|f| f.name() == key)
+                        .ok_or_else(|| format!("请通过 Plan 绑定膜字段 {key}"))?;
+                    let size = match value.as_str() {
+                        "U8" | "I8" | "Bool" => 1,
+                        "U16" | "I16" => 2,
+                        "U32" | "I32" | "F32" | "Char" => 4,
+                        "I64" | "U64" | "F64" => 8,
+                        _ => return Err(format!("暂不支持的膜字段布局 {value}")),
+                    };
+                    if field.read().len() != size
+                        || (r.flags & 4 != 0
+                            && (!p.fields.iter().any(|f| f.name() == key)
+                                || (field.access() == Access::Layered) != (r.flags & 2 != 0)))
+                    {
+                        return Err(format!("膜字段 {key} 的布局或占用不符"));
+                    }
+                }
+                abi::ACT => {
+                    let field = h
+                        .needs
+                        .iter()
+                        .find(|n| n.key == key)
+                        .and_then(|n| {
+                            n.iface
+                                .fields
+                                .iter()
+                                .find(|f| f.name == value && f.ty.starts_with("act("))
+                        })
+                        .ok_or("未声明的 act 成员")?;
+                    if !m.acts.insert((key.clone(), value.clone())) {
+                        return Err("重复的 act 占用".into());
+                    }
+                    p = p.act(&key, &value, field.ty.ends_with(" commutes"));
+                }
+                abi::TOOL => {
+                    if r.entry == 0
+                        || r.flags != u32::from(r.apply != 0)
+                        || m.tools.insert(key.clone(), (r.entry, r.apply)).is_some()
+                    {
+                        return Err("工具入口无效或重复".into());
+                    }
+                    m.info.tools.insert(key, value);
+                }
+                abi::DURING => {
+                    frame(r.a, r.b)?;
+                    let path: Vec<_> = key.split(' ').collect();
+                    if r.entry == 0
+                        || r.a < 4
+                        || !paths.insert(key.clone())
+                        || path.iter().any(|k| !h.needs.iter().any(|n| n.key == *k))
+                    {
+                        return Err("during 路径或入口无效".into());
+                    }
+                    let weak = Arc::downgrade(&self.inner);
+                    let (entry, size, align) = (r.entry, r.a, r.b);
+                    let live = self.live_region_bytes.clone();
+                    p = p.during_steps(&path, move || {
+                        let weak = weak.clone();
+                        let heap = Heap::new(live.clone());
+                        let frame = heap.alloc(size, align);
+                        let mut journal = Journal::default();
+                        move |cx, w| {
+                            let _keep = &heap;
+                            let vm = Vm::get(&weak.upgrade().ok_or("宿主已释放")?, cx.id)?;
+                            let mut call = Call::new(vm);
+                            call.waker = Some(w.clone());
+                            call.journal = std::mem::take(&mut journal);
+                            let rc = call.invoke(entry, Args::Step(frame.clone()?))?;
+                            match rc {
+                                DONE => {
+                                    cx.effects.append(call.finish()?);
+                                    Poll::Ready(Ok(()))
+                                }
+                                YIELD | PENDING => {
+                                    journal = call.journal;
+                                    if rc == YIELD {
+                                        w.wake_by_ref()
+                                    }
+                                    Poll::Pending
+                                }
+                                _ => Poll::Ready(Err(format!("during 返回 {rc}"))),
+                            }
+                        }
+                    });
+                }
+                _ => return Err("未知的 v5 扩展表项".into()),
+            }
+        }
+        if interfaces.next().is_some() || !membranes.is_empty() {
+            return Err("v5 依赖表不完整".into());
+        }
+        p.native = Some(Arc::new(m));
+        Ok(Arc::new(p))
+    }
+}

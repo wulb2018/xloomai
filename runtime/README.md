@@ -4,7 +4,7 @@
 
 | 包 | 职责 |
 |---|---|
-| [x_abi](abi/src/lib.rs) | 定义 ABI v4、接口指纹、HostApi、StrandDesc 和 Rust 宏 |
+| [x_abi](abi/src/lib.rs) | 定义 ABI v4 / v5、接口指纹、宿主操作、线描述符和 Rust 宏 |
 | [x_support](support/src/lib.rs) | 线侧的 no_std 支撑，重新导出 x_abi，提供 panic 处理与内存函数 |
 | [x_runtime](core/src/lib.rs) | 宿主侧的加载、生命周期、事务、工具目录、草稿与许可 |
 | [x_execution](execution/src/lib.rs) | 跨平台调用队列、并行分支、效应账本、预算、分层字段和逐值回收 |
@@ -17,7 +17,7 @@ cargo build --workspace
 cargo run -p xhost -- --help
 ```
 
-在 X 后端交付前，使用同级目录 `../xrt` 中已有的 Rust 源码生成参考镜像。下面的脚本只在 `target/r1-regression` 下生成副本和构建产物。可用 `-Prototype` 指定原型目录，`-Lifecycle` 会适配并运行原有的 44 个用例。正常构建无需原型。
+使用同级目录 `../xrt` 中已有的 Rust 源码生成参考镜像。下面的脚本只在 `target/r1-regression` 下生成副本和构建产物。可用 `-Prototype` 指定原型目录，`-Lifecycle` 会适配并运行原有的 44 个用例。正常构建无需原型。
 
 ```powershell
 .\runtime\rebuild-r1.ps1 -Lifecycle
@@ -72,7 +72,15 @@ cargo run -p xhost -- "$images/bumper.xs" "$images/counter_v1.xs"
 - 在调用中用 `Effects::after_quiet` 或 `Branch::after_quiet` 登记动作。编排线程用 `settle` 推进一次，或用 `run_until(timeout, |rt| !rt.has_pending())` 持续等待。未决事务、未完成的激活和忙碌队列会推迟执行。队列空闲时会唤醒编排线程。未执行的动作随失败的块或被拆出的线丢弃。静止时按跨线登记序号执行，返回的补偿在实际执行时记入本线账本。
 - `cx.temporary` 随调用结束释放，`cx.memory` 属于本次激活。用 `Owner::block` 为每个块或循环轮次创建临时主人。通过 `copy` 得到值句柄，`replace` 和 `remove` 立即回收旧值。错误主人或失效句柄不能读取、修改已有值。`live_region_bytes` 合计原生内存区与这些主人持有的数据字节。
 
-这些机制目前供可信的 Rust 宿主使用，ABI v4 没有变化。字段使用宿主内存，跨进程的膜后续接入。X 源码的降级、生成代码的跨线调用与取消点需后续联调。Linux 下可单独执行 `cargo build -p x_abi -p x_execution`，不包含 PE 加载器、故障隔离或 xhost。
+## C1 生成的 ABI v5 镜像
+
+[后端运行说明](../compiler/codegen/README.md)给出了编译和织入命令。Linux / WSL 可运行 `cargo build -p x_abi -p x_execution -p x_native -p x_codegen` 并交叉生成 PE，执行镜像仍需 Windows x64。
+
+- v4 头部、HostApi 和 Rust 参考镜像保持原约定。v5 沿用头部前缀，加载器先检查版本和对应的描述符范围。宿主通过 `Runtime::image_info` 返回复制出的类型、工具签名和膜信息。两种 ABI 的接口调用不能混用。
+- v5 的分步激活、during、工具和跨线入口各用自己的调用上下文。帧和线主人跨步保留，每一步重新建立调用主人。子调用的返回值和并行分支结果共享调用方的临时主人，act 的持久返回值由调用方的线主人保存。拆出先等在途调用，再撤销、释放内存并卸载。
+- `Runtime::invoke_tool_v5` 是面向可信宿主的 unsafe 参数记录接口。传入参数、结果大小及嵌套指针必须符合 XIR 第 3 节。普通结果在 `ToolOutput` 有效期内读取。草稿保留原始参数和临时主人，`apply_v5` 消耗草稿并核对代际。原有的 v4 整数工具目录仍独立使用。
+- `Plan::input` 绑定只读输入，`Plan::write` 绑定写占用，按 `依赖键.字段名` 匹配。示例使用进程内字段，暂支持固定宽度标量。共享内存映射和 SDK 属于 M6。
+- 预算计时使用单调时钟。原生适配器可通过 `charge` 把实际 token 用量扣到每一层 pay。示例的本地服务没有模型账单。取消和超时在等待点、调用边界协作处理，无法抢占任意原生计算。
 
 ## 发布构建和压测
 

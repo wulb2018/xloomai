@@ -1,0 +1,177 @@
+use super::*;
+use cranelift_codegen::ir::{MemFlags, TrapCode, Value};
+use x_abi::v5::*;
+use x_link::{Extension, Row};
+
+pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Extension> {
+    let mut rows = vec![];
+    for n in &s.needs {
+        rows.push(Row {
+            kind: NEED,
+            key: n.key.clone(),
+            value: n.target.clone(),
+            a: n.major as usize,
+            flags: u32::from(n.optional) | (u32::from(n.membrane) << 1),
+            ..Row::default()
+        });
+        if n.membrane {
+            let m = u.membrane(&n.target).context("缺少膜声明")?;
+            rows.push(Row {
+                kind: SOURCE,
+                key: n.key.clone(),
+                value: m.source.clone(),
+                ..Row::default()
+            });
+            for (i, f) in m.fields.iter().enumerate() {
+                let occupied = s.writes.iter().any(|r| r.key == n.key && r.name == f.name);
+                let access = match f.access {
+                    x::Access::Read => 0,
+                    x::Access::Write => 1,
+                    x::Access::WriteLayered => 3,
+                };
+                rows.push(Row {
+                    kind: FIELD,
+                    key: format!("{}.{}", n.key, f.name),
+                    value: f.ty.clone(),
+                    a: f.offset.try_into()?,
+                    b: i,
+                    flags: access | (u32::from(occupied) << 2),
+                    ..Row::default()
+                });
+            }
+        }
+    }
+    for a in &s.acts {
+        rows.push(Row {
+            kind: ACT,
+            key: a.key.clone(),
+            value: a.name.clone(),
+            ..Row::default()
+        });
+    }
+    for d in &s.durings {
+        rows.push(Row {
+            kind: DURING,
+            key: d.path.join(" "),
+            a: d.frame.size.try_into()?,
+            b: d.frame.align.try_into()?,
+            entry: Some(ids.funcs[d.func.as_str()]),
+            ..Row::default()
+        });
+    }
+    for t in &s.tools {
+        let (entry, apply) = match &t.imp {
+            x::ToolImpl::Entry(f) => (f, None),
+            x::ToolImpl::Preview { draft, apply } => (draft, Some(ids.funcs[apply.as_str()])),
+        };
+        let params = t
+            .params
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        rows.push(Row {
+            kind: TOOL,
+            key: t.name.clone(),
+            value: format!("({params}) -> {}", t.ret),
+            entry: Some(ids.funcs[entry.as_str()]),
+            flags: u32::from(apply.is_some()),
+            apply,
+            ..Row::default()
+        });
+    }
+    // 复用前端的规范类型表，镜像中不携带函数源码。
+    let types = x::print(&x::Unit {
+        name: u.name.clone(),
+        library: true,
+        types: u.types.clone(),
+        ..Default::default()
+    });
+    Ok(Extension {
+        version: s.version,
+        state_size: s.state.size.try_into()?,
+        state_align: s.state.align.try_into()?,
+        types,
+        rows,
+    })
+}
+
+pub(super) fn dispatch(
+    module: &ObjectModule,
+    b: &mut FunctionBuilder,
+    host: Value,
+    op: &str,
+    operands: &[Value],
+    results: &[MType],
+) -> Result<Vec<Value>> {
+    let opcode = OPS
+        .iter()
+        .position(|n| *n == op)
+        .with_context(|| format!("未知宿主操作 {op}"))?;
+    ensure!(operands.len() <= 6 && results.len() <= 2, "ABI v5 参数过多");
+    let flags = MemFlags::new();
+    let buf = lower::slot(b, std::mem::size_of::<Args>() as u64, 8)?;
+    let zero = b.ins().iconst(I64, 0);
+    for i in 0..6 {
+        let mut v = operands.get(i).copied().unwrap_or(zero);
+        let t = b.func.dfg.value_type(v);
+        if t == F32 || t == F64 {
+            v = b.ins().bitcast(if t == F32 { I32 } else { I64 }, flags, v);
+        }
+        if t.bits() < 64 {
+            v = b.ins().uextend(I64, v);
+        }
+        b.ins().store(flags, v, buf, i as i32 * 8);
+    }
+    let target = b.ins().load(I64, flags, host, 0);
+    let id = b.ins().iconst(I32, opcode as i64);
+    let sig = b.import_signature(signature(module, &[MType::I32, MType::Ptr], &[MType::I32]));
+    let call = b.ins().call_indirect(sig, target, &[host, id, buf]);
+    let rc = b.inst_results(call)[0];
+    b.ins().trapnz(rc, TrapCode::unwrap_user(1));
+    Ok(results
+        .iter()
+        .enumerate()
+        .map(|(i, t)| b.ins().load(ty(*t), flags, buf, i as i32 * 8))
+        .collect())
+}
+
+/// 保留 extern 的函数地址和普通多返回约定。原生实现经宿主表进入，不引入 DLL。
+pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId> {
+    use MType::*;
+    let args: &[_] = match f.name.as_str() {
+        "std.fmt.f32" => &[F32],
+        "std.text.concat3" => &[Ptr, I64, Ptr, I64, Ptr, I64],
+        "native.fmt_f32" => &[Ptr, F32],
+        "native.fmt_f64" => &[Ptr, F64],
+        "native.str_trim" | "native.str_upper" | "native.str_lower" => &[Ptr, Ptr, I64],
+        _ => bail!("无法链接外部函数 @{}", f.name),
+    };
+    ensure!(
+        f.params == args && f.rets == [Ptr, I64],
+        "原生函数 @{} 签名不匹配",
+        f.name
+    );
+    let mut ctx = module.make_context();
+    ctx.func.signature = signature(module, args, &f.rets);
+    let id = module.declare_function(
+        &format!("x_native.{}", f.name),
+        Linkage::Local,
+        &ctx.func.signature,
+    )?;
+    let mut fb = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb);
+    let start = b.create_block();
+    b.append_block_params_for_function_params(start);
+    b.switch_to_block(start);
+    let p = b.block_params(start).to_vec();
+    let ret = dispatch(module, &mut b, p[0], &f.name, &p[2..], &f.rets)?;
+    for (i, v) in ret.into_iter().enumerate() {
+        b.ins().store(MemFlags::new(), v, p[1], i as i32 * 8);
+    }
+    b.ins().return_(&[]);
+    b.seal_all_blocks();
+    b.finalize();
+    module.define_function(id, &mut ctx)?;
+    Ok(id)
+}

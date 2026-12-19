@@ -1,16 +1,18 @@
-//! X 线 ABI v4
+//! X 线 ABI v4 和 v5
 //!
 //! 运行时（x_runtime）与原生线之间唯一的接口。X 编译器生成的 .xs 镜像也遵守这份 ABI。
 //! R1 可用 no_std Rust cdylib 构建线镜像。
 //!
 //! 约束（对应论文的 context 范式）：
-//! - 线与外界的一切交互都经 [`HostApi`]：取依赖、提供依赖、分配内存、登记效应、登记工具。
+//! - v4 的交互通过 [`HostApi`]，v5 通过 [`v5::Host`]。操作包括取依赖、提供依赖、分配内存、登记效应、登记工具。
 //! - 线不持有带析构的全局状态；内存一律向宿主的内存区申请，卸载时整块回收。
-//! - 唯一的 ABI 入口 `x_strand_v0` 返回静态的 [`StrandDesc`]（论文里的 R、P 与效应函数）。
+//! - 唯一入口 `x_strand_v0` 返回以 [`StrandDesc`] 开头的静态描述符。调用前须读取版本。
 //!
 //! 本 crate 是 no_std 的：线镜像不链接任何运行库。
 
 #![no_std]
+
+pub mod v5;
 
 use core::ffi::c_void;
 
@@ -19,6 +21,7 @@ use core::ffi::c_void;
 /// v3：分步激活。`activate` 每次只走一步（论文的 L-Iter），状态保存在宿主分配的帧里；
 ///     `HostApi` 增加 `waker` / `wake`。
 /// v4：线镜像使用入口 x_strand_v0 和 StrandDesc，布局与 v3 一致。
+/// Rust 线宏使用此值，XIR 后端默认使用 [`v5::VERSION`]。
 pub const ABI_VERSION: u32 = 4;
 /// 线导出的入口符号（以 NUL 结尾，供 GetProcAddress 使用）。
 pub const ENTRY_SYMBOL: &[u8] = b"x_strand_v0\0";

@@ -1,4 +1,4 @@
-//! 从已确定布局的线头部构造 ABI v4 描述符，将 COFF 目标文件链接为 .xs。
+//! 从已确定布局的线头部构造 ABI v4 / v5 描述符，将 COFF 目标文件链接为 .xs。
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -6,7 +6,7 @@ compile_error!("x_link 要求 64 位构建宿主");
 
 mod descriptor;
 mod image;
-pub use descriptor::{Field, Interface, Port, Strand};
+pub use descriptor::{Extension, Field, Interface, Port, Row, Strand};
 pub use image::{link, validate_image};
 
 pub fn entry_symbol() -> &'static str {

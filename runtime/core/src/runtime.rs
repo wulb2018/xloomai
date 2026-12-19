@@ -10,6 +10,7 @@
 //!   失败时按论文 4.4 节"Failure"扩展回滚已做的部分，线进入 Failed。
 
 mod scopes;
+pub(crate) mod v5;
 
 use crate::desk::{CommitError, Desk, Permit, Preview};
 use crate::guard::{self, Fault};
@@ -162,6 +163,7 @@ struct Give {
 }
 
 struct Strand {
+    native: Option<v5::Instance>,
     plan: Arc<Plan>,
     memory: Arc<Mutex<Owner>>,
     bindings: BTreeMap<usize, Vec<StrandId>>,
@@ -427,6 +429,12 @@ impl Inner {
             for (b_new, b) in others() {
                 for n in a.needs {
                     if let Some(g) = b.gives.iter().find(|g| g.key == n.key) {
+                        if a.plan.native.is_some() != b.plan.native.is_some() {
+                            return Err(format!(
+                                "端口 {} 的提供方与消费方使用不同的 ABI 调用约定",
+                                g.key
+                            ));
+                        }
                         iface::accepts(&g.iface, &n.iface).map_err(|e| {
                             format!(
                                 "线 {} 依赖的 `{}` 与提供方 {} 的接口不兼容：{e}",
@@ -442,6 +450,12 @@ impl Inner {
                         } else {
                             "已安装的消费方"
                         };
+                        if a.plan.native.is_some() != b.plan.native.is_some() {
+                            return Err(format!(
+                                "端口 {} 的提供方与消费方使用不同的 ABI 调用约定",
+                                g.key
+                            ));
+                        }
                         iface::accepts(&g.iface, &n.iface).map_err(|e| {
                             format!(
                                 "线 {} 提供的 `{}` 与{who} {} 不兼容：{e}",
@@ -601,6 +615,7 @@ impl Runtime {
     fn insert_lib(&self, lib: Image, plan: Arc<Plan>) -> Result<StrandId, String> {
         let desc = lib.desc()?;
         let header = unsafe { read_header(&lib, desc)? };
+        let plan = self.prepare_v5(&lib, desc, &header, plan)?;
         let mut inner = self.st();
         inner.admit_set(&[header.node(&plan)], &HashSet::new())?;
         let Header { name, needs, gives } = header;
@@ -609,6 +624,7 @@ impl Runtime {
         inner.strands.insert(
             id,
             Strand {
+                native: None,
                 plan,
                 bindings: BTreeMap::new(),
                 running: None,
@@ -720,6 +736,16 @@ impl Runtime {
                 };
                 let h = match lib.desc().and_then(|d| unsafe { read_header(&lib, d) }) {
                     Ok(h) => h,
+                    Err(e) => {
+                        lib.close();
+                        return fail(new_libs, e);
+                    }
+                };
+                let plan = match lib
+                    .desc()
+                    .and_then(|desc| self.prepare_v5(&lib, desc, &h, plan))
+                {
+                    Ok(p) => p,
                     Err(e) => {
                         lib.close();
                         return fail(new_libs, e);
@@ -962,6 +988,15 @@ impl Runtime {
         let interrupted = self.st().strands.get_mut(&id).unwrap().running.take();
         drop(interrupted);
         calls.wait_idle();
+        let pending = self
+            .st()
+            .strands
+            .get_mut(&id)
+            .unwrap()
+            .native
+            .as_mut()
+            .map(|v| std::mem::take(&mut v.pending));
+        drop(pending);
         let (acc, quiet) = {
             let mut inner = self.st();
             let f = inner.strands.get_mut(&id).unwrap();
@@ -992,6 +1027,7 @@ impl Runtime {
                 }
             }
         }
+        self.st().strands.get_mut(&id).unwrap().native = None;
         n
     }
 
@@ -1021,6 +1057,17 @@ impl Runtime {
         f.table.clear();
         f.pending = false;
         f.token = wake::token(self.runtime_no, seq);
+        if let Some(spec) = &f.plan.native {
+            match v5::Instance::new(spec, live.clone()) {
+                Ok(native) => f.native = Some(native),
+                Err(msg) => {
+                    drop(inner);
+                    self.fail_host(id, msg);
+                    self.fail_activation(id, x_abi::ERR_OOM, None);
+                    return;
+                }
+            }
+        }
         let mut region = Region::new(live);
         let (size, align) = unsafe { ((*f.desc).frame_size, (*f.desc).frame_align.max(1)) };
         f.frame = if size == 0 {
@@ -1085,6 +1132,9 @@ impl Runtime {
             let f = &inner.strands[&id];
             (f.desc, f.frame)
         };
+        if unsafe { (*desc).abi_version } == x_abi::v5::VERSION {
+            return self.run_v5_step(id, unsafe { (*desc).activate as usize }, frame as usize);
+        }
         let mut actx = ActCtx {
             rt: self as *const Runtime,
             id,
@@ -1566,6 +1616,7 @@ extern "C" fn host_get(
                 .as_ref()
                 .and_then(|c| c.get(&key))
                 .and_then(|p| inner.strands.get(p))
+                .filter(|pf| pf.native.is_none())
                 .and_then(|pf| pf.table.get(&key).copied()))),
         }
     };

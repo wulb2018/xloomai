@@ -1,8 +1,9 @@
-//! XIR 到 Windows x64 COFF 的翻译。v4 可表达的单元可以直接链接成线镜像。
+//! 生成 Windows x64 COFF 或可织入的 ABI v5 镜像。保留 v4 子集构建。
 #![forbid(unsafe_code)]
 
 mod lower;
 mod ops;
+mod v5;
 
 use anyhow::{bail, ensure, Context, Result};
 use cranelift_codegen::{
@@ -38,12 +39,23 @@ fn diagnostics(diags: Vec<x::Diag>) -> Result<()> {
 
 /// 编译全部函数，保留尚未链接的原生函数和 v5 宿主适配符号。
 pub fn object(unit: &x::Unit) -> Result<Vec<u8>> {
-    compile(unit, false)
+    compile(unit, Output::Object)
 }
 
-/// 仅在整个单元能以 ABI v4 表示时输出可织入的镜像。
+/// 生成 ABI v5 线镜像。
 pub fn build(unit: &x::Unit, out: &Path) -> Result<()> {
-    x_link::link(&compile(unit, true)?, out)
+    x_link::link(&compile(unit, Output::V5)?, out)
+}
+
+pub fn build_v4(unit: &x::Unit, out: &Path) -> Result<()> {
+    x_link::link(&compile(unit, Output::V4)?, out)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Object,
+    V4,
+    V5,
 }
 
 fn ty(t: MType) -> ir::Type {
@@ -75,17 +87,18 @@ fn signature(module: &ObjectModule, args: &[MType], rets: &[MType]) -> ir::Signa
 struct Symbols<'a> {
     funcs: HashMap<&'a str, FuncId>,
     data: HashMap<&'a str, DataId>,
-    v4: bool,
+    output: Output,
 }
 
-// XIR v0.1 的线头部是 Strand，加入库单元后是 Option<Strand>。
 fn strand_header(unit: &x::Unit) -> Result<&x::Strand> {
-    Option::<&x::Strand>::from(&unit.strand).context("库单元只能生成 .obj，不能链接为 .xs")
+    unit.strand
+        .as_ref()
+        .context("库单元只能生成 .obj，不能链接为 .xs")
 }
 
-fn compile(unit: &x::Unit, v4: bool) -> Result<Vec<u8>> {
+fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
     diagnostics(x::verify(unit))?;
-    let image = if v4 {
+    let image = if output == Output::V4 {
         let strand = strand_header(unit)?;
         let mut missing = Vec::new();
         if strand.version != 1 {
@@ -118,6 +131,8 @@ fn compile(unit: &x::Unit, v4: bool) -> Result<Vec<u8>> {
             missing.join(", ")
         );
         Some(strand)
+    } else if output == Output::V5 {
+        Some(strand_header(unit)?)
     } else {
         None
     };
@@ -132,7 +147,7 @@ fn compile(unit: &x::Unit, v4: bool) -> Result<Vec<u8>> {
     let mut symbols = Symbols {
         funcs: HashMap::new(),
         data: HashMap::new(),
-        v4,
+        output,
     };
     for d in &unit.data {
         let id = module.declare_anonymous_data(false, false)?;
@@ -149,6 +164,10 @@ fn compile(unit: &x::Unit, v4: bool) -> Result<Vec<u8>> {
         symbols.data.insert(&d.name, id);
     }
     for f in &unit.externs {
+        if output == Output::V5 {
+            symbols.funcs.insert(&f.name, v5::native(&mut module, f)?);
+            continue;
+        }
         let sig = signature(&module, &f.params, &f.rets);
         let id = module.declare_function(&format!("x_native.{}", f.name), Linkage::Import, &sig)?;
         symbols.funcs.insert(&f.name, id);
@@ -157,7 +176,11 @@ fn compile(unit: &x::Unit, v4: bool) -> Result<Vec<u8>> {
         let sig = signature(&module, &f.params, &f.rets);
         let id = module.declare_function(
             &format!("x_fn.{}", f.name),
-            if v4 { Linkage::Local } else { Linkage::Export },
+            if output != Output::Object {
+                Linkage::Local
+            } else {
+                Linkage::Export
+            },
             &sig,
         )?;
         symbols.funcs.insert(&f.name, id);
@@ -175,7 +198,10 @@ fn compile(unit: &x::Unit, v4: bool) -> Result<Vec<u8>> {
     if let Some(strand) = image {
         let step = strand.weave.as_ref().context("缺少 weave")?;
         let activate = symbols.funcs[step.func.as_str()];
-        entry(&mut module, unit, strand, step, activate)?;
+        let ext = (output == Output::V5)
+            .then(|| v5::extension(unit, strand, &symbols))
+            .transpose()?;
+        entry(&mut module, unit, strand, step, activate, ext.as_ref())?;
     }
     Ok(module.finish().emit()?)
 }
@@ -186,6 +212,7 @@ fn entry(
     strand: &x::Strand,
     step: &x::Step,
     activate: FuncId,
+    ext: Option<&x_link::Extension>,
 ) -> Result<()> {
     // 直接复用 XIR 的规范字段文本，类型名或效应不能由后端重新拼写。
     let fields: Vec<_> = unit.ifaces.iter().map(x::Iface::abi_fields).collect();
@@ -205,6 +232,7 @@ fn entry(
     let needs = strand
         .needs
         .iter()
+        .filter(|n| !n.membrane)
         .map(|n| {
             let i = unit
                 .ifaces
@@ -222,14 +250,34 @@ fn entry(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let gives = strand
+        .gives
+        .iter()
+        .map(|g| {
+            let i = unit
+                .ifaces
+                .iter()
+                .position(|f| f.name == g.iface)
+                .context("提供的接口未声明")?;
+            Ok(x_link::Port {
+                key: &g.key,
+                optional: false,
+                interface: x_link::Interface {
+                    name: &g.iface,
+                    major: g.major,
+                    fields: &tables[i],
+                },
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let desc = x_link::Strand {
         name: &unit.name,
         needs: &needs,
-        gives: &[],
+        gives: &gives,
         frame_size: step.frame.size.try_into()?,
         frame_align: step.frame.align.try_into()?,
     }
-    .define(module, activate)?;
+    .define_image(module, activate, ext)?;
     let mut ctx = module.make_context();
     ctx.func.signature.returns.push(AbiParam::new(I64));
     let export =

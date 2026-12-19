@@ -53,6 +53,19 @@ fn main() {
     let desc = unsafe { &*img.desc() };
     let name = img.name().unwrap_or("<无效线名>");
     println!("ABI v{}", desc.abi_version);
+    if desc.abi_version == x_abi::v5::VERSION {
+        // MappedImage 已核对扩展头部的范围与对齐，不在这里追踪表内的指针。
+        let ext = unsafe { &*img.desc().cast::<x_abi::v5::Descriptor>() };
+        println!(
+            "线版本 {}，状态区 {} 字节 / 对齐 {}，激活帧 {} 字节 / 对齐 {}，扩展表 {} 项",
+            ext.version,
+            ext.state_size,
+            ext.state_align,
+            desc.frame_size,
+            desc.frame_align,
+            ext.count
+        );
+    }
     let activate = desc.activate as usize;
     let rva = activate - base;
     println!("线 `{name}` 的激活函数位于 RVA {rva:#x}，开头 64 字节 x86-64 机器码：");

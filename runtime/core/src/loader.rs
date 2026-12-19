@@ -153,8 +153,16 @@ impl Library {
             return Err("x_strand_v0 返回的描述不在镜像内".into());
         }
         let version = unsafe { (*desc).abi_version };
-        if version != ABI_VERSION {
-            return Err(format!("ABI 版本不符：线 {version}，运行时 {ABI_VERSION}"));
+        if version != ABI_VERSION && version != x_abi::v5::VERSION {
+            return Err(format!("ABI 版本不符：线 {version}，运行时支持 v4 和 v5"));
+        }
+        if version == x_abi::v5::VERSION
+            && (desc as usize)
+                .wrapping_sub(base)
+                .checked_add(std::mem::size_of::<x_abi::v5::Descriptor>())
+                .is_none_or(|end| end > self.size)
+        {
+            return Err("ABI v5 描述符超出镜像".into());
         }
         let activate = unsafe { std::ptr::addr_of!((*desc).activate).cast::<usize>().read() };
         if activate.wrapping_sub(base) >= self.size {

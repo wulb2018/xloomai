@@ -1,0 +1,115 @@
+//! 机器码使用的地址必须稳定。每块分别分配，在所属主人的最后一个引用释放时回收。
+use super::*;
+use std::alloc::{alloc_zeroed, dealloc, Layout};
+
+struct Block {
+    addr: usize,
+    layout: Layout,
+    live: Arc<AtomicUsize>,
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        unsafe { dealloc(self.addr as *mut u8, self.layout) }
+        self.live.fetch_sub(self.layout.size(), Ordering::Relaxed);
+    }
+}
+
+pub(super) struct Heap {
+    pub live: Arc<AtomicUsize>,
+    blocks: Mutex<HashMap<usize, Block>>,
+}
+impl Heap {
+    pub fn new(live: Arc<AtomicUsize>) -> Arc<Self> {
+        Arc::new(Self {
+            live,
+            blocks: Mutex::default(),
+        })
+    }
+    pub fn alloc(&self, size: usize, align: usize) -> Result<usize, String> {
+        let layout = Layout::from_size_align(size.max(1), align).map_err(|_| "分配布局无效")?;
+        let addr = unsafe { alloc_zeroed(layout) } as usize;
+        if addr == 0 {
+            return Err("线内存不足".into());
+        }
+        self.live.fetch_add(layout.size(), Ordering::Relaxed);
+        self.blocks.lock().unwrap().insert(
+            addr,
+            Block {
+                addr,
+                layout,
+                live: self.live.clone(),
+            },
+        );
+        Ok(addr)
+    }
+    pub fn free(&self, addr: usize) -> Result<(), String> {
+        if addr != 0 && self.blocks.lock().unwrap().remove(&addr).is_none() {
+            return Err("释放的值不属于该主人".into());
+        }
+        Ok(())
+    }
+    pub fn string(&self, s: String) -> Result<(u64, u64), String> {
+        let p = self.alloc(s.len(), 1)?;
+        unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), p as *mut u8, s.len()) };
+        Ok((p as u64, s.len() as u64))
+    }
+}
+
+pub(super) fn copy_out(dst: usize, bytes: &[u8]) -> Result<(), String> {
+    dst.checked_add(bytes.len()).ok_or("写地址溢出")?;
+    if dst == 0 && !bytes.is_empty() {
+        return Err("空输出地址".into());
+    }
+    guard::probe(|| unsafe {
+        for (i, &v) in bytes.iter().enumerate() {
+            std::ptr::write_volatile((dst + i) as *mut u8, v);
+        }
+    })
+    .map_err(|_| "输出地址无效".to_string())
+}
+pub(super) fn text(ptr: u64, len: u64) -> Result<String, String> {
+    read_str(
+        XStr {
+            ptr: ptr as *const u8,
+            len: len as usize,
+        },
+        256 << 20,
+    )
+    .ok_or_else(|| "无效的 UTF-8 字符串或长度".into())
+}
+
+impl Call<'_> {
+    pub(super) fn owner(&self, id: u64) -> Result<Arc<Heap>, String> {
+        match id {
+            1 => Ok(self.vm.heap.clone()),
+            2 => Ok(self.temp.clone()),
+            _ => self
+                .vm
+                .owners
+                .lock()
+                .unwrap()
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| "未知的内存主人".into()),
+        }
+    }
+    pub(super) fn native(&self, op: &str, a: &mut abi::Args) -> Result<(), String> {
+        let owner = if op.starts_with("std.") {
+            self.temp.clone()
+        } else {
+            self.owner(a[0])?
+        };
+        let value = match op {
+            "native.fmt_f32" => x_native::fmt_f32(f32::from_bits(a[1] as u32)),
+            "native.fmt_f64" => x_native::fmt_f64(f64::from_bits(a[1])),
+            "native.str_trim" => x_native::str_trim(&text(a[1], a[2])?),
+            "native.str_upper" => x_native::str_upper(&text(a[1], a[2])?),
+            "native.str_lower" => x_native::str_lower(&text(a[1], a[2])?),
+            "std.fmt.f32" => x_native::fmt_f32(f32::from_bits(a[0] as u32)),
+            "std.text.concat3" => text(a[0], a[1])? + &text(a[2], a[3])? + &text(a[4], a[5])?,
+            _ => return Err(format!("未知原生操作 {op}")),
+        };
+        (a[0], a[1]) = owner.string(value)?;
+        Ok(())
+    }
+}

@@ -196,6 +196,11 @@ pub struct Branch {
 }
 
 impl Branch {
+    /// 接收已经由分支执行的调用账本，所有分支退出后统一提交或撤销。
+    pub fn append(&self, effects: Effects) {
+        self.effects.lock().unwrap().append(effects);
+    }
+
     /// 分支成功后才有机会触发，整个并行块失败时随账本丢弃。
     pub fn after_quiet<U: FnOnce() + Send + 'static>(
         &self,

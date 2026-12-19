@@ -218,7 +218,7 @@ impl Runtime {
         result
     }
 
-    fn fail_host(&self, id: StrandId, detail: String) {
+    pub(super) fn fail_host(&self, id: StrandId, detail: String) {
         let mut inner = self.st();
         let f = inner.strands.get_mut(&id).unwrap();
         if f.faulted.is_none() {

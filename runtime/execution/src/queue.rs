@@ -196,6 +196,18 @@ impl CallQueue {
         }
     }
 
+    /// 只供仍持有提供方代际的逆操作使用。已关闭的队列只允许独占空闲时段，
+    /// 不重新发布，不接纳普通调用，也不等待挂起的 during。
+    pub fn enter_cleanup(&self) -> Result<Turn<'_>, QueueError> {
+        let mut s = self.state.lock().unwrap();
+        if s.phase == Phase::Closed && !s.running {
+            s.running = true;
+            return Ok(Turn(self));
+        }
+        drop(s);
+        self.enter()
+    }
+
     pub fn wait_idle(&self) {
         let s = self.state.lock().unwrap();
         drop(self.changed.wait_while(s, |s| s.running).unwrap());

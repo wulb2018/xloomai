@@ -1,0 +1,331 @@
+//! v5 调用边界。只有线代码在故障保护下运行，返回宿主后再执行撤销。
+use super::*;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::task::Waker;
+use x_abi::v5 as abi;
+use x_execution::{Branch, Budget, GroupError};
+mod memory;
+mod metadata;
+mod operations;
+mod ports;
+mod tools;
+use memory::{copy_out, text, Heap};
+pub use metadata::ImageInfo;
+pub(crate) use metadata::Metadata;
+pub use tools::ToolOutput;
+
+type Owners = Arc<Mutex<HashMap<u64, Arc<Heap>>>>;
+
+pub(super) struct Instance {
+    state: usize,
+    heap: Arc<Heap>,
+    owners: Owners,
+    ports: HashMap<String, Vec<usize>>,
+    pub(super) pending: Journal,
+}
+impl Instance {
+    pub(super) fn new(spec: &Metadata, live: Arc<AtomicUsize>) -> Result<Self, String> {
+        let heap = Heap::new(live);
+        let state = heap.alloc(spec.info.state_size, spec.info.state_align)?;
+        Ok(Self {
+            state,
+            heap,
+            ports: HashMap::new(),
+            owners: Default::default(),
+            pending: Default::default(),
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Journal {
+    effects: Effects,
+    trials: Vec<(u64, Effects)>,
+}
+impl Journal {
+    fn begin(&mut self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mark = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.trials.push((mark, std::mem::take(&mut self.effects)));
+        mark
+    }
+    fn end(&mut self, mark: u64, commit: bool) -> Result<(), String> {
+        if self.trials.last().map(|t| t.0) != Some(mark) {
+            return Err("trial 撤销点不匹配".into());
+        }
+        let (_, mut outer) = self.trials.pop().unwrap();
+        if commit {
+            outer.append(std::mem::take(&mut self.effects))
+        }
+        self.effects = outer;
+        Ok(())
+    }
+}
+impl Drop for Journal {
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.effects));
+        while let Some((_, effects)) = self.trials.pop() {
+            drop(effects)
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Vm {
+    inner: Arc<Mutex<Inner>>,
+    id: StrandId,
+    state: usize,
+    heap: Arc<Heap>,
+    owners: Owners,
+    spec: Arc<Metadata>,
+}
+impl Vm {
+    fn get(inner: &Arc<Mutex<Inner>>, id: StrandId) -> Result<Self, String> {
+        let st = Locked::new(inner);
+        let f = st.strands.get(&id).ok_or("线已拆出")?;
+        let v = f.native.as_ref().ok_or("v5 实例未激活")?;
+        Ok(Self {
+            inner: inner.clone(),
+            id,
+            state: v.state,
+            heap: v.heap.clone(),
+            owners: v.owners.clone(),
+            spec: f.plan.native.clone().ok_or("没有 v5 描述符")?,
+        })
+    }
+    fn st(&self) -> Locked<'_, Inner> {
+        Locked::new(&self.inner)
+    }
+    fn log(&self, msg: String) {
+        let mut st = self.st();
+        let name = st.name(self.id);
+        st.events.push(Event::Log {
+            id: self.id,
+            name,
+            msg,
+        });
+    }
+    fn fault(&self, detail: String) {
+        let mut st = self.st();
+        if let Some(f) = st.strands.get_mut(&self.id) {
+            if f.faulted.is_none() {
+                f.faulted = Some(detail.clone());
+                f.calls.close();
+                let name = f.name.clone();
+                st.events.push(Event::Fault {
+                    id: self.id,
+                    name,
+                    detail,
+                });
+            }
+        }
+    }
+    fn check_code(&self, addr: usize) -> Result<(), String> {
+        if self.st().strands[&self.id]
+            .lib
+            .as_ref()
+            .is_some_and(|l| l.owns_code(addr))
+        {
+            Ok(())
+        } else {
+            Err("回调函数地址不在线代码区".into())
+        }
+    }
+}
+
+enum Args {
+    Step(usize),
+    Entry(usize, usize, usize),
+    Branch(usize, u64),
+}
+struct Limit {
+    budget: Budget,
+    exceeded: AtomicBool,
+}
+struct Call<'a> {
+    vm: Vm,
+    temp: Arc<Heap>,
+    journal: Journal,
+    branch: Option<&'a Branch>,
+    branch_root: bool,
+    limits: Vec<Arc<Limit>>,
+    waker: Option<Waker>,
+    cancelled: bool,
+    report: Option<String>,
+    error: Option<String>,
+    undo: bool,
+}
+
+thread_local! {
+    // TLS 只在 invoke 的动态范围内有效。跨线调用时保存并恢复外层上下文。
+    static CURRENT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+impl<'a> Call<'a> {
+    fn new(vm: Vm) -> Self {
+        Self {
+            temp: Heap::new(vm.heap.live.clone()),
+            vm,
+            journal: Default::default(),
+            branch: None,
+            branch_root: false,
+            limits: vec![],
+            waker: None,
+            cancelled: false,
+            report: None,
+            error: None,
+            undo: false,
+        }
+    }
+    fn child(&self, vm: Vm) -> Self {
+        Self {
+            temp: self.temp.clone(),
+            limits: self.limits.clone(),
+            branch: self.branch,
+            undo: self.undo,
+            ..Self::new(vm)
+        }
+    }
+    // 同一提供方的 act 必须在交还队列执行权之前交到账本。
+    // pay、trial 和跨线子调用各自保留独立撤销点，成功时才合并。
+    fn publish_branch(&mut self) {
+        if self.branch_root && self.journal.trials.is_empty() && !self.journal.effects.is_empty() {
+            if let Some(branch) = self.branch {
+                branch.append(std::mem::take(&mut self.journal.effects));
+            }
+        }
+    }
+    fn finish(mut self) -> Result<Effects, String> {
+        if !self.journal.trials.is_empty() {
+            return Err("调用返回时仍有未结束的 trial".into());
+        }
+        Ok(std::mem::take(&mut self.journal.effects))
+    }
+    fn invoke(&mut self, addr: usize, args: Args) -> Result<i32, String> {
+        let mut host = abi::Host { dispatch };
+        let ptr = &mut host as *mut abi::Host;
+        let prev = CURRENT.with(|c| c.replace((ptr as usize, self as *mut Self as usize)));
+        // 调用地址来自已检查的描述符、接口表或登记时检查过的回调。
+        let result = guard::call(|| unsafe {
+            match args {
+                Args::Step(frame) => std::mem::transmute::<usize, abi::Step>(addr)(ptr, frame),
+                Args::Entry(this, a, r) => {
+                    std::mem::transmute::<usize, abi::Entry>(addr)(ptr, this, a, r)
+                }
+                Args::Branch(env, i) => {
+                    std::mem::transmute::<usize, abi::Branch>(addr)(ptr, env, i)
+                }
+            }
+        });
+        CURRENT.with(|c| c.set(prev));
+        if self.cancelled {
+            return Err(self.report.clone().unwrap_or_else(|| "调用已取消".into()));
+        }
+        if let Some(msg) = self
+            .error
+            .take()
+            .or_else(|| result.as_ref().err().map(Fault::describe))
+        {
+            self.vm.fault(msg.clone());
+            return Err(msg);
+        }
+        result.map_err(|f| f.describe())
+    }
+}
+
+extern "C" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -> i32 {
+    let Some(_guard) = guard::enter_host() else {
+        return ERR_STACK;
+    };
+    let (expected, ctx) = CURRENT.with(|c| c.get());
+    if expected != host as usize || ctx == 0 {
+        return ERR_BAD_CTX;
+    }
+    // 不从线内存读取上下文。传入参数先复制，防止跨越嵌套调用持有线内存借用。
+    let call = unsafe { &mut *(ctx as *mut Call<'_>) };
+    let r = (|| {
+        let op = *abi::OPS.get(op as usize).ok_or("未定义的宿主操作")?;
+        if buf.is_null() || !buf.is_aligned() {
+            return Err("宿主参数地址无效".into());
+        }
+        let mut a =
+            guard::probe(|| unsafe { buf.read_volatile() }).map_err(|_| "不能读取宿主参数")?;
+        call.operation(op, &mut a)?;
+        call.publish_branch();
+        if !unsafe { guard::write_out(buf, a) } {
+            return Err("不能写入宿主返回值".into());
+        }
+        Ok(())
+    })();
+    match r {
+        Err(msg) => {
+            call.error = Some(msg);
+            ERR_FAULT
+        }
+        Ok(()) if call.cancelled => ERR_UNAVAILABLE,
+        Ok(()) => OK,
+    }
+}
+
+impl Runtime {
+    pub(super) fn run_v5_step(
+        &self,
+        id: StrandId,
+        entry: usize,
+        frame: usize,
+    ) -> (i32, Option<StrandId>) {
+        let Ok(vm) = Vm::get(&self.inner, id) else {
+            return (ERR_FAULT, Some(id));
+        };
+        let mut call = Call::new(vm);
+        call.journal = std::mem::take(
+            &mut self
+                .st()
+                .strands
+                .get_mut(&id)
+                .unwrap()
+                .native
+                .as_mut()
+                .unwrap()
+                .pending,
+        );
+        match call.invoke(entry, Args::Step(frame)) {
+            Ok(rc @ (PENDING | YIELD)) => {
+                self.st()
+                    .strands
+                    .get_mut(&id)
+                    .unwrap()
+                    .native
+                    .as_mut()
+                    .unwrap()
+                    .pending = call.journal;
+                (rc, None)
+            }
+            Ok(DONE) => match call.finish() {
+                Ok(effects) if effects.next_quiet().is_none() => {
+                    if !effects.is_empty() {
+                        self.st()
+                            .strands
+                            .get_mut(&id)
+                            .unwrap()
+                            .acc
+                            .push(Inverse::Host {
+                                scope: None,
+                                effects,
+                            })
+                    }
+                    (DONE, None)
+                }
+                _ => {
+                    self.fail_host(id, "织入结束时仍有未完成的 trial 或 fire".into());
+                    (ERR_FAULT, Some(id))
+                }
+            },
+            Err(msg) if call.cancelled => {
+                call.vm.log(msg);
+                (ERR_UNAVAILABLE, None)
+            }
+            _ => (ERR_FAULT, Some(id)),
+        }
+    }
+}

@@ -45,11 +45,15 @@ impl Budget {
     pub fn charge(&self, count: u64) -> Result<(), OverBudget> {
         self.remaining_time()?;
         if let Some(tokens) = &self.tokens {
-            tokens
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(count)
-                })
-                .map_err(|_| OverBudget::Tokens)?;
+            let mut left = tokens.load(Ordering::Relaxed);
+            loop {
+                let next = left.checked_sub(count).ok_or(OverBudget::Tokens)?;
+                match tokens.compare_exchange_weak(left, next, Ordering::Relaxed, Ordering::Relaxed)
+                {
+                    Ok(_) => break,
+                    Err(current) => left = current,
+                }
+            }
         }
         Ok(())
     }

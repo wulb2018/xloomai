@@ -1,0 +1,5 @@
+[package]
+name = "x_native"
+edition.workspace = true
+version.workspace = true
+description = "X 字符串与小数的原生实现"

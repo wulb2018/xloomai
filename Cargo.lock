@@ -472,11 +472,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_native"
+version = "0.1.0"
+
+[[package]]
 name = "x_runtime"
 version = "0.1.0"
 dependencies = [
  "x_abi",
  "x_execution",
+ "x_native",
 ]
 
 [[package]]

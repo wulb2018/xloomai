@@ -1,0 +1,295 @@
+use super::*;
+
+impl Limit {
+    fn over(&self) -> bool {
+        self.exceeded.load(Ordering::Acquire) || self.budget.remaining_time().is_err()
+    }
+}
+
+impl Call<'_> {
+    fn interrupted(&self) -> bool {
+        self.branch.is_some_and(Branch::cancelled) || self.limits.iter().any(|b| b.over())
+    }
+
+    pub(super) fn operation(&mut self, op: &str, a: &mut abi::Args) -> Result<(), String> {
+        let [x, y, z, w, _, _] = *a;
+        if self.interrupted() {
+            match op {
+                "call" | "act" | "sleep" => {
+                    a[0] = 1;
+                    return Ok(());
+                }
+                "together" => {
+                    a[0] = (-2_i64) as u64;
+                    return Ok(());
+                }
+                "pay" => {
+                    a[0] = 2;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        match op {
+            "state" => a[0] = self.vm.state as u64,
+            "owner_strand" => a[0] = 1,
+            "owner_call" => a[0] = 2,
+            "owner_new" => {
+                static NEXT: AtomicU64 = AtomicU64::new(3);
+                let key = NEXT.fetch_add(1, Ordering::Relaxed);
+                self.vm
+                    .owners
+                    .lock()
+                    .unwrap()
+                    .insert(key, Heap::new(self.vm.heap.live.clone()));
+                a[0] = key;
+            }
+            "owner_free" => {
+                self.vm
+                    .owners
+                    .lock()
+                    .unwrap()
+                    .remove(&x)
+                    .ok_or("主人无效或已经释放")?;
+            }
+            "alloc" => a[0] = self.owner(x)?.alloc(y as usize, z as usize)? as u64,
+            "free" => self.owner(x)?.free(y as usize)?,
+            "log" => self.vm.log(text(x, y)?),
+            "report" => self.report = Some(text(x, y)?),
+            "fail" => return Err(text(x, y)?),
+            "cancel" => self.cancelled = true,
+            "provide" => self.provide(x as usize, y as usize)?,
+            "call" | "act" => {
+                a[0] = self.cross(x as usize, y as usize, z as usize, w as usize, op == "act")?
+            }
+            "trial" => a[0] = self.journal.begin(),
+            "trial_ok" | "trial_undo" => self.journal.end(x, op == "trial_ok")?,
+            "field_read" | "field_write" => {
+                self.field(x as usize, y as usize, z as usize, op == "field_write")?
+            }
+            "after_quiet" | "undo" => self.defer(op, x as usize, y as usize)?,
+            "timer" => {
+                let token = self.vm.st().strands[&self.vm.id].token;
+                let waker = self.waker.clone();
+                if waker.is_none() && token == 0 {
+                    return Err("timer 缺少激活令牌".into());
+                }
+                let delay = Duration::from_nanos((x as i64).max(0) as u64);
+                std::thread::Builder::new()
+                    .spawn(move || {
+                        std::thread::sleep(delay);
+                        if let Some(w) = waker {
+                            w.wake()
+                        } else {
+                            wake::wake(token)
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+            "sleep" => {
+                let mut delay = Duration::from_nanos((x as i64).max(0) as u64);
+                for limit in &self.limits {
+                    if let Some(max) = limit
+                        .budget
+                        .remaining_time()
+                        .unwrap_or(Some(Duration::ZERO))
+                    {
+                        delay = delay.min(max)
+                    }
+                }
+                let done = match self.branch {
+                    Some(b) => b.wait(delay),
+                    None => {
+                        std::thread::sleep(delay);
+                        true
+                    }
+                };
+                a[0] = u64::from(!done || self.interrupted());
+            }
+            "charge" => {
+                for b in &self.limits {
+                    if b.budget.charge(x).is_err() {
+                        b.exceeded.store(true, Ordering::Release)
+                    }
+                }
+                a[0] = u64::from(self.interrupted());
+            }
+            "pay" => a[0] = self.pay(x as i64, y as i64, z as usize, w as usize)?,
+            "together" => a[0] = self.together(x as usize, y as usize, z as usize, w as usize)?,
+            _ => self.native(op, a)?,
+        }
+        Ok(())
+    }
+
+    fn field(&mut self, i: usize, j: usize, ptr: usize, write: bool) -> Result<(), String> {
+        let (key, allowed) = self.vm.spec.fields.get(&(i, j)).ok_or("未知膜字段")?;
+        let field = {
+            let st = self.vm.st();
+            let p = &st.strands[&self.vm.id].plan;
+            p.fields
+                .iter()
+                .chain(&p.inputs)
+                .find(|f| f.name() == key)
+                .cloned()
+                .ok_or("膜字段未绑定")?
+        };
+        let bytes = field.read();
+        if !write {
+            return copy_out(ptr, &bytes);
+        }
+        if !allowed {
+            return Err("未取得写占用".into());
+        }
+        let input = guard::copy_in(ptr, bytes.len()).ok_or("膜字段源地址无效")?;
+        let inner = Arc::downgrade(&self.vm.inner);
+        let id = self.vm.id;
+        let field_name = key.clone();
+        field.assign(&mut self.journal.effects, &input, move || {
+            if let Some(inner) = inner.upgrade() {
+                Locked::new(&inner).events.push(Event::Drift {
+                    id,
+                    field: field_name,
+                })
+            }
+        })
+    }
+
+    fn defer(&mut self, op: &str, entry: usize, env: usize) -> Result<(), String> {
+        self.vm.check_code(entry)?;
+        let weak = Arc::downgrade(&self.vm.inner);
+        let id = self.vm.id;
+        let generation = Arc::downgrade(&self.vm.heap);
+        let undo = op == "undo";
+        let run = move || {
+            let mut effects = Effects::default();
+            if let Some(inner) = weak.upgrade() {
+                if let Ok(vm) = Vm::get(&inner, id) {
+                    if !generation.ptr_eq(&Arc::downgrade(&vm.heap)) {
+                        return effects;
+                    }
+                    let mut call = Call::new(vm.clone());
+                    call.undo = undo;
+                    match call.invoke(entry, Args::Step(env)) {
+                        Ok(0) => match call.finish() {
+                            Ok(done) => effects = done,
+                            Err(e) => vm.fault(e),
+                        },
+                        Ok(rc) => vm.log(format!("延迟操作返回 {rc}")),
+                        Err(e) => vm.log(format!("延迟操作未完成 {e}")),
+                    }
+                }
+            }
+            effects
+        };
+        if undo {
+            self.journal.effects.record(move || drop(run()))
+        } else {
+            self.journal.effects.after_quiet(move || {
+                let effects = run();
+                move || drop(effects)
+            })
+        }
+        Ok(())
+    }
+
+    fn pay(&mut self, tokens: i64, nanos: i64, func: usize, env: usize) -> Result<u64, String> {
+        if tokens < -1 || nanos < -1 {
+            return Err("预算无效".into());
+        }
+        self.vm.check_code(func)?;
+        let limit = Arc::new(Limit {
+            budget: Budget::new(
+                u64::try_from(tokens).ok(),
+                u64::try_from(nanos).ok().map(Duration::from_nanos),
+            ),
+            exceeded: AtomicBool::new(false),
+        });
+        let mut sub = self.child(self.vm.clone());
+        sub.limits.push(limit.clone());
+        if limit.over() {
+            return Ok(1);
+        }
+        let result = sub.invoke(func, Args::Step(env));
+        if !sub.cancelled {
+            if let Err(e) = result {
+                return Err(e);
+            }
+        }
+        if limit.over() {
+            return Ok(1);
+        }
+        if sub.cancelled || self.interrupted() {
+            return Ok(2);
+        }
+        if result? != 0 {
+            return Err("pay 回调返回值无效".into());
+        }
+        self.journal.effects.append(sub.finish()?);
+        Ok(0)
+    }
+
+    fn together(
+        &mut self,
+        n: usize,
+        limit: usize,
+        entry: usize,
+        env: usize,
+    ) -> Result<u64, String> {
+        self.vm.check_code(entry)?;
+        if n > isize::MAX as usize || limit > isize::MAX as usize {
+            return Err("分支数量或并行上限无效".into());
+        }
+        let vm = self.vm.clone();
+        let temp = self.temp.clone();
+        let limits = self.limits.clone();
+        let parent = self.branch;
+        let result =
+            self.journal
+                .effects
+                .together(n, (limit != 0).then_some(limit), |i, branch| {
+                    if parent.is_some_and(Branch::cancelled) {
+                        return Err(true);
+                    }
+                    let mut sub = Call {
+                        temp: temp.clone(),
+                        branch: Some(branch),
+                        branch_root: true,
+                        limits: limits.clone(),
+                        ..Call::new(vm.clone())
+                    };
+                    let status = sub.invoke(entry, Args::Branch(env, i as u64));
+                    let cancelled = sub.cancelled;
+                    match status {
+                        Ok(rc @ (0 | 1)) => {
+                            match sub.finish() {
+                                Ok(effects) => branch.append(effects),
+                                Err(msg) => branch.fail(msg),
+                            }
+                            if rc == 0 {
+                                Ok(())
+                            } else {
+                                Err(false)
+                            }
+                        }
+                        Err(_) if cancelled => Err(true),
+                        Err(e) => {
+                            branch.fail(e);
+                            Err(true)
+                        }
+                        _ => {
+                            branch.fail("branch 返回值无效");
+                            Err(true)
+                        }
+                    }
+                });
+        match result {
+            Ok(_) => Ok(u64::MAX),
+            Err(GroupError::Propagated {
+                index,
+                error: false,
+            }) => Ok(index as u64),
+            Err(GroupError::Propagated { error: true, .. }) => Ok((-2_i64) as u64),
+            Err(e) => Err(format!("together 失败 {e:?}")),
+        }
+    }
+}

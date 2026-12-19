@@ -100,7 +100,7 @@ fn immediate(n: i128, bits: u32) -> i64 {
     (n & ((1_i128 << bits) - 1)) as i64
 }
 
-fn slot(b: &mut FunctionBuilder, size: u64, align: u64) -> Result<Value> {
+pub(super) fn slot(b: &mut FunctionBuilder, size: u64, align: u64) -> Result<Value> {
     // Win64 栈自然对齐为 16，更高对齐在额外预留的范围内向上取整。
     let extra = if align > 16 { align - 1 } else { 0 };
     let bytes = size.max(1).checked_add(extra).context("栈槽长度溢出")?;
@@ -344,7 +344,10 @@ impl Body<'_, '_> {
             }
             Term::Fail { text, len } => self.fail(b, self.vals[text], self.vals[len])?,
             Term::Cancel => {
-                ensure!(!self.symbols.v4, "cancel 需要 ABI v5 的非局部出口");
+                ensure!(
+                    self.symbols.output != Output::V4,
+                    "cancel 需要 ABI v5 的非局部出口"
+                );
                 self.adapter(b, "cancel", &[], &[])?;
                 b.ins().trap(TrapCode::unwrap_user(1));
             }
@@ -362,6 +365,9 @@ impl Body<'_, '_> {
         operands: &[Value],
         results: &[MType],
     ) -> Result<Vec<Value>> {
+        if self.symbols.output == Output::V5 {
+            return v5::dispatch(self.module, b, self.host, op, operands, results);
+        }
         let mut args = vec![self.host];
         args.extend_from_slice(operands);
         let mut sig = self.module.make_signature();
@@ -380,7 +386,7 @@ impl Body<'_, '_> {
     }
 
     fn fail(&mut self, b: &mut FunctionBuilder, text: Value, len: Value) -> Result<()> {
-        if self.symbols.v4 {
+        if self.symbols.output == Output::V4 {
             // v4 以日志保留原因，随后由宿主的故障边界接管，不能从 local 正常返回。
             self.log_v4(b, text, len)?;
         } else {
@@ -416,7 +422,7 @@ impl Body<'_, '_> {
     }
 
     fn host_call(&mut self, b: &mut FunctionBuilder, h: &Host) -> Result<Vec<Value>> {
-        if self.symbols.v4 {
+        if self.symbols.output == Output::V4 {
             let Host::Log { text, len } = h else {
                 bail!("{} 需要 ABI v5", h.name())
             };
