@@ -1,0 +1,1505 @@
+//! 表达式的降级：字面量、名字、字段、运算、调用、内置方法、预置函数、字符串插值。
+
+use x_sema::check::Signature;
+use x_sema::ty::{FloatK, IntK, Ty};
+use x_sema::typed::{key, Callee, Ref};
+use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, Pos, StrSeg, UnOp};
+use x_xir::{BinaryOp, ConvertOp, FloatCC, Host, IntCC, KeyRef, MType, Op, Term, UnaryOp, Value};
+
+use crate::body::{Fl, Own, PlaceV, Val, V};
+use crate::cx::Job;
+use crate::layout::{Repr, Shape};
+
+/// 整数字面量的值（可以带 `_`、`0x`、`0b`、`0o`）。
+pub fn parse_int(s: &str) -> Option<i128> {
+    let t: String = s.chars().filter(|c| *c != '_').collect();
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r.to_string()),
+        None => (false, t),
+    };
+    let v = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        i128::from_str_radix(h, 16).ok()?
+    } else if let Some(b) = t.strip_prefix("0b") {
+        i128::from_str_radix(b, 2).ok()?
+    } else if let Some(o) = t.strip_prefix("0o") {
+        i128::from_str_radix(o, 8).ok()?
+    } else {
+        t.parse().ok()?
+    };
+    Some(if neg { -v } else { v })
+}
+
+/// `1.5s` 这样的量：数值乘以单位，得到整数（纳秒、token 数）。
+fn qty_value(num: &str, unit: &str) -> i128 {
+    let factor: i128 = match unit {
+        "ns" | "tok" => 1,
+        "us" => 1_000,
+        "ms" => 1_000_000,
+        "s" => 1_000_000_000,
+        "min" => 60_000_000_000,
+        "h" => 3_600_000_000_000,
+        _ => 1,
+    };
+    let t: String = num.chars().filter(|c| *c != '_').collect();
+    let (ip, fp) = t.split_once('.').unwrap_or((&t, ""));
+    let i: i128 = ip.parse().unwrap_or(0);
+    let mut v = i * factor;
+    if !fp.is_empty() {
+        let f: i128 = fp.parse().unwrap_or(0);
+        let scale = 10i128.pow(fp.len() as u32);
+        v += f * factor / scale;
+    }
+    v
+}
+
+/// 按名字（或唯一一个不写名字的参数）找到第 `i` 个参数的表达式。
+pub fn arg_for<'e>(args: &'e [Arg], params: &[(String, Ty)], i: usize) -> Option<&'e Expr> {
+    let pn = &params.get(i)?.0;
+    if let Some(a) = args.iter().find(|a| a.name.as_ref().is_some_and(|n| &n.name == pn)) {
+        return Some(&a.value);
+    }
+    if params.len() == 1 && args.len() == 1 && args[0].name.is_none() {
+        return Some(&args[0].value);
+    }
+    None
+}
+
+/// 函数在 XIR 里的签名：返回值在内存里时，调用方先传一个写结果的地址。
+pub struct Abi {
+    pub params: Vec<MType>,
+    pub rets: Vec<MType>,
+    /// 返回值写进第一个参数指向的内存。
+    pub out: bool,
+}
+
+/// 签名对应的 XIR 签名。`var` 接收者传位置的地址和它的主人。
+pub fn abi_of(tys: &mut crate::layout::Types, sig: &Signature) -> Abi {
+    let mut params = Vec::new();
+    let mut rets = Vec::new();
+    let mut out = false;
+    match tys.repr(&sig.ret) {
+        Repr::Mem => {
+            out = true;
+            params.push(MType::Ptr);
+        }
+        Repr::Scalar(t) => rets.push(t),
+        Repr::Zero => {}
+    }
+    if let Some(r) = &sig.recv {
+        if sig.recv_mut {
+            params.push(MType::Ptr);
+            params.push(MType::Ptr);
+        } else {
+            param_mtype(tys, r, &mut params);
+        }
+    }
+    for (_, t) in &sig.params {
+        param_mtype(tys, t, &mut params);
+    }
+    Abi { params, rets, out }
+}
+
+/// 一个参数在 XIR 里的类型：内存里的值传地址，大小为 0 的值不传。
+pub fn param_mtype(tys: &mut crate::layout::Types, t: &Ty, out: &mut Vec<MType>) {
+    match tys.repr(t) {
+        Repr::Mem => out.push(MType::Ptr),
+        Repr::Scalar(m) => out.push(m),
+        Repr::Zero => {}
+    }
+}
+
+impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
+    pub fn abi(&mut self, sig: &Signature) -> Abi {
+        abi_of(&mut self.cx.tys, sig)
+    }
+
+    /// 降级表达式，并转换成需要的类型（错误并集等）。
+    pub fn expr_to(&mut self, e: &Expr, to: &Ty) -> V {
+        let from = self.ty_of(e);
+        let v = self.expr(e);
+        self.coerce(v, &from, to)
+    }
+
+    pub fn expr(&mut self, e: &Expr) -> V {
+        let ty = self.ty_of(e);
+        let v = self.expr_inner(e, &ty);
+        if let Some(w) = self.want_of(e) {
+            if !matches!(ty, Ty::Never) {
+                return self.coerce(v, &ty, &w);
+            }
+        }
+        v
+    }
+
+    fn expr_inner(&mut self, e: &Expr, ty: &Ty) -> V {
+        match &e.kind {
+            ExprKind::Int(s) => {
+                let v = parse_int(s).unwrap_or(0);
+                self.number(v, ty)
+            }
+            ExprKind::Float(s) => {
+                let t: String = s.chars().filter(|c| *c != '_').collect();
+                let x: f64 = t.parse().unwrap_or(0.0);
+                match self.repr(ty) {
+                    Repr::Scalar(m) if m.is_float() => V::fresh(Val::S(self.b.fconst(m, x))),
+                    Repr::Scalar(m) => V::fresh(Val::S(self.b.iconst(m, x as i128))),
+                    _ => V::z(),
+                }
+            }
+            ExprKind::Qty { num, unit } => {
+                let v = qty_value(num, unit);
+                V::fresh(Val::S(self.b.i64(v)))
+            }
+            ExprKind::Str(segs) => self.string(segs),
+            ExprKind::Char(c) => V::fresh(Val::S(self.b.i32(*c as i128))),
+            ExprKind::Bool(b) => V::fresh(Val::S(self.b.i8(i128::from(*b)))),
+            ExprKind::SelfRef => V::z(),
+            ExprKind::Name(n) => self.name(e, n, ty),
+            ExprKind::Paren(x) => self.expr(x),
+            ExprKind::List(xs) => self.list_lit(xs, ty),
+            ExprKind::Record { fields, .. } => self.record_lit(fields, ty),
+            ExprKind::Lambda { .. } => self.unsupported(e.pos, "lambda 只能作为参数传给内置方法 map、filter、any、all", ty),
+            ExprKind::Match { scrutinee, arms } => {
+                let r = ty.clone();
+                self.match_(scrutinee, arms, Some(&r))
+            }
+            ExprKind::Field { base, name } => self.field(e, base, &name.name, ty),
+            ExprKind::Call { .. } => self.call(e, ty),
+            ExprKind::Index { base, args } => self.index(e, base, args, ty),
+            ExprKind::Try { inner, context } => {
+                if let Some(c) = context {
+                    // 说明附在错误上（v0.1 的 XIR 还没有放说明的地方，先求值，不使用）。
+                    self.expr(c);
+                }
+                self.try_(inner, e.pos)
+            }
+            ExprKind::Unary { op, operand } => self.unary(*op, operand, ty),
+            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, ty, e.pos),
+            ExprKind::Do(x) => self.expr(x),
+            ExprKind::Pay { call, within } => self.pay(call, within, ty),
+            ExprKind::Together(items) => self.together(items, ty, e.pos),
+            ExprKind::TogetherFor { var, iter, limit, body } => self.together_for(var, iter, limit.as_deref(), body, ty, e.pos),
+        }
+    }
+
+    fn number(&mut self, v: i128, ty: &Ty) -> V {
+        match self.repr(ty) {
+            Repr::Scalar(m) if m.is_float() => V::fresh(Val::S(self.b.fconst(m, v as f64))),
+            Repr::Scalar(m) => V::fresh(Val::S(self.b.iconst(m, v))),
+            _ => V::z(),
+        }
+    }
+
+    // ------------------------------------------------------------ 名字与字段
+
+    fn name(&mut self, e: &Expr, n: &str, ty: &Ty) -> V {
+        if let Some(b) = self.lookup(n) {
+            return self.read_local(&b);
+        }
+        match self.cx.typed.refs.get(&key(e)).cloned() {
+            Some(Ref::Member(m)) => self.member_value(&m, e.pos, ty),
+            Some(Ref::Const { file, item }) => self.module_const(file, item, ty),
+            Some(Ref::None) => {
+                let i = self.cx.tys.info(ty);
+                V::fresh(Val::M(self.b.slot(i.size(), i.align())))
+            }
+            Some(Ref::Variant { name, .. }) => self.unit_variant(&name, ty),
+            Some(Ref::Std) | None => self.unsupported(e.pos, &format!("名字 `{n}`（标准库还没有实现）"), ty),
+        }
+    }
+
+    /// 线的成员当作值：字段、常量；依赖句柄没有值。
+    fn member_value(&mut self, m: &str, pos: Pos, ty: &Ty) -> V {
+        let Some(st) = &self.cx.st else { return self.unsupported(pos, "线外面用了线的成员", ty) };
+        if let Some((off, fty)) = st.fields.get(m).cloned() {
+            let s = self.b.host1(Host::State);
+            let a = self.b.padd(s, off as i64);
+            let v = self.load_val(a, &fty);
+            return V { v, place: true, fresh: false };
+        }
+        if let Some(c) = st.consts.get(m).copied() {
+            let file = st.file;
+            let saved = std::mem::replace(&mut self.cx.file, file);
+            let v = self.expr_to(&c.value, ty);
+            self.cx.file = saved;
+            return v;
+        }
+        V::z()
+    }
+
+    /// 模块的常量：每次用到时求它的值（常量的值是字面量这样的简单表达式）。
+    fn module_const(&mut self, file: usize, item: usize, ty: &Ty) -> V {
+        let w = self.cx.w;
+        let Some(ast) = &w.files[file].ast else { return V::z() };
+        let x_syntax::ast::ItemKind::Const(c) = &ast.items[item].kind else { return V::z() };
+        let saved = std::mem::replace(&mut self.cx.file, file);
+        let saved_sub = std::mem::take(&mut self.subst);
+        let v = self.expr_to(&c.value, ty);
+        self.subst = saved_sub;
+        self.cx.file = saved;
+        v
+    }
+
+    /// 不带数据的分支：`Direction.east`。
+    fn unit_variant(&mut self, name: &str, ty: &Ty) -> V {
+        let Some(i) = self.cx.tys.variant_index(ty, name) else { return V::z() };
+        V::fresh(self.make_tagged(ty, i as i128, &[]))
+    }
+
+    /// 表达式是不是一个可修改的位置（或它的一部分）：可修改的局部名字、线的字段，以及它们的字段、下标。
+    pub fn is_place(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Name(n) => match self.lookup(n) {
+                Some(b) => b.mutable,
+                None => matches!(self.cx.typed.refs.get(&key(e)), Some(Ref::Member(m)) if self.cx.st.as_ref().is_some_and(|s| s.fields.contains_key(m))),
+            },
+            ExprKind::Field { base, name } => {
+                if matches!(base.kind, ExprKind::SelfRef) {
+                    return self.cx.st.as_ref().is_some_and(|s| s.fields.contains_key(&name.name));
+                }
+                !self.cx.typed.refs.contains_key(&key(e)) && self.is_place(base) && !matches!(self.ty_of(base), Ty::Membrane(_))
+            }
+            ExprKind::Index { base, .. } => self.is_place(base),
+            ExprKind::Paren(x) => self.is_place(x),
+            _ => false,
+        }
+    }
+
+    /// 可修改的位置的地址和主人。
+    pub fn place(&mut self, e: &Expr) -> Option<PlaceV> {
+        match &e.kind {
+            ExprKind::Name(n) => {
+                if let Some(b) = self.lookup(n) {
+                    if !b.mutable {
+                        return None;
+                    }
+                    let addr = self.local_addr(&b.local)?;
+                    return Some(match b.local {
+                        crate::body::Local::Recv { owner, .. } => PlaceV { addr, own: Own::V(owner) },
+                        _ => PlaceV { addr, own: self.own },
+                    });
+                }
+                match self.cx.typed.refs.get(&key(e)) {
+                    Some(Ref::Member(m)) => {
+                        let m = m.clone();
+                        self.field_place(&m)
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Field { base, name } => {
+                if matches!(base.kind, ExprKind::SelfRef) {
+                    return self.field_place(&name.name);
+                }
+                let bt = self.ty_of(base);
+                let p = self.place(base)?;
+                let st = self.cx.tys.strip(&bt);
+                match &self.cx.tys.info(&st).shape {
+                    Shape::Record(fs) => {
+                        let f = fs.iter().find(|f| f.name == name.name)?;
+                        let off = f.off;
+                        let addr = self.b.padd(p.addr, off as i64);
+                        Some(PlaceV { addr, ..p })
+                    }
+                    // 区分类型的 `.value`：布局相同。
+                    _ => Some(p),
+                }
+            }
+            ExprKind::Index { base, args } => {
+                let bt = self.ty_of(base);
+                let Ty::List(et) = self.cx.tys.strip(&bt) else { return None };
+                let p = self.place(base)?;
+                let hdr = self.b.load(MType::Ptr, p.addr, 0);
+                let i = match self.expr(args.first()?).v {
+                    Val::S(i) => i,
+                    _ => return None,
+                };
+                let es = self.size(&et);
+                let esv = self.b.i64(i128::from(es));
+                let addr = self.call_rt("x.rt.list_at", &[hdr, i, esv], &[MType::Ptr])[0];
+                Some(PlaceV { addr, ..p })
+            }
+            ExprKind::Paren(x) => self.place(x),
+            _ => None,
+        }
+    }
+
+    fn field_place(&mut self, m: &str) -> Option<PlaceV> {
+        let (off, _) = self.cx.st.as_ref()?.fields.get(m).cloned()?;
+        let s = self.b.host1(Host::State);
+        let addr = self.b.padd(s, off as i64);
+        Some(PlaceV { addr, own: Own::Strand })
+    }
+
+    fn field(&mut self, e: &Expr, base: &Expr, name: &str, ty: &Ty) -> V {
+        match self.cx.typed.refs.get(&key(e)).cloned() {
+            Some(Ref::Const { file, item }) => return self.module_const(file, item, ty),
+            Some(Ref::Variant { name, .. }) => return self.unit_variant(&name, ty),
+            Some(Ref::Std) => return self.unsupported(e.pos, "标准库的值（标准库还没有实现）", ty),
+            _ => {}
+        }
+        if matches!(base.kind, ExprKind::SelfRef) {
+            return self.member_value(name, e.pos, ty);
+        }
+        let bt = self.ty_of(base);
+        if let Ty::Membrane(_) = bt {
+            let ExprKind::Name(k) = &base.kind else { return self.unsupported(e.pos, "膜的字段要通过依赖键读取", ty) };
+            let i = self.cx.tys.info(ty);
+            let dst = self.b.slot(i.size(), i.align());
+            let target = KeyRef { key: k.clone(), name: name.to_string(), pos: x_xir::Pos::default() };
+            self.b.op0(Op::Host(Host::FieldRead { target, dst }));
+            let v = self.load_val(dst, ty);
+            return V::fresh(v);
+        }
+        if self.is_place(e) {
+            if let Some(p) = self.place(e) {
+                let v = self.load_val(p.addr, ty);
+                return V { v, place: true, fresh: false };
+            }
+        }
+        let bv = self.expr(base);
+        let st = self.cx.tys.strip(&bt);
+        match self.cx.tys.info(&st).shape.clone() {
+            Shape::Record(fs) => {
+                let Some(f) = fs.iter().find(|f| f.name == name) else { return self.dummy(ty) };
+                let Val::M(a) = bv.v else { return self.dummy(ty) };
+                let fa = self.b.padd(a, f.off as i64);
+                let v = self.load_val(fa, ty);
+                V { v, place: bv.place, fresh: false }
+            }
+            // 区分类型的 `.value`。
+            _ => bv,
+        }
+    }
+
+    fn index(&mut self, e: &Expr, base: &Expr, args: &[Expr], ty: &Ty) -> V {
+        if self.is_place(e) {
+            if let Some(p) = self.place(e) {
+                let v = self.load_val(p.addr, ty);
+                return V { v, place: true, fresh: false };
+            }
+        }
+        let bv = self.expr(base);
+        let Val::S(hdr) = bv.v else { return self.dummy(ty) };
+        let Some(ix) = args.first() else { return self.dummy(ty) };
+        let Val::S(i) = self.expr(ix).v else { return self.dummy(ty) };
+        let es = self.size(ty);
+        let esv = self.b.i64(i128::from(es));
+        let a = self.call_rt("x.rt.list_at", &[hdr, i, esv], &[MType::Ptr])[0];
+        let v = self.load_val(a, ty);
+        V { v, place: bv.place, fresh: false }
+    }
+
+    // ------------------------------------------------------------ 字面量：列表、记录、字符串
+
+    fn list_lit(&mut self, xs: &[Expr], ty: &Ty) -> V {
+        let Ty::List(et) = self.cx.tys.strip(ty) else { return V::z() };
+        let et = (*et).clone();
+        if xs.is_empty() {
+            return V::fresh(Val::S(self.b.null()));
+        }
+        let i = self.cx.tys.info(&et);
+        let owner = self.owner();
+        let n = self.b.i64(xs.len() as i128);
+        let sz = self.b.i64(i128::from(i.size()));
+        let al = self.b.i64(i128::from(i.align()));
+        let hdr = self.call_rt("x.rt.list_new", &[owner, n, sz, al], &[MType::Ptr])[0];
+        for (k, x) in xs.iter().enumerate() {
+            let v = self.expr_to(x, &et);
+            let val = self.owned(v, &et);
+            let data = self.b.load(MType::Ptr, hdr, 0);
+            let a = self.b.padd(data, (k as u64 * i.size()) as i64);
+            self.store_val(a, val, &et);
+        }
+        V::fresh(Val::S(hdr))
+    }
+
+    fn record_lit(&mut self, fields: &[(x_syntax::ast::Ident, Expr)], ty: &Ty) -> V {
+        let st = self.cx.tys.strip(ty);
+        let info = self.cx.tys.info(&st);
+        let Shape::Record(fs) = info.shape.clone() else { return V::z() };
+        let s = self.b.slot(info.size(), info.align());
+        for f in &fs {
+            let Some((_, x)) = fields.iter().find(|(n, _)| n.name == f.name) else { continue };
+            let v = self.expr_to(x, &f.ty);
+            let val = self.owned(v, &f.ty);
+            let a = self.b.padd(s, f.off as i64);
+            self.store_val(a, val, &f.ty);
+        }
+        V::fresh(Val::M(s))
+    }
+
+    fn string(&mut self, segs: &[StrSeg]) -> V {
+        if segs.iter().all(|s| matches!(s, StrSeg::Lit(_))) {
+            let text: String = segs.iter().map(|s| if let StrSeg::Lit(t) = s { t.as_str() } else { "" }).collect();
+            return V::fresh(Val::M(self.str_const(&text)));
+        }
+        let owner = self.owner();
+        let sb = self.b.slot(24, 8);
+        for s in segs {
+            match s {
+                StrSeg::Lit(t) => {
+                    if !t.is_empty() {
+                        let (p, n) = self.text(t);
+                        self.call_rt("x.rt.sb_push", &[owner, sb, p, n], &[]);
+                    }
+                }
+                StrSeg::Interp(x) => {
+                    let t = self.ty_of(x);
+                    let v = self.expr(x);
+                    self.fmt_append(owner, sb, v.v, &t);
+                }
+            }
+        }
+        V::fresh(Val::M(self.sb_string(sb)))
+    }
+
+    /// 字符串常量：`{ data, len }`。
+    pub fn str_const(&mut self, t: &str) -> Value {
+        let (p, n) = self.text(t);
+        let s = self.b.slot(16, 8);
+        self.b.store(p, s, 0);
+        self.b.store(n, s, 8);
+        s
+    }
+
+    /// 构造器里的内容当作字符串。
+    pub fn sb_string(&mut self, sb: Value) -> Value {
+        let p = self.b.load(MType::Ptr, sb, 0);
+        let n = self.b.load(MType::I64, sb, 8);
+        let s = self.b.slot(16, 8);
+        self.b.store(p, s, 0);
+        self.b.store(n, s, 8);
+        s
+    }
+
+    /// 字符串的地址和字节数。
+    pub fn str_parts(&mut self, v: Val) -> (Value, Value) {
+        match v {
+            Val::M(a) => (self.b.load(MType::Ptr, a, 0), self.b.load(MType::I64, a, 8)),
+            _ => (self.b.null(), self.b.i64(0)),
+        }
+    }
+
+    /// 把一个值格式化成字符串（`?` 的原因等）。
+    pub fn format_one(&mut self, v: Val, ty: &Ty) -> (Value, Value) {
+        let owner = self.owner();
+        let sb = self.b.slot(24, 8);
+        self.fmt_append(owner, sb, v, ty);
+        let p = self.b.load(MType::Ptr, sb, 0);
+        let n = self.b.load(MType::I64, sb, 8);
+        (p, n)
+    }
+
+    /// 把值的文字追加到构造器 `sb`。
+    pub fn fmt_append(&mut self, owner: Value, sb: Value, v: Val, ty: &Ty) {
+        let st = self.cx.tys.strip(ty);
+        let push = |me: &mut Self, s: &str| {
+            let (p, n) = me.text(s);
+            me.call_rt("x.rt.sb_push", &[owner, sb, p, n], &[]);
+        };
+        match (&st, v) {
+            (Ty::Str, v) => {
+                let (p, n) = self.str_parts(v);
+                self.call_rt("x.rt.sb_push", &[owner, sb, p, n], &[]);
+            }
+            // 字节串不一定是 UTF-8，写成十六进制。
+            (Ty::Bytes, v) => {
+                let (p, n) = self.str_parts(v);
+                self.call_rt("x.rt.fmt_hex", &[owner, sb, p, n], &[]);
+            }
+            (Ty::Int(k), Val::S(x)) => {
+                let x = if k.bits() < 64 {
+                    let op = if k.signed() { ConvertOp::Sext } else { ConvertOp::Uext };
+                    self.b.conv(op, MType::I64, x)
+                } else {
+                    x
+                };
+                let f = if k.signed() { "x.rt.fmt_i64" } else { "x.rt.fmt_u64" };
+                self.call_rt(f, &[owner, sb, x], &[]);
+            }
+            (Ty::Float(k), Val::S(x)) => {
+                let (name, mt) = match k {
+                    FloatK::F32 => ("native.fmt_f32", MType::F32),
+                    FloatK::F64 => ("native.fmt_f64", MType::F64),
+                };
+                self.cx.extern_(name, &[MType::Ptr, mt], &[MType::Ptr, MType::I64]);
+                let r = self.b.call(name, &[owner, x], &[MType::Ptr, MType::I64]);
+                self.call_rt("x.rt.sb_push", &[owner, sb, r[0], r[1]], &[]);
+            }
+            (Ty::Bool, Val::S(x)) => {
+                let (tp, tn) = self.text("true");
+                let (fp, fnn) = self.text("false");
+                let p = self.b.op1(Op::Select { cond: x, a: tp, b: fp }, MType::Ptr);
+                let n = self.b.op1(Op::Select { cond: x, a: tn, b: fnn }, MType::I64);
+                self.call_rt("x.rt.sb_push", &[owner, sb, p, n], &[]);
+            }
+            (Ty::Char, Val::S(x)) => {
+                self.call_rt("x.rt.fmt_char", &[owner, sb, x], &[]);
+            }
+            (Ty::Duration, Val::S(x)) => {
+                self.call_rt("x.rt.fmt_dur", &[owner, sb, x], &[]);
+            }
+            (Ty::Tokens, Val::S(x)) => {
+                self.call_rt("x.rt.fmt_i64", &[owner, sb, x], &[]);
+                push(self, "tok");
+            }
+            (Ty::Unit, _) => push(self, "()"),
+            (Ty::RangeErr, _) => push(self, "RangeErr"),
+            (Ty::OverBudget, _) => push(self, "OverBudget"),
+            (Ty::Never | Ty::Unknown, _) => {}
+            _ => {
+                if self.repr(&st) == Repr::Zero && !matches!(self.cx.tys.info(&st).shape, Shape::Tagged { .. } | Shape::Record(_)) {
+                    return;
+                }
+                let f = self.helper_fmt(&st);
+                let a = self.to_mem(v, &st);
+                self.b.call(&f, &[owner, sb, a], &[]);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 运算
+
+    fn unary(&mut self, op: UnOp, x: &Expr, ty: &Ty) -> V {
+        if op == UnOp::Neg {
+            if let ExprKind::Int(s) = &x.kind {
+                return self.number(-parse_int(s).unwrap_or(0), ty);
+            }
+            if let ExprKind::Float(_) = &x.kind {
+                let v = self.expr(x);
+                if let Val::S(a) = v.v {
+                    return V::fresh(Val::S(self.b.op1(Op::Unary { op: UnaryOp::Fneg, a }, self.b.ty(a).unwrap_or(MType::F64))));
+                }
+            }
+        }
+        let v = self.expr(x);
+        let Val::S(a) = v.v else { return v };
+        let st = self.cx.tys.strip(ty);
+        let r = match (op, &st) {
+            (UnOp::Not, _) => {
+                let z = self.b.i8(0);
+                self.b.icmp(IntCC::Eq, a, z)
+            }
+            (UnOp::Neg, Ty::Float(_)) => {
+                let t = self.b.ty(a).unwrap_or(MType::F64);
+                self.b.op1(Op::Unary { op: UnaryOp::Fneg, a }, t)
+            }
+            (UnOp::Neg, _) => {
+                let t = self.b.ty(a).unwrap_or(MType::I64);
+                self.b.op1(Op::Unary { op: UnaryOp::InegS, a }, t)
+            }
+        };
+        V::fresh(Val::S(r))
+    }
+
+    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, ty: &Ty, pos: Pos) -> V {
+        match op {
+            BinOp::And | BinOp::Or => {
+                let a = self.cond(l);
+                let (end, vs) = self.b.block("logic", &[MType::I8]);
+                let rhs = self.b.blk("rhs");
+                if op == BinOp::And {
+                    self.b.brif(a, rhs, &[], end, &[a]);
+                } else {
+                    self.b.brif(a, end, &[a], rhs, &[]);
+                }
+                self.b.switch_to(rhs);
+                let b = self.cond(r);
+                self.b.jump(end, &[b]);
+                self.b.switch_to(end);
+                return V::fresh(Val::S(vs[0]));
+            }
+            BinOp::Range | BinOp::RangeIncl => return self.unsupported(pos, "范围只能写在 for 里", ty),
+            _ => {}
+        }
+        let ot = self.ty_of(l);
+        let lv = self.expr(l);
+        let rv = self.expr(r);
+        let st = self.cx.tys.strip(&ot);
+        match op {
+            BinOp::Eq | BinOp::Ne => {
+                let e = self.equal(lv.v, rv.v, &ot);
+                if op == BinOp::Eq {
+                    return V::fresh(Val::S(e));
+                }
+                let z = self.b.i8(0);
+                return V::fresh(Val::S(self.b.icmp(IntCC::Eq, e, z)));
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let c = self.order(op, lv.v, rv.v, &st);
+                return V::fresh(Val::S(c));
+            }
+            _ => {}
+        }
+        let (Val::S(a), Val::S(b)) = (lv.v, rv.v) else { return self.dummy(ty) };
+        let bop = match (&st, op) {
+            (Ty::Float(_), BinOp::Add) => BinaryOp::Fadd,
+            (Ty::Float(_), BinOp::Sub) => BinaryOp::Fsub,
+            (Ty::Float(_), BinOp::Mul) => BinaryOp::Fmul,
+            (Ty::Float(_), BinOp::Div) => BinaryOp::Fdiv,
+            (Ty::Int(k), _) if !k.signed() => match op {
+                BinOp::Add => BinaryOp::IaddU,
+                BinOp::Sub => BinaryOp::IsubU,
+                BinOp::Mul => BinaryOp::ImulU,
+                BinOp::Div => BinaryOp::Udiv,
+                _ => BinaryOp::Urem,
+            },
+            (_, BinOp::Add) => BinaryOp::IaddS,
+            (_, BinOp::Sub) => BinaryOp::IsubS,
+            (_, BinOp::Mul) => BinaryOp::ImulS,
+            (_, BinOp::Div) => BinaryOp::Sdiv,
+            _ => BinaryOp::Srem,
+        };
+        V::fresh(Val::S(self.b.bin(bop, a, b)))
+    }
+
+    /// 比较大小（`i8`）。
+    fn order(&mut self, op: BinOp, a: Val, b: Val, st: &Ty) -> Value {
+        match (st, a, b) {
+            (Ty::Float(_), Val::S(x), Val::S(y)) => {
+                let cond = match op {
+                    BinOp::Lt => FloatCC::Lt,
+                    BinOp::Le => FloatCC::Le,
+                    BinOp::Gt => FloatCC::Gt,
+                    _ => FloatCC::Ge,
+                };
+                self.b.op1(Op::Fcmp { cond, a: x, b: y }, MType::I8)
+            }
+            (Ty::Str, a, b) => {
+                let (ap, an) = self.str_parts(a);
+                let (bp, bn) = self.str_parts(b);
+                let c = self.call_rt("x.rt.str_cmp", &[ap, an, bp, bn], &[MType::I32])[0];
+                let z = self.b.i32(0);
+                let cc = match op {
+                    BinOp::Lt => IntCC::Slt,
+                    BinOp::Le => IntCC::Sle,
+                    BinOp::Gt => IntCC::Sgt,
+                    _ => IntCC::Sge,
+                };
+                self.b.icmp(cc, c, z)
+            }
+            (_, Val::S(x), Val::S(y)) => {
+                let signed = match st {
+                    Ty::Int(k) => k.signed(),
+                    Ty::Char => false,
+                    _ => true,
+                };
+                let cc = match (op, signed) {
+                    (BinOp::Lt, true) => IntCC::Slt,
+                    (BinOp::Le, true) => IntCC::Sle,
+                    (BinOp::Gt, true) => IntCC::Sgt,
+                    (_, true) => IntCC::Sge,
+                    (BinOp::Lt, false) => IntCC::Ult,
+                    (BinOp::Le, false) => IntCC::Ule,
+                    (BinOp::Gt, false) => IntCC::Ugt,
+                    (_, false) => IntCC::Uge,
+                };
+                self.b.icmp(cc, x, y)
+            }
+            _ => self.b.i8(0),
+        }
+    }
+
+    // ------------------------------------------------------------ 调用
+
+    fn call(&mut self, e: &Expr, ty: &Ty) -> V {
+        let ExprKind::Call { callee, args } = &e.kind else { return V::z() };
+        let who = self.cx.typed.calls.get(&key(e)).cloned();
+        match who {
+            Some(Callee::Item { file, item, targs }) => {
+                let targs: Vec<Ty> = targs.iter().map(|t| self.sub(t)).collect();
+                let is_act = matches!(self.cx.w.files[file].ast.as_ref().map(|a| &a.items[item].kind), Some(x_syntax::ast::ItemKind::Act(_)));
+                if is_act {
+                    return self.do_item_act(file, item, targs, args, ty);
+                }
+                let job = Job::Item { file, item, targs };
+                let recv = match &callee.kind {
+                    ExprKind::Field { base, .. } if !self.cx.typed.refs.contains_key(&key(callee.as_ref())) && self.is_method_call(file, item) => {
+                        Some(base.as_ref())
+                    }
+                    _ => None,
+                };
+                self.call_job(job, recv, args, ty)
+            }
+            Some(Callee::Member(i)) => {
+                let st = self.cx.st.as_ref().expect("线的成员");
+                if matches!(st.member(i), x_syntax::ast::MemberKind::Act(_)) {
+                    return self.do_member_act(i, args, ty);
+                }
+                self.call_job(Job::Member { idx: i }, None, args, ty)
+            }
+            Some(Callee::Iface { iface, name }) => {
+                let ExprKind::Field { base, .. } = &callee.kind else { return self.dummy(ty) };
+                let ExprKind::Name(k) = &base.kind else { return self.unsupported(e.pos, "依赖的成员要通过依赖键调用", ty) };
+                self.call_iface(k, &iface, &name, args, ty)
+            }
+            Some(Callee::Builtin(n)) => {
+                let ExprKind::Field { base, .. } = &callee.kind else { return self.dummy(ty) };
+                self.builtin(base, &n, args, ty, e.pos)
+            }
+            Some(Callee::Prelude(n)) => self.prelude(&n, args, ty, e.pos),
+            Some(Callee::Variant { name, .. }) => {
+                let Some(vi) = self.cx.tys.variant_index(ty, &name) else { return self.dummy(ty) };
+                let fields = match &self.cx.tys.info(ty).shape {
+                    Shape::Tagged { variants, .. } => variants[vi].1.clone(),
+                    _ => Vec::new(),
+                };
+                let params: Vec<(String, Ty)> = fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
+                let mut vals = Vec::new();
+                for (k, (_, pt)) in params.iter().enumerate() {
+                    let v = match arg_for(args, &params, k) {
+                        Some(a) => {
+                            let v = self.expr_to(a, pt);
+                            self.owned(v, pt)
+                        }
+                        None => self.dummy(pt).v,
+                    };
+                    vals.push((v, pt.clone()));
+                }
+                V::fresh(self.make_tagged(ty, vi as i128, &vals))
+            }
+            Some(Callee::Distinct(_)) => match args.first() {
+                Some(a) => {
+                    let base = self.cx.tys.strip(ty);
+                    self.expr_to(&a.value, &base)
+                }
+                None => self.dummy(ty),
+            },
+            Some(Callee::Std) | None => {
+                let what = match &callee.kind {
+                    ExprKind::Field { base, name } => match &base.kind {
+                        ExprKind::Name(m) => format!("`{m}.{}`", name.name),
+                        _ => format!("`{}`", name.name),
+                    },
+                    ExprKind::Name(n) => format!("`{n}`"),
+                    _ => "这个调用".into(),
+                };
+                self.unsupported(e.pos, &format!("调用标准库函数 {what}（标准库还没有实现，排期 T3）"), ty)
+            }
+        }
+    }
+
+    fn is_method_call(&self, file: usize, item: usize) -> bool {
+        matches!(
+            self.cx.w.files[file].ast.as_ref().map(|a| &a.items[item].kind),
+            Some(x_syntax::ast::ItemKind::Fn(fd)) if matches!(fd.owner, Some(x_syntax::ast::FnOwner::Receiver { .. }))
+        )
+    }
+
+    /// 调用一个降级成 `local` 函数的 X 函数。
+    pub fn call_job(&mut self, job: Job, recv: Option<&Expr>, args: &[Arg], _ty: &Ty) -> V {
+        let name = self.cx.want(job.clone());
+        let (sig, _) = self.cx.job_sig(&job);
+        let ret_heap = self.cx.tys.has_mut_heap(&sig.ret);
+        let mut rv = Vec::new();
+        if let (Some(rt), Some(base)) = (&sig.recv, recv) {
+            if sig.recv_mut {
+                match self.place(base) {
+                    Some(p) => {
+                        rv.push(p.addr);
+                        let o = self.own_value(p.own);
+                        rv.push(o);
+                    }
+                    None => {
+                        let v = self.expr(base);
+                        let a = self.to_mem(v.v, rt);
+                        let o = self.owner();
+                        rv.push(a);
+                        rv.push(o);
+                    }
+                }
+            } else {
+                let v = self.expr_to(base, rt);
+                self.push_arg(v, rt, ret_heap, &mut rv);
+            }
+        }
+        let mut vals = Vec::new();
+        for (k, (_, pt)) in sig.params.iter().enumerate() {
+            let v = match arg_for(args, &sig.params, k) {
+                Some(a) => self.expr_to(a, pt),
+                None => self.dummy(pt),
+            };
+            vals.push(v);
+        }
+        self.call_local(&name, &sig, &rv, &vals)
+    }
+
+    /// 传一个参数：参数只读，直接传地址；但被调用的函数可能把它原样返回，这时来自可修改位置的值要先复制。
+    pub fn push_arg(&mut self, v: V, t: &Ty, ret_heap: bool, out: &mut Vec<Value>) {
+        let val = if v.place && ret_heap && self.cx.tys.has_mut_heap(t) { self.clone_val(v.v, t) } else { v.v };
+        match (self.repr(t), val) {
+            (Repr::Zero, _) => {}
+            (Repr::Scalar(_), Val::S(x)) => out.push(x),
+            (Repr::Mem, v) => {
+                let a = self.to_mem(v, t);
+                out.push(a);
+            }
+            (Repr::Scalar(m), _) => {
+                let z = if m.is_float() { self.b.fconst(m, 0.0) } else if m == MType::Ptr { self.b.null() } else { self.b.iconst(m, 0) };
+                out.push(z);
+            }
+        }
+    }
+
+    /// 参数记录：按参数的顺序组成记录（spec/xir.md 5.2），放在 `at` 处。返回记录的大小、对齐和各字段的偏移。
+    pub fn arg_record(&mut self, params: &[(String, Ty)]) -> (u64, u64, Vec<u64>) {
+        let lays: Vec<x_xir::xtype::Layout> = params.iter().map(|(_, t)| self.cx.tys.info(t).lay).collect();
+        let (offs, lay) = x_xir::xtype::record(&lays);
+        (lay.size, lay.align, offs)
+    }
+
+    // ------------------------------------------------------------ 预置函数
+
+    fn prelude(&mut self, n: &str, args: &[Arg], ty: &Ty, pos: Pos) -> V {
+        let a0 = args.first().map(|a| &a.value);
+        match n {
+            "some" => {
+                let Ty::Opt(x) = ty else { return self.dummy(ty) };
+                let x = (**x).clone();
+                let v = match a0 {
+                    Some(a) => self.expr_to(a, &x),
+                    None => self.dummy(&x),
+                };
+                let val = self.owned(v, &x);
+                V::fresh(self.make_tagged(ty, 1, &[(val, x)]))
+            }
+            "ok" | "err" => {
+                let Ty::Res(t, e) = ty else { return self.dummy(ty) };
+                let (inner, tag) = if n == "ok" { ((**t).clone(), 0) } else { ((**e).clone(), 1) };
+                let v = match a0 {
+                    Some(a) => self.expr_to(a, &inner),
+                    None => self.dummy(&inner),
+                };
+                let val = self.owned(v, &inner);
+                V::fresh(self.make_tagged(ty, tag, &[(val, inner)]))
+            }
+            "log" | "fail" => {
+                let v = match a0 {
+                    Some(a) => self.expr_to(a, &Ty::Str),
+                    None => V::fresh(Val::M(self.str_const(""))),
+                };
+                let (p, l) = self.str_parts(v.v);
+                if n == "log" {
+                    self.b.op0(Op::Host(Host::Log { text: p, len: l }));
+                } else {
+                    self.b.term_dead(Term::Fail { text: p, len: l });
+                }
+                V::z()
+            }
+            "copy" => match a0 {
+                Some(a) => {
+                    let v = self.expr_to(a, ty);
+                    V::fresh(self.clone_val(v.v, ty))
+                }
+                None => self.dummy(ty),
+            },
+            "widen" => {
+                let Some(a) = a0 else { return self.dummy(ty) };
+                let from = self.ty_of(a);
+                let v = self.expr(a);
+                let Val::S(x) = v.v else { return self.dummy(ty) };
+                V::fresh(Val::S(self.widen(x, &from, ty)))
+            }
+            "narrow" => {
+                let Some(a) = a0 else { return self.dummy(ty) };
+                let from = self.ty_of(a);
+                let v = self.expr(a);
+                let Val::S(x) = v.v else { return self.dummy(ty) };
+                let Ty::Res(t, _) = ty else { return self.dummy(ty) };
+                let t = (**t).clone();
+                self.narrow(x, &from, &t, ty)
+            }
+            "round" | "floor" | "ceil" | "trunc" => {
+                let Some(a) = arg_for(args, &[("x".to_string(), Ty::Unknown)], 0).or(a0) else { return self.dummy(ty) };
+                let from = self.ty_of(a);
+                let v = self.expr(a);
+                let Val::S(x) = v.v else { return self.dummy(ty) };
+                let Ty::Res(t, _) = ty else { return self.dummy(ty) };
+                let t = (**t).clone();
+                let op = match n {
+                    "round" => UnaryOp::Fnearest,
+                    "floor" => UnaryOp::Ffloor,
+                    "ceil" => UnaryOp::Fceil,
+                    _ => UnaryOp::Ftrunc,
+                };
+                let ft = self.b.ty(x).unwrap_or(MType::F64);
+                let r = self.b.op1(Op::Unary { op, a: x }, ft);
+                self.narrow(r, &from, &t, ty)
+            }
+            "Map.new" => self.unsupported(pos, "Map（映射的支撑函数在 XIR v0.2 规定）", ty),
+            _ => self.unsupported(pos, &format!("预置函数 `{n}`"), ty),
+        }
+    }
+
+    /// 不丢信息的转换。
+    fn widen(&mut self, x: Value, from: &Ty, to: &Ty) -> Value {
+        let (f, t) = (self.cx.tys.strip(from), self.cx.tys.strip(to));
+        let Repr::Scalar(tm) = self.repr(&t) else { return x };
+        match (&f, &t) {
+            (Ty::Int(a), Ty::Int(b)) => {
+                if a.bits() == b.bits() {
+                    x
+                } else {
+                    self.b.conv(if a.signed() { ConvertOp::Sext } else { ConvertOp::Uext }, tm, x)
+                }
+            }
+            (Ty::Int(a), Ty::Float(_)) => self.b.conv(if a.signed() { ConvertOp::Stof } else { ConvertOp::Utof }, tm, x),
+            (Ty::Float(FloatK::F32), Ty::Float(FloatK::F64)) => self.b.op1(Op::Unary { op: UnaryOp::Fpromote, a: x }, MType::F64),
+            _ => x,
+        }
+    }
+
+    /// 可能装不下的转换：`Result[T, RangeErr]`。
+    fn narrow(&mut self, x: Value, from: &Ty, to: &Ty, rty: &Ty) -> V {
+        let (f, t) = (self.cx.tys.strip(from), self.cx.tys.strip(to));
+        let Repr::Scalar(tm) = self.repr(&t) else { return self.dummy(rty) };
+        let i = self.cx.tys.info(rty);
+        let res = self.b.slot(i.size(), i.align());
+        let p = self.payload_off(rty);
+        let okb = self.b.blk("fits");
+        let bad = self.b.blk("range_err");
+        let end = self.b.blk("narrowed");
+        match (&f, &t) {
+            (Ty::Int(a), Ty::Int(b)) => {
+                let (lo, hi) = b.range();
+                let fm = self.b.ty(x).unwrap_or(MType::I64);
+                // 在较宽的一边比较：先把 x 扩展到 64 位。
+                let x64 = if a.bits() < 64 { self.b.conv(if a.signed() { ConvertOp::Sext } else { ConvertOp::Uext }, MType::I64, x) } else { x };
+                let _ = fm;
+                let mut checks = Vec::new();
+                if a.signed() {
+                    let (alo, ahi) = a.range();
+                    if lo > alo {
+                        let l = self.b.i64(lo);
+                        checks.push(self.b.icmp(IntCC::Slt, x64, l));
+                    }
+                    if hi < ahi {
+                        // hi 可能大于 i64 的最大值（U64），这时不用检查。
+                        if hi <= i128::from(i64::MAX) {
+                            let h = self.b.i64(hi);
+                            checks.push(self.b.icmp(IntCC::Sgt, x64, h));
+                        }
+                    }
+                } else {
+                    let (_, ahi) = a.range();
+                    if hi < ahi {
+                        let h = self.b.i64(hi);
+                        checks.push(self.b.icmp(IntCC::Ugt, x64, h));
+                    }
+                }
+                let mut bad_c = self.b.i8(0);
+                for c in checks {
+                    bad_c = self.b.bin(BinaryOp::Bor, bad_c, c);
+                }
+                self.b.brif(bad_c, bad, &[], okb, &[]);
+                self.b.switch_to(okb);
+                let y = if b.bits() < 64 { self.b.conv(ConvertOp::Itrunc, tm, x64) } else { x64 };
+                let pa = self.b.padd(res, p as i64);
+                self.b.store(y, pa, 0);
+                self.b.jump(end, &[]);
+            }
+            (Ty::Float(_), Ty::Int(b)) => {
+                // 有小数部分、NaN 或超出范围时是错误。
+                let fm = self.b.ty(x).unwrap_or(MType::F64);
+                let xd = if fm == MType::F32 { self.b.op1(Op::Unary { op: UnaryOp::Fpromote, a: x }, MType::F64) } else { x };
+                let tr = self.b.op1(Op::Unary { op: UnaryOp::Ftrunc, a: xd }, MType::F64);
+                let exact = self.b.op1(Op::Fcmp { cond: FloatCC::Eq, a: tr, b: xd }, MType::I8);
+                let (lo, hi) = b.range();
+                let lof = self.b.fconst(MType::F64, lo as f64);
+                // 上界用"小于 hi+1"判断，免得 hi 不能精确表示。
+                let hif = self.b.fconst(MType::F64, (hi as f64) + 1.0);
+                let ge = self.b.op1(Op::Fcmp { cond: FloatCC::Ge, a: xd, b: lof }, MType::I8);
+                let lt = self.b.op1(Op::Fcmp { cond: FloatCC::Lt, a: xd, b: hif }, MType::I8);
+                let a1 = self.b.bin(BinaryOp::Band, exact, ge);
+                let ok = self.b.bin(BinaryOp::Band, a1, lt);
+                self.b.brif(ok, okb, &[], bad, &[]);
+                self.b.switch_to(okb);
+                let op = if b.signed() { ConvertOp::Ftos } else { ConvertOp::Ftou };
+                let y = self.b.conv(op, tm, xd);
+                let pa = self.b.padd(res, p as i64);
+                self.b.store(y, pa, 0);
+                self.b.jump(end, &[]);
+            }
+            (Ty::Int(a), Ty::Float(_)) => {
+                // 转过去再转回来不变，才算能精确表示。
+                let op = if a.signed() { ConvertOp::Stof } else { ConvertOp::Utof };
+                let y = self.b.conv(op, tm, x);
+                let back_op = if a.signed() { ConvertOp::Ftos } else { ConvertOp::Ftou };
+                let fm = self.b.ty(x).unwrap_or(MType::I64);
+                // 先确认在整数范围内，免得 ftos 断线。
+                let (alo, ahi) = a.range();
+                let yd = if tm == MType::F32 { self.b.op1(Op::Unary { op: UnaryOp::Fpromote, a: y }, MType::F64) } else { y };
+                let lof = self.b.fconst(MType::F64, alo as f64);
+                let hif = self.b.fconst(MType::F64, ahi as f64);
+                let ge = self.b.op1(Op::Fcmp { cond: FloatCC::Ge, a: yd, b: lof }, MType::I8);
+                let lt = self.b.op1(Op::Fcmp { cond: FloatCC::Lt, a: yd, b: hif }, MType::I8);
+                let inr = self.b.bin(BinaryOp::Band, ge, lt);
+                let chk = self.b.blk("check_back");
+                self.b.brif(inr, chk, &[], bad, &[]);
+                self.b.switch_to(chk);
+                let back = self.b.conv(back_op, fm, yd);
+                let same = self.b.icmp(IntCC::Eq, back, x);
+                let store = self.b.blk("exact");
+                self.b.brif(same, store, &[], bad, &[]);
+                self.b.switch_to(store);
+                let pa = self.b.padd(res, p as i64);
+                self.b.store(y, pa, 0);
+                self.b.jump(end, &[]);
+                self.b.switch_to(okb);
+                self.b.jump(end, &[]);
+            }
+            (Ty::Float(_), Ty::Float(FloatK::F32)) => {
+                let fm = self.b.ty(x).unwrap_or(MType::F64);
+                let y = if fm == MType::F64 { self.b.op1(Op::Unary { op: UnaryOp::Fdemote, a: x }, MType::F32) } else { x };
+                let back = self.b.op1(Op::Unary { op: UnaryOp::Fpromote, a: y }, MType::F64);
+                let xd = if fm == MType::F32 { back } else { x };
+                let same = self.b.op1(Op::Fcmp { cond: FloatCC::Eq, a: back, b: xd }, MType::I8);
+                let nan = self.b.op1(Op::Fcmp { cond: FloatCC::Ne, a: xd, b: xd }, MType::I8);
+                let ok = self.b.bin(BinaryOp::Bor, same, nan);
+                self.b.brif(ok, okb, &[], bad, &[]);
+                self.b.switch_to(okb);
+                let pa = self.b.padd(res, p as i64);
+                self.b.store(y, pa, 0);
+                self.b.jump(end, &[]);
+            }
+            _ => {
+                let pa = self.b.padd(res, p as i64);
+                let y = self.widen(x, &f, &t);
+                self.b.store(y, pa, 0);
+                self.b.jump(end, &[]);
+                self.b.switch_to(okb);
+                self.b.jump(end, &[]);
+            }
+        }
+        self.b.switch_to(bad);
+        let one = self.b.i32(1);
+        self.b.store(one, res, 0);
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
+        V::fresh(Val::M(res))
+    }
+
+    // ------------------------------------------------------------ 内置方法
+
+    fn builtin(&mut self, base: &Expr, n: &str, args: &[Arg], ty: &Ty, pos: Pos) -> V {
+        let bt = self.ty_of(base);
+        let st = self.cx.tys.strip(&bt);
+        let a0 = args.first().map(|a| &a.value);
+        match &st {
+            Ty::List(et) => {
+                let et = (**et).clone();
+                self.list_method(base, &et, n, a0, ty, pos)
+            }
+            Ty::Str | Ty::Bytes => {
+                let v = self.expr(base);
+                let (p, l) = self.str_parts(v.v);
+                match n {
+                    "len" => V::fresh(Val::S(l)),
+                    "is_empty" => {
+                        let z = self.b.i64(0);
+                        V::fresh(Val::S(self.b.icmp(IntCC::Eq, l, z)))
+                    }
+                    "bytes" => V::tmp(v.v),
+                    "chars" => {
+                        let o = self.owner();
+                        V::fresh(Val::S(self.call_rt("x.rt.str_chars", &[o, p, l], &[MType::Ptr])[0]))
+                    }
+                    "split" | "contains" | "starts_with" | "ends_with" => {
+                        let Some(a) = a0 else { return self.dummy(ty) };
+                        let av = self.expr_to(a, &Ty::Str);
+                        let (q, m) = self.str_parts(av.v);
+                        match n {
+                            "split" => {
+                                let o = self.owner();
+                                V::fresh(Val::S(self.call_rt("x.rt.str_split", &[o, p, l, q, m], &[MType::Ptr])[0]))
+                            }
+                            "contains" => {
+                                let i = self.call_rt("x.rt.str_find", &[p, l, q, m], &[MType::I64])[0];
+                                let z = self.b.i64(0);
+                                V::fresh(Val::S(self.b.icmp(IntCC::Sge, i, z)))
+                            }
+                            _ => {
+                                // 长度够，并且开头（结尾）的字节相同。
+                                let enough = self.b.icmp(IntCC::Sge, l, m);
+                                let (r, vs) = self.b.block("affix", &[MType::I8]);
+                                let cmp = self.b.blk("affix_cmp");
+                                self.b.brif(enough, cmp, &[], r, &[enough]);
+                                self.b.switch_to(cmp);
+                                let at = if n == "starts_with" {
+                                    p
+                                } else {
+                                    let d = self.b.bin(BinaryOp::Isub, l, m);
+                                    self.b.paddv(p, d)
+                                };
+                                let c = self.b.op1(Op::Memcmp { a: at, b: q, len: m }, MType::I32);
+                                let z = self.b.i32(0);
+                                let eq = self.b.icmp(IntCC::Eq, c, z);
+                                self.b.jump(r, &[eq]);
+                                self.b.switch_to(r);
+                                V::fresh(Val::S(vs[0]))
+                            }
+                        }
+                    }
+                    "trim" | "upper" | "lower" => {
+                        let name = format!("native.str_{n}");
+                        self.cx.extern_(&name, &[MType::Ptr, MType::Ptr, MType::I64], &[MType::Ptr, MType::I64]);
+                        let o = self.owner();
+                        let r = self.b.call(&name, &[o, p, l], &[MType::Ptr, MType::I64]);
+                        let s = self.b.slot(16, 8);
+                        self.b.store(r[0], s, 0);
+                        self.b.store(r[1], s, 8);
+                        V::fresh(Val::M(s))
+                    }
+                    _ => self.unsupported(pos, &format!("String 的方法 `{n}`"), ty),
+                }
+            }
+            Ty::Opt(_) | Ty::Res(..) => {
+                let v = self.expr(base);
+                let (ok, payload, _) = self.unwrap_parts(v, &st);
+                match n {
+                    "is_some" | "is_ok" => V::fresh(Val::S(ok)),
+                    "is_none" | "is_err" => {
+                        let z = self.b.i8(0);
+                        V::fresh(Val::S(self.b.icmp(IntCC::Eq, ok, z)))
+                    }
+                    "unwrap_or" => {
+                        let inner = self.inner_of(&st);
+                        let Some(a) = a0 else { return self.dummy(ty) };
+                        match self.repr(&inner) {
+                            Repr::Scalar(m) => {
+                                let (end, vs) = self.b.block("unwrapped", &[m]);
+                                let dflt = self.b.blk("default");
+                                if let Val::S(x) = payload {
+                                    self.b.brif(ok, end, &[x], dflt, &[]);
+                                }
+                                self.b.switch_to(dflt);
+                                let d = self.expr_to(a, &inner);
+                                if let Val::S(y) = d.v {
+                                    self.b.jump(end, &[y]);
+                                }
+                                self.b.switch_to(end);
+                                V { v: Val::S(vs[0]), place: false, fresh: false }
+                            }
+                            Repr::Mem => {
+                                let i = self.cx.tys.info(&inner);
+                                let s = self.b.slot(i.size(), i.align());
+                                let end = self.b.blk("unwrapped");
+                                let have = self.b.blk("have");
+                                let dflt = self.b.blk("default");
+                                self.b.brif(ok, have, &[], dflt, &[]);
+                                self.b.switch_to(have);
+                                self.store_val(s, payload, &inner);
+                                self.b.jump(end, &[]);
+                                self.b.switch_to(dflt);
+                                let d = self.expr_to(a, &inner);
+                                self.store_val(s, d.v, &inner);
+                                self.b.jump(end, &[]);
+                                self.b.switch_to(end);
+                                V { v: Val::M(s), place: v.place, fresh: false }
+                            }
+                            Repr::Zero => V::z(),
+                        }
+                    }
+                    _ => self.unsupported(pos, &format!("方法 `{n}`"), ty),
+                }
+            }
+            Ty::Map(..) => self.unsupported(pos, "Map（映射的支撑函数在 XIR v0.2 规定）", ty),
+            _ => self.unsupported(pos, &format!("方法 `{n}`"), ty),
+        }
+    }
+
+    fn list_method(&mut self, base: &Expr, et: &Ty, n: &str, a0: Option<&Expr>, ty: &Ty, pos: Pos) -> V {
+        let ei = self.cx.tys.info(et);
+        let es = ei.size();
+        // 会修改列表的方法：在位置上就地修改。
+        if matches!(n, "push" | "pop" | "insert" | "remove" | "clear") {
+            let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的列表", ty) };
+            return self.list_mutate(p, et, n, a0, ty, pos);
+        }
+        let lv = self.expr(base);
+        let Val::S(hdr) = lv.v else { return self.dummy(ty) };
+        let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+        match n {
+            "len" => V::fresh(Val::S(len)),
+            "is_empty" => {
+                let z = self.b.i64(0);
+                V::fresh(Val::S(self.b.icmp(IntCC::Eq, len, z)))
+            }
+            "get" | "first" | "last" => {
+                let i = match n {
+                    "first" => self.b.i64(0),
+                    "last" => {
+                        let one = self.b.i64(1);
+                        self.b.bin(BinaryOp::Isub, len, one)
+                    }
+                    _ => match a0.map(|a| self.expr(a).v) {
+                        Some(Val::S(i)) => i,
+                        _ => self.b.i64(0),
+                    },
+                };
+                let oi = self.cx.tys.info(ty);
+                let res = self.b.slot(oi.size(), oi.align());
+                let z = self.b.i64(0);
+                let ge = self.b.icmp(IntCC::Sge, i, z);
+                let lt = self.b.icmp(IntCC::Slt, i, len);
+                let inr = self.b.bin(BinaryOp::Band, ge, lt);
+                let have = self.b.blk("in_range");
+                let end = self.b.blk("got");
+                self.b.brif(inr, have, &[], end, &[]);
+                self.b.switch_to(have);
+                let data = self.b.load(MType::Ptr, hdr, 0);
+                let esv = self.b.i64(i128::from(es));
+                let off = self.b.bin(BinaryOp::Imul, i, esv);
+                let ea = self.b.paddv(data, off);
+                let one = self.b.i32(1);
+                self.b.store(one, res, 0);
+                let p = self.payload_off(ty);
+                let pa = self.b.padd(res, p as i64);
+                self.b.memcpy(pa, ea, es);
+                self.b.jump(end, &[]);
+                self.b.switch_to(end);
+                V { v: Val::M(res), place: lv.place, fresh: false }
+            }
+            "contains" => {
+                let Some(a) = a0 else { return self.dummy(ty) };
+                let item = self.expr_to(a, et);
+                let item = self.settle(item, et);
+                self.list_loop(hdr, len, et, |me, ev| me.equal(ev, item, et), true)
+            }
+            "any" | "all" => {
+                let Some(ExprKind::Lambda { params, body }) = a0.map(|a| &a.kind) else { return self.unsupported(pos, "any / all 的参数要是 lambda", ty) };
+                let pn = params.first().map(|p| p.name.clone()).unwrap_or_default();
+                let place = lv.place;
+                self.list_loop(
+                    hdr,
+                    len,
+                    et,
+                    |me, ev| {
+                        me.push();
+                        me.bind_const(&pn, et, V { v: ev, place, fresh: false });
+                        let c = me.cond(body);
+                        me.pop();
+                        if n == "all" {
+                            let z = me.b.i8(0);
+                            me.b.icmp(IntCC::Eq, c, z)
+                        } else {
+                            c
+                        }
+                    },
+                    n == "any",
+                )
+            }
+            "map" | "filter" | "reversed" => {
+                let rt = match self.cx.tys.strip(ty) {
+                    Ty::List(x) => (*x).clone(),
+                    _ => et.clone(),
+                };
+                let ri = self.cx.tys.info(&rt);
+                let owner = self.owner();
+                let sz = self.b.i64(i128::from(ri.size()));
+                let al = self.b.i64(i128::from(ri.align()));
+                // 结果列表放在一个位置里，逐个 push。
+                let out = self.b.slot(8, 8);
+                if n != "filter" {
+                    let h = self.call_rt("x.rt.list_new", &[owner, len, sz, al], &[MType::Ptr])[0];
+                    self.b.store(h, out, 0);
+                }
+                let lam = match a0.map(|a| &a.kind) {
+                    Some(ExprKind::Lambda { params, body }) => Some((params.first().map(|p| p.name.clone()).unwrap_or_default(), body.as_ref())),
+                    _ => None,
+                };
+                if n != "reversed" && lam.is_none() {
+                    return self.unsupported(pos, "map / filter 的参数要是 lambda", ty);
+                }
+                let place = lv.place;
+                let head = self.b.blk("each");
+                let body_b = self.b.blk("item");
+                let exit = self.b.blk("done");
+                let ia_l = self.storage(&Ty::Int(IntK::I64));
+                let iaddr = self.local_addr(&ia_l).expect("有地址");
+                let z = self.b.i64(0);
+                self.b.store(z, iaddr, 0);
+                self.b.jump(head, &[]);
+                self.b.switch_to(head);
+                let iaddr = self.local_addr(&ia_l).expect("有地址");
+                let i = self.b.load(MType::I64, iaddr, 0);
+                let c = self.b.icmp(IntCC::Slt, i, len);
+                self.b.brif(c, body_b, &[], exit, &[]);
+                self.b.switch_to(body_b);
+                let data = self.b.load(MType::Ptr, hdr, 0);
+                let esv = self.b.i64(i128::from(es));
+                let off = self.b.bin(BinaryOp::Imul, i, esv);
+                let ea = self.b.paddv(data, off);
+                let ev = self.load_val(ea, et);
+                match n {
+                    "map" => {
+                        let (pn, body) = lam.expect("刚检查过");
+                        self.push();
+                        self.bind_const(&pn, et, V { v: ev, place, fresh: false });
+                        let r = self.expr_to(body, &rt);
+                        let r = self.owned(r, &rt);
+                        self.pop();
+                        let h = self.b.load(MType::Ptr, out, 0);
+                        let d = self.b.load(MType::Ptr, h, 0);
+                        let iaddr = self.local_addr(&ia_l).expect("有地址");
+                        let i = self.b.load(MType::I64, iaddr, 0);
+                        let rsv = self.b.i64(i128::from(ri.size()));
+                        let o = self.b.bin(BinaryOp::Imul, i, rsv);
+                        let da = self.b.paddv(d, o);
+                        self.store_val(da, r, &rt);
+                    }
+                    "filter" => {
+                        let (pn, body) = lam.expect("刚检查过");
+                        self.push();
+                        self.bind_const(&pn, et, V { v: ev, place, fresh: false });
+                        let keep = self.cond(body);
+                        self.pop();
+                        let yes = self.b.blk("keep");
+                        let next = self.b.blk("skip");
+                        self.b.brif(keep, yes, &[], next, &[]);
+                        self.b.switch_to(yes);
+                        let owner = self.owner();
+                        let slot = self.call_rt("x.rt.list_push", &[owner, out, sz, al], &[MType::Ptr])[0];
+                        let iaddr = self.local_addr(&ia_l).expect("有地址");
+                        let i = self.b.load(MType::I64, iaddr, 0);
+                        let data = self.b.load(MType::Ptr, hdr, 0);
+                        let esv = self.b.i64(i128::from(es));
+                        let off = self.b.bin(BinaryOp::Imul, i, esv);
+                        let ea = self.b.paddv(data, off);
+                        let ev = self.load_val(ea, et);
+                        let ev = self.owned(V { v: ev, place: true, fresh: false }, et);
+                        self.store_val(slot, ev, et);
+                        self.b.jump(next, &[]);
+                        self.b.switch_to(next);
+                    }
+                    _ => {
+                        // reversed：第 i 个放到 len-1-i。
+                        let ev = self.owned(V { v: ev, place: true, fresh: false }, et);
+                        let h = self.b.load(MType::Ptr, out, 0);
+                        let d = self.b.load(MType::Ptr, h, 0);
+                        let one = self.b.i64(1);
+                        let last = self.b.bin(BinaryOp::Isub, len, one);
+                        let iaddr = self.local_addr(&ia_l).expect("有地址");
+                        let i = self.b.load(MType::I64, iaddr, 0);
+                        let j = self.b.bin(BinaryOp::Isub, last, i);
+                        let esv = self.b.i64(i128::from(es));
+                        let o = self.b.bin(BinaryOp::Imul, j, esv);
+                        let da = self.b.paddv(d, o);
+                        self.store_val(da, ev, et);
+                    }
+                }
+                let iaddr = self.local_addr(&ia_l).expect("有地址");
+                let i = self.b.load(MType::I64, iaddr, 0);
+                let one = self.b.i64(1);
+                let i2 = self.b.bin(BinaryOp::Iadd, i, one);
+                self.b.store(i2, iaddr, 0);
+                self.b.jump(head, &[]);
+                self.b.switch_to(exit);
+                V::fresh(Val::S(self.b.load(MType::Ptr, out, 0)))
+            }
+            "sorted" => self.unsupported(pos, "List 的 sorted（排序在 M3 的后续版本里做）", ty),
+            _ => self.unsupported(pos, &format!("List 的方法 `{n}`"), ty),
+        }
+    }
+
+    /// 遍历列表，`test` 对某个元素为真时结果是 `hit`，都不为真时是 `!hit`。
+    fn list_loop(&mut self, hdr: Value, len: Value, et: &Ty, mut test: impl FnMut(&mut Self, Val) -> Value, hit: bool) -> V {
+        let es = self.size(et);
+        let (end, vs) = self.b.block("found", &[MType::I8]);
+        let (head, hv) = self.b.block("scan", &[MType::I64]);
+        let z = self.b.i64(0);
+        self.b.jump(head, &[z]);
+        self.b.switch_to(head);
+        let i = hv[0];
+        let c = self.b.icmp(IntCC::Slt, i, len);
+        let body = self.b.blk("test");
+        let miss = self.b.i8(i128::from(!hit));
+        self.b.brif(c, body, &[], end, &[miss]);
+        self.b.switch_to(body);
+        let data = self.b.load(MType::Ptr, hdr, 0);
+        let esv = self.b.i64(i128::from(es));
+        let off = self.b.bin(BinaryOp::Imul, i, esv);
+        let ea = self.b.paddv(data, off);
+        let ev = self.load_val(ea, et);
+        let t = test(self, ev);
+        let next = self.b.blk("scan_next");
+        let hv2 = self.b.i8(i128::from(hit));
+        self.b.brif(t, end, &[hv2], next, &[]);
+        self.b.switch_to(next);
+        let one = self.b.i64(1);
+        let i2 = self.b.bin(BinaryOp::Iadd, i, one);
+        self.b.jump(head, &[i2]);
+        self.b.switch_to(end);
+        V::fresh(Val::S(vs[0]))
+    }
+
+    fn list_mutate(&mut self, p: PlaceV, et: &Ty, n: &str, a0: Option<&Expr>, ty: &Ty, pos: Pos) -> V {
+        let ei = self.cx.tys.info(et);
+        let sz = self.b.i64(i128::from(ei.size()));
+        let al = self.b.i64(i128::from(ei.align()));
+        match n {
+            "push" => {
+                let Some(a) = a0 else { return V::z() };
+                let v = self.expr_to(a, et);
+                let o = self.own_value(p.own);
+                let val = if p.own != self.own && self.cx.tys.has_heap(et) { self.clone_val_to(o, v.v, et) } else { self.owned(v, et) };
+                let slot = self.call_rt("x.rt.list_push", &[o, p.addr, sz, al], &[MType::Ptr])[0];
+                self.store_val(slot, val, et);
+                V::z()
+            }
+            "insert" => self.unsupported(pos, "List 的 insert（M3 的后续版本里做）", ty),
+            "pop" | "remove" => {
+                let hdr = self.b.load(MType::Ptr, p.addr, 0);
+                let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                let i = if n == "pop" {
+                    let one = self.b.i64(1);
+                    self.b.bin(BinaryOp::Isub, len, one)
+                } else {
+                    match a0.map(|a| self.expr(a).v) {
+                        Some(Val::S(i)) => i,
+                        _ => self.b.i64(0),
+                    }
+                };
+                let oi = self.cx.tys.info(ty);
+                let res = self.b.slot(oi.size(), oi.align());
+                let z = self.b.i64(0);
+                let ge = self.b.icmp(IntCC::Sge, i, z);
+                let lt = self.b.icmp(IntCC::Slt, i, len);
+                let inr = self.b.bin(BinaryOp::Band, ge, lt);
+                let have = self.b.blk("take");
+                let end = self.b.blk("taken");
+                self.b.brif(inr, have, &[], end, &[]);
+                self.b.switch_to(have);
+                let data = self.b.load(MType::Ptr, hdr, 0);
+                let esv = self.b.i64(i128::from(ei.size()));
+                let off = self.b.bin(BinaryOp::Imul, i, esv);
+                let ea = self.b.paddv(data, off);
+                let one = self.b.i32(1);
+                self.b.store(one, res, 0);
+                let po = self.payload_off(ty);
+                let pa = self.b.padd(res, po as i64);
+                self.b.memcpy(pa, ea, ei.size());
+                self.call_rt("x.rt.list_cut", &[hdr, i, esv], &[]);
+                self.b.jump(end, &[]);
+                self.b.switch_to(end);
+                V::fresh(Val::M(res))
+            }
+            _ => {
+                // clear：长度归零（表头不在时本来就是空的）。
+                let hdr = self.b.load(MType::Ptr, p.addr, 0);
+                let nul = self.b.null();
+                let is_null = self.b.icmp(IntCC::Eq, hdr, nul);
+                let set = self.b.blk("clear");
+                let end = self.b.blk("cleared");
+                self.b.brif(is_null, end, &[], set, &[]);
+                self.b.switch_to(set);
+                let z = self.b.i64(0);
+                self.b.store(z, hdr, 8);
+                self.b.jump(end, &[]);
+                self.b.switch_to(end);
+                V::z()
+            }
+        }
+    }
+}

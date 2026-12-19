@@ -1,0 +1,506 @@
+//! 辅助函数：按类型生成的深复制（`x.clone.*`）、相等比较（`x.eq.*`）、格式化（`x.fmt.*`），
+//! 以及从 rt.xir 按需复制进单元的固定辅助函数（`x.rt.*`）。
+
+use std::sync::OnceLock;
+
+use x_sema::ty::Ty;
+use x_xir::{BinaryOp, FloatCC, FuncKind, IntCC, MType, Op, Unit, Value};
+
+use crate::body::{Fl, Own, Val};
+use crate::layout::{mangle, Repr, Shape};
+
+fn rt_unit() -> &'static Unit {
+    static RT: OnceLock<Unit> = OnceLock::new();
+    RT.get_or_init(|| {
+        let (u, d) = x_xir::parse(crate::RT);
+        assert!(d.is_empty(), "rt.xir 有错：{d:?}");
+        u
+    })
+}
+
+impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
+    /// 调用 rt.xir 里的固定辅助函数：第一次用到时把它（和它用到的函数、数据）复制进单元。
+    pub fn call_rt(&mut self, name: &str, args: &[Value], rets: &[MType]) -> Vec<Value> {
+        self.ensure_rt(name);
+        self.b.call(name, args, rets)
+    }
+
+    fn ensure_rt(&mut self, name: &str) {
+        if !self.cx.helpers.insert(name.to_string()) {
+            return;
+        }
+        let rt = rt_unit();
+        let Some(f) = rt.func(name) else { return };
+        let mut deps = Vec::new();
+        for b in &f.blocks {
+            for i in &b.insts {
+                match &i.op {
+                    Op::Call { func, .. } => deps.push(func.clone()),
+                    Op::Data(d) if self.cx.helpers.insert(format!("data {d}")) => {
+                        if let Some(x) = rt.data.iter().find(|x| x.name == *d) {
+                            self.cx.unit.data.push(x.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.cx.add_func(f.clone());
+        for d in deps {
+            self.ensure_rt(&d);
+        }
+    }
+
+    /// 生成一个辅助函数：`f` 往函数体里写代码。主人是第 `owner` 个参数（没有时用这次调用的主人）。
+    pub fn sub_fn<F>(&mut self, name: &str, kind: FuncKind, params: Vec<MType>, rets: Vec<MType>, owner: Option<usize>, f: F)
+    where
+        F: for<'y> FnOnce(&mut Fl<'y, 'a, 'c, 'w>, &[Value]),
+    {
+        let (b, ps) = crate::build::FB::new(name, kind, params, rets);
+        let own = match owner {
+            Some(i) => Own::V(ps[i]),
+            None => Own::Call,
+        };
+        let ret_ty = self.ret_ty.clone();
+        let subst = self.subst.clone();
+        let file = self.cx.file;
+        let mut fl = Fl::new(&mut *self.cx, b, ret_ty, crate::body::RetMode::Forbidden, own);
+        fl.subst = subst;
+        fl.try_ = crate::body::TryMode::Forbidden;
+        f(&mut fl, &ps);
+        let Fl { b, .. } = fl;
+        let func = b.finish();
+        self.cx.file = file;
+        self.cx.add_func(func);
+    }
+
+    // ------------------------------------------------------------ 深复制
+
+    /// `x.clone.T(owner, dst, src)`：把 `src` 处的值复制到 `dst`，堆上的部分在 `owner` 名下另做一份。
+    pub fn helper_clone(&mut self, ty: &Ty) -> String {
+        let canon = self.cx.tys.canon(ty);
+        let name = format!("x.clone.{}", mangle(&canon));
+        if !self.cx.helpers.insert(name.clone()) {
+            return name;
+        }
+        let ty = ty.clone();
+        self.sub_fn(&name, FuncKind::Local, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![], Some(0), move |fl, ps| {
+            let (owner, dst, src) = (ps[0], ps[1], ps[2]);
+            fl.clone_body(owner, dst, src, &ty);
+            fl.b.ret(&[]);
+        });
+        name
+    }
+
+    fn clone_body(&mut self, owner: Value, dst: Value, src: Value, ty: &Ty) {
+        let st = self.cx.tys.strip(ty);
+        let info = self.cx.tys.info(&st);
+        match info.shape.clone() {
+            Shape::Str => {
+                let p = self.b.load(MType::Ptr, src, 0);
+                let n = self.b.load(MType::I64, src, 8);
+                self.b.store(n, dst, 8);
+                let z = self.b.i64(0);
+                let empty = self.b.icmp(IntCC::Eq, n, z);
+                let copy = self.b.blk("copy");
+                let keep = self.b.blk("empty");
+                let end = self.b.blk("done");
+                self.b.brif(empty, keep, &[], copy, &[]);
+                self.b.switch_to(keep);
+                self.b.store(p, dst, 0);
+                self.b.jump(end, &[]);
+                self.b.switch_to(copy);
+                let q = self.b.allocv(owner, n, 1);
+                self.b.memcpyv(q, p, n);
+                self.b.store(q, dst, 0);
+                self.b.jump(end, &[]);
+                self.b.switch_to(end);
+            }
+            Shape::List(et) => {
+                let hdr = self.b.load(MType::Ptr, src, 0);
+                let nul = self.b.null();
+                let is_null = self.b.icmp(IntCC::Eq, hdr, nul);
+                let empty = self.b.blk("empty");
+                let have = self.b.blk("have");
+                let end = self.b.blk("done");
+                self.b.brif(is_null, empty, &[], have, &[]);
+                self.b.switch_to(empty);
+                self.b.store(nul, dst, 0);
+                self.b.jump(end, &[]);
+                self.b.switch_to(have);
+                let ei = self.cx.tys.info(&et);
+                let len = self.b.load(MType::I64, hdr, 8);
+                let sz = self.b.i64(i128::from(ei.size()));
+                let al = self.b.i64(i128::from(ei.align()));
+                let new = self.call_rt("x.rt.list_new", &[owner, len, sz, al], &[MType::Ptr])[0];
+                self.b.store(new, dst, 0);
+                let nd = self.b.load(MType::Ptr, new, 0);
+                let od = self.b.load(MType::Ptr, hdr, 0);
+                if self.cx.tys.has_heap(&et) {
+                    let f = self.helper_clone(&et);
+                    let (head, hv) = self.b.block("each", &[MType::I64]);
+                    let body = self.b.blk("item");
+                    let z = self.b.i64(0);
+                    self.b.jump(head, &[z]);
+                    self.b.switch_to(head);
+                    let i = hv[0];
+                    let c = self.b.icmp(IntCC::Slt, i, len);
+                    self.b.brif(c, body, &[], end, &[]);
+                    self.b.switch_to(body);
+                    let off = self.b.bin(BinaryOp::Imul, i, sz);
+                    let d = self.b.paddv(nd, off);
+                    let s = self.b.paddv(od, off);
+                    self.b.call(&f, &[owner, d, s], &[]);
+                    let one = self.b.i64(1);
+                    let i2 = self.b.bin(BinaryOp::Iadd, i, one);
+                    self.b.jump(head, &[i2]);
+                } else {
+                    let n = self.b.bin(BinaryOp::Imul, len, sz);
+                    self.b.memcpyv(nd, od, n);
+                    self.b.jump(end, &[]);
+                }
+                self.b.switch_to(end);
+            }
+            Shape::Record(fs) => {
+                self.b.memcpy(dst, src, info.size());
+                for f in fs {
+                    if self.cx.tys.has_heap(&f.ty) {
+                        let h = self.helper_clone(&f.ty);
+                        let d = self.b.padd(dst, f.off as i64);
+                        let s = self.b.padd(src, f.off as i64);
+                        self.b.call(&h, &[owner, d, s], &[]);
+                    }
+                }
+            }
+            Shape::Tagged { variants, .. } => {
+                self.b.memcpy(dst, src, info.size());
+                let heapy: Vec<(usize, Vec<crate::layout::Field>)> = variants
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, (_, fs))| {
+                        let hs: Vec<_> = fs.iter().filter(|f| self.cx.tys.has_heap(&f.ty)).cloned().collect();
+                        (!hs.is_empty()).then_some((k, hs))
+                    })
+                    .collect();
+                if heapy.is_empty() {
+                    return;
+                }
+                let tag = self.b.load(MType::I32, src, 0);
+                let end = self.b.blk("done");
+                let mut cases = Vec::new();
+                let mut bodies = Vec::new();
+                for (k, fs) in heapy {
+                    let b = self.b.blk("variant");
+                    cases.push((k as i128, b));
+                    bodies.push((b, fs));
+                }
+                self.b.switch(tag, end, &cases);
+                for (b, fs) in bodies {
+                    self.b.switch_to(b);
+                    for f in fs {
+                        let h = self.helper_clone(&f.ty);
+                        let d = self.b.padd(dst, f.off as i64);
+                        let s = self.b.padd(src, f.off as i64);
+                        self.b.call(&h, &[owner, d, s], &[]);
+                    }
+                    self.b.jump(end, &[]);
+                }
+                self.b.switch_to(end);
+            }
+            Shape::Map(..) => self.fail_text("降级暂不支持：复制 Map"),
+            _ => {
+                if info.size() > 0 {
+                    self.b.memcpy(dst, src, info.size());
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 相等
+
+    /// `x.eq.T(a, b) -> i8`：`a`、`b` 处的两个值是否相等。
+    pub fn helper_eq(&mut self, ty: &Ty) -> String {
+        let canon = self.cx.tys.canon(ty);
+        let name = format!("x.eq.{}", mangle(&canon));
+        if !self.cx.helpers.insert(name.clone()) {
+            return name;
+        }
+        let ty = ty.clone();
+        self.sub_fn(&name, FuncKind::Local, vec![MType::Ptr, MType::Ptr], vec![MType::I8], None, move |fl, ps| {
+            let r = fl.eq_body(ps[0], ps[1], &ty);
+            fl.b.ret(&[r]);
+        });
+        name
+    }
+
+    /// 比较 `a`、`b` 处的两个值。
+    fn eq_at(&mut self, a: Value, b: Value, ty: &Ty) -> Value {
+        let st = self.cx.tys.strip(ty);
+        match (self.repr(&st), &st) {
+            (Repr::Zero, _) => self.b.i8(1),
+            (Repr::Scalar(_), Ty::List(_) | Ty::Map(..)) => {
+                let f = self.helper_eq(&st);
+                self.b.call(&f, &[a, b], &[MType::I8])[0]
+            }
+            (Repr::Scalar(t), _) => {
+                let x = self.b.load(t, a, 0);
+                let y = self.b.load(t, b, 0);
+                if t.is_float() {
+                    self.b.op1(Op::Fcmp { cond: FloatCC::Eq, a: x, b: y }, MType::I8)
+                } else {
+                    self.b.icmp(IntCC::Eq, x, y)
+                }
+            }
+            (Repr::Mem, _) => {
+                let f = self.helper_eq(&st);
+                self.b.call(&f, &[a, b], &[MType::I8])[0]
+            }
+        }
+    }
+
+    fn eq_body(&mut self, a: Value, b: Value, ty: &Ty) -> Value {
+        let st = self.cx.tys.strip(ty);
+        let info = self.cx.tys.info(&st);
+        match info.shape.clone() {
+            Shape::Str => {
+                let ap = self.b.load(MType::Ptr, a, 0);
+                let an = self.b.load(MType::I64, a, 8);
+                let bp = self.b.load(MType::Ptr, b, 0);
+                let bn = self.b.load(MType::I64, b, 8);
+                self.call_rt("x.rt.str_eq", &[ap, an, bp, bn], &[MType::I8])[0]
+            }
+            Shape::List(et) => {
+                let ha = self.b.load(MType::Ptr, a, 0);
+                let hb = self.b.load(MType::Ptr, b, 0);
+                let la = self.call_rt("x.rt.list_len", &[ha], &[MType::I64])[0];
+                let lb = self.call_rt("x.rt.list_len", &[hb], &[MType::I64])[0];
+                let (end, rv) = self.b.block("eq", &[MType::I8]);
+                let same_len = self.b.icmp(IntCC::Eq, la, lb);
+                let (head, hv) = self.b.block("each", &[MType::I64]);
+                let no = self.b.i8(0);
+                let z = self.b.i64(0);
+                self.b.brif(same_len, head, &[z], end, &[no]);
+                self.b.switch_to(head);
+                let i = hv[0];
+                let more = self.b.icmp(IntCC::Slt, i, la);
+                let body = self.b.blk("item");
+                let yes = self.b.i8(1);
+                self.b.brif(more, body, &[], end, &[yes]);
+                self.b.switch_to(body);
+                let es = self.size(&et);
+                let esv = self.b.i64(i128::from(es));
+                let off = self.b.bin(BinaryOp::Imul, i, esv);
+                let da = self.b.load(MType::Ptr, ha, 0);
+                let db = self.b.load(MType::Ptr, hb, 0);
+                let ea = self.b.paddv(da, off);
+                let eb = self.b.paddv(db, off);
+                let e = self.eq_at(ea, eb, &et);
+                let one = self.b.i64(1);
+                let i2 = self.b.bin(BinaryOp::Iadd, i, one);
+                let no = self.b.i8(0);
+                self.b.brif(e, head, &[i2], end, &[no]);
+                self.b.switch_to(end);
+                rv[0]
+            }
+            Shape::Record(fs) => {
+                let (end, rv) = self.b.block("eq", &[MType::I8]);
+                for f in fs {
+                    let fa = self.b.padd(a, f.off as i64);
+                    let fb = self.b.padd(b, f.off as i64);
+                    let e = self.eq_at(fa, fb, &f.ty);
+                    let next = self.b.blk("field");
+                    let no = self.b.i8(0);
+                    self.b.brif(e, next, &[], end, &[no]);
+                    self.b.switch_to(next);
+                }
+                let yes = self.b.i8(1);
+                self.b.jump(end, &[yes]);
+                self.b.switch_to(end);
+                rv[0]
+            }
+            Shape::Tagged { variants, .. } => {
+                let (end, rv) = self.b.block("eq", &[MType::I8]);
+                let ta = self.b.load(MType::I32, a, 0);
+                let tb = self.b.load(MType::I32, b, 0);
+                let same = self.b.icmp(IntCC::Eq, ta, tb);
+                let dispatch = self.b.blk("same_tag");
+                let no = self.b.i8(0);
+                self.b.brif(same, dispatch, &[], end, &[no]);
+                self.b.switch_to(dispatch);
+                let mut cases = Vec::new();
+                let mut bodies = Vec::new();
+                for (k, (_, fs)) in variants.iter().enumerate() {
+                    if fs.is_empty() {
+                        continue;
+                    }
+                    let b = self.b.blk("variant");
+                    cases.push((k as i128, b));
+                    bodies.push((b, fs.clone()));
+                }
+                let all_same = self.b.blk("no_data");
+                self.b.switch(ta, all_same, &cases);
+                self.b.switch_to(all_same);
+                let yes = self.b.i8(1);
+                self.b.jump(end, &[yes]);
+                for (blk, fs) in bodies {
+                    self.b.switch_to(blk);
+                    for f in fs {
+                        let fa = self.b.padd(a, f.off as i64);
+                        let fb = self.b.padd(b, f.off as i64);
+                        let e = self.eq_at(fa, fb, &f.ty);
+                        let next = self.b.blk("field");
+                        let no = self.b.i8(0);
+                        self.b.brif(e, next, &[], end, &[no]);
+                        self.b.switch_to(next);
+                    }
+                    let yes = self.b.i8(1);
+                    self.b.jump(end, &[yes]);
+                }
+                self.b.switch_to(end);
+                rv[0]
+            }
+            Shape::Map(..) => {
+                self.fail_text("降级暂不支持：比较 Map");
+                self.b.i8(0)
+            }
+            _ => self.eq_at(a, b, &st),
+        }
+    }
+
+    // ------------------------------------------------------------ 格式化
+
+    /// `x.fmt.T(owner, sb, a)`：把 `a` 处的值的文字追加到构造器 `sb`。
+    pub fn helper_fmt(&mut self, ty: &Ty) -> String {
+        let canon = self.cx.tys.canon(ty);
+        let name = format!("x.fmt.{}", mangle(&canon));
+        if !self.cx.helpers.insert(name.clone()) {
+            return name;
+        }
+        let ty = ty.clone();
+        self.sub_fn(&name, FuncKind::Local, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![], Some(0), move |fl, ps| {
+            fl.fmt_body(ps[0], ps[1], ps[2], &ty);
+            fl.b.ret(&[]);
+        });
+        name
+    }
+
+    fn push_text(&mut self, owner: Value, sb: Value, s: &str) {
+        let (p, n) = self.text(s);
+        self.call_rt("x.rt.sb_push", &[owner, sb, p, n], &[]);
+    }
+
+    /// 容器里的一个元素：字符串加引号，其余同插值。
+    fn fmt_elem(&mut self, owner: Value, sb: Value, a: Value, ty: &Ty) {
+        let st = self.cx.tys.strip(ty);
+        if matches!(st, Ty::Str) {
+            self.push_text(owner, sb, "\"");
+            self.fmt_append(owner, sb, Val::M(a), &st);
+            self.push_text(owner, sb, "\"");
+            return;
+        }
+        let v = self.load_val(a, &st);
+        self.fmt_append(owner, sb, v, &st);
+    }
+
+    fn fmt_body(&mut self, owner: Value, sb: Value, a: Value, ty: &Ty) {
+        let st = self.cx.tys.strip(ty);
+        let info = self.cx.tys.info(&st);
+        match info.shape.clone() {
+            Shape::List(et) => {
+                self.push_text(owner, sb, "[");
+                let hdr = self.b.load(MType::Ptr, a, 0);
+                let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                let (head, hv) = self.b.block("each", &[MType::I64]);
+                let body = self.b.blk("item");
+                let sep = self.b.blk("sep");
+                let elem = self.b.blk("elem");
+                let end = self.b.blk("done");
+                let z = self.b.i64(0);
+                self.b.jump(head, &[z]);
+                self.b.switch_to(head);
+                let i = hv[0];
+                let more = self.b.icmp(IntCC::Slt, i, len);
+                self.b.brif(more, body, &[], end, &[]);
+                self.b.switch_to(body);
+                let z = self.b.i64(0);
+                let first = self.b.icmp(IntCC::Eq, i, z);
+                self.b.brif(first, elem, &[], sep, &[]);
+                self.b.switch_to(sep);
+                self.push_text(owner, sb, ", ");
+                self.b.jump(elem, &[]);
+                self.b.switch_to(elem);
+                let es = self.size(&et);
+                let esv = self.b.i64(i128::from(es));
+                let off = self.b.bin(BinaryOp::Imul, i, esv);
+                let d = self.b.load(MType::Ptr, hdr, 0);
+                let ea = self.b.paddv(d, off);
+                self.fmt_elem(owner, sb, ea, &et);
+                let one = self.b.i64(1);
+                let i2 = self.b.bin(BinaryOp::Iadd, i, one);
+                self.b.jump(head, &[i2]);
+                self.b.switch_to(end);
+                self.push_text(owner, sb, "]");
+            }
+            Shape::Record(fs) => {
+                let head = match &st {
+                    Ty::Adt(id, _) => format!("{} {{ ", id.name),
+                    _ => "{ ".to_string(),
+                };
+                self.push_text(owner, sb, &head);
+                for (k, f) in fs.iter().enumerate() {
+                    let pre = if k == 0 { format!("{}: ", f.name) } else { format!(", {}: ", f.name) };
+                    self.push_text(owner, sb, &pre);
+                    let fa = self.b.padd(a, f.off as i64);
+                    self.fmt_elem(owner, sb, fa, &f.ty);
+                }
+                self.push_text(owner, sb, " }");
+            }
+            Shape::Tagged { variants, .. } => {
+                let union = matches!(st, Ty::Union(_));
+                let tag = self.b.load(MType::I32, a, 0);
+                let end = self.b.blk("done");
+                let mut cases = Vec::new();
+                let mut bodies = Vec::new();
+                for (k, (n, fs)) in variants.iter().enumerate() {
+                    let b = self.b.blk("variant");
+                    cases.push((k as i128, b));
+                    bodies.push((b, n.clone(), fs.clone()));
+                }
+                let dflt = bodies.last().map(|x| x.0).unwrap_or(end);
+                let cases = if cases.is_empty() { cases } else { cases[..cases.len() - 1].to_vec() };
+                self.b.switch(tag, dflt, &cases);
+                for (b, n, fs) in bodies {
+                    self.b.switch_to(b);
+                    if union {
+                        // 并集的成员：直接写出成员的值。
+                        if let Some(f) = fs.first() {
+                            let fa = self.b.padd(a, f.off as i64);
+                            let v = self.load_val(fa, &f.ty);
+                            self.fmt_append(owner, sb, v, &f.ty);
+                        }
+                    } else {
+                        self.push_text(owner, sb, &n);
+                        if !fs.is_empty() {
+                            self.push_text(owner, sb, "(");
+                            for (k, f) in fs.iter().enumerate() {
+                                if k > 0 {
+                                    self.push_text(owner, sb, ", ");
+                                }
+                                let fa = self.b.padd(a, f.off as i64);
+                                self.fmt_elem(owner, sb, fa, &f.ty);
+                            }
+                            self.push_text(owner, sb, ")");
+                        }
+                    }
+                    self.b.jump(end, &[]);
+                }
+                self.b.switch_to(end);
+            }
+            Shape::Map(..) => self.push_text(owner, sb, "Map { .. }"),
+            _ => {
+                let v = self.load_val(a, &st);
+                self.fmt_append(owner, sb, v, &st);
+            }
+        }
+    }
+}

@@ -9,6 +9,7 @@ pub mod pack;
 pub mod prelude;
 pub mod resolve;
 pub mod ty;
+pub mod typed;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -74,6 +75,28 @@ pub fn check_paths(paths: &[&str]) -> Result<Report, String> {
 
 /// 同 [`check_paths`]，但只做到 `level` 为止。
 pub fn check_paths_at(paths: &[&str], level: Level) -> Result<Report, String> {
+    Ok(load_program_at(paths, level)?.report)
+}
+
+/// 读入、检查后的整个程序：降级（M3）从这里开始。
+pub struct Program {
+    pub world: World,
+    /// 每个模块的名字表；有错误、没有分析的模块是 `None`。
+    pub tables: Vec<Option<resolve::ModTable>>,
+    /// 类型检查的结果（typed.rs）。
+    pub typed: typed::Typed,
+    /// 和 `check_paths` 相同的报告。
+    pub report: Report,
+    /// 命令行选中的文件（按路径排序）。
+    pub selected: Vec<FileId>,
+}
+
+/// 读入并做完类型检查。
+pub fn load_program(paths: &[&str]) -> Result<Program, String> {
+    load_program_at(paths, Level::Types)
+}
+
+fn load_program_at(paths: &[&str], level: Level) -> Result<Program, String> {
     let mut w = World::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut explicit: BTreeSet<PathBuf> = BTreeSet::new();
@@ -106,9 +129,11 @@ pub fn check_paths_at(paths: &[&str], level: Level) -> Result<Report, String> {
         }
     }
 
-    analyze(&mut w, level);
+    let (tables, typed) = analyze(&mut w, level);
 
     let selected = |path: &Path| explicit.contains(path) || dirs.iter().any(|d| path.starts_with(d));
+    let mut chosen: Vec<FileId> = (0..w.files.len()).filter(|&f| selected(&w.files[f].path)).collect();
+    chosen.sort_by(|&a, &b| w.files[a].path.cmp(&w.files[b].path));
     let mut diags = Vec::new();
     let mut io_errors = Vec::new();
     let mut touched: BTreeSet<PkgId> = BTreeSet::new();
@@ -152,11 +177,13 @@ pub fn check_paths_at(paths: &[&str], level: Level) -> Result<Report, String> {
         }
     }
     diags.sort_by(|a, b| (&a.file, a.diag.line, a.diag.col).cmp(&(&b.file, b.diag.line, b.diag.col)));
-    Ok(Report { files: xs.len(), diags, io_errors })
+    let report = Report { files: xs.len(), diags, io_errors };
+    Ok(Program { world: w, tables, typed, report, selected: chosen })
 }
 
 /// 对读入的所有包和单文件模块做名字解析和类型检查，把诊断追加到各个文件上。
-fn analyze(w: &mut World, level: Level) {
+fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, typed::Typed) {
+    let mut typed = typed::Typed::default();
     // 包本身干净：所有文件都读得出、没有语法错误，包清单没有问题，依赖也都干净。
     let mut clean: HashMap<PkgId, bool> = HashMap::new();
     fn pkg_clean(w: &World, p: PkgId, memo: &mut HashMap<PkgId, bool>) -> bool {
@@ -230,7 +257,9 @@ fn analyze(w: &mut World, level: Level) {
                 continue;
             }
             for &f in &w.modules[m].files {
-                for d in check::check_file(&cx, f) {
+                let (ds, t) = check::check_file_typed(&cx, f);
+                typed.merge(t);
+                for d in ds {
                     out.push((f, d));
                 }
             }
@@ -260,6 +289,7 @@ fn analyze(w: &mut World, level: Level) {
             .collect();
         w.packages[p].pack_diags.extend(extra);
     }
+    (tables, typed)
 }
 
 /// 把命令行给的路径换成规范化的绝对路径（与诊断里的 `path` 一致）。

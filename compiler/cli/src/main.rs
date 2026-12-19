@@ -6,6 +6,7 @@
 //! x cases <文件或目录>...            运行用例（格式见 tests/README.md）
 //! x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
 //! x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
+//! x lower <文件或目录>... [--out 目录] 把源码降级成 XIR（spec/xir.md）；不写 --out 时打印出来
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -18,7 +19,8 @@ const USAGE: &str = "用法：
   x parse <文件>                     打印语法树
   x cases <文件或目录>...            运行用例（格式见 tests/README.md）
   x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
-  x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来";
+  x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
+  x lower <文件或目录>... [--out 目录] 把源码降级成 XIR；不写 --out 时打印出来";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,6 +36,7 @@ fn main() -> ExitCode {
         "cases" if !paths.is_empty() => cases::run(&paths),
         "xir" if args.iter().any(|a| a == "--print") && paths.len() == 1 => xir_print(paths[0]),
         "xir" if !paths.is_empty() && !args.iter().any(|a| a == "--print") => xir(&paths, json),
+        "lower" => lower(&args[1..]),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -198,4 +201,94 @@ fn xir_print(path: &str) -> ExitCode {
     }
     print!("{}", x_xir::print(&unit));
     ExitCode::SUCCESS
+}
+
+/// `x lower`：先做完整的检查，没有错误才降级。每个单元写成 `目录/单元名.xir`，或者依次打印出来。
+fn lower(args: &[String]) -> ExitCode {
+    let mut paths: Vec<&str> = Vec::new();
+    let mut out: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--out" {
+            match args.get(i + 1) {
+                Some(d) => out = Some(d),
+                None => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if args[i].starts_with("--") {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+        paths.push(&args[i]);
+        i += 1;
+    }
+    if paths.is_empty() {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    let p = match x_sema::load_program(&paths) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut errors = p.report.io_errors.len();
+    for e in &p.report.io_errors {
+        eprintln!("{e}");
+    }
+    for fd in &p.report.diags {
+        errors += 1;
+        println!("{}", fd.diag.render(&fd.file));
+    }
+    if errors > 0 {
+        eprintln!("检查发现 {errors} 个错误，没有降级");
+        return ExitCode::from(1);
+    }
+    let l = x_lower::lower(&p);
+    for (f, d) in &l.diags {
+        errors += 1;
+        println!("{}", d.render(&p.world.files[*f].disp));
+    }
+    for (u, ds) in &l.invalid {
+        for d in ds {
+            errors += 1;
+            println!("{}", d.render(&format!("<降级生成的 {u}>")));
+        }
+    }
+    match out {
+        Some(dir) => {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                eprintln!("{dir}: 无法创建目录：{e}");
+                return ExitCode::from(2);
+            }
+            for u in &l.units {
+                let path = Path::new(dir).join(format!("{}.xir", u.name));
+                if let Err(e) = std::fs::write(&path, x_xir::print(u)) {
+                    eprintln!("{}: 无法写入：{e}", display(&path));
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        None => {
+            for (k, u) in l.units.iter().enumerate() {
+                if k > 0 {
+                    println!();
+                }
+                print!("{}", x_xir::print(u));
+            }
+        }
+    }
+    if errors == 0 {
+        eprintln!("降级成 {} 个 XIR 单元，没有错误", l.units.len());
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("降级成 {} 个 XIR 单元，共 {errors} 个错误", l.units.len());
+        ExitCode::from(1)
+    }
 }

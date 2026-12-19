@@ -1,0 +1,155 @@
+//! 降级（M3）：类型检查过的 X 程序 → XIR（spec/xir.md）。
+//!
+//! - 每根线一个单元：线的头部、织入体和 `during` 的状态机、工具和接口的入口，以及它用到的全部函数；
+//! - 每个模块一个库单元（spec/xir.md 4.1）：模块里不带泛型参数的函数和 `act`；
+//! - 泛型函数按用到的实际类型各生成一份（单态化），只出现在用到它的单元里。
+//!
+//! 降级不支持的写法报 X1101，生成的代码在那里断线（`fail`）。
+
+pub mod body;
+pub mod build;
+pub mod cx;
+pub mod effects;
+pub mod expr;
+pub mod helpers;
+pub mod layout;
+pub mod strand;
+
+use std::collections::BTreeMap;
+
+use x_sema::check::{Ctx, Query};
+use x_sema::load::FileId;
+use x_sema::Program;
+use x_syntax::ast::ItemKind;
+use x_syntax::Diag;
+use x_xir::Unit;
+
+use crate::cx::{Cx, Job};
+use crate::layout::Types;
+
+/// 降级生成的代码用到的固定辅助函数（XIR 文本）。
+pub const RT: &str = include_str!("rt.xir");
+
+/// 降级的结果。
+#[derive(Default)]
+pub struct Lowered {
+    pub units: Vec<Unit>,
+    /// 降级的诊断（X1101）：所在的文件和诊断。
+    pub diags: Vec<(FileId, Diag)>,
+    /// 生成的 XIR 没有通过校验（这是降级的缺陷）：单元名和校验的诊断。
+    pub invalid: Vec<(String, Vec<Diag>)>,
+}
+
+fn finish(cx: Cx, out: &mut Lowered) {
+    let Cx { unit, diags, .. } = cx;
+    let errs = x_xir::verify(&unit);
+    if !errs.is_empty() {
+        out.invalid.push((unit.name.clone(), errs));
+    }
+    out.diags.extend(diags);
+    out.units.push(unit);
+}
+
+/// 降级命令行选中的文件。程序要先通过类型检查（`p.report` 没有错误）。
+pub fn lower(p: &Program) -> Lowered {
+    let w = &p.world;
+    let ctx = Ctx::new(w, &p.tables);
+    let mut out = Lowered::default();
+    let mut by_mod: BTreeMap<usize, Vec<FileId>> = BTreeMap::new();
+    for &f in &p.selected {
+        let file = &w.files[f];
+        if file.test || file.ast.is_none() || p.tables.get(file.module).is_none_or(|t| t.is_none()) {
+            continue;
+        }
+        by_mod.entry(file.module).or_default().push(f);
+    }
+    for (m, files) in by_mod {
+        // 库单元：模块里不带泛型参数的函数和 act。
+        let name = w.modules[m].name.clone();
+        let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &name, true);
+        for &f in &files {
+            let Some(ast) = &w.files[f].ast else { continue };
+            for (i, item) in ast.items.iter().enumerate() {
+                let is_act = match &item.kind {
+                    ItemKind::Fn(_) => false,
+                    ItemKind::Act(_) => true,
+                    _ => continue,
+                };
+                if !cx.tys.q.item_sig(f, i).generics.is_empty() {
+                    continue;
+                }
+                cx.file = f;
+                cx.want(Job::Item { file: f, item: i, targs: Vec::new() });
+                if is_act {
+                    cx.want(Job::ItemBwd { file: f, item: i, targs: Vec::new() });
+                }
+            }
+        }
+        if !cx.queue.is_empty() {
+            strand::drain(&mut cx);
+            finish(cx, &mut out);
+        }
+        // 每根线一个单元。
+        for &f in &files {
+            let Some(ast) = &w.files[f].ast else { continue };
+            for item in &ast.items {
+                let ItemKind::Strand(s) = &item.kind else { continue };
+                let full = format!("{name}.{}", s.name.name);
+                let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &full, false);
+                strand::lower_strand(&mut cx, f, s);
+                finish(cx, &mut out);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    /// spec/examples 下的每个示例都能降级，生成的单元都通过 XIR 校验，打印后再读入不变；
+    /// 降级报的诊断只能是 X1101（标准库、`reweave` 等还没有实现的部分）。
+    #[test]
+    fn spec_examples() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/examples");
+        let mut entries: Vec<_> = std::fs::read_dir(&dir).expect("spec/examples 存在").map(|e| e.expect("能读目录").path()).collect();
+        entries.sort();
+        let mut units = 0;
+        for path in entries {
+            let p = path.to_string_lossy().to_string();
+            let prog = x_sema::load_program(&[&p]).expect("能读入");
+            assert!(prog.report.diags.is_empty(), "{p}: 检查有错误");
+            let l = crate::lower(&prog);
+            assert!(l.invalid.is_empty(), "{p}: 生成的 XIR 没有通过校验：{:?}", l.invalid);
+            for (_, d) in &l.diags {
+                assert_eq!(d.code, crate::cx::UNSUPPORTED, "{p}: {}", d.message);
+            }
+            for u in &l.units {
+                let text = x_xir::print(u);
+                let (again, diags) = x_xir::check(&text);
+                assert!(diags.is_empty(), "{p} {}（打印后）: {diags:?}", u.name);
+                assert_eq!(x_xir::print(&again), text, "{p} {}", u.name);
+                units += 1;
+            }
+        }
+        assert!(units >= 10);
+    }
+
+    /// 模块名里不能进符号名的字符被转写，转写后的名字 XIR 能读回来。
+    #[test]
+    fn symbol_names() {
+        assert_eq!(crate::layout::sym("geometry.stack"), "geometry.stack");
+        assert_eq!(crate::layout::sym("005-case"), "005_2d_case");
+        assert_eq!(crate::layout::sym("图"), "_56fe_");
+        let text = format!("xir 0.1\nunit \"m\" library\nfunc @{}.f() -> () {{\nb0:\n    return\n}}\n", crate::layout::sym("005-case"));
+        let (_, d) = x_xir::check(&text);
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    /// rt.xir 本身是合法的库单元。
+    #[test]
+    fn rt_is_valid() {
+        let (u, d) = x_xir::check(crate::RT);
+        assert!(d.is_empty(), "{d:?}");
+        assert!(u.library);
+    }
+}

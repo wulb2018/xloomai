@@ -1,0 +1,250 @@
+//! 一个 XIR 单元的降级上下文：要生成的函数、只读数据、外部函数、诊断。
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
+use x_sema::check::Signature;
+use x_sema::load::{FileId, World};
+use x_sema::ty::{Ty, TypeId};
+use x_sema::typed::Typed;
+use x_syntax::ast::{ConstDecl, ItemKind, MemberKind, Pos, Strand};
+use x_syntax::Diag;
+use x_xir::{Data, Extern, Func, MType, Unit};
+
+use crate::layout::{mangle, Types};
+
+/// 降级暂不支持的写法。
+pub const UNSUPPORTED: &str = "X1101";
+
+/// 要生成的函数。
+#[derive(Debug, Clone)]
+pub enum Job {
+    /// 模块顶层的 `fn`、`act` 的 forward、方法、类型上的函数。`targs` 是泛型参数的实际类型。
+    Item { file: FileId, item: usize, targs: Vec<Ty> },
+    /// 模块顶层的 `act` 的 backward。
+    ItemBwd { file: FileId, item: usize, targs: Vec<Ty> },
+    /// 线里的 `fn`、`act` 的 forward、工具（返回 `Preview` 的除外）。
+    Member { idx: usize },
+    /// 线里的 `act` 的 backward。
+    MemberBwd { idx: usize },
+    /// 宿主调用线里的成员的入口（`entry`）：接口的 `fn` 成员、`act` 的 forward、普通工具。
+    Entry { idx: usize },
+    /// 宿主调用 `act` 的 backward 的入口。
+    EntryBwd { idx: usize },
+    /// 返回 `Preview` 的工具的草稿、提交。
+    Draft { idx: usize },
+    Apply { idx: usize },
+}
+
+/// 正在降级的线。
+pub struct StrandCx<'w> {
+    pub file: FileId,
+    pub ast: &'w Strand,
+    pub id: TypeId,
+    /// 线的全名。
+    pub full: String,
+    /// 状态区里的字段（`var`、`keep`）：偏移和类型。
+    pub fields: HashMap<String, (u64, Ty)>,
+    /// 线的 `const`。
+    pub consts: HashMap<String, &'w ConstDecl>,
+    /// 依赖：键 → 接口或膜的类型（`Ty::Iface` / `Ty::Membrane`）。
+    pub needs: HashMap<String, Ty>,
+    /// 提供：键 → 接口的类型。
+    pub gives: HashMap<String, Ty>,
+    /// 线里的 `fn` / `act` / `tool`：名字 → 成员序号。
+    pub callables: HashMap<String, usize>,
+    /// 用 `host.act` 调用过的依赖成员、用 `<~` 写过的膜字段（线的头部要列出）。
+    pub acts: BTreeSet<(String, String)>,
+    pub writes: BTreeSet<(String, String)>,
+}
+
+impl StrandCx<'_> {
+    pub fn member(&self, i: usize) -> &MemberKind {
+        &self.ast.members[i].kind
+    }
+}
+
+pub struct Cx<'a, 'c, 'w> {
+    pub w: &'w World,
+    pub typed: &'a Typed,
+    pub tys: Types<'c, 'w>,
+    pub unit: Unit,
+    /// 已经要过的函数（名字）。
+    wanted: HashSet<String>,
+    pub queue: VecDeque<(String, Job)>,
+    data: HashMap<(Vec<u8>, bool), String>,
+    externs: HashSet<String>,
+    /// 已经生成的辅助函数。
+    pub helpers: HashSet<String>,
+    pub diags: Vec<(FileId, Diag)>,
+    pub st: Option<StrandCx<'w>>,
+    counter: u32,
+    /// 正在降级的代码所在的文件（报诊断用）。
+    pub file: FileId,
+}
+
+impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
+    pub fn new(w: &'w World, typed: &'a Typed, tys: Types<'c, 'w>, name: &str, library: bool) -> Self {
+        let unit = Unit { name: name.to_string(), library, ..Unit::default() };
+        Cx {
+            w,
+            typed,
+            tys,
+            unit,
+            wanted: HashSet::new(),
+            queue: VecDeque::new(),
+            data: HashMap::new(),
+            externs: HashSet::new(),
+            helpers: HashSet::new(),
+            diags: Vec::new(),
+            st: None,
+            counter: 0,
+            file: 0,
+        }
+    }
+
+    pub fn diag(&mut self, code: &'static str, pos: Pos, msg: impl Into<String>) {
+        let f = self.file;
+        let d = Diag::new(code, pos.line, pos.col, msg);
+        if !self.diags.iter().any(|(g, x)| *g == f && x.line == d.line && x.col == d.col && x.message == d.message) {
+            self.diags.push((f, d));
+        }
+    }
+
+    /// 一个新的序号（生成 thunk、branch 等函数的名字用）。
+    pub fn fresh_id(&mut self) -> u32 {
+        self.counter += 1;
+        self.counter
+    }
+
+    pub fn add_func(&mut self, f: Func) {
+        self.unit.funcs.push(f);
+    }
+
+    /// 只读数据：相同的内容只放一份。返回名字。
+    pub fn data(&mut self, bytes: &[u8], text: bool) -> String {
+        if let Some(n) = self.data.get(&(bytes.to_vec(), text)) {
+            return n.clone();
+        }
+        let name = format!("str.{}", self.data.len());
+        self.unit.data.push(Data { name: name.clone(), bytes: bytes.to_vec(), text, pos: x_xir::Pos::default() });
+        self.data.insert((bytes.to_vec(), text), name.clone());
+        name
+    }
+
+    /// 声明一个外部函数（标准库的原生部分，spec/xir.md 第 12 节）。
+    pub fn extern_(&mut self, name: &str, params: &[MType], rets: &[MType]) {
+        if self.externs.insert(name.to_string()) {
+            self.unit.externs.push(Extern { name: name.to_string(), params: params.to_vec(), rets: rets.to_vec(), pos: x_xir::Pos::default() });
+        }
+    }
+
+    /// 模块的全名，写成函数名里用的样子（layout::sym）。
+    pub fn module_name(&self, file: FileId) -> String {
+        crate::layout::sym(&self.w.modules[self.w.files[file].module].name)
+    }
+
+    fn item_kind(&self, file: FileId, item: usize) -> Option<&'w ItemKind> {
+        self.w.files[file].ast.as_ref().map(|a| &a.items[item].kind)
+    }
+
+    /// 函数在单元里的名字。
+    pub fn job_name(&mut self, job: &Job) -> String {
+        match job {
+            Job::Item { file, item, targs } | Job::ItemBwd { file, item, targs } => {
+                let m = self.module_name(*file);
+                let base = match self.item_kind(*file, *item) {
+                    Some(ItemKind::Fn(fd)) => {
+                        let owner = match &fd.owner {
+                            Some(x_syntax::ast::FnOwner::Receiver { ty, .. }) => {
+                                ty.terms.first().and_then(|t| t.path.last()).map(|p| p.name.clone())
+                            }
+                            Some(x_syntax::ast::FnOwner::Type(id)) => Some(id.name.clone()),
+                            None => None,
+                        };
+                        match owner {
+                            Some(o) => format!("{m}.{o}.{}", fd.sig.name.name),
+                            None => format!("{m}.{}", fd.sig.name.name),
+                        }
+                    }
+                    Some(ItemKind::Act(a)) => format!("{m}.{}", a.sig.name.name),
+                    _ => format!("{m}.item{item}"),
+                };
+                let mut n = base;
+                if !targs.is_empty() {
+                    let text = targs.iter().map(|t| self.tys.canon(t)).collect::<Vec<_>>().join(", ");
+                    n = format!("{n}.{}", mangle(&text));
+                }
+                if matches!(job, Job::ItemBwd { .. }) {
+                    n.push_str(".backward");
+                }
+                n
+            }
+            Job::Member { idx }
+            | Job::MemberBwd { idx }
+            | Job::Entry { idx }
+            | Job::EntryBwd { idx }
+            | Job::Draft { idx }
+            | Job::Apply { idx } => {
+                let st = self.st.as_ref().expect("线的成员只在线的单元里降级");
+                let name = match st.member(*idx) {
+                    MemberKind::Fn(fd) => fd.sig.name.name.clone(),
+                    MemberKind::Act(a) => a.sig.name.name.clone(),
+                    MemberKind::Tool(t) => t.name.name.clone(),
+                    _ => format!("member{idx}"),
+                };
+                let base = format!("{}.{name}", st.full);
+                match job {
+                    Job::MemberBwd { .. } => format!("{base}.backward"),
+                    Job::Entry { .. } => format!("{base}.entry"),
+                    Job::EntryBwd { .. } => format!("{base}.backward.entry"),
+                    Job::Draft { .. } => format!("{base}.draft"),
+                    Job::Apply { .. } => format!("{base}.apply"),
+                    _ => base,
+                }
+            }
+        }
+    }
+
+    /// 要一个函数：第一次要时排进队列。返回它的名字。
+    pub fn want(&mut self, job: Job) -> String {
+        let name = self.job_name(&job);
+        if self.wanted.insert(name.clone()) {
+            self.queue.push_back((name.clone(), job));
+        }
+        name
+    }
+
+    /// 函数的签名（X 的类型）：已代入泛型参数。
+    pub fn job_sig(&mut self, job: &Job) -> (Signature, HashMap<String, Ty>) {
+        match job {
+            Job::Item { file, item, targs } | Job::ItemBwd { file, item, targs } => {
+                let sig = self.tys.q.item_sig(*file, *item);
+                let map: HashMap<String, Ty> = sig.generics.iter().map(|(g, _)| g.clone()).zip(targs.iter().cloned()).collect();
+                let sig = subst_sig(&sig, &map);
+                (sig, map)
+            }
+            Job::Member { idx }
+            | Job::MemberBwd { idx }
+            | Job::Entry { idx }
+            | Job::EntryBwd { idx }
+            | Job::Draft { idx }
+            | Job::Apply { idx } => {
+                let st = self.st.as_ref().expect("线的成员只在线的单元里降级");
+                let (file, ast) = (st.file, st.ast);
+                let sig = self.tys.q.member_sig(file, &ast.members[*idx].kind);
+                (sig, HashMap::new())
+            }
+        }
+    }
+}
+
+/// 把签名里的泛型参数换成实际类型。
+pub fn subst_sig(s: &Signature, m: &HashMap<String, Ty>) -> Signature {
+    let mut s = s.clone();
+    for (_, t) in s.params.iter_mut() {
+        *t = t.subst(m);
+    }
+    s.ret = s.ret.subst(m);
+    s.recv = s.recv.as_ref().map(|r| r.subst(m));
+    s
+}

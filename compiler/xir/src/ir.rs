@@ -68,17 +68,20 @@ impl fmt::Display for MType {
     }
 }
 
-/// 一个 XIR 单元：一根线的镜像需要的全部内容（第 4 节）。
+/// 一个 XIR 单元：一根线的镜像需要的全部内容（第 4 节），或者一个库单元（4.1）。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Unit {
-    /// 线的全名。
+    /// 线的全名；库单元是模块的全名。
     pub name: String,
+    /// 库单元：只有函数和它们用到的声明，没有线的头部，不能链接成镜像（4.1）。
+    pub library: bool,
     pub types: Vec<TypeDecl>,
     pub ifaces: Vec<Iface>,
     pub membranes: Vec<Membrane>,
     pub data: Vec<Data>,
     pub externs: Vec<Extern>,
-    pub strand: Strand,
+    /// 线的头部。库单元没有，其他单元必须有。
+    pub strand: Option<Strand>,
     pub funcs: Vec<Func>,
 }
 
@@ -101,11 +104,11 @@ impl Unit {
 
     /// `need` 的序号（6.1）。
     pub fn need_index(&self, key: &str) -> Option<usize> {
-        self.strand.needs.iter().position(|n| n.key == key)
+        self.strand.as_ref()?.needs.iter().position(|n| n.key == key)
     }
 
     pub fn give_index(&self, key: &str) -> Option<usize> {
-        self.strand.gives.iter().position(|g| g.key == key)
+        self.strand.as_ref()?.gives.iter().position(|g| g.key == key)
     }
 }
 

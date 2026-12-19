@@ -1,0 +1,10 @@
+[package]
+name = "x_lower"
+description = "降级：类型检查过的 X 程序 → XIR（M3）"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+x_syntax = { path = "../syntax" }
+x_sema = { path = "../sema" }
+x_xir = { path = "../xir" }

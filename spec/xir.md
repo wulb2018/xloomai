@@ -1,6 +1,6 @@
 # X 语言规范 · XIR（中间表示）
 
-版本：v0.1 草案（2026-12-19）
+版本：v0.1 草案（2026-12-19；同日补充库单元、`slot` 的清零时机、第 12 节降级的约定，以及需求单 005 回复里的澄清，见附录 A）
 
 XIR 是编译器中端交给后端的中间表示：降级（M3，Claude）把类型检查过的 X 程序翻译成 XIR，代码生成（C1，Codex）把 XIR 翻译成机器码，链接（Codex）把机器码和描述符打包成 `.xs` 镜像。**本文是双方的契约**，Rust 里的定义在 `compiler/xir`（库 `x_xir`），两边都以它为准。
 
@@ -99,16 +99,21 @@ X 的值在内存里怎么放。镜像之间按这里的布局传值（跨线调
 | 部分 | 内容 |
 |---|---|
 | 版本行 | `xir 0.1` |
-| 单元名 | `unit "线的全名"`，例如 `unit "photo_tools.relight.Relight"` |
+| 单元名 | `unit "线的全名"`，例如 `unit "photo_tools.relight.Relight"`；库单元写 `unit "模块的全名" library`（4.1） |
 | 类型表 | `type` 声明（9.3） |
 | 接口 | 用到的每个接口：自己 `give` 的和 `need` 的（第 5 节） |
 | 膜 | 用到的每个膜（5.3） |
 | 只读数据 | `data` 声明：字符串、字节串 |
 | 外部函数 | `extern func`：由标准库的原生部分提供的函数 |
-| 线的头部 | `strand`（第 6 节） |
+| 线的头部 | `strand`（第 6 节）。库单元没有 |
 | 函数 | `func`（第 8 节） |
 
 各部分的名字：函数和数据以 `@` 开头（`@photo_tools.relight.lift`），类型、接口、膜用带引号的规范文本。
+
+### 4.1　线单元与库单元
+
+- **线单元**（不写 `library`）对应一根线，链接成一个 `.xs` 镜像。它是**封闭的**：这根线直接或间接用到的每个 `local` 函数（同一个包里别的模块的函数、泛型函数的实例、降级生成的辅助函数）都复制在这个单元里，只有 `extern func` 由外面提供。所以函数和数据的名字只需要在单元内不重复，不同单元里同名的函数互不相干。
+- **库单元**（写 `library`）没有线的头部，不能链接成镜像。降级为每个模块生成一个库单元，里面是这个模块的非泛型函数（第 12 节），用来尽早发现降级不支持的写法，也可以单独交给代码生成测试。库单元没有依赖键，所以：不能有 `entry`、`step` 函数（它们只能由线的头部引用，X1008）；不能用 `host.state`（X1009）；用到依赖键的宿主操作（`host.provide`、`host.call`、`host.act`、`host.field_read`、`host.field_write`）引用的键都不存在（X1003）。其余宿主操作（主人与内存、`host.log`、`host.undo`、`host.after_quiet`、`host.trial*`、`host.together`、`host.pay`、`host.sleep`）可以用：库单元里的函数被复制进线单元以后，在那根线的上下文里执行。
 
 ---
 
@@ -244,6 +249,14 @@ strand "photo_tools.relight.Relight" @2 {
 | `host.act 键.成员, args, ret` | `ptr` `ptr` | `i32` | 同上，调用 `act` 成员的 forward，成功后把对应的 backward 登记到调用方的撤销账本。`args`、`ret` 要一直有效到撤销或拆出为止（放在 `host.owner_strand` 名下） |
 | `host.undo f, env` | `ptr` `ptr` | | 登记一个逆操作：撤销时宿主调用 `thunk` 函数 `f(env)`。用于 `do f() undo g()`、`fire` 的补偿、本线自己的 `act` |
 | `host.after_quiet f, env` | `ptr` `ptr` | | `fire ... after quiet`：静止时宿主调用 `thunk` 函数 `f(env)`。动作执行时自己用 `host.undo` 登记补偿 |
+
+**登记的内存要活多久。** 8.2 说"返回值的堆上部分只保证活到调用方取走"，登记进撤销账本的东西是例外：
+
+- `host.act` 的 `args`、`ret`，**连同它们指向的全部内容**（字符串、列表等），要一直有效到对应的 backward 执行完，或者这根线拆出；
+- `host.undo`、`host.after_quiet` 的 `env` 连同它指向的内容，要一直有效到 `f` 执行完，或者这根线拆出；
+- `step` 函数的每一步是一次单独的调用，`host.owner_call` 在每一步结束时释放，所以存进帧里、跨越等待的值不能指向 `host.owner_call` 名下的内存。
+
+降级把这些都放在 `host.owner_strand` 名下（12.4）。
 | `host.trial` | | `i64` | `trial` 开始：返回账本的位置 |
 | `host.trial_ok m` | `i64` | | `trial` 成功：这段登记交给外层 |
 | `host.trial_undo m` | `i64` | | `trial` 失败：按相反顺序撤销位置 `m` 以后的登记 |
@@ -257,7 +270,11 @@ strand "photo_tools.relight.Relight" @2 {
 | `host.sleep nanos` | `i64` | `i32` | 阻塞地等待。`0` 等完；`1` 被取消 |
 | `host.timer nanos` | `i64` | | 只能用在 `step` 函数里：`nanos` 纳秒后唤醒本次激活。随后 `step` 函数应当保存恢复点并返回 `PENDING` |
 
-`limit` 由降级保证不是负数：源码里写了 `limit` 而运行时的值不是正数时，降级生成的代码在调用 `host.together` 之前就 `fail`（types.md 8.4）。
+`limit` 由降级保证不是负数：源码里写了 `limit` 而运行时的值不是正数时，降级生成的代码在调用 `host.together` 之前就 `fail`（types.md 8.4）。同样，`host.pay` 的 `tokens`、`nanos` 只会是 `-1`（源码里没写这一项）或者不小于 0 的数：`within` 写的预算算出来是负数时，降级生成的代码在调用 `host.pay` 之前就 `fail`，不会被当成"不限"。
+
+**谁来扣 token。** `host.pay` 只设定预算，XIR 里没有扣费的操作。token 的实际用量由调用模型的原生代码（标准库的原生部分，或者经膜接入的模型适配器）收到用量时，通过当次调用的宿主上下文报告给宿主；宿主从这次调用所在的全部 `pay` 的预算里扣减（嵌套的 `pay` 一层层都扣），哪一层用完，哪一层的 `host.pay` 返回 `1`。时间预算由宿主按墙钟计算。
+
+`host.sleep`、`host.timer` 的 `nanos` 小于 0 时按 0 处理：`host.sleep` 立刻返回 `0`，`host.timer` 尽快唤醒。
 
 ### 7.4　膜
 
@@ -271,6 +288,8 @@ strand "photo_tools.relight.Relight" @2 {
 **取消点**是会等待、并且可能报告"被取消"的宿主操作：`host.call`、`host.act`、`host.together`、`host.pay`、`host.sleep`。降级在每个取消点之后检查结果，被取消时以 `cancel` 结束（8.5）。取消发生在：`together` 的兄弟分支用 `?` 传出了错误；`pay` 超出预算；这根线正在拆出；被调用的提供方断线。
 
 没有取消点的计算（纯计算的循环）不会被打断，到下一个取消点才停下（concurrency.md 3.3 第 5 条）。
+
+**撤销时的取消。** 宿主执行登记的逆操作（`host.undo` 的 `thunk`、本地 act 的 backward）时，里面的取消点也可能返回"被取消"（例如逆操作要调用的提供方已经不在）。这时降级生成的代码照常 `cancel`，**只结束这一项逆操作**；宿主记下它没有完成，继续按相反顺序执行其余的登记，不能因为一项被取消就停下，留下半份效应。手写的 XIR 也可以不检查结果、继续执行（例如 `spec/xir-examples/relight.xir` 的 `undo_note`）。
 
 ---
 
@@ -337,7 +356,7 @@ func @photo_tools.relight.lift(i8, i8) -> (i8) {
 | `null` | `ptr` | 空地址 |
 | `data @名字` | `ptr` | 只读数据的地址 |
 | `func @名字` | `ptr` | 函数的地址（填接口结构、交给 `host.undo` 等） |
-| `slot size, align` | `ptr` | 本函数的栈上空间，清零，函数返回时失效 |
+| `slot size, align` | `ptr` | 本函数的栈上空间。每次执行到这条指令都把它清零，函数返回时失效。同一条 `slot` 在循环里每次执行可以得到同一块空间：上一次的内容不保留，降级也不依赖它 |
 
 **整数**（两个操作数类型相同，结果同类型）
 
@@ -408,7 +427,7 @@ func @photo_tools.relight.lift(i8, i8) -> (i8) {
 |---|---|
 | `jump b(参数...)` | 跳到块 `b` |
 | `brif c, b1(...), b2(...)` | `c`（`i8`）不为 0 跳到 `b1`，否则跳到 `b2` |
-| `switch v, b默认(...), [n: b(...), ...]` | `v`（整数）等于某个 `n` 时跳到对应的块，否则跳到默认块 |
+| `switch v, b默认(...), [n: b(...), ...]` | `v`（整数）等于某个 `n` 时跳到对应的块，否则跳到默认块。`n` 按 `v` 的位宽截取后比较：`i8` 的 `-1` 和 `255` 是同一个值，同时出现算重复（X1002） |
 | `return 值...` | 返回，值的个数和类型与签名一致 |
 | `fail text, len` | **断线**：`text`（`ptr`）、`len`（`i64`）是原因。这根线停止运行，它的效应按相反顺序撤销（与 X 的 `fail` 相同） |
 | `cancel` | **放弃**：不再继续当前这次调用，回到最近的宿主边界（宿主正在调用的 `entry`、`step`、`branch`、`thunk` 函数）。宿主撤销这次调用登记的效应，释放它的临时主人 |
@@ -432,9 +451,9 @@ func @photo_tools.relight.lift(i8, i8) -> (i8) {
 
 ```
 xir 0.1
-unit "全名"
+unit "全名" [library]
 (type | iface | membrane | data | extern)*
-strand { ... }
+strand { ... }        // 库单元没有，线单元必须有
 func ...*
 ```
 
@@ -496,10 +515,10 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 | X1005 | 个数不符：调用的参数和结果、指令的结果、跳转的参数、返回值、入口块的参数 |
 | X1006 | 值在使用的地方不可用：没有定义，或者定义处不支配使用处 |
 | X1007 | 块没有以终结指令结尾，或者终结指令后面还有指令；函数没有块；入口块作了跳转目标 |
-| X1008 | 函数的种类和签名不符（8.2）；线的头部引用的函数种类不对；交给 `host.undo`、`host.after_quiet`、`host.pay`、`host.together` 的函数种类不对（值直接来自 `func @名字` 时检查） |
-| X1009 | 指令用错了地方：`host.timer` 不在 `step` 函数里；`call`、`call_ptr` 了不是 `local`（`call` 也可以是 `extern`）的函数 |
+| X1008 | 函数的种类和签名不符（8.2）；库单元里有 `entry`、`step` 函数（4.1）；线的头部引用的函数种类不对；交给 `host.undo`、`host.after_quiet`、`host.pay`、`host.together` 的函数种类不对（值直接来自 `func @名字` 时检查） |
+| X1009 | 指令用错了地方：`host.timer` 不在 `step` 函数里；库单元里用了 `host.state`（4.1）；`call`、`call_ptr` 了不是 `local`（`call` 也可以是 `extern`）的函数 |
 | X1010 | 布局不符：类型表的大小、对齐、偏移与第 3 节算出的不同；类型直接或间接包含自己；帧、状态区的大小或对齐无效；类型表里缺少用到的类型；内置类型写进了类型表 |
-| X1011 | 线的头部有误（第 6 节的规则）；`host.act`、`host.field_write` 用到的成员、字段没有在线的头部用 `act`、`write` 声明 |
+| X1011 | 线的头部有误（第 6 节的规则）；线单元没有线的头部，或者库单元写了线的头部（4.1）；`host.act`、`host.field_write` 用到的成员、字段没有在线的头部用 `act`、`write` 声明 |
 | X1012 | 立即数超出范围：常数、`switch` 的分支值装不下，`slot` 的对齐不是 1 到 4096 之间的 2 的幂，大小、偏移为负 |
 | X1013 | 不支持的版本 |
 
@@ -531,8 +550,69 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 
 ---
 
+## 12　降级的约定
+
+降级（M3，`compiler/lower`，命令 `x lower`）把类型检查通过的程序翻译成 XIR。本节写下降级生成的 XIR 的约定：代码生成和链接需要知道的部分，以及读降级结果时用得到的命名规则。
+
+### 12.1　生成哪些单元
+
+| 单元 | 内容 |
+|---|---|
+| 每个模块一个库单元 `unit "模块的全名" library` | 模块里每个**非泛型**的顶层函数，以及 act 的 forward 和 backward。不含测试文件（`_test.x`）。模块里没有这样的函数时不生成 |
+| 每根线一个线单元 `unit "线的全名"` | 线的头部、织入体、`during` 体、工具、`provide` 的成员，以及它们直接或间接用到的全部 `local` 函数（4.1） |
+
+线里没被用到的非泛型 `fn`、`act` 也会降级，以便尽早报出不支持的写法。泛型函数只在用到的地方按实际类型生成实例（单态化）。
+
+`x lower 文件或目录... [--out 目录]`：先做和 `x check` 一样的检查，有错误时不降级；否则把每个单元写成 `目录/单元名.xir`（不写 `--out` 时打印出来）。生成的每个单元都经过第 10 节的校验，没通过算降级的缺陷，报告为 `<降级生成的 unit>` 的诊断。
+
+### 12.2　函数的名字
+
+| 函数 | 名字 |
+|---|---|
+| 顶层函数、act 的 forward | `@模块.名字`，例如 `@photo_tools.relight.lift` |
+| act 的 backward | `@模块.名字.backward` |
+| 方法 `fn (p: Point) dist(...)` | `@模块.类型.名字`，例如 `@geometry.Point.dist`；`Point.origin()` 这样的类型函数相同 |
+| 泛型函数的实例 | 后面加 `.` 和实际类型的编码，例如 `@gen.Stack.push.I64_a9268386`。编码：实际类型的规范文本（3.4，几个类型参数用 `, ` 隔开）里字母、数字以外的字符换成 `_`（连续的合成一个，去掉两头的），再接 `_` 和这段文本的 FNV-1a 32 位哈希（8 位小写十六进制）。辅助函数的类型编码相同 |
+| 线的成员 | `@线的全名.名字`，backward 是 `.backward` |
+| 宿主调用的入口 | 成员名后加 `.entry`，backward 的入口是 `.backward.entry`；工具是 `@线.工具.entry`，返回 `Preview[T]` 的工具是 `.draft` 和 `.apply` |
+| 织入体、`during` 体 | `@线.weave`、`@线.during.键`，嵌套的 `during` 是 `@线.during.外层键.内层键` |
+| 闭包（`together` 的分支、`pay` 的体、撤销、补偿、`after quiet`） | 所在函数名后加 `.k` 和序号，例如 `@st.Store.during.other.k1`；本地 act 的撤销函数是 `@….backward.undo` |
+| 辅助函数 | `@x.clone.类型编码`（深复制）、`@x.eq.类型编码`（比较相等）、`@x.fmt.类型编码`（插值的写法）、`@x.rt.名字`（固定的辅助函数，源码在 `compiler/lower/src/rt.xir`） |
+
+### 12.3　外部函数
+
+降级只用到下面这些 `extern func`，由标准库的原生部分（`std/native`，Codex）提供。第一个参数 `owner` 是主人：返回的字符串分配在它名下。
+
+| 函数 | 签名（不含隐含参数） | 含义 |
+|---|---|---|
+| `@native.fmt_f32` | `(owner: ptr, x: f32) -> (ptr, i64)` | 小数的写法，见 types.md 3.2 |
+| `@native.fmt_f64` | `(owner: ptr, x: f64) -> (ptr, i64)` | 同上 |
+| `@native.str_trim` | `(owner: ptr, data: ptr, len: i64) -> (ptr, i64)` | 去掉两头的空白（Unicode 的 White_Space） |
+| `@native.str_upper` | 同上 | 转成大写（Unicode 的默认大小写映射） |
+| `@native.str_lower` | 同上 | 转成小写 |
+
+结果是字符串的 `(data, len)`；长度为 0 时 `data` 可以是空地址。
+
+### 12.4　内存与主人
+
+- 普通函数里新建的字符串、列表放在 `host.owner_call` 名下；存进线的字段时深复制到 `host.owner_strand` 名下（types.md 7.1）。
+- 织入体、`during` 体里的临时值放在 `host.owner_strand` 名下，到拆出时才释放。v0.1 接受这个泄漏，以后由降级在不再使用时 `host.free`。
+- 跨越 `wait` 的局部变量放在帧里（8.3）；`step` 函数里所有局部变量都放在帧里。
+- 撤销、补偿、`after quiet` 的闭包会在本次调用结束后才执行，它们的环境和捕获的值深复制到 `host.owner_strand` 名下；`together`、`pay` 的闭包在本次调用内执行完，环境放在 `slot` 里，捕获的值不复制。
+
+### 12.5　v0.1 不降级的写法
+
+下面的写法通过了类型检查，但降级到 v0.1 的 XIR 还不支持，报 `X1101`（diagnostics.md），在那里生成 `fail`，其余部分照常降级：
+
+- 标准库模块（`std.*`）的函数：等标准库的原生部分；
+- `reweave`；
+- `Map`，以及 `List` 的 `insert`、`sorted`；
+- 线的 `migrate`：换线时的交接 v0.2 规定，v0.1 的镜像里没有它。
+
+---
+
 ## 附录 A　版本
 
 | 版本 | 日期 | 内容 |
 |---|---|---|
-| v0.1 草案 | 2026-12-19 | 第一版，等 Codex 确认第 7、8、11 节 |
+| v0.1 草案 | 2026-12-19 | 第一版，等 Codex 确认第 7、8、11 节。同日补充：库单元（4.1）、`slot` 每次执行都清零、第 12 节降级的约定；按 Codex 在需求单 005 回复里的意见补充：登记的内存活多久（7.2）、谁来扣 token、负的预算和时长（7.3）、撤销时的取消（7.5）、`switch` 按位宽判重（8.5） |

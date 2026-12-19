@@ -276,11 +276,18 @@ impl<'a> Verifier<'a> {
 
     fn strand(&mut self) {
         let u = self.u;
-        let s = &u.strand;
-        if s.name.is_empty() {
-            self.err("X1011", Pos { line: 1, col: 1 }, "单元缺少线的头部 `strand`");
-            return;
-        }
+        let s = match (&u.strand, u.library) {
+            (Some(s), false) => s,
+            (None, true) => return,
+            (None, false) => {
+                self.err("X1011", Pos { line: 1, col: 1 }, "单元缺少线的头部 `strand`");
+                return;
+            }
+            (Some(s), true) => {
+                self.err("X1011", s.pos, "库单元（`unit ... library`）不能有线的头部");
+                return;
+            }
+        };
         if s.name != u.name {
             self.err("X1011", s.pos, format!("线的名字 `{}` 与单元名 `{}` 不同", s.name, u.name));
         }
@@ -411,7 +418,7 @@ impl<'a> Verifier<'a> {
 
     fn need(&mut self, r: &KeyRef, pos: Pos, membrane: bool) -> Option<&'a Need> {
         let u = self.u;
-        let Some(n) = u.strand.needs.iter().find(|n| n.key == r.key) else {
+        let Some(n) = u.strand.iter().flat_map(|s| &s.needs).find(|n| n.key == r.key) else {
             self.err("X1003", pos, format!("线的头部没有依赖键 `{}`", r.key));
             return None;
         };
@@ -481,6 +488,10 @@ impl<'v, 'a> FnCheck<'v, 'a> {
         if f.blocks.is_empty() {
             self.err("X1007", f.pos, format!("函数 `@{}` 没有块", f.name));
             return;
+        }
+        // 库单元没有线的头部，没有谁能引用 entry、step 函数（xir.md 4.1）。
+        if self.v.u.library && matches!(f.kind, FuncKind::Entry | FuncKind::Step) {
+            self.err("X1008", f.pos, format!("库单元里不能有 {} 函数", f.kind.name()));
         }
         if let Some((ps, rs)) = f.kind.signature() {
             if f.params != ps || f.rets != rs {
@@ -928,7 +939,7 @@ impl<'v, 'a> FnCheck<'v, 'a> {
         }
         let u = self.v.u;
         match h {
-            Host::Provide { key, .. } if !u.strand.gives.iter().any(|g| &g.key == key) => {
+            Host::Provide { key, .. } if !u.strand.iter().flat_map(|s| &s.gives).any(|g| &g.key == key) => {
                 self.err("X1003", pos, format!("线的头部没有 `give {key}`"));
             }
             Host::Call { target, .. } | Host::Act { target, .. } => {
@@ -941,7 +952,7 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                             format!("`{target}` 是 fn 成员，要用 host.call")
                         };
                         self.err("X1004", pos, msg);
-                    } else if want == MemberKind::Act && !u.strand.acts.iter().any(|a| a.key == target.key && a.name == target.name) {
+                    } else if want == MemberKind::Act && !u.strand.iter().flat_map(|s| &s.acts).any(|a| a.key == target.key && a.name == target.name) {
                         self.err("X1011", pos, format!("`{target}` 没有在线的头部用 `act {target}` 声明"));
                     }
                 }
@@ -953,10 +964,13 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                 if let Some(f) = self.v.field(target, pos) {
                     if f.access == Access::Read {
                         self.err("X1004", pos, format!("膜字段 `{target}` 是只读的"));
-                    } else if !u.strand.writes.iter().any(|w| w.key == target.key && w.name == target.name) {
+                    } else if !u.strand.iter().flat_map(|s| &s.writes).any(|w| w.key == target.key && w.name == target.name) {
                         self.err("X1011", pos, format!("`{target}` 没有在线的头部用 `write {target}` 声明"));
                     }
                 }
+            }
+            Host::State if u.library => {
+                self.err("X1009", pos, "库单元没有状态区，不能用 host.state");
             }
             Host::Timer { .. } if self.f.kind != FuncKind::Step => {
                 self.err("X1009", pos, "host.timer 只能用在 step 函数里");
@@ -994,9 +1008,14 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             }
             Term::Switch { value, default, cases } => {
                 let ty = self.one(*value, at, pos, "switch", INT);
+                // 按值的位宽截取后再判重：i8 的 -1 和 255 是同一个值（xir.md 8.5）。
                 let mut seen = HashSet::new();
                 for (n, _) in cases {
-                    if !seen.insert(*n) {
+                    let key = match ty {
+                        Some(t) => n.rem_euclid(1i128 << (t.bytes() * 8)),
+                        None => *n,
+                    };
+                    if !seen.insert(key) {
                         self.err("X1002", pos, format!("switch 的分支值 {n} 重复"));
                     }
                     if let Some(t) = ty {

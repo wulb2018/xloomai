@@ -1,0 +1,601 @@
+// 降级生成的代码用到的固定辅助函数（compiler/lower）。降级按需把用到的函数复制进单元。
+// 布局见 spec/xir.md 第 3 节：列表是指向表头 { data @0, len @8, cap @16 } 的指针，null 表示空列表；
+// 字符串是 { data @0, len @8 }；字符串构造器与列表表头的布局相同。
+// 带 owner 参数的函数在这个主人名下分配内存。
+xir 0.1
+unit "x.rt" library
+
+// 构造器 sb 末尾追加 n 个字节。
+func @x.rt.sb_push(ptr, ptr, ptr, i64) -> () {
+b0(v0: ptr, v1: ptr, v2: ptr, v3: i64):
+    v4 = load.ptr v1, 0
+    v5 = load.i64 v1, 8
+    v6 = load.i64 v1, 16
+    v7 = iadd.s v5, v3
+    v8 = icmp.sgt v7, v6
+    brif v8, grow, put(v4)
+grow:
+    v9 = iconst.i64 2
+    v10 = imul.s v6, v9
+    v11 = icmp.sgt v7, v10
+    v12 = select v11, v7, v10
+    v13 = iconst.i64 16
+    v14 = icmp.slt v12, v13
+    v15 = select v14, v13, v12
+    v16 = iconst.i64 1
+    v17 = host.alloc v0, v15, v16
+    memcpy v17, v4, v5
+    store v17, v1, 0
+    store v15, v1, 16
+    jump put(v17)
+put(v18: ptr):
+    v19 = padd v18, v5
+    memcpy v19, v2, v3
+    store v7, v1, 8
+    return
+}
+
+// 列表末尾加一个元素：place 处放着列表（表头的地址或 null）。返回新元素的地址（已清零）。
+func @x.rt.list_push(ptr, ptr, i64, i64) -> (ptr) {
+b0(v0: ptr, v1: ptr, v2: i64, v3: i64):
+    v4 = load.ptr v1, 0
+    v5 = null
+    v6 = icmp.eq v4, v5
+    brif v6, make, have(v4)
+make:
+    v7 = iconst.i64 24
+    v8 = iconst.i64 8
+    v9 = host.alloc v0, v7, v8
+    store v9, v1, 0
+    jump have(v9)
+have(v10: ptr):
+    v11 = load.ptr v10, 0
+    v12 = load.i64 v10, 8
+    v13 = load.i64 v10, 16
+    v14 = icmp.slt v12, v13
+    brif v14, put(v11), grow
+grow:
+    v15 = iconst.i64 2
+    v16 = imul.s v13, v15
+    v17 = iconst.i64 4
+    v18 = icmp.slt v16, v17
+    v19 = select v18, v17, v16
+    v20 = imul.s v19, v2
+    v21 = host.alloc v0, v20, v3
+    v22 = imul.s v12, v2
+    memcpy v21, v11, v22
+    store v21, v10, 0
+    store v19, v10, 16
+    jump put(v21)
+put(v23: ptr):
+    v24 = imul.s v12, v2
+    v25 = padd v23, v24
+    v26 = iconst.i64 1
+    v27 = iadd.s v12, v26
+    store v27, v10, 8
+    v28 = iconst.i8 0
+    memset v25, v28, v2
+    return v25
+}
+
+// 新列表：n 个清零的元素。
+func @x.rt.list_new(ptr, i64, i64, i64) -> (ptr) {
+b0(v0: ptr, v1: i64, v2: i64, v3: i64):
+    v4 = iconst.i64 24
+    v5 = iconst.i64 8
+    v6 = host.alloc v0, v4, v5
+    v7 = imul.s v1, v2
+    v8 = host.alloc v0, v7, v3
+    store v8, v6, 0
+    store v1, v6, 8
+    store v1, v6, 16
+    return v6
+}
+
+// 列表的长度：null 是空列表。
+func @x.rt.list_len(ptr) -> (i64) {
+b0(v0: ptr):
+    v1 = null
+    v2 = icmp.eq v0, v1
+    brif v2, empty, have
+empty:
+    v3 = iconst.i64 0
+    return v3
+have:
+    v4 = load.i64 v0, 8
+    return v4
+}
+
+// 第 i 个元素的地址；越界时断线。
+func @x.rt.list_at(ptr, i64, i64) -> (ptr) {
+b0(v0: ptr, v1: i64, v2: i64):
+    v3 = call @x.rt.list_len(v0)
+    v4 = iconst.i64 0
+    v5 = icmp.slt v1, v4
+    v6 = icmp.sge v1, v3
+    v7 = bor v5, v6
+    brif v7, out, ok
+ok:
+    v8 = load.ptr v0, 0
+    v9 = imul.s v1, v2
+    v10 = padd v8, v9
+    return v10
+out:
+    v11 = data @x.rt.s_index
+    v12 = iconst.i64 21
+    fail v11, v12
+}
+
+// 在第 index 个位置插入一个元素：返回空出来的位置（已清零）。index 可以等于长度；超出时断线。
+func @x.rt.list_insert(ptr, ptr, i64, i64, i64) -> (ptr) {
+b0(v0: ptr, v1: ptr, v2: i64, v3: i64, v4: i64):
+    v5 = load.ptr v1, 0
+    v6 = call @x.rt.list_len(v5)
+    v7 = iconst.i64 0
+    v8 = icmp.slt v2, v7
+    v9 = icmp.sgt v2, v6
+    v10 = bor v8, v9
+    brif v10, out, ok
+ok:
+    v11 = call @x.rt.list_push(v0, v1, v3, v4)
+    v12 = load.ptr v1, 0
+    v13 = load.ptr v12, 0
+    jump loop(v6)
+loop(v14: i64):
+    v15 = icmp.sgt v14, v2
+    brif v15, shift, done
+shift:
+    v16 = iconst.i64 1
+    v17 = isub v14, v16
+    v18 = imul.s v14, v3
+    v19 = padd v13, v18
+    v20 = imul.s v17, v3
+    v21 = padd v13, v20
+    memcpy v19, v21, v3
+    jump loop(v17)
+done:
+    v22 = imul.s v2, v3
+    v23 = padd v13, v22
+    v24 = iconst.i8 0
+    memset v23, v24, v3
+    return v23
+out:
+    v25 = data @x.rt.s_index
+    v26 = iconst.i64 21
+    fail v25, v26
+}
+
+// 去掉第 index 个元素（调用方已检查过范围），后面的元素前移。
+func @x.rt.list_cut(ptr, i64, i64) -> () {
+b0(v0: ptr, v1: i64, v2: i64):
+    v3 = load.ptr v0, 0
+    v4 = load.i64 v0, 8
+    v5 = iconst.i64 1
+    v6 = isub v4, v5
+    jump loop(v1)
+loop(v7: i64):
+    v8 = icmp.slt v7, v6
+    brif v8, shift, done
+shift:
+    v9 = iadd v7, v5
+    v10 = imul.s v7, v2
+    v11 = padd v3, v10
+    v12 = imul.s v9, v2
+    v13 = padd v3, v12
+    memcpy v11, v13, v2
+    jump loop(v9)
+done:
+    store v6, v0, 8
+    return
+}
+
+// 无符号整数的十进制写法追加到构造器。
+func @x.rt.fmt_u64(ptr, ptr, i64) -> () {
+b0(v0: ptr, v1: ptr, v2: i64):
+    v3 = slot 20, 1
+    v4 = iconst.i64 20
+    jump loop(v2, v4)
+loop(v5: i64, v6: i64):
+    v7 = iconst.i64 10
+    v8 = urem v5, v7
+    v9 = udiv v5, v7
+    v10 = iconst.i64 1
+    v11 = isub v6, v10
+    v12 = itrunc.i8 v8
+    v13 = iconst.i8 48
+    v14 = iadd v12, v13
+    v15 = padd v3, v11
+    store v14, v15, 0
+    v16 = iconst.i64 0
+    v17 = icmp.ne v9, v16
+    brif v17, loop(v9, v11), done
+done:
+    v18 = padd v3, v11
+    v19 = isub v4, v11
+    call @x.rt.sb_push(v0, v1, v18, v19)
+    return
+}
+
+// 有符号整数的十进制写法。
+func @x.rt.fmt_i64(ptr, ptr, i64) -> () {
+b0(v0: ptr, v1: ptr, v2: i64):
+    v3 = iconst.i64 0
+    v4 = icmp.slt v2, v3
+    brif v4, neg, pos
+neg:
+    v5 = data @x.rt.s_minus
+    v6 = iconst.i64 1
+    call @x.rt.sb_push(v0, v1, v5, v6)
+    v7 = isub v3, v2
+    call @x.rt.fmt_u64(v0, v1, v7)
+    return
+pos:
+    call @x.rt.fmt_u64(v0, v1, v2)
+    return
+}
+
+// 字节串的写法：0x 加上每个字节两位小写的十六进制数字，例如 0x00ff10；空字节串是 0x。
+func @x.rt.fmt_hex(ptr, ptr, ptr, i64) -> () {
+b0(v0: ptr, v1: ptr, v2: ptr, v3: i64):
+    v4 = data @x.rt.s_0x
+    v5 = iconst.i64 2
+    call @x.rt.sb_push(v0, v1, v4, v5)
+    v6 = data @x.rt.s_hex
+    v7 = slot 2, 1
+    v8 = iconst.i64 0
+    jump loop(v8)
+loop(v9: i64):
+    v10 = icmp.slt v9, v3
+    brif v10, each, done
+each:
+    v11 = padd v2, v9
+    v12 = load.i8 v11, 0
+    v13 = uext.i64 v12
+    v14 = iconst.i64 4
+    v15 = ushr v13, v14
+    v16 = iconst.i64 15
+    v17 = band v13, v16
+    v18 = padd v6, v15
+    v19 = load.i8 v18, 0
+    store v19, v7, 0
+    v20 = padd v6, v17
+    v21 = load.i8 v20, 0
+    store v21, v7, 1
+    v22 = iconst.i64 2
+    call @x.rt.sb_push(v0, v1, v7, v22)
+    v23 = iconst.i64 1
+    v24 = iadd v9, v23
+    jump loop(v24)
+done:
+    return
+}
+
+// 字符的 UTF-8 编码。
+func @x.rt.fmt_char(ptr, ptr, i32) -> () {
+b0(v0: ptr, v1: ptr, v2: i32):
+    v3 = slot 4, 1
+    v4 = iconst.i32 128
+    v5 = icmp.ult v2, v4
+    brif v5, one, two_
+one:
+    v6 = itrunc.i8 v2
+    store v6, v3, 0
+    v7 = iconst.i64 1
+    call @x.rt.sb_push(v0, v1, v3, v7)
+    return
+two_:
+    v8 = iconst.i32 6
+    v9 = iconst.i32 12
+    v10 = iconst.i32 18
+    v11 = iconst.i32 63
+    v12 = iconst.i32 128
+    v13 = band v2, v11
+    v14 = bor v13, v12
+    v15 = itrunc.i8 v14
+    v16 = ushr v2, v8
+    v17 = iconst.i32 2048
+    v18 = icmp.ult v2, v17
+    brif v18, two, three_
+two:
+    v19 = iconst.i32 192
+    v20 = bor v16, v19
+    v21 = itrunc.i8 v20
+    store v21, v3, 0
+    store v15, v3, 1
+    v22 = iconst.i64 2
+    call @x.rt.sb_push(v0, v1, v3, v22)
+    return
+three_:
+    v23 = band v16, v11
+    v24 = bor v23, v12
+    v25 = itrunc.i8 v24
+    v26 = ushr v2, v9
+    v27 = iconst.i32 65536
+    v28 = icmp.ult v2, v27
+    brif v28, three, four
+three:
+    v29 = iconst.i32 224
+    v30 = bor v26, v29
+    v31 = itrunc.i8 v30
+    store v31, v3, 0
+    store v25, v3, 1
+    store v15, v3, 2
+    v32 = iconst.i64 3
+    call @x.rt.sb_push(v0, v1, v3, v32)
+    return
+four:
+    v33 = band v26, v11
+    v34 = bor v33, v12
+    v35 = itrunc.i8 v34
+    v36 = ushr v2, v10
+    v37 = iconst.i32 240
+    v38 = bor v36, v37
+    v39 = itrunc.i8 v38
+    store v39, v3, 0
+    store v35, v3, 1
+    store v25, v3, 2
+    store v15, v3, 3
+    v40 = iconst.i64 4
+    call @x.rt.sb_push(v0, v1, v3, v40)
+    return
+}
+
+// 时间：选能整除的最大单位，例如 1500ms、2s、0s。
+func @x.rt.fmt_dur(ptr, ptr, i64) -> () {
+b0(v0: ptr, v1: ptr, v2: i64):
+    v3 = iconst.i64 0
+    v101 = iconst.i64 1
+    v102 = iconst.i64 2
+    v103 = iconst.i64 3
+    v104 = iconst.i64 4
+    v105 = iconst.i64 5
+    v106 = iconst.i64 6
+    v4 = icmp.eq v2, v3
+    brif v4, zero, h
+zero:
+    call @x.rt.fmt_i64(v0, v1, v3)
+    v5 = data @x.rt.s_s
+    v6 = iconst.i64 1
+    call @x.rt.sb_push(v0, v1, v5, v6)
+    return
+h:
+    v7 = iconst.i64 3600000000000
+    v8 = srem v2, v7
+    v9 = icmp.eq v8, v3
+    brif v9, unit(v7, v103), min
+min:
+    v10 = iconst.i64 60000000000
+    v11 = srem v2, v10
+    v12 = icmp.eq v11, v3
+    brif v12, unit(v10, v102), s
+s:
+    v13 = iconst.i64 1000000000
+    v14 = srem v2, v13
+    v15 = icmp.eq v14, v3
+    brif v15, unit(v13, v101), ms
+ms:
+    v16 = iconst.i64 1000000
+    v17 = srem v2, v16
+    v18 = icmp.eq v17, v3
+    brif v18, unit(v16, v104), us
+us:
+    v19 = iconst.i64 1000
+    v20 = srem v2, v19
+    v21 = icmp.eq v20, v3
+    brif v21, unit(v19, v105), ns
+ns:
+    v22 = iconst.i64 1
+    jump unit(v22, v106)
+unit(v23: i64, v24: i64):
+    v25 = sdiv v2, v23
+    call @x.rt.fmt_i64(v0, v1, v25)
+    switch v24, u_ns, [1: u_s, 2: u_min, 3: u_h, 4: u_ms, 5: u_us]
+u_s:
+    v26 = data @x.rt.s_s
+    v27 = iconst.i64 1
+    call @x.rt.sb_push(v0, v1, v26, v27)
+    return
+u_min:
+    v28 = data @x.rt.s_min
+    v29 = iconst.i64 3
+    call @x.rt.sb_push(v0, v1, v28, v29)
+    return
+u_h:
+    v30 = data @x.rt.s_h
+    v31 = iconst.i64 1
+    call @x.rt.sb_push(v0, v1, v30, v31)
+    return
+u_ms:
+    v32 = data @x.rt.s_ms
+    v33 = iconst.i64 2
+    call @x.rt.sb_push(v0, v1, v32, v33)
+    return
+u_us:
+    v34 = data @x.rt.s_us
+    v35 = iconst.i64 2
+    call @x.rt.sb_push(v0, v1, v34, v35)
+    return
+u_ns:
+    v36 = data @x.rt.s_ns
+    v37 = iconst.i64 2
+    call @x.rt.sb_push(v0, v1, v36, v37)
+    return
+}
+
+// 字符串按字节比较大小：-1、0、1。
+func @x.rt.str_cmp(ptr, i64, ptr, i64) -> (i32) {
+b0(v0: ptr, v1: i64, v2: ptr, v3: i64):
+    v4 = icmp.slt v1, v3
+    v5 = select v4, v1, v3
+    v6 = memcmp v0, v2, v5
+    v7 = iconst.i32 0
+    v8 = icmp.ne v6, v7
+    brif v8, diff, len
+diff:
+    return v6
+len:
+    v9 = icmp.slt v1, v3
+    brif v9, less, more
+less:
+    v10 = iconst.i32 -1
+    return v10
+more:
+    v11 = icmp.sgt v1, v3
+    v12 = uext.i32 v11
+    return v12
+}
+
+// 字符串相等。
+func @x.rt.str_eq(ptr, i64, ptr, i64) -> (i8) {
+b0(v0: ptr, v1: i64, v2: ptr, v3: i64):
+    v4 = icmp.ne v1, v3
+    brif v4, no, cmp
+no:
+    v5 = iconst.i8 0
+    return v5
+cmp:
+    v6 = memcmp v0, v2, v1
+    v7 = iconst.i32 0
+    v8 = icmp.eq v6, v7
+    return v8
+}
+
+// 在 h 里找 n 第一次出现的位置（字节），找不到是 -1。n 为空时是 0。
+func @x.rt.str_find(ptr, i64, ptr, i64) -> (i64) {
+b0(v0: ptr, v1: i64, v2: ptr, v3: i64):
+    v4 = isub v1, v3
+    v5 = iconst.i64 0
+    jump loop(v5)
+loop(v6: i64):
+    v7 = icmp.sgt v6, v4
+    brif v7, none, try
+try:
+    v8 = padd v0, v6
+    v9 = memcmp v8, v2, v3
+    v10 = iconst.i32 0
+    v11 = icmp.eq v9, v10
+    brif v11, found, next
+found:
+    return v6
+next:
+    v12 = iconst.i64 1
+    v13 = iadd v6, v12
+    jump loop(v13)
+none:
+    v14 = iconst.i64 -1
+    return v14
+}
+
+// 按 sep 切开：List[String]，各段与原字符串共用内容。sep 为空时是只有原字符串的列表。
+func @x.rt.str_split(ptr, ptr, i64, ptr, i64) -> (ptr) {
+b0(v0: ptr, v1: ptr, v2: i64, v3: ptr, v4: i64):
+    v5 = slot 8, 8
+    v6 = iconst.i64 16
+    v7 = iconst.i64 8
+    v8 = iconst.i64 0
+    v9 = icmp.eq v4, v8
+    brif v9, last(v1, v2), loop(v1, v2)
+loop(v10: ptr, v11: i64):
+    v12 = call @x.rt.str_find(v10, v11, v3, v4)
+    v13 = iconst.i64 0
+    v14 = icmp.slt v12, v13
+    brif v14, last(v10, v11), piece
+piece:
+    v15 = call @x.rt.list_push(v0, v5, v6, v7)
+    store v10, v15, 0
+    store v12, v15, 8
+    v16 = iadd v12, v4
+    v17 = padd v10, v16
+    v18 = isub v11, v16
+    jump loop(v17, v18)
+last(v19: ptr, v20: i64):
+    v21 = call @x.rt.list_push(v0, v5, v6, v7)
+    store v19, v21, 0
+    store v20, v21, 8
+    v22 = load.ptr v5, 0
+    return v22
+}
+
+// UTF-8 解码成 List[Char]（假定输入是合法的 UTF-8）。
+func @x.rt.str_chars(ptr, ptr, i64) -> (ptr) {
+b0(v0: ptr, v1: ptr, v2: i64):
+    v3 = slot 8, 8
+    v4 = iconst.i64 4
+    v5 = iconst.i64 0
+    v101 = iconst.i64 1
+    v102 = iconst.i64 2
+    v103 = iconst.i64 3
+    jump loop(v5)
+loop(v6: i64):
+    v7 = icmp.slt v6, v2
+    brif v7, body, done
+body:
+    v8 = padd v1, v6
+    v9 = load.i8 v8, 0
+    v10 = uext.i32 v9
+    v11 = iconst.i32 128
+    v12 = icmp.ult v10, v11
+    brif v12, put(v10, v101), multi
+multi:
+    v13 = iconst.i32 63
+    v14 = iconst.i32 6
+    v15 = load.i8 v8, 1
+    v16 = uext.i32 v15
+    v17 = band v16, v13
+    v18 = iconst.i32 224
+    v19 = icmp.ult v10, v18
+    brif v19, two, three_
+two:
+    v20 = iconst.i32 31
+    v21 = band v10, v20
+    v22 = ishl v21, v14
+    v23 = bor v22, v17
+    jump put(v23, v102)
+three_:
+    v24 = load.i8 v8, 2
+    v25 = uext.i32 v24
+    v26 = band v25, v13
+    v27 = ishl v17, v14
+    v28 = bor v27, v26
+    v29 = iconst.i32 240
+    v30 = icmp.ult v10, v29
+    brif v30, three, four
+three:
+    v31 = iconst.i32 15
+    v32 = band v10, v31
+    v33 = iconst.i32 12
+    v34 = ishl v32, v33
+    v35 = bor v34, v28
+    jump put(v35, v103)
+four:
+    v36 = load.i8 v8, 3
+    v37 = uext.i32 v36
+    v38 = band v37, v13
+    v39 = ishl v28, v14
+    v40 = bor v39, v38
+    v41 = iconst.i32 7
+    v42 = band v10, v41
+    v43 = iconst.i32 18
+    v44 = ishl v42, v43
+    v45 = bor v44, v40
+    jump put(v45, v4)
+put(v46: i32, v47: i64):
+    v48 = call @x.rt.list_push(v0, v3, v4, v4)
+    store v46, v48, 0
+    v49 = iadd v6, v47
+    jump loop(v49)
+done:
+    v50 = load.ptr v3, 0
+    return v50
+}
+
+data @x.rt.s_index = "列表的下标越界"
+data @x.rt.s_minus = "-"
+data @x.rt.s_0x = "0x"
+data @x.rt.s_hex = "0123456789abcdef"
+data @x.rt.s_s = "s"
+data @x.rt.s_min = "min"
+data @x.rt.s_h = "h"
+data @x.rt.s_ms = "ms"
+data @x.rt.s_us = "us"
+data @x.rt.s_ns = "ns"

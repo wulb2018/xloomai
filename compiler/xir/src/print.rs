@@ -81,7 +81,7 @@ impl Printer {
 
     fn unit(&mut self, u: &Unit) {
         self.line(0, &format!("xir {}", crate::VERSION));
-        self.line(0, &format!("unit {}", quote(&u.name)));
+        self.line(0, &format!("unit {}{}", quote(&u.name), if u.library { " library" } else { "" }));
         for t in &u.types {
             self.out.push('\n');
             self.type_decl(t);
@@ -110,9 +110,9 @@ impl Printer {
         for e in &u.externs {
             self.line(0, &format!("extern func @{}({}) -> ({})", e.name, types(&e.params), types(&e.rets)));
         }
-        if !u.strand.name.is_empty() {
+        if let Some(s) = &u.strand {
             self.out.push('\n');
-            self.strand(&u.strand);
+            self.strand(s);
         }
         for f in &u.funcs {
             self.out.push('\n');

@@ -68,6 +68,7 @@ fn f() {
 | `names` | 在 `syntax` 之上，再做包、模块、`use` 和名字解析（modules.md） | ✅ 已实现 |
 | `types` | 在 `names` 之上，再做类型与效应检查（types.md）。旧写法 `sema` 等同于 `types` | ✅ 已实现 |
 | `xir` | 只用于 `.xir` 用例：读入并校验 XIR（xir.md），见 3.2 | ✅ 已实现 |
+| `lower` | 在 `types` 之上，没有错误时再降级成 XIR（xir.md 第 12 节），见 3.3 | ✅ 已实现 |
 
 单文件用例按**单文件模块**分析（modules.md 1.2）：同一个目录里的几个用例互相看不见，只能 `use` 标准库。
 
@@ -116,6 +117,31 @@ unit "m.S"
 - 期望 `ok` 的 XIR 用例还要能**原样打印**：运行器把它读入、打印，再读入、再打印，两次打印的结果必须相同，否则判为失败。
 - 写 XIR 用例时可以从 `spec/xir-examples/` 的示例改起。看某个文件的诊断用 `x xir 文件`，看规范的打印结果用 `x xir --print 文件`。
 
+### 3.3　降级用例：测 X → XIR
+
+写 `// stage: lower` 的 `.x` 用例（单文件或包用例都可以）先做和 `types` 一样的检查；**有检查错误时不降级**，按检查的诊断判定。没有检查错误时再降级（xir.md 第 12 节），判定规则：
+
+- `// expect: ok`：降级没有报 `X1101`，并且生成的每个单元都通过 XIR 校验、打印后再读入再打印不变；
+- `// expect: error X1101 @ 行号`：这一行的写法降级还不支持（xir.md 12.5）。其余部分照常降级，生成的单元同样要通过校验；
+- 生成的单元没有通过校验，或者打印往返不一致，一律判为失败（这是降级的缺陷，记进 `FINDINGS.md`）。
+
+```x
+// case: 泛型函数按 I64 生成实例
+// stage: lower
+// expect: ok
+fn first[T](xs: List[T]) -> Option[T] {
+    return xs.first()
+}
+fn use_it() -> I64 {
+    const x = first(xs: [1, 2]) else {
+        return 0
+    }
+    return x
+}
+```
+
+这一轮还没有代码生成，**降级的结果还不能运行**：用例只能测"能降级、生成的 XIR 合法、结构符合规范"。生成的代码算得对不对，等端到端（E1）再测。要检查生成的结构（函数的名字和种类、线的头部、用到的宿主操作），用 `x lower 文件` 看打印出来的 XIR，或者写 Rust 测试（第 4 节）。
+
 ## 4　运行
 
 ```powershell
@@ -147,6 +173,33 @@ for d in &report.diags {
 只做到名字解析为止（和 `stage: names` 一样）：`x_sema::check_paths_at(&[...], x_sema::Level::Names)`。
 
 XIR 用 `x_xir` 库（`[dev-dependencies]` 里加上 `x_xir = { path = "../../compiler/xir" }`）：`x_xir::check(文本)` 读入并校验，返回单元和诊断；`x_xir::print(&单元)` 打印；数据结构在 `x_xir::ir`。
+
+降级用 `x_lower` 库（`[dev-dependencies]` 里再加上 `x_lower = { path = "../../compiler/lower" }`）：
+
+```rust
+let prog = x_sema::load_program(&["某个目录或文件"]).unwrap();
+assert!(prog.report.diags.is_empty());          // 有检查错误时不要降级
+let out = x_lower::lower(&prog);
+assert!(out.invalid.is_empty());                // 生成的单元都通过了校验
+for u in &out.units {
+    println!("{}", x_xir::print(u));            // 单元名 u.name，库单元 u.library，线的头部 u.strand
+}
+for (file, d) in &out.diags {                   // X1101
+    println!("{}:{} {}", prog.world.files[*file].path.display(), d.line, d.code);
+}
+```
+
+命令行：
+
+```powershell
+cargo run -p x -- lower 某个文件或目录
+```
+
+```powershell
+cargo run -p x -- lower 某个文件或目录 --out 输出目录
+```
+
+不写 `--out` 时把每个单元打印出来；写了就存成 `输出目录/单元名.xir`，之后可以用 `x xir 输出目录` 再校验一遍。有检查错误时不降级，退出码 1。
 
 ```powershell
 cargo test -p tester_a
@@ -225,7 +278,7 @@ wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin
 - 仓库在 Windows 磁盘上（WSL 里路径以 `/mnt/` 开头）时，脚本先把源码复制到 WSL 自己的磁盘 `~/.cache/xloom-linux`，不复制 `target/` 和 `.git/`，然后在那里编译和测试。
 - 这样做有三个原因：WSL 读写 Windows 磁盘很慢；Linux 的编译产物不会混进 Windows 的 `target/`；其他 agent 同时在 Windows 上编译也互不干扰。
 - 每次运行都会重新复制，所以 Windows 上刚改的用例会立即生效，删掉的用例也不会残留。**脚本不会往 Windows 的仓库里写任何东西。**
-- `runtime/` 目前只支持 Windows，所以脚本只编译编译器（`x_syntax`、`x_sema`）、命令行和两位测试员的 crate，不编译整个工作区。在 Linux 上运行 `cargo build --workspace` 会在 `x_runtime` 处失败，这是预期的。
+- `runtime/` 目前只支持 Windows，所以脚本只编译编译器（`x_syntax`、`x_sema`、`x_xir`、`x_lower`）、命令行和两位测试员的 crate，不编译整个工作区。在 Linux 上运行 `cargo build --workspace` 会在 `x_runtime` 处失败，这是预期的。
 
 ### 7.4　写跨平台的测试
 

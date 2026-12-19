@@ -1,0 +1,1333 @@
+//! 函数体的降级：局部名字、值与位置、语句、控制流、`match`、`?`。表达式见 expr.rs，效应见 effects.rs。
+
+use std::collections::HashMap;
+
+use x_sema::ty::Ty;
+use x_sema::typed::{key, PatRef};
+use x_syntax::ast::{self, Arm, ArmBody, Block, ConstDecl, Expr, ExprKind, Ident, Pattern, Pos, Stmt, StmtKind};
+use x_xir::{BinaryOp, FloatCC, Host, IntCC, MType, Op, Term, Value};
+
+use crate::build::{Bid, FB};
+use crate::cx::{Cx, UNSUPPORTED};
+use crate::layout::{Repr, Shape};
+
+/// 一个值在 SSA 里的样子。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Val {
+    /// 大小为 0 的值。
+    Z,
+    /// 机器值。
+    S(Value),
+    /// 内存里的值：它的地址。
+    M(Value),
+}
+
+/// 表达式的值，以及它从哪里来。
+#[derive(Debug, Clone, Copy)]
+pub struct V {
+    pub v: Val,
+    /// 值就是某个可修改位置的当前内容（之后可能被改掉）：要长期留下时先复制。
+    pub place: bool,
+    /// 新造出来的值，不和任何名字共用数据：放进可修改的位置时不用再复制。
+    pub fresh: bool,
+}
+
+impl V {
+    pub fn tmp(v: Val) -> V {
+        V { v, place: false, fresh: false }
+    }
+    pub fn fresh(v: Val) -> V {
+        V { v, place: false, fresh: true }
+    }
+    pub fn z() -> V {
+        V::fresh(Val::Z)
+    }
+}
+
+/// 在哪个主人名下分配。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Own {
+    /// 这次调用的临时主人。
+    Call,
+    /// 线的主人（织入体、`during`、线的字段）。
+    Strand,
+    /// 给定的主人。
+    V(Value),
+}
+
+/// 局部名字放在哪里。
+#[derive(Debug, Clone)]
+pub enum Local {
+    /// 不可修改的值。
+    Val(Val),
+    /// 栈上的位置（`slot`）：地址。
+    Var(Value),
+    /// 状态机的帧里：偏移。
+    Frame(u64),
+    /// `var` 接收者：调用方的位置和它的主人。
+    Recv { addr: Value, owner: Value },
+}
+
+#[derive(Debug, Clone)]
+pub struct Bind {
+    pub name: String,
+    pub local: Local,
+    pub ty: Ty,
+    pub mutable: bool,
+}
+
+/// `return` 怎么交出值。
+#[derive(Debug, Clone, Copy)]
+pub enum RetMode {
+    /// 普通函数：机器值直接返回；内存里的值写进调用方给的地址 `out`。
+    Local { out: Option<Value> },
+    /// `entry` 函数：写进返回槽，返回 0。
+    Slot { ptr: Value },
+    /// 状态机、thunk：返回 0。
+    Zero,
+    /// 不能 `return`（`together` 的分支）。
+    Forbidden,
+}
+
+/// `?` 遇到错误时怎么办。
+#[derive(Debug, Clone, Copy)]
+pub enum TryMode {
+    /// 按所在函数的返回类型返回错误。
+    Return,
+    /// 草稿、提交：记下原因，放弃这次调用。
+    Report,
+    /// `together` 的分支：把要传出的值写进 `slot`，返回 1。`report` 时写的是原因的文字（外面是草稿、提交）。
+    Branch { slot: Value, report: bool },
+    /// 不能用 `?`（撤销、补偿、`pay` 的 thunk 和辅助函数）。
+    Forbidden,
+}
+
+/// 状态机（`step` 函数）的帧。
+pub struct Frame {
+    /// 帧的地址（函数的参数，支配所有的块）。
+    pub ptr: Value,
+    pub size: u64,
+    pub align: u64,
+    /// 恢复点：编号从 1 开始。
+    pub resumes: Vec<Bid>,
+}
+
+/// `trial` 的失败出口和账本位置放在哪里。
+pub struct TrialCx {
+    pub fail: Bid,
+    pub mark: Local,
+}
+
+/// 一个函数体的降级状态。
+pub struct Fl<'x, 'a, 'c, 'w> {
+    pub cx: &'x mut Cx<'a, 'c, 'w>,
+    pub b: FB,
+    pub subst: HashMap<String, Ty>,
+    pub scopes: Vec<Vec<Bind>>,
+    /// 所在函数的返回类型（`return`、`?` 用）。
+    pub ret_ty: Ty,
+    pub ret: RetMode,
+    pub try_: TryMode,
+    pub own: Own,
+    /// 循环：`break`、`continue` 跳到哪里。
+    pub loops: Vec<(Bid, Bid)>,
+    pub trials: Vec<TrialCx>,
+    pub frame: Option<Frame>,
+    /// 线里的代码：可以访问线的字段。
+    pub in_strand: bool,
+}
+
+impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
+    pub fn new(cx: &'x mut Cx<'a, 'c, 'w>, b: FB, ret_ty: Ty, ret: RetMode, own: Own) -> Self {
+        let in_strand = cx.st.is_some();
+        Fl {
+            cx,
+            b,
+            subst: HashMap::new(),
+            scopes: vec![Vec::new()],
+            ret_ty,
+            ret,
+            try_: TryMode::Return,
+            own,
+            loops: Vec::new(),
+            trials: Vec::new(),
+            frame: None,
+            in_strand,
+        }
+    }
+
+    // ------------------------------------------------------------ 类型
+
+    pub fn sub(&self, t: &Ty) -> Ty {
+        t.subst(&self.subst)
+    }
+
+    /// 表达式的类型（已代入泛型参数）。
+    pub fn ty_of(&self, e: &Expr) -> Ty {
+        self.sub(&self.cx.typed.ty(e))
+    }
+
+    /// 表达式所在位置期望的类型。
+    pub fn want_of(&self, e: &Expr) -> Option<Ty> {
+        self.cx.typed.want.get(&key(e)).map(|t| self.sub(t))
+    }
+
+    pub fn repr(&mut self, t: &Ty) -> Repr {
+        self.cx.tys.repr(t)
+    }
+
+    pub fn size(&mut self, t: &Ty) -> u64 {
+        self.cx.tys.info(t).size()
+    }
+
+    // ------------------------------------------------------------ 诊断与走不到的地方
+
+    /// 报"降级暂不支持"，并让这里在运行时断线。返回一个占位的值。
+    pub fn unsupported(&mut self, pos: Pos, what: &str, ty: &Ty) -> V {
+        self.cx.diag(UNSUPPORTED, pos, format!("降级暂不支持：{what}"));
+        let msg = format!("降级暂不支持：{what}");
+        self.fail_text(&msg);
+        // 接着降级后面的代码（实际走不到），好把其他不支持的地方也报出来。
+        let c = self.b.blk("after_unsupported");
+        self.b.pin(c);
+        self.b.switch_to(c);
+        self.dummy(ty)
+    }
+
+    /// 一个类型的占位值（只出现在走不到的代码里）。
+    pub fn dummy(&mut self, ty: &Ty) -> V {
+        let v = match self.repr(ty) {
+            Repr::Zero => Val::Z,
+            Repr::Scalar(MType::F32) => Val::S(self.b.fconst(MType::F32, 0.0)),
+            Repr::Scalar(MType::F64) => Val::S(self.b.fconst(MType::F64, 0.0)),
+            Repr::Scalar(MType::Ptr) => Val::S(self.b.null()),
+            Repr::Scalar(t) => Val::S(self.b.iconst(t, 0)),
+            Repr::Mem => {
+                let i = self.cx.tys.info(ty);
+                Val::M(self.b.slot(i.size(), i.align()))
+            }
+        };
+        V::fresh(v)
+    }
+
+    /// 字符串常量的地址和字节数。
+    pub fn text(&mut self, s: &str) -> (Value, Value) {
+        let d = self.cx.data(s.as_bytes(), true);
+        let p = self.b.data(&d);
+        let n = self.b.i64(s.len() as i128);
+        (p, n)
+    }
+
+    /// 以 `fail` 结束当前块（断线）。
+    pub fn fail_text(&mut self, msg: &str) {
+        if !self.b.live() {
+            return;
+        }
+        let (p, n) = self.text(msg);
+        self.b.term_dead(Term::Fail { text: p, len: n });
+    }
+
+    // ------------------------------------------------------------ 主人
+
+    pub fn owner(&mut self) -> Value {
+        self.own_value(self.own)
+    }
+
+    pub fn own_value(&mut self, o: Own) -> Value {
+        match o {
+            Own::Call => self.b.host1(Host::OwnerCall),
+            Own::Strand => self.b.host1(Host::OwnerStrand),
+            Own::V(v) => v,
+        }
+    }
+
+    // ------------------------------------------------------------ 作用域
+
+    pub fn push(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    pub fn pop(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub fn lookup(&self, n: &str) -> Option<Bind> {
+        for sc in self.scopes.iter().rev() {
+            if let Some(b) = sc.iter().rev().find(|b| b.name == n) {
+                return Some(b.clone());
+            }
+        }
+        None
+    }
+
+    pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
+        self.scopes.last_mut().expect("至少有一层作用域").push(Bind { name: name.to_string(), local, ty, mutable });
+    }
+
+    /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
+    pub fn storage(&mut self, ty: &Ty) -> Local {
+        let i = self.cx.tys.info(ty);
+        if let Some(fr) = &mut self.frame {
+            let off = crate::layout::up(fr.size, i.align());
+            fr.size = off + i.size();
+            fr.align = fr.align.max(i.align());
+            return Local::Frame(off);
+        }
+        Local::Var(self.b.slot(i.size(), i.align()))
+    }
+
+    /// 局部名字在内存里的地址（`Val` 没有地址）。
+    pub fn local_addr(&mut self, l: &Local) -> Option<Value> {
+        match l {
+            Local::Val(_) => None,
+            Local::Var(a) => Some(*a),
+            Local::Frame(off) => {
+                let fp = self.frame.as_ref().expect("帧里的局部名字只出现在状态机里").ptr;
+                Some(self.b.padd(fp, *off as i64))
+            }
+            Local::Recv { addr, .. } => Some(*addr),
+        }
+    }
+
+    /// 绑定一个不可修改的名字（`const`、匹配里的绑定等）。值会被保留下来：来自可修改的位置时先复制。
+    pub fn bind_const(&mut self, name: &str, ty: &Ty, v: V) {
+        let val = self.settle(v, ty);
+        if self.frame.is_some() {
+            let l = self.storage(ty);
+            let a = self.local_addr(&l).expect("帧里有地址");
+            self.store_val(a, val, ty);
+            self.bind(name, l, ty.clone(), false);
+        } else {
+            self.bind(name, Local::Val(val), ty.clone(), false);
+        }
+    }
+
+    /// 绑定一个可修改的名字（`var`）。
+    pub fn bind_var(&mut self, name: &str, ty: &Ty, v: V) {
+        let l = self.storage(ty);
+        let a = self.local_addr(&l).expect("可修改的名字有地址");
+        let val = self.owned(v, ty);
+        self.store_val(a, val, ty);
+        self.bind(name, l, ty.clone(), true);
+    }
+
+    /// 读一个局部名字。
+    pub fn read_local(&mut self, b: &Bind) -> V {
+        match &b.local {
+            Local::Val(v) => V::tmp(*v),
+            l => {
+                let a = self.local_addr(l).expect("有地址");
+                let v = self.load_val(a, &b.ty);
+                V { v, place: b.mutable, fresh: false }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 值的读写与复制
+
+    pub fn load_val(&mut self, addr: Value, ty: &Ty) -> Val {
+        match self.repr(ty) {
+            Repr::Zero => Val::Z,
+            Repr::Scalar(t) => Val::S(self.b.load(t, addr, 0)),
+            Repr::Mem => Val::M(addr),
+        }
+    }
+
+    pub fn store_val(&mut self, addr: Value, v: Val, ty: &Ty) {
+        match (self.repr(ty), v) {
+            (Repr::Zero, _) | (_, Val::Z) => {}
+            (Repr::Scalar(_), Val::S(x)) => self.b.store(x, addr, 0),
+            (Repr::Mem, Val::M(src)) => {
+                let n = self.size(ty);
+                if src != addr {
+                    self.b.memcpy(addr, src, n);
+                }
+            }
+            (Repr::Scalar(t), Val::M(src)) => {
+                let x = self.b.load(t, src, 0);
+                self.b.store(x, addr, 0);
+            }
+            (Repr::Mem, Val::S(_)) => {}
+        }
+    }
+
+    /// 让值有一个内存地址（机器值先放进栈上的位置）。
+    pub fn to_mem(&mut self, v: Val, ty: &Ty) -> Value {
+        match v {
+            Val::M(a) => a,
+            Val::S(x) => {
+                let i = self.cx.tys.info(ty);
+                let s = self.b.slot(i.size(), i.align());
+                self.b.store(x, s, 0);
+                s
+            }
+            Val::Z => self.b.slot(1, 1),
+        }
+    }
+
+    /// 把 `src` 处的值完整复制到 `dst`：堆上的部分在主人 `owner` 名下另做一份。
+    pub fn deep_copy(&mut self, owner: Value, dst: Value, src: Value, ty: &Ty) {
+        if self.cx.tys.has_heap(ty) {
+            let f = self.helper_clone(ty);
+            self.b.call(&f, &[owner, dst, src], &[]);
+        } else {
+            let n = self.size(ty);
+            if n > 0 {
+                self.b.memcpy(dst, src, n);
+            }
+        }
+    }
+
+    /// 深复制一个值，得到一个新的值（在当前的主人名下）。
+    pub fn clone_val(&mut self, v: Val, ty: &Ty) -> Val {
+        if !self.cx.tys.has_heap(ty) {
+            return match v {
+                Val::M(a) => {
+                    let i = self.cx.tys.info(ty);
+                    let s = self.b.slot(i.size(), i.align());
+                    self.b.memcpy(s, a, i.size());
+                    Val::M(s)
+                }
+                other => other,
+            };
+        }
+        let owner = self.owner();
+        self.clone_val_to(owner, v, ty)
+    }
+
+    pub fn clone_val_to(&mut self, owner: Value, v: Val, ty: &Ty) -> Val {
+        let i = self.cx.tys.info(ty);
+        let src = self.to_mem(v, ty);
+        let dst = self.b.slot(i.size(), i.align());
+        self.deep_copy(owner, dst, src, ty);
+        self.load_val(dst, ty)
+    }
+
+    /// 要长期保留的值：来自可修改的位置时先复制（可以就地修改的部分深复制）。
+    pub fn settle(&mut self, v: V, ty: &Ty) -> Val {
+        if !v.place {
+            return v.v;
+        }
+        if self.cx.tys.has_mut_heap(ty) {
+            return self.clone_val(v.v, ty);
+        }
+        match v.v {
+            Val::M(a) => {
+                let i = self.cx.tys.info(ty);
+                let s = self.b.slot(i.size(), i.align());
+                self.b.memcpy(s, a, i.size());
+                Val::M(s)
+            }
+            other => other,
+        }
+    }
+
+    /// 要放进可修改位置的值：除非是新造出来的，可以就地修改的部分都要复制，免得两个名字共用一份数据。
+    pub fn owned(&mut self, v: V, ty: &Ty) -> Val {
+        if !v.fresh && self.cx.tys.has_mut_heap(ty) {
+            return self.clone_val(v.v, ty);
+        }
+        self.settle(v, ty)
+    }
+
+    // ------------------------------------------------------------ 块与语句
+
+    pub fn block(&mut self, b: &Block) {
+        self.push();
+        for s in &b.stmts {
+            if !self.b.live() {
+                // 后面的语句走不到。
+                break;
+            }
+            self.stmt(s);
+        }
+        self.pop();
+    }
+
+    pub fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Const(c) => self.const_decl(c),
+            StmtKind::Var { name, value, .. } => {
+                let ty = self.sub(&self.cx.typed.binds.get(&key(name)).cloned().unwrap_or_else(|| self.cx.typed.ty(value)));
+                let v = self.expr_to(value, &ty);
+                self.bind_var(&name.name, &ty, v);
+            }
+            StmtKind::Set { place, value } => self.set(place, value),
+            StmtKind::RevAssign { place, value } => self.rev_assign(place, value),
+            StmtKind::If { arms, else_ } => self.if_(arms, else_.as_ref()),
+            StmtKind::For { var, iter, body } => self.for_(var, iter, body),
+            StmtKind::While { cond, body } => {
+                let head = self.b.blk("while");
+                let bodyb = self.b.blk("do");
+                let exit = self.b.blk("wend");
+                self.b.jump(head, &[]);
+                self.b.switch_to(head);
+                let c = self.cond(cond);
+                self.b.brif(c, bodyb, &[], exit, &[]);
+                self.b.switch_to(bodyb);
+                self.loops.push((exit, head));
+                self.block(body);
+                self.loops.pop();
+                self.b.jump(head, &[]);
+                self.b.switch_to(exit);
+            }
+            StmtKind::Trial { body, otherwise } => self.trial(body, otherwise.as_ref()),
+            // `during` 块各自降成一个状态机（strand.rs），这里不执行。
+            StmtKind::During(_) => {}
+            StmtKind::Reweave(_) => {
+                self.unsupported(s.pos, "`reweave`（运行时还没有换线的宿主操作）", &Ty::Unit);
+            }
+            StmtKind::Return(v) => self.return_(v.as_ref(), s.pos),
+            StmtKind::Break => match self.loops.last() {
+                Some(&(brk, _)) => self.b.jump(brk, &[]),
+                None => self.fail_text("break 不在循环里"),
+            },
+            StmtKind::Continue => match self.loops.last() {
+                Some(&(_, cont)) => self.b.jump(cont, &[]),
+                None => self.fail_text("continue 不在循环里"),
+            },
+            StmtKind::Require(e) => {
+                let c = self.cond(e);
+                let fail = self.trials.last().map(|t| t.fail);
+                match fail {
+                    Some(f) => {
+                        let ok = self.b.blk("required");
+                        self.b.brif(c, ok, &[], f, &[]);
+                        self.b.switch_to(ok);
+                    }
+                    None => {
+                        self.unsupported(s.pos, "`require` 不在 `trial` 里", &Ty::Unit);
+                    }
+                }
+            }
+            StmtKind::Expect(_) => {
+                self.unsupported(s.pos, "`expect`（测试由 x test 运行，排期 T4）", &Ty::Unit);
+            }
+            StmtKind::Wait(e) => self.wait(e),
+            StmtKind::Provide { key: k, value } => self.provide(k, value),
+            StmtKind::Fire { action, compensate, after_quiet } => self.fire(action, compensate.as_ref(), *after_quiet, s.pos),
+            StmtKind::Draft(_) | StmtKind::Apply { .. } => {
+                // 只出现在工具体里，由 strand.rs 分别降成草稿和提交两个函数。
+            }
+            StmtKind::Expr { expr, undo } => match undo {
+                Some(u) => self.do_undo(expr, u),
+                None => {
+                    if let ExprKind::Match { scrutinee, arms } = &expr.kind {
+                        self.match_(scrutinee, arms, None);
+                    } else {
+                        self.expr(expr);
+                    }
+                }
+            },
+        }
+    }
+
+    fn const_decl(&mut self, c: &ConstDecl) {
+        let ty = self.sub(&self.cx.typed.binds.get(&key(&c.name)).cloned().unwrap_or_else(|| self.cx.typed.ty(&c.value)));
+        match &c.else_ {
+            None => {
+                let v = self.expr_to(&c.value, &ty);
+                self.bind_const(&c.name.name, &ty, v);
+            }
+            Some(el) => {
+                let vt = self.ty_of(&c.value);
+                let v = self.expr(&c.value);
+                let (ok, payload, ety) = self.unwrap_parts(v, &vt);
+                let okb = self.b.blk("got");
+                let bad = self.b.blk("else");
+                self.b.brif(ok, okb, &[], bad, &[]);
+                self.b.switch_to(bad);
+                self.push();
+                if let Some(bn) = &el.binding {
+                    match &ety {
+                        Some(et) => {
+                            let ev = self.payload_err(v, &vt);
+                            self.bind_const(&bn.name, et, V { v: ev, place: v.place, fresh: false });
+                        }
+                        None => self.bind(&bn.name, Local::Val(Val::Z), Ty::Unknown, false),
+                    }
+                }
+                self.block(&el.body);
+                self.pop();
+                if self.b.live() {
+                    self.fail_text("else 块走到了结尾");
+                }
+                self.b.switch_to(okb);
+                let inner = self.inner_of(&vt);
+                let pv = V { v: payload, place: v.place, fresh: v.fresh };
+                let pv = self.coerce(pv, &inner, &ty);
+                self.bind_const(&c.name.name, &ty, pv);
+            }
+        }
+    }
+
+    /// `Option` / `Result` 的值：是否有值（`some` / `ok`），以及里面的值。
+    pub fn unwrap_parts(&mut self, v: V, ty: &Ty) -> (Value, Val, Option<Ty>) {
+        let addr = self.to_mem(v.v, ty);
+        let tag = self.b.load(MType::I32, addr, 0);
+        let (want, inner, ety) = match ty {
+            Ty::Opt(x) => (1, (**x).clone(), None),
+            Ty::Res(x, e) => (0, (**x).clone(), Some((**e).clone())),
+            _ => (0, Ty::Unknown, None),
+        };
+        let w = self.b.i32(want);
+        let ok = self.b.icmp(IntCC::Eq, tag, w);
+        let p = self.payload_off(ty);
+        let pa = self.b.padd(addr, p as i64);
+        let val = self.load_val(pa, &inner);
+        (ok, val, ety)
+    }
+
+    pub fn inner_of(&self, ty: &Ty) -> Ty {
+        match ty {
+            Ty::Opt(x) | Ty::Res(x, _) => (**x).clone(),
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// `Result` 的错误部分。
+    pub fn payload_err(&mut self, v: V, ty: &Ty) -> Val {
+        let Ty::Res(_, e) = ty else { return Val::Z };
+        let e = (**e).clone();
+        let addr = self.to_mem(v.v, ty);
+        let p = self.payload_off(ty);
+        let pa = self.b.padd(addr, p as i64);
+        self.load_val(pa, &e)
+    }
+
+    pub fn payload_off(&mut self, ty: &Ty) -> u64 {
+        match &self.cx.tys.info(ty).shape {
+            Shape::Tagged { payload, .. } => *payload,
+            _ => 0,
+        }
+    }
+
+    /// 条件：`Bool` 的值（`i8`）。
+    pub fn cond(&mut self, e: &Expr) -> Value {
+        match self.expr(e).v {
+            Val::S(x) => x,
+            _ => self.b.i8(0),
+        }
+    }
+
+    fn if_(&mut self, arms: &[(Expr, Block)], else_: Option<&Block>) {
+        let end = self.b.blk("endif");
+        for (c, body) in arms {
+            let cv = self.cond(c);
+            let then = self.b.blk("then");
+            let next = self.b.blk("elif");
+            self.b.brif(cv, then, &[], next, &[]);
+            self.b.switch_to(then);
+            self.block(body);
+            self.b.jump(end, &[]);
+            self.b.switch_to(next);
+        }
+        if let Some(b) = else_ {
+            self.block(b);
+        }
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
+    }
+
+    /// 循环变量、循环的进度放在哪里：状态机里放进帧（跨越 `wait`），否则放进栈上的位置。
+    fn counter(&mut self, t: &Ty) -> (Local, Value) {
+        let l = self.storage(t);
+        let a = self.local_addr(&l).expect("有地址");
+        (l, a)
+    }
+
+    fn for_(&mut self, var: &Ident, iter: &Expr, body: &Block) {
+        if let ExprKind::Binary { op: op @ (ast::BinOp::Range | ast::BinOp::RangeIncl), lhs, rhs } = &iter.kind {
+            let t = self.ty_of(lhs);
+            let Repr::Scalar(mt) = self.repr(&t) else { return };
+            let signed = matches!(self.cx.tys.strip(&t), Ty::Int(k) if k.signed());
+            let lo = self.expr(lhs);
+            let hi = self.expr(rhs);
+            let (Val::S(lo), Val::S(hi)) = (lo.v, hi.v) else { return };
+            let (il, ia) = self.counter(&t);
+            let (hl, ha) = self.counter(&t);
+            self.b.store(lo, ia, 0);
+            self.b.store(hi, ha, 0);
+            let head = self.b.blk("for");
+            let bodyb = self.b.blk("each");
+            let step = self.b.blk("next");
+            let exit = self.b.blk("endfor");
+            self.b.jump(head, &[]);
+            self.b.switch_to(head);
+            let ia = self.local_addr(&il).expect("有地址");
+            let ha = self.local_addr(&hl).expect("有地址");
+            let i = self.b.load(mt, ia, 0);
+            let h = self.b.load(mt, ha, 0);
+            let cc = match (op, signed) {
+                (ast::BinOp::Range, true) => IntCC::Slt,
+                (ast::BinOp::Range, false) => IntCC::Ult,
+                (_, true) => IntCC::Sle,
+                (_, false) => IntCC::Ule,
+            };
+            let c = self.b.icmp(cc, i, h);
+            self.b.brif(c, bodyb, &[], exit, &[]);
+            self.b.switch_to(bodyb);
+            self.push();
+            self.bind_const(&var.name, &t, V::tmp(Val::S(i)));
+            self.loops.push((exit, step));
+            self.block(body);
+            self.loops.pop();
+            self.pop();
+            self.b.jump(step, &[]);
+            self.b.switch_to(step);
+            let ia = self.local_addr(&il).expect("有地址");
+            let ha = self.local_addr(&hl).expect("有地址");
+            let i = self.b.load(mt, ia, 0);
+            let h = self.b.load(mt, ha, 0);
+            // `a..=b` 走到 b 就结束，免得 b 是最大值时加一溢出。
+            let last = self.b.icmp(IntCC::Eq, i, h);
+            let more = self.b.blk("more");
+            self.b.brif(last, exit, &[], more, &[]);
+            self.b.switch_to(more);
+            let one = self.b.iconst(mt, 1);
+            let n = self.b.bin(BinaryOp::Iadd, i, one);
+            self.b.store(n, ia, 0);
+            self.b.jump(head, &[]);
+            self.b.switch_to(exit);
+            return;
+        }
+        // 遍历列表：开始时记下表头（遍历中途往列表里加元素不影响这次遍历）。
+        let lt = self.ty_of(iter);
+        let Ty::List(et) = self.cx.tys.strip(&lt) else {
+            self.unsupported(iter.pos, "for 只能遍历列表或范围", &Ty::Unit);
+            return;
+        };
+        let et = (*et).clone();
+        let lv = self.expr(iter);
+        let Val::S(hdr) = lv.v else { return };
+        let (hl, ha) = self.counter(&Ty::Int(x_sema::ty::IntK::I64));
+        let (il, ia) = self.counter(&Ty::Int(x_sema::ty::IntK::I64));
+        self.b.store(hdr, ha, 0);
+        let zero = self.b.i64(0);
+        self.b.store(zero, ia, 0);
+        let head = self.b.blk("for");
+        let bodyb = self.b.blk("each");
+        let step = self.b.blk("next");
+        let exit = self.b.blk("endfor");
+        self.b.jump(head, &[]);
+        self.b.switch_to(head);
+        let ha = self.local_addr(&hl).expect("有地址");
+        let ia = self.local_addr(&il).expect("有地址");
+        let hdr = self.b.load(MType::Ptr, ha, 0);
+        let i = self.b.load(MType::I64, ia, 0);
+        let n = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+        let c = self.b.icmp(IntCC::Slt, i, n);
+        self.b.brif(c, bodyb, &[], exit, &[]);
+        self.b.switch_to(bodyb);
+        let es = self.size(&et);
+        let data = self.b.load(MType::Ptr, hdr, 0);
+        let es_v = self.b.i64(i128::from(es));
+        let off = self.b.bin(BinaryOp::Imul, i, es_v);
+        let ea = self.b.paddv(data, off);
+        let ev = self.load_val(ea, &et);
+        self.push();
+        self.bind_const(&var.name, &et, V { v: ev, place: lv.place, fresh: false });
+        self.loops.push((exit, step));
+        self.block(body);
+        self.loops.pop();
+        self.pop();
+        self.b.jump(step, &[]);
+        self.b.switch_to(step);
+        let ia = self.local_addr(&il).expect("有地址");
+        let i = self.b.load(MType::I64, ia, 0);
+        let one = self.b.i64(1);
+        let n = self.b.bin(BinaryOp::Iadd, i, one);
+        self.b.store(n, ia, 0);
+        self.b.jump(head, &[]);
+        self.b.switch_to(exit);
+    }
+
+    fn trial(&mut self, body: &Block, otherwise: Option<&Block>) {
+        let mark = self.b.host1(Host::Trial);
+        let (ml, ma) = self.counter(&Ty::Int(x_sema::ty::IntK::I64));
+        self.b.store(mark, ma, 0);
+        let fail = self.b.blk("trial_failed");
+        let end = self.b.blk("trial_end");
+        self.trials.push(TrialCx { fail, mark: ml.clone() });
+        self.block(body);
+        self.trials.pop();
+        if self.b.live() {
+            let ma = self.local_addr(&ml).expect("有地址");
+            let m = self.b.load(MType::I64, ma, 0);
+            self.b.op0(Op::Host(Host::TrialOk { mark: m }));
+            self.b.jump(end, &[]);
+        }
+        self.b.switch_to(fail);
+        let ma = self.local_addr(&ml).expect("有地址");
+        let m = self.b.load(MType::I64, ma, 0);
+        self.b.op0(Op::Host(Host::TrialUndo { mark: m }));
+        if let Some(o) = otherwise {
+            self.block(o);
+        }
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
+    }
+
+    fn wait(&mut self, e: &Expr) {
+        let Val::S(n) = self.expr(e).v else { return };
+        if let Some(fr) = &mut self.frame {
+            // 状态机：定时唤醒，记下恢复点，返回 PENDING；恢复后从这里继续。
+            let r = self.b.blk("resume");
+            fr.resumes.push(r);
+            let (fp, k) = (fr.ptr, fr.resumes.len());
+            self.b.op0(Op::Host(Host::Timer { nanos: n }));
+            self.b.pin(r);
+            let kv = self.b.i32(k as i128);
+            self.b.store(kv, fp, 0);
+            let pending = self.b.i32(2);
+            self.b.ret(&[pending]);
+            self.b.switch_to(r);
+        } else {
+            // 普通函数：阻塞地等，等待中被取消就放弃这次调用。
+            let r = self.b.host1(Host::Sleep { nanos: n });
+            self.b.cancel_unless_zero(r);
+        }
+    }
+
+    // ------------------------------------------------------------ 位置：set 与 <~
+
+    fn set(&mut self, place: &Expr, value: &Expr) {
+        let pt = self.ty_of(place);
+        // 先求右边的值，再算位置的地址：右边的调用可能让列表换了存放的地方。
+        // `set 位置 = copy(值)`：直接复制进位置的主人名下，不再另外复制。
+        let inner = match &value.kind {
+            ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Name(n) if n == "copy") && args.len() == 1 => Some(&args[0].value),
+            _ => None,
+        };
+        let v = match inner {
+            Some(x) => self.expr_to(x, &pt),
+            None => self.expr_to(value, &pt),
+        };
+        let Some(p) = self.place(place) else {
+            self.unsupported(place.pos, "这种位置的赋值", &Ty::Unit);
+            return;
+        };
+        if inner.is_some() {
+            let src = self.to_mem(v.v, &pt);
+            let i = self.cx.tys.info(&pt);
+            let dst = self.b.slot(i.size(), i.align());
+            let o = self.own_value(p.own);
+            self.deep_copy(o, dst, src, &pt);
+            let n = i.size();
+            if n > 0 {
+                self.b.memcpy(p.addr, dst, n);
+            }
+            return;
+        }
+        self.store_place(&p, v, &pt);
+    }
+
+    /// 把值写进位置：主人不是当前的主人（例如线的字段）时深复制进位置的主人名下。
+    pub fn store_place(&mut self, p: &PlaceV, v: V, ty: &Ty) {
+        // 位置的主人不是当前的主人（例如在 fn 里改线的字段）：堆上的部分深复制进位置的主人名下。
+        let val = if p.own != self.own && self.cx.tys.has_heap(ty) {
+            let o = self.own_value(p.own);
+            self.clone_val_to(o, v.v, ty)
+        } else {
+            self.owned(v, ty)
+        };
+        self.store_val(p.addr, val, ty);
+    }
+
+    fn rev_assign(&mut self, place: &Expr, value: &Expr) {
+        let ExprKind::Field { base, name } = &place.kind else {
+            self.unsupported(place.pos, "`<~` 的左边要是膜的字段", &Ty::Unit);
+            return;
+        };
+        let ExprKind::Name(k) = &base.kind else {
+            self.unsupported(place.pos, "`<~` 的左边要是膜的字段", &Ty::Unit);
+            return;
+        };
+        let ft = self.ty_of(place);
+        let v = self.expr_to(value, &ft);
+        let src = self.to_mem(v.v, &ft);
+        if let Some(st) = &mut self.cx.st {
+            st.writes.insert((k.clone(), name.name.clone()));
+        }
+        let target = x_xir::KeyRef { key: k.clone(), name: name.name.clone(), pos: x_xir::Pos::default() };
+        self.b.op0(Op::Host(Host::FieldWrite { target, src }));
+    }
+
+    // ------------------------------------------------------------ return 与 ?
+
+    fn return_(&mut self, v: Option<&Expr>, pos: Pos) {
+        let rt = self.ret_ty.clone();
+        let val = match v {
+            Some(e) => {
+                let x = self.expr_to(e, &rt);
+                self.settle(x, &rt)
+            }
+            None => Val::Z,
+        };
+        self.emit_return(val, &rt, pos);
+    }
+
+    /// 交出返回值并结束。
+    pub fn emit_return(&mut self, val: Val, rt: &Ty, pos: Pos) {
+        match self.ret {
+            RetMode::Local { out } => match (self.repr(rt), val) {
+                (Repr::Scalar(_), Val::S(x)) => self.b.term_dead(Term::Return(vec![x])),
+                (Repr::Scalar(_), Val::M(a)) => {
+                    let Repr::Scalar(t) = self.repr(rt) else { unreachable!() };
+                    let x = self.b.load(t, a, 0);
+                    self.b.term_dead(Term::Return(vec![x]));
+                }
+                (Repr::Scalar(_), Val::Z) => {
+                    // 类型不明的值（已经报过不支持）：返回一个占位的值。
+                    let d = self.dummy(rt);
+                    if let Val::S(x) = d.v {
+                        self.b.term_dead(Term::Return(vec![x]));
+                    }
+                }
+                (Repr::Mem, v) => {
+                    if let Some(o) = out {
+                        self.store_val(o, v, rt);
+                    }
+                    self.b.term_dead(Term::Return(vec![]));
+                }
+                _ => self.b.term_dead(Term::Return(vec![])),
+            },
+            RetMode::Slot { ptr } => {
+                self.store_val(ptr, val, rt);
+                let z = self.b.i32(0);
+                self.b.term_dead(Term::Return(vec![z]));
+            }
+            RetMode::Zero => {
+                if let Some(fr) = &self.frame {
+                    let fp = fr.ptr;
+                    let z = self.b.i32(0);
+                    self.b.store(z, fp, 0);
+                }
+                let z = self.b.i32(0);
+                self.b.term_dead(Term::Return(vec![z]));
+            }
+            RetMode::Forbidden => {
+                self.unsupported(pos, "together 的各项里写 return", &Ty::Unit);
+            }
+        }
+    }
+
+    /// `e?` / `e ? "说明"`。
+    pub fn try_(&mut self, inner: &Expr, pos: Pos) -> V {
+        let it = self.ty_of(inner);
+        let v = self.expr(inner);
+        if !matches!(it, Ty::Opt(_) | Ty::Res(..)) {
+            // 类型不明（例如标准库的调用，已经报过）：不再重复报告。
+            return v;
+        }
+        let (ok, payload, _) = self.unwrap_parts(v, &it);
+        let okb = self.b.blk("try_ok");
+        let bad = self.b.blk("try_err");
+        self.b.brif(ok, okb, &[], bad, &[]);
+        self.b.switch_to(bad);
+        match self.try_ {
+            TryMode::Return | TryMode::Branch { report: false, .. } => {
+                let rt = self.ret_ty.clone();
+                let rv = self.propagate(v, &it, &rt, pos);
+                match self.try_ {
+                    TryMode::Branch { slot, .. } => {
+                        self.store_val(slot, rv, &rt);
+                        let one = self.b.i32(1);
+                        self.b.term_dead(Term::Return(vec![one]));
+                    }
+                    _ => self.emit_return(rv, &rt, pos),
+                }
+            }
+            TryMode::Report | TryMode::Branch { report: true, .. } => {
+                let msg = match &it {
+                    Ty::Res(_, e) => {
+                        let e = (**e).clone();
+                        let ev = self.payload_err(v, &it);
+                        self.format_one(ev, &e)
+                    }
+                    _ => self.text("值是 none"),
+                };
+                match self.try_ {
+                    TryMode::Branch { slot, .. } => {
+                        self.b.store(msg.0, slot, 0);
+                        self.b.store(msg.1, slot, 8);
+                        let one = self.b.i32(1);
+                        self.b.term_dead(Term::Return(vec![one]));
+                    }
+                    _ => {
+                        self.b.op0(Op::Host(Host::Report { text: msg.0, len: msg.1 }));
+                        self.b.term_dead(Term::Cancel);
+                    }
+                }
+            }
+            TryMode::Forbidden => {
+                self.unsupported(pos, "在撤销、补偿或 pay 的调用里写 `?`", &Ty::Unit);
+            }
+        }
+        self.b.switch_to(okb);
+        V { v: payload, place: v.place, fresh: v.fresh }
+    }
+
+    /// 把 `?` 遇到的错误（或 none）变成所在函数要返回的值。
+    fn propagate(&mut self, v: V, from: &Ty, rt: &Ty, pos: Pos) -> Val {
+        match (from, rt) {
+            (Ty::Opt(_), Ty::Opt(_)) => {
+                let i = self.cx.tys.info(rt);
+                Val::M(self.b.slot(i.size(), i.align()))
+            }
+            (Ty::Res(_, e), Ty::Res(_, f)) => {
+                let (e, f) = ((**e).clone(), (**f).clone());
+                let ev = self.payload_err(v, from);
+                let ev = self.settle(V { v: ev, place: v.place, fresh: false }, &e);
+                let fv = self.coerce(V::tmp(ev), &e, &f);
+                self.make_tagged(rt, 1, &[(fv.v, f)])
+            }
+            _ => {
+                let rt = rt.clone();
+                self.unsupported(pos, "这里的 `?`", &rt).v
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 带标签的值
+
+    /// 造一个带标签的值：标签 `tag`，数据按分支的字段依次放好。
+    pub fn make_tagged(&mut self, ty: &Ty, tag: i128, fields: &[(Val, Ty)]) -> Val {
+        let i = self.cx.tys.info(ty);
+        let s = self.b.slot(i.size(), i.align());
+        if tag != 0 {
+            let t = self.b.i32(tag);
+            self.b.store(t, s, 0);
+        }
+        let offs: Vec<u64> = match &i.shape {
+            Shape::Tagged { variants, .. } => variants.get(tag as usize).map(|(_, fs)| fs.iter().map(|f| f.off).collect()).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for ((v, t), off) in fields.iter().zip(offs) {
+            let a = self.b.padd(s, off as i64);
+            self.store_val(a, *v, t);
+        }
+        Val::M(s)
+    }
+
+    /// 把 `from` 类型的值用在需要 `to` 的地方：相同就不变；错误放进并列的错误类型、`Result` 的错误部分变宽时重新打标签。
+    pub fn coerce(&mut self, v: V, from: &Ty, to: &Ty) -> V {
+        if matches!(from, Ty::Never | Ty::Unknown) || matches!(to, Ty::Unknown) {
+            return v;
+        }
+        let (fc, tc) = (self.cx.tys.canon(from), self.cx.tys.canon(to));
+        if fc == tc {
+            return v;
+        }
+        match to {
+            Ty::Union(_) => {
+                let tm = self.cx.tys.union_members(to);
+                let tcs: Vec<String> = tm.iter().map(|m| self.cx.tys.canon(m)).collect();
+                match from {
+                    Ty::Union(_) => {
+                        // 子集 → 全集：按标签逐个改。
+                        let fm = self.cx.tys.union_members(from);
+                        let src = self.to_mem(v.v, from);
+                        let i = self.cx.tys.info(to);
+                        let dst = self.b.slot(i.size(), i.align());
+                        let tag = self.b.load(MType::I32, src, 0);
+                        let end = self.b.blk("widened");
+                        let mut cases = Vec::new();
+                        let mut bodies = Vec::new();
+                        for (k, m) in fm.iter().enumerate() {
+                            let b = self.b.blk("member");
+                            cases.push((k as i128, b));
+                            bodies.push((b, m.clone()));
+                        }
+                        self.b.switch(tag, end, &cases);
+                        let fp = self.payload_off(from);
+                        let tp = self.payload_off(to);
+                        for (b, m) in bodies {
+                            self.b.switch_to(b);
+                            let mc = self.cx.tys.canon(&m);
+                            let j = tcs.iter().position(|c| *c == mc).unwrap_or(0);
+                            let jt = self.b.i32(j as i128);
+                            self.b.store(jt, dst, 0);
+                            let n = self.size(&m);
+                            let s = self.b.padd(src, fp as i64);
+                            let d = self.b.padd(dst, tp as i64);
+                            self.b.memcpy(d, s, n);
+                            self.b.jump(end, &[]);
+                        }
+                        self.b.switch_to(end);
+                        V { v: Val::M(dst), place: false, fresh: v.fresh }
+                    }
+                    _ => {
+                        let j = tcs.iter().position(|c| *c == fc).unwrap_or(0);
+                        let val = self.make_tagged(to, j as i128, &[(v.v, from.clone())]);
+                        V { v: val, place: false, fresh: v.fresh }
+                    }
+                }
+            }
+            Ty::Res(tt, te) => {
+                let Ty::Res(ft, fe) = from else { return v };
+                let (tt, te, ft, fe) = ((**tt).clone(), (**te).clone(), (**ft).clone(), (**fe).clone());
+                let src = self.to_mem(v.v, from);
+                let i = self.cx.tys.info(to);
+                let dst = self.b.slot(i.size(), i.align());
+                let tag = self.b.load(MType::I32, src, 0);
+                let okb = self.b.blk("ok");
+                let errb = self.b.blk("err");
+                let end = self.b.blk("converted");
+                let zero = self.b.i32(0);
+                let is_ok = self.b.icmp(IntCC::Eq, tag, zero);
+                self.b.brif(is_ok, okb, &[], errb, &[]);
+                let fp = self.payload_off(from);
+                let tp = self.payload_off(to);
+                self.b.switch_to(okb);
+                let s = self.b.padd(src, fp as i64);
+                let x = self.load_val(s, &ft);
+                let x = self.coerce(V::tmp(x), &ft, &tt);
+                let d = self.b.padd(dst, tp as i64);
+                self.store_val(d, x.v, &tt);
+                self.b.jump(end, &[]);
+                self.b.switch_to(errb);
+                let one = self.b.i32(1);
+                self.b.store(one, dst, 0);
+                let s = self.b.padd(src, fp as i64);
+                let x = self.load_val(s, &fe);
+                let x = self.coerce(V::tmp(x), &fe, &te);
+                let d = self.b.padd(dst, tp as i64);
+                self.store_val(d, x.v, &te);
+                self.b.jump(end, &[]);
+                self.b.switch_to(end);
+                V { v: Val::M(dst), place: false, fresh: v.fresh }
+            }
+            Ty::Opt(tx) => {
+                let Ty::Opt(fx) = from else { return v };
+                let (tx, fx) = ((**tx).clone(), (**fx).clone());
+                let (ok, payload, _) = self.unwrap_parts(v, from);
+                let i = self.cx.tys.info(to);
+                let dst = self.b.slot(i.size(), i.align());
+                let some = self.b.blk("some");
+                let end = self.b.blk("converted");
+                self.b.brif(ok, some, &[], end, &[]);
+                self.b.switch_to(some);
+                let one = self.b.i32(1);
+                self.b.store(one, dst, 0);
+                let x = self.coerce(V::tmp(payload), &fx, &tx);
+                let tp = self.payload_off(to);
+                let d = self.b.padd(dst, tp as i64);
+                self.store_val(d, x.v, &tx);
+                self.b.jump(end, &[]);
+                self.b.switch_to(end);
+                V { v: Val::M(dst), place: false, fresh: v.fresh }
+            }
+            _ => v,
+        }
+    }
+
+    // ------------------------------------------------------------ match
+
+    /// `match`：`result` 为 `None` 时是语句，各分支的值不要。
+    pub fn match_(&mut self, scrutinee: &Expr, arms: &[Arm], result: Option<&Ty>) -> V {
+        let st = self.ty_of(scrutinee);
+        let sv = self.expr(scrutinee);
+        let sv = V { v: self.settle(sv, &st), place: false, fresh: sv.fresh };
+        let saddr = match self.repr(&st) {
+            Repr::Mem => Some(self.to_mem(sv.v, &st)),
+            _ => None,
+        };
+        let rrepr = result.map(|r| self.repr(r));
+        let (end, end_vals) = match rrepr {
+            Some(Repr::Scalar(t)) => {
+                let (b, vs) = self.b.block("matched", &[t]);
+                (b, vs)
+            }
+            _ => (self.b.blk("matched"), Vec::new()),
+        };
+        let rslot = match (rrepr, result) {
+            (Some(Repr::Mem), Some(r)) => {
+                let i = self.cx.tys.info(r);
+                Some(self.b.slot(i.size(), i.align()))
+            }
+            _ => None,
+        };
+        for arm in arms {
+            let next = self.b.blk("arm");
+            self.push();
+            self.pattern(&arm.pat, sv.v, saddr, &st, next);
+            match &arm.body {
+                ArmBody::Expr(x) => match result {
+                    Some(r) => {
+                        let v = self.expr_to(x, r);
+                        if self.b.live() {
+                            let val = self.settle(v, r);
+                            match (rrepr, val) {
+                                (Some(Repr::Scalar(_)), Val::S(s)) => self.b.jump(end, &[s]),
+                                (Some(Repr::Mem), v) => {
+                                    let rs = rslot.expect("内存里的结果有槽");
+                                    self.store_val(rs, v, r);
+                                    self.b.jump(end, &[]);
+                                }
+                                _ => self.b.jump(end, &[]),
+                            }
+                        }
+                    }
+                    None => {
+                        self.expr(x);
+                        self.b.jump(end, &[]);
+                    }
+                },
+                ArmBody::Block(bl) => {
+                    self.block(bl);
+                    if self.b.live() {
+                        match (rrepr, result) {
+                            (Some(Repr::Scalar(_)), Some(r)) => {
+                                let d = self.dummy(r);
+                                if let Val::S(s) = d.v {
+                                    self.b.jump(end, &[s]);
+                                }
+                            }
+                            _ => self.b.jump(end, &[]),
+                        }
+                    }
+                }
+            }
+            self.pop();
+            self.b.switch_to(next);
+        }
+        self.fail_text("match 没有匹配的分支");
+        self.b.switch_to(end);
+        match (rrepr, rslot) {
+            (Some(Repr::Scalar(_)), _) => V::fresh(Val::S(end_vals[0])),
+            (Some(Repr::Mem), Some(s)) => V::tmp(Val::M(s)),
+            _ => V::z(),
+        }
+    }
+
+    /// 检查模式：不匹配就跳到 `fail`；匹配时把绑定放进当前作用域。
+    fn pattern(&mut self, p: &Pattern, v: Val, addr: Option<Value>, ty: &Ty, fail: Bid) {
+        match p {
+            Pattern::Wild(_) => {}
+            Pattern::Lit(e) => {
+                let c = if let ExprKind::Bool(bv) = &e.kind {
+                    let Val::S(x) = v else { return };
+                    let k = self.b.i8(i128::from(*bv));
+                    self.b.icmp(IntCC::Eq, x, k)
+                } else {
+                    let lt = self.ty_of(e);
+                    let lv = self.expr(e);
+                    let lv = self.coerce(lv, &lt, ty);
+                    self.equal(v, lv.v, ty)
+                };
+                let ok = self.b.blk("lit");
+                self.b.brif(c, ok, &[], fail, &[]);
+                self.b.switch_to(ok);
+            }
+            Pattern::Name { path, args } => {
+                let pr = self.cx.typed.pats.get(&key(p)).cloned();
+                let last = &path.last().expect("模式至少有一段").name;
+                match pr {
+                    Some(PatRef::Bind) | None => {
+                        self.bind_const(last, ty, V::tmp(v));
+                    }
+                    Some(PatRef::Ctor { qual, name }) => {
+                        let st = self.cx.tys.strip(ty);
+                        let addr = match addr {
+                            Some(a) => a,
+                            None => self.to_mem(v, ty),
+                        };
+                        // 错误并集：先按成员的标签找到这个分支所在的选择。
+                        let (addr, ct) = if let Ty::Union(_) = st {
+                            let ms = self.cx.tys.union_members(&st);
+                            let mut found = None;
+                            for (k, m) in ms.iter().enumerate() {
+                                if let Some(q) = &qual {
+                                    if !matches!(m, Ty::Adt(id, _) if id == q) {
+                                        continue;
+                                    }
+                                }
+                                if self.cx.tys.variant_index(m, &name).is_some() {
+                                    found = Some((k, m.clone()));
+                                    break;
+                                }
+                            }
+                            let Some((k, m)) = found else {
+                                self.b.jump(fail, &[]);
+                                let d = self.b.blk("dead");
+                                self.b.switch_to(d);
+                                return;
+                            };
+                            let tag = self.b.load(MType::I32, addr, 0);
+                            let kv = self.b.i32(k as i128);
+                            let c = self.b.icmp(IntCC::Eq, tag, kv);
+                            let ok = self.b.blk("member");
+                            self.b.brif(c, ok, &[], fail, &[]);
+                            self.b.switch_to(ok);
+                            let pu = self.payload_off(&st);
+                            (self.b.padd(addr, pu as i64), m)
+                        } else {
+                            (addr, st.clone())
+                        };
+                        let Some(vi) = self.cx.tys.variant_index(&ct, &name) else {
+                            self.b.jump(fail, &[]);
+                            let d = self.b.blk("dead");
+                            self.b.switch_to(d);
+                            return;
+                        };
+                        let tag = self.b.load(MType::I32, addr, 0);
+                        let kv = self.b.i32(vi as i128);
+                        let c = self.b.icmp(IntCC::Eq, tag, kv);
+                        let ok = self.b.blk("variant");
+                        self.b.brif(c, ok, &[], fail, &[]);
+                        self.b.switch_to(ok);
+                        let fields = match &self.cx.tys.info(&ct).shape {
+                            Shape::Tagged { variants, .. } => variants[vi].1.clone(),
+                            _ => Vec::new(),
+                        };
+                        for (sp, f) in args.iter().flatten().zip(fields) {
+                            let fa = self.b.padd(addr, f.off as i64);
+                            let fv = self.load_val(fa, &f.ty);
+                            let sub_addr = match self.repr(&f.ty) {
+                                Repr::Mem => Some(fa),
+                                _ => None,
+                            };
+                            self.pattern(sp, fv, sub_addr, &f.ty, fail);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 比较
+
+    /// 两个同类型的值是否相等（`i8`）。
+    pub fn equal(&mut self, a: Val, b: Val, ty: &Ty) -> Value {
+        let st = self.cx.tys.strip(ty);
+        match (self.repr(&st), a, b) {
+            (Repr::Zero, _, _) => self.b.i8(1),
+            (Repr::Scalar(t), Val::S(x), Val::S(y)) => {
+                if t.is_float() {
+                    self.b.op1(Op::Fcmp { cond: FloatCC::Eq, a: x, b: y }, MType::I8)
+                } else if matches!(st, Ty::List(_) | Ty::Map(..)) {
+                    let f = self.helper_eq(&st);
+                    let sa = self.to_mem(a, &st);
+                    let sb = self.to_mem(b, &st);
+                    self.b.call(&f, &[sa, sb], &[MType::I8])[0]
+                } else {
+                    self.b.icmp(IntCC::Eq, x, y)
+                }
+            }
+            _ => {
+                let f = self.helper_eq(&st);
+                let sa = self.to_mem(a, &st);
+                let sb = self.to_mem(b, &st);
+                self.b.call(&f, &[sa, sb], &[MType::I8])[0]
+            }
+        }
+    }
+}
+
+/// 一个位置：内存地址和它的主人。
+#[derive(Debug, Clone, Copy)]
+pub struct PlaceV {
+    pub addr: Value,
+    pub own: Own,
+}

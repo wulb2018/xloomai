@@ -12,3 +12,4 @@ path = "src/main.rs"
 x_syntax = { path = "../syntax" }
 x_sema = { path = "../sema" }
 x_xir = { path = "../xir" }
+x_lower = { path = "../lower" }

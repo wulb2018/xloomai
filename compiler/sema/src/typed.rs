@@ -1,0 +1,110 @@
+//! 类型检查留给降级（M3）的结果。
+//!
+//! 语法树的节点没有编号，所以用节点的地址作键：只要 `World` 还在、语法树没有被改动，地址就不会变。
+//! 表里的类型都已经代入了推断的结果；推断不出的部分是 `Ty::Unknown`。
+
+use std::collections::HashMap;
+
+use crate::load::FileId;
+use crate::ty::{Ty, TypeId};
+
+/// 语法树节点的地址。
+pub type Key = usize;
+
+/// 取一个语法树节点的键。
+pub fn key<T>(x: &T) -> Key {
+    x as *const T as usize
+}
+
+/// 调用表达式调用的是什么。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Callee {
+    /// 模块顶层的 `fn` / `act`、类型上的函数、方法：第 `file` 个文件的第 `item` 项。
+    /// `targs` 是泛型参数的实际类型，顺序与签名的泛型参数相同（方法先是接收者类型的参数）。
+    Item { file: FileId, item: usize, targs: Vec<Ty> },
+    /// 线里的 `fn` / `act` / `tool`：成员的序号。
+    Member(usize),
+    /// 依赖的接口成员：`键.成员(...)`，键是被调用表达式的左边。
+    Iface { iface: TypeId, name: String },
+    /// 内置方法（types.md 附录 A），接收者是被调用表达式的左边。
+    Builtin(String),
+    /// 预置函数：`some`、`ok`、`err`、`log`、`fail`、`copy`、`widen`、`narrow`、`round` 等，以及 `Map.new`。
+    Prelude(String),
+    /// 带数据的分支：`Shape.circle(radius: 1.0)`。
+    Variant { ty: TypeId, name: String },
+    /// 区分类型包一层：`UserId(7)`。
+    Distinct(TypeId),
+    /// 标准库模块里的函数（标准库还没有写，类型不检查）。
+    Std,
+}
+
+/// 名字（或 `a.b` 链）指的不是局部变量时，指的是什么。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ref {
+    /// 模块的常量。
+    Const { file: FileId, item: usize },
+    /// 线的成员：`need`、`var`、`keep`、`const`。
+    Member(String),
+    /// 不带数据的分支：`Direction.east`。
+    Variant { ty: TypeId, name: String },
+    /// `none`。
+    None,
+    /// 标准库模块里的值。
+    Std,
+}
+
+/// `match` 的名字模式是分支还是新绑定。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatRef {
+    /// 分支。`qual` 是写出的类型（`Shape.circle(...)` 里的 `Shape`）。
+    Ctor { qual: Option<TypeId>, name: String },
+    Bind,
+}
+
+/// 一次类型检查的结果。
+#[derive(Debug, Default, Clone)]
+pub struct Typed {
+    /// 表达式的类型。
+    pub types: HashMap<Key, Ty>,
+    /// 表达式所在位置期望的类型（只记有期望的地方）。与 `types` 不同时，降级要转换（例如把错误放进并列的错误类型）。
+    pub want: HashMap<Key, Ty>,
+    /// 调用表达式调用的是什么。
+    pub calls: HashMap<Key, Callee>,
+    /// 名字、`a.b` 链指的是什么（局部变量、值的字段不记）。
+    pub refs: HashMap<Key, Ref>,
+    /// 名字模式。
+    pub pats: HashMap<Key, PatRef>,
+    /// 局部名字（`const`、`var` 的名字）的类型。
+    pub binds: HashMap<Key, Ty>,
+}
+
+impl Typed {
+    /// 表达式的类型；没有记录时是 `Ty::Unknown`。
+    pub fn ty<T>(&self, e: &T) -> Ty {
+        self.types.get(&key(e)).cloned().unwrap_or(Ty::Unknown)
+    }
+
+    /// 把另一份结果并进来。
+    pub fn merge(&mut self, o: Typed) {
+        self.types.extend(o.types);
+        self.want.extend(o.want);
+        self.calls.extend(o.calls);
+        self.refs.extend(o.refs);
+        self.pats.extend(o.pats);
+        self.binds.extend(o.binds);
+    }
+
+    /// 对表里的每个类型做一次变换（检查结束时代入推断结果）。
+    pub fn map_types(&mut self, f: &impl Fn(&Ty) -> Ty) {
+        for t in self.types.values_mut().chain(self.want.values_mut()).chain(self.binds.values_mut()) {
+            *t = f(t);
+        }
+        for c in self.calls.values_mut() {
+            if let Callee::Item { targs, .. } = c {
+                for t in targs.iter_mut() {
+                    *t = f(t);
+                }
+            }
+        }
+    }
+}

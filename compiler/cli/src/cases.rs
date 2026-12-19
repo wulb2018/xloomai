@@ -9,6 +9,8 @@
 //! // expect: error X0012 @ 5
 //! ```
 //!
+//! 阶段 `lower`：检查没有错误时再降级成 XIR，生成的单元要通过校验（降级不支持的写法报 X1101）。
+//!
 //! `.xir` 文件也是单文件用例，阶段是 `xir`（可以不写）：读入并校验 XIR（spec/xir.md）。
 //! 期望 `ok` 的 XIR 用例还要能原样打印：打印后再读入，没有错误，再打印的结果相同。
 //!
@@ -28,10 +30,11 @@ use crate::{display, read};
 ///
 /// - `syntax`：只做词法、布局和语法分析；
 /// - `names`：再加上包、模块、`use` 和名字解析（spec/modules.md）；
-/// - `types`：再加上类型与效应检查（spec/types.md）。
+/// - `types`：再加上类型与效应检查（spec/types.md）；
+/// - `lower`：检查没有错误时，再降级成 XIR（spec/xir.md 第 12 节），生成的每个单元都要通过校验、能原样打印。
 ///
 /// 旧写法 `sema` 指完整的语义分析，等同于 `types`。
-const STAGES: &[&str] = &["syntax", "names", "types"];
+const STAGES: &[&str] = &["syntax", "names", "types", "lower"];
 
 fn level(stage: &str) -> x_sema::Level {
     if stage == "names" {
@@ -170,9 +173,20 @@ fn run_file_case(path: &Path) -> Outcome {
         Ok(s) => s,
         Err(o) => return o,
     };
+    let mut extra = Vec::new();
     let diags = if stage == "syntax" {
         // 文件名以 `_test.x` 结尾的用例按测试文件分析。
         x_syntax::parse_file(&display(path), &src).diags
+    } else if stage == "lower" {
+        let name = path.to_string_lossy().into_owned();
+        match lower_diags(&name) {
+            Err(e) => return Outcome::Fail(vec![e]),
+            Ok((ds, problems)) => {
+                extra = problems;
+                let abs = x_sema::abs_path(path);
+                ds.into_iter().filter(|(p, _)| *p == abs).map(|(_, d)| d).collect()
+            }
+        }
     } else {
         let name = path.to_string_lossy().into_owned();
         match x_sema::check_paths_at(&[&name], level(&stage)) {
@@ -183,12 +197,49 @@ fn run_file_case(path: &Path) -> Outcome {
             }
         }
     };
-    let problems = compare(&h.errors, &diags);
+    let mut problems = compare(&h.errors, &diags);
+    problems.extend(extra);
     if problems.is_empty() {
         Outcome::Pass
     } else {
         Outcome::Fail(problems)
     }
+}
+
+/// `lower` 阶段：先做完整的检查，没有错误时再降级。返回各文件的诊断（检查的，或者降级的 X1101），
+/// 以及生成的 XIR 的问题（没有通过校验、打印后再读入不一致：这些是降级的缺陷）。
+/// 各文件的诊断，以及生成的 XIR 的问题。
+type LowerResult = (Vec<(PathBuf, Diag)>, Vec<String>);
+
+fn lower_diags(name: &str) -> Result<LowerResult, String> {
+    let mut p = x_sema::load_program(&[name])?;
+    if let Some(e) = p.report.io_errors.first() {
+        return Err(e.clone());
+    }
+    let mut out: Vec<(PathBuf, Diag)> = std::mem::take(&mut p.report.diags).into_iter().map(|fd| (fd.path, fd.diag)).collect();
+    let mut problems = Vec::new();
+    if !out.is_empty() {
+        return Ok((out, problems));
+    }
+    let l = x_lower::lower(&p);
+    for (f, d) in l.diags {
+        out.push((p.world.files[f].path.clone(), d));
+    }
+    for (u, ds) in &l.invalid {
+        for d in ds {
+            problems.push(format!("降级生成的单元 {u} 没有通过 XIR 校验：{} {}", d.code, d.message));
+        }
+    }
+    for u in &l.units {
+        let first = x_xir::print(u);
+        let (again, more) = x_xir::check(&first);
+        if let Some(d) = more.first() {
+            problems.push(format!("降级生成的单元 {} 打印后再读入时报错：{}:{}: {} {}", u.name, d.line, d.col, d.code, d.message));
+        } else if x_xir::print(&again) != first {
+            problems.push(format!("降级生成的单元 {} 打印后再读入、再打印，结果不同", u.name));
+        }
+    }
+    Ok((out, problems))
 }
 
 fn run_xir_case(h: &Header, src: &str) -> Outcome {
@@ -262,7 +313,19 @@ fn run_pack_case(dir: &Path) -> Outcome {
         Err(o) => return o,
     };
     let mut actual: HashMap<PathBuf, Vec<Diag>> = HashMap::new();
-    if stage == "syntax" {
+    let mut problems = Vec::new();
+    if stage == "lower" {
+        let name = dir.to_string_lossy().into_owned();
+        match lower_diags(&name) {
+            Err(e) => return Outcome::Fail(vec![e]),
+            Ok((ds, ps)) => {
+                problems = ps;
+                for (p, d) in ds {
+                    actual.entry(p).or_default().push(d);
+                }
+            }
+        }
+    } else if stage == "syntax" {
         for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "x")) {
             match read(f) {
                 Ok(src) => {
@@ -285,7 +348,6 @@ fn run_pack_case(dir: &Path) -> Outcome {
             }
         }
     }
-    let mut problems = Vec::new();
     for (f, exp) in &expected {
         let got = actual.remove(&x_sema::abs_path(f)).unwrap_or_default();
         for p in compare(exp, &got) {

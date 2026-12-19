@@ -528,10 +528,13 @@ impl Parser {
             Ok(n) => u.name = n,
             Err(()) => return u,
         }
+        if self.is_kw("library") {
+            self.bump();
+            u.library = true;
+        }
         if self.end_line().is_err() {
             self.skip_line();
         }
-        let mut have_strand = false;
         loop {
             self.skip_nl();
             let pos = self.pos();
@@ -552,11 +555,10 @@ impl Parser {
                 "extern" => self.extern_().map(|e| u.externs.push(e)),
                 "strand" => {
                     let s = self.strand();
-                    if have_strand {
+                    if u.strand.is_some() {
                         self.diags.push(diag("X1011", pos, "一个单元只能有一个 strand"));
                     } else if let Ok(s) = s {
-                        u.strand = s;
-                        have_strand = true;
+                        u.strand = Some(s);
                     }
                     Ok(())
                 }

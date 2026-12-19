@@ -14,6 +14,7 @@ use crate::load::{FileId, ModId, World};
 use crate::prelude;
 use crate::resolve::{file_uses, suggest, Def, DefKind, ModTable, UseTarget};
 use crate::ty::{union, FloatK, Infer, IntK, Ty, TypeId};
+use crate::typed::{key, Callee, PatRef, Ref, Typed};
 
 const I64: Ty = Ty::Int(IntK::I64);
 
@@ -91,27 +92,21 @@ impl<'w> Ctx<'w> {
 
 /// 检查一个文件，返回它的诊断。
 pub fn check_file(cx: &Ctx, f: FileId) -> Vec<Diag> {
+    check_file_typed(cx, f).0
+}
+
+/// 检查一个文件，返回它的诊断和留给降级的结果（typed.rs）。
+pub fn check_file_typed(cx: &Ctx, f: FileId) -> (Vec<Diag>, Typed) {
     let w = cx.w;
-    let Some(ast) = &w.files[f].ast else { return Vec::new() };
-    let mut fx = Fx {
-        cx,
-        f,
-        m: w.files[f].module,
-        inf: Infer::default(),
-        scopes: vec![Vec::new()],
-        gens: Vec::new(),
-        strand: None,
-        body: Body::new(Kind::Init, Ty::Unknown),
-        loops: 0,
-        during: Vec::new(),
-        together: None,
-        implicit: false,
-        diags: Vec::new(),
-    };
+    let Some(ast) = &w.files[f].ast else { return (Vec::new(), Typed::default()) };
+    let mut fx = Fx::blank(cx, f);
     for item in &ast.items {
         fx.item(item);
     }
-    fx.diags
+    let inf = fx.inf;
+    let mut typed = fx.typed;
+    typed.map_types(&|t| inf.zonk(t).map(&|x| matches!(x, Ty::Var(_)).then_some(Ty::Unknown)));
+    (fx.diags, typed)
 }
 
 // ---------------------------------------------------------------- 内部结构
@@ -219,7 +214,7 @@ enum PathK {
 }
 
 enum Target<'a> {
-    Sig { sig: Signature, recv: Option<(Ty, &'a Expr)> },
+    Sig { sig: Signature, recv: Option<(Ty, &'a Expr)>, who: Callee },
     Prelude(String),
     Variant { id: TypeId, name: String, fields: Option<Vec<(String, Ty)>>, gens: Vec<String> },
     Distinct(TypeId),
@@ -373,9 +368,30 @@ struct Fx<'c, 'w> {
     /// `compensate` / `undo` 后面的动作：本身就是要执行的效应，不再要求写 `fire` / `do`。
     implicit: bool,
     diags: Vec<Diag>,
+    /// 留给降级的结果。
+    typed: Typed,
 }
 
 impl<'c, 'w> Fx<'c, 'w> {
+    fn blank(cx: &'c Ctx<'w>, f: FileId) -> Fx<'c, 'w> {
+        Fx {
+            cx,
+            f,
+            m: cx.w.files[f].module,
+            inf: Infer::default(),
+            scopes: vec![Vec::new()],
+            gens: Vec::new(),
+            strand: None,
+            body: Body::new(Kind::Init, Ty::Unknown),
+            loops: 0,
+            during: Vec::new(),
+            together: None,
+            implicit: false,
+            diags: Vec::new(),
+            typed: Typed::default(),
+        }
+    }
+
     fn report(&mut self, d: Diag) {
         self.diags.push(d);
     }
@@ -1290,6 +1306,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
         };
         let t = self.settle(t, &c.name);
+        self.typed.binds.insert(key(&c.name), t.clone());
         if local {
             self.bind(&c.name.name, t, false, "常量");
         }
@@ -1309,6 +1326,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     None => self.expr(value, None),
                 };
                 let t = self.settle(t, name);
+                self.typed.binds.insert(key(name), t.clone());
                 self.bind(&name.name, t, true, "变量");
             }
             StmtKind::Set { place, value } => self.set(place, value),
@@ -1846,6 +1864,7 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// 检查 `e` 能不能用在需要 `exp` 的地方。
     fn check(&mut self, e: &'w Expr, exp: &Ty) -> Ty {
+        self.typed.want.insert(key(e), exp.clone());
         let t = self.expr(e, Some(exp));
         if self.inf.assign(&t, exp) {
             return t;
@@ -1890,6 +1909,12 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     fn expr(&mut self, e: &'w Expr, exp: Option<&Ty>) -> Ty {
+        let t = self.expr_inner(e, exp);
+        self.typed.types.insert(key(e), t.clone());
+        t
+    }
+
+    fn expr_inner(&mut self, e: &'w Expr, exp: Option<&Ty>) -> Ty {
         match &e.kind {
             ExprKind::Int(s) => self.lit_int(parse_int(s), s, exp, e.pos),
             ExprKind::Float(_) => self.lit_float(exp, e.pos),
@@ -1906,7 +1931,12 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Str(segs) => {
                 for s in segs {
                     if let StrSeg::Interp(x) = s {
-                        self.expr(x, None);
+                        let t = self.expr(x, None);
+                        // 没有文本写法的值不能写进插值（types.md 3.2）。
+                        let z = self.zonk(&t);
+                        if matches!(z, Ty::Func(..) | Ty::Iface(_) | Ty::Membrane(_) | Ty::Strand(_) | Ty::Anon(_)) {
+                            self.report(diag("X0322", x.pos, format!("{z} 不能写进插值")));
+                        }
                     }
                 }
                 Ty::Str
@@ -1917,7 +1947,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Some(s) => Ty::Strand(s.id.clone()),
                 None => Ty::Unknown,
             },
-            ExprKind::Name(n) => self.name(n, exp, e.pos),
+            ExprKind::Name(n) => self.name(e, n, exp),
             ExprKind::Paren(x) => self.expr(x, exp),
             ExprKind::List(xs) => {
                 let elem = match exp.map(|t| self.inf.shallow(t)) {
@@ -1932,7 +1962,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Record { ty, fields } => self.record(ty, fields, exp, e.pos),
             ExprKind::Lambda { params, body } => self.lambda(params, body, exp, e.pos),
             ExprKind::Match { scrutinee, arms } => self.match_(scrutinee, arms, exp, false, e.pos),
-            ExprKind::Field { base, name } => self.field_expr(base, name, exp),
+            ExprKind::Field { base, name } => self.field_expr(e, base, name, exp),
             ExprKind::Call { .. } => self.call(e, exp, Wraps::default()),
             ExprKind::Index { base, args } => self.index(base, args),
             ExprKind::Try { inner, context } => {
@@ -2064,11 +2094,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
-    fn name(&mut self, n: &str, exp: Option<&Ty>, pos: Pos) -> Ty {
+    fn name(&mut self, e: &'w Expr, n: &str, exp: Option<&Ty>) -> Ty {
+        let pos = e.pos;
         if let Some((_, l)) = self.local(n) {
             return l.ty.clone();
         }
         if let Some(mb) = self.member(n) {
+            self.typed.refs.insert(key(e), Ref::Member(n.to_string()));
             return match mb {
                 Member::Need { ty, optional } => {
                     if optional && !self.during.iter().any(|d| d == n) {
@@ -2088,9 +2120,11 @@ impl<'c, 'w> Fx<'c, 'w> {
             };
         }
         if let Some(d) = self.cx.def(self.m, n) {
+            self.typed.refs.insert(key(e), Ref::Const { file: d.file, item: d.item });
             return self.def_value(d, n, pos);
         }
         if n == "none" {
+            self.typed.refs.insert(key(e), Ref::None);
             let inner = match exp.map(|t| self.inf.shallow(t)) {
                 Some(Ty::Opt(x)) => *x,
                 _ => self.inf.fresh(),
@@ -2231,16 +2265,27 @@ impl<'c, 'w> Fx<'c, 'w> {
         Ty::Func(ps.iter().map(|t| self.zonk(t)).collect(), Box::new(self.zonk(&r)))
     }
 
-    fn field_expr(&mut self, base: &'w Expr, name: &'w Ident, exp: Option<&Ty>) -> Ty {
+    fn field_expr(&mut self, e: &'w Expr, base: &'w Expr, name: &'w Ident, exp: Option<&Ty>) -> Ty {
         match self.classify(base) {
-            PathK::Std | PathK::Opaque => return Ty::Unknown,
+            PathK::Std | PathK::Opaque => {
+                self.typed.refs.insert(key(e), Ref::Std);
+                return Ty::Unknown;
+            }
             PathK::Module(m) => {
                 return match self.cx.def(m, &name.name) {
-                    Some(d) => self.def_value(d, &name.name, name.pos),
+                    Some(d) => {
+                        self.typed.refs.insert(key(e), Ref::Const { file: d.file, item: d.item });
+                        self.def_value(d, &name.name, name.pos)
+                    }
                     None => Ty::Unknown,
                 };
             }
-            PathK::Type(head, tname) => return self.type_member_value(head, &tname, name, exp),
+            PathK::Type(head, tname) => {
+                if let Head::Def(m, _) = &head {
+                    self.typed.refs.insert(key(e), Ref::Variant { ty: TypeId { m: *m, name: tname.clone() }, name: name.name.clone() });
+                }
+                return self.type_member_value(head, &tname, name, exp);
+            }
             PathK::ModDef | PathK::Value => {}
         }
         let bt = self.expr(base, None);
@@ -2600,6 +2645,12 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     fn call(&mut self, e: &'w Expr, exp: Option<&Ty>, wraps: Wraps) -> Ty {
+        let t = self.call_inner(e, exp, wraps);
+        self.typed.types.insert(key(e), t.clone());
+        t
+    }
+
+    fn call_inner(&mut self, e: &'w Expr, exp: Option<&Ty>, wraps: Wraps) -> Ty {
         let ExprKind::Call { callee, args } = &e.kind else { return self.expr(e, exp) };
         let (callee, targs): (&'w Expr, Vec<Ty>) = match &callee.kind {
             ExprKind::Index { base, args: ta } if path_of(base).is_some() => {
@@ -2612,9 +2663,13 @@ impl<'c, 'w> Fx<'c, 'w> {
             _ => (callee, Vec::new()),
         };
         match self.callee(callee) {
-            Target::Sig { sig, recv } => self.call_sig(sig, recv, &targs, args, exp, wraps, e.pos),
-            Target::Prelude(n) => self.call_prelude(&n, &targs, args, exp, wraps, e.pos),
+            Target::Sig { sig, recv, who } => self.call_sig(sig, recv, who, &targs, args, exp, wraps, e),
+            Target::Prelude(n) => {
+                self.typed.calls.insert(key(e), Callee::Prelude(n.clone()));
+                self.call_prelude(&n, &targs, args, exp, wraps, e.pos)
+            }
             Target::Variant { id, name, fields, gens } => {
+                self.typed.calls.insert(key(e), Callee::Variant { ty: id.clone(), name: name.clone() });
                 if wraps.do_ || wraps.pay || wraps.fire {
                     self.report(diag("X0440", e.pos, format!("分支 `{name}` 不是 act，不能写 do / pay / fire")));
                 }
@@ -2638,6 +2693,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.zonk(&me)
             }
             Target::Distinct(id) => {
+                self.typed.calls.insert(key(e), Callee::Distinct(id.clone()));
                 let base = self.distinct_base(&id).unwrap_or(Ty::Unknown);
                 if let Some(a) = self.arg1(args, "value", &format!("`{}`", id.name), e.pos) {
                     self.check(a, &base);
@@ -2645,6 +2701,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Ty::Adt(id, Vec::new())
             }
             Target::Loose => {
+                self.typed.calls.insert(key(e), Callee::Std);
                 for a in args {
                     self.expr(&a.value, None);
                 }
@@ -2662,7 +2719,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 if let Some(mb) = self.member(n) {
                     return match mb {
-                        Member::Callable(i) => Target::Sig { sig: self.member_sig(i), recv: None },
+                        Member::Callable(i) => Target::Sig { sig: self.member_sig(i), recv: None, who: Callee::Member(i) },
                         _ => {
                             self.report(diag("X0331", c.pos, format!("`{n}` 不是函数，不能调用")));
                             Target::Loose
@@ -2701,8 +2758,8 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     fn def_callee(&mut self, m: ModId, d: Def, n: &str, pos: Pos) -> Target<'w> {
         match (d.kind, self.cx.item(&d)) {
-            (DefKind::Fn, ItemKind::Fn(fd)) => Target::Sig { sig: self.fn_sig(d.file, &fd.sig, &[]), recv: None },
-            (DefKind::Act, ItemKind::Act(a)) => Target::Sig { sig: self.act_sig(d.file, &a.sig), recv: None },
+            (DefKind::Fn, ItemKind::Fn(fd)) => Target::Sig { sig: self.fn_sig(d.file, &fd.sig, &[]), recv: None, who: Callee::Item { file: d.file, item: d.item, targs: Vec::new() } },
+            (DefKind::Act, ItemKind::Act(a)) => Target::Sig { sig: self.act_sig(d.file, &a.sig), recv: None, who: Callee::Item { file: d.file, item: d.item, targs: Vec::new() } },
             (DefKind::Distinct, _) => Target::Distinct(TypeId { m, name: n.to_string() }),
             (DefKind::Const, _) => {
                 self.report(diag("X0331", pos, format!("`{n}` 是常量，不能调用")));
@@ -2728,7 +2785,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                         if matches!(fd.owner, Some(FnOwner::Type(_))) {
                             let mut sig = self.method_sig(f, fd);
                             sig.label = format!("`{tname}.{}`", name.name);
-                            return Target::Sig { sig, recv: None };
+                            return Target::Sig { sig, recv: None, who: Callee::Item { file: f, item: i, targs: Vec::new() } };
                         }
                     }
                 }
@@ -2752,7 +2809,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 if let Some(&(f, i)) = self.cx.methods.get(id).and_then(|ms| ms.get(n)) {
                     if let Some(fd) = self.cx.fn_at(f, i) {
                         if matches!(fd.owner, Some(FnOwner::Receiver { .. })) {
-                            return Target::Sig { sig: self.method_sig(f, fd), recv: Some((t.clone(), base)) };
+                            return Target::Sig { sig: self.method_sig(f, fd), recv: Some((t.clone(), base)), who: Callee::Item { file: f, item: i, targs: Vec::new() } };
                         }
                         self.report(
                             diag("X0330", name.pos, format!("`{n}` 是 `{}` 上的函数，不是方法", id.name))
@@ -2765,7 +2822,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Iface(id) => {
                 if let Some(mut sig) = self.iface_member(id, n) {
                     sig.label = format!("`{}.{n}`", id.name);
-                    return Target::Sig { sig, recv: None };
+                    return Target::Sig { sig, recv: None, who: Callee::Iface { iface: id.clone(), name: n.to_string() } };
                 }
                 let cands: Vec<String> = match self.cx.def(id.m, &id.name).map(|d| self.cx.item(&d)) {
                     Some(ItemKind::Interface(i)) => i
@@ -2787,13 +2844,13 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             Ty::Strand(_) => {
                 if let Some(Member::Callable(i)) = self.member(n) {
-                    return Target::Sig { sig: self.member_sig(i), recv: None };
+                    return Target::Sig { sig: self.member_sig(i), recv: None, who: Callee::Member(i) };
                 }
             }
             _ => {}
         }
         if let Some(sig) = builtin::method(&t, n) {
-            return Target::Sig { sig, recv: Some((t.clone(), base)) };
+            return Target::Sig { sig, recv: Some((t.clone(), base)), who: Callee::Builtin(n.to_string()) };
         }
         let mut cands: Vec<String> = builtin::names(&t).iter().map(|s| s.to_string()).collect();
         if let Ty::Adt(id, _) = &t {
@@ -2814,9 +2871,15 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn call_sig(&mut self, sig: Signature, recv: Option<(Ty, &'w Expr)>, targs: &[Ty], args: &'w [Arg], exp: Option<&Ty>, wraps: Wraps, pos: Pos) -> Ty {
+    fn call_sig(&mut self, sig: Signature, recv: Option<(Ty, &'w Expr)>, who: Callee, targs: &[Ty], args: &'w [Arg], exp: Option<&Ty>, wraps: Wraps, e: &'w Expr) -> Ty {
+        let pos = e.pos;
         self.effects(&sig, wraps, pos);
         let (map, params, ret, drecv, bounds) = self.inst(&sig);
+        let who = match who {
+            Callee::Item { file, item, .. } => Callee::Item { file, item, targs: sig.generics.iter().map(|(g, _)| map[g].clone()).collect() },
+            other => other,
+        };
+        self.typed.calls.insert(key(e), who);
         if !targs.is_empty() {
             let own: Vec<&String> = sig.generics[sig.outer..].iter().map(|(n, _)| n).collect();
             if own.len() != targs.len() {
@@ -3206,6 +3269,17 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let last = path.last().expect("模式的名字至少有一段");
                 let qual = &path[..path.len() - 1];
                 let tz = self.zonk(ty);
+                let qid = if qual.is_empty() {
+                    None
+                } else {
+                    let gn = self.gen_names();
+                    match self.head(self.f, qual, &gn) {
+                        Head::Def(m, _) => Some(TypeId { m, name: qual.last().expect("非空").name.clone() }),
+                        _ => None,
+                    }
+                };
+                let bind = qual.is_empty() && args.is_none() && !self.ctors(&tz).is_some_and(|cs| cs.iter().any(|(n, _)| *n == last.name));
+                self.typed.pats.insert(key(p), if bind { PatRef::Bind } else { PatRef::Ctor { qual: qid, name: last.name.clone() } });
                 if !qual.is_empty() {
                     let gn = self.gen_names();
                     if let Head::Def(m, _) = self.head(self.f, qual, &gn) {
@@ -3286,3 +3360,116 @@ impl<'c, 'w> Fx<'c, 'w> {
 }
 
 type Member_ = ast::Member;
+
+// ---------------------------------------------------------------- 降级用的查询
+
+/// 降级（M3）用的查询：自己定义的类型的字段、分支，函数的签名。都在声明所在的文件里理解，不报错。
+/// 只用于类型检查没有错误的程序。
+pub struct Query<'c, 'w> {
+    fx: Fx<'c, 'w>,
+}
+
+impl<'c, 'w> Query<'c, 'w> {
+    pub fn new(cx: &'c Ctx<'w>) -> Query<'c, 'w> {
+        Query { fx: Fx::blank(cx, 0) }
+    }
+
+    fn at(&mut self, f: FileId) -> &mut Fx<'c, 'w> {
+        self.fx.f = f;
+        self.fx.m = self.fx.cx.w.files[f].module;
+        &mut self.fx
+    }
+
+    pub fn world(&self) -> &'w World {
+        self.fx.cx.w
+    }
+
+    /// 模块 `m` 里叫 `name` 的声明。
+    pub fn def(&self, m: ModId, name: &str) -> Option<Def> {
+        self.fx.cx.def(m, name)
+    }
+
+    /// 声明的语法树。
+    pub fn item(&self, d: &Def) -> &'w ItemKind {
+        self.fx.cx.item(d)
+    }
+
+    pub fn kind(&self, id: &TypeId) -> Option<DefKind> {
+        self.fx.adt_kind(id)
+    }
+
+    /// 记录的字段（已代入类型参数）。
+    pub fn record_fields(&mut self, id: &TypeId, args: &[Ty]) -> Vec<(String, Ty)> {
+        self.fx.record_fields(id, args).unwrap_or_default()
+    }
+
+    /// 选择的分支（已代入类型参数）：名字，以及带的数据（不带数据时为 `None`）。
+    #[allow(clippy::type_complexity)]
+    pub fn variants(&mut self, id: &TypeId, args: &[Ty]) -> Vec<(String, Option<Vec<(String, Ty)>>)> {
+        self.fx.variants(id, args).unwrap_or_default()
+    }
+
+    /// 区分类型的底层类型。
+    pub fn distinct_base(&mut self, id: &TypeId) -> Ty {
+        self.fx.distinct_base(id).unwrap_or(Ty::Unknown)
+    }
+
+    /// 在文件 `f` 里理解类型的写法。`gens` 是可见的泛型参数。
+    pub fn conv(&mut self, f: FileId, t: &Type, gens: &[String]) -> Ty {
+        self.at(f).conv(f, t, gens, false)
+    }
+
+    /// 在文件 `f` 里理解 `need` / `give` 后面的接口或膜：`Ty::Iface` 或 `Ty::Membrane`。
+    pub fn iface_ref(&mut self, f: FileId, r: &IfaceRef) -> Ty {
+        self.at(f).iface_ty(r)
+    }
+
+    /// 模块顶层的 `fn` / `act`、类型上的函数、方法（第 `f` 个文件的第 `item` 项）的签名。
+    pub fn item_sig(&mut self, f: FileId, item: usize) -> Signature {
+        let w = self.fx.cx.w;
+        let Some(ast) = &w.files[f].ast else { return Signature::default() };
+        match &ast.items[item].kind {
+            ItemKind::Fn(fd) => self.at(f).method_sig(f, fd),
+            ItemKind::Act(a) => self.at(f).act_sig(f, &a.sig),
+            _ => Signature::default(),
+        }
+    }
+
+    /// 线里的 `fn` / `act` / `tool`（线声明在第 `f` 个文件）的签名。
+    pub fn member_sig(&mut self, f: FileId, m: &MemberKind) -> Signature {
+        let fx = self.at(f);
+        match m {
+            MemberKind::Fn(fd) => fx.fn_sig(f, &fd.sig, &[]),
+            MemberKind::Act(a) => fx.act_sig(f, &a.sig),
+            MemberKind::Tool(t) => fx.tool_sig(f, t),
+            _ => Signature::default(),
+        }
+    }
+
+    /// 接口的成员：名字和签名，按声明的顺序。
+    pub fn iface_members(&mut self, id: &TypeId) -> Vec<(String, Signature)> {
+        let Some(d) = self.fx.cx.def(id.m, &id.name) else { return Vec::new() };
+        let ItemKind::Interface(i) = self.fx.cx.item(&d) else { return Vec::new() };
+        let fx = self.at(d.file);
+        i.members
+            .iter()
+            .map(|im| match &im.sig {
+                ast::Sig::Fn(s) => (s.name.name.clone(), fx.fn_sig(d.file, s, &[])),
+                ast::Sig::Act(a) => (a.name.name.clone(), fx.act_sig(d.file, a)),
+            })
+            .collect()
+    }
+
+    /// 模块常量（第 `f` 个文件的第 `item` 项）的类型。
+    pub fn const_ty(&mut self, f: FileId, item: usize) -> Ty {
+        let w = self.fx.cx.w;
+        let Some(ast) = &w.files[f].ast else { return Ty::Unknown };
+        match &ast.items[item].kind {
+            ItemKind::Const(c) => match &c.ty {
+                Some(t) => self.conv(f, t, &[]),
+                None => lit_default(&c.value),
+            },
+            _ => Ty::Unknown,
+        }
+    }
+}

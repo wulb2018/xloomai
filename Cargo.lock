@@ -424,6 +424,7 @@ dependencies = [
 name = "x"
 version = "0.1.0"
 dependencies = [
+ "x_lower",
  "x_sema",
  "x_syntax",
  "x_xir",
@@ -459,6 +460,15 @@ dependencies = [
  "cranelift-module",
  "object",
  "x_abi",
+]
+
+[[package]]
+name = "x_lower"
+version = "0.1.0"
+dependencies = [
+ "x_sema",
+ "x_syntax",
+ "x_xir",
 ]
 
 [[package]]

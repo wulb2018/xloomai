@@ -1,0 +1,553 @@
+//! 函数的降级（按 [`Job`]）和线的单元：状态区、织入体与 `during` 的状态机、工具和接口的入口、线的头部。
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use x_sema::check::Signature;
+use x_sema::ty::{Ty, TypeId};
+use x_sema::resolve::DefKind;
+use x_syntax::ast::{self, Block, FnOwner, ItemKind, MemberKind, StmtKind};
+use x_xir::{FuncKind, Host, MType, Value};
+
+use crate::body::{Fl, Frame, Local, Own, RetMode, TryMode, Val, V};
+use crate::build::FB;
+use crate::cx::{Cx, Job, StrandCx};
+use crate::expr::abi_of;
+use crate::layout::{up, Repr, Shape};
+
+/// 把参数绑定成局部名字：机器值直接用，内存里的值用地址。返回用掉的参数个数。
+fn bind_params(fl: &mut Fl, params: &[(String, Ty)], ps: &[Value]) -> usize {
+    let mut i = 0;
+    for (n, t) in params {
+        let v = match fl.repr(t) {
+            Repr::Zero => Val::Z,
+            Repr::Scalar(_) => {
+                i += 1;
+                Val::S(ps[i - 1])
+            }
+            Repr::Mem => {
+                i += 1;
+                Val::M(ps[i - 1])
+            }
+        };
+        fl.bind(n, Local::Val(v), t.clone(), false);
+    }
+    i
+}
+
+/// 从参数记录里取出参数，绑定成局部名字。
+fn bind_record(fl: &mut Fl, params: &[(String, Ty)], rec: Value) -> Vec<V> {
+    let (_, _, offs) = fl.arg_record(params);
+    let mut out = Vec::new();
+    for ((n, t), off) in params.iter().zip(offs) {
+        let a = fl.b.padd(rec, off as i64);
+        let v = fl.load_val(a, t);
+        fl.bind(n, Local::Val(v), t.clone(), false);
+        out.push(V::tmp(v));
+    }
+    out
+}
+
+/// 函数体走到结尾：没有返回值的函数正常返回，否则断线（类型检查保证走不到这里）。
+fn finish_body(fl: &mut Fl, pos: ast::Pos) {
+    if !fl.b.live() {
+        return;
+    }
+    let rt = fl.ret_ty.clone();
+    if matches!(fl.repr(&rt), Repr::Zero) || matches!(fl.ret, RetMode::Zero) {
+        fl.emit_return(Val::Z, &rt, pos);
+    } else {
+        fl.fail_text("函数走到了结尾却没有返回值");
+    }
+}
+
+fn add(fl: Fl) {
+    let Fl { b, cx, .. } = fl;
+    let f = b.finish();
+    cx.add_func(f);
+}
+
+/// 降级一个 `local` 函数：普通函数、方法、`act` 的 forward、线里的 `fn`、普通工具。
+fn lower_local(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, recv: Option<&str>, body: &Block) {
+    let abi = abi_of(&mut cx.tys, sig);
+    let (b, ps) = FB::new(name, FuncKind::Local, abi.params.clone(), abi.rets.clone());
+    let mut i = 0;
+    let out = if abi.out {
+        i = 1;
+        Some(ps[0])
+    } else {
+        None
+    };
+    let mut fl = Fl::new(cx, b, sig.ret.clone(), RetMode::Local { out }, Own::Call);
+    fl.subst = subst;
+    if let (Some(rt), Some(rn)) = (&sig.recv, recv) {
+        if sig.recv_mut {
+            fl.bind(rn, Local::Recv { addr: ps[i], owner: ps[i + 1] }, rt.clone(), true);
+            i += 2;
+        } else {
+            i += bind_params(&mut fl, &[(rn.to_string(), rt.clone())], &ps[i..]);
+        }
+    }
+    bind_params(&mut fl, &sig.params, &ps[i..]);
+    fl.block(body);
+    finish_body(&mut fl, body.pos);
+    add(fl);
+}
+
+/// `act` 的 backward：参数是 forward 的参数加上 forward 的结果。
+fn lower_backward(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, arg: Option<&ast::Ident>, body: &Block) {
+    let mut params = Vec::new();
+    for (_, t) in &sig.params {
+        crate::expr::param_mtype(&mut cx.tys, t, &mut params);
+    }
+    crate::expr::param_mtype(&mut cx.tys, &sig.ret, &mut params);
+    let (b, ps) = FB::new(name, FuncKind::Local, params, vec![]);
+    let mut fl = Fl::new(cx, b, Ty::Unit, RetMode::Local { out: None }, Own::Call);
+    fl.subst = subst;
+    let i = bind_params(&mut fl, &sig.params, &ps);
+    let rn = arg.map(|a| a.name.clone()).unwrap_or_else(|| "result".into());
+    bind_params(&mut fl, &[(rn, sig.ret.clone())], &ps[i..]);
+    fl.block(body);
+    finish_body(&mut fl, body.pos);
+    add(fl);
+}
+
+/// 宿主调用的入口：从参数记录取出参数，调用 `local` 函数，结果写进返回槽。
+fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool) {
+    let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
+    let (args, ret) = (ps[1], ps[2]);
+    let mut fl = Fl::new(cx, b, sig.ret.clone(), RetMode::Slot { ptr: ret }, Own::Call);
+    let (_, _, offs) = fl.arg_record(&sig.params);
+    let mut vals = Vec::new();
+    for ((_, t), off) in sig.params.iter().zip(offs) {
+        let a = fl.b.padd(args, off as i64);
+        match fl.repr(t) {
+            Repr::Zero => {}
+            Repr::Scalar(m) => vals.push(fl.b.load(m, a, 0)),
+            Repr::Mem => vals.push(a),
+        }
+    }
+    if bwd {
+        match fl.repr(&sig.ret) {
+            Repr::Zero => {}
+            Repr::Scalar(m) => vals.push(fl.b.load(m, ret, 0)),
+            Repr::Mem => vals.push(ret),
+        }
+        fl.b.call(target, &vals, &[]);
+    } else {
+        let abi = fl.abi(sig);
+        if abi.out {
+            vals.insert(0, ret);
+        }
+        let rs = fl.b.call(target, &vals, &abi.rets);
+        if let Some(&r) = rs.first() {
+            fl.b.store(r, ret, 0);
+        }
+    }
+    let z = fl.b.i32(0);
+    fl.b.ret(&[z]);
+    add(fl);
+}
+
+/// 返回 `Preview[T]` 的工具：草稿或提交。
+fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: bool) {
+    let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
+    let (args, ret) = (ps[1], ps[2]);
+    let t = match &sig.ret {
+        Ty::Preview(x) => (**x).clone(),
+        other => other.clone(),
+    };
+    let rt = if apply { Ty::Unit } else { t.clone() };
+    let mut fl = Fl::new(cx, b, rt, RetMode::Slot { ptr: ret }, Own::Call);
+    fl.try_ = TryMode::Report;
+    bind_record(&mut fl, &sig.params, args);
+    for s in &body.stmts {
+        match &s.kind {
+            StmtKind::Draft(d) => {
+                if !apply {
+                    fl.block(d);
+                }
+            }
+            StmtKind::Apply { binding, body } => {
+                if apply {
+                    fl.push();
+                    let v = fl.load_val(ret, &t);
+                    fl.bind(&binding.name, Local::Val(v), t.clone(), false);
+                    fl.block(body);
+                    fl.pop();
+                }
+            }
+            _ => fl.stmt(s),
+        }
+    }
+    if fl.b.live() {
+        if apply {
+            let z = fl.b.i32(0);
+            fl.b.ret(&[z]);
+        } else {
+            fl.fail_text("草稿走到了结尾却没有返回值");
+        }
+    }
+    add(fl);
+}
+
+/// 状态机：织入体或 `during` 体。返回帧的大小和对齐。
+fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr, Ty)]) -> x_xir::Frame {
+    let (b, ps) = FB::new(name, FuncKind::Step, vec![MType::Ptr], vec![MType::I32]);
+    let fp = ps[0];
+    let mut fl = Fl::new(cx, b, Ty::Unit, RetMode::Zero, Own::Strand);
+    fl.frame = Some(Frame { ptr: fp, size: 4, align: 4, resumes: Vec::new() });
+    let entry = fl.b.entry();
+    let k = fl.b.load(MType::I32, fp, 0);
+    let start = fl.b.blk("start");
+    fl.b.pin(start);
+    fl.b.switch_to(start);
+    // 线的字段：织入开始时求初始值。
+    for (n, e, t) in init {
+        let v = fl.expr_to(e, t);
+        if let Some(st) = &fl.cx.st {
+            if let Some((off, _)) = st.fields.get(n).cloned() {
+                let s = fl.b.host1(Host::State);
+                let a = fl.b.padd(s, off as i64);
+                let p = crate::body::PlaceV { addr: a, own: Own::Strand };
+                fl.store_place(&p, v, t);
+            }
+        }
+    }
+    fl.block(body);
+    finish_body(&mut fl, body.pos);
+    let fr = fl.frame.take().expect("状态机有帧");
+    let cases: Vec<(i128, crate::build::Bid)> = fr.resumes.iter().enumerate().map(|(i, b)| (i as i128 + 1, *b)).collect();
+    fl.b.set_entry_switch(entry, k, start, &cases);
+    add(fl);
+    x_xir::Frame { size: up(fr.size, fr.align).max(4), align: fr.align.max(4) }
+}
+
+/// 处理队列里的一个函数。
+pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
+    let (sig, subst) = cx.job_sig(job);
+    match job {
+        Job::Item { file, item, .. } | Job::ItemBwd { file, item, .. } => {
+            cx.file = *file;
+            let w = cx.w;
+            let Some(ast) = &w.files[*file].ast else { return };
+            match (&ast.items[*item].kind, job) {
+                (ItemKind::Fn(fd), _) => {
+                    let recv = match &fd.owner {
+                        Some(FnOwner::Receiver { name, .. }) => Some(name.name.as_str()),
+                        _ => None,
+                    };
+                    lower_local(cx, name, &sig, subst, recv, &fd.body);
+                }
+                (ItemKind::Act(a), Job::Item { .. }) => lower_local(cx, name, &sig, subst, None, &a.forward),
+                (ItemKind::Act(a), _) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
+                _ => {}
+            }
+        }
+        Job::Member { idx } | Job::MemberBwd { idx } | Job::Entry { idx } | Job::EntryBwd { idx } | Job::Draft { idx } | Job::Apply { idx } => {
+            let (file, ast) = {
+                let st = cx.st.as_ref().expect("线的成员");
+                (st.file, st.ast)
+            };
+            cx.file = file;
+            let m = &ast.members[*idx].kind;
+            match (m, job) {
+                (MemberKind::Fn(fd), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &fd.body),
+                (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &t.body),
+                (MemberKind::Act(a), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &a.forward),
+                (MemberKind::Act(a), Job::MemberBwd { .. }) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
+                (_, Job::Entry { idx }) => {
+                    let target = cx.want(Job::Member { idx: *idx });
+                    lower_entry(cx, name, &sig, &target, false);
+                }
+                (_, Job::EntryBwd { idx }) => {
+                    let target = cx.want(Job::MemberBwd { idx: *idx });
+                    lower_entry(cx, name, &sig, &target, true);
+                }
+                (MemberKind::Tool(t), Job::Draft { .. }) => lower_preview(cx, name, &sig, &t.body, false),
+                (MemberKind::Tool(t), Job::Apply { .. }) => lower_preview(cx, name, &sig, &t.body, true),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// 依次降级队列里的函数（降级时还会往队列里加）。
+pub fn drain(cx: &mut Cx) {
+    while let Some((name, job)) = cx.queue.pop_front() {
+        lower_job(cx, &name, &job);
+    }
+}
+
+// ---------------------------------------------------------------- 线
+
+fn collect_durings<'w>(b: &'w Block, path: &[String], out: &mut Vec<(Vec<String>, &'w Block)>) {
+    for s in &b.stmts {
+        if let StmtKind::During(d) = &s.kind {
+            let mut p = path.to_vec();
+            p.push(d.dep.name.clone());
+            out.push((p.clone(), &d.body));
+            collect_durings(&d.body, &p, out);
+        }
+    }
+}
+
+/// 降级一根线：生成它的单元的全部内容。
+pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand) {
+    cx.file = file;
+    let m = cx.w.files[file].module;
+    let id = TypeId { m, name: s.name.name.clone() };
+    let full = cx.tys.full(&id);
+    // 状态区：字段按声明的顺序排。
+    let mut field_list: Vec<(String, Ty, &ast::Expr)> = Vec::new();
+    let mut consts = HashMap::new();
+    let mut needs = HashMap::new();
+    let mut gives = HashMap::new();
+    let mut callables = HashMap::new();
+    let mut need_decls = Vec::new();
+    let mut give_decls = Vec::new();
+    for (i, mem) in s.members.iter().enumerate() {
+        match &mem.kind {
+            MemberKind::Var(v) => field_list.push((v.name.name.clone(), cx.tys.q.conv(file, &v.ty, &[]), &v.init)),
+            MemberKind::Keep(k) => field_list.push((k.name.name.clone(), cx.tys.q.conv(file, &k.ty, &[]), &k.init)),
+            MemberKind::Const(c) => {
+                consts.insert(c.name.name.clone(), c);
+            }
+            MemberKind::Need(n) => {
+                let t = cx.tys.q.iface_ref(file, &n.iface);
+                needs.insert(n.key.name.clone(), t.clone());
+                need_decls.push((n.key.name.clone(), t, n.iface.major, n.optional, mem.pos));
+            }
+            MemberKind::Give(g) => {
+                let t = cx.tys.q.iface_ref(file, &g.iface);
+                gives.insert(g.key.name.clone(), t.clone());
+                give_decls.push((g.key.name.clone(), t, g.iface.major, mem.pos));
+            }
+            MemberKind::Fn(fd) => {
+                callables.insert(fd.sig.name.name.clone(), i);
+            }
+            MemberKind::Act(a) => {
+                callables.insert(a.sig.name.name.clone(), i);
+            }
+            MemberKind::Tool(t) => {
+                callables.insert(t.name.name.clone(), i);
+            }
+            MemberKind::Weave(_) | MemberKind::During(_) | MemberKind::Migrate(_) => {}
+        }
+    }
+    let lays: Vec<_> = field_list.iter().map(|(_, t, _)| cx.tys.info(t).lay).collect();
+    let (offs, state) = x_xir::xtype::record(&lays);
+    let fields: HashMap<String, (u64, Ty)> = field_list.iter().zip(&offs).map(|((n, t, _), o)| (n.clone(), (*o, t.clone()))).collect();
+    cx.st = Some(StrandCx {
+        file,
+        ast: s,
+        id: id.clone(),
+        full: crate::layout::sym(&full),
+        fields,
+        consts,
+        needs,
+        gives,
+        callables,
+        acts: BTreeSet::new(),
+        writes: BTreeSet::new(),
+    });
+
+    // 织入体。
+    let weave_name = format!("{}.weave", crate::layout::sym(&full));
+    let empty = Block { stmts: Vec::new(), pos: s.name.pos };
+    let weave_body = s.members.iter().find_map(|m| if let MemberKind::Weave(b) = &m.kind { Some(b) } else { None }).unwrap_or(&empty);
+    let init: Vec<(String, &ast::Expr, Ty)> = field_list.iter().map(|(n, t, e)| (n.clone(), *e, t.clone())).collect();
+    let weave_frame = lower_step(cx, &weave_name, weave_body, &init);
+
+    // during。
+    let mut durings_src = Vec::new();
+    for m in &s.members {
+        if let MemberKind::During(d) = &m.kind {
+            let p = vec![d.dep.name.clone()];
+            durings_src.push((p.clone(), &d.body));
+            collect_durings(&d.body, &p, &mut durings_src);
+        }
+    }
+    let mut durings = Vec::new();
+    for (path, body) in durings_src {
+        let fname = format!("{}.during.{}", crate::layout::sym(&full), path.join("."));
+        let frame = lower_step(cx, &fname, body, &[]);
+        durings.push(x_xir::During { path, func: fname, frame, pos: x_xir::Pos::default() });
+    }
+
+    // 工具。
+    let mut tools = Vec::new();
+    let mut tool_types = Vec::new();
+    for (i, m) in s.members.iter().enumerate() {
+        match &m.kind {
+            MemberKind::Tool(t) => {
+                let sig = cx.tys.q.member_sig(file, &m.kind);
+                let params = sig.params.iter().map(|(n, t)| (n.clone(), cx.tys.canon(t))).collect();
+                tool_types.extend(sig.params.iter().map(|(_, t)| t.clone()));
+                tool_types.push(sig.ret.clone());
+                let imp = if matches!(sig.ret, Ty::Preview(_)) {
+                    x_xir::ToolImpl::Preview { draft: cx.want(Job::Draft { idx: i }), apply: cx.want(Job::Apply { idx: i }) }
+                } else {
+                    x_xir::ToolImpl::Entry(cx.want(Job::Entry { idx: i }))
+                };
+                tools.push(x_xir::Tool { name: t.name.name.clone(), params, ret: cx.tys.canon(&sig.ret), imp, pos: x_xir::Pos::default() });
+            }
+            MemberKind::Migrate(_) => {
+                // 换线时的交接在 XIR v0.2 规定，v0.1 的镜像里没有 migrate。
+            }
+            // 没有被用到的成员也降级：早点发现不支持的写法。
+            MemberKind::Fn(_) | MemberKind::Act(_) if cx.tys.q.member_sig(file, &m.kind).generics.is_empty() => {
+                cx.want(Job::Member { idx: i });
+                if matches!(m.kind, MemberKind::Act(_)) {
+                    cx.want(Job::MemberBwd { idx: i });
+                }
+            }
+            _ => {}
+        }
+    }
+    drain(cx);
+
+    // 接口、膜、类型表。
+    let mut sig_types: Vec<Ty> = tool_types;
+    let mut needs_out = Vec::new();
+    let mut ifaces: BTreeMap<String, x_xir::Iface> = BTreeMap::new();
+    let mut membranes: BTreeMap<String, x_xir::Membrane> = BTreeMap::new();
+    for (key, t, major, optional, _pos) in &need_decls {
+        match t {
+            Ty::Iface(iid) => {
+                let name = cx.tys.full(iid);
+                iface_decl(cx, iid, *major, &mut ifaces, &mut sig_types);
+                needs_out.push(x_xir::Need { key: key.clone(), target: name, major: *major as u32, membrane: false, optional: *optional, pos: x_xir::Pos::default() });
+            }
+            Ty::Membrane(mid) => {
+                let name = cx.tys.full(mid);
+                membrane_decl(cx, mid, *major, &mut membranes, &mut sig_types);
+                needs_out.push(x_xir::Need { key: key.clone(), target: name, major: *major as u32, membrane: true, optional: *optional, pos: x_xir::Pos::default() });
+            }
+            _ => {}
+        }
+    }
+    let mut gives_out = Vec::new();
+    for (key, t, major, _pos) in &give_decls {
+        if let Ty::Iface(iid) = t {
+            iface_decl(cx, iid, *major, &mut ifaces, &mut sig_types);
+            gives_out.push(x_xir::Give { key: key.clone(), iface: cx.tys.full(iid), major: *major as u32, pos: x_xir::Pos::default() });
+        }
+    }
+    let types = type_table(cx, &sig_types);
+    let st = cx.st.take().expect("刚设置过");
+    let kr = |(k, n): (String, String)| x_xir::KeyRef { key: k, name: n, pos: x_xir::Pos::default() };
+    cx.unit.types = types;
+    cx.unit.ifaces = ifaces.into_values().collect();
+    cx.unit.membranes = membranes.into_values().collect();
+    cx.unit.strand = Some(x_xir::Strand {
+        name: full,
+        version: s.version as u32,
+        state: x_xir::Frame { size: up(state.size, state.align.max(1)), align: state.align.max(1) },
+        needs: needs_out,
+        gives: gives_out,
+        weave: Some(x_xir::Step { func: weave_name, frame: weave_frame, pos: x_xir::Pos::default() }),
+        durings,
+        tools,
+        acts: st.acts.into_iter().map(kr).collect(),
+        writes: st.writes.into_iter().map(kr).collect(),
+        pos: x_xir::Pos::default(),
+    });
+}
+
+fn iface_decl(cx: &mut Cx, iid: &TypeId, major: u64, out: &mut BTreeMap<String, x_xir::Iface>, types: &mut Vec<Ty>) {
+    let name = cx.tys.full(iid);
+    if out.contains_key(&name) {
+        return;
+    }
+    let mut members = Vec::new();
+    for (n, sig) in cx.tys.q.iface_members(iid) {
+        types.extend(sig.params.iter().map(|(_, t)| t.clone()));
+        types.push(sig.ret.clone());
+        members.push(x_xir::IfaceMember {
+            kind: if sig.act { x_xir::MemberKind::Act } else { x_xir::MemberKind::Fn },
+            name: n,
+            params: sig.params.iter().map(|(p, t)| (p.clone(), cx.tys.canon(t))).collect(),
+            ret: cx.tys.canon(&sig.ret),
+            pay: sig.pay,
+            fire: sig.fire,
+            commutes: sig.commutes,
+            pos: x_xir::Pos::default(),
+        });
+    }
+    out.insert(name.clone(), x_xir::Iface { name, major: major as u32, members, pos: x_xir::Pos::default() });
+}
+
+fn membrane_decl(cx: &mut Cx, mid: &TypeId, major: u64, out: &mut BTreeMap<String, x_xir::Membrane>, types: &mut Vec<Ty>) {
+    let name = cx.tys.full(mid);
+    if out.contains_key(&name) {
+        return;
+    }
+    let Some(d) = cx.tys.q.def(mid.m, &mid.name) else { return };
+    let ItemKind::Membrane(mb) = cx.tys.q.item(&d) else { return };
+    let mut fields = Vec::new();
+    for f in &mb.fields {
+        let t = cx.tys.q.conv(d.file, &f.ty, &[]);
+        types.push(t.clone());
+        let offset = crate::expr::parse_int(&f.offset).unwrap_or(0) as u64;
+        let access = match f.access {
+            ast::Access::Read => x_xir::Access::Read,
+            ast::Access::Write => x_xir::Access::Write,
+            ast::Access::WriteLayered => x_xir::Access::WriteLayered,
+        };
+        fields.push(x_xir::MembraneField { name: f.name.name.clone(), ty: cx.tys.canon(&t), offset, access, pos: x_xir::Pos::default() });
+    }
+    out.insert(name.clone(), x_xir::Membrane { name, major: major as u32, source: mb.source.clone(), fields, pos: x_xir::Pos::default() });
+}
+
+/// 类型表：签名里出现的自己定义的类型，以及它们里面用到的自己定义的类型。
+fn type_table(cx: &mut Cx, roots: &[Ty]) -> Vec<x_xir::TypeDecl> {
+    let mut seen: BTreeMap<String, x_xir::TypeDecl> = BTreeMap::new();
+    let mut stack: Vec<Ty> = roots.to_vec();
+    while let Some(t) = stack.pop() {
+        match &t {
+            Ty::List(x) | Ty::Opt(x) | Ty::Preview(x) | Ty::Range(x) => stack.push((**x).clone()),
+            Ty::Map(a, b) | Ty::Res(a, b) => {
+                stack.push((**a).clone());
+                stack.push((**b).clone());
+            }
+            Ty::Union(xs) => stack.extend(xs.iter().cloned()),
+            Ty::Anon(fs) => stack.extend(fs.iter().map(|(_, x)| x.clone())),
+            Ty::Adt(id, args) => {
+                let name = cx.tys.canon(&t);
+                if seen.contains_key(&name) {
+                    continue;
+                }
+                stack.extend(args.iter().cloned());
+                let kind = match cx.tys.q.kind(id) {
+                    Some(DefKind::Distinct) => {
+                        let b = cx.tys.q.distinct_base(id);
+                        stack.push(b.clone());
+                        x_xir::TypeKind::Distinct { base: cx.tys.canon(&b) }
+                    }
+                    _ => {
+                        let info = cx.tys.info(&t);
+                        let fl = |cx: &mut Cx, f: &crate::layout::Field| x_xir::FieldLayout { name: f.name.clone(), ty: cx.tys.canon(&f.ty), offset: f.off };
+                        match info.shape.clone() {
+                            Shape::Record(fs) => {
+                                stack.extend(fs.iter().map(|f| f.ty.clone()));
+                                x_xir::TypeKind::Record { size: info.size(), align: info.align(), fields: fs.iter().map(|f| fl(cx, f)).collect() }
+                            }
+                            Shape::Tagged { variants, .. } => {
+                                let mut vs = Vec::new();
+                                for (n, fs) in &variants {
+                                    stack.extend(fs.iter().map(|f| f.ty.clone()));
+                                    vs.push(x_xir::Variant { name: n.clone(), fields: fs.iter().map(|f| fl(cx, f)).collect() });
+                                }
+                                x_xir::TypeKind::Choice { size: info.size(), align: info.align(), variants: vs }
+                            }
+                            _ => continue,
+                        }
+                    }
+                };
+                seen.insert(name.clone(), x_xir::TypeDecl { name, kind, pos: x_xir::Pos::default() });
+            }
+            _ => {}
+        }
+    }
+    seen.into_values().collect()
+}
