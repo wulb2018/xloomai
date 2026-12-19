@@ -1,0 +1,5 @@
+// case: 依赖的包里的函数也会被复制进线单元
+// stage: lower
+// expect: ok
+pack app @0.1.0
+depend lib from path "libs/lib"

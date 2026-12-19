@@ -1,0 +1,4 @@
+// case: 包里的模块互相 use，线用到别的模块的函数
+// stage: lower
+// expect: ok
+pack demo @0.1.0

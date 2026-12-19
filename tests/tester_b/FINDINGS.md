@@ -19,3 +19,12 @@
 - 实际：检查 `with-pack-error/a.x` 时，除了 `a.x` 和 `b.x` 的 X0102，还报了 `x.pack:5` 的 X0150
 - 复现：cargo run -p x -- check tests/tester_b/cases/m2/e14-cli/with-pack-error/a.x
 - 状态：已按答疑更正。modules.md 第 6 节改为：检查单个文件时，`x.pack` 的错误也要报告。测试已改为要求 X0150
+
+## F-B-003　单文件模块名里的数字开头或连字符写进类型全名后，XIR 校验失败
+
+- 用例：cases/m3/l03-data/013-tool-type.x、cases/m3/l03-data/9digit.x、cases/m3/l03-data/hyphen-type.x
+- 范围条目：L3、L8
+- 期望：降级生成的线单元通过 XIR 校验，并且打印后再读入不变。xir.md 3.4 规定自己定义的类型写成模块全名加类型名；单文件模块的全名是文件名去掉 `.x`。范围文件写明单文件用例的模块名就是文件名，例如 `003-bad`
+- 实际：工具返回 `Point` 时，类型表和工具签名写出了模块全名，但校验按标识符读类型名。`013-tool-type.Point` 报 ``013` 不是类型名`；`9digit.Point` 报 ``9digit.Point` 不是类型名`；`hyphen-type.Point` 报在第 7 个字符处多出了内容。三份打印后再读入都失败。包模块名是 `snake_case` 时（`014-pack-type`）可以通过
+- 复现：cargo run -p x -- cases tests/tester_b/cases/m3/l03-data/013-tool-type.x
+- 状态：待修

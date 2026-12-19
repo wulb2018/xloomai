@@ -1,0 +1,3 @@
+fn add(a: I64, b: I64) -> I64 {
+    return a + b
+}
