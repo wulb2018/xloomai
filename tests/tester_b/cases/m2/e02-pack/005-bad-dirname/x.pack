@@ -1,0 +1,3 @@
+// case: 模块目录名不是 snake_case
+// stage: names
+pack app @1.0.0

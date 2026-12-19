@@ -1,0 +1,3 @@
+// expect: error X0151 @ 3
+pack lib @1.0.0
+depend app from path "../.."

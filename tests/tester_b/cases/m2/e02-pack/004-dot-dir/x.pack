@@ -1,0 +1,3 @@
+// case: 以点开头的目录不算模块
+// stage: names
+pack app @1.0.0

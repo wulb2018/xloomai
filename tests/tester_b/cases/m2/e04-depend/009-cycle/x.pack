@@ -1,0 +1,5 @@
+// case: 两个包互相依赖
+// stage: names
+// expect: error X0152 @ 5
+pack app @1.0.0
+depend lib from path "libs/lib"

@@ -1,0 +1,4 @@
+// case: 不同的顶层名字、不同的测试说明可以共存
+// stage: names
+// expect: ok
+pack app @1.0.0

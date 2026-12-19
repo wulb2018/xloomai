@@ -1,0 +1,5 @@
+// case: path 依赖版本满足时可以 use
+// stage: names
+// expect: ok
+pack app @1.0.0
+depend widgets @1.2 from path "libs/widgets"

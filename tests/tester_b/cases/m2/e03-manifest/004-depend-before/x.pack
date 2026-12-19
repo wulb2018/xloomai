@@ -1,0 +1,6 @@
+// case: depend 写在 pack 之前
+// stage: names
+// expect: error X0150 @ 5
+// expect: error X0150 @ 6
+depend widgets from path "libs/widgets"
+pack app @1.0.0

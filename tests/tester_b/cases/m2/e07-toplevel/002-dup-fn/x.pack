@@ -1,0 +1,3 @@
+// case: 同一模块两个文件里的顶层声明同名
+// stage: names
+pack app @1.0.0

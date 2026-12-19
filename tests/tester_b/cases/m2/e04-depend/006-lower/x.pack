@@ -1,0 +1,5 @@
+// case: 依赖的版本低于要求
+// stage: names
+// expect: error X0151 @ 5
+pack app @1.0.0
+depend widgets @1.5 from path "libs/widgets"

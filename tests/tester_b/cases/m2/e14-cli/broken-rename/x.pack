@@ -1,0 +1,3 @@
+// case: 改坏名字之后检查不能崩溃
+// stage: names
+pack demo @0.1.0

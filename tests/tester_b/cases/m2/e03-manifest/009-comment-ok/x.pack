@@ -1,0 +1,6 @@
+// case: 独占一行的注释不报错
+// stage: names
+// expect: ok
+// 写在 pack 前面
+pack app @1.0.0
+// 写在 pack 后面

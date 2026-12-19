@@ -1,0 +1,6 @@
+// case: 同一个依赖写了两次
+// stage: names
+// expect: error X0150 @ 6
+pack app @1.0.0
+depend widgets from path "libs/widgets"
+depend widgets from path "libs/widgets"

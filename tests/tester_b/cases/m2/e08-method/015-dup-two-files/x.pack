@@ -1,0 +1,3 @@
+// case: 同一个类型上两个文件里的方法重名
+// stage: names
+pack demo @0.1.0

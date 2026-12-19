@@ -1,0 +1,3 @@
+// case: 复制一行之后检查不能崩溃
+// stage: names
+pack demo @0.1.0

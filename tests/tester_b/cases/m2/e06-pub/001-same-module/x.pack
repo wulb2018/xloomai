@@ -1,0 +1,4 @@
+// case: 同模块内不写 pub 也能用函数、类型、常量和类型上的函数
+// stage: names
+// expect: ok
+pack app @1.0.0

@@ -1,0 +1,3 @@
+// case: 给别的模块的类型加方法
+// stage: names
+pack demo @0.1.0

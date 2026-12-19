@@ -1,0 +1,3 @@
+// case: 子目录里另有 x.pack 时，外面的包看不见它
+// stage: names
+pack app @1.0.0

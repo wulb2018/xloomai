@@ -1,0 +1,4 @@
+// case: 模块.类型能找到
+// stage: names
+// expect: ok
+pack demo @0.1.0

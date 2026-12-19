@@ -1,0 +1,5 @@
+// case: 主版本号为 0 时次版本号不同
+// stage: names
+// expect: error X0151 @ 5
+pack app @1.0.0
+depend widgets @0.1 from path "libs/widgets"

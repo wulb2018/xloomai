@@ -1,0 +1,5 @@
+// case: 依赖的包本身有错误
+// stage: names
+// expect: error X0151 @ 5
+pack app @1.0.0
+depend widgets from path "libs/widgets"

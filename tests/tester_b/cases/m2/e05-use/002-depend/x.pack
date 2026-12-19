@@ -1,0 +1,5 @@
+// case: use 依赖的包名
+// stage: names
+// expect: ok
+pack app @1.0.0
+depend widgets from path "libs/widgets"

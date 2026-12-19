@@ -1,0 +1,3 @@
+// case: 单个文件和整个目录报告的范围不同
+// stage: names
+pack demo @0.1.0

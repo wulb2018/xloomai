@@ -1,0 +1,3 @@
+// case: 别的模块使用没写 pub 的常量
+// stage: names
+pack app @1.0.0

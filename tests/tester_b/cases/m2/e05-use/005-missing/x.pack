@@ -1,0 +1,3 @@
+// case: use 找不到的模块
+// stage: names
+pack app @1.0.0

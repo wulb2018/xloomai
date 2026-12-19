@@ -1,0 +1,5 @@
+// case: 检查目录时包含清单错误
+// stage: names
+// expect: error X0150 @ 5
+pack demo @0.1.0
+not_a_pack_line

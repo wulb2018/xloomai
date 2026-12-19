@@ -1,0 +1,5 @@
+// case: 包不能依赖自己
+// stage: names
+// expect: error X0150 @ 5
+pack app @1.0.0
+depend app from path "libs/app"

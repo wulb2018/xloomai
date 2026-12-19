@@ -1,0 +1,5 @@
+// case: 文档注释写在 pack 之后不报错
+// stage: names
+// expect: ok
+pack app @1.0.0
+/// 一个空的应用包。

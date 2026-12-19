@@ -1,0 +1,3 @@
+// case: 别的模块调用没写 pub 的类型上的函数
+// stage: names
+pack app @1.0.0

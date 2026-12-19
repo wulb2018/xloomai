@@ -1,0 +1,5 @@
+// case: 主版本号为 0 且次版本号相同、修订更高时可以 use
+// stage: names
+// expect: ok
+pack app @1.0.0
+depend widgets @0.1 from path "libs/widgets"

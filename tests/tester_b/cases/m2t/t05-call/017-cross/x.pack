@@ -1,0 +1,3 @@
+// case: 跨模块调用也检查参数类型
+// stage: types
+pack demo @0.1.0

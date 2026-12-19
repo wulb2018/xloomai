@@ -1,0 +1,3 @@
+// case: 模块里没有这个名字
+// stage: names
+pack demo @0.1.0

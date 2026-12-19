@@ -1,0 +1,4 @@
+// case: 包名不是 snake_case
+// stage: names
+// expect: error X0150 @ 4
+pack BadName @1.0.0

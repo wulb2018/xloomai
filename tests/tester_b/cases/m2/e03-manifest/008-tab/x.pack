@@ -1,0 +1,5 @@
+// case: 包清单的行里有制表符
+// stage: names
+// expect: error X0150 @ 5
+pack app @1.0.0
+not	here

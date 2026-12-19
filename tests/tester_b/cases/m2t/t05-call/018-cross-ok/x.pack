@@ -1,0 +1,4 @@
+// case: 跨模块调用类型相符
+// stage: types
+// expect: ok
+pack demo @0.1.0

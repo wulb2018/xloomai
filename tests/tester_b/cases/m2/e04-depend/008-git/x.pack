@@ -1,0 +1,5 @@
+// case: from git 的依赖目前不能使用
+// stage: names
+// expect: error X0151 @ 5
+pack app @1.0.0
+depend widgets from git "https://example.com/widgets.git"

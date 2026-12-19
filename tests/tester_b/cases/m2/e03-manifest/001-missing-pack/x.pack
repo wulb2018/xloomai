@@ -1,0 +1,3 @@
+// case: 包清单缺少 pack 行
+// stage: names
+// expect: error X0150 @ 1

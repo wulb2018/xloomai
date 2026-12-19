@@ -1,0 +1,4 @@
+// case: 测试文件能用本模块没写 pub 的声明
+// stage: names
+// expect: ok
+pack app @1.0.0
