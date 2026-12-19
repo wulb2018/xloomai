@@ -41,3 +41,21 @@
 - 实际：同时报了 `5:15: X0002` 和 `5:16: X0003`
 - 复现：`cargo run -p x -- check tests/tester_a/cases/m1/a07-char/005-unknown-escape.x`
 - 状态：已修复
+
+## F-A-005　嵌套 `during` 块使用外层 `during` 块的局部变量时报 `X1101`
+
+- 用例：cases/m3/l10-state-machine/003-nested-during-captures-outer-local.x
+- 范围条目：L10
+- 期望：源码已通过 `x check`（语法、名字、类型全部合法），降级应正常通过并生成合法 XIR（不属于 `spec/xir.md` 12.5 列出的不支持写法）
+- 实际：第 22 行报 `X1101 降级暂不支持：名字 'v'（标准库还没有实现）`
+- 复现：`cargo run -p x -- cases tests/tester_a/cases/m3/l10-state-machine/003-nested-during-captures-outer-local.x`
+- 状态：待修
+
+## F-A-006　单文件用例文件名（数字开头/含 `-`）降级自定义类型时生成非法 XIR 类型名（`X1001`）
+
+- 用例：cases/m3/l09-strand-header/001-state-deps-tools-and-types.x、cases/m3/l12-act-undo-fire/002-do-undo-fire-and-quiet.x、cases/m3/l13-together-pay-trial/001-together-record-and-for.x、cases/m3/l13-together-pay-trial/002-pay-and-trial-in-fn-and-weave.x
+- 范围条目：L9、L12、L13
+- 期望：按 `tests/README.md` 命名规范编写的单文件用例（如 `001-foo.x`）在降级自定义 `record`/`choice` 时，生成的 XIR 单元应能通过 `x xir` 校验和打印往返
+- 实际：函数名已将 `-` 转写为 `_2d_`，但类型表和接口/工具签名里的自定义类型全名仍原样输出 `001-state-deps-tools-and-types.Inner`，导致 `x xir` 报错 `X1001 类型 '001-state-deps-tools-and-types.Inner' 写错了：'001' 不是类型名`
+- 复现：`cargo run -p x -- cases tests/tester_a/cases/m3/l09-strand-header/001-state-deps-tools-and-types.x`
+- 状态：待修
