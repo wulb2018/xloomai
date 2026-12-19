@@ -1,0 +1,17 @@
+// case: 无结果指令 store 写了结果变量报 X1005
+// stage: xir
+// expect: error X1005
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    v2 = store v1, v0, 0
+    return v1
+}

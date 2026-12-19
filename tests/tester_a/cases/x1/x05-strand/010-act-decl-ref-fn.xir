@@ -1,0 +1,22 @@
+// case: 头部 act 声明引用接口的 fn 成员报 X1011
+// stage: xir
+// expect: error X1011
+xir 0.1
+unit "m.S"
+
+iface "m.Api" @1 {
+    fn f() -> "Unit"
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    need k "m.Api" @1
+    weave @m.S.weave frame 4 align 4
+    act k.f
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

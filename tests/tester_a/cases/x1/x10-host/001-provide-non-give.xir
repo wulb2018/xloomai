@@ -1,0 +1,17 @@
+// case: host.provide 的键不是 give 报 X1003
+// stage: xir
+// expect: error X1003
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    host.provide missing, v0
+    v1 = iconst.i32 0
+    return v1
+}

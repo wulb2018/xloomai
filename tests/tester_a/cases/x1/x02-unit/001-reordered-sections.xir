@@ -1,0 +1,19 @@
+// case: 各部分顺序不限（函数在前、线在中间、数据在后）
+// stage: xir
+// expect: ok
+xir 0.1
+unit "m.S"
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = data @m.msg
+    v2 = iconst.i32 0
+    return v2
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+data @m.msg = "ok"

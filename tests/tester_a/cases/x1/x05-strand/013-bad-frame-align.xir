@@ -1,0 +1,16 @@
+// case: 帧对齐不是 2 的幂报 X1010
+// stage: xir
+// expect: error X1010
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 6 align 3
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

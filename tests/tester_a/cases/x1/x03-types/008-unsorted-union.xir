@@ -1,0 +1,28 @@
+// case: Result 错误并集未按规范文本排序报 X1001
+// stage: xir
+// expect: error X1001
+xir 0.1
+unit "m.S"
+
+type "m.A" choice size 4 align 4 {
+    a
+}
+
+type "m.B" choice size 4 align 4 {
+    b
+}
+
+iface "m.Api" @1 {
+    fn get() -> "Result[I64, m.B | m.A]"
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

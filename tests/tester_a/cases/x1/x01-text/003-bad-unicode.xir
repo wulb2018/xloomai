@@ -1,0 +1,6 @@
+// case: 超出范围的 Unicode 转义 \u{110000} 报 X1001
+// stage: xir
+// expect: error X1001 @ 6
+xir 0.1
+unit "m.S"
+data @s = "\u{110000}"

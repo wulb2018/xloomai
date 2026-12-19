@@ -1,0 +1,6 @@
+// case: 单元里没有 strand 报 X1011
+// stage: xir
+// expect: error X1011
+xir 0.1
+unit "m.S"
+data @m.a = "hi"

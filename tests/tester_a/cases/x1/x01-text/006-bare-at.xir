@@ -1,0 +1,6 @@
+// case: @ 后面没有名字报 X1001
+// stage: xir
+// expect: error X1001 @ 6
+xir 0.1
+unit "m.S"
+data @ = "a"

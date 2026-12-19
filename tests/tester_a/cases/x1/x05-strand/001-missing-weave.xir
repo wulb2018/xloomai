@@ -1,0 +1,9 @@
+// case: 线缺少 weave 报 X1011
+// stage: xir
+// expect: error X1011
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+}

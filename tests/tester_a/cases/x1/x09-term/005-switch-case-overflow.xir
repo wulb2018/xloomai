@@ -1,0 +1,19 @@
+// case: switch 分支值装不进 i8 报 X1012
+// stage: xir
+// expect: error X1012
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i8 0
+    switch v1, def, [300: def]
+def:
+    v2 = iconst.i32 0
+    return v2
+}

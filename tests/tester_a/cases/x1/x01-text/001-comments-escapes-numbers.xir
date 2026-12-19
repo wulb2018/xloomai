@@ -1,0 +1,21 @@
+// case: 注释、空行、缩进、字符串转义与各类数字格式
+// stage: xir
+// expect: ok
+xir 0.1
+unit "m.S"
+
+data @s.esc = "a\\b\"c\nd\te\rf\0g\u{41}\u{1F600}"
+
+  strand "m.S" @1 {
+      state size 0 align 1
+      weave @m.S.weave frame 4 align 4
+  }
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i64 1_000_000
+    v2 = iconst.i64 0x1f_ff
+    v3 = iconst.i64 -42
+    v4 = iconst.i32 0
+    return v4
+}

@@ -1,0 +1,18 @@
+// case: iadd 两边整数类型不同报 X1004
+// stage: xir
+// expect: error X1004
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 1
+    v2 = iconst.i64 2
+    v3 = iadd v1, v2
+    return v1
+}

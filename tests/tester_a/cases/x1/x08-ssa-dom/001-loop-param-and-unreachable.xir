@@ -1,0 +1,29 @@
+// case: 循环块参数传值与不可达块不检查支配关系均合法
+// stage: xir
+// expect: ok
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    jump loop(v1)
+loop(v2: i32):
+    v3 = iconst.i32 3
+    v4 = icmp.slt v2, v3
+    brif v4, step_b, done
+step_b:
+    v5 = iconst.i32 1
+    v6 = iadd v2, v5
+    jump loop(v6)
+done:
+    return v1
+dead:
+    v7 = iadd v5, v5
+    return v7
+}

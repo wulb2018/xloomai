@@ -1,0 +1,16 @@
+// case: weave 引用的函数不是 step 种类报 X1008
+// stage: xir
+// expect: error X1008
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.bad frame 4 align 4
+}
+
+func @m.S.bad(ptr, ptr, ptr) -> (i32) entry {
+b0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = iconst.i32 0
+    return v3
+}

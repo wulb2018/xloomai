@@ -1,0 +1,41 @@
+// case: 合法的 record、choice、distinct、经 List 间接自引用与内置类型组合
+// stage: xir
+// expect: ok
+xir 0.1
+unit "m.S"
+
+type "m.ErrA" choice size 4 align 4 {
+    bad
+}
+
+type "m.ErrB" choice size 4 align 4 {
+    timeout
+}
+
+type "m.Node" record size 16 align 8 {
+    val: "I64" @0
+    children: "List[m.Node]" @8
+}
+
+type "m.Tag" distinct "U32"
+
+type "m.Packet" record size 24 align 8 {
+    tag: "m.Tag" @0
+    meta: "Map[String, I64]" @8
+    opt: "Option[U8]" @16
+}
+
+iface "m.Api" @1 {
+    fn fetch() -> "Result[m.Packet, m.ErrA | m.ErrB]"
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

@@ -1,0 +1,22 @@
+// case: switch 分支值重复报 X1002
+// stage: xir
+// expect: error X1002
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    switch v1, def, [0: a, 0: b]
+a:
+    return v1
+b:
+    return v1
+def:
+    return v1
+}

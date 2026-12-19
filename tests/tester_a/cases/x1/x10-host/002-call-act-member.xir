@@ -1,0 +1,22 @@
+// case: host.call 调用接口的 act 成员报 X1004
+// stage: xir
+// expect: error X1004
+xir 0.1
+unit "m.S"
+
+iface "m.Api" @1 {
+    act do_it() -> "Unit"
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    need k "m.Api" @1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = null
+    v2 = host.call k.do_it, v1, v1
+    return v2
+}

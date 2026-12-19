@@ -1,0 +1,19 @@
+// case: 类型表里类型重名报 X1002
+// stage: xir
+// expect: error X1002
+xir 0.1
+unit "m.S"
+
+type "m.A" distinct "I64"
+type "m.A" distinct "U64"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

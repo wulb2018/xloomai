@@ -1,0 +1,23 @@
+// case: 头部 act 声明用在膜依赖上报 X1004
+// stage: xir
+// expect: error X1004
+xir 0.1
+unit "m.S"
+
+membrane "m.Mem" @1 {
+    from shared "Local\\m"
+    field mode: "U8" at 0x00 write
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    need eng membrane "m.Mem" @1
+    weave @m.S.weave frame 4 align 4
+    act eng.mode
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

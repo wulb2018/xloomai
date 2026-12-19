@@ -1,0 +1,20 @@
+// case: 接口成员参数重名报 X1002
+// stage: xir
+// expect: error X1002
+xir 0.1
+unit "m.S"
+
+iface "m.Api" @1 {
+    fn f(x: "I64", x: "I64") -> "Unit"
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

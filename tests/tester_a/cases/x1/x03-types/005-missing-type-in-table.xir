@@ -1,0 +1,20 @@
+// case: 接口签名引用的自定义类型不在类型表里报 X1010
+// stage: xir
+// expect: error X1010
+xir 0.1
+unit "m.S"
+
+iface "m.Api" @1 {
+    fn get() -> "m.Unknown"
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

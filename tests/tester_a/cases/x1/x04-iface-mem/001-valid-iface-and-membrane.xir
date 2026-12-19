@@ -1,0 +1,29 @@
+// case: 合法的接口与膜定义
+// stage: xir
+// expect: ok
+xir 0.1
+unit "m.S"
+
+iface "m.Api" @1 {
+    fn read(id: "I64") -> "String"
+    fn send(msg: "String") -> "Unit" uses fire
+    act mark(k: "String") -> "I64" commutes
+}
+
+membrane "m.Mem" @1 {
+    from shared "Local\\m_mem"
+    field fps: "F32" at 0x00 read
+    field mode: "U8" at 0x04 write
+    field gain: "F32" at 0x08 write layered
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

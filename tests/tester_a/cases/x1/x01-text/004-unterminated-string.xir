@@ -1,0 +1,6 @@
+// case: 未关闭的字符串报 X1001
+// stage: xir
+// expect: error X1001 @ 6
+xir 0.1
+unit "m.S"
+data @s = "abc

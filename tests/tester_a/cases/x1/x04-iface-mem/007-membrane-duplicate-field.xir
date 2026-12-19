@@ -1,0 +1,22 @@
+// case: 膜字段重名报 X1002
+// stage: xir
+// expect: error X1002
+xir 0.1
+unit "m.S"
+
+membrane "m.Mem" @1 {
+    from shared "Local\\m"
+    field fps: "F32" at 0x00 read
+    field fps: "F32" at 0x04 read
+}
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
