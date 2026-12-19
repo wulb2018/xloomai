@@ -9,6 +9,8 @@
 //! - 激活是同步调用线的 `activate`；它经 HostApi 做的每件事都登记进累加器。
 //!   失败时按论文 4.4 节"Failure"扩展回滚已做的部分，线进入 Failed。
 
+mod scopes;
+
 use crate::desk::{CommitError, Desk, Permit, Preview};
 use crate::guard::{self, Fault};
 use crate::iface::{self, IfaceInfo};
@@ -18,6 +20,7 @@ use crate::region::Region;
 use crate::sync::{Locked, OrchLock};
 use crate::tools::{CallError, ToolRef, ToolTable};
 use crate::wake::{self, Wakeups};
+use crate::{Context, Owner, Plan};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::Path;
@@ -45,6 +48,19 @@ pub enum State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    Drift {
+        id: StrandId,
+        field: String,
+    },
+    During {
+        id: StrandId,
+        path: Vec<String>,
+        entered: bool,
+    },
+    Fired {
+        id: StrandId,
+        sequence: u64,
+    },
     Inserted {
         id: StrandId,
         name: String,
@@ -120,24 +136,37 @@ pub enum Event {
 }
 
 enum Inverse {
-    Host(Effects),
+    Host {
+        scope: Option<usize>,
+        effects: Effects,
+    },
     Withdraw(String),
     Tool(String),
-    Custom { f: InverseFn, data: *mut c_void },
+    Custom {
+        f: InverseFn,
+        data: *mut c_void,
+    },
 }
 
+#[derive(Clone)]
 struct Need {
     key: String,
     optional: bool,
     iface: IfaceInfo,
 }
 
+#[derive(Clone)]
 struct Give {
     key: String,
     iface: IfaceInfo,
 }
 
 struct Strand {
+    plan: Arc<Plan>,
+    memory: Arc<Mutex<Owner>>,
+    bindings: BTreeMap<usize, Vec<StrandId>>,
+    running: Option<scopes::Running>,
+    quiet: BTreeMap<u64, x_execution::Deferred>,
     name: String,
     lib: Option<Image>,
     desc: *const StrandDesc,
@@ -174,7 +203,7 @@ struct Inner {
 /// （退役全部新成员，等它们拆完，再把旧镜像重新插入）。
 struct Txn {
     members: Vec<StrandId>,
-    fallbacks: Vec<Image>,
+    fallbacks: Vec<(Image, Header, Arc<Plan>)>,
     rolling_back: bool,
 }
 
@@ -184,11 +213,16 @@ unsafe impl Send for Txn {}
 /// 事务里的一项变更。
 pub enum Change<'a> {
     Insert(&'a Path),
+    InsertWith(&'a Path, &'a Plan),
+    ReplaceWith(StrandId, &'a Path, &'a Plan),
     Replace(StrandId, &'a Path),
     Retire(StrandId),
 }
 
 enum Step {
+    Enter(StrandId, usize, Vec<StrandId>),
+    Exit(StrandId, usize),
+    Resume(StrandId),
     Leave(StrandId),
     Unload(StrandId),
     Begin(StrandId, BTreeMap<String, StrandId>),
@@ -215,6 +249,10 @@ impl Inner {
         }
         let mut view = BTreeMap::new();
         for n in &f.needs {
+            // 由 during 管理的可选端口不交给主织入体，避免它持有过期的裸指针。
+            if n.optional && f.plan.during.iter().any(|d| d.path.contains(&n.key)) {
+                continue;
+            }
             match self.provider_of(&n.key, id) {
                 Some(p) => {
                     view.insert(n.key.clone(), p);
@@ -230,9 +268,11 @@ impl Inner {
     fn relied(&self, id: StrandId) -> bool {
         self.strands.iter().any(|(gid, g)| {
             *gid != id
-                && g.committed
+                && (g
+                    .committed
                     .as_ref()
                     .is_some_and(|c| c.values().any(|p| *p == id))
+                    || g.bindings.values().any(|ids| ids.contains(&id)))
         })
     }
 
@@ -248,6 +288,9 @@ impl Inner {
                 });
             }
         }
+        if let Some(exit) = self.next_exit() {
+            return Some(exit);
+        }
         for (id, f) in &self.strands {
             if f.state == State::Unloading && !self.relied(*id) {
                 return Some(Step::Unload(*id));
@@ -256,14 +299,20 @@ impl Inner {
         for (id, f) in &self.strands {
             if f.state == State::Inactive {
                 if let Some(view) = self.target(*id) {
-                    return Some(Step::Begin(*id, view));
+                    if self.available(view.values()) {
+                        return Some(Step::Begin(*id, view));
+                    }
                 }
             }
         }
         let runnable: Vec<StrandId> = self
             .strands
             .iter()
-            .filter(|(_, f)| f.state == State::Loading && !f.pending)
+            .filter(|(_, f)| {
+                f.state == State::Loading
+                    && !f.pending
+                    && self.available(f.committed.as_ref().unwrap().values())
+            })
             .map(|(id, _)| *id)
             .collect();
         if !runnable.is_empty() {
@@ -274,7 +323,7 @@ impl Inner {
                 return Some(Step::Remove(*id));
             }
         }
-        None
+        self.next_entry()
     }
 
     fn name(&self, id: StrandId) -> String {
@@ -284,36 +333,74 @@ impl Inner {
             .unwrap_or_default()
     }
 
-    /// O-Insert 的装配期检查：提供不相交、接口兼容、无环。
-    /// `except`：热替换时被换下的旧线，不参与比对。
-    fn admit(
-        &self,
-        name: &str,
-        needs: &[Need],
-        gives: &[Give],
-        except: Option<StrandId>,
-    ) -> Result<(), String> {
-        self.admit_set(
-            &[Node { name, needs, gives }],
-            &except.into_iter().collect(),
-        )
+    // 等待异步事务时也要保留回滚空间，避免后到的线抢占旧版本的键和字段。
+    fn admit_set(&self, new: &[Node], removed: &HashSet<StrandId>) -> Result<(), String> {
+        self.admit_final(new, removed)?;
+        for txn in &self.txns {
+            let mut absent = removed.clone();
+            absent.extend(&txn.members);
+            let mut restored = new.to_vec();
+            restored.extend(txn.fallbacks.iter().map(|(_, h, plan)| h.node(plan)));
+            self.admit_final(&restored, &absent)?;
+        }
+        Ok(())
     }
 
     /// 检查一组变更之后的**最终配置**：现有线去掉 `removed`，加上 `new`。
-    /// 只检查涉及新线的关系——现有线之间的关系在它们各自插入时已经检查过。
-    fn admit_set(&self, new: &[Node], removed: &HashSet<StrandId>) -> Result<(), String> {
+    /// 端口、环和字段只需检查涉及新线的关系。act 还要检查由新线引入的别名。
+    fn admit_final(&self, new: &[Node], removed: &HashSet<StrandId>) -> Result<(), String> {
         let old: Vec<Node> = self
             .strands
             .iter()
             .filter(|(id, _)| !removed.contains(id))
             .map(|(_, f)| Node {
                 name: &f.name,
+                plan: &f.plan,
                 needs: &f.needs,
                 gives: &f.gives,
             })
             .collect();
         let all: Vec<&Node> = old.iter().chain(new.iter()).collect();
+        let provider = |key: &str| {
+            all.iter()
+                .position(|b| b.gives.iter().any(|g| g.key == key))
+        };
+        // 同一提供线可以给出多个键。提供方晚到时也要重新核对已有消费者。
+        for (i, a) in all
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.plan.acts.is_empty())
+        {
+            for act in &a.plan.acts {
+                if !a.keys().any(|k| k == &act.provider) {
+                    return Err(format!("{} 未声明 act 的依赖 {}", a.name, act.provider));
+                }
+                for b in &all[..i] {
+                    for other in &b.plan.acts {
+                        let same = act.provider == other.provider
+                            || provider(&act.provider)
+                                .is_some_and(|p| Some(p) == provider(&other.provider));
+                        if !same {
+                            continue;
+                        }
+                        if act.name == other.name && act.commutes != other.commutes {
+                            return Err(format!(
+                                "{}.{} 的 commutes 声明不一致",
+                                act.provider, act.name
+                            ));
+                        }
+                        if !act.commutes && !other.commutes {
+                            return Err(format!(
+                                "X0821：{} 和 {} 不能同时独占提供方 {} 的 act",
+                                a.name, b.name, act.provider
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         for (i, a) in new.iter().enumerate() {
+            a.plan.check()?;
             let me = old.len() + i;
             let others = || {
                 all.iter()
@@ -323,6 +410,7 @@ impl Inner {
             };
             // 提供不相交：每个 key 只有一个可能的提供方。
             for (_, b) in others() {
+                a.plan.check_fields(b.plan, a.name, b.name)?;
                 if let Some(g) = a
                     .gives
                     .iter()
@@ -364,14 +452,9 @@ impl Inner {
                 }
             }
             // 可选依赖到位时也会改变已提交的视图。漏掉这种环会导致双方反复拆出和激活。
-            let provider = |key: &str| {
-                all.iter()
-                    .position(|b| b.gives.iter().any(|g| g.key == key))
-            };
             let mut stack: Vec<(String, Vec<String>)> = a
-                .needs
-                .iter()
-                .map(|n| (n.key.clone(), vec![n.key.clone()]))
+                .keys()
+                .map(|key| (key.clone(), vec![key.clone()]))
                 .collect();
             let mut seen: HashSet<usize> = HashSet::new();
             while let Some((key, path)) = stack.pop() {
@@ -380,10 +463,10 @@ impl Inner {
                     return Err(format!("线 {} 会造成依赖环：{}", a.name, path.join(" → ")));
                 }
                 if seen.insert(p) {
-                    for n in all[p].needs {
+                    for key in all[p].keys() {
                         let mut q = path.clone();
-                        q.push(n.key.clone());
-                        stack.push((n.key.clone(), q));
+                        q.push(key.clone());
+                        stack.push((key.clone(), q));
                     }
                 }
             }
@@ -393,10 +476,32 @@ impl Inner {
 }
 
 /// 装配检查里的一个节点（现有线或待插入的新线）。
+#[derive(Clone, Copy)]
 struct Node<'a> {
+    plan: &'a Plan,
     name: &'a str,
     needs: &'a [Need],
     gives: &'a [Give],
+}
+
+impl Node<'_> {
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.needs
+            .iter()
+            .map(|n| &n.key)
+            .chain(self.plan.during.iter().flat_map(|d| &d.path))
+    }
+}
+
+impl Header {
+    fn node<'a>(&'a self, plan: &'a Plan) -> Node<'a> {
+        Node {
+            name: &self.name,
+            needs: &self.needs,
+            gives: &self.gives,
+            plan,
+        }
+    }
 }
 
 /// 一个 X 运行时实例（论文里的根 context 加编排器）。
@@ -409,7 +514,7 @@ struct Node<'a> {
 ///   所以并行执行等价于某个串行顺序；
 /// - 工具调用、草稿提交、唤醒本来就可以来自任何线程。
 pub struct Runtime {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
     orch: OrchLock,
     tools: Arc<ToolTable>,
     desk: Arc<Desk>,
@@ -446,12 +551,12 @@ impl Runtime {
             ),
             orch: OrchLock::default(),
             loader,
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 strands: BTreeMap::new(),
                 next_id: 1,
                 events: Vec::new(),
                 txns: Vec::new(),
-            }),
+            })),
             desk: Arc::new(Desk::new(tools.clone())),
             tools,
             live_region_bytes: Arc::new(AtomicUsize::new(0)),
@@ -468,9 +573,13 @@ impl Runtime {
 
     /// 织入一份线镜像（O-Insert），随后自动推进到静止态。
     pub fn weave(&self, src: &Path) -> Result<StrandId, String> {
+        self.weave_with(src, &Plan::default())
+    }
+
+    pub fn weave_with(&self, src: &Path, plan: &Plan) -> Result<StrandId, String> {
         let _orch = self.orch.lock();
         let lib = self.open(src)?;
-        let id = self.insert_lib(lib)?;
+        let id = self.insert_lib(lib, Arc::new(plan.clone()))?;
         self.settle();
         Ok(id)
     }
@@ -489,16 +598,22 @@ impl Runtime {
         self.loader
     }
 
-    fn insert_lib(&self, lib: Image) -> Result<StrandId, String> {
+    fn insert_lib(&self, lib: Image, plan: Arc<Plan>) -> Result<StrandId, String> {
         let desc = lib.desc()?;
-        let Header { name, needs, gives } = unsafe { read_header(&lib, desc)? };
+        let header = unsafe { read_header(&lib, desc)? };
         let mut inner = self.st();
-        inner.admit(&name, &needs, &gives, None)?;
+        inner.admit_set(&[header.node(&plan)], &HashSet::new())?;
+        let Header { name, needs, gives } = header;
         let id = inner.next_id;
         inner.next_id += 1;
         inner.strands.insert(
             id,
             Strand {
+                plan,
+                bindings: BTreeMap::new(),
+                running: None,
+                quiet: BTreeMap::new(),
+                memory: Arc::default(),
                 name: name.clone(),
                 lib: Some(lib),
                 desc,
@@ -572,7 +687,7 @@ impl Runtime {
         let _orch = self.orch.lock();
         // 1. 加载并预检。
         let mut new_libs: Vec<Image> = Vec::new();
-        let mut headers: Vec<Header> = Vec::new();
+        let mut headers: Vec<(Header, Arc<Plan>)> = Vec::new();
         let mut removed: HashSet<StrandId> = HashSet::new();
         let fail = |libs: Vec<Image>, e: String| {
             for l in libs {
@@ -581,12 +696,24 @@ impl Runtime {
             Err(e)
         };
         for c in changes {
-            if let Change::Replace(old, _) | Change::Retire(old) = c {
+            if let Change::Replace(old, _) | Change::ReplaceWith(old, _, _) | Change::Retire(old) =
+                c
+            {
                 if !self.st().strands.contains_key(old) || !removed.insert(*old) {
                     return fail(new_libs, format!("线 {old} 不存在或在事务里出现了两次"));
                 }
             }
-            if let Change::Insert(src) | Change::Replace(_, src) = c {
+            if let Change::Insert(src)
+            | Change::Replace(_, src)
+            | Change::InsertWith(src, _)
+            | Change::ReplaceWith(_, src, _) = c
+            {
+                let plan = match c {
+                    Change::InsertWith(_, p) | Change::ReplaceWith(_, _, p) => {
+                        Arc::new((*p).clone())
+                    }
+                    _ => Arc::default(),
+                };
                 let lib = match self.open(src) {
                     Ok(l) => l,
                     Err(e) => return fail(new_libs, e),
@@ -599,17 +726,10 @@ impl Runtime {
                     }
                 };
                 new_libs.push(lib);
-                headers.push(h);
+                headers.push((h, plan));
             }
         }
-        let nodes: Vec<Node> = headers
-            .iter()
-            .map(|h| Node {
-                name: &h.name,
-                needs: &h.needs,
-                gives: &h.gives,
-            })
-            .collect();
+        let nodes: Vec<Node> = headers.iter().map(|(h, plan)| h.node(plan)).collect();
         if let Err(e) = self.st().admit_set(&nodes, &removed) {
             return fail(new_libs, format!("{e}；现有配置未受影响"));
         }
@@ -622,14 +742,19 @@ impl Runtime {
                 let f = inner.strands.get_mut(id).unwrap();
                 f.retired = true;
                 if let Some(lib) = f.lib.take() {
-                    fallbacks.push(lib);
+                    let old = Header {
+                        name: f.name.clone(),
+                        needs: f.needs.clone(),
+                        gives: f.gives.clone(),
+                    };
+                    fallbacks.push((lib, old, f.plan.clone()));
                 }
             }
         }
-        self.settle();
+        self.advance(false);
         let mut members = Vec::new();
-        for lib in new_libs {
-            match self.insert_lib(lib) {
+        for (lib, (_, plan)) in new_libs.into_iter().zip(&headers) {
+            match self.insert_lib(lib, plan.clone()) {
                 Ok(id) => members.push(id),
                 Err(e) => {
                     // 预检与插入之间配置可能改变。已插入的成员此时尚未激活。
@@ -675,15 +800,32 @@ impl Runtime {
         let mut i = 0;
         while i < inner.txns.len() {
             let t = &inner.txns[i];
-            let state = |id: &StrandId| inner.strands.get(id).map(|f| f.state);
+            let state = |id: &StrandId| {
+                inner.strands.get(id).map(|f| {
+                    // 条件块尚未完成的成员也可能失败，不能提前释放旧版本。
+                    match f.state {
+                        State::Active if f.running.is_some() || inner.unbound(*id, f).is_some() => {
+                            State::Loading
+                        }
+                        State::Inactive if inner.target(*id).is_some() => State::Loading,
+                        state => state,
+                    }
+                })
+            };
             if t.rolling_back {
                 if t.members.iter().all(|m| state(m).is_none()) {
                     // 新成员都已拆完、移除：把旧镜像装回去。
                     let t = inner.txns.remove(i);
                     inner.events.push(Event::RolledBack { members: t.members });
                     drop(inner);
-                    for lib in t.fallbacks {
-                        let _ = self.insert_lib(lib);
+                    for (lib, header, plan) in t.fallbacks {
+                        if let Err(msg) = self.insert_lib(lib, plan) {
+                            self.st().events.push(Event::Log {
+                                id: 0,
+                                name: header.name,
+                                msg,
+                            });
+                        }
                     }
                     return true;
                 }
@@ -699,7 +841,7 @@ impl Runtime {
             if all_active {
                 let t = inner.txns.remove(i);
                 inner.events.push(Event::Committed { members: t.members });
-                for lib in t.fallbacks {
+                for (lib, _, _) in t.fallbacks {
                     lib.close();
                 }
                 changed = true;
@@ -725,6 +867,10 @@ impl Runtime {
 
     /// 反复应用生命周期规则，直到静止（论文定理 73 保证无环时一定会停下）。
     pub fn settle(&self) {
+        self.advance(true);
+    }
+
+    fn advance(&self, allow_fire: bool) {
         let _orch = self.orch.lock();
         loop {
             for (owner, fault) in self.tools.take_faults() {
@@ -734,11 +880,14 @@ impl Runtime {
             let step = self.st().next_step();
             match step {
                 None => {
-                    if self.resolve_txns() {
+                    if self.resolve_txns() || (allow_fire && self.fire_next()) {
                         continue;
                     }
                     return;
                 }
+                Some(Step::Enter(id, index, providers)) => self.enter_scope(id, index, providers),
+                Some(Step::Resume(id)) => self.resume_scope(id),
+                Some(Step::Exit(id, index)) => self.exit_scope(id, index),
                 Some(Step::Leave(id)) => {
                     let mut inner = self.st();
                     let name = inner.name(id);
@@ -764,6 +913,8 @@ impl Runtime {
                     let mut inner = self.st();
                     let f = inner.strands.get_mut(&id).unwrap();
                     f.region = None;
+                    f.memory = Arc::default();
+                    f.bindings.clear();
                     f.frame = std::ptr::null_mut();
                     f.committed = None;
                     f.table.clear();
@@ -807,15 +958,28 @@ impl Runtime {
         // 逆操作可能比工具更晚登记。执行第一条逆操作前就要等在途调用结束。
         let calls = self.st().strands[&id].calls.clone();
         calls.close();
+        // 挂起的 during 仍持有执行权。帧的析构也必须在状态锁外执行。
+        let interrupted = self.st().strands.get_mut(&id).unwrap().running.take();
+        drop(interrupted);
         calls.wait_idle();
-        let acc = std::mem::take(&mut self.st().strands.get_mut(&id).unwrap().acc);
+        let (acc, quiet) = {
+            let mut inner = self.st();
+            let f = inner.strands.get_mut(&id).unwrap();
+            (std::mem::take(&mut f.acc), std::mem::take(&mut f.quiet))
+        };
+        drop(quiet);
         let mut n = 0;
         for inv in acc.into_iter().rev() {
-            n += 1;
+            n += match &inv {
+                Inverse::Host { effects, .. } => effects.undo_count(),
+                _ => 1,
+            };
             match inv {
-                Inverse::Host(effects) => {
-                    n += effects.len() - 1;
+                Inverse::Host { scope, effects } => {
                     drop(effects);
+                    if let Some(index) = scope {
+                        self.finish_exit(id, index);
+                    }
                 }
                 Inverse::Withdraw(key) => {
                     self.st().strands.get_mut(&id).unwrap().table.remove(&key);
@@ -868,6 +1032,7 @@ impl Runtime {
             }
             p
         };
+        f.memory = Arc::new(Mutex::new(Owner::new(self.live_region_bytes.clone())));
         f.region = Some(region);
         let name = f.name.clone();
         inner.events.push(Event::Begin { id, name });
@@ -959,6 +1124,21 @@ impl Runtime {
         };
         match rc {
             DONE => {
+                if let Some(hook) = f.plan.weave.clone() {
+                    drop(inner);
+                    if let Err(msg) = self.run_context(id, &[], None, |cx| hook(cx)) {
+                        self.st().events.push(Event::Log { id, name, msg });
+                        self.fail_activation(id, ERR_UNAVAILABLE, None);
+                        return;
+                    }
+                    inner = self.st();
+                    if inner.strands[&id].faulted.is_some() {
+                        drop(inner);
+                        self.fail_activation(id, ERR_FAULT, None);
+                        return;
+                    }
+                }
+                let f = inner.strands.get_mut(&id).unwrap();
                 f.state = State::Active;
                 f.calls.publish();
                 f.token = 0;
@@ -985,6 +1165,8 @@ impl Runtime {
             let mut inner = self.st();
             let f = inner.strands.get_mut(&id).unwrap();
             f.region = None;
+            f.memory = Arc::default();
+            f.bindings.clear();
             f.frame = std::ptr::null_mut();
             f.committed = None;
             f.table.clear();
@@ -1020,12 +1202,11 @@ impl Runtime {
         }
     }
 
-    /// 是否还有激活在等唤醒。
+    /// 是否还有等待唤醒的激活、条件块或静止点动作。
     pub fn has_pending(&self) -> bool {
-        self.st()
-            .strands
-            .values()
-            .any(|f| f.state == State::Loading && f.pending)
+        self.st().strands.values().any(|f| {
+            (f.state == State::Loading && f.pending) || f.running.is_some() || !f.quiet.is_empty()
+        })
     }
 
     // ---------- 查询 ----------
@@ -1081,6 +1262,16 @@ impl Runtime {
         id: StrandId,
         body: impl FnOnce(&mut Effects) -> Result<T, E>,
     ) -> Result<Result<T, E>, QueueError> {
+        self.execute_with(id, |cx| body(cx.effects))
+    }
+
+    /// 和 execute 共用队列。回调获得依赖端口、线内存和调用暂存区。
+    /// 登记 after_quiet 后，由编排方在调用返回后推进 settle。
+    pub fn execute_with<T, E>(
+        &self,
+        id: StrandId,
+        body: impl FnOnce(&mut Context<'_>) -> Result<T, E>,
+    ) -> Result<Result<T, E>, QueueError> {
         let calls = {
             let inner = self.st();
             inner
@@ -1091,17 +1282,15 @@ impl Runtime {
                 .calls
                 .clone()
         };
-        let _turn = calls.enter()?;
-        let mut effects = Effects::default();
-        let result = body(&mut effects);
-        if result.is_ok() && !effects.is_empty() {
-            // 拆出必须等到本次执行权释放，因此这里仍是同一代激活。
-            self.st()
-                .strands
-                .get_mut(&id)
-                .unwrap()
-                .acc
-                .push(Inverse::Host(effects));
+        let turn = calls.enter()?;
+        let result = self.run_context(id, &[], None, body);
+        let failed = !calls.is_open() && self.st().strands[&id].faulted.is_some();
+        drop(turn);
+        if failed {
+            self.settle();
+            if result.is_ok() {
+                return Err(QueueError::Poisoned);
+            }
         }
         Ok(result)
     }

@@ -1,0 +1,32 @@
+// 让出一次，恢复后通过宿主记录问候语。
+xir 0.1
+unit "demo.Greeter"
+
+iface "demo.Console" @1 {
+    fn write(text: "String") -> "Unit"
+    act attach(name: "String") -> "I64" commutes
+}
+
+data @greeting = "Hello from XIR!"
+
+strand "demo.Greeter" @1 {
+    state size 0 align 1
+    need console "demo.Console" @1 optional
+    weave @demo.Greeter.weave frame 4 align 4
+}
+
+func @demo.Greeter.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = load.i32 v0, 0
+    switch v1, resume, [0: start]
+start:
+    v2 = iconst.i32 1
+    store v2, v0, 0
+    return v2
+resume:
+    v3 = data @greeting
+    v4 = iconst.i64 15
+    host.log v3, v4
+    v5 = iconst.i32 0
+    return v5
+}

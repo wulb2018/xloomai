@@ -1,0 +1,248 @@
+//! XIR 到 Windows x64 COFF 的翻译。v4 可表达的单元可以直接链接成线镜像。
+#![forbid(unsafe_code)]
+
+mod lower;
+mod ops;
+
+use anyhow::{bail, ensure, Context, Result};
+use cranelift_codegen::{
+    ir::{self, types::*, AbiParam, InstBuilder},
+    isa,
+    settings::{self, Configurable},
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+use std::{collections::HashMap, path::Path};
+use x_xir::{self as x, MType};
+
+pub fn read_unit(text: &str) -> Result<x::Unit> {
+    let (unit, diags) = x::check(text);
+    diagnostics(diags)?;
+    Ok(unit)
+}
+
+fn diagnostics(diags: Vec<x::Diag>) -> Result<()> {
+    if !diags.is_empty() {
+        bail!(
+            "{}",
+            diags
+                .iter()
+                .map(|d| format!("{}:{} {} {}", d.line, d.col, d.code, d.message))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+    Ok(())
+}
+
+/// 编译全部函数，保留尚未链接的原生函数和 v5 宿主适配符号。
+pub fn object(unit: &x::Unit) -> Result<Vec<u8>> {
+    compile(unit, false)
+}
+
+/// 仅在整个单元能以 ABI v4 表示时输出可织入的镜像。
+pub fn build(unit: &x::Unit, out: &Path) -> Result<()> {
+    x_link::link(&compile(unit, true)?, out)
+}
+
+fn ty(t: MType) -> ir::Type {
+    match t {
+        MType::I8 => I8,
+        MType::I16 => I16,
+        MType::I32 => I32,
+        MType::I64 | MType::Ptr => I64,
+        MType::F32 => F32,
+        MType::F64 => F64,
+    }
+}
+
+// host 固定排第一。多返回值的第二个隐含参数指向每项 8 字节的结果区，
+// 适用于 local、call_ptr 和需要同一约定的原生适配函数。
+fn signature(module: &ObjectModule, args: &[MType], rets: &[MType]) -> ir::Signature {
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(I64));
+    if let [t] = rets {
+        sig.returns.push(AbiParam::new(ty(*t)));
+    } else if rets.len() > 1 {
+        sig.params.push(AbiParam::new(I64));
+    }
+    sig.params
+        .extend(args.iter().map(|&t| AbiParam::new(ty(t))));
+    sig
+}
+
+struct Symbols<'a> {
+    funcs: HashMap<&'a str, FuncId>,
+    data: HashMap<&'a str, DataId>,
+    v4: bool,
+}
+
+// XIR v0.1 的线头部是 Strand，加入库单元后是 Option<Strand>。
+fn strand_header(unit: &x::Unit) -> Result<&x::Strand> {
+    Option::<&x::Strand>::from(&unit.strand).context("库单元只能生成 .obj，不能链接为 .xs")
+}
+
+fn compile(unit: &x::Unit, v4: bool) -> Result<Vec<u8>> {
+    diagnostics(x::verify(unit))?;
+    let image = if v4 {
+        let strand = strand_header(unit)?;
+        let mut missing = Vec::new();
+        if strand.version != 1 {
+            missing.push("strand version");
+        }
+        if strand.state.size != 0 {
+            missing.push("state");
+        }
+        if !strand.tools.is_empty() {
+            missing.push("tool");
+        }
+        if !strand.durings.is_empty() {
+            missing.push("during");
+        }
+        if !strand.gives.is_empty() {
+            missing.push("give");
+        }
+        if !strand.acts.is_empty() {
+            missing.push("act");
+        }
+        if !strand.writes.is_empty() || strand.needs.iter().any(|n| n.membrane) {
+            missing.push("membrane");
+        }
+        if !unit.externs.is_empty() {
+            missing.push("extern");
+        }
+        ensure!(
+            missing.is_empty(),
+            "当前 ABI v4 不能链接 {}，请先生成 COFF 目标文件",
+            missing.join(", ")
+        );
+        Some(strand)
+    } else {
+        None
+    };
+    let mut flags = settings::builder();
+    flags.enable("enable_probestack")?;
+    flags.set("probestack_strategy", "inline")?;
+    let mut target = isa::lookup_by_name("x86_64-pc-windows-msvc")?;
+    // 舍入指令必须在镜像内执行，不能让后端回退到 CRT 的 ceil / trunc 等。
+    target.enable("sse41")?;
+    let isa = target.finish(settings::Flags::new(flags))?;
+    let mut module = ObjectModule::new(ObjectBuilder::new(isa, "strand", default_libcall_names())?);
+    let mut symbols = Symbols {
+        funcs: HashMap::new(),
+        data: HashMap::new(),
+        v4,
+    };
+    for d in &unit.data {
+        let id = module.declare_anonymous_data(false, false)?;
+        let mut desc = DataDescription::new();
+        desc.define(
+            if d.bytes.is_empty() {
+                vec![0]
+            } else {
+                d.bytes.clone()
+            }
+            .into_boxed_slice(),
+        );
+        module.define_data(id, &desc)?;
+        symbols.data.insert(&d.name, id);
+    }
+    for f in &unit.externs {
+        let sig = signature(&module, &f.params, &f.rets);
+        let id = module.declare_function(&format!("x_native.{}", f.name), Linkage::Import, &sig)?;
+        symbols.funcs.insert(&f.name, id);
+    }
+    for f in &unit.funcs {
+        let sig = signature(&module, &f.params, &f.rets);
+        let id = module.declare_function(
+            &format!("x_fn.{}", f.name),
+            if v4 { Linkage::Local } else { Linkage::Export },
+            &sig,
+        )?;
+        symbols.funcs.insert(&f.name, id);
+    }
+    for f in &unit.funcs {
+        let id = symbols.funcs[f.name.as_str()];
+        let mut ctx = module.make_context();
+        ctx.func.signature = signature(&module, &f.params, &f.rets);
+        lower::function(&mut module, &symbols, unit, f, &mut ctx.func)
+            .with_context(|| format!("翻译 @{}", f.name))?;
+        module
+            .define_function(id, &mut ctx)
+            .with_context(|| format!("生成 @{} 机器码", f.name))?;
+    }
+    if let Some(strand) = image {
+        let step = strand.weave.as_ref().context("缺少 weave")?;
+        let activate = symbols.funcs[step.func.as_str()];
+        entry(&mut module, unit, strand, step, activate)?;
+    }
+    Ok(module.finish().emit()?)
+}
+
+fn entry(
+    module: &mut ObjectModule,
+    unit: &x::Unit,
+    strand: &x::Strand,
+    step: &x::Step,
+    activate: FuncId,
+) -> Result<()> {
+    // 直接复用 XIR 的规范字段文本，类型名或效应不能由后端重新拼写。
+    let fields: Vec<_> = unit.ifaces.iter().map(x::Iface::abi_fields).collect();
+    let tables: Vec<Vec<_>> = fields
+        .iter()
+        .map(|fs| {
+            fs.iter()
+                .map(|f| x_link::Field {
+                    name: &f.name,
+                    ty: &f.ty,
+                    offset: f.offset,
+                    size: f.size,
+                })
+                .collect()
+        })
+        .collect();
+    let needs = strand
+        .needs
+        .iter()
+        .map(|n| {
+            let i = unit
+                .ifaces
+                .iter()
+                .position(|iface| iface.name == n.target)
+                .context("未声明的接口")?;
+            Ok(x_link::Port {
+                key: &n.key,
+                optional: n.optional,
+                interface: x_link::Interface {
+                    name: &n.target,
+                    major: n.major,
+                    fields: &tables[i],
+                },
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let desc = x_link::Strand {
+        name: &unit.name,
+        needs: &needs,
+        gives: &[],
+        frame_size: step.frame.size.try_into()?,
+        frame_align: step.frame.align.try_into()?,
+    }
+    .define(module, activate)?;
+    let mut ctx = module.make_context();
+    ctx.func.signature.returns.push(AbiParam::new(I64));
+    let export =
+        module.declare_function(x_link::entry_symbol(), Linkage::Export, &ctx.func.signature)?;
+    let gv = module.declare_data_in_func(desc, &mut ctx.func);
+    let mut fb = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb);
+    let start = b.create_block();
+    b.switch_to_block(start);
+    let address = b.ins().global_value(I64, gv);
+    b.ins().return_(&[address]);
+    b.seal_all_blocks();
+    b.finalize();
+    module.define_function(export, &mut ctx)?;
+    Ok(())
+}

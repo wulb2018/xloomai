@@ -7,7 +7,7 @@
 | [x_abi](abi/src/lib.rs) | 定义 ABI v4、接口指纹、HostApi、StrandDesc 和 Rust 宏 |
 | [x_support](support/src/lib.rs) | 线侧的 no_std 支撑，重新导出 x_abi，提供 panic 处理与内存函数 |
 | [x_runtime](core/src/lib.rs) | 宿主侧的加载、生命周期、事务、工具目录、草稿与许可 |
-| [x_execution](execution/src/lib.rs) | 与镜像格式无关的调用队列、并行分支、撤销点和预算 |
+| [x_execution](execution/src/lib.rs) | 跨平台调用队列、并行分支、效应账本、预算、分层字段和逐值回收 |
 | [xhost](host/src/main.rs) | 一次织入一组镜像，输出事件并拆出 |
 
 ## 在正式仓库根目录运行
@@ -50,10 +50,29 @@ cargo run -p xhost -- "$images/bumper.xs" "$images/counter_v1.xs"
 - `Runtime::execute(id, body)` 的外层错误表示执行权不可用。内层由宿主回调返回，失败时撤回本次效应，成功后由该线持有，拆出时逆序执行。回调和逆操作必须避免同步调用本线、构成调用环或进行生命周期编排。
 - `Effects::trial` 可以嵌套。子块成功时把撤销操作并入父块，失败时只撤销子块。用 `record` 登记宿主的逆操作或补偿，闭包必须可跨线程持有且不依赖临时借用。
 - `Effects::together(count, limit, run)` 按源序号返回结果。固定字段由调用方对应序号，列表分支按输入下标排列。分支返回的普通错误值放在 `Ok(Err(...))` 中，外层 `Err` 表示向外传播，停止领取新项，唤醒 `Branch::wait`，等待执行中的分支退出，再撤回本组效应。短操作用 `Branch::effect` 将生效与逆操作登记串行化。阻塞 I/O 需调用方配合取消。
-- 当前调度器使用作用域线程。不写 limit 时，大批长等待任务可能创建与分支数相当的线程。显式 limit 控制线程数，暂时拒绝 0。线程创建失败也会取消并回滚。宿主回调需通过返回值报告错误，Rust panic 不作为 X 错误处理。
+- 当前调度器使用作用域线程。不写 limit 时，大批长等待任务可能创建与分支数相当的线程。显式 limit 控制线程数。线程创建失败也会取消并回滚。宿主回调需通过返回值报告错误，Rust panic 不作为 X 错误处理。
 - `Budget::charge` 在扣 token 前检查单调时钟，超额时返回 `OverBudget`。`remaining_time` 可供外部请求设置超时。实际模型请求和流式计费尚待接入。
 
-这些机制目前供 Rust 宿主使用，ABI v4 没有变化。X 源码的降级、生成代码的跨线调用与取消点需后续联调。Linux 下可单独执行 `cargo build -p x_abi -p x_execution`，不包含 PE 加载器、故障隔离或 xhost。
+### 织入计划和条件块
+
+在运行过上面的参考镜像脚本后，执行 `cargo run -p x_runtime --example overlay`。示例让面板等级随 counter 和 gate 的出现从 1 升到 3。撤走 counter 后两层依次退出，等级回到 1。外部将它改成 4 之后再整体拆出，面板会保留 4。见 [示例源码](core/examples/overlay.rs)。
+
+通过 `Runtime::weave_with(path, &plan)` 附加 [Plan](core/src/plan.rs)。批量操作用 `Change::InsertWith` 和 `Change::ReplaceWith`，预检以变更后的配置为准。异步事务还会保留旧版本回滚时需要的占用。普通 `weave` 和 `Replace` 使用空计划。
+
+- `Plan::write` 登记字段。用“依赖键.字段名”标识位置。同一运行时内独占冲突报 X0820，叠加写入方共享同一个 `Field` 的克隆。每次 `Context::write` 按固定宽度写入并登记撤销。撤掉中间层时保留上层，外部通过 `external_write` 接管的值在拆出时保留并产生 Drift 事件。
+- `Plan::act` 列出所用的依赖键、操作名和 commutes 声明。未声明可交换的操作按提供线独占，冲突报 X0821。若多个键指向同一根线，提供方到达时也会检查。
+- `on_weave` 在原生织入完成、发布调用队列前运行。`during` 的路径从外到内列出条件键。每层分别登记，外层先进入，退出时内层先撤。路径里的可选端口只在对应块内可用，键的增减不重启主织入体。未交给计划管理的 v4 可选端口保留原有的重新激活行为。织入和条件块可以用 `Context::trial` 嵌套撤销点，不允许登记延迟 fire。
+- `during_steps` 为每次进入新建一个保存进度的闭包。每一步返回 `Poll::Ready(Ok(()))` 表示完成，`Poll::Ready(Err(...))` 使线失败。等待时克隆当前步骤的 `Waker` 交给事件源，返回 `Poll::Pending`。主动让出时可先调用 `wake_by_ref()`。旧步骤的唤醒不会推进新步骤。
+- 等待期间当前线保持执行权，其他线可以继续推进。用编排线程的 `run_until` 等待完成，避免在该线程同步调用挂起的线。拆出或条件失效时，运行时丢弃未完成的帧，并逆序撤销各步已登记的效应。事务中的新成员仍在等待时，旧版本会保留到事务结束。
+
+### 调用、撤销与内存
+
+- `Runtime::execute_with` 提供调用上下文。通过 `cx.provider(key)` 取得当前可见的提供方，`Provider::call` 和 `call_in` 在其队列内执行宿主闭包。调用方负责把逆操作记入自己的账本。分支内用 `call_in`，取消时会唤醒排队的分支。执行中的分支在等待点用 `Branch::wait` 或 `cancelled` 检查取消。
+- `Context::together` 接受动态有符号 limit。非正值或 `Branch::fail` 会让整根线断线，并记录 Fault 事件。单独使用 `Effects::together` 时没有所属线，调用方负责处理返回的 GroupError。宿主调用 `fail` 后应立即退出当前回调。
+- 在调用中用 `Effects::after_quiet` 或 `Branch::after_quiet` 登记动作。编排线程用 `settle` 推进一次，或用 `run_until(timeout, |rt| !rt.has_pending())` 持续等待。未决事务、未完成的激活和忙碌队列会推迟执行。队列空闲时会唤醒编排线程。未执行的动作随失败的块或被拆出的线丢弃。静止时按跨线登记序号执行，返回的补偿在实际执行时记入本线账本。
+- `cx.temporary` 随调用结束释放，`cx.memory` 属于本次激活。用 `Owner::block` 为每个块或循环轮次创建临时主人。通过 `copy` 得到值句柄，`replace` 和 `remove` 立即回收旧值。错误主人或失效句柄不能读取、修改已有值。`live_region_bytes` 合计原生内存区与这些主人持有的数据字节。
+
+这些机制目前供可信的 Rust 宿主使用，ABI v4 没有变化。字段使用宿主内存，跨进程的膜后续接入。X 源码的降级、生成代码的跨线调用与取消点需后续联调。Linux 下可单独执行 `cargo build -p x_abi -p x_execution`，不包含 PE 加载器、故障隔离或 xhost。
 
 ## 发布构建和压测
 

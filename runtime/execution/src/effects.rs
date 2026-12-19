@@ -1,11 +1,29 @@
-use std::sync::{Condvar, Mutex};
+use crate::CallQueue;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
+
+type Undo = Box<dyn FnOnce() + Send>;
+type Fire = Box<dyn FnOnce() -> Undo + Send>;
+
+/// 已转交宿主、尚未触发的动作。直接丢弃时不执行动作或补偿。
+pub struct Deferred(Fire);
+
+impl Deferred {
+    pub fn fire(self) -> Effects {
+        let mut effects = Effects::default();
+        effects.undo.push((self.0)());
+        effects
+    }
+}
 
 /// 宿主负责的逆操作或补偿。成功的子块移交给父块，未移交的部分离开作用域时撤回。
 #[derive(Default)]
 pub struct Effects {
-    undo: Vec<Box<dyn FnOnce() + Send>>,
+    undo: Vec<Undo>,
+    quiet: VecDeque<(u64, Fire)>,
 }
 
 impl Effects {
@@ -14,18 +32,56 @@ impl Effects {
     }
 
     pub fn len(&self) -> usize {
+        self.undo.len() + self.quiet.len()
+    }
+
+    /// 已生效的逆操作数量。不包括仍可直接丢弃的延迟动作。
+    pub fn undo_count(&self) -> usize {
         self.undo.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.undo.is_empty()
+        self.undo.is_empty() && self.quiet.is_empty()
+    }
+
+    /// 延迟到静止点。动作返回补偿，未运行就被撤销时直接丢弃。
+    pub fn after_quiet<U: FnOnce() + Send + 'static>(
+        &mut self,
+        fire: impl FnOnce() -> U + Send + 'static,
+    ) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.quiet
+            .push_back((seq, Box::new(move || Box::new(fire()))));
+    }
+
+    pub fn next_quiet(&self) -> Option<u64> {
+        self.quiet.front().map(|(seq, _)| *seq)
+    }
+
+    /// 取出一项，在宿主状态锁外执行。返回的账本应按实际执行顺序登记。
+    pub fn take_quiet(&mut self) -> Option<impl FnOnce() -> Effects + Send + 'static> {
+        self.pop_quiet().map(|(_, action)| move || action.fire())
+    }
+
+    /// 分离未触发的动作，供宿主按跨线登记顺序调度。
+    pub fn pop_quiet(&mut self) -> Option<(u64, Deferred)> {
+        self.quiet
+            .pop_front()
+            .map(|(seq, fire)| (seq, Deferred(fire)))
+    }
+
+    /// 将已经成功的步骤移入同一撤销点。
+    pub fn append(&mut self, mut child: Self) {
+        self.undo.append(&mut child.undo);
+        self.quiet.append(&mut child.quiet);
     }
 
     /// 嵌套撤销点。失败时在交还错误前执行子块的全部逆操作。
     pub fn trial<T, E>(&mut self, body: impl FnOnce(&mut Effects) -> Result<T, E>) -> Result<T, E> {
         let mut child = Self::default();
         let value = body(&mut child)?;
-        self.undo.append(&mut child.undo);
+        self.append(child);
         Ok(value)
     }
 
@@ -91,11 +147,14 @@ impl Effects {
                 }
             }
         });
+        if let Some(reason) = branch.progress.into_inner().unwrap().failure {
+            return Err(GroupError::Failed(reason));
+        }
         if let Some(e) = error.into_inner().unwrap() {
             return Err(e);
         }
-        let mut effects = branch.effects.into_inner().unwrap();
-        self.undo.append(&mut effects.undo);
+        let effects = branch.effects.into_inner().unwrap();
+        self.append(effects);
         Ok(values
             .into_iter()
             .map(|v| v.expect("分支未返回结果"))
@@ -114,6 +173,8 @@ impl Drop for Effects {
 #[derive(Debug)]
 pub enum GroupError<E> {
     ZeroLimit,
+    NegativeLimit(i64),
+    Failed(String),
     Spawn(std::io::Error),
     Propagated { index: usize, error: E },
 }
@@ -122,6 +183,8 @@ pub enum GroupError<E> {
 struct Progress {
     next: usize,
     cancelled: bool,
+    failure: Option<String>,
+    queues: Vec<Weak<CallQueue>>,
 }
 
 /// 并行块共享的取消信号和撤销顺序。每个可能挂起的调用都要检查取消信号。
@@ -133,6 +196,13 @@ pub struct Branch {
 }
 
 impl Branch {
+    /// 分支成功后才有机会触发，整个并行块失败时随账本丢弃。
+    pub fn after_quiet<U: FnOnce() + Send + 'static>(
+        &self,
+        fire: impl FnOnce() -> U + Send + 'static,
+    ) {
+        self.effects.lock().unwrap().after_quiet(fire);
+    }
     fn next(&self, count: usize) -> Option<usize> {
         let mut state = self.progress.lock().unwrap();
         if state.cancelled || state.next == count {
@@ -143,9 +213,35 @@ impl Branch {
         Some(index)
     }
 
+    pub(crate) fn watch(&self, queue: &Arc<CallQueue>) {
+        let mut state = self.progress.lock().unwrap();
+        let q = Arc::downgrade(queue);
+        if !state.cancelled && !state.queues.iter().any(|other| other.ptr_eq(&q)) {
+            state.queues.push(q);
+        }
+    }
+
+    /// fail 使整根线失败，优先于普通的错误传播。调用者随后应退出分支。
+    pub fn fail(&self, reason: impl Into<String>) {
+        self.progress
+            .lock()
+            .unwrap()
+            .failure
+            .get_or_insert(reason.into());
+        self.cancel();
+    }
+
     fn cancel(&self) {
-        self.progress.lock().unwrap().cancelled = true;
+        let queues = {
+            let mut state = self.progress.lock().unwrap();
+            state.cancelled = true;
+            std::mem::take(&mut state.queues)
+        };
         self.wake.notify_all();
+        // 不持有 progress 锁，取号线程会在队列锁内检查取消。
+        for queue in queues.into_iter().filter_map(|q| q.upgrade()) {
+            queue.wake_cancelled();
+        }
     }
 
     pub fn cancelled(&self) -> bool {

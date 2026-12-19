@@ -1,0 +1,17 @@
+//! 从已确定布局的线头部构造 ABI v4 描述符，将 COFF 目标文件链接为 .xs。
+#![forbid(unsafe_code)]
+
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("x_link 要求 64 位构建宿主");
+
+mod descriptor;
+mod image;
+pub use descriptor::{Field, Interface, Port, Strand};
+pub use image::{link, validate_image};
+
+pub fn entry_symbol() -> &'static str {
+    std::ffi::CStr::from_bytes_with_nul(x_abi::ENTRY_SYMBOL)
+        .unwrap()
+        .to_str()
+        .unwrap()
+}

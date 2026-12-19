@@ -19,6 +19,7 @@ pub mod guard;
 pub mod iface;
 pub mod loader;
 pub mod mapper;
+mod plan;
 pub mod region;
 pub mod runtime;
 mod sync;
@@ -28,9 +29,12 @@ mod win;
 
 pub use desk::{CommitError, Desk, Permit, Preview};
 pub use loader::LoaderKind;
+pub use plan::{Context, Plan, Provider};
 pub use runtime::{Catalog, Change, Event, Runtime, State, StrandId};
 pub use tools::{CallError, ToolRef};
-pub use x_execution::{Branch, Budget, Effects, GroupError, OverBudget, QueueError};
+pub use x_execution::{
+    Access, Branch, Budget, Effects, Field, GroupError, OverBudget, Owner, QueueError, ValueId,
+};
 
 /// 当前进程的私有提交内存（字节），用于检查反复加载卸载后是否增长。
 pub fn private_bytes() -> usize {

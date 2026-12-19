@@ -1,8 +1,15 @@
-use std::sync::{Condvar, Mutex};
+use crate::Branch;
+use std::collections::BTreeSet;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex, Weak,
+};
+use std::task::Waker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueError {
     Unavailable,
+    Cancelled,
     Poisoned,
 }
 
@@ -21,6 +28,21 @@ struct State {
     issued: u64,
     serving: u64,
     running: bool,
+    abandoned: BTreeSet<u64>,
+    on_idle: Option<Waker>,
+    providers: Vec<Weak<CallQueue>>,
+}
+
+impl State {
+    fn busy(&self) -> bool {
+        self.running || (self.phase == Phase::Open && self.issued != self.serving)
+    }
+
+    fn skip_cancelled(&mut self) {
+        while self.abandoned.remove(&self.serving) {
+            self.serving = self.serving.wrapping_add(1);
+        }
+    }
 }
 
 /// 每次激活使用独立队列。旧队列关闭后不可重开，旧调用不会进入下一代。
@@ -28,11 +50,16 @@ struct State {
 pub struct CallQueue {
     state: Mutex<State>,
     changed: Condvar,
+    closed: AtomicBool,
 }
 
 /// 覆盖整个调用，包括调用内部的等待。执行用户代码时不持有队列锁。
 #[must_use]
 pub struct Turn<'a>(&'a CallQueue);
+
+/// 分步执行的调用可以跨越多次编排。释放时归还同一代的执行权。
+#[must_use]
+pub struct OwnedTurn(Arc<CallQueue>);
 
 impl CallQueue {
     pub fn publish(&self) {
@@ -46,7 +73,87 @@ impl CallQueue {
         self.state.lock().unwrap().phase == Phase::Open
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.state.lock().unwrap().busy()
+    }
+
+    /// 编排线程在同一把锁下检查并登记一次性唤醒，避免刚好错过最后一次归还。
+    pub fn busy_or_notify(&self, waker: &Waker) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if !s.busy() {
+            return false;
+        }
+        s.on_idle = Some(waker.clone());
+        true
+    }
+
     pub fn enter(&self) -> Result<Turn<'_>, QueueError> {
+        self.acquire(None, None)?;
+        Ok(Turn(self))
+    }
+
+    pub fn enter_owned(self: &Arc<Self>) -> Result<OwnedTurn, QueueError> {
+        self.acquire(None, None)?;
+        Ok(OwnedTurn(self.clone()))
+    }
+
+    /// 静止点动作不排队。若有其他调用抢先到达，留到下次推进。
+    pub fn enter_if_idle(&self) -> Option<Turn<'_>> {
+        let mut s = self.state.lock().unwrap();
+        if s.phase != Phase::Open || s.running || s.issued != s.serving {
+            return None;
+        }
+        s.issued = s.issued.wrapping_add(1);
+        s.running = true;
+        Some(Turn(self))
+    }
+
+    /// 等待提供方时可以立即响应分支取消。取得执行权后由调用体在等待点检查取消。
+    pub fn enter_in(self: &Arc<Self>, branch: &Branch) -> Result<Turn<'_>, QueueError> {
+        branch.watch(self);
+        self.acquire(Some(branch), None)?;
+        Ok(Turn(self))
+    }
+
+    /// 跨线等待同时受调用方生命周期和所在分支约束。调用方退役时，
+    /// 如果还没轮到这次调用，必须能在提供方继续挂起时撤掉排号。
+    pub fn enter_from(
+        self: &Arc<Self>,
+        caller: &CallQueue,
+        branch: Option<&Branch>,
+    ) -> Result<Turn<'_>, QueueError> {
+        if std::ptr::eq(self.as_ref(), caller) {
+            return Err(QueueError::Unavailable);
+        }
+        {
+            let mut s = caller.state.lock().unwrap();
+            if caller.closed.load(Ordering::Acquire) {
+                return Err(QueueError::Cancelled);
+            }
+            let provider = Arc::downgrade(self);
+            s.providers.retain(|p| p.strong_count() != 0);
+            if !s.providers.iter().any(|p| p.ptr_eq(&provider)) {
+                s.providers.push(provider);
+            }
+        }
+        if let Some(b) = branch {
+            b.watch(self);
+        }
+        self.acquire(branch, Some(caller))?;
+        Ok(Turn(self))
+    }
+
+    pub(crate) fn wake_cancelled(&self) {
+        // 与 wait 共享锁，避免检查取消信号后、进入等待前漏掉唤醒。
+        let _guard = self.state.lock().unwrap();
+        self.changed.notify_all();
+    }
+
+    fn acquire(
+        &self,
+        branch: Option<&Branch>,
+        caller: Option<&CallQueue>,
+    ) -> Result<(), QueueError> {
         let mut s = self.state.lock().unwrap();
         // 尚未发布时不可取号，否则第一个正常请求会永远等一个空号。
         if s.phase == Phase::Loading {
@@ -58,9 +165,18 @@ impl CallQueue {
             match s.phase {
                 Phase::Loading | Phase::Closed => return Err(QueueError::Unavailable),
                 Phase::Poisoned => return Err(QueueError::Poisoned),
+                Phase::Open
+                    if branch.is_some_and(Branch::cancelled)
+                        || caller.is_some_and(|c| c.closed.load(Ordering::Acquire)) =>
+                {
+                    s.abandoned.insert(ticket);
+                    s.skip_cancelled();
+                    self.notify_waiters(s);
+                    return Err(QueueError::Cancelled);
+                }
                 Phase::Open if ticket == s.serving => {
                     s.running = true;
-                    return Ok(Turn(self));
+                    return Ok(());
                 }
                 Phase::Open => s = self.changed.wait(s).unwrap(),
             }
@@ -69,8 +185,15 @@ impl CallQueue {
 
     /// 先拒绝所有排队及后续请求，再由拆出方在编排状态锁外等待当前调用。
     pub fn close(&self) {
-        self.state.lock().unwrap().phase = Phase::Closed;
-        self.changed.notify_all();
+        let mut s = self.state.lock().unwrap();
+        self.closed.store(true, Ordering::Release);
+        s.phase = Phase::Closed;
+        let providers = std::mem::take(&mut s.providers);
+        self.notify_waiters(s);
+        // 不同时持有两根线的队列锁。
+        for queue in providers.into_iter().filter_map(|p| p.upgrade()) {
+            queue.wake_cancelled();
+        }
     }
 
     pub fn wait_idle(&self) {
@@ -91,9 +214,31 @@ impl Turn<'_> {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let mut s = self.0.state.lock().unwrap();
+        self.0.release();
+    }
+}
+
+impl Drop for OwnedTurn {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+impl CallQueue {
+    fn release(&self) {
+        let mut s = self.state.lock().unwrap();
         s.running = false;
         s.serving = s.serving.wrapping_add(1);
-        self.0.changed.notify_all();
+        s.skip_cancelled();
+        self.notify_waiters(s);
+    }
+
+    fn notify_waiters(&self, mut s: std::sync::MutexGuard<'_, State>) {
+        let notify = if s.busy() { None } else { s.on_idle.take() };
+        drop(s);
+        self.changed.notify_all();
+        if let Some(waker) = notify {
+            waker.wake();
+        }
     }
 }

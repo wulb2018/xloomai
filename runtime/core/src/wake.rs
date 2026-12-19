@@ -15,9 +15,24 @@ pub struct Wakeups {
     cv: Condvar,
 }
 
+impl std::task::Wake for Wakeups {
+    fn wake(self: Arc<Self>) {
+        self.notify();
+    }
+}
+
 impl Wakeups {
     fn push(&self, token: u64) {
         self.queue.lock().unwrap().push(token);
+        self.cv.notify_all();
+    }
+
+    /// 编排线程也可能在等宿主条件块或调用结束。0 保留给不带激活令牌的通知。
+    pub(crate) fn notify(&self) {
+        let mut q = self.queue.lock().unwrap();
+        if q.is_empty() {
+            q.push(0);
+        }
         self.cv.notify_all();
     }
 
