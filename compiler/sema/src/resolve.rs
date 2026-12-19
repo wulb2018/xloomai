@@ -230,9 +230,39 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
 // ---------------------------------------------------------------- 第二遍
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UseTarget {
+pub enum UseTarget {
     Module(ModId),
     Std,
+}
+
+/// `use` 的模块路径指向哪里；找不到时为 `None`（spec/modules.md 2.1）。
+fn use_target(w: &World, m: ModId, segs: &[&str]) -> Option<UseTarget> {
+    if segs[0] == "std" {
+        return (segs.len() == 2 && prelude::STD_MODULES.contains(&segs[1])).then_some(UseTarget::Std);
+    }
+    let pk = &w.packages[w.modules[m].pkg?];
+    let rest: Vec<String> = segs[1..].iter().map(|s| s.to_string()).collect();
+    if segs[0] == pk.name {
+        pk.modules.get(&rest).map(|&m| UseTarget::Module(m))
+    } else {
+        let d = pk.deps.iter().find(|d| d.name == segs[0])?;
+        w.packages[d.pkg].modules.get(&rest).map(|&m| UseTarget::Module(m))
+    }
+}
+
+/// 一个文件里每个 `use` 称呼指向的模块（不报错；名字解析已经检查过）。
+pub fn file_uses(w: &World, f: FileId) -> HashMap<String, UseTarget> {
+    let file = &w.files[f];
+    let mut out = HashMap::new();
+    let Some(ast) = &file.ast else { return out };
+    for u in &ast.uses {
+        let segs: Vec<&str> = u.path.iter().map(|p| p.name.as_str()).collect();
+        let bind = u.alias.as_ref().unwrap_or_else(|| u.path.last().expect("模块路径至少有一段"));
+        if let Some(t) = use_target(w, file.module, &segs) {
+            out.entry(bind.name.clone()).or_insert(t);
+        }
+    }
+    out
 }
 
 struct UseB {
@@ -375,32 +405,11 @@ impl<'w> Cx<'w> {
     // ------------------------------------------------------------ use
 
     fn resolve_uses(&mut self, uses: &'w [Use]) {
-        let w = self.w;
-        let pkg = w.modules[self.m].pkg;
         for u in uses {
             let segs: Vec<&str> = u.path.iter().map(|p| p.name.as_str()).collect();
             let full = segs.join(".");
             let bind = u.alias.as_ref().unwrap_or_else(|| u.path.last().expect("模块路径至少有一段"));
-            let target = if segs[0] == "std" {
-                if segs.len() == 2 && prelude::STD_MODULES.contains(&segs[1]) {
-                    Some(UseTarget::Std)
-                } else {
-                    None
-                }
-            } else if let Some(p) = pkg {
-                let pk = &w.packages[p];
-                let rest: Vec<String> = segs[1..].iter().map(|s| s.to_string()).collect();
-                if segs[0] == pk.name {
-                    pk.modules.get(&rest).map(|&m| UseTarget::Module(m))
-                } else if let Some(d) = pk.deps.iter().find(|d| d.name == segs[0]) {
-                    w.packages[d.pkg].modules.get(&rest).map(|&m| UseTarget::Module(m))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let Some(target) = target else {
+            let Some(target) = use_target(self.w, self.m, &segs) else {
                 self.failed_uses.insert(bind.name.clone());
                 let hint = self.use_hint(segs[0]);
                 self.report(diag("X0160", u.path[0].pos, format!("找不到模块 `{full}`")).hint(hint));
@@ -1251,18 +1260,7 @@ impl<'w> Cx<'w> {
                     self.report(diag("X0177", e.pos, "`self` 只能写在线里").hint("`self` 指所在的线；线以外没有 `self`"));
                 }
             }
-            ExprKind::Name(_) | ExprKind::Field { .. } => match self.path_ref(e) {
-                Ref::Type(TypeTarget::Opaque) | Ref::Value | Ref::Error => {}
-                Ref::Type(_) => {
-                    self.report(
-                        diag("X0175", e.pos, "这里需要一个值，写的却是类型")
-                            .hint("记录要写成 `类型 { 字段: 值 }`；选择的分支写成 `类型.分支`"),
-                    );
-                }
-                Ref::Module(_) => {
-                    self.report(diag("X0175", e.pos, "这里需要一个值，写的却是模块").hint("模块里的声明写成 `模块称呼.名字`"));
-                }
-            },
+            ExprKind::Name(_) | ExprKind::Field { .. } => self.value_path(e, false),
             ExprKind::Paren(x) | ExprKind::Do(x) => self.expr(x),
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Binary { lhs, rhs, .. } => {
@@ -1301,7 +1299,11 @@ impl<'w> Cx<'w> {
                 }
             }
             ExprKind::Call { callee, args } => {
-                self.expr(callee);
+                if matches!(callee.kind, ExprKind::Name(_) | ExprKind::Field { .. }) {
+                    self.value_path(callee, true);
+                } else {
+                    self.expr(callee);
+                }
                 for a in args {
                     self.expr(&a.value);
                 }
@@ -1343,6 +1345,23 @@ impl<'w> Cx<'w> {
                 self.bind(var, None);
                 self.expr(body);
                 self.pop();
+            }
+        }
+    }
+
+    /// 需要值的地方写了名字或 `a.b` 链。`callee` 为 true 时允许区分类型（`UserId(7)`，types.md 1.2）。
+    fn value_path(&mut self, e: &'w Expr, callee: bool) {
+        match self.path_ref(e) {
+            Ref::Type(TypeTarget::Opaque) | Ref::Value | Ref::Error => {}
+            Ref::Type(TypeTarget::Def(_, d)) if callee && d.kind == DefKind::Distinct => {}
+            Ref::Type(_) => {
+                self.report(
+                    diag("X0175", e.pos, "这里需要一个值，写的却是类型")
+                        .hint("记录要写成 `类型 { 字段: 值 }`；选择的分支写成 `类型.分支`；区分类型写成 `类型(值)`"),
+                );
+            }
+            Ref::Module(_) => {
+                self.report(diag("X0175", e.pos, "这里需要一个值，写的却是模块").hint("模块里的声明写成 `模块称呼.名字`"));
             }
         }
     }
@@ -1434,7 +1453,7 @@ impl<'w> Cx<'w> {
 }
 
 /// 在候选名字里找拼写最接近的一个：大小写风格相同，编辑距离不超过名字长度的三分之一（至少 1）。
-fn suggest(name: &str, cands: &[String]) -> Option<String> {
+pub(crate) fn suggest(name: &str, cands: &[String]) -> Option<String> {
     let limit = (name.chars().count() / 3).max(1);
     let mut best: Option<(usize, &String)> = None;
     let mut tie = false;

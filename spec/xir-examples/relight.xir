@@ -1,0 +1,278 @@
+// spec/examples/photo_tools/relight/relight.x 的 Relight 线降级后的样子（手写，示意）。
+// 演示：类型表、接口、草稿 / 提交、act、do ... undo、during、带检查的整数运算和循环。
+xir 0.1
+unit "photo_tools.relight.Relight"
+
+type "acme_canvas.Gray8" record size 8 align 8 {
+    pixels: "List[U8]" @0
+}
+
+type "acme_canvas.Rev" distinct "U64"
+
+type "acme_canvas.Snapshot[acme_canvas.Gray8]" record size 16 align 8 {
+    value: "acme_canvas.Gray8" @0
+    rev: "acme_canvas.Rev" @8
+}
+
+type "acme_canvas.Layer" record size 16 align 8 {
+    name: "String" @0
+}
+
+type "acme_canvas.Conflict" choice size 16 align 8 {
+    stale(current: "acme_canvas.Rev" @8)
+}
+
+iface "acme_canvas.Canvas" @1 {
+    fn len() -> "I64"
+    fn read() -> "acme_canvas.Snapshot[acme_canvas.Gray8]"
+    act add_layer(name: "String") -> "acme_canvas.Layer" commutes
+    fn write_if(rev: "acme_canvas.Rev", pixels: "acme_canvas.Gray8") -> "Result[acme_canvas.Rev, acme_canvas.Conflict]" uses fire
+}
+
+iface "photo_tools.Audit" @1 {
+    fn note(text: "String") -> "Unit"
+}
+
+iface "photo_tools.Metrics" @1 {
+    act track(name: "String") -> "Unit" commutes
+}
+
+iface "photo_tools.Brightener" @1 {
+    fn level() -> "U8"
+}
+
+data @s.relight = "relight"
+data @s.woven = "Relight v2 已织入"
+data @s.unwoven = "Relight v2 已拆出"
+data @s.conflict = "acme_canvas.Conflict.stale"
+
+// 状态区：keep current: U8 在偏移 0。
+strand "photo_tools.relight.Relight" @2 {
+    state size 1 align 1
+    need canvas "acme_canvas.Canvas" @1
+    need audit "photo_tools.Audit" @1 optional
+    need metrics "photo_tools.Metrics" @1 optional
+    give relight "photo_tools.Brightener" @1
+    weave @photo_tools.relight.Relight.weave frame 4 align 4
+    during audit @photo_tools.relight.Relight.during_audit frame 4 align 4
+    during audit metrics @photo_tools.relight.Relight.during_audit_metrics frame 4 align 4
+    tool brighten(by: "U8") -> "Preview[acme_canvas.Snapshot[acme_canvas.Gray8]]" draft @photo_tools.relight.Relight.brighten_draft apply @photo_tools.relight.Relight.brighten_apply
+    act canvas.add_layer
+    act metrics.track
+}
+
+// weave {
+//     do canvas.add_layer(name: "relight")
+//     provide relight = self
+// }
+// 没有等待，状态机只有一步。act 的参数记录和返回槽放在线的主人名下：撤销时还要用。
+func @photo_tools.relight.Relight.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = host.owner_strand
+    v2 = iconst.i64 16
+    v3 = iconst.i64 8
+    v4 = host.alloc v1, v2, v3
+    v5 = data @s.relight
+    v6 = iconst.i64 7
+    store v5, v4, 0
+    store v6, v4, 8
+    v7 = host.alloc v1, v2, v3
+    v8 = host.act canvas.add_layer, v4, v7
+    v9 = iconst.i32 0
+    v10 = icmp.ne v8, v9
+    brif v10, cancelled, provide
+provide:
+    v11 = host.alloc v1, v2, v3
+    v12 = host.state
+    store v12, v11, 0
+    v13 = func @photo_tools.relight.Relight.level
+    store v13, v11, 8
+    host.provide relight, v11
+    return v9
+cancelled:
+    cancel
+}
+
+// during audit {
+//     do audit.note(text: "Relight v2 已织入") undo audit.note(text: "Relight v2 已拆出")
+//     ...
+// }
+func @photo_tools.relight.Relight.during_audit(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = slot 16, 8
+    v2 = data @s.woven
+    v3 = iconst.i64 20
+    store v2, v1, 0
+    store v3, v1, 8
+    v4 = null
+    v5 = host.call audit.note, v1, v4
+    v6 = iconst.i32 0
+    v7 = icmp.ne v5, v6
+    brif v7, cancelled, done
+done:
+    v8 = func @photo_tools.relight.Relight.undo_note
+    host.undo v8, v4
+    return v6
+cancelled:
+    cancel
+}
+
+// undo audit.note(text: "Relight v2 已拆出")
+func @photo_tools.relight.Relight.undo_note(ptr) -> (i32) thunk {
+b0(v0: ptr):
+    v1 = slot 16, 8
+    v2 = data @s.unwoven
+    v3 = iconst.i64 20
+    store v2, v1, 0
+    store v3, v1, 8
+    v4 = null
+    v5 = host.call audit.note, v1, v4
+    v6 = iconst.i32 0
+    return v6
+}
+
+// during metrics { do metrics.track(name: "relight") }
+func @photo_tools.relight.Relight.during_audit_metrics(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = host.owner_strand
+    v2 = iconst.i64 16
+    v3 = iconst.i64 8
+    v4 = host.alloc v1, v2, v3
+    v5 = data @s.relight
+    v6 = iconst.i64 7
+    store v5, v4, 0
+    store v6, v4, 8
+    v7 = null
+    v8 = host.act metrics.track, v4, v7
+    v9 = iconst.i32 0
+    v10 = icmp.ne v8, v9
+    brif v10, cancelled, done
+done:
+    return v9
+cancelled:
+    cancel
+}
+
+// fn level() -> U8 { return current }
+func @photo_tools.relight.Relight.level(ptr, ptr, ptr) -> (i32) entry {
+b0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = load.i8 v0, 0
+    store v3, v2, 0
+    v4 = iconst.i32 0
+    return v4
+}
+
+// draft {
+//     const src = canvas.read()
+//     const pixels = src.value.pixels.map(|p| lift(p: p, by: by))
+//     return acme_canvas.Snapshot { value: acme_canvas.Gray8 { pixels: pixels }, rev: src.rev }
+// }
+// 参数记录 { by: U8 @0 }；返回槽是草稿 Snapshot[Gray8]。新列表放在这次调用的临时主人名下。
+func @photo_tools.relight.Relight.brighten_draft(ptr, ptr, ptr) -> (i32) entry {
+b0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = load.i8 v1, 0
+    v4 = slot 16, 8
+    v5 = null
+    v6 = host.call canvas.read, v5, v4
+    v7 = iconst.i32 0
+    v8 = icmp.ne v6, v7
+    brif v8, cancelled, got
+got:
+    // src.value.pixels 是列表表头的地址，全零（null）表示空列表。
+    v9 = load.ptr v4, 0
+    v10 = load.i64 v4, 8
+    v11 = iconst.i64 0
+    v12 = icmp.eq v9, v5
+    brif v12, build(v11, v5), header
+header:
+    v13 = load.ptr v9, 0
+    v14 = load.i64 v9, 8
+    jump build(v14, v13)
+build(v15: i64, v16: ptr):
+    v17 = host.owner_call
+    v18 = iconst.i64 24
+    v19 = iconst.i64 8
+    v20 = host.alloc v17, v18, v19
+    v21 = iconst.i64 1
+    v22 = host.alloc v17, v15, v21
+    store v22, v20, 0
+    store v15, v20, 8
+    store v15, v20, 16
+    jump loop(v11)
+loop(v23: i64):
+    v24 = icmp.slt v23, v15
+    brif v24, body, done
+body:
+    v25 = padd v16, v23
+    v26 = load.i8 v25, 0
+    v27 = call @photo_tools.relight.lift(v26, v3)
+    v28 = padd v22, v23
+    store v27, v28, 0
+    v29 = iadd v23, v21
+    jump loop(v29)
+done:
+    store v20, v2, 0
+    store v10, v2, 8
+    return v7
+cancelled:
+    cancel
+}
+
+// apply(result) {
+//     fire canvas.write_if(rev: result.rev, pixels: result.value)? compensate none
+//     set current = by
+// }
+// 参数记录与草稿相同；ret 是草稿（只读）。`?` 遇到错误：记下原因，放弃这次提交。
+func @photo_tools.relight.Relight.brighten_apply(ptr, ptr, ptr) -> (i32) entry {
+b0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = slot 16, 8
+    v4 = load.i64 v2, 8
+    store v4, v3, 0
+    v5 = load.ptr v2, 0
+    store v5, v3, 8
+    v6 = slot 24, 8
+    v7 = host.call canvas.write_if, v3, v6
+    v8 = iconst.i32 0
+    v9 = icmp.ne v7, v8
+    brif v9, cancelled, called
+called:
+    v10 = load.i32 v6, 0
+    v11 = icmp.eq v10, v8
+    brif v11, written, conflict
+written:
+    v12 = load.i8 v1, 0
+    store v12, v0, 0
+    return v8
+conflict:
+    v13 = data @s.conflict
+    v14 = iconst.i64 26
+    host.report v13, v14
+    cancel
+cancelled:
+    cancel
+}
+
+// fn lift(p: U8, by: U8) -> U8 {
+//     const x: U16 = widen(p)
+//     const b: U16 = widen(by)
+//     const y = narrow[U8](x + ((255 - x) * b / 255)) else { return 255 }
+//     return y
+// }
+func @photo_tools.relight.lift(i8, i8) -> (i8) {
+b0(v0: i8, v1: i8):
+    v2 = uext.i16 v0
+    v3 = uext.i16 v1
+    v4 = iconst.i16 255
+    v5 = isub.u v4, v2
+    v6 = imul.u v5, v3
+    v7 = udiv v6, v4
+    v8 = iadd.u v2, v7
+    v9 = icmp.ugt v8, v4
+    brif v9, too_big, fits
+fits:
+    v10 = itrunc.i8 v8
+    return v10
+too_big:
+    v11 = iconst.i8 255
+    return v11
+}

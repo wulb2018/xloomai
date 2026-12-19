@@ -21,7 +21,7 @@ interface Canvas @1 {
 interface Comparer @1 {
     /// 同时问两个模型，返回两份回答。
     /// q: 问题
-    fn compare(q: String) -> Result[Pair, AskErr] uses pay
+    fn compare(q: String) -> Result[Pair, AskErr | OverBudget] uses pay
 }
 
 /// 一个会回答问题的模型。
@@ -59,7 +59,7 @@ strand Panel @1 {
 
     /// 同时问两个模型，返回两份回答。两份回答都拿到才返回。
     /// q: 问题
-    tool compare(q: String) -> Result[Pair, AskErr] uses pay {
+    tool compare(q: String) -> Result[Pair, AskErr | OverBudget] uses pay {
         const r = together {
             a: pay model_a.ask(prompt: q) within 2000tok, 8s
             b: pay model_b.ask(prompt: q) within 2000tok, 8s
@@ -69,7 +69,7 @@ strand Panel @1 {
 
     /// 把每篇文档各总结一遍，最多同时进行 4 篇。结果的顺序和 docs 一致。
     /// docs: 要总结的文档
-    tool summarize_all(docs: List[String]) -> List[Result[String, AskErr]] uses pay {
+    tool summarize_all(docs: List[String]) -> List[Result[String, AskErr | OverBudget]] uses pay {
         return together for doc in docs limit 4 {
             pay model_a.ask(prompt: "用一句话总结：\{doc}") within 1000tok, 10s
         }

@@ -10,7 +10,7 @@ v0.2 相对 v0.1 的变化：
 - 新增保留字 `expect`、`test`、`together`，新增上下文词 `limit`（2.4）；
 - 新增诊断码：X0025–X0028、X0431（语法）；X0140、X0141、X0430、X0711（语义）。
 
-本文是 X 文法的**唯一权威定义**。模块、`use` 和名字解析见 [modules.md](modules.md)。编译器前端（`compiler/syntax`）必须与本文一致；两者不一致时，以本文为准，并修正前端。诊断码的含义见 [diagnostics.md](diagnostics.md)，完整示例见 [examples/](examples/)。
+本文是 X 文法的**唯一权威定义**。模块、`use` 和名字解析见 [modules.md](modules.md)，类型与效应检查见 [types.md](types.md)。编译器前端（`compiler/syntax`）必须与本文一致；两者不一致时，以本文为准，并修正前端。诊断码的含义见 [diagnostics.md](diagnostics.md)，完整示例见 [examples/](examples/)。
 
 ---
 
@@ -271,7 +271,7 @@ Variant   = IDENT [ "(" [ Params ] ")" ] NL
 Distinct  = "distinct" IDENT "=" Type NL
 ```
 
-选择的各个分支用 `snake_case` 命名，例如 `not_found(path: String)`。
+选择的各个分支用 `snake_case` 命名，例如 `not_found(path: String)`。区分类型的值写成 `UserId(7)`，取出里面的值写 `id.value`（types.md 1.2）。
 
 ### 5.6　函数、可撤销操作、工具
 

@@ -34,15 +34,27 @@ strand Relight @2 {
 
     /// 整体提亮。越亮的像素增加得越少，不会过曝。
     /// by: 提亮多少级
-    tool brighten(by: U8 in 1..=128) -> Preview[acme_canvas.Gray8] {
+    tool brighten(by: U8 in 1..=128) -> Preview[acme_canvas.Snapshot[acme_canvas.Gray8]] uses fire {
         draft {
             const src = canvas.read()
-            return src.map(|p| p + ((255 - p) * by / 255))
+            const pixels = src.value.pixels.map(|p| lift(p: p, by: by))
+            return acme_canvas.Snapshot { value: acme_canvas.Gray8 { pixels: pixels }, rev: src.rev }
         }
         apply(result) {
-            fire canvas.write_if(rev: result.basis, pixels: result.value)?
+            fire canvas.write_if(rev: result.rev, pixels: result.value)?
                 compensate none
             set current = by
         }
     }
+}
+
+/// 把一个像素提亮 by 级：p + (255 - p) * by / 255。
+/// 先放宽到 U16 计算，免得中间结果溢出。
+fn lift(p: U8, by: U8) -> U8 {
+    const x: U16 = widen(p)
+    const b: U16 = widen(by)
+    const y = narrow[U8](x + ((255 - x) * b / 255)) else {
+        return 255
+    }
+    return y
 }

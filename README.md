@@ -29,11 +29,12 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 
 | 路径 | 内容 | 状态 |
 |---|---|---|
-| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、诊断 `diagnostics.md`、示例 `examples/` | 文法 v0.2，模块 v0.1 |
+| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、类型 `types.md`、中间表示 `xir.md`、诊断 `diagnostics.md`、示例 `examples/`、XIR 示例 `xir-examples/` | 文法 v0.2，模块 v0.1，类型 v0.1，XIR v0.1 草案 |
 | `compiler/syntax/` | 前端：词法、布局检查、语法分析、AST | ✅ M1、G2 |
-| `compiler/sema/` | 语义：读取 `x.pack` 与本地路径依赖、模块、`use`、名字解析；之后加类型检查 | 🟡 M2 前半部分完成 |
-| `compiler/cli/` | 命令行 `x`：`check` / `parse` / `cases` | ✅ M1，`check` 已接上名字解析 |
-| `compiler/` 其余 | XIR、降级、代码生成（Cranelift）、`.xs` 镜像 | 待写 |
+| `compiler/sema/` | 语义：读取 `x.pack` 与本地路径依赖、模块、`use`、名字解析、类型与效应检查（`spec/types.md`） | ✅ M2 完成 |
+| `compiler/xir/` | 中间表示 XIR（`spec/xir.md`）：数据结构、文本格式的读写、校验。Claude 与 Codex 之间的契约 | ✅ X1 草案，等 Codex 确认 |
+| `compiler/cli/` | 命令行 `x`：`check` / `parse` / `cases` / `xir` | ✅ |
+| `compiler/` 其余 | 降级、代码生成（Cranelift）、`.xs` 镜像 | 进行中 |
 | `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离 | 待写（从原型 xrt 移植） |
 | `tests/` | 测试规则、测试范围、两位测试员各自的用例目录 | 见 `tests/README.md` |
 | `std/` | 标准库 | 待写 |
@@ -47,4 +48,5 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 cargo build --workspace
 cargo run -p x -- check spec/examples
 cargo run -p x -- check 某文件.x --json
+cargo run -p x -- xir spec/xir-examples
 ```

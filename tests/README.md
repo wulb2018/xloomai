@@ -10,7 +10,7 @@ tests/
 ├── scope/             测试范围：<里程碑>-<claude|codex>.md，由开发者写
 ├── runner/            运行测试的脚本（Claude 维护），例如 Linux 测试脚本 linux.sh（第 7 节）
 ├── tester_a/          测试员 A 专用，别人不碰
-│   ├── cases/         X 源码用例（.x），用 x cases 运行
+│   ├── cases/         X 源码用例（.x）和 XIR 用例（.xir），用 x cases 运行
 │   ├── tests/         Rust 集成测试（可选），用 cargo test 运行
 │   └── FINDINGS.md    发现的问题
 └── tester_b/          测试员 B 专用，结构同上
@@ -66,7 +66,8 @@ fn f() {
 |---|---|---|
 | `syntax` | 词法、布局、语法分析（grammar.md） | ✅ 已实现 |
 | `names` | 在 `syntax` 之上，再做包、模块、`use` 和名字解析（modules.md） | ✅ 已实现 |
-| `types` | 类型检查（M2 的后半部分）。旧写法 `sema` 等同于 `types` | 尚未实现，SKIP |
+| `types` | 在 `names` 之上，再做类型与效应检查（types.md）。旧写法 `sema` 等同于 `types` | ✅ 已实现 |
+| `xir` | 只用于 `.xir` 用例：读入并校验 XIR（xir.md），见 3.2 | ✅ 已实现 |
 
 单文件用例按**单文件模块**分析（modules.md 1.2）：同一个目录里的几个用例互相看不见，只能 `use` 标准库。
 
@@ -100,6 +101,21 @@ fn total() -> I64 {
 - 整个用例一个错误都不期望时，在根目录的 `x.pack` 里写 `// expect: ok`。
 - 依赖的包放在用例目录里面（例如 `libs/lib/x.pack`），用 `depend lib from path "libs/lib"` 引入。它的 `x.pack` 不写 `// case:`，就不会被当成另一个用例。
 
+### 3.2　XIR 用例：测中间表示
+
+一个 `.xir` 文件也是一个用例，写的是 XIR 的文本格式（spec/xir.md 第 9 节），按 xir.md 第 10 节校验。用例头的写法和 `.x` 用例相同（XIR 的注释也是 `//`），`// stage:` 可以省略，写的话只能是 `xir`：
+
+```
+// case: host.timer 只能用在 step 函数里
+// expect: error X1009 @ 14
+xir 0.1
+unit "m.S"
+...
+```
+
+- 期望 `ok` 的 XIR 用例还要能**原样打印**：运行器把它读入、打印，再读入、再打印，两次打印的结果必须相同，否则判为失败。
+- 写 XIR 用例时可以从 `spec/xir-examples/` 的示例改起。看某个文件的诊断用 `x xir 文件`，看规范的打印结果用 `x xir --print 文件`。
+
 ## 4　运行
 
 ```powershell
@@ -119,7 +135,7 @@ let parsed = x_syntax::parse_source("fn f() {\n}\n");
 assert!(parsed.diags.is_empty());
 ```
 
-要连同名字解析一起检查（和 `x check` 一样），用 `x_sema` 库，需要先在自己的 `Cargo.toml` 的 `[dev-dependencies]` 里加上 `x_sema = { path = "../../compiler/sema" }`：
+要连同名字解析、类型检查一起检查（和 `x check` 一样），用 `x_sema` 库，需要先在自己的 `Cargo.toml` 的 `[dev-dependencies]` 里加上 `x_sema = { path = "../../compiler/sema" }`：
 
 ```rust
 let report = x_sema::check_paths(&["某个目录或文件"]).unwrap();
@@ -127,6 +143,10 @@ for d in &report.diags {
     println!("{}:{}:{} {}", d.file, d.diag.line, d.diag.col, d.diag.code);
 }
 ```
+
+只做到名字解析为止（和 `stage: names` 一样）：`x_sema::check_paths_at(&[...], x_sema::Level::Names)`。
+
+XIR 用 `x_xir` 库（`[dev-dependencies]` 里加上 `x_xir = { path = "../../compiler/xir" }`）：`x_xir::check(文本)` 读入并校验，返回单元和诊断；`x_xir::print(&单元)` 打印；数据结构在 `x_xir::ir`。
 
 ```powershell
 cargo test -p tester_a
@@ -186,7 +206,7 @@ wsl.exe bash -lc "source ~/.cargo/env && cargo --version && cc --version"
 wsl.exe bash tests/runner/linux.sh
 ```
 
-这个脚本依次检查：规范示例（`x check spec/examples`）、两位测试员的全部用例（`x cases`）、全部 Rust 测试（`cargo test`）。全部通过时最后一行是"Linux 上全部通过。"，退出码为 0；有失败时会列出没通过的用例，退出码为 1。
+这个脚本依次检查：规范示例（`x check spec/examples`）、XIR 示例（`x xir spec/xir-examples`）、两位测试员的全部用例（`x cases`）、全部 Rust 测试（`cargo test`）。全部通过时最后一行是"Linux 上全部通过。"，退出码为 0；有失败时会列出没通过的用例，退出码为 1。
 
 只想跑一部分时，在脚本后面写上 `x` 的参数：
 

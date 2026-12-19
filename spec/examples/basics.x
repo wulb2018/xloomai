@@ -91,7 +91,8 @@ strand Mailer @1 {
             after quiet
     }
 
-    fn summarize(q: String) -> Result[String, AskErr] uses pay {
+    /// pay 的结果多一种错误 OverBudget：超出预算时中止。
+    fn summarize(q: String) -> Result[String, AskErr | OverBudget] uses pay {
         const answer = pay model.ask(prompt: q) within 2000tok, 8s
         wait 1.5s
         return answer

@@ -1,0 +1,117 @@
+// spec/examples/perf_tuner.x 的 PerfTuner 线降级后的样子（手写，示意）。
+// 演示：膜、<~、trial、织入体里的 wait（状态机）、外部函数、日志。
+// 外部函数的名字只是示意：标准库的原生部分还没有定。
+xir 0.1
+unit "perf_tuner.PerfTuner"
+
+membrane "perf_tuner.RenderEngine" @1 {
+    from shared "Local\\x_portal_engine"
+    field fps: "F32" at 0x08 read
+    field mode: "U8" at 0x04 write
+    field lod_bias: "F32" at 0x0c write
+    field volume: "F32" at 0x20 write layered
+}
+
+// 常量列表 [4.0, 3.0, 2.0]（f32，小端），直接放在只读数据里。
+data @perf_tuner.biases = bytes "000080400000404000000040"
+data @perf_tuner.s0 = "lod_bias 为 "
+data @perf_tuner.s1 = " 时帧率不够，已复原"
+data @perf_tuner.s_bad = "恢复点编号无效"
+
+extern func @std.fmt.f32(f32) -> (ptr, i64)
+extern func @std.text.concat3(ptr, i64, ptr, i64, ptr, i64) -> (ptr, i64)
+
+strand "perf_tuner.PerfTuner" @1 {
+    state size 0 align 1
+    need engine membrane "perf_tuner.RenderEngine" @1
+    weave @perf_tuner.PerfTuner.weave frame 24 align 8
+    write engine.mode
+    write engine.lod_bias
+}
+
+// weave {
+//     engine.mode <~ 1
+//     for bias in biases {
+//         trial {
+//             engine.lod_bias <~ bias
+//             wait 100ms
+//             require engine.fps >= 60.0
+//         } otherwise {
+//             log("lod_bias 为 \{bias} 时帧率不够，已复原")
+//         }
+//     }
+// }
+// 帧：恢复点（i32）@0，循环变量 i（i64）@8，trial 开始时账本的位置（i64）@16。
+// wait 把函数切成两段：恢复点 0 从头开始，恢复点 1 从 wait 之后继续。
+func @perf_tuner.PerfTuner.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = load.i32 v0, 0
+    switch v1, bad, [0: start, 1: resume]
+start:
+    v2 = slot 1, 1
+    v3 = iconst.i8 1
+    store v3, v2, 0
+    host.field_write engine.mode, v2
+    v4 = iconst.i64 0
+    jump head(v4)
+head(v5: i64):
+    v6 = iconst.i64 3
+    v7 = icmp.slt v5, v6
+    brif v7, body, done
+body:
+    v8 = data @perf_tuner.biases
+    v9 = iconst.i64 4
+    v10 = imul v5, v9
+    v11 = padd v8, v10
+    v12 = load.f32 v11, 0
+    v13 = host.trial
+    store v5, v0, 8
+    store v13, v0, 16
+    v14 = slot 4, 4
+    store v12, v14, 0
+    host.field_write engine.lod_bias, v14
+    v15 = iconst.i64 100000000
+    host.timer v15
+    v16 = iconst.i32 1
+    store v16, v0, 0
+    v17 = iconst.i32 2
+    return v17
+resume:
+    v18 = load.i64 v0, 8
+    v19 = load.i64 v0, 16
+    v20 = slot 4, 4
+    host.field_read engine.fps, v20
+    v21 = load.f32 v20, 0
+    v22 = fconst.f32 60.0
+    v23 = fcmp.ge v21, v22
+    brif v23, passed, failed
+passed:
+    host.trial_ok v19
+    jump next
+failed:
+    host.trial_undo v19
+    v24 = data @perf_tuner.biases
+    v25 = iconst.i64 4
+    v26 = imul v18, v25
+    v27 = padd v24, v26
+    v28 = load.f32 v27, 0
+    v29, v30 = call @std.fmt.f32(v28)
+    v31 = data @perf_tuner.s0
+    v32 = iconst.i64 13
+    v33 = data @perf_tuner.s1
+    v34 = iconst.i64 28
+    v35, v36 = call @std.text.concat3(v31, v32, v29, v30, v33, v34)
+    host.log v35, v36
+    jump next
+next:
+    v37 = iconst.i64 1
+    v38 = iadd v18, v37
+    jump head(v38)
+done:
+    v39 = iconst.i32 0
+    return v39
+bad:
+    v40 = data @perf_tuner.s_bad
+    v41 = iconst.i64 21
+    fail v40, v41
+}

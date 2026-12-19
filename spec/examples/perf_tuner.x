@@ -16,7 +16,8 @@ strand PerfTuner @1 {
 
     weave {
         engine.mode <~ 1
-        for bias in [4.0, 3.0, 2.0] {
+        const biases: List[F32] = [4.0, 3.0, 2.0]
+        for bias in biases {
             trial {
                 engine.lod_bias <~ bias
                 wait 100ms

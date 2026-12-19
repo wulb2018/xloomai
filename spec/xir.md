@@ -1,0 +1,538 @@
+# X 语言规范 · XIR（中间表示）
+
+版本：v0.1 草案（2026-12-19）
+
+XIR 是编译器中端交给后端的中间表示：降级（M3，Claude）把类型检查过的 X 程序翻译成 XIR，代码生成（C1，Codex）把 XIR 翻译成机器码，链接（Codex）把机器码和描述符打包成 `.xs` 镜像。**本文是双方的契约**，Rust 里的定义在 `compiler/xir`（库 `x_xir`），两边都以它为准。
+
+XIR 有两种写法：内存里的数据结构，以及一种文本格式（第 9 节）。文本格式能完整表示数据结构，打印后再读入，得到的数据结构不变。命令行 `x xir` 读入文本、校验并报告错误（第 10 节）。
+
+---
+
+## 1　原则
+
+- **一个单元对应一个镜像。** 一根线的镜像需要的一切都在一个 XIR 单元里：线的头部、用到的接口和膜、类型表、只读数据、它调用到的全部函数（包括别的模块、别的包的函数，降级时复制进来）。
+- **一切显式。** X 的类型已经擦除成机器类型，数据已经按第 3 节布局好，织入体已经展开成状态机，撤销已经写成登记操作。后端不需要懂 X 的语义。
+- **和运行时打交道只通过宿主操作**（第 7 节）。宿主操作的名字、参数和含义在这里规定；它们怎样映射到 `HostApi` 的函数表，由运行时决定（ABI v5，见第 11 节）。
+- **只有两种非局部出口**：`fail`（断线）和 `cancel`（放弃当前这次调用，回到最近的宿主边界）。其余控制流都是普通的跳转和返回。
+
+---
+
+## 2　机器类型
+
+| 类型 | 含义 |
+|---|---|
+| `i8` `i16` `i32` `i64` | 整数。有无符号由指令区分（`udiv`、`icmp.ult` 等） |
+| `f32` `f64` | IEEE 754 小数 |
+| `ptr` | 地址，64 位 |
+
+布尔值用 `i8` 表示，`0` 是假，`1` 是真。比较指令的结果都是 `i8`。
+
+---
+
+## 3　数据布局
+
+X 的值在内存里怎么放。镜像之间按这里的布局传值（跨线调用的参数和返回值、工具的参数、膜的字段），所以**所有镜像必须一致**。
+
+### 3.1　内置类型
+
+| X 类型 | 大小 | 对齐 | 内容 |
+|---|---|---|---|
+| `Unit` | 0 | 1 | 无 |
+| `Bool` | 1 | 1 | `0` / `1` |
+| `I8` `U8` | 1 | 1 | |
+| `I16` `U16` | 2 | 2 | |
+| `I32` `U32` | 4 | 4 | |
+| `I64` `U64` | 8 | 8 | |
+| `F32` / `F64` | 4 / 8 | 4 / 8 | |
+| `Char` | 4 | 4 | Unicode 码点 |
+| `Duration` | 8 | 8 | `i64`，纳秒 |
+| `Tokens` | 8 | 8 | `i64`，token 数 |
+| `String`、`Bytes` | 16 | 8 | `{ data: ptr @0, len: i64 @8 }`，`len` 是字节数，`String` 是 UTF-8。内容不可变 |
+| `List[T]` | 8 | 8 | 指向表头 `{ data: ptr @0, len: i64 @8, cap: i64 @16 }`，元素按 `T` 的布局紧密排列（相邻元素间隔为 `T` 的大小向上取整到 `T` 的对齐） |
+| `Map[K, V]` | 8 | 8 | 指向运行时的映射表，内部结构由运行时决定；操作由支撑库提供（v0.2 规定） |
+| `RangeErr`、`OverBudget` | 0 | 1 | 无（v0.1 不带数据） |
+| `Preview[T]` | 同 `T` | 同 `T` | 草稿本身 |
+
+**全零就是默认值：** 全零的 `String` / `Bytes` 是空串（`data` 可以是 null），全零的 `List` / `Map` 指针表示空列表、空映射。所以清零的帧和状态区里，这些字段都是合法的空值。
+
+### 3.2　记录
+
+`record` 按声明顺序排列字段：每个字段放在当前偏移向上取整到它的对齐处；整体的对齐是各字段对齐的最大值（没有字段时为 1）；整体大小是最后的偏移向上取整到整体的对齐。
+
+`distinct` 的布局和它的底层类型相同。
+
+### 3.3　带标签的值
+
+`choice`、`Option`、`Result` 都是**带标签的值**：
+
+- 偏移 0 处是 `i32` 标签，表示是第几个分支（从 0 开始）；
+- 分支的数据当作一个记录（字段按分支声明的顺序），所有分支的数据从同一个偏移 `P` 开始，`P` = 4 向上取整到各分支数据对齐的最大值；
+- 整体对齐 = max(4, 各分支数据的对齐)；整体大小 = (`P` + 各分支数据大小的最大值) 向上取整到整体对齐。
+
+| 类型 | 分支顺序 |
+|---|---|
+| `choice` | 声明的顺序 |
+| `Option[T]` | `none` = 0，`some(T)` = 1 |
+| `Result[T, E]` | `ok(T)` = 0，`err(E)` = 1 |
+| 错误的并集 `A \| B`（只出现在 `Result` 的错误部分） | 成员按规范文本（3.4）的字典序排列，标签是成员的序号，数据就是这个成员的值 |
+
+全零的 `Option` 是 `none`，全零的 `Result` 是 `ok`（数据全零）。
+
+### 3.4　规范类型文本
+
+类型在 XIR 里写成**规范文本**，用于类型表、接口签名和接口指纹：
+
+- 内置类型写原名：`I64`、`String`、`List[U8]`、`Map[String, I64]`；
+- 自己定义的类型写**全名**：模块全名（modules.md 1.1；单文件模块的全名是文件名去掉 `.x`）加 `.` 加类型名，例如 `acme_canvas.Gray8`、`photo_tools.relight.Mode`；
+- 泛型写出实际的类型参数：`acme_canvas.Snapshot[acme_canvas.Gray8]`；
+- 逗号后面一个空格，`|` 两边各一个空格，没有别的空格；
+- 错误的并集按成员的规范文本去重、排序：`Result[String, OverBudget | photo_tools.AskErr]`。
+
+### 3.5　类型表
+
+单元里出现的每个自己定义的类型（以及它的每种泛型实例），只要出现在接口、膜、工具的签名里，就要在类型表里写出布局（9.3）。校验时按本节的规则重新计算，大小、对齐、偏移必须一致。宿主靠类型表把工具的参数从模型的输入转换成 X 的值，并把返回值、草稿展示给模型。
+
+---
+
+## 4　单元的组成
+
+| 部分 | 内容 |
+|---|---|
+| 版本行 | `xir 0.1` |
+| 单元名 | `unit "线的全名"`，例如 `unit "photo_tools.relight.Relight"` |
+| 类型表 | `type` 声明（9.3） |
+| 接口 | 用到的每个接口：自己 `give` 的和 `need` 的（第 5 节） |
+| 膜 | 用到的每个膜（5.3） |
+| 只读数据 | `data` 声明：字符串、字节串 |
+| 外部函数 | `extern func`：由标准库的原生部分提供的函数 |
+| 线的头部 | `strand`（第 6 节） |
+| 函数 | `func`（第 8 节） |
+
+各部分的名字：函数和数据以 `@` 开头（`@photo_tools.relight.lift`），类型、接口、膜用带引号的规范文本。
+
+---
+
+## 5　接口与膜
+
+### 5.1　接口声明
+
+```
+iface "acme_canvas.Canvas" @1 {
+    fn len() -> "I64"
+    fn read() -> "acme_canvas.Snapshot[acme_canvas.Gray8]"
+    act add_layer(name: "String") -> "acme_canvas.Layer" commutes
+    fn write_if(rev: "acme_canvas.Rev", pixels: "acme_canvas.Gray8") -> "Result[acme_canvas.Rev, acme_canvas.Conflict]" uses fire
+}
+```
+
+成员的顺序、参数的顺序与 X 源码里的接口声明相同。没有返回类型的成员写 `-> "Unit"`。
+
+### 5.2　接口的 ABI 结构
+
+提供方交给宿主的接口值是一个结构，字段依次是：
+
+1. `this`：指向提供方的状态区（6.2）；
+2. 每个 `fn` 成员一个字段，名字是成员名；
+3. 每个 `act` 成员两个字段：成员名（forward）和 `成员名.backward`。
+
+每个字段都是 8 字节，第 `i` 个字段的偏移是 `8 × i`。接口指纹（ABI 的 `FieldDesc`）里每个字段的类型文本是：
+
+| 字段 | 类型文本 |
+|---|---|
+| `this` | `ptr` |
+| `fn` 成员 | `fn(名字: 类型, ...) -> 返回类型`，有效应时后面加 ` uses pay`、` uses fire` 或 ` uses pay, fire` |
+| `act` 成员 | `act(名字: 类型, ...) -> 返回类型`，可交换时后面加 ` commutes` |
+| `成员名.backward` | `backward(名字: 类型, ..., result: 返回类型)`；返回类型是 `Unit` 时不写 `result` |
+
+接口描述的名义名是接口的全名（例如 `acme_canvas.Canvas`），主版本是 `@` 后面的数。`x_xir` 提供 `Iface::abi_fields()`，直接给出这张字段表。
+
+每个函数字段指向一个 `entry` 函数（8.2）。consumer 不直接调用这些函数，而是用 `host.call` / `host.act`（第 7 节）经提供方的调用队列调用。
+
+**参数记录：** 调用成员时，参数按成员的参数顺序组成一个记录（3.2 的规则），调用方把它放在内存里，传它的地址；返回值放在调用方准备的返回槽里，布局就是返回类型的布局。`backward` 的参数记录就是 forward 当时的参数记录，结果是 forward 当时的返回槽。
+
+### 5.3　膜
+
+```
+membrane "perf_tuner.RenderEngine" @1 {
+    from shared "Local\\x_portal_engine"
+    field fps: "F32" at 0x08 read
+    field mode: "U8" at 0x04 write
+    field volume: "F32" at 0x20 write layered
+}
+```
+
+与 X 源码的膜声明一一对应。膜的字段只能用 `host.field_read` / `host.field_write` 读写。
+
+---
+
+## 6　线的头部
+
+```
+strand "photo_tools.relight.Relight" @2 {
+    state size 1 align 1
+    need canvas "acme_canvas.Canvas" @1
+    need audit "photo_tools.Audit" @1 optional
+    need metrics "photo_tools.Metrics" @1 optional
+    give relight "photo_tools.Brightener" @1
+    weave @photo_tools.relight.Relight.weave frame 4 align 4
+    during audit @photo_tools.relight.Relight.during_audit frame 4 align 4
+    during audit metrics @photo_tools.relight.Relight.during_audit_metrics frame 4 align 4
+    tool brighten(by: "U8") -> "Preview[acme_canvas.Snapshot[acme_canvas.Gray8]]" draft @photo_tools.relight.Relight.brighten_draft apply @photo_tools.relight.Relight.brighten_apply
+    act canvas.add_layer
+    act metrics.track
+}
+```
+
+| 行 | 含义 |
+|---|---|
+| `state size S align A` | 状态区的大小和对齐（6.2） |
+| `need 键 "接口" @主版本 [optional]` | 依赖。`键` 是源码里的名字，**不带** `?`；可选依赖在镜像里怎么表示由链接决定 |
+| `need 键 membrane "膜" @主版本` | 膜依赖 |
+| `give 键 "接口" @主版本` | 提供 |
+| `weave @函数 frame S align A` | 织入体的状态机（8.3）和它的帧 |
+| `during 键 ... @函数 frame S align A` | 条件块：依赖键的路径从外到内列出。嵌套的 `during` 各自一行，内层的路径以外层的路径开头 |
+| `tool 名字(参数: "类型", ...) -> "类型" entry @函数` | 普通工具 |
+| `tool 名字(...) -> "Preview[T]" draft @函数 apply @函数` | 先出草稿、凭许可提交的工具 |
+| `act 键.成员` | 本线会调用的 `act`（织入前的占用检查用）。`commutes` 从接口声明里取 |
+| `write 键.字段` | 本线会用 `<~` 写的膜字段（同上）。`layered` 从膜声明里取 |
+
+规则：
+
+- 线的名字与单元名相同；
+- 必须有且只有一个 `weave`；`need`、`give` 的键（合在一起）不能重复；`need`、`give` 写的主版本与单元里的接口、膜声明相同；`during` 路径里的每个键都必须是 `need`，路径不能重复；
+- 工具返回 `Preview[T]` 时写 `draft @函数 apply @函数`，否则写 `entry @函数`；
+- `act` 引用的必须是 `need` 的接口里的 `act` 成员；`write` 引用的必须是膜依赖里 `write` 的字段；
+- 帧和状态区的对齐是 1 到 4096 之间的 2 的幂，大小是对齐的整数倍；`weave`、`during` 的帧至少 4 字节（8.3）；
+- `weave`、`during` 引用 `step` 函数，`tool` 引用 `entry` 函数。
+
+### 6.1　依赖的编号
+
+宿主操作用 `键.成员`、`键.字段` 引用依赖。文本里写名字，数据结构里存序号：`need` 按出现的顺序从 0 编号，成员、字段按接口、膜里的顺序从 0 编号。
+
+### 6.2　状态区
+
+线的 `var`、`keep` 放在状态区里，布局由降级决定。状态区在第一次织入步骤之前由宿主分配并清零，拆出时释放。`host.state` 取得它的地址；`entry` 函数的 `this` 参数也是它。
+
+`keep` 在换线时的交接、`migrate` 的调用方式，v0.2 规定。
+
+---
+
+## 7　宿主操作
+
+宿主操作写成 `host.名字`。所有宿主操作都在**当前这次调用**的上下文里执行（隐含参数 `host`，见 8.1）。
+
+### 7.1　状态与内存
+
+| 操作 | 参数 | 结果 | 含义 |
+|---|---|---|---|
+| `host.state` | | `ptr` | 本线的状态区 |
+| `host.owner_strand` | | `ptr` | 本线的主人：值活到拆出为止 |
+| `host.owner_call` | | `ptr` | 当前这次调用的临时主人：调用结束（回到宿主边界）时整体释放 |
+| `host.owner_new` | | `ptr` | 新建一个临时主人，例如循环的每一轮 |
+| `host.owner_free o` | `ptr` | | 释放 `host.owner_new` 建的主人和它的全部值 |
+| `host.alloc o, size, align` | `ptr` `i64` `i64` | `ptr` | 在主人 `o` 名下分配，内容清零。不会返回 null：内存不够时这根线断线。可以从多个分支同时调用 |
+| `host.free o, p` | `ptr` `ptr` | | 提前释放主人 `o` 名下的一块（给线的字段换新值时释放旧值） |
+| `host.log text, len` | `ptr` `i64` | | 写一条日志 |
+| `host.report text, len` | `ptr` `i64` | | 给这次调用记下失败的原因，随后应当 `cancel`。用于工具的 `draft`、`apply` 里的 `?`（types.md 6.1）：宿主撤销这次调用的效应，把原因交给调用方 |
+
+### 7.2　依赖、调用与效应
+
+| 操作 | 参数 | 结果 | 含义 |
+|---|---|---|---|
+| `host.provide 键, v` | `ptr` | | `provide 键 = self`：`v` 指向按 5.2 填好的接口结构（放在 `host.owner_strand` 名下）。撤回由宿主自动登记 |
+| `host.call 键.成员, args, ret` | `ptr` `ptr` | `i32` | 经提供方的调用队列调用 `fn` 成员。`0` 成功；非 `0` 表示这次调用被取消或提供方已经不在，调用方应当 `cancel` |
+| `host.act 键.成员, args, ret` | `ptr` `ptr` | `i32` | 同上，调用 `act` 成员的 forward，成功后把对应的 backward 登记到调用方的撤销账本。`args`、`ret` 要一直有效到撤销或拆出为止（放在 `host.owner_strand` 名下） |
+| `host.undo f, env` | `ptr` `ptr` | | 登记一个逆操作：撤销时宿主调用 `thunk` 函数 `f(env)`。用于 `do f() undo g()`、`fire` 的补偿、本线自己的 `act` |
+| `host.after_quiet f, env` | `ptr` `ptr` | | `fire ... after quiet`：静止时宿主调用 `thunk` 函数 `f(env)`。动作执行时自己用 `host.undo` 登记补偿 |
+| `host.trial` | | `i64` | `trial` 开始：返回账本的位置 |
+| `host.trial_ok m` | `i64` | | `trial` 成功：这段登记交给外层 |
+| `host.trial_undo m` | `i64` | | `trial` 失败：按相反顺序撤销位置 `m` 以后的登记 |
+
+### 7.3　并行、预算与等待
+
+| 操作 | 参数 | 结果 | 含义 |
+|---|---|---|---|
+| `host.together n, limit, f, env` | `i64` `i64` `ptr` `ptr` | `i64` | 运行 `n` 个分支：每个分支调用 `branch` 函数 `f(env, 序号)`，序号按源码顺序从 0 开始。`limit` 是最多同时运行的分支数，`0` 表示不限。结果：`-1` 全部正常结束；`k ≥ 0` 分支 `k` 最先用 `?` 传出了错误，其余分支已取消，整组的效应已撤销；`-2` 这次调用本身被取消 |
+| `host.pay tokens, nanos, f, env` | `i64` `i64` `ptr` `ptr` | `i32` | `pay ... within`：在预算内调用 `thunk` 函数 `f(env)`。`tokens`、`nanos` 为 `-1` 表示不限。结果：`0` 完成；`1` 超出预算（这次调用登记的效应已撤销）；`2` 被取消 |
+| `host.sleep nanos` | `i64` | `i32` | 阻塞地等待。`0` 等完；`1` 被取消 |
+| `host.timer nanos` | `i64` | | 只能用在 `step` 函数里：`nanos` 纳秒后唤醒本次激活。随后 `step` 函数应当保存恢复点并返回 `PENDING` |
+
+`limit` 由降级保证不是负数：源码里写了 `limit` 而运行时的值不是正数时，降级生成的代码在调用 `host.together` 之前就 `fail`（types.md 8.4）。
+
+### 7.4　膜
+
+| 操作 | 参数 | 结果 | 含义 |
+|---|---|---|---|
+| `host.field_read 键.字段, dst` | `ptr` | | 把字段的当前值复制到 `dst`（字段类型的布局） |
+| `host.field_write 键.字段, src` | `ptr` | | `<~`：写入 `src` 处的值。旧值的复原、`layered` 的叠加由宿主处理 |
+
+### 7.5　取消点
+
+**取消点**是会等待、并且可能报告"被取消"的宿主操作：`host.call`、`host.act`、`host.together`、`host.pay`、`host.sleep`。降级在每个取消点之后检查结果，被取消时以 `cancel` 结束（8.5）。取消发生在：`together` 的兄弟分支用 `?` 传出了错误；`pay` 超出预算；这根线正在拆出；被调用的提供方断线。
+
+没有取消点的计算（纯计算的循环）不会被打断，到下一个取消点才停下（concurrency.md 3.3 第 5 条）。
+
+---
+
+## 8　函数
+
+### 8.1　签名与隐含参数
+
+```
+func @photo_tools.relight.lift(i8, i8) -> (i8) {
+...
+}
+```
+
+- 参数和返回值都是机器类型。可以返回多个值，也可以不返回值：`-> ()`。
+- **每个函数都有一个隐含的第一个参数 `host`**，指向当前这次调用的宿主上下文。XIR 里不写它；宿主操作使用它；调用别的函数时原样传下去。宿主调用 `entry`、`step`、`branch`、`thunk` 函数时把它作为第一个参数传入。
+- `extern func` 只有签名，由标准库的原生部分提供，同样带隐含参数。
+
+### 8.2　函数的种类
+
+| 种类 | 签名（不含隐含参数） | 谁调用 | 返回值 |
+|---|---|---|---|
+| `local`（默认） | 任意 | 只被 XIR 代码调用 | 任意 |
+| `entry` | `(this: ptr, args: ptr, ret: ptr) -> (i32)` | 宿主：接口的 `fn` / `act` / `backward`、工具、草稿、提交 | `0` 成功 |
+| `step` | `(frame: ptr) -> (i32)` | 宿主：织入体、`during` 体的一步 | `0` DONE、`1` YIELD、`2` PENDING |
+| `branch` | `(env: ptr, index: i64) -> (i32)` | `host.together` | `0` 正常结束，`1` 用 `?` 传出了错误 |
+| `thunk` | `(env: ptr) -> (i32)` | `host.undo`、`host.after_quiet`、`host.pay` | `0` |
+
+`entry` 函数的约定：
+
+| 用途 | `args` | `ret` |
+|---|---|---|
+| 接口的 `fn` 成员、forward、工具 | 参数记录 | 返回槽 |
+| `backward` | forward 的参数记录 | forward 的返回槽 |
+| 草稿（`draft`） | 参数记录 | 草稿 `T` 的槽。草稿的内容放在 `host.owner_call` 名下，宿主把这次调用的临时主人（和参数记录）保留到提交或放弃 |
+| 提交（`apply`） | 参数记录（与草稿的相同） | 草稿 `T` 的槽（只读，与 `backward` 的 `ret` 一样是输入） |
+
+`draft`、`apply` 里的 `?` 遇到错误：用 `host.report` 记下原因，然后 `cancel`。
+
+返回值的堆上部分（字符串的内容等）分配在 `host.owner_call` 名下；宿主在调用方取走之前不会释放它。
+
+### 8.3　状态机：`step` 函数
+
+织入体、`during` 体里会等待（`wait`），所以降级把它们展开成状态机：
+
+- 帧由宿主在第一步之前分配并清零，大小和对齐写在线的头部；
+- **帧的偏移 0 处是 `i32` 恢复点编号**，`0` 表示从头开始。`step` 函数开头按它跳到对应的位置；
+- 要等待时，先 `host.timer`，把下一个恢复点编号和之后还要用的值存进帧，然后返回 `2`（PENDING）；主动让出时返回 `1`（YIELD）；做完返回 `0`（DONE）；
+- 跨越等待的值只能放在帧或状态区里，`slot`（8.4）在函数返回时就失效了。
+
+`step` 函数里的 `fail` 让这根线断线；`cancel` 放弃这次激活（宿主随后撤销它的效应）。
+
+### 8.4　块与指令
+
+函数体由若干**块**组成，第一个块是入口，**入口块不能作跳转目标**。每个块有参数（入口块的参数就是函数的参数），里面是一串指令，最后一条是终结指令（8.5）。值是 SSA 形式：每个值只定义一次，使用处必须被定义处支配。
+
+写法：`v3 = iadd.s v1, v2`。下表中 `T` 表示操作数的类型，`.T` 表示要写出的类型后缀。
+
+**常量与地址**
+
+| 指令 | 结果 | 含义 |
+|---|---|---|
+| `iconst.T n` | `T` | 整数常量，`n` 按有符号或无符号能装进 `T` 即可 |
+| `fconst.T x` | `T` | 小数常量，`x` 可以是 `inf`、`-inf`、`nan` |
+| `null` | `ptr` | 空地址 |
+| `data @名字` | `ptr` | 只读数据的地址 |
+| `func @名字` | `ptr` | 函数的地址（填接口结构、交给 `host.undo` 等） |
+| `slot size, align` | `ptr` | 本函数的栈上空间，清零，函数返回时失效 |
+
+**整数**（两个操作数类型相同，结果同类型）
+
+| 指令 | 含义 |
+|---|---|
+| `iadd` `isub` `imul` | 按补码回绕 |
+| `iadd.s` `isub.s` `imul.s` | 有符号运算，溢出时断线 |
+| `iadd.u` `isub.u` `imul.u` | 无符号运算，溢出时断线 |
+| `sdiv` `srem` `udiv` `urem` | 除数为 0 时断线；`sdiv` 结果溢出（最小值除以 -1）时断线，`srem` 此时得 0 |
+| `ineg.s` | 有符号取负，溢出时断线 |
+| `band` `bor` `bxor`，`bnot` | 按位运算 |
+| `ishl` `ushr` `sshr` | 移位，移位数按位宽取模 |
+
+**指针**
+
+| 指令 | 结果 | 含义 |
+|---|---|---|
+| `padd p, n` | `ptr` | `p` 加 `n`（`i64`）字节 |
+| `pdiff p, q` | `i64` | `p - q` 的字节数 |
+
+**比较**（结果都是 `i8`）
+
+| 指令 | 含义 |
+|---|---|
+| `icmp.eq` `icmp.ne` | 整数或 `ptr` |
+| `icmp.slt` `icmp.sle` `icmp.sgt` `icmp.sge` | 有符号 |
+| `icmp.ult` `icmp.ule` `icmp.ugt` `icmp.uge` | 无符号 |
+| `fcmp.eq` `fcmp.ne` `fcmp.lt` `fcmp.le` `fcmp.gt` `fcmp.ge` | 小数。有 NaN 时只有 `fcmp.ne` 为真 |
+
+**小数**
+
+| 指令 | 含义 |
+|---|---|
+| `fadd` `fsub` `fmul` `fdiv`，`fneg` | IEEE 754 |
+| `fnearest` `ffloor` `fceil` `ftrunc` | 取整，结果仍是小数。`fnearest` 是"四舍六入五取偶" |
+
+**转换**
+
+| 指令 | 含义 |
+|---|---|
+| `sext.T v`、`uext.T v` | 整数扩展到更宽的 `T`（有符号 / 无符号） |
+| `itrunc.T v` | 整数截断到更窄的 `T` |
+| `fpromote v` / `fdemote v` | `f32` → `f64` / `f64` → `f32` |
+| `stof.T v`、`utof.T v` | 整数（有符号 / 无符号）→ 小数 `T` |
+| `ftos.T v`、`ftou.T v` | 小数 → 整数 `T`，向零取整；NaN 或超出范围时断线（降级生成 `narrow`、`round` 时先检查范围，返回 `RangeErr`） |
+| `bitcast.T v` | 同样大小的整数和小数之间按位转换 |
+| `ptoi v` / `itop v` | `ptr` ↔ `i64` |
+
+**其他**
+
+| 指令 | 含义 |
+|---|---|
+| `select c, a, b` | `c`（`i8`）不为 0 取 `a`，否则取 `b` |
+| `load.T p, off` | 从 `p + off` 读一个 `T`（`off` 是常数） |
+| `store v, p, off` | 把 `v` 写到 `p + off` |
+| `memcpy dst, src, n` | 复制 `n`（`i64`）字节，不能重叠 |
+| `memset dst, b, n` | 填 `n` 个字节 `b`（`i8`） |
+| `memcmp a, b, n` | 比较 `n` 个字节，结果 `i32`：`-1`、`0`、`1` |
+| `call @f(参数...)` | 调用 `local` 或 `extern` 函数，结果个数与签名一致：`v1, v2 = call @f(v3)` |
+| `call_ptr (类型...) -> (类型...) p(参数...)` | 按给出的签名调用地址 `p` 处的 `local` 函数（闭包） |
+| `host.名字 ...` | 宿主操作（第 7 节） |
+
+所有内存访问都不要求对齐；降级尽量按自然对齐访问。
+
+### 8.5　终结指令
+
+| 指令 | 含义 |
+|---|---|
+| `jump b(参数...)` | 跳到块 `b` |
+| `brif c, b1(...), b2(...)` | `c`（`i8`）不为 0 跳到 `b1`，否则跳到 `b2` |
+| `switch v, b默认(...), [n: b(...), ...]` | `v`（整数）等于某个 `n` 时跳到对应的块，否则跳到默认块 |
+| `return 值...` | 返回，值的个数和类型与签名一致 |
+| `fail text, len` | **断线**：`text`（`ptr`）、`len`（`i64`）是原因。这根线停止运行，它的效应按相反顺序撤销（与 X 的 `fail` 相同） |
+| `cancel` | **放弃**：不再继续当前这次调用，回到最近的宿主边界（宿主正在调用的 `entry`、`step`、`branch`、`thunk` 函数）。宿主撤销这次调用登记的效应，释放它的临时主人 |
+
+隐含的断线（溢出、除以零、`ftos` 越界）的原因文字由代码生成决定，要能看出是哪一种。
+
+`fail` 和 `cancel` 都不返回。代码生成可以用陷入加宿主恢复来实现它们（与现有的故障隔离相同），也可以用别的办法，只要效果相同。
+
+---
+
+## 9　文本格式
+
+### 9.1　总体
+
+- UTF-8。`//` 到行尾是注释。一行一项，缩进不影响含义。
+- 名字：`@` 开头的是函数和数据，后面是字母、数字、`_`、`.`；函数（包括 `extern func`）和数据共用一个名字空间（它们都是镜像里的符号）。块名是小写字母开头、不带 `.` 的标识符（`b0`、`loop`）；值是 `v` 加数字（`v12`），不带多余的前导零。
+- 数字：十进制，或 `0x` 开头的十六进制；可以带负号。
+- 字符串：双引号，转义有 `\\`、`\"`、`\n`、`\t`、`\r`、`\0`、`\u{十六进制}`。
+
+### 9.2　顺序
+
+```
+xir 0.1
+unit "全名"
+(type | iface | membrane | data | extern)*
+strand { ... }
+func ...*
+```
+
+打印时按上面的顺序，各部分之间空一行；读入时 `xir`、`unit` 两行必须在最前面，其余各部分的顺序不限。
+
+### 9.3　类型表
+
+```
+type "acme_canvas.Gray8" record size 8 align 8 {
+    pixels: "List[U8]" @0
+}
+type "acme_canvas.Rev" distinct "U64"
+type "acme_canvas.Conflict" choice size 16 align 8 {
+    stale(current: "acme_canvas.Rev" @8)
+}
+type "photo_tools.AskErr" choice size 4 align 4 {
+    timeout
+    refused
+}
+```
+
+`choice` 分支里字段的偏移是从整个值的开头算起的。
+
+### 9.4　其他声明
+
+```
+data @s.relight = "relight"
+data @blob = bytes "00ff10"
+extern func @std.text.join(ptr, ptr, i64) -> (ptr)
+```
+
+### 9.5　函数
+
+```
+func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | thunk] {
+入口块(v0: 类型, ...):
+    指令
+    ...
+    终结指令
+其他块(...):
+    ...
+}
+```
+
+完整的例子见 [xir-examples/](xir-examples/)。
+
+---
+
+## 10　校验
+
+`x xir 文件...` 读入文本格式并校验，`x xir --print 文件` 再按规范的格式打印出来。错误码：
+
+| 码 | 含义 |
+|---|---|
+| X1001 | 文本格式错误；类型文本不是规范写法（3.4）；自己定义的类型没写全名 |
+| X1002 | 名字重复：函数和数据、类型、接口、膜、成员、参数、字段、分支、工具、块、值、`switch` 的分支值 |
+| X1003 | 引用了不存在的东西：函数、数据、块、接口、膜、依赖键、成员、字段 |
+| X1004 | 类型不符：指令的操作数、跳转的参数、返回值、调用的参数；宿主操作引用的依赖或成员种类不对（例如用 `host.call` 调用 `act` 成员、对只读的膜字段 `host.field_write`） |
+| X1005 | 个数不符：调用的参数和结果、指令的结果、跳转的参数、返回值、入口块的参数 |
+| X1006 | 值在使用的地方不可用：没有定义，或者定义处不支配使用处 |
+| X1007 | 块没有以终结指令结尾，或者终结指令后面还有指令；函数没有块；入口块作了跳转目标 |
+| X1008 | 函数的种类和签名不符（8.2）；线的头部引用的函数种类不对；交给 `host.undo`、`host.after_quiet`、`host.pay`、`host.together` 的函数种类不对（值直接来自 `func @名字` 时检查） |
+| X1009 | 指令用错了地方：`host.timer` 不在 `step` 函数里；`call`、`call_ptr` 了不是 `local`（`call` 也可以是 `extern`）的函数 |
+| X1010 | 布局不符：类型表的大小、对齐、偏移与第 3 节算出的不同；类型直接或间接包含自己；帧、状态区的大小或对齐无效；类型表里缺少用到的类型；内置类型写进了类型表 |
+| X1011 | 线的头部有误（第 6 节的规则）；`host.act`、`host.field_write` 用到的成员、字段没有在线的头部用 `act`、`write` 声明 |
+| X1012 | 立即数超出范围：常数、`switch` 的分支值装不下，`slot` 的对齐不是 1 到 4096 之间的 2 的幂，大小、偏移为负 |
+| X1013 | 不支持的版本 |
+
+读入时（第 9 节）就能发现的错误（X1001、X1013，以及块的终结指令的 X1007、写不下的数字的 X1012）报出后，不再做其余的校验，免得一个写法错误引出一串连带的错误。
+
+这些码只出现在 XIR 上，不会出现在 `x check` 对 X 源码的诊断里。
+
+`x cases` 也接受 `.xir` 用例（tests/README.md）。
+
+---
+
+## 11　与 ABI 的关系（待 Codex 确认）
+
+现有的 ABI v4 只覆盖本文的一部分。XIR 需要 ABI v5 补上的地方：
+
+| XIR | ABI v4 | 需要 |
+|---|---|---|
+| 所有宿主调用的函数都带隐含参数 `host` | `InverseFn(data)`、`ToolFn(data, i64)` 不带 | 统一成 `(host, ...)` |
+| `entry` 的 `(this, args, ret) -> i32` | `ToolFn` 固定 `i64 -> i64` | 按参数记录传参 |
+| `host.call` / `host.act` 经调用队列 | 消费方直接调用函数指针 | 新的宿主操作 |
+| `host.together`、`host.pay`、`host.sleep`、`host.timer` | 只有 `waker` / `wake` | 新的宿主操作 |
+| `host.owner_*`、`host.free` | 只有 `alloc`（卸载时整块回收） | 主人与提前释放 |
+| `host.report` | 无 | 草稿、提交失败的原因 |
+| `host.field_read` / `host.field_write` | 无 | 膜字段 |
+| `host.trial*`、`host.after_quiet` | 无 | 撤销点、静止后执行 |
+| 工具的参数类型 | 无 | 类型表交给宿主（链接时写进镜像） |
+| `fail`、`cancel` | 只有 panic 的约定（`PANIC_MAGIC`） | 两种出口分别怎样交给宿主 |
+| 线头部的 `act`、`write`、`during` | R2 的 `Plan` | 链接时写进描述符 |
+
+---
+
+## 附录 A　版本
+
+| 版本 | 日期 | 内容 |
+|---|---|---|
+| v0.1 草案 | 2026-12-19 | 第一版，等 Codex 确认第 7、8、11 节 |

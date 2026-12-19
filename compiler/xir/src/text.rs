@@ -1,0 +1,1292 @@
+//! 读入 XIR 的文本格式（第 9 节）。
+//!
+//! 只检查写法（X1001、X1012、X1013，以及块的终结指令 X1007）；名字、类型、布局由 [`crate::verify`] 检查。
+
+use x_syntax::Diag;
+
+use crate::ir::*;
+use crate::names::{lookup, BINARY, CONVERT, FCMP, ICMP, UNARY};
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Ident(String),
+    At(String),
+    Str(String),
+    /// 数字的原文（可能带负号），用到时再换算。
+    Num(String),
+    P(char),
+    Arrow,
+    Nl,
+    Eof,
+}
+
+#[derive(Debug, Clone)]
+struct Token {
+    tok: Tok,
+    pos: Pos,
+}
+
+fn diag(code: &'static str, pos: Pos, msg: impl Into<String>) -> Diag {
+    Diag::new(code, pos.line, pos.col, msg)
+}
+
+fn lex(src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
+    let cs: Vec<char> = src.strip_prefix('\u{feff}').unwrap_or(src).chars().collect();
+    let mut out = Vec::new();
+    let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
+    let ident_start = |c: char| c.is_ascii_alphabetic() || c == '_';
+    let ident_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    while i < cs.len() {
+        let c = cs[i];
+        let pos = Pos { line, col };
+        let start = i;
+        if c == '\n' {
+            out.push(Token { tok: Tok::Nl, pos });
+            i += 1;
+            line += 1;
+            col = 1;
+            continue;
+        }
+        if c == ' ' || c == '\r' || c == '\t' {
+            i += 1;
+            col += 1;
+            continue;
+        }
+        if c == '/' && cs.get(i + 1) == Some(&'/') {
+            while i < cs.len() && cs[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        let tok = if c == '"' {
+            i += 1;
+            let mut s = String::new();
+            let mut closed = false;
+            while i < cs.len() && cs[i] != '\n' {
+                let ch = cs[i];
+                i += 1;
+                if ch == '"' {
+                    closed = true;
+                    break;
+                }
+                if ch != '\\' {
+                    s.push(ch);
+                    continue;
+                }
+                let e = cs.get(i).copied();
+                i += 1;
+                match e {
+                    Some('\\') => s.push('\\'),
+                    Some('"') => s.push('"'),
+                    Some('n') => s.push('\n'),
+                    Some('t') => s.push('\t'),
+                    Some('r') => s.push('\r'),
+                    Some('0') => s.push('\0'),
+                    Some('u') if cs.get(i) == Some(&'{') => {
+                        let mut j = i + 1;
+                        let mut hex = String::new();
+                        while j < cs.len() && cs[j].is_ascii_hexdigit() {
+                            hex.push(cs[j]);
+                            j += 1;
+                        }
+                        match (cs.get(j), u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)) {
+                            (Some('}'), Some(ch)) => {
+                                s.push(ch);
+                                i = j + 1;
+                            }
+                            _ => diags.push(diag("X1001", pos, "字符串里的 \\u{...} 不是有效的码点")),
+                        }
+                    }
+                    _ => diags.push(diag("X1001", pos, "字符串里有不认识的转义")),
+                }
+            }
+            if !closed {
+                diags.push(diag("X1001", pos, "字符串没有结束"));
+            }
+            Tok::Str(s)
+        } else if c == '@' {
+            i += 1;
+            while i < cs.len() && ident_char(cs[i]) {
+                i += 1;
+            }
+            let name: String = cs[start + 1..i].iter().collect();
+            if name.is_empty() {
+                diags.push(diag("X1001", pos, "`@` 后面缺少名字"));
+            }
+            Tok::At(name)
+        } else if c == '-' && cs.get(i + 1) == Some(&'>') {
+            i += 2;
+            Tok::Arrow
+        } else if c.is_ascii_digit() || (c == '-' && cs.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
+            i += 1;
+            while i < cs.len() && (cs[i].is_ascii_alphanumeric() || cs[i] == '_' || cs[i] == '.') {
+                // 小数的指数部分可以带符号：1e-5
+                i += 1;
+                if i < cs.len() && (cs[i] == '-' || cs[i] == '+') && matches!(cs[i - 1], 'e' | 'E') && !cs[start..i].contains(&'x') {
+                    i += 1;
+                }
+            }
+            Tok::Num(cs[start..i].iter().collect())
+        } else if ident_start(c) {
+            while i < cs.len() && ident_char(cs[i]) {
+                i += 1;
+            }
+            Tok::Ident(cs[start..i].iter().collect())
+        } else if "(){}[],:=-".contains(c) {
+            i += 1;
+            Tok::P(c)
+        } else {
+            diags.push(diag("X1001", pos, format!("不认识的字符 `{c}`")));
+            i += 1;
+            col += 1;
+            continue;
+        };
+        col += (i - start) as u32;
+        out.push(Token { tok, pos });
+    }
+    out.push(Token { tok: Tok::Nl, pos: Pos { line, col } });
+    out.push(Token { tok: Tok::Eof, pos: Pos { line, col } });
+    out
+}
+
+fn parse_int(text: &str) -> Result<i128, String> {
+    let (neg, body) = match text.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, text),
+    };
+    let body: String = body.chars().filter(|c| *c != '_').collect();
+    let v = if let Some(h) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        i128::from_str_radix(h, 16)
+    } else {
+        body.parse::<i128>()
+    }
+    .map_err(|_| format!("`{text}` 不是整数，或者太大"))?;
+    Ok(if neg { -v } else { v })
+}
+
+type R<T> = Result<T, ()>;
+
+struct Parser {
+    toks: Vec<Token>,
+    i: usize,
+    diags: Vec<Diag>,
+}
+
+/// 读入文本格式。返回读到的单元（出错时尽量读完）和写法上的错误。
+pub fn parse(src: &str) -> (Unit, Vec<Diag>) {
+    let mut diags = Vec::new();
+    let toks = lex(src, &mut diags);
+    let mut p = Parser { toks, i: 0, diags };
+    let unit = p.unit();
+    let mut diags = p.diags;
+    diags.sort_by_key(|d| (d.line, d.col));
+    (unit, diags)
+}
+
+impl Parser {
+    fn peek(&self) -> &Tok {
+        &self.toks[self.i].tok
+    }
+
+    fn peek_at(&self, k: usize) -> &Tok {
+        &self.toks[(self.i + k).min(self.toks.len() - 1)].tok
+    }
+
+    fn pos(&self) -> Pos {
+        self.toks[self.i].pos
+    }
+
+    fn bump(&mut self) -> Token {
+        let t = self.toks[self.i].clone();
+        if self.i + 1 < self.toks.len() {
+            self.i += 1;
+        }
+        t
+    }
+
+    fn err<T>(&mut self, pos: Pos, msg: impl Into<String>) -> R<T> {
+        self.diags.push(diag("X1001", pos, msg));
+        Err(())
+    }
+
+    fn err_here<T>(&mut self, what: &str) -> R<T> {
+        let shown = match self.peek() {
+            Tok::Ident(s) => format!(" `{s}`"),
+            Tok::At(s) => format!(" `@{s}`"),
+            Tok::Str(_) => "字符串".into(),
+            Tok::Num(s) => format!(" `{s}`"),
+            Tok::P(c) => format!(" `{c}`"),
+            Tok::Arrow => " `->`".into(),
+            Tok::Nl => "行尾".into(),
+            Tok::Eof => "文件结尾".into(),
+        };
+        let pos = self.pos();
+        self.err(pos, format!("这里应该是{what}，遇到了{shown}"))
+    }
+
+    fn skip_nl(&mut self) {
+        while *self.peek() == Tok::Nl {
+            self.bump();
+        }
+    }
+
+    fn skip_line(&mut self) {
+        while !matches!(self.peek(), Tok::Nl | Tok::Eof) {
+            self.bump();
+        }
+        if *self.peek() == Tok::Nl {
+            self.bump();
+        }
+    }
+
+    fn end_line(&mut self) -> R<()> {
+        match self.peek() {
+            Tok::Nl => {
+                self.bump();
+                Ok(())
+            }
+            Tok::Eof => Ok(()),
+            _ => self.err_here("行尾"),
+        }
+    }
+
+    fn is_kw(&self, kw: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(s) if s == kw)
+    }
+
+    fn kw(&mut self, kw: &str) -> R<()> {
+        if self.is_kw(kw) {
+            self.bump();
+            Ok(())
+        } else {
+            self.err_here(&format!(" `{kw}`"))
+        }
+    }
+
+    fn p(&mut self, c: char) -> R<()> {
+        if *self.peek() == Tok::P(c) {
+            self.bump();
+            Ok(())
+        } else {
+            self.err_here(&format!(" `{c}`"))
+        }
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        if *self.peek() == Tok::P(c) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn arrow(&mut self) -> R<()> {
+        if *self.peek() == Tok::Arrow {
+            self.bump();
+            Ok(())
+        } else {
+            self.err_here(" `->`")
+        }
+    }
+
+    fn ident(&mut self) -> R<String> {
+        match self.peek().clone() {
+            Tok::Ident(s) => {
+                self.bump();
+                Ok(s)
+            }
+            _ => self.err_here("名字"),
+        }
+    }
+
+    fn at(&mut self) -> R<String> {
+        match self.peek().clone() {
+            Tok::At(s) if !s.is_empty() => {
+                self.bump();
+                Ok(s)
+            }
+            _ => self.err_here("以 @ 开头的名字"),
+        }
+    }
+
+    fn string(&mut self) -> R<String> {
+        match self.peek().clone() {
+            Tok::Str(s) => {
+                self.bump();
+                Ok(s)
+            }
+            _ => self.err_here("字符串"),
+        }
+    }
+
+    fn int(&mut self) -> R<i128> {
+        let pos = self.pos();
+        match self.peek().clone() {
+            Tok::Num(s) => {
+                self.bump();
+                match parse_int(&s) {
+                    Ok(v) => Ok(v),
+                    Err(m) => {
+                        self.diags.push(diag("X1012", pos, m));
+                        Err(())
+                    }
+                }
+            }
+            _ => self.err_here("整数"),
+        }
+    }
+
+    /// 非负整数（大小、对齐、偏移）。
+    fn uint(&mut self) -> R<u64> {
+        let pos = self.pos();
+        let v = self.int()?;
+        u64::try_from(v).map_err(|_| self.diags.push(diag("X1012", pos, format!("{v} 不能是负数"))))
+    }
+
+    fn uint_text(&mut self, s: &str, pos: Pos) -> R<u64> {
+        match parse_int(s).ok().and_then(|v| u64::try_from(v).ok()) {
+            Some(v) => Ok(v),
+            None => self.err(pos, format!("`{s}` 不是非负整数")),
+        }
+    }
+
+    /// `@1`：版本号、主版本号。
+    fn version(&mut self) -> R<u32> {
+        let pos = self.pos();
+        match self.peek().clone() {
+            Tok::At(s) => {
+                self.bump();
+                match s.parse::<u32>() {
+                    Ok(v) => Ok(v),
+                    Err(_) => self.err(pos, format!("`@{s}` 不是版本号，应为 @ 加整数")),
+                }
+            }
+            _ => self.err_here("版本号（例如 @1）"),
+        }
+    }
+
+    /// `@0`：偏移。
+    fn at_offset(&mut self) -> R<u64> {
+        let pos = self.pos();
+        match self.peek().clone() {
+            Tok::At(s) => {
+                self.bump();
+                self.uint_text(&s, pos)
+            }
+            _ => self.err_here("偏移（例如 @8）"),
+        }
+    }
+
+    fn mtype(&mut self) -> R<MType> {
+        let pos = self.pos();
+        let s = self.ident()?;
+        match MType::from_name(&s) {
+            Some(t) => Ok(t),
+            None => self.err(pos, format!("`{s}` 不是机器类型，应为 i8 i16 i32 i64 f32 f64 ptr 之一")),
+        }
+    }
+
+    fn mtypes(&mut self) -> R<Vec<MType>> {
+        self.p('(')?;
+        let mut out = Vec::new();
+        if !self.eat(')') {
+            loop {
+                out.push(self.mtype()?);
+                if self.eat(')') {
+                    break;
+                }
+                self.p(',')?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn value(&mut self) -> R<Value> {
+        let pos = self.pos();
+        match self.peek().clone() {
+            Tok::Ident(s) => match as_value(&s) {
+                Some(v) => {
+                    self.bump();
+                    Ok(v)
+                }
+                None => self.err(pos, format!("`{s}` 不是值，值写成 v 加数字，例如 v3")),
+            },
+            _ => self.err_here("值（例如 v3）"),
+        }
+    }
+
+    fn values_in_parens(&mut self) -> R<Vec<Value>> {
+        self.p('(')?;
+        let mut out = Vec::new();
+        if !self.eat(')') {
+            loop {
+                out.push(self.value()?);
+                if self.eat(')') {
+                    break;
+                }
+                self.p(',')?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `键.名字`
+    fn key_ref(&mut self) -> R<KeyRef> {
+        let pos = self.pos();
+        let s = self.ident()?;
+        match s.split_once('.') {
+            Some((k, n)) if !k.is_empty() && !n.is_empty() && !n.contains('.') => {
+                Ok(KeyRef { key: k.to_string(), name: n.to_string(), pos })
+            }
+            _ => self.err(pos, format!("`{s}` 应写成 `依赖键.名字`")),
+        }
+    }
+
+    fn named_params(&mut self) -> R<Vec<(String, String)>> {
+        self.p('(')?;
+        let mut out = Vec::new();
+        if !self.eat(')') {
+            loop {
+                let n = self.ident()?;
+                self.p(':')?;
+                let t = self.string()?;
+                out.push((n, t));
+                if self.eat(')') {
+                    break;
+                }
+                self.p(',')?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// 是不是一个顶层声明的开头（用来在缺少 `}` 时停下）。
+    fn at_top_decl(&self) -> bool {
+        let Tok::Ident(s) = self.peek() else { return false };
+        let next = self.peek_at(1);
+        match s.as_str() {
+            "type" | "iface" | "membrane" | "strand" => matches!(next, Tok::Str(_)),
+            "data" | "func" => matches!(next, Tok::At(_)),
+            "extern" => matches!(next, Tok::Ident(f) if f == "func"),
+            _ => false,
+        }
+    }
+
+    /// `{` 之后的若干行，直到 `}`。每行交给 `line` 处理；某一行出错时跳过这一行。
+    fn body(&mut self, mut line: impl FnMut(&mut Self) -> R<()>) {
+        if self.p('{').is_err() || self.end_line().is_err() {
+            self.skip_line();
+        }
+        loop {
+            self.skip_nl();
+            if self.eat('}') {
+                let _ = self.end_line();
+                return;
+            }
+            if *self.peek() == Tok::Eof || self.at_top_decl() {
+                let pos = self.pos();
+                let _ = self.err::<()>(pos, "缺少 `}`");
+                return;
+            }
+            if line(self).is_err() {
+                self.skip_line();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 单元
+
+    fn unit(&mut self) -> Unit {
+        let mut u = Unit::default();
+        self.skip_nl();
+        let pos = self.pos();
+        if self.kw("xir").is_err() {
+            return u;
+        }
+        match self.peek().clone() {
+            Tok::Num(v) => {
+                self.bump();
+                if v != crate::VERSION {
+                    self.diags.push(diag("X1013", pos, format!("不支持 XIR {v}，这里只支持 {}", crate::VERSION)));
+                    return u;
+                }
+            }
+            _ => {
+                let _ = self.err_here::<()>("版本号（例如 0.1）");
+                return u;
+            }
+        }
+        if self.end_line().is_err() {
+            return u;
+        }
+        self.skip_nl();
+        if self.kw("unit").is_err() {
+            return u;
+        }
+        match self.string() {
+            Ok(n) => u.name = n,
+            Err(()) => return u,
+        }
+        if self.end_line().is_err() {
+            self.skip_line();
+        }
+        let mut have_strand = false;
+        loop {
+            self.skip_nl();
+            let pos = self.pos();
+            let kw = match self.peek() {
+                Tok::Eof => break,
+                Tok::Ident(s) => s.clone(),
+                _ => {
+                    let _ = self.err_here::<()>("声明（type、iface、membrane、data、extern、strand、func）");
+                    self.skip_line();
+                    continue;
+                }
+            };
+            let r = match kw.as_str() {
+                "type" => self.type_decl().map(|t| u.types.push(t)),
+                "iface" => self.iface().map(|i| u.ifaces.push(i)),
+                "membrane" => self.membrane().map(|m| u.membranes.push(m)),
+                "data" => self.data().map(|d| u.data.push(d)),
+                "extern" => self.extern_().map(|e| u.externs.push(e)),
+                "strand" => {
+                    let s = self.strand();
+                    if have_strand {
+                        self.diags.push(diag("X1011", pos, "一个单元只能有一个 strand"));
+                    } else if let Ok(s) = s {
+                        u.strand = s;
+                        have_strand = true;
+                    }
+                    Ok(())
+                }
+                "func" => self.func().map(|f| u.funcs.push(f)),
+                _ => self.err_here("声明（type、iface、membrane、data、extern、strand、func）"),
+            };
+            if r.is_err() {
+                self.skip_line();
+            }
+        }
+        u
+    }
+
+    fn type_decl(&mut self) -> R<TypeDecl> {
+        let pos = self.pos();
+        self.kw("type")?;
+        let name = self.string()?;
+        let kind_pos = self.pos();
+        let kind = self.ident()?;
+        let kind = match kind.as_str() {
+            "distinct" => {
+                let base = self.string()?;
+                self.end_line()?;
+                TypeKind::Distinct { base }
+            }
+            "record" | "choice" => {
+                self.kw("size")?;
+                let size = self.uint()?;
+                self.kw("align")?;
+                let align = self.uint()?;
+                if kind == "record" {
+                    let mut fields = Vec::new();
+                    self.body(|p| {
+                        let f = p.field_layout()?;
+                        fields.push(f);
+                        p.end_line()
+                    });
+                    TypeKind::Record { size, align, fields }
+                } else {
+                    let mut variants = Vec::new();
+                    self.body(|p| {
+                        let name = p.ident()?;
+                        let mut fields = Vec::new();
+                        if p.eat('(') {
+                            loop {
+                                fields.push(p.field_layout()?);
+                                if p.eat(')') {
+                                    break;
+                                }
+                                p.p(',')?;
+                            }
+                        }
+                        variants.push(Variant { name, fields });
+                        p.end_line()
+                    });
+                    TypeKind::Choice { size, align, variants }
+                }
+            }
+            other => return self.err(kind_pos, format!("`{other}` 不是类型的种类，应为 record、choice 或 distinct")),
+        };
+        Ok(TypeDecl { name, kind, pos })
+    }
+
+    fn field_layout(&mut self) -> R<FieldLayout> {
+        let name = self.ident()?;
+        self.p(':')?;
+        let ty = self.string()?;
+        let offset = self.at_offset()?;
+        Ok(FieldLayout { name, ty, offset })
+    }
+
+    fn iface(&mut self) -> R<Iface> {
+        let pos = self.pos();
+        self.kw("iface")?;
+        let name = self.string()?;
+        let major = self.version()?;
+        let mut members = Vec::new();
+        self.body(|p| {
+            let mpos = p.pos();
+            let kind = match p.ident()?.as_str() {
+                "fn" => MemberKind::Fn,
+                "act" => MemberKind::Act,
+                other => return p.err(mpos, format!("`{other}` 不是接口成员，应为 fn 或 act")),
+            };
+            let name = p.ident()?;
+            let params = p.named_params()?;
+            p.arrow()?;
+            let ret = p.string()?;
+            let (mut pay, mut fire, mut commutes) = (false, false, false);
+            if p.is_kw("uses") {
+                p.bump();
+                loop {
+                    let epos = p.pos();
+                    match p.ident()?.as_str() {
+                        "pay" => pay = true,
+                        "fire" => fire = true,
+                        other => return p.err(epos, format!("`{other}` 不是效应，应为 pay 或 fire")),
+                    }
+                    if !p.eat(',') {
+                        break;
+                    }
+                }
+            }
+            if p.is_kw("commutes") {
+                p.bump();
+                commutes = true;
+            }
+            if kind == MemberKind::Act && (pay || fire) {
+                return p.err(mpos, "act 成员不写 uses：可撤销是 act 本身的含义");
+            }
+            if kind == MemberKind::Fn && commutes {
+                return p.err(mpos, "只有 act 成员能写 commutes");
+            }
+            members.push(IfaceMember { kind, name, params, ret, pay, fire, commutes, pos: mpos });
+            p.end_line()
+        });
+        Ok(Iface { name, major, members, pos })
+    }
+
+    fn membrane(&mut self) -> R<Membrane> {
+        let pos = self.pos();
+        self.kw("membrane")?;
+        let name = self.string()?;
+        let major = self.version()?;
+        let mut source = String::new();
+        let mut fields = Vec::new();
+        self.body(|p| {
+            let lpos = p.pos();
+            match p.ident()?.as_str() {
+                "from" => {
+                    p.kw("shared")?;
+                    source = p.string()?;
+                }
+                "field" => {
+                    let name = p.ident()?;
+                    p.p(':')?;
+                    let ty = p.string()?;
+                    p.kw("at")?;
+                    let offset = p.uint()?;
+                    let apos = p.pos();
+                    let access = match p.ident()?.as_str() {
+                        "read" => Access::Read,
+                        "write" => {
+                            if p.is_kw("layered") {
+                                p.bump();
+                                Access::WriteLayered
+                            } else {
+                                Access::Write
+                            }
+                        }
+                        other => return p.err(apos, format!("`{other}` 不是权限，应为 read、write 或 write layered")),
+                    };
+                    fields.push(MembraneField { name, ty, offset, access, pos: lpos });
+                }
+                other => return p.err(lpos, format!("`{other}` 不能写在膜里，应为 from 或 field")),
+            }
+            p.end_line()
+        });
+        Ok(Membrane { name, major, source, fields, pos })
+    }
+
+    fn data(&mut self) -> R<Data> {
+        let pos = self.pos();
+        self.kw("data")?;
+        let name = self.at()?;
+        self.p('=')?;
+        let d = if self.is_kw("bytes") {
+            self.bump();
+            let hpos = self.pos();
+            let hex = self.string()?;
+            let clean: Vec<char> = hex.chars().filter(|c| *c != ' ').collect();
+            if !clean.len().is_multiple_of(2) || !clean.iter().all(|c| c.is_ascii_hexdigit()) {
+                return self.err(hpos, "bytes 后面要写偶数个十六进制数字");
+            }
+            let bytes = clean
+                .chunks(2)
+                .map(|p| u8::from_str_radix(&p.iter().collect::<String>(), 16).expect("刚检查过是十六进制"))
+                .collect();
+            Data { name, bytes, text: false, pos }
+        } else {
+            let s = self.string()?;
+            Data { name, bytes: s.into_bytes(), text: true, pos }
+        };
+        self.end_line()?;
+        Ok(d)
+    }
+
+    fn extern_(&mut self) -> R<Extern> {
+        let pos = self.pos();
+        self.kw("extern")?;
+        self.kw("func")?;
+        let name = self.at()?;
+        let params = self.mtypes()?;
+        self.arrow()?;
+        let rets = self.mtypes()?;
+        self.end_line()?;
+        Ok(Extern { name, params, rets, pos })
+    }
+
+    fn frame(&mut self) -> R<Frame> {
+        self.kw("frame")?;
+        let size = self.uint()?;
+        self.kw("align")?;
+        let align = self.uint()?;
+        Ok(Frame { size, align })
+    }
+
+    fn strand(&mut self) -> R<Strand> {
+        let pos = self.pos();
+        self.kw("strand")?;
+        let mut s = Strand { name: self.string()?, version: self.version()?, pos, ..Strand::default() };
+        let mut have_state = false;
+        self.body(|p| {
+            let lpos = p.pos();
+            match p.ident()?.as_str() {
+                "state" => {
+                    p.kw("size")?;
+                    let size = p.uint()?;
+                    p.kw("align")?;
+                    let align = p.uint()?;
+                    if have_state {
+                        p.diags.push(diag("X1011", lpos, "state 写了两次"));
+                    }
+                    have_state = true;
+                    s.state = Frame { size, align };
+                }
+                "need" => {
+                    let key = p.ident()?;
+                    let membrane = p.is_kw("membrane");
+                    if membrane {
+                        p.bump();
+                    }
+                    let target = p.string()?;
+                    let major = p.version()?;
+                    let optional = p.is_kw("optional");
+                    if optional {
+                        p.bump();
+                    }
+                    s.needs.push(Need { key, target, major, membrane, optional, pos: lpos });
+                }
+                "give" => {
+                    let key = p.ident()?;
+                    let iface = p.string()?;
+                    let major = p.version()?;
+                    s.gives.push(Give { key, iface, major, pos: lpos });
+                }
+                "weave" => {
+                    let func = p.at()?;
+                    let frame = p.frame()?;
+                    if s.weave.is_some() {
+                        p.diags.push(diag("X1011", lpos, "weave 写了两次"));
+                    } else {
+                        s.weave = Some(Step { func, frame, pos: lpos });
+                    }
+                }
+                "during" => {
+                    let mut path = Vec::new();
+                    while let Tok::Ident(k) = p.peek().clone() {
+                        p.bump();
+                        path.push(k);
+                    }
+                    if path.is_empty() {
+                        return p.err_here("依赖键");
+                    }
+                    let func = p.at()?;
+                    let frame = p.frame()?;
+                    s.durings.push(During { path, func, frame, pos: lpos });
+                }
+                "tool" => {
+                    let name = p.ident()?;
+                    let params = p.named_params()?;
+                    p.arrow()?;
+                    let ret = p.string()?;
+                    let ipos = p.pos();
+                    let imp = match p.ident()?.as_str() {
+                        "entry" => ToolImpl::Entry(p.at()?),
+                        "draft" => {
+                            let draft = p.at()?;
+                            p.kw("apply")?;
+                            ToolImpl::Preview { draft, apply: p.at()? }
+                        }
+                        other => return p.err(ipos, format!("`{other}` 不对，工具后面应写 `entry @函数` 或 `draft @函数 apply @函数`")),
+                    };
+                    s.tools.push(Tool { name, params, ret, imp, pos: lpos });
+                }
+                "act" => {
+                    let r = p.key_ref()?;
+                    s.acts.push(r);
+                }
+                "write" => {
+                    let r = p.key_ref()?;
+                    s.writes.push(r);
+                }
+                other => {
+                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、need、give、weave、during、tool、act、write"))
+                }
+            }
+            p.end_line()
+        });
+        if !have_state {
+            self.diags.push(diag("X1011", pos, "线的头部缺少 `state size ... align ...`"));
+        }
+        Ok(s)
+    }
+
+    // ------------------------------------------------------------ 函数
+
+    fn func(&mut self) -> R<Func> {
+        let pos = self.pos();
+        self.kw("func")?;
+        let name = self.at()?;
+        let params = self.mtypes()?;
+        self.arrow()?;
+        let rets = self.mtypes()?;
+        let mut kind = FuncKind::Local;
+        if let Tok::Ident(k) = self.peek().clone() {
+            let kpos = self.pos();
+            self.bump();
+            kind = match k.as_str() {
+                "local" => FuncKind::Local,
+                "entry" => FuncKind::Entry,
+                "step" => FuncKind::Step,
+                "branch" => FuncKind::Branch,
+                "thunk" => FuncKind::Thunk,
+                other => return self.err(kpos, format!("`{other}` 不是函数的种类，应为 entry、step、branch、thunk")),
+            };
+        }
+        let mut blocks: Vec<Block> = Vec::new();
+        let mut open: Option<(Block, bool)> = None;
+        // 上一个块标签有错：它下面的指令不再报"缺少块标签"。
+        let mut lost = false;
+        self.body(|p| {
+            if p.is_label() {
+                if let Some((b, done)) = open.take() {
+                    blocks.push(p.close_block(b, done));
+                }
+                lost = true;
+                let bpos = p.pos();
+                let bname = p.ident()?;
+                let mut params = Vec::new();
+                if p.eat('(') && !p.eat(')') {
+                    loop {
+                        let v = p.value()?;
+                        p.p(':')?;
+                        let t = p.mtype()?;
+                        params.push((v, t));
+                        if p.eat(')') {
+                            break;
+                        }
+                        p.p(',')?;
+                    }
+                }
+                p.p(':')?;
+                if !bname.starts_with(|c: char| c.is_ascii_lowercase()) || bname.contains('.') {
+                    lost = true;
+                    return p.err(bpos, format!("`{bname}` 不能作块名：块名是小写字母开头的标识符，不带 `.`"));
+                }
+                lost = false;
+                open = Some((Block { name: bname, params, insts: Vec::new(), term: Term::Cancel, pos: bpos, term_pos: bpos }, false));
+                return p.end_line();
+            }
+            let lpos = p.pos();
+            let Some((b, done)) = open.as_mut() else {
+                if lost {
+                    // 块标签本身有错，已经报过了。
+                    return Err(());
+                }
+                return p.err(lpos, "指令前面缺少块标签（例如 `b0(v0: ptr):`）");
+            };
+            if *done {
+                p.diags.push(diag("X1007", lpos, format!("块 `{}` 的终结指令后面还有指令", b.name)));
+                return Err(());
+            }
+            match p.line()? {
+                Line::Inst(i) => b.insts.push(i),
+                Line::Term(t) => {
+                    b.term = t;
+                    b.term_pos = lpos;
+                    *done = true;
+                }
+            }
+            p.end_line()
+        });
+        if let Some((b, done)) = open.take() {
+            blocks.push(self.close_block(b, done));
+        }
+        Ok(Func { name, params, rets, kind, blocks, pos })
+    }
+
+    fn close_block(&mut self, b: Block, done: bool) -> Block {
+        if !done {
+            self.diags.push(diag("X1007", b.pos, format!("块 `{}` 没有以终结指令结尾", b.name)));
+        }
+        b
+    }
+
+    /// 这一行是块标签：以名字开头、以 `:` 结尾。
+    fn is_label(&self) -> bool {
+        let Tok::Ident(s) = self.peek() else { return false };
+        if as_value(s).is_some() {
+            return false;
+        }
+        let mut k = 1;
+        let mut last = Tok::Nl;
+        loop {
+            let t = self.peek_at(k);
+            if matches!(t, Tok::Nl | Tok::Eof) {
+                break;
+            }
+            last = t.clone();
+            k += 1;
+        }
+        last == Tok::P(':')
+    }
+
+    fn line(&mut self) -> R<Line> {
+        let pos = self.pos();
+        let mut results = Vec::new();
+        if matches!(self.peek(), Tok::Ident(s) if as_value(s).is_some()) {
+            loop {
+                results.push(self.value()?);
+                if self.eat('=') {
+                    break;
+                }
+                self.p(',')?;
+            }
+        }
+        let opos = self.pos();
+        let name = self.ident()?;
+        if let Some(t) = self.term(&name)? {
+            if !results.is_empty() {
+                return self.err(pos, format!("终结指令 `{name}` 没有结果"));
+            }
+            return Ok(Line::Term(t));
+        }
+        let op = self.op(&name, opos)?;
+        Ok(Line::Inst(Inst { results, op, pos }))
+    }
+
+    fn target(&mut self) -> R<Target> {
+        let block = self.ident()?;
+        let args = if *self.peek() == Tok::P('(') { self.values_in_parens()? } else { Vec::new() };
+        Ok(Target { block, args })
+    }
+
+    fn term(&mut self, name: &str) -> R<Option<Term>> {
+        Ok(Some(match name {
+            "jump" => Term::Jump(self.target()?),
+            "brif" => {
+                let cond = self.value()?;
+                self.p(',')?;
+                let then = self.target()?;
+                self.p(',')?;
+                Term::Brif { cond, then, other: self.target()? }
+            }
+            "switch" => {
+                let value = self.value()?;
+                self.p(',')?;
+                let default = self.target()?;
+                self.p(',')?;
+                self.p('[')?;
+                let mut cases = Vec::new();
+                if !self.eat(']') {
+                    loop {
+                        let n = self.int()?;
+                        self.p(':')?;
+                        cases.push((n, self.target()?));
+                        if self.eat(']') {
+                            break;
+                        }
+                        self.p(',')?;
+                    }
+                }
+                Term::Switch { value, default, cases }
+            }
+            "return" => {
+                let mut vs = Vec::new();
+                if !matches!(self.peek(), Tok::Nl | Tok::Eof) {
+                    loop {
+                        vs.push(self.value()?);
+                        if !self.eat(',') {
+                            break;
+                        }
+                    }
+                }
+                Term::Return(vs)
+            }
+            "fail" => {
+                let text = self.value()?;
+                self.p(',')?;
+                Term::Fail { text, len: self.value()? }
+            }
+            "cancel" => Term::Cancel,
+            _ => return Ok(None),
+        }))
+    }
+
+    fn comma_value(&mut self) -> R<Value> {
+        self.p(',')?;
+        self.value()
+    }
+
+    fn op(&mut self, name: &str, pos: Pos) -> R<Op> {
+        if let Some(op) = lookup(BINARY, name) {
+            let a = self.value()?;
+            return Ok(Op::Binary { op, a, b: self.comma_value()? });
+        }
+        if let Some(op) = lookup(UNARY, name) {
+            return Ok(Op::Unary { op, a: self.value()? });
+        }
+        if let Some(cond) = lookup(ICMP, name) {
+            let a = self.value()?;
+            return Ok(Op::Icmp { cond, a, b: self.comma_value()? });
+        }
+        if let Some(cond) = lookup(FCMP, name) {
+            let a = self.value()?;
+            return Ok(Op::Fcmp { cond, a, b: self.comma_value()? });
+        }
+        if let Some(rest) = name.strip_prefix("host.") {
+            return self.host(rest, pos).map(Op::Host);
+        }
+        // 带类型后缀的指令：iconst.i64、load.i32、sext.i64 ……
+        let (base, ty) = match name.rsplit_once('.') {
+            Some((b, t)) if MType::from_name(t).is_some() => (b, MType::from_name(t)),
+            _ => (name, None),
+        };
+        let need_ty = |p: &mut Self| -> R<MType> {
+            match ty {
+                Some(t) => Ok(t),
+                None => p.err(pos, format!("`{base}` 要写类型后缀，例如 `{base}.i64`")),
+            }
+        };
+        let no_ty = |p: &mut Self| -> R<()> {
+            if ty.is_some() {
+                p.err(pos, format!("`{base}` 不带类型后缀"))
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(op) = lookup(CONVERT, base) {
+            let to = need_ty(self)?;
+            return Ok(Op::Convert { op, to, a: self.value()? });
+        }
+        match base {
+            "iconst" => {
+                let ty = need_ty(self)?;
+                Ok(Op::Iconst { ty, value: self.int()? })
+            }
+            "fconst" => {
+                let ty = need_ty(self)?;
+                let vpos = self.pos();
+                let neg = self.eat('-');
+                let v = match self.peek().clone() {
+                    Tok::Num(s) => {
+                        self.bump();
+                        match s.replace('_', "").parse::<f64>() {
+                            Ok(v) => v,
+                            Err(_) => return self.err(vpos, format!("`{s}` 不是小数")),
+                        }
+                    }
+                    Tok::Ident(s) if s == "inf" => {
+                        self.bump();
+                        f64::INFINITY
+                    }
+                    Tok::Ident(s) if s == "nan" && !neg => {
+                        self.bump();
+                        f64::NAN
+                    }
+                    _ => return self.err_here("小数"),
+                };
+                Ok(Op::Fconst { ty, value: if neg { -v } else { v } })
+            }
+            "null" => {
+                no_ty(self)?;
+                Ok(Op::Null)
+            }
+            "data" => {
+                no_ty(self)?;
+                Ok(Op::Data(self.at()?))
+            }
+            "func" => {
+                no_ty(self)?;
+                Ok(Op::Func(self.at()?))
+            }
+            "slot" => {
+                no_ty(self)?;
+                let size = self.uint()?;
+                self.p(',')?;
+                Ok(Op::Slot { size, align: self.uint()? })
+            }
+            "select" => {
+                no_ty(self)?;
+                let cond = self.value()?;
+                let a = self.comma_value()?;
+                Ok(Op::Select { cond, a, b: self.comma_value()? })
+            }
+            "load" => {
+                let ty = need_ty(self)?;
+                let ptr = self.value()?;
+                self.p(',')?;
+                Ok(Op::Load { ty, ptr, offset: self.offset()? })
+            }
+            "store" => {
+                no_ty(self)?;
+                let value = self.value()?;
+                let ptr = self.comma_value()?;
+                self.p(',')?;
+                Ok(Op::Store { value, ptr, offset: self.offset()? })
+            }
+            "memcpy" | "memset" | "memcmp" => {
+                no_ty(self)?;
+                let a = self.value()?;
+                let b = self.comma_value()?;
+                let c = self.comma_value()?;
+                Ok(match base {
+                    "memcpy" => Op::Memcpy { dst: a, src: b, len: c },
+                    "memset" => Op::Memset { dst: a, byte: b, len: c },
+                    _ => Op::Memcmp { a, b, len: c },
+                })
+            }
+            "call" => {
+                no_ty(self)?;
+                let func = self.at()?;
+                Ok(Op::Call { func, args: self.values_in_parens()? })
+            }
+            "call_ptr" => {
+                no_ty(self)?;
+                let params = self.mtypes()?;
+                self.arrow()?;
+                let rets = self.mtypes()?;
+                let callee = self.value()?;
+                Ok(Op::CallPtr { params, rets, callee, args: self.values_in_parens()? })
+            }
+            _ => self.err(pos, format!("不认识的指令 `{name}`")),
+        }
+    }
+
+    fn offset(&mut self) -> R<i64> {
+        let pos = self.pos();
+        let v = self.int()?;
+        i64::try_from(v).map_err(|_| self.diags.push(diag("X1012", pos, format!("偏移 {v} 超出 i64 的范围"))))
+    }
+
+    fn host(&mut self, name: &str, pos: Pos) -> R<Host> {
+        Ok(match name {
+            "state" => Host::State,
+            "owner_strand" => Host::OwnerStrand,
+            "owner_call" => Host::OwnerCall,
+            "owner_new" => Host::OwnerNew,
+            "trial" => Host::Trial,
+            "owner_free" => Host::OwnerFree { owner: self.value()? },
+            "alloc" => {
+                let owner = self.value()?;
+                let size = self.comma_value()?;
+                Host::Alloc { owner, size, align: self.comma_value()? }
+            }
+            "free" => {
+                let owner = self.value()?;
+                Host::Free { owner, ptr: self.comma_value()? }
+            }
+            "log" | "report" => {
+                let text = self.value()?;
+                let len = self.comma_value()?;
+                if name == "log" {
+                    Host::Log { text, len }
+                } else {
+                    Host::Report { text, len }
+                }
+            }
+            "provide" => {
+                let key = self.ident()?;
+                Host::Provide { key, value: self.comma_value()? }
+            }
+            "call" | "act" => {
+                let target = self.key_ref()?;
+                let args = self.comma_value()?;
+                let ret = self.comma_value()?;
+                if name == "call" {
+                    Host::Call { target, args, ret }
+                } else {
+                    Host::Act { target, args, ret }
+                }
+            }
+            "undo" | "after_quiet" => {
+                let func = self.value()?;
+                let env = self.comma_value()?;
+                if name == "undo" {
+                    Host::Undo { func, env }
+                } else {
+                    Host::AfterQuiet { func, env }
+                }
+            }
+            "trial_ok" => Host::TrialOk { mark: self.value()? },
+            "trial_undo" => Host::TrialUndo { mark: self.value()? },
+            "together" | "pay" => {
+                let a = self.value()?;
+                let b = self.comma_value()?;
+                let func = self.comma_value()?;
+                let env = self.comma_value()?;
+                if name == "together" {
+                    Host::Together { count: a, limit: b, func, env }
+                } else {
+                    Host::Pay { tokens: a, nanos: b, func, env }
+                }
+            }
+            "sleep" => Host::Sleep { nanos: self.value()? },
+            "timer" => Host::Timer { nanos: self.value()? },
+            "field_read" | "field_write" => {
+                let target = self.key_ref()?;
+                let v = self.comma_value()?;
+                if name == "field_read" {
+                    Host::FieldRead { target, dst: v }
+                } else {
+                    Host::FieldWrite { target, src: v }
+                }
+            }
+            _ => return self.err(pos, format!("不认识的宿主操作 `host.{name}`")),
+        })
+    }
+}
+
+enum Line {
+    Inst(Inst),
+    Term(Term),
+}
+
+fn as_value(s: &str) -> Option<Value> {
+    let d = s.strip_prefix('v')?;
+    if d.is_empty() || !d.chars().all(|c| c.is_ascii_digit()) || (d.len() > 1 && d.starts_with('0')) {
+        return None;
+    }
+    d.parse::<u32>().ok().map(Value)
+}

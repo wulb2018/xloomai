@@ -71,4 +71,4 @@ cargo run -p x -- cases tests/tester_a/cases
 ```
 
 - 提交前，自己的 crate 必须能编译通过，并且没有警告。
-- 改动规范（`spec/`）时，`spec/examples/` 下的所有示例必须仍然能通过 `x check`。
+- 改动规范（`spec/`）时，`spec/examples/` 下的所有示例必须仍然能通过 `x check`，`spec/xir-examples/` 下的所有示例必须仍然能通过 `x xir`。

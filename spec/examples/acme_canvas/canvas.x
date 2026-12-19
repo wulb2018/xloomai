@@ -8,13 +8,17 @@ pub record Gray8 {
 
 /// 全黑的画面。
 /// len: 像素个数
-pub fn Gray8.blank(len: U32) -> Gray8 {
-    return Gray8 { pixels: [] }
+pub fn Gray8.blank(len: I64) -> Gray8 {
+    var pixels: List[U8] = []
+    for i in 0..len {
+        pixels.push(item: 0)
+    }
+    return Gray8 { pixels: pixels }
 }
 
 /// 像素个数。
 /// g: 画面
-pub fn (g: Gray8) count() -> U32 {
+pub fn (g: Gray8) count() -> I64 {
     return g.pixels.len()
 }
 
@@ -47,7 +51,7 @@ pub record Handler {
 
 /// 一块 8 位灰度画布。
 pub interface Canvas @1 {
-    fn len() -> U32
+    fn len() -> I64
     fn read() -> Snapshot[Gray8]
     act add_layer(name: String) -> Layer commutes
     fn write_if(rev: Rev, pixels: Gray8) -> Result[Rev, Conflict] uses fire
@@ -65,23 +69,44 @@ strand MemCanvas @1 {
     give canvas: Canvas@1
 
     var layers: List[Layer] = []
-    var pixels: Gray8 = Gray8.blank(len: 256)
-    const max_layers: U32 = 64
+    var image: Gray8 = Gray8.blank(len: 256)
+    var revision: Rev = Rev(0)
+    const max_layers: I64 = 64
 
     weave {
         provide canvas = self
     }
 
-    fn len() -> U32 {
-        return pixels.count()
+    fn len() -> I64 {
+        return image.count()
+    }
+
+    fn read() -> Snapshot[Gray8] {
+        return Snapshot { value: image, rev: revision }
+    }
+
+    /// 只有画布还停在修订号 rev 时才写入；写入后修订号加一。
+    /// 存进线里的值要先 copy：参数在这次调用结束后就会被回收。
+    fn write_if(rev: Rev, pixels: Gray8) -> Result[Rev, Conflict] uses fire {
+        if rev != revision {
+            return err(Conflict.stale(current: revision))
+        }
+        set image = copy(pixels)
+        set revision = Rev(revision.value + 1)
+        return ok(revision)
     }
 
     act add_layer(name: String) -> Layer commutes {
         forward {
-            return layers.push(name: name)
+            if layers.len() >= max_layers {
+                fail("图层已满")
+            }
+            const layer = Layer { name: name }
+            layers.push(item: copy(layer))
+            return layer
         }
         backward(layer) {
-            layers.remove(layer: layer)
+            set layers = copy(layers.filter(|l| l != layer))
         }
     }
 }

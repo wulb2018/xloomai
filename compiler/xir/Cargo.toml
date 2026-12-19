@@ -1,0 +1,8 @@
+[package]
+name = "x_xir"
+description = "XIR：X 编译器中端交给后端的中间表示（spec/xir.md）"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+x_syntax = { path = "../syntax" }

@@ -1,0 +1,95 @@
+//! XIR：X 编译器中端交给后端的中间表示。规范见 `spec/xir.md`。
+//!
+//! - [`ir`]：数据结构；
+//! - [`xtype`]：规范类型文本与数据布局（第 3 节）；
+//! - [`text`]：读入文本格式；[`print`]：打印成文本格式（第 9 节）；
+//! - [`verify`]：校验（第 10 节）。
+//!
+//! ```
+//! let src = "xir 0.1\nunit \"m.S\"\n\nstrand \"m.S\" @1 {\n    state size 0 align 1\n    weave @w frame 8 align 8\n}\n\n\
+//!            func @w(ptr) -> (i32) step {\nb0(v0: ptr):\n    v1 = iconst.i32 0\n    return v1\n}\n";
+//! let (unit, diags) = x_xir::check(src);
+//! assert!(diags.is_empty());
+//! assert_eq!(x_xir::print(&unit), src);
+//! ```
+
+pub mod ir;
+mod names;
+pub mod print;
+pub mod text;
+pub mod verify;
+pub mod xtype;
+
+pub use ir::*;
+pub use x_syntax::Diag;
+
+/// 本库读写的 XIR 版本。
+pub const VERSION: &str = "0.1";
+
+/// 读入文本格式，只检查写法。
+pub fn parse(src: &str) -> (Unit, Vec<Diag>) {
+    text::parse(src)
+}
+
+/// 校验一个单元。
+pub fn verify(unit: &Unit) -> Vec<Diag> {
+    verify::verify(unit)
+}
+
+/// 打印成规范的文本格式。
+pub fn print(unit: &Unit) -> String {
+    print::print(unit)
+}
+
+/// 读入并校验。读入时发现错误，就不再做其余的校验（避免连带的错误）。
+pub fn check(src: &str) -> (Unit, Vec<Diag>) {
+    let (unit, diags) = parse(src);
+    if !diags.is_empty() {
+        return (unit, diags);
+    }
+    let diags = verify(&unit);
+    (unit, diags)
+}
+
+#[cfg(test)]
+mod tests {
+    /// spec/xir-examples 下的示例都要能通过校验，并且打印后再读入不变。
+    #[test]
+    fn spec_examples() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/xir-examples");
+        let mut n = 0;
+        for entry in std::fs::read_dir(&dir).expect("spec/xir-examples 存在") {
+            let path = entry.expect("能读目录").path();
+            if path.extension().is_none_or(|e| e != "xir") {
+                continue;
+            }
+            n += 1;
+            let src = std::fs::read_to_string(&path).expect("能读文件");
+            let (unit, diags) = crate::check(&src);
+            assert!(diags.is_empty(), "{}: {:?}", path.display(), diags);
+            let first = crate::print(&unit);
+            let (again, diags) = crate::check(&first);
+            assert!(diags.is_empty(), "{}（打印后）: {:?}", path.display(), diags);
+            assert_eq!(crate::print(&again), first, "{}", path.display());
+        }
+        assert!(n >= 3);
+    }
+
+    #[test]
+    fn abi_fields() {
+        let (unit, diags) = crate::parse(
+            "xir 0.1\nunit \"m.S\"\niface \"m.I\" @1 {\n    fn f(a: \"I64\") -> \"Unit\" uses pay, fire\n    act g(n: \"String\") -> \"I64\" commutes\n    act h() -> \"Unit\"\n}\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let fields: Vec<(String, String, usize)> = unit.ifaces[0].abi_fields().into_iter().map(|f| (f.name, f.ty, f.offset)).collect();
+        let want = [
+            ("this", "ptr", 0),
+            ("f", "fn(a: I64) -> Unit uses pay, fire", 8),
+            ("g", "act(n: String) -> I64 commutes", 16),
+            ("g.backward", "backward(n: String, result: I64)", 24),
+            ("h", "act() -> Unit", 32),
+            ("h.backward", "backward()", 40),
+        ];
+        assert_eq!(fields, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c)));
+    }
+}

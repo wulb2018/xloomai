@@ -2,10 +2,10 @@
 
 pub const TYPES: &[&str] = &[
     "Bool", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64", "Char", "String", "Bytes", "Unit",
-    "Duration", "Tokens", "List", "Map", "Option", "Result", "RangeErr", "Preview",
+    "Duration", "Tokens", "List", "Map", "Option", "Result", "RangeErr", "OverBudget", "Preview",
 ];
 
-pub const VALUES: &[&str] = &["some", "none", "ok", "err", "log", "fail", "widen", "narrow", "round", "floor", "ceil", "trunc"];
+pub const VALUES: &[&str] = &["some", "none", "ok", "err", "log", "fail", "copy", "widen", "narrow", "round", "floor", "ceil", "trunc"];
 
 /// 预置类型 `Option`、`Result` 的分支。
 pub const VARIANTS: &[&str] = &["some", "none", "ok", "err"];

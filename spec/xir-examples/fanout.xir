@@ -1,0 +1,182 @@
+// spec/examples/fanout.x 的 Panel 线降级后的样子（手写，示意）。只翻译了 compare 工具；织入体只保留 provide。
+// 演示：together 与 branch 函数、pay 与 thunk 函数、错误的并集、取消。
+xir 0.1
+unit "fanout.Panel"
+
+// AskErr 的两个分支都不带数据：只有标签。
+type "fanout.AskErr" choice size 4 align 4 {
+    timeout
+    refused
+}
+
+type "fanout.Pair" record size 32 align 8 {
+    a: "String" @0
+    b: "String" @16
+}
+
+iface "fanout.Comparer" @1 {
+    fn compare(q: "String") -> "Result[fanout.Pair, OverBudget | fanout.AskErr]" uses pay
+}
+
+iface "fanout.Model" @1 {
+    fn ask(prompt: "String") -> "Result[String, fanout.AskErr]" uses pay
+}
+
+strand "fanout.Panel" @1 {
+    state size 0 align 1
+    need model_a "fanout.Model" @1
+    need model_b "fanout.Model" @1
+    give panel "fanout.Comparer" @1
+    weave @fanout.Panel.weave frame 4 align 4
+    tool compare(q: "String") -> "Result[fanout.Pair, OverBudget | fanout.AskErr]" entry @fanout.Panel.compare
+}
+
+// provide panel = self：接口结构是 { this @0, compare @8 }。
+func @fanout.Panel.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = host.owner_strand
+    v2 = iconst.i64 16
+    v3 = iconst.i64 8
+    v4 = host.alloc v1, v2, v3
+    v5 = host.state
+    store v5, v4, 0
+    v6 = func @fanout.Panel.compare
+    store v6, v4, 8
+    host.provide panel, v4
+    v7 = iconst.i32 0
+    return v7
+}
+
+// tool compare(q: String) -> Result[Pair, AskErr | OverBudget] uses pay {
+//     const r = together {
+//         a: pay model_a.ask(prompt: q) within 2000tok, 8s
+//         b: pay model_b.ask(prompt: q) within 2000tok, 8s
+//     }
+//     return ok(Pair { a: r.a?, b: r.b? })
+// }
+// 返回槽 Result[fanout.Pair, OverBudget | fanout.AskErr]：标签 @0，Pair @8，错误（并集）@8。
+// 并集 OverBudget | fanout.AskErr 按规范文本排序：OverBudget 是 0，fanout.AskErr 是 1；成员的值从 @4 开始。
+// together 的环境（64 字节）：q @0，r.a @16，r.b @40；r.a、r.b 都是 Result[String, OverBudget | fanout.AskErr]。
+func @fanout.Panel.compare(ptr, ptr, ptr) -> (i32) entry {
+b0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = slot 64, 8
+    v4 = iconst.i64 16
+    memcpy v3, v1, v4
+    v5 = iconst.i64 2
+    v6 = iconst.i64 0
+    v7 = func @fanout.Panel.compare.branch
+    v8 = host.together v5, v6, v7, v3
+    v9 = iconst.i64 -1
+    v10 = icmp.eq v8, v9
+    brif v10, joined, cancelled
+joined:
+    v11 = iconst.i64 16
+    v12 = padd v3, v11
+    v13 = load.i32 v12, 0
+    v14 = iconst.i32 0
+    v15 = icmp.ne v13, v14
+    brif v15, pass_err(v12), a_ok
+a_ok:
+    v16 = iconst.i64 40
+    v17 = padd v3, v16
+    v18 = load.i32 v17, 0
+    v19 = icmp.ne v18, v14
+    brif v19, pass_err(v17), b_ok
+b_ok:
+    store v14, v2, 0
+    v20 = iconst.i64 8
+    v21 = padd v12, v20
+    v22 = padd v2, v20
+    memcpy v22, v21, v11
+    v23 = padd v17, v20
+    v24 = iconst.i64 24
+    v25 = padd v2, v24
+    memcpy v25, v23, v11
+    return v14
+// r.a? / r.b?：错误部分的类型相同，原样交出。
+pass_err(v26: ptr):
+    v27 = iconst.i32 1
+    store v27, v2, 0
+    v28 = iconst.i64 8
+    v29 = padd v26, v28
+    v30 = padd v2, v28
+    memcpy v30, v29, v28
+    return v14
+cancelled:
+    cancel
+}
+
+// together 的一个分支：pay model_?.ask(prompt: q) within 2000tok, 8s。
+// pay 的环境（40 字节）：together 环境的地址 @0，分支序号 @8，ask 的返回槽 Result[String, fanout.AskErr] @16。
+func @fanout.Panel.compare.branch(ptr, i64) -> (i32) branch {
+b0(v0: ptr, v1: i64):
+    v2 = slot 40, 8
+    store v0, v2, 0
+    store v1, v2, 8
+    v3 = iconst.i64 2000
+    v4 = iconst.i64 8000000000
+    v5 = func @fanout.Panel.compare.ask
+    v6 = host.pay v3, v4, v5, v2
+    v7 = iconst.i64 24
+    v8 = imul v1, v7
+    v9 = iconst.i64 16
+    v10 = iadd v8, v9
+    v11 = padd v0, v10
+    v12 = iconst.i32 0
+    switch v6, cancelled, [0: finished, 1: over]
+// 把 Result[String, fanout.AskErr] 换成 Result[String, OverBudget | fanout.AskErr]。
+finished:
+    v13 = load.i32 v2, 16
+    v14 = icmp.eq v13, v12
+    brif v14, ok, err
+ok:
+    store v12, v11, 0
+    v15 = iconst.i64 24
+    v16 = padd v2, v15
+    v17 = iconst.i64 8
+    v18 = padd v11, v17
+    v19 = iconst.i64 16
+    memcpy v18, v16, v19
+    return v12
+err:
+    v20 = iconst.i32 1
+    store v20, v11, 0
+    store v20, v11, 8
+    v21 = load.i32 v2, 24
+    store v21, v11, 12
+    return v12
+over:
+    v22 = iconst.i32 1
+    store v22, v11, 0
+    store v12, v11, 8
+    return v12
+cancelled:
+    cancel
+}
+
+// pay 里面要做的事：按分支序号问 model_a 或 model_b。
+// 参数记录 { prompt: String } 和 String 的布局相同，所以 q 的地址可以直接当参数记录。
+func @fanout.Panel.compare.ask(ptr) -> (i32) thunk {
+b0(v0: ptr):
+    v1 = load.ptr v0, 0
+    v2 = load.i64 v0, 8
+    v3 = iconst.i64 16
+    v4 = padd v0, v3
+    v5 = iconst.i64 0
+    v6 = icmp.eq v2, v5
+    brif v6, ask_a, ask_b
+ask_a:
+    v7 = host.call model_a.ask, v1, v4
+    jump checked(v7)
+ask_b:
+    v8 = host.call model_b.ask, v1, v4
+    jump checked(v8)
+checked(v9: i32):
+    v10 = iconst.i32 0
+    v11 = icmp.ne v9, v10
+    brif v11, cancelled, done
+done:
+    return v10
+cancelled:
+    cancel
+}

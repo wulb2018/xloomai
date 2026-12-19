@@ -1,0 +1,400 @@
+# X 语言规范 · 类型与效应检查
+
+版本：v0.1（2026-12-18）
+
+本文规定 `x check` 在名字解析（[modules.md](modules.md)）之后做的检查：类型、调用、`match`、`Result` 与 `?`、效应标记、可修改性、线的接口。文法见 [grammar.md](grammar.md)，诊断码见 [diagnostics.md](diagnostics.md)。
+
+**什么时候做类型检查：** 一个包（连同它的依赖）没有语法错误、包清单错误和名字错误时才做。`X0162`（`use` 没用到）和 `X0174`（局部名字没用到）不影响含义，有它们也照样做类型检查。
+
+---
+
+## 1　类型一览
+
+| 类别 | 类型 | 说明 |
+|---|---|---|
+| 布尔 | `Bool` | `true`、`false` |
+| 整数 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` | 溢出时断线（`fail`） |
+| 小数 | `F32` `F64` | |
+| 字符 | `Char`、`String`、`Bytes` | `String` 是 UTF-8，不可变 |
+| 空 | `Unit` | 没写 `->` 的函数返回 `Unit` |
+| 量 | `Duration`、`Tokens` | 见 1.1 |
+| 组合 | `List[T]`、`Map[K, V]`、`Option[T]`、`Result[T, E]` | `E` 可以写成几个错误类型并列：`Result[Config, ReadErr \| ParseErr]` |
+| 工具 | `Preview[T]` | 草稿，见 9.4 |
+| 预置的错误 | `RangeErr`、`OverBudget` | 见第 4 节、8.3 |
+| 自己定义的 | `record`、`choice`、`distinct` | 可以带泛型参数 |
+| 依赖 | 接口、膜 | 只能出现在 `need` / `give` 后面，见第 9 节 |
+
+类型写错了报 `X0325`：类型参数的个数不对（`List[I64, I64]`、只写 `Option`），`|` 写在 `Result` 的错误部分以外，或者把接口、膜、线当作普通类型（`fn f(c: Canvas)`）。
+
+### 1.1　量
+
+| 写法 | 类型 |
+|---|---|
+| `5ns` `5us` `5ms` `5s` `5min` `5h`，以及 `1.5s` 这样的小数 | `Duration` |
+| `2000tok` | `Tokens`，只能是整数 |
+
+- 同一种量可以相加、相减、比较大小。量不能和普通数字混用：`wait 100` 报 `X0320`，要写 `wait 100ms`。
+- 两种量之间、量与数字之间都不能乘除。
+
+### 1.2　区分类型 `distinct`
+
+```x
+pub distinct UserId = U64
+
+const id = UserId(7)          // 用类型名包一层
+const n: U64 = id.value       // .value 取出里面的值
+```
+
+- `UserId` 和 `U64` 不能混用，`const id: UserId = 7` 报 `X0320`。
+- 底层是数字的区分类型，同一种之间可以做 `+ - * / %` 和比较，结果还是这个区分类型。
+- 区分类型的名字后面直接跟 `(值)`，就是包一层，这是唯一的写法。
+
+### 1.3　范围和长度限制
+
+`U8 in 1..=128`、`String len 1..=200` 在类型检查时就是 `U8`、`String`。限制在运行时检查：工具的参数不满足限制时，调用在执行前就被拒绝；其他地方不满足限制时，这根线断线。
+
+### 1.4　`view`
+
+`view T` 目前和 `T` 相同。只读视图的规则在膜（M6）里定。
+
+### 1.5　标准库模块
+
+标准库（`std.text` 等）还没有写（排期表 T3）。在那之前，调用标准库模块里的函数，**参数和结果的类型都不检查**，结果可以当作任何类型使用。
+
+---
+
+## 2　字面量与类型推断
+
+**期望的类型决定字面量的类型。** 写了类型的 `const` / `var`、函数参数、返回值、记录字段、比较或运算的另一边，都会给出期望的类型。
+
+| 字面量 | 有期望的类型时 | 没有时 |
+|---|---|---|
+| 整数 `42`、`0xff`、`-1` | 任一整数类型或小数类型 | `I64` |
+| 小数 `2.5` | `F32` 或 `F64` | `F64` |
+| `"..."`、多行字符串 | `String` | `String` |
+| `'x'` | `Char` | `Char` |
+| `[a, b]` | `List[T]` | 由第一项决定 |
+| `[]`、`none`、`Map.new()` | 期望的类型 | **推断不出，报 `X0323`** |
+
+- 数字字面量装不下期望的类型时报 `X0321`，例如 `const a: U8 = 300`、`const b: U8 = -1`。小数不能当作整数：`const c: I64 = 2.5` 报 `X0321`。
+- `const` / `var` 没写类型，就取初始值的类型。初始值的类型推断不出（`var xs = []`）报 `X0323`，要写成 `var xs: List[I64] = []`。
+- 比较和运算时，一边是字面量，就按另一边的类型来理解它：`engine.fps >= 60.0` 里的 `60.0` 是 `F32`。
+- lambda 的参数类型由使用它的地方决定：`items.map(|x| x * 2)` 里的 `x` 是列表元素的类型。lambda 只能作为参数传给内置方法（附录 A），不能存进变量。
+
+---
+
+## 3　运算
+
+| 运算 | 两边的类型 | 结果 |
+|---|---|---|
+| `+` `-` `*` `/` | 同一种整数、小数或数字区分类型 | 同一类型。整数的 `/` 是整除 |
+| `%` | 同一种整数或整数区分类型 | 同一类型 |
+| `+` `-` | 同一种量 | 同一种量 |
+| 前缀 `-` | 有符号整数、小数 | 同一类型 |
+| `==` `!=` | 同一类型，并且能比较相等（3.1） | `Bool` |
+| `<` `<=` `>` `>=` | 同一类型，并且能比较大小（3.1） | `Bool` |
+| `and` `or` `not` | `Bool` | `Bool` |
+| `a..b` `a..=b` | 同一种整数 | 范围，**只能写在 `for ... in` 后面**，写在别处报 `X0324` |
+
+两边类型不同、或者类型不支持这种运算，报 `X0322`。不会自动转换：`I32` 和 `I64` 相加要先 `widen`。字符串不能用 `+` 连接，用插值 `"\{a}\{b}"`。
+
+### 3.1　能比较的类型
+
+| 能力 | 哪些类型有 | 泛型参数怎么要求 |
+|---|---|---|
+| 相等 `Eq` | 除了 lambda、接口、膜、线以外的所有类型（记录、选择要求每个字段都能比较） | `[T: Eq]` |
+| 大小 `Order` | 整数、小数、`Char`、`String`、量、底层能比较大小的区分类型 | `[T: Order]`；有 `Order` 就有 `Eq` |
+| 哈希 `Hash` | 整数、`Bool`、`Char`、`String`、`Bytes`、底层能哈希的区分类型，以及字段全都能哈希的记录、选择 | `[T: Hash]`；`Map` 的键必须能哈希 |
+
+泛型参数没写约束，就不能用 `==`、`<`，也不能当 `Map` 的键，否则报 `X0322`。调用泛型函数时，实际类型不满足约束报 `X0360`。
+
+---
+
+## 4　类型转换
+
+规则只有一条：**数字的值绝不会被悄悄改变。**
+
+| 写法 | 含义 | 结果类型 |
+|---|---|---|
+| `widen(x)` | 换成范围更大的类型，一定不丢信息；目标类型由期望的类型决定 | 目标类型 |
+| `narrow[T](x)` | 换成任意数字类型 `T`，装不下或不能精确表示时返回错误 | `Result[T, RangeErr]` |
+| `round(x: f)`、`floor`、`ceil`、`trunc` | 小数按指定方式取整，超出范围时返回错误；`[T]` 可以省略，默认由期望的类型决定，都没有就是 `I64` | `Result[T, RangeErr]` |
+| `UserId(x)` / `id.value` | 区分类型包一层 / 取出 | 见 1.2 |
+
+`widen` 允许的方向：
+
+| 从 | 到 |
+|---|---|
+| 有符号整数 | 位数更多的有符号整数；`I8` `I16` `I32` 还可以到 `F64`，`I8` `I16` 可以到 `F32` |
+| 无符号整数 | 位数更多的无符号整数、位数更多的有符号整数；`U8` `U16` `U32` 还可以到 `F64`，`U8` `U16` 可以到 `F32` |
+| `F32` | `F64` |
+
+其他方向写 `widen` 报 `X0130`，要改用 `narrow`。`widen` 没有期望的类型时报 `X0323`。
+
+---
+
+## 5　调用
+
+- **参数名：** 参数名必须是函数真有的参数名。参数可以按任意顺序写。缺少参数报 `X0202`，多出参数或参数名不对报 `X0203`。只有一个参数时可以不写名字（参数多于一个却没写名字的，语法分析时已报 `X0201`）。
+- **泛型：** 泛型参数由参数和期望的返回类型推断，也可以写出来：`first[I64](items)`。推断不出报 `X0323`。
+- **方法：** `值.名字(...)` 先找这个值的类型上用户写的方法，再找内置方法（附录 A）。都没有报 `X0330`。
+- **会修改接收者的方法**（`(var p: Point)`，以及 `push` 等内置方法）只能对可以修改的值调用（第 7 节），否则报 `X0711`。
+- **记录字面量** 必须给出每个字段，正好一次。缺字段或字段重复报 `X0204`。
+- **不能调用的东西**（数字、记录的字段……）后面写了 `(...)`，或者把函数当作值使用，报 `X0331`。
+
+---
+
+## 6　`Option`、`Result`、`?`、`else`、`match`
+
+### 6.1　`?`
+
+| `e` 的类型 | `e?` 的类型 | 要求 |
+|---|---|---|
+| `Result[T, E]` | `T` | 所在函数返回 `Result[_, F]`，并且 `E` 的每个错误类型都在 `F` 里，否则报 `X0350` |
+| `Option[T]` | `T` | 所在函数返回 `Option[_]` |
+
+- 所在函数的返回类型不是 `Result` / `Option`，或者两者对不上（在返回 `Result` 的函数里对 `Option` 用 `?`），报 `X0352`。
+- `e` 不是 `Result` / `Option` 报 `X0351`。
+- `e ? "说明"` 只能用于 `Result`，给传出的错误附上说明，类型规则同上。
+- `test` 块、工具的 `draft` 和 `apply` 块里，`?` 不受所在函数返回类型的限制：遇到错误，这个测试失败 / 这次草稿或提交失败，错误交给调用方。
+
+### 6.2　`else`
+
+```x
+const first = names.get(0) else {
+    return err(NameErr.empty)
+}
+const n = text.parse_int(s) else |e| {
+    log("\{e}")
+    return 0
+}
+```
+
+- 值是 `Option[T]` 或 `Result[T, E]`，`first` 的类型是 `T`。`else |e|` 只能用于 `Result`，`e` 的类型是 `E`。
+- **`else` 块不能走到结尾**，最后必须是 `return`、`fail(...)`、`break` 或 `continue`，否则报 `X0341`。
+
+### 6.3　没处理的 `Result`
+
+一条语句的值是 `Result`，而结果没有被用到（没有赋值、没有 `?`、没有 `match`），报 `X0353`。确实不在乎失败，也要用 `match` 写明：`err(_) => {}`。
+
+### 6.4　`match`
+
+- 每个分支的模式必须符合被匹配值的类型，否则报 `X0311`：分支名在被匹配的选择里不存在、带数据的分支没写括号、括号里的个数不对、字面量的类型不对。
+- 单独一个名字（例如 `empty`）：被匹配值的类型有这个不带数据的分支，它就是分支，否则是一个新绑定。
+- **必须处理所有情况**，否则报 `X0310`，诊断里给出一个没处理的例子，例如 `err(bad_line(_))`。选择、`Option`、`Result`、`Bool` 按分支判断；整数、字符串等要有 `_` 或一个绑定兜底。
+- 各分支的值类型必须相同。`match` 用作语句时，分支的值不检查类型。
+- `Result` 的错误部分有几个类型并列时，`err(...)` 里可以写其中任何一个选择的分支：`err(not_found(p))`。
+
+---
+
+## 7　可修改性
+
+| 可以修改（`set`、会修改接收者的方法） | 不能修改 |
+|---|---|
+| `var` 局部变量；线的 `var` 字段和 `keep`；`(var p: T)` 接收者 | `const`；参数；`for` 变量；匹配里的绑定；`else \|e\|` 的 `e`；线的 `const`；依赖 |
+
+- 对不能修改的值写 `set`（包括 `set p.x = ...`、`set xs[0] = ...`）报 `X0712`。
+- 对不能修改的值调用会修改接收者的方法报 `X0711`。
+- `draft` 是只读的：不能修改线的字段（`X0712`），不能有效应（`X0442`）。
+
+### 7.1　存进线里要写 `copy`
+
+线的 `fn`、`tool`、`act` 里，把**会占内存的值**存进线的 `var` 字段或 `keep`，必须写 `copy(值)`，否则报 `X0710`。会占内存的值：`String`、`Bytes`、`List`、`Map`，以及含有它们的记录、选择、`Option`、`Result`。
+
+```x
+set table = copy(feed.latest())
+entries.insert(key: copy(key), value: copy(value))
+```
+
+- "存进"包括 `set 字段 = 值`，以及对字段调用会修改接收者的方法时传入的参数。
+- 值本身就是线的字段（`set a = b`，`b` 也是线的字段）时不用写。
+- 织入体、`during`、字段的初始值里创建的值本来就属于线的内存区，不用写 `copy`。
+
+---
+
+## 8　效应
+
+### 8.1　每种调用怎么写
+
+| 被调用的是 | 调用时必须写 | 没写报 |
+|---|---|---|
+| `act`（可撤销操作） | `do f(...)` | `X0440` |
+| `uses fire` 的函数 | `fire f(...) compensate ...` | `X0411` |
+| `uses pay` 的函数 | `pay f(...) within ...` | `X0421` |
+| `uses pay, fire` 的函数 | `fire pay f(...) within ... compensate ...` | 缺哪个报哪个 |
+
+反过来，`do` / `fire` / `pay` 后面跟的不是这种调用，也报同一个码。`fire` 后面可以带 `?`：`fire canvas.write_if(...)?`。`compensate` 后面的补救动作本身就是要执行的动作，不用再写 `fire`。
+
+**`do 调用 undo 撤销动作`：** 普通函数没有现成的撤销，就在后面写上撤销时要做的事：`do audit.note(text: "已织入") undo audit.note(text: "已拆出")`。这时 `do` 后面是普通函数（不能是 `act`，也不能带 `pay` / `fire`），否则报 `X0440`。
+
+### 8.2　在哪里可以有效应
+
+- 函数体或工具体里有 `pay` / `fire`，签名就必须写 `uses pay` / `uses fire`，否则报 `X0441`。
+- 下面这些地方不能有效应，写了报 `X0442`：
+
+| 地方 | 不能写 |
+|---|---|
+| 织入体、`during` | `pay`、`fire` |
+| `act` 的 `forward` / `backward` | `pay`、`fire` |
+| `draft` | `do`、`pay`、`fire`、`<~` |
+| lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`<~` |
+| `fn`、`tool`、`act`、`test` | `<~`（只能写在织入体和 `during` 里） |
+
+### 8.3　`pay` 的结果
+
+`pay f(...) within 预算` 超出预算时返回 `err(OverBudget)`，所以：
+
+| `f` 返回 | `pay f(...) within ...` 的类型 |
+|---|---|
+| `Result[T, E]` | `Result[T, E \| OverBudget]` |
+| 其他类型 `T` | `Result[T, OverBudget]` |
+
+`within` 后面写一个 `Tokens`、一个 `Duration`，或者各一个，不能重复，否则报 `X0422`。
+
+### 8.4　`together`
+
+- 第一种写法的值是一个记录，按名字取各项：`r.a`、`r.b`。第二种写法的值是 `List[T]`，`T` 是块里表达式的类型。
+- 各项不能修改块外的变量和线的字段，否则报 `X0430`：对它们写 `set`，或者调用会修改接收者的方法。
+- `limit` 必须是整数类型。写成字面量时必须是正数，否则报 `X0432`。运行时才知道的值不是正数，这根线断线。
+
+---
+
+## 9　线
+
+### 9.1　依赖
+
+- `need x: 接口@N` 的 `x` 是这个接口的句柄，`x.成员(...)` 调用接口的成员。`need x: 膜@N` 的 `x.字段` 是膜的字段。
+- **可选依赖（`optional`）只能在 `during x { }` 里使用**，在别处使用报 `X0451`。依赖来去时，只有对应的 `during` 块生效或撤销。
+
+### 9.2　`provide`
+
+`provide key = self` 交出这根线，作为 `give key: 接口@N` 的实现。这根线必须实现接口的每个成员，否则报 `X0450`：
+
+- 接口的 `fn` 由线里同名的 `fn` 或 `tool` 实现，接口的 `act` 由同名的 `act` 实现；
+- 参数的名字、类型、顺序，返回类型，`uses`，`commutes`，都必须和接口的声明一致。
+
+`provide` 右边只能写 `self`。
+
+### 9.3　膜的字段
+
+- 膜的字段只能用 `<~` 修改。`<~` 的目标不是膜的字段，或者用 `set` 修改膜的字段，报 `X0611`。
+- 字段是 `read`（只读）时，`<~` 报 `X0610`。
+
+### 9.4　工具：`draft` 与 `apply`
+
+```x
+tool brighten(by: U8 in 1..=128) -> Preview[Snapshot[Gray8]] uses fire {
+    draft {
+        const src = canvas.read()
+        return Snapshot { value: brighter(src.value, by: by), rev: src.rev }
+    }
+    apply(result) {
+        fire canvas.write_if(rev: result.rev, pixels: result.value)?
+            compensate none
+    }
+}
+```
+
+- 有 `draft` 的工具，返回类型必须是 `Preview[T]`；返回 `Preview[T]` 的工具，必须有 `draft` 和 `apply`。否则报 `X0407`。
+- `draft` 块用 `return` 交出草稿，类型是 `T`。`apply(x)` 里的 `x` 就是这一份草稿，类型也是 `T`。
+- `apply` 里的效应照常要求签名写 `uses`。
+
+### 9.5　`keep` 与 `migrate`
+
+- `keep`、`var` 字段、`const` 的初始值要符合写出的类型。
+- `migrate from T @N as old` 里的 `old` 是旧版本的值。旧版本的结构不在当前源码里，所以 `old` 的字段**不检查类型**。`migrate` 块必须返回同名 `keep` 的当前类型。
+
+---
+
+## 10　返回与跳转
+
+- 有返回类型（不是 `Unit`）的函数、工具、`act` 的 `forward`、`draft`、`migrate`，必须在每条路径上 `return` 或 `fail`，否则报 `X0340`。
+- `return` 的值要符合返回类型：返回 `Unit` 的地方 `return` 不能带值，其他地方必须带值，否则报 `X0320`。
+- `break`、`continue` 只能写在 `for` / `while` 里，否则报 `X0342`。
+- `if`、`while`、`require`、`expect` 的条件必须是 `Bool`；`wait` 后面必须是 `Duration`；`for x in e` 的 `e` 必须是 `List` 或范围。不符合都报 `X0320`。
+
+---
+
+## 11　预置的值
+
+| 名字 | 签名 |
+|---|---|
+| `some` | `some[T](value: T) -> Option[T]` |
+| `none` | `Option[T]` 的空值，`T` 由期望的类型决定 |
+| `ok` | `ok[T, E](value: T) -> Result[T, E]` |
+| `err` | `err[T, E](error: E) -> Result[T, E]` |
+| `log` | `log(text: String)` |
+| `fail` | `fail(reason: String)`：断线，不会返回 |
+| `copy` | `copy[T](value: T) -> T`：见 7.1 |
+| `widen` `narrow` `round` `floor` `ceil` `trunc` | 见第 4 节 |
+
+预置类型 `RangeErr`、`OverBudget` 没有可以访问的字段，可以写进插值 `"\{e}"`，也可以用 `==` 比较。
+
+---
+
+## 12　暂不检查
+
+| 内容 | 什么时候做 |
+|---|---|
+| 泛型的单态化 | 降级（M3） |
+| `<~` 的占用、没写 `commutes` 的 `act` 的独占（`X0820`、`X0821`） | 织入时由运行时检查 |
+| 依赖句柄不能交给别的线、不能放进 `keep` | 膜与 agent 层（M5、M6） |
+| 范围和长度限制里的字面量 | 运行时检查（1.3） |
+| `match` 里永远走不到的分支 | 以后加警告 |
+
+---
+
+## 附录 A　内置方法
+
+`[var]` 表示会修改接收者。
+
+**`List[T]`**
+
+| 方法 | 结果 |
+|---|---|
+| `len()` | `I64` |
+| `is_empty()` | `Bool` |
+| `get(index: I64)` | `Option[T]` |
+| `first()`、`last()` | `Option[T]` |
+| `contains(item: T)`（`T: Eq`） | `Bool` |
+| `map(f)`：`f` 是 `\|T\| U` | `List[U]` |
+| `filter(f)`、`any(f)`、`all(f)`：`f` 是 `\|T\| Bool` | `List[T]`、`Bool`、`Bool` |
+| `reversed()` | `List[T]` |
+| `sorted()`（`T: Order`） | `List[T]` |
+| `push(item: T)` [var] | `Unit` |
+| `pop()` [var] | `Option[T]` |
+| `insert(index: I64, item: T)` [var] | `Unit` |
+| `remove(index: I64)` [var] | `Option[T]` |
+| `clear()` [var] | `Unit` |
+
+`xs[i]` 取第 `i` 项（`i` 是 `I64`），越界时断线；不确定是否越界，用 `get`。
+
+**`Map[K, V]`**（`K: Hash`）：`Map.new()` 建一个空表，类型由期望的类型决定。
+
+| 方法 | 结果 |
+|---|---|
+| `len()`、`is_empty()` | `I64`、`Bool` |
+| `get(key: K)` | `Option[V]` |
+| `contains(key: K)` | `Bool` |
+| `keys()`、`values()` | `List[K]`、`List[V]` |
+| `insert(key: K, value: V)` [var] | `Unit` |
+| `remove(key: K)` [var] | `Option[V]` |
+| `clear()` [var] | `Unit` |
+
+**`String`**
+
+| 方法 | 结果 |
+|---|---|
+| `len()` | `I64`（字节数） |
+| `is_empty()` | `Bool` |
+| `chars()` | `List[Char]` |
+| `bytes()` | `Bytes` |
+| `split(sep: String)` | `List[String]` |
+| `contains(part: String)`、`starts_with(prefix: String)`、`ends_with(suffix: String)` | `Bool` |
+| `trim()`、`upper()`、`lower()` | `String` |
+
+**`Bytes`**：`len()` → `I64`，`is_empty()` → `Bool`。
+
+**`Option[T]`**：`is_some()`、`is_none()` → `Bool`；`unwrap_or(default: T)` → `T`。
+
+**`Result[T, E]`**：`is_ok()`、`is_err()` → `Bool`；`unwrap_or(default: T)` → `T`。

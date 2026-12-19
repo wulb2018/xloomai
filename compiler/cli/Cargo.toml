@@ -11,3 +11,4 @@ path = "src/main.rs"
 [dependencies]
 x_syntax = { path = "../syntax" }
 x_sema = { path = "../sema" }
+x_xir = { path = "../xir" }

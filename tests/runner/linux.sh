@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 在 Linux（包括 WSL）上编译并运行测试。用法见 tests/README.md 第 7 节。
 #
-#   bash tests/runner/linux.sh                 跑全部：规范示例、两位测试员的用例、Rust 测试
+#   bash tests/runner/linux.sh                 跑全部：规范示例、XIR 示例、两位测试员的用例、Rust 测试
 #   bash tests/runner/linux.sh cases <路径>     只对某个目录或文件运行 x cases
 #   bash tests/runner/linux.sh check <路径>     只对某个目录或文件运行 x check
 #   bash tests/runner/linux.sh parse <文件>     打印语法树
+#   bash tests/runner/linux.sh xir <路径>       只对某个目录或文件运行 x xir
 #
 # 仓库在 Windows 磁盘上（路径以 /mnt/ 开头，WSL 的情况）时，先把源码复制到
 # ~/.cache/xloom-linux 再编译，不往 Windows 的仓库里写任何东西。
@@ -42,8 +43,8 @@ cd "$WORK"
 
 echo "== $(rustc --version)"
 
-# runtime/ 目前只支持 Windows，所以不编译整个工作区，只编译编译器（前端、语义）、命令行和测试员的 crate。
-CRATES=(-p x_syntax -p x_sema -p x -p tester_a -p tester_b)
+# runtime/ 目前只支持 Windows，所以不编译整个工作区，只编译编译器（前端、语义、XIR）、命令行和测试员的 crate。
+CRATES=(-p x_syntax -p x_sema -p x_xir -p x -p tester_a -p tester_b)
 if ! cargo build -q "${CRATES[@]}"; then
     echo "编译失败" >&2
     exit 2
@@ -87,6 +88,7 @@ rust_tests() {
 }
 
 step "规范示例 x check spec/examples" last_line "$X" check spec/examples
+step "XIR 示例 x xir spec/xir-examples" last_line "$X" xir spec/xir-examples
 for t in tester_a tester_b; do
     if [ -d "tests/$t/cases" ]; then
         step "$t 的用例 x cases tests/$t/cases" last_line "$X" cases "tests/$t/cases"

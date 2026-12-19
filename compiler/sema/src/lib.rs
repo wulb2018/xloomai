@@ -1,11 +1,14 @@
-//! X 语言语义分析。目前实现的是 M2 的前半部分：包与模块、`use`、名字解析。
-//!
-//! 规范见仓库的 `spec/modules.md`。类型检查（M2 的后半部分）以后加在这里。
+//! X 语言语义分析（M2）：包与模块、`use`、名字解析（`spec/modules.md`），
+//! 以及类型与效应检查（`spec/types.md`）。
 
+pub mod builtin;
+pub mod check;
+pub mod exhaust;
 pub mod load;
 pub mod pack;
 pub mod prelude;
 pub mod resolve;
+pub mod ty;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -53,10 +56,24 @@ fn walk(dir: &Path, xs: &mut BTreeSet<PathBuf>, packs: &mut BTreeSet<PathBuf>) {
     }
 }
 
+/// 分析做到哪一步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// 包、模块、`use` 和名字解析。
+    Names,
+    /// 再加上类型与效应检查。
+    Types,
+}
+
 /// 检查一组文件和目录（`x check`）。目录递归查找 `.x` 文件和 `x.pack`。
 ///
 /// 包里的文件会连同整个包和它的依赖一起读入；只报告选中的文件里的诊断。
 pub fn check_paths(paths: &[&str]) -> Result<Report, String> {
+    check_paths_at(paths, Level::Types)
+}
+
+/// 同 [`check_paths`]，但只做到 `level` 为止。
+pub fn check_paths_at(paths: &[&str], level: Level) -> Result<Report, String> {
     let mut w = World::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut explicit: BTreeSet<PathBuf> = BTreeSet::new();
@@ -89,7 +106,7 @@ pub fn check_paths(paths: &[&str]) -> Result<Report, String> {
         }
     }
 
-    analyze(&mut w);
+    analyze(&mut w, level);
 
     let selected = |path: &Path| explicit.contains(path) || dirs.iter().any(|d| path.starts_with(d));
     let mut diags = Vec::new();
@@ -138,8 +155,8 @@ pub fn check_paths(paths: &[&str]) -> Result<Report, String> {
     Ok(Report { files: xs.len(), diags, io_errors })
 }
 
-/// 对读入的所有包和单文件模块做名字解析，把诊断追加到各个文件上。
-fn analyze(w: &mut World) {
+/// 对读入的所有包和单文件模块做名字解析和类型检查，把诊断追加到各个文件上。
+fn analyze(w: &mut World, level: Level) {
     // 包本身干净：所有文件都读得出、没有语法错误，包清单没有问题，依赖也都干净。
     let mut clean: HashMap<PkgId, bool> = HashMap::new();
     fn pkg_clean(w: &World, p: PkgId, memo: &mut HashMap<PkgId, bool>) -> bool {
@@ -175,6 +192,47 @@ fn analyze(w: &mut World) {
         for &f in &w.modules[m].files {
             for d in resolve::resolve_file(w, &tables, f) {
                 out.push((f, d));
+            }
+        }
+    }
+
+    // 类型检查只在包（连同依赖）没有名字错误时进行（spec/modules.md 第 6 节）。
+    // X0162（循环导入）、X0174（未使用的 use）不影响类型。
+    if level == Level::Types {
+        let mut bad = vec![false; w.files.len()];
+        for (f, d) in &out {
+            if d.code != "X0162" && d.code != "X0174" {
+                bad[*f] = true;
+            }
+        }
+        fn pkg_typed(w: &World, p: PkgId, bad: &[bool], memo: &mut HashMap<PkgId, bool>) -> bool {
+            if let Some(&c) = memo.get(&p) {
+                return c;
+            }
+            memo.insert(p, false);
+            let pk = &w.packages[p];
+            let own = pk.modules.values().all(|&m| w.modules[m].files.iter().all(|&f| !bad[f]));
+            let c = own && pk.deps.iter().all(|d| pkg_typed(w, d.pkg, bad, memo));
+            memo.insert(p, c);
+            c
+        }
+        let mut memo = HashMap::new();
+        let cx = check::Ctx::new(w, &tables);
+        for m in 0..w.modules.len() {
+            if tables[m].is_none() {
+                continue;
+            }
+            let ok = match w.modules[m].pkg {
+                Some(p) => pkg_typed(w, p, &bad, &mut memo),
+                None => w.modules[m].files.iter().all(|&f| !bad[f]),
+            };
+            if !ok {
+                continue;
+            }
+            for &f in &w.modules[m].files {
+                for d in check::check_file(&cx, f) {
+                    out.push((f, d));
+                }
             }
         }
     }

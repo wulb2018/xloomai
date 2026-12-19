@@ -1,0 +1,1053 @@
+//! 校验（第 10 节）：名字、引用、类型、个数、支配关系、布局、线的头部。
+
+use std::collections::{HashMap, HashSet};
+
+use x_syntax::Diag;
+
+use crate::ir::*;
+use crate::xtype::{self, LayoutErr, Layouts, XType};
+
+/// 校验一个单元，返回按位置排好序的诊断。
+pub fn verify(u: &Unit) -> Vec<Diag> {
+    let mut v = Verifier { u, diags: Vec::new(), layouts: Layouts::new(&u.types) };
+    v.unit();
+    let mut seen = HashSet::new();
+    let mut out: Vec<Diag> = v
+        .diags
+        .into_iter()
+        .filter(|d| seen.insert((d.code, d.line, d.col, d.message.clone())))
+        .collect();
+    out.sort_by_key(|d| (d.line, d.col));
+    out
+}
+
+fn valid_align(a: u64) -> bool {
+    (1..=4096).contains(&a) && a.is_power_of_two()
+}
+
+fn sig(ts: &[MType]) -> String {
+    ts.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ")
+}
+
+struct Verifier<'a> {
+    u: &'a Unit,
+    diags: Vec<Diag>,
+    layouts: Layouts<'a>,
+}
+
+impl<'a> Verifier<'a> {
+    fn err(&mut self, code: &'static str, pos: Pos, msg: impl Into<String>) {
+        self.diags.push(Diag::new(code, pos.line, pos.col, msg));
+    }
+
+    fn err_hint(&mut self, code: &'static str, pos: Pos, msg: impl Into<String>, hint: impl Into<String>) {
+        self.diags.push(Diag::new(code, pos.line, pos.col, msg).hint(hint));
+    }
+
+    fn unit(&mut self) {
+        let u = self.u;
+        let mut types = HashSet::new();
+        for t in &u.types {
+            if !types.insert(t.name.as_str()) {
+                self.err("X1002", t.pos, format!("类型 `{}` 重复", t.name));
+            }
+        }
+        let mut ifaces = HashSet::new();
+        for i in &u.ifaces {
+            if !ifaces.insert(i.name.as_str()) {
+                self.err("X1002", i.pos, format!("接口 `{}` 重复", i.name));
+            }
+        }
+        let mut membranes = HashSet::new();
+        for m in &u.membranes {
+            if !membranes.insert(m.name.as_str()) {
+                self.err("X1002", m.pos, format!("膜 `{}` 重复", m.name));
+            }
+        }
+        // 函数和数据共用一个名字空间（镜像里的符号）。
+        let mut syms = HashSet::new();
+        let all = u.data.iter().map(|d| (&d.name, d.pos)).chain(u.externs.iter().map(|e| (&e.name, e.pos))).chain(u.funcs.iter().map(|f| (&f.name, f.pos)));
+        for (name, pos) in all {
+            if !syms.insert(name.as_str()) {
+                self.err("X1002", pos, format!("`@{name}` 重复：函数和数据共用一个名字空间"));
+            }
+        }
+        self.type_table();
+        for i in &u.ifaces {
+            self.iface(i);
+        }
+        for m in &u.membranes {
+            self.membrane(m);
+        }
+        self.strand();
+        for f in &u.funcs {
+            FnCheck::new(self, f).run();
+        }
+    }
+
+    // ------------------------------------------------------------ 类型
+
+    /// 读类型文本并检查是不是规范写法（3.4）。
+    fn type_syntax(&mut self, text: &str, pos: Pos) -> Option<XType> {
+        let t = match xtype::parse(text) {
+            Ok(t) => t,
+            Err(m) => {
+                self.err("X1001", pos, format!("类型 `{text}` 写错了：{m}"));
+                return None;
+            }
+        };
+        let c = match xtype::canonical(&t) {
+            Ok(c) => c,
+            Err(m) => {
+                self.err("X1001", pos, format!("类型 `{text}` 写错了：{m}"));
+                return None;
+            }
+        };
+        let canon = c.to_string();
+        if canon != text {
+            self.err_hint("X1001", pos, format!("类型 `{text}` 不是规范写法"), format!("应写成 `{canon}`（3.4）"));
+        }
+        Some(c)
+    }
+
+    /// 签名里的类型：规范写法，用到的自己定义的类型都在类型表里，能算出布局。
+    fn type_text(&mut self, text: &str, pos: Pos) {
+        let Some(t) = self.type_syntax(text, pos) else { return };
+        let mut users = Vec::new();
+        xtype::user_types(&t, &mut users);
+        let mut missing = false;
+        for n in users {
+            if self.u.type_decl(&n).is_none() {
+                missing = true;
+                self.err_hint("X1010", pos, format!("类型表里没有 `{n}`"), "签名用到的自己定义的类型都要在类型表里写出布局（3.5）");
+            }
+        }
+        if !missing {
+            match self.layouts.of(&t) {
+                Ok(_) | Err(LayoutErr::Missing(_)) => {}
+                Err(e) => self.err("X1010", pos, e.to_string()),
+            }
+        }
+    }
+
+    fn type_table(&mut self) {
+        let u = self.u;
+        for t in &u.types {
+            let Some(parsed) = self.type_syntax(&t.name, t.pos) else { continue };
+            match &parsed {
+                XType::Union(_) => {
+                    self.err("X1001", t.pos, "类型表里的名字不能是并集");
+                    continue;
+                }
+                XType::Named { name, .. } => {
+                    if xtype::is_builtin(name) {
+                        self.err("X1010", t.pos, format!("`{name}` 是内置类型，不能写进类型表"));
+                        continue;
+                    }
+                    if !name.contains('.') {
+                        self.err_hint("X1001", t.pos, format!("`{name}` 不是全名"), "自己定义的类型写成模块全名加 `.` 加类型名（3.4）");
+                    }
+                }
+            }
+            let dup_fields = |fs: &[FieldLayout]| -> Vec<String> {
+                let mut seen = HashSet::new();
+                fs.iter().filter(|f| !seen.insert(f.name.as_str())).map(|f| f.name.clone()).collect()
+            };
+            match &t.kind {
+                TypeKind::Distinct { base } => self.type_text(base, t.pos),
+                TypeKind::Record { fields, .. } => {
+                    for d in dup_fields(fields) {
+                        self.err("X1002", t.pos, format!("`{}` 的字段 `{d}` 重复", t.name));
+                    }
+                    for f in fields {
+                        self.type_text(&f.ty, t.pos);
+                    }
+                }
+                TypeKind::Choice { variants, .. } => {
+                    let mut seen = HashSet::new();
+                    for v in variants {
+                        if !seen.insert(v.name.as_str()) {
+                            self.err("X1002", t.pos, format!("`{}` 的分支 `{}` 重复", t.name, v.name));
+                        }
+                        for d in dup_fields(&v.fields) {
+                            self.err("X1002", t.pos, format!("`{}` 的分支 `{}` 的字段 `{d}` 重复", t.name, v.name));
+                        }
+                        for f in &v.fields {
+                            self.type_text(&f.ty, t.pos);
+                        }
+                    }
+                }
+            }
+            let (layout, offs) = match self.layouts.expected_offsets(t) {
+                Ok(x) => x,
+                Err(LayoutErr::Missing(_)) => continue,
+                Err(e) => {
+                    self.err("X1010", t.pos, e.to_string());
+                    continue;
+                }
+            };
+            let (size, align, groups): (u64, u64, Vec<(&str, &[FieldLayout])>) = match &t.kind {
+                TypeKind::Distinct { .. } => continue,
+                TypeKind::Record { size, align, fields } => (*size, *align, vec![("", fields.as_slice())]),
+                TypeKind::Choice { size, align, variants } => {
+                    (*size, *align, variants.iter().map(|v| (v.name.as_str(), v.fields.as_slice())).collect())
+                }
+            };
+            if size != layout.size || align != layout.align {
+                self.err(
+                    "X1010",
+                    t.pos,
+                    format!("`{}` 写的是 size {size} align {align}，按第 3 节算出的是 size {} align {}", t.name, layout.size, layout.align),
+                );
+            }
+            for ((vname, fields), want) in groups.iter().zip(offs.iter()) {
+                for (f, w) in fields.iter().zip(want.iter()) {
+                    if f.offset != *w {
+                        let place = if vname.is_empty() { format!("字段 `{}`", f.name) } else { format!("分支 `{vname}` 的字段 `{}`", f.name) };
+                        self.err("X1010", t.pos, format!("`{}` 的{place} 写在 @{}，按第 3 节应在 @{w}", t.name, f.offset));
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 接口与膜
+
+    fn params(&mut self, ps: &[(String, String)], pos: Pos, owner: &str) {
+        let mut seen = HashSet::new();
+        for (n, t) in ps {
+            if !seen.insert(n.as_str()) {
+                self.err("X1002", pos, format!("{owner}的参数 `{n}` 重复"));
+            }
+            self.type_text(t, pos);
+        }
+    }
+
+    fn iface(&mut self, i: &'a Iface) {
+        let mut seen = HashSet::new();
+        for m in &i.members {
+            if !seen.insert(m.name.as_str()) {
+                self.err("X1002", m.pos, format!("接口 `{}` 的成员 `{}` 重复", i.name, m.name));
+            }
+            self.params(&m.params, m.pos, &format!("成员 `{}` ", m.name));
+            self.type_text(&m.ret, m.pos);
+        }
+    }
+
+    fn membrane(&mut self, m: &'a Membrane) {
+        if m.source.is_empty() {
+            self.err("X1001", m.pos, format!("膜 `{}` 缺少 `from shared \"名字\"`", m.name));
+        }
+        let mut seen = HashSet::new();
+        for f in &m.fields {
+            if !seen.insert(f.name.as_str()) {
+                self.err("X1002", f.pos, format!("膜 `{}` 的字段 `{}` 重复", m.name, f.name));
+            }
+            self.type_text(&f.ty, f.pos);
+        }
+    }
+
+    // ------------------------------------------------------------ 线的头部
+
+    fn frame(&mut self, f: Frame, pos: Pos, what: &str, min: u64) {
+        if !valid_align(f.align) {
+            self.err("X1010", pos, format!("{what}的对齐 {} 无效：应为 1 到 4096 之间的 2 的幂", f.align));
+        } else if !f.size.is_multiple_of(f.align) {
+            self.err("X1010", pos, format!("{what}的大小 {} 不是对齐 {} 的整数倍", f.size, f.align));
+        }
+        if f.size < min {
+            self.err("X1010", pos, format!("{what}至少要 {min} 字节：偏移 0 处是 i32 恢复点编号（8.3）"));
+        }
+    }
+
+    /// 线的头部引用的函数：要存在，种类要对。
+    fn func_ref(&mut self, name: &str, pos: Pos, want: FuncKind) {
+        match self.u.func(name) {
+            Some(f) if f.kind != want => {
+                self.err("X1008", pos, format!("`@{name}` 应为 {} 函数，这里是 {} 函数", want.name(), f.kind.name()))
+            }
+            Some(_) => {}
+            None if self.u.externs.iter().any(|e| e.name == name) => {
+                self.err("X1008", pos, format!("`@{name}` 是外部函数，这里要 {} 函数", want.name()))
+            }
+            None => self.err("X1003", pos, format!("没有函数 `@{name}`")),
+        }
+    }
+
+    fn strand(&mut self) {
+        let u = self.u;
+        let s = &u.strand;
+        if s.name.is_empty() {
+            self.err("X1011", Pos { line: 1, col: 1 }, "单元缺少线的头部 `strand`");
+            return;
+        }
+        if s.name != u.name {
+            self.err("X1011", s.pos, format!("线的名字 `{}` 与单元名 `{}` 不同", s.name, u.name));
+        }
+        self.frame(s.state, s.pos, "状态区", 0);
+        let mut keys: HashSet<&str> = HashSet::new();
+        for n in &s.needs {
+            if !keys.insert(n.key.as_str()) {
+                self.err("X1011", n.pos, format!("依赖键 `{}` 重复", n.key));
+            }
+            let major = if n.membrane {
+                u.membrane(&n.target).map(|m| m.major).ok_or("膜")
+            } else {
+                u.iface(&n.target).map(|i| i.major).ok_or("接口")
+            };
+            match major {
+                Err(what) => self.err("X1003", n.pos, format!("单元里没有声明{what} `{}`", n.target)),
+                Ok(m) if m != n.major => {
+                    self.err("X1011", n.pos, format!("`need {}` 要的是 @{}，单元里声明的是 @{m}", n.key, n.major))
+                }
+                Ok(_) => {}
+            }
+        }
+        for g in &s.gives {
+            if !keys.insert(g.key.as_str()) {
+                self.err("X1011", g.pos, format!("依赖键 `{}` 重复", g.key));
+            }
+            match u.iface(&g.iface) {
+                None => self.err("X1003", g.pos, format!("单元里没有声明接口 `{}`", g.iface)),
+                Some(i) if i.major != g.major => {
+                    self.err("X1011", g.pos, format!("`give {}` 写的是 @{}，单元里声明的是 @{}", g.key, g.major, i.major))
+                }
+                Some(_) => {}
+            }
+        }
+        match &s.weave {
+            None => self.err("X1011", s.pos, "线的头部缺少 `weave`"),
+            Some(w) => {
+                self.func_ref(&w.func, w.pos, FuncKind::Step);
+                self.frame(w.frame, w.pos, "织入体的帧", 4);
+            }
+        }
+        let mut paths = HashSet::new();
+        for d in &s.durings {
+            let mut seen = HashSet::new();
+            for k in &d.path {
+                if !seen.insert(k.as_str()) {
+                    self.err("X1011", d.pos, format!("`during` 的路径里 `{k}` 出现了两次"));
+                }
+                if !s.needs.iter().any(|n| &n.key == k) {
+                    self.err("X1011", d.pos, format!("`during` 的路径里的 `{k}` 不是 need 的依赖键"));
+                }
+            }
+            if !paths.insert(d.path.clone()) {
+                self.err("X1011", d.pos, format!("`during {}` 重复", d.path.join(" ")));
+            }
+            self.func_ref(&d.func, d.pos, FuncKind::Step);
+            self.frame(d.frame, d.pos, "during 体的帧", 4);
+        }
+        let mut tools = HashSet::new();
+        for t in &s.tools {
+            if !tools.insert(t.name.as_str()) {
+                self.err("X1002", t.pos, format!("工具 `{}` 重复", t.name));
+            }
+            self.params(&t.params, t.pos, &format!("工具 `{}` ", t.name));
+            self.type_text(&t.ret, t.pos);
+            let preview = matches!(xtype::parse(&t.ret), Ok(XType::Named { ref name, .. }) if name == "Preview");
+            match &t.imp {
+                ToolImpl::Entry(f) => {
+                    if preview {
+                        self.err("X1011", t.pos, format!("工具 `{}` 返回 Preview[T]，要写 `draft @函数 apply @函数`", t.name));
+                    }
+                    self.func_ref(f, t.pos, FuncKind::Entry);
+                }
+                ToolImpl::Preview { draft, apply } => {
+                    if !preview {
+                        self.err("X1011", t.pos, format!("工具 `{}` 写了 draft 和 apply，返回类型要是 Preview[T]", t.name));
+                    }
+                    self.func_ref(draft, t.pos, FuncKind::Entry);
+                    self.func_ref(apply, t.pos, FuncKind::Entry);
+                }
+            }
+        }
+        let mut acts = HashSet::new();
+        for a in &s.acts {
+            if !acts.insert((a.key.as_str(), a.name.as_str())) {
+                self.err("X1011", a.pos, format!("`act {a}` 重复"));
+            }
+            if let Some(m) = self.member(a, a.pos) {
+                if m.kind != MemberKind::Act {
+                    self.err("X1011", a.pos, format!("`{a}` 是 fn 成员，线的头部的 `act` 只列 act 成员"));
+                }
+            }
+        }
+        let mut writes = HashSet::new();
+        for w in &s.writes {
+            if !writes.insert((w.key.as_str(), w.name.as_str())) {
+                self.err("X1011", w.pos, format!("`write {w}` 重复"));
+            }
+            if let Some(f) = self.field(w, w.pos) {
+                if f.access == Access::Read {
+                    self.err("X1011", w.pos, format!("膜字段 `{w}` 是只读的"));
+                }
+            }
+        }
+    }
+
+    /// `键.成员`：键是接口依赖，成员存在。
+    fn member(&mut self, r: &KeyRef, pos: Pos) -> Option<&'a IfaceMember> {
+        let n = self.need(r, pos, false)?;
+        let i = self.u.iface(&n.target)?;
+        let m = i.member(&r.name);
+        if m.is_none() {
+            self.err("X1003", pos, format!("接口 `{}` 没有成员 `{}`", i.name, r.name));
+        }
+        m
+    }
+
+    /// `键.字段`：键是膜依赖，字段存在。
+    fn field(&mut self, r: &KeyRef, pos: Pos) -> Option<&'a MembraneField> {
+        let n = self.need(r, pos, true)?;
+        let m = self.u.membrane(&n.target)?;
+        let f = m.field(&r.name);
+        if f.is_none() {
+            self.err("X1003", pos, format!("膜 `{}` 没有字段 `{}`", m.name, r.name));
+        }
+        f
+    }
+
+    fn need(&mut self, r: &KeyRef, pos: Pos, membrane: bool) -> Option<&'a Need> {
+        let u = self.u;
+        let Some(n) = u.strand.needs.iter().find(|n| n.key == r.key) else {
+            self.err("X1003", pos, format!("线的头部没有依赖键 `{}`", r.key));
+            return None;
+        };
+        if n.membrane != membrane {
+            let msg = if membrane {
+                format!("`{}` 是接口依赖，这里要膜依赖", r.key)
+            } else {
+                format!("`{}` 是膜依赖，这里要接口依赖", r.key)
+            };
+            self.err("X1004", pos, msg);
+            return None;
+        }
+        Some(n)
+    }
+}
+
+// ---------------------------------------------------------------- 函数
+
+/// 值的定义处：块的序号和块内位置（块参数是 -1，第 i 条指令是 i，终结指令是指令条数）。
+type At = (usize, i64);
+
+/// 操作数要求的一类机器类型：判断函数和写进消息里的名字。
+#[derive(Clone, Copy)]
+struct Class(fn(MType) -> bool, &'static str);
+
+const INT: Class = Class(MType::is_int, "整数");
+const FLOAT: Class = Class(MType::is_float, "小数");
+const NUM: Class = Class(|t| t.is_int() || t.is_float(), "整数或小数");
+const INT_OR_PTR: Class = Class(|t| t.is_int() || t == MType::Ptr, "整数或 ptr");
+const ANY: Class = Class(|_| true, "");
+
+struct FnCheck<'v, 'a> {
+    v: &'v mut Verifier<'a>,
+    f: &'a Func,
+    index: HashMap<&'a str, usize>,
+    succs: Vec<Vec<usize>>,
+    reachable: Vec<bool>,
+    idom: Vec<usize>,
+    defs: HashMap<Value, At>,
+    types: HashMap<Value, MType>,
+    /// 由 `func @名字` 得到的值，用来检查交给宿主的函数种类。
+    func_of: HashMap<Value, &'a str>,
+}
+
+impl<'v, 'a> FnCheck<'v, 'a> {
+    fn new(v: &'v mut Verifier<'a>, f: &'a Func) -> Self {
+        let n = f.blocks.len();
+        FnCheck {
+            v,
+            f,
+            index: HashMap::new(),
+            succs: vec![Vec::new(); n],
+            reachable: vec![false; n],
+            idom: (0..n).collect(),
+            defs: HashMap::new(),
+            types: HashMap::new(),
+            func_of: HashMap::new(),
+        }
+    }
+
+    fn err(&mut self, code: &'static str, pos: Pos, msg: impl Into<String>) {
+        self.v.err(code, pos, msg);
+    }
+
+    fn run(mut self) {
+        let f = self.f;
+        if f.blocks.is_empty() {
+            self.err("X1007", f.pos, format!("函数 `@{}` 没有块", f.name));
+            return;
+        }
+        if let Some((ps, rs)) = f.kind.signature() {
+            if f.params != ps || f.rets != rs {
+                self.err(
+                    "X1008",
+                    f.pos,
+                    format!("{} 函数的签名应为 ({}) -> ({})，这里是 ({}) -> ({})", f.kind.name(), sig(ps), sig(rs), sig(&f.params), sig(&f.rets)),
+                );
+            }
+        }
+        let entry = &f.blocks[0];
+        if entry.params.len() != f.params.len() {
+            self.err("X1005", entry.pos, format!("入口块的参数个数（{}）与函数的参数个数（{}）不同", entry.params.len(), f.params.len()));
+        } else {
+            for ((v, t), want) in entry.params.iter().zip(&f.params) {
+                if t != want {
+                    self.err("X1004", entry.pos, format!("入口块的参数 `{v}` 是 {t}，函数签名里是 {want}"));
+                }
+            }
+        }
+        for (i, b) in f.blocks.iter().enumerate() {
+            if self.index.insert(b.name.as_str(), i).is_some() {
+                self.err("X1002", b.pos, format!("块 `{}` 重复", b.name));
+            }
+        }
+        for (i, b) in f.blocks.iter().enumerate() {
+            for t in b.term.targets() {
+                match self.index.get(t.block.as_str()) {
+                    Some(0) => self.err("X1007", b.term_pos, format!("入口块 `{}` 不能作跳转目标", t.block)),
+                    Some(&j) => self.succs[i].push(j),
+                    None => self.err("X1003", b.term_pos, format!("没有块 `{}`", t.block)),
+                }
+            }
+        }
+        let order = self.dominators();
+        // 值的定义处
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for (v, t) in &b.params {
+                self.define(*v, (bi, -1), b.pos);
+                self.types.entry(*v).or_insert(*t);
+            }
+            for (ii, inst) in b.insts.iter().enumerate() {
+                for r in &inst.results {
+                    self.define(*r, (bi, ii as i64), inst.pos);
+                }
+            }
+        }
+        // 按逆后序检查可达的块（定义处总在使用处之前），再按书写顺序检查不可达的块。
+        let mut seen = vec![false; f.blocks.len()];
+        for bi in order.into_iter().chain(0..f.blocks.len()) {
+            if !std::mem::replace(&mut seen[bi], true) {
+                self.block(bi);
+            }
+        }
+    }
+
+    fn define(&mut self, v: Value, at: At, pos: Pos) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.defs.entry(v) {
+            e.insert(at);
+        } else {
+            self.err("X1002", pos, format!("值 `{v}` 定义了两次"));
+        }
+    }
+
+    /// 计算可达的块和直接支配者，返回可达块的逆后序。
+    fn dominators(&mut self) -> Vec<usize> {
+        let n = self.f.blocks.len();
+        let mut post = Vec::new();
+        let mut visited = vec![false; n];
+        let mut stack = vec![(0usize, 0usize)];
+        visited[0] = true;
+        while let Some((b, k)) = stack.pop() {
+            if let Some(&s) = self.succs[b].get(k) {
+                stack.push((b, k + 1));
+                if !visited[s] {
+                    visited[s] = true;
+                    stack.push((s, 0));
+                }
+            } else {
+                post.push(b);
+            }
+        }
+        let rpo: Vec<usize> = post.into_iter().rev().collect();
+        let mut num = vec![usize::MAX; n];
+        for (i, &b) in rpo.iter().enumerate() {
+            num[b] = i;
+            self.reachable[b] = true;
+        }
+        let mut preds = vec![Vec::new(); n];
+        for &b in &rpo {
+            for &s in &self.succs[b] {
+                preds[s].push(b);
+            }
+        }
+        let mut idom = vec![usize::MAX; n];
+        idom[0] = 0;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in rpo.iter().skip(1) {
+                let mut new = usize::MAX;
+                for &p in &preds[b] {
+                    if idom[p] == usize::MAX {
+                        continue;
+                    }
+                    new = if new == usize::MAX {
+                        p
+                    } else {
+                        let (mut x, mut y) = (p, new);
+                        while x != y {
+                            while num[x] > num[y] {
+                                x = idom[x];
+                            }
+                            while num[y] > num[x] {
+                                y = idom[y];
+                            }
+                        }
+                        x
+                    };
+                }
+                if new != usize::MAX && idom[b] != new {
+                    idom[b] = new;
+                    changed = true;
+                }
+            }
+        }
+        for (b, d) in idom.into_iter().enumerate() {
+            if d != usize::MAX {
+                self.idom[b] = d;
+            }
+        }
+        rpo
+    }
+
+    /// `a` 是否严格支配 `b`（两者都可达）。
+    fn strictly_dominates(&self, a: usize, b: usize) -> bool {
+        let mut x = b;
+        while x != 0 {
+            let up = self.idom[x];
+            if up == a {
+                return true;
+            }
+            if up == x {
+                return false;
+            }
+            x = up;
+        }
+        false
+    }
+
+    /// 使用一个值：检查它有定义、在这里可用，返回它的类型（不知道时为 None，不再报错）。
+    fn use_(&mut self, v: Value, at: At, pos: Pos) -> Option<MType> {
+        let Some(&(db, dp)) = self.defs.get(&v) else {
+            self.err("X1006", pos, format!("值 `{v}` 没有定义"));
+            return None;
+        };
+        let (ub, up) = at;
+        let ok = if !self.reachable[ub] {
+            true
+        } else if db == ub {
+            dp < up
+        } else {
+            self.reachable[db] && self.strictly_dominates(db, ub)
+        };
+        if !ok {
+            let why = if db == ub { "它在这里之后才定义" } else { "它的定义处不支配这里" };
+            self.err("X1006", pos, format!("值 `{v}` 在这里不可用：{why}"));
+            return None;
+        }
+        self.types.get(&v).copied()
+    }
+
+    /// 使用一个值，并要求它是 `want` 类型。
+    fn expect(&mut self, v: Value, want: MType, at: At, pos: Pos, what: &str) {
+        if let Some(t) = self.use_(v, at, pos) {
+            if t != want {
+                self.err("X1004", pos, format!("{what}要 {want}，`{v}` 是 {t}"));
+            }
+        }
+    }
+
+    /// 两个同类型的操作数，类型属于 `class`；返回这个类型。
+    fn same(&mut self, a: Value, b: Value, at: At, pos: Pos, name: &str, class: Class) -> Option<MType> {
+        let ta = self.one(a, at, pos, name, class);
+        let tb = self.one(b, at, pos, name, class);
+        match (ta, tb) {
+            (Some(x), Some(y)) if x != y => {
+                self.err("X1004", pos, format!("`{name}` 的两个操作数类型不同：`{a}` 是 {x}，`{b}` 是 {y}"));
+                None
+            }
+            (Some(x), Some(_)) => Some(x),
+            _ => None,
+        }
+    }
+
+    fn one(&mut self, a: Value, at: At, pos: Pos, name: &str, class: Class) -> Option<MType> {
+        let t = self.use_(a, at, pos)?;
+        if (class.0)(t) {
+            Some(t)
+        } else {
+            self.err("X1004", pos, format!("`{name}` 的操作数要是{}，`{a}` 是 {t}", class.1));
+            None
+        }
+    }
+
+    fn block(&mut self, bi: usize) {
+        let f = self.f;
+        let b = &f.blocks[bi];
+        for (ii, inst) in b.insts.iter().enumerate() {
+            let at = (bi, ii as i64);
+            let rs = self.inst(inst, at);
+            if rs.len() != inst.results.len() {
+                self.err("X1005", inst.pos, format!("这条指令有 {} 个结果，这里写了 {} 个", rs.len(), inst.results.len()));
+                continue;
+            }
+            for (r, t) in inst.results.iter().zip(rs) {
+                if let Some(t) = t {
+                    self.types.entry(*r).or_insert(t);
+                }
+            }
+            if let (Op::Func(name), [r]) = (&inst.op, inst.results.as_slice()) {
+                self.func_of.insert(*r, name.as_str());
+            }
+        }
+        self.term(bi);
+    }
+
+    /// 检查一条指令，返回它的结果类型（个数就是结果个数）。
+    fn inst(&mut self, inst: &'a Inst, at: At) -> Vec<Option<MType>> {
+        use MType::*;
+        let pos = inst.pos;
+        let u = self.v.u;
+        match &inst.op {
+            Op::Iconst { ty, value } => {
+                if !ty.is_int() {
+                    self.err("X1004", pos, format!("iconst 的类型要是整数类型，这里是 {ty}"));
+                    return vec![None];
+                }
+                let bits = ty.bytes() * 8;
+                let (min, max) = (-(1i128 << (bits - 1)), (1i128 << bits) - 1);
+                if *value < min || *value > max {
+                    self.err("X1012", pos, format!("{value} 装不进 {ty}"));
+                }
+                vec![Some(*ty)]
+            }
+            Op::Fconst { ty, value } => {
+                if !ty.is_float() {
+                    self.err("X1004", pos, format!("fconst 的类型要是小数类型，这里是 {ty}"));
+                    return vec![None];
+                }
+                if *ty == F32 && value.is_finite() && !(*value as f32).is_finite() {
+                    self.err("X1012", pos, format!("{value} 装不进 f32"));
+                }
+                vec![Some(*ty)]
+            }
+            Op::Null => vec![Some(Ptr)],
+            Op::Data(n) => {
+                if !u.data.iter().any(|d| &d.name == n) {
+                    self.err("X1003", pos, format!("没有数据 `@{n}`"));
+                }
+                vec![Some(Ptr)]
+            }
+            Op::Func(n) => {
+                if u.func(n).is_none() && !u.externs.iter().any(|e| &e.name == n) {
+                    self.err("X1003", pos, format!("没有函数 `@{n}`"));
+                }
+                vec![Some(Ptr)]
+            }
+            Op::Slot { align, .. } => {
+                if !valid_align(*align) {
+                    self.err("X1012", pos, format!("slot 的对齐 {align} 无效：应为 1 到 4096 之间的 2 的幂"));
+                }
+                vec![Some(Ptr)]
+            }
+            Op::Binary { op, a, b } => {
+                use BinaryOp::*;
+                let name = crate::names::name_of(crate::names::BINARY, op);
+                match op {
+                    Padd => {
+                        self.expect(*a, Ptr, at, pos, "padd 的第一个操作数");
+                        self.expect(*b, I64, at, pos, "padd 的第二个操作数");
+                        vec![Some(Ptr)]
+                    }
+                    Pdiff => {
+                        self.expect(*a, Ptr, at, pos, "pdiff 的操作数");
+                        self.expect(*b, Ptr, at, pos, "pdiff 的操作数");
+                        vec![Some(I64)]
+                    }
+                    Fadd | Fsub | Fmul | Fdiv => vec![self.same(*a, *b, at, pos, name, FLOAT)],
+                    _ => vec![self.same(*a, *b, at, pos, name, INT)],
+                }
+            }
+            Op::Unary { op, a } => {
+                use UnaryOp::*;
+                let name = crate::names::name_of(crate::names::UNARY, op);
+                match op {
+                    InegS | Bnot => vec![self.one(*a, at, pos, name, INT)],
+                    Fneg | Fnearest | Ffloor | Fceil | Ftrunc => vec![self.one(*a, at, pos, name, FLOAT)],
+                    Fpromote => {
+                        self.expect(*a, F32, at, pos, "fpromote 的操作数");
+                        vec![Some(F64)]
+                    }
+                    Fdemote => {
+                        self.expect(*a, F64, at, pos, "fdemote 的操作数");
+                        vec![Some(F32)]
+                    }
+                    Ptoi => {
+                        self.expect(*a, Ptr, at, pos, "ptoi 的操作数");
+                        vec![Some(I64)]
+                    }
+                    Itop => {
+                        self.expect(*a, I64, at, pos, "itop 的操作数");
+                        vec![Some(Ptr)]
+                    }
+                }
+            }
+            Op::Convert { op, to, a } => vec![self.convert(*op, *to, *a, at, pos)],
+            Op::Icmp { cond, a, b } => {
+                let name = crate::names::name_of(crate::names::ICMP, cond);
+                let signed = matches!(cond, IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge);
+                self.same(*a, *b, at, pos, name, if signed { INT } else { INT_OR_PTR });
+                vec![Some(I8)]
+            }
+            Op::Fcmp { cond, a, b } => {
+                let name = crate::names::name_of(crate::names::FCMP, cond);
+                self.same(*a, *b, at, pos, name, FLOAT);
+                vec![Some(I8)]
+            }
+            Op::Select { cond, a, b } => {
+                self.expect(*cond, I8, at, pos, "select 的条件");
+                vec![self.same(*a, *b, at, pos, "select", ANY)]
+            }
+            Op::Load { ty, ptr, .. } => {
+                self.expect(*ptr, Ptr, at, pos, "load 的地址");
+                vec![Some(*ty)]
+            }
+            Op::Store { value, ptr, .. } => {
+                self.use_(*value, at, pos);
+                self.expect(*ptr, Ptr, at, pos, "store 的地址");
+                vec![]
+            }
+            Op::Memcpy { dst, src, len } => {
+                self.expect(*dst, Ptr, at, pos, "memcpy 的目标");
+                self.expect(*src, Ptr, at, pos, "memcpy 的来源");
+                self.expect(*len, I64, at, pos, "memcpy 的长度");
+                vec![]
+            }
+            Op::Memset { dst, byte, len } => {
+                self.expect(*dst, Ptr, at, pos, "memset 的目标");
+                self.expect(*byte, I8, at, pos, "memset 的字节");
+                self.expect(*len, I64, at, pos, "memset 的长度");
+                vec![]
+            }
+            Op::Memcmp { a, b, len } => {
+                self.expect(*a, Ptr, at, pos, "memcmp 的操作数");
+                self.expect(*b, Ptr, at, pos, "memcmp 的操作数");
+                self.expect(*len, I64, at, pos, "memcmp 的长度");
+                vec![Some(I32)]
+            }
+            Op::Call { func, args } => {
+                let (params, rets): (&[MType], &[MType]) = if let Some(g) = u.func(func) {
+                    if g.kind != FuncKind::Local {
+                        self.err("X1009", pos, format!("`call` 只能调用 local 或 extern 函数，`@{func}` 是 {} 函数", g.kind.name()));
+                    }
+                    (&g.params, &g.rets)
+                } else if let Some(e) = u.externs.iter().find(|e| &e.name == func) {
+                    (&e.params, &e.rets)
+                } else {
+                    self.err("X1003", pos, format!("没有函数 `@{func}`"));
+                    for a in args {
+                        self.use_(*a, at, pos);
+                    }
+                    return vec![None; inst.results.len()];
+                };
+                self.args(args, params, at, pos, &format!("`@{func}`"));
+                rets.iter().map(|t| Some(*t)).collect()
+            }
+            Op::CallPtr { params, rets, callee, args } => {
+                self.expect(*callee, Ptr, at, pos, "call_ptr 的地址");
+                if let Some(name) = self.func_of.get(callee).copied() {
+                    if let Some(g) = u.func(name) {
+                        if g.kind != FuncKind::Local {
+                            self.err("X1009", pos, format!("call_ptr 只能调用 local 函数，`@{name}` 是 {} 函数", g.kind.name()));
+                        } else if &g.params != params || &g.rets != rets {
+                            self.err("X1004", pos, format!("call_ptr 写的签名与 `@{name}` 的签名 ({}) -> ({}) 不同", sig(&g.params), sig(&g.rets)));
+                        }
+                    }
+                }
+                self.args(args, params, at, pos, "call_ptr");
+                rets.iter().map(|t| Some(*t)).collect()
+            }
+            Op::Host(h) => {
+                self.host(h, at, pos);
+                h.results().iter().map(|t| Some(*t)).collect()
+            }
+        }
+    }
+
+    fn args(&mut self, args: &[Value], params: &[MType], at: At, pos: Pos, callee: &str) {
+        if args.len() != params.len() {
+            self.err("X1005", pos, format!("{callee} 要 {} 个参数，这里给了 {} 个", params.len(), args.len()));
+            for a in args {
+                self.use_(*a, at, pos);
+            }
+            return;
+        }
+        for (i, (a, p)) in args.iter().zip(params).enumerate() {
+            self.expect(*a, *p, at, pos, &format!("{callee} 的第 {} 个参数", i + 1));
+        }
+    }
+
+    fn convert(&mut self, op: ConvertOp, to: MType, a: Value, at: At, pos: Pos) -> Option<MType> {
+        use ConvertOp::*;
+        let name = crate::names::name_of(crate::names::CONVERT, &op);
+        let (from_class, to_class) = match op {
+            Sext | Uext | Itrunc => (INT, INT),
+            Stof | Utof => (INT, FLOAT),
+            Ftos | Ftou => (FLOAT, INT),
+            Bitcast => (NUM, NUM),
+        };
+        let to_valid = (to_class.0)(to);
+        if !to_valid {
+            self.err("X1004", pos, format!("`{name}` 的目标要是{}类型，这里是 {to}", to_class.1));
+        }
+        let from = self.one(a, at, pos, name, from_class);
+        if let (Some(t), true) = (from, to_valid) {
+            let bad = match op {
+                Sext | Uext => (to.bytes() <= t.bytes()).then(|| format!("`{name}.{to}` 要把更窄的整数扩展到 {to}，`{a}` 是 {t}")),
+                Itrunc => (to.bytes() >= t.bytes()).then(|| format!("`itrunc.{to}` 要把更宽的整数截断到 {to}，`{a}` 是 {t}")),
+                Bitcast => (to.bytes() != t.bytes() || to.is_int() == t.is_int())
+                    .then(|| format!("`bitcast.{to}` 只能在同样大小的整数和小数之间转换，`{a}` 是 {t}")),
+                _ => None,
+            };
+            if let Some(m) = bad {
+                self.err("X1004", pos, m);
+            }
+        }
+        to_valid.then_some(to)
+    }
+
+    fn host(&mut self, h: &'a Host, at: At, pos: Pos) {
+        let name = h.name();
+        for (i, (v, t)) in h.operands().into_iter().enumerate() {
+            self.expect(v, t, at, pos, &format!("`{name}` 的第 {} 个参数", i + 1));
+        }
+        let u = self.v.u;
+        match h {
+            Host::Provide { key, .. } if !u.strand.gives.iter().any(|g| &g.key == key) => {
+                self.err("X1003", pos, format!("线的头部没有 `give {key}`"));
+            }
+            Host::Call { target, .. } | Host::Act { target, .. } => {
+                let want = if matches!(h, Host::Call { .. }) { MemberKind::Fn } else { MemberKind::Act };
+                if let Some(m) = self.v.member(target, pos) {
+                    if m.kind != want {
+                        let msg = if want == MemberKind::Fn {
+                            format!("`{target}` 是 act 成员，要用 host.act")
+                        } else {
+                            format!("`{target}` 是 fn 成员，要用 host.call")
+                        };
+                        self.err("X1004", pos, msg);
+                    } else if want == MemberKind::Act && !u.strand.acts.iter().any(|a| a.key == target.key && a.name == target.name) {
+                        self.err("X1011", pos, format!("`{target}` 没有在线的头部用 `act {target}` 声明"));
+                    }
+                }
+            }
+            Host::FieldRead { target, .. } => {
+                self.v.field(target, pos);
+            }
+            Host::FieldWrite { target, .. } => {
+                if let Some(f) = self.v.field(target, pos) {
+                    if f.access == Access::Read {
+                        self.err("X1004", pos, format!("膜字段 `{target}` 是只读的"));
+                    } else if !u.strand.writes.iter().any(|w| w.key == target.key && w.name == target.name) {
+                        self.err("X1011", pos, format!("`{target}` 没有在线的头部用 `write {target}` 声明"));
+                    }
+                }
+            }
+            Host::Timer { .. } if self.f.kind != FuncKind::Step => {
+                self.err("X1009", pos, "host.timer 只能用在 step 函数里");
+            }
+            Host::Undo { func, .. } | Host::AfterQuiet { func, .. } | Host::Pay { func, .. } => self.callback(*func, FuncKind::Thunk, name, pos),
+            Host::Together { func, .. } => self.callback(*func, FuncKind::Branch, name, pos),
+            _ => {}
+        }
+    }
+
+    /// 交给宿主回调的函数：能看出是哪个函数时，检查它的种类。
+    fn callback(&mut self, v: Value, want: FuncKind, op: &str, pos: Pos) {
+        let Some(name) = self.func_of.get(&v).copied() else { return };
+        let kind = match self.v.u.func(name) {
+            Some(g) => g.kind.name(),
+            None if self.v.u.externs.iter().any(|e| e.name == name) => "外部",
+            None => return,
+        };
+        if kind != want.name() {
+            self.err("X1008", pos, format!("`{op}` 要的是 {} 函数，`@{name}` 是 {kind} 函数", want.name()));
+        }
+    }
+
+    fn term(&mut self, bi: usize) {
+        let f = self.f;
+        let b = &f.blocks[bi];
+        let at = (bi, b.insts.len() as i64);
+        let pos = b.term_pos;
+        match &b.term {
+            Term::Jump(t) => self.target(t, at, pos),
+            Term::Brif { cond, then, other } => {
+                self.expect(*cond, MType::I8, at, pos, "brif 的条件");
+                self.target(then, at, pos);
+                self.target(other, at, pos);
+            }
+            Term::Switch { value, default, cases } => {
+                let ty = self.one(*value, at, pos, "switch", INT);
+                let mut seen = HashSet::new();
+                for (n, _) in cases {
+                    if !seen.insert(*n) {
+                        self.err("X1002", pos, format!("switch 的分支值 {n} 重复"));
+                    }
+                    if let Some(t) = ty {
+                        let bits = t.bytes() * 8;
+                        if *n < -(1i128 << (bits - 1)) || *n > (1i128 << bits) - 1 {
+                            self.err("X1012", pos, format!("switch 的分支值 {n} 装不进 {t}"));
+                        }
+                    }
+                }
+                self.target(default, at, pos);
+                for (_, t) in cases {
+                    self.target(t, at, pos);
+                }
+            }
+            Term::Return(vs) => {
+                if vs.len() != f.rets.len() {
+                    self.err("X1005", pos, format!("函数返回 {} 个值，这里 return 了 {} 个", f.rets.len(), vs.len()));
+                    for v in vs {
+                        self.use_(*v, at, pos);
+                    }
+                } else {
+                    for (i, (v, t)) in vs.iter().zip(&f.rets).enumerate() {
+                        self.expect(*v, *t, at, pos, &format!("第 {} 个返回值", i + 1));
+                    }
+                }
+            }
+            Term::Fail { text, len } => {
+                self.expect(*text, MType::Ptr, at, pos, "fail 的原因文字");
+                self.expect(*len, MType::I64, at, pos, "fail 的原因长度");
+            }
+            Term::Cancel => {}
+        }
+    }
+
+    fn target(&mut self, t: &Target, at: At, pos: Pos) {
+        let Some(&j) = self.index.get(t.block.as_str()) else {
+            for a in &t.args {
+                self.use_(*a, at, pos);
+            }
+            return;
+        };
+        let params = &self.f.blocks[j].params;
+        if params.len() != t.args.len() {
+            self.err("X1005", pos, format!("块 `{}` 有 {} 个参数，这里给了 {} 个", t.block, params.len(), t.args.len()));
+            for a in &t.args {
+                self.use_(*a, at, pos);
+            }
+            return;
+        }
+        for (a, (_, ty)) in t.args.iter().zip(params) {
+            self.expect(*a, *ty, at, pos, &format!("跳到 `{}` 的参数", t.block));
+        }
+    }
+}

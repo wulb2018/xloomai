@@ -9,6 +9,9 @@
 //! // expect: error X0012 @ 5
 //! ```
 //!
+//! `.xir` 文件也是单文件用例，阶段是 `xir`（可以不写）：读入并校验 XIR（spec/xir.md）。
+//! 期望 `ok` 的 XIR 用例还要能原样打印：打印后再读入，没有错误，再打印的结果相同。
+//!
 //! 包用例：一个目录里有 `x.pack`，并且 `x.pack` 开头写了 `// case:`，整个目录算一个用例。
 //! 目录里每个 `.x` 文件（以及 `x.pack` 自己）各自用 `// expect: error ...` 写明自己这个文件里期望的错误；
 //! 没写的文件期望没有错误。
@@ -21,13 +24,22 @@ use x_syntax::Diag;
 
 use crate::{display, read};
 
-/// 目前已实现的阶段。其他阶段（`types` 类型检查等）的用例会被跳过，等实现后自动生效。
+/// 目前已实现的阶段。其他阶段的用例会被跳过，等实现后自动生效。
 ///
 /// - `syntax`：只做词法、布局和语法分析；
-/// - `names`：再加上包、模块、`use` 和名字解析（spec/modules.md）。
+/// - `names`：再加上包、模块、`use` 和名字解析（spec/modules.md）；
+/// - `types`：再加上类型与效应检查（spec/types.md）。
 ///
 /// 旧写法 `sema` 指完整的语义分析，等同于 `types`。
-const STAGES: &[&str] = &["syntax", "names"];
+const STAGES: &[&str] = &["syntax", "names", "types"];
+
+fn level(stage: &str) -> x_sema::Level {
+    if stage == "names" {
+        x_sema::Level::Names
+    } else {
+        x_sema::Level::Types
+    }
+}
 
 #[derive(Debug, PartialEq)]
 struct Expected {
@@ -121,7 +133,10 @@ fn compare(expected: &[Expected], diags: &[Diag]) -> Vec<String> {
 }
 
 fn stage_of(h: &Header) -> Result<String, Outcome> {
-    let stage = h.stage.clone().unwrap_or_else(|| "syntax".into());
+    let mut stage = h.stage.clone().unwrap_or_else(|| "syntax".into());
+    if stage == "sema" {
+        stage = "types".into();
+    }
     if STAGES.contains(&stage.as_str()) {
         Ok(stage)
     } else {
@@ -148,6 +163,9 @@ fn run_file_case(path: &Path) -> Outcome {
             "用例头格式错误：缺少 `// expect: ...`".into()
         }]);
     }
+    if path.extension().is_some_and(|e| e == "xir") {
+        return run_xir_case(&h, &src);
+    }
     let stage = match stage_of(&h) {
         Ok(s) => s,
         Err(o) => return o,
@@ -157,7 +175,7 @@ fn run_file_case(path: &Path) -> Outcome {
         x_syntax::parse_file(&display(path), &src).diags
     } else {
         let name = path.to_string_lossy().into_owned();
-        match x_sema::check_paths(&[&name]) {
+        match x_sema::check_paths_at(&[&name], level(&stage)) {
             Err(e) => return Outcome::Fail(vec![e]),
             Ok(r) => {
                 let abs = x_sema::abs_path(path);
@@ -166,6 +184,28 @@ fn run_file_case(path: &Path) -> Outcome {
         }
     };
     let problems = compare(&h.errors, &diags);
+    if problems.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(problems)
+    }
+}
+
+fn run_xir_case(h: &Header, src: &str) -> Outcome {
+    if let Some(s) = h.stage.as_deref().filter(|s| *s != "xir") {
+        return Outcome::Fail(vec![format!("用例头格式错误：.xir 用例的阶段只能是 `xir`，这里是 `{s}`")]);
+    }
+    let (unit, diags) = x_xir::check(src);
+    let mut problems = compare(&h.errors, &diags);
+    if problems.is_empty() && h.ok {
+        let first = x_xir::print(&unit);
+        let (again, more) = x_xir::check(&first);
+        if let Some(d) = more.first() {
+            problems.push(format!("打印的结果再读入时报错：{}:{}: {} {}", d.line, d.col, d.code, d.message));
+        } else if x_xir::print(&again) != first {
+            problems.push("打印的结果再读入、再打印，与第一次打印的不同".into());
+        }
+    }
     if problems.is_empty() {
         Outcome::Pass
     } else {
@@ -233,7 +273,7 @@ fn run_pack_case(dir: &Path) -> Outcome {
         }
     } else {
         let name = dir.to_string_lossy().into_owned();
-        match x_sema::check_paths(&[&name]) {
+        match x_sema::check_paths_at(&[&name], level(&stage)) {
             Err(e) => return Outcome::Fail(vec![e]),
             Ok(r) => {
                 if let Some(e) = r.io_errors.first() {
@@ -292,7 +332,7 @@ fn collect_cases(paths: &[&str]) -> Result<Vec<Case>, String> {
             let p = entry.map_err(|e| e.to_string())?.path();
             if p.is_dir() {
                 walk(&p, out)?;
-            } else if p.extension().is_some_and(|e| e == "x") {
+            } else if p.extension().is_some_and(|e| e == "x" || e == "xir") {
                 out.push(Case::File(p));
             }
         }

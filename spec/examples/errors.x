@@ -72,6 +72,7 @@ fn handle(path: String) {
     match load_config(path) {
         ok(config) => start(config)
         err(not_found(p)) => create_default(path: p)
+        err(bad_line(n)) => log("配置第 \{n} 行有误")
         err(no_permission) => {
             fail("配置文件没有读权限")
         }
