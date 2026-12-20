@@ -1,6 +1,12 @@
 # X 语言规范 · 文法
 
-版本：v0.2　适用于第一版编译器（阶段 1）。
+版本：v0.3 草案（2026-12-19）　适用于第一版编译器（阶段 1）。
+
+v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.md)）：
+
+- `hold` 块：块里等待时不让别的调用进来（6.3）；新增保留字 `hold`（2.4）；
+- 新增诊断码 X0029（语法）；
+- `together` 的运行时含义移到 concurrency.md 第 7 节（6.7）。
 
 v0.2 相对 v0.1 的变化：
 
@@ -74,7 +80,7 @@ IDENT = ( 字母 | "_" ) { 字母 | 数字 | "_" }      // 字母只限 A–Z、
 ```
 act after and apply as backward break choice commutes compensate const
 continue distinct do draft during else expect false fire fn for forward from
-give if in interface keep match membrane migrate need not optional or
+give hold if in interface keep match membrane migrate need not optional or
 otherwise pay provide pub record require return reweave self set strand test
 together tool trial true undo unweave use uses var view wait weave while
 within
@@ -414,7 +420,7 @@ Stmt = ConstDecl
      | "var" IDENT [ ":" Type ] "=" Expr NL
      | "set" Place "=" Expr NL
      | Place "<~" Expr NL
-     | If NL | For NL | While NL | Trial NL | During NL | Reweave NL
+     | If NL | For NL | While NL | Trial NL | Hold NL | During NL | Reweave NL
      | "return" [ Expr ] NL
      | "break" NL | "continue" NL
      | "require" Expr NL
@@ -441,10 +447,13 @@ If     = "if" Expr Block { "else" "if" Expr Block } [ "else" Block ]
 For    = "for" IDENT "in" Expr Block
 While  = "while" Expr Block
 Trial  = "trial" Block [ "otherwise" Block ]
+Hold   = "hold" Block
 During = "during" IDENT Block
 ```
 
 `during` 可以嵌套。
+
+`hold` 块执行期间，这根线在等待时也不让别的调用进来（[concurrency.md](concurrency.md) 第 5 节）。`hold` 只能写在线里（线的函数、工具、`act`、织入体、`during` 体），写在文件顶层的函数、测试等地方报 `X0029`。可以嵌套。
 
 ### 6.4　效应相关的语句
 
@@ -545,7 +554,7 @@ const summaries = together for doc in docs limit 4 {
 - 每一项都只能是一个表达式；要做好几步，就写成一个函数再调用它。
 - `together` 只能出现在语句块里（函数体、工具体、织入体等），不能写在顶层常量或线的字段初始值里（报 `X0028`）。
 - 各项不能修改块外的变量（报 `X0430`，语义分析检查）。
-- 运行时的含义（出错时取消其他项、撤回已做的效应）见设计稿 `design/concurrency.md`，定稿后写入运行时规范。
+- 运行时的含义（同时开始、出错时取消其他项、撤回已做的效应、各项读到的字段）见 [concurrency.md](concurrency.md) 第 7 节。
 
 ---
 
@@ -599,6 +608,7 @@ depend shapes from path "../shapes"
 | 语法错误 / 分号 | X0020 / X0021 |
 | `use` 的位置、`pub strand`、`else` 另起一行 | X0022 / X0023 / X0024 |
 | 方法、`test`、`expect`、`together` 的位置 | X0025 / X0026 / X0027 / X0028 |
+| `hold` 的位置 | X0029 |
 | `together` 里名字重复 | X0431 |
 | 命名风格 | X0101 / X0103 |
 | 修改变量没写 `set` | X0102 |

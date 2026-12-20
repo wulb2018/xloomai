@@ -1,6 +1,6 @@
 # X 语言规范 · 类型与效应检查
 
-版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法）
+版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)）
 
 本文规定 `x check` 在名字解析（[modules.md](modules.md)）之后做的检查：类型、调用、`match`、`Result` 与 `?`、效应标记、可修改性、线的接口。文法见 [grammar.md](grammar.md)，诊断码见 [diagnostics.md](diagnostics.md)。
 
@@ -263,7 +263,7 @@ entries.insert(key: copy(key), value: copy(value))
 | 织入体、`during` | `pay`、`fire` |
 | `act` 的 `forward` / `backward` | `pay`、`fire` |
 | `draft` | `do`、`pay`、`fire`、`<~` |
-| lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`<~` |
+| lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`<~`；lambda 里还不能有等待点：调用依赖、`wait`、`together`（W1 起，[concurrency.md](concurrency.md) 第 3 节） |
 | `fn`、`tool`、`act`、`test` | `<~`（只能写在织入体和 `during` 里） |
 
 ### 8.3　`pay` 的结果
@@ -280,8 +280,13 @@ entries.insert(key: copy(key), value: copy(value))
 ### 8.4　`together`
 
 - 第一种写法的值是一个记录，按名字取各项：`r.a`、`r.b`。第二种写法的值是 `List[T]`，`T` 是块里表达式的类型。
-- 各项不能修改块外的变量和线的字段，否则报 `X0430`：对它们写 `set`，或者调用会修改接收者的方法。
+- 各项不能修改块外的变量和线的字段，否则报 `X0430`：对它们写 `set`，调用会修改接收者的方法，或者调用会修改线的字段的函数（W1 起检查）。
+- 各项读到的线的字段是块开始时的值（[concurrency.md](concurrency.md) 第 7 节）。
 - `limit` 必须是整数类型。写成字面量时必须是正数，否则报 `X0432`。运行时才知道的值不是正数，这根线断线。
+
+### 8.5　跨等待的"先读后写"
+
+写线的字段时，用到的值如果是在等待点之前从同一个字段读出的，报 `X0460`（警告，不阻止编译）。等待点、"同一个字段"的判断和不报的情况见 [concurrency.md](concurrency.md) 第 3、6 节。`hold` 只能写在线里，否则报 `X0029`（文法检查）。
 
 ---
 
@@ -367,6 +372,7 @@ tool brighten(by: U8 in 1..=128) -> Preview[Snapshot[Gray8]] uses fire {
 | 依赖句柄不能交给别的线、不能放进 `keep` | 膜与 agent 层（M5、M6） |
 | 范围和长度限制里的字面量 | 运行时检查（1.3） |
 | `match` 里永远走不到的分支 | 以后加警告 |
+| 跨等待的"先读后写"（`X0460`）；`together` 的项经由调用的函数修改字段（`X0430`）；lambda 里的等待点（`X0442`）；`hold` 的位置（`X0029`） | W1.6 |
 
 ---
 
