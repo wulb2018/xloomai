@@ -1,0 +1,5 @@
+// case: 本地路径依赖仍能 check
+// stage: names
+// expect: ok
+pack app @1.0.0
+depend widgets @1.2 from path "libs/widgets"

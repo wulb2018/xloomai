@@ -1,0 +1,4 @@
+// case: 跨模块调用的工具算出确定结果
+// stage: lower
+// expect: ok
+pack evalpack @1.0.0
