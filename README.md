@@ -52,11 +52,14 @@ cargo run -p x -- check spec/examples
 cargo run -p x -- check 某文件.x --json
 cargo run -p x -- xir spec/xir-examples
 cargo run -p x -- lower 某文件.x
-cargo run -p x -- lower 某文件.x --xir 0.2
+cargo run -p x -- lower 某文件.x --xir 0.1
+cargo run -p x -- tools spec/examples/photo_tools
 cargo run -p x -- build runtime/host/demo/counting.x --out build
 cargo run -p xhost -- build/counting.Counter.xs build/counting.Bumper.xs --call 2.bump=5 --call 1.get
 ```
 
 `x build` 先解析包的依赖（下载 git 依赖、写 `x.lock`；`--locked` 不改锁，`--offline` 不联网，`--update` 重新选版本），再检查、降级，把每根线编译成一个可织入的镜像 `.xs`。`x check`、`x lower`、`x cases` 不联网也不改锁：git 依赖只用 `x.lock` 里已经锁定、已经下载的版本。
 
-`x lower`、`x build` 默认产出 `xir 0.1`（等待都是阻塞的）。`--xir 0.2` 产出 `xir 0.2`：会等待的代码编译成可以停下、交出执行权的状态机（spec/xir.md 12.6、第 13 节）。代码生成支持 ABI v6 之前，`x build --xir 0.2` 会被后端拒绝。
+`x lower`、`x build` 默认产出 `xir 0.2`：会等待的代码编译成可以停下、交出执行权的状态机（spec/xir.md 12.6、第 13 节），`x build` 生成 ABI v6 镜像。`--xir 0.1` 产出旧版 `xir 0.1`（等待都是阻塞的），生成 ABI v5 镜像，用来复验旧镜像。
+
+`x tools` 把每根线的工具说明打印成 JSON：工具的说明、参数和结果的 JSON Schema（含参数的范围和长度限制）、是否先出草稿、效应（spec/agent.md）。`x build` 在有工具的线的镜像旁边另写一份 `单元名.tools.json`。

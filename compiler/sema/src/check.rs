@@ -661,6 +661,39 @@ impl<'c, 'w> Fx<'c, 'w> {
         Some(self.conv(d.file, &x.ty, &[], false))
     }
 
+    /// 工具的参数和结果要能编码成 JSON（agent.md 第 2 节）。不能时返回原因。`seen`：已经看过的类型，
+    /// 递归的类型只看一遍。
+    fn json_bad(&mut self, t: &Ty, seen: &mut Vec<String>) -> Option<String> {
+        match t {
+            Ty::Iface(_) => Some(format!("`{t}` 是接口")),
+            Ty::Membrane(_) => Some(format!("`{t}` 是膜")),
+            Ty::Strand(_) => Some(format!("`{t}` 是线")),
+            Ty::Func(..) => Some("函数不能编码".into()),
+            Ty::Opt(x) if matches!(**x, Ty::Opt(_)) => Some(format!("`{t}` 分不清是外层还是里层的 none")),
+            Ty::List(x) | Ty::Opt(x) | Ty::Preview(x) => self.json_bad(x, seen),
+            Ty::Map(k, v) | Ty::Res(k, v) => {
+                let (k, v) = (k.clone(), v.clone());
+                self.json_bad(&k, seen).or_else(|| self.json_bad(&v, seen))
+            }
+            Ty::Union(ms) => ms.clone().iter().find_map(|m| self.json_bad(m, seen)),
+            Ty::Adt(id, args) => {
+                let key = t.to_string();
+                if seen.contains(&key) {
+                    return None;
+                }
+                seen.push(key);
+                let inner: Vec<Ty> = match self.adt_kind(id) {
+                    Some(DefKind::Record) => self.record_fields(id, args).unwrap_or_default().into_iter().map(|(_, x)| x).collect(),
+                    Some(DefKind::Choice) => self.variants(id, args).unwrap_or_default().into_iter().flat_map(|(_, fs)| fs.unwrap_or_default()).map(|(_, x)| x).collect(),
+                    Some(DefKind::Distinct) => self.distinct_base(id).into_iter().collect(),
+                    _ => Vec::new(),
+                };
+                inner.iter().find_map(|x| self.json_bad(x, seen)).map(|why| format!("`{t}` 里{why}"))
+            }
+            _ => None,
+        }
+    }
+
     // ------------------------------------------------------------ 能力：相等、大小、哈希
 
     fn has(&mut self, t: &Ty, ab: Ab) -> bool {
@@ -1091,6 +1124,17 @@ impl<'c, 'w> Fx<'c, 'w> {
                 diag("X0407", t.name.pos, format!("工具 `{}` 返回 Preview，要写 draft 和 apply", t.name.name))
                     .hint("draft 里用 return 交出草稿，apply(草稿) 里提交"),
             );
+        }
+        let hint = "模型用 JSON 传参数、看结果（agent.md 第 2 节）；接口、膜、线、函数和 Option[Option[T]] 编码不了";
+        for (p, (_, ty)) in t.params.iter().zip(&params) {
+            if let Some(why) = self.json_bad(ty, &mut Vec::new()) {
+                self.report(diag("X0409", p.ty.pos, format!("工具 `{}` 的参数 `{}` 不能编码成 JSON：{why}", t.name.name, p.name.name)).hint(hint));
+            }
+        }
+        if let Some(r) = &t.ret {
+            if let Some(why) = self.json_bad(&ret, &mut Vec::new()) {
+                self.report(diag("X0409", r.pos, format!("工具 `{}` 的结果不能编码成 JSON：{why}", t.name.name)).hint(hint));
+            }
         }
         self.body = Body {
             pay: t.uses.contains(&Effect::Pay),

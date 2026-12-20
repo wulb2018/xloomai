@@ -225,22 +225,28 @@ fn lower_diags(name: &str) -> Result<LowerResult, String> {
     if out.iter().any(|(_, d)| !d.is_warning()) {
         return Ok((out, problems));
     }
-    let l = x_lower::lower(&p);
-    for (f, d) in l.diags {
-        out.push((p.world.files[f].path.clone(), d));
-    }
-    for (u, ds) in &l.invalid {
-        for d in ds {
-            problems.push(format!("降级生成的单元 {u} 没有通过 XIR 校验：{} {}", d.code, d.message));
+    // 命令行默认的 0.2 和旧版 0.1 都降级一遍，生成的单元都要通过校验；诊断取 0.2 的（两个版本的诊断相同）。
+    for (k, v) in [x_xir::Version::V0_2, x_xir::Version::V0_1].into_iter().enumerate() {
+        let l = x_lower::lower_with(&p, x_lower::Options { xir: v });
+        let tag = v.text();
+        if k == 0 {
+            for (f, d) in l.diags {
+                out.push((p.world.files[f].path.clone(), d));
+            }
         }
-    }
-    for u in &l.units {
-        let first = x_xir::print(u);
-        let (again, more) = x_xir::check(&first);
-        if let Some(d) = more.first() {
-            problems.push(format!("降级生成的单元 {} 打印后再读入时报错：{}:{}: {} {}", u.name, d.line, d.col, d.code, d.message));
-        } else if x_xir::print(&again) != first {
-            problems.push(format!("降级生成的单元 {} 打印后再读入、再打印，结果不同", u.name));
+        for (u, ds) in &l.invalid {
+            for d in ds {
+                problems.push(format!("降级生成的单元 {u}（xir {tag}）没有通过 XIR 校验：{} {}", d.code, d.message));
+            }
+        }
+        for u in &l.units {
+            let first = x_xir::print(u);
+            let (again, more) = x_xir::check(&first);
+            if let Some(d) = more.first() {
+                problems.push(format!("降级生成的单元 {}（xir {tag}）打印后再读入时报错：{}:{}: {} {}", u.name, d.line, d.col, d.code, d.message));
+            } else if x_xir::print(&again) != first {
+                problems.push(format!("降级生成的单元 {}（xir {tag}）打印后再读入、再打印，结果不同", u.name));
+            }
         }
     }
     Ok((out, problems))

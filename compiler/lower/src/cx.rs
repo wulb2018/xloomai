@@ -37,6 +37,9 @@ pub enum Job {
     /// `Item`、`Member` 仍然生成：不是状态机的代码（撤销、草稿等）调用它们时阻塞地等。
     ItemStep { file: FileId, item: usize, targs: Vec<Ty> },
     MemberStep { idx: usize },
+    /// v0.2：会等待的 backward 的 `step local` 版本，由撤销的 `step body` 调用（xir.md 13.6）。
+    ItemBwdStep { file: FileId, item: usize, targs: Vec<Ty> },
+    MemberBwdStep { idx: usize },
 }
 
 impl Job {
@@ -45,6 +48,8 @@ impl Job {
         match self {
             Job::Item { file, item, targs } => Some(Job::ItemStep { file: *file, item: *item, targs: targs.clone() }),
             Job::Member { idx } => Some(Job::MemberStep { idx: *idx }),
+            Job::ItemBwd { file, item, targs } => Some(Job::ItemBwdStep { file: *file, item: *item, targs: targs.clone() }),
+            Job::MemberBwd { idx } => Some(Job::MemberBwdStep { idx: *idx }),
             _ => None,
         }
     }
@@ -150,10 +155,29 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
         }
     }
 
-    /// 在 v0.2 的状态机里调用这个函数时要不要用它的 `step local` 版本：它会等待（sema 的 `Typed::may_wait`）。
+    /// 在 v0.2 的状态机里调用这个函数时要不要用它的 `step local` 版本：它会等待（sema 的 `Typed::may_wait`；
+    /// backward 单看它自己的体）。
     pub fn may_wait(&self, job: &Job) -> bool {
         if !self.v2 {
             return false;
+        }
+        match job {
+            Job::ItemBwd { file, item, .. } => {
+                return match self.item_kind(*file, *item) {
+                    Some(ItemKind::Act(a)) => x_sema::waits::block_waits(self.typed, *file, None, &a.backward),
+                    _ => false,
+                };
+            }
+            Job::MemberBwd { idx } => {
+                return match &self.st {
+                    Some(st) => match st.member(*idx) {
+                        MemberKind::Act(a) => x_sema::waits::block_waits(self.typed, st.file, Some(st.item), &a.backward),
+                        _ => false,
+                    },
+                    None => false,
+                };
+            }
+            _ => {}
         }
         let k = match job {
             Job::Item { file, item, .. } => x_sema::typed::FnKey::Item { file: *file, item: *item },
@@ -214,7 +238,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
     /// 函数在单元里的名字。
     pub fn job_name(&mut self, job: &Job) -> String {
         match job {
-            Job::Item { file, item, targs } | Job::ItemBwd { file, item, targs } | Job::ItemStep { file, item, targs } => {
+            Job::Item { file, item, targs } | Job::ItemBwd { file, item, targs } | Job::ItemStep { file, item, targs } | Job::ItemBwdStep { file, item, targs } => {
                 let m = self.module_name(*file);
                 let base = match self.item_kind(*file, *item) {
                     Some(ItemKind::Fn(fd)) => {
@@ -241,6 +265,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
                 match job {
                     Job::ItemBwd { .. } => n.push_str(".backward"),
                     Job::ItemStep { .. } => n.push_str(".step"),
+                    Job::ItemBwdStep { .. } => n.push_str(".backward.step"),
                     _ => {}
                 }
                 n
@@ -251,7 +276,8 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
             | Job::EntryBwd { idx }
             | Job::Draft { idx }
             | Job::Apply { idx }
-            | Job::MemberStep { idx } => {
+            | Job::MemberStep { idx }
+            | Job::MemberBwdStep { idx } => {
                 let st = self.st.as_ref().expect("线的成员只在线的单元里降级");
                 let name = match st.member(*idx) {
                     MemberKind::Fn(fd) => fd.sig.name.name.clone(),
@@ -267,6 +293,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
                     Job::Draft { .. } => format!("{base}.draft"),
                     Job::Apply { .. } => format!("{base}.apply"),
                     Job::MemberStep { .. } => format!("{base}.step"),
+                    Job::MemberBwdStep { .. } => format!("{base}.backward.step"),
                     _ => base,
                 }
             }
@@ -285,7 +312,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
     /// 函数的签名（X 的类型）：已代入泛型参数。
     pub fn job_sig(&mut self, job: &Job) -> (Signature, HashMap<String, Ty>) {
         match job {
-            Job::Item { file, item, targs } | Job::ItemBwd { file, item, targs } | Job::ItemStep { file, item, targs } => {
+            Job::Item { file, item, targs } | Job::ItemBwd { file, item, targs } | Job::ItemStep { file, item, targs } | Job::ItemBwdStep { file, item, targs } => {
                 let sig = self.tys.q.item_sig(*file, *item);
                 let map: HashMap<String, Ty> = sig.generics.iter().map(|(g, _)| g.clone()).zip(targs.iter().cloned()).collect();
                 let sig = subst_sig(&sig, &map);
@@ -297,7 +324,8 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
             | Job::EntryBwd { idx }
             | Job::Draft { idx }
             | Job::Apply { idx }
-            | Job::MemberStep { idx } => {
+            | Job::MemberStep { idx }
+            | Job::MemberBwdStep { idx } => {
                 let st = self.st.as_ref().expect("线的成员只在线的单元里降级");
                 let (file, ast) = (st.file, st.ast);
                 let sig = self.tys.q.member_sig(file, &ast.members[*idx].kind);

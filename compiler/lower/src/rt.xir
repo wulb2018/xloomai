@@ -460,6 +460,30 @@ cmp:
     return v8
 }
 
+// 字符串的字符数（Unicode 标量值）：不是 10xxxxxx 的字节个数。工具参数的 `len` 限制用（agent.md 第 3 节）。
+func @x.rt.str_count(ptr, i64) -> (i64) {
+b0(v0: ptr, v1: i64):
+    v2 = iconst.i64 0
+    v3 = iconst.i64 1
+    v4 = iconst.i32 192
+    v5 = iconst.i32 128
+    jump loop(v2, v2)
+loop(v6: i64, v7: i64):
+    v8 = icmp.slt v6, v1
+    brif v8, body, done
+body:
+    v9 = padd v0, v6
+    v10 = load.i8 v9, 0
+    v11 = uext.i32 v10
+    v12 = band v11, v4
+    v13 = icmp.ne v12, v5
+    v14 = iadd v6, v3
+    v15 = iadd v7, v3
+    brif v13, loop(v14, v15), loop(v14, v7)
+done:
+    return v7
+}
+
 // 在 h 里找 n 第一次出现的位置（字节），找不到是 -1。n 为空时是 0。
 func @x.rt.str_find(ptr, i64, ptr, i64) -> (i64) {
 b0(v0: ptr, v1: i64, v2: ptr, v3: i64):

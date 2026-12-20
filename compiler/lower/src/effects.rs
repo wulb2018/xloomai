@@ -594,12 +594,24 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 撤销与补偿
 
+    /// 以后才执行的闭包（撤销、补偿、`after quiet`）：v0.2 里 `e` 会等待时编译成 `step body`（xir.md 13.6），
+    /// 宿主执行它时可以停下；否则是 `thunk`。
+    fn deferred_kind(&self, e: &Expr) -> FuncKind {
+        let strand = self.cx.st.as_ref().map(|s| s.item);
+        if self.cx.v2 && x_sema::waits::expr_waits(self.cx.typed, self.cx.file, strand, e) {
+            FuncKind::StepWith(StepSpec { purpose: StepUse::Body, frame: None })
+        } else {
+            FuncKind::Thunk
+        }
+    }
+
     /// 登记一个逆操作：撤销时运行 `e`（用到的名字复制进线的主人名下）。
     fn register_undo(&mut self, e: &Expr, after_quiet: bool) {
         let mut names = HashSet::new();
         names_expr(e, &mut names);
         let o = self.b.host1(Host::OwnerStrand);
-        let (f, env) = self.closure(FuncKind::Thunk, &names, &[o], true, move |fl, _env, _ps, _offs| {
+        let kind = self.deferred_kind(e);
+        let (f, env) = self.closure(kind, &names, &[o], true, move |fl, _env, _ps, _offs| {
             fl.expr(e);
             if fl.b.live() {
                 let z = fl.b.i32(0);
@@ -639,7 +651,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         let o = self.b.host1(Host::OwnerStrand);
         let (a, c) = (action, compensate);
-        let (f, env) = self.closure(FuncKind::Thunk, &names, &[o], true, move |fl, _env, _ps, _offs| {
+        let kind = self.deferred_kind(action);
+        let (f, env) = self.closure(kind, &names, &[o], true, move |fl, _env, _ps, _offs| {
             let at = fl.ty_of(a);
             let v = fl.expr(a);
             fl.compensate(v, &at, c);
@@ -710,8 +723,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         r
     }
 
-    /// `act` 的逆操作 thunk：从环境里取出参数和结果，调用 backward。
+    /// `act` 的逆操作 thunk：从环境里取出参数和结果，调用 backward。v0.2 里 backward 会等待时，
+    /// 它是 `step body`，调用 backward 的 `step local` 版本（xir.md 13.6）。
     fn act_undo_thunk(&mut self, bwd: Job, sig: &Signature) -> String {
+        let step = self.cx.may_wait(&bwd);
+        let bwd = if step { bwd.stepped().expect("backward 有 step 版本") } else { bwd };
         let bname = self.cx.want(bwd);
         let name = format!("{bname}.undo");
         if !self.cx.helpers.insert(name.clone()) {
@@ -719,22 +735,34 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         let sig = sig.clone();
         let bn = bname.clone();
-        self.sub_fn(&name, FuncKind::Thunk, vec![MType::Ptr], vec![MType::I32], None, move |fl, ps| {
+        let kind = if step { FuncKind::StepWith(StepSpec { purpose: StepUse::Body, frame: None }) } else { FuncKind::Thunk };
+        self.sub_fn(&name, kind, vec![MType::Ptr], vec![MType::I32], None, move |fl, ps| {
             let env = ps[0];
             let mut tys: Vec<Ty> = sig.params.iter().map(|(_, t)| t.clone()).collect();
             tys.push(sig.ret.clone());
             let lays: Vec<_> = tys.iter().map(|t| fl.cx.tys.info(t).lay).collect();
             let (offs, _) = x_xir::xtype::record(&lays);
             let mut args = Vec::new();
+            let mut params = Vec::new();
             for (t, off) in tys.iter().zip(&offs) {
                 let a = fl.b.padd(env, *off as i64);
                 match fl.repr(t) {
                     Repr::Zero => {}
-                    Repr::Scalar(m) => args.push(fl.b.load(m, a, 0)),
-                    Repr::Mem => args.push(a),
+                    Repr::Scalar(m) => {
+                        args.push(fl.b.load(m, a, 0));
+                        params.push(m);
+                    }
+                    Repr::Mem => {
+                        args.push(a);
+                        params.push(MType::Ptr);
+                    }
                 }
             }
-            fl.b.call(&bn, &args, &[]);
+            if step {
+                fl.call_step(&bn, &args, &crate::expr::Abi { params, rets: Vec::new(), out: false });
+            } else {
+                fl.b.call(&bn, &args, &[]);
+            }
             let z = fl.b.i32(0);
             fl.b.ret(&[z]);
         });

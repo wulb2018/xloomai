@@ -58,9 +58,13 @@
 
 ## 追加（2026-12-20）：降级到 xir 0.2（W1.7）
 
-依据：[`spec/xir.md`](../../spec/xir.md) 12.6、第 13 节。命令：`x lower 文件 --xir 0.2`（不写 `--xir` 时仍是 0.1，0.1 的输出不变）。代码生成还不支持 0.2，所以这一轮只测降级的输出，不测运行；可以把输出存成 `.xir` 再用 `x xir` 读回来校验。
+依据：[`spec/xir.md`](../../spec/xir.md) 12.6、第 13 节。命令：`x lower 文件 --xir 0.2`（0.1 的输出不变）。V10–V12 只测降级的输出；可以把输出存成 `.xir` 再用 `x xir` 读回来校验。
+
+（2026-12-20 更新：Codex 的 W1.8 已完成，默认版本已改成 0.2，要旧版写 `--xir 0.1`；能运行了，端到端见 V13。）
 
 | 条目 | 归 | 内容 |
 |---|---|---|
-| **V10** 哪些函数是状态机 | 测试员 A | 版本行是 `xir 0.2`；`--xir` 写成别的值报用法错误、退出码 2；织入体、`during` 体是 `step`（没有用途）；成员调用依赖（直接，或经由几层自己的函数）时，接口成员和工具的入口是 `step call`，并多出一个名字以 `.step` 结尾的 `step local`；不等待的成员仍是 `entry`；`together` 的项会等待时分支是 `step branch`，不等待时是 `branch`；状态机里的 `pay` 的体是 `step body`；撤销（`act` 的 backward、`undo`）仍是 `thunk` / `local`；每个 `step` 函数都写了 `frame`，织入体的帧和线头部写的相同；没有 `var`、`keep` 的线头部有 `stateless`，有字段的没有；输出都能通过 `x xir` 的校验 |
+| **V10** 哪些函数是状态机 | 测试员 A | 版本行是 `xir 0.2`；`--xir` 写成别的值报用法错误、退出码 2；织入体、`during` 体是 `step`（没有用途）；成员调用依赖（直接，或经由几层自己的函数）时，接口成员和工具的入口是 `step call`，并多出一个名字以 `.step` 结尾的 `step local`；不等待的成员仍是 `entry`；`together` 的项会等待时分支是 `step branch`，不等待时是 `branch`；状态机里的 `pay` 的体是 `step body`；撤销的写法见 V12；每个 `step` 函数都写了 `frame`，织入体的帧和线头部写的相同；没有 `var`、`keep` 的线头部有 `stateless`，有字段的没有；输出都能通过 `x xir` 的校验 |
 | **V11** 等待与 `hold` 的写法 | 测试员 B | 状态机里的等待指令都带等待格（`host.call`、`host.act`、`host.pay` 多一个参数，`host.together` 多两个，`wait` 写成 `host.sleep nanos, cell`，没有 `host.timer`）；`trial` 失败时是 `host.trial_undo m, cell`；`hold` 写成 `host.hold` … `host.hold_end`，`hold` 里用 `return`、`?`、`break`、`continue` 离开，`trial` 里的 `hold` 中 `require` 不满足时，离开之前都有 `host.hold_end`（数一数每条路径上 `hold` 和 `hold_end` 是否配对）；不在状态机里的函数（`--xir 0.2` 下的普通版本、撤销）里，等待指令不带等待格；0.1 下 `hold` 仍是普通的块 |
+| **V12** 撤销也是状态机（xir.md 12.6、13.6） | 测试员 A | `--xir 0.2` 下：`do ... undo 逆操作`、`fire ... compensate 补偿`、`fire ... after quiet` 的闭包，里面会等待（调用依赖、调用会等待的函数）时是 `step body`，不会等待（例如只写 `log`、调用不等待的函数）时是 `thunk`；`act` 的 backward 会等待时多出 `….backward.step`（`step local`），`do` 这个 `act` 时登记的撤销函数 `….backward.step.undo` 是 `step body`；接口里的 `act` 由线提供、backward 会等待时，`.backward.entry` 是 `step call`；backward 不等待时这些都和以前一样；工具会等待时 `.draft`、`.apply` 是 `step call`，不等待时是 `entry`；输出都能通过 `x xir` 的校验；写 `--xir 0.1` 时以上全都和以前一样 |
+| **V13** 默认版本与端到端（xir.md 12.6 末尾） | 测试员 B | `x lower`、`x build` 不写 `--xir` 时产出 xir 0.2、生成 ABI v6 镜像，写 `--xir 0.1` 时产出 0.1、生成 v5 镜像；`x cases` 的 `lower` 阶段两个版本都降级，任一版本生成的单元没通过校验都判失败；用 `x build` 加 `xhost`（或 Rust 宿主）跑：织入时 `do 依赖的调用 undo 依赖的调用`，拆出这根线后依赖的状态复原；本线 `act` 的 backward 调用依赖，`trial` 里 `do` 它而 `require` 不满足时复原、满足时保留，拆线时再复原；接口 `act` 的 backward 调用别的依赖，拆出调用方后复原；会等待的草稿工具能出草稿、能提交；以上在 0.1 和 0.2 下结果相同 |

@@ -22,13 +22,16 @@ const USAGE: &str = "用法：
   x cases <文件或目录>...            运行用例（格式见 tests/README.md）
   x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
   x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
-  x lower <文件或目录>... [--out 目录] [--xir 0.2]
-                                     把源码降级成 XIR；不写 --out 时打印出来。--xir 0.2 产出
-                                     xir 0.2：会等待的代码编译成可以停下的状态机（默认 0.1）
-  x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--xir 0.2]
+  x lower <文件或目录>... [--out 目录] [--xir 0.1]
+                                     把源码降级成 XIR；不写 --out 时打印出来。默认产出 xir 0.2：
+                                     会等待的代码编译成可以停下的状态机；--xir 0.1 产出旧版（等待都阻塞）
+  x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--xir 0.1]
                                      先解析包的依赖（下载 git 依赖、写 x.lock），再检查、降级，
                                      把每根线编译成可织入的镜像 .xs（默认放在 build 目录）
-                                     --locked 不改 x.lock；--offline 不联网；--update 重新选 git 依赖的版本";
+                                     --locked 不改 x.lock；--offline 不联网；--update 重新选 git 依赖的版本
+                                     xir 0.2 生成 ABI v6 镜像，--xir 0.1 生成 ABI v5 镜像；
+                                     有工具的线另写一份工具说明 单元名.tools.json（spec/agent.md）
+  x tools <文件或目录>...            检查源码，把每根线的工具说明打印成 JSON（spec/agent.md 第 1 节）";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,6 +49,7 @@ fn main() -> ExitCode {
         "xir" if !paths.is_empty() && !args.iter().any(|a| a == "--print") => xir(&paths, json),
         "lower" => lower(&args[1..]),
         "build" => build(&args[1..]),
+        "tools" if !paths.is_empty() && args[1..].iter().all(|a| !a.starts_with("--")) => tools(&paths),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -225,10 +229,11 @@ fn xir_print(path: &str) -> ExitCode {
 
 /// `x lower`、`x build` 的参数：文件或目录，以及可选的 `--out 目录`。`flags` 是另外允许的开关，
 /// 出现了的记在 `seen` 里。参数不对时返回 `None`。
-/// `--xir 0.1` / `--xir 0.2`：降级产出的 XIR 版本（默认 0.1）。返回去掉它以后的参数；写错时返回 `None`。
+/// `--xir 0.1` / `--xir 0.2`：降级产出的 XIR 版本（命令行默认 0.2，xir.md 12.6）。返回去掉它以后的参数；
+/// 写错时返回 `None`。
 fn xir_arg(args: &[String]) -> Option<(Vec<String>, x_lower::Options)> {
     let mut rest = Vec::new();
-    let mut opts = x_lower::Options::default();
+    let mut opts = x_lower::Options { xir: x_xir::Version::V0_2 };
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--xir" {
@@ -272,7 +277,7 @@ fn out_args<'a>(args: &'a [String], flags: &[&str], seen: &mut Vec<&'a str>) -> 
 
 /// 先做完整的检查，没有错误才降级。打印检查和降级的诊断，返回降级结果和错误数；检查有错误时返回退出码。
 /// `resolve`：读入之前先解析包的依赖（`x build`）。
-fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>, opts: x_lower::Options) -> Result<(x_lower::Lowered, usize), ExitCode> {
+fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>, opts: x_lower::Options) -> Result<(x_sema::Program, x_lower::Lowered, usize), ExitCode> {
     let loaded = match resolve {
         Some(o) => x_sema::load_program_resolved(paths, o),
         None => x_sema::load_program(paths),
@@ -308,10 +313,36 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>,
             println!("{}", d.render(&format!("<降级生成的 {u}>")));
         }
     }
-    Ok((l, errors))
+    Ok((p, l, errors))
 }
 
-/// `x build`：检查、降级都没有错误时，把每个线单元交给后端（`x_codegen::build`，ABI v5）生成镜像
+/// `x tools`：检查没有错误时，把每根线的工具说明打印成 JSON（spec/agent.md 第 1 节）。标准输出只有 JSON，
+/// 诊断写到标准错误。
+fn tools(paths: &[&str]) -> ExitCode {
+    let p = match x_sema::load_program(paths) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut errors = p.report.io_errors.len();
+    for e in &p.report.io_errors {
+        eprintln!("{e}");
+    }
+    for fd in &p.report.diags {
+        errors += usize::from(!fd.diag.is_warning());
+        eprintln!("{}", fd.diag.render(&fd.file));
+    }
+    if errors > 0 {
+        eprintln!("检查发现 {errors} 个错误，没有生成工具说明");
+        return ExitCode::from(1);
+    }
+    print!("{}", x_lower::tools::document(&x_lower::tools::describe(&p)));
+    ExitCode::SUCCESS
+}
+
+/// `x build`：检查、降级都没有错误时，把每个线单元交给后端（`x_codegen::build`：xir 0.2 生成 ABI v6，0.1 生成 v5）生成镜像
 /// `目录/单元名.xs`。库单元不单独生成：线单元是封闭的，已经带上了用到的函数（spec/xir.md 4.1）。
 /// 降级报了 X1101 也不生成：占位的 `fail` 和用户写的 `fail` 在后端看来一样。
 fn build(args: &[String]) -> ExitCode {
@@ -329,7 +360,7 @@ fn build(args: &[String]) -> ExitCode {
         offline: seen.contains(&"--offline"),
         update: seen.contains(&"--update"),
     };
-    let (l, errors) = match check_and_lower(&paths, "编译", Some(options), xir) {
+    let (p, l, errors) = match check_and_lower(&paths, "编译", Some(options), xir) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -344,12 +375,21 @@ fn build(args: &[String]) -> ExitCode {
     }
     let mut images = 0;
     let mut failed = 0;
+    let described = x_lower::tools::describe(&p);
     for u in l.units.iter().filter(|u| !u.library) {
         let path = dir.join(format!("{}.xs", u.name));
         match x_codegen::build(u, &path) {
             Ok(()) => {
                 images += 1;
                 println!("{}", display(&path));
+                // 工具说明（spec/agent.md 第 1 节）放在镜像旁边；没有工具的线不写。
+                if let Some(st) = described.iter().find(|s| s.unit == u.name && s.tools > 0) {
+                    let tp = dir.join(format!("{}.tools.json", u.name));
+                    if let Err(e) = std::fs::write(&tp, format!("{}\n", st.json)) {
+                        eprintln!("{}: 无法写入：{e}", display(&tp));
+                        return ExitCode::from(2);
+                    }
+                }
             }
             Err(e) => {
                 failed += 1;
@@ -379,7 +419,7 @@ fn lower(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let (l, errors) = match check_and_lower(&paths, "降级", None, xir) {
+    let (_, l, errors) = match check_and_lower(&paths, "降级", None, xir) {
         Ok(r) => r,
         Err(code) => return code,
     };

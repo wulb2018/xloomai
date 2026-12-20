@@ -287,6 +287,13 @@ pub fn expr_waits(typed: &Typed, file: FileId, strand: Option<usize>, e: &Expr) 
     s.facts.direct || s.facts.callees.iter().any(|k| typed.may_wait.contains(k))
 }
 
+/// 同 [`expr_waits`]，看一个块（例如 `act` 的 backward）。
+pub fn block_waits(typed: &Typed, file: FileId, strand: Option<usize>, b: &Block) -> bool {
+    let mut s = Scan::new(typed, file, strand);
+    s.block(b);
+    s.facts.direct || s.facts.callees.iter().any(|k| typed.may_wait.contains(k))
+}
+
 pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, Vec<(FileId, Diag)>) {
     let mut facts: HashMap<FnKey, Facts> = HashMap::new();
     let mut sites: Vec<(FileId, Pos, Site)> = Vec::new();

@@ -6,9 +6,10 @@
 //!
 //! 降级不支持的写法报 X1101，生成的代码在那里断线（`fail`）。
 //!
-//! 默认产出 xir 0.1（等待都是阻塞的）。选 0.2 时（[`Options::xir`]），会等待的函数、入口和织入体、`during` 体
+//! 选 xir 0.2 时（[`Options::xir`]），会等待的函数、入口和织入体、`during` 体、撤销
 //! 编译成可以停下的状态机（spec/xir.md 第 13 节，step.rs），`hold` 写成 host.hold / host.hold_end，
-//! 没有状态的线标上 `stateless`。
+//! 没有状态的线标上 `stateless`。命令行默认用 0.2；这个库的 [`lower`] 和 `Options::default()` 仍产出
+//! xir 0.1（等待都是阻塞的），给只接受 ABI v5 的调用方用。
 
 pub mod body;
 pub mod build;
@@ -18,6 +19,7 @@ pub mod expr;
 pub mod helpers;
 pub mod layout;
 pub mod step;
+pub mod tools;
 pub mod strand;
 
 use std::collections::BTreeMap;
@@ -161,7 +163,11 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
                 }
                 cx.want(job);
                 if is_act {
-                    cx.want(Job::ItemBwd { file: f, item: i, targs: Vec::new() });
+                    let bwd = Job::ItemBwd { file: f, item: i, targs: Vec::new() };
+                    if cx.may_wait(&bwd) {
+                        cx.want(Job::ItemBwdStep { file: f, item: i, targs: Vec::new() });
+                    }
+                    cx.want(bwd);
                 }
             }
         }
@@ -264,5 +270,29 @@ mod tests {
         let (u, d) = x_xir::check(crate::RT);
         assert!(d.is_empty(), "{d:?}");
         assert!(u.library);
+    }
+
+    /// Relight 的工具说明（spec/agent.md 第 1 节的例子）：参数的范围、说明、签名、草稿、效应。
+    #[test]
+    fn tools_relight() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/examples/photo_tools");
+        let p = x_sema::load_program(&[dir.to_str().expect("路径")]).expect("能读入");
+        assert!(p.report.diags.is_empty(), "{:?}", p.report.diags);
+        let st = crate::tools::describe(&p);
+        let r = st.iter().find(|s| s.unit == "photo_tools.relight.Relight").expect("有 Relight");
+        for want in [
+            "\"name\": \"brighten\"",
+            "\"minimum\": 1",
+            "\"maximum\": 128",
+            "\"description\": \"提亮多少级\"",
+            "\"description\": \"给画布提亮。\\n\\n模型先看预览，经许可才写回。\"",
+            "\"preview\": true",
+            "\"effects\": [\"fire\"]",
+            "\"signature\": \"(by: U8) -> Preview[acme_canvas.Snapshot[acme_canvas.Gray8]]\"",
+        ] {
+            assert!(r.json.contains(want), "缺少 {want}：\n{}", r.json);
+        }
+        let doc = crate::tools::document(&st);
+        assert!(doc.starts_with("{\n  \"strands\": [") && doc.ends_with("  ]\n}\n"), "{doc}");
     }
 }

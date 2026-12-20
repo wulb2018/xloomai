@@ -113,10 +113,112 @@ fn lower_backward(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<Strin
 }
 
 /// 宿主调用的入口：从参数记录取出参数，调用 `local` 函数，结果写进返回槽。
-fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool) {
+/// 工具参数类型上的限制（agent.md 第 3 节），按参数的顺序；不是工具时为空。
+fn limits(m: &MemberKind) -> Vec<Option<ast::Refine>> {
+    match m {
+        MemberKind::Tool(t) => t
+            .params
+            .iter()
+            .map(|p| match p.ty.terms.as_slice() {
+                [one] => one.refine.clone(),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 在执行工具体之前检查参数的限制（agent.md 第 3 节）：不满足时用 `host.report` 写明原因，然后 `cancel`。
+/// `args` 是参数记录。
+fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine>], args: Value) {
+    use x_xir::{FloatCC, IntCC, Op, Term};
+    if lims.iter().all(|l| l.is_none()) {
+        return;
+    }
+    let (_, _, offs) = fl.arg_record(params);
+    for (k, ((pname, t), off)) in params.iter().zip(offs).enumerate() {
+        let Some(Some(r)) = lims.get(k) else { continue };
+        let range = format!("{}{}{}", r.lo, if r.inclusive { "..=" } else { ".." }, r.hi);
+        let a = fl.b.padd(args, off as i64);
+        let ty = fl.cx.tys.strip(t);
+        // 要检查的值（整数或小数）、下限、上限（都含；小数的上限按 `inclusive`）。
+        let (v, lo, hi, signed, float, what) = match (&ty, r.kind) {
+            (Ty::Int(ik), ast::RefineKind::In) => {
+                let Repr::Scalar(m) = fl.repr(&ty) else { continue };
+                let (Some(lo), Some(hi)) = (crate::tools::int_lit(&r.lo), crate::tools::int_lit(&r.hi)) else { continue };
+                let hi = if r.inclusive { hi } else { hi - 1 };
+                let (tlo, thi) = crate::tools::int_range(*ik);
+                let v = fl.b.load(m, a, 0);
+                let lo = (lo > tlo).then(|| fl.b.iconst(m, lo));
+                let hi = (hi < thi).then(|| fl.b.iconst(m, hi));
+                (v, lo, hi, ik.signed(), false, "应在")
+            }
+            (Ty::Float(_), ast::RefineKind::In) => {
+                let Repr::Scalar(m) = fl.repr(&ty) else { continue };
+                let (Ok(lo), Ok(hi)) = (r.lo.replace('_', "").parse::<f64>(), r.hi.replace('_', "").parse::<f64>()) else { continue };
+                let v = fl.b.load(m, a, 0);
+                let lo = Some(fl.b.fconst(m, lo));
+                let hi = Some(fl.b.fconst(m, hi));
+                (v, lo, hi, true, true, "应在")
+            }
+            (Ty::Str | Ty::Bytes | Ty::List(_), ast::RefineKind::Len) => {
+                let (Some(lo), Some(hi)) = (crate::tools::int_lit(&r.lo), crate::tools::int_lit(&r.hi)) else { continue };
+                let hi = if r.inclusive { hi } else { hi - 1 };
+                let v = match &ty {
+                    Ty::Str => {
+                        let p = fl.b.load(MType::Ptr, a, 0);
+                        let n = fl.b.load(MType::I64, a, 8);
+                        fl.call_rt("x.rt.str_count", &[p, n], &[MType::I64])[0]
+                    }
+                    Ty::Bytes => fl.b.load(MType::I64, a, 8),
+                    _ => {
+                        let h = fl.b.load(MType::Ptr, a, 0);
+                        fl.call_rt("x.rt.list_len", &[h], &[MType::I64])[0]
+                    }
+                };
+                let lo = (lo > 0).then(|| fl.b.i64(lo));
+                let hi = Some(fl.b.i64(hi));
+                (v, lo, hi, true, false, "的长度应在")
+            }
+            _ => continue,
+        };
+        let bad = fl.b.blk("limit_bad");
+        let good = fl.b.blk("limit_ok");
+        let float_hi = if r.inclusive { FloatCC::Le } else { FloatCC::Lt };
+        if let Some(lo) = lo {
+            let c = if float {
+                fl.b.op1(Op::Fcmp { cond: FloatCC::Ge, a: v, b: lo }, MType::I8)
+            } else {
+                fl.b.icmp(if signed { IntCC::Sge } else { IntCC::Uge }, v, lo)
+            };
+            let next = fl.b.blk("limit_lo");
+            fl.b.brif(c, next, &[], bad, &[]);
+            fl.b.switch_to(next);
+        }
+        match hi {
+            Some(hi) => {
+                let c = if float {
+                    fl.b.op1(Op::Fcmp { cond: float_hi, a: v, b: hi }, MType::I8)
+                } else {
+                    fl.b.icmp(if signed { IntCC::Sle } else { IntCC::Ule }, v, hi)
+                };
+                fl.b.brif(c, good, &[], bad, &[]);
+            }
+            None => fl.b.jump(good, &[]),
+        }
+        fl.b.switch_to(bad);
+        let (p, n) = fl.text(&format!("工具参数 `{pname}` {what} {range} 之间"));
+        fl.b.op0(Op::Host(Host::Report { text: p, len: n }));
+        fl.b.term_dead(Term::Cancel);
+        fl.b.switch_to(good);
+    }
+}
+
+fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool, lims: &[Option<ast::Refine>]) {
     let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
     let (args, ret) = (ps[1], ps[2]);
     let mut fl = Fl::new(cx, b, sig.ret.clone(), RetMode::Slot { ptr: ret }, Own::Call);
+    check_limits(&mut fl, &sig.params, lims, args);
     let (_, _, offs) = fl.arg_record(&sig.params);
     let mut vals = Vec::new();
     for ((_, t), off) in sig.params.iter().zip(offs) {
@@ -216,11 +318,40 @@ fn lower_local_step(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<Str
     finish_step(fl, entry, start, k, header, 4, StepUse::Local);
 }
 
+/// v0.2：会等待的 backward 编译成 `step local`（xir.md 13.6）。参数是 forward 的参数加上 forward 的结果，没有结果。
+fn lower_backward_step(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, arg: Option<&ast::Ident>, body: &Block) {
+    let params = backward_params(cx, sig);
+    let (poffs, _, header) = crate::step::local_layout(&params, &[]);
+    let (mut fl, entry, start, k, ps) = begin_step(cx, name, StepUse::Local, Ty::Unit, RetMode::StepLocal { out: None, ret: None }, Own::Call, |b, fp| {
+        params.iter().zip(&poffs).map(|(t, off)| b.load(*t, fp, *off as i64)).collect::<Vec<Value>>()
+    });
+    fl.subst = subst;
+    let i = bind_params(&mut fl, &sig.params, &ps);
+    let rn = arg.map(|a| a.name.clone()).unwrap_or_else(|| "result".into());
+    bind_params(&mut fl, &[(rn, sig.ret.clone())], &ps[i..]);
+    fl.block(body);
+    finish_body(&mut fl, body.pos);
+    finish_step(fl, entry, start, k, header, 4, StepUse::Local);
+}
+
+/// backward 的参数（XIR 的类型）：forward 的参数加上 forward 的结果。
+fn backward_params(cx: &mut Cx, sig: &Signature) -> Vec<MType> {
+    let mut params = Vec::new();
+    for (_, t) in &sig.params {
+        crate::expr::param_mtype(&mut cx.tys, t, &mut params);
+    }
+    crate::expr::param_mtype(&mut cx.tys, &sig.ret, &mut params);
+    params
+}
+
 /// v0.2：宿主调用会等待的成员的入口编译成 `step call`（xir.md 13.1）：帧的开头是恢复点、`this`、`args`、`ret`。
-/// 从参数记录取出参数，调用成员的 `step local` 版本，结果写进返回槽。
-fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str) {
+/// 从参数记录取出参数，调用成员的 `step local` 版本，结果写进返回槽。`bwd`：backward 的入口，
+/// 返回槽里放的是 forward 的结果，它是 backward 的最后一个参数。
+fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool, lims: &[Option<ast::Refine>]) {
+    let bparams = backward_params(cx, sig);
     let (mut fl, entry, start, k, (args, ret)) =
         begin_step(cx, name, StepUse::Call, sig.ret.clone(), RetMode::Zero, Own::Call, |b, fp| (b.load(MType::Ptr, fp, 16), b.load(MType::Ptr, fp, 24)));
+    check_limits(&mut fl, &sig.params, lims, args);
     let (_, _, offs) = fl.arg_record(&sig.params);
     let mut vals = Vec::new();
     for ((_, t), off) in sig.params.iter().zip(offs) {
@@ -231,29 +362,50 @@ fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str) {
             Repr::Mem => vals.push(a),
         }
     }
-    let abi = fl.abi(sig);
-    if abi.out {
-        vals.insert(0, ret);
-    }
-    let rs = fl.call_step(target, &vals, &abi);
-    if let Some(&r) = rs.first() {
-        fl.b.store(r, ret, 0);
+    if bwd {
+        match fl.repr(&sig.ret) {
+            Repr::Zero => {}
+            Repr::Scalar(m) => vals.push(fl.b.load(m, ret, 0)),
+            Repr::Mem => vals.push(ret),
+        }
+        let abi = crate::expr::Abi { params: bparams, rets: Vec::new(), out: false };
+        fl.call_step(target, &vals, &abi);
+    } else {
+        let abi = fl.abi(sig);
+        if abi.out {
+            vals.insert(0, ret);
+        }
+        let rs = fl.call_step(target, &vals, &abi);
+        if let Some(&r) = rs.first() {
+            fl.b.store(r, ret, 0);
+        }
     }
     fl.step_done();
     finish_step(fl, entry, start, k, 32, 8, StepUse::Call);
 }
 
 /// 返回 `Preview[T]` 的工具：草稿或提交。
-fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: bool) {
-    let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
-    let (args, ret) = (ps[1], ps[2]);
+/// `step`：v0.2 里工具会等待时，草稿、提交编译成 `step call`（xir.md 13.1），`args`、`ret` 从帧的开头取。
+fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: bool, step: bool, lims: &[Option<ast::Refine>]) {
     let t = match &sig.ret {
         Ty::Preview(x) => (**x).clone(),
         other => other.clone(),
     };
     let rt = if apply { Ty::Unit } else { t.clone() };
-    let mut fl = Fl::new(cx, b, rt, RetMode::Slot { ptr: ret }, Own::Call);
+    let (mut fl, args, ret, head) = if step {
+        let (fl, entry, start, k, (args, ret)) =
+            begin_step(cx, name, StepUse::Call, rt, RetMode::Zero, Own::Call, |b, fp| (b.load(MType::Ptr, fp, 16), b.load(MType::Ptr, fp, 24)));
+        (fl, args, ret, Some((entry, start, k)))
+    } else {
+        let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
+        let (args, ret) = (ps[1], ps[2]);
+        (Fl::new(cx, b, rt, RetMode::Zero, Own::Call), args, ret, None)
+    };
+    fl.ret = RetMode::Slot { ptr: ret };
     fl.try_ = TryMode::Report;
+    if !apply {
+        check_limits(&mut fl, &sig.params, lims, args);
+    }
     bind_record(&mut fl, &sig.params, args);
     for s in &body.stmts {
         match &s.kind {
@@ -282,7 +434,12 @@ fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: 
             fl.fail_text("草稿走到了结尾却没有返回值");
         }
     }
-    add(fl);
+    match head {
+        Some((entry, start, k)) => {
+            finish_step(fl, entry, start, k, 32, 8, StepUse::Call);
+        }
+        None => add(fl),
+    }
 }
 
 /// 状态机：织入体或 `during` 体。返回帧的大小和对齐。
@@ -374,7 +531,7 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
 pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
     let (sig, subst) = cx.job_sig(job);
     match job {
-        Job::Item { file, item, .. } | Job::ItemBwd { file, item, .. } | Job::ItemStep { file, item, .. } => {
+        Job::Item { file, item, .. } | Job::ItemBwd { file, item, .. } | Job::ItemStep { file, item, .. } | Job::ItemBwdStep { file, item, .. } => {
             cx.file = *file;
             let w = cx.w;
             let Some(ast) = &w.files[*file].ast else { return };
@@ -391,6 +548,7 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
                     }
                 }
                 (ItemKind::Act(a), Job::ItemStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &a.forward),
+                (ItemKind::Act(a), Job::ItemBwdStep { .. }) => lower_backward_step(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 (ItemKind::Act(a), Job::Item { .. }) => lower_local(cx, name, &sig, subst, None, &a.forward),
                 (ItemKind::Act(a), _) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 _ => {}
@@ -402,13 +560,15 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
         | Job::EntryBwd { idx }
         | Job::Draft { idx }
         | Job::Apply { idx }
-        | Job::MemberStep { idx } => {
+        | Job::MemberStep { idx }
+        | Job::MemberBwdStep { idx } => {
             let (file, ast) = {
                 let st = cx.st.as_ref().expect("线的成员");
                 (st.file, st.ast)
             };
             cx.file = file;
             let m = &ast.members[*idx].kind;
+            let lims = limits(m);
             match (m, job) {
                 (MemberKind::Fn(fd), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &fd.body),
                 (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &t.body),
@@ -417,20 +577,31 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
                 (MemberKind::Fn(fd), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &fd.body),
                 (MemberKind::Tool(t), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &t.body),
                 (MemberKind::Act(a), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &a.forward),
+                (MemberKind::Act(a), Job::MemberBwdStep { .. }) => lower_backward_step(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 (_, Job::Entry { idx }) if cx.may_wait(&Job::Member { idx: *idx }) => {
                     let target = cx.want(Job::MemberStep { idx: *idx });
-                    lower_entry_step(cx, name, &sig, &target);
+                    lower_entry_step(cx, name, &sig, &target, false, &lims);
+                }
+                (_, Job::EntryBwd { idx }) if cx.may_wait(&Job::MemberBwd { idx: *idx }) => {
+                    let target = cx.want(Job::MemberBwdStep { idx: *idx });
+                    lower_entry_step(cx, name, &sig, &target, true, &[]);
                 }
                 (_, Job::Entry { idx }) => {
                     let target = cx.want(Job::Member { idx: *idx });
-                    lower_entry(cx, name, &sig, &target, false);
+                    lower_entry(cx, name, &sig, &target, false, &lims);
                 }
                 (_, Job::EntryBwd { idx }) => {
                     let target = cx.want(Job::MemberBwd { idx: *idx });
-                    lower_entry(cx, name, &sig, &target, true);
+                    lower_entry(cx, name, &sig, &target, true, &[]);
                 }
-                (MemberKind::Tool(t), Job::Draft { .. }) => lower_preview(cx, name, &sig, &t.body, false),
-                (MemberKind::Tool(t), Job::Apply { .. }) => lower_preview(cx, name, &sig, &t.body, true),
+                (MemberKind::Tool(t), Job::Draft { idx }) => {
+                    let step = cx.may_wait(&Job::Member { idx: *idx });
+                    lower_preview(cx, name, &sig, &t.body, false, step, &lims);
+                }
+                (MemberKind::Tool(t), Job::Apply { idx }) => {
+                    let step = cx.may_wait(&Job::Member { idx: *idx });
+                    lower_preview(cx, name, &sig, &t.body, true, step, &[]);
+                }
                 _ => {}
             }
         }

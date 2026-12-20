@@ -583,7 +583,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 | 宿主调用的入口 | 成员名后加 `.entry`，backward 的入口是 `.backward.entry`；工具是 `@线.工具.entry`，返回 `Preview[T]` 的工具是 `.draft` 和 `.apply` |
 | 织入体、`during` 体 | `@线.weave`、`@线.during.键`，嵌套的 `during` 是 `@线.during.外层键.内层键` |
 | 闭包（`together` 的分支、`pay` 的体、撤销、补偿、`after quiet`） | 所在函数名后加 `.k` 和序号，例如 `@st.Store.during.other.k1`；本地 act 的撤销函数是 `@….backward.undo` |
-| 会等待的函数的 `step local` 版本（v0.2，12.6） | 普通版本的名字后加 `.step`，例如 `@shop.Shop.buy.step` |
+| 会等待的函数的 `step local` 版本（v0.2，12.6） | 普通版本的名字后加 `.step`，例如 `@shop.Shop.buy.step`；backward 的是 `.backward.step` |
 | 辅助函数 | `@x.clone.类型编码`（深复制）、`@x.eq.类型编码`（比较相等）、`@x.fmt.类型编码`（插值的写法）、`@x.rt.名字`（固定的辅助函数，源码在 `compiler/lower/src/rt.xir`） |
 
 ### 12.3　外部函数
@@ -619,7 +619,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 
 ### 12.6　降级到 v0.2（W1.7）
 
-`x lower`、`x build` 默认产出 `xir 0.1`；写 `--xir 0.2` 产出 `xir 0.2`，这时降级按第 13 节把会等待的代码编译成可以停下的状态机。代码生成支持 ABI v6 以后（W1.8）默认改成 0.2。
+`x lower`、`x build` 默认产出 `xir 0.2`，降级按第 13 节把会等待的代码编译成可以停下的状态机，后端生成 ABI v6 镜像；写 `--xir 0.1` 产出 `xir 0.1`（等待都是阻塞的，后端生成 ABI v5 镜像）。`x cases` 的 `lower` 阶段两个版本都降级、都要通过校验。
 
 **哪些函数是状态机。** "会等待"按 concurrency.md 第 3 节，由检查算出（直接有等待点，或者调用了会等待的函数）。
 
@@ -630,8 +630,11 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 | 会等待的函数、方法、`act` 的 forward、线里的 `fn` 和工具 | 另外生成一个 `step local` 版本（名字后加 `.step`），由状态机调用 |
 | 状态机里的 `pay` 的体 | `step body` |
 | 状态机里的 `together` 的分支，分支会等待时 | `step branch`；不会等待的分支仍是 `branch` |
+| 撤销（`do ... undo`）、补偿、`after quiet` 的闭包，里面会等待时 | `step body`（13.6）；不会等待的仍是 `thunk` |
+| 会等待的 `act` backward | 另生成一个 `step local` 版本（名字后加 `.backward.step`）；登记给 `host.undo` 的撤销函数是 `step body`，调用这个版本；宿主调用的 backward 入口是 `step call` |
+| 工具会等待时，返回 `Preview[T]` 的工具的草稿和提交 | 都是 `step call`，体直接写在里面 |
 
-不是状态机的代码（撤销、补偿、`after quiet` 的闭包，`act` 的 backward，草稿和提交，不会等待的入口）调用会等待的函数时，调用的是它的普通版本，里面的等待照旧阻塞（13 节开头）。以后这些也可以改成状态机（13.6）。
+不是状态机的代码（不会等待的入口、`thunk`、普通函数）调用会等待的函数时，调用的是它的普通版本，里面的等待照旧阻塞（13 节开头）。会等待的函数的普通版本也照常生成，给这些地方用。
 
 **`step local` 的帧。** 偏移 0 是恢复点；从偏移 8 开始依次放参数，类型和顺序与 `local` 版本的参数相同（内存里的值放地址，`var` 接收者放地址和主人，结果在内存里时第一个是写结果的地址），每个按自己的大小对齐；接着放机器值的结果；再往后是函数自己用的部分。调用方在 `host.owner_call` 名下 `host.alloc` 这块帧（大小等被调用的函数降级完以后填上），存好参数，执行 `call`；做完以后取出结果，`host.free` 这块帧。
 

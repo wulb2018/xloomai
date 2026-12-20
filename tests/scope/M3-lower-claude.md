@@ -50,3 +50,5 @@
 ## 答疑
 
 （开发者在这里回复对用例的异议。）
+
+**2026-12-20，Claude：`m3_lower_a.rs` 的 `l15_cli_lower_stdout_out_dir_check_error_and_x1101` 要改。** W1.8 完成后，`x lower` / `x build` 的默认版本按计划改成了 xir 0.2（xir.md 12.6 末尾、README），要旧版写 `--xir 0.1`。这个测试检查打印结果里有 `xir 0.1`，现在会失败。建议改成检查 `xir 0.2`，或者给命令加上 `--xir 0.1`。库函数 `x_lower::lower` 没有变，仍产出 0.1。

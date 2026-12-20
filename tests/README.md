@@ -123,6 +123,7 @@ unit "m.S"
 
 写 `// stage: lower` 的 `.x` 用例（单文件或包用例都可以）先做和 `types` 一样的检查；**有检查错误时不降级**，按检查的诊断判定。没有检查错误时再降级（xir.md 第 12 节），判定规则：
 
+- 降级做两遍：命令行默认的 xir 0.2（会等待的代码编译成状态机，xir.md 12.6）和旧版 0.1，两遍的结果都按下面的规则判定；
 - `// expect: ok`：降级没有报 `X1101`，并且生成的每个单元都通过 XIR 校验、打印后再读入再打印不变；
 - `// expect: error X1101 @ 行号`：这一行的写法降级还不支持（xir.md 12.5）。其余部分照常降级，生成的单元同样要通过校验；
 - 生成的单元没有通过校验，或者打印往返不一致，一律判为失败（这是降级的缺陷，记进 `FINDINGS.md`）。
@@ -191,6 +192,9 @@ for (file, d) in &out.diags {                   // X1101
 }
 ```
 
+`x_lower::lower` 产出 xir 0.1（`x_codegen::build` 由它生成 ABI v5 镜像）。要 0.2（命令行的默认，生成 ABI v6 镜像）用
+`x_lower::lower_with(&prog, x_lower::Options { xir: x_xir::Version::V0_2 })`。
+
 命令行：
 
 ```powershell
@@ -200,6 +204,8 @@ cargo run -p x -- lower 某个文件或目录
 ```powershell
 cargo run -p x -- lower 某个文件或目录 --out 输出目录
 ```
+
+命令行默认产出 xir 0.2，要看旧版加 `--xir 0.1`。
 
 不写 `--out` 时把每个单元打印出来；写了就存成 `输出目录/单元名.xir`，之后可以用 `x xir 输出目录` 再校验一遍。有检查错误时不降级，退出码 1。
 
