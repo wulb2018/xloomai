@@ -661,6 +661,19 @@ impl<'c, 'w> Fx<'c, 'w> {
         Some(self.conv(d.file, &x.ty, &[], false))
     }
 
+    /// 这个类型的值会不会编码成 JSON 的 `null`（agent.md 第 2 节）：`Unit`、`RangeErr`、`OverBudget`、`Option`，
+    /// 以及底层是它们的区分类型。
+    fn json_null(&mut self, t: &Ty) -> bool {
+        match t {
+            Ty::Unit | Ty::RangeErr | Ty::OverBudget | Ty::Opt(_) => true,
+            Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Distinct) => match self.distinct_base(id) {
+                Some(b) if b != *t => self.json_null(&b),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// 工具的参数和结果要能编码成 JSON（agent.md 第 2 节）。不能时返回原因。`seen`：已经看过的类型，
     /// 递归的类型只看一遍。
     fn json_bad(&mut self, t: &Ty, seen: &mut Vec<String>) -> Option<String> {
@@ -669,7 +682,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Membrane(_) => Some(format!("`{t}` 是膜")),
             Ty::Strand(_) => Some(format!("`{t}` 是线")),
             Ty::Func(..) => Some("函数不能编码".into()),
-            Ty::Opt(x) if matches!(**x, Ty::Opt(_)) => Some(format!("`{t}` 分不清是外层还是里层的 none")),
+            Ty::Opt(x) if self.json_null(x) => Some(format!("`{t}` 的 none 和里面的值都编码成 null，分不清")),
             Ty::List(x) | Ty::Opt(x) | Ty::Preview(x) => self.json_bad(x, seen),
             Ty::Map(k, v) | Ty::Res(k, v) => {
                 let (k, v) = (k.clone(), v.clone());
@@ -1125,7 +1138,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     .hint("draft 里用 return 交出草稿，apply(草稿) 里提交"),
             );
         }
-        let hint = "模型用 JSON 传参数、看结果（agent.md 第 2 节）；接口、膜、线、函数和 Option[Option[T]] 编码不了";
+        let hint = "模型用 JSON 传参数、看结果（agent.md 第 2 节）；接口、膜、线、函数编码不了，Option 里面的值也不能是会编码成 null 的类型（Unit、RangeErr、OverBudget、Option）";
         for (p, (_, ty)) in t.params.iter().zip(&params) {
             if let Some(why) = self.json_bad(ty, &mut Vec::new()) {
                 self.report(diag("X0409", p.ty.pos, format!("工具 `{}` 的参数 `{}` 不能编码成 JSON：{why}", t.name.name, p.name.name)).hint(hint));

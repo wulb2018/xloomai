@@ -118,7 +118,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0406 | 语 | 工具里 `draft` / `apply` 重复，或者只有 `apply` 没有 `draft` |
 | X0407 | 义 | 有 `draft` 的工具返回类型不是 `Preview[T]`，或者返回 `Preview[T]` 的工具缺少 `draft` / `apply` |
 | X0408 | 语 | 一根线有多个 `weave` 块 |
-| X0409 | 义 | 工具的参数或结果不能编码成 JSON：含有接口、膜、线、函数或 `Option[Option[T]]`（agent.md 第 2 节） |
+| X0409 | 义 | 工具的参数或结果不能编码成 JSON：含有接口、膜、线、函数，或 `Option` 里面是会编码成 `null` 的类型（`Option[Unit]`、`Option[Option[T]]` 等，agent.md 第 2 节） |
 | X0410 | 语 | `fire` 没写 `compensate` |
 | X0411 | 义 | 调用 `uses fire` 的函数没写 `fire`，或者 `fire` 后面不是这种调用 |
 | X0420 | 语 | `pay` 没写 `within` |

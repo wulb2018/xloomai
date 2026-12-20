@@ -1,6 +1,6 @@
 # X 的 agent 层
 
-版本：v0.1 草案（2026-12-20，排期 M5）。
+版本：v0.2 草案（2026-12-20，排期 M5）。v0.2 按 Codex 的评审（需求单 014 回单）改了：会编码成 `null` 的类型不能放进 `Option`；`Bytes` 的长度改用 `x-minBytes` / `x-maxBytes`；非字符串键的映射用 `prefixItems` 写出键和值；`Result` 和错误的并集也可以作参数。
 
 本文规定模型怎样看到、调用一根线的工具：编译器从 `tool` 生成**工具说明**（第 1 节），模型给的参数和工具的结果按第 2 节编码成 JSON，参数的范围和长度限制按第 3 节检查，先出草稿的工具按第 4 节的流程提交。预算（`pay ... within`）见 [types.md](types.md) 8.3。
 
@@ -54,7 +54,7 @@
 | `effects` | `uses` 写的效应，按 `fire`、`pay` 的顺序；没有时为空数组。宿主可以据此决定要不要先问用户 |
 | `signature` | 与 XIR 线头部 `tool` 行相同的签名文本（xir.md 第 6 节）：`(参数: 类型, ...) -> 类型`，类型是规范类型文本。宿主用它核对说明和镜像是否对应 |
 
-JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`anyOf`、`minimum`、`maximum`、`exclusiveMaximum`、`minLength`、`maxLength`、`minItems`、`maxItems`、`pattern`、`contentEncoding`、`description`；类型递归时另用 `$defs` 和 `$ref`：`$defs` 只出现在 `input_schema` / `output_schema` 的顶层，键是类型的规范文本；递归的类型第一次出现时照常展开，里面再用到自己时写 `$ref`。
+JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`anyOf`、`minimum`、`maximum`、`exclusiveMaximum`、`minLength`、`maxLength`、`minItems`、`maxItems`、`prefixItems`、`pattern`、`contentEncoding`、`description`，以及 X 自己的 `x-minBytes`、`x-maxBytes`（第 3 节）；类型递归时另用 `$defs` 和 `$ref`：`$defs` 只出现在 `input_schema` / `output_schema` 的顶层，键是类型的规范文本；递归的类型第一次出现时照常展开，里面再用到自己时写 `$ref`。
 
 ## 2　值的 JSON 编码
 
@@ -73,17 +73,17 @@ JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additi
 | `Unit` | `null` | `{"type": "null"}` |
 | `List[T]` | 数组 | `{"type": "array", "items": T}` |
 | `Map[String, V]` | 对象 | `{"type": "object", "additionalProperties": V}` |
-| `Map[K, V]`（`K` 不是 `String`） | `[键, 值]` 的数组 | `{"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2}}`（键和值的类型 Schema 里表示不了，看 `signature`） |
-| `Option[T]` | `null` 或 `T` 的编码 | `{"anyOf": [T, {"type": "null"}]}`。作为参数或记录的字段时可以不写，等于 `none` |
+| `Map[K, V]`（`K` 不是 `String`） | `[键, 值]` 的数组 | `{"type": "array", "items": {"type": "array", "prefixItems": [K, V], "minItems": 2, "maxItems": 2}}` |
+| `Option[T]` | `null` 或 `T` 的编码 | `{"anyOf": [T, {"type": "null"}]}`。作为参数或记录的字段时可以不写，等于 `none`。`T` 本身会编码成 `null` 时（`Unit`、`RangeErr`、`OverBudget`、`Option`，以及底层是它们的区分类型）分不清 `none` 和 `some`，不能编码 |
 | 记录 | 对象，字段名作键 | `{"type": "object", "properties": ..., "required": [不是 Option 的字段], "additionalProperties": false}`，字段的文档注释是属性的 `description` |
 | 选择 | 不带数据的分支写成分支名的字符串；带数据的分支写成 `{"分支名": {字段...}}` | 分支都不带数据、也都没有文档注释时 `{"type": "string", "enum": [...]}`；否则 `anyOf`，每个分支一项（`{"const": "分支名"}` 或只有一个属性的对象）。分支的文档注释是该项的 `description` |
 | 区分类型 | 同底层类型 | 同底层类型 |
-| `Result[T, E]`（只在结果里） | `{"ok": T}` 或 `{"err": E}` | `anyOf` 两项 |
-| 错误的并集 `A \| B`（只在结果里） | `{"类型名": 值}`，类型名是规范类型文本 | `anyOf`，每个成员一项 |
+| `Result[T, E]` | `{"ok": T}` 或 `{"err": E}` | `anyOf` 两项 |
+| 错误的并集 `A \| B` | `{"类型名": 值}`，类型名是规范类型文本 | `anyOf`，每个成员一项 |
 | `RangeErr`、`OverBudget` | `null`（在并集里就是 `{"RangeErr": null}`） | `{"type": "null"}` |
 | `Preview[T]` | 草稿 `T` 的编码 | 同 `T` |
 
-接口、膜、线、函数（lambda）、`Option[Option[T]]` 不能编码。工具的参数和结果里出现这些类型时，`x tools` 和 `x build` 报错（这样的工具模型无法调用）。
+接口、膜、线、函数（lambda），以及上面说的 `Option[Unit]`、`Option[Option[T]]` 这类不能编码。工具的参数和结果里出现这些类型时，`x tools` 和 `x build` 报 `X0409`（这样的工具模型无法调用）。参数和结果用同一张表：`Result`、错误的并集也可以作参数。
 
 ## 3　参数的限制
 
@@ -95,7 +95,7 @@ JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additi
 | 小数 `in a..=b` / `in a..b` | `minimum: a`，`maximum: b` / `exclusiveMaximum: b` |
 | `String len a..=b` | `minLength`、`maxLength`，按字符（Unicode 标量值）计 |
 | `List[T] len a..=b` | `minItems`、`maxItems` |
-| `Bytes len a..=b` | 字节数，Schema 表示不了，写进参数说明的末尾：`（长度 a..=b 字节）` |
+| `Bytes len a..=b` | 字节数（解码后）。JSON Schema 没有对应的关键字，写成 `x-minBytes: a`、`x-maxBytes: b`，给宿主校验；顶层参数另在说明的末尾写 `（长度 a..=b 字节）`，给模型看 |
 
 检查分两处：
 
@@ -113,3 +113,8 @@ JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additi
 3. **提交**：宿主凭许可调用 `.apply`，传入同一份参数记录和草稿。草稿生成后外界可能变了，`apply` 自己检查冲突（例如 `write_if(rev: ...)`），失败时用 `?` 报告原因（xir.md 8.2），这次提交的效应全部撤销。
 
 不提交的草稿由宿主放弃：释放它的临时主人，不调用 `.apply`。许可怎样发出、怎样记录由宿主决定，语言里没有对应的写法。
+
+## 5　以后再定
+
+- **说明放进镜像。** 现在说明是镜像旁边的文件，宿主只能用 `signature` 核对；签名不变而限制、文档或效应改了时认不出旧文件。以后把原样的 JSON 作为可选的表项放进镜像，宿主优先读镜像里的，旧镜像仍读旁边的文件。
+- **`Map` 的内存布局。** XIR 里映射现在只约定是一个指针。宿主暂按 `List` 的表头、每项是按 `K`、`V` 排的记录来读写；映射的操作和支撑库实现时再定实际布局。

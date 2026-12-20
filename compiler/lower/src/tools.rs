@@ -265,7 +265,15 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
                 }
                 J::Obj(o)
             }
-            Ty::Bytes => J::Obj(vec![ty("string"), ("contentEncoding".into(), J::Str("base64".into()))]),
+            Ty::Bytes => {
+                let mut o = vec![ty("string"), ("contentEncoding".into(), J::Str("base64".into()))];
+                // 字节数 Schema 里表示不了，用 x- 开头的关键字给宿主看（agent.md 第 3 节）。
+                if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::Len).and_then(int_bounds) {
+                    o.push(("x-minBytes".into(), J::Num(a.to_string())));
+                    o.push(("x-maxBytes".into(), J::Num(b.to_string())));
+                }
+                J::Obj(o)
+            }
             Ty::Duration => J::Obj(vec![ty("string"), ("pattern".into(), J::Str("^[0-9]+(ns|us|ms|s|min|h)$".into()))]),
             Ty::Tokens => J::Obj(vec![ty("integer"), ("minimum".into(), J::Num("0".into()))]),
             Ty::Unit | Ty::RangeErr | Ty::OverBudget => J::Obj(vec![ty("null")]),
@@ -278,10 +286,21 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
                 J::Obj(o)
             }
             Ty::Map(k, v) if **k == Ty::Str => J::Obj(vec![ty("object"), ("additionalProperties".into(), self.schema(v, None))]),
-            Ty::Map(..) => J::Obj(vec![
-                ty("array"),
-                ("items".into(), J::Obj(vec![ty("array"), ("minItems".into(), J::Num("2".into())), ("maxItems".into(), J::Num("2".into()))])),
-            ]),
+            Ty::Map(k, v) => {
+                let pair = J::Arr(vec![self.schema(k, None), self.schema(v, None)]);
+                J::Obj(vec![
+                    ty("array"),
+                    (
+                        "items".into(),
+                        J::Obj(vec![
+                            ty("array"),
+                            ("prefixItems".into(), pair),
+                            ("minItems".into(), J::Num("2".into())),
+                            ("maxItems".into(), J::Num("2".into())),
+                        ]),
+                    ),
+                ])
+            }
             Ty::Opt(x) => J::Obj(vec![("anyOf".into(), J::Arr(vec![self.schema(x, r), J::Obj(vec![ty("null")])]))]),
             Ty::Preview(x) => self.schema(x, r),
             Ty::Res(x, e) => J::Obj(vec![("anyOf".into(), J::Arr(vec![self.one_key("ok", x), self.one_key("err", e)]))]),
