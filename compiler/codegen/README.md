@@ -1,6 +1,6 @@
 # C1 后端
 
-`x_codegen` 接受通过校验的 XIR v0.1 单元，用 Cranelift 0.132.3 生成 Windows x64 机器码。`x_link` 构造 ABI 描述符，调用 rust-lld 并检查 PE 镜像。当前选用 SSE4.1 来实现浮点取整，栈探测和内存操作都在镜像内完成，不依赖 CRT。
+`x_codegen` 接受通过校验的 XIR v0.1 和 v0.2 单元，用 Cranelift 0.132.3 生成 Windows x64 机器码。`x_link` 构造 ABI 描述符，调用 rust-lld 并检查 PE 镜像。当前选用 SSE4.1 来实现浮点取整，栈探测和内存操作都在镜像内完成，不依赖 CRT。
 
 ## 从 XIR 到运行
 
@@ -51,14 +51,16 @@ cargo run -p x_runtime --example perf_tuner -- target/c1/demo/perf_tuner.PerfTun
 
 - 前端可将通过 `x_lower` 检查的 `&x_xir::Unit` 交给 `x_codegen::build(unit, path)`。调用前检查前端诊断、降级诊断和 `invalid`，跳过 `unit.library`。仅有单元数据的后端无法区分用户写的断线和降级因 X1101 生成的占位断线。
 - `x_codegen::read_unit(text)` 读取文本。`x_codegen::object(unit)` 和 `build` 都会执行 XIR 校验。`.obj` 包含函数和常量，保留原生与宿主适配符号，不含线描述符，无法直接织入。
-- 默认的 `.xs` 使用 [ABI v5](../../runtime/abi/src/v5.rs)。唯一导出为 `x_strand_v0`，头部记录状态与帧布局、接口指纹、类型表、端口、工具、during、act 和膜字段。镜像内的适配器把调用转发到宿主，无需解析 DLL 导入。未知 extern 或已知原生函数签名不符会在链接前报错。
-- `x_codegen::build_v4` 和 `xir-build --abi-v4` 保留旧版的无状态子集。v4 不能表示的功能会返回错误。两种版本的镜像均可由同一宿主加载，同一端口两端的调用约定必须一致。
+- XIR v0.1 生成 [ABI v5](../../runtime/abi/src/v5.rs)，v0.2 生成 [ABI v6](../../runtime/abi/src/v6.rs)。唯一导出为 `x_strand_v0`，头部记录状态与帧布局、接口指纹、类型表、端口、工具、during、act 和膜字段。镜像内的适配器把调用转发到宿主，无需解析 DLL 导入。未知 extern 或已知原生函数签名不符会在链接前报错。
+- `x_codegen::build_v4` 和 `xir-build --abi-v4` 保留旧版的无状态子集。v4 不能表示的功能会返回错误。v4 只接受 XIR 0.1。三个版本都可加载，v4 端口只能与 v4 绑定，v5 与 v6 通过宿主互调。
 - `x_link` 默认从 rustc 的 sysroot 定位 rust-lld，也可指定绝对路径 `X_RUST_LLD`。优先使用 `RUSTC`，未设置时从 PATH 查找 rustc，找不到再查 `CARGO_HOME/bin`（默认在用户目录的 `.cargo/bin`）。链接在独立临时目录中进行，完成 PE 检查后才替换目标文件。运行时仍执行装载和描述符检查。
 
 ## 调用约定
 
 按 [XIR 第 8 节](../../spec/xir.md) 的约定，每次调用都先传当前宿主上下文。单个返回值走 Win64 返回寄存器。多返回值由调用方再传一个结果区地址，每个结果占 8 字节，按机器类型读写低位。直接调用、间接调用和原生适配器遵循相同约定。宿主适配器先接收上下文，接着是必要的端口和成员序号（i32，按各自声明顺序从 0 计），最后是 XIR 指令上的值参数。
 
+
+v6 扩展表包含一行 FEATURES 和按地址查找的 FUNCTION 行。FEATURES 的低位表示显式声明的 `stateless`。FUNCTION 记录宿主可调用的入口用途、帧大小和对齐。链接时关闭相同代码折叠，避免用途不同的函数共享地址。`step local` 只允许直接调用，不发布动态入口。带等待格的指令使用新增操作号，参数区中的返回值 3 或 -3 表示尚未完成。可用 [三线示例](../../runtime/README.md#w1-可等待的调用) 联调。
 
 v5 使用 [操作号表](../../runtime/abi/src/v5.rs)及 6 个 64 位字。值按位传递，调用结果写回头两个字。非零分派状态使生成代码立即陷入，宿主根据当前调用区分 `fail` 和 `cancel`。状态码与 XIR 层的 `pay`、`call` 等返回值独立。每次执行 `slot` 都重新清零，包括循环回边。
 

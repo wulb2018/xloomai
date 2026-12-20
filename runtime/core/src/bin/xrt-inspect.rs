@@ -53,7 +53,7 @@ fn main() {
     let desc = unsafe { &*img.desc() };
     let name = img.name().unwrap_or("<无效线名>");
     println!("ABI v{}", desc.abi_version);
-    if desc.abi_version == x_abi::v5::VERSION {
+    if desc.abi_version >= x_abi::v5::VERSION {
         // MappedImage 已核对扩展头部的范围与对齐，不在这里追踪表内的指针。
         let ext = unsafe { &*img.desc().cast::<x_abi::v5::Descriptor>() };
         println!(

@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod queue;
+pub mod scheduler;
+pub use queue::Activation;
 pub use queue::{CallQueue, OwnedTurn, QueueError, Turn};
 mod effects;
 pub use effects::{Branch, Deferred, Effects, GroupError};
@@ -9,5 +11,7 @@ mod budget;
 pub use budget::{Budget, OverBudget};
 mod field;
 pub use field::{Access, Field};
+mod generations;
+pub use generations::{Generations, Reader};
 mod owner;
-pub use owner::{Owner, ValueId};
+pub use owner::{Owner, ReadGuard, ValueId};

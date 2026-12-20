@@ -6,12 +6,23 @@ use std::sync::Arc;
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub struct ValueId(u64);
 
+struct Retired(Box<[u8]>, Arc<AtomicUsize>);
+impl Drop for Retired {
+    fn drop(&mut self) {
+        self.1.fetch_sub(self.0.len(), Ordering::Relaxed);
+    }
+}
+pub struct ReadGuard {
+    _reader: crate::Reader<Retired>,
+}
+
 /// 按主人逐个释放的值。块、调用、容器及线的存储相互独立，共用字节计数器。
 #[derive(Default)]
 pub struct Owner {
     values: HashMap<ValueId, Box<[u8]>>,
     live: Arc<AtomicUsize>,
     bytes: usize,
+    generations: crate::Generations<Retired>,
 }
 
 impl Owner {
@@ -20,9 +31,15 @@ impl Owner {
             live,
             values: HashMap::new(),
             bytes: 0,
+            generations: Default::default(),
         }
     }
 
+    pub fn activation(&self) -> ReadGuard {
+        ReadGuard {
+            _reader: self.generations.enter(),
+        }
+    }
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -44,14 +61,10 @@ impl Owner {
         let Some(value) = self.values.get_mut(&id) else {
             return false;
         };
-        let old = value.len();
-        *value = bytes.into();
-        if bytes.len() >= old {
-            self.live.fetch_add(bytes.len() - old, Ordering::Relaxed);
-        } else {
-            self.live.fetch_sub(old - bytes.len(), Ordering::Relaxed);
-        }
-        self.bytes = self.bytes - old + bytes.len();
+        let old = std::mem::replace(value, bytes.into());
+        self.live.fetch_add(bytes.len(), Ordering::Relaxed);
+        self.bytes = self.bytes - old.len() + bytes.len();
+        self.generations.retire(Retired(old, self.live.clone()));
         true
     }
 
@@ -59,8 +72,8 @@ impl Owner {
         let Some(value) = self.values.remove(&id) else {
             return false;
         };
-        self.live.fetch_sub(value.len(), Ordering::Relaxed);
         self.bytes -= value.len();
+        self.generations.retire(Retired(value, self.live.clone()));
         true
     }
 

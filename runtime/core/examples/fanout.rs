@@ -12,6 +12,9 @@ fn main() -> Result<(), String> {
         rt.weave(&dir.join(format!("fanout.{name}.xs")))?;
     }
     let id = rt.weave(&dir.join("fanout.Panel.xs"))?;
+    if !rt.run_until(std::time::Duration::from_secs(3), |rt| !rt.has_pending()) {
+        return Err("等待 Panel 织入超时".into());
+    }
     let info = rt.image_info(id).ok_or("缺少 v5 元数据")?;
     if info.tools.get("compare").map(String::as_str)
         != Some("(q: String) -> Result[fanout.Pair, OverBudget | fanout.AskErr]")

@@ -6,6 +6,12 @@ use std::thread;
 use std::time::Duration;
 
 type Undo = Box<dyn FnOnce() + Send>;
+enum Action {
+    Sync(Undo),
+    Async(
+        Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>,
+    ),
+}
 type Fire = Box<dyn FnOnce() -> Undo + Send>;
 
 /// 已转交宿主、尚未触发的动作。直接丢弃时不执行动作或补偿。
@@ -14,7 +20,7 @@ pub struct Deferred(Fire);
 impl Deferred {
     pub fn fire(self) -> Effects {
         let mut effects = Effects::default();
-        effects.undo.push((self.0)());
+        effects.undo.push(Action::Sync((self.0)()));
         effects
     }
 }
@@ -22,13 +28,28 @@ impl Deferred {
 /// 宿主负责的逆操作或补偿。成功的子块移交给父块，未移交的部分离开作用域时撤回。
 #[derive(Default)]
 pub struct Effects {
-    undo: Vec<Undo>,
+    undo: Vec<Action>,
     quiet: VecDeque<(u64, Fire)>,
 }
 
 impl Effects {
     pub fn record(&mut self, undo: impl FnOnce() + Send + 'static) {
-        self.undo.push(Box::new(undo));
+        self.undo.push(Action::Sync(Box::new(undo)));
+    }
+    pub fn record_async<F>(&mut self, undo: impl FnOnce() -> F + Send + 'static)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.undo
+            .push(Action::Async(Box::new(move || Box::pin(undo()))));
+    }
+    pub async fn unwind(mut self) {
+        while let Some(action) = self.undo.pop() {
+            match action {
+                Action::Sync(f) => f(),
+                Action::Async(f) => f().await,
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -165,7 +186,10 @@ impl Effects {
 impl Drop for Effects {
     fn drop(&mut self) {
         while let Some(undo) = self.undo.pop() {
-            undo();
+            match undo {
+                Action::Sync(f) => f(),
+                Action::Async(f) => crate::scheduler::block_on(f()),
+            }
         }
     }
 }

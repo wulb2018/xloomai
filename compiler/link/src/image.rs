@@ -169,6 +169,7 @@ pub fn link(object: &[u8], out: &Path) -> Result<()> {
             "/dll",
             "/machine:x64",
             "/noentry",
+            "/opt:noicf",
             "/nodefaultlib",
             "/noimplib",
             "/dynamicbase",

@@ -464,6 +464,11 @@ impl Body<'_, '_> {
             _ => {}
         }
         args.extend(h.operands().iter().map(|(v, _)| self.vals[v]));
-        self.adapter(b, h.name().trim_start_matches("host."), &args, h.results())
+        let name = h.name().trim_start_matches("host.");
+        if h.cell().is_some() {
+            self.adapter(b, &format!("{name}.wait"), &args, h.results())
+        } else {
+            self.adapter(b, name, &args, h.results())
+        }
     }
 }

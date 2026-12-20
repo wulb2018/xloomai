@@ -1,6 +1,14 @@
 //! 接口槽号与成员号不同。提供时复制并检查函数表，使用时先取得同一代的调用权。
 use super::*;
 
+struct Target {
+    id: StrandId,
+    caller: Arc<CallQueue>,
+    queue: Arc<CallQueue>,
+    this: usize,
+    entry: usize,
+    back: Option<usize>,
+}
 impl Call<'_> {
     pub(super) fn provide(&mut self, index: usize, ptr: usize) -> Result<(), String> {
         let mut st = self.vm.st();
@@ -15,10 +23,10 @@ impl Call<'_> {
             .map(|b| usize::from_le_bytes(b.try_into().unwrap()))
             .collect();
         if entries.is_empty()
-            || entries
-                .iter()
-                .skip(1)
-                .any(|&pc| !f.lib.as_ref().is_some_and(|l| l.owns_code(pc)))
+            || entries.iter().skip(1).any(|&pc| {
+                !f.lib.as_ref().is_some_and(|l| l.owns_code(pc))
+                    || self.vm.spec.layout(pc, v6::ENTRY).is_err()
+            })
         {
             return Err("接口表含有无效的函数地址".into());
         }
@@ -33,14 +41,7 @@ impl Call<'_> {
         Ok(())
     }
 
-    pub(super) fn cross(
-        &mut self,
-        port: usize,
-        member: usize,
-        args: usize,
-        ret: usize,
-        act: bool,
-    ) -> Result<u64, String> {
+    fn target(&self, port: usize, member: usize, act: bool) -> Result<Option<Target>, String> {
         let key = self.vm.spec.needs.get(port).ok_or("依赖序号无效")?;
         let (id, caller, queue, this, entry, back) = {
             let st = self.vm.st();
@@ -83,13 +84,13 @@ impl Call<'_> {
                             .map(|j| ids[j])
                     })
                 });
-            let Some(id) = bound else { return Ok(1) };
+            let Some(id) = bound else { return Ok(None) };
             let provider = &st.strands[&id];
             if provider.faulted.is_some() {
-                return Ok(1);
+                return Ok(None);
             }
             let Some(table) = provider.native.as_ref().and_then(|v| v.ports.get(key)) else {
-                return Ok(1);
+                return Ok(None);
             };
             let back = if act {
                 Some(*table.get(slot + 1).ok_or("缺少 backward")?)
@@ -105,10 +106,48 @@ impl Call<'_> {
                 back,
             )
         };
+        Ok(Some(Target {
+            id,
+            caller,
+            queue,
+            this,
+            entry,
+            back,
+        }))
+    }
+
+    pub(super) fn cross(
+        &mut self,
+        port: usize,
+        member: usize,
+        args: usize,
+        ret: usize,
+        act: bool,
+    ) -> Result<u64, String> {
+        let Some(target) = self.target(port, member, act)? else {
+            return Ok(1);
+        };
+        if !self.undo
+            && self.vm.st().strands[&target.id]
+                .plan
+                .native
+                .as_ref()
+                .is_some_and(|m| m.info.abi_version == v6::VERSION)
+        {
+            return scheduler::block_on(self.cross_wait(port, member, args, ret, act));
+        }
+        let Target {
+            ref caller,
+            id,
+            this,
+            entry,
+            ..
+        } = target;
+        let queue = target.queue.clone();
         let Ok(_turn) = (if self.undo {
             queue.enter_cleanup()
         } else {
-            queue.enter_from(&caller, self.branch)
+            queue.enter_from(caller, self.branch)
         }) else {
             return Ok(1);
         };
@@ -117,18 +156,96 @@ impl Call<'_> {
         if act {
             sub.temp = self.vm.heap.clone()
         }
-        if !matches!(sub.invoke(entry, Args::Entry(this, args, ret)), Ok(0)) {
+        if !matches!(
+            scheduler::block_on(sub.drive(
+                entry,
+                Args::Entry(this, args, ret),
+                &mut Chain::default()
+            )),
+            Ok(0)
+        ) {
             return Ok(1);
         }
-        let mut effects = sub.finish()?;
+        let effects = sub.finish()?;
+        self.accept(target, args, ret, effects)
+    }
+
+    pub(super) async fn cross_wait(
+        &mut self,
+        port: usize,
+        member: usize,
+        args: usize,
+        ret: usize,
+        act: bool,
+    ) -> Result<u64, String> {
+        let Some(target) = self.target(port, member, act)? else {
+            return Ok(1);
+        };
+        let queue = target.queue.clone();
+        let Ok(active) = queue.activate() else {
+            if self.undo {
+                return self.cross(port, member, args, ret, act);
+            }
+            return Ok(1);
+        };
+        let vm = Vm::get(&self.vm.inner, target.id)?;
+        let mut sub = self.child(vm);
+        if act {
+            sub.temp = self.vm.heap.clone()
+        }
+        let stop = sub.stop.clone();
+        stop.watch(&active, async {
+            let Ok(mut chain) = Chain::enter(queue, sub.vm.spec.info.stateless, &stop).await else {
+                return Ok(1);
+            };
+            let result = sub
+                .drive(
+                    target.entry,
+                    Args::Entry(target.this, args, ret),
+                    &mut chain,
+                )
+                .await;
+            if result != Ok(0) {
+                sub.rollback().await;
+                return Ok(1);
+            }
+            self.accept(target, args, ret, sub.finish()?)?;
+            Ok(u64::from(stop.stopped()))
+        })
+        .await
+    }
+
+    fn accept(
+        &mut self,
+        target: Target,
+        args: usize,
+        ret: usize,
+        mut effects: Effects,
+    ) -> Result<u64, String> {
+        let Target {
+            id,
+            queue,
+            this,
+            back,
+            ..
+        } = target;
         if let Some(pc) = back {
             let weak = Arc::downgrade(&self.vm.inner);
             let caller_id = self.vm.id;
             let generation = queue.clone();
-            effects.record(move || {
+            effects.record_async(move || async move {
                 let Some(inner) = weak.upgrade() else { return };
-                let run = || -> Result<(), String> {
-                    let _turn = generation.enter_cleanup().map_err(|_| "提供方已停用")?;
+                let run = async {
+                    let _turn = if generation.is_open() {
+                        Some(generation.ticket().await.map_err(|_| "提供方已停止")?)
+                    } else {
+                        None
+                    };
+                    let _cleanup = if _turn.is_none() {
+                        Some(generation.enter_cleanup().map_err(|_| "提供方已停用")?)
+                    } else {
+                        None
+                    };
                     {
                         let st = Locked::new(&inner);
                         let f = st.strands.get(&id).ok_or("提供方已拆出")?;
@@ -138,12 +255,16 @@ impl Call<'_> {
                     }
                     let mut undo = Call::new(Vm::get(&inner, id)?);
                     undo.undo = true;
-                    if undo.invoke(pc, Args::Entry(this, args, ret))? != 0 {
+                    if undo
+                        .drive(pc, Args::Entry(this, args, ret), &mut Chain::default())
+                        .await?
+                        != 0
+                    {
                         return Err("backward 返回非零".into());
                     }
-                    Ok(())
+                    Ok::<(), String>(())
                 };
-                if let Err(e) = run() {
+                if let Err(e) = run.await {
                     if let Ok(caller) = Vm::get(&inner, caller_id) {
                         caller.log(format!("backward 未完成 {e}"))
                     }

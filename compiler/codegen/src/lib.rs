@@ -97,6 +97,10 @@ fn strand_header(unit: &x::Unit) -> Result<&x::Strand> {
 }
 
 fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
+    ensure!(
+        output != Output::V4 || unit.version == x::Version::V0_1,
+        "X1013 XIR 0.2 需要 ABI v6"
+    );
     diagnostics(x::verify(unit))?;
     let image = if output == Output::V4 {
         let strand = strand_header(unit)?;

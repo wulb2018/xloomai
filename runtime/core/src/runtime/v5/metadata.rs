@@ -6,6 +6,8 @@ use std::task::Poll;
 #[derive(Clone, Debug, Default)]
 pub struct ImageInfo {
     pub version: u32,
+    pub abi_version: u32,
+    pub stateless: bool,
     pub state_size: usize,
     pub state_align: usize,
     pub types: String,
@@ -16,11 +18,34 @@ pub struct ImageInfo {
 
 #[derive(Default)]
 pub(crate) struct Metadata {
-    pub(super) info: ImageInfo,
+    pub(crate) info: ImageInfo,
+    pub(super) functions: HashMap<usize, (u32, usize, usize)>,
     pub(super) needs: Vec<String>,
     pub(super) fields: HashMap<(usize, usize), (String, bool)>,
     pub(super) acts: HashSet<(String, String)>,
     pub(super) tools: HashMap<String, (usize, usize)>,
+}
+
+impl Metadata {
+    pub(super) fn layout(&self, pc: usize, role: u32) -> Result<Option<(usize, usize)>, String> {
+        if self.info.abi_version != v6::VERSION {
+            return Ok(None);
+        }
+        match self.functions.get(&pc) {
+            Some(&(r, _, _)) if r == role => Ok(None),
+            Some(&(r, size, align))
+                if matches!(
+                    (role, r),
+                    (v6::ENTRY, v6::STEP_CALL)
+                        | (v6::BRANCH, v6::STEP_BRANCH)
+                        | (v6::THUNK, v6::STEP_BODY)
+                ) =>
+            {
+                Ok(Some((size, align)))
+            }
+            _ => Err("v6 入口不在函数表中或帧用途不符".into()),
+        }
+    }
 }
 
 fn frame(n: usize, align: usize) -> Result<(), String> {
@@ -54,7 +79,8 @@ impl Runtime {
         h: &Header,
         plan: Arc<Plan>,
     ) -> Result<Arc<Plan>, String> {
-        if unsafe { (*desc).abi_version } != abi::VERSION || plan.native.is_some() {
+        let version = unsafe { (*desc).abi_version };
+        if version < abi::VERSION || plan.native.is_some() {
             return Ok(plan);
         }
         let d = unsafe { &lib.table(desc.cast::<abi::Descriptor>(), 1)?[0] };
@@ -66,6 +92,7 @@ impl Runtime {
         let mut m = Metadata {
             info: ImageInfo {
                 version: d.version,
+                abi_version: version,
                 state_size: d.state_size,
                 state_align: d.state_align,
                 types: lib.text(d.types)?,
@@ -77,6 +104,7 @@ impl Runtime {
         let mut interfaces = h.needs.iter();
         let mut membranes = HashSet::new();
         let mut paths = HashSet::new();
+        let mut features = false;
         for r in unsafe { lib.table(d.rows, d.count)? } {
             let key = lib.text(r.key)?;
             let value = lib.text(r.value)?;
@@ -88,6 +116,38 @@ impl Runtime {
                 return Err("v5 扩展表名字或代码地址无效".into());
             }
             match r.kind {
+                v6::FEATURES if version == v6::VERSION => {
+                    if features
+                        || r.flags > 1
+                        || (r.flags == 1 && d.state_size != 0)
+                        || r.entry != 0
+                        || r.apply != 0
+                    {
+                        return Err("v6 无状态标记或状态区无效".into());
+                    }
+                    m.info.stateless = r.flags == 1;
+                    features = true;
+                }
+                v6::FUNCTION if version == v6::VERSION => {
+                    let min = match r.flags {
+                        v6::ENTRY | v6::THUNK | v6::BRANCH => 0,
+                        v6::STEP_CALL => 32,
+                        v6::STEP_BODY => 16,
+                        v6::STEP_BRANCH => 24,
+                        _ => return Err("v6 函数用途无效".into()),
+                    };
+                    if min != 0 {
+                        frame(r.a, r.b)?;
+                    }
+                    if r.entry == 0
+                        || r.apply != 0
+                        || (min == 0 && (r.a != 0 || r.b != 0))
+                        || (min != 0 && (r.a < min || r.b < 8))
+                        || m.functions.insert(r.entry, (r.flags, r.a, r.b)).is_some()
+                    {
+                        return Err("v6 函数表入口或帧无效".into());
+                    }
+                }
                 abi::NEED => {
                     if m.needs.contains(&key) || r.flags > 3 {
                         return Err("v5 依赖重复或标志无效".into());
@@ -196,10 +256,22 @@ impl Runtime {
                         let heap = Heap::new(live.clone());
                         let frame = heap.alloc(size, align);
                         let mut journal = Journal::default();
+                        let mut task = None;
+                        let temp = Heap::new(live.clone());
                         move |cx, w| {
                             let _keep = &heap;
                             let vm = Vm::get(&weak.upgrade().ok_or("宿主已释放")?, cx.id)?;
+                            if vm.spec.info.abi_version == v6::VERSION {
+                                let ptr = frame.clone()?;
+                                let running = task.get_or_insert_with(|| {
+                                    super::steps::ScopeJob::new(vm, entry, ptr, Some(heap.clone()))
+                                });
+                                return running.poll(w).map(|result| {
+                                    result.map(|effects| cx.effects.append(effects))
+                                });
+                            }
                             let mut call = Call::new(vm);
+                            call.temp = temp.clone();
                             call.waker = Some(w.clone());
                             call.journal = std::mem::take(&mut journal);
                             let rc = call.invoke(entry, Args::Step(frame.clone()?))?;
@@ -225,6 +297,17 @@ impl Runtime {
         }
         if interfaces.next().is_some() || !membranes.is_empty() {
             return Err("v5 依赖表不完整".into());
+        }
+        if version == v6::VERSION {
+            if !features {
+                return Err("缺少 v6 特性表".into());
+            }
+            for &(entry, apply) in m.tools.values() {
+                m.layout(entry, v6::ENTRY)?;
+                if apply != 0 {
+                    m.layout(apply, v6::ENTRY)?;
+                }
+            }
         }
         p.native = Some(Arc::new(m));
         Ok(Arc::new(p))

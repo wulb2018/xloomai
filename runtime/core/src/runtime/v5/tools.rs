@@ -25,7 +25,85 @@ impl ToolOutput {
 }
 
 impl Runtime {
-    /// 调用 v5 普通工具或产生草稿。参数及返回槽布局由 image_info 的工具签名和类型表决定。
+    fn v6_tool(&self, id: StrandId) -> Result<Option<(Vm, Arc<CallQueue>)>, String> {
+        let vm = Vm::get(&self.inner, id)?;
+        if vm.spec.info.abi_version != v6::VERSION {
+            return Ok(None);
+        }
+        let queue = {
+            let inner = self.st();
+            let f = inner.strands.get(&id).ok_or("工具已拆出")?;
+            if f.state != State::Active
+                || !f
+                    .native
+                    .as_ref()
+                    .is_some_and(|n| Arc::ptr_eq(&vm.heap, &n.heap))
+            {
+                return Err("工具已停用".into());
+            }
+            f.calls.clone()
+        };
+        Ok(Some((vm, queue)))
+    }
+
+    fn invoke_v6(
+        &self,
+        vm: Vm,
+        queue: Arc<CallQueue>,
+        entry: usize,
+        mut output: ToolOutput,
+    ) -> Result<ToolOutput, String> {
+        let active = queue.activate().map_err(|_| "工具已停用")?;
+        let wake = self.wakeups.clone();
+        let id = vm.id;
+        let result = scheduler::block_on(scheduler::spawn(async move {
+            let mut call = Call::new(vm.clone());
+            call.temp = output._temp.clone();
+            let stop = call.stop.clone();
+            let mut chain = Chain::enter(queue, vm.spec.info.stateless, &stop).await?;
+            let args = Args::Entry(
+                vm.state,
+                output.args.as_ptr() as usize,
+                output.result.as_mut_ptr() as usize,
+            );
+            let result = stop
+                .watch(&active, call.drive(entry, args, &mut chain))
+                .await;
+            if stop.stopped() || result != Ok(0) {
+                call.rollback().await;
+                return Err(result
+                    .err()
+                    .unwrap_or_else(|| "工具调用失败或已取消".to_owned()));
+            }
+            let mut effects = call.finish()?;
+            let mut inner = vm.st();
+            let f = inner.strands.get_mut(&id).unwrap();
+            if effects.next_quiet().is_some() {
+                while let Some((seq, action)) = effects.pop_quiet() {
+                    f.quiet.insert(seq, action);
+                }
+                wake.notify();
+            }
+            if !effects.is_empty() {
+                f.acc.push(Inverse::Host {
+                    scope: None,
+                    effects,
+                })
+            }
+            Ok(output)
+        }));
+        if self
+            .st()
+            .strands
+            .get(&id)
+            .is_some_and(|f| f.faulted.is_some())
+        {
+            self.settle()
+        }
+        result
+    }
+
+    /// 调用 v5/v6 普通工具或产生草稿。参数及返回槽布局由 image_info 的工具签名和类型表决定。
     ///
     /// # Safety
     /// 调用者须按 XIR 第 3 节提供正确的参数记录和返回槽大小。参数内的指针及其可达数据
@@ -37,8 +115,30 @@ impl Runtime {
         args: Vec<u8>,
         size: usize,
     ) -> Result<ToolOutput, String> {
+        if let Some((vm, queue)) = self.v6_tool(id)? {
+            let &(entry, apply) = vm
+                .spec
+                .tools
+                .get(name)
+                .ok_or_else(|| format!("未声明的工具 {name}"))?;
+            let draft = (apply != 0).then(|| Draft {
+                id,
+                generation: queue.clone(),
+                apply,
+            });
+            let output = ToolOutput {
+                args,
+                result: vec![0; size],
+                _temp: Heap::new(vm.heap.live.clone()),
+                draft,
+            };
+            return self.invoke_v6(vm, queue, entry, output);
+        }
         self.execute_with(id, |cx| {
             let vm = Vm::get(&self.inner, id)?;
+            if vm.spec.info.abi_version != abi::VERSION {
+                return Err("工具已换代".into());
+            }
             let &(entry, apply) = vm
                 .spec
                 .tools
@@ -77,6 +177,12 @@ impl Runtime {
     /// 提交只能进入创建草稿的那一代。放弃时直接丢弃 ToolOutput 即可。
     pub fn apply_v5(&self, mut output: ToolOutput) -> Result<(), String> {
         let d = output.draft.take().ok_or("这不是可提交的草稿")?;
+        if let Some((vm, queue)) = self.v6_tool(d.id)? {
+            if !Arc::ptr_eq(&queue, &d.generation) {
+                return Err("工具已换代".into());
+            }
+            return self.invoke_v6(vm, queue, d.apply, output).map(drop);
+        }
         self.execute_with(d.id, |cx| {
             if !Arc::ptr_eq(&self.st().strands[&d.id].calls, &d.generation) {
                 return Err("工具已换代".into());

@@ -1,18 +1,23 @@
 use super::*;
 
 impl Limit {
-    fn over(&self) -> bool {
+    pub(super) fn over(&self) -> bool {
         self.exceeded.load(Ordering::Acquire) || self.budget.remaining_time().is_err()
     }
 }
 
 impl Call<'_> {
-    fn interrupted(&self) -> bool {
-        self.branch.is_some_and(Branch::cancelled) || self.limits.iter().any(|b| b.over())
+    pub(super) fn interrupted(&self) -> bool {
+        self.stop.stopped()
+            || self.branch.is_some_and(Branch::cancelled)
+            || self.limits.iter().any(|b| b.over())
     }
 
-    pub(super) fn operation(&mut self, op: &str, a: &mut abi::Args) -> Result<(), String> {
+    pub(super) fn operation(&mut self, op: &'static str, a: &mut abi::Args) -> Result<(), String> {
         let [x, y, z, w, _, _] = *a;
+        if op.ends_with(".wait") {
+            return self.wait_op(op, a);
+        }
         if self.interrupted() {
             match op {
                 "call" | "act" | "sleep" => {
@@ -31,7 +36,15 @@ impl Call<'_> {
             }
         }
         match op {
-            "state" => a[0] = self.vm.state as u64,
+            "state" => {
+                a[0] = match self.snapshot {
+                    None => self.vm.state as u64,
+                    Some(0) => return Err("分支读取状态时缺少快照".into()),
+                    Some(p) => p as u64,
+                }
+            }
+            "hold" => self.holds = self.holds.checked_add(1).ok_or("hold 深度溢出")?,
+            "hold_end" => self.holds = self.holds.checked_sub(1).ok_or("hold_end 缺少 hold")?,
             "owner_strand" => a[0] = 1,
             "owner_call" => a[0] = 2,
             "owner_new" => {
@@ -109,7 +122,8 @@ impl Call<'_> {
             "charge" => {
                 for b in &self.limits {
                     if b.budget.charge(x).is_err() {
-                        b.exceeded.store(true, Ordering::Release)
+                        b.exceeded.store(true, Ordering::Release);
+                        b.stop.cancel()
                     }
                 }
                 a[0] = u64::from(self.interrupted());
@@ -156,11 +170,12 @@ impl Call<'_> {
 
     fn defer(&mut self, op: &str, entry: usize, env: usize) -> Result<(), String> {
         self.vm.check_code(entry)?;
+        self.vm.spec.layout(entry, v6::THUNK)?;
         let weak = Arc::downgrade(&self.vm.inner);
         let id = self.vm.id;
         let generation = Arc::downgrade(&self.vm.heap);
         let undo = op == "undo";
-        let run = move || {
+        let run = move || async move {
             let mut effects = Effects::default();
             if let Some(inner) = weak.upgrade() {
                 if let Ok(vm) = Vm::get(&inner, id) {
@@ -169,7 +184,10 @@ impl Call<'_> {
                     }
                     let mut call = Call::new(vm.clone());
                     call.undo = undo;
-                    match call.invoke(entry, Args::Step(env)) {
+                    match call
+                        .drive(entry, Args::Step(env), &mut Chain::default())
+                        .await
+                    {
                         Ok(0) => match call.finish() {
                             Ok(done) => effects = done,
                             Err(e) => vm.fault(e),
@@ -182,10 +200,12 @@ impl Call<'_> {
             effects
         };
         if undo {
-            self.journal.effects.record(move || drop(run()))
+            self.journal
+                .effects
+                .record_async(move || async move { run().await.unwind().await })
         } else {
             self.journal.effects.after_quiet(move || {
-                let effects = run();
+                let effects = scheduler::block_on(run());
                 move || drop(effects)
             })
         }
@@ -197,19 +217,20 @@ impl Call<'_> {
             return Err("预算无效".into());
         }
         self.vm.check_code(func)?;
+        let mut sub = self.child(self.vm.clone());
         let limit = Arc::new(Limit {
+            stop: sub.stop.clone(),
             budget: Budget::new(
                 u64::try_from(tokens).ok(),
                 u64::try_from(nanos).ok().map(Duration::from_nanos),
             ),
             exceeded: AtomicBool::new(false),
         });
-        let mut sub = self.child(self.vm.clone());
         sub.limits.push(limit.clone());
         if limit.over() {
             return Ok(1);
         }
-        let result = sub.invoke(func, Args::Step(env));
+        let result = scheduler::block_on(sub.drive(func, Args::Step(env), &mut Chain::default()));
         if !sub.cancelled {
             if let Err(e) = result {
                 return Err(e);
@@ -236,6 +257,20 @@ impl Call<'_> {
         env: usize,
     ) -> Result<u64, String> {
         self.vm.check_code(entry)?;
+        if self.vm.spec.info.abi_version == v6::VERSION {
+            // 同步分支不交还执行权，状态区在整个块期间稳定。
+            return scheduler::block_on(self.group_wait(
+                steps::Group {
+                    count: n,
+                    limit,
+                    entry,
+                    env,
+                    snapshot: self.vm.state,
+                },
+                &mut Chain::default(),
+                true,
+            ));
+        }
         if n > isize::MAX as usize || limit > isize::MAX as usize {
             return Err("分支数量或并行上限无效".into());
         }
@@ -257,7 +292,11 @@ impl Call<'_> {
                         limits: limits.clone(),
                         ..Call::new(vm.clone())
                     };
-                    let status = sub.invoke(entry, Args::Branch(env, i as u64));
+                    let status = scheduler::block_on(sub.drive(
+                        entry,
+                        Args::Branch(env, i as u64),
+                        &mut Chain::default(),
+                    ));
                     let cancelled = sub.cancelled;
                     match status {
                         Ok(rc @ (0 | 1)) => {

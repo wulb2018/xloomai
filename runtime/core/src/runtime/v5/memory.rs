@@ -2,7 +2,7 @@
 use super::*;
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 
-struct Block {
+pub(super) struct Block {
     addr: usize,
     layout: Layout,
     live: Arc<AtomicUsize>,
@@ -17,12 +17,14 @@ impl Drop for Block {
 pub(super) struct Heap {
     pub live: Arc<AtomicUsize>,
     blocks: Mutex<HashMap<usize, Block>>,
+    pub(super) generations: x_execution::Generations<Block>,
 }
 impl Heap {
     pub fn new(live: Arc<AtomicUsize>) -> Arc<Self> {
         Arc::new(Self {
             live,
             blocks: Mutex::default(),
+            generations: Default::default(),
         })
     }
     pub fn alloc(&self, size: usize, align: usize) -> Result<usize, String> {
@@ -43,8 +45,14 @@ impl Heap {
         Ok(addr)
     }
     pub fn free(&self, addr: usize) -> Result<(), String> {
-        if addr != 0 && self.blocks.lock().unwrap().remove(&addr).is_none() {
-            return Err("释放的值不属于该主人".into());
+        if addr != 0 {
+            let old = self
+                .blocks
+                .lock()
+                .unwrap()
+                .remove(&addr)
+                .ok_or("释放的值不属于该主人")?;
+            self.generations.retire(old);
         }
         Ok(())
     }

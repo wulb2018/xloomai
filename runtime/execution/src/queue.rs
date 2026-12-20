@@ -1,10 +1,13 @@
 use crate::Branch;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Condvar, Mutex, Weak,
 };
 use std::task::Waker;
+use std::task::{Context, Poll};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueError {
@@ -28,6 +31,10 @@ struct State {
     issued: u64,
     serving: u64,
     running: bool,
+    next_id: u64,
+    cleanup: Vec<Waker>,
+    active: BTreeMap<u64, Option<Waker>>,
+    waiting: BTreeMap<u64, Waker>,
     abandoned: BTreeSet<u64>,
     on_idle: Option<Waker>,
     providers: Vec<Weak<CallQueue>>,
@@ -35,7 +42,9 @@ struct State {
 
 impl State {
     fn busy(&self) -> bool {
-        self.running || (self.phase == Phase::Open && self.issued != self.serving)
+        self.running
+            || !self.active.is_empty()
+            || (self.phase == Phase::Open && self.issued != self.serving)
     }
 
     fn skip_cancelled(&mut self) {
@@ -100,7 +109,7 @@ impl CallQueue {
     /// 静止点动作不排队。若有其他调用抢先到达，留到下次推进。
     pub fn enter_if_idle(&self) -> Option<Turn<'_>> {
         let mut s = self.state.lock().unwrap();
-        if s.phase != Phase::Open || s.running || s.issued != s.serving {
+        if s.phase != Phase::Open || s.busy() {
             return None;
         }
         s.issued = s.issued.wrapping_add(1);
@@ -210,7 +219,11 @@ impl CallQueue {
 
     pub fn wait_idle(&self) {
         let s = self.state.lock().unwrap();
-        drop(self.changed.wait_while(s, |s| s.running).unwrap());
+        drop(
+            self.changed
+                .wait_while(s, |s| s.running || !s.active.is_empty())
+                .unwrap(),
+        );
     }
 }
 
@@ -219,7 +232,7 @@ impl Turn<'_> {
         let mut s = self.0.state.lock().unwrap();
         if s.phase == Phase::Open {
             s.phase = Phase::Poisoned;
-            self.0.changed.notify_all();
+            self.0.notify_waiters(s);
         }
     }
 }
@@ -246,11 +259,135 @@ impl CallQueue {
     }
 
     fn notify_waiters(&self, mut s: std::sync::MutexGuard<'_, State>) {
+        let mut ready = Vec::new();
+        if s.phase != Phase::Open {
+            ready.extend(std::mem::take(&mut s.waiting).into_values());
+            if !s.running {
+                ready.append(&mut s.cleanup)
+            }
+            ready.extend(s.active.values_mut().filter_map(Option::take));
+        } else if !s.running {
+            let ticket = s.serving;
+            if let Some(w) = s.waiting.remove(&ticket) {
+                ready.push(w)
+            }
+        }
         let notify = if s.busy() { None } else { s.on_idle.take() };
         drop(s);
         self.changed.notify_all();
+        for w in ready {
+            w.wake()
+        }
         if let Some(waker) = notify {
             waker.wake();
+        }
+    }
+}
+/// 生命周期登记独立于执行权。即使挂起或无状态，拆出也必须等待登记撤销。
+pub struct Activation {
+    queue: Arc<CallQueue>,
+    id: u64,
+}
+impl Activation {
+    pub fn closing(&self, w: &Waker) -> bool {
+        let mut s = self.queue.state.lock().unwrap();
+        if s.phase != Phase::Open {
+            return true;
+        }
+        s.active.insert(self.id, Some(w.clone()));
+        false
+    }
+}
+impl Drop for Activation {
+    fn drop(&mut self) {
+        let mut s = self.queue.state.lock().unwrap();
+        s.active.remove(&self.id);
+        self.queue.notify_waiters(s)
+    }
+}
+impl CallQueue {
+    pub fn activate(self: &Arc<Self>) -> Result<Activation, QueueError> {
+        let mut s = self.state.lock().unwrap();
+        if s.phase != Phase::Open {
+            return Err(QueueError::Unavailable);
+        }
+        let id = s.next_id;
+        s.next_id += 1;
+        s.active.insert(id, None);
+        Ok(Activation {
+            queue: self.clone(),
+            id,
+        })
+    }
+    /// 已登记激活在挂起时被拆出。等执行中的调用离开，再独占执行其撤销。
+    /// 不允许新调用以此入口绕过关闭。
+    pub async fn resume(self: &Arc<Self>) -> Result<OwnedTurn, QueueError> {
+        match self.ticket().await {
+            Ok(turn) => Ok(turn),
+            Err(e) => {
+                std::future::poll_fn(|cx| {
+                    let mut s = self.state.lock().unwrap();
+                    if !matches!(s.phase, Phase::Closed | Phase::Poisoned) || s.active.is_empty() {
+                        return Poll::Ready(Err(e));
+                    }
+                    if !s.running {
+                        s.running = true;
+                        return Poll::Ready(Ok(OwnedTurn(self.clone())));
+                    }
+                    if !s.cleanup.iter().any(|w| w.will_wake(cx.waker())) {
+                        s.cleanup.push(cx.waker().clone())
+                    }
+                    Poll::Pending
+                })
+                .await
+            }
+        }
+    }
+    pub fn ticket(self: &Arc<Self>) -> Ticket {
+        Ticket {
+            queue: self.clone(),
+            number: None,
+        }
+    }
+}
+pub struct Ticket {
+    queue: Arc<CallQueue>,
+    number: Option<u64>,
+}
+impl Future for Ticket {
+    type Output = Result<OwnedTurn, QueueError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let mut s = this.queue.state.lock().unwrap();
+        if s.phase != Phase::Open {
+            return Poll::Ready(Err(QueueError::Unavailable));
+        }
+        let n = *this.number.get_or_insert_with(|| {
+            let next = s.issued;
+            s.issued = s.issued.wrapping_add(1);
+            next
+        });
+        if n == s.serving && !s.running {
+            s.waiting.remove(&n);
+            this.number = None;
+            s.running = true;
+            Poll::Ready(Ok(OwnedTurn(this.queue.clone())))
+        } else {
+            s.waiting.insert(n, cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if let Some(n) = self.number {
+            let mut s = self.queue.state.lock().unwrap();
+            s.waiting.remove(&n);
+            if s.phase == Phase::Open {
+                s.abandoned.insert(n);
+                s.skip_cancelled();
+                self.queue.notify_waiters(s);
+            }
         }
     }
 }

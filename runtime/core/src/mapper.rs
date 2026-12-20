@@ -326,17 +326,22 @@ impl MappedImage {
             return Err("x_strand_v0 返回的描述不在镜像内".into());
         }
         let version = unsafe { (*desc).abi_version };
-        if version != ABI_VERSION && version != x_abi::v5::VERSION {
-            return Err(format!("ABI 版本不符：线 {version}，运行时支持 v4 和 v5"));
+        if !matches!(
+            version,
+            ABI_VERSION | x_abi::v5::VERSION | x_abi::v6::VERSION
+        ) {
+            return Err(format!(
+                "ABI 版本不符：线 {version}，运行时支持 v4、v5 和 v6"
+            ));
         }
         // 先以整数检查地址。空指针本身就不能解释成 Rust 的函数指针。
-        if version == x_abi::v5::VERSION
+        if version >= x_abi::v5::VERSION
             && (desc as usize)
                 .wrapping_sub(lo)
                 .checked_add(std::mem::size_of::<x_abi::v5::Descriptor>())
                 .is_none_or(|end| end > size)
         {
-            return Err("ABI v5 描述符超出镜像".into());
+            return Err("ABI v5/v6 描述符超出镜像".into());
         }
         let activate = unsafe { std::ptr::addr_of!((*desc).activate).cast::<usize>().read() };
         if !img.executable(activate) {

@@ -13,6 +13,7 @@
 #![no_std]
 
 pub mod v5;
+pub mod v6;
 
 use core::ffi::c_void;
 

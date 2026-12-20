@@ -29,7 +29,9 @@ pub(super) struct Running {
     index: usize,
     body: ScopeBody,
     signal: Arc<Signal>,
-    _turn: OwnedTurn,
+    _turn: Option<OwnedTurn>,
+    temporary: Owner,
+    _reader: x_execution::ReadGuard,
 }
 
 impl Inner {
@@ -138,6 +140,23 @@ impl Runtime {
         scope: Option<usize>,
         body: impl FnOnce(&mut Context<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
+        self.run_context_in(
+            id,
+            providers,
+            scope,
+            &mut Owner::new(self.live_region_bytes.clone()),
+            body,
+        )
+    }
+
+    fn run_context_in<T, E>(
+        &self,
+        id: StrandId,
+        providers: &[StrandId],
+        scope: Option<usize>,
+        temporary: &mut Owner,
+        body: impl FnOnce(&mut Context<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
         let (plan, memory, ports, weaving) = {
             let inner = self.st();
             let f = &inner.strands[&id];
@@ -185,7 +204,7 @@ impl Runtime {
             plan: &plan,
             drift,
             memory: &mut memory.lock().unwrap(),
-            temporary: &mut Owner::new(self.live_region_bytes.clone()),
+            temporary,
             weaving,
             ports: &ports,
             failure: &mut failure,
@@ -205,14 +224,20 @@ impl Runtime {
                 self.wakeups.notify();
             }
             let acc = &mut f.acc;
-            // 挂起时仍持有执行权，后续步骤与第一步共用一个撤销点。
-            match acc.last_mut() {
-                Some(Inverse::Host {
-                    scope: last,
-                    effects: previous,
-                }) if scope.is_some() && *last == scope => previous.append(effects),
-                _ if !effects.is_empty() => acc.push(Inverse::Host { scope, effects }),
-                _ => {}
+            // v6 的 during 挂起时工具也能登记效应，作用域的撤销点未必还在栈顶。
+            let prior = scope.and_then(|index| {
+                acc.iter_mut().rev().find_map(|inv| match inv {
+                    Inverse::Host {
+                        scope: Some(i),
+                        effects,
+                    } if *i == index => Some(effects),
+                    _ => None,
+                })
+            });
+            if let Some(previous) = prior {
+                previous.append(effects)
+            } else {
+                acc.push(Inverse::Host { scope, effects })
             }
         }
         result
@@ -230,12 +255,24 @@ impl Runtime {
     }
 
     pub(super) fn enter_scope(&self, id: StrandId, index: usize, providers: Vec<StrandId>) {
-        let (calls, scope) = {
+        let (calls, scope, asynchronous, memory) = {
             let inner = self.st();
             let f = &inner.strands[&id];
-            (f.calls.clone(), f.plan.during[index].clone())
+            (
+                f.calls.clone(),
+                f.plan.during[index].clone(),
+                f.plan
+                    .native
+                    .as_ref()
+                    .is_some_and(|m| m.info.abi_version == x_abi::v6::VERSION),
+                f.memory.clone(),
+            )
         };
-        let Ok(turn) = calls.enter_owned() else {
+        let turn = if asynchronous {
+            None
+        } else if let Ok(turn) = calls.enter_owned() {
+            Some(turn)
+        } else {
             self.fail_host(id, "during 无法进入调用队列".into());
             return;
         };
@@ -254,7 +291,21 @@ impl Runtime {
                 entered: true,
             });
         }
-        self.poll_scope(id, index, body, turn);
+        let reader = memory.lock().unwrap().activation();
+        self.poll_scope(
+            id,
+            Running {
+                index,
+                body,
+                _turn: turn,
+                temporary: Owner::new(self.live_region_bytes.clone()),
+                _reader: reader,
+                signal: Arc::new(Signal {
+                    ready: AtomicBool::new(false),
+                    wakeups: Arc::downgrade(&self.wakeups),
+                }),
+            },
+        );
     }
 
     pub(super) fn resume_scope(&self, id: StrandId) {
@@ -266,19 +317,19 @@ impl Runtime {
             .running
             .take()
             .unwrap();
-        self.poll_scope(id, running.index, running.body, running._turn);
+        self.poll_scope(id, running);
     }
 
-    fn poll_scope(&self, id: StrandId, index: usize, mut body: ScopeBody, turn: OwnedTurn) {
+    fn poll_scope(&self, id: StrandId, mut running: Running) {
+        let index = running.index;
         let providers = self.st().strands[&id].bindings[&index].clone();
-        let signal = Arc::new(Signal {
-            ready: AtomicBool::new(false),
-            wakeups: Arc::downgrade(&self.wakeups),
-        });
-        let waker = Waker::from(signal.clone());
-        let step = self.run_context(id, &providers, Some(index), |cx| match body(cx, &waker) {
-            Poll::Ready(result) => result.map(|()| true),
-            Poll::Pending => Ok(false),
+        running.signal.ready.store(false, Ordering::Release);
+        let waker = Waker::from(running.signal.clone());
+        let step = self.run_context_in(id, &providers, Some(index), &mut running.temporary, |cx| {
+            match (running.body)(cx, &waker) {
+                Poll::Ready(result) => result.map(|()| true),
+                Poll::Pending => Ok(false),
+            }
         });
         match step {
             Err(msg) => self.fail_host(id, msg),
@@ -287,12 +338,7 @@ impl Runtime {
                 let mut inner = self.st();
                 let f = inner.strands.get_mut(&id).unwrap();
                 if f.faulted.is_none() {
-                    f.running = Some(Running {
-                        index,
-                        body,
-                        signal,
-                        _turn: turn,
-                    });
+                    f.running = Some(running);
                 }
             }
         }
@@ -303,12 +349,19 @@ impl Runtime {
             let mut inner = self.st();
             let f = inner.strands.get_mut(&id).unwrap();
             let interrupted = f.running.take_if(|running| running.index == index);
-            (f.calls.clone(), interrupted, f.running.is_some())
+            (
+                f.calls.clone(),
+                interrupted,
+                f.running.as_ref().is_some_and(|r| r._turn.is_some()),
+            )
         };
         // 若另一条件块暂时挂起，编排线程已经独占此线，只撤回失效的部分。
-        let _turn = if let Some(running) = interrupted {
-            drop(running.body);
-            Some(running._turn)
+        let held = interrupted.and_then(|r| {
+            drop(r.body);
+            r._turn
+        });
+        let _turn = if held.is_some() {
+            held
         } else if busy {
             None
         } else {

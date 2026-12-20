@@ -2,8 +2,11 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::task::Waker;
-use x_abi::v5 as abi;
+use x_abi::{v5 as abi, v6};
 use x_execution::{Branch, Budget, GroupError};
+mod steps;
+use steps::{Chain, Stop, Waiting};
+use x_execution::scheduler;
 mod memory;
 mod metadata;
 mod operations;
@@ -22,6 +25,8 @@ pub(super) struct Instance {
     owners: Owners,
     ports: HashMap<String, Vec<usize>>,
     pub(super) pending: Journal,
+    temporary: Option<Arc<Heap>>,
+    pub(super) task: Option<steps::ScopeJob>,
 }
 impl Instance {
     pub(super) fn new(spec: &Metadata, live: Arc<AtomicUsize>) -> Result<Self, String> {
@@ -33,6 +38,8 @@ impl Instance {
             ports: HashMap::new(),
             owners: Default::default(),
             pending: Default::default(),
+            temporary: None,
+            task: None,
         })
     }
 }
@@ -133,6 +140,7 @@ impl Vm {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Args {
     Step(usize),
     Entry(usize, usize, usize),
@@ -141,6 +149,7 @@ enum Args {
 struct Limit {
     budget: Budget,
     exceeded: AtomicBool,
+    stop: Stop,
 }
 struct Call<'a> {
     vm: Vm,
@@ -154,6 +163,13 @@ struct Call<'a> {
     report: Option<String>,
     error: Option<String>,
     undo: bool,
+    stop: Stop,
+    waiting: Option<Waiting>,
+    holds: usize,
+    inherited: bool,
+    snapshot: Option<usize>,
+    group: Option<Arc<Mutex<Effects>>>,
+    _reader: Option<x_execution::Reader<memory::Block>>,
 }
 
 thread_local! {
@@ -164,6 +180,13 @@ thread_local! {
 impl<'a> Call<'a> {
     fn new(vm: Vm) -> Self {
         Self {
+            _reader: (vm.spec.info.abi_version == v6::VERSION).then(|| vm.heap.generations.enter()),
+            stop: Stop::default(),
+            waiting: None,
+            holds: 0,
+            inherited: false,
+            snapshot: None,
+            group: None,
             temp: Heap::new(vm.heap.live.clone()),
             vm,
             journal: Default::default(),
@@ -182,6 +205,12 @@ impl<'a> Call<'a> {
             temp: self.temp.clone(),
             limits: self.limits.clone(),
             branch: self.branch,
+            stop: self.stop.child(),
+            snapshot: if self.vm.id == vm.id {
+                self.snapshot
+            } else {
+                None
+            },
             undo: self.undo,
             ..Self::new(vm)
         }
@@ -190,12 +219,21 @@ impl<'a> Call<'a> {
     // pay、trial 和跨线子调用各自保留独立撤销点，成功时才合并。
     fn publish_branch(&mut self) {
         if self.branch_root && self.journal.trials.is_empty() && !self.journal.effects.is_empty() {
+            if let Some(group) = &self.group {
+                group
+                    .lock()
+                    .unwrap()
+                    .append(std::mem::take(&mut self.journal.effects));
+            }
             if let Some(branch) = self.branch {
                 branch.append(std::mem::take(&mut self.journal.effects));
             }
         }
     }
     fn finish(mut self) -> Result<Effects, String> {
+        if self.holds != 0 {
+            return Err("调用返回时仍有未结束的 hold".into());
+        }
         if !self.journal.trials.is_empty() {
             return Err("调用返回时仍有未结束的 trial".into());
         }
@@ -244,7 +282,8 @@ extern "C" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -> i3
     // 不从线内存读取上下文。传入参数先复制，防止跨越嵌套调用持有线内存借用。
     let call = unsafe { &mut *(ctx as *mut Call<'_>) };
     let r = (|| {
-        let op = *abi::OPS.get(op as usize).ok_or("未定义的宿主操作")?;
+        let op =
+            v6::operation(call.vm.spec.info.abi_version, op as usize).ok_or("未定义的宿主操作")?;
         if buf.is_null() || !buf.is_aligned() {
             return Err("宿主参数地址无效".into());
         }
@@ -277,28 +316,24 @@ impl Runtime {
         let Ok(vm) = Vm::get(&self.inner, id) else {
             return (ERR_FAULT, Some(id));
         };
+        if vm.spec.info.abi_version == v6::VERSION {
+            return self.run_v6_step(vm, entry, frame);
+        }
         let mut call = Call::new(vm);
-        call.journal = std::mem::take(
-            &mut self
-                .st()
-                .strands
-                .get_mut(&id)
-                .unwrap()
-                .native
-                .as_mut()
-                .unwrap()
-                .pending,
-        );
+        {
+            let mut st = self.st();
+            let native = st.strands.get_mut(&id).unwrap().native.as_mut().unwrap();
+            if let Some(heap) = native.temporary.take() {
+                call.temp = heap
+            }
+            call.journal = std::mem::take(&mut native.pending);
+        }
         match call.invoke(entry, Args::Step(frame)) {
             Ok(rc @ (PENDING | YIELD)) => {
-                self.st()
-                    .strands
-                    .get_mut(&id)
-                    .unwrap()
-                    .native
-                    .as_mut()
-                    .unwrap()
-                    .pending = call.journal;
+                let mut st = self.st();
+                let native = st.strands.get_mut(&id).unwrap().native.as_mut().unwrap();
+                native.temporary = Some(call.temp);
+                native.pending = call.journal;
                 (rc, None)
             }
             Ok(DONE) => match call.finish() {

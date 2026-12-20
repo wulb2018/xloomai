@@ -1015,7 +1015,7 @@ impl Runtime {
             .unwrap()
             .native
             .as_mut()
-            .map(|v| std::mem::take(&mut v.pending));
+            .map(|v| (v.task.take(), std::mem::take(&mut v.pending)));
         drop(pending);
         let (acc, quiet) = {
             let mut inner = self.st();
@@ -1152,7 +1152,7 @@ impl Runtime {
             let f = &inner.strands[&id];
             (f.desc, f.frame)
         };
-        if unsafe { (*desc).abi_version } == x_abi::v5::VERSION {
+        if unsafe { (*desc).abi_version } >= x_abi::v5::VERSION {
             return self.run_v5_step(id, unsafe { (*desc).activate as usize }, frame as usize);
         }
         let mut actx = ActCtx {

@@ -115,7 +115,12 @@ impl Strand<'_> {
         let mut b = Blob::default();
         if let Some(e) = ext {
             b.table::<v5::Descriptor>(1)?;
-            b.u32(offset_of!(StrandDesc, abi_version), v5::VERSION);
+            let version = if e.rows.iter().any(|r| r.kind == abi::v6::FEATURES) {
+                abi::v6::VERSION
+            } else {
+                v5::VERSION
+            };
+            b.u32(offset_of!(StrandDesc, abi_version), version);
             b.u32(offset_of!(v5::Descriptor, version), e.version);
             b.word(offset_of!(v5::Descriptor, state_size), e.state_size);
             b.word(offset_of!(v5::Descriptor, state_align), e.state_align);

@@ -9,7 +9,7 @@ use x_runtime::{Event, Runtime, State, StrandId};
 
 const USAGE: &str = "用法：xhost [--wait-ms 毫秒] <线.xs> ... [操作 ...]
 按出现顺序织入可信的 Windows x64 镜像，编号从 1 开始。操作可以和镜像交错。
-  --tools                 列出当前 ABI v5 工具
+  --tools                 列出当前 ABI v5/v6 工具
   --call 编号.工具[=整数]  调用零参数或单 I64 参数、返回 I64 的普通工具
   --remove 编号            拆出该线，其他编号保持原样
   --replace 编号 线.xs     事务式换线，沿用编号
@@ -125,7 +125,7 @@ fn main() -> ExitCode {
 }
 
 fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i64, String> {
-    let info = rt.image_info(id).ok_or("该线没有 v5 工具表")?;
+    let info = rt.image_info(id).ok_or("该线没有 v5/v6 工具表")?;
     let sig = info
         .tools
         .get(name)

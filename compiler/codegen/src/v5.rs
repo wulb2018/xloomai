@@ -5,6 +5,38 @@ use x_link::{Extension, Row};
 
 pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Extension> {
     let mut rows = vec![];
+    if u.version == x::Version::V0_2 {
+        use x_abi::v6;
+        rows.push(Row {
+            kind: v6::FEATURES,
+            key: "v6".into(),
+            flags: u32::from(s.stateless),
+            ..Row::default()
+        });
+        for f in &u.funcs {
+            let flags = match f.kind {
+                x::FuncKind::Entry => v6::ENTRY,
+                x::FuncKind::Branch => v6::BRANCH,
+                x::FuncKind::Thunk => v6::THUNK,
+                kind => match kind.step_use() {
+                    Some(x::StepUse::Call) => v6::STEP_CALL,
+                    Some(x::StepUse::Branch) => v6::STEP_BRANCH,
+                    Some(x::StepUse::Body) => v6::STEP_BODY,
+                    _ => continue,
+                },
+            };
+            let layout = f.kind.step_frame().unwrap_or_default();
+            rows.push(Row {
+                kind: v6::FUNCTION,
+                key: f.name.clone(),
+                flags,
+                a: layout.size.try_into()?,
+                b: layout.align.try_into()?,
+                entry: Some(ids.funcs[f.name.as_str()]),
+                ..Row::default()
+            });
+        }
+    }
     for n in &s.needs {
         rows.push(Row {
             kind: NEED,
@@ -82,6 +114,7 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
     }
     // 复用前端的规范类型表，镜像中不携带函数源码。
     let types = x::print(&x::Unit {
+        version: u.version,
         name: u.name.clone(),
         library: true,
         types: u.types.clone(),
@@ -104,10 +137,7 @@ pub(super) fn dispatch(
     operands: &[Value],
     results: &[MType],
 ) -> Result<Vec<Value>> {
-    let opcode = OPS
-        .iter()
-        .position(|n| *n == op)
-        .with_context(|| format!("未知宿主操作 {op}"))?;
+    let opcode = x_abi::v6::opcode(op).with_context(|| format!("未知宿主操作 {op}"))?;
     ensure!(operands.len() <= 6 && results.len() <= 2, "ABI v5 参数过多");
     let flags = MemFlags::new();
     let buf = lower::slot(b, std::mem::size_of::<Args>() as u64, 8)?;

@@ -46,7 +46,7 @@ cargo build -p x -p xhost
 | 替换为 DoubleCounter | 消费方撤回旧预置并重新绑定。新计数器从零开始，预置翻倍，读取得 2000 |
 | 增加 3，随后拆出 Bumper | 增加后得到 2006。拆出撤回预置，最后读取得 6 |
 
-编号按命令行织入顺序从 1 开始，和事件里的运行时 id 分开。换线沿用原编号，拆出后不再分配该编号。镜像和操作可交错出现。`--tools` 列出仍在场的 ABI v5 镜像声明的工具。`--call 编号.工具[=整数]` 只接受返回 I64 的零参数或单 I64 参数普通工具。更复杂的参数、草稿和提交见 [Relight 宿主示例](core/examples/relight.rs)。参数、镜像或调用失败后仍会清理已织入的线。
+编号按命令行织入顺序从 1 开始，和事件里的运行时 id 分开。换线沿用原编号，拆出后不再分配该编号。镜像和操作可交错出现。`--tools` 列出仍在场的 ABI v5/v6 镜像声明的工具。`--call 编号.工具[=整数]` 只接受返回 I64 的零参数或单 I64 参数普通工具。更复杂的参数、草稿和提交见 [Relight 宿主示例](core/examples/relight.rs)。参数、镜像或调用失败后仍会清理已织入的线。
 
 | 退出码 | 含义 |
 |---|---|
@@ -65,7 +65,7 @@ cargo build -p x -p xhost
 
 ## R2 已接入的宿主机制
 
-- 每次激活使用独立的 FIFO 队列。同一根线的工具、草稿、提交及 `Runtime::execute` 串行执行。织入期间的工具只保留名字，激活成功才可见。拆出时关闭队列，唤醒并拒绝尚未执行的调用，等待当前调用结束后才撤销效应。不同线可以并行。R1 参考镜像通过接口函数指针直接调用其他线的代码时仍需自行同步。
+- R2 的每代实例使用独立的 FIFO 队列。同一根线的工具、草稿、提交及 `Runtime::execute` 串行执行。织入期间的工具只保留名字，激活成功才可见。拆出时关闭队列，唤醒并拒绝尚未执行的调用，等待当前调用结束后才撤销效应。不同线可以并行。R1 参考镜像通过接口函数指针直接调用其他线的代码时仍需自行同步。
 - `Runtime::execute(id, body)` 的外层错误表示执行权不可用。内层由宿主回调返回，失败时撤回本次效应，成功后由该线持有，拆出时逆序执行。回调和逆操作必须避免同步调用本线、构成调用环或进行生命周期编排。
 - `Effects::trial` 可以嵌套。子块成功时把撤销操作并入父块，失败时只撤销子块。用 `record` 登记宿主的逆操作或补偿，闭包必须可跨线程持有且不依赖临时借用。
 - `Effects::together(count, limit, run)` 按源序号返回结果。固定字段由调用方对应序号，列表分支按输入下标排列。分支返回的普通错误值放在 `Ok(Err(...))` 中，外层 `Err` 表示向外传播，停止领取新项，唤醒 `Branch::wait`，等待执行中的分支退出，再撤回本组效应。短操作用 `Branch::effect` 将生效与逆操作登记串行化。阻塞 I/O 需调用方配合取消。
@@ -89,17 +89,33 @@ cargo build -p x -p xhost
 - `Runtime::execute_with` 提供调用上下文。通过 `cx.provider(key)` 取得当前可见的提供方，`Provider::call` 和 `call_in` 在其队列内执行宿主闭包。调用方负责把逆操作记入自己的账本。分支内用 `call_in`，取消时会唤醒排队的分支。执行中的分支在等待点用 `Branch::wait` 或 `cancelled` 检查取消。
 - `Context::together` 接受动态有符号 limit。非正值或 `Branch::fail` 会让整根线断线，并记录 Fault 事件。单独使用 `Effects::together` 时没有所属线，调用方负责处理返回的 GroupError。宿主调用 `fail` 后应立即退出当前回调。
 - 在调用中用 `Effects::after_quiet` 或 `Branch::after_quiet` 登记动作。编排线程用 `settle` 推进一次，或用 `run_until(timeout, |rt| !rt.has_pending())` 持续等待。未决事务、未完成的激活和忙碌队列会推迟执行。队列空闲时会唤醒编排线程。未执行的动作随失败的块或被拆出的线丢弃。静止时按跨线登记序号执行，返回的补偿在实际执行时记入本线账本。
-- `cx.temporary` 随调用结束释放，`cx.memory` 属于本次激活。用 `Owner::block` 为每个块或循环轮次创建临时主人。通过 `copy` 得到值句柄，`replace` 和 `remove` 立即回收旧值。错误主人或失效句柄不能读取、修改已有值。`live_region_bytes` 合计原生内存区与这些主人持有的数据字节。
+- `cx.temporary` 随调用结束释放，`cx.memory` 属于本次激活。用 `Owner::block` 为每个块或循环轮次创建临时主人。通过 `copy` 得到值句柄，`replace` 和 `remove` 立即更新可见值。由 `Owner::activation()` 登记的旧读者全部离开后才回收旧内存。错误主人或失效句柄不能读取、修改已有值。`live_region_bytes` 合计原生内存区与这些主人持有的数据字节。
 
 ## C1 生成的 ABI v5 镜像
 
 [后端运行说明](../compiler/codegen/README.md)给出了编译和织入命令。Linux / WSL 可运行 `cargo build -p x_abi -p x_execution -p x_native -p x_codegen` 并交叉生成 PE，执行镜像仍需 Windows x64。
 
 - v4 头部、HostApi 和 Rust 参考镜像保持原约定。v5 沿用头部前缀，加载器先检查版本和对应的描述符范围。宿主通过 `Runtime::image_info` 返回复制出的类型、工具签名和膜信息。两种 ABI 的接口调用不能混用。
-- v5 的分步激活、during、工具和跨线入口各用自己的调用上下文。帧和线主人跨步保留，每一步重新建立调用主人。子调用的返回值和并行分支结果共享调用方的临时主人，act 的持久返回值由调用方的线主人保存。拆出先等在途调用，再撤销、释放内存并卸载。
+- v5 的分步激活、during、工具和跨线入口各用自己的调用上下文。帧、线主人和调用主人在挂起期间都保留。子调用的返回值和并行分支结果共享调用方的临时主人，act 的持久返回值由调用方的线主人保存。拆出先等在途调用，再撤销、释放内存并卸载。
 - `Runtime::invoke_tool_v5` 是面向可信宿主的 unsafe 参数记录接口。传入参数、结果大小及嵌套指针必须符合 XIR 第 3 节。普通结果在 `ToolOutput` 有效期内读取。草稿保留原始参数和临时主人，`apply_v5` 消耗草稿并核对代际。原有的 v4 整数工具目录仍独立使用。
 - `Plan::input` 绑定只读输入，`Plan::write` 绑定写占用，按 `依赖键.字段名` 匹配。示例使用进程内字段，暂支持固定宽度标量。共享内存映射和 SDK 属于 M6。
 - 预算计时使用单调时钟。原生适配器可通过 `charge` 把实际 token 用量扣到每一层 pay。示例的本地服务没有模型账单。取消和超时在等待点、调用边界协作处理，无法抢占任意原生计算。
+
+## W1 可等待的调用
+
+`x build --xir 0.2` 生成 ABI v6 镜像。宿主继续通过 `invoke_tool_v5` 和 `apply_v5` 调用，`image_info` 的 `abi_version` 和 `stateless` 可区分版本与执行方式。v5 的同步入口仍可能阻塞。v6 的普通等待在真正挂起时交还执行权，就绪后重新排队。`hold`、`trial` 和撤销期间保留执行权。YIELD 只让出工作线程。无状态线跳过串行队列，仍登记在途调用。
+
+启动时先执行至首次等待。Rust 宿主可用 `run_until` 推进织入和条件变化。`xhost --wait-ms` 仍会在调用前等待所有挂起的编排，观察同一根线在等待期间接纳调用时请直接使用 Rust 接口。工作池按进程可用的逻辑核数建立。计时器、分支和挂起调用共用就绪队列。分支沿用块开始时的快照，挂起的分支仍占用并发名额。拆出先取消并等在途激活清理完毕，再释放镜像。
+
+以下命令在仓库根目录运行。用配套的报价服务连接手写的 Clock 和 Till。价格为 12，结算后两份报价加已售金额为 36。
+
+```powershell
+cargo build --offline -p x -p x_codegen
+./target/debug/x.exe build runtime/core/examples/shop.x --xir 0.2 --out target/w1
+./target/debug/xir-build.exe spec/xir-examples/clock.xir target/w1/clock.xs
+./target/debug/xir-build.exe spec/xir-examples/till.xir target/w1/till.xs
+cargo run --offline -p x_runtime --example till -- target/w1
+```
 
 ## 发布构建和压测
 
