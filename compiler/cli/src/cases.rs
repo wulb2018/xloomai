@@ -79,7 +79,7 @@ fn parse_header(src: &str) -> Result<Header, String> {
             "expect" => {
                 if value == "ok" {
                     h.ok = true;
-                } else if let Some(rest) = value.strip_prefix("error") {
+                } else if let Some((rest, warning)) = value.strip_prefix("error").map(|r| (r, false)).or_else(|| value.strip_prefix("warning").map(|r| (r, true))) {
                     let rest = rest.trim();
                     let (code, line) = match rest.split_once('@') {
                         Some((c, l)) => {
@@ -92,9 +92,13 @@ fn parse_header(src: &str) -> Result<Header, String> {
                     if !valid {
                         return Err(format!("`expect: {value}` 里的错误码格式不对，应为 X 加 4 位数字"));
                     }
+                    if x_syntax::diag::WARNINGS.contains(&code) != warning {
+                        let (is, want) = if warning { ("错误", "error") } else { ("警告", "warning") };
+                        return Err(format!("`expect: {value}`：{code} 是{is}，应写成 `expect: {want} {code}`"));
+                    }
                     h.errors.push(Expected { code: code.to_string(), line });
                 } else {
-                    return Err(format!("看不懂 `expect: {value}`；应为 `ok` 或 `error XNNNN [@ 行号]`"));
+                    return Err(format!("看不懂 `expect: {value}`；应为 `ok`、`error XNNNN [@ 行号]` 或 `warning XNNNN [@ 行号]`"));
                 }
             }
             _ => {}
@@ -218,7 +222,7 @@ fn lower_diags(name: &str) -> Result<LowerResult, String> {
     }
     let mut out: Vec<(PathBuf, Diag)> = std::mem::take(&mut p.report.diags).into_iter().map(|fd| (fd.path, fd.diag)).collect();
     let mut problems = Vec::new();
-    if !out.is_empty() {
+    if out.iter().any(|(_, d)| !d.is_warning()) {
         return Ok((out, problems));
     }
     let l = x_lower::lower(&p);

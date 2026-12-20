@@ -29,8 +29,9 @@ struct Lexer {
     i: usize,
     line: u32,
     col: u32,
-    /// 未闭合的 `(` 与 `[` 个数；大于 0 时换行被忽略。
-    depth: u32,
+    /// 未闭合的括号，`true` 是 `(` 或 `[`，`false` 是 `{`。最内层是 `(` 或 `[` 时换行被忽略，
+    /// 是 `{` 时不忽略（grammar.md 第 3 节规则 1、3），哪怕这个 `{` 写在圆括号里。
+    open: Vec<bool>,
     toks: Vec<Token>,
     diags: Vec<Diag>,
     /// 下一个词法单元是否是本物理行的第一个。
@@ -50,7 +51,7 @@ impl Lexer {
             i: 0,
             line,
             col,
-            depth: 0,
+            open: Vec::new(),
             toks: Vec::new(),
             diags: Vec::new(),
             line_first: true,
@@ -90,7 +91,7 @@ impl Lexer {
     }
 
     fn push_nl(&mut self, line: u32, col: u32) {
-        if self.depth == 0 && matches!(self.toks.last(), Some(t) if t.tok != Tok::NL) {
+        if self.open.last() != Some(&true) && matches!(self.toks.last(), Some(t) if t.tok != Tok::NL) {
             self.toks.push(Token { tok: Tok::NL, line, col, first_on_line: false, indent: 0, cont_lines: Vec::new() });
         }
     }
@@ -590,9 +591,17 @@ impl Lexer {
         for _ in 0..n {
             self.adv();
         }
+        // 关括号关到最近的同类开括号；配不上时由布局检查报 X0013，这里只求后面的换行处理不乱。
+        let close = |open: &mut Vec<bool>, paren: bool| {
+            if let Some(at) = open.iter().rposition(|&o| o == paren) {
+                open.truncate(at);
+            }
+        };
         match p {
-            P::LParen | P::LBracket => self.depth += 1,
-            P::RParen | P::RBracket => self.depth = self.depth.saturating_sub(1),
+            P::LParen | P::LBracket => self.open.push(true),
+            P::LBrace => self.open.push(false),
+            P::RParen | P::RBracket => close(&mut self.open, true),
+            P::RBrace => close(&mut self.open, false),
             _ => {}
         }
         self.push(Tok::P(p), l, c);

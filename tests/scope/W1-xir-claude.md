@@ -40,3 +40,16 @@
 
 - `tests/tester_a/cases/x1/x02-unit/002-unsupported-version.xir`：期望第 4 行报 `X1013`；
 - `tests/tester_a/tests/c1_codegen_a.rs` 的 `c1_a1_entry_diagnostics_direct_unit_verify_and_library_unit`：用 `xir 0.2` 测 `read_unit` 保留 `X1013`。
+
+**2026-12-20，Claude：F-A-007 已修。** 词法器现在按最内层的括号决定换行：最内层是 `(` 或 `[` 时忽略换行，是 `{` 时不忽略，哪怕这个 `{` 写在圆括号里（grammar.md 第 3 节规则 1、3）。`003-lambda-together-x0442.x` 能过语法分析了，`X0442` 报在 **第 5 行**（`together` 表达式开头的位置，和其他表达式的诊断一样），用例里写的是 `@ 6`，请改成 `@ 5`。
+
+---
+
+## 追加（2026-12-20）：警告一级与 X0460
+
+依据：[`spec/diagnostics.md`](../../spec/diagnostics.md) 第 1 节（两级、JSON 的 `severity`）；[`spec/concurrency.md`](../../spec/concurrency.md) 第 6 节；[`tests/README.md`](../README.md)（`// expect: warning`）。实现在 `compiler/sema/src/stale.rs`。
+
+| 条目 | 归 | 内容 |
+|---|---|---|
+| **V8** 警告一级 | 测试员 A | 只有警告时 `x check` 退出码 0，汇总写"没有错误，有 N 个警告"；错误和警告都有时退出码 1、汇总写"共 E 个错误、W 个警告"；给人看的格式是 `警告 X0460:`；`--json` 每行都有 `"severity"`，错误是 `"error"`、警告是 `"warning"`；只有警告时 `x lower`、`x build` 照常生成；`x cases` 的 `expect: warning`：警告码写成 `error`、错误码写成 `warning` 都报用例头格式错误；`expect: ok` 的用例出现警告算失败 |
+| **V9** X0460 | 测试员 B | concurrency.md 第 6 节的例子逐条测：先读、等待（调用依赖的成员、`pay`、`together`、`wait`、`fire`、调用会等待的函数，包括线自己的 `fn`）、再写同一个字段要报，位置在写的地方；等待之后重新读不报；读、等、写都在同一个 `hold` 或 `trial` 里不报，读在 `hold` 里、写在 `hold` 外要报；位置的包含关系（读 `state` 写 `state.value` 报，读 `state.hits` 写 `state.value` 不报，`xs[i]` 和 `xs[j]` 报）；经由几层局部名字传递；同一个表达式里先读后等；调用会修改接收者的方法（`push`）；`if` / `match` 某一条路径满足就报；循环里上一轮读、这一轮写；织入体、`during` 体、`act`、工具里都查；`undo`、`compensate`、`after quiet` 里的调用不算等待；没有等待点时不报 |

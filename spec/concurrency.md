@@ -97,6 +97,8 @@ fn buy(price: I64) -> Result[Unit, PayErr] uses fire {
 - 读和写之间的路径整个在同一个 `trial` 或 `hold` 块里时不报（块里不交出执行权）。
 - 等待之后重新读就不报：`set balance = balance - price`。
 - 这是警告，不阻止编译。修法：等待之后再读；或者把读、等、写放进 `hold`。
+- 值的来历跟着局部名字走：`const b = balance` 之后 `b`、由 `b` 算出来的值都算"从 `balance` 读出的"。同一个表达式里先读后等也算：`set balance = balance - pay.charge(amount: price)?`。调用会修改接收者的方法也是写：`const n = items.len()`，等待，`items.push(n)` 要报。
+- 分支取并集（某一条路径上读、等、写就报），循环按"再执行一次"考虑（上一轮读、这一轮写）。调用的结果算作从各个参数得来（`set balance = f(b)` 照样报）；lambda 里读的字段、被调用的函数在它里面读的字段不跟踪：这是提醒，宁可漏报，不误报。
 
 ---
 

@@ -102,11 +102,16 @@ fn check(paths: &[&str], json: bool) -> ExitCode {
         }
     };
     let mut errors = report.io_errors.len();
+    let mut warnings = 0;
     for e in &report.io_errors {
         eprintln!("{e}");
     }
     for fd in &report.diags {
-        errors += 1;
+        if fd.diag.is_warning() {
+            warnings += 1;
+        } else {
+            errors += 1;
+        }
         if json {
             println!("{}", fd.diag.render_json(&fd.file));
         } else {
@@ -114,16 +119,22 @@ fn check(paths: &[&str], json: bool) -> ExitCode {
         }
     }
     if !json {
-        if errors == 0 {
-            eprintln!("检查了 {} 个文件，没有错误", report.files);
-        } else {
-            eprintln!("检查了 {} 个文件，共 {errors} 个错误", report.files);
-        }
+        eprintln!("检查了 {} 个文件，{}", report.files, tally(errors, warnings));
     }
     if errors == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+/// "没有错误"、"共 2 个错误"、"没有错误，有 1 个警告"、"共 2 个错误、1 个警告"。
+fn tally(errors: usize, warnings: usize) -> String {
+    match (errors, warnings) {
+        (0, 0) => "没有错误".to_string(),
+        (0, w) => format!("没有错误，有 {w} 个警告"),
+        (e, 0) => format!("共 {e} 个错误"),
+        (e, w) => format!("共 {e} 个错误、{w} 个警告"),
     }
 }
 
@@ -254,8 +265,9 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>)
     for e in &p.report.io_errors {
         eprintln!("{e}");
     }
+    // 警告照样打印，但不挡住降级（diagnostics.md 第 1 节）。
     for fd in &p.report.diags {
-        errors += 1;
+        errors += usize::from(!fd.diag.is_warning());
         println!("{}", fd.diag.render(&fd.file));
     }
     if errors > 0 {

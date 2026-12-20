@@ -8,6 +8,7 @@ pub mod load;
 pub mod pack;
 pub mod prelude;
 pub mod resolve;
+pub mod stale;
 pub mod ty;
 pub mod typed;
 pub mod waits;
@@ -285,6 +286,7 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
         let (may_wait, ds) = waits::analyze(w, &typed, &checked);
         typed.may_wait = may_wait;
         out.extend(ds);
+        out.extend(stale::analyze(w, &typed, &checked));
     }
     for (f, d) in out {
         w.files[f].diags.push(d);
@@ -295,7 +297,7 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
         .map(|p| {
             let pk = &w.packages[p];
             pk.pack_diags.len()
-                + pk.modules.values().flat_map(|&m| &w.modules[m].files).map(|&f| w.files[f].diags.len() + usize::from(w.files[f].io_error.is_some())).sum::<usize>()
+                + pk.modules.values().flat_map(|&m| &w.modules[m].files).map(|&f| w.files[f].diags.iter().filter(|d| !d.is_warning()).count() + usize::from(w.files[f].io_error.is_some())).sum::<usize>()
         })
         .collect();
     for p in 0..w.packages.len() {

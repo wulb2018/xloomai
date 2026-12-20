@@ -51,10 +51,37 @@ fn finish(cx: Cx, out: &mut Lowered) {
 }
 
 /// 降级命令行选中的文件。程序要先通过类型检查（`p.report` 没有错误）。
+/// 两个模块的全名转写后相同（例如单文件模块 `a-b` 和 `a_2d_b`）时，XIR 里的单元名、类型名、函数名都会重复，
+/// 生成的文件也会互相覆盖。这时报 X1102，一个单元也不生成（spec/xir.md 3.4）。
+fn name_clash(w: &x_sema::load::World, out: &mut Lowered) -> bool {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for (m, md) in w.modules.iter().enumerate() {
+        let s = crate::layout::sym(&md.name);
+        let Some(&first) = seen.get(&s) else {
+            seen.insert(s, m);
+            continue;
+        };
+        let other = &w.modules[first].name;
+        for (this, that) in [(m, other.as_str()), (first, md.name.as_str())] {
+            if let Some(&f) = w.modules[this].files.first() {
+                let msg = format!("模块 `{}` 和 `{that}` 转写后都是 `{s}`，XIR 里的名字会重复", w.modules[this].name);
+                out.diags.push((
+                    f,
+                    Diag::new("X1102", 1, 1, msg).hint("给其中一个模块改名（例如去掉名字里的 `-`），或者不要把它们放在一起编译（spec/xir.md 3.4）"),
+                ));
+            }
+        }
+    }
+    !out.diags.is_empty()
+}
+
 pub fn lower(p: &Program) -> Lowered {
     let w = &p.world;
     let ctx = Ctx::new(w, &p.tables);
     let mut out = Lowered::default();
+    if name_clash(w, &mut out) {
+        return out;
+    }
     let mut by_mod: BTreeMap<usize, Vec<FileId>> = BTreeMap::new();
     for &f in &p.selected {
         let file = &w.files[f];

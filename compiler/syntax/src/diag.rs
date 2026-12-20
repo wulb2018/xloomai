@@ -19,7 +19,24 @@ pub struct Diag {
     pub fix: Option<Fix>,
 }
 
+/// 属于警告的诊断码（spec/diagnostics.md 第 1 节）。警告不使检查失败，也不影响生成的代码。
+pub const WARNINGS: &[&str] = &["X0460"];
+
 impl Diag {
+    /// 这条诊断是不是警告。级别由诊断码决定。
+    pub fn is_warning(&self) -> bool {
+        WARNINGS.contains(&self.code)
+    }
+
+    /// `"error"` 或 `"warning"`（JSON 的 `severity` 字段）。
+    pub fn severity(&self) -> &'static str {
+        if self.is_warning() {
+            "warning"
+        } else {
+            "error"
+        }
+    }
+
     pub fn new(code: &'static str, line: u32, col: u32, message: impl Into<String>) -> Self {
         Diag { code, line, col, message: message.into(), hint: None, fix: None }
     }
@@ -36,7 +53,8 @@ impl Diag {
 
     /// 给人看的格式。
     pub fn render(&self, file: &str) -> String {
-        let mut s = format!("{file}:{}:{}: 错误 {}: {}", self.line, self.col, self.code, self.message);
+        let level = if self.is_warning() { "警告" } else { "错误" };
+        let mut s = format!("{file}:{}:{}: {level} {}: {}", self.line, self.col, self.code, self.message);
         if let Some(h) = &self.hint {
             s.push_str("\n  提示: ");
             s.push_str(h);
@@ -58,10 +76,11 @@ impl Diag {
             ),
         };
         format!(
-            "{{\"file\":{},\"line\":{},\"col\":{},\"code\":\"{}\",\"message\":{},\"hint\":{},\"fix\":{}}}",
+            "{{\"file\":{},\"line\":{},\"col\":{},\"severity\":\"{}\",\"code\":\"{}\",\"message\":{},\"hint\":{},\"fix\":{}}}",
             json_str(file),
             self.line,
             self.col,
+            self.severity(),
             self.code,
             json_str(&self.message),
             opt(&self.hint),
