@@ -7,16 +7,28 @@ pub enum Access {
     Layered,
 }
 
+/// 外部字段的原始存储。replace 在一次操作内比较并写入，返回写入前的字节。
+pub trait FieldStorage: Send + Sync {
+    fn read(&self, dst: &mut [u8]) -> Result<(), String>;
+    fn replace(&self, src: &[u8], expected: Option<&[u8]>) -> Result<Vec<u8>, String>;
+}
+
 /// 一个固定宽度的宿主字段。所有使用方应共享同一个句柄，外部写入也在同一把锁下完成。
 #[derive(Clone)]
 pub struct Field {
     name: Arc<str>,
     access: Access,
+    width: usize,
     state: Arc<Mutex<State>>,
 }
 
+enum Storage {
+    Local(Vec<u8>),
+    External(Arc<dyn FieldStorage>),
+}
+
 struct State {
-    value: Vec<u8>,
+    storage: Storage,
     layers: Vec<Layer>,
     next: u64,
 }
@@ -29,17 +41,40 @@ struct Layer {
 
 impl Field {
     pub fn new(name: impl Into<Arc<str>>, access: Access, value: impl Into<Vec<u8>>) -> Self {
+        let value = value.into();
+        Self::with_storage(name.into(), access, value.len(), Storage::Local(value))
+    }
+
+    fn with_storage(name: Arc<str>, access: Access, width: usize, storage: Storage) -> Self {
         Self {
-            name: name.into(),
+            width,
+            name,
             access,
             state: Arc::new(Mutex::new(State {
-                value: value.into(),
+                storage,
                 layers: vec![],
                 next: 0,
             })),
         }
     }
 
+    pub fn backed(
+        name: impl Into<Arc<str>>,
+        access: Access,
+        width: usize,
+        storage: Arc<dyn FieldStorage>,
+    ) -> Self {
+        Self::with_storage(name.into(), access, width, Storage::External(storage))
+    }
+    pub fn alias(&self, name: impl Into<Arc<str>>) -> Self {
+        Self {
+            name: name.into(),
+            ..self.clone()
+        }
+    }
+    pub fn width(&self) -> usize {
+        self.width
+    }
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -50,18 +85,35 @@ impl Field {
         Arc::ptr_eq(&self.state, &other.state)
     }
     pub fn read(&self) -> Vec<u8> {
-        self.state.lock().unwrap().value.clone()
+        self.try_read().expect("字段读取失败")
+    }
+
+    pub fn try_read(&self) -> Result<Vec<u8>, String> {
+        let s = self.state.lock().unwrap();
+        match &s.storage {
+            Storage::Local(value) => Ok(value.clone()),
+            Storage::External(storage) => {
+                let mut dst = vec![0; self.width];
+                storage.read(&mut dst)?;
+                Ok(dst)
+            }
+        }
     }
 
     pub fn external_write(&self, bytes: &[u8]) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
-        self.check_size(&s, bytes)?;
-        s.value.copy_from_slice(bytes);
+        self.check_size(bytes)?;
+        match &mut s.storage {
+            Storage::External(storage) => {
+                storage.replace(bytes, None)?;
+            }
+            Storage::Local(value) => value.copy_from_slice(bytes),
+        }
         Ok(())
     }
 
-    fn check_size(&self, s: &State, bytes: &[u8]) -> Result<(), String> {
-        if s.value.len() != bytes.len() || bytes.is_empty() {
+    fn check_size(&self, bytes: &[u8]) -> Result<(), String> {
+        if self.width != bytes.len() || bytes.is_empty() {
             return Err(format!("字段 {} 的写入宽度无效", self.name));
         }
         Ok(())
@@ -75,10 +127,13 @@ impl Field {
         drift: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
-        self.check_size(&s, bytes)?;
+        self.check_size(bytes)?;
         let id = s.next;
         s.next = id.checked_add(1).ok_or("字段写入序号耗尽")?;
-        let before = std::mem::replace(&mut s.value, bytes.to_vec());
+        let before = match &mut s.storage {
+            Storage::External(storage) => storage.replace(bytes, None)?,
+            Storage::Local(value) => std::mem::replace(value, bytes.to_vec()),
+        };
         s.layers.push(Layer {
             id,
             before,
@@ -110,12 +165,21 @@ impl Field {
             s.layers.drain(..i);
             return true;
         }
-        if s.value != layer.written {
+        let restored = match &mut s.storage {
+            Storage::External(storage) => storage
+                .replace(&layer.before, Some(&layer.written))
+                .is_ok_and(|prev| prev == layer.written),
+            Storage::Local(value) if *value == layer.written => {
+                *value = layer.before;
+                true
+            }
+            Storage::Local(_) => false,
+        };
+        if !restored {
             // 外部已接管。旧层此后即使恰好与当前值相等，也不能再覆盖。
             s.layers.clear();
             return true;
         }
-        s.value = layer.before;
         false
     }
 }

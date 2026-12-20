@@ -26,6 +26,7 @@ pub(crate) struct Act {
 /// 每次织入、重新激活或事务回滚都复用同一份静态定义。
 #[derive(Clone, Default)]
 pub struct Plan {
+    pub(crate) shared: BTreeMap<String, Arc<crate::runtime::membrane::Binding>>,
     pub(crate) native: Option<Arc<crate::runtime::v5::Metadata>>,
     pub(crate) fields: Vec<Field>,
     pub(crate) inputs: Vec<Field>,
@@ -104,6 +105,11 @@ impl Plan {
         {
             return Err("during 依赖路径不能为空".into());
         }
+        for (i, b) in self.shared.values().enumerate() {
+            for other in self.shared.values().take(i) {
+                b.check(other, "当前线", "当前线")?
+            }
+        }
         for (i, f) in self.fields.iter().enumerate() {
             if f.name().is_empty()
                 || self.fields[..i]
@@ -132,7 +138,15 @@ impl Plan {
         name: &str,
         holder: &str,
     ) -> Result<(), String> {
+        for b in self.shared.values() {
+            for c in other.shared.values() {
+                b.check(c, name, holder)?
+            }
+        }
         for f in &self.fields {
+            if self.shared.contains_key(f.name()) || other.shared.contains_key(f.name()) {
+                continue;
+            }
             for g in other.fields.iter().filter(|g| g.name() == f.name()) {
                 if f.access() == Access::Exclusive || g.access() == Access::Exclusive {
                     return Err(format!(

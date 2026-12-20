@@ -147,14 +147,21 @@ impl Call<'_> {
                 .cloned()
                 .ok_or("膜字段未绑定")?
         };
-        let bytes = field.read();
         if !write {
+            let mut bytes = field.try_read()?;
+            for &i in &self.vm.spec.bools[key] {
+                bytes[i] = u8::from(bytes[i] != 0)
+            }
             return copy_out(ptr, &bytes);
         }
         if !allowed {
             return Err("未取得写占用".into());
         }
-        let input = guard::copy_in(ptr, bytes.len()).ok_or("膜字段源地址无效")?;
+        // 空记录没有要覆盖的字节，也无需登记复原。
+        if field.width() == 0 {
+            return Ok(());
+        }
+        let input = guard::copy_in(ptr, field.width()).ok_or("膜字段源地址无效")?;
         let inner = Arc::downgrade(&self.vm.inner);
         let id = self.vm.id;
         let field_name = key.clone();

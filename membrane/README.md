@@ -1,0 +1,79 @@
+# M6 共享内存与 SDK
+
+外部进程创建一块命名内存，X 的 `from shared` 按名字打开它。偏移 0 就是数据的第一个字节。X 线使用 [types.md 9.3](../spec/types.md) 规定的类型和布局，宿主负责[织入检查、读写、复原](../spec/xir.md)。本目录提供 Windows x64 和 Linux x64 的共享库。当前 `.xs` 加载器只在 Windows x64 MSVC 运行。
+
+## 在 Windows 上运行 PerfTuner
+
+在仓库根目录用 PowerShell 操作。需要 Rust MSVC、MinGW-w64 的 64 位 GCC、Go 和 64 位 Python 3。Go 通过 cgo 链接同一个共享库。以下命令只在当前终端设置环境变量。
+
+```powershell
+cargo build -p x_membrane -p x -p xhost
+target/debug/x.exe build spec/examples/perf_tuner.x --out target/m6
+gcc -Imembrane/include membrane/examples/fps.c target/debug/x_membrane.dll -o target/debug/fps.exe
+$env:CGO_ENABLED = '1'
+$env:GOARCH = 'amd64'
+$env:CC = 'gcc'
+$env:CGO_LDFLAGS = "-L$((Resolve-Path target/debug).Path.Replace('\','/'))"
+Push-Location membrane/go
+go build -o ../../target/debug/engine.exe ./cmd/engine
+Pop-Location
+target/debug/engine.exe
+```
+
+看到 `engine ready` 后保持进程运行。在仓库根目录打开第二个终端。
+
+```powershell
+$env:PYTHONPATH = "$PWD\membrane\python"
+target/debug/fps.exe 68
+python membrane/examples/observe.py target/debug/xhost.exe --wait-ms 2000 target/m6/perf_tuner.PerfTuner.xs
+target/debug/fps.exe
+```
+
+Go 引擎创建 36 字节。C 程序把帧率改成 68。Python 启动宿主并观察引擎。织入期间模式变成 1，画质偏移依次为 4、3、2。宿主退出前拆出，模式和偏移恢复到 0。把帧率改为 40 再运行可看到每次 trial 都复原。回到第一个终端按回车关闭引擎。
+
+[音量示例](examples/audio.x) 在同一块内存里读写嵌套记录，两个端口共享音量层栈。保持引擎运行，在第二个终端执行以下命令。
+
+```powershell
+target/debug/x.exe build membrane/examples/audio.x --out target/m6
+@'
+from xmembrane import Segment
+with Segment.open("x_portal_engine", writable=True) as s:
+    s.put(16, "BBH", 255, 2, 3)
+    s.put(32, "f", 0.9)
+'@ | python -
+target/debug/xhost.exe --wait-ms 2000 target/m6/audio.Voice.xs target/m6/audio.Mute.xs
+```
+
+偏移 16 的两个非零标志读成两个 true。Voice 把规范化的副本写到偏移 20，并把音量降到 0.5。Mute 在上面压一层 0。两根线都拆出后音量恢复为 0.9。
+
+## Linux 或 WSL 的外部进程
+
+在 Linux 终端、仓库根目录执行。用独立的构建目录，避免与 Windows 的产物冲突。
+
+```sh
+cargo build -p x_membrane --target-dir target/m6/linux
+export LD_LIBRARY_PATH="$PWD/target/m6/linux/debug"
+export CGO_ENABLED=1 CGO_LDFLAGS="-L$LD_LIBRARY_PATH"
+export X_MEMBRANE_LIB="$LD_LIBRARY_PATH/libx_membrane.so"
+export PYTHONPATH="$PWD/membrane/python"
+gcc -Imembrane/include membrane/examples/fps.c -L"$LD_LIBRARY_PATH" -lx_membrane -o target/m6/linux/fps
+(cd membrane/go && go build -o ../../target/m6/linux/engine ./cmd/engine)
+target/m6/linux/engine
+```
+
+在另一个 Linux 终端设置相同的环境变量，运行 `target/m6/linux/fps 66`。用 Python 打开 `x_portal_engine`，用 `s.get(8, "f")` 读取帧率。WSL 里的共享区和 Windows 的同名共享区相互独立。
+
+## 调用约定
+
+| SDK | 创建、打开 | 字节操作与释放 |
+|---|---|---|
+| [C](include/x_membrane.h) | `xm_create(name, size)`、`xm_open(name, writable)`，失败返回 NULL | `xm_size`、`xm_read`、`xm_write`、`xm_close`。读写返回 0 或 -1。失败后在同一线程用 `xm_error()` 取 UTF-8 文本 |
+| [Go](go/segment.go) | `membrane.Create(name, size)`、`membrane.Open(name, writable)` | `Size()`、`Read(offset, dst)`、`Write(offset, src)`、`defer s.Close()`。传递指针，勿复制句柄 |
+| [Python](python/xmembrane.py) | `with Segment.create(name, size) as s`、`with Segment.open(name, writable=False) as s` | `size`、`read(offset, n)`、`write(offset, data)`。按 struct 格式使用 `get` 返回元组、`put` 写入。可用 `X_MEMBRANE_LIB` 指定共享库绝对路径 |
+| [Rust](src/lib.rs) | `x_membrane::Segment::create`、`Segment::open` | `size`、`read`、`write`、`replace`，最后一个持有者释放时关闭 |
+
+- 使用 UTF-8 本地名，最多 200 字节。`Local\foo` 与 `foo` 相同。不接受空名、路径、NUL 和保留前缀 `xloom.lock.`、`xloom.meta.`。创建时容量为正，初始内容为零。同名已存在时创建失败。只读句柄拒绝写入。C 调用者要保证缓冲区长度有效，等所有操作结束后关闭一次。
+- 当前平台使用小端本机布局。标量按自然对齐，用一次同宽操作读写。记录按 C 布局，注意填充和末尾对齐。两个独立调用之间数据可能改变。要协调多个字段可用序号。SDK 与宿主共享区锁，直接写底层映射的程序无法参与这把锁。
+- Windows 数据映射使用声明的名字。另有 16 字节的 `Local\xloom.meta.foo` 保存 `XMEM0001` 和小端 u64 原始容量，避免按页取整导致越界漏检。`Local\xloom.lock.foo` 用于同步。请让 SDK 创建映射。只有数据映射、缺少容量信息时宿主拒绝打开。最后一个句柄释放后名字可重用。
+- Linux 使用 `/dev/shm/xloom.<uid>.foo`、0600 权限、共享映射和文件锁。创建者正常关闭后移除名字，已有映射仍有效。创建者异常退出可能留下文件。保持创建者活到其他使用者关闭，使用期间不要从外部截断或替换文件。
+- 一个 Runtime 内按共享区名和字节范围检查占用。不同宿主进程各自管理线。外部程序改值后，拆出用比较并恢复保护新值，比较失败时保留外部值并报告 Drift。外部先改后又改回相同字节时无法仅凭字节比较判断改动。

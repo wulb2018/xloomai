@@ -1,5 +1,5 @@
 use super::*;
-use crate::Access;
+use crate::runtime::membrane::Declaration;
 use std::task::Poll;
 
 /// 从镜像复制出的说明，不暴露卸载后可能失效的入口地址。
@@ -23,8 +23,10 @@ pub struct ImageInfo {
 #[derive(Default)]
 pub(crate) struct Metadata {
     pub(crate) info: ImageInfo,
+    empty_sources: Vec<x_membrane::Segment>,
     pub(super) functions: HashMap<usize, (u32, usize, usize)>,
     pub(super) needs: Vec<String>,
+    pub(super) bools: HashMap<String, Vec<usize>>,
     pub(super) fields: HashMap<(usize, usize), (String, bool)>,
     pub(super) acts: HashSet<(String, String)>,
     pub(super) tools: HashMap<String, (usize, usize)>,
@@ -114,6 +116,7 @@ impl Runtime {
         let mut membranes = HashSet::new();
         let mut paths = HashSet::new();
         let mut features = false;
+        let mut types = None;
         for r in unsafe { lib.table(d.rows, d.count)? } {
             let key = lib.text(r.key)?;
             let value = lib.text(r.value)?;
@@ -200,26 +203,25 @@ impl Runtime {
                     {
                         return Err("膜字段声明无效".into());
                     }
-                    let field = p
-                        .fields
-                        .iter()
-                        .chain(&p.inputs)
-                        .find(|f| f.name() == key)
-                        .ok_or_else(|| format!("请通过 Plan 绑定膜字段 {key}"))?;
-                    let size = match value.as_str() {
-                        "U8" | "I8" | "Bool" => 1,
-                        "U16" | "I16" => 2,
-                        "U32" | "I32" | "F32" | "Char" => 4,
-                        "I64" | "U64" | "F64" => 8,
-                        _ => return Err(format!("暂不支持的膜字段布局 {value}")),
-                    };
-                    if field.read().len() != size
-                        || (r.flags & 4 != 0
-                            && (!p.fields.iter().any(|f| f.name() == key)
-                                || (field.access() == Access::Layered) != (r.flags & 2 != 0)))
-                    {
-                        return Err(format!("膜字段 {key} 的布局或占用不符"));
+                    if types.is_none() {
+                        let (unit, errors) = x_xir::check(&m.info.types);
+                        if !errors.is_empty() && !m.info.types.is_empty() {
+                            return Err("膜类型表无效".into());
+                        }
+                        types = Some(unit.types);
                     }
+                    let bools = self.membranes.bind(
+                        &mut p,
+                        types.as_deref().unwrap(),
+                        Declaration {
+                            key: &key,
+                            source: &m.info.sources[port],
+                            offset: r.a,
+                            ty: &value,
+                            flags: r.flags,
+                        },
+                    )?;
+                    m.bools.insert(key, bools);
                 }
                 abi::ACT => {
                     let field = h
@@ -309,6 +311,18 @@ impl Runtime {
         }
         if interfaces.next().is_some() || !membranes.is_empty() {
             return Err("v5 依赖表不完整".into());
+        }
+        // 空膜也要求来源存在。普通膜由绑定字段持有映射。
+        for (port, source) in &m.info.sources {
+            if !m
+                .info
+                .fields
+                .keys()
+                .any(|k| k.split_once('.').is_some_and(|(p, _)| p == port))
+            {
+                m.empty_sources
+                    .push(x_membrane::Segment::open(source, false)?);
+            }
         }
         if version == v6::VERSION {
             if !features {

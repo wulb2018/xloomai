@@ -518,6 +518,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_membrane"
+version = "0.1.0"
+
+[[package]]
 name = "x_native"
 version = "0.1.0"
 
@@ -535,7 +539,9 @@ version = "0.1.0"
 dependencies = [
  "x_abi",
  "x_execution",
+ "x_membrane",
  "x_native",
+ "x_xir",
 ]
 
 [[package]]

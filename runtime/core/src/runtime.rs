@@ -9,6 +9,7 @@
 //! - 激活是同步调用线的 `activate`；它经 HostApi 做的每件事都登记进累加器。
 //!   失败时按论文 4.4 节"Failure"扩展回滚已做的部分，线进入 Failed。
 
+pub(crate) mod membrane;
 mod scopes;
 pub(crate) mod v5;
 
@@ -541,6 +542,7 @@ impl Header {
 ///   所以并行执行等价于某个串行顺序；
 /// - 工具调用、草稿提交、唤醒本来就可以来自任何线程。
 pub struct Runtime {
+    membranes: membrane::Registry,
     inner: Arc<Mutex<Inner>>,
     orch: OrchLock,
     tools: Arc<ToolTable>,
@@ -570,6 +572,7 @@ impl Runtime {
         let wakeups = Arc::new(Wakeups::default());
         let runtime_no = wake::register(&wakeups);
         Ok(Runtime {
+            membranes: membrane::Registry::default(),
             wakeups,
             runtime_no,
             next_token: AtomicU32::new(1),
