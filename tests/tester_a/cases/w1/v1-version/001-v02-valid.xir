@@ -1,0 +1,19 @@
+// case: xir 0.2 合法且打印保留版本号 0.2
+// stage: xir
+// expect: ok
+xir 0.2
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    stateless
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    host.hold
+    host.hold_end
+    v1 = iconst.i32 0
+    return v1
+}

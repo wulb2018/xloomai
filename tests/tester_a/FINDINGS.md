@@ -59,3 +59,13 @@
 - 实际：函数名已将 `-` 转写为 `_2d_`，但类型表和接口/工具签名里的自定义类型全名仍原样输出 `001-state-deps-tools-and-types.Inner`，导致 `x xir` 报错 `X1001 类型 '001-state-deps-tools-and-types.Inner' 写错了：'001' 不是类型名`
 - 复现：`cargo run -p x -- cases tests/tester_a/cases/m3/l09-strand-header/001-state-deps-tools-and-types.x`
 - 状态：已修复
+
+## F-A-007　圆括号内嵌套大括号时（如 `xs.map(|x| together { ... })`），词法器仍吞掉了大括号内的换行
+
+- 用例：cases/w1/v6-lambda-waits/003-lambda-together-x0442.x
+- 范围条目：W1 V6（兼及文法 3 节规则 3）
+- 依据：`spec/grammar.md` 第 3 节规则 3 规定“大括号 `{ }` 之内的换行**不会**被忽略”。在 `xs.map(|x| together { ... }.a)` 中，lambda 只能作为列表方法的参数写在 `(...)` 内，因此 `together { ... }`（或 `match x { ... }`）必然嵌套在 `(...)` 之内
+- 期望：正常通过语法分析，并在类型检查阶段报 `X0442`（lambda 里不能写 `together`）
+- 实际：词法器仅用 `depth` 计数 `(` / `[` 而未区分最内层括号是否是 `{`，导致 `together {` 后面的换行被吞掉，语法阶段即报 `6:9: X0020 期望换行，遇到名字 'a'`，无法到达 `X0442`
+- 复现：`cargo run -p x -- check tests/tester_a/cases/w1/v6-lambda-waits/003-lambda-together-x0442.x`
+- 状态：已修复

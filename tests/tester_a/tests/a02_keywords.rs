@@ -3,7 +3,7 @@
 const RESERVED_WORDS: &[&str] = &[
     "act", "after", "and", "apply", "as", "backward", "break", "choice", "commutes", "compensate",
     "const", "continue", "distinct", "do", "draft", "during", "else", "expect", "false", "fire",
-    "fn", "for", "forward", "from", "give", "if", "in", "interface", "keep", "match", "membrane",
+    "fn", "for", "forward", "from", "give", "hold", "if", "in", "interface", "keep", "match", "membrane",
     "migrate", "need", "not", "optional", "or", "otherwise", "pay", "provide", "pub", "record",
     "require", "return", "reweave", "self", "set", "strand", "test", "together", "tool", "trial",
     "true", "undo", "unweave", "use", "uses", "var", "view", "wait", "weave", "while", "within",

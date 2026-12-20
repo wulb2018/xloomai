@@ -1,0 +1,16 @@
+// case: weave 引用 step call 报 X1008
+// stage: xir
+// expect: error X1008
+xir 0.2
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.c frame 32 align 8
+}
+
+func @m.S.c(ptr) -> (i32) step call frame 32 align 8 {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

@@ -1,0 +1,46 @@
+// case: tool->step call、together->step branch、pay/undo/after_quiet->step body 均合法
+// stage: xir
+// expect: ok
+xir 0.2
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 64 align 8
+    tool run() -> "Unit" entry @m.S.run
+}
+
+func @m.S.br(ptr) -> (i32) step branch frame 24 align 8 {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
+
+func @m.S.bd(ptr) -> (i32) step body frame 16 align 8 {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
+
+func @m.S.run(ptr) -> (i32) step call frame 32 align 8 {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
+
+func @m.S.weave(ptr) -> (i32) step frame 64 align 8 {
+b0(v0: ptr):
+    v1 = iconst.i64 2
+    v2 = iconst.i64 0
+    v3 = func @m.S.br
+    v4 = null
+    v5 = iconst.i64 16
+    v6 = padd v0, v5
+    v7 = host.together v1, v2, v3, v4, v4, v6
+    v8 = func @m.S.bd
+    v9 = host.pay v2, v2, v8, v4, v6
+    host.undo v8, v4
+    host.after_quiet v8, v4
+    v10 = iconst.i32 0
+    return v10
+}

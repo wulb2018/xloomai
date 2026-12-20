@@ -374,7 +374,7 @@ fn l15_cli_lower_stdout_out_dir_check_error_and_x1101() {
         .unwrap();
     assert_eq!(p_stdout.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&p_stdout.stdout);
-    assert!(stdout.contains("xir 0.1") && stdout.contains("unit \"okmod.Simple\""));
+    assert!(stdout.contains("xir 0.2") && stdout.contains("unit \"okmod.Simple\""));
 
     let p_out = Command::new(&bin)
         .args(["lower"])

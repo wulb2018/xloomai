@@ -1,0 +1,17 @@
+// case: xir 0.1 中出现 stateless 报 X1013
+// stage: xir
+// expect: error X1013
+xir 0.1
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    stateless
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

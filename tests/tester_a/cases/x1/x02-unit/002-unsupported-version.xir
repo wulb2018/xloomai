@@ -1,5 +1,5 @@
 // case: 不支持的 XIR 版本号报 X1013
 // stage: xir
 // expect: error X1013 @ 4
-xir 0.2
+xir 0.9
 unit "m.S"

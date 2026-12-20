@@ -144,7 +144,7 @@ fn x11_x12_cli_print_json_dir_exit_codes_and_error_suppresses_print() {
     .unwrap();
 
     let bad_file = sub.join("bad.xir");
-    fs::write(&bad_file, "xir 0.2\nunit \"m.S\"\n").unwrap();
+    fs::write(&bad_file, "xir 0.9\nunit \"m.S\"\n").unwrap();
 
     // 1. 合法文件 --print -> 退出码 0，输出规范文本
     let out_print = Command::new(&bin)

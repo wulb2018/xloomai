@@ -54,7 +54,7 @@ fn faults_of(rt: &Runtime) -> Vec<String> {
 #[test]
 fn c1_a1_entry_diagnostics_direct_unit_verify_and_library_unit() {
     // 1. 文本输入保留 XIR 错误码和行列号
-    let err = x_codegen::read_unit("xir 0.2\nunit \"m.S\"\n").unwrap_err();
+    let err = x_codegen::read_unit("xir 0.9\nunit \"m.S\"\n").unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("X1013") && msg.contains("1:"), "应保留错误码和行号: {msg}");
 
