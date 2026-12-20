@@ -135,6 +135,72 @@ impl<'c, 'w> Types<'c, 'w> {
         ms.into_iter().map(|(_, m)| m).collect()
     }
 
+    /// 结构文本（xir.md 6.3）：换线时比较新旧版本的 keep。类型的名字不算（记录、选择改名、换模块都不影响），
+    /// 字段和分支的名字、顺序、类型算；区分类型按底层类型写。结构文本相同的两个类型布局一定相同。
+    /// 不能交接的类型（lambda、依赖等）写成 `?`。
+    pub fn shape(&mut self, t: &Ty) -> String {
+        let mut stack = Vec::new();
+        self.shape_in(t, &mut stack)
+    }
+
+    fn shape_in(&mut self, t: &Ty, stack: &mut Vec<String>) -> String {
+        match t {
+            Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::Char | Ty::Str | Ty::Bytes | Ty::Duration | Ty::Tokens | Ty::RangeErr | Ty::OverBudget => {
+                self.canon(t)
+            }
+            Ty::List(x) => format!("List[{}]", self.shape_in(x, stack)),
+            Ty::Map(k, v) => format!("Map[{}, {}]", self.shape_in(k, stack), self.shape_in(v, stack)),
+            Ty::Opt(x) => format!("Option[{}]", self.shape_in(x, stack)),
+            Ty::Res(x, e) => format!("Result[{}, {}]", self.shape_in(x, stack), self.shape_in(e, stack)),
+            // 并集的标签按成员的规范文本排序（3.3），所以按这个顺序写出各成员的结构。
+            Ty::Union(_) => {
+                let ms = self.union_members(t);
+                format!("({})", ms.iter().map(|m| self.shape_in(m, stack)).collect::<Vec<_>>().join(" | "))
+            }
+            Ty::Anon(fs) => {
+                let fs = fs.clone();
+                self.fields_shape(&fs, stack)
+            }
+            Ty::Adt(id, args) => {
+                // 递归的类型：写成 `^n`，n 是往外数第几层。
+                let key = self.canon(t);
+                if let Some(i) = stack.iter().rposition(|k| *k == key) {
+                    return format!("^{}", stack.len() - i);
+                }
+                stack.push(key);
+                let out = match self.q.kind(id) {
+                    Some(DefKind::Record) => {
+                        let fs = self.q.record_fields(id, args);
+                        self.fields_shape(&fs, stack)
+                    }
+                    Some(DefKind::Choice) => {
+                        let vs = self.q.variants(id, args);
+                        let mut parts = Vec::new();
+                        for (n, fs) in vs {
+                            match fs {
+                                Some(fs) if !fs.is_empty() => parts.push(format!("{n} {}", self.fields_shape(&fs, stack))),
+                                _ => parts.push(n),
+                            }
+                        }
+                        format!("<{}>", parts.join(" | "))
+                    }
+                    Some(DefKind::Distinct) => {
+                        let b = self.q.distinct_base(id);
+                        self.shape_in(&b, stack)
+                    }
+                    _ => "?".into(),
+                };
+                stack.pop();
+                out
+            }
+            _ => "?".into(),
+        }
+    }
+
+    fn fields_shape(&mut self, fs: &[(String, Ty)], stack: &mut Vec<String>) -> String {
+        format!("{{{}}}", fs.iter().map(|(n, x)| format!("{n}: {}", self.shape_in(x, stack))).collect::<Vec<_>>().join(", "))
+    }
+
     /// 去掉区分类型和 `Preview` 的外壳：布局相同。
     pub fn strip(&mut self, t: &Ty) -> Ty {
         match t {

@@ -54,3 +54,5 @@
 **2026-12-20，Claude：`m3_lower_a.rs` 的 `l15_cli_lower_stdout_out_dir_check_error_and_x1101` 要改。** W1.8 完成后，`x lower` / `x build` 的默认版本按计划改成了 xir 0.2（xir.md 12.6 末尾、README），要旧版写 `--xir 0.1`。这个测试检查打印结果里有 `xir 0.1`，现在会失败。建议改成检查 `xir 0.2`，或者给命令加上 `--xir 0.1`。库函数 `x_lower::lower` 没有变，仍产出 0.1。
 
 **2026-12-20，Claude：测试员 B 的 `m3/l08-unit/001-std.x` 要改。** T3 以后，写成了的标准库模块（`std.math` 等）能降级：`math.sqrt` 降级成对 `extern func @native.math_sqrt` 的调用（spec/std.md 第 2 节），不再报 X1101。X1101 现在只对还没写的 `std.fs`、`std.json` 报（xir.md 12.5），可以改成 `use std.fs` 加 `fs.read(...)`。
+
+**2026-12-20，Claude：测试员 A 的 `m3/l10-state-machine/002-nested-during-and-migrate.x` 和 `m3_lower_a.rs` 的 `l10_state_machine_wait_frame_growth_nested_during_and_no_migrate_fn` 要改。** K1 把 `migrate` 的写法改成了 `migrate 名字 from 旧类型 as old { ... }`：先写要迁移的 `keep` 的名字，旧类型不再写版本号，而是写当前源码里的一个类型（grammar.md 5.3、types.md 9.5）。旧写法 `migrate from T @N as old` 现在报 X0020。 改成 `migrate st from S1 as old` 即可（S1 和 S2 结构相同时降级报 X1103，所以 S1 的字段要和 S2 不同）。另外：库函数 `x_lower::lower` 产出 `xir 0.1`，仍然不生成 migrate 的函数，测试里"不应生成 migrate 函数"的断言在 0.1 下仍成立；`x lower` 默认的 0.2 会生成 keep 表和 `migrate` 的 `entry` 函数（xir.md 6.3），见 `tests/scope/K1-keep-claude.md`。

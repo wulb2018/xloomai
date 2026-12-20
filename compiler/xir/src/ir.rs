@@ -332,6 +332,38 @@ pub struct Strand {
     pub writes: Vec<KeyRef>,
     /// `stateless`：没有状态的线，多个激活可以同时执行（13.8，v0.2）。
     pub stateless: bool,
+    /// `keep`：换线时交接的状态（6.3，v0.2）。
+    pub keeps: Vec<Keep>,
+    /// `migrate`：换线时把旧结构的 keep 换成现在的类型（6.3，v0.2）。
+    pub migrates: Vec<Migrate>,
+    pub pos: Pos,
+}
+
+/// `keep 名字 "类型" at 偏移 flag 偏移 shape "结构" out @函数 in @函数`（6.3）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keep {
+    pub name: String,
+    /// 规范类型文本（3.4）。
+    pub ty: String,
+    /// 值在状态区里的偏移。
+    pub at: u64,
+    /// 一个字节的标志在状态区里的偏移：非零表示这个 keep 已经有值。
+    pub flag: u64,
+    /// 结构文本（6.3）：两个版本的结构文本相同，值就可以原样交接。
+    pub shape: String,
+    /// 把值深复制出去的 `entry` 函数。
+    pub out: String,
+    /// 把值深复制进来的 `entry` 函数。
+    pub inp: String,
+    pub pos: Pos,
+}
+
+/// `migrate 名字 shape "旧结构" @函数`（6.3）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Migrate {
+    pub keep: String,
+    pub shape: String,
+    pub func: String,
     pub pos: Pos,
 }
 

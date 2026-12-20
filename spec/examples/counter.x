@@ -1,5 +1,10 @@
 // keep / migrate、act 与 commutes。
 
+/// 第 1 版的计数器状态：只有计数。只用来在换线时迁移（types.md 9.5）。
+record CounterStateV1 {
+    value: I64
+}
+
 /// 计数器的状态。
 pub record CounterState @2 {
     value: I64
@@ -22,7 +27,7 @@ strand Counter @2 {
 
     keep state: CounterState @2 = CounterState { value: 0, hits: 0 }
 
-    migrate from CounterState @1 as old {
+    migrate state from CounterStateV1 as old {
         return CounterState {
             value: old.value,
             hits: 0,

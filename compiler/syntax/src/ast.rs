@@ -124,6 +124,9 @@ pub struct FieldVar {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Migrate {
+    /// 要迁移的 `keep` 的名字（types.md 9.5）。
+    pub keep: Ident,
+    /// 旧版本的类型：写在当前源码里的一个类型，结构要和旧版本的 `keep` 相同。
     pub from: Type,
     pub binding: Ident,
     pub body: Block,

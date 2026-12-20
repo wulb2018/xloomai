@@ -130,7 +130,7 @@ fn limits(m: &MemberKind) -> Vec<Option<ast::Refine>> {
 
 /// 在执行工具体之前检查参数的限制（agent.md 第 3 节）：不满足时用 `host.report` 写明原因，然后 `cancel`。
 /// `args` 是参数记录。
-fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine>], args: Value) {
+fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine>], args: Value, who: &str) {
     use x_xir::{FloatCC, IntCC, Op, Term};
     if lims.iter().all(|l| l.is_none()) {
         return;
@@ -207,7 +207,7 @@ fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine
             None => fl.b.jump(good, &[]),
         }
         fl.b.switch_to(bad);
-        let (p, n) = fl.text(&format!("工具参数 `{pname}` {what} {range} 之间"));
+        let (p, n) = fl.text(&format!("{who} `{pname}` {what} {range} 之间"));
         fl.b.op0(Op::Host(Host::Report { text: p, len: n }));
         fl.b.term_dead(Term::Cancel);
         fl.b.switch_to(good);
@@ -218,7 +218,7 @@ fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool
     let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
     let (args, ret) = (ps[1], ps[2]);
     let mut fl = Fl::new(cx, b, sig.ret.clone(), RetMode::Slot { ptr: ret }, Own::Call);
-    check_limits(&mut fl, &sig.params, lims, args);
+    check_limits(&mut fl, &sig.params, lims, args, "工具参数");
     let (_, _, offs) = fl.arg_record(&sig.params);
     let mut vals = Vec::new();
     for ((_, t), off) in sig.params.iter().zip(offs) {
@@ -351,7 +351,7 @@ fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd:
     let bparams = backward_params(cx, sig);
     let (mut fl, entry, start, k, (args, ret)) =
         begin_step(cx, name, StepUse::Call, sig.ret.clone(), RetMode::Zero, Own::Call, |b, fp| (b.load(MType::Ptr, fp, 16), b.load(MType::Ptr, fp, 24)));
-    check_limits(&mut fl, &sig.params, lims, args);
+    check_limits(&mut fl, &sig.params, lims, args, "工具参数");
     let (_, _, offs) = fl.arg_record(&sig.params);
     let mut vals = Vec::new();
     for ((_, t), off) in sig.params.iter().zip(offs) {
@@ -404,7 +404,7 @@ fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: 
     fl.ret = RetMode::Slot { ptr: ret };
     fl.try_ = TryMode::Report;
     if !apply {
-        check_limits(&mut fl, &sig.params, lims, args);
+        check_limits(&mut fl, &sig.params, lims, args, "工具参数");
     }
     bind_record(&mut fl, &sig.params, args);
     for s in &body.stmts {
@@ -503,8 +503,20 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
             fl.b.store(zero, s, f as i64);
         }
     }
-    // 线的字段：织入开始时求初始值。
+    // 线的字段：织入开始时求初始值。v0.2 的 keep 已经有值（换线时交接过来，或者上一次激活留下的）就不再求（xir.md 6.3）。
     for (n, e, t) in init {
+        let flag = fl.cx.st.as_ref().and_then(|st| st.keep_flags.get(n).copied());
+        let kept = flag.map(|fo| {
+            let s = fl.b.host1(Host::State);
+            let f = fl.b.load(MType::I8, s, fo as i64);
+            let zero = fl.b.i8(0);
+            let has = fl.b.icmp(x_xir::IntCC::Ne, f, zero);
+            let skip = fl.b.blk("keep_kept");
+            let go = fl.b.blk("keep_init");
+            fl.b.brif(has, skip, &[], go, &[]);
+            fl.b.switch_to(go);
+            (skip, fo)
+        });
         let v = fl.expr_to(e, t);
         if let Some(st) = &fl.cx.st {
             if let Some((off, _)) = st.fields.get(n).cloned() {
@@ -513,6 +525,13 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
                 let p = crate::body::PlaceV { addr: a, own: Own::Strand };
                 fl.store_place(&p, v, t);
             }
+        }
+        if let Some((skip, fo)) = kept {
+            let s = fl.b.host1(Host::State);
+            let one = fl.b.i8(1);
+            fl.b.store(one, s, fo as i64);
+            fl.b.jump(skip, &[]);
+            fl.b.switch_to(skip);
         }
     }
     fl.block(body);
@@ -605,6 +624,12 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
                 _ => {}
             }
         }
+        Job::Migrate { idx } => {
+            let ast = cx.st.as_ref().expect("线的成员").ast;
+            if let MemberKind::Migrate(mg) = &ast.members[*idx].kind {
+                lower_local(cx, name, &sig, subst, None, &mg.body);
+            }
+        }
     }
 }
 
@@ -682,6 +707,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         id: id.clone(),
         full: crate::layout::sym(&full),
         fields,
+        keep_flags: HashMap::new(),
         consts,
         needs,
         gives,
@@ -693,6 +719,17 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         cur_during: Vec::new(),
         inner_durings: HashMap::new(),
     });
+
+    // v0.2：每个 keep 一个字节的标志（xir.md 6.3）。
+    if cx.v2 {
+        let st = cx.st.as_mut().expect("刚设置过");
+        for mem in &s.members {
+            if let MemberKind::Keep(k) = &mem.kind {
+                let f = st.hidden(1, 1);
+                st.keep_flags.insert(k.name.name.clone(), f);
+            }
+        }
+    }
 
     // 织入体。
     let weave_name = format!("{}.weave", crate::layout::sym(&full));
@@ -739,7 +776,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
                 tools.push(x_xir::Tool { name: t.name.name.clone(), params, ret: cx.tys.canon(&sig.ret), imp, pos: x_xir::Pos::default() });
             }
             MemberKind::Migrate(_) => {
-                // 换线时的交接在 XIR v0.2 规定，v0.1 的镜像里没有 migrate。
+                // 换线时的交接（xir.md 6.3）在下面和 keep 一起生成；v0.1 的镜像里没有。
             }
             // 没有被用到的成员也降级：早点发现不支持的写法。
             MemberKind::Fn(_) | MemberKind::Act(_) if cx.tys.q.member_sig(file, &m.kind).generics.is_empty() => {
@@ -751,10 +788,12 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
             _ => {}
         }
     }
+    let (keeps, migrates, keep_types) = if cx.v2 { keep_tables(cx, s) } else { (Vec::new(), Vec::new(), Vec::new()) };
     drain(cx);
 
     // 接口、膜、类型表。
     let mut sig_types: Vec<Ty> = tool_types;
+    sig_types.extend(keep_types);
     let mut needs_out = Vec::new();
     let mut ifaces: BTreeMap<String, x_xir::Iface> = BTreeMap::new();
     let mut membranes: BTreeMap<String, x_xir::Membrane> = BTreeMap::new();
@@ -799,8 +838,150 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         writes: st.writes.into_iter().map(kr).collect(),
         // 没有字段、也没有隐藏位置的线（xir.md 13.8）：宿主可以让它的多个激活同时执行。
         stateless: cx.v2 && st.state_end == 0,
+        keeps,
+        migrates,
         pos: x_xir::Pos::default(),
     });
+}
+
+/// v0.2：keep 表和 migrate 表，以及它们的 `entry` 函数（xir.md 6.3）。返回两张表和要写进类型表的类型。
+fn keep_tables(cx: &mut Cx, s: &ast::Strand) -> (Vec<x_xir::Keep>, Vec<x_xir::Migrate>, Vec<Ty>) {
+    let full = cx.st.as_ref().expect("线里").full.clone();
+    let mut keeps = Vec::new();
+    let mut types = Vec::new();
+    let mut shapes: HashMap<String, String> = HashMap::new();
+    for mem in &s.members {
+        let MemberKind::Keep(k) = &mem.kind else { continue };
+        let n = k.name.name.clone();
+        let st = cx.st.as_ref().expect("线里");
+        let (Some((off, t)), Some(&flag)) = (st.fields.get(&n).cloned(), st.keep_flags.get(&n)) else { continue };
+        let shape = cx.tys.shape(&t);
+        if shape.contains('?') {
+            cx.diag("X1101", k.name.pos, format!("降级暂不支持：keep `{n}` 的类型 {} 不能在换线时交接", cx.tys.canon(&t)));
+        }
+        let lim = match k.ty.terms.as_slice() {
+            [one] => one.refine.clone(),
+            _ => None,
+        };
+        let out = format!("{full}.keep_out.{n}");
+        let inp = format!("{full}.keep_in.{n}");
+        lower_keep_out(cx, &out, off, &t);
+        lower_keep_in(cx, &inp, &n, off, flag, &t, lim);
+        keeps.push(x_xir::Keep { name: n.clone(), ty: cx.tys.canon(&t), at: off, flag, shape: shape.clone(), out, inp, pos: x_xir::Pos::default() });
+        shapes.insert(n, shape);
+        types.push(t);
+    }
+    let mut migrates: Vec<x_xir::Migrate> = Vec::new();
+    for (i, mem) in s.members.iter().enumerate() {
+        let MemberKind::Migrate(mg) = &mem.kind else { continue };
+        let n = mg.keep.name.clone();
+        let Some(keep_shape) = shapes.get(&n).cloned() else { continue };
+        let job = Job::Migrate { idx: i };
+        let (sig, _) = cx.job_sig(&job);
+        let Some((_, from)) = sig.params.first().cloned() else { continue };
+        let shape = cx.tys.shape(&from);
+        if shape == keep_shape {
+            cx.diag("X1103", mg.from.pos, format!("migrate `{n}` 的来源 {} 和 keep 现在的类型结构相同，换线时会原样交接，用不到这个 migrate", cx.tys.canon(&from)));
+            continue;
+        }
+        if migrates.iter().any(|m| m.keep == n && m.shape == shape) {
+            cx.diag("X1103", mg.from.pos, format!("keep `{n}` 有两个来源结构相同的 migrate"));
+            continue;
+        }
+        let target = cx.want(job);
+        let (off, flag) = {
+            let st = cx.st.as_ref().expect("线里");
+            (st.fields[&n].0, st.keep_flags[&n])
+        };
+        let lim = s.members.iter().find_map(|m| match &m.kind {
+            MemberKind::Keep(k) if k.name.name == n => match k.ty.terms.as_slice() {
+                [one] => one.refine.clone(),
+                _ => None,
+            },
+            _ => None,
+        });
+        let func = format!("{target}.entry");
+        lower_migrate_entry(cx, &func, &target, &sig, &n, off, flag, lim);
+        migrates.push(x_xir::Migrate { keep: n, shape, func, pos: x_xir::Pos::default() });
+        types.push(from);
+    }
+    (keeps, migrates, types)
+}
+
+/// keep 的 `out`：把状态区里的值深复制到 `ret`，堆上的部分归这次调用的主人（宿主拿它当快照，xir.md 6.3）。
+fn lower_keep_out(cx: &mut Cx, name: &str, off: u64, t: &Ty) {
+    let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
+    let (this, ret) = (ps[0], ps[2]);
+    let mut fl = Fl::new(cx, b, Ty::Unit, RetMode::Zero, Own::Call);
+    let a = fl.b.padd(this, off as i64);
+    let v = fl.load_val(a, t);
+    let o = fl.own_value(Own::Call);
+    let c = fl.clone_val_to(o, v, t);
+    fl.store_val(ret, c, t);
+    let z = fl.b.i32(0);
+    fl.b.ret(&[z]);
+    add(fl);
+}
+
+/// keep 的 `in`：检查限制，把 `args` 指向的值深复制进状态区（归线的主人），设上标志。
+fn lower_keep_in(cx: &mut Cx, name: &str, keep: &str, off: u64, flag: u64, t: &Ty, lim: Option<ast::Refine>) {
+    let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
+    let (this, args) = (ps[0], ps[1]);
+    let mut fl = Fl::new(cx, b, Ty::Unit, RetMode::Zero, Own::Call);
+    check_limits(&mut fl, &[(keep.to_string(), t.clone())], &[lim], args, "keep");
+    let v = fl.load_val(args, t);
+    store_keep(&mut fl, this, off, flag, v, t);
+    let z = fl.b.i32(0);
+    fl.b.ret(&[z]);
+    add(fl);
+}
+
+/// `migrate` 的 `entry`：`args` 指向旧结构的值，调用 migrate 的体，结果检查限制后存进状态区，设上标志。
+#[allow(clippy::too_many_arguments)]
+fn lower_migrate_entry(cx: &mut Cx, name: &str, target: &str, sig: &Signature, keep: &str, off: u64, flag: u64, lim: Option<ast::Refine>) {
+    let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
+    let (this, args) = (ps[0], ps[1]);
+    let mut fl = Fl::new(cx, b, Ty::Unit, RetMode::Zero, Own::Call);
+    let mut vals = Vec::new();
+    if let Some((_, from)) = sig.params.first() {
+        match fl.repr(from) {
+            Repr::Zero => {}
+            Repr::Scalar(m) => vals.push(fl.b.load(m, args, 0)),
+            Repr::Mem => vals.push(args),
+        }
+    }
+    let abi = fl.abi(sig);
+    let ret = &sig.ret;
+    let slot = if abi.out {
+        let i = fl.cx.tys.info(ret);
+        let s = fl.b.slot(i.size(), i.align());
+        vals.insert(0, s);
+        Some(s)
+    } else {
+        None
+    };
+    let rs = fl.b.call(target, &vals, &abi.rets);
+    let v = match (slot, rs.first()) {
+        (Some(s), _) => Val::M(s),
+        (None, Some(&r)) => Val::S(r),
+        (None, None) => Val::Z,
+    };
+    let p = fl.to_mem(v, ret);
+    check_limits(&mut fl, &[(keep.to_string(), ret.clone())], &[lim], p, "keep");
+    let v = fl.load_val(p, ret);
+    store_keep(&mut fl, this, off, flag, v, ret);
+    let z = fl.b.i32(0);
+    fl.b.ret(&[z]);
+    add(fl);
+}
+
+fn store_keep(fl: &mut Fl, this: Value, off: u64, flag: u64, v: Val, t: &Ty) {
+    let o = fl.own_value(Own::Strand);
+    let c = fl.clone_val_to(o, v, t);
+    let a = fl.b.padd(this, off as i64);
+    fl.store_val(a, c, t);
+    let one = fl.b.i8(1);
+    fl.b.store(one, this, flag as i64);
 }
 
 fn iface_decl(cx: &mut Cx, iid: &TypeId, major: u64, out: &mut BTreeMap<String, x_xir::Iface>, types: &mut Vec<Ty>) {

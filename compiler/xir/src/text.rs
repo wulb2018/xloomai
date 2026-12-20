@@ -886,6 +886,28 @@ impl Parser {
                     let r = p.key_ref()?;
                     s.writes.push(r);
                 }
+                "keep" => {
+                    let name = p.ident()?;
+                    let ty = p.string()?;
+                    p.kw("at")?;
+                    let at = p.uint()?;
+                    p.kw("flag")?;
+                    let flag = p.uint()?;
+                    p.kw("shape")?;
+                    let shape = p.string()?;
+                    p.kw("out")?;
+                    let out = p.at()?;
+                    p.kw("in")?;
+                    let inp = p.at()?;
+                    s.keeps.push(Keep { name, ty, at, flag, shape, out, inp, pos: lpos });
+                }
+                "migrate" => {
+                    let keep = p.ident()?;
+                    p.kw("shape")?;
+                    let shape = p.string()?;
+                    let func = p.at()?;
+                    s.migrates.push(Migrate { keep, shape, func, pos: lpos });
+                }
                 "stateless" => {
                     if s.stateless {
                         p.diags.push(diag("X1011", lpos, "stateless 写了两次"));
@@ -893,7 +915,7 @@ impl Parser {
                     s.stateless = true;
                 }
                 other => {
-                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write"))
+                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write、keep、migrate"))
                 }
             }
             p.end_line()

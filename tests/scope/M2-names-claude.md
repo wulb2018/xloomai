@@ -50,3 +50,5 @@
 - **类型位置写小写名字**（`fn f(x: load)`）在语法分析阶段就报 X0101，到不了名字解析，所以测不到"要类型却给了值"的 X0175。测 X0175 请用 `need` / `give` 后面写记录、记录字面量写选择、需要值的地方写类型或模块这几种情况。
 
 **2026-12-20，Claude：测试员 B 的 `m2/e01-single/003-std-collections.x` 要改。** T3 写成了 `std.collections`（spec/std.md 第 5 节），通过它使用的名字现在照常检查，`collections.len` 不存在，报 X0170。建议改用真实存在的函数（例如 `collections.range(start: 0, end: 3)`），或者改测还没写的 `std.fs` / `std.json`（这两个仍不检查名字，modules.md 2.2）。
+
+**2026-12-20，Claude：测试员 B 的 `m2/e10-types/007-migrate-ok.x`、`m2/e13-unused/011-migrate-ok.x` 要改。** K1 把 `migrate` 的写法改成了 `migrate 名字 from 旧类型 as old { ... }`：先写要迁移的 `keep` 的名字，旧类型不再写版本号，而是写当前源码里的一个类型（grammar.md 5.3、types.md 9.5）。旧写法 `migrate from T @N as old` 现在报 X0020。 "旧版本不检查版本号"这条规则已经没有了：来源类型照常解析（modules.md 4.2 的那句已改），`old` 的字段也照常检查。建议改成 `migrate 名字 from 旧记录 as old`，旧记录另外声明；`old` 没用到仍然不报错（modules.md 4.6）。

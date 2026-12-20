@@ -40,6 +40,8 @@ pub enum Job {
     /// v0.2：会等待的 backward 的 `step local` 版本，由撤销的 `step body` 调用（xir.md 13.6）。
     ItemBwdStep { file: FileId, item: usize, targs: Vec<Ty> },
     MemberBwdStep { idx: usize },
+    /// v0.2：线的 `migrate` 的体（xir.md 6.3），由 `migrate` 的 `entry` 函数调用。参数是 `old`，结果是 keep 现在的类型。
+    Migrate { idx: usize },
 }
 
 impl Job {
@@ -66,6 +68,8 @@ pub struct StrandCx<'w> {
     pub full: String,
     /// 状态区里的字段（`var`、`keep`）：偏移和类型。
     pub fields: HashMap<String, (u64, Ty)>,
+    /// v0.2：每个 keep 的标志在状态区里的偏移（xir.md 6.3）。标志非零时织入不再求初始值。
+    pub keep_flags: HashMap<String, u64>,
     /// 线的 `const`。
     pub consts: HashMap<String, &'w ConstDecl>,
     /// 依赖：键 → 接口或膜的类型（`Ty::Iface` / `Ty::Membrane`）。
@@ -297,6 +301,14 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
                     _ => base,
                 }
             }
+            Job::Migrate { idx } => {
+                let st = self.st.as_ref().expect("migrate 只在线的单元里降级");
+                let keep = match st.member(*idx) {
+                    MemberKind::Migrate(mg) => mg.keep.name.clone(),
+                    _ => String::new(),
+                };
+                format!("{}.migrate.{keep}.{idx}", st.full)
+            }
         }
     }
 
@@ -329,6 +341,15 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
                 let st = self.st.as_ref().expect("线的成员只在线的单元里降级");
                 let (file, ast) = (st.file, st.ast);
                 let sig = self.tys.q.member_sig(file, &ast.members[*idx].kind);
+                (sig, HashMap::new())
+            }
+            Job::Migrate { idx } => {
+                let st = self.st.as_ref().expect("migrate 只在线的单元里降级");
+                let (file, ast) = (st.file, st.ast);
+                let MemberKind::Migrate(mg) = &ast.members[*idx].kind else { return (Signature::default(), HashMap::new()) };
+                let ret = st.fields.get(&mg.keep.name).map(|(_, t)| t.clone()).unwrap_or(Ty::Unknown);
+                let from = self.tys.q.conv(file, &mg.from, &[]);
+                let sig = Signature { label: "migrate".into(), params: vec![(mg.binding.name.clone(), from)], ret, ..Signature::default() };
                 (sig, HashMap::new())
             }
         }

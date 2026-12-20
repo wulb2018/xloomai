@@ -15,8 +15,8 @@ use crate::typed::{key, Callee, FnKey, Typed};
 
 /// lambda 里的一处等待：直接的等待点，或者调用了某个函数（算完以后才知道它会不会等待）。
 enum Site {
-    Wait(&'static str),
-    Call(FnKey),
+    Wait(&'static str, &'static str),
+    Call(FnKey, &'static str),
 }
 
 /// 一个函数体：直接有没有等待点、有没有修改线的字段，调用了哪些函数。
@@ -32,8 +32,10 @@ struct Scan<'a> {
     file: FileId,
     /// 正在看的线（文件里的第几项）。线的成员互相调用时用它定位成员。
     strand: Option<usize>,
-    /// 在几层 lambda 里面。
+    /// 在几层 lambda 里面（`migrate` 的体也算一层）。
     lambda: usize,
+    /// 报等待点时的称呼：`lambda` 或 `migrate`。
+    ctx: &'static str,
     /// 在 lambda 里的 `do`、`pay` 里面：类型检查已经报过 X0442，这里不再重复。
     quiet: usize,
     /// 在几层 `together` 的项里面。
@@ -46,13 +48,13 @@ struct Scan<'a> {
 
 impl<'a> Scan<'a> {
     fn new(typed: &'a Typed, file: FileId, strand: Option<usize>) -> Self {
-        Scan { typed, file, strand, lambda: 0, quiet: 0, together: 0, facts: Facts::default(), sites: Vec::new(), together_calls: Vec::new() }
+        Scan { typed, file, strand, lambda: 0, ctx: "lambda", quiet: 0, together: 0, facts: Facts::default(), sites: Vec::new(), together_calls: Vec::new() }
     }
 
     fn wait(&mut self, pos: Pos, what: &'static str) {
         if self.lambda > 0 {
             if self.quiet == 0 {
-                self.sites.push((pos, Site::Wait(what)));
+                self.sites.push((pos, Site::Wait(what, self.ctx)));
             }
         } else {
             self.facts.direct = true;
@@ -62,7 +64,7 @@ impl<'a> Scan<'a> {
     fn call(&mut self, pos: Pos, k: FnKey) {
         if self.lambda > 0 {
             if self.quiet == 0 {
-                self.sites.push((pos, Site::Call(k)));
+                self.sites.push((pos, Site::Call(k, self.ctx)));
             }
         } else {
             self.facts.callees.push(k);
@@ -354,7 +356,12 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
                                 false
                             }
                             MemberKind::Migrate(mg) => {
+                                // 和 lambda 一样不能等待（types.md 9.5）。
+                                ms.ctx = "migrate";
+                                ms.lambda += 1;
                                 ms.block(&mg.body);
+                                ms.lambda -= 1;
+                                ms.ctx = "lambda";
                                 false
                             }
                             MemberKind::Need(_) | MemberKind::Give(_) => false,
@@ -382,15 +389,17 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
     let mut diags = Vec::new();
     for (f, pos, site) in sites {
         let msg = match site {
-            Site::Wait(what) => format!("lambda 里不能有等待点（{what}）"),
-            Site::Call(k) if may.contains(&k) => format!("lambda 里调用了会等待的函数 `{}`", fn_name(w, k)),
-            Site::Call(_) => continue,
+            Site::Wait(what, ctx) => (format!("{ctx} 里不能有等待点（{what}）"), ctx),
+            Site::Call(k, ctx) if may.contains(&k) => (format!("{ctx} 里调用了会等待的函数 `{}`", fn_name(w, k)), ctx),
+            Site::Call(..) => continue,
         };
-        diags.push((
-            f,
-            Diag::new("X0442", pos.line, pos.col, msg)
-                .hint("通过函数值调用时不会停下来等（concurrency.md 第 3 节）：把这段写成一个 fn 直接调用，或者先在外面算好再传进 lambda"),
-        ));
+        let (msg, ctx) = msg;
+        let hint = if ctx == "migrate" {
+            "migrate 在换线的过程中执行，不能停下来等（types.md 9.5）"
+        } else {
+            "通过函数值调用时不会停下来等（concurrency.md 第 3 节）：把这段写成一个 fn 直接调用，或者先在外面算好再传进 lambda"
+        };
+        diags.push((f, Diag::new("X0442", pos.line, pos.col, msg).hint(hint)));
     }
     // 直接写在项里的修改类型检查已经报过；这里报经由调用的。
     for (f, pos, k) in together_calls {

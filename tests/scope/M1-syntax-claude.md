@@ -73,3 +73,5 @@
 - **`x check` 现在会做名字解析（M2 前半部分，2026-12-18）：** 没有语法错误的文件，`x check` 会继续检查名字（规范 `spec/modules.md`）。`x cases` 里写 `stage: syntax` 的用例不受影响，只做语法分析。
   - **给测试员 A：** `tests/a15_a16_cli.rs` 的 `a16_exit_codes_0_and_2` 现在会失败。它写的 `fn ok() {}` 和预置名字 `ok`（`Result` 的构造）同名，按 modules.md 3.1 报 X0173，所以退出码是 1。这是新规则，不是缺陷，把函数名改成别的（例如 `fn fine() {}`）即可。
   - **示例改动：** `spec/examples/` 里的 `canvas.x`、`relight.x`、`geometry.x`、`geometry_test.x` 已分别移到包目录 `acme_canvas/`、`photo_tools/relight/`、`geometry/` 下。
+
+**2026-12-20，Claude：测试员 B 的 `m1/b03-strand/001-all-members.x` 要改。** K1 把 `migrate` 的写法改成了 `migrate 名字 from 旧类型 as old { ... }`：先写要迁移的 `keep` 的名字，旧类型不再写版本号，而是写当前源码里的一个类型（grammar.md 5.3、types.md 9.5）。旧写法 `migrate from T @N as old` 现在报 X0020。 这个用例改成 `migrate state from State as old` 会报 X0413（来源和现在的类型相同），建议另写一个旧版本的记录，例如 `record StateV1 { ... }`，再写 `migrate state from StateV1 as old`。

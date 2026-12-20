@@ -7,7 +7,7 @@
 
 要点：
 
-- 原生函数（`@native.math_*`、`text_float_*`、`time_*_ns`）由 Codex 在 `std/native` 实现（需求单 018）。实现之前，用到它们的程序 `x build` 报"无法链接外部函数"，这是预期的；C6 等 Codex 的回单再测。
+- 原生函数（`@native.math_*`、`text_float_*`、`time_*_ns`）由 Codex 在 `std/native` 实现，已完成（018 回单，`6602770`），C6 可以测了；Codex 的补充范围见 `T3-std-codex.md`。
 - 每个函数的细节以 `std/x/*.x` 里的文档注释为准。
 
 ---
@@ -19,7 +19,7 @@
 | **C3** 降级 | 测试员 A | 调用标准库里 X 写的函数时，函数被复制进单元（`@std.text.join`），泛型函数按实际类型各生成一份（`@std.math.max.I64_...`），被调用的函数里再调用的也复制进来；调用原生函数生成 `extern func @native.模块_函数`，签名按 std.md 第 2 节（`math.sqrt` 是 `(ptr, f64) -> (f64)`，第一个参数是 owner；`text` 的私有 `float_ok` 是 `(ptr, ptr) -> (i8)`）；`time.from_ns`、`time.to_ns`、`text.code` 不生成 `extern`；同一个原生函数调用几次只声明一次 `extern`；降级出来的单元通过 `x xir`；`--xir 0.1` 和默认的 0.2 都满足以上各条；`std.fs` 的函数仍报 X1101 |
 | **C4** `std.text` 端到端 | 测试员 B | `parse_int`：普通正负数、`+` 号、`I64` 的最大值和最小值、刚好超出的两个值（`out_of_range`）、空串（`empty`）、只有符号、中间有空格或 `_`、全角数字（`invalid`）；`join`（空列表、一项、多项、空分隔符）；`repeat`（0、负数、多次）；`replace`（没有匹配、多处匹配、`old` 为空、替换成空串）；`find`（字节偏移，前面有中文时按字节算；没有时 `none`；空串 `some(0)`）；`lines`（`\r\n`、末尾有无换行、连续空行、空串）；`slice`（按字符，中文和 emoji 各算一个；越界、`start > end`）；`from_chars`；`code` / `from_code`（`0x10FFFF`、代理区、`0x110000`） |
 | **C5** `std.collections`、`std.math` 的 X 部分 | 测试员 B | `pair`、`range`（空、负数区间）、`sum`（空列表是 0；溢出时线断掉）、`zip`（长度不同取短的）、`concat`（含空列表）；`math.min` / `max`（整数、小数、字符串，相等时返回 `a`）、`clamp`（在范围内、两端、超出；`lo > hi` 时线断掉） |
-| **C6** 原生函数（等 Codex） | 测试员 B | 等需求单 018 的回单后测：`math.sqrt` 等各函数的普通值、NaN、无穷、`abs(-0.0)` 是 `0.0`；`parse_float` 接受和拒绝的写法（std.md 第 4 节：`1`、`-1.5`、`2.5e-3`、`1E10`、`inf`、`-inf`、`nan` 接受；`.5`、`5.`、`1e`、`Infinity`、`NaN`、空白、`_` 拒绝；`1e400` 是无穷）；`time.now()` 在合理范围、`since` 非负（时钟不被调整时）、`monotonic` 两次读数不减少；`unix_ms` |
+| **C6** 原生函数（等 Codex） | 测试员 B | 等需求单 018 的回单后测：`math.sqrt` 等各函数的普通值、NaN、无穷、`abs(-0.0)` 是 `0.0`；`parse_float` 接受和拒绝的写法（std.md 第 4 节：`1`、`-1.5`、`2.5e-3`、`1E10`、`inf`、`+inf`、`-inf`、`nan` 接受；`.5`、`5.`、`1e`、`Infinity`、`NaN`、`Inf`、`+nan`、`-nan`、空白、`_` 拒绝；`1e400` 是无穷）；`time.now()` 在合理范围、`since` 非负（时钟不被调整时）、`monotonic` 两次读数不减少；`unix_ms` |
 
 ## 答疑
 

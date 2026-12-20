@@ -82,7 +82,7 @@ v0.1 要原生部分提供的函数：
 | `code(c: Char) -> U32` | 码点 |
 | `from_code(n: U32) -> Option[Char]` | 码点对应的字符；不是 Unicode 标量值时是 `none` |
 | `parse_int(s: String) -> Result[I64, NumErr]` | 十进制整数，开头可以有一个 `+` 或 `-`，不能有空白、`_`；空串 `empty`，写法不对 `invalid`，超出 `I64` `out_of_range` |
-| `parse_float(s: String) -> Result[F64, NumErr]` | `[+-]` 加上 `数字+ [. 数字+] [(e\|E) [+-] 数字+]`，或者 `inf`、`-inf`、`nan`（小写）；太大的数是正负无穷，不算错误 |
+| `parse_float(s: String) -> Result[F64, NumErr]` | `[+-]` 加上 `数字+ [. 数字+] [(e\|E) [+-] 数字+]`，或者 `inf`、`+inf`、`-inf`、`nan`（只认小写；`+nan`、`-nan` 不接受）；太大的数是正负无穷，不算错误 |
 
 ## 5　`std.collections`
 

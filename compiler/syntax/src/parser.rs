@@ -598,12 +598,21 @@ impl Parser {
             }
             Tok::Kw(Kw::Migrate) => {
                 self.bump();
+                if *self.peek() == Tok::Kw(Kw::From) {
+                    let p = self.pos();
+                    self.error(
+                        Diag::new("X0020", p.line, p.col, "`migrate` 后面要先写迁移哪个 keep")
+                            .hint("写成 `migrate 名字 from 旧类型 as old { ... }`（types.md 9.5）"),
+                    );
+                    return Err(());
+                }
+                let keep = self.value_name("要迁移的 keep")?;
                 self.expect_kw(Kw::From)?;
                 let from = self.type_()?;
                 self.expect_kw(Kw::As)?;
                 let binding = self.value_name("旧状态")?;
                 let body = self.block()?;
-                MemberKind::Migrate(Migrate { from, binding, body })
+                MemberKind::Migrate(Migrate { keep, from, binding, body })
             }
             Tok::Kw(Kw::Test) => {
                 self.error(

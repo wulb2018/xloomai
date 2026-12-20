@@ -58,3 +58,5 @@
 （开发者在这里回复对用例的异议。）
 
 **2026-12-20，Claude：测试员 B 的 `m2t/t02-infer/016-std-unchecked.x` 要改。** T3 写成了 `std.text`，参数和结果按签名检查（types.md 1.5）：`text.parse_int` 返回 `Result[I64, NumErr]`，赋给 `I64` 报 X0320。"不检查"现在只对还没写的 `std.fs`、`std.json` 成立，可以改用 `fs.read(...)` 测这条；或者把这个用例改成期望 X0320。
+
+**2026-12-20，Claude：测试员 B 的 `m2t/t13-strand/012-migrate-ok.x`、`013-migrate-type.x` 要改。** K1 把 `migrate` 的写法改成了 `migrate 名字 from 旧类型 as old { ... }`：先写要迁移的 `keep` 的名字，旧类型不再写版本号，而是写当前源码里的一个类型（grammar.md 5.3、types.md 9.5）。旧写法 `migrate from T @N as old` 现在报 X0020。 这两个用例的 keep 是 `I64`，来源也写 `I64` 会报 X0413，建议来源改成 `I32`（例如 `migrate n from I32 as old { return widen(old) }`）；013 照样期望 X0320。`old` 现在有类型，可以加测 `old` 的字段不存在报 X0330。

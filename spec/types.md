@@ -1,6 +1,6 @@
 # X 语言规范 · 类型与效应检查
 
-版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)）
+版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)；2026-12-20 按 K1 重写 9.5）
 
 本文规定 `x check` 在名字解析（[modules.md](modules.md)）之后做的检查：类型、调用、`match`、`Result` 与 `?`、效应标记、可修改性、线的接口。文法见 [grammar.md](grammar.md)，诊断码见 [diagnostics.md](diagnostics.md)。
 
@@ -263,7 +263,7 @@ entries.insert(key: copy(key), value: copy(value))
 | 织入体、`during` | `pay`、`fire` |
 | `act` 的 `forward` / `backward` | `pay`、`fire` |
 | `draft` | `do`、`pay`、`fire`、`<~` |
-| lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`<~`；lambda 里还不能有等待点：调用依赖、`wait`、`together`（W1 起，[concurrency.md](concurrency.md) 第 3 节） |
+| lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`<~`；lambda 和 `migrate` 里还不能有等待点：调用依赖、`wait`、`together`（W1 起，[concurrency.md](concurrency.md) 第 3 节） |
 | `fn`、`tool`、`act`、`test` | `<~`（只能写在织入体和 `during` 里） |
 
 ### 8.3　`pay` 的结果
@@ -354,8 +354,51 @@ tool brighten(by: U8 in 1..=128) -> Preview[Snapshot[Gray8]] uses fire {
 
 ### 9.5　`keep` 与 `migrate`
 
-- `keep`、`var` 字段、`const` 的初始值要符合写出的类型。
-- `migrate from T @N as old` 里的 `old` 是旧版本的值。旧版本的结构不在当前源码里，所以 `old` 的字段**不检查类型**。`migrate` 块必须返回同名 `keep` 的当前类型。
+`keep`、`var` 字段、`const` 的初始值要符合写出的类型。
+
+**`var` 和 `keep` 的区别。** 每次激活（第一次织入，或者依赖离开后又回来）开始时，`var` 都重新求初始值；`keep` 只在第一次求，以后一直保留：依赖离开再回来时保留，换成新版本的线时也交接过去。拆出以后再织入是一根新的线，不保留。
+
+**换线时怎样交接。** 新版本的每个 `keep` 按名字找旧版本的 `keep`：
+
+- 旧版本没有这个名字：照常求初始值。旧版本有、新版本没有的 `keep` 不再要。
+- 两边的类型**结构相同**：值原样带过去。结构相同是指字段（选择的分支）的名字、顺序、类型都相同，逐层比较。类型自己的名字不算：记录、选择改了名或者换了模块，仍然算相同。区分类型按它的底层类型比较。
+- 结构不同：用这个 `keep` 的、来源结构和旧版本相同的 `migrate` 换算。没有这样的 `migrate`，换线在动手之前就被拒绝，旧版本照常运行。
+- 交接来的值要满足新版本写的限制（1.3），不满足时换线失败，退回旧版本。
+
+**交接的是撤销以后的值。** 换线时旧版本的效应照常撤销，`act` 的 `backward` 对 `keep` 的修改也一起撤销，然后才取 `keep` 的值。这样 `keep` 和外界保持一致：织入体里用 `act` 改的部分随 `act` 一起撤销，再由新版本的织入体重做；工具里直接 `set` 的部分保留下来。
+
+**`migrate 名字 from 旧类型 as old { ... }`：**
+
+- `名字` 必须是这根线的一个 `keep`，否则报 `X0412`。
+- `旧类型` 写在当前源码里，结构要和旧版本的 `keep` 相同。通常把旧版本的记录留下来，改个名字，例如 `record StateV1`。
+- `old` 的类型就是 `旧类型`，照常检查。`migrate` 必须返回 `keep` 现在的类型。
+- 来源类型和 `keep` 现在的类型相同，或者同一个 `keep` 有两个来源类型相同的 `migrate`，报 `X0413`。类型名字不同、结构却相同的，降级时报 `X1103`。
+- 同一个 `keep` 可以有几个来源不同的 `migrate`，用来从更早的版本直接迁移。不会一步一步连着迁移。
+- `migrate` 在新版本织入之前执行，所以不能用线的 `var`、`keep`、`fn`、`act`、`tool`、依赖和 `self`（`X0414`）；线的常量和模块里的函数可以用。不能有效应（8.2）和等待点（`X0442`）。可以 `fail`，这时换线失败，退回旧版本。
+
+```x
+/// 第 1 版的状态：只用来迁移。
+record StateV1 {
+    value: I64
+}
+
+/// 现在的状态。
+record State {
+    value: I64
+    hits: I64
+}
+
+/// 计数器。
+strand Counter @2 {
+    keep state: State = State { value: 0, hits: 0 }
+
+    migrate state from StateV1 as old {
+        return State { value: old.value, hits: 0 }
+    }
+}
+```
+
+运行时怎样交接见 [xir.md](xir.md) 6.3。
 
 ---
 

@@ -510,6 +510,67 @@ impl<'a> Verifier<'a> {
                 }
             }
         }
+        self.keeps(s);
+    }
+
+    /// keep 表和 migrate 表（6.3）。
+    fn keeps(&mut self, s: &'a Strand) {
+        let u = self.u;
+        if (!s.keeps.is_empty() || !s.migrates.is_empty()) && u.version < Version::V0_2 {
+            self.err("X1013", s.pos, "`keep`、`migrate` 要 xir 0.2（6.3）");
+            return;
+        }
+        let mut names = HashSet::new();
+        let mut flags = HashSet::new();
+        for k in &s.keeps {
+            if !names.insert(k.name.as_str()) {
+                self.err("X1011", k.pos, format!("keep `{}` 重复", k.name));
+            }
+            self.type_text(&k.ty, k.pos);
+            if let Some(t) = self.type_syntax(&k.ty, k.pos) {
+                if let Ok(l) = self.layouts.of(&t) {
+                    if k.at % l.align != 0 || k.at + l.size > s.state.size {
+                        self.err("X1010", k.pos, format!("keep `{}` 在 {}，大小 {}、对齐 {}，不在状态区里或者没有对齐", k.name, k.at, l.size, l.align));
+                    } else if k.flag >= k.at && k.flag < k.at + l.size {
+                        self.err("X1010", k.pos, format!("keep `{}` 的标志和值重叠", k.name));
+                    }
+                }
+            }
+            if k.flag >= s.state.size {
+                self.err("X1010", k.pos, format!("keep `{}` 的标志在 {}，超出了状态区", k.name, k.flag));
+            }
+            if !flags.insert(k.flag) {
+                self.err("X1010", k.pos, format!("keep `{}` 的标志和别的 keep 的标志重叠", k.name));
+            }
+            if k.shape.is_empty() {
+                self.err("X1011", k.pos, format!("keep `{}` 的结构文本是空的", k.name));
+            }
+            self.entry_ref(&k.out, k.pos);
+            self.entry_ref(&k.inp, k.pos);
+        }
+        let mut seen = HashSet::new();
+        for m in &s.migrates {
+            match s.keeps.iter().find(|k| k.name == m.keep) {
+                None => self.err("X1011", m.pos, format!("`migrate {}` 没有对应的 keep", m.keep)),
+                Some(k) if k.shape == m.shape => {
+                    self.err("X1011", m.pos, format!("`migrate {}` 的来源结构和 keep 现在的结构相同", m.keep))
+                }
+                Some(_) => {}
+            }
+            if !seen.insert((m.keep.as_str(), m.shape.as_str())) {
+                self.err("X1011", m.pos, format!("`migrate {}` 有两个来源结构相同的", m.keep));
+            }
+            self.entry_ref(&m.func, m.pos);
+        }
+    }
+
+    /// keep 的交接函数、migrate 的函数只能是 `entry`：它们不等待。
+    fn entry_ref(&mut self, name: &str, pos: Pos) {
+        if let Some(f) = self.func_ref(name, pos, Want::Call) {
+            if f.kind != FuncKind::Entry {
+                self.err("X1008", pos, format!("keep 的交接函数和 migrate 的函数要是 entry 函数，`@{name}` 不是"));
+            }
+        }
     }
 
     /// `键.成员`：键是接口依赖，成员存在。

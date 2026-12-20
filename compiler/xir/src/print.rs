@@ -214,6 +214,15 @@ impl Printer {
         for w in &s.writes {
             self.line(1, &format!("write {w}"));
         }
+        for k in &s.keeps {
+            self.line(
+                1,
+                &format!("keep {} {} at {} flag {} shape {} out @{} in @{}", k.name, quote(&k.ty), k.at, k.flag, quote(&k.shape), k.out, k.inp),
+            );
+        }
+        for m in &s.migrates {
+            self.line(1, &format!("migrate {} shape {} @{}", m.keep, quote(&m.shape), m.func));
+        }
         self.line(0, "}");
     }
 

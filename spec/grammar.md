@@ -8,6 +8,8 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 - 新增诊断码 X0029（语法）；
 - `together` 的运行时含义移到 concurrency.md 第 7 节（6.7）。
 
+2026-12-20（排期 K1）：`migrate` 改成 `migrate 名字 from 类型 as old`，先写要迁移的 `keep` 的名字，旧类型不再写版本号（5.3，types.md 9.5）。
+
 v0.2 相对 v0.1 的变化：
 
 - 方法：带接收者的函数 `fn (p: Point) dist(...)`，以及类型上的函数 `fn Point.origin()`（5.6）；
@@ -253,10 +255,11 @@ Give         = "give" IDENT ":" IfaceRef NL
 Keep         = "keep" IDENT ":" Type [ Version ] "=" Expr NL
 FieldVar     = "var" IDENT ":" Type "=" Expr NL
 Weave        = "weave" Block NL
-Migrate      = "migrate" "from" Type Version "as" IDENT Block NL
+Migrate      = "migrate" IDENT "from" Type "as" IDENT Block NL
 ```
 
 - 线的字段（`var`）必须写出类型。
+- `migrate` 后面先写要迁移的 `keep` 的名字，再写旧版本的类型（[types.md](types.md) 9.5）。
 - 一根线最多只能有一个 `weave` 块（报 `X0408`）。
 
 ### 5.4　接口

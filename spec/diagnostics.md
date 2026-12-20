@@ -2,7 +2,7 @@
 
 版本：v0.7 草案（2026-12-19，排期 W1）：新增**警告**这一级（第 1 节）；新增 X0029（`hold` 的位置）、X0460（跨等待的"先读后写"，警告），见 [concurrency.md](concurrency.md)。
 
-2026-12-20 补充：新增 X0452（`during` 的位置和路径，M3 收尾时发现写在 `if`、函数里的 `during` 会被降级悄悄丢掉）；新增降级的 X1102（两个模块的全名转写后相同，xir.md 3.4）。M5：新增 X0409（工具的参数、结果不能编码成 JSON，[agent.md](agent.md)）。M6：新增 X0453（依赖句柄当作值）、X0612–X0614（膜字段的类型、偏移、重叠，[types.md](types.md) 9.3）。T3：新增 X0164（`native fn` 写在标准库以外，或者带了泛型参数、`uses`，[std.md](std.md)）。
+2026-12-20 补充：新增 X0452（`during` 的位置和路径，M3 收尾时发现写在 `if`、函数里的 `during` 会被降级悄悄丢掉）；新增降级的 X1102（两个模块的全名转写后相同，xir.md 3.4）。M5：新增 X0409（工具的参数、结果不能编码成 JSON，[agent.md](agent.md)）。M6：新增 X0453（依赖句柄当作值）、X0612–X0614（膜字段的类型、偏移、重叠，[types.md](types.md) 9.3）。T3：新增 X0164（`native fn` 写在标准库以外，或者带了泛型参数、`uses`，[std.md](std.md)）。K1：新增 X0412–X0414（`migrate`，[types.md](types.md) 9.5）、X1103。
 
 v0.6 新增了降级的 X1101（见 [xir.md](xir.md) 12.5）。
 
@@ -122,6 +122,9 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0409 | 义 | 工具的参数或结果不能编码成 JSON：含有接口、膜、线、函数，或 `Option` 里面是会编码成 `null` 的类型（`Option[Unit]`、`Option[Option[T]]` 等，agent.md 第 2 节） |
 | X0410 | 语 | `fire` 没写 `compensate` |
 | X0411 | 义 | 调用 `uses fire` 的函数没写 `fire`，或者 `fire` 后面不是这种调用 |
+| X0412 | 义 | `migrate` 写的名字不是这根线的 `keep`（不存在，或者是 `var`） |
+| X0413 | 义 | `migrate` 的来源类型和 `keep` 现在的类型相同，或者同一个 `keep` 有两个来源类型相同的 `migrate` |
+| X0414 | 义 | `migrate` 里用了线的 `var`、`keep`、`fn`、`act`、`tool`、依赖或 `self`（线的常量可以用） |
 | X0420 | 语 | `pay` 没写 `within` |
 | X0421 | 义 | 调用 `uses pay` 的函数没写 `pay`，或者 `pay` 后面不是这种调用 |
 | X0422 | 义 | `within` 的预算写错了：不是 `Tokens` / `Duration`，或者同一种写了两次 |
@@ -130,7 +133,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0432 | 义 | `together for` 的 `limit` 不是正数 |
 | X0440 | 义 | 调用 `act` 没写 `do`，或者 `do` 后面不是 `act` 的调用 |
 | X0441 | 义 | 用了 `pay` / `fire`，签名却没写 `uses pay` / `uses fire` |
-| X0442 | 义 | 效应写在了不允许的地方（例如织入体里的 `fire`、`draft` 里的 `do`、lambda 里的 `pay`；W1 起还有 lambda 里的等待点） |
+| X0442 | 义 | 效应写在了不允许的地方（例如织入体里的 `fire`、`draft` 里的 `do`、lambda 里的 `pay`；W1 起还有 lambda 里的等待点；K1 起还有 `migrate` 里的等待点） |
 | X0450 | 义 | 线没有实现 `provide` 的接口（缺少成员或签名不符），或者 `provide` 右边不是 `self` |
 | X0451 | 义 | 可选依赖用在了 `during` 以外 |
 | X0452 | 义 | `during` 写错了位置（只能写成线的成员，或者直接写在织入体、`during` 体里），或者同一条依赖路径写了两个 `during`、路径里同一个键出现两次（[grammar.md](grammar.md) 6.3） |
@@ -164,3 +167,4 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X1013 | 中 | 不支持的 XIR 版本 |
 | X1101 | 降 | 这种写法通过了检查，但降级到 XIR 还不支持（还没写的标准库模块的函数、`reweave`、`Map` 等，见 xir.md 12.5）。只出现在 `x lower` 里 |
 | X1102 | 降 | 两个模块的全名按 xir.md 3.4 转写后相同（例如单文件模块 `a-b` 和 `a_2d_b`），XIR 里的名字会重复；一个单元也不生成。出现在 `x lower`、`x build` 里 |
+| X1103 | 降 | `migrate` 的来源类型和 `keep` 现在的类型结构相同（名字不同），或者同一个 `keep` 有两个来源结构相同的 `migrate`（xir.md 6.3） |

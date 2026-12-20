@@ -19,6 +19,9 @@ use crate::typed::{key, Callee, PatRef, Ref, Typed};
 const I64: Ty = Ty::Int(IntK::I64);
 
 /// 函数、方法、可撤销操作、工具的签名。
+
+const MIGRATE_HINT: &str = "migrate 在新线织入之前执行，只能用 `old`、线的常量和模块里的函数（types.md 9.5）";
+
 #[derive(Debug, Clone, Default)]
 pub struct Signature {
     /// 用在诊断里的称呼，例如 "`send`"、"方法 `push`"。
@@ -359,10 +362,6 @@ fn offset_value(s: &str) -> Option<u64> {
     u64::from_str_radix(digits, radix).ok()
 }
 
-fn type_name(t: &Type) -> Option<&str> {
-    t.terms.first().and_then(|tt| tt.path.last()).map(|p| p.name.as_str())
-}
-
 struct Fx<'c, 'w> {
     cx: &'c Ctx<'w>,
     f: FileId,
@@ -380,6 +379,8 @@ struct Fx<'c, 'w> {
     implicit: bool,
     /// 当作 `x.成员`、`x.字段` 的左边使用的依赖名（表达式的 key），其他地方用到依赖名报 X0453。
     handles: HashSet<usize>,
+    /// 在 `migrate` 的体里（包括里面的 lambda）：不能用线的成员（types.md 9.5，X0414）。
+    migrating: bool,
     diags: Vec<Diag>,
     /// 留给降级的结果。
     typed: Typed,
@@ -401,6 +402,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             together: None,
             implicit: false,
             handles: HashSet::new(),
+            migrating: false,
             diags: Vec::new(),
             typed: Typed::default(),
         }
@@ -1343,23 +1345,64 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.strand = None;
     }
 
+    /// `migrate 名字 from 旧类型 as old { ... }`（types.md 9.5）：换线时把旧版本的 `keep` 换成现在的类型。
     fn migrate(&mut self, mg: &'w Migrate, s: &'w Strand) {
-        let from = type_name(&mg.from);
-        let mut ret = Ty::Unknown;
-        for mm in &s.members {
-            if let MemberKind::Keep(k) = &mm.kind {
-                if type_name(&k.ty) == from {
-                    ret = self.conv(self.f, &k.ty, &[], false);
-                    break;
+        let n = &mg.keep.name;
+        let from = self.conv(self.f, &mg.from, &[], true);
+        let keep = s.members.iter().find_map(|mm| match &mm.kind {
+            MemberKind::Keep(k) if k.name.name == *n => Some(k),
+            _ => None,
+        });
+        let is_var = s.members.iter().any(|mm| matches!(&mm.kind, MemberKind::Var(v) if v.name.name == *n));
+        let ret = match keep {
+            Some(k) => self.conv(self.f, &k.ty, &[], false),
+            None => {
+                let dg = if is_var {
+                    diag("X0412", mg.keep.pos, format!("`{n}` 是 var，换线时不交接，不能写 migrate"))
+                        .hint(format!("要在换线时保留它，把它改成 `keep {n}: ...`"))
+                } else {
+                    diag("X0412", mg.keep.pos, format!("这根线没有叫 `{n}` 的 keep"))
+                };
+                self.report(dg);
+                Ty::Unknown
+            }
+        };
+        if keep.is_some() && !matches!(from, Ty::Unknown) {
+            if from == ret {
+                self.report(
+                    diag("X0413", mg.from.pos, format!("迁移的来源和 keep `{n}` 现在的类型相同，这个 migrate 不会被用到"))
+                        .hint("类型没变时换线会原样带过去；from 后面写旧版本的类型"),
+                );
+            } else {
+                // 同一个 keep 的、来源类型相同的 migrate 只能有一个。
+                let earlier = s.members.iter().take_while(|mm| !matches!(&mm.kind, MemberKind::Migrate(x) if std::ptr::eq(x, mg)));
+                for mm in earlier {
+                    if let MemberKind::Migrate(o) = &mm.kind {
+                        if o.keep.name == *n && self.conv(self.f, &o.from, &[], false) == from {
+                            self.report(diag("X0413", mg.from.pos, format!("keep `{n}` 已经有一个来源是 {from} 的 migrate")));
+                            break;
+                        }
+                    }
                 }
             }
         }
         self.body = Body::new(Kind::Migrate, ret.clone());
+        self.migrating = true;
         self.push();
-        self.bind(&mg.binding.name, Ty::Unknown, false, "migrate 的绑定");
+        self.bind(&mg.binding.name, from, false, "migrate 的绑定");
         self.block(&mg.body);
         self.pop();
+        self.migrating = false;
         self.missing_return(&ret, &mg.body, &mg.binding, "migrate");
+    }
+
+    /// `migrate` 里用到了线的成员（常量除外）：报 X0414，返回 true。
+    fn migrate_member(&mut self, n: &str, mb: &Member, pos: Pos) -> bool {
+        if !self.migrating || matches!(mb, Member::Const(_)) {
+            return false;
+        }
+        self.report(diag("X0414", pos, format!("migrate 里不能用线的成员 `{n}`")).hint(MIGRATE_HINT));
+        true
     }
 
     fn during_block(&mut self, d: &'w During) {
@@ -2139,6 +2182,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             ExprKind::Char(_) => Ty::Char,
             ExprKind::Bool(_) => Ty::Bool,
+            ExprKind::SelfRef if self.migrating => {
+                self.report(diag("X0414", e.pos, "migrate 里不能用 `self`").hint(MIGRATE_HINT));
+                Ty::Unknown
+            }
             ExprKind::SelfRef => match &self.strand {
                 Some(s) => Ty::Strand(s.id.clone()),
                 None => Ty::Unknown,
@@ -2309,6 +2356,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             return l.ty.clone();
         }
         if let Some(mb) = self.member(n) {
+            if self.migrate_member(n, &mb, pos) {
+                return Ty::Unknown;
+            }
             self.typed.refs.insert(key(e), Ref::Member(n.to_string()));
             return match mb {
                 Member::Need { ty, optional } => {
@@ -2936,6 +2986,9 @@ impl<'c, 'w> Fx<'c, 'w> {
                     return Target::Loose;
                 }
                 if let Some(mb) = self.member(n) {
+                    if self.migrate_member(n, &mb, c.pos) {
+                        return Target::Loose;
+                    }
                     return match mb {
                         Member::Callable(i) => Target::Sig { sig: self.member_sig(i), recv: None, who: Callee::Member(i) },
                         _ => {

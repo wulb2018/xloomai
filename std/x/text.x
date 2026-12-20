@@ -150,7 +150,7 @@ pub fn parse_int(s: String) -> Result[I64, NumErr] {
     return ok(-acc)
 }
 
-/// 把小数的写法转成 `F64`：`[+-]` 加上 `12`、`1.5`、`2.5e-3` 这样的写法，或者 `inf`、`-inf`、`nan`。
+/// 把小数的写法转成 `F64`：`[+-]` 加上 `12`、`1.5`、`2.5e-3` 这样的写法，或者 `inf`、`+inf`、`-inf`、`nan`（只认小写）。
 /// 太大的数是正负无穷，不算错误。
 pub fn parse_float(s: String) -> Result[F64, NumErr] {
     if s.is_empty() {
