@@ -444,7 +444,7 @@ impl MappedImage {
         unsafe { std::slice::from_raw_parts(self.base.add(rva), len) }
     }
 
-    fn release(&mut self) {
+    fn release(&mut self) -> bool {
         if self.registered {
             guard::unregister_image(self.base as usize);
             self.registered = false;
@@ -455,17 +455,17 @@ impl MappedImage {
                 self.unwind = std::ptr::null_mut();
             }
             if !self.base.is_null() {
-                win::VirtualFree(self.base as *mut c_void, 0, win::MEM_RELEASE);
+                let base = std::mem::replace(&mut self.base, std::ptr::null_mut());
+                return win::VirtualFree(base.cast(), 0, win::MEM_RELEASE) != 0;
             }
         }
+        true
     }
 
-    /// 卸载：注销展开表并归还整块地址空间，返回该地址区间是否确实已空闲。
+    /// MEM_RELEASE 的返回值对应本次映射。地址随后可能立即被其他线程复用，
+    /// 再 VirtualQuery 会把新分配误判为旧镜像卸载失败。
     pub fn close(mut self) -> bool {
-        let base = self.base;
-        self.release();
-        self.base = std::ptr::null_mut();
-        win::is_free(base as *const c_void)
+        self.release()
     }
 }
 

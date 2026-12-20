@@ -23,7 +23,6 @@ pub struct ProcessMemoryCountersEx {
 pub const MEM_COMMIT: u32 = 0x1000;
 pub const MEM_RESERVE: u32 = 0x2000;
 pub const MEM_RELEASE: u32 = 0x8000;
-pub const MEM_FREE: u32 = 0x10000;
 pub const PAGE_READONLY: u32 = 0x02;
 pub const PAGE_READWRITE: u32 = 0x04;
 pub const PAGE_EXECUTE_READ: u32 = 0x20;
@@ -102,17 +101,4 @@ pub fn query(addr: usize) -> Option<MemoryBasicInformation> {
         )
     };
     (n != 0).then_some(mbi)
-}
-
-/// 某个地址当前是否不属于任何分配（已归还给系统）。
-pub fn is_free(addr: *const c_void) -> bool {
-    let mut mbi = MemoryBasicInformation::default();
-    let n = unsafe {
-        VirtualQuery(
-            addr,
-            &mut mbi,
-            std::mem::size_of::<MemoryBasicInformation>(),
-        )
-    };
-    n != 0 && mbi.state == MEM_FREE
 }
