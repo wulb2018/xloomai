@@ -388,7 +388,9 @@ version = "0.1.0"
 dependencies = [
  "x_abi",
  "x_execution",
+ "x_lower",
  "x_runtime",
+ "x_sema",
  "x_syntax",
  "x_xir",
 ]
@@ -399,9 +401,11 @@ version = "0.1.0"
 dependencies = [
  "x_abi",
  "x_execution",
+ "x_lower",
  "x_runtime",
  "x_sema",
  "x_syntax",
+ "x_xir",
 ]
 
 [[package]]
@@ -474,6 +478,14 @@ dependencies = [
 [[package]]
 name = "x_native"
 version = "0.1.0"
+
+[[package]]
+name = "x_pack"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "x_syntax",
+]
 
 [[package]]
 name = "x_runtime"

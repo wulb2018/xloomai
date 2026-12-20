@@ -1,0 +1,13 @@
+[package]
+name = "x_pack"
+version.workspace = true
+edition.workspace = true
+description = "X 包清单、依赖解析与锁文件"
+
+[[bin]]
+name = "x-pack"
+path = "src/main.rs"
+
+[dependencies]
+x_syntax = { path = "../syntax" }
+anyhow = "1"

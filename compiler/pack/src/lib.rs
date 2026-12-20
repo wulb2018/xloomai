@@ -1,0 +1,279 @@
+//! T2。每个根包独立解析依赖图，只有整图成功后才发布锁文件。
+mod git;
+mod lock;
+pub mod manifest;
+pub use manifest::{parse, Depend, Pack, Revision, SemVer, Source, VerReq};
+
+use anyhow::{bail, ensure, Context, Result};
+use lock::Lock;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Options {
+    /// 禁止创建或更改 x.lock。
+    pub locked: bool,
+    /// 只使用已经锁定、已下载的 Git 依赖。
+    pub offline: bool,
+    /// 重新解析所有 Git 选择器。
+    pub update: bool,
+}
+
+#[derive(Debug)]
+pub struct Package {
+    pub manifest: Pack,
+    pub root: PathBuf,
+    pub dependencies: BTreeMap<String, PathBuf>,
+    /// Git 仓库内的子包也保留所属的提交号。
+    pub commit: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Resolution {
+    pub root: PathBuf,
+    pub packages: BTreeMap<PathBuf, Package>,
+}
+
+impl Resolution {
+    /// parent 可以是未规范化的路径，返回值是实际包目录。
+    pub fn dependency(&self, parent: &Path, name: &str) -> Option<&Path> {
+        self.packages
+            .get(&parent.canonicalize().ok()?)?
+            .dependencies
+            .get(name)
+            .map(PathBuf::as_path)
+    }
+}
+
+fn read(dir: &Path) -> Result<Pack> {
+    let path = dir.join("x.pack");
+    let src = fs::read_to_string(&path).with_context(|| format!("无法读取 {}", path.display()))?;
+    let (pack, diags) = parse(&src);
+    if !diags.is_empty() {
+        let messages = diags
+            .iter()
+            .map(|d| {
+                format!(
+                    "{}:{}:{} {} {}",
+                    path.display(),
+                    d.line,
+                    d.col,
+                    d.code,
+                    d.message
+                )
+            })
+            .collect::<Vec<_>>();
+        bail!("{}", messages.join("\n"))
+    }
+    pack.context("X0150 缺少 pack 声明")
+}
+
+struct Resolver {
+    options: Options,
+    cache: PathBuf,
+    old: Lock,
+    new: Lock,
+    visiting: BTreeSet<PathBuf>,
+    packages: BTreeMap<PathBuf, Package>,
+    fetched: BTreeMap<(String, Revision, Option<String>), (PathBuf, String)>,
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    root: PathBuf,
+    commit: String,
+}
+
+impl Resolver {
+    fn visit(&mut self, root: PathBuf, id: &str, origin: Option<Snapshot>) -> Result<()> {
+        if self.packages.contains_key(&root) {
+            return Ok(());
+        }
+        ensure!(
+            self.visiting.insert(root.clone()),
+            "X0152 依赖环 {id} 回到 {}",
+            root.display()
+        );
+        let manifest = read(&root)?;
+        let mut dependencies = BTreeMap::new();
+        let mut deps = manifest.deps.iter().collect::<Vec<_>>();
+        deps.sort_by_key(|d| &d.name);
+        for d in deps {
+            let key = if id.is_empty() {
+                d.name.clone()
+            } else {
+                format!("{id}.{}", d.name)
+            };
+            let path = self
+                .edge(&root, &key, d, origin.as_ref())
+                .with_context(|| {
+                    format!(
+                        "{}:{}:1 解析依赖 {}",
+                        root.join("x.pack").display(),
+                        d.line,
+                        key
+                    )
+                })?;
+            dependencies.insert(d.name.clone(), path);
+        }
+        self.visiting.remove(&root);
+        self.packages.insert(
+            root.clone(),
+            Package {
+                manifest,
+                root,
+                dependencies,
+                commit: origin.map(|s| s.commit),
+            },
+        );
+        Ok(())
+    }
+
+    fn edge(
+        &mut self,
+        parent: &Path,
+        key: &str,
+        d: &Depend,
+        origin: Option<&Snapshot>,
+    ) -> Result<PathBuf> {
+        let (path, snapshot) = match &d.source {
+            Source::Path(p) => {
+                ensure!(!p.is_empty(), "X0151 路径不能为空");
+                if origin.is_some() {
+                    ensure!(
+                        Path::new(p).is_relative(),
+                        "X0151 Git 包的路径依赖必须是相对路径"
+                    );
+                }
+                let path = parent
+                    .join(p)
+                    .canonicalize()
+                    .with_context(|| format!("X0151 找不到路径 {p}"))?;
+                if let Some(s) = origin {
+                    ensure!(
+                        path.starts_with(&s.root),
+                        "X0151 Git 包的路径依赖越过仓库根目录"
+                    );
+                }
+                ensure!(path.join("x.pack").is_file(), "X0151 {p} 下没有 x.pack");
+                (path, origin.cloned())
+            }
+            Source::Git(url) => {
+                let pin = if self.options.update {
+                    None
+                } else {
+                    self.old.pinned(key, d)?
+                };
+                ensure!(
+                    !self.options.locked || pin.is_some(),
+                    "X0151 --locked 缺少匹配的提交号"
+                );
+                let source =
+                    git::source(parent, url, origin.is_some()).context("X0151 Git 地址无效")?;
+                let request = (source.clone(), d.revision.clone(), pin.map(str::to_owned));
+                let (path, commit) = if let Some(item) = self.fetched.get(&request) {
+                    item.clone()
+                } else {
+                    let result =
+                        git::checkout(&self.cache, &source, &d.revision, pin, self.options.offline)
+                            .context("X0151 获取 Git 依赖失败")?;
+                    self.fetched.insert(request, result.clone());
+                    result
+                };
+                (path.clone(), Some(Snapshot { root: path, commit }))
+            }
+        };
+        self.visit(path.clone(), key, snapshot)?;
+        let dep = &self.packages[&path];
+        ensure!(
+            dep.manifest.name == d.name,
+            "X0151 需要包 {}，实际为 {}",
+            d.name,
+            dep.manifest.name
+        );
+        if let Some(req) = &d.req {
+            ensure!(
+                req.accepts(dep.manifest.version),
+                "X0151 需要 @{}，实际版本 {}",
+                req.text,
+                dep.manifest.version
+            );
+        }
+        self.new.add(
+            key.to_owned(),
+            d,
+            &dep.manifest,
+            if matches!(d.source, Source::Git(_)) {
+                dep.commit.as_deref()
+            } else {
+                None
+            },
+        )?;
+        Ok(path)
+    }
+}
+
+/// 输入包根目录或 x.pack。返回的目录可直接交给模块加载器。
+pub fn resolve(input: &Path, options: Options) -> Result<Resolution> {
+    ensure!(
+        !options.update || !(options.locked || options.offline),
+        "--update 不能和 --locked 或 --offline 一起用"
+    );
+    let path = input
+        .canonicalize()
+        .with_context(|| format!("找不到 {}", input.display()))?;
+    let root = if path.is_file() && path.file_name().is_some_and(|n| n == "x.pack") {
+        path.parent().unwrap().to_owned()
+    } else {
+        path
+    };
+    ensure!(
+        root.join("x.pack").is_file(),
+        "{} 下没有 x.pack",
+        root.display()
+    );
+    let lock_path = root.join("x.lock");
+    let cache = root.join(".x");
+    ensure!(
+        !cache.is_symlink() && !lock_path.is_symlink(),
+        "包缓存和锁文件不能是符号链接"
+    );
+    // x check 等只读入口无需创建缓存或抢占写锁。缓存目录和锁文件都原子发布。
+    let _writer = if options.locked && options.offline {
+        None
+    } else {
+        if !cache.exists() {
+            fs::create_dir(&cache)?;
+            fs::write(cache.join(".gitignore"), "*\n")?;
+        }
+        let file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(cache.join("resolve.lock"))?;
+        file.try_lock().context("同一根包正在解析依赖")?;
+        Some(file)
+    };
+    let (old, text) = Lock::read(&lock_path).context("读取 x.lock 失败")?;
+    ensure!(!options.locked || text.is_some(), "--locked 缺少 x.lock");
+    let mut resolver = Resolver {
+        options,
+        cache,
+        old,
+        new: Lock::default(),
+        packages: BTreeMap::new(),
+        visiting: BTreeSet::new(),
+        fetched: BTreeMap::new(),
+    };
+    resolver.visit(root.clone(), "", None)?;
+    resolver
+        .new
+        .save(&lock_path, text.as_deref(), options.locked)?;
+    Ok(Resolution {
+        root,
+        packages: resolver.packages,
+    })
+}
