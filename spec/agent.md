@@ -87,7 +87,7 @@ JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additi
 
 ## 3　参数的限制
 
-参数类型上的限制（types.md 1.3）写进 `input_schema`：
+参数类型上的限制（types.md 1.3）写进 `input_schema`，包括里面各层的：泛型参数上的（`List[String len 1..=2]` 的元素、`Map` 的值、`Option` / `Result` 里面的类型）、记录字段和选择分支字段上的、区分类型的底层类型上的（`distinct Pct = U8 in 0..=100`）。结果类型上的限制不写进 `output_schema`。
 
 | 限制 | Schema |
 |---|---|

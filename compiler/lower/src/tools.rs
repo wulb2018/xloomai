@@ -50,7 +50,7 @@ pub fn describe(p: &Program) -> Vec<StrandTools> {
                 let mut required = Vec::new();
                 for (k, (name, ty)) in sig.params.iter().enumerate() {
                     let ast_ty = &t.params[k].ty;
-                    let mut sch = g.schema(ty, refine_of(ast_ty));
+                    let mut sch = g.schema(ty, Some(ast_ty));
                     let mut d = pdocs.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone());
                     if let (Some(r), Ty::Bytes) = (refine_of(ast_ty), ty) {
                         let note = format!("（长度 {} 字节）", range_text(r));
@@ -160,6 +160,15 @@ fn join_lines(lines: &[&str]) -> String {
 
 // ------------------------------------------------------------ 限制
 
+/// 源码里 `名字[参数, ...]` 的第 `i` 个参数（名字对得上时）。
+fn arg_of<'t>(a: Option<&'t Type>, name: &str, i: usize) -> Option<&'t Type> {
+    let [one] = a?.terms.as_slice() else { return None };
+    if one.path.last()?.name != name {
+        return None;
+    }
+    one.args.get(i)
+}
+
 fn refine_of(t: &Type) -> Option<&Refine> {
     match t.terms.as_slice() {
         [one] => one.refine.as_ref(),
@@ -237,8 +246,10 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
         }
     }
 
-    fn schema(&mut self, t: &Ty, r: Option<&Refine>) -> J {
+    /// `a` 是源码里写的类型（有的话），限制从它取，包括泛型参数上的（`List[String len 1..=2]`）。
+    fn schema(&mut self, t: &Ty, a: Option<&Type>) -> J {
         let ty = |s: &str| ("type".to_string(), J::Str(s.into()));
+        let r = a.and_then(refine_of);
         match t {
             Ty::Bool => J::Obj(vec![ty("boolean")]),
             Ty::Int(k) => {
@@ -278,16 +289,16 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
             Ty::Tokens => J::Obj(vec![ty("integer"), ("minimum".into(), J::Num("0".into()))]),
             Ty::Unit | Ty::RangeErr | Ty::OverBudget => J::Obj(vec![ty("null")]),
             Ty::List(x) => {
-                let mut o = vec![ty("array"), ("items".into(), self.schema(x, None))];
+                let mut o = vec![ty("array"), ("items".into(), self.schema(x, arg_of(a, "List", 0)))];
                 if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::Len).and_then(int_bounds) {
                     o.push(("minItems".into(), J::Num(a.to_string())));
                     o.push(("maxItems".into(), J::Num(b.to_string())));
                 }
                 J::Obj(o)
             }
-            Ty::Map(k, v) if **k == Ty::Str => J::Obj(vec![ty("object"), ("additionalProperties".into(), self.schema(v, None))]),
+            Ty::Map(k, v) if **k == Ty::Str => J::Obj(vec![ty("object"), ("additionalProperties".into(), self.schema(v, arg_of(a, "Map", 1)))]),
             Ty::Map(k, v) => {
-                let pair = J::Arr(vec![self.schema(k, None), self.schema(v, None)]);
+                let pair = J::Arr(vec![self.schema(k, arg_of(a, "Map", 0)), self.schema(v, arg_of(a, "Map", 1))]);
                 J::Obj(vec![
                     ty("array"),
                     (
@@ -301,12 +312,15 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
                     ),
                 ])
             }
-            Ty::Opt(x) => J::Obj(vec![("anyOf".into(), J::Arr(vec![self.schema(x, r), J::Obj(vec![ty("null")])]))]),
-            Ty::Preview(x) => self.schema(x, r),
-            Ty::Res(x, e) => J::Obj(vec![("anyOf".into(), J::Arr(vec![self.one_key("ok", x), self.one_key("err", e)]))]),
+            Ty::Opt(x) => J::Obj(vec![("anyOf".into(), J::Arr(vec![self.schema(x, arg_of(a, "Option", 0)), J::Obj(vec![ty("null")])]))]),
+            Ty::Preview(x) => self.schema(x, arg_of(a, "Preview", 0)),
+            Ty::Res(x, e) => {
+                let (ax, ae) = (arg_of(a, "Result", 0), arg_of(a, "Result", 1));
+                J::Obj(vec![("anyOf".into(), J::Arr(vec![self.one_key("ok", x, ax), self.one_key("err", e, ae)]))])
+            }
             Ty::Union(_) => {
                 let ms = self.tys.union_members(t);
-                let items = ms.iter().map(|m| self.one_key(&self.tys.canon(m), m)).collect();
+                let items = ms.iter().map(|m| self.one_key(&self.tys.canon(m), m, None)).collect();
                 J::Obj(vec![("anyOf".into(), J::Arr(items))])
             }
             Ty::Adt(..) => {
@@ -331,8 +345,8 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
     }
 
     /// `{"键": 值}`：只有一个属性的对象。
-    fn one_key(&mut self, key: &str, t: &Ty) -> J {
-        let v = self.schema(t, None);
+    fn one_key(&mut self, key: &str, t: &Ty, a: Option<&Type>) -> J {
+        let v = self.schema(t, a);
         J::Obj(vec![
             ("type".into(), J::Str("object".into())),
             ("properties".into(), J::Obj(vec![(key.to_string(), v)])),
@@ -356,7 +370,7 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
                 let mut required = Vec::new();
                 for (k, (name, fty)) in fields.iter().enumerate() {
                     let af = ast_fields.and_then(|fs| fs.get(k));
-                    let mut sch = self.schema(fty, af.and_then(|f| refine_of(&f.ty)));
+                    let mut sch = self.schema(fty, af.map(|f| &f.ty));
                     if let Some(d) = af.and_then(|f| f.doc.as_ref()) {
                         set(&mut sch, "description", J::Str(split_doc(Some(d), &[]).0));
                     }
@@ -393,8 +407,8 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
                                 let mut props = Vec::new();
                                 let mut required = Vec::new();
                                 for (j, (fname, fty)) in fs.iter().enumerate() {
-                                    let r = ast_fs.and_then(|p| p.get(j)).and_then(|p| refine_of(&p.ty));
-                                    props.push((fname.clone(), self.schema(fty, r)));
+                                    let af = ast_fs.and_then(|p| p.get(j)).map(|p| &p.ty);
+                                    props.push((fname.clone(), self.schema(fty, af)));
                                     if !matches!(fty, Ty::Opt(_)) {
                                         required.push(J::Str(fname.clone()));
                                     }
@@ -423,7 +437,12 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
             }
             Some(DefKind::Distinct) => {
                 let base = self.tys.q.distinct_base(id);
-                self.schema(&base, None)
+                // 底层类型上的限制（`distinct Pct = U8 in 0..=100`）也写进去。
+                let ast = match item {
+                    Some(ItemKind::Distinct(d)) => Some(&d.ty),
+                    _ => None,
+                };
+                self.schema(&base, ast)
             }
             _ => J::Obj(Vec::new()),
         };

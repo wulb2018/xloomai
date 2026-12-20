@@ -563,14 +563,21 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn unary(&mut self, op: UnOp, x: &Expr, ty: &Ty) -> V {
         if op == UnOp::Neg {
-            if let ExprKind::Int(s) = &x.kind {
+            // 带负号的字面量（可以有括号）：检查阶段只给整个表达式定了类型（types.md 2），这里直接算出负值。
+            let mut inner = x;
+            while let ExprKind::Paren(y) = &inner.kind {
+                inner = y;
+            }
+            if let ExprKind::Int(s) = &inner.kind {
                 return self.number(-parse_int(s).unwrap_or(0), ty);
             }
-            if let ExprKind::Float(_) = &x.kind {
-                let v = self.expr(x);
-                if let Val::S(a) = v.v {
-                    return V::fresh(Val::S(self.b.op1(Op::Unary { op: UnaryOp::Fneg, a }, self.b.ty(a).unwrap_or(MType::F64))));
-                }
+            if let ExprKind::Float(s) = &inner.kind {
+                let t: String = s.chars().filter(|c| *c != '_').collect();
+                let v: f64 = t.parse().unwrap_or(0.0);
+                return match self.repr(ty) {
+                    Repr::Scalar(m) if m.is_float() => V::fresh(Val::S(self.b.fconst(m, -v))),
+                    _ => V::z(),
+                };
             }
         }
         let v = self.expr(x);
