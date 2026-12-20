@@ -45,7 +45,7 @@
 - 期望：`a-b.x` 与 `a_2d_b.x` 按 xir.md 3.4 都会转写成 `a_2d_b`。两个单文件模块放在同一目录里一起 `x lower --out` 或 `x build` 时，应报错，不能让后写的单元覆盖先写的
 - 实际：Windows 和 Linux 上都一样。`x lower --out` 退出码 0，目录里只留下 `a_2d_b.Box.xir` 和 `a_2d_b.Reader.xir`。`x build` 也退出码 0，并打印生成了 4 个镜像，但输出目录里同样只有 `a_2d_b.Box.xs` 和 `a_2d_b.Reader.xs`
 - 复现：把上述两个文件放到同一临时目录后执行 `x build a-b.x a_2d_b.x --out <目录>`
-- 状态：待修
+- 状态：已修复
 
 ## F-B-006　换线时旧镜像的 Removed 没有确认解除映射
 
@@ -54,4 +54,4 @@
 - 期望：`--replace` 换掉 Counter 时，旧镜像的 Removed 也应带 `unmapped: Some(true)`
 - 实际：换线过程中出现 `Removed { id: 2, name: "counting.Counter", unmapped: None }`。进程结束时剩下的 Bumper、DoubleCounter 的 Removed 是 `Some(true)`。xhost 只把 `Some(false)` 当成失败，所以这次命令仍退出 0
 - 复现：`x build runtime/host/demo/counting.x --out <目录>` 后执行 `xhost Bumper.xs Counter.xs --replace 2 DoubleCounter.xs --call 2.get`
-- 状态：待修
+- 状态：已修复

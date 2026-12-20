@@ -1,0 +1,24 @@
+// case: 0.2 entry 函数中 host.sleep 多写 cell 报 X1009
+// stage: xir
+// expect: error X1009
+xir 0.2
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+    tool run() -> "Unit" entry @m.S.run
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
+
+func @m.S.run(ptr, ptr, ptr) -> (i32) entry {
+b0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = iconst.i64 100
+    v4 = host.sleep v3, v0
+    return v4
+}

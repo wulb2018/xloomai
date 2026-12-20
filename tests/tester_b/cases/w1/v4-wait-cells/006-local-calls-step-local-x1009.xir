@@ -1,0 +1,28 @@
+// case: 普通 local 函数不能 call step local，报 X1009
+// stage: xir
+// expect: error X1009
+xir 0.2
+unit "m.S"
+
+strand "m.S" @1 {
+    state size 0 align 1
+    weave @m.S.weave frame 4 align 4
+}
+
+func @m.S.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
+
+func @m.S.sub(ptr) -> (i32) step local frame 4 align 4 {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
+
+func @m.S.plain(ptr) -> (i32) {
+b0(v0: ptr):
+    v1 = call @m.S.sub(v0)
+    return v1
+}
