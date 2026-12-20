@@ -18,3 +18,7 @@
 | MA10 | 草稿中有字符串、列表等二级指针，参数源已离开作用域，等待后再提交 | 参数及预览指向的数据活到 apply 返回，失败也只清理一次。正常结果独立于临时主人寿命 |
 
 发现问题记在测试员自己的 FINDINGS.md。请附镜像版本、对应说明、命令和实际结果。
+
+## 答疑
+
+`Runtime::unweave` 和 `Runtime::unweave_all` 返回 `()`。可查 `Removed.unmapped`、`state`、`live_region_bytes` 确认拆出结果。2026-12-20 测试员 A 已更新调用，`m5_agent_a` 的 7 项通过。
