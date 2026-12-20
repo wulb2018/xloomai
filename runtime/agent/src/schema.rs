@@ -91,32 +91,6 @@ fn count(s: &Value, n: usize, lo: &str, hi: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn bytes_len(s: &Value, n: usize) -> Result<(), String> {
-    let Some(desc) = s["description"]
-        .as_str()
-        .and_then(|d| d.strip_suffix(" 字节）"))
-        .and_then(|d| d.rsplit_once("（长度 "))
-    else {
-        return Ok(());
-    };
-    let Some((lo, hi)) = desc.1.split_once("..") else {
-        return Ok(());
-    };
-    let parse = |x: &str| -> Result<usize, String> {
-        let t = x.replace('_', "");
-        let (radix, body) = ["0x", "0o", "0b"]
-            .into_iter()
-            .zip([16, 8, 2])
-            .find_map(|(p, r)| t.strip_prefix(p).map(|v| (r, v)))
-            .unwrap_or((10, &t));
-        usize::from_str_radix(body, radix).map_err(|_| "字节长度限制无效".into())
-    };
-    let end = parse(hi.trim_start_matches('='))?;
-    if n < parse(lo)? || n > end || (n == end && !hi.starts_with('=')) {
-        return Err(format!("字节长度 {n} 不满足 {}", desc.1));
-    }
-    Ok(())
-}
 pub fn validate(s: &Value, v: &Value) -> Result<(), String> {
     check(s, s, v, 0)
 }
@@ -193,13 +167,25 @@ fn check(root: &Value, s: &Value, v: &Value, depth: usize) -> Result<(), String>
                 return Err("时长格式错误或溢出".into());
             }
             if s["contentEncoding"] == "base64" {
-                bytes_len(s, STANDARD.decode(text).map_err(|_| "Base64 无效")?.len())?
+                let len = STANDARD.decode(text).map_err(|_| "Base64 无效")?.len();
+                count(s, len, "x-minBytes", "x-maxBytes")?
             }
         }
         "array" if v.is_array() => {
             let a = v.as_array().unwrap();
             count(s, a.len(), "minItems", "maxItems")?;
-            if let Some(item) = s.get("items") {
+            if let Some(prefix) = s.get("prefixItems") {
+                let pair = prefix
+                    .as_array()
+                    .filter(|a| a.len() == 2)
+                    .ok_or("映射项的 Schema 必须含键和值")?;
+                if a.len() != 2 {
+                    return Err("映射项需要一对键和值".into());
+                }
+                for (i, (item, x)) in pair.iter().zip(a).enumerate() {
+                    check(root, item, x, depth + 1).map_err(|e| format!("[{i}] {e}"))?
+                }
+            } else if let Some(item) = s.get("items") {
                 for (i, x) in a.iter().enumerate() {
                     check(root, item, x, depth + 1).map_err(|e| format!("[{i}] {e}"))?
                 }

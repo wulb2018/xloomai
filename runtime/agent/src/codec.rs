@@ -257,6 +257,23 @@ impl<'a> Codec<'a> {
                 let p = self.payload(a)?;
                 self.write(&a[0], v, &mut dst[p..], d + 1)
             }
+            "Result" | "|" => {
+                let (key, value) = one(v)?;
+                let i = if k == "Result" {
+                    match key {
+                        "ok" => 0,
+                        "err" => 1,
+                        _ => return Err("Result 需要 ok 或 err".into()),
+                    }
+                } else {
+                    a.iter()
+                        .position(|ty| ty.to_string() == key)
+                        .ok_or("错误并集没有这个类型")?
+                };
+                let p = self.payload(a)?;
+                put(dst, &(i as i32).to_le_bytes())?;
+                self.write(&a[i], value, &mut dst[p..], d + 1)
+            }
             "List" | "Map" => self.sequence(a, v, dst, d),
             _ => match self.kind(t)? {
                 TypeKind::Distinct { base } => self.write(&xtype::parse(base)?, v, dst, d + 1),
