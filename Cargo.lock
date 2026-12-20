@@ -387,8 +387,10 @@ name = "tester_a"
 version = "0.1.0"
 dependencies = [
  "x_abi",
+ "x_codegen",
  "x_execution",
  "x_lower",
+ "x_pack",
  "x_runtime",
  "x_sema",
  "x_syntax",
@@ -400,7 +402,9 @@ name = "tester_b"
 version = "0.1.0"
 dependencies = [
  "x_abi",
+ "x_codegen",
  "x_execution",
+ "x_link",
  "x_lower",
  "x_runtime",
  "x_sema",
@@ -428,7 +432,9 @@ dependencies = [
 name = "x"
 version = "0.1.0"
 dependencies = [
+ "x_codegen",
  "x_lower",
+ "x_pack",
  "x_sema",
  "x_syntax",
  "x_xir",
@@ -500,6 +506,7 @@ dependencies = [
 name = "x_sema"
 version = "0.1.0"
 dependencies = [
+ "x_pack",
  "x_syntax",
 ]
 

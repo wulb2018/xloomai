@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use x_syntax::{ast, Diag};
 
@@ -58,6 +59,23 @@ pub struct World {
     pkg_by_root: HashMap<PathBuf, PkgId>,
     file_by_path: HashMap<PathBuf, FileId>,
     loading: Vec<PathBuf>,
+    /// `x build` 事先解析好的依赖图：根包的目录 → 解析结果（`x_pack::resolve`）。
+    pub resolved: HashMap<PathBuf, Rc<x_pack::Resolution>>,
+    /// 正在读入的根包和它的依赖图。没有事先解析时，遇到第一个 git 依赖才去读锁文件（不联网、不改锁）。
+    cur_root: PathBuf,
+    cur_res: Option<Result<Rc<x_pack::Resolution>, String>>,
+}
+
+/// 去掉 Windows 规范路径的 `\\?\` 前缀，与命令行给出的路径写法一致，免得同一个目录被读入两次。
+pub fn plain(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    p.to_path_buf()
 }
 
 /// 按词法规范化路径：去掉 `.`，消掉 `..`。不访问文件系统，也不解析符号链接。
@@ -99,6 +117,9 @@ impl World {
             pkg_by_root: HashMap::new(),
             file_by_path: HashMap::new(),
             loading: Vec::new(),
+            resolved: HashMap::new(),
+            cur_root: PathBuf::new(),
+            cur_res: None,
         }
     }
 
@@ -182,6 +203,11 @@ impl World {
         if let Some(id) = self.pkg_id(root) {
             return Some(id);
         }
+        if self.loading.is_empty() {
+            // 根包：它和它的全部依赖共用一份依赖图。
+            self.cur_root = root.to_path_buf();
+            self.cur_res = self.resolved.get(root).map(|r| Ok(r.clone()));
+        }
         self.loading.push(root.to_path_buf());
 
         let pack_path = root.join("x.pack");
@@ -215,17 +241,19 @@ impl World {
 
         let mut links = Vec::new();
         for d in deps {
-            let path = match &d.source {
-                Source::Git(url) => {
-                    pack_diags.push(
-                        Diag::new("X0151", d.line, 1, format!("依赖 `{}` 来自 git（{url}），目前还不能使用", d.name))
-                            .hint("git 依赖要等包管理（排期表 T2）实现；现在可以先把它放到本地，用 `from path \"...\"` 引入"),
-                    );
-                    continue;
-                }
-                Source::Path(p) => p.clone(),
+            let (path, dep_root) = match &d.source {
+                Source::Git(url) => match self.git_dep(root, &d.name) {
+                    Ok(r) => (url.clone(), r),
+                    Err(why) => {
+                        pack_diags.push(
+                            Diag::new("X0151", d.line, 1, format!("依赖 `{}` 来自 git（{url}），{why}", d.name))
+                                .hint("先在根包的目录执行 `x build` 或 `x-pack`，下载依赖并写好 x.lock"),
+                        );
+                        continue;
+                    }
+                },
+                Source::Path(p) => (p.clone(), normalize(&root.join(p))),
             };
-            let dep_root = normalize(&root.join(&path));
             if !dep_root.join("x.pack").is_file() {
                 pack_diags.push(
                     Diag::new("X0151", d.line, 1, format!("依赖 `{}` 的路径 `{path}` 下没有 x.pack", d.name))
@@ -268,6 +296,26 @@ impl World {
         pkg.deps = links;
         self.loading.pop();
         Some(id)
+    }
+
+    /// git 依赖的目录：查根包的依赖图（spec/modules.md 1.4）。
+    fn git_dep(&mut self, parent: &Path, name: &str) -> Result<PathBuf, String> {
+        if self.cur_res.is_none() {
+            let root = self.cur_root.clone();
+            self.cur_res = Some(if root.join("x.lock").is_file() {
+                let local = x_pack::Options { offline: true, locked: true, ..Default::default() };
+                x_pack::resolve(&root, local).map(Rc::new).map_err(|e| format!("读不到已锁定的版本：{e:#}"))
+            } else {
+                Err("还没有下载（根包没有 x.lock）".into())
+            });
+        }
+        match self.cur_res.as_ref().expect("刚设置过") {
+            Err(why) => Err(why.clone()),
+            Ok(res) => match res.dependency(parent, name) {
+                Some(p) => Ok(normalize(&plain(p))),
+                None => Err("依赖图里没有它（x.lock 过期了？）".into()),
+            },
+        }
     }
 
     fn walk(&mut self, pkg: PkgId, dir: &Path, rel: Vec<String>) {

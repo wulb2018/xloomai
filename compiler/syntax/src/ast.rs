@@ -355,6 +355,8 @@ pub enum StmtKind {
     For { var: Ident, iter: Expr, body: Block },
     While { cond: Expr, body: Block },
     Trial { body: Block, otherwise: Option<Block> },
+    /// `hold` 块：块里等待时不交出执行权（concurrency.md 第 5 节）。
+    Hold(Block),
     During(During),
     Reweave(Vec<ReweaveOp>),
     Return(Option<Expr>),

@@ -1353,6 +1353,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     self.block(o);
                 }
             }
+            StmtKind::Hold(b) => self.block(b),
             StmtKind::During(d) => self.during_block(d),
             StmtKind::Reweave(ops) => {
                 for op in ops {
@@ -1531,6 +1532,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    /// 记下修改线的字段的地方，供 waits.rs 找出经由调用修改字段的 together 项（X0430）。
+    fn note_write(&mut self, root: &Root, e: &Expr) {
+        if matches!(root, Root::Member { mutable: true, .. }) {
+            self.typed.field_writes.insert(key(e));
+        }
+    }
+
     fn outer_change(&mut self, root: &Root, pos: Pos) {
         let Some(base) = self.together else { return };
         let name = match root {
@@ -1578,6 +1586,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
         let pt = self.expr(place, None);
         let root = self.root(place);
+        self.note_write(&root, place);
         self.immutable(&root, place.pos, "X0712", "修改");
         self.outer_change(&root, place.pos);
         let vt = self.check(value, &pt);
@@ -2898,6 +2907,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             if sig.recv_mut {
                 let root = self.root(rexpr);
+                self.note_write(&root, rexpr);
                 self.immutable(&root, rexpr.pos, "X0711", &format!("调用会修改它的{}", sig.label));
                 self.outer_change(&root, rexpr.pos);
                 copy = matches!(root, Root::Member { mutable: true, .. }) && self.body.strand_code;

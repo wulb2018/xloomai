@@ -191,7 +191,22 @@ fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: 
 }
 
 /// 状态机：织入体或 `during` 体。返回帧的大小和对齐。
-fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr, Ty)]) -> x_xir::Frame {
+/// 织入体（`path` 为空）或 `during` 体的状态机。
+fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr, Ty)], path: &[String]) -> x_xir::Frame {
+    let st = cx.st.as_mut().expect("线里");
+    st.cur_during = path.to_vec();
+    let mine = st.inner_durings.get(path).cloned();
+    // 直接写在体里的 `during`：每次执行开始时清掉它们的标记（spec/xir.md 12.4）。
+    let mut flags = Vec::new();
+    for s in &body.stmts {
+        if let StmtKind::During(d) = &s.kind {
+            let mut p = path.to_vec();
+            p.push(d.dep.name.clone());
+            let flag = st.hidden(4, 4);
+            st.inner_durings.insert(p, crate::cx::InnerDuring { flag, caps: Vec::new() });
+            flags.push(flag);
+        }
+    }
     let (b, ps) = FB::new(name, FuncKind::Step, vec![MType::Ptr], vec![MType::I32]);
     let fp = ps[0];
     let mut fl = Fl::new(cx, b, Ty::Unit, RetMode::Zero, Own::Strand);
@@ -201,6 +216,33 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
     let start = fl.b.blk("start");
     fl.b.pin(start);
     fl.b.switch_to(start);
+    if let Some(inner) = mine {
+        // 外层这一次没有执行到这个 `during` 语句：什么也不做。
+        let s = fl.b.host1(Host::State);
+        let f = fl.b.load(MType::I32, s, inner.flag as i64);
+        let zero = fl.b.i32(0);
+        let off = fl.b.icmp(x_xir::IntCC::Eq, f, zero);
+        let skip = fl.b.blk("not_reached");
+        let go = fl.b.blk("reached");
+        fl.b.brif(off, skip, &[], go, &[]);
+        fl.b.switch_to(skip);
+        fl.emit_return(Val::Z, &Ty::Unit, body.pos);
+        fl.b.switch_to(go);
+        // 外层的局部名字：外层执行到 `during` 语句时存进了状态区。
+        for (n, t, off) in &inner.caps {
+            let s = fl.b.host1(Host::State);
+            let a = fl.b.padd(s, *off as i64);
+            let v = fl.load_val(a, t);
+            fl.bind_const(n, t, V::tmp(v));
+        }
+    }
+    if !flags.is_empty() {
+        let s = fl.b.host1(Host::State);
+        let zero = fl.b.i32(0);
+        for f in flags {
+            fl.b.store(zero, s, f as i64);
+        }
+    }
     // 线的字段：织入开始时求初始值。
     for (n, e, t) in init {
         let v = fl.expr_to(e, t);
@@ -349,6 +391,10 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         callables,
         acts: BTreeSet::new(),
         writes: BTreeSet::new(),
+        state_end: state.size,
+        state_align: state.align.max(1),
+        cur_during: Vec::new(),
+        inner_durings: HashMap::new(),
     });
 
     // 织入体。
@@ -356,21 +402,25 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
     let empty = Block { stmts: Vec::new(), pos: s.name.pos };
     let weave_body = s.members.iter().find_map(|m| if let MemberKind::Weave(b) = &m.kind { Some(b) } else { None }).unwrap_or(&empty);
     let init: Vec<(String, &ast::Expr, Ty)> = field_list.iter().map(|(n, t, e)| (n.clone(), *e, t.clone())).collect();
-    let weave_frame = lower_step(cx, &weave_name, weave_body, &init);
+    let weave_frame = lower_step(cx, &weave_name, weave_body, &init, &[]);
 
-    // during。
+    // during：线的成员，以及直接写在织入体、`during` 体里的（外层在前）。
     let mut durings_src = Vec::new();
     for m in &s.members {
-        if let MemberKind::During(d) = &m.kind {
-            let p = vec![d.dep.name.clone()];
-            durings_src.push((p.clone(), &d.body));
-            collect_durings(&d.body, &p, &mut durings_src);
+        match &m.kind {
+            MemberKind::During(d) => {
+                let p = vec![d.dep.name.clone()];
+                durings_src.push((p.clone(), &d.body));
+                collect_durings(&d.body, &p, &mut durings_src);
+            }
+            MemberKind::Weave(b) => collect_durings(b, &[], &mut durings_src),
+            _ => {}
         }
     }
     let mut durings = Vec::new();
     for (path, body) in durings_src {
         let fname = format!("{}.during.{}", crate::layout::sym(&full), path.join("."));
-        let frame = lower_step(cx, &fname, body, &[]);
+        let frame = lower_step(cx, &fname, body, &[], &path);
         durings.push(x_xir::During { path, func: fname, frame, pos: x_xir::Pos::default() });
     }
 
@@ -442,7 +492,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
     cx.unit.strand = Some(x_xir::Strand {
         name: full,
         version: s.version as u32,
-        state: x_xir::Frame { size: up(state.size, state.align.max(1)), align: state.align.max(1) },
+        state: x_xir::Frame { size: up(st.state_end, st.state_align), align: st.state_align },
         needs: needs_out,
         gives: gives_out,
         weave: Some(x_xir::Step { func: weave_name, frame: weave_frame, pos: x_xir::Pos::default() }),
@@ -450,6 +500,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         tools,
         acts: st.acts.into_iter().map(kr).collect(),
         writes: st.writes.into_iter().map(kr).collect(),
+        stateless: false,
         pos: x_xir::Pos::default(),
     });
 }

@@ -24,7 +24,7 @@ keywords! {
     Compensate = "compensate", Const = "const", Continue = "continue", Distinct = "distinct",
     Do = "do", Draft = "draft", During = "during", Else = "else", Expect = "expect",
     False = "false", Fire = "fire", Fn = "fn", For = "for", Forward = "forward", From = "from",
-    Give = "give",
+    Give = "give", Hold = "hold",
     If = "if", In = "in", Interface = "interface", Keep = "keep", Match = "match",
     Membrane = "membrane", Migrate = "migrate", Need = "need", Not = "not",
     Optional = "optional", Or = "or", Otherwise = "otherwise", Pay = "pay",

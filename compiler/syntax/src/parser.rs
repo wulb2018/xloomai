@@ -1195,6 +1195,10 @@ impl Parser {
                 };
                 StmtKind::Trial { body, otherwise }
             }
+            Tok::Kw(Kw::Hold) => {
+                self.bump();
+                StmtKind::Hold(self.block()?)
+            }
             Tok::Kw(Kw::During) => StmtKind::During(self.during()?),
             Tok::Kw(Kw::Reweave) => self.reweave()?,
             Tok::Kw(Kw::Return) => {

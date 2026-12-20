@@ -80,7 +80,7 @@ impl Printer {
     }
 
     fn unit(&mut self, u: &Unit) {
-        self.line(0, &format!("xir {}", crate::VERSION));
+        self.line(0, &format!("xir {}", u.version.text()));
         self.line(0, &format!("unit {}{}", quote(&u.name), if u.library { " library" } else { "" }));
         for t in &u.types {
             self.out.push('\n');
@@ -184,6 +184,9 @@ impl Printer {
     fn strand(&mut self, s: &Strand) {
         self.line(0, &format!("strand {} @{} {{", quote(&s.name), s.version));
         self.line(1, &format!("state size {} align {}", s.state.size, s.state.align));
+        if s.stateless {
+            self.line(1, "stateless");
+        }
         for n in &s.needs {
             let mem = if n.membrane { "membrane " } else { "" };
             let opt = if n.optional { " optional" } else { "" };
@@ -215,7 +218,22 @@ impl Printer {
     }
 
     fn func(&mut self, f: &Func) {
-        let kind = if f.kind == FuncKind::Local { String::new() } else { format!(" {}", f.kind.name()) };
+        let kind = match f.kind {
+            FuncKind::Local => String::new(),
+            FuncKind::StepWith(sp) => {
+                let mut k = " step".to_string();
+                if let Some(w) = sp.purpose.word() {
+                    k.push(' ');
+                    k.push_str(w);
+                }
+                if let Some(fr) = sp.frame {
+                    k.push(' ');
+                    k.push_str(&frame(fr));
+                }
+                k
+            }
+            k => format!(" {}", k.name()),
+        };
         self.line(0, &format!("func @{}({}) -> ({}){kind} {{", f.name, types(&f.params), types(&f.rets)));
         for b in &f.blocks {
             if b.params.is_empty() {
@@ -276,7 +294,10 @@ fn host(h: &Host) -> String {
     let name = h.name();
     match h {
         Host::Provide { key, value } => format!("{name} {key}, {value}"),
-        Host::Call { target, args, ret } | Host::Act { target, args, ret } => format!("{name} {target}, {args}, {ret}"),
+        Host::Call { target, args, ret, cell } | Host::Act { target, args, ret, cell } => match cell {
+            Some(c) => format!("{name} {target}, {args}, {ret}, {c}"),
+            None => format!("{name} {target}, {args}, {ret}"),
+        },
         Host::FieldRead { target, dst: v } | Host::FieldWrite { target, src: v } => format!("{name} {target}, {v}"),
         _ => {
             let ops: Vec<Value> = h.operands().into_iter().map(|(v, _)| v).collect();

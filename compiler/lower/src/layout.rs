@@ -83,9 +83,10 @@ impl<'c, 'w> Types<'c, 'w> {
         Types { q, cache: HashMap::new() }
     }
 
-    /// 自己定义的类型的全名：模块全名 + `.` + 类型名。
+    /// 自己定义的类型的全名：模块全名 + `.` + 类型名。模块全名按 [`sym`] 转写（spec/xir.md 3.4），
+    /// 单文件模块 `001-case` 写成 `001_2d_case`。
     pub fn full(&self, id: &TypeId) -> String {
-        format!("{}.{}", self.q.world().modules[id.m].name, id.name)
+        format!("{}.{}", sym(&self.q.world().modules[id.m].name), id.name)
     }
 
     /// 规范类型文本（3.4）。

@@ -7,6 +7,8 @@
 //! x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
 //! x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
 //! x lower <文件或目录>... [--out 目录] 把源码降级成 XIR（spec/xir.md）；不写 --out 时打印出来
+//! x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update]
+//!                                    解析依赖，检查、降级，再把每根线编译成镜像 `目录/线的全名.xs`（默认目录 build）
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -20,7 +22,11 @@ const USAGE: &str = "用法：
   x cases <文件或目录>...            运行用例（格式见 tests/README.md）
   x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
   x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
-  x lower <文件或目录>... [--out 目录] 把源码降级成 XIR；不写 --out 时打印出来";
+  x lower <文件或目录>... [--out 目录] 把源码降级成 XIR；不写 --out 时打印出来
+  x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update]
+                                     先解析包的依赖（下载 git 依赖、写 x.lock），再检查、降级，
+                                     把每根线编译成可织入的镜像 .xs（默认放在 build 目录）
+                                     --locked 不改 x.lock；--offline 不联网；--update 重新选 git 依赖的版本";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,6 +43,7 @@ fn main() -> ExitCode {
         "xir" if args.iter().any(|a| a == "--print") && paths.len() == 1 => xir_print(paths[0]),
         "xir" if !paths.is_empty() && !args.iter().any(|a| a == "--print") => xir(&paths, json),
         "lower" => lower(&args[1..]),
+        "build" => build(&args[1..]),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -203,39 +210,44 @@ fn xir_print(path: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `x lower`：先做完整的检查，没有错误才降级。每个单元写成 `目录/单元名.xir`，或者依次打印出来。
-fn lower(args: &[String]) -> ExitCode {
+/// `x lower`、`x build` 的参数：文件或目录，以及可选的 `--out 目录`。`flags` 是另外允许的开关，
+/// 出现了的记在 `seen` 里。参数不对时返回 `None`。
+fn out_args<'a>(args: &'a [String], flags: &[&str], seen: &mut Vec<&'a str>) -> Option<(Vec<&'a str>, Option<&'a str>)> {
     let mut paths: Vec<&str> = Vec::new();
     let mut out: Option<&str> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--out" {
-            match args.get(i + 1) {
-                Some(d) => out = Some(d),
-                None => {
-                    eprintln!("{USAGE}");
-                    return ExitCode::from(2);
-                }
-            }
+            out = Some(args.get(i + 1)?);
             i += 2;
             continue;
         }
+        if flags.contains(&args[i].as_str()) {
+            seen.push(&args[i]);
+            i += 1;
+            continue;
+        }
         if args[i].starts_with("--") {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
+            return None;
         }
         paths.push(&args[i]);
         i += 1;
     }
-    if paths.is_empty() {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    let p = match x_sema::load_program(&paths) {
+    (!paths.is_empty()).then_some((paths, out))
+}
+
+/// 先做完整的检查，没有错误才降级。打印检查和降级的诊断，返回降级结果和错误数；检查有错误时返回退出码。
+/// `resolve`：读入之前先解析包的依赖（`x build`）。
+fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>) -> Result<(x_lower::Lowered, usize), ExitCode> {
+    let loaded = match resolve {
+        Some(o) => x_sema::load_program_resolved(paths, o),
+        None => x_sema::load_program(paths),
+    };
+    let p = match loaded {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{e}");
-            return ExitCode::from(2);
+            return Err(ExitCode::from(2));
         }
     };
     let mut errors = p.report.io_errors.len();
@@ -247,8 +259,8 @@ fn lower(args: &[String]) -> ExitCode {
         println!("{}", fd.diag.render(&fd.file));
     }
     if errors > 0 {
-        eprintln!("检查发现 {errors} 个错误，没有降级");
-        return ExitCode::from(1);
+        eprintln!("检查发现 {errors} 个错误，没有{what}");
+        return Err(ExitCode::from(1));
     }
     let l = x_lower::lower(&p);
     for (f, d) in &l.diags {
@@ -261,6 +273,73 @@ fn lower(args: &[String]) -> ExitCode {
             println!("{}", d.render(&format!("<降级生成的 {u}>")));
         }
     }
+    Ok((l, errors))
+}
+
+/// `x build`：检查、降级都没有错误时，把每个线单元交给后端（`x_codegen::build`，ABI v5）生成镜像
+/// `目录/单元名.xs`。库单元不单独生成：线单元是封闭的，已经带上了用到的函数（spec/xir.md 4.1）。
+/// 降级报了 X1101 也不生成：占位的 `fail` 和用户写的 `fail` 在后端看来一样。
+fn build(args: &[String]) -> ExitCode {
+    let mut seen = Vec::new();
+    let Some((paths, out)) = out_args(args, &["--locked", "--offline", "--update"], &mut seen) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let options = x_pack::Options {
+        locked: seen.contains(&"--locked"),
+        offline: seen.contains(&"--offline"),
+        update: seen.contains(&"--update"),
+    };
+    let (l, errors) = match check_and_lower(&paths, "编译", Some(options)) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    if errors > 0 {
+        eprintln!("降级发现 {errors} 个错误，没有生成镜像");
+        return ExitCode::from(1);
+    }
+    let dir = Path::new(out.unwrap_or("build"));
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        eprintln!("{}: 无法创建目录：{e}", display(dir));
+        return ExitCode::from(2);
+    }
+    let mut images = 0;
+    let mut failed = 0;
+    for u in l.units.iter().filter(|u| !u.library) {
+        let path = dir.join(format!("{}.xs", u.name));
+        match x_codegen::build(u, &path) {
+            Ok(()) => {
+                images += 1;
+                println!("{}", display(&path));
+            }
+            Err(e) => {
+                failed += 1;
+                println!("{}: 编译失败：{e:#}", u.name);
+            }
+        }
+    }
+    if failed > 0 {
+        eprintln!("生成了 {images} 个镜像，{failed} 根线编译失败");
+        return ExitCode::from(1);
+    }
+    if images == 0 {
+        eprintln!("没有线，没有生成镜像");
+    } else {
+        eprintln!("生成了 {images} 个镜像，放在 {}", display(dir));
+    }
+    ExitCode::SUCCESS
+}
+
+/// `x lower`：先做完整的检查，没有错误才降级。每个单元写成 `目录/单元名.xir`，或者依次打印出来。
+fn lower(args: &[String]) -> ExitCode {
+    let Some((paths, out)) = out_args(args, &[], &mut Vec::new()) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let (l, errors) = match check_and_lower(&paths, "降级", None) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
     match out {
         Some(dir) => {
             if let Err(e) = std::fs::create_dir_all(dir) {

@@ -1,0 +1,282 @@
+// 手写（示意）：一根会等待的线降级成 xir 0.2 的样子（第 13 节）。
+// 演示：step 函数的四种用途（call、branch、body、local）、等待格、together 的快照、pay 的体、hold。
+//
+// strand Till {
+//     need bank: shop.Bank
+//     var sold: I64 = 0
+//
+//     tool buy(item: String) -> I64 {
+//         var n = 0
+//         hold {                                 // 等 bank.charge 时不交出执行权
+//             set n = bank.charge(item: item)
+//             set sold = sold + n
+//         }
+//         pause()                                // 会等待的局部函数
+//         return n
+//     }
+//
+//     tool compare(item: String) -> Result[I64, OverBudget] {
+//         const r = together {
+//             a: pay bank.quote(item: item) within 2s
+//             b: bank.quote(item: item) + sold   // 读到的是块开始时的 sold（快照）
+//         }
+//         return ok(r.a? + r.b)
+//     }
+// }
+//
+// fn pause() { sleep 1ms }
+xir 0.2
+unit "shop.Till"
+
+iface "shop.Bank" @1 {
+    fn charge(item: "String") -> "I64"
+    fn quote(item: "String") -> "I64"
+}
+
+strand "shop.Till" @1 {
+    state size 8 align 8
+    need bank "shop.Bank" @1
+    weave @shop.Till.weave frame 4 align 4
+    tool buy(item: "String") -> "I64" entry @shop.Till.buy
+    tool compare(item: "String") -> "Result[I64, OverBudget]" entry @shop.Till.compare
+}
+
+// 状态区：sold @0。宿主把状态区清零，所以织入体什么也不用做。
+func @shop.Till.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
+
+// 帧：@0 恢复点，@8 this，@16 args，@24 ret（宿主填，13.1）；@32..48 等待格；@48..72 是 pause 的帧。
+// 参数和 bank.charge 的一样（一个 String），结果也一样（I64），所以直接交出宿主填的 args、ret。
+// 恢复点：1 回到 host.call，2 回到 call @shop.Till.pause。
+func @shop.Till.buy(ptr) -> (i32) step call frame 72 align 8 {
+b0(v0: ptr):
+    v1 = load.i32 v0, 0
+    switch v1, start, [1: charging, 2: pausing]
+start:
+    host.hold
+    v2 = iconst.i64 0
+    store v2, v0, 32
+    store v2, v0, 40
+    jump charging
+charging:
+    v3 = load.ptr v0, 16
+    v4 = load.ptr v0, 24
+    v5 = iconst.i64 32
+    v6 = padd v0, v5
+    v7 = host.call bank.charge, v3, v4, v6
+    switch v7, cancelled, [0: charged, 3: charge_pending]
+charge_pending:
+    v8 = iconst.i32 1
+    store v8, v0, 0
+    v9 = iconst.i32 2
+    return v9
+charged:
+    v10 = host.state
+    v11 = load.i64 v10, 0
+    v12 = load.i64 v4, 0
+    v13 = iadd v11, v12
+    store v13, v10, 0
+    host.hold_end
+    jump pausing
+pausing:
+    v14 = iconst.i64 48
+    v15 = padd v0, v14
+    v16 = call @shop.Till.pause(v15)
+    v17 = iconst.i32 0
+    v18 = icmp.eq v16, v17
+    brif v18, done, pause_pending
+pause_pending:
+    v19 = iconst.i32 2
+    store v19, v0, 0
+    return v16
+done:
+    v20 = iconst.i32 0
+    return v20
+cancelled:
+    cancel
+}
+
+// 帧由调用方准备（buy 的帧 @48..72）：@0 恢复点，@8..24 等待格。
+func @shop.Till.pause(ptr) -> (i32) step local frame 24 align 8 {
+b0(v0: ptr):
+    v1 = load.i32 v0, 0
+    switch v1, start, [1: waiting]
+start:
+    v2 = iconst.i64 0
+    store v2, v0, 8
+    store v2, v0, 16
+    jump waiting
+waiting:
+    v3 = iconst.i64 1000000
+    v4 = iconst.i64 8
+    v5 = padd v0, v4
+    v6 = host.sleep v3, v5
+    switch v6, cancelled, [0: done, 3: pending]
+pending:
+    v7 = iconst.i32 1
+    store v7, v0, 0
+    v8 = iconst.i32 2
+    return v8
+done:
+    v9 = iconst.i32 0
+    return v9
+cancelled:
+    cancel
+}
+
+// 帧：@0 恢复点，@8 this，@16 args，@24 ret；@32 env，@40 快照；@48..64 等待格。
+// env 和快照都在 host.owner_call 名下：跨越等待的指针不能来自 slot（13.4）。
+// env（32 字节）：args @0，r.a @8（Result[I64, OverBudget]：标签 @8，值 @16），r.b @24。
+// 返回槽 Result[I64, OverBudget]：标签 @0（0 是 ok），值 @8。
+func @shop.Till.compare(ptr) -> (i32) step call frame 64 align 8 {
+b0(v0: ptr):
+    v1 = load.i32 v0, 0
+    switch v1, start, [1: joining]
+start:
+    v2 = host.owner_call
+    v3 = iconst.i64 32
+    v4 = iconst.i64 8
+    v5 = host.alloc v2, v3, v4
+    v6 = load.ptr v0, 16
+    store v6, v5, 0
+    store v5, v0, 32
+    v7 = host.alloc v2, v4, v4
+    v8 = host.state
+    memcpy v7, v8, v4
+    store v7, v0, 40
+    v9 = iconst.i64 0
+    store v9, v0, 48
+    store v9, v0, 56
+    jump joining
+joining:
+    v10 = iconst.i64 2
+    v11 = iconst.i64 0
+    v12 = func @shop.Till.compare.branch
+    v13 = load.ptr v0, 32
+    v14 = load.ptr v0, 40
+    v15 = iconst.i64 48
+    v16 = padd v0, v15
+    v17 = host.together v10, v11, v12, v13, v14, v16
+    switch v17, cancelled, [-1: joined, 0: failed, -3: pending]
+pending:
+    v18 = iconst.i32 1
+    store v18, v0, 0
+    v19 = iconst.i32 2
+    return v19
+joined:
+    v20 = load.ptr v0, 24
+    v21 = load.ptr v0, 32
+    v22 = load.i64 v21, 16
+    v23 = load.i64 v21, 24
+    v24 = iadd v22, v23
+    v25 = iconst.i32 0
+    store v25, v20, 0
+    store v24, v20, 8
+    return v25
+failed:
+    v26 = load.ptr v0, 24
+    v27 = load.ptr v0, 32
+    v28 = iconst.i64 8
+    v29 = padd v27, v28
+    v30 = iconst.i64 16
+    memcpy v26, v29, v30
+    v31 = iconst.i32 0
+    return v31
+cancelled:
+    cancel
+}
+
+// 两个分支共用一个函数，按序号分开。帧：@0 恢复点，@8 env，@16 序号；@24..40 等待格。
+// 恢复点：1 回到 host.pay（分支 a），2 回到 host.call（分支 b）。
+func @shop.Till.compare.branch(ptr) -> (i32) step branch frame 40 align 8 {
+b0(v0: ptr):
+    v1 = load.i32 v0, 0
+    switch v1, start, [1: paying, 2: asking]
+start:
+    v2 = iconst.i64 0
+    store v2, v0, 24
+    store v2, v0, 32
+    v3 = load.i64 v0, 16
+    v4 = icmp.eq v3, v2
+    brif v4, paying, asking
+// a: pay bank.quote(item: item) within 2s
+paying:
+    v5 = iconst.i64 -1
+    v6 = iconst.i64 2000000000
+    v7 = func @shop.Till.compare.a
+    v8 = load.ptr v0, 8
+    v9 = iconst.i64 24
+    v10 = padd v0, v9
+    v11 = host.pay v5, v6, v7, v8, v10
+    switch v11, cancelled, [0: paid, 1: over, 3: paying_pending]
+paying_pending:
+    v12 = iconst.i32 1
+    store v12, v0, 0
+    v13 = iconst.i32 2
+    return v13
+paid:
+    v14 = iconst.i32 0
+    store v14, v8, 8
+    return v14
+over:
+    v15 = iconst.i32 1
+    store v15, v8, 8
+    v16 = iconst.i32 3
+    return v16
+// b: bank.quote(item: item) + sold
+asking:
+    v17 = load.ptr v0, 8
+    v18 = load.ptr v17, 0
+    v19 = iconst.i64 24
+    v20 = padd v17, v19
+    v21 = padd v0, v19
+    v22 = host.call bank.quote, v18, v20, v21
+    switch v22, cancelled, [0: asked, 3: asking_pending]
+asking_pending:
+    v23 = iconst.i32 2
+    store v23, v0, 0
+    return v23
+asked:
+    v24 = host.state
+    v25 = load.i64 v24, 0
+    v26 = load.i64 v17, 24
+    v27 = iadd v25, v26
+    store v27, v17, 24
+    v28 = iconst.i32 0
+    return v28
+cancelled:
+    cancel
+}
+
+// pay 的体。帧：@0 恢复点，@8 env；@16..32 等待格。结果写进 env 的 r.a 的值 @16。
+func @shop.Till.compare.a(ptr) -> (i32) step body frame 32 align 8 {
+b0(v0: ptr):
+    v1 = load.i32 v0, 0
+    switch v1, start, [1: asking]
+start:
+    v2 = iconst.i64 0
+    store v2, v0, 16
+    store v2, v0, 24
+    jump asking
+asking:
+    v3 = load.ptr v0, 8
+    v4 = load.ptr v3, 0
+    v5 = iconst.i64 16
+    v6 = padd v3, v5
+    v7 = padd v0, v5
+    v8 = host.call bank.quote, v4, v6, v7
+    switch v8, cancelled, [0: done, 3: pending]
+pending:
+    v9 = iconst.i32 1
+    store v9, v0, 0
+    v10 = iconst.i32 2
+    return v10
+done:
+    v11 = iconst.i32 0
+    return v11
+cancelled:
+    cancel
+}

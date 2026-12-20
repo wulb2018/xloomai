@@ -64,8 +64,8 @@ pub fn lower(p: &Program) -> Lowered {
         by_mod.entry(file.module).or_default().push(f);
     }
     for (m, files) in by_mod {
-        // 库单元：模块里不带泛型参数的函数和 act。
-        let name = w.modules[m].name.clone();
+        // 库单元：模块里不带泛型参数的函数和 act。单元名是转写过的模块全名（spec/xir.md 3.4）。
+        let name = crate::layout::sym(&w.modules[m].name);
         let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &name, true);
         for &f in &files {
             let Some(ast) = &w.files[f].ast else { continue };

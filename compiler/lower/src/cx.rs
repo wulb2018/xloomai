@@ -55,6 +55,31 @@ pub struct StrandCx<'w> {
     /// 用 `host.act` 调用过的依赖成员、用 `<~` 写过的膜字段（线的头部要列出）。
     pub acts: BTreeSet<(String, String)>,
     pub writes: BTreeSet<(String, String)>,
+    /// 状态区的末尾：字段后面是降级加的隐藏位置（嵌套 `during` 的捕获和标记，spec/xir.md 12.4）。
+    pub state_end: u64,
+    pub state_align: u64,
+    /// 正在降级的 `during` 体的路径（织入体是空路径）。
+    pub cur_during: Vec<String>,
+    /// 写在织入体或 `during` 体里的 `during`：路径 → 标记的偏移、捕获的名字（名字、类型、偏移）。
+    pub inner_durings: HashMap<Vec<String>, InnerDuring>,
+}
+
+/// 写在织入体或 `during` 体里的 `during` 用到的隐藏位置。
+#[derive(Debug, Clone, Default)]
+pub struct InnerDuring {
+    /// `i32` 标记：外层这一次执行到了这个 `during` 语句。
+    pub flag: u64,
+    pub caps: Vec<(String, Ty, u64)>,
+}
+
+impl StrandCx<'_> {
+    /// 在状态区末尾分配一个隐藏位置。
+    pub fn hidden(&mut self, size: u64, align: u64) -> u64 {
+        let off = crate::layout::up(self.state_end, align.max(1));
+        self.state_end = off + size;
+        self.state_align = self.state_align.max(align.max(1));
+        off
+    }
 }
 
 impl StrandCx<'_> {

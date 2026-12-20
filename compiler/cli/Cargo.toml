@@ -13,3 +13,5 @@ x_syntax = { path = "../syntax" }
 x_sema = { path = "../sema" }
 x_xir = { path = "../xir" }
 x_lower = { path = "../lower" }
+x_codegen = { path = "../codegen" }
+x_pack = { path = "../pack" }

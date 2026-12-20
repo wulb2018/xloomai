@@ -3,7 +3,7 @@
 //! 语法树的节点没有编号，所以用节点的地址作键：只要 `World` 还在、语法树没有被改动，地址就不会变。
 //! 表里的类型都已经代入了推断的结果；推断不出的部分是 `Ty::Unknown`。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::load::FileId;
 use crate::ty::{Ty, TypeId};
@@ -14,6 +14,15 @@ pub type Key = usize;
 /// 取一个语法树节点的键。
 pub fn key<T>(x: &T) -> Key {
     x as *const T as usize
+}
+
+/// 一个可以调用的函数：模块顶层的 `fn` / `act`（含类型上的函数、方法），或者线的 `fn` / `act` / `tool`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FnKey {
+    /// 第 `file` 个文件的第 `item` 项。
+    Item { file: FileId, item: usize },
+    /// 第 `file` 个文件第 `strand` 项（线）的第 `member` 个成员。
+    Member { file: FileId, strand: usize, member: usize },
 }
 
 /// 调用表达式调用的是什么。
@@ -76,6 +85,10 @@ pub struct Typed {
     pub pats: HashMap<Key, PatRef>,
     /// 局部名字（`const`、`var` 的名字）的类型。
     pub binds: HashMap<Key, Ty>,
+    /// 会等待的函数（concurrency.md 第 3 节第 5 条，waits.rs）。
+    pub may_wait: HashSet<FnKey>,
+    /// 修改线的字段的地方：`set` 的目标、调用会修改接收者的方法时的接收者（concurrency.md 7.3）。
+    pub field_writes: HashSet<Key>,
 }
 
 impl Typed {
@@ -92,6 +105,8 @@ impl Typed {
         self.refs.extend(o.refs);
         self.pats.extend(o.pats);
         self.binds.extend(o.binds);
+        self.may_wait.extend(o.may_wait);
+        self.field_writes.extend(o.field_writes);
     }
 
     /// 对表里的每个类型做一次变换（检查结束时代入推断结果）。

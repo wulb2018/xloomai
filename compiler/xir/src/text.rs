@@ -507,9 +507,12 @@ impl Parser {
         match self.peek().clone() {
             Tok::Num(v) => {
                 self.bump();
-                if v != crate::VERSION {
-                    self.diags.push(diag("X1013", pos, format!("不支持 XIR {v}，这里只支持 {}", crate::VERSION)));
-                    return u;
+                match Version::from_text(&v) {
+                    Some(ver) => u.version = ver,
+                    None => {
+                        self.diags.push(diag("X1013", pos, format!("不支持 XIR {v}，这里支持 0.1 和 0.2")));
+                        return u;
+                    }
                 }
             }
             _ => {
@@ -758,6 +761,37 @@ impl Parser {
         Ok(Extern { name, params, rets, pos })
     }
 
+    /// `step` 后面可选的用途和帧（13.1）：`step [call | branch | body | local] [frame S align A]`。
+    fn step_spec(&mut self) -> R<FuncKind> {
+        let purpose = match self.peek() {
+            Tok::Ident(w) => match w.as_str() {
+                "call" => Some(StepUse::Call),
+                "branch" => Some(StepUse::Branch),
+                "body" => Some(StepUse::Body),
+                "local" => Some(StepUse::Local),
+                _ => None,
+            },
+            _ => None,
+        };
+        if purpose.is_some() {
+            self.bump();
+        }
+        let frame = if self.is_kw("frame") { Some(self.frame()?) } else { None };
+        Ok(match (purpose, frame) {
+            (None, None) => FuncKind::Step,
+            (p, frame) => FuncKind::StepWith(StepSpec { purpose: p.unwrap_or(StepUse::Scope), frame }),
+        })
+    }
+
+    /// 可选的最后一个值参数：`, v`。
+    fn opt_value(&mut self) -> R<Option<Value>> {
+        if self.eat(',') {
+            Ok(Some(self.value()?))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn frame(&mut self) -> R<Frame> {
         self.kw("frame")?;
         let size = self.uint()?;
@@ -852,8 +886,14 @@ impl Parser {
                     let r = p.key_ref()?;
                     s.writes.push(r);
                 }
+                "stateless" => {
+                    if s.stateless {
+                        p.diags.push(diag("X1011", lpos, "stateless 写了两次"));
+                    }
+                    s.stateless = true;
+                }
                 other => {
-                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、need、give、weave、during、tool、act、write"))
+                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write"))
                 }
             }
             p.end_line()
@@ -880,7 +920,7 @@ impl Parser {
             kind = match k.as_str() {
                 "local" => FuncKind::Local,
                 "entry" => FuncKind::Entry,
-                "step" => FuncKind::Step,
+                "step" => self.step_spec()?,
                 "branch" => FuncKind::Branch,
                 "thunk" => FuncKind::Thunk,
                 other => return self.err(kpos, format!("`{other}` 不是函数的种类，应为 entry、step、branch、thunk")),
@@ -1209,6 +1249,8 @@ impl Parser {
             "owner_call" => Host::OwnerCall,
             "owner_new" => Host::OwnerNew,
             "trial" => Host::Trial,
+            "hold" => Host::Hold,
+            "hold_end" => Host::HoldEnd,
             "owner_free" => Host::OwnerFree { owner: self.value()? },
             "alloc" => {
                 let owner = self.value()?;
@@ -1236,10 +1278,11 @@ impl Parser {
                 let target = self.key_ref()?;
                 let args = self.comma_value()?;
                 let ret = self.comma_value()?;
+                let cell = self.opt_value()?;
                 if name == "call" {
-                    Host::Call { target, args, ret }
+                    Host::Call { target, args, ret, cell }
                 } else {
-                    Host::Act { target, args, ret }
+                    Host::Act { target, args, ret, cell }
                 }
             }
             "undo" | "after_quiet" => {
@@ -1252,19 +1295,29 @@ impl Parser {
                 }
             }
             "trial_ok" => Host::TrialOk { mark: self.value()? },
-            "trial_undo" => Host::TrialUndo { mark: self.value()? },
+            "trial_undo" => {
+                let mark = self.value()?;
+                Host::TrialUndo { mark, cell: self.opt_value()? }
+            }
             "together" | "pay" => {
                 let a = self.value()?;
                 let b = self.comma_value()?;
                 let func = self.comma_value()?;
                 let env = self.comma_value()?;
                 if name == "together" {
-                    Host::Together { count: a, limit: b, func, env }
+                    let wait = match self.opt_value()? {
+                        Some(snap) => Some((snap, self.comma_value()?)),
+                        None => None,
+                    };
+                    Host::Together { count: a, limit: b, func, env, wait }
                 } else {
-                    Host::Pay { tokens: a, nanos: b, func, env }
+                    Host::Pay { tokens: a, nanos: b, func, env, cell: self.opt_value()? }
                 }
             }
-            "sleep" => Host::Sleep { nanos: self.value()? },
+            "sleep" => {
+                let nanos = self.value()?;
+                Host::Sleep { nanos, cell: self.opt_value()? }
+            }
             "timer" => Host::Timer { nanos: self.value()? },
             "field_read" | "field_write" => {
                 let target = self.key_ref()?;

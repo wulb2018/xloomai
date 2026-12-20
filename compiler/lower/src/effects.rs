@@ -122,6 +122,7 @@ pub fn names_block(b: &Block, out: &mut HashSet<String>) {
                     names_block(o, out);
                 }
             }
+            StmtKind::Hold(b) => names_block(b, out),
             StmtKind::Return(Some(e)) | StmtKind::Require(e) | StmtKind::Expect(e) | StmtKind::Wait(e) => names_expr(e, out),
             StmtKind::Fire { action, compensate, .. } => {
                 names_expr(action, out);
@@ -130,6 +131,7 @@ pub fn names_block(b: &Block, out: &mut HashSet<String>) {
                 }
             }
             StmtKind::Draft(b) | StmtKind::Apply { body: b, .. } => names_block(b, out),
+            StmtKind::During(d) => names_block(&d.body, out),
             StmtKind::Expr { expr, undo } => {
                 names_expr(expr, out);
                 if let Some(u) = undo {
@@ -151,7 +153,7 @@ pub struct EnvLayout {
 
 impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 当前看得见的名字里，`names` 用到的那些（外层在前）。
-    fn captures(&self, names: &HashSet<String>) -> Vec<Bind> {
+    pub(crate) fn captures(&self, names: &HashSet<String>) -> Vec<Bind> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for sc in self.scopes.iter().rev() {
@@ -355,7 +357,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let fp = self.b.func_addr(&f);
         let count = self.b.i64(n as i128);
         let limit = self.b.i64(0);
-        let r = self.b.host1(Host::Together { count, limit, func: fp, env });
+        let r = self.b.host1(Host::Together { count, limit, func: fp, env, wait: None });
         self.after_together(r, errs, cs, pos);
         V::fresh(Val::M(res))
     }
@@ -441,7 +443,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             fl.b.ret(&[z]);
         });
         let fp = self.b.func_addr(&f);
-        let r = self.b.host1(Host::Together { count: n, limit: lim, func: fp, env });
+        let r = self.b.host1(Host::Together { count: n, limit: lim, func: fp, env, wait: None });
         self.after_together(r, errs, cs, pos);
         V::fresh(Val::S(out))
     }
@@ -500,7 +502,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             fl.b.ret(&[z]);
         });
         let fp = self.b.func_addr(&f);
-        let r = self.b.host1(Host::Pay { tokens, nanos, func: fp, env });
+        let r = self.b.host1(Host::Pay { tokens, nanos, func: fp, env, cell: None });
         let ri = self.cx.tys.info(ty);
         let res = self.b.slot(ri.size(), ri.align());
         let p = self.payload_off(ty);
@@ -752,9 +754,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             if let Some(st) = &mut self.cx.st {
                 st.acts.insert((k.to_string(), name.to_string()));
             }
-            self.b.host1(Host::Act { target, args: rec, ret })
+            self.b.host1(Host::Act { target, args: rec, ret, cell: None })
         } else {
-            self.b.host1(Host::Call { target, args: rec, ret })
+            self.b.host1(Host::Call { target, args: rec, ret, cell: None })
         };
         self.b.cancel_unless_zero(r);
         // 别的线交来的值：复制进自己的主人名下。

@@ -322,6 +322,11 @@ struct Cx<'w> {
     scopes: Vec<Vec<Local>>,
     generics: Vec<String>,
     strand: Option<HashMap<String, MemberTag>>,
+    /// 正在走的语句直接写在线的织入体或 `during` 体里（`during` 只能写在这些地方和线的成员里）。
+    during_top: bool,
+    /// 当前 `during` 的依赖路径，以及本线已经出现过的路径（X0452）。
+    during_path: Vec<String>,
+    during_seen: HashSet<Vec<String>>,
     diags: Vec<Diag>,
     /// 解析失败的 `use` 的称呼：之后用到它们不再重复报错。
     failed_uses: HashSet<String>,
@@ -369,6 +374,9 @@ pub fn resolve_file(w: &World, tables: &[Option<ModTable>], f: FileId) -> Vec<Di
         scopes: Vec::new(),
         generics: Vec::new(),
         strand: None,
+        during_top: false,
+        during_path: Vec::new(),
+        during_seen: HashSet::new(),
         diags: Vec::new(),
         failed_uses: HashSet::new(),
     };
@@ -956,6 +964,7 @@ impl<'w> Cx<'w> {
             members.insert(id.name.clone(), tag);
         }
         self.strand = Some(members);
+        self.during_seen.clear();
         for mem in &s.members {
             match &mem.kind {
                 MemberKind::Need(n) => self.iface_ref(&n.iface),
@@ -974,8 +983,8 @@ impl<'w> Cx<'w> {
                     }
                     self.in_body(|cx| cx.expr(&c.value));
                 }
-                MemberKind::Weave(b) => self.in_body(|cx| cx.block(b)),
-                MemberKind::During(d) => self.in_body(|cx| cx.during(d)),
+                MemberKind::Weave(b) => self.in_body(|cx| cx.top_block(b)),
+                MemberKind::During(d) => self.in_body(|cx| cx.during(d, true)),
                 MemberKind::Fn(f) => self.fn_decl(f),
                 MemberKind::Act(a) => self.act(a),
                 MemberKind::Tool(t) => {
@@ -1002,7 +1011,8 @@ impl<'w> Cx<'w> {
         self.strand = None;
     }
 
-    fn during(&mut self, d: &'w During) {
+    /// `placed`：写在了允许的位置。写错位置的只解析名字，不参与路径的检查。
+    fn during(&mut self, d: &'w During, placed: bool) {
         match self.strand.as_ref().map(|s| s.get(&d.dep.name).copied()) {
             Some(Some(MemberTag::Need)) => {}
             Some(_) => self.report(
@@ -1010,17 +1020,47 @@ impl<'w> Cx<'w> {
             ),
             None => self.report(diag("X0170", d.dep.pos, format!("`during {}` 只能写在线里", d.dep.name))),
         }
-        self.block(&d.body);
+        self.during_path.push(d.dep.name.clone());
+        if self.strand.is_some() && placed {
+            let path = self.during_path.clone();
+            if path[..path.len() - 1].contains(&d.dep.name) {
+                self.report(
+                    diag("X0452", d.dep.pos, format!("`during {}` 写在了同一个键的 `during` 里面", d.dep.name))
+                        .hint("外层的 `during` 已经保证这个依赖在了，直接在外层里写"),
+                );
+            } else if !self.during_seen.insert(path.clone()) {
+                self.report(
+                    diag("X0452", d.dep.pos, format!("依赖路径 `{}` 的 `during` 写了两个", path.join(" ")))
+                        .hint("合并成一个 `during` 块"),
+                );
+            }
+        }
+        self.top_block(&d.body);
+        self.during_path.pop();
+    }
+
+    /// 织入体、`during` 体：直接写在里面的语句可以是 `during`。
+    fn top_block(&mut self, b: &'w Block) {
+        self.push();
+        for s in &b.stmts {
+            self.during_top = true;
+            self.stmt(s);
+        }
+        self.during_top = false;
+        self.pop();
     }
 
     // ------------------------------------------------------------ 语句
 
     fn block(&mut self, b: &'w Block) {
+        let top = std::mem::replace(&mut self.during_top, false);
         self.push();
         for s in &b.stmts {
+            self.during_top = false;
             self.stmt(s);
         }
         self.pop();
+        self.during_top = top;
     }
 
     fn stmt(&mut self, s: &'w Stmt) {
@@ -1077,7 +1117,31 @@ impl<'w> Cx<'w> {
                     self.block(b);
                 }
             }
-            StmtKind::During(d) => self.during(d),
+            StmtKind::Hold(b) => {
+                if self.strand.is_none() {
+                    self.report(
+                        diag("X0029", s.pos, "`hold` 只能写在线里")
+                            .hint("`hold` 让这根线在等待时也不让别的调用进来；文件顶层的函数、测试不属于哪根线，没有可保留的执行权"),
+                    );
+                }
+                self.block(b);
+            }
+            StmtKind::During(d) => {
+                let placed = self.strand.is_none() || self.during_top;
+                if !placed {
+                    self.report(
+                        diag("X0452", d.dep.pos, format!("`during {}` 写错了位置", d.dep.name))
+                            .hint("`during` 只能写成线的成员，或者直接写在织入体、另一个 `during` 体里（不能放进 if、循环、函数等里面）"),
+                    );
+                }
+                let top = std::mem::replace(&mut self.during_top, false);
+                let saved = if top { Vec::new() } else { std::mem::take(&mut self.during_path) };
+                self.during(d, placed);
+                if !top {
+                    self.during_path = saved;
+                }
+                self.during_top = top;
+            }
             StmtKind::Reweave(ops) => {
                 for op in ops {
                     match op {

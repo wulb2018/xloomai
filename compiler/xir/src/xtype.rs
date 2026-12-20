@@ -82,8 +82,11 @@ fn atom(cs: &[char], i: &mut usize) -> Result<XType, String> {
         *i += 1;
     }
     let name: String = cs[start..*i].iter().collect();
+    // 模块全名的段可以数字开头（单文件模块 `001_2d_case`，3.4），最后一段的类型名不行。
+    let segs: Vec<&str> = name.split('.').collect();
     let ok = !name.is_empty()
-        && name.split('.').all(|seg| seg.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_'));
+        && segs.iter().all(|seg| !seg.is_empty())
+        && segs.last().and_then(|seg| seg.chars().next()).is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     if !ok {
         return Err(if name.is_empty() { "缺少类型名".into() } else { format!("`{name}` 不是类型名") });
     }

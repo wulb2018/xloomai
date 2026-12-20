@@ -21,6 +21,52 @@ pub fn verify(u: &Unit) -> Vec<Diag> {
     out
 }
 
+/// 宿主从某个位置拿到的函数（13.1 的第二张表）。
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    /// 头部的 `weave`、`during`。
+    Scope,
+    /// 头部的 `tool`。
+    Call,
+    /// `host.together` 的 `f`。
+    Branch,
+    /// `host.pay`、`host.undo`、`host.after_quiet` 的 `f`。
+    Body,
+}
+
+impl Want {
+    fn accepts(self, k: FuncKind) -> bool {
+        match (self, k.step_use()) {
+            (Want::Scope, Some(StepUse::Scope)) | (Want::Call, Some(StepUse::Call)) | (Want::Branch, Some(StepUse::Branch)) | (Want::Body, Some(StepUse::Body)) => true,
+            (Want::Call, None) => k == FuncKind::Entry,
+            (Want::Branch, None) => k == FuncKind::Branch,
+            (Want::Body, None) => k == FuncKind::Thunk,
+            _ => false,
+        }
+    }
+
+    fn text(self, v: Version) -> &'static str {
+        let new = v >= Version::V0_2;
+        match self {
+            Want::Scope => "step",
+            Want::Call if new => "entry 或 step call",
+            Want::Call => "entry",
+            Want::Branch if new => "branch 或 step branch",
+            Want::Branch => "branch",
+            Want::Body if new => "thunk 或 step body",
+            Want::Body => "thunk",
+        }
+    }
+}
+
+/// 函数的种类连同 `step` 的用途，例如 `step call`。
+fn kind_text(k: FuncKind) -> String {
+    match k.step_use().and_then(StepUse::word) {
+        Some(w) => format!("step {w}"),
+        None => k.name().to_string(),
+    }
+}
+
 fn valid_align(a: u64) -> bool {
     (1..=4096).contains(&a) && a.is_power_of_two()
 }
@@ -260,17 +306,37 @@ impl<'a> Verifier<'a> {
         }
     }
 
-    /// 线的头部引用的函数：要存在，种类要对。
-    fn func_ref(&mut self, name: &str, pos: Pos, want: FuncKind) {
-        match self.u.func(name) {
-            Some(f) if f.kind != want => {
-                self.err("X1008", pos, format!("`@{name}` 应为 {} 函数，这里是 {} 函数", want.name(), f.kind.name()))
+    /// 线的头部引用的函数：要存在，种类和用途要对（13.1）。
+    fn func_ref(&mut self, name: &str, pos: Pos, want: Want) -> Option<&'a Func> {
+        let u = self.u;
+        let want_text = want.text(u.version);
+        match u.func(name) {
+            Some(f) if !want.accepts(f.kind) => {
+                self.err("X1008", pos, format!("`@{name}` 应为 {want_text} 函数，这里是 {} 函数", kind_text(f.kind)));
+                None
             }
-            Some(_) => {}
-            None if self.u.externs.iter().any(|e| e.name == name) => {
-                self.err("X1008", pos, format!("`@{name}` 是外部函数，这里要 {} 函数", want.name()))
+            Some(f) => Some(f),
+            None if u.externs.iter().any(|e| e.name == name) => {
+                self.err("X1008", pos, format!("`@{name}` 是外部函数，这里要 {want_text} 函数"));
+                None
             }
-            None => self.err("X1003", pos, format!("没有函数 `@{name}`")),
+            None => {
+                self.err("X1003", pos, format!("没有函数 `@{name}`"));
+                None
+            }
+        }
+    }
+
+    /// 织入体、`during` 体：函数上也写了帧时，要和头部写的相同（13.1）。
+    fn scope_ref(&mut self, name: &str, pos: Pos, frame: Frame, what: &str) {
+        if let Some(fr) = self.func_ref(name, pos, Want::Scope).and_then(|f| f.kind.step_frame()) {
+            if fr != frame {
+                self.err(
+                    "X1010",
+                    pos,
+                    format!("{what}的帧写的是 frame {} align {}，`@{name}` 上写的是 frame {} align {}", frame.size, frame.align, fr.size, fr.align),
+                );
+            }
         }
     }
 
@@ -292,6 +358,13 @@ impl<'a> Verifier<'a> {
             self.err("X1011", s.pos, format!("线的名字 `{}` 与单元名 `{}` 不同", s.name, u.name));
         }
         self.frame(s.state, s.pos, "状态区", 0);
+        if s.stateless {
+            if u.version < Version::V0_2 {
+                self.err("X1013", s.pos, "`stateless` 要 xir 0.2（13.8）");
+            } else if s.state.size != 0 {
+                self.err("X1011", s.pos, format!("写了 `stateless`，状态区的大小却是 {}，应为 0（13.8）", s.state.size));
+            }
+        }
         let mut keys: HashSet<&str> = HashSet::new();
         for n in &s.needs {
             if !keys.insert(n.key.as_str()) {
@@ -325,7 +398,7 @@ impl<'a> Verifier<'a> {
         match &s.weave {
             None => self.err("X1011", s.pos, "线的头部缺少 `weave`"),
             Some(w) => {
-                self.func_ref(&w.func, w.pos, FuncKind::Step);
+                self.scope_ref(&w.func, w.pos, w.frame, "织入体");
                 self.frame(w.frame, w.pos, "织入体的帧", 4);
             }
         }
@@ -343,7 +416,7 @@ impl<'a> Verifier<'a> {
             if !paths.insert(d.path.clone()) {
                 self.err("X1011", d.pos, format!("`during {}` 重复", d.path.join(" ")));
             }
-            self.func_ref(&d.func, d.pos, FuncKind::Step);
+            self.scope_ref(&d.func, d.pos, d.frame, "during 体");
             self.frame(d.frame, d.pos, "during 体的帧", 4);
         }
         let mut tools = HashSet::new();
@@ -359,14 +432,14 @@ impl<'a> Verifier<'a> {
                     if preview {
                         self.err("X1011", t.pos, format!("工具 `{}` 返回 Preview[T]，要写 `draft @函数 apply @函数`", t.name));
                     }
-                    self.func_ref(f, t.pos, FuncKind::Entry);
+                    self.func_ref(f, t.pos, Want::Call);
                 }
                 ToolImpl::Preview { draft, apply } => {
                     if !preview {
                         self.err("X1011", t.pos, format!("工具 `{}` 写了 draft 和 apply，返回类型要是 Preview[T]", t.name));
                     }
-                    self.func_ref(draft, t.pos, FuncKind::Entry);
-                    self.func_ref(apply, t.pos, FuncKind::Entry);
+                    self.func_ref(draft, t.pos, Want::Call);
+                    self.func_ref(apply, t.pos, Want::Call);
                 }
             }
         }
@@ -461,6 +534,8 @@ struct FnCheck<'v, 'a> {
     types: HashMap<Value, MType>,
     /// 由 `func @名字` 得到的值，用来检查交给宿主的函数种类。
     func_of: HashMap<Value, &'a str>,
+    /// 由 `slot`（或对它 `padd`）得到的值：不能交给 `step` 函数里的等待指令（13.4）。
+    from_slot: HashSet<Value>,
 }
 
 impl<'v, 'a> FnCheck<'v, 'a> {
@@ -476,6 +551,7 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             defs: HashMap::new(),
             types: HashMap::new(),
             func_of: HashMap::new(),
+            from_slot: HashSet::new(),
         }
     }
 
@@ -489,14 +565,18 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             self.err("X1007", f.pos, format!("函数 `@{}` 没有块", f.name));
             return;
         }
-        // 库单元没有线的头部，没有谁能引用 entry、step 函数（xir.md 4.1）。
-        if self.v.u.library && matches!(f.kind, FuncKind::Entry | FuncKind::Step) {
-            self.err("X1008", f.pos, format!("库单元里不能有 {} 函数", f.kind.name()));
+        // 库单元没有线的头部，没有谁能引用 entry、step、step call 函数（xir.md 4.1、13.1）。
+        if self.v.u.library && (f.kind == FuncKind::Entry || matches!(f.kind.step_use(), Some(StepUse::Scope | StepUse::Call))) {
+            self.err("X1008", f.pos, format!("库单元里不能有 {} 函数", kind_text(f.kind)));
+        }
+        if let FuncKind::StepWith(sp) = f.kind {
+            self.step_spec(sp);
         }
         if let Some((ps, rs)) = f.kind.signature() {
             if f.params != ps || f.rets != rs {
+                let code = if matches!(f.kind, FuncKind::StepWith(_)) { "X1010" } else { "X1008" };
                 self.err(
-                    "X1008",
+                    code,
                     f.pos,
                     format!("{} 函数的签名应为 ({}) -> ({})，这里是 ({}) -> ({})", f.kind.name(), sig(ps), sig(rs), sig(&f.params), sig(&f.rets)),
                 );
@@ -544,6 +624,30 @@ impl<'v, 'a> FnCheck<'v, 'a> {
         for bi in order.into_iter().chain(0..f.blocks.len()) {
             if !std::mem::replace(&mut seen[bi], true) {
                 self.block(bi);
+            }
+        }
+    }
+
+    /// `step` 后面写的用途和帧（13.1、13.10）。
+    fn step_spec(&mut self, sp: StepSpec) {
+        let f = self.f;
+        if self.v.u.version < Version::V0_2 {
+            self.err("X1013", f.pos, format!("`{}` 要 xir 0.2：xir 0.1 的 step 函数后面不写用途和帧（13.10）", kind_text(f.kind)));
+            return;
+        }
+        let what = format!("{} 函数 `@{}` ", kind_text(f.kind), f.name);
+        match sp.frame {
+            None if sp.purpose != StepUse::Scope => {
+                self.err("X1010", f.pos, format!("{what}要写帧：`frame 大小 align 对齐`（13.1）"));
+            }
+            None => {}
+            Some(fr) => {
+                let min = sp.purpose.min_frame();
+                self.v.frame(fr, f.pos, &format!("{what}的帧"), min);
+                let align = sp.purpose.min_align();
+                if valid_align(fr.align) && fr.align < align {
+                    self.err("X1010", f.pos, format!("{what}的帧至少按 {align} 对齐，这里是 {}（13.1）", fr.align));
+                }
             }
         }
     }
@@ -712,8 +816,17 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                     self.types.entry(*r).or_insert(t);
                 }
             }
-            if let (Op::Func(name), [r]) = (&inst.op, inst.results.as_slice()) {
-                self.func_of.insert(*r, name.as_str());
+            match (&inst.op, inst.results.as_slice()) {
+                (Op::Func(name), [r]) => {
+                    self.func_of.insert(*r, name.as_str());
+                }
+                (Op::Slot { .. }, [r]) => {
+                    self.from_slot.insert(*r);
+                }
+                (Op::Binary { op: BinaryOp::Padd, a, .. }, [r]) if self.from_slot.contains(a) => {
+                    self.from_slot.insert(*r);
+                }
+                _ => {}
             }
         }
         self.term(bi);
@@ -755,8 +868,13 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                 vec![Some(Ptr)]
             }
             Op::Func(n) => {
-                if u.func(n).is_none() && !u.externs.iter().any(|e| &e.name == n) {
-                    self.err("X1003", pos, format!("没有函数 `@{n}`"));
+                match u.func(n) {
+                    Some(g) if g.kind.step_use() == Some(StepUse::Local) => {
+                        self.err("X1009", pos, format!("不能取 step local 函数 `@{n}` 的地址：它只能被直接 call（13.1）"));
+                    }
+                    Some(_) => {}
+                    None if u.externs.iter().any(|e| &e.name == n) => {}
+                    None => self.err("X1003", pos, format!("没有函数 `@{n}`")),
                 }
                 vec![Some(Ptr)]
             }
@@ -853,8 +971,16 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             }
             Op::Call { func, args } => {
                 let (params, rets): (&[MType], &[MType]) = if let Some(g) = u.func(func) {
-                    if g.kind != FuncKind::Local {
-                        self.err("X1009", pos, format!("`call` 只能调用 local 或 extern 函数，`@{func}` 是 {} 函数", g.kind.name()));
+                    match g.kind.step_use() {
+                        _ if g.kind == FuncKind::Local => {}
+                        Some(StepUse::Local) if self.f.kind.is_step() => {}
+                        Some(StepUse::Local) => {
+                            self.err("X1009", pos, format!("只有 step 函数能 call step 函数，`@{func}` 是 step local 函数（13.1）"));
+                        }
+                        _ => {
+                            let also = if u.version >= Version::V0_2 { "（step 函数里还可以调用 step local）" } else { "" };
+                            self.err("X1009", pos, format!("`call` 只能调用 local 或 extern 函数{also}，`@{func}` 是 {} 函数", kind_text(g.kind)));
+                        }
                     }
                     (&g.params, &g.rets)
                 } else if let Some(e) = u.externs.iter().find(|e| &e.name == func) {
@@ -874,7 +1000,7 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                 if let Some(name) = self.func_of.get(callee).copied() {
                     if let Some(g) = u.func(name) {
                         if g.kind != FuncKind::Local {
-                            self.err("X1009", pos, format!("call_ptr 只能调用 local 函数，`@{name}` 是 {} 函数", g.kind.name()));
+                            self.err("X1009", pos, format!("call_ptr 只能调用 local 函数，`@{name}` 是 {} 函数", kind_text(g.kind)));
                         } else if &g.params != params || &g.rets != rets {
                             self.err("X1004", pos, format!("call_ptr 写的签名与 `@{name}` 的签名 ({}) -> ({}) 不同", sig(&g.params), sig(&g.rets)));
                         }
@@ -972,26 +1098,64 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             Host::State if u.library => {
                 self.err("X1009", pos, "库单元没有状态区，不能用 host.state");
             }
-            Host::Timer { .. } if self.f.kind != FuncKind::Step => {
+            Host::Timer { .. } if !self.f.kind.is_step() => {
                 self.err("X1009", pos, "host.timer 只能用在 step 函数里");
             }
-            Host::Undo { func, .. } | Host::AfterQuiet { func, .. } | Host::Pay { func, .. } => self.callback(*func, FuncKind::Thunk, name, pos),
-            Host::Together { func, .. } => self.callback(*func, FuncKind::Branch, name, pos),
+            Host::Timer { .. } if u.version >= Version::V0_2 => {
+                self.err("X1009", pos, "xir 0.2 的 step 函数里不能用 host.timer，等待一段时间用 `host.sleep nanos, cell`（13.4）");
+            }
+            Host::Undo { func, .. } | Host::AfterQuiet { func, .. } | Host::Pay { func, .. } => self.callback(*func, Want::Body, name, pos),
+            Host::Together { func, .. } => self.callback(*func, Want::Branch, name, pos),
             _ => {}
+        }
+        self.wait_form(h, pos);
+    }
+
+    /// 等待格和 `hold` 的写法（13.4、13.7、13.10）。
+    fn wait_form(&mut self, h: &Host, pos: Pos) {
+        let name = h.name();
+        let step = self.f.kind.is_step();
+        if self.v.u.version < Version::V0_2 {
+            if h.cell().is_some() {
+                self.err("X1013", pos, format!("带等待格的 `{name}` 要 xir 0.2（13.4）"));
+            } else if matches!(h, Host::Hold | Host::HoldEnd) {
+                self.err("X1013", pos, format!("`{name}` 要 xir 0.2（13.7）"));
+            }
+            return;
+        }
+        if !h.can_wait() {
+            return;
+        }
+        let extra = if matches!(h, Host::Together { .. }) { "snap, cell" } else { "cell" };
+        match (step, h.cell().is_some()) {
+            (true, false) => {
+                self.err("X1009", pos, format!("xir 0.2 的 step 函数里要用带等待格的写法：最后多写 `{extra}`（13.4）"));
+            }
+            (false, true) => {
+                self.err("X1009", pos, format!("只有 step 函数里能用带等待格的 `{name}`，{} 函数里不写 `{extra}`（13.4）", kind_text(self.f.kind)));
+            }
+            (true, true) => {
+                for (v, t) in h.operands() {
+                    if t == MType::Ptr && self.from_slot.contains(&v) {
+                        self.err("X1009", pos, format!("`{name}` 的参数 `{v}` 来自 slot：step 函数返回 PENDING 时 slot 就失效了，要放在帧里或 host.owner_call 名下（13.4）"));
+                    }
+                }
+            }
+            (false, false) => {}
         }
     }
 
-    /// 交给宿主回调的函数：能看出是哪个函数时，检查它的种类。
-    fn callback(&mut self, v: Value, want: FuncKind, op: &str, pos: Pos) {
+    /// 交给宿主回调的函数：能看出是哪个函数时，检查它的种类和用途（13.1）。
+    fn callback(&mut self, v: Value, want: Want, op: &str, pos: Pos) {
         let Some(name) = self.func_of.get(&v).copied() else { return };
-        let kind = match self.v.u.func(name) {
-            Some(g) => g.kind.name(),
-            None if self.v.u.externs.iter().any(|e| e.name == name) => "外部",
+        let u = self.v.u;
+        let kind = match u.func(name) {
+            Some(g) if want.accepts(g.kind) => return,
+            Some(g) => kind_text(g.kind),
+            None if u.externs.iter().any(|e| e.name == name) => "外部".to_string(),
             None => return,
         };
-        if kind != want.name() {
-            self.err("X1008", pos, format!("`{op}` 要的是 {} 函数，`@{name}` 是 {kind} 函数", want.name()));
-        }
+        self.err("X1008", pos, format!("`{op}` 要的是 {} 函数，`@{name}` 是 {kind} 函数", want.text(u.version)));
     }
 
     fn term(&mut self, bi: usize) {

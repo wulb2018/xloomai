@@ -6,3 +6,4 @@ edition.workspace = true
 
 [dependencies]
 x_syntax = { path = "../syntax" }
+x_pack = { path = "../pack" }

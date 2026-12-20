@@ -451,7 +451,7 @@ Hold   = "hold" Block
 During = "during" IDENT Block
 ```
 
-`during` 可以嵌套。
+`during` 可以嵌套。它只能写成线的成员，或者直接写在织入体、另一个 `during` 体里，不能放进 `if`、循环、`trial`、函数等里面；同一条依赖路径只能有一个 `during`，路径里同一个键也不能出现两次。违反时报 `X0452`。写在织入体、`during` 体里的 `during` 可以使用外层在它前面定义的局部名字，看到的是外层执行到它时的值；外层的体执行完以后它才开始，外层这一次没执行到它（例如提前 `return`），它就不生效。
 
 `hold` 块执行期间，这根线在等待时也不让别的调用进来（[concurrency.md](concurrency.md) 第 5 节）。`hold` 只能写在线里（线的函数、工具、`act`、织入体、`during` 体），写在文件顶层的函数、测试等地方报 `X0029`。可以嵌套。
 
@@ -587,7 +587,7 @@ depend acme_canvas @2.1 from git "https://github.com/acme/canvas" tag "v2.1.0"
 depend shapes from path "../shapes"
 ```
 
-依赖目前只支持 git 和本地路径。编译时生成 `x.lock`，记录每个依赖实际使用的提交号。
+依赖目前只支持 git 和本地路径。git 依赖不写 `tag`、`branch`、`rev` 时用默认分支的最新提交。`x build` 解析依赖时在根包目录生成 `x.lock`，记录每个 git 依赖实际使用的提交号（[modules.md](modules.md) 1.4）。
 
 `x.pack` 里可以写 `//` 注释，必须独占一行。包、模块和依赖的规则见 [modules.md](modules.md) 第 1 节。
 

@@ -71,6 +71,8 @@ impl fmt::Display for MType {
 /// 一个 XIR 单元：一根线的镜像需要的全部内容（第 4 节），或者一个库单元（4.1）。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Unit {
+    /// 版本行写的版本。读入时接受 0.1 和 0.2，打印时照写（13.10）。
+    pub version: Version,
     /// 线的全名；库单元是模块的全名。
     pub name: String,
     /// 库单元：只有函数和它们用到的声明，没有线的头部，不能链接成镜像（4.1）。
@@ -83,6 +85,32 @@ pub struct Unit {
     /// 线的头部。库单元没有，其他单元必须有。
     pub strand: Option<Strand>,
     pub funcs: Vec<Func>,
+}
+
+/// XIR 的版本（附录 A）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Version {
+    #[default]
+    V0_1,
+    /// 可以等待的调用（第 13 节）。
+    V0_2,
+}
+
+impl Version {
+    pub fn text(self) -> &'static str {
+        match self {
+            Version::V0_1 => "0.1",
+            Version::V0_2 => "0.2",
+        }
+    }
+
+    pub fn from_text(s: &str) -> Option<Version> {
+        match s {
+            "0.1" => Some(Version::V0_1),
+            "0.2" => Some(Version::V0_2),
+            _ => None,
+        }
+    }
 }
 
 impl Unit {
@@ -302,6 +330,8 @@ pub struct Strand {
     pub acts: Vec<KeyRef>,
     /// `write 键.字段`
     pub writes: Vec<KeyRef>,
+    /// `stateless`：没有状态的线，多个激活可以同时执行（13.8，v0.2）。
+    pub stateless: bool,
     pub pos: Pos,
 }
 
@@ -377,9 +407,65 @@ pub enum FuncKind {
     #[default]
     Local,
     Entry,
+    /// 只写了 `step`：织入体、`during` 体（v0.1）。
     Step,
     Branch,
     Thunk,
+    /// `step` 后面写了用途或帧（v0.2，13.1），例如 `step call frame 48 align 8`。
+    StepWith(StepSpec),
+}
+
+/// `step` 函数的用途和帧（13.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepSpec {
+    pub purpose: StepUse,
+    pub frame: Option<Frame>,
+}
+
+/// `step` 函数的用途（13.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepUse {
+    /// 不写用途：织入体、`during` 体。
+    Scope,
+    /// `call`：宿主调用的入口（接口成员、工具、草稿、提交）。
+    Call,
+    /// `branch`：`together` 的分支。
+    Branch,
+    /// `body`：`pay` 的体，撤销、补偿、`after quiet` 的闭包。
+    Body,
+    /// `local`：只能被别的 `step` 函数直接 `call`。
+    Local,
+}
+
+impl StepUse {
+    /// 写在 `step` 后面的词；`Scope` 不写。
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            StepUse::Scope => None,
+            StepUse::Call => Some("call"),
+            StepUse::Branch => Some("branch"),
+            StepUse::Body => Some("body"),
+            StepUse::Local => Some("local"),
+        }
+    }
+
+    /// 帧至少多大（13.1）。
+    pub fn min_frame(self) -> u64 {
+        match self {
+            StepUse::Scope | StepUse::Local => 4,
+            StepUse::Call => 32,
+            StepUse::Branch => 24,
+            StepUse::Body => 16,
+        }
+    }
+
+    /// 帧至少按多少对齐（13.1）。
+    pub fn min_align(self) -> u64 {
+        match self {
+            StepUse::Scope | StepUse::Local => 4,
+            _ => 8,
+        }
+    }
 }
 
 impl FuncKind {
@@ -387,9 +473,30 @@ impl FuncKind {
         match self {
             FuncKind::Local => "local",
             FuncKind::Entry => "entry",
-            FuncKind::Step => "step",
+            FuncKind::Step | FuncKind::StepWith(_) => "step",
             FuncKind::Branch => "branch",
             FuncKind::Thunk => "thunk",
+        }
+    }
+
+    pub fn is_step(self) -> bool {
+        matches!(self, FuncKind::Step | FuncKind::StepWith(_))
+    }
+
+    /// `step` 函数的用途；不是 `step` 函数时为 `None`。
+    pub fn step_use(self) -> Option<StepUse> {
+        match self {
+            FuncKind::Step => Some(StepUse::Scope),
+            FuncKind::StepWith(s) => Some(s.purpose),
+            _ => None,
+        }
+    }
+
+    /// 写在函数上的帧（13.1）。
+    pub fn step_frame(self) -> Option<Frame> {
+        match self {
+            FuncKind::StepWith(s) => s.frame,
+            _ => None,
         }
     }
 
@@ -399,7 +506,7 @@ impl FuncKind {
         match self {
             FuncKind::Local => None,
             FuncKind::Entry => Some((&[Ptr, Ptr, Ptr], &[I32])),
-            FuncKind::Step => Some((&[Ptr], &[I32])),
+            FuncKind::Step | FuncKind::StepWith(_) => Some((&[Ptr], &[I32])),
             FuncKind::Branch => Some((&[Ptr, I64], &[I32])),
             FuncKind::Thunk => Some((&[Ptr], &[I32])),
         }
@@ -571,19 +678,24 @@ pub enum Host {
     Log { text: Value, len: Value },
     Report { text: Value, len: Value },
     Provide { key: String, value: Value },
-    Call { target: KeyRef, args: Value, ret: Value },
-    Act { target: KeyRef, args: Value, ret: Value },
+    /// `cell`：v0.2 的 `step` 函数里写的等待格（13.4）；别处是 `None`。
+    Call { target: KeyRef, args: Value, ret: Value, cell: Option<Value> },
+    Act { target: KeyRef, args: Value, ret: Value, cell: Option<Value> },
     Undo { func: Value, env: Value },
     AfterQuiet { func: Value, env: Value },
     Trial,
     TrialOk { mark: Value },
-    TrialUndo { mark: Value },
-    Together { count: Value, limit: Value, func: Value, env: Value },
-    Pay { tokens: Value, nanos: Value, func: Value, env: Value },
-    Sleep { nanos: Value },
+    TrialUndo { mark: Value, cell: Option<Value> },
+    /// `wait`：v0.2 的等待格写法 `snap, cell`（13.4、13.5），两个一起出现。
+    Together { count: Value, limit: Value, func: Value, env: Value, wait: Option<(Value, Value)> },
+    Pay { tokens: Value, nanos: Value, func: Value, env: Value, cell: Option<Value> },
+    Sleep { nanos: Value, cell: Option<Value> },
     Timer { nanos: Value },
     FieldRead { target: KeyRef, dst: Value },
     FieldWrite { target: KeyRef, src: Value },
+    /// `hold` 开始、结束（13.7）。
+    Hold,
+    HoldEnd,
 }
 
 impl Host {
@@ -612,25 +724,50 @@ impl Host {
             Host::Timer { .. } => "host.timer",
             Host::FieldRead { .. } => "host.field_read",
             Host::FieldWrite { .. } => "host.field_write",
+            Host::Hold => "host.hold",
+            Host::HoldEnd => "host.hold_end",
         }
+    }
+
+    /// 等待格（13.4）。
+    pub fn cell(&self) -> Option<Value> {
+        match self {
+            Host::Call { cell, .. } | Host::Act { cell, .. } | Host::TrialUndo { cell, .. } | Host::Pay { cell, .. } | Host::Sleep { cell, .. } => *cell,
+            Host::Together { wait, .. } => wait.map(|(_, c)| c),
+            _ => None,
+        }
+    }
+
+    /// 会等待、有等待格写法的操作（13.4）。
+    pub fn can_wait(&self) -> bool {
+        matches!(self, Host::Call { .. } | Host::Act { .. } | Host::TrialUndo { .. } | Host::Together { .. } | Host::Pay { .. } | Host::Sleep { .. })
     }
 
     /// 值参数和它们应有的类型。
     pub fn operands(&self) -> Vec<(Value, MType)> {
         use MType::*;
         match self {
-            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial => vec![],
+            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial | Host::Hold | Host::HoldEnd => vec![],
             Host::OwnerFree { owner } => vec![(*owner, Ptr)],
             Host::Alloc { owner, size, align } => vec![(*owner, Ptr), (*size, I64), (*align, I64)],
             Host::Free { owner, ptr } => vec![(*owner, Ptr), (*ptr, Ptr)],
             Host::Log { text, len } | Host::Report { text, len } => vec![(*text, Ptr), (*len, I64)],
             Host::Provide { value, .. } => vec![(*value, Ptr)],
-            Host::Call { args, ret, .. } | Host::Act { args, ret, .. } => vec![(*args, Ptr), (*ret, Ptr)],
+            Host::Call { args, ret, cell, .. } | Host::Act { args, ret, cell, .. } => with_cell(vec![(*args, Ptr), (*ret, Ptr)], *cell),
             Host::Undo { func, env } | Host::AfterQuiet { func, env } => vec![(*func, Ptr), (*env, Ptr)],
-            Host::TrialOk { mark } | Host::TrialUndo { mark } => vec![(*mark, I64)],
-            Host::Together { count, limit, func, env } => vec![(*count, I64), (*limit, I64), (*func, Ptr), (*env, Ptr)],
-            Host::Pay { tokens, nanos, func, env } => vec![(*tokens, I64), (*nanos, I64), (*func, Ptr), (*env, Ptr)],
-            Host::Sleep { nanos } | Host::Timer { nanos } => vec![(*nanos, I64)],
+            Host::TrialOk { mark } => vec![(*mark, I64)],
+            Host::TrialUndo { mark, cell } => with_cell(vec![(*mark, I64)], *cell),
+            Host::Together { count, limit, func, env, wait } => {
+                let mut v = vec![(*count, I64), (*limit, I64), (*func, Ptr), (*env, Ptr)];
+                if let Some((snap, cell)) = wait {
+                    v.push((*snap, Ptr));
+                    v.push((*cell, Ptr));
+                }
+                v
+            }
+            Host::Pay { tokens, nanos, func, env, cell } => with_cell(vec![(*tokens, I64), (*nanos, I64), (*func, Ptr), (*env, Ptr)], *cell),
+            Host::Sleep { nanos, cell } => with_cell(vec![(*nanos, I64)], *cell),
+            Host::Timer { nanos } => vec![(*nanos, I64)],
             Host::FieldRead { dst, .. } => vec![(*dst, Ptr)],
             Host::FieldWrite { src, .. } => vec![(*src, Ptr)],
         }
@@ -642,6 +779,7 @@ impl Host {
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Alloc { .. } => &[Ptr],
             Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } => &[I32],
+            Host::TrialUndo { cell: Some(_), .. } => &[I32],
             Host::Trial | Host::Together { .. } => &[I64],
             _ => &[],
         }
@@ -651,6 +789,13 @@ impl Host {
     pub fn is_cancel_point(&self) -> bool {
         matches!(self, Host::Call { .. } | Host::Act { .. } | Host::Together { .. } | Host::Pay { .. } | Host::Sleep { .. })
     }
+}
+
+fn with_cell(mut v: Vec<(Value, MType)>, cell: Option<Value>) -> Vec<(Value, MType)> {
+    if let Some(c) = cell {
+        v.push((c, MType::Ptr));
+    }
+    v
 }
 
 /// 跳转目标：块名和传给块参数的值。

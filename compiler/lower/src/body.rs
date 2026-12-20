@@ -430,6 +430,31 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.settle(v, ty)
     }
 
+    /// 织入体、`during` 体执行到里面的 `during` 语句（spec/xir.md 12.4）。
+    fn reach_during(&mut self, d: &ast::During) {
+        let Some(st) = self.cx.st.as_ref() else { return };
+        let mut path = st.cur_during.clone();
+        path.push(d.dep.name.clone());
+        let Some(inner) = st.inner_durings.get(&path).cloned() else { return };
+        let mut names = std::collections::HashSet::new();
+        crate::effects::names_block(&d.body, &mut names);
+        let mut caps = Vec::new();
+        for b in self.captures(&names) {
+            let i = self.cx.tys.info(&b.ty);
+            let off = self.cx.st.as_mut().expect("线里").hidden(i.size(), i.align());
+            let v = self.read_local(&b);
+            let val = self.settle(v, &b.ty);
+            let s = self.b.host1(Host::State);
+            let a = self.b.padd(s, off as i64);
+            self.store_val(a, val, &b.ty);
+            caps.push((b.name.clone(), b.ty.clone(), off));
+        }
+        let s = self.b.host1(Host::State);
+        let one = self.b.i32(1);
+        self.b.store(one, s, inner.flag as i64);
+        self.cx.st.as_mut().expect("线里").inner_durings.insert(path, crate::cx::InnerDuring { flag: inner.flag, caps });
+    }
+
     // ------------------------------------------------------------ 块与语句
 
     pub fn block(&mut self, b: &Block) {
@@ -472,8 +497,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.switch_to(exit);
             }
             StmtKind::Trial { body, otherwise } => self.trial(body, otherwise.as_ref()),
-            // `during` 块各自降成一个状态机（strand.rs），这里不执行。
-            StmtKind::During(_) => {}
+            // 降级目前产出 xir 0.1：等待都是阻塞的，本来就不交出执行权，`hold` 等于普通的块。
+            // 降级产出 `step` 函数（W1.7）以后改成 host.hold / host.hold_end（xir.md 13.7）。
+            StmtKind::Hold(b) => self.block(b),
+            // `during` 块各自降成一个状态机（strand.rs）。这里只记下"执行到了"，并把内层用到的局部名字存进状态区。
+            StmtKind::During(d) => self.reach_during(d),
             StmtKind::Reweave(_) => {
                 self.unsupported(s.pos, "`reweave`（运行时还没有换线的宿主操作）", &Ty::Unit);
             }
@@ -760,7 +788,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.switch_to(fail);
         let ma = self.local_addr(&ml).expect("有地址");
         let m = self.b.load(MType::I64, ma, 0);
-        self.b.op0(Op::Host(Host::TrialUndo { mark: m }));
+        self.b.op0(Op::Host(Host::TrialUndo { mark: m, cell: None }));
         if let Some(o) = otherwise {
             self.block(o);
         }
@@ -784,7 +812,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.switch_to(r);
         } else {
             // 普通函数：阻塞地等，等待中被取消就放弃这次调用。
-            let r = self.b.host1(Host::Sleep { nanos: n });
+            let r = self.b.host1(Host::Sleep { nanos: n, cell: None });
             self.b.cancel_unless_zero(r);
         }
     }

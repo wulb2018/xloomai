@@ -10,6 +10,7 @@ pub mod prelude;
 pub mod resolve;
 pub mod ty;
 pub mod typed;
+pub mod waits;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -75,7 +76,7 @@ pub fn check_paths(paths: &[&str]) -> Result<Report, String> {
 
 /// 同 [`check_paths`]，但只做到 `level` 为止。
 pub fn check_paths_at(paths: &[&str], level: Level) -> Result<Report, String> {
-    Ok(load_program_at(paths, level)?.report)
+    Ok(load_program_at(paths, level, None)?.report)
 }
 
 /// 读入、检查后的整个程序：降级（M3）从这里开始。
@@ -91,12 +92,18 @@ pub struct Program {
     pub selected: Vec<FileId>,
 }
 
-/// 读入并做完类型检查。
+/// 读入并做完类型检查。不联网，也不改锁文件：git 依赖只用 `x.lock` 已经锁定、已经下载的版本。
 pub fn load_program(paths: &[&str]) -> Result<Program, String> {
-    load_program_at(paths, Level::Types)
+    load_program_at(paths, Level::Types, None)
 }
 
-fn load_program_at(paths: &[&str], level: Level) -> Result<Program, String> {
+/// 同 [`load_program`]，但读入之前，每个根包先用 `options` 解析一次依赖（`x_pack::resolve`：可能下载
+/// git 依赖、写 `x.lock`）。`x build` 用它。解析失败时返回完整的出错原因。
+pub fn load_program_resolved(paths: &[&str], options: x_pack::Options) -> Result<Program, String> {
+    load_program_at(paths, Level::Types, Some(options))
+}
+
+fn load_program_at(paths: &[&str], level: Level, resolve: Option<x_pack::Options>) -> Result<Program, String> {
     let mut w = World::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut explicit: BTreeSet<PathBuf> = BTreeSet::new();
@@ -112,6 +119,15 @@ fn load_program_at(paths: &[&str], level: Level) -> Result<Program, String> {
             xs.insert(abs);
         } else {
             return Err(format!("{p}: 文件或目录不存在"));
+        }
+    }
+
+    if let Some(options) = resolve {
+        let roots: BTreeSet<PathBuf> =
+            xs.iter().filter_map(|x| World::find_pack_root(x)).chain(packs.iter().filter_map(|p| p.parent().map(Path::to_path_buf))).collect();
+        for root in roots {
+            let res = x_pack::resolve(&root, options).map_err(|e| format!("{}: 解析依赖失败：{e:#}", w.disp(&root)))?;
+            w.resolved.insert(root, std::rc::Rc::new(res));
         }
     }
 
@@ -244,6 +260,7 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
             c
         }
         let mut memo = HashMap::new();
+        let mut checked = Vec::new();
         let cx = check::Ctx::new(w, &tables);
         for m in 0..w.modules.len() {
             if tables[m].is_none() {
@@ -259,11 +276,15 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
             for &f in &w.modules[m].files {
                 let (ds, t) = check::check_file_typed(&cx, f);
                 typed.merge(t);
+                checked.push(f);
                 for d in ds {
                     out.push((f, d));
                 }
             }
         }
+        let (may_wait, ds) = waits::analyze(w, &typed, &checked);
+        typed.may_wait = may_wait;
+        out.extend(ds);
     }
     for (f, d) in out {
         w.files[f].diags.push(d);
