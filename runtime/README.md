@@ -8,7 +8,7 @@
 | [x_support](support/src/lib.rs) | 线侧的 no_std 支撑，重新导出 x_abi，提供 panic 处理与内存函数 |
 | [x_runtime](core/src/lib.rs) | 宿主侧的加载、生命周期、事务、工具目录、草稿与许可 |
 | [x_execution](execution/src/lib.rs) | 跨平台调用队列、并行分支、效应账本、预算、分层字段和逐值回收 |
-| [xhost](host/src/main.rs) | 一次织入一组镜像，输出事件并拆出 |
+| [xhost](host/src/main.rs) | 织入镜像、调用整数工具、事务式换线和拆出，输出生命周期事件 |
 
 ## 在正式仓库根目录运行
 
@@ -27,7 +27,26 @@ cargo run -p xhost -- "$images/bumper.xs" "$images/counter_v1.xs"
 
 这里先传消费方。提供方生效后，宿主自动激活消费方。拆出时看 `Deactivated` 的先后顺序，消费方完成撤销后提供方才能释放资源。每个 `Removed` 事件中的 `unmapped: Some(true)` 表示已确认解除映射。
 
-`xhost [--wait-ms N] <线.xs> ...` 按输入顺序织入，每行输出一个事件。全部输入处理完后，最多等 N 毫秒让处于 PENDING 的线收到唤醒，默认 0。该选项无法抢占执行中的原生代码。退出前统一拆出，包括出错之前已经成功织入的线。
+`xhost [--wait-ms N] <线.xs> ...` 按输入顺序织入，每行输出一个事件。每次调用工具前和最后一次操作后，最多等 N 毫秒让挂起的激活、条件块和静止点动作完成，默认 0。该选项无法抢占执行中的原生代码。退出前统一拆出，包括出错之前已经成功织入的线。
+
+## E1 计数器
+
+在 Windows x64 上编译 [X 版计数器和消费方](host/demo/counting.x)，消费方先到。以下命令在正式仓库根目录执行。
+
+```powershell
+cargo build -p x -p xhost
+./target/debug/x.exe build runtime/host/demo/counting.x --out target/e1
+./target/debug/xhost.exe target/e1/counting.Bumper.xs target/e1/counting.Counter.xs --tools --call 2.get --call 1.bump=7 --replace 2 target/e1/counting.DoubleCounter.xs --call 2.get --call 1.bump=3 --remove 1 --call 2.get
+```
+
+| 操作 | 观察结果 |
+|---|---|
+| 先织入 Bumper，再织入 Counter | Counter 生效后，Bumper 预置 1000。读取得 1000 |
+| 增加 7 | 得 1007 |
+| 替换为 DoubleCounter | 消费方撤回旧预置并重新绑定。新计数器从零开始，预置翻倍，读取得 2000 |
+| 增加 3，随后拆出 Bumper | 增加后得到 2006。拆出撤回预置，最后读取得 6 |
+
+编号按命令行织入顺序从 1 开始，和事件里的运行时 id 分开。换线沿用原编号，拆出后不再分配该编号。镜像和操作可交错出现。`--tools` 列出仍在场的 ABI v5 镜像声明的工具。`--call 编号.工具[=整数]` 只接受返回 I64 的零参数或单 I64 参数普通工具。更复杂的参数、草稿和提交见 [Relight 宿主示例](core/examples/relight.rs)。参数、镜像或调用失败后仍会清理已织入的线。
 
 | 退出码 | 含义 |
 |---|---|
@@ -61,7 +80,7 @@ cargo run -p xhost -- "$images/bumper.xs" "$images/counter_v1.xs"
 
 - `Plan::write` 登记字段。用“依赖键.字段名”标识位置。同一运行时内独占冲突报 X0820，叠加写入方共享同一个 `Field` 的克隆。每次 `Context::write` 按固定宽度写入并登记撤销。撤掉中间层时保留上层，外部通过 `external_write` 接管的值在拆出时保留并产生 Drift 事件。
 - `Plan::act` 列出所用的依赖键、操作名和 commutes 声明。未声明可交换的操作按提供线独占，冲突报 X0821。若多个键指向同一根线，提供方到达时也会检查。
-- `on_weave` 在原生织入完成、发布调用队列前运行。`during` 的路径从外到内列出条件键。每层分别登记，外层先进入，退出时内层先撤。路径里的可选端口只在对应块内可用，键的增减不重启主织入体。未交给计划管理的 v4 可选端口保留原有的重新激活行为。织入和条件块可以用 `Context::trial` 嵌套撤销点，不允许登记延迟 fire。
+- `on_weave` 在原生织入完成、发布调用队列前运行。`during` 的路径从外到内列出条件键。每层分别登记，外层的体执行完成后内层才能进入，外层挂起时内层仍须等待。这样内层读取的捕获值已初始化。退出时内层先撤。路径里的可选端口只在对应块内可用，键的增减不重启主织入体。未交给计划管理的 v4 可选端口保留原有的重新激活行为。织入和条件块可以用 `Context::trial` 嵌套撤销点，不允许登记延迟 fire。
 - `during_steps` 为每次进入新建一个保存进度的闭包。每一步返回 `Poll::Ready(Ok(()))` 表示完成，`Poll::Ready(Err(...))` 使线失败。等待时克隆当前步骤的 `Waker` 交给事件源，返回 `Poll::Pending`。主动让出时可先调用 `wake_by_ref()`。旧步骤的唤醒不会推进新步骤。
 - 等待期间当前线保持执行权，其他线可以继续推进。用编排线程的 `run_until` 等待完成，避免在该线程同步调用挂起的线。拆出或条件失效时，运行时丢弃未完成的帧，并逆序撤销各步已登记的效应。事务中的新成员仍在等待时，旧版本会保留到事务结束。
 

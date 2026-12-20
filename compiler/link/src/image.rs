@@ -79,10 +79,32 @@ fn linker() -> Result<PathBuf> {
     if let Some(path) = env::var_os("X_RUST_LLD") {
         return Ok(path.into());
     }
-    let info = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .args(["--print", "sysroot", "--print", "host-tuple"])
-        .output()
-        .context("无法查询 Rust 工具链")?;
+    let query = |rustc: &Path| {
+        Command::new(rustc)
+            .args(["--print", "sysroot", "--print", "host-tuple"])
+            .output()
+    };
+    let info = match env::var_os("RUSTC") {
+        Some(rustc) => query(Path::new(&rustc)),
+        None => query(Path::new("rustc")).or_else(|err| {
+            // 从编辑器直接启动 x 时，进程可能没有继承 rustup 的 PATH。
+            if err.kind() == std::io::ErrorKind::NotFound {
+                if let Some(home) = env::var_os("CARGO_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| env::home_dir().map(|p| p.join(".cargo")))
+                    .filter(|p| p.is_absolute())
+                {
+                    return query(
+                        &home
+                            .join("bin")
+                            .join(format!("rustc{}", env::consts::EXE_SUFFIX)),
+                    );
+                }
+            }
+            Err(err)
+        }),
+    }
+    .context("无法查询 Rust 工具链，请安装 Rust 并将 rustc 加入 PATH，或设置 RUSTC 或 X_RUST_LLD 的绝对路径")?;
     ensure!(
         info.status.success(),
         "rustc 查询失败 {}",

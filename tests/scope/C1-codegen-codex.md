@@ -33,3 +33,10 @@
 - **[B] B9** 故障隔离。local 中触发的 fail 包含原因，cancel 只终止最近的调用，report 随调用返回。检查断线、取消及撤销过程中的失败都能回收调用主人，后续无关镜像仍能织入。
 
 前端 `x build` 归 E1，跨进程膜映射归 M6。
+
+## 答疑
+
+2026-12-20，B7。首次联跑的重复 SSA 编号已修。复跑时，`DURING` 仍在 `during_note` 内登记 `host.after_quiet`。[types.md 8.2](../../spec/types.md) 禁止织入体和 during 使用 fire（X0442），[运行时](../../runtime/README.md) 也拒绝在这两处登记延迟 fire。请分开验证两种行为。
+
+- 在 during 里通过 `host.undo` 登记普通逆操作，撤走可选依赖时验证退出及撤销。
+- 在普通工具里登记 `host.after_quiet`，由宿主调用工具后显式推进 `rt.settle()`。静止后应触发一次，拆出时才执行它登记的补偿。拆出前未推进到静止的动作应直接丢弃。

@@ -23,7 +23,7 @@ cargo run -p x_codegen --bin xir-build -- spec/xir-examples/fanout.xir target/c1
 
 ## 从 X 源码运行三个示例
 
-下面是 Windows PowerShell 命令。先用 M3 降级，再把封闭的线单元逐个交给后端。库单元无需单独链接。正式的 `x build` 属于 E1。
+可直接用 `x build <源码或包目录> --out 目录` 编译，见 [E1 计数器](../../runtime/README.md#e1-计数器)。下面的 Windows PowerShell 命令展示分步流程，便于检查 XIR。先用 M3 降级，再把封闭的线单元逐个交给后端。库单元无需单独链接。
 
 ```powershell
 cargo build --locked -p x -p x_codegen -p xhost
@@ -53,7 +53,7 @@ cargo run -p x_runtime --example perf_tuner -- target/c1/demo/perf_tuner.PerfTun
 - `x_codegen::read_unit(text)` 读取文本。`x_codegen::object(unit)` 和 `build` 都会执行 XIR 校验。`.obj` 包含函数和常量，保留原生与宿主适配符号，不含线描述符，无法直接织入。
 - 默认的 `.xs` 使用 [ABI v5](../../runtime/abi/src/v5.rs)。唯一导出为 `x_strand_v0`，头部记录状态与帧布局、接口指纹、类型表、端口、工具、during、act 和膜字段。镜像内的适配器把调用转发到宿主，无需解析 DLL 导入。未知 extern 或已知原生函数签名不符会在链接前报错。
 - `x_codegen::build_v4` 和 `xir-build --abi-v4` 保留旧版的无状态子集。v4 不能表示的功能会返回错误。两种版本的镜像均可由同一宿主加载，同一端口两端的调用约定必须一致。
-- `x_link` 默认从 rustc 的 sysroot 定位 rust-lld，也可指定绝对路径 `X_RUST_LLD`。链接在独立临时目录中进行，完成 PE 检查后才替换目标文件。运行时仍执行装载和描述符检查。
+- `x_link` 默认从 rustc 的 sysroot 定位 rust-lld，也可指定绝对路径 `X_RUST_LLD`。优先使用 `RUSTC`，未设置时从 PATH 查找 rustc，找不到再查 `CARGO_HOME/bin`（默认在用户目录的 `.cargo/bin`）。链接在独立临时目录中进行，完成 PE 检查后才替换目标文件。运行时仍执行装载和描述符检查。
 
 ## 调用约定
 
