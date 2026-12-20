@@ -4,5 +4,5 @@
 use std.collections
 
 fn show() {
-    log(collections.len())
+    log("\{collections.sum([])}")
 }
