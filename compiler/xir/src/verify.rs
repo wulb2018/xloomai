@@ -285,11 +285,56 @@ impl<'a> Verifier<'a> {
             self.err("X1001", m.pos, format!("膜 `{}` 缺少 `from shared \"名字\"`", m.name));
         }
         let mut seen = HashSet::new();
+        let mut spans: Vec<(u64, u64, &str)> = Vec::new();
         for f in &m.fields {
             if !seen.insert(f.name.as_str()) {
                 self.err("X1002", f.pos, format!("膜 `{}` 的字段 `{}` 重复", m.name, f.name));
             }
             self.type_text(&f.ty, f.pos);
+            // 共享内存里的字段（5.3）：平铺的类型、按对齐放、互不重叠。
+            let Ok(t) = xtype::parse(&f.ty) else { continue };
+            if let Err(why) = self.shm(&t, 0) {
+                self.err_hint("X1010", f.pos, format!("膜字段 `{}` 不能放进共享内存：{why}", f.name), "只能是 Bool、整数、F32、F64，底层是它们的 distinct，以及字段都是这些类型的 record（5.3）");
+                continue;
+            }
+            let Ok(l) = self.layouts.of(&t) else { continue };
+            if f.offset % l.align != 0 {
+                self.err("X1010", f.pos, format!("膜字段 `{}` 的偏移 {:#x} 不是对齐 {} 的整数倍", f.name, f.offset, l.align));
+                continue;
+            }
+            let end = f.offset.saturating_add(l.size);
+            if let Some(&(_, _, other)) = spans.iter().find(|(a, b, _)| f.offset < *b && *a < end && l.size > 0) {
+                self.err("X1010", f.pos, format!("膜字段 `{}` 和 `{other}` 重叠", f.name));
+                continue;
+            }
+            spans.push((f.offset, end, f.name.as_str()));
+        }
+    }
+
+    /// 能不能放进共享内存：没有指针、没有标签，别的语言能按字节读写。
+    fn shm(&self, t: &XType, depth: u32) -> Result<(), String> {
+        let XType::Named { name, .. } = t else { return Err(format!("`{t}` 不是共享内存支持的类型")) };
+        if matches!(name.as_str(), "Bool" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "F32" | "F64") {
+            return Ok(());
+        }
+        let text = t.to_string();
+        match self.u.type_decl(&text).map(|d| &d.kind) {
+            _ if depth > 64 => Ok(()),
+            Some(TypeKind::Distinct { base }) => match xtype::parse(base) {
+                Ok(b) => self.shm(&b, depth + 1),
+                Err(_) => Ok(()),
+            },
+            Some(TypeKind::Record { fields, .. }) => {
+                for fl in fields {
+                    if let Ok(ft) = xtype::parse(&fl.ty) {
+                        self.shm(&ft, depth + 1).map_err(|why| format!("`{text}` 的字段 `{}`：{why}", fl.name))?;
+                    }
+                }
+                Ok(())
+            }
+            Some(TypeKind::Choice { .. }) => Err(format!("`{text}` 是带标签的值")),
+            None if xtype::is_builtin(name) => Err(format!("`{text}` 不是共享内存支持的类型")),
+            None => Ok(()),
         }
     }
 

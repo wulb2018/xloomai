@@ -349,6 +349,8 @@ MemField  = "field" IDENT ":" Type "at" INT Access NL
 Access    = "read" | "write" [ "layered" ]
 ```
 
+字段能用的类型、偏移的规则、读写的含义见 [types.md](types.md) 9.3。
+
 ### 5.8　常量
 
 ```

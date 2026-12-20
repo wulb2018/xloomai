@@ -348,6 +348,17 @@ fn lossless(from: &Ty, to: &Ty) -> bool {
     }
 }
 
+/// 膜字段的偏移：十进制或 `0x` / `0b`，可以带 `_`（grammar.md 2.5）。
+fn offset_value(s: &str) -> Option<u64> {
+    let t = s.replace('_', "");
+    let (digits, radix) = match t.get(..2) {
+        Some("0x") => (&t[2..], 16),
+        Some("0b") => (&t[2..], 2),
+        _ => (&t[..], 10),
+    };
+    u64::from_str_radix(digits, radix).ok()
+}
+
 fn type_name(t: &Type) -> Option<&str> {
     t.terms.first().and_then(|tt| tt.path.last()).map(|p| p.name.as_str())
 }
@@ -367,6 +378,8 @@ struct Fx<'c, 'w> {
     together: Option<usize>,
     /// `compensate` / `undo` 后面的动作：本身就是要执行的效应，不再要求写 `fire` / `do`。
     implicit: bool,
+    /// 当作 `x.成员`、`x.字段` 的左边使用的依赖名（表达式的 key），其他地方用到依赖名报 X0453。
+    handles: HashSet<usize>,
     diags: Vec<Diag>,
     /// 留给降级的结果。
     typed: Typed,
@@ -387,6 +400,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             during: Vec::new(),
             together: None,
             implicit: false,
+            handles: HashSet::new(),
             diags: Vec::new(),
             typed: Typed::default(),
         }
@@ -707,6 +721,99 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    /// 膜的字段（types.md 9.3）：类型能放进共享内存，偏移按类型对齐，字段之间不重叠。
+    fn membrane_decl(&mut self, mb: &'w Membrane) {
+        let hint = "膜的字段只能是 Bool、整数、F32、F64，底层是它们的区分类型，以及字段都是这些类型的记录（types.md 9.3）";
+        let mut spans: Vec<(u64, u64, &str)> = Vec::new();
+        for fl in &mb.fields {
+            let t = self.conv(self.f, &fl.ty, &[], true);
+            if fl.ty.terms.iter().any(|tt| tt.refine.is_some()) {
+                self.report(
+                    diag("X0612", fl.ty.pos, format!("膜的字段 `{}` 的类型不能带范围或长度限制", fl.name.name))
+                        .hint("限制只在 X 里检查，开放这块内存的程序不知道它；需要时读出来以后自己检查"),
+                );
+                continue;
+            }
+            let lay = match self.shm_layout(&t, &mut Vec::new()) {
+                Some(Ok(l)) => l,
+                Some(Err(why)) => {
+                    self.report(diag("X0612", fl.ty.pos, format!("膜的字段 `{}` 不能放进共享内存：{why}", fl.name.name)).hint(hint));
+                    continue;
+                }
+                None => continue,
+            };
+            let Some(at) = offset_value(&fl.offset) else {
+                self.report(diag("X0613", fl.name.pos, format!("膜的字段 `{}` 的偏移 {} 太大", fl.name.name, fl.offset)));
+                continue;
+            };
+            let (size, align) = lay;
+            if at % align != 0 {
+                self.report(
+                    diag("X0613", fl.name.pos, format!("膜的字段 `{}` 的偏移 {} 没有按 `{t}` 的对齐（{align} 字节）放", fl.name.name, fl.offset))
+                        .hint(format!("偏移要是 {align} 的整数倍；和对方程序里这个字段的实际位置核对一下")),
+                );
+                continue;
+            }
+            let end = at.saturating_add(size);
+            if let Some(&(_, _, other)) = spans.iter().find(|(a, b, _)| at < *b && *a < end && size > 0) {
+                self.report(
+                    diag("X0614", fl.name.pos, format!("膜的字段 `{}`（{} 起 {size} 字节）和 `{other}` 重叠", fl.name.name, fl.offset))
+                        .hint("每个字节只能属于一个字段"),
+                );
+                continue;
+            }
+            spans.push((at, end, fl.name.name.as_str()));
+        }
+    }
+
+    /// 能放进共享内存的类型的（大小，对齐）；不能放时给出原因；类型本身有错（已经报过）时为 `None`。
+    fn shm_layout(&mut self, t: &Ty, seen: &mut Vec<String>) -> Option<Result<(u64, u64), String>> {
+        let ok = |n: u64| Some(Ok((n, n)));
+        match t {
+            Ty::Unknown => None,
+            Ty::Bool => ok(1),
+            Ty::Int(k) => ok(u64::from(k.bits() / 8)),
+            Ty::Float(FloatK::F32) => ok(4),
+            Ty::Float(FloatK::F64) => ok(8),
+            Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Map(..) => Some(Err(format!("`{t}` 的内容在 X 的内存里，别的程序读不到"))),
+            Ty::Adt(id, args) => {
+                let key = t.to_string();
+                if seen.contains(&key) {
+                    return None;
+                }
+                seen.push(key);
+                match self.adt_kind(id) {
+                    Some(DefKind::Distinct) => {
+                        let refined = self.cx.def(id.m, &id.name).is_some_and(|d| {
+                            matches!(self.cx.item(&d), ItemKind::Distinct(dd) if dd.ty.terms.iter().any(|tt| tt.refine.is_some()))
+                        });
+                        if refined {
+                            return Some(Err(format!("区分类型 `{t}` 带范围或长度限制")));
+                        }
+                        let b = self.distinct_base(id)?;
+                        self.shm_layout(&b, seen)
+                    }
+                    Some(DefKind::Record) => {
+                        let mut off = 0u64;
+                        let mut align = 1u64;
+                        for (fname, ft) in self.record_fields(id, args).unwrap_or_default() {
+                            match self.shm_layout(&ft, seen)? {
+                                Ok((sz, al)) => {
+                                    off = off.div_ceil(al) * al + sz;
+                                    align = align.max(al);
+                                }
+                                Err(why) => return Some(Err(format!("记录 `{t}` 的字段 `{fname}`：{why}"))),
+                            }
+                        }
+                        Some(Ok((off.div_ceil(align) * align, align)))
+                    }
+                    _ => Some(Err(format!("`{t}` 的布局由 X 决定（带标签），别的程序不该按字节读写"))),
+                }
+            }
+            _ => Some(Err(format!("`{t}` 不是共享内存支持的类型"))),
+        }
+    }
+
     // ------------------------------------------------------------ 能力：相等、大小、哈希
 
     fn has(&mut self, t: &Ty, ab: Ab) -> bool {
@@ -1002,11 +1109,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             ItemKind::Distinct(d) => {
                 self.conv(self.f, &d.ty, &[], true);
             }
-            ItemKind::Membrane(mb) => {
-                for fl in &mb.fields {
-                    self.conv(self.f, &fl.ty, &[], true);
-                }
-            }
+            ItemKind::Membrane(mb) => self.membrane_decl(mb),
             ItemKind::Fn(fd) => self.fn_decl(fd, false),
             ItemKind::Act(a) => self.act(a, false),
             ItemKind::Const(c) => self.const_decl(c, false),
@@ -1669,6 +1772,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn rev_assign(&mut self, place: &'w Expr, value: &'w Expr, pos: Pos) {
         self.effect_ctx(Eff::Rev, pos);
         if let ExprKind::Field { base, name } = &place.kind {
+            self.handle_base(base);
             let bt = self.expr(base, None);
             if let Ty::Membrane(id) = self.zonk(&bt) {
                 let found = self.cx.def(id.m, &id.name).and_then(|d| match self.cx.item(&d) {
@@ -1693,10 +1797,19 @@ impl<'c, 'w> Fx<'c, 'w> {
         } else {
             self.expr(place, None);
         }
-        self.report(
-            diag("X0611", place.pos, "<~ 的目标要是膜的可写字段")
-                .hint("线自己的变量用 set 修改；<~ 只用于膜的字段，拆出时会自动复原"),
-        );
+        // `e.pos.x <~ v`：膜字段里面的部分。
+        let mut root = place;
+        while let ExprKind::Field { base, .. } = &root.kind {
+            root = base;
+        }
+        let inner = !std::ptr::eq(root, place)
+            && matches!(&root.kind, ExprKind::Name(n) if matches!(self.member(n), Some(Member::Need { ty: Ty::Membrane(_), .. })));
+        let hint = if inner {
+            "<~ 一次写整个膜字段：先读出整个字段，改好再写回，例如 `e.pos <~ Vec2 { x: 1.0, y: e.pos.y }`"
+        } else {
+            "线自己的变量用 set 修改；<~ 只用于膜的字段，拆出时会自动复原"
+        };
+        self.report(diag("X0611", place.pos, "<~ 的目标要是膜的可写字段").hint(hint));
         self.expr(value, None);
     }
 
@@ -1997,6 +2110,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Str(segs) => {
                 for s in segs {
                     if let StrSeg::Interp(x) = s {
+                        // 依赖整体写进插值只报 X0322。
+                        self.handle_base(x);
                         let t = self.expr(x, None);
                         // 没有文本写法的值不能写进插值（types.md 3.2）。
                         let z = self.zonk(&t);
@@ -2020,10 +2135,16 @@ impl<'c, 'w> Fx<'c, 'w> {
                     Some(Ty::List(x)) => *x,
                     _ => self.inf.fresh(),
                 };
+                let mut broken = false;
                 for x in xs {
-                    self.check(x, &elem);
+                    let t = self.check(x, &elem);
+                    broken |= matches!(self.zonk(&t), Ty::Unknown);
                 }
-                Ty::list(self.zonk(&elem))
+                // 元素已经报过错时，不再另报推断不出（X0323）。
+                match self.zonk(&elem) {
+                    Ty::Var(_) if broken => Ty::list(Ty::Unknown),
+                    t => Ty::list(t),
+                }
             }
             ExprKind::Record { ty, fields } => self.record(ty, fields, exp, e.pos),
             ExprKind::Lambda { params, body } => self.lambda(params, body, exp, e.pos),
@@ -2160,6 +2281,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    /// `x.成员`、`x.字段` 左边的依赖名是合法的用法（types.md 9.1）。
+    fn handle_base(&mut self, base: &Expr) {
+        if matches!(base.kind, ExprKind::Name(_)) {
+            self.handles.insert(key(base));
+        }
+    }
+
     fn name(&mut self, e: &'w Expr, n: &str, exp: Option<&Ty>) -> Ty {
         let pos = e.pos;
         if let Some((_, l)) = self.local(n) {
@@ -2174,6 +2302,14 @@ impl<'c, 'w> Fx<'c, 'w> {
                             diag("X0451", pos, format!("可选依赖 `{n}` 只能在 `during {n} {{ }}` 里使用"))
                                 .hint(format!("它可能不在；写成 `during {n} {{ ... }}`，依赖在时才执行")),
                         );
+                    }
+                    if !self.handles.contains(&key(e)) {
+                        self.report(
+                            diag("X0453", pos, format!("依赖 `{n}` 只能用来访问成员和字段，不能当作值"))
+                                .hint(format!("写成 `{n}.成员(...)` 或 `{n}.字段`；依赖的句柄不能存起来、传给别处（types.md 9.1）")),
+                        );
+                        // 已经报过，不再因为类型不符另报一次。
+                        return Ty::Unknown;
                     }
                     ty
                 }
@@ -2354,6 +2490,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             PathK::ModDef | PathK::Value => {}
         }
+        self.handle_base(base);
         let bt = self.expr(base, None);
         self.field(&bt, name)
     }
@@ -2808,6 +2945,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 },
                 PathK::Type(head, tname) => self.type_callee(head, &tname, name),
                 PathK::ModDef | PathK::Value => {
+                    self.handle_base(base);
                     let bt = self.expr(base, None);
                     self.method_callee(bt, base, name)
                 }
