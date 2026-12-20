@@ -1,0 +1,27 @@
+// case: M6 B4 XIR 膜字段偏移未对齐或重叠报 X1010
+// expect: error X1010 @ 11
+// expect: error X1010 @ 12
+// expect: error X1010 @ 14
+xir 0.2
+unit "b4.BadOff"
+
+membrane "b4.BadOffMem" @1 {
+    from shared "Local\\b4_bad_off"
+    field ok0: "U32" at 0 read
+    field bad_u16: "U16" at 5 read
+    field bad_f64: "F64" at 12 read
+    field base64: "U64" at 32 read
+    field overlap: "U32" at 36 read
+}
+
+strand "b4.BadOff" @1 {
+    state size 0 align 1
+    need m membrane "b4.BadOffMem" @1
+    weave @b4.BadOff.weave frame 4 align 4
+}
+
+func @b4.BadOff.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

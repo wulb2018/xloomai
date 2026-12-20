@@ -1,0 +1,36 @@
+// case: M6 B4 XIR 膜字段含 String、Option、选择、含 String 的记录报 X1010
+// expect: error X1010 @ 20
+// expect: error X1010 @ 21
+// expect: error X1010 @ 22
+// expect: error X1010 @ 23
+xir 0.2
+unit "b4.BadTypes"
+
+type "b4.Ch" choice size 4 align 4 {
+    a
+    b
+}
+type "b4.BadRec" record size 24 align 8 {
+    n: "I32" @0
+    s: "String" @8
+}
+
+membrane "b4.BadMem" @1 {
+    from shared "Local\\b4_bad_types"
+    field f_str: "String" at 0 read
+    field f_opt: "Option[I32]" at 32 read
+    field f_ch: "b4.Ch" at 64 read
+    field f_rec: "b4.BadRec" at 96 read
+}
+
+strand "b4.BadTypes" @1 {
+    state size 0 align 1
+    need m membrane "b4.BadMem" @1
+    weave @b4.BadTypes.weave frame 4 align 4
+}
+
+func @b4.BadTypes.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

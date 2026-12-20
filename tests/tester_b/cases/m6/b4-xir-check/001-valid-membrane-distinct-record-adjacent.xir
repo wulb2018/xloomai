@@ -1,0 +1,30 @@
+// case: M6 B4 合法 XIR 膜声明（distinct 套 U16、标量记录、首尾相接）
+// expect: ok
+xir 0.2
+unit "b4.Valid"
+
+type "b4.Level" distinct "U16"
+type "b4.Vec2" record size 8 align 4 {
+    x: "F32" @0
+    y: "F32" @4
+}
+
+membrane "b4.Mem" @1 {
+    from shared "Local\\b4_ok"
+    field a: "U32" at 0 read
+    field b: "U32" at 4 write
+    field lvl: "b4.Level" at 8 read
+    field v: "b4.Vec2" at 16 write layered
+}
+
+strand "b4.Valid" @1 {
+    state size 0 align 1
+    need m membrane "b4.Mem" @1
+    weave @b4.Valid.weave frame 4 align 4
+}
+
+func @b4.Valid.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
