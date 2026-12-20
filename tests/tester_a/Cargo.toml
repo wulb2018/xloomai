@@ -15,3 +15,4 @@ x_execution = { path = "../../runtime/execution" }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
 x_runtime = { path = "../../runtime/core" }
+x_codegen = { path = "../../compiler/codegen" }
