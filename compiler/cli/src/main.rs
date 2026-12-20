@@ -22,8 +22,10 @@ const USAGE: &str = "用法：
   x cases <文件或目录>...            运行用例（格式见 tests/README.md）
   x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
   x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
-  x lower <文件或目录>... [--out 目录] 把源码降级成 XIR；不写 --out 时打印出来
-  x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update]
+  x lower <文件或目录>... [--out 目录] [--xir 0.2]
+                                     把源码降级成 XIR；不写 --out 时打印出来。--xir 0.2 产出
+                                     xir 0.2：会等待的代码编译成可以停下的状态机（默认 0.1）
+  x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--xir 0.2]
                                      先解析包的依赖（下载 git 依赖、写 x.lock），再检查、降级，
                                      把每根线编译成可织入的镜像 .xs（默认放在 build 目录）
                                      --locked 不改 x.lock；--offline 不联网；--update 重新选 git 依赖的版本";
@@ -223,6 +225,27 @@ fn xir_print(path: &str) -> ExitCode {
 
 /// `x lower`、`x build` 的参数：文件或目录，以及可选的 `--out 目录`。`flags` 是另外允许的开关，
 /// 出现了的记在 `seen` 里。参数不对时返回 `None`。
+/// `--xir 0.1` / `--xir 0.2`：降级产出的 XIR 版本（默认 0.1）。返回去掉它以后的参数；写错时返回 `None`。
+fn xir_arg(args: &[String]) -> Option<(Vec<String>, x_lower::Options)> {
+    let mut rest = Vec::new();
+    let mut opts = x_lower::Options::default();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--xir" {
+            opts.xir = match args.get(i + 1).map(String::as_str) {
+                Some("0.1") => x_xir::Version::V0_1,
+                Some("0.2") => x_xir::Version::V0_2,
+                _ => return None,
+            };
+            i += 2;
+            continue;
+        }
+        rest.push(args[i].clone());
+        i += 1;
+    }
+    Some((rest, opts))
+}
+
 fn out_args<'a>(args: &'a [String], flags: &[&str], seen: &mut Vec<&'a str>) -> Option<(Vec<&'a str>, Option<&'a str>)> {
     let mut paths: Vec<&str> = Vec::new();
     let mut out: Option<&str> = None;
@@ -249,7 +272,7 @@ fn out_args<'a>(args: &'a [String], flags: &[&str], seen: &mut Vec<&'a str>) -> 
 
 /// 先做完整的检查，没有错误才降级。打印检查和降级的诊断，返回降级结果和错误数；检查有错误时返回退出码。
 /// `resolve`：读入之前先解析包的依赖（`x build`）。
-fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>) -> Result<(x_lower::Lowered, usize), ExitCode> {
+fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>, opts: x_lower::Options) -> Result<(x_lower::Lowered, usize), ExitCode> {
     let loaded = match resolve {
         Some(o) => x_sema::load_program_resolved(paths, o),
         None => x_sema::load_program(paths),
@@ -274,7 +297,7 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>)
         eprintln!("检查发现 {errors} 个错误，没有{what}");
         return Err(ExitCode::from(1));
     }
-    let l = x_lower::lower(&p);
+    let l = x_lower::lower_with(&p, opts);
     for (f, d) in &l.diags {
         errors += 1;
         println!("{}", d.render(&p.world.files[*f].disp));
@@ -293,7 +316,11 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>)
 /// 降级报了 X1101 也不生成：占位的 `fail` 和用户写的 `fail` 在后端看来一样。
 fn build(args: &[String]) -> ExitCode {
     let mut seen = Vec::new();
-    let Some((paths, out)) = out_args(args, &["--locked", "--offline", "--update"], &mut seen) else {
+    let Some((args, xir)) = xir_arg(args) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let Some((paths, out)) = out_args(&args, &["--locked", "--offline", "--update"], &mut seen) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
@@ -302,7 +329,7 @@ fn build(args: &[String]) -> ExitCode {
         offline: seen.contains(&"--offline"),
         update: seen.contains(&"--update"),
     };
-    let (l, errors) = match check_and_lower(&paths, "编译", Some(options)) {
+    let (l, errors) = match check_and_lower(&paths, "编译", Some(options), xir) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -344,11 +371,15 @@ fn build(args: &[String]) -> ExitCode {
 
 /// `x lower`：先做完整的检查，没有错误才降级。每个单元写成 `目录/单元名.xir`，或者依次打印出来。
 fn lower(args: &[String]) -> ExitCode {
-    let Some((paths, out)) = out_args(args, &[], &mut Vec::new()) else {
+    let Some((args, xir)) = xir_arg(args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let (l, errors) = match check_and_lower(&paths, "降级", None) {
+    let Some((paths, out)) = out_args(&args, &[], &mut Vec::new()) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let (l, errors) = match check_and_lower(&paths, "降级", None, xir) {
         Ok(r) => r,
         Err(code) => return code,
     };

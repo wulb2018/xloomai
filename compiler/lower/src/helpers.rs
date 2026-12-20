@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use x_sema::ty::Ty;
-use x_xir::{BinaryOp, FloatCC, FuncKind, IntCC, MType, Op, Unit, Value};
+use x_xir::{BinaryOp, FloatCC, FuncKind, IntCC, MType, Op, StepSpec, StepUse, Unit, Value};
 
 use crate::body::{Fl, Own, Val};
 use crate::layout::{mangle, Repr, Shape};
@@ -56,7 +56,29 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     where
         F: for<'y> FnOnce(&mut Fl<'y, 'a, 'c, 'w>, &[Value]),
     {
-        let (b, ps) = crate::build::FB::new(name, kind, params, rets);
+        let (mut b, ps) = crate::build::FB::new(name, kind, params, rets);
+        // v0.2 的状态机（`pay` 的体、`together` 的分支，xir.md 13.1）：入口块读出恢复点和帧开头的 env（分支还有序号），
+        // 交给 `f` 的参数换成它们。
+        let step = match &kind {
+            FuncKind::StepWith(s) => Some(s.purpose),
+            _ => None,
+        };
+        let (ps, head) = match step {
+            Some(purpose) => {
+                let fp = ps[0];
+                let k = b.load(MType::I32, fp, 0);
+                let mut vs = vec![b.load(MType::Ptr, fp, 8)];
+                if purpose == StepUse::Branch {
+                    vs.push(b.load(MType::I64, fp, 16));
+                }
+                let entry = b.entry();
+                let start = b.blk("start");
+                b.pin(start);
+                b.switch_to(start);
+                (vs, Some((fp, k, entry, start, purpose)))
+            }
+            None => (ps, None),
+        };
         let own = match owner {
             Some(i) => Own::V(ps[i]),
             None => Own::Call,
@@ -67,7 +89,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let mut fl = Fl::new(&mut *self.cx, b, ret_ty, crate::body::RetMode::Forbidden, own);
         fl.subst = subst;
         fl.try_ = crate::body::TryMode::Forbidden;
+        if let Some((fp, ..)) = head {
+            fl.stepping = Some(crate::step::Stepping { frame: fp, resumes: Vec::new() });
+        }
         f(&mut fl, &ps);
+        if let Some((fp, k, entry, start, purpose)) = head {
+            let st = fl.stepping.take().expect("状态机");
+            let cases: Vec<(i128, crate::build::Bid)> = st.resumes.iter().enumerate().map(|(i, b)| (i as i128 + 1, *b)).collect();
+            fl.b.set_entry_switch(entry, k, start, &cases);
+            let header = if purpose == StepUse::Branch { 24 } else { 16 };
+            let frame = fl.b.stepify(fp, header, 8, &st.resumes);
+            fl.b.kind = FuncKind::StepWith(StepSpec { purpose, frame: Some(frame) });
+        }
         let Fl { b, .. } = fl;
         let func = b.finish();
         self.cx.file = file;

@@ -791,6 +791,73 @@ impl Host {
     }
 }
 
+impl Host {
+    /// 值参数，可以改写（降级把状态机里跨越等待的值换成从帧里读出的值时用）。
+    pub fn operands_mut(&mut self) -> Vec<&mut Value> {
+        match self {
+            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial | Host::Hold | Host::HoldEnd => vec![],
+            Host::OwnerFree { owner } => vec![owner],
+            Host::Alloc { owner, size, align } => vec![owner, size, align],
+            Host::Free { owner, ptr } => vec![owner, ptr],
+            Host::Log { text, len } | Host::Report { text, len } => vec![text, len],
+            Host::Provide { value, .. } => vec![value],
+            Host::Call { args, ret, cell, .. } | Host::Act { args, ret, cell, .. } => {
+                let mut v = vec![args, ret];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::Undo { func, env } | Host::AfterQuiet { func, env } => vec![func, env],
+            Host::TrialOk { mark } => vec![mark],
+            Host::TrialUndo { mark, cell } => {
+                let mut v = vec![mark];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::Together { count, limit, func, env, wait } => {
+                let mut v = vec![count, limit, func, env];
+                if let Some((snap, cell)) = wait {
+                    v.push(snap);
+                    v.push(cell);
+                }
+                v
+            }
+            Host::Pay { tokens, nanos, func, env, cell } => {
+                let mut v = vec![tokens, nanos, func, env];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::Sleep { nanos, cell } => {
+                let mut v = vec![nanos];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::Timer { nanos } => vec![nanos],
+            Host::FieldRead { dst, .. } => vec![dst],
+            Host::FieldWrite { src, .. } => vec![src],
+        }
+    }
+}
+
+impl Op {
+    /// 值参数，可以改写。
+    pub fn operands_mut(&mut self) -> Vec<&mut Value> {
+        match self {
+            Op::Iconst { .. } | Op::Fconst { .. } | Op::Null | Op::Data(_) | Op::Func(_) | Op::Slot { .. } => vec![],
+            Op::Binary { a, b, .. } | Op::Icmp { a, b, .. } | Op::Fcmp { a, b, .. } => vec![a, b],
+            Op::Unary { a, .. } | Op::Convert { a, .. } => vec![a],
+            Op::Select { cond, a, b } => vec![cond, a, b],
+            Op::Load { ptr, .. } => vec![ptr],
+            Op::Store { value, ptr, .. } => vec![value, ptr],
+            Op::Memcpy { dst, src, len } => vec![dst, src, len],
+            Op::Memset { dst, byte, len } => vec![dst, byte, len],
+            Op::Memcmp { a, b, len } => vec![a, b, len],
+            Op::Call { args, .. } => args.iter_mut().collect(),
+            Op::CallPtr { callee, args, .. } => std::iter::once(callee).chain(args.iter_mut()).collect(),
+            Op::Host(h) => h.operands_mut(),
+        }
+    }
+}
+
 fn with_cell(mut v: Vec<(Value, MType)>, cell: Option<Value>) -> Vec<(Value, MType)> {
     if let Some(c) = cell {
         v.push((c, MType::Ptr));
@@ -817,6 +884,25 @@ pub enum Term {
 }
 
 impl Term {
+    /// 值参数（包括传给块参数的值），可以改写。
+    pub fn operands_mut(&mut self) -> Vec<&mut Value> {
+        match self {
+            Term::Jump(t) => t.args.iter_mut().collect(),
+            Term::Brif { cond, then, other } => std::iter::once(cond).chain(then.args.iter_mut()).chain(other.args.iter_mut()).collect(),
+            Term::Switch { value, default, cases } => {
+                let mut v = vec![value];
+                v.extend(default.args.iter_mut());
+                for (_, t) in cases {
+                    v.extend(t.args.iter_mut());
+                }
+                v
+            }
+            Term::Return(vs) => vs.iter_mut().collect(),
+            Term::Fail { text, len } => vec![text, len],
+            Term::Cancel => vec![],
+        }
+    }
+
     pub fn targets(&self) -> Vec<&Target> {
         match self {
             Term::Jump(t) => vec![t],

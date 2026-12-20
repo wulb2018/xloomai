@@ -6,10 +6,11 @@ use x_sema::check::Signature;
 use x_sema::ty::{Ty, TypeId};
 use x_sema::resolve::DefKind;
 use x_syntax::ast::{self, Block, FnOwner, ItemKind, MemberKind, StmtKind};
-use x_xir::{FuncKind, Host, MType, Value};
+use x_xir::{FuncKind, Host, MType, StepSpec, StepUse, Value};
 
 use crate::body::{Fl, Frame, Local, Own, RetMode, TryMode, Val, V};
-use crate::build::FB;
+use crate::build::{Bid, FB};
+use crate::step::Stepping;
 use crate::cx::{Cx, Job, StrandCx};
 use crate::expr::abi_of;
 use crate::layout::{up, Repr, Shape};
@@ -148,6 +149,100 @@ fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool
     add(fl);
 }
 
+/// v0.2 的状态机收尾：写好入口块的分派，安排跨越等待的值（step.rs），记下帧，加进单元。
+fn finish_step(mut fl: Fl, entry: Bid, start: Bid, k: Value, header: u64, align: u64, purpose: StepUse) -> x_xir::Frame {
+    let st = fl.stepping.take().expect("状态机");
+    let cases: Vec<(i128, Bid)> = st.resumes.iter().enumerate().map(|(i, b)| (i as i128 + 1, *b)).collect();
+    fl.b.set_entry_switch(entry, k, start, &cases);
+    let frame = fl.b.stepify(st.frame, header, align, &st.resumes);
+    fl.b.kind = FuncKind::StepWith(StepSpec { purpose, frame: Some(frame) });
+    add(fl);
+    frame
+}
+
+/// 新建一个状态机：入口块读出恢复点，由 `head` 从帧的开头取出别的值（入口块每次执行都会经过，这些值随时可用），
+/// 然后切到起点。返回入口块、起点、恢复点的值和 `head` 的结果。
+fn begin_step<'x, 'a, 'c, 'w, T>(
+    cx: &'x mut Cx<'a, 'c, 'w>,
+    name: &str,
+    purpose: StepUse,
+    ret_ty: Ty,
+    ret: RetMode,
+    own: Own,
+    head: impl FnOnce(&mut FB, Value) -> T,
+) -> (Fl<'x, 'a, 'c, 'w>, Bid, Bid, Value, T) {
+    let (mut b, ps) = FB::new(name, FuncKind::StepWith(StepSpec { purpose, frame: None }), vec![MType::Ptr], vec![MType::I32]);
+    let fp = ps[0];
+    let k = b.load(MType::I32, fp, 0);
+    let got = head(&mut b, fp);
+    let entry = b.entry();
+    let start = b.blk("start");
+    b.pin(start);
+    b.switch_to(start);
+    let mut fl = Fl::new(cx, b, ret_ty, ret, own);
+    fl.stepping = Some(Stepping { frame: fp, resumes: Vec::new() });
+    (fl, entry, start, k, got)
+}
+
+/// v0.2：会等待的函数编译成 `step local` 状态机（xir.md 13.1），参数、结果的位置见 `step::local_layout`。
+fn lower_local_step(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, recv: Option<&str>, body: &Block) {
+    let abi = abi_of(&mut cx.tys, sig);
+    let (poffs, roffs, header) = crate::step::local_layout(&abi.params, &abi.rets);
+    let ret = abi.rets.first().map(|t| (roffs[0], *t));
+    let params = abi.params.clone();
+    let (mut fl, entry, start, k, ps) = begin_step(cx, name, StepUse::Local, sig.ret.clone(), RetMode::Zero, Own::Call, |b, fp| {
+        params.iter().zip(&poffs).map(|(t, off)| b.load(*t, fp, *off as i64)).collect::<Vec<Value>>()
+    });
+    let mut i = 0;
+    let out = if abi.out {
+        i = 1;
+        Some(ps[0])
+    } else {
+        None
+    };
+    fl.ret = RetMode::StepLocal { out, ret };
+    fl.subst = subst;
+    if let (Some(rt), Some(rn)) = (&sig.recv, recv) {
+        if sig.recv_mut {
+            fl.bind(rn, Local::Recv { addr: ps[i], owner: ps[i + 1] }, rt.clone(), true);
+            i += 2;
+        } else {
+            i += bind_params(&mut fl, &[(rn.to_string(), rt.clone())], &ps[i..]);
+        }
+    }
+    bind_params(&mut fl, &sig.params, &ps[i..]);
+    fl.block(body);
+    finish_body(&mut fl, body.pos);
+    finish_step(fl, entry, start, k, header, 4, StepUse::Local);
+}
+
+/// v0.2：宿主调用会等待的成员的入口编译成 `step call`（xir.md 13.1）：帧的开头是恢复点、`this`、`args`、`ret`。
+/// 从参数记录取出参数，调用成员的 `step local` 版本，结果写进返回槽。
+fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str) {
+    let (mut fl, entry, start, k, (args, ret)) =
+        begin_step(cx, name, StepUse::Call, sig.ret.clone(), RetMode::Zero, Own::Call, |b, fp| (b.load(MType::Ptr, fp, 16), b.load(MType::Ptr, fp, 24)));
+    let (_, _, offs) = fl.arg_record(&sig.params);
+    let mut vals = Vec::new();
+    for ((_, t), off) in sig.params.iter().zip(offs) {
+        let a = fl.b.padd(args, off as i64);
+        match fl.repr(t) {
+            Repr::Zero => {}
+            Repr::Scalar(m) => vals.push(fl.b.load(m, a, 0)),
+            Repr::Mem => vals.push(a),
+        }
+    }
+    let abi = fl.abi(sig);
+    if abi.out {
+        vals.insert(0, ret);
+    }
+    let rs = fl.call_step(target, &vals, &abi);
+    if let Some(&r) = rs.first() {
+        fl.b.store(r, ret, 0);
+    }
+    fl.step_done();
+    finish_step(fl, entry, start, k, 32, 8, StepUse::Call);
+}
+
 /// 返回 `Preview[T]` 的工具：草稿或提交。
 fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: bool) {
     let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
@@ -207,15 +302,23 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
             flags.push(flag);
         }
     }
-    let (b, ps) = FB::new(name, FuncKind::Step, vec![MType::Ptr], vec![MType::I32]);
-    let fp = ps[0];
-    let mut fl = Fl::new(cx, b, Ty::Unit, RetMode::Zero, Own::Strand);
-    fl.frame = Some(Frame { ptr: fp, size: 4, align: 4, resumes: Vec::new() });
-    let entry = fl.b.entry();
-    let k = fl.b.load(MType::I32, fp, 0);
-    let start = fl.b.blk("start");
-    fl.b.pin(start);
-    fl.b.switch_to(start);
+    let v2 = cx.v2;
+    let (mut fl, entry, start, k) = if v2 {
+        // v0.2：临时值放在这次执行的临时主人名下（它活到这次执行结束，xir.md 7.1），局部名字由 step.rs 安排。
+        let (fl, entry, start, k, ()) = begin_step(cx, name, StepUse::Scope, Ty::Unit, RetMode::Zero, Own::Call, |_, _| ());
+        (fl, entry, start, k)
+    } else {
+        let (b, ps) = FB::new(name, FuncKind::Step, vec![MType::Ptr], vec![MType::I32]);
+        let fp = ps[0];
+        let mut fl = Fl::new(cx, b, Ty::Unit, RetMode::Zero, Own::Strand);
+        fl.frame = Some(Frame { ptr: fp, size: 4, align: 4, resumes: Vec::new() });
+        let entry = fl.b.entry();
+        let k = fl.b.load(MType::I32, fp, 0);
+        let start = fl.b.blk("start");
+        fl.b.pin(start);
+        fl.b.switch_to(start);
+        (fl, entry, start, k)
+    };
     if let Some(inner) = mine {
         // 外层这一次没有执行到这个 `during` 语句：什么也不做。
         let s = fl.b.host1(Host::State);
@@ -257,6 +360,9 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
     }
     fl.block(body);
     finish_body(&mut fl, body.pos);
+    if v2 {
+        return finish_step(fl, entry, start, k, 4, 4, StepUse::Scope);
+    }
     let fr = fl.frame.take().expect("状态机有帧");
     let cases: Vec<(i128, crate::build::Bid)> = fr.resumes.iter().enumerate().map(|(i, b)| (i as i128 + 1, *b)).collect();
     fl.b.set_entry_switch(entry, k, start, &cases);
@@ -268,7 +374,7 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
 pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
     let (sig, subst) = cx.job_sig(job);
     match job {
-        Job::Item { file, item, .. } | Job::ItemBwd { file, item, .. } => {
+        Job::Item { file, item, .. } | Job::ItemBwd { file, item, .. } | Job::ItemStep { file, item, .. } => {
             cx.file = *file;
             let w = cx.w;
             let Some(ast) = &w.files[*file].ast else { return };
@@ -278,14 +384,25 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
                         Some(FnOwner::Receiver { name, .. }) => Some(name.name.as_str()),
                         _ => None,
                     };
-                    lower_local(cx, name, &sig, subst, recv, &fd.body);
+                    if matches!(job, Job::ItemStep { .. }) {
+                        lower_local_step(cx, name, &sig, subst, recv, &fd.body);
+                    } else {
+                        lower_local(cx, name, &sig, subst, recv, &fd.body);
+                    }
                 }
+                (ItemKind::Act(a), Job::ItemStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &a.forward),
                 (ItemKind::Act(a), Job::Item { .. }) => lower_local(cx, name, &sig, subst, None, &a.forward),
                 (ItemKind::Act(a), _) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 _ => {}
             }
         }
-        Job::Member { idx } | Job::MemberBwd { idx } | Job::Entry { idx } | Job::EntryBwd { idx } | Job::Draft { idx } | Job::Apply { idx } => {
+        Job::Member { idx }
+        | Job::MemberBwd { idx }
+        | Job::Entry { idx }
+        | Job::EntryBwd { idx }
+        | Job::Draft { idx }
+        | Job::Apply { idx }
+        | Job::MemberStep { idx } => {
             let (file, ast) = {
                 let st = cx.st.as_ref().expect("线的成员");
                 (st.file, st.ast)
@@ -297,6 +414,13 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
                 (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &t.body),
                 (MemberKind::Act(a), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &a.forward),
                 (MemberKind::Act(a), Job::MemberBwd { .. }) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
+                (MemberKind::Fn(fd), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &fd.body),
+                (MemberKind::Tool(t), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &t.body),
+                (MemberKind::Act(a), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &a.forward),
+                (_, Job::Entry { idx }) if cx.may_wait(&Job::Member { idx: *idx }) => {
+                    let target = cx.want(Job::MemberStep { idx: *idx });
+                    lower_entry_step(cx, name, &sig, &target);
+                }
                 (_, Job::Entry { idx }) => {
                     let target = cx.want(Job::Member { idx: *idx });
                     lower_entry(cx, name, &sig, &target, false);
@@ -379,8 +503,10 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
     let lays: Vec<_> = field_list.iter().map(|(_, t, _)| cx.tys.info(t).lay).collect();
     let (offs, state) = x_xir::xtype::record(&lays);
     let fields: HashMap<String, (u64, Ty)> = field_list.iter().zip(&offs).map(|((n, t, _), o)| (n.clone(), (*o, t.clone()))).collect();
+    let item = cx.w.files[file].ast.as_ref().and_then(|a| a.items.iter().position(|it| matches!(&it.kind, ItemKind::Strand(x) if std::ptr::eq(x, s)))).unwrap_or(0);
     cx.st = Some(StrandCx {
         file,
+        item,
         ast: s,
         id: id.clone(),
         full: crate::layout::sym(&full),
@@ -500,7 +626,8 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         tools,
         acts: st.acts.into_iter().map(kr).collect(),
         writes: st.writes.into_iter().map(kr).collect(),
-        stateless: false,
+        // 没有字段、也没有隐藏位置的线（xir.md 13.8）：宿主可以让它的多个激活同时执行。
+        stateless: cx.v2 && st.state_end == 0,
         pos: x_xir::Pos::default(),
     });
 }

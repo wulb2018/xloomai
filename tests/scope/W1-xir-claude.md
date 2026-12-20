@@ -53,3 +53,14 @@
 |---|---|---|
 | **V8** 警告一级 | 测试员 A | 只有警告时 `x check` 退出码 0，汇总写"没有错误，有 N 个警告"；错误和警告都有时退出码 1、汇总写"共 E 个错误、W 个警告"；给人看的格式是 `警告 X0460:`；`--json` 每行都有 `"severity"`，错误是 `"error"`、警告是 `"warning"`；只有警告时 `x lower`、`x build` 照常生成；`x cases` 的 `expect: warning`：警告码写成 `error`、错误码写成 `warning` 都报用例头格式错误；`expect: ok` 的用例出现警告算失败 |
 | **V9** X0460 | 测试员 B | concurrency.md 第 6 节的例子逐条测：先读、等待（调用依赖的成员、`pay`、`together`、`wait`、`fire`、调用会等待的函数，包括线自己的 `fn`）、再写同一个字段要报，位置在写的地方；等待之后重新读不报；读、等、写都在同一个 `hold` 或 `trial` 里不报，读在 `hold` 里、写在 `hold` 外要报；位置的包含关系（读 `state` 写 `state.value` 报，读 `state.hits` 写 `state.value` 不报，`xs[i]` 和 `xs[j]` 报）；经由几层局部名字传递；同一个表达式里先读后等；调用会修改接收者的方法（`push`）；`if` / `match` 某一条路径满足就报；循环里上一轮读、这一轮写；织入体、`during` 体、`act`、工具里都查；`undo`、`compensate`、`after quiet` 里的调用不算等待；没有等待点时不报 |
+
+---
+
+## 追加（2026-12-20）：降级到 xir 0.2（W1.7）
+
+依据：[`spec/xir.md`](../../spec/xir.md) 12.6、第 13 节。命令：`x lower 文件 --xir 0.2`（不写 `--xir` 时仍是 0.1，0.1 的输出不变）。代码生成还不支持 0.2，所以这一轮只测降级的输出，不测运行；可以把输出存成 `.xir` 再用 `x xir` 读回来校验。
+
+| 条目 | 归 | 内容 |
+|---|---|---|
+| **V10** 哪些函数是状态机 | 测试员 A | 版本行是 `xir 0.2`；`--xir` 写成别的值报用法错误、退出码 2；织入体、`during` 体是 `step`（没有用途）；成员调用依赖（直接，或经由几层自己的函数）时，接口成员和工具的入口是 `step call`，并多出一个名字以 `.step` 结尾的 `step local`；不等待的成员仍是 `entry`；`together` 的项会等待时分支是 `step branch`，不等待时是 `branch`；状态机里的 `pay` 的体是 `step body`；撤销（`act` 的 backward、`undo`）仍是 `thunk` / `local`；每个 `step` 函数都写了 `frame`，织入体的帧和线头部写的相同；没有 `var`、`keep` 的线头部有 `stateless`，有字段的没有；输出都能通过 `x xir` 的校验 |
+| **V11** 等待与 `hold` 的写法 | 测试员 B | 状态机里的等待指令都带等待格（`host.call`、`host.act`、`host.pay` 多一个参数，`host.together` 多两个，`wait` 写成 `host.sleep nanos, cell`，没有 `host.timer`）；`trial` 失败时是 `host.trial_undo m, cell`；`hold` 写成 `host.hold` … `host.hold_end`，`hold` 里用 `return`、`?`、`break`、`continue` 离开，`trial` 里的 `hold` 中 `require` 不满足时，离开之前都有 `host.hold_end`（数一数每条路径上 `hold` 和 `hold_end` 是否配对）；不在状态机里的函数（`--xir 0.2` 下的普通版本、撤销）里，等待指令不带等待格；0.1 下 `hold` 仍是普通的块 |

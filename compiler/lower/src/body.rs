@@ -85,6 +85,8 @@ pub enum RetMode {
     Slot { ptr: Value },
     /// 状态机、thunk：返回 0。
     Zero,
+    /// v0.2 的 `step local` 函数：内存里的结果写进 `out`，机器值写进自己帧里的 `ret`（偏移、类型），返回 0。
+    StepLocal { out: Option<Value>, ret: Option<(u64, MType)> },
     /// 不能 `return`（`together` 的分支）。
     Forbidden,
 }
@@ -116,6 +118,8 @@ pub struct Frame {
 pub struct TrialCx {
     pub fail: Bid,
     pub mark: Local,
+    /// 进入 `trial` 时打开着几层 `hold`。
+    pub holds: usize,
 }
 
 /// 一个函数体的降级状态。
@@ -129,10 +133,14 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub ret: RetMode,
     pub try_: TryMode,
     pub own: Own,
-    /// 循环：`break`、`continue` 跳到哪里。
-    pub loops: Vec<(Bid, Bid)>,
+    /// 循环：`break`、`continue` 跳到哪里，进入循环时打开着几层 `hold`。
+    pub loops: Vec<(Bid, Bid, usize)>,
     pub trials: Vec<TrialCx>,
     pub frame: Option<Frame>,
+    /// v0.2 的状态机（step.rs）。
+    pub stepping: Option<crate::step::Stepping>,
+    /// 打开着几层 `hold`（v0.2）。
+    pub holds: usize,
     /// 线里的代码：可以访问线的字段。
     pub in_strand: bool,
 }
@@ -152,6 +160,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             loops: Vec::new(),
             trials: Vec::new(),
             frame: None,
+            stepping: None,
+            holds: 0,
             in_strand,
         }
     }
@@ -490,16 +500,28 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let c = self.cond(cond);
                 self.b.brif(c, bodyb, &[], exit, &[]);
                 self.b.switch_to(bodyb);
-                self.loops.push((exit, head));
+                self.loops.push((exit, head, self.holds));
                 self.block(body);
                 self.loops.pop();
                 self.b.jump(head, &[]);
                 self.b.switch_to(exit);
             }
             StmtKind::Trial { body, otherwise } => self.trial(body, otherwise.as_ref()),
-            // 降级目前产出 xir 0.1：等待都是阻塞的，本来就不交出执行权，`hold` 等于普通的块。
-            // 降级产出 `step` 函数（W1.7）以后改成 host.hold / host.hold_end（xir.md 13.7）。
-            StmtKind::Hold(b) => self.block(b),
+            // xir 0.1 里等待都是阻塞的，本来就不交出执行权，`hold` 等于普通的块。
+            // xir 0.2 写成 host.hold / host.hold_end，从块里提前离开时也配对（xir.md 13.7）。
+            StmtKind::Hold(b) => {
+                if self.cx.v2 {
+                    self.b.op0(Op::Host(Host::Hold));
+                    self.holds += 1;
+                    self.block(b);
+                    self.holds -= 1;
+                    if self.b.live() {
+                        self.b.op0(Op::Host(Host::HoldEnd));
+                    }
+                } else {
+                    self.block(b);
+                }
+            }
             // `during` 块各自降成一个状态机（strand.rs）。这里只记下"执行到了"，并把内层用到的局部名字存进状态区。
             StmtKind::During(d) => self.reach_during(d),
             StmtKind::Reweave(_) => {
@@ -507,18 +529,34 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             StmtKind::Return(v) => self.return_(v.as_ref(), s.pos),
             StmtKind::Break => match self.loops.last() {
-                Some(&(brk, _)) => self.b.jump(brk, &[]),
+                Some(&(brk, _, h)) => {
+                    self.close_holds(h);
+                    self.b.jump(brk, &[]);
+                }
                 None => self.fail_text("break 不在循环里"),
             },
             StmtKind::Continue => match self.loops.last() {
-                Some(&(_, cont)) => self.b.jump(cont, &[]),
+                Some(&(_, cont, h)) => {
+                    self.close_holds(h);
+                    self.b.jump(cont, &[]);
+                }
                 None => self.fail_text("continue 不在循环里"),
             },
             StmtKind::Require(e) => {
                 let c = self.cond(e);
-                let fail = self.trials.last().map(|t| t.fail);
+                let fail = self.trials.last().map(|t| (t.fail, t.holds));
                 match fail {
-                    Some(f) => {
+                    Some((f, h)) if h < self.holds => {
+                        // 跳到 `trial` 的失败出口之前，先关掉 `trial` 里面打开的 `hold`。
+                        let ok = self.b.blk("required");
+                        let bad = self.b.blk("require_failed");
+                        self.b.brif(c, ok, &[], bad, &[]);
+                        self.b.switch_to(bad);
+                        self.close_holds(h);
+                        self.b.jump(f, &[]);
+                        self.b.switch_to(ok);
+                    }
+                    Some((f, _)) => {
                         let ok = self.b.blk("required");
                         self.b.brif(c, ok, &[], f, &[]);
                         self.b.switch_to(ok);
@@ -697,7 +735,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.switch_to(bodyb);
             self.push();
             self.bind_const(&var.name, &t, V::tmp(Val::S(i)));
-            self.loops.push((exit, step));
+            self.loops.push((exit, step, self.holds));
             self.block(body);
             self.loops.pop();
             self.pop();
@@ -755,7 +793,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let ev = self.load_val(ea, &et);
         self.push();
         self.bind_const(&var.name, &et, V { v: ev, place: lv.place, fresh: false });
-        self.loops.push((exit, step));
+        self.loops.push((exit, step, self.holds));
         self.block(body);
         self.loops.pop();
         self.pop();
@@ -776,7 +814,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.store(mark, ma, 0);
         let fail = self.b.blk("trial_failed");
         let end = self.b.blk("trial_end");
-        self.trials.push(TrialCx { fail, mark: ml.clone() });
+        self.trials.push(TrialCx { fail, mark: ml.clone(), holds: self.holds });
         self.block(body);
         self.trials.pop();
         if self.b.live() {
@@ -788,7 +826,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.switch_to(fail);
         let ma = self.local_addr(&ml).expect("有地址");
         let m = self.b.load(MType::I64, ma, 0);
-        self.b.op0(Op::Host(Host::TrialUndo { mark: m, cell: None }));
+        if self.stepping.is_some() {
+            // 撤销也可能等待（xir.md 13.6）：全部撤销完返回 0。
+            self.wait_host(3, |c| Host::TrialUndo { mark: m, cell: Some(c) });
+        } else {
+            self.b.op0(Op::Host(Host::TrialUndo { mark: m, cell: None }));
+        }
         if let Some(o) = otherwise {
             self.block(o);
         }
@@ -798,7 +841,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn wait(&mut self, e: &Expr) {
         let Val::S(n) = self.expr(e).v else { return };
-        if let Some(fr) = &mut self.frame {
+        if self.stepping.is_some() {
+            // v0.2：用等待格等一段时间，等待中被取消就放弃这次执行。
+            let r = self.wait_host(3, |c| Host::Sleep { nanos: n, cell: Some(c) });
+            self.b.cancel_unless_zero(r);
+        } else if let Some(fr) = &mut self.frame {
             // 状态机：定时唤醒，记下恢复点，返回 PENDING；恢复后从这里继续。
             let r = self.b.blk("resume");
             fr.resumes.push(r);
@@ -897,6 +944,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 交出返回值并结束。
     pub fn emit_return(&mut self, val: Val, rt: &Ty, pos: Pos) {
+        if !matches!(self.ret, RetMode::Forbidden) {
+            self.close_holds(0);
+        }
         match self.ret {
             RetMode::Local { out } => match (self.repr(rt), val) {
                 (Repr::Scalar(_), Val::S(x)) => self.b.term_dead(Term::Return(vec![x])),
@@ -926,6 +976,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.term_dead(Term::Return(vec![z]));
             }
             RetMode::Zero => {
+                if self.stepping.is_some() {
+                    self.step_done();
+                    return;
+                }
                 if let Some(fr) = &self.frame {
                     let fp = fr.ptr;
                     let z = self.b.i32(0);
@@ -933,6 +987,29 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 let z = self.b.i32(0);
                 self.b.term_dead(Term::Return(vec![z]));
+            }
+            RetMode::StepLocal { out, ret } => {
+                match (self.repr(rt), val, ret) {
+                    (Repr::Scalar(t), v, Some((off, _))) => {
+                        let x = match v {
+                            Val::S(x) => x,
+                            Val::M(a) => self.b.load(t, a, 0),
+                            Val::Z => match self.dummy(rt).v {
+                                Val::S(x) => x,
+                                _ => self.b.iconst(t, 0),
+                            },
+                        };
+                        let fp = self.stepping.as_ref().expect("step local 是状态机").frame;
+                        self.b.store(x, fp, off as i64);
+                    }
+                    (Repr::Mem, v, _) => {
+                        if let Some(o) = out {
+                            self.store_val(o, v, rt);
+                        }
+                    }
+                    _ => {}
+                }
+                self.step_done();
             }
             RetMode::Forbidden => {
                 self.unsupported(pos, "together 的各项里写 return", &Ty::Unit);
@@ -960,7 +1037,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 match self.try_ {
                     TryMode::Branch { slot, .. } => {
                         self.store_val(slot, rv, &rt);
-                        let one = self.b.i32(1);
+                        let one = self.branch_error();
                         self.b.term_dead(Term::Return(vec![one]));
                     }
                     _ => self.emit_return(rv, &rt, pos),
@@ -979,7 +1056,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     TryMode::Branch { slot, .. } => {
                         self.b.store(msg.0, slot, 0);
                         self.b.store(msg.1, slot, 8);
-                        let one = self.b.i32(1);
+                        let one = self.branch_error();
                         self.b.term_dead(Term::Return(vec![one]));
                     }
                     _ => {

@@ -11,7 +11,7 @@ pub struct FB {
     pub kind: FuncKind,
     pub params: Vec<MType>,
     pub rets: Vec<MType>,
-    blocks: Vec<Block>,
+    pub(crate) blocks: Vec<Block>,
     /// 每个块是否已经有终结指令。
     done: Vec<bool>,
     /// 走不到的块（`return` 等之后为了放后面的代码而建的）。
@@ -23,7 +23,7 @@ pub struct FB {
     cur: usize,
     next: u32,
     /// 值的类型（`slot`、`load` 等的结果）。
-    types: Vec<Option<MType>>,
+    pub(crate) types: Vec<Option<MType>>,
 }
 
 fn pos() -> Pos {
@@ -39,7 +39,7 @@ impl FB {
         (fb, vs)
     }
 
-    fn fresh(&mut self, t: Option<MType>) -> Value {
+    pub(crate) fn fresh(&mut self, t: Option<MType>) -> Value {
         let v = Value(self.next);
         self.next += 1;
         self.types.push(t);

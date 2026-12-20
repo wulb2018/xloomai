@@ -789,8 +789,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 调用一个降级成 `local` 函数的 X 函数。
     pub fn call_job(&mut self, job: Job, recv: Option<&Expr>, args: &[Arg], _ty: &Ty) -> V {
-        let name = self.cx.want(job.clone());
         let (sig, _) = self.cx.job_sig(&job);
+        let (name, step) = self.want_callee(job);
         let ret_heap = self.cx.tys.has_mut_heap(&sig.ret);
         let mut rv = Vec::new();
         if let (Some(rt), Some(base)) = (&sig.recv, recv) {
@@ -822,7 +822,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             };
             vals.push(v);
         }
-        self.call_local(&name, &sig, &rv, &vals)
+        self.call_local(&name, &sig, &rv, &vals, step)
     }
 
     /// 传一个参数：参数只读，直接传地址；但被调用的函数可能把它原样返回，这时来自可修改位置的值要先复制。

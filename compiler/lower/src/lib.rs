@@ -5,6 +5,10 @@
 //! - 泛型函数按用到的实际类型各生成一份（单态化），只出现在用到它的单元里。
 //!
 //! 降级不支持的写法报 X1101，生成的代码在那里断线（`fail`）。
+//!
+//! 默认产出 xir 0.1（等待都是阻塞的）。选 0.2 时（[`Options::xir`]），会等待的函数、入口和织入体、`during` 体
+//! 编译成可以停下的状态机（spec/xir.md 第 13 节，step.rs），`hold` 写成 host.hold / host.hold_end，
+//! 没有状态的线标上 `stateless`。
 
 pub mod body;
 pub mod build;
@@ -13,6 +17,7 @@ pub mod effects;
 pub mod expr;
 pub mod helpers;
 pub mod layout;
+pub mod step;
 pub mod strand;
 
 use std::collections::BTreeMap;
@@ -40,7 +45,40 @@ pub struct Lowered {
     pub invalid: Vec<(String, Vec<Diag>)>,
 }
 
-fn finish(cx: Cx, out: &mut Lowered) {
+/// 降级的选项。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// 产出的 XIR 版本。
+    pub xir: x_xir::Version,
+}
+
+/// 调用 `step local` 函数时分配的帧：被调用的函数降级完以后才知道大小，最后填上。
+fn fix_frames(cx: &mut Cx) {
+    let frames: std::collections::HashMap<String, x_xir::Frame> = cx
+        .unit
+        .funcs
+        .iter()
+        .filter_map(|f| match &f.kind {
+            x_xir::FuncKind::StepWith(s) => s.frame.map(|fr| (f.name.clone(), fr)),
+            _ => None,
+        })
+        .collect();
+    for (caller, v, callee) in std::mem::take(&mut cx.frame_fixups) {
+        // 被调用的函数总是由同一个单元降级（`want` 排进队列）；找不到是降级的缺陷。
+        let size = frames.get(&callee).unwrap_or_else(|| panic!("降级的缺陷：{caller} 调用的 step local 函数 {callee} 不在单元里")).size.max(8);
+        let Some(f) = cx.unit.funcs.iter_mut().find(|f| f.name == caller) else { continue };
+        for inst in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
+            if inst.results == [v] {
+                if let x_xir::Op::Iconst { value, .. } = &mut inst.op {
+                    *value = i128::from(size);
+                }
+            }
+        }
+    }
+}
+
+fn finish(mut cx: Cx, out: &mut Lowered) {
+    fix_frames(&mut cx);
     let Cx { unit, diags, .. } = cx;
     let errs = x_xir::verify(&unit);
     if !errs.is_empty() {
@@ -76,6 +114,16 @@ fn name_clash(w: &x_sema::load::World, out: &mut Lowered) -> bool {
 }
 
 pub fn lower(p: &Program) -> Lowered {
+    lower_with(p, Options::default())
+}
+
+/// 按选项降级（见 [`lower`]）。
+pub fn lower_with(p: &Program, opts: Options) -> Lowered {
+    let v2 = opts.xir == x_xir::Version::V0_2;
+    let start = |cx: &mut Cx| {
+        cx.v2 = v2;
+        cx.unit.version = opts.xir;
+    };
     let w = &p.world;
     let ctx = Ctx::new(w, &p.tables);
     let mut out = Lowered::default();
@@ -94,6 +142,7 @@ pub fn lower(p: &Program) -> Lowered {
         // 库单元：模块里不带泛型参数的函数和 act。单元名是转写过的模块全名（spec/xir.md 3.4）。
         let name = crate::layout::sym(&w.modules[m].name);
         let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &name, true);
+        start(&mut cx);
         for &f in &files {
             let Some(ast) = &w.files[f].ast else { continue };
             for (i, item) in ast.items.iter().enumerate() {
@@ -106,7 +155,11 @@ pub fn lower(p: &Program) -> Lowered {
                     continue;
                 }
                 cx.file = f;
-                cx.want(Job::Item { file: f, item: i, targs: Vec::new() });
+                let job = Job::Item { file: f, item: i, targs: Vec::new() };
+                if cx.may_wait(&job) {
+                    cx.want(Job::ItemStep { file: f, item: i, targs: Vec::new() });
+                }
+                cx.want(job);
                 if is_act {
                     cx.want(Job::ItemBwd { file: f, item: i, targs: Vec::new() });
                 }
@@ -123,6 +176,7 @@ pub fn lower(p: &Program) -> Lowered {
                 let ItemKind::Strand(s) = &item.kind else { continue };
                 let full = format!("{name}.{}", s.name.name);
                 let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &full, false);
+                start(&mut cx);
                 strand::lower_strand(&mut cx, f, s);
                 finish(cx, &mut out);
             }
@@ -159,6 +213,38 @@ mod tests {
             }
         }
         assert!(units >= 10);
+    }
+
+    /// 按 xir 0.2 降级 spec/examples：生成的单元都通过校验、打印后再读入不变；会等待的代码确实编译成了状态机。
+    #[test]
+    fn spec_examples_v2() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/examples");
+        let mut entries: Vec<_> = std::fs::read_dir(&dir).expect("spec/examples 存在").map(|e| e.expect("能读目录").path()).collect();
+        entries.sort();
+        let opts = crate::Options { xir: x_xir::Version::V0_2 };
+        let mut purposes = std::collections::BTreeSet::new();
+        for path in entries {
+            let p = path.to_string_lossy().to_string();
+            let prog = x_sema::load_program(&[&p]).expect("能读入");
+            let l = crate::lower_with(&prog, opts);
+            assert!(l.invalid.is_empty(), "{p}: 生成的 XIR 没有通过校验：{:?}", l.invalid);
+            for u in &l.units {
+                assert_eq!(u.version, x_xir::Version::V0_2);
+                for f in &u.funcs {
+                    if let x_xir::FuncKind::StepWith(s) = &f.kind {
+                        assert!(s.frame.is_some(), "{} 没有写帧", f.name);
+                        purposes.insert(format!("{:?}", s.purpose));
+                    }
+                }
+                let text = x_xir::print(u);
+                let (again, diags) = x_xir::check(&text);
+                assert!(diags.is_empty(), "{p} {}（打印后）: {diags:?}", u.name);
+                assert_eq!(x_xir::print(&again), text, "{p} {}", u.name);
+            }
+        }
+        for want in ["Scope", "Call", "Local", "Branch", "Body"] {
+            assert!(purposes.contains(want), "示例里没有生成 step {want}：{purposes:?}");
+        }
     }
 
     /// 模块名里不能进符号名的字符被转写，转写后的名字 XIR 能读回来。

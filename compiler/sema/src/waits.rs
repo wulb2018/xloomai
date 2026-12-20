@@ -279,6 +279,14 @@ fn fn_name(w: &World, k: FnKey) -> String {
 }
 
 /// 找出会等待的函数，并检查 lambda 里的等待点。`files` 是做过类型检查的文件。
+/// 一个表达式（不算 lambda 里的、以后才执行的部分）执行时会不会等待：直接有等待点，或者调用了会等待的函数。
+/// 要在算出 `Typed::may_wait` 之后调用。降级用它决定 `together` 的分支要不要编译成状态机。
+pub fn expr_waits(typed: &Typed, file: FileId, strand: Option<usize>, e: &Expr) -> bool {
+    let mut s = Scan::new(typed, file, strand);
+    s.expr(e);
+    s.facts.direct || s.facts.callees.iter().any(|k| typed.may_wait.contains(k))
+}
+
 pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, Vec<(FileId, Diag)>) {
     let mut facts: HashMap<FnKey, Facts> = HashMap::new();
     let mut sites: Vec<(FileId, Pos, Site)> = Vec::new();

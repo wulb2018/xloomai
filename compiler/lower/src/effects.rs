@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use x_sema::check::Signature;
 use x_sema::ty::Ty;
 use x_syntax::ast::{Arg, ArmBody, Block, Expr, ExprKind, Ident, Pattern, Pos, StmtKind, StrSeg};
-use x_xir::{BinaryOp, ConvertOp, FuncKind, Host, IntCC, KeyRef, MType, Op, Term, Value};
+use x_xir::{BinaryOp, ConvertOp, FuncKind, Host, IntCC, KeyRef, MType, Op, StepSpec, StepUse, Term, Value};
 
 use crate::body::{Bind, Fl, Local, Own, TryMode, Val, V};
 use crate::cx::Job;
@@ -268,7 +268,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 if n > 0 {
                     self.b.memcpy(slot, addr, n);
                 }
-                let one = self.b.i32(1);
+                let one = self.branch_error();
                 self.b.term_dead(Term::Return(vec![one]));
             }
             TryMode::Report => {
@@ -328,7 +328,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             })
             .collect();
         let n = items.len();
-        let (f, env) = self.closure(FuncKind::Branch, &names, &[owner, res, errs], false, move |fl, env, ps, offs| {
+        let kind = self.branch_kind(items.iter().map(|(x, _, _)| *x));
+        let (f, env) = self.closure(kind, &names, &[owner, res, errs], false, move |fl, env, ps, offs| {
             let idx = ps[1];
             let res = fl.b.load(MType::Ptr, env, offs[1] as i64);
             let errs = fl.b.load(MType::Ptr, env, offs[2] as i64);
@@ -357,9 +358,53 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let fp = self.b.func_addr(&f);
         let count = self.b.i64(n as i128);
         let limit = self.b.i64(0);
-        let r = self.b.host1(Host::Together { count, limit, func: fp, env, wait: None });
+        let r = self.together_op(count, limit, fp, env);
         self.after_together(r, errs, cs, pos);
         V::fresh(Val::M(res))
+    }
+
+    /// `together` 的分支：在 v0.2 的状态机里，分支会等待时编译成 `step branch`（xir.md 13.1），否则是普通的 `branch`。
+    fn branch_kind<'e>(&self, items: impl Iterator<Item = &'e Expr>) -> FuncKind {
+        let strand = self.cx.st.as_ref().map(|s| s.item);
+        let file = self.cx.file;
+        if self.stepping.is_some() && items.into_iter().any(|x| x_sema::waits::expr_waits(self.cx.typed, file, strand, x)) {
+            FuncKind::StepWith(StepSpec { purpose: StepUse::Branch, frame: None })
+        } else {
+            FuncKind::Branch
+        }
+    }
+
+    /// `host.together`。v0.2 的状态机里用等待格，并交给分支一份状态区的快照（xir.md 13.5）。
+    fn together_op(&mut self, count: Value, limit: Value, func: Value, env: Value) -> Value {
+        if self.stepping.is_none() {
+            return self.b.host1(Host::Together { count, limit, func, env, wait: None });
+        }
+        let snap = self.snapshot();
+        self.wait_host(-3, |cell| Host::Together { count, limit, func, env, wait: Some((snap, cell)) })
+    }
+
+    /// 状态区的快照：在临时主人名下复制一份，字段里堆上的部分深复制（分支读到的是块开始时的值，
+    /// 不会和别的调用改字段冲突，xir.md 13.5）。没有状态区时是空地址。
+    fn snapshot(&mut self) -> Value {
+        let Some(st) = &self.cx.st else { return self.b.null() };
+        let size = crate::layout::up(st.state_end, st.state_align);
+        if size == 0 {
+            return self.b.null();
+        }
+        let (align, mut fields): (u64, Vec<(u64, Ty)>) = (st.state_align, st.fields.values().cloned().collect());
+        fields.sort_by_key(|(off, _)| *off);
+        let own = self.b.host1(Host::OwnerCall);
+        let snap = self.b.alloc(own, size, align);
+        let s = self.b.host1(Host::State);
+        self.b.memcpy(snap, s, size);
+        for (off, t) in fields {
+            if self.cx.tys.has_heap(&t) {
+                let dst = self.b.padd(snap, off as i64);
+                let src = self.b.padd(s, off as i64);
+                self.deep_copy(own, dst, src, &t);
+            }
+        }
+        snap
     }
 
     fn branch_mode_of(parent: TryMode, slot: Value) -> TryMode {
@@ -415,7 +460,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let es = self.size(&et);
         let rs = ri.size();
         let var = var.name.clone();
-        let (f, env) = self.closure(FuncKind::Branch, &names, &[owner, out, errs, hdr], false, move |fl, env, ps, offs| {
+        let kind = self.branch_kind(std::iter::once(body));
+        let (f, env) = self.closure(kind, &names, &[owner, out, errs, hdr], false, move |fl, env, ps, offs| {
             let idx = ps[1];
             let out = fl.b.load(MType::Ptr, env, offs[1] as i64);
             let errs = fl.b.load(MType::Ptr, env, offs[2] as i64);
@@ -443,7 +489,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             fl.b.ret(&[z]);
         });
         let fp = self.b.func_addr(&f);
-        let r = self.b.host1(Host::Together { count: n, limit: lim, func: fp, env, wait: None });
+        let r = self.together_op(n, lim, fp, env);
         self.after_together(r, errs, cs, pos);
         V::fresh(Val::S(out))
     }
@@ -493,7 +539,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let mut names = HashSet::new();
         names_expr(call, &mut names);
         let (call_e, ct2) = (call, ct.clone());
-        let (f, env) = self.closure(FuncKind::Thunk, &names, &[owner, rslot], false, move |fl, env, _ps, offs| {
+        // v0.2 的状态机里，`pay` 的体也是状态机（xir.md 13.1），里面的调用停下时不占着工作线程。
+        let kind = if self.stepping.is_some() { FuncKind::StepWith(StepSpec { purpose: StepUse::Body, frame: None }) } else { FuncKind::Thunk };
+        let (f, env) = self.closure(kind, &names, &[owner, rslot], false, move |fl, env, _ps, offs| {
             let r = fl.b.load(MType::Ptr, env, offs[1] as i64);
             let v = fl.expr(call_e);
             let val = fl.settle(v, &ct2);
@@ -502,7 +550,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             fl.b.ret(&[z]);
         });
         let fp = self.b.func_addr(&f);
-        let r = self.b.host1(Host::Pay { tokens, nanos, func: fp, env, cell: None });
+        let r = if self.stepping.is_some() {
+            self.wait_host(3, |cell| Host::Pay { tokens, nanos, func: fp, env, cell: Some(cell) })
+        } else {
+            self.b.host1(Host::Pay { tokens, nanos, func: fp, env, cell: None })
+        };
         let ri = self.cx.tys.info(ty);
         let res = self.b.slot(ri.size(), ri.align());
         let p = self.payload_off(ty);
@@ -634,8 +686,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let v = V { v: self.settle(v, pt), place: false, fresh: v.fresh };
             vals.push(v);
         }
-        let name = self.cx.want(fwd);
-        let r = self.call_local(&name, &sig, &[], &vals);
+        let (name, step) = self.want_callee(fwd);
+        let r = self.call_local(&name, &sig, &[], &vals, step);
         // 逆操作的环境：forward 的参数和结果，复制进线的主人名下。
         let thunk = self.act_undo_thunk(bwd, &sig);
         let mut tys: Vec<Ty> = sig.params.iter().map(|(_, t)| t.clone()).collect();
@@ -690,7 +742,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 调用 `local` 函数：参数已经求好值。
-    pub fn call_local(&mut self, name: &str, sig: &Signature, recv: &[Value], vals: &[V]) -> V {
+    /// `step`：被调用的是 `step local` 函数（`want_callee` 的结果），按状态机的方式调用。
+    pub fn call_local(&mut self, name: &str, sig: &Signature, recv: &[Value], vals: &[V], step: bool) -> V {
         let abi = self.abi(sig);
         let ret_heap = self.cx.tys.has_mut_heap(&sig.ret);
         let mut args = Vec::new();
@@ -706,7 +759,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         for (v, (_, t)) in vals.iter().zip(&sig.params) {
             self.push_arg(*v, t, ret_heap, &mut args);
         }
-        let rs = self.b.call(name, &args, &abi.rets);
+        let rs = if step { self.call_step(name, &args, &abi) } else { self.b.call(name, &args, &abi.rets) };
         let r = match (out, rs.first()) {
             (Some(s), _) => Val::M(s),
             (None, Some(&x)) => Val::S(x),
@@ -750,10 +803,21 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
         }
         let target = KeyRef { key: k.to_string(), name: name.to_string(), pos: x_xir::Pos::default() };
-        let r = if act {
+        if act {
             if let Some(st) = &mut self.cx.st {
                 st.acts.insert((k.to_string(), name.to_string()));
             }
+        }
+        let r = if self.stepping.is_some() {
+            // v0.2 的状态机：用等待格，还没好就停下（xir.md 13.4）。
+            self.wait_host(3, |cell| {
+                if act {
+                    Host::Act { target, args: rec, ret, cell: Some(cell) }
+                } else {
+                    Host::Call { target, args: rec, ret, cell: Some(cell) }
+                }
+            })
+        } else if act {
             self.b.host1(Host::Act { target, args: rec, ret, cell: None })
         } else {
             self.b.host1(Host::Call { target, args: rec, ret, cell: None })
