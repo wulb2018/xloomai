@@ -1,0 +1,164 @@
+//! 模型侧只得到 JSON 值和草稿。许可由宿主针对已展示的一份草稿签发。
+mod codec;
+mod schema;
+use codec::{Codec, Signature};
+use serde_json::Value;
+use std::{collections::BTreeMap, time::Duration};
+use x_runtime::{Runtime, State, StoredDraft, StrandId};
+
+/// 与一份已加载的可信镜像绑定。说明文件从织入时的快照读取。
+pub struct Tools<'r> {
+    rt: &'r Runtime,
+    id: StrandId,
+    document: Value,
+    types: Vec<x_xir::TypeDecl>,
+    read_limit: usize,
+    tools: BTreeMap<String, (usize, Signature)>,
+}
+
+pub enum Response<'r> {
+    Value(Value),
+    Draft(Draft<'r>),
+}
+pub struct Draft<'r> {
+    rt: &'r Runtime,
+    value: Value,
+    saved: StoredDraft,
+}
+/// 不可复制，也不接受调用者替换参数、草稿或线编号。
+pub struct Permit<'r>(Draft<'r>);
+impl<'r> Draft<'r> {
+    pub fn id(&self) -> u64 {
+        self.saved.id()
+    }
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+    pub fn valid(&self) -> bool {
+        self.saved.valid()
+    }
+    pub fn discard(self) {}
+    /// 只能由信任的宿主策略或用户在审阅后调用。
+    pub fn permit(self) -> Result<Permit<'r>, String> {
+        if !self.valid() {
+            return Err("草稿已失效".into());
+        }
+        Ok(Permit(self))
+    }
+}
+impl Permit<'_> {
+    pub fn id(&self) -> u64 {
+        self.0.id()
+    }
+    pub fn commit(self) -> Result<(), String> {
+        self.0.saved.apply(self.0.rt)
+    }
+}
+impl<'r> Tools<'r> {
+    pub fn bind(rt: &'r Runtime, id: StrandId) -> Result<Self, String> {
+        if rt.state(id) != Some(State::Active) {
+            return Err("线尚未激活".into());
+        }
+        let info = rt.image_info(id).ok_or("无工具元数据")?;
+        let document = schema::parse(
+            info.tool_document
+                .as_deref()
+                .ok_or("缺少可读的 .tools.json")?,
+        )?;
+        if document["strand"] != info.strand
+            || document["version"] != info.version
+            || !document["description"].is_string()
+        {
+            return Err("工具说明的线名、主版本或描述无效".into());
+        }
+        let (unit, diags) = x_xir::check(&info.types);
+        if !diags.is_empty() || !unit.library || unit.name != info.strand {
+            return Err("镜像类型表无效".into());
+        }
+        let mut tools = BTreeMap::new();
+        let descriptions = document["tools"].as_array().ok_or("说明缺少 tools 数组")?;
+        if descriptions.len() != info.tools.len() {
+            return Err("工具数量不符".into());
+        }
+        for (i, tool) in descriptions.iter().enumerate() {
+            let name = tool["name"].as_str().ok_or("工具名无效")?;
+            let sig = info
+                .tools
+                .get(name)
+                .ok_or_else(|| format!("镜像未声明 {name}"))?;
+            let preview = info.previews.contains(name);
+            if tool["signature"] != *sig
+                || tool["preview"] != preview
+                || !tool["description"].is_string()
+                || !tool["output_schema"].is_object()
+                || !tool["effects"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|e| e == "fire" || e == "pay"))
+            {
+                return Err(format!("工具 {name} 的签名、预览标记或说明不符"));
+            }
+            let signature = Signature::parse(sig, &unit.types)?;
+            let input = &tool["input_schema"];
+            if input["type"] != "object"
+                || input["additionalProperties"] != false
+                || !input["properties"]
+                    .as_object()
+                    .is_some_and(|p| signature.matches_properties(p))
+                || !input["required"].is_array()
+                || preview
+                    != matches!(&signature.result,x_xir::xtype::XType::Named{name,..} if name=="Preview")
+            {
+                return Err(format!("工具 {name} 的参数或结果声明不符"));
+            }
+            if tools.insert(name.to_owned(), (i, signature)).is_some() {
+                return Err(format!("工具 {name} 重复"));
+            }
+        }
+        Ok(Self {
+            rt,
+            id,
+            document,
+            tools,
+            types: unit.types,
+            read_limit: 64 * 1024 * 1024,
+        })
+    }
+    /// 控制单次结果解码时复制的字节和 JSON 值节点的合计预算，默认 64 MiB。
+    pub fn with_read_limit(mut self, bytes: usize) -> Self {
+        self.read_limit = bytes;
+        self
+    }
+    pub fn document(&self) -> &Value {
+        &self.document
+    }
+
+    /// timeout 只限制生成草稿后等许可和提交的时间。工具体中的 within 由运行时独立计费。
+    pub fn call(
+        &self,
+        name: &str,
+        json: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Response<'r>, String> {
+        let (index, sig) = self
+            .tools
+            .get(name)
+            .ok_or_else(|| format!("未声明工具 {name}"))?;
+        let input = schema::parse(json)?;
+        schema::validate(&self.document["tools"][*index]["input_schema"], &input)?;
+        let mut codec = Codec::new(&self.types, self.read_limit);
+        let args = codec.encode(sig, &input)?;
+        // SAFETY: 仅按同一 Runtime 中不可复用的线 id 对应的镜像签名和类型表打包。
+        // 所有二级缓冲区活到结果解码结束，若为草稿则连同参数一起转交本代实例。
+        let output = unsafe { self.rt.invoke_tool_v5(self.id, name, args, sig.result_size) }?;
+        let value = codec.read(&sig.result, output.bytes(), 0)?;
+        if !output.is_draft() {
+            return Ok(Response::Value(value));
+        }
+        let saved = self.rt.store_draft(output, codec.inputs, timeout)?;
+        Ok(Response::Draft(Draft {
+            rt: self.rt,
+            value,
+            saved,
+        }))
+    }
+}

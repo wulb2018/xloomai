@@ -4,11 +4,12 @@
 
 | 包 | 职责 |
 |---|---|
-| [x_abi](abi/src/lib.rs) | 定义 ABI v4 / v5、接口指纹、宿主操作、线描述符和 Rust 宏 |
+| [x_abi](abi/src/lib.rs) | 定义 ABI v4 / v5 / v6、接口指纹、宿主操作、线描述符和 Rust 宏 |
 | [x_support](support/src/lib.rs) | 线侧的 no_std 支撑，重新导出 x_abi，提供 panic 处理与内存函数 |
 | [x_runtime](core/src/lib.rs) | 宿主侧的加载、生命周期、事务、工具目录、草稿与许可 |
 | [x_execution](execution/src/lib.rs) | 跨平台调用队列、并行分支、效应账本、预算、分层字段和逐值回收 |
-| [xhost](host/src/main.rs) | 织入镜像、调用整数工具、事务式换线和拆出，输出生命周期事件 |
+| [x_agent](agent/src/lib.rs) | 校验工具说明，按 XIR 布局编解码 JSON，封存草稿并签发一次性许可 |
+| [xhost](host/src/main.rs) | 织入镜像、调用整数和 JSON 工具、事务式换线和拆出，输出生命周期事件 |
 
 ## 在正式仓库根目录运行
 
@@ -103,7 +104,7 @@ cargo build -p x -p xhost
 
 ## W1 可等待的调用
 
-`x build --xir 0.2` 生成 ABI v6 镜像。宿主继续通过 `invoke_tool_v5` 和 `apply_v5` 调用，`image_info` 的 `abi_version` 和 `stateless` 可区分版本与执行方式。v5 的同步入口仍可能阻塞。v6 的普通等待在真正挂起时交还执行权，就绪后重新排队。`hold`、`trial` 和撤销期间保留执行权。YIELD 只让出工作线程。无状态线跳过串行队列，仍登记在途调用。
+`x build` 默认按 XIR 0.2 生成 ABI v6 镜像，`--xir 0.1` 保留 v5 路径。宿主继续通过 `invoke_tool_v5` 和 `apply_v5` 调用，`image_info` 的 `abi_version` 和 `stateless` 可区分版本与执行方式。v5 的同步入口仍可能阻塞。v6 的普通等待在真正挂起时交还执行权，就绪后重新排队。`hold`、`trial` 和撤销期间保留执行权。YIELD 只让出工作线程。无状态线跳过串行队列，仍登记在途调用。
 
 启动时先执行至首次等待。Rust 宿主可用 `run_until` 推进织入和条件变化。`xhost --wait-ms` 仍会在调用前等待所有挂起的编排，观察同一根线在等待期间接纳调用时请直接使用 Rust 接口。工作池按进程可用的逻辑核数建立。计时器、分支和挂起调用共用就绪队列。分支沿用块开始时的快照，挂起的分支仍占用并发名额。拆出先取消并等在途激活清理完毕，再释放镜像。
 
@@ -116,6 +117,38 @@ cargo build --offline -p x -p x_codegen
 ./target/debug/xir-build.exe spec/xir-examples/till.xir target/w1/till.xs
 cargo run --offline -p x_runtime --example till -- target/w1
 ```
+
+## M5 模型工具
+
+`x build` 为有工具的线生成 `单元名.tools.json`。织入、换线时宿主从原始镜像路径旁读取这份说明，并随该版本保存。运行中改文件不会改变已加载的说明。请将镜像与说明作为同一份可信构建产物部署。签名核对能发现接口不匹配，无法识别签名没变但文档或限制已经过期的情况。
+
+在仓库根目录使用 PowerShell 7。单引号内是传给程序的完整 JSON 参数。
+
+```powershell
+cargo build --locked -p x -p xhost
+./target/debug/x.exe build runtime/host/demo/counting.x --out target/m5/count
+$counter = 'target/m5/count/counting.Counter.xs'
+$bumper = 'target/m5/count/counting.Bumper.xs'
+./target/debug/xhost.exe $counter $bumper --tools-json
+./target/debug/xhost.exe $counter $bumper --call-json '2.bump={"by":7}' --call-json '1.get={}'
+```
+
+单独使用 `--tools-json` 时，标准输出是一份含 `strands` 的 JSON，生命周期事件写到标准错误。目录只显示已激活且通过核对的工具。调用仍按织入编号，跳过某根线不重排编号。说明缺失、无法解析或与镜像不符时，原生 `--tools`、`--call` 和 Rust 接口仍可用。计数器的两次结果均为 1007。
+
+```powershell
+./target/debug/x.exe build spec/examples/acme_canvas --out target/m5/art
+./target/debug/x.exe build spec/examples/photo_tools --out target/m5/art
+$canvas = 'target/m5/art/acme_canvas.MemCanvas.xs'
+$relight = 'target/m5/art/photo_tools.relight.Relight.xs'
+./target/debug/xhost.exe $canvas $relight --draft-ms 30000 --call-json '2.brighten={"by":16}' --discard 1
+```
+
+Relight 返回草稿的编号、画布版本和像素。上例显式放弃。若宿主策略已批准该次操作，可在同一次运行中用 `--approve 1` 提交。编号只在当前进程内使用。未处理的草稿在命令结束时释放。真实交互请用 Rust 接口先展示结果，再根据用户决定签发许可。不要把审批命令交给模型执行。
+
+- 用 `x_agent::Tools::bind(&rt, id)` 核对整根线的说明，`document()` 返回可展示的 JSON，`call(name, json, timeout)` 返回 `Response::Value` 或 `Response::Draft`。参数先按 [agent.md](../spec/agent.md) 检查，实际内存布局只取自镜像。结果解码默认给复制的返回数据和 JSON 值节点合计 64 MiB，可用 `with_read_limit(bytes)` 调整。
+- `draft.value()` 展示只读结果。`draft.permit()` 消耗草稿并返回不可复制的许可，`permit.commit()` 消耗许可，调用原代实例的 apply。提交失败不会恢复许可。拒绝时调用 `draft.discard()` 或丢弃句柄。草稿或许可过期、换代、拆出会释放保存的参数、二级缓冲区和临时主人。
+- `timeout` 是草稿生成后允许审批和发起提交的时间，`None` 表示不设时限。工具内的 `pay ... within` 独立计算时间与 token 预算。结果里的 `err` 仍作为 JSON 返回。
+- `Map` 在宿主内暂用指向键值记录序列的表头，零指针表示空。编译器尚未完整支持映射操作，后续支撑库应统一这项内部约定。
 
 ## 发布构建和压测
 

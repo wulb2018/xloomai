@@ -5,12 +5,18 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+use x_agent::{Response, Tools};
 use x_runtime::{Event, Runtime, State, StrandId};
 
 const USAGE: &str = "用法：xhost [--wait-ms 毫秒] <线.xs> ... [操作 ...]
 按出现顺序织入可信的 Windows x64 镜像，编号从 1 开始。操作可以和镜像交错。
   --tools                 列出当前 ABI v5/v6 工具
   --call 编号.工具[=整数]  调用零参数或单 I64 参数、返回 I64 的普通工具
+  --tools-json            列出已激活且工具说明与镜像相符的线
+  --call-json 编号.工具=JSON  按工具说明调用，预览工具只生成草稿
+  --draft-ms 毫秒         后续草稿的有效期，默认保留到命令结束
+  --approve 草稿号        许可并提交指定草稿一次
+  --discard 草稿号        放弃指定草稿
   --remove 编号            拆出该线，其他编号保持原样
   --replace 编号 线.xs     事务式换线，沿用编号
 每次调用前和退出前最多等待指定的毫秒数，默认 0。退出时拆出剩余的线。";
@@ -18,6 +24,10 @@ const USAGE: &str = "用法：xhost [--wait-ms 毫秒] <线.xs> ... [操作 ...]
 enum Action {
     Weave(PathBuf),
     Tools,
+    ToolsJson,
+    Json(usize, String, String),
+    DraftTimeout(Duration),
+    Decide(u64, bool),
     Call(usize, String, Option<i64>),
     Remove(usize),
     Replace(usize, PathBuf),
@@ -60,6 +70,32 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Duration, Vec<Acti
                 continue;
             }
             Some("--tools") => Action::Tools,
+            Some("--tools-json") => Action::ToolsJson,
+            Some("--draft-ms") => Action::DraftTimeout(Duration::from_millis(
+                next()?
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| "草稿有效期无效")?,
+            )),
+            Some("--approve" | "--discard") => Action::Decide(
+                next()?
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| "草稿号无效")?,
+                arg == "--approve",
+            ),
+            Some("--call-json") => {
+                let spec = next()?;
+                let (slot, tail) = spec
+                    .to_str()
+                    .and_then(|s| s.split_once('.'))
+                    .ok_or("需要 编号.工具=JSON")?;
+                let (name, json) = tail
+                    .split_once('=')
+                    .filter(|(name, _)| !name.is_empty())
+                    .ok_or("需要 工具名=JSON")?;
+                Action::Json(index(slot)?, name.to_owned(), json.to_owned())
+            }
             Some("--remove") => {
                 let i = index(&next()?.to_string_lossy())?;
                 live[i] = false;
@@ -154,7 +190,13 @@ fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i6
 fn run(actions: Vec<Action>, wait: Duration) -> Result<(), String> {
     let rt = Runtime::new()?;
     let mut slots: Vec<Option<(PathBuf, StrandId)>> = Vec::new();
+    let mut drafts = std::collections::BTreeMap::new();
+    let mut ttl = None;
     let mut output = io::stdout().lock();
+    // JSON 目录可以直接交给解析器。保留旧命令的事件输出约定。
+    let json_mode = actions
+        .iter()
+        .any(|a| matches!(a, Action::ToolsJson | Action::Json(..)));
     let mut failed = false;
     let mut report = |output: &mut dyn Write| -> Result<(), String> {
         for event in rt.take_events() {
@@ -167,7 +209,12 @@ fn run(actions: Vec<Action>, wait: Duration) -> Result<(), String> {
                         ..
                     }
             );
-            writeln!(output, "{event:?}").map_err(|e| e.to_string())?;
+            if json_mode {
+                writeln!(io::stderr().lock(), "{event:?}")
+            } else {
+                writeln!(output, "{event:?}")
+            }
+            .map_err(|e| e.to_string())?;
         }
         Ok(())
     };
@@ -193,6 +240,59 @@ fn run(actions: Vec<Action>, wait: Duration) -> Result<(), String> {
                             }
                         }
                     }
+                }
+                Action::DraftTimeout(timeout) => ttl = Some(timeout),
+                Action::ToolsJson => {
+                    if !rt.run_until(wait, |rt| !rt.has_pending()) {
+                        return Err("列出工具前等待超时".into());
+                    }
+                    let mut docs = vec![];
+                    for (i, slot) in slots.iter().enumerate() {
+                        if let Some((_, id)) = slot {
+                            if rt.image_info(*id).is_none_or(|i| i.tools.is_empty()) {
+                                continue;
+                            }
+                            match Tools::bind(&rt, *id) {
+                                Ok(t) => docs.push(t.document().to_string()),
+                                Err(e) => eprintln!("跳过线 {} 的模型工具，{e}", i + 1),
+                            }
+                        }
+                    }
+                    writeln!(output, "{{\"strands\":[{}]}}", docs.join(","))
+                        .map_err(|e| e.to_string())?;
+                }
+                Action::Json(i, name, input) => {
+                    if !rt.run_until(wait, |rt| !rt.has_pending()) {
+                        return Err(format!("调用 {}.{name} 前等待超时", i + 1));
+                    }
+                    let tools = Tools::bind(&rt, slots[i].as_ref().unwrap().1)?;
+                    match tools.call(&name, &input, ttl)? {
+                        Response::Value(v) => writeln!(output, "{}.{name} = {v}", i + 1),
+                        Response::Draft(draft) => {
+                            let id = draft.id();
+                            let line =
+                                writeln!(output, "{}.{name} draft {id} = {}", i + 1, draft.value());
+                            drafts.insert(id, draft);
+                            line
+                        }
+                    }
+                    .map_err(|e| e.to_string())?;
+                }
+                Action::Decide(id, approve) => {
+                    let draft = drafts
+                        .remove(&id)
+                        .ok_or_else(|| format!("不存在或已处理的草稿 {id}"))?;
+                    if approve {
+                        if !rt.run_until(wait, |rt| !rt.has_pending()) {
+                            return Err("提交前等待超时".into());
+                        }
+                        draft.permit()?.commit()?;
+                        writeln!(output, "draft {id} committed")
+                    } else {
+                        draft.discard();
+                        writeln!(output, "draft {id} discarded")
+                    }
+                    .map_err(|e| e.to_string())?;
                 }
                 Action::Call(i, name, arg) => {
                     let id = slots[i].as_ref().unwrap().1;

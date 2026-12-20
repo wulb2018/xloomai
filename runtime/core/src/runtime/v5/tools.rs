@@ -5,12 +5,12 @@ pub struct ToolOutput {
     args: Vec<u8>,
     result: Vec<u8>,
     _temp: Arc<Heap>,
-    draft: Option<Draft>,
+    pub(super) draft: Option<Draft>,
 }
 
-struct Draft {
-    id: StrandId,
-    generation: Arc<CallQueue>,
+pub(super) struct Draft {
+    pub(super) id: StrandId,
+    pub(super) generation: Arc<CallQueue>,
     apply: usize,
 }
 

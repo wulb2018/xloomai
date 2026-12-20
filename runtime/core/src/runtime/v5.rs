@@ -15,6 +15,8 @@ mod tools;
 use memory::{copy_out, text, Heap};
 pub use metadata::ImageInfo;
 pub(crate) use metadata::Metadata;
+mod drafts;
+pub use drafts::StoredDraft;
 pub use tools::ToolOutput;
 
 type Owners = Arc<Mutex<HashMap<u64, Arc<Heap>>>>;
@@ -23,6 +25,7 @@ pub(super) struct Instance {
     state: usize,
     heap: Arc<Heap>,
     owners: Owners,
+    drafts: drafts::Store,
     ports: HashMap<String, Vec<usize>>,
     pub(super) pending: Journal,
     temporary: Option<Arc<Heap>>,
@@ -35,6 +38,7 @@ impl Instance {
         Ok(Self {
             state,
             heap,
+            drafts: Default::default(),
             ports: HashMap::new(),
             owners: Default::default(),
             pending: Default::default(),

@@ -204,14 +204,22 @@ pub fn block_on<T>(f: impl Future<Output = T>) -> T {
     }
 }
 
-struct Timer((Instant, u64));
+static SEQ: AtomicU64 = AtomicU64::new(1);
+/// 丢弃句柄即撤销尚未触发的通知。到期回调须能在工作线程上快速完成。
+#[must_use]
+pub struct Timer((Instant, u64));
+pub fn notify_at(at: Instant, waker: Waker) -> Timer {
+    let key = Timer((at, SEQ.fetch_add(1, Ordering::Relaxed)));
+    pool().ready.lock().unwrap().timers.insert(key.0, waker);
+    pool().changed.notify_one();
+    key
+}
 impl Drop for Timer {
     fn drop(&mut self) {
         pool().ready.lock().unwrap().timers.remove(&self.0);
     }
 }
 pub async fn sleep(delay: Duration) {
-    static SEQ: AtomicU64 = AtomicU64::new(1);
     if delay.is_zero() {
         return;
     }

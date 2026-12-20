@@ -5,6 +5,10 @@ use std::task::Poll;
 /// 从镜像复制出的说明，不暴露卸载后可能失效的入口地址。
 #[derive(Clone, Debug, Default)]
 pub struct ImageInfo {
+    pub strand: String,
+    /// 从源镜像旁读取的原文。模型入口仍须核对每个签名，缺失时不影响原生调用。
+    pub tool_document: Option<Arc<str>>,
+    pub previews: std::collections::BTreeSet<String>,
     pub version: u32,
     pub abi_version: u32,
     pub stateless: bool,
@@ -78,6 +82,7 @@ impl Runtime {
         desc: *const StrandDesc,
         h: &Header,
         plan: Arc<Plan>,
+        source: Option<&std::path::Path>,
     ) -> Result<Arc<Plan>, String> {
         let version = unsafe { (*desc).abi_version };
         if version < abi::VERSION || plan.native.is_some() {
@@ -91,6 +96,10 @@ impl Runtime {
         }
         let mut m = Metadata {
             info: ImageInfo {
+                strand: h.name.clone(),
+                tool_document: source
+                    .and_then(|p| std::fs::read_to_string(p.with_extension("tools.json")).ok())
+                    .map(Arc::from),
                 version: d.version,
                 abi_version: version,
                 state_size: d.state_size,
@@ -235,6 +244,9 @@ impl Runtime {
                         || m.tools.insert(key.clone(), (r.entry, r.apply)).is_some()
                     {
                         return Err("工具入口无效或重复".into());
+                    }
+                    if r.apply != 0 {
+                        m.info.previews.insert(key.clone());
                     }
                     m.info.tools.insert(key, value);
                 }

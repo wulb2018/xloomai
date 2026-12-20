@@ -606,7 +606,7 @@ impl Runtime {
     pub fn weave_with(&self, src: &Path, plan: &Plan) -> Result<StrandId, String> {
         let _orch = self.orch.lock();
         let lib = self.open(src)?;
-        let id = self.insert_lib(lib, Arc::new(plan.clone()))?;
+        let id = self.insert_lib(lib, Arc::new(plan.clone()), Some(src))?;
         self.settle();
         Ok(id)
     }
@@ -625,10 +625,15 @@ impl Runtime {
         self.loader
     }
 
-    fn insert_lib(&self, lib: Image, plan: Arc<Plan>) -> Result<StrandId, String> {
+    fn insert_lib(
+        &self,
+        lib: Image,
+        plan: Arc<Plan>,
+        src: Option<&Path>,
+    ) -> Result<StrandId, String> {
         let desc = lib.desc()?;
         let header = unsafe { read_header(&lib, desc)? };
-        let plan = self.prepare_v5(&lib, desc, &header, plan)?;
+        let plan = self.prepare_v5(&lib, desc, &header, plan, src)?;
         let mut inner = self.st();
         inner.admit_set(&[header.node(&plan)], &HashSet::new())?;
         let Header { name, needs, gives } = header;
@@ -758,7 +763,7 @@ impl Runtime {
                 };
                 let plan = match lib
                     .desc()
-                    .and_then(|desc| self.prepare_v5(&lib, desc, &h, plan))
+                    .and_then(|desc| self.prepare_v5(&lib, desc, &h, plan, Some(src)))
                 {
                     Ok(p) => p,
                     Err(e) => {
@@ -795,7 +800,7 @@ impl Runtime {
         self.advance(false);
         let mut members = Vec::new();
         for (lib, (_, plan)) in new_libs.into_iter().zip(&headers) {
-            match self.insert_lib(lib, plan.clone()) {
+            match self.insert_lib(lib, plan.clone(), None) {
                 Ok(id) => members.push(id),
                 Err(e) => {
                     // 预检与插入之间配置可能改变。已插入的成员此时尚未激活。
@@ -865,7 +870,7 @@ impl Runtime {
                             name: header.name.clone(),
                             unmapped: None,
                         });
-                        if let Err(msg) = self.insert_lib(lib, plan) {
+                        if let Err(msg) = self.insert_lib(lib, plan, None) {
                             self.st().events.push(Event::Log {
                                 id: 0,
                                 name: header.name,

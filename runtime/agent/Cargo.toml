@@ -1,0 +1,12 @@
+[package]
+name = "x_agent"
+version.workspace = true
+edition.workspace = true
+description = "X 工具说明、JSON 调用和草稿许可"
+
+[dependencies]
+x_runtime = { path = "../core" }
+x_xir = { path = "../../compiler/xir" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+serde = "1"
+base64 = "0.22"

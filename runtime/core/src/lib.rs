@@ -30,7 +30,7 @@ mod win;
 pub use desk::{CommitError, Desk, Permit, Preview};
 pub use loader::LoaderKind;
 pub use plan::{Context, Plan, Provider};
-pub use runtime::v5::{ImageInfo, ToolOutput};
+pub use runtime::v5::{ImageInfo, StoredDraft, ToolOutput};
 pub use runtime::{Catalog, Change, Event, Runtime, State, StrandId};
 pub use tools::{CallError, ToolRef};
 pub use x_execution::{
