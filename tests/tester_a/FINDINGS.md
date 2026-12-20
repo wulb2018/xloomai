@@ -69,3 +69,23 @@
 - 实际：词法器仅用 `depth` 计数 `(` / `[` 而未区分最内层括号是否是 `{`，导致 `together {` 后面的换行被吞掉，语法阶段即报 `6:9: X0020 期望换行，遇到名字 'a'`，无法到达 `X0442`
 - 复现：`cargo run -p x -- check tests/tester_a/cases/w1/v6-lambda-waits/003-lambda-together-x0442.x`
 - 状态：已修复
+
+## F-A-008　`x tools` 生成 Schema 时丢失了泛型类型参数上的限制（如 `List[String len 1..=2]`）
+
+- 用例：`tests/tester_a/tests/m5_tools_a.rs`（`m5_f_a_008_list_element_refinement_in_schema`）
+- 范围条目：M5 A5 / MA3
+- 依据：`spec/agent.md` 第 3 节规定“宿主按 `input_schema` 校验模型给的参数（包括记录、列表里面的限制）”。当工具参数写成 `items: List[String len 1..=2] len 1..=2` 时，`x check` 通过，列表外层的 `minItems`/`maxItems` 正常生成，但元素类型 `String len 1..=2` 的限制被丢弃
+- 期望：`items` 的 Schema 中 `"items"` 为 `{"type": "string", "minLength": 1, "maxLength": 2}`
+- 实际：`x tools` 输出 `"items": {"type": "string"}`，不含 `minLength`/`maxLength`，导致宿主按 Schema 校验时放行超长列表元素
+- 复现：`cargo test -p tester_a --test m5_tools_a m5_f_a_008_list_element_refinement_in_schema`
+- 状态：已修复
+
+## F-A-009　`x lower` 将浮点一元负号（如 `return -1.0`、`-1.0 / 0.0`）错误降级为 `fconst.f64 0.0`
+
+- 用例：`tests/tester_a/tests/m5_tools_a.rs`（`m5_f_a_009_unary_neg_float_lowering`）
+- 范围条目：M5 MA4（在测试非有限浮点数 `-Infinity` 时发现）
+- 依据：`return -1.0` 和 `return -1.0 / 0.0` 是合法的 `F64` 表达式
+- 期望：`return -1.0` 降级出 `-1.0`（或 `fneg`），`return -1.0 / 0.0` 运行时返回 `"-Infinity"`
+- 实际：`x lower` 把 `return -1.0` 直接降级成 `v0 = fconst.f64 0.0; return v0`，把 `return -1.0 / 0.0` 也降级成 `fconst.f64 0.0; return v12`，导致运行时返回 `0.0` 而非 `-1.0` / `"-Infinity"`
+- 复现：`cargo test -p tester_a --test m5_tools_a m5_f_a_009_unary_neg_float_lowering`
+- 状态：已修复
