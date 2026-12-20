@@ -86,6 +86,15 @@ pub(super) fn text(ptr: u64, len: u64) -> Result<String, String> {
     .ok_or_else(|| "无效的 UTF-8 字符串或长度".into())
 }
 
+// std.text 的 String 参数指向两个机器字。先在故障隔离下复制描述符，
+// 再走与其他字符串操作相同的长度、地址和 UTF-8 检查。
+fn string_arg(addr: u64) -> Result<String, String> {
+    let header = guard::copy_in(addr as usize, 16).ok_or("无效的 String 参数地址")?;
+    let ptr = u64::from_le_bytes(header[..8].try_into().unwrap());
+    let len = u64::from_le_bytes(header[8..].try_into().unwrap());
+    text(ptr, len)
+}
+
 impl Call<'_> {
     pub(super) fn owner(&self, id: u64) -> Result<Arc<Heap>, String> {
         match id {
@@ -107,6 +116,25 @@ impl Call<'_> {
         } else {
             self.owner(a[0])?
         };
+        // 标量结果覆盖参数区的第一个字，不在 owner 下分配结果槽。
+        let scalar = match op {
+            "native.text_float_ok" => Some(u64::from(x_native::text_float_ok(&string_arg(a[1])?))),
+            "native.text_float_of" => Some(
+                x_native::text_float_of(&string_arg(a[1])?)
+                    .ok_or("无效的浮点数写法")?
+                    .to_bits(),
+            ),
+            "native.time_now_ns" => Some(x_native::time_now_ns() as u64),
+            "native.time_mono_ns" => Some(x_native::time_mono_ns() as u64),
+            _ => op
+                .strip_prefix("native.math_")
+                .and_then(|name| x_native::math(name, f64::from_bits(a[1]), f64::from_bits(a[2])))
+                .map(f64::to_bits),
+        };
+        if let Some(value) = scalar {
+            a[0] = value;
+            return Ok(());
+        }
         let value = match op {
             "native.fmt_f32" => x_native::fmt_f32(f32::from_bits(a[1] as u32)),
             "native.fmt_f64" => x_native::fmt_f64(f64::from_bits(a[1])),

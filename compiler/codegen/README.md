@@ -65,3 +65,5 @@ v6 扩展表包含一行 FEATURES 和按地址查找的 FUNCTION 行。FEATURES 
 v5 使用 [操作号表](../../runtime/abi/src/v5.rs)及 6 个 64 位字。值按位传递，调用结果写回头两个字。非零分派状态使生成代码立即陷入，宿主根据当前调用区分 `fail` 和 `cancel`。状态码与 XIR 层的 `pay`、`call` 等返回值独立。每次执行 `slot` 都重新清零，包括循环回边。
 
 `native.fmt_f32`、`native.fmt_f64`、`native.str_trim`、`native.str_upper`、`native.str_lower` 委托给 [x_native](../../std/native/src/lib.rs)，字符串由指定主人持有。另兼容手写 perf_tuner.xir 使用的 `std.fmt.f32` 和 `std.text.concat3`。这两个兼容入口返回本次调用的临时值。
+
+[T3 原生函数](../../spec/std.md) 使用同一套适配器。数学、解析小数、时钟的结果按单值 ABI 返回。String 参数传入地址，宿主先读取指针和长度，再复制 UTF-8 文本。旧的双返回值函数仍通过隐含结果区返回。v5 和 v6 共享的新操作号追加在已发布的 v6 等待操作之后，保证旧镜像编号稳定。见 [Calculator](../../runtime/host/demo/calculator.x)。

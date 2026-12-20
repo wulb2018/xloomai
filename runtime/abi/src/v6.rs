@@ -11,6 +11,7 @@ pub const THUNK: u32 = 3;
 pub const STEP_CALL: u32 = 4;
 pub const STEP_BRANCH: u32 = 5;
 pub const STEP_BODY: u32 = 6;
+/// 已发布的 v6 专用区间。保持位置和长度不变。
 pub const EXTRA_OPS: &[&str] = &[
     "hold",
     "hold_end",
@@ -22,21 +23,38 @@ pub const EXTRA_OPS: &[&str] = &[
     "trial_undo.wait",
 ];
 
+/// v5 和 v6 都能使用的扩展。只能向末尾追加，避免移动已有的等待操作号。
+pub const SHARED_OPS: &[&str] = &[
+    "native.math_sqrt",
+    "native.math_exp",
+    "native.math_ln",
+    "native.math_log10",
+    "native.math_sin",
+    "native.math_cos",
+    "native.math_tan",
+    "native.math_abs",
+    "native.math_pow",
+    "native.math_atan2",
+    "native.text_float_ok",
+    "native.text_float_of",
+    "native.time_now_ns",
+    "native.time_mono_ns",
+];
+
 pub fn opcode(name: &str) -> Option<usize> {
     crate::v5::OPS
         .iter()
         .chain(EXTRA_OPS)
+        .chain(SHARED_OPS)
         .position(|n| *n == name)
 }
 pub fn operation(version: u32, n: usize) -> Option<&'static str> {
-    crate::v5::OPS
-        .get(n)
-        .or_else(|| {
-            if version == VERSION {
-                EXTRA_OPS.get(n.checked_sub(crate::v5::OPS.len())?)
-            } else {
-                None
-            }
-        })
-        .copied()
+    if let Some(&op) = crate::v5::OPS.get(n) {
+        return Some(op);
+    }
+    let index = n - crate::v5::OPS.len();
+    if index < EXTRA_OPS.len() {
+        return (version == VERSION).then_some(EXTRA_OPS[index]);
+    }
+    SHARED_OPS.get(index - EXTRA_OPS.len()).copied()
 }

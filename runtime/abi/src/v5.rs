@@ -48,7 +48,7 @@ pub type Step = extern "C" fn(*mut Host, usize) -> i32;
 pub type Entry = extern "C" fn(*mut Host, usize, usize, usize) -> i32;
 pub type Branch = extern "C" fn(*mut Host, usize, u64) -> i32;
 
-/// 下标就是 ABI 操作号，只能向末尾追加。
+/// 初始操作号等于下标。此表已冻结，后续共享操作在 v6::SHARED_OPS 追加。
 pub const OPS: &[&str] = &[
     "state",
     "owner_strand",

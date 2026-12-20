@@ -163,3 +163,16 @@ Copy-Item -LiteralPath target/release/xrt-stress.exe,target/release/xrt-leakprob
 ```
 
 压测和内存探针从可执行文件旁查找 `counter_v1.xs` 和 `bumper.xs`。压测逐轮检查撤销顺序、解除映射、工具表与内存区，并报告进程私有内存的变化。使用 `system` 可对照系统加载器。
+
+## T3 标准库与科学计算器
+
+[Calculator](host/demo/calculator.x) 通过模型工具调用 `std.math`、`std.text` 和 `std.time`。在仓库根目录运行以下 PowerShell 命令。
+
+```powershell
+cargo build -p x -p xhost
+target/debug/x.exe build runtime/host/demo/calculator.x --out target/t3
+$calculator = 'target/t3/calculator.Calculator.xs'
+target/debug/xhost.exe $calculator --call-json '1.parse={"s":"-2.5e-3"}' --call-json '1.values={"x":-1}' --call-json '1.power={"base":2,"exponent":10}' --call-json '1.polar={"x":3,"y":4}'
+```
+
+`parse` 保留 `Result` 里的数值或错误种类。输入负数时 `values` 的平方根和对数按工具协议编码成字符串 `"NaN"`。幂运算返回 1024。极坐标的半径为 5，角度约为 0.9273 弧度。`unix_ms` 是系统时间，`elapsed_ns` 使用进程内共享起点的单调时钟，连续读数可能相同。给构建命令加 `--xir 0.1` 可以运行 ABI v5 版本。

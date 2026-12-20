@@ -1,5 +1,8 @@
-//! XIR 12.3 的原生操作。字符串归属及跨 ABI 读写留给宿主。
+//! XIR 12.3 与标准库的原生操作。字符串归属及跨 ABI 读写留给宿主。
 #![forbid(unsafe_code)]
+
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub fn fmt_f32(x: f32) -> String {
     if x.is_nan() {
@@ -23,4 +26,75 @@ pub fn str_upper(s: &str) -> String {
 }
 pub fn str_lower(s: &str) -> String {
     s.to_lowercase()
+}
+
+/// 二元函数保留 X 参数顺序，atan2 的第一个参数是纵坐标。
+pub fn math(name: &str, first: f64, second: f64) -> Option<f64> {
+    Some(match name {
+        "sqrt" => first.sqrt(),
+        "exp" => first.exp(),
+        "ln" => first.ln(),
+        "log10" => first.log10(),
+        "sin" => first.sin(),
+        "cos" => first.cos(),
+        "tan" => first.tan(),
+        "abs" => first.abs(),
+        "pow" => first.powf(second),
+        "atan2" => first.atan2(second),
+        _ => return None,
+    })
+}
+
+/// std.text 的语法比 Rust 的浮点解析器窄。整数部分、小数点后和指数中都要求有数字。
+pub fn text_float_ok(s: &str) -> bool {
+    if matches!(s, "inf" | "+inf" | "-inf" | "nan") {
+        return true;
+    }
+    fn digits(s: &str) -> Option<&str> {
+        let rest = s.trim_start_matches(|c: char| c.is_ascii_digit());
+        (rest.len() < s.len()).then_some(rest)
+    }
+    fn unsigned(s: &str) -> &str {
+        s.strip_prefix(['+', '-']).unwrap_or(s)
+    }
+    let Some(mut rest) = digits(unsigned(s)) else {
+        return false;
+    };
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let Some(after) = digits(fraction) else {
+            return false;
+        };
+        rest = after;
+    }
+    if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+        return digits(unsigned(exponent)) == Some("");
+    }
+    rest.is_empty()
+}
+
+/// 正常由 parse_float 在 float_ok 成功后调用。独立校验以保护手写 XIR 的调用。
+pub fn text_float_of(s: &str) -> Option<f64> {
+    if !text_float_ok(s) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// 先以宽整数取符号，超出 I64 的系统时刻饱和到相应端点。
+pub fn time_now_ns() -> i64 {
+    let ns = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(t) => t.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    };
+    ns.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
+
+/// 所有运行时实例共用一个进程内起点，系统时间调整不影响间隔。
+pub fn time_mono_ns() -> i64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_nanos()
+        .min(i64::MAX as u128) as i64
 }

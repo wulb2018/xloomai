@@ -166,19 +166,29 @@ pub(super) fn dispatch(
         .collect())
 }
 
-/// 保留 extern 的函数地址和普通多返回约定。原生实现经宿主表进入，不引入 DLL。
+/// 保留 extern 的函数地址，标量直接返回，多返回值写入结果区。原生实现经宿主表进入，不引入 DLL。
 pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId> {
     use MType::*;
-    let args: &[_] = match f.name.as_str() {
-        "std.fmt.f32" => &[F32],
-        "std.text.concat3" => &[Ptr, I64, Ptr, I64, Ptr, I64],
-        "native.fmt_f32" => &[Ptr, F32],
-        "native.fmt_f64" => &[Ptr, F64],
-        "native.str_trim" | "native.str_upper" | "native.str_lower" => &[Ptr, Ptr, I64],
+    let (args, rets): (&[MType], &[MType]) = match f.name.as_str() {
+        "std.fmt.f32" => (&[F32], &[Ptr, I64]),
+        "std.text.concat3" => (&[Ptr, I64, Ptr, I64, Ptr, I64], &[Ptr, I64]),
+        "native.fmt_f32" => (&[Ptr, F32], &[Ptr, I64]),
+        "native.fmt_f64" => (&[Ptr, F64], &[Ptr, I64]),
+        "native.str_trim" | "native.str_upper" | "native.str_lower" => {
+            (&[Ptr, Ptr, I64], &[Ptr, I64])
+        }
+        "native.math_sqrt" | "native.math_exp" | "native.math_ln" | "native.math_log10"
+        | "native.math_sin" | "native.math_cos" | "native.math_tan" | "native.math_abs" => {
+            (&[Ptr, F64], &[F64])
+        }
+        "native.math_pow" | "native.math_atan2" => (&[Ptr, F64, F64], &[F64]),
+        "native.text_float_ok" => (&[Ptr, Ptr], &[I8]),
+        "native.text_float_of" => (&[Ptr, Ptr], &[F64]),
+        "native.time_now_ns" | "native.time_mono_ns" => (&[Ptr], &[I64]),
         _ => bail!("无法链接外部函数 @{}", f.name),
     };
     ensure!(
-        f.params == args && f.rets == [Ptr, I64],
+        f.params == args && f.rets == rets,
         "原生函数 @{} 签名不匹配",
         f.name
     );
@@ -195,11 +205,17 @@ pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId>
     b.append_block_params_for_function_params(start);
     b.switch_to_block(start);
     let p = b.block_params(start).to_vec();
-    let ret = dispatch(module, &mut b, p[0], &f.name, &p[2..], &f.rets)?;
-    for (i, v) in ret.into_iter().enumerate() {
-        b.ins().store(MemFlags::new(), v, p[1], i as i32 * 8);
+    let multi = rets.len() > 1;
+    let operands = &p[1 + usize::from(multi)..];
+    let ret = dispatch(module, &mut b, p[0], &f.name, operands, rets)?;
+    if multi {
+        for (i, v) in ret.into_iter().enumerate() {
+            b.ins().store(MemFlags::new(), v, p[1], i as i32 * 8);
+        }
+        b.ins().return_(&[]);
+    } else {
+        b.ins().return_(&ret);
     }
-    b.ins().return_(&[]);
     b.seal_all_blocks();
     b.finalize();
     module.define_function(id, &mut ctx)?;
