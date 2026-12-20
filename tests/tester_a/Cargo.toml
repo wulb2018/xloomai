@@ -10,6 +10,7 @@ x_syntax = { path = "../../compiler/syntax" }
 x_sema = { path = "../../compiler/sema" }
 x_xir = { path = "../../compiler/xir" }
 x_lower = { path = "../../compiler/lower" }
+x_pack = { path = "../../compiler/pack" }
 x_abi = { path = "../../runtime/abi" }
 x_execution = { path = "../../runtime/execution" }
 
