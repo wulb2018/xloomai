@@ -416,6 +416,11 @@ impl Parser {
             Tok::Kw(Kw::Distinct) => ItemKind::Distinct(self.distinct()?),
             Tok::Kw(Kw::Membrane) => ItemKind::Membrane(self.membrane()?),
             Tok::Kw(Kw::Fn) => ItemKind::Fn(self.fn_decl()?),
+            // `native fn`：上下文词 native，后面紧跟 fn（std.md 第 1 节）。
+            Tok::Ident(w) if w == "native" && *self.peek_n(1) == Tok::Kw(Kw::Fn) => {
+                self.bump();
+                ItemKind::Fn(self.native_fn()?)
+            }
             Tok::Kw(Kw::Act) => ItemKind::Act(self.act_decl()?),
             Tok::Kw(Kw::Const) => ItemKind::Const(self.const_decl(false)?),
             Tok::Kw(Kw::Test) => {
@@ -913,7 +918,24 @@ impl Parser {
         let owner = self.fn_owner()?;
         let sig = self.fn_sig_rest()?;
         let body = self.block()?;
-        Ok(FnDecl { owner, sig, body })
+        Ok(FnDecl { owner, sig, native: false, body })
+    }
+
+    /// `native fn 名字(参数) -> 类型`：只有签名，没有函数体。
+    fn native_fn(&mut self) -> PResult<FnDecl> {
+        let pos = self.pos();
+        self.bump();
+        let owner = self.fn_owner()?;
+        if owner.is_some() {
+            self.error(Diag::new("X0020", pos.line, pos.col, "`native fn` 不能是方法或类型上的函数").hint("写成普通函数：native fn 名字(参数) -> 类型"));
+        }
+        let sig = self.fn_sig_rest()?;
+        if *self.peek() == Tok::P(P::LBrace) {
+            let b = self.pos();
+            self.error(Diag::new("X0020", b.line, b.col, "`native fn` 没有函数体").hint("函数体由标准库的原生部分提供；要用 X 写就去掉 native"));
+            self.block()?;
+        }
+        Ok(FnDecl { owner, sig, native: true, body: Block { stmts: Vec::new(), pos } })
     }
 
     fn test_decl(&mut self) -> PResult<TestDecl> {

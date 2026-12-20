@@ -238,7 +238,14 @@ pub enum UseTarget {
 /// `use` 的模块路径指向哪里；找不到时为 `None`（spec/modules.md 2.1）。
 fn use_target(w: &World, m: ModId, segs: &[&str]) -> Option<UseTarget> {
     if segs[0] == "std" {
-        return (segs.len() == 2 && prelude::STD_MODULES.contains(&segs[1])).then_some(UseTarget::Std);
+        if segs.len() != 2 {
+            return None;
+        }
+        // 写成了的模块照常检查；还没写的仍然不检查（std.md 第 1 节）。
+        if let Some(&sm) = w.std_mods.get(segs[1]) {
+            return Some(UseTarget::Module(sm));
+        }
+        return prelude::STD_MODULES.contains(&segs[1]).then_some(UseTarget::Std);
     }
     let pk = &w.packages[w.modules[m].pkg?];
     let rest: Vec<String> = segs[1..].iter().map(|s| s.to_string()).collect();

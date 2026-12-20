@@ -196,6 +196,8 @@ pub struct FnDecl {
     /// 方法的接收者，或类型上的函数所属的类型；普通函数为 `None`。
     pub owner: Option<FnOwner>,
     pub sig: FnSig,
+    /// `native fn`：没有函数体，由标准库的原生部分实现（spec/std.md 第 1 节）。这时 `body` 是空块。
+    pub native: bool,
     pub body: Block,
 }
 

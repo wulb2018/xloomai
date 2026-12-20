@@ -74,9 +74,7 @@ use std.collections as coll     // 引入后改叫 coll
 
 ### 2.2　标准库
 
-标准库在排期表 T3 写成之前，编译器只认下面这些模块，并且**暂不检查**通过它们使用的名字（例如 `text.join` 不检查 `join` 是否存在）：
-
-`std.text`、`std.collections`、`std.math`、`std.fs`、`std.time`、`std.json`
+标准库见 [std.md](std.md)。`std.text`、`std.collections`、`std.math`、`std.time` 已经写成，通过它们使用的名字和别的模块一样检查（要存在、要是 `pub`）。`std.fs`、`std.json` 还没有写，`use` 它们不报错，但**暂不检查**通过它们使用的名字。
 
 `use` 其他 `std.` 开头的模块报 `X0160`。
 

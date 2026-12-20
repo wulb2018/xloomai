@@ -720,6 +720,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 if is_act {
                     return self.do_item_act(file, item, targs, args, ty);
                 }
+                let native = matches!(self.cx.w.files[file].ast.as_ref().map(|a| &a.items[item].kind), Some(x_syntax::ast::ItemKind::Fn(fd)) if fd.native);
+                if native {
+                    return self.native_call(file, item, args, ty);
+                }
                 let job = Job::Item { file, item, targs };
                 let recv = match &callee.kind {
                     ExprKind::Field { base, .. } if !self.cx.typed.refs.contains_key(&key(callee.as_ref())) && self.is_method_call(file, item) => {
@@ -782,8 +786,58 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     ExprKind::Name(n) => format!("`{n}`"),
                     _ => "这个调用".into(),
                 };
-                self.unsupported(e.pos, &format!("调用标准库函数 {what}（标准库还没有实现，排期 T3）"), ty)
+                self.unsupported(e.pos, &format!("调用标准库函数 {what}（这个标准库模块还没有写，std.md 第 1 节）"), ty)
             }
+        }
+    }
+
+    /// 调用标准库的 `native fn`（spec/std.md 第 2 节）：只换个类型的几个由降级直接生成，其余是 `extern func @native.模块_函数`，
+    /// 参数是 `owner`、（结果在内存里时）结果槽、各个参数（按普通函数的约定）。
+    fn native_call(&mut self, file: usize, item: usize, args: &[Arg], ty: &Ty) -> V {
+        let w = self.cx.w;
+        let module = &w.modules[w.files[file].module].name;
+        let short = module.strip_prefix("std.").unwrap_or(module).to_string();
+        let Some(x_syntax::ast::ItemKind::Fn(fd)) = w.files[file].ast.as_ref().map(|a| &a.items[item].kind) else { return self.dummy(ty) };
+        let fname = fd.sig.name.name.clone();
+        let sig = self.cx.tys.q.item_sig(file, item);
+        let mut vals = Vec::new();
+        for (k, (_, pt)) in sig.params.iter().enumerate() {
+            let v = match arg_for(args, &sig.params, k) {
+                Some(a) => self.expr_to(a, pt),
+                None => self.dummy(pt),
+            };
+            vals.push(v);
+        }
+        // 机器表示相同的换类型：Duration 与 I64 都是 i64，Char 与 U32 都是 i32。
+        if matches!((short.as_str(), fname.as_str()), ("time", "from_ns" | "to_ns") | ("text", "code" | "char_of")) {
+            return match vals.into_iter().next() {
+                Some(v) => V::fresh(v.v),
+                None => self.dummy(ty),
+            };
+        }
+        let name = format!("native.{short}_{fname}");
+        let abi = self.abi(&sig);
+        let mut params = vec![MType::Ptr];
+        params.extend(abi.params.iter().copied());
+        self.cx.extern_(&name, &params, &abi.rets);
+        let o = self.owner();
+        let mut call_args = vec![o];
+        let out = if abi.out {
+            let lay = self.cx.tys.info(ty).lay;
+            let s = self.b.slot(lay.size, lay.align);
+            call_args.push(s);
+            Some(s)
+        } else {
+            None
+        };
+        for (v, (_, pt)) in vals.into_iter().zip(sig.params.iter()) {
+            self.push_arg(v, pt, false, &mut call_args);
+        }
+        let r = self.b.call(&name, &call_args, &abi.rets);
+        match (out, r.first()) {
+            (Some(s), _) => V::fresh(Val::M(s)),
+            (None, Some(&x)) => V::fresh(Val::S(x)),
+            (None, None) => V::z(),
         }
     }
 

@@ -61,6 +61,8 @@ pub struct World {
     loading: Vec<PathBuf>,
     /// `x build` 事先解析好的依赖图：根包的目录 → 解析结果（`x_pack::resolve`）。
     pub resolved: HashMap<PathBuf, Rc<x_pack::Resolution>>,
+    /// 读入了的标准库模块：`text` → 模块（spec/std.md 第 1 节）。
+    pub std_mods: HashMap<String, ModId>,
     /// 正在读入的根包和它的依赖图。没有事先解析时，遇到第一个 git 依赖才去读锁文件（不联网、不改锁）。
     cur_root: PathBuf,
     cur_res: Option<Result<Rc<x_pack::Resolution>, String>>,
@@ -118,6 +120,7 @@ impl World {
             file_by_path: HashMap::new(),
             loading: Vec::new(),
             resolved: HashMap::new(),
+            std_mods: HashMap::new(),
             cur_root: PathBuf::new(),
             cur_res: None,
         }
@@ -159,26 +162,66 @@ impl World {
 
     fn add_file(&mut self, abs: PathBuf, module: ModId) -> FileId {
         let disp = self.disp(&abs);
+        let src = match std::fs::read(&abs) {
+            Err(e) => Err(format!("{disp}: 无法读取：{e}")),
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("{disp}: 不是有效的 UTF-8 文本")),
+        };
+        self.add_source(abs, disp, src, module)
+    }
+
+    fn add_source(&mut self, abs: PathBuf, disp: String, src: Result<String, String>, module: ModId) -> FileId {
         let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let test = x_syntax::is_test_file(&name);
         let mut file =
             SrcFile { path: abs.clone(), disp, test, ast: None, diags: Vec::new(), syntax_errors: false, io_error: None, module };
-        match std::fs::read(&abs) {
-            Err(e) => file.io_error = Some(format!("{}: 无法读取：{e}", file.disp)),
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Err(_) => file.io_error = Some(format!("{}: 不是有效的 UTF-8 文本", file.disp)),
-                Ok(src) => {
-                    let parsed = x_syntax::parse_source_as(&src, test);
-                    file.syntax_errors = !parsed.diags.is_empty();
-                    file.diags = parsed.diags;
-                    file.ast = parsed.file;
-                }
-            },
+        match src {
+            Err(e) => file.io_error = Some(e),
+            Ok(src) => {
+                let parsed = x_syntax::parse_source_as(&src, test);
+                file.syntax_errors = !parsed.diags.is_empty();
+                file.diags = parsed.diags;
+                file.ast = parsed.file;
+            }
         }
         let id = self.files.len();
         self.files.push(file);
         self.file_by_path.insert(abs, id);
         id
+    }
+
+    /// 读入用到的标准库模块（`use std.名字`，名字在 [`crate::stdlib::SOURCES`] 里），包括标准库模块自己用到的。
+    pub fn load_std(&mut self) {
+        let mut i = 0;
+        while i < self.files.len() {
+            let wanted: Vec<String> = match &self.files[i].ast {
+                Some(ast) => ast
+                    .uses
+                    .iter()
+                    .filter_map(|u| match u.path.as_slice() {
+                        [a, b] if a.name == "std" => Some(b.name.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            for name in wanted {
+                if self.std_mods.contains_key(&name) {
+                    continue;
+                }
+                let Some(src) = crate::stdlib::source(&name) else { continue };
+                let m = self.modules.len();
+                self.modules.push(Module { name: format!("std.{name}"), pkg: None, files: Vec::new() });
+                let f = self.add_source(crate::stdlib::path(&name), format!("std/{name}.x"), Ok(src.to_string()), m);
+                self.modules[m].files.push(f);
+                self.std_mods.insert(name, m);
+            }
+            i += 1;
+        }
+    }
+
+    /// 这个模块是不是标准库里用 X 写的模块。
+    pub fn is_std(&self, m: ModId) -> bool {
+        self.std_mods.values().any(|&x| x == m)
     }
 
     /// 读入一个不在任何包里的文件，它自己是一个模块。

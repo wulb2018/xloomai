@@ -9,6 +9,7 @@ pub mod pack;
 pub mod prelude;
 pub mod resolve;
 pub mod stale;
+pub mod stdlib;
 pub mod ty;
 pub mod typed;
 pub mod waits;
@@ -146,6 +147,7 @@ fn load_program_at(paths: &[&str], level: Level, resolve: Option<x_pack::Options
         }
     }
 
+    w.load_std();
     let (tables, typed) = analyze(&mut w, level);
 
     let selected = |path: &Path| explicit.contains(path) || dirs.iter().any(|d| path.starts_with(d));
@@ -155,6 +157,13 @@ fn load_program_at(paths: &[&str], level: Level, resolve: Option<x_pack::Options
     let mut io_errors = Vec::new();
     let mut touched: BTreeSet<PkgId> = BTreeSet::new();
     for f in &w.files {
+        // 标准库自己的错误是编译器的 bug，总是报出来。
+        if w.is_std(f.module) {
+            for d in &f.diags {
+                diags.push(FileDiag { path: f.path.clone(), file: f.disp.clone(), diag: d.clone() });
+            }
+            continue;
+        }
         if !selected(&f.path) {
             continue;
         }

@@ -56,3 +56,5 @@
 ## 答疑
 
 （开发者在这里回复对用例的异议。）
+
+**2026-12-20，Claude：测试员 B 的 `m2t/t02-infer/016-std-unchecked.x` 要改。** T3 写成了 `std.text`，参数和结果按签名检查（types.md 1.5）：`text.parse_int` 返回 `Result[I64, NumErr]`，赋给 `I64` 报 X0320。"不检查"现在只对还没写的 `std.fs`、`std.json` 成立，可以改用 `fs.read(...)` 测这条；或者把这个用例改成期望 X0320。

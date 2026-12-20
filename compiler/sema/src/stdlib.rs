@@ -1,0 +1,37 @@
+//! 标准库里用 X 写的部分（spec/std.md 第 1 节）：源码在仓库的 `std/x/`，编进编译器，不用另外安装。
+
+/// 已经写成的标准库模块：`std.名字` → 源码。
+pub const SOURCES: &[(&str, &str)] = &[
+    ("collections", include_str!("../../../std/x/collections.x")),
+    ("math", include_str!("../../../std/x/math.x")),
+    ("text", include_str!("../../../std/x/text.x")),
+    ("time", include_str!("../../../std/x/time.x")),
+];
+
+pub fn source(name: &str) -> Option<&'static str> {
+    SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
+/// 标准库文件在 `World` 里的路径：不是磁盘上的路径，不会被 `x check <目录>` 选中。
+pub fn path(name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("<std>/{name}.x"))
+}
+
+#[cfg(test)]
+mod tests {
+    /// 标准库的每个模块都能读入，并且自身没有任何诊断（有的话 `x check` 也会报出来，见 lib.rs）。
+    #[test]
+    fn std_sources_are_clean() {
+        let dir = std::env::temp_dir().join(format!("x_std_clean_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("all.x");
+        let uses: String = super::SOURCES.iter().map(|(n, _)| format!("use std.{n}\n")).collect();
+        std::fs::write(&file, uses).unwrap();
+        let report = crate::check_paths(&[file.to_str().unwrap()]).unwrap();
+        let in_std: Vec<String> = report.diags.iter().filter(|d| d.file.starts_with("std/")).map(|d| format!("{}: {:?}", d.file, d.diag)).collect();
+        assert!(in_std.is_empty(), "标准库有诊断：{in_std:#?}");
+        // 用户文件只有"引入了却没有用到"。
+        assert!(report.diags.iter().all(|d| d.diag.code == "X0162"), "{:#?}", report.diags.iter().map(|d| &d.diag).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

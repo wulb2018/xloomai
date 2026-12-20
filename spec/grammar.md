@@ -92,6 +92,7 @@ within
 |---|---|
 | `field` `at` `read` `write` `layered` `shared` | 膜（5.7） |
 | `len` | 范围类型（5.10） |
+| `native` | 标准库里的 `native fn`（[std.md](std.md) 第 1 节） |
 | `quiet` | `fire ... after quiet`（6.4） |
 | `none` | `fire ... compensate none`（6.4） |
 | `replace` `with` `retire` `insert` | `reweave` 块（6.4） |

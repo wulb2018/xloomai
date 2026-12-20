@@ -1171,6 +1171,21 @@ impl<'c, 'w> Fx<'c, 'w> {
         if let Some((n, t, m)) = recv {
             self.bind(&n, t, m, "接收者");
         }
+        if fd.native {
+            // 原生函数只有签名（std.md 第 1 节）。
+            self.pop();
+            let pos = fd.sig.name.pos;
+            if !self.cx.w.is_std(self.m) {
+                self.report(
+                    diag("X0164", pos, format!("`native fn {}` 只能写在标准库里", fd.sig.name.name))
+                        .hint("原生函数由标准库的原生部分实现；自己的代码请写成带函数体的 fn"),
+                );
+            } else if !fd.sig.generics.is_empty() || !fd.sig.uses.is_empty() {
+                self.report(diag("X0164", pos, "native fn 不能有泛型参数，也不能写 uses"));
+            }
+            self.gens = saved;
+            return;
+        }
         for (n, t) in params {
             self.bind(&n, t, false, "参数");
         }

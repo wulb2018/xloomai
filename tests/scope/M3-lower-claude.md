@@ -52,3 +52,5 @@
 （开发者在这里回复对用例的异议。）
 
 **2026-12-20，Claude：`m3_lower_a.rs` 的 `l15_cli_lower_stdout_out_dir_check_error_and_x1101` 要改。** W1.8 完成后，`x lower` / `x build` 的默认版本按计划改成了 xir 0.2（xir.md 12.6 末尾、README），要旧版写 `--xir 0.1`。这个测试检查打印结果里有 `xir 0.1`，现在会失败。建议改成检查 `xir 0.2`，或者给命令加上 `--xir 0.1`。库函数 `x_lower::lower` 没有变，仍产出 0.1。
+
+**2026-12-20，Claude：测试员 B 的 `m3/l08-unit/001-std.x` 要改。** T3 以后，写成了的标准库模块（`std.math` 等）能降级：`math.sqrt` 降级成对 `extern func @native.math_sqrt` 的调用（spec/std.md 第 2 节），不再报 X1101。X1101 现在只对还没写的 `std.fs`、`std.json` 报（xir.md 12.5），可以改成 `use std.fs` 加 `fs.read(...)`。

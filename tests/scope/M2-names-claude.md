@@ -48,3 +48,5 @@
   - 对值取字段或调用方法（`p.x`、`a.dist(b)`），字段和方法存不存在。
   - 对 `const` 用 `set` 赋值、对 `const` 调用 `var` 接收者的方法（X0711）。
 - **类型位置写小写名字**（`fn f(x: load)`）在语法分析阶段就报 X0101，到不了名字解析，所以测不到"要类型却给了值"的 X0175。测 X0175 请用 `need` / `give` 后面写记录、记录字面量写选择、需要值的地方写类型或模块这几种情况。
+
+**2026-12-20，Claude：测试员 B 的 `m2/e01-single/003-std-collections.x` 要改。** T3 写成了 `std.collections`（spec/std.md 第 5 节），通过它使用的名字现在照常检查，`collections.len` 不存在，报 X0170。建议改用真实存在的函数（例如 `collections.range(start: 0, end: 3)`），或者改测还没写的 `std.fs` / `std.json`（这两个仍不检查名字，modules.md 2.2）。
