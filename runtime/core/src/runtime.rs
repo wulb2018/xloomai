@@ -128,7 +128,7 @@ pub enum Event {
         name: String,
         detail: String,
     },
-    /// `unmapped`：镜像是否确认已解除映射；None 表示镜像被热替换暂时保留。
+    /// 事务提交时报告实际解除映射的结果。None 仅表示回滚时重新使用旧镜像。
     Removed {
         id: StrandId,
         name: String,
@@ -205,12 +205,25 @@ struct Inner {
 /// （退役全部新成员，等它们拆完，再把旧镜像重新插入）。
 struct Txn {
     members: Vec<StrandId>,
-    fallbacks: Vec<(Image, Header, Arc<Plan>)>,
+    fallbacks: Vec<(StrandId, Image, Header, Arc<Plan>)>,
     rolling_back: bool,
 }
 
 // 旧镜像只在编排线程上关闭或重新插入。
 unsafe impl Send for Txn {}
+
+impl Txn {
+    fn close_old(mut self, events: &mut Vec<Event>) -> Vec<StrandId> {
+        for (id, lib, header, _) in self.fallbacks.drain(..) {
+            events.push(Event::Removed {
+                id,
+                name: header.name,
+                unmapped: Some(lib.close()),
+            });
+        }
+        self.members
+    }
+}
 
 /// 事务里的一项变更。
 pub enum Change<'a> {
@@ -342,7 +355,7 @@ impl Inner {
             let mut absent = removed.clone();
             absent.extend(&txn.members);
             let mut restored = new.to_vec();
-            restored.extend(txn.fallbacks.iter().map(|(_, h, plan)| h.node(plan)));
+            restored.extend(txn.fallbacks.iter().map(|(_, _, h, plan)| h.node(plan)));
             self.admit_final(&restored, &absent)?;
         }
         Ok(())
@@ -667,7 +680,9 @@ impl Runtime {
         {
             let mut inner = self.st();
             // 终止尚未提交的换线，避免拆出过程中重新织入旧版本。
-            inner.txns.clear();
+            for txn in std::mem::take(&mut inner.txns) {
+                txn.close_old(&mut inner.events);
+            }
             for strand in inner.strands.values_mut() {
                 strand.retired = true;
             }
@@ -773,7 +788,7 @@ impl Runtime {
                         needs: f.needs.clone(),
                         gives: f.gives.clone(),
                     };
-                    fallbacks.push((lib, old, f.plan.clone()));
+                    fallbacks.push((*id, lib, old, f.plan.clone()));
                 }
             }
         }
@@ -844,7 +859,12 @@ impl Runtime {
                     let t = inner.txns.remove(i);
                     inner.events.push(Event::RolledBack { members: t.members });
                     drop(inner);
-                    for (lib, header, plan) in t.fallbacks {
+                    for (id, lib, header, plan) in t.fallbacks {
+                        self.st().events.push(Event::Removed {
+                            id,
+                            name: header.name.clone(),
+                            unmapped: None,
+                        });
                         if let Err(msg) = self.insert_lib(lib, plan) {
                             self.st().events.push(Event::Log {
                                 id: 0,
@@ -866,10 +886,8 @@ impl Runtime {
                 .any(|m| matches!(state(m), None | Some(State::Failed)));
             if all_active {
                 let t = inner.txns.remove(i);
-                inner.events.push(Event::Committed { members: t.members });
-                for (lib, _, _) in t.fallbacks {
-                    lib.close();
-                }
+                let members = t.close_old(&mut inner.events);
+                inner.events.push(Event::Committed { members });
                 changed = true;
             } else if any_loading && !failed {
                 i += 1;
@@ -968,12 +986,14 @@ impl Runtime {
                 Some(Step::Remove(id)) => {
                     let mut inner = self.st();
                     let f = inner.strands.remove(&id).unwrap();
-                    let unmapped = f.lib.map(|lib| lib.close());
-                    inner.events.push(Event::Removed {
-                        id,
-                        name: f.name,
-                        unmapped,
-                    });
+                    // 被事务接管的旧镜像直到提交或回滚才知道能否解除映射。
+                    if let Some(lib) = f.lib {
+                        inner.events.push(Event::Removed {
+                            id,
+                            name: f.name,
+                            unmapped: Some(lib.close()),
+                        });
+                    }
                 }
             }
         }
