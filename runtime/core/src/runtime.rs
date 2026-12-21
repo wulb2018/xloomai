@@ -197,6 +197,7 @@ struct Strand {
 unsafe impl Send for Strand {}
 
 struct Inner {
+    clock: x_execution::scheduler::Clock,
     strands: BTreeMap<StrandId, Strand>,
     next_id: StrandId,
     events: Vec<Event>,
@@ -564,6 +565,7 @@ impl Header {
 ///   所以并行执行等价于某个串行顺序；
 /// - 工具调用、草稿提交、唤醒本来就可以来自任何线程。
 pub struct Runtime {
+    clock: x_execution::scheduler::Clock,
     membranes: membrane::Registry,
     inner: Arc<Mutex<Inner>>,
     orch: OrchLock,
@@ -590,10 +592,26 @@ impl Runtime {
     }
 
     pub fn with_loader(loader: LoaderKind) -> Result<Runtime, String> {
+        Self::with_clock(loader, Default::default())
+    }
+
+    /// 每个测试独立的虚拟时钟与就绪队列，仅运行受信任的 v6 镜像。
+    pub fn for_test() -> Result<Runtime, String> {
+        Self::with_clock(
+            LoaderKind::Mapped,
+            x_execution::scheduler::Clock::virtual_time(),
+        )
+    }
+
+    fn with_clock(
+        loader: LoaderKind,
+        clock: x_execution::scheduler::Clock,
+    ) -> Result<Runtime, String> {
         let tools = Arc::new(ToolTable::default());
         let wakeups = Arc::new(Wakeups::default());
         let runtime_no = wake::register(&wakeups);
         Ok(Runtime {
+            clock: clock.clone(),
             membranes: membrane::Registry::default(),
             wakeups,
             runtime_no,
@@ -604,6 +622,7 @@ impl Runtime {
             orch: OrchLock::default(),
             loader,
             inner: Arc::new(Mutex::new(Inner {
+                clock,
                 strands: BTreeMap::new(),
                 next_id: 1,
                 events: Vec::new(),
@@ -1082,7 +1101,7 @@ impl Runtime {
             };
             match inv {
                 Inverse::Host { scope, effects } => {
-                    drop(effects);
+                    self.clock.block_on(effects.unwind());
                     if let Some(index) = scope {
                         self.finish_exit(id, index);
                     }
@@ -1199,7 +1218,11 @@ impl Runtime {
     }
 
     fn workers(&self) -> usize {
-        self.parallelism.load(Ordering::Relaxed).max(1)
+        if self.clock.is_virtual() {
+            1
+        } else {
+            self.parallelism.load(Ordering::Relaxed).max(1)
+        }
     }
 
     /// 设置并行激活用的最多线程数（默认为 CPU 逻辑核数；1 表示全部在编排线程上串行执行）。
@@ -1331,7 +1354,14 @@ impl Runtime {
             if now >= deadline {
                 return false;
             }
-            self.wakeups.wait(deadline - now);
+            // 父进程限时仍按真实时间。只有完全没有就绪任务才推进测试时钟。
+            if self.clock.is_virtual() {
+                if !self.clock.tick() {
+                    return false;
+                }
+            } else {
+                self.wakeups.wait(deadline - now);
+            }
         }
     }
 

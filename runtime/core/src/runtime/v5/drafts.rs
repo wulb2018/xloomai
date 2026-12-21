@@ -6,7 +6,7 @@ pub(super) type Store = Arc<Mutex<HashMap<u64, Saved>>>;
 pub(super) struct Saved {
     output: ToolOutput,
     inputs: Vec<Box<[u8]>>,
-    _timer: Option<scheduler::Timer>,
+    _timer: Option<scheduler::Alarm>,
 }
 struct Key {
     id: u64,
@@ -23,6 +23,7 @@ impl Wake for Key {
     }
 }
 pub struct StoredDraft {
+    clock: scheduler::Clock,
     key: Arc<Key>,
     deadline: Option<Instant>,
 }
@@ -36,7 +37,7 @@ impl StoredDraft {
         self.key.id
     }
     pub fn valid(&self) -> bool {
-        self.deadline.is_none_or(|end| Instant::now() < end)
+        self.deadline.is_none_or(|end| self.clock.instant() < end)
             && self.key.store.upgrade().is_some_and(|s| {
                 s.lock()
                     .unwrap()
@@ -48,7 +49,7 @@ impl StoredDraft {
     /// 原生层提交入口，模型层另以不可复制的许可封装。
     pub fn apply(self, rt: &Runtime) -> Result<(), String> {
         let saved = self.key.take().ok_or("草稿已释放或已换代")?;
-        if self.deadline.is_some_and(|end| Instant::now() >= end) {
+        if self.deadline.is_some_and(|end| self.clock.instant() >= end) {
             return Err("草稿已过期".into());
         }
         let result = rt.apply_v5(saved.output);
@@ -78,10 +79,10 @@ impl Runtime {
             store: Arc::downgrade(store),
         });
         let deadline = timeout
-            .map(|d| Instant::now().checked_add(d).ok_or("草稿有效期过长"))
+            .map(|d| self.clock.instant().checked_add(d).ok_or("草稿有效期过长"))
             .transpose()?;
         let mut drafts = store.lock().unwrap();
-        let timer = deadline.map(|at| scheduler::notify_at(at, Waker::from(key.clone())));
+        let timer = deadline.map(|at| self.clock.notify_at(at, Waker::from(key.clone())));
         drafts.insert(
             key.id,
             Saved {
@@ -90,6 +91,10 @@ impl Runtime {
                 _timer: timer,
             },
         );
-        Ok(StoredDraft { key, deadline })
+        Ok(StoredDraft {
+            clock: self.clock.clone(),
+            key,
+            deadline,
+        })
     }
 }

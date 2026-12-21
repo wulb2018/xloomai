@@ -254,7 +254,8 @@ impl Call<'_> {
                                 chain
                                     .wait(
                                         retain,
-                                        self.stop.until(scheduler::sleep(Duration::from_nanos(x))),
+                                        self.stop
+                                            .until(self.vm.clock.sleep(Duration::from_nanos(x))),
                                     )
                                     .await
                                     .is_none()
@@ -337,7 +338,7 @@ impl Call<'_> {
         let mut sub = self.child(self.vm.clone());
         let limit = Arc::new(Limit {
             stop: sub.stop.clone(),
-            budget: Budget::new(u64::try_from(tokens).ok(), timeout),
+            budget: Budget::with_clock(self.vm.clock.clone(), u64::try_from(tokens).ok(), timeout),
             exceeded: AtomicBool::new(false),
         });
         sub.inherited = retain;
@@ -348,7 +349,7 @@ impl Call<'_> {
         let stop = sub.stop.clone();
         let result = {
             let mut run = sub.drive(pc, Args::Step(env), chain);
-            let mut alarm = std::pin::pin!(scheduler::sleep(timeout.unwrap_or_default()));
+            let mut alarm = std::pin::pin!(self.vm.clock.sleep(timeout.unwrap_or_default()));
             poll_fn(|cx| {
                 if timeout.is_some() && !stop.stopped() && alarm.as_mut().poll(cx).is_ready() {
                     limit.exceeded.store(true, Ordering::Release);
@@ -413,7 +414,7 @@ impl Call<'_> {
             let group = ledger.clone();
             let first = error.clone();
             let index = next.clone();
-            jobs.push(scheduler::spawn(async move {
+            jobs.push(self.vm.clock.spawn(async move {
                 while !stop.stopped() {
                     let i = index.fetch_add(1, Ordering::Relaxed);
                     if i >= n {
@@ -471,6 +472,7 @@ impl Call<'_> {
 
 // 编排线程只轮询完成通知。取消时先收回所有引用帧的子激活。
 pub(crate) struct ScopeJob {
+    clock: scheduler::Clock,
     stop: Stop,
     job: Option<scheduler::Job<Result<Effects, String>>>,
 }
@@ -478,7 +480,8 @@ impl ScopeJob {
     pub(super) fn new(vm: Vm, pc: usize, frame: usize, during_heap: Option<Arc<Heap>>) -> Self {
         let stop = Stop::default();
         let child = stop.clone();
-        let job = scheduler::start(async move {
+        let clock = vm.clock.clone();
+        let job = clock.start(async move {
             let mut call = Call::new(vm);
             call.stop = child.clone();
             let queue = call.vm.st().strands[&call.vm.id].calls.clone();
@@ -507,6 +510,7 @@ impl ScopeJob {
         });
         Self {
             stop,
+            clock,
             job: Some(job),
         }
     }
@@ -523,11 +527,11 @@ impl Drop for ScopeJob {
     fn drop(&mut self) {
         if let Some(job) = self.job.take() {
             self.stop.cancel();
-            drop(scheduler::block_on(job))
+            drop(self.clock.block_on(job))
         }
     }
 }
-struct Token(u64);
+pub(super) struct Token(pub(super) u64);
 impl Wake for Token {
     fn wake(self: Arc<Self>) {
         wake::wake(self.0)

@@ -124,8 +124,8 @@ impl Call<'_> {
                     .ok_or("无效的浮点数写法")?
                     .to_bits(),
             ),
-            "native.time_now_ns" => Some(x_native::time_now_ns() as u64),
-            "native.time_mono_ns" => Some(x_native::time_mono_ns() as u64),
+            "native.time_now_ns" => Some(self.vm.now_ns() as u64),
+            "native.time_mono_ns" => Some(self.vm.mono_ns() as u64),
             _ => op
                 .strip_prefix("native.math_")
                 .and_then(|name| x_native::math(name, f64::from_bits(a[1]), f64::from_bits(a[2])))

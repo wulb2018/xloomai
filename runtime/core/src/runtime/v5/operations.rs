@@ -56,6 +56,8 @@ impl Call<'_> {
             }
         }
         match op {
+            "now" => a[0] = self.vm.now_ns() as u64,
+            "mono" => a[0] = self.vm.mono_ns() as u64,
             "state" => {
                 a[0] = match self.snapshot {
                     None => self.vm.state as u64,
@@ -108,16 +110,17 @@ impl Call<'_> {
                     return Err("timer 缺少激活令牌".into());
                 }
                 let delay = Duration::from_nanos((x as i64).max(0) as u64);
-                std::thread::Builder::new()
-                    .spawn(move || {
-                        std::thread::sleep(delay);
-                        if let Some(w) = waker {
-                            w.wake()
-                        } else {
-                            wake::wake(token)
-                        }
-                    })
-                    .map_err(|e| e.to_string())?;
+                let waker = waker.unwrap_or_else(|| Waker::from(Arc::new(steps::Token(token))));
+                let now = self.vm.clock.instant();
+                let alarm = self.vm.clock.notify_at(now + delay, waker);
+                let mut st = self.vm.st();
+                let v = st
+                    .strands
+                    .get_mut(&self.vm.id)
+                    .and_then(|s| s.native.as_mut())
+                    .ok_or("定时器的线已拆出")?;
+                v.alarms.retain(|a| a.is_pending());
+                v.alarms.push(alarm);
             }
             "sleep" => {
                 let mut delay = Duration::from_nanos((x as i64).max(0) as u64);
@@ -131,9 +134,9 @@ impl Call<'_> {
                     }
                 }
                 let done = match self.branch {
-                    Some(b) => b.wait(delay),
-                    None => {
-                        std::thread::sleep(delay);
+                    Some(b) if !self.vm.clock.is_virtual() => b.wait(delay),
+                    _ => {
+                        self.vm.clock.block_on(self.vm.clock.sleep(delay));
                         true
                     }
                 };
@@ -231,9 +234,10 @@ impl Call<'_> {
                 .effects
                 .record_async(move || async move { run().await.unwind().await })
         } else {
+            let clock = self.vm.clock.clone();
             self.journal.effects.after_quiet(move || {
-                let effects = scheduler::block_on(run());
-                move || drop(effects)
+                let effects = clock.block_on(run());
+                move || clock.block_on(effects.unwind())
             })
         }
         Ok(())
@@ -247,7 +251,8 @@ impl Call<'_> {
         let mut sub = self.child(self.vm.clone());
         let limit = Arc::new(Limit {
             stop: sub.stop.clone(),
-            budget: Budget::new(
+            budget: Budget::with_clock(
+                self.vm.clock.clone(),
                 u64::try_from(tokens).ok(),
                 u64::try_from(nanos).ok().map(Duration::from_nanos),
             ),
@@ -257,7 +262,10 @@ impl Call<'_> {
         if limit.over() {
             return Ok(1);
         }
-        let result = scheduler::block_on(sub.drive(func, Args::Step(env), &mut Chain::default()));
+        let result =
+            self.vm
+                .clock
+                .block_on(sub.drive(func, Args::Step(env), &mut Chain::default()));
         if !sub.cancelled {
             if let Err(e) = result {
                 return Err(e);
@@ -286,7 +294,7 @@ impl Call<'_> {
         self.vm.check_code(entry)?;
         if self.vm.spec.info.abi_version == v6::VERSION {
             // 同步分支不交还执行权，状态区在整个块期间稳定。
-            return scheduler::block_on(self.group_wait(
+            return self.vm.clock.clone().block_on(self.group_wait(
                 steps::Group {
                     count: n,
                     limit,

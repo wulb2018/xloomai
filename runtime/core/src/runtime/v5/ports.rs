@@ -134,7 +134,11 @@ impl Call<'_> {
                 .as_ref()
                 .is_some_and(|m| m.info.abi_version == v6::VERSION)
         {
-            return scheduler::block_on(self.cross_wait(port, member, args, ret, act));
+            return self
+                .vm
+                .clock
+                .clone()
+                .block_on(self.cross_wait(port, member, args, ret, act));
         }
         let Target {
             ref caller,
@@ -157,7 +161,7 @@ impl Call<'_> {
             sub.temp = self.vm.heap.clone()
         }
         if !matches!(
-            scheduler::block_on(sub.drive(
+            self.vm.clock.clone().block_on(sub.drive(
                 entry,
                 Args::Entry(this, args, ret),
                 &mut Chain::default()

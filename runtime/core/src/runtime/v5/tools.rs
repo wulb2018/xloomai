@@ -56,7 +56,7 @@ impl Runtime {
         let active = queue.activate().map_err(|_| "工具已停用")?;
         let wake = self.wakeups.clone();
         let id = vm.id;
-        let result = scheduler::block_on(scheduler::spawn(async move {
+        let result = self.clock.block_on(self.clock.spawn(async move {
             let mut call = Call::new(vm.clone());
             call.temp = output._temp.clone();
             let stop = call.stop.clone();

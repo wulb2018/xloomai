@@ -8,8 +8,9 @@ use std::time::Duration;
 use x_agent::{Response, Tools};
 use x_runtime::{Event, Runtime, State, StrandId};
 
-const USAGE: &str = "用法：xhost [--wait-ms 毫秒] <线.xs> ... [操作 ...]
+const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
 按出现顺序织入可信的 Windows x64 镜像，编号从 1 开始。操作可以和镜像交错。
+  --virtual-time          用独立的虚拟时钟运行 v6 镜像，禁止访问外部膜
   --tools                 列出当前 ABI v5/v6 工具
   --call 编号.工具[=整数]  调用零参数或单 I64 参数、返回 I64 的普通工具
   --tools-json            列出已激活且工具说明与镜像相符的线
@@ -44,9 +45,12 @@ fn image(path: OsString) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Duration, Vec<Action>), String> {
+fn parse(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<(Duration, bool, Vec<Action>), String> {
     let mut actions = vec![];
     let mut wait = Duration::ZERO;
+    let mut virtual_time = false;
     let mut live = vec![];
     while let Some(arg) = args.next() {
         let mut next = || {
@@ -61,6 +65,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Duration, Vec<Acti
                 .ok_or_else(|| format!("无效或已拆出的线编号 {s}"))
         };
         let action = match arg.to_str() {
+            Some("--virtual-time") if actions.is_empty() && !virtual_time => {
+                virtual_time = true;
+                continue;
+            }
             Some("--wait-ms") if actions.is_empty() => {
                 let ms = next()?
                     .to_string_lossy()
@@ -135,7 +143,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Duration, Vec<Acti
     if live.is_empty() {
         return Err("缺少线镜像".into());
     }
-    Ok((wait, actions))
+    Ok((wait, virtual_time, actions))
 }
 
 fn main() -> ExitCode {
@@ -144,14 +152,14 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let (wait, actions) = match parse(args) {
+    let (wait, virtual_time, actions) = match parse(args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    match run(actions, wait) {
+    match run(actions, wait, virtual_time) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xhost：{e}");
@@ -187,8 +195,12 @@ fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i6
     ))
 }
 
-fn run(actions: Vec<Action>, wait: Duration) -> Result<(), String> {
-    let rt = Runtime::new()?;
+fn run(actions: Vec<Action>, wait: Duration, virtual_time: bool) -> Result<(), String> {
+    let rt = if virtual_time {
+        Runtime::for_test()?
+    } else {
+        Runtime::new()?
+    };
     let mut slots: Vec<Option<(PathBuf, StrandId)>> = Vec::new();
     let mut drafts = std::collections::BTreeMap::new();
     let mut ttl = None;

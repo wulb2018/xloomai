@@ -184,3 +184,17 @@ target/debug/xhost.exe $calculator --call-json '1.parse={"s":"-2.5e-3"}' --call-
 宿主先停调用、等在途、撤销旧效应，再调用旧镜像的 out。快照拥有独立内存。新版本在 weave 前依次调用 in 或 migrate。快照保留到整批异步激活成功。失败时重装旧镜像，先恢复 keep，再执行旧 weave。依赖暂时离开时也保存 keep，重新激活后 var 仍按初始值重建。快照占用包含在 `live_region_bytes` 中。
 
 在同一进程用 `xhost old.xs --call 1.bump=3 --replace 1 new.xs --call 1.get=0` 可观察交接。请以事件中的 Committed 或 RolledBack 判断挂起事务的最终结果。回滚会给重新织入的旧线分配新编号。
+
+## T4 宿主时钟
+
+ABI v6 的 `host.now`、`host.mono` 分别返回 Unix 时间和单调时间的纳秒数。`Runtime::new()` 使用系统时钟。旧镜像里的两个原生时间函数仍可用。
+
+`Runtime::for_test()` 只接收可信的 v6 镜像。每个实例有独立的就绪队列和计时器，从 2000-01-01 00:00:00 UTC 开始，单调时间从零开始。先跑就绪任务，全部挂起后直接推进到最早的到期时间。等待、预算和草稿有效期读同一个时钟。未绑定的膜会被拒绝。该模式用于调试调度和时间，不提供操作系统级隔离。
+
+在仓库根目录运行以下示例。两个并发提醒分别在第 15 分钟和第 60 分钟到期，工具返回 `946688400000`。其中 `--wait-ms` 是宿主在现实中等待激活的上限。省略 `--virtual-time` 会按实际时间等待。
+
+```powershell
+cargo build --offline -p x -p xhost
+target/debug/x build runtime/host/demo/clock.x --out target/clock
+target/debug/xhost --virtual-time --wait-ms 1000 target/clock/clock.Reminder.xs --call 1.now
+```

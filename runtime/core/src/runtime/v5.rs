@@ -27,6 +27,7 @@ pub(super) struct Instance {
     heap: Arc<Heap>,
     owners: Owners,
     drafts: drafts::Store,
+    alarms: Vec<scheduler::Alarm>,
     ports: HashMap<String, Vec<usize>>,
     pub(super) pending: Journal,
     temporary: Option<Arc<Heap>>,
@@ -40,6 +41,7 @@ impl Instance {
             state,
             heap,
             drafts: Default::default(),
+            alarms: vec![],
             ports: HashMap::new(),
             owners: Default::default(),
             pending: Default::default(),
@@ -84,6 +86,7 @@ impl Drop for Journal {
 
 #[derive(Clone)]
 struct Vm {
+    clock: scheduler::Clock,
     inner: Arc<Mutex<Inner>>,
     id: StrandId,
     state: usize,
@@ -92,11 +95,26 @@ struct Vm {
     spec: Arc<Metadata>,
 }
 impl Vm {
+    fn mono_ns(&self) -> i64 {
+        self.clock
+            .elapsed_virtual()
+            .map_or_else(x_native::time_mono_ns, |d| {
+                d.as_nanos().min(i64::MAX as u128) as i64
+            })
+    }
+    fn now_ns(&self) -> i64 {
+        self.clock
+            .elapsed_virtual()
+            .map_or_else(x_native::time_now_ns, |d| {
+                (946_684_800_000_000_000_u128 + d.as_nanos()).min(i64::MAX as u128) as i64
+            })
+    }
     fn get(inner: &Arc<Mutex<Inner>>, id: StrandId) -> Result<Self, String> {
         let st = Locked::new(inner);
         let f = st.strands.get(&id).ok_or("线已拆出")?;
         let v = f.native.as_ref().ok_or("v5 实例未激活")?;
         Ok(Self {
+            clock: st.clock.clone(),
             inner: inner.clone(),
             id,
             state: v.state,

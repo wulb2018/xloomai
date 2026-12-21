@@ -91,6 +91,9 @@ impl Runtime {
         source: Option<&std::path::Path>,
     ) -> Result<Arc<Plan>, String> {
         let version = unsafe { (*desc).abi_version };
+        if self.clock.is_virtual() && version != v6::VERSION {
+            return Err("offline：测试只接受 v6 镜像".into());
+        }
         if version < abi::VERSION || plan.native.is_some() {
             return Ok(plan);
         }
@@ -237,6 +240,13 @@ impl Runtime {
                         }
                         types = Some(unit.types);
                     }
+                    if self.clock.is_virtual()
+                        && !p.fields.iter().chain(&p.inputs).any(|f| f.name() == key)
+                    {
+                        return Err(format!(
+                            "offline：未绑定的膜字段 {key}，拒绝打开真实共享内存"
+                        ));
+                    }
                     let bools = self.membranes.bind(
                         &mut p,
                         types.as_deref().unwrap(),
@@ -347,6 +357,9 @@ impl Runtime {
                 .keys()
                 .any(|k| k.split_once('.').is_some_and(|(p, _)| p == port))
             {
+                if self.clock.is_virtual() {
+                    return Err(format!("offline：拒绝打开真实共享区 {source}"));
+                }
                 m.empty_sources
                     .push(x_membrane::Segment::open(source, false)?);
             }

@@ -11,6 +11,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+mod clock;
+pub use clock::{Alarm, Clock};
 type Work = Pin<Box<dyn Future<Output = ()> + Send>>;
 #[derive(Default)]
 struct Ready {
@@ -43,6 +45,7 @@ fn pool() -> &'static Pool {
 
 thread_local! {static WORKER:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
 struct Task {
+    local: Option<std::sync::Weak<clock::Local>>,
     future: Mutex<Option<Work>>,
     queued: AtomicBool,
     notified: AtomicBool,
@@ -51,6 +54,12 @@ impl Wake for Task {
     fn wake(self: Arc<Self>) {
         self.notified.store(true, Ordering::SeqCst);
         if !self.queued.swap(true, Ordering::SeqCst) {
+            if let Some(local) = &self.local {
+                if let Some(q) = local.upgrade() {
+                    q.enqueue(self)
+                }
+                return;
+            }
             pool().ready.lock().unwrap().tasks.push_back(self);
             pool().changed.notify_one();
         }
@@ -126,15 +135,16 @@ impl<T> Future for Job<T> {
     }
 }
 pub fn spawn<T: Send + 'static>(body: impl Future<Output = T> + Send + 'static) -> Job<T> {
-    schedule(body, false)
+    schedule(body, false, None)
 }
 /// 编排入口先走到第一个真正的等待，避免无等待的织入被误报为挂起。
 pub fn start<T: Send + 'static>(body: impl Future<Output = T> + Send + 'static) -> Job<T> {
-    schedule(body, true)
+    schedule(body, true, None)
 }
 fn schedule<T: Send + 'static>(
     body: impl Future<Output = T> + Send + 'static,
     immediate: bool,
+    local: Option<std::sync::Weak<clock::Local>>,
 ) -> Job<T> {
     let state = Arc::new(Mutex::new(ResultSlot {
         value: None,
@@ -153,6 +163,7 @@ fn schedule<T: Send + 'static>(
         }
     };
     let task = Arc::new(Task {
+        local,
         future: Mutex::new(Some(Box::pin(run))),
         queued: AtomicBool::new(immediate),
         notified: AtomicBool::new(false),

@@ -27,7 +27,7 @@ pub const EXTRA_OPS: &[&str] = &[
     "trial_undo.wait",
 ];
 
-/// v5 和 v6 都能使用的扩展。只能向末尾追加，避免移动已有的等待操作号。
+/// v5 和 v6 都能使用的扩展。此段已冻结，后面的 v6 操作号依赖其长度。
 pub const SHARED_OPS: &[&str] = &[
     "native.math_sqrt",
     "native.math_exp",
@@ -45,11 +45,15 @@ pub const SHARED_OPS: &[&str] = &[
     "native.time_mono_ns",
 ];
 
+/// 仅 v6，追加在 T3 的共享区间之后，避免重排旧镜像的操作号。
+const V6_CLOCK: &[&str] = &["now", "mono"];
+
 pub fn opcode(name: &str) -> Option<usize> {
     crate::v5::OPS
         .iter()
         .chain(EXTRA_OPS)
         .chain(SHARED_OPS)
+        .chain(V6_CLOCK)
         .position(|n| *n == name)
 }
 pub fn operation(version: u32, n: usize) -> Option<&'static str> {
@@ -60,5 +64,12 @@ pub fn operation(version: u32, n: usize) -> Option<&'static str> {
     if index < EXTRA_OPS.len() {
         return (version == VERSION).then_some(EXTRA_OPS[index]);
     }
-    SHARED_OPS.get(index - EXTRA_OPS.len()).copied()
+    let index = index - EXTRA_OPS.len();
+    if index < SHARED_OPS.len() {
+        return Some(SHARED_OPS[index]);
+    }
+    if version != VERSION {
+        return None;
+    }
+    V6_CLOCK.get(index - SHARED_OPS.len()).copied()
 }

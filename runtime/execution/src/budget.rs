@@ -9,6 +9,7 @@ pub enum OverBudget {
 
 /// 单次 pay 的预算。用单调时间计量，允许只限制其中一种资源。
 pub struct Budget {
+    clock: crate::scheduler::Clock,
     start: Instant,
     timeout: Option<Duration>,
     tokens: Option<AtomicU64>,
@@ -16,8 +17,17 @@ pub struct Budget {
 
 impl Budget {
     pub fn new(tokens: Option<u64>, timeout: Option<Duration>) -> Self {
+        Self::with_clock(Default::default(), tokens, timeout)
+    }
+
+    pub fn with_clock(
+        clock: crate::scheduler::Clock,
+        tokens: Option<u64>,
+        timeout: Option<Duration>,
+    ) -> Self {
         Self {
-            start: Instant::now(),
+            start: clock.instant(),
+            clock,
             timeout,
             tokens: tokens.map(AtomicU64::new),
         }
@@ -27,7 +37,8 @@ impl Budget {
         match self.timeout {
             None => Ok(None),
             Some(limit) => {
-                let left = limit.saturating_sub(self.start.elapsed());
+                let left = limit
+                    .saturating_sub(self.clock.instant().saturating_duration_since(self.start));
                 if left.is_zero() {
                     Err(OverBudget::Time)
                 } else {
