@@ -15,6 +15,26 @@ impl Call<'_> {
 
     pub(super) fn operation(&mut self, op: &'static str, a: &mut abi::Args) -> Result<(), String> {
         let [x, y, z, w, _, _] = *a;
+        if self.transferring
+            && !matches!(
+                op,
+                "state"
+                    | "owner_strand"
+                    | "owner_call"
+                    | "owner_new"
+                    | "owner_free"
+                    | "alloc"
+                    | "free"
+                    | "report"
+                    | "fail"
+                    | "cancel"
+                    | "now"
+                    | "mono"
+            )
+            && !op.starts_with("native.")
+        {
+            return Err(format!("keep 交接不允许 {op}"));
+        }
         if op.ends_with(".wait") {
             return self.wait_op(op, a);
         }

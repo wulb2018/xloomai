@@ -7,6 +7,7 @@ use x_execution::{Branch, Budget, GroupError};
 mod steps;
 use steps::{Chain, Stop, Waiting};
 use x_execution::scheduler;
+pub(super) mod keep;
 mod memory;
 mod metadata;
 mod operations;
@@ -167,6 +168,7 @@ struct Call<'a> {
     report: Option<String>,
     error: Option<String>,
     undo: bool,
+    transferring: bool,
     stop: Stop,
     waiting: Option<Waiting>,
     holds: usize,
@@ -202,6 +204,7 @@ impl<'a> Call<'a> {
             report: None,
             error: None,
             undo: false,
+            transferring: false,
         }
     }
     fn child(&self, vm: Vm) -> Self {

@@ -36,6 +36,27 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
                 ..Row::default()
             });
         }
+        for k in &s.keeps {
+            rows.push(Row {
+                kind: v6::KEEP,
+                key: k.name.clone(),
+                value: format!("{}\0{}", k.ty, k.shape),
+                a: k.at.try_into()?,
+                b: k.flag.try_into()?,
+                entry: Some(ids.funcs[k.out.as_str()]),
+                apply: Some(ids.funcs[k.inp.as_str()]),
+                ..Row::default()
+            });
+        }
+        for m in &s.migrates {
+            rows.push(Row {
+                kind: v6::MIGRATE,
+                key: m.keep.clone(),
+                value: m.shape.clone(),
+                entry: Some(ids.funcs[m.func.as_str()]),
+                ..Row::default()
+            });
+        }
     }
     for n in &s.needs {
         rows.push(Row {

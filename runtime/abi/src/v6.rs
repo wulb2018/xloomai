@@ -5,6 +5,10 @@ pub const VERSION: u32 = 6;
 pub const FEATURES: u32 = 7;
 /// key 为函数名，flags 为用途，a/b 为帧大小及对齐，entry 为机器码首地址。
 pub const FUNCTION: u32 = 8;
+/// key 为字段名，value 为规范类型、NUL 和结构文本。a/b 为值和标志偏移，entry/apply 为 out/in。
+pub const KEEP: u32 = 9;
+/// key 为字段名，value 为旧结构文本，entry 为迁移入口。
+pub const MIGRATE: u32 = 10;
 pub const ENTRY: u32 = 1;
 pub const BRANCH: u32 = 2;
 pub const THUNK: u32 = 3;

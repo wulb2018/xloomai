@@ -164,6 +164,7 @@ struct Give {
 }
 
 struct Strand {
+    keeps: v5::keep::Handoff,
     native: Option<v5::Instance>,
     plan: Arc<Plan>,
     memory: Arc<Mutex<Owner>>,
@@ -206,7 +207,7 @@ struct Inner {
 /// （退役全部新成员，等它们拆完，再把旧镜像重新插入）。
 struct Txn {
     members: Vec<StrandId>,
-    fallbacks: Vec<(StrandId, Image, Header, Arc<Plan>)>,
+    fallbacks: BTreeMap<StrandId, Prepared>,
     rolling_back: bool,
 }
 
@@ -214,16 +215,37 @@ struct Txn {
 unsafe impl Send for Txn {}
 
 impl Txn {
-    fn close_old(mut self, events: &mut Vec<Event>) -> Vec<StrandId> {
-        for (id, lib, header, _) in self.fallbacks.drain(..) {
+    fn close_old(self, events: &mut Vec<Event>) -> Vec<StrandId> {
+        for (id, old) in self.fallbacks {
             events.push(Event::Removed {
                 id,
-                name: header.name,
-                unmapped: Some(lib.close()),
+                name: old.header.name,
+                unmapped: Some(old.lib.close()),
             });
         }
         self.members
     }
+}
+
+/// 描述符与所属的镜像一起移动。预检、安装和回滚复用同一次读取的表和 Plan。
+struct Prepared {
+    keeps: v5::keep::Handoff,
+    lib: Image,
+    desc: *const StrandDesc,
+    header: Header,
+    plan: Arc<Plan>,
+}
+
+impl Prepared {
+    fn node(&self) -> Node<'_> {
+        self.header.node(&self.plan)
+    }
+}
+
+/// 保留每项变更的新旧配对。插入和退役不占用另一端的下标。
+struct Staged {
+    old: Option<StrandId>,
+    new: Option<Prepared>,
 }
 
 /// 事务里的一项变更。
@@ -356,7 +378,7 @@ impl Inner {
             let mut absent = removed.clone();
             absent.extend(&txn.members);
             let mut restored = new.to_vec();
-            restored.extend(txn.fallbacks.iter().map(|(_, _, h, plan)| h.node(plan)));
+            restored.extend(txn.fallbacks.values().map(Prepared::node));
             self.admit_final(&restored, &absent)?;
         }
         Ok(())
@@ -608,8 +630,12 @@ impl Runtime {
 
     pub fn weave_with(&self, src: &Path, plan: &Plan) -> Result<StrandId, String> {
         let _orch = self.orch.lock();
-        let lib = self.open(src)?;
-        let id = self.insert_lib(lib, Arc::new(plan.clone()), Some(src))?;
+        let prepared = self.prepare_image(src, Arc::new(plan.clone()))?;
+        let id = {
+            let mut inner = self.st();
+            inner.admit_set(&[prepared.node()], &HashSet::new())?;
+            Self::install(&mut inner, prepared)
+        };
         self.settle();
         Ok(id)
     }
@@ -628,23 +654,36 @@ impl Runtime {
         self.loader
     }
 
-    fn insert_lib(
-        &self,
-        lib: Image,
-        plan: Arc<Plan>,
-        src: Option<&Path>,
-    ) -> Result<StrandId, String> {
+    fn prepare_image(&self, src: &Path, plan: Arc<Plan>) -> Result<Prepared, String> {
+        let lib = self.open(src)?;
         let desc = lib.desc()?;
         let header = unsafe { read_header(&lib, desc)? };
-        let plan = self.prepare_v5(&lib, desc, &header, plan, src)?;
-        let mut inner = self.st();
-        inner.admit_set(&[header.node(&plan)], &HashSet::new())?;
+        let plan = self.prepare_v5(&lib, desc, &header, plan, Some(src))?;
+        Ok(Prepared {
+            keeps: Default::default(),
+            lib,
+            desc,
+            header,
+            plan,
+        })
+    }
+
+    // 整批通过装配检查后，安装本身不再读取镜像、执行入口或打开共享区。
+    fn install(inner: &mut Inner, prepared: Prepared) -> StrandId {
+        let Prepared {
+            keeps,
+            lib,
+            desc,
+            header,
+            plan,
+        } = prepared;
         let Header { name, needs, gives } = header;
         let id = inner.next_id;
         inner.next_id += 1;
         inner.strands.insert(
             id,
             Strand {
+                keeps,
                 native: None,
                 plan,
                 bindings: BTreeMap::new(),
@@ -670,7 +709,7 @@ impl Runtime {
             },
         );
         inner.events.push(Event::Inserted { id, name });
-        Ok(id)
+        id
     }
 
     /// 退役（O-Retire），随后推进到静止态；退役线拆出后被移除，镜像解除映射。
@@ -724,104 +763,96 @@ impl Runtime {
     /// 提交或回滚随后在 `settle` 中发生（见 [`Event::Committed`] / [`Event::RolledBack`]）。
     pub fn transaction(&self, changes: &[Change]) -> Result<Vec<StrandId>, String> {
         let _orch = self.orch.lock();
-        // 1. 加载并预检。
-        let mut new_libs: Vec<Image> = Vec::new();
-        let mut headers: Vec<(Header, Arc<Plan>)> = Vec::new();
-        let mut removed: HashSet<StrandId> = HashSet::new();
-        let fail = |libs: Vec<Image>, e: String| {
-            for l in libs {
-                l.close();
-            }
-            Err(e)
-        };
-        for c in changes {
-            if let Change::Replace(old, _) | Change::ReplaceWith(old, _, _) | Change::Retire(old) =
-                c
-            {
-                if !self.st().strands.contains_key(old) || !removed.insert(*old) {
-                    return fail(new_libs, format!("线 {old} 不存在或在事务里出现了两次"));
+        // 1. 所有镜像一次性准备，保留 Replace 的显式配对。出错时由 Image 析构释放。
+        let mut staged = Vec::with_capacity(changes.len());
+        let mut removed = HashSet::new();
+        for change in changes {
+            let old = match change {
+                Change::Replace(id, _) | Change::ReplaceWith(id, _, _) | Change::Retire(id) => {
+                    if !self.st().strands.contains_key(id) || !removed.insert(*id) {
+                        return Err(format!("线 {id} 不存在或在事务里出现了两次"));
+                    }
+                    Some(*id)
                 }
-            }
-            if let Change::Insert(src)
-            | Change::Replace(_, src)
-            | Change::InsertWith(src, _)
-            | Change::ReplaceWith(_, src, _) = c
-            {
-                let plan = match c {
-                    Change::InsertWith(_, p) | Change::ReplaceWith(_, _, p) => {
-                        Arc::new((*p).clone())
-                    }
-                    _ => Arc::default(),
-                };
-                let lib = match self.open(src) {
-                    Ok(l) => l,
-                    Err(e) => return fail(new_libs, e),
-                };
-                let h = match lib.desc().and_then(|d| unsafe { read_header(&lib, d) }) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        lib.close();
-                        return fail(new_libs, e);
-                    }
-                };
-                let plan = match lib
-                    .desc()
-                    .and_then(|desc| self.prepare_v5(&lib, desc, &h, plan, Some(src)))
-                {
-                    Ok(p) => p,
-                    Err(e) => {
-                        lib.close();
-                        return fail(new_libs, e);
-                    }
-                };
-                new_libs.push(lib);
-                headers.push((h, plan));
-            }
+                _ => None,
+            };
+            let new = match change {
+                Change::Insert(src) | Change::Replace(_, src) => {
+                    Some(self.prepare_image(src, Arc::default())?)
+                }
+                Change::InsertWith(src, p) | Change::ReplaceWith(_, src, p) => {
+                    Some(self.prepare_image(src, Arc::new((*p).clone()))?)
+                }
+                Change::Retire(_) => None,
+            };
+            staged.push(Staged { old, new });
         }
-        let nodes: Vec<Node> = headers.iter().map(|(h, plan)| h.node(plan)).collect();
-        if let Err(e) = self.st().admit_set(&nodes, &removed) {
-            return fail(new_libs, format!("{e}；现有配置未受影响"));
-        }
-
-        // 2. 退役旧的（镜像留作回滚用），插入新的。
-        let mut fallbacks = Vec::new();
+        let nodes: Vec<_> = staged
+            .iter()
+            .filter_map(|s| s.new.as_ref().map(Prepared::node))
+            .collect();
+        let mut fallbacks = BTreeMap::new();
         {
             let mut inner = self.st();
-            for id in &removed {
-                let f = inner.strands.get_mut(id).unwrap();
+            inner
+                .admit_set(&nodes, &removed)
+                .map_err(|e| format!("{e}；现有配置未受影响"))?;
+            for item in &staged {
+                if let (Some(old), Some(new)) = (item.old, &item.new) {
+                    v5::keep::check(&inner.strands[&old].plan, &new.plan)
+                        .map_err(|e| format!("{e}；现有配置未受影响"))?;
+                }
+            }
+            // 2. 旧镜像按实例号保留至整批提交，回滚不依赖源文件仍在原路径。
+            for id in staged.iter().filter_map(|s| s.old) {
+                let f = inner.strands.get_mut(&id).unwrap();
                 f.retired = true;
                 if let Some(lib) = f.lib.take() {
-                    let old = Header {
+                    let header = Header {
                         name: f.name.clone(),
                         needs: f.needs.clone(),
                         gives: f.gives.clone(),
                     };
-                    fallbacks.push((*id, lib, old, f.plan.clone()));
+                    fallbacks.insert(
+                        id,
+                        Prepared {
+                            keeps: f.keeps.clone(),
+                            lib,
+                            desc: f.desc,
+                            header,
+                            plan: f.plan.clone(),
+                        },
+                    );
                 }
             }
         }
         self.advance(false);
-        let mut members = Vec::new();
-        for (lib, (_, plan)) in new_libs.into_iter().zip(&headers) {
-            match self.insert_lib(lib, plan.clone(), None) {
-                Ok(id) => members.push(id),
-                Err(e) => {
-                    // 预检与插入之间配置可能改变。已插入的成员此时尚未激活。
-                    self.st().events.push(Event::Log {
-                        id: 0,
-                        name: "x_runtime".into(),
-                        msg: e,
-                    });
-                    break;
-                }
-            }
-        }
-        let incomplete = members.len() != headers.len();
+
+        // 拆出过程中其他挂起事务可能完成。再次整批检查，避免只安装一部分成员。
+        let mut members = Vec::with_capacity(nodes.len());
+        let incomplete;
         {
             let mut inner = self.st();
-            if incomplete {
-                for id in &members {
-                    inner.strands.get_mut(id).unwrap().retired = true;
+            let check = inner
+                .admit_set(&nodes, &HashSet::new())
+                .and_then(|_| fallbacks.values().try_for_each(|old| old.keeps.check()));
+            incomplete = check.is_err();
+            if let Err(msg) = check {
+                inner.events.push(Event::Log {
+                    id: 0,
+                    name: "x_runtime".into(),
+                    msg,
+                });
+            } else {
+                for item in staged {
+                    if let Some(mut new) = item.new {
+                        if let Some(old) = item.old.and_then(|id| fallbacks.get(&id)) {
+                            if new.plan.native.as_ref().is_some_and(|m| m.has_keeps()) {
+                                new.keeps = old.keeps.fork();
+                            }
+                        }
+                        members.push(Self::install(&mut inner, new));
+                    }
                 }
             }
             inner.txns.push(Txn {
@@ -866,20 +897,30 @@ impl Runtime {
                     // 新成员都已拆完、移除：把旧镜像装回去。
                     let t = inner.txns.remove(i);
                     inner.events.push(Event::RolledBack { members: t.members });
-                    drop(inner);
-                    for (id, lib, header, plan) in t.fallbacks {
-                        self.st().events.push(Event::Removed {
-                            id,
-                            name: header.name.clone(),
-                            unmapped: None,
+                    // 即使同时有其他事务回滚，也不能只恢复部分成员。
+                    let restored: Vec<_> = t.fallbacks.values().map(Prepared::node).collect();
+                    if let Err(msg) = inner.admit_set(&restored, &HashSet::new()) {
+                        inner.events.push(Event::Log {
+                            id: 0,
+                            name: "x_runtime".into(),
+                            msg: format!("旧配置无法重新装配：{msg}"),
                         });
-                        if let Err(msg) = self.insert_lib(lib, plan, None) {
-                            self.st().events.push(Event::Log {
-                                id: 0,
-                                name: header.name,
-                                msg,
+                        for (id, old) in t.fallbacks {
+                            inner.events.push(Event::Removed {
+                                id,
+                                name: old.header.name,
+                                unmapped: Some(old.lib.close()),
                             });
                         }
+                        return true;
+                    }
+                    for (id, old) in t.fallbacks {
+                        inner.events.push(Event::Removed {
+                            id,
+                            name: old.header.name.clone(),
+                            unmapped: None,
+                        });
+                        Self::install(&mut inner, old);
                     }
                     return true;
                 }
@@ -962,8 +1003,10 @@ impl Runtime {
                 Some(Step::Iter(ids)) => self.iter_batch(&ids),
                 Some(Step::Unload(id)) => {
                     let n = self.run_inverses(id);
+                    self.save_keeps(id);
                     let mut inner = self.st();
                     let f = inner.strands.get_mut(&id).unwrap();
+                    f.native = None;
                     f.region = None;
                     f.memory = Arc::default();
                     f.bindings.clear();
@@ -1055,7 +1098,6 @@ impl Runtime {
                 }
             }
         }
-        self.st().strands.get_mut(&id).unwrap().native = None;
         n
     }
 
@@ -1114,6 +1156,18 @@ impl Runtime {
         if size != 0 && inner.strands[&id].frame.is_null() {
             drop(inner);
             self.fail_activation(id, x_abi::ERR_OOM, None);
+        } else if inner.strands[&id]
+            .plan
+            .native
+            .as_ref()
+            .is_some_and(|m| m.has_keeps())
+        {
+            let slot = inner.strands[&id].keeps.clone();
+            drop(inner);
+            if let Err(msg) = self.restore_keeps(id, slot) {
+                self.fail_host(id, msg);
+                self.fail_activation(id, ERR_FAULT, None);
+            }
         }
     }
 
@@ -1242,6 +1296,7 @@ impl Runtime {
         {
             let mut inner = self.st();
             let f = inner.strands.get_mut(&id).unwrap();
+            f.native = None;
             f.region = None;
             f.memory = Arc::default();
             f.bindings.clear();

@@ -23,6 +23,7 @@ pub struct ImageInfo {
 #[derive(Default)]
 pub(crate) struct Metadata {
     pub(crate) info: ImageInfo,
+    pub(super) keeps: Vec<keep::Field>,
     empty_sources: Vec<x_membrane::Segment>,
     pub(super) functions: HashMap<usize, (u32, usize, usize)>,
     pub(super) needs: Vec<String>,
@@ -33,6 +34,9 @@ pub(crate) struct Metadata {
 }
 
 impl Metadata {
+    pub(in crate::runtime) fn has_keeps(&self) -> bool {
+        !self.keeps.is_empty()
+    }
     pub(super) fn layout(&self, pc: usize, role: u32) -> Result<Option<(usize, usize)>, String> {
         if self.info.abi_version != v6::VERSION {
             return Ok(None);
@@ -117,6 +121,7 @@ impl Runtime {
         let mut paths = HashSet::new();
         let mut features = false;
         let mut types = None;
+        let mut migrations = Vec::new();
         for r in unsafe { lib.table(d.rows, d.count)? } {
             let key = lib.text(r.key)?;
             let value = lib.text(r.value)?;
@@ -159,6 +164,28 @@ impl Runtime {
                     {
                         return Err("v6 函数表入口或帧无效".into());
                     }
+                }
+                v6::KEEP if version == v6::VERSION => {
+                    if types.is_none() {
+                        let (unit, errors) = x_xir::check(&m.info.types);
+                        if !errors.is_empty() {
+                            return Err("keep 类型表无效".into());
+                        }
+                        types = Some(unit.types);
+                    }
+                    m.keeps.push(keep::Field::parse(
+                        key,
+                        &value,
+                        r,
+                        types.as_deref().unwrap(),
+                        d.state_size,
+                    )?);
+                }
+                v6::MIGRATE if version == v6::VERSION => {
+                    if r.flags != 0 || r.apply != 0 || r.a != 0 || r.b != 0 || value.is_empty() {
+                        return Err("migrate 行无效".into());
+                    }
+                    migrations.push((key, value, r.entry));
                 }
                 abi::NEED => {
                     if m.needs.contains(&key) || r.flags > 3 {
@@ -328,6 +355,7 @@ impl Runtime {
             if !features {
                 return Err("缺少 v6 特性表".into());
             }
+            keep::validate(&mut m, migrations)?;
             for &(entry, apply) in m.tools.values() {
                 m.layout(entry, v6::ENTRY)?;
                 if apply != 0 {

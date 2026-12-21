@@ -176,3 +176,11 @@ target/debug/xhost.exe $calculator --call-json '1.parse={"s":"-2.5e-3"}' --call-
 ```
 
 `parse` 保留 `Result` 里的数值或错误种类。输入负数时 `values` 的平方根和对数按工具协议编码成字符串 `"NaN"`。幂运算返回 1024。极坐标的半径为 5，角度约为 0.9273 弧度。`unix_ms` 是系统时间，`elapsed_ns` 使用进程内共享起点的单调时钟，连续读数可能相同。给构建命令加 `--xir 0.1` 可以运行 ABI v5 版本。
+
+## K1 状态交接
+
+默认 XIR 0.2 下，`Runtime::reweave`、`Change::Replace` 和 `ReplaceWith` 按实例配对，按名字交接 `keep`。结构相同直接导入，结构变化需要新版本提供来源结构匹配的 `migrate`，否则在旧线退出前拒绝。XIR 0.1 沿用每次初始化的行为。
+
+宿主先停调用、等在途、撤销旧效应，再调用旧镜像的 out。快照拥有独立内存。新版本在 weave 前依次调用 in 或 migrate。快照保留到整批异步激活成功。失败时重装旧镜像，先恢复 keep，再执行旧 weave。依赖暂时离开时也保存 keep，重新激活后 var 仍按初始值重建。快照占用包含在 `live_region_bytes` 中。
+
+在同一进程用 `xhost old.xs --call 1.bump=3 --replace 1 new.xs --call 1.get=0` 可观察交接。请以事件中的 Committed 或 RolledBack 判断挂起事务的最终结果。回滚会给重新织入的旧线分配新编号。
