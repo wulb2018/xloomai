@@ -1609,7 +1609,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.check(e, &Ty::Duration);
             }
             StmtKind::Provide { key, value } => self.provide(key, value),
-            StmtKind::Fire { action, compensate, .. } => self.fire(action, compensate.as_ref(), s.pos),
+            StmtKind::Fire { action, compensate, bind, .. } => {
+                let it = self.fire(action, compensate.as_ref(), bind.is_some(), s.pos);
+                if let Some(b) = bind {
+                    self.typed.binds.insert(key(b), it.clone());
+                    self.bind(&b.name, it, false, "常量");
+                }
+            }
             StmtKind::Draft(b) => {
                 let saved = self.body.clone();
                 let t = saved.preview.clone().unwrap_or(Ty::Unknown);
@@ -2018,7 +2024,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.pay_result(&t)
     }
 
-    fn fire(&mut self, action: &'w Expr, compensate: Option<&'w Expr>, pos: Pos) {
+    /// 返回 fire 的结果的类型（`?` 以后的）。`bound`：结果交给了 `const 名字 =`，不算没处理。
+    fn fire(&mut self, action: &'w Expr, compensate: Option<&'w Expr>, bound: bool, pos: Pos) -> Ty {
         self.effect_ctx(Eff::Fire, pos);
         let (mut a, mut tried) = (action, None);
         if let ExprKind::Try { inner, context } = &a.kind {
@@ -2036,7 +2043,9 @@ impl<'c, 'w> Fx<'c, 'w> {
         let it = match tried {
             Some(ctx) => self.apply_try(&t, ctx, action.pos),
             None => {
-                self.unhandled(&t, action.pos);
+                if !bound {
+                    self.unhandled(&t, action.pos);
+                }
                 t
             }
         };
@@ -2049,6 +2058,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             self.implicit = saved;
             self.pop();
         }
+        self.zonk(&it)
     }
 
     // ------------------------------------------------------------ 线

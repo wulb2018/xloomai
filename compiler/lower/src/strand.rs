@@ -840,6 +840,9 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         stateless: cx.v2 && st.state_end == 0,
         keeps,
         migrates,
+        // 网络范围和监听要等清单解析出 `allow net`、`listen`（net.md 第 3、4 节，需求单 023）。
+        nets: Vec::new(),
+        listens: Vec::new(),
         pos: x_xir::Pos::default(),
     });
 }

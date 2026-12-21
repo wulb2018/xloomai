@@ -908,6 +908,15 @@ impl Parser {
                     let func = p.at()?;
                     s.migrates.push(Migrate { keep, shape, func, pos: lpos });
                 }
+                "net" => {
+                    let pattern = p.string()?;
+                    s.nets.push(Net { pattern, pos: lpos });
+                }
+                "listen" => {
+                    let addr = p.string()?;
+                    let key = p.ident()?;
+                    s.listens.push(Listen { addr, key, pos: lpos });
+                }
                 "stateless" => {
                     if s.stateless {
                         p.diags.push(diag("X1011", lpos, "stateless 写了两次"));
@@ -915,7 +924,7 @@ impl Parser {
                     s.stateless = true;
                 }
                 other => {
-                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write、keep、migrate"))
+                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write、keep、migrate、net、listen"))
                 }
             }
             p.end_line()

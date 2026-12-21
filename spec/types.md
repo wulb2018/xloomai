@@ -249,6 +249,8 @@ entries.insert(key: copy(key), value: copy(value))
 | `uses pay` 的函数 | `pay f(...) within ...` | `X0421` |
 | `uses pay, fire` 的函数 | `fire pay f(...) within ... compensate ...` | 缺哪个报哪个 |
 
+要用 `fire` 的结果时写 `const 名字 = fire 调用 compensate ...`（N1）：`const r = fire http.send(req: q)? compensate none`。名字的类型是调用的结果（写了 `?` 就是 `?` 以后的）；`compensate` 里仍然用 `it`。
+
 反过来，`do` / `fire` / `pay` 后面跟的不是这种调用，也报同一个码。`fire` 后面可以带 `?`：`fire canvas.write_if(...)?`。`compensate` 后面的补救动作本身就是要执行的动作，不用再写 `fire`。
 
 **`do 调用 undo 撤销动作`：** 普通函数没有现成的撤销，就在后面写上撤销时要做的事：`do audit.note(text: "已织入") undo audit.note(text: "已拆出")`。这时 `do` 后面是普通函数（不能是 `act`，也不能带 `pay` / `fire`），否则报 `X0440`。

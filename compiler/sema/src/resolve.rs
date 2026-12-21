@@ -1182,13 +1182,16 @@ impl<'w> Cx<'w> {
                 }
                 self.expr(value);
             }
-            StmtKind::Fire { action, compensate, .. } => {
+            StmtKind::Fire { action, compensate, bind, .. } => {
                 self.expr(action);
                 if let Some(c) = compensate {
                     // `compensate` 后面的 `it` 指 fire 的那个动作的结果（spec/modules.md 4.4）。
                     self.scopes.push(vec![Local { name: "it".into(), pos: c.pos, what: None, reads: 0 }]);
                     self.expr(c);
                     self.scopes.pop();
+                }
+                if let Some(b) = bind {
+                    self.bind(b, Some("常量"));
                 }
             }
             StmtKind::Draft(b) => self.block(b),

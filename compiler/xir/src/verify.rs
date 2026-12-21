@@ -340,6 +340,40 @@ impl<'a> Verifier<'a> {
 
     // ------------------------------------------------------------ 线的头部
 
+    /// `net`、`listen` 行（6.4，v0.2；net.md 第 3、4 节）。
+    fn net_lines(&mut self, u: &Unit, s: &Strand) {
+        let old = u.version < Version::V0_2;
+        for n in &s.nets {
+            if old {
+                self.err("X1013", n.pos, "`net` 要 xir 0.2（6.4）");
+            } else if let Err(why) = check_net_pattern(&n.pattern) {
+                self.err("X1011", n.pos, format!("网络范围 `{}` 写错了：{why}", n.pattern));
+            }
+        }
+        let mut addrs = HashSet::new();
+        for l in &s.listens {
+            if old {
+                self.err("X1013", l.pos, "`listen` 要 xir 0.2（6.4）");
+                continue;
+            }
+            if let Err(why) = check_listen_addr(&l.addr) {
+                self.err("X1011", l.pos, format!("监听地址 `{}` 写错了：{why}", l.addr));
+            }
+            if !addrs.insert(l.addr.as_str()) {
+                self.err("X1011", l.pos, format!("监听地址 `{}` 写了两次", l.addr));
+            }
+            match s.gives.iter().find(|g| g.key == l.key) {
+                None => self.err("X1011", l.pos, format!("`listen` 的 `{}` 不是这根线 give 的键", l.key)),
+                Some(g) if g.iface != NET_HANDLER || g.major != 1 => self.err(
+                    "X1011",
+                    l.pos,
+                    format!("`listen` 要接到 `{NET_HANDLER}` @1 上，`{}` 给的是 `{}` @{}", l.key, g.iface, g.major),
+                ),
+                Some(_) => {}
+            }
+        }
+    }
+
     fn frame(&mut self, f: Frame, pos: Pos, what: &str, min: u64) {
         if !valid_align(f.align) {
             self.err("X1010", pos, format!("{what}的对齐 {} 无效：应为 1 到 4096 之间的 2 的幂", f.align));
@@ -440,6 +474,7 @@ impl<'a> Verifier<'a> {
                 Some(_) => {}
             }
         }
+        self.net_lines(u, s);
         match &s.weave {
             None => self.err("X1011", s.pos, "线的头部缺少 `weave`"),
             Some(w) => {

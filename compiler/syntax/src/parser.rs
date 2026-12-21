@@ -1178,6 +1178,24 @@ impl Parser {
     fn stmt(&mut self, tool_top: bool) -> PResult<Stmt> {
         let pos = self.pos();
         let kind = match self.peek().clone() {
+            // `const 名字 = fire ...`：取 fire 的结果（types.md 8.1）。
+            Tok::Kw(Kw::Const)
+                if matches!(self.peek_n(1), Tok::Ident(_))
+                    && matches!(self.peek_n(2), Tok::P(P::Eq))
+                    && matches!(self.peek_n(3), Tok::Kw(Kw::Fire)) =>
+            {
+                self.bump();
+                let name = self.value_name("常量")?;
+                self.expect_p(P::Eq, " `=`")?;
+                let StmtKind::Fire { action, compensate, after_quiet, .. } = self.fire()? else { unreachable!("fire() 只返回 Fire") };
+                if after_quiet {
+                    self.error(
+                        Diag::new("X0031", name.pos.line, name.pos.col, "`after quiet` 的 fire 在静止时才执行，不能取结果")
+                            .hint("去掉 `const 名字 =`，或者去掉 `after quiet`"),
+                    );
+                }
+                StmtKind::Fire { action, compensate, after_quiet, bind: Some(name) }
+            }
             Tok::Kw(Kw::Const) => StmtKind::Const(self.const_decl(true)?),
             Tok::Kw(Kw::Var) => {
                 self.bump();
@@ -1377,7 +1395,7 @@ impl Parser {
         } else {
             false
         };
-        Ok(StmtKind::Fire { action, compensate, after_quiet })
+        Ok(StmtKind::Fire { action, compensate, after_quiet, bind: None })
     }
 
     fn expr_stmt(&mut self) -> PResult<StmtKind> {

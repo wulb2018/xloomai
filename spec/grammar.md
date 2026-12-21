@@ -8,6 +8,8 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 - 新增诊断码 X0029（语法）；
 - `together` 的运行时含义移到 concurrency.md 第 7 节（6.7）。
 
+2026-12-21（排期 N1）：`const 名字 = fire ...` 取 fire 的结果（6.2、6.4，X0031）；`x.pack` 的 `allow net`、`listen`（第 8 节）。
+
 2026-12-21（排期 T4）：测试体里的 `weave 线名`（5.11、6.x 的 `Primary`），X0030。
 
 2026-12-20（排期 K1）：`migrate` 改成 `migrate 名字 from 类型 as old`，先写要迁移的 `keep` 的名字，旧类型不再写版本号（5.3，types.md 9.5）。
@@ -436,6 +438,7 @@ Stmt = ConstDecl
      | "wait" Expr NL
      | "provide" IDENT "=" Expr NL
      | Fire NL
+     | "const" IDENT "=" Fire NL
      | Draft NL | Apply NL
      | Expr [ "undo" Expr ] NL
 
@@ -444,6 +447,7 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 
 - 写成 `名字 = 值` 而没有 `set`，报 `X0102`，诊断会附带改正后的写法。
 - `undo` 只能跟在以 `do` 开头的表达式后面（报 `X0402`）。
+- `const 名字 = fire ...` 取 `fire` 的结果（`?` 以后的），用法同普通的 `const`。`fire` 不是表达式，不能写在别的地方；带 `after quiet` 的 `fire` 不能取结果（报 `X0031`）。
 - `require` 只能写在 `trial` 块里（报 `X0404`）。
 - `expect` 只能写在 `test` 块里（包括其中的 `if`、`for` 等块），写在别处报 `X0027`。条件不成立，这个测试就失败并停止。
 - `<~` 的左边必须是一个位置（变量、字段或下标），否则报 `X0405`。
@@ -581,8 +585,10 @@ const summaries = together for doc in docs limit 4 {
 每个包的根目录下有一个 `x.pack` 文件：
 
 ```
-Pack    = "pack" IDENT "@" SemVer NL { DOC NL } { Depend NL }
+Pack    = "pack" IDENT "@" SemVer NL { DOC NL } { ( Depend | Allow | Listen ) NL }
 Depend  = "depend" IDENT [ "@" VerReq ] "from" Source
+Allow   = "allow" "net" STR [ "for" IDENT ]
+Listen  = "listen" STR "to" IDENT "." IDENT
 Source  = "git" STR [ ( "tag" | "rev" | "branch" ) STR ] | "path" STR
 SemVer  = INT "." INT "." INT
 VerReq  = INT [ "." INT [ "." INT ] ]
@@ -595,6 +601,8 @@ pack photo_tools @1.4.0
 depend acme_canvas @2.1 from git "https://github.com/acme/canvas" tag "v2.1.0"
 depend shapes from path "../shapes"
 ```
+
+`allow net` 是网络权限，`listen` 把端口接到一根线上，含义见 [net.md](net.md) 第 3、4 节（N1）。
 
 依赖目前只支持 git 和本地路径。git 依赖不写 `tag`、`branch`、`rev` 时用默认分支的最新提交。`x build` 解析依赖时在根包目录生成 `x.lock`，记录每个 git 依赖实际使用的提交号（[modules.md](modules.md) 1.4）。
 

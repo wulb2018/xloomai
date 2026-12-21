@@ -167,3 +167,19 @@ native fn float_ok(s: String) -> Bool
 
 /// 把 `float_ok` 接受的写法转成 `F64`（最近的值）。
 native fn float_of(s: String) -> F64
+
+/// 把 UTF-8 字节解码成文本；每一段不合法的字节换成一个 U+FFFD。
+/// b: 字节
+pub native fn decode_lossy(b: Bytes) -> String
+
+/// 把 UTF-8 字节解码成文本；不是合法的 UTF-8 时返回 none。
+/// b: 字节
+pub fn decode(b: Bytes) -> Option[String] {
+    if utf8_ok(b) {
+        return some(decode_lossy(b))
+    }
+    return none
+}
+
+/// `b` 是不是合法的 UTF-8。
+native fn utf8_ok(b: Bytes) -> Bool

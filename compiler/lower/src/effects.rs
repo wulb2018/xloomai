@@ -636,11 +636,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// `fire 动作 compensate 补偿 [after quiet]`。
-    pub fn fire(&mut self, action: &Expr, compensate: Option<&Expr>, after_quiet: bool, _pos: Pos) {
+    pub fn fire(&mut self, action: &Expr, compensate: Option<&Expr>, after_quiet: bool, bind: Option<&Ident>, _pos: Pos) {
         if !after_quiet {
             let at = self.ty_of(action);
             let v = self.expr(action);
             self.compensate(v, &at, compensate);
+            // `const 名字 = fire ...`（types.md 8.1）。
+            if let Some(b) = bind {
+                if self.b.live() {
+                    self.bind_const(&b.name, &at, v);
+                }
+            }
             return;
         }
         // 静止时才执行：动作和补偿的登记都放进一个 thunk。

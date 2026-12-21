@@ -223,6 +223,12 @@ impl Printer {
         for m in &s.migrates {
             self.line(1, &format!("migrate {} shape {} @{}", m.keep, quote(&m.shape), m.func));
         }
+        for n in &s.nets {
+            self.line(1, &format!("net {}", quote(&n.pattern)));
+        }
+        for l in &s.listens {
+            self.line(1, &format!("listen {} {}", quote(&l.addr), l.key));
+        }
         self.line(0, "}");
     }
 

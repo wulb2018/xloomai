@@ -571,7 +571,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             StmtKind::Wait(e) => self.wait(e),
             StmtKind::Provide { key: k, value } => self.provide(k, value),
-            StmtKind::Fire { action, compensate, after_quiet } => self.fire(action, compensate.as_ref(), *after_quiet, s.pos),
+            StmtKind::Fire { action, compensate, after_quiet, bind } => self.fire(action, compensate.as_ref(), *after_quiet, bind.as_ref(), s.pos),
             StmtKind::Draft(_) | StmtKind::Apply { .. } => {
                 // 只出现在工具体里，由 strand.rs 分别降成草稿和提交两个函数。
             }

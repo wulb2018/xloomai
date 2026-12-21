@@ -336,7 +336,106 @@ pub struct Strand {
     pub keeps: Vec<Keep>,
     /// `migrate`：换线时把旧结构的 keep 换成现在的类型（6.3，v0.2）。
     pub migrates: Vec<Migrate>,
+    /// `net "模式"`：这根线得到的网络范围（6.4，v0.2）。没有就不能联网。
+    pub nets: Vec<Net>,
+    /// `listen "地址" 键`：根包把这个端口接到这根线的 `give`（6.4，v0.2）。
+    pub listens: Vec<Listen>,
     pub pos: Pos,
+}
+
+/// `net "模式"`（6.4）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Net {
+    pub pattern: String,
+    pub pos: Pos,
+}
+
+/// `listen "地址" 键`（6.4）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listen {
+    pub addr: String,
+    /// 一个 `give` 的键，接口是 `std.net.Handler` @1。
+    pub key: String,
+    pub pos: Pos,
+}
+
+/// 入站请求交给的接口（net.md 第 4 节）。
+pub const NET_HANDLER: &str = "std.net.Handler";
+
+/// 检查 `net` 的模式（net.md 第 3 节）：`*`、`主机`、`主机:端口`、`*.域名`、`*.域名:端口`。错误时返回原因。
+pub fn check_net_pattern(p: &str) -> Result<(), String> {
+    if p == "*" {
+        return Ok(());
+    }
+    let (host, port) = split_port(p)?;
+    let host = host.strip_prefix("*.").unwrap_or(host);
+    if host.contains('*') {
+        return Err("`*` 只能单独写，或者写在开头（`*.example.com`）".into());
+    }
+    check_host(host)?;
+    if let Some(port) = port {
+        check_port(port)?;
+    }
+    Ok(())
+}
+
+/// 检查 `listen` 的地址（net.md 第 4 节）：`主机:端口` 或 `:端口`。错误时返回原因。
+pub fn check_listen_addr(a: &str) -> Result<(), String> {
+    let (host, port) = split_port(a)?;
+    let Some(port) = port else { return Err("要写端口，例如 `:8080`".into()) };
+    if !host.is_empty() {
+        check_host(host)?;
+    }
+    check_port(port)
+}
+
+/// 拆成主机和端口。`[::1]:80` 这种 IPv6 地址带方括号。
+fn split_port(s: &str) -> Result<(&str, Option<&str>), String> {
+    if s.is_empty() {
+        return Err("是空的".into());
+    }
+    if s.contains(['/', '?', '#', '@', ' ']) || s.contains("://") {
+        return Err("只写主机和端口，不写协议、路径".into());
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        let Some(end) = rest.find(']') else { return Err("`[` 没有配对的 `]`".into()) };
+        let after = &rest[end + 1..];
+        return match after.strip_prefix(':') {
+            Some(port) => Ok((&s[..end + 2], Some(port))),
+            None if after.is_empty() => Ok((s, None)),
+            None => Err(format!("`]` 后面应是 `:端口`，写的是 `{after}`")),
+        };
+    }
+    Ok(match s.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (s, None),
+    })
+}
+
+fn check_host(h: &str) -> Result<(), String> {
+    if let Some(ip6) = h.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        return if !ip6.is_empty() && ip6.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            Ok(())
+        } else {
+            Err(format!("`{h}` 不是 IPv6 地址"))
+        };
+    }
+    if h.is_empty() {
+        return Err("缺少主机".into());
+    }
+    for label in h.split('.') {
+        if label.is_empty() || label.len() > 63 || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(format!("`{h}` 不是合法的主机名"));
+        }
+    }
+    Ok(())
+}
+
+fn check_port(p: &str) -> Result<(), String> {
+    match p.parse::<u32>() {
+        Ok(n) if (1..=65535).contains(&n) && !p.starts_with('+') => Ok(()),
+        _ => Err(format!("端口 `{p}` 应是 1 到 65535 的整数")),
+    }
 }
 
 /// `keep 名字 "类型" at 偏移 flag 偏移 shape "结构" out @函数 in @函数`（6.3）。

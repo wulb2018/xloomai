@@ -1,6 +1,6 @@
 # X 的标准库
 
-版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节）。
+版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1）。
 
 本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–6 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
@@ -50,6 +50,8 @@ v0.1 要原生部分提供的函数：
 | `@native.text_float_of` | `(ptr, ptr) -> (f64)` | 把 `float_ok` 接受的写法转成最近的 `F64` |
 | `@native.time_now_ns` | `(ptr) -> (i64)` | 系统时钟，从 1970-01-01 00:00:00 UTC 起的纳秒数。只用于 `xir 0.1` |
 | `@native.time_mono_ns` | `(ptr) -> (i64)` | 单调时钟的纳秒数，不往回走。只用于 `xir 0.1` |
+| `@native.text_decode_lossy` | `(ptr, ptr, ptr) -> ()` | 结果槽、`Bytes`：按 UTF-8 解码成 `String`，每一段不合法的字节换成一个 U+FFFD（N1） |
+| `@native.text_utf8_ok` | `(ptr, ptr) -> (i8)` | `Bytes` 是合法的 UTF-8 时为 1（N1） |
 
 ## 3　`std.math`
 
@@ -83,6 +85,8 @@ v0.1 要原生部分提供的函数：
 | `code(c: Char) -> U32` | 码点 |
 | `from_code(n: U32) -> Option[Char]` | 码点对应的字符；不是 Unicode 标量值时是 `none` |
 | `parse_int(s: String) -> Result[I64, NumErr]` | 十进制整数，开头可以有一个 `+` 或 `-`，不能有空白、`_`；空串 `empty`，写法不对 `invalid`，超出 `I64` `out_of_range` |
+| `decode(b: Bytes) -> Option[String]` | 按 UTF-8 解码；不合法时是 `none` |
+| `decode_lossy(b: Bytes) -> String` | 按 UTF-8 解码，每一段不合法的字节换成一个 U+FFFD |
 | `parse_float(s: String) -> Result[F64, NumErr]` | `[+-]` 加上 `数字+ [. 数字+] [(e\|E) [+-] 数字+]`，或者 `inf`、`+inf`、`-inf`、`nan`（只认小写；`+nan`、`-nan` 不接受）；太大的数是正负无穷，不算错误 |
 
 ## 5　`std.collections`
@@ -118,3 +122,8 @@ const t0 = time.monotonic()
 work()
 log("用了 \{time.monotonic() - t0}")
 ```
+
+## 7　`std.net` 与 `std.testing`
+
+- `std.net`：HTTP 的出站接口 `Http@1`、入站接口 `Handler@1`，以及 `Request`、`Response`、`NetErr` 等类型，见 [net.md](net.md) 第 2 节。`Http` 由宿主提供，没有原生函数。
+- `std.testing`：只能在测试文件里用，见 [testing.md](testing.md) 第 4 节。

@@ -373,7 +373,8 @@ pub enum StmtKind {
     Wait(Expr),
     Provide { key: Ident, value: Expr },
     /// `compensate` 为 `None` 表示写的是 `compensate none`。
-    Fire { action: Expr, compensate: Option<Expr>, after_quiet: bool },
+    /// `bind`：`const 名字 = fire ...` 的名字（N1，types.md 8.1）。
+    Fire { action: Expr, compensate: Option<Expr>, after_quiet: bool, bind: Option<Ident> },
     Draft(Block),
     Apply { binding: Ident, body: Block },
     Expr { expr: Expr, undo: Option<Expr> },

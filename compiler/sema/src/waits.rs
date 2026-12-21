@@ -156,7 +156,7 @@ impl<'a> Scan<'a> {
                 self.expr(e);
                 self.wait(s.pos, "wait");
             }
-            StmtKind::Fire { action, compensate, after_quiet } => {
+            StmtKind::Fire { action, compensate, after_quiet, .. } => {
                 if *after_quiet {
                     self.deferred(|s| s.expr(action));
                 } else {
