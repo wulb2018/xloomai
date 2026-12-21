@@ -36,6 +36,21 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
                 ..Row::default()
             });
         }
+        for net in &s.nets {
+            rows.push(Row {
+                kind: v6::NET,
+                key: net.pattern.clone(),
+                ..Row::default()
+            });
+        }
+        for listener in &s.listens {
+            rows.push(Row {
+                kind: v6::LISTEN,
+                key: listener.addr.clone(),
+                value: listener.key.clone(),
+                ..Row::default()
+            });
+        }
         for k in &s.keeps {
             rows.push(Row {
                 kind: v6::KEEP,
@@ -203,7 +218,8 @@ pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId>
             (&[Ptr, F64], &[F64])
         }
         "native.math_pow" | "native.math_atan2" => (&[Ptr, F64, F64], &[F64]),
-        "native.text_float_ok" => (&[Ptr, Ptr], &[I8]),
+        "native.text_decode_lossy" => (&[Ptr, Ptr, Ptr], &[]),
+        "native.text_utf8_ok" | "native.text_float_ok" => (&[Ptr, Ptr], &[I8]),
         "native.text_float_of" => (&[Ptr, Ptr], &[F64]),
         "native.time_now_ns" | "native.time_mono_ns" => (&[Ptr], &[I64]),
         _ => bail!("无法链接外部函数 @{}", f.name),

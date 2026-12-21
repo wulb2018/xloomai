@@ -95,6 +95,16 @@ fn string_arg(addr: u64) -> Result<String, String> {
     text(ptr, len)
 }
 
+fn bytes_arg(addr: u64) -> Result<Vec<u8>, String> {
+    let header = guard::copy_in(addr as usize, 16).ok_or("无效的 Bytes 参数地址")?;
+    let ptr = usize::from_le_bytes(header[..8].try_into().unwrap());
+    let len = usize::from_le_bytes(header[8..].try_into().unwrap());
+    if len > 256 << 20 || (len > 0 && ptr == 0) {
+        return Err("无效的 Bytes 地址或长度".into());
+    }
+    guard::copy_in(ptr, len).ok_or_else(|| "无法读取 Bytes".into())
+}
+
 impl Call<'_> {
     pub(super) fn owner(&self, id: u64) -> Result<Arc<Heap>, String> {
         match id {
@@ -116,8 +126,18 @@ impl Call<'_> {
         } else {
             self.owner(a[0])?
         };
+        // String 由调用方给出结果槽。只把字节缓冲区分配在指定主人下。
+        if op == "native.text_decode_lossy" {
+            let bytes = bytes_arg(a[2])?;
+            let (ptr, len) = owner.string(x_native::text_decode_lossy(&bytes))?;
+            let mut result = [0u8; 16];
+            result[..8].copy_from_slice(&ptr.to_le_bytes());
+            result[8..].copy_from_slice(&len.to_le_bytes());
+            return copy_out(a[1] as usize, &result);
+        }
         // 标量结果覆盖参数区的第一个字，不在 owner 下分配结果槽。
         let scalar = match op {
+            "native.text_utf8_ok" => Some(u64::from(x_native::text_utf8_ok(&bytes_arg(a[1])?))),
             "native.text_float_ok" => Some(u64::from(x_native::text_float_ok(&string_arg(a[1])?))),
             "native.text_float_of" => Some(
                 x_native::text_float_of(&string_arg(a[1])?)

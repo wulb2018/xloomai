@@ -98,3 +98,13 @@ pub fn time_mono_ns() -> i64 {
         .as_nanos()
         .min(i64::MAX as u128) as i64
 }
+
+/// 对 Bytes 只做 UTF-8 检查，合法的 U+0000 也允许出现。
+pub fn text_utf8_ok(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok()
+}
+
+/// 按不合法的 UTF-8 片段替换，每段一个 U+FFFD。
+pub fn text_decode_lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}

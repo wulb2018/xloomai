@@ -16,6 +16,10 @@ pub struct ImageInfo {
     pub state_align: usize,
     pub types: String,
     pub tools: BTreeMap<String, String>,
+    /// 由根包授予调用方的网络范围，空集不授予任何主机。
+    pub nets: Vec<String>,
+    /// 监听地址到 std.net.Handler@1 的 give 键。
+    pub listens: BTreeMap<String, String>,
     pub sources: BTreeMap<String, String>,
     pub fields: BTreeMap<String, (String, usize)>,
 }
@@ -166,6 +170,32 @@ impl Runtime {
                         || m.functions.insert(r.entry, (r.flags, r.a, r.b)).is_some()
                     {
                         return Err("v6 函数表入口或帧无效".into());
+                    }
+                }
+                v6::NET | v6::LISTEN if version == v6::VERSION => {
+                    if r.flags != 0 || r.a != 0 || r.b != 0 || r.entry != 0 || r.apply != 0 {
+                        return Err("网络声明含非零保留字段".into());
+                    }
+                    if r.kind == v6::NET {
+                        x_xir::check_net_pattern(&key)?;
+                        if !value.is_empty() {
+                            return Err("net 声明不接受目标键".into());
+                        }
+                        m.info.nets.push(key);
+                    } else {
+                        x_xir::check_listen_addr(&key)?;
+                        if !h.gives.iter().any(|g| {
+                            g.key == value
+                                && g.iface.name == x_xir::NET_HANDLER
+                                && g.iface.major == 1
+                        }) {
+                            return Err(format!(
+                                "listen {key} 的 {value} 没有提供 std.net.Handler@1"
+                            ));
+                        }
+                        if m.info.listens.insert(key.clone(), value).is_some() {
+                            return Err(format!("listen 地址重复 {key}"));
+                        }
                     }
                 }
                 v6::KEEP if version == v6::VERSION => {

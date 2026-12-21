@@ -198,3 +198,13 @@ cargo build --offline -p x -p xhost
 target/debug/x build runtime/host/demo/clock.x --out target/clock
 target/debug/xhost --virtual-time --wait-ms 1000 target/clock/clock.Reminder.xs --call 1.now
 ```
+
+## N1 网络声明和正文解码
+
+v6 镜像的 NET 行将主机模式保存在 key，LISTEN 行将地址保存在 key、提供方的键保存在 value。加载时重新校验后，可以从 `Runtime::image_info` 读取 `nets` 和 `listens`。本阶段仅保存和校验网络声明，宿主还不会打开端口或代发 HTTP 请求。
+
+[正文读取示例](host/demo/utf8.x) 直接从工具参数接收 Base64 编码的字节。运行 `x build runtime/host/demo/utf8.x --out target/utf8` 后，在 PowerShell 里执行以下命令。第一项返回“你好”，第二项返回“a�b”。
+
+```powershell
+xhost target/utf8/utf8.Reader.xs --call-json '1.decode={"body":"5L2g5aW9"}' --call-json '1.preview_text={"body":"Yf9i"}'
+```

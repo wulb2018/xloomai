@@ -169,6 +169,15 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
     }
     for f in &unit.externs {
         if output == Output::V5 {
+            ensure!(
+                unit.version == x::Version::V0_2
+                    || !matches!(
+                        f.name.as_str(),
+                        "native.text_utf8_ok" | "native.text_decode_lossy"
+                    ),
+                "@{} 需要 XIR 0.2",
+                f.name
+            );
             symbols.funcs.insert(&f.name, v5::native(&mut module, f)?);
             continue;
         }

@@ -9,6 +9,10 @@ pub const FUNCTION: u32 = 8;
 pub const KEEP: u32 = 9;
 /// key 为字段名，value 为旧结构文本，entry 为迁移入口。
 pub const MIGRATE: u32 = 10;
+/// key 为调用方获准访问的主机模式。
+pub const NET: u32 = 11;
+/// key 为监听地址，value 为 std.net.Handler@1 的 give 键。
+pub const LISTEN: u32 = 12;
 pub const ENTRY: u32 = 1;
 pub const BRANCH: u32 = 2;
 pub const THUNK: u32 = 3;
@@ -46,14 +50,19 @@ pub const SHARED_OPS: &[&str] = &[
 ];
 
 /// 仅 v6，追加在 T3 的共享区间之后，避免重排旧镜像的操作号。
-const V6_CLOCK: &[&str] = &["now", "mono"];
+const V6_APPEND: &[&str] = &[
+    "now",
+    "mono",
+    "native.text_utf8_ok",
+    "native.text_decode_lossy",
+];
 
 pub fn opcode(name: &str) -> Option<usize> {
     crate::v5::OPS
         .iter()
         .chain(EXTRA_OPS)
         .chain(SHARED_OPS)
-        .chain(V6_CLOCK)
+        .chain(V6_APPEND)
         .position(|n| *n == name)
 }
 pub fn operation(version: u32, n: usize) -> Option<&'static str> {
@@ -71,5 +80,5 @@ pub fn operation(version: u32, n: usize) -> Option<&'static str> {
     if version != VERSION {
         return None;
     }
-    V6_CLOCK.get(index - SHARED_OPS.len()).copied()
+    V6_APPEND.get(index - SHARED_OPS.len()).copied()
 }
