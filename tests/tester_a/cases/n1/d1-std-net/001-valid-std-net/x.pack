@@ -1,0 +1,2 @@
+pack d1_net_ok @0.1.0
+allow net "*"

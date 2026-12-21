@@ -1,8 +1,9 @@
 // case: N1 D1 http.send 缺 fire(X0411)/缺 uses fire(X0441) 与 lambda 调 http(X0442)
 // stage: types
-// expect: error X0411 @ 15
-// expect: error X0441 @ 22
-// expect: error X0442 @ 30
+// expect: error X0480 @ 12
+// expect: error X0411 @ 16
+// expect: error X0441 @ 23
+// expect: error X0442 @ 31
 
 use std.net
 
