@@ -158,10 +158,10 @@ interface InnerDep @1 {
 }
 
 record S1 {
-    n: I64
+    n: I32
 }
 
-record S2 @2 {
+record S2 {
     n: I64
 }
 
@@ -169,10 +169,10 @@ record S2 @2 {
 strand WithWait @2 {
     need outer: OuterDep@1 optional
     need inner: InnerDep@1 optional
-    keep st: S2 @2 = S2 { n: 0 }
+    keep st: S2 = S2 { n: 0 }
 
-    migrate from S1 @1 as old {
-        return S2 { n: old.n }
+    migrate st from S1 as old {
+        return S2 { n: widen(old.n) }
     }
 
     weave {

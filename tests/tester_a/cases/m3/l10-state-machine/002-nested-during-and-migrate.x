@@ -15,7 +15,7 @@ record StateV1 {
     n: I64
 }
 
-record StateV2 @2 {
+record StateV2 {
     n: I64
     extra: I64
 }
@@ -25,9 +25,9 @@ strand NestedDuring @2 {
     need outer: OuterDep@1 optional
     need inner: InnerDep@1 optional
 
-    keep st: StateV2 @2 = StateV2 { n: 0, extra: 1 }
+    keep st: StateV2 = StateV2 { n: 0, extra: 1 }
 
-    migrate from StateV1 @1 as old {
+    migrate st from StateV1 as old {
         return StateV2 { n: old.n, extra: 0 }
     }
 

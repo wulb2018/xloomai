@@ -1,0 +1,19 @@
+// case: T4 D3 XIR 0.1 写 host.now / host.mono 报 X1013
+// expect: error X1013 @ 14
+// expect: error X1013 @ 15
+xir 0.1
+unit "d3.ClockOld"
+
+strand "d3.ClockOld" @1 {
+    state size 0 align 1
+    weave @d3.ClockOld.weave frame 4 align 4
+}
+
+func @d3.ClockOld.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = host.now
+    v2 = host.mono
+    v3 = iadd v1, v2
+    v4 = iconst.i32 0
+    return v4
+}

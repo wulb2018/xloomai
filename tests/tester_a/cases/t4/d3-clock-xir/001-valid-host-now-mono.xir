@@ -1,0 +1,18 @@
+// case: T4 D3 XIR 0.2 的 host.now 与 host.mono 校验通过
+// expect: ok
+xir 0.2
+unit "d3.Clock"
+
+strand "d3.Clock" @1 {
+    state size 0 align 1
+    weave @d3.Clock.weave frame 4 align 4
+}
+
+func @d3.Clock.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = host.now
+    v2 = host.mono
+    v3 = iadd v1, v2
+    v4 = iconst.i32 0
+    return v4
+}
