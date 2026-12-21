@@ -1273,6 +1273,8 @@ impl Parser {
             "trial" => Host::Trial,
             "hold" => Host::Hold,
             "hold_end" => Host::HoldEnd,
+            "now" => Host::Now,
+            "mono" => Host::Mono,
             "owner_free" => Host::OwnerFree { owner: self.value()? },
             "alloc" => {
                 let owner = self.value()?;

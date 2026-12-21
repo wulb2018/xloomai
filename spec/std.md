@@ -1,6 +1,6 @@
 # X 的标准库
 
-版本：v0.1 草案（2026-12-20，排期 T3）。
+版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节）。
 
 本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–6 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
@@ -37,6 +37,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
   例如 `float_ok(s: String) -> Bool` 是 `extern func @native.text_float_ok(ptr, ptr) -> (i8)`。
 
 - 只换个类型、机器表示不变的几个原生函数由降级直接生成，没有 `extern`：`time.from_ns`、`time.to_ns`（`I64` 与 `Duration` 都是 `i64`），`text.code` 和 `text` 的私有函数 `char_of`（`Char` 与 `U32` 都是 `i32`）。
+- **时钟由宿主提供。** `time` 的私有函数 `now_ns`、`mono_ns` 在 `xir 0.2` 里降级成宿主操作 `host.now`、`host.mono`（xir.md 7.3），不调用原生函数。镜像只有一条读时钟的路径，读到什么由宿主决定：正式运行的宿主读系统时钟，`x test` 的测试宿主给虚拟时钟，`wait`、`within` 的时间预算也用同一个时钟。`xir 0.1` 仍然调用下表的 `@native.time_now_ns`、`@native.time_mono_ns`。（过渡：宿主实现这两个操作（[需求单 021](../../coord/021-claude-to-codex-host-clock.md)）以前，降级在两个版本里都调用原生函数。）
 
 v0.1 要原生部分提供的函数：
 
@@ -47,8 +48,8 @@ v0.1 要原生部分提供的函数：
 | `@native.math_atan2` | `(ptr, f64, f64) -> (f64)` | 参数顺序 `y`、`x` |
 | `@native.text_float_ok` | `(ptr, ptr) -> (i8)` | 第 4 节 `parse_float` 接受的写法时为 1 |
 | `@native.text_float_of` | `(ptr, ptr) -> (f64)` | 把 `float_ok` 接受的写法转成最近的 `F64` |
-| `@native.time_now_ns` | `(ptr) -> (i64)` | 系统时钟，从 1970-01-01 00:00:00 UTC 起的纳秒数 |
-| `@native.time_mono_ns` | `(ptr) -> (i64)` | 单调时钟的纳秒数，不往回走 |
+| `@native.time_now_ns` | `(ptr) -> (i64)` | 系统时钟，从 1970-01-01 00:00:00 UTC 起的纳秒数。只用于 `xir 0.1` |
+| `@native.time_mono_ns` | `(ptr) -> (i64)` | 单调时钟的纳秒数，不往回走。只用于 `xir 0.1` |
 
 ## 3　`std.math`
 

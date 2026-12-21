@@ -728,6 +728,9 @@ pub enum Host {
     /// `hold` 开始、结束（13.7）。
     Hold,
     HoldEnd,
+    /// 宿主的时钟（7.3，v0.2）：墙钟、单调时钟，都是纳秒。
+    Now,
+    Mono,
 }
 
 impl Host {
@@ -758,6 +761,8 @@ impl Host {
             Host::FieldWrite { .. } => "host.field_write",
             Host::Hold => "host.hold",
             Host::HoldEnd => "host.hold_end",
+            Host::Now => "host.now",
+            Host::Mono => "host.mono",
         }
     }
 
@@ -779,7 +784,7 @@ impl Host {
     pub fn operands(&self) -> Vec<(Value, MType)> {
         use MType::*;
         match self {
-            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial | Host::Hold | Host::HoldEnd => vec![],
+            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono => vec![],
             Host::OwnerFree { owner } => vec![(*owner, Ptr)],
             Host::Alloc { owner, size, align } => vec![(*owner, Ptr), (*size, I64), (*align, I64)],
             Host::Free { owner, ptr } => vec![(*owner, Ptr), (*ptr, Ptr)],
@@ -812,7 +817,7 @@ impl Host {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Alloc { .. } => &[Ptr],
             Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } => &[I32],
             Host::TrialUndo { cell: Some(_), .. } => &[I32],
-            Host::Trial | Host::Together { .. } => &[I64],
+            Host::Trial | Host::Together { .. } | Host::Now | Host::Mono => &[I64],
             _ => &[],
         }
     }
@@ -827,7 +832,7 @@ impl Host {
     /// 值参数，可以改写（降级把状态机里跨越等待的值换成从帧里读出的值时用）。
     pub fn operands_mut(&mut self) -> Vec<&mut Value> {
         match self {
-            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial | Host::Hold | Host::HoldEnd => vec![],
+            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono => vec![],
             Host::OwnerFree { owner } => vec![owner],
             Host::Alloc { owner, size, align } => vec![owner, size, align],
             Host::Free { owner, ptr } => vec![owner, ptr],
