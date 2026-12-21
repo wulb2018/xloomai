@@ -333,10 +333,31 @@ impl Program {
         }
         Ok(())
     }
+    fn inactive(&self, id: StrandId) -> Option<String> {
+        let st = self.run.world.st();
+        let Some(line) = st.strands.get(&id) else {
+            return Some(format!("句柄 {id} 对应的线已拆出"));
+        };
+        if line.state == State::Active {
+            return None;
+        }
+        let missing = line
+            .needs
+            .iter()
+            .filter(|n| !n.optional && st.provider_of(&n.key, id).is_none())
+            .map(|n| format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major))
+            .collect::<Vec<_>>();
+        let mut message = format!("线 {} 没有激活", line.name);
+        if !missing.is_empty() {
+            message.push_str("，缺少依赖 ");
+            message.push_str(&missing.join("、"));
+        }
+        Some(message)
+    }
     fn json(&self, heap: &Heap, id: u64, name: u64, args: u64, ret: u64) -> Result<(), String> {
         let rt = &self.run.world;
-        let (status, value) = if rt.state(id) != Some(State::Active) {
-            (4, "目标未激活或已拆出".to_string())
+        let (status, value) = if let Some(message) = self.inactive(id) {
+            (4, message)
         } else {
             self.run
                 .codec
@@ -359,6 +380,9 @@ impl Program {
         [n, idx, id, args, ret, _]: abi::Args,
     ) -> Result<(), String> {
         let t = self.target(n)?;
+        if let Some(message) = self.inactive(id) {
+            return Err(message);
+        }
         if self.run.handles.lock().unwrap().get(&id) != Some(&(n as usize)) {
             return Err("句柄已经失效或目标不符".into());
         }
