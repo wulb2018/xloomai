@@ -1,0 +1,23 @@
+// case: N1 D3 XIR 0.1 写 net / listen 报 X1013
+// expect: error X1013 @ 15
+// expect: error X1013 @ 16
+xir 0.1
+unit "d3.OldNet"
+
+iface "std.net.Handler" @1 {
+    fn handle(req: "I64") -> "I64"
+}
+
+strand "d3.OldNet" @1 {
+    state size 0 align 1
+    give web "std.net.Handler" @1
+    weave @d3.OldNet.weave frame 4 align 4
+    net "api.example.com"
+    listen ":8080" web
+}
+
+func @d3.OldNet.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

@@ -1,0 +1,31 @@
+// case: N1 D3 合法 XIR 0.2 net 与 listen 声明（含各种合法模式与监听地址）
+// expect: ok
+xir 0.2
+unit "d3.ValidNet"
+
+iface "std.net.Handler" @1 {
+    fn handle(req: "I64") -> "I64"
+}
+
+strand "d3.ValidNet" @1 {
+    state size 0 align 1
+    give web "std.net.Handler" @1
+    weave @d3.ValidNet.weave frame 4 align 4
+    net "*"
+    net "api.example.com"
+    net "api.example.com:443"
+    net "*.example.com"
+    net "*.example.com:8443"
+    net "[::1]"
+    net "[::1]:8080"
+    net "127.0.0.1:80"
+    listen ":8080" web
+    listen "127.0.0.1:8080" web
+    listen "[::1]:80" web
+}
+
+func @d3.ValidNet.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}

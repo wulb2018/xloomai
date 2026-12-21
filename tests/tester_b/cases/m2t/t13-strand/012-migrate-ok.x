@@ -5,8 +5,8 @@
 strand Box @1 {
     keep n: I64 = 0
 
-    migrate from I64 @0 as old {
-        return 1
+    migrate n from I32 as old {
+        return widen(old)
     }
 
     weave {

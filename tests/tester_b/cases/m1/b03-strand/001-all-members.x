@@ -7,13 +7,13 @@ strand Demo @1 {
     give svc: Svc@1
     need dep: Dep@1
     need audit: Audit@1 optional
-    keep state: State @2 = State { value: 0 }
+    keep state: State = State { value: 0 }
     var count: I64 = 0
     const limit: I64 = 10
     during audit {
         wait 1s
     }
-    migrate from State @1 as old {
+    migrate state from OldState as old {
         return State { value: old.value }
     }
     weave {

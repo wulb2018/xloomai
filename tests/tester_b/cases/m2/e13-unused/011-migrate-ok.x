@@ -1,16 +1,21 @@
 // case: migrate 的绑定没用到不报
 // stage: names
 // expect: ok
+/// 旧状态。
+record OldState {
+    value: I32
+}
+
 /// 状态。
-record State @2 {
+record State {
     value: I64
 }
 
 /// 盒子。
 strand Box @1 {
-    keep state: State @2 = State { value: 0 }
+    keep state: State = State { value: 0 }
 
-    migrate from State @1 as old {
-        log("migrated")
+    migrate state from OldState as old {
+        return State { value: 0 }
     }
 }
