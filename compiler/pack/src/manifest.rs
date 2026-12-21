@@ -67,10 +67,27 @@ pub struct Depend {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allow {
+    pub pattern: String,
+    pub to: Option<String>,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listen {
+    pub addr: String,
+    pub strand: String,
+    pub key: String,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pack {
     pub name: String,
     pub version: SemVer,
     pub deps: Vec<Depend>,
+    pub allows: Vec<Allow>,
+    pub listens: Vec<Listen>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +176,8 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
     let mut diags = Vec::new();
     let mut head: Option<(String, SemVer)> = None;
     let mut deps: Vec<Depend> = Vec::new();
+    let mut allows = Vec::new();
+    let mut listens = Vec::new();
     let mut seen_pack_line = false;
     for (n, raw) in src.lines().enumerate() {
         let line_no = n as u32 + 1;
@@ -246,6 +265,26 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                     },
                 ));
             }
+            Some(kind @ ("allow" | "listen")) => {
+                if !seen_pack_line {
+                    diags.push(err(
+                        line_no,
+                        col_of(1),
+                        format!("`{kind}` 要写在 `pack` 那一行的后面"),
+                    ));
+                }
+                if kind == "allow" {
+                    match parse_allow(&toks, line_no) {
+                        Ok(a) => allows.push(a),
+                        Err((col, msg)) => diags.push(err(line_no, col_of(col), msg)),
+                    }
+                } else {
+                    match parse_listen(&toks, line_no) {
+                        Ok(l) => listens.push(l),
+                        Err((col, msg)) => diags.push(err(line_no, col_of(col), msg)),
+                    }
+                }
+            }
             Some("depend") => {
                 if !seen_pack_line {
                     diags.push(err(
@@ -278,7 +317,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
             _ => {
                 diags.push(
                     err(line_no, col_of(1), "看不懂这一行")
-                        .hint("包清单里只能写 `pack`、`depend`、`///` 文档注释和 `//` 注释"),
+                        .hint("包清单里只能写 `pack`、`depend`、`allow net`、`listen`、`///` 文档注释和 `//` 注释"),
                 );
             }
         }
@@ -290,6 +329,8 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
         name,
         version,
         deps,
+        allows,
+        listens,
     });
     (pack, diags)
 }
@@ -372,6 +413,73 @@ fn parse_depend(toks: &[(Tok, u32)], line: u32) -> Result<Depend, (u32, String)>
         req,
         source,
         revision,
+        line,
+    })
+}
+
+fn parse_allow(toks: &[(Tok, u32)], line: u32) -> Result<Allow, (u32, String)> {
+    let [_, (Tok::Word(net), _), (Tok::Str(pattern), col), tail @ ..] = toks else {
+        return Err((1, "需要 `allow net \"模式\" [for 包名]`".into()));
+    };
+    if net != "net" {
+        return Err((toks[1].1, "`allow` 后面应写 `net`".into()));
+    }
+    x_xir::check_net_pattern(pattern).map_err(|why| (*col, format!("网络模式有误，{why}")))?;
+    let to = match tail {
+        [] => None,
+        [(Tok::Word(k), _), (Tok::Word(name), _)]
+            if k == "for" && is_snake(name) && ident(name) =>
+        {
+            Some(name.clone())
+        }
+        _ => return Err((tail[0].1, "网络模式后面只能写 `for 包名`".into())),
+    };
+    Ok(Allow {
+        pattern: pattern.clone(),
+        to,
+        line,
+    })
+}
+
+fn ident(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && x_syntax::token::Kw::from_str(name).is_none()
+}
+
+fn parse_listen(toks: &[(Tok, u32)], line: u32) -> Result<Listen, (u32, String)> {
+    let [_, (Tok::Str(addr), col), (Tok::Word(to), _), target @ ..] = toks else {
+        return Err((1, "需要 `listen \"地址\" to 线名.键`".into()));
+    };
+    x_xir::check_listen_addr(addr).map_err(|why| (*col, format!("监听地址有误，{why}")))?;
+    if to != "to" {
+        return Err((toks[2].1, "监听地址后面应写 `to`".into()));
+    }
+    // 版本号和带点的名字共用 Word。允许点号两侧留空格，不能拼接相邻的标识符。
+    let bad = || {
+        (
+            target.first().map_or(1, |t| t.1),
+            "要写一个 `线名.键`".to_string(),
+        )
+    };
+    let mut path = String::new();
+    for (tok, _) in target {
+        let Tok::Word(w) = tok else {
+            return Err(bad());
+        };
+        if !path.is_empty() && !path.ends_with('.') && !w.starts_with('.') {
+            return Err(bad());
+        }
+        path.push_str(w);
+    }
+    let (strand, key) = path
+        .split_once('.')
+        .filter(|(s, k)| ident(s) && ident(k))
+        .ok_or_else(bad)?;
+    Ok(Listen {
+        addr: addr.clone(),
+        strand: strand.into(),
+        key: key.into(),
         line,
     })
 }

@@ -10,4 +10,5 @@ path = "src/main.rs"
 
 [dependencies]
 x_syntax = { path = "../syntax" }
+x_xir = { path = "../xir" }
 anyhow = "1"

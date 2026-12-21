@@ -411,7 +411,9 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 name = "tester_a"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "x_abi",
+ "x_agent",
  "x_codegen",
  "x_execution",
  "x_lower",
@@ -426,11 +428,14 @@ dependencies = [
 name = "tester_b"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "x_abi",
+ "x_agent",
  "x_codegen",
  "x_execution",
  "x_link",
  "x_lower",
+ "x_membrane",
  "x_runtime",
  "x_sema",
  "x_syntax",
@@ -531,6 +536,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "x_syntax",
+ "x_xir",
 ]
 
 [[package]]
