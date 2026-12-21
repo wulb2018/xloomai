@@ -466,7 +466,9 @@ impl Parser {
         let Tok::Ident(s) = self.peek() else { return false };
         let next = self.peek_at(1);
         match s.as_str() {
-            "type" | "iface" | "membrane" | "strand" => matches!(next, Tok::Str(_)),
+            "type" | "iface" | "membrane" | "strand" | "test" => matches!(next, Tok::Str(_)),
+            "target" => matches!(next, Tok::Ident(_)),
+            "expect" => matches!(next, Tok::Num(_)),
             "data" | "func" => matches!(next, Tok::At(_)),
             "extern" => matches!(next, Tok::Ident(f) if f == "func"),
             _ => false,
@@ -534,6 +536,9 @@ impl Parser {
         if self.is_kw("library") {
             self.bump();
             u.library = true;
+        } else if self.is_kw("test") {
+            self.bump();
+            u.test = true;
         }
         if self.end_line().is_err() {
             self.skip_line();
@@ -566,13 +571,80 @@ impl Parser {
                     Ok(())
                 }
                 "func" => self.func().map(|f| u.funcs.push(f)),
-                _ => self.err_here("声明（type、iface、membrane、data、extern、strand、func）"),
+                "target" => self.test_target().map(|t| u.targets.push(t)),
+                "test" => self.test_decl().map(|t| u.tests.push(t)),
+                "expect" => self.expect_decl().map(|e| u.expects.push(e)),
+                _ => self.err_here("声明（type、iface、membrane、data、extern、strand、func；测试单元还有 target、test、expect）"),
             };
             if r.is_err() {
                 self.skip_line();
             }
         }
         u
+    }
+
+    /// `target tN "线的全名" { tool ...; give ... }`（14.1）。
+    fn test_target(&mut self) -> R<TestTarget> {
+        let pos = self.pos();
+        self.kw("target")?;
+        let name = self.ident()?;
+        let strand = self.string()?;
+        let mut t = TestTarget { name, strand, pos, ..TestTarget::default() };
+        self.body(|p| {
+            let lpos = p.pos();
+            match p.ident()?.as_str() {
+                "tool" => {
+                    let name = p.ident()?;
+                    let params = p.named_params()?;
+                    p.arrow()?;
+                    let ret = p.string()?;
+                    t.tools.push(TargetTool { name, params, ret, pos: lpos });
+                }
+                "give" => {
+                    let key = p.ident()?;
+                    let iface = p.string()?;
+                    let major = p.version()?;
+                    t.gives.push(Give { key, iface, major, pos: lpos });
+                }
+                other => return p.err(lpos, format!("`{other}` 不能写在 target 块里，应为 tool 或 give")),
+            }
+            p.end_line()
+        });
+        Ok(t)
+    }
+
+    /// `test "说明" @函数 at "文件:行:列"`（14.1）。
+    fn test_decl(&mut self) -> R<TestDecl> {
+        let pos = self.pos();
+        self.kw("test")?;
+        let desc = self.string()?;
+        let func = self.at()?;
+        self.kw("at")?;
+        let at = self.string()?;
+        self.end_line()?;
+        Ok(TestDecl { desc, func, at, pos })
+    }
+
+    /// `expect 编号 at "位置" "源码" { show "源码" "类型" at 偏移 ... }`（14.1）。
+    fn expect_decl(&mut self) -> R<Expect> {
+        let pos = self.pos();
+        self.kw("expect")?;
+        let id = self.uint()?;
+        self.kw("at")?;
+        let at = self.string()?;
+        let source = self.string()?;
+        let mut shows = Vec::new();
+        self.body(|p| {
+            let lpos = p.pos();
+            p.kw("show")?;
+            let source = p.string()?;
+            let ty = p.string()?;
+            p.kw("at")?;
+            let offset = p.uint()?;
+            shows.push(Show { source, ty, offset, pos: lpos });
+            p.end_line()
+        });
+        Ok(Expect { id, at, source, shows, pos })
     }
 
     fn type_decl(&mut self) -> R<TypeDecl> {
@@ -1352,6 +1424,47 @@ impl Parser {
                 Host::Sleep { nanos, cell: self.opt_value()? }
             }
             "timer" => Host::Timer { nanos: self.value()? },
+            "weave" => {
+                let target = self.ident()?;
+                let out = self.comma_value()?;
+                Host::TestWeave { target, out, cell: self.opt_value()? }
+            }
+            "remove" => {
+                let handle = self.value()?;
+                Host::TestRemove { handle, cell: self.opt_value()? }
+            }
+            "tool" => {
+                let target = self.key_ref()?;
+                let handle = self.comma_value()?;
+                let args = self.comma_value()?;
+                let ret = self.comma_value()?;
+                Host::TestTool { target, handle, args, ret, cell: self.opt_value()? }
+            }
+            "serve" => {
+                let rpos = self.pos();
+                let s = self.ident()?;
+                let parts: Vec<&str> = s.split('.').collect();
+                let [t, k, m] = parts[..] else { return self.err(rpos, format!("`{s}` 应写成 `tN.键.成员`")) };
+                if t.is_empty() || k.is_empty() || m.is_empty() {
+                    return self.err(rpos, format!("`{s}` 应写成 `tN.键.成员`"));
+                }
+                let (target, key, member) = (t.to_string(), k.to_string(), m.to_string());
+                let handle = self.comma_value()?;
+                let args = self.comma_value()?;
+                let ret = self.comma_value()?;
+                Host::TestServe { target, key, member, handle, args, ret, cell: self.opt_value()? }
+            }
+            "tool_json" => {
+                let handle = self.value()?;
+                let name = self.comma_value()?;
+                let args = self.comma_value()?;
+                let ret = self.comma_value()?;
+                Host::TestToolJson { handle, name, args, ret, cell: self.opt_value()? }
+            }
+            "expect_fail" => {
+                let id = self.uint()?;
+                Host::ExpectFail { id, vals: self.comma_value()? }
+            }
             "field_read" | "field_write" => {
                 let target = self.key_ref()?;
                 let v = self.comma_value()?;

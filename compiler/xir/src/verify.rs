@@ -126,8 +126,78 @@ impl<'a> Verifier<'a> {
             self.membrane(m);
         }
         self.strand();
+        self.test_unit();
         for f in &u.funcs {
             FnCheck::new(self, f).run();
+        }
+    }
+
+    /// 测试单元的头部（14.1、14.4）。
+    fn test_unit(&mut self) {
+        let u = self.u;
+        if !u.test {
+            let first = u.targets.first().map(|t| t.pos).or(u.tests.first().map(|t| t.pos)).or(u.expects.first().map(|e| e.pos));
+            if let Some(pos) = first {
+                self.err("X1011", pos, "只有测试单元（`unit ... test`）能写 target、test、expect（14.1）");
+            }
+            return;
+        }
+        if u.version < Version::V0_2 {
+            self.err("X1013", Pos { line: 2, col: 1 }, "测试单元要 xir 0.2（第 14 节）");
+        }
+        let mut names = HashSet::new();
+        for t in &u.targets {
+            if !names.insert(t.name.as_str()) {
+                self.err("X1011", t.pos, format!("target `{}` 重复", t.name));
+            }
+            let mut tools = HashSet::new();
+            for tool in &t.tools {
+                if !tools.insert(tool.name.as_str()) {
+                    self.err("X1011", tool.pos, format!("target `{}` 里工具 `{}` 重复", t.name, tool.name));
+                }
+                for (_, ty) in &tool.params {
+                    self.type_text(ty, tool.pos);
+                }
+                self.type_text(&tool.ret, tool.pos);
+            }
+            let mut keys = HashSet::new();
+            for g in &t.gives {
+                if !keys.insert(g.key.as_str()) {
+                    self.err("X1011", g.pos, format!("target `{}` 里 give 键 `{}` 重复", t.name, g.key));
+                }
+                match u.iface(&g.iface) {
+                    None => self.err("X1003", g.pos, format!("单元里没有声明接口 `{}`", g.iface)),
+                    Some(i) if i.major != g.major => {
+                        self.err("X1011", g.pos, format!("`give {}` 写的是 @{}，单元里声明的是 @{}", g.key, g.major, i.major))
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        for t in &u.tests {
+            if let Some(f) = self.func_ref(&t.func, t.pos, Want::Call) {
+                if f.kind == FuncKind::Entry {
+                    self.err("X1008", t.pos, format!("测试 `{}` 的函数要是 step call 函数，`@{}` 是 entry 函数", t.desc, t.func));
+                }
+            }
+        }
+        for (i, e) in u.expects.iter().enumerate() {
+            if e.id != i as u64 {
+                self.err("X1011", e.pos, format!("expect 的编号应从 0 连续，这里应为 {i}，写的是 {}", e.id));
+            }
+            let mut seen = HashSet::new();
+            for s in &e.shows {
+                if !seen.insert(s.source.as_str()) {
+                    self.err("X1011", s.pos, format!("expect {} 里 `{}` 显示了两次", e.id, s.source));
+                }
+                self.type_text(&s.ty, s.pos);
+                let Ok(t) = xtype::parse(&s.ty) else { continue };
+                if let Ok(l) = self.layouts.of(&t) {
+                    if l.align > 0 && !s.offset.is_multiple_of(l.align) {
+                        self.err("X1010", s.pos, format!("`{}` 是 `{}`，偏移 {} 不是对齐 {} 的整数倍", s.source, s.ty, s.offset, l.align));
+                    }
+                }
+            }
         }
     }
 
@@ -421,7 +491,7 @@ impl<'a> Verifier<'a> {
 
     fn strand(&mut self) {
         let u = self.u;
-        let s = match (&u.strand, u.library) {
+        let s = match (&u.strand, u.library || u.test) {
             (Some(s), false) => s,
             (None, true) => return,
             (None, false) => {
@@ -429,7 +499,8 @@ impl<'a> Verifier<'a> {
                 return;
             }
             (Some(s), true) => {
-                self.err("X1011", s.pos, "库单元（`unit ... library`）不能有线的头部");
+                let what = if u.test { "测试单元（`unit ... test`）" } else { "库单元（`unit ... library`）" };
+                self.err("X1011", s.pos, format!("{what}不能有线的头部"));
                 return;
             }
         };
@@ -609,6 +680,15 @@ impl<'a> Verifier<'a> {
     }
 
     /// `键.成员`：键是接口依赖，成员存在。
+    /// 测试用的宿主操作引用的 `target`（14.4）。
+    fn test_target(&mut self, name: &str, pos: Pos) -> Option<&'a TestTarget> {
+        let t = self.u.targets.iter().find(|t| t.name == name);
+        if t.is_none() {
+            self.err("X1003", pos, format!("单元里没有 `target {name}`"));
+        }
+        t
+    }
+
     fn member(&mut self, r: &KeyRef, pos: Pos) -> Option<&'a IfaceMember> {
         let n = self.need(r, pos, false)?;
         let i = self.u.iface(&n.target)?;
@@ -709,6 +789,10 @@ impl<'v, 'a> FnCheck<'v, 'a> {
         // 库单元没有线的头部，没有谁能引用 entry、step、step call 函数（xir.md 4.1、13.1）。
         if self.v.u.library && (f.kind == FuncKind::Entry || matches!(f.kind.step_use(), Some(StepUse::Scope | StepUse::Call))) {
             self.err("X1008", f.pos, format!("库单元里不能有 {} 函数", kind_text(f.kind)));
+        }
+        // 测试单元：`step call` 是测试本身（14.1），没有 entry、step 织入体。
+        if self.v.u.test && (f.kind == FuncKind::Entry || matches!(f.kind.step_use(), Some(StepUse::Scope))) {
+            self.err("X1008", f.pos, format!("测试单元里不能有 {} 函数", kind_text(f.kind)));
         }
         if let FuncKind::StepWith(sp) = f.kind {
             self.step_spec(sp);
@@ -1236,8 +1320,40 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                     }
                 }
             }
-            Host::State if u.library => {
-                self.err("X1009", pos, "库单元没有状态区，不能用 host.state");
+            Host::State if u.library || u.test => {
+                self.err("X1009", pos, "库单元、测试单元没有状态区，不能用 host.state");
+            }
+            _ if h.is_test_op() && !u.test => {
+                self.err("X1014", pos, format!("`{name}` 只能写在测试单元里（14.2）"));
+            }
+            Host::TestWeave { target, .. } => {
+                self.v.test_target(target, pos);
+            }
+            Host::TestTool { target, .. } => {
+                if let Some(t) = self.v.test_target(&target.key, pos) {
+                    if !t.tools.iter().any(|x| x.name == target.name) {
+                        self.err("X1003", pos, format!("target `{}` 里没有声明工具 `{}`", t.name, target.name));
+                    }
+                }
+            }
+            Host::TestServe { target, key, member, .. } => {
+                if let Some(t) = self.v.test_target(target, pos) {
+                    match t.gives.iter().find(|g| &g.key == key) {
+                        None => self.err("X1003", pos, format!("target `{}` 里没有声明 `give {key}`", t.name)),
+                        Some(g) => {
+                            if let Some(i) = u.iface(&g.iface) {
+                                if i.member(member).is_none() {
+                                    self.err("X1003", pos, format!("接口 `{}` 没有成员 `{member}`", i.name));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Host::ExpectFail { id, .. } => {
+                if !u.expects.iter().any(|e| e.id == *id) {
+                    self.err("X1003", pos, format!("单元里没有 `expect {id}`"));
+                }
             }
             Host::Timer { .. } if !self.f.kind.is_step() => {
                 self.err("X1009", pos, "host.timer 只能用在 step 函数里");

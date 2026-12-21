@@ -135,6 +135,8 @@ pub struct Cx<'a, 'c, 'w> {
     pub v2: bool,
     /// 调用 `step local` 函数时给它分配的帧：要等它降级完才知道大小。调用方的函数名、写着大小的 `iconst` 的值、被调用的函数名。
     pub frame_fixups: Vec<(String, x_xir::Value, String)>,
+    /// 正在降级测试单元（xir.md 第 14 节）：一边降级一边收集它的头部。
+    pub tc: Option<crate::testunit::TestCx>,
 }
 
 impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
@@ -156,6 +158,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
             file: 0,
             v2: false,
             frame_fixups: Vec::new(),
+            tc: None,
         }
     }
 

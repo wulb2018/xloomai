@@ -2,7 +2,7 @@
 
 版本：v0.7 草案（2026-12-19，排期 W1）：新增**警告**这一级（第 1 节）；新增 X0029（`hold` 的位置）、X0460（跨等待的"先读后写"，警告），见 [concurrency.md](concurrency.md)。
 
-2026-12-20 补充：新增 X0452（`during` 的位置和路径，M3 收尾时发现写在 `if`、函数里的 `during` 会被降级悄悄丢掉）；新增降级的 X1102（两个模块的全名转写后相同，xir.md 3.4）。M5：新增 X0409（工具的参数、结果不能编码成 JSON，[agent.md](agent.md)）。M6：新增 X0453（依赖句柄当作值）、X0612–X0614（膜字段的类型、偏移、重叠，[types.md](types.md) 9.3）。T3：新增 X0164（`native fn` 写在标准库以外，或者带了泛型参数、`uses`，[std.md](std.md)）。K1：新增 X0412–X0414（`migrate`，[types.md](types.md) 9.5）、X1103。T4：新增 X0030、X0470–X0473（[testing.md](testing.md)）、X1014。N1：新增 X0031、X0480–X0482（[net.md](net.md)）；X0150 包括 `allow net`、`listen` 的写法。
+2026-12-20 补充：新增 X0452（`during` 的位置和路径，M3 收尾时发现写在 `if`、函数里的 `during` 会被降级悄悄丢掉）；新增降级的 X1102（两个模块的全名转写后相同，xir.md 3.4）。M5：新增 X0409（工具的参数、结果不能编码成 JSON，[agent.md](agent.md)）。M6：新增 X0453（依赖句柄当作值）、X0612–X0614（膜字段的类型、偏移、重叠，[types.md](types.md) 9.3）。T3：新增 X0164（`native fn` 写在标准库以外，或者带了泛型参数、`uses`，[std.md](std.md)）。K1：新增 X0412–X0414（`migrate`，[types.md](types.md) 9.5）、X1103。T4：新增 X0030、X0470–X0474（[testing.md](testing.md)）、X1014。N1：新增 X0031、X0480–X0482（[net.md](net.md)）；X0150 包括 `allow net`、`listen` 的写法。
 
 v0.6 新增了降级的 X1101（见 [xir.md](xir.md) 12.5）。
 
@@ -145,6 +145,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0471 | 义 | 句柄上没有这个工具或 `give` 键；`h.键` 没有接着调用成员 |
 | X0472 | 义 | 测试里调用了返回 `Preview` 的工具（T4 第一版不支持） |
 | X0473 | 义 | 不是测试文件却 `use std.testing` |
+| X0474 | 义 | `together` 的分支里 `weave` 或 `testing.remove`（测试按顺序装配，[testing.md](testing.md) 3.1） |
 | X0480 | 包 | 线 `need` 了 `net.Http`，它所在的包却没有网络权限（根包没写 `allow net`，或者根包没有授予这个依赖，[net.md](net.md) 第 3 节） |
 | X0481 | 包 | `listen` 的目标不对：线不存在或不唯一、键不是 `give` 的 `net.Handler@1`，或者同一个地址写了两次（net.md 第 4 节） |
 | X0482 | 包 | **警告**：依赖包里的 `listen` 不生效（只有根包的 `listen` 生效） |

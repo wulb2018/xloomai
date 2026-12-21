@@ -1,38 +1,40 @@
 //! `x test`：单元测试（spec/testing.md 第 6 节）。
 //!
-//! 现在做到：检查、按 `-k` 选出测试、工具说明的快照（6.1）、人看的输出和 `--json`。
-//! 运行测试要等测试单元（spec/xir.md 第 14 节）评审定稿、测试宿主 `xtest`（需求单 022）做好，
-//! 在那之前每个测试都报"跳过"。
+//! 检查、工具说明的快照（6.1）；然后降级出测试单元（xir.md 第 14 节）和各根线，编译成镜像放进临时目录，
+//! 每个测试启动一个测试宿主 `xtest` 的子进程（testing.md 第 8 节），读它最后一行的 JSON。
+//! 找不到 `xtest`、或者代码生成还不支持某个单元时，相应的测试报"跳过"。
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::display;
+use crate::json::{self, Json};
 
 const USAGE: &str = "用法：x test [路径...] [-k 文字] [--json] [--update] [--timeout 秒]";
 
-/// 还不能运行时的说明。
-const NOT_YET: &str = "测试单元还没实现（spec/xir.md 第 14 节待评审，需求单 022）";
+/// 测试里 `log` 的输出最多显示几行（testing.md 6.2）。
+const MAX_LOGS: usize = 50;
 
 struct Opts {
     paths: Vec<String>,
     filter: Option<String>,
     json: bool,
     update: bool,
+    timeout: u64,
 }
 
 fn parse(args: &[String]) -> Option<Opts> {
-    let mut o = Opts { paths: Vec::new(), filter: None, json: false, update: false };
+    let mut o = Opts { paths: Vec::new(), filter: None, json: false, update: false, timeout: 10 };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "-k" => o.filter = Some(it.next()?.clone()),
             "--json" => o.json = true,
             "--update" => o.update = true,
-            // 真实时间的上限：运行测试时由 `x test` 结束子进程（testing.md 第 6 节）。
-            "--timeout" => {
-                it.next()?.parse::<u64>().ok().filter(|&s| s > 0)?;
-            }
+            // 真实时间的上限：由 `x test` 结束子进程（testing.md 第 8 节）。
+            "--timeout" => o.timeout = it.next()?.parse::<u64>().ok().filter(|&s| s > 0)?,
             s if s.starts_with('-') => return None,
             s => o.paths.push(s.to_string()),
         }
@@ -58,6 +60,31 @@ fn module_dirs(paths: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// 一个要运行的测试。
+struct Case<'u> {
+    unit: &'u x_xir::Unit,
+    index: usize,
+    desc: String,
+    file: String,
+    line: u32,
+}
+
+/// 一个测试的结果。
+enum Outcome {
+    Pass,
+    Skip(String),
+    Fail(Failure),
+}
+
+#[derive(Default)]
+struct Failure {
+    reason: String,
+    message: Option<String>,
+    /// `expect` 失败：编号和按显示顺序的值。
+    expect: Option<(u64, Vec<Json>)>,
+    logs: Vec<String>,
 }
 
 pub fn run(args: &[String]) -> ExitCode {
@@ -123,47 +150,278 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
-    // 测试。
-    let mut total = 0;
-    for &f in &p.selected {
-        let file = &p.world.files[f];
-        if !file.test {
-            continue;
+    // 降级：被测模块的线、测试文件里的线、每个模块的测试单元。
+    let l = x_lower::lower_with(&p, x_lower::Options { xir: x_xir::Version::V0_2, tests: true });
+    let mut lerr = 0;
+    for (f, d) in &l.diags {
+        lerr += 1;
+        eprintln!("{}", d.render(&p.world.files[*f].disp));
+    }
+    for (u, ds) in &l.invalid {
+        for d in ds {
+            lerr += 1;
+            eprintln!("{}", d.render(&format!("<降级生成的 {u}>")));
         }
-        let Some(ast) = &file.ast else { continue };
-        for item in &ast.items {
-            let x_syntax::ast::ItemKind::Test(t) = &item.kind else { continue };
+    }
+    if lerr > 0 {
+        eprintln!("降级发现 {lerr} 个错误，没有运行测试");
+        return ExitCode::from(2);
+    }
+    let mut cases = Vec::new();
+    for u in l.units.iter().filter(|u| u.test) {
+        for (i, t) in u.tests.iter().enumerate() {
             if o.filter.as_ref().is_some_and(|k| !t.desc.contains(k.as_str())) {
                 continue;
             }
-            total += 1;
-            let path = display(&rel(&file.path));
-            if o.json {
-                println!(
-                    "{{\"test\": {}, \"file\": {}, \"line\": {}, \"status\": \"skip\", \"message\": {}}}",
-                    esc(&t.desc),
-                    esc(&path),
-                    item.pos.line,
-                    esc(NOT_YET)
-                );
-            } else {
-                println!("SKIP {path}:{} {}", item.pos.line, t.desc);
-            }
+            let (file, line, _) = split_at(&t.at);
+            cases.push(Case { unit: u, index: i, desc: t.desc.clone(), file, line });
         }
     }
+
+    // 运行。
+    let host = if cases.is_empty() { Err(String::new()) } else { Host::new(&p, &l) };
+    let (mut pass, mut fail, mut skip) = (0, 0, 0);
+    for c in &cases {
+        let out = match &host {
+            Err(why) => Outcome::Skip(why.clone()),
+            Ok(h) => h.run(c, o.timeout),
+        };
+        match &out {
+            Outcome::Pass => pass += 1,
+            Outcome::Skip(_) => skip += 1,
+            Outcome::Fail(_) => fail += 1,
+        }
+        report(c, &out, o.json);
+    }
+    if let Ok(h) = &host {
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+    let total = cases.len();
     if o.json {
-        println!("{{\"summary\": {{\"total\": {total}, \"pass\": 0, \"fail\": 0, \"skip\": {total}, \"snapshots\": {snap_diff}}}}}");
+        println!("{{\"summary\": {{\"total\": {total}, \"pass\": {pass}, \"fail\": {fail}, \"skip\": {skip}, \"snapshots\": {snap_diff}}}}}");
     } else {
+        let skips = if skip > 0 { format!("，跳过 {skip}") } else { String::new() };
         let snaps = if snap_diff > 0 { format!("；快照不同 {snap_diff}") } else { String::new() };
-        println!("共 {total} 个测试：通过 0，失败 0，跳过 {total}{snaps}");
-        if total > 0 {
-            println!("（{NOT_YET}）");
-        }
+        println!("共 {total} 个测试：通过 {pass}，失败 {fail}{skips}{snaps}");
     }
-    if snap_diff > 0 {
+    if fail > 0 || snap_diff > 0 {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// 测试宿主和编译好的镜像。
+struct Host {
+    xtest: PathBuf,
+    dir: PathBuf,
+    /// 编译失败的单元：名字和原因。
+    failed: Vec<(String, String)>,
+}
+
+impl Host {
+    /// 找到 `xtest`（和 `x` 放在同一个目录），把各单元编译成镜像放进临时目录；有工具的线，
+    /// 工具说明照 `x build` 的样子放在镜像旁边（入口检查要用，agent.md 第 1 节）。
+    fn new(p: &x_sema::Program, l: &x_lower::Lowered) -> Result<Host, String> {
+        let name = format!("xtest{}", std::env::consts::EXE_SUFFIX);
+        let xtest = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file());
+        let Some(xtest) = xtest else {
+            return Err(format!("找不到测试宿主 {name}（应当和 x 放在同一个目录，testing.md 第 8 节）"));
+        };
+        let dir = std::env::temp_dir().join(format!("x-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: 无法创建目录：{e}", display(&dir)))?;
+        let mut failed = Vec::new();
+        let described = x_lower::tools::describe(p);
+        for u in l.units.iter().filter(|u| !u.library) {
+            let path = dir.join(format!("{}.xs", u.name));
+            if let Err(e) = x_codegen::build(u, &path) {
+                failed.push((u.name.clone(), format!("{e:#}")));
+                continue;
+            }
+            if let Some(st) = described.iter().find(|s| s.unit == u.name && s.tools > 0) {
+                let tp = dir.join(format!("{}.tools.json", u.name));
+                std::fs::write(&tp, format!("{}\n", st.json)).map_err(|e| format!("{}: 无法写入：{e}", display(&tp)))?;
+            }
+        }
+        Ok(Host { xtest, dir, failed })
+    }
+
+    fn run(&self, c: &Case, timeout: u64) -> Outcome {
+        // 测试单元或它要织入的线编译失败：跳过（代码生成还不支持）。
+        let needs = std::iter::once(c.unit.name.as_str()).chain(c.unit.targets.iter().map(|t| t.strand.as_str()));
+        for n in needs {
+            if let Some((_, e)) = self.failed.iter().find(|(u, _)| u == n) {
+                return Outcome::Skip(format!("{n} 编译失败：{e}"));
+            }
+        }
+        let image = self.dir.join(format!("{}.xs", c.unit.name));
+        let child = Command::new(&self.xtest)
+            .arg(&image)
+            .arg("--images")
+            .arg(&self.dir)
+            .arg("--test")
+            .arg(c.index.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(ch) => ch,
+            Err(e) => return Outcome::Skip(format!("无法启动测试宿主：{e}")),
+        };
+        let mut so = child.stdout.take();
+        let mut se = child.stderr.take();
+        let out_t = std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(o) = so.as_mut() {
+                let _ = o.read_to_string(&mut s);
+            }
+            s
+        });
+        let err_t = std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(o) = se.as_mut() {
+                let _ = o.read_to_string(&mut s);
+            }
+            s
+        });
+        let deadline = Instant::now() + Duration::from_secs(timeout);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => break None,
+            }
+        };
+        let stdout = out_t.join().unwrap_or_default();
+        let stderr = err_t.join().unwrap_or_default();
+        let Some(status) = status else {
+            return Outcome::Fail(Failure { reason: "timeout".into(), message: Some(format!("超过 {timeout} 秒")), ..Failure::default() });
+        };
+        let last = stdout.lines().rev().find(|l| !l.trim().is_empty()).and_then(json::parse);
+        match (status.code(), last) {
+            (Some(0 | 1), Some(j)) => outcome(&j),
+            (code, _) => {
+                let code = code.map_or_else(|| "被信号结束".to_string(), |c| format!("退出码 {c}"));
+                let tail: Vec<&str> = stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+                let tail = if tail.is_empty() { String::new() } else { format!("：{}", tail.join(" / ")) };
+                Outcome::Fail(Failure { reason: "host".into(), message: Some(format!("测试宿主出错（{code}）{tail}")), ..Failure::default() })
+            }
+        }
+    }
+}
+
+/// 测试宿主最后一行的 JSON → 结果。
+fn outcome(j: &Json) -> Outcome {
+    match j.get("status").and_then(Json::str) {
+        Some("pass") => Outcome::Pass,
+        Some("fail") => {
+            let reason = j.get("reason").and_then(Json::str).unwrap_or("fail").to_string();
+            let expect = j.get("expect").and_then(Json::u64).map(|id| (id, j.get("values").map(|v| v.arr().to_vec()).unwrap_or_default()));
+            let message = j.get("message").and_then(Json::str).map(str::to_string);
+            let logs = j.get("logs").map(|v| v.arr().iter().filter_map(|x| x.str().map(str::to_string)).take(MAX_LOGS).collect()).unwrap_or_default();
+            Outcome::Fail(Failure { reason, message, expect, logs })
+        }
+        _ => Outcome::Fail(Failure { reason: "host".into(), message: Some(format!("测试宿主的输出不对：{}", j.dump())), ..Failure::default() }),
+    }
+}
+
+/// `"文件:行:列"` → 文件、行、列（文件名里可以有 `:`，例如盘符）。
+fn split_at(at: &str) -> (String, u32, u32) {
+    let mut it = at.rsplitn(3, ':');
+    let col = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let line = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let file = it.next().unwrap_or(at).to_string();
+    (file, line, col)
+}
+
+fn platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        o => o,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        a => a,
+    };
+    format!("{os}-{arch}")
+}
+
+/// 失败原因的说明（testing.md 6.2）。
+fn reason_text(r: &str) -> &str {
+    match r {
+        "expect" => "expect 不成立",
+        "tool" => "工具调用失败",
+        "weave" => "织入失败",
+        "fail" => "测试失败",
+        "offline" => "碰了真的外界",
+        "leak" => "有残留",
+        "timeout" => "超时",
+        "host" => "测试宿主出错",
+        r => r,
+    }
+}
+
+fn report(c: &Case, out: &Outcome, as_json: bool) {
+    let rerun = format!("x test {} -k \"{}\"", c.file, c.desc.replace('\\', "\\\\").replace('"', "\\\""));
+    // `expect` 失败：源码、位置和各个值（从测试单元的头部补上）。
+    let shown = match out {
+        Outcome::Fail(Failure { expect: Some((id, vals)), .. }) => c.unit.expects.iter().find(|e| e.id == *id).map(|e| {
+            let (_, line, col) = split_at(&e.at);
+            let vs: Vec<(String, Json)> = e.shows.iter().zip(vals).map(|(s, v)| (s.source.clone(), v.clone())).collect();
+            (e, line, col, vs)
+        }),
+        _ => None,
+    };
+    if as_json {
+        let head = format!("\"test\": {}, \"file\": {}, \"line\": {}", esc(&c.desc), esc(&c.file), c.line);
+        match out {
+            Outcome::Pass => println!("{{{head}, \"status\": \"pass\"}}"),
+            Outcome::Skip(m) => println!("{{{head}, \"status\": \"skip\", \"message\": {}}}", esc(m)),
+            Outcome::Fail(f) => {
+                let mut s = format!("{{{head}, \"status\": \"fail\", \"reason\": {}", esc(&f.reason));
+                if let Some((e, line, col, vs)) = &shown {
+                    let vals: Vec<String> = vs.iter().map(|(src, v)| format!("{{\"source\": {}, \"value\": {}}}", esc(src), v.dump())).collect();
+                    s += &format!(", \"expect\": {{\"line\": {line}, \"col\": {col}, \"source\": {}, \"values\": [{}]}}", esc(&e.source), vals.join(", "));
+                }
+                if let Some(m) = &f.message {
+                    s += &format!(", \"message\": {}", esc(m));
+                }
+                let logs: Vec<String> = f.logs.iter().map(|l| esc(l)).collect();
+                s += &format!(", \"logs\": [{}], \"rerun\": {}, \"platform\": {}}}", logs.join(", "), esc(&rerun), esc(&platform()));
+                println!("{s}");
+            }
+        }
+        return;
+    }
+    match out {
+        Outcome::Pass => println!("PASS {}:{} {}", c.file, c.line, c.desc),
+        Outcome::Skip(m) => println!("SKIP {}:{} {}（{m}）", c.file, c.line, c.desc),
+        Outcome::Fail(f) => {
+            println!("FAIL {}:{} {}", c.file, c.line, c.desc);
+            match &shown {
+                Some((e, _, _, vs)) => {
+                    println!("  expect {}  （{}）", e.source, e.at);
+                    for (src, v) in vs {
+                        println!("    {src} = {}", v.dump());
+                    }
+                }
+                None => {
+                    let m = f.message.as_deref().map(|m| format!("：{m}")).unwrap_or_default();
+                    println!("  {}{m}", reason_text(&f.reason));
+                }
+            }
+            for l in &f.logs {
+                println!("  log: {l}");
+            }
+            println!("  重跑：{rerun}");
+        }
     }
 }
 
@@ -201,7 +459,7 @@ fn diff(old: &str, new: &str) -> Vec<String> {
 }
 
 /// JSON 字符串。
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {
         match c {
@@ -226,6 +484,18 @@ mod tests {
     fn diff_lists_changed_lines() {
         let d = diff("a\nb\nc\n", "a\nB\nc\nd\n");
         assert_eq!(d, vec!["- b", "+ B", "+ d"]);
+    }
+
+    #[test]
+    fn host_lines() {
+        assert_eq!(split_at("E:/a/b_test.x:22:5"), ("E:/a/b_test.x".to_string(), 22, 5));
+        assert!(matches!(outcome(&json::parse(r#"{"status": "pass"}"#).unwrap()), Outcome::Pass));
+        let Outcome::Fail(f) = outcome(&json::parse(r#"{"status": "fail", "reason": "expect", "expect": 2, "values": [99], "logs": ["a"]}"#).unwrap()) else {
+            panic!("应当失败")
+        };
+        assert_eq!((f.reason.as_str(), f.expect.map(|(i, v)| (i, v.len())), f.logs.len()), ("expect", Some((2, 1)), 1));
+        let Outcome::Fail(f) = outcome(&json::parse(r#"{"ok": 1}"#).unwrap()) else { panic!("应当失败") };
+        assert_eq!(f.reason, "host");
     }
 
     #[test]

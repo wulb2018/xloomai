@@ -85,6 +85,63 @@ pub struct Unit {
     /// 线的头部。库单元没有，其他单元必须有。
     pub strand: Option<Strand>,
     pub funcs: Vec<Func>,
+    /// 测试单元（`unit "模块.tests" test`，第 14 节）：没有线的头部，只有测试宿主能运行。
+    pub test: bool,
+    /// 测试单元的头部（14.1），按出现的顺序。
+    pub targets: Vec<TestTarget>,
+    pub tests: Vec<TestDecl>,
+    pub expects: Vec<Expect>,
+}
+
+/// `target tN "线的全名" { tool ...; give ... }`（14.1）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TestTarget {
+    /// 单元里的名字，例如 `t0`。
+    pub name: String,
+    /// 线的全名。
+    pub strand: String,
+    pub tools: Vec<TargetTool>,
+    pub gives: Vec<Give>,
+    pub pos: Pos,
+}
+
+/// `target` 块里的 `tool 名字(参数: "类型", ...) -> "类型"`：只有签名，不写函数。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetTool {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub ret: String,
+    pub pos: Pos,
+}
+
+/// `test "说明" @函数 at "文件:行:列"`（14.1）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestDecl {
+    pub desc: String,
+    pub func: String,
+    /// 源码里的位置。
+    pub at: String,
+    pub pos: Pos,
+}
+
+/// `expect 编号 at "位置" "源码" { show ... }`（14.1）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expect {
+    pub id: u64,
+    pub at: String,
+    pub source: String,
+    pub shows: Vec<Show>,
+    pub pos: Pos,
+}
+
+/// `show "源码" "类型" at 偏移`：失败时显示的一个值在值记录里的位置。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Show {
+    pub source: String,
+    /// 规范类型文本（3.4）。
+    pub ty: String,
+    pub offset: u64,
+    pub pos: Pos,
 }
 
 /// XIR 的版本（附录 A）。
@@ -830,6 +887,15 @@ pub enum Host {
     /// 宿主的时钟（7.3，v0.2）：墙钟、单调时钟，都是纳秒。
     Now,
     Mono,
+    /// 测试用的宿主操作（14.2），只能写在测试单元里。`target` 是 `target` 块的名字（`t0`）。
+    TestWeave { target: String, out: Value, cell: Option<Value> },
+    TestRemove { handle: Value, cell: Option<Value> },
+    /// `host.tool tN.工具, h, args, ret`：`target.key` 是 `tN`，`target.name` 是工具。
+    TestTool { target: KeyRef, handle: Value, args: Value, ret: Value, cell: Option<Value> },
+    /// `host.serve tN.键.成员, h, args, ret`。
+    TestServe { target: String, key: String, member: String, handle: Value, args: Value, ret: Value, cell: Option<Value> },
+    TestToolJson { handle: Value, name: Value, args: Value, ret: Value, cell: Option<Value> },
+    ExpectFail { id: u64, vals: Value },
 }
 
 impl Host {
@@ -862,13 +928,32 @@ impl Host {
             Host::HoldEnd => "host.hold_end",
             Host::Now => "host.now",
             Host::Mono => "host.mono",
+            Host::TestWeave { .. } => "host.weave",
+            Host::TestRemove { .. } => "host.remove",
+            Host::TestTool { .. } => "host.tool",
+            Host::TestServe { .. } => "host.serve",
+            Host::TestToolJson { .. } => "host.tool_json",
+            Host::ExpectFail { .. } => "host.expect_fail",
         }
+    }
+
+    /// 测试用的宿主操作（14.2）：只能写在测试单元里（X1014）。
+    pub fn is_test_op(&self) -> bool {
+        matches!(
+            self,
+            Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } | Host::ExpectFail { .. }
+        )
     }
 
     /// 等待格（13.4）。
     pub fn cell(&self) -> Option<Value> {
         match self {
             Host::Call { cell, .. } | Host::Act { cell, .. } | Host::TrialUndo { cell, .. } | Host::Pay { cell, .. } | Host::Sleep { cell, .. } => *cell,
+            Host::TestWeave { cell, .. }
+            | Host::TestRemove { cell, .. }
+            | Host::TestTool { cell, .. }
+            | Host::TestServe { cell, .. }
+            | Host::TestToolJson { cell, .. } => *cell,
             Host::Together { wait, .. } => wait.map(|(_, c)| c),
             _ => None,
         }
@@ -876,7 +961,20 @@ impl Host {
 
     /// 会等待、有等待格写法的操作（13.4）。
     pub fn can_wait(&self) -> bool {
-        matches!(self, Host::Call { .. } | Host::Act { .. } | Host::TrialUndo { .. } | Host::Together { .. } | Host::Pay { .. } | Host::Sleep { .. })
+        matches!(
+            self,
+            Host::Call { .. }
+                | Host::Act { .. }
+                | Host::TrialUndo { .. }
+                | Host::Together { .. }
+                | Host::Pay { .. }
+                | Host::Sleep { .. }
+                | Host::TestWeave { .. }
+                | Host::TestRemove { .. }
+                | Host::TestTool { .. }
+                | Host::TestServe { .. }
+                | Host::TestToolJson { .. }
+        )
     }
 
     /// 值参数和它们应有的类型。
@@ -906,6 +1004,13 @@ impl Host {
             Host::Timer { nanos } => vec![(*nanos, I64)],
             Host::FieldRead { dst, .. } => vec![(*dst, Ptr)],
             Host::FieldWrite { src, .. } => vec![(*src, Ptr)],
+            Host::TestWeave { out, cell, .. } => with_cell(vec![(*out, Ptr)], *cell),
+            Host::TestRemove { handle, cell } => with_cell(vec![(*handle, I64)], *cell),
+            Host::TestTool { handle, args, ret, cell, .. } | Host::TestServe { handle, args, ret, cell, .. } => {
+                with_cell(vec![(*handle, I64), (*args, Ptr), (*ret, Ptr)], *cell)
+            }
+            Host::TestToolJson { handle, name, args, ret, cell } => with_cell(vec![(*handle, I64), (*name, Ptr), (*args, Ptr), (*ret, Ptr)], *cell),
+            Host::ExpectFail { vals, .. } => vec![(*vals, Ptr)],
         }
     }
 
@@ -915,6 +1020,7 @@ impl Host {
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Alloc { .. } => &[Ptr],
             Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } => &[I32],
+            Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } => &[I32],
             Host::TrialUndo { cell: Some(_), .. } => &[I32],
             Host::Trial | Host::Together { .. } | Host::Now | Host::Mono => &[I64],
             _ => &[],
@@ -923,7 +1029,19 @@ impl Host {
 
     /// 取消点（7.5）。
     pub fn is_cancel_point(&self) -> bool {
-        matches!(self, Host::Call { .. } | Host::Act { .. } | Host::Together { .. } | Host::Pay { .. } | Host::Sleep { .. })
+        matches!(
+            self,
+            Host::Call { .. }
+                | Host::Act { .. }
+                | Host::Together { .. }
+                | Host::Pay { .. }
+                | Host::Sleep { .. }
+                | Host::TestWeave { .. }
+                | Host::TestRemove { .. }
+                | Host::TestTool { .. }
+                | Host::TestServe { .. }
+                | Host::TestToolJson { .. }
+        )
     }
 }
 
@@ -970,6 +1088,27 @@ impl Host {
             Host::Timer { nanos } => vec![nanos],
             Host::FieldRead { dst, .. } => vec![dst],
             Host::FieldWrite { src, .. } => vec![src],
+            Host::TestWeave { out, cell, .. } => {
+                let mut v = vec![out];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::TestRemove { handle, cell } => {
+                let mut v = vec![handle];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::TestTool { handle, args, ret, cell, .. } | Host::TestServe { handle, args, ret, cell, .. } => {
+                let mut v = vec![handle, args, ret];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::TestToolJson { handle, name, args, ret, cell } => {
+                let mut v = vec![handle, name, args, ret];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::ExpectFail { vals, .. } => vec![vals],
         }
     }
 }

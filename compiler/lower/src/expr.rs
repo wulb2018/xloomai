@@ -134,7 +134,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     fn expr_inner(&mut self, e: &Expr, ty: &Ty) -> V {
         match &e.kind {
             // 测试单元（xir.md 第 14 节）等评审定稿后再降级。
-            ExprKind::Weave(_) => self.unsupported(e.pos, "测试里的 `weave`（测试单元还没定稿，排期 T4）", ty),
+            ExprKind::Weave(_) => self.weave_expr(e, ty),
             ExprKind::Int(s) => {
                 let v = parse_int(s).unwrap_or(0);
                 self.number(v, ty)
@@ -664,7 +664,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 比较大小（`i8`）。
-    fn order(&mut self, op: BinOp, a: Val, b: Val, st: &Ty) -> Value {
+    pub(crate) fn order(&mut self, op: BinOp, a: Val, b: Val, st: &Ty) -> Value {
         match (st, a, b) {
             (Ty::Float(_), Val::S(x), Val::S(y)) => {
                 let cond = match op {
@@ -716,7 +716,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let ExprKind::Call { callee, args } = &e.kind else { return V::z() };
         let who = self.cx.typed.calls.get(&key(e)).cloned();
         match who {
-            Some(Callee::Tool { .. }) => self.unsupported(e.pos, "测试里调用工具（测试单元还没定稿，排期 T4）", ty),
+            Some(Callee::Tool { strand, name }) => self.call_tool(e, callee, &strand, &name, args, ty),
             Some(Callee::Item { file, item, targs }) => {
                 let targs: Vec<Ty> = targs.iter().map(|t| self.sub(t)).collect();
                 let is_act = matches!(self.cx.w.files[file].ast.as_ref().map(|a| &a.items[item].kind), Some(x_syntax::ast::ItemKind::Act(_)));
@@ -745,6 +745,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             Some(Callee::Iface { iface, name }) => {
                 let ExprKind::Field { base, .. } = &callee.kind else { return self.dummy(ty) };
+                // 测试里的 `h.键.成员(...)`（testing.md 3.2）。
+                if let ExprKind::Field { base: hb, name: gk } = &base.kind {
+                    if let Ty::Handle(sid) = self.ty_of(hb) {
+                        return self.serve(e, hb, &sid, &gk.name, &iface, &name, args, ty);
+                    }
+                }
                 let ExprKind::Name(k) = &base.kind else { return self.unsupported(e.pos, "依赖的成员要通过依赖键调用", ty) };
                 self.call_iface(k, &iface, &name, args, ty)
             }
@@ -810,6 +816,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 None => self.dummy(pt),
             };
             vals.push(v);
+        }
+        // 测试用的宿主操作（xir.md 14.2）。
+        if short == "testing" {
+            return self.testing_native(fd.sig.name.pos, &fname, vals, ty);
         }
         // 机器表示相同的换类型：Duration 与 I64 都是 i64，Char 与 U32 都是 i32。
         if matches!((short.as_str(), fname.as_str()), ("time", "from_ns" | "to_ns") | ("text", "code" | "char_of")) {

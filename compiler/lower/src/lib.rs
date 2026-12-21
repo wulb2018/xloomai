@@ -21,6 +21,7 @@ pub mod layout;
 pub mod step;
 pub mod tools;
 pub mod strand;
+pub mod testunit;
 
 use std::collections::BTreeMap;
 
@@ -52,6 +53,9 @@ pub struct Lowered {
 pub struct Options {
     /// 产出的 XIR 版本。
     pub xir: x_xir::Version,
+    /// 给 `x test` 用：再降级测试文件里的线（假的提供方），并为每个有测试的模块生成测试单元
+    /// `模块.tests`（xir.md 第 14 节）。测试单元只有 xir 0.2，选 0.1 时不生成。
+    pub tests: bool,
 }
 
 /// 调用 `step local` 函数时分配的帧：被调用的函数降级完以后才知道大小，最后填上。
@@ -133,9 +137,17 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
         return out;
     }
     let mut by_mod: BTreeMap<usize, Vec<FileId>> = BTreeMap::new();
+    let mut tests_by_mod: BTreeMap<usize, Vec<FileId>> = BTreeMap::new();
     for &f in &p.selected {
         let file = &w.files[f];
-        if file.test || file.ast.is_none() || p.tables.get(file.module).is_none_or(|t| t.is_none()) {
+        if file.ast.is_none() || p.tables.get(file.module).is_none_or(|t| t.is_none()) {
+            continue;
+        }
+        if file.test {
+            if opts.tests && v2 {
+                tests_by_mod.entry(file.module).or_default().push(f);
+                by_mod.entry(file.module).or_default();
+            }
             continue;
         }
         by_mod.entry(file.module).or_default().push(f);
@@ -175,8 +187,9 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
             strand::drain(&mut cx);
             finish(cx, &mut out);
         }
-        // 每根线一个单元。
-        for &f in &files {
+        // 每根线一个单元；测试时也包括测试文件里的线（假的提供方，testing.md 3.1）。
+        let tests = tests_by_mod.get(&m).cloned().unwrap_or_default();
+        for &f in files.iter().chain(&tests) {
             let Some(ast) = &w.files[f].ast else { continue };
             for item in &ast.items {
                 let ItemKind::Strand(s) = &item.kind else { continue };
@@ -186,6 +199,13 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
                 strand::lower_strand(&mut cx, f, s);
                 finish(cx, &mut out);
             }
+        }
+        // 测试单元。
+        if !tests.is_empty() {
+            let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &format!("{name}.tests"), false);
+            start(&mut cx);
+            testunit::lower_tests(&mut cx, &tests);
+            finish(cx, &mut out);
         }
     }
     out
@@ -227,7 +247,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/examples");
         let mut entries: Vec<_> = std::fs::read_dir(&dir).expect("spec/examples 存在").map(|e| e.expect("能读目录").path()).collect();
         entries.sort();
-        let opts = crate::Options { xir: x_xir::Version::V0_2 };
+        let opts = crate::Options { xir: x_xir::Version::V0_2, ..Default::default() };
         let mut purposes = std::collections::BTreeSet::new();
         for path in entries {
             let p = path.to_string_lossy().to_string();

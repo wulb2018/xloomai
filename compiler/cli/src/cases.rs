@@ -227,7 +227,7 @@ fn lower_diags(name: &str) -> Result<LowerResult, String> {
     }
     // 命令行默认的 0.2 和旧版 0.1 都降级一遍，生成的单元都要通过校验；诊断取 0.2 的（两个版本的诊断相同）。
     for (k, v) in [x_xir::Version::V0_2, x_xir::Version::V0_1].into_iter().enumerate() {
-        let l = x_lower::lower_with(&p, x_lower::Options { xir: v });
+        let l = x_lower::lower_with(&p, x_lower::Options { xir: v, ..Default::default() });
         let tag = v.text();
         if k == 0 {
             for (f, d) in l.diags {

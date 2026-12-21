@@ -81,7 +81,14 @@ impl Printer {
 
     fn unit(&mut self, u: &Unit) {
         self.line(0, &format!("xir {}", u.version.text()));
-        self.line(0, &format!("unit {}{}", quote(&u.name), if u.library { " library" } else { "" }));
+        let kind = if u.library {
+            " library"
+        } else if u.test {
+            " test"
+        } else {
+            ""
+        };
+        self.line(0, &format!("unit {}{kind}", quote(&u.name)));
         for t in &u.types {
             self.out.push('\n');
             self.type_decl(t);
@@ -114,9 +121,38 @@ impl Printer {
             self.out.push('\n');
             self.strand(s);
         }
+        self.test_header(u);
         for f in &u.funcs {
             self.out.push('\n');
             self.func(f);
+        }
+    }
+
+    /// 测试单元的头部（14.1）。
+    fn test_header(&mut self, u: &Unit) {
+        for t in &u.targets {
+            self.out.push('\n');
+            self.line(0, &format!("target {} {} {{", t.name, quote(&t.strand)));
+            for tool in &t.tools {
+                self.line(1, &format!("tool {}({}) -> {}", tool.name, params(&tool.params), quote(&tool.ret)));
+            }
+            for g in &t.gives {
+                self.line(1, &format!("give {} {} @{}", g.key, quote(&g.iface), g.major));
+            }
+            self.line(0, "}");
+        }
+        if !u.tests.is_empty() {
+            self.out.push('\n');
+        }
+        for t in &u.tests {
+            self.line(0, &format!("test {} @{} at {}", quote(&t.desc), t.func, quote(&t.at)));
+        }
+        for e in &u.expects {
+            self.line(0, &format!("expect {} at {} {} {{", e.id, quote(&e.at), quote(&e.source)));
+            for s in &e.shows {
+                self.line(1, &format!("show {} {} at {}", quote(&s.source), quote(&s.ty), s.offset));
+            }
+            self.line(0, "}");
         }
     }
 
@@ -314,6 +350,19 @@ fn host(h: &Host) -> String {
             None => format!("{name} {target}, {args}, {ret}"),
         },
         Host::FieldRead { target, dst: v } | Host::FieldWrite { target, src: v } => format!("{name} {target}, {v}"),
+        Host::TestWeave { target, out, cell } => match cell {
+            Some(c) => format!("{name} {target}, {out}, {c}"),
+            None => format!("{name} {target}, {out}"),
+        },
+        Host::TestTool { target, handle, args, ret, cell } => match cell {
+            Some(c) => format!("{name} {target}, {handle}, {args}, {ret}, {c}"),
+            None => format!("{name} {target}, {handle}, {args}, {ret}"),
+        },
+        Host::TestServe { target, key, member, handle, args, ret, cell } => match cell {
+            Some(c) => format!("{name} {target}.{key}.{member}, {handle}, {args}, {ret}, {c}"),
+            None => format!("{name} {target}.{key}.{member}, {handle}, {args}, {ret}"),
+        },
+        Host::ExpectFail { id, vals } => format!("{name} {id}, {vals}"),
         _ => {
             let ops: Vec<Value> = h.operands().into_iter().map(|(v, _)| v).collect();
             if ops.is_empty() {

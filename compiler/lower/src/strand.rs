@@ -384,6 +384,14 @@ fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd:
     finish_step(fl, entry, start, k, 32, 8, StepUse::Call);
 }
 
+/// 测试（xir.md 14.1）：`step call` 函数，`this`、`args`、`ret` 都是空指针，做完返回 0。
+pub(crate) fn lower_test(cx: &mut Cx, name: &str, body: &Block) {
+    let (mut fl, entry, start, k, ()) = begin_step(cx, name, StepUse::Call, Ty::Unit, RetMode::Zero, Own::Call, |_, _| ());
+    fl.block(body);
+    finish_body(&mut fl, body.pos);
+    finish_step(fl, entry, start, k, 32, 8, StepUse::Call);
+}
+
 /// 返回 `Preview[T]` 的工具：草稿或提交。
 /// `step`：v0.2 里工具会等待时，草稿、提交编译成 `step call`（xir.md 13.1），`args`、`ret` 从帧的开头取。
 fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: bool, step: bool, lims: &[Option<ast::Refine>]) {
@@ -987,7 +995,7 @@ fn store_keep(fl: &mut Fl, this: Value, off: u64, flag: u64, v: Val, t: &Ty) {
     fl.b.store(one, this, flag as i64);
 }
 
-fn iface_decl(cx: &mut Cx, iid: &TypeId, major: u64, out: &mut BTreeMap<String, x_xir::Iface>, types: &mut Vec<Ty>) {
+pub(crate) fn iface_decl(cx: &mut Cx, iid: &TypeId, major: u64, out: &mut BTreeMap<String, x_xir::Iface>, types: &mut Vec<Ty>) {
     let name = cx.tys.full(iid);
     if out.contains_key(&name) {
         return;
@@ -1033,7 +1041,7 @@ fn membrane_decl(cx: &mut Cx, mid: &TypeId, major: u64, out: &mut BTreeMap<Strin
 }
 
 /// 类型表：签名里出现的自己定义的类型，以及它们里面用到的自己定义的类型。
-fn type_table(cx: &mut Cx, roots: &[Ty]) -> Vec<x_xir::TypeDecl> {
+pub(crate) fn type_table(cx: &mut Cx, roots: &[Ty]) -> Vec<x_xir::TypeDecl> {
     let mut seen: BTreeMap<String, x_xir::TypeDecl> = BTreeMap::new();
     let mut stack: Vec<Ty> = roots.to_vec();
     while let Some(t) = stack.pop() {

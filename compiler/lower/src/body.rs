@@ -566,8 +566,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     }
                 }
             }
-            StmtKind::Expect(_) => {
-                self.unsupported(s.pos, "`expect`（测试由 x test 运行，排期 T4）", &Ty::Unit);
+            StmtKind::Expect(e) => {
+                if self.cx.tc.is_some() {
+                    self.expect_stmt(e);
+                } else {
+                    self.unsupported(s.pos, "`expect` 写在测试以外", &Ty::Unit);
+                }
             }
             StmtKind::Wait(e) => self.wait(e),
             StmtKind::Provide { key: k, value } => self.provide(k, value),

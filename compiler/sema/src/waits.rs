@@ -44,11 +44,25 @@ struct Scan<'a> {
     sites: Vec<(Pos, Site)>,
     /// `together` 的项里调用的函数。
     together_calls: Vec<(Pos, FnKey)>,
+    /// `together` 的项里的 `weave`（X0474）。
+    together_weaves: Vec<Pos>,
 }
 
 impl<'a> Scan<'a> {
     fn new(typed: &'a Typed, file: FileId, strand: Option<usize>) -> Self {
-        Scan { typed, file, strand, lambda: 0, ctx: "lambda", quiet: 0, together: 0, facts: Facts::default(), sites: Vec::new(), together_calls: Vec::new() }
+        Scan {
+            typed,
+            file,
+            strand,
+            lambda: 0,
+            ctx: "lambda",
+            quiet: 0,
+            together: 0,
+            facts: Facts::default(),
+            sites: Vec::new(),
+            together_calls: Vec::new(),
+            together_weaves: Vec::new(),
+        }
     }
 
     fn wait(&mut self, pos: Pos, what: &'static str) {
@@ -181,7 +195,12 @@ impl<'a> Scan<'a> {
             self.facts.writes = true;
         }
         match &e.kind {
-            ExprKind::Weave(_) => self.wait(e.pos, "织入线"),
+            ExprKind::Weave(_) => {
+                if self.together > 0 {
+                    self.together_weaves.push(e.pos);
+                }
+                self.wait(e.pos, "织入线");
+            }
             ExprKind::Str(segs) => {
                 for seg in segs {
                     if let StrSeg::Interp(x) = seg {
@@ -302,6 +321,11 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
     let mut facts: HashMap<FnKey, Facts> = HashMap::new();
     let mut sites: Vec<(FileId, Pos, Site)> = Vec::new();
     let mut together_calls: Vec<(FileId, Pos, FnKey)> = Vec::new();
+    let mut together_weaves: Vec<(FileId, Pos)> = Vec::new();
+    // `std.testing` 的 `call_raw`、`remove` 是测试用的宿主操作（xir.md 14.2），会等待。
+    let testing = w.std_mods.get("testing").copied();
+    let mut waiting_natives = Vec::new();
+    let mut testing_remove = None;
     for &f in files {
         let Some(ast) = &w.files[f].ast else { continue };
         for (i, it) in ast.items.iter().enumerate() {
@@ -311,6 +335,16 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
                 ItemKind::Fn(fd) => {
                     own = Some(FnKey::Item { file: f, item: i });
                     sc.block(&fd.body);
+                    if fd.native && testing == Some(w.files[f].module) && fd.owner.is_none() {
+                        match fd.sig.name.name.as_str() {
+                            "call_raw" => waiting_natives.push(FnKey::Item { file: f, item: i }),
+                            "remove" => {
+                                waiting_natives.push(FnKey::Item { file: f, item: i });
+                                testing_remove = Some(FnKey::Item { file: f, item: i });
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 ItemKind::Act(a) => {
                     own = Some(FnKey::Item { file: f, item: i });
@@ -370,6 +404,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
                         };
                         sites.extend(ms.sites.drain(..).map(|(p, s)| (f, p, s)));
                         together_calls.extend(ms.together_calls.drain(..).map(|(p, k)| (f, p, k)));
+                        together_weaves.extend(ms.together_weaves.drain(..).map(|p| (f, p)));
                         if mine {
                             facts.insert(k, ms.facts);
                         }
@@ -379,10 +414,14 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
             }
             sites.extend(sc.sites.drain(..).map(|(p, s)| (f, p, s)));
             together_calls.extend(sc.together_calls.drain(..).map(|(p, k)| (f, p, k)));
+            together_weaves.extend(sc.together_weaves.drain(..).map(|p| (f, p)));
             if let Some(k) = own {
                 facts.insert(k, sc.facts);
             }
         }
+    }
+    for k in waiting_natives {
+        facts.entry(k).or_default().direct = true;
     }
 
     let may = closure(&facts, |fx| fx.direct);
@@ -402,6 +441,19 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
             "通过函数值调用时不会停下来等（concurrency.md 第 3 节）：把这段写成一个 fn 直接调用，或者先在外面算好再传进 lambda"
         };
         diags.push((f, Diag::new("X0442", pos.line, pos.col, msg).hint(hint)));
+    }
+    // 测试按顺序装配（xir.md 14.2）：together 的项里不能织入、拆出线。
+    let x0474 = |pos: Pos, what: &str| {
+        Diag::new("X0474", pos.line, pos.col, format!("together 的各项同时进行，不能在里面{what}"))
+            .hint("测试按顺序装配：先在外面织入、拆出，together 里只调用工具和接口（testing.md 3.1）")
+    };
+    for (f, pos) in together_weaves {
+        diags.push((f, x0474(pos, "织入线（weave）")));
+    }
+    for (f, pos, k) in &together_calls {
+        if Some(*k) == testing_remove {
+            diags.push((*f, x0474(*pos, "拆出线（testing.remove）")));
+        }
     }
     // 直接写在项里的修改类型检查已经报过；这里报经由调用的。
     for (f, pos, k) in together_calls {

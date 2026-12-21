@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod cases;
+mod json;
 mod test;
 
 const USAGE: &str = "用法：
@@ -23,9 +24,10 @@ const USAGE: &str = "用法：
   x cases <文件或目录>...            运行用例（格式见 tests/README.md）
   x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
   x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
-  x lower <文件或目录>... [--out 目录] [--xir 0.1]
+  x lower <文件或目录>... [--out 目录] [--xir 0.1] [--tests]
                                      把源码降级成 XIR；不写 --out 时打印出来。默认产出 xir 0.2：
-                                     会等待的代码编译成可以停下的状态机；--xir 0.1 产出旧版（等待都阻塞）
+                                     会等待的代码编译成可以停下的状态机；--xir 0.1 产出旧版（等待都阻塞）。
+                                     --tests 再降级测试文件里的线和每个模块的测试单元（xir.md 第 14 节）
   x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--xir 0.1]
                                      先解析包的依赖（下载 git 依赖、写 x.lock），再检查、降级，
                                      把每根线编译成可织入的镜像 .xs（默认放在 build 目录）
@@ -238,9 +240,14 @@ fn xir_print(path: &str) -> ExitCode {
 /// 写错时返回 `None`。
 fn xir_arg(args: &[String]) -> Option<(Vec<String>, x_lower::Options)> {
     let mut rest = Vec::new();
-    let mut opts = x_lower::Options { xir: x_xir::Version::V0_2 };
+    let mut opts = x_lower::Options { xir: x_xir::Version::V0_2, ..Default::default() };
     let mut i = 0;
     while i < args.len() {
+        if args[i] == "--tests" {
+            opts.tests = true;
+            i += 1;
+            continue;
+        }
         if args[i] == "--xir" {
             opts.xir = match args.get(i + 1).map(String::as_str) {
                 Some("0.1") => x_xir::Version::V0_1,
