@@ -231,7 +231,7 @@ impl Host {
         let dir = std::env::temp_dir().join(format!("x-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: 无法创建目录：{e}", display(&dir)))?;
         let mut failed = Vec::new();
-        let described = x_lower::tools::describe(p);
+        let described = x_lower::tools::describe_built(p);
         for u in l.units.iter().filter(|u| !u.library) {
             let path = dir.join(format!("{}.xs", u.name));
             if let Err(e) = x_codegen::build(u, &path) {

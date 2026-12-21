@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use x_syntax::{ast, Diag};
 
-use crate::pack::{self, SemVer, Source};
+use crate::pack::{self, Allow, Listen, SemVer, Source};
 
 pub type FileId = usize;
 pub type ModId = usize;
@@ -49,6 +49,11 @@ pub struct Package {
     pub deps: Vec<DepLink>,
     /// 包根到模块目录的各级目录名 → 模块。
     pub modules: HashMap<Vec<String>, ModId>,
+    /// 清单里的 `allow net`、`listen`（net.md 第 3、4 节）。
+    pub allows: Vec<Allow>,
+    pub listens: Vec<Listen>,
+    /// 根包：命令行给出的包（或者给出的文件所在的包），不是只作为依赖读进来的。
+    pub is_root: bool,
 }
 
 pub struct World {
@@ -243,7 +248,10 @@ impl World {
         if self.loading.iter().any(|r| r == root) {
             return None;
         }
+        let top = self.loading.is_empty();
         if let Some(id) = self.pkg_id(root) {
+            // 先作为依赖读进来、后来命令行又给出的包，也是根包。
+            self.packages[id].is_root |= top;
             return Some(id);
         }
         if self.loading.is_empty() {
@@ -263,9 +271,9 @@ impl World {
             },
         };
         let fallback = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "pack".into());
-        let (name, version, deps) = match &pack {
-            Some(p) => (p.name.clone(), p.version, p.deps.clone()),
-            None => (fallback, SemVer { major: 0, minor: 0, patch: 0 }, Vec::new()),
+        let (name, version, deps, allows, listens) = match &pack {
+            Some(p) => (p.name.clone(), p.version, p.deps.clone(), p.allows.clone(), p.listens.clone()),
+            None => (fallback, SemVer { major: 0, minor: 0, patch: 0 }, Vec::new(), Vec::new(), Vec::new()),
         };
         let id = self.packages.len();
         self.packages.push(Package {
@@ -277,6 +285,9 @@ impl World {
             pack_diags: Vec::new(),
             deps: Vec::new(),
             modules: HashMap::new(),
+            allows,
+            listens,
+            is_root: top,
         });
         self.pkg_by_root.insert(root.to_path_buf(), id);
 

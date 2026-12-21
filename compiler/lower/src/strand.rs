@@ -828,6 +828,20 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         }
     }
     let types = type_table(cx, &sig_types);
+    // 网络范围和监听（net.md 第 3、4 节，xir.md 6.4）：要 net.Http 的线带上它的包得到的范围；
+    // 根包 `listen` 到这根线的地址。只有 xir 0.2 有这两种行。
+    let (mut nets, mut listens) = (Vec::new(), Vec::new());
+    let pkg = cx.w.modules[cx.w.files[file].module].pkg;
+    if let (true, Some(p)) = (cx.v2 && !cx.w.files[file].test, pkg) {
+        let http = need_decls.iter().any(|(_, t, ..)| matches!(t, Ty::Iface(iid) if cx.tys.full(iid) == "std.net.Http"));
+        if http {
+            nets = x_sema::netperm::scope(cx.w, p).into_iter().map(|pattern| x_xir::Net { pattern, pos: x_xir::Pos::default() }).collect();
+        }
+        listens = x_sema::netperm::listens_of(cx.w, p, &s.name.name)
+            .into_iter()
+            .map(|l| x_xir::Listen { addr: l.addr.clone(), key: l.key.clone(), pos: x_xir::Pos::default() })
+            .collect();
+    }
     let st = cx.st.take().expect("刚设置过");
     let kr = |(k, n): (String, String)| x_xir::KeyRef { key: k, name: n, pos: x_xir::Pos::default() };
     cx.unit.types = types;
@@ -848,9 +862,8 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         stateless: cx.v2 && st.state_end == 0,
         keeps,
         migrates,
-        // 网络范围和监听要等清单解析出 `allow net`、`listen`（net.md 第 3、4 节，需求单 023）。
-        nets: Vec::new(),
-        listens: Vec::new(),
+        nets,
+        listens,
         pos: x_xir::Pos::default(),
     });
 }

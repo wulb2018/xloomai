@@ -4,6 +4,7 @@
 //! 参数类型上的范围和长度限制按第 3 节写进 Schema。
 
 use x_sema::check::{Ctx, Query};
+use x_sema::load::FileId;
 use x_sema::resolve::DefKind;
 use x_sema::ty::{IntK, Ty, TypeId};
 use x_sema::Program;
@@ -28,11 +29,22 @@ pub struct StrandTools {
 
 /// 选中的文件里每根线的工具说明，按文件、声明的顺序。调用方应先确认检查没有错误。
 pub fn describe(p: &Program) -> Vec<StrandTools> {
+    describe_files(p, &p.selected)
+}
+
+/// 同 [`describe`]，再加上根包依赖的包里的线（`x build`、`x test` 给它们的镜像配工具说明）。
+pub fn describe_built(p: &Program) -> Vec<StrandTools> {
+    let mut files = p.selected.clone();
+    files.extend(crate::dep_files(p));
+    describe_files(p, &files)
+}
+
+fn describe_files(p: &Program, files: &[FileId]) -> Vec<StrandTools> {
     let w = &p.world;
     let ctx = Ctx::new(w, &p.tables);
     let mut tys = Types::new(Query::new(&ctx));
     let mut out = Vec::new();
-    for &f in &p.selected {
+    for &f in files {
         let file = &w.files[f];
         if file.test || p.tables.get(file.module).is_none_or(|t| t.is_none()) {
             continue;

@@ -387,7 +387,7 @@ fn build(args: &[String]) -> ExitCode {
     }
     let mut images = 0;
     let mut failed = 0;
-    let described = x_lower::tools::describe(&p);
+    let described = x_lower::tools::describe_built(&p);
     for u in l.units.iter().filter(|u| !u.library) {
         let path = dir.join(format!("{}.xs", u.name));
         match x_codegen::build(u, &path) {

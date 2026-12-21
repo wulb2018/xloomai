@@ -1,0 +1,5 @@
+// 网络的示例（spec/net.md）：查天气的线联网，对外的 HTTP 接口由宿主监听。
+pack weather @1.0.0
+
+allow net "api.example.com:443"
+listen ":8080" to Api.web

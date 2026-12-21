@@ -124,6 +124,38 @@ pub fn lower(p: &Program) -> Lowered {
 }
 
 /// 按选项降级（见 [`lower`]）。
+/// 根包依赖的包（直接和间接的、本身不是根包的）里要一起编译的文件：检查通过的、不是测试文件的。
+/// 命令行选中的文件不在里面。
+pub fn dep_files(p: &Program) -> Vec<FileId> {
+    let w = &p.world;
+    let mut roots = std::collections::BTreeSet::new();
+    for &f in &p.selected {
+        if let Some(pk) = w.modules[w.files[f].module].pkg.filter(|&pk| w.packages[pk].is_root) {
+            roots.insert(pk);
+        }
+    }
+    let mut deps = std::collections::BTreeSet::new();
+    for r in roots {
+        deps.extend(x_sema::netperm::closure(w, r).into_keys().filter(|&d| !w.packages[d].is_root));
+    }
+    let mut out = Vec::new();
+    for d in deps {
+        let mut mods: Vec<usize> = w.packages[d].modules.values().copied().collect();
+        mods.sort_unstable();
+        for m in mods {
+            if p.tables.get(m).is_none_or(|t| t.is_none()) {
+                continue;
+            }
+            for &f in &w.modules[m].files {
+                if w.files[f].ast.is_some() && !w.files[f].test && !p.selected.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn lower_with(p: &Program, opts: Options) -> Lowered {
     let v2 = opts.xir == x_xir::Version::V0_2;
     let start = |cx: &mut Cx| {
@@ -151,6 +183,11 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
             continue;
         }
         by_mod.entry(file.module).or_default().push(f);
+    }
+    // 根包依赖的包也一起降级：它们的线是这个程序的一部分，网络范围由根包授予（net.md 第 3 节），
+    // 只有从根包降级才知道。
+    for f in dep_files(p) {
+        by_mod.entry(w.files[f].module).or_default().push(f);
     }
     for (m, files) in by_mod {
         // 库单元：模块里不带泛型参数的函数和 act。单元名是转写过的模块全名（spec/xir.md 3.4）。
@@ -314,5 +351,23 @@ mod tests {
         }
         let doc = crate::tools::document(&st);
         assert!(doc.starts_with("{\n  \"strands\": [") && doc.ends_with("  ]\n}\n"), "{doc}");
+    }
+
+    /// 网络（net.md 第 3、4、6 节）：联网的线带着包的范围，listen 接到的线带着地址和键；只有 xir 0.2 有。
+    #[test]
+    fn net_and_listen_lines() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/examples/weather");
+        let p = x_sema::load_program(&[dir.to_str().expect("路径")]).expect("能读入");
+        assert!(p.report.diags.is_empty(), "{:?}", p.report.diags);
+        let l = super::lower_with(&p, super::Options { xir: x_xir::Version::V0_2, ..Default::default() });
+        let strand = |n: &str| l.units.iter().find(|u| u.name == n).and_then(|u| u.strand.clone()).expect(n);
+        let w = strand("weather.Weather");
+        assert_eq!(w.nets.iter().map(|n| n.pattern.as_str()).collect::<Vec<_>>(), ["api.example.com:443"]);
+        assert!(w.listens.is_empty());
+        let a = strand("weather.Api");
+        assert!(a.nets.is_empty());
+        assert_eq!(a.listens.iter().map(|l| (l.addr.as_str(), l.key.as_str())).collect::<Vec<_>>(), [(":8080", "web")]);
+        let old = super::lower_with(&p, super::Options { xir: x_xir::Version::V0_1, ..Default::default() });
+        assert!(old.units.iter().filter_map(|u| u.strand.as_ref()).all(|s| s.nets.is_empty() && s.listens.is_empty()));
     }
 }

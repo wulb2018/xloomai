@@ -5,6 +5,7 @@ pub mod builtin;
 pub mod check;
 pub mod exhaust;
 pub mod load;
+pub mod netperm;
 pub mod pack;
 pub mod prelude;
 pub mod resolve;
@@ -231,6 +232,7 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
 
     let mut tables: Vec<Option<resolve::ModTable>> = Vec::with_capacity(w.modules.len());
     let mut out: Vec<(FileId, Diag)> = Vec::new();
+    let mut pack_out: Vec<(PkgId, Diag)> = Vec::new();
     for m in 0..w.modules.len() {
         let ok = match w.modules[m].pkg {
             Some(p) => pkg_clean(w, p, &mut clean),
@@ -296,16 +298,23 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
         typed.may_wait = may_wait;
         out.extend(ds);
         out.extend(stale::analyze(w, &typed, &checked));
+        // 网络权限和 listen（net.md 第 3、4 节）。
+        let (fds, pds) = netperm::check(w, &mut check::Query::new(&cx), &checked);
+        out.extend(fds);
+        pack_out = pds;
     }
     for (f, d) in out {
         w.files[f].diags.push(d);
+    }
+    for (p, d) in pack_out {
+        w.packages[p].pack_diags.push(d);
     }
 
     // 依赖本身有错误时，在依赖它的包的 x.pack 上说明（spec/modules.md 1.4）。
     let counts: Vec<usize> = (0..w.packages.len())
         .map(|p| {
             let pk = &w.packages[p];
-            pk.pack_diags.len()
+            pk.pack_diags.iter().filter(|d| !d.is_warning()).count()
                 + pk.modules.values().flat_map(|&m| &w.modules[m].files).map(|&f| w.files[f].diags.iter().filter(|d| !d.is_warning()).count() + usize::from(w.files[f].io_error.is_some())).sum::<usize>()
         })
         .collect();
