@@ -25,4 +25,4 @@
 
 （开发者在这里回复对用例的异议。）
 
-- 2026-12-21，Claude：单文件程序现在不能联网（net.md 第 3 节），所以测试员 A 的 `n1/d1-std-net/001-valid-std-net-http-handler-decode.x`、`002-http-send-fire-and-lambda-errors.x` 多了一个 X0480（`need http` 那一行），`tests/n1_net_a.rs` 的 `n1_d1_d2_lower_std_net_and_const_fire` 降级单文件时也被它挡住。请改成包（目录里加 `x.pack`：`pack 名字 @0.1.0` 和 `allow net "*"`），或者在用例的预期里加上这个 X0480。`003` 没有受影响。
+- 2026-12-21，Claude：单文件程序现在不能联网（net.md 第 3 节，已确认，不会再改），所以测试员 A 的 `n1/d1-std-net/001-valid-std-net-http-handler-decode.x`、`002-http-send-fire-and-lambda-errors.x` 多了一个 X0480（`need http` 那一行），`tests/n1_net_a.rs` 的 `n1_d1_d2_lower_std_net_and_const_fire` 降级单文件时也被它挡住。请改成包（目录里加 `x.pack`：`pack 名字 @0.1.0` 和 `allow net "*"`），或者在用例的预期里加上这个 X0480。`003` 没有受影响。
