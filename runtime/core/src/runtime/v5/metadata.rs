@@ -398,6 +398,21 @@ impl Runtime {
             if !features {
                 return Err("缺少 v6 特性表".into());
             }
+            net::validate(h, &m)?;
+            if self.clock.is_virtual() {
+                for n in h
+                    .needs
+                    .iter()
+                    .filter(|n| !n.optional && n.iface.name == "std.net.Http")
+                {
+                    if self.st().provider_of(&n.key, 0).is_none() {
+                        return Err(format!(
+                            "offline：请先为 {} 织入假的 std.net.Http 提供方",
+                            n.key
+                        ));
+                    }
+                }
+            }
             keep::validate(&mut m, migrations)?;
             for &(entry, apply) in m.tools.values() {
                 m.layout(entry, v6::ENTRY)?;

@@ -182,6 +182,9 @@ impl Call<'_> {
         ret: usize,
         act: bool,
     ) -> Result<u64, String> {
+        if self.builtin_http(port) {
+            return self.http(member, args, ret, act).await;
+        }
         let Some(target) = self.target(port, member, act)? else {
             return Ok(1);
         };

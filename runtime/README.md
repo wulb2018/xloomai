@@ -208,3 +208,11 @@ v6 镜像的 NET 行将主机模式保存在 key，LISTEN 行将地址保存在 
 ```powershell
 xhost target/utf8/utf8.Reader.xs --call-json '1.decode={"body":"5L2g5aW9"}' --call-json '1.preview_text={"body":"Yf9i"}'
 ```
+
+## N1 HTTP
+
+宿主直接读取标准接口的 Request、写入 Response。接口字段和网络类型与 `runtime/core/src/runtime/v5/net/layout.xir` 核对。每次调用先复制请求，按当前调用实例的授权访问网络，把结果分配在调用方临时主人下。普通提供方优先，只有缺少提供方时才使用内置客户端。虚拟宿主要求先提供假的 Http。
+
+- `xhost --allow-net api.example.com:443 Weather.xs …` 在镜像的 net 行以内放行。可重复指定，默认没有权限。嵌入式宿主在织入前调用 `Runtime::allow_net`。GET、HEAD 至多跟随五次，每一跳都重新授权。send 不跟随。系统 TLS 信任库，不读取代理配置。
+- `xhost --listen :8080=127.0.0.1:18080 Api.xs --serve-ms 60000` 启动镜像已声明的监听，服务一分钟后继续处理余下的命令。未指定覆盖时使用镜像声明的地址。嵌入式宿主在激活后调用 `Arc<Runtime>::start_http`，传入地址覆盖表。启动后同址换线保留 HTTP/1.1 连接，拆出时关闭监听。换到新地址时需再启动相应监听。
+- Tokio 驱动网络事件，X 调用仍走原有激活队列。每地址最多同时接纳 1024 个请求，满时回 503。第一版入站正文上限 16 MiB，超出时回 413，出站回答正文上限 16 MiB。

@@ -1,0 +1,326 @@
+//! N1。未绑定到普通提供方的 Http@1 由宿主处理。镜像和宿主各自授权，取交集。
+use super::*;
+use reqwest::{header, Method, Url};
+mod gateway;
+mod wire;
+pub(in crate::runtime) use gateway::Gateway;
+type Headers = Vec<(String, String)>;
+const HTTP: &str = "std.net.Http";
+const LIMIT: usize = 16 << 20;
+const METHODS: [Method; 6] = [
+    Method::GET,
+    Method::HEAD,
+    Method::POST,
+    Method::PUT,
+    Method::PATCH,
+    Method::DELETE,
+];
+struct Request {
+    method: Method,
+    url: String,
+    headers: Headers,
+    body: Vec<u8>,
+    timeout: Duration,
+}
+struct Response {
+    status: u16,
+    headers: Headers,
+    body: Vec<u8>,
+}
+enum Failure {
+    Denied(String),
+    Bad(String),
+    Dns,
+    Refused,
+    Tls,
+    Timeout,
+    Closed,
+    Large,
+    NotRead,
+}
+
+pub(super) fn validate(h: &Header, m: &Metadata) -> Result<(), String> {
+    let mut ports = h
+        .needs
+        .iter()
+        .map(|n| &n.iface)
+        .filter(|i| i.name == HTTP)
+        .chain(
+            h.gives
+                .iter()
+                .map(|g| &g.iface)
+                .filter(|i| i.name == x_xir::NET_HANDLER),
+        )
+        .peekable();
+    if ports.peek().is_none() {
+        return Ok(());
+    }
+    let (u, d) = x_xir::check(&m.info.types);
+    if !d.is_empty() {
+        return Err("网络类型表无效".into());
+    }
+    for i in ports {
+        wire::validate(i, &u.types)?
+    }
+    Ok(())
+}
+impl Runtime {
+    /// 只设置宿主的上界。每次请求仍须通过调用方镜像的授权。
+    pub fn allow_net(&mut self, pattern: &str) -> Result<(), String> {
+        x_xir::check_net_pattern(pattern)?;
+        if self.clock.is_virtual() {
+            return Err("offline：测试运行时不能授权网络".into());
+        }
+        let mut st = self.st();
+        if !st.strands.is_empty() {
+            return Err("网络策略须在织入前设置".into());
+        }
+        st.net_allow.push(pattern.to_owned());
+        Ok(())
+    }
+}
+impl Call<'_> {
+    pub(super) fn builtin_http(&self, port: usize) -> bool {
+        let Some(key) = self.vm.spec.needs.get(port) else {
+            return false;
+        };
+        let st = self.vm.st();
+        let f = &st.strands[&self.vm.id];
+        f.committed.as_ref().is_some_and(|c| !c.contains_key(key))
+            && f.needs
+                .iter()
+                .any(|n| n.key == *key && n.iface.name == HTTP && !n.optional)
+    }
+    pub(super) async fn http(
+        &mut self,
+        member: usize,
+        args: usize,
+        ret: usize,
+        act: bool,
+    ) -> Result<u64, String> {
+        if self.vm.clock.is_virtual() {
+            return Err("offline：测试未绑定 std.net.Http".into());
+        }
+        if member > 2 || act || self.vm.spec.info.abi_version != v6::VERSION {
+            return Err("无效的 Http 调用".into());
+        }
+        let req = wire::request(member, args)?;
+        let policy = self.vm.st().net_allow.clone();
+        let allowed = &self.vm.spec.info.nets;
+        let Some(res) = self.stop.until(fetch(req, member, allowed, &policy)).await else {
+            return Ok(1);
+        };
+        wire::result(&self.temp, ret, res)?;
+        Ok(0)
+    }
+}
+
+fn io() -> &'static tokio::runtime::Runtime {
+    static IO: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    IO.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_io()
+            .enable_time()
+            .worker_threads(2)
+            .thread_name("x-io")
+            .build()
+            .expect("网络调度器初始化失败")
+    })
+}
+fn allowed(patterns: &[String], url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    patterns.iter().any(|pat| {
+        if pat == "*" {
+            return true;
+        }
+        let name = match pat.rsplit_once(':') {
+            Some((n, p)) if !p.contains(']') => {
+                if p.parse::<u16>().ok() != url.port_or_known_default() {
+                    return false;
+                }
+                n
+            }
+            _ => pat.as_str(),
+        };
+        if let Some(suffix) = name.strip_prefix("*.") {
+            host.len() > suffix.len() + 1
+                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+                && host[host.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        } else {
+            host.eq_ignore_ascii_case(name)
+        }
+    })
+}
+fn check(url: &Url, manifest: &[String], policy: &[String]) -> Result<(), Failure> {
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(Failure::Bad("需要不含用户信息的 HTTP 或 HTTPS 地址".into()));
+    }
+    if !allowed(manifest, url) || !allowed(policy, url) {
+        return Err(Failure::Denied(url.to_string()));
+    }
+    Ok(())
+}
+fn failure(e: reqwest::Error) -> Failure {
+    if e.is_timeout() {
+        return Failure::Timeout;
+    }
+    if e.is_builder() {
+        return Failure::Bad("HTTP 请求格式无效".into());
+    }
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        if c.is::<native_tls::Error>() {
+            return Failure::Tls;
+        }
+        if c.is::<DnsFailure>() {
+            return Failure::Dns;
+        }
+        cause = c.source();
+    }
+    if e.is_connect() {
+        Failure::Refused
+    } else {
+        Failure::Closed
+    }
+}
+#[derive(Debug)]
+struct DnsFailure;
+impl std::fmt::Display for DnsFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DNS 解析失败")
+    }
+}
+impl std::error::Error for DnsFailure {}
+struct Resolver;
+impl reqwest::dns::Resolve for Resolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addrs = tokio::net::lookup_host((name.as_str().to_owned(), 0))
+                .await
+                .map_err(|_| DnsFailure)?;
+            Ok(Box::new(addrs) as reqwest::dns::Addrs)
+        })
+    }
+}
+fn valid_header(name: &str) -> bool {
+    !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "upgrade"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "keep-alive"
+            | "te"
+            | "trailer"
+    )
+}
+// 让 X 调度器持有 Future。取消时直接丢弃等待，网络线程不持有调用帧。
+async fn fetch(
+    req: Request,
+    member: usize,
+    manifest: &[String],
+    policy: &[String],
+) -> Result<Response, Failure> {
+    if member == 1 && !matches!(req.method, Method::GET | Method::HEAD) {
+        return Err(Failure::NotRead);
+    }
+    let url = Url::parse(&req.url).map_err(|e| Failure::Bad(e.to_string()))?;
+    check(&url, manifest, policy).map_err(|e| {
+        if matches!(e, Failure::Denied(_)) {
+            Failure::Denied(req.url.clone())
+        } else {
+            e
+        }
+    })?;
+    if req.timeout.is_zero() {
+        return Err(Failure::Timeout);
+    }
+    let mut work = std::pin::pin!(async {
+        tokio::time::timeout(req.timeout, send(req, url, member, manifest, policy))
+            .await
+            .map_err(|_| Failure::Timeout)?
+    });
+    std::future::poll_fn(|cx| {
+        let _entered = io().enter();
+        std::future::Future::poll(work.as_mut(), cx)
+    })
+    .await
+}
+async fn send(
+    mut req: Request,
+    mut url: Url,
+    member: usize,
+    manifest: &[String],
+    policy: &[String],
+) -> Result<Response, Failure> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .dns_resolver(Arc::new(Resolver))
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(failure)?;
+    for hop in 0..=5 {
+        check(&url, manifest, policy)?;
+        let mut b = client.request(req.method.clone(), url.clone());
+        for (name, value) in &req.headers {
+            if valid_header(name) {
+                b = b.header(name, value)
+            }
+        }
+        let mut r = b.body(req.body.clone()).send().await.map_err(failure)?;
+        let status = r.status().as_u16();
+        if member != 2 && hop < 5 && matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(location) = r.headers().get(header::LOCATION) {
+                let next = url
+                    .join(
+                        location
+                            .to_str()
+                            .map_err(|_| Failure::Bad("重定向地址无效".into()))?,
+                    )
+                    .map_err(|e| Failure::Bad(e.to_string()))?;
+                if next.origin() != url.origin() {
+                    req.headers.clear();
+                    req.body.clear()
+                }
+                url = next;
+                continue;
+            }
+        }
+        if r.content_length().is_some_and(|n| n > LIMIT as u64) {
+            return Err(Failure::Large);
+        }
+        let headers = r
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_owned(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let mut body = Vec::new();
+        while let Some(chunk) = r.chunk().await.map_err(failure)? {
+            if chunk.len() > LIMIT - body.len() {
+                return Err(Failure::Large);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        return Ok(Response {
+            status,
+            headers,
+            body,
+        });
+    }
+    unreachable!()
+}

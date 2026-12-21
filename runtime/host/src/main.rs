@@ -10,6 +10,9 @@ use x_runtime::{Event, Runtime, State, StrandId};
 
 const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
 按出现顺序织入可信的 Windows x64 镜像，编号从 1 开始。操作可以和镜像交错。
+  --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
+  --listen 原地址=地址     重新指定镜像的监听地址
+  --serve-ms 毫秒         启动监听并服务一段时间，随后继续处理命令
   --virtual-time          用独立的虚拟时钟运行 v6 镜像，禁止访问外部膜
   --tools                 列出当前 ABI v5/v6 工具
   --call 编号.工具[=整数]  调用零参数或单 I64 参数、返回 I64 的普通工具
@@ -22,7 +25,15 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --replace 编号 线.xs     事务式换线，沿用编号
 每次调用前和退出前最多等待指定的毫秒数，默认 0。退出时拆出剩余的线。";
 
+#[derive(Default)]
+struct Config {
+    wait: Duration,
+    virtual_time: bool,
+    allow: Vec<String>,
+    bind: std::collections::BTreeMap<String, String>,
+}
 enum Action {
+    Serve(Duration),
     Weave(PathBuf),
     Tools,
     ToolsJson,
@@ -45,12 +56,9 @@ fn image(path: OsString) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn parse(
-    mut args: impl Iterator<Item = OsString>,
-) -> Result<(Duration, bool, Vec<Action>), String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action>), String> {
     let mut actions = vec![];
-    let mut wait = Duration::ZERO;
-    let mut virtual_time = false;
+    let mut config = Config::default();
     let mut live = vec![];
     while let Some(arg) = args.next() {
         let mut next = || {
@@ -65,8 +73,8 @@ fn parse(
                 .ok_or_else(|| format!("无效或已拆出的线编号 {s}"))
         };
         let action = match arg.to_str() {
-            Some("--virtual-time") if actions.is_empty() && !virtual_time => {
-                virtual_time = true;
+            Some("--virtual-time") if actions.is_empty() && !config.virtual_time => {
+                config.virtual_time = true;
                 continue;
             }
             Some("--wait-ms") if actions.is_empty() => {
@@ -74,9 +82,31 @@ fn parse(
                     .to_string_lossy()
                     .parse::<u32>()
                     .map_err(|_| "--wait-ms 需要非负的 32 位整数")?;
-                wait = Duration::from_millis(ms.into());
+                config.wait = Duration::from_millis(ms.into());
                 continue;
             }
+            Some("--allow-net") if actions.is_empty() => {
+                config.allow.push(next()?.to_string_lossy().into_owned());
+                continue;
+            }
+            Some("--listen") if actions.is_empty() => {
+                let raw = next()?;
+                let (from, to) = raw
+                    .to_str()
+                    .and_then(|s| s.split_once('='))
+                    .ok_or("--listen 需要 原地址=地址")?;
+                if config.bind.insert(from.to_owned(), to.to_owned()).is_some() {
+                    return Err("监听地址覆盖重复".into());
+                }
+                continue;
+            }
+            Some("--serve-ms") => Action::Serve(Duration::from_millis(
+                next()?
+                    .to_string_lossy()
+                    .parse::<u32>()
+                    .map_err(|_| "--serve-ms 需要毫秒数")?
+                    .into(),
+            )),
             Some("--tools") => Action::Tools,
             Some("--tools-json") => Action::ToolsJson,
             Some("--draft-ms") => Action::DraftTimeout(Duration::from_millis(
@@ -143,7 +173,7 @@ fn parse(
     if live.is_empty() {
         return Err("缺少线镜像".into());
     }
-    Ok((wait, virtual_time, actions))
+    Ok((config, actions))
 }
 
 fn main() -> ExitCode {
@@ -152,14 +182,14 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let (wait, virtual_time, actions) = match parse(args) {
+    let (config, actions) = match parse(args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    match run(actions, wait, virtual_time) {
+    match run(actions, config) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xhost：{e}");
@@ -195,12 +225,17 @@ fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i6
     ))
 }
 
-fn run(actions: Vec<Action>, wait: Duration, virtual_time: bool) -> Result<(), String> {
-    let rt = if virtual_time {
+fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
+    let wait = config.wait;
+    let mut rt = if config.virtual_time {
         Runtime::for_test()?
     } else {
         Runtime::new()?
     };
+    for pattern in config.allow {
+        rt.allow_net(&pattern)?;
+    }
+    let rt = std::sync::Arc::new(rt);
     let mut slots: Vec<Option<(PathBuf, StrandId)>> = Vec::new();
     let mut drafts = std::collections::BTreeMap::new();
     let mut ttl = None;
@@ -234,6 +269,20 @@ fn run(actions: Vec<Action>, wait: Duration, virtual_time: bool) -> Result<(), S
     let result = (|| {
         for action in actions {
             match action {
+                Action::Serve(duration) => {
+                    if !rt.run_until(wait, |r| !r.has_pending()) {
+                        return Err("启动监听前等待超时".into());
+                    }
+                    rt.start_http(&config.bind)?;
+                    let end = std::time::Instant::now() + duration;
+                    while std::time::Instant::now() < end {
+                        rt.settle();
+                        std::thread::sleep(
+                            end.saturating_duration_since(std::time::Instant::now())
+                                .min(Duration::from_millis(5)),
+                        );
+                    }
+                }
                 Action::Weave(path) => {
                     let id = rt.weave(&path)?;
                     slots.push(Some((path, id)));

@@ -10,6 +10,7 @@ use x_execution::scheduler;
 pub(super) mod keep;
 mod memory;
 mod metadata;
+pub(super) mod net;
 mod operations;
 mod ports;
 mod tools;

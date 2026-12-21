@@ -2,9 +2,9 @@
 use super::*;
 
 pub struct ToolOutput {
-    args: Vec<u8>,
-    result: Vec<u8>,
-    _temp: Arc<Heap>,
+    pub(super) args: Vec<u8>,
+    pub(super) result: Vec<u8>,
+    pub(super) _temp: Arc<Heap>,
     pub(super) draft: Option<Draft>,
 }
 
@@ -25,7 +25,7 @@ impl ToolOutput {
 }
 
 impl Runtime {
-    fn v6_tool(&self, id: StrandId) -> Result<Option<(Vm, Arc<CallQueue>)>, String> {
+    pub(super) fn v6_tool(&self, id: StrandId) -> Result<Option<(Vm, Arc<CallQueue>)>, String> {
         let vm = Vm::get(&self.inner, id)?;
         if vm.spec.info.abi_version != v6::VERSION {
             return Ok(None);
@@ -46,23 +46,24 @@ impl Runtime {
         Ok(Some((vm, queue)))
     }
 
-    fn invoke_v6(
+    pub(super) fn start_entry(
         &self,
         vm: Vm,
         queue: Arc<CallQueue>,
         entry: usize,
+        this: usize,
         mut output: ToolOutput,
-    ) -> Result<ToolOutput, String> {
+    ) -> Result<scheduler::Job<Result<ToolOutput, String>>, String> {
         let active = queue.activate().map_err(|_| "工具已停用")?;
         let wake = self.wakeups.clone();
         let id = vm.id;
-        let result = self.clock.block_on(self.clock.spawn(async move {
+        Ok(self.clock.spawn(async move {
             let mut call = Call::new(vm.clone());
             call.temp = output._temp.clone();
             let stop = call.stop.clone();
             let mut chain = Chain::enter(queue, vm.spec.info.stateless, &stop).await?;
             let args = Args::Entry(
-                vm.state,
+                this,
                 output.args.as_ptr() as usize,
                 output.result.as_mut_ptr() as usize,
             );
@@ -91,7 +92,20 @@ impl Runtime {
                 })
             }
             Ok(output)
-        }));
+        }))
+    }
+    fn invoke_v6(
+        &self,
+        vm: Vm,
+        queue: Arc<CallQueue>,
+        entry: usize,
+        output: ToolOutput,
+    ) -> Result<ToolOutput, String> {
+        let id = vm.id;
+        let this = vm.state;
+        let result = self
+            .clock
+            .block_on(self.start_entry(vm, queue, entry, this, output)?);
         if self
             .st()
             .strands

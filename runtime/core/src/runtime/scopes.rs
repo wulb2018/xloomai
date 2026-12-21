@@ -173,7 +173,9 @@ impl Runtime {
             };
             if let Some(view) = &f.committed {
                 for need in f.needs.iter().filter(|n| !n.optional) {
-                    bind(&need.key, &view[&need.key]);
+                    if let Some(p) = view.get(&need.key) {
+                        bind(&need.key, p)
+                    }
                 }
             }
             if let Some(index) = scope {

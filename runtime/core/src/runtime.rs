@@ -197,6 +197,7 @@ struct Strand {
 unsafe impl Send for Strand {}
 
 struct Inner {
+    net_allow: Vec<String>,
     clock: x_execution::scheduler::Clock,
     strands: BTreeMap<StrandId, Strand>,
     next_id: StrandId,
@@ -296,6 +297,15 @@ impl Inner {
                 Some(p) => {
                     view.insert(n.key.clone(), p);
                 }
+                None if n.iface.name == "std.net.Http"
+                    && !self.clock.is_virtual()
+                    && f.plan
+                        .native
+                        .as_ref()
+                        .is_some_and(|m| m.info.abi_version == x_abi::v6::VERSION)
+                    && !self.strands.iter().any(|(other, s)| {
+                        *other != id && !s.retired && s.gives.iter().any(|g| g.key == n.key)
+                    }) => {}
                 None if n.optional => {}
                 None => return None,
             }
@@ -400,6 +410,14 @@ impl Inner {
             })
             .collect();
         let all: Vec<&Node> = old.iter().chain(new.iter()).collect();
+        let mut addresses = HashSet::new();
+        for m in all.iter().filter_map(|n| n.plan.native.as_ref()) {
+            for addr in m.info.listens.keys() {
+                if !addresses.insert(addr) {
+                    return Err(format!("监听地址冲突 {addr}"));
+                }
+            }
+        }
         let provider = |key: &str| {
             all.iter()
                 .position(|b| b.gives.iter().any(|g| g.key == key))
@@ -565,6 +583,7 @@ impl Header {
 ///   所以并行执行等价于某个串行顺序；
 /// - 工具调用、草稿提交、唤醒本来就可以来自任何线程。
 pub struct Runtime {
+    gateway: v5::net::Gateway,
     clock: x_execution::scheduler::Clock,
     membranes: membrane::Registry,
     inner: Arc<Mutex<Inner>>,
@@ -611,6 +630,7 @@ impl Runtime {
         let wakeups = Arc::new(Wakeups::default());
         let runtime_no = wake::register(&wakeups);
         Ok(Runtime {
+            gateway: Default::default(),
             clock: clock.clone(),
             membranes: membrane::Registry::default(),
             wakeups,
@@ -622,6 +642,7 @@ impl Runtime {
             orch: OrchLock::default(),
             loader,
             inner: Arc::new(Mutex::new(Inner {
+                net_allow: Vec::new(),
                 clock,
                 strands: BTreeMap::new(),
                 next_id: 1,
@@ -781,6 +802,8 @@ impl Runtime {
     /// 返回新线的编号（按 `Insert` / `Replace` 出现的顺序）。新成员有异步激活尚未完成时也返回 `Ok`，
     /// 提交或回滚随后在 `settle` 中发生（见 [`Event::Committed`] / [`Event::RolledBack`]）。
     pub fn transaction(&self, changes: &[Change]) -> Result<Vec<StrandId>, String> {
+        // 先让已进入的 HTTP 请求在旧版上完成，再替换端口后面的实例。
+        let _route = self.gateway.drain();
         let _orch = self.orch.lock();
         // 1. 所有镜像一次性准备，保留 Replace 的显式配对。出错时由 Image 析构释放。
         let mut staged = Vec::with_capacity(changes.len());
@@ -980,6 +1003,7 @@ impl Runtime {
     /// 反复应用生命周期规则，直到静止（论文定理 73 保证无环时一定会停下）。
     pub fn settle(&self) {
         self.advance(true);
+        self.prune_listeners();
     }
 
     fn advance(&self, allow_fire: bool) {

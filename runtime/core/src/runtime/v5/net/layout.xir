@@ -1,0 +1,52 @@
+xir 0.2
+unit "std.net" library
+
+type "std.net.Header" record size 32 align 8 {
+    name: "String" @0
+    value: "String" @16
+}
+
+type "std.net.Method" choice size 4 align 4 {
+    get
+    head
+    post
+    put
+    patch
+    delete
+}
+
+type "std.net.NetErr" choice size 24 align 8 {
+    denied(addr: "String" @8)
+    bad_url(reason: "String" @8)
+    dns
+    refused
+    tls
+    timeout
+    closed
+    too_large
+    not_read
+}
+
+type "std.net.Request" record size 56 align 8 {
+    method: "std.net.Method" @0
+    url: "String" @8
+    headers: "List[std.net.Header]" @24
+    body: "Bytes" @32
+    timeout: "Duration" @48
+}
+
+type "std.net.Response" record size 32 align 8 {
+    status: "U16" @0
+    headers: "List[std.net.Header]" @8
+    body: "Bytes" @16
+}
+
+iface "std.net.Http" @1 {
+    fn get(url: "String") -> "Result[std.net.Response, std.net.NetErr]"
+    fn read(req: "std.net.Request") -> "Result[std.net.Response, std.net.NetErr]"
+    fn send(req: "std.net.Request") -> "Result[std.net.Response, std.net.NetErr]" uses fire
+}
+
+iface "std.net.Handler" @1 {
+    fn handle(req: "std.net.Request") -> "std.net.Response"
+}
