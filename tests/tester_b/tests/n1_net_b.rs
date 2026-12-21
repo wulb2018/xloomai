@@ -130,6 +130,136 @@ allow net "ok.example.com"
     assert!(p2.allows.iter().any(|a| a.pattern == "ok.example.com"), "错误行后应继续解析: {p2:?}");
 }
 
+// --- D5: 跨平台降级与编译（spec/examples/weather + 依赖包授权传递） ---
+
+#[test]
+fn n1_d5_weather_and_dep_lower_build_tools() {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let mut root_ws = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    root_ws.pop();
+    root_ws.pop();
+    let exe = if cfg!(windows) { "x.exe" } else { "x" };
+    let x = if let Ok(td) = std::env::var("CARGO_TARGET_DIR") {
+        let p = PathBuf::from(td).join("debug").join(exe);
+        if p.exists() { p } else { root_ws.join("target").join("debug").join(exe) }
+    } else {
+        root_ws.join("target").join("debug").join(exe)
+    };
+    assert!(x.exists(), "请先构建 x: {:?}", x);
+
+    let dir = std::env::temp_dir().join(format!("x_tester_b_n1_d5_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    // 1. spec/examples/weather（0.2 有 net/listen，0.1 没有）
+    let weather = root_ws.join("spec").join("examples").join("weather");
+    if weather.exists() {
+        let out02 = dir.join("w02");
+        let r02 = Command::new(&x).args(["lower"]).arg(&weather).args(["--out"]).arg(&out02).output().unwrap();
+        assert_eq!(r02.status.code(), Some(0), "weather lower 0.2 失败:\n{}", String::from_utf8_lossy(&r02.stderr));
+        assert_eq!(Command::new(&x).args(["xir"]).arg(&out02).output().unwrap().status.code(), Some(0));
+
+        let out01 = dir.join("w01");
+        let r01 = Command::new(&x).args(["lower", "--xir", "0.1"]).arg(&weather).args(["--out"]).arg(&out01).output().unwrap();
+        assert_eq!(r01.status.code(), Some(0));
+        for entry in fs::read_dir(&out01).unwrap().flatten() {
+            let txt = fs::read_to_string(entry.path()).unwrap();
+            assert!(!txt.contains("\n    net ") && !txt.contains("\n    listen "), "0.1 不应含 net/listen:\n{txt}");
+        }
+    }
+
+    // 2. 根包 + 依赖包：x lower / x build 根包产出依赖包线且用根包 for 授权、去掉依赖 listen；x tools 只列根包线
+    let dep = dir.join("dep");
+    let app = dir.join("app");
+    fs::create_dir_all(&dep).unwrap();
+    fs::create_dir_all(&app).unwrap();
+    fs::write(dep.join("x.pack"), "pack dep @0.1.0\nallow net \"self.only.com\"\nlisten \":9999\" to DepS.web\n").unwrap();
+    fs::write(
+        dep.join("main.x"),
+        r#"use std.net
+/// 依赖线。
+strand DepS @1 {
+    need http: net.Http@1
+    /// 入站。
+    give web: net.Handler@1
+    weave {
+        provide web = self
+    }
+    fn handle(req: net.Request) -> net.Response {
+        return net.Response.of_text(body: "dep")
+    }
+    /// 依赖工具。
+    tool dep_tool() -> I64 {
+        return 1
+    }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("x.pack"),
+        "pack app @0.1.0\ndepend dep @0.1 from path \"../dep\"\nallow net \"root.api.com\"\nallow net \"root.api.com\"\nallow net \"granted.dep.com\" for dep\nlisten \":8080\" to AppS.web\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("main.x"),
+        r#"use std.net
+/// 根网络线。
+strand AppS @1 {
+    need http: net.Http@1
+    /// 入站。
+    give web: net.Handler@1
+    weave {
+        provide web = self
+    }
+    fn handle(req: net.Request) -> net.Response {
+        return net.Response.of_text(body: "app")
+    }
+    /// 根工具。
+    tool app_tool() -> I64 {
+        return 2
+    }
+}
+/// 不联网线。
+strand LocalOnly @1 {
+    weave {
+        log("local")
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let out_app = dir.join("out_app");
+    let r_low = Command::new(&x).args(["lower"]).arg(&app).args(["--out"]).arg(&out_app).output().unwrap();
+    assert_eq!(r_low.status.code(), Some(0), "app lower 失败:\n{}", String::from_utf8_lossy(&r_low.stderr));
+    assert_eq!(Command::new(&x).args(["xir"]).arg(&out_app).output().unwrap().status.code(), Some(0));
+
+    let app_xir = fs::read_to_string(out_app.join("app.AppS.xir")).unwrap();
+    assert_eq!(app_xir.matches("net \"root.api.com\"").count(), 1, "重复 allow net 应去重:\n{app_xir}");
+    assert!(!app_xir.contains("granted.dep.com"), "for dep 不应出现在根线:\n{app_xir}");
+    assert!(app_xir.contains("listen \":8080\" web"), "根线应有 listen:\n{app_xir}");
+
+    let local_xir = fs::read_to_string(out_app.join("app.LocalOnly.xir")).unwrap();
+    assert!(!local_xir.contains("net \"") && !local_xir.contains("listen \""), "不联网线不应有 net/listen:\n{local_xir}");
+
+    let dep_xir = fs::read_to_string(out_app.join("dep.DepS.xir")).unwrap();
+    assert!(dep_xir.contains("net \"granted.dep.com\""), "依赖线应使用根包 for 授权:\n{dep_xir}");
+    assert!(!dep_xir.contains("self.only.com"), "依赖自己的 allow net 不应生效:\n{dep_xir}");
+    assert!(!dep_xir.contains("listen \""), "依赖的 listen 不应出现:\n{dep_xir}");
+
+    // x tools 根包只列根包自己的线
+    let r_tools = Command::new(&x).args(["tools"]).arg(&app).output().unwrap();
+    let tools_out = String::from_utf8_lossy(&r_tools.stdout);
+    assert_eq!(r_tools.status.code(), Some(0));
+    assert!(tools_out.contains("app.AppS") && !tools_out.contains("dep.DepS"), "x tools 应只列根包线:\n{tools_out}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 // --- NP3 & NP4: Windows x64 MSVC 镜像网络声明校验与 utf8.x 端到端 ---
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
