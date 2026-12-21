@@ -436,6 +436,53 @@ impl Body<'_, '_> {
             Ok(())
         };
         match h {
+            Host::TestWeave { target, .. } => {
+                index(self.unit.targets.iter().position(|t| t.name == *target))?
+            }
+            Host::TestTool { target, .. } => {
+                let n = self
+                    .unit
+                    .targets
+                    .iter()
+                    .position(|t| t.name == target.key)
+                    .context("测试目标未声明")?;
+                index(Some(n))?;
+                index(
+                    self.unit.targets[n]
+                        .tools
+                        .iter()
+                        .position(|t| t.name == target.name),
+                )?;
+            }
+            Host::TestServe {
+                target,
+                key,
+                member,
+                ..
+            } => {
+                let n = self
+                    .unit
+                    .targets
+                    .iter()
+                    .position(|t| t.name == *target)
+                    .context("测试目标未声明")?;
+                let t = &self.unit.targets[n];
+                let k = t
+                    .gives
+                    .iter()
+                    .position(|g| g.key == *key)
+                    .context("测试目标未提供键")?;
+                let m = self
+                    .unit
+                    .iface(&t.gives[k].iface)
+                    .and_then(|i| i.member_index(member))
+                    .context("测试成员未声明")?;
+                index(Some(n))?;
+                // 等待格计入六个字。给定目标内的 give 和成员共用一个字。
+                let packed = (u64::from(u32::try_from(k)?) << 32) | u64::from(u32::try_from(m)?);
+                args.push(b.ins().iconst(I64, packed as i64));
+            }
+            Host::ExpectFail { id, .. } => args.push(b.ins().iconst(I64, *id as i64)),
             Host::Provide { key, .. } => index(self.unit.give_index(key))?,
             Host::Call { target, .. }
             | Host::Act { target, .. }

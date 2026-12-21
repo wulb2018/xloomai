@@ -583,6 +583,7 @@ impl Header {
 ///   所以并行执行等价于某个串行顺序；
 /// - 工具调用、草稿提交、唤醒本来就可以来自任何线程。
 pub struct Runtime {
+    testing: Option<Arc<v5::testing::Session>>,
     gateway: v5::net::Gateway,
     clock: x_execution::scheduler::Clock,
     membranes: membrane::Registry,
@@ -630,6 +631,7 @@ impl Runtime {
         let wakeups = Arc::new(Wakeups::default());
         let runtime_no = wake::register(&wakeups);
         Ok(Runtime {
+            testing: None,
             gateway: Default::default(),
             clock: clock.clone(),
             membranes: membrane::Registry::default(),

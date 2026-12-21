@@ -27,6 +27,7 @@ pub struct ImageInfo {
 #[derive(Default)]
 pub(crate) struct Metadata {
     pub(crate) info: ImageInfo,
+    pub(super) test: Option<testing::Program>,
     pub(super) keeps: Vec<keep::Field>,
     empty_sources: Vec<x_membrane::Segment>,
     pub(super) functions: HashMap<usize, (u32, usize, usize)>,
@@ -129,6 +130,8 @@ impl Runtime {
         let mut features = false;
         let mut types = None;
         let mut migrations = Vec::new();
+        let mut test_header = None;
+        let mut tests = vec![];
         for r in unsafe { lib.table(d.rows, d.count)? } {
             let key = lib.text(r.key)?;
             let value = lib.text(r.value)?;
@@ -172,6 +175,13 @@ impl Runtime {
                         return Err("v6 函数表入口或帧无效".into());
                     }
                 }
+                v6::TEST_UNIT if version == v6::VERSION => {
+                    if self.testing.is_none() || test_header.is_some() || key != h.name {
+                        return Err("测试镜像只允许通过 xtest 加载".into());
+                    }
+                    test_header = Some(value);
+                }
+                v6::TEST_ENTRY if version == v6::VERSION => tests.push((key, r.entry)),
                 v6::NET | v6::LISTEN if version == v6::VERSION => {
                     if r.flags != 0 || r.a != 0 || r.b != 0 || r.entry != 0 || r.apply != 0 {
                         return Err("网络声明含非零保留字段".into());
@@ -378,6 +388,30 @@ impl Runtime {
         }
         if interfaces.next().is_some() || !membranes.is_empty() {
             return Err("v5 依赖表不完整".into());
+        }
+        if test_header.is_some() || !tests.is_empty() || self.testing.is_some() {
+            let run = self
+                .testing
+                .clone()
+                .ok_or("测试镜像只允许通过 xtest 加载")?;
+            let (unit, diags) = x_xir::text::parse(&test_header.ok_or("xtest 需要测试单元")?);
+            if !diags.is_empty()
+                || !unit.test
+                || unit.name != h.name
+                || unit.tests.len() != tests.len()
+            {
+                return Err("测试单元头部无效".into());
+            }
+            for (decl, (name, pc)) in unit.tests.iter().zip(&tests) {
+                let (size, align) = m
+                    .layout(*pc, v6::ENTRY)?
+                    .ok_or("测试函数必须是 step call")?;
+                if decl.func != *name || size > d.base.frame_size || align > d.base.frame_align {
+                    return Err("测试入口或布局不符".into());
+                }
+            }
+            let pc = tests.get(run.number).ok_or("测试序号越界")?.1;
+            m.test = Some(testing::Program { unit, run, pc });
         }
         // 空膜也要求来源存在。普通膜由绑定字段持有映射。
         for (port, source) in &m.info.sources {

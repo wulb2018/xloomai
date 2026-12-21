@@ -102,7 +102,34 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
         "X1013 XIR 0.2 需要 ABI v6"
     );
     diagnostics(x::verify(unit))?;
-    let image = if output == Output::V4 {
+    // 测试单元无状态，复用线镜像的装载和重定位。每次只激活一个测试。
+    let test_image;
+    let image = if unit.test && output == Output::V5 {
+        let first = unit.tests.first().context("测试单元没有入口")?;
+        let mut frame = x::Frame { size: 32, align: 8 };
+        for t in &unit.tests {
+            let f = unit
+                .funcs
+                .iter()
+                .find(|f| f.name == t.func)
+                .context("测试入口缺失")?;
+            let layout = f.kind.step_frame().context("测试入口缺少帧布局")?;
+            frame.size = frame.size.max(layout.size);
+            frame.align = frame.align.max(layout.align);
+        }
+        test_image = x::Strand {
+            name: unit.name.clone(),
+            version: 1,
+            state: x::Frame { size: 0, align: 1 },
+            weave: Some(x::Step {
+                func: first.func.clone(),
+                frame,
+                pos: first.pos,
+            }),
+            ..Default::default()
+        };
+        Some(&test_image)
+    } else if output == Output::V4 {
         let strand = strand_header(unit)?;
         let mut missing = Vec::new();
         if strand.version != 1 {

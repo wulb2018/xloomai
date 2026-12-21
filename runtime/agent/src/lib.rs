@@ -139,6 +139,10 @@ impl<'r> Tools<'r> {
         json: &str,
         timeout: Option<Duration>,
     ) -> Result<Response<'r>, String> {
+        let (sig, codec, args) = self.prepare(name, json)?;
+        self.execute(name, sig, codec, args, timeout)
+    }
+    fn prepare(&self, name: &str, json: &str) -> Result<(&Signature, Codec<'_>, Vec<u8>), String> {
         let (index, sig) = self
             .tools
             .get(name)
@@ -147,6 +151,16 @@ impl<'r> Tools<'r> {
         schema::validate(&self.document["tools"][*index]["input_schema"], &input)?;
         let mut codec = Codec::new(&self.types, self.read_limit);
         let args = codec.encode(sig, &input)?;
+        Ok((sig, codec, args))
+    }
+    fn execute(
+        &self,
+        name: &str,
+        sig: &Signature,
+        mut codec: Codec<'_>,
+        args: Vec<u8>,
+        timeout: Option<Duration>,
+    ) -> Result<Response<'r>, String> {
         // SAFETY: 仅按同一 Runtime 中不可复用的线 id 对应的镜像签名和类型表打包。
         // 所有二级缓冲区活到结果解码结束，若为草稿则连同参数一起转交本代实例。
         let output = unsafe { self.rt.invoke_tool_v5(self.id, name, args, sig.result_size) }?;
@@ -160,5 +174,57 @@ impl<'r> Tools<'r> {
             value,
             saved,
         }))
+    }
+}
+
+/// 测试宿主复用正式的工具说明、参数限制和 X 值编码。
+pub struct TestCodec;
+impl x_runtime::TestCodec for TestCodec {
+    fn show(&self, types: &[x_xir::TypeDecl], ty: &str, data: &[u8]) -> Result<String, String> {
+        Ok(Codec::new(types, 64 << 20)
+            .read(&x_xir::xtype::parse(ty)?, data, 0)?
+            .to_string())
+    }
+    fn validate(&self, rt: &Runtime, id: StrandId, name: &str, data: &[u8]) -> Result<(), String> {
+        let tools = Tools::bind(rt, id)?;
+        let (index, sig) = tools.tools.get(name).ok_or("缺少工具")?;
+        let mut codec = Codec::new(&tools.types, tools.read_limit);
+        let mut obj = serde_json::Map::new();
+        for field in &sig.fields {
+            let v = codec.read(
+                &x_xir::xtype::parse(&field.ty)?,
+                data.get(field.offset as usize..).ok_or("参数槽过短")?,
+                0,
+            )?;
+            obj.insert(field.name.clone(), v);
+        }
+        schema::validate(
+            &tools.document["tools"][*index]["input_schema"],
+            &Value::Object(obj),
+        )
+    }
+    fn json(&self, rt: &Runtime, id: StrandId, name: &str, args: &str) -> (u64, String) {
+        let Some(info) = rt.image_info(id) else {
+            return (4, "线未激活".into());
+        };
+        if !info.tools.contains_key(name) {
+            return (3, String::new());
+        }
+        if info.previews.contains(name) {
+            return (2, "测试里不能调用预览工具".into());
+        }
+        let tools = match Tools::bind(rt, id) {
+            Ok(t) => t,
+            Err(e) => return (2, e),
+        };
+        let (sig, codec, bytes) = match tools.prepare(name, args) {
+            Ok(input) => input,
+            Err(e) => return (1, e),
+        };
+        match tools.execute(name, sig, codec, bytes, None) {
+            Ok(Response::Value(v)) => (0, v.to_string()),
+            Ok(Response::Draft(_)) => (2, "预览工具".into()),
+            Err(e) => (2, e),
+        }
     }
 }

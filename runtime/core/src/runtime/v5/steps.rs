@@ -136,7 +136,10 @@ pub(super) struct Waiting {
 impl Call<'_> {
     pub(super) fn wait_op(&mut self, op: &'static str, args: &mut abi::Args) -> Result<(), String> {
         let index = match op {
-            "sleep.wait" | "trial_undo.wait" => 1,
+            "weave.wait" => 2,
+            "tool.wait" | "serve.wait" => 5,
+            "tool_json.wait" => 4,
+            "remove.wait" | "sleep.wait" | "trial_undo.wait" => 1,
             "call.wait" | "act.wait" | "pay.wait" => 4,
             "together.wait" => 5,
             _ => return Err("未知等待操作".into()),
@@ -250,6 +253,11 @@ impl Call<'_> {
                             || !self.journal.trials.is_empty();
                         // pay 在同一激活链内推进，只有其体实际挂起时才让出。
                         let result = match op {
+                            "weave.wait" | "remove.wait" | "tool.wait" | "serve.wait"
+                            | "tool_json.wait" => {
+                                let a = wait.args;
+                                self.testing(op.trim_end_matches(".wait"), a).await?
+                            }
                             "sleep.wait" => u64::from(
                                 chain
                                     .wait(

@@ -216,3 +216,11 @@ xhost target/utf8/utf8.Reader.xs --call-json '1.decode={"body":"5L2g5aW9"}' --ca
 - `xhost --allow-net api.example.com:443 Weather.xs …` 在镜像的 net 行以内放行。可重复指定，默认没有权限。嵌入式宿主在织入前调用 `Runtime::allow_net`。GET、HEAD 至多跟随五次，每一跳都重新授权。send 不跟随。系统 TLS 信任库，不读取代理配置。
 - `xhost --listen :8080=127.0.0.1:18080 Api.xs --serve-ms 60000` 启动镜像已声明的监听，服务一分钟后继续处理余下的命令。未指定覆盖时使用镜像声明的地址。嵌入式宿主在激活后调用 `Arc<Runtime>::start_http`，传入地址覆盖表。启动后同址换线保留 HTTP/1.1 连接，拆出时关闭监听。换到新地址时需再启动相应监听。
 - Tokio 驱动网络事件，X 调用仍走原有激活队列。每地址最多同时接纳 1024 个请求，满时回 503。第一版入站正文上限 16 MiB，超出时回 413，出站回答正文上限 16 MiB。
+
+## T4 单元测试宿主
+
+构建 `cargo build -p x -p xtest`，然后运行 `target/debug/x test spec/examples/geometry --json`。x 和 xtest 放在同一目录。每个测试运行一个子进程，父进程负责真实超时。xtest 只加载受信任的编译器产物，离线策略约束 X 宿主能力，不隔离任意机器码。
+
+独立调试时，`x lower --tests <包目录> --out <目录>` 生成测试单元。用 xir-build 链接对应 .xs，并在同一目录准备被测线、测试文件内的假提供方和有工具的线的 .tools.json。运行 `xtest <目录>/模块.tests.xs --images <目录> --test 0`。序号从 0 起，最后一行是 JSON，通过、失败、命令行错误的退出码分别是 0、1、2。普通 xhost 拒绝测试镜像。
+
+测试入口和被测线使用独立的装配表，共享该次测试的虚拟时钟。测试按全名装配，使用工具前核对签名与输入限制，接口调用走实例的调用队列。直接调用 act 时保留参数和返回值，并在移除提供方前逆序执行 backward。结束时先撤销剩余操作，按相反顺序拆出线，检查草稿、映射和主人内存。

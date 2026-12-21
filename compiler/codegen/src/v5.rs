@@ -36,6 +36,33 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
                 ..Row::default()
             });
         }
+        if u.test {
+            let header = x::Unit {
+                version: u.version,
+                name: u.name.clone(),
+                test: true,
+                types: u.types.clone(),
+                ifaces: u.ifaces.clone(),
+                targets: u.targets.clone(),
+                tests: u.tests.clone(),
+                expects: u.expects.clone(),
+                ..Default::default()
+            };
+            rows.push(Row {
+                kind: v6::TEST_UNIT,
+                key: u.name.clone(),
+                value: x::print(&header),
+                ..Row::default()
+            });
+            for t in &u.tests {
+                rows.push(Row {
+                    kind: v6::TEST_ENTRY,
+                    key: t.func.clone(),
+                    entry: Some(ids.funcs[t.func.as_str()]),
+                    ..Row::default()
+                });
+            }
+        }
         for net in &s.nets {
             rows.push(Row {
                 kind: v6::NET,

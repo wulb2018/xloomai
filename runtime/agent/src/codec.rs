@@ -9,7 +9,7 @@ use x_xir::{
 };
 
 pub struct Signature {
-    fields: Vec<FieldLayout>,
+    pub(crate) fields: Vec<FieldLayout>,
     size: usize,
     pub result: XType,
     pub result_size: usize,

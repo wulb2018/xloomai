@@ -13,6 +13,7 @@ mod metadata;
 pub(super) mod net;
 mod operations;
 mod ports;
+pub mod testing;
 mod tools;
 use memory::{copy_out, text, Heap};
 pub use metadata::ImageInfo;
@@ -128,6 +129,9 @@ impl Vm {
         Locked::new(&self.inner)
     }
     fn log(&self, msg: String) {
+        if let Some(p) = &self.spec.test {
+            return p.run.log(msg);
+        }
         let mut st = self.st();
         let name = st.name(self.id);
         st.events.push(Event::Log {
@@ -343,6 +347,7 @@ impl Runtime {
             return (ERR_FAULT, Some(id));
         };
         if vm.spec.info.abi_version == v6::VERSION {
+            let entry = vm.spec.test.as_ref().map_or(entry, |t| t.pc);
             return self.run_v6_step(vm, entry, frame);
         }
         let mut call = Call::new(vm);

@@ -1,0 +1,469 @@
+//! T4 单个测试世界。测试入口单独装载，目标线与它共享虚拟时钟，不共享装配锁。
+use super::*;
+use std::path::{Path, PathBuf};
+use x_xir::{
+    xtype::{self, Layouts},
+    MemberKind, TestTarget, TypeDecl, Unit,
+};
+
+pub trait TestCodec: Send + Sync {
+    fn show(&self, types: &[TypeDecl], ty: &str, data: &[u8]) -> Result<String, String>;
+    fn validate(&self, rt: &Runtime, id: StrandId, name: &str, data: &[u8]) -> Result<(), String>;
+    fn json(&self, rt: &Runtime, id: StrandId, name: &str, args: &str) -> (u64, String);
+}
+
+#[derive(Default)]
+pub struct TestReport {
+    pub reason: Option<&'static str>,
+    pub message: String,
+    pub expect: Option<u64>,
+    /// 每个元素是一个 JSON 值的编码。
+    pub values: Vec<String>,
+    pub logs: Vec<String>,
+}
+pub(in crate::runtime) struct Session {
+    world: Runtime,
+    images: PathBuf,
+    pub(super) number: usize,
+    codec: Box<dyn TestCodec>,
+    report: Mutex<TestReport>,
+    handles: Mutex<BTreeMap<StrandId, usize>>,
+    undo: Mutex<Vec<Undo>>,
+}
+struct Undo {
+    id: StrandId,
+    this: usize,
+    pc: usize,
+    queue: Arc<CallQueue>,
+    out: ToolOutput,
+}
+pub(super) struct Program {
+    pub(super) pc: usize,
+    pub(super) run: Arc<Session>,
+    pub(super) unit: Unit,
+}
+
+// 子进程的真实时间上限由 x test 控制，这里只推进虚拟队列。
+fn settle_virtual(rt: &Runtime) -> bool {
+    loop {
+        rt.settle();
+        if !rt.has_pending() {
+            return true;
+        }
+        if !rt.clock.tick() {
+            return false;
+        }
+    }
+}
+impl Runtime {
+    /// 一次执行单个受信任的测试镜像，真实超时由父进程负责。
+    pub fn run_unit_test(
+        image: &Path,
+        images: &Path,
+        number: usize,
+        codec: Box<dyn TestCodec>,
+    ) -> Result<TestReport, String> {
+        let mut root = Self::for_test()?;
+        let run = Arc::new(Session {
+            world: Self::with_clock(root.loader, root.clock.clone())?,
+            images: images.into(),
+            number,
+            codec,
+            report: Default::default(),
+            handles: Default::default(),
+            undo: Default::default(),
+        });
+        root.testing = Some(run.clone());
+        let id = root.weave(image)?;
+        let finished = settle_virtual(&root);
+        let ok = finished && root.state(id) == Some(State::Active);
+        run.events(&root);
+        if !ok {
+            run.fail("fail", "测试取消或无法继续".into())
+        }
+        if let Err(e) = run.reverse(None) {
+            run.fail("fail", e)
+        }
+        let ids = run
+            .handles
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        for id in ids.into_iter().rev() {
+            if let Err(e) = run.remove(id) {
+                run.fail("fail", e)
+            }
+        }
+        run.world.unweave_all();
+        root.unweave_all();
+        for w in [&run.world, &root] {
+            run.events(w);
+            if w.live_region_bytes() != 0 || w.strand_count() != 0 {
+                run.fail(
+                    "leak",
+                    format!(
+                        "残留 {} 根线，{} 字节",
+                        w.strand_count(),
+                        w.live_region_bytes()
+                    ),
+                );
+            }
+        }
+        let report = std::mem::take(&mut *run.report.lock().unwrap());
+        Ok(report)
+    }
+}
+
+impl Session {
+    pub(super) fn log(&self, msg: String) {
+        self.events(&self.world);
+        self.report.lock().unwrap().logs.push(msg)
+    }
+    fn fail(&self, reason: &'static str, message: String) {
+        let mut report = self.report.lock().unwrap();
+        if report.reason.is_none() {
+            report.reason = Some(if message.contains("offline：") {
+                "offline"
+            } else {
+                reason
+            });
+            report.message = message;
+        }
+    }
+    fn events(&self, w: &Runtime) {
+        for e in w.take_events() {
+            match e {
+                Event::Log { msg, .. } => self.report.lock().unwrap().logs.push(msg),
+                Event::Fault { name, detail, .. } => {
+                    self.fail("fail", format!("{name} 断线，{detail}"))
+                }
+                Event::Failed { name, code, .. } => {
+                    self.fail("fail", format!("{name} 执行失败，返回 {code}"))
+                }
+                Event::Removed {
+                    name,
+                    unmapped: Some(false),
+                    ..
+                } => self.fail("leak", format!("{name} 未解除映射")),
+                _ => {}
+            }
+        }
+    }
+    fn reverse(&self, only: Option<StrandId>) -> Result<(), String> {
+        let mut error = None;
+        loop {
+            let action = {
+                let mut ledger = self.undo.lock().unwrap();
+                ledger
+                    .iter()
+                    .rposition(|u| only.is_none_or(|id| u.id == id))
+                    .map(|i| ledger.remove(i))
+            };
+            let Some(mut a) = action else { break };
+            let result = (|| {
+                let (vm, q) = self.world.v6_tool(a.id)?.ok_or("无法撤销非 v6 调用")?;
+                if !Arc::ptr_eq(&q, &a.queue) {
+                    return Err("撤销目标已经换代".to_owned());
+                }
+                let mut call = Call::new(vm);
+                call.undo = true;
+                let _turn = self
+                    .world
+                    .clock
+                    .block_on(q.ticket())
+                    .map_err(|_| "撤销目标不可用")?;
+                let args = Args::Entry(
+                    a.this,
+                    a.out.args.as_ptr() as usize,
+                    a.out.result.as_mut_ptr() as usize,
+                );
+                if self
+                    .world
+                    .clock
+                    .block_on(call.drive(a.pc, args, &mut Chain::default()))?
+                    != 0
+                {
+                    return Err("backward 调用失败".into());
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                error.get_or_insert(e);
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+    fn remove(&self, id: StrandId) -> Result<(), String> {
+        if self.handles.lock().unwrap().remove(&id).is_some() {
+            let result = self.reverse(Some(id));
+            if self
+                .world
+                .st()
+                .strands
+                .get(&id)
+                .and_then(|s| s.native.as_ref())
+                .is_some_and(|n| !n.drafts.lock().unwrap().is_empty())
+            {
+                self.fail("leak", format!("线 {id} 仍持有草稿"));
+            }
+            self.world.unweave(id);
+            self.events(&self.world);
+            result?;
+        }
+        Ok(())
+    }
+}
+
+fn signature(params: &[(String, String)], ret: &str) -> String {
+    let p = params
+        .iter()
+        .map(|(k, t)| format!("{k}: {t}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("({p}) -> {ret}")
+}
+fn load_string(p: u64) -> Result<String, String> {
+    let b = guard::copy_in(p as usize, 16).ok_or("测试字符串地址无效")?;
+    text(
+        u64::from_le_bytes(b[..8].try_into().unwrap()),
+        u64::from_le_bytes(b[8..].try_into().unwrap()),
+    )
+}
+impl Program {
+    fn target(&self, index: u64) -> Result<&TestTarget, String> {
+        self.unit
+            .targets
+            .get(index as usize)
+            .ok_or_else(|| "测试目标越界".into())
+    }
+    fn weave(&self, n: u64, out: u64) -> Result<(), String> {
+        let t = self.target(n)?;
+        let name = &t.strand;
+        if name
+            .split('.')
+            .any(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        {
+            return Err("无效的目标全名".into());
+        }
+        let rt = &self.run.world;
+        let path = self.run.images.join(format!("{name}.xs"));
+        let p = rt.prepare_image(&path, Arc::default())?;
+        let info = &p.plan.native.as_ref().ok_or("需要 v6 镜像")?.info;
+        if info.strand != *name {
+            return Err(format!("目标名不符 {name}"));
+        }
+        let (types, diags) = x_xir::check(&info.types);
+        if !diags.is_empty() {
+            return Err("测试目标类型无效".into());
+        }
+        for ty in &self.unit.types {
+            if types
+                .types
+                .iter()
+                .any(|a| a.name == ty.name && a.kind != ty.kind)
+            {
+                return Err(format!("目标类型 {} 布局不符", ty.name));
+            }
+        }
+        for tool in &t.tools {
+            if info.tools.get(&tool.name) != Some(&signature(&tool.params, &tool.ret))
+                || info.previews.contains(&tool.name)
+            {
+                return Err(format!("目标工具 {} 签名不符或需要许可", tool.name));
+            }
+        }
+        for g in &t.gives {
+            let given = p
+                .header
+                .gives
+                .iter()
+                .find(|a| a.key == g.key)
+                .ok_or("目标未提供声明的键")?;
+            let iface = self.unit.iface(&g.iface).ok_or("测试接口未声明")?;
+            let fields = iface.abi_fields();
+            if given.iface.name != g.iface
+                || given.iface.major != g.major
+                || fields.len() != given.iface.fields.len()
+                || !fields.iter().zip(&given.iface.fields).all(|(a, b)| {
+                    a.name == b.name && a.ty == b.ty && a.offset == b.offset && a.size == b.size
+                })
+            {
+                return Err(format!("接口 {} 的指纹不符", g.iface));
+            }
+        }
+        let id = {
+            let mut st = rt.st();
+            st.admit_set(&[p.node()], &HashSet::new())?;
+            Runtime::install(&mut st, p)
+        };
+        self.run.handles.lock().unwrap().insert(id, n as usize);
+        if !settle_virtual(rt) || rt.state(id) == Some(State::Failed) {
+            return Err(format!("{name} 织入失败"));
+        }
+        copy_out(out as usize, &id.to_le_bytes())
+    }
+    fn expect(&self, num: u64, ptr: usize) -> Result<(), String> {
+        let e = self
+            .unit
+            .expects
+            .get(num as usize)
+            .filter(|e| e.id == num)
+            .ok_or("expect 编号无效")?;
+        let mut layouts = Layouts::new(&self.unit.types);
+        let mut values = Vec::new();
+        for s in &e.shows {
+            let value = (|| {
+                let addr = ptr.checked_add(s.offset as usize)?;
+                let len = layouts.of_text(&s.ty).ok()?.size as usize;
+                if len > 64 << 20 {
+                    return None;
+                }
+                let b = guard::copy_in(addr, len)?;
+                self.run.codec.show(&self.unit.types, &s.ty, &b).ok()
+            })();
+            values.push(value.unwrap_or_else(|| "\"（不能显示）\"".into()))
+        }
+        let mut r = self.run.report.lock().unwrap();
+        if r.reason.is_none() {
+            r.reason = Some("expect");
+            r.expect = Some(num);
+            r.values = values
+        }
+        Ok(())
+    }
+    fn json(&self, heap: &Heap, id: u64, name: u64, args: u64, ret: u64) -> Result<(), String> {
+        let rt = &self.run.world;
+        let (status, value) = if rt.state(id) != Some(State::Active) {
+            (4, "目标未激活或已拆出".to_string())
+        } else {
+            self.run
+                .codec
+                .json(rt, id, &load_string(name)?, &load_string(args)?)
+        };
+        let (p, n) = heap.string(value)?;
+        let mut out = [0; 24];
+        for (dst, v) in out.chunks_exact_mut(8).zip([status, p, n]) {
+            dst.copy_from_slice(&v.to_le_bytes())
+        }
+        copy_out(ret as usize, &out)
+    }
+}
+
+impl Program {
+    async fn invoke(
+        &self,
+        heap: Arc<Heap>,
+        serve: bool,
+        [n, idx, id, args, ret, _]: abi::Args,
+    ) -> Result<(), String> {
+        let t = self.target(n)?;
+        if self.run.handles.lock().unwrap().get(&id) != Some(&(n as usize)) {
+            return Err("句柄已经失效或目标不符".into());
+        }
+        let rt = &self.run.world;
+        let (vm, q) = rt.v6_tool(id)?.ok_or("测试需要 v6 入口")?;
+        let (this, pc, back, params, ty) = if serve {
+            let give = t
+                .gives
+                .get((idx >> 32) as usize)
+                .ok_or("未声明的 give 键")?;
+            let iface = self.unit.iface(&give.iface).ok_or("未声明的接口")?;
+            let member = idx as u32 as usize;
+            let m = iface.members.get(member).ok_or("未声明的接口成员")?;
+            let slot = 1
+                + member
+                + iface.members[..member]
+                    .iter()
+                    .filter(|f| f.kind == MemberKind::Act)
+                    .count();
+            let st = rt.st();
+            let table = st.strands[&id]
+                .native
+                .as_ref()
+                .and_then(|s| s.ports.get(&give.key))
+                .ok_or("没有提供接口")?;
+            (
+                table[0],
+                table[slot],
+                (m.kind == MemberKind::Act).then(|| table[slot + 1]),
+                &m.params,
+                &m.ret,
+            )
+        } else {
+            let tool = t.tools.get(idx as usize).ok_or("工具序号越界")?;
+            let (pc, apply) = *vm.spec.tools.get(&tool.name).ok_or("工具不存在")?;
+            if apply != 0 {
+                return Err("测试不能调用预览工具".into());
+            }
+            (vm.state, pc, None, &tool.params, &tool.ret)
+        };
+        let mut layouts = Layouts::new(&self.unit.types);
+        let fields = params
+            .iter()
+            .map(|(_, t)| layouts.of_text(t).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let size = xtype::record(&fields).1.size as usize;
+        let len = layouts.of_text(ty).map_err(|e| e.to_string())?.size as usize;
+        if size > 64 << 20 || len > 64 << 20 {
+            return Err("测试参数或结果过大".into());
+        }
+        let bytes = guard::copy_in(args as usize, size).ok_or("测试参数无效")?;
+        if !serve {
+            self.run
+                .codec
+                .validate(rt, id, &t.tools[idx as usize].name, &bytes)?;
+        }
+        let out = ToolOutput {
+            args: bytes,
+            result: vec![0; len],
+            _temp: heap,
+            draft: None,
+        };
+        let out = rt.start_entry(vm, q.clone(), pc, this, out)?.await?;
+        let write = copy_out(ret as usize, out.bytes());
+        if let Some(pc) = back {
+            self.run.undo.lock().unwrap().push(Undo {
+                id,
+                this,
+                pc,
+                queue: q,
+                out,
+            })
+        }
+        write
+    }
+}
+impl Call<'_> {
+    pub(super) async fn testing(&mut self, op: &str, a: abi::Args) -> Result<u64, String> {
+        let p = self
+            .vm
+            .spec
+            .test
+            .as_ref()
+            .ok_or("测试操作只能由测试入口发起")?;
+        let [x, y, z, w, _, _] = a;
+        let result = match op {
+            "weave" => p.weave(x, y),
+            "remove" => p.run.remove(x),
+            "tool" | "serve" => p.invoke(self.temp.clone(), op == "serve", a).await,
+            "tool_json" => p.json(&self.temp, x, y, z, w),
+            "expect_fail" => p.expect(x, y as usize),
+            _ => return Err("未知测试操作".into()),
+        };
+        p.run.events(&p.run.world);
+        if let Err(e) = result {
+            p.run.fail(
+                match op {
+                    "weave" => "weave",
+                    "tool" | "tool_json" => "tool",
+                    _ => "fail",
+                },
+                e,
+            )
+        }
+        let failed = p.run.report.lock().unwrap().reason.is_some();
+        Ok(u64::from(failed))
+    }
+}

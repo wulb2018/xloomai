@@ -13,6 +13,9 @@ pub const MIGRATE: u32 = 10;
 pub const NET: u32 = 11;
 /// key 为监听地址，value 为 std.net.Handler@1 的 give 键。
 pub const LISTEN: u32 = 12;
+/// 测试单元的完整声明（不含函数体）及按序号排列的测试入口。
+pub const TEST_UNIT: u32 = 13;
+pub const TEST_ENTRY: u32 = 14;
 pub const ENTRY: u32 = 1;
 pub const BRANCH: u32 = 2;
 pub const THUNK: u32 = 3;
@@ -55,6 +58,17 @@ const V6_APPEND: &[&str] = &[
     "mono",
     "native.text_utf8_ok",
     "native.text_decode_lossy",
+    "weave",
+    "weave.wait",
+    "remove",
+    "remove.wait",
+    "tool",
+    "tool.wait",
+    "serve",
+    "serve.wait",
+    "tool_json",
+    "tool_json.wait",
+    "expect_fail",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {
