@@ -20,6 +20,10 @@ pub struct StrandTools {
     pub json: String,
     /// 工具的个数。
     pub tools: usize,
+    /// 线在源码里的名字。
+    pub name: String,
+    /// 线所在的源文件。
+    pub path: std::path::PathBuf,
 }
 
 /// 选中的文件里每根线的工具说明，按文件、声明的顺序。调用方应先确认检查没有错误。
@@ -100,7 +104,7 @@ pub fn describe(p: &Program) -> Vec<StrandTools> {
                 ("description".into(), J::Str(desc)),
                 ("tools".into(), J::Arr(tools)),
             ]);
-            out.push(StrandTools { unit, json: obj.print(0), tools: n });
+            out.push(StrandTools { unit, json: obj.print(0), tools: n, name: s.name.name.clone(), path: file.path.clone() });
         }
     }
     out

@@ -8,6 +8,8 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 - 新增诊断码 X0029（语法）；
 - `together` 的运行时含义移到 concurrency.md 第 7 节（6.7）。
 
+2026-12-21（排期 T4）：测试体里的 `weave 线名`（5.11、6.x 的 `Primary`），X0030。
+
 2026-12-20（排期 K1）：`migrate` 改成 `migrate 名字 from 类型 as old`，先写要迁移的 `keep` 的名字，旧类型不再写版本号（5.3，types.md 9.5）。
 
 v0.2 相对 v0.1 的变化：
@@ -404,7 +406,7 @@ test "圆的面积" {
 
 - `test` 只能写在测试文件（文件名以 `_test.x` 结尾，2.1）的顶层。写在普通文件里，或者写在线里，报 `X0026`。
 - 说明是一个不含插值的非空字符串，可以用中文。`test` 前面不能加 `pub`。
-- 测试体里用 `expect` 检查条件（6.2）。
+- 测试体里用 `expect` 检查条件（6.2），用 `weave 线名` 织入线、得到句柄（[testing.md](testing.md) 3.1）。`weave 线名` 只能写在 `test` 块里，写在别处报 `X0030`。
 - 测试文件里也可以写记录、函数等普通声明，供测试使用。
 
 ---
@@ -510,6 +512,7 @@ Primary  = INT | FLOAT | QTY | STR | CHAR | MSTR | "true" | "false" | "self"
          | Lambda
          | Match
          | Together
+         | "weave" TypePath
 RecordLit = TypePath "{" [ FieldInit { "," FieldInit } [ "," ] ] "}"
 FieldInit = IDENT ":" Expr
 Lambda   = "|" [ IDENT { "," IDENT } ] "|" Expr

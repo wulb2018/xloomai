@@ -181,6 +181,7 @@ impl<'a> Scan<'a> {
             self.facts.writes = true;
         }
         match &e.kind {
+            ExprKind::Weave(_) => self.wait(e.pos, "织入线"),
             ExprKind::Str(segs) => {
                 for seg in segs {
                     if let StrSeg::Interp(x) = seg {
@@ -211,6 +212,7 @@ impl<'a> Scan<'a> {
                 args.iter().for_each(|a| self.expr(&a.value));
                 match self.typed.calls.get(&key(e)) {
                     Some(Callee::Iface { .. }) => self.wait(e.pos, "调用依赖的成员"),
+                    Some(Callee::Tool { .. }) => self.wait(e.pos, "调用工具"),
                     Some(Callee::Item { file, item, .. }) => self.call(e.pos, FnKey::Item { file: *file, item: *item }),
                     Some(Callee::Member(m)) => {
                         if let Some(strand) = self.strand {

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod cases;
+mod test;
 
 const USAGE: &str = "用法：
   x check <文件或目录>... [--json]   检查源码，报告诊断；有错误时退出码为 1
@@ -31,7 +32,10 @@ const USAGE: &str = "用法：
                                      --locked 不改 x.lock；--offline 不联网；--update 重新选 git 依赖的版本
                                      xir 0.2 生成 ABI v6 镜像，--xir 0.1 生成 ABI v5 镜像；
                                      有工具的线另写一份工具说明 单元名.tools.json（spec/agent.md）
-  x tools <文件或目录>...            检查源码，把每根线的工具说明打印成 JSON（spec/agent.md 第 1 节）";
+  x tools <文件或目录>...            检查源码，把每根线的工具说明打印成 JSON（spec/agent.md 第 1 节）
+  x test [路径...] [-k 文字] [--json] [--update] [--timeout 秒]
+                                     运行 _test.x 里的测试，比较工具说明的快照（spec/testing.md）；
+                                     -k 只运行说明里含这段文字的测试，--update 更新快照";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -50,6 +54,7 @@ fn main() -> ExitCode {
         "lower" => lower(&args[1..]),
         "build" => build(&args[1..]),
         "tools" if !paths.is_empty() && args[1..].iter().all(|a| !a.starts_with("--")) => tools(&paths),
+        "test" => test::run(&args[1..]),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS

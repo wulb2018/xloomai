@@ -123,6 +123,8 @@ pub enum Ty {
     Iface(TypeId),
     Membrane(TypeId),
     Strand(TypeId),
+    /// 测试里线的句柄（testing.md 3.2）。名字为空的是 `testing.Handle`：任何线的句柄。
+    Handle(TypeId),
     /// 泛型参数（在声明它的函数或类型内部）。
     Param(String),
     /// 推断中的未知类型。
@@ -283,7 +285,8 @@ impl fmt::Display for Ty {
                 write!(f, "{}", id.name)?;
                 args(f, xs)
             }
-            Ty::Iface(id) | Ty::Membrane(id) | Ty::Strand(id) => write!(f, "{}", id.name),
+            Ty::Handle(id) if id.name.is_empty() => write!(f, "testing.Handle"),
+            Ty::Iface(id) | Ty::Membrane(id) | Ty::Strand(id) | Ty::Handle(id) => write!(f, "{}", id.name),
             Ty::Param(n) => write!(f, "{n}"),
             Ty::Func(ps, r) => {
                 write!(f, "|")?;
@@ -416,6 +419,8 @@ impl Infer {
         let a = self.zonk(actual);
         let e = self.zonk(expected);
         match (&a, &e) {
+            // 任何线的句柄都能传给 `testing.Handle`（testing.md 第 4 节）。
+            (Ty::Handle(_), Ty::Handle(w)) if w.name.is_empty() => true,
             (Ty::Union(xs), Ty::Union(ys)) => {
                 let s = self.snapshot();
                 if xs.iter().all(|x| ys.iter().any(|y| self.try_unify(x, y))) {

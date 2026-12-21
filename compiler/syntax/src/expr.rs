@@ -290,6 +290,21 @@ impl Parser {
                 self.bump();
                 ExprKind::SelfRef
             }
+            Tok::Kw(Kw::Weave) => {
+                if self.test_depth == 0 {
+                    self.error(
+                        Diag::new("X0030", pos.line, pos.col, "`weave 线名` 只能写在 `test` 块里")
+                            .hint("线里的织入体写成 `weave { ... }`；测试里用 `weave 线名` 织入一根线（testing.md 3.1）"),
+                    );
+                }
+                self.bump();
+                let mut path = vec![self.ident("线的名字")?];
+                while matches!(self.peek(), Tok::P(P::Dot)) {
+                    self.bump();
+                    path.push(self.ident("线的名字")?);
+                }
+                ExprKind::Weave(path)
+            }
             Tok::Ident(name) if name != "_" => {
                 if self.at_record_lit() {
                     return self.record_lit();

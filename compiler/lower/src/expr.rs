@@ -133,6 +133,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn expr_inner(&mut self, e: &Expr, ty: &Ty) -> V {
         match &e.kind {
+            // 测试单元（xir.md 第 14 节）等评审定稿后再降级。
+            ExprKind::Weave(_) => self.unsupported(e.pos, "测试里的 `weave`（测试单元还没定稿，排期 T4）", ty),
             ExprKind::Int(s) => {
                 let v = parse_int(s).unwrap_or(0);
                 self.number(v, ty)
@@ -714,6 +716,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let ExprKind::Call { callee, args } = &e.kind else { return V::z() };
         let who = self.cx.typed.calls.get(&key(e)).cloned();
         match who {
+            Some(Callee::Tool { .. }) => self.unsupported(e.pos, "测试里调用工具（测试单元还没定稿，排期 T4）", ty),
             Some(Callee::Item { file, item, targs }) => {
                 let targs: Vec<Ty> = targs.iter().map(|t| self.sub(t)).collect();
                 let is_act = matches!(self.cx.w.files[file].ast.as_ref().map(|a| &a.items[item].kind), Some(x_syntax::ast::ItemKind::Act(_)));

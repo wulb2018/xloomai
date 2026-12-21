@@ -5,6 +5,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("collections", include_str!("../../../std/x/collections.x")),
     ("math", include_str!("../../../std/x/math.x")),
     ("text", include_str!("../../../std/x/text.x")),
+    ("testing", include_str!("../../../std/x/testing.x")),
     ("time", include_str!("../../../std/x/time.x")),
 ];
 
@@ -24,7 +25,8 @@ mod tests {
     fn std_sources_are_clean() {
         let dir = std::env::temp_dir().join(format!("x_std_clean_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("all.x");
+        // 测试文件：`std.testing` 只能在测试文件里用。
+        let file = dir.join("all_test.x");
         let uses: String = super::SOURCES.iter().map(|(n, _)| format!("use std.{n}\n")).collect();
         std::fs::write(&file, uses).unwrap();
         let report = crate::check_paths(&[file.to_str().unwrap()]).unwrap();

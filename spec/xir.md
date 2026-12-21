@@ -1,6 +1,6 @@
 # X 语言规范 · XIR（中间表示）
 
-版本：v0.2（2026-12-20 定稿，排期 W1；按 Codex 在需求单 009 回单里的评审修订）。v0.1 已由 Codex 确认（需求单 007）。v0.2 只做增量：v0.1 的写法全部有效，`xir 0.1` 的文件照旧按 v0.1 读；新增"可以等待的调用"（第 13 节），并修改了 7.1、7.2 里临时主人和线主人名下内存的生命周期。2026-12-20 增补 6.3：换线时 `keep` 的交接（排期 K1，只在 v0.2）。2026-12-21 增补 7.3 的 `host.now`、`host.mono`：时钟由宿主提供（只在 v0.2）。
+版本：v0.2（2026-12-20 定稿，排期 W1；按 Codex 在需求单 009 回单里的评审修订）。v0.1 已由 Codex 确认（需求单 007）。v0.2 只做增量：v0.1 的写法全部有效，`xir 0.1` 的文件照旧按 v0.1 读；新增"可以等待的调用"（第 13 节），并修改了 7.1、7.2 里临时主人和线主人名下内存的生命周期。2026-12-20 增补 6.3：换线时 `keep` 的交接（排期 K1，只在 v0.2）。2026-12-21 增补 7.3 的 `host.now`、`host.mono`：时钟由宿主提供（只在 v0.2）；第 14 节测试单元的草案（排期 T4，待评审）。
 
 XIR 是编译器中端交给后端的中间表示：降级（M3，Claude）把类型检查过的 X 程序翻译成 XIR，代码生成（C1，Codex）把 XIR 翻译成机器码，链接（Codex）把机器码和描述符打包成 `.xs` 镜像。**本文是双方的契约**，Rust 里的定义在 `compiler/xir`（库 `x_xir`），两边都以它为准。
 
@@ -895,6 +895,66 @@ cancelled:
 | `stateless` | 写进描述符 |
 | 7.1 的 `host.owner_call`、`host.free` | 临时主人活到激活结束；线主人名下的内存延迟回收 |
 | v5 和 v6 的线互相调用 | 跨线调用都经过宿主，由宿主按双方的版本转接；转接不了的组合在绑定时拒绝，并说明原因，不能按同一个签名直接跳过去 |
+
+## 14　测试单元（草案，排期 T4）
+
+> 草案（2026-12-21），待 Codex 评审（需求单 022）。语言层见 [testing.md](testing.md)。只在 `xir 0.2`。
+
+### 14.1　单元
+
+每个有测试文件的模块降级成一个测试单元：
+
+```
+xir 0.2
+unit "counter.tests" test
+
+iface "counter.Count" @1 {
+    fn value() -> "I64"
+}
+
+target t0 "counter.Counter" {
+    tool bump(by: "I64") -> "I64"
+    give count "counter.Count" @1
+}
+target t1 "counter.FakeStore" {
+}
+
+test "加一以后能读到" @counter.tests.test.0 at "counter/counter_test.x:22:1"
+expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
+    show "c.count.value()" "I64" at 0
+}
+```
+
+| 头部 | 含义 |
+|---|---|
+| `unit "模块全名.tests" test` | 测试单元。和库单元一样没有线的头部、没有状态区（不能用 `host.state`，X1009），用到的函数都复制在单元里（第 1 节） |
+| `iface` | `host.serve` 用到的接口，写法同第 5 节 |
+| `target tN "线的全名" { ... }` | `weave` 用到的线。块里列出这个测试单元用到的它的工具（签名写法同 6.1 的 `tool` 行，不写函数）和 `give` 键。织入时宿主核对镜像里确有这些工具、签名相同，`give` 的接口指纹相同，不符时织入失败 |
+| `test "说明" @函数 at "文件:行:列"` | 一个测试。函数是 `step call`（13.1），`args`、`ret` 为空；返回 `0` 表示通过，`cancel` 表示失败 |
+| `expect 编号 at "位置" "源码" { show "源码" "类型" at 偏移 ... }` | 一个 `expect`（`and` 拆开以后各自编号）。`show` 是失败时显示的值：在值记录里的偏移和规范类型。类型写进类型表（3.5） |
+
+### 14.2　测试用的宿主操作
+
+只能写在测试单元的函数里（X1014）。会等待的都是取消点（7.5），在 `step` 函数里写等待格（13.4）。
+
+| 操作 | 参数 | 结果 | 含义 |
+|---|---|---|---|
+| `host.weave tN, out, cell` | `ptr` `ptr` | `i32` | 织入线 `tN`，等织入体第一次执行完。成功时把句柄（`i64`）写到 `out`，返回 `0`；织入失败返回非 `0`，宿主记下原因 |
+| `host.remove h, cell` | `i64` `ptr` | `i32` | 拆出句柄 `h` 的线，照常撤销 |
+| `host.tool tN.工具, h, args, ret, cell` | `i64` `ptr` `ptr` `ptr` | `i32` | 用参数记录调用工具（经过 `.entry`，xir.md 8.2）。`args`、`ret` 的布局同工具的入口。`0` 成功；非 `0` 表示工具失败、没有激活或线已拆出，宿主记下原因 |
+| `host.serve tN.键.成员, h, args, ret, cell` | `i64` `ptr` `ptr` `ptr` | `i32` | 调用 `h` 用 `give 键` 提供的接口成员，经它的调用队列；`act` 的 backward 登记到这个测试的账本。返回值同 `host.call` |
+| `host.tool_json h, name, args, ret, cell` | `i64` `ptr` `ptr` `ptr` `ptr` | `i32` | 像模型那样调用：`name`、`args` 指向 `String`；`ret` 指向 `{ status: i64 @0, text: String @8 }`，宿主写入（`text` 在 `host.owner_call` 名下）。`status`：`0` 成功（`text` 是结果的 JSON）、`1` 参数不合格、`2` 工具失败、`3` 没有这个工具、`4` 没有激活。只在这个测试被取消时返回非 `0` |
+| `host.expect_fail 编号, vals` | `i64` `ptr` | | `expect` 不成立：`vals` 指向这个 `expect` 的值记录。宿主按 `show` 的类型把各个值编码成 JSON（agent.md 第 2 节），记下来；随后函数 `cancel` |
+
+句柄是宿主给的不透明整数，只在这个测试里有效。测试结束（返回或 `cancel`）以后，宿主按织入的相反顺序拆出这个测试织入的、还在的全部线。
+
+### 14.3　校验
+
+- `test` 单元只能是 `xir 0.2`（X1013）；`target` 的编号、`expect` 的编号不重复（X1011）；
+- `test` 行引用的是 `step call` 函数（X1008）；
+- `host.tool`、`host.serve` 引用的工具、键和成员要在对应的 `target` 块里声明（X1003）；
+- `show` 的偏移按类型对齐（X1010）；
+- 测试用的宿主操作写在测试单元以外报 X1014。
 
 ---
 

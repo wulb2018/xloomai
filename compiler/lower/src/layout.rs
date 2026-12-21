@@ -119,7 +119,8 @@ impl<'c, 'w> Types<'c, 'w> {
                     format!("{}[{}]", self.full(id), args.iter().map(|a| self.canon(a)).collect::<Vec<_>>().join(", "))
                 }
             }
-            Ty::Iface(id) | Ty::Membrane(id) | Ty::Strand(id) => self.full(id),
+            Ty::Handle(id) if id.name.is_empty() => "testing.Handle".into(),
+            Ty::Iface(id) | Ty::Membrane(id) | Ty::Strand(id) | Ty::Handle(id) => self.full(id),
             Ty::Param(p) => format!("${p}"),
             Ty::Var(i) => format!("$var{i}"),
             Ty::Func(ps, r) => format!("fn({}) -> {}", ps.iter().map(|p| self.canon(p)).collect::<Vec<_>>().join(", "), self.canon(r)),
@@ -265,6 +266,8 @@ impl<'c, 'w> Types<'c, 'w> {
                 let b = u64::from(k.bits() / 8);
                 Self::scalar(l(b, b), int_mtype(*k), Shape::Int(*k))
             }
+            // 句柄是宿主给的整数（xir.md 14.2）。
+            Ty::Handle(_) => Self::scalar(l(8, 8), MType::I64, Shape::Int(IntK::I64)),
             Ty::Float(FloatK::F32) => Self::scalar(l(4, 4), MType::F32, Shape::Float(FloatK::F32)),
             Ty::Float(FloatK::F64) => Self::scalar(l(8, 8), MType::F64, Shape::Float(FloatK::F64)),
             Ty::Char => Self::scalar(l(4, 4), MType::I32, Shape::Char),

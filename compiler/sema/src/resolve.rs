@@ -430,6 +430,13 @@ impl<'w> Cx<'w> {
                 self.report(diag("X0160", u.path[0].pos, format!("找不到模块 `{full}`")).hint(hint));
                 continue;
             };
+            if segs == ["std", "testing"] && !self.test {
+                self.report(
+                    diag("X0473", u.path[0].pos, "`std.testing` 只能在测试文件里使用")
+                        .hint("测试文件的名字以 `_test.x` 结尾（testing.md 第 4 节）"),
+                );
+                continue;
+            }
             if target == UseTarget::Module(self.m) {
                 self.report(
                     diag("X0163", u.path[0].pos, format!("`{full}` 就是本文件所在的模块"))
@@ -1341,6 +1348,17 @@ impl<'w> Cx<'w> {
             ExprKind::List(xs) => {
                 for x in xs {
                     self.expr(x);
+                }
+            }
+            ExprKind::Weave(path) => {
+                if let Some(TypeTarget::Def(_, d)) = self.type_path(path) {
+                    if d.kind != DefKind::Strand {
+                        let shown = path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
+                        self.report(
+                            diag("X0470", path[0].pos, format!("`{shown}` 是{}，`weave` 后面要写线的名字", d.kind.label()))
+                                .hint("测试里用 `weave 线名` 织入一根线（testing.md 3.1）"),
+                        );
+                    }
                 }
             }
             ExprKind::Record { ty, fields } => {

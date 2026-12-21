@@ -157,6 +157,12 @@ struct Local {
     what: &'static str,
 }
 
+/// 线里给句柄用的部分（testing.md 3.2）。
+enum Part<'w> {
+    Tool(FileId, &'w Tool),
+    Give(FileId, &'w IfaceRef),
+}
+
 #[derive(Clone)]
 enum Member {
     Need { ty: Ty, optional: bool },
@@ -573,6 +579,12 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             Head::Def(m, d) => {
                 let id = TypeId { m, name: tt.path.last().expect("类型路径至少有一段").name.clone() };
+                if d.kind == DefKind::Distinct && id.name == "Handle" && self.cx.w.std_mods.get("testing") == Some(&m) {
+                    return Ty::Handle(TypeId { m, name: String::new() });
+                }
+                if d.kind == DefKind::Strand && self.cx.w.files[file].test && tt.args.is_empty() {
+                    return Ty::Handle(id);
+                }
                 match d.kind {
                     DefKind::Record | DefKind::Choice | DefKind::Distinct => {
                         let want = self.adt_generics(&id).len();
@@ -2212,6 +2224,13 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Lambda { params, body } => self.lambda(params, body, exp, e.pos),
             ExprKind::Match { scrutinee, arms } => self.match_(scrutinee, arms, exp, false, e.pos),
             ExprKind::Field { base, name } => self.field_expr(e, base, name, exp),
+            ExprKind::Weave(path) => match self.head(self.f, path, &[]) {
+                // 不是线的，名字解析已经报过 X0470。
+                Head::Def(m, d) if d.kind == DefKind::Strand => {
+                    Ty::Handle(TypeId { m, name: path.last().expect("线的路径至少有一段").name.clone() })
+                }
+                _ => Ty::Unknown,
+            },
             ExprKind::Call { .. } => self.call(e, exp, Wraps::default()),
             ExprKind::Index { base, args } => self.index(base, args),
             ExprKind::Try { inner, context } => {
@@ -2345,7 +2364,8 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// `x.成员`、`x.字段` 左边的依赖名是合法的用法（types.md 9.1）。
     fn handle_base(&mut self, base: &Expr) {
-        if matches!(base.kind, ExprKind::Name(_)) {
+        // `a.b` 也记下：测试里的 `h.键.成员(...)`（testing.md 3.2）。
+        if matches!(base.kind, ExprKind::Name(_) | ExprKind::Field { .. }) {
             self.handles.insert(key(base));
         }
     }
@@ -2557,7 +2577,70 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
         self.handle_base(base);
         let bt = self.expr(base, None);
+        if let Ty::Handle(id) = self.zonk(&bt) {
+            return self.handle_field(e, &id, name);
+        }
         self.field(&bt, name)
+    }
+
+    /// 线 `id` 里叫 `n` 的工具或 `give` 键（测试里的句柄用，testing.md 3.2）。
+    fn strand_part(&self, id: &TypeId, n: &str) -> Option<Part<'w>> {
+        let d = self.cx.def(id.m, &id.name)?;
+        let ItemKind::Strand(s) = self.cx.item(&d) else { return None };
+        s.members.iter().find_map(|mm| match &mm.kind {
+            MemberKind::Tool(t) if t.name.name == n => Some(Part::Tool(d.file, t)),
+            MemberKind::Give(g) if g.key.name == n => Some(Part::Give(d.file, &g.iface)),
+            _ => None,
+        })
+    }
+
+    /// 线 `id` 的工具和 `give` 键的名字，用于提示。
+    fn strand_parts(&self, id: &TypeId) -> Vec<String> {
+        let Some(d) = self.cx.def(id.m, &id.name) else { return Vec::new() };
+        let ItemKind::Strand(s) = self.cx.item(&d) else { return Vec::new() };
+        s.members
+            .iter()
+            .filter_map(|mm| match &mm.kind {
+                MemberKind::Tool(t) => Some(t.name.name.clone()),
+                MemberKind::Give(g) => Some(g.key.name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn no_part(&mut self, id: &TypeId, name: &Ident) {
+        let n = &name.name;
+        let mut dg = diag("X0471", name.pos, format!("线 `{}` 没有叫 `{n}` 的工具或 give 键", id.name));
+        if let Some(h) = suggest(n, &self.strand_parts(id)) {
+            dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(name, &h));
+        }
+        self.report(dg);
+    }
+
+    /// `h.键`：只能接着调用接口的成员。
+    fn handle_field(&mut self, e: &Expr, id: &TypeId, name: &Ident) -> Ty {
+        let n = &name.name;
+        match self.strand_part(id, n) {
+            Some(Part::Give(file, r)) => {
+                if self.handles.contains(&key(e)) {
+                    return match self.head(file, &r.path, &[]) {
+                        Head::Def(m, d) if d.kind == DefKind::Interface => {
+                            Ty::Iface(TypeId { m, name: r.path.last().expect("接口路径至少有一段").name.clone() })
+                        }
+                        _ => Ty::Unknown,
+                    };
+                }
+                self.report(
+                    diag("X0471", name.pos, format!("`{n}` 是线 `{}` 提供的接口，不能当作值", id.name))
+                        .hint(format!("写成 `.{n}.成员(...)`，调用它的成员（testing.md 3.2）")),
+                );
+            }
+            Some(Part::Tool(..)) => {
+                self.report(diag("X0471", name.pos, format!("`{n}` 是工具，要调用：写成 `.{n}(...)`")));
+            }
+            None => self.no_part(id, name),
+        }
+        Ty::Unknown
     }
 
     /// `类型.名字` 当作值：不带数据的分支。
@@ -3077,6 +3160,30 @@ impl<'c, 'w> Fx<'c, 'w> {
         let n = name.name.as_str();
         match &t {
             Ty::Unknown | Ty::Var(_) | Ty::Never => return Target::Loose,
+            Ty::Handle(id) if !id.name.is_empty() => {
+                match self.strand_part(id, n) {
+                    Some(Part::Tool(file, tool)) => {
+                        let mut sig = self.tool_sig(file, tool);
+                        if matches!(self.zonk(&sig.ret), Ty::Preview(_)) {
+                            self.report(
+                                diag("X0472", name.pos, format!("工具 `{n}` 返回草稿（Preview），测试里还不能调用"))
+                                    .hint("草稿和许可的辅助函数随 T5 一起做（testing.md 第 9 节）"),
+                            );
+                            return Target::Loose;
+                        }
+                        sig.label = format!("工具 `{n}`");
+                        return Target::Sig { sig, recv: None, who: Callee::Tool { strand: id.clone(), name: n.to_string() } };
+                    }
+                    Some(Part::Give(..)) => {
+                        self.report(
+                            diag("X0471", name.pos, format!("`{n}` 是线 `{}` 提供的接口，不是工具", id.name))
+                                .hint(format!("调用接口的成员：写成 `.{n}.成员(...)`")),
+                        );
+                    }
+                    None => self.no_part(id, name),
+                }
+                return Target::Loose;
+            }
             Ty::Adt(id, _) => {
                 if let Some(&(f, i)) = self.cx.methods.get(id).and_then(|ms| ms.get(n)) {
                     if let Some(fd) = self.cx.fn_at(f, i) {

@@ -45,6 +45,8 @@ pub enum Callee {
     Distinct(TypeId),
     /// 标准库模块里的函数（标准库还没有写，类型不检查）。
     Std,
+    /// 测试里用句柄调用工具：`h.工具(...)`，句柄是被调用表达式的左边（testing.md 3.2）。
+    Tool { strand: TypeId, name: String },
 }
 
 /// 名字（或 `a.b` 链）指的不是局部变量时，指的是什么。
