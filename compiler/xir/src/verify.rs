@@ -348,6 +348,14 @@ impl<'a> Verifier<'a> {
             self.params(&m.params, m.pos, &format!("成员 `{}` ", m.name));
             self.type_text(&m.ret, m.pos);
         }
+        if i.remote {
+            if self.u.version == Version::V0_1 {
+                self.err("X1013", i.pos, "`remote` 要 xir 0.2（5.1）");
+            }
+            if let Err((pos, m)) = crate::wire::check(i, &self.u.types) {
+                self.err_hint("X1015", pos, m, "remote.md 第 2、7 节");
+            }
+        }
     }
 
     fn membrane(&mut self, m: &'a Membrane) {

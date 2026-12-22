@@ -631,6 +631,10 @@ impl Parser {
         self.bump();
         let name = self.type_name("接口")?;
         let version = self.version()?;
+        let remote = self.at_ident("remote");
+        if remote {
+            self.bump();
+        }
         let mut members = Vec::new();
         if self.body_open()? {
             while !self.body_end()? {
@@ -674,7 +678,7 @@ impl Parser {
                 members.push(IfaceMember { doc, sig, pos });
             }
         }
-        Ok(Interface { name, version, members })
+        Ok(Interface { name, version, remote, members })
     }
 
     fn record(&mut self) -> PResult<Record> {

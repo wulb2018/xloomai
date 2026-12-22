@@ -357,6 +357,14 @@ fn lossless(from: &Ty, to: &Ty) -> bool {
     }
 }
 
+/// 一个 `remote` 接口最多用到多少个自己定义的类型（remote.md 第 6 节，`x_xir::wire::MAX_TYPES`）。
+const MAX_REMOTE_TYPES: usize = 256;
+
+/// 类型里任何一层写了范围或长度限制。
+fn has_refine(t: &Type) -> bool {
+    t.terms.iter().any(|tt| tt.refine.is_some() || tt.args.iter().any(has_refine))
+}
+
 /// 膜字段的偏移：十进制或 `0x` / `0b`，可以带 `_`（grammar.md 2.5）。
 fn offset_value(s: &str) -> Option<u64> {
     let t = s.replace('_', "");
@@ -735,6 +743,97 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    /// 接口的成员：不能带泛型参数；写了 `remote` 时，成员和类型要能跨机器（remote.md 第 2 节）。
+    fn iface_decl(&mut self, i: &'w Interface) {
+        let mut used: Vec<String> = Vec::new();
+        for im in &i.members {
+            let (name, generics, params, ret) = match &im.sig {
+                ast::Sig::Fn(s) => (&s.name, &s.generics, &s.params, &s.ret),
+                ast::Sig::Act(a) => (&a.name, &a.generics, &a.params, &a.ret),
+            };
+            if let Some(g) = generics.first() {
+                self.report(
+                    diag("X0454", g.name.pos, format!("接口的成员 `{}` 不能带泛型参数", name.name))
+                        .hint("接口两边的线分开编译，不知道对方会用哪些类型；写成具体的类型，或者给每种类型写一个成员"),
+                );
+                continue;
+            }
+            if !i.remote {
+                continue;
+            }
+            let bad = match &im.sig {
+                ast::Sig::Act(_) => Some(("是 act：对方断开时撤销做不完", "写成 fn；需要撤销时，另写一个取消用的 fn，由调用方在 `undo` 里调用")),
+                ast::Sig::Fn(s) if s.uses.contains(&Effect::Pay) => Some(("写了 uses pay：预算只在本机有效", "去掉 uses pay，由提供方自己控制花费")),
+                _ => None,
+            };
+            if let Some((why, hint)) = bad {
+                self.report(diag("X0490", name.pos, format!("remote 接口 `{}` 的成员 `{}` {why}", i.name.name, name.name)).hint(hint));
+                continue;
+            }
+            // 参数最外层的限制由提供方的入口检查，别处的限制没有人检查。
+            let inner = |t: &Type| t.terms.iter().flat_map(|tt| &tt.args).any(has_refine);
+            let tys = params.iter().map(|p| (&p.ty, format!("参数 `{}` ", p.name.name), inner(&p.ty))).chain(ret.iter().map(|r| (r, "结果".to_string(), has_refine(r))));
+            for (ty, what, refined) in tys {
+                let t = self.conv(self.f, ty, &[], false);
+                let problem = if refined { Some(("X0492", "带范围或长度限制".to_string())) } else { self.wire_bad(&t, &mut Vec::new(), &mut used) };
+                let Some((code, why)) = problem else { continue };
+                let hint = if code == "X0492" {
+                    "限制只能写在参数的最外层，由提供方的入口检查；里面的值在函数里检查，不合格时返回错误（remote.md 第 2 节）"
+                } else {
+                    "Preview 是工具交给模型看的草稿，只在本机有意义；直接写里面的类型（remote.md 第 2 节）"
+                };
+                self.report(diag(code, ty.pos, format!("remote 接口 `{}` 的成员 `{}` 的{what}不能跨机器：{why}", i.name.name, name.name)).hint(hint));
+            }
+        }
+        if used.len() > MAX_REMOTE_TYPES {
+            self.report(
+                diag("X0491", i.name.pos, format!("remote 接口 `{}` 用到了 {} 个自己定义的类型，最多 {MAX_REMOTE_TYPES} 个", i.name.name, used.len()))
+                    .hint("把接口拆成几个"),
+            );
+        }
+    }
+
+    /// 类型 `t` 不能跨机器时，给出诊断码和原因。接口、膜、线本来就不能写成参数的类型（X0325）。`seen` 是这次已经看过的类型，`used` 收集用到的自己定义的类型。
+    fn wire_bad(&mut self, t: &Ty, seen: &mut Vec<String>, used: &mut Vec<String>) -> Option<(&'static str, String)> {
+        match t {
+            Ty::Preview(_) => Some(("X0491", format!("`{t}` 是工具的草稿"))),
+            Ty::List(x) | Ty::Opt(x) => self.wire_bad(x, seen, used),
+            Ty::Map(k, v) | Ty::Res(k, v) => self.wire_bad(k, seen, used).or_else(|| self.wire_bad(v, seen, used)),
+            Ty::Union(ms) => ms.iter().find_map(|m| self.wire_bad(m, seen, used)),
+            Ty::Adt(id, args) => {
+                let key = format!("{id:?}{t}");
+                if seen.contains(&key) {
+                    return None;
+                }
+                seen.push(key.clone());
+                if !used.contains(&key) {
+                    used.push(key);
+                }
+                let d = self.cx.def(id.m, &id.name)?;
+                let limited = match self.cx.item(&d) {
+                    ItemKind::Record(r) => r.fields.iter().find(|f| has_refine(&f.ty)).map(|f| format!("字段 `{}` ", f.name.name)),
+                    ItemKind::Choice(c) => c
+                        .variants
+                        .iter()
+                        .find_map(|v| v.fields.iter().flatten().find(|p| has_refine(&p.ty)).map(|p| format!("分支 `{}` 的字段 `{}` ", v.name.name, p.name.name))),
+                    ItemKind::Distinct(x) if has_refine(&x.ty) => Some("底层类型".into()),
+                    _ => None,
+                };
+                if let Some(at) = limited {
+                    return Some(("X0492", format!("`{t}` 的{at}带范围或长度限制")));
+                }
+                let inner: Vec<Ty> = match d.kind {
+                    DefKind::Record => self.record_fields(id, args).unwrap_or_default().into_iter().map(|(_, x)| x).collect(),
+                    DefKind::Choice => self.variants(id, args).unwrap_or_default().into_iter().flat_map(|(_, fs)| fs.unwrap_or_default()).map(|(_, x)| x).collect(),
+                    DefKind::Distinct => self.distinct_base(id).into_iter().collect(),
+                    _ => Vec::new(),
+                };
+                inner.iter().find_map(|x| self.wire_bad(x, seen, used)).map(|(c, why)| (c, format!("`{t}` 里的 {why}")))
+            }
+            _ => None,
+        }
+    }
+
     /// 膜的字段（types.md 9.3）：类型能放进共享内存，偏移按类型对齐，字段之间不重叠。
     fn membrane_decl(&mut self, mb: &'w Membrane) {
         let hint = "膜的字段只能是 Bool、整数、F32、F64，底层是它们的区分类型，以及字段都是这些类型的记录（types.md 9.3）";
@@ -1105,6 +1204,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                         ast::Sig::Act(a) => self.sig_types(&a.generics, &a.params, &a.ret),
                     }
                 }
+                self.iface_decl(i);
             }
             ItemKind::Record(r) => {
                 let g: Vec<String> = r.generics.iter().map(|g| g.name.name.clone()).collect();

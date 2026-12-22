@@ -8,6 +8,8 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 - 新增诊断码 X0029（语法）；
 - `together` 的运行时含义移到 concurrency.md 第 7 节（6.7）。
 
+2026-12-22（排期 N2）：接口的 `remote` 标记和上下文词 `remote`（5.4、2.4）；接口成员不能带泛型参数（X0454）。
+
 2026-12-21（排期 N1）：`const 名字 = fire ...` 取 fire 的结果（6.2、6.4，X0031）；`x.pack` 的 `allow net`、`listen`（第 8 节）。
 
 2026-12-21（排期 T4）：测试体里的 `weave 线名`（5.11、6.x 的 `Primary`），X0030。
@@ -103,6 +105,7 @@ within
 | `none` | `fire ... compensate none`（6.4） |
 | `replace` `with` `retire` `insert` | `reweave` 块（6.4） |
 | `limit` | `together for ... limit N`（6.7） |
+| `remote` | `interface 名字 @N remote`（5.4） |
 
 ### 2.5　字面量
 
@@ -269,11 +272,13 @@ Migrate      = "migrate" IDENT "from" Type "as" IDENT Block NL
 ### 5.4　接口
 
 ```
-Interface   = "interface" IDENT Version Body(IfaceMember)
+Interface   = "interface" IDENT Version [ "remote" ] Body(IfaceMember)
 IfaceMember = FnSig NL | ActSig NL
 ```
 
-接口里的 `fn` 和 `act` 都只有签名，没有函数体。
+接口里的 `fn` 和 `act` 都只有签名，没有函数体，也不能带泛型参数（X0454）：接口是两根线之间的边界，双方分开编译，不知道对方会用哪些类型。
+
+`remote` 表示这个接口能跨机器使用，成员和类型有额外的要求（[remote.md](remote.md) 第 2 节）。
 
 ### 5.5　记录、选择、区分类型
 

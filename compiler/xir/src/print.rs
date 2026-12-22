@@ -182,7 +182,8 @@ impl Printer {
     }
 
     fn iface(&mut self, i: &Iface) {
-        self.line(0, &format!("iface {} @{} {{", quote(&i.name), i.major));
+        let remote = if i.remote { " remote" } else { "" };
+        self.line(0, &format!("iface {} @{}{remote} {{", quote(&i.name), i.major));
         for m in &i.members {
             let kw = match m.kind {
                 MemberKind::Fn => "fn",

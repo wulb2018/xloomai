@@ -3,7 +3,8 @@
 //! - [`ir`]：数据结构；
 //! - [`xtype`]：规范类型文本与数据布局（第 3 节）；
 //! - [`text`]：读入文本格式；[`print`]：打印成文本格式（第 9 节）；
-//! - [`verify`]：校验（第 10 节）。
+//! - [`verify`]：校验（第 10 节）；
+//! - [`wire`]：跨机器的接口（remote.md）：接口描述和版本的核对。
 //!
 //! ```
 //! let src = "xir 0.1\nunit \"m.S\"\n\nstrand \"m.S\" @1 {\n    state size 0 align 1\n    weave @w frame 8 align 8\n}\n\n\
@@ -18,6 +19,7 @@ mod names;
 pub mod print;
 pub mod text;
 pub mod verify;
+pub mod wire;
 pub mod xtype;
 
 pub use ir::*;

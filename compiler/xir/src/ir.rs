@@ -241,6 +241,8 @@ pub struct Iface {
     /// 全名，例如 `acme_canvas.Canvas`。
     pub name: String,
     pub major: u32,
+    /// 能跨机器使用（remote.md）。只在 xir 0.2 里有；不影响 ABI 结构和指纹。
+    pub remote: bool,
     pub members: Vec<IfaceMember>,
     pub pos: Pos,
 }

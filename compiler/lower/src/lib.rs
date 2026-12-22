@@ -278,6 +278,26 @@ mod tests {
         assert!(units >= 10);
     }
 
+    /// `remote` 接口（spec/remote.md）：0.2 的单元里写 `remote`，双方的单元取出的接口描述相同，
+    /// 就是 spec/xir-examples/search_decl.xir；0.1 里不写。
+    #[test]
+    fn remote_iface() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec");
+        let p = dir.join("examples/acme_search").to_string_lossy().to_string();
+        let prog = x_sema::load_program(&[&p]).expect("能读入");
+        assert!(prog.report.diags.is_empty());
+        let want = std::fs::read_to_string(dir.join("xir-examples/search_decl.xir")).expect("能读入").replace("\r\n", "\n");
+        let l = crate::lower_with(&prog, crate::Options { xir: x_xir::Version::V0_2, ..Default::default() });
+        assert_eq!(l.units.len(), 2);
+        for u in &l.units {
+            let d = x_xir::wire::Decl::of(u, "acme_search.Search").expect("能取出描述");
+            assert_eq!(d.text(), want, "{}", u.name);
+            let again = x_xir::wire::Decl::parse(&d.text()).expect("能读回");
+            assert_eq!(x_xir::wire::compatible(&again, &d), Ok(()));
+        }
+        assert!(crate::lower(&prog).units.iter().all(|u| u.ifaces.iter().all(|i| !i.remote)));
+    }
+
     /// 按 xir 0.2 降级 spec/examples：生成的单元都通过校验、打印后再读入不变；会等待的代码确实编译成了状态机。
     #[test]
     fn spec_examples_v2() {

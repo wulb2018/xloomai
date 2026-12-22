@@ -51,7 +51,7 @@ const n: U64 = id.value       // .value 取出里面的值
 
 ### 1.3　范围和长度限制
 
-`U8 in 1..=128`、`String len 1..=200` 在类型检查时就是 `U8`、`String`。限制在运行时检查：工具的参数不满足限制时，调用在执行前就被拒绝（[agent.md](agent.md) 第 3 节）；其他地方不满足限制时，这根线断线。`len` 的长度：`String` 按字符（Unicode 标量值）计，`Bytes` 按字节，`List` 按元素个数。
+`U8 in 1..=128`、`String len 1..=200` 在类型检查时就是 `U8`、`String`。限制在运行时检查：工具的参数不满足限制时，调用在执行前就被拒绝（[agent.md](agent.md) 第 3 节）；`remote` 接口的参数由提供方的入口检查，不满足时这次调用被取消（[remote.md](remote.md) 第 3 节）；其他地方不满足限制时，这根线断线。`len` 的长度：`String` 按字符（Unicode 标量值）计，`Bytes` 按字节，`List` 按元素个数。
 
 ### 1.4　`view`
 

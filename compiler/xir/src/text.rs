@@ -710,6 +710,10 @@ impl Parser {
         self.kw("iface")?;
         let name = self.string()?;
         let major = self.version()?;
+        let remote = self.is_kw("remote");
+        if remote {
+            self.bump();
+        }
         let mut members = Vec::new();
         self.body(|p| {
             let mpos = p.pos();
@@ -750,7 +754,7 @@ impl Parser {
             members.push(IfaceMember { kind, name, params, ret, pay, fire, commutes, pos: mpos });
             p.end_line()
         });
-        Ok(Iface { name, major, members, pos })
+        Ok(Iface { name, major, remote, members, pos })
     }
 
     fn membrane(&mut self) -> R<Membrane> {

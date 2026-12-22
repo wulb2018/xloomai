@@ -142,6 +142,8 @@ pub struct During {
 pub struct Interface {
     pub name: Ident,
     pub version: u64,
+    /// 写了 `remote`：能跨机器使用（remote.md）。
+    pub remote: bool,
     pub members: Vec<IfaceMember>,
 }
 

@@ -112,23 +112,63 @@ fn lower_backward(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<Strin
     add(fl);
 }
 
-/// 宿主调用的入口：从参数记录取出参数，调用 `local` 函数，结果写进返回槽。
-/// 工具参数类型上的限制（agent.md 第 3 节），按参数的顺序；不是工具时为空。
-fn limits(m: &MemberKind) -> Vec<Option<ast::Refine>> {
-    match m {
-        MemberKind::Tool(t) => t
-            .params
-            .iter()
-            .map(|p| match p.ty.terms.as_slice() {
-                [one] => one.refine.clone(),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+/// 入口要检查的一组参数限制：诊断里怎样称呼参数，以及每个参数的限制，按参数的顺序。
+type Limits = (&'static str, Vec<Option<ast::Refine>>);
+
+fn param_limits(ps: &[ast::Param]) -> Vec<Option<ast::Refine>> {
+    ps.iter()
+        .map(|p| match p.ty.terms.as_slice() {
+            [one] => one.refine.clone(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 成员的入口要检查的限制：工具写的（agent.md 第 3 节），以及它实现的 `remote` 接口的成员写的（remote.md 第 3 节）。
+fn limits(cx: &mut Cx, m: &MemberKind) -> Vec<Limits> {
+    let mut out = Vec::new();
+    let name = match m {
+        MemberKind::Tool(t) => {
+            out.push(("工具参数", param_limits(&t.params)));
+            &t.name.name
+        }
+        MemberKind::Fn(fd) => &fd.sig.name.name,
+        _ => return out,
+    };
+    let mut gives: Vec<(String, TypeId)> = match &cx.st {
+        Some(st) => st.gives.iter().filter_map(|(k, t)| if let Ty::Iface(id) = t { Some((k.clone(), id.clone())) } else { None }).collect(),
+        None => Vec::new(),
+    };
+    gives.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut seen: Vec<TypeId> = Vec::new();
+    for (_, id) in gives {
+        if seen.contains(&id) {
+            continue;
+        }
+        let Some(d) = cx.tys.q.def(id.m, &id.name) else { continue };
+        seen.push(id);
+        let ItemKind::Interface(i) = cx.tys.q.item(&d) else { continue };
+        if !i.remote {
+            continue;
+        }
+        for im in &i.members {
+            if let ast::Sig::Fn(s) = &im.sig {
+                if s.name.name == *name {
+                    out.push(("参数", param_limits(&s.params)));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn check_all(fl: &mut Fl, params: &[(String, Ty)], lims: &[Limits], args: Value) {
+    for (who, ls) in lims {
+        check_limits(fl, params, ls, args, who);
     }
 }
 
-/// 在执行工具体之前检查参数的限制（agent.md 第 3 节）：不满足时用 `host.report` 写明原因，然后 `cancel`。
+/// 在执行函数体之前检查参数的限制（agent.md 第 3 节）：不满足时用 `host.report` 写明原因，然后 `cancel`。
 /// `args` 是参数记录。
 fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine>], args: Value, who: &str) {
     use x_xir::{FloatCC, IntCC, Op, Term};
@@ -214,11 +254,12 @@ fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine
     }
 }
 
-fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool, lims: &[Option<ast::Refine>]) {
+/// 宿主调用的入口：从参数记录取出参数，调用 `local` 函数，结果写进返回槽。
+fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool, lims: &[Limits]) {
     let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
     let (args, ret) = (ps[1], ps[2]);
     let mut fl = Fl::new(cx, b, sig.ret.clone(), RetMode::Slot { ptr: ret }, Own::Call);
-    check_limits(&mut fl, &sig.params, lims, args, "工具参数");
+    check_all(&mut fl, &sig.params, lims, args);
     let (_, _, offs) = fl.arg_record(&sig.params);
     let mut vals = Vec::new();
     for ((_, t), off) in sig.params.iter().zip(offs) {
@@ -347,11 +388,11 @@ fn backward_params(cx: &mut Cx, sig: &Signature) -> Vec<MType> {
 /// v0.2：宿主调用会等待的成员的入口编译成 `step call`（xir.md 13.1）：帧的开头是恢复点、`this`、`args`、`ret`。
 /// 从参数记录取出参数，调用成员的 `step local` 版本，结果写进返回槽。`bwd`：backward 的入口，
 /// 返回槽里放的是 forward 的结果，它是 backward 的最后一个参数。
-fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool, lims: &[Option<ast::Refine>]) {
+fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool, lims: &[Limits]) {
     let bparams = backward_params(cx, sig);
     let (mut fl, entry, start, k, (args, ret)) =
         begin_step(cx, name, StepUse::Call, sig.ret.clone(), RetMode::Zero, Own::Call, |b, fp| (b.load(MType::Ptr, fp, 16), b.load(MType::Ptr, fp, 24)));
-    check_limits(&mut fl, &sig.params, lims, args, "工具参数");
+    check_all(&mut fl, &sig.params, lims, args);
     let (_, _, offs) = fl.arg_record(&sig.params);
     let mut vals = Vec::new();
     for ((_, t), off) in sig.params.iter().zip(offs) {
@@ -394,7 +435,7 @@ pub(crate) fn lower_test(cx: &mut Cx, name: &str, body: &Block) {
 
 /// 返回 `Preview[T]` 的工具：草稿或提交。
 /// `step`：v0.2 里工具会等待时，草稿、提交编译成 `step call`（xir.md 13.1），`args`、`ret` 从帧的开头取。
-fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: bool, step: bool, lims: &[Option<ast::Refine>]) {
+fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: bool, step: bool, lims: &[Limits]) {
     let t = match &sig.ret {
         Ty::Preview(x) => (**x).clone(),
         other => other.clone(),
@@ -412,7 +453,7 @@ fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: 
     fl.ret = RetMode::Slot { ptr: ret };
     fl.try_ = TryMode::Report;
     if !apply {
-        check_limits(&mut fl, &sig.params, lims, args, "工具参数");
+        check_all(&mut fl, &sig.params, lims, args);
     }
     bind_record(&mut fl, &sig.params, args);
     for s in &body.stmts {
@@ -595,7 +636,7 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
             };
             cx.file = file;
             let m = &ast.members[*idx].kind;
-            let lims = limits(m);
+            let lims = limits(cx, m);
             match (m, job) {
                 (MemberKind::Fn(fd), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &fd.body),
                 (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &t.body),
@@ -1028,7 +1069,9 @@ pub(crate) fn iface_decl(cx: &mut Cx, iid: &TypeId, major: u64, out: &mut BTreeM
             pos: x_xir::Pos::default(),
         });
     }
-    out.insert(name.clone(), x_xir::Iface { name, major: major as u32, members, pos: x_xir::Pos::default() });
+    // xir 0.1 没有 `remote`（remote.md 第 7 节），接口照常在本机使用。
+    let remote = cx.v2 && cx.tys.q.def(iid.m, &iid.name).is_some_and(|d| matches!(cx.tys.q.item(&d), ItemKind::Interface(i) if i.remote));
+    out.insert(name.clone(), x_xir::Iface { name, major: major as u32, remote, members, pos: x_xir::Pos::default() });
 }
 
 fn membrane_decl(cx: &mut Cx, mid: &TypeId, major: u64, out: &mut BTreeMap<String, x_xir::Membrane>, types: &mut Vec<Ty>) {

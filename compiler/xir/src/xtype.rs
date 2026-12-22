@@ -47,7 +47,7 @@ impl fmt::Display for XType {
 pub fn parse(s: &str) -> Result<XType, String> {
     let cs: Vec<char> = s.chars().collect();
     let mut i = 0;
-    let t = union(&cs, &mut i)?;
+    let t = union(&cs, &mut i, 0)?;
     skip_ws(&cs, &mut i);
     if i != cs.len() {
         return Err(format!("类型 `{s}` 在第 {} 个字符处多出了内容", i + 1));
@@ -61,13 +61,19 @@ fn skip_ws(cs: &[char], i: &mut usize) {
     }
 }
 
-fn union(cs: &[char], i: &mut usize) -> Result<XType, String> {
-    let mut ms = vec![atom(cs, i)?];
+/// 类型文本最多嵌套多少层。描述可能来自别的机器（remote.md），不能让它用光栈。
+const MAX_NEST: usize = 64;
+
+fn union(cs: &[char], i: &mut usize, depth: usize) -> Result<XType, String> {
+    if depth > MAX_NEST {
+        return Err(format!("嵌套太深，最多 {MAX_NEST} 层"));
+    }
+    let mut ms = vec![atom(cs, i, depth)?];
     loop {
         skip_ws(cs, i);
         if *i < cs.len() && cs[*i] == '|' {
             *i += 1;
-            ms.push(atom(cs, i)?);
+            ms.push(atom(cs, i, depth)?);
         } else {
             break;
         }
@@ -75,7 +81,7 @@ fn union(cs: &[char], i: &mut usize) -> Result<XType, String> {
     Ok(if ms.len() == 1 { ms.pop().expect("刚放进去一个") } else { XType::Union(ms) })
 }
 
-fn atom(cs: &[char], i: &mut usize) -> Result<XType, String> {
+fn atom(cs: &[char], i: &mut usize, depth: usize) -> Result<XType, String> {
     skip_ws(cs, i);
     let start = *i;
     while *i < cs.len() && (cs[*i].is_ascii_alphanumeric() || cs[*i] == '_' || cs[*i] == '.') {
@@ -95,7 +101,7 @@ fn atom(cs: &[char], i: &mut usize) -> Result<XType, String> {
     if *i < cs.len() && cs[*i] == '[' {
         *i += 1;
         loop {
-            args.push(union(cs, i)?);
+            args.push(union(cs, i, depth + 1)?);
             skip_ws(cs, i);
             match cs.get(*i) {
                 Some(',') => *i += 1,
@@ -152,7 +158,7 @@ impl Layout {
 }
 
 pub fn align_up(x: u64, a: u64) -> u64 {
-    x.div_ceil(a) * a
+    x.div_ceil(a).saturating_mul(a)
 }
 
 /// 记录的布局（3.2）：返回各字段的偏移和整体布局。
@@ -163,7 +169,7 @@ pub fn record(fields: &[Layout]) -> (Vec<u64>, Layout) {
     for f in fields {
         off = align_up(off, f.align);
         offs.push(off);
-        off += f.size;
+        off = off.saturating_add(f.size);
         align = align.max(f.align);
     }
     (offs, Layout::new(align_up(off, align), align))
@@ -175,7 +181,7 @@ pub fn tagged(payloads: &[Layout]) -> (u64, Layout) {
     let p = align_up(4, pa);
     let align = pa.max(4);
     let max = payloads.iter().map(|l| l.size).max().unwrap_or(0);
-    (p, Layout::new(align_up(p + max, align), align))
+    (p, Layout::new(align_up(p.saturating_add(max), align), align))
 }
 
 const SCALARS: &[(&str, Layout)] = &[
@@ -233,7 +239,12 @@ pub struct Layouts<'a> {
     table: HashMap<&'a str, &'a TypeDecl>,
     cache: HashMap<String, Layout>,
     visiting: HashSet<String>,
+    /// 正在展开的层数。
+    depth: usize,
 }
+
+/// 计算布局时最多展开多少层（类型套类型，连同经类型表的引用）。类型表可能来自别的机器（remote.md）。
+const MAX_EXPAND: usize = 512;
 
 impl<'a> Layouts<'a> {
     pub fn new(types: &'a [TypeDecl]) -> Layouts<'a> {
@@ -241,7 +252,7 @@ impl<'a> Layouts<'a> {
         for t in types {
             table.entry(t.name.as_str()).or_insert(t);
         }
-        Layouts { table, cache: HashMap::new(), visiting: HashSet::new() }
+        Layouts { table, cache: HashMap::new(), visiting: HashSet::new(), depth: 0 }
     }
 
     /// 类型文本的布局。
@@ -251,6 +262,16 @@ impl<'a> Layouts<'a> {
     }
 
     pub fn of(&mut self, t: &XType) -> Result<Layout, LayoutErr> {
+        if self.depth >= MAX_EXPAND {
+            return Err(LayoutErr::Bad(format!("类型一层套一层超过了 {MAX_EXPAND} 层")));
+        }
+        self.depth += 1;
+        let r = self.expand(t);
+        self.depth -= 1;
+        r
+    }
+
+    fn expand(&mut self, t: &XType) -> Result<Layout, LayoutErr> {
         match t {
             XType::Union(ms) => {
                 let mut ls = Vec::new();
@@ -369,7 +390,7 @@ impl<'a> Layouts<'a> {
                     payloads.push(l);
                 }
                 let (p, l) = tagged(&payloads);
-                Ok((l, recs.into_iter().map(|offs| offs.into_iter().map(|o| o + p).collect()).collect()))
+                Ok((l, recs.into_iter().map(|offs| offs.into_iter().map(|o| o.saturating_add(p)).collect()).collect()))
             }
         }
     }

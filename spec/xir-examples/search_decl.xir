@@ -1,0 +1,16 @@
+xir 0.2
+unit "acme_search.Search" library
+
+type "acme_search.Hit" record size 24 align 8 {
+    title: "String" @0
+    score: "F64" @16
+}
+
+type "acme_search.SearchErr" choice size 24 align 8 {
+    not_ready
+    bad_query(reason: "String" @8)
+}
+
+iface "acme_search.Search" @1 remote {
+    fn query(text: "String", limit: "U8") -> "Result[List[acme_search.Hit], acme_search.SearchErr]"
+}

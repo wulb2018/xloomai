@@ -29,7 +29,7 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 
 | 路径 | 内容 | 状态 |
 |---|---|---|
-| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、类型 `types.md`、并发 `concurrency.md`、中间表示 `xir.md`、诊断 `diagnostics.md`、示例 `examples/`、XIR 示例 `xir-examples/` | 文法 v0.3 草案，模块 v0.2，类型 v0.1，并发 v0.1 草案，XIR v0.1（v0.2 草案） |
+| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、类型 `types.md`、并发 `concurrency.md`、网络 `net.md`、跨机器的接口 `remote.md`、中间表示 `xir.md`、诊断 `diagnostics.md`、示例 `examples/`、XIR 示例 `xir-examples/` | 文法 v0.3 草案，模块 v0.2，类型 v0.1，并发 v0.1 草案，XIR v0.1（v0.2 草案） |
 | `compiler/syntax/` | 前端：词法、布局检查、语法分析、AST | ✅ M1、G2 |
 | `compiler/sema/` | 语义：读取 `x.pack` 与依赖（本地路径、按 `x.lock` 锁定的 git 依赖）、模块、`use`、名字解析、类型与效应检查（`spec/types.md`） | ✅ M2 完成 |
 | `compiler/xir/` | 中间表示 XIR（`spec/xir.md`）：数据结构、文本格式的读写、校验。Claude 与 Codex 之间的契约 | ✅ X1 |
