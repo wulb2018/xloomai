@@ -910,6 +910,9 @@ pub enum Host {
     /// 请求换掉自己、查询上次换线失败的原因（7.6，v0.2）。`why` 指向一个清零的 `String`。
     Reweave { path: Value, len: Value, why: Value },
     ReweaveError { why: Value },
+    /// 换掉提供这几个依赖的线，等到换完（7.7，v0.2）。`paths` 是和键一样多的 `String`，`out` 是清零的 24 字节。
+    /// 只有带等待格的写法。
+    Replace { keys: Vec<String>, paths: Value, out: Value, cell: Value },
     /// 测试用的宿主操作（14.2），只能写在测试单元里。`target` 是 `target` 块的名字（`t0`）。
     TestWeave { target: String, out: Value, cell: Option<Value> },
     TestRemove { handle: Value, cell: Option<Value> },
@@ -954,6 +957,7 @@ impl Host {
             Host::Mono => "host.mono",
             Host::Reweave { .. } => "host.reweave",
             Host::ReweaveError { .. } => "host.reweave_error",
+            Host::Replace { .. } => "host.replace",
             Host::TestWeave { .. } => "host.weave",
             Host::TestRemove { .. } => "host.remove",
             Host::TestTool { .. } => "host.tool",
@@ -982,6 +986,7 @@ impl Host {
             | Host::TestServe { cell, .. }
             | Host::TestToolJson { cell, .. } => *cell,
             Host::Together { wait, .. } => wait.map(|(_, c)| c),
+            Host::Replace { cell, .. } => Some(*cell),
             _ => None,
         }
     }
@@ -997,6 +1002,7 @@ impl Host {
                 | Host::Pay { .. }
                 | Host::Sleep { .. }
                 | Host::FieldWait { .. }
+                | Host::Replace { .. }
                 | Host::TestWeave { .. }
                 | Host::TestRemove { .. }
                 | Host::TestTool { .. }
@@ -1016,6 +1022,7 @@ impl Host {
             Host::Log { text, len } | Host::Report { text, len } => vec![(*text, Ptr), (*len, I64)],
             Host::Reweave { path, len, why } => vec![(*path, Ptr), (*len, I64), (*why, Ptr)],
             Host::ReweaveError { why } => vec![(*why, Ptr)],
+            Host::Replace { paths, out, cell, .. } => vec![(*paths, Ptr), (*out, Ptr), (*cell, Ptr)],
             Host::Provide { value, .. } => vec![(*value, Ptr)],
             Host::Call { args, ret, cell, .. } | Host::Act { args, ret, cell, .. } => with_cell(vec![(*args, Ptr), (*ret, Ptr)], *cell),
             Host::Undo { func, env } | Host::AfterQuiet { func, env } => vec![(*func, Ptr), (*env, Ptr)],
@@ -1053,7 +1060,7 @@ impl Host {
             Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } | Host::FieldWait { .. } => &[I32],
             Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } => &[I32],
             Host::TrialUndo { cell: Some(_), .. } => &[I32],
-            Host::Reweave { .. } | Host::ReweaveError { .. } => &[I32],
+            Host::Reweave { .. } | Host::ReweaveError { .. } | Host::Replace { .. } => &[I32],
             Host::Trial | Host::Together { .. } | Host::Now | Host::Mono => &[I64],
             _ => &[],
         }
@@ -1069,6 +1076,7 @@ impl Host {
                 | Host::Pay { .. }
                 | Host::Sleep { .. }
                 | Host::FieldWait { .. }
+                | Host::Replace { .. }
                 | Host::TestWeave { .. }
                 | Host::TestRemove { .. }
                 | Host::TestTool { .. }
@@ -1089,6 +1097,7 @@ impl Host {
             Host::Log { text, len } | Host::Report { text, len } => vec![text, len],
             Host::Reweave { path, len, why } => vec![path, len, why],
             Host::ReweaveError { why } => vec![why],
+            Host::Replace { paths, out, cell, .. } => vec![paths, out, cell],
             Host::Provide { value, .. } => vec![value],
             Host::Call { args, ret, cell, .. } | Host::Act { args, ret, cell, .. } => {
                 let mut v = vec![args, ret];

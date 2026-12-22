@@ -177,6 +177,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             ExprKind::Unit => V::z(),
             ExprKind::Reweave(path) => self.reweave_self(path, ty),
+            ExprKind::Replace(deps) => self.replace(deps, e.pos, ty),
             ExprKind::Unary { op, operand } => self.unary(*op, operand, ty),
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, ty, e.pos),
             ExprKind::Do(x) => self.expr(x),
@@ -897,17 +898,47 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// `reweave { replace self with 路径 }`：调用 `std.upgrade` 的 `replace_self`（std/x/upgrade.x）。
     fn reweave_self(&mut self, path: &Expr, ty: &Ty) -> V {
-        let w = self.cx.w;
-        let found = w.std_mods.get("upgrade").and_then(|&m| w.modules[m].files.first().copied()).and_then(|file| {
-            let items = &w.files[file].ast.as_ref()?.items;
-            let item = items.iter().position(|i| matches!(&i.kind, x_syntax::ast::ItemKind::Fn(f) if f.sig.name.name == "replace_self"))?;
-            Some(Job::Item { file, item, targs: Vec::new() })
-        });
-        let Some(job) = found else { return self.dummy(ty) };
+        let Some(job) = self.upgrade_fn("replace_self") else { return self.dummy(ty) };
         let v = self.expr_to(path, &Ty::Str);
         let (sig, _) = self.cx.job_sig(&job);
         let (name, step) = self.want_callee(job);
         self.call_local(&name, &sig, &[], &[v], step)
+    }
+
+    /// `std.upgrade` 里的私有函数。
+    fn upgrade_fn(&self, name: &str) -> Option<Job> {
+        let w = self.cx.w;
+        let file = w.std_mods.get("upgrade").and_then(|&m| w.modules[m].files.first().copied())?;
+        let items = &w.files[file].ast.as_ref()?.items;
+        let item = items.iter().position(|i| matches!(&i.kind, x_syntax::ast::ItemKind::Fn(f) if f.sig.name.name == name))?;
+        Some(Job::Item { file, item, targs: Vec::new() })
+    }
+
+    /// `reweave { replace 键 with 路径 ... }`（xir.md 7.7）。宿主的回答和 `std.upgrade` 的 `Reply` 布局相同
+    /// （代码写在清零过的 8 字节的低 4 字节里），交给它的 `outcome` 换成 `Result`。
+    fn replace(&mut self, deps: &[(x_syntax::ast::Ident, Expr)], pos: Pos, ty: &Ty) -> V {
+        if !self.cx.v2 {
+            return self.unsupported(pos, "xir 0.1 里用 `reweave` 换线", ty);
+        }
+        let Some(job) = self.upgrade_fn("outcome") else { return self.dummy(ty) };
+        let (sig, _) = self.cx.job_sig(&job);
+        let Some(reply) = sig.params.first().map(|(_, t)| t.clone()) else { return self.dummy(ty) };
+        let mut vals = Vec::new();
+        for (_, path) in deps {
+            vals.push(self.expr_to(path, &Ty::Str).v);
+        }
+        let paths = self.b.slot(16 * deps.len() as u64, 8);
+        for (i, v) in vals.into_iter().enumerate() {
+            let at = self.b.padd(paths, 16 * i as i64);
+            self.store_val(at, v, &Ty::Str);
+        }
+        let out = self.b.slot(24, 8);
+        let keys = deps.iter().map(|(k, _)| k.name.clone()).collect();
+        let r = self.wait_host(3, |cell| Host::Replace { keys, paths, out, cell });
+        self.b.cancel_unless_zero(r);
+        let got = V::fresh(self.load_val(out, &reply));
+        let (name, step) = self.want_callee(job);
+        self.call_local(&name, &sig, &[], &[got], step)
     }
 
     /// `wait 膜.字段 != 旧值 [within 时长]`（xir.md 7.4）。宿主把新的值写进 `dst`。

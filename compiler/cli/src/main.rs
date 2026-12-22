@@ -10,6 +10,7 @@
 //! x lower <文件或目录>... [--out 目录] 把源码降级成 XIR（spec/xir.md）；不写 --out 时打印出来
 //! x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update]
 //!                                    解析依赖，检查、降级，再把每根线编译成镜像 `目录/线的全名.xs`（默认目录 build）
+//! x lsp                              语言服务器，编辑器启动它（spec/lsp.md）
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -41,7 +42,8 @@ const USAGE: &str = "用法：
   x tools <文件或目录>...            检查源码，把每根线的工具说明打印成 JSON（spec/agent.md 第 1 节）
   x test [路径...] [-k 文字] [--json] [--update] [--timeout 秒]
                                      运行 _test.x 里的测试，比较工具说明的快照（spec/testing.md）；
-                                     -k 只运行说明里含这段文字的测试，--update 更新快照";
+                                     -k 只运行说明里含这段文字的测试，--update 更新快照
+  x lsp                              语言服务器，由编辑器启动（spec/lsp.md）";
 
 /// 分析和降级按语法树递归，嵌套很深的源码需要比主线程默认（Windows 上 1 MB）更大的栈。只是预留地址，用到才占内存。
 const STACK: usize = 256 << 20;
@@ -75,6 +77,8 @@ fn command() -> ExitCode {
         "build" => build(&args[1..]),
         "tools" if !paths.is_empty() && args[1..].iter().all(|a| !a.starts_with("--")) => tools(&paths),
         "test" => test::run(&args[1..]),
+        // 编辑器的客户端习惯加上 `--stdio`；只支持这一种通道。
+        "lsp" if args[1..].iter().all(|a| a == "--stdio") => ExitCode::from(x_lsp::run()),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             ExitCode::SUCCESS

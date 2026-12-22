@@ -1,6 +1,6 @@
 # X 语言规范 · 类型与效应检查
 
-版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)；2026-12-20 按 K1 重写 9.5；2026-12-22 按 I2 增加 8.6，9.3 增加等字段变化和膜的来去，补上 `Unit` 的值 `()`；同日 `Map` 可以写进插值，附录 A 写明顺序和代价）
+版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)；2026-12-20 按 K1 重写 9.5；2026-12-22 按 I2 增加 8.6、8.7，9.3 增加等字段变化和膜的来去，补上 `Unit` 的值 `()`；同日 `Map` 可以写进插值，附录 A 写明顺序和代价）
 
 本文规定 `x check` 在名字解析（[modules.md](modules.md)）之后做的检查：类型、调用、`match`、`Result` 与 `?`、效应标记、可修改性、线的接口。文法见 [grammar.md](grammar.md)，诊断码见 [diagnostics.md](diagnostics.md)。
 
@@ -258,7 +258,7 @@ entries.insert(key: copy(key), value: copy(value))
 
 ### 8.2　在哪里可以有效应
 
-- 函数体或工具体里有 `pay` / `fire`，签名就必须写 `uses pay` / `uses fire`，否则报 `X0441`。换掉自己的 `reweave` 同样要写 `uses reweave`（8.6）。
+- 函数体或工具体里有 `pay` / `fire`，签名就必须写 `uses pay` / `uses fire`，否则报 `X0441`。用 `reweave` 换线同样要写 `uses reweave`（8.6、8.7）。
 - 下面这些地方不能有效应，写了报 `X0442`：
 
 | 地方 | 不能写 |
@@ -267,6 +267,7 @@ entries.insert(key: copy(key), value: copy(value))
 | `act` 的 `forward` / `backward` | `pay`、`fire`、`reweave` |
 | `draft` | `do`、`pay`、`fire`、`reweave`、`<~` |
 | `together` 的各项；`undo`、`compensate`、`after quiet` 的动作 | `reweave` |
+| `trial`、`hold` 块，`pay` 的调用 | 换别的线的 `reweave`（8.7） |
 | lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`reweave`、`<~`；lambda 和 `migrate` 里还不能有等待点：调用依赖、`wait`、`together`（W1 起，[concurrency.md](concurrency.md) 第 3 节） |
 | `fn`、`tool`、`act`、`test` | `<~`（只能写在织入体和 `during` 里） |
 
@@ -320,7 +321,46 @@ tool upgrade_to(path: String) -> Result[Unit, upgrade.Refused] uses reweave {
 
 **写在哪里。** 只能写在线的函数和工具里（工具的 `apply` 里也可以），不能写的地方见 8.2。文件顶层的函数和测试里没有 `self`，报 `X0170`。
 
-**签名。** 直接写了 `reweave`，或者调用了 `uses reweave` 的函数，签名都要写 `uses reweave`，否则报 `X0441`。调用这种函数不用加关键字。接口的成员不能写 `uses reweave`，报 `X0443`：换掉一根线只能由它自己的工具发起。
+**签名。** 直接写了 `reweave`，或者调用了 `uses reweave` 的函数，签名都要写 `uses reweave`，否则报 `X0441`。调用这种函数不用加关键字。接口的成员不能写 `uses reweave`，报 `X0443`：换线只能由写了它的那根线自己的工具发起。
+
+### 8.7　换掉别的线
+
+```x
+/// 换上干活的线的新版本。
+/// path: 新镜像，相对于宿主放行的目录
+tool upgrade_worker(path: String) -> Result[Unit, upgrade.Refused] uses reweave {
+    reweave {
+        replace worker with path
+    }?
+    return ok(())
+}
+```
+
+`worker` 是这根线 `need` 的键，换的是提供它的那根线。路径、类型、签名、没处理的结果都和 8.6 一样，不同的是：
+
+| | 换自己（8.6） | 换别的线 |
+|---|---|---|
+| 什么时候换 | 这次调用结束以后 | 当场，这根线继续运行 |
+| `ok(())` 表示 | 已登记 | 已经换好 |
+| 是不是等待点 | 不是 | 是（[concurrency.md](concurrency.md) 第 3 节），也是取消点 |
+| 真正换的时候失败 | 用 `upgrade.last_failure()` 读 | `err(failed(原因))`，宿主已经退回旧版本 |
+
+**可以写几行**，把几根线一起换掉：要么都换成，要么都不换。换掉的线的 `keep` 按 9.5 交给新版本；没换成时留在旧版本里，不丢。
+
+**键必须是可选的接口依赖**（`need worker: Worker@1 optional`），在 `during worker` 里使用，否则报 `X0444`。必需的依赖换的时候这根线自己要跟着停，发起它的这次调用先被取消，等不到结果。膜不是线提供的，也不能换。
+
+这里的键只是指明换谁，不是在使用依赖，所以写在 `during` 外面不报 `X0451`。
+
+**写在哪里。** 8.6 不能写的地方都不能写。另外 `trial`、`hold` 块和 `pay` 的调用里也不能写，也不能在那里调用会换别的线的函数，否则报 `X0442`：这些地方等待时不让出执行权，而换线要等 `during` 退出，会互相等死。
+
+**宿主会拒绝的情况。** 宿主默认不放行。新版本要的权限变多时（能联网的地址、能写的共享内存、新的依赖等），宿主可以要求人同意，没有得到同意是 `err(rejected)`。下面几种是 `err(conflict(原因))`：
+
+- 这个依赖现在没有线提供，或者提供它的在另一台机器上（[remote.md](remote.md)）；
+- 这根线必需的另一个依赖又依赖被换的线，换的时候这根线照样要停；
+- 发起它的调用来自 HTTP 请求或者远程调用：换线要先等这些请求做完，而这个请求又在等换线。先答复请求，再由线的循环去换；
+- 装配检查不通过，或者 `keep` 的结构变了又没有对应的 `migrate`（同 8.6）。
+
+等的时候这次调用被取消：还没开始换，请求作废；已经开始，就换完或者退回，不会停在一半。
 
 ---
 

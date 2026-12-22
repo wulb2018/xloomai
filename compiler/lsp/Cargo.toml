@@ -1,0 +1,11 @@
+[package]
+name = "x_lsp"
+description = "X 语言的语言服务器（x lsp，spec/lsp.md）"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+x_syntax = { path = "../syntax" }
+x_sema = { path = "../sema" }
+x_fmt = { path = "../fmt" }
+serde_json = "1"

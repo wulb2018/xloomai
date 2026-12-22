@@ -1385,6 +1385,17 @@ impl Parser {
                 Host::Reweave { path, len, why: self.comma_value()? }
             }
             "reweave_error" => Host::ReweaveError { why: self.value()? },
+            "replace" => {
+                self.p('[')?;
+                let mut keys = vec![self.ident()?];
+                while self.eat(',') {
+                    keys.push(self.ident()?);
+                }
+                self.p(']')?;
+                let paths = self.comma_value()?;
+                let out = self.comma_value()?;
+                Host::Replace { keys, paths, out, cell: self.comma_value()? }
+            }
             "provide" => {
                 let key = self.ident()?;
                 Host::Provide { key, value: self.comma_value()? }

@@ -100,8 +100,6 @@ strand Mailer @1 {
 
     fn upgrade() {
         reweave {
-            replace mail with "mail_v3.xs"
-            replace model with "model_v3.xs"
             retire model
             insert "metrics.xs"
         }

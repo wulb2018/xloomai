@@ -1,5 +1,6 @@
 //! 会等待的函数（concurrency.md 第 3 节）和 lambda 里的等待点（X0442）；
-//! `together` 的项经由调用修改线的字段（X0430，concurrency.md 7.3）。
+//! `together` 的项经由调用修改线的字段（X0430，concurrency.md 7.3）；
+//! `trial`、`hold`、`pay` 里换别的线（X0442，types.md 8.7）。
 //!
 //! 类型检查之后做：函数体里直接有等待点（调用依赖的成员、`pay`、`together`、`wait`），
 //! 或者调用了会等待的函数，这个函数就会等待。结果记在 `Typed::may_wait` 里，降级（W1.7）
@@ -19,11 +20,12 @@ enum Site {
     Call(FnKey, &'static str),
 }
 
-/// 一个函数体：直接有没有等待点、有没有修改线的字段，调用了哪些函数。
+/// 一个函数体：直接有没有等待点、有没有修改线的字段、有没有换别的线，调用了哪些函数。
 #[derive(Default)]
 struct Facts {
     direct: bool,
     writes: bool,
+    replaces: bool,
     callees: Vec<FnKey>,
 }
 
@@ -46,6 +48,10 @@ struct Scan<'a> {
     together_calls: Vec<(Pos, FnKey)>,
     /// `together` 的项里的 `weave`（X0474）。
     together_weaves: Vec<Pos>,
+    /// 在 `trial`、`hold` 块或者 `pay` 的调用里面：等待时不让出执行权，不能换别的线（types.md 8.7）。
+    held: Option<&'static str>,
+    /// 这些地方里换别的线（`None`）、调用函数（算完以后才知道它换不换）。
+    held_sites: Vec<(Pos, &'static str, Option<FnKey>)>,
 }
 
 impl<'a> Scan<'a> {
@@ -62,6 +68,8 @@ impl<'a> Scan<'a> {
             sites: Vec::new(),
             together_calls: Vec::new(),
             together_weaves: Vec::new(),
+            held: None,
+            held_sites: Vec::new(),
         }
     }
 
@@ -82,10 +90,19 @@ impl<'a> Scan<'a> {
             }
         } else {
             self.facts.callees.push(k);
+            if let Some(p) = self.held {
+                self.held_sites.push((pos, p, Some(k)));
+            }
             if self.together > 0 {
                 self.together_calls.push((pos, k));
             }
         }
+    }
+
+    fn held(&mut self, place: &'static str, f: impl FnOnce(&mut Self)) {
+        let saved = self.held.replace(place);
+        f(self);
+        self.held = saved;
     }
 
     fn items(&mut self, f: impl FnOnce(&mut Self)) {
@@ -146,16 +163,17 @@ impl<'a> Scan<'a> {
                 self.block(body);
             }
             StmtKind::Trial { body, otherwise } => {
-                self.block(body);
+                self.held("trial 块", |s| s.block(body));
                 if let Some(b) = otherwise {
                     self.block(b);
                 }
             }
-            StmtKind::Hold(b) | StmtKind::Draft(b) | StmtKind::Apply { body: b, .. } => self.block(b),
+            StmtKind::Hold(b) => self.held("hold 块", |s| s.block(b)),
+            StmtKind::Draft(b) | StmtKind::Apply { body: b, .. } => self.block(b),
             StmtKind::During(d) => self.deferred(|s| s.block(&d.body)),
             StmtKind::Reweave(ops) => {
                 for op in ops {
-                    if let ReweaveOp::Replace { with, .. } | ReweaveOp::Insert(with) = op {
+                    if let ReweaveOp::Insert(with) = op {
                         self.expr(with);
                     }
                 }
@@ -246,6 +264,17 @@ impl<'a> Scan<'a> {
                 args.iter().for_each(|x| self.expr(x));
             }
             ExprKind::Reweave(x) => self.expr(x),
+            // lambda、`migrate` 里的 `reweave` 类型检查已经报过 X0442。
+            ExprKind::Replace(deps) => {
+                deps.iter().for_each(|(_, x)| self.expr(x));
+                self.quiet_in_lambda(|s| s.wait(e.pos, "reweave"));
+                if self.lambda == 0 {
+                    self.facts.replaces = true;
+                    if let Some(p) = self.held {
+                        self.held_sites.push((e.pos, p, None));
+                    }
+                }
+            }
             ExprKind::Try { inner, context } => {
                 self.expr(inner);
                 if let Some(c) = context {
@@ -267,7 +296,7 @@ impl<'a> Scan<'a> {
             // lambda 里的 `pay` 类型检查已经报过 X0442。
             ExprKind::Pay { call, within } => {
                 self.quiet_in_lambda(|s| {
-                    s.expr(call);
+                    s.held("pay 的调用", |s| s.expr(call));
                     within.iter().for_each(|x| s.expr(x));
                     s.wait(e.pos, "pay");
                 });
@@ -331,6 +360,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
     let mut sites: Vec<(FileId, Pos, Site)> = Vec::new();
     let mut together_calls: Vec<(FileId, Pos, FnKey)> = Vec::new();
     let mut together_weaves: Vec<(FileId, Pos)> = Vec::new();
+    let mut held_sites: Vec<(FileId, Pos, &'static str, Option<FnKey>)> = Vec::new();
     // `std.testing` 的 `call_raw`、`remove` 是测试用的宿主操作（xir.md 14.2），会等待。
     let testing = w.std_mods.get("testing").copied();
     let mut waiting_natives = Vec::new();
@@ -414,6 +444,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
                         sites.extend(ms.sites.drain(..).map(|(p, s)| (f, p, s)));
                         together_calls.extend(ms.together_calls.drain(..).map(|(p, k)| (f, p, k)));
                         together_weaves.extend(ms.together_weaves.drain(..).map(|p| (f, p)));
+                        held_sites.extend(ms.held_sites.drain(..).map(|(p, at, k)| (f, p, at, k)));
                         if mine {
                             facts.insert(k, ms.facts);
                         }
@@ -424,6 +455,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
             sites.extend(sc.sites.drain(..).map(|(p, s)| (f, p, s)));
             together_calls.extend(sc.together_calls.drain(..).map(|(p, k)| (f, p, k)));
             together_weaves.extend(sc.together_weaves.drain(..).map(|p| (f, p)));
+            held_sites.extend(sc.held_sites.drain(..).map(|(p, at, k)| (f, p, at, k)));
             if let Some(k) = own {
                 facts.insert(k, sc.facts);
             }
@@ -435,6 +467,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
 
     let may = closure(&facts, |fx| fx.direct);
     let writes = closure(&facts, |fx| fx.writes);
+    let replaces = closure(&facts, |fx| fx.replaces);
 
     let mut diags = Vec::new();
     for (f, pos, site) in sites {
@@ -450,6 +483,17 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
             "通过函数值调用时不会停下来等（concurrency.md 第 3 节）：把这段写成一个 fn 直接调用，或者先在外面算好再传进 lambda"
         };
         diags.push((f, Diag::new("X0442", pos.line, pos.col, msg).hint(hint)));
+    }
+    for (f, pos, place, k) in held_sites {
+        let msg = match k {
+            None => format!("{place}里不能换别的线"),
+            Some(k) if replaces.contains(&k) => format!("{place}里不能调用会换别的线的 `{}`", fn_name(w, k)),
+            Some(_) => continue,
+        };
+        diags.push((
+            f,
+            Diag::new("X0442", pos.line, pos.col, msg).hint("这里等待时不让出执行权，换线又要等它让出，会互相等死（types.md 8.7）：移到外面"),
+        ));
     }
     // 测试按顺序装配（xir.md 14.2）：together 的项里不能织入、拆出线。
     let x0474 = |pos: Pos, what: &str| {
@@ -486,5 +530,93 @@ fn closure(facts: &HashMap<FnKey, Facts>, own: impl Fn(&Facts) -> bool) -> HashS
             return set;
         }
         set.extend(more);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    const HEAD: &str = r#"/// i
+interface W @1 {
+    fn run() -> I64
+}
+/// m
+membrane M @1 {
+    from shared "Local\\x_waits"
+    /// n
+    field seq: U32 at 0x00 read
+}
+fn paid() -> Result[I64, String] uses pay {
+    return ok(1)
+}
+/// s
+strand Main @1 {
+    need w: W@1 optional
+    need v: W@1 optional
+    need must: W@1
+    need m: M@1 optional
+    fn swap(p: String) uses reweave {
+        const r = reweave {
+            replace w with p
+        }
+        log("\{r}")
+    }
+    fn me(p: String) uses reweave {
+        const r = reweave {
+            replace self with p
+        }
+        log("\{r}")
+    }
+"#;
+
+    /// `body` 是线的其余成员。返回诊断的代码和行号，行号从 `body` 的第一行算起。
+    fn check(body: &str) -> Vec<(String, u32)> {
+        let path = crate::abs_path(&std::env::temp_dir().join("x-waits-test.x"));
+        let src = format!("{HEAD}{body}\n}}\n");
+        let prog = crate::load_program_overlay(&[path.to_str().expect("路径是 UTF-8")], HashMap::from([(path.clone(), src)])).expect("能装入");
+        let skip = HEAD.lines().count() as i64;
+        prog.report.diags.iter().map(|d| (d.diag.code.to_string(), (i64::from(d.diag.line) - skip) as u32)).collect()
+    }
+
+    fn one(body: &str, code: &str, line: u32) {
+        assert_eq!(check(body), [(code.to_string(), line)], "{body}");
+    }
+
+    /// 能写的地方：工具、函数、循环；`during` 外面用可选依赖的键不报 X0451。
+    #[test]
+    fn replace_others_ok() {
+        for body in [
+            "    fn a(p: String) -> Bool uses reweave {\n        const r = reweave {\n            replace w with p\n            replace v with \"\\{p}2\"\n        }\n        return match r {\n            ok(_) => true\n            err(_) => false\n        }\n    }",
+            // 换自己不等待，可以写在 hold、trial 里。
+            "    fn a() uses reweave {\n        hold {\n            me(\"p\")\n        }\n        trial {\n            me(\"p\")\n        }\n    }",
+        ] {
+            assert_eq!(check(body), [], "{body}");
+        }
+    }
+
+    /// 键要是可选的接口依赖（types.md 8.7）。
+    #[test]
+    fn replace_keys() {
+        let f = |line: &str| format!("    fn a() uses reweave {{\n        const r = reweave {{\n            {line}\n        }}\n        log(\"\\{{r}}\")\n    }}");
+        one(&f("replace must with \"p\""), "X0444", 3);
+        one(&f("replace m with \"p\""), "X0444", 3);
+        one(&f("replace nope with \"p\""), "X0170", 3);
+        one(&f("replace w with 1"), "X0320", 3);
+        one(&f("replace w with \"p\"\n            replace w with \"q\""), "X0032", 4);
+        one(&f("replace w with \"p\"\n            retire v"), "X0032", 4);
+        one(&f("replace w with \"p\"\n            replace self with \"q\""), "X0032", 4);
+        one(&f("retire v"), "X0032", 2);
+    }
+
+    /// 等待时不让出执行权的地方不能换别的线，隔着函数也不行（types.md 8.7）。
+    #[test]
+    fn replace_where_held() {
+        one("    fn a() uses reweave {\n        hold {\n            swap(\"p\")\n        }\n    }", "X0442", 3);
+        one("    fn a() uses reweave {\n        trial {\n            swap(\"p\")\n        }\n    }", "X0442", 3);
+        one("    fn a() uses reweave {\n        trial {\n            const r = reweave {\n                replace w with \"p\"\n            }\n            log(\"\\{r}\")\n        }\n    }", "X0442", 3);
+        one("    fn b() uses reweave {\n        swap(\"p\")\n    }\n    fn a() uses reweave {\n        hold {\n            b()\n        }\n    }", "X0442", 6);
+        one("    during w {\n        const r = reweave {\n            replace v with \"p\"\n        }\n        log(\"\\{r}\")\n    }", "X0442", 2);
+        one("    fn a() {\n        const r = reweave {\n            replace w with \"p\"\n        }\n        log(\"\\{r}\")\n    }", "X0441", 2);
     }
 }

@@ -66,7 +66,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0029 | 语 | `hold` 写在了线以外（文件顶层的函数、测试等） |
 | X0030 | 语 | `weave 线` 写在了 `test` 块以外（[testing.md](testing.md) 3.1） |
 | X0031 | 语 | 带 `after quiet` 的 `fire` 写成了 `const 名字 = fire ...`（静止时才执行，没有结果可取） |
-| X0032 | 语 | `replace self` 没有单独写一个 `reweave` 块，或者把换别的线、拆出、插入用作了表达式（grammar.md 6.4） |
+| X0032 | 语 | `reweave` 块里混写了不能写在一起的操作，同一个键写了两次，或者把 `retire`、`insert` 用作了表达式（grammar.md 6.4） |
 | X0101 | 语 | 类型类名字不是 `UpperCamel` |
 | X0102 | 语 | 修改变量没写 `set` |
 | X0103 | 语 | 值类名字不是 `snake_case` |
@@ -138,6 +138,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0441 | 义 | 用了 `pay` / `fire` / `reweave`，签名却没写对应的 `uses` |
 | X0442 | 义 | 效应写在了不允许的地方（例如织入体里的 `fire`、`draft` 里的 `do`、lambda 里的 `pay`；W1 起还有 lambda 里的等待点；K1 起还有 `migrate` 里的等待点） |
 | X0443 | 义 | 接口的成员写了 `uses reweave`（types.md 8.6） |
+| X0444 | 义 | `reweave` 的 `replace` 后面不是可选的接口依赖（types.md 8.7） |
 | X0450 | 义 | 线没有实现 `provide` 的接口（缺少成员或签名不符），或者 `provide` 右边不是 `self` |
 | X0451 | 义 | 可选依赖用在了 `during` 以外 |
 | X0452 | 义 | `during` 写错了位置（只能写成线的成员，或者直接写在织入体、`during` 体里），或者同一条依赖路径写了两个 `during`、路径里同一个键出现两次（[grammar.md](grammar.md) 6.3） |
@@ -184,6 +185,6 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X1013 | 中 | 不支持的 XIR 版本 |
 | X1014 | 中 | 测试用的宿主操作（`host.weave` 等，xir.md 14.2）写在了测试单元以外 |
 | X1015 | 中 | XIR 的 `remote` 接口有误：有 `act` 或 `uses pay` 的成员，用到了 `Preview`，或者用到的类型太多（remote.md 第 7 节） |
-| X1101 | 降 | 这种写法通过了检查，但降级到 XIR 还不支持（还没写的标准库模块的函数、`reweave` 换别的线等，见 xir.md 12.5）。只出现在 `x lower` 里 |
+| X1101 | 降 | 这种写法通过了检查，但降级到 XIR 还不支持（还没写的标准库模块的函数、`reweave` 的 `retire`、`insert` 等，见 xir.md 12.5）。只出现在 `x lower` 里 |
 | X1102 | 降 | 两个模块的全名按 xir.md 3.4 转写后相同（例如单文件模块 `a-b` 和 `a_2d_b`），XIR 里的名字会重复；一个单元也不生成。出现在 `x lower`、`x build` 里 |
 | X1103 | 降 | `migrate` 的来源类型和 `keep` 现在的类型结构相同（名字不同），或者同一个 `keep` 有两个来源结构相同的 `migrate`（xir.md 6.3） |

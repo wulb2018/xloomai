@@ -7,6 +7,9 @@ macro_rules! keywords {
         pub enum Kw { $($v),* }
 
         impl Kw {
+            /// 全部关键字的写法。
+            pub const ALL: &'static [&'static str] = &[$($s),*];
+
             pub fn from_str(s: &str) -> Option<Kw> {
                 match s { $($s => Some(Kw::$v),)* _ => None }
             }

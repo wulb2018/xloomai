@@ -1,0 +1,39 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "X 包清单",
+    "scopeName": "source.x-pack",
+    "patterns": [
+        { "name": "comment.line.documentation.x-pack", "match": "^\\s*///(?!/).*$" },
+        { "name": "comment.line.double-slash.x-pack", "match": "//.*$" },
+        {
+            "match": "^\\s*(pack|depend)\\s+([a-z_][a-z0-9_]*)",
+            "captures": {
+                "1": { "name": "keyword.control.x-pack" },
+                "2": { "name": "entity.name.namespace.x-pack" }
+            }
+        },
+        {
+            "match": "^\\s*(allow)\\s+(net)\\b",
+            "captures": {
+                "1": { "name": "keyword.control.x-pack" },
+                "2": { "name": "support.constant.x-pack" }
+            }
+        },
+        { "name": "keyword.control.x-pack", "match": "^\\s*listen\\b" },
+        { "name": "keyword.other.x-pack", "match": "\\b(from|git|path|tag|rev|branch|for|to)\\b" },
+        {
+            "match": "(@)\\s*([0-9]+(?:\\.[0-9]+)*)",
+            "captures": {
+                "1": { "name": "punctuation.definition.version.x-pack" },
+                "2": { "name": "constant.numeric.version.x-pack" }
+            }
+        },
+        { "name": "entity.name.type.x-pack", "match": "\\b[A-Z][A-Za-z0-9]*\\b" },
+        {
+            "name": "string.quoted.double.x-pack",
+            "begin": "\"",
+            "end": "\"|$",
+            "patterns": [{ "name": "constant.character.escape.x-pack", "match": "\\\\." }]
+        }
+    ]
+}
