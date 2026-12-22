@@ -1,6 +1,6 @@
 # 内置方法和标准库
 
-目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.json` · 12 常见任务的写法
+目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 常见任务的写法
 
 `std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`。`std.fs`（`Folder` `Entry` `FsErr` `join`）、`std.process`（`Program` `Call` `Output` `ProcessErr`）现在还用不了，见 `SKILL.md` 第 7 节。这里没列出的函数就是没有，不要猜名字。
 
@@ -76,7 +76,7 @@
 |---|---|
 | `const b: I64 = widen(a)` | 换成更大的类型，一定装得下。目标类型写在变量上。`I64` 不能 `widen` 成 `F64` |
 | `narrow[U8](x)` | 换成任意数字类型，得到 `Result[U8, RangeErr]`。`I64` 换 `F64` 用 `narrow[F64](x)` |
-| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数取整，得到 `Result[I64, RangeErr]` |
+| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数换成整数，得到 `Result[I64, RangeErr]`。要保留几位小数，用 `text.fixed`（得到文字）或 `math.round_to`（得到小数） |
 
 ```x
 fn average(xs: List[I64]) -> F64 {
@@ -91,22 +91,13 @@ fn average(xs: List[I64]) -> F64 {
     const n = narrow[F64](xs.len()).unwrap_or(1.0)
     return sum / n
 }
-
-/// 保留两位小数，得到文字。
-fn two_places(x: F64) -> String {
-    const cents: I64 = round(x * 100.0).unwrap_or(0)
-    const rest = cents % 100
-    const zero = match rest < 10 {
-        true => "0"
-        false => ""
-    }
-    return "\{cents / 100}.\{zero}\{rest}"
-}
 ```
 
 ## 7　`std.math`
 
 常量 `pi`、`e`。都是 `F64`：`sqrt(x)`、`pow(base, power)`、`exp(x)`、`ln(x)`、`log10(x)`、`sin(x)`、`cos(x)`、`tan(x)`、`atan2(y, x)`、`abs(x)`。任何能比大小的类型：`min(a, b)`、`max(a, b)`、`clamp(x, lo, hi)`。整数没有 `abs`，自己写 `if`。
+
+按位数取整，结果还是小数：`round_to(x, digits)` 四舍五入，`floor_to`、`ceil_to`、`trunc_to` 往小取、往大取、去掉后面的部分。`math.round_to(x: 1.005, digits: 2)` 是 `1.01`；`digits` 是 0 就是取整，-2 是整百。
 
 ## 8　`std.text`
 
@@ -122,6 +113,9 @@ fn two_places(x: F64) -> String {
 | `code(c: Char)`、`from_code(n: U32)` | `U32`、`Option[Char]` |
 | `parse_int(s: String)`、`parse_float(s: String)` | `Result[I64, NumErr]`、`Result[F64, NumErr]`，前后不能有空格，先 `trim()` |
 | `decode(b: Bytes)`、`decode_lossy(b: Bytes)` | `Option[String]`、`String` |
+| `fixed(x: F64, digits: I64)` | `String`，固定位数的小数，四舍五入：`12.5` 两位是 `"12.50"` |
+| `thousands(s: String)` | `String`，加千分位的逗号：`thousands("\{n}")`、`thousands(text.fixed(x: price, digits: 2))` |
+| `pad_left(s: String, width: I64, fill: Char)`、`pad_right` | `String`，补到 `width` 个字符：`pad_left(s: "7", width: 2, fill: '0')` 是 `"07"` |
 
 `NumErr` 的分支：`empty`、`invalid`、`out_of_range`。
 
@@ -139,9 +133,31 @@ fn two_places(x: F64) -> String {
 | `monotonic()` | `Duration`，只用来量间隔 |
 | `from_ns(ns: I64)`、`to_ns(d: Duration)` | `Duration`、`I64` |
 
-没有日期、时区、格式化。一天里的时刻自己算，见第 12 节。`Duration` 之间能加减和比较，不能乘除：要乘，先 `to_ns` 再 `from_ns`。
+几月几日几点用 `std.date`。`Duration` 之间能加减和比较，不能乘除：要乘，先 `to_ns` 再 `from_ns`。
 
-## 11　`std.json`
+## 11　`std.date`
+
+日期、星期、时区。`time.Instant` 是时刻，`date.DateTime` 是某个时区的年月日时分秒，字段是 `year`、`month`、`day`、`hour`、`minute`、`second`、`ns`。写了 `use std.date` 就不能再有叫 `date` 的变量，常写成 `use std.date as cal`。
+
+时区 `Zone`：`date.Zone.local` 是这台电脑的（测试里固定是 UTC），`date.Zone.utc`，`date.Zone.fixed(minutes: 480)` 是北京时间。
+
+| 函数 | 结果 |
+|---|---|
+| `now(zone: Zone)`、`from_instant(t: time.Instant, zone: Zone)` | `DateTime` |
+| `of(year: I64, month: I64, day: I64)` | `Option[DateTime]`，没有这一天时是 `none` |
+| `parse(s: String)` | `Result[DateTime, DateErr]`，读 `2026-12-23`、`2026-12-23 09:05`，前后不能有空格 |
+| `parse_as(s: String, pattern: String)` | 同上，按格式读：`parse_as(s: "2026/1/5", pattern: "YYYY/M/D")` |
+| `parse_instant(s: String, zone: Zone)` | `Result[time.Instant, DateErr]`，读接口常用的 `2026-12-23T01:05:00Z`；没有写时区的按 `zone` 算 |
+| `iso(t: time.Instant, zone: Zone)` | `String`，`2026-12-23T09:05:00+08:00` |
+| `days_in_month(year: I64, month: I64)` | `I64` |
+
+`DateTime` 的方法：`format(pattern)`、`weekday()`（1 是星期一，7 是星期日）、`add_days(days)`、`add_months(months)`、`add(by: Duration)`（往前写 `0s - 1h`）、`days_until(other)`、`is_before(other)`、`at(hour, minute, second)`（同一天的另一个时刻，`Option`）、`to_instant(zone)`（`Option[time.Instant]`）。`DateTime` 不能用 `<` 比，能用 `==`。
+
+格式：`YYYY` `YY` `MM` `M` `DD` `D` `HH` `H` `mm` `m` `ss` `s` `SSS`（毫秒），大小写不能错：月是大写的 `MM`，分是小写的 `mm`，没有 `yyyy`、`dd`、`hh`。别的英文字母放在方括号里：`"[at] HH:mm"`；汉字和标点直接写。写错了会断线，所以格式写成固定的文字，不要用用户输入的。
+
+`DateErr` 的分支：`syntax(column, reason)`、`not_real`（没有这一天，例如 2 月 30 日）、`out_of_range`。
+
+## 12　`std.json`
 
 直接解码成自己的类型，范围和长度限制一起检查。能用 `decode` 就不要手工解析。
 
@@ -181,11 +197,14 @@ fn first_reply(input: String) -> Result[String, json.JsonErr] {
 }
 ```
 
-## 12　常见任务的写法
+## 13　常见任务的写法
 
 ```x
+use std.date
 use std.text
 use std.time
+
+const clock: String = "M月D日 HH:mm"
 
 record Score {
     name: String
@@ -237,26 +256,26 @@ fn shorten(s: String, n: I64) -> String {
     return "\{head}…"
 }
 
-/// 两位数，前面补零。
-fn two(n: I64) -> String {
-    return match n < 10 {
-        true => "0\{n}"
-        false => "\{n}"
+/// 给用户看的时间，例如“12月23日 09:05 星期三”。
+fn shown(at: time.Instant) -> String {
+    const d = date.from_instant(t: at, zone: date.Zone.local)
+    const names = ["一", "二", "三", "四", "五", "六", "日"]
+    return "\{d.format(clock)} 星期\{names[d.weekday() - 1]}"
+}
+
+/// 金额，例如“¥1,234.50”。
+fn money(x: F64) -> String {
+    return "¥\{text.thousands(text.fixed(x: x, digits: 2))}"
+}
+
+/// 离下一次几点整还有多久，按这台电脑的时区。
+fn until_hour(hour: I64) -> Option[Duration] {
+    const here = date.now(date.Zone.local)
+    var next = here.at(hour: hour, minute: 0, second: 0)?
+    if not here.is_before(next) {
+        set next = next.add_days(1)
     }
-}
-
-/// 北京时间的“时:分”。UTC 加 8 小时，再对一天取余。
-fn clock_text(at: time.Instant) -> String {
-    const minutes = (time.unix_ms(at) / 60_000) + (8 * 60)
-    const today = minutes % (24 * 60)
-    return "\{two(today / 60)}:\{two(today % 60)}"
-}
-
-/// 离下一个北京时间几点整还有多久。
-fn until_hour(at: time.Instant, hour: I64) -> Duration {
-    const day_ms = 24 * 3_600_000
-    const now_ms = (time.unix_ms(at) + (8 * 3_600_000)) % day_ms
-    const left = ((hour * 3_600_000) + day_ms - now_ms) % day_ms
-    return time.from_ns(left * 1_000_000)
+    const at = next.to_instant(date.Zone.local)?
+    return some(time.from_ns(at.unix_ns - time.now().unix_ns))
 }
 ```

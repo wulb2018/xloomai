@@ -1,8 +1,8 @@
 # X 的标准库
 
-版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`；2026-12-23 增加第 11 节 `std.fs`、`std.process`，排期 T5）。
+版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`；2026-12-23 增加第 11 节 `std.fs`、`std.process`，排期 T5；同日增加第 12 节 `std.date`，补充 `std.math`、`std.text`，排期 T6）。
 
-本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–11 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
+本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–12 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
 ## 1　标准库是怎样写成的
 
@@ -21,7 +21,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 `native` 是上下文词（grammar.md 2.4），只在 `fn` 前面有这个意思。原生函数只能写在标准库里，不能有泛型参数（`std.json` 的例外，见第 9 节），不能写 `uses`，否则报 `X0164`；写了函数体报 `X0020`。原生函数由标准库的原生部分实现（第 2 节）。
 
-已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）。
+已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）、`std.date`（第 12 节）。
 
 每个模块都写成了。
 
@@ -54,6 +54,7 @@ v0.1 要原生部分提供的函数：
 | `@native.time_mono_ns` | `(ptr) -> (i64)` | 单调时钟的纳秒数，不往回走。只用于 `xir 0.1` |
 | `@native.text_decode_lossy` | `(ptr, ptr, ptr) -> ()` | 结果槽、`Bytes`：按 UTF-8 解码成 `String`，每一段不合法的字节换成一个 U+FFFD（N1） |
 | `@native.text_utf8_ok` | `(ptr, ptr) -> (i8)` | `Bytes` 是合法的 UTF-8 时为 1（N1） |
+| `@native.date_offset_at` | `(ptr, i64) -> (i64)` | 从 1970-01-01 00:00:00 UTC 起的秒数：那时本机的时间比 UTC 早多少秒。问不到时是 0；`x test` 的测试宿主总是给 0（T6） |
 
 ## 3　`std.math`
 
@@ -67,6 +68,10 @@ v0.1 要原生部分提供的函数：
 | `abs(x: F64) -> F64` | 绝对值 |
 | `min[T: Order](a: T, b: T) -> T`、`max[T: Order](a: T, b: T) -> T` | 较小、较大的一个；相等时是 `a` |
 | `clamp[T: Order](x: T, lo: T, hi: T) -> T` | 限制在 `lo` 到 `hi` 之间；`lo` 大于 `hi` 时断线 |
+| `round_to(x: F64, digits: I64) -> F64` | 四舍五入到小数点后 `digits` 位；0 是取整，负数是取整到十位、百位…… |
+| `floor_to`、`ceil_to`、`trunc_to`（`x: F64, digits: I64`）`-> F64` | 往小取、往大取、去掉后面的部分 |
+
+这四个的结果还是小数，按 `x` 写进插值的样子（最短的十进制写法）取整，所以 `round_to(x: 1.005, digits: 2)` 是 `1.01`，不受二进制误差影响；`nan`、`inf` 原样返回。小数换成整数用预置的 `round`、`floor`、`ceil`、`trunc`，放不下时返回 `err(RangeErr)`（types.md 第 4 节）。
 
 参数有两个及以上时调用要写名字（grammar.md 6.5）：`math.pow(base: 2.0, power: 10.0)`、`math.max(a: x, b: 0)`。
 
@@ -90,6 +95,9 @@ v0.1 要原生部分提供的函数：
 | `decode(b: Bytes) -> Option[String]` | 按 UTF-8 解码；不合法时是 `none` |
 | `decode_lossy(b: Bytes) -> String` | 按 UTF-8 解码，每一段不合法的字节换成一个 U+FFFD |
 | `parse_float(s: String) -> Result[F64, NumErr]` | `[+-]` 加上 `数字+ [. 数字+] [(e\|E) [+-] 数字+]`，或者 `inf`、`+inf`、`-inf`、`nan`（只认小写；`+nan`、`-nan` 不接受）；太大的数是正负无穷，不算错误 |
+| `fixed(x: F64, digits: I64) -> String` | 按固定的位数写出，规则和 `math.round_to` 一样：`fixed(x: 12.5, digits: 2)` 是 `12.50`。从不用指数写法；结果是 0 时不带负号 |
+| `thousands(s: String) -> String` | 给数字的写法加千分位的逗号：`-1234567.5` → `-1,234,567.5`。只看开头的整数部分 |
+| `pad_left(s: String, width: I64, fill: Char) -> String`、`pad_right` | 在左边、右边补到 `width` 个字符；已经够长时原样返回 |
 
 ## 5　`std.collections`
 
@@ -229,3 +237,69 @@ pub fn load(text: String) -> Result[Config, json.JsonErr] {
 ## 11　`std.fs` 与 `std.process`
 
 读写用户放行的文件夹、运行用户放行的程序：接口 `fs.Folder@1`、`process.Program@1` 和它们用到的类型，见 [fs.md](fs.md)。都由宿主提供，没有原生函数。
+
+## 12　`std.date`
+
+日期、星期和时区。时刻是 `time.Instant`，`date.DateTime` 是墙上的钟看到的年月日时分秒，两者靠时区互相换。
+
+```x
+use std.date
+use std.time
+
+/// 给用户看的时间，例如“12月23日 09:05”。
+pub fn shown(t: time.Instant) -> String {
+    return date.from_instant(t: t, zone: date.Zone.local).format("M月D日 HH:mm")
+}
+
+/// 离截止日期还有几天。
+pub fn days_left(deadline: String) -> Result[I64, date.DateErr] {
+    return ok(date.now(date.Zone.local).days_until(date.parse(deadline)?))
+}
+```
+
+### 12.1　声明
+
+| 声明 | 说明 |
+|---|---|
+| `choice Zone { local, utc, fixed(minutes: I64 in -1439..=1439) }` | 时区。`local` 是这台电脑的；`fixed` 是比 UTC 早多少分钟，北京时间是 480 |
+| `record DateTime` | 字段 `year`、`month`、`day`、`hour`、`minute`、`second`、`ns`，除 `year` 以外都有范围限制 |
+| `choice DateErr { syntax(column: I64, reason: String), not_real, out_of_range }` | 写法不对；没有这一天或这个时刻；超出 `Instant` 的范围 |
+| `of(year: I64, month: I64, day: I64) -> Option[DateTime]` | 这一天的 0 点；没有这一天时是 `none` |
+| `now(zone: Zone) -> DateTime`、`from_instant(t: time.Instant, zone: Zone) -> DateTime` | 现在、一个时刻在 `zone` 的日期和时间 |
+| `days_in_month(year: I64, month: I64) -> I64` | 这个月有几天 |
+| `parse(s: String) -> Result[DateTime, DateErr]` | 读 `2026-12-23`、`2026-12-23 09:05`、`2026-12-23T09:05:30.25`；带时区的报 `syntax` |
+| `parse_as(s: String, pattern: String) -> Result[DateTime, DateErr]` | 按格式读。没有写到的部分：年是 2000，月、日是 1，时分秒是 0 |
+| `parse_instant(s: String, zone: Zone) -> Result[time.Instant, DateErr]` | 读 ISO 8601 的时刻；没有写时区的按 `zone` 算 |
+| `iso(t: time.Instant, zone: Zone) -> String` | 按 ISO 8601 写出：`2026-12-23T09:05:00+08:00`，UTC 写成 `Z` |
+
+`DateTime` 的方法：
+
+| 方法 | 说明 |
+|---|---|
+| `format(pattern: String) -> String` | 按格式写出 |
+| `at(hour: I64, minute: I64, second: I64) -> Option[DateTime]` | 同一天的另一个时刻 |
+| `weekday() -> I64` | 1 是星期一，7 是星期日 |
+| `add_days(days: I64)`、`add_months(months: I64)`、`add(by: Duration)` `-> DateTime` | 往后数，负数是往前。加月时，那个月没有这一天就取最后一天 |
+| `days_until(other: DateTime) -> I64` | 到 `other` 那天还有几天，不看时分秒 |
+| `is_before(other: DateTime) -> Bool` | 是不是更早 |
+| `to_instant(zone: Zone) -> Option[time.Instant]` | 在 `zone` 是哪个时刻；超出 `Instant` 的范围（大约 1677 年到 2262 年）时是 `none` |
+
+### 12.2　格式
+
+| 写法 | 含义 |
+|---|---|
+| `YYYY`、`YY` | 四位的年、年的后两位（读入时是 2000 年以后） |
+| `MM` `DD` `HH` `mm` `ss` | 两位的月、日、时（24 小时）、分、秒，不够两位补零；读入时正好两位 |
+| `M` `D` `H` `m` `s` | 同上，不补零；读入时一位或两位 |
+| `SSS` | 毫秒，三位 |
+| `[文字]` | 原样的文字，里面可以有字母 |
+
+`T`、标点、空格、汉字原样写出。别的英文字母（例如 `yyyy`、`hh`）是程序写错了，断线并说明能用哪些。格式要写成固定的文字，不要用用户输入的内容。
+
+### 12.3　时区
+
+- `local` 的规则由系统给，夏令时也算进去。每次都问系统，用户改了时区，下一次就用新的。很多年以前的规则，Windows 知道的比 Linux 少，结果可能不同。
+- 夏令时开始时跳过去的那一段（例如 2:00 到 3:00 之间），`to_instant` 往后推一样长；结束时重复的那一段，取前一次。
+- `add_days`、`add_months`、`add` 只算日历，不管夏令时。要量真正过了多久，用 `Instant` 的 `unix_ns` 相减。
+- **测试里 `local` 固定是 UTC**，时钟从 2000-01-01 开始，每次结果一样。要测别的时区，把 `Zone` 做成参数，传 `fixed`。
+- 没有时区的名字（`Asia/Shanghai`），也没有闰秒：第 60 秒是 `not_real`。

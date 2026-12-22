@@ -1,5 +1,7 @@
 // 标准库 std.math：数学函数（spec/std.md 第 3 节）。
 
+use std.text as txt
+
 /// 圆周率 π。
 pub const pi: F64 = 3.141592653589793
 
@@ -64,4 +66,41 @@ pub fn clamp[T: Order](x: T, lo: T, hi: T) -> T {
         return hi
     }
     return x
+}
+
+/// 四舍五入到小数点后 `digits` 位，结果还是小数。`digits` 是 0 时取整，是负数时取整到十位、百位……
+/// 和 `text.fixed` 的规则一样：`1.005` 取两位是 `1.01`。要整数，用预置的 `round`。
+pub fn round_to(x: F64, digits: I64) -> F64 {
+    return txt.parse_float(txt.fixed(x: x, digits: digits)).unwrap_or(x)
+}
+
+/// 往小取到小数点后 `digits` 位：`-1.21` 取一位是 `-1.3`。
+pub fn floor_to(x: F64, digits: I64) -> F64 {
+    const near = round_to(x: x, digits: digits)
+    if near > x {
+        return round_to(x: near - unit(digits), digits: digits)
+    }
+    return near
+}
+
+/// 往大取到小数点后 `digits` 位：`1.21` 取一位是 `1.3`。
+pub fn ceil_to(x: F64, digits: I64) -> F64 {
+    const near = round_to(x: x, digits: digits)
+    if near < x {
+        return round_to(x: near + unit(digits), digits: digits)
+    }
+    return near
+}
+
+/// 去掉小数点后第 `digits` 位以后的部分：`1.29` 取一位是 `1.2`，`-1.29` 是 `-1.2`。
+pub fn trunc_to(x: F64, digits: I64) -> F64 {
+    if x < 0.0 {
+        return ceil_to(x: x, digits: digits)
+    }
+    return floor_to(x: x, digits: digits)
+}
+
+/// 小数点后第 `digits` 位上的 1。
+fn unit(digits: I64) -> F64 {
+    return txt.parse_float("1e\{-digits}").unwrap_or(0.0)
 }
