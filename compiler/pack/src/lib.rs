@@ -254,7 +254,17 @@ pub fn resolve(input: &Path, options: Options) -> Result<Resolution> {
             .truncate(false)
             .write(true)
             .open(cache.join("resolve.lock"))?;
-        file.try_lock().context("同一根包正在解析依赖")?;
+        // 同一个包可能同时在编译和测试。等前一个做完，下载可能很久，所以说一声。
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                eprintln!("等待另一个程序解析 {} 的依赖", root.display());
+                file.lock().context("等待依赖解析的锁失败")?;
+            }
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(e).context("无法锁住依赖解析");
+            }
+        }
         Some(file)
     };
     let (old, text) = Lock::read(&lock_path).context("读取 x.lock 失败")?;
