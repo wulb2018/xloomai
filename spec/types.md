@@ -636,7 +636,7 @@ strand Counter @2 {
 | `find(part: Bytes)` | `Option[I64]`：第一次出现的位置；找空的一段是 0 |
 | `list()` | `List[U8]` |
 
-拼很长的结果时，先 `push` 进 `List[U8]`，最后 `Bytes.of`；在循环里 `Bytes.join` 每次都要整段复制。和文字互相转换用 `s.bytes()`、`text.decode`、`text.decode_lossy`（[std.md](std.md)）。
+拼很长的结果时，先 `push` 进 `List[U8]`，最后 `Bytes.of`；在循环里 `Bytes.join` 每次都要整段复制。和文字互相转换用文字的 `bytes()`，以及 `text.decode`、`text.decode_lossy`（[std.md](std.md)）。
 
 **`Option[T]`**：`is_some()`、`is_none()` → `Bool`；`unwrap_or(default: T)` → `T`。
 
