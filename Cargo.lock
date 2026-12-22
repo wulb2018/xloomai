@@ -1100,6 +1100,7 @@ dependencies = [
  "x_link",
  "x_lower",
  "x_membrane",
+ "x_mic",
  "x_pack",
  "x_remote",
  "x_runtime",
