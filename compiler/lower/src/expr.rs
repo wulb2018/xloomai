@@ -920,6 +920,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if !self.cx.v2 {
             return self.unsupported(pos, "xir 0.1 里用 `reweave` 换线", ty);
         }
+        // 会等待的函数还有一个普通版本，给不是状态机的代码调用。那些地方都不能换别的线（X0442，types.md 8.7），
+        // 所以执行不到这里；宿主操作也没有阻塞的写法（xir.md 7.7）。
+        if self.stepping.is_none() {
+            self.fail_text("换别的线只能在状态机里做");
+            return self.dummy(ty);
+        }
         let Some(job) = self.upgrade_fn("outcome") else { return self.dummy(ty) };
         let (sig, _) = self.cx.job_sig(&job);
         let Some(reply) = sig.params.first().map(|(_, t)| t.clone()) else { return self.dummy(ty) };
