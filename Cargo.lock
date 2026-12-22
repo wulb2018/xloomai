@@ -1096,6 +1096,7 @@ dependencies = [
  "x_codegen",
  "x_execution",
  "x_fmt",
+ "x_keys",
  "x_link",
  "x_lower",
  "x_membrane",
