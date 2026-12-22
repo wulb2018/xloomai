@@ -293,6 +293,16 @@ struct Staged {
     new: Option<Prepared>,
 }
 
+/// 线现在能不能用，见 [`Runtime::health`]。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Health {
+    Active,
+    /// 正在激活、停下或者换版本，过一会儿再看。
+    Busy,
+    /// 出了故障、没能激活或者缺少依赖，换上新版本或者补上依赖以前不会好。
+    Down(String),
+}
+
 /// 事务里的一项变更。
 pub enum Change<'a> {
     Insert(&'a Path),
@@ -1073,8 +1083,11 @@ impl Runtime {
                 }
             }
             inner.replacing.clear();
-            let limit =
-                matches!(origin, manage::Origin::Managed(_)).then_some(inner.manage.limit());
+            let limit = matches!(
+                origin,
+                manage::Origin::Managed(_) | manage::Origin::Update(_)
+            )
+            .then_some(inner.manage.limit());
             inner.txns.push(Txn {
                 members: members.clone(),
                 fallbacks,
@@ -1131,9 +1144,15 @@ impl Runtime {
                             name: "x_runtime".into(),
                             msg: format!("旧配置无法重新装配：{msg}"),
                         });
-                        if let manage::Origin::Managed(order) = &t.origin {
-                            let msg = format!("旧版本无法重新装配：{msg}");
-                            order.finish(&mut inner, &[], Err(swap::Refusal::Failed(msg)));
+                        let msg = format!("旧版本无法重新装配：{msg}");
+                        match &t.origin {
+                            manage::Origin::Managed(order) => {
+                                order.finish(&mut inner, &[], Err(swap::Refusal::Failed(msg)))
+                            }
+                            manage::Origin::Update(outcome) => {
+                                let _ = outcome.set(Err(msg));
+                            }
+                            _ => {}
                         }
                         inner.close_old(t);
                         return true;
@@ -1163,9 +1182,16 @@ impl Runtime {
                             });
                         }
                     }
-                    if let manage::Origin::Managed(order) = t.origin {
-                        let ids = order.targets().map(|id| now[&id]).collect();
-                        inner.restore(order, ids, t.reason.unwrap_or_default(), &self.wakeups);
+                    let reason = t.reason.unwrap_or_default();
+                    match t.origin {
+                        manage::Origin::Managed(order) => {
+                            let ids = order.targets().map(|id| now[&id]).collect();
+                            inner.restore(order, ids, reason, &self.wakeups);
+                        }
+                        manage::Origin::Update(outcome) => {
+                            let _ = outcome.set(Err(reason));
+                        }
+                        _ => {}
                     }
                     return true;
                 }
@@ -1199,7 +1225,7 @@ impl Runtime {
                 inner.events.push(Event::Committed {
                     members: members.clone(),
                 });
-                if !matches!(origin, manage::Origin::Host) {
+                if !matches!(origin, manage::Origin::Host | manage::Origin::Update(_)) {
                     inner.remember(&members);
                 }
                 match origin {
@@ -1215,6 +1241,9 @@ impl Runtime {
                         });
                     }
                     manage::Origin::Managed(order) => order.finish(&mut inner, &members, Ok(())),
+                    manage::Origin::Update(outcome) => {
+                        let _ = outcome.set(Ok(members));
+                    }
                 }
                 changed = true;
             } else if any_loading && !failed && !late {
@@ -1767,6 +1796,43 @@ impl Runtime {
 
     pub fn state(&self, id: StrandId) -> Option<State> {
         self.st().strands.get(&id).map(|f| f.state)
+    }
+
+    pub fn strand_name(&self, id: StrandId) -> Option<String> {
+        self.st().strands.get(&id).map(|f| f.name.clone())
+    }
+
+    /// 线现在能不能用。`id` 可以是它以前的任何一个编号，已经拆出时为空。
+    pub fn health(&self, id: StrandId) -> Option<Health> {
+        let st = self.st();
+        if st.in_transit(id) || st.txns.iter().any(|t| t.members.contains(&id)) {
+            return Some(Health::Busy);
+        }
+        let (id, f) = st
+            .strands
+            .iter()
+            .find(|(now, f)| **now == id || f.lineage.former.contains(&id))?;
+        if st.txns.iter().any(|t| t.members.contains(id)) {
+            return Some(Health::Busy);
+        }
+        Some(match f.state {
+            State::Active if f.faulted.is_none() && !f.retired => Health::Active,
+            State::Failed => Health::Down(f.cause.clone().unwrap_or_else(|| "没有激活".into())),
+            State::Inactive => {
+                let missing = st.missing(*id);
+                // 提供方可能马上就好。
+                let coming = !st.txns.is_empty()
+                    || st.strands.values().any(|f| {
+                        matches!(f.state, State::Loading | State::Unloading) || f.faulted.is_some()
+                    });
+                if missing.is_empty() || coming {
+                    Health::Busy
+                } else {
+                    Health::Down(format!("缺少依赖 {}", missing.join("、")))
+                }
+            }
+            _ => Health::Busy,
+        })
     }
 
     /// 线头部的依赖与提供，连同接口和指纹，例如

@@ -1,6 +1,7 @@
 //! 主控线替换别的线。线内的请求在这里检查、等人同意、排队，由编排线程执行，做完才把结果交回去。
 use super::*;
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 use std::task::Waker;
 use swap::Refusal;
 use tokio::sync::oneshot;
@@ -157,10 +158,15 @@ impl Drop for Ticket {
     }
 }
 
+/// [`Runtime::update`] 的结果，事务做完才有。
+pub(super) type Outcome = Arc<OnceLock<Result<Vec<StrandId>, String>>>;
+
 /// 事务是谁发起的，决定结果告诉谁。
 #[derive(Clone)]
 pub(super) enum Origin {
     Host,
+    /// 宿主按名字换新版本，要知道结果和原因。
+    Update(Outcome),
     /// 线换掉自己。
     Own,
     Managed(Arc<Order>),
@@ -564,6 +570,59 @@ impl Runtime {
     /// 主控线换上的新版本超过这么久没有激活就退回，默认 30 秒。
     pub fn set_replace_timeout(&mut self, limit: Duration) {
         self.st().manage.limit = limit;
+    }
+
+    /// 换成新版本，按线的全名对应，要么都换要么都不换。没有同名的线就织入，别的线保持原样。
+    /// 等到换完或者退回才返回，成功时是各镜像的新编号。新版本超过 [`Runtime::set_replace_timeout`] 没有激活就退回。
+    pub fn update(&self, images: &[PathBuf]) -> Result<Vec<StrandId>, String> {
+        let outcome = Outcome::default();
+        let unsettled = |st: &Inner| {
+            let mine = |t: &Txn| matches!(&t.origin, Origin::Update(o) if Arc::ptr_eq(o, &outcome));
+            outcome.get().is_none() && st.txns.iter().any(mine)
+        };
+        {
+            // 先等 HTTP 请求做完，再替换端口后面的线。
+            let _route = self.gateway.drain();
+            let _orch = self.orch.lock();
+            let mut staged = Vec::with_capacity(images.len());
+            let mut removed = HashSet::new();
+            let mut names = HashSet::new();
+            for image in images {
+                let new = self.images.prepare(image, Arc::default())?;
+                let name = &new.header.name;
+                if !names.insert(name.clone()) {
+                    return Err(format!("有两个镜像都是线 {name}"));
+                }
+                let st = self.st();
+                let mut same = st
+                    .strands
+                    .iter()
+                    .filter(|(_, f)| f.name == *name && !f.retired)
+                    .map(|(id, _)| *id);
+                let old = same.next();
+                if same.next().is_some() {
+                    return Err(format!("有几根线都叫 {name}，不知道换哪一根"));
+                }
+                let native = old.and_then(|id| st.strands[&id].plan.native.as_ref());
+                if native.is_some_and(|m| m.proxy.is_some()) {
+                    return Err(format!("{name} 是远程代理，不能替换"));
+                }
+                removed.extend(old);
+                staged.push(Staged {
+                    old,
+                    new: Some(new),
+                });
+            }
+            let applied = self.apply(staged, removed, Origin::Update(outcome.clone()));
+            if let (Err(e), None, false) = (applied, outcome.get(), unsettled(&self.st())) {
+                return Err(e);
+            }
+        }
+        while !self.run_until(Duration::from_secs(1), |rt| !unsettled(&rt.st())) {}
+        match outcome.get() {
+            Some(result) => result.clone(),
+            None => Err("宿主正在拆出全部线".into()),
+        }
     }
 
     /// 执行排队的替换。调用方没有持有编排锁。返回还有没有请求要等下一次推进。

@@ -199,7 +199,7 @@ pub(super) fn request(
 
 impl Inner {
     /// 这个编号的线是否正在换，暂时不在表里。
-    fn in_transit(&self, id: StrandId) -> bool {
+    pub(super) fn in_transit(&self, id: StrandId) -> bool {
         self.replacing.contains(&id)
             || self.txns.iter().any(|t| {
                 t.members.contains(&id)

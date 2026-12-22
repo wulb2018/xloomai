@@ -1576,6 +1576,8 @@ name = "xhost"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "serde",
+ "serde_json",
  "x_agent",
  "x_keys",
  "x_runtime",
