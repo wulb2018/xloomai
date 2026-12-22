@@ -135,6 +135,11 @@ pub enum Event {
         key: String,
         reason: String,
     },
+    /// 数据没能存盘。线照常运行，过一会儿再试，原因变了才再报告。
+    Unsaved {
+        name: String,
+        reason: String,
+    },
     /// 线代码出故障（panic / 硬件异常）。`name` 是出错指令所在的线。
     Fault {
         id: StrandId,
@@ -200,6 +205,8 @@ struct Give {
 struct Strand {
     exports: v5::remote::Exports,
     keeps: v5::keep::Handoff,
+    /// 数据可以存盘。新版本要等换线提交以后。
+    lasting: bool,
     lineage: swap::Lineage,
     swap: swap::Slot,
     /// 最近一次激活失败的原因。
@@ -243,6 +250,7 @@ struct Inner {
     reweave_from: Vec<PathBuf>,
     manage: manage::Manager,
     versions: Option<versions::Versions>,
+    store: Option<Arc<v5::keep::Store>>,
     /// 换线过程中已经拆下旧版本、还没装上新版本的编号。
     replacing: Vec<StrandId>,
     /// 已换下、但宿主还拿着调用结果的旧镜像。
@@ -704,6 +712,7 @@ impl Header {
 ///   所以并行执行等价于某个串行顺序；
 /// - 工具调用、草稿提交、唤醒本来就可以来自任何线程。
 pub struct Runtime {
+    saver: Option<v5::keep::Saver>,
     gateway: v5::net::Gateway,
     clock: x_execution::scheduler::Clock,
     images: Arc<Images>,
@@ -774,6 +783,7 @@ impl Runtime {
                 reweave_from: Vec::new(),
                 manage: Default::default(),
                 versions: None,
+                store: None,
                 replacing: Vec::new(),
                 leased: Vec::new(),
                 clock: clock.clone(),
@@ -787,6 +797,7 @@ impl Runtime {
         let tools = Arc::new(ToolTable::default());
         let runtime_no = wake::register(&wakeups);
         Ok(Runtime {
+            saver: None,
             gateway: Default::default(),
             clock,
             images,
@@ -876,6 +887,7 @@ impl Runtime {
             Strand {
                 exports,
                 keeps,
+                lasting: true,
                 lineage: Default::default(),
                 swap: Default::default(),
                 cause: None,
@@ -1016,7 +1028,7 @@ impl Runtime {
             inner.admit_set(&nodes, &removed).map_err(unaffected)?;
             for item in &staged {
                 if let (Some(old), Some(new)) = (item.old, &item.new) {
-                    v5::keep::check(&inner.strands[&old].plan, &new.plan).map_err(unaffected)?;
+                    v5::keep::check(&inner.strands[&old], &new.plan).map_err(unaffected)?;
                 }
             }
             // 2. 旧镜像按实例号保留至整批提交，回滚不依赖源文件仍在原路径。
@@ -1078,7 +1090,9 @@ impl Runtime {
                             new.lineage.former = old.lineage.former.clone();
                             new.lineage.former.extend(item.old);
                         }
-                        members.push(Self::install(&mut inner, new));
+                        let id = Self::install(&mut inner, new);
+                        inner.strands.get_mut(&id).unwrap().lasting = false;
+                        members.push(id);
                     }
                 }
             }
@@ -1222,6 +1236,9 @@ impl Runtime {
                 let origin = t.origin.clone();
                 let old = t.fallbacks.keys().next().copied();
                 let members = inner.close_old(t);
+                for id in &members {
+                    inner.strands.get_mut(id).unwrap().lasting = true;
+                }
                 inner.events.push(Event::Committed {
                     members: members.clone(),
                 });

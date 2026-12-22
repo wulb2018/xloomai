@@ -29,6 +29,7 @@ pub struct Options {
     pub serve: Option<BTreeMap<String, String>>,
     pub wait: Option<Duration>,
     pub draft_ttl: Option<Duration>,
+    pub saves: bool,
 }
 
 /// 标准输出，以及等人答复的替换请求。
@@ -151,6 +152,8 @@ struct Host<'r> {
     replacing: Mutex<()>,
     /// 换过几次版本，主线程据此重新看要不要监听。
     replaced: AtomicU64,
+    /// 写了 `--state`。
+    saves: bool,
 }
 
 impl<'r> Host<'r> {
@@ -213,6 +216,20 @@ impl<'r> Host<'r> {
                     true => Ok(ok(&Value::Null)),
                     false => Err("发起替换的线已经不等了".into()),
                 }
+            }
+            "save" => {
+                let to: Option<PathBuf> = match req.fields.contains_key("to") {
+                    true => Some(req.take("to", "目录")?),
+                    false => None,
+                };
+                req.done()?;
+                // 正在换的线等换完再存。
+                let _turn = self.replacing.lock().unwrap();
+                match to {
+                    Some(dir) => self.rt.save_copy(&dir, self.wait)?,
+                    None => self.rt.save(self.wait)?,
+                }
+                Ok(ok(&Value::Null))
             }
             "replace" => {
                 let images: Vec<PathBuf> = req.take("images", "镜像路径的数组")?;
@@ -299,6 +316,12 @@ impl<'r> Host<'r> {
             }
         }
         self.replaced.fetch_add(1, SeqCst);
+        drop(names);
+        // 回答成功时，新结构的数据已经在盘上。
+        if self.saves {
+            let saved = self.rt.save(self.wait);
+            saved.map_err(|e| format!("新版本已经换上，但是数据没有存好：{e}"))?;
+        }
         Ok(())
     }
 
@@ -340,6 +363,9 @@ impl<'r> Host<'r> {
                 } => self
                     .console
                     .fault(Some(name), &format!("不能用 key {key}：{reason}")),
+                Event::Unsaved { name, reason } => self
+                    .console
+                    .fault(Some(name), &format!("数据没能存盘：{reason}")),
                 _ => {}
             }
             log(&event);
@@ -378,6 +404,7 @@ fn log(event: &Event) {
         Event::KeyRefused {
             name, key, reason, ..
         } => format!("{name} 不能用 key {key}：{reason}"),
+        Event::Unsaved { name, reason } => format!("{name} 的数据没能存盘：{reason}"),
         Event::Replaced { upgrade, error } => {
             let names: Vec<_> = upgrade.members.iter().map(|m| m.name.as_str()).collect();
             let names = names.join("、");
@@ -432,6 +459,7 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
         drafts: Default::default(),
         replacing: Default::default(),
         replaced: Default::default(),
+        saves: options.saves,
     };
     let mut residents = vec![];
     let started = start(&host, &options, &mut residents);
@@ -494,8 +522,11 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
             rt.run_until(TICK, |_| console.stopping());
         }
         let guard = console.clone();
+        let host_rt = rt.clone();
         thread::spawn(move || {
             if unfinished.recv_timeout(STOP) == Err(mpsc::RecvTimeoutError::Timeout) {
+                // 死循环的那次调用不算，它以前的都存好。
+                let _ = host_rt.flush();
                 let reason = format!("{STOP:?} 内没有停下来，可能有工具在死循环，已经强行结束");
                 eprintln!("xhost：{reason}");
                 guard.stopped(Some(&reason));
@@ -513,10 +544,11 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
     });
     // 每个命令都回答过了。
     residents.clear();
+    let saved = rt.flush();
     drop(done);
     host.report_events();
-    console.stopped(None);
-    started
+    console.stopped(saved.as_ref().err().map(String::as_str));
+    started.and(saved)
 }
 
 /// 织入命令行里的镜像，启动常驻工具。

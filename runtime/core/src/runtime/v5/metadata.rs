@@ -37,6 +37,8 @@ pub(crate) struct Metadata {
     pub(crate) info: ImageInfo,
     pub(super) test: Option<testing::Program>,
     pub(super) keeps: Vec<keep::Field>,
+    /// 有 `keep` 时是整个类型表的原文，和数据一起存盘。
+    pub(super) keep_types: Arc<str>,
     pub(super) functions: HashMap<usize, (u32, usize, usize)>,
     pub(super) needs: Vec<String>,
     pub(super) bools: HashMap<String, Vec<usize>>,
@@ -506,6 +508,9 @@ impl Images {
                 }
             }
             keep::validate(&mut m, migrations)?;
+            if m.has_keeps() {
+                m.keep_types = m.info.types.as_str().into();
+            }
             for &(entry, apply) in m.tools.values() {
                 m.layout(entry, v6::ENTRY)?;
                 if apply != 0 {

@@ -1,7 +1,7 @@
 //! 由宿主提供的 `std.project.Project@1`。放行的线把宿主当作一直都在的提供方。
 use super::*;
 use crate::project::{Failure, Opened, Project, Stop as Halt};
-use remote::codec::Codec;
+use codec::Codec;
 use x_xir::wire::Decl;
 mod wire;
 

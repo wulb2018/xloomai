@@ -7,6 +7,7 @@ use x_execution::{Branch, Budget, GroupError};
 mod steps;
 use steps::{Chain, Stop, Waiting};
 use x_execution::scheduler;
+mod codec;
 pub(super) mod keep;
 mod memory;
 mod metadata;

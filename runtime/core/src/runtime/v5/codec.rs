@@ -1,13 +1,33 @@
-//! remote.md 4–6。为本端的类型表准备布局，下标可表示 List 间接递归。
-use super::super::{copy_out, guard, Heap};
+//! 值和字节之间的转换，按 remote.md 4–6 的编码，和内存布局无关。远程调用和 `keep` 存盘都用它。
+//! 为类型表准备布局，下标可表示 List 间接递归。
+use super::{copy_out, guard, Heap};
 use std::collections::{HashMap, HashSet};
 use x_xir::{
     wire::{Decl, MAX_BYTES, MAX_DEPTH, MAX_MEMORY},
     xtype::{self, Layout, Layouts, XType},
-    FieldLayout, TypeKind,
+    FieldLayout, TypeDecl, TypeKind,
 };
 
 type Res<T> = Result<T, String>;
+
+/// 一次转换最多用多少。
+#[derive(Clone, Copy)]
+struct Limits {
+    bytes: usize,
+    memory: usize,
+    depth: usize,
+}
+const REMOTE: Limits = Limits {
+    bytes: MAX_BYTES,
+    memory: MAX_MEMORY,
+    depth: MAX_DEPTH,
+};
+/// 自己的数据。长度用 32 位记，嵌套太深会用光栈，见 [`roomy`]。
+const STORED: Limits = Limits {
+    bytes: u32::MAX as usize,
+    memory: usize::MAX,
+    depth: 10_000,
+};
 type Fields = Vec<(usize, usize)>; // (槽偏移，类型编号)
 enum Kind {
     Scalar,
@@ -29,12 +49,25 @@ struct Node {
     kind: Kind,
 }
 struct Builder<'a> {
-    decl: &'a Decl,
+    types: &'a [TypeDecl],
     layouts: Layouts<'a>,
     index: HashMap<String, usize>,
     nodes: Vec<Node>,
 }
-impl Builder<'_> {
+impl Limits {
+    fn too_long(&self) -> String {
+        format!("数据超过 {} MiB 或不完整", self.bytes.div_ceil(1 << 20))
+    }
+}
+impl<'a> Builder<'a> {
+    fn new(types: &'a [TypeDecl]) -> Self {
+        Self {
+            types,
+            layouts: Layouts::new(types),
+            index: HashMap::new(),
+            nodes: vec![],
+        }
+    }
     fn fields(&mut self, fs: &[FieldLayout]) -> Res<Fields> {
         fs.iter()
             .map(|f| Ok((f.offset as usize, self.id(&xtype::parse(&f.ty)?)?)))
@@ -97,14 +130,13 @@ impl Builder<'_> {
                     arms,
                 }
             }
-            "Preview" => return Err("远程调用不支持 Preview".into()),
+            "Preview" => return Err("Preview 不能转成字节".into()),
             _ if xtype::is_builtin(k) => Kind::Scalar,
             _ => match &self
-                .decl
                 .types
                 .iter()
                 .find(|d| d.name == name)
-                .ok_or("远程类型表不完整")?
+                .ok_or("类型表不完整")?
                 .kind
             {
                 TypeKind::Distinct { base } => Kind::Alias(self.id(&xtype::parse(base)?)?),
@@ -126,17 +158,13 @@ pub(in crate::runtime::v5) struct Slot {
     fields: Fields,
 }
 pub(in crate::runtime::v5) struct Codec {
+    limits: Limits,
     nodes: Vec<Node>,
     pub calls: Vec<(Slot, Slot)>,
 }
 impl Codec {
     pub fn new(decl: &Decl) -> Res<Self> {
-        let mut b = Builder {
-            decl,
-            layouts: Layouts::new(&decl.types),
-            index: HashMap::new(),
-            nodes: vec![],
-        };
+        let mut b = Builder::new(&decl.types);
         let mut calls = vec![];
         for m in &decl.iface.members {
             let args = m
@@ -152,18 +180,19 @@ impl Codec {
             calls.push((args, ret));
         }
         Ok(Self {
+            limits: REMOTE,
             nodes: b.nodes,
             calls,
         })
     }
     pub fn encode(&self, slot: &Slot, mut mem: Vec<u8>) -> Res<Vec<u8>> {
-        let mut io = Stream::encoder();
+        let mut io = Stream::encoder(self.limits);
         self.fields(&slot.fields, &mut mem, &mut io, 0, false)?;
         Ok(io.data)
     }
     pub fn decode(&self, slot: &Slot, data: Vec<u8>, heap: &Heap) -> Res<Vec<u8>> {
-        if data.len() > MAX_BYTES {
-            return Err("RPC 值超过 16 MiB".into());
+        if data.len() > self.limits.bytes {
+            return Err(self.limits.too_long());
         }
         let mut mem = vec![0; slot.size];
         let mut io = Stream {
@@ -171,11 +200,12 @@ impl Codec {
             data,
             pos: 0,
             heap: Some(heap),
-            left: MAX_MEMORY,
+            left: self.limits.memory,
+            limits: self.limits,
         };
         self.fields(&slot.fields, &mut mem, &mut io, 0, false)?;
         if io.pos != io.end {
-            return Err("RPC 值有多余字节".into());
+            return Err("值有多余字节".into());
         }
         Ok(mem)
     }
@@ -195,7 +225,7 @@ impl Codec {
             {
                 continue; // 新版末尾缺失的 Option 保持全零。
             }
-            self.value(id, mem.get_mut(off..).ok_or("RPC 字段偏移越界")?, io, depth)?;
+            self.value(id, mem.get_mut(off..).ok_or("字段偏移越界")?, io, depth)?;
         }
         Ok(())
     }
@@ -204,26 +234,26 @@ impl Codec {
             id = next
         }
         let node = &self.nodes[id];
-        let mem = mem.get_mut(..node.size).ok_or("RPC 槽太小")?;
+        let mem = mem.get_mut(..node.size).ok_or("槽太小")?;
         let d = depth + 1;
-        if d > MAX_DEPTH
+        if d > self.limits.depth
             && matches!(
                 node.kind,
                 Kind::Tagged { .. } | Kind::Record(_) | Kind::Choice(_) | Kind::Sequence(..)
             )
         {
-            return Err("RPC 值嵌套超过 100 层".into());
+            return Err(format!("值嵌套超过 {} 层", self.limits.depth));
         }
         match &node.kind {
             Kind::Scalar | Kind::Bool | Kind::Char => {
                 io.transfer(mem)?;
                 if matches!(node.kind, Kind::Bool) && mem[0] > 1 {
-                    return Err("RPC Bool 无效".into());
+                    return Err("Bool 无效".into());
                 }
                 if matches!(node.kind, Kind::Char)
                     && char::from_u32(u32::from_le_bytes(mem.try_into().unwrap())).is_none()
                 {
-                    return Err("RPC Char 无效".into());
+                    return Err("Char 无效".into());
                 }
                 Ok(())
             }
@@ -234,7 +264,7 @@ impl Codec {
                 arms,
             } => {
                 let tag = io.tag(mem, *short)?;
-                if let Some(child) = *arms.get(tag).ok_or("RPC 标签越界")? {
+                if let Some(child) = *arms.get(tag).ok_or("标签越界")? {
                     self.value(child, &mut mem[*offset..], io, d)?;
                 }
                 Ok(())
@@ -242,7 +272,7 @@ impl Codec {
             Kind::Record(fields) => io.window(|s| self.fields(fields, mem, s, d, true)),
             Kind::Choice(variants) => {
                 let tag = io.tag(mem, false)?;
-                let fields = variants.get(tag).ok_or("RPC 选择分支越界")?;
+                let fields = variants.get(tag).ok_or("选择分支越界")?;
                 io.window(|s| self.fields(fields, mem, s, d, true))
             }
             Kind::Sequence(stride, fields) => self.sequence(*stride, fields, mem, io, d),
@@ -262,14 +292,14 @@ impl Codec {
             let h = read(head, 24)?;
             let len = word(&h[8..]);
             if len > word(&h[16..]) {
-                return Err("RPC 容器长度超过容量".into());
+                return Err("容器长度超过容量".into());
             }
             (word(&h), len)
         } else {
             (0, 0)
         };
         let n = io.length(len)?;
-        io.charge(n.checked_mul(stride.max(1)).ok_or("RPC 容器过大")?)?;
+        io.charge(n.checked_mul(stride.max(1)).ok_or("容器过大")?)?;
         if n == 0 {
             return Ok(());
         }
@@ -285,10 +315,10 @@ impl Codec {
                 self.fields(fields, row, io, d, false)?;
                 if fields.len() == 2 {
                     // 按本端认识的字段重新编码，同一键即便携带不同的未知尾字段也要去重。
-                    let mut key = Stream::encoder();
+                    let mut key = Stream::encoder(self.limits);
                     self.value(fields[0].1, row, &mut key, d)?;
                     if !seen.insert(key.data) {
-                        return Err("RPC Map 键重复".into());
+                        return Err("Map 键重复".into());
                     }
                 }
             }
@@ -302,11 +332,47 @@ impl Codec {
     }
 }
 
+/// 单个值，存盘用。
+pub(in crate::runtime::v5) struct Coder {
+    codec: Codec,
+    slot: Slot,
+}
+impl Coder {
+    pub fn new(types: &[TypeDecl], ty: &str) -> Res<Self> {
+        let mut b = Builder::new(types);
+        let slot = b.tuple(&[xtype::parse(ty)?])?;
+        let codec = Codec {
+            limits: STORED,
+            nodes: b.nodes,
+            calls: vec![],
+        };
+        Ok(Self { codec, slot })
+    }
+    pub fn encode(&self, addr: usize) -> Res<Vec<u8>> {
+        self.codec.encode(&self.slot, read(addr, self.slot.size)?)
+    }
+    /// 返回值的地址，内存都归 `heap`。
+    pub fn decode(&self, data: Vec<u8>, heap: &Heap) -> Res<usize> {
+        store(heap, &self.codec.decode(&self.slot, data, heap)?)
+    }
+}
+/// 嵌套很深的值，复制和转换都要递归很多层，换到栈大的线程上做。
+pub(in crate::runtime::v5) fn roomy<T: Send>(work: impl FnOnce() -> Res<T> + Send) -> Res<T> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn_scoped(s, work)
+            .map_err(|e| format!("开不了线程：{e}"))?
+            .join()
+            .unwrap_or_else(|_| Err("转换值时异常退出".into()))
+    })
+}
+
 fn word(d: &[u8]) -> usize {
     usize::from_le_bytes(d[..8].try_into().unwrap())
 }
 fn read(ptr: usize, n: usize) -> Res<Vec<u8>> {
-    guard::copy_in(ptr, n).ok_or_else(|| "无法读取 RPC 参数".into())
+    guard::copy_in(ptr, n).ok_or_else(|| "无法读取值".into())
 }
 fn store(heap: &Heap, b: &[u8]) -> Res<usize> {
     let p = heap.alloc(b.len(), 8)?;
@@ -320,24 +386,32 @@ struct Stream<'a> {
     end: usize,
     heap: Option<&'a Heap>,
     left: usize,
+    limits: Limits,
 }
 impl Stream<'_> {
-    fn encoder() -> Self {
+    fn encoder(limits: Limits) -> Self {
         Self {
             data: vec![],
             pos: 0,
-            end: MAX_BYTES,
+            end: limits.bytes,
             heap: None,
-            left: MAX_MEMORY,
+            left: limits.memory,
+            limits,
         }
     }
     fn charge(&mut self, n: usize) -> Res<()> {
-        self.left = self.left.checked_sub(n).ok_or("RPC 内存超过 64 MiB")?;
+        self.left = self
+            .left
+            .checked_sub(n)
+            .ok_or_else(|| format!("值占用的内存超过 {} MiB", self.limits.memory >> 20))?;
         Ok(())
     }
     fn transfer(&mut self, buf: &mut [u8]) -> Res<()> {
         if buf.len() > self.end - self.pos {
-            return Err("RPC 数据截断或过长".into());
+            return Err(match self.heap {
+                Some(_) => "数据不完整".into(),
+                None => self.limits.too_long(),
+            });
         }
         let next = self.pos + buf.len();
         if self.heap.is_some() {
@@ -349,13 +423,13 @@ impl Stream<'_> {
         Ok(())
     }
     fn length(&mut self, n: usize) -> Res<usize> {
-        let mut buf = u32::try_from(n).map_err(|_| "RPC 长度溢出")?.to_le_bytes();
+        let mut buf = u32::try_from(n).map_err(|_| "长度溢出")?.to_le_bytes();
         self.transfer(&mut buf)?;
         Ok(u32::from_le_bytes(buf) as usize)
     }
     fn tag(&mut self, m: &mut [u8], short: bool) -> Res<usize> {
         if short && m[1..4] != [0; 3] {
-            return Err("RPC 标签越界".into());
+            return Err("标签越界".into());
         }
         self.transfer(&mut m[..if short { 1 } else { 4 }])?;
         Ok(u32::from_le_bytes(m[..4].try_into().unwrap()) as usize)
@@ -363,13 +437,13 @@ impl Stream<'_> {
     fn bytes(&mut self, m: &mut [u8], text: bool) -> Res<()> {
         let n = self.length(word(&m[8..]))?;
         if n > self.end - self.pos {
-            return Err("RPC 字节数无效".into());
+            return Err(self.limits.too_long());
         }
         self.charge(n)?;
         if let Some(heap) = self.heap {
             let bytes = &self.data[self.pos..self.pos + n];
             if text {
-                std::str::from_utf8(bytes).map_err(|_| "RPC String 不是 UTF-8")?;
+                std::str::from_utf8(bytes).map_err(|_| "String 不是 UTF-8")?;
             }
             let p = if n == 0 { 0 } else { store(heap, bytes)? };
             m[..8].copy_from_slice(&p.to_le_bytes());
@@ -379,7 +453,7 @@ impl Stream<'_> {
         } else {
             let mut bytes = read(word(m), n)?;
             if text {
-                std::str::from_utf8(&bytes).map_err(|_| "RPC String 不是 UTF-8")?;
+                std::str::from_utf8(&bytes).map_err(|_| "String 不是 UTF-8")?;
             }
             self.transfer(&mut bytes)
         }
@@ -390,7 +464,7 @@ impl Stream<'_> {
         let end = self.end;
         if self.heap.is_some() {
             if n > end - self.pos {
-                return Err("RPC 记录或分支越界".into());
+                return Err("记录或分支越界".into());
             }
             self.end = self.pos + n;
         }
