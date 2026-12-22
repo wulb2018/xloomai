@@ -105,9 +105,17 @@ pub fn run(args: &[String]) -> ExitCode {
     for e in &p.report.io_errors {
         eprintln!("{e}");
     }
+    // `--json` 时诊断也写到标准输出，每条一行，和 `x check --json` 相同（testing.md 6.2）。
+    let show = |d: &x_syntax::Diag, file: &str| {
+        if o.json {
+            println!("{}", d.render_json(file));
+        } else {
+            eprintln!("{}", d.render(file));
+        }
+    };
     for fd in &p.report.diags {
         errors += usize::from(!fd.diag.is_warning());
-        eprintln!("{}", fd.diag.render(&fd.file));
+        show(&fd.diag, &fd.file);
     }
     if errors > 0 {
         eprintln!("检查发现 {errors} 个错误，没有运行测试");
@@ -140,7 +148,8 @@ pub fn run(args: &[String]) -> ExitCode {
         let lines = diff(&old, &now);
         if o.json {
             let ls: Vec<String> = lines.iter().map(|l| esc(l)).collect();
-            println!("{{\"snapshot\": {}, \"status\": \"differ\", \"diff\": [{}]}}", esc(&display(&rel(&file))), ls.join(", "));
+            let text = format!("工具说明和快照不同：\n{}", lines.join("\n"));
+            println!("{{\"snapshot\": {}, \"status\": \"differ\", \"diff\": [{}], \"text\": {}}}", esc(&display(&rel(&file))), ls.join(", "), esc(&text));
         } else {
             println!("SNAP {} 和现在的工具说明不同", display(&rel(&file)));
             for l in &lines {
@@ -155,12 +164,12 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut lerr = 0;
     for (f, d) in &l.diags {
         lerr += 1;
-        eprintln!("{}", d.render(&p.world.files[*f].disp));
+        show(d, &p.world.files[*f].disp);
     }
     for (u, ds) in &l.invalid {
         for d in ds {
             lerr += 1;
-            eprintln!("{}", d.render(&format!("<降级生成的 {u}>")));
+            show(d, &format!("<降级生成的 {u}>"));
         }
     }
     if lerr > 0 {
@@ -379,11 +388,27 @@ fn report(c: &Case, out: &Outcome, as_json: bool) {
         }),
         _ => None,
     };
+    // 哪里不对，一行一条：给人看的输出、`--json` 的 `text` 都是它。
+    let why = |f: &Failure| -> Vec<String> {
+        let mut out = Vec::new();
+        match &shown {
+            Some((e, _, _, vs)) => {
+                out.push(format!("expect {}  （{}）", e.source, e.at));
+                out.extend(vs.iter().map(|(src, v)| format!("  {src} = {}", v.dump())));
+            }
+            None => {
+                let m = f.message.as_deref().map(|m| format!("：{m}")).unwrap_or_default();
+                out.push(format!("{}{m}", reason_text(&f.reason)));
+            }
+        }
+        out.extend(f.logs.iter().map(|l| format!("log: {l}")));
+        out
+    };
     if as_json {
         let head = format!("\"test\": {}, \"file\": {}, \"line\": {}", esc(&c.desc), esc(&c.file), c.line);
         match out {
             Outcome::Pass => println!("{{{head}, \"status\": \"pass\"}}"),
-            Outcome::Skip(m) => println!("{{{head}, \"status\": \"skip\", \"message\": {}}}", esc(m)),
+            Outcome::Skip(m) => println!("{{{head}, \"status\": \"skip\", \"message\": {}, \"text\": {}}}", esc(m), esc(&format!("没有运行：{m}"))),
             Outcome::Fail(f) => {
                 let mut s = format!("{{{head}, \"status\": \"fail\", \"reason\": {}", esc(&f.reason));
                 if let Some((e, line, col, vs)) = &shown {
@@ -393,6 +418,7 @@ fn report(c: &Case, out: &Outcome, as_json: bool) {
                 if let Some(m) = &f.message {
                     s += &format!(", \"message\": {}", esc(m));
                 }
+                s += &format!(", \"text\": {}", esc(&why(f).join("\n")));
                 let logs: Vec<String> = f.logs.iter().map(|l| esc(l)).collect();
                 s += &format!(", \"logs\": [{}], \"rerun\": {}, \"platform\": {}}}", logs.join(", "), esc(&rerun), esc(&platform()));
                 println!("{s}");
@@ -405,20 +431,8 @@ fn report(c: &Case, out: &Outcome, as_json: bool) {
         Outcome::Skip(m) => println!("SKIP {}:{} {}（{m}）", c.file, c.line, c.desc),
         Outcome::Fail(f) => {
             println!("FAIL {}:{} {}", c.file, c.line, c.desc);
-            match &shown {
-                Some((e, _, _, vs)) => {
-                    println!("  expect {}  （{}）", e.source, e.at);
-                    for (src, v) in vs {
-                        println!("    {src} = {}", v.dump());
-                    }
-                }
-                None => {
-                    let m = f.message.as_deref().map(|m| format!("：{m}")).unwrap_or_default();
-                    println!("  {}{m}", reason_text(&f.reason));
-                }
-            }
-            for l in &f.logs {
-                println!("  log: {l}");
+            for l in why(f) {
+                println!("  {l}");
             }
             println!("  重跑：{rerun}");
         }
