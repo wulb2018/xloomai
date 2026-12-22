@@ -1,5 +1,5 @@
 //! R1 B6：发布版压测的正确性底线。完整十万轮由 `xrt-stress` 在 release 下跑。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::path::PathBuf;
 use x_runtime::{Event, Runtime, State};

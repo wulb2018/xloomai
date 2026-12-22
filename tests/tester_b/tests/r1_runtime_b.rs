@@ -1,5 +1,5 @@
 //! R1 B1–B5 运行时测试：工具目录与代际、草稿与许可、并发、故障隔离、宿主回调。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

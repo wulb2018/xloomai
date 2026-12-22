@@ -1,5 +1,5 @@
 //! N1 NP5–NP8 Windows x64 MSVC 回环 HTTP 出站、权限拦截、入站网关与同址换线测试。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -24,12 +24,12 @@ fn workspace_root() -> PathBuf {
 
 fn x_bin() -> PathBuf {
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        let p = PathBuf::from(target_dir).join("debug").join("x.exe");
+        let p = PathBuf::from(target_dir).join("debug").join(format!("x{}", std::env::consts::EXE_SUFFIX));
         if p.exists() {
             return p;
         }
     }
-    workspace_root().join("target").join("debug").join("x.exe")
+    workspace_root().join("target").join("debug").join(format!("x{}", std::env::consts::EXE_SUFFIX))
 }
 
 fn temp_dir(name: &str) -> PathBuf {

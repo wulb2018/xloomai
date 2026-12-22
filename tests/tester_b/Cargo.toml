@@ -17,7 +17,7 @@ x_abi = { path = "../../runtime/abi" }
 x_execution = { path = "../../runtime/execution" }
 x_membrane = { path = "../../membrane" }
 
-[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+[target.'cfg(target_arch = "x86_64")'.dev-dependencies]
 x_runtime = { path = "../../runtime/core" }
 x_agent = { path = "../../runtime/agent" }
 serde_json = "1"
