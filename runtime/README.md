@@ -243,6 +243,36 @@ xhost --allow-net api.example.com:443 --allow-key ask_model.Model=model ask_mode
 - **镜像里**每个名字一行，表项 KEY（15），key 是名字，加载时重新检查，可以从 `Runtime::image_info` 的 `keys` 读到。旧宿主不认识这一项，会拒绝整个镜像。
 - **主控线换别的线时**，新版本多声明了 key 算权限变多，写成“使用 key 名字”。
 
+## I2 应用改自己的项目
+
+应用读写自己的源码，再让宿主检查、测试、编译。X 里的写法和规则见 [project.md](../spec/project.md)，例子是 [self_update](../spec/examples/self_update/main.x)。
+
+```powershell
+xhost --allow-project self_update.Main.app=项目目录 --allow-manage self_update.Main.work=项目目录/build 旧/self_update.Worker.xs 旧/self_update.Main.xs --call-json '2.files={}'
+```
+
+- **放行。** `xhost --allow-project 线全名.键=项目目录`，嵌入式宿主在织入前调用 `Runtime::allow_project(线全名, 键, Project::new(目录))`。默认一个也没有。没放行的线，必需的依赖不激活，可选的不进入 `during`。别的线提供了 `Project@1` 时用那根线，拆掉以后回到宿主。虚拟时钟下不能放行。
+- **放行意味着什么。** 线能改写项目里的源码，宿主会运行里面的测试。换上编译出来的新版本是另一回事，要再用 `--allow-manage` 或 `--allow-reweave` 放行镜像目录。
+- **选项。** `--project-images 目录` 改镜像放的地方，默认是项目下的 `build`；`--x 路径` 指定 `x`，默认和宿主放在一起。嵌入式宿主用 `Project::images`、`Project::tool`、`Project::limits`（时限）。放行时就检查目录和 `x` 在不在。
+- **排队。** 同一个目录一次只做一件事，几根线放行同一个目录时也是。在等的可以直接取消；正在运行 `x` 的取消时，结束它和它启动的全部进程，收拾完才算取消；已经开始写的文件会写完。
+
+### 文件
+
+- 能碰的是 `x.pack` 和扩展名为 `.x`、`.md`、`.txt`、`.json` 的文件，扩展名分大小写。`build` 目录、镜像目录、`.` 开头的都不列出，也不能读写。
+- 比规范多拒绝几种，都是 `bad_path`：路径中间或末尾是符号链接（Windows 上还有目录联接）；有 `<>:"|?*`、控制字符；以点或空格结尾；`con`、`nul`、`com1` 之类的设备名；在 Windows 上大小写和磁盘上的不同；一次改动里两个路径只差大小写。
+- 单个文件 1 MiB。超过的仍然列出，`rev` 是空的，不能读写。最多列 10000 个。
+- `rev` 是磁盘上原始内容的 SHA-256。读出来的换行一律是 `\n`；写回去时，原来用 `\r\n` 的保持 `\r\n`，新文件用 `\n`。
+- 写的时候先全部检查，再把新旧内容写到项目的 `.x/write-…` 目录，改名以前再核对一次，然后逐个改名。中途出错就恢复，新建的目录也删掉。没能恢复时，那个目录留着，错误里写明是哪些文件。宿主在改名途中被强行结束时不会自动恢复，原来的内容也在那个目录里。
+
+### 运行 `x`
+
+- 命令和输出的格式见 project.md 第 5 节。不给标准输入，环境变量只留 `PATH`、`SystemRoot` 和指向一个新目录的 `TEMP`、`TMP`、`TMPDIR`，运行完删掉。
+- 运行前宿主自己看一遍 `x.pack` 里的本地依赖，依赖的依赖也看。有一个指到项目外面，就返回 `denied(路径)`，不启动 `x`。
+- 没有下载过的 git 依赖：`check` 和 `run_tests` 里是一条 X0151 的 `Problem`，`build` 里是 `failed`。都不联网。
+- 每次编译用一个新的子目录，编号接着现有最大的。`Image.path` 是 `3/app.Worker.xs` 这样的相对路径，能直接交给 `reweave`。没有编译出镜像时把目录删掉。**旧镜像不自动删**，越积越多时由人清理，正在用的、要退回去的不能删。
+- 一段文字最多 64 KiB，超过的截断。`failed` 的说明里去掉项目所在的位置。
+- 宿主被强行结束时，`x` 和测试也跟着结束：Windows 用作业对象，Linux 用父进程死亡信号。
+
 ## I2 主控线替换别的线
 
 应用拆成一根主控线和若干干活的线，主控线请宿主把干活的线换成新镜像，自己不停。写法和规则见 [types.md](../spec/types.md) 8.7，宿主操作见 [xir.md](../spec/xir.md) 7.7，为什么这样定见 [方案](../../design/reweave-other.md)。例子是 [upgrade_other.x](../spec/examples/upgrade_other.x)：

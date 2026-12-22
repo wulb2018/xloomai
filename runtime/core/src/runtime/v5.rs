@@ -13,6 +13,7 @@ mod metadata;
 pub(super) mod net;
 mod operations;
 mod ports;
+pub(super) mod project;
 pub(crate) mod remote;
 pub mod testing;
 mod tools;
@@ -24,6 +25,32 @@ pub use drafts::StoredDraft;
 pub use tools::ToolOutput;
 
 type Owners = Arc<Mutex<HashMap<u64, Arc<Heap>>>>;
+
+/// 镜像里由宿主提供的接口和它用到的类型，要和宿主的布局相同。`unused` 是镜像里可以没有的类型。
+fn same_layout(
+    host: &x_xir::Unit,
+    iface: &IfaceInfo,
+    types: &[x_xir::TypeDecl],
+    unused: &[&str],
+) -> Result<(), String> {
+    let spec = host.ifaces.iter().find(|i| i.name == iface.name);
+    let fields = spec.ok_or("宿主不认识这个接口")?.abi_fields();
+    if iface.major != 1
+        || fields.len() != iface.fields.len()
+        || !fields.iter().zip(&iface.fields).all(|(a, b)| {
+            a.name == b.name && a.ty == b.ty && a.size == b.size && a.offset == b.offset
+        })
+    {
+        return Err(format!("{} 接口与宿主 ABI 不符", iface.name));
+    }
+    let used = |t: &&x_xir::TypeDecl| !unused.contains(&t.name.as_str());
+    for t in host.types.iter().filter(used) {
+        if !types.iter().any(|a| a.name == t.name && a.kind == t.kind) {
+            return Err(format!("{} 布局与宿主 ABI 不符", t.name));
+        }
+    }
+    Ok(())
+}
 
 pub(super) struct Instance {
     state: usize,

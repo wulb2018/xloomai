@@ -74,7 +74,10 @@ impl Call<'_> {
             }
             let bound = Self::bound(f, key);
             let Some(id) = bound else { return Ok(None) };
-            let provider = &st.strands[&id];
+            // 由宿主提供的接口没有对应的线，只能经过 cross_wait 调用。
+            let Some(provider) = st.strands.get(&id) else {
+                return Ok(None);
+            };
             if provider.faulted.is_some()
                 || provider
                     .plan
@@ -205,6 +208,9 @@ impl Call<'_> {
     ) -> Result<u64, String> {
         if self.builtin_http(port) {
             return self.http(member, args, ret, act).await;
+        }
+        if let Some(site) = self.site(port) {
+            return self.project(site, member, args, ret, act).await;
         }
         if let Some(remote) = self.remote_target(port) {
             if act {

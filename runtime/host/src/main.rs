@@ -19,6 +19,10 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --key-group 组名         从哪一组读 key，默认 xloom
   --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
   --allow-manage 线全名.键=目录  允许这根线把提供该依赖的线换成目录里的镜像，可重复，默认不允许
+  --allow-project 线全名.键=项目目录  允许这根线通过该依赖改项目里的源码，并检查、测试、编译，可重复，默认不允许
+  --project-images 目录    编译出来的镜像放在哪里，默认是项目目录下的 build。要换上它们，
+                          还要用 --allow-manage 或 --allow-reweave 放行这个目录
+  --x 路径                 检查和编译项目用的 x，默认和 xhost 放在一起
   --listen 原地址=地址     重新指定镜像的监听地址
   --rpc-export 编号.give=地址  导出 remote 接口，配合 --serve-ms
   --rpc-connect 编号.need=地址  为该依赖安装代理
@@ -52,6 +56,9 @@ struct Config {
     group: Option<String>,
     reweave: Vec<PathBuf>,
     manage: Vec<(String, String, PathBuf)>,
+    projects: Vec<(String, String, PathBuf)>,
+    images: Option<PathBuf>,
+    x: Option<PathBuf>,
     versions: Option<PathBuf>,
     bind: std::collections::BTreeMap<String, String>,
 }
@@ -147,15 +154,26 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 config.reweave.push(next()?.into());
                 continue;
             }
-            Some("--allow-manage") if actions.is_empty() => {
+            Some(flag @ ("--allow-manage" | "--allow-project")) if actions.is_empty() => {
                 let raw = next()?.to_string_lossy().into_owned();
                 let (strand, key, dir) = raw
                     .split_once('=')
                     .and_then(|(who, dir)| who.rsplit_once('.').map(|(s, k)| (s, k, dir)))
-                    .ok_or("--allow-manage 需要 线全名.键=目录")?;
-                config
-                    .manage
-                    .push((strand.to_owned(), key.to_owned(), dir.into()));
+                    .ok_or_else(|| format!("{flag} 需要 线全名.键=目录"))?;
+                let list = if flag == "--allow-manage" {
+                    &mut config.manage
+                } else {
+                    &mut config.projects
+                };
+                list.push((strand.to_owned(), key.to_owned(), dir.into()));
+                continue;
+            }
+            Some("--project-images") if actions.is_empty() && config.images.is_none() => {
+                config.images = Some(next()?.into());
+                continue;
+            }
+            Some("--x") if actions.is_empty() && config.x.is_none() => {
+                config.x = Some(next()?.into());
                 continue;
             }
             Some("--listen") if actions.is_empty() => {
@@ -396,6 +414,17 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     }
     if let Some(group) = config.group {
         rt.use_keys(x_keys::Keys::open(&group)?);
+    }
+    // 会建好放镜像的目录，所以在放行换线的目录之前。
+    for (strand, key, dir) in config.projects {
+        let mut project = x_runtime::Project::new(&dir);
+        if let Some(dir) = &config.images {
+            project = project.images(dir);
+        }
+        if let Some(x) = &config.x {
+            project = project.tool(x);
+        }
+        rt.allow_project(&strand, &key, project)?;
     }
     for dir in config.reweave {
         rt.allow_reweave(&dir)?;

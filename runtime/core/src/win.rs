@@ -169,3 +169,89 @@ pub unsafe fn add_unwind(table: *mut c_void, count: u32, base: u64) -> bool {
 pub unsafe fn remove_unwind(table: *mut c_void) {
     RtlDeleteFunctionTable(table);
 }
+
+/// 作业对象的限制。只用到 `flags`，其余按系统的布局留空。
+#[repr(C)]
+#[derive(Default)]
+struct JobLimits {
+    times: [i64; 2],
+    flags: u32,
+    sizes: [usize; 2],
+    processes: u32,
+    affinity: usize,
+    classes: [u32; 2],
+    io: [u64; 6],
+    memory: [usize; 4],
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateJobObjectW(security: *const c_void, name: *const u16) -> *mut c_void;
+    fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, n: u32) -> i32;
+    fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn TerminateJobObject(job: *mut c_void, code: u32) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+}
+
+/// 一个子进程和它启动的全部进程。放在一个作业里，宿主意外退出时也跟着结束。
+pub struct Tree(*mut c_void);
+
+// SAFETY: 句柄可以在任何线程上使用。
+unsafe impl Send for Tree {}
+
+impl Tree {
+    pub fn prepare(cmd: &mut std::process::Command) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    pub fn adopt(child: &std::process::Child) -> std::io::Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        const EXTENDED_LIMITS: i32 = 9;
+        const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+        let limits = JobLimits {
+            flags: KILL_ON_JOB_CLOSE,
+            ..Default::default()
+        };
+        // SAFETY: 句柄由本进程持有，limits 的布局和长度符合系统的要求。
+        unsafe {
+            let job = Self(CreateJobObjectW(std::ptr::null(), std::ptr::null()));
+            if job.0.is_null()
+                || SetInformationJobObject(
+                    job.0,
+                    EXTENDED_LIMITS,
+                    (&raw const limits).cast(),
+                    std::mem::size_of::<JobLimits>() as u32,
+                ) == 0
+                || AssignProcessToJobObject(job.0, child.as_raw_handle()) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+    }
+    pub fn kill(&self) {
+        // SAFETY: 句柄在丢弃以前有效。
+        unsafe { TerminateJobObject(self.0, 1) };
+    }
+    /// 子进程结束了没有。结束时把它留下的也结束。
+    pub fn settle(
+        &self,
+        child: &mut std::process::Child,
+    ) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let status = child.try_wait()?;
+        if status.is_some() {
+            self.kill();
+        }
+        Ok(status)
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: 只关闭一次。
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}

@@ -121,11 +121,11 @@ impl Builder<'_> {
     }
 }
 
-pub(super) struct Slot {
+pub(in crate::runtime::v5) struct Slot {
     pub size: usize,
     fields: Fields,
 }
-pub(super) struct Codec {
+pub(in crate::runtime::v5) struct Codec {
     nodes: Vec<Node>,
     pub calls: Vec<(Slot, Slot)>,
 }

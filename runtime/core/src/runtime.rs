@@ -238,6 +238,7 @@ unsafe impl Send for Strand {}
 struct Inner {
     net_allow: Vec<String>,
     keys: v5::net::Policy,
+    projects: v5::project::Projects,
     /// 线可以从这些目录换掉自己，都已解析成真实路径。
     reweave_from: Vec<PathBuf>,
     manage: manage::Manager,
@@ -350,8 +351,31 @@ impl Inner {
     fn resolve(&self, id: StrandId, key: &str) -> Option<StrandId> {
         match self.strands[&id].plan.membrane(key) {
             Some(port) => port.present(),
-            None => self.provider_of(key, id),
+            None => self.provider_of(key, id).or_else(|| {
+                let mut needs = self.strands[&id].needs.iter();
+                let need = needs.find(|n| n.key == key)?;
+                self.serves_project(id, need).then_some(membrane::HOST)
+            }),
         }
+    }
+
+    /// 宿主只在没有别的线提供时才提供。那根线还没激活时，等它。
+    fn vacant(&self, id: StrandId, need: &Need) -> bool {
+        let gives = |s: &Strand| !s.retired && s.gives.iter().any(|g| g.key == need.key);
+        !self
+            .strands
+            .iter()
+            .any(|(other, s)| *other != id && gives(s))
+    }
+    fn serves_http(&self, id: StrandId, need: &Need) -> bool {
+        let native = self.strands[&id].plan.native.as_ref();
+        need.iface.name == x_xir::NET_HTTP
+            && !self.clock.is_virtual()
+            && native.is_some_and(|m| m.info.abi_version == x_abi::v6::VERSION)
+            && self.vacant(id, need)
+    }
+    fn serves_project(&self, id: StrandId, need: &Need) -> bool {
+        self.projects.serves(&self.strands[&id].name, need) && self.vacant(id, need)
     }
 
     /// 目标视图（定义 53）：退役或依赖不满足时为 None。
@@ -385,15 +409,10 @@ impl Inner {
                 Some(p) => {
                     view.insert(n.key.clone(), p);
                 }
-                None if n.iface.name == "std.net.Http"
-                    && !self.clock.is_virtual()
-                    && f.plan
-                        .native
-                        .as_ref()
-                        .is_some_and(|m| m.info.abi_version == x_abi::v6::VERSION)
-                    && !self.strands.iter().any(|(other, s)| {
-                        *other != id && !s.retired && s.gives.iter().any(|g| g.key == n.key)
-                    }) => {}
+                None if self.serves_http(id, n) => {}
+                None if self.serves_project(id, n) => {
+                    view.insert(n.key.clone(), membrane::HOST);
+                }
                 None if n.optional => {}
                 None => return None,
             }
@@ -741,6 +760,7 @@ impl Runtime {
                 }),
                 net_allow: Vec::new(),
                 keys: Default::default(),
+                projects: Default::default(),
                 reweave_from: Vec::new(),
                 manage: Default::default(),
                 versions: None,

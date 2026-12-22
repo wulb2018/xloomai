@@ -1096,6 +1096,7 @@ dependencies = [
  "x_codegen",
  "x_execution",
  "x_fmt",
+ "x_keys",
  "x_link",
  "x_lower",
  "x_membrane",
@@ -1532,12 +1533,14 @@ dependencies = [
  "libc",
  "native-tls",
  "reqwest",
+ "serde_json",
  "tokio",
  "x_abi",
  "x_execution",
  "x_keys",
  "x_membrane",
  "x_native",
+ "x_pack",
  "x_remote",
  "x_xir",
 ]
@@ -1582,6 +1585,7 @@ dependencies = [
 name = "xtest"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde_json",
  "x_agent",
  "x_runtime",
