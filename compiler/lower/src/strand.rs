@@ -874,7 +874,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
     let (mut nets, mut listens) = (Vec::new(), Vec::new());
     let pkg = cx.w.modules[cx.w.files[file].module].pkg;
     if let (true, Some(p)) = (cx.v2 && !cx.w.files[file].test, pkg) {
-        let http = need_decls.iter().any(|(_, t, ..)| matches!(t, Ty::Iface(iid) if cx.tys.full(iid) == "std.net.Http"));
+        let http = need_decls.iter().any(|(_, t, ..)| matches!(t, Ty::Iface(iid) if cx.tys.full(iid) == x_xir::NET_HTTP));
         if http {
             nets = x_sema::netperm::scope(cx.w, p).into_iter().map(|pattern| x_xir::Net { pattern, pos: x_xir::Pos::default() }).collect();
         }
@@ -904,6 +904,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         keeps,
         migrates,
         nets,
+        keys: Vec::new(),
         listens,
         pos: x_xir::Pos::default(),
     });

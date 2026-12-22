@@ -56,7 +56,7 @@ pub record Response {
 
 /// 网络失败。HTTP 的状态码（404、500 等）不是失败，在 `Response.status` 里。
 pub choice NetErr {
-    /// 地址不在这个包得到的网络权限里（x.pack 的 `allow net`）。
+    /// 地址不在这个包得到的网络权限里（x.pack 的 `allow net`）。要用的 key 不能用时，内容是 `key 名字`（net.md 3.1）。
     denied(addr: String)
     /// 地址写错了。
     bad_url(reason: String)
@@ -123,6 +123,40 @@ pub fn Request.post(url: String, body: String, content_type: String) -> Request 
         body: body.bytes(),
         timeout: default_timeout,
     }
+}
+
+/// 设一个头部，返回新的请求。已经有同名的（不分大小写）就换掉。
+/// name: 头部的名字
+/// value: 值
+pub fn (r: Request) with_header(name: String, value: String) -> Request {
+    const want = name.lower()
+    var headers = r.headers.filter(|h| h.name.lower() != want)
+    headers.push(Header { name: name, value: value })
+    return Request {
+        method: r.method,
+        url: r.url,
+        headers: headers,
+        body: r.body,
+        timeout: r.timeout,
+    }
+}
+
+/// 在头部里放一个由宿主保管的 key，返回新的请求。程序看不到 key 的内容，发送时由宿主填上（net.md 3.1）。
+/// header: 头部的名字，例如 `x-api-key`
+/// key: key 的名字，要在 x.pack 里写 `allow key`
+pub fn (r: Request) with_key(header: String, key: String) -> Request {
+    return r.with_header(name: header, value: key_mark(key))
+}
+
+/// 用由宿主保管的 key 登录：`authorization: Bearer 加上 key`，返回新的请求（net.md 3.1）。
+/// key: key 的名字，要在 x.pack 里写 `allow key`
+pub fn (r: Request) with_bearer(key: String) -> Request {
+    return r.with_header(name: "authorization", value: "Bearer \{key_mark(key)}")
+}
+
+/// 占位符，宿主发送时换成真正的 key。
+fn key_mark(key: String) -> String {
+    return "\u{1}\{key}\u{1}"
 }
 
 /// 正文当作 UTF-8 文本；不合法的字节换成 U+FFFD。

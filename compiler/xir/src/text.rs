@@ -988,6 +988,10 @@ impl Parser {
                     let pattern = p.string()?;
                     s.nets.push(Net { pattern, pos: lpos });
                 }
+                "key" => {
+                    let name = p.string()?;
+                    s.keys.push(Key { name, pos: lpos });
+                }
                 "listen" => {
                     let addr = p.string()?;
                     let key = p.ident()?;

@@ -413,6 +413,8 @@ pub struct Strand {
     pub migrates: Vec<Migrate>,
     /// `net "模式"`：这根线得到的网络范围（6.4，v0.2）。没有就不能联网。
     pub nets: Vec<Net>,
+    /// `key "名字"`：这根线可以用的、由宿主保管的 key（6.4，v0.2）。
+    pub keys: Vec<Key>,
     /// `listen "地址" 键`：根包把这个端口接到这根线的 `give`（6.4，v0.2）。
     pub listens: Vec<Listen>,
     pub pos: Pos,
@@ -422,6 +424,13 @@ pub struct Strand {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Net {
     pub pattern: String,
+    pub pos: Pos,
+}
+
+/// `key "名字"`（6.4）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Key {
+    pub name: String,
     pub pos: Pos,
 }
 
@@ -436,6 +445,26 @@ pub struct Listen {
 
 /// 入站请求交给的接口（net.md 第 4 节）。
 pub const NET_HANDLER: &str = "std.net.Handler";
+
+/// 宿主提供的 HTTP 客户端（net.md 第 2 节）。
+pub const NET_HTTP: &str = "std.net.Http";
+
+/// 检查 key 的名字（net.md 3.1）：1 到 64 个字符，只有小写字母、数字、`-`、`_`，第一个是字母或数字。错误时返回原因。
+pub fn check_key_name(s: &str) -> Result<(), String> {
+    if s.is_empty() {
+        return Err("名字是空的".into());
+    }
+    if s.len() > 64 {
+        return Err("名字最多 64 个字符".into());
+    }
+    if let Some(c) = s.chars().find(|c| !matches!(c, 'a'..='z' | '0'..='9' | '-' | '_')) {
+        return Err(format!("名字里不能有 `{}`，只能用小写字母、数字、`-`、`_`", c.escape_debug()));
+    }
+    if s.starts_with(['-', '_']) {
+        return Err("名字要以小写字母或数字开头".into());
+    }
+    Ok(())
+}
 
 /// 检查 `net` 的模式（net.md 第 3 节）：`*`、`主机`、`主机:端口`、`*.域名`、`*.域名:端口`。错误时返回原因。
 pub fn check_net_pattern(p: &str) -> Result<(), String> {

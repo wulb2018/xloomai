@@ -263,6 +263,9 @@ impl Printer {
         for n in &s.nets {
             self.line(1, &format!("net {}", quote(&n.pattern)));
         }
+        for k in &s.keys {
+            self.line(1, &format!("key {}", quote(&k.name)));
+        }
         for l in &s.listens {
             self.line(1, &format!("listen {} {}", quote(&l.addr), l.key));
         }
