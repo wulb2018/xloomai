@@ -302,6 +302,13 @@ impl<'r> Host<'r> {
         Ok(())
     }
 
+    /// 每根线都有结果了。
+    fn settled(&self) -> bool {
+        let names = self.names.lock().unwrap();
+        !names
+            .values()
+            .any(|id| self.rt.health(*id) == Some(Health::Busy))
+    }
     /// 线从好变坏、从坏变好时各报告一次。
     fn report_health(&self, known: &mut BTreeMap<String, Health>) {
         let names = self.names.lock().unwrap().clone();
@@ -335,7 +342,7 @@ impl<'r> Host<'r> {
                     .fault(Some(name), &format!("不能用 key {key}：{reason}")),
                 _ => {}
             }
-            eprintln!("{event:?}");
+            log(&event);
         }
         changed
     }
@@ -361,6 +368,39 @@ impl<'r> Host<'r> {
             }
         }
     }
+}
+
+/// 日志写到标准错误。正常的织入和拆出不写，免得淹没应用自己的日志。
+fn log(event: &Event) {
+    let line = match event {
+        Event::Log { name, msg, .. } => format!("{name}：{msg}"),
+        Event::Fault { name, detail, .. } => format!("{name} 断线：{detail}"),
+        Event::KeyRefused {
+            name, key, reason, ..
+        } => format!("{name} 不能用 key {key}：{reason}"),
+        Event::Replaced { upgrade, error } => {
+            let names: Vec<_> = upgrade.members.iter().map(|m| m.name.as_str()).collect();
+            let names = names.join("、");
+            match error {
+                None => format!("{} 把 {names} 换成了新版本", upgrade.name),
+                Some(e) => format!("{} 没能把 {names} 换成新版本：{e}", upgrade.name),
+            }
+        }
+        Event::Rewoven { name, error, .. } => match error {
+            None => format!("{name} 换成了新版本"),
+            Some(e) => format!("{name} 没能换成新版本：{e}"),
+        },
+        Event::Failed { .. }
+        | Event::Violation { .. }
+        | Event::Drift { .. }
+        | Event::Resumed { .. }
+        | Event::Removed {
+            unmapped: Some(false),
+            ..
+        } => format!("{event:?}"),
+        _ => return,
+    };
+    eprintln!("{line}")
 }
 
 /// 读标准输入。读到结尾就关上通道，等于 stop。它可能一直停在读上，所以不等它结束。
@@ -437,18 +477,21 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
             }
             console.stopping.store(true, SeqCst);
         });
-        console.event(json!({"event": "ready"}));
+        // 每根线都激活了或者确定起不来，才算准备好。一直在等的线不能挡住别的线。
+        rt.run_until(host.wait, |_| console.stopping() || host.settled());
         let mut seen = 0;
         let mut first = true;
         while commands.is_ok() && !console.stopping() {
-            rt.run_until(TICK, |_| console.stopping());
             let changed = host.report_events() || seen != host.replaced.load(SeqCst);
             seen = host.replaced.load(SeqCst);
             host.report_health(&mut known);
             if let (true, Some(overrides)) = (changed || first, &options.serve) {
                 host.listen(overrides);
             }
-            first = false;
+            if std::mem::take(&mut first) {
+                console.event(json!({"event": "ready"}));
+            }
+            rt.run_until(TICK, |_| console.stopping());
         }
         let guard = console.clone();
         thread::spawn(move || {
