@@ -27,6 +27,16 @@ pub fn path(name: &str) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    /// 提示里列出的模块和这里的表是同一批。
+    #[test]
+    fn hints_list_every_module() {
+        let mut listed = crate::prelude::STD_MODULES.to_vec();
+        listed.sort_unstable();
+        let mut have: Vec<&str> = super::SOURCES.iter().map(|(n, _)| *n).collect();
+        have.sort_unstable();
+        assert_eq!(listed, have);
+    }
+
     /// 标准库的每个模块都能读入，并且自身没有任何诊断（有的话 `x check` 也会报出来，见 lib.rs）。
     #[test]
     fn std_sources_are_clean() {
