@@ -257,7 +257,7 @@ cargo test -p tester_a
 
 ## 7　在 Linux（WSL）上测试
 
-X 要同时支持 Windows 和 Linux。编译器的行为在两个系统上必须完全一致：诊断、行号列号、退出码、`--json` 输出都一样。所以**每个里程碑除了在 Windows 上跑，还要在 Linux 上跑一遍**。本机的 Linux 环境是 WSL 2 里的 Ubuntu。
+X 要同时支持 Windows 和 Linux。编译器的行为在两个系统上必须完全一致：诊断、行号列号、退出码、`--json` 输出都一样。运行时也一样：`xhost`、`xtest` 在两个系统上运行同一份 `.xs`，事件和结果相同，允许的差别只有 [P1-linux.md](scope/P1-linux.md)"已知差别"列出的几条。所以**每个里程碑除了在 Windows 上跑，还要在 Linux 上跑一遍**。本机的 Linux 环境是 WSL 2 里的 Ubuntu。
 
 ### 7.1　第一次使用：安装工具链
 
@@ -273,7 +273,15 @@ wsl.exe bash -lc "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 wsl.exe bash -lc "source ~/.cargo/env && cargo --version && cc --version"
 ```
 
-`cc` 是链接器。如果提示找不到，先在 WSL 里装上 `sudo apt install build-essential`。本机已经装好了 Rust 1.100 和 gcc，可以跳过这一步。
+`cc` 是链接器。如果提示找不到，先在 WSL 里装上 `sudo apt install build-essential`。
+
+宿主的 TLS 用系统的 OpenSSL，还要装它的开发文件，否则脚本直接提示并退出，退出码为 2：
+
+```powershell
+wsl.exe sudo apt install pkg-config libssl-dev
+```
+
+本机已经装好了 Rust 1.100、gcc 和 OpenSSL 的开发文件，可以跳过这一节。
 
 ### 7.2　运行
 
@@ -283,7 +291,7 @@ wsl.exe bash -lc "source ~/.cargo/env && cargo --version && cc --version"
 wsl.exe bash tests/runner/linux.sh
 ```
 
-这个脚本依次检查：规范示例（`x check spec/examples`）、XIR 示例（`x xir spec/xir-examples`）、两位测试员的全部用例（`x cases`）、全部 Rust 测试（`cargo test`）。全部通过时最后一行是"Linux 上全部通过。"，退出码为 0；有失败时会列出没通过的用例，退出码为 1。
+这个脚本依次检查：规范示例（`x check spec/examples`）、XIR 示例（`x xir spec/xir-examples`）、两位测试员的全部用例（`x cases`）、织入计数器（编译 X 写的计数器，用 `xhost` 真的织入、换线、拆出一次）、整个工作区的 Rust 测试（`cargo test`）。全部通过时最后一行是"Linux 上全部通过。"，退出码为 0；有失败时会列出没通过的用例，退出码为 1。
 
 只想跑一部分时，在脚本后面写上 `x` 的参数：
 
@@ -302,7 +310,8 @@ wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin
 - 仓库在 Windows 磁盘上（WSL 里路径以 `/mnt/` 开头）时，脚本先把源码复制到 WSL 自己的磁盘 `~/.cache/xloom-linux`，不复制 `target/` 和 `.git/`，然后在那里编译和测试。
 - 这样做有三个原因：WSL 读写 Windows 磁盘很慢；Linux 的编译产物不会混进 Windows 的 `target/`；其他 agent 同时在 Windows 上编译也互不干扰。
 - 每次运行都会重新复制，所以 Windows 上刚改的用例会立即生效，删掉的用例也不会残留。**脚本不会往 Windows 的仓库里写任何东西。**
-- `runtime/` 目前只支持 Windows，所以脚本只编译编译器（`x_syntax`、`x_fmt`、`x_sema`、`x_xir`、`x_lower`）、命令行和两位测试员的 crate，不编译整个工作区。在 Linux 上运行 `cargo build --workspace` 会在 `x_runtime` 处失败，这是预期的。
+- 脚本编译整个工作区，包括 `runtime/`。
+- 运行时的测试要用 Rust 写的参考镜像，它们只能在 Windows 上生成（`runtime/rebuild-r1.ps1`）。脚本把 Windows 上已经生成的 `target/r1-regression/target/*/*.xs` 带进副本，所以要先在 Windows 上生成过一次。X 写的镜像在哪个系统上编译都一样，不用带。
 
 ### 7.4　写跨平台的测试
 
@@ -313,5 +322,8 @@ wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin
 - **临时文件**放在 `std::env::temp_dir()` 下，不要写死 `C:\` 或 `/tmp`。
 - **换行**：不要假设源码文件是 CRLF 还是 LF。要测换行时，在测试代码里直接写 `\r\n` 或 `\n`。
 - **非 UTF-8 文件名**在两个系统上表现不同，不要用。
+- **不要给整个测试文件写只在 Windows 上编译的条件**（`#![cfg(... target_os = "windows" ...)]`）：在 Linux 上它编译成空文件，不报错，也什么都没测。确实只有 Windows 才有的功能，只限制那一个用例，并在旁边写明原因。
+
+现有的运行时测试里还有这样写的文件，脚本最后会提示有几个没测到。怎么改见 [P1-linux.md](scope/P1-linux.md) 的"先做"一节，两位测试员各改自己目录里的。
 
 在 Windows 上通过、在 Linux 上失败（或者反过来）的用例，照样记进 `FINDINGS.md`，在"实际"一行写明平台，例如"Linux（WSL）上第 5 行报 X0002，Windows 上正常"。

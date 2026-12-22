@@ -34,13 +34,13 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 | `compiler/fmt/` | 格式化器 `x fmt`（`spec/format.md`） | ✅ T1 |
 | `compiler/sema/` | 语义：读取 `x.pack` 与依赖（本地路径、按 `x.lock` 锁定的 git 依赖）、模块、`use`、名字解析、类型与效应检查（`spec/types.md`） | ✅ M2 完成 |
 | `compiler/xir/` | 中间表示 XIR（`spec/xir.md`）：数据结构、文本格式的读写、校验。Claude 与 Codex 之间的契约 | ✅ X1 |
-| `compiler/lower/` | 降级：类型检查过的程序 → XIR | ✅ M3 |
+| `compiler/lower/` | 降级：类型检查过的程序 → XIR | ✅ M3、M7 |
 | `compiler/codegen/`、`compiler/link/` | 代码生成（Cranelift）、`.xs` 镜像 | ✅ C1 |
-| `compiler/pack/` | 包管理：依赖解析、git 依赖、`x.lock` | 进行中（T2） |
+| `compiler/pack/` | 包管理：依赖解析、git 依赖、`x.lock` | ✅ T2 |
 | `compiler/cli/` | 命令行 `x`：`check` / `parse` / `fmt` / `cases` / `xir` / `lower` / `build` | ✅ |
-| `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离；宿主程序 `xhost` | ✅ R1、R2，E1 进行中 |
+| `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离；宿主程序 `xhost`、测试宿主 `xtest`。在 Windows 和 Linux x86_64 上运行同一份 `.xs` | ✅ R1、R2、E1、P1 |
 | `tests/` | 测试规则、测试范围、两位测试员各自的用例目录 | 见 `tests/README.md` |
-| `std/` | 标准库 | 待写 |
+| `std/` | 标准库（`spec/std.md`）：数学、文本、集合、时间、网络、测试、升级 | ✅ 第一批（T3）；`std.fs`、`std.json` 待写 |
 | `site/` | 官网 xloomai.com | 待写 |
 
 多个 agent 同时开发本仓库，**开工前先读 [AGENTS.md](AGENTS.md)**：里面规定了每个目录归谁、哪些操作不能做。
