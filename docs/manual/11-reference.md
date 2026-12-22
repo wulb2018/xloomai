@@ -92,7 +92,7 @@
 | `std.date` | `now` `of` `from_instant` `parse` `parse_as` `parse_instant` `iso` `days_in_month`；时区 `Zone`；日期 `DateTime` 的 `format` `at` `weekday` `add_days` `add_months` `add` `days_until` `is_before` `to_instant` |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout` |
-| `std.testing` | `call_json` `remove` |
+| `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` |
 | `std.upgrade` | `Refused` `last_failure` |
 | `std.project` | `Project` `Change` `has_errors` |
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |

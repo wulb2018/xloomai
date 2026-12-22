@@ -331,7 +331,8 @@ impl Parser {
                     self.bump();
                     path.push(self.ident("线的名字")?);
                 }
-                ExprKind::Weave(path)
+                let key = if self.eat_kw(Kw::As) { Some(self.ident("给别的线用的键名")?) } else { None };
+                ExprKind::Weave { strand: path, key }
             }
             Tok::Ident(name) if name != "_" => {
                 if self.at_record_lit() {

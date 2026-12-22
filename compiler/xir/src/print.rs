@@ -366,10 +366,11 @@ fn host(h: &Host) -> String {
             Some(c) => format!("{name} {target}, {old}, {nanos}, {dst}, {c}"),
             None => format!("{name} {target}, {old}, {nanos}, {dst}"),
         },
-        Host::TestWeave { target, out, cell } => match cell {
-            Some(c) => format!("{name} {target}, {out}, {c}"),
-            None => format!("{name} {target}, {out}"),
-        },
+        Host::TestWeave { target, key, out, cell } => {
+            let key = key.iter().map(|k| format!(" as {k}")).collect::<String>();
+            let cell = cell.iter().map(|c| format!(", {c}")).collect::<String>();
+            format!("{name} {target}{key}, {out}{cell}")
+        }
         Host::TestTool { target, handle, args, ret, cell } => match cell {
             Some(c) => format!("{name} {target}, {handle}, {args}, {ret}, {c}"),
             None => format!("{name} {target}, {handle}, {args}, {ret}"),

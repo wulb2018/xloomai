@@ -229,7 +229,7 @@ impl<'a> Flow<'a> {
             return;
         }
         match &e.kind {
-            ExprKind::Weave(_) => {}
+            ExprKind::Weave { .. } => {}
             ExprKind::Name(n) => {
                 if !self.typed.refs.contains_key(&key(e)) {
                     if let Some(ts) = self.locals.get(n) {

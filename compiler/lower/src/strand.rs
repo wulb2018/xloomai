@@ -431,6 +431,8 @@ fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd:
 /// 测试（xir.md 14.1）：`step call` 函数，`this`、`args`、`ret` 都是空指针，做完返回 0。
 pub(crate) fn lower_test(cx: &mut Cx, name: &str, body: &Block) {
     let (mut fl, entry, start, k, ()) = begin_step(cx, name, StepUse::Call, Ty::Unit, RetMode::Zero, Own::Call, |_, _| ());
+    // 测试里的 `?` 遇到错误时，测试失败，说出是什么错误（types.md 6.1）。
+    fl.try_ = TryMode::Report;
     fl.block(body);
     finish_body(&mut fl, body.pos);
     finish_step(fl, entry, start, k, 32, 8, StepUse::Call);

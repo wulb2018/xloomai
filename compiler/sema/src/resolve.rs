@@ -684,11 +684,21 @@ impl<'w> Cx<'w> {
         hits.into_iter().next()
     }
 
-    /// 在别的模块 `m` 里找一个名字：要写了 `pub`，并且不在测试文件里。
+    /// 在别的模块 `m` 里找一个名字：要写了 `pub`，并且不在测试文件里。线不写 `pub`，测试文件里可以直接用（`weave 模块.线`）。
     fn foreign_def(&mut self, m: ModId, id: &Ident, modname: &str) -> Option<Def> {
         let Some(t) = self.table(m) else { return None };
         match t.defs.get(&id.name) {
             Some(d) if !d.test_only => {
+                if d.kind == DefKind::Strand {
+                    if self.test {
+                        return Some(*d);
+                    }
+                    self.report(
+                        diag("X0171", id.pos, format!("模块 `{modname}` 的线 `{}` 不能直接用", id.name))
+                            .hint("线通过 `need`、`give` 互相使用；只有测试文件里能写 `weave 模块.线名`"),
+                    );
+                    return None;
+                }
                 if !d.public {
                     let at = loc(self.w, d.file, d.pos);
                     self.report(
@@ -704,7 +714,8 @@ impl<'w> Cx<'w> {
             _ if modname == "std.fs" && id.name == "read" => None,
             _ => {
                 let mut d = diag("X0170", id.pos, format!("模块 `{modname}` 里没有叫 `{}` 的声明", id.name));
-                let cands: Vec<String> = t.defs.iter().filter(|(_, d)| d.public && !d.test_only).map(|(n, _)| n.clone()).collect();
+                let shown = |d: &Def| (d.public || d.kind == DefKind::Strand && self.test) && !d.test_only;
+                let cands: Vec<String> = t.defs.iter().filter(|(_, d)| shown(d)).map(|(n, _)| n.clone()).collect();
                 if let Some(h) = suggest(&id.name, &cands) {
                     d = d.hint(format!("是不是想写 `{h}`？")).fix(Fix {
                         line: id.pos.line,
@@ -1360,7 +1371,7 @@ impl<'w> Cx<'w> {
                     self.expr(x);
                 }
             }
-            ExprKind::Weave(path) => {
+            ExprKind::Weave { strand: path, .. } => {
                 if let Some(TypeTarget::Def(_, d)) = self.type_path(path) {
                     if d.kind != DefKind::Strand {
                         let shown = path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");

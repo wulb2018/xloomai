@@ -1473,8 +1473,14 @@ impl Parser {
             "timer" => Host::Timer { nanos: self.value()? },
             "weave" => {
                 let target = self.ident()?;
+                let key = if self.is_kw("as") {
+                    self.bump();
+                    Some(self.ident()?)
+                } else {
+                    None
+                };
                 let out = self.comma_value()?;
-                Host::TestWeave { target, out, cell: self.opt_value()? }
+                Host::TestWeave { target, key, out, cell: self.opt_value()? }
             }
             "remove" => {
                 let handle = self.value()?;

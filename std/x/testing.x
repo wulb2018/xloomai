@@ -1,4 +1,10 @@
-// std.testing：测试用的辅助函数（spec/testing.md 第 4 节）。只能在测试文件里使用。
+// std.testing：测试用的辅助函数和假的提供方（spec/testing.md 第 4 节）。只能在测试文件里使用。
+
+use std.fs
+use std.net
+use std.process
+use std.text
+use std.time
 
 /// 任何线的句柄。测试里 `weave 线名` 得到的句柄传给这个类型的参数时自动转换。
 pub distinct Handle = I64
@@ -48,3 +54,482 @@ pub native fn remove(h: Handle)
 
 /// 宿主的 `host.tool_json`。
 native fn call_raw(h: Handle, name: String, args: String) -> Reply
+
+/// 假文件夹里的一项。
+record Node {
+    /// 是文件夹时没有。
+    data: Option[Bytes]
+    modified: time.Instant
+}
+
+/// 假的文件夹：东西都在内存里，路径和出错的规则和宿主给的一样（fs.md 第 2、3 节）。用户放行了读和写。
+/// 被测的线把这个依赖叫 `photos` 时，写 `weave testing.FakeFolder as photos`。
+strand FakeFolder @1 {
+    /// 这个文件夹。
+    give folder: fs.Folder@1
+
+    /// 路径 → 里面的东西，不包括文件夹自己。
+    var nodes: Map[String, Node] = Map.new()
+    var writable: Bool = true
+    var next_error: Option[fs.FsErr] = none
+
+    weave {
+        provide folder = self
+    }
+
+    /// 事先放一个文本文件，已经有的换掉。
+    /// path: 路径，例如 `2025/说明.txt`
+    /// body: 内容
+    tool put(path: String, body: String) {
+        put_file(path: path, data: body.bytes())
+    }
+
+    /// 事先放一个文件，内容是字节。
+    /// path: 路径，例如 `2025/海边.jpg`
+    /// data: 内容
+    tool put_bytes(path: String, data: Bytes) {
+        put_file(path: path, data: data)
+    }
+
+    /// 一个文件现在的内容，当作文本。没有这个文件时是 `none`。
+    /// path: 路径
+    tool content(path: String) -> Option[String] {
+        const node = nodes.get(path)?
+        return some(text.decode_lossy(node.data?))
+    }
+
+    /// 现在所有文件的路径，按顺序排好，不包括文件夹。
+    tool paths() -> List[String] {
+        return nodes.keys().filter(|p| is_file(p)).sorted()
+    }
+
+    /// 从现在起用户只放行了读。
+    tool read_only() {
+        set writable = false
+    }
+
+    /// 下一次读写失败，用来测出错时怎么办。
+    /// why: 失败的原因，例如 `fs.FsErr.busy("a.txt")`
+    tool fail_next(why: fs.FsErr) {
+        set next_error = copy(some(why))
+    }
+
+    fn put_file(path: String, data: Bytes) {
+        match store(path: path, data: data) {
+            ok(_) => {}
+            err(e) => fail("假的文件夹里放不进 \{path}：\{e}")
+        }
+    }
+
+    fn is_file(path: String) -> Bool {
+        return match nodes.get(path) {
+            some(n) => n.data.is_some()
+            none => false
+        }
+    }
+
+    fn is_folder(path: String) -> Bool {
+        return match nodes.get(path) {
+            some(n) => n.data.is_none()
+            none => path.is_empty()
+        }
+    }
+
+    /// 取出 `fail_next` 放的错误。
+    fn planned() -> Result[Unit, fs.FsErr] {
+        const e = copy(next_error) else {
+            return ok(())
+        }
+        set next_error = none
+        return err(e)
+    }
+
+    fn entry(path: String) -> Result[fs.Entry, fs.FsErr] {
+        if path.is_empty() {
+            return ok(fs.Entry { path: path, is_folder: true, size: 0, modified: time.now() })
+        }
+        const n = nodes.get(path) else {
+            return err(fs.FsErr.missing(path))
+        }
+        const size = match n.data {
+            some(d) => d.len()
+            none => 0
+        }
+        return ok(
+            fs.Entry { path: path, is_folder: n.data.is_none(), size: size, modified: n.modified },
+        )
+    }
+
+    /// 新建这个文件夹和上面还没有的。
+    fn make_all(path: String) -> Result[Unit, fs.FsErr] {
+        var here = ""
+        if path.is_empty() {
+            return ok(())
+        }
+        for part in path.split("/") {
+            set here = fs.join(folder: here, name: part)
+            if is_file(here) {
+                return err(fs.FsErr.wrong_kind(path))
+            }
+            if not is_folder(here) {
+                set_node(path: here, data: none)
+            }
+        }
+        return ok(())
+    }
+
+    fn store(path: String, data: Bytes) -> Result[Unit, fs.FsErr] {
+        check_path(path)?
+        if data.len() > max_whole {
+            return err(fs.FsErr.too_large(path))
+        }
+        if is_folder(path) or make_all(above(path)).is_err() {
+            return err(fs.FsErr.wrong_kind(path))
+        }
+        set_node(path: path, data: some(data))
+        return ok(())
+    }
+
+    fn set_node(path: String, data: Option[Bytes]) {
+        nodes.insert(key: copy(path), value: copy(Node { data: data, modified: time.now() }))
+    }
+
+    fn bytes_of(path: String) -> Result[Bytes, fs.FsErr] {
+        check_path(path)?
+        planned()?
+        const n = nodes.get(path) else {
+            return err(fs.FsErr.missing(path))
+        }
+        const data = n.data else {
+            return err(fs.FsErr.wrong_kind(path))
+        }
+        return ok(data)
+    }
+
+    /// 改动以前先看路径能不能用、用户放行了写没有。
+    fn check_change(path: String) -> Result[Unit, fs.FsErr] {
+        check_path(path)?
+        if not writable {
+            return err(fs.FsErr.denied(path))
+        }
+        return planned()
+    }
+
+    fn place() -> String {
+        return "C:\\假的文件夹"
+    }
+
+    fn can_write() -> Bool {
+        return writable
+    }
+
+    fn list(path: String) -> Result[List[fs.Entry], fs.FsErr] {
+        if not path.is_empty() {
+            check_path(path)?
+        }
+        planned()?
+        if is_file(path) {
+            return err(fs.FsErr.wrong_kind(path))
+        }
+        if not is_folder(path) {
+            return err(fs.FsErr.missing(path))
+        }
+        var found: List[fs.Entry] = []
+        for p in nodes.keys().filter(|p| above(p) == path).sorted() {
+            found.push(entry(p)?)
+        }
+        return ok(found)
+    }
+
+    fn about(path: String) -> Result[fs.Entry, fs.FsErr] {
+        if not path.is_empty() {
+            check_path(path)?
+        }
+        planned()?
+        return entry(path)
+    }
+
+    fn read_text(path: String) -> Result[String, fs.FsErr] {
+        const data = bytes_of(path)?
+        if data.len() > max_whole {
+            return err(fs.FsErr.too_large(path))
+        }
+        const all = text.decode(data) else {
+            return err(fs.FsErr.not_text(path))
+        }
+        if all.starts_with("\u{feff}") {
+            return ok(text.slice(s: all, start: 1, end: all.chars().len()))
+        }
+        return ok(all)
+    }
+
+    fn read(path: String, start: I64, len: I64) -> Result[Bytes, fs.FsErr] {
+        if start < 0 or len < 0 {
+            fail("读 \{path} 的 start、len 不能是负数")
+        }
+        const data = bytes_of(path)?
+        if len > max_part {
+            return err(fs.FsErr.too_large(path))
+        }
+        const from_here = data.slice(start: start, end: data.len())
+        return ok(from_here.slice(start: 0, end: len))
+    }
+
+    fn write(path: String, data: Bytes) -> Result[Unit, fs.FsErr] uses fire {
+        check_change(path)?
+        return store(path: path, data: data)
+    }
+
+    fn append(path: String, data: Bytes) -> Result[Unit, fs.FsErr] uses fire {
+        check_change(path)?
+        if data.len() > max_whole {
+            return err(fs.FsErr.too_large(path))
+        }
+        if is_file(path) {
+            const old = bytes_of(path)?
+            set_node(path: path, data: some(Bytes.join([old, data])))
+            return ok(())
+        }
+        return store(path: path, data: data)
+    }
+
+    fn make_folder(path: String) -> Result[Unit, fs.FsErr] uses fire {
+        if not path.is_empty() {
+            check_change(path)?
+        }
+        return make_all(path)
+    }
+
+    fn rename(path: String, to: String) -> Result[Unit, fs.FsErr] uses fire {
+        check_path(to)?
+        check_change(path)?
+        if to.starts_with("\{path}/") {
+            return err(fs.FsErr.bad_path(to))
+        }
+        if not nodes.contains(path) {
+            return err(fs.FsErr.missing(path))
+        }
+        if path == to {
+            return ok(())
+        }
+        if nodes.contains(to) {
+            return err(fs.FsErr.exists(to))
+        }
+        if make_all(above(to)).is_err() {
+            return err(fs.FsErr.wrong_kind(to))
+        }
+        for p in inside(path) {
+            const node = copy(nodes.get(p)) else {
+                continue
+            }
+            const rest = text.slice(s: p, start: path.chars().len(), end: p.chars().len())
+            nodes.insert(key: copy("\{to}\{rest}"), value: copy(node))
+            nodes.remove(p)
+        }
+        return ok(())
+    }
+
+    fn remove(path: String) -> Result[Unit, fs.FsErr] uses fire {
+        check_change(path)?
+        if not nodes.contains(path) {
+            return err(fs.FsErr.missing(path))
+        }
+        for p in inside(path) {
+            nodes.remove(p)
+        }
+        return ok(())
+    }
+
+    /// 它自己和里面的一切。
+    fn inside(path: String) -> List[String] {
+        return nodes.keys().filter(|p| p == path or p.starts_with("\{path}/"))
+    }
+}
+
+/// `read_text`、`write`、`append` 一次最多多少字节。
+const max_whole: I64 = 16_777_216
+/// `read` 一次最多多少字节。
+const max_part: I64 = 4_194_304
+
+/// 它在哪个文件夹里，最外面的是空字符串。
+fn above(path: String) -> String {
+    const parts = path.split("/")
+    var folder = ""
+    for i in 0..parts.len() - 1 {
+        set folder = fs.join(folder: folder, name: parts[i])
+    }
+    return folder
+}
+
+/// 路径的写法对不对，是不是不给看的（fs.md 第 3 节）。
+fn check_path(path: String) -> Result[Unit, fs.FsErr] {
+    const parts = path.split("/")
+    if not parts.all(|p| is_name(p)) {
+        return err(fs.FsErr.bad_path(path))
+    }
+    if parts.any(|p| p.starts_with(".")) {
+        return err(fs.FsErr.denied(path))
+    }
+    return ok(())
+}
+
+/// 两个系统上都能用的名字。
+fn is_name(part: String) -> Bool {
+    const strange = part.chars().any(
+        |c| text.code(c) < 32 or text.code(c) == 127,
+    ) or part.contains("\\") or part.contains(":")
+    if part.is_empty() or strange or part.ends_with(".") or part.ends_with(" ") {
+        return false
+    }
+    const stem = part.split(".").get(0).unwrap_or("").trim().upper()
+    if ["CON", "PRN", "AUX", "NUL"].contains(stem) {
+        return false
+    }
+    const port = stem.starts_with("COM") or stem.starts_with("LPT")
+    return not (
+        port
+        and stem.len() == 4
+        and text.parse_int(text.slice(s: stem, start: 3, end: 4)).unwrap_or(0) > 0
+    )
+}
+
+/// 假的程序：不运行任何东西，按顺序给出事先准备好的结果。
+/// 被测的线把这个依赖叫 `git` 时，写 `weave testing.FakeProgram as git`。
+strand FakeProgram @1 {
+    /// 这个程序。
+    give program: process.Program@1
+
+    var results: List[Result[process.Output, process.ProcessErr]] = []
+    var seen: List[process.Call] = []
+
+    weave {
+        provide program = self
+    }
+
+    /// 准备下一次运行的结果：成功，标准输出是这些字。可以多次准备，按顺序用。
+    /// out: 标准输出
+    tool answer(out: String) {
+        results.push(
+            copy(ok(process.Output { code: 0, out: out.bytes(), err: "".bytes(), is_cut: false })),
+        )
+    }
+
+    /// 准备下一次运行的结果：程序自己说失败。
+    /// code: 退出码，不是 0
+    /// message: 标准错误
+    tool answer_failure(code: I32, message: String) {
+        results.push(
+            copy(
+                ok(
+                    process.Output {
+                        code: code,
+                        out: "".bytes(),
+                        err: message.bytes(),
+                        is_cut: false,
+                    },
+                ),
+            ),
+        )
+    }
+
+    /// 准备下一次运行的结果：没有运行成。
+    /// why: 原因，例如 `process.ProcessErr.timeout`
+    tool fail_next(why: process.ProcessErr) {
+        results.push(copy(err(why)))
+    }
+
+    /// 每次运行收到的参数、文件夹和输入，按先后。
+    tool calls() -> List[process.Call] {
+        return seen
+    }
+
+    fn place() -> String {
+        return "C:\\假的程序.exe"
+    }
+
+    fn run(call: process.Call) -> Result[process.Output, process.ProcessErr] uses fire {
+        seen.push(copy(call))
+        return results.remove(0).unwrap_or(
+            err(process.ProcessErr.failed("测试没有准备第 \{seen.len()} 次运行的结果")),
+        )
+    }
+}
+
+/// 假的网络里准备好的一条。
+record Answer {
+    part: String
+    result: Result[net.Response, net.NetErr]
+}
+
+/// 假的网络：不联网，按网址给出事先准备好的回答，没有准备的是 `refused`。
+/// 被测的线把这个依赖叫 `web` 时，写 `weave testing.FakeHttp as web`。
+strand FakeHttp @1 {
+    /// 这个网络。
+    give http: net.Http@1
+
+    var answers: List[Answer] = []
+    var seen: List[net.Request] = []
+    var pause: Duration = 0s
+
+    weave {
+        provide http = self
+    }
+
+    /// 网址里有 `part` 的请求都这样回答。几条都对得上时用后准备的。
+    /// part: 网址里的一段，例如 `/weather`；空字符串对得上所有的
+    /// res: 回答，例如 `net.Response.of_json("{}")`
+    tool answer(part: String, res: net.Response) {
+        answers.push(copy(Answer { part: part, result: ok(res) }))
+    }
+
+    /// 网址里有 `part` 的请求都失败。
+    /// part: 网址里的一段
+    /// why: 原因，例如 `net.NetErr.timeout`
+    tool refuse(part: String, why: net.NetErr) {
+        answers.push(copy(Answer { part: part, result: err(why) }))
+    }
+
+    /// 每个回答都要等这么久。比请求的时限还久时，到了时限就是 `timeout`。
+    /// by: 多久
+    tool slow_down(by: Duration) {
+        set pause = by
+    }
+
+    /// 收到过的请求，按先后。key 的地方是占位符，看不到内容。
+    tool requests() -> List[net.Request] {
+        return seen
+    }
+
+    fn reply(req: net.Request) -> Result[net.Response, net.NetErr] {
+        seen.push(copy(req))
+        var found: Result[net.Response, net.NetErr] = err(net.NetErr.refused)
+        for a in answers {
+            if req.url.contains(a.part) {
+                set found = copy(a.result)
+            }
+        }
+        if pause > req.timeout {
+            wait req.timeout
+            return err(net.NetErr.timeout)
+        }
+        if pause > 0s {
+            wait pause
+        }
+        return found
+    }
+
+    fn get(url: String) -> Result[net.Response, net.NetErr] {
+        return reply(net.Request.get(url))
+    }
+
+    fn read(req: net.Request) -> Result[net.Response, net.NetErr] {
+        if req.method != net.Method.get and req.method != net.Method.head {
+            return err(net.NetErr.not_read)
+        }
+        return reply(req)
+    }
+
+    fn send(req: net.Request) -> Result[net.Response, net.NetErr] uses fire {
+        return reply(req)
+    }
+}

@@ -171,7 +171,64 @@ test "服务不在时用不了" {
 }
 ```
 
-假网络的写法见 `network.md` 第 3 节的 `FakeHttp`。
+### 现成的假文件夹、假程序、假网络
+
+`std.testing` 里有三根现成的假线，不用自己写：
+
+| 线 | 被测的线要这样写 | 工具 |
+|---|---|---|
+| `testing.FakeFolder` | `need folder: fs.Folder@1` | `put(path:, body:)`、`put_bytes(path:, data:)` 放文件，`content(path)` → `Option[String]`，`paths()` → `List[String]`，`read_only()`，`fail_next(why)` |
+| `testing.FakeProgram` | `need program: process.Program@1` | `answer(out)`、`answer_failure(code:, message:)`、`fail_next(why)` 依次准备每次运行的结果，`calls()` → `List[process.Call]` |
+| `testing.FakeHttp` | `need http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 按网址里的一段准备回答，`slow_down(by)`，`requests()` → `List[net.Request]` |
+
+依赖按键的名字配对，所以被测的线里键要叫 `folder`、`program`、`http`。
+
+```pack notes/x.pack
+pack notes @0.1.0
+```
+
+```x notes/notes.x
+use std.fs
+
+/// 笔记。
+strand Notes @1 {
+    need folder: fs.Folder@1
+
+    /// 加一行。
+    /// line: 内容
+    tool add(line: String) -> Result[Unit, fs.FsErr] uses fire {
+        fire folder.append(path: "笔记.txt", data: "\{line}\n".bytes())?
+            compensate none
+        return ok(())
+    }
+}
+```
+
+```x notes/notes_test.x
+use std.fs
+use std.testing
+
+test "加两行" {
+    const f = weave testing.FakeFolder
+    const n = weave Notes
+    fire n.add("一")?
+        compensate none
+    fire n.add("二")?
+        compensate none
+    expect f.content("笔记.txt") == some("一\n二\n")
+}
+
+test "用户只放行了读" {
+    const f = weave testing.FakeFolder
+    const n = weave Notes
+    f.read_only()
+    const r = fire n.add("一")
+        compensate none
+    expect r == err(fs.FsErr.denied("笔记.txt"))
+}
+```
+
+测试里可以写 `?`：遇到错误时测试失败，并说出是什么错误。
 
 ## 3　时间
 
@@ -194,4 +251,4 @@ FAIL shop/shop_test.x:46 买到了
 
 ## 6　不能测的
 
-真的网络、`reweave`（宿主一律答 `denied`）、共享内存，以及返回 `Preview` 的工具（X0472）。把判断和计算写成普通函数，单独测它们。
+真的网络和文件、`reweave`（宿主一律答 `denied`）、共享内存，以及返回 `Preview` 的工具（X0472）。把判断和计算写成普通函数，单独测它们。

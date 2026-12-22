@@ -269,7 +269,10 @@ pub fn members(p: &Program, base: &Base, from: ModId) -> Vec<(String, Sym)> {
     match base {
         Base::Module(m) => {
             if let Some(t) = table(*m) {
-                out.extend(t.defs.iter().filter(|(_, d)| d.public && !d.test_only).map(|(n, d)| (n.clone(), Sym::Item(d.file, d.item))));
+                // 线不写 `pub`；`std.testing` 只有测试文件能用，它的线就是给测试织入的。
+                let fakes = w.std_mods.get("testing") == Some(m);
+                let shown = |d: &Def| (d.public || fakes && d.kind == DefKind::Strand) && !d.test_only;
+                out.extend(t.defs.iter().filter(|(_, d)| shown(d)).map(|(n, d)| (n.clone(), Sym::Item(d.file, d.item))));
             }
         }
         Base::Type(f, i) => {
@@ -1044,7 +1047,7 @@ impl<'a> Walk<'a, '_> {
                 self.expr(body);
                 self.pop();
             }
-            ExprKind::Weave(path) => {
+            ExprKind::Weave { strand: path, .. } => {
                 self.path(path, false);
             }
         }

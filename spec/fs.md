@@ -120,7 +120,7 @@ strand Album @1 {
 
 ## 6　测试
 
-测试宿主不提供这两种依赖。测试里织入一根 `give` 它的假线，用内存里的内容代替。
+测试宿主不提供这两种依赖。测试里织入一根 `give` 它的假线，用内存里的内容代替：`std.testing` 有现成的 `FakeFolder`、`FakeProgram`（[testing.md](testing.md) 4.1）。
 
 ## 7　以后再做
 
