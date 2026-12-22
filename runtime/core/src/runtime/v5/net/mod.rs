@@ -303,23 +303,22 @@ async fn fetch(
     if req.timeout.is_zero() {
         return Err(Failure::Timeout);
     }
-    let filled = keys.fill(std::mem::take(&mut req.headers), &url, &host)?;
-    let (headers, secrets) = (filled.headers, filled.secrets);
     let mut work = std::pin::pin!(async {
-        tokio::time::timeout(
-            req.timeout,
-            send(req, headers, url, host, member, manifest, policy),
-        )
-        .await
-        .map_err(|_| Failure::Timeout)?
+        let end = tokio::time::Instant::now() + req.timeout;
+        let headers = std::mem::take(&mut req.headers);
+        let filled = tokio::time::timeout_at(end, keys.fill(headers, &url, &host));
+        let filled = filled.await.map_err(|_| Failure::Timeout)??;
+        let sent = send(req, filled.headers, url, host, member, manifest, policy);
+        let sent = tokio::time::timeout_at(end, sent).await;
+        let mut res = sent.unwrap_or(Err(Failure::Timeout));
+        secret::mask(&mut res, &filled.secrets);
+        res
     });
-    let mut res = std::future::poll_fn(|cx| {
+    std::future::poll_fn(|cx| {
         let _entered = io().enter();
         std::future::Future::poll(work.as_mut(), cx)
     })
-    .await;
-    secret::mask(&mut res, &secrets);
-    res
+    .await
 }
 async fn send(
     mut req: Request,
