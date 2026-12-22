@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use x_sema::ty::Ty;
 use x_sema::typed::{key, PatRef};
-use x_syntax::ast::{self, Arm, ArmBody, Block, ConstDecl, Expr, ExprKind, Ident, Pattern, Pos, Stmt, StmtKind};
+use x_syntax::ast::{self, Arm, ArmBody, Block, ConstDecl, Expr, ExprKind, Ident, Pattern, Pos, Stmt, StmtKind, StrSeg, Type};
 use x_xir::{BinaryOp, FloatCC, Host, IntCC, MType, Op, Term, Value};
 
 use crate::build::{Bid, FB};
@@ -74,6 +74,10 @@ pub struct Bind {
     pub local: Local,
     pub ty: Ty,
     pub mutable: bool,
+    /// 声明时写的类型，带着范围或长度限制时才有：以后赋值时要查（limits.rs）。
+    pub limit: Option<std::rc::Rc<Type>>,
+    /// `var` 的字符串，后面有 `set s = "\{s}…"`：接在后面写的构造器（24 字节，见 `append`）。
+    pub grow: Option<Value>,
 }
 
 /// `return` 怎么交出值。
@@ -122,6 +126,31 @@ pub struct TrialCx {
     pub holds: usize,
 }
 
+/// `"\{s}后面的"`：开头就是 `s` 自己，返回后面的部分。
+fn appended<'e>(s: &str, value: &'e Expr) -> Option<&'e [StrSeg]> {
+    match &value.kind {
+        ExprKind::Str(segs) => match segs.split_first() {
+            Some((StrSeg::Interp(x), more)) if matches!(&x.kind, ExprKind::Name(n) if n == s) => Some(more),
+            _ => None,
+        },
+        ExprKind::Paren(x) => appended(s, x),
+        _ => None,
+    }
+}
+
+/// 语句里（包括里面的块）有没有 `set s = "\{s}…"`。X 不允许重名，所以同一个名字就是同一个变量。
+fn appends(s: &str, stmt: &Stmt) -> bool {
+    let any = |b: &Block| b.stmts.iter().any(|x| appends(s, x));
+    match &stmt.kind {
+        StmtKind::Set { place, value } => matches!(&place.kind, ExprKind::Name(n) if n == s) && appended(s, value).is_some(),
+        StmtKind::If { arms, else_ } => arms.iter().any(|(_, b)| any(b)) || else_.as_ref().is_some_and(any),
+        StmtKind::For { body, .. } | StmtKind::While { body, .. } | StmtKind::Hold(body) => any(body),
+        StmtKind::Trial { body, otherwise } => any(body) || otherwise.as_ref().is_some_and(any),
+        StmtKind::Expr { expr: Expr { kind: ExprKind::Match { arms, .. }, .. }, .. } => arms.iter().any(|a| if let ArmBody::Block(b) = &a.body { any(b) } else { false }),
+        _ => false,
+    }
+}
+
 /// 一个函数体的降级状态。
 pub struct Fl<'x, 'a, 'c, 'w> {
     pub cx: &'x mut Cx<'a, 'c, 'w>,
@@ -130,6 +159,8 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub scopes: Vec<Vec<Bind>>,
     /// 所在函数的返回类型（`return`、`?` 用）。
     pub ret_ty: Ty,
+    /// 返回类型的写法，带着限制时才有。
+    pub ret_limit: Option<Type>,
     pub ret: RetMode,
     pub try_: TryMode,
     pub own: Own,
@@ -154,6 +185,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             subst: HashMap::new(),
             scopes: vec![Vec::new()],
             ret_ty,
+            ret_limit: None,
             ret,
             try_: TryMode::Return,
             own,
@@ -273,7 +305,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
-        self.scopes.last_mut().expect("至少有一层作用域").push(Bind { name: name.to_string(), local, ty, mutable });
+        self.scopes.last_mut().expect("至少有一层作用域").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None });
     }
 
     /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
@@ -471,23 +503,44 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     pub fn block(&mut self, b: &Block) {
         self.push();
-        for s in &b.stmts {
+        for (i, s) in b.stmts.iter().enumerate() {
             if !self.b.live() {
                 // 后面的语句走不到。
                 break;
             }
             self.stmt(s);
+            self.may_grow(s, &b.stmts[i + 1..]);
         }
         self.pop();
     }
 
+    /// 从这里开始，生成的指令来自这一行（xir.md 13.12）。返回原来的位置，做完以后放回去。
+    pub fn mark(&mut self, pos: Pos) -> Option<(u32, u32)> {
+        let was = self.b.at;
+        if self.cx.v2 && pos.line > 0 {
+            self.b.at = Some((self.cx.source(), pos.line));
+        }
+        was
+    }
+
     pub fn stmt(&mut self, s: &Stmt) {
+        let was = self.mark(s.pos);
+        self.stmt_inner(s);
+        self.b.at = was;
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Const(c) => self.const_decl(c),
-            StmtKind::Var { name, value, .. } => {
+            StmtKind::Var { name, ty: written, value } => {
                 let ty = self.sub(&self.cx.typed.binds.get(&key(name)).cloned().unwrap_or_else(|| self.cx.typed.ty(value)));
                 let v = self.expr_to(value, &ty);
+                let limit = written.as_ref().filter(|t| crate::limits::has_refine(t));
+                self.check_written(v.v, &ty, limit, &format!("`{}`", name.name));
                 self.bind_var(&name.name, &ty, v);
+                if let (Some(t), Some(b)) = (limit, self.scopes.last_mut().and_then(|s| s.last_mut())) {
+                    b.limit = Some(std::rc::Rc::new(t.clone()));
+                }
             }
             StmtKind::Set { place, value } => self.set(place, value),
             StmtKind::RevAssign { place, value } => self.rev_assign(place, value),
@@ -599,6 +652,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         match &c.else_ {
             None => {
                 let v = self.expr_to(&c.value, &ty);
+                self.check_written(v.v, &ty, c.ty.as_ref(), &format!("`{}`", c.name.name));
                 self.bind_const(&c.name.name, &ty, v);
             }
             Some(el) => {
@@ -628,6 +682,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let inner = self.inner_of(&vt);
                 let pv = V { v: payload, place: v.place, fresh: v.fresh };
                 let pv = self.coerce(pv, &inner, &ty);
+                self.check_written(pv.v, &ty, c.ty.as_ref(), &format!("`{}`", c.name.name));
                 self.bind_const(&c.name.name, &ty, pv);
             }
         }
@@ -872,7 +927,53 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 位置：set 与 <~
 
+    /// `var s: String` 后面有 `set s = "\{s}…"` 时，给它准备一个构造器。
+    fn may_grow(&mut self, s: &Stmt, rest: &[Stmt]) {
+        let StmtKind::Var { name, .. } = &s.kind else { return };
+        if !self.cx.v2 || !self.b.live() || !rest.iter().any(|s| appends(&name.name, s)) {
+            return;
+        }
+        if self.scopes.last().and_then(|s| s.last()).is_some_and(|b| b.name == name.name && b.ty == Ty::Str && b.limit.is_none()) {
+            let h = self.b.slot(24, 8);
+            if let Some(b) = self.scopes.last_mut().and_then(|s| s.last_mut()) {
+                b.grow = Some(h);
+            }
+        }
+    }
+
+    /// `set s = "\{s}后面的"`：接在 `s` 后面写，不把前面的再复制一遍（循环里一段段拼时，总的代价和结果的长度成正比）。
+    ///
+    /// 构造器 `h` 是 `{ data, len, cap }`。只有 `s` 的地址和长度正好是上一次接完的样子，才能接着写：
+    /// 这时长度以后的空地没有别人看得到（别的名字拿到的都是更短或一样长的一段），写进去不影响它们。
+    /// 对不上时（第一次、或者 `s` 被改成了别的）就先复制一份。
+    fn append(&mut self, place: &Expr, h: Value, more: &[StrSeg]) {
+        let Some(p) = self.place(place) else { return };
+        let owner = self.owner();
+        let (data, len) = (self.b.load(MType::Ptr, p.addr, 0), self.b.load(MType::I64, p.addr, 8));
+        let (hd, hl) = (self.b.load(MType::Ptr, h, 0), self.b.load(MType::I64, h, 8));
+        let (a, b) = (self.b.icmp(IntCC::Eq, data, hd), self.b.icmp(IntCC::Eq, len, hl));
+        let same = self.b.bin(BinaryOp::Band, a, b);
+        let fresh = self.b.blk("append_copy");
+        let go = self.b.blk("append");
+        self.b.brif(same, go, &[], fresh, &[]);
+        self.b.switch_to(fresh);
+        self.b.memset0(h, 24);
+        self.call_rt("x.rt.sb_push", &[owner, h, data, len], &[]);
+        self.b.jump(go, &[]);
+        self.b.switch_to(go);
+        self.push_segs(owner, h, more);
+        let (d, n) = (self.b.load(MType::Ptr, h, 0), self.b.load(MType::I64, h, 8));
+        self.b.store(d, p.addr, 0);
+        self.b.store(n, p.addr, 8);
+    }
+
     fn set(&mut self, place: &Expr, value: &Expr) {
+        if let ExprKind::Name(n) = &place.kind {
+            if let (Some(h), Some(more)) = (self.lookup(n).and_then(|b| b.grow), appended(n, value)) {
+                self.append(place, h, more);
+                return;
+            }
+        }
         let pt = self.ty_of(place);
         // 先求右边的值，再算位置的地址：右边的调用可能让列表换了存放的地方。
         // `set 位置 = copy(值)`：直接复制进位置的主人名下，不再另外复制。
@@ -884,6 +985,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Some(x) => self.expr_to(x, &pt),
             None => self.expr_to(value, &pt),
         };
+        if let Some(a) = self.written_place(place) {
+            self.check_written(v.v, &pt, Some(&a), &format!("`{}`", crate::limits::place_text(place)));
+        }
         let Some(p) = self.place(place) else {
             self.unsupported(place.pos, "这种位置的赋值", &Ty::Unit);
             return;
@@ -941,6 +1045,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let val = match v {
             Some(e) => {
                 let x = self.expr_to(e, &rt);
+                if let Some(a) = self.ret_limit.clone() {
+                    self.check_written(x.v, &rt, Some(&a), "返回值");
+                }
                 self.settle(x, &rt)
             }
             None => Val::Z,

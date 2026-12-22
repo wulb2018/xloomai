@@ -195,6 +195,8 @@ impl Body<'_, '_> {
                     .declare_func_in_func(self.symbols.funcs[name.as_str()], b.func);
                 b.ins().func_addr(I64, f)
             }
+            // 源码位置（xir.md 13.12），排期 Q2：现在还没有写进镜像。
+            Op::At { .. } => return Ok(Vec::new()),
             Op::Slot { size, align } => {
                 let p = slot(b, *size, *align)?;
                 let n = b.ins().iconst(I64, *size as i64);

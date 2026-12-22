@@ -151,6 +151,23 @@ impl World {
         }
     }
 
+    /// 写进镜像的文件名（xir.md 13.12）：和放在哪台机器、哪个目录下编译无关。根包里的文件是相对包根的路径，
+    /// 依赖的包前面加包名，标准库是 `std/模块.x`，单文件程序是文件名。
+    pub fn source_name(&self, f: FileId) -> String {
+        let file = &self.files[f];
+        let tail = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let name = || file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if self.std_mods.values().any(|&m| m == file.module) {
+            return format!("std/{}", name());
+        }
+        let Some(p) = self.modules[file.module].pkg.map(|p| &self.packages[p]) else { return name() };
+        match file.path.strip_prefix(&p.root) {
+            Ok(rel) if p.is_root => tail(rel),
+            Ok(rel) => format!("{}/{}", p.name, tail(rel)),
+            Err(_) => name(),
+        }
+    }
+
     pub fn file_id(&self, abs: &Path) -> Option<FileId> {
         self.file_by_path.get(abs).copied()
     }
