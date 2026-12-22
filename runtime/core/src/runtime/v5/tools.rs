@@ -103,6 +103,11 @@ impl Runtime {
                     effects,
                 })
             }
+            let store = inner.store.clone().filter(|_| vm.spec.has_keeps());
+            drop(inner);
+            if let Some(store) = store {
+                store.called(&vm, active.queue());
+            }
             Ok(output)
         }))
     }

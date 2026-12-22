@@ -190,7 +190,7 @@ pub(super) fn request(
         let st = Locked::new(inner);
         let f = st.strands.get(&id).ok_or(Refusal::Denied)?;
         st.admit_final(&[prepared.node()], &HashSet::from([id]))
-            .and_then(|()| v5::keep::check(&f.plan, &prepared.plan))
+            .and_then(|()| v5::keep::check(f, &prepared.plan))
             .map_err(Refusal::Conflict)?;
     }
     ticket.stage(prepared);

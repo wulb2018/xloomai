@@ -315,7 +315,7 @@ fn examine(
                 new.header.name, old.name
             )));
         }
-        v5::keep::check(&old.plan, &new.plan).map_err(Refusal::Conflict)?;
+        v5::keep::check(old, &new.plan).map_err(Refusal::Conflict)?;
         members.push(Replacement {
             key: key.clone(),
             name: old.name.clone(),

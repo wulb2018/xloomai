@@ -33,6 +33,7 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --keep-tool 编号.工具[=JSON]  常驻工具：线激活着就让它运行，线停下或换了版本以后重新启动，
                           它自己返回才算结束。配合 --serve 或 --serve-ms
   --versions 文件         记下线换成了哪个镜像，下次启动时接着用
+  --state 目录            把 keep 的数据存在这里，下次启动时接着用。一个目录同时只能给一个 xhost 用
   --virtual-time          用独立的虚拟时钟运行 v6 镜像，禁止访问外部膜
   --tools                 列出当前 ABI v5/v6 工具
   --call 编号.工具[=整数]  调用零参数或单 I64 参数、返回 I64 的普通工具
@@ -64,6 +65,7 @@ struct Config {
     images: Option<PathBuf>,
     x: Option<PathBuf>,
     versions: Option<PathBuf>,
+    state: Option<PathBuf>,
     bind: std::collections::BTreeMap<String, String>,
 }
 enum Action {
@@ -199,6 +201,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 config.versions = Some(next()?.into());
                 continue;
             }
+            Some("--state") if actions.is_empty() && config.state.is_none() => {
+                config.state = Some(next()?.into());
+                continue;
+            }
             Some("--serve-ms") => Action::Serve(Some(Duration::from_millis(
                 next()?
                     .to_string_lossy()
@@ -284,6 +290,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
     }
     if config.control && config.virtual_time {
         return Err("--control 不能和 --virtual-time 一起用".into());
+    }
+    if config.state.is_some() && config.virtual_time {
+        return Err("--state 不能和 --virtual-time 一起用".into());
     }
     if live.is_empty() {
         return Err("缺少线镜像".into());
@@ -404,6 +413,7 @@ fn control_options(
     actions: Vec<Action>,
     wait: Option<Duration>,
     bind: std::collections::BTreeMap<String, String>,
+    saves: bool,
 ) -> Result<control::Options, String> {
     let mut options = control::Options {
         images: vec![],
@@ -411,6 +421,7 @@ fn control_options(
         serve: None,
         wait,
         draft_ttl: None,
+        saves,
     };
     for action in actions {
         match action {
@@ -477,8 +488,11 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     if let Some(file) = &config.versions {
         rt.remember_versions(file)?;
     }
+    if let Some(dir) = &config.state {
+        rt.save_to(dir)?;
+    }
     if config.control {
-        let options = control_options(actions, config.wait, config.bind)?;
+        let options = control_options(actions, config.wait, config.bind, config.state.is_some())?;
         let console = Arc::new(control::Console::default());
         let asked = console.clone();
         rt.approve_with(move |approval| asked.ask(approval));
@@ -754,8 +768,10 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     residents.iter().for_each(Resident::stop);
     rt.unweave_all();
     residents.clear();
+    let saved = rt.flush();
     report(&mut output)?;
     result?;
+    saved?;
     if leaked || !broken.is_empty() {
         return Err("运行期间发生故障或镜像未能解除映射".into());
     }

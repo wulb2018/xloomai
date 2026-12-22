@@ -1,6 +1,6 @@
 //! 远程提供方与 v6 调用队列的交界。只有装配方能安装代理或导出 give。
+use super::codec::Codec;
 use super::*;
-use codec::Codec;
 use std::{net::SocketAddr, sync::Weak};
 use tokio::{
     net::TcpListener,
@@ -8,7 +8,6 @@ use tokio::{
 };
 use x_remote::{Client, ClientSecurity, Interface, ServerSecurity};
 use x_xir::wire::Decl;
-pub(super) mod codec;
 
 pub(super) struct Contract {
     protocol: Interface,

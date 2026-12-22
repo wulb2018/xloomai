@@ -84,6 +84,11 @@ impl CallQueue {
         }
     }
 
+    /// 交出过几次执行权。没有变就说明这段时间没有代码改过线的字段。
+    pub fn turns(&self) -> u64 {
+        self.state.lock().unwrap().serving
+    }
+
     pub fn is_open(&self) -> bool {
         self.state.lock().unwrap().phase == Phase::Open
     }

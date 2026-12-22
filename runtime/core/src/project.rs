@@ -2,6 +2,7 @@
 //! 这里不涉及线的内存，和线的交界在 `runtime/v5/project.rs`。
 
 mod files;
+pub(crate) use files::replace;
 mod tool;
 
 use std::{
