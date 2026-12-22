@@ -46,12 +46,23 @@ impl StoredDraft {
                     .is_some_and(|d| d.generation.is_open())
             })
     }
-    /// 原生层提交入口，模型层另以不可复制的许可封装。
-    pub fn apply(self, rt: &Runtime) -> Result<(), String> {
+    fn open(&self) -> Result<Saved, String> {
         let saved = self.key.take().ok_or("草稿已释放或已换代")?;
         if self.deadline.is_some_and(|end| self.clock.instant() >= end) {
             return Err("草稿已过期".into());
         }
+        Ok(saved)
+    }
+    /// 同 [`StoredDraft::apply`]，在异步代码里等它做完。
+    pub(super) async fn commit(self, rt: &Runtime) -> Result<(), String> {
+        let saved = self.open()?;
+        let result = rt.apply_v6(saved.output).await;
+        drop(saved.inputs);
+        result
+    }
+    /// 原生层提交入口，模型层另以不可复制的许可封装。
+    pub fn apply(self, rt: &Runtime) -> Result<(), String> {
+        let saved = self.open()?;
         let result = rt.apply_v5(saved.output);
         drop(saved.inputs);
         result

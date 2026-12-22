@@ -13,7 +13,7 @@ pub struct ToolOutput {
 pub(super) struct Draft {
     pub(super) id: StrandId,
     pub(super) generation: Arc<CallQueue>,
-    apply: usize,
+    pub(super) apply: usize,
 }
 
 impl ToolOutput {
@@ -224,6 +224,18 @@ impl Runtime {
             })
         })
         .map_err(|e| format!("工具队列不可用 {e:?}"))?
+    }
+
+    /// 同 [`Runtime::apply_v5`]，在异步代码里等它做完。只用于 v6。
+    pub(super) async fn apply_v6(&self, mut output: ToolOutput) -> Result<(), String> {
+        let d = output.draft.take().ok_or("这不是可提交的草稿")?;
+        let (vm, queue) = self.v6_tool(d.id)?.ok_or("提交需要 v6 入口")?;
+        if !Arc::ptr_eq(&queue, &d.generation) {
+            return Err("工具已换代".into());
+        }
+        let this = vm.state;
+        let job = self.start_entry(vm, queue, d.apply, this, output)?;
+        job.await.map(drop)
     }
 
     /// 提交只能进入创建草稿的那一代。放弃时直接丢弃 ToolOutput 即可。
