@@ -1475,6 +1475,13 @@ impl Parser {
                 let id = self.uint()?;
                 Host::ExpectFail { id, vals: self.comma_value()? }
             }
+            "field_wait" => {
+                let target = self.key_ref()?;
+                let old = self.comma_value()?;
+                let nanos = self.comma_value()?;
+                let dst = self.comma_value()?;
+                Host::FieldWait { target, old, nanos, dst, cell: self.opt_value()? }
+            }
             "field_read" | "field_write" => {
                 let target = self.key_ref()?;
                 let v = self.comma_value()?;

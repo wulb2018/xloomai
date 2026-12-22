@@ -78,6 +78,7 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `compiler/lower/` | Claude | 语义结果 → XIR（M3） |
 | `compiler/fmt/` | Claude | 格式化器 |
 | `compiler/cli/` | Claude | 命令行工具 `x` |
+| `compiler/lsp/` | Claude | 语言服务器 `x lsp`（I1） |
 | `compiler/codegen/` | Codex | XIR → 机器码（Cranelift） |
 | `compiler/link/` | Codex | 生成可织入的 `.xs` 镜像 |
 | `compiler/pack/` | Codex | 包清单 `x.pack`、锁文件、git 依赖 |
@@ -86,6 +87,8 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `std/x/` | Claude | 用 X 写的标准库 |
 | `std/native/` | Codex | 标准库的原生部分 |
 | `examples/` | Claude | 示例程序 |
+| `editors/vscode/` | Claude | VS Code 插件和语法高亮文件（I1） |
+| `editors/intellij/` | Linux | IntelliJ 系列的插件（I1，P2 之后做，需求单 039）；高亮文件用 `editors/vscode/` 里的那份 |
 | `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |
 | `tests/scope/*-claude.md` | Claude | Claude 负责部分的测试范围 |
 | `tests/scope/*-codex.md` | Codex | Codex 负责部分的测试范围 |

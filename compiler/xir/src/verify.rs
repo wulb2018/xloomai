@@ -1319,6 +1319,13 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             Host::FieldRead { target, .. } => {
                 self.v.field(target, pos);
             }
+            Host::FieldWait { target, .. } => {
+                if let Some(f) = self.v.field(target, pos) {
+                    if !u.is_scalar(&f.ty) {
+                        self.err("X1004", pos, format!("`{name}` 只能等标量字段（整数、小数、Bool，以及底层是它们的 distinct），`{target}` 不是（7.4）"));
+                    }
+                }
+            }
             Host::FieldWrite { target, .. } => {
                 if let Some(f) = self.v.field(target, pos) {
                     if f.access == Access::Read {
@@ -1387,6 +1394,8 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（13.7）"));
             } else if matches!(h, Host::Now | Host::Mono) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.3）"));
+            } else if matches!(h, Host::FieldWait { .. }) {
+                self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.4）"));
             } else if matches!(h, Host::Reweave { .. } | Host::ReweaveError { .. }) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.6）"));
             }

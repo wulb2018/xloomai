@@ -179,6 +179,22 @@ impl Unit {
         self.ifaces.iter().find(|i| i.name == name)
     }
 
+    /// `ty` 是不是标量：整数、小数、`Bool`，以及底层是它们的 `distinct`（7.4）。
+    pub fn is_scalar(&self, ty: &str) -> bool {
+        let mut t = ty;
+        // 底层类型不会成环；写坏的单元里可能有，走够次数就停。
+        for _ in 0..=self.types.len() {
+            if matches!(t, "Bool" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "F32" | "F64") {
+                return true;
+            }
+            match self.types.iter().find(|d| d.name == t).map(|d| &d.kind) {
+                Some(TypeKind::Distinct { base }) => t = base,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     pub fn membrane(&self, name: &str) -> Option<&Membrane> {
         self.membranes.iter().find(|m| m.name == name)
     }
@@ -883,6 +899,8 @@ pub enum Host {
     Timer { nanos: Value },
     FieldRead { target: KeyRef, dst: Value },
     FieldWrite { target: KeyRef, src: Value },
+    /// 等膜的标量字段变得和 `old` 处的值不同，新的值写进 `dst`（7.4，v0.2）。
+    FieldWait { target: KeyRef, old: Value, nanos: Value, dst: Value, cell: Option<Value> },
     /// `hold` 开始、结束（13.7）。
     Hold,
     HoldEnd,
@@ -929,6 +947,7 @@ impl Host {
             Host::Timer { .. } => "host.timer",
             Host::FieldRead { .. } => "host.field_read",
             Host::FieldWrite { .. } => "host.field_write",
+            Host::FieldWait { .. } => "host.field_wait",
             Host::Hold => "host.hold",
             Host::HoldEnd => "host.hold_end",
             Host::Now => "host.now",
@@ -956,7 +975,8 @@ impl Host {
     pub fn cell(&self) -> Option<Value> {
         match self {
             Host::Call { cell, .. } | Host::Act { cell, .. } | Host::TrialUndo { cell, .. } | Host::Pay { cell, .. } | Host::Sleep { cell, .. } => *cell,
-            Host::TestWeave { cell, .. }
+            Host::FieldWait { cell, .. }
+            | Host::TestWeave { cell, .. }
             | Host::TestRemove { cell, .. }
             | Host::TestTool { cell, .. }
             | Host::TestServe { cell, .. }
@@ -976,6 +996,7 @@ impl Host {
                 | Host::Together { .. }
                 | Host::Pay { .. }
                 | Host::Sleep { .. }
+                | Host::FieldWait { .. }
                 | Host::TestWeave { .. }
                 | Host::TestRemove { .. }
                 | Host::TestTool { .. }
@@ -1013,6 +1034,7 @@ impl Host {
             Host::Timer { nanos } => vec![(*nanos, I64)],
             Host::FieldRead { dst, .. } => vec![(*dst, Ptr)],
             Host::FieldWrite { src, .. } => vec![(*src, Ptr)],
+            Host::FieldWait { old, nanos, dst, cell, .. } => with_cell(vec![(*old, Ptr), (*nanos, I64), (*dst, Ptr)], *cell),
             Host::TestWeave { out, cell, .. } => with_cell(vec![(*out, Ptr)], *cell),
             Host::TestRemove { handle, cell } => with_cell(vec![(*handle, I64)], *cell),
             Host::TestTool { handle, args, ret, cell, .. } | Host::TestServe { handle, args, ret, cell, .. } => {
@@ -1028,7 +1050,7 @@ impl Host {
         use MType::*;
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Alloc { .. } => &[Ptr],
-            Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } => &[I32],
+            Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } | Host::FieldWait { .. } => &[I32],
             Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } => &[I32],
             Host::TrialUndo { cell: Some(_), .. } => &[I32],
             Host::Reweave { .. } | Host::ReweaveError { .. } => &[I32],
@@ -1046,6 +1068,7 @@ impl Host {
                 | Host::Together { .. }
                 | Host::Pay { .. }
                 | Host::Sleep { .. }
+                | Host::FieldWait { .. }
                 | Host::TestWeave { .. }
                 | Host::TestRemove { .. }
                 | Host::TestTool { .. }
@@ -1100,6 +1123,11 @@ impl Host {
             Host::Timer { nanos } => vec![nanos],
             Host::FieldRead { dst, .. } => vec![dst],
             Host::FieldWrite { src, .. } => vec![src],
+            Host::FieldWait { old, nanos, dst, cell, .. } => {
+                let mut v = vec![old, nanos, dst];
+                v.extend(cell.as_mut());
+                v
+            }
             Host::TestWeave { out, cell, .. } => {
                 let mut v = vec![out];
                 v.extend(cell.as_mut());

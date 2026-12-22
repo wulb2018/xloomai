@@ -351,6 +351,10 @@ fn host(h: &Host) -> String {
             None => format!("{name} {target}, {args}, {ret}"),
         },
         Host::FieldRead { target, dst: v } | Host::FieldWrite { target, src: v } => format!("{name} {target}, {v}"),
+        Host::FieldWait { target, old, nanos, dst, cell } => match cell {
+            Some(c) => format!("{name} {target}, {old}, {nanos}, {dst}, {c}"),
+            None => format!("{name} {target}, {old}, {nanos}, {dst}"),
+        },
         Host::TestWeave { target, out, cell } => match cell {
             Some(c) => format!("{name} {target}, {out}, {c}"),
             None => format!("{name} {target}, {out}"),

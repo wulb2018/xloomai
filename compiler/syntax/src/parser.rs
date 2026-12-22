@@ -1293,7 +1293,15 @@ impl Parser {
             }
             Tok::Kw(Kw::Wait) => {
                 self.bump();
-                StmtKind::Wait(self.expr()?)
+                let e = self.expr()?;
+                match e.kind {
+                    // `wait 膜.字段 != 旧值`：值可以不要，所以也能单独写一行。
+                    ExprKind::Binary { op: BinOp::Ne, lhs, rhs } => {
+                        let kind = self.wait_field(*lhs, *rhs)?;
+                        StmtKind::Expr { expr: Expr { kind, pos }, undo: None }
+                    }
+                    _ => StmtKind::Wait(e),
+                }
             }
             Tok::Kw(Kw::Provide) => {
                 self.bump();

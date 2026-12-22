@@ -280,6 +280,17 @@ impl<'a> Flow<'a> {
                 self.expr(lhs);
                 self.expr(rhs);
             }
+            ExprKind::WaitField { field, old, within } => {
+                let m = self.temps.len();
+                self.expr(field);
+                self.expr(old);
+                if let Some(x) = within {
+                    self.expr(x);
+                }
+                self.wait();
+                // 值是等到以后从膜里新读的，和旧值、时限无关。
+                self.temps.truncate(m);
+            }
             ExprKind::Pay { call, within } => {
                 within.iter().for_each(|x| self.expr(x));
                 self.expr(call);

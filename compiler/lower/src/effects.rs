@@ -61,6 +61,11 @@ pub fn names_expr(e: &Expr, out: &mut HashSet<String>) {
             names_expr(lhs, out);
             names_expr(rhs, out);
         }
+        ExprKind::WaitField { field, old, within } => {
+            names_expr(field, out);
+            names_expr(old, out);
+            within.iter().for_each(|x| names_expr(x, out));
+        }
         ExprKind::Pay { call, within } => {
             names_expr(call, out);
             within.iter().for_each(|x| names_expr(x, out));

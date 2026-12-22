@@ -1439,6 +1439,13 @@ impl<'w> Cx<'w> {
                     self.expr(c);
                 }
             }
+            ExprKind::WaitField { field, old, within } => {
+                self.expr(field);
+                self.expr(old);
+                if let Some(x) = within {
+                    self.expr(x);
+                }
+            }
             ExprKind::Pay { call, within } => {
                 self.expr(call);
                 for x in within {

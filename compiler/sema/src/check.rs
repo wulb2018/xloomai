@@ -1776,9 +1776,19 @@ impl<'c, 'w> Fx<'c, 'w> {
             StmtKind::Require(e) | StmtKind::Expect(e) => {
                 self.check(e, &Ty::Bool);
             }
-            StmtKind::Wait(e) => {
-                self.check(e, &Ty::Duration);
-            }
+            StmtKind::Wait(e) => match &e.kind {
+                ExprKind::Binary { op, lhs, rhs } if matches!(op, BinOp::Eq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) => {
+                    self.expr(lhs, None);
+                    self.expr(rhs, None);
+                    self.report(
+                        diag("X0615", e.pos, "`wait` 后面只能写时长，或者 `膜.字段 != 旧值`")
+                            .hint("等别的条件：先读一次 `var now = ide.seq`，再循环 `while now < 3 { set now = wait ide.seq != now }`"),
+                    );
+                }
+                _ => {
+                    self.check(e, &Ty::Duration);
+                }
+            },
             StmtKind::Provide { key, value } => self.provide(key, value),
             StmtKind::Fire { action, compensate, bind, after_quiet } => {
                 let it = self.fire(action, compensate.as_ref(), bind.is_some(), *after_quiet, s.pos);
@@ -2014,6 +2024,44 @@ impl<'c, 'w> Fx<'c, 'w> {
             diag("X0710", value.pos, "这个值在这次调用结束后就会被回收，存进线里要写 copy(...)")
                 .hint("写成 `copy(值)`，把它复制进线的内存区（types.md 7.1）"),
         );
+    }
+
+    /// `wait 膜.字段 != 旧值 [within 时长]`（types.md 9.3）：值是新读到的；有时限时是 `Result[T, OverBudget]`。
+    fn wait_field(&mut self, field: &'w Expr, old: &'w Expr, within: Option<&'w Expr>) -> Ty {
+        let t = self.expr(field, None);
+        let ft = self.zonk(&t);
+        let on_membrane = match &field.kind {
+            ExprKind::Field { base, .. } => {
+                matches!(&base.kind, ExprKind::Name(n) if matches!(self.member(n), Some(Member::Need { ty: Ty::Membrane(_), .. })))
+            }
+            _ => false,
+        };
+        if !on_membrane {
+            self.report(
+                diag("X0615", field.pos, "`wait ... != ...` 的左边要是膜的一个字段")
+                    .hint("例如 `wait ide.seq != last`；只有膜的字段会通知变化。别的条件写成循环：`while a == b { wait 50ms }`"),
+            );
+        } else if !matches!(ft, Ty::Unknown) && !self.scalar(&ft) {
+            self.report(
+                diag("X0615", field.pos, format!("只能等整数、小数、Bool 字段，`{ft}` 不行"))
+                    .hint("记录可能只写了一半；让对方写完以后把一个序号字段加一，等那个序号"),
+            );
+        }
+        self.check(old, &ft);
+        if let Some(w) = within {
+            self.check(w, &Ty::Duration);
+            return Ty::res(ft, Ty::OverBudget);
+        }
+        ft
+    }
+
+    /// 整数、小数、`Bool`，以及底层是它们的区分类型。
+    fn scalar(&mut self, t: &Ty) -> bool {
+        match t {
+            Ty::Bool | Ty::Int(_) | Ty::Float(_) => true,
+            Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Distinct) => self.distinct_base(id).is_some_and(|b| self.scalar(&b)),
+            _ => false,
+        }
     }
 
     fn rev_assign(&mut self, place: &'w Expr, value: &'w Expr, pos: Pos) {
@@ -2457,6 +2505,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
             }
             ExprKind::Pay { call, within } => self.pay(call, within, e.pos, false),
+            ExprKind::WaitField { field, old, within } => self.wait_field(field, old, within.as_deref()),
             ExprKind::Together(items) => {
                 let saved = self.together;
                 self.together = Some(self.scopes.len());
