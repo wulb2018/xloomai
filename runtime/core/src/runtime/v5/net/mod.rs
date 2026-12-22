@@ -127,10 +127,7 @@ fn io() -> &'static tokio::runtime::Runtime {
             .expect("网络调度器初始化失败")
     })
 }
-fn allowed(patterns: &[String], url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
+fn allowed(patterns: &[String], url: &Url, host: &str) -> bool {
     patterns.iter().any(|pat| {
         if pat == "*" {
             return true;
@@ -145,15 +142,26 @@ fn allowed(patterns: &[String], url: &Url) -> bool {
             _ => pat.as_str(),
         };
         if let Some(suffix) = name.strip_prefix("*.") {
-            host.len() > suffix.len() + 1
+            url.domain().is_some()
+                && host.len() > suffix.len() + 1
                 && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
                 && host[host.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        } else if url.domain().is_none() {
+            host == name
         } else {
             host.eq_ignore_ascii_case(name)
         }
     })
 }
-fn check(url: &Url, manifest: &[String], policy: &[String]) -> Result<(), Failure> {
+// URL 解析会折叠 IPv6 零段、改写 IPv4 简写。IP 授权按原文比较（net.md 3）。
+// 相对重定向没有新 authority，沿用上一跳的原文。每次仍独立检查端口。
+fn check(
+    url: &Url,
+    raw: &str,
+    previous: Option<(&Url, &str)>,
+    manifest: &[String],
+    policy: &[String],
+) -> Result<String, Failure> {
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -161,10 +169,39 @@ fn check(url: &Url, manifest: &[String], policy: &[String]) -> Result<(), Failur
     {
         return Err(Failure::Bad("需要不含用户信息的 HTTP 或 HTTPS 地址".into()));
     }
-    if !allowed(manifest, url) || !allowed(policy, url) {
+    let bad = || Failure::Bad("无效的 HTTP 地址".into());
+    if raw.trim() != raw || raw.chars().any(char::is_control) || raw.contains('\\') {
+        return Err(bad());
+    }
+    let authority = raw.strip_prefix("//").or_else(|| {
+        let (scheme, rest) = raw.split_once("://")?;
+        scheme.eq_ignore_ascii_case(url.scheme()).then_some(rest)
+    });
+    let host = if let Some(rest) = authority {
+        let raw_host = rest
+            .split(['/', '?', '#'])
+            .next()
+            .filter(|h| !h.is_empty() && !h.contains('@'))
+            .ok_or_else(bad)?;
+        if let Some(domain) = url.domain() {
+            domain.to_owned()
+        } else {
+            let authority = raw_host
+                .parse::<hyper::http::uri::Authority>()
+                .map_err(|_| bad())?;
+            authority.host().to_owned()
+        }
+    } else {
+        let (base, host) = previous.ok_or_else(bad)?;
+        if base.origin() != url.origin() {
+            return Err(bad());
+        }
+        host.to_owned()
+    };
+    if !allowed(manifest, url, &host) || !allowed(policy, url, &host) {
         return Err(Failure::Denied(url.to_string()));
     }
-    Ok(())
+    Ok(host)
 }
 fn failure(e: reqwest::Error) -> Failure {
     if e.is_timeout() {
@@ -234,7 +271,7 @@ async fn fetch(
         return Err(Failure::NotRead);
     }
     let url = Url::parse(&req.url).map_err(|e| Failure::Bad(e.to_string()))?;
-    check(&url, manifest, policy).map_err(|e| {
+    let host = check(&url, &req.url, None, manifest, policy).map_err(|e| {
         if matches!(e, Failure::Denied(_)) {
             Failure::Denied(req.url.clone())
         } else {
@@ -245,7 +282,7 @@ async fn fetch(
         return Err(Failure::Timeout);
     }
     let mut work = std::pin::pin!(async {
-        tokio::time::timeout(req.timeout, send(req, url, member, manifest, policy))
+        tokio::time::timeout(req.timeout, send(req, url, host, member, manifest, policy))
             .await
             .map_err(|_| Failure::Timeout)?
     });
@@ -258,6 +295,7 @@ async fn fetch(
 async fn send(
     mut req: Request,
     mut url: Url,
+    mut host: String,
     member: usize,
     manifest: &[String],
     policy: &[String],
@@ -270,7 +308,6 @@ async fn send(
         .build()
         .map_err(failure)?;
     for hop in 0..=5 {
-        check(&url, manifest, policy)?;
         let mut b = client.request(req.method.clone(), url.clone());
         for (name, value) in &req.headers {
             if valid_header(name) {
@@ -281,13 +318,11 @@ async fn send(
         let status = r.status().as_u16();
         if member != 2 && hop < 5 && matches!(status, 301 | 302 | 303 | 307 | 308) {
             if let Some(location) = r.headers().get(header::LOCATION) {
-                let next = url
-                    .join(
-                        location
-                            .to_str()
-                            .map_err(|_| Failure::Bad("重定向地址无效".into()))?,
-                    )
-                    .map_err(|e| Failure::Bad(e.to_string()))?;
+                let raw = location
+                    .to_str()
+                    .map_err(|_| Failure::Bad("重定向地址无效".into()))?;
+                let next = url.join(raw).map_err(|e| Failure::Bad(e.to_string()))?;
+                host = check(&next, raw, Some((&url, &host)), manifest, policy)?;
                 if next.origin() != url.origin() {
                     req.headers.clear();
                     req.body.clear()
