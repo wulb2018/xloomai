@@ -52,13 +52,14 @@ intellij() {
 }
 
 windows() {
-    local name="x-$version-windows-x64" target=x86_64-pc-windows-msvc home root s=$'\x1f'
+    local name="x-$version-windows-x64" target=x86_64-pc-windows-msvc home root rust s=$'\x1f'
     home=$(cygpath -w "$USERPROFILE")
     root=$(cygpath -w "$PWD")
+    rust=$(rustc --print sysroot | tr -d '\r')
     # C 运行库编进程序里，新装的 Windows 上没有它；程序里不留这台电脑上的目录名。
     CARGO_TARGET_DIR=target/dist \
         CARGO_PROFILE_RELEASE_STRIP=symbols \
-        CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=+crt-static${s}-Clink-arg=/PDBALTPATH:%_PDB%${s}--remap-path-prefix=$root=x${s}--remap-path-prefix=$home\\.cargo\\registry\\src=crates" \
+        CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=+crt-static${s}-Clink-arg=/PDBALTPATH:%_PDB%${s}--remap-path-prefix=$root=x${s}--remap-path-prefix=$home\\.cargo\\registry\\src=crates${s}--remap-path-prefix=$rust=rust" \
         cargo build --release --locked --offline --target "$target" -p x -p xhost -p xtest
     mkdir -p "$stage/$name"
     for p in x xhost xtest; do cp "target/dist/$target/release/$p.exe" "$stage/$name/"; done

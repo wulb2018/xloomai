@@ -13,7 +13,7 @@ cd "$work/source"
 s=$'\x1f'
 CARGO_TARGET_DIR="$work/target" \
     CARGO_PROFILE_RELEASE_STRIP=symbols \
-    CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work/source=x${s}--remap-path-prefix=$HOME/.cargo/registry/src=crates" \
+    CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work/source=x${s}--remap-path-prefix=$HOME/.cargo/registry/src=crates${s}--remap-path-prefix=$(rustc --print sysroot)=rust" \
     cargo build --release --locked --offline --target x86_64-unknown-linux-gnu -p x -p xhost -p xtest
 
 cp -r "$stage/$name" "$work/pack/"
@@ -24,7 +24,8 @@ find "$name" -type f -exec chmod 644 {} +
 for p in x xhost xtest; do install -m 755 "$work/target/x86_64-unknown-linux-gnu/release/$p" "$name/"; done
 
 # README 里写的系统要求要和程序实际需要的一致。
-need=$(for p in x xhost xtest; do readelf -V "$name/$p"; done | grep -v WEAK | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
+# 标着 WEAK 的是有就用、没有也行的。
+need=$(for p in x xhost xtest; do readelf -V "$name/$p"; done | grep 'Name: GLIBC_' | grep -v WEAK | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
 grep -q "glibc ${need#GLIBC_} " "$name/README.md" || { echo "程序要 $need，和 README 里写的不一致，请改 tools/release/docs.js" >&2; exit 1; }
 
 tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
