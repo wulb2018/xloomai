@@ -1,0 +1,197 @@
+# 写测试
+
+目录：1 句柄 · 2 假的提供方 · 3 时间 · 4 像模型那样调用 · 5 失败时怎么看 · 6 不能测的
+
+测试文件名以 `_test.x` 结尾，和被测文件同目录，能直接用那里的一切名字，包括没写 `pub` 的。运行：`x test .`，只跑一部分用 `x test . -k "说明里的几个字"`。
+
+## 1　句柄
+
+| 写法 | 含义 |
+|---|---|
+| `const h = weave 线名` | 织入，得到句柄。只能写在 `test` 块里 |
+| `h.工具(...)` | 调用工具 |
+| `h.键.成员(...)` | 调用它用 `give 键` 提供的接口。`act` 前面写 `do` |
+| `const r = fire h.工具(...)` 换行 `compensate none` | 调用 `uses fire` 的工具 |
+| `const r = pay h.工具(...) within 1000tok` | 调用 `uses pay` 的工具，结果外面多一层 `Result` |
+| `testing.remove(h)` | 提前拆出，要 `use std.testing` |
+
+- **先织入提供方，再织入被测的线。** 反过来写，被测的线不激活，调用它的工具会让测试失败。
+- 句柄不能放进列表，`h.键` 不能单独当作值。
+- 每个测试有自己的线和时钟，互不影响。不用收尾，测试结束时自动拆出。
+
+## 2　假的提供方
+
+把外界包成接口，测试里用一根 `give` 同一个接口的线代替。假的线可以记下收到了什么，再通过自己的工具给测试看。
+
+```pack shop/x.pack
+pack shop @0.1.0
+```
+
+```x shop/shop.x
+/// 收款服务。
+pub interface Pay @1 {
+    /// 收一笔钱，返回单号。
+    /// amount: 金额，单位是分
+    fn charge(amount: I64) -> Result[String, PayErr] uses fire
+    /// 退掉一笔。
+    /// order: 单号
+    fn refund(order: String) uses fire
+}
+
+/// 收款失败的原因。
+pub choice PayErr {
+    /// 余额不够。
+    declined
+    /// 连不上。
+    offline
+}
+
+/// 商店。
+strand Shop @1 {
+    need pay_service: Pay@1
+    keep orders: List[String] = []
+
+    /// 买一件东西，返回单号。连不上时隔一秒再试，最多试三次。
+    /// price: 价格，单位是分
+    tool buy(price: I64 in 1..=1_000_000) -> Result[String, PayErr] uses fire {
+        var tries = 0
+        while tries < 3 {
+            set tries = tries + 1
+            const got = fire pay_service.charge(price)
+                compensate none
+            match got {
+                ok(order) => {
+                    orders.push(copy(order))
+                    return ok(order)
+                }
+                err(offline) => {
+                    log("第 \{tries} 次没连上")
+                }
+                err(why) => {
+                    return err(why)
+                }
+            }
+            wait 1s
+        }
+        return err(PayErr.offline)
+    }
+
+    /// 一共卖了几件。
+    tool sold() -> I64 {
+        return orders.len()
+    }
+}
+```
+
+```x shop/shop_test.x
+use std.testing
+use std.time
+
+/// 假的收款服务：前几次连不上，金额是 13 时拒绝。
+strand FakePay @1 {
+    /// 收款服务。
+    give pay_service: Pay@1
+    var failures: I64 = 0
+    var seen: List[I64] = []
+
+    weave {
+        provide pay_service = self
+    }
+
+    fn charge(amount: I64) -> Result[String, PayErr] uses fire {
+        seen.push(amount)
+        if failures > 0 {
+            set failures = failures - 1
+            return err(PayErr.offline)
+        }
+        if amount == 13 {
+            return err(PayErr.declined)
+        }
+        return ok("单号\{seen.len()}")
+    }
+
+    fn refund(order: String) uses fire {
+        log("退掉 \{order}")
+    }
+
+    /// 接下来几次连不上。
+    tool break_next(times: I64) {
+        set failures = times
+    }
+
+    /// 收到过的金额。
+    tool amounts() -> List[I64] {
+        return seen
+    }
+}
+
+test "买到了" {
+    const fake = weave FakePay
+    const shop = weave Shop
+    const r = fire shop.buy(500)
+        compensate none
+    expect r == ok("单号1")
+    expect shop.sold() == 1
+    expect fake.amounts() == [500]
+}
+
+test "被拒绝时不重试" {
+    const fake = weave FakePay
+    const shop = weave Shop
+    const r = fire shop.buy(13)
+        compensate none
+    expect r == err(PayErr.declined)
+    expect fake.amounts().len() == 1
+}
+
+test "连不上时隔一秒重试" {
+    const fake = weave FakePay
+    const shop = weave Shop
+    fake.break_next(2)
+    const start = time.monotonic()
+    const r = fire shop.buy(7)
+        compensate none
+    expect r == ok("单号3")
+    expect time.monotonic() - start == 2s
+}
+
+test "模型传错参数" {
+    weave FakePay
+    const shop = weave Shop
+    expect testing.call_json(h: shop, name: "buy", args: "{\"price\": 0}").is_err()
+    expect testing.call_json(h: shop, name: "sell", args: "{}") == err(testing.ToolErr.no_tool)
+    expect testing.call_json(h: shop, name: "sold", args: "{}") == ok("0")
+}
+
+test "服务不在时用不了" {
+    const fake = weave FakePay
+    const shop = weave Shop
+    testing.remove(fake)
+    expect testing.call_json(h: shop, name: "sold", args: "{}") == err(testing.ToolErr.inactive)
+}
+```
+
+假网络的写法见 `network.md` 第 3 节的 `FakeHttp`。
+
+## 3　时间
+
+测试里的时钟是虚拟的，从 2000-01-01 00:00:00 UTC 开始。所有代码都在等的时候，时钟直接跳到最早该醒的时刻，所以 `wait 24h` 立刻完成，结果也确定。要让时间过去，就在测试里 `wait`。
+
+## 4　像模型那样调用
+
+`testing.call_json(h: h, name: "工具名", args: "JSON")` 返回 `Result[String, testing.ToolErr]`，成功时是结果的 JSON。用它测“参数超出范围会被拒绝”。直接写 `h.工具(超出范围的值)` 会让测试失败，不会得到 `err`。`ToolErr` 的分支：`bad_args(message)`、`failed(message)`、`no_tool`、`inactive`。
+
+## 5　失败时怎么看
+
+```text
+FAIL shop/shop_test.x:46 买到了
+  expect shop.sold() == 1  （shop/shop_test.x:52:5）
+    shop.sold() = 0
+  重跑：x test shop/shop_test.x -k "买到了"
+```
+
+`expect` 会显示比较两边的值，所以写成 `expect r == ok(3)`，不要写成 `expect r.is_ok()`，失败时才看得到原因。被测的线 `fail` 或越界时测试总是失败，这是程序缺陷，不能当作预期的结果。
+
+## 6　不能测的
+
+真的网络、`reweave`（宿主一律答 `denied`）、共享内存，以及返回 `Preview` 的工具（X0472）。把判断和计算写成普通函数，单独测它们。
