@@ -443,7 +443,19 @@ fn build(args: &[String]) -> ExitCode {
                     tools = test::esc(&display(&tp));
                 }
                 if json {
-                    println!("{{\"image\": {}, \"path\": {}, \"tools\": {tools}}}", test::esc(&u.name), test::esc(&display(&path)));
+                    // 启动它的程序要按这三样放行，所以一起写出来。
+                    let list = |items: Vec<&String>| {
+                        items.into_iter().map(|s| test::esc(s)).collect::<Vec<_>>().join(", ")
+                    };
+                    let s = u.strand.as_ref();
+                    println!(
+                        "{{\"image\": {}, \"path\": {}, \"tools\": {tools}, \"net\": [{}], \"keys\": [{}], \"listen\": [{}]}}",
+                        test::esc(&u.name),
+                        test::esc(&display(&path)),
+                        list(s.map_or(vec![], |s| s.nets.iter().map(|n| &n.pattern).collect())),
+                        list(s.map_or(vec![], |s| s.keys.iter().map(|k| &k.name).collect())),
+                        list(s.map_or(vec![], |s| s.listens.iter().map(|l| &l.addr).collect())),
+                    );
                 }
             }
             Err(e) => {

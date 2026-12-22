@@ -1,0 +1,979 @@
+//! 小窗口。打开时只有一个输入框和一个语音按钮；有话要告诉用户时，下面才展开一块文字。
+//!
+//! 输入框、文字和按钮都是系统控件：输入法、复制粘贴和读屏软件不用另外支持。
+//! 窗口过程会重入（改控件的文字会马上收到通知），所以状态都放在 `Cell` / `RefCell` 里，只拿共享引用。
+
+mod draw;
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ptr::{null, null_mut},
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use windows_sys::{
+    core::{BOOL, PCWSTR},
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{
+            DataExchange::*,
+            LibraryLoader::GetModuleHandleW,
+            Memory::*,
+            Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
+        },
+        UI::{
+            Controls::*,
+            HiDpi::*,
+            Input::KeyboardAndMouse::*,
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::*,
+        },
+    },
+};
+
+use crate::ui::{Action, Command, Event, Mode};
+use draw::{gdi, Box as Frame, Canvas};
+
+const WM_EVENTS: u32 = WM_APP + 1;
+const TIMER: usize = 1;
+const ID_INPUT: usize = 100;
+const ID_PANEL: usize = 101;
+const ID_MIC: usize = 102;
+/// 展开区里的按钮从这个编号开始。
+const ID_BUTTON: usize = 200;
+
+// 尺寸，单位是 96 DPI 下的像素。
+const WIDTH: i32 = 460;
+const MARGIN: i32 = 12;
+const FIELD: i32 = 44;
+const GAP: i32 = 8;
+const PAD: i32 = 12;
+const PANEL_MAX: i32 = 260;
+const BUTTON: i32 = 32;
+/// 输入框最多长到几行，再多就滚动。
+const LINES_MAX: i32 = 6;
+
+const HINT: &str = "想做一个什么应用？";
+const HINT_LISTENING: &str = "正在听，再按一次结束";
+const HINT_WORKING: &str = "可以随时补充要求";
+
+struct Theme {
+    back: u32,
+    field: u32,
+    line: u32,
+    text: u32,
+    faint: u32,
+    hot: u32,
+    accent: u32,
+}
+
+const LIGHT: Theme = Theme {
+    back: 0xf5f5f7,
+    field: 0xffffff,
+    line: 0xd4d4da,
+    text: 0x1c1c20,
+    faint: 0x7a7a84,
+    hot: 0xebebef,
+    accent: 0x2f6fde,
+};
+const DARK: Theme = Theme {
+    back: 0x1e1e22,
+    field: 0x2b2b30,
+    line: 0x46464e,
+    text: 0xf1f1f4,
+    faint: 0x9a9aa4,
+    hot: 0x38383f,
+    accent: 0x6ea0ff,
+};
+const RED: u32 = 0xd93a40;
+
+type Queue = Arc<Mutex<VecDeque<Event>>>;
+
+/// 后台用它给窗口发事件，哪个线程都能用。
+#[derive(Clone)]
+pub struct Sender {
+    queue: Queue,
+    window: Arc<Mutex<usize>>,
+}
+
+impl Sender {
+    pub fn send(&self, event: Event) {
+        self.queue.lock().unwrap().push_back(event);
+        let window = *self.window.lock().unwrap();
+        if window != 0 {
+            unsafe { PostMessageW(window as HWND, WM_EVENTS, 0, 0) };
+        }
+    }
+}
+
+struct App {
+    window: Cell<HWND>,
+    input: Cell<HWND>,
+    panel: Cell<HWND>,
+    mic: Cell<HWND>,
+    buttons: RefCell<Vec<(HWND, Action)>>,
+    dpi: Cell<i32>,
+    font: Cell<HFONT>,
+    small: Cell<HFONT>,
+    icons: Cell<HFONT>,
+    dark: Cell<bool>,
+    back: Cell<HBRUSH>,
+    field: Cell<HBRUSH>,
+    mode: Cell<Mode>,
+    level: Cell<f32>,
+    /// 已经显示的话。
+    said: RefCell<String>,
+    /// 正在做的这一步，从什么时候开始。
+    step: RefCell<Option<(String, Instant)>>,
+    /// 输入法正在拼字，这时不画提示文字。
+    composing: Cell<bool>,
+    hot: Cell<HWND>,
+    queue: Queue,
+    on: Box<dyn Fn(Command)>,
+}
+
+thread_local! {
+    static APP: Cell<*const App> = const { Cell::new(null()) };
+}
+
+fn app() -> Option<&'static App> {
+    // 只在窗口线程里用，而且 `run` 结束之前一直有效。
+    unsafe { APP.get().as_ref() }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// 打开窗口，一直运行到用户关掉它。`start` 拿到发送端，返回处理用户操作的函数。
+pub fn run(start: impl FnOnce(Sender) -> Box<dyn Fn(Command)>) {
+    let sender = Sender { queue: Queue::default(), window: Arc::default() };
+    let on = start(sender.clone());
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        draw::start();
+        let module = GetModuleHandleW(null());
+        let class = wide("xide.window");
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(window_proc),
+            hInstance: module,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hIcon: LoadIconW(module, 1 as PCWSTR),
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
+        });
+        let app = App {
+            window: Cell::default_null(),
+            input: Cell::default_null(),
+            panel: Cell::default_null(),
+            mic: Cell::default_null(),
+            buttons: RefCell::default(),
+            dpi: Cell::new(96),
+            font: Cell::default_null(),
+            small: Cell::default_null(),
+            icons: Cell::default_null(),
+            dark: Cell::new(false),
+            back: Cell::default_null(),
+            field: Cell::default_null(),
+            mode: Cell::new(Mode::Idle),
+            level: Cell::new(0.0),
+            said: RefCell::default(),
+            step: RefCell::default(),
+            composing: Cell::new(false),
+            hot: Cell::default_null(),
+            queue: sender.queue.clone(),
+            on,
+        };
+        APP.set(&app);
+        let window = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide("X").as_ptr(),
+            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            WIDTH,
+            FIELD + MARGIN * 2,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        *sender.window.lock().unwrap() = window as usize;
+        app.place_first();
+        ShowWindow(window, SW_SHOWNORMAL);
+        SetForegroundWindow(window);
+        SetFocus(app.input.get());
+        // 窗口还没建好时后台可能已经发过事件。
+        PostMessageW(window, WM_EVENTS, 0, 0);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        *sender.window.lock().unwrap() = 0;
+        APP.set(null());
+    }
+}
+
+trait Null {
+    fn default_null() -> Self;
+}
+impl Null for Cell<*mut core::ffi::c_void> {
+    fn default_null() -> Self {
+        Cell::new(null_mut())
+    }
+}
+
+impl App {
+    fn theme(&self) -> &'static Theme {
+        if self.dark.get() {
+            &DARK
+        } else {
+            &LIGHT
+        }
+    }
+
+    /// 96 DPI 下的尺寸换成实际的像素。
+    fn px(&self, n: i32) -> i32 {
+        (n * self.dpi.get() + 48) / 96
+    }
+
+    unsafe fn create(&self, window: HWND) {
+        self.window.set(window);
+        self.dpi.set(GetDpiForWindow(window) as i32);
+        let module = GetModuleHandleW(null());
+        let child = |class: &str, text: &str, style: u32, id: usize| {
+            CreateWindowExW(
+                0,
+                wide(class).as_ptr(),
+                wide(text).as_ptr(),
+                WS_CHILD | style,
+                0,
+                0,
+                10,
+                10,
+                window,
+                id as HMENU,
+                module,
+                null(),
+            )
+        };
+        let edit = (ES_MULTILINE | ES_AUTOVSCROLL) as u32;
+        self.input.set(child("EDIT", "", WS_VISIBLE | WS_TABSTOP | edit, ID_INPUT));
+        self.mic.set(child("BUTTON", "", WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32, ID_MIC));
+        self.panel.set(child("EDIT", "", WS_TABSTOP | edit | ES_READONLY as u32, ID_PANEL));
+        SendMessageW(self.input.get(), EM_SETLIMITTEXT, 20_000, 0);
+        SendMessageW(self.panel.get(), EM_SETLIMITTEXT, 0, 0);
+        for control in [self.input.get(), self.mic.get(), self.panel.get()] {
+            subclass(control);
+        }
+        self.restyle();
+        self.show_mode();
+    }
+
+    /// 颜色和字体。DPI 或者系统的深浅色变了，重新来一遍。
+    unsafe fn restyle(&self) {
+        let window = self.window.get();
+        self.dark.set(system_is_dark());
+        let theme = self.theme();
+        let dark = self.dark.get() as BOOL;
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&raw const dark).cast(),
+            size_of::<BOOL>() as u32,
+        );
+        // 标题栏和窗口同一个颜色，看起来是一整块。Windows 10 不支持，会忽略。
+        let caption = gdi(theme.back);
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_CAPTION_COLOR as u32,
+            (&raw const caption).cast(),
+            size_of::<u32>() as u32,
+        );
+        for (cell, color) in [(&self.back, theme.back), (&self.field, theme.field)] {
+            let old = cell.replace(CreateSolidBrush(gdi(color)));
+            DeleteObject(old);
+        }
+        let icons = if has_font("Segoe Fluent Icons") {
+            "Segoe Fluent Icons"
+        } else {
+            "Segoe MDL2 Assets"
+        };
+        for (cell, size, face) in [
+            (&self.font, 15, "Microsoft YaHei UI"),
+            (&self.small, 14, "Microsoft YaHei UI"),
+            (&self.icons, 16, icons),
+        ] {
+            let font = CreateFontW(
+                -self.px(size),
+                0,
+                0,
+                0,
+                FW_NORMAL as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                wide(face).as_ptr(),
+            );
+            DeleteObject(cell.replace(font));
+        }
+        SendMessageW(self.input.get(), WM_SETFONT, self.font.get() as usize, 1);
+        SendMessageW(self.panel.get(), WM_SETFONT, self.small.get() as usize, 1);
+        // 深色时滚动条也要换成深色的。
+        let scroll = wide(if self.dark.get() { "DarkMode_Explorer" } else { "Explorer" });
+        for control in [self.input.get(), self.panel.get()] {
+            SetWindowTheme(control, scroll.as_ptr(), null());
+        }
+    }
+
+    /// 第一次显示：屏幕中间偏上，下面留出展开的地方。
+    unsafe fn place_first(&self) {
+        self.layout();
+        let area = self.work_area();
+        let mut r = RECT::default();
+        GetWindowRect(self.window.get(), &mut r);
+        let x = area.left + (area.right - area.left - (r.right - r.left)) / 2;
+        let y = area.top + (area.bottom - area.top) * 3 / 10;
+        SetWindowPos(self.window.get(), null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    }
+
+    unsafe fn work_area(&self) -> RECT {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(MonitorFromWindow(self.window.get(), MONITOR_DEFAULTTONEAREST), &mut info);
+        info.rcWork
+    }
+
+    unsafe fn line_height(&self, font: HFONT) -> i32 {
+        let dc = GetDC(self.window.get());
+        let old = SelectObject(dc, font);
+        let mut m = TEXTMETRICW::default();
+        GetTextMetricsW(dc, &mut m);
+        SelectObject(dc, old);
+        ReleaseDC(self.window.get(), dc);
+        m.tmHeight
+    }
+
+    fn panel_text(&self) -> String {
+        let mut out = self.said.borrow().clone();
+        if let Some((step, since)) = &*self.step.borrow() {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(step);
+            let seconds = since.elapsed().as_secs();
+            if seconds >= 3 {
+                out.push_str(&format!("（{seconds} 秒）"));
+            }
+        }
+        out.replace('\n', "\r\n")
+    }
+
+    /// 输入框的外框，窗口里的坐标。
+    unsafe fn field_box(&self) -> RECT {
+        let mut r = RECT::default();
+        GetWindowRect(self.input.get(), &mut r);
+        MapWindowPoints(null_mut(), self.window.get(), (&raw mut r).cast(), 2);
+        RECT {
+            left: self.px(MARGIN),
+            top: self.px(MARGIN),
+            right: self.px(WIDTH - MARGIN - FIELD - GAP),
+            bottom: r.bottom + (r.top - self.px(MARGIN)),
+        }
+    }
+
+    /// 排版。输入框跟着字数长高，展开区跟着文字长高，窗口再跟着它们变。
+    unsafe fn layout(&self) {
+        let (margin, field, gap, pad) =
+            (self.px(MARGIN), self.px(FIELD), self.px(GAP), self.px(PAD));
+        let width = self.px(WIDTH);
+        let inner = width - margin * 2 - field - gap - pad * 2;
+        let place = |control, x, y, w, h| {
+            SetWindowPos(control, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        };
+
+        // 行数和宽度有关，先定宽度再数行。
+        let line = self.line_height(self.font.get());
+        let mut now = RECT::default();
+        GetClientRect(self.input.get(), &mut now);
+        if now.right != inner {
+            place(self.input.get(), margin + pad, margin, inner, line);
+        }
+        let lines = SendMessageW(self.input.get(), EM_GETLINECOUNT, 0, 0) as i32;
+        let shown = lines.clamp(1, LINES_MAX);
+        ShowScrollBar(self.input.get(), SB_VERT, (lines > LINES_MAX) as BOOL);
+        let text_height = line * shown;
+        let above = ((field - line) / 2).max(self.px(6));
+        place(self.input.get(), margin + pad, margin + above, inner, text_height);
+        let field_height = text_height + above * 2;
+        place(self.mic.get(), width - margin - field, margin, field, field);
+        let mut y = margin + field_height + margin;
+
+        let has_text = GetWindowTextLengthW(self.panel.get()) > 0;
+        if has_text {
+            let line = self.line_height(self.small.get());
+            let w = width - margin * 2 - self.px(4);
+            GetClientRect(self.panel.get(), &mut now);
+            if now.right != w {
+                ShowScrollBar(self.panel.get(), SB_VERT, 0);
+                place(self.panel.get(), margin + self.px(4), y, w, line);
+            }
+            let lines = SendMessageW(self.panel.get(), EM_GETLINECOUNT, 0, 0) as i32;
+            let max = self.px(PANEL_MAX) / line;
+            ShowScrollBar(self.panel.get(), SB_VERT, (lines > max) as BOOL);
+            let h = lines.min(max) * line;
+            place(self.panel.get(), margin + self.px(4), y, w, h);
+            y += h + margin;
+        }
+        ShowWindow(self.panel.get(), if has_text { SW_SHOWNA } else { SW_HIDE });
+
+        let mut x = margin;
+        let buttons = self.buttons.borrow();
+        for (button, _) in buttons.iter() {
+            let w = self.button_width(*button);
+            if x > margin && x + w > width - margin {
+                x = margin;
+                y += self.px(BUTTON) + gap;
+            }
+            place(*button, x, y, w, self.px(BUTTON));
+            InvalidateRect(*button, null(), 0);
+            x += w + gap;
+        }
+        if !buttons.is_empty() {
+            y += self.px(BUTTON) + margin;
+        }
+        drop(buttons);
+
+        let window = self.window.get();
+        let mut r = RECT { left: 0, top: 0, right: width, bottom: y };
+        let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+        AdjustWindowRectExForDpi(&mut r, style, 0, 0, self.dpi.get() as u32);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let mut old = RECT::default();
+        GetWindowRect(window, &mut old);
+        if (old.right - old.left, old.bottom - old.top) != (w, h) {
+            // 变高以后不能伸到屏幕外面。
+            let top = old.top.min(self.work_area().bottom - h).max(self.work_area().top);
+            SetWindowPos(window, null_mut(), old.left, top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        InvalidateRect(window, null(), 0);
+        InvalidateRect(self.input.get(), null(), 1);
+    }
+
+    unsafe fn button_width(&self, button: HWND) -> i32 {
+        let text = window_text(button);
+        let dc = GetDC(self.window.get());
+        let old = SelectObject(dc, self.small.get());
+        let mut size = SIZE::default();
+        let text: Vec<u16> = text.encode_utf16().collect();
+        GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32, &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(self.window.get(), dc);
+        size.cx + self.px(28)
+    }
+
+    unsafe fn paint(&self) {
+        let window = self.window.get();
+        let theme = self.theme();
+        let mut ps = PAINTSTRUCT::default();
+        let dc = BeginPaint(window, &mut ps);
+        let mut area = RECT::default();
+        GetClientRect(window, &mut area);
+        // 先画在内存里再一次贴上去，变大变小时不闪。
+        let memory = CreateCompatibleDC(dc);
+        let bitmap = CreateCompatibleBitmap(dc, area.right, area.bottom);
+        let old = SelectObject(memory, bitmap);
+        FillRect(memory, &area, self.back.get());
+        let f = self.field_box();
+        let focused = GetFocus() == self.input.get();
+        let line = if focused { theme.accent } else { theme.line };
+        Canvas::new(memory).round(
+            Frame {
+                x: f.left as f32,
+                y: f.top as f32,
+                w: (f.right - f.left) as f32,
+                h: (f.bottom - f.top) as f32,
+            },
+            self.px(10) as f32,
+            theme.field,
+            Some((line, self.px(1) as f32)),
+        );
+        BitBlt(dc, 0, 0, area.right, area.bottom, memory, 0, 0, SRCCOPY);
+        SelectObject(memory, old);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        EndPaint(window, &ps);
+    }
+
+    unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT) {
+        let theme = self.theme();
+        let r = item.rcItem;
+        let (w, h) = (r.right as f32, r.bottom as f32);
+        let hot = self.hot.get() == item.hwndItem;
+        let down = item.itemState & ODS_SELECTED != 0;
+        let focused = item.itemState & ODS_FOCUS != 0;
+        let memory = CreateCompatibleDC(item.hDC);
+        let bitmap = CreateCompatibleBitmap(item.hDC, r.right, r.bottom);
+        let old = SelectObject(memory, bitmap);
+        FillRect(memory, &r, self.back.get());
+        let canvas = Canvas::new(memory);
+        let fill = if down || hot { theme.hot } else { theme.field };
+        let line = self.px(1) as f32;
+        let (text, font, color);
+        if item.CtlID as usize == ID_MIC {
+            let radius = w.min(h) / 2.0;
+            let mode = self.mode.get();
+            match mode {
+                Mode::Idle => {
+                    canvas.disc(w / 2.0, h / 2.0, radius, fill, 255);
+                    let edge = if focused { theme.accent } else { theme.line };
+                    canvas.ring(w / 2.0, h / 2.0, radius, edge, line);
+                    color = theme.text;
+                }
+                Mode::Listening => {
+                    // 外面一圈跟着音量变大变小，让人知道听到了。
+                    let inside = radius * 0.72;
+                    let level = self.level.get().clamp(0.0, 1.0);
+                    canvas.disc(w / 2.0, h / 2.0, inside + (radius - inside) * level, RED, 70);
+                    canvas.disc(w / 2.0, h / 2.0, inside, RED, 255);
+                    color = 0xffffff;
+                }
+                Mode::Working => {
+                    canvas.disc(w / 2.0, h / 2.0, radius, theme.text, 255);
+                    color = theme.back;
+                }
+            }
+            text = if mode == Mode::Idle { "\u{e720}" } else { "\u{e71a}" }.to_string();
+            font = self.icons.get();
+        } else {
+            let edge = if focused { theme.accent } else { theme.line };
+            let frame = Frame { x: 0.0, y: 0.0, w, h };
+            canvas.round(frame, self.px(8) as f32, fill, Some((edge, line)));
+            text = window_text(item.hwndItem);
+            font = self.small.get();
+            color = theme.text;
+        }
+        drop(canvas);
+        SetBkMode(memory, TRANSPARENT as i32);
+        SetTextColor(memory, gdi(color));
+        let old_font = SelectObject(memory, font);
+        let mut area = r;
+        let text: Vec<u16> = text.encode_utf16().collect();
+        DrawTextW(
+            memory,
+            text.as_ptr(),
+            text.len() as i32,
+            &mut area,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        SelectObject(memory, old_font);
+        BitBlt(item.hDC, 0, 0, r.right, r.bottom, memory, 0, 0, SRCCOPY);
+        SelectObject(memory, old);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+    }
+
+    /// 输入框空着时的提示。
+    unsafe fn draw_hint(&self) {
+        let input = self.input.get();
+        if GetWindowTextLengthW(input) > 0 || self.composing.get() {
+            return;
+        }
+        let hint = match self.mode.get() {
+            Mode::Idle => HINT,
+            Mode::Listening => HINT_LISTENING,
+            Mode::Working => HINT_WORKING,
+        };
+        let dc = GetDC(input);
+        let old = SelectObject(dc, self.font.get());
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, gdi(self.theme().faint));
+        let mut r = RECT::default();
+        SendMessageW(input, EM_GETRECT, 0, (&raw mut r) as isize);
+        let text = wide(hint);
+        DrawTextW(dc, text.as_ptr(), -1, &mut r, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, old);
+        ReleaseDC(input, dc);
+    }
+
+    /// 按状态换按钮的名字。读屏软件读的是这个名字，画出来的是图标。
+    unsafe fn show_mode(&self) {
+        let name = match self.mode.get() {
+            Mode::Idle => "语音输入",
+            Mode::Listening => "结束录音",
+            Mode::Working => "停止",
+        };
+        SetWindowTextW(self.mic.get(), wide(name).as_ptr());
+        InvalidateRect(self.mic.get(), null(), 0);
+        InvalidateRect(self.input.get(), null(), 1);
+        if self.mode.get() == Mode::Working {
+            SetTimer(self.window.get(), TIMER, 1000, None);
+        } else {
+            KillTimer(self.window.get(), TIMER);
+        }
+    }
+
+    /// 刷新展开区。文字没变就不动，免得打断用户选字。
+    unsafe fn show_panel(&self) {
+        let text = self.panel_text();
+        if window_text(self.panel.get()) == text {
+            return;
+        }
+        SendMessageW(self.panel.get(), WM_SETREDRAW, 0, 0);
+        SetWindowTextW(self.panel.get(), wide(&text).as_ptr());
+        self.layout();
+        SendMessageW(self.panel.get(), WM_SETREDRAW, 1, 0);
+        // 正在做事时盯着最新的一行，说完以后从头看起。
+        let end = if self.step.borrow().is_some() { usize::MAX >> 1 } else { 0 };
+        SendMessageW(self.panel.get(), EM_SETSEL, end, end as isize);
+        SendMessageW(self.panel.get(), EM_SCROLLCARET, 0, 0);
+        InvalidateRect(self.panel.get(), null(), 1);
+    }
+
+    unsafe fn set_buttons(&self, list: Vec<(String, Action)>) {
+        for (old, _) in self.buttons.take() {
+            DestroyWindow(old);
+        }
+        let module = GetModuleHandleW(null());
+        let made = list.into_iter().enumerate().map(|(i, (text, action))| {
+            let button = CreateWindowExW(
+                0,
+                wide("BUTTON").as_ptr(),
+                wide(&text).as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+                0,
+                0,
+                10,
+                10,
+                self.window.get(),
+                (ID_BUTTON + i) as HMENU,
+                module,
+                null(),
+            );
+            subclass(button);
+            (button, action)
+        });
+        let made = made.collect();
+        *self.buttons.borrow_mut() = made;
+        self.layout();
+    }
+
+    unsafe fn take_events(&self) {
+        loop {
+            let Some(event) = self.queue.lock().unwrap().pop_front() else { return };
+            match event {
+                Event::Mode(mode) => {
+                    self.mode.set(mode);
+                    self.level.set(0.0);
+                    if mode != Mode::Working {
+                        self.step.take();
+                    }
+                    self.show_mode();
+                    self.show_panel();
+                }
+                Event::Step(text) => {
+                    self.step.replace(Some((text, Instant::now())));
+                    self.show_panel();
+                }
+                Event::Progress(text) => {
+                    if let Some(step) = &mut *self.step.borrow_mut() {
+                        step.0 = text;
+                    }
+                    self.show_panel();
+                }
+                Event::Say(text) => {
+                    self.step.take();
+                    let mut said = self.said.borrow_mut();
+                    if !said.is_empty() {
+                        said.push_str("\n\n");
+                    }
+                    said.push_str(text.trim());
+                    drop(said);
+                    self.show_panel();
+                }
+                Event::Buttons(list) => self.set_buttons(list),
+                Event::Input(text) => {
+                    let input = self.input.get();
+                    let old = window_text(input);
+                    let text = if old.trim().is_empty() { text } else { format!("{old}{text}") };
+                    SetWindowTextW(input, wide(&text.replace('\n', "\r\n")).as_ptr());
+                    let end = usize::MAX >> 1;
+                    SendMessageW(input, EM_SETSEL, end, end as isize);
+                    SetFocus(input);
+                }
+                Event::Level(level) => {
+                    self.level.set(level);
+                    InvalidateRect(self.mic.get(), null(), 0);
+                }
+            }
+        }
+    }
+
+    /// 发出输入框里的话。
+    unsafe fn submit(&self) {
+        let text = window_text(self.input.get()).replace("\r\n", "\n");
+        let text = text.trim();
+        if text.is_empty() || self.mode.get() == Mode::Listening {
+            return;
+        }
+        SetWindowTextW(self.input.get(), wide("").as_ptr());
+        if self.mode.get() == Mode::Idle {
+            // 只留这一次的对话，窗口不会越来越长。
+            self.said.take();
+            self.set_buttons(Vec::new());
+            self.show_panel();
+        }
+        (self.on)(Command::Submit(text.to_string()));
+    }
+
+    unsafe fn clicked(&self, id: usize) {
+        if id == ID_MIC {
+            let command =
+                if self.mode.get() == Mode::Working { Command::Stop } else { Command::Mic };
+            (self.on)(command);
+            SetFocus(self.input.get());
+            return;
+        }
+        let action = self.buttons.borrow().get(id.wrapping_sub(ID_BUTTON)).map(|b| b.1.clone());
+        match action {
+            Some(Action::Copy(text)) => {
+                copy(self.window.get(), &text);
+                SetWindowTextW(GetDlgItem(self.window.get(), id as i32), wide("已复制").as_ptr());
+                self.layout();
+            }
+            Some(Action::Open(url)) => open(&url),
+            Some(Action::Answer(question, choice)) => {
+                self.set_buttons(Vec::new());
+                (self.on)(Command::Answer(question, choice));
+            }
+            None => {}
+        }
+    }
+
+    /// 按 Tab 在输入框和按钮之间移动。
+    unsafe fn next_control(&self, from: HWND, back: bool) {
+        let mut order = vec![self.input.get(), self.mic.get()];
+        order.extend(self.buttons.borrow().iter().map(|b| b.0));
+        if IsWindowVisible(self.panel.get()) != 0 {
+            order.insert(2, self.panel.get());
+        }
+        let at = order.iter().position(|c| *c == from).unwrap_or(0);
+        let step = if back { order.len() - 1 } else { 1 };
+        SetFocus(order[(at + step) % order.len()]);
+    }
+}
+
+unsafe extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let Some(app) = app() else { return DefWindowProcW(window, msg, w, l) };
+    match msg {
+        WM_CREATE => app.create(window),
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => app.paint(),
+        WM_DRAWITEM => {
+            app.draw_button(&*(l as *const DRAWITEMSTRUCT));
+            return 1;
+        }
+        // 只读的文字框用的是 STATIC 这条消息。
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            let (back, brush) = if l as HWND == app.input.get() {
+                (app.theme().field, app.field.get())
+            } else {
+                (app.theme().back, app.back.get())
+            };
+            SetTextColor(w as HDC, gdi(app.theme().text));
+            SetBkColor(w as HDC, gdi(back));
+            return brush as LRESULT;
+        }
+        WM_COMMAND => {
+            let (id, code) = (w & 0xffff, (w >> 16) as u32);
+            if id == ID_INPUT && code == EN_CHANGE {
+                app.layout();
+            } else if (id == ID_MIC || id >= ID_BUTTON) && code == BN_CLICKED {
+                app.clicked(id);
+            }
+        }
+        WM_ACTIVATE if w & 0xffff != 0 => {
+            SetFocus(app.input.get());
+        }
+        WM_TIMER => app.show_panel(),
+        WM_EVENTS => app.take_events(),
+        WM_SETTINGCHANGE => {
+            app.restyle();
+            app.layout();
+        }
+        WM_DPICHANGED => {
+            app.dpi.set((w & 0xffff) as i32);
+            let r = &*(l as *const RECT);
+            SetWindowPos(window, null_mut(), r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            app.restyle();
+            app.layout();
+        }
+        WM_DESTROY => PostQuitMessage(0),
+        _ => return DefWindowProcW(window, msg, w, l),
+    }
+    0
+}
+
+const OLD_PROC: &str = "xide.proc";
+
+/// 接管一个控件的消息，原来的窗口过程记在它的属性里。
+unsafe fn subclass(control: HWND) {
+    let old = SetWindowLongPtrW(control, GWLP_WNDPROC, control_proc as *const () as isize);
+    SetPropW(control, wide(OLD_PROC).as_ptr(), old as HANDLE);
+}
+
+unsafe extern "system" fn control_proc(control: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let old: WNDPROC = std::mem::transmute(GetPropW(control, wide(OLD_PROC).as_ptr()));
+    let pass = || CallWindowProcW(old, control, msg, w, l);
+    let Some(app) = app() else { return pass() };
+    let is_input = control == app.input.get();
+    let is_button = !is_input && control != app.panel.get();
+    let held = |key: u16| GetKeyState(key as i32) < 0;
+    match msg {
+        WM_KEYDOWN if w == VK_TAB as usize => {
+            app.next_control(control, held(VK_SHIFT));
+            return 0;
+        }
+        WM_KEYDOWN if w == VK_RETURN as usize && is_input && !held(VK_SHIFT) => {
+            app.submit();
+            return 0;
+        }
+        WM_KEYDOWN if w == VK_RETURN as usize && is_button => {
+            SendMessageW(control, BM_CLICK, 0, 0);
+            return 0;
+        }
+        WM_KEYDOWN if w == VK_ESCAPE as usize => {
+            if app.mode.get() != Mode::Idle {
+                app.clicked(ID_MIC);
+            }
+            return 0;
+        }
+        WM_KEYDOWN if w == 'A' as usize && held(VK_CONTROL) && !is_button => {
+            SendMessageW(control, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        // 上面处理过的键还会再来一条字符消息，不能让它进到文字里，也不要响。
+        WM_CHAR if w == 9 || w == 27 || w == 1 => return 0,
+        WM_CHAR if w == 13 && (is_button || !held(VK_SHIFT)) => return 0,
+        WM_IME_STARTCOMPOSITION if is_input => {
+            app.composing.set(true);
+            InvalidateRect(control, null(), 1);
+        }
+        WM_IME_ENDCOMPOSITION if is_input => {
+            app.composing.set(false);
+            InvalidateRect(control, null(), 1);
+        }
+        WM_PAINT if is_input => {
+            let r = pass();
+            app.draw_hint();
+            return r;
+        }
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            let r = pass();
+            if is_input {
+                InvalidateRect(app.window.get(), null(), 0);
+            }
+            return r;
+        }
+        // 按钮整块自己画，不用先擦，免得闪。
+        WM_ERASEBKGND if is_button => return 1,
+        WM_MOUSEMOVE if is_button && app.hot.get() != control => {
+            app.hot.set(control);
+            InvalidateRect(control, null(), 0);
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: control,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut track);
+        }
+        WM_MOUSELEAVE if is_button => {
+            app.hot.set(null_mut());
+            InvalidateRect(control, null(), 0);
+        }
+        WM_NCDESTROY => {
+            RemovePropW(control, wide(OLD_PROC).as_ptr());
+        }
+        _ => {}
+    }
+    pass()
+}
+
+unsafe fn window_text(window: HWND) -> String {
+    let len = GetWindowTextLengthW(window);
+    let mut text = vec![0u16; len as usize + 1];
+    let n = GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32);
+    String::from_utf16_lossy(&text[..n as usize])
+}
+
+unsafe fn system_is_dark() -> bool {
+    let mut light = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    RegGetValueW(
+        HKEY_CURRENT_USER,
+        wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(),
+        wide("AppsUseLightTheme").as_ptr(),
+        RRF_RT_REG_DWORD,
+        null_mut(),
+        (&raw mut light).cast(),
+        &mut size,
+    );
+    light == 0
+}
+
+/// 图标字体在 Windows 11 和 10 上名字不同。没有的字体会被悄悄换成别的，所以要问实际选中的是哪个。
+unsafe fn has_font(face: &str) -> bool {
+    let dc = GetDC(null_mut());
+    let font = CreateFontW(16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide(face).as_ptr());
+    let old = SelectObject(dc, font);
+    let mut name = [0u16; 64];
+    let n = GetTextFaceW(dc, name.len() as i32, name.as_mut_ptr());
+    SelectObject(dc, old);
+    DeleteObject(font);
+    ReleaseDC(null_mut(), dc);
+    String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize]) == face
+}
+
+unsafe fn copy(window: HWND, text: &str) {
+    if OpenClipboard(window) == 0 {
+        return;
+    }
+    EmptyClipboard();
+    let text = wide(text);
+    let memory = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2);
+    let to = GlobalLock(memory).cast::<u16>();
+    if !to.is_null() {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
+        GlobalUnlock(memory);
+        const CF_UNICODETEXT: u32 = 13;
+        SetClipboardData(CF_UNICODETEXT, memory);
+    }
+    CloseClipboard();
+}
+
+/// 用浏览器打开。只认本机和网页地址，别的一律不打开：地址来自模型写的应用。
+fn open(url: &str) {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        unsafe {
+            ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide(url).as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+}

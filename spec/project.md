@@ -84,7 +84,7 @@ strand Main @1 {
 | 有 `"code"` | 一个 `Problem`（格式见 diagnostics.md 第 1 节）。`severity` 是 `"warning"` 时 `warning` 为 `true` |
 | 有 `"test"` | `status` 是 `pass` 的计入 `passed`；`fail`、`skip` 是一个 `Failure`，`name`、`file`、`line` 照抄，`text` 取 `"text"` |
 | 有 `"snapshot"` | 一个 `Failure`：`name` 是 `工具说明`，`file` 是快照文件，`line` 是 1，`text` 取 `"text"` |
-| 有 `"image"` | 一个 `Image`：`name` 取 `"image"` |
+| 有 `"image"` | 一个 `Image`：`name` 取 `"image"`。另有 `"net"`、`"keys"`、`"listen"` 三个列表，是这根线要连的地址、要用的 key 的名字、监听的地址（xir.md 6.4），给启动它的程序决定放行什么，这里不用 |
 | 有 `"failed"` | 后端编译失败：整个调用返回 `failed(message)` |
 
 退出码只有在没读到任何能解释它的行时才看：不是 0，又没有错误、没通过的测试，就返回 `failed(标准错误的最后几行)`。
