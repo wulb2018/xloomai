@@ -18,6 +18,8 @@ pub struct SrcFile {
     /// 显示用的路径：在当前目录下时是相对路径，分隔符一律是 `/`。
     pub disp: String,
     pub test: bool,
+    /// 源码（不含文件开头的 BOM）；读不了时是空的。
+    pub src: String,
     pub ast: Option<ast::File>,
     /// 语法诊断，之后追加语义诊断。
     pub diags: Vec<Diag>,
@@ -61,6 +63,8 @@ pub struct World {
     pub files: Vec<SrcFile>,
     pub modules: Vec<Module>,
     pub packages: Vec<Package>,
+    /// 用来代替磁盘上内容的文字：编辑器里打开着、还没有保存的文件（`x lsp`）。键是规范化后的绝对路径。
+    pub overlay: HashMap<PathBuf, String>,
     pkg_by_root: HashMap<PathBuf, PkgId>,
     file_by_path: HashMap<PathBuf, FileId>,
     loading: Vec<PathBuf>,
@@ -121,6 +125,7 @@ impl World {
             files: Vec::new(),
             modules: Vec::new(),
             packages: Vec::new(),
+            overlay: HashMap::new(),
             pkg_by_root: HashMap::new(),
             file_by_path: HashMap::new(),
             loading: Vec::new(),
@@ -165,9 +170,17 @@ impl World {
         None
     }
 
+    /// 读一个文件；编辑器里有没保存的内容时用那一份。
+    fn read(&self, abs: &Path) -> std::io::Result<Vec<u8>> {
+        match self.overlay.get(abs) {
+            Some(s) => Ok(s.clone().into_bytes()),
+            None => std::fs::read(abs),
+        }
+    }
+
     fn add_file(&mut self, abs: PathBuf, module: ModId) -> FileId {
         let disp = self.disp(&abs);
-        let src = match std::fs::read(&abs) {
+        let src = match self.read(&abs) {
             Err(e) => Err(format!("{disp}: 无法读取：{e}")),
             Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("{disp}: 不是有效的 UTF-8 文本")),
         };
@@ -178,7 +191,7 @@ impl World {
         let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let test = x_syntax::is_test_file(&name);
         let mut file =
-            SrcFile { path: abs.clone(), disp, test, ast: None, diags: Vec::new(), syntax_errors: false, io_error: None, module };
+            SrcFile { path: abs.clone(), disp, test, src: String::new(), ast: None, diags: Vec::new(), syntax_errors: false, io_error: None, module };
         match src {
             Err(e) => file.io_error = Some(e),
             Ok(src) => {
@@ -186,6 +199,7 @@ impl World {
                 file.syntax_errors = !parsed.diags.is_empty();
                 file.diags = parsed.diags;
                 file.ast = parsed.file;
+                file.src = src.strip_prefix('\u{feff}').unwrap_or(&src).to_string();
             }
         }
         let id = self.files.len();
@@ -265,7 +279,7 @@ impl World {
 
         let pack_path = root.join("x.pack");
         let pack_disp = self.disp(&pack_path);
-        let (pack, mut pack_diags) = match std::fs::read(&pack_path) {
+        let (pack, mut pack_diags) = match self.read(&pack_path) {
             Err(e) => (None, vec![Diag::new("X0150", 1, 1, format!("无法读取包清单：{e}"))]),
             Ok(bytes) => match String::from_utf8(bytes) {
                 Err(_) => (None, vec![Diag::new("X0150", 1, 1, "包清单不是有效的 UTF-8 文本")]),

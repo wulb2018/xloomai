@@ -68,6 +68,8 @@ pub enum Level {
     Names,
     /// 再加上类型与效应检查。
     Types,
+    /// 语言服务器用：有错误也分析，不报告名字和类型的错误。
+    Lenient,
 }
 
 /// 检查一组文件和目录（`x check`）。目录递归查找 `.x` 文件和 `x.pack`。
@@ -107,7 +109,23 @@ pub fn load_program_resolved(paths: &[&str], options: x_pack::Options) -> Result
 }
 
 fn load_program_at(paths: &[&str], level: Level, resolve: Option<x_pack::Options>) -> Result<Program, String> {
+    load_with(paths, level, resolve, HashMap::new())
+}
+
+/// 同 [`load_program`]，但 `overlay` 里的文件用给出的文字，不读磁盘（`x lsp`：编辑器里还没保存的内容）。
+pub fn load_program_overlay(paths: &[&str], overlay: HashMap<PathBuf, String>) -> Result<Program, String> {
+    load_with(paths, Level::Types, None, overlay)
+}
+
+/// 给补全、悬停、跳转用（`x lsp`）：代码正写到一半，有语法错误、名字错误时也尽量往下分析。
+/// 只有 `world`、`tables`、`typed` 有意义，报告里没有名字和类型的诊断。
+pub fn load_program_lenient(paths: &[&str], overlay: HashMap<PathBuf, String>) -> Result<Program, String> {
+    load_with(paths, Level::Lenient, None, overlay)
+}
+
+fn load_with(paths: &[&str], level: Level, resolve: Option<x_pack::Options>, overlay: HashMap<PathBuf, String>) -> Result<Program, String> {
     let mut w = World::new();
+    w.overlay = overlay;
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut explicit: BTreeSet<PathBuf> = BTreeSet::new();
     let mut xs: BTreeSet<PathBuf> = BTreeSet::new();
@@ -117,7 +135,7 @@ fn load_program_at(paths: &[&str], level: Level, resolve: Option<x_pack::Options
         if abs.is_dir() {
             walk(&abs, &mut xs, &mut packs);
             dirs.push(abs);
-        } else if abs.is_file() {
+        } else if abs.is_file() || w.overlay.contains_key(&abs) {
             explicit.insert(abs.clone());
             xs.insert(abs);
         } else {
@@ -211,6 +229,16 @@ fn load_program_at(paths: &[&str], level: Level, resolve: Option<x_pack::Options
 /// 对读入的所有包和单文件模块做名字解析和类型检查，把诊断追加到各个文件上。
 fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, typed::Typed) {
     let mut typed = typed::Typed::default();
+    if level == Level::Lenient {
+        let mut skip = Vec::new();
+        let tables: Vec<Option<resolve::ModTable>> = (0..w.modules.len()).map(|m| Some(resolve::build_table(w, m, &mut skip))).collect();
+        let cx = check::Ctx::new(w, &tables);
+        for f in 0..w.files.len() {
+            typed.merge(check::check_file_typed(&cx, f).1);
+        }
+        drop(cx);
+        return (tables, typed);
+    }
     // 包本身干净：所有文件都读得出、没有语法错误，包清单没有问题，依赖也都干净。
     let mut clean: HashMap<PkgId, bool> = HashMap::new();
     fn pkg_clean(w: &World, p: PkgId, memo: &mut HashMap<PkgId, bool>) -> bool {

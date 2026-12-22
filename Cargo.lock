@@ -1398,6 +1398,7 @@ dependencies = [
  "x_codegen",
  "x_fmt",
  "x_lower",
+ "x_lsp",
  "x_pack",
  "x_sema",
  "x_syntax",
@@ -1461,6 +1462,16 @@ dependencies = [
  "x_sema",
  "x_syntax",
  "x_xir",
+]
+
+[[package]]
+name = "x_lsp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "x_fmt",
+ "x_sema",
+ "x_syntax",
 ]
 
 [[package]]
