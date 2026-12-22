@@ -23,7 +23,7 @@
 | 找引用 | 2024.2 |
 | 高亮同名、大纲、参数提示 | 2025.3 |
 
-这张表来自 JetBrains 的文档。不支持 Android Studio 和开源版的 IDEA、PyCharm，它们没有官方的 LSP 接口。IDEA 2025.2 起不订阅也有这个接口，但没有在不订阅的状态下试过。
+这张表来自 JetBrains 的文档。不支持开源版的 IDEA、PyCharm，它们没有官方的 LSP 接口。也不支持 Android Studio：2026.2.3 里已经有这个接口，但没有插件要求的付费版模块 `com.intellij.modules.ultimate`。IDEA 2025.2 起不订阅也有这个接口，但没有在不订阅的状态下试过。
 
 ## 已知限制
 
