@@ -120,4 +120,35 @@ mod tests {
         let (unit, _) = crate::parse(&src);
         assert!(crate::print(&unit).contains("host.replace [worker], v1, v3, v5"));
     }
+
+    /// 宿主保管的 key（xir.md 6.4）：只在 0.2，只用在要 `std.net.Http` 的线上，名字要合规、不重复。
+    #[test]
+    fn key_lines() {
+        let src = |version: &str, need: &str, keys: &str| {
+            format!(
+                "xir {version}\nunit \"m.S\"\niface \"std.net.Http\" @1 {{\n    fn get(url: \"String\") -> \"Unit\"\n}}\nstrand \"m.S\" @1 {{\n    state size 0 align 1\n    weave @m.S.weave frame 4 align 4\n{need}{keys}}}\nfunc @m.S.weave(ptr) -> (i32) step {{\nb0(v0: ptr):\n    v1 = iconst.i32 0\n    return v1\n}}\n"
+            )
+        };
+        let http = "    need http \"std.net.Http\" @1\n";
+        let codes = |s: &str| crate::check(s).1.iter().map(|d| d.code).collect::<Vec<_>>();
+        let good = src("0.2", http, "    key \"model\"\n    key \"open-ai_2\"\n");
+        let (unit, diags) = crate::check(&good);
+        assert!(diags.is_empty(), "{diags:?}");
+        let text = crate::print(&unit);
+        assert!(text.contains("    key \"model\"\n    key \"open-ai_2\"\n"), "{text}");
+        assert!(codes(&src("0.1", http, "    key \"model\"\n")).contains(&"X1013"));
+        assert_eq!(codes(&src("0.2", http, "    key \"model\"\n    key \"model\"\n")), ["X1011"]);
+        assert_eq!(codes(&src("0.2", http, "    key \"Model\"\n")), ["X1011"]);
+        assert_eq!(codes(&src("0.2", "", "    key \"model\"\n")), ["X1011"]);
+    }
+
+    #[test]
+    fn key_names() {
+        for ok in ["model", "2nd", "a-b_c", &"a".repeat(64)] {
+            assert_eq!(crate::check_key_name(ok), Ok(()), "{ok}");
+        }
+        for bad in ["", "-a", "_a", "Model", "a b", "模型", "a\u{1}", &"a".repeat(65)] {
+            assert!(crate::check_key_name(bad).is_err(), "{bad:?}");
+        }
+    }
 }

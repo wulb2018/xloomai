@@ -12,7 +12,7 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 
 2026-12-22（排期 N2）：接口的 `remote` 标记和上下文词 `remote`（5.4、2.4）；接口成员不能带泛型参数（X0454）。
 
-2026-12-21（排期 N1）：`const 名字 = fire ...` 取 fire 的结果（6.2、6.4，X0031）；`x.pack` 的 `allow net`、`listen`（第 8 节）。
+2026-12-21（排期 N1）：`const 名字 = fire ...` 取 fire 的结果（6.2、6.4，X0031）；`x.pack` 的 `allow net`、`listen`（第 8 节）。2026-12-22（排期 I2）：`x.pack` 的 `allow key`（第 8 节）。
 
 2026-12-21（排期 T4）：测试体里的 `weave 线名`（5.11、6.x 的 `Primary`），X0030。
 
@@ -605,7 +605,7 @@ const summaries = together for doc in docs limit 4 {
 ```
 Pack    = "pack" IDENT "@" SemVer NL { DOC NL } { ( Depend | Allow | Listen ) NL }
 Depend  = "depend" IDENT [ "@" VerReq ] "from" Source
-Allow   = "allow" "net" STR [ "for" IDENT ]
+Allow   = "allow" ( "net" | "key" ) STR [ "for" IDENT ]
 Listen  = "listen" STR "to" IDENT "." IDENT
 Source  = "git" STR [ ( "tag" | "rev" | "branch" ) STR ] | "path" STR
 SemVer  = INT "." INT "." INT
@@ -620,7 +620,7 @@ depend acme_canvas @2.1 from git "https://github.com/acme/canvas" tag "v2.1.0"
 depend shapes from path "../shapes"
 ```
 
-`allow net` 是网络权限，`listen` 把端口接到一根线上，含义见 [net.md](net.md) 第 3、4 节（N1）。
+`allow net` 是网络权限，`listen` 把端口接到一根线上，含义见 [net.md](net.md) 第 3、4 节（N1）；`allow key` 是可以用哪个由宿主保管的 key，见 net.md 3.1（I2）。
 
 依赖目前只支持 git 和本地路径。git 依赖不写 `tag`、`branch`、`rev` 时用默认分支的最新提交。`x build` 解析依赖时在根包目录生成 `x.lock`，记录每个 git 依赖实际使用的提交号（[modules.md](modules.md) 1.4）。
 
