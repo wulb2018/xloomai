@@ -93,6 +93,7 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `ide/` | Claude | IDE 和它做出的软件里的智能体（I2）。单独的 cargo 工作区，根目录的全量测试不包括它；改了它，或者改了 `x build --json`、`xhost --control`，要在 `ide/` 里另外运行 `cargo test` |
 | `docs/manual/` | Claude | 给人看的 X 语言手册 |
 | `editors/intellij/` | Linux | IntelliJ 系列的插件（I1，P2 之后做，需求单 039）；高亮文件用 `editors/vscode/` 里的那份 |
+| `tools/` | Linux | 做安装包、造坏代码、测速度用的脚本和程序（R3、V1、B1，需求单 078） |
 | `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |
 | `tests/scope/*-claude.md` | Claude | Claude 负责部分的测试范围 |
 | `tests/scope/*-codex.md` | Codex | Codex 负责部分的测试范围 |
