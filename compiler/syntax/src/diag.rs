@@ -20,7 +20,7 @@ pub struct Diag {
 }
 
 /// 属于警告的诊断码（spec/diagnostics.md 第 1 节）。警告不使检查失败，也不影响生成的代码。
-pub const WARNINGS: &[&str] = &["X0460", "X0482"];
+pub const WARNINGS: &[&str] = &["X0460", "X0482", "X0483"];
 
 impl Diag {
     /// 这条诊断是不是警告。级别由诊断码决定。

@@ -869,14 +869,15 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         }
     }
     let types = type_table(cx, &sig_types);
-    // 网络范围和监听（net.md 第 3、4 节，xir.md 6.4）：要 net.Http 的线带上它的包得到的范围；
-    // 根包 `listen` 到这根线的地址。只有 xir 0.2 有这两种行。
-    let (mut nets, mut listens) = (Vec::new(), Vec::new());
+    // 网络范围和监听（net.md 第 3、4 节，xir.md 6.4）：要 net.Http 的线带上它的包得到的范围和 key；
+    // 根包 `listen` 到这根线的地址。只有 xir 0.2 有这三种行。
+    let (mut nets, mut keys, mut listens) = (Vec::new(), Vec::new(), Vec::new());
     let pkg = cx.w.modules[cx.w.files[file].module].pkg;
     if let (true, Some(p)) = (cx.v2 && !cx.w.files[file].test, pkg) {
         let http = need_decls.iter().any(|(_, t, ..)| matches!(t, Ty::Iface(iid) if cx.tys.full(iid) == x_xir::NET_HTTP));
         if http {
             nets = x_sema::netperm::scope(cx.w, p).into_iter().map(|pattern| x_xir::Net { pattern, pos: x_xir::Pos::default() }).collect();
+            keys = x_sema::netperm::keys(cx.w, p).into_iter().map(|name| x_xir::Key { name, pos: x_xir::Pos::default() }).collect();
         }
         listens = x_sema::netperm::listens_of(cx.w, p, &s.name.name)
             .into_iter()
@@ -904,7 +905,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         keeps,
         migrates,
         nets,
-        keys: Vec::new(),
+        keys,
         listens,
         pos: x_xir::Pos::default(),
     });

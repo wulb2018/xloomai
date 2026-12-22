@@ -439,6 +439,22 @@ strand Main @1 {
         assert!(doc.starts_with("{\n  \"strands\": [") && doc.ends_with("  ]\n}\n"), "{doc}");
     }
 
+    /// 宿主保管的 key（net.md 3.1）：要联网的线带着包可以用的 key；只有 xir 0.2 有。
+    #[test]
+    fn key_lines() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/examples/ask_model");
+        let p = x_sema::load_program(&[dir.to_str().expect("路径")]).expect("能读入");
+        assert!(p.report.diags.is_empty(), "{:?}", p.report.diags);
+        let keys = |xir| {
+            let l = super::lower_with(&p, super::Options { xir, ..Default::default() });
+            assert!(l.diags.is_empty() && l.invalid.is_empty(), "{:?}", l.diags);
+            let s = l.units.iter().find(|u| u.name == "ask_model.Model").and_then(|u| u.strand.clone()).expect("有这根线");
+            s.keys.into_iter().map(|k| k.name).collect::<Vec<_>>()
+        };
+        assert_eq!(keys(x_xir::Version::V0_2), ["model"]);
+        assert!(keys(x_xir::Version::V0_1).is_empty());
+    }
+
     /// 网络（net.md 第 3、4、6 节）：联网的线带着包的范围，listen 接到的线带着地址和键；只有 xir 0.2 有。
     #[test]
     fn net_and_listen_lines() {

@@ -13,7 +13,7 @@
             }
         },
         {
-            "match": "^\\s*(allow)\\s+(net)\\b",
+            "match": "^\\s*(allow)\\s+(net|key)\\b",
             "captures": {
                 "1": { "name": "keyword.control.x-pack" },
                 "2": { "name": "support.constant.x-pack" }
