@@ -325,7 +325,8 @@ struct Cx<'w> {
     m: ModId,
     test: bool,
     uses: HashMap<String, UseB>,
-    variants: HashSet<String>,
+    /// 能直接写的分支，以及它们来自哪些 `use` 的称呼（本模块和预置类型的是空的）。
+    variants: HashMap<String, Vec<String>>,
     scopes: Vec<Vec<Local>>,
     generics: Vec<String>,
     strand: Option<HashMap<String, MemberTag>>,
@@ -377,7 +378,7 @@ pub fn resolve_file(w: &World, tables: &[Option<ModTable>], f: FileId) -> Vec<Di
         m: file.module,
         test: file.test,
         uses: HashMap::new(),
-        variants: HashSet::new(),
+        variants: HashMap::new(),
         scopes: Vec::new(),
         generics: Vec::new(),
         strand: None,
@@ -388,7 +389,7 @@ pub fn resolve_file(w: &World, tables: &[Option<ModTable>], f: FileId) -> Vec<Di
         failed_uses: HashSet::new(),
     };
     cx.resolve_uses(&ast.uses);
-    cx.collect_variants();
+    cx.collect_variants(ast.reweaves);
     for item in &ast.items {
         cx.item(item);
     }
@@ -489,29 +490,35 @@ impl<'w> Cx<'w> {
 
     /// 匹配里单独一个名字是不是分支：在本模块、引入的模块、预置类型的分支里找。
     /// 准确的判断要靠被匹配值的类型，等类型检查（M2 后半部分）实现后替换。
-    fn collect_variants(&mut self) {
+    fn collect_variants(&mut self, reweaves: bool) {
         let w = self.w;
-        let mut set: HashSet<String> = prelude::VARIANTS.iter().map(|s| s.to_string()).collect();
-        let mut add = |t: &ModTable, only_pub: bool, test: bool| {
+        let mut all: HashMap<String, Vec<String>> = prelude::VARIANTS.iter().map(|s| (s.to_string(), Vec::new())).collect();
+        let mut add = |t: &ModTable, alias: Option<&String>, test: bool| {
             for d in t.defs.values() {
-                if d.kind == DefKind::Choice && (!only_pub || d.public) && (!d.test_only || test) {
+                if d.kind == DefKind::Choice && (alias.is_none() || d.public) && (!d.test_only || test) {
                     if let ItemKind::Choice(c) = item_of(w, d) {
-                        set.extend(c.variants.iter().map(|v| v.name.name.clone()));
+                        for v in &c.variants {
+                            all.entry(v.name.name.clone()).or_default().extend(alias.cloned());
+                        }
                     }
                 }
             }
         };
         if let Some(t) = self.table(self.m) {
-            add(t, false, self.test);
+            add(t, None, self.test);
         }
-        for u in self.uses.values() {
+        for (alias, u) in &self.uses {
             if let UseTarget::Module(m) = u.target {
                 if let Some(t) = self.tables[m].as_ref() {
-                    add(t, true, false);
+                    add(t, Some(alias), false);
                 }
             }
         }
-        self.variants = set;
+        // `reweave` 的结果是 `Result[Unit, upgrade.Refused]`，不写出类型名就不用 `use`（types.md 8.6）。
+        if let Some(t) = w.std_mods.get("upgrade").filter(|_| reweaves).and_then(|m| self.tables[*m].as_ref()) {
+            add(t, Some(&String::new()), false);
+        }
+        self.variants = all;
     }
 
     // ------------------------------------------------------------ 作用域
@@ -1539,9 +1546,16 @@ impl<'w> Cx<'w> {
             Pattern::Name { path, args } => {
                 if path.len() == 1 {
                     let id = &path[0];
-                    if args.is_some() || self.variants.contains(&id.name) {
-                        if !self.variants.contains(&id.name) {
-                            let cands: Vec<String> = self.variants.iter().cloned().collect();
+                    let from = self.variants.get(&id.name);
+                    if args.is_some() || from.is_some() {
+                        // 只为了写分支而 `use` 的模块也算用到了，类型是推断出来的，别处不一定写到它的名字。
+                        for alias in from.into_iter().flatten() {
+                            if let Some(u) = self.uses.get_mut(alias) {
+                                u.used = true;
+                            }
+                        }
+                        if from.is_none() {
+                            let cands: Vec<String> = self.variants.keys().cloned().collect();
                             let mut dg = diag("X0170", id.pos, format!("没有叫 `{}` 的分支", id.name));
                             if let Some(h) = suggest(&id.name, &cands) {
                                 dg = dg.hint(format!("是不是想写 `{h}`？")).fix(Fix {
@@ -1616,6 +1630,36 @@ pub(crate) fn suggest(name: &str, cands: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn codes(name: &str, text: &str) -> Vec<&'static str> {
+        let dir = std::env::temp_dir().join(format!("x_resolve_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.x");
+        std::fs::write(&file, text).unwrap();
+        let report = crate::check_paths(&[file.to_str().unwrap()]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        report.diags.iter().map(|d| d.diag.code).collect()
+    }
+
+    /// 类型是推断出来的值，写它的分支：换线的结果不用 `use`，写了也不算多余；别的模块要 `use`，用到分支就算用到。
+    #[test]
+    fn branches_of_inferred_types() {
+        let swap = |used: &str, branch: &str| {
+            format!(
+                "{used}\n/// 主控线。\nstrand Main @1 {{\n    /// 换。\n    /// path: 镜像\n    tool swap(path: String) -> String uses reweave {{\n        \
+                 const r = reweave {{\n            replace self with path\n        }}\n        return match r {{\n            ok(_) => \"好\"\n            \
+                 err({branch}) => \"坏\"\n            err(_) => \"别的\"\n        }}\n    }}\n}}\n"
+            )
+        };
+        assert!(codes("no_use", &swap("", "failed(_)")).is_empty());
+        assert!(codes("no_use_plain", &swap("", "busy")).is_empty());
+        assert!(codes("with_use", &swap("use std.upgrade\n", "failed(_)")).is_empty());
+        assert_eq!(codes("typo", &swap("", "fialed(_)")), ["X0170"]);
+        let plain = |used: &str| format!("{used}/// 说明。\npub fn f(r: Result[I64, String]) -> I64 {{\n    return match r {{\n        ok(n) => n\n        err(_) => 0\n    }}\n}}\n");
+        assert_eq!(codes("unused", &plain("use std.upgrade\n\n")), ["X0162"]);
+        // 没写 `reweave` 的文件，不会凭空认识这些分支。
+        assert_eq!(codes("elsewhere", &plain("").replace("err(_)", "err(failed(_))")), ["X0170"]);
+    }
 
     #[test]
     fn suggestions() {
