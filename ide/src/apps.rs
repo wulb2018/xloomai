@@ -174,6 +174,7 @@ pub fn all() -> Vec<String> {
     names
 }
 
+#[derive(Clone)]
 pub struct App {
     pub name: String,
     root: PathBuf,
@@ -276,25 +277,62 @@ impl App {
 
     /// 源码存一份，以后可以退回来。留最近二十版。
     pub fn keep_version(&self, n: u32) -> Result<(), String> {
-        let to = self.versions_dir().join(n.to_string());
-        for (path, _) in self.files() {
-            let to = to.join(&path);
-            fs::create_dir_all(to.parent().expect("在目录里"))
-                .and_then(|()| fs::copy(self.root.join(&path), &to))
-                .map_err(|e| format!("存不了这一版的 {path}：{e}"))?;
-        }
+        self.copy_source(&self.versions_dir().join(n.to_string()))?;
         for old in self.versions().iter().rev().skip(20) {
             let _ = fs::remove_dir_all(self.versions_dir().join(old.to_string()));
         }
         Ok(())
     }
 
+    fn copy_source(&self, to: &Path) -> Result<(), String> {
+        for (path, _) in self.files() {
+            let to = to.join(&path);
+            fs::create_dir_all(to.parent().expect("在目录里"))
+                .and_then(|()| fs::copy(self.root.join(&path), &to))
+                .map_err(|e| format!("存不了现在的 {path}：{e}"))?;
+        }
+        Ok(())
+    }
+
     /// 源码换成以前的一版。
     pub fn restore(&self, n: u32) -> Result<(), String> {
-        let from = App { name: self.name.clone(), root: self.versions_dir().join(n.to_string()) };
+        if !self.versions().contains(&n) {
+            return Err(format!("没有第 {n} 版，有的是 {:?}", self.versions()));
+        }
+        self.take_source(&self.versions_dir().join(n.to_string()))
+    }
+
+    /// 改之前的样子，一次要求存一份，从旧到新。
+    fn befores(&self) -> Vec<PathBuf> {
+        let list = fs::read_dir(self.versions_dir().join("before")).into_iter().flatten().flatten();
+        let mut all: Vec<u64> = list.filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+        all.sort();
+        all.iter().map(|n| self.versions_dir().join("before").join(n.to_string())).collect()
+    }
+
+    /// 开始改以前存一份，用户说撤回时换回来。留最近二十份。
+    pub fn keep_before(&self) -> Result<(), String> {
+        let all = self.befores();
+        let last = all.last().and_then(|p| p.file_name()?.to_str()?.parse::<u64>().ok());
+        let next = self.versions_dir().join("before").join((last.unwrap_or(0) + 1).to_string());
+        for old in all.iter().rev().skip(19) {
+            let _ = fs::remove_dir_all(old);
+        }
+        self.copy_source(&next)
+    }
+
+    /// 源码换回上一次改之前的样子。
+    pub fn undo(&self) -> Result<(), String> {
+        let last = self.befores().pop().ok_or("没有可以撤回的改动")?;
+        self.take_source(&last)?;
+        fs::remove_dir_all(&last).map_err(|e| format!("源码换回去了，但是清理时出错：{e}"))
+    }
+
+    fn take_source(&self, from: &Path) -> Result<(), String> {
+        let from = App { name: self.name.clone(), root: from.into() };
         let files = from.files();
         if files.is_empty() {
-            return Err(format!("没有第 {n} 版，有的是 {:?}", self.versions()));
+            return Err("没有可以换回去的源码".into());
         }
         for (path, _) in self.files() {
             self.delete(&path)?;

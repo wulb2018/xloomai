@@ -76,7 +76,7 @@ async fn record(talk: &mut Talk) -> Result<Option<Vec<u8>>, String> {
             command = talk.hear() => match command {
                 None | Some(Command::Stop) => return Ok(None),
                 Some(Command::Mic) => break,
-                Some(Command::Submit(_) | Command::Answer(..) | Command::Back) => {}
+                Some(other) => talk.note(other),
             },
             () = sleep(Duration::from_millis(60)) => {
                 if Instant::now() > end {

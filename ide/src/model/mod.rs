@@ -139,6 +139,26 @@ impl Chat {
         }
     }
 
+    /// 到现在为止的对话，不带手册和工具。
+    pub fn messages(&self) -> Value {
+        match self {
+            Self::Claude(chat) => chat.messages(),
+            Self::OpenAi(chat) => chat.messages(),
+        }
+    }
+
+    /// 接着存下来的对话说。手册和工具要和那时一样，否则接口可能不接受。
+    pub fn restore(&mut self, messages: Value) {
+        let messages = match messages {
+            Value::Array(all) => all,
+            _ => Vec::new(),
+        };
+        match self {
+            Self::Claude(chat) => chat.restore(messages),
+            Self::OpenAi(chat) => chat.restore(messages),
+        }
+    }
+
     /// 最近加的图收回来，换成文字：这个模型不会看图。没有图就返回假。
     pub fn drop_pictures(&mut self) -> bool {
         match self {

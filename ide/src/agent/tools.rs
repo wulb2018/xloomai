@@ -14,6 +14,18 @@ pub(super) const MANUALS: [(&str, &str); 6] = [
     ("diagnostics", include_str!("../../../skills/x-lang/references/diagnostics.md")),
 ];
 
+/// 只看不改的工具，帮手都能用。
+pub(super) const READS: [&str; 10] = [
+    "list_files", "read_file", "search_files", "read_manual", "use_skill", "search_web", "read_web",
+    "list_folder", "read_computer_file", "search_folder",
+];
+
+/// 用户要先看计划时，点头以前不能用的。
+pub(super) const ACTS: [&str; 10] = [
+    "write_file", "edit_file", "delete_file", "restore_version", "deliver", "change_file",
+    "run_program", "helpers", "schedule", "save_skill",
+];
+
 pub(super) fn parse<T: DeserializeOwned>(input: &Value) -> Result<T, String> {
     // SDK 解不开参数时放在这个字段里，原文要还给大模型看。
     if input.is_string() || input.get("INVALID_JSON").is_some() {
@@ -52,6 +64,19 @@ inputs! {
     PlanStep { text: String, #[serde(default)] done: bool }
     Plan { steps: Vec<PlanStep> }
     Remember { #[serde(default)] add: Option<String>, #[serde(default)] remove: Option<String> }
+    UseSkill { name: String, #[serde(default)] file: Option<String> }
+    SaveSkill { name: String, about: String, text: String }
+    Schedule {
+        action: String,
+        #[serde(default)] task: Option<String>,
+        #[serde(default)] after_minutes: Option<i64>,
+        #[serde(default)] every_minutes: Option<i64>,
+        #[serde(default)] daily_at: Option<String>,
+        #[serde(default)] id: Option<u32>,
+    }
+    HelperTask { title: String, task: String, #[serde(default)] writes: bool }
+    Helpers { tasks: Vec<HelperTask> }
+    ProposePlan { text: String }
     Words { words: String }
     Url { url: String }
     SearchFolder { path: String, text: String }
@@ -102,6 +127,34 @@ pub(super) fn tools() -> Vec<Tool> {
                     ),
                 }}),
                 &["steps"],
+            ),
+        ),
+        tool(
+            "propose_plan",
+            "把打算怎样做给用户看，等他点头再动手。用户说要先看计划时必须用；要推翻已有的东西重做时也用。",
+            object(
+                json!({"text": text("要做成什么样、分几步、有什么取舍，用平常的话，不超过二十行")}),
+                &["text"],
+            ),
+        ),
+        tool(
+            "helpers",
+            "派几个帮手同时做事，各有各的对话，做完把结论交回来。适合查几样资料、看一大堆文件、\
+             分头写互不相干的文件。它们看不到这里的对话，所以每件事要写全：背景、要什么、写到哪个文件。\
+             一两步就能做完的事自己做。",
+            object(
+                json!({"tasks": {
+                    "type": "array", "minItems": 1, "maxItems": 6,
+                    "items": object(
+                        json!({
+                            "title": text("这件事叫什么，不超过十个字，给用户看"),
+                            "task": text("要做的事，写全"),
+                            "writes": {"type": "boolean", "description": "要改应用的源文件时写 true，几个帮手不能改同一个文件"},
+                        }),
+                        &["title", "task"],
+                    ),
+                }}),
+                &["tasks"],
             ),
         ),
         tool(
@@ -239,6 +292,45 @@ pub(super) fn tools() -> Vec<Tool> {
             ),
         ),
         tool(
+            "use_skill",
+            "读一个技能：写好的做事方法。“现在的情况”里列着有哪些，要做的事对得上就先读。",
+            object(
+                json!({
+                    "name": text("技能的名字"),
+                    "file": text("技能里的另一个文件，例如 references/a.md；读 SKILL.md 时不写"),
+                }),
+                &["name"],
+            ),
+        ),
+        tool(
+            "save_skill",
+            "把一套做法存成技能，以后每个软件里都能用。用户说“以后都这样做”，或者同一类事做了几次以后用。",
+            object(
+                json!({
+                    "name": text("名字，例如 周报"),
+                    "about": text("什么时候用，一两句，以后只看这句来决定读不读"),
+                    "text": text("怎样做，Markdown"),
+                }),
+                &["name", "about", "text"],
+            ),
+        ),
+        tool(
+            "schedule",
+            "定时：add 加一个，list 看有哪些，remove 去掉一个。到时候你会收到 task 里的话，照着做。\
+             只有软件开着时才会做，每次都要花用户的钱，所以用户要求了才加。三种时间只写一个。",
+            object(
+                json!({
+                    "action": {"type": "string", "enum": ["add", "list", "remove"]},
+                    "task": text("到时候要做的事，写全，那时你可能不记得现在的对话"),
+                    "after_minutes": {"type": "integer", "description": "过几分钟做一次"},
+                    "every_minutes": {"type": "integer", "description": "每隔几分钟做"},
+                    "daily_at": text("每天几点，例如 09:00"),
+                    "id": {"type": "integer", "description": "remove 时写第几个"},
+                }),
+                &["action"],
+            ),
+        ),
+        tool(
             "search_web",
             "上网搜索，返回标题、网址和摘要。接口怎么用、今天的事，不要凭记忆，先查。",
             object(json!({"words": text("搜什么")}), &["words"]),
@@ -309,5 +401,8 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), all);
+        for name in READS.iter().chain(&ACTS) {
+            assert!(names.contains(name), "{name}");
+        }
     }
 }

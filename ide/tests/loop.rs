@@ -156,6 +156,132 @@ fn asking() -> Vec<Turn> {
     ]
 }
 
+const NOTE: &str = r#"/// 便签。
+strand Note @1 {
+    keep text: String = ""
+
+    /// 记下。
+    /// new: 内容
+    tool put(new: String) {
+        set text = copy(new)
+    }
+}
+"#;
+
+/// 计划、帮手、技能、定时、附件这些。
+fn abilities() -> Vec<Turn> {
+    let write = |path: &str, content: &str| {
+        ("write_file", json!({"path": path, "content": content}))
+    };
+    let look = |title: &str| json!({"title": title, "task": format!("看看{title}")});
+    vec![
+        // 定时的事先到点。
+        ("该喝水了。", vec![]),
+        ("", vec![("open_app", json!({"name": "note", "create": true})), write("x.pack", "pack note @0.1.0\n")]),
+        ("", vec![("propose_plan", json!({"text": "先写便签，再写界面。"}))]),
+        (
+            "",
+            vec![
+                write("x.pack", "pack note @0.1.0\n"),
+                write("note.x", NOTE),
+                ("save_skill", json!({"name": "周报", "about": "写周报时用", "text": "先列做完的事。"})),
+                ("schedule", json!({"action": "add", "task": "收拾桌子", "daily_at": "18:00"})),
+            ],
+        ),
+        ("", vec![("helpers", json!({"tasks": [look("天气"), look("交通")]}))]),
+        ("帮手查到了一样。", vec![]),
+        ("帮手又查到了一样。", vec![]),
+        ("", vec![("helpers", json!({"tasks": [{"title": "写界面", "task": "写 ui/index.html", "writes": true}]}))]),
+        ("", vec![write("ui/index.html", "<p>便签</p>"), ("deliver", json!({"said": "好"}))]),
+        ("界面写好了。", vec![]),
+        ("第一次。", vec![]),
+        ("第一次。", vec![]),
+        ("第一次。", vec![]),
+        ("", vec![
+            ("use_skill", json!({"name": "周报"})),
+            ("edit_file", json!({"path": "note.x", "old": "/// 便签。", "new": "/// 周报。"})),
+        ]),
+        ("第二次。", vec![]),
+        ("第二次。", vec![]),
+        ("第二次。", vec![]),
+        ("看到了。", vec![]),
+    ]
+}
+
+async fn use_abilities() {
+    let (url, seen) = model(Kind::Anthropic, abilities()).await;
+    model_is(Kind::Anthropic, url);
+    let home = xide::settings::home();
+    let soon = xide::clock::now() + 1;
+    std::fs::create_dir_all(home.join("memory")).unwrap();
+    let timers = json!([{"id": 1, "task": "提醒我喝水", "next": soon}]).to_string();
+    std::fs::write(home.join("memory/_ide.timers.json"), timers).unwrap();
+    let source = home.join("apps/note/note.x");
+    let page = tokio::task::LocalSet::new();
+    page.run_until(async {
+        let mut s = scene(None);
+        s.until(|e| is_say(e, "该喝水了。")).await;
+        s.to.send(Command::Submit("/计划 做一个便签".into())).unwrap();
+        s.until(|e| is_say(e, "先写便签，再写界面。")).await;
+        assert!(!source.exists(), "点头以前不动手");
+        s.to.send(Command::Answer(1, 0)).unwrap();
+        let events = s.until(|e| is_say(e, "第一次。")).await;
+        let helping = |e: &Event| matches!(e, Event::Step(t) if t == "2 个帮手在做：天气、交通");
+        assert!(events.iter().any(helping), "{events:#?}");
+        // 这个应用是这次新建的，没有更早的样子。
+        s.to.send(Command::Submit("/撤回".into())).unwrap();
+        s.until(|e| matches!(e, Event::Say(t) if t.starts_with("没有撤回"))).await;
+
+        s.to.send(Command::Submit("/周报 写一份".into())).unwrap();
+        s.until(|e| is_say(e, "第二次。")).await;
+        assert!(std::fs::read_to_string(&source).unwrap().contains("周报"));
+        s.to.send(Command::Submit("/undo".into())).unwrap();
+        s.until(|e| matches!(e, Event::Say(t) if t.starts_with("代码已经换回"))).await;
+        assert!(std::fs::read_to_string(&source).unwrap().contains("便签"));
+
+        let picture = home.join("a.png");
+        std::fs::write(&picture, [0x89, b'P', b'N', b'G']).unwrap();
+        s.to.send(Command::Files(vec![picture])).unwrap();
+        s.to.send(Command::Submit("看这张图".into())).unwrap();
+        s.until(|e| is_say(e, "看到了。")).await;
+        s.to.send(Command::Submit("/定时".into())).unwrap();
+        s.until(|e| matches!(e, Event::Say(t) if t.contains("每天 18:00：收拾桌子"))).await;
+        s.close().await;
+    })
+    .await;
+    // 关掉再打开，说一声就接着上次的对话。
+    page.run_until(async {
+        let mut s = scene(None);
+        s.to.send(Command::Submit("/继续".into())).unwrap();
+        s.until(|e| is_say(e, "接上了。上次你说的是：看这张图")).await;
+        s.close().await;
+    })
+    .await;
+    let seen = seen.lock().unwrap();
+    let all = seen.last().unwrap()["messages"].to_string();
+    for part in [
+        "提醒我喝水",
+        "用户要先看计划。先用 propose_plan",
+        "用户同意了，照着做",
+        "帮手查到了一样。",
+        "帮手又查到了一样。",
+        "# 写界面\\n\\n界面写好了。",
+        "先列做完的事。",
+        "用户撤回了上一次改动",
+        "用户附上的图",
+        "image/png",
+    ] {
+        assert!(all.contains(part), "{part}：{all}");
+    }
+    // 帮手看不到主对话，只有看的工具；要写文件的才有写的工具，都不能交付。
+    let tools = |n: usize| seen[n]["tools"].to_string();
+    assert!(!seen[5]["messages"].to_string().contains("便签"), "{}", seen[5]["messages"]);
+    assert!(!tools(5).contains("write_file") && tools(5).contains("search_web"));
+    assert!(tools(8).contains("write_file") && !tools(8).contains("\"deliver\""));
+    let helped = seen[9]["messages"].to_string();
+    assert!(helped.contains("你没有 deliver 这个工具"), "{helped}");
+}
+
 /// 依次按这些按钮，返回问过的话和发给大模型的全部内容。
 async fn answers(press: &[usize]) -> (Vec<String>, String) {
     let (url, seen) = model(Kind::Anthropic, asking()).await;
@@ -443,6 +569,8 @@ async fn improve(kind: Kind) {
     .await;
     let first = seen.lock().unwrap()[0]["messages"].to_string();
     assert!(first.contains("做一个计数器"), "应用要记得在 IDE 里说过的话：{first}");
+    assert!(first.contains("接着上次的对话"), "{first}");
+    assert!(first.contains("界面不存数据"), "对话从 IDE 接着，做的时候碰到过什么也记得：{first}");
 }
 
 fn home(name: &str) {
@@ -484,6 +612,9 @@ async fn makes_an_app() {
     assert!(all.contains("用户不同意连接"), "{all}");
     assert!(all.contains("用户不同意，没有执行"), "{all}");
     assert!(all.contains("用户同意了，已经执行"), "{all}");
+
+    home("abilities");
+    use_abilities().await;
 
     // 这一段最后做：扮演应用以后，工具就换成应用自己带的那一份了。
     home("openai");

@@ -3,7 +3,11 @@
 //! IDE 和每个做出来的应用里是同一个智能体。区别只有一处：在应用里，它改的是自己，
 //! 做好以后换到正在用的窗口上；在 IDE 里，做好以后打开应用，IDE 关掉自己。
 
+mod chats;
+mod hands;
+mod helper;
 mod progress;
+mod slash;
 mod talk;
 mod tools;
 mod trial;
@@ -15,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 use tokio::{
     sync::{mpsc::UnboundedReceiver, watch, Notify},
@@ -25,16 +30,19 @@ pub use talk::{Stopped, Talk};
 
 use crate::{
     apps::{all, find_exe, shelf, App, Memory, Notes, State},
+    clock,
     computer::{self, Content, Grants},
     host::Line,
     model::{Call, Chat, Delta, Failure, Input, Stop},
     payload::Package,
     process,
     screen::{Pages, Wanted, Which},
-    settings::Settings,
+    settings::{Service, Settings},
+    skills,
+    timers::{Timer, Timers},
     ui::{Action, Command, Event, Mode},
-    web,
 };
+use hands::{file_list, Hands, WRITES};
 use progress::Progress;
 use talk::Answer;
 use tools::*;
@@ -94,6 +102,25 @@ struct Steps {
 
 pub struct Agent {
     chat: Option<Chat>,
+    /// 这次对话里说明过现在的情况没有。
+    told: bool,
+    /// 对话是从磁盘上接着的，还没有成功说过一轮。
+    resumed: bool,
+    /// 对话太长时它自己写的交接，新的对话从这里接着做。
+    handover: String,
+    /// 下一次说话时顺便告诉它的事。
+    aside: Vec<String>,
+    /// 只做计划，用户点头以前不动手。
+    planning: bool,
+    /// 用户附上的，不用再问能不能看。
+    given: Vec<PathBuf>,
+    /// 这次要求里已经存过改之前的样子。
+    kept: bool,
+    /// 刚才的工具改了源码。
+    touched: bool,
+    /// 一共发了几次、用了多少，给 `/用量` 看。
+    spent: (u32, i64),
+    timers: Timers,
     /// 这次对话用的设置。用户改了设置就换一个新的对话。
     settings: Settings,
     tokens: i64,
@@ -122,6 +149,16 @@ impl Agent {
     fn new(pages: Pages, lines: Lines) -> Self {
         Self {
             chat: None,
+            told: false,
+            resumed: false,
+            handover: String::new(),
+            aside: Vec::new(),
+            planning: false,
+            given: Vec::new(),
+            kept: false,
+            touched: false,
+            spent: (0, 0),
+            timers: Timers::load(chats::IDE),
             settings: Settings::default(),
             tokens: 0,
             app: None,
@@ -138,6 +175,27 @@ impl Agent {
             blind: false,
             pictures: Vec::new(),
         }
+    }
+
+    /// 对话和定时记在谁的名下：应用里是应用自己，IDE 里是 IDE。
+    fn owner(&self) -> &str {
+        self.live.as_ref().map_or(chats::IDE, |l| &l.about.name)
+    }
+
+    fn hands(&self) -> Hands {
+        Hands { app: self.app.clone(), pages: self.pages.clone(), given: self.given.clone() }
+    }
+
+    fn service(&self) -> &Service {
+        self.settings.model.as_ref().expect("调用前检查过")
+    }
+
+    /// 换一个新的对话。
+    fn restart(&mut self) {
+        self.chat = None;
+        self.told = false;
+        self.resumed = false;
+        self.tokens = 0;
     }
 
     fn take_app(&mut self, app: App) {
@@ -163,23 +221,28 @@ impl Agent {
             }
             return;
         }
-        let settings = settings.unwrap_or_default();
-        if settings != self.settings {
-            self.chat = None;
-            self.blind = false;
-            self.settings = settings;
-        }
+        self.use_settings(settings.unwrap_or_default());
         self.plan.clear();
         self.delivered = None;
+        self.kept = false;
         self.asking = text.clone();
+        // 应用刚打开，或者关掉又打开：接着上次的对话。
+        let new = self.chat.is_none() && !self.told && self.handover.is_empty();
+        if new && self.live.is_some() {
+            self.resume(self.owner().to_string().as_str(), false);
+        }
         let end = self.work(talk, &text).await;
+        self.planning = false;
         talk.say(Event::Mode(Mode::Idle));
         talk.say(Event::Plan(String::new()));
         let said = match end {
             Ok(Ok(said)) => said,
             Ok(Err(failure)) => {
-                // 出错的对话接着用多半还是错，下次重新开始。
-                self.chat = None;
+                // 连不上不怪对话，下次接着说。别的错接着用多半还是错，下次重新开始。
+                if !failure.again && !failure.key {
+                    self.restart();
+                    chats::forget(self.owner());
+                }
                 if failure.key {
                     talk.say(Event::Input(text));
                     show_setup(talk, &format!("{}。", failure.why));
@@ -189,6 +252,7 @@ impl Agent {
             }
             Err(Stopped) => "已经停下。写好的部分都留着。".into(),
         };
+        self.keep_chat();
         if self.leave {
             // 要说的话由刚打开的应用来说，打开以前已经记下。
             talk.say(Event::Quit);
@@ -197,6 +261,42 @@ impl Agent {
         self.remember(&said);
         talk.say(Event::Say(said));
         talk.say(Event::Buttons(self.buttons()));
+    }
+
+    /// 每次用的时候再读设置：用户可能刚在终端里改过。换了模型就换一个新的对话。
+    fn use_settings(&mut self, settings: Settings) {
+        if settings != self.settings {
+            if self.settings.model.is_some() {
+                self.restart();
+            }
+            self.blind = false;
+            self.settings = settings;
+        }
+    }
+
+    /// 接着存下来的对话说。返回用户上次最后说的那句。
+    fn resume(&mut self, owner: &str, any: bool) -> Option<String> {
+        let (service, system, tools) = (self.service().clone(), system(), tools());
+        let mut chat = Chat::new(&service, &system, &tools).ok()?;
+        let (tokens, asked) = chats::restore(owner, &mut chat, (&service, &system, &tools), any)?;
+        self.chat = Some(chat);
+        self.tokens = tokens;
+        self.told = false;
+        self.resumed = true;
+        Some(asked)
+    }
+
+    /// 存下对话。刚做好的应用也存一份，它里面的智能体从这里接着说。
+    fn keep_chat(&self) {
+        let (Some(chat), Some(service)) = (&self.chat, &self.settings.model) else { return };
+        let (system, tools) = (system(), tools());
+        let mut owners = vec![self.owner()];
+        if let (true, Some(app)) = (self.leave, &self.app) {
+            owners.push(&app.name);
+        }
+        for owner in owners {
+            chats::save(owner, chat, (service, &system, &tools), self.tokens, &self.asking);
+        }
     }
 
     fn buttons(&self) -> Vec<(String, Action)> {
@@ -235,19 +335,18 @@ impl Agent {
         text: &str,
     ) -> Result<Result<String, Failure>, Stopped> {
         let mut input = vec![Input::User(self.first_words(text))];
+        input.extend(attach(&mut self.given, std::mem::take(&mut talk.files)));
         let (mut tries, mut too_long, mut pushed) = (0, 0, 0);
         for _ in 0..MAX_TURNS {
             if self.tokens > MAX_TOKENS && self.chat.is_some() {
-                input = match self.shorten(talk, input).await? {
-                    Ok(input) => input,
-                    Err(failure) => return Ok(Err(failure)),
-                };
+                self.shorten(talk, input).await?;
+                let start = self.first_words(text);
+                input = vec![Input::User(format!("{start}\n\n接着做，不要从头再来。"))];
             }
             let chat = match &mut self.chat {
                 Some(chat) => chat,
                 None => {
                     let service = self.settings.model.as_ref().expect("调用前检查过");
-                    self.tokens = 0;
                     match Chat::new(service, &system(), &tools()) {
                         Ok(chat) => self.chat.insert(chat),
                         Err(failure) => return Ok(Err(failure)),
@@ -255,6 +354,9 @@ impl Agent {
                 }
             };
             input.extend(talk.extra.drain(..).map(Input::User));
+            if !talk.files.is_empty() {
+                input.extend(attach(&mut self.given, std::mem::take(&mut talk.files)));
+            }
             if !input.is_empty() {
                 chat.add(std::mem::take(&mut input));
             }
@@ -273,10 +375,18 @@ impl Agent {
                     talk.step(failure.why);
                     continue;
                 }
+                // 存下来的对话接不上了，用交接的办法重新开始。
+                Err(failure) if self.resumed && !failure.again && !failure.key => {
+                    self.restart();
+                    input = vec![Input::User(self.first_words(text))];
+                    continue;
+                }
                 Err(failure) => return Ok(Err(failure)),
             };
             tries = 0;
+            self.resumed = false;
             self.tokens = reply.tokens;
+            self.spent = (self.spent.0 + 1, self.spent.1 + reply.tokens);
             match reply.stop {
                 Stop::Done if talk.extra.is_empty() => {
                     // 改了却没有交付，用户看到的还是旧的。提醒它做完，提醒两次还不做就算了。
@@ -320,13 +430,9 @@ impl Agent {
         Ok(Err(Failure::new("来回太多次还没做好。可以把要求拆小一点，再说一次")))
     }
 
-    /// 对话快装不下了：让它写一份交接，换一个新的对话接着做。返回新对话的开头。
-    async fn shorten(
-        &mut self,
-        talk: &mut Talk,
-        mut input: Vec<Input>,
-    ) -> Result<Result<Vec<Input>, Failure>, Stopped> {
-        talk.step("对话太长，正在整理");
+    /// 对话快装不下了：让它写一份交接，下次换一个新的对话接着做。
+    async fn shorten(&mut self, talk: &mut Talk, mut input: Vec<Input>) -> Result<(), Stopped> {
+        talk.step("正在整理对话");
         let ask = "对话快装不下了，马上换一个新的对话接着做。现在不要调用工具，只写一份交接：\
                    用户要什么，已经做好什么，定下了哪些做法和原因，试过哪些不行，接下来一步一步做什么。\
                    源码在磁盘上，不用抄。";
@@ -334,32 +440,46 @@ impl Agent {
         let chat = self.chat.as_mut().expect("调用前检查过");
         chat.add(input);
         let reply = turn(chat, talk).await?;
-        self.chat = None;
-        self.tokens = 0;
+        self.restart();
         // 写不出交接也能接着做，源码和要求都还在。
-        let notes = reply.map(|r| r.text).unwrap_or_default();
-        let asking = self.asking.clone();
-        let start = self.first_words(&asking);
-        Ok(Ok(vec![Input::User(format!("{start}\n\n# 前面做到哪里（你自己写的交接）\n\n{notes}\n\n接着做。"))]))
+        self.handover = reply.map(|r| r.text).unwrap_or_default();
+        Ok(())
     }
 
     /// 新的对话要先说明现在的情况，接着说的就不用。
     fn first_words(&mut self, text: &str) -> String {
-        let mut news = String::new();
+        let mut news: Vec<String> = self.aside.drain(..).collect();
         if let Some(live) = &mut self.live {
-            news.push_str(&live.news());
+            let said = live.news();
+            if !said.is_empty() {
+                news.push(format!("用户正在用的软件刚才出了问题：\n{said}"));
+            }
         }
         let problems = self.pages.problems(Which::App);
         if !problems.is_empty() {
-            news.push_str(&format!("界面的脚本错误：\n{}\n", problems.join("\n")));
+            news.push(format!("用户正在用的界面有脚本错误：\n{}", problems.join("\n")));
         }
-        if !news.is_empty() {
-            news = format!("（用户正在用的软件刚才出了问题：\n{news}）\n\n");
+        if self.planning {
+            news.push("用户要先看计划：先看资料、想清楚，用 propose_plan 给他看，他点头以前不要动手。".into());
         }
-        if self.chat.is_some() {
+        let news: String = news.iter().map(|n| format!("（{n}）\n\n")).collect();
+        if self.told {
             return format!("{news}{text}");
         }
-        let mut now = String::new();
+        self.told = true;
+        let mut now = self.situation();
+        if self.resumed {
+            now = format!("（这是接着上次的对话，中间可能隔了很久。下面是现在的情况，以它为准。）\n\n{now}");
+        }
+        if !self.handover.is_empty() {
+            let notes = std::mem::take(&mut self.handover);
+            now.push_str(&format!("\n# 前面做到哪里（你自己写的交接）\n\n{notes}\n"));
+        }
+        format!("# 现在的情况\n\n{now}\n# 用户说\n\n{news}{text}")
+    }
+
+    fn situation(&self) -> String {
+        let mut now = format!("现在是 {}。\n", clock::say(clock::now()));
         match &self.live {
             Some(live) => now.push_str(&format!(
                 "你就在软件“{}”（{}）里面，用户正开着它。用户说的改动多半是要改它，改好以后用 deliver \
@@ -387,6 +507,9 @@ impl Agent {
                 if !files.contains("ui/index.html") && !files.starts_with("还没有") {
                     now.push_str("它还没有 ui/ 界面，是旧的做法。要改它时，先改成有自己窗口的软件。\n");
                 }
+                if let Ok(notes) = app.read("NOTES.md") {
+                    now.push_str(&format!("NOTES.md，你以前写的关于这个应用的说明：\n{}\n", cut(notes)));
+                }
                 let history = &self.memory.history;
                 if !history.is_empty() {
                     now.push_str("以前的要求和结果，从旧到新：\n");
@@ -400,11 +523,19 @@ impl Agent {
         let all = all();
         let all = if all.is_empty() { "还没有".to_string() } else { all.join("、") };
         now.push_str(&format!("所有应用：{all}\n做好的软件都放在：{}\n", shelf().display()));
+        let skills = skills::all();
+        if !skills.is_empty() {
+            now.push_str("有这些技能，对得上时先用 use_skill 读：\n");
+            now.extend(skills.iter().map(|s| format!("- {}：{}\n", s.name, s.about)));
+        }
+        if !self.timers.is_empty() {
+            now.push_str(&format!("定好的时：\n{}\n", self.timers.show()));
+        }
         let notes = Notes::load();
         if !notes.trim().is_empty() {
             now.push_str(&format!("你记着的关于用户的事：\n{notes}\n"));
         }
-        format!("# 现在的情况\n\n{now}\n# 用户说\n\n{news}{text}")
+        now
     }
 
     /// 执行这一轮的所有工具。写过文件就检查一遍，结果附在最后一个后面。
@@ -423,8 +554,7 @@ impl Agent {
                     ("用户按了停止".into(), true)
                 }
             };
-            let changes = ["write_file", "edit_file", "delete_file", "restore_version"];
-            if !failed && changes.contains(&call.name.as_str()) {
+            if std::mem::take(&mut self.touched) {
                 wrote = Some(results.len());
                 self.steps = Steps { changed: true, ..Steps::default() };
             }
@@ -489,6 +619,33 @@ impl Agent {
                 }
             };
         }
+        let name = call.name.as_str();
+        if self.planning && ACTS.contains(&name) {
+            return Ok(Err("用户要先看计划。先用 propose_plan 给他看，他点头以后再动手".into()));
+        }
+        if WRITES.contains(&name) || name == "restore_version" {
+            ok!(self.before_change());
+        }
+        // 先问好能不能看，再去看。
+        if ["list_folder", "read_computer_file", "search_folder"].contains(&name) {
+            let path = call.input["path"].as_str().unwrap_or_default();
+            ok!(self.reach(talk, path, false).await?);
+        }
+        match name {
+            "search_web" => {
+                talk.step(format!("正在网上找：{}", call.input["words"].as_str().unwrap_or("")));
+            }
+            "read_web" => talk.step("正在看网页"),
+            "search_folder" => talk.step("正在找文件"),
+            _ => {}
+        }
+        let hands = self.hands();
+        if let Some(done) = talk.or_stop(hands.use_tool(name, &call.input)).await? {
+            let mut seen = ok!(done);
+            self.touched = WRITES.contains(&name);
+            self.pictures.append(&mut seen.pictures);
+            return Ok(Ok(seen.text));
+        }
         Ok(match call.name.as_str() {
             "plan" => {
                 self.plan = input!(Plan).steps;
@@ -498,37 +655,6 @@ impl Agent {
             "open_app" => {
                 let i = input!(OpenApp);
                 self.open(talk, i).await
-            }
-            "list_files" => {
-                let _ = input!(Nothing);
-                let files = app!().files();
-                Ok(files.iter().map(|(p, n)| format!("{p}（{n} 字节）\n")).collect())
-            }
-            "read_file" => app!().read(&input!(PathOnly).path),
-            "search_files" => app!().search(&input!(Search).text),
-            "write_file" => {
-                let i = input!(WriteFile);
-                let app = app!();
-                ok!(shows_only(&i.path, &i.content));
-                app.write(&i.path, &i.content).map(|()| format!("写好了 {}。", i.path))
-            }
-            "edit_file" => {
-                let i = input!(EditFile);
-                let app = app!();
-                ok!(shows_only(&i.path, &i.new));
-                app.edit(&i.path, &i.old, &i.new).map(|()| format!("改好了 {}。", i.path))
-            }
-            "delete_file" => {
-                let i = input!(PathOnly);
-                app!().delete(&i.path).map(|()| format!("删掉了 {}。", i.path))
-            }
-            "read_manual" => {
-                let i = input!(ReadManual);
-                let found = MANUALS.iter().find(|(name, _)| *name == i.name);
-                found.map(|(_, text)| text.to_string()).ok_or_else(|| {
-                    let names: Vec<_> = MANUALS.iter().map(|m| m.0).collect();
-                    format!("没有这一本，有的是 {}", names.join("、"))
-                })
             }
             "test" => {
                 let _ = input!(Nothing);
@@ -568,12 +694,53 @@ impl Agent {
             }
             "restore_version" => {
                 let i = input!(Restore);
-                let app = app!();
-                app.restore(i.version).map(|()| format!("源码换成了第 {} 版。", i.version))
+                ok!(app!().restore(i.version));
+                self.touched = true;
+                Ok(format!("源码换成了第 {} 版。", i.version))
             }
             "remember" => {
                 let i = input!(Remember);
                 Notes::change(i.add.as_deref(), i.remove.as_deref())
+            }
+            "propose_plan" => {
+                let i = input!(ProposePlan);
+                let answer = talk.ask(&i.text, Vec::new(), &["照这个做", "不做了"]).await?;
+                talk.step("正在做下一步");
+                match answer {
+                    Answer::Choice(0) => {
+                        self.planning = false;
+                        Ok("用户同意了，照着做。".into())
+                    }
+                    Answer::Choice(_) => Err("用户不想做了。不要动手，回一句就结束".into()),
+                    Answer::Text(text) => {
+                        self.planning = true;
+                        Ok(format!("用户说：{text}\n照他说的改好计划，再用 propose_plan 给他看。"))
+                    }
+                }
+            }
+            "helpers" => {
+                let i = input!(Helpers);
+                return self.helpers(talk, i).await;
+            }
+            "save_skill" => {
+                let i = input!(SaveSkill);
+                skills::save(&i.name, &i.about, &i.text)
+                    .map(|()| format!("存好了，用户打 /{} 也能直接用。", i.name))
+            }
+            "schedule" => {
+                let i = input!(Schedule);
+                match (i.action.as_str(), i.id) {
+                    ("add", None) => {
+                        let task = i.task.unwrap_or_default();
+                        self.timers
+                            .add(&task, i.after_minutes, i.every_minutes, i.daily_at.as_deref())
+                            .map(|line| format!("定好了：{line}\n告诉用户：软件开着时才会做。"))
+                    }
+                    ("list", None) if self.timers.is_empty() => Ok("还没有定时。".into()),
+                    ("list", None) => Ok(self.timers.show()),
+                    ("remove", Some(id)) => self.timers.remove(id).map(|()| "去掉了。".into()),
+                    _ => Err("action 是 add、list 或者 remove，remove 要写 id".into()),
+                }
             }
             "ask_user" => {
                 let i = input!(AskUser);
@@ -584,39 +751,6 @@ impl Agent {
                     Answer::Choice(n) => format!("用户选了：{}", choices[n]),
                     Answer::Text(text) => format!("用户说：{text}"),
                 })
-            }
-            "search_web" => {
-                let i = input!(Words);
-                talk.step(format!("正在网上找：{}", i.words));
-                talk.or_stop(web::search(&self.pages, &i.words)).await?
-            }
-            "read_web" => {
-                let i = input!(Url);
-                talk.step("正在看网页");
-                talk.or_stop(web::read(&self.pages, &i.url)).await?
-            }
-            "list_folder" => {
-                let i = input!(PathOnly);
-                let path = ok!(self.reach(talk, &i.path, false).await?);
-                computer::list(&path)
-            }
-            "read_computer_file" => {
-                let i = input!(PathOnly);
-                let path = ok!(self.reach(talk, &i.path, false).await?);
-                match ok!(computer::read(&path)) {
-                    Content::Text(text) => Ok(text),
-                    Content::Picture(data) => {
-                        self.show(path.display().to_string(), data);
-                        Ok("图在后面。".into())
-                    }
-                }
-            }
-            "search_folder" => {
-                let i = input!(SearchFolder);
-                let path = ok!(self.reach(talk, &i.path, false).await?);
-                talk.step("正在找文件");
-                let work = tokio::task::spawn_blocking(move || computer::search(&path, &i.text));
-                talk.or_stop(work).await?.unwrap_or_else(|e| Err(format!("找的时候出错：{e}")))
             }
             "change_file" => {
                 let i = input!(ChangeFile);
@@ -647,7 +781,7 @@ impl Agent {
         if self.trial.as_ref().is_some_and(|t| t.name != i.name) {
             self.end_trial().await;
         }
-        let files: String = app.files().iter().map(|(p, n)| format!("{p}（{n} 字节）\n")).collect();
+        let files = file_list(&app);
         let place = app.root().display().to_string();
         self.take_app(app);
         // 应用打开时正在做的总是它自己，不用记。
@@ -673,14 +807,12 @@ impl Agent {
         path: &str,
         write: bool,
     ) -> Result<Result<PathBuf, String>, Stopped> {
-        let full = match computer::real(path) {
-            Ok(full) => full,
+        let full = match self.hands().place(path, write) {
+            Ok((full, false)) => full,
+            Ok((full, true)) => return Ok(Ok(full)),
             Err(why) => return Ok(Err(why)),
         };
         let mut grants = Grants::load();
-        if grants.allows(&full, write) {
-            return Ok(Ok(full));
-        }
         let folder = if full.is_dir() { full.clone() } else { full.parent().unwrap_or(&full).into() };
         // 文件直接放在盘的根上时，只问这一个文件。
         let folder = if folder.parent().is_none() { full.clone() } else { folder };
@@ -695,6 +827,56 @@ impl Agent {
         }
         if write { &mut grants.write } else { &mut grants.read }.push(folder);
         Ok(grants.save().map(|()| full))
+    }
+
+    /// 一次要求里第一次改源码以前，先存一份，`/撤回` 时用。
+    fn before_change(&mut self) -> Result<(), String> {
+        if let (false, Some(app)) = (self.kept, &self.app) {
+            app.keep_before()?;
+            self.kept = true;
+        }
+        Ok(())
+    }
+
+    /// 派几个帮手同时做事，都做完才返回。
+    async fn helpers(&mut self, talk: &mut Talk, i: Helpers) -> Result<Outcome, Stopped> {
+        if !(1..=6).contains(&i.tasks.len()) {
+            return Ok(Err("一次派一到六个帮手".into()));
+        }
+        let writes = i.tasks.iter().any(|t| t.writes);
+        if writes {
+            if self.app.is_none() {
+                return Ok(Err("还没有打开应用，先用 open_app".into()));
+            }
+            if let Err(why) = self.before_change() {
+                return Ok(Err(why));
+            }
+            // 中途停下来的话，也算改过了。
+            self.steps = Steps { changed: true, ..Steps::default() };
+        }
+        let (service, hands) = (self.service().clone(), self.hands());
+        let one = |(n, task)| {
+            let (service, hands) = (&service, hands.clone());
+            async move { (n, helper::run(service, hands, task).await) }
+        };
+        let mut running: FuturesUnordered<_> = i.tasks.iter().enumerate().map(one).collect();
+        let mut done: Vec<Option<Outcome>> = i.tasks.iter().map(|_| None).collect();
+        loop {
+            let left = i.tasks.iter().zip(&done).filter(|(_, d)| d.is_none());
+            let left: Vec<_> = left.map(|(t, _)| t.title.as_str()).collect();
+            if !left.is_empty() {
+                talk.step(format!("{} 个帮手在做：{}", left.len(), left.join("、")));
+            }
+            let Some((n, end)) = talk.or_stop(running.next()).await? else { break };
+            done[n] = Some(end);
+        }
+        self.touched = writes;
+        let text = i.tasks.iter().zip(done).map(|(t, done)| match done {
+            Some(Ok(text)) => format!("# {}\n\n{text}\n\n", t.title),
+            Some(Err(why)) => format!("# {}\n\n没有做完：{why}\n\n", t.title),
+            None => String::new(),
+        });
+        Ok(Ok(text.collect()))
     }
 
     async fn run_program(&mut self, talk: &mut Talk, i: RunProgram) -> Result<Outcome, Stopped> {
@@ -726,6 +908,34 @@ impl Agent {
         talk.step(format!("正在运行 {}", i.program));
         talk.or_stop(computer::run(&program, &i.args, folder.as_deref())).await
     }
+}
+
+/// 用户附上的东西：图直接给它看，别的告诉它在哪里。
+fn attach(given: &mut Vec<PathBuf>, files: Vec<PathBuf>) -> Vec<Input> {
+    let mut out = Vec::new();
+    for file in files {
+        let path = match computer::given(&file.to_string_lossy()) {
+            Ok(path) => path,
+            Err(why) => {
+                out.push(Input::User(format!("（用户附上的东西用不了：{why}）")));
+                continue;
+            }
+        };
+        given.push(path.clone());
+        let place = path.display();
+        out.push(if path.is_dir() {
+            Input::User(format!("（用户附上了文件夹 {place}，能用 list_folder 和 search_folder 看）"))
+        } else {
+            match computer::read(&path) {
+                Ok(Content::Picture(data)) => {
+                    Input::Picture { about: format!("用户附上的图，在 {place}"), data }
+                }
+                Ok(_) => Input::User(format!("（用户附上了文件 {place}，用 read_computer_file 读）")),
+                Err(why) => Input::User(format!("（用户附上了文件 {place}，但是{why}）")),
+            }
+        });
+    }
+    out
 }
 
 /// 界面里不该有的写法，写进去以前就拦下。
@@ -772,8 +982,7 @@ async fn turn(
             done = &mut turn => return Ok(done),
             heard = talk.hear.recv() => match heard {
                 None | Some(Command::Stop) => return Err(Stopped),
-                Some(Command::Submit(text)) => talk.extra.push(text),
-                _ => {}
+                Some(other) => talk.note(other),
             },
         }
     }
@@ -804,9 +1013,12 @@ fn show_setup(talk: &Talk, why: &str) {
 }
 
 fn system() -> String {
-    // 开头的 `---` 之间是给别的 agent 找手册用的，这里不需要。
-    let skill = SKILL.splitn(3, "---").nth(2).unwrap_or(SKILL);
-    format!("{}{}", include_str!("../prompt.md"), skill.trim_start())
+    format!("{}{}", include_str!("../prompt.md"), manual())
+}
+
+/// X 的手册。开头的 `---` 之间是给别的 agent 找手册用的，这里不需要。
+fn manual() -> &'static str {
+    SKILL.splitn(3, "---").nth(2).unwrap_or(SKILL).trim_start()
 }
 
 /// 界面调用应用的工具：转给宿主，再把结果送回界面。智能体正在忙时也照常用。
@@ -884,8 +1096,16 @@ pub async fn serve(
         }
     }
     loop {
+        let due = agent.timers.wait();
         let command = tokio::select! {
             command = talk.hear() => command,
+            // 电脑可能睡过一觉，所以最多等一分钟就再看一次钟。
+            () = sleep(Duration::from_secs(due.unwrap_or(0).min(60))), if due.is_some() => {
+                if let Some(timer) = agent.timers.due() {
+                    agent.on_time(&mut talk, timer).await;
+                }
+                continue;
+            }
             () = lines.broken.notified() => {
                 agent.revive(&talk).await;
                 continue;
@@ -893,7 +1113,12 @@ pub async fn serve(
         };
         let Some(command) = command else { break };
         match command {
-            Command::Submit(text) => agent.handle(&mut talk, text).await,
+            Command::Submit(text) => {
+                if let Some(text) = agent.slash(&mut talk, text).await {
+                    agent.handle(&mut talk, text).await;
+                }
+            }
+            Command::Files(files) => talk.files.extend(files),
             Command::Mic => crate::voice::listen(&mut talk).await,
             Command::Back => agent.back(&mut talk).await,
             Command::Stop | Command::Answer(..) => {}

@@ -5,6 +5,7 @@ use anthropic::{
     types::{beta::messages::*, messages::Model},
     ApiErrorKind, CallError, Client, StreamError,
 };
+use serde_json::Value;
 use x_keys::Secret;
 
 use super::{cause, picture_kind, Call, Delta, Failure, Input, Reply, Stop, Tool};
@@ -99,6 +100,14 @@ impl Chat {
             }
         }
         self.push(BetaMessageParam::user(blocks));
+    }
+
+    pub fn messages(&self) -> Value {
+        serde_json::to_value(&self.params.messages).expect("能发出去的都能写成 JSON")
+    }
+
+    pub fn restore(&mut self, messages: Vec<Value>) {
+        self.params.messages = messages.into_iter().map(BetaMessageParam::from_raw).collect();
     }
 
     fn push(&mut self, message: impl Into<BetaMessageParam>) {
@@ -216,7 +225,7 @@ fn api_failed(
 #[cfg(test)]
 mod tests {
     use anthropic::transport::mock::MockHttpClient;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     use super::*;
     use crate::settings::Kind;
@@ -315,6 +324,16 @@ mod tests {
         };
         assert_eq!(kinds(&messages[1]), ["text", "fallback", "thinking", "tool_use"]);
         assert_eq!(kinds(&messages[2]), ["tool_result", "text"]);
+
+        // 存下来再接着说，发出去的要一模一样，否则思考的部分会作废。
+        let saved: Value = serde_json::from_str(&chat.messages().to_string()).unwrap();
+        api.push_events(events(vec![block("text", "好")], "end_turn"));
+        let mut again = self::chat(&api);
+        again.restore(saved.as_array().unwrap().clone());
+        again.add(vec![Input::User("继续".into())]);
+        again.turn(&mut |_| {}).await.unwrap();
+        let sent = api.last_request().json()["messages"].take();
+        assert_eq!(sent.as_array().unwrap()[..3], messages.as_array().unwrap()[..]);
     }
 
     /// 被截断的回答里，工具调用可能只有一半。

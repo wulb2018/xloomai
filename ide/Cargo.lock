@@ -1669,6 +1669,7 @@ version = "0.1.0"
 dependencies = [
  "anthropic",
  "base64",
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",

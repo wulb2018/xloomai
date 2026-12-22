@@ -109,6 +109,18 @@ pub fn real(path: &str) -> Result<PathBuf, String> {
     Ok(full)
 }
 
+/// 用户自己拖进来或者贴进来的：在哪里都行，只是不看存着 key 的文件。
+pub fn given(path: &str) -> Result<PathBuf, String> {
+    let full = Path::new(path.trim()).canonicalize().map_err(|_| format!("没有 {path}"))?;
+    let text = full.to_string_lossy();
+    let full = PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text));
+    let name = full.file_name().unwrap_or_default().to_string_lossy();
+    if is_secret(&name) {
+        return Err(format!("{name} 里可能有 key 或者密码，不能给大模型看"));
+    }
+    Ok(full)
+}
+
 pub fn list(dir: &Path) -> Result<String, String> {
     let failed = |e| format!("看不了 {}：{e}", dir.display());
     let mut lines = Vec::new();

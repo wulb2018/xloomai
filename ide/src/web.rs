@@ -7,10 +7,14 @@ use crate::screen::{Pages, Which};
 
 const MAX: usize = 30_000;
 
+/// 看网页的窗口只有一个，几个帮手要轮流用。
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 搜一下，返回标题、网址和摘要。
 pub async fn search(pages: &Pages, words: &str) -> Result<String, String> {
     let url = Url::parse_with_params("https://www.bing.com/search", [("q", words)])
         .map_err(|e| e.to_string())?;
+    let _one = ONE.lock().await;
     pages.visit(url.as_str()).await?;
     let found = pages.script(Which::Web, FOUND).await?;
     let mut out = String::new();
@@ -39,6 +43,7 @@ const FOUND: &str = r#"[...document.querySelectorAll('#b_results > li.b_algo')].
 /// 读一个网页的文字。
 pub async fn read(pages: &Pages, url: &str) -> Result<String, String> {
     let url = public(url)?;
+    let _one = ONE.lock().await;
     pages.visit(url.as_str()).await?;
     // 很多网页加载完以后还要过一会儿才有内容。
     let mut text = String::new();

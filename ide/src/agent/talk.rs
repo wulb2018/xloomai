@@ -1,6 +1,6 @@
 //! 和用户说话。
 
-use std::future::Future;
+use std::{future::Future, path::PathBuf};
 
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -14,6 +14,8 @@ pub struct Talk {
     send: Box<dyn Fn(Event)>,
     pub(super) hear: UnboundedReceiver<Command>,
     pub(super) extra: Vec<String>,
+    /// 用户附上的文件。
+    pub(super) files: Vec<PathBuf>,
     asked: u32,
 }
 
@@ -24,7 +26,7 @@ pub(super) enum Answer {
 
 impl Talk {
     pub fn new(send: impl Fn(Event) + 'static, hear: UnboundedReceiver<Command>) -> Self {
-        Self { send: Box::new(send), hear, extra: Vec::new(), asked: 0 }
+        Self { send: Box::new(send), hear, extra: Vec::new(), files: Vec::new(), asked: 0 }
     }
 
     pub fn say(&self, event: Event) {
@@ -35,13 +37,21 @@ impl Talk {
         self.say(Event::Step(text.into()));
     }
 
+    /// 正在忙的时候用户说的话、附上的文件，先记着。
+    pub(crate) fn note(&mut self, command: Command) {
+        match command {
+            Command::Submit(text) => self.extra.push(text),
+            Command::Files(files) => self.files.extend(files),
+            Command::Stop | Command::Mic | Command::Answer(..) | Command::Back => {}
+        }
+    }
+
     async fn stopped(&mut self) -> Stopped {
         loop {
             match self.hear.recv().await {
                 // 窗口关了也算停止。
                 None | Some(Command::Stop) => return Stopped,
-                Some(Command::Submit(text)) => self.extra.push(text),
-                Some(Command::Mic | Command::Answer(..) | Command::Back) => {}
+                Some(other) => self.note(other),
             }
         }
     }
@@ -80,7 +90,7 @@ impl Talk {
                 None | Some(Command::Stop) => break Err(Stopped),
                 Some(Command::Answer(n, i)) if n == id => break Ok(Answer::Choice(i)),
                 Some(Command::Submit(text)) => break Ok(Answer::Text(text)),
-                _ => {}
+                Some(other) => self.note(other),
             }
         };
         self.say(Event::Buttons(Vec::new()));

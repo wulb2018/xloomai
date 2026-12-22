@@ -99,6 +99,15 @@ impl Chat {
         }
     }
 
+    pub fn messages(&self) -> Value {
+        self.messages[1..].into()
+    }
+
+    pub fn restore(&mut self, messages: Vec<Value>) {
+        self.messages.truncate(1);
+        self.messages.extend(messages);
+    }
+
     pub fn drop_pictures(&mut self) -> bool {
         let mut had = false;
         for m in self.messages.iter_mut().rev().take_while(|m| m["role"] != "assistant") {

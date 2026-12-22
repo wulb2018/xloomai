@@ -1,0 +1,122 @@
+//! 斜杠命令和定时的事。
+
+use super::*;
+use crate::slash::{find, split, Slash};
+
+impl Agent {
+    /// 用户打的是命令就当场做完，返回 `None`；要交给大模型的返回那句话。
+    pub(super) async fn slash(&mut self, talk: &mut Talk, text: String) -> Option<String> {
+        let Some((name, rest)) = split(&text) else { return Some(text) };
+        let Some(slash) = find(name) else {
+            if skills::all().iter().any(|s| s.name == name) {
+                return Some(format!("用技能 {name}。{rest}"));
+            }
+            talk.say(Event::Say(format!("没有 /{name} 这个命令。\n\n{}", crate::slash::hint("/"))));
+            return None;
+        };
+        let mut buttons = Vec::new();
+        let said = match slash {
+            Slash::Plan if rest.is_empty() => "后面写上要做什么，例如：/计划 加一个统计页".into(),
+            Slash::Plan => {
+                self.planning = true;
+                return Some(rest.to_string());
+            }
+            Slash::New => {
+                self.restart();
+                // 应用里会自己接着上次的对话，说了从头开始就不再接。
+                chats::forget(self.owner());
+                self.handover.clear();
+                "好，从头开始。做过的软件和记着的事都还在。".into()
+            }
+            Slash::Resume => self.continue_last(),
+            Slash::Compact => self.compact(talk).await,
+            Slash::Undo => {
+                let mine = self.is_live();
+                if mine && !self.steps.changed {
+                    self.back(talk).await;
+                    return None;
+                }
+                match self.app.as_ref().map(App::undo) {
+                    None => "还没有做过什么，没有可以撤回的。".into(),
+                    Some(Err(why)) => format!("没有撤回：{why}。"),
+                    Some(Ok(())) => {
+                        self.end_trial().await;
+                        self.steps = Steps::default();
+                        let news = "用户撤回了上一次改动，源码换回了改之前的样子，以前读过的要重新读。";
+                        self.aside.push(news.into());
+                        "代码已经换回上一次改动以前的样子。做好的软件没有动，要一起换就说一声。".into()
+                    }
+                }
+            }
+            Slash::Skills => {
+                let list = skills::all();
+                let _ = std::fs::create_dir_all(skills::folder());
+                buttons.push(("打开技能文件夹".to_string(), Action::Reveal(skills::folder())));
+                let how = "技能是写好的做事方法，一个文件夹一个，里面放 SKILL.md，和 Claude Code 的一样，\
+                           现成的可以直接放进来。也可以做完一件事以后说“把这个做法存成技能”。";
+                let lines: String =
+                    list.iter().map(|s| format!("/{}　{}\n", s.name, s.about)).collect();
+                if lines.is_empty() { format!("还没有技能。\n\n{how}") } else { format!("{lines}\n{how}") }
+            }
+            Slash::Timers if self.timers.is_empty() => {
+                "还没有定时。说一句“每天九点帮我……”就行，软件开着时才会做。".into()
+            }
+            Slash::Timers => format!("{}\n\n要去掉哪个，说一声就行。", self.timers.show()),
+            Slash::Usage => format!(
+                "打开以后问了大模型 {} 次，一共用了约 {} 个 token，重复的部分多半有缓存，便宜很多。\n\
+                 现在的对话有 {} 个 token，到 {} 会自动整理。",
+                self.spent.0, self.spent.1, self.tokens, MAX_TOKENS
+            ),
+            Slash::Model => {
+                let now = Settings::load().ok().and_then(|s| s.model);
+                let now = now.map(|m| format!("现在用的是 {}（{}）。换别的：", m.model, m.url));
+                show_setup(talk, &now.unwrap_or("还没有设置大模型。".into()));
+                return None;
+            }
+            Slash::Help => crate::slash::hint("/"),
+        };
+        talk.say(Event::Say(said));
+        talk.say(Event::Buttons(buttons));
+        None
+    }
+
+    fn continue_last(&mut self) -> String {
+        if self.chat.is_some() {
+            return "对话一直接着，直接说就行。".into();
+        }
+        match Settings::load() {
+            Ok(settings) if settings.model.is_some() => self.use_settings(settings),
+            _ => return "还没有设置大模型。".into(),
+        }
+        match self.resume(self.owner().to_string().as_str(), true) {
+            Some(asked) => format!("接上了。上次你说的是：{asked}"),
+            None => "没有能接上的对话。以前做过什么都记着，直接说就行。".into(),
+        }
+    }
+
+    async fn compact(&mut self, talk: &mut Talk) -> String {
+        if self.chat.is_none() {
+            return "现在没有对话要整理。".into();
+        }
+        talk.say(Event::Mode(Mode::Working));
+        let done = self.shorten(talk, Vec::new()).await;
+        talk.say(Event::Mode(Mode::Idle));
+        match done {
+            Ok(()) => "整理好了，要紧的都记着，接着说就行。".into(),
+            Err(Stopped) => "没有整理，对话还是原来的。".into(),
+        }
+    }
+
+    /// 定的时到了。
+    pub(super) async fn on_time(&mut self, talk: &mut Talk, timer: Timer) {
+        // 上一次的话清掉，不然看起来像是接着说的。
+        talk.say(Event::Clear);
+        talk.say(Event::Show);
+        let text = format!(
+            "（定时的事到点了，原定 {}。用户这时不一定在电脑前面。）\n{}",
+            clock::say(timer.next),
+            timer.task
+        );
+        self.handle(talk, text).await;
+    }
+}

@@ -9,6 +9,8 @@ use crate::site::Look;
 pub enum Command {
     /// 发出一句话。正在做事时也能发，当作补充。
     Submit(String),
+    /// 附上的文件、文件夹和图片，跟着后面那句话一起。
+    Files(Vec<PathBuf>),
     /// 停下正在做的事。
     Stop,
     /// 按下语音按钮：没在录就开始，在录就结束并识别。
@@ -55,6 +57,8 @@ pub enum Event {
     Progress(String),
     /// 要让用户看到的一段话，接在已有的后面。
     Say(String),
+    /// 清掉已经显示的话和按钮：不是用户说话，是定时的事开始了。
+    Clear,
     /// 计划：一行一步。空的就不显示。
     Plan(String),
     /// 换掉显示的按钮。

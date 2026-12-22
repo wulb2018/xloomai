@@ -54,7 +54,7 @@ const TOOLS: [&str; 4] = ["x", "xhost", "xtest", "xideset"];
 
 impl Agent {
     /// 正在用的是不是手上这个应用。
-    fn is_live(&self) -> bool {
+    pub(super) fn is_live(&self) -> bool {
         let name = self.app.as_ref().map(|a| &a.name);
         self.live.as_ref().is_some_and(|l| Some(&l.about.name) == name)
     }
@@ -454,12 +454,15 @@ impl Agent {
             }
             Err(why) => Err(why),
         };
-        // 对话里记着的源码已经不对了。
-        self.chat = None;
         talk.say(Event::Mode(Mode::Idle));
         self.asking = "（按了“退回上一版”）".into();
         let said = match done {
-            Ok(n) => format!("已经退回第 {n} 版，数据都在。"),
+            Ok(n) => {
+                self.aside.push(format!(
+                    "用户按了“退回上一版”，源码和正在用的软件都换成了第 {n} 版，以前读过的源码要重新读。"
+                ));
+                format!("已经退回第 {n} 版，数据都在。")
+            }
             Err(why) if why.contains("接不上") => {
                 "新版本改了数据的存法，旧版本读不了现在的数据，所以没有退。\n\n\
                  说一句“改回上一版的样子，数据留着”，我来改。"
@@ -510,6 +513,7 @@ impl Agent {
         let live =
             Live { about, exe: exe.into(), host: None, images, revived: 0 };
         self.live = Some(live);
+        self.timers = Timers::load(self.owner());
         // 先显示界面，数据紧跟着就来。
         let pages = self.pages.clone();
         let (shown, started) = tokio::join!(pages.open(Which::App, site), async {
