@@ -1427,6 +1427,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_code"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "x_codegen"
 version = "0.1.0"
 dependencies = [
