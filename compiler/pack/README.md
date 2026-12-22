@@ -29,6 +29,16 @@ x build . --locked --offline --out build
 - Git 仓库根目录要有 x.pack。只从 Git 对象导出普通的 .x 和 x.pack 文件。Git 包的路径依赖必须位于该仓库内，Git 包不能通过其他 Git 地址读取本机仓库。子模块不自动拉取。
 - 版本号必须满足同主版本且不低于要求。主版本为 0 且指定次版本时，次版本必须相同。清单格式错误见 X0150，依赖不可用见 X0151，循环见 X0152。命令成功返回 0，解析失败返回 1，用法错误返回 2。
 
+## 权限的写法
+
+```
+allow net "api.example.com:443"
+allow key "model"
+allow key "model" for forecast
+```
+
+`allow net` 见 [net.md](../../spec/net.md) 第 3 节。`allow key` 写明这个包要用宿主保管的哪个 key，方案见 [host-keys.md](../../../design/host-keys.md)。名字是 1 到 64 个字符，只用小写字母、数字、`-`、`_`，第一个是字母或数字，写错报 X0150。读出来放在 `Pack::keys` 里，授予依赖的规则和 `allow net` 一样，由语义分析检查。
+
 ## 锁和缓存
 
 根包的 `x.lock` 统一记录直接和传递依赖，建议随项目提交。第一行是 `x.lock 1`，后续各行按依赖名路径排序，以制表符分隔八列。

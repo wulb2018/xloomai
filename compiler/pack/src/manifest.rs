@@ -73,6 +73,14 @@ pub struct Allow {
     pub line: u32,
 }
 
+/// `allow key "名字" [for 包名]`：包要用宿主保管的哪个 key。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowKey {
+    pub name: String,
+    pub to: Option<String>,
+    pub line: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listen {
     pub addr: String,
@@ -87,6 +95,7 @@ pub struct Pack {
     pub version: SemVer,
     pub deps: Vec<Depend>,
     pub allows: Vec<Allow>,
+    pub keys: Vec<AllowKey>,
     pub listens: Vec<Listen>,
 }
 
@@ -177,6 +186,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
     let mut head: Option<(String, SemVer)> = None;
     let mut deps: Vec<Depend> = Vec::new();
     let mut allows = Vec::new();
+    let mut keys = Vec::new();
     let mut listens = Vec::new();
     let mut seen_pack_line = false;
     for (n, raw) in src.lines().enumerate() {
@@ -275,7 +285,8 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                 }
                 if kind == "allow" {
                     match parse_allow(&toks, line_no) {
-                        Ok(a) => allows.push(a),
+                        Ok(Grant::Net(a)) => allows.push(a),
+                        Ok(Grant::Key(k)) => keys.push(k),
                         Err((col, msg)) => diags.push(err(line_no, col_of(col), msg)),
                     }
                 } else {
@@ -317,7 +328,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
             _ => {
                 diags.push(
                     err(line_no, col_of(1), "看不懂这一行")
-                        .hint("包清单里只能写 `pack`、`depend`、`allow net`、`listen`、`///` 文档注释和 `//` 注释"),
+                        .hint("包清单里只能写 `pack`、`depend`、`allow net`、`allow key`、`listen`、`///` 文档注释和 `//` 注释"),
                 );
             }
         }
@@ -330,6 +341,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
         version,
         deps,
         allows,
+        keys,
         listens,
     });
     (pack, diags)
@@ -417,14 +429,28 @@ fn parse_depend(toks: &[(Tok, u32)], line: u32) -> Result<Depend, (u32, String)>
     })
 }
 
-fn parse_allow(toks: &[(Tok, u32)], line: u32) -> Result<Allow, (u32, String)> {
-    let [_, (Tok::Word(net), _), (Tok::Str(pattern), col), tail @ ..] = toks else {
-        return Err((1, "需要 `allow net \"模式\" [for 包名]`".into()));
+/// `allow` 的一行：网络范围，或者由宿主保管的 key。
+enum Grant {
+    Net(Allow),
+    Key(AllowKey),
+}
+
+fn parse_allow(toks: &[(Tok, u32)], line: u32) -> Result<Grant, (u32, String)> {
+    let usage = "需要 `allow net \"模式\" [for 包名]` 或 `allow key \"名字\" [for 包名]`";
+    let [_, (Tok::Word(kind), at), (Tok::Str(text), col), tail @ ..] = toks else {
+        return Err((1, usage.into()));
     };
-    if net != "net" {
-        return Err((toks[1].1, "`allow` 后面应写 `net`".into()));
-    }
-    x_xir::check_net_pattern(pattern).map_err(|why| (*col, format!("网络模式有误，{why}")))?;
+    let what = match kind.as_str() {
+        "net" => {
+            x_xir::check_net_pattern(text).map_err(|why| (*col, format!("网络模式有误，{why}")))?;
+            "网络模式"
+        }
+        "key" => {
+            check_key_name(text).map_err(|why| (*col, format!("key 的名字有误，{why}")))?;
+            "key 的名字"
+        }
+        _ => return Err((*at, "`allow` 后面应写 `net` 或 `key`".into())),
+    };
     let to = match tail {
         [] => None,
         [(Tok::Word(k), _), (Tok::Word(name), _)]
@@ -432,13 +458,36 @@ fn parse_allow(toks: &[(Tok, u32)], line: u32) -> Result<Allow, (u32, String)> {
         {
             Some(name.clone())
         }
-        _ => return Err((tail[0].1, "网络模式后面只能写 `for 包名`".into())),
+        _ => return Err((tail[0].1, format!("{what}后面只能写 `for 包名`"))),
     };
-    Ok(Allow {
-        pattern: pattern.clone(),
-        to,
-        line,
+    let text = text.clone();
+    Ok(match kind.as_str() {
+        "net" => Grant::Net(Allow {
+            pattern: text,
+            to,
+            line,
+        }),
+        _ => Grant::Key(AllowKey {
+            name: text,
+            to,
+            line,
+        }),
     })
+}
+
+/// 名字会出现在凭据的条目名和命令行里，所以限制得比较严。
+fn check_key_name(name: &str) -> Result<(), String> {
+    let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    if name.is_empty() || name.len() > 64 {
+        return Err("长度应为 1 到 64 个字符".into());
+    }
+    if !name.bytes().all(|c| plain(c) || c == b'-' || c == b'_') {
+        return Err("只能用小写字母、数字、`-` 和 `_`".into());
+    }
+    if !plain(name.as_bytes()[0]) {
+        return Err("第一个字符应为小写字母或数字".into());
+    }
+    Ok(())
 }
 
 fn ident(name: &str) -> bool {
