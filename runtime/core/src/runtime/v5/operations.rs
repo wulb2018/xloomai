@@ -105,6 +105,8 @@ impl Call<'_> {
             "field_read" | "field_write" => {
                 self.field(x as usize, y as usize, z as usize, op == "field_write")?
             }
+            "reweave" => a[0] = self.reweave(x, y, z as usize)?,
+            "reweave_error" => a[0] = self.reweave_error(x as usize)?,
             "after_quiet" | "undo" => self.defer(op, x as usize, y as usize)?,
             "timer" => {
                 let token = self.vm.st().strands[&self.vm.id].token;
@@ -201,6 +203,46 @@ impl Call<'_> {
         })
     }
 
+    /// 换掉自己（xir.md 7.6）。只检查和登记，不通过时旧版本不受影响。
+    fn reweave(&mut self, path: u64, len: u64, why: usize) -> Result<u64, String> {
+        use swap::Refusal::*;
+        let path = text(path, len)?;
+        if self.vm.spec.test.is_some() || self.vm.clock.is_virtual() {
+            return Ok(1);
+        }
+        let (code, msg) = match swap::request(&self.vm.inner, self.vm.id, &path) {
+            Ok(ticket) => {
+                self.journal.effects.on_commit(move || ticket.commit());
+                return Ok(0);
+            }
+            Err(Denied) => return Ok(1),
+            Err(Missing) => return Ok(2),
+            Err(Busy) => return Ok(5),
+            Err(Image(msg)) => (3, msg),
+            Err(Conflict(msg)) => (4, msg),
+        };
+        self.explain(why, msg)?;
+        Ok(code)
+    }
+
+    fn reweave_error(&mut self, why: usize) -> Result<u64, String> {
+        if self.vm.spec.test.is_some() {
+            return Ok(0);
+        }
+        let slot = self.vm.st().strands[&self.vm.id].swap.clone();
+        let failure = slot.lock().unwrap().failure();
+        let Some(msg) = failure else { return Ok(0) };
+        self.explain(why, msg)?;
+        Ok(1)
+    }
+
+    /// 把原因写进线给出的 `String`，内容归这次调用。
+    fn explain(&self, why: usize, msg: String) -> Result<(), String> {
+        let (ptr, len) = self.temp.string(msg)?;
+        copy_out(why, &ptr.to_le_bytes())?;
+        copy_out(why + 8, &len.to_le_bytes())
+    }
+
     fn defer(&mut self, op: &str, entry: usize, env: usize) -> Result<(), String> {
         self.vm.check_code(entry)?;
         self.vm.spec.layout(entry, v6::THUNK)?;
@@ -222,7 +264,12 @@ impl Call<'_> {
                         .await
                     {
                         Ok(0) => match call.finish() {
-                            Ok(done) => effects = done,
+                            Ok(mut done) => {
+                                if !done.take_commits().is_empty() {
+                                    vm.fault("撤销和静止点动作里禁止 reweave".into())
+                                }
+                                effects = done
+                            }
                             Err(e) => vm.fault(e),
                         },
                         Ok(rc) => vm.log(format!("延迟操作返回 {rc}")),

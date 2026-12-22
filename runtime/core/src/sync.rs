@@ -68,6 +68,12 @@ pub struct OrchGuard<'a> {
 }
 
 impl OrchLock {
+    /// 当前线程是否已经持有编排锁。
+    pub fn held(&self) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.0 == Some(thread::current().id())
+    }
+
     pub fn lock(&self) -> OrchGuard<'_> {
         let me = thread::current().id();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());

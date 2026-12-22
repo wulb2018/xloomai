@@ -369,7 +369,7 @@ impl Runtime {
                 (rc, None)
             }
             Ok(DONE) => match call.finish() {
-                Ok(effects) if effects.next_quiet().is_none() => {
+                Ok(effects) if !effects.has_deferred() => {
                     if !effects.is_empty() {
                         self.st()
                             .strands
@@ -384,7 +384,7 @@ impl Runtime {
                     (DONE, None)
                 }
                 _ => {
-                    self.fail_host(id, "织入结束时仍有未完成的 trial 或 fire".into());
+                    self.fail_host(id, "织入结束时仍有未完成的 trial、fire 或 reweave".into());
                     (ERR_FAULT, Some(id))
                 }
             },

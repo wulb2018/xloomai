@@ -69,6 +69,8 @@ const V6_APPEND: &[&str] = &[
     "tool_json",
     "tool_json.wait",
     "expect_fail",
+    "reweave",
+    "reweave_error",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {

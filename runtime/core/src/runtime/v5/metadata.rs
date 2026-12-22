@@ -88,7 +88,9 @@ impl Runtime {
                 .clone(),
         )
     }
+}
 
+impl Images {
     pub(in crate::runtime) fn prepare_v5(
         &self,
         lib: &Image,
@@ -96,7 +98,7 @@ impl Runtime {
         h: &Header,
         plan: Arc<Plan>,
         source: Option<&std::path::Path>,
-    ) -> Result<Arc<Plan>, String> {
+    ) -> Result<Arc<Plan>, Reject> {
         let version = unsafe { (*desc).abi_version };
         if self.clock.is_virtual() && version != v6::VERSION {
             return Err("offline：测试只接受 v6 镜像".into());
@@ -203,10 +205,11 @@ impl Runtime {
                         }) {
                             return Err(format!(
                                 "listen {key} 的 {value} 没有提供 std.net.Handler@1"
-                            ));
+                            )
+                            .into());
                         }
                         if m.info.listens.insert(key.clone(), value).is_some() {
-                            return Err(format!("listen 地址重复 {key}"));
+                            return Err(format!("listen 地址重复 {key}").into());
                         }
                     }
                 }
@@ -285,11 +288,11 @@ impl Runtime {
                     if self.clock.is_virtual()
                         && !p.fields.iter().chain(&p.inputs).any(|f| f.name() == key)
                     {
-                        return Err(format!(
-                            "offline：未绑定的膜字段 {key}，拒绝打开真实共享内存"
-                        ));
+                        return Err(
+                            format!("offline：未绑定的膜字段 {key}，拒绝打开真实共享内存").into(),
+                        );
                     }
-                    let bools = self.membranes.bind(
+                    let bound = self.membranes.bind(
                         &mut p,
                         types.as_deref().unwrap(),
                         Declaration {
@@ -299,7 +302,8 @@ impl Runtime {
                             ty: &value,
                             flags: r.flags,
                         },
-                    )?;
+                    );
+                    let bools = bound.map_err(Reject::Assembly)?;
                     m.bools.insert(key, bools);
                 }
                 abi::ACT => {
@@ -341,7 +345,7 @@ impl Runtime {
                     {
                         return Err("during 路径或入口无效".into());
                     }
-                    let weak = Arc::downgrade(&self.inner);
+                    let weak = self.inner.clone();
                     let (entry, size, align) = (r.entry, r.a, r.b);
                     let live = self.live_region_bytes.clone();
                     p = p.during_steps(&path, move || {
@@ -424,10 +428,10 @@ impl Runtime {
                 .any(|k| k.split_once('.').is_some_and(|(p, _)| p == port))
             {
                 if self.clock.is_virtual() {
-                    return Err(format!("offline：拒绝打开真实共享区 {source}"));
+                    return Err(format!("offline：拒绝打开真实共享区 {source}").into());
                 }
-                m.empty_sources
-                    .push(x_membrane::Segment::open(source, false)?);
+                let segment = x_membrane::Segment::open(source, false).map_err(Reject::Assembly)?;
+                m.empty_sources.push(segment);
             }
         }
         if version == v6::VERSION {
@@ -442,11 +446,14 @@ impl Runtime {
                     .iter()
                     .filter(|n| !n.optional && n.iface.name == "std.net.Http")
                 {
-                    if self.st().provider_of(&n.key, 0).is_none() {
+                    let inner = self.inner.upgrade().ok_or("宿主已释放")?;
+                    let provider = Locked::new(&inner).provider_of(&n.key, 0);
+                    if provider.is_none() {
                         return Err(format!(
                             "offline：请先为 {} 织入假的 std.net.Http 提供方",
                             n.key
-                        ));
+                        )
+                        .into());
                     }
                 }
             }

@@ -13,6 +13,7 @@ enum Action {
     ),
 }
 type Fire = Box<dyn FnOnce() -> Undo + Send>;
+type Commit = Box<dyn FnOnce() + Send>;
 
 /// 已转交宿主、尚未触发的动作。直接丢弃时不执行动作或补偿。
 pub struct Deferred(Fire);
@@ -30,6 +31,7 @@ impl Deferred {
 pub struct Effects {
     undo: Vec<Action>,
     quiet: VecDeque<(u64, Fire)>,
+    commit: Vec<Commit>,
 }
 
 impl Effects {
@@ -53,7 +55,7 @@ impl Effects {
     }
 
     pub fn len(&self) -> usize {
-        self.undo.len() + self.quiet.len()
+        self.undo.len() + self.quiet.len() + self.commit.len()
     }
 
     /// 已生效的逆操作数量。不包括仍可直接丢弃的延迟动作。
@@ -62,7 +64,22 @@ impl Effects {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.undo.is_empty() && self.quiet.is_empty()
+        self.undo.is_empty() && self.quiet.is_empty() && self.commit.is_empty()
+    }
+
+    /// 登记最外层调用成功后才执行的动作。先被撤销时直接丢弃，由动作捕获的值自行清理。
+    pub fn on_commit(&mut self, action: impl FnOnce() + Send + 'static) {
+        self.commit.push(Box::new(action));
+    }
+
+    /// 取出成功后要执行的动作，由宿主按登记顺序执行。
+    pub fn take_commits(&mut self) -> Vec<impl FnOnce() + Send + 'static> {
+        std::mem::take(&mut self.commit)
+    }
+
+    /// 有只能在调用成功以后执行的动作。织入期间和延迟动作里不允许登记它们。
+    pub fn has_deferred(&self) -> bool {
+        !self.quiet.is_empty() || !self.commit.is_empty()
     }
 
     /// 延迟到静止点。动作返回补偿，未运行就被撤销时直接丢弃。
@@ -96,6 +113,7 @@ impl Effects {
     pub fn append(&mut self, mut child: Self) {
         self.undo.append(&mut child.undo);
         self.quiet.append(&mut child.quiet);
+        self.commit.append(&mut child.commit);
     }
 
     /// 嵌套撤销点。失败时在交还错误前执行子块的全部逆操作。

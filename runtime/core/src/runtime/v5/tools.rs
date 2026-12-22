@@ -5,6 +5,8 @@ pub struct ToolOutput {
     pub(super) args: Vec<u8>,
     pub(super) result: Vec<u8>,
     pub(super) _temp: Arc<Heap>,
+    /// 结果可能指向镜像里的常量，放掉以前宿主不解除映射。
+    pub(super) _lease: Option<Arc<()>>,
     pub(super) draft: Option<Draft>,
 }
 
@@ -70,16 +72,18 @@ impl Runtime {
         let wake = self.wakeups.clone();
         let id = vm.id;
         Ok(self.clock.spawn(async move {
+            // 线停下时只取消停在等待点的调用。已经执行完的照常交出结果（xir.md 6.3）。
+            let closing = stop.child();
             let mut call = Call::new(vm.clone());
             call.temp = output._temp.clone();
-            call.stop = stop.clone();
-            let mut chain = Chain::enter(queue, vm.spec.info.stateless, &stop).await?;
+            call.stop = closing.clone();
+            let mut chain = Chain::enter(queue, vm.spec.info.stateless, &closing).await?;
             let args = Args::Entry(
                 this,
                 output.args.as_ptr() as usize,
                 output.result.as_mut_ptr() as usize,
             );
-            let result = stop
+            let result = closing
                 .watch(&active, call.drive(entry, args, &mut chain))
                 .await;
             if stop.stopped() || result != Ok(0) {
@@ -91,12 +95,8 @@ impl Runtime {
             let mut effects = call.finish()?;
             let mut inner = vm.st();
             let f = inner.strands.get_mut(&id).unwrap();
-            if effects.next_quiet().is_some() {
-                while let Some((seq, action)) = effects.pop_quiet() {
-                    f.quiet.insert(seq, action);
-                }
-                wake.notify();
-            }
+            output._lease = Some(f.lineage.lease.clone());
+            f.settle_ledger(&mut effects, &wake);
             if !effects.is_empty() {
                 f.acc.push(Inverse::Host {
                     scope: None,
@@ -156,6 +156,7 @@ impl Runtime {
                 args,
                 result: vec![0; size],
                 _temp: Heap::new(vm.heap.live.clone()),
+                _lease: None,
                 draft,
             };
             return self.invoke_v6(vm, queue, entry, output);
@@ -194,6 +195,7 @@ impl Runtime {
                 args,
                 result,
                 _temp: temp,
+                _lease: Some(self.st().strands[&id].lineage.lease.clone()),
                 draft,
             })
         })

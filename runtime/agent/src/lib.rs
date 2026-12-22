@@ -91,9 +91,10 @@ impl<'r> Tools<'r> {
                 || tool["preview"] != preview
                 || !tool["description"].is_string()
                 || !tool["output_schema"].is_object()
-                || !tool["effects"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().all(|e| e == "fire" || e == "pay"))
+                || !tool["effects"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .all(|e| e == "fire" || e == "pay" || e == "reweave")
+                })
             {
                 return Err(format!("工具 {name} 的签名、预览标记或说明不符"));
             }

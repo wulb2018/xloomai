@@ -37,6 +37,7 @@ struct State {
     waiting: BTreeMap<u64, Waker>,
     abandoned: BTreeSet<u64>,
     on_idle: Option<Waker>,
+    on_free: Option<Waker>,
     providers: Vec<Weak<CallQueue>>,
 }
 
@@ -45,6 +46,11 @@ impl State {
         self.running
             || !self.active.is_empty()
             || (self.phase == Phase::Open && self.issued != self.serving)
+    }
+
+    /// 没有调用持有或排队等执行权。挂起的激活不算。
+    fn free(&self) -> bool {
+        !self.running && self.issued == self.serving
     }
 
     fn skip_cancelled(&mut self) {
@@ -110,6 +116,22 @@ impl CallQueue {
     pub fn enter_if_idle(&self) -> Option<Turn<'_>> {
         let mut s = self.state.lock().unwrap();
         if s.phase != Phase::Open || s.busy() {
+            return None;
+        }
+        s.issued = s.issued.wrapping_add(1);
+        s.running = true;
+        Some(Turn(self))
+    }
+
+    /// 换线前执行本线的静止点动作。挂起的激活可能一直不结束，所以只要求执行权空闲。
+    /// 取不到时登记一次性唤醒，不排队，免得没人推进编排时挡住后面的调用。
+    pub fn enter_if_free(&self, waker: &Waker) -> Option<Turn<'_>> {
+        let mut s = self.state.lock().unwrap();
+        if s.phase != Phase::Open {
+            return None;
+        }
+        if !s.free() {
+            s.on_free = Some(waker.clone());
             return None;
         }
         s.issued = s.issued.wrapping_add(1);
@@ -273,12 +295,13 @@ impl CallQueue {
             }
         }
         let notify = if s.busy() { None } else { s.on_idle.take() };
+        let free = if s.free() { s.on_free.take() } else { None };
         drop(s);
         self.changed.notify_all();
         for w in ready {
             w.wake()
         }
-        if let Some(waker) = notify {
+        for waker in [notify, free].into_iter().flatten() {
             waker.wake();
         }
     }

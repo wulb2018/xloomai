@@ -211,20 +211,15 @@ impl Runtime {
             ports: &ports,
             failure: &mut failure,
         });
-        if weaving && effects.next_quiet().is_some() {
-            failure.get_or_insert_with(|| "织入体和 during 禁止 fire".into());
+        if weaving && effects.has_deferred() {
+            failure.get_or_insert_with(|| "织入体和 during 禁止 fire、reweave".into());
         }
         if let Some(detail) = failure {
             self.fail_host(id, detail);
         } else if result.is_ok() && !effects.is_empty() {
             let mut inner = self.st();
             let f = inner.strands.get_mut(&id).unwrap();
-            if effects.next_quiet().is_some() {
-                while let Some((sequence, action)) = effects.pop_quiet() {
-                    f.quiet.insert(sequence, action);
-                }
-                self.wakeups.notify();
-            }
+            f.settle_ledger(&mut effects, &self.wakeups);
             let acc = &mut f.acc;
             // v6 的 during 挂起时工具也能登记效应，作用域的撤销点未必还在栈顶。
             let prior = scope.and_then(|index| {
@@ -413,6 +408,12 @@ impl Runtime {
             // 检查后有新调用进入。若它已经完成，则下一轮立即重试。
             return calls.is_open() && !calls.busy_or_notify(&idle);
         };
+        self.fire(id, sequence);
+        true
+    }
+
+    /// 调用方持有本线的执行权。
+    pub(super) fn fire(&self, id: StrandId, sequence: u64) {
         let action = self
             .st()
             .strands
@@ -428,6 +429,5 @@ impl Runtime {
             effects,
         });
         inner.events.push(Event::Fired { id, sequence });
-        true
     }
 }

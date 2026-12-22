@@ -86,7 +86,11 @@ impl Runtime {
         drafts.insert(
             key.id,
             Saved {
-                output,
+                // 草稿只属于这一代，换线后作废，不必留住旧镜像。
+                output: ToolOutput {
+                    _lease: None,
+                    ..output
+                },
                 inputs,
                 _timer: timer,
             },

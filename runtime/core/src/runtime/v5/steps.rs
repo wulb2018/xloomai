@@ -571,7 +571,7 @@ impl Runtime {
                     .task = Some(task);
                 (PENDING, None)
             }
-            Poll::Ready(Ok(effects)) if effects.next_quiet().is_none() => {
+            Poll::Ready(Ok(effects)) if !effects.has_deferred() => {
                 if !effects.is_empty() {
                     self.st()
                         .strands
@@ -588,7 +588,9 @@ impl Runtime {
             Poll::Ready(result) => {
                 self.fail_host(
                     id,
-                    result.err().unwrap_or_else(|| "织入期间禁止 fire".into()),
+                    result
+                        .err()
+                        .unwrap_or_else(|| "织入期间禁止 fire、reweave".into()),
                 );
                 (ERR_FAULT, Some(id))
             }

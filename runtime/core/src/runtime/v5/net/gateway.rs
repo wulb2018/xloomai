@@ -130,6 +130,7 @@ impl Runtime {
             args: wire::encode_request(&heap, req)?,
             result: vec![0; 32],
             _temp: heap,
+            _lease: None,
             draft: None,
         };
         let out = self.start_entry(vm, queue, entry, this, out)?.await?;

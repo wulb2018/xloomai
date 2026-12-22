@@ -63,9 +63,9 @@ impl Runtime {
         number: usize,
         codec: Box<dyn TestCodec>,
     ) -> Result<TestReport, String> {
-        let mut root = Self::for_test()?;
+        let clock = scheduler::Clock::virtual_time();
         let run = Arc::new(Session {
-            world: Self::with_clock(root.loader, root.clock.clone())?,
+            world: Self::with_clock(LoaderKind::Mapped, clock.clone(), None)?,
             images: images.into(),
             number,
             codec,
@@ -73,7 +73,7 @@ impl Runtime {
             handles: Default::default(),
             undo: Default::default(),
         });
-        root.testing = Some(run.clone());
+        let root = Self::with_clock(LoaderKind::Mapped, clock, Some(run.clone()))?;
         let id = root.weave(image)?;
         let finished = settle_virtual(&root);
         let ok = finished && root.state(id) == Some(State::Active);
@@ -249,7 +249,7 @@ impl Program {
         }
         let rt = &self.run.world;
         let path = self.run.images.join(format!("{name}.xs"));
-        let p = rt.prepare_image(&path, Arc::default())?;
+        let p = rt.images.prepare(&path, Arc::default())?;
         let info = &p.plan.native.as_ref().ok_or("需要 v6 镜像")?.info;
         if info.strand != *name {
             return Err(format!("目标名不符 {name}"));
@@ -443,6 +443,7 @@ impl Program {
             args: bytes,
             result: vec![0; len],
             _temp: heap,
+            _lease: None,
             draft: None,
         };
         let out = rt.start_entry(vm, q.clone(), pc, this, out)?.await?;

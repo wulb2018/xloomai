@@ -9,8 +9,10 @@
 //! - 激活是同步调用线的 `activate`；它经 HostApi 做的每件事都登记进累加器。
 //!   失败时按论文 4.4 节"Failure"扩展回滚已做的部分，线进入 Failed。
 
+mod images;
 pub(crate) mod membrane;
 mod scopes;
+mod swap;
 pub(crate) mod v5;
 
 use crate::desk::{CommitError, Desk, Permit, Preview};
@@ -23,9 +25,10 @@ use crate::sync::{Locked, OrchLock};
 use crate::tools::{CallError, ToolRef, ToolTable};
 use crate::wake::{self, Wakeups};
 use crate::{Context, Owner, Plan};
+use images::{Images, Reject};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -129,6 +132,14 @@ pub enum Event {
         name: String,
         detail: String,
     },
+    /// 线换掉自己的结果。`old` 是发起请求的编号，`id` 是现在的编号。
+    /// `error` 为空表示已经换成新版本，否则是退回旧版本的原因。
+    Rewoven {
+        old: StrandId,
+        id: StrandId,
+        name: String,
+        error: Option<String>,
+    },
     /// 事务提交时报告实际解除映射的结果。None 仅表示回滚时重新使用旧镜像。
     Removed {
         id: StrandId,
@@ -166,6 +177,10 @@ struct Give {
 struct Strand {
     exports: v5::remote::Exports,
     keeps: v5::keep::Handoff,
+    lineage: swap::Lineage,
+    swap: swap::Slot,
+    /// 最近一次激活失败的原因。
+    cause: Option<String>,
     native: Option<v5::Instance>,
     plan: Arc<Plan>,
     memory: Arc<Mutex<Owner>>,
@@ -199,11 +214,17 @@ unsafe impl Send for Strand {}
 
 struct Inner {
     net_allow: Vec<String>,
+    /// 线可以从这些目录换掉自己，都已解析成真实路径。
+    reweave_from: Vec<PathBuf>,
+    /// 已换下、但宿主还拿着调用结果的旧镜像。
+    leased: Vec<(StrandId, Prepared)>,
     clock: x_execution::scheduler::Clock,
     strands: BTreeMap<StrandId, Strand>,
     next_id: StrandId,
     events: Vec<Event>,
     txns: Vec<Txn>,
+    /// 影子目录随它删除，要等上面的镜像都释放，所以放在最后。
+    images: Arc<Images>,
 }
 
 /// 进行中的事务：新成员全部激活成功才提交（关闭旧镜像）；任何一个失败就整体回滚
@@ -212,33 +233,24 @@ struct Txn {
     members: Vec<StrandId>,
     fallbacks: BTreeMap<StrandId, Prepared>,
     rolling_back: bool,
-}
-
-// 旧镜像只在编排线程上关闭或重新插入。
-unsafe impl Send for Txn {}
-
-impl Txn {
-    fn close_old(self, events: &mut Vec<Event>) -> Vec<StrandId> {
-        for (id, old) in self.fallbacks {
-            events.push(Event::Removed {
-                id,
-                name: old.header.name,
-                unmapped: Some(old.lib.close()),
-            });
-        }
-        self.members
-    }
+    /// 线自己发起的换线，结果要告诉它。
+    own: bool,
+    reason: Option<String>,
 }
 
 /// 描述符与所属的镜像一起移动。预检、安装和回滚复用同一次读取的表和 Plan。
 struct Prepared {
     exports: v5::remote::Exports,
     keeps: v5::keep::Handoff,
+    lineage: swap::Lineage,
     lib: Image,
     desc: *const StrandDesc,
     header: Header,
     plan: Arc<Plan>,
 }
+
+// 描述符指向同一个值持有的镜像。整个值只有一个主人，可以在线程间移交。
+unsafe impl Send for Prepared {}
 
 impl Prepared {
     fn node(&self) -> Node<'_> {
@@ -274,7 +286,30 @@ enum Step {
     Remove(StrandId),
 }
 
+impl Strand {
+    /// 调用成功后接管账本里延迟的动作和换线请求。
+    fn settle_ledger(&mut self, effects: &mut Effects, wakeups: &Wakeups) {
+        if !effects.has_deferred() {
+            return;
+        }
+        while let Some((sequence, action)) = effects.pop_quiet() {
+            self.quiet.insert(sequence, action);
+        }
+        for commit in effects.take_commits() {
+            commit();
+        }
+        wakeups.notify();
+    }
+}
+
 impl Inner {
+    /// 事务已有结果，关闭换下来的镜像，返回新成员。
+    fn close_old(&mut self, txn: Txn) -> Vec<StrandId> {
+        self.leased.extend(txn.fallbacks);
+        self.close_released(false);
+        txn.members
+    }
+
     /// key 当前由哪个 Active 线提供（论文：只有 Active 线的绑定才算数）。
     fn provider_of(&self, key: &str, except: StrandId) -> Option<StrandId> {
         self.strands
@@ -588,17 +623,14 @@ impl Header {
 ///   所以并行执行等价于某个串行顺序；
 /// - 工具调用、草稿提交、唤醒本来就可以来自任何线程。
 pub struct Runtime {
-    testing: Option<Arc<v5::testing::Session>>,
     gateway: v5::net::Gateway,
     clock: x_execution::scheduler::Clock,
-    membranes: membrane::Registry,
+    images: Arc<Images>,
     inner: Arc<Mutex<Inner>>,
     orch: OrchLock,
     tools: Arc<ToolTable>,
     desk: Arc<Desk>,
     live_region_bytes: Arc<AtomicUsize>,
-    shadow: ShadowDir,
-    loader: LoaderKind,
     wakeups: Arc<Wakeups>,
     runtime_no: u32,
     next_token: AtomicU32,
@@ -617,7 +649,7 @@ impl Runtime {
     }
 
     pub fn with_loader(loader: LoaderKind) -> Result<Runtime, String> {
-        Self::with_clock(loader, Default::default())
+        Self::with_clock(loader, Default::default(), None)
     }
 
     /// 每个测试独立的虚拟时钟与就绪队列，仅运行受信任的 v6 镜像。
@@ -625,21 +657,46 @@ impl Runtime {
         Self::with_clock(
             LoaderKind::Mapped,
             x_execution::scheduler::Clock::virtual_time(),
+            None,
         )
     }
 
     fn with_clock(
         loader: LoaderKind,
         clock: x_execution::scheduler::Clock,
+        testing: Option<Arc<v5::testing::Session>>,
     ) -> Result<Runtime, String> {
+        let shadow = ShadowDir::new()?;
+        let live_region_bytes = Arc::new(AtomicUsize::new(0));
+        let inner = Arc::new_cyclic(|inner| {
+            Mutex::new(Inner {
+                images: Arc::new(Images {
+                    loader,
+                    shadow,
+                    clock: clock.clone(),
+                    membranes: Default::default(),
+                    testing,
+                    live_region_bytes: live_region_bytes.clone(),
+                    inner: inner.clone(),
+                }),
+                net_allow: Vec::new(),
+                reweave_from: Vec::new(),
+                leased: Vec::new(),
+                clock: clock.clone(),
+                strands: BTreeMap::new(),
+                next_id: 1,
+                events: Vec::new(),
+                txns: Vec::new(),
+            })
+        });
+        let images = Locked::new(&inner).images.clone();
         let tools = Arc::new(ToolTable::default());
         let wakeups = Arc::new(Wakeups::default());
         let runtime_no = wake::register(&wakeups);
         Ok(Runtime {
-            testing: None,
             gateway: Default::default(),
-            clock: clock.clone(),
-            membranes: membrane::Registry::default(),
+            clock,
+            images,
             wakeups,
             runtime_no,
             next_token: AtomicU32::new(1),
@@ -647,19 +704,10 @@ impl Runtime {
                 std::thread::available_parallelism().map_or(1, |n| n.get()),
             ),
             orch: OrchLock::default(),
-            loader,
-            inner: Arc::new(Mutex::new(Inner {
-                net_allow: Vec::new(),
-                clock,
-                strands: BTreeMap::new(),
-                next_id: 1,
-                events: Vec::new(),
-                txns: Vec::new(),
-            })),
+            inner,
             desk: Arc::new(Desk::new(tools.clone())),
             tools,
-            live_region_bytes: Arc::new(AtomicUsize::new(0)),
-            shadow: ShadowDir::new()?,
+            live_region_bytes,
         })
     }
 
@@ -677,7 +725,7 @@ impl Runtime {
 
     pub fn weave_with(&self, src: &Path, plan: &Plan) -> Result<StrandId, String> {
         let _orch = self.orch.lock();
-        let prepared = self.prepare_image(src, Arc::new(plan.clone()))?;
+        let prepared = self.images.prepare(src, Arc::new(plan.clone()))?;
         let id = {
             let mut inner = self.st();
             inner.admit_set(&[prepared.node()], &HashSet::new())?;
@@ -687,33 +735,8 @@ impl Runtime {
         Ok(id)
     }
 
-    fn open(&self, src: &Path) -> Result<Image, String> {
-        match self.loader {
-            LoaderKind::Mapped => Ok(Image::Mapped(MappedImage::load(src)?)),
-            LoaderKind::System => {
-                let staged = self.shadow.stage(src)?;
-                Ok(Image::System(Library::open_strand(&staged)?))
-            }
-        }
-    }
-
     pub fn loader(&self) -> LoaderKind {
-        self.loader
-    }
-
-    fn prepare_image(&self, src: &Path, plan: Arc<Plan>) -> Result<Prepared, String> {
-        let lib = self.open(src)?;
-        let desc = lib.desc()?;
-        let header = unsafe { read_header(&lib, desc)? };
-        let plan = self.prepare_v5(&lib, desc, &header, plan, Some(src))?;
-        Ok(Prepared {
-            exports: Default::default(),
-            keeps: Default::default(),
-            lib,
-            desc,
-            header,
-            plan,
-        })
+        self.images.loader
     }
 
     // 整批通过装配检查后，安装本身不再读取镜像、执行入口或打开共享区。
@@ -721,12 +744,17 @@ impl Runtime {
         let Prepared {
             exports,
             keeps,
+            mut lineage,
             lib,
             desc,
             header,
             plan,
         } = prepared;
-        Self::install_node(inner, header, plan, Some((lib, desc, keeps)), exports)
+        let id = Self::install_node(inner, header, plan, Some((lib, desc, keeps)), exports);
+        let f = inner.strands.get_mut(&id).unwrap();
+        f.swap = swap::Swap::slot(lineage.failure.take());
+        f.lineage = lineage;
+        id
     }
 
     fn install_node(
@@ -748,6 +776,9 @@ impl Runtime {
             Strand {
                 exports,
                 keeps,
+                lineage: Default::default(),
+                swap: Default::default(),
+                cause: None,
                 native: None,
                 plan,
                 bindings: BTreeMap::new(),
@@ -792,13 +823,14 @@ impl Runtime {
             let mut inner = self.st();
             // 终止尚未提交的换线，避免拆出过程中重新织入旧版本。
             for txn in std::mem::take(&mut inner.txns) {
-                txn.close_old(&mut inner.events);
+                inner.close_old(txn);
             }
             for strand in inner.strands.values_mut() {
                 strand.retired = true;
             }
         }
         self.settle();
+        self.st().close_released(true);
     }
 
     /// 事务式热替换：等价于只含一项 `Replace` 的 [`Runtime::transaction`]。
@@ -850,35 +882,48 @@ impl Runtime {
                 };
             let new = match change {
                 Change::Insert(src) | Change::Replace(_, src) => {
-                    Some(self.prepare_image(src, Arc::default())?)
+                    Some(self.images.prepare(src, Arc::default())?)
                 }
                 Change::InsertWith(src, p) | Change::ReplaceWith(_, src, p) => {
-                    Some(self.prepare_image(src, Arc::new((*p).clone()))?)
+                    Some(self.images.prepare(src, Arc::new((*p).clone()))?)
                 }
                 Change::Retire(_) => None,
             };
             staged.push(Staged { old, new });
         }
+        self.apply(staged, removed, false)
+    }
+
+    /// 事务的第 1 步之后。调用方已经等 HTTP 请求做完，并持有编排锁。
+    /// `own` 表示线自己发起的换线。
+    fn apply(
+        &self,
+        staged: Vec<Staged>,
+        removed: HashSet<StrandId>,
+        own: bool,
+    ) -> Result<Vec<StrandId>, String> {
         let nodes: Vec<_> = staged
             .iter()
             .filter_map(|s| s.new.as_ref().map(Prepared::node))
             .collect();
+        let unaffected = |e: String| match own {
+            true => e,
+            false => format!("{e}；现有配置未受影响"),
+        };
         let mut fallbacks = BTreeMap::new();
         {
             let mut inner = self.st();
-            inner
-                .admit_set(&nodes, &removed)
-                .map_err(|e| format!("{e}；现有配置未受影响"))?;
+            inner.admit_set(&nodes, &removed).map_err(unaffected)?;
             for item in &staged {
                 if let (Some(old), Some(new)) = (item.old, &item.new) {
-                    v5::keep::check(&inner.strands[&old].plan, &new.plan)
-                        .map_err(|e| format!("{e}；现有配置未受影响"))?;
+                    v5::keep::check(&inner.strands[&old].plan, &new.plan).map_err(unaffected)?;
                 }
             }
             // 2. 旧镜像按实例号保留至整批提交，回滚不依赖源文件仍在原路径。
             for id in staged.iter().filter_map(|s| s.old) {
                 let f = inner.strands.get_mut(&id).unwrap();
                 f.retired = true;
+                let lineage = f.lineage();
                 if let Some(lib) = f.lib.take() {
                     let header = Header {
                         name: f.name.clone(),
@@ -890,6 +935,7 @@ impl Runtime {
                         Prepared {
                             exports: f.exports.clone(),
                             keeps: f.keeps.clone(),
+                            lineage,
                             lib,
                             desc: f.desc,
                             header,
@@ -903,14 +949,14 @@ impl Runtime {
 
         // 拆出过程中其他挂起事务可能完成。再次整批检查，避免只安装一部分成员。
         let mut members = Vec::with_capacity(nodes.len());
-        let incomplete;
+        let mut reason = None;
         {
             let mut inner = self.st();
             let check = inner
                 .admit_set(&nodes, &HashSet::new())
                 .and_then(|_| fallbacks.values().try_for_each(|old| old.keeps.check()));
-            incomplete = check.is_err();
             if let Err(msg) = check {
+                reason = Some(msg.clone());
                 inner.events.push(Event::Log {
                     id: 0,
                     name: "x_runtime".into(),
@@ -924,6 +970,10 @@ impl Runtime {
                             if new.plan.native.as_ref().is_some_and(|m| m.has_keeps()) {
                                 new.keeps = old.keeps.fork();
                             }
+                            if own {
+                                new.lineage.former = old.lineage.former.clone();
+                                new.lineage.former.extend(item.old);
+                            }
                         }
                         members.push(Self::install(&mut inner, new));
                     }
@@ -932,14 +982,16 @@ impl Runtime {
             inner.txns.push(Txn {
                 members: members.clone(),
                 fallbacks,
-                rolling_back: incomplete,
+                rolling_back: reason.is_some(),
+                own,
+                reason: reason.clone(),
             });
         }
         self.settle();
 
         // 回滚会移除新编号。事件可被其他线程取走，不能用它判定事务结果。
         let inner = self.st();
-        if incomplete || members.iter().any(|id| !inner.strands.contains_key(id)) {
+        if reason.is_some() || members.iter().any(|id| !inner.strands.contains_key(id)) {
             Err("事务中有线未能激活，已整体回滚".into())
         } else {
             Ok(members)
@@ -970,7 +1022,9 @@ impl Runtime {
                 if t.members.iter().all(|m| state(m).is_none()) {
                     // 新成员都已拆完、移除：把旧镜像装回去。
                     let t = inner.txns.remove(i);
-                    inner.events.push(Event::RolledBack { members: t.members });
+                    inner.events.push(Event::RolledBack {
+                        members: t.members.clone(),
+                    });
                     // 即使同时有其他事务回滚，也不能只恢复部分成员。
                     let restored: Vec<_> = t.fallbacks.values().map(Prepared::node).collect();
                     if let Err(msg) = inner.admit_set(&restored, &HashSet::new()) {
@@ -979,22 +1033,30 @@ impl Runtime {
                             name: "x_runtime".into(),
                             msg: format!("旧配置无法重新装配：{msg}"),
                         });
-                        for (id, old) in t.fallbacks {
-                            inner.events.push(Event::Removed {
-                                id,
-                                name: old.header.name,
-                                unmapped: Some(old.lib.close()),
-                            });
-                        }
+                        inner.close_old(t);
                         return true;
                     }
-                    for (id, old) in t.fallbacks {
+                    for (old_id, mut old) in t.fallbacks {
+                        let name = old.header.name.clone();
                         inner.events.push(Event::Removed {
-                            id,
-                            name: old.header.name.clone(),
+                            id: old_id,
+                            name: name.clone(),
                             unmapped: None,
                         });
-                        Self::install(&mut inner, old);
+                        old.lineage.former.push(old_id);
+                        // 重新织入以前就要记下，旧版本的织入体可能会读。
+                        if t.own {
+                            old.lineage.failure = t.reason.clone();
+                        }
+                        let id = Self::install(&mut inner, old);
+                        if t.own {
+                            inner.events.push(Event::Rewoven {
+                                old: old_id,
+                                id,
+                                name,
+                                error: t.reason.clone(),
+                            });
+                        }
                     }
                     return true;
                 }
@@ -1009,14 +1071,29 @@ impl Runtime {
                 .any(|m| matches!(state(m), None | Some(State::Failed)));
             if all_active {
                 let t = inner.txns.remove(i);
-                let members = t.close_old(&mut inner.events);
+                let own = t.own.then(|| *t.fallbacks.keys().next().unwrap());
+                let members = inner.close_old(t);
+                let id = members.first().copied().unwrap_or_default();
                 inner.events.push(Event::Committed { members });
+                if let Some(old) = own {
+                    let name = inner.name(id);
+                    inner.events.push(Event::Rewoven {
+                        old,
+                        id,
+                        name,
+                        error: None,
+                    });
+                }
                 changed = true;
             } else if any_loading && !failed {
                 i += 1;
             } else {
                 // 静止了却没有全部激活：失败、被拆、或依赖不满足。整体回滚。
                 let members = t.members.clone();
+                if t.own {
+                    let why = inner.why_inactive(members[0]);
+                    inner.txns[i].reason = Some(why);
+                }
                 inner.txns[i].rolling_back = true;
                 for m in &members {
                     if let Some(f) = inner.strands.get_mut(m) {
@@ -1035,6 +1112,8 @@ impl Runtime {
     /// 反复应用生命周期规则，直到静止（论文定理 73 保证无环时一定会停下）。
     pub fn settle(&self) {
         self.advance(true);
+        self.swap_ready();
+        self.st().close_released(false);
         self.prune_listeners();
     }
 
@@ -1091,7 +1170,8 @@ impl Runtime {
                     f.frame = std::ptr::null_mut();
                     f.committed = None;
                     f.table.clear();
-                    let failed = f.faulted.take().is_some();
+                    f.cause = f.faulted.take();
+                    let failed = f.cause.is_some();
                     f.state = if failed {
                         State::Failed
                     } else {
@@ -1410,8 +1490,11 @@ impl Runtime {
             f.token = 0;
             // 故障出在别的线（比如激活时调用的提供方）：本线没有故障，回到 Inactive，
             // 等那个提供方被拆掉、换上新的之后再激活。
-            let self_faulted = f.faulted.take().is_some();
-            let innocent = culprit.is_some_and(|c| c != id) && !self_faulted;
+            f.cause = f.faulted.take();
+            let innocent = culprit.is_some_and(|c| c != id) && f.cause.is_none();
+            if !innocent && f.cause.is_none() {
+                f.cause = Some(format!("织入失败，返回 {rc}"));
+            }
             f.state = if innocent {
                 State::Inactive
             } else {
@@ -1445,10 +1528,13 @@ impl Runtime {
         }
     }
 
-    /// 是否还有等待唤醒的激活、条件块或静止点动作。
+    /// 是否还有等待唤醒的激活、条件块、静止点动作或换线请求。
     pub fn has_pending(&self) -> bool {
         self.st().strands.values().any(|f| {
-            (f.state == State::Loading && f.pending) || f.running.is_some() || !f.quiet.is_empty()
+            (f.state == State::Loading && f.pending)
+                || f.running.is_some()
+                || !f.quiet.is_empty()
+                || f.wants_swap()
         })
     }
 
@@ -1658,7 +1744,7 @@ impl Runtime {
     }
 
     pub fn shadow_dir(&self) -> &Path {
-        self.shadow.path()
+        self.images.shadow.path()
     }
 }
 

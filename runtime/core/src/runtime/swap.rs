@@ -1,0 +1,353 @@
+//! 换掉自己（xir.md 7.6）。宿主操作只检查和登记，调用成功以后由编排线程换线。
+use super::*;
+use std::path::Component;
+use std::task::Waker;
+
+/// 请求和失败原因放在状态锁之外。撤销账本时直接作废请求，不用再取状态锁。
+pub(super) type Slot = Arc<Mutex<Swap>>;
+
+#[derive(Default)]
+pub(super) struct Swap {
+    request: Request,
+    /// 最近一次换自己失败的原因。
+    failure: Option<String>,
+}
+
+#[derive(Default)]
+enum Request {
+    #[default]
+    None,
+    /// 正在检查，先占住位置。
+    Checking,
+    /// 已登记，等这次调用成功。
+    Staged(Prepared),
+    /// 调用已经成功，等编排线程来换。
+    Ready(Prepared),
+}
+
+impl Swap {
+    pub(super) fn slot(failure: Option<String>) -> Slot {
+        Arc::new(Mutex::new(Self {
+            failure,
+            ..Default::default()
+        }))
+    }
+    pub(super) fn ready(&self) -> bool {
+        matches!(self.request, Request::Ready(_))
+    }
+    /// 已登记的请求作废时，上次的原因还要能读到，所以登记期间只是不显示。
+    pub(super) fn failure(&self) -> Option<String> {
+        match self.request {
+            Request::Staged(_) | Request::Ready(_) => None,
+            _ => self.failure.clone(),
+        }
+    }
+}
+
+/// 换线和退回时跟着线走的记录。
+#[derive(Default, Clone)]
+pub(super) struct Lineage {
+    /// 用过的编号，按先后排列。
+    pub(super) former: Vec<StrandId>,
+    pub(super) failure: Option<String>,
+    /// 交给宿主的调用结果各持一份。结果里的字符串常量指向镜像，放掉以前不能卸载。
+    pub(super) lease: Arc<()>,
+}
+
+/// 记在调用账本里的请求。没有提交就被丢弃，表示请求作废。
+pub(super) struct Ticket(Option<Slot>);
+
+impl Ticket {
+    fn reserve(slot: &Slot) -> Option<Self> {
+        let mut s = slot.lock().unwrap();
+        if !matches!(s.request, Request::None) {
+            return None;
+        }
+        s.request = Request::Checking;
+        Some(Self(Some(slot.clone())))
+    }
+    fn stage(&self, image: Prepared) {
+        self.0.as_ref().unwrap().lock().unwrap().request = Request::Staged(image);
+    }
+    pub(super) fn commit(mut self) {
+        let slot = self.0.take().unwrap();
+        let mut s = slot.lock().unwrap();
+        if let Request::Staged(image) = std::mem::take(&mut s.request) {
+            s.request = Request::Ready(image);
+            s.failure = None;
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take() {
+            let request = std::mem::take(&mut slot.lock().unwrap().request);
+            drop(request);
+        }
+    }
+}
+
+/// 请求没有登记的原因，对应 `host.reweave` 的非零结果。
+pub(super) enum Refusal {
+    Denied,
+    Missing,
+    Image(String),
+    Conflict(String),
+    Busy,
+}
+
+/// 只接受用 `/` 分隔的相对路径，结果仍须落在放行的目录里（解析链接以后）。
+fn locate(roots: &[PathBuf], path: &str) -> Result<PathBuf, Refusal> {
+    let plain = !path.contains(['\\', ':', '\0'])
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if roots.is_empty() || path.is_empty() || !plain {
+        return Err(Refusal::Denied);
+    }
+    let mut refusal = Refusal::Missing;
+    for root in roots {
+        match root.join(path).canonicalize() {
+            Ok(file) if file.starts_with(root) => return Ok(file),
+            Ok(_) => refusal = Refusal::Denied,
+            Err(_) => {}
+        }
+    }
+    Err(refusal)
+}
+
+/// 检查新镜像并登记。调用方把得到的凭据记进账本。
+pub(super) fn request(
+    inner: &Arc<Mutex<Inner>>,
+    id: StrandId,
+    path: &str,
+) -> Result<Ticket, Refusal> {
+    let (slot, images, roots, name) = {
+        let st = Locked::new(inner);
+        let f = st.strands.get(&id).ok_or(Refusal::Denied)?;
+        (
+            f.swap.clone(),
+            st.images.clone(),
+            st.reweave_from.clone(),
+            f.name.clone(),
+        )
+    };
+    let file = locate(&roots, path)?;
+    let ticket = Ticket::reserve(&slot).ok_or(Refusal::Busy)?;
+    let bytes = std::fs::read(&file).map_err(|_| Refusal::Missing)?;
+    // 线代码可能已经用掉大半个栈，读取和校验放到单独的线程里做。
+    let prepared = std::thread::scope(|s| {
+        s.spawn(|| images.prepare_bytes(&bytes, &file))
+            .join()
+            .unwrap_or_else(|_| Err("镜像校验异常退出".into()))
+    })
+    .map_err(|e| match e {
+        Reject::Image(msg) => Refusal::Image(msg),
+        Reject::Assembly(msg) => Refusal::Conflict(msg),
+    })?;
+    if prepared.header.name != name {
+        return Err(Refusal::Image(format!(
+            "镜像里是线 {}，不是 {name}",
+            prepared.header.name
+        )));
+    }
+    {
+        let st = Locked::new(inner);
+        let f = st.strands.get(&id).ok_or(Refusal::Denied)?;
+        st.admit_final(&[prepared.node()], &HashSet::from([id]))
+            .and_then(|()| v5::keep::check(&f.plan, &prepared.plan))
+            .map_err(Refusal::Conflict)?;
+    }
+    ticket.stage(prepared);
+    Ok(ticket)
+}
+
+impl Inner {
+    /// 可以开始换的线。还没有结果的事务里的成员先等事务结束。
+    fn next_swap(&self, skip: &HashSet<StrandId>) -> Option<StrandId> {
+        self.strands
+            .iter()
+            .find(|(id, f)| {
+                f.wants_swap()
+                    && !skip.contains(id)
+                    && !self.txns.iter().any(|t| t.members.contains(id))
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// 旧镜像已经换下，但调用结果还在宿主手里。放掉以后再解除映射。
+    pub(super) fn close_released(&mut self, force: bool) {
+        let mut i = 0;
+        while i < self.leased.len() {
+            if force || Arc::strong_count(&self.leased[i].1.lineage.lease) == 1 {
+                let (id, old) = self.leased.remove(i);
+                self.events.push(Event::Removed {
+                    id,
+                    name: old.header.name,
+                    unmapped: Some(old.lib.close()),
+                });
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// 新版本没能激活的原因，交给退回的旧版本读。
+    pub(super) fn why_inactive(&self, id: StrandId) -> String {
+        let Some(f) = self.strands.get(&id) else {
+            return "新版本在激活完成前被拆出".into();
+        };
+        if let Some(cause) = f.faulted.as_ref().or(f.cause.as_ref()) {
+            return cause.clone();
+        }
+        let missing: Vec<_> = f
+            .needs
+            .iter()
+            .filter(|n| !n.optional && self.provider_of(&n.key, id).is_none())
+            .map(|n| format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major))
+            .collect();
+        if missing.is_empty() {
+            "新版本未能激活".into()
+        } else {
+            format!("新版本缺少依赖 {}", missing.join("、"))
+        }
+    }
+}
+
+impl Strand {
+    /// 退回时要接着用的记录。
+    pub(super) fn lineage(&self) -> Lineage {
+        Lineage {
+            failure: self.swap.lock().unwrap().failure.clone(),
+            ..self.lineage.clone()
+        }
+    }
+    pub(super) fn wants_swap(&self) -> bool {
+        self.state == State::Active
+            && !self.retired
+            && self.faulted.is_none()
+            && self.swap.lock().unwrap().ready()
+    }
+}
+
+impl Runtime {
+    /// 放行一个目录：线可以换成这里面的镜像。默认不放行，可以多次调用。
+    /// 织入镜像等于运行其中的任意机器码，目录的写权限要和宿主程序一样管好。
+    pub fn allow_reweave(&mut self, dir: &Path) -> Result<(), String> {
+        if self.clock.is_virtual() {
+            return Err("offline：测试运行时不能放行换线目录".into());
+        }
+        let dir = dir
+            .canonicalize()
+            .ok()
+            .filter(|d| d.is_dir())
+            .ok_or_else(|| format!("换线目录不存在 {}", dir.display()))?;
+        let mut st = self.st();
+        if !st.strands.is_empty() {
+            return Err("换线目录须在织入前设置".into());
+        }
+        st.reweave_from.push(dir);
+        Ok(())
+    }
+
+    /// 线现在的编号。换掉自己或者退回旧版本都会改变编号，`id` 可以是它以前的任何一个编号。
+    pub fn current(&self, id: StrandId) -> Option<StrandId> {
+        let st = self.st();
+        if st.strands.contains_key(&id) {
+            return Some(id);
+        }
+        st.strands
+            .iter()
+            .find(|(_, f)| f.lineage.former.contains(&id))
+            .map(|(id, _)| *id)
+    }
+
+    /// 执行已经提交的换线请求。HTTP 请求要先做完，等它们的时候不能拿着编排锁，
+    /// 所以嵌套在其他编排操作里时留给下一次推进。
+    pub(super) fn swap_ready(&self) {
+        if !self.st().strands.values().any(Strand::wants_swap) {
+            return;
+        }
+        if self.orch.held() {
+            self.wakeups.notify();
+            return;
+        }
+        let mut skip = HashSet::new();
+        loop {
+            let Some(id) = self.st().next_swap(&skip) else {
+                return;
+            };
+            if !self.fire_own(id) || !self.swap(id) {
+                skip.insert(id);
+            }
+            self.advance(true);
+        }
+    }
+
+    /// 换线会丢掉没触发的动作，所以先执行本线的。别的激活可能一直挂起，这里不等全局静止。
+    fn fire_own(&self, id: StrandId) -> bool {
+        let _orch = self.orch.lock();
+        let free = Waker::from(self.wakeups.clone());
+        loop {
+            let (calls, sequence) = {
+                let st = self.st();
+                let Some(f) = st.strands.get(&id).filter(|f| f.wants_swap()) else {
+                    return false;
+                };
+                let Some((&sequence, _)) = f.quiet.first_key_value() else {
+                    return true;
+                };
+                if !st.txns.is_empty() {
+                    return false;
+                }
+                (f.calls.clone(), sequence)
+            };
+            let Some(_turn) = calls.enter_if_free(&free) else {
+                return false;
+            };
+            self.fire(id, sequence);
+        }
+    }
+
+    /// 重新预检，然后走普通换线的步骤。返回 false 表示这次还不能换。
+    fn swap(&self, id: StrandId) -> bool {
+        let _route = self.gateway.drain();
+        let _orch = self.orch.lock();
+        // 等 HTTP 请求做完时可能又登记了动作。
+        if !self.fire_own(id) {
+            return false;
+        }
+        let image = {
+            let st = self.st();
+            let Some(f) = st.strands.get(&id).filter(|f| f.wants_swap()) else {
+                return false;
+            };
+            let request = std::mem::take(&mut f.swap.lock().unwrap().request);
+            match request {
+                Request::Ready(image) => image,
+                _ => return false,
+            }
+        };
+        let staged = vec![Staged {
+            old: Some(id),
+            new: Some(image),
+        }];
+        let Err(msg) = self.apply(staged, HashSet::from([id]), true) else {
+            return true;
+        };
+        // 编号没变说明重新预检就没有通过，旧版本没有停过。其余情况在事务退回时记录。
+        let mut st = self.st();
+        if let Some(f) = st.strands.get(&id) {
+            f.swap.lock().unwrap().failure = Some(msg.clone());
+            let name = f.name.clone();
+            st.events.push(Event::Rewoven {
+                old: id,
+                id,
+                name,
+                error: Some(msg),
+            });
+        }
+        true
+    }
+}

@@ -11,6 +11,7 @@ use x_runtime::{Event, Runtime, State, StrandId};
 const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
 按出现顺序织入可信的 Windows x64 镜像，编号从 1 开始。操作可以和镜像交错。
   --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
+  --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
   --listen 原地址=地址     重新指定镜像的监听地址
   --rpc-export 编号.give=地址  导出 remote 接口，配合 --serve-ms
   --rpc-connect 编号.need=地址  为该依赖安装代理
@@ -25,7 +26,7 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --approve 草稿号        许可并提交指定草稿一次
   --discard 草稿号        放弃指定草稿
   --remove 编号            拆出该线，其他编号保持原样
-  --replace 编号 线.xs     事务式换线，沿用编号
+  --replace 编号 线.xs     事务式换线，沿用编号。线换掉自己以后编号也不变
 每次调用前和退出前最多等待指定的毫秒数，默认 0。退出时拆出剩余的线。";
 
 #[derive(Default)]
@@ -34,6 +35,7 @@ struct Config {
     wait: Duration,
     virtual_time: bool,
     allow: Vec<String>,
+    reweave: Vec<PathBuf>,
     bind: std::collections::BTreeMap<String, String>,
 }
 enum Action {
@@ -110,6 +112,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
             }
             Some("--allow-net") if actions.is_empty() => {
                 config.allow.push(next()?.to_string_lossy().into_owned());
+                continue;
+            }
+            Some("--allow-reweave") if actions.is_empty() => {
+                config.reweave.push(next()?.into());
                 continue;
             }
             Some("--listen") if actions.is_empty() => {
@@ -269,6 +275,9 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     for pattern in config.allow {
         rt.allow_net(&pattern)?;
     }
+    for dir in config.reweave {
+        rt.allow_reweave(&dir)?;
+    }
     let rt = std::sync::Arc::new(rt);
     let mut slots: Vec<Option<(PathBuf, StrandId)>> = Vec::new();
     let mut drafts = std::collections::BTreeMap::new();
@@ -278,18 +287,30 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     let json_mode = actions
         .iter()
         .any(|a| matches!(a, Action::ToolsJson | Action::Json(..)));
-    let mut failed = false;
+    let mut leaked = false;
+    let mut broken = std::collections::BTreeSet::new();
+    let mut rolled = Vec::new();
     let mut report = |output: &mut dyn Write| -> Result<(), String> {
         for event in rt.take_events() {
-            failed |= matches!(
-                event,
-                Event::Failed { .. }
-                    | Event::Fault { .. }
-                    | Event::Removed {
-                        unmapped: Some(false),
-                        ..
-                    }
-            );
+            match &event {
+                Event::Failed { id, .. } | Event::Fault { id, .. } => {
+                    broken.insert(*id);
+                }
+                Event::RolledBack { members } => rolled.clone_from(members),
+                // 线换掉自己没有成功，但已经退回旧版本，不算这次运行的故障。
+                // 编号没变时只是预检没通过，和前面退回的事务无关。
+                Event::Rewoven {
+                    old,
+                    id,
+                    error: Some(_),
+                    ..
+                } if old != id => broken.retain(|id| !rolled.contains(id)),
+                Event::Removed {
+                    unmapped: Some(false),
+                    ..
+                } => leaked = true,
+                _ => {}
+            }
             if json_mode {
                 writeln!(io::stderr().lock(), "{event:?}")
             } else {
@@ -299,12 +320,14 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
         }
         Ok(())
     };
+    // 线换掉自己以后编号会变，每次使用前都查现在的编号。
+    let now = |id: StrandId| rt.current(id).unwrap_or(id);
     // 编号在执行前已检查。允许消费方先到，所有操作完成后再判断剩余线的状态。
     let result = (|| {
         for action in actions {
             match action {
                 Action::Rpc(export, i, key, addr) => {
-                    let id = slots[i].as_ref().unwrap().1;
+                    let id = now(slots[i].as_ref().unwrap().1);
                     if export {
                         let security = if config.loopback {
                             x_runtime::ServerSecurity::Loopback
@@ -344,7 +367,8 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     if (servers.is_empty() && !connected)
                         || !config.bind.is_empty()
                         || slots.iter().flatten().any(|(_, id)| {
-                            rt.image_info(*id).is_some_and(|m| !m.listens.is_empty())
+                            rt.image_info(now(*id))
+                                .is_some_and(|m| !m.listens.is_empty())
                         })
                     {
                         rt.start_http(&config.bind)?;
@@ -362,14 +386,16 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     let id = rt.weave(&path)?;
                     slots.push(Some((path, id)));
                 }
-                Action::Remove(i) => rt.unweave(slots[i].take().unwrap().1),
+                Action::Remove(i) => rt.unweave(now(slots[i].take().unwrap().1)),
                 Action::Replace(i, path) => {
-                    let id = rt.reweave(slots[i].as_ref().unwrap().1, &path)?;
+                    let id = rt.reweave(now(slots[i].as_ref().unwrap().1), &path)?;
                     slots[i] = Some((path, id));
                 }
                 Action::Tools => {
                     for (i, slot) in slots.iter().enumerate() {
-                        if let Some(info) = slot.as_ref().and_then(|(_, id)| rt.image_info(*id)) {
+                        if let Some(info) =
+                            slot.as_ref().and_then(|(_, id)| rt.image_info(now(*id)))
+                        {
                             for (name, sig) in info.tools {
                                 writeln!(output, "{}.{name}{sig}", i + 1)
                                     .map_err(|e| e.to_string())?;
@@ -385,10 +411,11 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     let mut docs = vec![];
                     for (i, slot) in slots.iter().enumerate() {
                         if let Some((_, id)) = slot {
-                            if rt.image_info(*id).is_none_or(|i| i.tools.is_empty()) {
+                            let id = now(*id);
+                            if rt.image_info(id).is_none_or(|i| i.tools.is_empty()) {
                                 continue;
                             }
-                            match Tools::bind(&rt, *id) {
+                            match Tools::bind(&rt, id) {
                                 Ok(t) => docs.push(t.document().to_string()),
                                 Err(e) => eprintln!("跳过线 {} 的模型工具，{e}", i + 1),
                             }
@@ -401,7 +428,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     if !rt.run_until(wait, |rt| !rt.has_pending()) {
                         return Err(format!("调用 {}.{name} 前等待超时", i + 1));
                     }
-                    let tools = Tools::bind(&rt, slots[i].as_ref().unwrap().1)?;
+                    let tools = Tools::bind(&rt, now(slots[i].as_ref().unwrap().1))?;
                     match tools.call(&name, &input, ttl)? {
                         Response::Value(v) => writeln!(output, "{}.{name} = {v}", i + 1),
                         Response::Draft(draft) => {
@@ -431,12 +458,12 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
                 }
                 Action::Call(i, name, arg) => {
-                    let id = slots[i].as_ref().unwrap().1;
                     // v5 的 during 挂起时仍持有队列执行权。编排线程不能在这里
                     // 阻塞等自己之后才会处理的唤醒，依赖端口也可能处于这种状态。
                     if !rt.run_until(wait, |rt| !rt.has_pending()) {
                         return Err(format!("调用 {}.{name} 前等待超时", i + 1));
                     }
+                    let id = now(slots[i].as_ref().unwrap().1);
                     if rt.state(id) != Some(State::Active) {
                         return Err(format!("线 {} 尚未生效", i + 1));
                     }
@@ -450,7 +477,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
         let settled = rt.run_until(wait, |rt| !rt.has_pending());
         report(&mut output)?;
         for (path, id) in slots.iter().flatten() {
-            match rt.state(*id) {
+            match rt.state(now(*id)) {
                 Some(State::Active) => continue,
                 Some(State::Inactive) => return Err(format!("{} 仍在等待依赖", path.display())),
                 Some(State::Loading) => return Err(format!("{} 仍在等待唤醒", path.display())),
@@ -458,14 +485,14 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
             }
         }
         if !settled {
-            return Err("条件块或静止点动作仍在等待唤醒".into());
+            return Err("条件块、静止点动作或换线仍在等待".into());
         }
         Ok(())
     })();
     rt.unweave_all();
     report(&mut output)?;
     result?;
-    if failed {
+    if leaked || !broken.is_empty() {
         return Err("运行期间发生故障或镜像未能解除映射".into());
     }
     Ok(())

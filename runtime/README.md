@@ -183,7 +183,28 @@ target/debug/xhost.exe $calculator --call-json '1.parse={"s":"-2.5e-3"}' --call-
 
 宿主先停调用、等在途、撤销旧效应，再调用旧镜像的 out。快照拥有独立内存。新版本在 weave 前依次调用 in 或 migrate。快照保留到整批异步激活成功。失败时重装旧镜像，先恢复 keep，再执行旧 weave。依赖暂时离开时也保存 keep，重新激活后 var 仍按初始值重建。快照占用包含在 `live_region_bytes` 中。
 
-在同一进程用 `xhost old.xs --call 1.bump=3 --replace 1 new.xs --call 1.get=0` 可观察交接。请以事件中的 Committed 或 RolledBack 判断挂起事务的最终结果。回滚会给重新织入的旧线分配新编号。
+在同一进程用 `xhost old.xs --call 1.bump=3 --replace 1 new.xs --call 1.get=0` 可观察交接。请以事件中的 Committed 或 RolledBack 判断挂起事务的最终结果。回滚会给重新织入的旧线分配新编号，用 `Runtime::current(旧编号)` 查现在的编号。
+
+换线时不取消已经执行完的工具调用，结果照常交给调用方。结果可能指向镜像里的常量，所以宿主还拿着 `ToolOutput` 时，旧镜像已经停用但不解除映射，放掉以后的下一次 `settle` 才关闭它并报告 Removed。`unweave` 和 `unweave_all` 不等，调用前要先放掉结果。
+
+## I2 换掉自己
+
+线用 `reweave { replace self with 路径 }` 换成新镜像，规则见 [types.md](../spec/types.md) 8.6 和 [xir.md](../spec/xir.md) 7.6。宿主默认不放行。
+
+```powershell
+cargo build -p x -p x_codegen -p xhost
+target/debug/x build spec/examples/upgrade.x --out target/upgrade/next
+target/debug/xhost --allow-reweave target/upgrade/next target/upgrade/next/upgrade.Counter.xs --call 1.bump --call-json '1.upgrade_to={"path":"upgrade.Counter.xs"}' --call 1.bump
+```
+
+第二次 `bump` 由换上的镜像执行，计数经 `keep` 保留，返回 2。在 Windows PowerShell 5.1 里要把 JSON 的双引号写成 `\"`。
+
+- **放行。** `xhost --allow-reweave 目录`，可以重复。嵌入式宿主在织入前调用 `Runtime::allow_reweave`。织入镜像等于在宿主进程里运行其中的任意机器码，所以目录的写权限要和宿主程序一样管好。路径里有 `..`、反斜杠、冒号，是绝对路径，或者经链接离开目录，都按未放行处理。虚拟时钟的宿主一律不放行。
+- **登记。** `host.reweave` 当场读入镜像并完成校验、膜绑定、装配检查和 `keep` 预检，之后改动或删除文件不影响这次换线。请求记在调用的账本里，调用失败、取消，`trial` 或 `pay` 撤销时一起作废。
+- **换线。** 请求在调用成功后生效，由下一次 `settle` 或 `run_until` 执行。先触发本线已登记的 `after quiet`，再走普通换线的步骤。执行权被占用、本线所在的事务没有结果时，留到下一次推进。宿主如果只调用工具、从不推进，线就不会换。
+- **编号。** 换上新版本和退回旧版本都会得到新编号。`Runtime::current` 接受用过的任何一个编号。Agent 宿主换线后要用新编号重新执行 `Tools::bind`。xhost 的编号不变。
+- **结果。** 事件 `Rewoven` 给出旧编号、现编号和失败原因，`error` 为空表示已换成。新版本挂起时要等它激活完才有结果。退回的旧版本从织入体开始就能用 `upgrade.last_failure()` 读到原因，直到下一次登记生效或者线拆出。
+- **绑定。** 和 `Change::Replace` 一样，新版本按自己声明的膜和依赖装配，不沿用 `weave_with` 的 Plan。
 
 ## T4 宿主时钟
 
