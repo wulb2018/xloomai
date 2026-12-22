@@ -161,7 +161,7 @@ const n: U64 = id.value       // .value 取出里面的值
 |---|---|---|
 | `widen(x)` | 换成范围更大的类型，一定不丢信息；目标类型由期望的类型决定 | 目标类型 |
 | `narrow[T](x)` | 换成任意数字类型 `T`，装不下或不能精确表示时返回错误 | `Result[T, RangeErr]` |
-| `round(x: f)`、`floor`、`ceil`、`trunc` | 小数按指定方式取整，超出范围时返回错误；`[T]` 可以省略，默认由期望的类型决定，都没有就是 `I64` | `Result[T, RangeErr]` |
+| `round(x: f)`、`floor`、`ceil`、`trunc` | 小数按指定方式取整，超出范围时返回错误。`round` 是四舍五入，正好一半时远离 0：2.5 得 3，-2.5 得 -3；`[T]` 可以省略，默认由期望的类型决定，都没有就是 `I64` | `Result[T, RangeErr]` |
 | `UserId(x)` / `id.value` | 区分类型包一层 / 取出 | 见 1.2 |
 
 `widen` 允许的方向：
@@ -626,7 +626,17 @@ strand Counter @2 {
 | `contains(part: String)`、`starts_with(prefix: String)`、`ends_with(suffix: String)` | `Bool` |
 | `trim()`、`upper()`、`lower()` | `String` |
 
-**`Bytes`**：`len()` → `I64`，`is_empty()` → `Bool`。
+**`Bytes`**：不可变。`Bytes.of(items: List[U8])` 由一个个字节组成，`Bytes.join(parts: List[Bytes])` 把几段接成一段。
+
+| 方法 | 结果 |
+|---|---|
+| `len()`、`is_empty()` | `I64`、`Bool` |
+| `get(index: I64)` | `Option[U8]` |
+| `slice(start: I64, end: I64)` | `Bytes`：第 `start` 到 `end`（不含）个字节，超出范围的部分忽略。不复制内容 |
+| `find(part: Bytes)` | `Option[I64]`：第一次出现的位置；找空的一段是 0 |
+| `list()` | `List[U8]` |
+
+拼很长的结果时，先 `push` 进 `List[U8]`，最后 `Bytes.of`；在循环里 `Bytes.join` 每次都要整段复制。和文字互相转换用 `s.bytes()`、`text.decode`、`text.decode_lossy`（[std.md](std.md)）。
 
 **`Option[T]`**：`is_some()`、`is_none()` → `Bool`；`unwrap_or(default: T)` → `T`。
 

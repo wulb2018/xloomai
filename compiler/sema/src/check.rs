@@ -3428,7 +3428,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 Target::Loose
             }
-            Head::Prelude(p) if p == "Map" && name.name == "new" => Target::Prelude("Map.new".into()),
+            Head::Prelude(p) if matches!((p.as_str(), name.name.as_str()), ("Map", "new") | ("Bytes", "of" | "join")) => Target::Prelude(format!("{p}.{}", name.name)),
             Head::Prelude(p) => {
                 self.report(diag("X0330", name.pos, format!("`{p}` 上没有叫 `{}` 的函数", name.name)));
                 Target::Loose
@@ -3833,6 +3833,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                     Some(Ty::Map(k, v)) => Ty::Map(k, v),
                     _ => Ty::Map(Box::new(self.inf.fresh()), Box::new(self.inf.fresh())),
                 }
+            }
+            "Bytes.of" | "Bytes.join" => {
+                let (pname, item) = if n == "Bytes.of" { ("items", Ty::Int(IntK::U8)) } else { ("parts", Ty::Bytes) };
+                if let Some(a) = self.arg1(args, pname, &label, pos) {
+                    self.check(a, &Ty::list(item));
+                }
+                Ty::Bytes
             }
             "none" => {
                 self.report(diag("X0331", pos, "none 不用加括号"));

@@ -283,9 +283,12 @@ pub fn members(p: &Program, base: &Base, from: ModId) -> Vec<(String, Sym)> {
             }
         }
         Base::PreludeType(n) => {
-            if n == "Map" {
-                out.push(("new".into(), Sym::Prelude("Map.new".into())));
-            }
+            let names: &[&str] = match n.as_str() {
+                "Map" => &["new"],
+                "Bytes" => &["of", "join"],
+                _ => &[],
+            };
+            out.extend(names.iter().map(|x| ((*x).to_string(), Sym::Prelude(format!("{n}.{x}")))));
         }
         Base::Me(f, i) => {
             if let Some(ItemKind::Strand(s)) = items(*f).get(*i).map(|x| &x.kind) {

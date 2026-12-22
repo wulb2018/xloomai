@@ -62,7 +62,9 @@
 | `trim()`、`upper()`、`lower()` | `String` |
 | `chars()`、`bytes()` | `List[Char]`、`Bytes` |
 
-`Bytes` 只有 `len()`、`is_empty()`。替换、查找、截取在 `std.text` 里。字符串能用 `==`、`<` 比较，不能用下标取字符。
+`Bytes` 不可变，方法有 `len()`、`is_empty()`、`get(i)` → `Option[U8]`、`slice(start:, end:)` → `Bytes`（超出范围的忽略）、`find(part: Bytes)` → `Option[I64]`、`list()` → `List[U8]`。`Bytes.of(items: List[U8])`、`Bytes.join(parts: List[Bytes])` 造新的。拼很长的：先 `push` 进 `List[U8]`，最后 `Bytes.of`。
+
+字符串的替换、查找、截取在 `std.text` 里。字符串能用 `==`、`<` 比较，不能用下标取字符。
 
 ## 5　`Option[T]` 和 `Result[T, E]`
 
@@ -76,7 +78,7 @@
 |---|---|
 | `const b: I64 = widen(a)` | 换成更大的类型，一定装得下。目标类型写在变量上。`I64` 不能 `widen` 成 `F64` |
 | `narrow[U8](x)` | 换成任意数字类型，得到 `Result[U8, RangeErr]`。`I64` 换 `F64` 用 `narrow[F64](x)` |
-| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数取整，得到 `Result[I64, RangeErr]` |
+| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数取整，得到 `Result[I64, RangeErr]`。`round` 四舍五入，正好一半时远离 0 |
 
 ```x
 fn average(xs: List[I64]) -> F64 {
