@@ -89,6 +89,7 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `examples/` | Claude | 示例程序 |
 | `editors/vscode/` | Claude | VS Code 插件和语法高亮文件（I1） |
 | `skills/x-lang/` | Claude | 给大模型看的 X 语法手册，IDE 和别的编码 agent 都用这一份（I2） |
+| `ide/` | Claude | 极简 IDE（I2）。单独的 cargo 工作区，根目录的全量测试不包括它；改了它，或者改了 `x build --json`、`xhost --control`，要在 `ide/` 里另外运行 `cargo test` |
 | `docs/manual/` | Claude | 给人看的 X 语言手册 |
 | `editors/intellij/` | Linux | IntelliJ 系列的插件（I1，P2 之后做，需求单 039）；高亮文件用 `editors/vscode/` 里的那份 |
 | `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |

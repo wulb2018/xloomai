@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod apps;
 pub mod host;
+mod mic;
 pub mod model;
 pub mod process;
 pub mod settings;

@@ -1,7 +1,7 @@
 //! 大模型：发一轮，收一轮。两种接口的格式不同，在这里换成同一种。
 
 mod claude;
-mod openai;
+pub mod openai;
 
 use serde_json::Value;
 
@@ -79,14 +79,25 @@ pub struct Failure {
     pub key: bool,
 }
 
+/// 最里面的那个原因，外面几层都是库自己的说法，用户看不懂。
+fn cause(e: &dyn std::error::Error) -> String {
+    let mut e = e;
+    while let Some(inner) = e.source() {
+        e = inner;
+    }
+    let text = e.to_string();
+    let text = text.split(" (os error").next().unwrap_or_default();
+    text.trim().trim_end_matches(['。', '.']).to_string()
+}
+
 impl Failure {
-    fn new(why: impl Into<String>) -> Self {
+    pub fn new(why: impl Into<String>) -> Self {
         Self { why: why.into(), again: false, key: false }
     }
-    fn again(why: impl Into<String>) -> Self {
+    pub fn again(why: impl Into<String>) -> Self {
         Self { why: why.into(), again: true, key: false }
     }
-    fn key(why: impl Into<String>) -> Self {
+    pub fn key(why: impl Into<String>) -> Self {
         Self { why: why.into(), again: false, key: true }
     }
 }

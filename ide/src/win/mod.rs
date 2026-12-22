@@ -694,10 +694,13 @@ impl App {
                 Event::Say(text) => {
                     self.step.take();
                     let mut said = self.said.borrow_mut();
-                    if !said.is_empty() {
-                        said.push_str("\n\n");
+                    // 连着按几次语音按钮，同一句提示只留一份。
+                    if !said.ends_with(text.trim()) {
+                        if !said.is_empty() {
+                            said.push_str("\n\n");
+                        }
+                        said.push_str(text.trim());
                     }
-                    said.push_str(text.trim());
                     drop(said);
                     self.show_panel();
                 }
@@ -727,8 +730,10 @@ impl App {
             return;
         }
         SetWindowTextW(self.input.get(), wide("").as_ptr());
-        if self.mode.get() == Mode::Idle {
-            // 只留这一次的对话，窗口不会越来越长。
+        let asked = |b: &(HWND, Action)| matches!(b.1, Action::Answer(..));
+        let answer = self.buttons.borrow().iter().any(asked);
+        if self.mode.get() == Mode::Idle || answer {
+            // 只留这一次的对话，答过的问题也不留，窗口不会越来越长。
             self.said.take();
             self.set_buttons(Vec::new());
             self.show_panel();
@@ -753,7 +758,9 @@ impl App {
             }
             Some(Action::Open(url)) => open(&url),
             Some(Action::Answer(question, choice)) => {
+                self.said.take();
                 self.set_buttons(Vec::new());
+                self.show_panel();
                 (self.on)(Command::Answer(question, choice));
             }
             None => {}
@@ -853,8 +860,9 @@ unsafe extern "system" fn control_proc(control: HWND, msg: u32, w: WPARAM, l: LP
             return 0;
         }
         WM_KEYDOWN if w == VK_ESCAPE as usize => {
+            // 录音时按 Esc 是不要了，和再按一次按钮不一样。
             if app.mode.get() != Mode::Idle {
-                app.clicked(ID_MIC);
+                (app.on)(Command::Stop);
             }
             return 0;
         }
@@ -918,6 +926,10 @@ unsafe fn window_text(window: HWND) -> String {
 }
 
 unsafe fn system_is_dark() -> bool {
+    // 试深色时不用去改系统的设置。
+    if let Some(theme) = std::env::var_os("XIDE_THEME") {
+        return theme == "dark";
+    }
     let mut light = 1u32;
     let mut size = size_of::<u32>() as u32;
     RegGetValueW(

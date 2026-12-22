@@ -4,7 +4,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 use x_keys::Secret;
 
-use super::{Call, Delta, Failure, Input, Reply, Stop, Tool};
+use super::{cause, Call, Delta, Failure, Input, Reply, Stop, Tool};
 use crate::settings::Service;
 
 pub struct Chat {
@@ -29,13 +29,11 @@ pub fn client() -> Result<reqwest::Client, Failure> {
 pub fn send_failed(e: reqwest::Error) -> Failure {
     // 错误里带着网址，去掉以后才好读。
     let e = e.without_url();
-    let mut why = e.to_string();
-    let mut inner: Option<&dyn std::error::Error> = std::error::Error::source(&e);
-    while let Some(e) = inner {
-        why = format!("{why}：{e}");
-        inner = e.source();
+    if e.is_timeout() {
+        return Failure::again("等了太久，服务没有回答");
     }
-    Failure::again(format!("连接断了：{why}"))
+    let what = if e.is_connect() { "连不上服务" } else { "连接断了" };
+    Failure::again(format!("{what}（{}）", cause(&e)))
 }
 
 /// 不成功的回答换成给用户看的原因。

@@ -6,7 +6,7 @@ use anthropic::{
 };
 use x_keys::Secret;
 
-use super::{Call, Delta, Failure, Input, Reply, Stop, Tool};
+use super::{cause, Call, Delta, Failure, Input, Reply, Stop, Tool};
 use crate::settings::Service;
 
 pub struct Chat {
@@ -161,7 +161,7 @@ fn call_failed(error: CallError) -> Failure {
     match &error {
         CallError::Api(e) => api_failed(e.kind(), e.is_retryable(), e.message(), &error),
         CallError::Timeout(_) => Failure::again("大模型很久没有回应"),
-        CallError::Connection(_) => Failure::again(format!("连不上大模型：{error}")),
+        CallError::Connection(e) => Failure::again(format!("连不上大模型（{}）", cause(e))),
         _ => Failure::new(format!("大模型出错：{error}")),
     }
 }

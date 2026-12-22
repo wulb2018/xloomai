@@ -80,7 +80,7 @@ impl App {
         let good = name.len() <= 40
             && name.starts_with(|c: char| c.is_ascii_lowercase())
             && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        if good {
+        if good && !is_device(name) {
             Ok(())
         } else {
             Err("应用的名字用小写字母开头，只含小写字母、数字和下划线".into())
@@ -114,6 +114,7 @@ impl App {
                 && !p.starts_with('.')
                 && !p.ends_with('.')
                 && p.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+                && !is_device(p)
         };
         if !parts.iter().all(good) || parts.len() > 6 || path.len() > 200 {
             return Err(format!(
@@ -281,6 +282,14 @@ pub struct Image {
     pub listen: Vec<String>,
 }
 
+/// Windows 把这些名字当成设备，带后缀也一样，例如 `con.x`。
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    let port = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt"));
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || port.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+}
+
 fn lines(out: &str) -> impl Iterator<Item = Value> + '_ {
     out.lines().filter_map(|l| serde_json::from_str(l).ok())
 }
@@ -334,12 +343,12 @@ mod tests {
 
     #[test]
     fn paths_stay_inside() {
-        for good in ["x.pack", "main.x", "web/page.x", "notes.md"] {
+        for good in ["x.pack", "main.x", "web/page.x", "notes.md", "common.x", "console.x"] {
             assert!(app().path(good).is_ok(), "{good}");
         }
         for bad in [
             "", "../a.x", "/a.x", "C:/a.x", "a\\b.x", "web/../../a.x", ".git/a.x", "a.exe", "a.x ",
-            "web//a.x", "con:.x", "sub/x.pack", "a.x/",
+            "web//a.x", "con:.x", "sub/x.pack", "a.x/", "con.x", "NUL.txt", "com1/a.x",
         ] {
             assert!(app().path(bad).is_err(), "{bad}");
         }
@@ -348,7 +357,7 @@ mod tests {
     #[test]
     fn names() {
         assert!(App::check_name("todo_2").is_ok());
-        for bad in ["", "Todo", "2a", "a-b", "a/b", "..", "记账"] {
+        for bad in ["", "Todo", "2a", "a-b", "a/b", "..", "记账", "nul"] {
             assert!(App::check_name(bad).is_err(), "{bad}");
         }
     }

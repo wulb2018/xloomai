@@ -33,7 +33,7 @@ const MANUALS: [(&str, &str); 6] = [
 ];
 
 /// 用户按了停止。
-struct Stopped;
+pub struct Stopped;
 
 /// 和用户说话。正在做事时用户也可能说话，先记着，下一轮一起告诉大模型。
 pub struct Talk {
@@ -72,8 +72,13 @@ impl Talk {
         }
     }
 
+    /// 用户的下一个动作。窗口关了返回 `None`。
+    pub async fn hear(&mut self) -> Option<Command> {
+        self.hear.recv().await
+    }
+
     /// 等一件事做完，用户按停止就不等了。
-    async fn or_stop<T>(&mut self, work: impl Future<Output = T>) -> Result<T, Stopped> {
+    pub async fn or_stop<T>(&mut self, work: impl Future<Output = T>) -> Result<T, Stopped> {
         tokio::select! {
             biased;
             stopped = self.stopped() => Err(stopped),
@@ -119,6 +124,8 @@ pub struct Agent {
     host: Option<(String, Host)>,
     /// 应用的网页。
     pages: Vec<String>,
+    /// 用户现在说的这句。打开应用以后记在它名下。
+    asking: String,
 }
 
 type Outcome = Result<String, String>;
@@ -135,6 +142,7 @@ impl Default for Agent {
             app,
             host: None,
             pages: Vec::new(),
+            asking: String::new(),
         }
     }
 }
@@ -200,8 +208,9 @@ impl Agent {
         talk: &mut Talk,
         text: &str,
     ) -> Result<Result<String, Failure>, Stopped> {
-        self.remember(text);
         let mut input = vec![Input::User(self.first_words(text))];
+        self.asking = text.chars().take(500).collect();
+        self.remember();
         let mut tries = 0;
         let mut too_long = 0;
         for _ in 0..MAX_TURNS {
@@ -275,21 +284,25 @@ impl Agent {
                                 把文件拆小，一次只写一个。";
                     input.push(Input::User(text.into()));
                 }
-                Stop::Length => return Ok(Err(failed("回答总是太长"))),
-                Stop::Refused => return Ok(Err(failed("大模型不愿意做这件事，换个说法试试"))),
-                Stop::Full => return Ok(Err(failed("对话太长了，再说一次就会重新开始"))),
+                Stop::Length => return Ok(Err(Failure::new("回答总是太长"))),
+                Stop::Refused => return Ok(Err(Failure::new("大模型不愿意做这件事，换个说法试试"))),
+                Stop::Full => return Ok(Err(Failure::new("对话太长了，再说一次就会重新开始"))),
                 Stop::Other(why) => {
-                    return Ok(Err(failed(&format!("大模型意外停下（{why}），再试一次"))))
+                    return Ok(Err(Failure::new(&format!("大模型意外停下（{why}），再试一次"))))
                 }
             }
         }
-        Ok(Err(failed("来回太多次还没做好。可以把要求拆小一点，再说一次")))
+        Ok(Err(Failure::new("来回太多次还没做好。可以把要求拆小一点，再说一次")))
     }
 
-    fn remember(&mut self, text: &str) {
+    /// 记下对这个应用提过的要求，对话重新开始时告诉大模型。
+    fn remember(&mut self) {
         if let Some(app) = &self.app {
             let asked = &mut self.state.apps.entry(app.name.clone()).or_default().asked;
-            asked.push(text.chars().take(500).collect());
+            if asked.last() == Some(&self.asking) {
+                return;
+            }
+            asked.push(self.asking.clone());
             let extra = asked.len().saturating_sub(10);
             asked.drain(..extra);
         }
@@ -313,12 +326,9 @@ impl Agent {
                 let files: Vec<_> =
                     app.files().iter().map(|(p, n)| format!("{p}（{n} 字节）")).collect();
                 let asked = self.state.apps.get(&app.name).map(|m| m.asked.as_slice());
-                // 最后一条就是现在说的这句。
-                let asked = asked.and_then(|a| a.split_last()).map_or(&[][..], |(_, a)| a);
-                let asked = if asked.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n以前提过的要求：\n- {}", asked.join("\n- "))
+                let asked = match asked {
+                    None | Some([]) => String::new(),
+                    Some(asked) => format!("\n以前提过的要求：\n- {}", asked.join("\n- ")),
                 };
                 format!(
                     "正在做的应用：{}，{}\n文件：{}{asked}",
@@ -487,8 +497,9 @@ impl Agent {
         }
         let files: String = app.files().iter().map(|(p, n)| format!("{p}（{n} 字节）\n")).collect();
         self.state.current = Some(i.name.clone());
-        self.state.save()?;
         self.app = Some(app);
+        self.remember();
+        self.state.save()?;
         Ok(if i.create { format!("建好了 {}，还是空的。", i.name) } else { files })
     }
 
@@ -714,10 +725,6 @@ impl Agent {
             Err(why) => Err(why),
         })
     }
-}
-
-fn failed(why: &str) -> Failure {
-    Failure { why: why.into(), again: false, key: false }
 }
 
 /// 监听的地址换成本机能打开的网页。别的电脑也能连的返回 `None`。
@@ -973,7 +980,7 @@ fn tools() -> Vec<Tool> {
 /// 后台的主循环：一直等用户说话，窗口关了才结束。
 pub async fn serve(mut talk: Talk) {
     let mut agent = Agent::default();
-    while let Some(command) = talk.hear.recv().await {
+    while let Some(command) = talk.hear().await {
         match command {
             Command::Submit(text) => agent.handle(&mut talk, text).await,
             Command::Mic => crate::voice::listen(&mut talk).await,
