@@ -962,6 +962,10 @@ pub enum Host {
     /// `host.serve tN.键.成员, h, args, ret`。
     TestServe { target: String, key: String, member: String, handle: Value, args: Value, ret: Value, cell: Option<Value> },
     TestToolJson { handle: Value, name: Value, args: Value, ret: Value, cell: Option<Value> },
+    /// `host.draft tN.工具, h, args, ret, id`：只出草稿。`id` 处写入草稿的编号。
+    TestDraft { target: KeyRef, handle: Value, args: Value, ret: Value, id: Value, cell: Option<Value> },
+    /// `host.approve id, ret`：同意这份草稿并提交。
+    TestApprove { id: Value, ret: Value, cell: Option<Value> },
     ExpectFail { id: u64, vals: Value },
 }
 
@@ -1004,6 +1008,8 @@ impl Host {
             Host::TestTool { .. } => "host.tool",
             Host::TestServe { .. } => "host.serve",
             Host::TestToolJson { .. } => "host.tool_json",
+            Host::TestDraft { .. } => "host.draft",
+            Host::TestApprove { .. } => "host.approve",
             Host::ExpectFail { .. } => "host.expect_fail",
         }
     }
@@ -1012,7 +1018,14 @@ impl Host {
     pub fn is_test_op(&self) -> bool {
         matches!(
             self,
-            Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } | Host::ExpectFail { .. }
+            Host::TestWeave { .. }
+                | Host::TestRemove { .. }
+                | Host::TestTool { .. }
+                | Host::TestServe { .. }
+                | Host::TestToolJson { .. }
+                | Host::TestDraft { .. }
+                | Host::TestApprove { .. }
+                | Host::ExpectFail { .. }
         )
     }
 
@@ -1025,7 +1038,9 @@ impl Host {
             | Host::TestRemove { cell, .. }
             | Host::TestTool { cell, .. }
             | Host::TestServe { cell, .. }
-            | Host::TestToolJson { cell, .. } => *cell,
+            | Host::TestToolJson { cell, .. }
+            | Host::TestDraft { cell, .. }
+            | Host::TestApprove { cell, .. } => *cell,
             Host::Together { wait, .. } => wait.map(|(_, c)| c),
             Host::Replace { cell, .. } => Some(*cell),
             _ => None,
@@ -1049,6 +1064,8 @@ impl Host {
                 | Host::TestTool { .. }
                 | Host::TestServe { .. }
                 | Host::TestToolJson { .. }
+                | Host::TestDraft { .. }
+                | Host::TestApprove { .. }
         )
     }
 
@@ -1089,6 +1106,8 @@ impl Host {
                 with_cell(vec![(*handle, I64), (*args, Ptr), (*ret, Ptr)], *cell)
             }
             Host::TestToolJson { handle, name, args, ret, cell } => with_cell(vec![(*handle, I64), (*name, Ptr), (*args, Ptr), (*ret, Ptr)], *cell),
+            Host::TestDraft { handle, args, ret, id, cell, .. } => with_cell(vec![(*handle, I64), (*args, Ptr), (*ret, Ptr), (*id, Ptr)], *cell),
+            Host::TestApprove { id, ret, cell } => with_cell(vec![(*id, I64), (*ret, Ptr)], *cell),
             Host::ExpectFail { vals, .. } => vec![(*vals, Ptr)],
         }
     }
@@ -1100,6 +1119,7 @@ impl Host {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Alloc { .. } => &[Ptr],
             Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } | Host::FieldWait { .. } => &[I32],
             Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } => &[I32],
+            Host::TestDraft { .. } | Host::TestApprove { .. } => &[I32],
             Host::TrialUndo { cell: Some(_), .. } => &[I32],
             Host::Reweave { .. } | Host::ReweaveError { .. } | Host::Replace { .. } => &[I32],
             Host::Trial | Host::Together { .. } | Host::Now | Host::Mono => &[I64],
@@ -1123,6 +1143,8 @@ impl Host {
                 | Host::TestTool { .. }
                 | Host::TestServe { .. }
                 | Host::TestToolJson { .. }
+                | Host::TestDraft { .. }
+                | Host::TestApprove { .. }
         )
     }
 }
@@ -1195,6 +1217,16 @@ impl Host {
             }
             Host::TestToolJson { handle, name, args, ret, cell } => {
                 let mut v = vec![handle, name, args, ret];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::TestDraft { handle, args, ret, id, cell, .. } => {
+                let mut v = vec![handle, args, ret, id];
+                v.extend(cell.as_mut());
+                v
+            }
+            Host::TestApprove { id, ret, cell } => {
+                let mut v = vec![id, ret];
                 v.extend(cell.as_mut());
                 v
             }

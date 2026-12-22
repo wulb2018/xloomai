@@ -3469,12 +3469,10 @@ impl<'c, 'w> Fx<'c, 'w> {
                 match self.strand_part(id, n) {
                     Some(Part::Tool(file, tool)) => {
                         let mut sig = self.tool_sig(file, tool);
-                        if matches!(self.zonk(&sig.ret), Ty::Preview(_)) {
-                            self.report(
-                                diag("X0472", name.pos, format!("工具 `{n}` 返回草稿（Preview），测试里还不能调用"))
-                                    .hint("草稿和许可的辅助函数随 T5 一起做（testing.md 第 9 节）"),
-                            );
-                            return Target::Loose;
+                        // 只出草稿，得到 `testing.Draft[T]`（testing.md 3.3）。
+                        if let Ty::Preview(t) = self.zonk(&sig.ret) {
+                            let Some(&m) = self.cx.w.std_mods.get("testing") else { return Target::Loose };
+                            sig.ret = Ty::Adt(TypeId { m, name: "Draft".into() }, vec![*t]);
                         }
                         sig.label = format!("工具 `{n}`");
                         return Target::Sig { sig, recv: None, who: Callee::Tool { strand: id.clone(), name: n.to_string() } };

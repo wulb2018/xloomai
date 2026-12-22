@@ -1,7 +1,7 @@
 //! 测试单元（spec/xir.md 第 14 节、testing.md 第 7 节）：每个有测试文件的模块一个 `unit "模块.tests" test`。
 //!
 //! 每个 `test` 块编译成一个 `step call` 函数（strand.rs 的 `lower_test`）。测试里的 `weave`、用句柄调用工具、
-//! `h.键.成员(...)`、`std.testing` 的 `call_raw`、`remove`，以及 `expect` 不成立，降级成测试用的宿主操作（14.2）。
+//! `h.键.成员(...)`、`std.testing` 的 `call_raw`、`approve_raw`、`remove`，以及 `expect` 不成立，降级成测试用的宿主操作（14.2）。
 //! 用到的线、工具、`give` 键边降级边记下，最后写成单元头部的 `target` 块。
 
 use std::collections::BTreeMap;
@@ -15,6 +15,7 @@ use x_xir::{Host, KeyRef, MType, Op, Term, Value};
 
 use crate::body::{Fl, Val, V};
 use crate::cx::Cx;
+use crate::layout::Shape;
 
 /// 测试单元的头部：降级测试时一边降级一边收集（14.1）。
 #[derive(Default)]
@@ -153,7 +154,8 @@ impl Fl<'_, '_, '_, '_> {
         V::fresh(Val::S(h))
     }
 
-    /// `h.工具(参数)`：参数记录同工具的入口（xir.md 8.2），`host.tool`。
+    /// `h.工具(参数)`：参数记录同工具的入口（xir.md 8.2），`host.tool`。返回 `Preview` 的工具只出草稿，
+    /// `host.draft`，结果是 `testing.Draft[T]`。
     pub fn call_tool(&mut self, e: &Expr, callee: &Expr, strand: &TypeId, name: &str, args: &[Arg], ty: &Ty) -> V {
         if let Some(v) = self.not_test(e, "用句柄调用工具", ty) {
             return v;
@@ -161,19 +163,42 @@ impl Fl<'_, '_, '_, '_> {
         let ExprKind::Field { base, .. } = &callee.kind else { return self.dummy(ty) };
         let Some((t, sig)) = self.cx.target_tool(strand, name) else { return self.dummy(ty) };
         let Val::S(h) = self.expr(base).v else { return self.dummy(ty) };
+        let draft = matches!(sig.ret, Ty::Preview(_));
         let (size, align, offs) = self.arg_record(&sig.params);
-        let rec = self.b.slot(size.max(1), align);
+        // 提交草稿时宿主还要用参数记录，所以放在测试的临时主人名下，里面可以改的部分另做一份。
+        let rec = if draft {
+            let o = self.b.host1(Host::OwnerCall);
+            self.b.alloc(o, size.max(1), align)
+        } else {
+            self.b.slot(size.max(1), align)
+        };
         for (i, (_, pt)) in sig.params.iter().enumerate() {
             let v = match crate::expr::arg_for(args, &sig.params, i) {
                 Some(a) => self.expr_to(a, pt),
                 None => self.dummy(pt),
             };
+            let v = if draft { self.owned(v, pt) } else { v.v };
             let a = self.b.padd(rec, offs[i] as i64);
-            self.store_val(a, v.v, pt);
+            self.store_val(a, v, pt);
         }
         let ri = self.cx.tys.info(&sig.ret);
         let ret = if ri.size() == 0 { self.b.null() } else { self.b.slot(ri.size(), ri.align()) };
         let target = KeyRef { key: t, name: name.to_string(), pos: x_xir::Pos::default() };
+        if draft {
+            let id = self.b.slot(8, 8);
+            self.test_wait(|cell| Host::TestDraft { target, handle: h, args: rec, ret, id, cell });
+            let v = self.load_val(ret, &sig.ret);
+            let v = self.owned(V { v, place: true, fresh: false }, &sig.ret);
+            let n = self.b.load(MType::I64, id, 0);
+            let di = self.cx.tys.info(ty);
+            let Shape::Record(fs) = &di.shape else { return self.dummy(ty) };
+            let (value, number) = (fs[0].off as i64, fs[1].off as i64);
+            let d = self.b.slot(di.size(), di.align());
+            let a = self.b.padd(d, value);
+            self.store_val(a, v, &sig.ret);
+            self.b.store(n, d, number);
+            return V::fresh(Val::M(d));
+        }
         self.test_wait(|cell| Host::TestTool { target, handle: h, args: rec, ret, cell });
         let v = self.load_val(ret, &sig.ret);
         let v = if self.cx.tys.has_heap(&sig.ret) { self.clone_val(v, &sig.ret) } else { v };
@@ -215,7 +240,8 @@ impl Fl<'_, '_, '_, '_> {
         V::fresh(v)
     }
 
-    /// `std.testing` 的原生函数（std/x/testing.x）：`remove` 是 `host.remove`，`call_raw` 是 `host.tool_json`。
+    /// `std.testing` 的原生函数（std/x/testing.x）：`remove` 是 `host.remove`，`call_raw` 是 `host.tool_json`，
+    /// `approve_raw` 是 `host.approve`。
     pub fn testing_native(&mut self, e_pos: x_syntax::ast::Pos, fname: &str, vals: Vec<V>, ty: &Ty) -> V {
         if self.cx.tc.is_none() {
             return self.unsupported(e_pos, "`std.testing` 只能用在测试里", ty);
@@ -233,6 +259,12 @@ impl Fl<'_, '_, '_, '_> {
                 // { status: I64 @0, text: String @8 }（xir.md 14.2）。
                 let ret = self.b.slot(24, 8);
                 self.test_wait(|cell| Host::TestToolJson { handle, name, args, ret, cell });
+                V::fresh(Val::M(ret))
+            }
+            ("approve_raw", [id]) => {
+                let Val::S(id) = id.v else { return self.dummy(ty) };
+                let ret = self.b.slot(24, 8);
+                self.test_wait(|cell| Host::TestApprove { id, ret, cell });
                 V::fresh(Val::M(ret))
             }
             _ => self.unsupported(e_pos, &format!("`testing.{fname}`"), ty),

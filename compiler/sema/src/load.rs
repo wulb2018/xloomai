@@ -244,18 +244,39 @@ impl World {
                 None => Vec::new(),
             };
             for name in wanted {
-                if self.std_mods.contains_key(&name) {
-                    continue;
+                if !self.std_mods.contains_key(&name) {
+                    self.add_std(&name);
                 }
-                let Some(src) = crate::stdlib::source(&name) else { continue };
-                let m = self.modules.len();
-                self.modules.push(Module { name: format!("std.{name}"), pkg: None, files: Vec::new() });
-                let f = self.add_source(crate::stdlib::path(&name), format!("std/{name}.x"), Ok(src.to_string()), m);
-                self.modules[m].files.push(f);
-                self.std_mods.insert(name, m);
             }
             i += 1;
+            // 测试里调用返回草稿的工具，得到的是 `testing.Draft`，没写 `use` 也要读入（testing.md 3.3）。
+            if i == self.files.len() && !self.std_mods.contains_key("testing") && self.tests_drafts() {
+                self.add_std("testing");
+            }
         }
+    }
+
+    /// 有测试，也有返回 `Preview` 的工具。
+    fn tests_drafts(&self) -> bool {
+        use ast::{ItemKind, MemberKind};
+        fn items(f: &SrcFile) -> impl Iterator<Item = &ItemKind> {
+            f.ast.iter().flat_map(|a| &a.items).map(|i| &i.kind)
+        }
+        let preview = |t: &ast::Type| t.terms.iter().any(|t| t.path.last().is_some_and(|p| p.name == "Preview"));
+        let drafts = |i: &ItemKind| match i {
+            ItemKind::Strand(s) => s.members.iter().any(|m| matches!(&m.kind, MemberKind::Tool(t) if t.ret.as_ref().is_some_and(preview))),
+            _ => false,
+        };
+        self.files.iter().any(|f| f.test && items(f).any(|i| matches!(i, ItemKind::Test(_)))) && self.files.iter().any(|f| items(f).any(drafts))
+    }
+
+    fn add_std(&mut self, name: &str) {
+        let Some(src) = crate::stdlib::source(name) else { return };
+        let m = self.modules.len();
+        self.modules.push(Module { name: format!("std.{name}"), pkg: None, files: Vec::new() });
+        let f = self.add_source(crate::stdlib::path(name), format!("std/{name}.x"), Ok(src.to_string()), m);
+        self.modules[m].files.push(f);
+        self.std_mods.insert(name.to_string(), m);
     }
 
     /// 这个模块是不是标准库里用 X 写的模块。

@@ -367,7 +367,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
     let mut together_calls: Vec<(FileId, Pos, FnKey)> = Vec::new();
     let mut together_weaves: Vec<(FileId, Pos)> = Vec::new();
     let mut held_sites: Vec<(FileId, Pos, &'static str, Option<FnKey>)> = Vec::new();
-    // `std.testing` 的 `call_raw`、`remove` 是测试用的宿主操作（xir.md 14.2），会等待。
+    // `std.testing` 的 `call_raw`、`approve_raw`、`remove` 是测试用的宿主操作（xir.md 14.2），会等待。
     let testing = w.std_mods.get("testing").copied();
     let mut waiting_natives = Vec::new();
     let mut testing_remove = None;
@@ -382,7 +382,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
                     sc.block(&fd.body);
                     if fd.native && testing == Some(w.files[f].module) && fd.owner.is_none() {
                         match fd.sig.name.name.as_str() {
-                            "call_raw" => waiting_natives.push(FnKey::Item { file: f, item: i }),
+                            "call_raw" | "approve_raw" => waiting_natives.push(FnKey::Item { file: f, item: i }),
                             "remove" => {
                                 waiting_natives.push(FnKey::Item { file: f, item: i });
                                 testing_remove = Some(FnKey::Item { file: f, item: i });
