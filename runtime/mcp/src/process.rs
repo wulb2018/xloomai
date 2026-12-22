@@ -1,0 +1,276 @@
+//! 启动别人的程序，用完以后连同它启动的程序一起结束。
+
+use std::{
+    ffi::OsStr,
+    path::PathBuf,
+    process::{Child, Command, ExitStatus, Stdio},
+};
+
+/// 别人的程序只看得到运行需要的环境变量。IDE 自己的（可能有 key）不给它，要给什么由用户写在设置里。
+const PASS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    // Windows
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "USERNAME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "CommonProgramFiles",
+    "PUBLIC",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    // 联网时跟着用户的代理和证书走
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
+pub fn command(name: &str, args: &[String], env: &[(String, String)]) -> Result<Command, String> {
+    let path = env
+        .iter()
+        .find(|(k, _)| k == "PATH" || cfg!(windows) && k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.into())
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let mut c = Command::new(find(name, &path).ok_or_else(|| missing(name))?);
+    c.args(args).env_clear();
+    for key in PASS {
+        if let Some(value) = std::env::var_os(key) {
+            c.env(key, value);
+        }
+    }
+    // Linux 上代理的变量习惯写成小写。Windows 不分大小写。
+    if !cfg!(windows) {
+        for key in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
+            if let Some(value) = std::env::var_os(key) {
+                c.env(key, value);
+            }
+        }
+    }
+    c.envs(env.iter().map(|(k, v)| (k, v)));
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    Ok(c)
+}
+
+fn missing(name: &str) -> String {
+    let short = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let hint = match short.trim_end_matches(".exe").trim_end_matches(".cmd") {
+        "npx" | "node" | "npm" => "。要先安装 Node.js",
+        "uvx" | "uv" => "。要先安装 uv",
+        "python" | "python3" => "。要先安装 Python",
+        "docker" => "。要先安装 Docker",
+        _ => "，它可能还没有安装，或者不在 PATH 里",
+    };
+    format!("找不到程序 {name}{hint}")
+}
+
+pub fn failed(name: &str, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => missing(name),
+        std::io::ErrorKind::InvalidInput => format!("启动不了 {name}：参数里有不能传给它的字符"),
+        _ => format!("启动不了 {name}：{e}"),
+    }
+}
+
+/// `npx` 这样的命令在 Windows 上其实是 `npx.cmd`，系统自己只会找 `.exe`。
+#[cfg(windows)]
+fn find(name: &str, path: &OsStr) -> Option<PathBuf> {
+    let kinds = ["com", "exe", "bat", "cmd"];
+    let look = |base: PathBuf| {
+        let known = base
+            .extension()
+            .is_some_and(|e| kinds.iter().any(|k| e.eq_ignore_ascii_case(k)));
+        if known && base.is_file() {
+            return Some(base);
+        }
+        kinds.iter().find_map(|k| {
+            let mut full = base.clone().into_os_string();
+            full.push(".");
+            full.push(k);
+            Some(PathBuf::from(full)).filter(|p| p.is_file())
+        })
+    };
+    if name.contains(['/', '\\']) {
+        return look(name.into());
+    }
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .find_map(|d| look(d.join(name)))
+}
+
+#[cfg(not(windows))]
+fn find(name: &str, _: &OsStr) -> Option<PathBuf> {
+    Some(name.into())
+}
+
+/// 程序写出来的文字。Windows 上有些程序（例如 cmd）不用 UTF-8，用系统的编码。
+pub fn text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.into(),
+        Err(_) => local(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+#[cfg(windows)]
+fn local(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_OEMCP};
+    let mut wide = vec![0u16; bytes.len()];
+    // SAFETY: 两段内存的长度都如实给出，结果不会比字节数更多。
+    let n = unsafe {
+        MultiByteToWideChar(
+            CP_OEMCP,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            wide.as_mut_ptr(),
+            wide.len() as i32,
+        )
+    };
+    (n > 0).then(|| String::from_utf16_lossy(&wide[..n as usize]))
+}
+
+#[cfg(not(windows))]
+fn local(_: &[u8]) -> Option<String> {
+    None
+}
+
+/// 一个程序和它启动的所有程序。IDE 意外退出时也跟着结束。
+#[cfg(windows)]
+pub struct Tree(windows_sys::Win32::Foundation::HANDLE);
+
+// SAFETY: 句柄可以在任何线程上使用。
+#[cfg(windows)]
+unsafe impl Send for Tree {}
+
+#[cfg(windows)]
+impl Tree {
+    pub fn prepare(c: &mut Command) {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+
+    pub fn adopt(child: &Child) -> std::io::Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        // SAFETY: 句柄由本进程持有，info 的类型和长度与查询的种类一致。
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let tree = Self(job);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = size_of_val(&info) as u32;
+            if SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size,
+            ) == 0
+                || AssignProcessToJobObject(job, child.as_raw_handle()) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(tree)
+        }
+    }
+
+    pub fn kill(&self) {
+        // SAFETY: 句柄在丢弃以前有效。
+        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+
+    /// 结束了没有。结束时把它留下的程序也结束。
+    pub fn settle(&self, child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
+        let status = child.try_wait()?;
+        if status.is_some() {
+            self.kill();
+        }
+        Ok(status)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Tree {
+    fn drop(&mut self) {
+        // SAFETY: 句柄只在这里关一次。
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub struct Tree(libc::pid_t);
+
+#[cfg(target_os = "linux")]
+impl Tree {
+    /// 调用 `spawn` 的线程要一直活到程序结束：那个线程一结束，系统就会结束程序。
+    pub fn prepare(c: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+        // SAFETY: prctl 可以在 fork 之后、exec 之前调用。
+        unsafe {
+            c.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
+    }
+
+    pub fn adopt(child: &Child) -> std::io::Result<Self> {
+        Ok(Self(child.id() as _))
+    }
+
+    pub fn kill(&self) {
+        // SAFETY: 组长还没有回收，所以这个编号不会是别人的。
+        unsafe { libc::killpg(self.0, libc::SIGKILL) };
+    }
+
+    /// 结束了没有。先结束组里剩下的，再回收组长。
+    pub fn settle(&self, child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
+        // SAFETY: info 在调用期间有效，WNOWAIT 不回收。
+        let exited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            if libc::waitid(libc::P_PID, self.0 as _, &mut info, how) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            info.si_pid() != 0
+        };
+        if !exited {
+            return Ok(None);
+        }
+        self.kill();
+        child.wait().map(Some)
+    }
+}

@@ -1490,6 +1490,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_mcp"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "native-tls",
+ "serde_json",
+ "url",
+ "windows-sys",
+]
+
+[[package]]
 name = "x_membrane"
 version = "0.1.0"
 
@@ -1559,6 +1571,13 @@ version = "0.1.0"
 dependencies = [
  "x_pack",
  "x_syntax",
+]
+
+[[package]]
+name = "x_shell"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]
