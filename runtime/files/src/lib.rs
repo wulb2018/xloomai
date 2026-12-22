@@ -236,6 +236,13 @@ impl Folder {
         &self.root
     }
 
+    /// 完整路径 `place` 是不是它自己或者里面的一个文件夹，是的话返回真正的位置。
+    pub fn holds(&self, place: &str) -> Option<PathBuf> {
+        let real = Path::new(place).canonicalize().ok()?;
+        let inside = real.starts_with(&self.root) && real.is_dir();
+        inside.then(|| system::shown(&real).into())
+    }
+
     /// `own` 是宿主自己的文件夹和文件，在放行的文件夹里也不给，要写已经解析过链接的位置。
     pub fn perform(&self, request: Request, own: &[PathBuf]) -> Result<Answer, Error> {
         let own: Vec<Vec<&str>> = own

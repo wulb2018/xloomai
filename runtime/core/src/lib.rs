@@ -19,6 +19,7 @@
 )))]
 compile_error!("x_runtime 目前只支持 Windows x64 MSVC 和 Linux x86_64 glibc");
 
+mod child;
 pub mod desk;
 pub mod guard;
 pub mod iface;
@@ -27,6 +28,7 @@ mod linux;
 pub mod loader;
 pub mod mapper;
 mod plan;
+mod program;
 pub mod project;
 pub mod region;
 pub mod runtime;
@@ -47,7 +49,7 @@ pub use loader::LoaderKind;
 pub use plan::{Context, Plan, Provider};
 pub use project::Project;
 pub use runtime::manage::{Approval, Replacement, Upgrade};
-pub use runtime::v5::{ImageInfo, Listening, StoredDraft, ToolOutput};
+pub use runtime::v5::{Allow, ImageInfo, Listening, StoredDraft, ToolOutput};
 pub use runtime::{Catalog, Change, Event, Health, Runtime, State, StrandId};
 pub use tools::{CallError, ToolRef};
 pub use x_execution::{

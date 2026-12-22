@@ -20,6 +20,7 @@ pub(super) mod project;
 pub(crate) mod remote;
 pub mod testing;
 mod tools;
+pub use allowed::Allow;
 use memory::{copy_out, text, Heap};
 pub use metadata::ImageInfo;
 pub(crate) use metadata::Metadata;
