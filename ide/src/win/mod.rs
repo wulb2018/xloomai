@@ -261,10 +261,12 @@ pub fn run(
             on,
         };
         APP.set(&app);
+        // 从软件里弹出来的，写软件的名字，免得以为是另一个程序。
+        let title = if inside { window_text(owner) } else { "X".into() };
         let window = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide("X").as_ptr(),
+            wide(&title).as_ptr(),
             WS_CAPTION
                 | WS_SYSMENU
                 | WS_CLIPCHILDREN
@@ -1184,10 +1186,14 @@ unsafe fn window_text(window: HWND) -> String {
     String::from_utf16_lossy(&text[..n as usize])
 }
 
+/// 试深色时不用去改系统的设置。
+fn given_theme() -> Option<bool> {
+    std::env::var_os("XIDE_THEME").map(|t| t == "dark")
+}
+
 unsafe fn system_is_dark() -> bool {
-    // 试深色时不用去改系统的设置。
-    if let Some(theme) = std::env::var_os("XIDE_THEME") {
-        return theme == "dark";
+    if let Some(dark) = given_theme() {
+        return dark;
     }
     let mut light = 1u32;
     let mut size = size_of::<u32>() as u32;

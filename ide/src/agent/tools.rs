@@ -57,6 +57,7 @@ inputs! {
     Background { strand: String, tool: String }
     Run { #[serde(default)] keys: Vec<KeyWanted>, #[serde(default)] background: Vec<Background> }
     CallTool { strand: String, tool: String, #[serde(default = "no_args")] args: Value }
+    LookAt { #[serde(default)] dark: bool }
     TryUi { code: String }
     Deliver { said: String }
     Restore { version: u32 }
@@ -231,7 +232,11 @@ pub(super) fn tools() -> Vec<Tool> {
                 &[],
             ),
         ),
-        tool("look", "看试运行的界面现在是什么样，得到一张截图。", nothing()),
+        tool(
+            "look",
+            "看试运行的界面现在是什么样，得到一张截图。",
+            object(json!({"dark": {"type": "boolean", "description": "true 时看系统是深色时的样子"}}), &[]),
+        ),
         tool(
             "try_ui",
             "在试运行的界面里操作，像用户一样点和输入，返回做完以后界面上的文字和脚本错误。\

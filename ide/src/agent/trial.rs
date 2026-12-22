@@ -163,7 +163,7 @@ impl Agent {
         self.pages.problems(Which::Trial);
     }
 
-    pub(super) async fn look(&mut self, talk: &mut Talk) -> Result<Outcome, Stopped> {
+    pub(super) async fn look(&mut self, talk: &mut Talk, i: LookAt) -> Result<Outcome, Stopped> {
         if self.trial.is_none() {
             return Ok(Err("没有在试运行，先用 run".into()));
         }
@@ -172,10 +172,23 @@ impl Agent {
             return Ok(Err("你用的模型不会看图。用 try_ui 读界面上的文字和元素的位置、大小、颜色来检查".into()));
         }
         talk.step("正在看界面的样子");
-        Ok(match talk.or_stop(self.pages.shot(Which::Trial)).await? {
+        let pages = self.pages.clone();
+        let shot = async {
+            if i.dark {
+                pages.shade(Which::Trial, Some(true)).await?;
+                sleep(Duration::from_millis(300)).await;
+            }
+            let data = pages.shot(Which::Trial).await;
+            if i.dark {
+                pages.shade(Which::Trial, None).await?;
+            }
+            data
+        };
+        Ok(match talk.or_stop(shot).await? {
             Ok(data) => {
                 self.steps.looked = true;
-                self.show("试运行的界面现在是这样：".into(), data);
+                let when = if i.dark { "系统是深色时，" } else { "" };
+                self.show(format!("{when}试运行的界面现在是这样："), data);
                 Ok("截图在后面。".into())
             }
             Err(why) => Err(why),

@@ -668,8 +668,8 @@ impl Agent {
                 return self.launch(talk, i).await;
             }
             "look" => {
-                let _ = input!(Nothing);
-                return self.look(talk).await;
+                let i = input!(LookAt);
+                return self.look(talk, i).await;
             }
             "try_ui" => {
                 let i = input!(TryUi);
@@ -1140,6 +1140,25 @@ mod tests {
         let s = system();
         assert!(!s.contains("description:"));
         assert!(s.contains("# 写 X 代码"));
+    }
+
+    /// 提示词里的例子会被照着写，自己先要合规矩，提到的工具也要真的有。
+    #[test]
+    fn prompt_keeps_its_own_rules() {
+        let prompt = include_str!("../prompt.md");
+        for (kind, file) in [("html", "ui/index.html"), ("js", "ui/main.js")] {
+            let start = format!("```{kind}\n");
+            let mut code = prompt.split(&start).skip(1).peekable();
+            assert!(code.peek().is_some());
+            for part in code {
+                let part = part.split("```").next().unwrap();
+                assert_eq!(crate::site::check(file, part), Vec::<String>::new());
+            }
+        }
+        let names: Vec<_> = tools().iter().map(|t| t.name).collect();
+        for name in ["open_app", "propose_plan", "call_tool", "deliver", "helpers", "save_skill", "schedule"] {
+            assert!(names.contains(&name) && prompt.contains(&format!("`{name}`")), "{name}");
+        }
     }
 
     #[test]

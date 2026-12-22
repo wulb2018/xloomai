@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler,
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CapturePreviewCompletedHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, Microsoft::Web::WebView2::Win32::*,
@@ -76,6 +77,7 @@ enum Ask {
     Visit(String, Reply<()>),
     Script(Which, String, Reply<Value>),
     Shot(Which, Reply<Vec<u8>>),
+    Shade(Which, Option<bool>, Reply<()>),
     Post(Which, Value),
     Close(Which),
     Confirm(String, Reply<bool>),
@@ -127,6 +129,11 @@ impl Pages {
     /// 截图，PNG。
     pub async fn shot(&self, which: Which) -> Result<Vec<u8>, String> {
         self.ask(20, |to| Ask::Shot(which, to)).await
+    }
+
+    /// 让这个页面以为系统是深色或者浅色的，空着是照系统的来。只影响它自己。
+    pub async fn shade(&self, which: Which, dark: Option<bool>) -> Result<(), String> {
+        self.ask(20, |to| Ask::Shade(which, dark, to)).await
     }
 
     /// 给页面发一条消息。
@@ -396,6 +403,15 @@ unsafe fn handle(ask: Ask) {
             }));
             let _ = web.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &handler);
         }
+        Ask::Shade(which, dark, to) => {
+            let Some((_, _, web, ..)) = view(which) else {
+                let _ = to.send(Err("界面还没有打开".into()));
+                return;
+            };
+            shade(&web, dark, move |e| {
+                let _ = to.send(e.map_err(|e| failed("换不了深浅色", e)));
+            });
+        }
         Ask::Post(which, message) => {
             if let Some((_, _, web, ..)) = view(which) {
                 let _ = web.PostWebMessageAsJson(&HSTRING::from(message.to_string()));
@@ -417,6 +433,28 @@ unsafe fn handle(ask: Ask) {
             let _ = to.send(Ok(answer == IDYES));
         }
     }
+}
+
+/// 整个环境共用一份深浅色设置，改那一份会让用户正看着的窗口跟着闪，所以只在这个页面里假装。
+unsafe fn shade(
+    web: &ICoreWebView2,
+    dark: Option<bool>,
+    then: impl FnOnce(windows::core::Result<()>) + 'static,
+) {
+    let value = match dark.or_else(super::given_theme) {
+        Some(true) => "dark",
+        Some(false) => "light",
+        None => "",
+    };
+    let what = json!({"features": [{"name": "prefers-color-scheme", "value": value}]});
+    let _ = web.CallDevToolsProtocolMethod(
+        &HSTRING::from("Emulation.setEmulatedMedia"),
+        &HSTRING::from(what.to_string()),
+        &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |e, _| {
+            then(e);
+            Ok(())
+        })),
+    );
 }
 
 fn done(loading: &RefCell<Option<Reply<()>>>, result: Result<(), String>) {
@@ -588,6 +626,9 @@ unsafe fn set_up(
     let mut token = 0;
     let mine = which != Which::Web;
 
+    if mine && super::given_theme().is_some() {
+        shade(&web, None, |_| ());
+    }
     if mine {
         let mut first = include_str!("bridge.js").to_string();
         if which == Which::Trial {

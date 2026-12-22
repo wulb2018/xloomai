@@ -92,7 +92,7 @@ fn change() -> Vec<Turn> {
     vec![
         ("", vec![("edit_file", json!({"path": "ui/index.html", "old": "第一版", "new": "第二版"}))]),
         ("", vec![("test", json!({})), ("run", json!({}))]),
-        ("", vec![("try_ui", json!({"code": "await ui.click('加一')"})), ("look", json!({}))]),
+        ("", vec![("try_ui", json!({"code": "await ui.click('加一')"})), ("look", json!({"dark": true}))]),
         ("", vec![("deliver", json!({"said": "改好了。"}))]),
     ]
 }
