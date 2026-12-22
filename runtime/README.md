@@ -58,7 +58,7 @@ cargo build -p x -p xhost
 ## ABI 与宿主约定
 
 - `.xs` 是 PE32+ x86-64 DLL 镜像。默认映射器要求节按 4 KiB 对齐，无导入、TLS 和 DllMain，拒绝同时可写可执行的节。Rust 参考镜像用 `cdylib`、`#![no_std]`、`panic = "abort"` 及 MSVC 的 `/NOENTRY /NODEFAULTLIB` 构建。
-- 唯一的 X 入口是 `extern "C" fn x_strand_v0() -> *const StrandDesc`。宿主检查 `abi_version == 4`。Rust 链接器还可能导出内存函数等支撑符号。所有静态描述表和 UTF-8 字符串都须位于镜像内。
+- 唯一的 X 入口是 `extern "win64" fn x_strand_v0() -> *const StrandDesc`。宿主检查 `abi_version == 4`。Rust 链接器还可能导出内存函数等支撑符号。所有静态描述表和 UTF-8 字符串都须位于镜像内。
 - `needs`、`gives` 由键和接口描述组成。可选依赖的键以 `?` 结尾，调用 `get` 时省略后缀。接口名、主版本、字段顺序、规范类型文本、偏移和大小共同决定前缀指纹。提供方可以在尾部追加字段。
 - 激活帧按声明的大小分配并清零，非空帧的对齐须为不超过 4096 的 2 的幂。每步返回 DONE、YIELD、PENDING 或错误码。HostApi 的 ctx 只在本线程当前步骤内有效。异步事件源可保留 wake 函数和本次激活的令牌。
 - `Runtime::weave` 成功返回线编号，生效与否用 `state` 查询。用 `unweave` 拆一根线，用 `unweave_all` 整体拆出。单根换线用 `reweave`，成组变更用 `transaction`。异步事务以 Committed 或 RolledBack 事件为准。回滚会重新织入旧镜像，旧的可变状态不保留。

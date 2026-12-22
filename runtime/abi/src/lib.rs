@@ -7,6 +7,8 @@
 //! - v4 的交互通过 [`HostApi`]，v5 通过 [`v5::Host`]。操作包括取依赖、提供依赖、分配内存、登记效应、登记工具。
 //! - 线不持有带析构的全局状态；内存一律向宿主的内存区申请，卸载时整块回收。
 //! - 唯一入口 `x_strand_v0` 返回以 [`StrandDesc`] 开头的静态描述符。调用前须读取版本。
+//! - 线和宿主之间的函数指针一律写 `extern "win64"`。`.xs` 的机器码在所有系统上都用 Win64 调用约定，
+//!   `extern "C"` 只在 Windows 上与它相同。
 //!
 //! 本 crate 是 no_std 的：线镜像不链接任何运行库。
 
@@ -95,9 +97,9 @@ impl XStr {
 }
 
 /// 逆操作：卸载时由运行时按 LIFO 调用。
-pub type InverseFn = extern "C" fn(data: *mut c_void);
+pub type InverseFn = extern "win64" fn(data: *mut c_void);
 /// 工具入口：R1 的工具签名先固定为 i64 -> i64。
-pub type ToolFn = extern "C" fn(data: *mut c_void, arg: i64) -> i64;
+pub type ToolFn = extern "win64" fn(data: *mut c_void, arg: i64) -> i64;
 
 /// 草稿函数的输出：宿主提供缓冲区，线把预览结果写进去，并报告它依据的目标修订号。
 #[repr(C)]
@@ -110,10 +112,11 @@ pub struct DraftOut {
 }
 
 /// 出草稿：只读目标、只写宿主给的缓冲区，不得有任何对外效应（X 编译器会强制这一点）。
-pub type DraftFn = extern "C" fn(data: *mut c_void, arg: i64, out: *mut DraftOut) -> i32;
+pub type DraftFn = extern "win64" fn(data: *mut c_void, arg: i64, out: *mut DraftOut) -> i32;
 /// 提交：把宿主保存的那份草稿原样应用到目标上，目标修订号不等于 `basis` 就返回 [`ERR_CONFLICT`]。
 /// 成功时返回目标的新修订号（≥ 0）。
-pub type ApplyFn = extern "C" fn(data: *mut c_void, basis: u64, buf: *const u8, len: usize) -> i64;
+pub type ApplyFn =
+    extern "win64" fn(data: *mut c_void, basis: u64, buf: *const u8, len: usize) -> i64;
 
 /// 宿主在一次激活期间交给线的能力表（论文里的隐式 context）。
 #[repr(C)]
@@ -121,7 +124,7 @@ pub struct HostApi {
     pub ctx: *mut c_void,
     /// 读取已声明的依赖；结果来自激活时提交的 committed view。
     /// `want` 是线打算按哪个接口去读；它必须是头部声明接口的前缀。
-    pub get: extern "C" fn(
+    pub get: extern "win64" fn(
         ctx: *mut c_void,
         key: XStr,
         want: *const IfaceDesc,
@@ -129,22 +132,22 @@ pub struct HostApi {
     ) -> i32,
     /// 提供一个 key（provision 效应，逆操作由运行时自动登记为撤回）。
     /// `iface` 是值的实际接口；它必须等于或扩展头部声明的接口。
-    pub provide: extern "C" fn(
+    pub provide: extern "win64" fn(
         ctx: *mut c_void,
         key: XStr,
         iface: *const IfaceDesc,
         value: *const c_void,
     ) -> i32,
     /// 从本线的内存区分配；卸载时整块回收，不会调用析构。
-    pub alloc: extern "C" fn(ctx: *mut c_void, size: usize, align: usize) -> *mut u8,
+    pub alloc: extern "win64" fn(ctx: *mut c_void, size: usize, align: usize) -> *mut u8,
     /// 登记一个自定义原子效应的逆操作（X 语法里的 `undo`）。
-    pub effect: extern "C" fn(ctx: *mut c_void, inverse: InverseFn, data: *mut c_void),
+    pub effect: extern "win64" fn(ctx: *mut c_void, inverse: InverseFn, data: *mut c_void),
     /// 登记工具（效应，逆操作由运行时自动登记为注销，并等待在途调用结束）。
-    pub tool: extern "C" fn(ctx: *mut c_void, name: XStr, f: ToolFn, data: *mut c_void) -> i32,
-    pub log: extern "C" fn(ctx: *mut c_void, msg: XStr),
+    pub tool: extern "win64" fn(ctx: *mut c_void, name: XStr, f: ToolFn, data: *mut c_void) -> i32,
+    pub log: extern "win64" fn(ctx: *mut c_void, msg: XStr),
     /// 登记一个"先出草稿、凭许可提交"的工具（Codex 方案的 `offer` + `draft`）。
     /// 逆操作与普通工具相同：注销并等待在途调用结束。
-    pub offer: extern "C" fn(
+    pub offer: extern "win64" fn(
         ctx: *mut c_void,
         name: XStr,
         draft: DraftFn,
@@ -152,10 +155,10 @@ pub struct HostApi {
         data: *mut c_void,
     ) -> i32,
     /// 本次激活（论文的一个 episode）的唤醒令牌。把它交给要等的事件源。
-    pub waker: extern "C" fn(ctx: *mut c_void) -> u64,
+    pub waker: extern "win64" fn(ctx: *mut c_void) -> u64,
     /// 唤醒：任何线程、任何时候都可以调用，不需要 ctx。过期令牌（那次激活已结束）被忽略。
     /// 这是宿主函数，地址在进程生命期内有效，线可以保存下来稍后调用。
-    pub wake: extern "C" fn(token: u64),
+    pub wake: extern "win64" fn(token: u64),
 }
 
 /// 线的静态描述：名字、依赖规格 R、提供 P、激活入口（效应函数）。
@@ -173,7 +176,7 @@ pub struct StrandDesc {
     pub frame_size: usize,
     pub frame_align: usize,
     /// 走一步激活；返回 [`DONE`]、[`YIELD`]、[`PENDING`] 或负的错误码。
-    pub activate: extern "C" fn(host: &HostApi, frame: *mut u8) -> i32,
+    pub activate: extern "win64" fn(host: &HostApi, frame: *mut u8) -> i32,
 }
 
 unsafe impl Sync for StrandDesc {}
@@ -267,7 +270,7 @@ impl<'a> Host<'a> {
     }
 
     /// 宿主的唤醒函数（可以保存下来，在别的线程、稍后调用）。
-    pub fn wake_fn(&self) -> extern "C" fn(u64) {
+    pub fn wake_fn(&self) -> extern "win64" fn(u64) {
         self.api.wake
     }
 
@@ -306,7 +309,7 @@ macro_rules! strand {
      needs: [$($nk:literal : $nt:ty),* $(,)?],
      gives: [$($gk:literal : $gt:ty),* $(,)?],
      activate: $act:path $(,)?) => {
-        extern "C" fn __x_activate(api: &$crate::HostApi, _frame: *mut u8) -> i32 {
+        extern "win64" fn __x_activate(api: &$crate::HostApi, _frame: *mut u8) -> i32 {
             match $act($crate::Host::new(api)) {
                 Ok(()) => $crate::DONE,
                 Err(e) => e,
@@ -318,7 +321,7 @@ macro_rules! strand {
      needs: [$($nk:literal : $nt:ty),* $(,)?],
      gives: [$($gk:literal : $gt:ty),* $(,)?],
      step: $st:path, frame: $F:ty $(,)?) => {
-        extern "C" fn __x_activate(api: &$crate::HostApi, frame: *mut u8) -> i32 {
+        extern "win64" fn __x_activate(api: &$crate::HostApi, frame: *mut u8) -> i32 {
             let frame = unsafe { &mut *(frame as *mut $F) };
             match $st($crate::Host::new(api), frame) {
                 Ok($crate::Poll::Done) => $crate::DONE,
@@ -350,7 +353,7 @@ macro_rules! strand {
         };
 
         #[no_mangle]
-        pub extern "C" fn x_strand_v0() -> *const $crate::StrandDesc {
+        pub extern "win64" fn x_strand_v0() -> *const $crate::StrandDesc {
             &__X_DESC
         }
     };
@@ -472,7 +475,7 @@ pub unsafe trait Iface {
 /// x_abi::iface! {
 ///     pub struct Counter = "x.Counter" @ 1 {
 ///         pub this: *mut c_void,
-///         pub incr: extern "C" fn(*mut c_void, i64) -> i64,
+///         pub incr: extern "win64" fn(*mut c_void, i64) -> i64,
 ///     }
 /// }
 /// ```
@@ -539,8 +542,8 @@ pub mod ifaces {
         pub struct Counter = "x.Counter" @ 1 {
             pub this: *mut c_void,
             pub version: u32,
-            pub incr: extern "C" fn(*mut c_void, i64) -> i64,
-            pub get: extern "C" fn(*mut c_void) -> i64,
+            pub incr: extern "win64" fn(*mut c_void, i64) -> i64,
+            pub get: extern "win64" fn(*mut c_void) -> i64,
         }
     }
 
@@ -549,9 +552,9 @@ pub mod ifaces {
         pub struct CounterPlus = "x.Counter" @ 1 {
             pub this: *mut c_void,
             pub version: u32,
-            pub incr: extern "C" fn(*mut c_void, i64) -> i64,
-            pub get: extern "C" fn(*mut c_void) -> i64,
-            pub reset: extern "C" fn(*mut c_void) -> i64,
+            pub incr: extern "win64" fn(*mut c_void, i64) -> i64,
+            pub get: extern "win64" fn(*mut c_void) -> i64,
+            pub reset: extern "win64" fn(*mut c_void) -> i64,
         }
     }
 
@@ -562,8 +565,8 @@ pub mod ifaces {
             pub this: *mut c_void,
             pub version: u32,
             /// incr(by, times)：加 by × times。
-            pub incr: extern "C" fn(*mut c_void, i64, i64) -> i64,
-            pub get: extern "C" fn(*mut c_void) -> i64,
+            pub incr: extern "win64" fn(*mut c_void, i64, i64) -> i64,
+            pub get: extern "win64" fn(*mut c_void) -> i64,
         }
     }
 
@@ -572,8 +575,8 @@ pub mod ifaces {
         pub struct Gauge = "x.Gauge" @ 1 {
             pub this: *mut c_void,
             pub version: u32,
-            pub incr: extern "C" fn(*mut c_void, i64) -> i64,
-            pub get: extern "C" fn(*mut c_void) -> i64,
+            pub incr: extern "win64" fn(*mut c_void, i64) -> i64,
+            pub get: extern "win64" fn(*mut c_void) -> i64,
         }
     }
 
@@ -581,11 +584,11 @@ pub mod ifaces {
         /// 一块灰度画布（对应 Codex 方案的 `Canvas.Gray8@1`）。每次修改都让修订号加一。
         pub struct Canvas = "x.Canvas" @ 1 {
             pub this: *mut c_void,
-            pub len: extern "C" fn(*mut c_void) -> usize,
+            pub len: extern "win64" fn(*mut c_void) -> usize,
             /// 把像素拷到 `out`（至少 `len` 字节），返回拷贝时的修订号。
-            pub read: extern "C" fn(*mut c_void, *mut u8) -> u64,
+            pub read: extern "win64" fn(*mut c_void, *mut u8) -> u64,
             /// 只有当前修订号等于 `basis` 时才写入；返回新修订号，否则返回 ERR_CONFLICT。
-            pub write_if: extern "C" fn(*mut c_void, u64, *const u8, usize) -> i64,
+            pub write_if: extern "win64" fn(*mut c_void, u64, *const u8, usize) -> i64,
         }
     }
 
@@ -594,7 +597,7 @@ pub mod ifaces {
         pub struct Gate = "x.Gate" @ 1 {
             pub this: *mut c_void,
             /// 开着返回 1；拒绝返回 -1；关着返回 0，并记下令牌，开或拒时用 `wake` 唤醒它。
-            pub poll: extern "C" fn(*mut c_void, u64, extern "C" fn(u64)) -> i32,
+            pub poll: extern "win64" fn(*mut c_void, u64, extern "win64" fn(u64)) -> i32,
         }
     }
 

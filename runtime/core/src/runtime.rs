@@ -1781,7 +1781,7 @@ fn owns_code(rt: &Runtime, id: StrandId, addr: usize) -> bool {
 
 const MAX_KEY: usize = 4096;
 
-extern "C" fn host_get(
+extern "win64" fn host_get(
     ctx: *mut c_void,
     key: XStr,
     want: *const IfaceDesc,
@@ -1828,7 +1828,7 @@ extern "C" fn host_get(
     }
 }
 
-extern "C" fn host_provide(
+extern "win64" fn host_provide(
     ctx: *mut c_void,
     key: XStr,
     iface: *const IfaceDesc,
@@ -1866,7 +1866,7 @@ extern "C" fn host_provide(
     }
 }
 
-extern "C" fn host_alloc(ctx: *mut c_void, size: usize, align: usize) -> *mut u8 {
+extern "win64" fn host_alloc(ctx: *mut c_void, size: usize, align: usize) -> *mut u8 {
     let Ok((rt, id, _s)) = enter(ctx) else {
         return std::ptr::null_mut();
     };
@@ -1877,7 +1877,7 @@ extern "C" fn host_alloc(ctx: *mut c_void, size: usize, align: usize) -> *mut u8
     }
 }
 
-extern "C" fn host_effect(ctx: *mut c_void, inverse: InverseFn, data: *mut c_void) {
+extern "win64" fn host_effect(ctx: *mut c_void, inverse: InverseFn, data: *mut c_void) {
     let Ok((rt, id, _s)) = enter(ctx) else { return };
     if !owns_code(rt, id, inverse as usize) {
         violation(rt, id, "effect: 逆操作不在线镜像里", ERR_BAD_POINTER);
@@ -1891,7 +1891,7 @@ extern "C" fn host_effect(ctx: *mut c_void, inverse: InverseFn, data: *mut c_voi
         .push(Inverse::Custom { f: inverse, data });
 }
 
-extern "C" fn host_tool(ctx: *mut c_void, name: XStr, f: ToolFn, data: *mut c_void) -> i32 {
+extern "win64" fn host_tool(ctx: *mut c_void, name: XStr, f: ToolFn, data: *mut c_void) -> i32 {
     let (rt, id, _s) = match enter(ctx) {
         Ok(x) => x,
         Err(e) => return e,
@@ -1915,7 +1915,7 @@ extern "C" fn host_tool(ctx: *mut c_void, name: XStr, f: ToolFn, data: *mut c_vo
     OK
 }
 
-extern "C" fn host_offer(
+extern "win64" fn host_offer(
     ctx: *mut c_void,
     name: XStr,
     draft: DraftFn,
@@ -1945,14 +1945,14 @@ extern "C" fn host_offer(
     OK
 }
 
-extern "C" fn host_waker(ctx: *mut c_void) -> u64 {
+extern "win64" fn host_waker(ctx: *mut c_void) -> u64 {
     let Ok((rt, id, _s)) = enter(ctx) else {
         return 0;
     };
     rt.st().strands.get(&id).map_or(0, |f| f.token)
 }
 
-extern "C" fn host_log(ctx: *mut c_void, msg: XStr) {
+extern "win64" fn host_log(ctx: *mut c_void, msg: XStr) {
     let Ok((rt, id, _s)) = enter(ctx) else { return };
     let Some(msg) = read_str(msg, 64 * 1024) else {
         violation(rt, id, "log: 消息指针无效", ERR_BAD_POINTER);

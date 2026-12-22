@@ -142,7 +142,7 @@ impl Library {
                 self.path.display()
             ));
         }
-        let entry: extern "C" fn() -> *const StrandDesc = unsafe { std::mem::transmute(sym) };
+        let entry: extern "win64" fn() -> *const StrandDesc = unsafe { std::mem::transmute(sym) };
         let desc =
             guard::call(|| entry()).map_err(|e| format!("x_strand_v0 出故障：{}", e.describe()))?;
         let base = self.handle as usize;

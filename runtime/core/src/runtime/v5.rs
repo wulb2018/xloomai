@@ -302,7 +302,7 @@ impl<'a> Call<'a> {
     }
 }
 
-extern "C" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -> i32 {
+extern "win64" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -> i32 {
     let Some(_guard) = guard::enter_host() else {
         return ERR_STACK;
     };

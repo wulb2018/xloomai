@@ -245,9 +245,9 @@ fn image_of(addr: usize) -> Option<(usize, usize)> {
 
 /// 保存寄存器后调用 `f(data)`；正常返回 0，被异常处理器拉回时返回 1。
 #[unsafe(naked)]
-unsafe extern "C" fn guard_enter(
+unsafe extern "win64" fn guard_enter(
     buf: *mut JmpBuf,
-    f: unsafe extern "C" fn(*mut c_void),
+    f: unsafe extern "win64" fn(*mut c_void),
     data: *mut c_void,
 ) -> u64 {
     core::arch::naked_asm!(
@@ -284,7 +284,7 @@ unsafe extern "C" fn guard_enter(
     )
 }
 
-unsafe extern "C" fn trampoline<F: FnOnce() -> R, R>(p: *mut c_void) {
+unsafe extern "win64" fn trampoline<F: FnOnce() -> R, R>(p: *mut c_void) {
     let p = &mut *(p as *mut (Option<F>, Option<R>));
     if let Some(f) = p.0.take() {
         p.1 = Some(f());

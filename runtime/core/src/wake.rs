@@ -73,7 +73,7 @@ pub fn token(runtime: u32, seq: u32) -> u64 {
 }
 
 /// 交给线的唤醒函数（`HostApi::wake`）。
-pub extern "C" fn wake(token: u64) {
+pub extern "win64" fn wake(token: u64) {
     // 和其他宿主回调一样先检查剩余栈：线递归到快溢出时调用 wake，宁可丢掉这次唤醒也不让宿主代码溢出。
     let Some(_scope) = crate::guard::enter_host() else {
         return;

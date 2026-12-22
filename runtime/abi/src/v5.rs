@@ -41,12 +41,12 @@ pub const FIELD: u32 = 6; // 键.字段 / 类型 / 偏移 / 字段序号 / 位 0
 pub type Args = [u64; 6];
 #[repr(C)]
 pub struct Host {
-    pub dispatch: extern "C" fn(*mut Host, u32, *mut Args) -> i32,
+    pub dispatch: extern "win64" fn(*mut Host, u32, *mut Args) -> i32,
 }
 
-pub type Step = extern "C" fn(*mut Host, usize) -> i32;
-pub type Entry = extern "C" fn(*mut Host, usize, usize, usize) -> i32;
-pub type Branch = extern "C" fn(*mut Host, usize, u64) -> i32;
+pub type Step = extern "win64" fn(*mut Host, usize) -> i32;
+pub type Entry = extern "win64" fn(*mut Host, usize, usize, usize) -> i32;
+pub type Branch = extern "win64" fn(*mut Host, usize, u64) -> i32;
 
 /// 初始操作号等于下标。此表已冻结，后续共享操作在 v6::SHARED_OPS 追加。
 pub const OPS: &[&str] = &[

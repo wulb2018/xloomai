@@ -314,7 +314,7 @@ impl MappedImage {
         img.registered = true;
 
         // ---- 读线描述 ----
-        let f: extern "C" fn() -> *const StrandDesc =
+        let f: extern "win64" fn() -> *const StrandDesc =
             unsafe { std::mem::transmute(base.add(entry_rva)) };
         let desc =
             guard::call(|| f()).map_err(|e| format!("x_strand_v0 出故障：{}", e.describe()))?;

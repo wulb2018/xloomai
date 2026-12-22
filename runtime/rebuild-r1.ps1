@@ -48,7 +48,7 @@ foreach ($dir in $inputs) {
     $manifest = $manifest.Replace('../../crates/xcrt', '../../../../runtime/support')
     Write-R1Source "strands/$name/Cargo.toml" ($manifest.Replace('xcrt','x_support').Replace('capsule_build','strand_build'))
     $lib = [IO.File]::ReadAllText((Join-Path $dir.FullName 'src/lib.rs'))
-    Write-R1Source "strands/$name/src/lib.rs" ($lib.Replace('xcrt','x_support').Replace('capsule','strand'))
+    Write-R1Source "strands/$name/src/lib.rs" ($lib.Replace('xcrt','x_support').Replace('capsule','strand').Replace('extern "C" fn','extern "win64" fn'))
 }
 if ($Lifecycle) {
     # 只适配入口名、文件后缀和 Rust API 名称，沿用原有断言。
