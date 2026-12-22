@@ -38,7 +38,7 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 
 1. 提交自己的改动。
 2. 合入别人的最新工作：`git merge master`。有冲突时，只解决自己拥有的文件，解决后 `git add 文件`，再运行不写路径的 `git commit`；冲突在别人的文件里，停下来告诉用户。
-3. 在自己的目录里跑全量测试：`cargo test --workspace`，以及 `wsl.exe bash tests/runner/linux.sh`。只改了文档时不用跑。
+3. 在自己的目录里跑全量测试：先 `cargo build --workspace`，再 `cargo test --workspace`（后一条不一定重新编译 `xhost.exe`，用例会用到旧的），以及 `wsl.exe bash tests/runner/linux.sh`。只改了文档时不用跑。
 4. 和 `master` 相比**没有新增的失败**，就合回去（把 `claude` 换成自己的分支）：
 
    ```powershell
