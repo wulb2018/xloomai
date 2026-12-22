@@ -303,6 +303,8 @@ impl<'a> Flow<'a> {
                 self.expr(call);
                 self.wait();
             }
+            // `compensate` 以后才执行，不算这里。
+            ExprKind::Fire { action, .. } => self.expr(action),
             ExprKind::Together(items) => {
                 items.iter().for_each(|(_, x)| self.expr(x));
                 self.wait();

@@ -301,6 +301,12 @@ impl<'a> Scan<'a> {
                     s.wait(e.pos, "pay");
                 });
             }
+            ExprKind::Fire { action, compensate } => {
+                self.expr(action);
+                if let Some(c) = compensate {
+                    self.deferred(|s| s.expr(c));
+                }
+            }
             ExprKind::Together(items) => {
                 self.items(|s| items.iter().for_each(|(_, x)| s.expr(x)));
                 self.wait(e.pos, "together");

@@ -182,6 +182,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, ty, e.pos),
             ExprKind::Do(x) => self.expr(x),
             ExprKind::Pay { call, within } => self.pay(call, within, ty),
+            ExprKind::Fire { action, compensate } => self.fire_value(action, compensate.as_deref()),
             ExprKind::WaitField { field, old, within } => self.wait_field(field, old, within.as_deref(), ty),
             ExprKind::Together(items) => self.together(items, ty, e.pos),
             ExprKind::TogetherFor { var, iter, limit, body } => self.together_for(var, iter, limit.as_deref(), body, ty, e.pos),

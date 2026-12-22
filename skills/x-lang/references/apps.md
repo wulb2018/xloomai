@@ -160,6 +160,7 @@ xhost build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.se
 | `--allow-key chat.Anthropic=model` | 哪根线能用哪个 key。key 先由用户自己存：`xhost key set model --to api.anthropic.com` |
 | `--listen 127.0.0.1:8080=127.0.0.1:9000` | 换一个监听地址 |
 | `--allow-reweave 目录`、`--allow-manage 线全名.键=目录` | 换成新版本 |
+| `--allow-project 线全名.键=项目目录` | 读写这个项目的源码，并检查、测试、编译（第 5 节） |
 
 存 key 要用户自己在终端里做，不要向用户要 key，也不要替用户运行这条命令。
 
@@ -271,6 +272,12 @@ fn explain(t: project.Tested) -> String {
 `Problem` 有 `file`、`line`、`col`、`code`、`warning`、`message`、`hint`、`fix`（`Option[Fix]`：`line`、`col`、`len`、`replace`，可以直接套用）；`Failure` 有 `name`、`file`、`line`、`text`；`Image` 有 `name`、`path`。
 
 全都返回 `Result[..., project.ProjectErr]`。`stale` 表示文件读过以后又被人改了，重新读一次再改。能读写的只有 `x.pack` 和 `.x`、`.md`、`.txt`、`.json` 文件。
+
+运行这样的应用要放行两次，改源码是一次，换上新版本是另一次。每次编译的镜像放在项目的 `build` 目录里：
+
+```text
+xhost --allow-project evolve.Main.app=项目目录 --allow-manage evolve.Main.work=项目目录/build 旧镜像目录/evolve.Worker.xs 旧镜像目录/evolve.Main.xs --serve
+```
 
 **`reweave` 的结果**是 `Result[Unit, upgrade.Refused]`，要写出这个类型时 `use std.upgrade`。`Refused` 的分支：`denied`（宿主没放行）、`missing`、`bad_image(reason)`、`conflict(reason)`、`busy`、`failed(reason)`（新版本没起来，已退回）、`rejected`（权限变多，用户没同意）。直接 `"\{why}"` 就能显示。
 

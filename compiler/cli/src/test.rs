@@ -117,6 +117,12 @@ pub fn run(args: &[String]) -> ExitCode {
         errors += usize::from(!fd.diag.is_warning());
         show(&fd.diag, &fd.file);
     }
+    if errors == 0 {
+        for fd in p.hidden_errors() {
+            errors += 1;
+            show(&fd.diag, &fd.file);
+        }
+    }
     if errors > 0 {
         eprintln!("检查发现 {errors} 个错误，没有运行测试");
         return ExitCode::from(2);

@@ -879,16 +879,8 @@ impl<'a> Walk<'a, '_> {
                 self.expr(value);
             }
             StmtKind::Fire { action, compensate, bind, .. } => {
-                self.expr(action);
+                self.fire(action, compensate.as_ref());
                 let t = self.ty_of(action);
-                if let Some(c) = compensate {
-                    self.push();
-                    if let Some(s) = self.scopes.last_mut() {
-                        s.push(Local { name: "it".into(), pos: action.pos, what: IT, ty: t.clone() });
-                    }
-                    self.expr(c);
-                    self.pop();
-                }
                 if let Some(b) = bind {
                     let known = self.bind_ty(b);
                     self.bind(b, "const", if known == Ty::Unknown { t } else { known });
@@ -911,6 +903,19 @@ impl<'a> Walk<'a, '_> {
     }
 
     // ------------------------------------------------------------ 表达式
+
+    fn fire(&mut self, action: &'a Expr, compensate: Option<&'a Expr>) {
+        self.expr(action);
+        if let Some(c) = compensate {
+            let ty = self.ty_of(action);
+            self.push();
+            if let Some(s) = self.scopes.last_mut() {
+                s.push(Local { name: "it".into(), pos: action.pos, what: IT, ty });
+            }
+            self.expr(c);
+            self.pop();
+        }
+    }
 
     fn expr(&mut self, e: &'a Expr) {
         match &e.kind {
@@ -1021,6 +1026,7 @@ impl<'a> Walk<'a, '_> {
                 self.expr(call);
                 within.iter().for_each(|x| self.expr(x));
             }
+            ExprKind::Fire { action, compensate } => self.fire(action, compensate.as_deref()),
             ExprKind::Together(items) => {
                 for (n, x) in items {
                     self.expr(x);

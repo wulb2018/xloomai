@@ -455,6 +455,56 @@ strand Main @1 {
         assert!(keys(x_xir::Version::V0_1).is_empty());
     }
 
+    /// `fire f()?` 的结果要交给补偿：补偿的闭包深复制 `it`，不能当成没有内容的值（以前漏记了 `f()?` 的类型）。
+    #[test]
+    fn tried_fire_result_reaches_compensate() {
+        const SRC: &str = r#"
+/// 付款。
+interface Pay @1 {
+    /// 付。
+    fn charge(n: I64) -> Result[String, String] uses fire
+    /// 退。
+    fn refund(id: String) uses fire
+}
+
+/// 店。
+strand Shop @1 {
+    need bank: Pay@1
+
+    /// 先后做。
+    tool one(n: I64) -> Result[String, String] uses fire {
+        const id = fire bank.charge(n)?
+            compensate bank.refund(id: it)
+        return ok(id)
+    }
+
+    /// 同时做。
+    tool both(n: I64) -> Result[String, String] uses fire {
+        const r = together {
+            a: fire bank.charge(n)?
+                compensate bank.refund(id: it)
+            b: n + 1
+        }
+        return ok(r.a)
+    }
+}
+"#;
+        let path = x_sema::abs_path(&std::env::temp_dir().join("x-lower-fire.x"));
+        let overlay = std::collections::HashMap::from([(path.clone(), SRC.to_string())]);
+        let prog = x_sema::load_program_overlay(&[path.to_str().expect("路径是 UTF-8")], overlay).expect("能读入");
+        assert!(prog.report.diags.is_empty(), "{:?}", prog.report.diags);
+        for xir in [x_xir::Version::V0_1, x_xir::Version::V0_2] {
+            let l = super::lower_with(&prog, super::Options { xir, ..Default::default() });
+            assert!(l.diags.is_empty() && l.invalid.is_empty(), "{:?} {:?}", l.diags, l.invalid);
+            let text: String = l.units.iter().map(x_xir::print).collect();
+            let undo: Vec<&str> = text.split("\nfunc ").filter(|f| f.contains("host.undo ")).collect();
+            assert_eq!(undo.len(), 2, "{text}");
+            for f in undo {
+                assert!(f.split("host.undo ").next().is_some_and(|before| before.contains("call @x.clone.String_")), "登记补偿之前没有复制结果：{f}");
+            }
+        }
+    }
+
     /// 网络（net.md 第 3、4、6 节）：联网的线带着包的范围，listen 接到的线带着地址和键；只有 xir 0.2 有。
     #[test]
     fn net_and_listen_lines() {

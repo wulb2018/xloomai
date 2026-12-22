@@ -174,6 +174,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 表达式的类型（已代入泛型参数）。
     pub fn ty_of(&self, e: &Expr) -> Ty {
+        // 漏记的类型会被当成没有内容的值，程序照样编译、结果悄悄变空：测试时当场停下。
+        debug_assert!(self.cx.typed.types.contains_key(&key(e)), "类型检查没有记下这个表达式的类型：{e:?}");
         self.sub(&self.cx.typed.ty(e))
     }
 

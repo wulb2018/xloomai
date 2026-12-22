@@ -1193,13 +1193,7 @@ impl<'w> Cx<'w> {
                 self.expr(value);
             }
             StmtKind::Fire { action, compensate, bind, .. } => {
-                self.expr(action);
-                if let Some(c) = compensate {
-                    // `compensate` 后面的 `it` 指 fire 的那个动作的结果（spec/modules.md 4.4）。
-                    self.scopes.push(vec![Local { name: "it".into(), pos: c.pos, what: None, reads: 0 }]);
-                    self.expr(c);
-                    self.scopes.pop();
-                }
+                self.fire(action, compensate.as_ref());
                 if let Some(b) = bind {
                     self.bind(b, Some("常量"));
                 }
@@ -1332,6 +1326,16 @@ impl<'w> Cx<'w> {
         }
     }
 
+    fn fire(&mut self, action: &'w Expr, compensate: Option<&'w Expr>) {
+        self.expr(action);
+        if let Some(c) = compensate {
+            // `compensate` 后面的 `it` 指 fire 的那个动作的结果（spec/modules.md 4.4）。
+            self.scopes.push(vec![Local { name: "it".into(), pos: c.pos, what: None, reads: 0 }]);
+            self.expr(c);
+            self.scopes.pop();
+        }
+    }
+
     fn expr(&mut self, e: &'w Expr) {
         match &e.kind {
             ExprKind::Int(_)
@@ -1459,6 +1463,7 @@ impl<'w> Cx<'w> {
                     self.expr(x);
                 }
             }
+            ExprKind::Fire { action, compensate } => self.fire(action, compensate.as_deref()),
             ExprKind::Together(items) => {
                 for (_, x) in items {
                     self.expr(x);

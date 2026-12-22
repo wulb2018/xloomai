@@ -2086,6 +2086,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     );
                 }
                 let ft = self.conv(file, &fl.ty, &[], false);
+                self.typed.types.insert(key(place), ft.clone());
                 self.check(value, &ft);
                 return;
             }
@@ -2304,6 +2305,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.expr(a, None)
             }
         };
+        self.typed.types.insert(key(a), t.clone());
         self.quiet = saved_quiet;
         let it = match tried {
             Some(ctx) => self.apply_try(&t, ctx, action.pos),
@@ -2314,6 +2316,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 t
             }
         };
+        // `f()?` 没有经过 `expr`，它的类型要在这里记下：降级按它把结果留给 `compensate`。
+        self.typed.types.insert(key(action), it.clone());
         if let Some(c) = compensate {
             self.push();
             self.bind("it", self.zonk(&it), false, "fire 的结果");
@@ -2533,6 +2537,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
             }
             ExprKind::Pay { call, within } => self.pay(call, within, e.pos, false),
+            // `together` 的一项：结果进了整个块的值，不算没处理。
+            ExprKind::Fire { action, compensate } => self.fire(action, compensate.as_deref(), true, false, e.pos),
             ExprKind::WaitField { field, old, within } => self.wait_field(field, old, within.as_deref()),
             ExprKind::Together(items) => {
                 let saved = self.together;

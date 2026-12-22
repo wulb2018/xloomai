@@ -12,7 +12,7 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 
 2026-12-22（排期 N2）：接口的 `remote` 标记和上下文词 `remote`（5.4、2.4）；接口成员不能带泛型参数（X0454）。
 
-2026-12-21（排期 N1）：`const 名字 = fire ...` 取 fire 的结果（6.2、6.4，X0031）；`x.pack` 的 `allow net`、`listen`（第 8 节）。2026-12-22（排期 I2）：`x.pack` 的 `allow key`（第 8 节）。
+2026-12-21（排期 N1）：`const 名字 = fire ...` 取 fire 的结果（6.2、6.4，X0031）；`x.pack` 的 `allow net`、`listen`（第 8 节）。2026-12-22（排期 I2）：`x.pack` 的 `allow key`（第 8 节）；`together` 的一项可以是 `fire`（6.7）。
 
 2026-12-21（排期 T4）：测试体里的 `weave 线名`（5.11、6.x 的 `Primary`），X0030。
 
@@ -454,7 +454,7 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 
 - 写成 `名字 = 值` 而没有 `set`，报 `X0102`，诊断会附带改正后的写法。
 - `undo` 只能跟在以 `do` 开头的表达式后面（报 `X0402`）。
-- `const 名字 = fire ...` 取 `fire` 的结果（`?` 以后的），用法同普通的 `const`。`fire` 不是表达式，不能写在别的地方；带 `after quiet` 的 `fire` 不能取结果（报 `X0031`）。
+- `const 名字 = fire ...` 取 `fire` 的结果（`?` 以后的），用法同普通的 `const`。`fire` 不是表达式，除了 `together` 的一项（6.7），不能写在别的地方；带 `after quiet` 的 `fire` 不能取结果（报 `X0031`）。
 - `require` 只能写在 `trial` 块里（报 `X0404`）。
 - `expect` 只能写在 `test` 块里（包括其中的 `if`、`for` 等块），写在别处报 `X0027`。条件不成立，这个测试就失败并停止。
 - `<~` 的左边必须是一个位置（变量、字段或下标），否则报 `X0405`。
@@ -564,8 +564,9 @@ Pattern = "_" | INT | STR | CHAR | "true" | "false"
 
 ```
 Together     = "together" "{" NL { TogetherItem NL } "}"
-             | "together" "for" IDENT "in" Expr [ "limit" Expr ] "{" NL Expr NL "}"
-TogetherItem = IDENT ":" Expr
+             | "together" "for" IDENT "in" Expr [ "limit" Expr ] "{" NL Branch NL "}"
+TogetherItem = IDENT ":" Branch
+Branch       = Expr | "fire" Expr "compensate" ( "none" | Expr )
 ```
 
 ```x
@@ -578,11 +579,17 @@ const r = together {
 const summaries = together for doc in docs limit 4 {
     pay model.summarize(text: doc) within 1000tok, 10s
 }
+
+const answers = together for q in questions limit 3 {
+    fire model.ask(q)
+        compensate none
+}
 ```
 
 - **第一种写法：** 每一项写成 `名字: 表达式`，各项同时开始，全部完成后，整个块的值是一个记录，按名字取各项的结果。名字用 `snake_case`，同一个块里不能重复（报 `X0431`）。块里至少要有一项。
 - **第二种写法：** 对列表的每一项各做一次。块里只能写一个表达式。结果是一个列表，顺序和原列表一致。`limit N` 表示最多同时进行 N 项，不写就全部同时开始。
-- 每一项都只能是一个表达式；要做好几步，就写成一个函数再调用它。
+- 每一项都只能是一个表达式，或者一个 `fire ... compensate ...`；要做好几步，就写成一个函数再调用它。
+- 一项写成 `fire` 时，它的值是那个动作的结果（写了 `?` 就是 `?` 以后的），`compensate` 的规则和单独写的 `fire` 一样（6.4）。它不能带 `after quiet`（静止时才执行，没有结果，报 `X0031`），也不能放进括号或别的表达式里。
 - `together` 只能出现在语句块里（函数体、工具体、织入体等），不能写在顶层常量或线的字段初始值里（报 `X0028`）。
 - 各项不能修改块外的变量（报 `X0430`，语义分析检查）。
 - 运行时的含义（同时开始、出错时取消其他项、撤回已做的效应、各项读到的字段）见 [concurrency.md](concurrency.md) 第 7 节。
