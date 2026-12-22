@@ -1567,6 +1567,15 @@ name = "x_execution"
 version = "0.1.0"
 
 [[package]]
+name = "x_files"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "x_fmt"
 version = "0.1.0"
 dependencies = [
@@ -1686,6 +1695,7 @@ dependencies = [
  "tokio",
  "x_abi",
  "x_execution",
+ "x_files",
  "x_keys",
  "x_membrane",
  "x_native",

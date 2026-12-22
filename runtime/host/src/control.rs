@@ -237,16 +237,50 @@ impl<'r> Host<'r> {
                 self.replace(&images)?;
                 Ok(ok(&Value::Null))
             }
+            "allow" => {
+                let (strand, key) = self.dependency(req)?;
+                let folder: PathBuf = req.take("folder", "文件夹的路径")?;
+                let write = match req.fields.contains_key("write") {
+                    true => req.take("write", " true 或 false")?,
+                    false => false,
+                };
+                req.done()?;
+                let id = self.id(&strand).ok_or_else(|| no_strand(&strand))?;
+                let _turn = self.replacing.lock().unwrap();
+                self.settle(id);
+                self.rt
+                    .allow_folder(&strand, &key, &folder, write, self.wait)?;
+                self.settle(id);
+                Ok(ok(&Value::Null))
+            }
+            "disallow" => {
+                let (strand, key) = self.dependency(req)?;
+                req.done()?;
+                let _turn = self.replacing.lock().unwrap();
+                self.rt.disallow(&strand, &key, self.wait)?;
+                if let Some(id) = self.id(&strand) {
+                    self.settle(id);
+                }
+                Ok(ok(&Value::Null))
+            }
             op => Err(format!("没有 {op} 这个命令")),
         }
     }
 
+    fn dependency(&self, req: &mut Request) -> Result<(String, String), String> {
+        Ok((req.take("strand", "线的全名")?, req.take("key", "依赖名")?))
+    }
+    /// 依赖来去以后等线安定下来。它一直忙着也不算错。
+    fn settle(&self, id: StrandId) {
+        self.rt
+            .run_until(self.wait, |rt| self.console.stopping() || rt.settled(id));
+    }
     fn id(&self, strand: &str) -> Option<StrandId> {
         self.names.lock().unwrap().get(strand).copied()
     }
     /// 等线能用，返回现在的编号。它正在激活或者换版本时等一会儿，确定起不来就马上说明原因。
     fn ready(&self, strand: &str) -> Result<StrandId, String> {
-        let id = self.id(strand).ok_or_else(|| format!("没有线 {strand}"))?;
+        let id = self.id(strand).ok_or_else(|| no_strand(strand))?;
         let settled =
             |rt: &Runtime| self.console.stopping() || !matches!(rt.health(id), Some(Health::Busy));
         let end = Instant::now() + self.wait;
@@ -396,6 +430,10 @@ impl<'r> Host<'r> {
     }
 }
 
+fn no_strand(name: &str) -> String {
+    format!("没有线 {name}")
+}
+
 /// 日志写到标准错误。正常的织入和拆出不写，免得淹没应用自己的日志。
 fn log(event: &Event) {
     let line = match event {
@@ -468,6 +506,9 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
         residents.iter().for_each(Resident::stop);
         rt.unweave_all();
         return Err(e);
+    }
+    for (strand, why) in rt.unused_folders() {
+        console.fault(Some(&strand), &why);
     }
     let mut known = BTreeMap::new();
     let (done, unfinished) = mpsc::channel::<()>();

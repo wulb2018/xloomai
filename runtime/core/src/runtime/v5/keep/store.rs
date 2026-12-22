@@ -171,6 +171,9 @@ impl Store {
         })
     }
     /// 开头的摘要用来区分只有大小写不同的名字，也避开 Windows 保留的文件名。
+    pub(in crate::runtime) fn dir(&self) -> &Path {
+        &self.dir
+    }
     fn file(&self, name: &str) -> PathBuf {
         let mark = &crate::sha256::hex(name.as_bytes())[..8];
         self.dir.join(format!("{mark}-{name}.keep"))

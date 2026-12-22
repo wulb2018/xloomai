@@ -22,6 +22,12 @@ const REMOTE: Limits = Limits {
     memory: MAX_MEMORY,
     depth: MAX_DEPTH,
 };
+/// 和宿主之间。一次读写最多 16 MiB，超过的由做事的那边说明。
+const LOCAL: Limits = Limits {
+    bytes: 4 * MAX_BYTES,
+    memory: 4 * MAX_MEMORY,
+    depth: MAX_DEPTH,
+};
 /// 自己的数据。长度用 32 位记，嵌套太深会用光栈，见 [`roomy`]。
 const STORED: Limits = Limits {
     bytes: u32::MAX as usize,
@@ -157,12 +163,29 @@ pub(in crate::runtime::v5) struct Slot {
     pub size: usize,
     fields: Fields,
 }
+impl Slot {
+    /// 只看第一项。
+    pub fn first(&self) -> Self {
+        Self {
+            size: self.size,
+            fields: self.fields[..1].into(),
+        }
+    }
+}
 pub(in crate::runtime::v5) struct Codec {
     limits: Limits,
     nodes: Vec<Node>,
     pub calls: Vec<(Slot, Slot)>,
 }
 impl Codec {
+    /// 宿主自己提供的接口用。
+    pub fn local(decl: &Decl) -> Res<Self> {
+        let limits = LOCAL;
+        Ok(Self {
+            limits,
+            ..Self::new(decl)?
+        })
+    }
     pub fn new(decl: &Decl) -> Res<Self> {
         let mut b = Builder::new(&decl.types);
         let mut calls = vec![];

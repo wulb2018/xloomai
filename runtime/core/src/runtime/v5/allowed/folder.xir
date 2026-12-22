@@ -1,0 +1,39 @@
+xir 0.2
+unit "std.fs" library
+
+type "std.fs.Entry" record size 40 align 8 {
+    path: "String" @0
+    is_folder: "Bool" @16
+    size: "I64" @24
+    modified: "std.time.Instant" @32
+}
+
+type "std.fs.FsErr" choice size 24 align 8 {
+    bad_path(path: "String" @8)
+    missing(path: "String" @8)
+    exists(path: "String" @8)
+    wrong_kind(path: "String" @8)
+    not_text(path: "String" @8)
+    too_large(path: "String" @8)
+    denied(path: "String" @8)
+    busy(path: "String" @8)
+    failed(reason: "String" @8)
+}
+
+type "std.time.Instant" record size 8 align 8 {
+    unix_ns: "I64" @0
+}
+
+iface "std.fs.Folder" @1 {
+    fn place() -> "String"
+    fn can_write() -> "Bool"
+    fn list(path: "String") -> "Result[List[std.fs.Entry], std.fs.FsErr]"
+    fn about(path: "String") -> "Result[std.fs.Entry, std.fs.FsErr]"
+    fn read_text(path: "String") -> "Result[String, std.fs.FsErr]"
+    fn read(path: "String", start: "I64", len: "I64") -> "Result[Bytes, std.fs.FsErr]"
+    fn write(path: "String", data: "Bytes") -> "Result[Unit, std.fs.FsErr]" uses fire
+    fn append(path: "String", data: "Bytes") -> "Result[Unit, std.fs.FsErr]" uses fire
+    fn make_folder(path: "String") -> "Result[Unit, std.fs.FsErr]" uses fire
+    fn rename(path: "String", to: "String") -> "Result[Unit, std.fs.FsErr]" uses fire
+    fn remove(path: "String") -> "Result[Unit, std.fs.FsErr]" uses fire
+}

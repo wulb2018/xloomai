@@ -10,6 +10,7 @@
 | [x_execution](execution/src/lib.rs) | 跨平台调用队列、并行分支、效应账本、预算、分层字段和逐值回收 |
 | [x_agent](agent/src/lib.rs) | 校验工具说明，按 XIR 布局编解码 JSON，封存草稿并签发一次性许可 |
 | [x_keys](keys/src/lib.rs) | 存取由宿主保管的 key，IDE 和 xhost 共用 |
+| [x_files](files/src/lib.rs) | 只在用户放行的一个文件夹里读写，放进回收站 |
 | [x_mic](mic/src/lib.rs) | 从系统默认的麦克风录音，给 IDE 的语音输入用，现在只支持 Windows |
 | [x_shell](shell/src/lib.rs) | 运行一条命令，给 IDE 的智能体用 |
 | [x_pdf](pdf/src/lib.rs) | 看 PDF 的页数、文字和画面，给 IDE 的智能体用，现在只支持 Windows |
@@ -334,6 +335,8 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 | `{"id":2,"op":"call","strand":"todo.Todo","tool":"add","args":{…}}` | 结果。预览工具另有 `"draft":草稿号`，`ok` 是草稿。`args` 没有参数时可以不写 |
 | `{"id":3,"op":"approve","draft":1}`、`"discard"` | `null` |
 | `{"id":4,"op":"replace","images":["路径",…]}` | `null`。按线的全名对应，要么都换要么都不换；原来没有的线就织入，没写到的线不动 |
+| `{"id":5,"op":"allow","strand":…,"key":…,"folder":"文件夹","write":true}` | `null`。把文件夹放行给这个依赖，没写 `write` 就只能读，见“T5 放行文件夹” |
+| `{"id":6,"op":"disallow","strand":…,"key":…}` | `null`。收回，没有放行过也算做成 |
 | `{"id":5,"op":"answer","request":1,"allow":true}` | `null`。答复下面的 `approval` |
 | `{"id":6,"op":"stop"}` | `null`。拆出全部的线以后才回答，随后退出。关闭标准输入也一样 |
 | `{"id":7,"op":"save"}` | `null`。把 `keep` 存好才回答，要写 `--state`，见下一节。加上 `"to":"目录"` 时另外写一份到那个空目录里 |
@@ -393,6 +396,44 @@ xhost --control --state data build/todo.Todo.xs build/todo.Web.xs
 **代价**：复制数据时占着线，编码和写文件在另一个线程上。十万笔账（8 MB）时每次调用平均多 0.6 毫秒，最慢的一次 0.09 秒；`save` 0.6 秒，启动时读回 0.6 秒。很大的数据不适合放在一个 `keep` 里，因为改一处就要整份重写。值最多嵌套 1 万层。
 
 **不能用的情况**：和 `--virtual-time` 一起写；几根线全名相同。嵌入式宿主在织入以前调用 `Runtime::save_to`，之后用 `save`、`save_copy`、`flush`，没存成是 `Event::Unsaved`。
+
+## T5 放行文件夹
+
+线写 `need photos: fs.Folder@1`，用户放行一个文件夹，这个依赖就来了。规定见 [`spec/fs.md`](../spec/fs.md)，下面是宿主的做法。
+
+```powershell
+xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.count={}'
+```
+
+- **启动时放行**用 `--allow-read`、`--allow-write`。文件夹不存在时 `xhost` 不启动。线或者依赖的名字写错了照常启动，但是会说“放行的文件夹没有用上”（`--control` 时是 `fault` 事件），因为线换过版本以后可能不再要这个依赖。
+- **运行中放行和收回**用控制命令 `allow`、`disallow`，嵌入式宿主用 `Runtime::allow_folder`、`Runtime::disallow`。`allow` 等线激活好、`during` 进完才回答，最多等 `--wait-ms`。
+- **收回时**正在做的调用取消，效应照常撤销，撤销时还能用这个文件夹。`disallow` 回答以后不会再碰它。用着它的线停不下来时（例如死循环），等到 `--wait-ms` 就强行收回。
+- 正在读时取消，马上放弃；正在写时取消，写完再停，写好的照常撤销。
+- 一个文件夹最多同时做 8 件事，别的排队。读写在单独的线程上，不占执行 X 代码的线程。
+
+**出不去。** 每次从放行的文件夹开始，一段一段地往里开，每一段都相对于上一段的句柄，遇到链接就停。所以检查完以后路径被别的程序换成链接，也读不到、写不到外面。
+
+**写不留半份。** 先写在旁边的 `.x-进程号-序号.tmp`，刷到盘上再改名盖过去，原来的权限、隐藏和压缩等属性、建立时间照旧。写到一半进程被杀掉时会剩下这个临时文件，`list` 不列出，可以手工删。
+
+**回收站。** Windows 上是系统的回收站，这个磁盘没有回收站（U 盘、网络位置）、用户关掉了它、东西比它还大时返回 `failed`，不会直接删掉。Linux 上按 FreeDesktop 的规定放。
+
+**不给线看的**，除了名字以点开头的，还有 `--state` 的目录、`--versions` 的文件。别把放镜像的文件夹放行写：能改镜像就能运行任何代码。
+
+各种情况返回什么：
+
+| 情况 | 结果 |
+|---|---|
+| 路径中间的一段是文件 | 读是 `missing`，要新建时是 `wrong_kind` |
+| `make_folder` 的位置已经有文件 | `wrong_kind`；已经有文件夹是做成 |
+| `write`、`append`、`rename` 的目标文件夹还没有 | 自动建好 |
+| 移进自己里面 | `bad_path`，写的是 `to` |
+| 只读的文件、系统不让读写的 | `denied` |
+| 别的程序不让别人用的文件 | 等 0.4 秒，还不行就是 `busy` |
+| 设备、管道 | `denied`，`list` 不列出 |
+| 名字里有 `?` `*` `<` `>` `\|` `"`，名字太长 | Windows 上是 `bad_path`，Linux 上能用的照常用 |
+| 磁盘上的名字不能写成这里的路径（以空格结尾等）、带“隐藏”和“系统”两个属性 | `list` 不列出 |
+| 放行以后文件夹被删掉、搬走或者换成了链接 | `failed`，写明是哪个文件夹 |
+| `read` 的 `start`、`len` 是负数 | 断线，原因里写明是哪个依赖 |
 
 ## I2 录音
 

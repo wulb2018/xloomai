@@ -56,6 +56,13 @@ impl Versions {
         })
     }
 
+    /// 记录自己，和写新的时候放在旁边的。
+    pub(super) fn files(&self) -> [PathBuf; 2] {
+        let mut next = self.file.clone().into_os_string();
+        next.push(".new");
+        [self.file.clone(), next.into()]
+    }
+
     /// 先写到旁边再改名，中途断电也不会留下半份。
     fn save(&self) -> Result<(), String> {
         let mut text = format!("{TITLE}\n");
@@ -66,14 +73,13 @@ impl Versions {
             }
             text += &format!("{name}\t{}\t{}\t{path}\n", e.start, e.digest);
         }
-        let mut next = self.file.clone().into_os_string();
-        next.push(".new");
+        let [file, next] = self.files();
         let write = || -> std::io::Result<()> {
             let mut f = std::fs::File::create(&next)?;
             f.write_all(text.as_bytes())?;
             f.sync_all()?;
             drop(f);
-            std::fs::rename(&next, &self.file)
+            std::fs::rename(&next, &file)
         };
         write().map_err(|e| format!("写入 {} 失败：{e}", self.file.display()))
     }

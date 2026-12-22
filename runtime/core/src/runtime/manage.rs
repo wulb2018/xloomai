@@ -470,7 +470,7 @@ fn widened(old: (&[Need], &Plan), new: (&[Need], &Plan)) -> Vec<String> {
         let same = |o: &&Need| {
             o.key == n.key && o.iface.name == n.iface.name && o.iface.major == n.iface.major
         };
-        if !old.0.iter().any(|o| same(&o)) {
+        if !v5::allowed::user_given(&n.iface) && !old.0.iter().any(|o| same(&o)) {
             added.push(format!(
                 "新增依赖 {}（{}@{}）",
                 n.key, n.iface.name, n.iface.major
