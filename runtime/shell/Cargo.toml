@@ -1,0 +1,15 @@
+[package]
+name = "x_shell"
+version.workspace = true
+edition.workspace = true
+description = "运行一条命令，给 IDE 的智能体用"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+]
