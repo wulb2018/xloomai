@@ -36,6 +36,7 @@ impl Call<'_> {
                     | "report"
                     | "fail"
                     | "cancel"
+                    | "loop"
                     | "now"
                     | "mono"
             )
@@ -104,6 +105,10 @@ impl Call<'_> {
             "report" => self.report = Some(text(x, y)?),
             "fail" => return Err(text(x, y)?),
             "cancel" => self.cancelled = true,
+            "loop" => {
+                pulse::answered();
+                self.cancelled = self.interrupted() || self.stop.closing();
+            }
             "provide" => self.provide(x as usize, y as usize)?,
             "call" | "act" => {
                 a[0] = self.cross(x as usize, y as usize, z as usize, w as usize, op == "act")?

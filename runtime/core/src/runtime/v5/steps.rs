@@ -537,7 +537,8 @@ impl ScopeJob {
         let stop = Stop::default();
         let child = stop.clone();
         let clock = vm.clock.clone();
-        let job = clock.start(async move {
+        let patience = vm.st().patience(vm.id);
+        let body = async move {
             let mut call = Call::new(vm);
             call.stop = child.clone();
             let queue = call.vm.st().strands[&call.vm.id].calls.clone();
@@ -563,7 +564,11 @@ impl ScopeJob {
                 return Err(status.err().unwrap_or_else(|| "激活已取消".into()));
             }
             call.finish()
-        });
+        };
+        let job = match patience {
+            Some(limit) => clock.begin(body, limit),
+            None => clock.start(body),
+        };
         Self {
             stop,
             clock,

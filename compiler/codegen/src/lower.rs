@@ -16,11 +16,54 @@ struct Body<'a, 'u> {
     checks: ops::Checks,
 }
 
+/// 每个循环里至少有一个的块：深度优先遍历时又跳回到的、还没有走完的块。
+///
+/// 降级自己生成的辅助函数（复制、比较、整理映射等）不算：圈数有限，
+/// 而且停在半路会留下整理到一半的列表和映射。它们名字以 `x.` 开头，也没有源码位置。
+pub(super) fn loops(f: &x::Func) -> HashSet<&str> {
+    let mut heads = HashSet::new();
+    let mut ops = f.blocks.iter().flat_map(|b| &b.insts);
+    if f.name.starts_with("x.") && !ops.any(|i| matches!(i.op, Op::At { .. })) {
+        return heads;
+    }
+    let targets: HashMap<_, _> = f
+        .blocks
+        .iter()
+        .map(|b| (b.name.as_str(), b.term.targets()))
+        .collect();
+    // 走过的块，值是有没有走完。
+    let mut seen = HashMap::new();
+    let mut path: Vec<_> = f
+        .blocks
+        .first()
+        .map(|b| (b.name.as_str(), 0))
+        .into_iter()
+        .collect();
+    while let Some((block, next)) = path.last_mut() {
+        seen.entry(*block).or_insert(false);
+        let Some(target) = targets[*block].get(*next) else {
+            seen.insert(*block, true);
+            path.pop();
+            continue;
+        };
+        *next += 1;
+        match seen.get(target.block.as_str()) {
+            None => path.push((&target.block, 0)),
+            Some(false) => {
+                heads.insert(target.block.as_str());
+            }
+            Some(true) => {}
+        }
+    }
+    heads
+}
+
 pub(super) fn function(
     module: &mut ObjectModule,
     symbols: &Symbols,
     unit: &x::Unit,
     f: &x::Func,
+    loops: &HashSet<&str>,
     func: &mut ir::Function,
 ) -> Result<()> {
     let mut fb = FunctionBuilderContext::new();
@@ -60,13 +103,16 @@ pub(super) fn function(
         .iter()
         .map(|block| (block.name.as_str(), block))
         .collect();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut stack = vec![entry];
     while let Some(block) = stack.pop() {
         if !seen.insert(&block.name) {
             continue;
         }
         b.switch_to_block(body.blocks[block.name.as_str()]);
+        if loops.contains(block.name.as_str()) {
+            body.pause(&mut b)?;
+        }
         for inst in &block.insts {
             let results = body
                 .instruction(&mut b, &inst.op)
@@ -173,6 +219,24 @@ fn memory(b: &mut FunctionBuilder, dst: Value, n: Value, op: Memory) -> Vec<Valu
 }
 
 impl Body<'_, '_> {
+    /// 宿主要问时才调用它，平时只多读一次内存。
+    fn pause(&mut self, b: &mut FunctionBuilder) -> Result<()> {
+        let pause = self.symbols.pause.context("缺少循环的检查")?;
+        let at = offset_of!(x_abi::v5::Host, tick) as i64;
+        let at = b.ins().iadd_imm(self.host, at);
+        // 别的线程会写它，每圈都要重新读。
+        let tick = b.ins().atomic_load(I32, MemFlags::trusted(), at);
+        let (ask, go) = (b.create_block(), b.create_block());
+        b.set_cold_block(ask);
+        b.ins().brif(tick, ask, &[], go, &[]);
+        b.switch_to_block(ask);
+        let pause = self.module.declare_func_in_func(pause, b.func);
+        b.ins().call(pause, &[self.host]);
+        b.ins().jump(go, &[]);
+        b.switch_to_block(go);
+        Ok(())
+    }
+
     fn instruction(&mut self, b: &mut FunctionBuilder, op: &Op) -> Result<Vec<Value>> {
         let v = |i: &x::Value| self.vals[i];
         let result = match op {
@@ -314,7 +378,7 @@ impl Body<'_, '_> {
             } => {
                 let x = self.vals[value];
                 let bits = b.func.dfg.value_type(x).bits();
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = HashSet::new();
                 for (n, t) in cases {
                     let pattern = immediate(*n, bits);
                     ensure!(seen.insert(pattern), "switch 的分支在 {bits} 位截断后重复");

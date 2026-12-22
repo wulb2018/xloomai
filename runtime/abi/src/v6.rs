@@ -80,6 +80,7 @@ const V6_APPEND: &[&str] = &[
     "native.random_system_seed",
     "native.hash_sha256",
     "native.hash_hmac_sha256",
+    "loop",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {

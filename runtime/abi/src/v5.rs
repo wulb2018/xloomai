@@ -1,6 +1,7 @@
 //! ABI v5。保留 v4 头部的物理布局。版本为 5 时 activate 的第一个参数是 *mut Host，
 //! 禁止用 v4 的 HostApi 调用。所有指针宽度和描述符均按 Win64 布局。
 use super::{StrandDesc, XStr};
+use core::sync::atomic::AtomicU32;
 
 pub const VERSION: u32 = 5;
 
@@ -42,6 +43,8 @@ pub type Args = [u64; 6];
 #[repr(C)]
 pub struct Host {
     pub dispatch: extern "win64" fn(*mut Host, u32, *mut Args) -> i32,
+    /// 不为 0 时，正在循环的 v6 代码调用一次 `loop`，问要不要停。别的线程会写它。
+    pub tick: AtomicU32,
 }
 
 pub type Step = extern "win64" fn(*mut Host, usize) -> i32;

@@ -237,6 +237,27 @@ pub(super) fn dispatch(
         .collect())
 }
 
+/// 循环每隔一会儿来问一次要不要停，要停时不返回。
+pub(super) fn pause(module: &mut ObjectModule) -> Result<FuncId> {
+    let mut ctx = module.make_context();
+    ctx.func.signature = signature(module, &[], &[]);
+    // 寄存器都由它保存，免得循环里别的值为了这次很少发生的调用来回搬。
+    ctx.func.signature.call_conv = isa::CallConv::PreserveAll;
+    let id = module.declare_function("x_native.loop", Linkage::Local, &ctx.func.signature)?;
+    let mut fb = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb);
+    let start = b.create_block();
+    b.append_block_params_for_function_params(start);
+    b.switch_to_block(start);
+    let host = b.block_params(start)[0];
+    dispatch(module, &mut b, host, "loop", &[], &[])?;
+    b.ins().return_(&[]);
+    b.seal_all_blocks();
+    b.finalize();
+    module.define_function(id, &mut ctx)?;
+    Ok(id)
+}
+
 /// 保留 extern 的函数地址，标量直接返回，多返回值写入结果区。原生实现经宿主表进入，不引入 DLL。
 pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId> {
     use MType::*;
