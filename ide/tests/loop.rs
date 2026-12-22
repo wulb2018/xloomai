@@ -206,7 +206,8 @@ fn openai(turn: &Turn, n: usize) -> String {
         let v = json!({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
         out.push_str(&format!("data: {v}\n\n"));
     };
-    send(json!({"role": "assistant", "content": turn.0}), Value::Null);
+    send(json!({"role": "assistant", "content": null, "reasoning_content": "想"}), Value::Null);
+    send(json!({"content": turn.0}), Value::Null);
     for (i, (name, input)) in turn.1.iter().enumerate() {
         send(
             json!({"tool_calls": [{"index": i, "id": format!("t{n}_{i}"), "type": "function",
@@ -302,6 +303,13 @@ async fn talk_through(kind: Kind) {
     let all = seen.last().unwrap()["messages"].to_string();
     assert!(all.contains("X0320"), "类型错误要告诉大模型：{all}");
     assert!(all.contains("检查通过"));
+    if let Kind::OpenAi = kind {
+        // DeepSeek 少收到一条思考内容就不接受请求。
+        let last = seen.last().unwrap()["messages"].as_array().unwrap();
+        for m in last.iter().filter(|m| m["role"] == "assistant") {
+            assert_eq!(m["reasoning_content"], "想");
+        }
+    }
     // 只往后加，不改前面的，缓存才有用。
     for pair in seen.windows(2) {
         let (a, b) = (&pair[0]["messages"], &pair[1]["messages"]);

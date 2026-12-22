@@ -150,23 +150,23 @@ impl Host {
         }
     }
 
+    /// 等到每根线都激活了，或者确定起不来。端口打开的消息可能在它前面，也可能在后面。
     async fn ready(&mut self) -> Result<(), String> {
-        let wait = async {
-            let mut faults = String::new();
-            while let Some(v) = self.events.recv().await {
-                match v["event"].as_str() {
-                    Some("ready") => return Ok(faults),
-                    Some("fault") => faults.push_str(&describe(&v)),
-                    _ => {}
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            match timeout_at(end, self.events.recv()).await {
+                Ok(Some(v)) if v["event"] == "ready" => break,
+                Ok(Some(v)) => self.see(&v),
+                Ok(None) => {
+                    let faults = std::mem::take(&mut self.faults);
+                    return Err(format!("应用没有启动起来：\n{faults}{}", self.log(15)));
                 }
+                Err(_) => return Err(format!("应用 30 秒还没有启动好\n{}", self.log(15))),
             }
-            Err(faults)
-        };
-        match timeout(Duration::from_secs(30), wait).await {
-            Ok(Ok(faults)) if faults.is_empty() => Ok(()),
-            Ok(Ok(faults)) => Err(faults),
-            Ok(Err(faults)) => Err(format!("应用没有启动起来：\n{faults}{}", self.log(15))),
-            Err(_) => Err(format!("应用 30 秒还没有启动好\n{}", self.log(15))),
+        }
+        match std::mem::take(&mut self.faults) {
+            faults if faults.is_empty() => Ok(()),
+            faults => Err(format!("应用没有启动起来：\n{faults}")),
         }
     }
 
