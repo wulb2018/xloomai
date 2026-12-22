@@ -74,7 +74,7 @@
 
 | 类型 | 方法 |
 |---|---|
-| 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `filter` `any` `all` `reversed` `sorted` `push`* `pop`* `insert`* `remove`* `clear`* |
+| 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `flat_map` `filter` `any` `all` `find` `position` `count` `take` `skip` `reversed` `sorted` `sorted_by` `min` `max` `min_by` `max_by` `sum` `group_by` `fold` `push`* `pop`* `insert`* `remove`* `clear`* |
 | 表 | `len` `is_empty` `get` `contains` `keys` `values` `insert`* `remove`* `clear`* |
 | 文字 | `len`（字节数） `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `upper` `lower` |
 | 字节 | `len` `is_empty` `get` `slice` `find` `list`；用 `Bytes.of(列表)`、`Bytes.join(几段)`、`文字.bytes()` 得到 |

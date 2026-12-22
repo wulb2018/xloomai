@@ -3611,6 +3611,15 @@ impl<'c, 'w> Fx<'c, 'w> {
             "Order" => (Ab::Order, "比较大小"),
             "Hash" => (Ab::Hash, "哈希"),
             "Json" => (Ab::Json, "编码成 JSON"),
+            builtin::ADD => {
+                let z = self.zonk(t);
+                if z.has_var() {
+                    self.pending.push(Bound { ty: z, name: b.to_string(), pos, label: label.to_string(), gens: self.gens.clone() });
+                } else if !self.arith_ok(&z, BinOp::Add) {
+                    self.report(diag("X0360", pos, format!("{label} 要求类型能用 `+` 相加，{z} 不能")).hint(if z == Ty::Str { "把文字接起来用 `text.join`" } else { "先取出数字再加，例如 `xs.map(|x| x.amount).sum()`" }));
+                }
+                return;
+            }
             _ => return,
         };
         let z = self.zonk(t);
@@ -3622,8 +3631,11 @@ impl<'c, 'w> Fx<'c, 'w> {
             return;
         }
         let mut dg = diag("X0360", pos, format!("{label} 要求类型能{what}（{b}），{z} 不能"));
+        let by = [("`sorted`", "sorted_by"), ("`min`", "min_by"), ("`max`", "max_by")].into_iter().find(|(m, _)| label.ends_with(m));
         if let Ty::Param(p) = &z {
             dg = dg.hint(format!("给泛型参数加上约束：`[{p}: {b}]`"));
+        } else if let (Some((_, by)), Ty::Adt(..)) = (by, &z) {
+            dg = dg.hint(format!("说明按什么比较，例如 `{by}(|x| x.字段)`"));
         } else if ab == Ab::Json {
             if let Some(why) = self.json_bad(&z, &mut Vec::new()) {
                 dg = dg.hint(format!("{why}（编码规则见 agent.md 第 2 节）"));
