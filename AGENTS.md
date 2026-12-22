@@ -78,7 +78,7 @@ git commit -m "[claude] 说明" -- 路径1 路径2
 
 需要别人改他的目录时：
 
-1. 在 `../coord/` 新建一个文件，文件名格式为 `<序号>-<提出方>-to-<处理方>-<主题>.md`，例如 `003-codex-to-claude-xir-add-call-indirect.md`。序号取当前最大序号加 1，写完马上提交，免得别的会话用了同一个号。
+1. 在 `../coord/` 新建一个文件，文件名格式为 `<序号>-<提出方>-to-<处理方>-<主题>.md`，例如 `003-codex-to-claude-xir-add-call-indirect.md`。序号按提出方分配：除以 3 的余数，Claude 是 0，Codex 是 1，Linux 是 2；取大于目前最大序号、余数属于自己的最小的数（见 `../coord/README.md`）。回单沿用原序号。
 2. 文件里写清楚：要什么、为什么、希望怎么改。
 3. 处理方处理完后，**新建**一个同名、加 `.reply` 的文件，例如 `003-codex-to-claude-xir-add-call-indirect.reply.md`，说明改了什么。
 4. 谁都不修改别人建的需求单文件。
