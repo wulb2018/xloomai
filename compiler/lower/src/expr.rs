@@ -821,6 +821,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if short == "testing" {
             return self.testing_native(fd.sig.name.pos, &fname, vals, ty);
         }
+        // 时钟由宿主提供（std.md 第 2 节，xir.md 7.3）；xir 0.1 没有这两个操作，仍调用原生函数。
+        if let (true, "time", "now_ns" | "mono_ns") = (self.cx.v2, short.as_str(), fname.as_str()) {
+            let v = self.b.host1(if fname == "now_ns" { Host::Now } else { Host::Mono });
+            return V::fresh(Val::S(v));
+        }
         // 机器表示相同的换类型：Duration 与 I64 都是 i64，Char 与 U32 都是 i32。
         if matches!((short.as_str(), fname.as_str()), ("time", "from_ns" | "to_ns") | ("text", "code" | "char_of")) {
             return match vals.into_iter().next() {
