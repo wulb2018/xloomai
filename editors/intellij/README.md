@@ -1,0 +1,54 @@
+# IntelliJ 系列的插件
+
+在 IDEA、GoLand、PyCharm、PhpStorm、RustRover 等 IDE 里编辑 X：语法高亮、诊断、快速修复、悬停、跳转、补全、格式化。
+
+插件里没有任何语言规则：高亮用 [`editors/vscode/`](../vscode/) 里的语法文件，其余都来自语言服务器 [`x lsp`](../../spec/lsp.md)，通过 IDE 自带的官方 LSP 接口连接，不需要再装别的插件。
+
+## 安装
+
+1. 设置 → 插件 → 齿轮图标 → “从磁盘安装插件…”，选 `xlang-intellij.zip`，然后重启 IDE。
+2. 让插件找到 X 的编译器 `x`，两种办法选一种：
+   - 把 `x` 所在的目录加进环境变量 PATH，再重启 IDE；
+   - 设置 → 语言和框架 → X，写明 `x` 的路径，马上生效。
+
+用“打开目录”打开项目，再打开里面的 `.x` 文件。状态栏的语言服务图标里能看到 X 的服务器，也可以在那里重启它。
+
+## 支持哪些 IDE
+
+2024.1 及以后的付费版本。新版 IDE 会多出一些功能：
+
+| 功能 | 从哪个版本起 |
+|---|---|
+| 高亮、诊断、快速修复、悬停、跳转、补全、格式化 | 2024.1 |
+| 找引用 | 2024.2 |
+| 高亮同名、大纲、参数提示 | 2025.3 |
+
+这张表来自 JetBrains 的文档。不支持 Android Studio 和开源版的 IDEA、PyCharm，它们没有官方的 LSP 接口。IDEA 2025.2 起不订阅也有这个接口，但没有在不订阅的状态下试过。
+
+## 已知限制
+
+- **只管项目目录里的文件。** 这是官方接口定死的。跳进标准库能看到源码和高亮，但在里面不能再悬停、跳转；单独打开一个项目外的 `.x` 文件只有高亮。
+- `x.pack` 只有高亮和诊断，和服务器一致。
+
+## 构建
+
+只要 JDK 17 或更新的版本，加上本机装好的任意一个支持的 IDE，不下载任何东西。在仓库根目录运行：
+
+```powershell
+& "JDK 的目录\bin\java.exe" "-Dfile.encoding=UTF-8" editors/intellij/Build.java "IDE 的安装目录"
+```
+
+结果是 `target/intellij/xlang-intellij.zip`。发布用的包要用最老的 IDE（2024.1）构建，这样才不会用到老版本里没有的接口。新版 IDE 的库要用它自带的 `jbr\bin\java.exe` 来构建，可以用来检查有没有接口被删掉。
+
+RustRover 2026.3 起，这里用的 LSP 接口有了新的名字，旧的标成了“已过时”，仍然可用。等不再支持 2026.2 以前的版本时再换。
+
+## 文件
+
+| 文件 | 内容 |
+|---|---|
+| `src/…/XServerProvider.java` | 打开 `.x`、`x.pack` 时启动 `x lsp`；找不到 `x` 时提示 |
+| `src/…/XFileWatcher.java` | 磁盘上的 X 文件被别的程序改了，通知服务器重新分析 |
+| `src/…/XGrammar.java` | 把 VS Code 的语法文件交给 IDE 的 TextMate 功能 |
+| `src/…/XSettings.java`、`XConfigurable.java` | `x` 的路径和设置页。设置对整个 IDE 生效，项目不能指定要运行哪个程序 |
+| `resources/META-INF/plugin.xml` | 插件清单 |
+| `Build.java` | 构建程序 |

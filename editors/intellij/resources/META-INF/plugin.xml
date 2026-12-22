@@ -1,0 +1,32 @@
+<idea-plugin>
+    <id>com.xloomai.xlang</id>
+    <name>X Language</name>
+    <version>0.1.0</version>
+    <vendor>xloomai</vendor>
+    <description><![CDATA[
+        <p>X 语言：语法高亮、诊断、快速修复、悬停、跳转、补全、格式化。</p>
+        <p>需要 X 的编译器 <code>x</code>。默认从 PATH 里找，也可以在“设置 → 语言和框架 → X”里写明路径。</p>
+    ]]></description>
+    <!-- 官方的 LSP 接口从 2024.1 起才有状态栏的入口。 -->
+    <idea-version since-build="241"/>
+
+    <depends>com.intellij.modules.platform</depends>
+    <!-- 2025.1 以前，LSP 接口跟着这个模块走，付费的 IDE 才有。 -->
+    <depends>com.intellij.modules.ultimate</depends>
+    <!-- 新版本里 LSP 接口是单独的模块，不写就找不到它的类。 -->
+    <depends optional="true" config-file="xlang-lsp.xml">com.intellij.modules.lsp</depends>
+    <depends>org.jetbrains.plugins.textmate</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <platform.lsp.serverSupportProvider implementation="com.xloomai.xlang.XServerProvider"/>
+        <textmate.bundleProvider implementation="com.xloomai.xlang.XGrammar"/>
+        <applicationService serviceImplementation="com.xloomai.xlang.XSettings"/>
+        <applicationConfigurable id="com.xloomai.xlang.settings" parentId="language" displayName="X"
+                                 instance="com.xloomai.xlang.XConfigurable"/>
+        <notificationGroup id="X" displayType="BALLOON"/>
+    </extensions>
+
+    <applicationListeners>
+        <listener class="com.xloomai.xlang.XFileWatcher" topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
+    </applicationListeners>
+</idea-plugin>
