@@ -152,7 +152,7 @@ xhost build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.se
 
 - 镜像名是 `包名.线名.xs`。命令行里按先后编号，从 1 开始，后面用“编号.工具”指明调用哪根线。
 - 试一个工具：`xhost build/reminder.LogNotifier.xs build/reminder.Reminders.xs --call-json "2.remind={\"body\": \"喝水\", \"minutes\": 1}"`。
-- **权限默认全部拒绝**，`x.pack` 里写了还不够，启动时要再放行一次：
+- **权限默认全部拒绝**，`x.pack` 里写了还不够，启动时要再放行一次。放行的选项写在镜像**前面**，`--call-json`、`--keep-tool`、`--serve` 写在后面：
 
 | 选项 | 放行什么 |
 |---|---|
@@ -268,7 +268,13 @@ fn explain(t: project.Tested) -> String {
 | `run_tests()` | `Tested`：`problems`、`passed`、`failures`、`is_ok()` |
 | `build()` | `Built`：`problems`、`images`、`image("包名.线名")` |
 
+`Problem` 有 `file`、`line`、`col`、`code`、`warning`、`message`、`hint`、`fix`（`Option[Fix]`：`line`、`col`、`len`、`replace`，可以直接套用）；`Failure` 有 `name`、`file`、`line`、`text`；`Image` 有 `name`、`path`。
+
 全都返回 `Result[..., project.ProjectErr]`。`stale` 表示文件读过以后又被人改了，重新读一次再改。能读写的只有 `x.pack` 和 `.x`、`.md`、`.txt`、`.json` 文件。
+
+**`reweave` 的结果**是 `Result[Unit, upgrade.Refused]`，要写出这个类型时 `use std.upgrade`。`Refused` 的分支：`denied`（宿主没放行）、`missing`、`bad_image(reason)`、`conflict(reason)`、`busy`、`failed(reason)`（新版本没起来，已退回）、`rejected`（权限变多，用户没同意）。直接 `"\{why}"` 就能显示。
+
+线也可以换掉自己：`reweave { replace self with 路径 }`，这次调用结束以后才换，失败的原因用 `upgrade.last_failure()` 读。优先用主控线换干活的线的结构，出了错还有人能处理。
 
 改了 `keep` 的类型，要写 `migrate` 才换得上，见 `strands.md` 第 8 节。
 

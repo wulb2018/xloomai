@@ -16,7 +16,7 @@
 | `testing.remove(h)` | 提前拆出，要 `use std.testing` |
 
 - **先织入提供方，再织入被测的线。** 反过来写，被测的线不激活，调用它的工具会让测试失败。
-- 句柄不能放进列表，`h.键` 不能单独当作值。
+- 句柄可以传给测试文件里的函数，参数类型写线的名字，或者写 `testing.Handle` 接受任何线。句柄不能放进列表，`h.键` 不能单独当作值。
 - 每个测试有自己的线和时钟，互不影响。不用收尾，测试结束时自动拆出。
 
 ## 2　假的提供方
@@ -185,7 +185,7 @@ test "服务不在时用不了" {
 
 ```text
 FAIL shop/shop_test.x:46 买到了
-  expect shop.sold() == 1  （shop/shop_test.x:52:5）
+  expect shop.sold() == 1  （shop/shop_test.x:52:12）
     shop.sold() = 0
   重跑：x test shop/shop_test.x -k "买到了"
 ```

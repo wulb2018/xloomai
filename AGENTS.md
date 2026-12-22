@@ -88,6 +88,8 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `std/native/` | Codex | 标准库的原生部分 |
 | `examples/` | Claude | 示例程序 |
 | `editors/vscode/` | Claude | VS Code 插件和语法高亮文件（I1） |
+| `skills/x-lang/` | Claude | 给大模型看的 X 语法手册，IDE 和别的编码 agent 都用这一份（I2） |
+| `docs/manual/` | Claude | 给人看的 X 语言手册 |
 | `editors/intellij/` | Linux | IntelliJ 系列的插件（I1，P2 之后做，需求单 039）；高亮文件用 `editors/vscode/` 里的那份 |
 | `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |
 | `tests/scope/*-claude.md` | Claude | Claude 负责部分的测试范围 |
@@ -144,4 +146,5 @@ cargo run -p x -- cases tests/tester_a/cases
 
 - 提交前，自己的 crate 必须能编译通过，并且没有警告。
 - `std/x/` 和 `spec/examples/` 里的 `.x` 文件提交前要用 `x fmt` 整理过（`x_fmt` 的单元测试会检查）。
+- **改了语法、内置方法、标准库或诊断码，两份手册要一起改。** `cargo test -p x --test manuals` 检查手册里的每段代码、关键字表和标准库的名字；代码块怎么写见 `compiler/cli/tests/manuals.rs` 的开头。它不通过、又不归自己管时，写需求单给 Claude。
 - 改动规范（`spec/`）时，`spec/examples/` 下的所有示例必须仍然能通过 `x check`，`spec/xir-examples/` 下的所有示例必须仍然能通过 `x xir`。

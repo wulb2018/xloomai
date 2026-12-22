@@ -10,6 +10,8 @@
 //! | ```` ```x 包名/文件.x ````、```` ```pack 包名/x.pack ```` | 同一篇里同一个包名的合成一个包：没有错误和警告，格式整齐，能降级，测试通过 |
 //!
 //! 别的代码块（`text`、`powershell` 等）不检查。
+//!
+//! 另外核对关键字、标准库和内置方法的名字有没有写漏，链接的文件在不在。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -191,4 +193,128 @@ fn code_in_manuals_is_valid() {
     }
     let _ = fs::remove_dir_all(&tmp);
     assert!(problems.is_empty(), "{} 处不对：\n{}", problems.len(), problems.join("\n"));
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(path: &str) -> String {
+    fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}")).replace("\r\n", "\n")
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// 行内代码 `…` 的内容，不含代码块里的。
+fn code_spans(doc: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut fenced = false;
+    for line in doc.lines() {
+        if line.starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced {
+            out.extend(line.split('`').skip(1).step_by(2).map(str::to_string));
+        }
+    }
+    out
+}
+
+/// 手册里提到的名字：行内代码里的每个词。
+fn names(doc: &str) -> Vec<String> {
+    code_spans(doc).iter().flat_map(|s| s.split(|c| !is_word(c)).map(str::to_string).collect::<Vec<_>>()).collect()
+}
+
+/// 关键字改了，两份手册都要跟着改。
+#[test]
+fn keywords_in_manuals_are_current() {
+    let mut want: Vec<&str> = x_syntax::token::Kw::ALL.to_vec();
+    want.sort_unstable();
+
+    let manual = read("docs/manual/11-reference.md");
+    let part = manual.split("## 关键字").nth(1).and_then(|s| s.split("\n## ").next()).expect("手册有关键字一节");
+    let mut got = code_spans(part);
+    got.sort_unstable();
+    assert_eq!(got, want, "docs/manual/11-reference.md 的关键字");
+
+    let skill = read("skills/x-lang/SKILL.md");
+    let line = skill.lines().find(|l| l.contains("是关键字，不能当名字")).expect("skill 有关键字一行");
+    let list = code_spans(line).into_iter().next().unwrap_or_default();
+    let mut got: Vec<&str> = list.split(' ').collect();
+    got.sort_unstable();
+    assert_eq!(got, want, "skills/x-lang/SKILL.md 的关键字");
+}
+
+/// 标准库的公开名字、内置方法都要提到：没提到的，大模型会当它不存在。
+#[test]
+fn library_names_in_manuals_are_complete() {
+    let mut skill = Vec::new();
+    docs(&root().join("skills"), &mut skill);
+    let skill: Vec<String> = skill.iter().flat_map(|p| names(&fs::read_to_string(p).expect("能读"))).collect();
+    let manual = names(&read("docs/manual/11-reference.md"));
+    let mut missing = Vec::new();
+
+    let mut dir: Vec<PathBuf> = fs::read_dir(root().join("std/x")).expect("std/x").map(|e| e.expect("能列出").path()).collect();
+    dir.sort();
+    for f in dir.iter().filter(|f| f.extension().is_some_and(|e| e == "x")) {
+        let module = f.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        for line in fs::read_to_string(f).expect("能读").lines() {
+            let Some(rest) = line.strip_prefix("pub ") else { continue };
+            let rest = rest.strip_prefix("native ").unwrap_or(rest);
+            // `fn (r: Request) ...` 和 `fn Request.get(...)` 跟着类型写在正文里，不逐个核对。
+            let Some((kind, rest)) = rest.split_once(' ') else { continue };
+            let name: String = rest.chars().take_while(|c| is_word(*c)).collect();
+            if name.is_empty() || rest[name.len()..].starts_with('.') {
+                continue;
+            }
+            if !skill.contains(&name) {
+                missing.push(format!("skills/x-lang：std.{module} 的 {name}"));
+            }
+            if matches!(kind, "fn" | "const") && !manual.contains(&name) {
+                missing.push(format!("docs/manual/11-reference.md：std.{module} 的 {name}"));
+            }
+        }
+    }
+
+    let types = read("spec/types.md");
+    let builtin = types.split("## 附录 A").nth(1).expect("types.md 有附录 A");
+    for span in code_spans(builtin).iter().filter(|s| s.contains('(') && s.starts_with(|c: char| c.is_ascii_lowercase())) {
+        let name: String = span.chars().take_while(|c| is_word(*c)).collect();
+        for (doc, found) in [("skills/x-lang", &skill), ("docs/manual/11-reference.md", &manual)] {
+            if !found.contains(&name) {
+                missing.push(format!("{doc}：内置方法 {name}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "手册漏写了：\n{}", missing.join("\n"));
+}
+
+/// 链接到的文件都在。
+#[test]
+fn links_in_manuals_exist() {
+    let mut files = Vec::new();
+    docs(&root().join("skills"), &mut files);
+    docs(&root().join("docs"), &mut files);
+    let mut bad = Vec::new();
+    for f in &files {
+        let mut fenced = false;
+        for (i, line) in fs::read_to_string(f).expect("能读").lines().enumerate() {
+            if line.starts_with("```") {
+                fenced = !fenced;
+            }
+            if fenced {
+                continue;
+            }
+            // 行内代码里的 `](` 不是链接；链接的文字可以是行内代码。
+            for part in line.split("](").skip(1) {
+                let target = part.split(')').next().unwrap_or_default().split('#').next().unwrap_or_default();
+                let file_like = target.ends_with(".md") || target.ends_with(".x");
+                if file_like && !target.contains("://") && !f.parent().expect("有上级目录").join(target).exists() {
+                    bad.push(format!("{}:{}：{target}", f.display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "链接的文件不存在：\n{}", bad.join("\n"));
 }

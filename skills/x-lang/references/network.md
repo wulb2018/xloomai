@@ -7,7 +7,7 @@
 - 线写 `need http: net.Http@1`，由宿主提供。**必须是包**，并在 `x.pack` 里写明能连哪里，否则报 X0480。
 - 读用 `http.get(url)`、`http.read(req)`；会改变外界的用 `fire http.send(req)`。POST 一律用 `send`，哪怕只是查询。
 - 404、500 不是 `err`，要看 `r.status` 或 `r.is_ok()`。`err` 只表示没有拿到回答。
-- 默认超时 30 秒。**调用大模型要加长**：`var req = ...`，然后 `set req.timeout = 5min`。
+- 默认超时 30 秒（`net.default_timeout`）。**调用大模型要加长**：`var req = ...`，然后 `set req.timeout = 5min`。
 - **key 不要写在代码里**，也不要让用户把 key 传给工具。在 `x.pack` 写 `allow key "名字"`，请求上用 `with_key` 或 `with_bearer`，由宿主在发送时填上，程序看不到内容。
 - 只支持 HTTP 和 HTTPS，没有流式回答、WebSocket。回答最大 16 MiB。
 
@@ -21,7 +21,7 @@ listen "127.0.0.1:8080" to Web.page 把端口接到线 Web 的 give 键 page
 
 ## 2　发请求
 
-`net.Request` 的字段：`method`、`url`、`headers`、`body: Bytes`、`timeout`。
+`net.Request` 的字段：`method: Method`、`url`、`headers: List[Header]`、`body: Bytes`、`timeout`。`Method` 的分支：`get`、`head`、`post`、`put`、`patch`、`delete`。`Header` 有 `name`、`value`。要发 PUT、DELETE，先用 `post` 或 `get` 构造，再 `set req.method = net.Method.put`。
 
 | 写法 | 说明 |
 |---|---|
@@ -30,7 +30,8 @@ listen "127.0.0.1:8080" to Web.page 把端口接到线 Web 的 give 键 page
 | `req.with_header(name: n, value: v)` | 加一个头部，返回新的请求；同名的会换掉 |
 | `req.with_key(header: "x-api-key", key: "model")` | 头部的值是宿主保管的 key |
 | `req.with_bearer("model")` | `authorization: Bearer` 加上 key |
-| `r.status`、`r.is_ok()`、`r.text()`、`r.header(name)` | 看回答 |
+| `r.status`、`r.is_ok()`、`r.text()`、`r.header(name)` | 看回答。`net.Response` 的字段是 `status`、`headers`、`body: Bytes` |
+| `net.Response.of_text(s)`、`net.Response.of_json(s)`、`net.Response.empty(404)` | 造一个回答，写网页服务和测试时用 |
 
 `net.NetErr` 的分支：`denied(addr)`（没有权限，或者 key 不能用）、`bad_url(reason)`、`dns`、`refused`、`tls`、`timeout`、`closed`、`too_large`、`not_read`。
 

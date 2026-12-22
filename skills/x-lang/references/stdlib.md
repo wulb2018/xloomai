@@ -152,6 +152,7 @@ fn two_places(x: F64) -> String {
 | `encode(value: T)`、`pretty(value: T)` | `String` |
 | `parse(text: String)` | `Result[Value, JsonErr]`，任意的 JSON |
 | `get[T](value: Value, path: String)` | `Result[T, JsonErr]`，按路径取一处，例如 `"$.items[0].name"` |
+| `to_value(value: T)`、`from_value[T](value: Value)` | `Value`、`Result[T, JsonErr]`，自己的类型和任意的 JSON 互换 |
 
 JSON 里可能没有的字段，类型写成 `Option[T]`。`JsonErr` 的分支：`syntax(line, column, reason)`、`missing(path)`、`unknown(path)`、`duplicate(path)`、`wrong_type(path, want, got)`、`out_of_range(path, want)`；直接 `"\{e}"` 就能显示。
 

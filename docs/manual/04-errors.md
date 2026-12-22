@@ -1,0 +1,98 @@
+# 4　出错怎么办
+
+X 没有空值，也没有异常。可能没有的东西、可能失败的事，都写在类型里，不处理就编译不过。
+
+## `Option`：可能没有
+
+`Option[T]` 是 `some(值)` 或 `none`。
+
+```x
+fn find_phone(book: Map[String, String], name: String) -> String {
+    const phone = book.get(name) else {
+        return "没有 \{name} 的电话"
+    }
+    return phone
+}
+
+fn first_or_zero(xs: List[I64]) -> I64 {
+    return xs.first().unwrap_or(0)
+}
+```
+
+三种处理办法：
+
+- `const x = ... else { ... }`：没有时执行大括号里的代码，最后必须离开（`return`、`break`、`continue` 或 `fail`）。
+- `unwrap_or(默认值)`：没有时用默认值。
+- `match`：分开处理 `some(v)` 和 `none`。
+
+## `Result`：可能失败
+
+`Result[T, E]` 是 `ok(结果)` 或 `err(原因)`。原因通常用 `choice` 定义，把可能的失败一一列出来。
+
+```x
+use std.text
+
+/// 年龄填得不对。
+pub choice AgeErr {
+    /// 没有填。
+    empty
+    /// 不是数字。
+    not_number
+    /// 不合理。
+    out_of_range(value: I64)
+}
+
+fn parse_age(input: String) -> Result[I64, AgeErr] {
+    const s = input.trim()
+    if s.is_empty() {
+        return err(AgeErr.empty)
+    }
+    const n = text.parse_int(s) else {
+        return err(AgeErr.not_number)
+    }
+    if n < 0 or n > 150 {
+        return err(AgeErr.out_of_range(value: n))
+    }
+    return ok(n)
+}
+
+/// 两个人的年龄差。
+fn gap(a: String, b: String) -> Result[I64, AgeErr] {
+    const x = parse_age(a)?
+    const y = parse_age(b)?
+    return ok(x - y)
+}
+
+fn show(a: String, b: String) -> String {
+    return match gap(a: a, b: b) {
+        ok(n) => "相差 \{n} 岁"
+        err(out_of_range(v)) => "\{v} 岁不合理"
+        err(e) => "填得不对：\{e}"
+    }
+}
+```
+
+**`?` 是最常用的写法**：成功就取出结果，失败就让整个函数返回这个失败。一个函数可能有几种失败时，用 `|` 并列：`Result[I64, AgeErr | NetErr]`。
+
+`Result` 不能不理：调用了可能失败的函数却不看结果，编译器会报错。
+
+## `fail`：程序写错了
+
+```x
+fn percent(part: I64, whole: I64) -> I64 {
+    if whole <= 0 {
+        fail("whole 必须大于 0，现在是 \{whole}")
+    }
+    return (part * 100) / whole
+}
+```
+
+`fail` 让整根线停下，叫做**断线**：它做过的可撤销的操作全部撤回，别的线不受影响。列表越界、除以零、整数超出范围也会断线。
+
+怎么选：
+
+| 情况 | 用 |
+|---|---|
+| 查不到、没填 | `Option` |
+| 网络不通、用户填错、余额不足 | `Result` |
+| 照理不可能发生，发生就是程序写错了 | `fail` |
