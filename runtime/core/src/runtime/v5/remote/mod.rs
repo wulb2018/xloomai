@@ -8,7 +8,7 @@ use tokio::{
 };
 use x_remote::{Client, ClientSecurity, Interface, ServerSecurity};
 use x_xir::wire::Decl;
-mod codec;
+pub(super) mod codec;
 
 pub(super) struct Contract {
     protocol: Interface,

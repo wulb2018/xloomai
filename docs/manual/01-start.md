@@ -1,0 +1,122 @@
+# 1　开始
+
+## X 是什么
+
+X 是专门用来写 AI 应用的编程语言。它和常见的语言有四点不同：
+
+1. **应用由“线”织成。** 一根线（`strand`）是一个独立的部分，例如“日程”“发消息”“问大模型”。程序运行时可以随时织入、拆出或换掉一根线，其他部分照常工作。
+2. **做过的事能撤销。** 一根线拆出时，它做过的可撤销的操作会自动撤回，不留痕迹。
+3. **副作用写在明面上。** 撤不回来的操作要写 `fire`，花钱的操作要写 `pay` 和预算。看代码就知道哪里会产生后果。
+4. **工具说明自动生成。** 给大模型用的工具（`tool`）不用另写说明，编译器根据类型和注释生成。
+
+X 编译成机器码运行，没有虚拟机。能在 Windows 和 Linux（64 位）上运行。
+
+**现在还做不到的：** 直接读写文件、启动别的程序、弹出窗口。要保存数据，得发到网上的服务里。
+
+## 安装
+
+目前要从源码编译。先安装 [Rust](https://rustup.rs)，然后在 X 的源码目录里运行：
+
+```powershell
+cargo build --release -p x -p xhost -p xtest
+```
+
+得到三个程序，都在 `target/release` 里。把这个目录加进 PATH。
+
+| 程序 | 用途 |
+|---|---|
+| `x` | 检查、排版、测试、编译 |
+| `xhost` | 运行编译好的线 |
+| `xtest` | `x test` 用它运行测试，不用直接碰 |
+
+用 VS Code 的话，照 [插件说明](../../editors/vscode/README.md) 装上插件，写代码时就有高亮、补全和错误提示。
+
+## 第一个程序
+
+新建一个目录 `hello`，放三个文件。
+
+`x.pack` 说明这是一个包，叫什么、第几版：
+
+```pack hello/x.pack
+pack hello @0.1.0
+/// 第一个 X 程序。
+```
+
+`hello.x` 是程序：
+
+```x hello/hello.x
+/// 问候。
+strand Hello @1 {
+    keep count: I64 = 0
+
+    /// 向一个人问好。
+    /// name: 对方的名字
+    tool greet(name: String len 1..=20) -> String {
+        set count = count + 1
+        return "你好，\{name}！这是第 \{count} 次问候。"
+    }
+}
+```
+
+`hello_test.x` 是测试：
+
+```x hello/hello_test.x
+test "记得问候过几次" {
+    const h = weave Hello
+    expect h.greet("小明") == "你好，小明！这是第 1 次问候。"
+    expect h.greet("小红") == "你好，小红！这是第 2 次问候。"
+}
+```
+
+逐行看 `hello.x`：
+
+- `/// 问候。` 是说明。线和工具必须写说明，因为大模型要靠它判断什么时候用。
+- `strand Hello @1` 是一根线，名字叫 `Hello`，第 1 版。
+- `keep count: I64 = 0` 是这根线的状态：一个整数，从 0 开始。
+- `tool greet(...)` 是一个工具，用户和大模型都能调用。`name` 是文字，长度 1 到 20 个字，超出范围时不会执行。
+- `set count = ...` 修改状态。X 里修改任何东西都要写 `set`。
+- `"\{name}"` 把值放进文字里。
+
+## 测试和运行
+
+```powershell
+x test hello
+```
+
+```text
+PASS hello/hello_test.x:1 记得问候过几次
+共 1 个测试：通过 1，失败 0
+```
+
+编译。每根线得到一个 `.xs` 文件：
+
+```powershell
+x build hello --out build
+```
+
+运行。`1.greet` 表示调用命令行上第 1 根线的工具 `greet`：
+
+```powershell
+xhost build/hello.Hello.xs --call-json '1.greet={\"name\": \"小明\"}'
+```
+
+（这是 Windows 自带的 PowerShell 5.1 的写法。PowerShell 7 和 Linux 里，引号前面不用加反斜杠。）
+
+输出里有这一行，其余是线织入、拆出的记录：
+
+```text
+1.greet = "你好，小明！这是第 1 次问候。"
+```
+
+## 平常怎么写代码
+
+```text
+写一点 → x fmt 目录 → x check 目录 → 照提示改 → x test 目录
+```
+
+`x fmt` 把代码排整齐，`x check` 找错误。每个错误都有行号和编号，多数还告诉你怎么改：
+
+```text
+hello/hello.x:8:9: 错误 X0102: 修改变量要写 `set`
+  提示: 在这一行开头加上 set，例如 set count = count + 1；声明新变量用 const 或 var
+```

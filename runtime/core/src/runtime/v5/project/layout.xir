@@ -1,0 +1,80 @@
+xir 0.2
+unit "std.project" library
+
+type "std.project.Built" record size 16 align 8 {
+    problems: "List[std.project.Problem]" @0
+    images: "List[std.project.Image]" @8
+}
+
+type "std.project.Change" record size 64 align 8 {
+    path: "String" @0
+    text: "Option[String]" @16
+    base: "Option[String]" @40
+}
+
+type "std.project.Entry" record size 40 align 8 {
+    path: "String" @0
+    size: "I64" @16
+    rev: "String" @24
+}
+
+type "std.project.Failure" record size 56 align 8 {
+    name: "String" @0
+    file: "String" @16
+    line: "U32" @32
+    text: "String" @40
+}
+
+type "std.project.Fix" record size 32 align 8 {
+    line: "U32" @0
+    col: "U32" @4
+    len: "U32" @8
+    replace: "String" @16
+}
+
+type "std.project.Image" record size 32 align 8 {
+    name: "String" @0
+    path: "String" @16
+}
+
+type "std.project.Problem" record size 128 align 8 {
+    file: "String" @0
+    line: "U32" @16
+    col: "U32" @20
+    code: "String" @24
+    warning: "Bool" @40
+    message: "String" @48
+    hint: "Option[String]" @64
+    fix: "Option[std.project.Fix]" @88
+}
+
+type "std.project.ProjectErr" choice size 24 align 8 {
+    bad_path(path: "String" @8)
+    missing(path: "String" @8)
+    stale(path: "String" @8)
+    not_text(path: "String" @8)
+    too_large(path: "String" @8)
+    denied(path: "String" @8)
+    timeout
+    failed(reason: "String" @8)
+}
+
+type "std.project.Source" record size 32 align 8 {
+    text: "String" @0
+    rev: "String" @16
+}
+
+type "std.project.Tested" record size 24 align 8 {
+    problems: "List[std.project.Problem]" @0
+    passed: "I64" @8
+    failures: "List[std.project.Failure]" @16
+}
+
+iface "std.project.Project" @1 {
+    fn list() -> "Result[List[std.project.Entry], std.project.ProjectErr]"
+    fn read(path: "String") -> "Result[std.project.Source, std.project.ProjectErr]"
+    fn write(changes: "List[std.project.Change]") -> "Result[Unit, std.project.ProjectErr]" uses fire
+    fn check() -> "Result[List[std.project.Problem], std.project.ProjectErr]"
+    fn run_tests() -> "Result[std.project.Tested, std.project.ProjectErr]"
+    fn build() -> "Result[std.project.Built, std.project.ProjectErr]"
+}

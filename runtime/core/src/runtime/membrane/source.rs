@@ -24,8 +24,8 @@ const RECHECK: Duration = Duration::from_secs(1);
 const FALLBACK: Duration = Duration::from_millis(20);
 /// 和线的编号错开。
 const FIRST: StrandId = 1 << 63;
-/// 字段由宿主直接提供的膜，一直都在。
-pub(crate) const LOCAL: StrandId = FIRST - 1;
+/// 由宿主直接提供的膜和接口，一直都在。
+pub(crate) const HOST: StrandId = FIRST - 1;
 
 #[derive(Default)]
 struct Link {

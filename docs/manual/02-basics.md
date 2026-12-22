@@ -1,0 +1,157 @@
+# 2　基础
+
+本章的例子都是函数里的一段代码。
+
+## 变量
+
+```x 语句
+const name = "小明"
+var score = 60
+set score = score + 10
+log("\{name} 得了 \{score} 分")
+```
+
+- `const` 定下来就不变，`var` 可以变。能用 `const` 就用 `const`。
+- 修改要写 `set`，这样一眼就能看出哪里改了东西。没有 `+=` 和 `++`。
+- `log` 写一行日志。
+- 类型一般不用写，编译器会推断。空的列表和表推断不出来，要写明：`var names: List[String] = []`。
+
+**不许重名。** 新名字不能和已经看得见的名字相同，定义了又没用到也是错误。这两条能挡住很多粗心。
+
+**命名：** 变量、函数用小写加下划线，例如 `total_price`；类型首字母大写，例如 `OrderItem`。名字只能用英文，中文写在文字和注释里。
+
+## 数字
+
+| 类型 | 用途 |
+|---|---|
+| `I64` | 整数，默认就是它 |
+| `F64` | 小数，默认就是它 |
+| `U8`、`U16`、`U32`、`U64`、`I8`、`I16`、`I32`、`F32` | 需要指定大小时用 |
+
+```x 语句
+const width = 12
+const height = 5
+const area = width * height
+const cost = (area * 3) + 20
+const half = 7 / 2
+const rest = 7 % 2
+const ratio = 7.0 / 2.0
+log("\{area} \{cost} \{half} \{rest} \{ratio}")
+```
+
+- 两个整数相除，结果去掉小数部分：`7 / 2` 是 `3`。`%` 是余数。
+- **加减和乘除混在一起时要写括号**：`(area * 3) + 20`。不用记先后顺序，也不会看错。
+- 整数超出范围、除以零都会让程序停下，不会悄悄得到错的结果。
+- 不同类型的数字不能直接一起算，要先转换：
+
+```x 语句
+const small: U8 = 200
+const big: I64 = widen(small)
+const back = narrow[U8](big + 100).unwrap_or(255)
+const whole = round(3.6).unwrap_or(0)
+log("\{big} \{back} \{whole}")
+```
+
+`widen` 换成更大的类型，一定装得下。`narrow` 换成可能装不下的类型，`unwrap_or(255)` 表示装不下时用 255。小数取整用 `round`（四舍五入）、`floor`、`ceil`、`trunc`。
+
+时长和 token 数有自己的写法和类型：`100ms`、`5s`、`2h`、`2000tok`。它们不能和普通数字混用，所以不会把毫秒当成秒。
+
+## 文字
+
+```x 语句
+const city = "杭州"
+const line = "城市：\{city}，共 \{city.chars().len()} 个字"
+const poem =
+    \\床前明月光，
+    \\疑是地上霜。
+log("\{line}\n\{poem}")
+```
+
+- `\{...}` 把值放进文字里。大括号里不能再写带引号的文字，先存进一个 `const`。
+- 不能用 `+` 拼接文字，用 `\{...}`。
+- `\n` 是换行，`\"` 是引号，`\\` 是反斜杠。
+- 几行的文字，每行以 `\\` 开头，内容原样保留。
+- `len()` 是**字节数**，一个汉字占 3 个字节。要字数，用 `chars().len()`。
+
+常用的方法：`trim()` 去掉两头的空白，`split(",")` 切开，`contains("a")`、`starts_with("a")` 判断。更多在 [第 11 章](11-reference.md)。
+
+## 判断
+
+```x 语句
+const age = 20
+const member = true
+if age >= 18 and member {
+    log("可以进")
+} else if age >= 18 {
+    log("先办会员")
+} else {
+    log("不行")
+}
+const price = match member {
+    true => 80
+    false => 100
+}
+log("\{price} 元")
+```
+
+- 用 `and`、`or`、`not`，不用符号。`and` 和 `or` 混用要加括号。
+- `if` 只能用来做事，不能得到一个值。要根据条件得到值，用 `match`。
+- 大括号里要换行，不能写成一行。
+
+## 循环
+
+```x 语句
+var total = 0
+for i in 1..=10 {
+    if i % 2 == 0 {
+        continue
+    }
+    set total = total + i
+}
+for fruit in ["苹果", "梨"] {
+    log(fruit)
+}
+while total > 5 {
+    set total = total - 5
+}
+log("\{total}")
+```
+
+- `1..=10` 包括 10，`0..10` 不包括 10。
+- `break` 结束循环，`continue` 跳到下一次。
+
+## 函数
+
+```x
+/// 打折以后的价格。
+/// price: 原价
+/// percent: 打几折，80 就是八折
+pub fn discount(price: I64, percent: I64) -> I64 {
+    return (price * percent) / 100
+}
+
+fn total(prices: List[I64]) -> I64 {
+    var sum = 0
+    for p in prices {
+        set sum = sum + discount(price: p, percent: 80)
+    }
+    return sum
+}
+
+fn double(n: I64) -> I64 {
+    return n * 2
+}
+
+fn demo() -> I64 {
+    return double(total([100, 50]))
+}
+```
+
+- **参数有两个以上时，调用要写参数名**：`discount(price: p, percent: 80)`。这样不会把两个数写反。只有一个参数时可以不写。
+- `pub` 表示别的模块也能用，必须写说明。
+- 有返回值的函数，每条路都要 `return`。
+- 参数不能修改。要改，先 `var x = 参数`。
+
+## 注释
+
+`//` 是给看代码的人的注释。`///` 是说明，写在声明上面，会出现在编辑器的提示和工具说明里。说明参数写成 `/// 参数名: 说明`。

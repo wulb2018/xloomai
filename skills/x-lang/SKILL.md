@@ -1,0 +1,483 @@
+---
+name: x-lang
+description: 写、改、调试 X 语言（X language，xloomai）的代码：.x 源文件、_test.x 测试、x.pack 包清单，以及 x check / x test / x build 报的 X0xxx 诊断。只要任务里出现 .x 文件、strand（线）、tool、weave、x.pack、“用 X 写一个应用 / agent / 工具”，或者粘贴了 X 的编译错误，就先读这份 skill 再动手。X 是新语言，训练数据里没有，凭 Rust、Go、TypeScript 的印象写一定编译不过。
+---
+
+# 写 X 代码
+
+X 是静态强类型、编译成机器码的语言，专门用来写 agent 应用。**它不在你的训练数据里。** 语法看着像 Rust 或 TypeScript，规则却不同，所以拿不准时查这份手册，不要猜；手册里没写的功能，就当它不存在。
+
+## 1　工作流程
+
+```text
+写文件 → x fmt . → x check . → 按诊断改 → x test . → x build . --out build
+```
+
+- **每写完一个文件就 `x check`**，不要攒到最后。诊断都带行号，多数还有“提示”，照提示改通常一次就对。
+- 先改语法错误（X00xx、X02xx、X03 开头的 X0301/X0302）。只要包里还有语法错误，名字和类型就不检查，改完才会冒出后面的错误。
+- 布局错误 X0012 每个文件只报第一个，常见原因是上面少写或多写了大括号。
+- 应用一律建成一个**包**：目录里放 `x.pack`，同目录的 `.x` 文件互相可见，不用引入。
+
+## 2　一个完整的例子
+
+先通读这个例子，它覆盖了最常用的写法。
+
+```pack todo/x.pack
+pack todo @0.1.0
+/// 待办清单。
+```
+
+```x todo/todo.x
+use std.text
+
+/// 一条待办。
+pub record Task {
+    /// 编号，从 1 开始。
+    id: I64
+    /// 要做什么。
+    title: String
+    /// 做完了没有。
+    done: Bool
+}
+
+/// 待办清单出的错。
+pub choice TodoErr {
+    /// 标题是空的。
+    empty_title
+    /// 没有这个编号。
+    not_found(id: I64)
+}
+
+/// 待办清单：添加、完成、查看。
+strand Todo @1 {
+    keep tasks: List[Task] = []
+    keep next_id: I64 = 1
+
+    /// 添加一条待办，返回它的编号。
+    /// title: 要做什么
+    tool add(title: String len 1..=200) -> Result[I64, TodoErr] {
+        const clean = title.trim()
+        if clean.is_empty() {
+            return err(TodoErr.empty_title)
+        }
+        const id = next_id
+        tasks.push(copy(Task { id: id, title: clean, done: false }))
+        set next_id = id + 1
+        return ok(id)
+    }
+
+    /// 把一条待办标成做完。
+    /// id: 待办的编号
+    tool finish(id: I64) -> Result[Unit, TodoErr] {
+        for i in 0..tasks.len() {
+            if tasks[i].id == id {
+                set tasks[i].done = true
+                return ok(())
+            }
+        }
+        return err(TodoErr.not_found(id: id))
+    }
+
+    /// 还没做完的待办，每行一条。
+    tool pending() -> String {
+        const open = tasks.filter(|t| not t.done)
+        return text.join(parts: open.map(|t| "\{t.id}. \{t.title}"), sep: "\n")
+    }
+}
+```
+
+```x todo/todo_test.x
+test "添加、完成、查看" {
+    const todo = weave Todo
+    expect todo.add("买菜") == ok(1)
+    expect todo.add("写信") == ok(2)
+    expect todo.finish(1) == ok(())
+    expect todo.pending() == "2. 写信"
+}
+
+test "出错的情况" {
+    const todo = weave Todo
+    expect todo.add("  ") == err(TodoErr.empty_title)
+    expect todo.finish(9) == err(TodoErr.not_found(id: 9))
+}
+```
+
+要点：`strand`（线）是运行单元，相当于一个服务；`tool` 是给模型和用户调用的工具；`keep` 是会保留的状态；`copy` 是把值存进线里时必须写的；`///` 是文档注释，会变成给模型看的工具说明。
+
+## 3　最容易写错的地方
+
+左边是别的语言的习惯，右边是 X 的写法。写完代码后对照这张表检查一遍。
+
+| 习惯 | X 里 |
+|---|---|
+| `let x = 1`、`x := 1` | 不变的写 `const x = 1`，会变的写 `var x = 1` |
+| `x = 2`、`x += 1`、`i++` | `set x = 2`、`set x = x + 1`。没有 `+=`、`++` |
+| `f(1, 2)` | 参数有两个以上时**每个都写名字**：`f(a: 1, b: 2)`；只有一个时可以省 |
+| `a + b * c` | 加减和乘除不能混着写，要加括号：`a + (b * c)` |
+| `a && b \|\| c`、`!a` | `(a and b) or c`、`not a`。`and` 和 `or` 混用也要加括号 |
+| `"a" + b` | 只能插值：`"a\{b}"` |
+| `"\{m.get("k")}"` | 插值里不能再有字符串，先 `const v = ...` 再插 |
+| `if` 当表达式、`a ? b : c` | `if` 只是语句，没有值。要值就用 `match`，写法见表后的例子；或者先 `var` 再 `set` |
+| `if a { return 1 }` 写一行 | 一行只写一件事，大括号里必须换行 |
+| `s`（换行）`.trim()` | 不能在 `.` 前换行。拆成几个 `const`，或写在一行里 |
+| `for k, v in map`、`map[k]` | `for k in m.keys()`，取值用 `m.get(k)`，得到 `Option` |
+| `null`、`undefined` | `Option[T]`：`some(x)`、`none` |
+| `throw`、`try/catch` | `Result[T, E]`：`ok(x)`、`err(e)`，用 `?` 往外传 |
+| 元组 `(a, b)` | 没有。定义一个 `record` |
+| 默认参数、重载、可变参数 | 都没有 |
+| `class` | 数据用 `record` 加方法，有状态的服务用 `strand` |
+| 把函数或 lambda 存进变量、传给自己的函数 | 不行。lambda 只能直接写在 `map`、`filter`、`any`、`all` 的括号里，主体是一个表达式 |
+| 循环里改外面的变量用 lambda | 用 `for` 循环 |
+| `x as i64` | 变大用 `widen(x)`，可能装不下用 `narrow[U8](x)`，得到 `Result` |
+| `println` | `log("...")` |
+| 分号 | 没有 |
+| 名字用中文 | 只能是英文字母、数字、下划线；中文写在字符串和注释里 |
+
+按条件得到一个值，每种情况单独一行：
+
+```x
+fn shipping(member: Bool, total: I64) -> I64 {
+    const base = match member {
+        true => 0
+        false => 800
+    }
+    return match total >= 9900 {
+        true => 0
+        false => base
+    }
+}
+```
+
+另外有几条和命名有关，很容易撞上：
+
+- **不许遮蔽。** 新名字不能和已经看得见的任何名字相同，包括 `use` 进来的模块。写了 `use std.text`，就不能再有叫 `text` 的参数或变量（X0173）。`json`、`time`、`net`、`math`、`log`、`copy`、`round` 也一样。常用的避让名：`body`、`content`、`input`。线里的参数和局部变量也不能和这根线的字段、工具、依赖同名：有 `var count`，参数就叫 `amount` 或 `new_count`。线的字段、工具也别和 `use` 进来的模块同名，否则在线里就用不到那个模块了。只有记录的字段、选择的分支不受限制。
+- **没用到的局部名字是错误**（X0174），没用到的 `use` 也是（X0162）。`match` 里不需要的绑定写 `_`；`for i in 0..3` 的 `i` 不用也没关系。名字不能以 `_` 开头。
+- **这些常见单词是关键字，不能当名字**：`act after and apply as backward break choice commutes compensate const continue distinct do draft during else expect false fire fn for forward from give hold if in interface keep match membrane migrate need not optional or otherwise pay provide pub record require return reweave self set strand test together tool trial true undo unweave use uses var view wait weave while within`。最常误用的是 `from`、`test`、`tool`、`record`、`view`、`match`、`need`、`wait`。
+- 类型用 `UpperCamel`，其他一律 `snake_case`，选择的分支也是（`not_found`）。
+
+## 4　基础语法
+
+### 变量、循环、字符串
+
+```x 语句
+const name = "小明"
+var count = 0
+for i in 0..10 {
+    set count = count + i
+}
+for part in "a,b".split(",") {
+    log("\{part} 有 \{part.len()} 个字节")
+}
+while count > 0 {
+    set count = count - 7
+    if count < 3 {
+        break
+    }
+}
+if count == 0 {
+    log("\{name} 做完了")
+} else if count < 0 {
+    log("多减了")
+} else {
+    log("还剩 \{count}")
+}
+const poem =
+    \\第一行，原样保留，"引号"不用转义
+    \\第二行
+log(poem)
+```
+
+- 整数字面量默认 `I64`，小数默认 `F64`；空列表、空表要写类型：`var xs: List[String] = []`、`var m: Map[String, I64] = Map.new()`。
+- 时长和 token 数是单独的类型：`100ms`、`5s`、`2h`、`2000tok`，不能和普通数字混用。
+- 转义有 `\n \t \r \0 \\ \" \'`、`\u{1F600}` 和插值 `\{...}`。普通的大括号不用转义，所以 JSON 文本里只要转义引号。
+- `for` 只能遍历列表或整数范围。`xs[i]` 越界会让程序停下，拿不准用 `xs.get(i)`。
+- `String.len()` 是**字节数**，一个汉字 3 个字节；要字符数用 `s.chars().len()`。
+
+### 函数、记录、选择
+
+```x
+use std.math
+
+/// 平面上的点。
+pub record Point {
+    x: F64
+    y: F64
+}
+
+/// 图形。
+pub choice Shape {
+    circle(center: Point, radius: F64)
+    rect(w: F64, h: F64)
+    empty
+}
+
+/// 用户编号，不会和普通整数混用。
+pub distinct UserId = U64
+
+/// 原点。
+pub fn Point.origin() -> Point {
+    return Point { x: 0.0, y: 0.0 }
+}
+
+/// 到另一个点的距离。
+pub fn (p: Point) dist(to: Point) -> F64 {
+    const dx = p.x - to.x
+    const dy = p.y - to.y
+    return math.sqrt((dx * dx) + (dy * dy))
+}
+
+/// 平移。
+pub fn (var p: Point) shift(dx: F64, dy: F64) {
+    set p.x = p.x + dx
+    set p.y = p.y + dy
+}
+
+fn area(s: Shape) -> F64 {
+    return match s {
+        circle(_, r) => math.pi * (r * r)
+        rect(w, h) => w * h
+        empty => 0.0
+    }
+}
+
+fn largest[T: Order](items: List[T]) -> Option[T] {
+    var best = items.first()?
+    for item in items {
+        if item > best {
+            set best = item
+        }
+    }
+    return some(best)
+}
+
+fn demo() -> String {
+    var p = Point.origin()
+    p.shift(dx: 3.0, dy: 4.0)
+    const id = UserId(7)
+    const total = area(Shape.rect(w: 2.0, h: 3.0)) + area(Shape.empty)
+    const top = largest([3, 9, 2]).unwrap_or(0)
+    return "\{p.dist(Point.origin())} \{id.value} \{total} \{top}"
+}
+```
+
+- 记录字面量要写出**全部**字段，`Option` 的字段也要写 `none`。
+- 造分支时写类型名（`Shape.empty`），在 `match` 里只写分支名（`empty`）。
+- 有返回类型的函数，每条路都要 `return` 或 `fail("原因")`。`while true { ... }` 后面也要补一行 `fail("走不到这里")`。
+- 泛型约束只有 `Eq`、`Order`、`Hash`、`Json`。
+- 方法只能给本模块自己定义的类型加，不能给 `String`、`List` 加。
+
+### 出错怎么处理
+
+```x
+use std.text
+
+choice ParseErr {
+    empty
+    bad_number(line: I64)
+}
+
+choice RangeProblem {
+    too_big(value: I64)
+}
+
+fn parse_line(s: String, line: I64) -> Result[I64, ParseErr] {
+    if s.trim().is_empty() {
+        return err(ParseErr.empty)
+    }
+    const n = text.parse_int(s.trim()) else {
+        return err(ParseErr.bad_number(line: line))
+    }
+    return ok(n)
+}
+
+fn sum(input: String) -> Result[I64, ParseErr | RangeProblem] {
+    var total = 0
+    var line = 0
+    for s in text.lines(input) {
+        set line = line + 1
+        set total = total + parse_line(s: s, line: line)?
+    }
+    if total > 1000 {
+        return err(RangeProblem.too_big(value: total))
+    }
+    return ok(total)
+}
+
+fn show(input: String) -> String {
+    return match sum(input) {
+        ok(n) => "合计 \{n}"
+        err(bad_number(line)) => "第 \{line} 行不是数字"
+        err(too_big(_)) => "太大了"
+        err(e) => "出错了：\{e}"
+    }
+}
+
+fn first_word(s: String) -> String {
+    const word = s.split(" ").first() else {
+        return ""
+    }
+    match text.parse_int(word) {
+        ok(n) => {
+            log("开头是数字 \{n}")
+            return "数字"
+        }
+        err(_) => {}
+    }
+    return word
+}
+```
+
+- `e?` 出错就从函数返回；函数的错误类型里要包含它。几种错误用 `|` 并列，只能写在 `Result` 的第二个位置。
+- `const x = 可能没有的值 else { ... }`：`else` 块最后必须是 `return`、`fail`、`break` 或 `continue`。`Result` 可以写 `else |e| { ... }`。
+- `match` 要处理所有情况。分支里要做几件事就写成换行的大括号；**大括号的分支没有值**，要值就写成单个表达式，或者在里面 `return`。
+- `Result` 不能丢着不管（X0353）：用 `?`、`match` 或 `else`。
+
+## 5　线、接口、工具
+
+线之间不直接互相调用，而是一方 `give` 一个接口，另一方 `need` 它，宿主按接口和版本把它们接起来。测试时换一根假的线就行。
+
+```x
+use std.time
+
+/// 记账本。
+interface Ledger @1 {
+    /// 现在的余额。
+    fn balance() -> I64
+    /// 记一笔，可以撤销。
+    /// amount: 金额，可以是负数
+    act record_entry(amount: I64)
+}
+
+/// 放在内存里的账本。
+strand MemoryLedger @1 {
+    /// 记账本。
+    give ledger: Ledger@1
+    keep total: I64 = 0
+
+    weave {
+        provide ledger = self
+    }
+
+    fn balance() -> I64 {
+        return total
+    }
+
+    act record_entry(amount: I64) {
+        forward {
+            set total = total + amount
+        }
+        backward {
+            set total = total - amount
+        }
+    }
+}
+
+/// 钱包。
+strand Wallet @1 {
+    need ledger: Ledger@1
+    var last_used: Option[time.Instant] = none
+
+    /// 存钱，返回新的余额。
+    /// amount: 存多少
+    tool deposit(amount: I64 in 1..=1_000_000) -> I64 {
+        do ledger.record_entry(amount)
+        set last_used = some(time.now())
+        return ledger.balance()
+    }
+}
+```
+
+线的成员：
+
+| 写法 | 含义 |
+|---|---|
+| `need 键: 接口@版本`，后面可加 `optional` | 依赖。可选的只能在 `during 键 { }` 里用 |
+| `give 键: 接口@版本` | 提供。还要在 `weave` 里写 `provide 键 = self`，并实现接口的每个成员，签名逐字一致 |
+| `keep 名字: 类型 = 初值` | 状态，换成新版本时保留 |
+| `var 名字: 类型 = 初值` | 状态，每次激活重新开始 |
+| `weave { }` | 启动时执行一次。里面不能有 `fire`、`pay` |
+| `during 键 { }` | 这个依赖在的时候生效，离开时自动撤销 |
+| `tool` | 给模型和用户调用。参数和结果会变成 JSON Schema，所以要写清文档，并尽量限制范围：`U8 in 1..=100`、`String len 1..=200` |
+| `fn` | 内部函数，或者实现接口 |
+| `act` | 可撤销的操作：`forward` 做，`backward` 撤 |
+
+- **必须写 `///`** 的：`strand`、`interface`、`give`、`tool`、`membrane`、所有 `pub` 声明（X0901）。参数的说明写成 `/// 参数名: 说明`。
+- **存进字段要写 `copy(...)`**（X0710）：把字符串、列表、表或含有它们的记录存进 `var`、`keep` 时用，例如 `set name = copy(input)`、`items.push(copy(item))`。数字、布尔不用。
+- 线不能加 `pub`，也不能把依赖当作值传来传去（X0453），只能写 `依赖.成员(...)`。
+- 线里没有构造参数。要配置，就用工具来设置，或者写成常量。
+
+## 6　效应：调用时要写明
+
+有副作用的调用要在前面写关键字，签名里也要写 `uses`。编译器会检查，漏了就报错。
+
+| 调用的是 | 写法 | 自己的签名 |
+|---|---|---|
+| `act`（可撤销） | `do canvas.add(name: "a")` | 不用写 |
+| `uses fire`（撤不回：发请求、发邮件） | `fire mail.send(...)?` 换行 `compensate 补救动作`，没有补救就 `compensate none` | `uses fire` |
+| `uses pay`（花钱：调模型） | `pay model.ask(q) within 2000tok, 8s` | `uses pay` |
+| 两者都有 | `fire pay f(...) within 8s compensate none` | `uses pay, fire` |
+
+```x
+/// 邮件。
+interface Mail @1 {
+    /// 发一封，返回编号。
+    fn send(to: String, body: String) -> Result[U64, MailErr] uses fire
+    /// 撤回一封。
+    fn recall(id: U64) uses fire
+}
+
+/// 发不出去的原因。
+pub choice MailErr {
+    refused
+}
+
+/// 通知。
+strand Notify @1 {
+    need mail: Mail@1
+
+    /// 发通知，返回邮件编号。
+    /// who: 收件人
+    tool notify(who: String) -> Result[U64, MailErr] uses fire {
+        const id = fire mail.send(to: who, body: "你好")?
+            compensate none
+        return ok(id)
+    }
+}
+```
+
+- **调用自己写的函数也一样**：函数签名写了 `uses fire`，每次调用它都要写 `fire f()` 换行 `compensate none`，在同一根线里也不例外。
+- 要结果就写 `const id = fire ... compensate ...`。`fire` 是语句，不能写在别的表达式、`match` 的单行分支或 `together` 里面。
+- `pay` 的结果多一种错误 `OverBudget`，所以类型是 `Result[T, E | OverBudget]`。
+- `fire`、`pay` 不能写在 `weave`、`during`、`act`、lambda 里（X0442），只能写在工具和函数里。
+- 调用依赖、`wait 5s`、`together` 会让出执行，等待期间别的调用可能改了字段。所以**等待之后重新读字段**，不要用等待之前存下的旧值去写（警告 X0460）。
+
+## 7　X 里没有的东西
+
+不要编造这些模块，编译不过，或者编译过了也不能运行：
+
+- **文件系统、环境变量、命令行参数、标准输入、启动别的程序**：都没有。`std.fs` 还没写好。外界只能通过接口接触：网络用 `std.net` 的 `Http`，改自己的源码用 `std.project` 的 `Project`，和别的程序共享内存用 `membrane`。
+- 标准库只有 `math`、`text`、`collections`、`time`、`json`、`net`、`testing`、`upgrade`、`project`。**没有**随机数、正则、日期格式化、加密、数据库、WebSocket、流式回答。
+- `keep` 只在换成新版本时保留，**宿主重启就没了**。要长久保存，只能发到网上的服务里。
+- 没有定时任务的语法。要定时做事，写一个一直循环、`wait` 的常驻工具（见 `references/apps.md`）。
+
+用户的要求碰到这些限制时，直接告诉用户做不到什么、可以怎么绕，不要写假的实现。
+
+## 8　测试
+
+文件名以 `_test.x` 结尾，和被测文件放在同一个目录。测试离线运行，时钟是虚拟的，`wait 1h` 立刻完成。
+
+- `weave 线名` 织入一根线，得到句柄；`h.工具(...)` 调用工具，`h.键.成员(...)` 调用它提供的接口。
+- 先织入假的提供方，再织入被测的线。假的提供方就是写在测试文件里的普通线。
+- 句柄调用 `uses fire` 的工具照样写 `fire ... compensate none`，写成 `const r = fire h.工具(...)`，再 `expect`。
+- 每个工具至少测一个成功、一个失败的情况。
+
+## 9　需要时再读
+
+| 要做什么 | 读 |
+|---|---|
+| 查内置方法和标准库的函数 | `references/stdlib.md` |
+| 联网、调用大模型、收发 JSON、对外提供网页 | `references/network.md` |
+| 用假的提供方写测试、测 JSON 参数、测时间 | `references/testing.md` |
+| `during`、`trial`、`hold`、`together`、草稿与许可、状态迁移、共享内存 | `references/strands.md` |
+| 从头搭一个应用、常驻任务、让应用自己改自己 | `references/apps.md` |
+| 看到一个诊断码不知道怎么改 | `references/diagnostics.md` |

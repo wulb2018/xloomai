@@ -45,9 +45,10 @@ pub fn is_snake(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// 改成 snake_case。开头的 `_` 去掉：`_i` 也不合规定，提示不能还是 `_i`。
 fn to_snake(s: &str) -> String {
     let mut out = String::new();
-    for (k, c) in s.chars().enumerate() {
+    for (k, c) in s.trim_start_matches('_').chars().enumerate() {
         if c.is_ascii_uppercase() {
             if k > 0 && !out.ends_with('_') {
                 out.push('_');
@@ -203,11 +204,15 @@ impl Parser {
     pub(crate) fn value_name(&mut self, what: &str) -> PResult<Ident> {
         let id = self.ident(&format!("{what}的名字"))?;
         if !is_snake(&id.name) {
-            self.error(
-                Diag::new("X0103", id.pos.line, id.pos.col, format!("{what}的名字 `{}` 必须是 snake_case", id.name))
-                    .hint(format!("改成 `{}`", to_snake(&id.name)))
-                    .fix(Fix { line: id.pos.line, col: id.pos.col, len: id.name.chars().count() as u32, replace: to_snake(&id.name) }),
-            );
+            let d = Diag::new("X0103", id.pos.line, id.pos.col, format!("{what}的名字 `{}` 必须是 snake_case", id.name));
+            let good = to_snake(&id.name);
+            // 改完还不能用的（`_1`、改成关键字的）不给，免得照着改又报一次。
+            self.error(if is_snake(&good) && Kw::from_str(&good).is_none() {
+                d.hint(format!("改成 `{good}`"))
+                    .fix(Fix { line: id.pos.line, col: id.pos.col, len: id.name.chars().count() as u32, replace: good })
+            } else {
+                d.hint("以小写字母开头，后面用小写字母、数字、下划线，不能是关键字".to_string())
+            });
         }
         Ok(id)
     }
@@ -1544,5 +1549,19 @@ impl Parser {
             None
         };
         Ok(StmtKind::Expr { expr: e, undo })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_snake, to_snake};
+
+    #[test]
+    fn suggested_names_can_be_used() {
+        for (bad, good) in [("_i", "i"), ("__oldValue", "old_value"), ("userName", "user_name"), ("HTTP", "h_t_t_p")] {
+            assert_eq!(to_snake(bad), good);
+            assert!(is_snake(good));
+        }
+        assert!(!is_snake(&to_snake("_1")));
     }
 }

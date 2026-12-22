@@ -263,7 +263,12 @@ impl Inner {
         let f = &self.strands[&id];
         f.needs
             .iter()
-            .filter(|n| !n.optional && self.provider_of(&n.key, id).is_none())
+            .filter(|n| {
+                !n.optional
+                    && self.provider_of(&n.key, id).is_none()
+                    && !self.serves_http(id, n)
+                    && !self.serves_project(id, n)
+            })
             .map(|n| format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major))
             .chain(f.plan.membranes.iter().filter_map(|m| m.missing()))
             .collect()

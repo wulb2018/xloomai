@@ -245,9 +245,11 @@ pub fn resolve(input: &Path, options: Options) -> Result<Resolution> {
     let _writer = if options.locked && options.offline {
         None
     } else {
-        if !cache.exists() {
-            fs::create_dir(&cache)?;
-            fs::write(cache.join(".gitignore"), "*\n")?;
+        // 几个程序可能同时第一次编译这个包，别人先建好了也行。
+        match fs::create_dir(&cache) {
+            Ok(()) => fs::write(cache.join(".gitignore"), "*\n")?,
+            Err(_) if cache.is_dir() => {}
+            Err(e) => return Err(e).context("无法创建包缓存目录 .x"),
         }
         let file = fs::File::options()
             .create(true)

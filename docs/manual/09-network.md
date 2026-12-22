@@ -1,0 +1,197 @@
+# 9　网络和大模型
+
+## 包和权限
+
+要联网，程序必须是一个包，并且在 `x.pack` 里写明能连哪里。不写就连不上，所以看一眼 `x.pack`，就知道一个应用会和谁通信。
+
+```text
+pack my_app @0.1.0
+allow net "api.example.com:443"
+allow key "model"
+```
+
+| 写法 | 含义 |
+|---|---|
+| `allow net "主机:端口"` | 能连的地址。`"*.example.com"` 表示所有子域名，`"*"` 表示任何地址 |
+| `allow key "名字"` | 能用哪个 key，内容由宿主保管 |
+| `listen "地址" to 线.键` | 把一个端口接到这根线，对外提供网页 |
+| `depend 名字 @版本 from path "目录"` | 用另一个包 |
+
+这只是申请，默认全部拒绝。运行时还要放行一次，选项写在线的前面：`xhost --allow-net api.example.com:443 build/线.xs`。
+
+## 发请求，读 JSON
+
+```pack rate/x.pack
+pack rate @0.1.0
+allow net "api.example.com:443"
+```
+
+```x rate/rate.x
+use std.json
+use std.net
+
+/// 服务返回的内容。
+record Reply {
+    usd: F64
+    updated: Option[String]
+}
+
+/// 没查到的原因。
+pub choice RateErr {
+    /// 服务报错。
+    status(code: U16)
+}
+
+/// 查汇率。
+strand Rate @1 {
+    need http: net.Http@1
+
+    /// 一美元现在换多少人民币。
+    tool usd() -> Result[F64, net.NetErr | RateErr | json.JsonErr] {
+        const r = http.get("https://api.example.com/rate")?
+        if not r.is_ok() {
+            return err(RateErr.status(code: r.status))
+        }
+        const reply = json.decode[Reply](r.text())?
+        return ok(reply.usd)
+    }
+}
+```
+
+- `need http: net.Http@1` 是网络，由宿主提供。
+- `http.get` 失败有很多种原因：连不上、超时、没有权限。网站返回 404 不算失败，要自己看 `r.status`。
+- `json.decode[Reply]` 把文字变成 `Reply`。缺字段、类型不对都会得到错误，并说明在哪里。可能没有的字段写成 `Option`。
+- 会改变外界的请求用 `fire http.send(...)`，要写 `fire`。
+
+## 调用大模型
+
+key 不要写在代码里。先在终端里存好，输入时不会显示：
+
+```powershell
+xhost key set model --to api.anthropic.com
+```
+
+程序里只写 key 的名字，发送时由宿主填上。程序自己看不到内容，就算程序有问题也泄露不出去。
+
+```pack ask/x.pack
+pack ask @0.1.0
+allow net "api.anthropic.com:443"
+allow key "model"
+```
+
+```x ask/ask.x
+use std.json
+use std.net
+use std.text
+
+record Message {
+    role: String
+    content: String
+}
+
+record Ask {
+    model: String
+    max_tokens: I64
+    messages: List[Message]
+}
+
+record Block {
+    type: String
+    text: Option[String]
+}
+
+record Reply {
+    content: List[Block]
+}
+
+/// 没有回答的原因。
+pub choice AskErr {
+    /// 服务报错。
+    service(code: U16, body: String)
+}
+
+/// 问大模型。
+strand Asker @1 {
+    need http: net.Http@1
+
+    /// 问一个问题，返回回答。
+    /// question: 问题
+    tool ask(
+        question: String len 1..=4000,
+    ) -> Result[String, net.NetErr | AskErr | json.JsonErr] uses fire {
+        const body = json.encode(Ask {
+            model: "claude-opus-5-6",
+            max_tokens: 16000,
+            messages: [Message { role: "user", content: question }],
+        })
+        var req = net.Request.post(
+            url: "https://api.anthropic.com/v1/messages",
+            body: body,
+            content_type: "application/json",
+        )
+        set req.timeout = 10min
+        set req = req.with_header(name: "anthropic-version", value: "2026-10-21")
+        set req = req.with_key(header: "x-api-key", key: "model")
+        const r = fire http.send(req)?
+            compensate none
+        if not r.is_ok() {
+            return err(AskErr.service(code: r.status, body: r.text()))
+        }
+        return ok(answer(json.decode[Reply](r.text())?))
+    }
+}
+
+/// 把回答里的文字连起来。
+fn answer(reply: Reply) -> String {
+    const parts = reply.content.filter(|b| b.type == "text").map(|b| b.text.unwrap_or(""))
+    return text.join(parts: parts, sep: "")
+}
+```
+
+编译和运行：
+
+```powershell
+x build ask --out build
+```
+
+```powershell
+xhost --allow-net api.anthropic.com:443 --allow-key ask.Asker=model build/ask.Asker.xs --call-json '1.ask={\"question\": \"用一句话介绍你自己\"}'
+```
+
+很多服务用的是 OpenAI 兼容的格式，key 放在 `authorization` 里，用 `req.with_bearer("model")`，地址和 JSON 的样子也不同。两种格式的完整写法，见 [skill 的网络一章](../../skills/x-lang/references/network.md)。
+
+## 对外提供网页
+
+```pack site/x.pack
+pack site @0.1.0
+listen "127.0.0.1:8080" to Web.page
+```
+
+```x site/web.x
+use std.net
+
+/// 一个小网站。
+strand Web @1 {
+    /// 网页。
+    give page: net.Handler@1
+    keep visits: I64 = 0
+
+    weave {
+        provide page = self
+    }
+
+    fn handle(req: net.Request) -> net.Response {
+        if req.path() != "/" {
+            return net.Response.empty(404)
+        }
+        set visits = visits + 1
+        return net.Response.of_json("{\"visits\": \{visits}}")
+    }
+}
+```
+
+```powershell
+xhost build/site.Web.xs --serve
+```
+
+`127.0.0.1` 表示只有本机能访问。每来一个请求，调用一次 `handle`。
