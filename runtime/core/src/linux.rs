@@ -74,3 +74,48 @@ pub fn private_bytes() -> usize {
         .sum::<usize>()
         * 1024
 }
+
+/// 一个子进程和它启动的全部进程。它自成一个进程组。
+pub struct Tree(libc::pid_t);
+
+impl Tree {
+    pub fn prepare(cmd: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+        // 宿主意外退出时，它也跟着结束。
+        // SAFETY: prctl 可以在 fork 之后、exec 之前调用。
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
+    }
+    pub fn adopt(child: &std::process::Child) -> std::io::Result<Self> {
+        Ok(Self(child.id() as _))
+    }
+    pub fn kill(&self) {
+        // SAFETY: 组长还没有回收，所以这个编号不会是别人的。
+        unsafe { libc::killpg(self.0, libc::SIGKILL) };
+    }
+    /// 子进程结束了没有。先结束组里剩下的，再回收组长。
+    pub fn settle(
+        &self,
+        child: &mut std::process::Child,
+    ) -> std::io::Result<Option<std::process::ExitStatus>> {
+        // SAFETY: info 在调用期间有效，WNOWAIT 不回收。
+        let exited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            if libc::waitid(libc::P_PID, self.0 as _, &mut info, how) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            info.si_pid() != 0
+        };
+        if !exited {
+            return Ok(None);
+        }
+        self.kill();
+        child.wait().map(Some)
+    }
+}

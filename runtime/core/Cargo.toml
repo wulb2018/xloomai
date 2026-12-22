@@ -12,6 +12,8 @@ x_keys = { path = "../keys" }
 x_native = { path = "../../std/native" }
 x_xir = { path = "../../compiler/xir" }
 x_membrane = { path = "../../membrane" }
+x_pack = { path = "../../compiler/pack" }
+serde_json = "1"
 
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }

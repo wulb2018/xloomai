@@ -8,7 +8,7 @@ use std::{
 use x_execution::{FieldStorage, Watchers};
 use x_xir::{xtype::Layouts, TypeDecl, TypeKind};
 mod source;
-pub(crate) use source::Source;
+pub(crate) use source::{Source, HOST};
 
 struct Storage {
     source: Arc<Source>,
@@ -58,7 +58,7 @@ impl Port {
     pub(crate) fn present(&self) -> Option<StrandId> {
         match &self.source {
             Some(s) => s.present(),
-            None => Some(source::LOCAL),
+            None => Some(HOST),
         }
     }
     /// 每次出现都要检查，创建者可能换了一个容量。

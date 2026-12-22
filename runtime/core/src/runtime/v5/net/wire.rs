@@ -1,5 +1,5 @@
 //! std.net @1 的 XIR 槽。异步 I/O 只持有复制出的数据，帧和主人不离开调用链。
-use super::super::{copy_out, guard, Heap};
+use super::super::{copy_out, guard, same_layout, Heap};
 use super::*;
 use x_xir::TypeDecl;
 
@@ -10,29 +10,12 @@ pub(super) fn validate(iface: &IfaceInfo, types: &[TypeDecl]) -> Result<(), Stri
         assert!(d.is_empty(), "{d:?}");
         u
     });
-    let spec = expected
-        .ifaces
-        .iter()
-        .find(|i| i.name == iface.name)
-        .ok_or("未知网络接口")?;
-    let fields = spec.abi_fields();
-    if iface.major != 1
-        || fields.len() != iface.fields.len()
-        || !fields.iter().zip(&iface.fields).all(|(a, b)| {
-            a.name == b.name && a.ty == b.ty && a.size == b.size && a.offset == b.offset
-        })
-    {
-        return Err(format!("{} 接口与宿主 ABI 不符", iface.name));
-    }
-    for t in &expected.types {
-        if iface.name == x_xir::NET_HANDLER && t.name == "std.net.NetErr" {
-            continue;
-        }
-        if !types.iter().any(|a| a.name == t.name && a.kind == t.kind) {
-            return Err(format!("{} 布局与宿主 ABI 不符", t.name));
-        }
-    }
-    Ok(())
+    let unused: &[_] = if iface.name == x_xir::NET_HANDLER {
+        &["std.net.NetErr"]
+    } else {
+        &[]
+    };
+    same_layout(expected, iface, types, unused)
 }
 
 fn word(data: &[u8]) -> usize {

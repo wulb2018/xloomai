@@ -486,6 +486,7 @@ impl Images {
                 return Err("缺少 v6 特性表".into());
             }
             net::validate(h, &m)?;
+            project::validate(h, &m)?;
             remote::prepare(h, &mut m)?;
             if self.clock.is_virtual() {
                 for n in h
