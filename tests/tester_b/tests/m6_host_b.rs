@@ -95,8 +95,10 @@ strand CapStrand @1 {{
 
     let rt = Runtime::new().unwrap();
 
-    // 1. 共享区缺失 -> 失败
-    assert!(rt.weave(&xs).is_err(), "共享区缺失应织入失败");
+    // 1. 共享区缺失 -> 织入成功并停在 Inactive（需求单 034），随后拆出
+    let id_missing = rt.weave(&xs).expect("共享区缺失时应织入成功并等待");
+    assert_eq!(rt.state(id_missing), Some(State::Inactive));
+    rt.unweave(id_missing);
 
     // 2. 容量只差 1 字节（35 字节），且越界的是未使用字段 -> 失败
     {
@@ -611,8 +613,10 @@ strand S @1 {{
         let id = rt.weave(&xs_v6).unwrap();
         rt.unweave(id);
         drop(seg);
-        // 缺失时织入失败无残留
-        assert!(rt.weave(&xs_v6).is_err());
+        // 缺失时织入停在 Inactive，拆出后无残留
+        let id_missing = rt.weave(&xs_v6).expect("缺失时应织入并等待");
+        assert_eq!(rt.state(id_missing), Some(State::Inactive));
+        rt.unweave(id_missing);
     }
     let final_seg = Segment::create(&shm, 128).expect("压测后可用新容量 128 重建");
     assert_eq!(final_seg.size(), 128);
