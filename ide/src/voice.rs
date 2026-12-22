@@ -20,6 +20,8 @@ use crate::{
 
 /// 一次最多录多久，和 `mic` 的上限一样。
 const LONGEST: Duration = Duration::from_secs(300);
+/// 音量一直不到这么多，就是没有接上，不用发出去识别。
+const SILENT: f32 = 0.005;
 
 /// 按下语音按钮以后：录到再按一次为止，识别出来的话放进输入框。
 pub async fn listen(talk: &mut Talk) {
@@ -65,6 +67,7 @@ async fn record(talk: &mut Talk) -> Result<Option<Vec<u8>>, String> {
     let recording = mic::start()?;
     talk.say(Event::Mode(Mode::Listening));
     let end = Instant::now() + LONGEST;
+    let mut loudest = 0f32;
     loop {
         tokio::select! {
             biased;
@@ -77,9 +80,14 @@ async fn record(talk: &mut Talk) -> Result<Option<Vec<u8>>, String> {
                 if Instant::now() > end {
                     break;
                 }
-                talk.say(Event::Level(recording.level()));
+                let level = recording.level();
+                loudest = loudest.max(level);
+                talk.say(Event::Level(level));
             }
         }
+    }
+    if loudest < SILENT {
+        return Err("一点声音都没有录到。看看麦克风有没有接好；用手机当麦克风的话，看看手机还连着没有".into());
     }
     recording.finish().map(Some)
 }
