@@ -1,7 +1,11 @@
 //! 凭据管理器的“普通凭据”：条目名是 `组/名字`，用户名是绑定的地址，内容按 UTF-16 存，
 //! 和系统界面里手工修改时的写法相同。
 use super::{Entry, Secret};
-use std::ptr::null_mut;
+use std::{
+    ptr::{null, null_mut},
+    thread,
+    time::Duration,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 const GENERIC: u32 = 1;
@@ -39,6 +43,51 @@ extern "system" {
     fn CredFree(buffer: *mut u8);
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexExW(security: *const u8, name: *const u16, flags: u32, access: u32) -> *mut u8;
+    fn WaitForSingleObject(handle: *mut u8, ms: u32) -> u32;
+    fn ReleaseMutex(handle: *mut u8) -> i32;
+    fn CloseHandle(handle: *mut u8) -> i32;
+}
+
+/// 每次存取都要排队。系统读一次凭据要先加载整份文件，约 20 毫秒，加载期间有人写的话，
+/// 读完的旧内容会留作缓存：接下来的读都是旧的，接下来的写会把旧的写回去，刚存的就永久丢了。
+/// 这些调用全都返回成功。
+struct Turn(*mut u8);
+
+impl Turn {
+    fn wait() -> Result<Self, String> {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const ABANDONED: u32 = 0x80;
+        // SAFETY: 名字以 0 结尾。失败时返回空。
+        let handle =
+            unsafe { CreateMutexExW(null(), wide("Local\\xloom-keys").as_ptr(), 0, SYNCHRONIZE) };
+        if handle.is_null() {
+            return Err(failed("锁住"));
+        }
+        // SAFETY: 句柄有效。上一个持有者意外退出时也算等到了。
+        match unsafe { WaitForSingleObject(handle, 30_000) } {
+            0 | ABANDONED => Ok(Self(handle)),
+            _ => {
+                // SAFETY: 没有等到，只关闭句柄。
+                unsafe { CloseHandle(handle) };
+                Err("另一个程序一直在改凭据管理器里的 key，请稍后再试".into())
+            }
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: 由同一个线程取得，只归还和关闭一次。
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
 /// 系统分配的一块，丢弃时归还。
 struct Owned<T>(*mut T);
 impl<T> Drop for Owned<T> {
@@ -58,7 +107,8 @@ impl Store {
         wide(&format!("{}/{name}", self.0))
     }
     pub(super) fn set(&self, name: &str, to: &str, key: &str) -> Result<bool, String> {
-        let known = self.get(name)?.is_some();
+        let _turn = Turn::wait()?;
+        let known = self.raw(name)?.is_some();
         let (mut target, mut user) = (self.target(name), wide(to));
         let mut blob: Zeroizing<Vec<u8>> =
             Zeroizing::new(key.encode_utf16().flat_map(u16::to_le_bytes).collect());
@@ -76,19 +126,33 @@ impl Store {
             alias: null_mut(),
             user: user.as_mut_ptr(),
         };
-        // SAFETY: 各指针在调用期间有效，字符串以 0 结尾，长度和内容一致。
-        if unsafe { CredWriteW(&credential, 0) } == 0 {
-            return Err(failed("保存"));
-        }
+        let write = || {
+            // SAFETY: 各指针在调用期间有效，字符串以 0 结尾，长度和内容一致。
+            match unsafe { CredWriteW(&credential, 0) } {
+                0 => Err(failed("保存")),
+                _ => Ok(()),
+            }
+        };
+        let saved = || {
+            let now = self.get(name)?;
+            Ok(now.is_some_and(|(k, t)| k.expose() == key && t == to))
+        };
+        settle(write, saved)?;
         Ok(known)
     }
-    pub(super) fn get(&self, name: &str) -> Result<Option<(Secret, String)>, String> {
+    fn raw(&self, name: &str) -> Result<Option<Owned<Credential>>, String> {
+        let _turn = Turn::wait()?;
         let mut out = null_mut();
         // SAFETY: 名字以 0 结尾，成功时系统写入一个有效指针。
         if unsafe { CredReadW(self.target(name).as_ptr(), GENERIC, 0, &mut out) } == 0 {
             return missing("读取").map(|_| None);
         }
-        let owned = Owned(out);
+        Ok(Some(Owned(out)))
+    }
+    pub(super) fn get(&self, name: &str) -> Result<Option<(Secret, String)>, String> {
+        let Some(owned) = self.raw(name)? else {
+            return Ok(None);
+        };
         // SAFETY: 归还以前结构和它指向的内容都有效。内容的长度由 size 给出。
         let (key, to) = unsafe {
             let c = &*owned.0;
@@ -109,6 +173,7 @@ impl Store {
         Ok(Some((Secret::new(key), to)))
     }
     pub(super) fn list(&self) -> Result<Vec<Entry>, String> {
+        let _turn = Turn::wait()?;
         let (mut count, mut out) = (0, null_mut());
         let filter = wide(&format!("{}/*", self.0));
         // SAFETY: 同上，成功时得到 count 个指针的数组。
@@ -130,12 +195,40 @@ impl Store {
         Ok(items.iter().filter_map(entry).collect())
     }
     pub(super) fn remove(&self, name: &str) -> Result<bool, String> {
-        // SAFETY: 名字以 0 结尾。
-        if unsafe { CredDeleteW(self.target(name).as_ptr(), GENERIC, 0) } == 0 {
-            return missing("删除").map(|_| false);
+        let _turn = Turn::wait()?;
+        if self.raw(name)?.is_none() {
+            return Ok(false);
         }
+        let delete = || {
+            // SAFETY: 名字以 0 结尾。
+            match unsafe { CredDeleteW(self.target(name).as_ptr(), GENERIC, 0) } {
+                0 => missing("删除"),
+                _ => Ok(()),
+            }
+        };
+        settle(delete, || Ok(self.raw(name)?.is_none()))?;
         Ok(true)
     }
+}
+
+/// 别的程序不和我们排队，它们正好在读的时候，写进去的也会被盖掉。
+/// 等它们加载完再核对，连着两次都对才算，没有写进去就重来。
+fn settle(
+    act: impl Fn() -> Result<(), String>,
+    done: impl Fn() -> Result<bool, String>,
+) -> Result<(), String> {
+    for _ in 0..5 {
+        act()?;
+        let mut good = 0;
+        for _ in 0..4 {
+            thread::sleep(Duration::from_millis(40));
+            good = if done()? { good + 1 } else { 0 };
+            if good == 2 {
+                return Ok(());
+            }
+        }
+    }
+    Err("别的程序一直在改凭据管理器，没有改成功，请稍后再试".into())
 }
 
 fn wide(s: &str) -> Vec<u16> {

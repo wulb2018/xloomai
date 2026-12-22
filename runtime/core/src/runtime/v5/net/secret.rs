@@ -59,7 +59,12 @@ impl Policy {
 
 impl Access<'_> {
     /// 换掉占位符。`host` 是地址里主机的原文，和联网授权用的是同一份。
-    pub(super) fn fill(&self, list: Headers, url: &Url, host: &str) -> Result<Filled, Failure> {
+    pub(super) async fn fill(
+        &self,
+        list: Headers,
+        url: &Url,
+        host: &str,
+    ) -> Result<Filled, Failure> {
         let bad = |_| Failure::Bad("HTTP 请求格式无效".into());
         let mut filled = Filled {
             headers: vec![],
@@ -72,7 +77,8 @@ impl Access<'_> {
             let value = match split(&value)? {
                 None => HeaderValue::from_str(&value).map_err(bad)?,
                 Some((before, key, after)) => {
-                    let secret = self.read(key, url, host).map_err(|reason| Failure::Key {
+                    let read = self.read(key, url, host).await;
+                    let secret = read.map_err(|reason| Failure::Key {
                         name: key.into(),
                         reason,
                     })?;
@@ -88,7 +94,7 @@ impl Access<'_> {
         Ok(filled)
     }
     /// 错误时返回原因，只给宿主看。每次现读，换了 key 马上生效。
-    fn read(&self, key: &str, url: &Url, host: &str) -> Result<Secret, String> {
+    async fn read(&self, key: &str, url: &Url, host: &str) -> Result<Secret, String> {
         let has = |list: &[String]| list.iter().any(|k| k == key);
         if !has(self.declared) {
             return Err("镜像没有声明要用它，请在 x.pack 里写 allow key".into());
@@ -99,10 +105,13 @@ impl Access<'_> {
         if url.scheme() != "https" {
             return Err("只能用 https 发送".into());
         }
-        let found = match &self.store {
-            Some(keys) => keys.get(key)?,
-            None => Keys::open(x_keys::DEFAULT)?.get(key)?,
-        };
+        // 别的程序正在存 key 时要等它，所以不占用线的线程。
+        let (store, name) = (self.store.clone(), key.to_owned());
+        let found = io().spawn_blocking(move || match store {
+            Some(keys) => keys.get(&name),
+            None => Keys::open(x_keys::DEFAULT)?.get(&name),
+        });
+        let found = found.await.map_err(|e| e.to_string())??;
         let (secret, to) = found.ok_or("还没有存")?;
         if !allowed(std::slice::from_ref(&to), url, host) {
             return Err(format!("它只能发给 {to}"));
