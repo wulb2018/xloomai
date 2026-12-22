@@ -1070,3 +1070,121 @@ right:
     v41 = iadd v27, v6
     jump merge(v26, v41, v38)
 }
+
+// 把一列字符串用分隔符连起来：先算出总长度，只分配一次。参数：owner、列表、分隔符。
+func @x.rt.str_join(ptr, ptr, ptr, i64) -> (ptr, i64) {
+b0(v0: ptr, v1: ptr, v2: ptr, v3: i64):
+    v4 = call @x.rt.list_len(v1)
+    v5 = iconst.i64 0
+    v6 = iconst.i64 1
+    v7 = iconst.i64 16
+    v8 = icmp.eq v4, v5
+    brif v8, empty, some
+empty:
+    v9 = null
+    return v9, v5
+some:
+    v10 = load.ptr v1, 0
+    v11 = isub v4, v6
+    v12 = imul.s v11, v3
+    jump sum(v5, v12)
+sum(v13: i64, v14: i64):
+    v15 = icmp.slt v13, v4
+    brif v15, add, make
+add:
+    v16 = imul v13, v7
+    v17 = padd v10, v16
+    v18 = load.i64 v17, 8
+    v19 = iadd.s v14, v18
+    v20 = iadd v13, v6
+    jump sum(v20, v19)
+make:
+    v21 = host.alloc v0, v14, v6
+    jump copy(v5, v21)
+copy(v22: i64, v23: ptr):
+    v24 = imul v22, v7
+    v25 = padd v10, v24
+    v26 = load.ptr v25, 0
+    v27 = load.i64 v25, 8
+    memcpy v23, v26, v27
+    v28 = padd v23, v27
+    v29 = iadd v22, v6
+    v30 = icmp.slt v29, v4
+    brif v30, sep, done
+sep:
+    memcpy v28, v2, v3
+    v31 = padd v28, v3
+    jump copy(v29, v31)
+done:
+    return v21, v14
+}
+
+data @x.rt.s_quote = "\""
+data @x.rt.s_u00 = "\\u00"
+// 前 32 个控制字符的转义字母；u 表示写成 \u00XX。
+data @x.rt.s_esc = "uuuuuuuubtnufruuuuuuuuuuuuuuuuuu"
+
+// 字符串的 JSON 写法（带引号）追加到构造器：引号、反斜杠和控制字符转义，别的照抄。
+func @x.rt.json_str(ptr, ptr, ptr, i64) -> () {
+b0(v0: ptr, v1: ptr, v2: ptr, v3: i64):
+    v4 = data @x.rt.s_quote
+    v5 = iconst.i64 1
+    v6 = iconst.i64 0
+    v7 = slot 2, 1
+    v8 = iconst.i8 92
+    store v8, v7, 0
+    call @x.rt.sb_push(v0, v1, v4, v5)
+    jump loop(v6, v6)
+loop(v9: i64, v10: i64):
+    v11 = icmp.slt v9, v3
+    brif v11, look, done
+look:
+    v12 = padd v2, v9
+    v13 = load.i8 v12, 0
+    v14 = iconst.i8 34
+    v15 = iconst.i8 32
+    v16 = icmp.eq v13, v14
+    v17 = icmp.eq v13, v8
+    v18 = icmp.ult v13, v15
+    v19 = bor v16, v17
+    v20 = bor v19, v18
+    v21 = iadd v9, v5
+    brif v20, escape, loop(v21, v10)
+escape:
+    v22 = padd v2, v10
+    v23 = isub v9, v10
+    call @x.rt.sb_push(v0, v1, v22, v23)
+    brif v18, control, letter(v13)
+control:
+    v24 = data @x.rt.s_esc
+    v25 = uext.i64 v13
+    v26 = padd v24, v25
+    v27 = load.i8 v26, 0
+    v28 = iconst.i8 117
+    v29 = icmp.eq v27, v28
+    brif v29, hex, letter(v27)
+letter(v30: i8):
+    store v30, v7, 1
+    v31 = iconst.i64 2
+    call @x.rt.sb_push(v0, v1, v7, v31)
+    jump loop(v21, v21)
+hex:
+    v32 = data @x.rt.s_u00
+    v33 = iconst.i64 4
+    call @x.rt.sb_push(v0, v1, v32, v33)
+    v34 = data @x.rt.s_hex
+    v35 = ushr v25, v33
+    v36 = padd v34, v35
+    call @x.rt.sb_push(v0, v1, v36, v5)
+    v37 = iconst.i64 15
+    v38 = band v25, v37
+    v39 = padd v34, v38
+    call @x.rt.sb_push(v0, v1, v39, v5)
+    jump loop(v21, v21)
+done:
+    v40 = padd v2, v10
+    v41 = isub v3, v10
+    call @x.rt.sb_push(v0, v1, v40, v41)
+    call @x.rt.sb_push(v0, v1, v4, v5)
+    return
+}

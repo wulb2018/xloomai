@@ -727,6 +727,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 let native = matches!(self.cx.w.files[file].ast.as_ref().map(|a| &a.items[item].kind), Some(x_syntax::ast::ItemKind::Fn(fd)) if fd.native);
                 if native {
+                    if self.cx.w.std_mods.get("json") == Some(&self.cx.w.files[file].module) {
+                        return self.json_native(file, item, targs, args, ty);
+                    }
                     return self.native_call(file, item, args, ty);
                 }
                 let job = Job::Item { file, item, targs };
@@ -841,6 +844,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let status = self.b.conv(ConvertOp::Sext, MType::I64, r);
             self.b.store(status, ret, 0);
             return V::fresh(Val::M(ret));
+        }
+        // 连接字符串（rt.xir）。
+        if let ("text", "concat", [parts, sep]) = (short.as_str(), fname.as_str(), vals.as_slice()) {
+            let Val::S(hdr) = parts.v else { return self.dummy(ty) };
+            let (p, n) = self.str_parts(sep.v);
+            let o = self.owner();
+            let r = self.call_rt("x.rt.str_join", &[o, hdr, p, n], &[MType::Ptr, MType::I64]);
+            let s = self.b.slot(16, 8);
+            self.b.store(r[0], s, 0);
+            self.b.store(r[1], s, 8);
+            return V::fresh(Val::M(s));
         }
         // 时钟由宿主提供（std.md 第 2 节，xir.md 7.3）；xir 0.1 没有这两个操作，仍调用原生函数。
         if let (true, "time", "now_ns" | "mono_ns") = (self.cx.v2, short.as_str(), fname.as_str()) {

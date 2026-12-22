@@ -828,10 +828,10 @@ impl Parser {
             if self.eat_p(P::Colon) {
                 loop {
                     let b = self.ident("泛型约束")?;
-                    if !matches!(b.name.as_str(), "Eq" | "Order" | "Hash") {
+                    if !matches!(b.name.as_str(), "Eq" | "Order" | "Hash" | "Json") {
                         self.error(
                             Diag::new("X0120", b.pos.line, b.pos.col, format!("泛型约束 `{}` 不存在", b.name))
-                                .hint("目前只能用 Eq、Order、Hash"),
+                                .hint("目前只能用 Eq、Order、Hash、Json"),
                         );
                     }
                     bounds.push(b);

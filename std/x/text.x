@@ -12,28 +12,21 @@ pub choice NumErr {
 
 /// 把 `parts` 用 `sep` 连起来。
 pub fn join(parts: List[String], sep: String) -> String {
-    var out = ""
-    var first = true
-    for p in parts {
-        if first {
-            set out = p
-            set first = false
-        } else {
-            set out = "\{out}\{sep}\{p}"
-        }
-    }
-    return out
+    return concat(parts: parts, sep: sep)
 }
+
+/// 同 `join`：先算出总长度，只分配一次。
+native fn concat(parts: List[String], sep: String) -> String
 
 /// `s` 重复 `times` 次。`times` 不是正数时是空串。
 pub fn repeat(s: String, times: I64) -> String {
-    var out = ""
+    var parts: List[String] = []
     var n = 0
     while n < times {
-        set out = "\{out}\{s}"
+        parts.push(s)
         set n = n + 1
     }
-    return out
+    return join(parts: parts, sep: "")
 }
 
 /// 把 `s` 里所有的 `old` 换成 `new`。`old` 是空串时原样返回。
@@ -77,24 +70,24 @@ pub fn lines(s: String) -> List[String] {
 
 /// 第 `start` 到 `end`（不含）个字符组成的字符串，按字符（Unicode 标量值）从 0 数。超出范围的部分忽略。
 pub fn slice(s: String, start: I64, end: I64) -> String {
-    var out = ""
+    var out: List[Char] = []
     var i = 0
     for c in s.chars() {
         if i >= start and i < end {
-            set out = "\{out}\{c}"
+            out.push(c)
         }
         set i = i + 1
     }
-    return out
+    return from_chars(out)
 }
 
 /// 把字符连成字符串。
 pub fn from_chars(chars: List[Char]) -> String {
-    var out = ""
+    var parts: List[String] = []
     for c in chars {
-        set out = "\{out}\{c}"
+        parts.push("\{c}")
     }
-    return out
+    return join(parts: parts, sep: "")
 }
 
 /// 字符的码点。
