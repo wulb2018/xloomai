@@ -28,15 +28,15 @@ use webview2_com::{
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::{
-    core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR},
+    core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{ERROR_CANCELLED, HWND as Hwnd, RECT as Rect},
         System::Com::{
             CoCreateInstance, IStream, CLSCTX_INPROC_SERVER, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
         },
         UI::Shell::{
-            FileOpenDialog, IFileOpenDialog, SHCreateMemStream, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
-            FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+            Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, SHCreateMemStream, FOS_FILEMUSTEXIST,
+            FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
         },
     },
 };
@@ -47,7 +47,7 @@ use windows_sys::Win32::{
 use super::wide;
 pub use crate::screen::Which;
 use crate::{
-    screen::{Wanted, What},
+    screen::{Asked, Wanted, What},
     site::Site,
 };
 
@@ -71,7 +71,7 @@ enum Ask {
     Post(Which, Value),
     Close(Which),
     Confirm(String, Reply<bool>),
-    Pick(bool, Reply<Option<PathBuf>>),
+    Pick(Asked, Reply<Option<PathBuf>>),
 }
 
 #[derive(Clone)]
@@ -141,9 +141,9 @@ impl Pages {
         self.ask(600, |to| Ask::Confirm(text.into(), to)).await.unwrap_or(false)
     }
 
-    /// 请用户选一个文件夹。他没选就是 `None`。
-    pub async fn pick(&self, write: bool) -> Result<Option<PathBuf>, String> {
-        self.ask(1800, |to| Ask::Pick(write, to)).await
+    /// 请用户选一个文件夹或者程序。他没选就是 `None`。
+    pub async fn pick(&self, what: Asked) -> Result<Option<PathBuf>, String> {
+        self.ask(1800, |to| Ask::Pick(what, to)).await
     }
 
     /// 上次看过以后，页面又报了哪些错误。
@@ -428,14 +428,14 @@ unsafe fn handle(ask: Ask) {
             let answer = MessageBoxW(owner, wide(&text).as_ptr(), wide("要你同意").as_ptr(), flags);
             let _ = to.send(Ok(answer == IDYES));
         }
-        Ask::Pick(write, to) => {
-            let _ = to.send(pick_folder(desk(|d| d.app).unwrap_or(null_mut()), write));
+        Ask::Pick(what, to) => {
+            let _ = to.send(choose(desk(|d| d.app).unwrap_or(null_mut()), what));
         }
     }
 }
 
-/// 系统的选文件夹窗口。要给出去的是什么，写在标题和按钮上。
-unsafe fn pick_folder(owner: HWND, write: bool) -> Result<Option<PathBuf>, String> {
+/// 系统的选文件夹、选文件窗口。要给出去的是什么，写在标题和按钮上。
+unsafe fn choose(owner: HWND, what: Asked) -> Result<Option<PathBuf>, String> {
     thread_local!(static OPEN: Cell<bool> = const { Cell::new(false) });
     if super::shell::hidden() {
         // 自动测试时没有人选，用准备好的。
@@ -443,16 +443,23 @@ unsafe fn pick_folder(owner: HWND, write: bool) -> Result<Option<PathBuf>, Strin
     }
     // 窗口开着的时候界面还会发消息来。
     if OPEN.replace(true) {
-        return Err("选文件夹的窗口已经开着".into());
+        return Err("选择的窗口已经开着".into());
     }
-    let (title, button) = if write {
-        ("选一个文件夹，这个软件能看、也能改里面的文件", "让它看和改")
-    } else {
-        ("选一个文件夹，这个软件只能看里面的文件", "让它看")
+    let (title, button) = match what {
+        Asked::Change => ("选一个文件夹，这个软件能看、也能改里面的文件", "让它看和改"),
+        Asked::See => ("选一个文件夹，这个软件只能看里面的文件", "让它看"),
+        Asked::Program => ("选一个程序，这个软件能运行它，它有你自己的权限", "让它运行"),
     };
     let chosen = (|| {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
+        let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
+        if what == Asked::Program {
+            let only = COMDLG_FILTERSPEC { pszName: w!("程序"), pszSpec: w!("*.exe") };
+            dialog.SetFileTypes(&[only])?;
+        } else {
+            options |= FOS_PICKFOLDERS;
+        }
+        dialog.SetOptions(options)?;
         dialog.SetTitle(&HSTRING::from(title))?;
         dialog.SetOkButtonLabel(&HSTRING::from(button))?;
         match dialog.Show(Some(Hwnd(owner))) {
@@ -464,7 +471,7 @@ unsafe fn pick_folder(owner: HWND, write: bool) -> Result<Option<PathBuf>, Strin
         Ok(Some(PathBuf::from(path)))
     })();
     OPEN.set(false);
-    chosen.map_err(|e| failed("打不开选文件夹的窗口", e))
+    chosen.map_err(|e| failed("打不开选择的窗口", e))
 }
 
 /// 整个环境共用一份深浅色设置，改那一份会让用户正看着的窗口跟着闪，所以只在这个页面里假装。

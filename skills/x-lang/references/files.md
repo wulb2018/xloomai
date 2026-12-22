@@ -133,13 +133,21 @@ strand History @1 {
 }
 ```
 
-`process.Program` 有两个成员：`place()` 是它的完整路径，`run(call)` 返回 `Result[process.Output, process.ProcessErr]`，`ProcessErr` 是 `denied(reason)`、`timeout`、`failed(reason)`。一个依赖就是用户放行的一个程序，不能运行别的，也不能运行一整条命令。参数一项一个，原样交给它。最简单的写成 `process.Call.of(["--version"])`。`Output` 有 `code`、`out`、`err`、`is_cut`（输出超过 16 MiB 被截掉）；程序自己说失败是 `code` 不为 0，不是 `err`。**现在宿主还不能放行程序**（2026-12-23），写了只能在测试里用假的。
+`process.Program` 有两个成员：`place()` 是它的完整路径，`run(call)` 返回 `Result[process.Output, process.ProcessErr]`，`ProcessErr` 是 `denied(reason)`、`timeout`、`failed(reason)`。一个依赖就是用户放行的一个程序，不能运行别的，也不能运行一整条命令。参数一项一个，原样交给它。最简单的写成 `process.Call.of(["--version"])`。`Output` 有 `code`、`out`、`err`、`is_cut`（输出超过 16 MiB 被截掉）；程序自己说失败是 `code` 不为 0，不是 `err`。
+
+几条容易想错的：
+
+- `folder` 要写完整路径，一般是 `photos.place()`，而且要在放行给**同一根线**的文件夹里，否则是 `denied`。写 `none` 时在一个空的临时文件夹里运行，结束后删掉。
+- 主程序结束时，它留在后台的程序也一起结束，不能用来启动一个一直开着的程序。
+- Windows 上只能放行 `.exe`、`.com`，不收 `.bat`、`.cmd`。
+- 用户的电脑上可能没有装这个程序，或者装在别处，所以不要假设它一定在，运行失败时告诉用户原因。
 
 ## 6　启动时放行
 
 ```text
 xhost --allow-read notes.Notes.notes=D:\笔记 build/notes.Notes.xs --serve
 xhost --allow-write notes.Notes.notes=D:\笔记 build/notes.Notes.xs --serve
+xhost --allow-program photos.History.git="C:\Program Files\Git\cmd\git.exe" build/photos.History.xs --serve
 ```
 
-写成 `线全名.键=文件夹`。`--allow-read` 只能看，`--allow-write` 能看能改。IDE 做的软件不用写这些，用户在窗口里选。
+写成 `线全名.键=文件夹` 或者 `线全名.键=程序的完整路径`。`--allow-read` 只能看，`--allow-write` 能看能改。放程序的文件夹不要放行写，否则线能把程序换掉。IDE 做的软件不用写这些，用户在窗口里选。

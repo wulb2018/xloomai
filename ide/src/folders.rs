@@ -1,6 +1,7 @@
-//! 用户放行给软件的文件夹（spec/fs.md）。
+//! 用户放行给软件的文件夹和程序（spec/fs.md）。
 //!
-//! 只有用户自己在选文件夹的窗口里选过的才放行。记在应用的目录外面，应用自己改不了。
+//! 文件夹只有用户自己在选文件夹的窗口里选过的才放行。程序由智能体提出、用户同意（`host::Permits`），
+//! 或者用户自己选。选过的记在应用的目录外面，应用自己改不了。
 
 use std::{
     fs,
@@ -23,15 +24,43 @@ pub struct Need {
     pub optional: bool,
 }
 
-/// 放行给一个依赖的文件夹。
+impl Need {
+    pub fn is_program(&self) -> bool {
+        self.kind == "program"
+    }
+}
+
+/// 放行给一个依赖的东西。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grant {
     /// 线的全名。
     pub strand: String,
     pub key: String,
-    pub folder: PathBuf,
-    /// 能改里面的东西。
-    pub write: bool,
+    #[serde(flatten)]
+    pub what: Given,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Given {
+    Folder {
+        folder: PathBuf,
+        /// 能改里面的东西。
+        write: bool,
+    },
+    Program {
+        program: PathBuf,
+    },
+}
+
+impl Given {
+    /// 还在不在。拔掉的 U 盘、卸掉的程序不放行。
+    fn exists(&self) -> bool {
+        match self {
+            Self::Folder { folder, .. } => folder.is_dir(),
+            Self::Program { program } => program.is_file(),
+        }
+    }
 }
 
 impl Grant {
@@ -39,9 +68,21 @@ impl Grant {
         self.strand == strand && self.key == key
     }
 
-    /// 给界面看的样子。
+    /// 给界面看的样子：`{folder, write}` 或者 `{program}`。
     pub fn show(&self) -> Value {
-        json!({"folder": self.folder, "write": self.write})
+        json!(self.what)
+    }
+}
+
+impl std::fmt::Display for Grant {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}.{}：", self.strand, self.key)?;
+        match &self.what {
+            Given::Folder { folder, write } => {
+                write!(f, "{}（{}）", folder.display(), if *write { "能看能改" } else { "只能看" })
+            }
+            Given::Program { program } => write!(f, "{}（能运行）", program.display()),
+        }
     }
 }
 
@@ -79,13 +120,24 @@ pub fn forget(app: &str, strand: &str, key: &str) -> Result<(), String> {
     change(app, |all| all.retain(|g| !g.is_for(strand, key)))
 }
 
-/// 这些镜像用得到、现在也还在的。拔掉的 U 盘不放行，但是留着记录，插回来又能用。
-pub fn usable(app: &str, images: &[Image]) -> Vec<Grant> {
-    let wanted = |g: &Grant| {
-        let needs = images.iter().filter(|i| i.strand == g.strand).flat_map(|i| &i.needs);
-        needs.into_iter().any(|n| n.key == g.key && n.kind == "folder")
-    };
-    load(app).into_iter().filter(|g| wanted(g) && g.folder.is_dir()).collect()
+/// 这些镜像用得到、现在也还在的。`agreed` 是用户在对话里同意过的，他后来自己选的优先。
+/// 不在了的留着记录，U 盘插回来又能用。
+pub fn usable(picked: Vec<Grant>, agreed: &[Grant], images: &[Image]) -> Vec<Grant> {
+    let mut all = Vec::new();
+    for (strand, need) in wanted(images) {
+        let fits = |g: &&Grant| {
+            let program = matches!(g.what, Given::Program { .. });
+            g.is_for(&strand, &need.key) && program == need.is_program() && g.what.exists()
+        };
+        all.extend(picked.iter().find(fits).or_else(|| agreed.iter().find(fits)).cloned());
+    }
+    all
+}
+
+/// 要用户放行的依赖，连同它的线。
+pub fn wanted(images: &[Image]) -> Vec<(String, Need)> {
+    let of = |i: &Image| i.needs.iter().map(|n| (i.strand.clone(), n.clone())).collect::<Vec<_>>();
+    images.iter().flat_map(of).collect()
 }
 
 /// 用户选的这个文件夹能不能给。放着系统文件、密码和我们自己数据的不行，连同包着它们的。
@@ -163,6 +215,33 @@ mod tests {
                 assert!(check(Path::new(bad)).is_err(), "{bad}");
             }
         }
+    }
+
+    #[test]
+    fn what_the_user_picked_comes_first() {
+        let here = std::env::current_exe().unwrap();
+        let dir = here.parent().unwrap().to_path_buf();
+        let grant = |key: &str, what| Grant { strand: "a.A".into(), key: key.into(), what };
+        let program = |p: &Path| Given::Program { program: p.into() };
+        let folder = |p: &Path| Given::Folder { folder: p.into(), write: true };
+        let need = |key: &str, kind: &str| Need { key: key.into(), kind: kind.into(), optional: false };
+        let image = Image {
+            strand: "a.A".into(),
+            path: "a".into(),
+            net: vec![],
+            keys: vec![],
+            listen: vec![],
+            needs: vec![need("git", "program"), need("photos", "folder"), need("gone", "folder")],
+        };
+        let agreed = [grant("git", program(Path::new("C:/none.exe"))), grant("photos", program(&here))];
+        let picked = vec![grant("git", program(&here)), grant("gone", folder(&dir.join("none"))), grant("old", folder(&dir))];
+        // 种类对不上的、不在了的、不再要的都不给。
+        assert_eq!(usable(picked.clone(), &agreed, std::slice::from_ref(&image)), [picked[0].clone()]);
+        let text = serde_json::to_string(&picked[1]).unwrap();
+        assert!(text.contains("\"write\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<Grant>(&text).unwrap(), picked[1]);
+        let text = serde_json::to_string(&picked[0]).unwrap();
+        assert_eq!(serde_json::from_str::<Grant>(&text).unwrap(), picked[0]);
     }
 
     #[test]

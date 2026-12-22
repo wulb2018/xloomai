@@ -537,6 +537,8 @@ async fn use_computer() {
 }
 
 const ALBUM: &str = r#"use std.fs
+use std.process
+use std.text
 
 /// 相册。没选文件夹时它先等着。
 strand Album @1 {
@@ -553,6 +555,21 @@ strand Album @1 {
         fire photos.write(path: "说明.txt", data: "好".bytes())?
             compensate none
         return ok(())
+    }
+}
+
+/// 用别的程序排序。
+strand Sorter @1 {
+    need sort: process.Program@1
+
+    /// 排好的几行。
+    /// lines: 几行
+    tool sorted(lines: List[String]) -> Result[String, process.ProcessErr] uses fire {
+        const input = text.join(parts: lines, sep: "\n")
+        const call = process.Call { args: [], folder: none, input: "\{input}\n".bytes(), limit: 10s }
+        const done = fire sort.run(call)?
+            compensate none
+        return ok(text.replace(s: text.decode_lossy(done.out), old: "\r", new: ""))
     }
 }
 
@@ -603,6 +620,7 @@ fn album() -> Vec<Turn> {
         {"need": "photos", "path": "山/顶.txt", "text": "风"},
     ]);
     let bad = json!([{"need": "photos", "path": "../x.txt", "text": ""}]);
+    let program = |name: &str| json!([{"need": "Sorter.sort", "program": name, "why": "把几行字排好"}]);
     vec![
         ("", vec![("open_app", json!({"name": "album", "create": true}))]),
         (
@@ -615,8 +633,11 @@ fn album() -> Vec<Turn> {
                 write("ui/main.js", ALBUM_SCRIPT),
             ],
         ),
-        ("", vec![("run", json!({ "files": bad }))]),
-        ("", vec![("test", json!({})), ("run", json!({ "files": files }))]),
+        ("", vec![("run", json!({}))]),
+        ("", vec![("run", json!({"programs": program("python")}))]),
+        ("", vec![("run", json!({"programs": program("sort"), "files": bad}))]),
+        ("", vec![("test", json!({})), ("run", json!({"programs": program("sort"), "files": files}))]),
+        ("", vec![("try_ui", json!({"code": "return await x.call('sorted', {lines: ['b', 'a']})"}))]),
         ("", vec![("try_ui", json!({"code": "await ui.click('写说明')"}))]),
         ("", vec![("try_ui", json!({"code": "await ui.click('选文件夹'); await ui.wait(500)"}))]),
         ("", vec![("try_ui", json!({"code": "await ui.click('写说明'); await ui.wait(500)"})), ("look", json!({}))]),
@@ -631,7 +652,16 @@ async fn make_album() {
     page.run_until(async {
         let mut s = scene(None);
         s.to.send(Command::Submit("做一个相册".into())).unwrap();
-        s.until(|e| *e == Event::Quit).await;
+        // 用哪个程序问一次，后面不再问。
+        let asked = |e: &Event| matches!(e, Event::Buttons(b) if b.iter().any(|b| matches!(b.1, Action::Answer(..))));
+        let mut events = s.until(asked).await;
+        let Some(Event::Buttons(b)) = events.pop() else { panic!() };
+        let Action::Answer(id, _) = b[0].1 else { panic!("{b:?}") };
+        let said = events.iter().rev().find_map(|e| if let Event::Say(t) = e { Some(t.clone()) } else { None });
+        assert!(said.as_ref().is_some_and(|t| t.contains("sort.exe，用来把几行字排好")), "{said:?}");
+        s.to.send(Command::Answer(id, 0)).unwrap();
+        let events = s.until(|e| *e == Event::Quit).await;
+        assert!(!events.iter().any(asked), "{events:#?}");
         s.close().await;
     })
     .await;
@@ -639,6 +669,9 @@ async fn make_album() {
     let all = seen.last().unwrap()["messages"].to_string();
     for part in [
         "`../x.txt` 不行",
+        "album.Sorter 的 `need sort` 要一个程序",
+        "不能启动 python",
+        "返回：{\\\"ok\\\":\\\"a\\\\nb\\\\n\\\"}",
         "第 1 次，还没有选",
         "album.Album：缺少依赖 photos",
         "describe 现在用不了，可能要先选好文件夹",
@@ -695,6 +728,32 @@ async fn use_album() {
     let seen = page.run_until(press(vec!["", "stop"])).await;
     assert_eq!(seen, ["我的照片 有 2 个，能改", "还没有选"]);
     assert_eq!(page.run_until(press(vec![""])).await, ["还没有选"]);
+    // 用户在对话里同意过的程序直接能用；收回以后可以自己再选一个，别的语言的不收。
+    let path = std::env::var_os("PATH").unwrap();
+    let sort = std::env::split_paths(&path).map(|d| d.join("sort.exe")).find(|p| p.is_file()).unwrap();
+    let python = std::env::temp_dir().join("python.exe");
+    std::fs::write(&python, "").unwrap();
+    page.run_until(async {
+        let mut s = scene(Some((package, exe)));
+        s.until(|e| is_say(e, "相册做好了。")).await;
+        let run = |code: &'static str| {
+            let pages = s.pages.clone();
+            async move { pages.script(Which::App, code).await }
+        };
+        let sorted = "return (await x.call('sorted', {lines: ['b', 'a']})).ok";
+        assert_eq!(run(sorted).await.unwrap(), "a\nb\n");
+        run("await x.unpick('sort')").await.unwrap();
+        assert!(run(sorted).await.unwrap_err().contains("现在用不了"));
+        std::env::set_var("XIDE_PICK", &python);
+        assert!(run("return await x.pick('sort')").await.unwrap_err().contains("不能启动 python"));
+        std::env::set_var("XIDE_PICK", &sort);
+        let picked = run("await x.pick('sort'); return (await x.picked('sort')).program").await.unwrap();
+        assert_eq!(picked, sort.to_str().unwrap());
+        assert_eq!(run(sorted).await.unwrap(), "a\nb\n");
+        s.close().await;
+    })
+    .await;
+    std::env::set_var("XIDE_PICK", &mine);
     // 选好以后文件夹不见了，软件照样打得开。
     page.run_until(press(vec!["pick"])).await;
     std::fs::remove_dir_all(&mine).unwrap();

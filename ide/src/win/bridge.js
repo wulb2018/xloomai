@@ -22,8 +22,9 @@
     call: (tool, args = {}) => ask({ tool, args }),
     // 请用户选一个文件夹，给线里 `need 名字: fs.Folder@1` 的这个依赖。
     // 得到 `{folder: "D:\\照片", write: false}`，用户没选是 `null`。
+    // 依赖是 `process.Program@1` 时选的是程序，得到 `{program: "C:\\git.exe"}`。
     pick: (need, { write = false } = {}) => ask({ folder: "pick", need, write }),
-    // 现在是哪个文件夹，还没有选是 `null`。
+    // 现在用的是哪个，还没有选是 `null`。
     picked: (need) => ask({ folder: "picked", need }),
     // 不再用它。
     unpick: (need) => ask({ folder: "unpick", need }),

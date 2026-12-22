@@ -17,7 +17,7 @@ use tokio::{
 use super::*;
 use crate::{
     apps::{copy_data, data, find_exe, Image},
-    folders::{self, Need},
+    folders::{self, Given, Grant},
     host::{Host, Permits, Space},
     payload::{self, Manifest},
     settings::group,
@@ -90,9 +90,6 @@ impl Agent {
             Ok(images) => images,
             Err(why) => return Ok(Err(why)),
         };
-        if let Some(why) = cannot_give(&images) {
-            return Ok(Err(why));
-        }
         let permits = match self.permit(talk, &images, &i).await? {
             Ok(permits) => permits,
             Err(why) => return Ok(Err(why)),
@@ -128,11 +125,11 @@ impl Agent {
         let host = Host::start(&images, permits.clone(), space).await?;
         let _ = fs::remove_dir_all(folders::practice(name));
         for f in files {
-            let (strand, key) = host.line.need(&f.need)?;
-            folders::put_practice(name, &strand, &key, &f.path, &f.text)?;
+            let (strand, need) = host.line.need(&f.need)?;
+            folders::put_practice(name, &strand, &need.key, &f.path, &f.text)?;
         }
         let mut note = String::new();
-        if !host.line.needs().is_empty() {
+        if host.line.needs().iter().any(|(_, n)| !n.is_program()) {
             note = format!(
                 "\n\n要用户选文件夹的依赖还没有选，和用户第一次打开时一样。试运行里 x.pick 不弹窗口，直接给一个\
                  练习用的文件夹，里面是 run 的 files 写的文件；用 try_ui 点一下选文件夹的按钮再接着试。\n{}",
@@ -455,10 +452,10 @@ impl Agent {
     ) -> Result<(), String> {
         let live = self.live.as_mut().expect("调用前检查过");
         let space = own_space(&live.about.name);
-        if let Some(host) = live.host.as_mut().filter(|h| h.permits == *permits) {
+        if let Some(host) = live.host.as_mut().filter(|h| h.permits == *permits && h.can_replace(images)) {
             return host.replace(images).await;
         }
-        // 权限变了要重新启动。停下以前数据已经存好，不会丢。
+        // 权限变了，或者多要了还没有选的文件夹，要重新启动。停下以前数据已经存好，不会丢。
         self.lines.starting(Which::App);
         if let Some(old) = live.host.take() {
             old.stop().await;
@@ -654,6 +651,34 @@ impl Agent {
                 permits.keys.push((image.strand.clone(), key.clone()));
             }
         }
+        for (strand, need) in folders::wanted(images).into_iter().filter(|(_, n)| n.is_program()) {
+            // `git`、`History.git`、`photos.History.git` 都行。
+            let full = format!(".{strand}.{}", need.key);
+            let mine = |p: &&ProgramWanted| full.ends_with(&format!(".{}", p.need));
+            let Some(want) = i.programs.iter().find(mine) else {
+                if need.optional {
+                    continue;
+                }
+                return Ok(Err(format!(
+                    "{strand} 的 `need {}` 要一个程序：在 run 的 programs 里写明它的 need、program 和 why",
+                    need.key
+                )));
+            };
+            let program = match computer::program(&want.program) {
+                Ok(program) => program,
+                Err(why) => return Ok(Err(format!("{why}。用户没有装的话，告诉他要先装好"))),
+            };
+            let question = format!(
+                "这个软件要运行 {}，用来{}。它运行起来有你自己的权限，可以吗？",
+                program.display(),
+                want.why
+            );
+            let what = format!("program {strand}.{} {}", need.key, program.display());
+            if !self.allowed(talk, &what, &question).await? {
+                return Ok(Err(format!("用户不同意运行 {}。换个做法", program.display())));
+            }
+            permits.programs.push(Grant { strand, key: need.key, what: Given::Program { program } });
+        }
         for b in &i.background {
             permits.background.push((b.strand.clone(), b.tool.clone()));
         }
@@ -738,17 +763,6 @@ fn own_space(app: &str) -> Space {
     Space { app: app.into(), state: data(app), trial: false }
 }
 
-/// 现在还给不了的依赖，写了就启动不了。
-fn cannot_give(images: &[Image]) -> Option<String> {
-    let program = |n: &&Need| n.kind != "folder" && !n.optional;
-    images.iter().find_map(|i| i.needs.iter().find(program).map(|n| (i, n))).map(|(i, n)| {
-        format!(
-            "{} 的 `need {}` 要用户放行一个程序，现在还做不到。去掉它，或者后面写 `optional`",
-            i.strand, n.key
-        )
-    })
-}
-
 /// 只在这台电脑里监听。
 fn local(listen: &str) -> bool {
     ["127.0.0.1:", "localhost:", "[::1]:"].iter().any(|p| listen.starts_with(p))
@@ -761,6 +775,7 @@ fn narrow(given: &Permits, images: &[Image]) -> Permits {
     p.listen.retain(|l| images.iter().any(|i| i.listen.contains(l)));
     p.keys.retain(|(s, k)| images.iter().any(|i| i.strand == *s && i.keys.contains(k)));
     p.background.retain(|(s, _)| images.iter().any(|i| i.strand == *s));
+    p.programs.retain(|g| images.iter().any(|i| i.strand == g.strand && i.needs.iter().any(|n| n.key == g.key)));
     p
 }
 

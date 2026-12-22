@@ -57,9 +57,11 @@ inputs! {
     KeyWanted { name: String, host: String, why: String }
     Background { strand: String, tool: String }
     PracticeFile { need: String, path: String, text: String }
+    ProgramWanted { need: String, program: String, why: String }
     Run {
         #[serde(default)] keys: Vec<KeyWanted>,
         #[serde(default)] background: Vec<Background>,
+        #[serde(default)] programs: Vec<ProgramWanted>,
         #[serde(default)] files: Vec<PracticeFile>,
     }
     CallTool { strand: String, tool: String, #[serde(default = "no_args")] args: Value }
@@ -278,6 +280,18 @@ pub(super) fn tools() -> Vec<Tool> {
                                 "tool": text("工具名，例如 serve"),
                             }),
                             &["strand", "tool"],
+                        ),
+                    },
+                    "programs": {
+                        "type": "array",
+                        "description": "线里每个 process.Program 的依赖写一项",
+                        "items": object(
+                            json!({
+                                "need": text("哪个依赖，例如 git"),
+                                "program": text("用户装好的哪个程序，写名字或者 .exe 的全路径，例如 git"),
+                                "why": text("用来做什么，接在“用来”后面给用户看，例如 看照片的修改记录"),
+                            }),
+                            &["need", "program", "why"],
                         ),
                     },
                     "files": {

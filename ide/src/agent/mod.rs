@@ -38,8 +38,8 @@ use crate::{
     model::{Call, Chat, Delta, Failure, Input, Stop},
     payload::Package,
     process,
-    folders::{self, Grant},
-    screen::{Pages, Wanted, What, Which},
+    folders::{self, Given, Grant},
+    screen::{Asked, Pages, Wanted, What, Which},
     settings::{Service, Settings},
     skills,
     timers::{Timer, Timers},
@@ -529,11 +529,8 @@ impl Agent {
                 now.push_str(&format!("文件：{files}\n"));
                 let given = folders::load(&app.name);
                 if !given.is_empty() {
-                    now.push_str("用户在这个软件里选过的文件夹：\n");
-                    now.extend(given.iter().map(|g| {
-                        let can = if g.write { "能看能改" } else { "只能看" };
-                        format!("- {}.{}：{}（{can}）\n", g.strand, g.key, g.folder.display())
-                    }));
+                    now.push_str("用户在这个软件里选过的文件夹和程序：\n");
+                    now.extend(given.iter().map(|g| format!("- {g}\n")));
                 }
                 if !files.contains("ui/index.html") && !files.starts_with("还没有") {
                     now.push_str("它还没有 ui/ 界面，是旧的做法。要改它时，先改成有自己窗口的软件。\n");
@@ -1101,14 +1098,14 @@ async fn from_page(line: &Line, pages: &Pages, wanted: &Wanted) -> Result<Value,
         What::Call { tool, args } => (tool, args),
         What::Pick { need, write } => return pick(line, pages, need, *write).await,
         What::Picked { need } => {
-            let (strand, key) = line.need(need)?;
-            return Ok(line.granted(&strand, &key).map_or(Value::Null, |g| g.show()));
+            let (strand, need) = line.need(need)?;
+            return Ok(line.granted(&strand, &need.key).map_or(Value::Null, |g| g.show()));
         }
         What::Unpick { need } => {
-            let (strand, key) = line.need(need)?;
-            line.revoke(&strand, &key).await?;
+            let (strand, need) = line.need(need)?;
+            line.revoke(&strand, &need.key).await?;
             if !line.space().trial {
-                folders::forget(&line.space().app, &strand, &key)?;
+                folders::forget(&line.space().app, &strand, &need.key)?;
             }
             return Ok(Value::Null);
         }
@@ -1128,27 +1125,39 @@ async fn from_page(line: &Line, pages: &Pages, wanted: &Wanted) -> Result<Value,
     }
 }
 
-/// 请用户选一个文件夹放行给 `need`。选文件夹的窗口就是在问他同不同意，界面自己说了不算。
+/// 请用户选一个文件夹或者程序放行给 `need`。选的窗口就是在问他同不同意，界面自己说了不算。
 async fn pick(line: &Line, pages: &Pages, need: &str, write: bool) -> Result<Value, String> {
-    let (strand, key) = line.need(need)?;
-    let space = line.space();
+    let (strand, need) = line.need(need)?;
+    let (key, space) = (need.key.clone(), line.space());
+    if need.is_program() {
+        if space.trial {
+            // 试运行也是真的运行，用哪个程序要用户在对话里同意。
+            let given = line.granted(&strand, &key);
+            return given.map(|g| g.show()).ok_or(format!("试运行要先在 run 的 programs 里写明 {key} 是哪个程序"));
+        }
+        let Some(chosen) = pages.pick(Asked::Program).await? else { return Ok(Value::Null) };
+        let what = Given::Program { program: computer::program(&chosen.to_string_lossy())? };
+        return give(line, Grant { strand, key, what }).await;
+    }
     let folder = if space.trial {
         let folder = folders::practice(&space.app).join(format!("{strand}.{key}"));
         std::fs::create_dir_all(&folder).map_err(|e| format!("建不了 {}：{e}", folder.display()))?;
         folder
     } else {
-        match pages.pick(write).await? {
+        match pages.pick(if write { Asked::Change } else { Asked::See }).await? {
             Some(chosen) => folders::check(&chosen)?,
             None => return Ok(Value::Null),
         }
     };
-    let new = Grant { strand, key, folder, write };
-    let shown = new.show();
+    give(line, Grant { strand, key, what: Given::Folder { folder, write } }).await
+}
+
+async fn give(line: &Line, new: Grant) -> Result<Value, String> {
     line.grant(new.clone()).await?;
-    if !space.trial {
-        folders::remember(&space.app, &new)?;
+    if !line.space().trial {
+        folders::remember(&line.space().app, &new)?;
     }
-    Ok(shown)
+    Ok(new.show())
 }
 
 /// 后台的主循环：一直等用户说话，窗口关了才结束。

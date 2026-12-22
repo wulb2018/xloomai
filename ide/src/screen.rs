@@ -15,6 +15,17 @@ pub enum Which {
     Web,
 }
 
+/// 请用户选什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// 一个文件夹，只看。
+    See,
+    /// 一个文件夹，能看也能改。
+    Change,
+    /// 一个程序。
+    Program,
+}
+
 /// 界面要做的一件事。
 #[derive(Debug)]
 pub struct Wanted {
@@ -27,11 +38,11 @@ pub struct Wanted {
 pub enum What {
     /// 调用应用的一个工具。
     Call { tool: String, args: Value },
-    /// 请用户选一个文件夹给这个依赖，`write` 是要能改里面的。
+    /// 请用户选一个文件夹（或者程序）给这个依赖，`write` 是要能改里面的。
     Pick { need: String, write: bool },
-    /// 这个依赖现在是哪个文件夹。
+    /// 这个依赖现在用的是哪个。
     Picked { need: String },
-    /// 不再用这个文件夹。
+    /// 不再用它。
     Unpick { need: String },
 }
 
@@ -59,7 +70,7 @@ pub use stub::*;
 mod stub {
     use serde_json::Value;
 
-    use super::{Wanted, Which};
+    use super::{Asked, Wanted, Which};
     use crate::site::Site;
 
     const NO: &str = "这个系统上还没有应用的窗口";
@@ -89,7 +100,7 @@ mod stub {
         pub async fn confirm(&self, _: &str) -> bool {
             false
         }
-        pub async fn pick(&self, _: bool) -> Result<Option<std::path::PathBuf>, String> {
+        pub async fn pick(&self, _: Asked) -> Result<Option<std::path::PathBuf>, String> {
             Err(NO.into())
         }
         pub fn problems(&self, _: Which) -> Vec<String> {
