@@ -227,6 +227,8 @@ unsafe extern "C" fn handler(sig: i32, info: *mut libc::siginfo_t, ctx: *mut c_v
         if let Some(j) = accept(&Trap {
             code,
             rip: reg(libc::REG_RIP),
+            rsp: reg(libc::REG_RSP),
+            rbp: reg(libc::REG_RBP),
             addr,
             rax: reg(libc::REG_RAX),
             rcx: reg(libc::REG_RCX),

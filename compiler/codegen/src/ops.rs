@@ -2,7 +2,7 @@
 use super::*;
 use cranelift_codegen::ir::{
     condcodes::{FloatCC, IntCC},
-    Block, MemFlags, Value,
+    Block, MemFlags, SourceLoc, Value,
 };
 
 pub fn int(cc: x::IntCC) -> IntCC {
@@ -43,18 +43,20 @@ fn widen(b: &mut FunctionBuilder, v: Value, signed: bool) -> Value {
     }
 }
 
-// 一个函数内相同原因共用一个冷块。按首次出现的顺序输出，保持产物稳定。
+// 一个函数内同一行的相同原因共用一个冷块。按首次出现的顺序输出，保持产物稳定。
 #[derive(Default)]
-pub struct Checks(pub Vec<(&'static str, Block)>);
+pub struct Checks(pub Vec<((&'static str, SourceLoc), Block)>);
 
 impl Checks {
     fn guard(&mut self, b: &mut FunctionBuilder, bad: Value, reason: &'static str) {
-        let fail = match self.0.iter().find(|(msg, _)| *msg == reason) {
+        let key = (reason, b.srcloc());
+        // 同一行的都挨着，从后面找。
+        let fail = match self.0.iter().rev().find(|(k, _)| *k == key) {
             Some((_, block)) => *block,
             None => {
                 let block = b.create_block();
                 b.set_cold_block(block);
-                self.0.push((reason, block));
+                self.0.push((key, block));
                 block
             }
         };

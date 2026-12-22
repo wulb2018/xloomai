@@ -3,6 +3,7 @@
 
 mod lower;
 mod ops;
+mod places;
 mod v5;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -14,7 +15,9 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
+use places::Places;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     path::Path,
 };
@@ -92,7 +95,20 @@ struct Symbols<'a> {
     data: HashMap<&'a str, DataId>,
     /// 循环用的，见 [`v5::pause`]。没有循环时没有。
     pause: Option<FuncId>,
+    /// 报告一种原因的函数，见 [`v5::fail`]。
+    fails: RefCell<HashMap<&'static str, FuncId>>,
     output: Output,
+}
+impl Symbols<'_> {
+    fn fail(&self, module: &mut ObjectModule, reason: &'static str) -> Result<FuncId> {
+        let mut fails = self.fails.borrow_mut();
+        if let Some(id) = fails.get(reason) {
+            return Ok(*id);
+        }
+        let id = v5::fail(module, fails.len(), reason)?;
+        fails.insert(reason, id);
+        Ok(id)
+    }
 }
 
 fn strand_header(unit: &x::Unit) -> Result<&x::Strand> {
@@ -175,6 +191,10 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
     let mut flags = settings::builder();
     flags.enable("enable_probestack")?;
     flags.set("probestack_strategy", "inline")?;
+    if output == Output::V5 && !unit.sources.is_empty() {
+        // 断线时宿主顺着它往调用者找位置。
+        flags.enable("preserve_frame_pointers")?;
+    }
     let mut target = isa::lookup_by_name("x86_64-pc-windows-msvc")?;
     // 舍入指令必须在镜像内执行，不能让后端回退到 CRT 的 ceil / trunc 等。
     target.enable("sse41")?;
@@ -184,6 +204,7 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
         funcs: HashMap::new(),
         data: HashMap::new(),
         pause: None,
+        fails: RefCell::default(),
         output,
     };
     for d in &unit.data {
@@ -236,8 +257,10 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
         )?;
         symbols.funcs.insert(&f.name, id);
     }
+    let mut table = places::Table::default();
     for f in &unit.funcs {
         let id = symbols.funcs[f.name.as_str()];
+        let mut places = Places::default();
         let mut ctx = module.make_context();
         ctx.func.signature = signature(&module, &f.params, &f.rets);
         let stops = output == Output::V5 && unit.version == x::Version::V0_2;
@@ -249,18 +272,30 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
         if symbols.pause.is_none() && !loops.is_empty() {
             symbols.pause = Some(v5::pause(&mut module)?);
         }
-        lower::function(&mut module, &symbols, unit, f, &loops, &mut ctx.func)
-            .with_context(|| format!("翻译 @{}", f.name))?;
+        lower::function(
+            &mut module,
+            &symbols,
+            unit,
+            f,
+            &loops,
+            &mut places,
+            &mut ctx.func,
+        )
+        .with_context(|| format!("翻译 @{}", f.name))?;
         module
             .define_function(id, &mut ctx)
             .with_context(|| format!("生成 @{} 机器码", f.name))?;
+        table.add(id, &places, &ctx)?;
     }
     if let Some(strand) = image {
         let step = strand.weave.as_ref().context("缺少 weave")?;
         let activate = symbols.funcs[step.func.as_str()];
-        let ext = (output == Output::V5)
+        let mut ext = (output == Output::V5)
             .then(|| v5::extension(unit, strand, &symbols))
             .transpose()?;
+        if let Some(ext) = &mut ext {
+            ext.rows.extend(table.row(unit)?);
+        }
         entry(&mut module, unit, strand, step, activate, ext.as_ref())?;
     }
     Ok(module.finish().emit()?)
