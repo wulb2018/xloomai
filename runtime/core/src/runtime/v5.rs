@@ -20,6 +20,7 @@ mod tools;
 use memory::{copy_out, text, Heap};
 pub use metadata::ImageInfo;
 pub(crate) use metadata::Metadata;
+pub use net::Listening;
 mod drafts;
 pub use drafts::StoredDraft;
 pub use tools::ToolOutput;

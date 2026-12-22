@@ -25,6 +25,33 @@ impl Gateway {
         scheduler::block_on(self.route.write())
     }
 }
+/// [`Runtime::listen`] 试过的一个地址。
+#[derive(Debug, Clone)]
+pub struct Listening {
+    pub strand: String,
+    /// 镜像里写的地址。
+    pub declared: String,
+    /// 实际监听的地址，或者打不开的原因。
+    pub address: Result<std::net::SocketAddr, String>,
+}
+
+fn open(bind: &str) -> Result<TcpListener, String> {
+    x_xir::check_listen_addr(bind)?;
+    open_checked(bind)
+}
+fn open_checked(bind: &str) -> Result<TcpListener, String> {
+    let bind = if bind.starts_with(':') {
+        format!("0.0.0.0{bind}")
+    } else {
+        bind.to_owned()
+    };
+    let socket =
+        std::net::TcpListener::bind(&bind).map_err(|e| format!("监听 {bind} 失败，{e}"))?;
+    socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let _enter = io().enter();
+    TcpListener::from_std(socket).map_err(|e| e.to_string())
+}
+
 impl Drop for Gateway {
     fn drop(&mut self) {
         for t in self.listeners.get_mut().unwrap().values() {
@@ -87,21 +114,7 @@ impl Runtime {
             if listeners.contains_key(addr) {
                 continue;
             }
-            let bind = overrides.get(addr).unwrap_or(addr);
-            x_xir::check_listen_addr(bind)?;
-            let bind = if bind.starts_with(':') {
-                format!("0.0.0.0{bind}")
-            } else {
-                bind.clone()
-            };
-            let socket =
-                std::net::TcpListener::bind(&bind).map_err(|e| format!("监听 {bind} 失败，{e}"))?;
-            socket.set_nonblocking(true).map_err(|e| e.to_string())?;
-            let _enter = io().enter();
-            pending.push((
-                addr.clone(),
-                TcpListener::from_std(socket).map_err(|e| e.to_string())?,
-            ));
+            pending.push((addr.clone(), open(overrides.get(addr).unwrap_or(addr))?));
         }
         for (addr, socket) in pending {
             listeners.insert(
@@ -110,6 +123,41 @@ impl Runtime {
             );
         }
         Ok(())
+    }
+    /// 给激活了、还没有监听的线开端口，返回这次试过的每一个地址。一个打不开不影响别的。
+    /// 供长期运行的宿主反复调用，因为线可能后来才激活，也可能换成监听别的地址的版本。
+    pub fn listen(self: &Arc<Self>, overrides: &BTreeMap<String, String>) -> Vec<Listening> {
+        if self.clock.is_virtual() {
+            return vec![];
+        }
+        let _orch = self.orch.lock();
+        let mut listeners = self.gateway.listeners.lock().unwrap();
+        let mut tried = vec![];
+        for (declared, (id, _)) in self.routes(true) {
+            if listeners.contains_key(&declared) {
+                continue;
+            }
+            // 覆盖项的端口可以写 0，由系统挑一个空的，结果里有实际的端口。
+            let opened = match overrides.get(&declared).map(|a| (a, a.strip_suffix(":0"))) {
+                Some((bind, Some(host))) => {
+                    x_xir::check_listen_addr(&format!("{host}:1")).and_then(|_| open_checked(bind))
+                }
+                Some((bind, None)) => open(bind),
+                None => open(&declared),
+            };
+            let address = opened.and_then(|socket| {
+                let address = socket.local_addr().map_err(|e| e.to_string())?;
+                let task = serve(Arc::downgrade(self), declared.clone(), socket);
+                listeners.insert(declared.clone(), io().spawn(task));
+                Ok(address)
+            });
+            tried.push(Listening {
+                strand: self.st().name(id),
+                declared,
+                address,
+            });
+        }
+        tried
     }
     async fn handle_http(&self, addr: &str, req: Request) -> Result<Response, String> {
         let _route = self.gateway.route.read().await;

@@ -5,6 +5,7 @@ mod gateway;
 mod secret;
 mod wire;
 pub(in crate::runtime) use gateway::Gateway;
+pub use gateway::Listening;
 pub(in crate::runtime) use secret::Policy;
 type Headers = Vec<(String, String)>;
 const HTTP: &str = "std.net.Http";

@@ -1,4 +1,5 @@
-//! 一次性宿主。按命令行顺序操作可信镜像，退出前统一拆出。
+//! 按命令行顺序操作可信镜像，退出前统一拆出。`--control` 时一直运行，从标准输入收命令。
+mod control;
 mod keys;
 use std::collections::VecDeque;
 use std::env;
@@ -44,12 +45,15 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
                           编号是请求的序号，从 1 开始。没有写就按不同意处理
   --remove 编号            拆出该线，其他编号保持原样
   --replace 编号 线.xs     事务式换线，沿用编号。线换掉自己以后编号也不变
-每次调用前和退出前最多等待指定的毫秒数，默认 0。退出时拆出剩余的线。";
+  --control               一直运行，从标准输入收命令，标准输出只写回答和事件，都是一行一个 JSON，
+                          给 IDE 用。写在镜像前面，操作只能再写 --keep-tool、--serve、--draft-ms
+每次调用前和退出前最多等待指定的毫秒数，默认 0，--control 时默认 10000。退出时拆出剩余的线。";
 
 #[derive(Default)]
 struct Config {
     loopback: bool,
-    wait: Duration,
+    control: bool,
+    wait: Option<Duration>,
     virtual_time: bool,
     allow: Vec<String>,
     keys: Vec<(String, String)>,
@@ -128,12 +132,16 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 config.virtual_time = true;
                 continue;
             }
+            Some("--control") if actions.is_empty() && !config.control => {
+                config.control = true;
+                continue;
+            }
             Some("--wait-ms") if actions.is_empty() => {
                 let ms = next()?
                     .to_string_lossy()
                     .parse::<u32>()
                     .map_err(|_| "--wait-ms 需要非负的 32 位整数")?;
-                config.wait = Duration::from_millis(ms.into());
+                config.wait = Some(Duration::from_millis(ms.into()));
                 continue;
             }
             Some("--allow-net") if actions.is_empty() => {
@@ -274,6 +282,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
         };
         actions.push(action);
     }
+    if config.control && config.virtual_time {
+        return Err("--control 不能和 --virtual-time 一起用".into());
+    }
     if live.is_empty() {
         return Err("缺少线镜像".into());
     }
@@ -388,6 +399,37 @@ fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i6
     ))
 }
 
+/// `--control` 时别的操作都从标准输入来。
+fn control_options(
+    actions: Vec<Action>,
+    wait: Option<Duration>,
+    bind: std::collections::BTreeMap<String, String>,
+) -> Result<control::Options, String> {
+    let mut options = control::Options {
+        images: vec![],
+        keeps: vec![],
+        serve: None,
+        wait,
+        draft_ttl: None,
+    };
+    for action in actions {
+        match action {
+            Action::Weave(image) => options.images.push(image),
+            Action::Keep(i, tool, json) => options.keeps.push((i, tool, json)),
+            Action::Serve(None) => options.serve = Some(bind.clone()),
+            Action::DraftTimeout(ttl) => options.draft_ttl = Some(ttl),
+            _ => return Err(
+                "--control 后面的操作只能写 --keep-tool、--serve、--draft-ms，别的从标准输入发命令"
+                    .into(),
+            ),
+        }
+    }
+    if options.serve.is_none() && !bind.is_empty() {
+        return Err("--listen 要和 --serve 一起写".into());
+    }
+    Ok(options)
+}
+
 fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     let read_env = |key: &str| -> Result<Vec<u8>, String> {
         let file = env::var_os(key).ok_or_else(|| format!("请用 {key} 指定文件"))?;
@@ -400,7 +442,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     };
     let mut servers = Vec::new();
     let mut connected = false;
-    let wait = config.wait;
+    let wait = config.wait.unwrap_or_default();
     let mut rt = if config.virtual_time {
         Runtime::for_test()?
     } else {
@@ -434,6 +476,13 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     }
     if let Some(file) = &config.versions {
         rt.remember_versions(file)?;
+    }
+    if config.control {
+        let options = control_options(actions, config.wait, config.bind)?;
+        let console = Arc::new(control::Console::default());
+        let asked = console.clone();
+        rt.approve_with(move |approval| asked.ask(approval));
+        return control::run(Arc::new(rt), &console, options);
     }
     // JSON 目录可以直接交给解析器。保留旧命令的事件输出约定。
     let json_mode = actions
