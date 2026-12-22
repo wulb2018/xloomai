@@ -1572,23 +1572,25 @@ mod tests {
         assert!(!is_snake(&to_snake("_1")));
     }
 
-    fn codes(body: &str) -> Vec<(String, usize)> {
-        let src = format!("fn f() uses fire {{\n{body}\n}}\n");
+    /// `lines` 是函数体里的几行，已经按函数体再缩进好。
+    fn codes(lines: &[&str]) -> Vec<(String, usize)> {
+        let body: String = lines.iter().map(|l| format!("    {l}\n")).collect();
+        let src = format!("fn f() uses fire {{\n{body}}}\n");
         crate::parse_source(&src).diags.into_iter().map(|d| (d.code.to_string(), d.line as usize)).collect()
     }
 
     /// `together` 的一项可以是 fire；放在别的表达式里、带 `after quiet`、漏写 compensate 都要报。
     #[test]
     fn fire_in_together() {
-        let ok = "const r = together {\na: fire g(1)?\ncompensate h(it)\nb: 2\n}\nconst s = together for x in [1] limit 2 {\nfire g(x)\ncompensate none\n}";
-        assert_eq!(codes(&ok.replace("\ncompensate", " compensate")), []);
+        assert_eq!(codes(&["const r = together {", "    a: fire g(1)?", "        compensate h(it)", "    b: 2", "}"]), []);
+        assert_eq!(codes(&["const r = together for x in [1] limit 2 {", "    fire g(x) compensate none", "}"]), []);
         for (item, code) in [
             ("(fire g(1) compensate none)", "X0020"),
             ("1 + fire g(1) compensate none", "X0020"),
             ("fire g(1)", "X0410"),
             ("fire g(1) compensate none after quiet", "X0031"),
         ] {
-            assert_eq!(codes(&format!("const r = together {{\na: {item}\n}}")), [(code.to_string(), 3)], "{item}");
+            assert_eq!(codes(&["const r = together {", &format!("    a: {item}"), "}"]), [(code.to_string(), 3)], "{item}");
         }
     }
 }
