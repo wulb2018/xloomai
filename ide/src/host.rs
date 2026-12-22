@@ -12,7 +12,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin},
     sync::{mpsc, oneshot},
-    time::timeout,
+    time::{timeout, timeout_at, Instant},
 };
 
 use crate::{
@@ -41,6 +41,10 @@ pub struct Host {
     waiting: Waiting,
     next: u64,
     events: mpsc::UnboundedReceiver<Value>,
+    /// 正在监听的地址。
+    pub listening: Vec<String>,
+    /// 还没有告诉大模型的问题。
+    faults: String,
     log: Arc<Mutex<VecDeque<String>>>,
     _group: Option<Group>,
 }
@@ -64,6 +68,7 @@ impl Host {
                 .ok_or_else(|| format!("没有名叫 {strand} 的线"))?;
             c.args(["--keep-tool", &format!("{}.{tool}", at + 1)]);
         }
+        c.arg("--serve");
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().map_err(|e| start_failed("xhost", e))?;
         let group = Group::of(&child);
@@ -104,29 +109,64 @@ impl Host {
                 }
             }
         });
-        let mut host =
-            Self { permits, stdin, child, waiting, next: 1, events, log, _group: group };
+        let mut host = Self {
+            permits,
+            stdin,
+            child,
+            waiting,
+            next: 1,
+            events,
+            listening: Vec::new(),
+            faults: String::new(),
+            log,
+            _group: group,
+        };
         host.ready().await?;
+        host.listen().await;
         Ok(host)
     }
 
-    async fn ready(&mut self) -> Result<(), String> {
-        let wait = async {
-            let mut faults = String::new();
-            while let Some(v) = self.events.recv().await {
-                match v["event"].as_str() {
-                    Some("ready") => return Ok(faults),
-                    Some("fault") => faults.push_str(&describe(&v)),
-                    _ => {}
+    /// 等网页的端口都打开。打不开的会有一条说明，例如端口被占用。
+    async fn listen(&mut self) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while self.listening.len() < self.permits.listen.len() && self.faults.is_empty() {
+            match timeout_at(end, self.events.recv()).await {
+                Ok(Some(v)) => self.see(&v),
+                _ => return,
+            }
+        }
+    }
+
+    fn see(&mut self, v: &Value) {
+        match v["event"].as_str() {
+            Some("fault") => self.faults.push_str(&describe(v)),
+            Some("listening") => {
+                let address = v["address"].as_str().unwrap_or_default().to_string();
+                if !self.listening.contains(&address) {
+                    self.listening.push(address);
                 }
             }
-            Err(faults)
-        };
-        match timeout(Duration::from_secs(30), wait).await {
-            Ok(Ok(faults)) if faults.is_empty() => Ok(()),
-            Ok(Ok(faults)) => Err(faults),
-            Ok(Err(faults)) => Err(format!("应用没有启动起来：\n{faults}{}", self.log(15))),
-            Err(_) => Err(format!("应用 30 秒还没有启动好\n{}", self.log(15))),
+            _ => {}
+        }
+    }
+
+    /// 等到每根线都激活了，或者确定起不来。端口打开的消息可能在它前面，也可能在后面。
+    async fn ready(&mut self) -> Result<(), String> {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            match timeout_at(end, self.events.recv()).await {
+                Ok(Some(v)) if v["event"] == "ready" => break,
+                Ok(Some(v)) => self.see(&v),
+                Ok(None) => {
+                    let faults = std::mem::take(&mut self.faults);
+                    return Err(format!("应用没有启动起来：\n{faults}{}", self.log(15)));
+                }
+                Err(_) => return Err(format!("应用 30 秒还没有启动好\n{}", self.log(15))),
+            }
+        }
+        match std::mem::take(&mut self.faults) {
+            faults if faults.is_empty() => Ok(()),
+            faults => Err(format!("应用没有启动起来：\n{faults}")),
         }
     }
 
@@ -193,13 +233,10 @@ impl Host {
 
     /// 上次看过以后又出了什么事。
     pub fn news(&mut self) -> String {
-        let mut text = String::new();
         while let Ok(v) = self.events.try_recv() {
-            if v["event"] == "fault" {
-                text.push_str(&describe(&v));
-            }
+            self.see(&v);
         }
-        text
+        std::mem::take(&mut self.faults)
     }
 
     /// 应用最近写的日志。
@@ -211,6 +248,9 @@ impl Host {
 }
 
 fn describe(v: &Value) -> String {
-    let get = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    format!("{}：{}\n", get("strand"), get("reason"))
+    let reason = v["reason"].as_str().unwrap_or_default();
+    match v["strand"].as_str() {
+        Some(strand) => format!("{strand}：{reason}\n"),
+        None => format!("{reason}\n"),
+    }
 }

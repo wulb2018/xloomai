@@ -46,6 +46,7 @@ pub async fn refused(response: reqwest::Response) -> Failure {
         .unwrap_or_else(|| body.chars().take(300).collect());
     match status {
         StatusCode::UNAUTHORIZED => Failure::key("key 不对，或者已经失效"),
+        StatusCode::PAYMENT_REQUIRED => Failure::new("账户余额不足，充值以后再试"),
         StatusCode::FORBIDDEN => Failure::key(format!("这个 key 没有权限：{detail}")),
         StatusCode::TOO_MANY_REQUESTS => Failure::again(format!("请求太多，要等一会儿：{detail}")),
         s if s.is_server_error() => Failure::again(format!("服务暂时有问题：{detail}")),
@@ -125,6 +126,8 @@ impl Chat {
 #[derive(Default)]
 struct Reading {
     text: String,
+    /// 思考的内容。DeepSeek 要求带工具的请求把它原样传回去，少了就报 400。没收到过就不传。
+    thinking: Option<String>,
     calls: Vec<(String, String, String)>,
     finish: Option<String>,
     tokens: i64,
@@ -151,6 +154,9 @@ impl Reading {
         let delta = &choice["delta"];
         if let Some(text) = delta["content"].as_str() {
             self.text.push_str(text);
+        }
+        if let Some(more) = delta["reasoning_content"].as_str() {
+            self.thinking.get_or_insert_default().push_str(more);
         }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             // 有的服务不写序号，那就接在最后一个后面，除非带着新的编号。
@@ -195,9 +201,15 @@ impl Reading {
             "stop" | "tool_calls" | "function_call" => Stop::Done,
             "length" => Stop::Length,
             "content_filter" => Stop::Refused,
+            "insufficient_system_resource" => {
+                return Err(Failure::again("大模型的服务器太忙，中途停下了"));
+            }
             other => Stop::Other(other.to_string()),
         };
         let mut message = json!({"role": "assistant", "content": self.text});
+        if let Some(thinking) = self.thinking {
+            message["reasoning_content"] = thinking.into();
+        }
         if !self.calls.is_empty() {
             let calls = self.calls.iter().map(|(id, name, args)| {
                 json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
@@ -245,6 +257,23 @@ mod tests {
         assert_eq!(reply.calls[0].input, json!({"path": "x"}));
         assert_eq!(reply.calls[1].input, json!({}));
         assert_eq!(message["tool_calls"][0]["function"]["arguments"], r#"{"path":"x"}"#);
+    }
+
+    #[test]
+    fn thinking_goes_back() {
+        let (_, message) = read(&[
+            r#"data: {"choices":[{"delta":{"role":"assistant","content":null,"reasoning_content":""}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":null,"reasoning_content":"先看"}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":null,"reasoning_content":"文件"}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}"#,
+        ])
+        .unwrap();
+        let want = json!({"role": "assistant", "content": "好", "reasoning_content": "先看文件"});
+        assert_eq!(message, want);
+        let (_, message) =
+            read(&[r#"data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}"#])
+                .unwrap();
+        assert_eq!(message, json!({"role": "assistant", "content": "好"}));
     }
 
     #[test]

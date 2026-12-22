@@ -23,6 +23,10 @@ const LONGEST: Duration = Duration::from_secs(300);
 
 /// 按下语音按钮以后：录到再按一次为止，识别出来的话放进输入框。
 pub async fn listen(talk: &mut Talk) {
+    if !mic::READY {
+        let text = "语音输入还在做，先打字。也可以点一下输入框，按 Win+H，用 Windows 自带的语音输入。";
+        return talk.say(Event::Say(text.into()));
+    }
     let service = match Settings::load() {
         Ok(Settings { voice: Some(service), .. }) => service,
         Ok(_) => return show_setup(talk, "还没有设置语音识别。"),

@@ -307,7 +307,7 @@ tool upgrade_to(path: String) -> Result[Unit, upgrade.Refused] uses reweave {
 }
 ```
 
-**类型。** 路径是 `String`。表达式的类型是 `Result[Unit, upgrade.Refused]`，`Refused` 在 [`std.upgrade`](std.md) 里。只有要写出这个类型的名字、或者用 `upgrade.last_failure()` 时，才需要 `use std.upgrade`。没处理的结果照常报 `X0353`。
+**类型。** 路径是 `String`。表达式的类型是 `Result[Unit, upgrade.Refused]`，`Refused` 在 [`std.upgrade`](std.md) 里。只有要写出这个类型的名字、或者用 `upgrade.last_failure()` 时，才需要 `use std.upgrade`；`match` 里直接写 `err(failed(reason))` 这样的分支不需要。没处理的结果照常报 `X0353`。
 
 **分两步。**
 
