@@ -38,7 +38,7 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 
 1. 提交自己的改动。
 2. 合入别人的最新工作：`git merge master`。有冲突时，只解决自己拥有的文件，解决后 `git add 文件`，再运行不写路径的 `git commit`；冲突在别人的文件里，停下来告诉用户。
-3. 在自己的目录里跑全量测试：`cargo test --workspace`，以及 `wsl.exe bash tests/runner/linux.sh`。只改了文档时不用跑。
+3. 在自己的目录里跑全量测试：先 `cargo build --workspace`，再 `cargo test --workspace`（后一条不一定重新编译 `xhost.exe`，用例会用到旧的），以及 `wsl.exe bash tests/runner/linux.sh`。只改了文档时不用跑。
 4. 和 `master` 相比**没有新增的失败**，就合回去（把 `claude` 换成自己的分支）：
 
    ```powershell
@@ -89,6 +89,7 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `examples/` | Claude | 示例程序 |
 | `editors/vscode/` | Claude | VS Code 插件和语法高亮文件（I1） |
 | `skills/x-lang/` | Claude | 给大模型看的 X 语法手册，IDE 和别的编码 agent 都用这一份（I2） |
+| `ide/` | Claude | 极简 IDE（I2）。单独的 cargo 工作区，根目录的全量测试不包括它；改了它，或者改了 `x build --json`、`xhost --control`，要在 `ide/` 里另外运行 `cargo test` |
 | `docs/manual/` | Claude | 给人看的 X 语言手册 |
 | `editors/intellij/` | Linux | IntelliJ 系列的插件（I1，P2 之后做，需求单 039）；高亮文件用 `editors/vscode/` 里的那份 |
 | `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |

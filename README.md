@@ -45,6 +45,7 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 | `std/` | 标准库（`spec/std.md`）：数学、文本、集合、时间、JSON、网络、测试、升级、改自己的项目 | ✅ 第一批（T3）、`std.json`；`std.fs` 待写 |
 | `docs/manual/` | [X 语言手册](docs/manual/README.md)，给人看的，按学习的顺序讲 | ✅ |
 | `skills/x-lang/` | [X 语法手册](skills/x-lang/SKILL.md)，给大模型看的，做成 skill。让 AI 写 X 代码时用它；在 Claude Code 里用，把这个目录复制到 `~/.claude/skills/` | ✅ I2 |
+| `ide/` | [极简 IDE](ide/README.md)：一个输入框和一个语音按钮，说出想要的应用，由大模型用 X 写出来并运行。单独的 cargo 工作区 | 🔄 I2 |
 | `site/` | 官网 xloomai.com | 待写 |
 
 多个 agent 同时开发本仓库，**开工前先读 [AGENTS.md](AGENTS.md)**：里面规定了每个目录归谁、哪些操作不能做。

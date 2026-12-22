@@ -1,0 +1,57 @@
+# IDE 单独成一个工作区，有自己的 Cargo.lock：依赖多，不拖慢仓库的全量测试。
+[package]
+name = "xide"
+version = "0.1.0"
+edition = "2021"
+description = "X 语言的 IDE：一个输入框和一个语音按钮，说出想要的应用，由大模型用 X 写出来并运行"
+default-run = "xide"
+
+[workspace]
+
+[lib]
+name = "xide"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xide"
+path = "src/main.rs"
+
+# 存大模型的地址和 key，在终端里运行
+[[bin]]
+name = "xideset"
+path = "src/bin/xideset.rs"
+
+[dependencies]
+anthropic = { version = "0.4.0", default-features = false, features = ["native-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "multipart", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+x_keys = { path = "../runtime/keys" }
+
+[dev-dependencies]
+anthropic = { version = "0.4.0", default-features = false, features = ["native-tls", "test-util"] }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+strip = true
