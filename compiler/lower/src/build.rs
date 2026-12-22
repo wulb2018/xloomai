@@ -21,6 +21,10 @@ pub struct FB {
     /// 没有跳转也走得到的块：入口、状态机的起点和恢复点（由入口块的分派跳过来）。
     pinned: Vec<bool>,
     cur: usize,
+    /// 正在降级的代码来自哪个文件的哪一行（`Op::At`，xir.md 13.12）。不知道时是 `None`。
+    pub at: Option<(u32, u32)>,
+    /// 每个块里最后写出的位置。
+    said: Vec<Option<(u32, u32)>>,
     next: u32,
     /// 值的类型（`slot`、`load` 等的结果）。
     pub(crate) types: Vec<Option<MType>>,
@@ -30,10 +34,21 @@ fn pos() -> Pos {
     Pos::default()
 }
 
+/// 执行时可能断线，或者会调用别的代码的指令。
+fn can_fail(op: &Op) -> bool {
+    use BinaryOp::*;
+    match op {
+        Op::Call { .. } | Op::CallPtr { .. } | Op::Convert { .. } | Op::Unary { .. } => true,
+        Op::Host(h) => !matches!(h, Host::OwnerCall | Host::OwnerStrand | Host::State),
+        Op::Binary { op, .. } => matches!(op, IaddS | IaddU | IsubS | IsubU | ImulS | ImulU | Sdiv | Udiv | Srem | Urem),
+        _ => false,
+    }
+}
+
 impl FB {
     /// 新建函数；入口块的参数就是函数的参数，返回入口块的参数值。
     pub fn new(name: &str, kind: FuncKind, params: Vec<MType>, rets: Vec<MType>) -> (FB, Vec<Value>) {
-        let mut fb = FB { name: name.to_string(), kind, params: params.clone(), rets, blocks: Vec::new(), done: Vec::new(), dead: Vec::new(), preds: Vec::new(), pinned: Vec::new(), cur: 0, next: 0, types: Vec::new() };
+        let mut fb = FB { name: name.to_string(), kind, params: params.clone(), rets, blocks: Vec::new(), done: Vec::new(), dead: Vec::new(), preds: Vec::new(), pinned: Vec::new(), cur: 0, at: None, said: Vec::new(), next: 0, types: Vec::new() };
         let (b, vs) = fb.block("b", &params);
         fb.cur = b.0;
         (fb, vs)
@@ -60,6 +75,7 @@ impl FB {
         self.dead.push(false);
         self.preds.push(0);
         self.pinned.push(id == 0);
+        self.said.push(None);
         (Bid(id), vs)
     }
 
@@ -111,6 +127,9 @@ impl FB {
             // 走不到的块不跳到别处，免得给后面的块凭空添上前驱；结尾时成为 cancel。
             return;
         }
+        if matches!(t, Term::Fail { .. }) {
+            self.say();
+        }
         for tg in t.targets() {
             if let Some(i) = self.blocks.iter().position(|b| b.name == tg.block) {
                 self.preds[i] += 1;
@@ -158,12 +177,24 @@ impl FB {
 
     // ------------------------------------------------------------ 指令
 
+    /// 可能断线的指令、调用之前写出源码位置，和这一块里上一次写的一样时不重复。
+    fn say(&mut self) {
+        let Some((file, line)) = self.at else { return };
+        if self.said[self.cur] != self.at {
+            self.said[self.cur] = self.at;
+            self.blocks[self.cur].insts.push(Inst { results: Vec::new(), op: Op::At { file, line }, pos: pos() });
+        }
+    }
+
     fn push(&mut self, results: Vec<Value>, op: Op) {
         if self.done[self.cur] {
             // 走不到的代码：放进一个新的死块，保持每个块只有一条终结指令。
             let d = self.blk("dead");
             self.dead[d.0] = true;
             self.cur = d.0;
+        }
+        if can_fail(&op) {
+            self.say();
         }
         self.blocks[self.cur].insts.push(Inst { results, op, pos: pos() });
     }

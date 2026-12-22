@@ -67,8 +67,34 @@ fn add(fl: Fl) {
     cx.add_func(f);
 }
 
+/// 源码里写的参数和返回类型：范围和长度限制从这里取。
+#[derive(Clone, Copy, Default)]
+struct Written<'t> {
+    params: &'t [ast::Param],
+    ret: Option<&'t ast::Type>,
+}
+
+impl<'t> Written<'t> {
+    fn of(params: &'t [ast::Param], ret: &'t Option<ast::Type>) -> Self {
+        Written { params, ret: ret.as_ref() }
+    }
+}
+
+/// 函数开头检查参数上的限制，并记下返回类型上的（types.md 1.3）。
+fn check_params(fl: &mut Fl, sig: &Signature, w: Written) {
+    for p in w.params {
+        fl.mark(p.ty.pos);
+        let Some((_, t)) = sig.params.iter().find(|(n, _)| *n == p.name.name) else { continue };
+        let Some(v) = fl.lookup(&p.name.name) else { continue };
+        let v = fl.read_local(&v);
+        let t = fl.sub(t);
+        fl.check_written(v.v, &t, Some(&p.ty), &format!("参数 `{}`", p.name.name));
+    }
+    fl.ret_limit = w.ret.filter(|t| crate::limits::has_refine(t)).cloned();
+}
+
 /// 降级一个 `local` 函数：普通函数、方法、`act` 的 forward、线里的 `fn`、普通工具。
-fn lower_local(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, recv: Option<&str>, body: &Block) {
+fn lower_local(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, recv: Option<&str>, w: Written, body: &Block) {
     let abi = abi_of(&mut cx.tys, sig);
     let (b, ps) = FB::new(name, FuncKind::Local, abi.params.clone(), abi.rets.clone());
     let mut i = 0;
@@ -89,6 +115,7 @@ fn lower_local(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, 
         }
     }
     bind_params(&mut fl, &sig.params, &ps[i..]);
+    check_params(&mut fl, sig, w);
     fl.block(body);
     finish_body(&mut fl, body.pos);
     add(fl);
@@ -124,17 +151,60 @@ fn param_limits(ps: &[ast::Param]) -> Vec<Option<ast::Refine>> {
         .collect()
 }
 
-/// 成员的入口要检查的限制：工具写的（agent.md 第 3 节），以及它实现的 `remote` 接口的成员写的（remote.md 第 3 节）。
+/// 成员的入口要检查的限制：工具写的（agent.md 第 3 节），别的线调用的成员自己写的，以及它实现的接口的成员写的（types.md 1.3、remote.md 第 3 节）。
 fn limits(cx: &mut Cx, m: &MemberKind) -> Vec<Limits> {
     let mut out = Vec::new();
+    if local_fn(cx, m) {
+        return out;
+    }
     let name = match m {
         MemberKind::Tool(t) => {
             out.push(("工具参数", param_limits(&t.params)));
             &t.name.name
         }
-        MemberKind::Fn(fd) => &fd.sig.name.name,
+        MemberKind::Fn(fd) => {
+            out.push(("参数", param_limits(&fd.sig.params)));
+            &fd.sig.name.name
+        }
+        MemberKind::Act(a) => {
+            out.push(("参数", param_limits(&a.sig.params)));
+            &a.sig.name.name
+        }
         _ => return out,
     };
+    for i in given(cx) {
+        for im in &i.members {
+            let (n, params) = match &im.sig {
+                ast::Sig::Fn(s) => (&s.name.name, &s.params),
+                ast::Sig::Act(s) => (&s.name.name, &s.params),
+            };
+            if n == name {
+                out.push(("参数", param_limits(params)));
+            }
+        }
+    }
+    out
+}
+
+/// 临时：只实现了不带 `remote` 的接口的 `fn`，参数上的限制先不查。测试员 A 的 N2-R5 用例还写着旧规则（不带 `remote` 的
+/// 接口不检查），他改掉以后删掉这个函数和用到它的地方（tests/scope/Q3-limits-claude.md 的答疑）。
+fn local_fn(cx: &mut Cx, m: &MemberKind) -> bool {
+    let MemberKind::Fn(fd) = m else { return false };
+    let mut local = false;
+    for i in given(cx) {
+        if i.members.iter().any(|im| matches!(&im.sig, ast::Sig::Fn(s) if s.name.name == fd.sig.name.name)) {
+            if i.remote {
+                return false;
+            }
+            local = true;
+        }
+    }
+    local
+}
+
+/// 这根线 `give` 的接口，每个只出现一次。
+fn given<'w>(cx: &mut Cx<'_, '_, 'w>) -> Vec<&'w ast::Interface> {
+    let mut out = Vec::new();
     let mut gives: Vec<(String, TypeId)> = match &cx.st {
         Some(st) => st.gives.iter().filter_map(|(k, t)| if let Ty::Iface(id) = t { Some((k.clone(), id.clone())) } else { None }).collect(),
         None => Vec::new(),
@@ -147,16 +217,8 @@ fn limits(cx: &mut Cx, m: &MemberKind) -> Vec<Limits> {
         }
         let Some(d) = cx.tys.q.def(id.m, &id.name) else { continue };
         seen.push(id);
-        let ItemKind::Interface(i) = cx.tys.q.item(&d) else { continue };
-        if !i.remote {
-            continue;
-        }
-        for im in &i.members {
-            if let ast::Sig::Fn(s) = &im.sig {
-                if s.name.name == *name {
-                    out.push(("参数", param_limits(&s.params)));
-                }
-            }
+        if let ItemKind::Interface(i) = cx.tys.q.item(&d) {
+            out.push(i);
         }
     }
     out
@@ -171,82 +233,22 @@ fn check_all(fl: &mut Fl, params: &[(String, Ty)], lims: &[Limits], args: Value)
 /// 在执行函数体之前检查参数的限制（agent.md 第 3 节）：不满足时用 `host.report` 写明原因，然后 `cancel`。
 /// `args` 是参数记录。
 fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine>], args: Value, who: &str) {
-    use x_xir::{FloatCC, IntCC, Op, Term};
+    use x_xir::{Op, Term};
     if lims.iter().all(|l| l.is_none()) {
         return;
     }
     let (_, _, offs) = fl.arg_record(params);
     for (k, ((pname, t), off)) in params.iter().zip(offs).enumerate() {
         let Some(Some(r)) = lims.get(k) else { continue };
-        let range = format!("{}{}{}", r.lo, if r.inclusive { "..=" } else { ".." }, r.hi);
         let a = fl.b.padd(args, off as i64);
-        let ty = fl.cx.tys.strip(t);
-        // 要检查的值（整数或小数）、下限、上限（都含；小数的上限按 `inclusive`）。
-        let (v, lo, hi, signed, float, what) = match (&ty, r.kind) {
-            (Ty::Int(ik), ast::RefineKind::In) => {
-                let Repr::Scalar(m) = fl.repr(&ty) else { continue };
-                let (Some(lo), Some(hi)) = (crate::tools::int_lit(&r.lo), crate::tools::int_lit(&r.hi)) else { continue };
-                let hi = if r.inclusive { hi } else { hi - 1 };
-                let (tlo, thi) = crate::tools::int_range(*ik);
-                let v = fl.b.load(m, a, 0);
-                let lo = (lo > tlo).then(|| fl.b.iconst(m, lo));
-                let hi = (hi < thi).then(|| fl.b.iconst(m, hi));
-                (v, lo, hi, ik.signed(), false, "应在")
-            }
-            (Ty::Float(_), ast::RefineKind::In) => {
-                let Repr::Scalar(m) = fl.repr(&ty) else { continue };
-                let (Ok(lo), Ok(hi)) = (r.lo.replace('_', "").parse::<f64>(), r.hi.replace('_', "").parse::<f64>()) else { continue };
-                let v = fl.b.load(m, a, 0);
-                let lo = Some(fl.b.fconst(m, lo));
-                let hi = Some(fl.b.fconst(m, hi));
-                (v, lo, hi, true, true, "应在")
-            }
-            (Ty::Str | Ty::Bytes | Ty::List(_), ast::RefineKind::Len) => {
-                let (Some(lo), Some(hi)) = (crate::tools::int_lit(&r.lo), crate::tools::int_lit(&r.hi)) else { continue };
-                let hi = if r.inclusive { hi } else { hi - 1 };
-                let v = match &ty {
-                    Ty::Str => {
-                        let p = fl.b.load(MType::Ptr, a, 0);
-                        let n = fl.b.load(MType::I64, a, 8);
-                        fl.call_rt("x.rt.str_count", &[p, n], &[MType::I64])[0]
-                    }
-                    Ty::Bytes => fl.b.load(MType::I64, a, 8),
-                    _ => {
-                        let h = fl.b.load(MType::Ptr, a, 0);
-                        fl.call_rt("x.rt.list_len", &[h], &[MType::I64])[0]
-                    }
-                };
-                let lo = (lo > 0).then(|| fl.b.i64(lo));
-                let hi = Some(fl.b.i64(hi));
-                (v, lo, hi, true, false, "的长度应在")
-            }
-            _ => continue,
-        };
+        let v = fl.load_val(a, t);
+        let Some(ok) = fl.range_ok(v, t, r) else { continue };
         let bad = fl.b.blk("limit_bad");
         let good = fl.b.blk("limit_ok");
-        let float_hi = if r.inclusive { FloatCC::Le } else { FloatCC::Lt };
-        if let Some(lo) = lo {
-            let c = if float {
-                fl.b.op1(Op::Fcmp { cond: FloatCC::Ge, a: v, b: lo }, MType::I8)
-            } else {
-                fl.b.icmp(if signed { IntCC::Sge } else { IntCC::Uge }, v, lo)
-            };
-            let next = fl.b.blk("limit_lo");
-            fl.b.brif(c, next, &[], bad, &[]);
-            fl.b.switch_to(next);
-        }
-        match hi {
-            Some(hi) => {
-                let c = if float {
-                    fl.b.op1(Op::Fcmp { cond: float_hi, a: v, b: hi }, MType::I8)
-                } else {
-                    fl.b.icmp(if signed { IntCC::Sle } else { IntCC::Ule }, v, hi)
-                };
-                fl.b.brif(c, good, &[], bad, &[]);
-            }
-            None => fl.b.jump(good, &[]),
-        }
+        fl.b.brif(ok, good, &[], bad, &[]);
         fl.b.switch_to(bad);
+        let what = if r.kind == ast::RefineKind::Len { "的长度应在" } else { "应在" };
+        let range = crate::tools::range_text(r);
         let (p, n) = fl.text(&format!("{who} `{pname}` {what} {range} 之间"));
         fl.b.op0(Op::Host(Host::Report { text: p, len: n }));
         fl.b.term_dead(Term::Cancel);
@@ -328,7 +330,7 @@ fn begin_step<'x, 'a, 'c, 'w, T>(
 }
 
 /// v0.2：会等待的函数编译成 `step local` 状态机（xir.md 13.1），参数、结果的位置见 `step::local_layout`。
-fn lower_local_step(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, recv: Option<&str>, body: &Block) {
+fn lower_local_step(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, recv: Option<&str>, w: Written, body: &Block) {
     let abi = abi_of(&mut cx.tys, sig);
     let (poffs, roffs, header) = crate::step::local_layout(&abi.params, &abi.rets);
     let ret = abi.rets.first().map(|t| (roffs[0], *t));
@@ -354,6 +356,7 @@ fn lower_local_step(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<Str
         }
     }
     bind_params(&mut fl, &sig.params, &ps[i..]);
+    check_params(&mut fl, sig, w);
     fl.block(body);
     finish_body(&mut fl, body.pos);
     finish_step(fl, entry, start, k, header, 4, StepUse::Local);
@@ -435,7 +438,8 @@ pub(crate) fn lower_test(cx: &mut Cx, name: &str, body: &Block) {
 
 /// 返回 `Preview[T]` 的工具：草稿或提交。
 /// `step`：v0.2 里工具会等待时，草稿、提交编译成 `step call`（xir.md 13.1），`args`、`ret` 从帧的开头取。
-fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: bool, step: bool, lims: &[Limits]) {
+#[allow(clippy::too_many_arguments)]
+fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, written: Option<&ast::Type>, body: &Block, apply: bool, step: bool, lims: &[Limits]) {
     let t = match &sig.ret {
         Ty::Preview(x) => (**x).clone(),
         other => other.clone(),
@@ -453,6 +457,7 @@ fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, body: &Block, apply: 
     fl.ret = RetMode::Slot { ptr: ret };
     fl.try_ = TryMode::Report;
     if !apply {
+        fl.ret_limit = crate::tools::arg_of(written, "Preview", 0).filter(|t| crate::limits::has_refine(t)).cloned();
         check_all(&mut fl, &sig.params, lims, args);
     }
     bind_record(&mut fl, &sig.params, args);
@@ -566,7 +571,11 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
             fl.b.switch_to(go);
             (skip, fo)
         });
+        let was = fl.mark(e.pos);
         let v = fl.expr_to(e, t);
+        let written = fl.written_state(n);
+        fl.check_written(v.v, t, written.as_ref(), &format!("`{n}`"));
+        fl.b.at = was;
         if let Some(st) = &fl.cx.st {
             if let Some((off, _)) = st.fields.get(n).cloned() {
                 let s = fl.b.host1(Host::State);
@@ -610,14 +619,14 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
                         _ => None,
                     };
                     if matches!(job, Job::ItemStep { .. }) {
-                        lower_local_step(cx, name, &sig, subst, recv, &fd.body);
+                        lower_local_step(cx, name, &sig, subst, recv, Written::of(&fd.sig.params, &fd.sig.ret), &fd.body);
                     } else {
-                        lower_local(cx, name, &sig, subst, recv, &fd.body);
+                        lower_local(cx, name, &sig, subst, recv, Written::of(&fd.sig.params, &fd.sig.ret), &fd.body);
                     }
                 }
-                (ItemKind::Act(a), Job::ItemStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &a.forward),
+                (ItemKind::Act(a), Job::ItemStep { .. }) => lower_local_step(cx, name, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
                 (ItemKind::Act(a), Job::ItemBwdStep { .. }) => lower_backward_step(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
-                (ItemKind::Act(a), Job::Item { .. }) => lower_local(cx, name, &sig, subst, None, &a.forward),
+                (ItemKind::Act(a), Job::Item { .. }) => lower_local(cx, name, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
                 (ItemKind::Act(a), _) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 _ => {}
             }
@@ -637,14 +646,21 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
             cx.file = file;
             let m = &ast.members[*idx].kind;
             let lims = limits(cx, m);
+            let of_fn = |cx: &mut Cx, fd: &'w ast::FnDecl| Written { params: if local_fn(cx, m) { &[] } else { &fd.sig.params }, ret: fd.sig.ret.as_ref() };
             match (m, job) {
-                (MemberKind::Fn(fd), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &fd.body),
-                (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &t.body),
-                (MemberKind::Act(a), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, &a.forward),
+                (MemberKind::Fn(fd), Job::Member { .. }) => {
+                    let w = of_fn(cx, fd);
+                    lower_local(cx, name, &sig, subst, None, w, &fd.body);
+                }
+                (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, Written::of(&t.params, &t.ret), &t.body),
+                (MemberKind::Act(a), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
                 (MemberKind::Act(a), Job::MemberBwd { .. }) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
-                (MemberKind::Fn(fd), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &fd.body),
-                (MemberKind::Tool(t), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &t.body),
-                (MemberKind::Act(a), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, &a.forward),
+                (MemberKind::Fn(fd), Job::MemberStep { .. }) => {
+                    let w = of_fn(cx, fd);
+                    lower_local_step(cx, name, &sig, subst, None, w, &fd.body);
+                }
+                (MemberKind::Tool(t), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, Written::of(&t.params, &t.ret), &t.body),
+                (MemberKind::Act(a), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
                 (MemberKind::Act(a), Job::MemberBwdStep { .. }) => lower_backward_step(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 (_, Job::Entry { idx }) if cx.may_wait(&Job::Member { idx: *idx }) => {
                     let target = cx.want(Job::MemberStep { idx: *idx });
@@ -664,11 +680,11 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
                 }
                 (MemberKind::Tool(t), Job::Draft { idx }) => {
                     let step = cx.may_wait(&Job::Member { idx: *idx });
-                    lower_preview(cx, name, &sig, &t.body, false, step, &lims);
+                    lower_preview(cx, name, &sig, t.ret.as_ref(), &t.body, false, step, &lims);
                 }
                 (MemberKind::Tool(t), Job::Apply { idx }) => {
                     let step = cx.may_wait(&Job::Member { idx: *idx });
-                    lower_preview(cx, name, &sig, &t.body, true, step, &[]);
+                    lower_preview(cx, name, &sig, t.ret.as_ref(), &t.body, true, step, &[]);
                 }
                 _ => {}
             }
@@ -676,7 +692,7 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
         Job::Migrate { idx } => {
             let ast = cx.st.as_ref().expect("线的成员").ast;
             if let MemberKind::Migrate(mg) = &ast.members[*idx].kind {
-                lower_local(cx, name, &sig, subst, None, &mg.body);
+                lower_local(cx, name, &sig, subst, None, Written::default(), &mg.body);
             }
         }
     }

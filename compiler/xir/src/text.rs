@@ -550,12 +550,13 @@ impl Parser {
                 Tok::Eof => break,
                 Tok::Ident(s) => s.clone(),
                 _ => {
-                    let _ = self.err_here::<()>("声明（type、iface、membrane、data、extern、strand、func）");
+                    let _ = self.err_here::<()>("声明（source、type、iface、membrane、data、extern、strand、func）");
                     self.skip_line();
                     continue;
                 }
             };
             let r = match kw.as_str() {
+                "source" => self.source(u.sources.len()).map(|s| u.sources.push(s)),
                 "type" => self.type_decl().map(|t| u.types.push(t)),
                 "iface" => self.iface().map(|i| u.ifaces.push(i)),
                 "membrane" => self.membrane().map(|m| u.membranes.push(m)),
@@ -574,13 +575,24 @@ impl Parser {
                 "target" => self.test_target().map(|t| u.targets.push(t)),
                 "test" => self.test_decl().map(|t| u.tests.push(t)),
                 "expect" => self.expect_decl().map(|e| u.expects.push(e)),
-                _ => self.err_here("声明（type、iface、membrane、data、extern、strand、func；测试单元还有 target、test、expect）"),
+                _ => self.err_here("声明（source、type、iface、membrane、data、extern、strand、func；测试单元还有 target、test、expect）"),
             };
             if r.is_err() {
                 self.skip_line();
             }
         }
         u
+    }
+
+    /// `source 编号 "路径"`（13.12）：编号从 0 连续。
+    fn source(&mut self, next: usize) -> R<Source> {
+        let pos = self.pos();
+        self.kw("source")?;
+        let n = self.uint()?;
+        if n != next as u64 {
+            return self.err(pos, format!("源文件的编号要从 0 连续：这里应当是 {next}"));
+        }
+        Ok(Source { path: self.string()?, pos })
     }
 
     /// `target tN "线的全名" { tool ...; give ... }`（14.1）。
@@ -1299,6 +1311,16 @@ impl Parser {
                 let size = self.uint()?;
                 self.p(',')?;
                 Ok(Op::Slot { size, align: self.uint()? })
+            }
+            "at" => {
+                no_ty(self)?;
+                let mut small = || -> R<u32> {
+                    let pos = self.pos();
+                    let n = self.uint()?;
+                    u32::try_from(n).or_else(|_| self.err(pos, format!("{n} 太大")))
+                };
+                let file = small()?;
+                Ok(Op::At { file, line: small()? })
             }
             "select" => {
                 no_ty(self)?;

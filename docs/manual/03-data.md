@@ -146,6 +146,27 @@ fn demo() -> String {
 
 `distinct` 定义一个新类型，里面仍然是一个数。把订单编号传给要用户编号的地方，编译器会报错。
 
+## 限制范围和长度
+
+```x
+/// 一项订单。
+pub record Line {
+    title: String len 1..=50
+    count: I64 in 1..=99
+}
+
+fn bigger(line: Line) -> Line {
+    var next = line
+    set next.count = next.count + 1
+    return next
+}
+```
+
+- 数写 `in`，例如 `I64 in 1..=99`；文字和列表写 `len`，例如 `String len 1..=50`（按字数）、`List[Line] len 1..=20`。
+- 做这个记录、以后用 `set` 改它，都会检查。`count` 已经是 99 时调用 `bigger`，这根线当场断线，不会带着错的数继续算。
+- 参数、返回值、`const`、`var`、`keep` 的类型上也可以写。
+- 外面来的数据可能超出范围，先自己判断再用，或者用 `json.decode`，它把超出范围当作普通的错误还给你。
+
 ## 适用于各种类型的函数
 
 ```x

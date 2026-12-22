@@ -123,6 +123,8 @@ pub struct Cx<'a, 'c, 'w> {
     wanted: HashSet<String>,
     pub queue: VecDeque<(String, Job)>,
     data: HashMap<(Vec<u8>, bool), String>,
+    /// 写进单元的源文件：文件 → 编号（xir.md 13.12）。
+    sources: HashMap<FileId, u32>,
     externs: HashSet<String>,
     /// 已经生成的辅助函数。
     pub helpers: HashSet<String>,
@@ -150,6 +152,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
             wanted: HashSet::new(),
             queue: VecDeque::new(),
             data: HashMap::new(),
+            sources: HashMap::new(),
             externs: HashSet::new(),
             helpers: HashSet::new(),
             diags: Vec::new(),
@@ -224,6 +227,18 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
         self.unit.data.push(Data { name: name.clone(), bytes: bytes.to_vec(), text, pos: x_xir::Pos::default() });
         self.data.insert((bytes.to_vec(), text), name.clone());
         name
+    }
+
+    /// 正在降级的文件在单元里的编号，第一次用到时登记。
+    pub fn source(&mut self) -> u32 {
+        let f = self.file;
+        if let Some(&n) = self.sources.get(&f) {
+            return n;
+        }
+        let n = self.unit.sources.len() as u32;
+        self.unit.sources.push(x_xir::Source { path: self.w.source_name(f), pos: x_xir::Pos::default() });
+        self.sources.insert(f, n);
+        n
     }
 
     /// 声明一个外部函数（标准库的原生部分，spec/xir.md 第 12 节）。
