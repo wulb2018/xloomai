@@ -149,17 +149,12 @@ pub fn data(app: &str) -> PathBuf {
     home().join("data").join(app)
 }
 
-/// 整个目录复制一份，先清掉原来的。
-pub fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
-    let _ = fs::remove_dir_all(to);
-    let failed = |e: std::io::Error| format!("复制 {} 时出错：{e}", from.display());
-    fs::create_dir_all(to).map_err(failed)?;
-    for e in fs::read_dir(from).into_iter().flatten().flatten() {
-        let next = to.join(e.file_name());
-        if e.path().is_dir() {
-            copy_folder(&e.path(), &next)?;
-        } else {
-            fs::copy(e.path(), next).map_err(failed)?;
+/// 复制一份应用的数据，给没有在这里运行的应用试新版本用。锁和写到一半的文件不要。
+pub fn copy_data(app: &str, to: &Path) -> Result<(), String> {
+    for e in fs::read_dir(data(app)).into_iter().flatten().flatten() {
+        if e.path().extension().is_some_and(|e| e == "keep") {
+            fs::copy(e.path(), to.join(e.file_name()))
+                .map_err(|e| format!("复制数据时出错：{e}"))?;
         }
     }
     Ok(())

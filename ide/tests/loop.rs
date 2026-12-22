@@ -431,6 +431,16 @@ async fn improve(kind: Kind) {
     })
     .await;
     assert_eq!(Package::read(exe).unwrap().about.version, 3, "新版本要存进 exe");
+    // 关掉再打开，数据还在。
+    page.run_until(async {
+        let mut s = scene(Some((package, exe)));
+        s.until(|e| is_say(e, "已经退回第 1 版，数据都在。")).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let count = "return document.getElementById('n').textContent";
+        assert_eq!(s.pages.script(Which::App, count).await.unwrap(), "1");
+        s.close().await;
+    })
+    .await;
     let first = seen.lock().unwrap()[0]["messages"].to_string();
     assert!(first.contains("做一个计数器"), "应用要记得在 IDE 里说过的话：{first}");
 }

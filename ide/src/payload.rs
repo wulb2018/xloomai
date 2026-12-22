@@ -181,8 +181,7 @@ pub fn write(
         base.truncate(old.about.base as usize);
     }
     about.tools = mark(parts.iter().filter(|p| p.0.starts_with("tool/")));
-    fs::create_dir_all(to.parent().expect("在目录里")).map_err(failed)?;
-    let near = to.with_extension("new");
+    let near = beside(to)?;
     fs::write(&near, base).map_err(failed)?;
     let done = icon(&near).and_then(|()| {
         let mut file = fs::OpenOptions::new().append(true).open(&near).map_err(failed)?;
@@ -203,14 +202,35 @@ pub fn write(
         let _ = fs::remove_file(&near);
         return Err(why);
     }
-    // 正在运行的 exe 不能覆盖，但是可以改名。旧的下次启动时清掉。
-    let old = to.with_extension(format!("{}.old", std::process::id()));
-    let _ = fs::remove_file(&old);
+    change(&near, to)
+}
+
+/// 先写到旁边的这个文件里。
+fn beside(to: &Path) -> Result<PathBuf, String> {
+    let dir = to.parent().expect("在目录里");
+    fs::create_dir_all(dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
+    Ok(to.with_extension("new"))
+}
+
+/// 整个换成别的内容，例如换版本没成时放回旧的。
+pub fn put(to: &Path, fill: impl FnOnce(&mut File) -> std::io::Result<()>) -> Result<(), String> {
+    let near = beside(to)?;
+    let done = File::create(&near).and_then(|mut f| fill(&mut f).and_then(|()| f.sync_all()));
+    done.map_err(|e| format!("写不了 {}：{e}", near.display()))?;
+    change(&near, to)
+}
+
+/// 正在运行的 exe 不能覆盖，但是可以改名。旧的下次启动时清掉。
+fn change(near: &Path, to: &Path) -> Result<(), String> {
+    let failed = |e| format!("写不了 {}：{e}", to.display());
     let had = to.exists();
+    // 一次运行里可能换好几版，每次的旧文件名字都不同。
+    let free = |n: &u32| !to.with_extension(format!("{n}.old")).exists();
+    let old = to.with_extension(format!("{}.old", (1..).find(free).expect("总有空的")));
     if had {
         fs::rename(to, &old).map_err(failed)?;
     }
-    if let Err(e) = fs::rename(&near, to) {
+    if let Err(e) = fs::rename(near, to) {
         if had {
             let _ = fs::rename(&old, to);
         }

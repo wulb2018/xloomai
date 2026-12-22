@@ -202,7 +202,14 @@ impl Host {
     /// 换成新版本，状态按 `keep` 交接。
     pub async fn replace(&mut self, images: &[Image]) -> Result<(), String> {
         let paths: Vec<_> = images.iter().map(|i| &i.path).collect();
-        self.line.ask(json!({"op": "replace", "images": paths}), Duration::from_secs(120)).await?;
+        let what = json!({"op": "replace", "images": paths});
+        if let Err(why) = self.line.ask(what, Duration::from_secs(120)).await {
+            // 这时已经是新版本在运行，数据宿主还会接着存。
+            if !why.starts_with("新版本已经换上") {
+                return Err(why);
+            }
+            self.faults.push_str(&why);
+        }
         self.line.tools().await?;
         Ok(())
     }
@@ -293,9 +300,10 @@ impl Line {
         }
     }
 
-    /// 把数据马上存到磁盘上，存完才返回。
-    pub async fn save(&self) -> Result<(), String> {
-        self.ask(json!({"op": "save"}), Duration::from_secs(20)).await.map(|_| ())
+    /// 把现在的数据另存一份完整的到 `to`，那里要是空的。
+    pub async fn save_to(&self, to: &Path) -> Result<(), String> {
+        let what = json!({"op": "save", "to": to});
+        self.ask(what, Duration::from_secs(60)).await.map(|_| ())
     }
 
     /// 调用一个工具。返回草稿号时，要用户同意以后才真正执行。

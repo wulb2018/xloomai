@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeSet,
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -15,7 +16,7 @@ use tokio::{
 
 use super::*;
 use crate::{
-    apps::{copy_folder, data, find_exe, Image},
+    apps::{copy_data, data, find_exe, Image},
     host::{Host, Permits},
     payload::{self, Manifest},
     settings::group,
@@ -111,14 +112,13 @@ impl Agent {
         images: Vec<Image>,
         permits: Permits,
     ) -> Outcome {
-        // 数据要新的：先让正在用的那一份存好，再复制。
-        if let Some(live) = self.live.as_ref().filter(|l| l.about.name == name) {
-            if let Some(host) = &live.host {
-                host.line.save().await?;
-            }
-        }
         let state = Self::trial_data(name);
-        copy_folder(&data(name), &state)?;
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).map_err(|e| format!("建不了 {}：{e}", state.display()))?;
+        match self.live.as_ref().filter(|l| l.about.name == name).and_then(|l| l.host.as_ref()) {
+            Some(host) => host.line.save_to(&state).await?,
+            None => copy_data(name, &state)?,
+        }
         let host = Host::start(&images, permits.clone(), Some(&state)).await?;
         self.lines.set(Which::Trial, Some(host.line.clone()));
         let tools = host.line.tools().await?;
@@ -342,7 +342,6 @@ impl Agent {
         // 应用里的智能体用自己做底，IDE 用旁边的 xide。
         let base = self.live.as_ref().map_or_else(|| process::tool("xide"), |l| l.exe.clone());
         payload::write(&base, exe, about.clone(), parts, |exe| set_icon(exe, title))?;
-        app.keep_version(version)?;
         Ok(about)
     }
 
@@ -359,7 +358,7 @@ impl Agent {
         if old.as_ref() != Some(&exe) && exe.exists() {
             return Err(format!("已经有一个叫“{}”的软件，在 ui/app.json 里换个 title", new.0.look.title));
         }
-        self.pack(&exe, &new)?;
+        let about = self.pack(&exe, &new)?;
         // 先记下来，打开的应用要接着说这些话。
         self.remember(said);
         talk.step("正在打开软件");
@@ -380,6 +379,7 @@ impl Agent {
                 return Err("软件没有打开".into());
             }
         }
+        self.app.as_ref().expect("打开过应用").keep_version(about.version)?;
         // 改过名字的，旧的那个放进回收站，不留两个。
         if let Some(old) = old.filter(|old| *old != exe) {
             let _ = computer::to_bin(&old);
@@ -391,42 +391,54 @@ impl Agent {
 
     /// 换到用户正在用的窗口上，数据留着。换不上就还是旧的。
     async fn swap(&mut self, talk: &Talk, new: (Site, Vec<Image>, Permits)) -> Result<(), String> {
-        let live = self.live.as_mut().expect("调用前检查过");
-        let (site, images, permits) = &new;
-        let state = data(&live.about.name);
-        let same = live.host.as_ref().is_some_and(|h| h.permits == *permits);
-        match &mut live.host {
-            Some(host) if same => host.replace(images).await?,
-            host => {
-                // 权限变了要重新启动。数据已经存好，不会丢。
-                self.lines.starting(Which::App);
-                if let Some(old) = host.take() {
-                    old.stop().await;
-                }
-                match Host::start(images, permits.clone(), Some(&state)).await {
-                    Ok(new) => *host = Some(new),
-                    Err(why) => {
-                        let old = Host::start(&live.images, live.about.permits.clone(), Some(&state));
-                        *host = old.await.ok();
-                        self.lines.set(Which::App, host.as_ref().map(|h| h.line.clone()));
-                        return Err(why);
-                    }
-                }
-            }
-        }
-        let line = live.host.as_ref().map(|h| h.line.clone());
-        live.images = images.clone();
-        live.revived = 0;
+        let live = self.live.as_ref().expect("调用前检查过");
         let (exe, look) = (live.exe.clone(), live.about.look.clone());
-        self.lines.set(Which::App, line);
+        // 先写好新的 exe 再换：新版本读得了旧数据，反过来不行，中途断电也接得上。
+        let old = fs::read(&exe).map_err(|e| format!("读不了 {}：{e}", exe.display()))?;
+        let about = self.pack(&exe, &new)?;
+        if let Err(why) = self.change_host(&new).await {
+            payload::put(&exe, |file| file.write_all(&old))?;
+            return Err(why);
+        }
+        self.app.as_ref().expect("打开过应用").keep_version(about.version)?;
+        let live = self.live.as_mut().expect("上面用过");
+        live.about = about;
+        live.images = new.1;
+        live.revived = 0;
         self.pages.problems(Which::App);
-        let shown = self.pages.open(Which::App, site.clone()).await;
-        talk.say(Event::Look(Box::new((look, site.look.clone()))));
-        let about = self.pack(&exe, &new).map_err(|why| {
-            format!("新版本已经换上了，但是没有存进软件里，关掉再打开还是旧的：{why}")
-        })?;
-        self.live.as_mut().expect("上面用过").about = about;
+        let shown = self.pages.open(Which::App, new.0.clone()).await;
+        talk.say(Event::Look(Box::new((look, new.0.look))));
         shown
+    }
+
+    /// 正在用的宿主换成新的镜像和权限。不成时旧的接着用。
+    async fn change_host(
+        &mut self,
+        (_, images, permits): &(Site, Vec<Image>, Permits),
+    ) -> Result<(), String> {
+        let live = self.live.as_mut().expect("调用前检查过");
+        let state = data(&live.about.name);
+        if let Some(host) = live.host.as_mut().filter(|h| h.permits == *permits) {
+            return host.replace(images).await;
+        }
+        // 权限变了要重新启动。停下以前数据已经存好，不会丢。
+        self.lines.starting(Which::App);
+        if let Some(old) = live.host.take() {
+            old.stop().await;
+        }
+        let done = match Host::start(images, permits.clone(), Some(&state)).await {
+            Ok(new) => {
+                live.host = Some(new);
+                Ok(())
+            }
+            Err(why) => {
+                let old = Host::start(&live.images, live.about.permits.clone(), Some(&state));
+                live.host = old.await.ok();
+                Err(why)
+            }
+        };
+        self.lines.set(Which::App, live.host.as_ref().map(|h| h.line.clone()));
+        done
     }
 
     /// 退回上一版。用户按按钮，不经过大模型。
@@ -448,6 +460,11 @@ impl Agent {
         self.asking = "（按了“退回上一版”）".into();
         let said = match done {
             Ok(n) => format!("已经退回第 {n} 版，数据都在。"),
+            Err(why) if why.contains("接不上") => {
+                "新版本改了数据的存法，旧版本读不了现在的数据，所以没有退。\n\n\
+                 说一句“改回上一版的样子，数据留着”，我来改。"
+                    .into()
+            }
             Err(why) => format!("没有退回去，现在还是新的这一版：{why}"),
         };
         self.remember(&said);
