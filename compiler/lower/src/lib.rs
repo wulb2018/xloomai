@@ -299,6 +299,71 @@ mod tests {
         assert!(crate::lower(&prog).units.iter().all(|u| u.ifaces.iter().all(|i| !i.remote)));
     }
 
+    /// 换掉别的线（types.md 8.7）能写的地方都能降级：没人调用的 `fn`、隔一层调用的 `fn`、循环、`apply`。
+    /// `fn` 的普通版本里没有 `host.replace`（xir.md 12.6），0.1 报 X1101。
+    #[test]
+    fn replace_everywhere() {
+        const SRC: &str = r#"/// 干活。
+interface W @1 {
+    fn run() -> I64
+}
+/// 主控。
+strand Main @1 {
+    need worker: W@1 optional
+    need other: W@1 optional
+    fn unused(p: String) uses reweave {
+        const r = reweave {
+            replace worker with p
+        }
+        log("\{r}")
+    }
+    fn swap(ps: List[String]) uses reweave {
+        for p in ps {
+            const r = reweave {
+                replace worker with p
+                replace other with "\{p}2"
+            }
+            log("\{r}")
+        }
+    }
+    /// 直接换。
+    /// p: 路径
+    tool go(p: String) uses reweave {
+        swap([p])
+    }
+    /// 先看再换。
+    /// p: 路径
+    tool plan(p: String) -> Preview[String] uses reweave {
+        draft {
+            return p
+        }
+        apply(q) {
+            const r = reweave {
+                replace other with q
+            }
+            log("\{r}")
+        }
+    }
+}
+"#;
+        let path = x_sema::abs_path(&std::env::temp_dir().join("x-lower-replace.x"));
+        let overlay = std::collections::HashMap::from([(path.clone(), SRC.to_string())]);
+        let prog = x_sema::load_program_overlay(&[path.to_str().expect("路径是 UTF-8")], overlay).expect("能读入");
+        assert!(prog.report.diags.is_empty(), "{:?}", prog.report.diags);
+
+        let l = crate::lower_with(&prog, crate::Options { xir: x_xir::Version::V0_2, ..Default::default() });
+        assert!(l.diags.is_empty() && l.invalid.is_empty(), "{:?} {:?}", l.diags, l.invalid);
+        let text: String = l.units.iter().map(x_xir::print).collect();
+        assert_eq!(text.matches("host.replace [worker, other]").count(), 1, "{text}");
+        assert_eq!(text.matches("host.replace [other]").count(), 1, "{text}");
+        for f in text.split("\nfunc ").filter(|f| f.contains("host.replace")) {
+            assert!(f.lines().next().is_some_and(|h| h.contains(" step ")), "{f}");
+        }
+
+        let old = crate::lower(&prog);
+        assert!(!old.diags.is_empty() && old.diags.iter().all(|(_, d)| d.code == crate::cx::UNSUPPORTED));
+    }
+
     /// 按 xir 0.2 降级 spec/examples：生成的单元都通过校验、打印后再读入不变；会等待的代码确实编译成了状态机。
     #[test]
     fn spec_examples_v2() {
