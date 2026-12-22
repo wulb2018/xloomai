@@ -1647,10 +1647,10 @@ pub(crate) fn suggest(name: &str, cands: &[String]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn codes(name: &str, text: &str) -> Vec<&'static str> {
+    pub(crate) fn codes(name: &str, text: &str) -> Vec<&'static str> {
         let dir = std::env::temp_dir().join(format!("x_resolve_{name}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.x");
