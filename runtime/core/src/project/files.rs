@@ -321,13 +321,13 @@ impl Stage {
     fn new(root: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let cache = root.join(CACHE);
-        match fs::symlink_metadata(&cache) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(io::Error::other(format!("{CACHE} 不是目录"))),
-            Err(_) => {
-                fs::create_dir(&cache)?;
-                fs::write(cache.join(".gitignore"), "*\n")?;
-            }
+        match fs::create_dir(&cache) {
+            Ok(()) => fs::write(cache.join(".gitignore"), "*\n")?,
+            Err(e) => match fs::symlink_metadata(&cache) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => return Err(io::Error::other(format!("{CACHE} 不是目录"))),
+                Err(_) => return Err(e),
+            },
         }
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = cache.join(format!("write-{}-{id}", std::process::id()));
