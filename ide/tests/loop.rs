@@ -66,6 +66,105 @@ fn script() -> Vec<Turn> {
     ]
 }
 
+const MAIL_PACK: &str = "pack mail @0.1.0\nallow net \"mail.example.com:443\"\n";
+const MAIL: &str = r#"use std.net
+
+/// 准备发出去的信。
+pub record Letter {
+    /// 内容。
+    body: String
+}
+
+/// 发信。
+strand Mail @1 {
+    need http: net.Http@1
+    keep sent: I64 = 0
+
+    /// 发一封信，先给人看。
+    /// body: 内容
+    tool send(body: String) -> Preview[Letter] {
+        draft {
+            return Letter { body: body }
+        }
+        apply(letter) {
+            log("发出：\{letter.body}")
+            set sent = sent + 1
+        }
+    }
+
+    /// 发了几封。
+    tool count() -> I64 {
+        return sent
+    }
+}
+"#;
+
+/// 要用户点头的两种情况：联网，和应用自己规定先给人看的操作。
+fn asking() -> Vec<Turn> {
+    let send = ("call_tool", json!({"strand": "mail.Mail", "tool": "send", "args": {"body": "你好"}}));
+    let count = ("call_tool", json!({"strand": "mail.Mail", "tool": "count"}));
+    vec![
+        ("", vec![("open_app", json!({"name": "mail", "create": true}))]),
+        (
+            "",
+            vec![
+                ("write_file", json!({"path": "x.pack", "content": MAIL_PACK})),
+                ("write_file", json!({"path": "mail.x", "content": MAIL})),
+            ],
+        ),
+        ("", vec![("run", json!({}))]),
+        ("", vec![("run", json!({}))]),
+        ("", vec![send.clone()]),
+        ("", vec![send, count, ("run", json!({}))]),
+        ("好了。", vec![]),
+    ]
+}
+
+/// 依次按这些按钮，返回问过的话和发给大模型的全部内容。
+async fn answers(press: &[usize]) -> (Vec<String>, String) {
+    let (url, seen) = model(Kind::Anthropic, asking()).await;
+    let service = Service { kind: Kind::Anthropic, url, model: "m".into(), key: None, effort: None };
+    Settings { model: Some(service), voice: None }.save().unwrap();
+    let (say, mut heard) = mpsc::unbounded_channel();
+    let (to, hear) = mpsc::unbounded_channel();
+    let talk = Talk::new(move |e| say.send(e).unwrap_or(()), hear);
+    let page = tokio::task::LocalSet::new();
+    let asked = page
+        .run_until(async move {
+            let worker = tokio::task::spawn_local(serve(talk));
+            to.send(Command::Submit("做一个发信的应用".into())).unwrap();
+            let (mut asked, mut said, mut press) = (Vec::new(), String::new(), press.iter());
+            loop {
+                let e = tokio::time::timeout(Duration::from_secs(60), heard.recv()).await;
+                match e.expect("没有动静了").unwrap() {
+                    Event::Say(s) if s == "好了。" => break,
+                    Event::Say(s) => said = s,
+                    Event::Buttons(b) => {
+                        let ids: Vec<_> = b
+                            .iter()
+                            .filter_map(|(_, a)| match a {
+                                Action::Answer(id, n) => Some((*id, *n)),
+                                _ => None,
+                            })
+                            .collect();
+                        if let Some((id, _)) = ids.first() {
+                            asked.push(said.clone());
+                            let n = *press.next().unwrap_or_else(|| panic!("多问了：{said}"));
+                            to.send(Command::Answer(*id, n)).unwrap();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            drop(to);
+            worker.await.unwrap();
+            asked
+        })
+        .await;
+    let seen = seen.lock().unwrap();
+    (asked, seen.last().unwrap()["messages"].to_string())
+}
+
 fn anthropic(turn: &Turn, n: usize) -> String {
     let mut events = vec![json!({"type": "message_start", "message": {
         "id": format!("msg_{n}"), "type": "message", "role": "assistant", "model": "m",
@@ -228,4 +327,15 @@ async fn makes_an_app() {
     talk_through(Kind::Anthropic).await;
     home("openai");
     talk_through(Kind::OpenAi).await;
+
+    home("asking");
+    // 第一次不同意联网，第二次同意；第一封信不同意发，第二封同意。同意过的不再问。
+    let (asked, all) = answers(&[1, 0, 1, 0]).await;
+    assert_eq!(asked.len(), 4, "{asked:?}\n{all}");
+    assert!(asked[0].contains("mail.example.com"), "{asked:?}");
+    assert_eq!(asked[0], asked[1]);
+    assert!(asked[2].contains("body：你好"), "{asked:?}");
+    assert!(all.contains("用户不同意连接"), "{all}");
+    assert!(all.contains("用户不同意，没有执行"), "{all}");
+    assert!(all.contains("用户同意了，已经执行"), "{all}");
 }
