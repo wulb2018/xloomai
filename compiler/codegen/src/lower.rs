@@ -508,7 +508,10 @@ impl Body<'_, '_> {
         };
         match h {
             Host::TestWeave { target, .. } => {
-                index(self.unit.targets.iter().position(|t| t.name == *target))?
+                index(self.unit.targets.iter().position(|t| t.name == *target))?;
+                let key = "";
+                args.push(self.text(b, key)?);
+                args.push(b.ins().iconst(I64, i64::try_from(key.len())?));
             }
             Host::TestTool { target, .. } => {
                 let n = self
