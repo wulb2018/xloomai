@@ -209,6 +209,9 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
                         "native.text_utf8_ok"
                             | "native.text_decode_lossy"
                             | "native.date_offset_at"
+                            | "native.random_system_seed"
+                            | "native.hash_sha256"
+                            | "native.hash_hmac_sha256"
                     ),
                 "@{} 需要 XIR 0.2",
                 f.name

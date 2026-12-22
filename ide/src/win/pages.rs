@@ -3,7 +3,7 @@
 //! 控件只能在界面线程里用。别的线程拿着 [`Pages`] 发请求，等它回答。
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
     ptr::{null, null_mut},
@@ -28,11 +28,16 @@ use webview2_com::{
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::{
-    core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR},
+    core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{HWND as Hwnd, RECT as Rect},
-        System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET},
-        UI::Shell::SHCreateMemStream,
+        Foundation::{ERROR_CANCELLED, HWND as Hwnd, RECT as Rect},
+        System::Com::{
+            CoCreateInstance, IStream, CLSCTX_INPROC_SERVER, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
+        },
+        UI::Shell::{
+            Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, SHCreateMemStream, FOS_FILEMUSTEXIST,
+            FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        },
     },
 };
 use windows_sys::Win32::{
@@ -40,7 +45,11 @@ use windows_sys::Win32::{
 };
 
 use super::wide;
-use crate::site::Site;
+pub use crate::screen::Which;
+use crate::{
+    screen::{Asked, Wanted, What},
+    site::Site,
+};
 
 /// 界面的文件：路径和内容。
 pub type Files = BTreeMap<String, Vec<u8>>;
@@ -53,25 +62,6 @@ const POLICY: &str = "default-src 'self' data: blob:; script-src 'self' 'unsafe-
     form-action 'none'; base-uri 'self'";
 const WM_ASK: u32 = WM_APP + 7;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Which {
-    /// 用户看到的应用窗口。
-    App,
-    /// 试用新版本，在屏幕外面。
-    Trial,
-    /// 上网查资料，在屏幕外面。
-    Web,
-}
-
-/// 界面要调用应用的一个工具。
-#[derive(Debug)]
-pub struct Wanted {
-    pub from: Which,
-    pub id: Value,
-    pub tool: String,
-    pub args: Value,
-}
-
 enum Ask {
     Open(Which, Site, Reply<()>),
     Visit(String, Reply<()>),
@@ -81,6 +71,7 @@ enum Ask {
     Post(Which, Value),
     Close(Which),
     Confirm(String, Reply<bool>),
+    Pick(Asked, Reply<Option<PathBuf>>),
 }
 
 #[derive(Clone)]
@@ -148,6 +139,11 @@ impl Pages {
     /// 弹出一个对话框，要用户点头。
     pub async fn confirm(&self, text: &str) -> bool {
         self.ask(600, |to| Ask::Confirm(text.into(), to)).await.unwrap_or(false)
+    }
+
+    /// 请用户选一个文件夹或者程序。他没选就是 `None`。
+    pub async fn pick(&self, what: Asked) -> Result<Option<PathBuf>, String> {
+        self.ask(1800, |to| Ask::Pick(what, to)).await
     }
 
     /// 上次看过以后，页面又报了哪些错误。
@@ -432,7 +428,50 @@ unsafe fn handle(ask: Ask) {
             let answer = MessageBoxW(owner, wide(&text).as_ptr(), wide("要你同意").as_ptr(), flags);
             let _ = to.send(Ok(answer == IDYES));
         }
+        Ask::Pick(what, to) => {
+            let _ = to.send(choose(desk(|d| d.app).unwrap_or(null_mut()), what));
+        }
     }
+}
+
+/// 系统的选文件夹、选文件窗口。要给出去的是什么，写在标题和按钮上。
+unsafe fn choose(owner: HWND, what: Asked) -> Result<Option<PathBuf>, String> {
+    thread_local!(static OPEN: Cell<bool> = const { Cell::new(false) });
+    if super::shell::hidden() {
+        // 自动测试时没有人选，用准备好的。
+        return Ok(std::env::var_os("XIDE_PICK").map(PathBuf::from));
+    }
+    // 窗口开着的时候界面还会发消息来。
+    if OPEN.replace(true) {
+        return Err("选择的窗口已经开着".into());
+    }
+    let (title, button) = match what {
+        Asked::Change => ("选一个文件夹，这个软件能看、也能改里面的文件", "让它看和改"),
+        Asked::See => ("选一个文件夹，这个软件只能看里面的文件", "让它看"),
+        Asked::Program => ("选一个程序，这个软件能运行它，它有你自己的权限", "让它运行"),
+    };
+    let chosen = (|| {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
+        if what == Asked::Program {
+            let only = COMDLG_FILTERSPEC { pszName: w!("程序"), pszSpec: w!("*.exe") };
+            dialog.SetFileTypes(&[only])?;
+        } else {
+            options |= FOS_PICKFOLDERS;
+        }
+        dialog.SetOptions(options)?;
+        dialog.SetTitle(&HSTRING::from(title))?;
+        dialog.SetOkButtonLabel(&HSTRING::from(button))?;
+        match dialog.Show(Some(Hwnd(owner))) {
+            // 按了取消。
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
+            done => done?,
+        }
+        let path = take_pwstr(dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?);
+        Ok(Some(PathBuf::from(path)))
+    })();
+    OPEN.set(false);
+    chosen.map_err(|e| failed("打不开选择的窗口", e))
 }
 
 /// 整个环境共用一份深浅色设置，改那一份会让用户正看着的窗口跟着闪，所以只在这个页面里假装。
@@ -788,10 +827,11 @@ fn heard(which: Which, mut v: Value, scripts: &RefCell<HashMap<u64, Reply<Value>
                 list.push(problem.to_string());
             }
         });
-    } else if let Some(tool) = v["tool"].as_str() {
-        let tool = tool.to_string();
-        let wanted = Wanted { from: which, id: v["id"].take(), tool, args: v["args"].take() };
+    } else if let Some(what) = What::read(&mut v) {
+        let wanted = Wanted { from: which, id: v["id"].take(), what };
         desk(|d| d.calls.send(wanted));
+    } else if let (true, Some(pages)) = (v["id"].is_u64(), desk(|d| d.pages.clone())) {
+        pages.post(which, json!({"id": v["id"], "error": "第一个参数要写名字，例如 x.call(\"add\")"}));
     }
 }
 

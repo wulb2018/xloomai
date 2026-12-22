@@ -78,7 +78,9 @@ impl Hands {
             }
         }
         let full = computer::real(path)?;
-        let yes = self.free || Grants::load().allows(&full, write);
+        // 试运行时练习用的文件夹是我们自己建的，里面没有用户的东西。
+        let ours = full.starts_with(crate::settings::home().join("practice"));
+        let yes = self.free || ours || Grants::load().allows(&full, write);
         Ok((full, yes))
     }
 

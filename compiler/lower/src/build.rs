@@ -284,6 +284,12 @@ impl FB {
         self.bin(BinaryOp::Padd, p, n)
     }
 
+    /// `cond` 是 1 时是 `a`，否则是 `b`。
+    pub fn select(&mut self, cond: Value, a: Value, b: Value) -> Value {
+        let t = self.ty(a).unwrap_or(MType::I64);
+        self.op1(Op::Select { cond, a, b }, t)
+    }
+
     pub fn paddv(&mut self, p: Value, n: Value) -> Value {
         self.bin(BinaryOp::Padd, p, n)
     }

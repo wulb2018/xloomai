@@ -159,6 +159,7 @@ xhost build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.se
 | `--allow-net api.example.com:443` | 能连的地址 |
 | `--allow-key chat.Anthropic=model` | 哪根线能用哪个 key。key 先由用户自己存：`xhost key set model --to api.anthropic.com` |
 | `--listen 127.0.0.1:8080=127.0.0.1:9000` | 换一个监听地址 |
+| `--allow-read notes.Notes.notes=D:\笔记`、`--allow-write …` | 哪根线的哪个键能看、能改哪个文件夹（`files.md`） |
 | `--allow-reweave 目录`、`--allow-manage 线全名.键=目录` | 换成新版本 |
 | `--allow-project 线全名.键=项目目录` | 读写这个项目的源码，并检查、测试、编译（第 5 节） |
 

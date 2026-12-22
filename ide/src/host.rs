@@ -2,7 +2,8 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::Path,
+    ffi::OsString,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -23,6 +24,7 @@ use tokio::{
 
 use crate::{
     apps::Image,
+    folders::{self, Given, Grant, Need},
     process::{command, start_failed, Group},
     settings::group,
 };
@@ -36,6 +38,19 @@ pub struct Permits {
     pub listen: Vec<String>,
     /// 一直运行的工具：线的全名，工具名。
     pub background: Vec<(String, String)>,
+    /// 能运行的程序。
+    #[serde(default)]
+    pub programs: Vec<Grant>,
+}
+
+/// 哪个应用、数据放在哪里。
+#[derive(Clone, Debug)]
+pub struct Space {
+    pub app: String,
+    /// 存 `keep` 的目录。
+    pub state: PathBuf,
+    /// 试运行：文件夹用练习的，不碰用户的。
+    pub trial: bool,
 }
 
 type Waiting = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Value>>>>>;
@@ -49,6 +64,11 @@ pub struct Line {
     log: Log,
     /// 线的全名和它的工具名。换了新版本要重新问。
     tools: Arc<Mutex<Vec<(String, String)>>>,
+    space: Arc<Space>,
+    /// 要用户放行的依赖，连同它的线。
+    needs: Arc<Mutex<Vec<(String, Need)>>>,
+    /// 现在放行着的。
+    granted: Arc<Mutex<Vec<Grant>>>,
 }
 
 type Log = Arc<Mutex<VecDeque<String>>>;
@@ -62,22 +82,30 @@ pub struct Host {
     pub listening: Vec<String>,
     /// 还没有告诉大模型的问题。
     faults: String,
+    /// 在等用户放行的线。
+    waits: String,
     _group: Option<Group>,
 }
 
 impl Host {
-    /// 启动，等到所有的线都织入。`state` 是存 `keep` 的目录，没有就不存。
-    pub async fn start(
-        images: &[Image],
-        permits: Permits,
-        state: Option<&Path>,
-    ) -> Result<Self, String> {
+    /// 启动，等到所有的线都织入。缺文件夹、程序的线先等着，用户给了再来。
+    pub async fn start(images: &[Image], permits: Permits, space: Space) -> Result<Self, String> {
         let mut c = command("xhost");
         c.arg("--control").args(["--key-group", &group()]);
-        if let Some(state) = state {
-            std::fs::create_dir_all(state)
-                .map_err(|e| format!("建不了数据的目录 {}：{e}", state.display()))?;
-            c.arg("--state").arg(state);
+        std::fs::create_dir_all(&space.state)
+            .map_err(|e| format!("建不了数据的目录 {}：{e}", space.state.display()))?;
+        c.arg("--state").arg(&space.state);
+        let picked = if space.trial { vec![] } else { folders::load(&space.app) };
+        let granted = folders::usable(picked, &permits.programs, images);
+        for g in &granted {
+            let (flag, path) = match &g.what {
+                Given::Folder { folder, write: true } => ("--allow-write", folder),
+                Given::Folder { folder, write: false } => ("--allow-read", folder),
+                Given::Program { program } => ("--allow-program", program),
+            };
+            let mut what = OsString::from(format!("{}.{}=", g.strand, g.key));
+            what.push(path);
+            c.arg(flag).arg(what);
         }
         for net in &permits.net {
             c.args(["--allow-net", net]);
@@ -142,11 +170,15 @@ impl Host {
                 next: Arc::new(1.into()),
                 log,
                 tools: Arc::default(),
+                space: Arc::new(space),
+                needs: Arc::new(folders::wanted(images).into()),
+                granted: Arc::new(granted.into()),
             },
             child,
             events,
             listening: Vec::new(),
             faults: String::new(),
+            waits: String::new(),
             _group: group,
         };
         host.ready().await?;
@@ -168,6 +200,8 @@ impl Host {
 
     fn see(&mut self, v: &Value) {
         match v["event"].as_str() {
+            // 在等用户放行，不是坏了。等着它的线也一样。
+            Some("fault") if self.line.is_waiting() && lacks(v) => self.waits.push_str(&describe(v)),
             Some("fault") => self.faults.push_str(&describe(v)),
             Some("listening") => {
                 let address = v["address"].as_str().unwrap_or_default().to_string();
@@ -199,6 +233,11 @@ impl Host {
         }
     }
 
+    /// 能不能不停下来就换上这些镜像。多要了还没有给的文件夹或者程序时换不上，要重新启动，让那根线先等着。
+    pub fn can_replace(&self, images: &[Image]) -> bool {
+        folders::wanted(images).iter().all(|(s, n)| n.optional || self.line.granted(s, &n.key).is_some())
+    }
+
     /// 换成新版本，状态按 `keep` 交接。
     pub async fn replace(&mut self, images: &[Image]) -> Result<(), String> {
         let paths: Vec<_> = images.iter().map(|i| &i.path).collect();
@@ -210,6 +249,9 @@ impl Host {
             }
             self.faults.push_str(&why);
         }
+        *self.line.needs.lock().unwrap() = folders::wanted(images);
+        let needs = self.line.needs();
+        self.line.granted.lock().unwrap().retain(|g| needs.iter().any(|(s, n)| g.is_for(s, &n.key)));
         self.line.tools().await?;
         Ok(())
     }
@@ -232,6 +274,11 @@ impl Host {
             self.see(&v);
         }
         std::mem::take(&mut self.faults)
+    }
+
+    /// 哪些线还在等用户放行。
+    pub fn waits(&self) -> &str {
+        &self.waits
     }
 
     /// 应用最近写的日志。
@@ -282,21 +329,76 @@ impl Line {
         Ok(all)
     }
 
+    /// 有没有线在等用户放行文件夹或者程序。
+    fn is_waiting(&self) -> bool {
+        let granted = self.granted.lock().unwrap();
+        let missing = |(s, n): &(String, Need)| !n.optional && !granted.iter().any(|g| g.is_for(s, &n.key));
+        self.needs.lock().unwrap().iter().any(missing)
+    }
+
+    /// 要用户放行的依赖，连同它的线。
+    pub fn needs(&self) -> Vec<(String, Need)> {
+        self.needs.lock().unwrap().clone()
+    }
+
+    /// 界面写的名字对应哪个依赖：`photos`，几根线都有时写 `Album.photos` 或者全名。
+    pub fn need(&self, name: &str) -> Result<(String, Need), String> {
+        let needs = self.needs();
+        let names: Vec<_> = needs.iter().map(|(s, n)| (s.clone(), n.key.clone())).collect();
+        match pick_one(&names, name) {
+            Ok(at) => Ok(needs[at].clone()),
+            Err(true) => Err(format!("不止一根线有 {name}，写成 线名.{name}")),
+            Err(false) if needs.is_empty() => {
+                Err("这个软件没有要文件夹：先在线里写 `need 名字: fs.Folder@1`".into())
+            }
+            Err(false) => {
+                let all: Vec<_> = names.iter().map(|(s, k)| format!("{s}.{k}")).collect();
+                Err(format!("没有叫 {name} 的依赖要用户选，有的是 {}", all.join("、")))
+            }
+        }
+    }
+
+    pub fn space(&self) -> &Space {
+        &self.space
+    }
+
+    pub fn granted(&self, strand: &str, key: &str) -> Option<Grant> {
+        self.granted.lock().unwrap().iter().find(|g| g.is_for(strand, key)).cloned()
+    }
+
+    /// 放行一个文件夹或者程序，等它的线准备好。这个依赖原来有的换掉。
+    pub async fn grant(&self, new: Grant) -> Result<(), String> {
+        // `{strand, key, folder, write}` 或者 `{strand, key, program}`，正好是命令的样子。
+        let mut what = json!(new);
+        what["op"] = "allow".into();
+        self.ask(what, Duration::from_secs(60)).await?;
+        {
+            let mut granted = self.granted.lock().unwrap();
+            granted.retain(|g| !g.is_for(&new.strand, &new.key));
+            granted.push(new);
+        }
+        // 等着的线来了，工具也跟着多了。
+        self.tools().await.map(|_| ())
+    }
+
+    pub async fn revoke(&self, strand: &str, key: &str) -> Result<(), String> {
+        let what = json!({"op": "disallow", "strand": strand, "key": key});
+        self.granted.lock().unwrap().retain(|g| !g.is_for(strand, key));
+        self.ask(what, Duration::from_secs(60)).await?;
+        self.tools().await.map(|_| ())
+    }
+
     /// 界面写的名字对应哪根线的哪个工具：`add`，几根线都有时写 `Ledger.add` 或者全名。
     pub fn find(&self, name: &str) -> Result<(String, String), String> {
         let tools = self.tools.lock().unwrap();
-        let fits = |(strand, tool): &&(String, String)| match name.rsplit_once('.') {
-            None => tool == name,
-            Some((s, t)) => t == tool && (s == strand || strand.ends_with(&format!(".{s}"))),
-        };
-        let mut hits = tools.iter().filter(fits);
-        match (hits.next(), hits.next()) {
-            (Some(one), None) => Ok(one.clone()),
-            (None, _) => {
+        match pick_one(&tools, name) {
+            Ok(at) => Ok(tools[at].clone()),
+            Err(true) => Err(format!("不止一根线有 {name}，写成 线名.{name}")),
+            Err(false) if self.is_waiting() => Err(format!("{name} 现在用不了，可能要先选好文件夹")),
+            Err(false) => {
                 let all: Vec<_> = tools.iter().map(|(s, t)| format!("{s}.{t}")).collect();
                 Err(format!("应用没有名叫 {name} 的工具，有的是 {}", all.join("、")))
             }
-            _ => Err(format!("不止一根线有 {name}，写成 线名.{name}")),
         }
     }
 
@@ -330,6 +432,25 @@ impl Line {
         let skip = log.len().saturating_sub(lines);
         log.iter().skip(skip).map(|l| format!("{l}\n")).collect()
     }
+}
+
+/// `名字` 或者 `线名.名字` 对上的是第几个。对不上时说明是不是因为不止一个。
+fn pick_one(all: &[(String, String)], name: &str) -> Result<usize, bool> {
+    let fits = |(strand, own): &(String, String)| match name.rsplit_once('.') {
+        None => own == name,
+        Some((s, t)) => t == own && (s == strand || strand.ends_with(&format!(".{s}"))),
+    };
+    let mut hits = all.iter().enumerate().filter(|(_, one)| fits(one));
+    match (hits.next(), hits.next()) {
+        (Some((at, _)), None) => Ok(at),
+        (None, _) => Err(false),
+        _ => Err(true),
+    }
+}
+
+/// 这条是说缺少依赖。
+fn lacks(v: &Value) -> bool {
+    v["reason"].as_str().is_some_and(|r| r.starts_with("缺少依赖"))
 }
 
 fn describe(v: &Value) -> String {

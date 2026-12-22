@@ -46,7 +46,8 @@ use crate::{
     ui::{Action, Command, Event, Mode},
 };
 use draw::{gdi, Box as Frame, Canvas};
-use pages::{Pages, Wanted};
+use crate::screen::Wanted;
+use pages::Pages;
 
 const WM_EVENTS: u32 = WM_APP + 1;
 const TIMER: usize = 1;

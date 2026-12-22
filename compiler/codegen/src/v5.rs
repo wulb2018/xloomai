@@ -274,10 +274,13 @@ pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId>
             (&[Ptr, F64], &[F64])
         }
         "native.math_pow" | "native.math_atan2" => (&[Ptr, F64, F64], &[F64]),
-        "native.text_decode_lossy" => (&[Ptr, Ptr, Ptr], &[]),
+        "native.text_decode_lossy" | "native.hash_sha256" => (&[Ptr, Ptr, Ptr], &[]),
+        "native.hash_hmac_sha256" => (&[Ptr, Ptr, Ptr, Ptr], &[]),
         "native.text_utf8_ok" | "native.text_float_ok" => (&[Ptr, Ptr], &[I8]),
         "native.text_float_of" => (&[Ptr, Ptr], &[F64]),
-        "native.time_now_ns" | "native.time_mono_ns" => (&[Ptr], &[I64]),
+        "native.time_now_ns" | "native.time_mono_ns" | "native.random_system_seed" => {
+            (&[Ptr], &[I64])
+        }
         "native.date_offset_at" => (&[Ptr, I64], &[I64]),
         _ => bail!("无法链接外部函数 @{}", f.name),
     };

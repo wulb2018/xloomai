@@ -75,6 +75,7 @@
 | 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `filter` `any` `all` `reversed` `sorted` `push`* `pop`* `insert`* `remove`* `clear`* |
 | 表 | `len` `is_empty` `get` `contains` `keys` `values` `insert`* `remove`* `clear`* |
 | 文字 | `len`（字节数） `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `upper` `lower` |
+| 字节 | `len` `is_empty` `get` `slice` `find` `list`；用 `Bytes.of(列表)`、`Bytes.join(几段)`、`文字.bytes()` 得到 |
 | `Option` | `is_some` `is_none` `unwrap_or` |
 | `Result` | `is_ok` `is_err` `unwrap_or` |
 
@@ -89,6 +90,10 @@
 | `std.collections` | `pair` `range` `sum` `zip` `concat` |
 | `std.time` | `now` `since` `unix_ms` `monotonic` `from_ns` `to_ns` |
 | `std.date` | `now` `of` `from_instant` `parse` `parse_as` `parse_instant` `iso` `days_in_month`；时区 `Zone`；日期 `DateTime` 的 `format` `at` `weekday` `add_days` `add_months` `add` `days_until` `is_before` `to_instant` |
+| `std.random` | `seeded` `system_seed`；生成器 `Random` 的 `int` `float` `pick` `shuffle` |
+| `std.encode` | `base64` `base64_url` `from_base64` `hex` `from_hex` `percent` `from_percent` |
+| `std.hash` | `sha256` `hmac_sha256` |
+| `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout` |
 | `std.testing` | `call_json` `remove` |
@@ -97,7 +102,7 @@
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |
 | `std.process` | `Program` `Call` `Output` `ProcessErr` |
 
-`std.fs`、`std.process` 用来读写用户放行的文件夹、运行用户放行的程序，写法见 [`spec/fs.md`](../../spec/fs.md)，例子是 [`spec/examples/album`](../../spec/examples/album/main.x)。宿主还不能放行（2026-12-23），现在只能在测试里用假的代替。
+`std.fs`、`std.process` 用来读写用户放行的文件夹、运行用户放行的程序，写法见[文件](12-files.md)。
 
 ```x
 use std.json
@@ -136,6 +141,23 @@ fn receipt(price: F64) -> String {
     return "请在 \{due} 前付 \{money} 元"
 }
 ```
+
+抽签和读表格：
+
+```x
+use std.csv
+use std.random
+
+/// 从名单里抽一个人。名单是 CSV 文件的内容，有一列叫“姓名”。
+fn draw(file: String) -> Result[String, csv.CsvErr] {
+    var r = random.seeded(random.system_seed())
+    const people = csv.parse_table(file)?
+    const names = people.map(|p| p.get("姓名").unwrap_or(""))
+    return ok(r.pick(names).unwrap_or("名单是空的"))
+}
+```
+
+同一个种子抽出来的结果一样。上面用系统给的种子，所以每次不同；在测试里，系统给的种子是固定的。
 
 每个函数的参数和细节，见 [规范的标准库一章](../../spec/std.md)。
 

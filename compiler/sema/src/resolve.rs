@@ -1410,12 +1410,7 @@ impl<'w> Cx<'w> {
             ExprKind::Index { base, args } => {
                 self.expr(base);
                 for a in args {
-                    match &a.kind {
-                        ExprKind::Name(n) if is_upper(n) => {
-                            self.type_path(&[Ident { name: n.clone(), pos: a.pos }]);
-                        }
-                        _ => self.expr(a),
-                    }
+                    self.type_arg(a);
                 }
             }
             ExprKind::Reweave(path) => {
@@ -1472,6 +1467,34 @@ impl<'w> Cx<'w> {
                 self.expr(body);
                 self.pop();
             }
+        }
+    }
+
+    /// 方括号里的一项：类型参数（`decode[net.Header]`、`decode[List[Item]]`）或者下标。类型的名字以大写字母开头，
+    /// 值的名字不会，所以看得出是哪一种。
+    fn type_arg(&mut self, a: &'w Expr) {
+        let path = |e: &Expr| match &e.kind {
+            ExprKind::Name(n) if is_upper(n) => Some(vec![Ident { name: n.clone(), pos: e.pos }]),
+            ExprKind::Field { base, name } if is_upper(&name.name) => match &base.kind {
+                ExprKind::Name(m) => Some(vec![Ident { name: m.clone(), pos: base.pos }, name.clone()]),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(p) = path(a) {
+            self.type_path(&p);
+        } else if let ExprKind::Index { base, args } = &a.kind {
+            match path(base) {
+                Some(p) => {
+                    self.type_path(&p);
+                    for x in args {
+                        self.type_arg(x);
+                    }
+                }
+                None => self.expr(a),
+            }
+        } else {
+            self.expr(a);
         }
     }
 

@@ -1155,17 +1155,56 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let Ty::Res(t, _) = ty else { return self.dummy(ty) };
                 let t = (**t).clone();
                 let op = match n {
-                    "round" => UnaryOp::Fnearest,
                     "floor" => UnaryOp::Ffloor,
                     "ceil" => UnaryOp::Fceil,
                     _ => UnaryOp::Ftrunc,
                 };
                 let ft = self.b.ty(x).unwrap_or(MType::F64);
-                let r = self.b.op1(Op::Unary { op, a: x }, ft);
+                let mut r = self.b.op1(Op::Unary { op, a: x }, ft);
+                if n == "round" {
+                    // 四舍五入，正好一半时远离 0（types.md 第 4 节）。XIR 的 `fnearest` 一半时取偶数，不能用。
+                    // 小数部分 `x - trunc(x)` 是精确的，不能写成 `trunc(x + 0.5)`：0.49999999999999994 会变成 1。
+                    let frac = self.b.bin(BinaryOp::Fsub, x, r);
+                    for (cond, half, step) in [(FloatCC::Ge, 0.5, 1.0), (FloatCC::Le, -0.5, -1.0)] {
+                        let half = self.b.fconst(ft, half);
+                        let step = self.b.fconst(ft, step);
+                        let far = self.b.op1(Op::Fcmp { cond, a: frac, b: half }, MType::I8);
+                        let next = self.b.bin(BinaryOp::Fadd, r, step);
+                        r = self.b.select(far, next, r);
+                    }
+                }
                 self.narrow(r, &from, &t, ty)
             }
             // 空指针就是空的映射（xir.md 3.1）。
             "Map.new" => V::fresh(Val::S(self.b.null())),
+            "Bytes.of" | "Bytes.join" => {
+                let of = n == "Bytes.of";
+                let item = if of { Ty::Int(IntK::U8) } else { Ty::Bytes };
+                let Some(a) = a0 else { return self.dummy(ty) };
+                let v = self.expr_to(a, &Ty::List(Box::new(item)));
+                let Val::S(hdr) = v.v else { return self.dummy(ty) };
+                let owner = self.owner();
+                let sb = self.b.slot(24, 8);
+                if of {
+                    let n = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                    let z = self.b.i64(0);
+                    let some = self.b.icmp(IntCC::Sgt, n, z);
+                    let have = self.b.blk("bytes_of");
+                    let end = self.b.blk("bytes_end");
+                    self.b.brif(some, have, &[], end, &[]);
+                    self.b.switch_to(have);
+                    let data = self.b.load(MType::Ptr, hdr, 0);
+                    self.call_rt("x.rt.sb_push", &[owner, sb, data, n], &[]);
+                    self.b.jump(end, &[]);
+                    self.b.switch_to(end);
+                } else {
+                    let (p, n) = (self.b.null(), self.b.i64(0));
+                    let r = self.call_rt("x.rt.str_join", &[owner, hdr, p, n], &[MType::Ptr, MType::I64]);
+                    self.b.store(r[0], sb, 0);
+                    self.b.store(r[1], sb, 8);
+                }
+                V::fresh(Val::M(self.sb_string(sb)))
+            }
             _ => self.unsupported(pos, &format!("预置函数 `{n}`"), ty),
         }
     }
@@ -1342,6 +1381,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         V::fresh(Val::S(self.b.icmp(IntCC::Eq, l, z)))
                     }
                     "bytes" => V::tmp(v.v),
+                    "get" | "slice" | "find" | "list" if st == Ty::Bytes => self.bytes_method(v, (p, l), n, args, ty),
                     "chars" => {
                         let o = self.owner();
                         V::fresh(Val::S(self.call_rt("x.rt.str_chars", &[o, p, l], &[MType::Ptr])[0]))
@@ -1522,6 +1562,61 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// `has` 为真时是 `some(at 处的值)`，否则是 `none`。返回放结果的地址。
+    /// `Bytes` 的 `get`、`slice`、`find`、`list`。
+    fn bytes_method(&mut self, v: V, (p, l): (Value, Value), n: &str, args: &[Arg], ty: &Ty) -> V {
+        let int = Ty::Int(IntK::I64);
+        let zero = self.b.i64(0);
+        match n {
+            "get" => {
+                let Some(a) = args.first() else { return self.dummy(ty) };
+                let Val::S(i) = self.expr_to(&a.value, &int).v else { return self.dummy(ty) };
+                let (ge, lt) = (self.b.icmp(IntCC::Sge, i, zero), self.b.icmp(IntCC::Slt, i, l));
+                let has = self.b.bin(BinaryOp::Band, ge, lt);
+                V::fresh(Val::M(self.map_some(ty, has, |me| me.b.paddv(p, i), &Ty::Int(IntK::U8))))
+            }
+            // 内容不可变，所以取一段不用复制。
+            "slice" => {
+                let params = [("start".to_string(), Ty::Unknown), ("end".to_string(), Ty::Unknown)];
+                let mut at = [zero, l];
+                for (k, x) in at.iter_mut().enumerate() {
+                    let Some(a) = arg_for(args, &params, k) else { return self.dummy(ty) };
+                    let Val::S(i) = self.expr_to(a, &int).v else { return self.dummy(ty) };
+                    // 超出范围的部分忽略。
+                    let low = self.b.icmp(IntCC::Slt, i, zero);
+                    let i = self.b.select(low, zero, i);
+                    let high = self.b.icmp(IntCC::Sgt, i, l);
+                    *x = self.b.select(high, l, i);
+                }
+                let [from, to] = at;
+                let none = self.b.icmp(IntCC::Slt, to, from);
+                let to = self.b.select(none, from, to);
+                let s = self.b.slot(16, 8);
+                let (q, m) = (self.b.paddv(p, from), self.b.bin(BinaryOp::Isub, to, from));
+                self.b.store(q, s, 0);
+                self.b.store(m, s, 8);
+                V { v: Val::M(s), place: v.place, fresh: false }
+            }
+            "find" => {
+                let Some(a) = args.first() else { return self.dummy(ty) };
+                let av = self.expr_to(&a.value, &Ty::Bytes);
+                let (q, m) = self.str_parts(av.v);
+                let i = self.call_rt("x.rt.str_find", &[p, l, q, m], &[MType::I64])[0];
+                let at = self.b.slot(8, 8);
+                self.b.store(i, at, 0);
+                let has = self.b.icmp(IntCC::Sge, i, zero);
+                V::fresh(Val::M(self.map_some(ty, has, |_| at, &int)))
+            }
+            _ => {
+                let owner = self.owner();
+                let one = self.b.i64(1);
+                let h = self.call_rt("x.rt.list_new", &[owner, l, one, one], &[MType::Ptr])[0];
+                let data = self.b.load(MType::Ptr, h, 0);
+                self.b.memcpyv(data, p, l);
+                V::fresh(Val::S(h))
+            }
+        }
+    }
+
     fn map_some(&mut self, ty: &Ty, has: Value, at: impl FnOnce(&mut Self) -> Value, v: &Ty) -> Value {
         let oi = self.cx.tys.info(ty);
         let res = self.b.slot(oi.size(), oi.align());

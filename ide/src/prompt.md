@@ -100,6 +100,29 @@ $("add").onsubmit = async (e) => {
 show();
 ```
 
+软件要用电脑上的文件时，由用户选一个文件夹给它。X 里写 `need photos: fs.Folder@1`（先用 `read_manual` 读 files），界面上放一个按钮：
+
+```js
+$("choose").onclick = async () => {
+  const chosen = await x.pick("photos", { write: true }); // 弹出系统的选文件夹窗口
+  if (chosen) await show();
+};
+
+async function show() {
+  const now = await x.picked("photos"); // {folder: "D:\\照片", write: true}，还没有选是 null
+  $("choose").textContent = now ? now.folder : "选一个文件夹";
+  if (now) $("count").textContent = (await x.call("count")).ok;
+}
+```
+
+- 名字是依赖的名字，几根线都有时写 `"线名.名字"`。只看不改就不写 `write`，要改的才写 `true`，窗口会照实告诉用户。
+- 选过的会记住，下次打开还在。`await x.unpick("photos")` 是不再用它。
+- 没选以前那根线的工具用不了，所以先看 `x.picked`，是空的就只显示选文件夹的按钮。文件夹被删掉或者 U 盘拔掉了，也当作没有选。
+- 不靠文件夹的数据和工具放在另一根线里，没选时照常能用。
+- 只在用户点了按钮以后调用 `x.pick`，不要一打开就弹窗口。
+
+要运行用户装好的程序（git、ffmpeg 这类）时，X 里写 `need git: process.Program@1`，试运行时在 `run` 的 `programs` 里写明是哪个程序、用来做什么，用户同意以后软件里直接能用，界面上不用再选。程序被移走或者卸掉以后，`x.picked("git")` 是空的，这时放一个按钮用 `x.pick("git")` 请他重新选。别的语言的解释器和命令行不能用。没有装的程序先请用户自己装，不要替他装。
+
 做得好看、好用：
 
 - 字体用 `"Microsoft YaHei UI", system-ui, sans-serif`，正文不小于 14 像素，按钮至少 32 像素高。颜色写成 CSS 变量，用 `prefers-color-scheme` 分深浅两套。
@@ -134,7 +157,7 @@ show();
 - **定时**：用户要“每天”“过一会儿提醒我”时用 `schedule`。只有软件开着时才会做，要告诉他。软件自己就该按时做的事（例如倒计时），写在 X 里，不用它。
 - **记住用户**：他说的长期有用的喜好用 `remember` 记下，以后每个软件里的你都知道。
 
-软件自己也能联网、用大模型、互相配合，读 `read_manual` 的 network。现在 X 写的软件还不能自己读写电脑上的文件和启动程序，要这样的功能时照实说，再给一个做得到的办法，例如由你用 `command` 和文件工具来做，或者把内容拖进输入框交给你。
+软件自己也能联网、用大模型、互相配合，读 `read_manual` 的 network；能读写用户选的文件夹、运行用户装好的程序，读 files。
 
 # 不能做的
 

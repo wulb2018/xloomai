@@ -1,8 +1,8 @@
 # 内置方法和标准库
 
-目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 常见任务的写法
+目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法
 
-`std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`。`std.fs`（`Folder` `Entry` `FsErr` `join`）、`std.process`（`Program` `Call` `Output` `ProcessErr`）现在还用不了，见 `SKILL.md` 第 7 节。这里没列出的函数就是没有，不要猜名字。
+`std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`，`std.fs`、`std.process` 见 `files.md`。这里没列出的函数就是没有，不要猜名字。
 
 调用规则：参数有两个以上时都要写名字，名字就是下面签名里的名字，例如 `xs.insert(index: 0, item: a)`。标 [改] 的方法会修改接收者，只能对 `var` 变量、线的 `var` / `keep` 字段调用。
 
@@ -62,7 +62,9 @@
 | `trim()`、`upper()`、`lower()` | `String` |
 | `chars()`、`bytes()` | `List[Char]`、`Bytes` |
 
-`Bytes` 只有 `len()`、`is_empty()`。替换、查找、截取在 `std.text` 里。字符串能用 `==`、`<` 比较，不能用下标取字符。
+`Bytes` 不可变，方法有 `len()`、`is_empty()`、`get(i)` → `Option[U8]`、`slice(start:, end:)` → `Bytes`（超出范围的忽略）、`find(part: Bytes)` → `Option[I64]`、`list()` → `List[U8]`。`Bytes.of(items: List[U8])`、`Bytes.join(parts: List[Bytes])` 造新的。拼很长的：先 `push` 进 `List[U8]`，最后 `Bytes.of`。
+
+字符串的替换、查找、截取在 `std.text` 里。字符串能用 `==`、`<` 比较，不能用下标取字符。
 
 ## 5　`Option[T]` 和 `Result[T, E]`
 
@@ -76,7 +78,7 @@
 |---|---|
 | `const b: I64 = widen(a)` | 换成更大的类型，一定装得下。目标类型写在变量上。`I64` 不能 `widen` 成 `F64` |
 | `narrow[U8](x)` | 换成任意数字类型，得到 `Result[U8, RangeErr]`。`I64` 换 `F64` 用 `narrow[F64](x)` |
-| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数换成整数，得到 `Result[I64, RangeErr]`。要保留几位小数，用 `text.fixed`（得到文字）或 `math.round_to`（得到小数） |
+| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数换成整数，得到 `Result[I64, RangeErr]`。`round` 四舍五入，正好一半时远离 0。要保留几位小数，用 `text.fixed`（得到文字）或 `math.round_to`（得到小数） |
 
 ```x
 fn average(xs: List[I64]) -> F64 {
@@ -197,7 +199,101 @@ fn first_reply(input: String) -> Result[String, json.JsonErr] {
 }
 ```
 
-## 13　常见任务的写法
+## 13　`std.random`
+
+生成器是一个值，要用 `var`。同一个种子得到同一串数。
+
+| 函数、方法 | 结果 |
+|---|---|
+| `seeded(seed: I64)` | `Random` |
+| `system_seed()` | `I64`，每次不同；测试里总是 1 |
+| `r.int(lo: I64, hi: I64)` [改] | `I64`，**两头都算**；`lo` 大于 `hi` 时断线 |
+| `r.float()` [改] | `F64`，0 到 1，不会是 1 |
+| `r.pick(xs)` [改] | `Option[T]`，随机取一项 |
+| `r.shuffle(xs)` [改] | `List[T]`，打乱以后的新列表 |
+
+```x
+use std.random
+
+/// 猜数字。
+strand Guess @1 {
+    keep dice: random.Random = random.seeded(random.system_seed())
+    keep secret: I64 = 50
+
+    /// 换一个数，1 到 100。
+    tool restart() -> Unit {
+        set secret = dice.int(lo: 1, hi: 100)
+    }
+
+    /// 猜一次。
+    /// n: 猜的数
+    tool guess(n: I64) -> String {
+        if n == secret {
+            return "对了"
+        }
+        if n < secret {
+            return "小了"
+        }
+        return "大了"
+    }
+}
+```
+
+不能用来做密码、令牌、密钥。
+
+## 14　`std.encode`、`std.hash`
+
+文字换成字节用 `s.bytes()`，换回来用 `text.decode(b)`。解码不认得时是 `none`。
+
+| 函数 | 结果 |
+|---|---|
+| `encode.base64(b: Bytes)`、`encode.base64_url(b: Bytes)` | `String`，标准的、网址用的（不补 `=`） |
+| `encode.from_base64(s: String)` | `Option[Bytes]`，两种都认 |
+| `encode.hex(b: Bytes)`、`encode.from_hex(s: String)` | `String`、`Option[Bytes]` |
+| `encode.percent(s: String)`、`encode.from_percent(s: String)` | `String`、`Option[String]`，网址里的 `%` 写法。只用在一个参数或一段路径上，不用在整个网址上 |
+| `hash.sha256(b: Bytes)` | `Bytes`，32 个字节 |
+| `hash.hmac_sha256(key: Bytes, message: Bytes)` | `Bytes`，签名用 |
+
+```x
+use std.encode
+use std.hash
+
+/// 搜索的网址。
+fn search_url(words: String) -> String {
+    return "https://example.com/search?q=\{encode.percent(words)}"
+}
+
+/// 内容的摘要，例如用来判断文件变了没有。
+fn digest(body: String) -> String {
+    return encode.hex(hash.sha256(body.bytes()))
+}
+```
+
+## 15　`std.csv`
+
+| 函数 | 结果 |
+|---|---|
+| `parse_table(s: String)` | `Result[List[Map[String, String]], CsvErr]`，第一行是表头，每行按列名取 |
+| `parse(s: String)` | `Result[List[List[String]], CsvErr]`，没有表头 |
+| `write_table(columns: List[String], rows: List[Map[String, String]])`、`write(rows: List[List[String]])` | `String`，需要时自动加引号 |
+
+`CsvErr` 的分支：`syntax(line, reason)`、`columns(line, want, got)`（格数和表头不一样）、`same_name(name)`。给 Excel 打开的文件，开头加 BOM，否则汉字是乱码：`"\u{FEFF}\{csv.write(rows)}"`。
+
+```x
+use std.csv
+use std.text
+
+/// 某一列的合计，不是数的格不算。
+fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
+    var sum = 0.0
+    for row in csv.parse_table(file)? {
+        set sum = sum + text.parse_float(row.get(column).unwrap_or("")).unwrap_or(0.0)
+    }
+    return ok(sum)
+}
+```
+
+## 16　常见任务的写法
 
 ```x
 use std.date

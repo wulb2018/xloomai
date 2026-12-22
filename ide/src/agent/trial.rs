@@ -17,7 +17,8 @@ use tokio::{
 use super::*;
 use crate::{
     apps::{copy_data, data, find_exe, Image},
-    host::{Host, Permits},
+    folders::{self, Given, Grant},
+    host::{Host, Permits, Space},
     payload::{self, Manifest},
     settings::group,
     site::Site,
@@ -95,7 +96,7 @@ impl Agent {
         };
         self.end_trial().await;
         talk.step("正在试运行");
-        let started = talk.or_stop(self.start_trial(&name, site, images, permits)).await?;
+        let started = talk.or_stop(self.start_trial(&name, site, images, permits, &i.files)).await?;
         Ok(match started {
             Ok(text) => {
                 self.steps.ran = true;
@@ -111,6 +112,7 @@ impl Agent {
         site: Site,
         images: Vec<Image>,
         permits: Permits,
+        files: &[PracticeFile],
     ) -> Outcome {
         let state = Self::trial_data(name);
         let _ = fs::remove_dir_all(&state);
@@ -119,7 +121,21 @@ impl Agent {
             Some(host) => host.line.save_to(&state).await?,
             None => copy_data(name, &state)?,
         }
-        let host = Host::start(&images, permits.clone(), Some(&state)).await?;
+        let space = Space { app: name.into(), state, trial: true };
+        let host = Host::start(&images, permits.clone(), space).await?;
+        let _ = fs::remove_dir_all(folders::practice(name));
+        for f in files {
+            let (strand, need) = host.line.need(&f.need)?;
+            folders::put_practice(name, &strand, &need.key, &f.path, &f.text)?;
+        }
+        let mut note = String::new();
+        if host.line.needs().iter().any(|(_, n)| !n.is_program()) {
+            note = format!(
+                "\n\n要用户选文件夹的依赖还没有选，和用户第一次打开时一样。试运行里 x.pick 不弹窗口，直接给一个\
+                 练习用的文件夹，里面是 run 的 files 写的文件；用 try_ui 点一下选文件夹的按钮再接着试。\n{}",
+                host.waits()
+            );
+        }
         self.lines.set(Which::Trial, Some(host.line.clone()));
         let tools = host.line.tools().await?;
         let trial = Trial { name: name.into(), host, site: site.clone(), images, permits };
@@ -135,7 +151,7 @@ impl Agent {
         if text.is_empty() {
             return Err("启动了，但是界面是空的，什么字都没有".into());
         }
-        Ok(format!("新版本在试运行，没有错误。\n界面上的文字：\n{text}\n\n可以调用的工具：\n{tools}"))
+        Ok(format!("新版本在试运行，没有错误。\n界面上的文字：\n{text}\n\n可以调用的工具：\n{tools}{note}"))
     }
 
     /// 上次看过以后，试运行的这一份出了什么错。
@@ -159,6 +175,7 @@ impl Agent {
             self.pages.close(Which::Trial);
             trial.host.stop().await;
             let _ = fs::remove_dir_all(Self::trial_data(&trial.name));
+            let _ = fs::remove_dir_all(folders::practice(&trial.name));
         }
         self.pages.problems(Which::Trial);
     }
@@ -205,7 +222,11 @@ impl Agent {
         let text = self.pages.script(Which::Trial, "return ui.text()").await;
         let text = text.ok().and_then(|t| t.as_str().map(str::to_string)).unwrap_or_default();
         let wrong = self.trial_problems();
-        let after = format!("界面上的文字：\n{}", text.trim());
+        let mut after = format!("界面上的文字：\n{}", text.trim());
+        let files = self.trial.as_ref().map(|t| folders::show_practice(&t.name)).unwrap_or_default();
+        if !files.is_empty() {
+            after.push_str(&format!("\n\n练习用的文件夹里现在有：\n{files}"));
+        }
         Ok(match done {
             Err(why) => Err(format!("没有做完：{why}\n{wrong}\n{after}")),
             Ok(_) if !wrong.is_empty() => Err(format!("有错误：\n{wrong}\n{after}")),
@@ -430,22 +451,22 @@ impl Agent {
         (_, images, permits): &(Site, Vec<Image>, Permits),
     ) -> Result<(), String> {
         let live = self.live.as_mut().expect("调用前检查过");
-        let state = data(&live.about.name);
-        if let Some(host) = live.host.as_mut().filter(|h| h.permits == *permits) {
+        let space = own_space(&live.about.name);
+        if let Some(host) = live.host.as_mut().filter(|h| h.permits == *permits && h.can_replace(images)) {
             return host.replace(images).await;
         }
-        // 权限变了要重新启动。停下以前数据已经存好，不会丢。
+        // 权限变了，或者多要了还没有选的文件夹，要重新启动。停下以前数据已经存好，不会丢。
         self.lines.starting(Which::App);
         if let Some(old) = live.host.take() {
             old.stop().await;
         }
-        let done = match Host::start(images, permits.clone(), Some(&state)).await {
+        let done = match Host::start(images, permits.clone(), space.clone()).await {
             Ok(new) => {
                 live.host = Some(new);
                 Ok(())
             }
             Err(why) => {
-                let old = Host::start(&live.images, live.about.permits.clone(), Some(&state));
+                let old = Host::start(&live.images, live.about.permits.clone(), space);
                 live.host = old.await.ok();
                 Err(why)
             }
@@ -531,8 +552,8 @@ impl Agent {
         let pages = self.pages.clone();
         let (shown, started) = tokio::join!(pages.open(Which::App, site), async {
             let live = self.live.as_ref().expect("上面写好");
-            let state = data(&live.about.name);
-            Host::start(&live.images, live.about.permits.clone(), Some(&state)).await
+            let space = own_space(&live.about.name);
+            Host::start(&live.images, live.about.permits.clone(), space).await
         });
         let host = started.inspect_err(|_| self.lines.set(Which::App, None))?;
         self.lines.set(Which::App, Some(host.line.clone()));
@@ -549,11 +570,11 @@ impl Agent {
         live.revived += 1;
         self.lines.starting(Which::App);
         let log = live.host.take().map(|h| h.log(15)).unwrap_or_default();
-        let state = data(&live.about.name);
+        let space = own_space(&live.about.name);
         let started = if live.revived > 3 {
             Err(format!("停了好几次：\n{log}"))
         } else {
-            Host::start(&live.images, live.about.permits.clone(), Some(&state)).await
+            Host::start(&live.images, live.about.permits.clone(), space).await
         };
         match started {
             Ok(host) => {
@@ -629,6 +650,34 @@ impl Agent {
                 }
                 permits.keys.push((image.strand.clone(), key.clone()));
             }
+        }
+        for (strand, need) in folders::wanted(images).into_iter().filter(|(_, n)| n.is_program()) {
+            // `git`、`History.git`、`photos.History.git` 都行。
+            let full = format!(".{strand}.{}", need.key);
+            let mine = |p: &&ProgramWanted| full.ends_with(&format!(".{}", p.need));
+            let Some(want) = i.programs.iter().find(mine) else {
+                if need.optional {
+                    continue;
+                }
+                return Ok(Err(format!(
+                    "{strand} 的 `need {}` 要一个程序：在 run 的 programs 里写明它的 need、program 和 why",
+                    need.key
+                )));
+            };
+            let program = match computer::program(&want.program) {
+                Ok(program) => program,
+                Err(why) => return Ok(Err(format!("{why}。用户没有装的话，告诉他要先装好"))),
+            };
+            let question = format!(
+                "这个软件要运行 {}，用来{}。它运行起来有你自己的权限，可以吗？",
+                program.display(),
+                want.why
+            );
+            let what = format!("program {strand}.{} {}", need.key, program.display());
+            if !self.allowed(talk, &what, &question).await? {
+                return Ok(Err(format!("用户不同意运行 {}。换个做法", program.display())));
+            }
+            permits.programs.push(Grant { strand, key: need.key, what: Given::Program { program } });
         }
         for b in &i.background {
             permits.background.push((b.strand.clone(), b.tool.clone()));
@@ -709,6 +758,11 @@ impl Agent {
     }
 }
 
+/// 用户自己的那一份：真的数据，他选的文件夹。
+fn own_space(app: &str) -> Space {
+    Space { app: app.into(), state: data(app), trial: false }
+}
+
 /// 只在这台电脑里监听。
 fn local(listen: &str) -> bool {
     ["127.0.0.1:", "localhost:", "[::1]:"].iter().any(|p| listen.starts_with(p))
@@ -721,6 +775,7 @@ fn narrow(given: &Permits, images: &[Image]) -> Permits {
     p.listen.retain(|l| images.iter().any(|i| i.listen.contains(l)));
     p.keys.retain(|(s, k)| images.iter().any(|i| i.strand == *s && i.keys.contains(k)));
     p.background.retain(|(s, _)| images.iter().any(|i| i.strand == *s));
+    p.programs.retain(|g| images.iter().any(|i| i.strand == g.strand && i.needs.iter().any(|n| n.key == g.key)));
     p
 }
 

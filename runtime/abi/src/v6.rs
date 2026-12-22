@@ -77,6 +77,9 @@ const V6_APPEND: &[&str] = &[
     "field_wait.wait",
     "replace.wait",
     "native.date_offset_at",
+    "native.random_system_seed",
+    "native.hash_sha256",
+    "native.hash_hmac_sha256",
     "loop",
 ];
 

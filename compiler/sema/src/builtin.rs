@@ -4,6 +4,7 @@ use crate::check::Signature as Sig;
 use crate::ty::{IntK, Ty};
 
 const I64: Ty = Ty::Int(IntK::I64);
+const U8: Ty = Ty::Int(IntK::U8);
 
 /// 内置方法自己的泛型参数名。用户写不出这个名字，不会和接收者里的泛型参数撞名。
 pub const U: &str = "#U";
@@ -89,6 +90,10 @@ pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
         Ty::Bytes => match name {
             "len" => sig(name, vec![], I64),
             "is_empty" => sig(name, vec![], Ty::Bool),
+            "get" => sig(name, vec![("index", I64)], Ty::opt(U8)),
+            "slice" => sig(name, vec![("start", I64), ("end", I64)], Ty::Bytes),
+            "find" => sig(name, vec![("part", Ty::Bytes)], Ty::opt(I64)),
+            "list" => sig(name, vec![], Ty::list(U8)),
             _ => return None,
         },
         Ty::Opt(t) => match name {
@@ -115,7 +120,7 @@ pub fn names(recv: &Ty) -> &'static [&'static str] {
         ],
         Ty::Map(..) => &["len", "is_empty", "get", "contains", "keys", "values", "insert", "remove", "clear"],
         Ty::Str => &["len", "is_empty", "chars", "bytes", "split", "contains", "starts_with", "ends_with", "trim", "upper", "lower"],
-        Ty::Bytes => &["len", "is_empty"],
+        Ty::Bytes => &["len", "is_empty", "get", "slice", "find", "list"],
         Ty::Opt(_) => &["is_some", "is_none", "unwrap_or"],
         Ty::Res(..) => &["is_ok", "is_err", "unwrap_or"],
         _ => &[],

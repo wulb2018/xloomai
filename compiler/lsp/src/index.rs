@@ -248,6 +248,71 @@ pub fn params<'a>(p: &'a Program, s: &Sym) -> Option<(FileId, &'a [Param])> {
     })
 }
 
+/// 名字说的是哪个接口，以及它的第几个成员。`need`、`give` 的键算作后面写的那个接口。
+pub fn iface_of(p: &Program, s: &Sym) -> Option<(Sym, Option<usize>)> {
+    let item = |f: FileId, i: usize| p.world.files.get(f)?.ast.as_ref()?.items.get(i).map(|x| &x.kind);
+    match *s {
+        Sym::Item(f, i) => matches!(item(f, i)?, ItemKind::Interface(_)).then(|| (s.clone(), None)),
+        Sym::IfaceMember(f, i, k) => Some((Sym::Item(f, i), Some(k))),
+        Sym::Member(f, i, k) => {
+            let ItemKind::Strand(x) = item(f, i)? else { return None };
+            let r = match &x.members.get(k)?.kind {
+                MemberKind::Need(n) => &n.iface,
+                MemberKind::Give(g) => &g.iface,
+                _ => return None,
+            };
+            iface_of(p, &named(&index(p, f), r)?)
+        }
+        _ => None,
+    }
+}
+
+/// 提供接口 `iface` 的各根线。写了 `member` 时，换成线里实现这个成员的 `fn`、`tool` 或 `act`。
+pub fn providers(p: &Program, iface: &Sym, member: Option<usize>) -> Vec<Sym> {
+    let want = member.and_then(|k| {
+        let Sym::Item(f, i) = *iface else { return None };
+        match &p.world.files[f].ast.as_ref()?.items.get(i)?.kind {
+            ItemKind::Interface(x) => Some(&x.members.get(k)?.sig),
+            _ => None,
+        }
+    });
+    let mut out = Vec::new();
+    for (f, file) in p.world.files.iter().enumerate() {
+        let mut ix = None;
+        for (i, it) in file.ast.iter().flat_map(|a| a.items.iter().enumerate()) {
+            let ItemKind::Strand(s) = &it.kind else { continue };
+            let gives = s.members.iter().any(|m| match &m.kind {
+                MemberKind::Give(g) => named(ix.get_or_insert_with(|| index(p, f)), &g.iface).as_ref() == Some(iface),
+                _ => false,
+            });
+            if !gives {
+                continue;
+            }
+            match want {
+                None => out.push(Sym::Item(f, i)),
+                Some(sig) => out.extend(s.members.iter().position(|m| implements(&m.kind, sig)).map(|k| Sym::Member(f, i, k))),
+            }
+        }
+    }
+    out
+}
+
+/// 写出来的接口名字指的东西。
+fn named(ix: &Index, r: &IfaceRef) -> Option<Sym> {
+    let pos = r.path.last()?.pos;
+    ix.occs.iter().find(|o| o.pos == pos).map(|o| o.sym.clone())
+}
+
+/// 线的成员是不是接口成员的实现（spec/types.md 9.2）。写法对不对不管，那是诊断的事。
+fn implements(k: &MemberKind, sig: &Sig) -> bool {
+    match (k, sig) {
+        (MemberKind::Fn(d), Sig::Fn(s)) => d.sig.name.name == s.name.name,
+        (MemberKind::Tool(t), Sig::Fn(s)) => t.name.name == s.name.name,
+        (MemberKind::Act(a), Sig::Act(s)) => a.sig.name.name == s.name.name,
+        _ => false,
+    }
+}
+
 /// 点号左边是 `base` 时，右边能写的名字。`from` 是写代码的模块：别的模块里没写 `pub` 的不列出。
 pub fn members(p: &Program, base: &Base, from: ModId) -> Vec<(String, Sym)> {
     let w = &p.world;
@@ -283,9 +348,12 @@ pub fn members(p: &Program, base: &Base, from: ModId) -> Vec<(String, Sym)> {
             }
         }
         Base::PreludeType(n) => {
-            if n == "Map" {
-                out.push(("new".into(), Sym::Prelude("Map.new".into())));
-            }
+            let names: &[&str] = match n.as_str() {
+                "Map" => &["new"],
+                "Bytes" => &["of", "join"],
+                _ => &[],
+            };
+            out.extend(names.iter().map(|x| ((*x).to_string(), Sym::Prelude(format!("{n}.{x}")))));
         }
         Base::Me(f, i) => {
             if let Some(ItemKind::Strand(s)) = items(*f).get(*i).map(|x| &x.kind) {
