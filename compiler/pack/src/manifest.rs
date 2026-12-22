@@ -446,7 +446,7 @@ fn parse_allow(toks: &[(Tok, u32)], line: u32) -> Result<Grant, (u32, String)> {
             "网络模式"
         }
         "key" => {
-            check_key_name(text).map_err(|why| (*col, format!("key 的名字有误，{why}")))?;
+            x_xir::check_key_name(text).map_err(|why| (*col, format!("key 的名字有误，{why}")))?;
             "key 的名字"
         }
         _ => return Err((*at, "`allow` 后面应写 `net` 或 `key`".into())),
@@ -473,21 +473,6 @@ fn parse_allow(toks: &[(Tok, u32)], line: u32) -> Result<Grant, (u32, String)> {
             line,
         }),
     })
-}
-
-/// 名字会出现在凭据的条目名和命令行里，所以限制得比较严。
-fn check_key_name(name: &str) -> Result<(), String> {
-    let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-    if name.is_empty() || name.len() > 64 {
-        return Err("长度应为 1 到 64 个字符".into());
-    }
-    if !name.bytes().all(|c| plain(c) || c == b'-' || c == b'_') {
-        return Err("只能用小写字母、数字、`-` 和 `_`".into());
-    }
-    if !plain(name.as_bytes()[0]) {
-        return Err("第一个字符应为小写字母或数字".into());
-    }
-    Ok(())
 }
 
 fn ident(name: &str) -> bool {

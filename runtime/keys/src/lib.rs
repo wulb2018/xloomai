@@ -6,6 +6,7 @@
 #[cfg_attr(not(windows), path = "file.rs")]
 mod store;
 
+use x_xir::check_key_name as check_name;
 use zeroize::Zeroizing;
 
 /// 平常用的那一组。测试用别的组，不碰用户自己的 key。
@@ -96,18 +97,4 @@ fn address(to: &str) -> Result<String, String> {
     };
     let to = to.to_ascii_lowercase();
     Ok(if port { to } else { format!("{to}:443") })
-}
-
-fn check_name(name: &str) -> Result<(), String> {
-    let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-    if name.is_empty() || name.len() > 64 {
-        return Err("长度应为 1 到 64 个字符".into());
-    }
-    if !name.bytes().all(|c| plain(c) || c == b'-' || c == b'_') {
-        return Err("只能用小写字母、数字、`-` 和 `_`".into());
-    }
-    if !plain(name.as_bytes()[0]) {
-        return Err("第一个字符应为小写字母或数字".into());
-    }
-    Ok(())
 }
