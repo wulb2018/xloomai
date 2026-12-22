@@ -409,6 +409,48 @@ let wav = recording.finish()?;     // 丢掉 recording 就是不要了
 - 接了虚拟声卡的电脑，默认的“麦克风”可能是它，录到的是静音，要在系统的声音设置里改默认输入。
 - 只做了 Windows。别的系统上能编译，`start` 返回“这个系统上还不能录音”。
 
+## I2 运行命令
+
+`x_shell` 运行一条命令，给 IDE 的智能体用。前台、后台是同一个类型：
+
+```rust
+if let Some(why) = x_shell::refuse(command) { … }     // 不让运行，原因给模型看
+let warning = x_shell::warns(command);                // 会删文件之类，写进让用户同意的问题里
+let job = x_shell::Job::start(command, folder)?;      // 马上返回
+let code = job.wait(Duration::from_secs(30));         // Some(退出码)，还在运行是 None
+let new = job.read();                                 // 上次读过以后的新输出
+job.stop();                                           // 丢掉 job 也一样
+```
+
+**怎么运行。** Windows 用系统自带的 PowerShell 5.1（不读用户的配置，不弹窗口），别的系统用 `sh`。写命令的模型要知道的：
+
+- PowerShell 5.1 没有 `&&` 和 `||`，写成 `a; if ($?) { b }`。
+- 没有输入：`Read-Host`、等人确认的程序马上失败或者读到结尾。
+- 读写文件默认用 UTF-8（`Set-Content`、`>` 写的带 BOM）。读系统代码页的旧文件写 `-Encoding Default`。
+- 退出码看最后一句：成功是 0，失败时是程序的退出码，没有就是 1。
+- `ipconfig`、`dir` 这类系统程序输出英文，因为中文版只有系统代码页的。
+
+**输出**里标准输出和错误按先后混在一起。UTF-8 和系统代码页一行一行地认，混着也不乱。行尾的空格去掉，进度条只留最后的样子。没读的超过 3 万字时，留最前 1 万字和最后 2 万字，中间写明省略了多少，占的内存不会一直涨。
+
+**停下。** `stop` 或者丢掉 `Job` 时，命令和它启动的所有程序都结束，返回时已经结束；用它的程序崩溃时，系统也会把它们结束。命令自己结束以后，它用 `Start-Process` 留在后台的程序还在，`read` 能接着读，丢掉 `Job` 才结束。管不到的：用管理员身份启动的、计划任务和服务启动的；Linux 上自己另开会话的（`setsid`）。
+
+**环境变量**照用户的给，代理也在里面；名字里带 `KEY`、`TOKEN`、`SECRET`、`PASSWORD`、`PASSWD` 的不给。
+
+**`refuse`** 守住“应用的代码只能用 X 写”。Windows 上用 PowerShell 自己的解析器看语法树，只看不运行，约 0.3 秒；`refuse` 和 `warns` 问同一条命令时只看一次。拒绝的有：
+
+| | 例子 |
+|---|---|
+| 别的语言的解释器、编译器、包管理器、脚本 | `python3.12 a.py`、`cmd /c "cd ui & node a.js"`、`Start-Process python`、`.\a.bat` |
+| 看不出运行什么程序 | `& $x.Path`。变量只赋过一次写明的文字时看得出：`$x = 'D:\x.exe'; & $x check` 可以 |
+| 运行拼出来的代码 | `Invoke-Expression`、`Add-Type`、`[scriptblock]::Create`、`FromBase64String` |
+| 再套一层 PowerShell | `powershell -Command …` |
+| 写别的语言的源文件，包括下载、改名、复制成 | `'…' > a.py`、`Rename-Item a.txt a.js`。`ui/` 里的 JS 用 IDE 写文件的工具写 |
+| 写法不对的命令（只有 Windows） | 说明第几行、哪里不对，不用等运行了才知道 |
+
+按命令的位置认，`echo go`、`git log -- node.txt`、`Get-Content a.py` 都可以。它挡不住存心绕过的，所以每条命令还要用户同意。
+
+**`warns`** 有九句，几样都有时返回最严重的：清空磁盘或者分区、关机重启、删除文件、改注册表、停掉别的程序、丢掉没提交的改动（`git reset --hard`）、安装或者卸载程序、改系统的设置、用管理员的身份运行。返回空不表示安全，不认识的程序会做什么看不出来。
+
 ## I2 膜的来去和等待
 
 共享区由别的程序创建，它可能还没启动，也可能中途退出。宿主把它当作依赖的提供方（[xir.md 7.4](../spec/xir.md)）：
