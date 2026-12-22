@@ -9,7 +9,9 @@ pub enum Slash {
     Compact,
     Plan,
     Undo,
+    Free,
     Skills,
+    Connect,
     Timers,
     Usage,
     Model,
@@ -17,13 +19,15 @@ pub enum Slash {
 }
 
 /// 中文名、英文名、做什么。
-const ALL: [(Slash, &str, &str, &str); 10] = [
+const ALL: [(Slash, &str, &str, &str); 12] = [
     (Slash::Plan, "计划", "plan", "先给计划，你点头以后才动手，例如 /计划 加一个统计页"),
     (Slash::Undo, "撤回", "undo", "撤回上一次改动"),
     (Slash::New, "新对话", "new", "忘掉前面说的，从头开始"),
     (Slash::Resume, "继续", "resume", "接着上次没说完的对话"),
     (Slash::Compact, "整理", "compact", "把很长的对话缩短，记住要紧的"),
+    (Slash::Free, "放手", "free", "这次对话里不再一件件问你，有危险的照样问；再打一次恢复"),
     (Slash::Skills, "技能", "skills", "看有哪些技能"),
+    (Slash::Connect, "接工具", "mcp", "看接了哪些别人做的工具（MCP）"),
     (Slash::Timers, "定时", "timers", "看定了哪些时"),
     (Slash::Usage, "用量", "usage", "这次对话用了多少"),
     (Slash::Model, "模型", "model", "现在用哪个大模型，怎样换"),

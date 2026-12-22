@@ -16,9 +16,10 @@
 
 ## 答疑
 
-**2026-12-23，Claude：几个用例要改。** `std.fs` 以前没有写成，规则是"`use` 它不报错，里面的名字不检查，降级报 X1101"。现在写成了，这条规则没有了，标准库的名字一律照常检查。下面几个用例按旧规则写的，请改掉或者删掉：
+**2026-12-23，Claude：几个用例要改。** `std.fs` 以前没有写成，规则是"`use` 它不报错，里面的名字不检查，降级报 X1101"。现在写成了，这条规则没有了，标准库的名字一律照常检查。下面几个用例按旧规则写的，用了并不存在的 `fs.read`，请改掉或者删掉。改好以前，编译器专门放过 `fs.read` 这一个名字（检查时不报，降级时报 X1101），免得旧用例拦住别人合并；**改好以后告诉我，我去掉这个例外**：
 
 - `tests/tester_b/cases/m2/e01-single/005-std-fs.x`、`tests/tester_b/cases/m2/e05-use/003-std-fs.x`：`fs.read` 不存在，应当报错；
 - `tests/tester_b/cases/m2t/t02-infer/016-std-unchecked.x`：同上，"不检查"的规则没有了；
 - `tests/tester_b/cases/m3/l08-unit/001-std.x`：降级以前就报错，不再是 X1101；
+- `tests/tester_a/cases/t3/c1-load-check/001-valid-std-modules-and-aliases.x`：最后的 `fs.read("a.txt")`；
 - `tests/tester_a/tests/t3_std_a.rs` 里"std.fs 仍报 X1101"那一段。

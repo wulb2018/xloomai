@@ -4,9 +4,11 @@
 //! 做好以后换到正在用的窗口上；在 IDE 里，做好以后打开应用，IDE 关掉自己。
 
 mod chats;
+mod connect;
 mod hands;
 mod helper;
 mod progress;
+mod shell;
 mod slash;
 mod talk;
 mod tools;
@@ -31,7 +33,7 @@ pub use talk::{Stopped, Talk};
 use crate::{
     apps::{all, find_exe, shelf, App, Memory, Notes, State},
     clock,
-    computer::{self, Content, Grants},
+    computer::{self, Content, Granted, Grants},
     host::Line,
     model::{Call, Chat, Delta, Failure, Input, Stop},
     payload::Package,
@@ -42,8 +44,10 @@ use crate::{
     timers::{Timer, Timers},
     ui::{Action, Command, Event, Mode},
 };
+use connect::Servers;
 use hands::{file_list, Hands, WRITES};
 use progress::Progress;
+use shell::Jobs;
 use talk::Answer;
 use tools::*;
 use trial::{Live, Trial};
@@ -112,6 +116,10 @@ pub struct Agent {
     aside: Vec<String>,
     /// 只做计划，用户点头以前不动手。
     planning: bool,
+    /// 用户说过放手做：这次对话里不一件件问，有危险的照样问。
+    free: bool,
+    jobs: Jobs,
+    servers: Servers,
     /// 用户附上的，不用再问能不能看。
     given: Vec<PathBuf>,
     /// 这次要求里已经存过改之前的样子。
@@ -154,6 +162,9 @@ impl Agent {
             handover: String::new(),
             aside: Vec::new(),
             planning: false,
+            free: false,
+            jobs: Jobs::default(),
+            servers: Servers::default(),
             given: Vec::new(),
             kept: false,
             touched: false,
@@ -183,7 +194,12 @@ impl Agent {
     }
 
     fn hands(&self) -> Hands {
-        Hands { app: self.app.clone(), pages: self.pages.clone(), given: self.given.clone() }
+        Hands {
+            app: self.app.clone(),
+            pages: self.pages.clone(),
+            given: self.given.clone(),
+            free: self.free,
+        }
     }
 
     fn service(&self) -> &Service {
@@ -405,6 +421,7 @@ impl Agent {
                 Stop::Tools => {
                     talk.step("正在做下一步");
                     input = self.run_all(talk, reply.calls).await?;
+                    input.extend(self.jobs.news().into_iter().map(|n| Input::User(format!("（{n}）"))));
                     if let (Some(said), true) = (&self.delivered, talk.extra.is_empty()) {
                         let said = said.clone();
                         if let Some(chat) = &mut self.chat {
@@ -449,6 +466,7 @@ impl Agent {
     /// 新的对话要先说明现在的情况，接着说的就不用。
     fn first_words(&mut self, text: &str) -> String {
         let mut news: Vec<String> = self.aside.drain(..).collect();
+        news.extend(self.jobs.news());
         if let Some(live) = &mut self.live {
             let said = live.news();
             if !said.is_empty() {
@@ -527,6 +545,10 @@ impl Agent {
         if !skills.is_empty() {
             now.push_str("有这些技能，对得上时先用 use_skill 读：\n");
             now.extend(skills.iter().map(|s| format!("- {}：{}\n", s.name, s.about)));
+        }
+        let tools = crate::connect::names();
+        if !tools.is_empty() {
+            now.push_str(&format!("接着这些外面的工具，要用时先用 connectors 看：{}\n", tools.join("、")));
         }
         if !self.timers.is_empty() {
             now.push_str(&format!("定好的时：\n{}\n", self.timers.show()));
@@ -771,6 +793,22 @@ impl Agent {
                 let i = input!(RunProgram);
                 return self.run_program(talk, i).await;
             }
+            "command" => {
+                let i = input!(RunCommand);
+                return self.command(talk, i).await;
+            }
+            "command_output" => {
+                let i = input!(CommandOutput);
+                return self.command_output(talk, i).await;
+            }
+            "connectors" => {
+                let i = input!(Connectors);
+                return self.connectors(talk, i).await;
+            }
+            "use_connector" => {
+                let i = input!(UseConnector);
+                return self.use_connector(talk, i).await;
+            }
             other => Err(format!("没有名叫 {other} 的工具")),
         })
     }
@@ -892,7 +930,7 @@ impl Agent {
             },
         };
         let mut grants = Grants::load();
-        if !grants.run.contains(&program) {
+        if !self.free && !grants.run.contains(&program) {
             let line = i.args.iter().map(|a| format!(" {a}")).collect::<String>();
             let question = format!("我要运行一个程序，用来{}：\n{}{line}", i.why, program.display());
             match talk.ask(&question, Vec::new(), &["这次可以", "以后都可以", "不行"]).await? {
@@ -1106,6 +1144,14 @@ pub async fn serve(
                 }
                 continue;
             }
+            // 留在后台的命令做完了，接着做后面的事。
+            () = sleep(Duration::from_secs(1)), if agent.jobs.waiting() => {
+                let news = agent.jobs.news();
+                if !news.is_empty() {
+                    agent.on_job(&mut talk, news).await;
+                }
+                continue;
+            }
             () = lines.broken.notified() => {
                 agent.revive(&talk).await;
                 continue;
@@ -1127,6 +1173,7 @@ pub async fn serve(
             break;
         }
     }
+    agent.jobs.stop().await;
     agent.close().await;
     page.abort();
 }

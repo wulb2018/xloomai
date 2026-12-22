@@ -29,6 +29,18 @@ pub struct Grants {
     /// 能启动的程序，全路径。
     #[serde(default)]
     pub run: Vec<PathBuf>,
+    /// 能运行的命令，要在同一个文件夹里，一字不差。
+    #[serde(default)]
+    pub commands: Vec<Granted>,
+    /// 能用的外面的工具，写成 `服务/工具`。
+    #[serde(default)]
+    pub tools: Vec<String>,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+pub struct Granted {
+    pub folder: PathBuf,
+    pub command: String,
 }
 
 fn file() -> PathBuf {
@@ -69,6 +81,15 @@ fn is_secret(name: &str) -> bool {
         || name.starts_with("id_ed25519")
         || name.contains("credential")
         || [".pem", ".key", ".pfx", ".p12", ".kdbx", ".npmrc", ".netrc"].iter().any(|e| name.ends_with(e))
+}
+
+/// 命令里提到了可能放着密码的地方。认不全，只用来决定要不要多提醒一句。
+pub fn may_show_secrets(command: &str) -> bool {
+    let words = command.split(|c: char| c.is_whitespace() || "\\/\"'`=;:,|()[]{}$<>".contains(c));
+    let places = &NEVER[..7];
+    words.map(str::to_ascii_lowercase).any(|w| {
+        w.ends_with("appdata") || places.contains(&w.as_str()) || w == ".claude" || w == ".config" || is_secret(&w)
+    })
 }
 
 /// 换成真正的路径：去掉 `..`，跟着链接走到底，再看能不能去。还不存在的文件看它的上一层。
@@ -351,12 +372,22 @@ mod tests {
         let g = Grants {
             read: vec!["D:\\a".into()],
             write: vec!["D:\\b".into()],
-            run: Vec::new(),
+            ..Grants::default()
         };
         assert!(g.allows(Path::new("D:\\a\\c.txt"), false));
         assert!(!g.allows(Path::new("D:\\a\\c.txt"), true));
         assert!(!g.allows(Path::new("D:\\ab\\c.txt"), false));
         assert!(g.allows(Path::new("D:\\b\\c.txt"), true));
+    }
+
+    #[test]
+    fn notices_private_places() {
+        for bad in ["cat ~/.ssh/id_rsa", "Get-Content $env:LOCALAPPDATA\\a", "type 'D:\\a\\.env'", "dir C:\\Users\\a\\AppData"] {
+            assert!(may_show_secrets(bad), "{bad}");
+        }
+        for good in ["git status", "Get-ChildItem D:\\照片 -Recurse", "echo keyboard.txt"] {
+            assert!(!may_show_secrets(good), "{good}");
+        }
     }
 
     #[cfg(windows)]

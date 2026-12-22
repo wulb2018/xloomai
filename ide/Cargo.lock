@@ -15,7 +15,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f7206fcca466efcb4a62f03dbcd1c05cc81775ec8c34ce26ba7e1f24baf84d6"
 dependencies = [
  "anthropic-wire-derive",
- "base64",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "gloo-timers",
@@ -71,6 +71,12 @@ name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
+
+[[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "base64"
@@ -487,7 +493,7 @@ version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "bytes",
  "futures-channel",
  "futures-util",
@@ -835,7 +841,7 @@ version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "bytes",
  "futures-core",
  "futures-util",
@@ -1646,7 +1652,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_mcp"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "native-tls",
+ "serde_json",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "x_mic"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "x_shell"
 version = "0.1.0"
 dependencies = [
  "windows-sys 0.61.2",
@@ -1668,7 +1693,7 @@ name = "xide"
 version = "0.1.0"
 dependencies = [
  "anthropic",
- "base64",
+ "base64 0.23.1",
  "futures-util",
  "reqwest",
  "serde",
@@ -1678,7 +1703,9 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "x_keys",
+ "x_mcp",
  "x_mic",
+ "x_shell",
 ]
 
 [[package]]

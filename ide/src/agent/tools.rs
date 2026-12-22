@@ -1,7 +1,7 @@
 //! 大模型能用的工具：名字、说明和参数。
 
 use serde::{de::DeserializeOwned, Deserialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::model::Tool;
 
@@ -21,9 +21,9 @@ pub(super) const READS: [&str; 10] = [
 ];
 
 /// 用户要先看计划时，点头以前不能用的。
-pub(super) const ACTS: [&str; 10] = [
+pub(super) const ACTS: [&str; 13] = [
     "write_file", "edit_file", "delete_file", "restore_version", "deliver", "change_file",
-    "run_program", "helpers", "schedule", "save_skill",
+    "run_program", "helpers", "schedule", "save_skill", "command", "use_connector", "command_output",
 ];
 
 pub(super) fn parse<T: DeserializeOwned>(input: &Value) -> Result<T, String> {
@@ -93,6 +93,27 @@ inputs! {
         #[serde(default)] folder: Option<String>,
         why: String,
     }
+}
+
+inputs! {
+    RunCommand {
+        command: String,
+        why: String,
+        #[serde(default)] folder: Option<String>,
+        #[serde(default)] wait_seconds: Option<u64>,
+    }
+    CommandOutput { id: u32, #[serde(default)] wait_seconds: Option<u64>, #[serde(default)] stop: bool }
+    Connectors {
+        action: String,
+        #[serde(default)] name: Option<String>,
+        #[serde(default)] why: Option<String>,
+        #[serde(default)] command: Option<String>,
+        #[serde(default)] args: Vec<String>,
+        #[serde(default)] env: Map<String, Value>,
+        #[serde(default)] url: Option<String>,
+        #[serde(default)] headers: Map<String, Value>,
+    }
+    UseConnector { name: String, tool: String, why: String, #[serde(default = "no_args")] args: Value }
 }
 
 fn no_args() -> Value {
@@ -371,8 +392,76 @@ pub(super) fn tools() -> Vec<Tool> {
             ),
         ),
         tool(
+            "command",
+            "运行一条 PowerShell 命令，例如用 git、查电脑的情况、批量改名、转换文件。每条都会先问用户。\
+             一直用同一个程序时改用 run_program，用户只用同意一次。\n\
+             是 PowerShell 5.1：没有 `&&`，写成 `a; if ($?) { b }`；没有输入，会等人回答的程序要加上不用问的参数；\
+             读写文件默认是 UTF-8；程序名直接写。能直接用 `x` 和 `xhost`。\n\
+             拒绝运行别的语言的解释器、编译器、包管理器和脚本，也拒绝写别的语言的源文件。\
+             看文件、找文件用 list_folder、read_computer_file、search_folder，不用命令。",
+            object(
+                json!({
+                    "command": text("命令"),
+                    "why": text("用来做什么，接在“用来”后面给用户看，用平常的话，例如 看这个项目最近改了什么"),
+                    "folder": text("在哪个文件夹里运行，全路径。不写就是应用的目录"),
+                    "wait_seconds": {
+                        "type": "integer", "minimum": 0, "maximum": 600,
+                        "description": "最多等多久，默认 120。到时候还没做完就留在后台，写 0 直接放到后台",
+                    },
+                }),
+                &["command", "why"],
+            ),
+        ),
+        tool(
+            "command_output",
+            "看后台的命令新写出来的内容，或者停掉它。命令做完时会告诉你，不用隔一会儿就来看。",
+            object(
+                json!({
+                    "id": {"type": "integer", "description": "后台命令的编号"},
+                    "wait_seconds": {
+                        "type": "integer", "minimum": 0, "maximum": 600,
+                        "description": "等它做完，最多等多久，默认不等",
+                    },
+                    "stop": {"type": "boolean", "description": "true 时停掉它"},
+                }),
+                &["id"],
+            ),
+        ),
+        tool(
+            "connectors",
+            "外面的工具（MCP 服务）：别人做好的，用来连 GitHub、Notion、数据库这类东西。list 看接了哪些，\
+             tools 看一个有哪些工具、参数怎么写，add 接一个新的，remove 去掉一个。\
+             add 以前先上网查它现在的安装说明，只用官方的。要 key 或者 token 的地方写 `${key}`，程序会教用户自己存。",
+            object(
+                json!({
+                    "action": {"type": "string", "enum": ["list", "tools", "add", "remove"]},
+                    "name": text("名字，字母、数字、`-`、`_`，例如 github"),
+                    "why": text("add 时写接上它做什么，接在“用来”后面给用户看"),
+                    "command": text("add 一个程序时写启动的程序，例如 npx"),
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "程序的参数"},
+                    "env": {"type": "object", "description": "给程序的环境变量，例如 {\"GITHUB_TOKEN\": \"${key}\"}"},
+                    "url": text("add 一个网址时写它，例如 https://example.com/mcp"),
+                    "headers": {"type": "object", "description": "请求头，例如 {\"Authorization\": \"Bearer ${key}\"}"},
+                }),
+                &["action"],
+            ),
+        ),
+        tool(
+            "use_connector",
+            "用外面的工具。先用 connectors 的 tools 看参数怎么写。第一次用一个工具时程序会问用户。",
+            object(
+                json!({
+                    "name": text("哪一个，例如 github"),
+                    "tool": text("它的哪个工具"),
+                    "args": {"type": "object", "description": "参数，按它的说明写"},
+                    "why": text("用来做什么，接在“用来”后面给用户看"),
+                }),
+                &["name", "tool", "why"],
+            ),
+        ),
+        tool(
             "run_program",
-            "启动用户电脑上的一个程序，等它结束，返回它的输出。每个新程序都会先问用户。\
+            "启动用户电脑上的一个程序，等它结束，返回它的输出。每个新程序都会先问用户，他可以选以后都不用问。\
              别的语言的解释器、编译器和命令行（python、node、cmd、powershell 等）启动不了。",
             object(
                 json!({

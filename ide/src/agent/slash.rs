@@ -48,6 +48,26 @@ impl Agent {
                     }
                 }
             }
+            Slash::Free => {
+                self.free = !self.free;
+                if self.free {
+                    "好，这次对话里我直接做，不再一件件问你：看和改文件、运行程序和命令、用外面的工具。\n\n\
+                     会删文件、装程序、关机或者可能看到密码的命令还是会问，放密码的地方还是不去。\
+                     再打一次 /放手 就恢复，关掉窗口也会恢复。"
+                } else {
+                    "好，恢复成先问你。"
+                }
+                .into()
+            }
+            Slash::Connect => match crate::connect::prepare().and_then(|()| crate::connect::show()) {
+                Err(why) => format!("{why}。"),
+                Ok(all) => {
+                    buttons.push(("打开设置文件夹".to_string(), Action::Reveal(crate::settings::home())));
+                    let how = "想接哪个，直接说，例如“接上 GitHub”。也可以自己写进 mcp.json，\
+                               格式和 Claude Code 的 .mcp.json 一样。";
+                    if all.is_empty() { format!("还没有接别人做的工具。\n\n{how}") } else { format!("{all}\n{how}") }
+                }
+            },
             Slash::Skills => {
                 let list = skills::all();
                 let _ = std::fs::create_dir_all(skills::folder());
@@ -105,6 +125,13 @@ impl Agent {
             Ok(()) => "整理好了，要紧的都记着，接着说就行。".into(),
             Err(Stopped) => "没有整理，对话还是原来的。".into(),
         }
+    }
+
+    /// 后台的命令做完时，大模型已经说完话了：叫它接着做。
+    pub(super) async fn on_job(&mut self, talk: &mut Talk, news: Vec<String>) {
+        talk.say(Event::Clear);
+        talk.say(Event::Show);
+        self.handle(talk, format!("（{}）\n看看结果，该接着做的接着做，再告诉用户。", news.join("\n"))).await;
     }
 
     /// 定的时到了。

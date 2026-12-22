@@ -664,7 +664,7 @@ impl Agent {
     }
 
     /// 应用要用的 key 存了没有。没存就给用户一条命令，等他存好。返回它绑定的地址。
-    async fn key(
+    pub(super) async fn key(
         &mut self,
         talk: &mut Talk,
         want: &KeyWanted,
@@ -693,7 +693,7 @@ impl Agent {
                 want.host
             );
             let text = format!(
-                "软件要用一个 key，用来{}，还没有存。在终端里运行下面这条命令，\
+                "要用一个 key，用来{}，还没有存。在终端里运行下面这条命令，\
                  按提示粘贴 key，再回来按“存好了”。它只会发给 {}。\n\n{line}",
                 want.why, want.host
             );

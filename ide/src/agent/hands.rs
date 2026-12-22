@@ -19,6 +19,8 @@ pub(super) struct Hands {
     pub pages: Pages,
     /// 用户拖进来或者贴进来的，不用再问能不能看。
     pub given: Vec<PathBuf>,
+    /// 用户说过放手做，不用一处一处问。
+    pub free: bool,
 }
 
 /// 工具的结果：文字，可能还有图。
@@ -45,7 +47,7 @@ impl Hands {
             }
         }
         let full = computer::real(path)?;
-        let yes = Grants::load().allows(&full, write);
+        let yes = self.free || Grants::load().allows(&full, write);
         Ok((full, yes))
     }
 

@@ -4,6 +4,7 @@ pub mod agent;
 pub mod apps;
 pub mod clock;
 pub mod computer;
+pub mod connect;
 pub mod host;
 pub mod model;
 pub mod payload;
