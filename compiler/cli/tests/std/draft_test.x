@@ -1,4 +1,4 @@
-// 测试里调用返回 `Preview` 的工具：先看草稿，再提交（spec/testing.md 3.3）。宿主做好以后移到 `../std/`。
+// 测试里调用返回 `Preview` 的工具：先看草稿，再提交（spec/testing.md 3.3）。
 use std.testing
 use std.text
 
