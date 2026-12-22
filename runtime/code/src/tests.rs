@@ -253,6 +253,25 @@ fn a_dependency_is_found() {
 }
 
 #[test]
+fn implementations_are_listed() {
+    let p = Project::new("实现");
+    p.write("web/web.x", "use demo\n\n/// 上网搜。\nstrand Web @1 {\n    /// 搜索。\n    give search: demo.Search@1\n\n    weave {\n        provide search = self\n    }\n\n    fn query(text: String) -> List[demo.Hit] {\n        return [demo.Hit { title: text }]\n    }\n}\n");
+    let c = p.code();
+    let ok = |s: &str| Ok::<String, String>(s.into());
+    let strand = ok("web/web.x:4 strand Web @1 {");
+    assert_eq!(c.implementations("lib.x", 8, "Search"), strand);
+    assert_eq!(c.implementations("app/main.x", 5, "search"), strand);
+    assert_eq!(
+        c.implementations("lib.x", 9, "query"),
+        ok("web/web.x:12 fn query(text: String) -> List[demo.Hit] {")
+    );
+    for (file, line, name) in [("lib.x", 2, "Hit"), ("app/main.x", 9, "find")] {
+        let e = c.implementations(file, line, name).unwrap_err();
+        assert!(e.contains("没有线提供"), "{e}");
+    }
+}
+
+#[test]
 fn mistakes_are_explained() {
     let p = Project::new("错");
     p.write("empty.x", "// 只有注释里的 Hit\n");

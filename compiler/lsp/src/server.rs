@@ -16,7 +16,7 @@ use x_syntax::ast::{Item, ItemKind, MemberKind, Pos};
 use x_syntax::Diag;
 
 use crate::complete;
-use crate::index::{index, item_name, member_name, sig_name, Index, Sym};
+use crate::index::{iface_of, index, item_name, member_name, providers, sig_name, Index, Sym};
 use crate::mend::mend;
 use crate::rpc;
 use crate::show::{Shown, View};
@@ -260,7 +260,18 @@ impl State {
                 p
             }
         };
-        x_sema::load_program_lenient(&[path.to_str()?], overlay).ok().map(View::new)
+        let read = |overlay| x_sema::load_program_lenient(&[path.to_str()?], overlay).ok();
+        let p = read(overlay)?;
+        // 没打开的文件读不懂时，也抹掉写坏的声明再读一遍，不然里面别的声明都查不到。
+        let texts = &p.world.overlay;
+        let bad = p.world.files.iter().filter(|f| f.ast.is_none() && f.io_error.is_none() && !texts.contains_key(&f.path));
+        let fixed: Vec<_> = bad.map(|f| (f.path.clone(), mend(&f.src, f.test, None))).collect();
+        if fixed.is_empty() {
+            return Some(View::new(p));
+        }
+        let mut overlay = p.world.overlay;
+        overlay.extend(fixed);
+        read(overlay).map(View::new)
     }
 
     fn view(&mut self, root: &Root) -> Option<Rc<View>> {
@@ -383,6 +394,7 @@ impl State {
             "initialize" => self.initialize(),
             "textDocument/hover" => or_null(self.hover(p)),
             "textDocument/definition" => or_null(self.definition(p)),
+            "textDocument/implementation" => or_null(self.implementation(p)),
             "textDocument/references" => or_null(self.references(p)),
             "textDocument/documentHighlight" => or_null(self.highlight(p)),
             "textDocument/completion" => or_null(self.completion(p)),
@@ -402,6 +414,7 @@ impl State {
                 "textDocumentSync": { "openClose": true, "change": 1, "save": true },
                 "hoverProvider": true,
                 "definitionProvider": true,
+                "implementationProvider": true,
                 "referencesProvider": true,
                 "documentHighlightProvider": true,
                 "completionProvider": { "triggerCharacters": ["."] },
@@ -433,6 +446,14 @@ impl State {
         let a = self.at(p)?;
         let (f, pos, len) = a.view.place(&a.ix.at(a.pos)?.sym)?;
         self.location(&a.view, f, pos, len)
+    }
+
+    /// 光标在接口上：提供它的各根线。在接口的成员上：那些线里实现它的成员。
+    fn implementation(&mut self, p: &Value) -> Option<Value> {
+        let a = self.at(p)?;
+        let (iface, member) = iface_of(&a.view.p, &a.ix.at(a.pos)?.sym)?;
+        let all = providers(&a.view.p, &iface, member);
+        Some(all.iter().filter_map(|s| a.view.place(s)).filter_map(|(f, pos, len)| self.location(&a.view, f, pos, len)).collect())
     }
 
     fn references(&mut self, p: &Value) -> Option<Value> {
@@ -784,7 +805,7 @@ mod tests {
                         st.set(path.clone(), &uri, head.clone() + &tail, r as i64);
                         let what = format!("{}，第 {r} 次，偏移 {a}..{b}", path.display());
                         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            for m in ["hover", "definition", "references", "documentHighlight", "completion", "signatureHelp", "documentSymbol", "formatting", "codeAction"] {
+                            for m in ["hover", "definition", "implementation", "references", "documentHighlight", "completion", "signatureHelp", "documentSymbol", "formatting", "codeAction"] {
                                 st.request(&format!("textDocument/{m}"), &at);
                             }
                         }));
@@ -793,6 +814,92 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// 临时的包；用完删掉。
+    struct Pack(PathBuf);
+
+    impl Pack {
+        fn new(name: &str, files: &[(&str, &str)]) -> Pack {
+            let dir = normalize(&std::env::temp_dir().join(format!("x_lsp_{name}_{}", std::process::id())));
+            for (f, text) in [("x.pack", "pack demo @1.0.0\n")].iter().chain(files) {
+                let p = dir.join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+            Pack(dir)
+        }
+
+        /// 在 `file` 里第一处 `text` 的开头问一次，把回答里的每一处写成 `文件:行 那一行`。
+        fn ask(&self, st: &mut State, method: &str, file: &str, text: &str) -> Vec<String> {
+            let path = self.0.join(file);
+            let all = std::fs::read_to_string(&path).unwrap();
+            let at = all.find(text).unwrap_or_else(|| panic!("{file} 里没有 {text}"));
+            let head = &all[..at];
+            let line = head.matches('\n').count();
+            let character = head[head.rfind('\n').map_or(0, |i| i + 1)..].encode_utf16().count();
+            let q = json!({ "textDocument": { "uri": uri::from_path(&path) }, "position": { "line": line, "character": character } });
+            let got = st.request(&format!("textDocument/{method}"), &q).unwrap();
+            let one = |l: &Value| {
+                let p = uri::to_path(l["uri"].as_str().unwrap()).unwrap();
+                let line = l["range"]["start"]["line"].as_u64().unwrap() as usize;
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                format!("{name}:{} {}", line + 1, std::fs::read_to_string(p).unwrap().lines().nth(line).unwrap().trim())
+            };
+            match &got {
+                Value::Null => vec!["null".into()],
+                Value::Array(ls) => ls.iter().map(one).collect(),
+                l => vec![one(l)],
+            }
+        }
+    }
+
+    impl Drop for Pack {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const IFACE: &str = "/// 书架。\npub interface Shelf @1 {\n    /// 有几本。\n    fn count() -> I64\n\n    /// 放一本。\n    act put(name: String)\n}\n\nrecord Book {\n    name: String\n}\n";
+    const WOOD: &str = "use demo.api\n\n/// 木头的。\nstrand Wood @1 {\n    /// 书架。\n    give shelf: api.Shelf@1\n    var n: I64 = 0\n\n    weave {\n        provide shelf = self\n    }\n\n    fn count() -> I64 {\n        return n\n    }\n\n    act put(name: String) {\n        forward {\n            set n = n + name.len()\n        }\n        backward {\n            set n = n - name.len()\n        }\n    }\n}\n";
+    const USER: &str = "use demo.api\n\n/// 用书架的。\nstrand Reader @1 {\n    need books: api.Shelf@1\n\n    /// 有几本。\n    tool total() -> I64 {\n        return books.count()\n    }\n}\n\n/// 假的。\nstrand Fake @1 {\n    /// 书架。\n    give one: api.Shelf@1\n\n    weave {\n        provide one = self\n    }\n\n    /// 有几本。\n    tool count() -> I64 {\n        return 7\n    }\n}\n";
+
+    #[test]
+    fn implementation_lists_the_strands_that_provide_an_interface() {
+        let pack = Pack::new("impl", &[("api/api.x", IFACE), ("wood/wood.x", WOOD), ("use/use.x", USER)]);
+        let mut st = State::default();
+        let strands = ["use.x:14 strand Fake @1 {", "wood.x:4 strand Wood @1 {"];
+        for (file, text) in [("api/api.x", "Shelf @1"), ("use/use.x", "Shelf@1"), ("use/use.x", "books:"), ("use/use.x", "books.count"), ("wood/wood.x", "shelf:"), ("wood/wood.x", "shelf = self")] {
+            let mut got = pack.ask(&mut st, "implementation", file, text);
+            got.sort();
+            assert_eq!(got, strands, "{file} {text}");
+        }
+        for (file, text) in [("api/api.x", "count()"), ("use/use.x", "count()\n")] {
+            let mut got = pack.ask(&mut st, "implementation", file, text);
+            got.sort();
+            assert_eq!(got, ["use.x:23 tool count() -> I64 {", "wood.x:13 fn count() -> I64 {"], "{file} {text}");
+        }
+        // `Fake` 没有写 `put`：只列出写了的。
+        assert_eq!(pack.ask(&mut st, "implementation", "api/api.x", "put("), ["wood.x:17 act put(name: String) {"]);
+        // 不是接口的名字没有实现。
+        assert_eq!(pack.ask(&mut st, "implementation", "api/api.x", "Book"), ["null"]);
+        assert_eq!(pack.ask(&mut st, "implementation", "wood/wood.x", "n: I64"), ["null"]);
+    }
+
+    #[test]
+    fn broken_files_on_disk_keep_their_good_declarations() {
+        let broken = IFACE.replace("    name: String\n}", "    name: String(\n}");
+        assert!(x_syntax::parse_source_as(&broken, false).file.is_none());
+        let pack = Pack::new("broken", &[("api/api.x", &broken), ("wood/wood.x", WOOD), ("use/use.x", USER)]);
+        let mut st = State::default();
+        assert_eq!(pack.ask(&mut st, "definition", "wood/wood.x", "Shelf@1"), ["api.x:2 pub interface Shelf @1 {"]);
+        assert_eq!(pack.ask(&mut st, "definition", "use/use.x", "count()\n"), ["api.x:4 fn count() -> I64"]);
+        assert_eq!(pack.ask(&mut st, "implementation", "use/use.x", "Shelf@1").len(), 2);
+        // 文件里写坏的是别的声明，在这个文件里也能查。
+        assert_eq!(pack.ask(&mut st, "implementation", "api/api.x", "Shelf @1").len(), 2);
+        // 诊断还是照原来的内容给。
+        let ds = st.diags(&Root::Pack(pack.0.clone()));
+        assert!(ds.iter().any(|(p, _)| p.ends_with("api.x")), "{ds:?}");
     }
 
     #[test]
