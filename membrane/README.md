@@ -1,6 +1,6 @@
 # M6 共享内存与 SDK
 
-外部进程创建一块命名内存，X 的 `from shared` 按名字打开它。偏移 0 就是数据的第一个字节。X 线使用 [types.md 9.3](../spec/types.md) 规定的类型和布局，宿主负责[织入检查、读写、复原](../spec/xir.md)。本目录提供 Windows x64 和 Linux x64 的共享库。当前 `.xs` 加载器只在 Windows x64 MSVC 运行。
+外部进程创建一块命名内存，X 的 `from shared` 按名字打开它。偏移 0 就是数据的第一个字节。X 线使用 [types.md 9.3](../spec/types.md) 规定的类型和布局，宿主负责[织入检查、读写、复原](../spec/xir.md)。本目录提供 Windows x64 和 Linux x64 的共享库。`.xs` 镜像在这两个系统上都能织入。
 
 ## 在 Windows 上运行 PerfTuner
 

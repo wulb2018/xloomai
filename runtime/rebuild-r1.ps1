@@ -1,4 +1,4 @@
-# 在独立的构建目录复用阶段 0 的镜像源码和原有回归用例。正式构建不依赖 xrt。
+﻿# 在独立的构建目录复用阶段 0 的镜像源码和原有回归用例。正式构建不依赖 xrt。
 [CmdletBinding()]
 param(
     [string]$Prototype = (Join-Path $PSScriptRoot '../../xrt'),
@@ -56,6 +56,17 @@ if ($Lifecycle) {
     $suite = $suite.Replace('xrt::','x_runtime::').Replace('xabi::','x_abi::').Replace('x_capsule_v0','x_strand_v0')
     $suite = $suite.Replace('FiberId','StrandId').Replace('fiber_count','strand_count').Replace('{name}.dll','{name}.xs')
     $suite = $suite.Replace('rt.insert(', 'rt.weave(').Replace('rt.retire(', 'rt.unweave(').Replace('rt.replace(', 'rt.reweave(')
+    # 这两个用例要用系统 DLL 和系统加载器，只有 Windows 上有。
+    foreach ($case in 'mapper_refuses_ordinary_dlls', 'system_loader_runs_the_same_capsules') {
+        $head = "fn $case("
+        if (!$suite.Contains($head)) { throw "原型回归里找不到用例 $case" }
+        $suite = $suite.Replace($head, "#[cfg(windows)]`n$head")
+    }
+    # 新版 cargo 改了测试程序的存放位置，所以从它所在的目录逐级向上找镜像。
+    $fixed = 'exe.parent().unwrap().parent().unwrap()'
+    if (!$suite.Contains($fixed)) { throw '原型回归里找不到定位镜像的代码' }
+    $suite = $suite.Replace($fixed, 'exe.ancestors().skip(1).find(|d| d.join(format!("{name}.xs")).exists()).unwrap_or(&exe)')
+    $suite = $suite.Replace('use std::path::{Path, PathBuf};', "#![cfg_attr(not(windows), allow(unused_imports))]`nuse std::path::{Path, PathBuf};")
     Write-R1Source 'tests/lifecycle.rs' $suite
 }
 

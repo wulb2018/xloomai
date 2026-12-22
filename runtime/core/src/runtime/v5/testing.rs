@@ -365,8 +365,8 @@ impl Program {
         };
         let (p, n) = heap.string(value)?;
         let mut out = [0; 24];
-        for (dst, v) in out.chunks_exact_mut(8).zip([status, p, n]) {
-            dst.copy_from_slice(&v.to_le_bytes())
+        for (dst, v) in out.as_chunks_mut::<8>().0.iter_mut().zip([status, p, n]) {
+            *dst = v.to_le_bytes()
         }
         copy_out(ret as usize, &out)
     }

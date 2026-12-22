@@ -6,6 +6,8 @@
 //!   系统-完整  运行时（系统加载器）跑提供方 + 消费方的完整循环
 //!   映射-完整  运行时（自研映射器）跑同样的完整循环
 //!
+//! 系统加载器只有 Windows 上有，其他系统只测映射器的两项。
+//!
 //! 使用 `xrt-leakprobe.exe sys <可信 DLL 路径> [次数]` 只跑 LoadLibrary 循环。
 
 use std::path::PathBuf;
@@ -66,12 +68,14 @@ fn main() {
     }
     let n: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(20_000);
 
-    let shadow = ShadowDir::new().unwrap();
-    let staged = shadow.stage(&strand("counter_v1")).unwrap();
-    measure("系统-裸", n, || {
-        let lib = Library::open(&staged).unwrap();
-        assert!(lib.close());
-    });
+    if cfg!(windows) {
+        let shadow = ShadowDir::new().unwrap();
+        let staged = shadow.stage(&strand("counter_v1")).unwrap();
+        measure("系统-裸", n, || {
+            let lib = Library::open(&staged).unwrap();
+            assert!(lib.close());
+        });
+    }
 
     let bytes = std::fs::read(strand("counter_v1")).unwrap();
     measure("映射-裸", n, || {
@@ -79,9 +83,10 @@ fn main() {
         assert!(img.close());
     });
 
-    let rt = Runtime::with_loader(LoaderKind::System).unwrap();
-    measure("系统-完整", n, || full(&rt));
-    drop(rt);
+    if cfg!(windows) {
+        let rt = Runtime::with_loader(LoaderKind::System).unwrap();
+        measure("系统-完整", n, || full(&rt));
+    }
 
     let rt = Runtime::with_loader(LoaderKind::Mapped).unwrap();
     measure("映射-完整", n, || full(&rt));

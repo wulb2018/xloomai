@@ -36,7 +36,7 @@ xhost --rpc-loopback target/search/acme_search.Ask.xs --rpc-connect 1.search=127
 
 等号左侧是本机镜像的编号和 give 或 need 键，右侧是 IP 和端口。可用多个监听和代理。虚拟时钟的测试宿主拒绝开放、连接。代理不占用 xhost 的镜像编号。
 
-跨机时去掉双方的 `--rpc-loopback`。默认要求 TLS。双方用 `X_RPC_TOKEN_FILE` 指向相同的 32 字节随机令牌文件。服务端用 `X_RPC_P12_FILE` 指定带私钥的 PKCS#12 文件，`X_RPC_P12_PASSWORD` 提供密码。客户端用 `X_RPC_SERVER_NAME` 指定证书中的 DNS 名，私有 CA 可用 `X_RPC_CA_FILE` 给出 DER 根证书。命令行同一进程的连接共享这组配置。不同凭据应分进程或使用嵌入接口。不要将令牌或私钥放进镜像和版本库。
+跨机时去掉双方的 `--rpc-loopback`。默认要求 TLS。双方用 `X_RPC_TOKEN_FILE` 指向相同的 32 字节随机令牌文件。服务端用 `X_RPC_P12_FILE` 指定带私钥的 PKCS#12 文件，`X_RPC_P12_PASSWORD` 提供密码。PKCS#12 要用 OpenSSL 3 的默认算法生成。旧版 OpenSSL 默认用 RC2-40 加密，这样的文件在 Linux 上打开时报 `inner_evp_generic_fetch:unsupported`。客户端用 `X_RPC_SERVER_NAME` 指定证书中的 DNS 名，私有 CA 可用 `X_RPC_CA_FILE` 给出 DER 根证书。命令行同一进程的连接共享这组配置。不同凭据应分进程或使用嵌入接口。不要将令牌或私钥放进镜像和版本库。
 
 嵌入时调用 `Arc<Runtime>::export_remote` 并保留返回的 RemoteServer，端口写 0 时用 addr 读取实际地址。调用 `connect_remote` 返回代理实例号，按普通线用 `unweave` 拆出。服务端在原有调用队列里执行，过期、取消和断线不自动重放请求。连接断开后消费方按装配规则停用，或退出对应的 during。没有后台重连，因而没有固定间隔和退避。部署方决定何时再次调用 connect_remote。
 

@@ -9,7 +9,7 @@ use x_agent::{Response, Tools};
 use x_runtime::{Event, Runtime, State, StrandId};
 
 const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
-按出现顺序织入可信的 Windows x64 镜像，编号从 1 开始。操作可以和镜像交错。
+按出现顺序织入可信的 x64 镜像，编号从 1 开始。操作可以和镜像交错。
   --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
   --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
   --listen 原地址=地址     重新指定镜像的监听地址

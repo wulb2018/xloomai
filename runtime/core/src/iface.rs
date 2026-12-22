@@ -170,7 +170,9 @@ pub fn probe_chain(p: *const IfaceDesc) -> Option<Vec<Fingerprint>> {
         crate::guard::copy_in(d.chain as usize, d.len * std::mem::size_of::<Fingerprint>())?;
     Some(
         bytes
-            .chunks_exact(16)
+            .as_chunks::<16>()
+            .0
+            .iter()
             .map(|c| Fingerprint {
                 lo: u64::from_le_bytes(c[..8].try_into().unwrap()),
                 hi: u64::from_le_bytes(c[8..].try_into().unwrap()),

@@ -19,8 +19,10 @@ impl Call<'_> {
         }
         let words = guard::copy_in(ptr, give.iface.fields.len() * 8).ok_or("接口表无法读取")?;
         let entries: Vec<usize> = words
-            .chunks_exact(8)
-            .map(|b| usize::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| usize::from_le_bytes(*b))
             .collect();
         if entries.is_empty()
             || entries.iter().skip(1).any(|&pc| {

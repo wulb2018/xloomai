@@ -67,7 +67,9 @@ fn headers(d: &[u8]) -> Result<Headers, String> {
         return Err("网络头部数量无效".into());
     }
     read(word(&h), n * 32)?
-        .chunks_exact(32)
+        .as_chunks::<32>()
+        .0
+        .iter()
         .map(|b| Ok((string(b)?, string(&b[16..])?)))
         .collect()
 }
@@ -106,7 +108,7 @@ fn put_headers(heap: &Heap, d: &mut [u8], list: &Headers) -> Result<(), String> 
         return Ok(());
     }
     let mut fields = vec![0; list.len() * 32];
-    for ((k, v), slot) in list.iter().zip(fields.chunks_exact_mut(32)) {
+    for ((k, v), slot) in list.iter().zip(fields.as_chunks_mut::<32>().0) {
         store(heap, slot, k.as_bytes())?;
         store(heap, &mut slot[16..], v.as_bytes())?;
     }

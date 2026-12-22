@@ -1,6 +1,6 @@
 # X 运行时
 
-原生镜像宿主运行在 Windows x64 MSVC 上。线镜像包含原生机器码，和宿主共享地址空间。只织入可信来源的镜像。故障隔离能处理线内的 panic、访问违例和栈溢出，无法防止任意原生代码改写宿主内存。
+原生镜像宿主运行在 Windows x64（MSVC）和 Linux x86_64（glibc）上，两个系统使用同一份 `.xs`。Linux 上编译前要安装 `pkg-config` 和 `libssl-dev`，系统加载器只有 Windows 上能用。线镜像包含原生机器码，和宿主共享地址空间。只织入可信来源的镜像。故障隔离能处理线内的 panic、访问违例和栈溢出，无法防止任意原生代码改写宿主内存。
 
 | 包 | 职责 |
 |---|---|
@@ -32,7 +32,7 @@ cargo run -p xhost -- "$images/bumper.xs" "$images/counter_v1.xs"
 
 ## E1 计数器
 
-在 Windows x64 上编译 [X 版计数器和消费方](host/demo/counting.x)，消费方先到。以下命令在正式仓库根目录执行。
+编译 [X 版计数器和消费方](host/demo/counting.x)，消费方先到。以下命令在正式仓库根目录执行。
 
 ```powershell
 cargo build -p x -p xhost
@@ -94,7 +94,7 @@ cargo build -p x -p xhost
 
 ## C1 生成的 ABI v5 镜像
 
-[后端运行说明](../compiler/codegen/README.md)给出了编译和织入命令。Linux / WSL 可运行 `cargo build -p x_abi -p x_execution -p x_native -p x_codegen` 并交叉生成 PE，执行镜像仍需 Windows x64。
+[后端运行说明](../compiler/codegen/README.md)给出了编译和织入命令。Windows 和 Linux 生成的镜像相同，都可以直接用本机的 xhost 执行。
 
 - v4 头部、HostApi 和 Rust 参考镜像保持原约定。v5 沿用头部前缀，加载器先检查版本和对应的描述符范围。宿主通过 `Runtime::image_info` 返回复制出的类型、工具签名和膜信息。两种 ABI 的接口调用不能混用。
 - v5 的分步激活、during、工具和跨线入口各用自己的调用上下文。帧、线主人和调用主人在挂起期间都保留。子调用的返回值和并行分支结果共享调用方的临时主人，act 的持久返回值由调用方的线主人保存。拆出先等在途调用，再撤销、释放内存并卸载。
