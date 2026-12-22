@@ -3423,6 +3423,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             Callee::Item { file, item, .. } => Callee::Item { file, item, targs: sig.generics.iter().map(|(g, _)| map[g].clone()).collect() },
             other => other,
         };
+        // `remove` 的参数只用来查找，不存进去。
+        let stores = !matches!(&who, Callee::Builtin(n) if n == "remove");
         self.typed.calls.insert(key(e), who);
         if !targs.is_empty() {
             let own: Vec<&String> = sig.generics[sig.outer..].iter().map(|(n, _)| n).collect();
@@ -3445,7 +3447,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.note_write(&root, rexpr);
                 self.immutable(&root, rexpr.pos, "X0711", &format!("调用会修改它的{}", sig.label));
                 self.outer_change(&root, rexpr.pos);
-                copy = matches!(root, Root::Member { mutable: true, .. }) && self.body.strand_code;
+                copy = stores && matches!(root, Root::Member { mutable: true, .. }) && self.body.strand_code;
             }
         }
         if let Some(x) = exp {

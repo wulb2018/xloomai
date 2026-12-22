@@ -9,7 +9,7 @@
 
 - 示例包是 [`spec/examples/acme_search`](../../spec/examples/acme_search/)，它的接口描述是 [`spec/xir-examples/search_decl.xir`](../../spec/xir-examples/search_decl.xir)。
 - 这里**不测**字节编码、连接、代理线：它们在宿主里（`runtime/`），归 Codex 的范围。remote.md 第 4 节的字节例子可以留给那时用。
-- `Map` 的代码还不能降级（X1101，和 `remote` 无关），所以用到 `Map` 的接口只测 `x check`。
+- `Map` 的代码现在能降级了，用到 `Map` 的接口可以和别的类型一样测。
 - `remote` 不改变本机的用法：同一个包里的线照常 `need`、`give`，`x test` 照常运行。
 
 ---

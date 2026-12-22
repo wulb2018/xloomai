@@ -4,10 +4,21 @@
 use std::sync::OnceLock;
 
 use x_sema::ty::Ty;
-use x_xir::{BinaryOp, FloatCC, FuncKind, IntCC, MType, Op, StepSpec, StepUse, Unit, Value};
+use x_xir::{BinaryOp, ConvertOp, FloatCC, FuncKind, IntCC, MType, Op, StepSpec, StepUse, Unit, Value};
 
 use crate::body::{Fl, Own, Val};
 use crate::layout::{mangle, Repr, Shape};
+
+/// 见 [`Fl::map_parts`]。
+pub struct MapParts {
+    /// 一项的类型：`{ key: K, value: V }`。
+    pub pair: Ty,
+    pub size: Value,
+    pub align: Value,
+    /// 值在一项里的偏移（键在 0 处）。
+    pub value: u64,
+    pub hash: Value,
+}
 
 fn rt_unit() -> &'static Unit {
     static RT: OnceLock<Unit> = OnceLock::new();
@@ -240,7 +251,42 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 self.b.switch_to(end);
             }
-            Shape::Map(..) => self.fail_text("降级暂不支持：复制 Map"),
+            Shape::Map(k, v) => {
+                let hdr = self.b.load(MType::Ptr, src, 0);
+                let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                let z = self.b.i64(0);
+                let none = self.b.icmp(IntCC::Eq, len, z);
+                let empty = self.b.blk("empty");
+                let have = self.b.blk("have");
+                let end = self.b.blk("done");
+                self.b.brif(none, empty, &[], have, &[]);
+                self.b.switch_to(empty);
+                let nul = self.b.null();
+                self.b.store(nul, dst, 0);
+                self.b.jump(end, &[]);
+                self.b.switch_to(have);
+                let m = self.map_parts(&k, &v);
+                let new = self.b.alloc(owner, 24, 8);
+                self.call_rt("x.rt.map_fit", &[owner, new, len, m.size, m.align], &[]);
+                self.b.store(new, dst, 0);
+                let nd = self.b.load(MType::Ptr, new, 0);
+                let od = self.b.load(MType::Ptr, hdr, 0);
+                let n = self.b.bin(BinaryOp::Imul, len, m.size);
+                self.b.memcpyv(nd, od, n);
+                if self.cx.tys.has_heap(&m.pair) {
+                    let f = self.helper_clone(&m.pair);
+                    self.each(len, |me, i| {
+                        let off = me.b.bin(BinaryOp::Imul, i, m.size);
+                        let d = me.b.paddv(nd, off);
+                        let s = me.b.paddv(od, off);
+                        me.b.call(&f, &[owner, d, s], &[]);
+                    });
+                }
+                self.b.store(len, new, 8);
+                self.call_rt("x.rt.map_relink", &[new, m.size, m.hash], &[]);
+                self.b.jump(end, &[]);
+                self.b.switch_to(end);
+            }
             _ => {
                 if info.size() > 0 {
                     self.b.memcpy(dst, src, info.size());
@@ -392,12 +438,179 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.switch_to(end);
                 rv[0]
             }
-            Shape::Map(..) => {
-                self.fail_text("降级暂不支持：比较 Map");
-                self.b.i8(0)
+            // 项数相同，并且 `a` 的每一项在 `b` 里都有同样的键和值；和插入的先后无关。
+            Shape::Map(k, v) => {
+                let ha = self.b.load(MType::Ptr, a, 0);
+                let hb = self.b.load(MType::Ptr, b, 0);
+                let la = self.call_rt("x.rt.list_len", &[ha], &[MType::I64])[0];
+                let lb = self.call_rt("x.rt.list_len", &[hb], &[MType::I64])[0];
+                let m = self.map_parts(&k, &v);
+                let eq = self.map_eq(&k);
+                let (end, rv) = self.b.block("eq", &[MType::I8]);
+                let same_len = self.b.icmp(IntCC::Eq, la, lb);
+                let (head, hv) = self.b.block("each", &[MType::I64]);
+                let no = self.b.i8(0);
+                let yes = self.b.i8(1);
+                let one = self.b.i64(1);
+                let z = self.b.i64(0);
+                self.b.brif(same_len, head, &[z], end, &[no]);
+                self.b.switch_to(head);
+                let i = hv[0];
+                let more = self.b.icmp(IntCC::Slt, i, la);
+                let body = self.b.blk("item");
+                self.b.brif(more, body, &[], end, &[yes]);
+                self.b.switch_to(body);
+                let da = self.b.load(MType::Ptr, ha, 0);
+                let off = self.b.bin(BinaryOp::Imul, i, m.size);
+                let ea = self.b.paddv(da, off);
+                let j = self.call_rt("x.rt.map_find", &[hb, ea, m.size, eq, m.hash], &[MType::I64])[0];
+                let has = self.b.icmp(IntCC::Sge, j, z);
+                let both = self.b.blk("both");
+                self.b.brif(has, both, &[], end, &[no]);
+                self.b.switch_to(both);
+                let db = self.b.load(MType::Ptr, hb, 0);
+                let off = self.b.bin(BinaryOp::Imul, j, m.size);
+                let eb = self.b.paddv(db, off);
+                let va = self.b.padd(ea, m.value as i64);
+                let vb = self.b.padd(eb, m.value as i64);
+                let e = self.eq_at(va, vb, &v);
+                let i2 = self.b.bin(BinaryOp::Iadd, i, one);
+                self.b.brif(e, head, &[i2], end, &[no]);
+                self.b.switch_to(end);
+                rv[0]
             }
             _ => self.eq_at(a, b, &st),
         }
+    }
+
+    // ------------------------------------------------------------ 映射与排序
+
+    /// 映射的一项的布局，以及按键的类型生成的散列函数的地址（rt.xir 里 `map_*` 的参数）。
+    pub fn map_parts(&mut self, k: &Ty, v: &Ty) -> MapParts {
+        let pair = Ty::Anon(vec![("key".into(), k.clone()), ("value".into(), v.clone())]);
+        let info = self.cx.tys.info(&pair);
+        let value = match &info.shape {
+            Shape::Record(fs) => fs[1].off,
+            _ => 0,
+        };
+        let size = self.b.i64(i128::from(info.size()));
+        let align = self.b.i64(i128::from(info.align()));
+        let f = self.helper_hash(k);
+        let hash = self.b.func_addr(&f);
+        MapParts { pair, size, align, value, hash }
+    }
+
+    /// 比较两个键的函数的地址。
+    pub fn map_eq(&mut self, k: &Ty) -> Value {
+        let f = self.helper_eq(k);
+        self.b.func_addr(&f)
+    }
+
+    /// `i` 从 0 到 `n - 1`，每次执行 `f` 生成的代码（里面不能等待）。
+    pub fn each(&mut self, n: Value, f: impl FnOnce(&mut Self, Value)) {
+        let (head, hv) = self.b.block("each", &[MType::I64]);
+        let body = self.b.blk("item");
+        let end = self.b.blk("each_done");
+        let z = self.b.i64(0);
+        self.b.jump(head, &[z]);
+        self.b.switch_to(head);
+        let i = hv[0];
+        let c = self.b.icmp(IntCC::Slt, i, n);
+        self.b.brif(c, body, &[], end, &[]);
+        self.b.switch_to(body);
+        f(self, i);
+        let one = self.b.i64(1);
+        let i2 = self.b.bin(BinaryOp::Iadd, i, one);
+        self.b.jump(head, &[i2]);
+        self.b.switch_to(end);
+    }
+
+    /// `x.hash.T(a, h) -> i64`：把 `a` 处的值混进散列 `h`。相等的值散列相同。
+    fn helper_hash(&mut self, ty: &Ty) -> String {
+        let canon = self.cx.tys.canon(ty);
+        let name = format!("x.hash.{}", mangle(&canon));
+        if !self.cx.helpers.insert(name.clone()) {
+            return name;
+        }
+        let ty = ty.clone();
+        self.sub_fn(&name, FuncKind::Local, vec![MType::Ptr, MType::I64], vec![MType::I64], None, move |fl, ps| {
+            let r = fl.hash_at(ps[0], ps[1], &ty);
+            fl.b.ret(&[r]);
+        });
+        name
+    }
+
+    fn hash_at(&mut self, a: Value, h: Value, ty: &Ty) -> Value {
+        let st = self.cx.tys.strip(ty);
+        let info = self.cx.tys.info(&st);
+        match (info.shape.clone(), self.repr(&st)) {
+            (Shape::Str, _) => {
+                let p = self.b.load(MType::Ptr, a, 0);
+                let n = self.b.load(MType::I64, a, 8);
+                self.call_rt("x.rt.hash_str", &[p, n, h], &[MType::I64])[0]
+            }
+            (Shape::Record(fs), _) => {
+                let mut h = h;
+                for f in fs {
+                    let fa = self.b.padd(a, f.off as i64);
+                    h = self.hash_at(fa, h, &f.ty);
+                }
+                h
+            }
+            (Shape::Tagged { variants, .. }, _) => {
+                let tag = self.b.load(MType::I32, a, 0);
+                let t = self.b.conv(ConvertOp::Uext, MType::I64, tag);
+                let h = self.call_rt("x.rt.hash_mix", &[h, t], &[MType::I64])[0];
+                let (end, rv) = self.b.block("hashed", &[MType::I64]);
+                let plain = self.b.blk("no_data");
+                let mut cases = Vec::new();
+                let mut bodies = Vec::new();
+                for (k, (_, fs)) in variants.iter().enumerate() {
+                    if !fs.is_empty() {
+                        let b = self.b.blk("variant");
+                        cases.push((k as i128, b));
+                        bodies.push((b, fs.clone()));
+                    }
+                }
+                self.b.switch(tag, plain, &cases);
+                self.b.switch_to(plain);
+                self.b.jump(end, &[h]);
+                for (blk, fs) in bodies {
+                    self.b.switch_to(blk);
+                    let mut x = h;
+                    for f in fs {
+                        let fa = self.b.padd(a, f.off as i64);
+                        x = self.hash_at(fa, x, &f.ty);
+                    }
+                    self.b.jump(end, &[x]);
+                }
+                self.b.switch_to(end);
+                rv[0]
+            }
+            (_, Repr::Scalar(t)) => {
+                let x = self.b.load(t, a, 0);
+                let x = if t == MType::I64 { x } else { self.b.conv(ConvertOp::Uext, MType::I64, x) };
+                self.call_rt("x.rt.hash_mix", &[h, x], &[MType::I64])[0]
+            }
+            _ => h,
+        }
+    }
+
+    /// `x.lt.T(a, b) -> i8`：`a` 处的值是否小于 `b` 处的（`List.sorted`）。
+    pub fn helper_lt(&mut self, ty: &Ty) -> String {
+        let canon = self.cx.tys.canon(ty);
+        let name = format!("x.lt.{}", mangle(&canon));
+        if !self.cx.helpers.insert(name.clone()) {
+            return name;
+        }
+        let ty = ty.clone();
+        self.sub_fn(&name, FuncKind::Local, vec![MType::Ptr, MType::Ptr], vec![MType::I8], None, move |fl, ps| {
+            let st = fl.cx.tys.strip(&ty);
+            let (a, b) = (fl.load_val(ps[0], &st), fl.load_val(ps[1], &st));
+            let r = fl.order(x_syntax::ast::BinOp::Lt, a, b, &st);
+            fl.b.ret(&[r]);
+        });
+        name
     }
 
     // ------------------------------------------------------------ 格式化
@@ -529,7 +742,31 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 self.b.switch_to(end);
             }
-            Shape::Map(..) => self.push_text(owner, sb, "Map { .. }"),
+            Shape::Map(k, v) => {
+                self.push_text(owner, sb, "{");
+                let hdr = self.b.load(MType::Ptr, a, 0);
+                let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                let m = self.map_parts(&k, &v);
+                self.each(len, |me, i| {
+                    let z = me.b.i64(0);
+                    let first = me.b.icmp(IntCC::Eq, i, z);
+                    let sep = me.b.blk("sep");
+                    let elem = me.b.blk("elem");
+                    me.b.brif(first, elem, &[], sep, &[]);
+                    me.b.switch_to(sep);
+                    me.push_text(owner, sb, ", ");
+                    me.b.jump(elem, &[]);
+                    me.b.switch_to(elem);
+                    let d = me.b.load(MType::Ptr, hdr, 0);
+                    let off = me.b.bin(BinaryOp::Imul, i, m.size);
+                    let ka = me.b.paddv(d, off);
+                    me.fmt_elem(owner, sb, ka, &k);
+                    me.push_text(owner, sb, ": ");
+                    let va = me.b.padd(ka, m.value as i64);
+                    me.fmt_elem(owner, sb, va, &v);
+                });
+                self.push_text(owner, sb, "}");
+            }
             _ => {
                 let v = self.load_val(a, &st);
                 self.fmt_append(owner, sb, v, &st);

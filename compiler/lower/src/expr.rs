@@ -1042,7 +1042,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let r = self.b.op1(Op::Unary { op, a: x }, ft);
                 self.narrow(r, &from, &t, ty)
             }
-            "Map.new" => self.unsupported(pos, "Map（映射的支撑函数在 XIR v0.2 规定）", ty),
+            // 空指针就是空的映射（xir.md 3.1）。
+            "Map.new" => V::fresh(Val::S(self.b.null())),
             _ => self.unsupported(pos, &format!("预置函数 `{n}`"), ty),
         }
     }
@@ -1204,7 +1205,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         match &st {
             Ty::List(et) => {
                 let et = (**et).clone();
-                self.list_method(base, &et, n, a0, ty, pos)
+                // `insert(index:, item:)` 有两个参数，按名字找。
+                let two = [("index".to_string(), Ty::Unknown), ("item".to_string(), Ty::Unknown)];
+                let (a0, item) = if n == "insert" { (arg_for(args, &two, 0), arg_for(args, &two, 1)) } else { (a0, None) };
+                self.list_method(base, &et, n, a0, item, ty, pos)
             }
             Ty::Str | Ty::Bytes => {
                 let v = self.expr(base);
@@ -1319,18 +1323,181 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     _ => self.unsupported(pos, &format!("方法 `{n}`"), ty),
                 }
             }
-            Ty::Map(..) => self.unsupported(pos, "Map（映射的支撑函数在 XIR v0.2 规定）", ty),
+            Ty::Map(k, v) => {
+                let (k, v) = ((**k).clone(), (**v).clone());
+                self.map_method(base, &k, &v, n, args, ty, pos)
+            }
             _ => self.unsupported(pos, &format!("方法 `{n}`"), ty),
         }
     }
 
-    fn list_method(&mut self, base: &Expr, et: &Ty, n: &str, a0: Option<&Expr>, ty: &Ty, pos: Pos) -> V {
+    /// `Map` 的方法（types.md 附录 A）；布局和支撑函数见 xir.md 3.6、rt.xir。
+    #[allow(clippy::too_many_arguments)]
+    fn map_method(&mut self, base: &Expr, k: &Ty, v: &Ty, n: &str, args: &[Arg], ty: &Ty, pos: Pos) -> V {
+        // 只有 `insert` 有两个参数；别的方法的参数可以不写名字。
+        let params = [("key".to_string(), k.clone()), ("value".to_string(), v.clone())];
+        let params = if n == "insert" { &params[..] } else { &params[..1] };
+        if matches!(n, "insert" | "remove" | "clear") {
+            let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的映射", ty) };
+            return self.map_mutate(p, k, v, n, [arg_for(args, params, 0), arg_for(args, params, 1)], ty);
+        }
+        let mv = self.expr(base);
+        let Val::S(hdr) = mv.v else { return self.dummy(ty) };
+        match n {
+            "len" => V::fresh(Val::S(self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0])),
+            "is_empty" => {
+                let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                let z = self.b.i64(0);
+                V::fresh(Val::S(self.b.icmp(IntCC::Eq, len, z)))
+            }
+            "get" | "contains" => {
+                let Some(a) = arg_for(args, params, 0) else { return self.dummy(ty) };
+                let key = self.expr_to(a, k);
+                let key = self.to_mem(key.v, k);
+                let m = self.map_parts(k, v);
+                let eq = self.map_eq(k);
+                let i = self.call_rt("x.rt.map_find", &[hdr, key, m.size, eq, m.hash], &[MType::I64])[0];
+                let z = self.b.i64(0);
+                let has = self.b.icmp(IntCC::Sge, i, z);
+                if n == "contains" {
+                    return V::fresh(Val::S(has));
+                }
+                let res = self.map_some(ty, has, |me| {
+                    let data = me.b.load(MType::Ptr, hdr, 0);
+                    let off = me.b.bin(BinaryOp::Imul, i, m.size);
+                    let a = me.b.paddv(data, off);
+                    me.b.padd(a, m.value as i64)
+                }, v);
+                V { v: Val::M(res), place: mv.place, fresh: false }
+            }
+            // keys、values：按插入的顺序另做一个列表。
+            _ => {
+                let et = if n == "keys" { k } else { v };
+                let ei = self.cx.tys.info(et);
+                let m = self.map_parts(k, v);
+                let at = if n == "keys" { 0 } else { m.value };
+                let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                let owner = self.owner();
+                let sz = self.b.i64(i128::from(ei.size()));
+                let al = self.b.i64(i128::from(ei.align()));
+                let out = self.call_rt("x.rt.list_new", &[owner, len, sz, al], &[MType::Ptr])[0];
+                self.each(len, |me, i| {
+                    let data = me.b.load(MType::Ptr, hdr, 0);
+                    let off = me.b.bin(BinaryOp::Imul, i, m.size);
+                    let a = me.b.paddv(data, off);
+                    let a = me.b.padd(a, at as i64);
+                    let x = me.load_val(a, et);
+                    let x = me.owned(V { v: x, place: true, fresh: false }, et);
+                    let od = me.b.load(MType::Ptr, out, 0);
+                    let off = me.b.bin(BinaryOp::Imul, i, sz);
+                    let d = me.b.paddv(od, off);
+                    me.store_val(d, x, et);
+                });
+                V::fresh(Val::S(out))
+            }
+        }
+    }
+
+    /// `has` 为真时是 `some(at 处的值)`，否则是 `none`。返回放结果的地址。
+    fn map_some(&mut self, ty: &Ty, has: Value, at: impl FnOnce(&mut Self) -> Value, v: &Ty) -> Value {
+        let oi = self.cx.tys.info(ty);
+        let res = self.b.slot(oi.size(), oi.align());
+        let have = self.b.blk("has_key");
+        let end = self.b.blk("got");
+        self.b.brif(has, have, &[], end, &[]);
+        self.b.switch_to(have);
+        let a = at(self);
+        let one = self.b.i32(1);
+        self.b.store(one, res, 0);
+        let p = self.payload_off(ty);
+        let pa = self.b.padd(res, p as i64);
+        let vs = self.size(v);
+        self.b.memcpy(pa, a, vs);
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
+        res
+    }
+
+    fn map_mutate(&mut self, p: PlaceV, k: &Ty, v: &Ty, n: &str, args: [Option<&Expr>; 2], ty: &Ty) -> V {
+        // 要放进映射的值：主人和放进列表时一样（见 list_mutate 的 push）。
+        let keep = |me: &mut Self, x: V, t: &Ty, o: Value| {
+            if p.own != me.own && me.cx.tys.has_heap(t) {
+                me.clone_val_to(o, x.v, t)
+            } else {
+                me.owned(x, t)
+            }
+        };
+        if n == "clear" {
+            let hdr = self.b.load(MType::Ptr, p.addr, 0);
+            let m = self.map_parts(k, v);
+            self.call_rt("x.rt.map_clear", &[hdr, m.size], &[]);
+            return V::z();
+        }
+        let Some(ka) = args[0] else { return self.dummy(ty) };
+        let key = self.expr_to(ka, k);
+        let value = match args[1] {
+            Some(a) if n == "insert" => Some(self.expr_to(a, v)),
+            _ => None,
+        };
+        let kp = self.to_mem(key.v, k);
+        let m = self.map_parts(k, v);
+        let eq = self.map_eq(k);
+        let hdr = self.b.load(MType::Ptr, p.addr, 0);
+        let i = self.call_rt("x.rt.map_find", &[hdr, kp, m.size, eq, m.hash], &[MType::I64])[0];
+        let z = self.b.i64(0);
+        let has = self.b.icmp(IntCC::Sge, i, z);
+        if n == "remove" {
+            let res = self.map_some(ty, has, |me| {
+                let data = me.b.load(MType::Ptr, hdr, 0);
+                let off = me.b.bin(BinaryOp::Imul, i, m.size);
+                let a = me.b.paddv(data, off);
+                me.b.padd(a, m.value as i64)
+            }, v);
+            let cut = self.b.blk("cut");
+            let end = self.b.blk("removed");
+            self.b.brif(has, cut, &[], end, &[]);
+            self.b.switch_to(cut);
+            self.call_rt("x.rt.map_cut", &[hdr, i, m.size, m.hash], &[]);
+            self.b.jump(end, &[]);
+            self.b.switch_to(end);
+            return V::fresh(Val::M(res));
+        }
+        // insert：键已经在时只换值，位置不变。
+        let o = self.own_value(p.own);
+        let Some(value) = value else { return V::z() };
+        let val = keep(self, value, v, o);
+        let old = self.b.blk("replace");
+        let new = self.b.blk("add");
+        let end = self.b.blk("inserted");
+        self.b.brif(has, old, &[], new, &[]);
+        self.b.switch_to(old);
+        let data = self.b.load(MType::Ptr, hdr, 0);
+        let off = self.b.bin(BinaryOp::Imul, i, m.size);
+        let a = self.b.paddv(data, off);
+        let a = self.b.padd(a, m.value as i64);
+        self.store_val(a, val, v);
+        self.b.jump(end, &[]);
+        self.b.switch_to(new);
+        let kv = keep(self, key, k, o);
+        let a = self.call_rt("x.rt.map_slot", &[o, p.addr, m.size, m.align, m.hash], &[MType::Ptr])[0];
+        self.store_val(a, kv, k);
+        let va = self.b.padd(a, m.value as i64);
+        self.store_val(va, val, v);
+        let hdr = self.b.load(MType::Ptr, p.addr, 0);
+        self.call_rt("x.rt.map_added", &[hdr, m.size, m.hash], &[]);
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
+        V::z()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn list_method(&mut self, base: &Expr, et: &Ty, n: &str, a0: Option<&Expr>, item: Option<&Expr>, ty: &Ty, pos: Pos) -> V {
         let ei = self.cx.tys.info(et);
         let es = ei.size();
         // 会修改列表的方法：在位置上就地修改。
         if matches!(n, "push" | "pop" | "insert" | "remove" | "clear") {
             let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的列表", ty) };
-            return self.list_mutate(p, et, n, a0, ty, pos);
+            return self.list_mutate(p, et, n, a0, item, ty);
         }
         let lv = self.expr(base);
         let Val::S(hdr) = lv.v else { return self.dummy(ty) };
@@ -1513,7 +1680,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.switch_to(exit);
                 V::fresh(Val::S(self.b.load(MType::Ptr, out, 0)))
             }
-            "sorted" => self.unsupported(pos, "List 的 sorted（排序在 M3 的后续版本里做）", ty),
+            // 另做一份再就地排序。
+            "sorted" => {
+                let v = self.owned(lv, ty);
+                let Val::S(h) = v else { return self.dummy(ty) };
+                let f = self.helper_lt(et);
+                let lt = self.b.func_addr(&f);
+                let owner = self.owner();
+                let sz = self.b.i64(i128::from(es));
+                let al = self.b.i64(i128::from(ei.align()));
+                self.call_rt("x.rt.list_sort", &[owner, h, sz, al, lt], &[]);
+                V::fresh(Val::S(h))
+            }
             _ => self.unsupported(pos, &format!("List 的方法 `{n}`"), ty),
         }
     }
@@ -1549,7 +1727,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         V::fresh(Val::S(vs[0]))
     }
 
-    fn list_mutate(&mut self, p: PlaceV, et: &Ty, n: &str, a0: Option<&Expr>, ty: &Ty, pos: Pos) -> V {
+    fn list_mutate(&mut self, p: PlaceV, et: &Ty, n: &str, a0: Option<&Expr>, item: Option<&Expr>, ty: &Ty) -> V {
         let ei = self.cx.tys.info(et);
         let sz = self.b.i64(i128::from(ei.size()));
         let al = self.b.i64(i128::from(ei.align()));
@@ -1563,7 +1741,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.store_val(slot, val, et);
                 V::z()
             }
-            "insert" => self.unsupported(pos, "List 的 insert（M3 的后续版本里做）", ty),
+            "insert" => {
+                let (Some(ia), Some(a)) = (a0, item) else { return V::z() };
+                let Val::S(i) = self.expr_to(ia, &Ty::Int(IntK::I64)).v else { return V::z() };
+                let v = self.expr_to(a, et);
+                let o = self.own_value(p.own);
+                let val = if p.own != self.own && self.cx.tys.has_heap(et) { self.clone_val_to(o, v.v, et) } else { self.owned(v, et) };
+                let slot = self.call_rt("x.rt.list_insert", &[o, p.addr, i, sz, al], &[MType::Ptr])[0];
+                self.store_val(slot, val, et);
+                V::z()
+            }
             "pop" | "remove" => {
                 let hdr = self.b.load(MType::Ptr, p.addr, 0);
                 let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
