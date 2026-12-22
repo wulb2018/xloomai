@@ -151,11 +151,12 @@ fn arguments(tool: &Tool, given: &[String]) -> Result<Json, String> {
 
 /// 参数要的是文字时原样用；别的当 JSON 读，读不出来也当文字交给宿主，由它说哪里不对。
 fn value(schema: &Json, text: &str) -> Json {
-    fn wants_text(s: &Json) -> bool {
-        s.get("type").and_then(Json::str) == Some("string") || s.get("anyOf").is_some_and(|a| a.arr().iter().any(wants_text))
+    fn takes(s: &Json, kind: &str) -> bool {
+        s.get("type").and_then(Json::str) == Some(kind) || s.get("anyOf").is_some_and(|a| a.arr().iter().any(|s| takes(s, kind)))
     }
-    let compound = text.starts_with(['{', '[']) && schema.get("anyOf").is_some();
-    if wants_text(schema) && !compound {
+    // 又能是文字又能是对象的（有的分支带数据的选择），看开头。
+    let compound = text.starts_with('{') && takes(schema, "object") || text.starts_with('[') && takes(schema, "array");
+    if takes(schema, "string") && !compound {
         return Json::Str(text.to_string());
     }
     json::parse(text).unwrap_or_else(|| Json::Str(text.to_string()))
@@ -672,6 +673,7 @@ mod tests {
         assert_eq!(args(r#"add note="午 饭" amount=30"#).unwrap(), r#"{"note": "午 饭", "amount": 30}"#);
         // 要文字的参数，写数字、写反斜杠都还是文字。
         assert_eq!(args(r"add note=12 amount=1 when=D:\a").unwrap(), r#"{"note": "12", "amount": 1, "when": "D:\\a"}"#);
+        assert_eq!(args("add a 1 when=[1]").unwrap(), r#"{"note": "a", "amount": 1, "when": "[1]"}"#);
         // 按顺序写；值里有等号也不会当成名字。
         assert_eq!(args("add https://a?b=c 3").unwrap(), r#"{"note": "https://a?b=c", "amount": 3}"#);
         assert_eq!(args(r#"add {"note": "a b", "amount": 1}"#).unwrap(), r#"{"note": "a b", "amount": 1}"#);
