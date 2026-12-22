@@ -146,6 +146,9 @@ impl Call<'_> {
             ),
             "native.time_now_ns" => Some(self.vm.now_ns() as u64),
             "native.time_mono_ns" => Some(self.vm.mono_ns() as u64),
+            // 测试里本机的时区固定是 UTC，在哪台机器上跑都一样。
+            "native.date_offset_at" if self.vm.clock.is_virtual() => Some(0),
+            "native.date_offset_at" => Some(x_native::date_offset_at(a[1] as i64) as u64),
             _ => op
                 .strip_prefix("native.math_")
                 .and_then(|name| x_native::math(name, f64::from_bits(a[1]), f64::from_bits(a[2])))

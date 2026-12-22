@@ -5,12 +5,12 @@ mod files;
 pub(crate) use files::replace;
 mod tool;
 
+use crate::child::Stop;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
-pub(crate) use tool::Stop;
 
 /// 交给线去改的一个项目，用 [`Runtime::allow_project`](crate::Runtime::allow_project) 放行。
 #[derive(Clone)]

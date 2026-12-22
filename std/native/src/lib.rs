@@ -1,5 +1,9 @@
 //! XIR 12.3 与标准库的原生操作。字符串归属及跨 ABI 读写留给宿主。
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)] // 只有 zone.rs 要调用系统的函数。
+
+mod zone;
+
+pub use zone::date_offset_at;
 
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

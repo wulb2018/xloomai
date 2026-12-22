@@ -85,10 +85,11 @@
 
 | 模块 | 有什么 |
 |---|---|
-| `std.math` | `pi` `e` `sqrt` `pow` `exp` `ln` `log10` `sin` `cos` `tan` `atan2` `abs` `min` `max` `clamp` |
-| `std.text` | `join` `repeat` `replace` `find` `lines` `slice` `from_chars` `parse_int` `parse_float` `code` `from_code` `decode` `decode_lossy` |
+| `std.math` | `pi` `e` `sqrt` `pow` `exp` `ln` `log10` `sin` `cos` `tan` `atan2` `abs` `min` `max` `clamp` `round_to` `floor_to` `ceil_to` `trunc_to` |
+| `std.text` | `join` `repeat` `replace` `find` `lines` `slice` `from_chars` `parse_int` `parse_float` `code` `from_code` `decode` `decode_lossy` `fixed` `thousands` `pad_left` `pad_right` |
 | `std.collections` | `pair` `range` `sum` `zip` `concat` |
 | `std.time` | `now` `since` `unix_ms` `monotonic` `from_ns` `to_ns` |
+| `std.date` | `now` `of` `from_instant` `parse` `parse_as` `parse_instant` `iso` `days_in_month`；时区 `Zone`；日期 `DateTime` 的 `format` `at` `weekday` `add_days` `add_months` `add` `days_until` `is_before` `to_instant` |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout` |
 | `std.testing` | `call_json` `remove` |
@@ -120,6 +121,20 @@ fn demo() -> String {
     const body = json.encode(Person { name: names, age: some(n) })
     const back = json.decode[Person](body)
     return "\{longer} \{spent} \{body} \{back.is_ok()}"
+}
+```
+
+日期和金额常这样写：
+
+```x
+use std.date
+use std.text
+
+fn receipt(price: F64) -> String {
+    const today = date.now(date.Zone.local)
+    const due = today.add_days(30).format("YYYY年M月D日")
+    const money = text.thousands(text.fixed(x: price, digits: 2))
+    return "请在 \{due} 前付 \{money} 元"
 }
 ```
 

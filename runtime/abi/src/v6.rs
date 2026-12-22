@@ -76,6 +76,7 @@ const V6_APPEND: &[&str] = &[
     "field_wait",
     "field_wait.wait",
     "replace.wait",
+    "native.date_offset_at",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {

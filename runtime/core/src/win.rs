@@ -193,6 +193,11 @@ extern "system" {
     fn CloseHandle(handle: *mut c_void) -> i32;
 }
 
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtResumeProcess(process: *mut c_void) -> i32;
+}
+
 /// 一个子进程和它启动的全部进程。放在一个作业里，宿主意外退出时也跟着结束。
 pub struct Tree(*mut c_void);
 
@@ -203,7 +208,9 @@ impl Tree {
     pub fn prepare(cmd: &mut std::process::Command) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        // 放进作业以后才让它开始，它启动的程序就一个也跑不掉。
+        const CREATE_SUSPENDED: u32 = 4;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
     pub fn adopt(child: &std::process::Child) -> std::io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
@@ -226,6 +233,9 @@ impl Tree {
                 || AssignProcessToJobObject(job.0, child.as_raw_handle()) == 0
             {
                 return Err(std::io::Error::last_os_error());
+            }
+            if NtResumeProcess(child.as_raw_handle()) < 0 {
+                return Err(std::io::Error::other("启动以后没有运行起来"));
             }
             Ok(job)
         }

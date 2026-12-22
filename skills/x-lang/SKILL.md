@@ -151,7 +151,7 @@ fn shipping(member: Bool, total: I64) -> I64 {
 
 另外有几条和命名有关，很容易撞上：
 
-- **不许遮蔽。** 新名字不能和已经看得见的任何名字相同，包括 `use` 进来的模块。写了 `use std.text`，就不能再有叫 `text` 的参数或变量（X0173）。`json`、`time`、`net`、`math`、`log`、`copy`、`round` 也一样。常用的避让名：`body`、`content`、`input`。线里的参数和局部变量也不能和这根线的字段、工具、依赖同名：有 `var count`，参数就叫 `amount` 或 `new_count`。线的字段、工具也别和 `use` 进来的模块同名，否则在线里就用不到那个模块了。只有记录的字段、选择的分支不受限制。
+- **不许遮蔽。** 新名字不能和已经看得见的任何名字相同，包括 `use` 进来的模块。写了 `use std.text`，就不能再有叫 `text` 的参数或变量（X0173）。`json`、`time`、`date`、`net`、`math`、`log`、`copy`、`round` 也一样。常用的避让名：`body`、`content`、`input`。线里的参数和局部变量也不能和这根线的字段、工具、依赖同名：有 `var count`，参数就叫 `amount` 或 `new_count`。线的字段、工具也别和 `use` 进来的模块同名，否则在线里就用不到那个模块了。只有记录的字段、选择的分支不受限制。
 - **没用到的局部名字是错误**（X0174），没用到的 `use` 也是（X0162）。`match` 里不需要的绑定写 `_`；`for i in 0..3` 的 `i` 不用也没关系。名字不能以 `_` 开头。
 - **这些常见单词是关键字，不能当名字**：`act after and apply as backward break choice commutes compensate const continue distinct do draft during else expect false fire fn for forward from give hold if in interface keep match membrane migrate need not optional or otherwise pay provide pub record require return reweave self set strand test together tool trial true undo unweave use uses var view wait weave while within`。最常误用的是 `from`、`test`、`tool`、`record`、`view`、`match`、`need`、`wait`。
 - 类型用 `UpperCamel`，其他一律 `snake_case`，选择的分支也是（`not_found`）。
@@ -458,8 +458,8 @@ strand Notify @1 {
 
 不要编造这些模块，编译不过，或者编译过了也不能运行：
 
-- **环境变量、命令行参数、标准输入**：都没有。外界只能通过接口接触：网络用 `std.net` 的 `Http`，用户的文件用 `std.fs` 的 `Folder`（一个依赖就是用户放行的一个文件夹，没有打开任意路径的函数），改自己的源码用 `std.project` 的 `Project`，和别的程序共享内存用 `membrane`。
-- 标准库只有 `math`、`text`、`collections`、`time`、`json`、`net`、`testing`、`upgrade`、`project`、`fs`、`process`。**没有**随机数、正则、日期格式化、加密、数据库、WebSocket、流式回答。
+- **环境变量、命令行参数、标准输入**：都没有。外界只能通过接口接触：网络用 `std.net` 的 `Http`，用户的文件用 `std.fs` 的 `Folder`（一个依赖就是用户放行的一个文件夹，没有打开任意路径的函数），用户装好的程序用 `std.process` 的 `Program`，改自己的源码用 `std.project` 的 `Project`，和别的程序共享内存用 `membrane`。
+- 标准库只有 `math`、`text`、`collections`、`time`、`date`、`json`、`net`、`testing`、`upgrade`、`project`、`fs`、`process`。**没有**随机数、正则、加密、数据库、WebSocket、流式回答。
 - `keep` 换成新版本时保留。**宿主重启以后还在不在，看启动时有没有写 `--state 目录`**：写了就存在那个目录里，没写就没了。IDE 做出来的软件总是存的。
 - 没有定时任务的语法。要定时做事，写一个一直循环、`wait` 的常驻工具（见 `references/apps.md`）。
 
