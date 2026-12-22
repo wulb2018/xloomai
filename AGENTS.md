@@ -1,6 +1,8 @@
 # 协作规则（所有 agent 开工前必读）
 
-这个仓库由多个 agent 同时开发：三个开发会话写代码，测试员 A（Gemini）和测试员 B（Grok）写测试用例。下面的规则保证大家**不会覆盖彼此的工作**。
+这个仓库由多个 agent 同时开发：三个开发会话写代码，测试员 A 写测试用例。下面的规则保证大家**不会覆盖彼此的工作，也不会影响彼此的测试**。
+
+原来有两个测试员，2026-12-22 起只有测试员 A。**凡是写着"测试员 B"的工作，现在都由测试员 A 做**，用例仍放在 `tests/tester_b/`。
 
 **开发者的名字是角色，不是模型。** 2026-12-22 起三个角色都由 Claude 会话担任，先弄清自己是哪一个：
 
@@ -8,13 +10,60 @@
 |---|---|---|---|
 | Claude | X 语言 · 规范与前端 | 规范、前端、XIR、降级、`x` 命令 | 本文 |
 | Codex | X 运行时 · 后端与宿主 | 运行时、代码生成、链接、包管理、膜 | `../CODEX_HANDOFF.md` |
-| Linux | X Linux · 原生运行与双机验收 | 里程碑 P1、P2 | `../LINUX_HANDOFF.md` |
+| Linux | X Linux · 原生运行与双机验收 | 里程碑 P1（已完成）、P2 | `../LINUX_HANDOFF.md` |
 
 不知道自己是哪个角色时，先问用户，不要默认自己是“Claude”。
 
 Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；其他 agent 开工时请先读本文件。
 
 排期表在工作区的 `../design/schedule.md`（仓库外的非正式文档）。agent 之间的需求单放在 `../coord/`。
+
+## 0　工作目录与合并
+
+**每个会话只在自己的目录、自己的分支里工作。** 这些目录是同一个仓库的几个 worktree，都在工作区根目录 `E:\AI_Projects\claude\Xlang` 下。各目录的未提交改动、暂存区、编译产物互相看不见，所以别人改到一半的代码不会影响你的编译和测试。
+
+| 目录 | 分支 | 谁用 |
+|---|---|---|
+| `xloomai.com/` | `test` | 测试员 A |
+| `xloomai-claude/` | `claude` | Claude |
+| `xloomai-codex/` | `codex` | Codex |
+| `xloomai-linux/` | `linux` | Linux |
+| `xloomai-master/` | `master` | 只用来合并。**谁都不在里面改文件、编译或测试** |
+
+仓库本体（`.git`）放在 `xloomai.com/` 里，其他目录都依赖它，所以这个目录不能删除、改名或移动。
+
+### 0.1　开发者怎么合并
+
+开工前，以及每完成一段工作以后，在自己的目录里：
+
+1. 提交自己的改动。
+2. 合入别人的最新工作：`git merge master`。有冲突时，只解决自己拥有的文件，解决后 `git add 文件`，再运行不写路径的 `git commit`；冲突在别人的文件里，停下来告诉用户。
+3. 在自己的目录里跑全量测试：`cargo test --workspace`，以及 `wsl.exe bash tests/runner/linux.sh`。只改了文档时不用跑。
+4. 和 `master` 相比**没有新增的失败**，就合回去（把 `claude` 换成自己的分支）：
+
+   ```powershell
+   git -C ../xloomai-master merge --ff-only claude
+   ```
+
+   git 报 `Not possible to fast-forward`，说明别人刚刚先合了，回到第 2 步重做。不要去掉 `--ff-only`，不要在 `xloomai-master/` 里解决冲突。
+
+别人只能看到已经合回 `master` 的东西。发需求单、通知别人"已完成"之前，先合回去，并写明提交号。
+
+### 0.2　测试员怎么测
+
+1. 每一轮开始前，在 `xloomai.com/` 里运行 `git merge master`，然后用 `git log -1 --format=%h master` 查出提交号，写进这一轮的 `FINDINGS.md`。
+2. 整轮都测这个版本。开发者同时在做什么，都不影响你。要复查某个修复时，等它合进 `master`，再运行一次 `git merge master`。
+3. 用例写好以后提交到 `test` 分支：只 `git add` `tests/tester_a/`、`tests/tester_b/` 下的文件。
+4. 合回 `master`：再运行一次 `git merge master`，跑一遍测试，然后运行 `git -C ../xloomai-master merge --ff-only test`。
+5. 因为产品有缺陷而失败的用例也合回去，并在 `FINDINGS.md` 里写明是哪几个。开发者据此区分"已知的失败"和"新增的失败"。
+
+### 0.3　几个目录仍然共用的东西
+
+- **外层仓库**（`design/`、`coord/`、`PROGRESS.md` 等）只有一份，大家共用工作目录和暂存区：改完马上提交，提交时写明路径（见第 2 节）。
+- **`git stash`** 的内容在各目录之间是共用的，所以仍然禁止使用。
+- **电脑本身**：几个会话同时跑全量测试会变慢。和时间有关的用例偶尔失败时，单独重跑一次再下结论。
+
+新建的目录里没有运行时测试要用的参考镜像，缺了会有 34 个 `r1_*`、`r2_*` 用例失败。从别的目录复制 `target/r1-regression/target/debug/*.xs` 和 `target/r1-regression/target/release/*.xs` 过来就行，或者用 `runtime/rebuild-r1.ps1` 重新生成。
 
 ## 1　目录归属
 
@@ -32,18 +81,16 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `compiler/codegen/` | Codex | XIR → 机器码（Cranelift） |
 | `compiler/link/` | Codex | 生成可织入的 `.xs` 镜像 |
 | `compiler/pack/` | Codex | 包清单 `x.pack`、锁文件、git 依赖 |
-| `runtime/` | Codex | 运行时：ABI、织入 / 拆出、故障隔离、宿主程序。下一行的文件除外 |
-| `runtime/core/src/` 的 `win.rs`、`guard.rs`、`mapper.rs`、`loader.rs`、`lib.rs` 和新建的平台文件，`runtime/core/Cargo.toml`、`runtime/support/` | Linux | 只在 P1 期间，完成后归还 Codex。Linux 会话在 `linux` 分支和单独的工作目录 `../xloomai-linux/` 里开发 |
+| `runtime/` | Codex | 运行时：ABI、织入 / 拆出、故障隔离、宿主程序，包括 Linux 的平台代码 |
 | `membrane/` | Codex | 膜：共享内存与各语言 SDK |
 | `std/x/` | Claude | 用 X 写的标准库 |
 | `std/native/` | Codex | 标准库的原生部分 |
 | `examples/` | Claude | 示例程序 |
-| `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器。`tests/runner/linux.sh` 在 P1 期间归 Linux |
+| `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |
 | `tests/scope/*-claude.md` | Claude | Claude 负责部分的测试范围 |
 | `tests/scope/*-codex.md` | Codex | Codex 负责部分的测试范围 |
 | `tests/scope/*-linux.md` | Linux | Linux 负责部分的测试范围 |
-| `tests/tester_a/` | 测试员 A（Gemini） | 只有测试员 A 能写 |
-| `tests/tester_b/` | 测试员 B（Grok） | 只有测试员 B 能写 |
+| `tests/tester_a/`、`tests/tester_b/` | 测试员 A | 只有测试员能写。分给"测试员 B"的范围，用例放在 `tests/tester_b/` |
 | 根目录的 `Cargo.toml`、`README.md`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`.gitignore`、`.gitattributes` | Claude | 例外：Codex 建第一个 runtime crate 时，可以在 `Cargo.toml` 的 `members` 里加上 `"runtime/*"` 这一行 |
 | `Cargo.lock` | 共享 | 由 cargo 自动生成，谁都不要手改 |
 
@@ -54,12 +101,13 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 以下操作会波及别人的文件，所有 agent 一律不做：
 
 - `git add -A`、`git add .`、`git commit -a`：提交时只 `git add` 自己拥有的路径；
-- `git stash`、`git checkout -- .`、`git restore .`、`git reset --hard`、`git clean`：会清掉别人还没提交的改动；
+- `git stash`、`git checkout -- .`、`git restore .`、`git reset --hard`、`git clean`：会清掉还没提交的改动，`git stash` 还会动到别的目录存的内容；
+- 切换分支（`git switch`、`git checkout 分支`），进别人的目录改文件，`git worktree remove`、`git worktree prune`、`git branch -D`，对已经合回 `master` 的提交做 `rebase` 或 `--amend`；
 - 对整个工作区运行 `cargo fmt`、`cargo fix`、`cargo clippy --fix`：只能对自己的 crate 运行，例如 `cargo fmt -p x_syntax`；
 - 对别人的目录或整个仓库运行 `x fmt`（不带 `--check` 时会改写文件）。`tests/` 里的用例有意写成各种样子，行号也有含义，一律不要整理；
 - 改动、移动或删除不属于自己的文件，包括"顺手修一下"。
 
-同一个工作目录里的会话还共用一个 git 暂存区，别人可能正好暂存了文件。所以提交时写明路径：
+外层仓库是大家共用的，别人可能正好暂存了文件。所以提交时写明路径（在自己的目录里也这样做，免得带上不该提交的文件）：
 
 ```powershell
 git commit -m "[claude] 说明" -- 路径1 路径2
@@ -69,8 +117,8 @@ git commit -m "[claude] 说明" -- 路径1 路径2
 
 ## 3　开发者与测试员的分工
 
-- **开发者（Claude、Codex、Linux）不写测试用例**，只写**测试范围**：每完成一个里程碑，在 `tests/scope/<里程碑>-<自己>.md` 里列出要测什么，并把每一项分给 A 或 B。
-- **测试员只在自己的目录里写用例**，不改任何源码，也不改别人的用例。发现问题，就记进自己目录下的 `FINDINGS.md`。
+- **开发者（Claude、Codex、Linux）不写测试用例**，只写**测试范围**：每完成一个里程碑，在 `tests/scope/<里程碑>-<自己>.md` 里列出要测什么，并把每一项分给测试员（以前的范围分给 A 或 B，现在都由 A 做）。
+- **测试员只在 `tests/tester_a/`、`tests/tester_b/` 里写用例**，不改任何源码。发现问题，就记进用例所在目录的 `FINDINGS.md`。
 - **开发者根据 `FINDINGS.md` 修代码。** 开发者认为某个用例本身写错了，就在对应的测试范围文件末尾的"答疑"一节里说明，由测试员决定是否修改用例。
 - 用例怎么写、怎么运行，见 [tests/README.md](tests/README.md)。
 

@@ -1,6 +1,6 @@
 # 测试规则
 
-开发者（Claude、Codex）不写测试用例，只写**测试范围**；测试员 A（Gemini）、测试员 B（Grok）按测试范围写用例。协作总规则见 [../AGENTS.md](../AGENTS.md)。
+开发者（Claude、Codex）不写测试用例，只写**测试范围**；测试员 A 按测试范围写用例。协作总规则见 [../AGENTS.md](../AGENTS.md)。
 
 ## 1　目录
 
@@ -9,14 +9,14 @@ tests/
 ├── README.md          本文件（Claude 维护）
 ├── scope/             测试范围：<里程碑>-<claude|codex>.md，由开发者写
 ├── runner/            运行测试的脚本（Claude 维护），例如 Linux 测试脚本 linux.sh（第 7 节）
-├── tester_a/          测试员 A 专用，别人不碰
+├── tester_a/          测试员专用，别人不碰
 │   ├── cases/         X 源码用例（.x）和 XIR 用例（.xir），用 x cases 运行
 │   ├── tests/         Rust 集成测试（可选），用 cargo test 运行
 │   └── FINDINGS.md    发现的问题
-└── tester_b/          测试员 B 专用，结构同上
+└── tester_b/          也归测试员 A，放范围里分给"测试员 B"的用例，结构同上
 ```
 
-**测试员只能在自己的目录里新建、修改文件。** 不改源码，不改测试范围，不改另一位测试员的用例。
+**测试员只能在这两个目录里新建、修改文件。** 不改源码，不改测试范围。在 `xloomai.com/`（`test` 分支）里工作，每一轮怎么开始、怎么合回去，见 [../AGENTS.md](../AGENTS.md) 0.2。
 
 ## 2　领任务
 
@@ -303,12 +303,12 @@ wsl.exe bash tests/runner/linux.sh cases tests/tester_b/cases/g2
 wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin-invalid-digit.x --json
 ```
 
-已经在 WSL 的终端里时，进入仓库目录（`cd /mnt/e/AI_Projects/claude/Xlang/xloomai.com`）后运行 `bash tests/runner/linux.sh`，效果相同。
+已经在 WSL 的终端里时，进入自己的工作目录（例如 `cd /mnt/e/AI_Projects/claude/Xlang/xloomai.com`）后运行 `bash tests/runner/linux.sh`，效果相同。
 
 ### 7.3　脚本做了什么
 
-- 仓库在 Windows 磁盘上（WSL 里路径以 `/mnt/` 开头）时，脚本先把源码复制到 WSL 自己的磁盘 `~/.cache/xloom-linux`，不复制 `target/` 和 `.git/`，然后在那里编译和测试。
-- 这样做有三个原因：WSL 读写 Windows 磁盘很慢；Linux 的编译产物不会混进 Windows 的 `target/`；其他 agent 同时在 Windows 上编译也互不干扰。
+- 仓库在 Windows 磁盘上（WSL 里路径以 `/mnt/` 开头）时，脚本先把源码复制到 WSL 自己的磁盘 `~/.cache/xloom-<工作目录的名字>`（例如 `xloom-xloomai.com`），不复制 `target/` 和 `.git/`，然后在那里编译和测试。
+- 这样做有三个原因：WSL 读写 Windows 磁盘很慢；Linux 的编译产物不会混进 Windows 的 `target/`；各个工作目录用各自的副本，几个会话同时跑也互不干扰。
 - 每次运行都会重新复制，所以 Windows 上刚改的用例会立即生效，删掉的用例也不会残留。**脚本不会往 Windows 的仓库里写任何东西。**
 - 脚本编译整个工作区，包括 `runtime/`。
 - 运行时的测试要用 Rust 写的参考镜像，它们只能在 Windows 上生成（`runtime/rebuild-r1.ps1`）。脚本把 Windows 上已经生成的 `target/r1-regression/target/*/*.xs` 带进副本，所以要先在 Windows 上生成过一次。X 写的镜像在哪个系统上编译都一样，不用带。
@@ -324,6 +324,6 @@ wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin
 - **非 UTF-8 文件名**在两个系统上表现不同，不要用。
 - **不要给整个测试文件写只在 Windows 上编译的条件**（`#![cfg(... target_os = "windows" ...)]`）：在 Linux 上它编译成空文件，不报错，也什么都没测。确实只有 Windows 才有的功能，只限制那一个用例，并在旁边写明原因。
 
-现有的运行时测试里还有这样写的文件，脚本最后会提示有几个没测到。怎么改见 [P1-linux.md](scope/P1-linux.md) 的"先做"一节，两位测试员各改自己目录里的。
+现有的运行时测试里还有这样写的文件，脚本最后会提示有几个没测到。怎么改见 [P1-linux.md](scope/P1-linux.md) 的"先做"一节，由测试员改。
 
 在 Windows 上通过、在 Linux 上失败（或者反过来）的用例，照样记进 `FINDINGS.md`，在"实际"一行写明平台，例如"Linux（WSL）上第 5 行报 X0002，Windows 上正常"。

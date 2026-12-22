@@ -8,8 +8,8 @@
 #   bash tests/runner/linux.sh xir <路径>       只对某个目录或文件运行 x xir
 #
 # 仓库在 Windows 磁盘上（路径以 /mnt/ 开头，WSL 的情况）时，先把源码复制到
-# ~/.cache/xloom-linux 再编译，不往 Windows 的仓库里写任何东西。
-# 设置 X_LINUX_COPY 可以换一个复制目录；仓库本来就在 Linux 磁盘上时，直接就地编译。
+# ~/.cache/xloom-<工作目录的名字> 再编译，不往 Windows 的仓库里写任何东西。
+# 每个工作目录各用一份，几个会话可以同时跑。设置 X_LINUX_COPY 可以换一个复制目录；仓库本来就在 Linux 磁盘上时，直接就地编译。
 #
 # 宿主的 TLS 用系统的 OpenSSL，编译前要装 pkg-config 和 libssl-dev（Debian / Ubuntu 的包名）。
 set -uo pipefail
@@ -36,7 +36,7 @@ unset CARGO_TARGET_DIR
 WORK="$ROOT"
 case "$ROOT" in
     /mnt/*)
-        WORK="${X_LINUX_COPY:-$HOME/.cache/xloom-linux}"
+        WORK="${X_LINUX_COPY:-$HOME/.cache/xloom-$(basename "$ROOT")}"
         mkdir -p "$WORK"
         # 清掉上一次复制的源码（保留 target/，下次编译更快），再复制一份新的。
         # 不能只覆盖：Windows 上删掉的用例会留在这里，被误跑。
