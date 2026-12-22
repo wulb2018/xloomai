@@ -1,0 +1,15 @@
+[package]
+name = "x_mic"
+version.workspace = true
+edition.workspace = true
+description = "从系统默认的麦克风录音，给 IDE 的语音输入用"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+]
