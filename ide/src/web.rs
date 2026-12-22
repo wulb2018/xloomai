@@ -37,7 +37,7 @@ const FOUND: &str = r#"[...document.querySelectorAll('#b_results > li.b_algo')].
         if (u && u.startsWith('a1')) url = atob(u.slice(2).replace(/-/g, '+').replace(/_/g, '/'));
     } catch {}
     const p = li.querySelector('.b_caption p, p');
-    return {title: a ? a.innerText : '', url, text: p ? p.innerText : ''};
+    return {title: a ? a.textContent : '', url, text: p ? p.textContent : ''};
 })"#;
 
 /// 读一个网页的文字。
