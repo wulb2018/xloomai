@@ -3,6 +3,7 @@
 //! ```text
 //! x check <文件或目录>... [--json]   检查源码（语法与名字解析），报告诊断；有错误时退出码为 1
 //! x parse <文件>                     打印语法树
+//! x fmt [--check] <文件或目录>...    把源码排成规定的格式（spec/format.md）
 //! x cases <文件或目录>...            运行用例（格式见 tests/README.md）
 //! x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
 //! x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
@@ -15,12 +16,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod cases;
+mod fmt;
 mod json;
 mod test;
 
 const USAGE: &str = "用法：
   x check <文件或目录>... [--json]   检查源码，报告诊断；有错误时退出码为 1
   x parse <文件>                     打印语法树
+  x fmt [--check] <文件或目录>...    把源码排成规定的格式（spec/format.md），直接改写文件；
+                                     --check 只列出需要整理的文件，有的话退出码为 1；x fmt - 从标准输入读
   x cases <文件或目录>...            运行用例（格式见 tests/README.md）
   x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
   x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
@@ -39,7 +43,17 @@ const USAGE: &str = "用法：
                                      运行 _test.x 里的测试，比较工具说明的快照（spec/testing.md）；
                                      -k 只运行说明里含这段文字的测试，--update 更新快照";
 
+/// 分析和降级按语法树递归，嵌套很深的源码需要比主线程默认（Windows 上 1 MB）更大的栈。只是预留地址，用到才占内存。
+const STACK: usize = 256 << 20;
+
 fn main() -> ExitCode {
+    match std::thread::Builder::new().stack_size(STACK).spawn(command).map(|t| t.join()) {
+        Ok(Ok(code)) => code,
+        _ => ExitCode::from(101),
+    }
+}
+
+fn command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!("{USAGE}");
@@ -50,6 +64,10 @@ fn main() -> ExitCode {
     match cmd.as_str() {
         "check" if !paths.is_empty() => check(&paths, json),
         "parse" if paths.len() == 1 => parse(paths[0]),
+        "fmt" => fmt::run(&args[1..]).unwrap_or_else(|| {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }),
         "cases" if !paths.is_empty() => cases::run(&paths),
         "xir" if args.iter().any(|a| a == "--print") && paths.len() == 1 => xir_print(paths[0]),
         "xir" if !paths.is_empty() && !args.iter().any(|a| a == "--print") => xir(&paths, json),

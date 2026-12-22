@@ -38,7 +38,10 @@ strand Relight @2 {
         draft {
             const src = canvas.read()
             const pixels = src.value.pixels.map(|p| lift(p: p, by: by))
-            return acme_canvas.Snapshot { value: acme_canvas.Gray8 { pixels: pixels }, rev: src.rev }
+            return acme_canvas.Snapshot {
+                value: acme_canvas.Gray8 { pixels: pixels },
+                rev: src.rev,
+            }
         }
         apply(result) {
             fire canvas.write_if(rev: result.rev, pixels: result.value)?

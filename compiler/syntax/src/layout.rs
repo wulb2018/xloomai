@@ -22,7 +22,8 @@ pub fn check(tokens: &[Token]) -> Option<Diag> {
             let base = 4 * d;
             let ok = |indent: u32| {
                 if closing {
-                    d == 0 || indent == base - 4
+                    // `}` 和它的 `{` 写在圆括号或方括号里时，外面的括号可能已经多缩进了几层。
+                    d == 0 || if in_paren { indent >= base - 4 } else { indent == base - 4 }
                 } else if cont {
                     indent > base
                 } else if in_paren {
@@ -36,7 +37,7 @@ pub fn check(tokens: &[Token]) -> Option<Diag> {
             for (line, indent) in lines {
                 if !ok(indent) {
                     let want = if closing { base.saturating_sub(4) } else { base };
-                    return Some(mismatch(line, indent, want, closing || (!cont && !in_paren), cont, &stack));
+                    return Some(mismatch(line, indent, want, !cont && !in_paren, cont, &stack));
                 }
             }
         }

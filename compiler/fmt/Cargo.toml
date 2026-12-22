@@ -1,0 +1,8 @@
+[package]
+name = "x_fmt"
+description = "X 源码的格式化器（x fmt，spec/format.md）"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+x_syntax = { path = "../syntax" }

@@ -44,6 +44,7 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 - `git add -A`、`git add .`、`git commit -a`：提交时只 `git add` 自己拥有的路径；
 - `git stash`、`git checkout -- .`、`git restore .`、`git reset --hard`、`git clean`：会清掉别人还没提交的改动；
 - 对整个工作区运行 `cargo fmt`、`cargo fix`、`cargo clippy --fix`：只能对自己的 crate 运行，例如 `cargo fmt -p x_syntax`；
+- 对别人的目录或整个仓库运行 `x fmt`（不带 `--check` 时会改写文件）。`tests/` 里的用例有意写成各种样子，行号也有含义，一律不要整理；
 - 改动、移动或删除不属于自己的文件，包括"顺手修一下"。
 
 ## 3　开发者与测试员的分工
@@ -71,4 +72,5 @@ cargo run -p x -- cases tests/tester_a/cases
 ```
 
 - 提交前，自己的 crate 必须能编译通过，并且没有警告。
+- `std/x/` 和 `spec/examples/` 里的 `.x` 文件提交前要用 `x fmt` 整理过（`x_fmt` 的单元测试会检查）。
 - 改动规范（`spec/`）时，`spec/examples/` 下的所有示例必须仍然能通过 `x check`，`spec/xir-examples/` 下的所有示例必须仍然能通过 `x xir`。

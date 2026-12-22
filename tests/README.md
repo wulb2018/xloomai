@@ -71,6 +71,7 @@ fn f() {
 | `types` | 在 `names` 之上，再做类型与效应检查（types.md）。旧写法 `sema` 等同于 `types` | ✅ 已实现 |
 | `xir` | 只用于 `.xir` 用例：读入并校验 XIR（xir.md），见 3.2 | ✅ 已实现 |
 | `lower` | 在 `types` 之上，没有错误时再降级成 XIR（xir.md 第 12 节），见 3.3 | ✅ 已实现 |
+| `fmt` | 整理格式（format.md），只用于单文件用例，见 3.4 | ✅ 已实现 |
 
 单文件用例按**单文件模块**分析（modules.md 1.2）：同一个目录里的几个用例互相看不见，只能 `use` 标准库。
 
@@ -145,6 +146,19 @@ fn use_it() -> I64 {
 
 这一轮还没有代码生成，**降级的结果还不能运行**：用例只能测"能降级、生成的 XIR 合法、结构符合规范"。生成的代码算得对不对，等端到端（E1）再测。要检查生成的结构（函数的名字和种类、线的头部、用到的宿主操作），用 `x lower 文件` 看打印出来的 XIR，或者写 Rust 测试（第 4 节）。
 
+### 3.4　格式用例：测 `x fmt`
+
+写 `// stage: fmt` 的单文件用例按 [format.md](../spec/format.md) 整理，用例文件就是输入（包括开头的注释）：
+
+- `// expect: ok`，旁边有同名的 `.fmt` 文件（`001-spaces.x` 对应 `001-spaces.x.fmt`）：整理的结果必须和它相同。`.fmt` 文件要包括开头的几行注释；
+- `// expect: ok`，没有 `.fmt` 文件：输入已经是规定的格式，整理后不变；
+- `// expect: error XNNNN @ 行号`：整理不了，报这些错误；
+- 每个 `ok` 用例还会把结果再整理一次，必须不再变化。
+
+比较时不区分 CRLF 和 LF，因为 git 检出时可能换掉它们；要测换行符，用 Rust 测试直接调用 `x_fmt::format`。
+
+**不要对 `tests/` 直接运行 `x fmt`**，它会改写所有用例。
+
 ## 4　运行
 
 ```powershell
@@ -174,6 +188,8 @@ for d in &report.diags {
 ```
 
 只做到名字解析为止（和 `stage: names` 一样）：`x_sema::check_paths_at(&[...], x_sema::Level::Names)`。
+
+格式用 `x_fmt` 库（`[dev-dependencies]` 里加上 `x_fmt = { path = "../../compiler/fmt" }`）：`x_fmt::format(源码)` 返回整理后的全文，或者 `x_fmt::Error`。
 
 XIR 用 `x_xir` 库（`[dev-dependencies]` 里加上 `x_xir = { path = "../../compiler/xir" }`）：`x_xir::check(文本)` 读入并校验，返回单元和诊断；`x_xir::print(&单元)` 打印；数据结构在 `x_xir::ir`。
 
@@ -286,7 +302,7 @@ wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin
 - 仓库在 Windows 磁盘上（WSL 里路径以 `/mnt/` 开头）时，脚本先把源码复制到 WSL 自己的磁盘 `~/.cache/xloom-linux`，不复制 `target/` 和 `.git/`，然后在那里编译和测试。
 - 这样做有三个原因：WSL 读写 Windows 磁盘很慢；Linux 的编译产物不会混进 Windows 的 `target/`；其他 agent 同时在 Windows 上编译也互不干扰。
 - 每次运行都会重新复制，所以 Windows 上刚改的用例会立即生效，删掉的用例也不会残留。**脚本不会往 Windows 的仓库里写任何东西。**
-- `runtime/` 目前只支持 Windows，所以脚本只编译编译器（`x_syntax`、`x_sema`、`x_xir`、`x_lower`）、命令行和两位测试员的 crate，不编译整个工作区。在 Linux 上运行 `cargo build --workspace` 会在 `x_runtime` 处失败，这是预期的。
+- `runtime/` 目前只支持 Windows，所以脚本只编译编译器（`x_syntax`、`x_fmt`、`x_sema`、`x_xir`、`x_lower`）、命令行和两位测试员的 crate，不编译整个工作区。在 Linux 上运行 `cargo build --workspace` 会在 `x_runtime` 处失败，这是预期的。
 
 ### 7.4　写跨平台的测试
 

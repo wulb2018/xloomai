@@ -17,7 +17,13 @@ strand Weather @1 {
     /// 订阅一个城市的天气提醒，返回状态码。
     /// city: 城市名
     tool subscribe(city: String) -> Result[U16, net.NetErr] uses fire {
-        const r = fire http.send(req: net.Request.post(url: "https://api.example.com/subs", body: city, content_type: "text/plain"))?
+        const r = fire http.send(
+            req: net.Request.post(
+                url: "https://api.example.com/subs",
+                body: city,
+                content_type: "text/plain",
+            ),
+        )?
             compensate none
         return ok(r.status)
     }

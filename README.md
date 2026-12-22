@@ -29,14 +29,15 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 
 | 路径 | 内容 | 状态 |
 |---|---|---|
-| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、类型 `types.md`、并发 `concurrency.md`、网络 `net.md`、跨机器的接口 `remote.md`、中间表示 `xir.md`、诊断 `diagnostics.md`、示例 `examples/`、XIR 示例 `xir-examples/` | 文法 v0.3 草案，模块 v0.2，类型 v0.1，并发 v0.1 草案，XIR v0.1（v0.2 草案） |
+| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、类型 `types.md`、并发 `concurrency.md`、网络 `net.md`、跨机器的接口 `remote.md`、源码格式 `format.md`、中间表示 `xir.md`、诊断 `diagnostics.md`、示例 `examples/`、XIR 示例 `xir-examples/` | 文法 v0.3 草案，模块 v0.2，类型 v0.1，并发 v0.1 草案，XIR v0.1（v0.2 草案） |
 | `compiler/syntax/` | 前端：词法、布局检查、语法分析、AST | ✅ M1、G2 |
+| `compiler/fmt/` | 格式化器 `x fmt`（`spec/format.md`） | ✅ T1 |
 | `compiler/sema/` | 语义：读取 `x.pack` 与依赖（本地路径、按 `x.lock` 锁定的 git 依赖）、模块、`use`、名字解析、类型与效应检查（`spec/types.md`） | ✅ M2 完成 |
 | `compiler/xir/` | 中间表示 XIR（`spec/xir.md`）：数据结构、文本格式的读写、校验。Claude 与 Codex 之间的契约 | ✅ X1 |
 | `compiler/lower/` | 降级：类型检查过的程序 → XIR | ✅ M3 |
 | `compiler/codegen/`、`compiler/link/` | 代码生成（Cranelift）、`.xs` 镜像 | ✅ C1 |
 | `compiler/pack/` | 包管理：依赖解析、git 依赖、`x.lock` | 进行中（T2） |
-| `compiler/cli/` | 命令行 `x`：`check` / `parse` / `cases` / `xir` / `lower` / `build` | ✅ |
+| `compiler/cli/` | 命令行 `x`：`check` / `parse` / `fmt` / `cases` / `xir` / `lower` / `build` | ✅ |
 | `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离；宿主程序 `xhost` | ✅ R1、R2，E1 进行中 |
 | `tests/` | 测试规则、测试范围、两位测试员各自的用例目录 | 见 `tests/README.md` |
 | `std/` | 标准库 | 待写 |
@@ -50,6 +51,8 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 cargo build --workspace
 cargo run -p x -- check spec/examples
 cargo run -p x -- check 某文件.x --json
+cargo run -p x -- fmt 某文件.x
+cargo run -p x -- fmt --check spec/examples
 cargo run -p x -- xir spec/xir-examples
 cargo run -p x -- lower 某文件.x
 cargo run -p x -- lower 某文件.x --xir 0.1

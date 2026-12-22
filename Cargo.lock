@@ -1396,6 +1396,7 @@ name = "x"
 version = "0.1.0"
 dependencies = [
  "x_codegen",
+ "x_fmt",
  "x_lower",
  "x_pack",
  "x_sema",
@@ -1435,6 +1436,13 @@ dependencies = [
 [[package]]
 name = "x_execution"
 version = "0.1.0"
+
+[[package]]
+name = "x_fmt"
+version = "0.1.0"
+dependencies = [
+ "x_syntax",
+]
 
 [[package]]
 name = "x_link"

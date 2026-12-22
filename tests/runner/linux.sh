@@ -44,7 +44,7 @@ cd "$WORK"
 echo "== $(rustc --version)"
 
 # runtime/ 目前只支持 Windows，所以不编译整个工作区，只编译编译器（前端、语义、XIR）、命令行和测试员的 crate。
-CRATES=(-p x_syntax -p x_sema -p x_xir -p x_lower -p x -p tester_a -p tester_b)
+CRATES=(-p x_syntax -p x_fmt -p x_sema -p x_xir -p x_lower -p x -p tester_a -p tester_b)
 if ! cargo build -q "${CRATES[@]}"; then
     echo "编译失败" >&2
     exit 2

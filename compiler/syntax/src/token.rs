@@ -164,4 +164,19 @@ pub struct Token {
     pub indent: u32,
     /// 多行字符串后续各行的 (行号, 缩进)。
     pub cont_lines: Vec<(u32, u32)>,
+    /// 原文在源码里的范围（按字符数，不含 `end`）。格式化器用它取数字、字符串的原样写法；
+    /// `NL` 和 `Eof` 没有意义。
+    pub start: usize,
+    pub end: usize,
+}
+
+/// 一条普通注释（`//`）。语法分析不看它，格式化器要把它放回原处。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub line: u32,
+    pub col: u32,
+    /// 是不是独占一行（前面只有空格）。
+    pub own_line: bool,
+    /// 从 `//` 到行尾的原文，不含行尾空白。
+    pub text: String,
 }

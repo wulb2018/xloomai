@@ -11,6 +11,7 @@ pub mod parser;
 pub mod token;
 
 pub use diag::{Diag, Fix};
+pub use expr::within_ends;
 
 /// 一个源文件的前端分析结果。
 pub struct Parsed {

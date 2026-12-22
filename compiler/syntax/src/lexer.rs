@@ -4,13 +4,15 @@
 //! `after`、`\\` 开头的续接行并入上一行。
 
 use crate::diag::{Diag, Fix};
-use crate::token::{Kw, StrPart, Tok, Token, P};
+use crate::token::{Comment, Kw, StrPart, Tok, Token, P};
 
 /// 量的单位后缀。
 pub const UNITS: &[&str] = &["ns", "us", "ms", "s", "min", "h", "tok"];
 
 pub struct Lexed {
     pub tokens: Vec<Token>,
+    /// 普通注释，按位置排序。
+    pub comments: Vec<Comment>,
     pub diags: Vec<Diag>,
 }
 
@@ -33,7 +35,10 @@ struct Lexer {
     /// 是 `{` 时不忽略（grammar.md 第 3 节规则 1、3），哪怕这个 `{` 写在圆括号里。
     open: Vec<bool>,
     toks: Vec<Token>,
+    comments: Vec<Comment>,
     diags: Vec<Diag>,
+    /// 当前词法单元的第一个字符。
+    tok_start: usize,
     /// 下一个词法单元是否是本物理行的第一个。
     line_first: bool,
     indent: u32,
@@ -53,7 +58,9 @@ impl Lexer {
             col,
             open: Vec::new(),
             toks: Vec::new(),
+            comments: Vec::new(),
             diags: Vec::new(),
+            tok_start: 0,
             line_first: true,
             indent: 0,
             fragment,
@@ -87,12 +94,19 @@ impl Lexer {
     fn push(&mut self, tok: Tok, line: u32, col: u32) {
         let first = self.line_first;
         self.line_first = false;
-        self.toks.push(Token { tok, line, col, first_on_line: first, indent: self.indent, cont_lines: Vec::new() });
+        let (start, end) = (self.tok_start, self.i);
+        self.toks.push(Token { tok, line, col, first_on_line: first, indent: self.indent, cont_lines: Vec::new(), start, end });
+    }
+
+    /// `NL` 和 `Eof`：没有原文。
+    fn push_mark(&mut self, tok: Tok, line: u32, col: u32) {
+        let at = self.i;
+        self.toks.push(Token { tok, line, col, first_on_line: false, indent: 0, cont_lines: Vec::new(), start: at, end: at });
     }
 
     fn push_nl(&mut self, line: u32, col: u32) {
         if self.open.last() != Some(&true) && matches!(self.toks.last(), Some(t) if t.tok != Tok::NL) {
-            self.toks.push(Token { tok: Tok::NL, line, col, first_on_line: false, indent: 0, cont_lines: Vec::new() });
+            self.push_mark(Tok::NL, line, col);
         }
     }
 
@@ -159,15 +173,17 @@ impl Lexer {
                                 .hint("把 `///` 移到它所说明的声明的上一行；行尾注释用 `//`"),
                         );
                     }
-                    self.rest_of_line();
+                    let (line, col, own_line) = (self.line, self.col, self.line_first);
+                    let text = self.rest_of_line().trim_end().to_string();
+                    self.comments.push(Comment { line, col, own_line, text });
                 }
                 _ => self.token(),
             }
         }
         let (l, c) = (self.line, self.col);
         self.push_nl(l, c);
-        self.toks.push(Token { tok: Tok::Eof, line: l, col: c, first_on_line: false, indent: 0, cont_lines: Vec::new() });
-        Lexed { tokens: self.toks, diags: self.diags }
+        self.push_mark(Tok::Eof, l, c);
+        Lexed { tokens: self.toks, comments: self.comments, diags: self.diags }
     }
 
     /// 物理行开头：量缩进，处理文档注释行、多行字符串行和续接行。
@@ -190,6 +206,7 @@ impl Lexer {
             }
         }
         self.indent = n;
+        self.tok_start = self.i;
         let (l, c) = (self.line, self.col);
         match (self.peek(), self.peek_at(1), self.peek_at(2), self.peek_at(3)) {
             (Some('/'), Some('/'), Some('/'), d) if d != Some('/') => {
@@ -232,6 +249,7 @@ impl Lexer {
     }
 
     fn token(&mut self) {
+        self.tok_start = self.i;
         let (l, c) = (self.line, self.col);
         let ch = self.peek().unwrap();
         if ch.is_ascii_alphabetic() || ch == '_' {

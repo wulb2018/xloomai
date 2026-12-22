@@ -31,10 +31,11 @@ use crate::{display, read};
 /// - `syntax`：只做词法、布局和语法分析；
 /// - `names`：再加上包、模块、`use` 和名字解析（spec/modules.md）；
 /// - `types`：再加上类型与效应检查（spec/types.md）；
-/// - `lower`：检查没有错误时，再降级成 XIR（spec/xir.md 第 12 节），生成的每个单元都要通过校验、能原样打印。
+/// - `lower`：检查没有错误时，再降级成 XIR（spec/xir.md 第 12 节），生成的每个单元都要通过校验、能原样打印；
+/// - `fmt`：整理格式（spec/format.md），只用于单文件用例。
 ///
 /// 旧写法 `sema` 指完整的语义分析，等同于 `types`。
-const STAGES: &[&str] = &["syntax", "names", "types", "lower"];
+const STAGES: &[&str] = &["syntax", "names", "types", "lower", "fmt"];
 
 fn level(stage: &str) -> x_sema::Level {
     if stage == "names" {
@@ -177,6 +178,9 @@ fn run_file_case(path: &Path) -> Outcome {
         Ok(s) => s,
         Err(o) => return o,
     };
+    if stage == "fmt" {
+        return run_fmt_case(path, &h, &src);
+    }
     let mut extra = Vec::new();
     let diags = if stage == "syntax" {
         // 文件名以 `_test.x` 结尾的用例按测试文件分析。
@@ -252,6 +256,60 @@ fn lower_diags(name: &str) -> Result<LowerResult, String> {
     Ok((out, problems))
 }
 
+/// `fmt` 阶段。期望 `ok`：整理的结果等于同名的 `.fmt` 文件（`001-a.x` 对应 `001-a.x.fmt`），没有这个文件时
+/// 等于用例自己；把结果再整理一次，不再变化。比较时不区分 CRLF 和 LF，因为 git 检出时可能换掉它们。
+fn run_fmt_case(path: &Path, h: &Header, src: &str) -> Outcome {
+    let out = match x_fmt::format(src) {
+        Ok(s) => s,
+        Err(x_fmt::Error::Internal(e)) => return Outcome::Fail(vec![format!("格式化器的缺陷：{e}")]),
+        Err(x_fmt::Error::Source(diags)) => {
+            let problems = compare(&h.errors, &diags);
+            return if problems.is_empty() { Outcome::Pass } else { Outcome::Fail(problems) };
+        }
+    };
+    if !h.ok {
+        return Outcome::Fail(vec!["期望整理不了，但整理成功了".into()]);
+    }
+    let mut want_path = path.as_os_str().to_owned();
+    want_path.push(".fmt");
+    let want_path = PathBuf::from(want_path);
+    let want = if want_path.is_file() {
+        match read(&want_path) {
+            Ok(s) => s,
+            Err(e) => return Outcome::Fail(vec![e]),
+        }
+    } else {
+        src.to_string()
+    };
+    let (got, want) = (out.replace("\r\n", "\n"), want.replace("\r\n", "\n"));
+    let mut problems = Vec::new();
+    if got != want {
+        let (mut g, mut w) = (got.split('\n'), want.split('\n'));
+        let mut line = 1;
+        loop {
+            let (a, b) = (g.next(), w.next());
+            if a != b {
+                let show = |s: Option<&str>| s.map_or("（文件到这里已经结束）".to_string(), |s| format!("`{s}`"));
+                problems.push(format!("整理的结果从第 {line} 行起和期望不同"));
+                problems.push(format!("  期望：{}", show(b)));
+                problems.push(format!("  实际：{}", show(a)));
+                break;
+            }
+            line += 1;
+        }
+    }
+    match x_fmt::format(&out) {
+        Ok(again) if again == out => {}
+        Ok(_) => problems.push("把结果再整理一次，又有变化".into()),
+        Err(_) => problems.push("整理的结果自己整理不了".into()),
+    }
+    if problems.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(problems)
+    }
+}
+
 fn run_xir_case(h: &Header, src: &str) -> Outcome {
     if let Some(s) = h.stage.as_deref().filter(|s| *s != "xir") {
         return Outcome::Fail(vec![format!("用例头格式错误：.xir 用例的阶段只能是 `xir`，这里是 `{s}`")]);
@@ -322,6 +380,9 @@ fn run_pack_case(dir: &Path) -> Outcome {
         Ok(s) => s,
         Err(o) => return o,
     };
+    if stage == "fmt" {
+        return Outcome::Fail(vec!["用例头格式错误：阶段 `fmt` 只用于单文件用例".into()]);
+    }
     let mut actual: HashMap<PathBuf, Vec<Diag>> = HashMap::new();
     let mut problems = Vec::new();
     if stage == "lower" {

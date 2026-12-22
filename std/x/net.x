@@ -102,7 +102,13 @@ pub const default_timeout: Duration = 30s
 /// GET 请求。
 /// url: 完整的地址
 pub fn Request.get(url: String) -> Request {
-    return Request { method: Method.get, url: url, headers: [], body: "".bytes(), timeout: default_timeout }
+    return Request {
+        method: Method.get,
+        url: url,
+        headers: [],
+        body: "".bytes(),
+        timeout: default_timeout,
+    }
 }
 
 /// POST 请求，正文是文本。

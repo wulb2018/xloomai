@@ -11,6 +11,16 @@ fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
     Expr { kind: ExprKind::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs) }, pos }
 }
 
+/// `within` 的预算之后遇到逗号，逗号后面是 `a`、`b`：预算是否到此为止，逗号属于外面的参数表、列表或记录。
+/// 后面是具名参数（`f(a: pay g() within 1s, b: 2)`），或者是末尾逗号，都算到此为止。
+pub fn within_ends(a: &Tok, b: &Tok) -> bool {
+    match a {
+        Tok::Ident(_) => *b == Tok::P(P::Colon),
+        Tok::P(P::RParen | P::RBracket | P::RBrace) | Tok::NL => true,
+        _ => false,
+    }
+}
+
 impl Parser {
     pub(crate) fn expr(&mut self) -> PResult<Expr> {
         self.logic()
@@ -142,9 +152,7 @@ impl Parser {
                 if self.eat_kw(Kw::Within) {
                     loop {
                         within.push(self.expr()?);
-                        // `f(a: pay g() within 1s, b: 2)`：逗号后面是具名参数时，预算到此为止。
-                        let named_next = matches!(self.peek_n(1), Tok::Ident(_)) && *self.peek_n(2) == Tok::P(P::Colon);
-                        if self.at_p(P::Comma) && !named_next {
+                        if self.at_p(P::Comma) && !within_ends(self.peek_n(1), self.peek_n(2)) {
                             self.bump();
                             continue;
                         }
