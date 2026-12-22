@@ -1,5 +1,5 @@
 //! C1 测试共用：从 XIR 文本生成镜像、映射描述符、织入。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -174,7 +174,7 @@ pub fn assert_active(rt: &Runtime, id: x_runtime::StrandId) {
 }
 
 pub fn xir_build_bin() -> PathBuf {
-    let name = "xir-build.exe";
+    let name = format!("xir-build{}", std::env::consts::EXE_SUFFIX);
     if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
         PathBuf::from(dir).join("debug").join(name)
     } else {

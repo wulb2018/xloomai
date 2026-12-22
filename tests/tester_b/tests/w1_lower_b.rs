@@ -13,7 +13,7 @@ fn workspace_root() -> PathBuf {
 
 fn bin_path(name: &str) -> PathBuf {
     let exe = if cfg!(windows) {
-        format!("{name}.exe")
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
     } else {
         name.to_string()
     };
@@ -129,7 +129,7 @@ strand HoldExits @1 {
 
 // --- V13: 默认 0.2(v6) 与 --xir 0.1(v5) 端到端撤销与草稿工具结果一致 ---
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn v13_default_v02_and_v01_end_to_end_undo_act_trial_and_waiting_draft() {
     let x = bin_path("x");

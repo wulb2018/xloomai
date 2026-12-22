@@ -1,5 +1,5 @@
 //! E1 宿主 B1–B5：从 counting.x 构建镜像，再用 xhost 织入、调用、换线和拆出。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 mod common;
 

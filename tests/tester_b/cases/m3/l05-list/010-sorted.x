@@ -1,6 +1,6 @@
-// case: List.sorted 还不支持降级
+// case: List.sorted 降级成功
 // stage: lower
-// expect: error X1101 @ 6
+// expect: ok
 fn f() -> List[I64] {
     const xs: List[I64] = [2, 1]
     return xs.sorted()

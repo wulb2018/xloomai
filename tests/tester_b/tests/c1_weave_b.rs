@@ -1,5 +1,5 @@
 //! C1 B3：织入、让出与恢复、依赖、断线隔离。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 mod common;
 

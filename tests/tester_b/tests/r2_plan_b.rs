@@ -1,5 +1,5 @@
 //! R2 B4–B8 Windows 运行时测试：after quiet、Context::together 动态 limit 与 Branch::fail、Provider::call/call_in 取消、run_until 唤醒与提供方挂起退役。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

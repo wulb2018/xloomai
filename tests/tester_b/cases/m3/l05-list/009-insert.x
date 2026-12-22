@@ -1,6 +1,6 @@
-// case: List.insert 还不支持降级
+// case: List.insert 降级成功
 // stage: lower
-// expect: error X1101 @ 6
+// expect: ok
 fn f() {
     var xs: List[I64] = [1]
     xs.insert(index: 0, item: 2)
