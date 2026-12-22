@@ -12,6 +12,9 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
 按出现顺序织入可信的 Windows x64 镜像，编号从 1 开始。操作可以和镜像交错。
   --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
   --listen 原地址=地址     重新指定镜像的监听地址
+  --rpc-export 编号.give=地址  导出 remote 接口，配合 --serve-ms
+  --rpc-connect 编号.need=地址  为该依赖安装代理
+  --rpc-loopback          仅用于本机回环调试，放在镜像前；默认使用 TLS
   --serve-ms 毫秒         启动监听并服务一段时间，随后继续处理命令
   --virtual-time          用独立的虚拟时钟运行 v6 镜像，禁止访问外部膜
   --tools                 列出当前 ABI v5/v6 工具
@@ -27,12 +30,14 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
 
 #[derive(Default)]
 struct Config {
+    loopback: bool,
     wait: Duration,
     virtual_time: bool,
     allow: Vec<String>,
     bind: std::collections::BTreeMap<String, String>,
 }
 enum Action {
+    Rpc(bool, usize, String, std::net::SocketAddr),
     Serve(Duration),
     Weave(PathBuf),
     Tools,
@@ -73,6 +78,24 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 .ok_or_else(|| format!("无效或已拆出的线编号 {s}"))
         };
         let action = match arg.to_str() {
+            Some("--rpc-loopback") if actions.is_empty() => {
+                config.loopback = true;
+                continue;
+            }
+            Some(flag @ ("--rpc-export" | "--rpc-connect")) => {
+                let raw = next()?;
+                let (target, addr) = raw
+                    .to_str()
+                    .and_then(|s| s.split_once('='))
+                    .ok_or("需要 编号.键=地址")?;
+                let (slot, key) = target.split_once('.').ok_or("需要 编号.键")?;
+                Action::Rpc(
+                    flag == "--rpc-export",
+                    index(slot)?,
+                    key.to_owned(),
+                    addr.parse().map_err(|_| "RPC 地址应为 IP:端口")?,
+                )
+            }
             Some("--virtual-time") if actions.is_empty() && !config.virtual_time => {
                 config.virtual_time = true;
                 continue;
@@ -226,6 +249,17 @@ fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i6
 }
 
 fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
+    let read_env = |key: &str| -> Result<Vec<u8>, String> {
+        let file = env::var_os(key).ok_or_else(|| format!("请用 {key} 指定文件"))?;
+        std::fs::read(file).map_err(|e| format!("读取 {key} 失败，{e}"))
+    };
+    let token = || -> Result<[u8; 32], String> {
+        read_env("X_RPC_TOKEN_FILE")?
+            .try_into()
+            .map_err(|_| "RPC 令牌需要 32 个原始字节".into())
+    };
+    let mut servers = Vec::new();
+    let mut connected = false;
     let wait = config.wait;
     let mut rt = if config.virtual_time {
         Runtime::for_test()?
@@ -269,11 +303,52 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     let result = (|| {
         for action in actions {
             match action {
+                Action::Rpc(export, i, key, addr) => {
+                    let id = slots[i].as_ref().unwrap().1;
+                    if export {
+                        let security = if config.loopback {
+                            x_runtime::ServerSecurity::Loopback
+                        } else {
+                            x_runtime::ServerSecurity::tls(
+                                &read_env("X_RPC_P12_FILE")?,
+                                &env::var("X_RPC_P12_PASSWORD").unwrap_or_default(),
+                                token()?,
+                            )?
+                        };
+                        let listener = rt.export_remote(id, &key, addr, security)?;
+                        writeln!(io::stderr(), "RPC {key} {}", listener.addr)
+                            .map_err(|e| e.to_string())?;
+                        servers.push(listener);
+                    } else {
+                        let security = if config.loopback {
+                            x_runtime::ClientSecurity::Loopback
+                        } else {
+                            let ca = env::var_os("X_RPC_CA_FILE")
+                                .map(|_| read_env("X_RPC_CA_FILE"))
+                                .transpose()?;
+                            x_runtime::ClientSecurity::tls(
+                                env::var("X_RPC_SERVER_NAME")
+                                    .map_err(|_| "需要 X_RPC_SERVER_NAME")?,
+                                ca.as_deref(),
+                                token()?,
+                            )?
+                        };
+                        rt.connect_remote(id, &key, addr, security)?;
+                        connected = true;
+                    }
+                }
                 Action::Serve(duration) => {
                     if !rt.run_until(wait, |r| !r.has_pending()) {
                         return Err("启动监听前等待超时".into());
                     }
-                    rt.start_http(&config.bind)?;
+                    if (servers.is_empty() && !connected)
+                        || !config.bind.is_empty()
+                        || slots.iter().flatten().any(|(_, id)| {
+                            rt.image_info(*id).is_some_and(|m| !m.listens.is_empty())
+                        })
+                    {
+                        rt.start_http(&config.bind)?;
+                    }
                     let end = std::time::Instant::now() + duration;
                     while std::time::Instant::now() < end {
                         rt.settle();

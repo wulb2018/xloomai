@@ -217,6 +217,10 @@ xhost target/utf8/utf8.Reader.xs --call-json '1.decode={"body":"5L2g5aW9"}' --ca
 - `xhost --listen :8080=127.0.0.1:18080 Api.xs --serve-ms 60000` 启动镜像已声明的监听，服务一分钟后继续处理余下的命令。未指定覆盖时使用镜像声明的地址。嵌入式宿主在激活后调用 `Arc<Runtime>::start_http`，传入地址覆盖表。启动后同址换线保留 HTTP/1.1 连接，拆出时关闭监听。换到新地址时需再启动相应监听。
 - Tokio 驱动网络事件，X 调用仍走原有激活队列。每地址最多同时接纳 1024 个请求，满时回 503。第一版入站正文上限 16 MiB，超出时回 413，出站回答正文上限 16 MiB。
 
+## N2 远程接口
+
+部署示例、TLS 配置、握手、限额及换线规则见 [传输协议](remote/README.md)。v6 镜像沿用类型表字段，附带标为 remote 的接口声明，不改变本机接口 ABI。宿主按本端类型表逐项读写，解码后的数据由本次调用的临时主人持有。远程代理由宿主安装，不加载本机镜像，拆出时的 Removed.unmapped 为 None。
+
 ## T4 单元测试宿主
 
 构建 `cargo build -p x -p xtest`，然后运行 `target/debug/x test spec/examples/geometry --json`。x 和 xtest 放在同一目录。每个测试运行一个子进程，父进程负责真实超时。xtest 只加载受信任的编译器产物，离线策略约束 X 宿主能力，不隔离任意机器码。

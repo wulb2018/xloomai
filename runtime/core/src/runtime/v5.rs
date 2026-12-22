@@ -13,6 +13,7 @@ mod metadata;
 pub(super) mod net;
 mod operations;
 mod ports;
+pub(crate) mod remote;
 pub mod testing;
 mod tools;
 use memory::{copy_out, text, Heap};

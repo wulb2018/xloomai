@@ -52,7 +52,19 @@ impl Runtime {
         queue: Arc<CallQueue>,
         entry: usize,
         this: usize,
+        output: ToolOutput,
+    ) -> Result<scheduler::Job<Result<ToolOutput, String>>, String> {
+        self.start_cancellable(vm, queue, entry, this, output, Stop::default())
+    }
+
+    pub(super) fn start_cancellable(
+        &self,
+        vm: Vm,
+        queue: Arc<CallQueue>,
+        entry: usize,
+        this: usize,
         mut output: ToolOutput,
+        stop: Stop,
     ) -> Result<scheduler::Job<Result<ToolOutput, String>>, String> {
         let active = queue.activate().map_err(|_| "工具已停用")?;
         let wake = self.wakeups.clone();
@@ -60,7 +72,7 @@ impl Runtime {
         Ok(self.clock.spawn(async move {
             let mut call = Call::new(vm.clone());
             call.temp = output._temp.clone();
-            let stop = call.stop.clone();
+            call.stop = stop.clone();
             let mut chain = Chain::enter(queue, vm.spec.info.stateless, &stop).await?;
             let args = Args::Entry(
                 this,

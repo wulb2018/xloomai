@@ -26,6 +26,8 @@ pub struct ImageInfo {
 
 #[derive(Default)]
 pub(crate) struct Metadata {
+    pub(in crate::runtime) proxy: Option<remote::Proxy>,
+    pub(super) remotes: HashMap<String, Arc<remote::Contract>>,
     pub(crate) info: ImageInfo,
     pub(super) test: Option<testing::Program>,
     pub(super) keeps: Vec<keep::Field>,
@@ -433,6 +435,7 @@ impl Runtime {
                 return Err("缺少 v6 特性表".into());
             }
             net::validate(h, &m)?;
+            remote::prepare(h, &mut m)?;
             if self.clock.is_virtual() {
                 for n in h
                     .needs

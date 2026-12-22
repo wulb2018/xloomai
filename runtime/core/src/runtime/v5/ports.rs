@@ -70,23 +70,16 @@ impl Call<'_> {
             {
                 return Err("未声明的 act 或错误的调用种类".into());
             }
-            let bound = f
-                .committed
-                .as_ref()
-                .and_then(|c| c.get(key))
-                .copied()
-                .or_else(|| {
-                    f.bindings.iter().find_map(|(&i, ids)| {
-                        f.plan.during[i]
-                            .path
-                            .iter()
-                            .position(|k| k == key)
-                            .map(|j| ids[j])
-                    })
-                });
+            let bound = Self::bound(f, key);
             let Some(id) = bound else { return Ok(None) };
             let provider = &st.strands[&id];
-            if provider.faulted.is_some() {
+            if provider.faulted.is_some()
+                || provider
+                    .plan
+                    .native
+                    .as_ref()
+                    .is_some_and(|m| m.proxy.is_some())
+            {
                 return Ok(None);
             }
             let Some(table) = provider.native.as_ref().and_then(|v| v.ports.get(key)) else {
@@ -116,6 +109,22 @@ impl Call<'_> {
         }))
     }
 
+    pub(super) fn bound(f: &Strand, key: &str) -> Option<StrandId> {
+        f.committed
+            .as_ref()
+            .and_then(|c| c.get(key))
+            .copied()
+            .or_else(|| {
+                f.bindings.iter().find_map(|(&i, ids)| {
+                    f.plan.during[i]
+                        .path
+                        .iter()
+                        .position(|k| k == key)
+                        .map(|j| ids[j])
+                })
+            })
+    }
+
     pub(super) fn cross(
         &mut self,
         port: usize,
@@ -124,6 +133,16 @@ impl Call<'_> {
         ret: usize,
         act: bool,
     ) -> Result<u64, String> {
+        if let Some(remote) = self.remote_target(port) {
+            if act {
+                return Err("远程接口不支持 act".into());
+            }
+            return self
+                .vm
+                .clock
+                .clone()
+                .block_on(self.remote_call(remote, member, args, ret));
+        }
         let Some(target) = self.target(port, member, act)? else {
             return Ok(1);
         };
@@ -184,6 +203,12 @@ impl Call<'_> {
     ) -> Result<u64, String> {
         if self.builtin_http(port) {
             return self.http(member, args, ret, act).await;
+        }
+        if let Some(remote) = self.remote_target(port) {
+            if act {
+                return Err("远程接口不支持 act".into());
+            }
+            return self.remote_call(remote, member, args, ret).await;
         }
         let Some(target) = self.target(port, member, act)? else {
             return Ok(1);

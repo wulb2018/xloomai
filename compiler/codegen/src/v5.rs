@@ -181,6 +181,7 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
         name: u.name.clone(),
         library: true,
         types: u.types.clone(),
+        ifaces: u.ifaces.iter().filter(|i| i.remote).cloned().collect(),
         ..Default::default()
     });
     Ok(Extension {

@@ -42,4 +42,6 @@ pub fn private_bytes() -> usize {
     win::private_bytes()
 }
 
+pub use runtime::v5::remote::RemoteServer;
 pub use runtime::v5::testing::{TestCodec, TestReport};
+pub use x_remote::{ClientSecurity, ServerSecurity};

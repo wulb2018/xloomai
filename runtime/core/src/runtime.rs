@@ -164,6 +164,7 @@ struct Give {
 }
 
 struct Strand {
+    exports: v5::remote::Exports,
     keeps: v5::keep::Handoff,
     native: Option<v5::Instance>,
     plan: Arc<Plan>,
@@ -231,6 +232,7 @@ impl Txn {
 
 /// 描述符与所属的镜像一起移动。预检、安装和回滚复用同一次读取的表和 Plan。
 struct Prepared {
+    exports: v5::remote::Exports,
     keeps: v5::keep::Handoff,
     lib: Image,
     desc: *const StrandDesc,
@@ -490,6 +492,9 @@ impl Inner {
                                 g.key
                             ));
                         }
+                        if let Some(proxy) = a.plan.native.as_ref().and_then(|m| m.proxy.as_ref()) {
+                            proxy.check(b.plan, &n.iface)?;
+                        }
                         iface::accepts(&g.iface, &n.iface).map_err(|e| {
                             format!(
                                 "线 {} 依赖的 `{}` 与提供方 {} 的接口不兼容：{e}",
@@ -702,6 +707,7 @@ impl Runtime {
         let header = unsafe { read_header(&lib, desc)? };
         let plan = self.prepare_v5(&lib, desc, &header, plan, Some(src))?;
         Ok(Prepared {
+            exports: Default::default(),
             keeps: Default::default(),
             lib,
             desc,
@@ -713,18 +719,34 @@ impl Runtime {
     // 整批通过装配检查后，安装本身不再读取镜像、执行入口或打开共享区。
     fn install(inner: &mut Inner, prepared: Prepared) -> StrandId {
         let Prepared {
+            exports,
             keeps,
             lib,
             desc,
             header,
             plan,
         } = prepared;
+        Self::install_node(inner, header, plan, Some((lib, desc, keeps)), exports)
+    }
+
+    fn install_node(
+        inner: &mut Inner,
+        header: Header,
+        plan: Arc<Plan>,
+        image: Option<(Image, *const StrandDesc, v5::keep::Handoff)>,
+        exports: v5::remote::Exports,
+    ) -> StrandId {
+        let (lib, desc, keeps) = match image {
+            Some((lib, desc, keeps)) => (Some(lib), desc, keeps),
+            None => (None, std::ptr::null(), Default::default()),
+        };
         let Header { name, needs, gives } = header;
         let id = inner.next_id;
         inner.next_id += 1;
         inner.strands.insert(
             id,
             Strand {
+                exports,
                 keeps,
                 native: None,
                 plan,
@@ -733,7 +755,7 @@ impl Runtime {
                 quiet: BTreeMap::new(),
                 memory: Arc::default(),
                 name: name.clone(),
-                lib: Some(lib),
+                lib,
                 desc,
                 needs,
                 gives,
@@ -811,15 +833,21 @@ impl Runtime {
         let mut staged = Vec::with_capacity(changes.len());
         let mut removed = HashSet::new();
         for change in changes {
-            let old = match change {
-                Change::Replace(id, _) | Change::ReplaceWith(id, _, _) | Change::Retire(id) => {
-                    if !self.st().strands.contains_key(id) || !removed.insert(*id) {
-                        return Err(format!("线 {id} 不存在或在事务里出现了两次"));
+            let old =
+                match change {
+                    Change::Replace(id, _) | Change::ReplaceWith(id, _, _) | Change::Retire(id) => {
+                        if self.st().strands.get(id).is_some_and(|s| {
+                            s.plan.native.as_ref().is_some_and(|m| m.proxy.is_some())
+                        }) {
+                            return Err("远程代理不参与镜像事务，请用 unweave 拆出".into());
+                        }
+                        if !self.st().strands.contains_key(id) || !removed.insert(*id) {
+                            return Err(format!("线 {id} 不存在或在事务里出现了两次"));
+                        }
+                        Some(*id)
                     }
-                    Some(*id)
-                }
-                _ => None,
-            };
+                    _ => None,
+                };
             let new = match change {
                 Change::Insert(src) | Change::Replace(_, src) => {
                     Some(self.prepare_image(src, Arc::default())?)
@@ -860,6 +888,7 @@ impl Runtime {
                     fallbacks.insert(
                         id,
                         Prepared {
+                            exports: f.exports.clone(),
                             keeps: f.keeps.clone(),
                             lib,
                             desc: f.desc,
@@ -891,6 +920,7 @@ impl Runtime {
                 for item in staged {
                     if let Some(mut new) = item.new {
                         if let Some(old) = item.old.and_then(|id| fallbacks.get(&id)) {
+                            new.exports = old.exports.clone();
                             if new.plan.native.as_ref().is_some_and(|m| m.has_keeps()) {
                                 new.keeps = old.keeps.fork();
                             }
@@ -1031,6 +1061,9 @@ impl Runtime {
                     let name = inner.name(id);
                     let f = inner.strands.get_mut(&id).unwrap();
                     f.calls.close();
+                    if let Some(proxy) = f.plan.native.as_ref().and_then(|m| m.proxy.as_ref()) {
+                        proxy.close();
+                    }
                     f.state = State::Unloading;
                     inner.events.push(Event::Leave { id, name });
                 }
@@ -1088,6 +1121,12 @@ impl Runtime {
                             id,
                             name: f.name,
                             unmapped: Some(lib.close()),
+                        });
+                    } else if f.plan.native.as_ref().is_some_and(|m| m.proxy.is_some()) {
+                        inner.events.push(Event::Removed {
+                            id,
+                            name: f.name,
+                            unmapped: None,
                         });
                     }
                 }
@@ -1172,6 +1211,20 @@ impl Runtime {
         f.table.clear();
         f.pending = false;
         f.token = wake::token(self.runtime_no, seq);
+        // 代理只发布键，不向调用方暴露本机函数指针或分配激活帧。
+        if f.plan.native.as_ref().is_some_and(|m| m.proxy.is_some()) {
+            f.table.insert(f.gives[0].key.clone(), std::ptr::null());
+            f.state = State::Active;
+            f.calls.publish();
+            f.token = 0;
+            let name = f.name.clone();
+            inner.events.push(Event::Begin {
+                id,
+                name: name.clone(),
+            });
+            inner.events.push(Event::Activated { id, name });
+            return;
+        }
         if let Some(spec) = &f.plan.native {
             match v5::Instance::new(spec, live.clone()) {
                 Ok(native) => f.native = Some(native),
@@ -1322,6 +1375,7 @@ impl Runtime {
                 let f = inner.strands.get_mut(&id).unwrap();
                 f.state = State::Active;
                 f.calls.publish();
+                f.exports.publish(id, &f.plan, &f.gives);
                 f.token = 0;
                 inner.events.push(Event::Activated { id, name });
             }

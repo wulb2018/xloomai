@@ -1,0 +1,12 @@
+[package]
+name = "x_remote"
+version.workspace = true
+edition.workspace = true
+description = "N2 跨机器接口握手、连接和调用多路复用"
+
+[dependencies]
+x_abi = { path = "../abi" }
+x_xir = { path = "../../compiler/xir" }
+tokio = { version = "1", features = ["net", "io-util", "rt", "sync", "time", "macros"] }
+tokio-native-tls = "0.3"
+subtle = "2"

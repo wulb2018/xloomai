@@ -18,7 +18,7 @@ type Reply = hyper::Response<Full<Bytes>>;
 #[derive(Default)]
 pub(in crate::runtime) struct Gateway {
     listeners: Mutex<BTreeMap<String, JoinHandle<()>>>,
-    route: RwLock<()>,
+    pub(in crate::runtime) route: RwLock<()>,
 }
 impl Gateway {
     pub(in crate::runtime) fn drain(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {

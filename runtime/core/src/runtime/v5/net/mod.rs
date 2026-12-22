@@ -115,7 +115,7 @@ impl Call<'_> {
     }
 }
 
-fn io() -> &'static tokio::runtime::Runtime {
+pub(super) fn io() -> &'static tokio::runtime::Runtime {
     static IO: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     IO.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
