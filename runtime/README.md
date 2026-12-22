@@ -9,6 +9,7 @@
 | [x_runtime](core/src/lib.rs) | 宿主侧的加载、生命周期、事务、工具目录、草稿与许可 |
 | [x_execution](execution/src/lib.rs) | 跨平台调用队列、并行分支、效应账本、预算、分层字段和逐值回收 |
 | [x_agent](agent/src/lib.rs) | 校验工具说明，按 XIR 布局编解码 JSON，封存草稿并签发一次性许可 |
+| [x_keys](keys/src/lib.rs) | 存取由宿主保管的 key，IDE 和 xhost 共用 |
 | [xhost](host/src/main.rs) | 织入镜像、调用整数和 JSON 工具、事务式换线和拆出，输出生命周期事件 |
 
 ## 在正式仓库根目录运行
@@ -205,6 +206,24 @@ target/debug/xhost --allow-reweave target/upgrade/next target/upgrade/next/upgra
 - **编号。** 换上新版本和退回旧版本都会得到新编号。`Runtime::current` 接受用过的任何一个编号。Agent 宿主换线后要用新编号重新执行 `Tools::bind`。xhost 的编号不变。
 - **结果。** 事件 `Rewoven` 给出旧编号、现编号和失败原因，`error` 为空表示已换成。新版本挂起时要等它激活完才有结果。退回的旧版本从织入体开始就能用 `upgrade.last_failure()` 读到原因，直到下一次登记生效或者线拆出。
 - **绑定。** 和 `Change::Replace` 一样，新版本按自己声明的膜和依赖装配，不沿用 `weave_with` 的 Plan。
+
+## I2 由宿主保管的 key
+
+应用要用大模型的 key，但不能看到内容。方案见 [host-keys.md](../../design/host-keys.md)。**现在完成的是存取**，发请求时由宿主填进去的部分还没做，等 XIR 的 `key` 行。
+
+```powershell
+xhost key set model --to api.example.com
+xhost key list
+xhost key remove model
+```
+
+- `set` 从键盘读，不回显；标准输入是管道时读第一行。写在命令行里的 key 不接受。同名的直接换掉。
+- 每个 key 绑定一个确定的地址，不能用 `*`，没写端口时是 443。
+- **Windows** 存进凭据管理器的“普通凭据”，条目名是 `xloom/model`，用户名一栏是绑定的地址。只留在这台电脑上，不随账户漫游。在系统界面里手工改也可以。
+- **Linux** 存进 `~/.config/xloom/keys`（设置了 `XDG_CONFIG_HOME` 时用它），不加密。文件要是 600，目录不能让别人写，主人要是当前用户，不是符号链接，否则拒绝使用。
+- 内容只收可见的 ASCII 字符，最长 1280 个。
+- 嵌入式宿主用 `x_keys::Keys`。读出来的 `Secret` 打印时显示 `***`，丢弃时清零。
+- 测试用 `--group 别的组名` 或 `Keys::open("别的组名")`，不要动默认的 `xloom` 组，那里可能有用户真正的 key。
 
 ## I2 主控线替换别的线
 

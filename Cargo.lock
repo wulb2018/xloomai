@@ -1450,6 +1450,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_keys"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "x_xir",
+ "zeroize",
+]
+
+[[package]]
 name = "x_link"
 version = "0.1.0"
 dependencies = [
@@ -1562,7 +1571,9 @@ dependencies = [
 name = "xhost"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "x_agent",
+ "x_keys",
  "x_runtime",
 ]
 

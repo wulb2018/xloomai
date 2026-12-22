@@ -1,4 +1,5 @@
 //! 一次性宿主。按命令行顺序操作可信镜像，退出前统一拆出。
+mod keys;
 use std::collections::VecDeque;
 use std::env;
 use std::ffi::OsString;
@@ -11,6 +12,7 @@ use x_agent::{Notice, Resident, Response, Tools};
 use x_runtime::{Approval, Event, Runtime, State, StrandId};
 
 const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
+      xhost key ...           存、列出、删除由宿主保管的 key，见 xhost key --help
 按出现顺序织入可信的 x64 镜像，编号从 1 开始。操作可以和镜像交错。
   --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
   --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
@@ -251,6 +253,24 @@ fn main() -> ExitCode {
     if matches!(args.peek().and_then(|a| a.to_str()), Some("-h" | "--help")) {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    if args.next_if(|a| a == "key").is_some() {
+        let args: Vec<_> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+        if matches!(args[..], [ref a] if a == "-h" || a == "--help") {
+            println!("{}", keys::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        return match keys::run(args.into_iter()) {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            Some(Err(e)) => {
+                eprintln!("xhost：{e}");
+                ExitCode::FAILURE
+            }
+            None => {
+                eprintln!("{}", keys::USAGE);
+                ExitCode::from(2)
+            }
+        };
     }
     let (config, actions) = match parse(args) {
         Ok(a) => a,

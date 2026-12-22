@@ -1,0 +1,12 @@
+[package]
+name = "x_keys"
+version.workspace = true
+edition.workspace = true
+description = "由宿主保管的 key：存进系统的凭据管理器，或者只有本人能读的文件"
+
+[dependencies]
+x_xir = { path = "../../compiler/xir" }
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
