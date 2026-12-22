@@ -240,7 +240,7 @@ ItemBody  = Strand | Interface | Record | Choice | Distinct | Membrane | Fn | Ac
 ```
 
 - `use` 只能写在文件开头，写在声明之后报 `X0022`。
-- 线不能加 `pub`（报 `X0023`），因为线是通过 `need` / `give` 被使用的，不是通过 `use`。
+- 线不能加 `pub`（报 `X0023`），因为线是通过 `need` / `give` 被使用的，不是通过 `use`。测试文件里可以直接写别的模块的线（`weave counter.Counter`，[testing.md](testing.md) 3.1），别的文件里写报 `X0171`。
 - `use` 不允许通配，`use a.*` 写不出来，因为 `*` 不能出现在模块路径里。
 
 ### 5.2　版本号
@@ -415,7 +415,7 @@ test "圆的面积" {
 
 - `test` 只能写在测试文件（文件名以 `_test.x` 结尾，2.1）的顶层。写在普通文件里，或者写在线里，报 `X0026`。
 - 说明是一个不含插值的非空字符串，可以用中文。`test` 前面不能加 `pub`。
-- 测试体里用 `expect` 检查条件（6.2），用 `weave 线名` 织入线、得到句柄（[testing.md](testing.md) 3.1）。`weave 线名` 只能写在 `test` 块里，写在别处报 `X0030`。
+- 测试体里用 `expect` 检查条件（6.2），用 `weave 线名` 织入线、得到句柄，后面可以写 `as 键名` 给它的 `give` 换个名字（[testing.md](testing.md) 3.1）。`weave 线名` 只能写在 `test` 块里，写在别处报 `X0030`。
 - 测试文件里也可以写记录、函数等普通声明，供测试使用。
 
 ---
@@ -533,7 +533,7 @@ Primary  = INT | FLOAT | QTY | STR | CHAR | MSTR | "true" | "false" | "self"
          | Match
          | Together
          | Replace
-         | "weave" TypePath
+         | "weave" TypePath [ "as" IDENT ]
 RecordLit = TypePath "{" [ FieldInit { "," FieldInit } [ "," ] ] "}"
 FieldInit = IDENT ":" Expr
 Lambda   = "|" [ IDENT { "," IDENT } ] "|" Expr

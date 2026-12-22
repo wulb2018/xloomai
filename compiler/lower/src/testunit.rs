@@ -10,7 +10,7 @@ use x_sema::check::Signature;
 use x_sema::load::FileId;
 use x_sema::ty::{Ty, TypeId};
 use x_sema::typed::{key, Ref};
-use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, ItemKind, MemberKind, StrSeg, UnOp};
+use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, Ident, ItemKind, MemberKind, StrSeg, UnOp};
 use x_xir::{Host, KeyRef, MType, Op, Term, Value};
 
 use crate::body::{Fl, Val, V};
@@ -139,15 +139,16 @@ impl Fl<'_, '_, '_, '_> {
         Some(self.unsupported(e.pos, &format!("{what}只能写在测试里（testing.md 第 3 节）"), ty))
     }
 
-    /// `weave 线`：`host.weave`，结果是句柄。
-    pub fn weave_expr(&mut self, e: &Expr, ty: &Ty) -> V {
+    /// `weave 线 [as 键]`：`host.weave`，结果是句柄。
+    pub fn weave_expr(&mut self, e: &Expr, key: Option<&Ident>, ty: &Ty) -> V {
         if let Some(v) = self.not_test(e, "`weave`", ty) {
             return v;
         }
         let Ty::Handle(id) = ty else { return self.dummy(ty) };
         let target = self.cx.target(id);
         let out = self.b.slot(8, 8);
-        self.test_wait(|cell| Host::TestWeave { target, out, cell });
+        let key = key.map(|k| k.name.clone());
+        self.test_wait(|cell| Host::TestWeave { target, key, out, cell });
         let h = self.b.load(MType::I64, out, 0);
         V::fresh(Val::S(h))
     }
@@ -490,6 +491,9 @@ pub fn text(e: &Expr) -> String {
         ExprKind::Fire { action, .. } => format!("fire {} compensate …", text(action)),
         ExprKind::WaitField { field, old, .. } => format!("wait {} != {}", text(field), text(old)),
         ExprKind::Together(_) | ExprKind::TogetherFor { .. } => "together { … }".into(),
-        ExprKind::Weave(path) => format!("weave {}", path.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(".")),
+        ExprKind::Weave { strand, key } => {
+            let strand = strand.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(".");
+            format!("weave {strand}{}", key.iter().map(|k| format!(" as {}", k.name)).collect::<String>())
+        }
     }
 }

@@ -25,7 +25,7 @@ pub mod tools;
 pub mod strand;
 pub mod testunit;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use x_sema::check::{Ctx, Query};
 use x_sema::load::FileId;
@@ -245,6 +245,25 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
             start(&mut cx);
             testunit::lower_tests(&mut cx, &tests);
             finish(cx, &mut out);
+        }
+    }
+    // 测试织入的、上面没有编译的线：标准库里现成的假的提供方（testing.md 4.1）。用到哪根才编译哪根。
+    let woven: BTreeSet<&str> = out.units.iter().flat_map(|u| &u.targets).map(|t| t.strand.as_str()).collect();
+    let missing: BTreeSet<String> = woven.into_iter().filter(|s| !out.units.iter().any(|u| u.name == *s)).map(String::from).collect();
+    for (f, file) in w.files.iter().enumerate() {
+        if missing.is_empty() || file.test || p.tables.get(file.module).is_none_or(|t| t.is_none()) {
+            continue;
+        }
+        let Some(ast) = &file.ast else { continue };
+        for item in &ast.items {
+            let ItemKind::Strand(s) = &item.kind else { continue };
+            let full = format!("{}.{}", crate::layout::sym(&w.modules[file.module].name), s.name.name);
+            if missing.contains(&full) {
+                let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &full, false);
+                start(&mut cx);
+                strand::lower_strand(&mut cx, f, s);
+                finish(cx, &mut out);
+            }
         }
     }
     out

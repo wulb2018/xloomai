@@ -44,6 +44,10 @@ pub fn describe_built(p: &Program) -> Vec<StrandTools> {
 pub fn describe_tested(p: &Program) -> Vec<StrandTools> {
     let mut files = p.selected.clone();
     files.extend(crate::dep_files(p));
+    // 标准库里现成的假的提供方。
+    if let Some(&m) = p.world.std_mods.get("testing") {
+        files.extend(&p.world.modules[m].files);
+    }
     describe_files(p, &files, true)
 }
 

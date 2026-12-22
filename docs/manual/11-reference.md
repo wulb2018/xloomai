@@ -96,7 +96,7 @@
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout` |
-| `std.testing` | `call_json` `remove` |
+| `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` |
 | `std.upgrade` | `Refused` `last_failure` |
 | `std.project` | `Project` `Change` `has_errors` |
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |

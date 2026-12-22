@@ -132,6 +132,41 @@ test "价格超出范围时不执行" {
 
 **测线。** `weave 线名` 织入一根线，得到它的句柄，再用 `句柄.工具(...)` 调用工具。它需要的接口，由测试里的**假线**提供，所以要先织入假线，再织入被测的线。假线就是一根普通的线，也可以有自己的工具，用来布置场景、查看收到了什么。
 
+文件夹、程序、网络的假线不用自己写，标准库里有：`testing.FakeFolder`、`testing.FakeProgram`、`testing.FakeHttp`。例如一根读说明的线：
+
+```pack notes/x.pack
+pack notes @0.1.0
+```
+
+```x notes/notes.x
+use std.fs
+
+/// 笔记。
+strand Notes @1 {
+    need folder: fs.Folder@1
+
+    /// 说明有几个字节。
+    tool size() -> Result[I64, fs.FsErr] {
+        return ok(folder.read_text("说明.txt")?.len())
+    }
+}
+```
+
+```x notes/notes_test.x
+use std.fs
+use std.testing
+
+test "有说明，没有说明" {
+    const f = weave testing.FakeFolder
+    const n = weave Notes
+    expect n.size() == err(fs.FsErr.missing("说明.txt"))
+    f.put(path: "说明.txt", body: "abc")
+    expect n.size() == ok(3)
+}
+```
+
+`Notes` 看到的就是这个假文件夹。它写过的内容，用 `f.content("说明.txt")` 看。
+
 **像大模型那样调用。** `testing.call_json` 用 JSON 传参数，会先检查范围。用它测“不合规定的参数会被拒绝”。
 
 ## 时间

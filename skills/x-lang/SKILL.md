@@ -405,7 +405,7 @@ strand Wallet @1 {
 | `act` | 可撤销的操作：`forward` 做，`backward` 撤 |
 
 - **必须写 `///`** 的：`strand`、`interface`、`give`、`tool`、`membrane`、所有 `pub` 声明（X0901）。参数的说明写成 `/// 参数名: 说明`。
-- **存进字段要写 `copy(...)`**（X0710）：把字符串、列表、表或含有它们的记录存进 `var`、`keep` 时用，例如 `set name = copy(input)`、`items.push(copy(item))`。数字、布尔不用。
+- **存进字段要写 `copy(...)`**（X0710）：把字符串、列表、表或含有它们的记录存进 `var`、`keep` 时用，例如 `set name = copy(input)`、`items.push(copy(item))`。数字、布尔、`none` 不用。
 - 线不能加 `pub`，也不能把依赖当作值传来传去（X0453），只能写 `依赖.成员(...)`。
 - 线里没有构造参数。要配置，就用工具来设置，或者写成常量。
 
