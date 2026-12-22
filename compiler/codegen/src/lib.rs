@@ -14,7 +14,10 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use x_xir::{self as x, MType};
 
 pub fn read_unit(text: &str) -> Result<x::Unit> {
@@ -87,6 +90,8 @@ fn signature(module: &ObjectModule, args: &[MType], rets: &[MType]) -> ir::Signa
 struct Symbols<'a> {
     funcs: HashMap<&'a str, FuncId>,
     data: HashMap<&'a str, DataId>,
+    /// 循环用的，见 [`v5::pause`]。没有循环时没有。
+    pause: Option<FuncId>,
     output: Output,
 }
 
@@ -178,6 +183,7 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
     let mut symbols = Symbols {
         funcs: HashMap::new(),
         data: HashMap::new(),
+        pause: None,
         output,
     };
     for d in &unit.data {
@@ -231,7 +237,16 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
         let id = symbols.funcs[f.name.as_str()];
         let mut ctx = module.make_context();
         ctx.func.signature = signature(&module, &f.params, &f.rets);
-        lower::function(&mut module, &symbols, unit, f, &mut ctx.func)
+        let stops = output == Output::V5 && unit.version == x::Version::V0_2;
+        let loops = if stops {
+            lower::loops(f)
+        } else {
+            HashSet::new()
+        };
+        if symbols.pause.is_none() && !loops.is_empty() {
+            symbols.pause = Some(v5::pause(&mut module)?);
+        }
+        lower::function(&mut module, &symbols, unit, f, &loops, &mut ctx.func)
             .with_context(|| format!("翻译 @{}", f.name))?;
         module
             .define_function(id, &mut ctx)

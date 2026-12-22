@@ -16,7 +16,10 @@ const TICK: Duration = Duration::from_millis(50);
 /// 命令行没有写 `--wait-ms` 时，命令最多等线激活这么久。
 const WAIT: Duration = Duration::from_secs(10);
 
-/// 停下时最多等这么久。工具里的死循环没有等待点，取消不了，只能连同进程一起结束。
+/// 织入体、条件块一直在计算时，等它这么久就先去做别的。
+const PATIENCE: Duration = Duration::from_millis(50);
+
+/// 停下时最多等这么久。撤销里的死循环、没完没了的递归取消不了，只能连同进程一起结束。
 const STOP: Duration = Duration::from_secs(5);
 
 /// 要一直运行的常驻工具：第几个镜像、工具名、参数。
@@ -182,8 +185,13 @@ impl<'r> Host<'r> {
                 let strand: String = req.take("strand", "线的全名")?;
                 let tool: String = req.take("tool", "工具名")?;
                 let args = req.raw("args");
+                let limit = match req.fields.contains_key("limit_ms") {
+                    true => Some(Duration::from_millis(req.take("limit_ms", "毫秒数")?)),
+                    false => None,
+                };
                 req.done()?;
-                match self.call(&strand, &tool, args.as_ref().map_or("{}", |a| a.get()))? {
+                let args = args.as_ref().map_or("{}", |a| a.get());
+                match self.call(&strand, &tool, args, limit)? {
                     Response::Value(v) => Ok(ok(&v)),
                     Response::Draft(draft) => {
                         let (id, text) = (draft.id(), ok(draft.value()));
@@ -315,9 +323,16 @@ impl<'r> Host<'r> {
         }
         .ok_or_else(|| format!("{strand} 已经拆出"))
     }
-    fn call(&self, strand: &str, tool: &str, args: &str) -> Result<Response<'r>, String> {
+    fn call(
+        &self,
+        strand: &str,
+        tool: &str,
+        args: &str,
+        limit: Option<Duration>,
+    ) -> Result<Response<'r>, String> {
         let id = self.ready(strand)?;
-        let result = Tools::bind(self.rt, id).and_then(|t| t.call(tool, args, self.draft_ttl));
+        let result =
+            Tools::bind(self.rt, id).and_then(|t| t.call_within(tool, args, self.draft_ttl, limit));
         result.map_err(|e| {
             let moved = self.rt.current(id) != Some(id);
             if moved || self.rt.health(id) == Some(Health::Busy) {
@@ -507,6 +522,8 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
         replaced: Default::default(),
         saves: options.saves,
     };
+    // 哪根线的织入体死循环，都不挡住别的线和后面的命令。
+    rt.set_weave_patience(PATIENCE);
     let mut residents = vec![];
     let started = start(&host, &options, &mut residents);
     if let Err(e) = started {
@@ -552,7 +569,12 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
             console.stopping.store(true, SeqCst);
         });
         // 每根线都激活了或者确定起不来，才算准备好。一直在等的线不能挡住别的线。
-        rt.run_until(host.wait, |_| console.stopping() || host.settled());
+        let end = Instant::now() + host.wait;
+        while !rt.run_until(TICK, |_| console.stopping() || host.settled()) {
+            if Instant::now() >= end {
+                break;
+            }
+        }
         let mut seen = 0;
         let mut first = true;
         let mut unused = vec![];
@@ -580,9 +602,10 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
         let host_rt = rt.clone();
         thread::spawn(move || {
             if unfinished.recv_timeout(STOP) == Err(mpsc::RecvTimeoutError::Timeout) {
-                // 死循环的那次调用不算，它以前的都存好。
+                // 停不下来的那次调用不算，它以前的都存好。
                 let _ = host_rt.flush();
-                let reason = format!("{STOP:?} 内没有停下来，可能有工具在死循环，已经强行结束");
+                let reason =
+                    format!("{STOP:?} 内没有停下来，可能有撤销的代码在死循环，已经强行结束");
                 eprintln!("xhost：{reason}");
                 guard.stopped(Some(&reason));
                 std::process::exit(1);

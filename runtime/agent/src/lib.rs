@@ -158,8 +158,18 @@ impl<'r> Tools<'r> {
         json: &str,
         timeout: Option<Duration>,
     ) -> Result<Response<'r>, String> {
+        self.call_within(name, json, timeout, None)
+    }
+    /// 同 [`Tools::call`]，工具体超过 `limit` 就取消，撤销它的效应。
+    pub fn call_within(
+        &self,
+        name: &str,
+        json: &str,
+        timeout: Option<Duration>,
+        limit: Option<Duration>,
+    ) -> Result<Response<'r>, String> {
         let (sig, codec, args) = self.prepare(name, json)?;
-        self.execute(name, sig, codec, args, timeout)
+        self.execute(name, sig, codec, args, timeout, limit)
     }
     fn prepare(&self, name: &str, json: &str) -> Result<(&Signature, Codec<'_>, Vec<u8>), String> {
         let (index, sig) = self
@@ -179,10 +189,14 @@ impl<'r> Tools<'r> {
         mut codec: Codec<'_>,
         args: Vec<u8>,
         timeout: Option<Duration>,
+        limit: Option<Duration>,
     ) -> Result<Response<'r>, String> {
         // SAFETY: 仅按同一 Runtime 中不可复用的线 id 对应的镜像签名和类型表打包。
         // 所有二级缓冲区活到结果解码结束，若为草稿则连同参数一起转交本代实例。
-        let output = unsafe { self.rt.invoke_tool_v5(self.id, name, args, sig.result_size) }?;
+        let output = unsafe {
+            self.rt
+                .invoke_tool_within(self.id, name, args, sig.result_size, limit)
+        }?;
         let value = codec.read(&sig.result, output.bytes(), 0)?;
         if !output.is_draft() {
             return Ok(Response::Value(value));
@@ -240,7 +254,7 @@ impl x_runtime::TestCodec for TestCodec {
             Ok(input) => input,
             Err(e) => return (1, e),
         };
-        match tools.execute(name, sig, codec, bytes, None) {
+        match tools.execute(name, sig, codec, bytes, None, None) {
             Ok(Response::Value(v)) => (0, v.to_string()),
             Ok(Response::Draft(_)) => (2, "预览工具".into()),
             Err(e) => (2, e),

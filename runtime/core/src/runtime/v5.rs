@@ -17,6 +17,7 @@ pub(super) mod net;
 mod operations;
 mod ports;
 pub(super) mod project;
+mod pulse;
 pub(crate) mod remote;
 pub mod testing;
 mod tools;
@@ -303,8 +304,8 @@ impl<'a> Call<'a> {
         Ok(std::mem::take(&mut self.journal.effects))
     }
     fn invoke(&mut self, addr: usize, args: Args) -> Result<i32, String> {
-        let mut host = abi::Host { dispatch };
-        let ptr = &mut host as *mut abi::Host;
+        let running = pulse::Running::enter();
+        let ptr = running.host();
         let prev = CURRENT.with(|c| c.replace((ptr as usize, self as *mut Self as usize)));
         // 调用地址来自已检查的描述符、接口表或登记时检查过的回调。
         let result = guard::call(|| unsafe {
@@ -319,6 +320,7 @@ impl<'a> Call<'a> {
             }
         });
         CURRENT.with(|c| c.set(prev));
+        drop(running);
         if self.cancelled {
             return Err(self.report.clone().unwrap_or_else(|| "调用已取消".into()));
         }
@@ -336,6 +338,11 @@ impl<'a> Call<'a> {
 
 extern "win64" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -> i32 {
     let Some(_guard) = guard::enter_host() else {
+        // 栈快用完的循环照常往下走，结果不能随什么时候来问而变。
+        if v6::opcode("loop") == Some(op as usize) {
+            pulse::answered();
+            return OK;
+        }
         return ERR_STACK;
     };
     let (expected, ctx) = CURRENT.with(|c| c.get());

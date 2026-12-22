@@ -255,6 +255,8 @@ struct Inner {
     keys: v5::net::Policy,
     projects: v5::project::Projects,
     allowed: v5::allowed::Allowed,
+    /// 见 [`Runtime::set_weave_patience`]。
+    patience: Option<Duration>,
     /// 线可以从这些目录换掉自己，都已解析成真实路径。
     reweave_from: Vec<PathBuf>,
     manage: manage::Manager,
@@ -364,6 +366,13 @@ impl Inner {
         self.leased.extend(txn.fallbacks);
         self.close_released(false);
         txn.members
+    }
+
+    /// 这根线的织入体、条件块一直在计算时，编排最多等多久。没有就一直等。
+    fn patience(&self, id: StrandId) -> Option<Duration> {
+        let mut txns = self.txns.iter();
+        let timed = txns.any(|t| t.limits.timed() && t.members.contains(&id));
+        self.patience.or(timed.then_some(Duration::from_secs(1)))
     }
 
     /// key 当前由哪个 Active 线提供（论文：只有 Active 线的绑定才算数）。
@@ -798,6 +807,7 @@ impl Runtime {
                 keys: Default::default(),
                 projects: Default::default(),
                 allowed: Default::default(),
+                patience: None,
                 reweave_from: Vec::new(),
                 manage: Default::default(),
                 versions: None,
@@ -1766,15 +1776,45 @@ impl Runtime {
         }
     }
 
+    /// 织入体、条件块一直在计算时，编排最多等它这么久，然后当作它停在等待上，先去做别的。
+    /// 默认一直等：织入体里有死循环时，别的线也织入不了、拆不掉。
+    /// 换线有时限的（[`Runtime::set_replace_timeout`]），不设也最多等 1 秒。
+    pub fn set_weave_patience(&self, limit: Duration) {
+        self.st().patience = Some(limit);
+    }
+
     /// 等一次调用的结果。调用迟迟不结束时，这个线程顺便推进编排：
     /// 调用可能正在等一件要由编排来做的事，例如依赖离开、换线，而宿主又在等它。
-    fn attend<T>(&self, job: x_execution::scheduler::Job<T>) -> T {
+    /// 到 `limit` 的时间还没有结束，就调用一次里面的函数，再等它收尾。
+    fn attend<T>(
+        &self,
+        job: x_execution::scheduler::Job<T>,
+        mut limit: Option<(Duration, impl FnOnce())>,
+    ) -> T {
         use std::future::Future;
         /// 短的调用不去碰编排。
         const PATIENCE: Duration = Duration::from_millis(20);
         if self.clock.is_virtual() || x_execution::scheduler::on_worker() || self.orch.held() {
-            return self.clock.block_on(job);
+            let mut job = std::pin::pin!(job);
+            let delay = limit.as_ref().map(|l| l.0).unwrap_or_default();
+            let mut alarm = std::pin::pin!(self.clock.sleep(delay));
+            return self.clock.block_on(std::future::poll_fn(|cx| {
+                if limit.is_some() && alarm.as_mut().poll(cx).is_ready() {
+                    limit.take().unwrap().1()
+                }
+                job.as_mut().poll(cx)
+            }));
         }
+        let start = Instant::now();
+        // 返回还能等多久，到时候了就调用。
+        let mut left = || {
+            let left = limit.as_ref()?.0.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                limit.take()?.1();
+                return None;
+            }
+            Some(left)
+        };
         let mut job = std::pin::pin!(job);
         let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
         let mut poll = || {
@@ -1786,19 +1826,22 @@ impl Runtime {
             if let std::task::Poll::Ready(v) = poll() {
                 return v;
             }
-            let left = patient.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let rest = patient.saturating_duration_since(Instant::now());
+            if rest.is_zero() {
                 break;
             }
-            std::thread::park_timeout(left);
+            std::thread::park_timeout(left().map_or(rest, |l| l.min(rest)));
         }
         let _helper = self.wakeups.help();
         loop {
             if let std::task::Poll::Ready(v) = poll() {
                 return v;
             }
+            let left = left();
             if self.wakeups.pending() {
                 self.settle();
+            } else if let Some(left) = left {
+                std::thread::park_timeout(left);
             } else {
                 std::thread::park();
             }

@@ -1,10 +1,12 @@
 //! 有界工作池。只在 Future 就绪时派发；空闲工作线程同时负责到期的计时器。
+//! 一直在计算的任务会占住工作线程，这时另开一个顶替，见 [`busy`]。
 use std::{
+    cell::Cell,
     collections::{BTreeMap, VecDeque},
     future::{poll_fn, Future},
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Condvar, Mutex, OnceLock,
     },
     task::{Context, Poll, Wake, Waker},
@@ -29,26 +31,80 @@ fn pool() -> &'static Pool {
     POOL.get_or_init(|| {
         let count = thread::available_parallelism().map_or(1, usize::from);
         for n in 0..count {
-            thread::Builder::new()
-                .name(format!("x-worker-{n}"))
-                .spawn(|| {
-                    WORKER.set(true);
-                    loop {
-                        pool().tick(None);
-                    }
-                })
-                .expect("无法启动 X 工作线程");
+            work(n.to_string()).expect("无法启动 X 工作线程");
         }
         Pool::default()
     })
 }
+fn work(name: String) -> std::io::Result<()> {
+    let work = || {
+        WORKER.set(true);
+        // 有人顶替了，做完手上的就退出，线程数回到原来的。
+        while !LENT.get() {
+            BUSY.set(0);
+            pool().tick(None);
+        }
+        SPARE.fetch_add(1, Ordering::Relaxed);
+    };
+    let thread = thread::Builder::new().name(format!("x-worker-{name}"));
+    thread.spawn(work).map(drop)
+}
 
-thread_local! {static WORKER:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+thread_local! {
+    static WORKER: Cell<bool> = const { Cell::new(false) };
+    /// 手上的任务报过几次 [`busy`]。
+    static BUSY: Cell<u32> = const { Cell::new(0) };
+    /// 已经有别的线程顶替它。
+    static LENT: Cell<bool> = const { Cell::new(false) };
+}
+/// 还可以顶替多少个。
+static SPARE: AtomicUsize = AtomicUsize::new(256);
+
+/// 正在做的任务还在计算，隔一小会儿报一次。报了几次还没停下，而且占着工作线程，
+/// 就另开一个线程顶替，免得别的任务和计时器都轮不到。
+pub fn busy() {
+    BUSY.set(BUSY.get() + 1);
+    if BUSY.get() == 5 {
+        lend()
+    }
+}
+fn lend() {
+    let take = |n: usize| n.checked_sub(1);
+    if !WORKER.get()
+        || LENT.get()
+        || SPARE
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, take)
+            .is_err()
+    {
+        return;
+    }
+    match work("spare".into()) {
+        Ok(()) => LENT.set(true),
+        Err(_) => drop(SPARE.fetch_add(1, Ordering::Relaxed)),
+    }
+}
 struct Task {
     local: Option<std::sync::Weak<clock::Local>>,
     future: Mutex<Option<Work>>,
     queued: AtomicBool,
     notified: AtomicBool,
+    /// 第一次停下或者做完时打开，见 [`begin`]。
+    paused: Option<Arc<Gate>>,
+}
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    changed: Condvar,
+}
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+    fn wait(&self, limit: Duration) {
+        let open = self.open.lock().unwrap();
+        drop(self.changed.wait_timeout_while(open, limit, |open| !*open));
+    }
 }
 impl Wake for Task {
     fn wake(self: Arc<Self>) {
@@ -81,6 +137,9 @@ impl Task {
             }
         }
         drop(slot);
+        if let Some(gate) = &task.paused {
+            gate.open()
+        }
         task.queued.store(false, Ordering::SeqCst);
         if task.notified.load(Ordering::SeqCst) {
             task.wake()
@@ -135,15 +194,36 @@ impl<T> Future for Job<T> {
     }
 }
 pub fn spawn<T: Send + 'static>(body: impl Future<Output = T> + Send + 'static) -> Job<T> {
-    schedule(body, false, None)
+    schedule(body, When::Later(None), None)
 }
 /// 编排入口先走到第一个真正的等待，避免无等待的织入被误报为挂起。
 pub fn start<T: Send + 'static>(body: impl Future<Output = T> + Send + 'static) -> Job<T> {
-    schedule(body, true, None)
+    schedule(body, When::Now, None)
+}
+/// 同 [`start`]，但是在工作线程上做，等它走到第一个真正的等待，最多等 `patience`。
+/// 一直在计算的到时候就不等了，和停在等待上一样。
+pub fn begin<T: Send + 'static>(
+    body: impl Future<Output = T> + Send + 'static,
+    patience: Duration,
+) -> Job<T> {
+    // 自己占着的那个要有人顶替，不然可能没有线程来做。
+    lend();
+    let gate = Arc::new(Gate::default());
+    let job = schedule(body, When::Later(Some(gate.clone())), None);
+    gate.wait(patience);
+    job
+}
+
+/// 第一段在哪里做。
+enum When {
+    /// 就在这个线程上。
+    Now,
+    /// 工作线程上，停下时打开。
+    Later(Option<Arc<Gate>>),
 }
 fn schedule<T: Send + 'static>(
     body: impl Future<Output = T> + Send + 'static,
-    immediate: bool,
+    when: When,
     local: Option<std::sync::Weak<clock::Local>>,
 ) -> Job<T> {
     let state = Arc::new(Mutex::new(ResultSlot {
@@ -162,8 +242,13 @@ fn schedule<T: Send + 'static>(
             w.wake()
         }
     };
+    let immediate = matches!(when, When::Now);
     let task = Arc::new(Task {
         local,
+        paused: match when {
+            When::Now => None,
+            When::Later(gate) => gate,
+        },
         future: Mutex::new(Some(Box::pin(run))),
         queued: AtomicBool::new(immediate),
         notified: AtomicBool::new(false),
