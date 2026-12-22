@@ -1,7 +1,10 @@
-use std::{ffi::c_void, io, ptr};
+use crate::Header;
+use std::{ffi::c_void, io, ptr, sync::atomic::Ordering::SeqCst, time::Duration};
 type Raw = *mut c_void;
 const READ: u32 = 4;
 const WRITE: u32 = 2;
+const EXISTS: u32 = 183;
+const EVENT_MODIFY: u32 = 2;
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateMutexW(sa: Raw, owner: i32, name: *const u16) -> Raw;
@@ -20,6 +23,24 @@ extern "system" {
     fn UnmapViewOfFile(p: Raw) -> i32;
     fn CloseHandle(h: Raw) -> i32;
     fn GetLastError() -> u32;
+    fn CreateEventW(sa: Raw, manual: i32, initial: i32, name: *const u16) -> Raw;
+    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Raw;
+    fn SetEvent(h: Raw) -> i32;
+    fn WaitForMultipleObjects(n: u32, handles: *const Raw, all: i32, ms: u32) -> u32;
+    fn GetCurrentProcess() -> Raw;
+    fn GetProcessTimes(
+        process: Raw,
+        born: *mut u64,
+        exit: *mut u64,
+        kernel: *mut u64,
+        user: *mut u64,
+    ) -> i32;
+}
+pub fn process_born() -> u64 {
+    let mut t = [0u64; 4];
+    let [born, exit, kernel, user] = &mut t;
+    unsafe { GetProcessTimes(GetCurrentProcess(), born, exit, kernel, user) };
+    t[0]
 }
 fn wide(name: &str) -> Vec<u16> {
     name.encode_utf16().chain([0]).collect()
@@ -84,7 +105,7 @@ impl Mapping {
                     return Err(io::Error::from_raw_os_error(code as i32));
                 }
                 let h = Handle(raw);
-                if code == 183 {
+                if code == EXISTS {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
                 h
@@ -110,11 +131,30 @@ impl Drop for Mapping {
 pub struct View {
     pub ptr: *mut u8,
     _data: Mapping,
-    _meta: Mapping,
+    meta: Mapping,
     mutex: Handle,
+    /// 手动复位，置位后这个句柄上的等待都立刻返回。
+    stop: Handle,
+    key: String,
+    owner: bool,
 }
-// 数据指针只在本地 Mutex 与命名互斥量保护下使用，视图和句柄同寿命。
+// 数据指针只在 Segment 的 gate 与命名互斥量保护下使用，说明里只有原子量会在公开后改动。
 unsafe impl Send for View {}
+unsafe impl Sync for View {}
+
+/// 一个等待者占一个具名的自动复位事件。事件会记住置位，比较和睡觉之间的写入不会漏掉。
+/// 进程崩溃时系统回收名字，写入方打不开就清掉登记，所以这里不用注销。
+pub struct Listener(Handle);
+/// 已经在区锁里打开的事件，出锁后置位。
+pub struct Wake(Vec<Handle>);
+impl Wake {
+    pub fn fire(self) {
+        for h in self.0 {
+            unsafe { SetEvent(h.0) };
+        }
+    }
+}
+
 impl View {
     pub fn connect(name: &str, size: Option<usize>, write: bool) -> io::Result<(Self, usize)> {
         let key = name.strip_prefix("Local\\").unwrap();
@@ -125,42 +165,114 @@ impl View {
                 wide(&format!("Local\\xloom.lock.{key}")).as_ptr(),
             )
         })?;
+        let stop = Handle::checked(unsafe { CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) })?;
         let guard = mutex.lock()?;
         let create = size.is_some();
-        // Windows 把映射向上取整到页。以单独的 16 字节说明保留原容量，字段偏移不变。
-        let meta = Mapping::new(&format!("Local\\xloom.meta.{key}"), create, 16, create)?;
-        let mut bytes = [0u8; 16];
-        let n = if let Some(n) = size {
-            n
-        } else {
-            unsafe { ptr::copy_nonoverlapping(meta.p.cast(), bytes.as_mut_ptr(), 16) }
-            if &bytes[..8] != b"XMEM0001" {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let n = u64::from_le_bytes(bytes[8..].try_into().unwrap());
-            if n == 0 || n > isize::MAX as u64 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            n as usize
+        // Windows 把映射向上取整到页。说明单独映射并保留原容量，字段偏移不变。
+        // 只读的一方也要登记等待，所以说明总是可写。
+        let meta = Mapping::new(
+            &format!("Local\\xloom.meta.{key}"),
+            create,
+            size_of::<Header>(),
+            true,
+        )?;
+        let header = meta.p.cast::<Header>();
+        let n = match size {
+            Some(n) => n,
+            None => unsafe { Header::capacity(header)? },
         };
         let data = Mapping::new(name, create, n, write)?;
         if create {
-            bytes[..8].copy_from_slice(b"XMEM0001");
-            bytes[8..].copy_from_slice(&(n as u64).to_le_bytes());
-            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), meta.p.cast(), 16) }
+            unsafe { Header::init(header, n) }
         }
         drop(guard);
         Ok((
             Self {
                 ptr: data.p.cast(),
                 _data: data,
-                _meta: meta,
+                meta,
                 mutex,
+                stop,
+                key: key.into(),
+                owner: create,
             },
             n,
         ))
     }
     pub fn lock(&self) -> io::Result<Guard<'_>> {
         self.mutex.lock()
+    }
+    fn header(&self) -> &Header {
+        unsafe { &*self.meta.p.cast() }
+    }
+    fn slot(&self, i: u32) -> Vec<u16> {
+        wide(&format!("Local\\xloom.wake.{}.{i}", self.key))
+    }
+    pub fn changes(&self) -> u32 {
+        self.header().changes.load(SeqCst)
+    }
+    /// 记一次变更，打开要叫醒的事件。调用者持有区锁，登记不会同时进行，可以清掉死去的等待者。
+    pub fn change(&self) -> Wake {
+        let h = self.header();
+        h.changes.fetch_add(1, SeqCst);
+        let (wake, dead) = self.wakeable(h.listeners.load(SeqCst));
+        if dead != 0 {
+            h.listeners.fetch_and(!dead, SeqCst);
+        }
+        wake
+    }
+    fn wakeable(&self, mut mask: u64) -> (Wake, u64) {
+        let (mut live, mut dead) = (vec![], 0);
+        while mask != 0 {
+            let i = mask.trailing_zeros();
+            mask &= mask - 1;
+            let h = unsafe { OpenEventW(EVENT_MODIFY, 0, self.slot(i).as_ptr()) };
+            if h.is_null() {
+                dead |= 1 << i
+            } else {
+                live.push(Handle(h))
+            }
+        }
+        (Wake(live), dead)
+    }
+    /// 调用者持有区锁。名字还被别人占着就换下一个。
+    pub fn listen(&self) -> io::Result<Listener> {
+        for i in 0..64 {
+            let (raw, code) = unsafe {
+                let raw = CreateEventW(ptr::null_mut(), 0, 0, self.slot(i).as_ptr());
+                (raw, GetLastError())
+            };
+            if raw.is_null() {
+                continue;
+            }
+            let event = Handle(raw);
+            if code != EXISTS {
+                self.header().listeners.fetch_or(1 << i, SeqCst);
+                return Ok(Listener(event));
+            }
+        }
+        Err(io::Error::other("同一块共享区最多有 64 个等待同时进行"))
+    }
+    pub fn sleep(&self, listener: &Listener, _seen: u32, limit: Duration) -> io::Result<()> {
+        let handles = [listener.0 .0, self.stop.0];
+        let ms = limit.as_millis().max(1) as u32;
+        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, ms) } {
+            0 | 1 | 258 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+    pub fn interrupt(&self) {
+        unsafe { SetEvent(self.stop.0) };
+    }
+}
+impl Drop for View {
+    fn drop(&mut self) {
+        if self.owner {
+            let h = self.header();
+            h.closed.store(1, SeqCst);
+            h.changes.fetch_add(1, SeqCst);
+            // 不加锁，免得关闭时被别人挡住，所以只叫醒，不清理登记。
+            self.wakeable(h.listeners.load(SeqCst)).0.fire()
+        }
     }
 }

@@ -1,6 +1,6 @@
-// case: Map 写进插值还不支持降级
+// case: Map 写进插值降级成功
 // stage: lower
-// expect: error X1101 @ 5
+// expect: ok
 fn f() {
     const m: Map[String, I64] = Map.new()
     log("\{m}")

@@ -4,12 +4,12 @@ mod common;
 use common::e1::*;
 use std::path::{Path, PathBuf};
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(target_arch = "x86_64")]
 fn xs_in(dir: &Path, name: &str) -> String {
     dir.join(name).to_string_lossy().into_owned()
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(target_arch = "x86_64")]
 fn build_to(src: &Path, out: &Path) {
     let built = x(&[
         "build",
@@ -20,7 +20,7 @@ fn build_to(src: &Path, out: &Path) {
     assert_eq!(code(&built), 0, "build {}：{}", src.display(), both(&built));
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(target_arch = "x86_64")]
 fn call_tool(image: &str, spec: &str, expect: &str) {
     let out = xhost(&[image, "--call", spec]);
     assert_eq!(code(&out), 0, "{}", both(&out));
@@ -33,11 +33,11 @@ fn call_tool(image: &str, spec: &str, expect: &str) {
 
 #[test]
 fn e1_b4_tools_compute_expected_i64() {
-    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    #[cfg(not(target_arch = "x86_64"))]
     {
         return;
     }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[cfg(target_arch = "x86_64")]
     {
         let cases = [
             ("e1/b4-eval/ints.x", "ints.Eval.xs", "1.ints", "1.ints = 5"),
@@ -79,7 +79,7 @@ fn e1_b4_tools_compute_expected_i64() {
     }
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(target_arch = "x86_64")]
 fn cases_path(rel: &str) -> PathBuf {
     cases(rel)
 }
@@ -136,7 +136,7 @@ fn check_encoded(src: &Path, module: &str) {
     assert!(box_xir.is_file(), "缺少 {}", box_xir.display());
     assert_roundtrip(src, &box_xir);
 
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[cfg(target_arch = "x86_64")]
     {
         let build_out = workdir("b5-build");
         build_to(src, &build_out);

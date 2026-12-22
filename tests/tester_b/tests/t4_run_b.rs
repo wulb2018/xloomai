@@ -1,5 +1,5 @@
 //! T4 D6 & TH5–TH8 Windows x64 MSVC 端到端运行测试：x test 运行、JSON 报告、假提供方、act 逆序撤销、超时与反复拆出。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use serde_json::Value;
 use std::fs;
@@ -15,12 +15,12 @@ fn workspace_root() -> PathBuf {
 
 fn x_bin() -> PathBuf {
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        let p = PathBuf::from(target_dir).join("debug").join("x.exe");
+        let p = PathBuf::from(target_dir).join("debug").join(format!("x{}", std::env::consts::EXE_SUFFIX));
         if p.exists() {
             return p;
         }
     }
-    workspace_root().join("target").join("debug").join("x.exe")
+    workspace_root().join("target").join("debug").join(format!("x{}", std::env::consts::EXE_SUFFIX))
 }
 
 fn temp_dir(name: &str) -> PathBuf {

@@ -1,5 +1,5 @@
 //! R1 A1–A7 运行时测试：ABI 与镜像、依赖、接口、效应/拆出、分步激活、换线事务、xhost。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::fs;
 use std::path::PathBuf;
@@ -32,14 +32,14 @@ fn image(name: &str) -> PathBuf {
 }
 
 fn xhost_bin() -> PathBuf {
-    let exe = "xhost.exe";
+    let exe = format!("xhost{}", std::env::consts::EXE_SUFFIX);
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        let p = PathBuf::from(target_dir).join("debug").join(exe);
+        let p = PathBuf::from(target_dir).join("debug").join(&exe);
         if p.exists() {
             return p;
         }
     }
-    workspace_root().join("target").join("debug").join(exe)
+    workspace_root().join("target").join("debug").join(&exe)
 }
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -53,7 +53,23 @@ fn temp_dir(name: &str) -> PathBuf {
 
 #[test]
 fn r1_a1_both_loaders_accept_valid_v4_image() {
-    for kind in [LoaderKind::Mapped, LoaderKind::System] {
+    let kinds: &[LoaderKind] = if cfg!(windows) {
+        &[LoaderKind::Mapped, LoaderKind::System]
+    } else {
+        // PL6: Linux 上 LoaderKind::System 返回说明只能在 Windows 上使用的错误，之后默认映射器仍可用
+        let err = match Runtime::with_loader(LoaderKind::System) {
+            Err(e) => e,
+            Ok(rt) => rt
+                .weave(&image("counter_v1.xs"))
+                .expect_err("Linux 上 LoaderKind::System 织入应返回错误"),
+        };
+        assert!(
+            err.contains("Windows") || err.contains("windows"),
+            "错误应说明只能在 Windows 上使用，实际: {err}"
+        );
+        &[LoaderKind::Mapped]
+    };
+    for &kind in kinds {
         let rt = Runtime::with_loader(kind).unwrap();
         assert_eq!(rt.loader(), kind);
         let id = rt.weave(&image("counter_v1.xs")).unwrap();

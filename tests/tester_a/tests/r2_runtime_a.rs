@@ -1,5 +1,5 @@
 //! R2 A1–A3 Windows 运行时集成测试（x_runtime: 队列串行化、拆出/换线/故障、嵌套 trial 与 execute）。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -1,6 +1,6 @@
-// case: Map 的方法还不支持降级
+// case: Map.insert 降级成功
 // stage: lower
-// expect: error X1101 @ 5
+// expect: ok
 fn f() {
     var m: Map[String, I64] = Map.new()
     m.insert(key: "a", value: 1)

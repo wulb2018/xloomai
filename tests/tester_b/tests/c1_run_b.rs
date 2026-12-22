@@ -1,5 +1,5 @@
 //! C1 B6–B9：跨线调用、during / 静止点、together / pay、故障隔离。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 mod common;
 

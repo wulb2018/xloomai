@@ -270,7 +270,7 @@ fn t2_p6_build_lock_rebuild_host_and_git_path_rules() {
     let first = build_app(&app, &[]);
     assert_eq!(code(&first), 0, "{}", both(&first));
     assert!(app.join("x.lock").is_file());
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[cfg(target_arch = "x86_64")]
     {
         let image = app.join("out").join("app.App.xs");
         assert!(image.is_file(), "缺少 {}", image.display());

@@ -143,7 +143,7 @@ fn v8_check_human_json_exit_codes_and_lower_with_warning() {
     assert!(out_dir.join("warn_only.Stale.xir").exists());
 
     // 4. Windows 下只有警告时 x build 也照常生成 .xs
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[cfg(target_arch = "x86_64")]
     {
         let build_out = dir.join("build_out");
         let mut cmd = Command::new(&x);

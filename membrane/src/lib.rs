@@ -1,17 +1,71 @@
 //! 命名共享数据区。所有 SDK 使用相同的锁和容量检查，偏移 0 是数据的第一个字节。
-mod ffi;
+//! C ABI 在 `runtime/membrane-abi`，单独成一个动态库。
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod os;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod os;
-use std::sync::Mutex;
+use std::{
+    io,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+const MAGIC: [u8; 8] = *b"XMEM0002";
+/// 通知可能丢在“写完、还没通知就崩溃”的写入方手里，所以睡着的等待每秒重新比较一次。
+const RECHECK: Duration = Duration::from_secs(1);
+
+/// 共享区的说明，与数据分开映射。`magic` 最后写，读到它就说明其余内容已经齐全。
+#[repr(C)]
+struct Header {
+    magic: [u8; 8],
+    size: u64,
+    /// 每次写入或通知加一。Linux 的等待者睡在它上面。
+    changes: AtomicU32,
+    /// 创建者正常关闭后为 1。
+    closed: AtomicU32,
+    /// 创建者的进程号和进程启动时刻，两者一起才能认准进程。
+    owner: AtomicU32,
+    _pad: u32,
+    born: AtomicU64,
+    /// Windows 上每一位对应一个等待者的具名事件。
+    listeners: AtomicU64,
+    _reserved: [u64; 2],
+}
+const _: () = assert!(size_of::<Header>() == 64);
+
+impl Header {
+    /// 在新建、清零、还没有公开的说明上调用。
+    unsafe fn init(this: *mut Header, size: usize) {
+        (*this).size = size as u64;
+        (*this).owner = AtomicU32::new(std::process::id());
+        (*this).born = AtomicU64::new(os::process_born());
+        (*this).magic = MAGIC;
+    }
+    unsafe fn capacity(this: *const Header) -> io::Result<usize> {
+        if (*this).magic != MAGIC {
+            return Err(io::Error::other(
+                "说明的格式不符，创建者用的可能是另一版 x_membrane",
+            ));
+        }
+        match (*this).size {
+            0 => Err(io::ErrorKind::InvalidData.into()),
+            n if n > isize::MAX as u64 => Err(io::ErrorKind::InvalidData.into()),
+            n => Ok(n as usize),
+        }
+    }
+}
 
 /// 本进程持有的视图。一个 Segment 的多线程访问还要串行化，
-/// 因为 Linux 的文件锁对同一个打开的文件描述符不会互斥。
+/// 因为 Linux 的文件锁对同一个打开的文件描述符不会互斥。等待者睡觉时不占用 gate。
 pub struct Segment {
-    view: Mutex<os::View>,
+    gate: Mutex<()>,
+    view: os::View,
+    stopped: AtomicBool,
     size: usize,
     writable: bool,
 }
@@ -22,6 +76,7 @@ pub fn canonical_name(name: &str) -> Result<String, String> {
         || base.contains(['\\', '/', '\0'])
         || base.starts_with("xloom.meta.")
         || base.starts_with("xloom.lock.")
+        || base.starts_with("xloom.wake.")
     {
         return Err("共享区名称无效，使用本地名字或 Local\\名字".into());
     }
@@ -44,7 +99,9 @@ impl Segment {
         let (view, size) = os::View::connect(&name, size, writable)
             .map_err(|e| format!("共享区 {name} 打开失败，{e}"))?;
         Ok(Self {
-            view: Mutex::new(view),
+            gate: Mutex::new(()),
+            view,
+            stopped: AtomicBool::new(false),
             size,
             writable,
         })
@@ -72,9 +129,25 @@ impl Segment {
             return Err("只读共享区不能写入".into());
         }
         self.check_range(offset, len)?;
-        let view = self.view.lock().map_err(|_| "共享区本地锁异常")?;
-        let _guard = view.lock().map_err(|e| format!("共享区加锁失败，{e}"))?;
-        Ok(body(unsafe { view.ptr.add(offset) }))
+        self.locked(|| {
+            let out = body(unsafe { self.view.ptr.add(offset) });
+            (out, write.then(|| self.view.change()))
+        })
+    }
+    /// 登记和清理等待者都在区锁里做，叫醒放在锁外，免得醒来的一方立刻又被锁挡住。
+    fn locked<T>(&self, body: impl FnOnce() -> (T, Option<os::Wake>)) -> Result<T, String> {
+        let gate = self.gate.lock().map_err(|_| "共享区本地锁异常")?;
+        let guard = self
+            .view
+            .lock()
+            .map_err(|e| format!("共享区加锁失败，{e}"))?;
+        let (out, wake) = body();
+        drop(guard);
+        drop(gate);
+        if let Some(wake) = wake {
+            wake.fire()
+        }
+        Ok(out)
     }
     pub fn read(&self, offset: usize, dst: &mut [u8]) -> Result<(), String> {
         self.access(offset, dst.len(), false, |p| unsafe {
@@ -102,6 +175,62 @@ impl Segment {
             transfer(p, src.len(), Some(&mut before), Some(src), expected)
         })?;
         Ok(before)
+    }
+    /// 直接写映射、不经过 `write` 的程序，写完后调用一次。
+    pub fn notify(&self) -> Result<(), String> {
+        if !self.writable {
+            return Err("只读共享区不能通知".into());
+        }
+        self.locked(|| ((), Some(self.view.change())))
+    }
+    /// 等 `offset` 处的字节变得和 `old` 不同。`true` 变了，`false` 超时。`None` 表示不限时。
+    ///
+    /// 开始时已经不同就立刻返回，所以先读再等不会漏掉中间的写入。连续几次写入可能只醒一次。
+    pub fn wait(
+        &self,
+        offset: usize,
+        old: &[u8],
+        timeout: Option<Duration>,
+    ) -> Result<bool, String> {
+        self.check_range(offset, old.len())?;
+        if old.is_empty() {
+            return Err("要等的字节数不能为 0".into());
+        }
+        let end = timeout.and_then(|t| Instant::now().checked_add(t));
+        let mut now = vec![0; old.len()];
+        let mut listener = None;
+        loop {
+            let seen = self.view.changes();
+            if self.stopped.load(SeqCst) {
+                return Err("等待已被取消".into());
+            }
+            self.read(offset, &mut now)?;
+            if now != old {
+                return Ok(true);
+            }
+            let left = end.map_or(RECHECK, |t| t.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                return Ok(false);
+            }
+            match &listener {
+                Some(l) => self
+                    .view
+                    .sleep(l, seen, left.min(RECHECK))
+                    .map_err(|e| format!("共享区等待失败，{e}"))?,
+                // 登记之后再比较一次，登记之前的写入由这次比较看到，之后的会叫醒。
+                None => {
+                    listener = Some(
+                        self.locked(|| (self.view.listen(), None))?
+                            .map_err(|e| format!("共享区等待失败，{e}"))?,
+                    )
+                }
+            }
+        }
+    }
+    /// 结束这个句柄上正在进行和以后的等待，读写不受影响。关闭句柄前用它叫回等待的线程。
+    pub fn cancel_waits(&self) {
+        self.stopped.store(true, SeqCst);
+        self.view.interrupt();
     }
 }
 

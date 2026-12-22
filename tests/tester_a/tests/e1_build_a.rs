@@ -1,5 +1,5 @@
 //! E1 B1–B2 端到端测试：`x build` 命令行为与 `x build` + `xhost` 端到端运行（含拆出、换线）。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn bin_path(name: &str) -> PathBuf {
-    let exe = format!("{name}.exe");
+    let exe = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
         let p = PathBuf::from(target_dir).join("debug").join(&exe);
         if p.exists() {

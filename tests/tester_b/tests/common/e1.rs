@@ -29,7 +29,7 @@ pub fn workdir(tag: &str) -> PathBuf {
 
 fn bin(name: &str) -> PathBuf {
     let file = if cfg!(windows) {
-        format!("{name}.exe")
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
     } else {
         name.to_string()
     };

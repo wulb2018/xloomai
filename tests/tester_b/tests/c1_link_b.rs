@@ -1,5 +1,5 @@
 //! C1 B1、B2、B4、B5：描述符、PE、错误路径、重复构建。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 mod common;
 

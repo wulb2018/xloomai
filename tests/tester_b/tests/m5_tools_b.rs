@@ -13,7 +13,7 @@ fn workspace_root() -> PathBuf {
 
 fn bin_path(name: &str) -> PathBuf {
     let exe = if cfg!(windows) {
-        format!("{name}.exe")
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
     } else {
         name.to_string()
     };
@@ -91,7 +91,7 @@ strand RefS @1 {
 
 // --- A6 + A7: 入口限制检查（越界不改状态、Unicode 字符数、等待工具）与 .tools.json 产物 ---
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn m5_a6_a7_entry_bounds_check_and_build_tools_json() {
     let x = bin_path("x");

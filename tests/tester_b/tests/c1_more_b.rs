@@ -1,5 +1,5 @@
 //! C1 B6–B9 补测：提供方断线、嵌套 during、限流、回滚、预算与调用主人回收。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 mod common;
 

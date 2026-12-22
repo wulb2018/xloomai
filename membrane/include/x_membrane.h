@@ -2,6 +2,7 @@
 #define X_MEMBRANE_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,6 +21,19 @@ size_t xm_size(const xm_segment *segment);
    Use one aligned transfer per scalar, in native byte order. */
 int xm_read(const xm_segment *segment, size_t offset, void *dst, size_t n);
 int xm_write(const xm_segment *segment, size_t offset, const void *src, size_t n);
+
+/* Waits until the n bytes at offset differ from old. Returns 1 if they differ
+   (at once if they already do), 0 on timeout, -1 on failure or xm_cancel.
+   A negative timeout means no limit. Several writes may wake it only once,
+   so wait on a counter that every message increments.
+   Other threads may use the segment meanwhile. */
+int xm_wait(const xm_segment *segment, size_t offset, const void *old, size_t n,
+            int64_t timeout_ms);
+/* xm_write notifies by itself. Call this after writing to the mapping directly. */
+int xm_notify(const xm_segment *segment);
+/* Ends current and later xm_wait calls on this handle. Before xm_close, call it
+   and let the waiting threads return. */
+void xm_cancel(const xm_segment *segment);
 /* UTF-8. Valid until the next failure on this thread. */
 const char *xm_error(void);
 

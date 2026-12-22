@@ -1,5 +1,5 @@
 //! C1 A7–A10 ABI v5 联调测试：原生函数与签名校验、v4/v5 共存、Relight/MemCanvas 端到端草稿提交、PerfTuner 膜与跨 Pending trial。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::fs;
 use std::path::PathBuf;

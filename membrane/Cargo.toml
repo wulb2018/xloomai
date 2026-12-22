@@ -2,7 +2,4 @@
 name = "x_membrane"
 version = "0.1.0"
 edition = "2021"
-description = "X 命名共享内存及 C ABI"
-
-[lib]
-crate-type = ["rlib", "cdylib"]
+description = "X 命名共享内存"
