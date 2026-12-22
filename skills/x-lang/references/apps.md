@@ -146,13 +146,15 @@ test "只发到时间的" {
 ## 4　编译和运行
 
 ```text
-x build reminder --out build
-xhost build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.serve --serve
+x run reminder remind body=喝水 minutes=1
+x run reminder --keep-tool serve
 ```
 
-- 镜像名是 `包名.线名.xs`。命令行里按先后编号，从 1 开始，后面用“编号.工具”指明调用哪根线。
-- 试一个工具：`xhost build/reminder.LogNotifier.xs build/reminder.Reminders.xs --call-json "2.remind={\"body\": \"喝水\", \"minutes\": 1}"`。
-- **权限默认全部拒绝**，`x.pack` 里写了还不够，启动时要再放行一次。放行的选项写在镜像**前面**，`--call-json`、`--keep-tool`、`--serve` 写在后面：
+- 写了工具就调用一次，结果打印到标准输出；没有写就一直运行，从标准输入一行读一个命令（`remind body="喝 水" minutes=1`），写 `exit` 退出。几根线有同名的工具时写 `线名.工具`。
+- 值按参数的类型转换，不用写 JSON：文字原样写，列表和记录写成 JSON（`tags=["a","b"]`）。只有返回 `err`、源码有错误这类情况退出码才是 1。
+- 返回 `Preview` 的工具先打印草稿，加上 `--yes` 才直接执行。
+- 要部署编译好的程序时：`x build reminder --out build`，每根线一个 `包名.线名.xs`，再运行 `xhost 选项 build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.serve --serve`。这里放行的选项写在镜像**前面**，工具写成“编号.工具”，编号是镜像的先后。
+- **权限默认全部拒绝**，`x.pack` 里写了还不够，启动时要再放行一次。`x run` 会列出还没有放行的。选项：
 
 | 选项 | 放行什么 |
 |---|---|

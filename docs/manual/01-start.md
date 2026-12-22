@@ -35,7 +35,13 @@ cargo build --release -p x -p xhost -p xtest
 
 ## 第一个程序
 
-新建一个目录 `hello`，放三个文件。
+`x new` 建好一个能运行的项目：
+
+```powershell
+x new hello
+```
+
+目录 `hello` 里有三个文件。
 
 `x.pack` 说明这是一个包，叫什么、第几版：
 
@@ -90,30 +96,41 @@ PASS hello/hello_test.x:1 记得问候过几次
 共 1 个测试：通过 1，失败 0
 ```
 
-编译。每根线得到一个 `.xs` 文件：
+调用一次工具：
 
 ```powershell
-x build hello --out build
+x run hello greet name=小明
 ```
-
-运行。`1.greet` 表示调用命令行上第 1 根线的工具 `greet`：
-
-```powershell
-xhost build/hello.Hello.xs --call-json '1.greet={\"name\": \"小明\"}'
-```
-
-（这是 Windows 自带的 PowerShell 5.1 的写法。PowerShell 7 和 Linux 里，引号前面不用加反斜杠。）
-
-输出里有这一行，其余是线织入、拆出的记录：
 
 ```text
-1.greet = "你好，小明！这是第 1 次问候。"
+你好，小明！这是第 1 次问候。
 ```
+
+不写工具，程序就一直开着，等你一行一行地写命令：
+
+```powershell
+x run hello
+```
+
+```text
+在运行。可以用的工具：
+  greet name　向一个人问好。
+写工具的名字和参数就调用，例如 greet name=…。写 exit 退出。
+> greet 小明
+你好，小明！这是第 1 次问候。
+> greet 小红
+你好，小红！这是第 2 次问候。
+> exit
+```
+
+关掉以后，次数从头算。要留着，就加上 `--state 目录`，数据存在那个目录里：`x run hello --state data`。
+
+`x run` 每次都重新编译。要把编译好的程序放到别处用，运行 `x build hello --out build`，每根线得到一个 `.xs` 文件，再用 `xhost` 运行它们，见第 [11](11-reference.md) 篇。
 
 ## 平常怎么写代码
 
 ```text
-写一点 → x fmt 目录 → x check 目录 → 照提示改 → x test 目录
+写一点 → x fmt 目录 → x check 目录 → 照提示改 → x test 目录 → x run 目录
 ```
 
 `x fmt` 把代码排整齐，`x check` 找错误。每个错误都有行号和编号，多数还告诉你怎么改：

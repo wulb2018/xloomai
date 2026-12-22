@@ -70,4 +70,6 @@ cargo run -p xhost -- build/counting.Counter.xs build/counting.Bumper.xs --call 
 
 `x lower`、`x build` 默认产出 `xir 0.2`：会等待的代码编译成可以停下、交出执行权的状态机（spec/xir.md 12.6、第 13 节），`x build` 生成 ABI v6 镜像。`--xir 0.1` 产出旧版 `xir 0.1`（等待都是阻塞的），生成 ABI v5 镜像，用来复验旧镜像。
 
+`x new` 建一个新项目，`x run` 编译并运行，参数写成 `名字=值`（spec/run.md）。
+
 `x tools` 把每根线的工具说明打印成 JSON：工具的说明、参数和结果的 JSON Schema（含参数的范围和长度限制）、是否先出草稿、效应（spec/agent.md）。`x build` 在有工具的线的镜像旁边另写一份 `单元名.tools.json`。

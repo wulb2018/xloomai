@@ -147,9 +147,9 @@ strand History @1 {
 ## 6　启动时放行
 
 ```text
-xhost --allow-read notes.Notes.notes=D:\笔记 build/notes.Notes.xs --serve
-xhost --allow-write notes.Notes.notes=D:\笔记 build/notes.Notes.xs --serve
-xhost --allow-program photos.History.git="C:\Program Files\Git\cmd\git.exe" build/photos.History.xs --serve
+x run notes --allow-read notes.Notes.notes=D:\笔记
+x run notes --allow-write notes.Notes.notes=D:\笔记
+x run photos --allow-program photos.History.git="C:\Program Files\Git\cmd\git.exe"
 ```
 
 写成 `线全名.键=文件夹` 或者 `线全名.键=程序的完整路径`。`--allow-read` 只能看，`--allow-write` 能看能改。放程序的文件夹不要放行写，否则线能把程序换掉。IDE 做的软件不用写这些，用户在窗口里选。
