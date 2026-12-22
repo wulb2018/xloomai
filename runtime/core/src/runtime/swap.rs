@@ -88,17 +88,59 @@ impl Drop for Ticket {
     }
 }
 
-/// 请求没有登记的原因，对应 `host.reweave` 的非零结果。
+/// 没有换成的原因，对应 `host.reweave`、`host.replace` 的非零结果。
 pub(super) enum Refusal {
     Denied,
     Missing,
     Image(String),
     Conflict(String),
     Busy,
+    /// 换了，但新版本没起来，已经退回。
+    Failed(String),
+    /// 权限变多，没有得到同意。
+    Rejected,
+}
+
+impl Refusal {
+    /// 交给线的代码和原因。
+    pub(super) fn code(self) -> (u32, Option<String>) {
+        match self {
+            Self::Denied => (1, None),
+            Self::Missing => (2, None),
+            Self::Image(msg) => (3, Some(msg)),
+            Self::Conflict(msg) => (4, Some(msg)),
+            Self::Busy => (5, None),
+            Self::Failed(msg) => (6, Some(msg)),
+            Self::Rejected => (7, None),
+        }
+    }
+    pub(super) fn describe(&self) -> String {
+        match self {
+            Self::Denied => "宿主没有放行".into(),
+            Self::Missing => "找不到镜像".into(),
+            Self::Busy => "已经有一个请求在处理".into(),
+            Self::Rejected => "新版本要的权限变多，没有得到同意".into(),
+            Self::Image(msg) | Self::Conflict(msg) | Self::Failed(msg) => msg.clone(),
+        }
+    }
+}
+
+/// 读入并校验镜像。线代码可能已经用掉大半个栈，所以放到单独的线程里做。
+pub(super) fn read(images: &Images, file: &Path) -> Result<Prepared, Refusal> {
+    let bytes = std::fs::read(file).map_err(|_| Refusal::Missing)?;
+    std::thread::scope(|s| {
+        s.spawn(|| images.prepare_bytes(&bytes, file))
+            .join()
+            .unwrap_or_else(|_| Err("镜像校验异常退出".into()))
+    })
+    .map_err(|e| match e {
+        Reject::Image(msg) => Refusal::Image(msg),
+        Reject::Assembly(msg) => Refusal::Conflict(msg),
+    })
 }
 
 /// 只接受用 `/` 分隔的相对路径，结果仍须落在放行的目录里（解析链接以后）。
-fn locate(roots: &[PathBuf], path: &str) -> Result<PathBuf, Refusal> {
+pub(super) fn locate(roots: &[PathBuf], path: &str) -> Result<PathBuf, Refusal> {
     let plain = !path.contains(['\\', ':', '\0'])
         && Path::new(path)
             .components()
@@ -135,17 +177,7 @@ pub(super) fn request(
     };
     let file = locate(&roots, path)?;
     let ticket = Ticket::reserve(&slot).ok_or(Refusal::Busy)?;
-    let bytes = std::fs::read(&file).map_err(|_| Refusal::Missing)?;
-    // 线代码可能已经用掉大半个栈，读取和校验放到单独的线程里做。
-    let prepared = std::thread::scope(|s| {
-        s.spawn(|| images.prepare_bytes(&bytes, &file))
-            .join()
-            .unwrap_or_else(|_| Err("镜像校验异常退出".into()))
-    })
-    .map_err(|e| match e {
-        Reject::Image(msg) => Refusal::Image(msg),
-        Reject::Assembly(msg) => Refusal::Conflict(msg),
-    })?;
+    let prepared = read(&images, &file)?;
     if prepared.header.name != name {
         return Err(Refusal::Image(format!(
             "镜像里是线 {}，不是 {name}",
@@ -242,20 +274,23 @@ impl Runtime {
     /// 放行一个目录：线可以换成这里面的镜像。默认不放行，可以多次调用。
     /// 织入镜像等于运行其中的任意机器码，目录的写权限要和宿主程序一样管好。
     pub fn allow_reweave(&mut self, dir: &Path) -> Result<(), String> {
+        let dir = self.replacement_root(dir)?;
+        self.st().reweave_from.push(dir);
+        Ok(())
+    }
+
+    /// 检查要放行的目录，返回它的真实路径。
+    pub(super) fn replacement_root(&self, dir: &Path) -> Result<PathBuf, String> {
         if self.clock.is_virtual() {
             return Err("offline：测试运行时不能放行换线目录".into());
         }
-        let dir = dir
-            .canonicalize()
-            .ok()
-            .filter(|d| d.is_dir())
-            .ok_or_else(|| format!("换线目录不存在 {}", dir.display()))?;
-        let mut st = self.st();
-        if !st.strands.is_empty() {
+        if !self.st().strands.is_empty() {
             return Err("换线目录须在织入前设置".into());
         }
-        st.reweave_from.push(dir);
-        Ok(())
+        dir.canonicalize()
+            .ok()
+            .filter(|d| d.is_dir())
+            .ok_or_else(|| format!("换线目录不存在 {}", dir.display()))
     }
 
     /// 线现在的编号。换掉自己或者退回旧版本都会改变编号，`id` 可以是它以前的任何一个编号。
@@ -273,8 +308,11 @@ impl Runtime {
     /// 执行已经提交的换线请求。HTTP 请求要先做完，等它们的时候不能拿着编排锁，
     /// 所以嵌套在其他编排操作里时留给下一次推进。
     pub(super) fn swap_ready(&self) {
-        if !self.st().strands.values().any(Strand::wants_swap) {
-            return;
+        {
+            let st = self.st();
+            if !st.manage.waiting() && !st.strands.values().any(Strand::wants_swap) {
+                return;
+            }
         }
         if self.orch.held() {
             self.wakeups.notify();
@@ -283,23 +321,24 @@ impl Runtime {
         let mut skip = HashSet::new();
         loop {
             let Some(id) = self.st().next_swap(&skip) else {
-                return;
+                break;
             };
-            if !self.fire_own(id) || !self.swap(id) {
+            if !self.fire_own(id, Strand::wants_swap) || !self.swap(id) {
                 skip.insert(id);
             }
             self.advance(true);
         }
+        self.replace_ready();
     }
 
     /// 换线会丢掉没触发的动作，所以先执行本线的。别的激活可能一直挂起，这里不等全局静止。
-    fn fire_own(&self, id: StrandId) -> bool {
+    pub(super) fn fire_own(&self, id: StrandId, wanted: impl Fn(&Strand) -> bool) -> bool {
         let _orch = self.orch.lock();
         let free = Waker::from(self.wakeups.clone());
         loop {
             let (calls, sequence) = {
                 let st = self.st();
-                let Some(f) = st.strands.get(&id).filter(|f| f.wants_swap()) else {
+                let Some(f) = st.strands.get(&id).filter(|f| wanted(f)) else {
                     return false;
                 };
                 let Some((&sequence, _)) = f.quiet.first_key_value() else {
@@ -322,7 +361,7 @@ impl Runtime {
         let _route = self.gateway.drain();
         let _orch = self.orch.lock();
         // 等 HTTP 请求做完时可能又登记了动作。
-        if !self.fire_own(id) {
+        if !self.fire_own(id, Strand::wants_swap) {
             return false;
         }
         let image = {
@@ -340,7 +379,7 @@ impl Runtime {
             old: Some(id),
             new: Some(image),
         }];
-        let Err(msg) = self.apply(staged, HashSet::from([id]), true) else {
+        let Err(msg) = self.apply(staged, HashSet::from([id]), manage::Origin::Own) else {
             return true;
         };
         // 编号没变说明重新预检就没有通过，旧版本没有停过。其余情况在事务退回时记录。

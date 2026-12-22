@@ -133,6 +133,22 @@ impl<'r> Tools<'r> {
         &self.document
     }
 
+    /// 工具说明里写的效应，例如 `pay`、`fire`。说明缺失或者读不懂时没有这个工具。
+    /// 说明文件不受镜像约束，只能给人看，不能拿来判断权限。
+    pub fn effects(document: &str) -> BTreeMap<String, Vec<String>> {
+        let document = schema::parse(document).unwrap_or_default();
+        let tools = document["tools"].as_array().into_iter().flatten();
+        let list = |t: &Value| {
+            let effects = t["effects"].as_array().into_iter().flatten();
+            effects
+                .filter_map(|e| Some(e.as_str()?.to_owned()))
+                .collect()
+        };
+        tools
+            .filter_map(|t| Some((t["name"].as_str()?.to_owned(), list(t))))
+            .collect()
+    }
+
     /// timeout 只限制生成草稿后等许可和提交的时间。工具体中的 within 由运行时独立计费。
     pub fn call(
         &self,

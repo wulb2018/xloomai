@@ -133,7 +133,9 @@ impl Runtime {
             _lease: None,
             draft: None,
         };
-        let out = self.start_entry(vm, queue, entry, this, out)?.await?;
+        let out = self
+            .start_cancellable(vm, queue, entry, this, out, Stop::for_request())?
+            .await?;
         wire::response(out.bytes())
     }
 }

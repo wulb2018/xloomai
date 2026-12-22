@@ -51,6 +51,10 @@ impl Port {
         (!self.optional && source.present().is_none())
             .then(|| format!("{}（共享区 {}）", self.key, source.name()))
     }
+    /// 共享区的名字。由宿主直接提供时为空。
+    pub(crate) fn shared(&self) -> Option<&str> {
+        self.source.as_ref().map(|s| s.name())
+    }
     pub(crate) fn present(&self) -> Option<StrandId> {
         match &self.source {
             Some(s) => s.present(),
@@ -83,6 +87,9 @@ pub(crate) struct Binding {
 impl Binding {
     pub(super) fn source(&self) -> &Arc<Source> {
         &self.source
+    }
+    pub(super) fn writes(&self) -> bool {
+        self.writer
     }
     pub(super) fn range(&self) -> Range<usize> {
         self.range.clone()
@@ -168,6 +175,9 @@ impl Registry {
             bindings: Default::default(),
             sources: Default::default(),
         }
+    }
+    pub(super) fn wakeups(&self) -> &Arc<Wakeups> {
+        &self.wakeups
     }
     /// 同一块共享区只打开一次，由所有字段共用。
     pub(super) fn source(&self, name: &str) -> Result<Arc<Source>, String> {

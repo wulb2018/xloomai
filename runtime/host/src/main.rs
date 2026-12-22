@@ -1,17 +1,20 @@
 //! 一次性宿主。按命令行顺序操作可信镜像，退出前统一拆出。
+use std::collections::VecDeque;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use x_agent::{Response, Tools};
-use x_runtime::{Event, Runtime, State, StrandId};
+use x_runtime::{Approval, Event, Runtime, State, StrandId};
 
 const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
 按出现顺序织入可信的 x64 镜像，编号从 1 开始。操作可以和镜像交错。
   --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
   --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
+  --allow-manage 线全名.键=目录  允许这根线把提供该依赖的线换成目录里的镜像，可重复，默认不允许
   --listen 原地址=地址     重新指定镜像的监听地址
   --rpc-export 编号.give=地址  导出 remote 接口，配合 --serve-ms
   --rpc-connect 编号.need=地址  为该依赖安装代理
@@ -25,6 +28,8 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --draft-ms 毫秒         后续草稿的有效期，默认保留到命令结束
   --approve 草稿号        许可并提交指定草稿一次
   --discard 草稿号        放弃指定草稿
+                          替换别的线的请求要更多权限时，也用这两个选项答复，写在发起请求的调用后面，
+                          编号是请求的序号，从 1 开始。没有写就按不同意处理
   --remove 编号            拆出该线，其他编号保持原样
   --replace 编号 线.xs     事务式换线，沿用编号。线换掉自己以后编号也不变
 每次调用前和退出前最多等待指定的毫秒数，默认 0。退出时拆出剩余的线。";
@@ -36,6 +41,7 @@ struct Config {
     virtual_time: bool,
     allow: Vec<String>,
     reweave: Vec<PathBuf>,
+    manage: Vec<(String, String, PathBuf)>,
     bind: std::collections::BTreeMap<String, String>,
 }
 enum Action {
@@ -116,6 +122,17 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
             }
             Some("--allow-reweave") if actions.is_empty() => {
                 config.reweave.push(next()?.into());
+                continue;
+            }
+            Some("--allow-manage") if actions.is_empty() => {
+                let raw = next()?.to_string_lossy().into_owned();
+                let (strand, key, dir) = raw
+                    .split_once('=')
+                    .and_then(|(who, dir)| who.rsplit_once('.').map(|(s, k)| (s, k, dir)))
+                    .ok_or("--allow-manage 需要 线全名.键=目录")?;
+                config
+                    .manage
+                    .push((strand.to_owned(), key.to_owned(), dir.into()));
                 continue;
             }
             Some("--listen") if actions.is_empty() => {
@@ -227,6 +244,47 @@ fn main() -> ExitCode {
     }
 }
 
+/// 替换别的线的请求要更多权限。这时命令正停在发起请求的调用上，所以看它后面写了什么。
+fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
+    let upgrade = approval.upgrade();
+    eprintln!("替换请求 {}，由 {} 发起", upgrade.request, upgrade.name);
+    for (member, (old, new)) in upgrade.members.iter().zip(approval.images()) {
+        eprintln!("  {} {}", member.key, member.name);
+        eprintln!("    旧镜像 {}\n    新镜像 {}", member.before, member.after);
+        for added in &member.added {
+            eprintln!("    多要的权限：{added}");
+        }
+        let effects = |i: &x_runtime::ImageInfo| {
+            Tools::effects(i.tool_document.as_deref().unwrap_or_default())
+        };
+        let known = effects(old);
+        for (tool, list) in effects(new) {
+            let more = |e: &&String| !known.get(&tool).is_some_and(|k| k.contains(e));
+            let more: Vec<_> = list.iter().filter(more).map(String::as_str).collect();
+            if !more.is_empty() {
+                eprintln!("    仅供参考：工具 {tool} 新增 {}", more.join("、"));
+            }
+        }
+    }
+    let request = upgrade.request;
+    let mut actions = actions.lock().unwrap();
+    let agreed = match actions.front() {
+        Some(Action::Decide(id, agreed)) if *id == request => *agreed,
+        _ => {
+            eprintln!("  后面没有 --approve {request}，按不同意处理");
+            approval.reject();
+            return;
+        }
+    };
+    actions.pop_front();
+    eprintln!("  {}", if agreed { "已同意" } else { "不同意" });
+    if agreed {
+        approval.approve();
+    } else {
+        approval.reject();
+    }
+}
+
 fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i64, String> {
     let info = rt.image_info(id).ok_or("该线没有 v5/v6 工具表")?;
     let sig = info
@@ -278,15 +336,21 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     for dir in config.reweave {
         rt.allow_reweave(&dir)?;
     }
-    let rt = std::sync::Arc::new(rt);
-    let mut slots: Vec<Option<(PathBuf, StrandId)>> = Vec::new();
-    let mut drafts = std::collections::BTreeMap::new();
-    let mut ttl = None;
-    let mut output = io::stdout().lock();
+    for (strand, key, dir) in config.manage {
+        rt.allow_manage(&strand, &key, &dir)?;
+    }
     // JSON 目录可以直接交给解析器。保留旧命令的事件输出约定。
     let json_mode = actions
         .iter()
         .any(|a| matches!(a, Action::ToolsJson | Action::Json(..)));
+    let actions = Arc::new(Mutex::new(VecDeque::from(actions)));
+    let pending = actions.clone();
+    rt.approve_with(move |approval| decide(approval, &pending));
+    let rt = Arc::new(rt);
+    let mut slots: Vec<Option<(PathBuf, StrandId)>> = Vec::new();
+    let mut drafts = std::collections::BTreeMap::new();
+    let mut ttl = None;
+    let mut output = io::stdout().lock();
     let mut leaked = false;
     let mut broken = std::collections::BTreeSet::new();
     let mut rolled = Vec::new();
@@ -305,6 +369,13 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     error: Some(_),
                     ..
                 } if old != id => broken.retain(|id| !rolled.contains(id)),
+                // 主控线替换别的线失败、已经退回，同样不算。
+                Event::Replaced {
+                    upgrade,
+                    error: Some(_),
+                } if upgrade.members.iter().any(|m| m.old != m.id) => {
+                    broken.retain(|id| !rolled.contains(id))
+                }
                 Event::Removed {
                     unmapped: Some(false),
                     ..
@@ -326,7 +397,9 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     let ready = |rt: &Runtime, id: StrandId| !rt.has_pending() && !rt.awaits_membrane(now(id));
     // 编号在执行前已检查。允许消费方先到，所有操作完成后再判断剩余线的状态。
     let result = (|| {
-        for action in actions {
+        loop {
+            let next = actions.lock().unwrap().pop_front();
+            let Some(action) = next else { break };
             match action {
                 Action::Rpc(export, i, key, addr) => {
                     let id = now(slots[i].as_ref().unwrap().1);
@@ -447,7 +520,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                 Action::Decide(id, approve) => {
                     let draft = drafts
                         .remove(&id)
-                        .ok_or_else(|| format!("不存在或已处理的草稿 {id}"))?;
+                        .ok_or_else(|| format!("不存在或已处理的草稿、替换请求 {id}"))?;
                     if approve {
                         if !rt.run_until(wait, |rt| !rt.has_pending()) {
                             return Err("提交前等待超时".into());

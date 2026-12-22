@@ -274,24 +274,62 @@ impl Call<'_> {
 
     /// 换掉自己（xir.md 7.6）。只检查和登记，不通过时旧版本不受影响。
     fn reweave(&mut self, path: u64, len: u64, why: usize) -> Result<u64, String> {
-        use swap::Refusal::*;
         let path = text(path, len)?;
         if self.vm.spec.test.is_some() || self.vm.clock.is_virtual() {
             return Ok(1);
         }
-        let (code, msg) = match swap::request(&self.vm.inner, self.vm.id, &path) {
+        match swap::request(&self.vm.inner, self.vm.id, &path) {
             Ok(ticket) => {
                 self.journal.effects.on_commit(move || ticket.commit());
-                return Ok(0);
+                Ok(0)
             }
-            Err(Denied) => return Ok(1),
-            Err(Missing) => return Ok(2),
-            Err(Busy) => return Ok(5),
-            Err(Image(msg)) => (3, msg),
-            Err(Conflict(msg)) => (4, msg),
+            Err(refusal) => {
+                let (code, msg) = refusal.code();
+                msg.map_or(Ok(()), |msg| self.explain(why, msg))?;
+                Ok(code.into())
+            }
+        }
+    }
+
+    /// 替换别的线，等到换完。`keys` 是用空格隔开的依赖名，`paths` 指向同样多的 `String`。
+    /// 代码写在 `out`，原因写在 `out + 8`。返回 `1` 表示被取消。
+    pub(super) async fn replace(
+        &mut self,
+        keys: (u64, u64),
+        paths: usize,
+        out: usize,
+        retain: bool,
+    ) -> Result<u64, String> {
+        let keys = text(keys.0, keys.1)?;
+        let mut changes = vec![];
+        for (i, key) in keys.split(' ').enumerate() {
+            let slot = guard::copy_in(paths + 16 * i, 16).ok_or("镜像路径地址无效")?;
+            let (ptr, len) = slot.split_at(8);
+            let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
+            changes.push((key.to_owned(), text(word(ptr), word(len))?));
+        }
+        let refusal = if self.vm.spec.test.is_some() || self.vm.clock.is_virtual() {
+            Some(swap::Refusal::Denied)
+        } else if retain {
+            // 换线要等本线让出执行权，这里又不让，会互相等下去。
+            let msg = "不能在 trial、hold 或撤销里替换别的线";
+            Some(swap::Refusal::Conflict(msg.into()))
+        } else if self.stop.routed() {
+            // 换线前要等所有请求做完，包括发起它的这一个。
+            let msg = "正在处理 HTTP 请求或远程调用，做完以后才能换";
+            Some(swap::Refusal::Conflict(msg.into()))
+        } else {
+            let wakeups = self.vm.st().images.membranes.wakeups().clone();
+            let run = manage::replace(self.vm.inner.clone(), wakeups, self.vm.id, changes);
+            match self.stop.until(run).await {
+                None => return Ok(1),
+                Some(result) => result.err(),
+            }
         };
-        self.explain(why, msg)?;
-        Ok(code)
+        let (code, msg) = refusal.map_or((0, None), swap::Refusal::code);
+        copy_out(out, &code.to_le_bytes())?;
+        msg.map_or(Ok(()), |msg| self.explain(out + 8, msg))?;
+        Ok(0)
     }
 
     fn reweave_error(&mut self, why: usize) -> Result<u64, String> {

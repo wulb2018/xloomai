@@ -42,9 +42,23 @@ pub(crate) struct Images {
 }
 
 impl Images {
-    fn open(&self, src: &Path) -> Result<Image, String> {
+    pub(super) fn prepare(&self, src: &Path, plan: Arc<Plan>) -> Result<Prepared, String> {
+        let bytes =
+            std::fs::read(src).map_err(|e| format!("读取线 {} 失败：{e}", src.display()))?;
+        let lib = self
+            .open(&bytes, src)
+            .map_err(|e| format!("{}：{e}", src.display()))?;
+        Ok(self.describe(lib, plan, &bytes, src)?)
+    }
+
+    /// 使用已经读进内存的字节。`src` 只用来找旁边的工具说明，以及供系统加载器使用。
+    pub(super) fn prepare_bytes(&self, bytes: &[u8], src: &Path) -> Result<Prepared, Reject> {
+        self.describe(self.open(bytes, src)?, Arc::default(), bytes, src)
+    }
+
+    fn open(&self, bytes: &[u8], src: &Path) -> Result<Image, String> {
         match self.loader {
-            LoaderKind::Mapped => Ok(Image::Mapped(MappedImage::load(src)?)),
+            LoaderKind::Mapped => Ok(Image::Mapped(MappedImage::from_bytes(bytes)?)),
             LoaderKind::System => {
                 let staged = self.shadow.stage(src)?;
                 Ok(Image::System(Library::open_strand(&staged)?))
@@ -52,23 +66,16 @@ impl Images {
         }
     }
 
-    pub(super) fn prepare(&self, src: &Path, plan: Arc<Plan>) -> Result<Prepared, String> {
-        Ok(self.describe(self.open(src)?, plan, src)?)
-    }
-
-    /// 使用已经读进内存的字节。`src` 只用来找旁边的工具说明，以及供系统加载器使用。
-    pub(super) fn prepare_bytes(&self, bytes: &[u8], src: &Path) -> Result<Prepared, Reject> {
-        let lib = match self.loader {
-            LoaderKind::Mapped => Image::Mapped(MappedImage::from_bytes(bytes)?),
-            LoaderKind::System => self.open(src)?,
-        };
-        self.describe(lib, Arc::default(), src)
-    }
-
-    fn describe(&self, lib: Image, plan: Arc<Plan>, src: &Path) -> Result<Prepared, Reject> {
+    fn describe(
+        &self,
+        lib: Image,
+        plan: Arc<Plan>,
+        bytes: &[u8],
+        src: &Path,
+    ) -> Result<Prepared, Reject> {
         let desc = lib.desc()?;
         let header = unsafe { read_header(&lib, desc)? };
-        let plan = self.prepare_v5(&lib, desc, &header, plan, Some(src))?;
+        let plan = self.prepare_v5(&lib, desc, &header, plan, Some((bytes, src)))?;
         Ok(Prepared {
             exports: Default::default(),
             keeps: Default::default(),

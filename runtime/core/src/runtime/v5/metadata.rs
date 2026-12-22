@@ -6,6 +6,8 @@ use std::task::Poll;
 #[derive(Clone, Debug, Default)]
 pub struct ImageInfo {
     pub strand: String,
+    /// 镜像文件的 SHA-256，小写十六进制。
+    pub digest: String,
     /// 从源镜像旁读取的原文。模型入口仍须核对每个签名，缺失时不影响原生调用。
     pub tool_document: Option<Arc<str>>,
     pub previews: std::collections::BTreeSet<String>,
@@ -96,7 +98,7 @@ impl Images {
         desc: *const StrandDesc,
         h: &Header,
         plan: Arc<Plan>,
-        source: Option<&std::path::Path>,
+        source: Option<(&[u8], &std::path::Path)>,
     ) -> Result<Arc<Plan>, Reject> {
         let version = unsafe { (*desc).abi_version };
         if self.clock.is_virtual() && version != v6::VERSION {
@@ -114,8 +116,9 @@ impl Images {
         let mut m = Metadata {
             info: ImageInfo {
                 strand: h.name.clone(),
+                digest: source.map_or_else(String::new, |(bytes, _)| crate::sha256::hex(bytes)),
                 tool_document: source
-                    .and_then(|p| std::fs::read_to_string(p.with_extension("tools.json")).ok())
+                    .and_then(|(_, p)| std::fs::read_to_string(p.with_extension("tools.json")).ok())
                     .map(Arc::from),
                 version: d.version,
                 abi_version: version,

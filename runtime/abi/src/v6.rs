@@ -73,6 +73,7 @@ const V6_APPEND: &[&str] = &[
     "reweave_error",
     "field_wait",
     "field_wait.wait",
+    "replace.wait",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {

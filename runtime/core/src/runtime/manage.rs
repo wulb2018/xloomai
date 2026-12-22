@@ -1,0 +1,602 @@
+//! 主控线替换别的线。线内的请求在这里检查、等人同意、排队，由编排线程执行，做完才把结果交回去。
+use super::*;
+use std::collections::VecDeque;
+use std::task::Waker;
+use swap::Refusal;
+use tokio::sync::oneshot;
+use x_execution::scheduler::{notify_at, Timer};
+
+/// 新版本超过这么久没有激活就退回。
+const LIMIT: Duration = Duration::from_secs(30);
+/// 织入体都做完以后，条件块再给这么久。条件块可以一直等下去，不能等它结束才算换好。
+const GRACE: Duration = Duration::from_secs(1);
+
+/// 宿主放行的一项：哪根主控线，可以换哪个依赖，新镜像从哪个目录拿。
+struct Grant {
+    strand: String,
+    key: String,
+    root: PathBuf,
+}
+
+type Approver = Arc<dyn Fn(Approval) + Send + Sync>;
+
+pub(super) struct Manager {
+    grants: Vec<Grant>,
+    approver: Option<Approver>,
+    limit: Duration,
+    orders: VecDeque<Arc<Order>>,
+    /// 已经退回、正在重新激活旧版本的请求。
+    restoring: Vec<Restoring>,
+    count: u64,
+}
+
+struct Restoring {
+    order: Arc<Order>,
+    /// 旧版本的新编号。
+    now: Vec<StrandId>,
+    reason: String,
+    limits: Limits,
+}
+
+impl Default for Manager {
+    fn default() -> Self {
+        Self {
+            grants: Vec::new(),
+            approver: None,
+            limit: LIMIT,
+            orders: VecDeque::new(),
+            restoring: Vec::new(),
+            count: 0,
+        }
+    }
+}
+
+impl Manager {
+    pub(super) fn limit(&self) -> Duration {
+        self.limit
+    }
+    /// 有还没开始执行的请求。
+    pub(super) fn waiting(&self) -> bool {
+        self.orders
+            .iter()
+            .any(|o| o.images.lock().unwrap().is_some())
+    }
+}
+
+/// 一次替换里的一根线。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replacement {
+    /// 主控线里的依赖名。
+    pub key: String,
+    pub name: String,
+    pub old: StrandId,
+    /// 现在的编号。没有动过时和 `old` 相同，退回以后是旧版本的新编号。
+    pub id: StrandId,
+    /// 旧镜像和新镜像的 SHA-256。
+    pub before: String,
+    pub after: String,
+    /// 新版本比旧版本多要的权限。
+    pub added: Vec<String>,
+}
+
+/// 主控线的一次替换请求。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upgrade {
+    /// 请求的序号，从 1 开始。
+    pub request: u64,
+    /// 发起请求的主控线。
+    pub by: StrandId,
+    pub name: String,
+    pub members: Vec<Replacement>,
+}
+
+/// 等人决定的请求。丢掉它等于不同意。
+pub struct Approval {
+    upgrade: Upgrade,
+    before: Vec<v5::ImageInfo>,
+    after: Vec<v5::ImageInfo>,
+    answer: oneshot::Sender<bool>,
+}
+
+impl Approval {
+    pub fn upgrade(&self) -> &Upgrade {
+        &self.upgrade
+    }
+    /// 各根线新旧镜像的声明和工具说明，顺序和 `members` 相同。
+    pub fn images(&self) -> impl Iterator<Item = (&v5::ImageInfo, &v5::ImageInfo)> {
+        self.before.iter().zip(&self.after)
+    }
+    /// 返回 false 表示主控线已经不等了。
+    pub fn approve(self) -> bool {
+        self.answer.send(true).is_ok()
+    }
+    pub fn reject(self) -> bool {
+        self.answer.send(false).is_ok()
+    }
+}
+
+/// 排队等编排线程执行的请求。
+pub(super) struct Order {
+    upgrade: Upgrade,
+    images: Mutex<Option<Vec<Prepared>>>,
+    done: Mutex<Option<oneshot::Sender<Result<(), Refusal>>>>,
+}
+
+impl Order {
+    /// 报告结果。`now` 是各根线现在的编号，没有动过时为空。只有第一次有效。
+    pub(super) fn finish(&self, st: &mut Inner, now: &[StrandId], result: Result<(), Refusal>) {
+        let Some(done) = self.done.lock().unwrap().take() else {
+            return;
+        };
+        let mut upgrade = self.upgrade.clone();
+        for (member, id) in upgrade.members.iter_mut().zip(now) {
+            member.id = *id;
+        }
+        let error = result.as_ref().err().map(Refusal::describe);
+        st.events.push(Event::Replaced { upgrade, error });
+        let _ = done.send(result);
+    }
+    pub(super) fn targets(&self) -> impl Iterator<Item = StrandId> + '_ {
+        self.upgrade.members.iter().map(|m| m.old)
+    }
+}
+
+/// 发起方还在等的凭据。它不等了，没开始的请求就作废；已经开始的照常做完。
+struct Ticket(Arc<Order>);
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let images = self.0.images.lock().unwrap().take();
+        drop(images)
+    }
+}
+
+/// 事务是谁发起的，决定结果告诉谁。
+#[derive(Clone)]
+pub(super) enum Origin {
+    Host,
+    /// 线换掉自己。
+    Own,
+    Managed(Arc<Order>),
+}
+
+/// 事务的两个时限，到点时由计时器叫醒编排线程。
+#[derive(Default)]
+pub(super) struct Limits {
+    /// 新版本要在这之前激活。
+    activate: Option<(Instant, Timer)>,
+    /// 条件块最多等到这时候。
+    settle: Option<(Instant, Timer)>,
+}
+
+impl Limits {
+    pub(super) fn new(activate: Option<Duration>, wakeups: &Arc<Wakeups>) -> Self {
+        Self {
+            activate: activate.map(|t| alarm(t, wakeups)),
+            settle: None,
+        }
+    }
+    pub(super) fn expired(&self) -> bool {
+        self.activate
+            .as_ref()
+            .is_some_and(|(t, _)| *t <= Instant::now())
+    }
+    /// 织入体都做完了，只剩条件块。返回是否不用再等。
+    pub(super) fn settled(&mut self, wakeups: &Arc<Wakeups>) -> bool {
+        let (at, _) = self.settle.get_or_insert_with(|| alarm(GRACE, wakeups));
+        *at <= Instant::now()
+    }
+}
+
+fn alarm(after: Duration, wakeups: &Arc<Wakeups>) -> (Instant, Timer) {
+    let at = Instant::now() + after;
+    (at, notify_at(at, Waker::from(wakeups.clone())))
+}
+
+/// `host.replace`：检查，等人同意，排队，等到换完。丢弃返回的 Future 等于取消。
+pub(super) async fn replace(
+    inner: Arc<Mutex<Inner>>,
+    wakeups: Arc<Wakeups>,
+    by: StrandId,
+    changes: Vec<(String, String)>,
+) -> Result<(), Refusal> {
+    let (upgrade, images, approver) = examine(&inner, by, &changes)?;
+    let order = |images, done| {
+        Arc::new(Order {
+            upgrade: upgrade.clone(),
+            images: Mutex::new(images),
+            done: Mutex::new(Some(done)),
+        })
+    };
+    if upgrade.members.iter().any(|m| !m.added.is_empty()) {
+        let agreed = match ask(&inner, &upgrade, &images, approver) {
+            Some(decision) => decision.await.unwrap_or(false),
+            None => false,
+        };
+        if !agreed {
+            let (done, _) = oneshot::channel();
+            order(None, done).finish(&mut Locked::new(&inner), &[], Err(Refusal::Rejected));
+            return Err(Refusal::Rejected);
+        }
+    }
+    let (done, result) = oneshot::channel();
+    let order = order(Some(images), done);
+    let _ticket = Ticket(order.clone());
+    Locked::new(&inner).manage.orders.push_back(order);
+    wakeups.notify();
+    result
+        .await
+        .unwrap_or_else(|_| Err(Refusal::Conflict("宿主正在拆出全部线".into())))
+}
+
+/// 把请求交给能决定的人。没有人能决定时为空。
+fn ask(
+    inner: &Arc<Mutex<Inner>>,
+    upgrade: &Upgrade,
+    images: &[Prepared],
+    approver: Option<Approver>,
+) -> Option<oneshot::Receiver<bool>> {
+    let approver = approver?;
+    let (answer, decision) = oneshot::channel();
+    let info = |plan: &Plan| {
+        plan.native
+            .as_ref()
+            .map(|m| m.info.clone())
+            .unwrap_or_default()
+    };
+    let before = {
+        let st = Locked::new(inner);
+        let plan = |m: &Replacement| st.strands.get(&m.old).map(|f| info(&f.plan));
+        upgrade
+            .members
+            .iter()
+            .map(|m| plan(m).unwrap_or_default())
+            .collect()
+    };
+    approver(Approval {
+        upgrade: upgrade.clone(),
+        before,
+        after: images.iter().map(|p| info(&p.plan)).collect(),
+        answer,
+    });
+    Some(decision)
+}
+
+/// 不改动任何线的检查。
+fn examine(
+    inner: &Arc<Mutex<Inner>>,
+    by: StrandId,
+    changes: &[(String, String)],
+) -> Result<(Upgrade, Vec<Prepared>, Option<Approver>), Refusal> {
+    // 先看放行，没有放行时不透露别的情况。
+    let (name, store, files) = {
+        let st = Locked::new(inner);
+        let boss = st.strands.get(&by).ok_or(Refusal::Denied)?;
+        let mut files = Vec::with_capacity(changes.len());
+        for (key, path) in changes {
+            let roots: Vec<_> = st
+                .manage
+                .grants
+                .iter()
+                .filter(|g| g.strand == boss.name && g.key == *key)
+                .map(|g| g.root.clone())
+                .collect();
+            files.push(swap::locate(&roots, path)?);
+        }
+        (boss.name.clone(), st.images.clone(), files)
+    };
+    let targets = Locked::new(inner).managed(by, changes)?;
+    let mut images = Vec::with_capacity(files.len());
+    for file in &files {
+        images.push(swap::read(&store, file)?);
+    }
+    let mut st = Locked::new(inner);
+    let mut members = Vec::with_capacity(images.len());
+    for ((id, (key, _)), new) in targets.iter().zip(changes).zip(&images) {
+        let old = st
+            .strands
+            .get(id)
+            .ok_or_else(|| Refusal::Conflict(format!("{key} 的提供方刚刚离开")))?;
+        if new.header.name != old.name {
+            return Err(Refusal::Image(format!(
+                "镜像里是线 {}，不是 {}",
+                new.header.name, old.name
+            )));
+        }
+        v5::keep::check(&old.plan, &new.plan).map_err(Refusal::Conflict)?;
+        members.push(Replacement {
+            key: key.clone(),
+            name: old.name.clone(),
+            old: *id,
+            id: *id,
+            before: old.plan.digest().to_owned(),
+            after: new.plan.digest().to_owned(),
+            added: widened((&old.needs, &old.plan), (&new.header.needs, &new.plan)),
+        });
+    }
+    let nodes: Vec<_> = images.iter().map(Prepared::node).collect();
+    st.admit_final(&nodes, &targets.iter().copied().collect())
+        .map_err(Refusal::Conflict)?;
+    drop(nodes);
+    st.manage.count += 1;
+    let upgrade = Upgrade {
+        request: st.manage.count,
+        by,
+        name,
+        members,
+    };
+    Ok((upgrade, images, st.manage.approver.clone()))
+}
+
+impl Inner {
+    /// 旧版本已经装回去。它也可能要等一会儿才激活，主控线拿到结果就会去用它，所以激活了再报告。
+    pub(super) fn restore(
+        &mut self,
+        order: Arc<Order>,
+        now: Vec<StrandId>,
+        reason: String,
+        wakeups: &Arc<Wakeups>,
+    ) {
+        let limits = Limits::new(Some(self.manage.limit), wakeups);
+        self.manage.restoring.push(Restoring {
+            order,
+            now,
+            reason,
+            limits,
+        });
+    }
+
+    /// 在静止点报告已经退回好的请求。
+    pub(super) fn report_restored(&mut self) {
+        let mut waiting = vec![];
+        for r in std::mem::take(&mut self.manage.restoring) {
+            let state = |id: &StrandId| self.strands.get(id).map(|f| f.state);
+            let loading = r.now.iter().any(|id| state(id) == Some(State::Loading));
+            if loading && !r.limits.expired() {
+                waiting.push(r);
+                continue;
+            }
+            let mut msg = r.reason;
+            if let Some(m) = r
+                .order
+                .upgrade
+                .members
+                .iter()
+                .zip(&r.now)
+                .find_map(|(m, id)| (state(id) != Some(State::Active)).then_some(m))
+            {
+                msg += &format!("；旧版本的 {} 没能重新激活", m.name);
+            }
+            r.order.finish(self, &r.now, Err(Refusal::Failed(msg)));
+        }
+        self.manage.restoring = waiting;
+    }
+
+    /// 主控线要换的各根线。有一根不能换就给出原因。
+    fn managed(
+        &self,
+        by: StrandId,
+        changes: &[(String, String)],
+    ) -> Result<Vec<StrandId>, Refusal> {
+        let conflict = |msg: String| Err(Refusal::Conflict(msg));
+        let boss = self.strands.get(&by).ok_or(Refusal::Denied)?;
+        let mut targets = Vec::with_capacity(changes.len());
+        for (key, _) in changes {
+            match boss.needs.iter().find(|n| n.key == *key) {
+                None => return conflict(format!("没有名为 {key} 的接口依赖")),
+                Some(n) if !n.optional => {
+                    return conflict(format!("{key} 是必需依赖，换它会让主控线停下"))
+                }
+                _ => {}
+            }
+            let Some(id) = self.provider_of(key, by) else {
+                return conflict(format!("{key} 现在没有线提供"));
+            };
+            let native = self.strands[&id].plan.native.as_ref();
+            if native.is_some_and(|m| m.proxy.is_some()) {
+                return conflict(format!("{key} 由远程代理提供，不能替换"));
+            }
+            if targets.contains(&id) {
+                return conflict(format!("{key} 和另一个依赖由同一根线提供"));
+            }
+            targets.push(id);
+        }
+        match self.leans_on(by, &targets) {
+            Some(via) => conflict(format!("主控线经过 {via} 依赖要换的线，换的时候会一起停下")),
+            None => Ok(targets),
+        }
+    }
+
+    /// 沿必需依赖找，返回直接依赖目标的那根线。
+    fn leans_on(&self, from: StrandId, targets: &[StrandId]) -> Option<String> {
+        let mut seen = HashSet::new();
+        let mut queue = vec![from];
+        while let Some(id) = queue.pop() {
+            let Some(f) = self.strands.get(&id).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            let view = f.committed.iter().flat_map(|c| c.values());
+            for provider in view {
+                if targets.contains(provider) {
+                    return Some(f.name.clone());
+                }
+                queue.push(*provider);
+            }
+        }
+        None
+    }
+}
+
+/// 新版本多要的权限。分不清是不是变多时按变多算。
+fn widened(old: (&[Need], &Plan), new: (&[Need], &Plan)) -> Vec<String> {
+    let mut added = vec![];
+    for n in new.0 {
+        let same = |o: &&Need| {
+            o.key == n.key && o.iface.name == n.iface.name && o.iface.major == n.iface.major
+        };
+        if !old.0.iter().any(|o| same(&o)) {
+            added.push(format!(
+                "新增依赖 {}（{}@{}）",
+                n.key, n.iface.name, n.iface.major
+            ));
+        }
+    }
+    let empty = v5::ImageInfo::default();
+    let info = |plan: &'_ Plan| plan.native.clone();
+    let (a, b) = (info(old.1), info(new.1));
+    let a = a.as_ref().map_or(&empty, |m| &m.info);
+    let b = b.as_ref().map_or(&empty, |m| &m.info);
+    for net in b
+        .nets
+        .iter()
+        .filter(|n| !a.nets.iter().any(|o| covers(o, n)))
+    {
+        added.push(format!("联网 {net}"));
+    }
+    for addr in b.listens.keys().filter(|k| !a.listens.contains_key(*k)) {
+        added.push(format!("监听 {addr}"));
+    }
+    let known: HashSet<_> = old.1.membranes.iter().filter_map(|m| m.shared()).collect();
+    for name in new.1.membranes.iter().filter_map(|m| m.shared()) {
+        if !known.contains(name) {
+            added.push(format!("共享内存 {name}"));
+        }
+    }
+    for (field, b) in new.1.shared.iter().filter(|(_, b)| b.writes()) {
+        let held = |o: &Arc<membrane::Binding>| {
+            let (o, n) = (o.range(), b.range());
+            o.start <= n.start && n.end <= o.end
+        };
+        let same = |o: &&Arc<membrane::Binding>| {
+            o.writes() && o.source().name() == b.source().name() && held(o)
+        };
+        if !old.1.shared.values().any(|o| same(&o)) {
+            added.push(format!("写共享内存 {} 的 {field}", b.source().name()));
+        }
+    }
+    added
+}
+
+/// 联网模式 `wide` 是否包含 `narrow`（net.md 第 3 节）。
+fn covers(wide: &str, narrow: &str) -> bool {
+    fn split(p: &str) -> (&str, Option<&str>) {
+        match p.rsplit_once(':') {
+            Some((host, port)) if !port.contains(']') => (host, Some(port)),
+            _ => (p, None),
+        }
+    }
+    if wide == "*" || wide == narrow {
+        return true;
+    }
+    let ((host, port), (inner, narrow)) = (split(wide), split(narrow));
+    let within = match host.strip_prefix("*.") {
+        // `*.a.com` 不包含 `a.com` 本身。
+        // 域名模式不匹配 IP 地址。
+        Some(_) if inner.parse::<std::net::IpAddr>().is_ok() => false,
+        Some(suffix) => {
+            let name = inner.strip_prefix("*.").unwrap_or(inner);
+            inner.eq_ignore_ascii_case(host)
+                || name
+                    .to_ascii_lowercase()
+                    .strip_suffix(&suffix.to_ascii_lowercase())
+                    .is_some_and(|head| head.len() > 1 && head.ends_with('.'))
+        }
+        None => inner.eq_ignore_ascii_case(host),
+    };
+    within && (port.is_none() || port == narrow)
+}
+
+impl Runtime {
+    /// 放行：名叫 `strand` 的主控线可以把提供 `key` 的线换成 `dir` 里的镜像。默认不放行，可以多次调用。
+    /// 织入镜像等于运行其中的任意机器码，目录的写权限要和宿主程序一样管好。
+    pub fn allow_manage(&mut self, strand: &str, key: &str, dir: &Path) -> Result<(), String> {
+        if strand.is_empty() || key.is_empty() {
+            return Err("放行要写明主控线的全名和依赖名".into());
+        }
+        let root = self.replacement_root(dir)?;
+        self.st().manage.grants.push(Grant {
+            strand: strand.into(),
+            key: key.into(),
+            root,
+        });
+        Ok(())
+    }
+
+    /// 新版本要的权限变多时由谁决定。没有设置时一律拒绝。
+    /// 回调在工作线程上执行，应当把请求交出去就返回，等人决定以后再答复。
+    pub fn approve_with(&mut self, ask: impl Fn(Approval) + Send + Sync + 'static) {
+        self.st().manage.approver = Some(Arc::new(ask));
+    }
+
+    /// 主控线换上的新版本超过这么久没有激活就退回，默认 30 秒。
+    pub fn set_replace_timeout(&mut self, limit: Duration) {
+        self.st().manage.limit = limit;
+    }
+
+    /// 执行排队的替换。调用方没有持有编排锁。返回还有没有请求要等下一次推进。
+    pub(super) fn replace_ready(&self) {
+        let mut later = VecDeque::new();
+        loop {
+            let Some(order) = self.st().manage.orders.pop_front() else {
+                break;
+            };
+            if !self.replace_now(&order) {
+                later.push_back(order);
+            }
+            self.advance(true);
+        }
+        let mut st = self.st();
+        later.append(&mut st.manage.orders);
+        st.manage.orders = later;
+    }
+
+    /// 返回 false 表示这次还不能换。
+    fn replace_now(&self, order: &Arc<Order>) -> bool {
+        // 先等 HTTP 请求做完。等的时候发起方可能已经取消。
+        let _route = self.gateway.drain();
+        let _orch = self.orch.lock();
+        let wanted = |f: &Strand| f.state == State::Active && !f.retired && f.faulted.is_none();
+        {
+            let mut st = self.st();
+            if order.images.lock().unwrap().is_none() {
+                return true;
+            }
+            if let Some(gone) = order
+                .upgrade
+                .members
+                .iter()
+                .find(|m| !st.strands.get(&m.old).is_some_and(wanted))
+            {
+                let msg = format!("{} 在等待期间停下或者换过了", gone.name);
+                order.finish(&mut st, &[], Err(Refusal::Conflict(msg)));
+                return true;
+            }
+            if st
+                .txns
+                .iter()
+                .any(|t| order.targets().any(|id| t.members.contains(&id)))
+            {
+                return false;
+            }
+        }
+        if !order.targets().all(|id| self.fire_own(id, wanted)) {
+            return false;
+        }
+        let Some(images) = order.images.lock().unwrap().take() else {
+            return true;
+        };
+        let staged = order
+            .targets()
+            .zip(images)
+            .map(|(old, new)| Staged {
+                old: Some(old),
+                new: Some(new),
+            })
+            .collect();
+        let removed = order.targets().collect();
+        // 退回时已经报告过，这里只剩重新预检没有通过、什么都没动的情况。
+        if let Err(msg) = self.apply(staged, removed, Origin::Managed(order.clone())) {
+            order.finish(&mut self.st(), &[], Err(Refusal::Conflict(msg)));
+        }
+        true
+    }
+}

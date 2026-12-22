@@ -351,7 +351,7 @@ impl Endpoint {
         x_xir::wire::compatible(&consumer, contract.protocol.declaration())?;
         let codec = &contract.codec;
         let (input, output) = codec.calls.get(member).ok_or("远程成员越界")?;
-        let stop = CancelJob(Stop::default());
+        let stop = CancelJob(Stop::for_request());
         let (vm, queue) = rt.v6_tool(id)?.ok_or("需要 v6 提供方")?;
         let (this, entry) = {
             let st = rt.st();

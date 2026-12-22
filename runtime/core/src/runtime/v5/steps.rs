@@ -15,6 +15,8 @@ struct Signal {
     wake: Mutex<Option<Waker>>,
     children: Mutex<Vec<Weak<Signal>>>,
     parent: Option<Stop>,
+    /// 激活由 HTTP 请求或远程调用发起。
+    routed: bool,
     /// 这段代码所在的激活。
     queue: Mutex<Weak<CallQueue>>,
 }
@@ -35,6 +37,15 @@ impl Stop {
                 .upgrade()
                 .is_some_and(|q| !q.is_open())
             || self.0.parent.as_ref().is_some_and(Stop::closing)
+    }
+    pub(super) fn for_request() -> Self {
+        Self(Arc::new(Signal {
+            routed: true,
+            ..Default::default()
+        }))
+    }
+    pub(super) fn routed(&self) -> bool {
+        self.0.routed || self.0.parent.as_ref().is_some_and(Stop::routed)
     }
     pub(super) fn child(&self) -> Self {
         let s = Self(Arc::new(Signal {
@@ -159,7 +170,7 @@ impl Call<'_> {
             "tool.wait" | "serve.wait" => 5,
             "tool_json.wait" => 4,
             "remove.wait" | "sleep.wait" | "trial_undo.wait" => 1,
-            "call.wait" | "act.wait" | "pay.wait" => 4,
+            "call.wait" | "act.wait" | "pay.wait" | "replace.wait" => 4,
             "together.wait" | "field_wait.wait" => 5,
             _ => return Err("未知等待操作".into()),
         };
@@ -301,6 +312,10 @@ impl Call<'_> {
                                         ),
                                     )
                                     .await?
+                            }
+                            "replace.wait" => {
+                                let run = self.replace((x, y), z as usize, w as usize, retain);
+                                chain.wait(retain, run).await?
                             }
                             "call.wait" | "act.wait" => {
                                 let result = chain

@@ -10,6 +10,7 @@
 //!   失败时按论文 4.4 节"Failure"扩展回滚已做的部分，线进入 Failed。
 
 mod images;
+pub(crate) mod manage;
 pub(crate) mod membrane;
 mod scopes;
 mod swap;
@@ -140,6 +141,11 @@ pub enum Event {
         name: String,
         error: Option<String>,
     },
+    /// 主控线替换别的线的结果。没有换成时 `error` 是原因。
+    Replaced {
+        upgrade: manage::Upgrade,
+        error: Option<String>,
+    },
     /// 事务提交时报告实际解除映射的结果。None 仅表示回滚时重新使用旧镜像。
     Removed {
         id: StrandId,
@@ -216,6 +222,7 @@ struct Inner {
     net_allow: Vec<String>,
     /// 线可以从这些目录换掉自己，都已解析成真实路径。
     reweave_from: Vec<PathBuf>,
+    manage: manage::Manager,
     /// 已换下、但宿主还拿着调用结果的旧镜像。
     leased: Vec<(StrandId, Prepared)>,
     clock: x_execution::scheduler::Clock,
@@ -233,8 +240,8 @@ struct Txn {
     members: Vec<StrandId>,
     fallbacks: BTreeMap<StrandId, Prepared>,
     rolling_back: bool,
-    /// 线自己发起的换线，结果要告诉它。
-    own: bool,
+    origin: manage::Origin,
+    limits: manage::Limits,
     reason: Option<String>,
 }
 
@@ -334,7 +341,9 @@ impl Inner {
         }
         let mut view = BTreeMap::new();
         // 由 during 管理的可选端口不交给主织入体，避免它持有过期的裸指针。
-        let scoped = |key| f.plan.during.iter().any(|d| d.path.contains(key));
+        // X 线只能在 during 里用可选依赖，没有对应的 during 时就是没有用到它。
+        let scoped =
+            |key| f.plan.native.is_some() || f.plan.during.iter().any(|d| d.path.contains(key));
         for port in &f.plan.membranes {
             if port.optional && scoped(&port.key) {
                 continue;
@@ -711,6 +720,7 @@ impl Runtime {
                 }),
                 net_allow: Vec::new(),
                 reweave_from: Vec::new(),
+                manage: Default::default(),
                 leased: Vec::new(),
                 clock: clock.clone(),
                 strands: BTreeMap::new(),
@@ -920,24 +930,24 @@ impl Runtime {
             };
             staged.push(Staged { old, new });
         }
-        self.apply(staged, removed, false)
+        self.apply(staged, removed, manage::Origin::Host)
     }
 
     /// 事务的第 1 步之后。调用方已经等 HTTP 请求做完，并持有编排锁。
-    /// `own` 表示线自己发起的换线。
     fn apply(
         &self,
         staged: Vec<Staged>,
         removed: HashSet<StrandId>,
-        own: bool,
+        origin: manage::Origin,
     ) -> Result<Vec<StrandId>, String> {
         let nodes: Vec<_> = staged
             .iter()
             .filter_map(|s| s.new.as_ref().map(Prepared::node))
             .collect();
-        let unaffected = |e: String| match own {
-            true => e,
-            false => format!("{e}；现有配置未受影响"),
+        let by_host = matches!(origin, manage::Origin::Host);
+        let unaffected = |e: String| match by_host {
+            true => format!("{e}；现有配置未受影响"),
+            false => e,
         };
         let mut fallbacks = BTreeMap::new();
         {
@@ -999,7 +1009,7 @@ impl Runtime {
                             if new.plan.native.as_ref().is_some_and(|m| m.has_keeps()) {
                                 new.keeps = old.keeps.fork();
                             }
-                            if own {
+                            if !by_host {
                                 new.lineage.former = old.lineage.former.clone();
                                 new.lineage.former.extend(item.old);
                             }
@@ -1008,11 +1018,14 @@ impl Runtime {
                     }
                 }
             }
+            let limit =
+                matches!(origin, manage::Origin::Managed(_)).then_some(inner.manage.limit());
             inner.txns.push(Txn {
                 members: members.clone(),
                 fallbacks,
                 rolling_back: reason.is_some(),
-                own,
+                origin,
+                limits: manage::Limits::new(limit, &self.wakeups),
                 reason: reason.clone(),
             });
         }
@@ -1031,6 +1044,7 @@ impl Runtime {
     /// 返回是否做了改动（需要继续推进）。
     fn resolve_txns(&self) -> bool {
         let mut inner = self.st();
+        inner.report_restored();
         let mut changed = false;
         let mut i = 0;
         while i < inner.txns.len() {
@@ -1062,9 +1076,15 @@ impl Runtime {
                             name: "x_runtime".into(),
                             msg: format!("旧配置无法重新装配：{msg}"),
                         });
+                        if let manage::Origin::Managed(order) = &t.origin {
+                            let msg = format!("旧版本无法重新装配：{msg}");
+                            order.finish(&mut inner, &[], Err(swap::Refusal::Failed(msg)));
+                        }
                         inner.close_old(t);
                         return true;
                     }
+                    let own = matches!(t.origin, manage::Origin::Own);
+                    let mut now = BTreeMap::new();
                     for (old_id, mut old) in t.fallbacks {
                         let name = old.header.name.clone();
                         inner.events.push(Event::Removed {
@@ -1074,11 +1094,12 @@ impl Runtime {
                         });
                         old.lineage.former.push(old_id);
                         // 重新织入以前就要记下，旧版本的织入体可能会读。
-                        if t.own {
+                        if own {
                             old.lineage.failure = t.reason.clone();
                         }
                         let id = Self::install(&mut inner, old);
-                        if t.own {
+                        now.insert(old_id, id);
+                        if own {
                             inner.events.push(Event::Rewoven {
                                 old: old_id,
                                 id,
@@ -1086,6 +1107,10 @@ impl Runtime {
                                 error: t.reason.clone(),
                             });
                         }
+                    }
+                    if let manage::Origin::Managed(order) = t.origin {
+                        let ids = order.targets().map(|id| now[&id]).collect();
+                        inner.restore(order, ids, t.reason.unwrap_or_default(), &self.wakeups);
                     }
                     return true;
                 }
@@ -1098,29 +1123,58 @@ impl Runtime {
                 .members
                 .iter()
                 .any(|m| matches!(state(m), None | Some(State::Failed)));
-            if all_active {
+            // 织入体都做完了，只剩条件块。它可能一直等下去，过一会儿还没失败就不再等它。
+            let woven = !failed
+                && !self.clock.is_virtual()
+                && t.members
+                    .iter()
+                    .all(|m| inner.strands[m].state == State::Active);
+            let late = !woven && t.limits.expired();
+            let culprit = t
+                .members
+                .iter()
+                .find(|m| matches!(state(m), None | Some(State::Failed)))
+                .or_else(|| t.members.iter().find(|m| state(m) != Some(State::Active)))
+                .copied();
+            if all_active || (woven && inner.txns[i].limits.settled(&self.wakeups)) {
                 let t = inner.txns.remove(i);
-                let own = t.own.then(|| *t.fallbacks.keys().next().unwrap());
+                let origin = t.origin.clone();
+                let old = t.fallbacks.keys().next().copied();
                 let members = inner.close_old(t);
-                let id = members.first().copied().unwrap_or_default();
-                inner.events.push(Event::Committed { members });
-                if let Some(old) = own {
-                    let name = inner.name(id);
-                    inner.events.push(Event::Rewoven {
-                        old,
-                        id,
-                        name,
-                        error: None,
-                    });
+                inner.events.push(Event::Committed {
+                    members: members.clone(),
+                });
+                match origin {
+                    manage::Origin::Host => {}
+                    manage::Origin::Own => {
+                        let id = members[0];
+                        let name = inner.name(id);
+                        inner.events.push(Event::Rewoven {
+                            old: old.unwrap(),
+                            id,
+                            name,
+                            error: None,
+                        });
+                    }
+                    manage::Origin::Managed(order) => order.finish(&mut inner, &members, Ok(())),
                 }
                 changed = true;
-            } else if any_loading && !failed {
+            } else if any_loading && !failed && !late {
                 i += 1;
             } else {
                 // 静止了却没有全部激活：失败、被拆、或依赖不满足。整体回滚。
-                let members = t.members.clone();
-                if t.own {
-                    let why = inner.why_inactive(members[0]);
+                let members = inner.txns[i].members.clone();
+                if !matches!(inner.txns[i].origin, manage::Origin::Host) {
+                    let mut why = match culprit {
+                        Some(_) if late && !failed => {
+                            format!("新版本 {:?} 内没有激活完", inner.manage.limit())
+                        }
+                        Some(id) => inner.why_inactive(id),
+                        None => "新版本未能激活".into(),
+                    };
+                    if let (Some(id), true) = (culprit, members.len() > 1) {
+                        why = format!("{}：{why}", inner.name(id));
+                    }
                     inner.txns[i].reason = Some(why);
                 }
                 inner.txns[i].rolling_back = true;
@@ -1623,12 +1677,13 @@ impl Runtime {
 
     /// 是否还有等待唤醒的激活、条件块、静止点动作或换线请求。
     pub fn has_pending(&self) -> bool {
-        self.st().strands.values().any(|f| {
+        let st = self.st();
+        st.strands.values().any(|f| {
             (f.state == State::Loading && f.pending)
                 || f.running.is_some()
                 || !f.quiet.is_empty()
                 || f.wants_swap()
-        })
+        }) || st.manage.waiting()
     }
 
     /// 这根线是否在等别的程序创建共享区。

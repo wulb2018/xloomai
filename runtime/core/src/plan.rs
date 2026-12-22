@@ -98,6 +98,11 @@ impl Plan {
         self
     }
 
+    /// 镜像文件的 SHA-256。
+    pub(crate) fn digest(&self) -> &str {
+        self.native.as_ref().map_or("", |m| &m.info.digest)
+    }
+
     pub(crate) fn membrane(&self, key: &str) -> Option<&crate::runtime::membrane::Port> {
         self.membranes.iter().find(|m| m.key == key)
     }
