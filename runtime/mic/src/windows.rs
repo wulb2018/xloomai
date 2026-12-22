@@ -1,9 +1,9 @@
 //! 用 waveIn 接口录音。设备从打开到关闭都在同一个线程上，系统负责换算采样率。
 use std::mem::size_of;
 use std::ptr::{addr_of, null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
-use std::sync::{mpsc, Arc};
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Media::Audio::*;
@@ -18,6 +18,10 @@ const BLOCK: usize = crate::RATE as usize / 20;
 const BLOCKS: usize = 16;
 /// 这么久没有送来声音，当作麦克风断开了。
 const SILENT: u32 = 5_000;
+/// 音量这么久没有更新就不算数了。
+const STALE: Duration = Duration::from_millis(500);
+/// 停下时最多等这么久。
+const STOP: Duration = Duration::from_secs(1);
 
 /// mmeapi.h 里的错误码，所在的模块没有引入。
 const BAD_DEVICE: u32 = 2;
@@ -25,15 +29,21 @@ const ALLOCATED: u32 = 4;
 const NO_DRIVER: u32 = 6;
 
 const NO_MICROPHONE: &str = "没有找到麦克风，请接上以后再试";
+const LOST: &str = "麦克风没有送来声音，可能已经断开，或者被别的程序占用";
 
 /// 两个线程共用。事件在有新的一块、或者要停下时触发。
 struct Shared {
     event: HANDLE,
     stop: AtomicBool,
-    /// f32 的位。
-    level: AtomicU32,
+    recorded: Mutex<Recorded>,
 }
-// SAFETY: 事件句柄可以在任何线程上使用，其余字段是原子量。
+#[derive(Default)]
+struct Recorded {
+    samples: Vec<i16>,
+    /// 音量和算出它的时刻。
+    level: Option<(f32, Instant)>,
+}
+// SAFETY: 事件句柄可以在任何线程上使用，其余字段本来就能共用。
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 impl Drop for Shared {
@@ -45,7 +55,8 @@ impl Drop for Shared {
 
 pub struct Capture {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<Result<Vec<i16>, String>>>,
+    /// 录音线程的结果：中途断开的原因。线程结束、麦克风关上以后通道断开。
+    ended: mpsc::Receiver<String>,
 }
 
 impl Capture {
@@ -64,58 +75,77 @@ impl Capture {
         let shared = Arc::new(Shared {
             event,
             stop: AtomicBool::new(false),
-            level: AtomicU32::new(0),
+            recorded: Default::default(),
         });
         let (opened, result) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
         let worker = shared.clone();
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("x-mic".into())
             .spawn(move || {
                 let device = match Device::open(&worker) {
                     Ok(device) => device,
                     Err(e) => {
                         let _ = opened.send(Err(e));
-                        return Ok(vec![]);
+                        return;
                     }
                 };
                 let _ = opened.send(Ok(()));
-                let recorded = device.record(&worker, longest);
-                worker.level.store(0, SeqCst);
-                recorded
+                if let Some(lost) = device.record(&worker, longest) {
+                    let _ = end.send(lost);
+                }
+                // 先关上麦克风，再放掉 end。
+                drop(device);
+                drop(end);
             })
             .map_err(|e| format!("不能开始录音：{e}"))?;
-        // 打不开时由 Drop 等线程结束。
-        let capture = Self {
-            shared,
-            thread: Some(thread),
-        };
         result
             .recv()
             .unwrap_or_else(|_| Err("录音线程意外结束".into()))?;
-        Ok(capture)
+        Ok(Self { shared, ended })
     }
     pub fn level(&self) -> f32 {
-        f32::from_bits(self.shared.level.load(SeqCst))
+        match self.shared.recorded.lock().unwrap().level {
+            Some((level, at)) if at.elapsed() < STALE => level,
+            _ => 0.0,
+        }
     }
-    pub fn finish(mut self) -> Result<Vec<i16>, String> {
-        self.stop()
+    pub fn finish(self) -> Result<Vec<i16>, String> {
+        let lost = self.stop();
+        let samples = std::mem::take(&mut self.shared.recorded.lock().unwrap().samples);
+        match lost {
+            Some(e) if samples.is_empty() => Err(e),
+            _ => Ok(samples),
+        }
     }
-    /// 返回时麦克风已经关上，线程已经结束。
-    fn stop(&mut self) -> Result<Vec<i16>, String> {
+    /// 返回时麦克风已经关上。设备被拔掉或者被抢走时，系统的调用可能十几秒不返回，
+    /// 不等它，由录音线程自己收尾。返回中途断开的原因。
+    fn stop(&self) -> Option<String> {
         self.shared.stop.store(true, SeqCst);
         // SAFETY: 句柄在 shared 里有效。
         unsafe { SetEvent(self.shared.event) };
-        match self.thread.take().map(JoinHandle::join) {
-            Some(Ok(recorded)) => recorded,
-            _ => Err("录音线程意外结束".into()),
+        let end = Instant::now() + STOP;
+        let mut lost = None;
+        loop {
+            match self
+                .ended
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(e) => lost = Some(e),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return lost,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return lost.or_else(|| Some(LOST.into()));
+                }
+            }
         }
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            let _ = self.stop();
+        // finish 已经等过了。
+        if !self.shared.stop.load(SeqCst) {
+            self.stop();
         }
     }
 }
@@ -200,18 +230,17 @@ impl Device {
         })
     }
 
-    /// 录到要求停下、录满或者麦克风断开。断开时留下已经录到的。
-    fn record(self, shared: &Shared, longest: usize) -> Result<Vec<i16>, String> {
-        let mut recorded = vec![];
+    /// 录到要求停下、录满或者麦克风断开。断开时返回原因。
+    fn record(&self, shared: &Shared, longest: usize) -> Option<String> {
         let mut next = 0;
         let mut lost = None;
-        while !shared.stop.load(SeqCst) && recorded.len() < longest && lost.is_none() {
+        let mut full = false;
+        while !shared.stop.load(SeqCst) && !full && lost.is_none() {
             // SAFETY: 事件句柄有效。
             if unsafe { WaitForSingleObject(shared.event, SILENT) } != WAIT_OBJECT_0 {
-                lost = Some("麦克风没有送来声音，可能已经断开".to_owned());
+                lost = Some(LOST.to_owned());
             }
-            while let Some(level) = self.take(next, &mut recorded) {
-                shared.level.store(level.to_bits(), SeqCst);
+            while !full && self.take(next, shared, longest, &mut full) {
                 if let Err(e) = self.queue(self.blocks[next]) {
                     lost.get_or_insert(e);
                     break;
@@ -222,32 +251,34 @@ impl Device {
         // SAFETY: handle 有效。系统把没填满的块也还回来。
         unsafe { waveInReset(self.handle) };
         for i in 0..BLOCKS {
-            if self.take((next + i) % BLOCKS, &mut recorded).is_none() {
+            if !self.take((next + i) % BLOCKS, shared, longest, &mut full) {
                 break;
             }
         }
-        recorded.truncate(longest);
-        match lost {
-            Some(e) if recorded.is_empty() => Err(e),
-            _ => Ok(recorded),
-        }
+        shared.recorded.lock().unwrap().level = None;
+        lost
     }
 
-    /// 第 `i` 块录好时取走里面的声音，返回音量。
-    fn take(&self, i: usize, recorded: &mut Vec<i16>) -> Option<f32> {
+    /// 第 `i` 块录好时取走里面的声音，返回有没有录好。录满 `longest` 以后多出来的不要。
+    fn take(&self, i: usize, shared: &Shared, longest: usize, full: &mut bool) -> bool {
         let block = self.blocks[i];
         // SAFETY: 标志由系统改写，所以每次都重新读。写着做完时，系统已经不再碰这一块。
-        unsafe {
+        let samples = unsafe {
             let flags = addr_of!((*block).header.dwFlags);
             if flags.read_unaligned() & WHDR_DONE == 0 {
-                return None;
+                return false;
             }
             let bytes = addr_of!((*block).header.dwBytesRecorded).read_unaligned();
             let len = (bytes as usize / 2).min(BLOCK);
-            let samples = std::slice::from_raw_parts(addr_of!((*block).samples).cast(), len);
-            recorded.extend_from_slice(samples);
-            Some(level(samples))
-        }
+            std::slice::from_raw_parts(addr_of!((*block).samples).cast(), len)
+        };
+        let mut recorded = shared.recorded.lock().unwrap();
+        let room = longest - recorded.samples.len();
+        let kept = &samples[..samples.len().min(room)];
+        recorded.samples.extend_from_slice(kept);
+        recorded.level = Some((level(samples), Instant::now()));
+        *full = recorded.samples.len() == longest;
+        true
     }
 }
 
