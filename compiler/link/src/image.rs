@@ -96,52 +96,6 @@ pub fn validate_image(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn linker() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("X_RUST_LLD") {
-        return Ok(path.into());
-    }
-    let query = |rustc: &Path| {
-        Command::new(rustc)
-            .args(["--print", "sysroot", "--print", "host-tuple"])
-            .output()
-    };
-    let info = match env::var_os("RUSTC") {
-        Some(rustc) => query(Path::new(&rustc)),
-        None => query(Path::new("rustc")).or_else(|err| {
-            // 从编辑器直接启动 x 时，进程可能没有继承 rustup 的 PATH。
-            if err.kind() == std::io::ErrorKind::NotFound {
-                if let Some(home) = env::var_os("CARGO_HOME")
-                    .map(PathBuf::from)
-                    .or_else(|| env::home_dir().map(|p| p.join(".cargo")))
-                    .filter(|p| p.is_absolute())
-                {
-                    return query(
-                        &home
-                            .join("bin")
-                            .join(format!("rustc{}", env::consts::EXE_SUFFIX)),
-                    );
-                }
-            }
-            Err(err)
-        }),
-    }
-    .context("无法查询 Rust 工具链，请安装 Rust 并将 rustc 加入 PATH，或设置 RUSTC 或 X_RUST_LLD 的绝对路径")?;
-    ensure!(
-        info.status.success(),
-        "rustc 查询失败 {}",
-        String::from_utf8_lossy(&info.stderr)
-    );
-    let text = std::str::from_utf8(&info.stdout)?;
-    let mut lines = text.lines();
-    let root = lines.next().context("rustc 未返回 sysroot")?;
-    let host = lines.next().context("rustc 未返回宿主平台")?;
-    Ok(Path::new(root)
-        .join("lib/rustlib")
-        .join(host)
-        .join("bin")
-        .join(format!("rust-lld{}", env::consts::EXE_SUFFIX)))
-}
-
 // 在输出目录内独占一个临时子目录。只有链接、校验成功后才替换最终产物。
 struct Stage(PathBuf);
 impl Stage {
@@ -196,7 +150,9 @@ fn sort_relocations(object: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-/// 使用 Rust 工具链自带的 LLD 链接编译器产生的可信 COFF 对象。
+/// 把编译器产生的可信 COFF 对象写成镜像，检查通过以后才替换 `out`。
+///
+/// 环境变量 `X_RUST_LLD` 写了 rust-lld 的路径时改用它链接，用来和 `pe.rs` 对照。
 pub fn link(object: &[u8], out: &Path) -> Result<()> {
     ensure!(
         out.extension()
@@ -209,12 +165,27 @@ pub fn link(object: &[u8], out: &Path) -> Result<()> {
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let stage = Stage::new(parent)?;
+    let image = stage.0.join("strand.xs");
+    match env::var_os("X_RUST_LLD") {
+        Some(lld) => {
+            with_lld(object, &stage.0, Path::new(&lld))?;
+            validate_image(&fs::read(&image)?)?;
+        }
+        None => {
+            let bytes = crate::pe::image(object, entry_symbol()).context("链接失败")?;
+            validate_image(&bytes)?;
+            fs::write(&image, bytes)?;
+        }
+    }
+    fs::rename(image, out).with_context(|| format!("无法写入 {}", out.display()))
+}
+
+fn with_lld(object: &[u8], dir: &Path, lld: &Path) -> Result<()> {
     let mut object = object.to_vec();
     sort_relocations(&mut object).context("目标文件无效")?;
-    fs::write(stage.0.join("strand.obj"), object)?;
-    let lld = linker()?;
-    let result = Command::new(&lld)
-        .current_dir(&stage.0)
+    fs::write(dir.join("strand.obj"), object)?;
+    let result = Command::new(lld)
+        .current_dir(dir)
         .args([
             "-flavor",
             "link",
@@ -239,7 +210,5 @@ pub fn link(object: &[u8], out: &Path) -> Result<()> {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    let image = stage.0.join("strand.xs");
-    validate_image(&fs::read(&image)?)?;
-    fs::rename(image, out).with_context(|| format!("无法写入 {}", out.display()))
+    Ok(())
 }
