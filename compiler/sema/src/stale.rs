@@ -270,6 +270,13 @@ impl<'a> Flow<'a> {
                 args.iter().for_each(|x| self.expr(x));
             }
             ExprKind::Reweave(x) => self.expr(x),
+            ExprKind::Replace(deps) => {
+                let m = self.temps.len();
+                deps.iter().for_each(|(_, x)| self.expr(x));
+                self.wait();
+                // 值是宿主的回答，和路径无关。
+                self.temps.truncate(m);
+            }
             ExprKind::Try { inner, context } => {
                 self.expr(inner);
                 if let Some(c) = context {

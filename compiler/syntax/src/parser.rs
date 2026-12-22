@@ -22,7 +22,7 @@ pub struct Parser {
     pub(crate) test_depth: u32,
     /// 在几层语句块里（`together` 只能写在里面）。
     pub(crate) block_depth: u32,
-    /// 见过 `reweave { replace self with ... }`。
+    /// 见过 `reweave { replace ... }`。
     pub(crate) reweaves: bool,
 }
 
@@ -1257,7 +1257,7 @@ impl Parser {
                 StmtKind::Hold(self.block()?)
             }
             Tok::Kw(Kw::During) => StmtKind::During(self.during()?),
-            Tok::Kw(Kw::Reweave) if !self.at_reweave_self() => self.reweave()?,
+            Tok::Kw(Kw::Reweave) if !self.at_replace() => self.reweave()?,
             Tok::Kw(Kw::Return) => {
                 self.bump();
                 if matches!(self.peek(), Tok::NL | Tok::Eof | Tok::P(P::RBrace)) {
@@ -1361,8 +1361,8 @@ impl Parser {
         Ok(StmtKind::If { arms, else_ })
     }
 
-    /// 现在的位置是不是 `reweave { replace self`。
-    fn at_reweave_self(&self) -> bool {
+    /// 现在的位置是不是 `reweave { replace`：换线有结果，是表达式。
+    fn at_replace(&self) -> bool {
         if !matches!(self.peek_n(1), Tok::P(P::LBrace)) {
             return false;
         }
@@ -1370,16 +1370,15 @@ impl Parser {
         while matches!(self.peek_n(n), Tok::NL) {
             n += 1;
         }
-        matches!(self.peek_n(n), Tok::Ident(w) if w == "replace") && matches!(self.peek_n(n + 1), Tok::Kw(Kw::SelfKw))
+        matches!(self.peek_n(n), Tok::Ident(w) if w == "replace")
     }
 
-    /// `reweave { replace self with 路径 }`（grammar.md 6.4）：表达式，块里只能有这一行。
-    pub(crate) fn reweave_self(&mut self) -> PResult<ExprKind> {
+    /// `reweave { replace self with 路径 }` 或 `reweave { replace 键 with 路径 ... }`（grammar.md 6.4）：表达式。
+    pub(crate) fn reweave_expr(&mut self) -> PResult<ExprKind> {
         let pos = self.pos();
-        if !self.at_reweave_self() {
+        if !self.at_replace() {
             self.error(
-                Diag::new("X0032", pos.line, pos.col, "只有 `reweave { replace self with 路径 }` 有结果，能用在表达式里")
-                    .hint("换别的线、拆出、插入写成单独的语句"),
+                Diag::new("X0032", pos.line, pos.col, "只有 `reweave` 里的 `replace` 有结果，能用在表达式里").hint("拆出、插入写成单独的语句"),
             );
             self.reweave()?;
             return Ok(ExprKind::Bool(false));
@@ -1388,44 +1387,74 @@ impl Parser {
         self.bump();
         self.body_open()?;
         self.skip_nl();
-        self.bump();
-        self.bump();
-        self.expect_word("with")?;
-        let path = self.expr()?;
-        self.expect_nl()?;
-        if !self.body_end()? {
+        if matches!(self.peek_n(1), Tok::Kw(Kw::SelfKw)) {
+            self.bump();
+            self.bump();
+            self.expect_word("with")?;
+            let path = self.expr()?;
+            self.expect_nl()?;
+            if !self.body_end()? {
+                let p = self.pos();
+                self.replace_self_alone(p);
+                while !self.body_end()? {
+                    self.reweave_op()?;
+                }
+            }
+            return Ok(ExprKind::Reweave(Box::new(path)));
+        }
+        let mut deps: Vec<(Ident, Expr)> = Vec::new();
+        let mut mixed = false;
+        while !self.body_end()? {
             let p = self.pos();
-            self.error(
-                Diag::new("X0032", p.line, p.col, "`replace self` 要单独写一个 `reweave` 块").hint("把别的操作写到另一个 `reweave` 块里"),
-            );
-            while !self.body_end()? {
+            if !self.at_ident("replace") || matches!(self.peek_n(1), Tok::Kw(Kw::SelfKw)) {
+                // 一块里只报一次。
+                if !std::mem::replace(&mut mixed, true) {
+                    if self.at_ident("replace") {
+                        self.replace_self_alone(p);
+                    } else if self.at_ident("retire") || self.at_ident("insert") {
+                        self.error(
+                            Diag::new("X0032", p.line, p.col, "`replace` 不能和 `retire`、`insert` 写在同一个 `reweave` 块里")
+                                .hint("把拆出、插入写到另一个 `reweave` 块里"),
+                        );
+                    }
+                }
                 self.reweave_op()?;
+                continue;
+            }
+            self.bump();
+            let key = self.value_name("要替换的线")?;
+            self.expect_word("with")?;
+            let path = self.expr()?;
+            self.expect_nl()?;
+            if deps.iter().any(|(k, _)| k.name == key.name) {
+                self.error(
+                    Diag::new("X0032", key.pos.line, key.pos.col, format!("`{}` 在这个 `reweave` 块里已经换过一次", key.name)).hint("一根线只写一行"),
+                );
+            } else {
+                deps.push((key, path));
             }
         }
-        Ok(ExprKind::Reweave(Box::new(path)))
+        Ok(ExprKind::Replace(deps))
+    }
+
+    fn replace_self_alone(&mut self, p: Pos) {
+        self.error(Diag::new("X0032", p.line, p.col, "`replace self` 要单独写一个 `reweave` 块").hint("把别的操作写到另一个 `reweave` 块里"));
     }
 
     fn reweave_op(&mut self) -> PResult<ReweaveOp> {
-        let op = if self.at_ident("replace") {
-            self.bump();
-            if self.at_kw(Kw::SelfKw) {
-                let p = self.pos();
-                self.error(
-                    Diag::new("X0032", p.line, p.col, "`replace self` 要单独写一个 `reweave` 块").hint("把别的操作写到另一个 `reweave` 块里"),
-                );
-                self.bump();
-                self.expect_word("with")?;
-                ReweaveOp::Insert(self.expr()?)
-            } else {
-                let target = self.value_name("要替换的线")?;
-                self.expect_word("with")?;
-                ReweaveOp::Replace { target, with: self.expr()? }
-            }
-        } else if self.at_ident("retire") {
+        let op = if self.at_ident("retire") {
             self.bump();
             ReweaveOp::Retire(self.value_name("要拆出的线")?)
         } else if self.at_ident("insert") {
             self.bump();
+            ReweaveOp::Insert(self.expr()?)
+        } else if self.at_ident("replace") {
+            // 混写在一块里，已经报过或者下面 `reweave` 会报：读过去就行。
+            self.bump();
+            if !self.eat_kw(Kw::SelfKw) {
+                self.value_name("要替换的线")?;
+            }
+            self.expect_word("with")?;
             ReweaveOp::Insert(self.expr()?)
         } else {
             return self.fail(" `replace`、`retire` 或 `insert`");
@@ -1434,11 +1463,19 @@ impl Parser {
         Ok(op)
     }
 
+    /// 拆出、插入（grammar.md 6.4）：语句，没有值。
     fn reweave(&mut self) -> PResult<StmtKind> {
         self.bump();
         let mut ops = Vec::new();
+        let mut mixed = false;
         if self.body_open()? {
             while !self.body_end()? {
+                let p = self.pos();
+                if self.at_ident("replace") && !std::mem::replace(&mut mixed, true) {
+                    self.error(
+                        Diag::new("X0032", p.line, p.col, "`replace` 不能和 `retire`、`insert` 写在同一个 `reweave` 块里").hint("把换线写到另一个 `reweave` 块里"),
+                    );
+                }
                 let op = self.reweave_op()?;
                 ops.push(op);
             }

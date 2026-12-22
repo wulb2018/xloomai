@@ -22,7 +22,7 @@ pub struct Doc {
 pub struct File {
     pub uses: Vec<Use>,
     pub items: Vec<Item>,
-    /// 写了 `reweave { replace self with ... }`：要读入 `std.upgrade`（types.md 8.6）。
+    /// 写了 `reweave { replace ... }`：要读入 `std.upgrade`（types.md 8.6、8.7）。
     pub reweaves: bool,
 }
 
@@ -166,7 +166,7 @@ pub enum Sig {
 pub enum Effect {
     Pay,
     Fire,
-    /// 会换掉自己这根线（`reweave { replace self with ... }`）。
+    /// 会换掉自己这根线，或者别的线（`reweave { replace ... }`）。
     Reweave,
 }
 
@@ -369,7 +369,7 @@ pub enum StmtKind {
     /// `hold` 块：块里等待时不交出执行权（concurrency.md 第 5 节）。
     Hold(Block),
     During(During),
-    /// 换别的线、拆出、插入。换自己是表达式 `ExprKind::Reweave`。
+    /// 拆出、插入。换线是表达式 `ExprKind::Reweave`、`ExprKind::Replace`。
     Reweave(Vec<ReweaveOp>),
     Return(Option<Expr>),
     Break,
@@ -389,7 +389,6 @@ pub enum StmtKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReweaveOp {
-    Replace { target: Ident, with: Expr },
     Retire(Ident),
     Insert(Expr),
 }
@@ -486,6 +485,8 @@ pub enum ExprKind {
     WaitField { field: Box<Expr>, old: Box<Expr>, within: Option<Box<Expr>> },
     /// `reweave { replace self with 路径 }`：值是 `Result[Unit, upgrade.Refused]`（types.md 8.6）。
     Reweave(Box<Expr>),
+    /// `reweave { replace 键 with 路径 ... }`：依赖的键和路径，至少一项，键不重复（types.md 8.7）。值的类型同上，要等到换完。
+    Replace(Vec<(Ident, Expr)>),
     Unary { op: UnOp, operand: Box<Expr> },
     Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
     Do(Box<Expr>),

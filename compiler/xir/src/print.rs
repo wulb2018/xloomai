@@ -346,6 +346,7 @@ fn host(h: &Host) -> String {
     let name = h.name();
     match h {
         Host::Provide { key, value } => format!("{name} {key}, {value}"),
+        Host::Replace { keys, paths, out, cell } => format!("{name} [{}], {paths}, {out}, {cell}", keys.join(", ")),
         Host::Call { target, args, ret, cell } | Host::Act { target, args, ret, cell } => match cell {
             Some(c) => format!("{name} {target}, {args}, {ret}, {c}"),
             None => format!("{name} {target}, {args}, {ret}"),

@@ -1,7 +1,9 @@
-// std.upgrade：线换掉自己（spec/std.md 第 8 节，spec/types.md 8.6）。
-// `reweave { replace self with 路径 }` 由编译器变成对 `replace_self` 的调用。
+// std.upgrade：换线（spec/std.md 第 8 节，spec/types.md 8.6、8.7）。
+// `reweave { replace self with 路径 }` 由编译器变成对 `replace_self` 的调用；
+// `reweave { replace 键 with 路径 }` 由编译器写成宿主操作，再用 `outcome` 把回答换成 `Result`。
 
-/// 换自己的请求没有登记成功的原因。旧版本照常运行，不受影响。
+/// 没有换成的原因。旧版本照常运行，不受影响。
+/// 换自己时只会得到前五种，表示请求没有登记成功。
 pub choice Refused {
     /// 宿主没有放行，或者路径不在放行的目录里。
     denied
@@ -9,13 +11,17 @@ pub choice Refused {
     missing
     /// 不是可用的镜像，ABI 版本不支持，或者不是同一根线。
     bad_image(reason: String)
-    /// 装配检查不通过，或者 `keep` 的结构变了又没有对应的 `migrate`。
+    /// 装配检查不通过，`keep` 的结构变了又没有对应的 `migrate`，或者现在换不了那根线。
     conflict(reason: String)
     /// 已经有一个请求在等。
     busy
+    /// 换了，但新版本没起来，已经退回旧版本。只在换别的线时有。
+    failed(reason: String)
+    /// 新版本要的权限变多，没有得到同意。只在换别的线时有。
+    rejected
 }
 
-/// 宿主的回答（xir.md 7.6）。
+/// 宿主的回答（xir.md 7.6、7.7）。
 record Reply {
     status: I64
     reason: String
@@ -33,7 +39,11 @@ pub fn last_failure() -> Option[String] {
 
 /// `reweave { replace self with path }` 就是调用它。
 fn replace_self(path: String) -> Result[Unit, Refused] {
-    const r = request(path)
+    return outcome(request(path))
+}
+
+/// 把宿主的回答换成 `reweave` 的结果。
+fn outcome(r: Reply) -> Result[Unit, Refused] {
     if r.status == 0 {
         return ok(())
     }
@@ -48,6 +58,12 @@ fn replace_self(path: String) -> Result[Unit, Refused] {
     }
     if r.status == 5 {
         return err(Refused.busy)
+    }
+    if r.status == 6 {
+        return err(Refused.failed(reason: r.reason))
+    }
+    if r.status == 7 {
+        return err(Refused.rejected)
     }
     return err(Refused.denied)
 }

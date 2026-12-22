@@ -208,7 +208,7 @@ pub fn patched(text: &str, at: usize, test: bool, b: &Before) -> Option<String> 
     // 光标这一行里打开、还没有闭合的括号。
     let here: String = b.open.iter().rev().take_while(|o| o.here && o.inline()).map(Open::close).collect();
     let body = format!(" {{\n{row}}}");
-    let mut tails: Vec<&str> = vec!["", &body, ": 0", " => 0", "@1", " = 0"];
+    let mut tails: Vec<&str> = vec!["", &body, ": 0", " => 0", "@1", " = 0", " with 0"];
     match b.place {
         Place::Literal => tails.swap(0, 2),
         Place::Match if b.line_start => tails.swap(0, 3),

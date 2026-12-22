@@ -10,6 +10,7 @@
 //! x lower <文件或目录>... [--out 目录] 把源码降级成 XIR（spec/xir.md）；不写 --out 时打印出来
 //! x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update]
 //!                                    解析依赖，检查、降级，再把每根线编译成镜像 `目录/线的全名.xs`（默认目录 build）
+//! x lsp                              语言服务器，编辑器启动它（spec/lsp.md）
 //! ```
 
 use std::path::{Path, PathBuf};
