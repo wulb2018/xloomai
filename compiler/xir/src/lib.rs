@@ -151,4 +151,42 @@ mod tests {
             assert!(crate::check_key_name(bad).is_err(), "{bad:?}");
         }
     }
+
+    /// 源码位置（spec/xir.md 13.12）：打印后再读入不变；写错时报规定的错误码；去掉 `at` 仍然合法。
+    #[test]
+    fn source_positions() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/xir-examples");
+        let (mut base, mut old) = (None, None);
+        for entry in std::fs::read_dir(&dir).expect("spec/xir-examples 存在") {
+            let src = std::fs::read_to_string(entry.expect("能读目录").path()).expect("能读文件").replace("\r\n", "\n");
+            if !src.contains("\nb0") {
+                continue;
+            }
+            if src.contains("\nxir 0.2") || src.starts_with("xir 0.2") {
+                base.get_or_insert(src);
+            } else {
+                old.get_or_insert(src);
+            }
+        }
+        let put = |src: &str, decl: &str, at: &str| {
+            let unit = src.find("\nunit ").map_or(0, |i| i + 1);
+            let line = unit + src[unit..].find('\n').expect("unit 行有结尾") + 1;
+            let block = src.find("\nb0").expect("有函数体") + 1;
+            let body = block + src[block..].find('\n').expect("块头有结尾") + 1;
+            format!("{}{decl}{}{at}{}", &src[..line], &src[line..body], &src[body..])
+        };
+        let codes = |src: &str| crate::check(src).1.iter().map(|d| d.code.to_string()).collect::<Vec<_>>();
+        let base = base.expect("有 0.2 的示例");
+        let good = put(&base, "source 0 \"main.x\"\nsource 1 \"std/text.x\"\n", "    at 1 7\n");
+        assert_eq!(codes(&good), Vec::<String>::new());
+        let text = crate::print(&crate::check(&good).0);
+        assert!(text.contains("source 1 \"std/text.x\"") && text.contains("    at 1 7\n"));
+        assert_eq!(crate::print(&crate::check(&text).0), text);
+        assert_eq!(codes(&good.replace("    at 1 7\n", "")), Vec::<String>::new());
+        assert_eq!(codes(&put(&base, "source 0 \"main.x\"\n", "    at 1 7\n")), ["X1003"]);
+        assert_eq!(codes(&put(&base, "source 0 \"main.x\"\n", "    at 0 0\n")), ["X1012"]);
+        if let Some(old) = old {
+            assert!(codes(&put(&old, "source 0 \"main.x\"\n", "    at 0 7\n")).contains(&"X1013".to_string()));
+        }
+    }
 }

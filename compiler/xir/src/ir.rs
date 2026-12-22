@@ -77,6 +77,8 @@ pub struct Unit {
     pub name: String,
     /// 库单元：只有函数和它们用到的声明，没有线的头部，不能链接成镜像（4.1）。
     pub library: bool,
+    /// 源文件（`source 编号 "路径"`，13.12）：`Op::At` 用编号引用，编号就是在这里的位置。
+    pub sources: Vec<Source>,
     pub types: Vec<TypeDecl>,
     pub ifaces: Vec<Iface>,
     pub membranes: Vec<Membrane>,
@@ -91,6 +93,13 @@ pub struct Unit {
     pub targets: Vec<TestTarget>,
     pub tests: Vec<TestDecl>,
     pub expects: Vec<Expect>,
+}
+
+/// `source 编号 "路径"`（13.12）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Source {
+    pub path: String,
+    pub pos: Pos,
 }
 
 /// `target tN "线的全名" { tool ...; give ... }`（14.1）。
@@ -802,6 +811,8 @@ pub enum Op {
     Data(String),
     Func(String),
     Slot { size: u64, align: u64 },
+    /// 源码位置（13.12）：从这里到这一块里的下一个 `at`，指令都来自这个文件的这一行。没有别的作用。
+    At { file: u32, line: u32 },
     Binary { op: BinaryOp, a: Value, b: Value },
     Unary { op: UnaryOp, a: Value },
     Convert { op: ConvertOp, to: MType, a: Value },
@@ -1195,7 +1206,7 @@ impl Op {
     /// 值参数，可以改写。
     pub fn operands_mut(&mut self) -> Vec<&mut Value> {
         match self {
-            Op::Iconst { .. } | Op::Fconst { .. } | Op::Null | Op::Data(_) | Op::Func(_) | Op::Slot { .. } => vec![],
+            Op::Iconst { .. } | Op::Fconst { .. } | Op::Null | Op::Data(_) | Op::Func(_) | Op::Slot { .. } | Op::At { .. } => vec![],
             Op::Binary { a, b, .. } | Op::Icmp { a, b, .. } | Op::Fcmp { a, b, .. } => vec![a, b],
             Op::Unary { a, .. } | Op::Convert { a, .. } => vec![a],
             Op::Select { cond, a, b } => vec![cond, a, b],

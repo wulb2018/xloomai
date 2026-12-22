@@ -3,12 +3,14 @@
 use x_sema::check::Signature;
 use x_sema::ty::{FloatK, IntK, Ty};
 use x_sema::typed::{key, Callee, Ref};
-use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, Pos, StrSeg, UnOp};
+use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, Pos, StrSeg, Type, TypeTerm, UnOp};
 use x_xir::{BinaryOp, ConvertOp, FloatCC, Host, IntCC, KeyRef, MType, Op, Term, UnaryOp, Value};
 
 use crate::body::{Fl, Own, PlaceV, Val, V};
 use crate::cx::Job;
 use crate::layout::{Repr, Shape};
+use crate::limits::place_text;
+use crate::tools::{arg_of, refine_of};
 
 /// 整数字面量的值（可以带 `_`、`0x`、`0b`、`0o`）。
 pub fn parse_int(s: &str) -> Option<i128> {
@@ -122,12 +124,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     pub fn expr(&mut self, e: &Expr) -> V {
         let ty = self.ty_of(e);
-        let v = self.expr_inner(e, &ty);
+        let was = self.mark(e.pos);
+        let mut v = self.expr_inner(e, &ty);
         if let Some(w) = self.want_of(e) {
             if !matches!(ty, Ty::Never) {
-                return self.coerce(v, &ty, &w);
+                v = self.coerce(v, &ty, &w);
             }
         }
+        self.b.at = was;
         v
     }
 
@@ -425,9 +429,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let info = self.cx.tys.info(&st);
         let Shape::Record(fs) = info.shape.clone() else { return V::z() };
         let s = self.b.slot(info.size(), info.align());
-        for f in &fs {
+        let written = self.written_fields(&st, None);
+        for (i, f) in fs.iter().enumerate() {
             let Some((_, x)) = fields.iter().find(|(n, _)| n.name == f.name) else { continue };
             let v = self.expr_to(x, &f.ty);
+            self.check_written(v.v, &f.ty, written.get(i), &format!("字段 `{}`", f.name));
             let val = self.owned(v, &f.ty);
             let a = self.b.padd(s, f.off as i64);
             self.store_val(a, val, &f.ty);
@@ -442,6 +448,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         let owner = self.owner();
         let sb = self.b.slot(24, 8);
+        self.push_segs(owner, sb, segs);
+        V::fresh(Val::M(self.sb_string(sb)))
+    }
+
+    /// 把各段写进构造器。
+    pub fn push_segs(&mut self, owner: Value, sb: Value, segs: &[StrSeg]) {
         for s in segs {
             match s {
                 StrSeg::Lit(t) => {
@@ -457,7 +469,6 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
             }
         }
-        V::fresh(Val::M(self.sb_string(sb)))
     }
 
     /// 字符串常量：`{ data, len }`。
@@ -773,11 +784,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     _ => Vec::new(),
                 };
                 let params: Vec<(String, Ty)> = fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
+                let at = self.cx.tys.strip(ty);
+                let written = self.written_fields(&at, Some(&name));
                 let mut vals = Vec::new();
-                for (k, (_, pt)) in params.iter().enumerate() {
+                for (k, (pn, pt)) in params.iter().enumerate() {
                     let v = match arg_for(args, &params, k) {
                         Some(a) => {
                             let v = self.expr_to(a, pt);
+                            self.check_written(v.v, pt, written.get(k), &format!("`{name}` 的 `{pn}`"));
                             self.owned(v, pt)
                         }
                         None => self.dummy(pt).v,
@@ -789,7 +803,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Some(Callee::Distinct(_)) => match args.first() {
                 Some(a) => {
                     let base = self.cx.tys.strip(ty);
-                    self.expr_to(&a.value, &base)
+                    let v = self.expr_to(&a.value, &base);
+                    let written = self.written_base(ty);
+                    let name = if let Ty::Adt(id, _) = ty { id.name.clone() } else { "值".into() };
+                    self.check_written(v.v, &base, written.as_ref(), &format!("`{name}`"));
+                    v
                 }
                 None => self.dummy(ty),
             },
@@ -1443,7 +1461,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let params = if n == "insert" { &params[..] } else { &params[..1] };
         if matches!(n, "insert" | "remove" | "clear") {
             let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的映射", ty) };
-            return self.map_mutate(p, k, v, n, [arg_for(args, params, 0), arg_for(args, params, 1)], ty);
+            let a = self.written_place(base);
+            return self.map_mutate(p, k, v, n, [arg_for(args, params, 0), arg_for(args, params, 1)], ty, a.as_ref().map(|a| (a, place_text(base))));
         }
         let mv = self.expr(base);
         let Val::S(hdr) = mv.v else { return self.dummy(ty) };
@@ -1522,7 +1541,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         res
     }
 
-    fn map_mutate(&mut self, p: PlaceV, k: &Ty, v: &Ty, n: &str, args: [Option<&Expr>; 2], ty: &Ty) -> V {
+    fn map_mutate(&mut self, p: PlaceV, k: &Ty, v: &Ty, n: &str, args: [Option<&Expr>; 2], ty: &Ty, written: Option<(&Type, String)>) -> V {
         // 要放进映射的值：主人和放进列表时一样（见 list_mutate 的 push）。
         let keep = |me: &mut Self, x: V, t: &Ty, o: Value| {
             if p.own != me.own && me.cx.tys.has_heap(t) {
@@ -1543,6 +1562,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Some(a) if n == "insert" => Some(self.expr_to(a, v)),
             _ => None,
         };
+        if let (Some((a, what)), Some(value)) = (&written, &value) {
+            self.check_written(key.v, k, arg_of(Some(a), "Map", 0), &format!("放进 `{what}` 的键"));
+            self.check_written(value.v, v, arg_of(Some(a), "Map", 1), &format!("放进 `{what}` 的值"));
+        }
         let kp = self.to_mem(key.v, k);
         let m = self.map_parts(k, v);
         let eq = self.map_eq(k);
@@ -1601,7 +1624,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         // 会修改列表的方法：在位置上就地修改。
         if matches!(n, "push" | "pop" | "insert" | "remove" | "clear") {
             let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的列表", ty) };
-            return self.list_mutate(p, et, n, a0, item, ty);
+            let Some(a) = self.written_place(base) else { return self.list_mutate(p, et, n, a0, item, ty, None) };
+            let what = place_text(base);
+            let addr = p.addr;
+            let r = self.list_mutate(p, et, n, a0, item, ty, Some((&a, &what)));
+            if let (Some(limit), true) = (refine_of(&a), self.b.live()) {
+                // 改完以后看长度还在不在范围里。
+                let only = Type { terms: vec![TypeTerm { args: Vec::new(), refine: Some(limit.clone()), ..a.terms[0].clone() }], pos: a.pos };
+                let h = self.b.load(MType::Ptr, addr, 0);
+                self.check_written(Val::S(h), &Ty::List(Box::new(et.clone())), Some(&only), &format!("`{what}`"));
+            }
+            return r;
         }
         let lv = self.expr(base);
         let Val::S(hdr) = lv.v else { return self.dummy(ty) };
@@ -1831,7 +1864,13 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         V::fresh(Val::S(vs[0]))
     }
 
-    fn list_mutate(&mut self, p: PlaceV, et: &Ty, n: &str, a0: Option<&Expr>, item: Option<&Expr>, ty: &Ty) -> V {
+    fn list_mutate(&mut self, p: PlaceV, et: &Ty, n: &str, a0: Option<&Expr>, item: Option<&Expr>, ty: &Ty, written: Option<(&Type, &str)>) -> V {
+        // 放进来的一项满足列表的类型上写的限制。
+        let check = |me: &mut Self, v: Val| {
+            if let Some((a, what)) = written {
+                me.check_written(v, et, arg_of(Some(a), "List", 0), &format!("放进 `{what}` 的项"));
+            }
+        };
         let ei = self.cx.tys.info(et);
         let sz = self.b.i64(i128::from(ei.size()));
         let al = self.b.i64(i128::from(ei.align()));
@@ -1839,6 +1878,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             "push" => {
                 let Some(a) = a0 else { return V::z() };
                 let v = self.expr_to(a, et);
+                check(self, v.v);
                 let o = self.own_value(p.own);
                 let val = if p.own != self.own && self.cx.tys.has_heap(et) { self.clone_val_to(o, v.v, et) } else { self.owned(v, et) };
                 let slot = self.call_rt("x.rt.list_push", &[o, p.addr, sz, al], &[MType::Ptr])[0];
@@ -1849,6 +1889,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let (Some(ia), Some(a)) = (a0, item) else { return V::z() };
                 let Val::S(i) = self.expr_to(ia, &Ty::Int(IntK::I64)).v else { return V::z() };
                 let v = self.expr_to(a, et);
+                check(self, v.v);
                 let o = self.own_value(p.own);
                 let val = if p.own != self.own && self.cx.tys.has_heap(et) { self.clone_val_to(o, v.v, et) } else { self.owned(v, et) };
                 let slot = self.call_rt("x.rt.list_insert", &[o, p.addr, i, sz, al], &[MType::Ptr])[0];

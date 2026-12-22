@@ -1128,6 +1128,16 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                 }
                 vec![Some(Ptr)]
             }
+            Op::At { file, line } => {
+                if u.version < Version::V0_2 {
+                    self.err("X1013", pos, "`at` 要 xir 0.2（13.12）");
+                } else if *file as usize >= u.sources.len() {
+                    self.err("X1003", pos, format!("没有编号是 {file} 的源文件（`source {file} \"路径\"`）"));
+                } else if *line == 0 {
+                    self.err("X1012", pos, "行号从 1 开始");
+                }
+                vec![]
+            }
             Op::Slot { align, .. } => {
                 if !valid_align(*align) {
                     self.err("X1012", pos, format!("slot 的对齐 {align} 无效：应为 1 到 4096 之间的 2 的幂"));

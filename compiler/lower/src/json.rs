@@ -13,6 +13,7 @@ use crate::build::Bid;
 use crate::cx::Job;
 use crate::expr::arg_for;
 use crate::layout::{mangle, Field, Shape};
+use crate::limits::has_refine;
 use crate::tools::{arg_of, int_bounds, int_range, range_text, refine_of};
 
 /// 对象里的一个字段：名字、类型、在值里的偏移、源码里写的类型（限制从它取）。
@@ -24,10 +25,6 @@ enum Inner<'w> {
     Fields(Vec<FieldOf<'w>>),
     /// `Result`、错误的并集：直接是一个值。
     One(FieldOf<'w>),
-}
-
-fn has_refine(t: &Type) -> bool {
-    t.terms.iter().any(|tt| tt.refine.is_some() || tt.args.iter().any(has_refine))
 }
 
 impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {

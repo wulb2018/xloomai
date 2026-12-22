@@ -89,6 +89,12 @@ impl Printer {
             ""
         };
         self.line(0, &format!("unit {}{kind}", quote(&u.name)));
+        if !u.sources.is_empty() {
+            self.out.push('\n');
+        }
+        for (i, s) in u.sources.iter().enumerate() {
+            self.line(0, &format!("source {i} {}", quote(&s.path)));
+        }
         for t in &u.types {
             self.out.push('\n');
             self.type_decl(t);
@@ -326,6 +332,7 @@ pub fn op(o: &Op) -> String {
         Op::Data(n) => format!("data @{n}"),
         Op::Func(n) => format!("func @{n}"),
         Op::Slot { size, align } => format!("slot {size}, {align}"),
+        Op::At { file, line } => format!("at {file} {line}"),
         Op::Binary { op, a, b } => format!("{} {a}, {b}", name_of(BINARY, op)),
         Op::Unary { op, a } => format!("{} {a}", name_of(UNARY, op)),
         Op::Convert { op, to, a } => format!("{}.{to} {a}", name_of(CONVERT, op)),
