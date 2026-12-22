@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在 Linux（包括 WSL）上编译并运行测试。用法见 tests/README.md 第 7 节。
 #
-#   bash tests/runner/linux.sh                 跑全部：规范示例、XIR 示例、两位测试员的用例、Rust 测试
+#   bash tests/runner/linux.sh                 跑全部：规范示例、XIR 示例、两位测试员的用例、织入计数器、Rust 测试
 #   bash tests/runner/linux.sh cases <路径>     只对某个目录或文件运行 x cases
 #   bash tests/runner/linux.sh check <路径>     只对某个目录或文件运行 x check
 #   bash tests/runner/linux.sh parse <文件>     打印语法树
@@ -10,6 +10,8 @@
 # 仓库在 Windows 磁盘上（路径以 /mnt/ 开头，WSL 的情况）时，先把源码复制到
 # ~/.cache/xloom-linux 再编译，不往 Windows 的仓库里写任何东西。
 # 设置 X_LINUX_COPY 可以换一个复制目录；仓库本来就在 Linux 磁盘上时，直接就地编译。
+#
+# 宿主的 TLS 用系统的 OpenSSL，编译前要装 pkg-config 和 libssl-dev（Debian / Ubuntu 的包名）。
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -20,6 +22,10 @@ if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
 fi
 if ! command -v cargo >/dev/null 2>&1; then
     echo "找不到 cargo。请先在 Linux 里安装 Rust，见 tests/README.md 第 7 节。" >&2
+    exit 2
+fi
+if ! pkg-config --exists openssl 2>/dev/null; then
+    echo "缺少 OpenSSL 的开发文件。请先安装：sudo apt install pkg-config libssl-dev" >&2
     exit 2
 fi
 
@@ -36,6 +42,16 @@ case "$ROOT" in
         # 不能只覆盖：Windows 上删掉的用例会留在这里，被误跑。
         find "$WORK" -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
         tar -C "$ROOT" --exclude=./target --exclude=./.git -cf - . | tar -C "$WORK" -xf -
+        # 运行时的测试要用 Rust 写的参考镜像。它们只能在 Windows 上生成（runtime/rebuild-r1.ps1），
+        # 两个系统共用同一份，所以把已经生成的带过来。
+        for profile in debug release; do
+            images="target/r1-regression/target/$profile"
+            rm -f "$WORK/$images"/*.xs
+            if compgen -G "$ROOT/$images/*.xs" >/dev/null; then
+                mkdir -p "$WORK/$images"
+                cp "$ROOT/$images"/*.xs "$WORK/$images/"
+            fi
+        done
         echo "源码已复制到 $WORK"
         ;;
 esac
@@ -43,9 +59,7 @@ cd "$WORK"
 
 echo "== $(rustc --version)"
 
-# runtime/ 目前只支持 Windows，所以不编译整个工作区，只编译编译器（前端、语义、XIR）、命令行和测试员的 crate。
-CRATES=(-p x_syntax -p x_fmt -p x_sema -p x_xir -p x_lower -p x -p tester_a -p tester_b)
-if ! cargo build -q "${CRATES[@]}"; then
+if ! cargo build -q --locked --workspace; then
     echo "编译失败" >&2
     exit 2
 fi
@@ -78,13 +92,35 @@ last_line() {
 
 rust_tests() {
     local out rc passed fails
-    out="$(cargo test -q --no-fail-fast "${CRATES[@]}" 2>&1)"
+    out="$(cargo test -q --locked --workspace --no-fail-fast 2>&1)"
     rc=$?
     printf '%s\n' "$out" | grep -E 'FAILED|panicked|^error' || true
     passed="$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | awk '{s += $1} END {print s + 0}')"
     fails="$(printf '%s\n' "$out" | grep -oE '[0-9]+ failed' | awk '{s += $1} END {print s + 0}')"
     echo "共 $((passed + fails)) 个 Rust 测试：通过 $passed，失败 $fails"
+    # 写着 #![cfg(... windows ...)] 的测试文件在这里编译成空的，不会失败，也什么都没测。
+    skipped="$(grep -lE '^#!\[cfg\(.*target_os = "windows"' tests/tester_*/tests/*.rs 2>/dev/null | wc -l)"
+    if [ "$skipped" -gt 0 ]; then
+        echo "注意：有 $skipped 个测试文件只在 Windows 上编译，这次没有测到"
+    fi
     return $rc
+}
+
+# 编译 X 写的计数器并真的织入、换线、拆出，核对最后一次调用的结果。
+weave_counter() {
+    local dir out rc
+    dir="$(mktemp -d)"
+    out="$("$X" build runtime/host/demo/counting.x --out "$dir" 2>&1 &&
+        "$WORK/target/debug/xhost" "$dir/counting.Bumper.xs" "$dir/counting.Counter.xs" \
+            --call 1.bump=7 --replace 2 "$dir/counting.DoubleCounter.xs" \
+            --call 1.bump=3 --remove 1 --call 2.get 2>&1)"
+    rc=$?
+    rm -rf "$dir"
+    if [ $rc -ne 0 ] || ! printf '%s\n' "$out" | grep -qx '2.get = 6'; then
+        printf '%s\n' "$out"
+        return 1
+    fi
+    echo "织入、换线、拆出正常"
 }
 
 step "规范示例 x check spec/examples" last_line "$X" check spec/examples
@@ -94,6 +130,7 @@ for t in tester_a tester_b; do
         step "$t 的用例 x cases tests/$t/cases" last_line "$X" cases "tests/$t/cases"
     fi
 done
+step "织入计数器 xhost" weave_counter
 step "Rust 测试 cargo test" rust_tests
 
 echo
