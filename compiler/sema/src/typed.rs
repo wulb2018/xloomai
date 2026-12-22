@@ -43,8 +43,6 @@ pub enum Callee {
     Variant { ty: TypeId, name: String },
     /// 区分类型包一层：`UserId(7)`。
     Distinct(TypeId),
-    /// 标准库模块里的函数（标准库还没有写，类型不检查）。
-    Std,
     /// 测试里用句柄调用工具：`h.工具(...)`，句柄是被调用表达式的左边（testing.md 3.2）。
     Tool { strand: TypeId, name: String },
 }
@@ -60,8 +58,6 @@ pub enum Ref {
     Variant { ty: TypeId, name: String },
     /// `none`。
     None,
-    /// 标准库模块里的值。
-    Std,
 }
 
 /// `match` 的名字模式是分支还是新绑定。

@@ -1,0 +1,128 @@
+# X 语言规范 · 文件和程序
+
+版本：v0.1 草案（2026-12-23，排期 T5）。宿主部分见需求单 066，还没有实现。
+
+线要读写用户的文件、运行用户装好的程序，都通过依赖。标准库模块是 `std.fs`、`std.process`，源码 `std/x/fs.x`、`std/x/process.x`。
+
+## 1　要点
+
+- **一个依赖就是用户放行的一个文件夹**：线写 `need photos: fs.Folder@1`，用户放行 `D:\照片`，`photos` 就是 `D:\照片`。线碰不到别的地方，路径都相对于它。要几个文件夹就写几个依赖。
+- **一个依赖就是用户放行的一个程序**：`need git: process.Program@1`。没有"运行任意命令"的办法。
+- **默认什么都没有。** 没放行时和没有提供方一样：必需的依赖让线等着，`optional` 的不进入 `during`。
+- **可以在运行中放行和收回。** 用户在界面里选了一个文件夹，依赖就来了；收回时依赖就走了，正在做的调用取消。线用 `during` 写"有了以后做什么"，不用另学一套写法。
+
+```x
+use std.fs
+
+/// 相册。
+strand Album @1 {
+    need photos: fs.Folder@1
+
+    /// 有多少张照片，包括里面的文件夹。
+    tool count() -> Result[I64, fs.FsErr] {
+        var folders = [""]
+        var found = 0
+        var next = 0
+        while next < folders.len() {
+            const here = folders.get(next).unwrap_or("")
+            set next = next + 1
+            for e in photos.list(here)? {
+                if e.is_folder {
+                    folders.push(e.path)
+                }
+                if e.extension() == "jpg" {
+                    set found = found + 1
+                }
+            }
+        }
+        return ok(found)
+    }
+
+    /// 写一份说明，放在相册里。
+    /// about: 说明
+    tool describe(about: String len 1..=2000) -> Result[Unit, fs.FsErr] uses fire {
+        fire photos.write(path: "说明.txt", data: about.bytes())?
+            compensate none
+        return ok(())
+    }
+}
+```
+
+## 2　`fs.Folder@1`
+
+| 成员 | 说明 |
+|---|---|
+| `place()` | 它在电脑上的完整路径，用这个系统的写法。只用来给人看，或者传给别的程序 |
+| `can_write()` | 用户放行了写没有。没放行写时，改动的成员都返回 `denied` |
+| `list(path)` | 直接在里面的，不包括更里面的，按路径排序 |
+| `about(path)` | 一个文件或者文件夹的情况 |
+| `read_text(path)` | UTF-8 文本的全文。开头的 BOM 去掉，换行保持原样。不是 UTF-8 是 `not_text` |
+| `read(path, start, len)` | 一段内容。`start`、`len` 是负数时断线（`fail`） |
+| `write(path, data)` | 整个文件换成这些内容。先写在旁边再改名，不会留下半份；需要的文件夹自动建好 |
+| `append(path, data)` | 接在末尾 |
+| `make_folder(path)` | 新建文件夹 |
+| `rename(path, to)` | 移动、改名，不会盖掉已有的 |
+| `remove(path)` | 放进回收站。这个系统或者这个磁盘没有回收站时返回 `failed`，不会直接删掉 |
+
+- 改动的成员都 `uses fire`：写了就是写了，撤不回来。
+- `read_text`、`write`、`append` 一次最多 16 MiB，`read` 一次最多 4 MiB，超过是 `too_large`。`list` 最多 1 万项，超过是 `too_large`。
+- 每个成员都是等待点，等的时候这根线照常让出执行权。调用被取消时，读的马上放弃，写已经开始就写完。
+- `fs.join(folder, name)`、`e.name()`、`e.extension()` 是处理路径的小函数。
+
+## 3　路径
+
+- 相对于放行的文件夹，用 `/` 分隔。空字符串是文件夹自己，只能用在 `list`、`about`、`make_folder` 里。
+- 绝对路径、`..`、`.`、空的段、反斜杠、冒号、控制字符，以点或空格结尾的段，`con`、`nul`、`com1` 之类的设备名，都是 `bad_path`。
+- 路径中间有符号链接、目录联接的，一律是 `denied`，不管指到哪里；`list` 也不列出。放行的文件夹自己可以是链接，放行时就换成真正的位置。
+- 放行的文件夹里面，有些东西照样不给：名字以 `.` 开头的文件和文件夹，宿主自己存数据的目录（`--state`）。`list` 不列出，读写是 `denied`。
+
+## 4　宿主怎样放行
+
+启动时：
+
+| 参数 | 含义 |
+|---|---|
+| `--allow-read 线全名.键=文件夹` | 只能读 |
+| `--allow-write 线全名.键=文件夹` | 能读能写 |
+| `--allow-program 线全名.键=程序的完整路径` | 能运行这个程序 |
+
+运行中用控制通道（`--control`）：
+
+| 命令 | 结果 |
+|---|---|
+| `{"op":"allow","strand":线全名,"key":键,"folder":文件夹,"write":true}` | `null`。同一个键已经放行过时先收回原来的 |
+| `{"op":"allow","strand":线全名,"key":键,"program":程序}` | 同上 |
+| `{"op":"disallow","strand":线全名,"key":键}` | `null`。没有放行过也算做成 |
+
+- 键不存在、类型不对、文件夹或者程序不存在，返回说明原因的错误，什么都不变。
+- 换成新版本时，放行过的仍然有效。新版本多要了这两种依赖，不算权限变多：没有放行，它就没有。
+- 宿主不替用户记住，下次启动要重新写明。记住是启动它的程序的事。
+- 别的线 `give` 了 `Folder@1`、`Program@1` 时，用那根线（测试里的假线就这样写），规则同 `net.Http`。
+
+`x build --json` 的每个线镜像一行里，`needs` 列出这根线要的这两种依赖：`[{"key":"photos","kind":"folder","optional":false}]`，`kind` 是 `folder` 或 `program`。
+
+## 5　`process.Program@1`
+
+| 成员 | 说明 |
+|---|---|
+| `place()` | 程序的完整路径 |
+| `run(call)` | 运行一次，等它结束，返回 `Output`：`code`、`out`、`err`、`is_cut` |
+
+- `process.Call.of(args)` 是最简单的：没有输入，最多一分钟。要改别的，写成 `Call { args: ..., folder: some(photos.place()), input: ..., limit: 5min }`。
+- **参数一项一个，原样交给程序**，不经过命令行解释，里面有空格、引号也不用处理。
+- `folder` 要是放行给**这根线**的文件夹或者它里面的，否则是 `denied`。没写时在一个空的临时文件夹里运行。
+- 程序自己说失败（退出码不是 0）是结果，不是错误。`ProcessErr` 只表示没有运行成。
+- 标准输出、标准错误各最多留 16 MiB，超过的丢掉，`is_cut` 是 `true`。文字用 `text.decode_lossy(out.out)`。
+- 超过 `limit`、调用被取消、线停用时，这个程序和它启动的程序都结束。`limit` 最多一小时。
+- 名字里带 `KEY`、`TOKEN`、`SECRET`、`PASSWORD` 的环境变量不给它。不弹黑窗口。
+- **运行的程序有用户自己的权限**，它能做什么由它自己决定，宿主管不到。所以放行一个程序，比放行一个文件夹要慎重。
+
+## 6　测试
+
+测试宿主不提供这两种依赖。测试里织入一根 `give` 它的假线，用内存里的内容代替。
+
+## 7　以后再做
+
+- 文件夹里有变化时通知；
+- 一边运行一边读输出，和正在运行的程序对话；
+- 放行单个文件。

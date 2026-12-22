@@ -229,36 +229,26 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
 
 // ---------------------------------------------------------------- 第二遍
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UseTarget {
-    Module(ModId),
-    Std,
-}
-
 /// `use` 的模块路径指向哪里；找不到时为 `None`（spec/modules.md 2.1）。
-fn use_target(w: &World, m: ModId, segs: &[&str]) -> Option<UseTarget> {
+fn use_target(w: &World, m: ModId, segs: &[&str]) -> Option<ModId> {
     if segs[0] == "std" {
         if segs.len() != 2 {
             return None;
         }
-        // 写成了的模块照常检查；还没写的仍然不检查（std.md 第 1 节）。
-        if let Some(&sm) = w.std_mods.get(segs[1]) {
-            return Some(UseTarget::Module(sm));
-        }
-        return prelude::STD_MODULES.contains(&segs[1]).then_some(UseTarget::Std);
+        return w.std_mods.get(segs[1]).copied();
     }
     let pk = &w.packages[w.modules[m].pkg?];
     let rest: Vec<String> = segs[1..].iter().map(|s| s.to_string()).collect();
     if segs[0] == pk.name {
-        pk.modules.get(&rest).map(|&m| UseTarget::Module(m))
+        pk.modules.get(&rest).copied()
     } else {
         let d = pk.deps.iter().find(|d| d.name == segs[0])?;
-        w.packages[d.pkg].modules.get(&rest).map(|&m| UseTarget::Module(m))
+        w.packages[d.pkg].modules.get(&rest).copied()
     }
 }
 
 /// 一个文件里每个 `use` 称呼指向的模块（不报错；名字解析已经检查过）。
-pub fn file_uses(w: &World, f: FileId) -> HashMap<String, UseTarget> {
+pub fn file_uses(w: &World, f: FileId) -> HashMap<String, ModId> {
     let file = &w.files[f];
     let mut out = HashMap::new();
     let Some(ast) = &file.ast else { return out };
@@ -273,7 +263,7 @@ pub fn file_uses(w: &World, f: FileId) -> HashMap<String, UseTarget> {
 }
 
 struct UseB {
-    target: UseTarget,
+    target: ModId,
     pos: Pos,
     path: String,
     used: bool,
@@ -298,7 +288,7 @@ enum Found {
     Local,
     Member,
     Def(Def),
-    Module(UseTarget),
+    Module(ModId),
     PreludeValue,
     PreludeType,
 }
@@ -308,14 +298,12 @@ enum TypeTarget {
     Generic,
     Def(ModId, Def),
     Prelude,
-    /// 标准库里的名字：暂不检查。
-    Opaque,
 }
 
 enum Ref {
     Value,
     Type(TypeTarget),
-    Module(UseTarget),
+    Module(ModId),
     Error,
 }
 
@@ -438,7 +426,7 @@ impl<'w> Cx<'w> {
                 );
                 continue;
             }
-            if target == UseTarget::Module(self.m) {
+            if target == self.m {
                 self.report(
                     diag("X0163", u.path[0].pos, format!("`{full}` 就是本文件所在的模块"))
                         .hint("同一个模块（同一个目录）里的声明可以直接使用，删掉这一行 `use`"),
@@ -508,10 +496,8 @@ impl<'w> Cx<'w> {
             add(t, None, self.test);
         }
         for (alias, u) in &self.uses {
-            if let UseTarget::Module(m) = u.target {
-                if let Some(t) = self.tables[m].as_ref() {
-                    add(t, Some(alias), false);
-                }
+            if let Some(t) = self.tables[u.target].as_ref() {
+                add(t, Some(alias), false);
             }
         }
         // `reweave` 的结果是 `Result[Unit, upgrade.Refused]`，不写出类型名就不用 `use`（types.md 8.6）。
@@ -744,8 +730,7 @@ impl<'w> Cx<'w> {
         if path.len() == 2 {
             let last = &path[1];
             match self.lookup(&first.name, true) {
-                Some(Found::Module(UseTarget::Std)) => return Some(TypeTarget::Opaque),
-                Some(Found::Module(UseTarget::Module(m))) => {
+                Some(Found::Module(m)) => {
                     let modname = self.w.modules[m].name.clone();
                     let d = self.foreign_def(m, last, &modname)?;
                     if !d.kind.is_type() {
@@ -809,7 +794,6 @@ impl<'w> Cx<'w> {
         let shown = r.path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
         let pos = r.path[0].pos;
         match target {
-            TypeTarget::Opaque => {}
             TypeTarget::Def(_, d) => {
                 let declared = match item_of(self.w, &d) {
                     ItemKind::Interface(i) => i.version,
@@ -1254,8 +1238,7 @@ impl<'w> Cx<'w> {
                 }
             },
             ExprKind::Field { base, name } => match self.path_ref(base) {
-                Ref::Module(UseTarget::Std) => Ref::Type(TypeTarget::Opaque),
-                Ref::Module(UseTarget::Module(m)) => {
+                Ref::Module(m) => {
                     let modname = self.w.modules[m].name.clone();
                     match self.foreign_def(m, name, &modname) {
                         Some(d) if d.kind.is_type() => Ref::Type(TypeTarget::Def(m, d)),
@@ -1492,7 +1475,7 @@ impl<'w> Cx<'w> {
     /// 需要值的地方写了名字或 `a.b` 链。`callee` 为 true 时允许区分类型（`UserId(7)`，types.md 1.2）。
     fn value_path(&mut self, e: &'w Expr, callee: bool) {
         match self.path_ref(e) {
-            Ref::Type(TypeTarget::Opaque) | Ref::Value | Ref::Error => {}
+            Ref::Value | Ref::Error => {}
             Ref::Type(TypeTarget::Def(_, d)) if callee && d.kind == DefKind::Distinct => {}
             Ref::Type(_) => {
                 self.report(
@@ -1511,7 +1494,6 @@ impl<'w> Cx<'w> {
         let shown = ty.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
         let pos = ty[0].pos;
         match target {
-            TypeTarget::Opaque => {}
             TypeTarget::Def(_, d) => {
                 let ItemKind::Record(r) = item_of(self.w, &d) else {
                     self.report(diag("X0175", pos, format!("`{shown}` 是{}，不是记录，不能写成 `{shown} {{ ... }}`", d.kind.label())));
@@ -1585,7 +1567,7 @@ impl<'w> Cx<'w> {
                                 _ => self.report(diag("X0175", ty[0].pos, format!("`{shown}` 不是选择，没有分支"))),
                             },
                             TypeTarget::Generic => self.report(diag("X0175", ty[0].pos, format!("`{shown}` 不是选择，没有分支"))),
-                            TypeTarget::Prelude | TypeTarget::Opaque => {}
+                            TypeTarget::Prelude => {}
                         }
                     }
                 }

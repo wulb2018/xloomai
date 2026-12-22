@@ -2,7 +2,7 @@
 
 目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.json` · 12 常见任务的写法
 
-`std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`。这里没列出的函数就是没有，不要猜名字。
+`std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`。`std.fs`（`Folder` `Entry` `FsErr` `join`）、`std.process`（`Program` `Call` `Output` `ProcessErr`）现在还用不了，见 `SKILL.md` 第 7 节。这里没列出的函数就是没有，不要猜名字。
 
 调用规则：参数有两个以上时都要写名字，名字就是下面签名里的名字，例如 `xs.insert(index: 0, item: a)`。标 [改] 的方法会修改接收者，只能对 `var` 变量、线的 `var` / `keep` 字段调用。
 

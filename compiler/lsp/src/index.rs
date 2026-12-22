@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use x_sema::check::{Ctx, Query};
 use x_sema::load::{FileId, ModId};
-use x_sema::resolve::{file_uses, Def, DefKind, UseTarget};
+use x_sema::resolve::{file_uses, Def, DefKind};
 use x_sema::ty::{Ty, TypeId};
 use x_sema::typed::{key, PatRef};
 use x_sema::{prelude, Program};
@@ -17,8 +17,6 @@ use x_syntax::ast::*;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sym {
     Module(ModId),
-    /// 还没有写成的标准库模块。
-    StdModule(String),
     Item(FileId, usize),
     /// 线的成员。
     Member(FileId, usize, usize),
@@ -171,7 +169,7 @@ struct Walk<'a, 'c> {
     q: Query<'c, 'a>,
     f: FileId,
     m: ModId,
-    uses: HashMap<String, UseTarget>,
+    uses: HashMap<String, ModId>,
     scopes: Vec<Vec<Local>>,
     generics: Vec<Ident>,
     /// 第几项，以及线的语法树。
@@ -421,10 +419,8 @@ impl<'a> Walk<'a, '_> {
         if let Some(d) = self.def_in(self.m, n) {
             return Some(Sym::Item(d.file, d.item));
         }
-        match self.uses.get(n) {
-            Some(UseTarget::Module(m)) => return Some(Sym::Module(*m)),
-            Some(UseTarget::Std) => return Some(Sym::StdModule(n.to_string())),
-            None => {}
+        if let Some(m) = self.uses.get(n) {
+            return Some(Sym::Module(*m));
         }
         prelude::contains(n).then(|| Sym::Prelude(n.to_string()))
     }
@@ -442,7 +438,7 @@ impl<'a> Walk<'a, '_> {
                 if let Some(b) = self.def_in(self.m, n).and_then(as_type) {
                     return b;
                 }
-                if let Some(UseTarget::Module(m)) = self.uses.get(n) {
+                if let Some(m) = self.uses.get(n) {
                     return Base::Module(*m);
                 }
                 if prelude::is_type(n) {
@@ -510,10 +506,7 @@ impl<'a> Walk<'a, '_> {
             return Some(s);
         }
         let first = &path[0];
-        let m = match self.uses.get(&first.name)? {
-            UseTarget::Module(m) => *m,
-            UseTarget::Std => return None,
-        };
+        let m = *self.uses.get(&first.name)?;
         self.add(first, Sym::Module(m), false);
         if marked(&last.name) {
             self.catch(Want::TypeIn(m, iface));
@@ -561,8 +554,7 @@ impl<'a> Walk<'a, '_> {
             let bind = u.alias.as_ref().or(u.path.last());
             let Some(bind) = bind else { continue };
             let sym = match self.uses.get(&bind.name) {
-                Some(UseTarget::Module(m)) => Sym::Module(*m),
-                Some(UseTarget::Std) => Sym::StdModule(bind.name.clone()),
+                Some(m) => Sym::Module(*m),
                 None => continue,
             };
             if let Some(l) = u.path.last() {

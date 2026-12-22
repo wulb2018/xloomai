@@ -95,7 +95,7 @@ impl View {
                 _ => None,
             },
             Sym::Local(f, pos) => Some((f, pos, self.src(f).end_col(pos) - pos.col)),
-            Sym::StdModule(_) | Sym::Builtin(..) | Sym::Prelude(_) | Sym::Part(..) | Sym::Bound(_) => None,
+            Sym::Builtin(..) | Sym::Prelude(_) | Sym::Part(..) | Sym::Bound(_) => None,
         }
     }
 
@@ -109,7 +109,6 @@ impl View {
                 let m = self.p.world.modules.get(*m)?;
                 shown(format!("use {}", m.name), String::new(), Vec::new(), Kind::Module)
             }
-            Sym::StdModule(n) => shown(format!("use std.{n}"), "标准库里还没有写成的模块".into(), Vec::new(), Kind::Module),
             Sym::Item(f, i) => {
                 let it = self.item(*f, *i)?;
                 let src = self.src(*f);

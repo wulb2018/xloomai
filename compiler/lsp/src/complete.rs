@@ -4,7 +4,7 @@
 //! 用第一种能分析到占位名字的；占位名字在语法树里的位置，就说明了这里该写什么。
 
 use x_sema::load::FileId;
-use x_sema::resolve::{file_uses, Def, DefKind, UseTarget};
+use x_sema::resolve::{file_uses, Def, DefKind};
 use x_sema::ty::Ty;
 use x_sema::{prelude, stdlib};
 use x_syntax::ast::*;
@@ -442,11 +442,8 @@ impl Gen<'_> {
     fn uses(&mut self) {
         let mut us: Vec<_> = file_uses(&self.v.p.world, self.f).into_iter().collect();
         us.sort_by(|a, b| a.0.cmp(&b.0));
-        for (n, t) in us {
-            match t {
-                UseTarget::Module(m) => self.sym(&n, &Sym::Module(m), 4),
-                UseTarget::Std => self.sym(&n, &Sym::StdModule(n.clone()), 4),
-            }
+        for (n, m) in us {
+            self.sym(&n, &Sym::Module(m), 4);
         }
     }
 

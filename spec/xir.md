@@ -809,7 +809,6 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 
 下面的写法通过了类型检查，但降级到 v0.1 的 XIR 还不支持，报 `X1101`（diagnostics.md），在那里生成 `fail`，其余部分照常降级：
 
-- 还没写的标准库模块（`std.fs`，std.md 第 1 节）的函数；
 - `reweave` 里的 `retire`、`insert`；`xir 0.1` 里还包括换掉自己和别的线（7.6、7.7）。
 
 `xir 0.1` 的单元里没有 keep 表和 `migrate`（6.3），`keep` 每次激活都重新求初始值；不报错。
