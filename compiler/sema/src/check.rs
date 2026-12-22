@@ -12,7 +12,7 @@ use crate::builtin;
 use crate::exhaust::{self, Pat};
 use crate::load::{FileId, ModId, World};
 use crate::prelude;
-use crate::resolve::{file_uses, suggest, Def, DefKind, ModTable, UseTarget};
+use crate::resolve::{file_uses, suggest, Def, DefKind, ModTable};
 use crate::ty::{union, FloatK, Infer, IntK, Ty, TypeId};
 use crate::typed::{key, Callee, PatRef, Ref, Typed};
 
@@ -47,7 +47,7 @@ pub struct Signature {
 pub struct Ctx<'w> {
     w: &'w World,
     tables: &'w [Option<ModTable>],
-    uses: Vec<HashMap<String, UseTarget>>,
+    uses: Vec<HashMap<String, ModId>>,
     /// 类型 → 方法名（含类型上的函数）→ (文件, 第几个声明)。
     methods: HashMap<TypeId, HashMap<String, (FileId, usize)>>,
 }
@@ -215,14 +215,13 @@ enum Head {
     Generic(String),
     Def(ModId, Def),
     Prelude(String),
-    Opaque,
     Missing,
 }
 
 /// 名字或 `a.b` 链指的是什么。
 enum PathK {
     Value,
-    Std,
+    /// 模块里没有的名字，已经报过错。
     Opaque,
     Module(ModId),
     ModDef,
@@ -234,7 +233,7 @@ enum Target<'a> {
     Prelude(String),
     Variant { id: TypeId, name: String, fields: Option<Vec<(String, Ty)>>, gens: Vec<String> },
     Distinct(TypeId),
-    /// 标准库或出过错的调用：只检查参数本身。
+    /// 出过错的调用：只检查参数本身。
     Loose,
 }
 
@@ -515,8 +514,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Head::Missing
             }
             [a, b] => match self.cx.uses[file].get(&a.name) {
-                Some(UseTarget::Std) => Head::Opaque,
-                Some(UseTarget::Module(m2)) => match self.cx.def(*m2, &b.name) {
+                Some(m2) => match self.cx.def(*m2, &b.name) {
                     Some(d) if d.kind.is_type() => Head::Def(*m2, d),
                     _ => Head::Missing,
                 },
@@ -650,7 +648,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     }
                 }
             }
-            Head::Opaque | Head::Missing => Ty::Unknown,
+            Head::Missing => Ty::Unknown,
         }
     }
 
@@ -2742,8 +2740,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     return if d.kind.is_type() { PathK::Type(Head::Def(self.m, d), n.clone()) } else { PathK::ModDef };
                 }
                 match self.cx.uses[self.f].get(n) {
-                    Some(UseTarget::Std) => return PathK::Std,
-                    Some(UseTarget::Module(m)) => return PathK::Module(*m),
+                    Some(m) => return PathK::Module(*m),
                     None => {}
                 }
                 if prelude::is_type(n) {
@@ -2752,7 +2749,6 @@ impl<'c, 'w> Fx<'c, 'w> {
                 PathK::Value
             }
             ExprKind::Field { base, name } => match self.classify(base) {
-                PathK::Std => PathK::Std,
                 PathK::Module(m) => match self.cx.def(m, &name.name) {
                     Some(d) if d.kind.is_type() => PathK::Type(Head::Def(m, d), name.name.clone()),
                     Some(_) => PathK::ModDef,
@@ -2844,10 +2840,7 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     fn field_expr(&mut self, e: &'w Expr, base: &'w Expr, name: &'w Ident, exp: Option<&Ty>) -> Ty {
         match self.classify(base) {
-            PathK::Std | PathK::Opaque => {
-                self.typed.refs.insert(key(e), Ref::Std);
-                return Ty::Unknown;
-            }
+            PathK::Opaque => return Ty::Unknown,
             PathK::Module(m) => {
                 return match self.cx.def(m, &name.name) {
                     Some(d) => {
@@ -3342,7 +3335,6 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Ty::Adt(id, Vec::new())
             }
             Target::Loose => {
-                self.typed.calls.insert(key(e), Callee::Std);
                 for a in args {
                     self.expr(&a.value, None);
                 }
@@ -3379,7 +3371,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Target::Loose
             }
             ExprKind::Field { base, name } => match self.classify(base) {
-                PathK::Std | PathK::Opaque => Target::Loose,
+                PathK::Opaque => Target::Loose,
                 PathK::Module(m) => match self.cx.def(m, &name.name) {
                     Some(d) => self.def_callee(m, d, &name.name, name.pos),
                     None => Target::Loose,

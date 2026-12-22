@@ -3,9 +3,11 @@
 /// 已经写成的标准库模块：`std.名字` → 源码。
 pub const SOURCES: &[(&str, &str)] = &[
     ("collections", include_str!("../../../std/x/collections.x")),
+    ("fs", include_str!("../../../std/x/fs.x")),
     ("json", include_str!("../../../std/x/json.x")),
     ("math", include_str!("../../../std/x/math.x")),
     ("net", include_str!("../../../std/x/net.x")),
+    ("process", include_str!("../../../std/x/process.x")),
     ("project", include_str!("../../../std/x/project.x")),
     ("text", include_str!("../../../std/x/text.x")),
     ("testing", include_str!("../../../std/x/testing.x")),

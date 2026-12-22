@@ -21,6 +21,18 @@ pub struct Tool {
 pub enum Input {
     User(String),
     Result { id: String, text: String, failed: bool },
+    /// 给它看的图：说明，图片的内容。
+    Picture { about: String, data: Vec<u8> },
+}
+
+/// 图片的格式看内容，不看文件名。
+fn picture_kind(data: &[u8]) -> &'static str {
+    match data {
+        [0xff, 0xd8, ..] => "image/jpeg",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', ..] => "image/webp",
+        _ => "image/png",
+    }
 }
 
 /// 它要调用一个工具。
@@ -124,6 +136,34 @@ impl Chat {
         match self {
             Self::Claude(chat) => chat.add(input),
             Self::OpenAi(chat) => chat.add(input),
+        }
+    }
+
+    /// 到现在为止的对话，不带手册和工具。
+    pub fn messages(&self) -> Value {
+        match self {
+            Self::Claude(chat) => chat.messages(),
+            Self::OpenAi(chat) => chat.messages(),
+        }
+    }
+
+    /// 接着存下来的对话说。手册和工具要和那时一样，否则接口可能不接受。
+    pub fn restore(&mut self, messages: Value) {
+        let messages = match messages {
+            Value::Array(all) => all,
+            _ => Vec::new(),
+        };
+        match self {
+            Self::Claude(chat) => chat.restore(messages),
+            Self::OpenAi(chat) => chat.restore(messages),
+        }
+    }
+
+    /// 最近加的图收回来，换成文字：这个模型不会看图。没有图就返回假。
+    pub fn drop_pictures(&mut self) -> bool {
+        match self {
+            Self::Claude(_) => false,
+            Self::OpenAi(chat) => chat.drop_pictures(),
         }
     }
 

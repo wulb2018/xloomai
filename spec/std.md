@@ -1,8 +1,8 @@
 # X 的标准库
 
-版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`）。
+版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`；2026-12-23 增加第 11 节 `std.fs`、`std.process`，排期 T5）。
 
-本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–10 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
+本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–11 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
 ## 1　标准库是怎样写成的
 
@@ -21,9 +21,9 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 `native` 是上下文词（grammar.md 2.4），只在 `fn` 前面有这个意思。原生函数只能写在标准库里，不能有泛型参数（`std.json` 的例外，见第 9 节），不能写 `uses`，否则报 `X0164`；写了函数体报 `X0020`。原生函数由标准库的原生部分实现（第 2 节）。
 
-已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）。
+已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）。
 
-**还没写的模块**：只剩 `std.fs`，仍按以前的规则：`use` 它不报错，通过它使用的名字不检查，降级报 `X1101`。它要先设计访问授权（排期 T5）。
+每个模块都写成了。
 
 ## 2　编译
 
@@ -225,3 +225,7 @@ pub fn load(text: String) -> Result[Config, json.JsonErr] {
 ## 10　`std.project`
 
 读写、检查、测试、编译一个 X 项目：接口 `Project@1` 和它用到的类型，见 [project.md](project.md)。`Project` 由宿主提供，没有原生函数。
+
+## 11　`std.fs` 与 `std.process`
+
+读写用户放行的文件夹、运行用户放行的程序：接口 `fs.Folder@1`、`process.Program@1` 和它们用到的类型，见 [fs.md](fs.md)。都由宿主提供，没有原生函数。

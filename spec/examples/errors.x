@@ -1,5 +1,4 @@
 // Result、?、else、match 与类型转换。
-use std.fs
 use std.text
 
 /// 读取配置时可能出现的错误。
@@ -34,8 +33,16 @@ choice Shape {
     empty
 }
 
+/// 代替真的读文件；真的要用 `std.fs`，见 fs.md。
+fn read_file(path: String) -> Result[String, ReadErr] {
+    if path.is_empty() {
+        return err(ReadErr.not_found(path: path))
+    }
+    return ok("平静")
+}
+
 fn load_config(path: String) -> Result[Config, ReadErr | ParseErr] {
-    const content = fs.read_file(path)?
+    const content = read_file(path)?
     const config = parse(content)?
     return ok(config)
 }

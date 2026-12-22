@@ -1,10 +1,11 @@
 //! OpenAI 兼容的 `chat/completions`。各家的实现有出入，所以只用最基本的字段，读回答时也不挑剔。
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use x_keys::Secret;
 
-use super::{cause, Call, Delta, Failure, Input, Reply, Stop, Tool};
+use super::{cause, picture_kind, Call, Delta, Failure, Input, Reply, Stop, Tool};
 use crate::settings::Service;
 
 pub struct Chat {
@@ -86,8 +87,36 @@ impl Chat {
                 Input::Result { id, text, .. } => {
                     json!({"role": "tool", "tool_call_id": id, "content": text})
                 }
+                Input::Picture { about, data } => {
+                    let kind = picture_kind(&data);
+                    let url = format!("data:{kind};base64,{}", BASE64_STANDARD.encode(&data));
+                    json!({"role": "user", "content": [
+                        {"type": "text", "text": about},
+                        {"type": "image_url", "image_url": {"url": url}},
+                    ]})
+                }
             });
         }
+    }
+
+    pub fn messages(&self) -> Value {
+        self.messages[1..].into()
+    }
+
+    pub fn restore(&mut self, messages: Vec<Value>) {
+        self.messages.truncate(1);
+        self.messages.extend(messages);
+    }
+
+    pub fn drop_pictures(&mut self) -> bool {
+        let mut had = false;
+        for m in self.messages.iter_mut().rev().take_while(|m| m["role"] != "assistant") {
+            if m["content"].is_array() {
+                m["content"] = "（这里本来有一张图，但是你不会看图）".into();
+                had = true;
+            }
+        }
+        had
     }
 
     pub async fn turn(&mut self, on: &mut dyn FnMut(Delta)) -> Result<Reply, Failure> {
@@ -280,6 +309,27 @@ mod tests {
     fn cut_off_is_a_failure() {
         let cut = read(&[r#"data: {"choices":[{"delta":{"content":"一半"}}]}"#]);
         assert!(cut.unwrap_err().again);
+    }
+
+    #[test]
+    fn pictures() {
+        let service = Service {
+            kind: crate::settings::Kind::OpenAi,
+            url: "http://127.0.0.1:1".into(),
+            model: "m".into(),
+            key: None,
+            effort: None,
+        };
+        let mut chat = Chat::new(&service, None, "", &[]).unwrap();
+        chat.add(vec![
+            Input::Picture { about: "界面".into(), data: vec![0xff, 0xd8, 1] },
+            Input::Result { id: "a".into(), text: "好".into(), failed: false },
+        ]);
+        assert_eq!(chat.messages[1]["role"], "tool");
+        assert_eq!(chat.messages[2]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,/9gB");
+        assert!(chat.drop_pictures());
+        assert!(chat.messages[2]["content"].is_string());
+        assert!(!chat.drop_pictures());
     }
 
     #[test]

@@ -211,7 +211,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 V::fresh(Val::M(self.b.slot(i.size(), i.align())))
             }
             Some(Ref::Variant { name, .. }) => self.unit_variant(&name, ty),
-            Some(Ref::Std) | None => self.unsupported(e.pos, &format!("名字 `{n}`（标准库还没有实现）"), ty),
+            None => self.unsupported(e.pos, &format!("名字 `{n}`"), ty),
         }
     }
 
@@ -342,7 +342,6 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         match self.cx.typed.refs.get(&key(e)).cloned() {
             Some(Ref::Const { file, item }) => return self.module_const(file, item, ty),
             Some(Ref::Variant { name, .. }) => return self.unit_variant(&name, ty),
-            Some(Ref::Std) => return self.unsupported(e.pos, "标准库的值（标准库还没有实现）", ty),
             _ => {}
         }
         if matches!(base.kind, ExprKind::SelfRef) {
@@ -794,7 +793,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 None => self.dummy(ty),
             },
-            Some(Callee::Std) | None => {
+            None => {
                 let what = match &callee.kind {
                     ExprKind::Field { base, name } => match &base.kind {
                         ExprKind::Name(m) => format!("`{m}.{}`", name.name),
@@ -803,7 +802,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     ExprKind::Name(n) => format!("`{n}`"),
                     _ => "这个调用".into(),
                 };
-                self.unsupported(e.pos, &format!("调用标准库函数 {what}（这个标准库模块还没有写，std.md 第 1 节）"), ty)
+                self.unsupported(e.pos, &format!("调用 {what}"), ty)
             }
         }
     }

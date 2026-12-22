@@ -443,18 +443,30 @@ fn build(args: &[String]) -> ExitCode {
                     tools = test::esc(&display(&tp));
                 }
                 if json {
-                    // 启动它的程序要按这三样放行，所以一起写出来。
+                    // 启动它的程序要按这几样放行，所以一起写出来。
                     let list = |items: Vec<&String>| {
                         items.into_iter().map(|s| test::esc(s)).collect::<Vec<_>>().join(", ")
                     };
                     let s = u.strand.as_ref();
+                    // 用户放行的文件夹和程序（fs.md 第 4 节）。
+                    let need = |n: &x_xir::Need| {
+                        let kind = match n.target.as_str() {
+                            "std.fs.Folder" => "folder",
+                            "std.process.Program" => "program",
+                            _ => return None,
+                        };
+                        let (key, optional) = (test::esc(&n.key), n.optional);
+                        Some(format!("{{\"key\": {key}, \"kind\": \"{kind}\", \"optional\": {optional}}}"))
+                    };
+                    let needs: Vec<_> = s.map_or(vec![], |s| s.needs.iter().filter_map(need).collect());
                     println!(
-                        "{{\"image\": {}, \"path\": {}, \"tools\": {tools}, \"net\": [{}], \"keys\": [{}], \"listen\": [{}]}}",
+                        "{{\"image\": {}, \"path\": {}, \"tools\": {tools}, \"net\": [{}], \"keys\": [{}], \"listen\": [{}], \"needs\": [{}]}}",
                         test::esc(&u.name),
                         test::esc(&display(&path)),
                         list(s.map_or(vec![], |s| s.nets.iter().map(|n| &n.pattern).collect())),
                         list(s.map_or(vec![], |s| s.keys.iter().map(|k| &k.name).collect())),
                         list(s.map_or(vec![], |s| s.listens.iter().map(|l| &l.addr).collect())),
+                        needs.join(", "),
                     );
                 }
             }

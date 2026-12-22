@@ -1,14 +1,36 @@
 //! 画圆角框和圆形按钮。GDI 画的曲线有锯齿，所以用 GDI+。
 
-use std::ptr::null_mut;
+use std::{path::Path, ptr::null_mut};
 
-use windows_sys::Win32::Graphics::{Gdi::HDC, GdiPlus::*};
+use windows_sys::{
+    core::GUID,
+    Win32::{
+        Foundation::HANDLE,
+        Graphics::{Gdi::HDC, GdiPlus::*},
+    },
+};
 
 /// 进程里启动一次 GDI+。
 pub fn start() {
     let input = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
     let mut token = 0;
     unsafe { GdiplusStartup(&mut token, &input, null_mut()) };
+}
+
+/// 把一张位图存成 PNG。
+pub fn save_png(bitmap: HANDLE, file: &Path) -> bool {
+    /// GDI+ 自带的 PNG 编码器。
+    const PNG: GUID = GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
+    let file: Vec<u16> = file.to_string_lossy().encode_utf16().chain([0]).collect();
+    unsafe {
+        let mut image = null_mut();
+        if bitmap.is_null() || GdipCreateBitmapFromHBITMAP(bitmap, null_mut(), &mut image) != 0 {
+            return false;
+        }
+        let done = GdipSaveImageToFile(image.cast(), file.as_ptr(), &PNG, null_mut()) == 0;
+        GdipDisposeImage(image.cast());
+        done
+    }
 }
 
 /// `0xRRGGBB` 换成 GDI 的颜色。

@@ -82,14 +82,15 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `compiler/codegen/` | Codex | XIR → 机器码（Cranelift） |
 | `compiler/link/` | Codex | 生成可织入的 `.xs` 镜像 |
 | `compiler/pack/` | Codex | 包清单 `x.pack`、锁文件、git 依赖 |
-| `runtime/` | Codex | 运行时：ABI、织入 / 拆出、故障隔离、宿主程序，包括 Linux 的平台代码 |
+| `runtime/` | Codex | 运行时：ABI、织入 / 拆出、故障隔离、宿主程序，包括 Linux 的平台代码。下面一行除外 |
+| `runtime/mcp/`、`runtime/code/` | Linux | 智能体用的两个库：连 MCP 服务、按含义找代码（I2，需求单 063） |
 | `membrane/` | Codex | 膜：共享内存与各语言 SDK |
 | `std/x/` | Claude | 用 X 写的标准库 |
 | `std/native/` | Codex | 标准库的原生部分 |
 | `examples/` | Claude | 示例程序 |
 | `editors/vscode/` | Claude | VS Code 插件和语法高亮文件（I1） |
 | `skills/x-lang/` | Claude | 给大模型看的 X 语法手册，IDE 和别的编码 agent 都用这一份（I2） |
-| `ide/` | Claude | 极简 IDE（I2）。单独的 cargo 工作区，根目录的全量测试不包括它；改了它，或者改了 `x build --json`、`xhost --control`，要在 `ide/` 里另外运行 `cargo test` |
+| `ide/` | Claude | IDE 和它做出的软件里的智能体（I2）。单独的 cargo 工作区，根目录的全量测试不包括它；改了它，或者改了 `x build --json`、`xhost --control`，要在 `ide/` 里另外运行 `cargo test` |
 | `docs/manual/` | Claude | 给人看的 X 语言手册 |
 | `editors/intellij/` | Linux | IntelliJ 系列的插件（I1，P2 之后做，需求单 039）；高亮文件用 `editors/vscode/` 里的那份 |
 | `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |

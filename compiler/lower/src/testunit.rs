@@ -350,7 +350,7 @@ impl Fl<'_, '_, '_, '_> {
             ExprKind::Paren(x) => self.is_constant(x),
             ExprKind::Unary { op: UnOp::Neg, operand } => self.is_constant(operand),
             ExprKind::Name(_) | ExprKind::Field { .. } => {
-                matches!(self.cx.typed.refs.get(&key(e)), Some(Ref::Const { .. } | Ref::Variant { .. } | Ref::None | Ref::Std))
+                matches!(self.cx.typed.refs.get(&key(e)), Some(Ref::Const { .. } | Ref::Variant { .. } | Ref::None))
             }
             _ => false,
         }

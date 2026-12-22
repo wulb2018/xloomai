@@ -1,12 +1,14 @@
 //! Anthropic 的 Messages API，用官方的 Rust SDK。
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use anthropic::{
     types::{beta::messages::*, messages::Model},
     ApiErrorKind, CallError, Client, StreamError,
 };
+use serde_json::Value;
 use x_keys::Secret;
 
-use super::{cause, Call, Delta, Failure, Input, Reply, Stop, Tool};
+use super::{cause, picture_kind, Call, Delta, Failure, Input, Reply, Stop, Tool};
 use crate::settings::Service;
 
 pub struct Chat {
@@ -75,14 +77,37 @@ impl Chat {
         // 几个工具的结果要放在同一条消息里，而且排在文字前面。
         let (results, texts): (Vec<_>, Vec<_>) =
             input.into_iter().partition(|i| matches!(i, Input::Result { .. }));
-        let blocks = results.into_iter().chain(texts).map(|i| match i {
-            Input::User(text) => BetaContentBlockParam::text(text),
-            Input::Result { id, text, failed } => {
-                let result = BetaToolResultBlockParam::new(id).content(text);
-                if failed { result.is_error(true) } else { result }.into()
+        let mut blocks: Vec<BetaContentBlockParam> = Vec::new();
+        for i in results.into_iter().chain(texts) {
+            match i {
+                Input::User(text) => blocks.push(BetaContentBlockParam::text(text)),
+                Input::Result { id, text, failed } => {
+                    let result = BetaToolResultBlockParam::new(id).content(text);
+                    blocks.push(if failed { result.is_error(true) } else { result }.into());
+                }
+                Input::Picture { about, data } => {
+                    let kind = match picture_kind(&data) {
+                        "image/jpeg" => BetaBase64ImageSourceMediaType::Jpeg,
+                        "image/gif" => BetaBase64ImageSourceMediaType::Gif,
+                        "image/webp" => BetaBase64ImageSourceMediaType::WebP,
+                        _ => BetaBase64ImageSourceMediaType::Png,
+                    };
+                    let data = BASE64_STANDARD.encode(&data);
+                    let source = BetaImageBlockParamSource::base64(data, kind);
+                    blocks.push(BetaContentBlockParam::text(about));
+                    blocks.push(BetaContentBlockParam::image(source));
+                }
             }
-        });
-        self.push(BetaMessageParam::user(blocks.collect::<Vec<_>>()));
+        }
+        self.push(BetaMessageParam::user(blocks));
+    }
+
+    pub fn messages(&self) -> Value {
+        serde_json::to_value(&self.params.messages).expect("能发出去的都能写成 JSON")
+    }
+
+    pub fn restore(&mut self, messages: Vec<Value>) {
+        self.params.messages = messages.into_iter().map(BetaMessageParam::from_raw).collect();
     }
 
     fn push(&mut self, message: impl Into<BetaMessageParam>) {
@@ -200,7 +225,7 @@ fn api_failed(
 #[cfg(test)]
 mod tests {
     use anthropic::transport::mock::MockHttpClient;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     use super::*;
     use crate::settings::Kind;
@@ -299,6 +324,16 @@ mod tests {
         };
         assert_eq!(kinds(&messages[1]), ["text", "fallback", "thinking", "tool_use"]);
         assert_eq!(kinds(&messages[2]), ["tool_result", "text"]);
+
+        // 存下来再接着说，发出去的要一模一样，否则思考的部分会作废。
+        let saved: Value = serde_json::from_str(&chat.messages().to_string()).unwrap();
+        api.push_events(events(vec![block("text", "好")], "end_turn"));
+        let mut again = self::chat(&api);
+        again.restore(saved.as_array().unwrap().clone());
+        again.add(vec![Input::User("继续".into())]);
+        again.turn(&mut |_| {}).await.unwrap();
+        let sent = api.last_request().json()["messages"].take();
+        assert_eq!(sent.as_array().unwrap()[..3], messages.as_array().unwrap()[..]);
     }
 
     /// 被截断的回答里，工具调用可能只有一半。

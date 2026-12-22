@@ -4,15 +4,20 @@
 //! 窗口过程会重入（改控件的文字会马上收到通知），所以状态都放在 `Cell` / `RefCell` 里，只拿共享引用。
 
 mod draw;
+pub mod icon;
+pub mod pages;
+mod shell;
 
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    path::PathBuf,
     ptr::{null, null_mut},
     sync::{Arc, Mutex},
     time::Instant,
 };
 
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use windows_sys::{
     core::{BOOL, PCWSTR},
     Win32::{
@@ -23,19 +28,25 @@ use windows_sys::{
             LibraryLoader::GetModuleHandleW,
             Memory::*,
             Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
+            Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
         },
         UI::{
             Controls::*,
             HiDpi::*,
             Input::KeyboardAndMouse::*,
-            Shell::ShellExecuteW,
+            Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, ShellExecuteW, HDROP},
             WindowsAndMessaging::*,
         },
     },
 };
 
-use crate::ui::{Action, Command, Event, Mode};
+use crate::{
+    settings::home,
+    site::Look,
+    ui::{Action, Command, Event, Mode},
+};
 use draw::{gdi, Box as Frame, Canvas};
+use pages::{Pages, Wanted};
 
 const WM_EVENTS: u32 = WM_APP + 1;
 const TIMER: usize = 1;
@@ -56,7 +67,8 @@ const BUTTON: i32 = 32;
 /// 输入框最多长到几行，再多就滚动。
 const LINES_MAX: i32 = 6;
 
-const HINT: &str = "想做一个什么应用？";
+const HINT: &str = "想做一个什么软件？";
+const HINT_CHANGE: &str = "想改什么，或者要我做什么？";
 const HINT_LISTENING: &str = "正在听，再按一次结束";
 const HINT_WORKING: &str = "可以随时补充要求";
 
@@ -126,6 +138,14 @@ struct App {
     level: Cell<f32>,
     /// 已经显示的话。
     said: RefCell<String>,
+    /// 计划，一行一步。
+    plan: RefCell<String>,
+    /// 在应用里：这个小窗口平时收着，关掉只是收起来。
+    inside: bool,
+    /// 附上的文件，发出下一句话时一起给智能体。
+    files: RefCell<Vec<PathBuf>>,
+    /// 正在打斜杠命令时，对得上的那几个。
+    hint: RefCell<String>,
     /// 正在做的这一步，从什么时候开始。
     step: RefCell<Option<(String, Instant)>>,
     /// 输入法正在拼字，这时不画提示文字。
@@ -148,13 +168,61 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// 打开窗口，一直运行到用户关掉它。`start` 拿到发送端，返回处理用户操作的函数。
-pub fn run(start: impl FnOnce(Sender) -> Box<dyn Fn(Command)>) {
+/// 每个应用一把锁，开着的那一份拿着。
+unsafe fn lock_of(name: &str) -> HANDLE {
+    CreateMutexW(null(), 0, wide(&format!("Local\\xloom-app-{name}")).as_ptr())
+}
+
+/// 请开着的应用关掉，等它存好数据退出。
+pub fn close_app(name: &str) -> bool {
+    unsafe {
+        let lock = lock_of(name);
+        let old = FindWindowW(wide(&shell::class(name)).as_ptr(), null());
+        PostMessageW(old, shell::WM_LEAVE, 0, 0);
+        let gone = !old.is_null() && WaitForSingleObject(lock, 30_000) != WAIT_TIMEOUT;
+        ReleaseMutex(lock);
+        CloseHandle(lock);
+        gone
+    }
+}
+
+/// 做好的应用同时只开一个。已经开着时返回假，并让它到前面来；`replace` 为真就请它关掉，自己接着开。
+pub fn only_one(name: &str, replace: bool) -> bool {
+    unsafe {
+        // 句柄不关，进程结束时系统会放掉。
+        let lock = lock_of(name);
+        if WaitForSingleObject(lock, 0) != WAIT_TIMEOUT {
+            return true;
+        }
+        let old = FindWindowW(wide(&shell::class(name)).as_ptr(), null());
+        if !replace {
+            if IsIconic(old) != 0 {
+                ShowWindow(old, SW_RESTORE);
+            }
+            SetForegroundWindow(old);
+            return false;
+        }
+        PostMessageW(old, shell::WM_LEAVE, 0, 0);
+        WaitForSingleObject(lock, 30_000) != WAIT_TIMEOUT
+    }
+}
+
+/// 打开窗口，一直运行到用户关掉它。`app` 是应用的名字和窗口的样子，IDE 没有。
+/// `start` 拿到发送端和界面，返回处理用户操作的函数。
+pub fn run(
+    app: Option<(&str, &Look)>,
+    start: impl FnOnce(Sender, Pages, UnboundedReceiver<Wanted>) -> Box<dyn Fn(Command)>,
+) {
     let sender = Sender { queue: Queue::default(), window: Arc::default() };
-    let on = start(sender.clone());
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        pages::com();
         draw::start();
+        let owner = app.map_or(null_mut(), |(name, look)| shell::create(name, look));
+        let (to, calls) = unbounded_channel();
+        let folder = home().join("webview").join(app.map_or("ide", |(name, _)| name));
+        let inside = app.is_some();
+        let on = start(sender.clone(), pages::start(folder, owner, to), calls);
         let module = GetModuleHandleW(null());
         let class = wide("xide.window");
         RegisterClassExW(&WNDCLASSEXW {
@@ -182,6 +250,10 @@ pub fn run(start: impl FnOnce(Sender) -> Box<dyn Fn(Command)>) {
             mode: Cell::new(Mode::Idle),
             level: Cell::new(0.0),
             said: RefCell::default(),
+            plan: RefCell::default(),
+            inside,
+            files: RefCell::default(),
+            hint: RefCell::default(),
             step: RefCell::default(),
             composing: Cell::new(false),
             hot: Cell::default_null(),
@@ -189,25 +261,39 @@ pub fn run(start: impl FnOnce(Sender) -> Box<dyn Fn(Command)>) {
             on,
         };
         APP.set(&app);
+        // 从软件里弹出来的，写软件的名字，免得以为是另一个程序。
+        let title = if inside { window_text(owner) } else { "X".into() };
         let window = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide("X").as_ptr(),
-            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+            wide(&title).as_ptr(),
+            WS_CAPTION
+                | WS_SYSMENU
+                | WS_CLIPCHILDREN
+                | if inside { WS_POPUP } else { WS_MINIMIZEBOX },
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             WIDTH,
             FIELD + MARGIN * 2,
-            null_mut(),
+            owner,
             null_mut(),
             module,
             null(),
         );
         *sender.window.lock().unwrap() = window as usize;
         app.place_first();
-        ShowWindow(window, SW_SHOWNORMAL);
-        SetForegroundWindow(window);
-        SetFocus(app.input.get());
+        if inside {
+            shell::set_talk(window);
+            let hidden = shell::hidden();
+            ShowWindow(owner, if hidden { SW_SHOWNOACTIVATE } else { SW_SHOWNORMAL });
+            if !hidden {
+                SetForegroundWindow(owner);
+            }
+        } else {
+            ShowWindow(window, SW_SHOWNORMAL);
+            SetForegroundWindow(window);
+            SetFocus(app.input.get());
+        }
         // 窗口还没建好时后台可能已经发过事件。
         PostMessageW(window, WM_EVENTS, 0, 0);
         let mut msg = MSG::default();
@@ -216,6 +302,7 @@ pub fn run(start: impl FnOnce(Sender) -> Box<dyn Fn(Command)>) {
             DispatchMessageW(&msg);
         }
         *sender.window.lock().unwrap() = 0;
+        pages::stop();
         APP.set(null());
     }
 }
@@ -269,8 +356,10 @@ impl App {
         self.panel.set(child("EDIT", "", WS_TABSTOP | edit | ES_READONLY as u32, ID_PANEL));
         SendMessageW(self.input.get(), EM_SETLIMITTEXT, 20_000, 0);
         SendMessageW(self.panel.get(), EM_SETLIMITTEXT, 0, 0);
+        DragAcceptFiles(window, 1);
         for control in [self.input.get(), self.mic.get(), self.panel.get()] {
             subclass(control);
+            DragAcceptFiles(control, 1);
         }
         self.restyle();
         self.show_mode();
@@ -365,7 +454,30 @@ impl App {
     }
 
     fn panel_text(&self) -> String {
-        let mut out = self.said.borrow().clone();
+        // 正在打命令时只看命令，原来的话还在，打完又会出来。
+        let hint = self.hint.borrow();
+        if !hint.is_empty() {
+            return hint.replace('\n', "\r\n");
+        }
+        let mut out = String::new();
+        let files = self.files.borrow();
+        if !files.is_empty() {
+            let name = |p: &PathBuf| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
+            let names: Vec<_> = files.iter().map(name).collect();
+            out = format!("附上了：{}（按 Esc 去掉）", names.join("、"));
+        }
+        let said = self.said.borrow();
+        if !out.is_empty() && !said.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&said);
+        let plan = self.plan.borrow();
+        if !plan.is_empty() {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(&plan);
+        }
         if let Some((step, since)) = &*self.step.borrow() {
             if !out.is_empty() {
                 out.push_str("\n\n");
@@ -590,6 +702,7 @@ impl App {
             return;
         }
         let hint = match self.mode.get() {
+            Mode::Idle if self.inside => HINT_CHANGE,
             Mode::Idle => HINT,
             Mode::Listening => HINT_LISTENING,
             Mode::Working => HINT_WORKING,
@@ -673,6 +786,9 @@ impl App {
             let Some(event) = self.queue.lock().unwrap().pop_front() else { return };
             match event {
                 Event::Mode(mode) => {
+                    if self.mode.get() == Mode::Working && mode == Mode::Idle {
+                        self.flash();
+                    }
                     // 能录音就是设置好了，教人设置的那段话不用再留着。
                     let copies = |b: &(HWND, Action)| matches!(b.1, Action::Copy(_));
                     if mode == Mode::Listening && self.buttons.borrow().iter().any(copies) {
@@ -680,6 +796,9 @@ impl App {
                         self.set_buttons(Vec::new());
                     }
                     self.mode.set(mode);
+                    if self.inside {
+                        shell::set_busy(mode == Mode::Working);
+                    }
                     self.level.set(0.0);
                     if mode != Mode::Working {
                         self.step.take();
@@ -710,7 +829,32 @@ impl App {
                     drop(said);
                     self.show_panel();
                 }
-                Event::Buttons(list) => self.set_buttons(list),
+                Event::Clear => {
+                    self.said.take();
+                    self.set_buttons(Vec::new());
+                    self.show_panel();
+                }
+                Event::Plan(text) => {
+                    if *self.plan.borrow() != text {
+                        self.plan.replace(text);
+                        self.show_panel();
+                    }
+                }
+                // 收起来的时候问了问题，用户要看得到。
+                Event::Buttons(list) => {
+                    let asks = list.iter().any(|b| matches!(b.1, Action::Answer(..)));
+                    self.set_buttons(list);
+                    if asks {
+                        shell::show_talk();
+                        self.flash();
+                    }
+                }
+                Event::Show => shell::show_talk(),
+                Event::Look(looks) => shell::change(&looks.0, &looks.1),
+                Event::Quit => {
+                    DestroyWindow(self.window.get());
+                    return;
+                }
                 Event::Input(text) => {
                     let input = self.input.get();
                     let old = window_text(input);
@@ -732,9 +876,13 @@ impl App {
     unsafe fn submit(&self) {
         let text = window_text(self.input.get()).replace("\r\n", "\n");
         let text = text.trim();
-        if text.is_empty() || self.mode.get() == Mode::Listening {
+        let files = self.files.take();
+        if (text.is_empty() && files.is_empty()) || self.mode.get() == Mode::Listening {
+            self.files.replace(files);
             return;
         }
+        let text = if text.is_empty() { "看看我附上的这些。" } else { text };
+        self.hint.take();
         SetWindowTextW(self.input.get(), wide("").as_ptr());
         let asked = |b: &(HWND, Action)| matches!(b.1, Action::Answer(..));
         let answer = self.buttons.borrow().iter().any(asked);
@@ -742,9 +890,84 @@ impl App {
             // 只留这一次的对话，答过的问题也不留，窗口不会越来越长。
             self.said.take();
             self.set_buttons(Vec::new());
-            self.show_panel();
+        }
+        self.show_panel();
+        if !files.is_empty() {
+            (self.on)(Command::Files(files));
         }
         (self.on)(Command::Submit(text.to_string()));
+    }
+
+    /// 附上几个文件，等用户说要拿它们做什么。
+    unsafe fn attach(&self, more: Vec<PathBuf>) {
+        let mut files = self.files.borrow_mut();
+        for file in more {
+            if !files.contains(&file) && files.len() < 20 {
+                files.push(file);
+            }
+        }
+        drop(files);
+        self.show_panel();
+        SetForegroundWindow(self.window.get());
+        SetFocus(self.input.get());
+    }
+
+    unsafe fn dropped(&self, drop: HDROP) {
+        self.attach(file_names(drop));
+        DragFinish(drop);
+    }
+
+    /// 剪贴板里是文件或者图片就附上，返回真；是文字就让输入框自己贴。
+    unsafe fn paste(&self) -> bool {
+        const CF_BITMAP: u32 = 2;
+        const CF_UNICODETEXT: u32 = 13;
+        const CF_HDROP: u32 = 15;
+        let has = |kind| IsClipboardFormatAvailable(kind) != 0;
+        // 从网页和 Word 里复制文字时也会带着一张图，这时要的是文字。
+        let files = has(CF_HDROP);
+        if (!files && (has(CF_UNICODETEXT) || !has(CF_BITMAP))) || OpenClipboard(self.window.get()) == 0 {
+            return false;
+        }
+        let got = if files {
+            file_names(GetClipboardData(CF_HDROP) as HDROP)
+        } else {
+            let folder = home().join("pasted");
+            let _ = std::fs::create_dir_all(&folder);
+            let file = folder.join(format!("{}.png", crate::clock::now()));
+            draw::save_png(GetClipboardData(CF_BITMAP), &file).then_some(file).into_iter().collect()
+        };
+        CloseClipboard();
+        if got.is_empty() {
+            return false;
+        }
+        self.attach(got);
+        true
+    }
+
+    /// 用户在看别的窗口时，任务栏上闪一下：做完了，或者有话要问。
+    unsafe fn flash(&self) {
+        let window = if self.inside { GetWindow(self.window.get(), GW_OWNER) } else { self.window.get() };
+        let front = GetForegroundWindow();
+        if front == window || front == self.window.get() {
+            return;
+        }
+        FlashWindowEx(&FLASHWINFO {
+            cbSize: size_of::<FLASHWINFO>() as u32,
+            hwnd: window,
+            dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+            uCount: 3,
+            dwTimeout: 0,
+        });
+    }
+
+    /// 打的是斜杠命令就在下面列出对得上的。
+    unsafe fn typed(&self) {
+        let hint = crate::slash::hint(&window_text(self.input.get()));
+        if *self.hint.borrow() != hint {
+            self.hint.replace(hint);
+            self.show_panel();
+        }
+        self.layout();
     }
 
     unsafe fn clicked(&self, id: usize) {
@@ -763,6 +986,13 @@ impl App {
                 self.layout();
             }
             Some(Action::Open(url)) => open(&url),
+            Some(Action::Reveal(path)) => start_file(&path.to_string_lossy()),
+            Some(Action::Back) => {
+                self.said.take();
+                self.set_buttons(Vec::new());
+                self.show_panel();
+                (self.on)(Command::Back);
+            }
             Some(Action::Answer(question, choice)) => {
                 self.said.take();
                 self.set_buttons(Vec::new());
@@ -810,7 +1040,7 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_COMMAND => {
             let (id, code) = (w & 0xffff, (w >> 16) as u32);
             if id == ID_INPUT && code == EN_CHANGE {
-                app.layout();
+                app.typed();
             } else if (id == ID_MIC || id >= ID_BUTTON) && code == BN_CLICKED {
                 app.clicked(id);
             }
@@ -818,6 +1048,7 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_ACTIVATE if w & 0xffff != 0 => {
             SetFocus(app.input.get());
         }
+        WM_DROPFILES => app.dropped(w as HDROP),
         WM_TIMER => app.show_panel(),
         WM_EVENTS => app.take_events(),
         WM_SETTINGCHANGE => {
@@ -831,6 +1062,7 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPAR
             app.restyle();
             app.layout();
         }
+        WM_CLOSE if app.inside => shell::toggle(),
         WM_DESTROY => PostQuitMessage(0),
         _ => return DefWindowProcW(window, msg, w, l),
     }
@@ -867,13 +1099,26 @@ unsafe extern "system" fn control_proc(control: HWND, msg: u32, w: WPARAM, l: LP
         }
         WM_KEYDOWN if w == VK_ESCAPE as usize => {
             // 录音时按 Esc 是不要了，和再按一次按钮不一样。
-            if app.mode.get() != Mode::Idle {
+            if !app.files.take().is_empty() {
+                app.show_panel();
+            } else if app.mode.get() != Mode::Idle {
                 (app.on)(Command::Stop);
+            } else if app.inside {
+                shell::toggle();
             }
             return 0;
         }
         WM_KEYDOWN if w == 'A' as usize && held(VK_CONTROL) && !is_button => {
             SendMessageW(control, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        WM_DROPFILES => {
+            app.dropped(w as HDROP);
+            return 0;
+        }
+        WM_PASTE if is_input && app.paste() => return 0,
+        WM_KEYDOWN if w == VK_F2 as usize && app.inside => {
+            shell::toggle();
             return 0;
         }
         // 上面处理过的键还会再来一条字符消息，不能让它进到文字里，也不要响。
@@ -924,6 +1169,16 @@ unsafe extern "system" fn control_proc(control: HWND, msg: u32, w: WPARAM, l: LP
     pass()
 }
 
+unsafe fn file_names(drop: HDROP) -> Vec<PathBuf> {
+    let count = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
+    let name = |i| {
+        let mut text = vec![0u16; DragQueryFileW(drop, i, null_mut(), 0) as usize + 1];
+        let n = DragQueryFileW(drop, i, text.as_mut_ptr(), text.len() as u32);
+        String::from_utf16_lossy(&text[..n as usize]).into()
+    };
+    (0..count).map(name).collect()
+}
+
 unsafe fn window_text(window: HWND) -> String {
     let len = GetWindowTextLengthW(window);
     let mut text = vec![0u16; len as usize + 1];
@@ -931,10 +1186,14 @@ unsafe fn window_text(window: HWND) -> String {
     String::from_utf16_lossy(&text[..n as usize])
 }
 
+/// 试深色时不用去改系统的设置。
+fn given_theme() -> Option<bool> {
+    std::env::var_os("XIDE_THEME").map(|t| t == "dark")
+}
+
 unsafe fn system_is_dark() -> bool {
-    // 试深色时不用去改系统的设置。
-    if let Some(theme) = std::env::var_os("XIDE_THEME") {
-        return theme == "dark";
+    if let Some(dark) = given_theme() {
+        return dark;
     }
     let mut light = 1u32;
     let mut size = size_of::<u32>() as u32;
@@ -983,15 +1242,14 @@ unsafe fn copy(window: HWND, text: &str) {
 /// 用浏览器打开。只认本机和网页地址，别的一律不打开：地址来自模型写的应用。
 fn open(url: &str) {
     if url.starts_with("http://") || url.starts_with("https://") {
-        unsafe {
-            ShellExecuteW(
-                null_mut(),
-                wide("open").as_ptr(),
-                wide(url).as_ptr(),
-                null(),
-                null(),
-                SW_SHOWNORMAL,
-            );
-        }
+        start_file(url);
+    }
+}
+
+/// 和双击一样打开。
+fn start_file(what: &str) {
+    let (open, what) = (wide("open"), wide(what));
+    unsafe {
+        ShellExecuteW(null_mut(), open.as_ptr(), what.as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
 }
