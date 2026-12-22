@@ -1,5 +1,5 @@
 //! C1 A1–A6 代码生成测试：入口诊断、整数与指针、浮点与转换、SSA 与控制流、调用与内存、规范示例 COFF 与 v5 镜像。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::fs;
 use std::path::PathBuf;

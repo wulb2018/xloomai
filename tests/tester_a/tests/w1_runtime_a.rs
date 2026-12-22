@@ -1,5 +1,5 @@
 //! W1 WA1–WA11 运行时与代码生成集成测试（Windows x64 MSVC，基于 x build --xir 0.2 / 0.1 与 x_runtime）。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,14 +17,14 @@ fn workspace_root() -> PathBuf {
 }
 
 fn x_bin() -> PathBuf {
-    let exe = "x.exe";
+    let exe = format!("x{}", std::env::consts::EXE_SUFFIX);
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-        let p = PathBuf::from(target_dir).join("debug").join(exe);
+        let p = PathBuf::from(target_dir).join("debug").join(&exe);
         if p.exists() {
             return p;
         }
     }
-    workspace_root().join("target").join("debug").join(exe)
+    workspace_root().join("target").join("debug").join(&exe)
 }
 
 fn temp_dir(name: &str) -> PathBuf {

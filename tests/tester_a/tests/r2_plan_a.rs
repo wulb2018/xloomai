@@ -1,5 +1,5 @@
 //! R2 A4–A9 Windows 运行时测试：Plan 占用预检、Context::write 与漂移、嵌套 during、Owner、during_steps 与事务挂起。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

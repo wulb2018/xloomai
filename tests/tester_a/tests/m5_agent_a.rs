@@ -1,5 +1,5 @@
 //! M5 MA1–MA10 Windows x64 MSVC 宿主与模型工具测试。
-#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#![cfg(target_arch = "x86_64")]
 
 use serde_json::{Value, json};
 use std::fs;
@@ -18,7 +18,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn bin_path(name: &str) -> PathBuf {
-    let exe = format!("{name}.exe");
+    let exe = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
         let p = PathBuf::from(target_dir).join("debug").join(&exe);
         if p.exists() {
