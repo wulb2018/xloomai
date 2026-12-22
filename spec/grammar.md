@@ -313,12 +313,12 @@ Params    = Param { "," Param } [ "," ]
 Param     = IDENT ":" Type
 Generics  = "[" GenParam { "," GenParam } "]"
 GenParam  = IDENT [ ":" Bound { "+" Bound } ]
-Bound     = "Eq" | "Order" | "Hash"
+Bound     = "Eq" | "Order" | "Hash" | "Json"
 ```
 
 - `act` 的签名不用写 `uses`：可撤销是 `act` 本身的含义。
 - `backward(x)` 里的 `x` 是 `forward` 的返回值。`forward` 没有返回值时，`backward` 不带括号。
-- 泛型约束只能是 `Eq`、`Order`、`Hash` 三者之一，写其他名字报 `X0120`。
+- 泛型约束只能是 `Eq`、`Order`、`Hash`、`Json` 四者之一，写其他名字报 `X0120`。
 - `draft` / `apply` 只能直接写在工具体里（6.4），写在别处报 `X0403`。
 
 **方法与类型上的函数。** X 没有类。要写成 `值.函数()` 的形式，就在 `fn` 后面写上所属的类型：

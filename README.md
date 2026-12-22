@@ -40,7 +40,7 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 | `compiler/cli/` | 命令行 `x`：`check` / `parse` / `fmt` / `cases` / `xir` / `lower` / `build` | ✅ |
 | `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离；宿主程序 `xhost`、测试宿主 `xtest`。在 Windows 和 Linux x86_64 上运行同一份 `.xs` | ✅ R1、R2、E1、P1 |
 | `tests/` | 测试规则、测试范围、测试员的用例目录 | 见 `tests/README.md` |
-| `std/` | 标准库（`spec/std.md`）：数学、文本、集合、时间、网络、测试、升级 | ✅ 第一批（T3）；`std.fs`、`std.json` 待写 |
+| `std/` | 标准库（`spec/std.md`）：数学、文本、集合、时间、JSON、网络、测试、升级 | ✅ 第一批（T3）、`std.json`；`std.fs` 待写 |
 | `site/` | 官网 xloomai.com | 待写 |
 
 多个 agent 同时开发本仓库，**开工前先读 [AGENTS.md](AGENTS.md)**：里面规定了每个目录归谁、哪些操作不能做。

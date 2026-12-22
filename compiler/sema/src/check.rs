@@ -782,7 +782,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     Some(DefKind::Distinct) => self.distinct_base(id).into_iter().collect(),
                     _ => Vec::new(),
                 };
-                inner.iter().find_map(|x| self.json_bad(x, seen)).map(|why| format!("`{t}` 里{why}"))
+                inner.iter().find_map(|x| self.json_bad(x, seen)).map(|why| format!("`{t}` 里{}{why}", if why.starts_with('`') { " " } else { "" }))
             }
             _ => None,
         }
@@ -3542,7 +3542,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             if !z.has_var() {
                 self.gens = b.gens;
                 self.need_ab(&z, &b.name, b.pos, &b.label);
-            } else if b.name == "Json" {
+            } else if b.name == "Json" && !self.diags.iter().any(|d| d.code == "X0323" && d.line == b.pos.line) {
                 self.report(
                     diag("X0323", b.pos, format!("{} 要知道是什么类型，这里推断不出", b.label))
                         .hint("写出类型，例如 `const c: Config = json.decode(s)?`，或者 `json.decode[Config](s)`"),

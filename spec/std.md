@@ -1,8 +1,8 @@
 # X 的标准库
 
-版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2）。
+版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`）。
 
-本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–8 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
+本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–9 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
 ## 1　标准库是怎样写成的
 
@@ -19,11 +19,11 @@ pub native fn sqrt(x: F64) -> F64
 NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 ```
 
-`native` 是上下文词（grammar.md 2.4），只在 `fn` 前面有这个意思。原生函数只能写在标准库里，不能有泛型参数，不能写 `uses`，否则报 `X0164`；写了函数体报 `X0020`。原生函数由标准库的原生部分实现（第 2 节）。
+`native` 是上下文词（grammar.md 2.4），只在 `fn` 前面有这个意思。原生函数只能写在标准库里，不能有泛型参数（`std.json` 的例外，见第 9 节），不能写 `uses`，否则报 `X0164`；写了函数体报 `X0020`。原生函数由标准库的原生部分实现（第 2 节）。
 
-已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）。
+已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）。
 
-**还没写的模块**：`std.fs`、`std.json` 仍按以前的规则：`use` 它们不报错，通过它们使用的名字不检查，降级报 `X1101`。`std.fs` 和网络一起设计访问授权（排期 N1）；`std.json` 还没有排期（它要用的 `Map` 已经能降级）。
+**还没写的模块**：只剩 `std.fs`，仍按以前的规则：`use` 它不报错，通过它使用的名字不检查，降级报 `X1101`。它要先设计访问授权（排期 T5）。
 
 ## 2　编译
 
@@ -37,6 +37,8 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
   例如 `float_ok(s: String) -> Bool` 是 `extern func @native.text_float_ok(ptr, ptr) -> (i8)`。
 
 - 只换个类型、机器表示不变的几个原生函数由降级直接生成，没有 `extern`：`time.from_ns`、`time.to_ns`（`I64` 与 `Duration` 都是 `i64`），`text.code` 和 `text` 的私有函数 `char_of`（`Char` 与 `U32` 都是 `i32`）。
+- `text` 的私有函数 `concat`（`join` 用它）降级成固定的辅助函数 `@x.rt.str_join`，先算好总长再一次写好。`repeat`、`slice`、`from_chars` 都通过 `join` 拼接，时间和结果的长度成正比。
+- `std.json` 的原生函数都由降级按实际的类型生成，没有 `extern`（第 9.4 节）。
 - **时钟由宿主提供。** `time` 的私有函数 `now_ns`、`mono_ns` 在 `xir 0.2` 里降级成宿主操作 `host.now`、`host.mono`（xir.md 7.3），不调用原生函数。镜像只有一条读时钟的路径，读到什么由宿主决定：正式运行的宿主读系统时钟，`x test` 的测试宿主给虚拟时钟，`wait`、`within` 的时间预算也用同一个时钟。`xir 0.1` 仍然调用下表的 `@native.time_now_ns`、`@native.time_mono_ns`。
 
 v0.1 要原生部分提供的函数：
@@ -143,3 +145,77 @@ log("用了 \{time.monotonic() - t0}")
 | `last_failure() -> Option[String]` | 最近一次换自己失败的原因：登记成功了，真正换的时候失败，宿主已经退回旧版本。下一次请求登记成功以后清掉 |
 
 原生函数 `request`、`failure` 由降级直接写成 `host.reweave`、`host.reweave_error`（xir.md 7.6），没有原生实现。
+
+## 9　`std.json`
+
+JSON 的解析、生成，以及**直接解码成自己的类型**。编码规则和工具的参数、结果用同一张表（[agent.md](agent.md) 第 2 节），所以同一个类型给模型看的、存进文件的、发到网上的是同一种写法。
+
+```x
+/// 服务的配置。
+pub record Config {
+    host: String len 1..=255
+    port: U16 in 1..=65535
+    tags: List[String]
+    note: Option[String]
+}
+
+pub fn load(text: String) -> Result[Config, json.JsonErr] {
+    return json.decode(text)
+}
+```
+
+`load("{\"host\":\"a\",\"port\":0,\"tags\":[]}")` 的结果是 `err(out_of_range("$.port", "1..=65535"))`。
+
+### 9.1　声明
+
+| 声明 | 说明 |
+|---|---|
+| `decode[T: Json](text: String) -> Result[T, JsonErr]` | 解码成 `T`。`T` 里没有的字段忽略 |
+| `decode_strict[T: Json](text: String) -> Result[T, JsonErr]` | 同上，但是有多余的字段时报 `unknown` |
+| `encode[T: Json](value: T) -> String` | 编码成紧凑的 JSON |
+| `pretty[T: Json](value: T) -> String` | 编码成给人看的 JSON：每项一行，缩进两格 |
+| `parse(text: String) -> Result[Value, JsonErr]` | 解析任意的 JSON，等于 `decode[Value]` |
+| `get[T: Json](value: Value, path: String) -> Result[T, JsonErr]` | 取出一处，换成 `T`。没有这一项时：`T` 是 `Option` 就是 `none`，否则 `missing` |
+| `to_value[T: Json](value: T) -> Value`、`from_value[T: Json](value: Value) -> Result[T, JsonErr]` | 和 `Value` 互换 |
+| `choice Value` | 任意的 JSON：`null`、`bool`、`int(I64)`、`float(F64)`、`big(String)`、`string`、`list`、`object` |
+| `choice JsonErr` | 失败的原因，见 9.3 |
+
+事先知道结构时直接用 `decode`，不需要 `Value`。`T` 由期望的类型决定，或者写出来：`json.decode[Config](text)`；都没有时报 `X0323`。
+
+`Value.big` 是 `I64`、`F64` 都放不下的数（`18446744073709551615`、`1e999`），保留原来的写法，再编码时原样写出。`Value` 编码成它表示的 JSON 本身，不写分支名。`object` 保持键的先后顺序。
+
+### 9.2　约束 `Json`
+
+泛型参数写 `[T: Json]`，要求实际的类型能编码成 JSON：agent.md 第 2 节说的能编码的类型，加上 `Value`。不满足时报 `X0360`，提示里说明是哪一部分编码不了。`Option[Value]` 不能编码，因为 `Value` 本身可以是 `null`。
+
+`Value` 目前**不能**用在工具的参数和结果里（报 `X0409`）：宿主按类型表编码，还不认识它。要收任意的 JSON 时，参数写 `String`，在工具里用 `json.parse`。
+
+### 9.3　解码的规则
+
+和工具参数的规则一样（字段、分支怎么写，`Option` 的字段可以不写，整数不能写成 `3.0` 或 `1e3`，不能有重复的键），另外规定：
+
+1. **限制一起检查**：记录字段、选择分支的字段、区分类型的底层类型上写的 `in`、`len`（包括里面各层的泛型参数上的）。不满足时报 `out_of_range`，不断线。写在 `const` 的类型上的限制不归 `decode` 检查。
+2. **多余的字段**：`decode` 忽略，别人的格式以后加了字段也不会坏；`decode_strict` 报错。被忽略的部分仍然要是合法的 JSON。
+3. **小数**可以写成 `encode` 写出的 `"NaN"`、`"Infinity"`、`"-Infinity"`。超出 `F64`（`F32`）范围的数报 `out_of_range`，不悄悄变成无穷。
+4. **时长**可以是负的（`"-2h"`）。时长 0 写成 `"0s"`。
+5. 数组和对象最多嵌套 128 层，再深报 `syntax`。
+6. 文本要是严格的 JSON（RFC 8259）：没有注释，最后一项后面没有逗号，字符串里的控制字符要转义，`\uD800`–`\uDFFF` 要成对。值的前后可以有空白，后面不能有别的内容。
+
+从左到右读，报告遇到的**第一个**错误：
+
+| 分支 | 含义 |
+|---|---|
+| `syntax(line: I64, column: I64, reason: String)` | 不是合法的 JSON。行、列从 1 数起，列按字符数 |
+| `missing(path: String)` | 缺少字段。读完整个对象以后才知道，所以排在这个对象里别的错误后面 |
+| `unknown(path: String)` | 多余的字段（`decode_strict`） |
+| `duplicate(path: String)` | 同一个键写了两次 |
+| `wrong_type(path: String, want: String, got: String)` | 类型不对：`want` 是要的，`got` 是实际的 |
+| `out_of_range(path: String, want: String)` | 类型对，值或长度不在 `want` 的范围里 |
+
+`path` 从 `$`（最外层）写起：`.名字`、`[序号]`，键里有字母、数字、`_` 和 ASCII 以外的字符时直接写，有别的字符时写成 `["a b"]`，例如 `$.users[2]["first name"]`。`get` 的 `path` 是同一种写法；写错时总是报 `syntax`（行是 1，列是路径里的位置），不管值里有没有前面那几项。
+
+`want`、`got`、`reason` 是给人和模型看的说明，文字以后可能改，程序不要拿它们比较。
+
+### 9.4　编译
+
+`decode`、`decode_strict`、`encode` 是带泛型参数的原生函数（只有 `std.json` 可以这样写），由降级按实际的类型生成辅助函数：`@x.jdec.类型编码`（类型的写法里带限制时后面加 `.l编号`）和 `@x.jenc.类型编码`。解码直接写进值的内存，不经过中间的 `Value`；认字和报错调用 `std/x/json.x` 里 `Cursor` 的方法。后端和宿主都不用为它做什么。

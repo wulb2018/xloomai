@@ -734,7 +734,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 | 织入体、`during` 体 | `@线.weave`、`@线.during.键`，嵌套的 `during` 是 `@线.during.外层键.内层键` |
 | 闭包（`together` 的分支、`pay` 的体、撤销、补偿、`after quiet`） | 所在函数名后加 `.k` 和序号，例如 `@st.Store.during.other.k1`；本地 act 的撤销函数是 `@….backward.undo` |
 | 会等待的函数的 `step local` 版本（v0.2，12.6） | 普通版本的名字后加 `.step`，例如 `@shop.Shop.buy.step`；backward 的是 `.backward.step` |
-| 辅助函数 | `@x.clone.类型编码`（深复制）、`@x.eq.类型编码`（比较相等）、`@x.fmt.类型编码`（插值的写法）、`@x.hash.类型编码`（映射的键的散列，3.6）、`@x.lt.类型编码`（排序用的比较）、`@x.rt.名字`（固定的辅助函数，源码在 `compiler/lower/src/rt.xir`） |
+| 辅助函数 | `@x.clone.类型编码`（深复制）、`@x.eq.类型编码`（比较相等）、`@x.fmt.类型编码`（插值的写法）、`@x.hash.类型编码`（映射的键的散列，3.6）、`@x.lt.类型编码`（排序用的比较）、`@x.jenc.类型编码` 和 `@x.jdec.类型编码`（JSON 的编码、解码，std.md 9.4）、`@x.rt.名字`（固定的辅助函数，源码在 `compiler/lower/src/rt.xir`） |
 
 ### 12.3　外部函数
 
@@ -762,7 +762,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 
 下面的写法通过了类型检查，但降级到 v0.1 的 XIR 还不支持，报 `X1101`（diagnostics.md），在那里生成 `fail`，其余部分照常降级：
 
-- 还没写的标准库模块（`std.fs`、`std.json`，std.md 第 1 节）的函数；
+- 还没写的标准库模块（`std.fs`，std.md 第 1 节）的函数；
 - `reweave` 里换别的线、`retire`、`insert`；`xir 0.1` 里还包括换掉自己（7.6）。
 
 `xir 0.1` 的单元里没有 keep 表和 `migrate`（6.3），`keep` 每次激活都重新求初始值；不报错。

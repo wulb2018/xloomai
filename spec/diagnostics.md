@@ -2,7 +2,7 @@
 
 版本：v0.7 草案（2026-12-19，排期 W1）：新增**警告**这一级（第 1 节）；新增 X0029（`hold` 的位置）、X0460（跨等待的"先读后写"，警告），见 [concurrency.md](concurrency.md)。
 
-2026-12-20 补充：新增 X0452（`during` 的位置和路径，M3 收尾时发现写在 `if`、函数里的 `during` 会被降级悄悄丢掉）；新增降级的 X1102（两个模块的全名转写后相同，xir.md 3.4）。M5：新增 X0409（工具的参数、结果不能编码成 JSON，[agent.md](agent.md)）。M6：新增 X0453（依赖句柄当作值）、X0612–X0614（膜字段的类型、偏移、重叠，[types.md](types.md) 9.3）。T3：新增 X0164（`native fn` 写在标准库以外，或者带了泛型参数、`uses`，[std.md](std.md)）。K1：新增 X0412–X0414（`migrate`，[types.md](types.md) 9.5）、X1103。T4：新增 X0030、X0470–X0474（[testing.md](testing.md)）、X1014。N1：新增 X0031、X0480–X0482（[net.md](net.md)）；X0150 包括 `allow net`、`listen` 的写法。N2：新增 X0454（接口成员的泛型参数）、X0490–X0492（[remote.md](remote.md)）、X1015。I2：新增 X0032、X0443（换掉自己，[types.md](types.md) 8.6）。
+2026-12-20 补充：新增 X0452（`during` 的位置和路径，M3 收尾时发现写在 `if`、函数里的 `during` 会被降级悄悄丢掉）；新增降级的 X1102（两个模块的全名转写后相同，xir.md 3.4）。M5：新增 X0409（工具的参数、结果不能编码成 JSON，[agent.md](agent.md)）。M6：新增 X0453（依赖句柄当作值）、X0612–X0614（膜字段的类型、偏移、重叠，[types.md](types.md) 9.3）。T3：新增 X0164（`native fn` 写在标准库以外，或者带了泛型参数、`uses`，[std.md](std.md)）。K1：新增 X0412–X0414（`migrate`，[types.md](types.md) 9.5）、X1103。T4：新增 X0030、X0470–X0474（[testing.md](testing.md)）、X1014。N1：新增 X0031、X0480–X0482（[net.md](net.md)）；X0150 包括 `allow net`、`listen` 的写法。N2：新增 X0454（接口成员的泛型参数）、X0490–X0492（[remote.md](remote.md)）、X1015。I2：新增 X0032、X0443（换掉自己，[types.md](types.md) 8.6）。`std.json`：X0120、X0360 增加约束 `Json`，X0409 包括 `json.Value`（[std.md](std.md) 9.2）。
 
 v0.6 新增了降级的 X1101（见 [xir.md](xir.md) 12.5）。
 
@@ -70,7 +70,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0101 | 语 | 类型类名字不是 `UpperCamel` |
 | X0102 | 语 | 修改变量没写 `set` |
 | X0103 | 语 | 值类名字不是 `snake_case` |
-| X0120 | 语 | 泛型约束不是 `Eq` / `Order` / `Hash` |
+| X0120 | 语 | 泛型约束不是 `Eq` / `Order` / `Hash` / `Json` |
 | X0130 | 义 | 可能丢失信息的转换写成了 `widen` |
 | X0140 | 义 | 给本模块以外定义的类型加了方法 |
 | X0141 | 义 | 方法名与这个类型的字段名相同 |
@@ -102,7 +102,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0320 | 义 | 类型不符：期望的类型和实际的类型不同 |
 | X0321 | 义 | 数字字面量装不下期望的类型，或者小数写在了需要整数的地方 |
 | X0322 | 义 | 运算不支持这种类型，或者两边的类型不同 |
-| X0323 | 义 | 推断不出类型，需要写出类型 |
+| X0323 | 义 | 推断不出类型，需要写出类型（包括 `json.decode` 不知道要解码成什么类型） |
 | X0324 | 义 | 范围 `a..b` 写在了 `for ... in` 以外 |
 | X0325 | 义 | 类型写错了：类型参数个数不对、`\|` 用在 `Result` 的错误部分以外、把接口或膜当普通类型 |
 | X0330 | 义 | 值的类型上没有这个字段或方法 |
@@ -114,7 +114,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0351 | 义 | `?` / `else` 用在了不是 `Option` / `Result` 的值上 |
 | X0352 | 义 | 所在函数的返回类型不能接住 `?` 传出的东西 |
 | X0353 | 义 | `Result` 的值没有处理 |
-| X0360 | 义 | 泛型的实际类型不满足约束（`Eq` / `Order` / `Hash`） |
+| X0360 | 义 | 泛型的实际类型不满足约束（`Eq` / `Order` / `Hash` / `Json`） |
 | X0402 | 语 | `undo` 没有跟在 `do` 后面 |
 | X0403 | 语 | `draft` / `apply` 写在了工具体以外 |
 | X0404 | 语 | `require` 写在了 `trial` 以外 |
@@ -122,7 +122,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0406 | 语 | 工具里 `draft` / `apply` 重复，或者只有 `apply` 没有 `draft` |
 | X0407 | 义 | 有 `draft` 的工具返回类型不是 `Preview[T]`，或者返回 `Preview[T]` 的工具缺少 `draft` / `apply` |
 | X0408 | 语 | 一根线有多个 `weave` 块 |
-| X0409 | 义 | 工具的参数或结果不能编码成 JSON：含有接口、膜、线、函数，或 `Option` 里面是会编码成 `null` 的类型（`Option[Unit]`、`Option[Option[T]]` 等，agent.md 第 2 节） |
+| X0409 | 义 | 工具的参数或结果不能编码成 JSON：含有接口、膜、线、函数，或 `Option` 里面是会编码成 `null` 的类型（`Option[Unit]`、`Option[Option[T]]` 等，agent.md 第 2 节），或者 `std.json` 的 `Value` |
 | X0410 | 语 | `fire` 没写 `compensate` |
 | X0411 | 义 | 调用 `uses fire` 的函数没写 `fire`，或者 `fire` 后面不是这种调用 |
 | X0412 | 义 | `migrate` 写的名字不是这根线的 `keep`（不存在，或者是 `var`） |

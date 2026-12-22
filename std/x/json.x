@@ -85,11 +85,7 @@ pub fn from_value[T: Json](value: Value) -> Result[T, JsonErr] {
 /// value: 从哪里取
 /// path: 位置
 pub fn get[T: Json](value: Value, path: String) -> Result[T, JsonErr] {
-    if path.is_empty() or byte_at(s: path, at: 0) != 36 {
-        return err(bad_path(path: path, at: 0))
-    }
-    const found = walk(value: value, path: path, at: 1)?
-    const v = found else {
+    const v = walk(value: value, path: steps(path)?, at: 0) else {
         if is_option[T]() {
             return decode("null")
         }
@@ -107,60 +103,77 @@ fn bad_path(path: String, at: I64) -> JsonErr {
     return JsonErr.syntax(line: 1, column: at + 1, reason: "json.get 的路径写错了：\{path}")
 }
 
-/// 从 `path` 的第 `at` 个字节起往里找。
-fn walk(value: Value, path: String, at: I64) -> Result[Option[Value], JsonErr] {
-    if at == path.len() {
-        return ok(some(value))
-    }
-    const b = byte_at(s: path, at: at)
-    var c = cursor(text: path, strict: false)
-    set c.at = at + 1
-    if b == 46 {
-        // `.名字`
-        var end = at + 1
-        while end < path.len() and word_byte(byte_at(s: path, at: end)) {
-            set end = end + 1
-        }
-        if end == at + 1 {
-            return err(bad_path(path: path, at: at))
-        }
-        return step_in(
-            value: value,
-            key: cut(s: path, start: at + 1, end: end),
-            path: path,
-            at: end,
-        )
-    }
-    if b != 91 {
-        return err(bad_path(path: path, at: at))
-    }
-    if c.peek() == 34 {
-        const key = c.str()
-        if c.failed() or c.peek() != 93 {
-            return err(bad_path(path: path, at: at))
-        }
-        return step_in(value: value, key: key, path: path, at: c.at + 1)
-    }
-    const i = c.int(lo: 0, hi: 9223372036854775807)
-    if c.failed() or c.peek() != 93 {
-        return err(bad_path(path: path, at: at))
-    }
-    return match value {
-        list(items) => match items.get(i) {
-            some(v) => walk(value: v, path: path, at: c.at + 1)
-            none => ok(none)
-        }
-        _ => ok(none)
-    }
+/// 路径里的一步。
+choice Step {
+    key(name: String)
+    index(i: I64)
 }
 
-fn step_in(value: Value, key: String, path: String, at: I64) -> Result[Option[Value], JsonErr] {
-    return match value {
-        object(fields) => match fields.get(key) {
-            some(v) => walk(value: v, path: path, at: at)
-            none => ok(none)
+/// 把路径拆开。写错的路径总是报错，不管值里有没有前面那几项。
+fn steps(path: String) -> Result[List[Step], JsonErr] {
+    const n = path.len()
+    if n == 0 or byte_at(s: path, at: 0) != 36 {
+        return err(bad_path(path: path, at: 0))
+    }
+    var out: List[Step] = []
+    var at = 1
+    while at < n {
+        const b = byte_at(s: path, at: at)
+        const begin = at + 1
+        if b == 46 {
+            // `.名字`
+            var end = begin
+            while end < n and word_byte(byte_at(s: path, at: end)) {
+                set end = end + 1
+            }
+            if end == begin {
+                return err(bad_path(path: path, at: at))
+            }
+            out.push(Step.key(cut(s: path, start: begin, end: end)))
+            set at = end
+        } else {
+            // `[2]` 或 `["名 字"]`
+            var inside: U8 = 0
+            if begin < n {
+                set inside = byte_at(s: path, at: begin)
+            }
+            if b != 91 or not (inside == 34 or (inside >= 48 and inside <= 57)) {
+                return err(bad_path(path: path, at: at))
+            }
+            var c = cursor(text: path, strict: false)
+            set c.at = begin
+            if inside == 34 {
+                out.push(Step.key(c.str()))
+            } else {
+                out.push(Step.index(c.int(lo: 0, hi: 9223372036854775807)))
+            }
+            if c.failed() or not c.take(93) {
+                return err(bad_path(path: path, at: at))
+            }
+            set at = c.at
         }
-        _ => ok(none)
+    }
+    return ok(out)
+}
+
+/// 从第 `at` 步起往里找。
+fn walk(value: Value, path: List[Step], at: I64) -> Option[Value] {
+    const s = path.get(at) else {
+        return some(value)
+    }
+    const next = match s {
+        key(name) => match value {
+            object(fields) => fields.get(name)
+            _ => none
+        }
+        index(i) => match value {
+            list(items) => items.get(i)
+            _ => none
+        }
+    }
+    return match next {
+        some(v) => walk(value: v, path: path, at: at + 1)
+        none => none
     }
 }
 

@@ -59,7 +59,7 @@ const n: U64 = id.value       // .value 取出里面的值
 
 ### 1.5　标准库模块
 
-标准库见 [std.md](std.md)。写成了的模块（`std.text`、`std.collections`、`std.math`、`std.time`）和别的模块一样检查。还没写的 `std.fs`、`std.json` 里的函数，**参数和结果的类型都不检查**，结果可以当作任何类型使用。
+标准库见 [std.md](std.md)。写成了的模块和别的模块一样检查。还没写的 `std.fs` 里的函数，**参数和结果的类型都不检查**，结果可以当作任何类型使用。
 
 ---
 
@@ -105,6 +105,7 @@ const n: U64 = id.value       // .value 取出里面的值
 | 相等 `Eq` | 除了 lambda、接口、膜、线以外的所有类型（记录、选择要求每个字段都能比较） | `[T: Eq]` |
 | 大小 `Order` | 整数、小数、`Char`、`String`、量、底层能比较大小的区分类型 | `[T: Order]`；有 `Order` 就有 `Eq` |
 | 哈希 `Hash` | 整数、`Bool`、`Char`、`String`、`Bytes`、底层能哈希的区分类型，以及字段全都能哈希的记录、选择 | `[T: Hash]`；`Map` 的键必须能哈希 |
+| JSON `Json` | 能编码成 JSON 的类型（[std.md](std.md) 9.2） | `[T: Json]`；`std.json` 的函数要求它 |
 
 泛型参数没写约束，就不能用 `==`、`<`，也不能当 `Map` 的键，否则报 `X0322`。调用泛型函数时，实际类型不满足约束报 `X0360`。
 
