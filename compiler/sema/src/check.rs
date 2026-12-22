@@ -2992,7 +2992,17 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// `类型.名字` 当作值：不带数据的分支。
     fn type_member_value(&mut self, head: Head, tname: &str, name: &Ident, exp: Option<&Ty>) -> Ty {
-        let Head::Def(m, d) = head else { return Ty::Unknown };
+        let Head::Def(m, d) = head else {
+            if let Head::Prelude(p) = &head {
+                // 自己定义的类型由名字解析报告；预置的类型那边不查。
+                self.report(if prelude_fn(p, &name.name) {
+                    diag("X0331", name.pos, format!("`{p}.{}` 是函数，不能当作值", name.name)).hint(format!("要调用它就写 `{p}.{}(...)`", name.name))
+                } else {
+                    diag("X0330", name.pos, format!("`{p}` 上没有叫 `{}` 的值", name.name))
+                });
+            }
+            return Ty::Unknown;
+        };
         let id = TypeId { m, name: tname.to_string() };
         if d.kind == DefKind::Choice {
             let n = self.adt_generics(&id).len();
@@ -3492,7 +3502,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 Target::Loose
             }
-            Head::Prelude(p) if matches!((p.as_str(), name.name.as_str()), ("Map", "new") | ("Bytes", "of" | "join")) => Target::Prelude(format!("{p}.{}", name.name)),
+            Head::Prelude(p) if prelude_fn(&p, &name.name) => Target::Prelude(format!("{p}.{}", name.name)),
             Head::Prelude(p) => {
                 self.report(diag("X0330", name.pos, format!("`{p}` 上没有叫 `{}` 的函数", name.name)));
                 Target::Loose
@@ -4236,9 +4246,23 @@ impl<'c, 'w> Query<'c, 'w> {
     }
 }
 
+/// 预置类型上的函数：`Map.new()` 这些。
+fn prelude_fn(ty: &str, name: &str) -> bool {
+    matches!((ty, name), ("Map", "new") | ("Bytes", "of" | "join"))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::resolve::tests::codes;
+
+    /// 预置类型上没有的名字当作值用。以前不报错，编译出来是空的。
+    #[test]
+    fn unknown_values_on_prelude_types() {
+        for (i, (value, code)) in [("I64.max", "X0330"), ("Tokens.t", "X0330"), ("Option.none", "X0330"), ("Map.new", "X0331"), ("Bytes.of", "X0331")].iter().enumerate() {
+            let text = format!("fn f() -> I64 {{\n    return {value}\n}}\n");
+            assert_eq!(codes(&format!("on_prelude_{i}"), &text), [*code], "{value}");
+        }
+    }
 
     /// 值里面直接放着自己的类型没有尽头。以前通过了检查，编译时栈溢出。
     #[test]
