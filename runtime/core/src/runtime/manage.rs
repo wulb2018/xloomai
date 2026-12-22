@@ -188,6 +188,9 @@ impl Limits {
             settle: None,
         }
     }
+    pub(super) fn timed(&self) -> bool {
+        self.activate.is_some()
+    }
     pub(super) fn expired(&self) -> bool {
         self.activate
             .as_ref()

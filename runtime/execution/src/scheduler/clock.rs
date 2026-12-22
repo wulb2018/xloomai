@@ -143,13 +143,24 @@ impl Clock {
         &self,
         body: impl Future<Output = T> + Send + 'static,
     ) -> Job<T> {
-        schedule(body, false, self.0.as_ref().map(Arc::downgrade))
+        schedule(body, When::Later(None), self.0.as_ref().map(Arc::downgrade))
     }
     pub fn start<T: Send + 'static>(
         &self,
         body: impl Future<Output = T> + Send + 'static,
     ) -> Job<T> {
-        schedule(body, true, self.0.as_ref().map(Arc::downgrade))
+        schedule(body, When::Now, self.0.as_ref().map(Arc::downgrade))
+    }
+    /// 见 [`super::begin`]。虚拟时钟下同 [`Clock::start`]。
+    pub fn begin<T: Send + 'static>(
+        &self,
+        body: impl Future<Output = T> + Send + 'static,
+        patience: Duration,
+    ) -> Job<T> {
+        match self.is_virtual() {
+            true => self.start(body),
+            false => super::begin(body, patience),
+        }
     }
     pub fn tick(&self) -> bool {
         self.0.as_ref().is_some_and(|q| q.tick())

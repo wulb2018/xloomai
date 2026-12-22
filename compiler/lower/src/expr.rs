@@ -137,8 +137,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn expr_inner(&mut self, e: &Expr, ty: &Ty) -> V {
         match &e.kind {
-            // 测试单元（xir.md 第 14 节）等评审定稿后再降级。
-            ExprKind::Weave(_) => self.weave_expr(e, ty),
+            ExprKind::Weave { key, .. } => self.weave_expr(e, key.as_ref(), ty),
             ExprKind::Int(s) => {
                 let v = parse_int(s).unwrap_or(0);
                 self.number(v, ty)

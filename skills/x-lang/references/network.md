@@ -292,6 +292,7 @@ strand Chat @1 {
 
 ```x chat/chat_test.x
 use std.net
+use std.testing
 
 /// 假的模型：重复最后一句。
 strand EchoModel @1 {
@@ -310,35 +311,6 @@ strand EchoModel @1 {
             return err(ModelErr.stopped(reason: "refusal"))
         }
         return ok("\{messages.len()}:\{last.content}")
-    }
-}
-
-/// 假的网络：总是回答同一段内容。
-strand FakeHttp @1 {
-    /// 网络。
-    give http: net.Http@1
-
-    weave {
-        provide http = self
-    }
-
-    fn get(url: String) -> Result[net.Response, net.NetErr] {
-        return err(net.NetErr.refused)
-    }
-
-    fn read(req: net.Request) -> Result[net.Response, net.NetErr] {
-        return err(net.NetErr.refused)
-    }
-
-    fn send(req: net.Request) -> Result[net.Response, net.NetErr] uses fire {
-        if req.header("x-api-key").is_none() {
-            return ok(net.Response.empty(401))
-        }
-        return ok(
-            net.Response.of_json(
-                "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"text\",\"text\":\"你好\"}],\"stop_reason\":\"end_turn\"}",
-            ),
-        )
     }
 }
 
@@ -365,11 +337,18 @@ test "失败的那句不留在前文里" {
 }
 
 test "Anthropic 的格式" {
-    weave FakeHttp
+    const web = weave testing.FakeHttp
+    web.answer(
+        part: "/v1/messages",
+        res: net.Response.of_json(
+            "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"text\",\"text\":\"你好\"}],\"stop_reason\":\"end_turn\"}",
+        ),
+    )
     const m = weave Anthropic
     const r = fire m.model.ask(system: "", messages: [Message { role: "user", content: "在吗" }])
         compensate none
     expect r == ok("你好")
+    expect web.requests()[0].header("x-api-key").is_some()
     expect read_anthropic(
         "{\"content\":[],\"stop_reason\":\"max_tokens\"}",
     ) == err(ModelErr.stopped(reason: "max_tokens"))

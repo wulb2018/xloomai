@@ -213,7 +213,7 @@ impl<'a> Scan<'a> {
             self.facts.writes = true;
         }
         match &e.kind {
-            ExprKind::Weave(_) => {
+            ExprKind::Weave { .. } => {
                 if self.together > 0 {
                     self.together_weaves.push(e.pos);
                 }

@@ -954,7 +954,8 @@ pub enum Host {
     /// 只有带等待格的写法。
     Replace { keys: Vec<String>, paths: Value, out: Value, cell: Value },
     /// 测试用的宿主操作（14.2），只能写在测试单元里。`target` 是 `target` 块的名字（`t0`）。
-    TestWeave { target: String, out: Value, cell: Option<Value> },
+    /// `host.weave tN [as 键], out`：写了键时，这根线唯一的 `give` 对别的线来说叫这个名字。
+    TestWeave { target: String, key: Option<String>, out: Value, cell: Option<Value> },
     TestRemove { handle: Value, cell: Option<Value> },
     /// `host.tool tN.工具, h, args, ret`：`target.key` 是 `tN`，`target.name` 是工具。
     TestTool { target: KeyRef, handle: Value, args: Value, ret: Value, cell: Option<Value> },

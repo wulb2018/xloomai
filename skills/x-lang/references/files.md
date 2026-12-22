@@ -142,6 +142,8 @@ strand History @1 {
 - Windows 上只能放行 `.exe`、`.com`，不收 `.bat`、`.cmd`。
 - 用户的电脑上可能没有装这个程序，或者装在别处，所以不要假设它一定在，运行失败时告诉用户原因。
 
+测试不碰真的文件和程序。`std.testing` 有现成的 `FakeFolder`、`FakeProgram`，写法见 `testing.md`；依赖的键要叫 `folder`、`program` 才配得上，叫别的名字时自己写一根假线。
+
 ## 6　启动时放行
 
 ```text

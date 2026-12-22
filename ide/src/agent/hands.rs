@@ -122,8 +122,9 @@ impl Hands {
                     match i.action.as_str() {
                         "definition" => code.definition(&i.path, line, &name),
                         "references" => code.references(&i.path, line, &name),
+                        "implementations" => code.implementations(&i.path, line, &name),
                         "about" => code.about(&i.path, line, &name),
-                        other => Err(format!("没有 {other}，只有 definition、references、about、outline")),
+                        other => Err(format!("没有 {other}，只有 definition、references、implementations、about、outline")),
                     }
                 })
                 .await?

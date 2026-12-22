@@ -1061,7 +1061,7 @@ fn show_setup(talk: &Talk, why: &str) {
 }
 
 fn system() -> String {
-    format!("{}{}", include_str!("../prompt.md"), manual())
+    format!("{}{}", include_str!("../prompt.md"), manual()).replace("\r\n", "\n")
 }
 
 /// X 的手册。开头的 `---` 之间是给别的 agent 找手册用的，这里不需要。
@@ -1253,7 +1253,8 @@ mod tests {
     /// 提示词里的例子会被照着写，自己先要合规矩，提到的工具也要真的有。
     #[test]
     fn prompt_keeps_its_own_rules() {
-        let prompt = include_str!("../prompt.md");
+        // Windows 上检出的文件可能是 CRLF 换行。
+        let prompt = include_str!("../prompt.md").replace("\r\n", "\n");
         for (kind, file) in [("html", "ui/index.html"), ("js", "ui/main.js")] {
             let start = format!("```{kind}\n");
             let mut code = prompt.split(&start).skip(1).peekable();

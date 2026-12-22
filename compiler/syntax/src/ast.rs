@@ -497,6 +497,7 @@ pub enum ExprKind {
     Together(Vec<(Ident, Expr)>),
     /// `together for x in 列表 [limit N] { 表达式 }`：结果是列表，顺序与原列表一致。
     TogetherFor { var: Ident, iter: Box<Expr>, limit: Option<Box<Expr>>, body: Box<Expr> },
-    /// 测试里的 `weave 线名`：织入一根线，结果是它的句柄（testing.md 3.1）。
-    Weave(Vec<Ident>),
+    /// 测试里的 `weave 线名 [as 键]`：织入一根线，结果是它的句柄（testing.md 3.1）。
+    /// 写了 `as` 时，它唯一的 `give` 对别的线来说叫这个名字。
+    Weave { strand: Vec<Ident>, key: Option<Ident> },
 }

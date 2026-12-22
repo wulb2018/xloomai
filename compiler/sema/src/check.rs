@@ -2015,7 +2015,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             return;
         }
         let mut seen = HashSet::new();
-        if !self.heap(t, &mut seen) {
+        // `none`、不带数据的分支里没有要回收的内容。
+        let empty = matches!(self.typed.refs.get(&key(value)), Some(Ref::None | Ref::Variant { .. }));
+        if empty || !self.heap(t, &mut seen) {
             return;
         }
         self.report(
@@ -2496,10 +2498,14 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Lambda { params, body } => self.lambda(params, body, exp, e.pos),
             ExprKind::Match { scrutinee, arms } => self.match_(scrutinee, arms, exp, false, e.pos),
             ExprKind::Field { base, name } => self.field_expr(e, base, name, exp),
-            ExprKind::Weave(path) => match self.head(self.f, path, &[]) {
+            ExprKind::Weave { strand: path, key } => match self.head(self.f, path, &[]) {
                 // 不是线的，名字解析已经报过 X0470。
                 Head::Def(m, d) if d.kind == DefKind::Strand => {
-                    Ty::Handle(TypeId { m, name: path.last().expect("线的路径至少有一段").name.clone() })
+                    let id = TypeId { m, name: path.last().expect("线的路径至少有一段").name.clone() };
+                    if let Some(key) = key {
+                        self.weave_as(&id, key);
+                    }
+                    Ty::Handle(id)
                 }
                 _ => Ty::Unknown,
             },
@@ -2889,6 +2895,23 @@ impl<'c, 'w> Fx<'c, 'w> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// `weave 线 as 键`：换的是哪个 `give` 要没有疑问。
+    fn weave_as(&mut self, id: &TypeId, key: &Ident) {
+        let Some(d) = self.cx.def(id.m, &id.name) else { return };
+        let ItemKind::Strand(s) = self.cx.item(&d) else { return };
+        let gives: Vec<&str> =
+            s.members.iter().filter_map(|m| if let MemberKind::Give(g) = &m.kind { Some(g.key.name.as_str()) } else { None }).collect();
+        let why = match gives.as_slice() {
+            [_] => return,
+            [] => "没有 `give`".to_string(),
+            many => format!("有 {} 个 `give`（{}）", many.len(), many.join("、")),
+        };
+        self.report(
+            diag("X0470", key.pos, format!("`{}` {why}，不能用 `as` 换名字", id.name))
+                .hint("`as` 给只有一个 `give` 的线换一个键名（testing.md 3.1）"),
+        );
     }
 
     fn no_part(&mut self, id: &TypeId, name: &Ident) {

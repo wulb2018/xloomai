@@ -117,10 +117,16 @@ impl Runtime {
         queue: Arc<CallQueue>,
         entry: usize,
         output: ToolOutput,
+        limit: Option<Duration>,
     ) -> Result<ToolOutput, String> {
         let id = vm.id;
         let this = vm.state;
-        let result = self.attend(self.start_entry(vm, queue, entry, this, output)?);
+        let stop = Stop::default();
+        let job = self.start_cancellable(vm, queue, entry, this, output, stop.clone())?;
+        let mut result = self.attend(job, limit.map(|l| (l, || stop.cancel())));
+        if let (Err(e), Some(limit), true) = (&mut result, limit, stop.stopped()) {
+            *e = format!("超过 {limit:?}，已经取消");
+        }
         if self
             .st()
             .strands
@@ -144,6 +150,21 @@ impl Runtime {
         args: Vec<u8>,
         size: usize,
     ) -> Result<ToolOutput, String> {
+        self.invoke_tool_within(id, name, args, size, None)
+    }
+
+    /// 同 [`Runtime::invoke_tool_v5`]，超过 `limit` 就取消，撤销它的效应。旧的 v5 镜像不看时限。
+    ///
+    /// # Safety
+    /// 同 [`Runtime::invoke_tool_v5`]。
+    pub unsafe fn invoke_tool_within(
+        &self,
+        id: StrandId,
+        name: &str,
+        args: Vec<u8>,
+        size: usize,
+        limit: Option<Duration>,
+    ) -> Result<ToolOutput, String> {
         if let Some((vm, queue)) = self.v6_tool(id)? {
             let &(entry, apply) = vm
                 .spec
@@ -162,7 +183,7 @@ impl Runtime {
                 _lease: None,
                 draft,
             };
-            return self.invoke_v6(vm, queue, entry, output);
+            return self.invoke_v6(vm, queue, entry, output, limit);
         }
         self.execute_with(id, |cx| {
             let vm = Vm::get(&self.inner, id)?;
@@ -212,7 +233,7 @@ impl Runtime {
             if !Arc::ptr_eq(&queue, &d.generation) {
                 return Err("工具已换代".into());
             }
-            return self.invoke_v6(vm, queue, d.apply, output).map(drop);
+            return self.invoke_v6(vm, queue, d.apply, output, None).map(drop);
         }
         self.execute_with(d.id, |cx| {
             if !Arc::ptr_eq(&self.st().strands[&d.id].calls, &d.generation) {
