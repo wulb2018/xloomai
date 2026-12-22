@@ -23,7 +23,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）。
 
-**还没写的模块**：`std.fs`、`std.json` 仍按以前的规则：`use` 它们不报错，通过它们使用的名字不检查，降级报 `X1101`。`std.fs` 和网络一起设计访问授权（排期 N1）；`std.json` 等 `Map` 能降级以后再写。
+**还没写的模块**：`std.fs`、`std.json` 仍按以前的规则：`use` 它们不报错，通过它们使用的名字不检查，降级报 `X1101`。`std.fs` 和网络一起设计访问授权（排期 N1）；`std.json` 还没有排期（它要用的 `Map` 已经能降级）。
 
 ## 2　编译
 

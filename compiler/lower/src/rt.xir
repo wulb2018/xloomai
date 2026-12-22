@@ -623,3 +623,450 @@ data @x.rt.s_h = "h"
 data @x.rt.s_ms = "ms"
 data @x.rt.s_us = "us"
 data @x.rt.s_ns = "ns"
+
+// ---------------------------------------------------------------- 映射（spec/xir.md 3.6）
+// 表头和列表相同：{ data @0, len @8, cap @16 }，每项是 { 键, 值 } 的记录，按插入的顺序排列。
+// cap 是负数时有索引：容量 -cap 是 2 的幂，索引在 data + 容量 × 每项大小 处，有 2 × 容量 个 i64。
+// 一格是 0 表示空；否则低 32 位是项的序号加一，高 32 位和这个键的散列的高 32 位相同。
+// eq(a, b) -> i8、hash(键, 种子) -> i64 由降级按键的类型生成；种子是 data 的地址。
+
+// 把 x 混进散列 h。
+func @x.rt.hash_mix(i64, i64) -> (i64) {
+b0(v0: i64, v1: i64):
+    v2 = bxor v0, v1
+    v3 = iconst.i64 -7046029254386353131
+    v4 = imul v2, v3
+    v5 = iconst.i64 29
+    v6 = ushr v4, v5
+    v7 = bxor v4, v6
+    v8 = iconst.i64 -4658895280553007687
+    v9 = imul v7, v8
+    v10 = iconst.i64 32
+    v11 = ushr v9, v10
+    v12 = bxor v9, v11
+    return v12
+}
+
+// 把 n 个字节混进散列 h：先混长度，再 8 个字节一次。
+func @x.rt.hash_str(ptr, i64, i64) -> (i64) {
+b0(v0: ptr, v1: i64, v2: i64):
+    v3 = call @x.rt.hash_mix(v2, v1)
+    v4 = iconst.i64 8
+    v5 = iconst.i64 0
+    jump words(v5, v3)
+words(v6: i64, v7: i64):
+    v8 = iadd v6, v4
+    v9 = icmp.sle v8, v1
+    brif v9, word, tail(v6, v7)
+word:
+    v10 = padd v0, v6
+    v11 = load.i64 v10, 0
+    v12 = call @x.rt.hash_mix(v7, v11)
+    jump words(v8, v12)
+tail(v13: i64, v14: i64):
+    v15 = icmp.slt v13, v1
+    brif v15, byte, done
+byte:
+    v16 = padd v0, v13
+    v17 = load.i8 v16, 0
+    v18 = uext.i64 v17
+    v19 = call @x.rt.hash_mix(v14, v18)
+    v20 = iconst.i64 1
+    v21 = iadd v13, v20
+    jump tail(v21, v19)
+done:
+    return v14
+}
+
+// 找一个键：返回它是第几项，没有时是 -1。没有索引时（不超过 8 项，或者表是宿主给的）逐项比较。
+func @x.rt.map_find(ptr, ptr, i64, ptr, ptr) -> (i64) {
+b0(v0: ptr, v1: ptr, v2: i64, v3: ptr, v4: ptr):
+    v5 = null
+    v6 = icmp.eq v0, v5
+    brif v6, none, have
+none:
+    v7 = iconst.i64 -1
+    return v7
+have:
+    v8 = load.ptr v0, 0
+    v9 = load.i64 v0, 8
+    v10 = load.i64 v0, 16
+    v11 = iconst.i64 0
+    v12 = iconst.i64 1
+    v13 = icmp.slt v10, v11
+    brif v13, indexed, scan(v11)
+scan(v14: i64):
+    v15 = icmp.slt v14, v9
+    brif v15, test, none
+test:
+    v16 = imul v14, v2
+    v17 = padd v8, v16
+    v18 = call_ptr (ptr, ptr) -> (i8) v3(v17, v1)
+    brif v18, found(v14), next
+next:
+    v19 = iadd v14, v12
+    jump scan(v19)
+found(v20: i64):
+    return v20
+indexed:
+    v21 = isub v11, v10
+    v22 = imul v21, v2
+    v23 = padd v8, v22
+    v24 = iadd v21, v21
+    v25 = isub v24, v12
+    v26 = pdiff v8, v5
+    v27 = call_ptr (ptr, i64) -> (i64) v4(v1, v26)
+    v28 = iconst.i64 32
+    v29 = iconst.i64 8
+    v30 = iconst.i64 4294967295
+    v31 = band v27, v25
+    jump probe(v31)
+probe(v32: i64):
+    v33 = imul v32, v29
+    v34 = padd v23, v33
+    v35 = load.i64 v34, 0
+    v36 = icmp.eq v35, v11
+    brif v36, none, used
+used:
+    v37 = bxor v35, v27
+    v38 = ushr v37, v28
+    v39 = icmp.eq v38, v11
+    brif v39, same, step
+same:
+    v40 = band v35, v30
+    v41 = isub v40, v12
+    v42 = imul v41, v2
+    v43 = padd v8, v42
+    v44 = call_ptr (ptr, ptr) -> (i8) v3(v43, v1)
+    brif v44, found(v41), step
+step:
+    v45 = iadd v32, v12
+    v46 = band v45, v25
+    jump probe(v46)
+}
+
+// 把第 i 项记进索引；没有索引时什么也不做。
+func @x.rt.map_link(ptr, i64, i64, ptr) -> () {
+b0(v0: ptr, v1: i64, v2: i64, v3: ptr):
+    v4 = load.i64 v0, 16
+    v5 = iconst.i64 0
+    v6 = icmp.slt v4, v5
+    brif v6, indexed, done
+done:
+    return
+indexed:
+    v7 = load.ptr v0, 0
+    v8 = isub v5, v4
+    v9 = imul v8, v2
+    v10 = padd v7, v9
+    v11 = iconst.i64 1
+    v12 = iadd v8, v8
+    v13 = isub v12, v11
+    v14 = null
+    v15 = pdiff v7, v14
+    v16 = imul v1, v2
+    v17 = padd v7, v16
+    v18 = call_ptr (ptr, i64) -> (i64) v3(v17, v15)
+    v19 = iconst.i64 8
+    v20 = band v18, v13
+    jump probe(v20)
+probe(v21: i64):
+    v22 = imul v21, v19
+    v23 = padd v10, v22
+    v24 = load.i64 v23, 0
+    v25 = icmp.eq v24, v5
+    brif v25, put, step
+step:
+    v26 = iadd v21, v11
+    v27 = band v26, v13
+    jump probe(v27)
+put:
+    v28 = iconst.i64 -4294967296
+    v29 = band v18, v28
+    v30 = iadd v1, v11
+    v31 = bor v29, v30
+    store v31, v23, 0
+    return
+}
+
+// 把全部的项记进（空的）索引。
+func @x.rt.map_relink(ptr, i64, ptr) -> () {
+b0(v0: ptr, v1: i64, v2: ptr):
+    v3 = load.i64 v0, 8
+    v4 = iconst.i64 0
+    jump loop(v4)
+loop(v5: i64):
+    v6 = icmp.slt v5, v3
+    brif v6, one, done
+one:
+    call @x.rt.map_link(v0, v5, v1, v2)
+    v7 = iconst.i64 1
+    v8 = iadd v5, v7
+    jump loop(v8)
+done:
+    return
+}
+
+// 换一块能放下 need 项的数据，已有的项搬过去。索引是空的，由调用方接着 map_relink。
+// 参数：owner、表头、need、每项大小、每项对齐。
+func @x.rt.map_fit(ptr, ptr, i64, i64, i64) -> () {
+b0(v0: ptr, v1: ptr, v2: i64, v3: i64, v4: i64):
+    v5 = iconst.i64 4
+    jump size(v5)
+size(v6: i64):
+    v7 = icmp.slt v6, v2
+    brif v7, twice, sized
+twice:
+    v8 = iadd.s v6, v6
+    jump size(v8)
+sized:
+    v9 = iconst.i64 8
+    v10 = icmp.sgt v6, v9
+    v11 = imul.s v6, v3
+    brif v10, indexed, room(v11, v6)
+indexed:
+    v12 = iconst.i64 16
+    v13 = imul.s v6, v12
+    v14 = iadd.s v11, v13
+    v15 = iconst.i64 0
+    v16 = isub v15, v6
+    jump room(v14, v16)
+room(v17: i64, v18: i64):
+    v19 = icmp.sgt v4, v9
+    v20 = select v19, v4, v9
+    v21 = host.alloc v0, v17, v20
+    v22 = load.ptr v1, 0
+    v23 = load.i64 v1, 8
+    v24 = imul.s v23, v3
+    memcpy v21, v22, v24
+    store v21, v1, 0
+    store v18, v1, 16
+    return
+}
+
+// 给新的一项腾出位置，返回它的地址。调用方写好键和值，再 map_added。place 处放着映射。
+// 参数：owner、place、每项大小、每项对齐、hash。
+func @x.rt.map_slot(ptr, ptr, i64, i64, ptr) -> (ptr) {
+b0(v0: ptr, v1: ptr, v2: i64, v3: i64, v4: ptr):
+    v5 = load.ptr v1, 0
+    v6 = null
+    v7 = icmp.eq v5, v6
+    brif v7, make, have(v5)
+make:
+    v8 = iconst.i64 24
+    v9 = iconst.i64 8
+    v10 = host.alloc v0, v8, v9
+    store v10, v1, 0
+    jump have(v10)
+have(v11: ptr):
+    v12 = load.i64 v11, 8
+    v13 = load.i64 v11, 16
+    v14 = iconst.i64 0
+    v15 = icmp.slt v13, v14
+    v16 = isub v14, v13
+    v17 = select v15, v16, v13
+    v18 = icmp.slt v12, v17
+    brif v18, done, grow
+grow:
+    v19 = iadd.s v12, v12
+    call @x.rt.map_fit(v0, v11, v19, v2, v3)
+    call @x.rt.map_relink(v11, v2, v4)
+    jump done
+done:
+    v20 = load.ptr v11, 0
+    v21 = imul.s v12, v2
+    v22 = padd v20, v21
+    return v22
+}
+
+// 新的一项已经写好：长度加一，记进索引。
+func @x.rt.map_added(ptr, i64, ptr) -> () {
+b0(v0: ptr, v1: i64, v2: ptr):
+    v3 = load.i64 v0, 8
+    v4 = iconst.i64 1
+    v5 = iadd v3, v4
+    store v5, v0, 8
+    call @x.rt.map_link(v0, v3, v1, v2)
+    return
+}
+
+// 去掉第 i 项，后面的项前移，顺序不变。
+func @x.rt.map_cut(ptr, i64, i64, ptr) -> () {
+b0(v0: ptr, v1: i64, v2: i64, v3: ptr):
+    v4 = load.i64 v0, 16
+    v5 = iconst.i64 0
+    v6 = icmp.slt v4, v5
+    brif v6, indexed, cut
+cut:
+    call @x.rt.list_cut(v0, v1, v2)
+    return
+indexed:
+    v7 = load.ptr v0, 0
+    v8 = load.i64 v0, 8
+    v9 = isub v5, v4
+    v10 = imul v9, v2
+    v11 = padd v7, v10
+    v12 = iconst.i64 1
+    v13 = iconst.i64 8
+    v14 = iadd v9, v9
+    v15 = isub v14, v12
+    v16 = null
+    v17 = pdiff v7, v16
+    v18 = iconst.i64 4294967295
+    v19 = iadd v1, v12
+    v20 = imul v1, v2
+    v21 = padd v7, v20
+    v22 = call_ptr (ptr, i64) -> (i64) v3(v21, v17)
+    v23 = band v22, v15
+    jump seek(v23)
+// 找到这一项在索引里的格。
+seek(v24: i64):
+    v25 = imul v24, v13
+    v26 = padd v11, v25
+    v27 = load.i64 v26, 0
+    v28 = band v27, v18
+    v29 = icmp.eq v28, v19
+    v30 = iadd v24, v12
+    v31 = band v30, v15
+    brif v29, shift(v24, v31), seek(v31)
+// v32 是空出来的格，v33 是正在看的格：能前移的往前移，免得查找在空格处提早停下。
+shift(v32: i64, v33: i64):
+    v34 = imul v33, v13
+    v35 = padd v11, v34
+    v36 = load.i64 v35, 0
+    v37 = icmp.eq v36, v5
+    v38 = imul v32, v13
+    v39 = padd v11, v38
+    brif v37, clear, look
+look:
+    v40 = band v36, v18
+    v41 = isub v40, v12
+    v42 = imul v41, v2
+    v43 = padd v7, v42
+    v44 = call_ptr (ptr, i64) -> (i64) v3(v43, v17)
+    v45 = isub v33, v44
+    v46 = band v45, v15
+    v47 = isub v33, v32
+    v48 = band v47, v15
+    v49 = iadd v33, v12
+    v50 = band v49, v15
+    v51 = icmp.sge v46, v48
+    brif v51, move, shift(v32, v50)
+move:
+    store v36, v39, 0
+    jump shift(v33, v50)
+clear:
+    store v5, v39, 0
+    v52 = isub v8, v12
+    v53 = icmp.eq v1, v52
+    brif v53, cut, renumber(v5)
+// 后面的项都前移一位，索引里的序号跟着减一。
+renumber(v54: i64):
+    v55 = icmp.slt v54, v14
+    brif v55, each, cut
+each:
+    v56 = imul v54, v13
+    v57 = padd v11, v56
+    v58 = load.i64 v57, 0
+    v59 = band v58, v18
+    v60 = icmp.sgt v59, v19
+    v61 = isub v58, v12
+    v62 = select v60, v61, v58
+    store v62, v57, 0
+    v63 = iadd v54, v12
+    jump renumber(v63)
+}
+
+// 清空映射：保留已经分配的空间。
+func @x.rt.map_clear(ptr, i64) -> () {
+b0(v0: ptr, v1: i64):
+    v2 = null
+    v3 = icmp.eq v0, v2
+    brif v3, done, have
+done:
+    return
+have:
+    v4 = iconst.i64 0
+    store v4, v0, 8
+    v5 = load.i64 v0, 16
+    v6 = icmp.slt v5, v4
+    brif v6, indexed, done
+indexed:
+    v7 = load.ptr v0, 0
+    v8 = isub v4, v5
+    v9 = imul v8, v1
+    v10 = padd v7, v9
+    v11 = iconst.i64 16
+    v12 = imul v8, v11
+    v13 = iconst.i8 0
+    memset v10, v13, v12
+    return
+}
+
+// 就地排序：自底向上归并，相等的元素保持原来的先后。lt(a, b) -> i8 由降级按元素类型生成。
+// 参数：owner、列表、元素大小、元素对齐、lt。
+func @x.rt.list_sort(ptr, ptr, i64, i64, ptr) -> () {
+b0(v0: ptr, v1: ptr, v2: i64, v3: i64, v4: ptr):
+    v5 = call @x.rt.list_len(v1)
+    v6 = iconst.i64 1
+    v7 = icmp.sgt v5, v6
+    brif v7, start, stop
+stop:
+    return
+start:
+    v8 = load.ptr v1, 0
+    v9 = load.i64 v1, 16
+    v10 = imul.s v9, v2
+    v11 = host.alloc v0, v10, v3
+    v12 = iconst.i64 0
+    jump pass(v6, v8, v11)
+// 每段 v13 个已经排好，从 v14 归并到 v15。
+pass(v13: i64, v14: ptr, v15: ptr):
+    v16 = icmp.slt v13, v5
+    brif v16, runs(v12), done
+done:
+    store v14, v1, 0
+    return
+runs(v17: i64):
+    v18 = icmp.slt v17, v5
+    brif v18, run, passed
+passed:
+    v19 = iadd v13, v13
+    jump pass(v19, v15, v14)
+run:
+    v20 = iadd v17, v13
+    v21 = icmp.slt v20, v5
+    v22 = select v21, v20, v5
+    v23 = iadd v22, v13
+    v24 = icmp.slt v23, v5
+    v25 = select v24, v23, v5
+    jump merge(v17, v22, v17)
+// 左段的下一个、右段的下一个、写到第几个。
+merge(v26: i64, v27: i64, v28: i64):
+    v29 = icmp.slt v28, v25
+    brif v29, pick, runs(v25)
+pick:
+    v30 = icmp.slt v26, v22
+    v31 = icmp.slt v27, v25
+    v32 = imul v26, v2
+    v33 = padd v14, v32
+    v34 = imul v27, v2
+    v35 = padd v14, v34
+    v36 = imul v28, v2
+    v37 = padd v15, v36
+    v38 = iadd v28, v6
+    brif v30, has_left, right
+has_left:
+    brif v31, both, left
+both:
+    v39 = call_ptr (ptr, ptr) -> (i8) v4(v35, v33)
+    brif v39, right, left
+left:
+    memcpy v37, v33, v2
+    v40 = iadd v26, v6
+    jump merge(v40, v27, v38)
+right:
+    memcpy v37, v35, v2
+    v41 = iadd v27, v6
+    jump merge(v26, v41, v38)
+}
