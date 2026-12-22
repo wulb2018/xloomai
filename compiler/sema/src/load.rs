@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use x_syntax::{ast, Diag};
 
-use crate::pack::{self, Allow, Listen, SemVer, Source};
+use crate::pack::{self, Allow, AllowKey, Listen, SemVer, Source};
 
 pub type FileId = usize;
 pub type ModId = usize;
@@ -51,8 +51,9 @@ pub struct Package {
     pub deps: Vec<DepLink>,
     /// 包根到模块目录的各级目录名 → 模块。
     pub modules: HashMap<Vec<String>, ModId>,
-    /// 清单里的 `allow net`、`listen`（net.md 第 3、4 节）。
+    /// 清单里的 `allow net`、`allow key`、`listen`（net.md 第 3、4 节）。
     pub allows: Vec<Allow>,
+    pub keys: Vec<AllowKey>,
     pub listens: Vec<Listen>,
     /// 根包：命令行给出的包（或者给出的文件所在的包），不是只作为依赖读进来的。
     pub is_root: bool,
@@ -287,9 +288,9 @@ impl World {
             },
         };
         let fallback = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "pack".into());
-        let (name, version, deps, allows, listens) = match &pack {
-            Some(p) => (p.name.clone(), p.version, p.deps.clone(), p.allows.clone(), p.listens.clone()),
-            None => (fallback, SemVer { major: 0, minor: 0, patch: 0 }, Vec::new(), Vec::new(), Vec::new()),
+        let (name, version, deps, allows, keys, listens) = match &pack {
+            Some(p) => (p.name.clone(), p.version, p.deps.clone(), p.allows.clone(), p.keys.clone(), p.listens.clone()),
+            None => (fallback, SemVer { major: 0, minor: 0, patch: 0 }, Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
         let id = self.packages.len();
         self.packages.push(Package {
@@ -302,6 +303,7 @@ impl World {
             deps: Vec::new(),
             modules: HashMap::new(),
             allows,
+            keys,
             listens,
             is_root: top,
         });

@@ -8,7 +8,7 @@
 //! x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
 //! x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
 //! x lower <文件或目录>... [--out 目录] 把源码降级成 XIR（spec/xir.md）；不写 --out 时打印出来
-//! x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update]
+//! x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--json]
 //!                                    解析依赖，检查、降级，再把每根线编译成镜像 `目录/线的全名.xs`（默认目录 build）
 //! x lsp                              语言服务器，编辑器启动它（spec/lsp.md）
 //! ```
@@ -33,7 +33,7 @@ const USAGE: &str = "用法：
                                      把源码降级成 XIR；不写 --out 时打印出来。默认产出 xir 0.2：
                                      会等待的代码编译成可以停下的状态机；--xir 0.1 产出旧版（等待都阻塞）。
                                      --tests 再降级测试文件里的线和每个模块的测试单元（xir.md 第 14 节）
-  x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--xir 0.1]
+  x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--json] [--xir 0.1]
                                      先解析包的依赖（下载 git 依赖、写 x.lock），再检查、降级，
                                      把每根线编译成可织入的镜像 .xs（默认放在 build 目录）
                                      --locked 不改 x.lock；--offline 不联网；--update 重新选 git 依赖的版本
@@ -310,8 +310,8 @@ fn out_args<'a>(args: &'a [String], flags: &[&str], seen: &mut Vec<&'a str>) -> 
 }
 
 /// 先做完整的检查，没有错误才降级。打印检查和降级的诊断，返回降级结果和错误数；检查有错误时返回退出码。
-/// `resolve`：读入之前先解析包的依赖（`x build`）。
-fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>, opts: x_lower::Options) -> Result<(x_sema::Program, x_lower::Lowered, usize), ExitCode> {
+/// `resolve`：读入之前先解析包的依赖（`x build`）。`json`：诊断每条一行 JSON（diagnostics.md 第 1 节）。
+fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>, opts: x_lower::Options, json: bool) -> Result<(x_sema::Program, x_lower::Lowered, usize), ExitCode> {
     let loaded = match resolve {
         Some(o) => x_sema::load_program_resolved(paths, o),
         None => x_sema::load_program(paths),
@@ -327,10 +327,11 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>,
     for e in &p.report.io_errors {
         eprintln!("{e}");
     }
+    let show = |d: &x_syntax::Diag, file: &str| println!("{}", if json { d.render_json(file) } else { d.render(file) });
     // 警告照样打印，但不挡住降级（diagnostics.md 第 1 节）。
     for fd in &p.report.diags {
         errors += usize::from(!fd.diag.is_warning());
-        println!("{}", fd.diag.render(&fd.file));
+        show(&fd.diag, &fd.file);
     }
     if errors > 0 {
         eprintln!("检查发现 {errors} 个错误，没有{what}");
@@ -339,12 +340,12 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>,
     let l = x_lower::lower_with(&p, opts);
     for (f, d) in &l.diags {
         errors += 1;
-        println!("{}", d.render(&p.world.files[*f].disp));
+        show(d, &p.world.files[*f].disp);
     }
     for (u, ds) in &l.invalid {
         for d in ds {
             errors += 1;
-            println!("{}", d.render(&format!("<降级生成的 {u}>")));
+            show(d, &format!("<降级生成的 {u}>"));
         }
     }
     Ok((p, l, errors))
@@ -385,7 +386,7 @@ fn build(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let Some((paths, out)) = out_args(&args, &["--locked", "--offline", "--update"], &mut seen) else {
+    let Some((paths, out)) = out_args(&args, &["--locked", "--offline", "--update", "--json"], &mut seen) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
@@ -394,7 +395,8 @@ fn build(args: &[String]) -> ExitCode {
         offline: seen.contains(&"--offline"),
         update: seen.contains(&"--update"),
     };
-    let (p, l, errors) = match check_and_lower(&paths, "编译", Some(options), xir) {
+    let json = seen.contains(&"--json");
+    let (p, l, errors) = match check_and_lower(&paths, "编译", Some(options), xir, json) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -415,7 +417,10 @@ fn build(args: &[String]) -> ExitCode {
         match x_codegen::build(u, &path) {
             Ok(()) => {
                 images += 1;
-                println!("{}", display(&path));
+                let mut tools = "null".to_string();
+                if !json {
+                    println!("{}", display(&path));
+                }
                 // 工具说明（spec/agent.md 第 1 节）放在镜像旁边；没有工具的线不写。
                 if let Some(st) = described.iter().find(|s| s.unit == u.name && s.tools > 0) {
                     let tp = dir.join(format!("{}.tools.json", u.name));
@@ -423,11 +428,19 @@ fn build(args: &[String]) -> ExitCode {
                         eprintln!("{}: 无法写入：{e}", display(&tp));
                         return ExitCode::from(2);
                     }
+                    tools = test::esc(&display(&tp));
+                }
+                if json {
+                    println!("{{\"image\": {}, \"path\": {}, \"tools\": {tools}}}", test::esc(&u.name), test::esc(&display(&path)));
                 }
             }
             Err(e) => {
                 failed += 1;
-                println!("{}: 编译失败：{e:#}", u.name);
+                if json {
+                    println!("{{\"failed\": {}, \"message\": {}}}", test::esc(&u.name), test::esc(&format!("{e:#}")));
+                } else {
+                    println!("{}: 编译失败：{e:#}", u.name);
+                }
             }
         }
     }
@@ -453,7 +466,7 @@ fn lower(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let (_, l, errors) = match check_and_lower(&paths, "降级", None, xir) {
+    let (_, l, errors) = match check_and_lower(&paths, "降级", None, xir, false) {
         Ok(r) => r,
         Err(code) => return code,
     };

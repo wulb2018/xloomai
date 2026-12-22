@@ -1,9 +1,10 @@
-//! 网络权限和入站（spec/net.md 第 3、4 节）：`x.pack` 的 `allow net`、`listen`。
+//! 网络权限和入站（spec/net.md 第 3、4 节）：`x.pack` 的 `allow net`、`allow key`、`listen`。
 //!
 //! - 根包（命令行给出的包）自己写的、不带 `for` 的 `allow net` 是它的范围；依赖的包得到的是各个根包
 //!   用 `allow net "..." for 包名` 授予它的。依赖自己写的 `allow net` 只是请求，用在提示里。
 //! - 线 `need` 了 `std.net.Http`，所在的包却没有范围，报 X0480。根包的线报在 `need` 这一行；依赖的线
 //!   要根包来改，报在根包的 `x.pack` 上。
+//! - `allow key` 的规则和 `allow net` 一样；依赖请求了、根包没有授予时只报警告 X0483（net.md 3.1）。
 //! - `listen` 只看根包的；依赖里的报警告 X0482，也报在根包的 `x.pack` 上。
 
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use x_syntax::ast::{ItemKind, MemberKind};
 use x_syntax::Diag;
 
 use crate::check::Query;
-use crate::load::{FileId, PkgId, World};
+use crate::load::{FileId, Package, PkgId, World};
 use crate::ty::{Ty, TypeId};
 
 /// 包 `p` 依赖图里的包（直接和间接的，不含它自己）：包 → 经过的直接依赖在 `p` 的清单里的行号。
@@ -31,6 +32,16 @@ pub fn closure(w: &World, p: PkgId) -> BTreeMap<PkgId, u32> {
 
 /// 包 `p` 得到的网络范围（模式，去重、保持顺序）。
 pub fn scope(w: &World, p: PkgId) -> Vec<String> {
+    granted(w, p, |pk| pk.allows.iter().map(|a| (a.pattern.as_str(), a.to.as_deref())).collect())
+}
+
+/// 包 `p` 可以用的 key 的名字（net.md 3.1；去重、保持顺序）。
+pub fn keys(w: &World, p: PkgId) -> Vec<String> {
+    granted(w, p, |pk| pk.keys.iter().map(|k| (k.name.as_str(), k.to.as_deref())).collect())
+}
+
+/// 根包得到自己写的、不带 `for` 的；依赖得到各个根包用 `for` 授予它的。`rows`：一个包写的（内容，授予谁）。
+fn granted(w: &World, p: PkgId, rows: impl Fn(&Package) -> Vec<(&str, Option<&str>)>) -> Vec<String> {
     let pk = &w.packages[p];
     let mut out: Vec<String> = Vec::new();
     let mut add = |s: &str| {
@@ -39,12 +50,12 @@ pub fn scope(w: &World, p: PkgId) -> Vec<String> {
         }
     };
     if pk.is_root {
-        pk.allows.iter().filter(|a| a.to.is_none()).for_each(|a| add(&a.pattern));
+        rows(pk).into_iter().filter(|(_, to)| to.is_none()).for_each(|(s, _)| add(s));
         return out;
     }
     for (r, rp) in w.packages.iter().enumerate() {
         if rp.is_root && closure(w, r).contains_key(&p) {
-            rp.allows.iter().filter(|a| a.to.as_deref() == Some(pk.name.as_str())).for_each(|a| add(&a.pattern));
+            rows(rp).into_iter().filter(|(_, to)| *to == Some(pk.name.as_str())).for_each(|(s, _)| add(s));
         }
     }
     out
@@ -135,6 +146,19 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
                     ));
                 }
             }
+            // 依赖要用 key，根包没有授予：运行时会返回 NetErr.denied，先提醒。
+            if wants.contains_key(&p) {
+                let given = keys(w, p);
+                let missing: Vec<&str> = pk.keys.iter().filter(|k| k.to.is_none() && !given.contains(&k.name)).map(|k| k.name.as_str()).collect();
+                if !missing.is_empty() {
+                    let lines: Vec<String> = missing.iter().map(|k| format!("`allow key \"{k}\" for {}`", pk.name)).collect();
+                    pds.push((
+                        r,
+                        Diag::new("X0483", line, 1, format!("依赖 `{}` 要用 key `{}`，根包没有授予", pk.name, missing.join("`、`")))
+                            .hint(format!("同意的话在根包的 x.pack 里写 {}；不同意就不用管，用到时它会得到 NetErr.denied（net.md 3.1）", lines.join("、"))),
+                    ));
+                }
+            }
             // 依赖里的 listen 不生效。
             for l in &pk.listens {
                 pds.push((
@@ -145,12 +169,13 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
             }
         }
         // `for` 后面的名字要在依赖图里。
-        for a in &rp.allows {
-            let Some(to) = &a.to else { continue };
+        let nets = rp.allows.iter().map(|a| ("net", &a.pattern, &a.to, a.line));
+        for (what, text, to, at) in nets.chain(rp.keys.iter().map(|k| ("key", &k.name, &k.to, k.line))) {
+            let Some(to) = to else { continue };
             if !deps.keys().any(|&p| w.packages[p].name == *to) {
                 let names: Vec<&str> = deps.keys().map(|&p| w.packages[p].name.as_str()).collect();
-                let hint = if names.is_empty() { "这个包没有依赖；授予自己的范围不写 `for`".to_string() } else { format!("依赖图里的包：{}", names.join("、")) };
-                pds.push((r, Diag::new("X0150", a.line, 1, format!("`allow net \"{}\" for {to}`：依赖图里没有包 `{to}`", a.pattern)).hint(hint)));
+                let hint = if names.is_empty() { "这个包没有依赖；授予自己的不写 `for`".to_string() } else { format!("依赖图里的包：{}", names.join("、")) };
+                pds.push((r, Diag::new("X0150", at, 1, format!("`allow {what} \"{text}\" for {to}`：依赖图里没有包 `{to}`")).hint(hint)));
             }
         }
         // listen：地址不重复；`to 线名.键` 是根包里唯一的线 give 的 net.Handler@1。

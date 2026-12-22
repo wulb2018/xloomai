@@ -418,7 +418,7 @@ impl<'a> Verifier<'a> {
 
     // ------------------------------------------------------------ 线的头部
 
-    /// `net`、`listen` 行（6.4，v0.2；net.md 第 3、4 节）。
+    /// `net`、`key`、`listen` 行（6.4，v0.2；net.md 第 3、4 节）。
     fn net_lines(&mut self, u: &Unit, s: &Strand) {
         let old = u.version < Version::V0_2;
         for n in &s.nets {
@@ -426,6 +426,23 @@ impl<'a> Verifier<'a> {
                 self.err("X1013", n.pos, "`net` 要 xir 0.2（6.4）");
             } else if let Err(why) = check_net_pattern(&n.pattern) {
                 self.err("X1011", n.pos, format!("网络范围 `{}` 写错了：{why}", n.pattern));
+            }
+        }
+        let http = s.needs.iter().any(|n| !n.membrane && n.target == NET_HTTP && n.major == 1);
+        let mut keys = HashSet::new();
+        for k in &s.keys {
+            if old {
+                self.err("X1013", k.pos, "`key` 要 xir 0.2（6.4）");
+                continue;
+            }
+            if let Err(why) = check_key_name(&k.name) {
+                self.err("X1011", k.pos, format!("key 的名字 `{}` 写错了：{why}", k.name.escape_debug()));
+            }
+            if !keys.insert(k.name.as_str()) {
+                self.err("X1011", k.pos, format!("key `{}` 写了两次", k.name.escape_debug()));
+            }
+            if !http {
+                self.err("X1011", k.pos, format!("`key` 只能用在 need 了 `{NET_HTTP}` @1 的线上"));
             }
         }
         let mut addrs = HashSet::new();

@@ -199,12 +199,15 @@ SNAP counter/_snapshots/Counter.tools.json 和现在的工具说明不同
 {"test": "加到上限", "file": "counter/counter_test.x", "line": 29, "status": "fail",
  "reason": "expect", "expect": {"line": 32, "col": 5, "source": "c.count.value() == 100",
  "values": [{"source": "c.count.value()", "value": 99}]},
+ "text": "expect c.count.value() == 100  （counter/counter_test.x:32:5）\n  c.count.value() = 99",
  "logs": ["…"], "rerun": "x test counter/counter_test.x -k \"加到上限\"", "platform": "windows-x64"}
 ```
 
 - `status`：`pass`、`fail`；找不到测试宿主 `xtest`、或者代码生成还不支持测试单元时是 `skip`，`message` 说明原因；
 - `reason`（失败时）：`expect`、`tool`（工具调用失败）、`weave`（织入失败）、`fail`（测试体 `fail` 或断线）、`offline`（碰了真的外界）、`leak`（残留）、`timeout`；`host`：测试宿主自己出了错（异常退出、最后一行不是约定的 JSON），`message` 里是退出码和它标准错误的最后几行；
 - 工具、织入失败时有 `message`；`logs` 是测试里 `log` 的输出，最多 50 行；
+- `text`（没通过或没运行时）：哪里不对，和给人看的输出一样，可以有几行；快照不同的那一行也有；
+- 检查、降级有错误时没有运行测试，每条诊断一行，格式同 `x check --json`（diagnostics.md 第 1 节）；
 - 输出里不出现环境变量、凭据和文件的正文。
 
 最后一行：`{"summary": {"total": 2, "pass": 1, "fail": 1, "snapshots": 1}}`。

@@ -29,7 +29,7 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 
 | 路径 | 内容 | 状态 |
 |---|---|---|
-| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、类型 `types.md`、并发 `concurrency.md`、网络 `net.md`、跨机器的接口 `remote.md`、源码格式 `format.md`、语言服务器 `lsp.md`、中间表示 `xir.md`、诊断 `diagnostics.md`、示例 `examples/`、XIR 示例 `xir-examples/` | 文法 v0.3 草案，模块 v0.2，类型 v0.1，并发 v0.1 草案，XIR v0.1（v0.2 草案） |
+| `spec/` | 语言规范：文法 `grammar.md`、模块与名字 `modules.md`、类型 `types.md`、并发 `concurrency.md`、网络 `net.md`、跨机器的接口 `remote.md`、源码格式 `format.md`、语言服务器 `lsp.md`、改自己的项目 `project.md`、中间表示 `xir.md`、诊断 `diagnostics.md`、示例 `examples/`、XIR 示例 `xir-examples/` | 文法 v0.3 草案，模块 v0.2，类型 v0.1，并发 v0.1 草案，XIR v0.1（v0.2 草案） |
 | `compiler/syntax/` | 前端：词法、布局检查、语法分析、AST | ✅ M1、G2 |
 | `compiler/fmt/` | 格式化器 `x fmt`（`spec/format.md`） | ✅ T1 |
 | `compiler/sema/` | 语义：读取 `x.pack` 与依赖（本地路径、按 `x.lock` 锁定的 git 依赖）、模块、`use`、名字解析、类型与效应检查（`spec/types.md`） | ✅ M2 完成 |
@@ -42,7 +42,7 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 | `editors/` | 编辑器插件：VS Code（`editors/vscode/`）；IntelliJ 系列待写 | 🔄 I1 |
 | `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离；宿主程序 `xhost`、测试宿主 `xtest`。在 Windows 和 Linux x86_64 上运行同一份 `.xs` | ✅ R1、R2、E1、P1 |
 | `tests/` | 测试规则、测试范围、测试员的用例目录 | 见 `tests/README.md` |
-| `std/` | 标准库（`spec/std.md`）：数学、文本、集合、时间、JSON、网络、测试、升级 | ✅ 第一批（T3）、`std.json`；`std.fs` 待写 |
+| `std/` | 标准库（`spec/std.md`）：数学、文本、集合、时间、JSON、网络、测试、升级、改自己的项目 | ✅ 第一批（T3）、`std.json`；`std.fs` 待写 |
 | `site/` | 官网 xloomai.com | 待写 |
 
 多个 agent 同时开发本仓库，**开工前先读 [AGENTS.md](AGENTS.md)**：里面规定了每个目录归谁、哪些操作不能做。
@@ -63,7 +63,7 @@ cargo run -p x -- build runtime/host/demo/counting.x --out build
 cargo run -p xhost -- build/counting.Counter.xs build/counting.Bumper.xs --call 2.bump=5 --call 1.get
 ```
 
-`x build` 先解析包的依赖（下载 git 依赖、写 `x.lock`；`--locked` 不改锁，`--offline` 不联网，`--update` 重新选版本），再检查、降级，把每根线编译成一个可织入的镜像 `.xs`。`x check`、`x lower`、`x cases` 不联网也不改锁：git 依赖只用 `x.lock` 里已经锁定、已经下载的版本。
+`x build` 先解析包的依赖（下载 git 依赖、写 `x.lock`；`--locked` 不改锁，`--offline` 不联网，`--update` 重新选版本；`--json` 时诊断和镜像每条一行 JSON），再检查、降级，把每根线编译成一个可织入的镜像 `.xs`。`x check`、`x lower`、`x cases` 不联网也不改锁：git 依赖只用 `x.lock` 里已经锁定、已经下载的版本。
 
 `x lower`、`x build` 默认产出 `xir 0.2`：会等待的代码编译成可以停下、交出执行权的状态机（spec/xir.md 12.6、第 13 节），`x build` 生成 ABI v6 镜像。`--xir 0.1` 产出旧版 `xir 0.1`（等待都是阻塞的），生成 ABI v5 镜像，用来复验旧镜像。
 

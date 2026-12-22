@@ -1,0 +1,5 @@
+pack ask_model @1.0.0
+/// 问大模型（net.md 3.1）：key 由宿主保管，程序只写用哪一个。
+
+allow net "api.example.com:443"
+allow key "model"
