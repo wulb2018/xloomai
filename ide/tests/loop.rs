@@ -11,7 +11,7 @@ use std::{
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::mpsc,
 };
 use xide::{
@@ -291,30 +291,7 @@ async fn answers(press: &[usize]) -> (Vec<String>, String) {
         .run_until(async move {
             let mut s = scene(None);
             s.to.send(Command::Submit("做一个发信的应用".into())).unwrap();
-            let (mut asked, mut said, mut press) = (Vec::new(), String::new(), press.iter());
-            loop {
-                let e = tokio::time::timeout(Duration::from_secs(60), s.heard.recv()).await;
-                match e.expect("没有动静了").unwrap() {
-                    Event::Say(text) if text == "好了。" => break,
-                    Event::Say(text) if text.contains("没有做完") => panic!("{text}"),
-                    Event::Say(text) => said = text,
-                    Event::Buttons(b) => {
-                        let ids: Vec<_> = b
-                            .iter()
-                            .filter_map(|(_, a)| match a {
-                                Action::Answer(id, n) => Some((*id, *n)),
-                                _ => None,
-                            })
-                            .collect();
-                        if let Some((id, _)) = ids.first() {
-                            asked.push(said.clone());
-                            let n = *press.next().unwrap_or_else(|| panic!("多问了：{said}"));
-                            s.to.send(Command::Answer(*id, n)).unwrap();
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            let asked = s.answer(press).await;
             s.close().await;
             asked
         })
@@ -382,6 +359,183 @@ fn openai(turn: &Turn, n: usize) -> String {
     out + "data: [DONE]\n\n"
 }
 
+/// 收一个请求，返回它的内容。
+async fn request(s: &mut TcpStream) -> Value {
+    let mut data = Vec::new();
+    loop {
+        let mut part = [0; 65536];
+        let got = s.read(&mut part).await.unwrap();
+        if got == 0 {
+            return Value::Null;
+        }
+        data.extend_from_slice(&part[..got]);
+        let Some(head) = data.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+        let text = String::from_utf8_lossy(&data[..head]).to_ascii_lowercase();
+        let length = text.split("content-length: ").nth(1).and_then(|l| l.lines().next());
+        let length: usize = length.map_or(0, |l| l.trim().parse().unwrap());
+        if data.len() >= head + 4 + length {
+            return serde_json::from_slice(&data[head + 4..]).unwrap_or_default();
+        }
+    }
+}
+
+/// 假的 MCP 服务，只有一个工具。
+async fn connector() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let asked = request(&mut s).await;
+            let result = match asked["method"].as_str() {
+                Some("initialize") => json!({
+                    "protocolVersion": asked["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "notes", "version": "1"},
+                }),
+                Some("tools/list") => json!({"tools": [{
+                    "name": "find_note", "description": "找一条笔记。",
+                    "inputSchema": {"type": "object", "properties": {"word": {"type": "string"}}},
+                }]}),
+                Some("tools/call") => {
+                    let word = asked["params"]["arguments"]["word"].as_str().unwrap();
+                    json!({"content": [{"type": "text", "text": format!("笔记里的{word}在第三页")}]})
+                }
+                _ => Value::Null,
+            };
+            let (head, body) = if result.is_null() {
+                ("202 Accepted", String::new())
+            } else {
+                ("200 OK", json!({"jsonrpc": "2.0", "id": asked["id"], "result": result}).to_string())
+            };
+            let head = format!(
+                "HTTP/1.1 {head}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all((head + &body).as_bytes()).await;
+        }
+    });
+    url
+}
+
+/// 只有一页、写着一行英文的 PDF。
+fn pdf(text: &str) -> Vec<u8> {
+    let page = format!("BT /F1 24 Tf 40 100 Td ({text}) Tj ET");
+    let parts = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{page}\nendstream", page.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    let (mut out, mut at) = (String::from("%PDF-1.4\n"), Vec::new());
+    for (n, part) in parts.iter().enumerate() {
+        at.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{part}\nendobj\n", n + 1));
+    }
+    let table = out.len();
+    out.push_str("xref\n0 6\n0000000000 65535 f \n");
+    out.extend(at.iter().map(|a| format!("{a:010} 00000 n \n")));
+    out.push_str(&format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n"));
+    out.into_bytes()
+}
+
+/// 命令行、外面的工具、查代码、PDF。
+fn reaching(connector: &str, paper: &Path) -> Vec<Turn> {
+    let command = |line: &str| ("command", json!({"command": line, "why": "试一试"}));
+    let hello = "Write-Output ('你' + '好'); (Get-Command x).Name";
+    vec![
+        (
+            "",
+            vec![
+                ("open_app", json!({"name": "note", "create": true})),
+                ("write_file", json!({"path": "x.pack", "content": "pack note @0.1.0\n"})),
+                ("write_file", json!({"path": "note.x", "content": NOTE})),
+            ],
+        ),
+        ("", vec![("find_code", json!({"action": "references", "path": "note.x", "line": 3, "name": "text"}))]),
+        ("", vec![command(hello), command(hello)]),
+        ("", vec![command("python a.py"), command("Remove-Item 没有.txt")]),
+        ("", vec![("connectors", json!({"action": "add", "name": "notes", "url": connector, "why": "找笔记"}))]),
+        (
+            "",
+            vec![
+                ("use_connector", json!({"name": "notes", "tool": "find_note", "args": {"word": "密码本"}, "why": "找笔记"})),
+                ("read_computer_file", json!({"path": paper})),
+                ("read_computer_file", json!({"path": paper, "pages": "1", "picture": true})),
+            ],
+        ),
+        ("好了。", vec![]),
+        ("好了。", vec![]),
+        ("好了。", vec![]),
+        // 放手以后不再问。放到后台的做完了，叫它接着做。
+        ("", vec![(
+            "command",
+            json!({"command": "Start-Sleep 2; Write-Output ('慢' + '慢来')", "why": "慢慢做", "wait_seconds": 0}),
+        )]),
+        ("先这样。", vec![]),
+        ("先这样。", vec![]),
+        ("先这样。", vec![]),
+        ("", vec![("command_output", json!({"id": 1}))]),
+        ("后台的做完了。", vec![]),
+        ("后台的做完了。", vec![]),
+        ("后台的做完了。", vec![]),
+    ]
+}
+
+async fn use_computer() {
+    let home = xide::settings::home();
+    std::fs::create_dir_all(&home).unwrap();
+    let paper = home.join("paper.pdf");
+    std::fs::write(&paper, pdf("Hello from page one")).unwrap();
+    let turns = reaching(&connector().await, &paper);
+    // 依次是：运行命令、删文件的命令、接工具、用工具。同样的命令第二次不问，python 直接拒绝。
+    let (url, seen) = model(Kind::Anthropic, turns).await;
+    model_is(Kind::Anthropic, url);
+    let page = tokio::task::LocalSet::new();
+    let asked = page
+        .run_until(async {
+            let mut s = scene(None);
+            s.to.send(Command::Files(vec![paper])).unwrap();
+            s.to.send(Command::Submit("试试各种本事".into())).unwrap();
+            let asked = s.answer(&[1, 1, 0, 0]).await;
+            s.to.send(Command::Submit("/接工具".into())).unwrap();
+            s.until(|e| matches!(e, Event::Say(t) if t.starts_with("notes　http://127.0.0.1"))).await;
+            s.to.send(Command::Submit("/放手".into())).unwrap();
+            s.to.send(Command::Submit("慢慢做一件事".into())).unwrap();
+            s.until(|e| is_say(e, "先这样。")).await;
+            let events = s.until(|e| is_say(e, "后台的做完了。")).await;
+            assert!(events.contains(&Event::Show), "{events:#?}");
+            s.close().await;
+            asked
+        })
+        .await;
+    assert_eq!(asked.len(), 4, "{asked:#?}");
+    assert!(asked[0].contains("用来试一试") && asked[0].contains("Write-Output"), "{}", asked[0]);
+    assert!(asked[1].contains("注意：") && asked[1].contains("删"), "{}", asked[1]);
+    assert!(asked[2].contains("“notes”") && asked[2].contains("127.0.0.1"), "{}", asked[2]);
+    assert!(asked[3].contains("find_note") && asked[3].contains("密码本"), "{}", asked[3]);
+    let seen = seen.lock().unwrap();
+    let all = seen.last().unwrap()["messages"].to_string();
+    for part in [
+        "note.x:8 set text",
+        "你好\\nx.exe",
+        "不能运行 python",
+        "用户不让运行",
+        "接上了，它有这些工具",
+        "找一条笔记。",
+        "笔记里的密码本在第三页",
+        "Hello from page one",
+        "第 1 页",
+        "还在运行，编号 1",
+        "后台的命令 1 做完了，退出码 0",
+        "慢慢来",
+    ] {
+        assert!(all.contains(part), "{part}：{all}");
+    }
+    assert_eq!(all.matches("你好").count(), 2, "同样的命令第二次直接运行：{all}");
+}
+
 /// 按剧本回答，记下收到的请求。
 async fn model(kind: Kind, turns: Vec<Turn>) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -393,20 +547,7 @@ async fn model(kind: Kind, turns: Vec<Turn>) -> (String, Arc<Mutex<Vec<Value>>>)
         let over = ("没有做完，剧本完了", vec![]);
         for (n, turn) in turns.iter().chain(std::iter::repeat(&over)).enumerate() {
             let (mut s, _) = listener.accept().await.unwrap();
-            let mut data = Vec::new();
-            let body = loop {
-                let mut part = [0; 65536];
-                let got = s.read(&mut part).await.unwrap();
-                data.extend_from_slice(&part[..got]);
-                let Some(head) = data.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
-                let text = String::from_utf8_lossy(&data[..head]).to_ascii_lowercase();
-                let length = text.split("content-length: ").nth(1).unwrap();
-                let length: usize = length.lines().next().unwrap().trim().parse().unwrap();
-                if data.len() >= head + 4 + length {
-                    break data[head + 4..].to_vec();
-                }
-            };
-            let body: Value = serde_json::from_slice(&body).unwrap();
+            let body = request(&mut s).await;
             if n >= turns.len() {
                 let all = body["messages"].as_array().unwrap();
                 println!("{:#?}", &all[all.len().saturating_sub(4)..]);
@@ -462,6 +603,31 @@ impl Scene {
             assert!(!gave_up, "{events:#?}");
             if done {
                 return events;
+            }
+        }
+    }
+
+    /// 听到“好了。”为止，依次按这些按钮。返回问过的话。
+    async fn answer(&mut self, press: &[usize]) -> Vec<String> {
+        let (mut asked, mut said, mut press) = (Vec::new(), String::new(), press.iter());
+        loop {
+            let e = tokio::time::timeout(Duration::from_secs(60), self.heard.recv()).await;
+            match e.expect("没有动静了").unwrap() {
+                Event::Say(text) if text == "好了。" => return asked,
+                Event::Say(text) if text.contains("没有做完") => panic!("{text}"),
+                Event::Say(text) => said = text,
+                Event::Buttons(b) => {
+                    let id = b.iter().find_map(|(_, a)| match a {
+                        Action::Answer(id, _) => Some(*id),
+                        _ => None,
+                    });
+                    if let Some(id) = id {
+                        asked.push(said.clone());
+                        let n = *press.next().unwrap_or_else(|| panic!("多问了：{said}"));
+                        self.to.send(Command::Answer(id, n)).unwrap();
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -615,6 +781,8 @@ async fn makes_an_app() {
 
     home("abilities");
     use_abilities().await;
+    home("computer");
+    use_computer().await;
 
     // 这一段最后做：扮演应用以后，工具就换成应用自己带的那一份了。
     home("openai");

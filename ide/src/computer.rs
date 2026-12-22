@@ -166,6 +166,8 @@ pub fn list(dir: &Path) -> Result<String, String> {
 pub enum Content {
     Text(String),
     Picture(Vec<u8>),
+    /// 用 [`pdf_text`] 和 [`pdf_pictures`] 看。
+    Pdf,
 }
 
 pub fn read(path: &Path) -> Result<Content, String> {
@@ -178,6 +180,9 @@ pub fn read(path: &Path) -> Result<Content, String> {
         }
         return fs::read(path).map(Content::Picture).map_err(failed);
     }
+    if kind == "pdf" {
+        return Ok(Content::Pdf);
+    }
     if len > MAX_TEXT {
         return Err(format!("{} 太大（{len} 字节），用 search_folder 找要的那几行", path.display()));
     }
@@ -185,6 +190,48 @@ pub fn read(path: &Path) -> Result<Content, String> {
     String::from_utf8(data)
         .map(Content::Text)
         .map_err(|_| format!("{} 不是 UTF-8 的文字文件", path.display()))
+}
+
+/// 一次最多给大模型看这么多字，剩下的页下次再要。
+const PDF_TEXT: usize = 30_000;
+const PDF_PICTURES: usize = 5;
+
+/// `3` 或者 `3-8`，从 1 开始。没写就从头。
+fn page_range(pages: Option<&str>, count: usize) -> Result<std::ops::RangeInclusive<usize>, String> {
+    let Some(pages) = pages else { return Ok(1..=count) };
+    let (from, to) = pages.split_once('-').unwrap_or((pages, pages));
+    match (from.trim().parse(), to.trim().parse::<usize>()) {
+        (Ok(from), Ok(to)) if 1 <= from && from <= to && from <= count => Ok(from..=to.min(count)),
+        _ => Err(format!("pages 写成 `3` 或者 `3-8`，这个文件有 {count} 页")),
+    }
+}
+
+/// PDF 里几页的文字。
+pub fn pdf_text(path: &Path, pages: Option<&str>) -> Result<String, String> {
+    let all = x_pdf::text(path)?;
+    let range = page_range(pages, all.len())?;
+    let (last, mut out, mut size) = (*range.end(), format!("一共 {} 页。\n", all.len()), 0);
+    for n in range {
+        let text = all[n - 1].trim();
+        size += text.chars().count();
+        // 至少给一页，再长也给。
+        if size > PDF_TEXT && out.contains("\n# 第") {
+            out.push_str(&format!("\n（太长，没有放第 {n} 到 {last} 页，要看就写 pages）"));
+            break;
+        }
+        let text = if text.is_empty() { "（没有文字，可能是扫描的图，用 picture 看）" } else { text };
+        out.push_str(&format!("\n# 第 {n} 页\n{text}\n"));
+    }
+    Ok(out)
+}
+
+/// PDF 里几页的样子：第几页，图。
+pub fn pdf_pictures(path: &Path, pages: Option<&str>) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    let range = page_range(pages, x_pdf::pages(path)? as usize)?;
+    if range.clone().count() > PDF_PICTURES {
+        return Err(format!("一次最多看 {PDF_PICTURES} 页的图，在 pages 里写是哪几页"));
+    }
+    range.map(|n| Ok((n, x_pdf::draw(path, n as u32, 1200)?))).collect()
 }
 
 /// 在文件夹里找一段文字，返回文件、行号和那一行。
@@ -378,6 +425,16 @@ mod tests {
         assert!(!g.allows(Path::new("D:\\a\\c.txt"), true));
         assert!(!g.allows(Path::new("D:\\ab\\c.txt"), false));
         assert!(g.allows(Path::new("D:\\b\\c.txt"), true));
+    }
+
+    #[test]
+    fn pages() {
+        assert_eq!(page_range(None, 9), Ok(1..=9));
+        assert_eq!(page_range(Some("3"), 9), Ok(3..=3));
+        assert_eq!(page_range(Some("3 - 20"), 9), Ok(3..=9));
+        for bad in ["0", "5-3", "10", "a", "-2"] {
+            assert!(page_range(Some(bad), 9).is_err(), "{bad}");
+        }
     }
 
     #[test]

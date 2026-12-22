@@ -1,14 +1,19 @@
 //! 不用问用户的那些工具，智能体自己和帮手共用。
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use serde_json::Value;
+use x_code::Code;
 
 use super::{shows_only, tools::*};
 use crate::{
     apps::App,
     computer::{self, Content, Grants},
     model::Input,
+    process,
     screen::Pages,
     skills, web,
 };
@@ -21,6 +26,32 @@ pub(super) struct Hands {
     pub given: Vec<PathBuf>,
     /// 用户说过放手做，不用一处一处问。
     pub free: bool,
+    pub code: Codes,
+}
+
+/// 正在做的应用的语言服务器，第一次用到时才启动，换了应用就换一个。
+#[derive(Clone, Default)]
+pub(super) struct Codes(Arc<Mutex<Option<(PathBuf, Arc<Code>)>>>);
+
+impl Codes {
+    fn of(&self, app: &App) -> Result<Arc<Code>, String> {
+        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match &*now {
+            Some((root, code)) if root == app.root() => Ok(code.clone()),
+            _ => {
+                let code = Arc::new(Code::start(&process::tool("x"), app.root())?);
+                *now = Some((app.root().into(), code.clone()));
+                Ok(code)
+            }
+        }
+    }
+}
+
+/// 在别的线程里做一件要等的事。
+async fn away<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| format!("做的时候出错：{e}"))?
 }
 
 /// 工具的结果：文字，可能还有图。
@@ -76,6 +107,25 @@ impl Hands {
             }
             "read_file" => app()?.read(&parse::<PathOnly>(input)?.path)?,
             "search_files" => app()?.search(&parse::<Search>(input)?.text)?,
+            "find_code" => {
+                let i = parse::<FindCode>(input)?;
+                let (codes, app) = (self.code.clone(), app()?.clone());
+                away(move || {
+                    let code = codes.of(&app)?;
+                    let (line, name) = match (i.line, i.name) {
+                        _ if i.action == "outline" => return code.outline(&i.path),
+                        (Some(line), Some(name)) => (line, name),
+                        _ => return Err("要写 line 和 name".into()),
+                    };
+                    match i.action.as_str() {
+                        "definition" => code.definition(&i.path, line, &name),
+                        "references" => code.references(&i.path, line, &name),
+                        "about" => code.about(&i.path, line, &name),
+                        other => Err(format!("没有 {other}，只有 definition、references、about、outline")),
+                    }
+                })
+                .await?
+            }
             "write_file" => {
                 let i = parse::<WriteFile>(input)?;
                 shows_only(&i.path, &i.content)?;
@@ -107,9 +157,21 @@ impl Hands {
             "read_web" => web::read(&self.pages, &parse::<Url>(input)?.url).await?,
             "list_folder" => computer::list(&self.see(&parse::<PathOnly>(input)?.path)?)?,
             "read_computer_file" => {
-                let path = self.see(&parse::<PathOnly>(input)?.path)?;
+                let i = parse::<ReadComputerFile>(input)?;
+                let path = self.see(&i.path)?;
                 match computer::read(&path)? {
                     Content::Text(text) => text,
+                    Content::Pdf if i.picture => {
+                        let about = path.display().to_string();
+                        let all = away(move || computer::pdf_pictures(&path, i.pages.as_deref())).await?;
+                        let picture =
+                            |(n, data)| Input::Picture { about: format!("{about} 第 {n} 页"), data };
+                        return Ok(Seen {
+                            text: "图在后面。".into(),
+                            pictures: all.into_iter().map(picture).collect(),
+                        });
+                    }
+                    Content::Pdf => away(move || computer::pdf_text(&path, i.pages.as_deref())).await?,
                     Content::Picture(data) => {
                         let picture = Input::Picture { about: path.display().to_string(), data };
                         return Ok(Seen { text: "图在后面。".into(), pictures: vec![picture] });
@@ -119,8 +181,7 @@ impl Hands {
             "search_folder" => {
                 let i = parse::<SearchFolder>(input)?;
                 let path = self.see(&i.path)?;
-                let work = tokio::task::spawn_blocking(move || computer::search(&path, &i.text));
-                work.await.map_err(|e| format!("找的时候出错：{e}"))??
+                away(move || computer::search(&path, &i.text)).await?
             }
             other => return Err(format!("没有名叫 {other} 的工具")),
         };

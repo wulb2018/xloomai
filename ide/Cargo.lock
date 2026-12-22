@@ -1643,6 +1643,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "x_code"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "x_keys"
 version = "0.1.0"
 dependencies = [
@@ -1668,6 +1675,13 @@ name = "x_mic"
 version = "0.1.0"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "x_pdf"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]
@@ -1702,9 +1716,11 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-sys 0.61.2",
+ "x_code",
  "x_keys",
  "x_mcp",
  "x_mic",
+ "x_pdf",
  "x_shell",
 ]
 

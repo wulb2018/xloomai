@@ -15,8 +15,8 @@ pub(super) const MANUALS: [(&str, &str); 6] = [
 ];
 
 /// 只看不改的工具，帮手都能用。
-pub(super) const READS: [&str; 10] = [
-    "list_files", "read_file", "search_files", "read_manual", "use_skill", "search_web", "read_web",
+pub(super) const READS: [&str; 11] = [
+    "list_files", "read_file", "search_files", "find_code", "read_manual", "use_skill", "search_web", "read_web",
     "list_folder", "read_computer_file", "search_folder",
 ];
 
@@ -81,6 +81,17 @@ inputs! {
     Words { words: String }
     Url { url: String }
     SearchFolder { path: String, text: String }
+    ReadComputerFile {
+        path: String,
+        #[serde(default)] pages: Option<String>,
+        #[serde(default)] picture: bool,
+    }
+    FindCode {
+        action: String,
+        path: String,
+        #[serde(default)] line: Option<u32>,
+        #[serde(default)] name: Option<String>,
+    }
     ChangeFile {
         action: String,
         path: String,
@@ -196,6 +207,20 @@ pub(super) fn tools() -> Vec<Tool> {
             "search_files",
             "在应用的所有源文件里找一段文字，返回文件、行号和那一行。",
             object(json!({"text": text("要找的文字，一字不差")}), &["text"]),
+        ),
+        tool(
+            "find_code",
+            "按 X 代码的意思找：definition 名字在哪里定义，references 哪些地方用到它，about 它的类型和说明，\
+             outline 一个文件里有哪些声明。改名字、改参数以前先看 references，比 search_files 准。",
+            object(
+                json!({
+                    "action": {"type": "string", "enum": ["definition", "references", "about", "outline"]},
+                    "path": text("用到这个名字的 .x 文件，例如 ledger.x"),
+                    "line": {"type": "integer", "description": "名字在第几行，差几行也找得到。outline 不用写"},
+                    "name": text("名字，例如 add 或者 store.add。outline 不用写"),
+                }),
+                &["action", "path"],
+            ),
         ),
         tool(
             "write_file",
@@ -369,8 +394,18 @@ pub(super) fn tools() -> Vec<Tool> {
         ),
         tool(
             "read_computer_file",
-            "读用户电脑上的一个文字文件，或者看一张图片。",
-            object(json!({"path": full()}), &["path"]),
+            "读用户电脑上的一个文字文件或者 PDF，或者看一张图片。",
+            object(
+                json!({
+                    "path": full(),
+                    "pages": text("PDF 的哪几页，例如 3 或者 3-8，不写就从头"),
+                    "picture": {
+                        "type": "boolean",
+                        "description": "PDF 要看版面、图表，或者那一页没有文字时写 true，把那几页画成图，一次最多 5 页",
+                    },
+                }),
+                &["path"],
+            ),
         ),
         tool(
             "search_folder",

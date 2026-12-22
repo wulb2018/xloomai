@@ -45,7 +45,7 @@ use crate::{
     ui::{Action, Command, Event, Mode},
 };
 use connect::Servers;
-use hands::{file_list, Hands, WRITES};
+use hands::{file_list, Codes, Hands, WRITES};
 use progress::Progress;
 use shell::Jobs;
 use talk::Answer;
@@ -118,6 +118,8 @@ pub struct Agent {
     planning: bool,
     /// 用户说过放手做：这次对话里不一件件问，有危险的照样问。
     free: bool,
+    /// 帮手也一起用。
+    code: Codes,
     jobs: Jobs,
     servers: Servers,
     /// 用户附上的，不用再问能不能看。
@@ -163,6 +165,7 @@ impl Agent {
             aside: Vec::new(),
             planning: false,
             free: false,
+            code: Codes::default(),
             jobs: Jobs::default(),
             servers: Servers::default(),
             given: Vec::new(),
@@ -199,6 +202,7 @@ impl Agent {
             pages: self.pages.clone(),
             given: self.given.clone(),
             free: self.free,
+            code: self.code.clone(),
         }
     }
 
@@ -1203,7 +1207,7 @@ mod tests {
             }
         }
         let names: Vec<_> = tools().iter().map(|t| t.name).collect();
-        for name in ["open_app", "propose_plan", "call_tool", "deliver", "helpers", "save_skill", "schedule"] {
+        for name in ["open_app", "propose_plan", "call_tool", "deliver", "helpers", "save_skill", "schedule", "command", "connectors", "use_connector", "find_code"] {
             assert!(names.contains(&name) && prompt.contains(&format!("`{name}`")), "{name}");
         }
     }
