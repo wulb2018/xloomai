@@ -415,7 +415,9 @@ impl Line {
         tool: &str,
         args: Value,
     ) -> Result<(Option<u64>, Value), String> {
-        let what = json!({"op": "call", "strand": strand, "tool": tool, "args": args});
+        // 到时间由宿主取消并撤销，免得死循环一直转。试运行时早些停，大模型好去改。
+        let limit = if self.space().trial { 120 } else { 290 };
+        let what = json!({"op": "call", "strand": strand, "tool": tool, "args": args, "limit_ms": limit * 1000});
         let mut v = self.ask(what, Duration::from_secs(300)).await?;
         Ok((v["draft"].as_u64(), v["ok"].take()))
     }
