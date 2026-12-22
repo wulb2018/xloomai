@@ -11,6 +11,8 @@ use zeroize::Zeroizing;
 
 /// 平常用的那一组。测试用别的组，不碰用户自己的 key。
 pub const DEFAULT: &str = "xloom";
+/// 回答里出现 key 时要遮住。太短的会碰巧和别的文字相同，所以不收。
+pub const MIN_KEY: usize = 8;
 /// 凭据管理器一条最多 2560 字节，按 UTF-16 存，两个系统用同样的上限。
 pub const MAX_KEY: usize = 1280;
 
@@ -51,20 +53,19 @@ impl Keys {
     /// 存一个 key，已有同名的就换掉。返回原来有没有。
     pub fn set(&self, name: &str, to: &str, key: &Secret) -> Result<bool, String> {
         let to = check(name, to)?;
-        let text = key.expose();
-        if text.is_empty() || text.len() > MAX_KEY {
-            return Err(format!("key 的长度应为 1 到 {MAX_KEY} 个字符"));
-        }
-        // 只能放在请求头里，所以只收头部允许的字符。常见的原因是多复制了空格或换行。
-        if !text.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("key 里有空格、换行或中文，请检查是不是多复制了内容".into());
-        }
-        self.0.set(name, &to, text)
+        content(key.expose())?;
+        self.0.set(name, &to, key.expose())
     }
     /// 每次用的时候再读，换了 key 马上生效。
     pub fn get(&self, name: &str) -> Result<Option<(Secret, String)>, String> {
         check_name(name).map_err(|e| format!("key 的名字有误，{e}"))?;
-        self.0.get(name)
+        let Some((key, to)) = self.0.get(name)? else {
+            return Ok(None);
+        };
+        // 内容和地址可能是在系统的界面里手工改的，所以再检查一遍。
+        let to = content(key.expose()).and_then(|_| address(&to));
+        let to = to.map_err(|e| format!("存着的 {name} 不能用：{e}"))?;
+        Ok(Some((key, to)))
     }
     pub fn list(&self) -> Result<Vec<Entry>, String> {
         let mut all = self.0.list()?;
@@ -76,6 +77,17 @@ impl Keys {
         check_name(name).map_err(|e| format!("key 的名字有误，{e}"))?;
         self.0.remove(name)
     }
+}
+
+fn content(key: &str) -> Result<(), String> {
+    if !(MIN_KEY..=MAX_KEY).contains(&key.len()) {
+        return Err(format!("key 的长度应为 {MIN_KEY} 到 {MAX_KEY} 个字符"));
+    }
+    // 只能放在请求头里，所以只收头部允许的字符。常见的原因是多复制了空格或换行。
+    if !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("key 里有空格、换行或中文，请检查是不是多复制了内容".into());
+    }
+    Ok(())
 }
 
 /// 检查名字和地址，返回补上端口的地址。让人输入 key 以前先调用，免得白输一遍。

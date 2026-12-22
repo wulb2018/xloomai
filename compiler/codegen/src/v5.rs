@@ -70,6 +70,13 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
                 ..Row::default()
             });
         }
+        for key in &s.keys {
+            rows.push(Row {
+                kind: v6::KEY,
+                key: key.name.clone(),
+                ..Row::default()
+            });
+        }
         for listener in &s.listens {
             rows.push(Row {
                 kind: v6::LISTEN,

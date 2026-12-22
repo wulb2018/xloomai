@@ -22,6 +22,8 @@ pub struct ImageInfo {
     pub tools: BTreeMap<String, String>,
     /// 由根包授予调用方的网络范围，空集不授予任何主机。
     pub nets: Vec<String>,
+    /// 要用的、由宿主保管的 key 的名字。
+    pub keys: Vec<String>,
     /// 监听地址到 std.net.Handler@1 的 give 键。
     pub listens: BTreeMap<String, String>,
     pub sources: BTreeMap<String, String>,
@@ -192,7 +194,7 @@ impl Images {
                     test_header = Some(value);
                 }
                 v6::TEST_ENTRY if version == v6::VERSION => tests.push((key, r.entry)),
-                v6::NET | v6::LISTEN if version == v6::VERSION => {
+                v6::NET | v6::KEY | v6::LISTEN if version == v6::VERSION => {
                     if r.flags != 0 || r.a != 0 || r.b != 0 || r.entry != 0 || r.apply != 0 {
                         return Err("网络声明含非零保留字段".into());
                     }
@@ -202,6 +204,19 @@ impl Images {
                             return Err("net 声明不接受目标键".into());
                         }
                         m.info.nets.push(key);
+                    } else if r.kind == v6::KEY {
+                        x_xir::check_key_name(&key)
+                            .map_err(|e| format!("镜像里 key 的声明有误，{e}"))?;
+                        if !value.is_empty() || m.info.keys.contains(&key) {
+                            return Err(format!("key {key} 的声明重复或含目标键").into());
+                        }
+                        let http = |n: &Need| n.iface.name == x_xir::NET_HTTP && n.iface.major == 1;
+                        if !h.needs.iter().any(http) {
+                            return Err(
+                                format!("声明了 key {key}，但没有需要 std.net.Http@1").into()
+                            );
+                        }
+                        m.info.keys.push(key);
                     } else {
                         x_xir::check_listen_addr(&key)?;
                         if !h.gives.iter().any(|g| {

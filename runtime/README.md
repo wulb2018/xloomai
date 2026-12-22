@@ -209,7 +209,9 @@ target/debug/xhost --allow-reweave target/upgrade/next target/upgrade/next/upgra
 
 ## I2 由宿主保管的 key
 
-应用要用大模型的 key，但不能看到内容。方案见 [host-keys.md](../../design/host-keys.md)。**现在完成的是存取**，发请求时由宿主填进去的部分还没做，等 XIR 的 `key` 行。
+应用要用大模型的 key，但不能看到内容。X 里的写法见 [net.md](../spec/net.md) 3.1，为什么这样定见 [方案](../../design/host-keys.md)。例子是 [ask_model](../spec/examples/ask_model/main.x)。
+
+### 存取
 
 ```powershell
 xhost key set model --to api.example.com
@@ -221,9 +223,25 @@ xhost key remove model
 - 每个 key 绑定一个确定的地址，不能用 `*`，没写端口时是 443。
 - **Windows** 存进凭据管理器的“普通凭据”，条目名是 `xloom/model`，用户名一栏是绑定的地址。只留在这台电脑上，不随账户漫游。在系统界面里手工改也可以。
 - **Linux** 存进 `~/.config/xloom/keys`（设置了 `XDG_CONFIG_HOME` 时用它），不加密。文件要是 600，目录不能让别人写，主人要是当前用户，不是符号链接，否则拒绝使用。
-- 内容只收可见的 ASCII 字符，最长 1280 个。
+- 内容只收可见的 ASCII 字符，8 到 1280 个。太短的会碰巧和回答里别的文字相同，没法遮住，所以不收。手工改过的内容和地址，用的时候会再检查一遍。
 - 嵌入式宿主用 `x_keys::Keys`。读出来的 `Secret` 打印时显示 `***`，丢弃时清零。
 - 测试用 `--group 别的组名` 或 `Keys::open("别的组名")`，不要动默认的 `xloom` 组，那里可能有用户真正的 key。
+
+### 发请求时填进去
+
+```powershell
+xhost --allow-net api.example.com:443 --allow-key ask_model.Model=model ask_model.Model.xs --call-json '1.ask={"text":"你好"}'
+```
+
+- **放行。** `xhost --allow-key 线全名=名字`，嵌入式宿主用 `Runtime::allow_key`。默认一个也没有。从别的组读时加 `--key-group 组名`，嵌入式宿主用 `Runtime::use_keys`。
+- **发送以前检查**：镜像声明了这个 key，宿主放行了，请求是 `https`，已经存了，请求的主机和端口就是 key 绑定的那个。有一条不满足就不发，应用得到 `NetErr.denied("key 名字")`。原因只在 `Event::KeyRefused` 里，给宿主看。联网本身仍要 `--allow-net` 放行，先查它。
+- 主机按请求里写的文本比较，不查域名指向哪里，`localhost` 和 `127.0.0.1` 算两个地址。
+- 每次请求现读，不缓存，换掉或删掉 key 马上生效。
+- 重定向到同一个协议、主机、端口时带着 key，到别处时不带。
+- 回答的头部、正文，和错误里的地址，原样出现 key 时换成同样长度的星号。压缩过的、改了写法的（例如 Base64）认不出来。
+- 占位符写坏了返回 `NetErr.bad_url`。宿主不许设的头部（例如 `Host`）照旧忽略，里面的占位符也不处理。
+- **镜像里**每个名字一行，表项 KEY（15），key 是名字，加载时重新检查，可以从 `Runtime::image_info` 的 `keys` 读到。旧宿主不认识这一项，会拒绝整个镜像。
+- **主控线换别的线时**，新版本多声明了 key 算权限变多，写成“使用 key 名字”。
 
 ## I2 主控线替换别的线
 
@@ -234,7 +252,7 @@ xhost --allow-manage app.Main.worker=新镜像目录 旧/app.Worker.xs 旧/app.M
 ```
 
 - **放行。** `xhost --allow-manage 线全名.键=目录`，嵌入式宿主在织入前调用 `Runtime::allow_manage`。三样都要对上：哪根主控线、它的哪个依赖、新镜像在哪个目录。默认一条也没有。路径规则和换掉自己相同，新镜像里的线必须和旧的同名。
-- **权限变多要人同意。** 宿主比较新旧镜像的声明：联网地址、监听地址、共享内存和其中写的字段、新增的依赖。变多时交给 `Runtime::approve_with` 设置的回调，得到一个 `Approval`，可以先留着，等人看过再 `approve` 或 `reject`，丢掉算不同意。没有设置回调时一律拒绝。xhost 把多要的权限写到标准错误，然后看命令行里紧跟着的是不是 `--approve 序号`。同意也不会超过 `--allow-net` 的范围。工具说明里新增的 `pay`、`fire` 只显示，不作为依据。
+- **权限变多要人同意。** 宿主比较新旧镜像的声明：联网地址、要用的 key、监听地址、共享内存和其中写的字段、新增的依赖。变多时交给 `Runtime::approve_with` 设置的回调，得到一个 `Approval`，可以先留着，等人看过再 `approve` 或 `reject`，丢掉算不同意。没有设置回调时一律拒绝。xhost 把多要的权限写到标准错误，然后看命令行里紧跟着的是不是 `--approve 序号`。同意也不会超过 `--allow-net`、`--allow-key` 的范围。工具说明里新增的 `pay`、`fire` 只显示，不作为依据。
 - **时限。** 新版本 30 秒没有激活就退回，用 `Runtime::set_replace_timeout` 改。等人同意、等 HTTP 请求和远程调用做完的时间不算。
 - **干活的线正在执行的调用。** 和别的换线一样（xir.md 6.3）：HTTP 请求和远程调用先做完，其余的在下一个等待点被取消，调用方得到“调用已取消”。
 - **什么时候算换好。** 新版本的织入体做完、条件块也做完。条件块可能一直等下去，所以织入体做完 1 秒以后不再等它。这一条对所有换线都适用。

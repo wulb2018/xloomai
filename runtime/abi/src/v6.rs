@@ -16,6 +16,8 @@ pub const LISTEN: u32 = 12;
 /// 测试单元的完整声明（不含函数体）及按序号排列的测试入口。
 pub const TEST_UNIT: u32 = 13;
 pub const TEST_ENTRY: u32 = 14;
+/// key 为调用方要用的、由宿主保管的 key 的名字。
+pub const KEY: u32 = 15;
 pub const ENTRY: u32 = 1;
 pub const BRANCH: u32 = 2;
 pub const THUNK: u32 = 3;

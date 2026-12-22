@@ -128,6 +128,13 @@ pub enum Event {
         name: String,
         msg: String,
     },
+    /// 请求要用的 key 不能用，请求没有发出。应用只知道是哪个 key，原因只在这里。
+    KeyRefused {
+        id: StrandId,
+        name: String,
+        key: String,
+        reason: String,
+    },
     /// 线代码出故障（panic / 硬件异常）。`name` 是出错指令所在的线。
     Fault {
         id: StrandId,
@@ -230,6 +237,7 @@ unsafe impl Send for Strand {}
 
 struct Inner {
     net_allow: Vec<String>,
+    keys: v5::net::Policy,
     /// 线可以从这些目录换掉自己，都已解析成真实路径。
     reweave_from: Vec<PathBuf>,
     manage: manage::Manager,
@@ -732,6 +740,7 @@ impl Runtime {
                     inner: inner.clone(),
                 }),
                 net_allow: Vec::new(),
+                keys: Default::default(),
                 reweave_from: Vec::new(),
                 manage: Default::default(),
                 versions: None,

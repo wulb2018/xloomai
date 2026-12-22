@@ -2,8 +2,10 @@
 use super::*;
 use reqwest::{header, Method, Url};
 mod gateway;
+mod secret;
 mod wire;
 pub(in crate::runtime) use gateway::Gateway;
+pub(in crate::runtime) use secret::Policy;
 type Headers = Vec<(String, String)>;
 const HTTP: &str = "std.net.Http";
 const LIMIT: usize = 16 << 20;
@@ -30,6 +32,11 @@ struct Response {
 enum Failure {
     Denied(String),
     Bad(String),
+    /// 原因给宿主看，应用只得到名字。
+    Key {
+        name: String,
+        reason: String,
+    },
     Dns,
     Refused,
     Tls,
@@ -105,11 +112,25 @@ impl Call<'_> {
             return Err("无效的 Http 调用".into());
         }
         let req = wire::request(member, args)?;
-        let policy = self.vm.st().net_allow.clone();
-        let allowed = &self.vm.spec.info.nets;
-        let Some(res) = self.stop.until(fetch(req, member, allowed, &policy)).await else {
+        let info = &self.vm.spec.info;
+        let (strand, policy, keys) = {
+            let st = self.vm.st();
+            let strand = st.name(self.vm.id);
+            let keys = st.keys.access(&strand, &info.keys);
+            (strand, st.net_allow.clone(), keys)
+        };
+        let call = fetch(req, member, &info.nets, &policy, &keys);
+        let Some(res) = self.stop.until(call).await else {
             return Ok(1);
         };
+        if let Err(Failure::Key { name: key, reason }) = &res {
+            self.vm.st().events.push(Event::KeyRefused {
+                id: self.vm.id,
+                name: strand,
+                key: key.clone(),
+                reason: reason.clone(),
+            });
+        }
         wire::result(&self.temp, ret, res)?;
         Ok(0)
     }
@@ -262,10 +283,11 @@ fn valid_header(name: &str) -> bool {
 }
 // 让 X 调度器持有 Future。取消时直接丢弃等待，网络线程不持有调用帧。
 async fn fetch(
-    req: Request,
+    mut req: Request,
     member: usize,
     manifest: &[String],
     policy: &[String],
+    keys: &secret::Access<'_>,
 ) -> Result<Response, Failure> {
     if member == 1 && !matches!(req.method, Method::GET | Method::HEAD) {
         return Err(Failure::NotRead);
@@ -281,19 +303,27 @@ async fn fetch(
     if req.timeout.is_zero() {
         return Err(Failure::Timeout);
     }
+    let filled = keys.fill(std::mem::take(&mut req.headers), &url, &host)?;
+    let (headers, secrets) = (filled.headers, filled.secrets);
     let mut work = std::pin::pin!(async {
-        tokio::time::timeout(req.timeout, send(req, url, host, member, manifest, policy))
-            .await
-            .map_err(|_| Failure::Timeout)?
+        tokio::time::timeout(
+            req.timeout,
+            send(req, headers, url, host, member, manifest, policy),
+        )
+        .await
+        .map_err(|_| Failure::Timeout)?
     });
-    std::future::poll_fn(|cx| {
+    let mut res = std::future::poll_fn(|cx| {
         let _entered = io().enter();
         std::future::Future::poll(work.as_mut(), cx)
     })
-    .await
+    .await;
+    secret::mask(&mut res, &secrets);
+    res
 }
 async fn send(
     mut req: Request,
+    mut headers: Vec<(String, header::HeaderValue)>,
     mut url: Url,
     mut host: String,
     member: usize,
@@ -309,10 +339,8 @@ async fn send(
         .map_err(failure)?;
     for hop in 0..=5 {
         let mut b = client.request(req.method.clone(), url.clone());
-        for (name, value) in &req.headers {
-            if valid_header(name) {
-                b = b.header(name, value)
-            }
+        for (name, value) in &headers {
+            b = b.header(name, value)
         }
         let mut r = b.body(req.body.clone()).send().await.map_err(failure)?;
         let status = r.status().as_u16();
@@ -324,7 +352,7 @@ async fn send(
                 let next = url.join(raw).map_err(|e| Failure::Bad(e.to_string()))?;
                 host = check(&next, raw, Some((&url, &host)), manifest, policy)?;
                 if next.origin() != url.origin() {
-                    req.headers.clear();
+                    headers.clear();
                     req.body.clear()
                 }
                 url = next;
@@ -334,7 +362,7 @@ async fn send(
         if r.content_length().is_some_and(|n| n > LIMIT as u64) {
             return Err(Failure::Large);
         }
-        let headers = r
+        let list = r
             .headers()
             .iter()
             .map(|(k, v)| {
@@ -353,7 +381,7 @@ async fn send(
         }
         return Ok(Response {
             status,
-            headers,
+            headers: list,
             body,
         });
     }

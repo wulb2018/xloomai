@@ -1,0 +1,160 @@
+//! 由宿主保管的 key（net.md 3.1）。请求头里的占位符到发送时才换成内容，回答里原样出现的换成星号。
+use super::*;
+use header::HeaderValue;
+use x_keys::{Keys, Secret};
+use x_xir::check_key_name;
+
+/// 占位符是 `\u{1}名字\u{1}`。HTTP 不允许头部里有这个字符，所以不会和正常的内容混淆。
+const MARK: char = '\u{1}';
+
+#[derive(Default)]
+pub(in crate::runtime) struct Policy {
+    store: Option<Arc<Keys>>,
+    /// 线的全名和 key 的名字。
+    grants: Vec<(String, String)>,
+}
+
+/// 一次请求能用的 key。
+pub(super) struct Access<'a> {
+    store: Option<Arc<Keys>>,
+    declared: &'a [String],
+    granted: Vec<String>,
+}
+
+/// 要发送的头部，和其中填进去的 key。
+pub(super) struct Filled {
+    pub headers: Vec<(String, HeaderValue)>,
+    pub secrets: Vec<Secret>,
+}
+
+impl Runtime {
+    /// 放行：全名是 `strand` 的线可以用名叫 `key` 的 key，镜像自己也要声明。默认不放行，可以多次调用。
+    pub fn allow_key(&mut self, strand: &str, key: &str) -> Result<(), String> {
+        if strand.is_empty() {
+            return Err("放行 key 要写明线的全名".into());
+        }
+        check_key_name(key).map_err(|e| format!("key 的名字有误，{e}"))?;
+        if self.clock.is_virtual() {
+            return Err("offline：测试运行时不能使用 key".into());
+        }
+        self.st().keys.grants.push((strand.into(), key.into()));
+        Ok(())
+    }
+    /// 从哪一组里读 key，默认是 `x_keys::DEFAULT`。
+    pub fn use_keys(&mut self, keys: Keys) {
+        self.st().keys.store = Some(Arc::new(keys));
+    }
+}
+
+impl Policy {
+    pub(super) fn access<'a>(&self, strand: &str, declared: &'a [String]) -> Access<'a> {
+        let mine = self.grants.iter().filter(|(s, _)| s == strand);
+        Access {
+            store: self.store.clone(),
+            declared,
+            granted: mine.map(|(_, key)| key.clone()).collect(),
+        }
+    }
+}
+
+impl Access<'_> {
+    /// 换掉占位符。`host` 是地址里主机的原文，和联网授权用的是同一份。
+    pub(super) fn fill(&self, list: Headers, url: &Url, host: &str) -> Result<Filled, Failure> {
+        let bad = |_| Failure::Bad("HTTP 请求格式无效".into());
+        let mut filled = Filled {
+            headers: vec![],
+            secrets: vec![],
+        };
+        for (name, value) in list {
+            if !valid_header(&name) {
+                continue;
+            }
+            let value = match split(&value)? {
+                None => HeaderValue::from_str(&value).map_err(bad)?,
+                Some((before, key, after)) => {
+                    let secret = self.read(key, url, host).map_err(|reason| Failure::Key {
+                        name: key.into(),
+                        reason,
+                    })?;
+                    let text = Secret::new([before, secret.expose(), after].concat());
+                    let mut value = HeaderValue::from_str(text.expose()).map_err(bad)?;
+                    value.set_sensitive(true);
+                    filled.secrets.push(secret);
+                    value
+                }
+            };
+            filled.headers.push((name, value));
+        }
+        Ok(filled)
+    }
+    /// 错误时返回原因，只给宿主看。每次现读，换了 key 马上生效。
+    fn read(&self, key: &str, url: &Url, host: &str) -> Result<Secret, String> {
+        let has = |list: &[String]| list.iter().any(|k| k == key);
+        if !has(self.declared) {
+            return Err("镜像没有声明要用它，请在 x.pack 里写 allow key".into());
+        }
+        if !has(&self.granted) {
+            return Err("宿主没有放行".into());
+        }
+        if url.scheme() != "https" {
+            return Err("只能用 https 发送".into());
+        }
+        let found = match &self.store {
+            Some(keys) => keys.get(key)?,
+            None => Keys::open(x_keys::DEFAULT)?.get(key)?,
+        };
+        let (secret, to) = found.ok_or("还没有存")?;
+        if !allowed(std::slice::from_ref(&to), url, host) {
+            return Err(format!("它只能发给 {to}"));
+        }
+        Ok(secret)
+    }
+}
+
+/// 占位符前面的文字、名字、后面的文字。没有占位符时为空。
+fn split(value: &str) -> Result<Option<(&str, &str, &str)>, Failure> {
+    let mut parts = value.split(MARK);
+    let before = parts.next().unwrap_or_default();
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, ..) => Ok(None),
+        (Some(key), Some(after), None) if check_key_name(key).is_ok() => {
+            Ok(Some((before, key, after)))
+        }
+        _ => Err(Failure::Bad(
+            "请求头里 key 的写法无效，请用 with_key 或 with_bearer".into(),
+        )),
+    }
+}
+
+/// 遮住回答和错误里原样出现的 key。长度不变，`content-length` 仍然对得上。
+pub(super) fn mask(res: &mut Result<Response, Failure>, secrets: &[Secret]) {
+    for secret in secrets {
+        let key = secret.expose();
+        let hide = |text: &mut String| {
+            if text.contains(key) {
+                *text = text.replace(key, &"*".repeat(key.len()));
+            }
+        };
+        match res {
+            Ok(r) => {
+                r.headers.iter_mut().for_each(|(_, value)| hide(value));
+                hide_bytes(&mut r.body, key.as_bytes());
+            }
+            Err(Failure::Denied(text) | Failure::Bad(text)) => hide(text),
+            Err(_) => {}
+        }
+    }
+}
+
+fn hide_bytes(body: &mut [u8], key: &[u8]) {
+    let mut at = 0;
+    while let Some(i) = body[at..].iter().position(|b| *b == key[0]) {
+        at += i;
+        if body[at..].starts_with(key) {
+            body[at..at + key.len()].fill(b'*');
+            at += key.len();
+        } else {
+            at += 1;
+        }
+    }
+}

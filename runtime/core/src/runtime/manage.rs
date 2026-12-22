@@ -483,6 +483,9 @@ fn widened(old: (&[Need], &Plan), new: (&[Need], &Plan)) -> Vec<String> {
     {
         added.push(format!("联网 {net}"));
     }
+    for key in b.keys.iter().filter(|k| !a.keys.contains(k)) {
+        added.push(format!("使用 key {key}"));
+    }
     for addr in b.listens.keys().filter(|k| !a.listens.contains_key(*k)) {
         added.push(format!("监听 {addr}"));
     }

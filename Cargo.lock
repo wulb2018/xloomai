@@ -1535,6 +1535,7 @@ dependencies = [
  "tokio",
  "x_abi",
  "x_execution",
+ "x_keys",
  "x_membrane",
  "x_native",
  "x_remote",

@@ -15,6 +15,8 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
       xhost key ...           存、列出、删除由宿主保管的 key，见 xhost key --help
 按出现顺序织入可信的 x64 镜像，编号从 1 开始。操作可以和镜像交错。
   --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
+  --allow-key 线全名=名字   允许这根线用由宿主保管的 key，可重复，默认不允许。先用 xhost key set 存
+  --key-group 组名         从哪一组读 key，默认 xloom
   --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
   --allow-manage 线全名.键=目录  允许这根线把提供该依赖的线换成目录里的镜像，可重复，默认不允许
   --listen 原地址=地址     重新指定镜像的监听地址
@@ -46,6 +48,8 @@ struct Config {
     wait: Duration,
     virtual_time: bool,
     allow: Vec<String>,
+    keys: Vec<(String, String)>,
+    group: Option<String>,
     reweave: Vec<PathBuf>,
     manage: Vec<(String, String, PathBuf)>,
     versions: Option<PathBuf>,
@@ -127,6 +131,16 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
             }
             Some("--allow-net") if actions.is_empty() => {
                 config.allow.push(next()?.to_string_lossy().into_owned());
+                continue;
+            }
+            Some("--allow-key") if actions.is_empty() => {
+                let raw = next()?.to_string_lossy().into_owned();
+                let (strand, key) = raw.split_once('=').ok_or("--allow-key 需要 线全名=名字")?;
+                config.keys.push((strand.to_owned(), key.to_owned()));
+                continue;
+            }
+            Some("--key-group") if actions.is_empty() && config.group.is_none() => {
+                config.group = Some(next()?.to_string_lossy().into_owned());
                 continue;
             }
             Some("--allow-reweave") if actions.is_empty() => {
@@ -376,6 +390,12 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     };
     for pattern in config.allow {
         rt.allow_net(&pattern)?;
+    }
+    for (strand, key) in config.keys {
+        rt.allow_key(&strand, &key)?;
+    }
+    if let Some(group) = config.group {
+        rt.use_keys(x_keys::Keys::open(&group)?);
     }
     for dir in config.reweave {
         rt.allow_reweave(&dir)?;

@@ -142,6 +142,10 @@ pub(super) fn result(
                     store(heap, &mut out[16..], url.as_bytes())?;
                     0
                 }
+                Failure::Key { name, .. } => {
+                    store(heap, &mut out[16..], format!("key {name}").as_bytes())?;
+                    0
+                }
                 Failure::Bad(reason) => {
                     store(heap, &mut out[16..], reason.as_bytes())?;
                     1
