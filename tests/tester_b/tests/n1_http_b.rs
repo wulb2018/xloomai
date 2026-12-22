@@ -301,3 +301,127 @@ strand Web @1 {{
     rt.unweave_all();
     assert_eq!(rt.live_region_bytes(), 0);
 }
+
+// --- NP6 (7cb2583): 按 IP 原文核对授权（127.0.0.1 不放行 127.1、IPv6 压缩/展开不互通）与逐跳重定向 ---
+
+#[test]
+fn n1_np6_literal_ip_and_redirect_hop_checks() {
+    let dir = temp_dir("np6_literal_ip");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = hits.clone();
+
+    let _srv = thread::spawn(move || {
+        for _ in 0..20 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+            let resp = if path == "/ok" {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned()
+            } else if path == "/redir_rel" {
+                "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            } else if path == "/redir_127_1" {
+                format!("HTTP/1.1 302 Found\r\nLocation: http://127.1:{port}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            } else if path == "/redir_loop" {
+                "HTTP/1.1 302 Found\r\nLocation: /redir_loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            };
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    // 若本机支持 IPv6 回环，顺便测 [::1] 与 [0:0:0:0:0:0:0:1] 原文不互通
+    let v6_port = TcpListener::bind("[::1]:0").ok().map(|l6| {
+        let p6 = l6.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut s, _)) = l6.accept() else { break };
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nv6");
+            }
+        });
+        p6
+    });
+
+    let pkg = dir.join("ip_pkg");
+    fs::create_dir_all(&pkg).unwrap();
+    let mut pack_txt = format!("pack ip_pkg @0.1.0\nallow net \"127.0.0.1:{port}\"\n");
+    if let Some(p6) = v6_port {
+        pack_txt.push_str(&format!("allow net \"[::1]:{p6}\"\n"));
+    }
+    fs::write(pkg.join("x.pack"), pack_txt).unwrap();
+    fs::write(
+        pkg.join("main.x"),
+        r#"use std.net
+/// 原文 IP 与重定向测试线。
+strand IpCli @1 {
+    need http: net.Http@1
+    /// 发起 GET 并返回 "status|body"。
+    tool fetch(url: String) -> Result[String, net.NetErr] {
+        const r = http.get(url: url)?
+        return ok("\{r.status}|\{r.text()}")
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let out = dir.join("out");
+    build_pkg(&pkg, &out);
+    let xs = out.join("ip_pkg.IpCli.xs");
+
+    let mut rt = Runtime::new().unwrap();
+    rt.allow_net(&format!("127.0.0.1:{port}")).unwrap();
+    if let Some(p6) = v6_port {
+        rt.allow_net(&format!("[::1]:{p6}")).unwrap();
+    }
+    let id = rt.weave(&xs).unwrap();
+    let tools = Tools::bind(&rt, id).unwrap();
+
+    // 1. 首次请求 127.1 必须被拒绝（不触达服务器）
+    let r_short = call_val(&tools, "fetch", json!({"url": format!("http://127.1:{port}/ok")}));
+    assert!(r_short.get("err").is_some(), "127.0.0.1 授权不应放行 127.1: {r_short}");
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "127.1 被拒不应触达服务器");
+
+    // 2. 相对跳转继承上一跳 127.0.0.1 写法 -> 成功
+    assert_eq!(
+        call_val(&tools, "fetch", json!({"url": format!("http://127.0.0.1:{port}/redir_rel")})),
+        json!({"ok": "200|ok"})
+    );
+
+    // 3. 重定向到 127.1 -> 逐跳检查拒绝
+    let before_hits = hits.load(Ordering::SeqCst);
+    let r_redir_bad = call_val(&tools, "fetch", json!({"url": format!("http://127.0.0.1:{port}/redir_127_1")}));
+    assert!(r_redir_bad.get("err").is_some(), "重定向到 127.1 应被拒绝: {r_redir_bad}");
+    assert_eq!(hits.load(Ordering::SeqCst), before_hits + 1, "只应命中首跳 /redir_127_1，不应命中目标 /ok");
+
+    // 4. 最多跟随 5 跳重定向（初始 + 5 跳 = 6 次命中），第 6 次返回 302 停止跟随
+    let before_loop = hits.load(Ordering::SeqCst);
+    assert_eq!(
+        call_val(&tools, "fetch", json!({"url": format!("http://127.0.0.1:{port}/redir_loop")})),
+        json!({"ok": "302|"})
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), before_loop + 6, "应最多跟随 5 次重定向（共 6 次请求）");
+
+    // 5. IPv6 压缩 [::1] 通过，展开 [0:0:0:0:0:0:0:1] 拒绝
+    if let Some(p6) = v6_port {
+        assert_eq!(
+            call_val(&tools, "fetch", json!({"url": format!("http://[::1]:{p6}/ok")})),
+            json!({"ok": "200|v6"})
+        );
+        let r_exp = call_val(&tools, "fetch", json!({"url": format!("http://[0:0:0:0:0:0:0:1]:{p6}/ok")}));
+        assert!(r_exp.get("err").is_some(), "[::1] 授权不应放行展开形式 IPv6: {r_exp}");
+    }
+
+    drop(tools);
+    rt.unweave_all();
+    assert_eq!(rt.live_region_bytes(), 0);
+}
