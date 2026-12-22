@@ -489,6 +489,7 @@ impl Images {
             }
             net::validate(h, &m)?;
             project::validate(h, &m)?;
+            allowed::validate(h, &m)?;
             remote::prepare(h, &mut m)?;
             if self.clock.is_virtual() {
                 for n in h

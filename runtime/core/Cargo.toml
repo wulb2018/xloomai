@@ -8,6 +8,7 @@ description = "X 运行时：线状态机、效应账本、依赖表、线内存
 x_abi = { path = "../abi" }
 x_remote = { path = "../remote" }
 x_execution = { path = "../execution" }
+x_files = { path = "../files" }
 x_keys = { path = "../keys" }
 x_native = { path = "../../std/native" }
 x_xir = { path = "../../compiler/xir" }
