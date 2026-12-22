@@ -8,6 +8,8 @@
 #![cfg(not(test))]
 #![allow(non_upper_case_globals)]
 
+use core::ffi::c_void;
+
 pub use x_abi::*;
 
 /// 线内 panic：把位置和消息放进寄存器，再触发非法指令异常（约定见 [`x_abi::PANIC_MAGIC`]）。
@@ -43,31 +45,34 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 /// # Safety
 /// 源与目标必须分别可读、可写至少 n 字节，且不重叠。
 #[no_mangle]
-pub unsafe extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memcpy(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void {
+    let (dst, src) = (to.cast::<u8>(), from.cast::<u8>());
     let mut i = 0;
     while i < n {
         *dst.add(i) = *src.add(i);
         i += 1;
     }
-    dst
+    to
 }
 
 /// # Safety
 /// 目标必须可写至少 n 字节。
 #[no_mangle]
-pub unsafe extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memset(to: *mut c_void, c: i32, n: usize) -> *mut c_void {
+    let dst = to.cast::<u8>();
     let mut i = 0;
     while i < n {
         *dst.add(i) = c as u8;
         i += 1;
     }
-    dst
+    to
 }
 
 /// # Safety
 /// 源与目标必须分别可读、可写至少 n 字节，可以重叠。
 #[no_mangle]
-pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memmove(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void {
+    let (dst, src) = (to.cast::<u8>(), from.cast::<u8>());
     if (dst as usize) <= (src as usize) {
         let mut i = 0;
         while i < n {
@@ -81,13 +86,14 @@ pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut
             *dst.add(i) = core::ptr::read_volatile(src.add(i));
         }
     }
-    dst
+    to
 }
 
 /// # Safety
 /// 两段内存都必须可读至少 n 字节。
 #[no_mangle]
-pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+pub unsafe extern "C" fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> i32 {
+    let (a, b) = (a.cast::<u8>(), b.cast::<u8>());
     let mut i = 0;
     while i < n {
         let (x, y) = (
@@ -106,10 +112,10 @@ pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
 /// 所以这里只回答"本帧不处理"（ExceptionContinueSearch = 1），让异常继续向外找处理者。
 #[no_mangle]
 pub extern "C" fn __CxxFrameHandler3(
-    _record: *mut core::ffi::c_void,
-    _frame: *mut core::ffi::c_void,
-    _context: *mut core::ffi::c_void,
-    _dispatcher: *mut core::ffi::c_void,
+    _record: *mut c_void,
+    _frame: *mut c_void,
+    _context: *mut c_void,
+    _dispatcher: *mut c_void,
 ) -> i32 {
     1
 }

@@ -42,6 +42,12 @@ pub struct MemoryBasicInformation {
     pub kind: u32,
 }
 
+#[repr(C)]
+pub struct ExceptionPointers {
+    pub record: *mut u8,
+    pub context: *mut u8,
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     pub fn LoadLibraryW(name: *const u16) -> *mut c_void;
@@ -65,7 +71,7 @@ extern "system" {
     pub fn RtlDeleteFunctionTable(table: *mut c_void) -> u8;
     pub fn AddVectoredExceptionHandler(
         first: u32,
-        handler: unsafe extern "system" fn(*mut crate::guard::ExceptionPointers) -> i32,
+        handler: unsafe extern "system" fn(*mut ExceptionPointers) -> i32,
     ) -> *mut c_void;
     pub fn K32GetProcessMemoryInfo(
         process: *mut c_void,
@@ -101,4 +107,65 @@ pub fn query(addr: usize) -> Option<MemoryBasicInformation> {
         )
     };
     (n != 0).then_some(mbi)
+}
+
+// ---- 镜像映射用的接口，与 linux.rs 相同 ----
+
+/// 一段镜像内存的访问权限。没有"可写又可执行"这一种。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Protect {
+    Read,
+    Write,
+    Execute,
+}
+
+/// 申请一块清零、可读写的地址空间。失败时返回空指针。
+pub fn map(size: usize) -> *mut u8 {
+    unsafe {
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            size,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    }
+    .cast()
+}
+
+/// # Safety
+/// 整个区间必须属于同一次 [`map`]。
+pub unsafe fn protect(p: *mut u8, len: usize, how: Protect) -> bool {
+    let prot = match how {
+        Protect::Read => PAGE_READONLY,
+        Protect::Write => PAGE_READWRITE,
+        Protect::Execute => PAGE_EXECUTE_READ,
+    };
+    let mut old = 0u32;
+    VirtualProtect(p.cast(), len, prot, &mut old) != 0
+}
+
+/// 归还 [`map`] 得到的整块地址空间，返回系统是否确认。
+///
+/// # Safety
+/// `p` 和 `size` 必须与 [`map`] 时相同，之后不能再访问这块内存。
+pub unsafe fn unmap(p: *mut u8, _size: usize) -> bool {
+    VirtualFree(p.cast(), 0, MEM_RELEASE) != 0
+}
+
+pub fn flush_code(p: *mut u8, size: usize) {
+    unsafe { FlushInstructionCache(GetCurrentProcess(), p.cast(), size) };
+}
+
+/// 登记异常展开表，让系统能在线代码里正确回溯栈。
+///
+/// # Safety
+/// 表必须在 [`remove_unwind`] 之前保持有效。
+pub unsafe fn add_unwind(table: *mut c_void, count: u32, base: u64) -> bool {
+    RtlAddFunctionTable(table, count, base) != 0
+}
+
+/// # Safety
+/// `table` 必须是登记过的展开表。
+pub unsafe fn remove_unwind(table: *mut c_void) {
+    RtlDeleteFunctionTable(table);
 }

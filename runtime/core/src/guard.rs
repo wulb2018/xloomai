@@ -3,16 +3,15 @@
 //! 原理：
 //! 1. 每次从宿主调用线代码都经过 [`call`]。它用一小段汇编（`guard_enter`）保存
 //!    宿主的非易失寄存器和返回点，然后才调用线函数；
-//! 2. 进程里装一个向量化异常处理器。异常发生时，如果当前线程处在受保护调用中、
-//!    且出错指令位于某个已登记的线镜像里，就把 CPU 上下文改回保存的状态，
-//!    让 `guard_enter` 像正常返回一样返回 1；
+//! 2. 进程里装一个故障处理器（Windows 是向量化异常处理器，Linux 是信号处理函数）。
+//!    故障发生时，如果当前线程处在受保护调用中、且出错指令位于某个已登记的线镜像里，
+//!    就把 CPU 上下文改回保存的状态，让 `guard_enter` 像正常返回一样返回 1；
 //! 3. 被跳过的只有线自己的栈帧。线不持有需要析构的东西（内存都在内存区里，
 //!    由宿主整块回收），所以直接丢弃这些栈帧是安全的——这是 X 内存模型带来的便利。
 //!
-//! 栈溢出：线里无限递归之类的栈溢出也在这里拦下。异常处理器运行在几乎耗尽的栈上
-//! （只剩系统按"栈保证"预留的几页），所以它只做恢复上下文这一件事；回到正常栈之后，
-//! [`call`] 再像 MSVC 的 `_resetstkoflw` 那样重建本线程的保护页——否则同一线程第二次
-//! 溢出时就没有保护页了，会直接撞进未提交的内存。
+//! 栈溢出：线里无限递归之类的栈溢出也在这里拦下，同一线程可以反复溢出。处理器在 Windows 上
+//! 用系统预留的几页栈，在 Linux 上用单独的备用栈，两边都只做恢复上下文这一件事。
+//! 细节见 `guard/windows.rs` 和 `guard/linux.rs`。
 //!
 //! 宿主代码：线能让宿主代码出错的途径只有宿主回调（`HostApi` 与 `wake`），所以那里加固：
 //! - 线交来的指针一律经 [`probe`] 读写：它和 [`call`] 一样保存返回点，但拦截闭包里**任何地址**的
@@ -22,13 +21,24 @@
 //!
 //! 其余宿主代码里的异常仍是宿主自己的 bug，不拦截。
 
-use crate::win;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Once;
 
+#[cfg(windows)]
+#[path = "guard/windows.rs"]
+mod trap;
+#[cfg(target_os = "linux")]
+#[path = "guard/linux.rs"]
+mod trap;
+
+pub use trap::{reset_stack_guard, stack_guard_present};
+
 const TEXT: usize = 192;
+
+// 故障种类沿用 Windows 的异常码。Linux 的信号在 guard/linux.rs 里翻译成同一套，
+// 所以两个系统上事件里的文字相同。
 
 const EXC_ACCESS_VIOLATION: u32 = 0xC000_0005;
 const EXC_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
@@ -36,31 +46,6 @@ const EXC_INT_DIVIDE_BY_ZERO: u32 = 0xC000_0094;
 const EXC_INT_OVERFLOW: u32 = 0xC000_0095;
 const EXC_PRIV_INSTRUCTION: u32 = 0xC000_0096;
 pub const EXC_STACK_OVERFLOW: u32 = 0xC000_00FD;
-
-/// 每根线程至少保证这么多栈留给异常处理（`SetThreadStackGuarantee`）。
-const STACK_GUARANTEE: u32 = 64 * 1024;
-
-const CONTINUE_EXECUTION: i32 = -1;
-const CONTINUE_SEARCH: i32 = 0;
-
-// x64 CONTEXT 结构里各寄存器的偏移。
-const CTX_RAX: usize = 0x78;
-const CTX_RCX: usize = 0x80;
-const CTX_RDX: usize = 0x88;
-const CTX_RBX: usize = 0x90;
-const CTX_RSP: usize = 0x98;
-const CTX_RBP: usize = 0xA0;
-const CTX_RSI: usize = 0xA8;
-const CTX_RDI: usize = 0xB0;
-const CTX_R8: usize = 0xB8;
-const CTX_R9: usize = 0xC0;
-const CTX_R10: usize = 0xC8;
-const CTX_R12: usize = 0xD8;
-const CTX_R13: usize = 0xE0;
-const CTX_R14: usize = 0xE8;
-const CTX_R15: usize = 0xF0;
-const CTX_RIP: usize = 0xF8;
-const CTX_XMM6: usize = 0x200;
 
 /// 线 panic 的位置与消息。
 #[derive(Debug, Clone)]
@@ -130,7 +115,6 @@ struct Guard {
 
 thread_local! {
     static CURRENT: Cell<*mut Guard> = const { Cell::new(std::ptr::null_mut()) };
-    static GUARANTEED: Cell<bool> = const { Cell::new(false) };
     /// 正在执行宿主回调的函数体（已过入口检查）。
     static IN_HOST: Cell<bool> = const { Cell::new(false) };
 }
@@ -161,10 +145,8 @@ pub fn enter_host() -> Option<HostScope> {
 
 /// 本线程剩余的栈空间（到栈预留区底部）。
 pub fn stack_left() -> usize {
-    let (mut low, mut high) = (0usize, 0usize);
-    unsafe { win::GetCurrentThreadStackLimits(&mut low, &mut high) };
-    let sp = &low as *const usize as usize;
-    sp.saturating_sub(low)
+    let here = 0u8;
+    (&here as *const u8 as usize).saturating_sub(trap::stack_low())
 }
 
 /// 在探针模式下执行 `f`：其中任何地址上的访问违例都被拦下，返回 Err。
@@ -300,15 +282,8 @@ pub fn call<F: FnOnce() -> R, R>(f: F) -> Result<R, Fault> {
 }
 
 fn guarded<F: FnOnce() -> R, R>(f: F, any: bool) -> Result<R, Fault> {
-    INSTALL.call_once(|| unsafe {
-        win::AddVectoredExceptionHandler(1, handler);
-    });
-    GUARANTEED.with(|done| {
-        if !done.get() {
-            ensure_stack_guarantee();
-            done.set(true);
-        }
-    });
+    INSTALL.call_once(trap::install);
+    trap::prepare_thread();
     let mut g: Guard = unsafe { std::mem::zeroed() };
     g.any = any;
     g.prev = CURRENT.with(|c| c.get());
@@ -344,84 +319,6 @@ fn guarded<F: FnOnce() -> R, R>(f: F, any: bool) -> Result<R, Fault> {
     })
 }
 
-/// 确保本线程为异常处理预留了足够的栈（std 创建的线程默认是 20 KiB）。
-fn ensure_stack_guarantee() {
-    let mut cur = 0u32;
-    unsafe {
-        win::SetThreadStackGuarantee(&mut cur); // 传 0：只查询
-        if cur < STACK_GUARANTEE {
-            let mut want = STACK_GUARANTEE;
-            win::SetThreadStackGuarantee(&mut want);
-        }
-    }
-}
-
-/// 栈溢出后重建本线程的保护页（相当于 MSVC 的 `_resetstkoflw`）。
-///
-/// 溢出时系统已把保护页连同栈保证区一起提交成普通页，保护页没了。这里找到栈上最低的
-/// 已提交页，在那里重新放上"保护页 + 栈保证"大小的 PAGE_GUARD 区。之前消耗掉的栈页
-/// 保持提交（每根线程最多一次性占满自己的栈预留，不随溢出次数增长）。
-/// 返回是否成功；不成功说明保护页本来就在，或者栈剩余空间太小。
-pub fn reset_stack_guard() -> bool {
-    let (mut low, mut high) = (0usize, 0usize);
-    unsafe { win::GetCurrentThreadStackLimits(&mut low, &mut high) };
-    let sp = &low as *const usize as usize;
-    let Some(bottom) = win::query(low) else {
-        return false;
-    };
-    let committed = if bottom.state == win::MEM_RESERVE {
-        low + bottom.region_size
-    } else {
-        low
-    };
-    let Some(region) = win::query(committed) else {
-        return false;
-    };
-    if region.state != win::MEM_COMMIT || region.protect & win::PAGE_GUARD != 0 {
-        return false;
-    }
-    let mut guarantee = 0u32;
-    unsafe { win::SetThreadStackGuarantee(&mut guarantee) };
-    let size = win::PAGE_SIZE + (guarantee as usize).div_ceil(win::PAGE_SIZE) * win::PAGE_SIZE;
-    if committed + size + 4 * win::PAGE_SIZE > sp {
-        return false;
-    }
-    let mut old = 0u32;
-    unsafe {
-        win::VirtualProtect(
-            committed as *mut c_void,
-            size,
-            win::PAGE_READWRITE | win::PAGE_GUARD,
-            &mut old,
-        ) != 0
-    }
-}
-
-/// 本线程栈上的保护页是否就位（测试用）。
-pub fn stack_guard_present() -> bool {
-    let (mut low, mut high) = (0usize, 0usize);
-    unsafe { win::GetCurrentThreadStackLimits(&mut low, &mut high) };
-    let mut addr = low;
-    while addr < high {
-        let Some(r) = win::query(addr) else {
-            return false;
-        };
-        if r.state == win::MEM_COMMIT {
-            return r.protect & win::PAGE_GUARD != 0;
-        }
-        addr = r.base_address + r.region_size;
-    }
-    false
-}
-
-unsafe fn rd(ctx: *mut u8, off: usize) -> u64 {
-    (ctx.add(off) as *const u64).read_unaligned()
-}
-
-unsafe fn wr(ctx: *mut u8, off: usize, v: u64) {
-    (ctx.add(off) as *mut u64).write_unaligned(v)
-}
-
 /// 把线镜像里的一段字符串拷进定长缓冲；指针不在该镜像内就不读。
 unsafe fn copy_str(dst: &mut [u8; TEXT], ptr: u64, len: u64, image: (usize, usize)) -> usize {
     let (p, n) = (ptr as usize, (len as usize).min(TEXT));
@@ -432,79 +329,51 @@ unsafe fn copy_str(dst: &mut [u8; TEXT], ptr: u64, len: u64, image: (usize, usiz
     n
 }
 
-#[repr(C)]
-pub struct ExceptionPointers {
-    record: *mut u8,
-    context: *mut u8,
+/// 出错那一刻的现场：故障种类、指令地址、被访问的地址，以及 panic 约定用到的寄存器。
+struct Trap {
+    code: u32,
+    rip: u64,
+    addr: u64,
+    rax: u64,
+    rcx: u64,
+    rdx: u64,
+    r8: u64,
+    r9: u64,
+    r10: u64,
 }
 
-unsafe extern "system" fn handler(info: *mut ExceptionPointers) -> i32 {
-    let (rec, ctx) = ((*info).record, (*info).context);
-    let code = (rec as *const u32).read();
-    if !matches!(
-        code,
-        EXC_ACCESS_VIOLATION
-            | EXC_ILLEGAL_INSTRUCTION
-            | EXC_INT_DIVIDE_BY_ZERO
-            | EXC_INT_OVERFLOW
-            | EXC_PRIV_INSTRUCTION
-            | EXC_STACK_OVERFLOW
-    ) {
-        return CONTINUE_SEARCH;
-    }
+/// 判断故障是否由线引起。是就记下原因，返回要恢复到的保存点；不是则返回 None，交还系统处理。
+///
+/// 在异常处理器或信号处理函数里调用：不加锁，不分配内存，不调用系统。
+unsafe fn accept(t: &Trap) -> Option<*const JmpBuf> {
     let g = CURRENT
         .try_with(|c| c.get())
         .unwrap_or(std::ptr::null_mut());
-    if g.is_null() {
-        return CONTINUE_SEARCH;
+    if g.is_null() || (*g).jmp.gpr[9] == 0 {
+        return None; // 不在受保护调用里，或者返回点还没保存好
     }
-    if (*g).jmp.gpr[9] == 0 {
-        return CONTINUE_SEARCH; // 返回点还没保存好
-    }
-    let rip = rd(ctx, CTX_RIP);
-    let image = match image_of(rip as usize) {
+    let image = match image_of(t.rip as usize) {
         Some(image) => image,
         // 探针：宿主在读写线交来的指针，指针是坏的。
-        None if (*g).any && code == EXC_ACCESS_VIOLATION => (0, 0),
+        None if (*g).any && t.code == EXC_ACCESS_VIOLATION => (0, 0),
         // 栈溢出发生在进入宿主回调的那一刻（回调序言，尚未持有任何状态）：栈是线耗尽的。
-        None if code == EXC_STACK_OVERFLOW && !IN_HOST.try_with(|h| h.get()).unwrap_or(true) => {
+        None if t.code == EXC_STACK_OVERFLOW && !IN_HOST.try_with(|h| h.get()).unwrap_or(true) => {
             (0, 0)
         }
-        None => return CONTINUE_SEARCH, // 宿主代码里的异常，不归这里管
+        None => return None, // 宿主代码里的异常，不归这里管
     };
 
     let raw = &mut (*g).raw;
-    raw.code = code;
-    raw.rip = rip;
-    if code == EXC_ACCESS_VIOLATION {
-        raw.addr = (rec.add(0x28) as *const u64).read_unaligned(); // ExceptionInformation[1]
+    raw.code = t.code;
+    raw.rip = t.rip;
+    if t.code == EXC_ACCESS_VIOLATION {
+        raw.addr = t.addr;
     }
-    if code == EXC_ILLEGAL_INSTRUCTION && rd(ctx, CTX_RAX) == x_abi::PANIC_MAGIC {
+    if t.code == EXC_ILLEGAL_INSTRUCTION && t.rax == x_abi::PANIC_MAGIC {
         raw.panic = true;
-        raw.file_len = copy_str(&mut raw.file, rd(ctx, CTX_RCX), rd(ctx, CTX_RDX), image);
-        raw.line = rd(ctx, CTX_R8) as u32;
-        raw.msg_len = copy_str(&mut raw.msg, rd(ctx, CTX_R9), rd(ctx, CTX_R10), image);
+        raw.file_len = copy_str(&mut raw.file, t.rcx, t.rdx, image);
+        raw.line = t.r8 as u32;
+        raw.msg_len = copy_str(&mut raw.msg, t.r9, t.r10, image);
     }
-
-    // 恢复到 guard_enter 返回点，返回值 1。
-    let j = &(*g).jmp;
-    for (off, v) in [
-        (CTX_RBX, j.gpr[0]),
-        (CTX_RBP, j.gpr[1]),
-        (CTX_RDI, j.gpr[2]),
-        (CTX_RSI, j.gpr[3]),
-        (CTX_R12, j.gpr[4]),
-        (CTX_R13, j.gpr[5]),
-        (CTX_R14, j.gpr[6]),
-        (CTX_R15, j.gpr[7]),
-        (CTX_RSP, j.gpr[8]),
-        (CTX_RIP, j.gpr[9]),
-        (CTX_RAX, 1),
-    ] {
-        wr(ctx, off, v);
-    }
-    for (i, x) in j.xmm.iter().enumerate() {
-        std::ptr::copy_nonoverlapping(x.as_ptr(), ctx.add(CTX_XMM6 + 16 * i), 16);
-    }
-    CONTINUE_EXECUTION
+    Some(&(*g).jmp)
 }

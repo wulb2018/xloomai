@@ -1,4 +1,4 @@
-//! 自研线镜像映射器：不经过 LoadLibrary。
+//! 自研线镜像映射器：不经过系统加载器。Windows 和 Linux 映射同一份 PE 镜像。
 //!
 //! 系统加载器做的事里，这里只做线需要的那几件：
 //! 解析 PE 头 → 申请一块地址空间 → 按节复制 → 修正重定位 → 登记异常展开表 →
@@ -9,7 +9,8 @@
 //! - 不执行入口函数（DllMain），不初始化 C 运行库，不分配 TLS；
 //! - 不进系统的模块链表。卸载就是注销展开表、把整块地址空间还给系统。
 
-use crate::{guard, win};
+use crate::guard;
+use crate::os::{self, Protect};
 use std::ffi::c_void;
 use std::path::Path;
 use x_abi::{StrandDesc, ABI_VERSION};
@@ -150,14 +151,7 @@ impl MappedImage {
         }
 
         // ---- 申请地址空间，先全部可读写 ----
-        let base = unsafe {
-            win::VirtualAlloc(
-                std::ptr::null_mut(),
-                size,
-                win::MEM_COMMIT | win::MEM_RESERVE,
-                win::PAGE_READWRITE,
-            )
-        } as *mut u8;
+        let base = os::map(size);
         if base.is_null() {
             return Err(format!("申请 {size} 字节地址空间失败"));
         }
@@ -267,7 +261,7 @@ impl MappedImage {
         let entry_rva = entry_rva.ok_or("没有导出 x_strand_v0，不是 X 线")?;
 
         // ---- 页保护：W^X ----
-        img.protect(0, hdr_size, win::PAGE_READONLY)?;
+        img.protect(0, hdr_size, Protect::Read)?;
         let mut entry_executable = false;
         for (name, va, mem_size, chars) in layout {
             if mem_size == 0 {
@@ -275,9 +269,9 @@ impl MappedImage {
             }
             let (prot, label) = match (chars & SCN_EXECUTE != 0, chars & SCN_WRITE != 0) {
                 (true, true) => return Err(format!("节 {name} 同时可写可执行，违反 W^X")),
-                (true, false) => (win::PAGE_EXECUTE_READ, "r-x"),
-                (false, true) => (win::PAGE_READWRITE, "rw-"),
-                (false, false) => (win::PAGE_READONLY, "r--"),
+                (true, false) => (Protect::Execute, "r-x"),
+                (false, true) => (Protect::Write, "rw-"),
+                (false, false) => (Protect::Read, "r--"),
             };
             if label == "r-x" && entry_rva >= va && entry_rva < va + mem_size {
                 entry_executable = true;
@@ -293,16 +287,14 @@ impl MappedImage {
         if !entry_executable {
             return Err("x_strand_v0 不在可执行节里".into());
         }
-        unsafe {
-            win::FlushInstructionCache(win::GetCurrentProcess(), base as *const c_void, size)
-        };
+        os::flush_code(base, size);
 
-        // ---- 异常展开表：让系统能在线代码里正确回溯栈 ----
+        // ---- 异常展开表：让系统能在线代码里正确回溯栈（只有 Windows 需要） ----
         let (xrva, xsize) = dir(DIR_EXCEPTION)?;
         if xsize >= 12 && xrva + xsize <= size {
             let table = unsafe { base.add(xrva) } as *mut c_void;
             let n = (xsize / 12) as u32;
-            if unsafe { win::RtlAddFunctionTable(table, n, base as u64) } == 0 {
+            if !unsafe { os::add_unwind(table, n, base as u64) } {
                 return Err("登记异常展开表失败".into());
             }
             img.unwind = table;
@@ -383,17 +375,8 @@ impl MappedImage {
         Ok(String::from_utf8_lossy(s).into_owned())
     }
 
-    fn protect(&self, off: usize, len: usize, prot: u32) -> Result<(), String> {
-        let mut old = 0u32;
-        let ok = unsafe {
-            win::VirtualProtect(
-                self.base.add(off) as *mut c_void,
-                align_up(len, PAGE),
-                prot,
-                &mut old,
-            )
-        };
-        if ok == 0 {
+    fn protect(&self, off: usize, len: usize, how: Protect) -> Result<(), String> {
+        if !unsafe { os::protect(self.base.add(off), align_up(len, PAGE), how) } {
             return Err(format!("设置页保护失败（偏移 {off:#x}）"));
         }
         Ok(())
@@ -451,19 +434,19 @@ impl MappedImage {
         }
         unsafe {
             if !self.unwind.is_null() {
-                win::RtlDeleteFunctionTable(self.unwind);
+                os::remove_unwind(self.unwind);
                 self.unwind = std::ptr::null_mut();
             }
             if !self.base.is_null() {
                 let base = std::mem::replace(&mut self.base, std::ptr::null_mut());
-                return win::VirtualFree(base.cast(), 0, win::MEM_RELEASE) != 0;
+                return os::unmap(base, self.size);
             }
         }
         true
     }
 
-    /// MEM_RELEASE 的返回值对应本次映射。地址随后可能立即被其他线程复用，
-    /// 再 VirtualQuery 会把新分配误判为旧镜像卸载失败。
+    /// 以系统归还这块地址空间的返回值为准。地址随后可能立即被其他线程复用，
+    /// 再去查询会把新分配误判为旧镜像卸载失败。
     pub fn close(mut self) -> bool {
         self.release()
     }
