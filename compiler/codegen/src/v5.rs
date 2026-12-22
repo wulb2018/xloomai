@@ -257,6 +257,7 @@ pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId>
         "native.text_utf8_ok" | "native.text_float_ok" => (&[Ptr, Ptr], &[I8]),
         "native.text_float_of" => (&[Ptr, Ptr], &[F64]),
         "native.time_now_ns" | "native.time_mono_ns" => (&[Ptr], &[I64]),
+        "native.date_offset_at" => (&[Ptr, I64], &[I64]),
         _ => bail!("无法链接外部函数 @{}", f.name),
     };
     ensure!(

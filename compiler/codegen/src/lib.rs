@@ -200,7 +200,9 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
                 unit.version == x::Version::V0_2
                     || !matches!(
                         f.name.as_str(),
-                        "native.text_utf8_ok" | "native.text_decode_lossy"
+                        "native.text_utf8_ok"
+                            | "native.text_decode_lossy"
+                            | "native.date_offset_at"
                     ),
                 "@{} 需要 XIR 0.2",
                 f.name

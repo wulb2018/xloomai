@@ -176,3 +176,105 @@ pub fn decode(b: Bytes) -> Option[String] {
 
 /// `b` 是不是合法的 UTF-8。
 native fn utf8_ok(b: Bytes) -> Bool
+
+/// 小数按固定的位数写出，多出来的四舍五入：`fixed(x: 12.5, digits: 2)` 是 `12.50`。`digits` 是负数时取整到十位、百位……：-2 是整百。
+/// 看的是这个数写出来的样子，所以 `1.005` 取两位是 `1.01`。结果是 0 时不带负号；`nan`、`inf`、`-inf` 原样写出。
+pub fn fixed(x: F64, digits: I64) -> String {
+    const shown = "\{x}"
+    if shown.contains("n") {
+        return shown
+    }
+    // 不看符号的话，x 等于 whole 除以 10 的 scale 次方。最多 17 位数字，I64 放得下。
+    const pieces = replace(s: shown, old: "-", new: "").split(sep: "e")
+    const mantissa = pieces[0].split(sep: ".")
+    const fraction = mantissa.get(1).unwrap_or("")
+    const whole = parse_int("\{mantissa[0]}\{fraction}").unwrap_or(0)
+    var scale = fraction.len()
+    if pieces.len() > 1 {
+        // 指数的负号上面去掉了，看原来的写法。
+        const power = parse_int(pieces[1]).unwrap_or(0)
+        if shown.contains("e-") {
+            set scale = scale + power
+        } else {
+            set scale = scale - power
+        }
+    }
+    const rounded = shift(whole: whole, places: scale - digits)
+    if rounded == "0" and digits <= 0 {
+        return "0"
+    }
+    var sign = ""
+    if shown.starts_with("-") {
+        set sign = "-"
+    }
+    if digits <= 0 {
+        const zeros = repeat(s: "0", times: -digits)
+        return "\{sign}\{rounded}\{zeros}"
+    }
+    if rounded == "0" {
+        set sign = ""
+    }
+    const full = pad_left(s: rounded, width: digits + 1, fill: '0')
+    const point = full.len() - digits
+    return "\{sign}\{slice(s: full, start: 0, end: point)}.\{slice(s: full, start: point, end: full.len())}"
+}
+
+/// `whole` 除以 10 的 `places` 次方，四舍五入成整数的写法。
+fn shift(whole: I64, places: I64) -> String {
+    if whole == 0 or places > 18 {
+        return "0"
+    }
+    if places <= 0 {
+        const zeros = repeat(s: "0", times: -places)
+        return "\{whole}\{zeros}"
+    }
+    var unit = 1
+    for i in 0..places {
+        set unit = unit * 10
+    }
+    const rest = whole % unit
+    if rest * 2 >= unit {
+        return "\{(whole / unit) + 1}"
+    }
+    return "\{whole / unit}"
+}
+
+/// 给数字的写法加上千分位的逗号：`1234567.5` 变成 `1,234,567.5`。只看开头的整数部分，后面的原样留着；开头不是数字时原样返回。
+/// s: 整数写成 `"\{n}"`，小数先用 `fixed` 写出
+pub fn thousands(s: String) -> String {
+    var digits: List[Char] = []
+    var sign = ""
+    var rest: List[Char] = []
+    for c in s.chars() {
+        if rest.is_empty() and code(c) >= 48 and code(c) <= 57 {
+            digits.push(c)
+        } else if rest.is_empty() and digits.is_empty() and sign.is_empty() and (
+            c == '-'
+            or c == '+'
+        ) {
+            set sign = "\{c}"
+        } else {
+            rest.push(c)
+        }
+    }
+    var out: List[Char] = []
+    for i in 0..digits.len() {
+        if i > 0 and (digits.len() - i) % 3 == 0 {
+            out.push(',')
+        }
+        out.push(digits[i])
+    }
+    return "\{sign}\{from_chars(out)}\{from_chars(rest)}"
+}
+
+/// 在左边补 `fill`，补到 `width` 个字符，数字对齐、前面补零时用。已经够长时原样返回。
+pub fn pad_left(s: String, width: I64, fill: Char) -> String {
+    const more = repeat(s: "\{fill}", times: width - s.chars().len())
+    return "\{more}\{s}"
+}
+
+/// 在右边补 `fill`，补到 `width` 个字符。已经够长时原样返回。
+pub fn pad_right(s: String, width: I64, fill: Char) -> String {
+    const more = repeat(s: "\{fill}", times: width - s.chars().len())
+    return "\{s}\{more}"
+}
