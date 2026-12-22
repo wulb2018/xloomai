@@ -58,7 +58,7 @@
 | X0323 | 写出类型：`var xs: List[String] = []`、`json.decode[T](s)` |
 | X0325 | 类型写错。`A \| B` 只能放在 `Result` 的第二个位置 |
 | X0330 | 没有这个字段或方法，查 `stdlib.md`；`Map` 不能用下标 |
-| X0331 | 函数不能当作值。lambda 只能直接写在 `map`、`filter`、`any`、`all` 里 |
+| X0331 | 函数不能当作值。lambda 只能直接写在 `map`、`filter`、`sorted_by` 这些列表方法里 |
 | X0340 | 每条路都要 `return`；走不到的地方写 `fail("原因")` |
 | X0360 | 类型不满足 `Eq`、`Order`、`Hash`、`Json` |
 | X0409 | 工具的参数和结果要能变成 JSON：不能有接口、`json.Value`、`Option[Option[T]]` |
@@ -112,7 +112,7 @@
 | X0483 | 在根包写 `allow key "名字" for 依赖包` |
 | X0026、X0027、X0030 | `test`、`expect`、`weave 线名` 只能写在 `_test.x` 里 |
 | X0471 | 句柄上没有这个工具或 `give` 键，或者 `h.键` 后面没有接着调用 |
-| X0472 | 返回 `Preview` 的工具不能在测试里调用 |
+| X0472 | 把草稿整个写进了文字：测试里 `h.工具(...)` 得到的是草稿，内容写 `.value` |
 | X1101 | 语法对，但是编译还不支持，换一种写法 |
 
 ## 9　容易误判的几个

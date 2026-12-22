@@ -29,14 +29,22 @@
 | `contains(item: T)` | `Bool` |
 | `map(f)` | `List[U]` |
 | `filter(f)`、`any(f)`、`all(f)` | `List[T]`、`Bool`、`Bool` |
+| `flat_map(f)`（`f` 得到列表） | `List[U]`，接成一个 |
+| `find(f)`、`position(f)`、`count(f)` | `Option[T]`（第一个符合的）、`Option[I64]`（位置）、`I64` |
+| `take(n: I64)`、`skip(n: I64)` | `List[T]`，超出范围不断线。取一段：`xs.skip(2).take(5)` |
 | `reversed()`、`sorted()` | 新的列表；`sorted` 从小到大，元素要能比大小 |
+| `sorted_by(\|x\| x.字段)` | 按字段从小到大，相等的保持先后。从大到小：`\|x\| -x.amount`，文字用 `.reversed()` |
+| `min()`、`max()`、`min_by(f)`、`max_by(f)` | `Option[T]`，得到的是那一项，不是字段的值 |
+| `sum()` | `T`，只能是数字、时长。合计字段：`xs.map(\|x\| x.amount).sum()` |
+| `group_by(f)` | `Map[K, List[T]]`，键按第一次出现的先后；小数不能当键 |
+| `fold(start: 0, f: \|acc, x\| …)` | 逐项合并，两个参数都要写名字 |
 | `push(item: T)` [改] | 加到最后 |
 | `pop()` [改] | `Option[T]`，去掉最后一项 |
 | `insert(index: I64, item: T)` [改] | 插到第 `index` 项之前 |
 | `remove(index: I64)` [改] | `Option[T]` |
 | `clear()` [改] | 清空 |
 
-`xs[i]` 直接取，越界会断线；`set xs[i] = v` 直接改。**没有** `find`、`reduce`、`fold`、`slice`、`enumerate`、`sort_by`、`join`、`index_of`：用 `for` 循环写，拼字符串用 `text.join`。
+`xs[i]` 直接取，越界会断线；`set xs[i] = v` 直接改。**没有** `reduce`、`slice`、`enumerate`、`sort_by`、`join`、`index_of`、`for_each`：分别用 `fold`、`skip` 加 `take`、`for i in 0..xs.len()`、`sorted_by`、`text.join`、`position`、`for`。
 
 ## 3　表 `Map[K, V]`
 

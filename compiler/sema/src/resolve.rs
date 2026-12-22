@@ -504,6 +504,10 @@ impl<'w> Cx<'w> {
         if let Some(t) = w.std_mods.get("upgrade").filter(|_| reweaves).and_then(|m| self.tables[*m].as_ref()) {
             add(t, Some(&String::new()), false);
         }
+        // 提交草稿的结果是 `Result[Unit, testing.ApproveErr]`（testing.md 3.3），也一样。
+        if let Some(t) = w.std_mods.get("testing").filter(|_| self.test).and_then(|m| self.tables[*m].as_ref()) {
+            add(t, Some(&String::new()), false);
+        }
         self.variants = all;
     }
 

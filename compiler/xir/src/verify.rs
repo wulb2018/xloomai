@@ -1385,10 +1385,16 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             Host::TestWeave { target, .. } => {
                 self.v.test_target(target, pos);
             }
-            Host::TestTool { target, .. } => {
+            Host::TestTool { target, .. } | Host::TestDraft { target, .. } => {
+                let draft = matches!(h, Host::TestDraft { .. });
                 if let Some(t) = self.v.test_target(&target.key, pos) {
-                    if !t.tools.iter().any(|x| x.name == target.name) {
-                        self.err("X1003", pos, format!("target `{}` 里没有声明工具 `{}`", t.name, target.name));
+                    match t.tools.iter().find(|x| x.name == target.name) {
+                        None => self.err("X1003", pos, format!("target `{}` 里没有声明工具 `{}`", t.name, target.name)),
+                        Some(x) if x.ret.starts_with("Preview[") != draft => {
+                            let why = if draft { "不返回草稿，用 `host.tool`" } else { "返回草稿，用 `host.draft`" };
+                            self.err("X1003", pos, format!("工具 `{}` {why}（14.2）", target.name));
+                        }
+                        Some(_) => {}
                     }
                 }
             }

@@ -1,6 +1,6 @@
 # 写测试
 
-目录：1 句柄 · 2 假的提供方 · 3 时间 · 4 像模型那样调用 · 5 失败时怎么看 · 6 不能测的
+目录：1 句柄 · 2 假的提供方 · 3 先看草稿再提交的工具 · 4 时间 · 5 像模型那样调用 · 6 失败时怎么看 · 7 不能测的
 
 测试文件名以 `_test.x` 结尾，和被测文件同目录，能直接用那里的一切名字，包括没写 `pub` 的。运行：`x test .`，只跑一部分用 `x test . -k "说明里的几个字"`。
 
@@ -181,7 +181,44 @@ test "服务不在时用不了" {
 | `testing.FakeProgram` | `need program: process.Program@1` | `answer(out)`、`answer_failure(code:, message:)`、`fail_next(why)` 依次准备每次运行的结果，`calls()` → `List[process.Call]` |
 | `testing.FakeHttp` | `need http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 按网址里的一段准备回答，`slow_down(by)`，`requests()` → `List[net.Request]` |
 
-依赖按键的名字配对，所以被测的线里键要叫 `folder`、`program`、`http`。
+依赖按键的名字配对。被测的线里键叫别的名字，或者要两个文件夹时，织入时换名字：`weave testing.FakeFolder as photos` 提供的就是 `photos`。句柄上调用接口的成员仍写原来的键：`p.folder.read_text("a.txt")`。自己写的假线只有一个 `give` 时也能这样换；没有 `give` 或者有几个时报 X0470。
+
+```pack album/x.pack
+pack album @0.1.0
+```
+
+```x album/album.x
+use std.fs
+
+/// 备份文字说明。
+strand Backup @1 {
+    need photos: fs.Folder@1
+    need backup: fs.Folder@1
+
+    /// 抄一张。
+    /// path: 照片
+    tool save(path: String) -> Result[Unit, fs.FsErr] uses fire {
+        const body = photos.read_text(path)?
+        fire backup.write(path: path, data: body.bytes())?
+            compensate none
+        return ok(())
+    }
+}
+```
+
+```x album/album_test.x
+use std.testing
+
+test "抄过去了" {
+    const src = weave testing.FakeFolder as photos
+    const dst = weave testing.FakeFolder as backup
+    const b = weave Backup
+    src.put(path: "猫.txt", body: "喵")
+    fire b.save("猫.txt")?
+        compensate none
+    expect dst.content("猫.txt") == some("喵")
+}
+```
 
 ```pack notes/x.pack
 pack notes @0.1.0
@@ -230,15 +267,24 @@ test "用户只放行了读" {
 
 测试里可以写 `?`：遇到错误时测试失败，并说出是什么错误。
 
-## 3　时间
+## 3　先看草稿再提交的工具
+
+返回 `Preview[T]` 的工具，在测试里 `const d = h.工具(...)` 只执行 `draft`，得到 `testing.Draft[T]`：
+
+- `d.value`：草稿的内容。比较、传给函数都用它，不要直接用 `d`（X0320、X0322）；
+- `d.approve()`：像用户同意了那样提交，执行 `apply`。结果是 `Result[Unit, testing.ApproveErr]`：做成了是 `ok(())`；`apply` 里的 `?` 遇到错误是 `err(failed(message))`，做过的已经撤回；已经提交过、线已经拆出是 `err(gone)`。
+
+不提交的草稿在测试结束时作废。`testing.call_json` 不能提交草稿，对这种工具总是得到 `failed`。
+
+## 4　时间
 
 测试里的时钟是虚拟的，从 2000-01-01 00:00:00 UTC 开始。所有代码都在等的时候，时钟直接跳到最早该醒的时刻，所以 `wait 24h` 立刻完成，结果也确定。要让时间过去，就在测试里 `wait`。
 
-## 4　像模型那样调用
+## 5　像模型那样调用
 
 `testing.call_json(h: h, name: "工具名", args: "JSON")` 返回 `Result[String, testing.ToolErr]`，成功时是结果的 JSON。用它测“参数超出范围会被拒绝”。直接写 `h.工具(超出范围的值)` 会让测试失败，不会得到 `err`。`ToolErr` 的分支：`bad_args(message)`、`failed(message)`、`no_tool`、`inactive`。
 
-## 5　失败时怎么看
+## 6　失败时怎么看
 
 ```text
 FAIL shop/shop_test.x:46 买到了
@@ -249,6 +295,6 @@ FAIL shop/shop_test.x:46 买到了
 
 `expect` 会显示比较两边的值，所以写成 `expect r == ok(3)`，不要写成 `expect r.is_ok()`，失败时才看得到原因。被测的线 `fail` 或越界时测试总是失败，这是程序缺陷，不能当作预期的结果。
 
-## 6　不能测的
+## 7　不能测的
 
-真的网络和文件、`reweave`（宿主一律答 `denied`）、共享内存，以及返回 `Preview` 的工具（X0472）。把判断和计算写成普通函数，单独测它们。
+真的网络和文件、`reweave`（宿主一律答 `denied`）、共享内存。把判断和计算写成普通函数，单独测它们。

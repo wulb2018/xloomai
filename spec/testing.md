@@ -118,7 +118,27 @@ test "加一以后能读到" {
 - 被调用的线**断线**（工具体 `fail`、越界等）时，测试总是失败，用 `testing.call_json` 调用也一样：断线是缺陷，不是可以预期的结果。
 - 工具、接口成员返回的值在测试结束以前一直有效，提前 `remove` 以后也能用。
 - 句柄可以存进局部变量、传给测试文件里的函数；类型写作线的名字。`h.键` 是接口，不能当作值（同 X0453），只能接着调用成员（X0471）。`S` 没有这个工具或 `give` 键时报 X0471。
-- **返回 `Preview[T]` 的工具**（草稿）第一版不能在测试里调用（X0472），以后和许可的辅助函数一起做。
+- 返回 `Preview[T]` 的工具先给草稿，见 3.3。
+
+### 3.3　先看草稿，再提交
+
+在测试里调用返回 `Preview[T]` 的工具（types.md 9.4），只执行 `draft`，得到一份 `testing.Draft[T]`：
+
+```x
+const d = n.clear("买")
+expect d.value == ["买菜", "买书"]     // 给用户看的内容，这时什么也没有改
+expect d.approve() == ok(())           // 像用户同意了那样提交：执行 apply
+```
+
+- `d.value` 是草稿的内容，类型是 `T`，在测试结束以前一直能读，提交、拆出以后也一样。
+- `d.approve()` 执行 `apply`，用的是出草稿时的参数和这一份草稿。结果是 `Result[Unit, testing.ApproveErr]`：
+  - `ok(())`：做成了；
+  - `err(failed(message))`：`apply` 里的 `?` 遇到了错误，这次提交做过的效应已经撤销，`message` 是原因；
+  - `err(gone)`：草稿作废了，已经提交过一次，或者线已经拆出。
+- `draft` 里的 `?` 遇到错误、参数不满足限制时，测试失败，和普通工具一样。`apply` 断线时测试失败。
+- 可以同时有几份草稿，按任何顺序提交。没有提交的，测试结束时作废，不算残留。
+- 不写 `use std.testing` 也能用；要写出 `testing.Draft`、`testing.ApproveErr` 这些名字时才要写。
+- `testing.call_json` 调用这种工具仍然得到 `failed`：它只有一次调用、一个结果，没有地方提交。
 
 ## 4　`std.testing`
 
@@ -129,7 +149,7 @@ test "加一以后能读到" {
 pub choice ToolErr {
     /// 参数不符合工具说明（宿主按 Schema 拒绝），或者不满足入口检查的限制。
     bad_args(message: String)
-    /// 工具 `cancel` 了（例如草稿里的 `?`），或者工具返回 `Preview`（测试里还不能调用）。
+    /// 工具 `cancel` 了（例如 `?` 遇到了错误），或者工具返回 `Preview`（用 3.3 的写法）。
     /// 线断线不在这里：测试直接失败。
     failed(message: String)
     /// 这根线没有这个工具。
@@ -143,6 +163,21 @@ pub fn call_json(h: Handle, name: String, args: String) -> Result[String, ToolEr
 
 /// 提前拆出一根线。
 pub fn remove(h: Handle)
+
+/// 返回 `Preview[T]` 的工具给出的草稿（3.3）。
+pub record Draft[T] {
+    value: T
+    id: I64
+}
+
+/// 提交草稿时的失败。
+pub choice ApproveErr {
+    failed(message: String)
+    gone
+}
+
+/// 像用户同意了那样提交这份草稿。
+pub fn (d: Draft[T]) approve() -> Result[Unit, ApproveErr]
 ```
 
 `Handle` 是任何线的句柄：句柄传给 `Handle` 类型的参数时自动转换，反过来不行。以后的辅助函数（换线、假模型、许可）都放在这个模块里。
@@ -253,7 +288,7 @@ xtest <测试单元的镜像> --images <目录> --test <序号>
 
 ## 9　以后再定
 
-- 草稿工具和许可；换线 `testing.replace`（K1 的端到端测试现在用 `xhost --replace`）；
+- 换线 `testing.replace`（K1 的端到端测试现在用 `xhost --replace`）；
 - 假模型、可设种子的随机数；
 - 按工具说明自动生成参数、预算检查、自动的撤销与交换检查（summary 的"以后"）；
 - 用 X 的值调用工具时，检查"入口会拒绝"的写法。

@@ -375,6 +375,10 @@ fn host(h: &Host) -> String {
             Some(c) => format!("{name} {target}, {handle}, {args}, {ret}, {c}"),
             None => format!("{name} {target}, {handle}, {args}, {ret}"),
         },
+        Host::TestDraft { target, handle, args, ret, id, cell } => {
+            let cell = cell.iter().map(|c| format!(", {c}")).collect::<String>();
+            format!("{name} {target}, {handle}, {args}, {ret}, {id}{cell}")
+        }
         Host::TestServe { target, key, member, handle, args, ret, cell } => match cell {
             Some(c) => format!("{name} {target}.{key}.{member}, {handle}, {args}, {ret}, {c}"),
             None => format!("{name} {target}.{key}.{member}, {handle}, {args}, {ret}"),

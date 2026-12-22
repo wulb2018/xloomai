@@ -9,6 +9,9 @@ const U8: Ty = Ty::Int(IntK::U8);
 /// 内置方法自己的泛型参数名。用户写不出这个名字，不会和接收者里的泛型参数撞名。
 pub const U: &str = "#U";
 
+/// 能用 `+` 相加。只有内置方法有这个要求，用户写不出来。
+pub const ADD: &str = "#Add";
+
 fn sig(name: &str, params: Vec<(&str, Ty)>, ret: Ty) -> Sig {
     Sig {
         label: format!("方法 `{name}`"),
@@ -32,6 +35,14 @@ fn func(p: &Ty, r: Ty) -> Ty {
     Ty::Func(vec![p.clone()], Box::new(r))
 }
 
+/// 参数是 `|T| U` 的方法，`bound` 是对 `U` 的要求。
+fn by(name: &str, t: &Ty, bound: Option<&str>, ret: impl FnOnce(Ty) -> Ty) -> Sig {
+    let u = Ty::Param(U.into());
+    let mut s = sig(name, vec![("f", func(t, u.clone()))], ret(u));
+    s.generics.push((U.into(), bound.into_iter().map(String::from).collect()));
+    s
+}
+
 /// 接收者类型（已解开变量）上名为 `name` 的内置方法。
 pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
     let s = match recv {
@@ -43,11 +54,27 @@ pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
                 "get" => sig(name, vec![("index", I64)], Ty::opt(t.clone())),
                 "first" | "last" => sig(name, vec![], Ty::opt(t.clone())),
                 "contains" => needs(sig(name, vec![("item", t.clone())], Ty::Bool), t, "Eq"),
-                "map" => {
-                    let mut s = sig(name, vec![("f", func(t, Ty::Param(U.into())))], Ty::list(Ty::Param(U.into())));
-                    s.generics.push((U.into(), Vec::new()));
+                "map" => by(name, t, None, Ty::list),
+                "flat_map" => {
+                    let mut s = by(name, t, None, Ty::list);
+                    s.params[0].1 = func(t, s.ret.clone());
                     s
                 }
+                "sorted_by" => by(name, t, Some("Order"), |_| Ty::list(t.clone())),
+                "min_by" | "max_by" => by(name, t, Some("Order"), |_| Ty::opt(t.clone())),
+                "group_by" => by(name, t, Some("Hash"), |k| Ty::Map(Box::new(k), Box::new(Ty::list(t.clone())))),
+                "fold" => {
+                    let mut s = by(name, t, None, |u| u);
+                    let u = s.ret.clone();
+                    s.params = vec![("start".into(), u.clone()), ("f".into(), Ty::Func(vec![u.clone(), t.clone()], Box::new(u)))];
+                    s
+                }
+                "find" => sig(name, vec![("f", func(t, Ty::Bool))], Ty::opt(t.clone())),
+                "position" => sig(name, vec![("f", func(t, Ty::Bool))], Ty::opt(I64)),
+                "count" => sig(name, vec![("f", func(t, Ty::Bool))], I64),
+                "take" | "skip" => sig(name, vec![("n", I64)], Ty::list(t.clone())),
+                "min" | "max" => needs(sig(name, vec![], Ty::opt(t.clone())), t, "Order"),
+                "sum" => needs(sig(name, vec![], t.clone()), t, ADD),
                 "filter" => sig(name, vec![("f", func(t, Ty::Bool))], Ty::list(t.clone())),
                 "any" | "all" => sig(name, vec![("f", func(t, Ty::Bool))], Ty::Bool),
                 "reversed" => sig(name, vec![], Ty::list(t.clone())),
@@ -115,8 +142,9 @@ pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
 pub fn names(recv: &Ty) -> &'static [&'static str] {
     match recv {
         Ty::List(_) => &[
-            "len", "is_empty", "get", "first", "last", "contains", "map", "filter", "any", "all", "reversed", "sorted", "push",
-            "pop", "insert", "remove", "clear",
+            "len", "is_empty", "get", "first", "last", "contains", "map", "flat_map", "filter", "any", "all", "find", "position", "count",
+            "take", "skip", "reversed", "sorted", "sorted_by", "min", "max", "min_by", "max_by", "sum", "group_by", "fold", "push", "pop",
+            "insert", "remove", "clear",
         ],
         Ty::Map(..) => &["len", "is_empty", "get", "contains", "keys", "values", "insert", "remove", "clear"],
         Ty::Str => &["len", "is_empty", "chars", "bytes", "split", "contains", "starts_with", "ends_with", "trim", "upper", "lower"],

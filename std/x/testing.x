@@ -13,7 +13,7 @@ pub distinct Handle = I64
 pub choice ToolErr {
     /// 参数不符合工具说明（宿主按 Schema 拒绝），或者不满足工具入口检查的限制。
     bad_args(message: String)
-    /// 工具执行失败（`?`、`fail`、`cancel`）。
+    /// 工具执行失败（`?`、`fail`、`cancel`），或者工具返回 `Preview`：用 `h.工具(...)` 得到草稿。
     failed(message: String)
     /// 这根线没有这个工具。
     no_tool
@@ -48,9 +48,42 @@ pub fn call_json(h: Handle, name: String, args: String) -> Result[String, ToolEr
     return err(ToolErr.failed(message: r.text))
 }
 
+/// 返回 `Preview[T]` 的工具给出的草稿。在测试里调用这种工具就得到它，这时还没有执行。
+/// 不提交的草稿在测试结束时作废。
+pub record Draft[T] {
+    /// 草稿的内容，就是给用户看的那一份。
+    value: T
+    /// 宿主给的编号，测试不用管。
+    id: I64
+}
+
+/// 提交草稿时的失败。
+pub choice ApproveErr {
+    /// `apply` 里 `cancel` 了，这次提交做过的事已经撤销。
+    failed(message: String)
+    /// 这份草稿作废了：已经提交过，或者线已经拆出。
+    gone
+}
+
+/// 像用户同意了那样提交这份草稿：执行工具的 `apply`。
+/// d: 草稿
+pub fn (d: Draft[T]) approve() -> Result[Unit, ApproveErr] {
+    const r = approve_raw(d.id)
+    if r.status == 0 {
+        return ok(())
+    }
+    if r.status == 4 {
+        return err(ApproveErr.gone)
+    }
+    return err(ApproveErr.failed(message: r.text))
+}
+
 /// 提前拆出一根线：照常撤销它的效应，依赖它的线停止激活。
 /// h: 线的句柄
 pub native fn remove(h: Handle)
+
+/// 宿主的 `host.approve`。
+native fn approve_raw(id: I64) -> Reply
 
 /// 宿主的 `host.tool_json`。
 native fn call_raw(h: Handle, name: String, args: String) -> Reply
