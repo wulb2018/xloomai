@@ -256,6 +256,14 @@ impl<'a> Scan<'a> {
                 self.expr(lhs);
                 self.expr(rhs);
             }
+            ExprKind::WaitField { field, old, within } => {
+                self.expr(field);
+                self.expr(old);
+                if let Some(x) = within {
+                    self.expr(x);
+                }
+                self.wait(e.pos, "wait");
+            }
             // lambda 里的 `pay` 类型检查已经报过 X0442。
             ExprKind::Pay { call, within } => {
                 self.quiet_in_lambda(|s| {

@@ -107,6 +107,7 @@ pub fn check_file_typed(cx: &Ctx, f: FileId) -> (Vec<Diag>, Typed) {
     for item in &ast.items {
         fx.item(item);
     }
+    fx.late_bounds();
     let inf = fx.inf;
     let mut typed = fx.typed;
     typed.map_types(&|t| inf.zonk(t).map(&|x| matches!(x, Ty::Var(_)).then_some(Ty::Unknown)));
@@ -206,6 +207,8 @@ enum Ab {
     Eq,
     Order,
     Hash,
+    /// 能编码成 JSON（agent.md 第 2 节）。
+    Json,
 }
 
 enum Head {
@@ -402,8 +405,20 @@ struct Fx<'c, 'w> {
     /// 在 `migrate` 的体里（包括里面的 lambda）：不能用线的成员（types.md 9.5，X0414）。
     migrating: bool,
     diags: Vec<Diag>,
+    /// 调用时类型还没有推断出来的约束，整个文件检查完再查（`late_bounds`）。
+    pending: Vec<Bound>,
     /// 留给降级的结果。
     typed: Typed,
+}
+
+/// 一个等着检查的泛型约束。
+struct Bound {
+    ty: Ty,
+    name: String,
+    pos: Pos,
+    label: String,
+    /// 调用所在函数的泛型参数和它们的约束。
+    gens: Vec<(String, Vec<String>)>,
 }
 
 /// 签名里的效应，用在诊断里。
@@ -420,7 +435,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         Fx {
             cx,
             f,
-            m: cx.w.files[f].module,
+            // 包里可以一个源文件都没有，`Query` 这时也要能建。
+            m: cx.w.files.get(f).map_or(0, |x| x.module),
             inf: Infer::default(),
             scopes: vec![Vec::new()],
             gens: Vec::new(),
@@ -434,6 +450,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             handles: HashSet::new(),
             migrating: false,
             diags: Vec::new(),
+            pending: Vec::new(),
             typed: Typed::default(),
         }
     }
@@ -715,9 +732,11 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// 这个类型的值会不会编码成 JSON 的 `null`（agent.md 第 2 节）：`Unit`、`RangeErr`、`OverBudget`、`Option`，
     /// 以及底层是它们的区分类型。
+    /// 泛型参数的实际类型不知道，也算；`std.json` 的 `Value` 可以是 `null`。
     fn json_null(&mut self, t: &Ty) -> bool {
         match t {
-            Ty::Unit | Ty::RangeErr | Ty::OverBudget | Ty::Opt(_) => true,
+            Ty::Unit | Ty::RangeErr | Ty::OverBudget | Ty::Opt(_) | Ty::Param(_) => true,
+            Ty::Adt(id, _) if self.is_json_value(id) => true,
             Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Distinct) => match self.distinct_base(id) {
                 Some(b) if b != *t => self.json_null(&b),
                 _ => false,
@@ -726,10 +745,20 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
-    /// 工具的参数和结果要能编码成 JSON（agent.md 第 2 节）。不能时返回原因。`seen`：已经看过的类型，
+    /// `std.json` 的 `Value`：编码成它表示的 JSON 本身，不按选择的规则写分支名（std.md 第 9 节）。
+    fn is_json_value(&self, id: &TypeId) -> bool {
+        id.name == "Value" && self.cx.w.std_mods.get("json") == Some(&id.m)
+    }
+
+    /// 工具的参数和结果，以及 `Json` 约束的类型，要能编码成 JSON（agent.md 第 2 节）。不能时返回原因。`seen`：已经看过的类型，
     /// 递归的类型只看一遍。
     fn json_bad(&mut self, t: &Ty, seen: &mut Vec<String>) -> Option<String> {
         match t {
+            Ty::Param(n) => {
+                let ok = self.gens.iter().any(|(g, bs)| g == n && bs.iter().any(|b| b == "Json"));
+                (!ok).then(|| format!("泛型参数 `{n}` 没有 Json 约束"))
+            }
+            Ty::Range(_) | Ty::Handle(_) => Some(format!("`{t}` 不是能保存的值")),
             Ty::Iface(_) => Some(format!("`{t}` 是接口")),
             Ty::Membrane(_) => Some(format!("`{t}` 是膜")),
             Ty::Strand(_) => Some(format!("`{t}` 是线")),
@@ -753,10 +782,20 @@ impl<'c, 'w> Fx<'c, 'w> {
                     Some(DefKind::Distinct) => self.distinct_base(id).into_iter().collect(),
                     _ => Vec::new(),
                 };
-                inner.iter().find_map(|x| self.json_bad(x, seen)).map(|why| format!("`{t}` 里{why}"))
+                inner.iter().find_map(|x| self.json_bad(x, seen)).map(|why| format!("`{t}` 里{}{why}", if why.starts_with('`') { " " } else { "" }))
             }
             _ => None,
         }
+    }
+
+    /// 工具的参数和结果：在 [`Self::json_bad`] 之外，还不能含 `std.json` 的 `Value`。宿主按类型表编码，不认识它（agent.md 第 2 节）。
+    fn tool_json_bad(&mut self, t: &Ty) -> Option<String> {
+        let mut seen = Vec::new();
+        if let Some(why) = self.json_bad(t, &mut seen) {
+            return Some(why);
+        }
+        let value = self.cx.w.std_mods.get("json").map(|&m| Ty::Adt(TypeId { m, name: "Value".into() }, Vec::new()).to_string())?;
+        seen.contains(&value).then(|| "宿主还不认识 `json.Value`".into())
     }
 
     /// 接口的成员：不能带泛型参数；写了 `remote` 时，成员和类型要能跨机器（remote.md 第 2 节）。
@@ -969,8 +1008,10 @@ impl<'c, 'w> Fx<'c, 'w> {
                     Ab::Eq => bs.iter().any(|b| b == "Eq" || b == "Order"),
                     Ab::Order => bs.iter().any(|b| b == "Order"),
                     Ab::Hash => bs.iter().any(|b| b == "Hash"),
+                    Ab::Json => bs.iter().any(|b| b == "Json"),
                 }
             }
+            _ if ab == Ab::Json => self.json_bad(&t, &mut Vec::new()).is_none(),
             Ty::Int(_) | Ty::Char | Ty::Str => true,
             Ty::Bool | Ty::Bytes | Ty::Unit => ab != Ab::Order,
             Ty::Float(_) | Ty::Duration | Ty::Tokens => ab != Ab::Hash,
@@ -1322,7 +1363,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     diag("X0164", pos, format!("`native fn {}` 只能写在标准库里", fd.sig.name.name))
                         .hint("原生函数由标准库的原生部分实现；自己的代码请写成带函数体的 fn"),
                 );
-            } else if !fd.sig.generics.is_empty() || !fd.sig.uses.is_empty() {
+            } else if (!fd.sig.generics.is_empty() && self.cx.w.std_mods.get("json") != Some(&self.m)) || !fd.sig.uses.is_empty() {
+                // `std.json` 的几个由降级按实际的类型生成（std.md 第 9 节）。
                 self.report(diag("X0164", pos, "native fn 不能有泛型参数，也不能写 uses"));
             }
             self.gens = saved;
@@ -1398,14 +1440,14 @@ impl<'c, 'w> Fx<'c, 'w> {
                     .hint("draft 里用 return 交出草稿，apply(草稿) 里提交"),
             );
         }
-        let hint = "模型用 JSON 传参数、看结果（agent.md 第 2 节）；接口、膜、线、函数编码不了，Option 里面的值也不能是会编码成 null 的类型（Unit、RangeErr、OverBudget、Option）";
+        let hint = "模型用 JSON 传参数、看结果（agent.md 第 2 节）；接口、膜、线、函数编码不了，Option 里面的值也不能是会编码成 null 的类型（Unit、RangeErr、OverBudget、Option）；任意的 JSON 写成 String，在工具里用 json.parse 解析";
         for (p, (_, ty)) in t.params.iter().zip(&params) {
-            if let Some(why) = self.json_bad(ty, &mut Vec::new()) {
+            if let Some(why) = self.tool_json_bad(ty) {
                 self.report(diag("X0409", p.ty.pos, format!("工具 `{}` 的参数 `{}` 不能编码成 JSON：{why}", t.name.name, p.name.name)).hint(hint));
             }
         }
         if let Some(r) = &t.ret {
-            if let Some(why) = self.json_bad(&ret, &mut Vec::new()) {
+            if let Some(why) = self.tool_json_bad(&ret) {
                 self.report(diag("X0409", r.pos, format!("工具 `{}` 的结果不能编码成 JSON：{why}", t.name.name)).hint(hint));
             }
         }
@@ -1734,9 +1776,19 @@ impl<'c, 'w> Fx<'c, 'w> {
             StmtKind::Require(e) | StmtKind::Expect(e) => {
                 self.check(e, &Ty::Bool);
             }
-            StmtKind::Wait(e) => {
-                self.check(e, &Ty::Duration);
-            }
+            StmtKind::Wait(e) => match &e.kind {
+                ExprKind::Binary { op, lhs, rhs } if matches!(op, BinOp::Eq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) => {
+                    self.expr(lhs, None);
+                    self.expr(rhs, None);
+                    self.report(
+                        diag("X0615", e.pos, "`wait` 后面只能写时长，或者 `膜.字段 != 旧值`")
+                            .hint("等别的条件：先读一次 `var now = ide.seq`，再循环 `while now < 3 { set now = wait ide.seq != now }`"),
+                    );
+                }
+                _ => {
+                    self.check(e, &Ty::Duration);
+                }
+            },
             StmtKind::Provide { key, value } => self.provide(key, value),
             StmtKind::Fire { action, compensate, bind, after_quiet } => {
                 let it = self.fire(action, compensate.as_ref(), bind.is_some(), *after_quiet, s.pos);
@@ -1972,6 +2024,44 @@ impl<'c, 'w> Fx<'c, 'w> {
             diag("X0710", value.pos, "这个值在这次调用结束后就会被回收，存进线里要写 copy(...)")
                 .hint("写成 `copy(值)`，把它复制进线的内存区（types.md 7.1）"),
         );
+    }
+
+    /// `wait 膜.字段 != 旧值 [within 时长]`（types.md 9.3）：值是新读到的；有时限时是 `Result[T, OverBudget]`。
+    fn wait_field(&mut self, field: &'w Expr, old: &'w Expr, within: Option<&'w Expr>) -> Ty {
+        let t = self.expr(field, None);
+        let ft = self.zonk(&t);
+        let on_membrane = match &field.kind {
+            ExprKind::Field { base, .. } => {
+                matches!(&base.kind, ExprKind::Name(n) if matches!(self.member(n), Some(Member::Need { ty: Ty::Membrane(_), .. })))
+            }
+            _ => false,
+        };
+        if !on_membrane {
+            self.report(
+                diag("X0615", field.pos, "`wait ... != ...` 的左边要是膜的一个字段")
+                    .hint("例如 `wait ide.seq != last`；只有膜的字段会通知变化。别的条件写成循环：`while a == b { wait 50ms }`"),
+            );
+        } else if !matches!(ft, Ty::Unknown) && !self.scalar(&ft) {
+            self.report(
+                diag("X0615", field.pos, format!("只能等整数、小数、Bool 字段，`{ft}` 不行"))
+                    .hint("记录可能只写了一半；让对方写完以后把一个序号字段加一，等那个序号"),
+            );
+        }
+        self.check(old, &ft);
+        if let Some(w) = within {
+            self.check(w, &Ty::Duration);
+            return Ty::res(ft, Ty::OverBudget);
+        }
+        ft
+    }
+
+    /// 整数、小数、`Bool`，以及底层是它们的区分类型。
+    fn scalar(&mut self, t: &Ty) -> bool {
+        match t {
+            Ty::Bool | Ty::Int(_) | Ty::Float(_) => true,
+            Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Distinct) => self.distinct_base(id).is_some_and(|b| self.scalar(&b)),
+            _ => false,
+        }
     }
 
     fn rev_assign(&mut self, place: &'w Expr, value: &'w Expr, pos: Pos) {
@@ -2415,6 +2505,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
             }
             ExprKind::Pay { call, within } => self.pay(call, within, e.pos, false),
+            ExprKind::WaitField { field, old, within } => self.wait_field(field, old, within.as_deref()),
             ExprKind::Together(items) => {
                 let saved = self.together;
                 self.together = Some(self.scopes.len());
@@ -3470,17 +3561,44 @@ impl<'c, 'w> Fx<'c, 'w> {
             "Eq" => (Ab::Eq, "判断相等"),
             "Order" => (Ab::Order, "比较大小"),
             "Hash" => (Ab::Hash, "哈希"),
+            "Json" => (Ab::Json, "编码成 JSON"),
             _ => return,
         };
-        if self.has(t, ab) {
+        let z = self.zonk(t);
+        if z.has_var() {
+            self.pending.push(Bound { ty: z, name: b.to_string(), pos, label: label.to_string(), gens: self.gens.clone() });
             return;
         }
-        let z = self.zonk(t);
+        if self.has(&z, ab) {
+            return;
+        }
         let mut dg = diag("X0360", pos, format!("{label} 要求类型能{what}（{b}），{z} 不能"));
         if let Ty::Param(p) = &z {
             dg = dg.hint(format!("给泛型参数加上约束：`[{p}: {b}]`"));
+        } else if ab == Ab::Json {
+            if let Some(why) = self.json_bad(&z, &mut Vec::new()) {
+                dg = dg.hint(format!("{why}（编码规则见 agent.md 第 2 节）"));
+            }
         }
         self.report(dg);
+    }
+
+    /// 调用时还没有推断出来的类型，现在应该都有了：补查约束。`Json` 约束的类型决定怎么编码，仍推断不出时报 X0323；
+    /// 别的约束不影响含义，照旧放过。
+    fn late_bounds(&mut self) {
+        for b in std::mem::take(&mut self.pending) {
+            let z = self.zonk(&b.ty);
+            if !z.has_var() {
+                self.gens = b.gens;
+                self.need_ab(&z, &b.name, b.pos, &b.label);
+            } else if b.name == "Json" && !self.diags.iter().any(|d| d.code == "X0323" && d.line == b.pos.line) {
+                self.report(
+                    diag("X0323", b.pos, format!("{} 要知道是什么类型，这里推断不出", b.label))
+                        .hint("写出类型，例如 `const c: Config = json.decode(s)?`，或者 `json.decode[Config](s)`"),
+                );
+            }
+        }
+        self.gens.clear();
     }
 
     fn args(&mut self, params: &[(String, Ty)], args: &'w [Arg], label: &str, pos: Pos, copy: bool) {

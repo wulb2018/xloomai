@@ -8,7 +8,7 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 - 新增诊断码 X0029（语法）；
 - `together` 的运行时含义移到 concurrency.md 第 7 节（6.7）。
 
-2026-12-22（排期 I2）：`reweave { replace self with 路径 }` 是有结果的表达式，效应标记 `uses reweave`（6.4、5.6，X0032、X0443）；`replace`、`retire` 后面的名字要是本线的依赖（X0170）；`Unit` 的值写成 `()`（6.5 的 `Primary`）。
+2026-12-22（排期 I2）：`wait 膜.字段 != 旧值 [within 时长]`（6.5，X0033）；`reweave { replace self with 路径 }` 是有结果的表达式，效应标记 `uses reweave`（6.4、5.6，X0032、X0443）；`replace`、`retire` 后面的名字要是本线的依赖（X0170）；`Unit` 的值写成 `()`（6.5 的 `Primary`）。
 
 2026-12-22（排期 N2）：接口的 `remote` 标记和上下文词 `remote`（5.4、2.4）；接口成员不能带泛型参数（X0454）。
 
@@ -313,12 +313,12 @@ Params    = Param { "," Param } [ "," ]
 Param     = IDENT ":" Type
 Generics  = "[" GenParam { "," GenParam } "]"
 GenParam  = IDENT [ ":" Bound { "+" Bound } ]
-Bound     = "Eq" | "Order" | "Hash"
+Bound     = "Eq" | "Order" | "Hash" | "Json"
 ```
 
 - `act` 的签名不用写 `uses`：可撤销是 `act` 本身的含义。
 - `backward(x)` 里的 `x` 是 `forward` 的返回值。`forward` 没有返回值时，`backward` 不带括号。
-- 泛型约束只能是 `Eq`、`Order`、`Hash` 三者之一，写其他名字报 `X0120`。
+- 泛型约束只能是 `Eq`、`Order`、`Hash`、`Json` 四者之一，写其他名字报 `X0120`。
 - `draft` / `apply` 只能直接写在工具体里（6.4），写在别处报 `X0403`。
 
 **方法与类型上的函数。** X 没有类。要写成 `值.函数()` 的形式，就在 `fn` 后面写上所属的类型：
@@ -442,7 +442,7 @@ Stmt = ConstDecl
      | "break" NL | "continue" NL
      | "require" Expr NL
      | "expect" Expr NL
-     | "wait" Expr NL
+     | "wait" Expr NL                            // 等一段时间；等字段变化见 6.5
      | "provide" IDENT "=" Expr NL
      | Fire NL
      | "const" IDENT "=" Fire NL
@@ -514,6 +514,7 @@ ArithOp  = "+" | "-" | "*" | "/" | "%"
 Unary    = "-" Unary | "not" Unary
          | "do" Postfix
          | "pay" Postfix "within" Expr { "," Expr }
+         | "wait" Arith "!=" Arith [ "within" Arith ]
          | Postfix
 Postfix  = Primary { "." IDENT | "(" [ Args ] ")" | "[" Expr { "," Expr } "]" | "?" [ STR ] }
 Args     = Arg { "," Arg } [ "," ]
@@ -540,6 +541,7 @@ Arm      = Pattern "=>" ( Block | Expr )
 
 - **调用写参数名：** 参数有两个及以上时，每个参数都必须写名字，否则报 `X0201`。只有一个参数时可以写，也可以不写。调用方法时，`.` 前面的接收者不算参数。
 - **`pay` 必须带 `within`**，漏写报 `X0420`。预算之间用逗号隔开；逗号后面是 `名字:`、关括号或换行时，预算到此为止，这个逗号属于外面的参数表、列表或记录，例如 `f(a: pay g() within 1s, b: 2)`。
+- **`wait 膜.字段 != 旧值`** 等膜的字段变化，值是新读到的（types.md 9.3）。单独写一行也可以。`wait 100ms` 没有结果，只能单独写一行，用在表达式里报 `X0033`。
 - **`名字[...]` 的含义由语义分析决定：** 方括号既可能是下标（`items[0]`），也可能是类型参数（`narrow[U8](x)`）。
 - **记录字面量与块的区分：** 一个路径的最后一段是 `UpperCamel`，并且紧跟 `{`，就是记录字面量（`CounterState { value: 0 }`）。由于值的名字必须是 `snake_case`，`if ready {` 里的 `{` 不会被误认为记录字面量。记录字面量的大括号里可以换行。
 - **lambda** 的主体只能是一个表达式。

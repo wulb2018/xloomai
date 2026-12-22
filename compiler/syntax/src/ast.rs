@@ -482,6 +482,8 @@ pub enum ExprKind {
     Index { base: Box<Expr>, args: Vec<Expr> },
     /// `e?` 或 `e ? "说明"`；说明是一个字符串表达式（可以含插值）。
     Try { inner: Box<Expr>, context: Option<Box<Expr>> },
+    /// `wait 膜.字段 != 旧值 [within 时长]`：等字段变了，值是新读到的（types.md 9.3）。
+    WaitField { field: Box<Expr>, old: Box<Expr>, within: Option<Box<Expr>> },
     /// `reweave { replace self with 路径 }`：值是 `Result[Unit, upgrade.Refused]`（types.md 8.6）。
     Reweave(Box<Expr>),
     Unary { op: UnOp, operand: Box<Expr> },

@@ -177,7 +177,7 @@ fn join_lines(lines: &[&str]) -> String {
 // ------------------------------------------------------------ 限制
 
 /// 源码里 `名字[参数, ...]` 的第 `i` 个参数（名字对得上时）。
-fn arg_of<'t>(a: Option<&'t Type>, name: &str, i: usize) -> Option<&'t Type> {
+pub(crate) fn arg_of<'t>(a: Option<&'t Type>, name: &str, i: usize) -> Option<&'t Type> {
     let [one] = a?.terms.as_slice() else { return None };
     if one.path.last()?.name != name {
         return None;
@@ -185,14 +185,14 @@ fn arg_of<'t>(a: Option<&'t Type>, name: &str, i: usize) -> Option<&'t Type> {
     one.args.get(i)
 }
 
-fn refine_of(t: &Type) -> Option<&Refine> {
+pub(crate) fn refine_of(t: &Type) -> Option<&Refine> {
     match t.terms.as_slice() {
         [one] => one.refine.as_ref(),
         _ => None,
     }
 }
 
-fn range_text(r: &Refine) -> String {
+pub(crate) fn range_text(r: &Refine) -> String {
     format!("{}{}{}", r.lo, if r.inclusive { "..=" } else { ".." }, r.hi)
 }
 
@@ -216,7 +216,7 @@ pub(crate) fn int_lit(s: &str) -> Option<i128> {
 }
 
 /// 整数限制：下限和上限（都含）。
-fn int_bounds(r: &Refine) -> Option<(i128, i128)> {
+pub(crate) fn int_bounds(r: &Refine) -> Option<(i128, i128)> {
     let (lo, hi) = (int_lit(&r.lo)?, int_lit(&r.hi)?);
     Some((lo, if r.inclusive { hi } else { hi - 1 }))
 }

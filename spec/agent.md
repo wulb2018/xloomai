@@ -83,7 +83,7 @@ JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additi
 | `RangeErr`、`OverBudget` | `null`（在并集里就是 `{"RangeErr": null}`） | `{"type": "null"}` |
 | `Preview[T]` | 草稿 `T` 的编码 | 同 `T` |
 
-接口、膜、线、函数（lambda），以及上面说的 `Option[Unit]`、`Option[Option[T]]` 这类不能编码。工具的参数和结果里出现这些类型时，`x tools` 和 `x build` 报 `X0409`（这样的工具模型无法调用）。参数和结果用同一张表：`Result`、错误的并集也可以作参数。
+接口、膜、线、函数（lambda），以及上面说的 `Option[Unit]`、`Option[Option[T]]` 这类不能编码；`std.json` 的 `Value` 也还不能用在工具里（std.md 9.2）。工具的参数和结果里出现这些类型时，`x tools` 和 `x build` 报 `X0409`（这样的工具模型无法调用）。参数和结果用同一张表：`Result`、错误的并集也可以作参数。`std.json` 的 `encode`、`decode` 也用这张表（std.md 第 9 节列出了解码时的几处不同）。
 
 ## 3　参数的限制
 

@@ -129,7 +129,7 @@ impl Parser {
         Ok(lhs)
     }
 
-    /// 第 4 层：前缀 `-`、`not`、`do`、`pay`。
+    /// 第 4 层：前缀 `-`、`not`、`do`、`pay`、`wait`。
     fn unary(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         let kind = match self.peek() {
@@ -166,9 +166,28 @@ impl Parser {
                 }
                 ExprKind::Pay { call: Box::new(call), within }
             }
+            Tok::Kw(Kw::Wait) => {
+                self.bump();
+                let field = self.arith()?;
+                if !self.eat_p(P::NotEq) {
+                    self.error(
+                        Diag::new("X0033", pos.line, pos.col, "`wait` 有结果的写法只有 `wait 膜.字段 != 旧值`")
+                            .hint("等一段时间没有结果，单独写一行：wait 100ms"),
+                    );
+                    return Ok(field);
+                }
+                let old = self.arith()?;
+                self.wait_field(field, old)?
+            }
             _ => return self.postfix(),
         };
         Ok(Expr { kind, pos })
+    }
+
+    /// `wait 膜.字段 != 旧值` 后面的时限。
+    pub(crate) fn wait_field(&mut self, field: Expr, old: Expr) -> PResult<ExprKind> {
+        let within = if self.eat_kw(Kw::Within) { Some(Box::new(self.arith()?)) } else { None };
+        Ok(ExprKind::WaitField { field: Box::new(field), old: Box::new(old), within })
     }
 
     /// 第 5 层：后缀。

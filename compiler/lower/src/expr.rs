@@ -181,6 +181,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, ty, e.pos),
             ExprKind::Do(x) => self.expr(x),
             ExprKind::Pay { call, within } => self.pay(call, within, ty),
+            ExprKind::WaitField { field, old, within } => self.wait_field(field, old, within.as_deref(), ty),
             ExprKind::Together(items) => self.together(items, ty, e.pos),
             ExprKind::TogetherFor { var, iter, limit, body } => self.together_for(var, iter, limit.as_deref(), body, ty, e.pos),
         }
@@ -727,6 +728,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 let native = matches!(self.cx.w.files[file].ast.as_ref().map(|a| &a.items[item].kind), Some(x_syntax::ast::ItemKind::Fn(fd)) if fd.native);
                 if native {
+                    if self.cx.w.std_mods.get("json") == Some(&self.cx.w.files[file].module) {
+                        return self.json_native(file, item, targs, args, ty);
+                    }
                     return self.native_call(file, item, args, ty);
                 }
                 let job = Job::Item { file, item, targs };
@@ -842,6 +846,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.store(status, ret, 0);
             return V::fresh(Val::M(ret));
         }
+        // 连接字符串（rt.xir）。
+        if let ("text", "concat", [parts, sep]) = (short.as_str(), fname.as_str(), vals.as_slice()) {
+            let Val::S(hdr) = parts.v else { return self.dummy(ty) };
+            let (p, n) = self.str_parts(sep.v);
+            let o = self.owner();
+            let r = self.call_rt("x.rt.str_join", &[o, hdr, p, n], &[MType::Ptr, MType::I64]);
+            let s = self.b.slot(16, 8);
+            self.b.store(r[0], s, 0);
+            self.b.store(r[1], s, 8);
+            return V::fresh(Val::M(s));
+        }
         // 时钟由宿主提供（std.md 第 2 节，xir.md 7.3）；xir 0.1 没有这两个操作，仍调用原生函数。
         if let (true, "time", "now_ns" | "mono_ns") = (self.cx.v2, short.as_str(), fname.as_str()) {
             let v = self.b.host1(if fname == "now_ns" { Host::Now } else { Host::Mono });
@@ -893,6 +908,58 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let (sig, _) = self.cx.job_sig(&job);
         let (name, step) = self.want_callee(job);
         self.call_local(&name, &sig, &[], &[v], step)
+    }
+
+    /// `wait 膜.字段 != 旧值 [within 时长]`（xir.md 7.4）。宿主把新的值写进 `dst`。
+    fn wait_field(&mut self, field: &Expr, old: &Expr, within: Option<&Expr>, ty: &Ty) -> V {
+        if !self.cx.v2 {
+            return self.unsupported(field.pos, "xir 0.1 里等膜的字段变化", ty);
+        }
+        let ft = self.ty_of(field);
+        let (ExprKind::Field { base, name }, i) = (&field.kind, self.cx.tys.info(&ft)) else { return self.dummy(ty) };
+        let ExprKind::Name(k) = &base.kind else { return self.dummy(ty) };
+        let target = KeyRef { key: k.clone(), name: name.name.clone(), pos: x_xir::Pos::default() };
+        let was = self.expr_to(old, &ft);
+        let last = self.b.slot(i.size(), i.align());
+        self.store_val(last, was.v, &ft);
+        let nanos = match within.map(|w| self.expr(w).v) {
+            // 宿主用 -1 表示不限时；算出来是负数的时限等于 0：只看一眼。
+            Some(Val::S(n)) => {
+                let z = self.b.i64(0);
+                let neg = self.b.icmp(IntCC::Slt, n, z);
+                self.b.op1(Op::Select { cond: neg, a: z, b: n }, MType::I64)
+            }
+            _ => self.b.i64(-1),
+        };
+        // 结果直接写进返回值的位置：有时限时是 `Result` 里的值。
+        let ri = self.cx.tys.info(ty);
+        let res = self.b.slot(ri.size(), ri.align());
+        let p = if within.is_some() { self.payload_off(ty) } else { 0 };
+        let dst = self.b.padd(res, p as i64);
+        let r = if self.stepping.is_some() {
+            self.wait_host(3, |c| Host::FieldWait { target, old: last, nanos, dst, cell: Some(c) })
+        } else {
+            self.b.host1(Host::FieldWait { target, old: last, nanos, dst, cell: None })
+        };
+        if within.is_none() {
+            self.b.cancel_unless_zero(r);
+            return V::fresh(self.load_val(res, ty));
+        }
+        let cancel = self.b.blk("wait_cancelled");
+        let (end, tag) = self.b.block("wait_end", &[MType::I32]);
+        let changed = self.b.blk("changed");
+        let late = self.b.blk("too_late");
+        self.b.switch(r, cancel, &[(0, changed), (2, late)]);
+        self.b.switch_to(cancel);
+        self.b.term_dead(Term::Cancel);
+        for (b, n) in [(changed, 0), (late, 1)] {
+            self.b.switch_to(b);
+            let t = self.b.i32(n);
+            self.b.jump(end, &[t]);
+        }
+        self.b.switch_to(end);
+        self.b.store(tag[0], res, 0);
+        V::fresh(self.load_val(res, ty))
     }
 
     fn is_method_call(&self, file: usize, item: usize) -> bool {

@@ -630,7 +630,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         name
     }
 
-    fn push_text(&mut self, owner: Value, sb: Value, s: &str) {
+    pub fn push_text(&mut self, owner: Value, sb: Value, s: &str) {
         let (p, n) = self.text(s);
         self.call_rt("x.rt.sb_push", &[owner, sb, p, n], &[]);
     }

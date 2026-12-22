@@ -1,0 +1,61 @@
+// 手写（示意）：等膜的字段变化（7.4）。织入体等第一个任务；工具阻塞地等下一个，最多 5 秒。
+//
+// strand Clerk {
+//     need inbox: Inbox@1
+//     weave { log(...); wait inbox.seq != 0 }
+//     tool next(last: U32) -> U32 { ... }
+// }
+xir 0.2
+unit "demo.Clerk"
+
+membrane "demo.Inbox" @1 {
+    from shared "Local\\x_inbox"
+    field seq: "U32" at 0x00 read
+    field closed: "Bool" at 0x04 read
+}
+
+strand "demo.Clerk" @1 {
+    state size 0 align 1
+    need inbox membrane "demo.Inbox" @1
+    weave @demo.Clerk.weave frame 32 align 8
+    tool next(last: "U32") -> "U32" entry @demo.Clerk.next.entry
+}
+
+// 帧：@0 恢复点，@4 旧值（进来时是 0），@8 新值，@16..32 等待格。
+func @demo.Clerk.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i64 4
+    v2 = padd v0, v1
+    v3 = iconst.i64 8
+    v4 = padd v0, v3
+    v5 = iconst.i64 16
+    v6 = padd v0, v5
+    v7 = iconst.i64 -1
+    v8 = host.field_wait inbox.seq, v2, v7, v4, v6
+    v9 = iconst.i32 0
+    switch v8, gone, [0: done, 3: later]
+later:
+    v10 = iconst.i32 2
+    return v10
+gone:
+    cancel
+done:
+    return v9
+}
+
+// 参数 { last: U32 @0 }，结果 U32。超时的时候交回原来的值。
+func @demo.Clerk.next.entry(ptr, ptr, ptr) -> (i32) entry {
+b0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = iconst.i64 5000000000
+    v4 = host.field_wait inbox.seq, v1, v3, v2
+    v5 = iconst.i32 0
+    switch v4, gone, [0: done, 2: late]
+late:
+    v6 = load.i32 v1, 0
+    store v6, v2, 0
+    jump done
+gone:
+    cancel
+done:
+    return v5
+}
