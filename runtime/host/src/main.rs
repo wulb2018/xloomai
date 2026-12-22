@@ -14,6 +14,7 @@ use x_runtime::{Allow, Approval, Event, Runtime, State, StrandId};
 
 const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
       xhost key ...           存、列出、删除由宿主保管的 key，见 xhost key --help
+      xhost --version         版本号
 按出现顺序织入可信的 x64 镜像，编号从 1 开始。操作可以和镜像交错。
   --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
   --allow-key 线全名=名字   允许这根线用由宿主保管的 key，可重复，默认不允许。先用 xhost key set 存
@@ -331,6 +332,10 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
     if matches!(args.peek().and_then(|a| a.to_str()), Some("-h" | "--help")) {
         println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if args.peek().is_some_and(|a| a == "--version") {
+        println!("xhost {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if args.next_if(|a| a == "key").is_some() {

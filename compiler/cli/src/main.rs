@@ -11,6 +11,7 @@
 //! x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--json]
 //!                                    解析依赖，检查、降级，再把每根线编译成镜像 `目录/线的全名.xs`（默认目录 build）
 //! x lsp                              语言服务器，编辑器启动它（spec/lsp.md）
+//! x --version                        版本号
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -43,7 +44,8 @@ const USAGE: &str = "用法：
   x test [路径...] [-k 文字] [--json] [--update] [--timeout 秒]
                                      运行 _test.x 里的测试，比较工具说明的快照（spec/testing.md）；
                                      -k 只运行说明里含这段文字的测试，--update 更新快照
-  x lsp                              语言服务器，由编辑器启动（spec/lsp.md）";
+  x lsp                              语言服务器，由编辑器启动（spec/lsp.md）
+  x --version                        版本号";
 
 /// 分析和降级按语法树递归，嵌套很深的源码需要比主线程默认（Windows 上 1 MB）更大的栈。只是预留地址，用到才占内存。
 const STACK: usize = 256 << 20;
@@ -81,6 +83,10 @@ fn command() -> ExitCode {
         "lsp" if args[1..].iter().all(|a| a == "--stdio") => ExitCode::from(x_lsp::run()),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        "--version" | "-V" if args.len() == 1 => {
+            println!("x {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         _ => {
