@@ -135,6 +135,22 @@ impl Call<'_> {
             result[8..].copy_from_slice(&len.to_le_bytes());
             return copy_out(a[1] as usize, &result);
         }
+        let digest = match op {
+            "native.hash_sha256" => Some(x_native::hash_sha256(&bytes_arg(a[2])?)),
+            "native.hash_hmac_sha256" => Some(x_native::hash_hmac_sha256(
+                &bytes_arg(a[2])?,
+                &bytes_arg(a[3])?,
+            )),
+            _ => None,
+        };
+        if let Some(digest) = digest {
+            let ptr = owner.alloc(digest.len(), 1)?;
+            copy_out(ptr, &digest)?;
+            let mut result = [0u8; 16];
+            result[..8].copy_from_slice(&(ptr as u64).to_le_bytes());
+            result[8..].copy_from_slice(&(digest.len() as u64).to_le_bytes());
+            return copy_out(a[1] as usize, &result);
+        }
         // 标量结果覆盖参数区的第一个字，不在 owner 下分配结果槽。
         let scalar = match op {
             "native.text_utf8_ok" => Some(u64::from(x_native::text_utf8_ok(&bytes_arg(a[1])?))),
@@ -146,7 +162,9 @@ impl Call<'_> {
             ),
             "native.time_now_ns" => Some(self.vm.now_ns() as u64),
             "native.time_mono_ns" => Some(self.vm.mono_ns() as u64),
-            // 测试里本机的时区固定是 UTC，在哪台机器上跑都一样。
+            // 测试里系统给的种子是固定的，本机的时区是 UTC，在哪台机器上跑都一样。
+            "native.random_system_seed" if self.vm.clock.is_virtual() => Some(1),
+            "native.random_system_seed" => Some(x_native::random_system_seed() as u64),
             "native.date_offset_at" if self.vm.clock.is_virtual() => Some(0),
             "native.date_offset_at" => Some(x_native::date_offset_at(a[1] as i64) as u64),
             _ => op
