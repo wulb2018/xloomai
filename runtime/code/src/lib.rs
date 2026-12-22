@@ -75,6 +75,18 @@ impl Code {
         .ok_or_else(|| format!("找不到用到 {name} 的地方。内置的名字、注释和字符串里的字查不了"))
     }
 
+    /// 哪些线提供这个接口。`name` 是接口的成员时，是那些线里实现它的函数。
+    pub fn implementations(&self, file: &str, line: u32, name: &str) -> Result<String, String> {
+        self.look(
+            file,
+            line,
+            name,
+            "textDocument/implementation",
+            |files, got| self.places(files, got).join("\n"),
+        )?
+        .ok_or_else(|| format!("没有线提供 {name}。只有接口和接口的成员能这样查"))
+    }
+
     /// 名字的类型和文档。
     pub fn about(&self, file: &str, line: u32, name: &str) -> Result<String, String> {
         self.look(file, line, name, "textDocument/hover", |_, got| {

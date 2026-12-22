@@ -1,8 +1,12 @@
 //! XIR 12.3 与标准库的原生操作。字符串归属及跨 ABI 读写留给宿主。
 #![deny(unsafe_code)] // 只有 zone.rs 要调用系统的函数。
 
+mod hash;
+mod random;
 mod zone;
 
+pub use hash::{hash_hmac_sha256, hash_sha256};
+pub use random::random_system_seed;
 pub use zone::date_offset_at;
 
 use std::sync::OnceLock;

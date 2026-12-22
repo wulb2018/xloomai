@@ -1,8 +1,8 @@
 # X 的标准库
 
-版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`；2026-12-23 增加第 11 节 `std.fs`、`std.process`，排期 T5；同日增加第 12 节 `std.date`，补充 `std.math`、`std.text`，排期 T6）。
+版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`；2026-12-23 增加第 11 节 `std.fs`、`std.process`，排期 T5；同日增加第 12–16 节 `std.date`、`std.random`、`std.encode`、`std.hash`、`std.csv`，补充 `std.math`、`std.text`，排期 T6）。
 
-本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–12 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
+本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–16 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
 ## 1　标准库是怎样写成的
 
@@ -21,7 +21,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 `native` 是上下文词（grammar.md 2.4），只在 `fn` 前面有这个意思。原生函数只能写在标准库里，不能有泛型参数（`std.json` 的例外，见第 9 节），不能写 `uses`，否则报 `X0164`；写了函数体报 `X0020`。原生函数由标准库的原生部分实现（第 2 节）。
 
-已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）、`std.date`（第 12 节）。
+已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）、`std.date`（第 12 节）、`std.random`（第 13 节）、`std.encode`（第 14 节）、`std.hash`（第 15 节）、`std.csv`（第 16 节）。
 
 每个模块都写成了。
 
@@ -55,6 +55,11 @@ v0.1 要原生部分提供的函数：
 | `@native.text_decode_lossy` | `(ptr, ptr, ptr) -> ()` | 结果槽、`Bytes`：按 UTF-8 解码成 `String`，每一段不合法的字节换成一个 U+FFFD（N1） |
 | `@native.text_utf8_ok` | `(ptr, ptr) -> (i8)` | `Bytes` 是合法的 UTF-8 时为 1（N1） |
 | `@native.date_offset_at` | `(ptr, i64) -> (i64)` | 从 1970-01-01 00:00:00 UTC 起的秒数：那时本机的时间比 UTC 早多少秒。问不到时是 0；`x test` 的测试宿主总是给 0（T6） |
+| `@native.random_system_seed` | `(ptr) -> (i64)` | 系统给的随机的 64 位，每次不同；`x test` 的测试宿主总是给 1（T6） |
+| `@native.hash_sha256` | `(ptr, ptr, ptr) -> ()` | 结果槽、`Bytes`：SHA-256，结果是 32 个字节的 `Bytes`（T6） |
+| `@native.hash_hmac_sha256` | `(ptr, ptr, ptr, ptr) -> ()` | 结果槽、密钥、内容：HMAC-SHA-256（T6） |
+
+最后四个只用于 `xir 0.2`。
 
 ## 3　`std.math`
 
@@ -303,3 +308,115 @@ pub fn days_left(deadline: String) -> Result[I64, date.DateErr] {
 - `add_days`、`add_months`、`add` 只算日历，不管夏令时。要量真正过了多久，用 `Instant` 的 `unix_ns` 相减。
 - **测试里 `local` 固定是 UTC**，时钟从 2000-01-01 开始，每次结果一样。要测别的时区，把 `Zone` 做成参数，传 `fixed`。
 - 没有时区的名字（`Asia/Shanghai`），也没有闰秒：第 60 秒是 `not_real`。
+
+## 13　`std.random`
+
+随机数。生成器是一个值，里面是现在的状态；同一个种子得到同一串数，Windows 和 Linux 一样，以后的版本也不变。
+
+```x
+use std.random
+
+/// 抽一张牌，再掷两次骰子。
+pub fn play(cards: List[String]) -> String {
+    var r = random.seeded(random.system_seed())
+    const card = r.pick(cards).unwrap_or("没有牌")
+    const total = r.int(lo: 1, hi: 6) + r.int(lo: 1, hi: 6)
+    return "\{card} \{total}"
+}
+```
+
+| 声明 | 说明 |
+|---|---|
+| `record Random` | 生成器。字段是内部状态，可以存进 `keep`，不要自己改 |
+| `seeded(seed: I64) -> Random` | 用种子建生成器。不同的种子得到不同的状态，相邻的种子得到的数没有关系 |
+| `system_seed() -> I64` | 从系统取一个种子，每次不同；**测试里总是 1** |
+| `Random.int(lo: I64, hi: I64) -> I64` [var] | 从 `lo` 到 `hi`，两头都算，机会均等；`lo` 大于 `hi` 时断线 |
+| `Random.float() -> F64` [var] | 0 到 1，可以是 0，不会是 1；53 位 |
+| `Random.pick[T](xs: List[T]) -> Option[T]` [var] | 随机取一项，空列表是 `none` |
+| `Random.shuffle[T](xs: List[T]) -> List[T]` [var] | 打乱以后的新列表，每种顺序机会均等 |
+
+- **要能重现的地方**（测试、关卡、存档），把种子做成参数或者存下来，用 `seeded`。只在程序最外面用 `system_seed`。
+- 算法是 MRG32k3a（P. L'Ecuyer，1999），周期约 2^191。`seeded` 怎样把种子变成状态，见源码。
+- **不能用来做密码、令牌、密钥**：看到几个输出就能算出后面的。
+
+## 14　`std.encode`
+
+字节和文字互相转换。编码不会失败；解码不认得时是 `none`。文字先用 `s.bytes()` 换成字节，字节用 `text.decode` 换回文字。
+
+| 声明 | 说明 |
+|---|---|
+| `base64(b: Bytes) -> String` | 标准字母表，末尾用 `=` 补齐 |
+| `base64_url(b: Bytes) -> String` | 网址和文件名能用的字母表（`-`、`_`），不补 `=` |
+| `from_base64(s: String) -> Option[Bytes]` | 两种字母表都认，末尾的 `=` 可以不写，写了就要正确；有空格、换行，或者多出来的位不是 0 时是 `none` |
+| `hex(b: Bytes) -> String`、`from_hex(s: String) -> Option[Bytes]` | 十六进制，每个字节两位。写出是小写，读入大小写都认，不认 `0x` |
+| `percent(s: String) -> String` | 网址里一个部分的写法：字母、数字、`-` `.` `_` `~` 以外的每个字节写成 `%` 加两位大写十六进制（RFC 3986） |
+| `from_percent(s: String) -> Option[String]` | 读 `%` 写法。`%` 后面不是两位十六进制，或者结果不是合法的 UTF-8 时是 `none`。`+` 原样保留 |
+
+`percent` 用在查询参数的名字、值和一段路径上，不用在整个网址上，否则 `/`、`?` 也会被换掉：
+
+```x
+use std.encode
+
+/// 搜索的网址。
+pub fn search_url(words: String) -> String {
+    return "https://example.com/search?q=\{encode.percent(words)}"
+}
+```
+
+## 15　`std.hash`
+
+| 声明 | 说明 |
+|---|---|
+| `sha256(b: Bytes) -> Bytes` | SHA-256 摘要，32 个字节 |
+| `hmac_sha256(key: Bytes, message: Bytes) -> Bytes` | 用密钥算的 HMAC-SHA-256（RFC 2104），32 个字节 |
+
+要文字时用 `encode.hex` 或 `encode.base64`：
+
+```x
+use std.encode
+use std.hash
+
+/// 内容的摘要，用来判断两份内容是不是一样。
+pub fn digest(body: String) -> String {
+    return encode.hex(hash.sha256(body.bytes()))
+}
+
+/// 请求的签名。
+pub fn sign(secret: String, body: String) -> String {
+    return encode.hex(hash.hmac_sha256(key: secret.bytes(), message: body.bytes()))
+}
+```
+
+一次最多算 256 MiB。**不要用 SHA-256 存用户的密码**，它太快，容易被一个个试出来。大模型的 key 由宿主保管（[net.md](net.md)），不要当作 `secret` 写进程序。
+
+## 16　`std.csv`
+
+逗号分隔的表格，规则是 RFC 4180。
+
+| 声明 | 说明 |
+|---|---|
+| `parse(s: String) -> Result[List[List[String]], CsvErr]` | 一行一行读，每行的格数可以不同 |
+| `parse_table(s: String) -> Result[List[Map[String, String]], CsvErr]` | 第一行是表头，后面每行是一个“列名 → 文字”的 `Map`，顺序和表头一样 |
+| `write(rows: List[List[String]]) -> String` | 写出，每行末尾是 `\n` |
+| `write_table(columns: List[String], rows: List[Map[String, String]]) -> String` | 写出表头和每一行；行里没有的列写成空的，多出来的键不写 |
+| `choice CsvErr { syntax(line: I64, reason: String), columns(line: I64, want: I64, got: I64), same_name(name: String) }` | 引号没有结束，或者结束以后还有别的字；格数和表头不一样；表头里有两列同名。行号从 1 数 |
+
+- 一格以引号开头时，到结束的引号为止都是它的内容，可以有逗号和换行，两个引号是一个引号字符。引号不在开头时当作普通的字。空格是内容的一部分，不去掉。
+- `\n`、`\r\n`、`\r` 都是换行。空行跳过；最后一行的换行可以没有；开头的 BOM（U+FEFF）去掉。
+- 写出时，有逗号、引号、换行的格加引号。读回来和原来一样，只有一格都没有的行例外：它写成空行，读的时候跳过。
+- 都是文字，要数字用 `text.parse_int`、`text.parse_float`。
+- 用 Excel 打开有汉字的文件时，开头要有 BOM，否则是乱码：`"\u{FEFF}\{csv.write(rows)}"`。
+
+```x
+use std.csv
+use std.text
+
+/// 某一列的合计，不是数的格不算。
+pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
+    var sum = 0.0
+    for row in csv.parse_table(file)? {
+        set sum = sum + text.parse_float(row.get(column).unwrap_or("")).unwrap_or(0.0)
+    }
+    return ok(sum)
+}
+```

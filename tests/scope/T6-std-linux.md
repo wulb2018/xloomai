@@ -1,9 +1,9 @@
 # T6 测试范围：标准库第二批（Linux）
 
-被测对象：`std/x/` 的 `date.x`（新），`math.x`、`text.x` 里新加的函数；`std/native/src/zone.rs`（本机时区）和它接到宿主的几处。
-依据：[`spec/std.md`](../../spec/std.md) 第 3、4、12 节，需求单 069。
+被测对象：`std/x/` 的 `date.x`、`random.x`、`encode.x`、`hash.x`、`csv.x`（新），`math.x`、`text.x` 里新加的函数；`std/native/src/` 的 `zone.rs`（本机时区）、`random.rs`（系统种子）、`hash.rs`，和它们接到宿主的几处。
+依据：[`spec/std.md`](../../spec/std.md) 第 3、4、12–16 节，需求单 069。
 
-分工：都归测试员 A。端到端用 `x test`，`expect` 直接比较结果最方便。和本机时区有关的 SD7 要用真的宿主（`xhost --call-json`），因为测试宿主里 `local` 固定是 UTC。Windows 和 Linux 结果要一样。
+分工：都归测试员 A。端到端用 `x test`，`expect` 直接比较结果最方便。和本机时区、系统种子有关的 SD7、SD11 要用真的宿主（`xhost --call-json`），因为测试宿主里它们是固定的。Windows 和 Linux 结果要一样。
 
 | 条目 | 内容 |
 |---|---|
@@ -16,12 +16,21 @@
 | **SD7** 本机时区 | 真的宿主里 `local` 和系统显示的时间一样。Linux 用环境变量 `TZ` 换时区：有夏令时的（`America/New_York`）、半小时的（`Australia/Lord_Howe`），换的那一刻前后各几个时刻；跳过去的时刻往后推，重复的时刻取前一次。**不要改 Windows 的系统时区**，那里只测现有的 |
 | **SD8** 测试宿主 | `x test` 里 `local` 是 UTC，`now` 从 2000-01-01 开始，两台时区不同的机器结果一样；`--virtual-time` 也一样 |
 | **SD9** 用在各处 | 线的工具里、`keep` 里存 `DateTime`、`json.encode` / `decode`（范围不对时报 `out_of_range`）；`Zone` 作为参数；`xir 0.1` 用到本机时区时编译报错，说明需要 0.2 |
+| **SD10** 随机数的结果 | 同一个种子在 Windows、Linux 上每个数都一样；`int` 两头都取得到，不出范围，跨度是 1、2^32 左右、2^63、整个 `I64` 都试；`lo` 大于 `hi` 断线；`float` 不会是 1；`shuffle` 不丢项、不改原来的列表；空列表。均匀不均匀用卡方检验看，不要写死某个数 |
+| **SD11** 系统种子 | 真的宿主里每次不同；`x test` 里总是 1 |
+| **SD12** `std.encode` | 和别的实现（例如 Python 的 `base64`、`urllib.parse`）对照：长度 0 到 100 的字节；两种字母表；坏的写法是 `none`（多一个字符、`=` 的个数不对、多出来的位不是 0、空格、换行、汉字）；十六进制大小写、单数位、`0x`；`%` 后面不够两位、解出来不是 UTF-8、`+` 原样 |
+| **SD13** `std.hash` | FIPS 180-4、RFC 4231 的例子；长度 55、56、63、64、65、119、120 附近；密钥比 64 字节短、相等、长；结果能存进 `keep` |
+| **SD14** `std.csv` 读 | 引号里的逗号、换行、两个引号；引号不在开头；`\n`、`\r\n`、`\r`；空行、只有一个逗号的行、结尾没有换行；BOM；汉字。错误的种类和行号（引号里有换行以后也对）；`parse_table` 的格数不对、表头同名、只有表头、空文件 |
+| **SD15** `std.csv` 写 | 写出再读回一样（一格都没有的行除外）；要加引号的都加了；`write_table` 缺列、多键、列的顺序；2 万行的文件几秒内读写完 |
 
 ## 开发者已经跑过的检查
 
-- `cargo test -p x --test std`：`compiler/cli/tests/std/` 里 12 个 X 写的测试，SD1–SD6 都有，SD9 里测了 `keep` 和 JSON。
+- `cargo test -p x --test std`：`compiler/cli/tests/std/` 里 X 写的测试，SD1–SD6、SD10、SD12–SD15 都有，SD9 里测了 `keep` 和 JSON。
 - 随机对照，程序没有入库：和 Python 的 `datetime`、`decimal` 比，3 组种子，每组 3000 个时刻、约 2900 个小数，全部一致。小数去掉了几个“最短写法有两个一样近的”，这种数两边的写法本来就可以不同。
 - 本机时区，用真的 `xhost` 和 Python 比：Linux 上 7 种时区，每种约 460 个时刻、约 1800 个反过来的，全部一致；Windows 上只有这台电脑的时区（没有夏令时），一致。**Windows 上有夏令时的时区没有测过。**
+- 第二批的随机对照，程序也没有入库，全部一致：`std.random` 和 Python 写的同一算法比 400 个种子，并对 9 种用法做过卡方检验；`std.encode`、`std.csv` 和 Python 的标准库比 3 组种子，每组 900 段字节、600 段网址、3000 个好坏都有的写法、700 张写出的表、2500 个好坏都有的文件；`std.hash` 和 Python 的 `hashlib`、`hmac` 比 3200 组。
+- `std.csv` 和 Python 有一处故意不同：格子里单独的 `\r` 也加引号，Python 不加，读回来会多出一行。
+- SD11：真的 `xhost` 跑过 3 次，种子都不同。
 - SD9 的其余部分：`--xir 0.1` 编译时说明需要 0.2，手工试过；别的没有测。
 
 ## 答疑
