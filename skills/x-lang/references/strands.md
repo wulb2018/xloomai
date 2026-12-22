@@ -171,9 +171,46 @@ strand Compare @1 {
 
 - 每一项只能是一个表达式，要做几步就写成函数。结果是列表，顺序不变。
 - 几件不同的事：`const r = together {` 换行 `a: f()` 换行 `b: g()` 换行 `}`，再用 `r.a`、`r.b`。
-- **`fire` 不能写在 `together` 里**，也不能在里面调用 `uses fire` 的函数。发 POST 请求、调用大模型都要 `fire`，所以现在只能一个接一个地做。能同时做的是只读的查询，例如 `http.get`。
 - 各项不能修改字段和外面的变量（X0430）。先收集结果，等 `together` 结束再写。
-- 某一项里用 `?` 传出错误，会取消其他项，整个块失败。想各自处理错误，就像上面那样在函数里处理完。
+- 某一项里用 `?` 传出错误，会取消其他项，已经做完的执行 `compensate`，整个块失败。想各自处理错误，就像上面那样在函数里处理完，或者不写 `?`，把 `Result` 留在结果里。
+
+发 POST 请求、调用大模型要写 `fire`，也能同时做：把整个 `fire ... compensate ...` 写成一项。
+
+```x
+/// 大模型。
+interface Model @1 {
+    /// 问一句。
+    fn ask(prompt: String) -> Result[String, String] uses fire
+}
+
+/// 同时问几次。
+strand Asker @1 {
+    need model: Model@1
+
+    /// 每个问题各自成功或失败。
+    /// questions: 要问的问题
+    tool ask_all(questions: List[String] len 1..=20) -> List[Result[String, String]] uses fire {
+        return together for q in questions limit 3 {
+            fire model.ask(prompt: q)
+                compensate none
+        }
+    }
+
+    /// 正反两面都要，有一面失败就整个失败。
+    /// topic: 话题
+    tool both_sides(topic: String) -> Result[String, String] uses fire {
+        const r = together {
+            pro: fire model.ask(prompt: "说说赞成\{topic}的理由")?
+                compensate none
+            con: fire model.ask(prompt: "说说反对\{topic}的理由")?
+                compensate none
+        }
+        return ok("赞成：\{r.pro}\n反对：\{r.con}")
+    }
+}
+```
+
+- `fire` 只能是一项的开头：不能放进括号、参数、`match` 或别的表达式。也不能带 `after quiet`（X0031）。
 
 ## 7　先看草稿再提交 `Preview`
 

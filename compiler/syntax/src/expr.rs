@@ -378,6 +378,12 @@ impl Parser {
             }
             Tok::Kw(Kw::Match) => return self.match_expr(),
             Tok::Kw(Kw::Together) => return self.together_expr(),
+            Tok::Kw(Kw::Fire) => {
+                self.error(Diag::new("X0020", pos.line, pos.col, "期望表达式，遇到关键字 `fire`").hint(
+                    "`fire` 不能写在别的表达式里。要用它的结果，先写 `const 名字 = fire 调用`，下一行写 compensate；要同时做几件，把它写成 `together` 的一项",
+                ));
+                return Err(());
+            }
             _ => return self.fail("表达式"),
         };
         Ok(Expr { kind, pos })
@@ -429,6 +435,23 @@ impl Parser {
     }
 
     /// `together { 名字: 表达式 ... }` 或 `together for x in 列表 [limit N] { 表达式 }`（6.7）。
+    /// `together` 的一项做的事：一个表达式，或者 `fire 调用 compensate 补救`。
+    fn branch(&mut self) -> PResult<Expr> {
+        if *self.peek() != Tok::Kw(Kw::Fire) {
+            return self.expr();
+        }
+        let pos = self.pos();
+        let StmtKind::Fire { action, compensate, after_quiet, .. } = self.fire()? else { unreachable!("fire() 只返回 Fire") };
+        if after_quiet {
+            self.error(
+                Diag::new("X0031", pos.line, pos.col, "`after quiet` 的 fire 在静止时才执行，没有结果，不能作 `together` 的一项")
+                    .hint("去掉 `after quiet`，或者把这个 fire 单独写一行"),
+            );
+        }
+        let kind = ExprKind::Fire { action: Box::new(action), compensate: compensate.map(Box::new) };
+        Ok(Expr { kind, pos })
+    }
+
     fn together_expr(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         if self.block_depth == 0 {
@@ -451,7 +474,7 @@ impl Parser {
             self.expect_p(P::LBrace, " `{`")?;
             self.expect_nl()?;
             self.skip_nl();
-            let body = self.expr()?;
+            let body = self.branch()?;
             self.expect_nl()?;
             self.skip_nl();
             if !self.eat_p(P::RBrace) {
@@ -480,7 +503,7 @@ impl Parser {
             }
             let name = self.value_name("together 的一项")?;
             self.expect_p(P::Colon, " `:`（together 的每一项写成 名字: 表达式）")?;
-            let value = self.expr()?;
+            let value = self.branch()?;
             self.expect_nl()?;
             if items.iter().any(|(n, _)| n.name == name.name) {
                 self.error(

@@ -71,6 +71,10 @@ pub fn names_expr(e: &Expr, out: &mut HashSet<String>) {
             names_expr(call, out);
             within.iter().for_each(|x| names_expr(x, out));
         }
+        ExprKind::Fire { action, compensate } => {
+            names_expr(action, out);
+            compensate.iter().for_each(|x| names_expr(x, out));
+        }
         ExprKind::Together(items) => items.iter().for_each(|(_, x)| names_expr(x, out)),
         ExprKind::TogetherFor { iter, limit, body, .. } => {
             names_expr(iter, out);
@@ -645,8 +649,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     pub fn fire(&mut self, action: &Expr, compensate: Option<&Expr>, after_quiet: bool, bind: Option<&Ident>, _pos: Pos) {
         if !after_quiet {
             let at = self.ty_of(action);
-            let v = self.expr(action);
-            self.compensate(v, &at, compensate);
+            let v = self.fire_value(action, compensate);
             // `const 名字 = fire ...`（types.md 8.1）。
             if let Some(b) = bind {
                 if self.b.live() {
@@ -675,6 +678,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         });
         let fp = self.b.func_addr(&f);
         self.b.op0(Op::Host(Host::AfterQuiet { func: fp, env }));
+    }
+
+    /// 执行动作，登记补偿，返回动作的结果。`together` 的一项直接用它的值。
+    pub fn fire_value(&mut self, action: &Expr, compensate: Option<&Expr>) -> V {
+        let at = self.ty_of(action);
+        let v = self.expr(action);
+        self.compensate(v, &at, compensate);
+        v
     }
 
     fn compensate(&mut self, v: V, at: &Ty, c: Option<&Expr>) {

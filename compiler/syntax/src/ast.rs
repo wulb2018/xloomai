@@ -491,6 +491,8 @@ pub enum ExprKind {
     Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
     Do(Box<Expr>),
     Pay { call: Box<Expr>, within: Vec<Expr> },
+    /// `fire 调用 compensate 补救`，值是调用的结果。只出现在 `together` 的项里（grammar.md 6.7），别处的 `fire` 是语句。
+    Fire { action: Box<Expr>, compensate: Option<Box<Expr>> },
     /// `together { a: 表达式 ... }`：各项同时进行，结果是按名字取值的记录。
     Together(Vec<(Ident, Expr)>),
     /// `together for x in 列表 [limit N] { 表达式 }`：结果是列表，顺序与原列表一致。

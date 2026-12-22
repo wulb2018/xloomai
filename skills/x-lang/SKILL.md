@@ -132,6 +132,7 @@ test "出错的情况" {
 | `println` | `log("...")` |
 | 分号 | 没有 |
 | 名字用中文 | 只能是英文字母、数字、下划线；中文写在字符串和注释里 |
+| `pub tool`、线里写 `pub fn` | 线的成员都不写 `pub`。工具本来就公开；给别的线用的函数写进接口，用 `give` 提供 |
 
 按条件得到一个值，每种情况单独一行：
 
@@ -446,7 +447,7 @@ strand Notify @1 {
 ```
 
 - **调用自己写的函数也一样**：函数签名写了 `uses fire`，每次调用它都要写 `fire f()` 换行 `compensate none`，在同一根线里也不例外。
-- 要结果就写 `const id = fire ... compensate ...`。`fire` 是语句，不能写在别的表达式、`match` 的单行分支或 `together` 里面。
+- 要结果就写 `const id = fire ... compensate ...`。`fire` 是语句，不能写在别的表达式或 `match` 的单行分支里；唯一的例外是可以作 `together` 的一项，用来同时问几次大模型（`references/strands.md` 第 6 节）。
 - `pay` 的结果多一种错误 `OverBudget`，所以类型是 `Result[T, E | OverBudget]`。
 - `fire`、`pay` 不能写在 `weave`、`during`、`act`、lambda 里（X0442），只能写在工具和函数里。
 - 调用依赖、`wait 5s`、`together` 会让出执行，等待期间别的调用可能改了字段。所以**等待之后重新读字段**，不要用等待之前存下的旧值去写（警告 X0460）。

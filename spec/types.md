@@ -250,7 +250,7 @@ entries.insert(key: copy(key), value: copy(value))
 | `uses pay` 的函数 | `pay f(...) within ...` | `X0421` |
 | `uses pay, fire` 的函数 | `fire pay f(...) within ... compensate ...` | 缺哪个报哪个 |
 
-要用 `fire` 的结果时写 `const 名字 = fire 调用 compensate ...`（N1）：`const r = fire http.send(req: q)? compensate none`。名字的类型是调用的结果（写了 `?` 就是 `?` 以后的）；`compensate` 里仍然用 `it`。
+要用 `fire` 的结果时写 `const 名字 = fire 调用 compensate ...`（N1），或者把它写成 `together` 的一项（8.4）：`const r = fire http.send(req: q)? compensate none`。名字的类型是调用的结果（写了 `?` 就是 `?` 以后的）；`compensate` 里仍然用 `it`。
 
 反过来，`do` / `fire` / `pay` 后面跟的不是这种调用，也报同一个码。`fire` 后面可以带 `?`：`fire canvas.write_if(...)?`。`compensate` 后面的补救动作本身就是要执行的动作，不用再写 `fire`。
 
@@ -287,6 +287,7 @@ entries.insert(key: copy(key), value: copy(value))
 - 第一种写法的值是一个记录，按名字取各项：`r.a`、`r.b`。第二种写法的值是 `List[T]`，`T` 是块里表达式的类型。
 - 各项不能修改块外的变量和线的字段，否则报 `X0430`：对它们写 `set`，调用会修改接收者的方法，或者调用会修改线的字段的函数（W1 起检查）。
 - 各项读到的线的字段是块开始时的值（[concurrency.md](concurrency.md) 第 7 节）。
+- 一项写成 `fire 调用 compensate ...` 时，类型是调用的结果（写了 `?` 就是 `?` 以后的）。没写 `?` 时，`Result` 照样放进整个块的值，不算没处理（不报 `X0353`）。所在的函数要写 `uses fire`。
 - `limit` 必须是整数类型。写成字面量时必须是正数，否则报 `X0432`。运行时才知道的值不是正数，这根线断线。
 
 ### 8.5　跨等待的"先读后写"

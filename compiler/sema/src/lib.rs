@@ -97,6 +97,26 @@ pub struct Program {
     pub selected: Vec<FileId>,
 }
 
+impl Program {
+    /// 报告里没有、却让程序不能降级的错误：没选中的文件里的，还有依赖里的（spec/modules.md 第 6 节）。
+    ///
+    /// 降级、编译、运行测试之前要先看这个：有名字错误的包没有做类型检查，照样降级会悄悄产出错的代码。
+    /// 只在报告本身没有错误时才需要看，不然同一个错误会报两遍。
+    pub fn hidden_errors(&self) -> Vec<FileDiag> {
+        let w = &self.world;
+        let selected: BTreeSet<FileId> = self.selected.iter().copied().collect();
+        let mut out = Vec::new();
+        for (_, file) in w.files.iter().enumerate().filter(|(f, file)| !w.is_std(file.module) && !selected.contains(f)) {
+            out.extend(file.diags.iter().filter(|d| !d.is_warning()).map(|d| FileDiag { path: file.path.clone(), file: file.disp.clone(), diag: d.clone() }));
+        }
+        for pk in &w.packages {
+            out.extend(pk.pack_diags.iter().filter(|d| !d.is_warning()).map(|d| FileDiag { path: pk.pack_path.clone(), file: pk.pack_disp.clone(), diag: d.clone() }));
+        }
+        out.sort_by(|a, b| (&a.file, a.diag.line, a.diag.col).cmp(&(&b.file, b.diag.line, b.diag.col)));
+        out
+    }
+}
+
 /// 读入并做完类型检查。不联网，也不改锁文件：git 依赖只用 `x.lock` 已经锁定、已经下载的版本。
 pub fn load_program(paths: &[&str]) -> Result<Program, String> {
     load_program_at(paths, Level::Types, None)

@@ -628,6 +628,13 @@ impl Parser {
                 );
                 return Err(());
             }
+            Tok::Kw(Kw::Pub) => {
+                self.error(
+                    Diag::new("X0020", pos.line, pos.col, "线的成员不写 `pub`")
+                        .hint("去掉 `pub`：工具本来就对外公开；要给别的线用的函数，声明在接口里，再用 `give` 提供"),
+                );
+                return Err(());
+            }
             _ => return self.fail("线的成员（need、give、keep、var、const、weave、during、fn、act、tool、migrate）"),
         };
         self.expect_nl()?;
@@ -1488,7 +1495,7 @@ impl Parser {
         Ok(StmtKind::Reweave(ops))
     }
 
-    fn fire(&mut self) -> PResult<StmtKind> {
+    pub(crate) fn fire(&mut self) -> PResult<StmtKind> {
         let pos = self.pos();
         self.bump();
         let action = self.expr()?;
@@ -1563,5 +1570,25 @@ mod tests {
             assert!(is_snake(good));
         }
         assert!(!is_snake(&to_snake("_1")));
+    }
+
+    fn codes(body: &str) -> Vec<(String, usize)> {
+        let src = format!("fn f() uses fire {{\n{body}\n}}\n");
+        crate::parse_source(&src).diags.into_iter().map(|d| (d.code.to_string(), d.line as usize)).collect()
+    }
+
+    /// `together` 的一项可以是 fire；放在别的表达式里、带 `after quiet`、漏写 compensate 都要报。
+    #[test]
+    fn fire_in_together() {
+        let ok = "const r = together {\na: fire g(1)?\ncompensate h(it)\nb: 2\n}\nconst s = together for x in [1] limit 2 {\nfire g(x)\ncompensate none\n}";
+        assert_eq!(codes(&ok.replace("\ncompensate", " compensate")), []);
+        for (item, code) in [
+            ("(fire g(1) compensate none)", "X0020"),
+            ("1 + fire g(1) compensate none", "X0020"),
+            ("fire g(1)", "X0410"),
+            ("fire g(1) compensate none after quiet", "X0031"),
+        ] {
+            assert_eq!(codes(&format!("const r = together {{\na: {item}\n}}")), [(code.to_string(), 3)], "{item}");
+        }
     }
 }

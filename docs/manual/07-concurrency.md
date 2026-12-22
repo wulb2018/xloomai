@@ -125,7 +125,46 @@ strand Quote @1 {
 ```
 
 - 各项同时开始，全部做完才往下走。两件各要一秒的事，一共只要一秒。
-- 各项里不能修改状态，也不能写 `fire`。所以目前不能同时发几个会改变外界的请求，包括同时问几次大模型，只能一个接一个。
+- 各项里不能修改状态。要记下结果，等 `together` 做完以后再改。
+
+撤不回的操作也能同时做，例如一次问几个大模型：把 `fire ... compensate ...` 写成一项就行，它的值是操作的结果。
+
+```x
+/// 大模型。
+interface Model @1 {
+    /// 问一句。
+    fn ask(prompt: String) -> Result[String, String] uses fire
+}
+
+/// 问答。
+strand Asker @1 {
+    need model: Model@1
+
+    /// 同时问几个问题，最多三个一起。有的成功、有的失败，分别放在结果里。
+    tool ask_all(questions: List[String]) -> List[Result[String, String]] uses fire {
+        return together for q in questions limit 3 {
+            fire model.ask(prompt: q)
+                compensate none
+        }
+    }
+
+    /// 同时要正反两面的看法，缺一面都不行。
+    tool both_sides(topic: String) -> Result[String, String] uses fire {
+        const r = together {
+            pro: fire model.ask(prompt: "说说赞成\{topic}的理由")?
+                compensate none
+            con: fire model.ask(prompt: "说说反对\{topic}的理由")?
+                compensate none
+        }
+        return ok("赞成：\{r.pro}\n反对：\{r.con}")
+    }
+}
+```
+
+两种写法差一个 `?`：
+
+- **不写 `?`**：一项失败不影响别的项，失败的原因放在结果里，由你处理。
+- **写了 `?`**：一项失败，别的项马上取消，已经做完的执行 `compensate` 里的补救，然后整个工具返回这个错误。
 
 ## 常驻任务
 

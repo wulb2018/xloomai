@@ -333,6 +333,12 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>,
         errors += usize::from(!fd.diag.is_warning());
         show(&fd.diag, &fd.file);
     }
+    if errors == 0 {
+        for fd in p.hidden_errors() {
+            errors += 1;
+            show(&fd.diag, &fd.file);
+        }
+    }
     if errors > 0 {
         eprintln!("检查发现 {errors} 个错误，没有{what}");
         return Err(ExitCode::from(1));
@@ -368,6 +374,12 @@ fn tools(paths: &[&str]) -> ExitCode {
     for fd in &p.report.diags {
         errors += usize::from(!fd.diag.is_warning());
         eprintln!("{}", fd.diag.render(&fd.file));
+    }
+    if errors == 0 {
+        for fd in p.hidden_errors() {
+            errors += 1;
+            eprintln!("{}", fd.diag.render(&fd.file));
+        }
     }
     if errors > 0 {
         eprintln!("检查发现 {errors} 个错误，没有生成工具说明");

@@ -65,7 +65,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0028 | 语 | `together` 写在了语句块以外（顶层常量、线的字段初始值） |
 | X0029 | 语 | `hold` 写在了线以外（文件顶层的函数、测试等） |
 | X0030 | 语 | `weave 线` 写在了 `test` 块以外（[testing.md](testing.md) 3.1） |
-| X0031 | 语 | 带 `after quiet` 的 `fire` 写成了 `const 名字 = fire ...`（静止时才执行，没有结果可取） |
+| X0031 | 语 | 带 `after quiet` 的 `fire` 写成了 `const 名字 = fire ...`，或者写成了 `together` 的一项（静止时才执行，没有结果可取） |
 | X0032 | 语 | `reweave` 块里混写了不能写在一起的操作，同一个键写了两次，或者把 `retire`、`insert` 用作了表达式（grammar.md 6.4） |
 | X0101 | 语 | 类型类名字不是 `UpperCamel` |
 | X0102 | 语 | 修改变量没写 `set` |
