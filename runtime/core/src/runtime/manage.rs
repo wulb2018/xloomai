@@ -139,6 +139,10 @@ impl Order {
         st.events.push(Event::Replaced { upgrade, error });
         let _ = done.send(result);
     }
+    /// 还没有开始换，发起方也还在等。
+    fn pending(&self) -> bool {
+        self.images.lock().unwrap().is_some()
+    }
     pub(super) fn targets(&self) -> impl Iterator<Item = StrandId> + '_ {
         self.upgrade.members.iter().map(|m| m.old)
     }
@@ -392,8 +396,15 @@ impl Inner {
                 _ => {}
             }
             let Some(id) = self.provider_of(key, by) else {
+                if self.swapping(key) {
+                    return Err(Refusal::Busy);
+                }
                 return conflict(format!("{key} 现在没有线提供"));
             };
+            let waiting = |o: &Arc<Order>| o.pending() && o.targets().any(|t| t == id);
+            if self.manage.orders.iter().any(waiting) {
+                return Err(Refusal::Busy);
+            }
             let native = self.strands[&id].plan.native.as_ref();
             if native.is_some_and(|m| m.proxy.is_some()) {
                 return conflict(format!("{key} 由远程代理提供，不能替换"));
@@ -407,6 +418,23 @@ impl Inner {
             Some(via) => conflict(format!("主控线经过 {via} 依赖要换的线，换的时候会一起停下")),
             None => Ok(targets),
         }
+    }
+
+    /// 提供这个键的线是不是正在换，一会儿就回来。
+    fn swapping(&self, key: &str) -> bool {
+        let gives = |list: &[Give]| list.iter().any(|g| g.key == key);
+        let woven = |id: &StrandId| self.strands.get(id).is_some_and(|f| gives(&f.gives));
+        // 旧的正在停、新的还没装上时，不知道它提供哪些键，都算。
+        !self.replacing.is_empty()
+            || self.txns.iter().any(|t| {
+                // 退回时有一刻新旧都不在表里，只有事务还留着旧的。
+                t.fallbacks.values().any(|p| gives(&p.header.gives)) || t.members.iter().any(woven)
+            })
+            || self
+                .manage
+                .restoring
+                .iter()
+                .any(|r| r.now.iter().any(woven))
     }
 
     /// 沿必需依赖找，返回直接依赖目标的那根线。
@@ -560,7 +588,7 @@ impl Runtime {
         let wanted = |f: &Strand| f.state == State::Active && !f.retired && f.faulted.is_none();
         {
             let mut st = self.st();
-            if order.images.lock().unwrap().is_none() {
+            if !order.pending() {
                 return true;
             }
             if let Some(gone) = order
