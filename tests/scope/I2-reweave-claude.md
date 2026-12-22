@@ -8,7 +8,7 @@
 要点：
 
 - 示例是 [`spec/examples/upgrade.x`](../../spec/examples/upgrade.x) 和 [`spec/xir-examples/reweave.xir`](../../spec/xir-examples/reweave.xir)。
-- 这里**只测检查和降级**。真的换线（登记、换上新版本、失败时退回旧版本）在运行时，运行时侧还没有做，做完以后由 Codex 另写 `I2-reweave-codex.md`。在那之前 `x build` 带 `reweave` 的线会失败，这不是缺陷。
+- 这里**只测检查和降级**。真的换线（登记、换上新版本、失败时退回旧版本）在运行时，见 [I2-reweave-codex.md](I2-reweave-codex.md) 的 RS1–RS9。
 - 用例的 `lower` 阶段会把两个 XIR 版本都降级；换掉自己只有 0.2 支持，0.1 报 X1101，所以能降级的用例用 `x lower` 写成 Rust 测试，或者只写到 `types` 阶段。
 
 ---
