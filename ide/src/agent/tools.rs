@@ -218,11 +218,13 @@ pub(super) fn tools() -> Vec<Tool> {
         ),
         tool(
             "find_code",
-            "按 X 代码的意思找：definition 名字在哪里定义，references 哪些地方用到它，about 它的类型和说明，\
-             outline 一个文件里有哪些声明。改名字、改参数以前先看 references，比 search_files 准。",
+            "按 X 代码的意思找：definition 名字在哪里定义，references 哪些地方用到它，\
+             implementations 哪些线提供这个接口（名字是接口的成员时，是实现它的函数），about 它的类型和说明，\
+             outline 一个文件里有哪些声明。改名字、改参数以前先看 references，改接口以前再看 implementations，\
+             比 search_files 准。",
             object(
                 json!({
-                    "action": {"type": "string", "enum": ["definition", "references", "about", "outline"]},
+                    "action": {"type": "string", "enum": ["definition", "references", "implementations", "about", "outline"]},
                     "path": text("用到这个名字的 .x 文件，例如 ledger.x"),
                     "line": {"type": "integer", "description": "名字在第几行，差几行也找得到。outline 不用写"},
                     "name": text("名字，例如 add 或者 store.add。outline 不用写"),
