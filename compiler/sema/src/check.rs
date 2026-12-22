@@ -266,6 +266,24 @@ fn parse_int(s: &str) -> Option<i128> {
     }
 }
 
+/// `1.5s` 这样的量：数值乘以单位，得到纳秒数或 token 数，不足 1 的部分舍去。装不进 `I64` 时是 `None`。
+pub fn qty(num: &str, unit: &str) -> Option<i64> {
+    let factor: i128 = match unit {
+        "us" => 1_000,
+        "ms" => 1_000_000,
+        "s" => 1_000_000_000,
+        "min" => 60_000_000_000,
+        "h" => 3_600_000_000_000,
+        _ => 1,
+    };
+    let t: String = num.chars().filter(|c| *c != '_').collect();
+    let (whole, part) = t.split_once('.').unwrap_or((&t, ""));
+    // 小数点后面第 18 位以后的数，乘上最大的单位也不到 1 纳秒。
+    let part = &part[..part.len().min(18)];
+    let rest = part.parse::<i128>().unwrap_or(0) * factor / 10i128.pow(part.len() as u32);
+    i64::try_from(whole.parse::<i128>().ok()?.checked_mul(factor)?.checked_add(rest)?).ok()
+}
+
 fn strip_paren(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Paren(x) => strip_paren(x),
@@ -2482,6 +2500,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Int(s) => self.lit_int(parse_int(s), s, exp, e.pos),
             ExprKind::Float(_) => self.lit_float(exp, e.pos),
             ExprKind::Qty { num, unit } => {
+                if qty(num, unit).is_none() {
+                    let most = if unit == "tok" { "9223372036854775807tok" } else { "2562047h，大约 292 年" };
+                    self.report(diag("X0321", e.pos, format!("`{num}{unit}` 太大了（最多 {most}）")));
+                }
                 if unit == "tok" {
                     if num.contains('.') {
                         self.report(diag("X0321", e.pos, "token 数只能是整数"));
@@ -4254,6 +4276,19 @@ fn prelude_fn(ty: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::resolve::tests::codes;
+
+    #[test]
+    fn quantities() {
+        use super::qty;
+        assert_eq!(qty("1.5", "s"), Some(1_500_000_000));
+        assert_eq!(qty("1_000", "tok"), Some(1000));
+        assert_eq!(qty("0.3", "ns"), Some(0));
+        assert_eq!(qty("2562047", "h"), Some(9_223_369_200_000_000_000));
+        assert_eq!(qty("2562048", "h"), None);
+        assert_eq!(qty(&"9".repeat(60), "tok"), None);
+        assert_eq!(qty(&format!("1.{}", "3".repeat(60)), "h"), Some(4_800_000_000_000 - 1));
+        assert_eq!(codes("too_long", "fn f() -> Bool {\n    const a = 9999999h\n    return a > 1s\n}\n"), ["X0321"]);
+    }
 
     /// 预置类型上没有的名字当作值用。以前不报错，编译出来是空的。
     #[test]
