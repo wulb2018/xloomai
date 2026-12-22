@@ -673,6 +673,12 @@ impl App {
             let Some(event) = self.queue.lock().unwrap().pop_front() else { return };
             match event {
                 Event::Mode(mode) => {
+                    // 能录音就是设置好了，教人设置的那段话不用再留着。
+                    let copies = |b: &(HWND, Action)| matches!(b.1, Action::Copy(_));
+                    if mode == Mode::Listening && self.buttons.borrow().iter().any(copies) {
+                        self.said.take();
+                        self.set_buttons(Vec::new());
+                    }
                     self.mode.set(mode);
                     self.level.set(0.0);
                     if mode != Mode::Working {

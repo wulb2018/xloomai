@@ -4,11 +4,13 @@ use std::time::Duration;
 
 use reqwest::multipart::{Form, Part};
 use serde_json::Value;
-use tokio::time::{sleep, Instant};
+use tokio::{
+    task::spawn_blocking,
+    time::{sleep, Instant},
+};
 
 use crate::{
     agent::Talk,
-    mic,
     model::{
         openai::{client, refused, send_failed},
         Failure,
@@ -18,17 +20,13 @@ use crate::{
     ui::{Action, Command, Event, Mode},
 };
 
-/// 一次最多录多久，和 `mic` 的上限一样。
+/// 一次最多录多久，和 `x_mic` 的上限一样。
 const LONGEST: Duration = Duration::from_secs(300);
 /// 音量一直不到这么多，就是没有接上，不用发出去识别。
 const SILENT: f32 = 0.005;
 
 /// 按下语音按钮以后：录到再按一次为止，识别出来的话放进输入框。
 pub async fn listen(talk: &mut Talk) {
-    if !mic::READY {
-        let text = "语音输入还在做，先打字。也可以点一下输入框，按 Win+H，用 Windows 自带的语音输入。";
-        return talk.say(Event::Say(text.into()));
-    }
     let service = match Settings::load() {
         Ok(Settings { voice: Some(service), .. }) => service,
         Ok(_) => return show_setup(talk, "还没有设置语音识别。"),
@@ -64,7 +62,11 @@ pub async fn listen(talk: &mut Talk) {
 
 /// 录到用户再按一次按钮。用户按 Esc 或关窗口就不要了。
 async fn record(talk: &mut Talk) -> Result<Option<Vec<u8>>, String> {
-    let recording = mic::start()?;
+    // 蓝牙耳机要一两秒才打开，放到别的线程，这时按停止才有反应。
+    let recording = match talk.or_stop(spawn_blocking(x_mic::start)).await {
+        Ok(opened) => opened.map_err(|e| format!("录音出错：{e}"))??,
+        Err(_) => return Ok(None),
+    };
     talk.say(Event::Mode(Mode::Listening));
     let end = Instant::now() + LONGEST;
     let mut loudest = 0f32;
@@ -89,7 +91,8 @@ async fn record(talk: &mut Talk) -> Result<Option<Vec<u8>>, String> {
     if loudest < SILENT {
         return Err("一点声音都没有录到。看看麦克风有没有接好；用手机当麦克风的话，看看手机还连着没有".into());
     }
-    recording.finish().map(Some)
+    let done = spawn_blocking(|| recording.finish()).await;
+    done.map_err(|e| format!("录音出错：{e}"))?.map(Some)
 }
 
 /// 发给 OpenAI 兼容的转写接口。

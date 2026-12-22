@@ -65,7 +65,7 @@ bash ide/dist.sh                              # 在仓库根目录，打包到 i
 | `src/model/` | 两种大模型接口 |
 | `src/apps.rs` | 应用的文件，调用 `x` |
 | `src/host.rs` | 控制 `xhost` |
-| `src/voice.rs`、`src/mic.rs` | 语音输入 |
+| `src/voice.rs` | 语音输入。录音是运行时侧的 `runtime/mic` |
 | `src/settings.rs`、`src/bin/xideset.rs` | 设置和 key |
 | `tests/loop.rs` | 从一句话到应用运行、换版本，走一遍真的程序，只有大模型是假的 |
 
