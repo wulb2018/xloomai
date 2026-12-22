@@ -21,6 +21,8 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
   --allow-manage 线全名.键=目录  允许这根线把提供该依赖的线换成目录里的镜像，可重复，默认不允许
   --allow-project 线全名.键=项目目录  允许这根线通过该依赖改项目里的源码，并检查、测试、编译，可重复，默认不允许
+  --allow-read 线全名.键=文件夹   允许这根线通过该依赖（std.fs.Folder@1）读这个文件夹，可重复，默认不允许
+  --allow-write 线全名.键=文件夹  同上，还能写。名字以点开头的，和 --state、--versions 用的，照样不给
   --project-images 目录    编译出来的镜像放在哪里，默认是项目目录下的 build。要换上它们，
                           还要用 --allow-manage 或 --allow-reweave 放行这个目录
   --x 路径                 检查和编译项目用的 x，默认和 xhost 放在一起
@@ -62,6 +64,8 @@ struct Config {
     reweave: Vec<PathBuf>,
     manage: Vec<(String, String, PathBuf)>,
     projects: Vec<(String, String, PathBuf)>,
+    /// 最后一项是能不能写。
+    folders: Vec<(String, String, PathBuf, bool)>,
     images: Option<PathBuf>,
     x: Option<PathBuf>,
     versions: Option<PathBuf>,
@@ -164,18 +168,28 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 config.reweave.push(next()?.into());
                 continue;
             }
-            Some(flag @ ("--allow-manage" | "--allow-project")) if actions.is_empty() => {
+            Some(
+                flag @ ("--allow-manage" | "--allow-project" | "--allow-read" | "--allow-write"),
+            ) if actions.is_empty() => {
                 let raw = next()?.to_string_lossy().into_owned();
                 let (strand, key, dir) = raw
                     .split_once('=')
                     .and_then(|(who, dir)| who.rsplit_once('.').map(|(s, k)| (s, k, dir)))
                     .ok_or_else(|| format!("{flag} 需要 线全名.键=目录"))?;
-                let list = if flag == "--allow-manage" {
-                    &mut config.manage
-                } else {
-                    &mut config.projects
-                };
-                list.push((strand.to_owned(), key.to_owned(), dir.into()));
+                let (strand, key, dir) = (strand.to_owned(), key.to_owned(), dir.into());
+                match flag {
+                    "--allow-manage" => config.manage.push((strand, key, dir)),
+                    "--allow-project" => config.projects.push((strand, key, dir)),
+                    _ => {
+                        let same =
+                            |f: &&(String, String, PathBuf, bool)| f.0 == strand && f.1 == key;
+                        if config.folders.iter().any(|f| same(&f)) {
+                            return Err(format!("{strand}.{key} 放行了两个文件夹"));
+                        }
+                        let write = flag == "--allow-write";
+                        config.folders.push((strand, key, dir, write))
+                    }
+                }
                 continue;
             }
             Some("--project-images") if actions.is_empty() && config.images.is_none() => {
@@ -479,6 +493,9 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
         }
         rt.allow_project(&strand, &key, project)?;
     }
+    for (strand, key, dir, write) in config.folders {
+        rt.allow_folder(&strand, &key, &dir, write, Duration::ZERO)?;
+    }
     for dir in config.reweave {
         rt.allow_reweave(&dir)?;
     }
@@ -654,6 +671,12 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                 Action::Weave(path) => {
                     let id = rt.weave(&path)?;
                     slots.push(Some((path, id)));
+                    let rest = actions.lock().unwrap();
+                    if !rest.iter().any(|a| matches!(a, Action::Weave(_))) {
+                        for (strand, why) in rt.unused_folders() {
+                            eprintln!("{strand}：{why}");
+                        }
+                    }
                 }
                 Action::Remove(i) => rt.unweave(now(slots[i].take().unwrap().1)),
                 Action::Replace(i, path) => {

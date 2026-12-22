@@ -239,6 +239,14 @@ struct Strand {
     token: u64,
 }
 
+impl Strand {
+    /// 调用时能停下来等，由宿主做的事都要这样。
+    fn waits(&self) -> bool {
+        let native = self.plan.native.as_ref();
+        native.is_some_and(|m| m.info.abi_version == x_abi::v6::VERSION)
+    }
+}
+
 // 线里的裸指针指向线镜像与内存区，归运行时独占管理；跨线程访问都在 Inner 的锁之下。
 unsafe impl Send for Strand {}
 
@@ -246,6 +254,7 @@ struct Inner {
     net_allow: Vec<String>,
     keys: v5::net::Policy,
     projects: v5::project::Projects,
+    allowed: v5::allowed::Allowed,
     /// 线可以从这些目录换掉自己，都已解析成真实路径。
     reweave_from: Vec<PathBuf>,
     manage: manage::Manager,
@@ -372,7 +381,7 @@ impl Inner {
             None => self.provider_of(key, id).or_else(|| {
                 let mut needs = self.strands[&id].needs.iter();
                 let need = needs.find(|n| n.key == key)?;
-                self.serves_project(id, need).then_some(membrane::HOST)
+                self.offers(id, need)
             }),
         }
     }
@@ -386,14 +395,20 @@ impl Inner {
             .any(|(other, s)| *other != id && gives(s))
     }
     fn serves_http(&self, id: StrandId, need: &Need) -> bool {
-        let native = self.strands[&id].plan.native.as_ref();
         need.iface.name == x_xir::NET_HTTP
             && !self.clock.is_virtual()
-            && native.is_some_and(|m| m.info.abi_version == x_abi::v6::VERSION)
+            && self.strands[&id].waits()
             && self.vacant(id, need)
     }
-    fn serves_project(&self, id: StrandId, need: &Need) -> bool {
-        self.projects.serves(&self.strands[&id].name, need) && self.vacant(id, need)
+    /// 放行给这根线的项目或者文件夹。
+    fn offers(&self, id: StrandId, need: &Need) -> Option<StrandId> {
+        let f = &self.strands[&id];
+        let given = if self.projects.serves(&f.name, need) {
+            Some(membrane::HOST)
+        } else {
+            self.allowed.serves(&f.name, need).filter(|_| f.waits())
+        };
+        given.filter(|_| self.vacant(id, need))
     }
 
     /// 目标视图（定义 53）：退役或依赖不满足时为 None。
@@ -428,11 +443,13 @@ impl Inner {
                     view.insert(n.key.clone(), p);
                 }
                 None if self.serves_http(id, n) => {}
-                None if self.serves_project(id, n) => {
-                    view.insert(n.key.clone(), membrane::HOST);
-                }
-                None if n.optional => {}
-                None => return None,
+                None => match self.offers(id, n) {
+                    Some(p) => {
+                        view.insert(n.key.clone(), p);
+                    }
+                    None if n.optional => {}
+                    None => return None,
+                },
             }
         }
         Some(view)
@@ -780,6 +797,7 @@ impl Runtime {
                 net_allow: Vec::new(),
                 keys: Default::default(),
                 projects: Default::default(),
+                allowed: Default::default(),
                 reweave_from: Vec::new(),
                 manage: Default::default(),
                 versions: None,
@@ -1849,6 +1867,19 @@ impl Runtime {
                 }
             }
             _ => Health::Busy,
+        })
+    }
+
+    /// 依赖来去以后，这根线安定下来没有：激活好了或者确定起不来，能进的 `during` 都进完了。
+    pub fn settled(&self, id: StrandId) -> bool {
+        if self.health(id) == Some(Health::Busy) {
+            return false;
+        }
+        let st = self.st();
+        let mut all = st.strands.iter();
+        let f = all.find(|(now, f)| **now == id || f.lineage.former.contains(&id));
+        f.is_none_or(|(id, f)| {
+            f.state != State::Active || f.running.is_none() && st.unbound(*id, f).is_none()
         })
     }
 
