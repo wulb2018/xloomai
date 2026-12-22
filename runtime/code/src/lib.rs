@@ -207,6 +207,14 @@ impl Code {
         if !path.is_file() {
             return Err(format!("没有这个文件：{file}"));
         }
+        // Windows 上 `Search.x` 和 `search.x` 是同一个文件，语言服务器却分大小写：换成磁盘上的写法。
+        if cfg!(windows) {
+            if let (Ok(real), Ok(top)) = (path.canonicalize(), self.folder.canonicalize()) {
+                if let Ok(short) = real.strip_prefix(top) {
+                    return Ok(self.folder.join(short));
+                }
+            }
+        }
         Ok(path)
     }
 

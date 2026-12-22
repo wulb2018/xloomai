@@ -309,6 +309,21 @@ fn the_folder_can_be_written_in_other_ways() {
 }
 
 #[test]
+#[cfg(windows)]
+fn the_case_of_a_file_name_does_not_matter() {
+    let p = Project::new("大小写");
+    let c = p.code();
+    assert_eq!(
+        c.definition("App/Main.x", 11, "Hit").unwrap(),
+        "lib.x:2 pub record Hit {"
+    );
+    assert_eq!(
+        c.outline("Lib.x").unwrap().lines().next(),
+        Some("lib.x:2 pub record Hit {")
+    );
+}
+
+#[test]
 fn names_are_found_in_a_line() {
     let text = "let a = b\nlet 猫😀 = a.b(aa, a)\n\n// a\n";
     assert_eq!(find(text, 1, "a"), Some((0, vec![4])));
