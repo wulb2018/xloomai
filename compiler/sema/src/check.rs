@@ -35,6 +35,7 @@ pub struct Signature {
     pub commutes: bool,
     pub pay: bool,
     pub fire: bool,
+    pub reweave: bool,
     /// 方法声明的接收者类型。
     pub recv: Option<Ty>,
     pub recv_mut: bool,
@@ -137,6 +138,7 @@ struct Body {
     ret: Ty,
     pay: bool,
     fire: bool,
+    reweave: bool,
     /// 线的 fn / tool / act：把值存进线的字段要写 `copy`（types.md 7.1）。
     strand_code: bool,
     /// 返回 `Preview[T]` 的工具里的 `T`。
@@ -145,7 +147,7 @@ struct Body {
 
 impl Body {
     fn new(kind: Kind, ret: Ty) -> Body {
-        Body { kind, ret, pay: false, fire: false, strand_code: false, preview: None }
+        Body { kind, ret, pay: false, fire: false, reweave: false, strand_code: false, preview: None }
     }
 }
 
@@ -194,6 +196,8 @@ enum Eff {
     Do,
     Pay,
     Fire,
+    /// 换掉自己：`reweave` 表达式，或者调用 `uses reweave` 的函数。
+    Reweave,
     Rev,
 }
 
@@ -391,6 +395,8 @@ struct Fx<'c, 'w> {
     together: Option<usize>,
     /// `compensate` / `undo` 后面的动作：本身就是要执行的效应，不再要求写 `fire` / `do`。
     implicit: bool,
+    /// 在 `fire ... after quiet` 的动作里：这次调用结束以后才执行。
+    quiet: bool,
     /// 当作 `x.成员`、`x.字段` 的左边使用的依赖名（表达式的 key），其他地方用到依赖名报 X0453。
     handles: HashSet<usize>,
     /// 在 `migrate` 的体里（包括里面的 lambda）：不能用线的成员（types.md 9.5，X0414）。
@@ -398,6 +404,15 @@ struct Fx<'c, 'w> {
     diags: Vec<Diag>,
     /// 留给降级的结果。
     typed: Typed,
+}
+
+/// 签名里的效应，用在诊断里。
+fn uses_text(s: &Signature) -> String {
+    let on: Vec<&str> = [(s.pay, "pay"), (s.fire, "fire"), (s.reweave, "reweave")].iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect();
+    if on.is_empty() {
+        return "不写 uses".into();
+    }
+    format!("uses {}", on.join(", "))
 }
 
 impl<'c, 'w> Fx<'c, 'w> {
@@ -415,6 +430,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             during: Vec::new(),
             together: None,
             implicit: false,
+            quiet: false,
             handles: HashSet::new(),
             migrating: false,
             diags: Vec::new(),
@@ -758,6 +774,15 @@ impl<'c, 'w> Fx<'c, 'w> {
                 );
                 continue;
             }
+            if let ast::Sig::Fn(s) = &im.sig {
+                if s.uses.contains(&Effect::Reweave) {
+                    self.report(
+                        diag("X0443", name.pos, format!("接口 `{}` 的成员 `{}` 不能写 uses reweave", i.name.name, name.name))
+                            .hint("换掉自己只能由线自己的工具发起；别的线要触发时，让它的使用者调用那个工具"),
+                    );
+                    continue;
+                }
+            }
             if !i.remote {
                 continue;
             }
@@ -1077,6 +1102,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             ret,
             pay: s.uses.contains(&Effect::Pay),
             fire: s.uses.contains(&Effect::Fire),
+            reweave: s.uses.contains(&Effect::Reweave),
             ..Signature::default()
         }
     }
@@ -1117,6 +1143,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             ret,
             pay: t.uses.contains(&Effect::Pay),
             fire: t.uses.contains(&Effect::Fire),
+            reweave: t.uses.contains(&Effect::Reweave),
             ..Signature::default()
         }
     }
@@ -1277,6 +1304,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.body = Body {
             pay: fd.sig.uses.contains(&Effect::Pay),
             fire: fd.sig.uses.contains(&Effect::Fire),
+            reweave: fd.sig.uses.contains(&Effect::Reweave),
             strand_code,
             ..Body::new(Kind::Fn, ret.clone())
         };
@@ -1384,6 +1412,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.body = Body {
             pay: t.uses.contains(&Effect::Pay),
             fire: t.uses.contains(&Effect::Fire),
+            reweave: t.uses.contains(&Effect::Reweave),
             strand_code: true,
             preview: preview.clone(),
             ..Body::new(Kind::Tool, if preview.is_some() { Ty::Unit } else { ret.clone() })
@@ -1709,8 +1738,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.check(e, &Ty::Duration);
             }
             StmtKind::Provide { key, value } => self.provide(key, value),
-            StmtKind::Fire { action, compensate, bind, .. } => {
-                let it = self.fire(action, compensate.as_ref(), bind.is_some(), s.pos);
+            StmtKind::Fire { action, compensate, bind, after_quiet } => {
+                let it = self.fire(action, compensate.as_ref(), bind.is_some(), *after_quiet, s.pos);
                 if let Some(b) = bind {
                     self.typed.binds.insert(key(b), it.clone());
                     self.bind(&b.name, it, false, "常量");
@@ -1732,7 +1761,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             StmtKind::Apply { binding, body } => {
                 let saved = self.body.clone();
                 let t = saved.preview.clone().unwrap_or(Ty::Unknown);
-                self.body = Body { pay: saved.pay, fire: saved.fire, strand_code: saved.strand_code, ..Body::new(Kind::Apply, Ty::Unit) };
+                self.body = Body { pay: saved.pay, fire: saved.fire, reweave: saved.reweave, strand_code: saved.strand_code, ..Body::new(Kind::Apply, Ty::Unit) };
                 self.push();
                 self.bind(&binding.name, t, false, "apply 的绑定");
                 self.block(body);
@@ -1996,13 +2025,14 @@ impl<'c, 'w> Fx<'c, 'w> {
         let k = self.body.kind;
         let banned = match eff {
             Eff::Do => matches!(k, Draft | Lambda | Init | Migrate),
-            Eff::Pay | Eff::Fire => matches!(k, Weave | During | ActFwd | ActBwd | Draft | Lambda | Init | Migrate),
+            Eff::Pay | Eff::Fire | Eff::Reweave => matches!(k, Weave | During | ActFwd | ActBwd | Draft | Lambda | Init | Migrate),
             Eff::Rev => !matches!(k, Weave | During),
         };
         let kw = match eff {
             Eff::Do => "do",
             Eff::Pay => "pay",
             Eff::Fire => "fire",
+            Eff::Reweave => "reweave",
             Eff::Rev => "<~",
         };
         if banned {
@@ -2027,29 +2057,49 @@ impl<'c, 'w> Fx<'c, 'w> {
             self.report(diag("X0442", pos, format!("{place}里不能写 {kw}")).hint(hint));
             return;
         }
+        // 换自己要记在这次调用上：同时进行的分支里分不清先后，撤销、静止时的动作又在调用结束以后才执行。
+        if eff == Eff::Reweave {
+            let place = if self.together.is_some() {
+                Some("together 的各项")
+            } else if self.implicit {
+                Some("undo、compensate 后面的动作")
+            } else if self.quiet {
+                Some("after quiet 的动作")
+            } else {
+                None
+            };
+            if let Some(p) = place {
+                self.report(diag("X0442", pos, format!("{p}里不能写 reweave")).hint("换自己写在工具或函数里，单独一行"));
+                return;
+            }
+        }
         if k == Test {
             return;
         }
         let missing = match eff {
             Eff::Pay => !self.body.pay,
             Eff::Fire => !self.body.fire,
+            Eff::Reweave => !self.body.reweave,
             _ => false,
         };
         if missing {
             self.report(
                 diag("X0441", pos, format!("用了 {kw}，签名却没写 uses {kw}"))
-                    .hint(format!("在签名的返回类型后面加上 `uses {kw}`（两种都有就写 `uses pay, fire`）")),
+                    .hint(format!("在签名的返回类型后面加上 `uses {kw}`（几种都有就用逗号隔开，例如 `uses pay, fire`）")),
             );
         }
     }
 
     fn effects(&mut self, sig: &Signature, wraps: Wraps, pos: Pos) {
         let l = sig.label.clone();
+        if sig.reweave {
+            self.effect_ctx(Eff::Reweave, pos);
+        }
         if wraps.undo {
             if sig.act {
                 self.report(diag("X0440", pos, format!("{l} 是 act，自带撤销，不用再写 undo")).hint("删掉 undo 部分，写成 `do 调用`"));
-            } else if sig.pay || sig.fire {
-                self.report(diag("X0440", pos, format!("do ... undo 只能用于普通函数，{l} 带 uses pay / fire")));
+            } else if sig.pay || sig.fire || sig.reweave {
+                self.report(diag("X0440", pos, format!("do ... undo 只能用于普通函数，{l} 带 {}", uses_text(sig))));
             }
             return;
         }
@@ -2125,8 +2175,9 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     /// 返回 fire 的结果的类型（`?` 以后的）。`bound`：结果交给了 `const 名字 =`，不算没处理。
-    fn fire(&mut self, action: &'w Expr, compensate: Option<&'w Expr>, bound: bool, pos: Pos) -> Ty {
+    fn fire(&mut self, action: &'w Expr, compensate: Option<&'w Expr>, bound: bool, after_quiet: bool, pos: Pos) -> Ty {
         self.effect_ctx(Eff::Fire, pos);
+        let saved_quiet = std::mem::replace(&mut self.quiet, after_quiet);
         let (mut a, mut tried) = (action, None);
         if let ExprKind::Try { inner, context } = &a.kind {
             tried = Some(context.as_deref());
@@ -2140,6 +2191,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.expr(a, None)
             }
         };
+        self.quiet = saved_quiet;
         let it = match tried {
             Some(ctx) => self.apply_try(&t, ctx, action.pos),
             None => {
@@ -2198,14 +2250,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             if want.ret != have.ret {
                 problems.push(format!("`{name}` 应该返回 {}，这里返回 {}", want.ret, have.ret));
             }
-            if want.pay != have.pay || want.fire != have.fire {
-                let u = |s: &Signature| match (s.pay, s.fire) {
-                    (true, true) => "uses pay, fire",
-                    (true, false) => "uses pay",
-                    (false, true) => "uses fire",
-                    (false, false) => "不写 uses",
-                };
-                problems.push(format!("`{name}` 应该{}，这里是{}", u(&want), u(&have)));
+            if (want.pay, want.fire, want.reweave) != (have.pay, have.fire, have.reweave) {
+                problems.push(format!("`{name}` 应该{}，这里是{}", uses_text(&want), uses_text(&have)));
             }
             if want.commutes != have.commutes {
                 problems.push(format!("`{name}` {}写 commutes", if want.commutes { "应该" } else { "不应该" }));
@@ -2304,6 +2350,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             ExprKind::Char(_) => Ty::Char,
             ExprKind::Bool(_) => Ty::Bool,
+            ExprKind::Unit => Ty::Unit,
             ExprKind::SelfRef if self.migrating => {
                 self.report(diag("X0414", e.pos, "migrate 里不能用 `self`").hint(MIGRATE_HINT));
                 Ty::Unknown
@@ -2346,6 +2393,14 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Try { inner, context } => {
                 let t = self.expr(inner, None);
                 self.apply_try(&t, context.as_deref(), e.pos)
+            }
+            ExprKind::Reweave(path) => {
+                self.effect_ctx(Eff::Reweave, e.pos);
+                self.check(path, &Ty::Str);
+                match self.cx.w.std_mods.get("upgrade") {
+                    Some(&m) => Ty::res(Ty::Unit, Ty::Adt(TypeId { m, name: "Refused".into() }, Vec::new())),
+                    None => Ty::Unknown,
+                }
             }
             ExprKind::Unary { op, operand } => self.unary(*op, operand, exp, e.pos),
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, exp, e.pos),

@@ -22,6 +22,8 @@ pub struct Parser {
     pub(crate) test_depth: u32,
     /// 在几层语句块里（`together` 只能写在里面）。
     pub(crate) block_depth: u32,
+    /// 见过 `reweave { replace self with ... }`。
+    pub(crate) reweaves: bool,
 }
 
 /// `test_file`：是不是测试文件（文件名以 `_test.x` 结尾），只有测试文件能写 `test` 块。
@@ -84,7 +86,7 @@ pub fn is_place(e: &Expr) -> bool {
 
 impl Parser {
     pub(crate) fn new(toks: Vec<Token>) -> Self {
-        Parser { toks, i: 0, diags: Vec::new(), trial_depth: 0, test_file: false, test_depth: 0, block_depth: 0 }
+        Parser { toks, i: 0, diags: Vec::new(), trial_depth: 0, test_file: false, test_depth: 0, block_depth: 0, reweaves: false }
     }
 
     // ---------- 基础操作 ----------
@@ -377,7 +379,7 @@ impl Parser {
                 Err(()) => self.recover_top(start),
             }
         }
-        File { uses, items }
+        File { uses, items, reweaves: self.reweaves }
     }
 
     /// 顶层的恢复：保证至少前进一个词法单元（例如多出来的 `}`）。
@@ -880,8 +882,10 @@ impl Parser {
                 out.push(Effect::Pay);
             } else if self.eat_kw(Kw::Fire) {
                 out.push(Effect::Fire);
+            } else if self.eat_kw(Kw::Reweave) {
+                out.push(Effect::Reweave);
             } else {
-                return self.fail("效应 `pay` 或 `fire`");
+                return self.fail("效应 `pay`、`fire` 或 `reweave`");
             }
             if !self.eat_p(P::Comma) {
                 break;
@@ -1253,7 +1257,7 @@ impl Parser {
                 StmtKind::Hold(self.block()?)
             }
             Tok::Kw(Kw::During) => StmtKind::During(self.during()?),
-            Tok::Kw(Kw::Reweave) => self.reweave()?,
+            Tok::Kw(Kw::Reweave) if !self.at_reweave_self() => self.reweave()?,
             Tok::Kw(Kw::Return) => {
                 self.bump();
                 if matches!(self.peek(), Tok::NL | Tok::Eof | Tok::P(P::RBrace)) {
@@ -1349,26 +1353,85 @@ impl Parser {
         Ok(StmtKind::If { arms, else_ })
     }
 
+    /// 现在的位置是不是 `reweave { replace self`。
+    fn at_reweave_self(&self) -> bool {
+        if !matches!(self.peek_n(1), Tok::P(P::LBrace)) {
+            return false;
+        }
+        let mut n = 2;
+        while matches!(self.peek_n(n), Tok::NL) {
+            n += 1;
+        }
+        matches!(self.peek_n(n), Tok::Ident(w) if w == "replace") && matches!(self.peek_n(n + 1), Tok::Kw(Kw::SelfKw))
+    }
+
+    /// `reweave { replace self with 路径 }`（grammar.md 6.4）：表达式，块里只能有这一行。
+    pub(crate) fn reweave_self(&mut self) -> PResult<ExprKind> {
+        let pos = self.pos();
+        if !self.at_reweave_self() {
+            self.error(
+                Diag::new("X0032", pos.line, pos.col, "只有 `reweave { replace self with 路径 }` 有结果，能用在表达式里")
+                    .hint("换别的线、拆出、插入写成单独的语句"),
+            );
+            self.reweave()?;
+            return Ok(ExprKind::Bool(false));
+        }
+        self.reweaves = true;
+        self.bump();
+        self.body_open()?;
+        self.skip_nl();
+        self.bump();
+        self.bump();
+        self.expect_word("with")?;
+        let path = self.expr()?;
+        self.expect_nl()?;
+        if !self.body_end()? {
+            let p = self.pos();
+            self.error(
+                Diag::new("X0032", p.line, p.col, "`replace self` 要单独写一个 `reweave` 块").hint("把别的操作写到另一个 `reweave` 块里"),
+            );
+            while !self.body_end()? {
+                self.reweave_op()?;
+            }
+        }
+        Ok(ExprKind::Reweave(Box::new(path)))
+    }
+
+    fn reweave_op(&mut self) -> PResult<ReweaveOp> {
+        let op = if self.at_ident("replace") {
+            self.bump();
+            if self.at_kw(Kw::SelfKw) {
+                let p = self.pos();
+                self.error(
+                    Diag::new("X0032", p.line, p.col, "`replace self` 要单独写一个 `reweave` 块").hint("把别的操作写到另一个 `reweave` 块里"),
+                );
+                self.bump();
+                self.expect_word("with")?;
+                ReweaveOp::Insert(self.expr()?)
+            } else {
+                let target = self.value_name("要替换的线")?;
+                self.expect_word("with")?;
+                ReweaveOp::Replace { target, with: self.expr()? }
+            }
+        } else if self.at_ident("retire") {
+            self.bump();
+            ReweaveOp::Retire(self.value_name("要拆出的线")?)
+        } else if self.at_ident("insert") {
+            self.bump();
+            ReweaveOp::Insert(self.expr()?)
+        } else {
+            return self.fail(" `replace`、`retire` 或 `insert`");
+        };
+        self.expect_nl()?;
+        Ok(op)
+    }
+
     fn reweave(&mut self) -> PResult<StmtKind> {
         self.bump();
         let mut ops = Vec::new();
         if self.body_open()? {
             while !self.body_end()? {
-                let op = if self.at_ident("replace") {
-                    self.bump();
-                    let target = self.value_name("要替换的线")?;
-                    self.expect_word("with")?;
-                    ReweaveOp::Replace { target, with: self.expr()? }
-                } else if self.at_ident("retire") {
-                    self.bump();
-                    ReweaveOp::Retire(self.value_name("要拆出的线")?)
-                } else if self.at_ident("insert") {
-                    self.bump();
-                    ReweaveOp::Insert(self.expr()?)
-                } else {
-                    return self.fail(" `replace`、`retire` 或 `insert`");
-                };
-                self.expect_nl()?;
+                let op = self.reweave_op()?;
                 ops.push(op);
             }
         }

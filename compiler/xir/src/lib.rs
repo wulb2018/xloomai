@@ -94,4 +94,12 @@ mod tests {
         ];
         assert_eq!(fields, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c)));
     }
+
+    /// 换掉自己的两个宿主操作只在 0.2 里有（xir.md 7.6）。
+    #[test]
+    fn reweave_needs_v2() {
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/xir-examples/reweave.xir")).expect("能读文件");
+        let (_, diags) = crate::check(&src.replace("xir 0.2", "xir 0.1"));
+        assert_eq!(diags.iter().filter(|d| d.code == "X1013").count(), 2, "{diags:?}");
+    }
 }

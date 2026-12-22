@@ -22,6 +22,8 @@ pub struct Doc {
 pub struct File {
     pub uses: Vec<Use>,
     pub items: Vec<Item>,
+    /// 写了 `reweave { replace self with ... }`：要读入 `std.upgrade`（types.md 8.6）。
+    pub reweaves: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,6 +166,8 @@ pub enum Sig {
 pub enum Effect {
     Pay,
     Fire,
+    /// 会换掉自己这根线（`reweave { replace self with ... }`）。
+    Reweave,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -365,6 +369,7 @@ pub enum StmtKind {
     /// `hold` 块：块里等待时不交出执行权（concurrency.md 第 5 节）。
     Hold(Block),
     During(During),
+    /// 换别的线、拆出、插入。换自己是表达式 `ExprKind::Reweave`。
     Reweave(Vec<ReweaveOp>),
     Return(Option<Expr>),
     Break,
@@ -462,6 +467,8 @@ pub enum ExprKind {
     Str(Vec<StrSeg>),
     Char(char),
     Bool(bool),
+    /// `()`：`Unit` 的值，例如 `ok(())`。
+    Unit,
     SelfRef,
     Name(String),
     Paren(Box<Expr>),
@@ -475,6 +482,8 @@ pub enum ExprKind {
     Index { base: Box<Expr>, args: Vec<Expr> },
     /// `e?` 或 `e ? "说明"`；说明是一个字符串表达式（可以含插值）。
     Try { inner: Box<Expr>, context: Option<Box<Expr>> },
+    /// `reweave { replace self with 路径 }`：值是 `Result[Unit, upgrade.Refused]`（types.md 8.6）。
+    Reweave(Box<Expr>),
     Unary { op: UnOp, operand: Box<Expr> },
     Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
     Do(Box<Expr>),

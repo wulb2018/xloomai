@@ -889,6 +889,9 @@ pub enum Host {
     /// 宿主的时钟（7.3，v0.2）：墙钟、单调时钟，都是纳秒。
     Now,
     Mono,
+    /// 请求换掉自己、查询上次换线失败的原因（7.6，v0.2）。`why` 指向一个清零的 `String`。
+    Reweave { path: Value, len: Value, why: Value },
+    ReweaveError { why: Value },
     /// 测试用的宿主操作（14.2），只能写在测试单元里。`target` 是 `target` 块的名字（`t0`）。
     TestWeave { target: String, out: Value, cell: Option<Value> },
     TestRemove { handle: Value, cell: Option<Value> },
@@ -930,6 +933,8 @@ impl Host {
             Host::HoldEnd => "host.hold_end",
             Host::Now => "host.now",
             Host::Mono => "host.mono",
+            Host::Reweave { .. } => "host.reweave",
+            Host::ReweaveError { .. } => "host.reweave_error",
             Host::TestWeave { .. } => "host.weave",
             Host::TestRemove { .. } => "host.remove",
             Host::TestTool { .. } => "host.tool",
@@ -988,6 +993,8 @@ impl Host {
             Host::Alloc { owner, size, align } => vec![(*owner, Ptr), (*size, I64), (*align, I64)],
             Host::Free { owner, ptr } => vec![(*owner, Ptr), (*ptr, Ptr)],
             Host::Log { text, len } | Host::Report { text, len } => vec![(*text, Ptr), (*len, I64)],
+            Host::Reweave { path, len, why } => vec![(*path, Ptr), (*len, I64), (*why, Ptr)],
+            Host::ReweaveError { why } => vec![(*why, Ptr)],
             Host::Provide { value, .. } => vec![(*value, Ptr)],
             Host::Call { args, ret, cell, .. } | Host::Act { args, ret, cell, .. } => with_cell(vec![(*args, Ptr), (*ret, Ptr)], *cell),
             Host::Undo { func, env } | Host::AfterQuiet { func, env } => vec![(*func, Ptr), (*env, Ptr)],
@@ -1024,6 +1031,7 @@ impl Host {
             Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } => &[I32],
             Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } => &[I32],
             Host::TrialUndo { cell: Some(_), .. } => &[I32],
+            Host::Reweave { .. } | Host::ReweaveError { .. } => &[I32],
             Host::Trial | Host::Together { .. } | Host::Now | Host::Mono => &[I64],
             _ => &[],
         }
@@ -1056,6 +1064,8 @@ impl Host {
             Host::Alloc { owner, size, align } => vec![owner, size, align],
             Host::Free { owner, ptr } => vec![owner, ptr],
             Host::Log { text, len } | Host::Report { text, len } => vec![text, len],
+            Host::Reweave { path, len, why } => vec![path, len, why],
+            Host::ReweaveError { why } => vec![why],
             Host::Provide { value, .. } => vec![value],
             Host::Call { args, ret, cell, .. } | Host::Act { args, ret, cell, .. } => {
                 let mut v = vec![args, ret];

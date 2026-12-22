@@ -175,6 +175,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 self.try_(inner, e.pos)
             }
+            ExprKind::Unit => V::z(),
+            ExprKind::Reweave(path) => self.reweave_self(path, ty),
             ExprKind::Unary { op, operand } => self.unary(*op, operand, ty),
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, ty, e.pos),
             ExprKind::Do(x) => self.expr(x),
@@ -821,6 +823,25 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if short == "testing" {
             return self.testing_native(fd.sig.name.pos, &fname, vals, ty);
         }
+        // 换掉自己（xir.md 7.6）：`{ status: I64 @0, reason: String @8 }`，宿主只写 reason。
+        if short == "upgrade" {
+            if !self.cx.v2 {
+                return self.unsupported(fd.sig.name.pos, "xir 0.1 里换掉自己", ty);
+            }
+            let ret = self.b.slot(24, 8);
+            let why = self.b.padd(ret, 8);
+            let op = match (fname.as_str(), vals.as_slice()) {
+                ("request", [p]) => {
+                    let (path, len) = self.str_parts(p.v);
+                    Host::Reweave { path, len, why }
+                }
+                _ => Host::ReweaveError { why },
+            };
+            let r = self.b.host1(op);
+            let status = self.b.conv(ConvertOp::Sext, MType::I64, r);
+            self.b.store(status, ret, 0);
+            return V::fresh(Val::M(ret));
+        }
         // 时钟由宿主提供（std.md 第 2 节，xir.md 7.3）；xir 0.1 没有这两个操作，仍调用原生函数。
         if let (true, "time", "now_ns" | "mono_ns") = (self.cx.v2, short.as_str(), fname.as_str()) {
             let v = self.b.host1(if fname == "now_ns" { Host::Now } else { Host::Mono });
@@ -857,6 +878,21 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             (None, Some(&x)) => V::fresh(Val::S(x)),
             (None, None) => V::z(),
         }
+    }
+
+    /// `reweave { replace self with 路径 }`：调用 `std.upgrade` 的 `replace_self`（std/x/upgrade.x）。
+    fn reweave_self(&mut self, path: &Expr, ty: &Ty) -> V {
+        let w = self.cx.w;
+        let found = w.std_mods.get("upgrade").and_then(|&m| w.modules[m].files.first().copied()).and_then(|file| {
+            let items = &w.files[file].ast.as_ref()?.items;
+            let item = items.iter().position(|i| matches!(&i.kind, x_syntax::ast::ItemKind::Fn(f) if f.sig.name.name == "replace_self"))?;
+            Some(Job::Item { file, item, targs: Vec::new() })
+        });
+        let Some(job) = found else { return self.dummy(ty) };
+        let v = self.expr_to(path, &Ty::Str);
+        let (sig, _) = self.cx.job_sig(&job);
+        let (name, step) = self.want_callee(job);
+        self.call_local(&name, &sig, &[], &[v], step)
     }
 
     fn is_method_call(&self, file: usize, item: usize) -> bool {

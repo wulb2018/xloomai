@@ -1387,6 +1387,8 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（13.7）"));
             } else if matches!(h, Host::Now | Host::Mono) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.3）"));
+            } else if matches!(h, Host::Reweave { .. } | Host::ReweaveError { .. }) {
+                self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.6）"));
             }
             return;
         }

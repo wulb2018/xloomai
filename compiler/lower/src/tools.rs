@@ -91,9 +91,9 @@ fn describe_files(p: &Program, files: &[FileId]) -> Vec<StrandTools> {
                 let mut output = g.schema(&sig.ret, None);
                 g.finish(&mut output);
                 let mut effects = Vec::new();
-                for e in [Effect::Fire, Effect::Pay] {
+                for (e, name) in [(Effect::Fire, "fire"), (Effect::Pay, "pay"), (Effect::Reweave, "reweave")] {
                     if t.uses.contains(&e) {
-                        effects.push(J::Str(if e == Effect::Fire { "fire" } else { "pay" }.into()));
+                        effects.push(J::Str(name.into()));
                     }
                 }
                 let params: Vec<String> = sig.params.iter().map(|(n, ty)| format!("{n}: {}", tys.canon(ty))).collect();

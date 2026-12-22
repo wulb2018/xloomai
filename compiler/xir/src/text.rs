@@ -1379,6 +1379,12 @@ impl Parser {
                     Host::Report { text, len }
                 }
             }
+            "reweave" => {
+                let path = self.value()?;
+                let len = self.comma_value()?;
+                Host::Reweave { path, len, why: self.comma_value()? }
+            }
+            "reweave_error" => Host::ReweaveError { why: self.value()? },
             "provide" => {
                 let key = self.ident()?;
                 Host::Provide { key, value: self.comma_value()? }

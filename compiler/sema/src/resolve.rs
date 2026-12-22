@@ -661,6 +661,17 @@ impl<'w> Cx<'w> {
         self.report(d);
     }
 
+    /// `reweave` 里 `replace` / `retire` 后面的名字：本线某个 `need` 的键，指提供它的那根线（grammar.md 6.4）。
+    fn reweave_target(&mut self, t: &Ident) {
+        match self.strand.as_ref().map(|s| s.get(&t.name).copied()) {
+            Some(Some(MemberTag::Need)) => {}
+            Some(_) => self.report(
+                diag("X0170", t.pos, format!("这根线没有叫 `{}` 的依赖", t.name)).hint("写本线某个 `need` 的键，指提供它的那根线；换自己写 `replace self with 路径`"),
+            ),
+            None => self.report(diag("X0170", t.pos, "`reweave` 只能写在线里")),
+        }
+    }
+
     /// 本包里最后一段叫 `name` 的模块，用于提示"要先 use"。
     fn module_named(&self, name: &str) -> Option<String> {
         let w = self.w;
@@ -1159,9 +1170,12 @@ impl<'w> Cx<'w> {
             StmtKind::Reweave(ops) => {
                 for op in ops {
                     match op {
-                        ReweaveOp::Replace { with, .. } => self.expr(with),
+                        ReweaveOp::Replace { target, with } => {
+                            self.reweave_target(target);
+                            self.expr(with);
+                        }
                         ReweaveOp::Insert(e) => self.expr(e),
-                        ReweaveOp::Retire(_) => {}
+                        ReweaveOp::Retire(target) => self.reweave_target(target),
                     }
                 }
             }
@@ -1328,7 +1342,7 @@ impl<'w> Cx<'w> {
             | ExprKind::Float(_)
             | ExprKind::Qty { .. }
             | ExprKind::Char(_)
-            | ExprKind::Bool(_) => {}
+            | ExprKind::Bool(_) | ExprKind::Unit => {}
             ExprKind::Str(segs) => {
                 for s in segs {
                     if let StrSeg::Interp(x) = s {
@@ -1410,6 +1424,14 @@ impl<'w> Cx<'w> {
                         _ => self.expr(a),
                     }
                 }
+            }
+            ExprKind::Reweave(path) => {
+                if self.strand.is_none() {
+                    self.report(
+                        diag("X0170", e.pos, "`replace self` 只能写在线里：这里没有 `self`").hint("写到线的工具或函数里；文件顶层的函数和测试不属于任何一根线"),
+                    );
+                }
+                self.expr(path);
             }
             ExprKind::Try { inner, context } => {
                 self.expr(inner);
