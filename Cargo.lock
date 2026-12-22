@@ -1090,13 +1090,17 @@ name = "tester_a"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "tokio",
  "x_abi",
  "x_agent",
  "x_codegen",
  "x_execution",
+ "x_fmt",
+ "x_link",
  "x_lower",
  "x_membrane",
  "x_pack",
+ "x_remote",
  "x_runtime",
  "x_sema",
  "x_syntax",
