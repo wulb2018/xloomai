@@ -50,10 +50,11 @@ no_paths() {
 }
 
 windows() {
-    local zip bin work doc
+    local zip bin base work doc
     zip=$(ls "$out"/x-*-windows-x64.zip)
     # 名字里有空格和汉字，更容易看出问题。
-    work=$(mktemp -d)/"新 目录"
+    base=$(mktemp -d)
+    work="$base/新 目录"
     mkdir -p "$work/项目"
     (cd "$work" && /c/Windows/System32/tar.exe -xf "$(cygpath -w "$zip")")
     bin=$(echo "$work"/x-*)
@@ -70,20 +71,21 @@ windows() {
     { printf '\xef\xbb\xbf$ErrorActionPreference = "Stop"\n'
       echo 'x --version'; echo 'xhost --version'; echo 'x fmt --check hello'; echo 'x check hello'
       blocks "$doc" powershell; } > "../go.ps1"
-    env -i SYSTEMROOT="$SYSTEMROOT" SYSTEMDRIVE="$SYSTEMDRIVE" TEMP="$(cygpath -w "$work")" TMP="$(cygpath -w "$work")" \
+    env -i SYSTEMROOT="$SYSTEMROOT" SYSTEMDRIVE="$SYSTEMDRIVE" PATHEXT=".COM;.EXE;.BAT;.CMD" TEMP="$(cygpath -w "$work")" TMP="$(cygpath -w "$work")" \
         PATH="$bin:/c/Windows/System32:/c/Windows" \
         /c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass \
         -File "$(cygpath -w "$work/go.ps1")" > output.txt 2>&1 < /dev/null || { cat output.txt >&2; return 1; }
     blocks "$doc" text | expect
     echo "Windows：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
     cd "$here"
-    rm -rf "$(dirname "$work")"
+    rm -rf -- "${base:?}"
 }
 
 linux() {
-    local tgz bin work doc
+    local tgz bin base work doc
     tgz=$(ls "$out"/x-*-linux-x64.tar.gz)
-    work=$(mktemp -d)/"新 目录"
+    base=$(mktemp -d)
+    work="$base/新 目录"
     mkdir -p "$work/项目"
     tar -xzf "$tgz" -C "$work"
     bin=$(echo "$work"/x-*)
@@ -99,7 +101,7 @@ linux() {
     blocks "$doc" text | expect
     echo "Linux：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
     cd "$here"
-    rm -rf "$(dirname "$work")"
+    rm -rf -- "${base:?}"
 }
 
 case "${1:-all}" in
