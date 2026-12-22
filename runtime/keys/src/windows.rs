@@ -1,7 +1,7 @@
 //! 凭据管理器的“普通凭据”：条目名是 `组/名字`，用户名是绑定的地址，内容按 UTF-16 存，
 //! 和系统界面里手工修改时的写法相同。
 use super::{Entry, Secret};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use zeroize::{Zeroize, Zeroizing};
 
 const GENERIC: u32 = 1;
@@ -39,6 +39,50 @@ extern "system" {
     fn CredFree(buffer: *mut u8);
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexExW(security: *const u8, name: *const u16, flags: u32, access: u32) -> *mut u8;
+    fn WaitForSingleObject(handle: *mut u8, ms: u32) -> u32;
+    fn ReleaseMutex(handle: *mut u8) -> i32;
+    fn CloseHandle(handle: *mut u8) -> i32;
+}
+
+/// 存和删要排队。凭据管理器每次都把全部凭据重写一遍，几个进程同时写时，
+/// 后写的会盖掉先写的，删掉的也会回来，而且都返回成功。读不受影响。
+struct Turn(*mut u8);
+
+impl Turn {
+    fn wait() -> Result<Self, String> {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const ABANDONED: u32 = 0x80;
+        // SAFETY: 名字以 0 结尾。失败时返回空。
+        let handle =
+            unsafe { CreateMutexExW(null(), wide("Local\\xloom-keys").as_ptr(), 0, SYNCHRONIZE) };
+        if handle.is_null() {
+            return Err(failed("锁住"));
+        }
+        // SAFETY: 句柄有效。上一个持有者意外退出时也算等到了。
+        match unsafe { WaitForSingleObject(handle, 30_000) } {
+            0 | ABANDONED => Ok(Self(handle)),
+            _ => {
+                // SAFETY: 没有等到，只关闭句柄。
+                unsafe { CloseHandle(handle) };
+                Err("另一个程序一直在改凭据管理器里的 key，请稍后再试".into())
+            }
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: 由同一个线程取得，只归还和关闭一次。
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
 /// 系统分配的一块，丢弃时归还。
 struct Owned<T>(*mut T);
 impl<T> Drop for Owned<T> {
@@ -58,6 +102,7 @@ impl Store {
         wide(&format!("{}/{name}", self.0))
     }
     pub(super) fn set(&self, name: &str, to: &str, key: &str) -> Result<bool, String> {
+        let _turn = Turn::wait()?;
         let known = self.get(name)?.is_some();
         let (mut target, mut user) = (self.target(name), wide(to));
         let mut blob: Zeroizing<Vec<u8>> =
@@ -130,6 +175,7 @@ impl Store {
         Ok(items.iter().filter_map(entry).collect())
     }
     pub(super) fn remove(&self, name: &str) -> Result<bool, String> {
+        let _turn = Turn::wait()?;
         // SAFETY: 名字以 0 结尾。
         if unsafe { CredDeleteW(self.target(name).as_ptr(), GENERIC, 0) } == 0 {
             return missing("删除").map(|_| false);
