@@ -97,7 +97,7 @@
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |
 | `std.process` | `Program` `Call` `Output` `ProcessErr` |
 
-`std.fs`、`std.process` 用来读写用户放行的文件夹、运行用户放行的程序，写法见 [`spec/fs.md`](../../spec/fs.md)，例子是 [`spec/examples/album`](../../spec/examples/album/main.x)。宿主还不能放行（2026-12-23），现在只能在测试里用假的代替。
+`std.fs`、`std.process` 用来读写用户放行的文件夹、运行用户放行的程序，写法见[文件](12-files.md)。
 
 ```x
 use std.json

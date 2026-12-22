@@ -5,9 +5,10 @@ use serde_json::{json, Map, Value};
 
 use crate::model::Tool;
 
-pub(super) const MANUALS: [(&str, &str); 6] = [
+pub(super) const MANUALS: [(&str, &str); 7] = [
     ("apps", include_str!("../../../skills/x-lang/references/apps.md")),
     ("network", include_str!("../../../skills/x-lang/references/network.md")),
+    ("files", include_str!("../../../skills/x-lang/references/files.md")),
     ("stdlib", include_str!("../../../skills/x-lang/references/stdlib.md")),
     ("strands", include_str!("../../../skills/x-lang/references/strands.md")),
     ("testing", include_str!("../../../skills/x-lang/references/testing.md")),
@@ -55,7 +56,12 @@ inputs! {
     ReadManual { name: String }
     KeyWanted { name: String, host: String, why: String }
     Background { strand: String, tool: String }
-    Run { #[serde(default)] keys: Vec<KeyWanted>, #[serde(default)] background: Vec<Background> }
+    PracticeFile { need: String, path: String, text: String }
+    Run {
+        #[serde(default)] keys: Vec<KeyWanted>,
+        #[serde(default)] background: Vec<Background>,
+        #[serde(default)] files: Vec<PracticeFile>,
+    }
     CallTool { strand: String, tool: String, #[serde(default = "no_args")] args: Value }
     LookAt { #[serde(default)] dark: bool }
     TryUi { code: String }
@@ -272,6 +278,18 @@ pub(super) fn tools() -> Vec<Tool> {
                                 "tool": text("工具名，例如 serve"),
                             }),
                             &["strand", "tool"],
+                        ),
+                    },
+                    "files": {
+                        "type": "array",
+                        "description": "软件要用户选文件夹时，练习用的文件夹里先放好哪些文件",
+                        "items": object(
+                            json!({
+                                "need": text("哪个依赖，例如 photos"),
+                                "path": text("相对于那个文件夹，例如 2026/海边.txt"),
+                                "text": text("内容"),
+                            }),
+                            &["need", "path", "text"],
                         ),
                     },
                 }),

@@ -2,7 +2,8 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::Path,
+    ffi::OsString,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -23,6 +24,7 @@ use tokio::{
 
 use crate::{
     apps::Image,
+    folders::{self, Grant, Need},
     process::{command, start_failed, Group},
     settings::group,
 };
@@ -38,6 +40,16 @@ pub struct Permits {
     pub background: Vec<(String, String)>,
 }
 
+/// 哪个应用、数据放在哪里。
+#[derive(Clone, Debug)]
+pub struct Space {
+    pub app: String,
+    /// 存 `keep` 的目录。
+    pub state: PathBuf,
+    /// 试运行：文件夹用练习的，不碰用户的。
+    pub trial: bool,
+}
+
 type Waiting = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Value>>>>>;
 
 /// 给宿主发命令的线路。界面和智能体各拿一份，可以同时用。
@@ -49,6 +61,11 @@ pub struct Line {
     log: Log,
     /// 线的全名和它的工具名。换了新版本要重新问。
     tools: Arc<Mutex<Vec<(String, String)>>>,
+    space: Arc<Space>,
+    /// 要用户选文件夹的依赖，连同它的线。
+    needs: Arc<Mutex<Vec<(String, Need)>>>,
+    /// 现在放行着的。
+    granted: Arc<Mutex<Vec<Grant>>>,
 }
 
 type Log = Arc<Mutex<VecDeque<String>>>;
@@ -62,22 +79,25 @@ pub struct Host {
     pub listening: Vec<String>,
     /// 还没有告诉大模型的问题。
     faults: String,
+    /// 在等用户选文件夹的线。
+    waits: String,
     _group: Option<Group>,
 }
 
 impl Host {
-    /// 启动，等到所有的线都织入。`state` 是存 `keep` 的目录，没有就不存。
-    pub async fn start(
-        images: &[Image],
-        permits: Permits,
-        state: Option<&Path>,
-    ) -> Result<Self, String> {
+    /// 启动，等到所有的线都织入。缺文件夹的线先等着，用户选了再来。
+    pub async fn start(images: &[Image], permits: Permits, space: Space) -> Result<Self, String> {
         let mut c = command("xhost");
         c.arg("--control").args(["--key-group", &group()]);
-        if let Some(state) = state {
-            std::fs::create_dir_all(state)
-                .map_err(|e| format!("建不了数据的目录 {}：{e}", state.display()))?;
-            c.arg("--state").arg(state);
+        std::fs::create_dir_all(&space.state)
+            .map_err(|e| format!("建不了数据的目录 {}：{e}", space.state.display()))?;
+        c.arg("--state").arg(&space.state);
+        let granted = if space.trial { vec![] } else { folders::usable(&space.app, images) };
+        for g in &granted {
+            c.arg(if g.write { "--allow-write" } else { "--allow-read" });
+            let mut what = OsString::from(format!("{}.{}=", g.strand, g.key));
+            what.push(&g.folder);
+            c.arg(what);
         }
         for net in &permits.net {
             c.args(["--allow-net", net]);
@@ -142,11 +162,15 @@ impl Host {
                 next: Arc::new(1.into()),
                 log,
                 tools: Arc::default(),
+                space: Arc::new(space),
+                needs: Arc::new(wanted(images).into()),
+                granted: Arc::new(granted.into()),
             },
             child,
             events,
             listening: Vec::new(),
             faults: String::new(),
+            waits: String::new(),
             _group: group,
         };
         host.ready().await?;
@@ -168,6 +192,8 @@ impl Host {
 
     fn see(&mut self, v: &Value) {
         match v["event"].as_str() {
+            // 在等用户选文件夹，不是坏了。等着它的线也一样。
+            Some("fault") if self.line.is_waiting() && lacks(v) => self.waits.push_str(&describe(v)),
             Some("fault") => self.faults.push_str(&describe(v)),
             Some("listening") => {
                 let address = v["address"].as_str().unwrap_or_default().to_string();
@@ -210,6 +236,7 @@ impl Host {
             }
             self.faults.push_str(&why);
         }
+        self.line.renew(images).await;
         self.line.tools().await?;
         Ok(())
     }
@@ -232,6 +259,11 @@ impl Host {
             self.see(&v);
         }
         std::mem::take(&mut self.faults)
+    }
+
+    /// 哪些线还在等用户选文件夹。
+    pub fn waits(&self) -> &str {
+        &self.waits
     }
 
     /// 应用最近写的日志。
@@ -282,22 +314,89 @@ impl Line {
         Ok(all)
     }
 
+    /// 有没有线在等用户选文件夹。
+    fn is_waiting(&self) -> bool {
+        let granted = self.granted.lock().unwrap();
+        let missing = |(s, n): &(String, Need)| !n.optional && !granted.iter().any(|g| g.is_for(s, &n.key));
+        self.needs.lock().unwrap().iter().any(missing)
+    }
+
+    /// 要文件夹的依赖：线的全名，键。
+    pub fn needs(&self) -> Vec<(String, String)> {
+        self.needs.lock().unwrap().iter().map(|(s, n)| (s.clone(), n.key.clone())).collect()
+    }
+
+    /// 界面写的名字对应哪个要文件夹的依赖：`photos`，几根线都有时写 `Album.photos` 或者全名。
+    pub fn need(&self, name: &str) -> Result<(String, String), String> {
+        let needs = self.needs();
+        pick_one(&needs, name).map_err(|many| match (many, needs.is_empty()) {
+            (true, _) => format!("不止一根线有 {name}，写成 线名.{name}"),
+            (_, true) => "这个软件没有要文件夹：先在线里写 `need 名字: fs.Folder@1`".into(),
+            _ => {
+                let all: Vec<_> = needs.iter().map(|(s, k)| format!("{s}.{k}")).collect();
+                format!("没有叫 {name} 的文件夹依赖，有的是 {}", all.join("、"))
+            }
+        })
+    }
+
+    pub fn space(&self) -> &Space {
+        &self.space
+    }
+
+    pub fn granted(&self, strand: &str, key: &str) -> Option<Grant> {
+        self.granted.lock().unwrap().iter().find(|g| g.is_for(strand, key)).cloned()
+    }
+
+    /// 放行一个文件夹，等它的线准备好。这个依赖原来有的换掉。
+    pub async fn grant(&self, new: Grant) -> Result<(), String> {
+        let mut what = json!({"op": "allow", "strand": new.strand, "key": new.key, "folder": new.folder});
+        what["write"] = new.write.into();
+        self.ask(what, Duration::from_secs(60)).await?;
+        {
+            let mut granted = self.granted.lock().unwrap();
+            granted.retain(|g| !g.is_for(&new.strand, &new.key));
+            granted.push(new);
+        }
+        // 等着的线来了，工具也跟着多了。
+        self.tools().await.map(|_| ())
+    }
+
+    pub async fn revoke(&self, strand: &str, key: &str) -> Result<(), String> {
+        let what = json!({"op": "disallow", "strand": strand, "key": key});
+        self.granted.lock().unwrap().retain(|g| !g.is_for(strand, key));
+        self.ask(what, Duration::from_secs(60)).await?;
+        self.tools().await.map(|_| ())
+    }
+
+    /// 换了新版本：要的文件夹可能不同。用户以前给过的接着给。
+    async fn renew(&self, images: &[Image]) {
+        *self.needs.lock().unwrap() = wanted(images);
+        let needs = self.needs();
+        self.granted.lock().unwrap().retain(|g| needs.iter().any(|(s, k)| g.is_for(s, k)));
+        if self.space.trial {
+            return;
+        }
+        for g in folders::usable(&self.space.app, images) {
+            if self.granted(&g.strand, &g.key).is_none() {
+                // 给不了的当作没有选，界面会请用户再选。
+                let _ = self.grant(g).await;
+            }
+        }
+    }
+
     /// 界面写的名字对应哪根线的哪个工具：`add`，几根线都有时写 `Ledger.add` 或者全名。
     pub fn find(&self, name: &str) -> Result<(String, String), String> {
         let tools = self.tools.lock().unwrap();
-        let fits = |(strand, tool): &&(String, String)| match name.rsplit_once('.') {
-            None => tool == name,
-            Some((s, t)) => t == tool && (s == strand || strand.ends_with(&format!(".{s}"))),
-        };
-        let mut hits = tools.iter().filter(fits);
-        match (hits.next(), hits.next()) {
-            (Some(one), None) => Ok(one.clone()),
-            (None, _) => {
-                let all: Vec<_> = tools.iter().map(|(s, t)| format!("{s}.{t}")).collect();
-                Err(format!("应用没有名叫 {name} 的工具，有的是 {}", all.join("、")))
+        pick_one(&tools, name).map_err(|many| {
+            if many {
+                return format!("不止一根线有 {name}，写成 线名.{name}");
             }
-            _ => Err(format!("不止一根线有 {name}，写成 线名.{name}")),
-        }
+            if self.is_waiting() {
+                return format!("{name} 现在用不了，可能要先选好文件夹");
+            }
+            let all: Vec<_> = tools.iter().map(|(s, t)| format!("{s}.{t}")).collect();
+            format!("应用没有名叫 {name} 的工具，有的是 {}", all.join("、"))
+        })
     }
 
     /// 把现在的数据另存一份完整的到 `to`，那里要是空的。
@@ -330,6 +429,34 @@ impl Line {
         let skip = log.len().saturating_sub(lines);
         log.iter().skip(skip).map(|l| format!("{l}\n")).collect()
     }
+}
+
+/// `名字` 或者 `线名.名字` 对上的那一个。对不上时说明是不是因为不止一个。
+fn pick_one(all: &[(String, String)], name: &str) -> Result<(String, String), bool> {
+    let fits = |(strand, own): &&(String, String)| match name.rsplit_once('.') {
+        None => own == name,
+        Some((s, t)) => t == own && (s == strand || strand.ends_with(&format!(".{s}"))),
+    };
+    let mut hits = all.iter().filter(fits);
+    match (hits.next(), hits.next()) {
+        (Some(one), None) => Ok(one.clone()),
+        (None, _) => Err(false),
+        _ => Err(true),
+    }
+}
+
+/// 要用户选文件夹的依赖。
+fn wanted(images: &[Image]) -> Vec<(String, Need)> {
+    let of = |i: &Image| {
+        let folders = i.needs.iter().filter(|n| n.kind == "folder");
+        folders.map(|n| (i.strand.clone(), n.clone())).collect::<Vec<_>>()
+    };
+    images.iter().flat_map(of).collect()
+}
+
+/// 这条是说缺少依赖。
+fn lacks(v: &Value) -> bool {
+    v["reason"].as_str().is_some_and(|r| r.starts_with("缺少依赖"))
 }
 
 fn describe(v: &Value) -> String {

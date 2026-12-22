@@ -1,7 +1,56 @@
 //! 应用的窗口和看不见的试用窗口。只有 Windows 有，别的系统上都说做不到。
 
+use serde_json::Value;
+
 #[cfg(windows)]
-pub use crate::win::pages::{hidden, Pages, Wanted, Which};
+pub use crate::win::pages::{hidden, Pages};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Which {
+    /// 用户看到的应用窗口。
+    App,
+    /// 试用新版本，在屏幕外面。
+    Trial,
+    /// 上网查资料，在屏幕外面。
+    Web,
+}
+
+/// 界面要做的一件事。
+#[derive(Debug)]
+pub struct Wanted {
+    pub from: Which,
+    pub id: Value,
+    pub what: What,
+}
+
+#[derive(Debug)]
+pub enum What {
+    /// 调用应用的一个工具。
+    Call { tool: String, args: Value },
+    /// 请用户选一个文件夹给这个依赖，`write` 是要能改里面的。
+    Pick { need: String, write: bool },
+    /// 这个依赖现在是哪个文件夹。
+    Picked { need: String },
+    /// 不再用这个文件夹。
+    Unpick { need: String },
+}
+
+impl What {
+    /// 界面发来的消息（`win/bridge.js`）。
+    pub fn read(v: &mut Value) -> Option<Self> {
+        let name = |v: &Value| v.as_str().map(str::to_string);
+        if let Some(tool) = name(&v["tool"]) {
+            return Some(Self::Call { tool, args: v["args"].take() });
+        }
+        let need = name(&v["need"])?;
+        Some(match v["folder"].as_str()? {
+            "pick" => Self::Pick { need, write: v["write"] == true },
+            "picked" => Self::Picked { need },
+            "unpick" => Self::Unpick { need },
+            _ => return None,
+        })
+    }
+}
 
 #[cfg(not(windows))]
 pub use stub::*;
@@ -10,24 +59,10 @@ pub use stub::*;
 mod stub {
     use serde_json::Value;
 
+    use super::{Wanted, Which};
     use crate::site::Site;
 
     const NO: &str = "这个系统上还没有应用的窗口";
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub enum Which {
-        App,
-        Trial,
-        Web,
-    }
-
-    #[derive(Debug)]
-    pub struct Wanted {
-        pub from: Which,
-        pub id: Value,
-        pub tool: String,
-        pub args: Value,
-    }
 
     #[derive(Clone, Default)]
     pub struct Pages;
@@ -53,6 +88,9 @@ mod stub {
         pub fn close(&self, _: Which) {}
         pub async fn confirm(&self, _: &str) -> bool {
             false
+        }
+        pub async fn pick(&self, _: bool) -> Result<Option<std::path::PathBuf>, String> {
+            Err(NO.into())
         }
         pub fn problems(&self, _: Which) -> Vec<String> {
             Vec::new()

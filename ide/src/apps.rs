@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    folders::Need,
     payload::Package,
     process::{command, run, Output},
     settings::home,
@@ -507,6 +508,9 @@ pub struct Image {
     pub net: Vec<String>,
     pub keys: Vec<String>,
     pub listen: Vec<String>,
+    /// 要用户放行的文件夹和程序。
+    #[serde(default)]
+    pub needs: Vec<Need>,
 }
 
 /// Windows 把这些名字当成设备，带后缀也一样，例如 `con.x`。
