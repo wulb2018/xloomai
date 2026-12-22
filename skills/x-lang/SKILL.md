@@ -10,7 +10,7 @@ X 是静态强类型、编译成机器码的语言，专门用来写 agent 应�
 ## 1　工作流程
 
 ```text
-写文件 → x fmt . → x check . → 按诊断改 → x test . → x build . --out build
+写文件 → x fmt . → x check . → 按诊断改 → x test . → x run . 工具 名字=值
 ```
 
 - **每写完一个文件就 `x check`**，不要攒到最后。诊断都带行号，多数还有“提示”，照提示改通常一次就对。

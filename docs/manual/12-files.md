@@ -46,7 +46,7 @@ strand Album @1 {
 在终端里运行时写在参数里：
 
 ```text
-xhost --allow-read album.Album.photos=D:\照片 build/album.Album.xs --serve
+x run album --allow-read album.Album.photos=D:\照片
 ```
 
 `--allow-read` 只能看，`--allow-write` 能看也能改。等号左边是"包名.线名.依赖的名字"。
@@ -58,7 +58,7 @@ xhost --allow-read album.Album.photos=D:\照片 build/album.Album.xs --serve
 用 IDE 做软件时，智能体会先问你可不可以用这个程序。在终端里写在参数里，要写完整的路径：
 
 ```text
-xhost --allow-program photos.History.git="C:\Program Files\Git\cmd\git.exe" build/photos.History.xs --serve
+x run photos --allow-program photos.History.git="C:\Program Files\Git\cmd\git.exe"
 ```
 
 限定的时间到了、软件关掉了，它启动的程序也一起结束。Windows 上只能给 `.exe` 和 `.com`。
