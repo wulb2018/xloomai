@@ -1,6 +1,16 @@
 # 协作规则（所有 agent 开工前必读）
 
-这个仓库由多个 agent 同时开发：Claude 和 Codex 写代码，测试员 A（Gemini）和测试员 B（Grok）写测试用例。下面的规则保证大家**不会覆盖彼此的工作**。
+这个仓库由多个 agent 同时开发：三个开发会话写代码，测试员 A（Gemini）和测试员 B（Grok）写测试用例。下面的规则保证大家**不会覆盖彼此的工作**。
+
+**开发者的名字是角色，不是模型。** 2026-12-22 起三个角色都由 Claude 会话担任，先弄清自己是哪一个：
+
+| 角色 | 会话 | 负责 | 说明 |
+|---|---|---|---|
+| Claude | X 语言 · 规范与前端 | 规范、前端、XIR、降级、`x` 命令 | 本文 |
+| Codex | X 运行时 · 后端与宿主 | 运行时、代码生成、链接、包管理、膜 | `../CODEX_HANDOFF.md` |
+| Linux | X Linux · 原生运行与双机验收 | 里程碑 P1、P2 | `../LINUX_HANDOFF.md` |
+
+不知道自己是哪个角色时，先问用户，不要默认自己是“Claude”。
 
 Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；其他 agent 开工时请先读本文件。
 
@@ -22,14 +32,16 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 | `compiler/codegen/` | Codex | XIR → 机器码（Cranelift） |
 | `compiler/link/` | Codex | 生成可织入的 `.xs` 镜像 |
 | `compiler/pack/` | Codex | 包清单 `x.pack`、锁文件、git 依赖 |
-| `runtime/` | Codex | 运行时：ABI、织入 / 拆出、故障隔离、宿主程序 |
+| `runtime/` | Codex | 运行时：ABI、织入 / 拆出、故障隔离、宿主程序。下一行的文件除外 |
+| `runtime/core/src/` 的 `win.rs`、`guard.rs`、`mapper.rs`、`loader.rs`、`lib.rs` 和新建的平台文件，`runtime/core/Cargo.toml`、`runtime/support/` | Linux | 只在 P1 期间，完成后归还 Codex。Linux 会话在 `linux` 分支和单独的工作目录 `../xloomai-linux/` 里开发 |
 | `membrane/` | Codex | 膜：共享内存与各语言 SDK |
 | `std/x/` | Claude | 用 X 写的标准库 |
 | `std/native/` | Codex | 标准库的原生部分 |
 | `examples/` | Claude | 示例程序 |
-| `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器 |
+| `tests/README.md`、`tests/runner/` | Claude | 测试规则与用例运行器。`tests/runner/linux.sh` 在 P1 期间归 Linux |
 | `tests/scope/*-claude.md` | Claude | Claude 负责部分的测试范围 |
 | `tests/scope/*-codex.md` | Codex | Codex 负责部分的测试范围 |
+| `tests/scope/*-linux.md` | Linux | Linux 负责部分的测试范围 |
 | `tests/tester_a/` | 测试员 A（Gemini） | 只有测试员 A 能写 |
 | `tests/tester_b/` | 测试员 B（Grok） | 只有测试员 B 能写 |
 | 根目录的 `Cargo.toml`、`README.md`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`.gitignore`、`.gitattributes` | Claude | 例外：Codex 建第一个 runtime crate 时，可以在 `Cargo.toml` 的 `members` 里加上 `"runtime/*"` 这一行 |
@@ -47,9 +59,17 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 - 对别人的目录或整个仓库运行 `x fmt`（不带 `--check` 时会改写文件）。`tests/` 里的用例有意写成各种样子，行号也有含义，一律不要整理；
 - 改动、移动或删除不属于自己的文件，包括"顺手修一下"。
 
+同一个工作目录里的会话还共用一个 git 暂存区，别人可能正好暂存了文件。所以提交时写明路径：
+
+```powershell
+git commit -m "[claude] 说明" -- 路径1 路径2
+```
+
+新文件先 `git add` 再这样提交。提交信息第一行以角色开头（`[claude]`、`[codex]`、`[linux]`），因为各会话的 git 作者名相同。
+
 ## 3　开发者与测试员的分工
 
-- **开发者（Claude、Codex）不写测试用例**，只写**测试范围**：每完成一个里程碑，在 `tests/scope/<里程碑>-<自己>.md` 里列出要测什么，并把每一项分给 A 或 B。
+- **开发者（Claude、Codex、Linux）不写测试用例**，只写**测试范围**：每完成一个里程碑，在 `tests/scope/<里程碑>-<自己>.md` 里列出要测什么，并把每一项分给 A 或 B。
 - **测试员只在自己的目录里写用例**，不改任何源码，也不改别人的用例。发现问题，就记进自己目录下的 `FINDINGS.md`。
 - **开发者根据 `FINDINGS.md` 修代码。** 开发者认为某个用例本身写错了，就在对应的测试范围文件末尾的"答疑"一节里说明，由测试员决定是否修改用例。
 - 用例怎么写、怎么运行，见 [tests/README.md](tests/README.md)。
@@ -58,7 +78,7 @@ Claude 通过 `CLAUDE.md`、Gemini 通过 `GEMINI.md` 自动读到本文件；�
 
 需要别人改他的目录时：
 
-1. 在 `../coord/` 新建一个文件，文件名格式为 `<序号>-<提出方>-to-<处理方>-<主题>.md`，例如 `003-codex-to-claude-xir-add-call-indirect.md`。序号取当前最大序号加 1。
+1. 在 `../coord/` 新建一个文件，文件名格式为 `<序号>-<提出方>-to-<处理方>-<主题>.md`，例如 `003-codex-to-claude-xir-add-call-indirect.md`。序号取当前最大序号加 1，写完马上提交，免得别的会话用了同一个号。
 2. 文件里写清楚：要什么、为什么、希望怎么改。
 3. 处理方处理完后，**新建**一个同名、加 `.reply` 的文件，例如 `003-codex-to-claude-xir-add-call-indirect.reply.md`，说明改了什么。
 4. 谁都不修改别人建的需求单文件。
