@@ -887,6 +887,19 @@ mod tests {
     }
 
     #[test]
+    fn interfaces_with_the_same_name_are_kept_apart() {
+        let other = "use std.net\n\n/// 另一种书架。\npub interface Shelf @1 {\n    /// 有几本。\n    fn count() -> I64\n}\n\n/// 铁的。\nstrand Iron @1 {\n    /// 书架。\n    give a: Shelf@1\n    /// 书架。\n    give b: Shelf@1\n\n    /// 有几本。\n    tool count() -> I64 {\n        return 1\n    }\n}\n\n/// 假的网络。\nstrand Net @1 {\n    /// 网络。\n    give http: net.Http@1\n}\n";
+        let pack = Pack::new("same", &[("api/api.x", IFACE), ("wood/wood.x", WOOD), ("other/other.x", other)]);
+        let mut st = State::default();
+        // 一根线用两个键提供，只列一次。
+        assert_eq!(pack.ask(&mut st, "implementation", "other/other.x", "Shelf @1"), ["other.x:10 strand Iron @1 {"]);
+        assert_eq!(pack.ask(&mut st, "implementation", "other/other.x", "count() -> I64\n"), ["other.x:17 tool count() -> I64 {"]);
+        assert_eq!(pack.ask(&mut st, "implementation", "api/api.x", "Shelf @1"), ["wood.x:4 strand Wood @1 {"]);
+        // 标准库的接口，提供它的线在自己的包里。
+        assert_eq!(pack.ask(&mut st, "implementation", "other/other.x", "Http@1"), ["other.x:23 strand Net @1 {"]);
+    }
+
+    #[test]
     fn broken_files_on_disk_keep_their_good_declarations() {
         let broken = IFACE.replace("    name: String\n}", "    name: String(\n}");
         assert!(x_syntax::parse_source_as(&broken, false).file.is_none());

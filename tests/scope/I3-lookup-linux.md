@@ -16,10 +16,10 @@ Windows 和 Linux 都要测。测语言服务器时直接发 LSP 消息，写法
 
 ## 开发者已经跑过的检查
 
-- `cargo test -p x_lsp`：IM1（一根线两个键除外）、IM2、IM4（记录和线的字段）、IM5（改好以后恢复除外）、IM6 都有自测。
+- `cargo test -p x_lsp`：IM1、IM2、IM3（依赖的包除外）、IM4（记录和线的字段）、IM5（改好以后恢复除外）、IM6 都有自测。
 - `cargo test -p x_code`：IM7。
 - 随意弄坏代码再请求的测试，加上新的请求，每个示例文件 60 次，没有崩溃。
-- 没有测：IM3；VS Code、Cursor、JetBrains 里点出来的样子。
+- 没有测：接口在依赖的包里；VS Code、Cursor、JetBrains 里点出来的样子。
 
 ## 答疑
 
