@@ -197,7 +197,7 @@ enum Eff {
     Do,
     Pay,
     Fire,
-    /// 换掉自己：`reweave` 表达式，或者调用 `uses reweave` 的函数。
+    /// 换线：`reweave` 表达式，或者调用 `uses reweave` 的函数。
     Reweave,
     Rev,
 }
@@ -1759,7 +1759,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             StmtKind::Reweave(ops) => {
                 for op in ops {
                     match op {
-                        ReweaveOp::Replace { with, .. } | ReweaveOp::Insert(with) => {
+                        ReweaveOp::Insert(with) => {
                             self.check(with, &Ty::Str);
                         }
                         ReweaveOp::Retire(_) => {}
@@ -2148,6 +2148,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             return;
         }
         // 换自己要记在这次调用上：同时进行的分支里分不清先后，撤销、静止时的动作又在调用结束以后才执行。
+        // 换别的线还不能写在 `trial`、`hold`、`pay` 里，要连着调用的函数一起看，在 waits.rs 里查。
         if eff == Eff::Reweave {
             let place = if self.together.is_some() {
                 Some("together 的各项")
@@ -2159,7 +2160,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 None
             };
             if let Some(p) = place {
-                self.report(diag("X0442", pos, format!("{p}里不能写 reweave")).hint("换自己写在工具或函数里，单独一行"));
+                self.report(diag("X0442", pos, format!("{p}里不能写 reweave")).hint("换线写在工具或函数里，单独一行"));
                 return;
             }
         }
@@ -2176,6 +2177,28 @@ impl<'c, 'w> Fx<'c, 'w> {
             self.report(
                 diag("X0441", pos, format!("用了 {kw}，签名却没写 uses {kw}"))
                     .hint(format!("在签名的返回类型后面加上 `uses {kw}`（几种都有就用逗号隔开，例如 `uses pay, fire`）")),
+            );
+        }
+    }
+
+    /// 换线的结果：`Result[Unit, upgrade.Refused]`（types.md 8.6）。
+    fn refused(&self) -> Ty {
+        match self.cx.w.std_mods.get("upgrade") {
+            Some(&m) => Ty::res(Ty::Unit, Ty::Adt(TypeId { m, name: "Refused".into() }, Vec::new())),
+            None => Ty::Unknown,
+        }
+    }
+
+    /// `replace` 后面的键要是可选的接口依赖（types.md 8.7）。不是依赖的，名字解析已经报过 X0170。
+    fn replace_key(&mut self, k: &Ident) {
+        let Some(Member::Need { ty, optional }) = self.member(&k.name) else { return };
+        let n = &k.name;
+        if matches!(ty, Ty::Membrane(_)) {
+            self.report(diag("X0444", k.pos, format!("`{n}` 是膜，不能换")).hint("能换的是提供接口的线：写接口依赖的键"));
+        } else if !optional {
+            self.report(
+                diag("X0444", k.pos, format!("必需的依赖 `{n}` 不能在这里换：换的时候这根线自己也要停，等不到结果"))
+                    .hint(format!("把 `need {n}` 改成 `optional`，用 `during {n} {{ ... }}` 使用它")),
             );
         }
     }
@@ -2487,10 +2510,15 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Reweave(path) => {
                 self.effect_ctx(Eff::Reweave, e.pos);
                 self.check(path, &Ty::Str);
-                match self.cx.w.std_mods.get("upgrade") {
-                    Some(&m) => Ty::res(Ty::Unit, Ty::Adt(TypeId { m, name: "Refused".into() }, Vec::new())),
-                    None => Ty::Unknown,
+                self.refused()
+            }
+            ExprKind::Replace(deps) => {
+                self.effect_ctx(Eff::Reweave, e.pos);
+                for (k, path) in deps {
+                    self.replace_key(k);
+                    self.check(path, &Ty::Str);
                 }
+                self.refused()
             }
             ExprKind::Unary { op, operand } => self.unary(*op, operand, exp, e.pos),
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, exp, e.pos),

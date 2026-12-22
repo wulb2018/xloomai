@@ -1319,6 +1319,20 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             Host::FieldRead { target, .. } => {
                 self.v.field(target, pos);
             }
+            Host::Replace { keys, .. } => {
+                for (i, k) in keys.iter().enumerate() {
+                    if keys[..i].contains(k) {
+                        self.err("X1004", pos, format!("`{name}` 的键 `{k}` 写了两次（7.7）"));
+                        continue;
+                    }
+                    match u.strand.iter().flat_map(|s| &s.needs).find(|n| &n.key == k) {
+                        None => self.err("X1003", pos, format!("线的头部没有依赖键 `{k}`")),
+                        Some(n) if n.membrane => self.err("X1004", pos, format!("`{k}` 是膜，`{name}` 只能换提供接口的线（7.7）")),
+                        Some(n) if !n.optional => self.err("X1004", pos, format!("`{k}` 是必需的依赖，`{name}` 的键要是 optional（7.7）")),
+                        Some(_) => {}
+                    }
+                }
+            }
             Host::FieldWait { target, .. } => {
                 if let Some(f) = self.v.field(target, pos) {
                     if !u.is_scalar(&f.ty) {
@@ -1388,7 +1402,9 @@ impl<'v, 'a> FnCheck<'v, 'a> {
         let name = h.name();
         let step = self.f.kind.is_step();
         if self.v.u.version < Version::V0_2 {
-            if h.cell().is_some() {
+            if matches!(h, Host::Replace { .. }) {
+                self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.7）"));
+            } else if h.cell().is_some() {
                 self.err("X1013", pos, format!("带等待格的 `{name}` 要 xir 0.2（13.4）"));
             } else if matches!(h, Host::Hold | Host::HoldEnd) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（13.7）"));
@@ -1408,6 +1424,9 @@ impl<'v, 'a> FnCheck<'v, 'a> {
         match (step, h.cell().is_some()) {
             (true, false) => {
                 self.err("X1009", pos, format!("xir 0.2 的 step 函数里要用带等待格的写法：最后多写 `{extra}`（13.4）"));
+            }
+            (false, true) if matches!(h, Host::Replace { .. }) => {
+                self.err("X1009", pos, format!("`{name}` 只能写在 step 函数里，不能写在 {} 函数里（7.7）", kind_text(self.f.kind)));
             }
             (false, true) => {
                 self.err("X1009", pos, format!("只有 step 函数里能用带等待格的 `{name}`，{} 函数里不写 `{extra}`（13.4）", kind_text(self.f.kind)));

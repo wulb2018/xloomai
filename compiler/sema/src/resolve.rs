@@ -1170,10 +1170,6 @@ impl<'w> Cx<'w> {
             StmtKind::Reweave(ops) => {
                 for op in ops {
                     match op {
-                        ReweaveOp::Replace { target, with } => {
-                            self.reweave_target(target);
-                            self.expr(with);
-                        }
                         ReweaveOp::Insert(e) => self.expr(e),
                         ReweaveOp::Retire(target) => self.reweave_target(target),
                     }
@@ -1432,6 +1428,17 @@ impl<'w> Cx<'w> {
                     );
                 }
                 self.expr(path);
+            }
+            ExprKind::Replace(deps) => {
+                if self.strand.is_none() {
+                    self.report(diag("X0170", e.pos, "`reweave` 只能写在线里").hint("写到线的工具或函数里；文件顶层的函数和测试不属于任何一根线"));
+                }
+                for (k, path) in deps {
+                    if self.strand.is_some() {
+                        self.reweave_target(k);
+                    }
+                    self.expr(path);
+                }
             }
             ExprKind::Try { inner, context } => {
                 self.expr(inner);

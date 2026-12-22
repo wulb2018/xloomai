@@ -102,4 +102,22 @@ mod tests {
         let (_, diags) = crate::check(&src.replace("xir 0.2", "xir 0.1"));
         assert_eq!(diags.iter().filter(|d| d.code == "X1013").count(), 2, "{diags:?}");
     }
+
+    /// 换掉别的线（xir.md 7.7）：键要是可选的接口依赖，只能写在 0.2 的 step 函数里。
+    #[test]
+    fn replace_rules() {
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/xir-examples/replace.xir")).expect("能读文件");
+        let codes = |from: &str, to: &str| -> Vec<&str> {
+            assert!(src.contains(from), "{from}");
+            crate::check(&src.replace(from, to)).1.iter().map(|d| d.code).collect()
+        };
+        assert!(codes("xir 0.2", "xir 0.2").is_empty());
+        assert!(codes("xir 0.2", "xir 0.1").contains(&"X1013"));
+        assert_eq!(codes(" @1 optional", " @1"), ["X1004"]);
+        assert_eq!(codes("[worker]", "[worker, worker]"), ["X1004"]);
+        assert_eq!(codes("[worker]", "[other]"), ["X1003"]);
+        assert_eq!(codes("v5 = padd v0, v4", "v5 = slot 16, 8"), ["X1009"]);
+        let (unit, _) = crate::parse(&src);
+        assert!(crate::print(&unit).contains("host.replace [worker], v1, v3, v5"));
+    }
 }

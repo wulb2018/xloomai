@@ -317,7 +317,7 @@ impl Parser {
                 self.bump();
                 ExprKind::SelfRef
             }
-            Tok::Kw(Kw::Reweave) => self.reweave_self()?,
+            Tok::Kw(Kw::Reweave) => self.reweave_expr()?,
             Tok::Kw(Kw::Weave) => {
                 if self.test_depth == 0 {
                     self.error(

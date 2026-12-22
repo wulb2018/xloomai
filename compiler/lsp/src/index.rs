@@ -862,10 +862,6 @@ impl<'a> Walk<'a, '_> {
                 let need = |k: &MemberKind| matches!(k, MemberKind::Need(_));
                 for op in ops {
                     match op {
-                        ReweaveOp::Replace { target, with } => {
-                            self.key(target, need);
-                            self.expr(with);
-                        }
                         ReweaveOp::Retire(t) => self.key(t, need),
                         ReweaveOp::Insert(e) => self.expr(e),
                     }
@@ -942,6 +938,12 @@ impl<'a> Walk<'a, '_> {
             }
             ExprKind::Paren(x) | ExprKind::Do(x) | ExprKind::Reweave(x) | ExprKind::Unary { operand: x, .. } => self.expr(x),
             ExprKind::List(xs) => xs.iter().for_each(|x| self.expr(x)),
+            ExprKind::Replace(deps) => {
+                for (k, x) in deps {
+                    self.key(k, |m| matches!(m, MemberKind::Need(n) if n.optional));
+                    self.expr(x);
+                }
+            }
             ExprKind::Record { ty, fields } => {
                 let rec = self.path(ty, false);
                 for (n, v) in fields {

@@ -8,7 +8,7 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 - 新增诊断码 X0029（语法）；
 - `together` 的运行时含义移到 concurrency.md 第 7 节（6.7）。
 
-2026-12-22（排期 I2）：`wait 膜.字段 != 旧值 [within 时长]`（6.5，X0033）；`reweave { replace self with 路径 }` 是有结果的表达式，效应标记 `uses reweave`（6.4、5.6，X0032、X0443）；`replace`、`retire` 后面的名字要是本线的依赖（X0170）；`Unit` 的值写成 `()`（6.5 的 `Primary`）。
+2026-12-22（排期 I2）：`wait 膜.字段 != 旧值 [within 时长]`（6.5，X0033）；`reweave { replace self with 路径 }` 是有结果的表达式，效应标记 `uses reweave`（6.4、5.6，X0032、X0443）；`replace`、`retire` 后面的名字要是本线的依赖（X0170）；`Unit` 的值写成 `()`（6.5 的 `Primary`）。同日（需求单 040）：`reweave { replace 键 with 路径 }` 也是有结果的表达式（6.4，X0032、X0444）。
 
 2026-12-22（排期 N2）：接口的 `remote` 标记和上下文词 `remote`（5.4、2.4）；接口成员不能带泛型参数（X0454）。
 
@@ -478,9 +478,10 @@ During = "during" IDENT Block
 
 ```
 Fire    = "fire" Expr "compensate" ( "none" | Expr ) [ "after" "quiet" ]
-ReweaveSelf = "reweave" "{" NL "replace" "self" "with" Expr NL "}"       // 表达式（6.5 的 Primary）
-Reweave = "reweave" "{" NL { ReweaveOp NL } "}"
-ReweaveOp = "replace" IDENT "with" Expr | "retire" IDENT | "insert" Expr
+Replace = "reweave" "{" NL ( Self | Dep { Dep } ) "}"                    // 表达式（6.5 的 Primary）
+Self    = "replace" "self" "with" Expr NL
+Dep     = "replace" IDENT "with" Expr NL
+Reweave = "reweave" "{" NL { ( "retire" IDENT | "insert" Expr ) NL } "}"
 Draft   = "draft" Block
 Apply   = "apply" "(" IDENT ")" Block
 ```
@@ -488,8 +489,11 @@ Apply   = "apply" "(" IDENT ")" Block
 - `fire` 必须写 `compensate`；确实没有补救办法，就写 `compensate none`。漏写报 `X0410`。
 - `compensate` 和 `after` 通常另起一行写（续接行，见第 3 节）。
 - `compensate` 后面的表达式里，`it` 指 `fire` 的那个动作的结果（modules.md 4.4）。
-- `reweave { replace self with 路径 }` 把这根线换成新版本。它是表达式，值是 `Result[Unit, upgrade.Refused]`，后面可以写 `?`，也可以交给 `const` 或 `match`（含义和能写在哪里见 [types.md](types.md) 8.6）。`replace self` 要单独写一个块，和别的操作写在一起，或者把别的操作用作表达式，报 `X0032`。
-- 换别的线、拆出、插入是语句，没有值。`replace`、`retire` 后面写本线某个 `need` 的键，指提供它的那根线，写错报 `X0170`。这几种现在只做检查，还不能编译（`X1101`）。
+- `reweave { replace self with 路径 }` 把这根线换成新版本。它是表达式，值是 `Result[Unit, upgrade.Refused]`，后面可以写 `?`，也可以交给 `const` 或 `match`（含义和能写在哪里见 [types.md](types.md) 8.6）。`replace self` 要单独写一个块。
+- `reweave { replace 键 with 路径 }` 把提供这个依赖的线换成新版本，可以写几行，要么都换，要么都不换。它也是表达式，类型相同，但会等到换完才有结果（[types.md](types.md) 8.7）。
+- 拆出、插入是语句，没有值，现在只做检查，还不能编译（`X1101`）。
+- `replace`、`retire` 后面写本线某个 `need` 的键，指提供它的那根线，写错报 `X0170`。
+- `replace self` 和别的操作写在一块里，`replace 键` 和 `retire`、`insert` 写在一块里，同一个键写了两次，或者把 `retire`、`insert` 用作表达式，报 `X0032`。
 - 一个工具里最多有一个 `draft` 和一个 `apply`。只有 `apply` 没有 `draft`，或者重复出现，都报 `X0406`。
 
 ### 6.5　表达式与运算
@@ -528,7 +532,7 @@ Primary  = INT | FLOAT | QTY | STR | CHAR | MSTR | "true" | "false" | "self"
          | Lambda
          | Match
          | Together
-         | ReweaveSelf
+         | Replace
          | "weave" TypePath
 RecordLit = TypePath "{" [ FieldInit { "," FieldInit } [ "," ] ] "}"
 FieldInit = IDENT ":" Expr
