@@ -81,12 +81,7 @@ pub(super) fn function(
     }
     for (reason, fail) in std::mem::take(&mut body.checks.0) {
         b.switch_to_block(fail);
-        let id = body.module.declare_anonymous_data(false, false)?;
-        let mut desc = DataDescription::new();
-        desc.define(reason.as_bytes().into());
-        body.module.define_data(id, &desc)?;
-        let gv = body.module.declare_data_in_func(id, b.func);
-        let text = b.ins().global_value(I64, gv);
+        let text = body.text(&mut b, reason)?;
         let len = b.ins().iconst(I64, reason.len() as i64);
         body.fail(&mut b, text, len)?;
     }
@@ -385,6 +380,16 @@ impl Body<'_, '_> {
         Ok(b.inst_results(call).to_vec())
     }
 
+    /// 一段只读文本的地址。
+    fn text(&mut self, b: &mut FunctionBuilder, text: &str) -> Result<Value> {
+        let id = self.module.declare_anonymous_data(false, false)?;
+        let mut desc = DataDescription::new();
+        desc.define(text.as_bytes().into());
+        self.module.define_data(id, &desc)?;
+        let gv = self.module.declare_data_in_func(id, b.func);
+        Ok(b.ins().global_value(I64, gv))
+    }
+
     fn fail(&mut self, b: &mut FunctionBuilder, text: Value, len: Value) -> Result<()> {
         if self.symbols.output == Output::V4 {
             // v4 以日志保留原因，随后由宿主的故障边界接管，不能从 local 正常返回。
@@ -508,6 +513,12 @@ impl Body<'_, '_> {
                             .and_then(|i| i.member_index(&target.name)),
                     )?;
                 }
+            }
+            Host::Replace { keys, .. } => {
+                // 键的个数不定，连成一段文本。键是标识符，不会含空格。
+                let keys = keys.join(" ");
+                args.push(self.text(b, &keys)?);
+                args.push(b.ins().iconst(I64, i64::try_from(keys.len())?));
             }
             _ => {}
         }

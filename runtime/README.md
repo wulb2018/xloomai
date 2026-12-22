@@ -208,7 +208,11 @@ target/debug/xhost --allow-reweave target/upgrade/next target/upgrade/next/upgra
 
 ## I2 主控线替换别的线
 
-应用拆成一根主控线和若干干活的线，主控线请宿主把干活的线换成新镜像，自己不停。规则见 [方案](../../design/reweave-other.md)。X 里的写法等[需求单 040](../../coord/040-codex-to-claude-replace-other.md) 定稿，宿主这一侧已经做好。
+应用拆成一根主控线和若干干活的线，主控线请宿主把干活的线换成新镜像，自己不停。写法和规则见 [types.md](../spec/types.md) 8.7，宿主操作见 [xir.md](../spec/xir.md) 7.7，为什么这样定见 [方案](../../design/reweave-other.md)。例子是 [upgrade_other.x](../spec/examples/upgrade_other.x)：
+
+```powershell
+xhost --allow-manage app.Main.worker=新镜像目录 旧/app.Worker.xs 旧/app.Main.xs --call-json '2.upgrade_worker={"path":"v2/app.Worker.xs"}'
+```
 
 - **放行。** `xhost --allow-manage 线全名.键=目录`，嵌入式宿主在织入前调用 `Runtime::allow_manage`。三样都要对上：哪根主控线、它的哪个依赖、新镜像在哪个目录。默认一条也没有。路径规则和换掉自己相同，新镜像里的线必须和旧的同名。
 - **权限变多要人同意。** 宿主比较新旧镜像的声明：联网地址、监听地址、共享内存和其中写的字段、新增的依赖。变多时交给 `Runtime::approve_with` 设置的回调，得到一个 `Approval`，可以先留着，等人看过再 `approve` 或 `reject`，丢掉算不同意。没有设置回调时一律拒绝。xhost 把多要的权限写到标准错误，然后看命令行里紧跟着的是不是 `--approve 序号`。同意也不会超过 `--allow-net` 的范围。工具说明里新增的 `pay`、`fire` 只显示，不作为依据。
