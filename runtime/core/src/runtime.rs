@@ -15,6 +15,7 @@ pub(crate) mod membrane;
 mod scopes;
 mod swap;
 pub(crate) mod v5;
+mod versions;
 
 use crate::desk::{CommitError, Desk, Permit, Preview};
 use crate::guard::{self, Fault};
@@ -141,6 +142,15 @@ pub enum Event {
         name: String,
         error: Option<String>,
     },
+    /// 启动时有上次换上的版本。`error` 为空表示已经用上，否则是没有用上的原因，
+    /// 这时 `failed` 是试过但没有激活的那根线，`id` 用的是启动参数给的镜像。
+    Resumed {
+        id: StrandId,
+        name: String,
+        image: String,
+        failed: Option<StrandId>,
+        error: Option<String>,
+    },
     /// 主控线替换别的线的结果。没有换成时 `error` 是原因。
     Replaced {
         upgrade: manage::Upgrade,
@@ -223,6 +233,9 @@ struct Inner {
     /// 线可以从这些目录换掉自己，都已解析成真实路径。
     reweave_from: Vec<PathBuf>,
     manage: manage::Manager,
+    versions: Option<versions::Versions>,
+    /// 换线过程中已经拆下旧版本、还没装上新版本的编号。
+    replacing: Vec<StrandId>,
     /// 已换下、但宿主还拿着调用结果的旧镜像。
     leased: Vec<(StrandId, Prepared)>,
     clock: x_execution::scheduler::Clock,
@@ -721,6 +734,8 @@ impl Runtime {
                 net_allow: Vec::new(),
                 reweave_from: Vec::new(),
                 manage: Default::default(),
+                versions: None,
+                replacing: Vec::new(),
                 leased: Vec::new(),
                 clock: clock.clone(),
                 strands: BTreeMap::new(),
@@ -759,12 +774,19 @@ impl Runtime {
 
     /// 织入一份线镜像（O-Insert），随后自动推进到静止态。
     pub fn weave(&self, src: &Path) -> Result<StrandId, String> {
-        self.weave_with(src, &Plan::default())
+        let _orch = self.orch.lock();
+        let mut prepared = self.images.prepare(src, Arc::default())?;
+        prepared.lineage.start = Some(prepared.plan.digest().to_owned());
+        self.weave_latest(prepared)
     }
 
+    /// 自己绑定字段的线不使用版本记录：换线以后新版本不沿用这里的 Plan。
     pub fn weave_with(&self, src: &Path, plan: &Plan) -> Result<StrandId, String> {
         let _orch = self.orch.lock();
-        let prepared = self.images.prepare(src, Arc::new(plan.clone()))?;
+        self.weave_first(self.images.prepare(src, Arc::new(plan.clone()))?)
+    }
+
+    fn weave_first(&self, prepared: Prepared) -> Result<StrandId, String> {
         let id = {
             let mut inner = self.st();
             inner.admit_set(&[prepared.node()], &HashSet::new())?;
@@ -983,6 +1005,10 @@ impl Runtime {
                     );
                 }
             }
+            for (id, old) in &fallbacks {
+                inner.replacing.push(*id);
+                inner.replacing.extend(&old.lineage.former);
+            }
         }
         self.advance(false);
 
@@ -1009,15 +1035,15 @@ impl Runtime {
                             if new.plan.native.as_ref().is_some_and(|m| m.has_keeps()) {
                                 new.keeps = old.keeps.fork();
                             }
-                            if !by_host {
-                                new.lineage.former = old.lineage.former.clone();
-                                new.lineage.former.extend(item.old);
-                            }
+                            new.lineage.start = old.lineage.start.clone();
+                            new.lineage.former = old.lineage.former.clone();
+                            new.lineage.former.extend(item.old);
                         }
                         members.push(Self::install(&mut inner, new));
                     }
                 }
             }
+            inner.replacing.clear();
             let limit =
                 matches!(origin, manage::Origin::Managed(_)).then_some(inner.manage.limit());
             inner.txns.push(Txn {
@@ -1144,6 +1170,9 @@ impl Runtime {
                 inner.events.push(Event::Committed {
                     members: members.clone(),
                 });
+                if !matches!(origin, manage::Origin::Host) {
+                    inner.remember(&members);
+                }
                 match origin {
                     manage::Origin::Host => {}
                     manage::Origin::Own => {

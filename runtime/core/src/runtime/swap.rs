@@ -49,6 +49,8 @@ impl Swap {
 pub(super) struct Lineage {
     /// 用过的编号，按先后排列。
     pub(super) former: Vec<StrandId>,
+    /// 启动时给的镜像的摘要。
+    pub(super) start: Option<String>,
     pub(super) failure: Option<String>,
     /// 交给宿主的调用结果各持一份。结果里的字符串常量指向镜像，放掉以前不能卸载。
     pub(super) lease: Arc<()>,
@@ -196,6 +198,20 @@ pub(super) fn request(
 }
 
 impl Inner {
+    /// 这个编号的线是否正在换，暂时不在表里。
+    fn in_transit(&self, id: StrandId) -> bool {
+        self.replacing.contains(&id)
+            || self.txns.iter().any(|t| {
+                t.members.contains(&id)
+                    || t.fallbacks
+                        .iter()
+                        .any(|(old, p)| *old == id || p.lineage.former.contains(&id))
+            }) && !self
+                .strands
+                .values()
+                .any(|f| f.lineage.former.contains(&id))
+    }
+
     /// 可以开始换的线。还没有结果的事务里的成员先等事务结束。
     fn next_swap(&self, skip: &HashSet<StrandId>) -> Option<StrandId> {
         self.strands
@@ -293,10 +309,11 @@ impl Runtime {
             .ok_or_else(|| format!("换线目录不存在 {}", dir.display()))
     }
 
-    /// 线现在的编号。换掉自己或者退回旧版本都会改变编号，`id` 可以是它以前的任何一个编号。
+    /// 线现在的编号。换线和退回旧版本都会改变编号，`id` 可以是它以前的任何一个编号。
     pub fn current(&self, id: StrandId) -> Option<StrandId> {
         let st = self.st();
-        if st.strands.contains_key(&id) {
+        // 旧的已经拆下、新的还没装上时，编号暂时没有对应的线，但它还在。
+        if st.strands.contains_key(&id) || st.in_transit(id) {
             return Some(id);
         }
         st.strands

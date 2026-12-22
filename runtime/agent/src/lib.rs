@@ -1,7 +1,9 @@
 //! 模型侧只得到 JSON 值和草稿。许可由宿主针对已展示的一份草稿签发。
 mod codec;
+mod resident;
 mod schema;
 use codec::{Codec, Signature};
+pub use resident::{Notice, Resident};
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
 use x_runtime::{Runtime, State, StoredDraft, StrandId};

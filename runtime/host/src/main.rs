@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use x_agent::{Response, Tools};
+use x_agent::{Notice, Resident, Response, Tools};
 use x_runtime::{Approval, Event, Runtime, State, StrandId};
 
 const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
@@ -20,6 +20,10 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --rpc-connect 编号.need=地址  为该依赖安装代理
   --rpc-loopback          仅用于本机回环调试，放在镜像前；默认使用 TLS
   --serve-ms 毫秒         启动监听并服务一段时间，随后继续处理命令
+  --serve                 同上，一直服务到常驻工具都自己返回。没有常驻工具时不会停
+  --keep-tool 编号.工具[=JSON]  常驻工具：线激活着就让它运行，线停下或换了版本以后重新启动，
+                          它自己返回才算结束。配合 --serve 或 --serve-ms
+  --versions 文件         记下线换成了哪个镜像，下次启动时接着用
   --virtual-time          用独立的虚拟时钟运行 v6 镜像，禁止访问外部膜
   --tools                 列出当前 ABI v5/v6 工具
   --call 编号.工具[=整数]  调用零参数或单 I64 参数、返回 I64 的普通工具
@@ -42,11 +46,14 @@ struct Config {
     allow: Vec<String>,
     reweave: Vec<PathBuf>,
     manage: Vec<(String, String, PathBuf)>,
+    versions: Option<PathBuf>,
     bind: std::collections::BTreeMap<String, String>,
 }
 enum Action {
     Rpc(bool, usize, String, std::net::SocketAddr),
-    Serve(Duration),
+    /// 不写时长就一直服务到常驻工具都结束。
+    Serve(Option<Duration>),
+    Keep(usize, String, String),
     Weave(PathBuf),
     Tools,
     ToolsJson,
@@ -146,13 +153,30 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 }
                 continue;
             }
-            Some("--serve-ms") => Action::Serve(Duration::from_millis(
+            Some("--versions") if actions.is_empty() && config.versions.is_none() => {
+                config.versions = Some(next()?.into());
+                continue;
+            }
+            Some("--serve-ms") => Action::Serve(Some(Duration::from_millis(
                 next()?
                     .to_string_lossy()
                     .parse::<u32>()
                     .map_err(|_| "--serve-ms 需要毫秒数")?
                     .into(),
-            )),
+            ))),
+            Some("--serve") => Action::Serve(None),
+            Some("--keep-tool") => {
+                let spec = next()?;
+                let (slot, tail) = spec
+                    .to_str()
+                    .and_then(|s| s.split_once('.'))
+                    .ok_or("--keep-tool 需要 编号.工具[=JSON]")?;
+                let (name, json) = tail.split_once('=').unwrap_or((tail, "{}"));
+                if name.is_empty() {
+                    return Err("缺少工具名".into());
+                }
+                Action::Keep(index(slot)?, name.to_owned(), json.to_owned())
+            }
             Some("--tools") => Action::Tools,
             Some("--tools-json") => Action::ToolsJson,
             Some("--draft-ms") => Action::DraftTimeout(Duration::from_millis(
@@ -339,6 +363,9 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     for (strand, key, dir) in config.manage {
         rt.allow_manage(&strand, &key, &dir)?;
     }
+    if let Some(file) = &config.versions {
+        rt.remember_versions(file)?;
+    }
     // JSON 目录可以直接交给解析器。保留旧命令的事件输出约定。
     let json_mode = actions
         .iter()
@@ -349,16 +376,28 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     let rt = Arc::new(rt);
     let mut slots: Vec<Option<(PathBuf, StrandId)>> = Vec::new();
     let mut drafts = std::collections::BTreeMap::new();
+    let mut residents: Vec<Resident> = Vec::new();
+    // 标准输出一直由本线程占着，常驻工具的消息先交过来。
+    let (notices, inbox) = std::sync::mpsc::channel::<String>();
     let mut ttl = None;
     let mut output = io::stdout().lock();
     let mut leaked = false;
     let mut broken = std::collections::BTreeSet::new();
     let mut rolled = Vec::new();
     let mut report = |output: &mut dyn Write| -> Result<(), String> {
+        for line in inbox.try_iter() {
+            writeln!(output, "{line}").map_err(|e| e.to_string())?;
+        }
         for event in rt.take_events() {
             match &event {
                 Event::Failed { id, .. } | Event::Fault { id, .. } => {
                     broken.insert(*id);
+                }
+                // 上次的版本没起来，已经改用启动参数给的镜像。
+                Event::Resumed {
+                    failed: Some(id), ..
+                } => {
+                    broken.remove(id);
                 }
                 Event::RolledBack { members } => rolled.clone_from(members),
                 // 线换掉自己没有成功，但已经退回旧版本，不算这次运行的故障。
@@ -439,7 +478,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     if !rt.run_until(wait, |r| !r.has_pending()) {
                         return Err("启动监听前等待超时".into());
                     }
-                    if (servers.is_empty() && !connected)
+                    if (servers.is_empty() && !connected && residents.is_empty())
                         || !config.bind.is_empty()
                         || slots.iter().flatten().any(|(_, id)| {
                             rt.image_info(now(*id))
@@ -448,14 +487,37 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     {
                         rt.start_http(&config.bind)?;
                     }
-                    let end = std::time::Instant::now() + duration;
-                    while std::time::Instant::now() < end {
+                    let end = duration.map(|d| std::time::Instant::now() + d);
+                    let left = || match end {
+                        Some(end) => end.saturating_duration_since(std::time::Instant::now()),
+                        None if !residents.is_empty()
+                            && residents.iter().all(Resident::finished) =>
+                        {
+                            Duration::ZERO
+                        }
+                        None => Duration::MAX,
+                    };
+                    while !left().is_zero() {
                         rt.settle();
-                        std::thread::sleep(
-                            end.saturating_duration_since(std::time::Instant::now())
-                                .min(Duration::from_millis(5)),
-                        );
+                        report(&mut output)?;
+                        std::thread::sleep(left().min(Duration::from_millis(5)));
                     }
+                }
+                Action::Keep(i, name, json) => {
+                    let id = slots[i].as_ref().unwrap().1;
+                    let label = format!("{}.{name}", i + 1);
+                    let notices = notices.clone();
+                    let notify = move |notice| {
+                        let _ = notices.send(match notice {
+                            Notice::Returned(v) => format!("{label} = {v}"),
+                            Notice::Interrupted => format!("{label} 中断，等线激活后重新启动"),
+                            Notice::Failed(e, pause) => {
+                                format!("{label} 出错，{pause:?} 后重新启动：{e}")
+                            }
+                            Notice::Gone => format!("{label} 所在的线已经拆出"),
+                        });
+                    };
+                    residents.push(Resident::start(rt.clone(), id, name, json, notify)?);
                 }
                 Action::Weave(path) => {
                     let id = rt.weave(&path)?;
@@ -571,7 +633,9 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
         }
         Ok(())
     })();
+    residents.iter().for_each(Resident::stop);
     rt.unweave_all();
+    residents.clear();
     report(&mut output)?;
     result?;
     if leaked || !broken.is_empty() {

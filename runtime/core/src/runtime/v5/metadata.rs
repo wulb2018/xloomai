@@ -8,6 +8,8 @@ pub struct ImageInfo {
     pub strand: String,
     /// 镜像文件的 SHA-256，小写十六进制。
     pub digest: String,
+    /// 镜像文件的位置。
+    pub path: std::path::PathBuf,
     /// 从源镜像旁读取的原文。模型入口仍须核对每个签名，缺失时不影响原生调用。
     pub tool_document: Option<Arc<str>>,
     pub previews: std::collections::BTreeSet<String>,
@@ -117,6 +119,7 @@ impl Images {
             info: ImageInfo {
                 strand: h.name.clone(),
                 digest: source.map_or_else(String::new, |(bytes, _)| crate::sha256::hex(bytes)),
+                path: source.map(|(_, p)| p.into()).unwrap_or_default(),
                 tool_document: source
                     .and_then(|(_, p)| std::fs::read_to_string(p.with_extension("tools.json")).ok())
                     .map(Arc::from),

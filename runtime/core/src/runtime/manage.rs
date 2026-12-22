@@ -52,6 +52,9 @@ impl Default for Manager {
 }
 
 impl Manager {
+    pub(super) fn permits(&self, image: &Path) -> bool {
+        self.grants.iter().any(|g| image.starts_with(&g.root))
+    }
     pub(super) fn limit(&self) -> Duration {
         self.limit
     }
