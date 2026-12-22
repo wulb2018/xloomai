@@ -11,6 +11,8 @@
 | [x_agent](agent/src/lib.rs) | 校验工具说明，按 XIR 布局编解码 JSON，封存草稿并签发一次性许可 |
 | [x_keys](keys/src/lib.rs) | 存取由宿主保管的 key，IDE 和 xhost 共用 |
 | [x_mic](mic/src/lib.rs) | 从系统默认的麦克风录音，给 IDE 的语音输入用，现在只支持 Windows |
+| [x_shell](shell/src/lib.rs) | 运行一条命令，给 IDE 的智能体用 |
+| [x_pdf](pdf/src/lib.rs) | 看 PDF 的页数、文字和画面，给 IDE 的智能体用，现在只支持 Windows |
 | [xhost](host/src/main.rs) | 织入镜像、调用整数和 JSON 工具、事务式换线和拆出，输出生命周期事件；`--control` 时一直运行，从标准输入收命令 |
 
 ## 在正式仓库根目录运行
