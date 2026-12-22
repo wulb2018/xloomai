@@ -23,6 +23,7 @@ path = "src/bin/xideset.rs"
 
 [dependencies]
 anthropic = { version = "0.4.0", default-features = false, features = ["native-tls"] }
+base64 = "0.23"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "multipart", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,6 +34,14 @@ x_mic = { path = "../runtime/mic" }
 [dev-dependencies]
 anthropic = { version = "0.4.0", default-features = false, features = ["native-tls", "test-util"] }
 
+# 应用的窗口是系统自带的网页控件
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell"]
+
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
@@ -40,12 +49,15 @@ features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",

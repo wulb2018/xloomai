@@ -21,6 +21,18 @@ pub struct Tool {
 pub enum Input {
     User(String),
     Result { id: String, text: String, failed: bool },
+    /// 给它看的图：说明，图片的内容。
+    Picture { about: String, data: Vec<u8> },
+}
+
+/// 图片的格式看内容，不看文件名。
+fn picture_kind(data: &[u8]) -> &'static str {
+    match data {
+        [0xff, 0xd8, ..] => "image/jpeg",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', ..] => "image/webp",
+        _ => "image/png",
+    }
 }
 
 /// 它要调用一个工具。
@@ -124,6 +136,14 @@ impl Chat {
         match self {
             Self::Claude(chat) => chat.add(input),
             Self::OpenAi(chat) => chat.add(input),
+        }
+    }
+
+    /// 最近加的图收回来，换成文字：这个模型不会看图。没有图就返回假。
+    pub fn drop_pictures(&mut self) -> bool {
+        match self {
+            Self::Claude(_) => false,
+            Self::OpenAi(chat) => chat.drop_pictures(),
         }
     }
 

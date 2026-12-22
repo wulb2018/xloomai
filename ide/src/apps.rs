@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    payload::Package,
     process::{command, run, Output},
     settings::home,
+    site::{self, Look, Site},
 };
 
 /// 一个文件最多多大。
@@ -20,40 +22,147 @@ const MAX_FILE: usize = 512 * 1024;
 /// 能读写哪些文件，和 `std.project` 一样（spec/project.md）。
 const KINDS: [&str; 4] = [".x", ".md", ".txt", ".json"];
 
-/// 关掉窗口以后还要记得的。
+/// 正在做哪个应用。
 #[derive(Default, Serialize, Deserialize)]
 pub struct State {
-    /// 正在做哪个应用。
     #[serde(default)]
     pub current: Option<String>,
-    #[serde(default)]
-    pub apps: BTreeMap<String, Memory>,
 }
 
+/// 一次要求和做完以后说的话。
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Past {
+    pub asked: String,
+    #[serde(default)]
+    pub said: String,
+}
+
+/// 关于一个应用要记得的。放在应用的目录外面，应用自己改不了。
+/// IDE 和应用是两个程序，所以每个应用一个文件，不会互相盖掉。
 #[derive(Default, Serialize, Deserialize)]
 pub struct Memory {
-    /// 用户同意过的权限。放在应用的目录外面，大模型改不了。
+    /// 用户同意过的权限。
     #[serde(default)]
     pub allowed: Vec<String>,
-    /// 用户最近提过的要求，重新开始对话时告诉大模型。
     #[serde(default)]
-    pub asked: Vec<String>,
+    pub history: Vec<Past>,
+}
+
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    // 读不出来就当没有：最多再问用户一遍。
+    serde_json::from_str(&fs::read_to_string(path).unwrap_or_default()).unwrap_or_default()
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).expect("都能写成 JSON");
+    fs::create_dir_all(path.parent().expect("在目录里"))
+        .and_then(|()| fs::write(path, text))
+        .map_err(|e| format!("写不了 {}：{e}", path.display()))
 }
 
 impl State {
     pub fn load() -> Self {
-        // 读不出来就当没有：最多再问用户一遍。
-        let text = fs::read_to_string(home().join("state.json")).unwrap_or_default();
-        serde_json::from_str(&text).unwrap_or_default()
+        read_json(&home().join("state.json"))
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let path = home().join("state.json");
-        let text = serde_json::to_string_pretty(self).expect("都能写成 JSON");
-        fs::create_dir_all(home())
-            .and_then(|()| fs::write(&path, text))
-            .map_err(|e| format!("写不了 {}：{e}", path.display()))
+        write_json(&home().join("state.json"), self)
     }
+}
+
+impl Memory {
+    fn file(app: &str) -> PathBuf {
+        home().join("memory").join(format!("{app}.json"))
+    }
+
+    pub fn load(app: &str) -> Self {
+        read_json(&Self::file(app))
+    }
+
+    pub fn save(&self, app: &str) -> Result<(), String> {
+        write_json(&Self::file(app), self)
+    }
+
+    /// 记下一次要求。只留最近的，太早的多半已经不对了。
+    pub fn add(&mut self, asked: &str, said: &str) {
+        let short = |t: &str| t.chars().take(600).collect::<String>();
+        let past = Past { asked: short(asked), said: short(said) };
+        // 交付时已经记过一次。
+        if self.history.last() == Some(&past) {
+            return;
+        }
+        self.history.push(past);
+        let extra = self.history.len().saturating_sub(30);
+        self.history.drain(..extra);
+    }
+}
+
+/// 智能体记下的关于用户的事，所有应用共用。
+pub struct Notes;
+
+impl Notes {
+    fn file() -> PathBuf {
+        home().join("memory").join("notes.md")
+    }
+
+    pub fn load() -> String {
+        fs::read_to_string(Self::file()).unwrap_or_default()
+    }
+
+    /// 加一条或者去掉含有某段文字的几条。
+    pub fn change(add: Option<&str>, remove: Option<&str>) -> Result<String, String> {
+        let mut lines: Vec<String> = Self::load().lines().map(str::to_string).collect();
+        if let Some(old) = remove.filter(|t| !t.trim().is_empty()) {
+            let before = lines.len();
+            lines.retain(|l| !l.contains(old));
+            if lines.len() == before {
+                return Err(format!("没有含有“{old}”的一条"));
+            }
+        }
+        if let Some(new) = add.map(str::trim).filter(|t| !t.is_empty()) {
+            lines.push(format!("- {}", new.replace('\n', " ")));
+        }
+        let extra = lines.len().saturating_sub(100);
+        lines.drain(..extra);
+        let text = lines.join("\n");
+        fs::create_dir_all(home().join("memory"))
+            .and_then(|()| fs::write(Self::file(), &text))
+            .map_err(|e| format!("记不下来：{e}"))?;
+        Ok(if text.is_empty() { "现在什么都没有记。".into() } else { format!("记着这些：\n{text}") })
+    }
+}
+
+/// 做好的软件放在这里，每个一个 exe。
+pub fn shelf() -> PathBuf {
+    home().join("软件")
+}
+
+/// 某个应用的 exe。名字可能改过，所以看里面写的是哪个应用。
+pub fn find_exe(app: &str) -> Option<PathBuf> {
+    let list = fs::read_dir(shelf()).into_iter().flatten().flatten().map(|e| e.path());
+    list.filter(|p| p.extension().is_some_and(|e| e == "exe"))
+        .find(|p| Package::read(p).is_some_and(|p| p.about.name == app))
+}
+
+/// 应用的数据。
+pub fn data(app: &str) -> PathBuf {
+    home().join("data").join(app)
+}
+
+/// 整个目录复制一份，先清掉原来的。
+pub fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
+    let _ = fs::remove_dir_all(to);
+    let failed = |e: std::io::Error| format!("复制 {} 时出错：{e}", from.display());
+    fs::create_dir_all(to).map_err(failed)?;
+    for e in fs::read_dir(from).into_iter().flatten().flatten() {
+        let next = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_folder(&e.path(), &next)?;
+        } else {
+            fs::copy(e.path(), next).map_err(failed)?;
+        }
+    }
+    Ok(())
 }
 
 /// 已有的应用。
@@ -121,10 +230,97 @@ impl App {
                 "`{path}` 不行：写相对于应用目录的路径，用 `/` 分隔，只含字母、数字、`_`、`-`、`.`"
             ));
         }
-        if path != "x.pack" && !KINDS.iter().any(|k| path.ends_with(k)) {
-            return Err(format!("`{path}` 不行：只能读写 x.pack 和 {} 文件", KINDS.join("、")));
+        if !Self::is_source(path) {
+            return Err(format!(
+                "`{path}` 不行：代码只用 X 写。能写 x.pack 和 {}；界面放在 ui/ 里，能写 {}",
+                KINDS.join("、"),
+                site::KINDS.join("、")
+            ));
         }
         Ok(self.root.join(parts.iter().collect::<PathBuf>()))
+    }
+
+    fn is_source(path: &str) -> bool {
+        match path.strip_prefix("ui/") {
+            Some(path) => site::KINDS.iter().any(|k| path.ends_with(k)),
+            None => path == "x.pack" || KINDS.iter().any(|k| path.ends_with(k)),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// 界面。还没有 `ui/index.html` 时返回 `None`。
+    pub fn site(&self) -> Result<Option<Site>, String> {
+        let mut files = BTreeMap::new();
+        for (path, _) in self.files() {
+            if let Some(name) = path.strip_prefix("ui/") {
+                files.insert(name.to_string(), self.read(&path)?.into_bytes());
+            }
+        }
+        if !files.contains_key("index.html") {
+            return Ok(None);
+        }
+        let look = files.get("app.json").ok_or("还没有 ui/app.json，写上软件的名字和窗口大小")?;
+        let look = Look::read(&String::from_utf8_lossy(look))?;
+        Ok(Some(Site { look, files: files.into() }))
+    }
+
+    fn versions_dir(&self) -> PathBuf {
+        home().join("versions").join(&self.name)
+    }
+
+    /// 交付过的版本，从旧到新。
+    pub fn versions(&self) -> Vec<u32> {
+        let list = fs::read_dir(self.versions_dir()).into_iter().flatten().flatten();
+        let mut all: Vec<u32> = list.filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+        all.sort();
+        all
+    }
+
+    /// 源码存一份，以后可以退回来。留最近二十版。
+    pub fn keep_version(&self, n: u32) -> Result<(), String> {
+        let to = self.versions_dir().join(n.to_string());
+        for (path, _) in self.files() {
+            let to = to.join(&path);
+            fs::create_dir_all(to.parent().expect("在目录里"))
+                .and_then(|()| fs::copy(self.root.join(&path), &to))
+                .map_err(|e| format!("存不了这一版的 {path}：{e}"))?;
+        }
+        for old in self.versions().iter().rev().skip(20) {
+            let _ = fs::remove_dir_all(self.versions_dir().join(old.to_string()));
+        }
+        Ok(())
+    }
+
+    /// 源码换成以前的一版。
+    pub fn restore(&self, n: u32) -> Result<(), String> {
+        let from = App { name: self.name.clone(), root: self.versions_dir().join(n.to_string()) };
+        let files = from.files();
+        if files.is_empty() {
+            return Err(format!("没有第 {n} 版，有的是 {:?}", self.versions()));
+        }
+        for (path, _) in self.files() {
+            self.delete(&path)?;
+        }
+        for (path, _) in files {
+            self.write(&path, &from.read(&path)?)?;
+        }
+        Ok(())
+    }
+
+    /// 在应用的文件里找一段文字。
+    pub fn search(&self, what: &str) -> Result<String, String> {
+        let mut out = String::new();
+        for (path, _) in self.files() {
+            for (n, line) in self.read(&path)?.lines().enumerate() {
+                if line.contains(what) {
+                    out.push_str(&format!("{path}:{} {}\n", n + 1, line.trim()));
+                }
+            }
+        }
+        Ok(if out.is_empty() { format!("没有找到“{what}”") } else { out })
     }
 
     /// 所有源文件，路径和大小。
@@ -136,9 +332,7 @@ impl App {
                 let path = format!("{prefix}{name}");
                 if kind.is_dir() && name != "build" && !name.starts_with('.') {
                     walk(&e.path(), &format!("{path}/"), out);
-                } else if kind.is_file()
-                    && (path == "x.pack" || KINDS.iter().any(|k| name.ends_with(k)))
-                {
+                } else if kind.is_file() && App::is_source(&path) {
                     out.push((path, e.metadata().map_or(0, |m| m.len())));
                 }
             }
@@ -271,7 +465,7 @@ impl App {
 }
 
 /// `x build --json` 的一行。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Image {
     /// 线的全名。
     #[serde(rename = "image")]
@@ -343,11 +537,11 @@ mod tests {
 
     #[test]
     fn paths_stay_inside() {
-        for good in ["x.pack", "main.x", "web/page.x", "notes.md", "common.x", "console.x"] {
+for good in ["ui/index.html", "ui/lib/list.js", "ui/app.json", "x.pack", "main.x", "web/page.x", "notes.md", "common.x", "console.x"] {
             assert!(app().path(good).is_ok(), "{good}");
         }
         for bad in [
-            "", "../a.x", "/a.x", "C:/a.x", "a\\b.x", "web/../../a.x", ".git/a.x", "a.exe", "a.x ",
+            "ui/a.x", "ui/a.py", "ui/a.ts", "a.js", "a.html", "a.py", "", "../a.x", "/a.x", "C:/a.x", "a\\b.x", "web/../../a.x", ".git/a.x", "a.exe", "a.x ",
             "web//a.x", "con:.x", "sub/x.pack", "a.x/", "con.x", "NUL.txt", "com1/a.x",
         ] {
             assert!(app().path(bad).is_err(), "{bad}");

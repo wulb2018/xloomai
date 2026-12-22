@@ -1,14 +1,21 @@
 //! 启动 `x` 和 `xhost`。它们和 IDE 放在同一个目录里。
 
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::OnceLock, time::Duration};
 
 use tokio::process::{Child, Command};
 
+static TOOLS: OnceLock<PathBuf> = OnceLock::new();
+
+/// 应用带着自己的一份工具，启动时放到磁盘上，以后都用它。
+pub fn use_tools(dir: PathBuf) {
+    let _ = TOOLS.set(dir);
+}
+
 /// 找和 IDE 放在一起的程序。开发时用环境变量 `XIDE_BIN` 指到别的目录。
 pub fn tool(name: &str) -> PathBuf {
-    let dir = std::env::var_os("XIDE_BIN").map(PathBuf::from).or_else(|| {
-        std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from))
-    });
+    let beside = || std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from));
+    let given = || std::env::var_os("XIDE_BIN").map(PathBuf::from);
+    let dir = TOOLS.get().cloned().or_else(given).or_else(beside);
     dir.unwrap_or_default().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 

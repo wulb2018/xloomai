@@ -2,10 +2,16 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    path::Path,
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
+
+use serde::{Deserialize, Serialize};
 
 use serde_json::{json, Value};
 use tokio::{
@@ -22,7 +28,7 @@ use crate::{
 };
 
 /// 启动时放行什么。变了就要重新启动。
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Permits {
     pub net: Vec<String>,
     /// 线的全名，key 的名字。
@@ -34,26 +40,45 @@ pub struct Permits {
 
 type Waiting = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Value>>>>>;
 
+/// 给宿主发命令的线路。界面和智能体各拿一份，可以同时用。
+#[derive(Clone)]
+pub struct Line {
+    stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
+    waiting: Waiting,
+    next: Arc<AtomicU64>,
+    log: Log,
+    /// 线的全名和它的工具名。换了新版本要重新问。
+    tools: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+type Log = Arc<Mutex<VecDeque<String>>>;
+
 pub struct Host {
     pub permits: Permits,
-    stdin: ChildStdin,
+    pub line: Line,
     child: Child,
-    waiting: Waiting,
-    next: u64,
     events: mpsc::UnboundedReceiver<Value>,
     /// 正在监听的地址。
     pub listening: Vec<String>,
     /// 还没有告诉大模型的问题。
     faults: String,
-    log: Arc<Mutex<VecDeque<String>>>,
     _group: Option<Group>,
 }
 
 impl Host {
-    /// 启动，等到所有的线都织入。
-    pub async fn start(images: &[Image], permits: Permits) -> Result<Self, String> {
+    /// 启动，等到所有的线都织入。`state` 是存 `keep` 的目录，没有就不存。
+    pub async fn start(
+        images: &[Image],
+        permits: Permits,
+        state: Option<&Path>,
+    ) -> Result<Self, String> {
         let mut c = command("xhost");
         c.arg("--control").args(["--key-group", &group()]);
+        if let Some(state) = state {
+            std::fs::create_dir_all(state)
+                .map_err(|e| format!("建不了数据的目录 {}：{e}", state.display()))?;
+            c.arg("--state").arg(state);
+        }
         for net in &permits.net {
             c.args(["--allow-net", net]);
         }
@@ -97,7 +122,7 @@ impl Host {
             // 进程结束了：还在等回答的都不用再等。
             answers.lock().unwrap().take();
         });
-        let log = Arc::<Mutex<VecDeque<String>>>::default();
+        let log = Log::default();
         let tail = log.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
@@ -111,18 +136,22 @@ impl Host {
         });
         let mut host = Self {
             permits,
-            stdin,
+            line: Line {
+                stdin: Arc::new(stdin.into()),
+                waiting,
+                next: Arc::new(1.into()),
+                log,
+                tools: Arc::default(),
+            },
             child,
-            waiting,
-            next: 1,
             events,
             listening: Vec::new(),
             faults: String::new(),
-            log,
             _group: group,
         };
         host.ready().await?;
         host.listen().await;
+        host.line.tools().await?;
         Ok(host)
     }
 
@@ -170,58 +199,17 @@ impl Host {
         }
     }
 
-    /// 发一条命令，等它回答。
-    async fn ask(&mut self, mut what: Value, limit: Duration) -> Result<Value, String> {
-        let id = self.next;
-        self.next += 1;
-        what["id"] = id.into();
-        let (to, answer) = oneshot::channel();
-        let gone = || "应用已经停了".to_string();
-        self.waiting.lock().unwrap().as_mut().ok_or_else(gone)?.insert(id, to);
-        self.stdin.write_all(format!("{what}\n").as_bytes()).await.map_err(|_| gone())?;
-        self.stdin.flush().await.map_err(|_| gone())?;
-        let v = match timeout(limit, answer).await {
-            Ok(v) => v.map_err(|_| format!("应用停了：\n{}", self.log(15)))?,
-            Err(_) => return Err(format!("等了 {} 秒，还没有结果", limit.as_secs())),
-        };
-        match v["error"].as_str() {
-            Some(why) => Err(why.to_string()),
-            None => Ok(v),
-        }
-    }
-
-    pub async fn tools(&mut self) -> Result<Value, String> {
-        Ok(self.ask(json!({"op": "tools"}), Duration::from_secs(20)).await?["ok"].take())
-    }
-
-    /// 调用一个工具。返回草稿号时，要用户同意以后才真正执行。
-    pub async fn call(
-        &mut self,
-        strand: &str,
-        tool: &str,
-        args: Value,
-    ) -> Result<(Option<u64>, Value), String> {
-        let what = json!({"op": "call", "strand": strand, "tool": tool, "args": args});
-        let mut v = self.ask(what, Duration::from_secs(300)).await?;
-        Ok((v["draft"].as_u64(), v["ok"].take()))
-    }
-
-    pub async fn decide(&mut self, draft: u64, yes: bool) -> Result<Value, String> {
-        let op = if yes { "approve" } else { "discard" };
-        let what = json!({"op": op, "draft": draft});
-        Ok(self.ask(what, Duration::from_secs(300)).await?["ok"].take())
-    }
-
     /// 换成新版本，状态按 `keep` 交接。
     pub async fn replace(&mut self, images: &[Image]) -> Result<(), String> {
         let paths: Vec<_> = images.iter().map(|i| &i.path).collect();
-        self.ask(json!({"op": "replace", "images": paths}), Duration::from_secs(120)).await?;
+        self.line.ask(json!({"op": "replace", "images": paths}), Duration::from_secs(120)).await?;
+        self.line.tools().await?;
         Ok(())
     }
 
     /// 停掉。说一声让它自己收拾，不肯停再结束它。
     pub async fn stop(mut self) {
-        let _ = self.ask(json!({"op": "stop"}), Duration::from_secs(10)).await;
+        let _ = self.line.ask(json!({"op": "stop"}), Duration::from_secs(10)).await;
         if timeout(Duration::from_secs(3), self.child.wait()).await.is_err() {
             let _ = self.child.kill().await;
         }
@@ -237,6 +225,95 @@ impl Host {
             self.see(&v);
         }
         std::mem::take(&mut self.faults)
+    }
+
+    /// 应用最近写的日志。
+    pub fn log(&self, lines: usize) -> String {
+        self.line.log(lines)
+    }
+}
+
+impl Line {
+    /// 宿主还在不在。
+    pub fn is_open(&self) -> bool {
+        self.waiting.lock().unwrap().is_some()
+    }
+
+    /// 发一条命令，等它回答。
+    async fn ask(&self, mut what: Value, limit: Duration) -> Result<Value, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        what["id"] = id.into();
+        let (to, answer) = oneshot::channel();
+        let gone = || "应用已经停了".to_string();
+        self.waiting.lock().unwrap().as_mut().ok_or_else(gone)?.insert(id, to);
+        let mut stdin = self.stdin.lock().await;
+        stdin.write_all(format!("{what}\n").as_bytes()).await.map_err(|_| gone())?;
+        stdin.flush().await.map_err(|_| gone())?;
+        drop(stdin);
+        let v = match timeout(limit, answer).await {
+            Ok(v) => v.map_err(|_| format!("应用停了：\n{}", self.log(15)))?,
+            Err(_) => return Err(format!("等了 {} 秒，还没有结果", limit.as_secs())),
+        };
+        match v["error"].as_str() {
+            Some(why) => Err(why.to_string()),
+            None => Ok(v),
+        }
+    }
+
+    /// 有哪些工具，连同参数和返回值的说明。
+    pub async fn tools(&self) -> Result<Value, String> {
+        let all = self.ask(json!({"op": "tools"}), Duration::from_secs(20)).await?["ok"].take();
+        let mut names = Vec::new();
+        for strand in all["strands"].as_array().into_iter().flatten() {
+            for tool in strand["tools"].as_array().into_iter().flatten() {
+                if let (Some(s), Some(t)) = (strand["strand"].as_str(), tool["name"].as_str()) {
+                    names.push((s.to_string(), t.to_string()));
+                }
+            }
+        }
+        *self.tools.lock().unwrap() = names;
+        Ok(all)
+    }
+
+    /// 界面写的名字对应哪根线的哪个工具：`add`，几根线都有时写 `Ledger.add` 或者全名。
+    pub fn find(&self, name: &str) -> Result<(String, String), String> {
+        let tools = self.tools.lock().unwrap();
+        let fits = |(strand, tool): &&(String, String)| match name.rsplit_once('.') {
+            None => tool == name,
+            Some((s, t)) => t == tool && (s == strand || strand.ends_with(&format!(".{s}"))),
+        };
+        let mut hits = tools.iter().filter(fits);
+        match (hits.next(), hits.next()) {
+            (Some(one), None) => Ok(one.clone()),
+            (None, _) => {
+                let all: Vec<_> = tools.iter().map(|(s, t)| format!("{s}.{t}")).collect();
+                Err(format!("应用没有名叫 {name} 的工具，有的是 {}", all.join("、")))
+            }
+            _ => Err(format!("不止一根线有 {name}，写成 线名.{name}")),
+        }
+    }
+
+    /// 把数据马上存到磁盘上，存完才返回。
+    pub async fn save(&self) -> Result<(), String> {
+        self.ask(json!({"op": "save"}), Duration::from_secs(20)).await.map(|_| ())
+    }
+
+    /// 调用一个工具。返回草稿号时，要用户同意以后才真正执行。
+    pub async fn call(
+        &self,
+        strand: &str,
+        tool: &str,
+        args: Value,
+    ) -> Result<(Option<u64>, Value), String> {
+        let what = json!({"op": "call", "strand": strand, "tool": tool, "args": args});
+        let mut v = self.ask(what, Duration::from_secs(300)).await?;
+        Ok((v["draft"].as_u64(), v["ok"].take()))
+    }
+
+    pub async fn decide(&self, draft: u64, yes: bool) -> Result<Value, String> {
+        let op = if yes { "approve" } else { "discard" };
+        let what = json!({"op": op, "draft": draft});
+        Ok(self.ask(what, Duration::from_secs(300)).await?["ok"].take())
     }
 
     /// 应用最近写的日志。

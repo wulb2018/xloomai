@@ -1,12 +1,13 @@
 //! Anthropic 的 Messages API，用官方的 Rust SDK。
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use anthropic::{
     types::{beta::messages::*, messages::Model},
     ApiErrorKind, CallError, Client, StreamError,
 };
 use x_keys::Secret;
 
-use super::{cause, Call, Delta, Failure, Input, Reply, Stop, Tool};
+use super::{cause, picture_kind, Call, Delta, Failure, Input, Reply, Stop, Tool};
 use crate::settings::Service;
 
 pub struct Chat {
@@ -75,14 +76,29 @@ impl Chat {
         // 几个工具的结果要放在同一条消息里，而且排在文字前面。
         let (results, texts): (Vec<_>, Vec<_>) =
             input.into_iter().partition(|i| matches!(i, Input::Result { .. }));
-        let blocks = results.into_iter().chain(texts).map(|i| match i {
-            Input::User(text) => BetaContentBlockParam::text(text),
-            Input::Result { id, text, failed } => {
-                let result = BetaToolResultBlockParam::new(id).content(text);
-                if failed { result.is_error(true) } else { result }.into()
+        let mut blocks: Vec<BetaContentBlockParam> = Vec::new();
+        for i in results.into_iter().chain(texts) {
+            match i {
+                Input::User(text) => blocks.push(BetaContentBlockParam::text(text)),
+                Input::Result { id, text, failed } => {
+                    let result = BetaToolResultBlockParam::new(id).content(text);
+                    blocks.push(if failed { result.is_error(true) } else { result }.into());
+                }
+                Input::Picture { about, data } => {
+                    let kind = match picture_kind(&data) {
+                        "image/jpeg" => BetaBase64ImageSourceMediaType::Jpeg,
+                        "image/gif" => BetaBase64ImageSourceMediaType::Gif,
+                        "image/webp" => BetaBase64ImageSourceMediaType::WebP,
+                        _ => BetaBase64ImageSourceMediaType::Png,
+                    };
+                    let data = BASE64_STANDARD.encode(&data);
+                    let source = BetaImageBlockParamSource::base64(data, kind);
+                    blocks.push(BetaContentBlockParam::text(about));
+                    blocks.push(BetaContentBlockParam::image(source));
+                }
             }
-        });
-        self.push(BetaMessageParam::user(blocks.collect::<Vec<_>>()));
+        }
+        self.push(BetaMessageParam::user(blocks));
     }
 
     fn push(&mut self, message: impl Into<BetaMessageParam>) {

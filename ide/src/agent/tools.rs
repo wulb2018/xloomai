@@ -1,0 +1,313 @@
+//! 大模型能用的工具：名字、说明和参数。
+
+use serde::{de::DeserializeOwned, Deserialize};
+use serde_json::{json, Value};
+
+use crate::model::Tool;
+
+pub(super) const MANUALS: [(&str, &str); 6] = [
+    ("apps", include_str!("../../../skills/x-lang/references/apps.md")),
+    ("network", include_str!("../../../skills/x-lang/references/network.md")),
+    ("stdlib", include_str!("../../../skills/x-lang/references/stdlib.md")),
+    ("strands", include_str!("../../../skills/x-lang/references/strands.md")),
+    ("testing", include_str!("../../../skills/x-lang/references/testing.md")),
+    ("diagnostics", include_str!("../../../skills/x-lang/references/diagnostics.md")),
+];
+
+pub(super) fn parse<T: DeserializeOwned>(input: &Value) -> Result<T, String> {
+    // SDK 解不开参数时放在这个字段里，原文要还给大模型看。
+    if input.is_string() || input.get("INVALID_JSON").is_some() {
+        return Err(format!("参数不是完整的 JSON，再写一次：{input}"));
+    }
+    serde_json::from_value(input.clone()).map_err(|e| format!("参数不对：{e}"))
+}
+
+macro_rules! inputs {
+    ($($(#[$m:meta])* $name:ident { $($(#[$f:meta])* $field:ident: $t:ty),* $(,)? })*) => {
+        $(
+            $(#[$m])*
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            pub(super) struct $name { $($(#[$f])* pub(super) $field: $t),* }
+        )*
+    };
+}
+
+inputs! {
+    Nothing {}
+    OpenApp { name: String, #[serde(default)] create: bool }
+    PathOnly { path: String }
+    Search { text: String }
+    WriteFile { path: String, content: String }
+    EditFile { path: String, old: String, new: String }
+    ReadManual { name: String }
+    KeyWanted { name: String, host: String, why: String }
+    Background { strand: String, tool: String }
+    Run { #[serde(default)] keys: Vec<KeyWanted>, #[serde(default)] background: Vec<Background> }
+    CallTool { strand: String, tool: String, #[serde(default = "no_args")] args: Value }
+    TryUi { code: String }
+    Deliver { said: String }
+    Restore { version: u32 }
+    AskUser { question: String, choices: Vec<String> }
+    PlanStep { text: String, #[serde(default)] done: bool }
+    Plan { steps: Vec<PlanStep> }
+    Remember { #[serde(default)] add: Option<String>, #[serde(default)] remove: Option<String> }
+    Words { words: String }
+    Url { url: String }
+    SearchFolder { path: String, text: String }
+    ChangeFile {
+        action: String,
+        path: String,
+        #[serde(default)] content: Option<String>,
+        #[serde(default)] to: Option<String>,
+    }
+    RunProgram {
+        program: String,
+        #[serde(default)] args: Vec<String>,
+        #[serde(default)] folder: Option<String>,
+        why: String,
+    }
+}
+
+fn no_args() -> Value {
+    json!({})
+}
+
+pub(super) fn tools() -> Vec<Tool> {
+    let object = |properties: Value, required: &[&str]| {
+        json!({
+            "type": "object", "properties": properties,
+            "required": required, "additionalProperties": false,
+        })
+    };
+    let nothing = || object(json!({}), &[]);
+    let text = |about: &str| json!({"type": "string", "description": about});
+    let path = || text("相对于应用目录的路径，例如 ledger.x、ui/index.html、x.pack");
+    let full = || text("全路径，例如 D:\\照片\\2026");
+    let manuals: Vec<_> = MANUALS.iter().map(|m| m.0).collect();
+    let tool = |name, about, input| Tool { name, about, input };
+    vec![
+        tool(
+            "plan",
+            "写下或者更新计划，用户会看到每一步做到哪了。要做三步以上的事先写计划，做完一步就更新。",
+            object(
+                json!({"steps": {
+                    "type": "array", "minItems": 1, "maxItems": 12,
+                    "items": object(
+                        json!({
+                            "text": text("这一步做什么，用平常的话，不超过十五个字"),
+                            "done": {"type": "boolean", "description": "做完了写 true"},
+                        }),
+                        &["text"],
+                    ),
+                }}),
+                &["steps"],
+            ),
+        ),
+        tool(
+            "open_app",
+            "打开一个应用，之后的工具都对它起作用。返回它有哪些文件。",
+            object(
+                json!({
+                    "name": text("应用的名字，也是包名：小写字母、数字、下划线，例如 todo"),
+                    "create": {"type": "boolean", "description": "新建时写 true"},
+                }),
+                &["name"],
+            ),
+        ),
+        tool("list_files", "列出应用的源文件。", nothing()),
+        tool("read_file", "读一个源文件的全文。", object(json!({"path": path()}), &["path"])),
+        tool(
+            "search_files",
+            "在应用的所有源文件里找一段文字，返回文件、行号和那一行。",
+            object(json!({"text": text("要找的文字，一字不差")}), &["text"]),
+        ),
+        tool(
+            "write_file",
+            "写一个源文件的全文，没有就新建，有就换掉。代码只能是 .x，界面放在 ui/ 里，只能是 \
+             .html、.css、.js、.svg、.json，别的语言写不进去。这一轮的文件都写完以后自动检查，诊断附在结果里。",
+            object(json!({"path": path(), "content": text("文件的全文")}), &["path", "content"]),
+        ),
+        tool(
+            "edit_file",
+            "改源文件里的一处：把 old 换成 new。old 要和文件里的一字不差，而且只出现一次。改完自动检查。",
+            object(
+                json!({"path": path(), "old": text("原来的文字"), "new": text("新的文字")}),
+                &["path", "old", "new"],
+            ),
+        ),
+        tool("delete_file", "删掉一个源文件。", object(json!({"path": path()}), &["path"])),
+        tool(
+            "read_manual",
+            "读 X 手册的一本：apps 从头搭应用，network 联网、JSON、大模型和网页服务，stdlib 标准库，\
+             strands 线、并发和状态，testing 测试，diagnostics 诊断怎么改。",
+            object(json!({"name": {"type": "string", "enum": manuals}}), &["name"]),
+        ),
+        tool("test", "运行应用的所有测试。", nothing()),
+        tool(
+            "run",
+            "编译并试运行：另外启动一份，数据是复制出来的，用户看不到，随便试。界面也打开在看不见的窗口里，\
+             之后用 look 看、用 try_ui 操作。应用要联网、用 key 时由程序问用户，不用你先问。\
+             返回可以调用的工具、界面上的文字和脚本错误。",
+            object(
+                json!({
+                    "keys": {
+                        "type": "array",
+                        "description": "x.pack 里每个 allow key 写一项",
+                        "items": object(
+                            json!({
+                                "name": text("x.pack 里写的名字"),
+                                "host": text("这个 key 发给哪里，例如 api.openai.com"),
+                                "why": text("用来做什么，接在“用来”后面给用户看，例如 查天气"),
+                            }),
+                            &["name", "host", "why"],
+                        ),
+                    },
+                    "background": {
+                        "type": "array",
+                        "description": "要一直运行的工具，例如定时检查的循环",
+                        "items": object(
+                            json!({
+                                "strand": text("线的全名，例如 reminder.Reminders"),
+                                "tool": text("工具名，例如 serve"),
+                            }),
+                            &["strand", "tool"],
+                        ),
+                    },
+                }),
+                &[],
+            ),
+        ),
+        tool("look", "看试运行的界面现在是什么样，得到一张截图。", nothing()),
+        tool(
+            "try_ui",
+            "在试运行的界面里操作，像用户一样点和输入，返回做完以后界面上的文字和脚本错误。\
+             能用 `await ui.type(哪个框, 文字)`、`await ui.click(哪个按钮)`、`await ui.key(\"Enter\")`、\
+             `await ui.wait(毫秒)`、`ui.text()`；“哪个”写看得见的文字、提示文字或者 CSS 选择器。\
+             也可以写别的 JavaScript，用 return 返回要看的值。",
+            object(json!({"code": text("要运行的 JavaScript")}), &["code"]),
+        ),
+        tool(
+            "call_tool",
+            "直接调用一个 X 工具。正在试运行时试的是新版本；没有试运行、而软件正开着时，用的是用户的真数据，\
+             可以替用户操作。",
+            object(
+                json!({
+                    "strand": text("线的全名，例如 todo.Todo"),
+                    "tool": text("工具名"),
+                    "args": {"type": "object", "description": "参数，按工具说明写"},
+                }),
+                &["strand", "tool"],
+            ),
+        ),
+        tool("app_log", "看应用是不是还在运行，以及最近的日志。", nothing()),
+        tool(
+            "deliver",
+            "交付：做成一个 exe 并打开它；软件正开着时直接换上新版本，数据留着。\
+             要先通过测试、试运行没有错误、看过也操作过界面。交付以后这一轮就结束了，要告诉用户的话写在 said 里。",
+            object(
+                json!({"said": text("给用户看的两三句话：做好了什么，怎么用，有什么要知道的")}),
+                &["said"],
+            ),
+        ),
+        tool("versions", "列出交付过的版本。", nothing()),
+        tool(
+            "restore_version",
+            "把源码换成以前的一版。换完还要测试、试运行、交付。",
+            object(json!({"version": {"type": "integer", "description": "第几版"}}), &["version"]),
+        ),
+        tool(
+            "ask_user",
+            "问用户一个问题，等他选一个或者自己打字回答。只在选错了要大改时用。",
+            object(
+                json!({
+                    "question": text("问题，用平常的话，不超过两句"),
+                    "choices": {
+                        "type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4,
+                        "description": "可以选的答案，每个不超过十个字，推荐的放第一个",
+                    },
+                }),
+                &["question", "choices"],
+            ),
+        ),
+        tool(
+            "remember",
+            "长期记住一件关于用户的事，例如他喜欢的界面、常用的称呼，以后做别的软件也用得上。不记 key 和密码。",
+            object(
+                json!({"add": text("要记的一句话"), "remove": text("去掉含有这段文字的旧记录")}),
+                &[],
+            ),
+        ),
+        tool(
+            "search_web",
+            "上网搜索，返回标题、网址和摘要。接口怎么用、今天的事，不要凭记忆，先查。",
+            object(json!({"words": text("搜什么")}), &["words"]),
+        ),
+        tool("read_web", "打开一个公开的网页，返回上面的文字。", object(json!({"url": text("网址")}), &["url"])),
+        tool(
+            "list_folder",
+            "看用户电脑上的一个文件夹里有什么。第一次用到一个文件夹时程序会问用户，不用你先问。",
+            object(json!({"path": full()}), &["path"]),
+        ),
+        tool(
+            "read_computer_file",
+            "读用户电脑上的一个文字文件，或者看一张图片。",
+            object(json!({"path": full()}), &["path"]),
+        ),
+        tool(
+            "search_folder",
+            "在用户电脑的一个文件夹里找文件名或者内容带有某段文字的文件。",
+            object(json!({"path": full(), "text": text("要找的文字")}), &["path", "text"]),
+        ),
+        tool(
+            "change_file",
+            "改用户电脑上的文件：write 写一个文字文件，folder 新建文件夹，move 移动或改名，bin 放进回收站。\
+             不能写源代码。",
+            object(
+                json!({
+                    "action": {"type": "string", "enum": ["write", "folder", "move", "bin"]},
+                    "path": full(),
+                    "content": text("write 时的全文"),
+                    "to": text("move 时的新路径，全路径"),
+                }),
+                &["action", "path"],
+            ),
+        ),
+        tool(
+            "run_program",
+            "启动用户电脑上的一个程序，等它结束，返回它的输出。每个新程序都会先问用户。\
+             别的语言的解释器、编译器和命令行（python、node、cmd、powershell 等）启动不了。",
+            object(
+                json!({
+                    "program": text("程序名或者全路径，例如 ffmpeg"),
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "参数，一项一个"},
+                    "folder": text("在哪个文件夹里运行，全路径"),
+                    "why": text("为什么要运行，给用户看，接在“用来”后面"),
+                }),
+                &["program", "why"],
+            ),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_are_checked() {
+        assert!(parse::<WriteFile>(&json!({"path": "a.x"})).is_err());
+        assert!(parse::<WriteFile>(&json!({"path": "a.x", "content": "", "more": 1})).is_err());
+        assert!(parse::<Nothing>(&json!({"INVALID_JSON": "{\"a"})).is_err());
+        assert!(parse::<Run>(&json!({})).is_ok());
+    }
+
+    #[test]
+    fn names_differ() {
+        let mut names: Vec<_> = tools().iter().map(|t| t.name).collect();
+        let all = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all);
+    }
+}
