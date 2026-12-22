@@ -536,6 +536,230 @@ async fn use_computer() {
     assert_eq!(all.matches("你好").count(), 2, "同样的命令第二次直接运行：{all}");
 }
 
+const ALBUM: &str = r#"use std.fs
+use std.process
+use std.text
+
+/// 相册。没选文件夹时它先等着。
+strand Album @1 {
+    need photos: fs.Folder@1
+
+    /// 里面有几个文件。
+    tool count() -> Result[I64, fs.FsErr] {
+        const all = photos.list("")?
+        return ok(all.len())
+    }
+
+    /// 写一份说明。
+    tool describe() -> Result[Unit, fs.FsErr] uses fire {
+        fire photos.write(path: "说明.txt", data: "好".bytes())?
+            compensate none
+        return ok(())
+    }
+}
+
+/// 用别的程序排序。
+strand Sorter @1 {
+    need sort: process.Program@1
+
+    /// 排好的几行。
+    /// lines: 几行
+    tool sorted(lines: List[String]) -> Result[String, process.ProcessErr] uses fire {
+        const input = text.join(parts: lines, sep: "\n")
+        const call = process.Call { args: [], folder: none, input: "\{input}\n".bytes(), limit: 10s }
+        const done = fire sort.run(call)?
+            compensate none
+        return ok(text.replace(s: text.decode_lossy(done.out), old: "\r", new: ""))
+    }
+}
+
+/// 看过几次，和文件夹没有关系。
+strand Visits @1 {
+    keep times: I64 = 0
+
+    /// 又看了一次。
+    tool visit() -> I64 {
+        set times = times + 1
+        return times
+    }
+}
+"#;
+const ALBUM_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<p id="where"></p>
+<button id="pick">选文件夹</button>
+<button id="write">写说明</button>
+<button id="stop">不用了</button>
+<script src="main.js"></script>
+"#;
+const ALBUM_SCRIPT: &str = r#"const $ = (id) => document.getElementById(id);
+const show = async () => {
+  const times = await x.call("visit");
+  const now = await x.picked("photos");
+  if (!now) return void ($("where").textContent = `第 ${times} 次，还没有选`);
+  const n = await x.call("count");
+  $("where").textContent = `第 ${times} 次，${now.folder.split("\\").pop()} 有 ${n.ok} 个，${now.write ? "能改" : "只能看"}`;
+};
+const on = (id, what) => ($(id).onclick = () => what().then(show).catch((e) => ($("where").textContent = e.message)));
+on("pick", () => x.pick("photos", { write: true }));
+on("write", async () => {
+  const done = await x.call("describe");
+  if (done.err) throw new Error(JSON.stringify(done.err));
+});
+on("stop", () => x.unpick("Album.photos"));
+show();
+"#;
+
+/// 要用户选文件夹的软件。
+fn album() -> Vec<Turn> {
+    let write = |path: &str, content: &str| {
+        ("write_file", json!({"path": path, "content": content}))
+    };
+    let files = json!([
+        {"need": "photos", "path": "海.txt", "text": "浪"},
+        {"need": "photos", "path": "山/顶.txt", "text": "风"},
+    ]);
+    let bad = json!([{"need": "photos", "path": "../x.txt", "text": ""}]);
+    let program = |name: &str| json!([{"need": "Sorter.sort", "program": name, "why": "把几行字排好"}]);
+    vec![
+        ("", vec![("open_app", json!({"name": "album", "create": true}))]),
+        (
+            "",
+            vec![
+                write("x.pack", "pack album @0.1.0\n"),
+                write("album.x", ALBUM),
+                write("ui/app.json", r#"{"title": "相册", "width": 300, "height": 200}"#),
+                write("ui/index.html", ALBUM_PAGE),
+                write("ui/main.js", ALBUM_SCRIPT),
+            ],
+        ),
+        ("", vec![("run", json!({}))]),
+        ("", vec![("run", json!({"programs": program("python")}))]),
+        ("", vec![("run", json!({"programs": program("sort"), "files": bad}))]),
+        ("", vec![("test", json!({})), ("run", json!({"programs": program("sort"), "files": files}))]),
+        ("", vec![("try_ui", json!({"code": "return await x.call('sorted', {lines: ['b', 'a']})"}))]),
+        ("", vec![("try_ui", json!({"code": "await ui.click('写说明')"}))]),
+        ("", vec![("try_ui", json!({"code": "await ui.click('选文件夹'); await ui.wait(500)"}))]),
+        ("", vec![("try_ui", json!({"code": "await ui.click('写说明'); await ui.wait(500)"})), ("look", json!({}))]),
+        ("", vec![("deliver", json!({"said": "相册做好了。"}))]),
+    ]
+}
+
+async fn make_album() {
+    let (url, seen) = model(Kind::Anthropic, album()).await;
+    model_is(Kind::Anthropic, url);
+    let page = tokio::task::LocalSet::new();
+    page.run_until(async {
+        let mut s = scene(None);
+        s.to.send(Command::Submit("做一个相册".into())).unwrap();
+        // 用哪个程序问一次，后面不再问。
+        let asked = |e: &Event| matches!(e, Event::Buttons(b) if b.iter().any(|b| matches!(b.1, Action::Answer(..))));
+        let mut events = s.until(asked).await;
+        let Some(Event::Buttons(b)) = events.pop() else { panic!() };
+        let Action::Answer(id, _) = b[0].1 else { panic!("{b:?}") };
+        let said = events.iter().rev().find_map(|e| if let Event::Say(t) = e { Some(t.clone()) } else { None });
+        assert!(said.as_ref().is_some_and(|t| t.contains("sort.exe，用来把几行字排好")), "{said:?}");
+        s.to.send(Command::Answer(id, 0)).unwrap();
+        let events = s.until(|e| *e == Event::Quit).await;
+        assert!(!events.iter().any(asked), "{events:#?}");
+        s.close().await;
+    })
+    .await;
+    let seen = seen.lock().unwrap();
+    let all = seen.last().unwrap()["messages"].to_string();
+    for part in [
+        "`../x.txt` 不行",
+        "album.Sorter 的 `need sort` 要一个程序",
+        "不能启动 python",
+        "返回：{\\\"ok\\\":\\\"a\\\\nb\\\\n\\\"}",
+        "第 1 次，还没有选",
+        "album.Album：缺少依赖 photos",
+        "describe 现在用不了，可能要先选好文件夹",
+        "第 2 次，album.Album.photos 有 2 个，能改",
+        "第 3 次，album.Album.photos 有 3 个，能改",
+        "album.Album.photos/山/顶.txt（3 字节）",
+        "album.Album.photos/说明.txt（3 字节）",
+    ] {
+        assert!(all.contains(part), "{part}：{all}");
+    }
+    assert!(xide::win::close_app("album"), "打开的相册没有关掉");
+}
+
+/// 扮演相册：用户选一个真的文件夹，关掉再开还在，不用了就收回。
+async fn use_album() {
+    let exe = shelf().join("相册.exe");
+    let package: &'static Package = Box::leak(Box::new(Package::read(&exe).unwrap()));
+    let exe: &'static Path = Box::leak(exe.into_boxed_path());
+    let mine = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("我的照片");
+    let _ = std::fs::remove_dir_all(&mine);
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("a.jpg"), "a").unwrap();
+    let page = tokio::task::LocalSet::new();
+    // 依次按这几个按钮，返回每次以后显示的话。
+    let press = |buttons: Vec<&'static str>| async move {
+        let mut s = scene(Some((package, exe)));
+        s.until(|e| is_say(e, "相册做好了。")).await;
+        // 等它把刚打开时的样子显示完。
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let mut seen = Vec::new();
+        for id in buttons {
+            if !id.is_empty() {
+                let code = format!("document.getElementById('{id}').click()");
+                s.pages.script(Which::App, &code).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let text = "return document.getElementById('where').textContent";
+            let text = s.pages.script(Which::App, text).await.unwrap();
+            seen.push(text.as_str().unwrap().split_once("，").map_or("", |t| t.1).to_string());
+        }
+        s.close().await;
+        seen
+    };
+    // 没选（按了取消），然后选了放着我们自己数据的，都不放行。
+    std::env::remove_var("XIDE_PICK");
+    assert_eq!(page.run_until(press(vec!["", "pick"])).await, ["还没有选", "还没有选"]);
+    std::env::set_var("XIDE_PICK", xide::settings::home());
+    assert_eq!(page.run_until(press(vec!["pick"])).await, ["换一个文件夹"]);
+    std::env::set_var("XIDE_PICK", &mine);
+    let seen = page.run_until(press(vec!["pick", "write"])).await;
+    assert_eq!(seen, ["我的照片 有 1 个，能改", "我的照片 有 2 个，能改"]);
+    assert_eq!(std::fs::read_to_string(mine.join("说明.txt")).unwrap(), "好");
+    // 关掉再开，不用再选。收回以后真的看不到了，再开也没有。
+    let seen = page.run_until(press(vec!["", "stop"])).await;
+    assert_eq!(seen, ["我的照片 有 2 个，能改", "还没有选"]);
+    assert_eq!(page.run_until(press(vec![""])).await, ["还没有选"]);
+    // 用户在对话里同意过的程序直接能用；收回以后可以自己再选一个，别的语言的不收。
+    let path = std::env::var_os("PATH").unwrap();
+    let sort = std::env::split_paths(&path).map(|d| d.join("sort.exe")).find(|p| p.is_file()).unwrap();
+    let python = std::env::temp_dir().join("python.exe");
+    std::fs::write(&python, "").unwrap();
+    page.run_until(async {
+        let mut s = scene(Some((package, exe)));
+        s.until(|e| is_say(e, "相册做好了。")).await;
+        let run = |code: &'static str| {
+            let pages = s.pages.clone();
+            async move { pages.script(Which::App, code).await }
+        };
+        let sorted = "return (await x.call('sorted', {lines: ['b', 'a']})).ok";
+        assert_eq!(run(sorted).await.unwrap(), "a\nb\n");
+        run("await x.unpick('sort')").await.unwrap();
+        assert!(run(sorted).await.unwrap_err().contains("现在用不了"));
+        std::env::set_var("XIDE_PICK", &python);
+        assert!(run("return await x.pick('sort')").await.unwrap_err().contains("不能启动 python"));
+        std::env::set_var("XIDE_PICK", &sort);
+        let picked = run("await x.pick('sort'); return (await x.picked('sort')).program").await.unwrap();
+        assert_eq!(picked, sort.to_str().unwrap());
+        assert_eq!(run(sorted).await.unwrap(), "a\nb\n");
+        s.close().await;
+    })
+    .await;
+    std::env::set_var("XIDE_PICK", &mine);
+    // 选好以后文件夹不见了，软件照样打得开。
+    page.run_until(press(vec!["pick"])).await;
+    std::fs::remove_dir_all(&mine).unwrap();
+    assert_eq!(page.run_until(press(vec![""])).await, ["还没有选"]);
+}
+
 /// 按剧本回答，记下收到的请求。
 async fn model(kind: Kind, turns: Vec<Turn>) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -783,9 +1007,13 @@ async fn makes_an_app() {
     use_abilities().await;
     home("computer");
     use_computer().await;
+    home("album");
+    make_album().await;
 
     // 这一段最后做：扮演应用以后，工具就换成应用自己带的那一份了。
     home("openai");
     talk_through(Kind::OpenAi).await;
     improve(Kind::OpenAi).await;
+    std::env::set_var("XIDE_HOME", PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("album"));
+    use_album().await;
 }

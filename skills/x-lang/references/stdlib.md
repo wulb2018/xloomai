@@ -2,7 +2,7 @@
 
 目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法
 
-`std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`。`std.fs`（`Folder` `Entry` `FsErr` `join`）、`std.process`（`Program` `Call` `Output` `ProcessErr`）现在还用不了，见 `SKILL.md` 第 7 节。这里没列出的函数就是没有，不要猜名字。
+`std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`，`std.fs`、`std.process` 见 `files.md`。这里没列出的函数就是没有，不要猜名字。
 
 调用规则：参数有两个以上时都要写名字，名字就是下面签名里的名字，例如 `xs.insert(index: 0, item: a)`。标 [改] 的方法会修改接收者，只能对 `var` 变量、线的 `var` / `keep` 字段调用。
 
@@ -62,7 +62,9 @@
 | `trim()`、`upper()`、`lower()` | `String` |
 | `chars()`、`bytes()` | `List[Char]`、`Bytes` |
 
-`Bytes` 只有 `len()`、`is_empty()`。替换、查找、截取在 `std.text` 里。字符串能用 `==`、`<` 比较，不能用下标取字符。
+`Bytes` 不可变，方法有 `len()`、`is_empty()`、`get(i)` → `Option[U8]`、`slice(start:, end:)` → `Bytes`（超出范围的忽略）、`find(part: Bytes)` → `Option[I64]`、`list()` → `List[U8]`。`Bytes.of(items: List[U8])`、`Bytes.join(parts: List[Bytes])` 造新的。拼很长的：先 `push` 进 `List[U8]`，最后 `Bytes.of`。
+
+字符串的替换、查找、截取在 `std.text` 里。字符串能用 `==`、`<` 比较，不能用下标取字符。
 
 ## 5　`Option[T]` 和 `Result[T, E]`
 
@@ -76,7 +78,7 @@
 |---|---|
 | `const b: I64 = widen(a)` | 换成更大的类型，一定装得下。目标类型写在变量上。`I64` 不能 `widen` 成 `F64` |
 | `narrow[U8](x)` | 换成任意数字类型，得到 `Result[U8, RangeErr]`。`I64` 换 `F64` 用 `narrow[F64](x)` |
-| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数换成整数，得到 `Result[I64, RangeErr]`。要保留几位小数，用 `text.fixed`（得到文字）或 `math.round_to`（得到小数） |
+| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数换成整数，得到 `Result[I64, RangeErr]`。`round` 四舍五入，正好一半时远离 0。要保留几位小数，用 `text.fixed`（得到文字）或 `math.round_to`（得到小数） |
 
 ```x
 fn average(xs: List[I64]) -> F64 {

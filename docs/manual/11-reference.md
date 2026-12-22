@@ -75,6 +75,7 @@
 | 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `filter` `any` `all` `reversed` `sorted` `push`* `pop`* `insert`* `remove`* `clear`* |
 | 表 | `len` `is_empty` `get` `contains` `keys` `values` `insert`* `remove`* `clear`* |
 | 文字 | `len`（字节数） `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `upper` `lower` |
+| 字节 | `len` `is_empty` `get` `slice` `find` `list`；用 `Bytes.of(列表)`、`Bytes.join(几段)`、`文字.bytes()` 得到 |
 | `Option` | `is_some` `is_none` `unwrap_or` |
 | `Result` | `is_ok` `is_err` `unwrap_or` |
 
@@ -101,7 +102,7 @@
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |
 | `std.process` | `Program` `Call` `Output` `ProcessErr` |
 
-`std.fs`、`std.process` 用来读写用户放行的文件夹、运行用户放行的程序，写法见 [`spec/fs.md`](../../spec/fs.md)，例子是 [`spec/examples/album`](../../spec/examples/album/main.x)。宿主还不能放行（2026-12-23），现在只能在测试里用假的代替。
+`std.fs`、`std.process` 用来读写用户放行的文件夹、运行用户放行的程序，写法见[文件](12-files.md)。
 
 ```x
 use std.json

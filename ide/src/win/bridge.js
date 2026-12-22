@@ -11,15 +11,23 @@
     waiting.delete(m.id);
     "error" in m ? w.no(new Error(m.error)) : w.yes(m.ok);
   });
+  const ask = (what) =>
+    new Promise((yes, no) => {
+      const id = next++;
+      waiting.set(id, { yes, no });
+      port.postMessage({ id, ...what });
+    });
   const x = {
     // 调用 X 里的一个工具。成功得到它的返回值，失败抛出错误，错误的文字可以直接给用户看。
-    call(tool, args = {}) {
-      return new Promise((yes, no) => {
-        const id = next++;
-        waiting.set(id, { yes, no });
-        port.postMessage({ id, tool, args });
-      });
-    },
+    call: (tool, args = {}) => ask({ tool, args }),
+    // 请用户选一个文件夹，给线里 `need 名字: fs.Folder@1` 的这个依赖。
+    // 得到 `{folder: "D:\\照片", write: false}`，用户没选是 `null`。
+    // 依赖是 `process.Program@1` 时选的是程序，得到 `{program: "C:\\git.exe"}`。
+    pick: (need, { write = false } = {}) => ask({ folder: "pick", need, write }),
+    // 现在用的是哪个，还没有选是 `null`。
+    picked: (need) => ask({ folder: "picked", need }),
+    // 不再用它。
+    unpick: (need) => ask({ folder: "unpick", need }),
   };
   Object.defineProperty(window, "x", { value: Object.freeze(x) });
   const report = (what) => port.postMessage({ problem: String(what).slice(0, 2000) });

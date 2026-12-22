@@ -38,7 +38,8 @@ use crate::{
     model::{Call, Chat, Delta, Failure, Input, Stop},
     payload::Package,
     process,
-    screen::{Pages, Wanted, Which},
+    folders::{self, Given, Grant},
+    screen::{Asked, Pages, Wanted, What, Which},
     settings::{Service, Settings},
     skills,
     timers::{Timer, Timers},
@@ -526,6 +527,11 @@ impl Agent {
                 }
                 let files = if files.is_empty() { "还没有".into() } else { files.join("、") };
                 now.push_str(&format!("文件：{files}\n"));
+                let given = folders::load(&app.name);
+                if !given.is_empty() {
+                    now.push_str("用户在这个软件里选过的文件夹和程序：\n");
+                    now.extend(given.iter().map(|g| format!("- {g}\n")));
+                }
                 if !files.contains("ui/index.html") && !files.starts_with("还没有") {
                     now.push_str("它还没有 ui/ 界面，是旧的做法。要改它时，先改成有自己窗口的软件。\n");
                 }
@@ -1088,8 +1094,24 @@ async fn answer_calls(mut calls: UnboundedReceiver<Wanted>, lines: Lines, pages:
 }
 
 async fn from_page(line: &Line, pages: &Pages, wanted: &Wanted) -> Result<Value, String> {
-    let (strand, tool) = line.find(&wanted.tool)?;
-    let args = if wanted.args.is_null() { json!({}) } else { wanted.args.clone() };
+    let (tool, args) = match &wanted.what {
+        What::Call { tool, args } => (tool, args),
+        What::Pick { need, write } => return pick(line, pages, need, *write).await,
+        What::Picked { need } => {
+            let (strand, need) = line.need(need)?;
+            return Ok(line.granted(&strand, &need.key).map_or(Value::Null, |g| g.show()));
+        }
+        What::Unpick { need } => {
+            let (strand, need) = line.need(need)?;
+            line.revoke(&strand, &need.key).await?;
+            if !line.space().trial {
+                folders::forget(&line.space().app, &strand, &need.key)?;
+            }
+            return Ok(Value::Null);
+        }
+    };
+    let (strand, tool) = line.find(tool)?;
+    let args = if args.is_null() { json!({}) } else { args.clone() };
     let (draft, value) = line.call(&strand, &tool, args).await?;
     let Some(draft) = draft else { return Ok(value) };
     // 应用规定这件事要人点头。界面也是大模型写的，不能由它代替用户，所以由窗口来问。
@@ -1101,6 +1123,41 @@ async fn from_page(line: &Line, pages: &Pages, wanted: &Wanted) -> Result<Value,
         (false, Which::App) => Err("你没有同意，没有做".into()),
         (false, _) => Err(format!("这件事要用户点头，试运行时不真的做。草稿：{value}")),
     }
+}
+
+/// 请用户选一个文件夹或者程序放行给 `need`。选的窗口就是在问他同不同意，界面自己说了不算。
+async fn pick(line: &Line, pages: &Pages, need: &str, write: bool) -> Result<Value, String> {
+    let (strand, need) = line.need(need)?;
+    let (key, space) = (need.key.clone(), line.space());
+    if need.is_program() {
+        if space.trial {
+            // 试运行也是真的运行，用哪个程序要用户在对话里同意。
+            let given = line.granted(&strand, &key);
+            return given.map(|g| g.show()).ok_or(format!("试运行要先在 run 的 programs 里写明 {key} 是哪个程序"));
+        }
+        let Some(chosen) = pages.pick(Asked::Program).await? else { return Ok(Value::Null) };
+        let what = Given::Program { program: computer::program(&chosen.to_string_lossy())? };
+        return give(line, Grant { strand, key, what }).await;
+    }
+    let folder = if space.trial {
+        let folder = folders::practice(&space.app).join(format!("{strand}.{key}"));
+        std::fs::create_dir_all(&folder).map_err(|e| format!("建不了 {}：{e}", folder.display()))?;
+        folder
+    } else {
+        match pages.pick(if write { Asked::Change } else { Asked::See }).await? {
+            Some(chosen) => folders::check(&chosen)?,
+            None => return Ok(Value::Null),
+        }
+    };
+    give(line, Grant { strand, key, what: Given::Folder { folder, write } }).await
+}
+
+async fn give(line: &Line, new: Grant) -> Result<Value, String> {
+    line.grant(new.clone()).await?;
+    if !line.space().trial {
+        folders::remember(&line.space().app, &new)?;
+    }
+    Ok(new.show())
 }
 
 /// 后台的主循环：一直等用户说话，窗口关了才结束。

@@ -37,7 +37,7 @@ pub enum Callee {
     Iface { iface: TypeId, name: String },
     /// 内置方法（types.md 附录 A），接收者是被调用表达式的左边。
     Builtin(String),
-    /// 预置函数：`some`、`ok`、`err`、`log`、`fail`、`copy`、`widen`、`narrow`、`round` 等，以及 `Map.new`。
+    /// 预置函数：`some`、`ok`、`err`、`log`、`fail`、`copy`、`widen`、`narrow`、`round` 等，以及 `Map.new`、`Bytes.of`、`Bytes.join`。
     Prelude(String),
     /// 带数据的分支：`Shape.circle(radius: 1.0)`。
     Variant { ty: TypeId, name: String },
