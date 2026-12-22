@@ -27,6 +27,7 @@ pub(crate) struct Act {
 #[derive(Clone, Default)]
 pub struct Plan {
     pub(crate) shared: BTreeMap<String, Arc<crate::runtime::membrane::Binding>>,
+    pub(crate) membranes: Vec<crate::runtime::membrane::Port>,
     pub(crate) native: Option<Arc<crate::runtime::v5::Metadata>>,
     pub(crate) fields: Vec<Field>,
     pub(crate) inputs: Vec<Field>,
@@ -95,6 +96,10 @@ impl Plan {
         });
         self.during.sort_by_key(|d| d.path.len());
         self
+    }
+
+    pub(crate) fn membrane(&self, key: &str) -> Option<&crate::runtime::membrane::Port> {
+        self.membranes.iter().find(|m| m.key == key)
     }
 
     pub(crate) fn check(&self) -> Result<(), String> {

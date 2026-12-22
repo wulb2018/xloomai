@@ -115,9 +115,7 @@ impl Runtime {
     ) -> Result<ToolOutput, String> {
         let id = vm.id;
         let this = vm.state;
-        let result = self
-            .clock
-            .block_on(self.start_entry(vm, queue, entry, this, output)?);
+        let result = self.attend(self.start_entry(vm, queue, entry, this, output)?);
         if self
             .st()
             .strands

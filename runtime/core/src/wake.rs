@@ -7,12 +7,43 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::thread::{self, Thread};
 use std::time::Duration;
 
 #[derive(Default)]
+struct Queue {
+    tokens: Vec<u64>,
+    /// 每次通知加一。别的线程可能先取走令牌，所以等待的一方看它有没有变。
+    epoch: u64,
+    /// 在等调用结果、可以顺便推进编排的线程。
+    helpers: Vec<Thread>,
+}
+
+#[derive(Default)]
 pub struct Wakeups {
-    queue: Mutex<Vec<u64>>,
+    queue: Mutex<Queue>,
     cv: Condvar,
+}
+
+/// 登记期间，来了通知就叫醒这个线程。
+pub(crate) struct Helper<'a>(&'a Wakeups);
+impl Drop for Helper<'_> {
+    fn drop(&mut self) {
+        let me = thread::current().id();
+        let mut q = self.0.queue.lock().unwrap();
+        q.helpers.retain(|t| t.id() != me);
+        // 通知可能只叫醒了自己，走之前转给下一个。
+        if !q.tokens.is_empty() {
+            q.call_helper()
+        }
+    }
+}
+impl Queue {
+    fn call_helper(&self) {
+        if let Some(t) = self.helpers.first() {
+            t.unpark()
+        }
+    }
 }
 
 impl std::task::Wake for Wakeups {
@@ -23,32 +54,51 @@ impl std::task::Wake for Wakeups {
 
 impl Wakeups {
     fn push(&self, token: u64) {
-        self.queue.lock().unwrap().push(token);
+        let mut q = self.queue.lock().unwrap();
+        q.tokens.push(token);
+        q.epoch += 1;
+        q.call_helper();
         self.cv.notify_all();
     }
 
     /// 编排线程也可能在等宿主条件块或调用结束。0 保留给不带激活令牌的通知。
     pub(crate) fn notify(&self) {
         let mut q = self.queue.lock().unwrap();
-        if q.is_empty() {
-            q.push(0);
+        if q.tokens.is_empty() {
+            q.tokens.push(0);
         }
+        q.epoch += 1;
+        q.call_helper();
         self.cv.notify_all();
+    }
+
+    pub(crate) fn help(&self) -> Helper<'_> {
+        self.queue.lock().unwrap().helpers.push(thread::current());
+        Helper(self)
+    }
+
+    /// 是否有还没处理的通知。
+    pub(crate) fn pending(&self) -> bool {
+        !self.queue.lock().unwrap().tokens.is_empty()
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.queue.lock().unwrap().epoch
     }
 
     /// 取走积压的唤醒令牌。
     pub fn drain(&self) -> Vec<u64> {
-        std::mem::take(&mut *self.queue.lock().unwrap())
+        std::mem::take(&mut self.queue.lock().unwrap().tokens)
     }
 
-    /// 等到有唤醒到来或超时；返回是否有积压的唤醒。
-    pub fn wait(&self, timeout: Duration) -> bool {
+    /// 等到 `seen` 之后有新的通知，或者超时。
+    pub(crate) fn wait(&self, seen: u64, timeout: Duration) {
         let q = self.queue.lock().unwrap();
-        if !q.is_empty() {
-            return true;
-        }
-        let (q, _) = self.cv.wait_timeout(q, timeout).unwrap();
-        !q.is_empty()
+        drop(
+            self.cv
+                .wait_timeout_while(q, timeout, |q| q.epoch == seen)
+                .unwrap(),
+        );
     }
 }
 

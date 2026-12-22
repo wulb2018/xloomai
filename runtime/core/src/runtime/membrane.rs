@@ -1,38 +1,94 @@
 //! 端口名只在一根线内有效。占用和复原按实际共享区和字节范围计算。
-use crate::{Access, Field, Plan};
+use crate::wake::Wakeups;
+use crate::{Access, Field, Plan, StrandId};
 use std::{
     ops::Range,
     sync::{Arc, Mutex, Weak},
 };
-use x_execution::FieldStorage;
-use x_membrane::Segment;
+use x_execution::{FieldStorage, Watchers};
 use x_xir::{xtype::Layouts, TypeDecl, TypeKind};
+mod source;
+pub(crate) use source::Source;
 
 struct Storage {
-    segment: Arc<Segment>,
+    source: Arc<Source>,
     offset: usize,
 }
 impl FieldStorage for Storage {
+    // 别的程序写到一半时崩溃，系统只对下一次加锁报一次错。标量不会撕裂，
+    // 创建者离开也另有处理，所以再试一次，不让线跟着出故障。
     fn read(&self, dst: &mut [u8]) -> Result<(), String> {
-        self.segment.read(self.offset, dst)
+        let segment = self.source.segment()?;
+        segment
+            .read(self.offset, dst)
+            .or_else(|_| segment.read(self.offset, dst))
     }
     fn replace(&self, src: &[u8], expected: Option<&[u8]>) -> Result<Vec<u8>, String> {
-        self.segment.replace(self.offset, src, expected)
+        let segment = self.source.segment()?;
+        segment
+            .replace(self.offset, src, expected)
+            .or_else(|_| segment.replace(self.offset, src, expected))
+    }
+    fn watchers(&self) -> Option<&Watchers> {
+        Some(self.source.watchers())
+    }
+}
+
+/// 线对一块膜的依赖。
+#[derive(Clone)]
+pub(crate) struct Port {
+    pub(crate) key: String,
+    pub(crate) optional: bool,
+    /// 字段都由宿主直接提供时为空，算作一直都在。
+    pub(crate) source: Option<Arc<Source>>,
+    /// 字段名和它在共享区里的范围。
+    pub(crate) fields: Vec<(String, Range<usize>)>,
+}
+impl Port {
+    /// 还没有出现时，告诉用户在等什么。
+    pub(crate) fn missing(&self) -> Option<String> {
+        let source = self.source.as_ref()?;
+        (!self.optional && source.present().is_none())
+            .then(|| format!("{}（共享区 {}）", self.key, source.name()))
+    }
+    pub(crate) fn present(&self) -> Option<StrandId> {
+        match &self.source {
+            Some(s) => s.present(),
+            None => Some(source::LOCAL),
+        }
+    }
+    /// 每次出现都要检查，创建者可能换了一个容量。
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let Some(source) = &self.source else {
+            return Ok(());
+        };
+        let segment = source.segment()?;
+        for (name, range) in &self.fields {
+            segment
+                .check_range(range.start, range.len())
+                .map_err(|e| format!("膜字段 {name}，{e}"))?
+        }
+        Ok(())
     }
 }
 
 pub(crate) struct Binding {
-    source: String,
+    source: Arc<Source>,
     range: Range<usize>,
     ty: String,
     writer: bool,
     field: Field,
-    segment: Arc<Segment>,
 }
 
 impl Binding {
+    pub(super) fn source(&self) -> &Arc<Source> {
+        &self.source
+    }
+    pub(super) fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
     pub(crate) fn check(&self, other: &Binding, name: &str, holder: &str) -> Result<(), String> {
-        if self.source != other.source
+        if self.source.name() != other.source.name()
             || self.range.end <= other.range.start
             || other.range.end <= self.range.start
         {
@@ -47,19 +103,26 @@ impl Binding {
         {
             return Err(format!(
                 "X0820：{name} 要改 {} {:?}，但它已被 {holder} 占用",
-                self.source, self.range
+                self.source.name(),
+                self.range
             ));
         }
         if !same {
-            return Err(format!("共享区 {} 的重叠字段布局不一致", self.source));
+            return Err(format!(
+                "共享区 {} 的重叠字段布局不一致",
+                self.source.name()
+            ));
         }
         Ok(())
     }
 }
 
 /// 最后一个计划（含换线回滚用的旧计划）释放后，不再持有映射和字段层栈。
-#[derive(Default)]
-pub(super) struct Registry(Mutex<Vec<Weak<Binding>>>);
+pub(super) struct Registry {
+    wakeups: Arc<Wakeups>,
+    bindings: Mutex<Vec<Weak<Binding>>>,
+    sources: Mutex<Vec<Weak<Source>>>,
+}
 
 pub(super) struct Declaration<'a> {
     pub key: &'a str,
@@ -99,6 +162,41 @@ fn collect(
 }
 
 impl Registry {
+    pub(super) fn new(wakeups: Arc<Wakeups>) -> Self {
+        Self {
+            wakeups,
+            bindings: Default::default(),
+            sources: Default::default(),
+        }
+    }
+    /// 同一块共享区只打开一次，由所有字段共用。
+    pub(super) fn source(&self, name: &str) -> Result<Arc<Source>, String> {
+        let name = x_membrane::canonical_name(name)?;
+        let mut all = self.sources.lock().unwrap();
+        all.retain(|s| s.strong_count() > 0);
+        if let Some(s) = all
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|s| s.name() == name)
+        {
+            return Ok(s);
+        }
+        let source = Arc::new(Source::new(name, self.wakeups.clone())?);
+        all.push(Arc::downgrade(&source));
+        Ok(source)
+    }
+    /// 关掉创建者已经离开、也没有线在用的共享区，返回新发现的打开失败。
+    pub(super) fn sweep(&self, used: impl Fn(StrandId) -> bool) -> Vec<String> {
+        let all: Vec<_> = {
+            let all = self.sources.lock().unwrap();
+            all.iter().filter_map(Weak::upgrade).collect()
+        };
+        for s in &all {
+            s.release(&used)
+        }
+        all.iter().filter_map(|s| s.problem()).collect()
+    }
+
     pub(super) fn bind(
         &self,
         p: &mut Plan,
@@ -140,32 +238,21 @@ impl Registry {
             }
             return Ok(bools);
         }
-        let source = x_membrane::canonical_name(source)?;
-        let mut registry = self.0.lock().unwrap();
+        let source = self.source(source)?;
+        let mut registry = self.bindings.lock().unwrap();
         registry.retain(|b| b.strong_count() > 0);
-        let mut segment = None;
-        let mut existing = None;
-        for b in registry.iter().filter_map(Weak::upgrade) {
-            if b.source == source && b.writer == writer {
-                segment = Some(b.segment.clone());
-                if b.range == (offset..end) && b.ty == ty && b.field.access() == access {
-                    existing = Some(b);
-                    break;
-                }
-            }
-        }
+        let existing = registry.iter().filter_map(Weak::upgrade).find(|b| {
+            Arc::ptr_eq(&b.source, &source)
+                && b.writer == writer
+                && b.range == (offset..end)
+                && b.ty == ty
+                && b.field.access() == access
+        });
         let binding = if let Some(b) = existing {
             b
         } else {
-            let segment = match segment {
-                Some(s) => s,
-                None => Arc::new(Segment::open(&source, writer)?),
-            };
-            segment
-                .check_range(offset, width)
-                .map_err(|e| format!("膜字段 {key}，{e}"))?;
             let storage = Arc::new(Storage {
-                segment: segment.clone(),
+                source: source.clone(),
                 offset,
             });
             let field = Field::backed(key, access, width, storage);
@@ -175,7 +262,6 @@ impl Registry {
                 ty: ty.into(),
                 writer,
                 field,
-                segment,
             });
             registry.push(Arc::downgrade(&b));
             b

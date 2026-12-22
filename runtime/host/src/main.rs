@@ -322,6 +322,8 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     };
     // 线换掉自己以后编号会变，每次使用前都查现在的编号。
     let now = |id: StrandId| rt.current(id).unwrap_or(id);
+    // 除了挂起的激活，还等这根线要用的共享区由别的程序创建出来。
+    let ready = |rt: &Runtime, id: StrandId| !rt.has_pending() && !rt.awaits_membrane(now(id));
     // 编号在执行前已检查。允许消费方先到，所有操作完成后再判断剩余线的状态。
     let result = (|| {
         for action in actions {
@@ -425,7 +427,8 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                         .map_err(|e| e.to_string())?;
                 }
                 Action::Json(i, name, input) => {
-                    if !rt.run_until(wait, |rt| !rt.has_pending()) {
+                    let id = slots[i].as_ref().unwrap().1;
+                    if !rt.run_until(wait, |rt| ready(rt, id)) {
                         return Err(format!("调用 {}.{name} 前等待超时", i + 1));
                     }
                     let tools = Tools::bind(&rt, now(slots[i].as_ref().unwrap().1))?;
@@ -460,10 +463,11 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                 Action::Call(i, name, arg) => {
                     // v5 的 during 挂起时仍持有队列执行权。编排线程不能在这里
                     // 阻塞等自己之后才会处理的唤醒，依赖端口也可能处于这种状态。
-                    if !rt.run_until(wait, |rt| !rt.has_pending()) {
+                    let id = slots[i].as_ref().unwrap().1;
+                    if !rt.run_until(wait, |rt| ready(rt, id)) {
                         return Err(format!("调用 {}.{name} 前等待超时", i + 1));
                     }
-                    let id = now(slots[i].as_ref().unwrap().1);
+                    let id = now(id);
                     if rt.state(id) != Some(State::Active) {
                         return Err(format!("线 {} 尚未生效", i + 1));
                     }
@@ -474,12 +478,17 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
             }
             report(&mut output)?;
         }
-        let settled = rt.run_until(wait, |rt| !rt.has_pending());
+        let settled = rt.run_until(wait, |rt| {
+            slots.iter().flatten().all(|(_, id)| ready(rt, *id)) && !rt.has_pending()
+        });
         report(&mut output)?;
         for (path, id) in slots.iter().flatten() {
             match rt.state(now(*id)) {
                 Some(State::Active) => continue,
-                Some(State::Inactive) => return Err(format!("{} 仍在等待依赖", path.display())),
+                Some(State::Inactive) => {
+                    let missing = rt.missing(now(*id)).join("、");
+                    return Err(format!("{} 仍在等待依赖 {missing}", path.display()));
+                }
                 Some(State::Loading) => return Err(format!("{} 仍在等待唤醒", path.display())),
                 _ => return Err(format!("{} 未能生效", path.display())),
             }

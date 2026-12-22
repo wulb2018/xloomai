@@ -54,7 +54,7 @@ impl Inner {
                 if path
                     .iter()
                     .zip(ids)
-                    .any(|(k, p)| self.provider_of(k, id) != Some(*p))
+                    .any(|(k, p)| self.resolve(id, k) != Some(*p))
                 {
                     return Some(Step::Exit(id, index));
                 }
@@ -65,7 +65,9 @@ impl Inner {
 
     // 编排线程不能同步调用一个正在等它推进的提供方。
     pub(super) fn available<'a>(&self, ids: impl IntoIterator<Item = &'a StrandId>) -> bool {
-        ids.into_iter().all(|id| self.strands[id].running.is_none())
+        // 膜没有要执行的代码，总是可用。
+        ids.into_iter()
+            .all(|id| self.strands.get(id).is_none_or(|f| f.running.is_none()))
     }
 
     // 区分条件尚未满足和条件已满足、但提供方还没交还执行权这两种情况。
@@ -79,7 +81,7 @@ impl Inner {
                 let ids = scope
                     .path
                     .iter()
-                    .map(|k| self.provider_of(k, id))
+                    .map(|k| self.resolve(id, k))
                     .collect::<Option<_>>()?;
                 Some((index, ids))
             })
@@ -162,12 +164,15 @@ impl Runtime {
             let f = &inner.strands[&id];
             let mut ports = BTreeMap::new();
             let mut bind = |key: &String, &provider: &StrandId| {
+                let Some(target) = inner.strands.get(&provider) else {
+                    return;
+                };
                 ports.insert(
                     key.clone(),
                     crate::Provider {
                         id: provider,
                         caller: f.calls.clone(),
-                        calls: inner.strands[&provider].calls.clone(),
+                        calls: target.calls.clone(),
                     },
                 );
             };
@@ -265,6 +270,16 @@ impl Runtime {
                 f.memory.clone(),
             )
         };
+        let plan = self.st().strands[&id].plan.clone();
+        if let Err(msg) = plan
+            .membranes
+            .iter()
+            .filter(|m| scope.path.contains(&m.key))
+            .try_for_each(membrane::Port::check)
+        {
+            self.fail_host(id, msg);
+            return;
+        }
         let turn = if asynchronous {
             None
         } else if let Ok(turn) = calls.enter_owned() {

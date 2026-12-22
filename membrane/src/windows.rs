@@ -28,6 +28,7 @@ extern "system" {
     fn SetEvent(h: Raw) -> i32;
     fn WaitForMultipleObjects(n: u32, handles: *const Raw, all: i32, ms: u32) -> u32;
     fn GetCurrentProcess() -> Raw;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Raw;
     fn GetProcessTimes(
         process: Raw,
         born: *mut u64,
@@ -41,6 +42,24 @@ pub fn process_born() -> u64 {
     let [born, exit, kernel, user] = &mut t;
     unsafe { GetProcessTimes(GetCurrentProcess(), born, exit, kernel, user) };
     t[0]
+}
+/// 进程号会被系统重用，所以还要核对启动时刻。查不出来时当作还在。
+pub fn process_alive(pid: u32, born: u64) -> bool {
+    const QUERY: u32 = 0x1000;
+    const SYNCHRONIZE: u32 = 0x10_0000;
+    const NO_SUCH: i32 = 87;
+    let h = match Handle::checked(unsafe { OpenProcess(QUERY | SYNCHRONIZE, 0, pid) }) {
+        Ok(h) => h,
+        Err(e) => return e.raw_os_error() != Some(NO_SUCH),
+    };
+    let mut t = [0u64; 4];
+    let [start, exit, kernel, user] = &mut t;
+    let known = unsafe { GetProcessTimes(h.0, start, exit, kernel, user) } != 0;
+    if known && born != 0 && t[0] != born {
+        return false;
+    }
+    // 进程结束后句柄变成有信号。
+    (unsafe { WaitForSingleObject(h.0, 0) }) != 0
 }
 fn wide(name: &str) -> Vec<u16> {
     name.encode_utf16().chain([0]).collect()
@@ -156,7 +175,23 @@ impl Wake {
 }
 
 impl View {
-    pub fn connect(name: &str, size: Option<usize>, write: bool) -> io::Result<(Self, usize)> {
+    pub fn create(name: &str, size: usize) -> io::Result<Self> {
+        Self::connect(name, Some(size), true, false).map(|(view, _)| view)
+    }
+    /// `live` 要求创建者还在，否则当作不存在。
+    pub fn open(name: &str, write: bool, live: bool) -> io::Result<(Self, usize)> {
+        Self::connect(name, None, write, live)
+    }
+    /// 名字还被别的程序占着，但创建者已经离开。
+    pub fn leftover(name: &str) -> bool {
+        matches!(Self::open(name, false, true), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }
+    fn connect(
+        name: &str,
+        size: Option<usize>,
+        write: bool,
+        live: bool,
+    ) -> io::Result<(Self, usize)> {
         let key = name.strip_prefix("Local\\").unwrap();
         let mutex = Handle::checked(unsafe {
             CreateMutexW(
@@ -179,7 +214,14 @@ impl View {
         let header = meta.p.cast::<Header>();
         let n = match size {
             Some(n) => n,
-            None => unsafe { Header::capacity(header)? },
+            None => unsafe {
+                let n = Header::capacity(header)?;
+                // 在区锁里放掉句柄，免得挡住正要重新创建的一方。
+                if live && (*header).abandoned() {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                n
+            },
         };
         let data = Mapping::new(name, create, n, write)?;
         if create {
@@ -202,7 +244,7 @@ impl View {
     pub fn lock(&self) -> io::Result<Guard<'_>> {
         self.mutex.lock()
     }
-    fn header(&self) -> &Header {
+    pub fn header(&self) -> &Header {
         unsafe { &*self.meta.p.cast() }
     }
     fn slot(&self, i: u32) -> Vec<u16> {

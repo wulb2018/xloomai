@@ -193,6 +193,10 @@ impl Wake for Parker {
         }
     }
 }
+/// 当前线程是否属于工作池。
+pub fn on_worker() -> bool {
+    WORKER.get()
+}
 pub fn block_on<T>(f: impl Future<Output = T>) -> T {
     let signal = Arc::new(Parker {
         thread: thread::current(),

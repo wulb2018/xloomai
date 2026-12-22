@@ -14,6 +14,9 @@ struct Signal {
     stopped: AtomicBool,
     wake: Mutex<Option<Waker>>,
     children: Mutex<Vec<Weak<Signal>>>,
+    parent: Option<Stop>,
+    /// 这段代码所在的激活。
+    queue: Mutex<Weak<CallQueue>>,
 }
 #[derive(Clone, Default)]
 pub(super) struct Stop(Arc<Signal>);
@@ -21,8 +24,23 @@ impl Stop {
     pub(super) fn stopped(&self) -> bool {
         self.0.stopped.load(Ordering::Acquire)
     }
+    /// 阻塞的操作占着线程，取消信号要等它返回才能送到，所以由它自己沿调用链查。
+    pub(super) fn closing(&self) -> bool {
+        self.stopped()
+            || self
+                .0
+                .queue
+                .lock()
+                .unwrap()
+                .upgrade()
+                .is_some_and(|q| !q.is_open())
+            || self.0.parent.as_ref().is_some_and(Stop::closing)
+    }
     pub(super) fn child(&self) -> Self {
-        let s = Self::default();
+        let s = Self(Arc::new(Signal {
+            parent: Some(self.clone()),
+            ..Default::default()
+        }));
         let mut children = self.0.children.lock().unwrap();
         children.retain(|c| c.strong_count() > 0);
         children.push(Arc::downgrade(&s.0));
@@ -59,6 +77,7 @@ impl Stop {
     }
     // 取消只发信号。必须驱动到结束，才能释放参数、环境和帧。
     pub(super) async fn watch<T>(&self, active: &Activation, f: impl Future<Output = T>) -> T {
+        *self.0.queue.lock().unwrap() = Arc::downgrade(active.queue());
         let mut f = std::pin::pin!(f);
         poll_fn(|cx| {
             if active.closing(cx.waker()) {
@@ -141,7 +160,7 @@ impl Call<'_> {
             "tool_json.wait" => 4,
             "remove.wait" | "sleep.wait" | "trial_undo.wait" => 1,
             "call.wait" | "act.wait" | "pay.wait" => 4,
-            "together.wait" => 5,
+            "together.wait" | "field_wait.wait" => 5,
             _ => return Err("未知等待操作".into()),
         };
         let cell = args[index] as usize;
@@ -269,6 +288,20 @@ impl Call<'_> {
                                     .is_none()
                                     || self.interrupted(),
                             ),
+                            "field_wait.wait" => {
+                                let limit = u64::try_from(w as i64).ok();
+                                chain
+                                    .wait(
+                                        retain,
+                                        self.field_wait(
+                                            (x as usize, y as usize),
+                                            z as usize,
+                                            limit.map(Duration::from_nanos),
+                                            s as usize,
+                                        ),
+                                    )
+                                    .await?
+                            }
                             "call.wait" | "act.wait" => {
                                 let result = chain
                                     .wait(

@@ -201,17 +201,24 @@ impl Inner {
         if let Some(cause) = f.faulted.as_ref().or(f.cause.as_ref()) {
             return cause.clone();
         }
-        let missing: Vec<_> = f
-            .needs
-            .iter()
-            .filter(|n| !n.optional && self.provider_of(&n.key, id).is_none())
-            .map(|n| format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major))
-            .collect();
+        let missing = self.missing(id);
         if missing.is_empty() {
             "新版本未能激活".into()
         } else {
             format!("新版本缺少依赖 {}", missing.join("、"))
         }
+    }
+}
+
+impl Inner {
+    pub(super) fn missing(&self, id: StrandId) -> Vec<String> {
+        let f = &self.strands[&id];
+        f.needs
+            .iter()
+            .filter(|n| !n.optional && self.provider_of(&n.key, id).is_none())
+            .map(|n| format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major))
+            .chain(f.plan.membranes.iter().filter_map(|m| m.missing()))
+            .collect()
     }
 }
 

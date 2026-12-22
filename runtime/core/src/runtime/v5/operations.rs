@@ -1,8 +1,16 @@
 use super::*;
+use std::{future::Future, task::Poll};
 
 impl Limit {
     pub(super) fn over(&self) -> bool {
         self.exceeded.load(Ordering::Acquire) || self.budget.remaining_time().is_err()
+    }
+}
+
+/// 内存里不是 0 的 `Bool` 都当作 1。
+fn normalize(bools: &[usize], bytes: &mut [u8]) {
+    for &i in bools {
+        bytes[i] = u8::from(bytes[i] != 0)
     }
 }
 
@@ -14,7 +22,7 @@ impl Call<'_> {
     }
 
     pub(super) fn operation(&mut self, op: &'static str, a: &mut abi::Args) -> Result<(), String> {
-        let [x, y, z, w, _, _] = *a;
+        let [x, y, z, w, s, _] = *a;
         if self.transferring
             && !matches!(
                 op,
@@ -40,7 +48,7 @@ impl Call<'_> {
         }
         if self.interrupted() {
             match op {
-                "call" | "act" | "sleep" => {
+                "call" | "act" | "sleep" | "field_wait" => {
                     a[0] = 1;
                     return Ok(());
                 }
@@ -105,6 +113,10 @@ impl Call<'_> {
             "field_read" | "field_write" => {
                 self.field(x as usize, y as usize, z as usize, op == "field_write")?
             }
+            "field_wait" => {
+                let limit = u64::try_from(w as i64).ok().map(Duration::from_nanos);
+                a[0] = self.field_block((x as usize, y as usize), z as usize, limit, s as usize)?
+            }
             "reweave" => a[0] = self.reweave(x, y, z as usize)?,
             "reweave_error" => a[0] = self.reweave_error(x as usize)?,
             "after_quiet" | "undo" => self.defer(op, x as usize, y as usize)?,
@@ -163,23 +175,80 @@ impl Call<'_> {
         Ok(())
     }
 
+    fn bound_field(&self, key: &str) -> Result<crate::Field, String> {
+        let st = self.vm.st();
+        let p = &st.strands[&self.vm.id].plan;
+        p.fields
+            .iter()
+            .chain(&p.inputs)
+            .find(|f| f.name() == key)
+            .cloned()
+            .ok_or_else(|| "膜字段未绑定".into())
+    }
+
+    /// 等字段和 `old` 处的值不同，新值写进 `dst`。`0` 变了，`1` 被取消，`2` 超时。
+    pub(super) async fn field_wait(
+        &mut self,
+        (i, j): (usize, usize),
+        old: usize,
+        limit: Option<Duration>,
+        dst: usize,
+    ) -> Result<u64, String> {
+        let spec = self.vm.spec.clone();
+        let (key, _) = spec.fields.get(&(i, j)).ok_or("未知膜字段")?;
+        let field = self.bound_field(key)?;
+        let old = guard::copy_in(old, field.width()).ok_or("膜字段旧值地址无效")?;
+        let result = {
+            let change = field.changed(&old, |bytes| normalize(&spec.bools[key], bytes));
+            let mut change = std::pin::pin!(change);
+            let mut alarm = std::pin::pin!(self.vm.clock.sleep(limit.unwrap_or_default()));
+            // 先比较再看时间，时限为 0 也会看一眼。
+            let either = std::future::poll_fn(|cx| match change.as_mut().poll(cx) {
+                Poll::Ready(value) => Poll::Ready(Some(value)),
+                Poll::Pending if limit.is_some() => alarm.as_mut().poll(cx).map(|()| None),
+                Poll::Pending => Poll::Pending,
+            });
+            self.stop.until(either).await
+        };
+        match result {
+            None => Ok(1),
+            _ if self.interrupted() => Ok(1),
+            Some(None) => Ok(2),
+            Some(Some(value)) => copy_out(dst, &value?).map(|()| 0),
+        }
+    }
+
+    /// 阻塞写法。等待不能一直占着线程，否则线拆不出去，所以分段等。
+    fn field_block(
+        &mut self,
+        at: (usize, usize),
+        old: usize,
+        limit: Option<Duration>,
+        dst: usize,
+    ) -> Result<u64, String> {
+        const SLICE: Duration = Duration::from_millis(50);
+        let clock = self.vm.clock.clone();
+        let end = limit.map(|t| clock.instant() + t);
+        loop {
+            if self.stop.closing() {
+                return Ok(1);
+            }
+            let left = end.map(|t| t.saturating_duration_since(clock.instant()));
+            let last = clock.is_virtual() || left.is_some_and(|t| t <= SLICE);
+            let slice = if last { left } else { Some(SLICE) };
+            let status = clock.block_on(self.field_wait(at, old, slice, dst))?;
+            if status != 2 || last {
+                return Ok(status);
+            }
+        }
+    }
+
     fn field(&mut self, i: usize, j: usize, ptr: usize, write: bool) -> Result<(), String> {
         let (key, allowed) = self.vm.spec.fields.get(&(i, j)).ok_or("未知膜字段")?;
-        let field = {
-            let st = self.vm.st();
-            let p = &st.strands[&self.vm.id].plan;
-            p.fields
-                .iter()
-                .chain(&p.inputs)
-                .find(|f| f.name() == key)
-                .cloned()
-                .ok_or("膜字段未绑定")?
-        };
+        let field = self.bound_field(key)?;
         if !write {
             let mut bytes = field.try_read()?;
-            for &i in &self.vm.spec.bools[key] {
-                bytes[i] = u8::from(bytes[i] != 0)
-            }
+            normalize(&self.vm.spec.bools[key], &mut bytes);
             return copy_out(ptr, &bytes);
         }
         if !allowed {

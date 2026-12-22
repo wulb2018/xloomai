@@ -318,6 +318,14 @@ impl Inner {
             .map(|(id, _)| *id)
     }
 
+    /// 线 `id` 的依赖键现在由谁提供。膜的键只在本线内有效，和别的线提供的同名键无关。
+    fn resolve(&self, id: StrandId, key: &str) -> Option<StrandId> {
+        match self.strands[&id].plan.membrane(key) {
+            Some(port) => port.present(),
+            None => self.provider_of(key, id),
+        }
+    }
+
     /// 目标视图（定义 53）：退役或依赖不满足时为 None。
     fn target(&self, id: StrandId) -> Option<BTreeMap<String, StrandId>> {
         let f = &self.strands[&id];
@@ -325,9 +333,22 @@ impl Inner {
             return None;
         }
         let mut view = BTreeMap::new();
+        // 由 during 管理的可选端口不交给主织入体，避免它持有过期的裸指针。
+        let scoped = |key| f.plan.during.iter().any(|d| d.path.contains(key));
+        for port in &f.plan.membranes {
+            if port.optional && scoped(&port.key) {
+                continue;
+            }
+            match port.present() {
+                Some(p) => {
+                    view.insert(port.key.clone(), p);
+                }
+                None if port.optional => {}
+                None => return None,
+            }
+        }
         for n in &f.needs {
-            // 由 during 管理的可选端口不交给主织入体，避免它持有过期的裸指针。
-            if n.optional && f.plan.during.iter().any(|d| d.path.contains(&n.key)) {
+            if n.optional && scoped(&n.key) {
                 continue;
             }
             match self.provider_of(&n.key, id) {
@@ -599,6 +620,7 @@ impl Node<'_> {
             .iter()
             .map(|n| &n.key)
             .chain(self.plan.during.iter().flat_map(|d| &d.path))
+            .filter(|k| self.plan.membrane(k).is_none())
     }
 }
 
@@ -637,6 +659,13 @@ pub struct Runtime {
     parallelism: AtomicUsize,
 }
 
+struct Unpark(std::thread::Thread);
+impl std::task::Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark()
+    }
+}
+
 struct ActCtx {
     rt: *const Runtime,
     id: StrandId,
@@ -668,13 +697,14 @@ impl Runtime {
     ) -> Result<Runtime, String> {
         let shadow = ShadowDir::new()?;
         let live_region_bytes = Arc::new(AtomicUsize::new(0));
+        let wakeups = Arc::new(Wakeups::default());
         let inner = Arc::new_cyclic(|inner| {
             Mutex::new(Inner {
                 images: Arc::new(Images {
                     loader,
                     shadow,
                     clock: clock.clone(),
-                    membranes: Default::default(),
+                    membranes: membrane::Registry::new(wakeups.clone()),
                     testing,
                     live_region_bytes: live_region_bytes.clone(),
                     inner: inner.clone(),
@@ -691,7 +721,6 @@ impl Runtime {
         });
         let images = Locked::new(&inner).images.clone();
         let tools = Arc::new(ToolTable::default());
-        let wakeups = Arc::new(Wakeups::default());
         let runtime_no = wake::register(&wakeups);
         Ok(Runtime {
             gateway: Default::default(),
@@ -1113,7 +1142,18 @@ impl Runtime {
     pub fn settle(&self) {
         self.advance(true);
         self.swap_ready();
-        self.st().close_released(false);
+        {
+            let mut st = self.st();
+            st.close_released(false);
+            // 创建者已经离开的共享区，线停下以后才能关。
+            for msg in self.images.membranes.sweep(|id| st.relied(id)) {
+                st.events.push(Event::Log {
+                    id: 0,
+                    name: "x_runtime".into(),
+                    msg,
+                });
+            }
+        }
         self.prune_listeners();
     }
 
@@ -1291,6 +1331,19 @@ impl Runtime {
         f.table.clear();
         f.pending = false;
         f.token = wake::token(self.runtime_no, seq);
+        let view = f.committed.as_ref().unwrap();
+        if let Err(msg) = f
+            .plan
+            .membranes
+            .iter()
+            .filter(|m| view.contains_key(&m.key))
+            .try_for_each(membrane::Port::check)
+        {
+            drop(inner);
+            self.fail_host(id, msg);
+            self.fail_activation(id, ERR_UNAVAILABLE, None);
+            return;
+        }
         // 代理只发布键，不向调用方暴露本机函数指针或分配激活帧。
         if f.plan.native.as_ref().is_some_and(|m| m.proxy.is_some()) {
             f.table.insert(f.gives[0].key.clone(), std::ptr::null());
@@ -1509,6 +1562,7 @@ impl Runtime {
     pub fn run_until(&self, timeout: Duration, done: impl Fn(&Runtime) -> bool) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
+            let seen = self.wakeups.epoch();
             self.settle();
             if done(self) {
                 return true;
@@ -1523,7 +1577,46 @@ impl Runtime {
                     return false;
                 }
             } else {
-                self.wakeups.wait(deadline - now);
+                self.wakeups.wait(seen, deadline - now);
+            }
+        }
+    }
+
+    /// 等一次调用的结果。调用迟迟不结束时，这个线程顺便推进编排：
+    /// 调用可能正在等一件要由编排来做的事，例如依赖离开、换线，而宿主又在等它。
+    fn attend<T>(&self, job: x_execution::scheduler::Job<T>) -> T {
+        use std::future::Future;
+        /// 短的调用不去碰编排。
+        const PATIENCE: Duration = Duration::from_millis(20);
+        if self.clock.is_virtual() || x_execution::scheduler::on_worker() || self.orch.held() {
+            return self.clock.block_on(job);
+        }
+        let mut job = std::pin::pin!(job);
+        let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut poll = || {
+            let mut cx = std::task::Context::from_waker(&waker);
+            job.as_mut().poll(&mut cx)
+        };
+        let patient = Instant::now() + PATIENCE;
+        loop {
+            if let std::task::Poll::Ready(v) = poll() {
+                return v;
+            }
+            let left = patient.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::park_timeout(left);
+        }
+        let _helper = self.wakeups.help();
+        loop {
+            if let std::task::Poll::Ready(v) = poll() {
+                return v;
+            }
+            if self.wakeups.pending() {
+                self.settle();
+            } else {
+                std::thread::park();
             }
         }
     }
@@ -1536,6 +1629,25 @@ impl Runtime {
                 || !f.quiet.is_empty()
                 || f.wants_swap()
         })
+    }
+
+    /// 这根线是否在等别的程序创建共享区。
+    pub fn awaits_membrane(&self, id: StrandId) -> bool {
+        self.st().strands.get(&id).is_some_and(|f| {
+            f.state == State::Inactive
+                && !f.retired
+                && f.plan.membranes.iter().any(|m| m.missing().is_some())
+        })
+    }
+
+    /// 这根线缺少的必需依赖。
+    pub fn missing(&self, id: StrandId) -> Vec<String> {
+        let st = self.st();
+        if st.strands.contains_key(&id) {
+            st.missing(id)
+        } else {
+            vec![]
+        }
     }
 
     // ---------- 查询 ----------

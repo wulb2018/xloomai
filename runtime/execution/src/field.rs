@@ -1,5 +1,10 @@
 use crate::Effects;
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    future::poll_fn,
+    sync::{Arc, Mutex},
+    task::{Poll, Waker},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -11,6 +16,40 @@ pub enum Access {
 pub trait FieldStorage: Send + Sync {
     fn read(&self, dst: &mut [u8]) -> Result<(), String>;
     fn replace(&self, src: &[u8], expected: Option<&[u8]>) -> Result<Vec<u8>, String>;
+    /// 值可能变了的时候叫醒它们。不提供就不能等这个字段变化。
+    fn watchers(&self) -> Option<&Watchers> {
+        None
+    }
+}
+
+/// 正在等值变化的一方。先登记再读值：登记之前的写入由这次读看到，之后的会叫醒。
+#[derive(Clone, Default)]
+pub struct Watchers(Arc<Mutex<(u64, BTreeMap<u64, Waker>)>>);
+impl Watchers {
+    /// 叫醒所有人，由它们自己重新比较。
+    pub fn wake(&self) {
+        let all = std::mem::take(&mut self.0.lock().unwrap().1);
+        for w in all.into_values() {
+            w.wake()
+        }
+    }
+    fn enter(&self) -> Watching {
+        let mut s = self.0.lock().unwrap();
+        s.0 += 1;
+        Watching(self.clone(), s.0)
+    }
+}
+struct Watching(Watchers, u64);
+impl Watching {
+    fn arm(&self, w: &Waker) {
+        self.0 .0.lock().unwrap().1.insert(self.1, w.clone());
+    }
+}
+impl Drop for Watching {
+    fn drop(&mut self) {
+        let waker = self.0 .0.lock().unwrap().1.remove(&self.1);
+        drop(waker)
+    }
 }
 
 /// 一个固定宽度的宿主字段。所有使用方应共享同一个句柄，外部写入也在同一把锁下完成。
@@ -23,7 +62,7 @@ pub struct Field {
 }
 
 enum Storage {
-    Local(Vec<u8>),
+    Local(Vec<u8>, Watchers),
     External(Arc<dyn FieldStorage>),
 }
 
@@ -42,7 +81,12 @@ struct Layer {
 impl Field {
     pub fn new(name: impl Into<Arc<str>>, access: Access, value: impl Into<Vec<u8>>) -> Self {
         let value = value.into();
-        Self::with_storage(name.into(), access, value.len(), Storage::Local(value))
+        Self::with_storage(
+            name.into(),
+            access,
+            value.len(),
+            Storage::Local(value, Default::default()),
+        )
     }
 
     fn with_storage(name: Arc<str>, access: Access, width: usize, storage: Storage) -> Self {
@@ -91,7 +135,7 @@ impl Field {
     pub fn try_read(&self) -> Result<Vec<u8>, String> {
         let s = self.state.lock().unwrap();
         match &s.storage {
-            Storage::Local(value) => Ok(value.clone()),
+            Storage::Local(value, _) => Ok(value.clone()),
             Storage::External(storage) => {
                 let mut dst = vec![0; self.width];
                 storage.read(&mut dst)?;
@@ -107,9 +151,35 @@ impl Field {
             Storage::External(storage) => {
                 storage.replace(bytes, None)?;
             }
-            Storage::Local(value) => value.copy_from_slice(bytes),
+            Storage::Local(value, watchers) => {
+                value.copy_from_slice(bytes);
+                watchers.wake()
+            }
         }
         Ok(())
+    }
+
+    /// 等到值和 `old` 不同，返回新值。`normal` 在比较之前整理读到的字节。
+    /// 返回的就是用来比较的那一次读。
+    pub async fn changed(&self, old: &[u8], normal: impl Fn(&mut [u8])) -> Result<Vec<u8>, String> {
+        let watchers = match &self.state.lock().unwrap().storage {
+            Storage::Local(_, w) => Some(w.clone()),
+            Storage::External(storage) => storage.watchers().cloned(),
+        };
+        let watching = watchers
+            .ok_or_else(|| format!("字段 {} 不能等待变化", self.name))?
+            .enter();
+        poll_fn(|cx| {
+            watching.arm(cx.waker());
+            let mut now = self.try_read()?;
+            normal(&mut now);
+            if now == old {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(now))
+            }
+        })
+        .await
     }
 
     fn check_size(&self, bytes: &[u8]) -> Result<(), String> {
@@ -132,7 +202,11 @@ impl Field {
         s.next = id.checked_add(1).ok_or("字段写入序号耗尽")?;
         let before = match &mut s.storage {
             Storage::External(storage) => storage.replace(bytes, None)?,
-            Storage::Local(value) => std::mem::replace(value, bytes.to_vec()),
+            Storage::Local(value, watchers) => {
+                let before = std::mem::replace(value, bytes.to_vec());
+                watchers.wake();
+                before
+            }
         };
         s.layers.push(Layer {
             id,
@@ -169,11 +243,12 @@ impl Field {
             Storage::External(storage) => storage
                 .replace(&layer.before, Some(&layer.written))
                 .is_ok_and(|prev| prev == layer.written),
-            Storage::Local(value) if *value == layer.written => {
+            Storage::Local(value, watchers) if *value == layer.written => {
                 *value = layer.before;
+                watchers.wake();
                 true
             }
-            Storage::Local(_) => false,
+            Storage::Local(..) => false,
         };
         if !restored {
             // 外部已接管。旧层此后即使恰好与当前值相等，也不能再覆盖。

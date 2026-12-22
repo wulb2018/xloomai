@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::membrane::Declaration;
+use crate::runtime::membrane::{Declaration, Port};
 use std::task::Poll;
 
 /// 从镜像复制出的说明，不暴露卸载后可能失效的入口地址。
@@ -31,7 +31,6 @@ pub(crate) struct Metadata {
     pub(crate) info: ImageInfo,
     pub(super) test: Option<testing::Program>,
     pub(super) keeps: Vec<keep::Field>,
-    empty_sources: Vec<x_membrane::Segment>,
     pub(super) functions: HashMap<usize, (u32, usize, usize)>,
     pub(super) needs: Vec<String>,
     pub(super) bools: HashMap<String, Vec<usize>>,
@@ -130,6 +129,7 @@ impl Images {
         let mut p = (*plan).clone();
         let mut interfaces = h.needs.iter();
         let mut membranes = HashSet::new();
+        let mut optional = HashSet::new();
         let mut paths = HashSet::new();
         let mut features = false;
         let mut types = None;
@@ -241,6 +241,9 @@ impl Images {
                     }
                     if r.flags & 2 != 0 {
                         membranes.insert(key.clone());
+                        if r.flags & 1 != 0 {
+                            optional.insert(key.clone());
+                        }
                     } else {
                         let n = interfaces.next().ok_or("v5 多余的接口依赖")?;
                         if n.key != key
@@ -341,7 +344,7 @@ impl Images {
                     if r.entry == 0
                         || r.a < 4
                         || !paths.insert(key.clone())
-                        || path.iter().any(|k| !h.needs.iter().any(|n| n.key == *k))
+                        || path.iter().any(|k| !m.needs.iter().any(|n| n == k))
                     {
                         return Err("during 路径或入口无效".into());
                     }
@@ -419,20 +422,43 @@ impl Images {
             let pc = tests.get(run.number).ok_or("测试序号越界")?.1;
             m.test = Some(testing::Program { unit, run, pc });
         }
-        // 空膜也要求来源存在。普通膜由绑定字段持有映射。
-        for (port, source) in &m.info.sources {
-            if !m
+        for (key, source) in &m.info.sources {
+            let (bound, given): (Vec<_>, Vec<_>) = m
                 .info
                 .fields
                 .keys()
-                .any(|k| k.split_once('.').is_some_and(|(p, _)| p == port))
-            {
-                if self.clock.is_virtual() {
-                    return Err(format!("offline：拒绝打开真实共享区 {source}").into());
-                }
-                let segment = x_membrane::Segment::open(source, false).map_err(Reject::Assembly)?;
-                m.empty_sources.push(segment);
+                .filter(|k| k.split_once('.').is_some_and(|(p, _)| p == key))
+                .map(|k| (k, p.shared.get(k)))
+                .partition(|(_, b)| b.is_some());
+            if let (Some((shared, _)), Some((own, _))) = (bound.first(), given.first()) {
+                return Err(Reject::Assembly(format!(
+                    "膜 {key} 的 {own} 由宿主提供，{shared} 却没有。要么都提供，要么都用共享区"
+                )));
             }
+            // 空膜也有来去。字段都由宿主直接提供的膜不打开共享区。
+            let source = if let Some((_, Some(b))) = bound.first() {
+                Some(b.source().clone())
+            } else if !given.is_empty() {
+                None
+            } else if self.clock.is_virtual() {
+                return Err(format!("offline：拒绝打开真实共享区 {source}").into());
+            } else {
+                Some(self.membranes.source(source).map_err(Reject::Assembly)?)
+            };
+            let port = Port {
+                key: key.clone(),
+                optional: optional.contains(key),
+                source,
+                fields: bound
+                    .into_iter()
+                    .filter_map(|(name, b)| Some((name.clone(), b?.range())))
+                    .collect(),
+            };
+            // 已经在的话现在就查，不合适的镜像不用先换下旧版本才知道。
+            if port.present().is_some() {
+                port.check().map_err(Reject::Assembly)?;
+            }
+            p.membranes.push(port);
         }
         if version == v6::VERSION {
             if !features {

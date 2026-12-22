@@ -10,7 +10,7 @@ pub use effects::{Branch, Deferred, Effects, GroupError};
 mod budget;
 pub use budget::{Budget, OverBudget};
 mod field;
-pub use field::{Access, Field, FieldStorage};
+pub use field::{Access, Field, FieldStorage, Watchers};
 mod generations;
 pub use generations::{Generations, Reader};
 mod owner;

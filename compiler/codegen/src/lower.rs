@@ -487,7 +487,8 @@ impl Body<'_, '_> {
             Host::Call { target, .. }
             | Host::Act { target, .. }
             | Host::FieldRead { target, .. }
-            | Host::FieldWrite { target, .. } => {
+            | Host::FieldWrite { target, .. }
+            | Host::FieldWait { target, .. } => {
                 let n = self
                     .unit
                     .need_index(&target.key)

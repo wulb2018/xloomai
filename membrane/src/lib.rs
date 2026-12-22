@@ -10,7 +10,7 @@ use std::{
     io,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
-        Mutex,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -18,6 +18,8 @@ use std::{
 const MAGIC: [u8; 8] = *b"XMEM0002";
 /// 通知可能丢在“写完、还没通知就崩溃”的写入方手里，所以睡着的等待每秒重新比较一次。
 const RECHECK: Duration = Duration::from_secs(1);
+/// 重新创建时，等别的程序放开上一个创建者留下的共享区。它们最多一秒发现创建者已经不在。
+const RELEASE: Duration = Duration::from_secs(3);
 
 /// 共享区的说明，与数据分开映射。`magic` 最后写，读到它就说明其余内容已经齐全。
 #[repr(C)]
@@ -58,6 +60,11 @@ impl Header {
             n => Ok(n as usize),
         }
     }
+    /// 创建者已经关闭，或者它的进程已经结束。
+    fn abandoned(&self) -> bool {
+        self.closed.load(SeqCst) != 0
+            || !os::process_alive(self.owner.load(SeqCst), self.born.load(SeqCst))
+    }
 }
 
 /// 本进程持有的视图。一个 Segment 的多线程访问还要串行化，
@@ -88,23 +95,68 @@ impl Segment {
         if size == 0 || size > isize::MAX as usize {
             return Err("共享区容量无效".into());
         }
-        Self::connect(name, Some(size), true)
+        let name = canonical_name(name)?;
+        let end = Instant::now() + RELEASE;
+        loop {
+            match os::View::create(&name, size) {
+                Ok(view) => return Ok(Self::new(view, size, true)),
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        && Instant::now() < end
+                        && os::View::leftover(&name) =>
+                {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => return Err(format!("共享区 {name} 创建失败，{e}")),
+            }
+        }
     }
     /// 只打开已经存在的共享区，不创建或调整容量。
     pub fn open(name: &str, writable: bool) -> Result<Self, String> {
-        Self::connect(name, None, writable)
-    }
-    fn connect(name: &str, size: Option<usize>, writable: bool) -> Result<Self, String> {
         let name = canonical_name(name)?;
-        let (view, size) = os::View::connect(&name, size, writable)
+        let (view, size) = os::View::open(&name, writable, false)
             .map_err(|e| format!("共享区 {name} 打开失败，{e}"))?;
-        Ok(Self {
+        Ok(Self::new(view, size, writable))
+    }
+    /// 创建者还在时才打开。`None` 表示还没有创建，或者创建者已经离开。
+    pub fn open_live(name: &str, writable: bool) -> Result<Option<Self>, String> {
+        let name = canonical_name(name)?;
+        match os::View::open(&name, writable, true) {
+            Ok((view, size)) => Ok(Some(Self::new(view, size, writable))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("共享区 {name} 打开失败，{e}")),
+        }
+    }
+    fn new(view: os::View, size: usize, writable: bool) -> Self {
+        Self {
             gate: Mutex::new(()),
             view,
             stopped: AtomicBool::new(false),
             size,
             writable,
+        }
+    }
+    /// 创建者已经关闭，或者它的进程已经结束。要查进程，不适合频繁调用。
+    pub fn abandoned(&self) -> bool {
+        self.view.header().abandoned()
+    }
+    /// 创建者正常关闭过。只读一个标志。
+    pub fn closed(&self) -> bool {
+        self.view.header().closed.load(SeqCst) != 0
+    }
+    /// 看着整块共享区，不管变的是哪个字段。
+    pub fn watch(self: &Arc<Self>) -> Result<Watch, String> {
+        let listener = self
+            .locked(|| (self.view.listen(), None))?
+            .map_err(|e| format!("共享区等待失败，{e}"))?;
+        Ok(Watch {
+            segment: self.clone(),
+            listener,
         })
+    }
+    /// 到目前为止的变更次数，会回绕，只用来比较是否相同。
+    pub fn changes(&self) -> u32 {
+        self.view.changes()
     }
     pub fn size(&self) -> usize {
         self.size
@@ -231,6 +283,24 @@ impl Segment {
     pub fn cancel_waits(&self) {
         self.stopped.store(true, SeqCst);
         self.view.interrupt();
+    }
+}
+
+/// 一次登记，反复等。登记之后的变化不会漏掉。
+pub struct Watch {
+    segment: Arc<Segment>,
+    listener: os::Listener,
+}
+impl Watch {
+    /// 等变更次数不再是 `seen`、句柄取消等待或者超时。返回后由调用方重新比较。
+    pub fn wait(&self, seen: u32, limit: Duration) -> Result<(), String> {
+        let s = &self.segment;
+        if s.stopped.load(SeqCst) || s.view.changes() != seen {
+            return Ok(());
+        }
+        s.view
+            .sleep(&self.listener, seen, limit)
+            .map_err(|e| format!("共享区等待失败，{e}"))
     }
 }
 

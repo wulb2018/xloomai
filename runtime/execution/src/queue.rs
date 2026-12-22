@@ -312,6 +312,9 @@ pub struct Activation {
     id: u64,
 }
 impl Activation {
+    pub fn queue(&self) -> &Arc<CallQueue> {
+        &self.queue
+    }
     pub fn closing(&self, w: &Waker) -> bool {
         let mut s = self.queue.state.lock().unwrap();
         if s.phase != Phase::Open {

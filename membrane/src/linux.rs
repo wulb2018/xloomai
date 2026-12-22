@@ -40,20 +40,28 @@ const FUTEX_WAKE: i32 = 1;
 /// 说明从它的整数倍开始。取各种页大小里最大的 64 KiB，换机器不用改格式。
 const UNIT: u64 = 0x10000;
 
-/// 本进程的启动时刻，从开机算起的时钟滴答。
-pub fn process_born() -> u64 {
+/// 进程的状态字母和启动时刻，后者是从开机算起的时钟滴答。
+fn stat(pid: impl std::fmt::Display) -> io::Result<Option<(u8, u64)>> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
     // 第二项是带括号的程序名，里面可能有空格，所以从最后一个括号后面数。
-    std::fs::read_to_string("/proc/self/stat")
-        .ok()
-        .and_then(|s| {
-            s.rsplit_once(')')?
-                .1
-                .split_whitespace()
-                .nth(19)?
-                .parse()
-                .ok()
-        })
-        .unwrap_or(0)
+    Ok(s.rsplit_once(')').and_then(|(_, rest)| {
+        let mut items = rest.split_whitespace();
+        let state = *items.next()?.as_bytes().first()?;
+        Some((state, items.nth(18)?.parse().ok()?))
+    }))
+}
+pub fn process_born() -> u64 {
+    stat("self").ok().flatten().map_or(0, |(_, born)| born)
+}
+/// 进程号会被系统重用，所以还要核对启动时刻。查不出来时当作还在。
+/// 已经结束、父进程还没回收的进程不算在。
+pub fn process_alive(pid: u32, born: u64) -> bool {
+    match stat(pid) {
+        Ok(Some((state, start))) => !matches!(state, b'Z' | b'X') && (born == 0 || start == born),
+        Ok(None) => true,
+        // 读到一半时进程结束，内核返回 ESRCH。
+        Err(e) => e.kind() != io::ErrorKind::NotFound && e.raw_os_error() != Some(3),
+    }
 }
 
 pub struct Guard<'a>(&'a File);
@@ -131,27 +139,55 @@ fn open(path: &str, new: bool) -> io::Result<File> {
         .custom_flags(0o400000) // O_NOFOLLOW
         .open(path)
 }
+fn path(name: &str) -> String {
+    let name = name.strip_prefix("Local\\").unwrap();
+    format!("/dev/shm/xmem2.{}.{name}", unsafe { geteuid() })
+}
+/// 打开已经公开的文件，返回说明和容量。
+fn published(path: &str) -> io::Result<(File, Mapping, usize)> {
+    let file = open(path, false)?;
+    let stat = file.metadata()?;
+    let len = stat.len();
+    if !stat.is_file() || stat.uid() != unsafe { geteuid() } || len < 2 * UNIT || len % UNIT != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let meta = Mapping::new(&file, len - UNIT, size_of::<Header>(), true)?;
+    let n = unsafe { Header::capacity(meta.p.cast())? };
+    if n as u64 > len - UNIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((file, meta, n))
+}
 impl View {
-    pub fn connect(name: &str, size: Option<usize>, write: bool) -> io::Result<(Self, usize)> {
-        let uid = unsafe { geteuid() };
-        let path = format!(
-            "/dev/shm/xmem2.{uid}.{}",
-            name.strip_prefix("Local\\").unwrap()
-        );
-        let Some(n) = size else {
-            let file = open(&path, false)?;
-            let stat = file.metadata()?;
-            let len = stat.len();
-            if !stat.is_file() || stat.uid() != uid || len < 2 * UNIT || len % UNIT != 0 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let meta = Mapping::new(&file, len - UNIT, size_of::<Header>(), true)?;
-            let n = unsafe { Header::capacity(meta.p.cast())? };
-            if n as u64 > len - UNIT {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            return Self::map(file, meta, n, write);
+    /// `live` 要求创建者还在，否则当作不存在。
+    pub fn open(name: &str, write: bool, live: bool) -> io::Result<(Self, usize)> {
+        let (file, meta, n) = published(&path(name))?;
+        if live && unsafe { (*meta.p.cast::<Header>()).abandoned() } {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok((Self::map(file, meta, n, write)?, n))
+    }
+    /// 创建者崩溃时来不及取消名字，由下一个创建者清掉。返回是否值得再创建一次。
+    pub fn leftover(name: &str) -> bool {
+        let path = path(name);
+        let (file, meta, _) = match published(&path) {
+            Ok(v) => v,
+            Err(e) => return e.kind() == io::ErrorKind::NotFound,
         };
+        if !unsafe { (*meta.p.cast::<Header>()).abandoned() } || file.lock().is_err() {
+            return false;
+        }
+        let _guard = Guard(&file);
+        // 锁住以后再核对名字，免得删掉别人刚刚重新创建的那一份。
+        let same = file.metadata().and_then(|a| {
+            let b = std::fs::symlink_metadata(&path)?;
+            Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+        });
+        !matches!(same, Ok(true)) || std::fs::remove_file(&path).is_ok()
+    }
+    pub fn create(name: &str, n: usize) -> io::Result<Self> {
+        let uid = unsafe { geteuid() };
+        let path = path(name);
         // 先写好没有公开名字的文件，再一次挂上名字，别人不会打开到写了一半的共享区。
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let draft = format!(
@@ -168,30 +204,27 @@ impl View {
             file.set_len(end + UNIT)?;
             let meta = Mapping::new(&file, end, size_of::<Header>(), true)?;
             unsafe { Header::init(meta.p.cast(), n) }
-            let made = Self::map(file, meta, n, write)?;
+            let made = Self::map(file, meta, n, true)?;
             std::fs::hard_link(&draft, &path)?;
             Ok(made)
         })();
         let _ = std::fs::remove_file(&draft);
-        made.map(|(mut view, n)| {
+        made.map(|mut view| {
             view.owner = Some(path);
-            (view, n)
+            view
         })
     }
-    fn map(file: File, meta: Mapping, n: usize, write: bool) -> io::Result<(Self, usize)> {
+    fn map(file: File, meta: Mapping, n: usize, write: bool) -> io::Result<Self> {
         let data = Mapping::new(&file, 0, n, write)?;
-        Ok((
-            Self {
-                ptr: data.p.cast(),
-                _data: data,
-                meta,
-                file,
-                owner: None,
-            },
-            n,
-        ))
+        Ok(Self {
+            ptr: data.p.cast(),
+            _data: data,
+            meta,
+            file,
+            owner: None,
+        })
     }
-    fn header(&self) -> &Header {
+    pub fn header(&self) -> &Header {
         unsafe { &*self.meta.p.cast() }
     }
     pub fn lock(&self) -> io::Result<Guard<'_>> {
@@ -241,9 +274,10 @@ impl View {
 impl Drop for View {
     fn drop(&mut self) {
         if let Some(path) = &self.owner {
+            // 先取消名字。标记关闭以后别人就可能重新创建，再删会删掉新的那一份。
+            let _ = std::fs::remove_file(path);
             self.header().closed.store(1, SeqCst);
             self.change().fire();
-            let _ = std::fs::remove_file(path);
         }
     }
 }
