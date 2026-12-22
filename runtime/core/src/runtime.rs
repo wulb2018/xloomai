@@ -940,8 +940,13 @@ impl Runtime {
     /// 退役（O-Retire），随后推进到静止态；退役线拆出后被移除，镜像解除映射。
     pub fn unweave(&self, id: StrandId) {
         let _orch = self.orch.lock();
-        if let Some(f) = self.st().strands.get_mut(&id) {
-            f.retired = true;
+        {
+            let mut st = self.st();
+            if let Some(f) = st.strands.get_mut(&id) {
+                f.retired = true;
+                let (name, needs) = (f.name.clone(), f.needs.clone());
+                st.forget_early(&name, &needs);
+            }
         }
         self.settle();
     }
@@ -1253,6 +1258,9 @@ impl Runtime {
                 let t = inner.txns.remove(i);
                 let origin = t.origin.clone();
                 let old = t.fallbacks.keys().next().copied();
+                for old in t.fallbacks.values() {
+                    inner.forget_early(&old.header.name, &old.header.needs);
+                }
                 let members = inner.close_old(t);
                 for id in &members {
                     inner.strands.get_mut(id).unwrap().lasting = true;

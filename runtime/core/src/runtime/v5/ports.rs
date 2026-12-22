@@ -213,7 +213,7 @@ impl Call<'_> {
             return self.project(site, member, args, ret, act).await;
         }
         if let Some(site) = self.allowed(port) {
-            return self.folder(site, port, member, args, ret, act).await;
+            return self.use_allowed(site, port, member, args, ret, act).await;
         }
         if let Some(remote) = self.remote_target(port) {
             if act {

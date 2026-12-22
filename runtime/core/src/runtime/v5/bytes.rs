@@ -23,6 +23,10 @@ impl<'a> Input<'a> {
     pub fn string(&mut self) -> Option<String> {
         String::from_utf8(self.bytes()?).ok()
     }
+    /// 一项一项都是字符串的列表。
+    pub fn strings(&mut self) -> Option<Vec<String>> {
+        (0..self.count()?).map(|_| self.string()).collect()
+    }
     pub fn option(&mut self) -> Option<Option<String>> {
         match self.take(1)? {
             [0] => Some(None),

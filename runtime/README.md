@@ -336,6 +336,7 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 | `{"id":3,"op":"approve","draft":1}`、`"discard"` | `null` |
 | `{"id":4,"op":"replace","images":["路径",…]}` | `null`。按线的全名对应，要么都换要么都不换；原来没有的线就织入，没写到的线不动 |
 | `{"id":5,"op":"allow","strand":…,"key":…,"folder":"文件夹","write":true}` | `null`。把文件夹放行给这个依赖，没写 `write` 就只能读，见“T5 放行文件夹” |
+| `{"id":5,"op":"allow","strand":…,"key":…,"program":"程序"}` | `null`。放行一个程序，见“T5 放行程序”。两种都可以加 `"early":true`，见“提前放行” |
 | `{"id":6,"op":"disallow","strand":…,"key":…}` | `null`。收回，没有放行过也算做成 |
 | `{"id":5,"op":"answer","request":1,"allow":true}` | `null`。答复下面的 `approval` |
 | `{"id":6,"op":"stop"}` | `null`。拆出全部的线以后才回答，随后退出。关闭标准输入也一样 |
@@ -406,7 +407,7 @@ xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.c
 ```
 
 - **启动时放行**用 `--allow-read`、`--allow-write`。文件夹不存在时 `xhost` 不启动。线或者依赖的名字写错了照常启动，但是会说“放行的文件夹没有用上”（`--control` 时是 `fault` 事件），因为线换过版本以后可能不再要这个依赖。
-- **运行中放行和收回**用控制命令 `allow`、`disallow`，嵌入式宿主用 `Runtime::allow_folder`、`Runtime::disallow`。`allow` 等线激活好、`during` 进完才回答，最多等 `--wait-ms`。
+- **运行中放行和收回**用控制命令 `allow`、`disallow`，嵌入式宿主用 `Runtime::allow`、`Runtime::disallow`。`allow` 等线激活好、`during` 进完才回答，最多等 `--wait-ms`。
 - **收回时**正在做的调用取消，效应照常撤销，撤销时还能用这个文件夹。`disallow` 回答以后不会再碰它。用着它的线停不下来时（例如死循环），等到 `--wait-ms` 就强行收回。
 - 正在读时取消，马上放弃；正在写时取消，写完再停，写好的照常撤销。
 - 一个文件夹最多同时做 8 件事，别的排队。读写在单独的线程上，不占执行 X 代码的线程。
@@ -434,6 +435,35 @@ xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.c
 | 磁盘上的名字不能写成这里的路径（以空格结尾等）、带“隐藏”和“系统”两个属性 | `list` 不列出 |
 | 放行以后文件夹被删掉、搬走或者换成了链接 | `failed`，写明是哪个文件夹 |
 | `read` 的 `start`、`len` 是负数 | 断线，原因里写明是哪个依赖 |
+
+### 提前放行
+
+新版本多了一个必需的 `Folder`、`Program` 依赖时，不先放行就换不上，可是旧版本又没有这个依赖。这时 `allow` 加 `"early":true`：先记下，换成有这个依赖的版本时生效。
+
+- 只放宽“现在没有这根线、没有这个依赖”这一条。文件夹、程序不存在，或者依赖已经有了但是类型不对，照样报错。依赖已经有时马上生效，和不写一样。
+- 换线失败、退回旧版本，记下的都还在。`disallow`，或者拆出这根线并且没有新版本替它，就删掉。
+- 新版本里这个依赖是别的类型时，算没有放行：必需的换不上，`optional` 的缺着，多一个 `fault` 事件。
+
+## T5 放行程序
+
+线写 `need git: process.Program@1`，用户放行一个程序，线就能运行它。规定见 [`spec/fs.md`](../spec/fs.md) 第 5 节。
+
+```powershell
+xhost --allow-program tool.Tool.git="C:\Program Files\Git\cmd\git.exe" tool.Tool.xs --control
+```
+
+启动参数、`allow`、`disallow`、换版本时的规则和放行文件夹相同。
+
+- **放行的是哪个程序。** 要写完整路径，不在 `PATH` 里找。Windows 上只收 `.exe`、`.com`；`.bat`、`.cmd` 不收，因为系统会把参数当成命令再解释一遍。Linux 上要有运行的权限，脚本也可以。路径是链接时照原样启动，不换成它指向的位置。
+- **别把放程序的文件夹放行写**，否则线能换掉这个程序。
+- **参数**原样交给程序。太长（Windows 上合起来约 3 万字）是 `failed`。
+- **在哪里运行。** `folder` 要写成 `photos.place()` 那样的完整路径，并且在放行给这根线的某个文件夹里（只读的也行），否则是 `denied`。没写时新建一个空的临时文件夹，结束后连里面的东西一起删掉。
+- **结束得干净。** 主程序结束时，它留在后台的程序也一起结束，然后才返回。到时限、调用被取消、收回放行、拆出线、宿主自己被强行结束时，都是整串结束。Linux 上自己另开会话的程序（`setsid`，常见于后台服务）不在内，会继续运行。
+- **时限**从启动时算起，是 0 或者负数时不启动，直接返回 `timeout`；超过一小时按一小时。
+- **输出**边运行边收，满 16 MiB 以后的丢掉，程序不会因此停住。
+- **环境变量**照宿主的给（代理设置也在里面），名字里有 `KEY`、`TOKEN`、`SECRET`、`PASSWORD`、`PASSWD` 的去掉，不分大小写。标准输入没有内容时是空的，不会等键盘。
+- **退出码。** Linux 上被信号结束的是 128 加信号编号。
+- 一次放行最多同时运行 8 个，别的排队，排队的时间不算在时限里。每次运行用自己的线程，不占执行 X 代码的线程。
 
 ## I2 录音
 

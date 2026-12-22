@@ -1,17 +1,16 @@
 //! 启动 `x` 检查、测试、编译（project.md 第 4、5 节）。
 use super::*;
-use crate::os;
+use crate::child::Stop;
 use serde_json::{Map, Value};
 use std::{
     collections::VecDeque,
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, ErrorKind, Read},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError},
-        Mutex,
     },
     thread,
     time::Instant,
@@ -24,54 +23,6 @@ const MAX_FAILURES: usize = 100;
 const MAX_TEXT: usize = 64 << 10;
 /// `x` 运行时需要的环境变量，别的都不给：测试运行的是模型写的代码。`x` 用 PATH 找 git。
 const KEPT: [&str; 2] = ["PATH", "SYSTEMROOT"];
-
-/// 取消和超时都落到这里：结束 `x` 和它启动的全部进程。
-#[derive(Default)]
-pub(crate) struct Stop(Mutex<State>);
-#[derive(Default)]
-struct State {
-    stopped: bool,
-    tree: Option<os::Tree>,
-}
-impl Stop {
-    pub(crate) fn now(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.stopped = true;
-        if let Some(tree) = &state.tree {
-            tree.kill();
-        }
-    }
-    /// 已经取消时不启动，返回空。
-    fn start(&self, cmd: &mut Command) -> io::Result<Option<Child>> {
-        let mut state = self.0.lock().unwrap();
-        if state.stopped {
-            return Ok(None);
-        }
-        os::Tree::prepare(cmd);
-        let mut child = cmd.spawn()?;
-        match os::Tree::adopt(&child) {
-            Ok(tree) => state.tree = Some(tree),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e);
-            }
-        }
-        Ok(Some(child))
-    }
-    /// 结束了没有。结束时把它留下的子进程也收拾掉。
-    fn settle(&self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
-        let mut state = self.0.lock().unwrap();
-        let Some(tree) = &state.tree else {
-            return child.try_wait();
-        };
-        let status = tree.settle(child)?;
-        if status.is_some() {
-            state.tree = None;
-        }
-        Ok(status)
-    }
-}
 
 /// `x` 的输出变成的结果。
 #[derive(Default)]
@@ -313,7 +264,7 @@ impl Opened {
             }
             return Err(Failure::Timeout);
         };
-        if stop.0.lock().unwrap().stopped {
+        if stop.stopped() {
             return Err(cancelled());
         }
         if let Some(why) = report.broken {

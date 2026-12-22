@@ -1,0 +1,27 @@
+xir 0.2
+unit "std.process" library
+
+type "std.process.Call" record size 56 align 8 {
+    args: "List[String]" @0
+    folder: "Option[String]" @8
+    input: "Bytes" @32
+    limit: "Duration" @48
+}
+
+type "std.process.Output" record size 48 align 8 {
+    code: "I32" @0
+    out: "Bytes" @8
+    err: "Bytes" @24
+    is_cut: "Bool" @40
+}
+
+type "std.process.ProcessErr" choice size 24 align 8 {
+    denied(reason: "String" @8)
+    timeout
+    failed(reason: "String" @8)
+}
+
+iface "std.process.Program" @1 {
+    fn place() -> "String"
+    fn run(call: "std.process.Call") -> "Result[std.process.Output, std.process.ProcessErr]" uses fire
+}

@@ -9,7 +9,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use x_agent::{Draft, Notice, Resident, Response, Tools};
-use x_runtime::{Approval, Event, Health, Runtime, StrandId};
+use x_runtime::{Allow, Approval, Event, Health, Runtime, StrandId};
 
 /// 主线程隔多久看一次事件和要不要停。
 const TICK: Duration = Duration::from_millis(50);
@@ -131,6 +131,13 @@ impl Request {
             .ok_or_else(|| format!("{} 缺少 {name}", self.op))?;
         serde_json::from_str(raw.get()).map_err(|_| format!("{} 的 {name} 应当是{what}", self.op))
     }
+    /// 不写就是 false。
+    fn flag(&mut self, name: &str) -> Result<bool, String> {
+        match self.fields.contains_key(name) {
+            true => self.take(name, " true 或 false"),
+            false => Ok(false),
+        }
+    }
     /// 取完要用的字段以后调用，写错名字的字段不能悄悄忽略。
     fn done(&self) -> Result<(), String> {
         match self.fields.keys().next() {
@@ -239,18 +246,23 @@ impl<'r> Host<'r> {
             }
             "allow" => {
                 let (strand, key) = self.dependency(req)?;
-                let folder: PathBuf = req.take("folder", "文件夹的路径")?;
-                let write = match req.fields.contains_key("write") {
-                    true => req.take("write", " true 或 false")?,
-                    false => false,
+                let allow = if req.fields.contains_key("program") {
+                    Allow::Program(req.take("program", "程序的路径")?)
+                } else {
+                    if !req.fields.contains_key("folder") {
+                        return Err("allow 要有 folder 或者 program".into());
+                    }
+                    Allow::Folder {
+                        dir: req.take("folder", "文件夹的路径")?,
+                        can_write: req.flag("write")?,
+                    }
                 };
+                let early = req.flag("early")?;
                 req.done()?;
-                let id = self.id(&strand).ok_or_else(|| no_strand(&strand))?;
                 let _turn = self.replacing.lock().unwrap();
-                self.settle(id);
-                self.rt
-                    .allow_folder(&strand, &key, &folder, write, self.wait)?;
-                self.settle(id);
+                self.settle(&strand);
+                self.rt.allow(&strand, &key, allow, early, self.wait)?;
+                self.settle(&strand);
                 Ok(ok(&Value::Null))
             }
             "disallow" => {
@@ -258,9 +270,7 @@ impl<'r> Host<'r> {
                 req.done()?;
                 let _turn = self.replacing.lock().unwrap();
                 self.rt.disallow(&strand, &key, self.wait)?;
-                if let Some(id) = self.id(&strand) {
-                    self.settle(id);
-                }
+                self.settle(&strand);
                 Ok(ok(&Value::Null))
             }
             op => Err(format!("没有 {op} 这个命令")),
@@ -271,16 +281,18 @@ impl<'r> Host<'r> {
         Ok((req.take("strand", "线的全名")?, req.take("key", "依赖名")?))
     }
     /// 依赖来去以后等线安定下来。它一直忙着也不算错。
-    fn settle(&self, id: StrandId) {
-        self.rt
-            .run_until(self.wait, |rt| self.console.stopping() || rt.settled(id));
+    fn settle(&self, strand: &str) {
+        if let Some(id) = self.id(strand) {
+            let done = |rt: &Runtime| self.console.stopping() || rt.settled(id);
+            self.rt.run_until(self.wait, done);
+        }
     }
     fn id(&self, strand: &str) -> Option<StrandId> {
         self.names.lock().unwrap().get(strand).copied()
     }
     /// 等线能用，返回现在的编号。它正在激活或者换版本时等一会儿，确定起不来就马上说明原因。
     fn ready(&self, strand: &str) -> Result<StrandId, String> {
-        let id = self.id(strand).ok_or_else(|| no_strand(strand))?;
+        let id = self.id(strand).ok_or_else(|| format!("没有线 {strand}"))?;
         let settled =
             |rt: &Runtime| self.console.stopping() || !matches!(rt.health(id), Some(Health::Busy));
         let end = Instant::now() + self.wait;
@@ -430,10 +442,6 @@ impl<'r> Host<'r> {
     }
 }
 
-fn no_strand(name: &str) -> String {
-    format!("没有线 {name}")
-}
-
 /// 日志写到标准错误。正常的织入和拆出不写，免得淹没应用自己的日志。
 fn log(event: &Event) {
     let line = match event {
@@ -507,9 +515,6 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
         rt.unweave_all();
         return Err(e);
     }
-    for (strand, why) in rt.unused_folders() {
-        console.fault(Some(&strand), &why);
-    }
     let mut known = BTreeMap::new();
     let (done, unfinished) = mpsc::channel::<()>();
     let started = thread::scope(|scope| {
@@ -550,10 +555,19 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
         rt.run_until(host.wait, |_| console.stopping() || host.settled());
         let mut seen = 0;
         let mut first = true;
+        let mut unused = vec![];
         while commands.is_ok() && !console.stopping() {
             let changed = host.report_events() || seen != host.replaced.load(SeqCst);
             seen = host.replaced.load(SeqCst);
             host.report_health(&mut known);
+            // 刚启动时名字写错了也说，以后只说类型对不上的，别的可能是提前记下的。
+            if changed || first {
+                let now = rt.unused_allowed(first);
+                for (strand, why) in now.iter().filter(|u| !unused.contains(*u)) {
+                    console.fault(Some(strand), why);
+                }
+                unused = now;
+            }
             if let (true, Some(overrides)) = (changed || first, &options.serve) {
                 host.listen(overrides);
             }
