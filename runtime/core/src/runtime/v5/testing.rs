@@ -238,7 +238,8 @@ impl Program {
             .get(index as usize)
             .ok_or_else(|| "测试目标越界".into())
     }
-    fn weave(&self, n: u64, out: u64) -> Result<(), String> {
+    /// `key` 不是空的时，它唯一的 `give` 这一次改叫这个名字。
+    fn weave(&self, n: u64, key: String, out: u64) -> Result<(), String> {
         let t = self.target(n)?;
         let name = &t.strand;
         if name
@@ -249,7 +250,7 @@ impl Program {
         }
         let rt = &self.run.world;
         let path = self.run.images.join(format!("{name}.xs"));
-        let p = rt.images.prepare(&path, Arc::default())?;
+        let mut p = rt.images.prepare(&path, Arc::default())?;
         let info = &p.plan.native.as_ref().ok_or("需要 v6 镜像")?.info;
         if info.strand != *name {
             return Err(format!("目标名不符 {name}"));
@@ -292,6 +293,12 @@ impl Program {
             {
                 return Err(format!("接口 {} 的指纹不符", g.iface));
             }
+        }
+        if !key.is_empty() {
+            let [give] = p.header.gives.as_mut_slice() else {
+                return Err(format!("{name} 不是恰好提供一个接口，不能换名字"));
+            };
+            give.key = key
         }
         let id = {
             let mut st = rt.st();
@@ -403,10 +410,16 @@ impl Program {
                     .filter(|f| f.kind == MemberKind::Act)
                     .count();
             let st = rt.st();
-            let table = st.strands[&id]
+            let line = &st.strands[&id];
+            // 只有一个时可能换过名字。
+            let key = match line.gives.as_slice() {
+                [only] => &only.key,
+                _ => &give.key,
+            };
+            let table = line
                 .native
                 .as_ref()
-                .and_then(|s| s.ports.get(&give.key))
+                .and_then(|s| s.ports.get(key))
                 .ok_or("没有提供接口")?;
             (
                 table[0],
@@ -470,7 +483,7 @@ impl Call<'_> {
             .ok_or("测试操作只能由测试入口发起")?;
         let [x, y, z, w, _, _] = a;
         let result = match op {
-            "weave" => p.weave(x, y),
+            "weave" => text(y, z).and_then(|key| p.weave(x, key, w)),
             "remove" => p.run.remove(x),
             "tool" | "serve" => p.invoke(self.temp.clone(), op == "serve", a).await,
             "tool_json" => p.json(&self.temp, x, y, z, w),

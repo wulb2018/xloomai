@@ -166,11 +166,10 @@ pub(super) struct Waiting {
 impl Call<'_> {
     pub(super) fn wait_op(&mut self, op: &'static str, args: &mut abi::Args) -> Result<(), String> {
         let index = match op {
-            "weave.wait" => 2,
             "tool.wait" | "serve.wait" => 5,
             "tool_json.wait" => 4,
             "remove.wait" | "sleep.wait" | "trial_undo.wait" => 1,
-            "call.wait" | "act.wait" | "pay.wait" | "replace.wait" => 4,
+            "call.wait" | "act.wait" | "pay.wait" | "replace.wait" | "weave.wait" => 4,
             "together.wait" | "field_wait.wait" => 5,
             _ => return Err("未知等待操作".into()),
         };

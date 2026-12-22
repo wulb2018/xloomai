@@ -155,6 +155,8 @@ unsafe extern "system" fn handler(info: *mut win::ExceptionPointers) -> i32 {
     let Some(j) = accept(&Trap {
         code,
         rip: rd(ctx, CTX_RIP),
+        rsp: rd(ctx, CTX_RSP),
+        rbp: rd(ctx, CTX_RBP),
         addr,
         rax: rd(ctx, CTX_RAX),
         rcx: rd(ctx, CTX_RCX),

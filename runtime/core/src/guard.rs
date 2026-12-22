@@ -64,7 +64,13 @@ pub struct Fault {
     /// 访问违例时被访问的地址。
     pub addr: usize,
     pub panic: Option<PanicSite>,
+    /// 线自己的代码出错时，出错的指令和一层层调用者的地址，从里到外。
+    /// 调用者的地址落在那条调用指令里。只记最里面的 [`TRACE`] 层。
+    pub trace: Vec<usize>,
 }
+
+/// 往调用者最多记多少层。
+const TRACE: usize = 256;
 
 impl Fault {
     pub fn describe(&self) -> String {
@@ -117,6 +123,9 @@ thread_local! {
     static CURRENT: Cell<*mut Guard> = const { Cell::new(std::ptr::null_mut()) };
     /// 正在执行宿主回调的函数体（已过入口检查）。
     static IN_HOST: Cell<bool> = const { Cell::new(false) };
+    /// 最近一次故障的 [`Fault::trace`]。处理器里不能分配内存，写在这里。
+    static STEPS: [Cell<usize>; TRACE] = const { [const { Cell::new(0) }; TRACE] };
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
 /// 宿主回调入口至少要剩这么多栈。
@@ -316,7 +325,35 @@ fn guarded<F: FnOnce() -> R, R>(f: F, any: bool) -> Result<R, Fault> {
             file: text(&raw.file, raw.file_len),
             line: raw.line,
         }),
+        trace: STEPS.with(|steps| {
+            let depth = DEPTH.with(|d| d.replace(0));
+            steps[..depth].iter().map(Cell::get).collect()
+        }),
     })
+}
+
+/// 顺着栈帧往调用者走，记下每一层。只走线的代码，到宿主就停。
+///
+/// 在异常处理器里调用。只读 `rsp` 和 `end`（保护它的宿主栈帧）之间，这一段都已经用过。
+unsafe fn trace(rip: usize, rsp: usize, rbp: usize, end: usize) {
+    let _ = STEPS.try_with(|steps| {
+        let (mut depth, mut pc, mut low, mut frame) = (0, rip, rsp, rbp);
+        // 出错的指令不在线的代码里时（刚进宿主就用完了栈），从调用者开始。
+        while depth == 0 || image_of(pc).is_some() {
+            if image_of(pc).is_some() {
+                steps[depth].set(pc);
+                depth += 1;
+            }
+            if depth == TRACE || frame < low || frame % 8 != 0 || frame.saturating_add(16) > end {
+                break;
+            }
+            low = frame + 16;
+            // 返回地址在调用指令后面，减一才落在那条指令里。
+            pc = ((frame + 8) as *const usize).read().wrapping_sub(1);
+            frame = (frame as *const usize).read();
+        }
+        let _ = DEPTH.try_with(|d| d.set(depth));
+    });
 }
 
 /// 把线镜像里的一段字符串拷进定长缓冲；指针不在该镜像内就不读。
@@ -333,6 +370,8 @@ unsafe fn copy_str(dst: &mut [u8; TEXT], ptr: u64, len: u64, image: (usize, usiz
 struct Trap {
     code: u32,
     rip: u64,
+    rsp: u64,
+    rbp: u64,
     addr: u64,
     rax: u64,
     rcx: u64,
@@ -363,6 +402,9 @@ unsafe fn accept(t: &Trap) -> Option<*const JmpBuf> {
         None => return None, // 宿主代码里的异常，不归这里管
     };
 
+    if !(*g).any {
+        trace(t.rip as usize, t.rsp as usize, t.rbp as usize, g as usize);
+    }
     let raw = &mut (*g).raw;
     raw.code = t.code;
     raw.rip = t.rip;
