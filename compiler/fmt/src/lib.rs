@@ -202,6 +202,14 @@ mod tests {
         assert_eq!(fmt(src), src);
     }
 
+    /// 签名里的 `uses reweave` 是效应，不是 `reweave` 块的开头。
+    #[test]
+    fn uses_reweave_is_not_a_block() {
+        assert_eq!(fmt("fn f() uses pay, reweave {\n}\n"), "fn f() uses pay, reweave {}\n");
+        let src = "fn f() -> R uses reweave {\n    return reweave {\n        replace self with p\n    }\n}\n";
+        assert_eq!(fmt(src), src);
+    }
+
     /// 缩进宽度不对但自成一套，照大括号重排；和大括号矛盾就拒绝。
     #[test]
     fn indentation() {

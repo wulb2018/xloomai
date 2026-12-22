@@ -51,7 +51,7 @@
 | `input_schema` | 参数的 JSON Schema：一个对象，每个参数一个属性，参数的说明是属性的 `description`。编码见第 2 节，限制见第 3 节 |
 | `output_schema` | 结果的 JSON Schema。返回 `Preview[T]` 的工具是草稿 `T` 的；没有返回值的工具是 `{"type": "null"}` |
 | `preview` | 返回 `Preview[T]`：先出草稿，凭许可提交（第 4 节） |
-| `effects` | `uses` 写的效应，按 `fire`、`pay` 的顺序；没有时为空数组。宿主可以据此决定要不要先问用户 |
+| `effects` | `uses` 写的效应，按 `fire`、`pay`、`reweave` 的顺序；没有时为空数组。宿主可以据此决定要不要先问用户。`reweave` 表示这个工具会把自己这根线换成别的代码（types.md 8.6） |
 | `signature` | 与 XIR 线头部 `tool` 行相同的签名文本（xir.md 第 6 节）：`(参数: 类型, ...) -> 类型`，类型是规范类型文本。宿主用它核对说明和镜像是否对应 |
 
 JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`anyOf`、`minimum`、`maximum`、`exclusiveMaximum`、`minLength`、`maxLength`、`minItems`、`maxItems`、`prefixItems`、`pattern`、`contentEncoding`、`description`，以及 X 自己的 `x-minBytes`、`x-maxBytes`（第 3 节）；类型递归时另用 `$defs` 和 `$ref`：`$defs` 只出现在 `input_schema` / `output_schema` 的顶层，键是类型的规范文本；递归的类型第一次出现时照常展开，里面再用到自己时写 `$ref`。

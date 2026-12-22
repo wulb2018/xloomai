@@ -2,7 +2,7 @@
 
 版本：v0.7 草案（2026-12-19，排期 W1）：新增**警告**这一级（第 1 节）；新增 X0029（`hold` 的位置）、X0460（跨等待的"先读后写"，警告），见 [concurrency.md](concurrency.md)。
 
-2026-12-20 补充：新增 X0452（`during` 的位置和路径，M3 收尾时发现写在 `if`、函数里的 `during` 会被降级悄悄丢掉）；新增降级的 X1102（两个模块的全名转写后相同，xir.md 3.4）。M5：新增 X0409（工具的参数、结果不能编码成 JSON，[agent.md](agent.md)）。M6：新增 X0453（依赖句柄当作值）、X0612–X0614（膜字段的类型、偏移、重叠，[types.md](types.md) 9.3）。T3：新增 X0164（`native fn` 写在标准库以外，或者带了泛型参数、`uses`，[std.md](std.md)）。K1：新增 X0412–X0414（`migrate`，[types.md](types.md) 9.5）、X1103。T4：新增 X0030、X0470–X0474（[testing.md](testing.md)）、X1014。N1：新增 X0031、X0480–X0482（[net.md](net.md)）；X0150 包括 `allow net`、`listen` 的写法。N2：新增 X0454（接口成员的泛型参数）、X0490–X0492（[remote.md](remote.md)）、X1015。
+2026-12-20 补充：新增 X0452（`during` 的位置和路径，M3 收尾时发现写在 `if`、函数里的 `during` 会被降级悄悄丢掉）；新增降级的 X1102（两个模块的全名转写后相同，xir.md 3.4）。M5：新增 X0409（工具的参数、结果不能编码成 JSON，[agent.md](agent.md)）。M6：新增 X0453（依赖句柄当作值）、X0612–X0614（膜字段的类型、偏移、重叠，[types.md](types.md) 9.3）。T3：新增 X0164（`native fn` 写在标准库以外，或者带了泛型参数、`uses`，[std.md](std.md)）。K1：新增 X0412–X0414（`migrate`，[types.md](types.md) 9.5）、X1103。T4：新增 X0030、X0470–X0474（[testing.md](testing.md)）、X1014。N1：新增 X0031、X0480–X0482（[net.md](net.md)）；X0150 包括 `allow net`、`listen` 的写法。N2：新增 X0454（接口成员的泛型参数）、X0490–X0492（[remote.md](remote.md)）、X1015。I2：新增 X0032、X0443（换掉自己，[types.md](types.md) 8.6）。
 
 v0.6 新增了降级的 X1101（见 [xir.md](xir.md) 12.5）。
 
@@ -66,6 +66,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0029 | 语 | `hold` 写在了线以外（文件顶层的函数、测试等） |
 | X0030 | 语 | `weave 线` 写在了 `test` 块以外（[testing.md](testing.md) 3.1） |
 | X0031 | 语 | 带 `after quiet` 的 `fire` 写成了 `const 名字 = fire ...`（静止时才执行，没有结果可取） |
+| X0032 | 语 | `replace self` 没有单独写一个 `reweave` 块，或者把换别的线、拆出、插入用作了表达式（grammar.md 6.4） |
 | X0101 | 语 | 类型类名字不是 `UpperCamel` |
 | X0102 | 语 | 修改变量没写 `set` |
 | X0103 | 语 | 值类名字不是 `snake_case` |
@@ -134,8 +135,9 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0431 | 语 | 同一个 `together` 块里有两项同名 |
 | X0432 | 义 | `together for` 的 `limit` 不是正数 |
 | X0440 | 义 | 调用 `act` 没写 `do`，或者 `do` 后面不是 `act` 的调用 |
-| X0441 | 义 | 用了 `pay` / `fire`，签名却没写 `uses pay` / `uses fire` |
+| X0441 | 义 | 用了 `pay` / `fire` / `reweave`，签名却没写对应的 `uses` |
 | X0442 | 义 | 效应写在了不允许的地方（例如织入体里的 `fire`、`draft` 里的 `do`、lambda 里的 `pay`；W1 起还有 lambda 里的等待点；K1 起还有 `migrate` 里的等待点） |
+| X0443 | 义 | 接口的成员写了 `uses reweave`（types.md 8.6） |
 | X0450 | 义 | 线没有实现 `provide` 的接口（缺少成员或签名不符），或者 `provide` 右边不是 `self` |
 | X0451 | 义 | 可选依赖用在了 `during` 以外 |
 | X0452 | 义 | `during` 写错了位置（只能写成线的成员，或者直接写在织入体、`during` 体里），或者同一条依赖路径写了两个 `during`、路径里同一个键出现两次（[grammar.md](grammar.md) 6.3） |

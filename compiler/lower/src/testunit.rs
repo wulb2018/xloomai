@@ -482,6 +482,8 @@ pub fn text(e: &Expr) -> String {
                 format!("{} {o} {}", text(lhs), text(rhs))
             }
         }
+        ExprKind::Unit => "()".into(),
+        ExprKind::Reweave(x) => format!("reweave {{ replace self with {} }}", text(x)),
         ExprKind::Do(x) => format!("do {}", text(x)),
         ExprKind::Pay { call, .. } => format!("pay {} within …", text(call)),
         ExprKind::Together(_) | ExprKind::TogetherFor { .. } => "together { … }".into(),

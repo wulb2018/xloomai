@@ -511,6 +511,8 @@ impl Builder<'_> {
             Tok::P(P::RParen | P::RBracket | P::RBrace) | Tok::NL | Tok::Eof | Tok::Doc(_) => None,
             t => {
                 match t {
+                    // 签名里的 `uses reweave` 是效应，后面的 `{` 是函数体。
+                    Tok::Kw(Kw::Reweave) if self.in_uses(i) => {}
                     Tok::Kw(w @ (Kw::Match | Kw::Together | Kw::Reweave)) => ctx.pending.push(*w),
                     Tok::P(P::FatArrow) => ctx.pattern = false,
                     _ => {}
@@ -519,6 +521,18 @@ impl Builder<'_> {
                 Some(Node::Tok(i))
             }
         }
+    }
+
+    /// 第 `i` 个记号是不是 `uses` 后面列出的效应。
+    fn in_uses(&self, mut i: usize) -> bool {
+        while let Some(k) = i.checked_sub(1) {
+            match &self.s.toks[k].tok {
+                Tok::Kw(Kw::Uses) => return true,
+                Tok::P(P::Comma) | Tok::Kw(Kw::Pay | Kw::Fire | Kw::Reweave) => i = k,
+                _ => return false,
+            }
+        }
+        false
     }
 
     fn block(&mut self, open: usize, owner: Option<Kw>, decls: bool) -> Option<Node> {

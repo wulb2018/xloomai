@@ -1,8 +1,8 @@
 # X 的标准库
 
-版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1）。
+版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2）。
 
-本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–6 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
+本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–8 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
 ## 1　标准库是怎样写成的
 
@@ -21,7 +21,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 `native` 是上下文词（grammar.md 2.4），只在 `fn` 前面有这个意思。原生函数只能写在标准库里，不能有泛型参数，不能写 `uses`，否则报 `X0164`；写了函数体报 `X0020`。原生函数由标准库的原生部分实现（第 2 节）。
 
-已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）。
+已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）。
 
 **还没写的模块**：`std.fs`、`std.json` 仍按以前的规则：`use` 它们不报错，通过它们使用的名字不检查，降级报 `X1101`。`std.fs` 和网络一起设计访问授权（排期 N1）；`std.json` 等 `Map` 能降级以后再写。
 
@@ -127,3 +127,19 @@ log("用了 \{time.monotonic() - t0}")
 
 - `std.net`：HTTP 的出站接口 `Http@1`、入站接口 `Handler@1`，以及 `Request`、`Response`、`NetErr` 等类型，见 [net.md](net.md) 第 2 节。`Http` 由宿主提供，没有原生函数。
 - `std.testing`：只能在测试文件里用，见 [testing.md](testing.md) 第 4 节。
+
+## 8　`std.upgrade`
+
+线换掉自己时用到的类型和查询，规则见 [types.md](types.md) 8.6。写了 `reweave { replace self with ... }` 的文件会自动读入这个模块；要用到下面的名字时照常写 `use std.upgrade`。
+
+| 声明 | 说明 |
+|---|---|
+| `choice Refused` | 请求没有登记成功的原因 |
+| `Refused.denied` | 宿主没有放行，或者路径不在放行的目录里 |
+| `Refused.missing` | 文件不存在，或者读不出来 |
+| `Refused.bad_image(reason: String)` | 不是可用的镜像，ABI 版本不支持，或者不是同一根线 |
+| `Refused.conflict(reason: String)` | 装配检查不通过，或者 `keep` 的结构变了又没有对应的 `migrate` |
+| `Refused.busy` | 已经有一个请求在等 |
+| `last_failure() -> Option[String]` | 最近一次换自己失败的原因：登记成功了，真正换的时候失败，宿主已经退回旧版本。下一次请求登记成功以后清掉 |
+
+原生函数 `request`、`failure` 由降级直接写成 `host.reweave`、`host.reweave_error`（xir.md 7.6），没有原生实现。

@@ -1,6 +1,6 @@
 # X 语言规范 · 类型与效应检查
 
-版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)；2026-12-20 按 K1 重写 9.5）
+版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)；2026-12-20 按 K1 重写 9.5；2026-12-22 按 I2 增加 8.6，补上 `Unit` 的值 `()`）
 
 本文规定 `x check` 在名字解析（[modules.md](modules.md)）之后做的检查：类型、调用、`match`、`Result` 与 `?`、效应标记、可修改性、线的接口。文法见 [grammar.md](grammar.md)，诊断码见 [diagnostics.md](diagnostics.md)。
 
@@ -16,7 +16,7 @@
 | 整数 | `I8` `I16` `I32` `I64` `U8` `U16` `U32` `U64` | 溢出时断线（`fail`） |
 | 小数 | `F32` `F64` | |
 | 字符 | `Char`、`String`、`Bytes` | `String` 是 UTF-8，不可变 |
-| 空 | `Unit` | 没写 `->` 的函数返回 `Unit` |
+| 空 | `Unit` | 没写 `->` 的函数返回 `Unit`；值写成 `()`，例如 `ok(())` |
 | 量 | `Duration`、`Tokens` | 见 1.1 |
 | 组合 | `List[T]`、`Map[K, V]`、`Option[T]`、`Result[T, E]` | `E` 可以写成几个错误类型并列：`Result[Config, ReadErr \| ParseErr]` |
 | 工具 | `Preview[T]` | 草稿，见 9.4 |
@@ -257,15 +257,16 @@ entries.insert(key: copy(key), value: copy(value))
 
 ### 8.2　在哪里可以有效应
 
-- 函数体或工具体里有 `pay` / `fire`，签名就必须写 `uses pay` / `uses fire`，否则报 `X0441`。
+- 函数体或工具体里有 `pay` / `fire`，签名就必须写 `uses pay` / `uses fire`，否则报 `X0441`。换掉自己的 `reweave` 同样要写 `uses reweave`（8.6）。
 - 下面这些地方不能有效应，写了报 `X0442`：
 
 | 地方 | 不能写 |
 |---|---|
-| 织入体、`during` | `pay`、`fire` |
-| `act` 的 `forward` / `backward` | `pay`、`fire` |
-| `draft` | `do`、`pay`、`fire`、`<~` |
-| lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`<~`；lambda 和 `migrate` 里还不能有等待点：调用依赖、`wait`、`together`（W1 起，[concurrency.md](concurrency.md) 第 3 节） |
+| 织入体、`during` | `pay`、`fire`、`reweave` |
+| `act` 的 `forward` / `backward` | `pay`、`fire`、`reweave` |
+| `draft` | `do`、`pay`、`fire`、`reweave`、`<~` |
+| `together` 的各项；`undo`、`compensate`、`after quiet` 的动作 | `reweave` |
+| lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`reweave`、`<~`；lambda 和 `migrate` 里还不能有等待点：调用依赖、`wait`、`together`（W1 起，[concurrency.md](concurrency.md) 第 3 节） |
 | `fn`、`tool`、`act`、`test` | `<~`（只能写在织入体和 `during` 里） |
 
 ### 8.3　`pay` 的结果
@@ -289,6 +290,36 @@ entries.insert(key: copy(key), value: copy(value))
 ### 8.5　跨等待的"先读后写"
 
 写线的字段时，用到的值如果是在等待点之前从同一个字段读出的，报 `X0460`（警告，不阻止编译）。等待点、"同一个字段"的判断和不报的情况见 [concurrency.md](concurrency.md) 第 3、6 节。`hold` 只能写在线里，否则报 `X0029`（文法检查）。
+
+### 8.6　换掉自己：`reweave`
+
+```x
+/// 换成新版本。
+/// path: 新镜像，相对于宿主放行的目录
+tool upgrade_to(path: String) -> Result[Unit, upgrade.Refused] uses reweave {
+    reweave {
+        replace self with path
+    }?
+    return ok(())
+}
+```
+
+**类型。** 路径是 `String`。表达式的类型是 `Result[Unit, upgrade.Refused]`，`Refused` 在 [`std.upgrade`](std.md) 里。只有要写出这个类型的名字、或者用 `upgrade.last_failure()` 时，才需要 `use std.upgrade`。没处理的结果照常报 `X0353`。
+
+**分两步。**
+
+1. 执行到 `reweave` 时，宿主只检查新镜像并登记请求。不通过就得到 `err`，这根线不受影响。这一步不等待，不是等待点。
+2. 这次调用**成功结束以后**才换，步骤见 [xir.md](xir.md) 6.3。调用的结果先交给调用方，不等换完。`keep` 按 9.5 交给新版本。
+
+`ok(())` 只表示已登记。调用失败、被取消，或者登记它的那段 `trial`、`pay` 被撤销时，请求作废。
+
+真正换的时候失败（新版本的织入体 `fail`、`migrate` 失败等），宿主退回旧版本。旧版本用 `upgrade.last_failure()` 读到原因，在重新执行的织入体里就能读到。所以新版本的自检写在它的织入体里就行，不通过就 `fail`。
+
+**路径**由宿主解释：相对路径，用 `/` 分隔，从宿主放行的目录里找。宿主默认不放行；`x test` 的宿主一律拒绝。新镜像的线全名必须和自己相同，主版本可以不同。
+
+**写在哪里。** 只能写在线的函数和工具里（工具的 `apply` 里也可以），不能写的地方见 8.2。文件顶层的函数和测试里没有 `self`，报 `X0170`。
+
+**签名。** 直接写了 `reweave`，或者调用了 `uses reweave` 的函数，签名都要写 `uses reweave`，否则报 `X0441`。调用这种函数不用加关键字。接口的成员不能写 `uses reweave`，报 `X0443`：换掉一根线只能由它自己的工具发起。
 
 ---
 

@@ -100,9 +100,9 @@ strand Mailer @1 {
 
     fn upgrade() {
         reweave {
-            replace counter with "counter_v3.xs"
-            replace bumper with "bumper_v3.xs"
-            retire old_logger
+            replace mail with "mail_v3.xs"
+            replace model with "model_v3.xs"
+            retire model
             insert "metrics.xs"
         }
     }

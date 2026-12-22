@@ -298,6 +298,7 @@ impl Parser {
                 self.bump();
                 ExprKind::SelfRef
             }
+            Tok::Kw(Kw::Reweave) => self.reweave_self()?,
             Tok::Kw(Kw::Weave) => {
                 if self.test_depth == 0 {
                     self.error(
@@ -322,6 +323,9 @@ impl Parser {
             }
             Tok::P(P::LParen) => {
                 self.bump();
+                if self.eat_p(P::RParen) {
+                    return Ok(Expr { kind: ExprKind::Unit, pos });
+                }
                 let e = self.expr()?;
                 self.expect_p(P::RParen, " `)`")?;
                 ExprKind::Paren(Box::new(e))

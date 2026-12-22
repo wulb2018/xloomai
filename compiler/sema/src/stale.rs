@@ -269,6 +269,7 @@ impl<'a> Flow<'a> {
                 self.expr(base);
                 args.iter().for_each(|x| self.expr(x));
             }
+            ExprKind::Reweave(x) => self.expr(x),
             ExprKind::Try { inner, context } => {
                 self.expr(inner);
                 if let Some(c) = context {
@@ -296,7 +297,7 @@ impl<'a> Flow<'a> {
                 self.expr(body);
                 self.wait();
             }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Qty { .. } | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::SelfRef => {}
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Qty { .. } | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::SelfRef => {}
         }
     }
 

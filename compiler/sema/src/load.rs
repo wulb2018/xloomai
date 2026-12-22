@@ -206,6 +206,8 @@ impl World {
                         [a, b] if a.name == "std" => Some(b.name.clone()),
                         _ => None,
                     })
+                    // `reweave { replace self ... }` 的结果类型在 std.upgrade 里，没写 `use` 也要读入。
+                    .chain(ast.reweaves.then(|| "upgrade".to_string()))
                     .collect(),
                 None => Vec::new(),
             };

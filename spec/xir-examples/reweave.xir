@@ -1,0 +1,45 @@
+// 手写（示意）：换掉自己（7.6）。工具把 host.reweave 的结果原样交出去，织入体把上次失败的原因写进日志。
+//
+// strand Swapper {
+//     tool swap(path: String) -> I64 uses reweave { ... }
+// }
+xir 0.2
+unit "demo.Swapper"
+
+strand "demo.Swapper" @1 {
+    state size 0 align 1
+    weave @demo.Swapper.weave frame 24 align 8
+    tool swap(path: "String") -> "I64" entry @demo.Swapper.swap.entry
+}
+
+// 帧：@0 恢复点，@8..24 原因（String，进来时已清零）。
+func @demo.Swapper.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i64 8
+    v2 = padd v0, v1
+    v3 = host.reweave_error v2
+    v7 = iconst.i32 0
+    v8 = icmp.ne v3, v7
+    brif v8, failed, done
+failed:
+    v4 = load.ptr v0, 8
+    v5 = load.i64 v0, 16
+    host.log v4, v5
+    jump done
+done:
+    v6 = iconst.i32 0
+    return v6
+}
+
+// 参数 { path: String @0 }，结果 I64。
+func @demo.Swapper.swap.entry(ptr, ptr, ptr) -> (i32) entry {
+b0(v0: ptr, v1: ptr, v2: ptr):
+    v3 = load.ptr v1, 0
+    v4 = load.i64 v1, 8
+    v5 = slot 16, 8
+    v6 = host.reweave v3, v4, v5
+    v7 = sext.i64 v6
+    store v7, v2, 0
+    v8 = iconst.i32 0
+    return v8
+}

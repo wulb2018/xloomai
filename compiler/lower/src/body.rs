@@ -525,7 +525,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             // `during` 块各自降成一个状态机（strand.rs）。这里只记下"执行到了"，并把内层用到的局部名字存进状态区。
             StmtKind::During(d) => self.reach_during(d),
             StmtKind::Reweave(_) => {
-                self.unsupported(s.pos, "`reweave`（运行时还没有换线的宿主操作）", &Ty::Unit);
+                self.unsupported(s.pos, "`reweave` 里换别的线、`retire`、`insert`（现在只能写 `replace self with 路径`）", &Ty::Unit);
             }
             StmtKind::Return(v) => self.return_(v.as_ref(), s.pos),
             StmtKind::Break => match self.loops.last() {
