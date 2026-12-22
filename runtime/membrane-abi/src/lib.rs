@@ -1,9 +1,12 @@
 //! C ABI。错误文本按调用线程保存，调用方负责不在操作期间关闭句柄。
-use crate::Segment;
+//! 参数的要求写在 `membrane/include/x_membrane.h`。
+#![allow(clippy::missing_safety_doc)]
+use membrane::Segment;
 use std::{
     cell::RefCell,
     ffi::{c_char, CStr, CString},
     ptr, slice,
+    time::Duration,
 };
 thread_local! {static ERROR:RefCell<CString>=RefCell::new(CString::default());}
 fn finish<T>(r: Result<T, String>, bad: T) -> T {
@@ -103,4 +106,47 @@ pub unsafe extern "C" fn xm_write(h: *const Segment, off: usize, p: *const u8, n
             .map(|_| 0),
         -1,
     )
+}
+#[no_mangle]
+pub unsafe extern "C" fn xm_notify(h: *const Segment) -> i32 {
+    finish(
+        h.as_ref()
+            .ok_or("共享区句柄为空".into())
+            .and_then(Segment::notify)
+            .map(|_| 0),
+        -1,
+    )
+}
+/// 1 变了，0 超时，-1 出错或被取消。毫秒数为负时不限时。
+#[no_mangle]
+pub unsafe extern "C" fn xm_wait(
+    h: *const Segment,
+    off: usize,
+    old: *const u8,
+    n: usize,
+    timeout_ms: i64,
+) -> i32 {
+    let limit = u64::try_from(timeout_ms).ok().map(Duration::from_millis);
+    finish(
+        check(h, off, old, n)
+            .and_then(|m| {
+                m.wait(
+                    off,
+                    if n == 0 {
+                        &[]
+                    } else {
+                        slice::from_raw_parts(old, n)
+                    },
+                    limit,
+                )
+            })
+            .map(i32::from),
+        -1,
+    )
+}
+#[no_mangle]
+pub unsafe extern "C" fn xm_cancel(h: *const Segment) {
+    if let Some(m) = h.as_ref() {
+        m.cancel_waits()
+    }
 }

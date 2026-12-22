@@ -14,15 +14,19 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 )
 
 // Segment 可并发使用，使用后请勿复制。
 type Segment struct {
-	mu   sync.Mutex
-	h    *C.xm_segment
-	size int
+	mu      sync.Mutex
+	h       *C.xm_segment
+	size    int
+	waiting sync.WaitGroup
 }
+
+var errClosed = errors.New("共享区已关闭")
 
 func Create(name string, size int) (*Segment, error) {
 	if size <= 0 {
@@ -60,12 +64,16 @@ func connect(name string, size int, writable bool) (*Segment, error) {
 	return &Segment{h: h, size: int(C.xm_size(h))}, nil
 }
 
+// Close 会让正在进行的 Wait 返回错误，等它们都返回后再释放共享区。
 func (s *Segment) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.h != nil {
-		C.xm_close(s.h)
-		s.h = nil
+	h := s.h
+	s.h = nil
+	s.mu.Unlock()
+	if h != nil {
+		C.xm_cancel(h)
+		s.waiting.Wait()
+		C.xm_close(h)
 	}
 	return nil
 }
@@ -79,7 +87,7 @@ func (s *Segment) transfer(offset int, b []byte, write bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.h == nil {
-		return errors.New("共享区已关闭")
+		return errClosed
 	}
 	if offset < 0 || offset > s.size-len(b) {
 		return errors.New("共享区越界")
@@ -94,6 +102,55 @@ func (s *Segment) transfer(offset int, b []byte, write bool) error {
 		status = C.xm_read(s.h, C.size_t(offset), p, C.size_t(len(b)))
 	}
 	if status != 0 {
+		return errors.New(C.GoString(C.xm_error()))
+	}
+	return nil
+}
+
+// Wait 等 offset 处的字节变得和 old 不同。true 是变了，false 是超时。timeout 为负时不限时。
+// 开始时已经不同就立刻返回。连续几次写入可能只醒一次，所以应当等一个每次加一的序号。
+func (s *Segment) Wait(offset int, old []byte, timeout time.Duration) (bool, error) {
+	s.mu.Lock()
+	h := s.h
+	if h == nil {
+		s.mu.Unlock()
+		return false, errClosed
+	}
+	if offset < 0 || offset > s.size-len(old) {
+		s.mu.Unlock()
+		return false, errors.New("共享区越界")
+	}
+	s.waiting.Add(1)
+	s.mu.Unlock()
+	defer s.waiting.Done()
+	ms := int64(-1)
+	if timeout >= 0 {
+		ms = int64(timeout / time.Millisecond)
+		if timeout%time.Millisecond != 0 {
+			ms++
+		}
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	switch C.xm_wait(h, C.size_t(offset), unsafe.Pointer(unsafe.SliceData(old)), C.size_t(len(old)), C.int64_t(ms)) {
+	case 1:
+		return true, nil
+	case 0:
+		return false, nil
+	}
+	return false, errors.New(C.GoString(C.xm_error()))
+}
+
+// Notify 供直接写映射的程序使用。Write 会自动通知。
+func (s *Segment) Notify() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.h == nil {
+		return errClosed
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if C.xm_notify(s.h) != 0 {
 		return errors.New(C.GoString(C.xm_error()))
 	}
 	return nil

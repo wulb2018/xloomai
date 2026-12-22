@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import struct
 import threading
+import time
 
 _name = "x_membrane.dll" if os.name == "nt" else "libx_membrane.so"
 _default = Path(__file__).resolve().parents[2] / "target" / "debug" / _name
@@ -23,6 +24,9 @@ _close = _bind("xm_close", None, _ptr)
 _length = _bind("xm_size", _size, _ptr)
 _read = _bind("xm_read", c.c_int, _ptr, _size, _ptr, _size)
 _write = _bind("xm_write", c.c_int, _ptr, _size, _ptr, _size)
+_wait = _bind("xm_wait", c.c_int, _ptr, _size, _ptr, _size, c.c_int64)
+_notify = _bind("xm_notify", c.c_int, _ptr)
+_cancel = _bind("xm_cancel", None, _ptr)
 _error = _bind("xm_error", c.c_char_p)
 
 
@@ -34,7 +38,8 @@ def _key(name):
 
 class Segment:
     def __init__(self, name, *, size=None, writable=False):
-        self._lock = threading.Lock()
+        self._lock = threading.Condition(threading.Lock())
+        self._waiting = 0
         if size is None:
             self._h = _open(_key(name), bool(writable))
         else:
@@ -86,11 +91,50 @@ class Segment:
     def put(self, offset, fmt, *values):
         self.write(offset, struct.pack(fmt, *values))
 
-    def close(self):
+    def wait(self, offset, old, timeout=None):
+        """等 offset 处的字节变得和 old 不同。True 是变了，False 是超过 timeout 秒。
+
+        开始时已经不同就立刻返回。连续几次写入可能只醒一次，所以应当等一个每次加一的序号。
+        """
+        old = bytes(old)
+        end = None if timeout is None else time.monotonic() + timeout
+        while True:
+            # 分段等，主线程才能处理 Ctrl+C。
+            left = 0.5 if end is None else min(0.5, max(0, end - time.monotonic()))
+            with self._lock:
+                self._check(offset, len(old))
+                h = self._h
+                self._waiting += 1
+            try:
+                status = _wait(h, offset, old, len(old), -int(-left * 1000 // 1))
+                error = _error() if status < 0 else None
+            finally:
+                with self._lock:
+                    self._waiting -= 1
+                    self._lock.notify_all()
+            if status > 0:
+                return True
+            if status < 0:
+                raise OSError(error.decode())
+            if end is not None and time.monotonic() >= end:
+                return False
+
+    def notify(self):
+        """直接写映射的程序写完后调用。write 和 put 会自动通知。"""
         with self._lock:
-            if self._h:
-                _close(self._h)
-                self._h = None
+            self._check(0, 0)
+            if _notify(self._h):
+                raise OSError(_error().decode())
+
+    def close(self):
+        """正在进行的 wait 会抛出 OSError，等它们都返回后再释放共享区。"""
+        with self._lock:
+            h, self._h = self._h, None
+            if not h:
+                return
+            _cancel(h)
+            self._lock.wait_for(lambda: self._waiting == 0)
+        _close(h)
 
     def __copy__(self):
         raise TypeError("共享区句柄不可复制，请使用 Segment.open")

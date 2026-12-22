@@ -1468,6 +1468,13 @@ name = "x_membrane"
 version = "0.1.0"
 
 [[package]]
+name = "x_membrane_abi"
+version = "0.1.0"
+dependencies = [
+ "x_membrane",
+]
+
+[[package]]
 name = "x_native"
 version = "0.1.0"
 

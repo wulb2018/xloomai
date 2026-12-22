@@ -1,0 +1,16 @@
+[package]
+name = "x_membrane_abi"
+version = "0.1.0"
+edition = "2021"
+description = "x_membrane 动态库，给 C、Go、Python 等语言用"
+
+# 动态库的文件名不带编号，和静态库放在同一个 crate 时，两种编译方式会互相覆盖。
+[lib]
+name = "x_membrane"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+doc = false
+
+[dependencies]
+membrane = { package = "x_membrane", path = "../../membrane" }

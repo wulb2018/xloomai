@@ -1,7 +1,6 @@
 """启动一次 PerfTuner，观察 Go 引擎里的变化。先设置 PYTHONPATH。"""
 import subprocess
 import sys
-import time
 
 from xmembrane import Segment
 
@@ -13,14 +12,16 @@ def observe(engine):
 
 
 with Segment.open("x_portal_engine") as segment:
-    last = observe(segment)
+    seen, last = segment.read(4, 12), observe(segment)
     print(last, flush=True)
     with subprocess.Popen(sys.argv[1:]) as host:
         while host.poll() is None:
-            current = observe(segment)
+            # 有写入时马上醒来，超时只为了检查宿主是否已经退出。
+            if not segment.wait(4, seen, timeout=0.1):
+                continue
+            seen, current = segment.read(4, 12), observe(segment)
             if current != last:
                 print(current, flush=True)
                 last = current
-            time.sleep(0.005)
         print("after:", observe(segment))
         sys.exit(host.returncode)
