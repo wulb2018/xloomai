@@ -541,11 +541,11 @@ impl Agent {
                 "启动了。"
             }
         };
-        self.pages = permits.listen.iter().filter_map(|l| page(l)).collect();
         let host = &mut self.host.as_mut().expect("刚启动").1;
         // 刚启动就出错的，过一会儿才看得到。
         talk.or_stop(sleep(Duration::from_millis(500))).await?;
         let news = host.news();
+        self.pages = host.listening.iter().filter_map(|l| page(l)).collect();
         let tools = talk.or_stop(host.tools()).await?.unwrap_or_default();
         let mut text = how.to_string();
         for page in &self.pages {
@@ -720,7 +720,7 @@ impl Agent {
         talk.step("正在做下一步");
         let done = talk.or_stop(host.decide(draft, yes)).await?;
         Ok(match done {
-            Ok(value) if yes => Ok(format!("用户同意了，结果：{value}")),
+            Ok(_) if yes => Ok("用户同意了，已经执行。".into()),
             Ok(_) => Err("用户不同意，没有执行".into()),
             Err(why) => Err(why),
         })
