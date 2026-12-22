@@ -524,9 +524,9 @@ impl Body<'_, '_> {
             Ok(())
         };
         match h {
-            Host::TestWeave { target, .. } => {
+            Host::TestWeave { target, key, .. } => {
                 index(self.unit.targets.iter().position(|t| t.name == *target))?;
-                let key = "";
+                let key = key.as_deref().unwrap_or("");
                 args.push(self.text(b, key)?);
                 args.push(b.ins().iconst(I64, i64::try_from(key.len())?));
             }
