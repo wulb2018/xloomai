@@ -29,24 +29,32 @@ pub struct StrandTools {
 
 /// 选中的文件里每根线的工具说明，按文件、声明的顺序。调用方应先确认检查没有错误。
 pub fn describe(p: &Program) -> Vec<StrandTools> {
-    describe_files(p, &p.selected)
+    describe_files(p, &p.selected, false)
 }
 
-/// 同 [`describe`]，再加上根包依赖的包里的线（`x build`、`x test` 给它们的镜像配工具说明）。
+/// 同 [`describe`]，再加上根包依赖的包里的线（`x build` 给它们的镜像配工具说明）。
 pub fn describe_built(p: &Program) -> Vec<StrandTools> {
     let mut files = p.selected.clone();
     files.extend(crate::dep_files(p));
-    describe_files(p, &files)
+    describe_files(p, &files, false)
 }
 
-fn describe_files(p: &Program, files: &[FileId]) -> Vec<StrandTools> {
+/// 同 [`describe_built`]，再加上测试文件里的线：假的提供方也可以有工具，测试用它们摆弄假的外界
+/// （`x test` 给镜像配工具说明；快照不含它们，用 [`describe`]）。
+pub fn describe_tested(p: &Program) -> Vec<StrandTools> {
+    let mut files = p.selected.clone();
+    files.extend(crate::dep_files(p));
+    describe_files(p, &files, true)
+}
+
+fn describe_files(p: &Program, files: &[FileId], tests: bool) -> Vec<StrandTools> {
     let w = &p.world;
     let ctx = Ctx::new(w, &p.tables);
     let mut tys = Types::new(Query::new(&ctx));
     let mut out = Vec::new();
     for &f in files {
         let file = &w.files[f];
-        if file.test || p.tables.get(file.module).is_none_or(|t| t.is_none()) {
+        if (file.test && !tests) || p.tables.get(file.module).is_none_or(|t| t.is_none()) {
             continue;
         }
         let Some(ast) = &file.ast else { continue };

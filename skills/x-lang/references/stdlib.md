@@ -1,0 +1,262 @@
+# 内置方法和标准库
+
+目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.json` · 12 常见任务的写法
+
+`std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`。这里没列出的函数就是没有，不要猜名字。
+
+调用规则：参数有两个以上时都要写名字，名字就是下面签名里的名字，例如 `xs.insert(index: 0, item: a)`。标 [改] 的方法会修改接收者，只能对 `var` 变量、线的 `var` / `keep` 字段调用。
+
+## 1　预置的函数和类型
+
+不用 `use`：
+
+| 名字 | 说明 |
+|---|---|
+| `log(text: String)` | 写日志 |
+| `fail(reason: String)` | 断线：这根线停下，做过的可撤销操作全部撤回。只用于程序缺陷，可以预料的失败用 `Result` |
+| `copy[T](value: T) -> T` | 复制，存进线的字段时用 |
+| `some(x)`、`none`、`ok(x)`、`err(e)` | 构造 `Option`、`Result` |
+| `widen`、`narrow`、`round`、`floor`、`ceil`、`trunc` | 数字转换，见第 6 节 |
+
+类型：`Bool`、`I8`–`I64`、`U8`–`U64`、`F32`、`F64`、`Char`、`String`、`Bytes`、`Unit`、`Duration`、`Tokens`、`List[T]`、`Map[K, V]`、`Option[T]`、`Result[T, E]`、`RangeErr`、`OverBudget`、`Preview[T]`。
+
+## 2　列表 `List[T]`
+
+| 方法 | 结果 |
+|---|---|
+| `len()`、`is_empty()` | `I64`、`Bool` |
+| `get(index: I64)`、`first()`、`last()` | `Option[T]` |
+| `contains(item: T)` | `Bool` |
+| `map(f)` | `List[U]` |
+| `filter(f)`、`any(f)`、`all(f)` | `List[T]`、`Bool`、`Bool` |
+| `reversed()`、`sorted()` | 新的列表；`sorted` 从小到大，元素要能比大小 |
+| `push(item: T)` [改] | 加到最后 |
+| `pop()` [改] | `Option[T]`，去掉最后一项 |
+| `insert(index: I64, item: T)` [改] | 插到第 `index` 项之前 |
+| `remove(index: I64)` [改] | `Option[T]` |
+| `clear()` [改] | 清空 |
+
+`xs[i]` 直接取，越界会断线；`set xs[i] = v` 直接改。**没有** `find`、`reduce`、`fold`、`slice`、`enumerate`、`sort_by`、`join`、`index_of`：用 `for` 循环写，拼字符串用 `text.join`。
+
+## 3　表 `Map[K, V]`
+
+| 方法 | 结果 |
+|---|---|
+| `Map.new()` | 空表，类型要写在变量上 |
+| `len()`、`is_empty()`、`contains(key: K)` | `I64`、`Bool`、`Bool` |
+| `get(key: K)` | `Option[V]` |
+| `keys()`、`values()` | `List[K]`、`List[V]`，按插入的顺序 |
+| `insert(key: K, value: V)` [改] | 新增或换掉 |
+| `remove(key: K)` [改] | `Option[V]` |
+| `clear()` [改] | 清空 |
+
+不能写 `m[key]`。没有表的字面量，要一项项 `insert`。
+
+## 4　字符串 `String` 和字节 `Bytes`
+
+| 方法 | 结果 |
+|---|---|
+| `len()` | `I64`，**字节数** |
+| `is_empty()`、`contains(part: String)`、`starts_with(prefix: String)`、`ends_with(suffix: String)` | `Bool` |
+| `split(sep: String)` | `List[String]` |
+| `trim()`、`upper()`、`lower()` | `String` |
+| `chars()`、`bytes()` | `List[Char]`、`Bytes` |
+
+`Bytes` 只有 `len()`、`is_empty()`。替换、查找、截取在 `std.text` 里。字符串能用 `==`、`<` 比较，不能用下标取字符。
+
+## 5　`Option[T]` 和 `Result[T, E]`
+
+`Option`：`is_some()`、`is_none()`、`unwrap_or(default: T)`。`Result`：`is_ok()`、`is_err()`、`unwrap_or(default: T)`。**没有** `unwrap`、`expect`、`map`、`and_then`、`map_err`：用 `?`、`match`、`else`。
+
+## 6　数字转换
+
+不同的数字类型不能直接一起算，也不会自动转换。
+
+| 写法 | 用在 |
+|---|---|
+| `const b: I64 = widen(a)` | 换成更大的类型，一定装得下。目标类型写在变量上。`I64` 不能 `widen` 成 `F64` |
+| `narrow[U8](x)` | 换成任意数字类型，得到 `Result[U8, RangeErr]`。`I64` 换 `F64` 用 `narrow[F64](x)` |
+| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数取整，得到 `Result[I64, RangeErr]` |
+
+```x
+fn average(xs: List[I64]) -> F64 {
+    var total = 0
+    for x in xs {
+        set total = total + x
+    }
+    if xs.is_empty() {
+        return 0.0
+    }
+    const sum = narrow[F64](total).unwrap_or(0.0)
+    const n = narrow[F64](xs.len()).unwrap_or(1.0)
+    return sum / n
+}
+
+/// 保留两位小数，得到文字。
+fn two_places(x: F64) -> String {
+    const cents: I64 = round(x * 100.0).unwrap_or(0)
+    const rest = cents % 100
+    const zero = match rest < 10 {
+        true => "0"
+        false => ""
+    }
+    return "\{cents / 100}.\{zero}\{rest}"
+}
+```
+
+## 7　`std.math`
+
+常量 `pi`、`e`。都是 `F64`：`sqrt(x)`、`pow(base, power)`、`exp(x)`、`ln(x)`、`log10(x)`、`sin(x)`、`cos(x)`、`tan(x)`、`atan2(y, x)`、`abs(x)`。任何能比大小的类型：`min(a, b)`、`max(a, b)`、`clamp(x, lo, hi)`。整数没有 `abs`，自己写 `if`。
+
+## 8　`std.text`
+
+| 函数 | 结果 |
+|---|---|
+| `join(parts: List[String], sep: String)` | `String` |
+| `repeat(s: String, times: I64)` | `String` |
+| `replace(s: String, old: String, new: String)` | `String`，全部替换 |
+| `find(s: String, part: String)` | `Option[I64]`，字节位置 |
+| `lines(s: String)` | `List[String]` |
+| `slice(s: String, start: I64, end: I64)` | `String`，按**字符**数，不含 `end`，超出的部分忽略 |
+| `from_chars(chars: List[Char])` | `String` |
+| `code(c: Char)`、`from_code(n: U32)` | `U32`、`Option[Char]` |
+| `parse_int(s: String)`、`parse_float(s: String)` | `Result[I64, NumErr]`、`Result[F64, NumErr]`，前后不能有空格，先 `trim()` |
+| `decode(b: Bytes)`、`decode_lossy(b: Bytes)` | `Option[String]`、`String` |
+
+`NumErr` 的分支：`empty`、`invalid`、`out_of_range`。
+
+## 9　`std.collections`
+
+`use std.collections as coll`：`coll.pair(left: a, right: b)` 得到 `Pair[A, B]`，有 `left`、`right` 两个字段；`coll.range(start: 0, end: n)`；`coll.sum(xs)`（`List[I64]`）；`coll.zip(left: a, right: b)`；`coll.concat(a: xs, b: ys)`。
+
+## 10　`std.time`
+
+| 函数 | 结果 |
+|---|---|
+| `now()` | `Instant`，字段 `unix_ns: I64`（UTC） |
+| `since(t: Instant)` | `Duration` |
+| `unix_ms(t: Instant)` | `I64` |
+| `monotonic()` | `Duration`，只用来量间隔 |
+| `from_ns(ns: I64)`、`to_ns(d: Duration)` | `Duration`、`I64` |
+
+没有日期、时区、格式化。一天里的时刻自己算，见第 12 节。`Duration` 之间能加减和比较，不能乘除：要乘，先 `to_ns` 再 `from_ns`。
+
+## 11　`std.json`
+
+直接解码成自己的类型，范围和长度限制一起检查。能用 `decode` 就不要手工解析。
+
+| 函数 | 结果 |
+|---|---|
+| `decode[T](text: String)` | `Result[T, JsonErr]`，多余的字段忽略 |
+| `decode_strict[T](text: String)` | 同上，多余的字段报错 |
+| `encode(value: T)`、`pretty(value: T)` | `String` |
+| `parse(text: String)` | `Result[Value, JsonErr]`，任意的 JSON |
+| `get[T](value: Value, path: String)` | `Result[T, JsonErr]`，按路径取一处，例如 `"$.items[0].name"` |
+| `to_value(value: T)`、`from_value[T](value: Value)` | `Value`、`Result[T, JsonErr]`，自己的类型和任意的 JSON 互换 |
+
+JSON 里可能没有的字段，类型写成 `Option[T]`。`JsonErr` 的分支：`syntax(line, column, reason)`、`missing(path)`、`unknown(path)`、`duplicate(path)`、`wrong_type(path, want, got)`、`out_of_range(path, want)`；直接 `"\{e}"` 就能显示。
+
+选择的编码：不带数据的分支是字符串 `"empty"`，带数据的是 `{"circle": {"radius": 2.0}}`。别人的格式对不上时，用 `parse` 加 `get`。字段名和 X 的命名规则（小写加下划线）对不上时也一样，`get` 的路径可以写任何名字，例如 `"$.maxTokens"`。
+
+```x
+use std.json
+
+record User {
+    name: String len 1..=50
+    age: Option[U8]
+    tags: List[String]
+}
+
+fn load(input: String) -> Result[User, json.JsonErr] {
+    return json.decode[User](input)
+}
+
+fn save(user: User) -> String {
+    return json.encode(user)
+}
+
+fn first_reply(input: String) -> Result[String, json.JsonErr] {
+    const v = json.parse(input)?
+    return json.get[String](value: v, path: "$.choices[0].message.content")
+}
+```
+
+## 12　常见任务的写法
+
+```x
+use std.text
+use std.time
+
+record Score {
+    name: String
+    points: I64
+}
+
+/// 按分数从高到低排，分数相同的保持原来的先后。
+fn by_points(scores: List[Score]) -> List[Score] {
+    var out: List[Score] = []
+    for s in scores {
+        var at = out.len()
+        while at > 0 and out[at - 1].points < s.points {
+            set at = at - 1
+        }
+        out.insert(index: at, item: s)
+    }
+    return out
+}
+
+/// 每个词出现几次。
+fn count_words(input: String) -> Map[String, I64] {
+    var counts: Map[String, I64] = Map.new()
+    for word in input.split(" ") {
+        if word.is_empty() {
+            continue
+        }
+        const seen = counts.get(word).unwrap_or(0)
+        counts.insert(key: word, value: seen + 1)
+    }
+    return counts
+}
+
+/// 第一个符合的位置。
+fn index_of(xs: List[String], want: String) -> Option[I64] {
+    for i in 0..xs.len() {
+        if xs[i] == want {
+            return some(i)
+        }
+    }
+    return none
+}
+
+/// 最多留 n 个字，多出来的用省略号代替。
+fn shorten(s: String, n: I64) -> String {
+    if s.chars().len() <= n {
+        return s
+    }
+    const head = text.slice(s: s, start: 0, end: n)
+    return "\{head}…"
+}
+
+/// 两位数，前面补零。
+fn two(n: I64) -> String {
+    return match n < 10 {
+        true => "0\{n}"
+        false => "\{n}"
+    }
+}
+
+/// 北京时间的“时:分”。UTC 加 8 小时，再对一天取余。
+fn clock_text(at: time.Instant) -> String {
+    const minutes = (time.unix_ms(at) / 60_000) + (8 * 60)
+    const today = minutes % (24 * 60)
+    return "\{two(today / 60)}:\{two(today % 60)}"
+}
+
+/// 离下一个北京时间几点整还有多久。
+fn until_hour(at: time.Instant, hour: I64) -> Duration {
+    const day_ms = 24 * 3_600_000
+    const now_ms = (time.unix_ms(at) + (8 * 3_600_000)) % day_ms
+    const left = ((hour * 3_600_000) + day_ms - now_ms) % day_ms
+    return time.from_ns(left * 1_000_000)
+}
+```

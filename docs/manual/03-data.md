@@ -1,0 +1,169 @@
+# 3　数据
+
+## 记录：把几个值放在一起
+
+```x
+/// 一本书。
+pub record Book {
+    /// 书名。
+    title: String
+    /// 价格，单位是分。
+    price: I64
+    /// 出版社，可能不知道。
+    publisher: Option[String]
+}
+
+/// 打折。
+/// percent: 80 就是八折
+pub fn (var b: Book) discount(percent: I64) {
+    set b.price = (b.price * percent) / 100
+}
+
+/// 显示成一行。
+pub fn (b: Book) line() -> String {
+    const yuan = b.price / 100
+    return "《\{b.title}》\{yuan} 元"
+}
+
+fn demo() -> String {
+    var b = Book { title: "活着", price: 4500, publisher: none }
+    b.discount(80)
+    return b.line()
+}
+```
+
+- 创建一个记录要写出全部字段。不知道的写 `none`（见 [第 4 章](04-errors.md)）。
+- `fn (b: Book) line()` 是给 `Book` 加的方法，用 `b.line()` 调用。会修改它的写 `(var b: Book)`。
+- 把记录赋给另一个变量，得到的是独立的一份，改一个不影响另一个。
+
+## 选择：几种情况里的一种
+
+```x
+/// 付款方式。
+pub choice Payment {
+    /// 现金。
+    cash
+    /// 银行卡。
+    card(last4: String)
+    /// 分期。
+    installment(months: I64, monthly: I64)
+}
+
+fn describe(p: Payment) -> String {
+    return match p {
+        cash => "现金"
+        card(last4) => "尾号 \{last4} 的卡"
+        installment(months, monthly) => "分 \{months} 期，每期 \{monthly} 分"
+    }
+}
+
+fn demo() -> String {
+    const a = Payment.cash
+    const b = Payment.installment(months: 3, monthly: 2000)
+    return "\{describe(a)}；\{describe(b)}"
+}
+```
+
+每种情况可以带自己的数据。创建时写 `Payment.cash`，在 `match` 里只写 `cash`。
+
+## `match`：按情况处理
+
+`match` 必须处理所有情况，漏了一种就是错误。以后给 `Payment` 加一种情况，编译器会指出每一处要跟着改的地方。
+
+```x
+fn size_name(n: I64) -> String {
+    return match n {
+        0 => "没有"
+        1 => "一个"
+        _ => "很多"
+    }
+}
+
+fn report(n: Option[I64]) {
+    match n {
+        some(v) => {
+            log("有值")
+            log("是 \{v}")
+        }
+        none => {}
+    }
+}
+```
+
+- `_` 表示其余的情况。
+- 每种情况要做几件事时，用大括号。**大括号里不能得到值**，要得到值就写成一个表达式。
+
+## 列表
+
+```x 语句
+var nums = [5, 3, 8]
+nums.push(1)
+const first = nums[0]
+const maybe = nums.get(10)
+const big = nums.filter(|n| n > 2)
+const twice = big.map(|n| n * 2)
+const sorted = twice.sorted()
+log("\{first} \{maybe} \{sorted} 最大 \{sorted.last()}")
+set nums[0] = 9
+```
+
+- `nums[0]` 取第一项，位置不存在时程序会停下。拿不准就用 `get`，得到 `Option`。
+- `|n| n > 2` 是一个小函数，只能直接写在 `map`、`filter`、`any`、`all` 的括号里。
+- 按别的规则排序、求和、查找，用 `for` 循环写。
+
+## 表：按名字查
+
+```x 语句
+var stock: Map[String, I64] = Map.new()
+stock.insert(key: "苹果", value: 3)
+stock.insert(key: "梨", value: 5)
+const pears = stock.get("梨").unwrap_or(0)
+for name in stock.keys() {
+    log("\{name} 有 \{stock.get(name).unwrap_or(0)} 个")
+}
+log("\{pears}")
+```
+
+没有 `stock["梨"]` 这种写法，因为这个名字可能不存在。`keys()` 的顺序就是放进去的顺序。
+
+## 不会弄混的编号
+
+```x
+/// 用户编号。
+pub distinct UserId = U64
+
+/// 订单编号。
+pub distinct OrderId = U64
+
+fn owner_line(user: UserId, order: OrderId) -> String {
+    return "用户 \{user.value} 的订单 \{order.value}"
+}
+
+fn demo() -> String {
+    return owner_line(user: UserId(7), order: OrderId(1001))
+}
+```
+
+`distinct` 定义一个新类型，里面仍然是一个数。把订单编号传给要用户编号的地方，编译器会报错。
+
+## 适用于各种类型的函数
+
+```x
+fn largest[T: Order](items: List[T]) -> Option[T] {
+    var best = items.first()?
+    for item in items {
+        if item > best {
+            set best = item
+        }
+    }
+    return some(best)
+}
+
+fn demo() -> String {
+    const n = largest([3, 9, 2])
+    const s = largest(["b", "c", "a"])
+    return "\{n} \{s}"
+}
+```
+
+`T` 代表任何类型，`: Order` 要求它能比大小。要求只有四种：`Eq` 能判断相等，`Order` 能比大小，`Hash` 能作表的键，`Json` 能变成 JSON。

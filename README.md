@@ -43,6 +43,8 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 | `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离；宿主程序 `xhost`、测试宿主 `xtest`。在 Windows 和 Linux x86_64 上运行同一份 `.xs` | ✅ R1、R2、E1、P1 |
 | `tests/` | 测试规则、测试范围、测试员的用例目录 | 见 `tests/README.md` |
 | `std/` | 标准库（`spec/std.md`）：数学、文本、集合、时间、JSON、网络、测试、升级、改自己的项目 | ✅ 第一批（T3）、`std.json`；`std.fs` 待写 |
+| `docs/manual/` | [X 语言手册](docs/manual/README.md)，给人看的，按学习的顺序讲 | ✅ |
+| `skills/x-lang/` | [X 语法手册](skills/x-lang/SKILL.md)，给大模型看的，做成 skill。让 AI 写 X 代码时用它；在 Claude Code 里用，把这个目录复制到 `~/.claude/skills/` | ✅ I2 |
 | `site/` | 官网 xloomai.com | 待写 |
 
 多个 agent 同时开发本仓库，**开工前先读 [AGENTS.md](AGENTS.md)**：里面规定了每个目录归谁、哪些操作不能做。

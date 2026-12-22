@@ -1,0 +1,143 @@
+# 11　速查
+
+## 命令
+
+| 命令 | 作用 |
+|---|---|
+| `x check 目录` | 检查，列出错误和警告 |
+| `x fmt 目录` | 排整齐。加 `--check` 只列出不整齐的文件 |
+| `x test 目录` | 运行测试。`-k 文字` 只运行名字里有这段文字的，`--update` 更新工具说明的快照 |
+| `x build 目录 --out build` | 编译，每根线一个 `.xs` |
+| `x tools 目录` | 打印给大模型看的工具说明 |
+| `xhost 选项 线.xs ... 操作` | 运行。放行的选项写在线的前面，操作写在后面 |
+| `xhost key set 名字 --to 地址` | 存一个 key，只会发给这个地址。`key list` 列出，`key remove` 删除 |
+
+`xhost` 常用的选项和操作。线按先后编号，从 1 开始：
+
+| 写在前面的 | 作用 |
+|---|---|
+| `--allow-net 主机:端口` | 放行能连的地址 |
+| `--allow-key 线全名=名字` | 放行这根线用这个 key |
+| `--allow-reweave 目录` | 允许线换成这个目录里的新版本 |
+
+| 写在后面的 | 作用 |
+|---|---|
+| `--call-json '编号.工具={参数}'` | 调用一个工具 |
+| `--approve 草稿号`、`--discard 草稿号` | 同意、放弃一份草稿 |
+| `--replace 编号 新的.xs` | 换成新版本 |
+| `--keep-tool 编号.工具` | 让一个工具常驻 |
+| `--serve` | 一直运行 |
+
+## 关键字
+
+这些词有专门的含义，不能当名字：
+
+| 用在 | 关键字 |
+|---|---|
+| 定义 | `const` `var` `set` `fn` `record` `choice` `distinct` `interface` `strand` `membrane` `pub` `use` `as` |
+| 流程 | `if` `else` `for` `in` `while` `break` `continue` `return` `match` |
+| 判断 | `and` `or` `not` `true` `false` |
+| 线 | `need` `give` `optional` `keep` `migrate` `from` `weave` `unweave` `reweave` `during` `provide` `tool` `self` `view` |
+| 副作用 | `act` `forward` `backward` `do` `undo` `commutes` `fire` `compensate` `after` `pay` `within` `uses` `trial` `require` `otherwise` `draft` `apply` |
+| 并发 | `wait` `hold` `together` |
+| 测试 | `test` `expect` |
+
+## 运算
+
+| 写法 | 说明 |
+|---|---|
+| `+` `-` | 加减。文字不能用 `+` |
+| `*` `/` `%` | 乘、除、余数。和加减混用要加括号 |
+| `==` `!=` `<` `<=` `>` `>=` | 比较，不能连写 |
+| `and` `or` `not` | 并且、或者、不是。`and` 和 `or` 混用要加括号 |
+| `x?` | 失败就传出去 |
+| `0..10`、`1..=10` | 范围，不含、含最后一个 |
+
+## 预置的函数
+
+| 写法 | 作用 |
+|---|---|
+| `log(文字)` | 写日志 |
+| `fail(原因)` | 断线，用于程序写错了的情况 |
+| `copy(值)` | 复制一份，存进状态时用 |
+| `some(x)`、`none`、`ok(x)`、`err(e)` | 构造 `Option`、`Result` |
+| `widen(x)`、`narrow[类型](x)` | 转换数字 |
+| `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数取整，得到 `Result` |
+
+## 内置方法
+
+标 * 的会修改它自己。
+
+| 类型 | 方法 |
+|---|---|
+| 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `filter` `any` `all` `reversed` `sorted` `push`* `pop`* `insert`* `remove`* `clear`* |
+| 表 | `len` `is_empty` `get` `contains` `keys` `values` `insert`* `remove`* `clear`* |
+| 文字 | `len`（字节数） `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `upper` `lower` |
+| `Option` | `is_some` `is_none` `unwrap_or` |
+| `Result` | `is_ok` `is_err` `unwrap_or` |
+
+## 标准库
+
+用之前写 `use std.名字`。
+
+| 模块 | 有什么 |
+|---|---|
+| `std.math` | `pi` `e` `sqrt` `pow` `exp` `ln` `log10` `sin` `cos` `tan` `atan2` `abs` `min` `max` `clamp` |
+| `std.text` | `join` `repeat` `replace` `find` `lines` `slice` `from_chars` `parse_int` `parse_float` `code` `from_code` `decode` `decode_lossy` |
+| `std.collections` | `pair` `range` `sum` `zip` `concat` |
+| `std.time` | `now` `since` `unix_ms` `monotonic` `from_ns` `to_ns` |
+| `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
+| `std.net` | `Http` `Handler` `Request` `Response` `default_timeout` |
+| `std.testing` | `call_json` `remove` |
+| `std.upgrade` | `Refused` `last_failure` |
+| `std.project` | `Project` `Change` `has_errors` |
+
+```x
+use std.json
+use std.math
+use std.text
+use std.time
+
+/// 一个人。
+record Person {
+    name: String
+    age: Option[I64]
+}
+
+fn demo() -> String {
+    const names = text.join(parts: ["甲", "乙"], sep: "、")
+    const longer = text.replace(s: names, old: "甲", new: "丙")
+    const n = math.max(a: 3, b: 8)
+    const started = time.now()
+    const spent = time.since(started)
+    const body = json.encode(Person { name: names, age: some(n) })
+    const back = json.decode[Person](body)
+    return "\{longer} \{spent} \{body} \{back.is_ok()}"
+}
+```
+
+每个函数的参数和细节，见 [规范的标准库一章](../../spec/std.md)。
+
+## 常见错误
+
+| 编号 | 意思 | 怎么改 |
+|---|---|---|
+| X0001 | 代码里有中文标点 | 换成英文的 |
+| X0012 | 大括号和缩进对不上 | 看它说的那一行，通常少了一个 `}` |
+| X0020 | 语法不对 | 常见的是一行写了两件事，或者用关键字当了名字 |
+| X0102 | 修改没写 `set` | 加上 `set` |
+| X0170 | 没有这个名字 | 检查拼写；另一个模块的要先 `use` |
+| X0173 | 重名 | 换一个名字 |
+| X0174 | 定义了没用 | 删掉 |
+| X0201 | 没写参数名 | 写成 `f(a: 1, b: 2)` |
+| X0301 | 混用了运算 | 加括号 |
+| X0310 | `match` 漏了情况 | 补上，或者加 `_ =>` |
+| X0320 | 类型不对 | 看它说需要什么、写的是什么 |
+| X0353 | 没有处理可能的失败 | 用 `?`、`match` 或 `else` |
+| X0411 | 撤不回的操作没写 `fire` | 写 `fire ... compensate ...` |
+| X0460 | 等待以后用了旧的值（警告） | 等待以后重新读 |
+| X0480 | 没有网络权限 | 在 `x.pack` 里写 `allow net` |
+| X0710 | 存进状态没写 `copy` | 写 `copy(...)` |
+| X0901 | 缺说明 | 在上一行写 `/// ...` |
+
+全部编号见 [诊断说明](../../spec/diagnostics.md)。
