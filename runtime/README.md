@@ -10,7 +10,8 @@
 | [x_execution](execution/src/lib.rs) | 跨平台调用队列、并行分支、效应账本、预算、分层字段和逐值回收 |
 | [x_agent](agent/src/lib.rs) | 校验工具说明，按 XIR 布局编解码 JSON，封存草稿并签发一次性许可 |
 | [x_keys](keys/src/lib.rs) | 存取由宿主保管的 key，IDE 和 xhost 共用 |
-| [xhost](host/src/main.rs) | 织入镜像、调用整数和 JSON 工具、事务式换线和拆出，输出生命周期事件 |
+| [x_mic](mic/src/lib.rs) | 从系统默认的麦克风录音，给 IDE 的语音输入用，现在只支持 Windows |
+| [xhost](host/src/main.rs) | 织入镜像、调用整数和 JSON 工具、事务式换线和拆出，输出生命周期事件；`--control` 时一直运行，从标准输入收命令 |
 
 ## 在正式仓库根目录运行
 
@@ -314,6 +315,59 @@ xhost --allow-manage app.Main.worker=新镜像目录 旧/app.Worker.xs 旧/app.M
 - **工具出错而线没停**，隔 100 毫秒再启动，连续出错时间隔加倍，最长 10 秒。一次运行超过 10 秒就重新从 100 毫秒算起。工具里的 `fail` 会让整根线进入故障，这时等线被换掉或重新织入。
 - 重新启动是从头执行，做到一半的事要靠 `keep` 字段记住。预览工具不能常驻。
 - 停止时先 `Resident::stop`，再拆出线，最后丢弃 `Resident`。直接丢弃会一直等到当前这次调用结束。
+
+## I2 一直运行、听命令：`xhost --control`
+
+给 IDE 用。应用一直开着，IDE 从标准输入发命令，从标准输出收回答和事件，都是**一行一个 JSON**，UTF-8。日志和出错的事写在标准错误，是看得懂的话。
+
+```powershell
+xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.Web.xs --keep-tool 1.remind --serve
+```
+
+放行的选项照旧写在镜像前面。镜像后面只能写 `--keep-tool`、`--serve`、`--draft-ms`，别的都用命令。命令要有 `id`（数字或字符串），回答带着同一个 `id`：做成了是 `"ok"`，没做成是 `"error"`，内容是给人看的原因，进程不退出。
+
+| 命令 | `ok` 的内容 |
+|---|---|
+| `{"id":1,"op":"tools"}` | `{"strands":[…]}`，同 `--tools-json` |
+| `{"id":2,"op":"call","strand":"todo.Todo","tool":"add","args":{…}}` | 结果。预览工具另有 `"draft":草稿号`，`ok` 是草稿。`args` 没有参数时可以不写 |
+| `{"id":3,"op":"approve","draft":1}`、`"discard"` | `null` |
+| `{"id":4,"op":"replace","images":["路径",…]}` | `null`。按线的全名对应，要么都换要么都不换；原来没有的线就织入，没写到的线不动 |
+| `{"id":5,"op":"answer","request":1,"allow":true}` | `null`。答复下面的 `approval` |
+| `{"id":6,"op":"stop"}` | `null`。拆出全部的线以后才回答，随后退出。关闭标准输入也一样 |
+
+| 事件 | 什么时候 |
+|---|---|
+| `{"event":"ready"}` | 每根线都激活了，或者确定起不来（前面有 `fault`）。最多等 `--wait-ms`，默认 10 秒 |
+| `{"event":"active","strand":…}` | 激活了，或者从故障里恢复 |
+| `{"event":"fault","strand":…,"reason":…}` | 断线、没能激活、缺依赖、不能用 key、监听不了、常驻工具出错。`strand` 是 `null` 时表示启动失败，随后退出 |
+| `{"event":"listening","strand":…,"address":"127.0.0.1:8080","declared":…}` | 开始监听，要写 `--serve`。`declared` 是 `x.pack` 里的地址。监听全部网卡时 `address` 给本机能打开的地址 |
+| `{"event":"approval","request":1,"by":…,"strands":[{"strand":…,"adds":[…]}]}` | 主控线要换上权限更多的版本，等 `answer`。`by` 是主控线，`adds` 是多要的权限 |
+| `{"event":"returned","strand":…,"tool":…,"value":…}` | 常驻工具自己返回了，不再启动 |
+
+- **谁先做完谁先回答**，慢的调用不挡别的命令。要按顺序就等前一个的回答再发。
+- 线正在激活或者换版本时，`call` 等它，最多等 `--wait-ms`；确定起不来就马上报错。
+- `replace` 等新版本激活才回答，30 秒没有激活就退回旧版本。换之前先等旧版本手里的调用取消、HTTP 请求做完。
+- `stop` 最多等 5 秒。工具里有死循环时停不下来，回答 `error`，强行结束，退出码 1。
+- `--listen 原地址=127.0.0.1:0` 由系统挑一个空的端口，实际端口在 `listening` 里。
+- `--control` 不记 `replace` 换上的版本，下次启动用哪个镜像由启动它的程序决定。
+- 嵌入式宿主可以直接用 `Runtime::update`（按名字换，等到结果）、`Runtime::health`（线能不能用、为什么不能）、`Runtime::listen`（给后来才激活的线补上监听）。
+
+## I2 录音
+
+`x_mic` 用系统默认的麦克风录音，得到语音识别服务通用的 WAV：16 kHz、单声道、16 位。
+
+```rust
+let recording = x_mic::start()?;
+recording.level();                 // 0.0 到 1.0，按分贝换算，直接画出来
+let wav = recording.finish()?;     // 丢掉 recording 就是不要了
+```
+
+- `finish` 或者丢掉以后，麦克风已经关上，线程已经结束，系统的录音指示随即熄灭。
+- 最长 5 分钟，到时间自动关上麦克风，`finish` 返回录到的部分。
+- 开始不了时返回一句能直接给用户看的原因：没有麦克风、系统设置里不允许（写明到哪里打开）、被别的程序占用。
+- 录音中途麦克风断开（5 秒没有声音数据）时停下，`finish` 返回断开以前的部分。
+- 接了虚拟声卡的电脑，默认的“麦克风”可能是它，录到的是静音，要在系统的声音设置里改默认输入。
+- 只做了 Windows。别的系统上能编译，`start` 返回“这个系统上还不能录音”。
 
 ## I2 膜的来去和等待
 

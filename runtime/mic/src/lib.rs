@@ -1,0 +1,54 @@
+//! 从系统默认的麦克风录音，给 IDE 的语音输入用。现在只支持 Windows，别的系统能编译，开始时报错。
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(not(windows), path = "other.rs")]
+mod system;
+
+/// 语音识别服务通用的格式：16 kHz、单声道、16 位。
+const RATE: u32 = 16_000;
+/// 最长录 5 分钟，到时间自动停。
+const LONGEST: usize = RATE as usize * 60 * 5;
+
+/// 正在进行的录音。丢掉它就停止，录到的内容不要了。
+pub struct Recording(system::Capture);
+
+/// 用系统默认的麦克风开始录音。等麦克风打开才返回，蓝牙耳机可能要一两秒。
+pub fn start() -> Result<Recording, String> {
+    system::Capture::start(LONGEST).map(Recording)
+}
+
+impl Recording {
+    /// 现在的音量，0.0 到 1.0，按分贝换算，适合直接画出来：安静时接近 0，正常说话约 0.5。
+    /// 已经自动停下时是 0。
+    pub fn level(&self) -> f32 {
+        self.0.level()
+    }
+
+    /// 结束，返回 WAV：16 kHz、单声道、16 位。自动停下或者麦克风中途断开时，返回已经录到的部分。
+    pub fn finish(self) -> Result<Vec<u8>, String> {
+        let samples = self.0.finish()?;
+        if samples.is_empty() {
+            return Err("录音时间太短，没有录到声音".into());
+        }
+        Ok(wav(&samples))
+    }
+}
+
+fn wav(samples: &[i16]) -> Vec<u8> {
+    let data = samples.len() as u32 * 2;
+    let mut out = Vec::with_capacity(44 + data as usize);
+    out.extend(b"RIFF");
+    out.extend((36 + data).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    // PCM，一个声道。
+    out.extend(1u16.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(RATE.to_le_bytes());
+    out.extend((RATE * 2).to_le_bytes());
+    out.extend(2u16.to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend(data.to_le_bytes());
+    out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    out
+}
