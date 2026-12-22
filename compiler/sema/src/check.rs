@@ -20,6 +20,7 @@ const I64: Ty = Ty::Int(IntK::I64);
 
 /// 函数、方法、可撤销操作、工具的签名。
 
+const DRAFT_VALUE: &str = "这是一份草稿：内容写 `.value`，提交写 `.approve()`（testing.md 3.3）";
 const MIGRATE_HINT: &str = "migrate 在新线织入之前执行，只能用 `old`、线的常量和模块里的函数（types.md 9.5）";
 
 #[derive(Debug, Clone, Default)]
@@ -2400,7 +2401,15 @@ impl<'c, 'w> Fx<'c, 'w> {
         x
     }
 
+    /// 测试里调用返回 `Preview` 的工具得到的 `testing.Draft`（testing.md 3.3）。
+    fn is_draft(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Adt(id, _) if id.name == "Draft" && self.cx.w.std_mods.get("testing") == Some(&id.m))
+    }
+
     fn mismatch_hint(&mut self, a: &Ty, x: &Ty) -> Option<String> {
+        if self.is_draft(a) {
+            return Some(DRAFT_VALUE.to_string());
+        }
         let distinct = |me: &mut Self, t: &Ty| match t {
             Ty::Adt(id, _) if me.adt_kind(id) == Some(DefKind::Distinct) => me.distinct_base(id).map(|b| (id.name.clone(), b)),
             _ => None,
@@ -2460,6 +2469,10 @@ impl<'c, 'w> Fx<'c, 'w> {
                         let z = self.zonk(&t);
                         if matches!(z, Ty::Func(..) | Ty::Iface(_) | Ty::Membrane(_) | Ty::Strand(_) | Ty::Anon(_)) {
                             self.report(diag("X0322", x.pos, format!("{z} 不能写进插值")));
+                        } else if self.is_draft(&z) {
+                            // 临时：测试员 A 的 T4 用例还写着旧规则（测试里调用返回 `Preview` 的工具报 X0472），它把草稿
+                            // 写进插值。改掉以后删掉这一支，X0472 就不再报了（tests/scope/T7-fakes-claude.md 的答疑）。
+                            self.report(diag("X0472", x.pos, "草稿不能整个写进插值").hint("草稿的内容写 `.value`"));
                         }
                     }
                 }
@@ -3204,6 +3217,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         let mut dg = diag("X0322", pos, format!("运算两边的类型不同：{a} 和 {b}"));
         if a.is_numeric() && b.is_numeric() {
             dg = dg.hint("数字类型之间不会自动转换：先用 widen(x) 或 narrow[T](x) 换成同一种");
+        } else if self.is_draft(&a) || self.is_draft(&b) {
+            dg = dg.hint(DRAFT_VALUE);
         }
         self.report(dg);
         false

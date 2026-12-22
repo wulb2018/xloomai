@@ -167,6 +167,8 @@ test "有说明，没有说明" {
 
 `Notes` 看到的就是这个假文件夹。它写过的内容，用 `f.content("说明.txt")` 看。
 
+`Notes` 里的依赖叫 `folder`，和假文件夹提供的名字一样，所以直接配上了。叫别的名字时，织入时换一个：依赖写的是 `need docs: fs.Folder@1`，测试里就写 `weave testing.FakeFolder as docs`。要两个文件夹也这样，各换一个名字。
+
 **像大模型那样调用。** `testing.call_json` 用 JSON 传参数，会先检查范围。用它测“不合规定的参数会被拒绝”。
 
 ## 时间

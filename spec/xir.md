@@ -1092,7 +1092,7 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 
 ### 14.2　测试用的宿主操作
 
-只能写在测试单元的函数里（X1014）。前五个会等待，是取消点（7.5）：在 `step` 函数里写等待格（13.4），还没好时返回 `3`；在不是状态机的函数里不写等待格，阻塞地等（测试文件里的普通函数，被状态机以外的代码调用时）。`host.expect_fail` 不等待。
+只能写在测试单元的函数里（X1014）。除了 `host.expect_fail` 都会等待，是取消点（7.5）：在 `step` 函数里写等待格（13.4），还没好时返回 `3`；在不是状态机的函数里不写等待格，阻塞地等（测试文件里的普通函数，被状态机以外的代码调用时）。`host.expect_fail` 不等待。
 
 | 操作 | 参数 | 结果 | 含义 |
 |---|---|---|---|
@@ -1100,13 +1100,15 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 | `host.remove h [, cell]` | `i64` `ptr` | `i32` | 先按相反顺序执行这个测试的账本里指向 `h` 的逆操作（见下），再拆出 `h` 的线，照常撤销。`h` 已经拆出时什么也不做。`0` 做完；非 `0` 表示这个测试被取消 |
 | `host.tool tN.工具, h, args, ret [, cell]` | `i64` `ptr` `ptr` `ptr` | `i32` | 用参数记录调用工具（经过它的 `entry`，8.2；`args`、`ret` 的布局同工具的入口）。`0` 成功；非 `0` 表示参数不满足限制、工具 `cancel` 了、线没有激活或已经拆出、线断线，或者这个测试被取消，宿主记下原因 |
 | `host.serve tN.键.成员, h, args, ret [, cell]` | `i64` `ptr` `ptr` `ptr` | `i32` | 调用 `h` 用 `give 键` 提供的接口成员，经它的调用队列。成员是 `act` 时，它的逆操作登记到这个测试的账本。结果同 `host.call`；非 `0` 时宿主记下原因 |
-| `host.tool_json h, name, args, ret [, cell]` | `i64` `ptr` `ptr` `ptr` `ptr` | `i32` | 像模型那样调用：`name`、`args` 指向 `String`；`ret` 指向 24 字节的 `{ status: i64 @0, text: String @8 }`，由宿主写入。`status`：`0` 成功（`text` 是结果的 JSON）；`1` 参数不合格（JSON 解不开或不满足限制）；`2` 工具 `cancel` 了，或者工具返回 `Preview`（测试里还不能调用）；`3` 没有这个工具；`4` 线没有激活或已经拆出。`text` 在 `1`、`2`、`4` 时是原因。线断线**不**变成 `status`：返回非 `0`，测试失败。这个测试被取消时也返回非 `0` |
+| `host.tool_json h, name, args, ret [, cell]` | `i64` `ptr` `ptr` `ptr` `ptr` | `i32` | 像模型那样调用：`name`、`args` 指向 `String`；`ret` 指向 24 字节的 `{ status: i64 @0, text: String @8 }`，由宿主写入。`status`：`0` 成功（`text` 是结果的 JSON）；`1` 参数不合格（JSON 解不开或不满足限制）；`2` 工具 `cancel` 了，或者工具返回 `Preview`（用 `host.draft`）；`3` 没有这个工具；`4` 线没有激活或已经拆出。`text` 在 `1`、`2`、`4` 时是原因。线断线**不**变成 `status`：返回非 `0`，测试失败。这个测试被取消时也返回非 `0` |
+| `host.draft tN.工具, h, args, ret, id [, cell]` | `i64` `ptr` `ptr` `ptr` `ptr` | `i32` | 调用返回 `Preview[T]` 的工具的 `.draft`（8.2）。草稿写进 `ret`，这份草稿的编号（`i64`）写进 `id`。结果同 `host.tool`。`args` 和它指向的内容分配在这个测试的临时主人名下，宿主留着它和草稿，直到提交、线被拆出或者测试结束 |
+| `host.approve id, ret [, cell]` | `i64` `ptr` `ptr` | `i32` | 对编号是 `id` 的草稿发出许可并提交：调用 `.apply`。`ret` 指向 24 字节的 `{ status: i64 @0, text: String @8 }`，由宿主写入。`status`：`0` 做成了；`2` `apply` `cancel` 了，`text` 是原因，这次提交的效应已经撤销；`4` 草稿作废了（已经提交过，或者线已经拆出）。`apply` 断线、这个测试被取消时返回非 `0` |
 | `host.expect_fail 编号, vals` | `i64` `ptr` | | `expect` 不成立：`vals` 指向这个 `expect` 的值记录。宿主按 `show` 的类型把各个值编码成 JSON（agent.md 第 2 节），不能编码的显示占位文字，记下来。随后函数 `cancel` |
 
 - **句柄**是宿主给的不透明整数，只在这个测试里有效。
-- **结果的内存**：`host.tool`、`host.serve`、`host.tool_json` 写进 `ret` 的堆上内容分配在这个测试的临时主人名下（`host.owner_call`），一直有效到测试结束；提前 `remove` 以后也能读。
+- **结果的内存**：`host.tool`、`host.serve`、`host.tool_json`、`host.draft`、`host.approve` 写进 `ret` 的堆上内容分配在这个测试的临时主人名下（`host.owner_call`），一直有效到测试结束；提前 `remove` 以后也能读。
 - **账本**：测试直接调用的 `act`（`host.serve`）的逆操作，按调用的顺序记在这个测试的账本里。
-- **收尾**：测试函数返回、`cancel` 或断线以后，宿主先按相反顺序执行账本里剩下的逆操作，再按织入的相反顺序拆出这个测试织入的、还在的全部线；最后检查没有遗留的映射、主人和草稿。
+- **收尾**：测试函数返回、`cancel` 或断线以后，宿主先按相反顺序执行账本里剩下的逆操作，再按织入的相反顺序拆出这个测试织入的、还在的全部线；没有提交的草稿这时放弃，不算遗留；最后检查没有遗留的映射、主人。
 - **并发**：第一版的测试按顺序装配：`together` 的分支里不能 `weave`、`testing.remove`（X0474）。
 
 ### 14.3　值记录
@@ -1126,7 +1128,7 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 - `test` 单元只能是 `xir 0.2`（X1013），不能有线的头部（X1011）；
 - `target` 的名字不重复；`expect` 的编号从 0 连续（X1011）；
 - `test` 行引用的是 `step call` 函数（X1008）；
-- `host.weave` 引用的 `target`，`host.tool`、`host.serve` 引用的工具、键和成员，要在对应的 `target` 块里声明，`host.serve` 的接口要在单元里声明（X1003）；用 `host.serve` 调用 `act` 以外的写法照 `host.call` 检查（X1004）；
+- `host.weave` 引用的 `target`，`host.tool`、`host.draft`、`host.serve` 引用的工具、键和成员，要在对应的 `target` 块里声明，`host.serve` 的接口要在单元里声明（X1003）；返回 `Preview[T]` 的工具只能用 `host.draft`，别的只能用 `host.tool`（X1003）；用 `host.serve` 调用 `act` 以外的写法照 `host.call` 检查（X1004）；
 - `host.expect_fail` 的编号要有对应的 `expect`（X1003）；
 - `show` 的类型要在类型表里（X1003），偏移按类型对齐（X1010）；
 - 测试用的宿主操作写在测试单元以外报 X1014。

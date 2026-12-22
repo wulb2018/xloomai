@@ -1,4 +1,4 @@
-// `weave 线 as 键`（spec/testing.md 3.1）。宿主做好以后移到 `../std/`（需求单 075 的 A）。
+// `weave 线 as 键`（spec/testing.md 3.1）。
 use std.fs
 use std.testing
 
