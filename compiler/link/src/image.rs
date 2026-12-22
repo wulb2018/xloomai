@@ -1,8 +1,11 @@
 use crate::entry_symbol;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use object::{
-    pe,
-    read::pe::{ExportTarget, PeFile64},
+    pe, pod,
+    read::{
+        coff::CoffHeader,
+        pe::{ExportTarget, PeFile64},
+    },
     LittleEndian as LE,
 };
 use std::{
@@ -43,11 +46,29 @@ pub fn validate_image(bytes: &[u8]) -> Result<()> {
             "线镜像带有宿主不支持的 PE 目录 {dir}"
         );
     }
-    ensure!(
-        file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_BASERELOC)
-            .is_some(),
-        "线镜像缺少基址重定位"
-    );
+    let blocks = file
+        .data_directories()
+        .relocation_blocks(bytes, &file.section_table())?
+        .context("线镜像缺少基址重定位")?;
+    let mut next = 0;
+    for block in blocks {
+        let block = block?;
+        let page = block.virtual_address();
+        ensure!(
+            page % 4096 == 0 && page >= next,
+            "基址重定位表损坏，页 {page:#x} 没有对齐或顺序不对"
+        );
+        next = page.checked_add(4096).context("重定位页越界")?;
+        for r in block {
+            ensure!(
+                r.typ == pe::IMAGE_REL_BASED_DIR64
+                    && r.virtual_address <= opt.size_of_image.get(LE).saturating_sub(8),
+                "基址重定位表损坏，位置 {:#x}，类型 {}",
+                r.virtual_address,
+                r.typ
+            );
+        }
+    }
     let exports = file.export_table()?.context("没有导出表")?.exports()?;
     ensure!(
         exports.len() == 1 && exports[0].name == Some(entry_symbol().as_bytes()),
@@ -146,6 +167,35 @@ impl Drop for Stage {
     }
 }
 
+// 要在任意偏移的字节上就地排序，所以必须和文件里的记录一样大，而且不要求对齐。
+const _: () =
+    assert!(size_of::<pe::ImageRelocation>() == 10 && align_of::<pe::ImageRelocation>() == 1);
+
+/// 把每个节的重定位按地址排好。
+///
+/// LLD 写基址重定位表时，先拿第一条的页号，然后才排序（`Writer::addBaserelBlocks`）。
+/// 指针跨页、第一条又不在最低页时，整块的偏移和类型都会写错，镜像要到织入时才发现是坏的。
+fn sort_relocations(object: &mut [u8]) -> Result<()> {
+    let start = object.as_ptr() as usize;
+    let data = &*object;
+    let mut offset = 0;
+    let header = pe::ImageFileHeader::parse(data, &mut offset)?;
+    let mut tables = vec![];
+    for section in header.sections(data, offset)?.iter() {
+        // 超过 65535 条时，第一条存的是总数，这里拿到的表已经不含它。
+        let table = section.coff_relocations(data)?;
+        if !table.is_empty() {
+            tables.push((table.as_ptr() as usize - start, table.len()));
+        }
+    }
+    for (at, len) in tables {
+        let (table, _) = pod::slice_from_bytes_mut::<pe::ImageRelocation>(&mut object[at..], len)
+            .map_err(|()| anyhow!("目标文件的重定位表越界"))?;
+        table.sort_by_key(|r| r.virtual_address.get(LE));
+    }
+    Ok(())
+}
+
 /// 使用 Rust 工具链自带的 LLD 链接编译器产生的可信 COFF 对象。
 pub fn link(object: &[u8], out: &Path) -> Result<()> {
     ensure!(
@@ -159,6 +209,8 @@ pub fn link(object: &[u8], out: &Path) -> Result<()> {
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let stage = Stage::new(parent)?;
+    let mut object = object.to_vec();
+    sort_relocations(&mut object).context("目标文件无效")?;
     fs::write(stage.0.join("strand.obj"), object)?;
     let lld = linker()?;
     let result = Command::new(&lld)
