@@ -46,6 +46,11 @@ pub fn parse(tokens: Vec<Token>, test_file: bool) -> (File, Vec<Diag>) {
     (file, p.diags)
 }
 
+/// 分析不下去的那种错误。其余的（名字的写法、漏写 `set` 等）不影响语法树。
+fn hard(d: &Diag) -> bool {
+    d.code < "X0100"
+}
+
 /// `UpperCamel`：大写字母开头，只含字母和数字。
 pub fn is_upper_camel(s: &str) -> bool {
     s.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && s.chars().all(|c| c.is_ascii_alphanumeric())
@@ -160,8 +165,14 @@ impl Parser {
     }
 
     pub(crate) fn error(&mut self, d: Diag) {
-        if self.diags.len() < MAX_DIAGS && !self.gave_up {
+        if self.gave_up {
+            return;
+        }
+        if self.diags.len() < MAX_DIAGS {
             self.diags.push(d);
+        } else if hard(&d) && !self.diags.iter().any(hard) {
+            // 已经报满了，都是名字的写法之类：至少留一条真正的语法错误。
+            self.diags[MAX_DIAGS - 1] = d;
         }
     }
 
@@ -1643,6 +1654,16 @@ mod tests {
         let body: String = lines.iter().map(|l| format!("    {l}\n")).collect();
         let src = format!("fn f() uses fire {{\n{body}}}\n");
         crate::parse_source(&src).diags.into_iter().map(|d| (d.code.to_string(), d.line as usize)).collect()
+    }
+
+    /// 前面报满了名字的问题，后面真正的语法错误也要留一条。
+    #[test]
+    fn a_syntax_error_is_never_dropped() {
+        let mut lines: Vec<String> = (0..80).map(|i| format!("const A{i} = 1")).collect();
+        lines.push("const b = *".into());
+        let got = codes(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(got.len(), 50);
+        assert_eq!(got[49], ("X0020".to_string(), 82));
     }
 
     /// 套得太深、连着写得太长，都报错停下，不会栈溢出；没超过的照常通过。
