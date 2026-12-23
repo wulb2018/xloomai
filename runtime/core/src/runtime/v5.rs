@@ -73,7 +73,7 @@ pub(super) struct Instance {
 }
 impl Instance {
     pub(super) fn new(spec: &Metadata, live: Arc<AtomicUsize>) -> Result<Self, String> {
-        let heap = Heap::new(live);
+        let heap = Heap::lasting(live);
         let state = heap.alloc(spec.info.state_size, spec.info.state_align)?;
         Ok(Self {
             state,
@@ -260,13 +260,16 @@ type Reader = x_execution::Reader<memory::Block>;
 
 thread_local! {
     // TLS 只在 invoke 的动态范围内有效。跨线调用时保存并恢复外层上下文。
-    static CURRENT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    // 最后一个是 invoke 自己的栈帧里的一个地址：线的代码用的栈都在它下面。
+    static CURRENT: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
 impl<'a> Call<'a> {
     fn new(vm: Vm) -> Self {
         Self {
-            _reader: (vm.spec.info.abi_version == v6::VERSION).then(|| vm.heap.enter()),
+            _reader: (vm.spec.info.abi_version == v6::VERSION)
+                .then(|| vm.heap.enter())
+                .flatten(),
             temps: Temps::default(),
             keeper: None,
             stop: Stop::default(),
@@ -342,7 +345,8 @@ impl<'a> Call<'a> {
     fn invoke(&mut self, addr: usize, args: Args) -> Result<i32, String> {
         let running = pulse::Running::enter();
         let ptr = running.host();
-        let prev = CURRENT.with(|c| c.replace((ptr as usize, self as *mut Self as usize)));
+        let top = &raw const running as usize;
+        let prev = CURRENT.with(|c| c.replace((ptr as usize, self as *mut Self as usize, top)));
         // 调用地址来自已检查的描述符、接口表或登记时检查过的回调。
         let result = guard::call(|| unsafe {
             match args {
@@ -386,23 +390,38 @@ extern "win64" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -
         }
         return ERR_STACK;
     };
-    let (expected, ctx) = CURRENT.with(|c| c.get());
+    let (expected, ctx, top) = CURRENT.with(|c| c.get());
     if expected != host as usize || ctx == 0 {
         return ERR_BAD_CTX;
     }
     // 不从线内存读取上下文。传入参数先复制，防止跨越嵌套调用持有线内存借用。
     let call = unsafe { &mut *(ctx as *mut Call<'_>) };
+    // 参数平常就在线的代码的栈帧里，这一段栈都已经用过，读写它不会出错。
+    let here = &raw const call as usize;
+    let on_stack = (buf as usize) > here && buf as usize <= top.saturating_sub(size_of::<abi::Args>());
     let r = (|| {
+        if on_stack && buf.is_aligned() {
+            let mut a = unsafe { buf.read() };
+            if let Some(done) = call.quick(op, &mut a) {
+                unsafe { buf.write(a) };
+                return done;
+            }
+        }
         let op =
             v6::operation(call.vm.spec.info.abi_version, op as usize).ok_or("未定义的宿主操作")?;
         if buf.is_null() || !buf.is_aligned() {
             return Err("宿主参数地址无效".into());
         }
-        let mut a =
-            guard::probe(|| unsafe { buf.read_volatile() }).map_err(|_| "不能读取宿主参数")?;
+        let mut a = if on_stack {
+            unsafe { buf.read() }
+        } else {
+            guard::probe(|| unsafe { buf.read_volatile() }).map_err(|_| "不能读取宿主参数")?
+        };
         call.operation(op, &mut a)?;
         call.publish_branch();
-        if !unsafe { guard::write_out(buf, a) } {
+        if on_stack {
+            unsafe { buf.write(a) }
+        } else if !unsafe { guard::write_out(buf, a) } {
             return Err("不能写入宿主返回值".into());
         }
         Ok(())

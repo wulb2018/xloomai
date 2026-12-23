@@ -1,77 +1,224 @@
-//! 机器码使用的地址必须稳定。每块分别分配，在所属主人的最后一个引用释放时回收。
+//! 机器码使用的地址必须稳定。
+//!
+//! - 线自己的内存：每块分别向系统要，换下来的等当时已经开始的激活都结束才回收。
+//! - 临时主人：小块从大块里依次切，主人没了整块一起放；循环每一轮清空时留着正在切的那个大块接着用。
 use super::*;
 use std::alloc::{alloc_zeroed, dealloc, Layout};
-use x_execution::Reader;
+use x_execution::{Generations, Reader};
 
 pub(super) struct Block {
     addr: usize,
     layout: Layout,
     live: Arc<AtomicUsize>,
+    /// 用来切小块的。
+    cut: bool,
 }
-impl Drop for Block {
-    fn drop(&mut self) {
-        unsafe {
-            // 开发版里把放掉的内存涂花：还有人在读的话，马上看得出来。
-            if cfg!(debug_assertions) {
-                (self.addr as *mut u8).write_bytes(0xDD, self.layout.size())
-            }
-            dealloc(self.addr as *mut u8, self.layout)
-        }
-        self.live.fetch_sub(self.layout.size(), Ordering::Relaxed);
-    }
-}
-
-pub(super) struct Heap {
-    pub live: Arc<AtomicUsize>,
-    blocks: Mutex<BTreeMap<usize, Block>>,
-    pub(super) generations: x_execution::Generations<Block>,
-}
-impl Heap {
-    pub fn new(live: Arc<AtomicUsize>) -> Arc<Self> {
-        Arc::new(Self {
-            live,
-            blocks: Mutex::default(),
-            generations: Default::default(),
-        })
-    }
-    pub fn alloc(&self, size: usize, align: usize) -> Result<usize, String> {
+impl Block {
+    /// 内容都是 0。
+    fn new(size: usize, align: usize, live: &Arc<AtomicUsize>) -> Result<Self, String> {
         let layout = Layout::from_size_align(size.max(1), align).map_err(|_| "分配布局无效")?;
         let addr = unsafe { alloc_zeroed(layout) } as usize;
         if addr == 0 {
             return Err("线内存不足".into());
         }
-        self.live.fetch_add(layout.size(), Ordering::Relaxed);
-        self.blocks.lock().unwrap().insert(
+        live.fetch_add(layout.size(), Ordering::Relaxed);
+        Ok(Self {
             addr,
-            Block {
-                addr,
-                layout,
-                live: self.live.clone(),
-            },
-        );
-        Ok(addr)
+            layout,
+            live: live.clone(),
+            cut: false,
+        })
+    }
+}
+impl Drop for Block {
+    fn drop(&mut self) {
+        spoil(self.addr, self.layout.size());
+        unsafe { dealloc(self.addr as *mut u8, self.layout) }
+        self.live.fetch_sub(self.layout.size(), Ordering::Relaxed);
+    }
+}
+/// 开发版里把放掉的内存涂花：还有人在读的话，马上看得出来。
+fn spoil(addr: usize, size: usize) {
+    if cfg!(debug_assertions) {
+        unsafe { (addr as *mut u8).write_bytes(0xDD, size) }
+    }
+}
+
+/// 这么大以内的算小块。
+const SMALL: usize = 1024;
+/// 大块从这么大开始，每次加倍。
+const LEAST: usize = 512;
+const MOST: usize = 256 * 1024;
+
+/// 正在切的大块。每一小块前面有 8 个字节，写着它的地址和大小。
+#[derive(Default)]
+struct Cuts {
+    start: usize,
+    /// 切到哪里了。
+    cur: usize,
+    end: usize,
+    /// 从这里往后还没有用过，都是 0。
+    clean: usize,
+    /// 单独放掉的小块，一样大的串在一起：下一块的地址写在这一块的开头。
+    free: Option<Box<[usize; SMALL / 8 + 1]>>,
+}
+impl Cuts {
+    /// `size` 是 8 的倍数。装不下时返回 `None`。
+    #[inline]
+    fn cut(&mut self, size: usize) -> Option<usize> {
+        let freed = self.free.as_mut().map(|f| &mut f[size / 8]);
+        if let Some(first) = freed.filter(|p| **p != 0) {
+            let p = *first;
+            unsafe {
+                *first = (p as *const usize).read();
+                (p as *mut u8).write_bytes(0, size);
+                Self::label(p, size)
+            }
+            return Some(p);
+        }
+        if self.end - self.cur < size + 8 {
+            return None;
+        }
+        let p = self.cur + 8;
+        self.cur = p + size;
+        unsafe {
+            if p < self.clean {
+                (p as *mut u8).write_bytes(0, size.min(self.clean - p))
+            }
+            Self::label(p, size)
+        }
+        self.clean = self.clean.max(self.cur);
+        Some(p)
+    }
+    unsafe fn label(p: usize, size: usize) {
+        ((p - 8) as *mut usize).write(p << 16 | size)
+    }
+    /// 换一个大块，至少装得下 `size`。
+    fn grow(&mut self, size: usize, live: &Arc<AtomicUsize>) -> Result<Block, String> {
+        let next = (2 * (self.end - self.start)).clamp(LEAST, MOST);
+        let mut block = Block::new(next.max(size + 8), 8, live)?;
+        block.cut = true;
+        (self.start, self.cur, self.clean) = (block.addr, block.addr, block.addr);
+        self.end = block.addr + block.layout.size();
+        Ok(block)
+    }
+    /// 放掉大块 `block` 里从 `p` 开始的一小块。不是一小块的开头时返回 `false`。
+    fn give(&mut self, block: &Block, p: usize) -> bool {
+        let inside = p - block.addr >= 8 && p.is_multiple_of(8);
+        let label = if inside { unsafe { ((p - 8) as *const usize).read() } } else { 0 };
+        let size = label & 0xFFFF;
+        if size == 0 || label != p << 16 | size {
+            return false;
+        }
+        spoil(p, size);
+        let free = self.free.get_or_insert_with(|| Box::new([0; SMALL / 8 + 1]));
+        unsafe {
+            ((p - 8) as *mut usize).write(0);
+            (p as *mut usize).write(free[size / 8]);
+        }
+        free[size / 8] = p;
+        true
+    }
+    fn rewind(&mut self) {
+        spoil(self.start, self.cur - self.start);
+        self.cur = self.start;
+        if let Some(free) = &mut self.free {
+            free.fill(0)
+        }
+    }
+}
+
+#[derive(Default)]
+struct Room {
+    /// 向系统要来的每一块，包括用来切的。
+    blocks: BTreeMap<usize, Block>,
+    cuts: Cuts,
+}
+impl Room {
+    /// `p` 指在哪一块里。
+    fn find(&self, p: usize) -> Option<&Block> {
+        let block = self.blocks.range(..=p).next_back()?.1;
+        (p - block.addr < block.layout.size()).then_some(block)
+    }
+    fn whole(&mut self, block: Block) -> usize {
+        let addr = block.addr;
+        self.blocks.insert(addr, block);
+        addr
+    }
+}
+
+pub(super) struct Heap {
+    pub live: Arc<AtomicUsize>,
+    room: Mutex<Room>,
+    /// 只有线自己的内存才有。
+    generations: Option<Generations<Block>>,
+}
+impl Heap {
+    /// 临时主人。
+    pub fn new(live: Arc<AtomicUsize>) -> Arc<Self> {
+        Arc::new(Self {
+            live,
+            room: Mutex::default(),
+            generations: None,
+        })
+    }
+    /// 线自己的内存。
+    pub fn lasting(live: Arc<AtomicUsize>) -> Arc<Self> {
+        Arc::new(Self {
+            live,
+            room: Mutex::default(),
+            generations: Some(Generations::default()),
+        })
+    }
+    pub fn alloc(&self, size: usize, align: usize) -> Result<usize, String> {
+        if self.generations.is_some() || size > SMALL || !matches!(align, 1 | 2 | 4 | 8) {
+            let block = Block::new(size, align, &self.live)?;
+            return Ok(self.room.lock().unwrap().whole(block));
+        }
+        let size = size.max(1).next_multiple_of(8);
+        let mut room = self.room.lock().unwrap();
+        if let Some(p) = room.cuts.cut(size) {
+            return Ok(p);
+        }
+        let block = room.cuts.grow(size, &self.live)?;
+        room.whole(block);
+        Ok(room.cuts.cut(size).unwrap())
     }
     /// 一次激活开始。它在的时候，换下来的内存先不回收。
-    pub(super) fn enter(&self) -> Reader<Block> {
-        self.generations.enter()
+    pub(super) fn enter(&self) -> Option<Reader<Block>> {
+        self.generations.as_ref().map(Generations::enter)
     }
     pub fn free(&self, addr: usize) -> Result<(), String> {
-        if addr != 0 {
-            let old = self
-                .blocks
-                .lock()
-                .unwrap()
-                .remove(&addr)
-                .ok_or("释放的值不属于该主人")?;
-            self.generations.retire(old);
+        const FOREIGN: &str = "释放的值不属于该主人";
+        if addr == 0 {
+            return Ok(());
+        }
+        let mut room = self.room.lock().unwrap();
+        let Room { blocks, cuts } = &mut *room;
+        let near = blocks.range(..=addr).next_back().map(|b| b.1);
+        if let Some(block) = near.filter(|b| b.cut && addr - b.addr < b.layout.size()) {
+            return if cuts.give(block, addr) { Ok(()) } else { Err(FOREIGN.into()) };
+        }
+        let old = blocks.remove(&addr).ok_or(FOREIGN)?;
+        drop(room);
+        if let Some(generations) = &self.generations {
+            generations.retire(old)
         }
         Ok(())
     }
+    /// 名下的全部放掉，留着正在切的大块。
+    fn clear(&mut self) {
+        let Room { blocks, cuts } = self.room.get_mut().unwrap();
+        if blocks.len() > usize::from(cuts.start != 0) {
+            blocks.retain(|&addr, _| addr == cuts.start)
+        }
+        if cuts.cur != cuts.start {
+            cuts.rewind()
+        }
+    }
     /// `p` 是不是指在这个主人名下的某一块里。
     fn holds(&self, p: usize) -> bool {
-        let blocks = self.blocks.lock().unwrap();
-        let block = blocks.range(..=p).next_back().map(|b| b.1);
-        block.is_some_and(|b| p - b.addr < b.layout.size())
+        self.room.lock().unwrap().find(p).is_some()
     }
     pub fn string(&self, s: String) -> Result<(u64, u64), String> {
         let p = self.alloc(s.len(), 1)?;
@@ -201,6 +348,15 @@ impl Call<'_> {
     fn new_heap(&self) -> Arc<Heap> {
         Heap::new(self.vm.heap.live.clone())
     }
+    /// 循环又一轮：清空 `id`。
+    fn next_round(&mut self, id: u64) -> Result<(), String> {
+        self.back_to(id)?;
+        match Arc::get_mut(&mut self.temp) {
+            Some(heap) => heap.clear(),
+            None => self.temp = self.new_heap(),
+        }
+        Ok(())
+    }
     /// 离开比 `id` 晚进入的主人，让它成为当前的。
     fn back_to(&mut self, id: u64) -> Result<(), String> {
         if id != self.temps.id && self.temps.find(id).is_none() {
@@ -210,6 +366,50 @@ impl Call<'_> {
             (self.temps.id, self.temp) = self.temps.outer.pop().unwrap();
         }
         Ok(())
+    }
+    /// 用得最多、又不会停下来的几个，按操作号直接做，不比名字。别的返回 `None`，照常走 `operation`。
+    #[inline]
+    pub(super) fn quick(&mut self, op: u32, a: &mut abi::Args) -> Option<Result<(), String>> {
+        const fn code(name: &str) -> u32 {
+            match v6::opcode(name) {
+                Some(n) => n as u32,
+                None => panic!("没有这个宿主操作"),
+            }
+        }
+        const STATE: u32 = code("state");
+        const STRAND: u32 = code("owner_strand");
+        const CALL: u32 = code("owner_call");
+        const ALLOC: u32 = code("alloc");
+        const NEXT: u32 = code("owner_next");
+        const KEEP: u32 = code("owner_keep");
+        match op {
+            STATE if self.snapshot.is_none() => a[0] = self.vm.state as u64,
+            STRAND => a[0] = 1,
+            CALL => a[0] = self.temps.id,
+            ALLOC => {
+                let heap = match a[0] {
+                    1 => &self.vm.heap,
+                    id if id == self.temps.id => &self.temp,
+                    _ => return None,
+                };
+                match heap.alloc(a[1] as usize, a[2] as usize) {
+                    Ok(p) => a[0] = p as u64,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            // 这两个 v5 的镜像不能用。
+            NEXT if self.vm.spec.info.abi_version == v6::VERSION => {
+                return Some(self.next_round(a[0]))
+            }
+            KEEP if self.vm.spec.info.abi_version == v6::VERSION => {
+                match self.keep(a[0], a[1] as usize, a[2] as usize) {
+                    Ok(p) => a[0] = p as u64,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            _ => return None,
+        }
+        Some(Ok(()))
     }
     pub(super) fn owners(&mut self, op: &str, a: &mut abi::Args) -> Result<(), String> {
         let [x, y, z, ..] = *a;
@@ -232,14 +432,7 @@ impl Call<'_> {
                 let id = std::mem::replace(&mut self.temps.id, a[0]);
                 self.temps.outer.push((id, outer));
             }
-            "owner_next" => {
-                self.back_to(x)?;
-                if Arc::strong_count(&self.temp) == 1 {
-                    drop(std::mem::take(&mut *self.temp.blocks.lock().unwrap()))
-                } else {
-                    self.temp = self.new_heap()
-                }
-            }
+            "owner_next" => self.next_round(x)?,
             "owner_leave" => {
                 self.back_to(x)?;
                 let outer = self.temps.outer.pop();
@@ -257,7 +450,7 @@ impl Call<'_> {
         Ok(())
     }
     fn renew(&mut self) {
-        let next = self._reader.is_some().then(|| self.vm.heap.enter());
+        let next = self._reader.is_some().then(|| self.vm.heap.enter()).flatten();
         self._reader = next
     }
     /// 让 `p` 开头的 `n` 字节活得和 `owner` 一样久。已经在它或者更早进入的主人名下、或者是镜像里的常量时
@@ -353,5 +546,90 @@ impl Call<'_> {
                 .and_then(|name| x_native::math(name, f64::from_bits(a[1]), f64::from_bits(a[2])))
                 .map(f64::to_bits),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 随机地要、放、清空：各块不重叠，给出去时都是 0，单独放掉的会再用，最后一个字节都不剩。
+    #[test]
+    fn temporary_blocks() {
+        let live = Arc::new(AtomicUsize::new(0));
+        let mut seed = 7u64;
+        let mut below = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut heap = Heap::new(live.clone());
+        let mut held: BTreeMap<usize, usize> = BTreeMap::new();
+        for _ in 0..200_000 {
+            match below(1000) {
+                0 => {
+                    Arc::get_mut(&mut heap).unwrap().clear();
+                    held.clear();
+                }
+                1..400 if !held.is_empty() => {
+                    let from = held.keys().nth(below(held.len().min(50) as u64) as usize);
+                    let (p, size) = held.remove_entry(&from.copied().unwrap()).unwrap();
+                    assert!(heap.holds(p) && heap.holds(p + size - 1));
+                    heap.free(p).unwrap();
+                    assert!(heap.free(p).is_err(), "放两次");
+                }
+                _ => {
+                    let most = if below(20) == 0 { 5000 } else { 100 };
+                    let size = 1 + below(most) as usize;
+                    let align = 1 << below(4);
+                    let p = heap.alloc(size, align).unwrap();
+                    assert!(p.is_multiple_of(align));
+                    let bytes = unsafe { std::slice::from_raw_parts_mut(p as *mut u8, size) };
+                    assert!(bytes.iter().all(|&b| b == 0), "内容不是 0");
+                    // 写满：别的块受影响的话，它们的长度就对不上了。
+                    bytes.fill(0xFF);
+                    let before = held.range(..=p).next_back();
+                    assert!(before.is_none_or(|(q, n)| q + n <= p), "和前一块重叠");
+                    assert!(held.range(p..).next().is_none_or(|(q, _)| p + size <= *q));
+                    held.insert(p, size);
+                    assert!(size == 1 || heap.free(p + 1).is_err(), "不是开头");
+                }
+            }
+        }
+        assert!(live.load(Ordering::Relaxed) > 0);
+        drop(heap);
+        assert_eq!(live.load(Ordering::Relaxed), 0);
+    }
+
+    /// 清空以后留着的大块接着用，不再向系统要。
+    #[test]
+    fn rounds_reuse_the_chunk() {
+        let live = Arc::new(AtomicUsize::new(0));
+        let mut heap = Heap::new(live.clone());
+        let mut most = 0;
+        for round in 0..1000 {
+            for _ in 0..100 {
+                heap.alloc(40, 8).unwrap();
+            }
+            heap.alloc(9000, 8).unwrap();
+            let now = live.load(Ordering::Relaxed);
+            assert!(round < 5 || now <= most, "每一轮都在涨");
+            most = most.max(now);
+            Arc::get_mut(&mut heap).unwrap().clear();
+        }
+        assert!(live.load(Ordering::Relaxed) < 16 * 1024);
+    }
+
+    /// 线自己的内存：等当时已经开始的激活都结束才回收。
+    #[test]
+    fn lasting_blocks_wait() {
+        let live = Arc::new(AtomicUsize::new(0));
+        let heap = Heap::lasting(live.clone());
+        let p = heap.alloc(64, 8).unwrap();
+        let reader = heap.enter();
+        heap.free(p).unwrap();
+        assert_eq!(live.load(Ordering::Relaxed), 64);
+        drop(reader);
+        assert_eq!(live.load(Ordering::Relaxed), 0);
+        assert!(heap.free(p).is_err());
     }
 }
