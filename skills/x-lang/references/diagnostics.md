@@ -59,6 +59,7 @@
 | X0323 | 写出类型：`var xs: List[String] = []`、`json.decode[T](s)` |
 | X0325 | 类型写错。`A \| B` 只能放在 `Result` 的第二个位置 |
 | X0326 | 类型不能直接包含自己（`next: Option[Node]`、`add(a: Expr, b: Expr)` 都不行）。用列表：`next: List[Node]`、`add(parts: List[Expr])` |
+| X0327 | 常量的值绕一圈又用到了自己，把其中一个写成具体的值 |
 | X0330 | 没有这个字段或方法，查 `stdlib.md`；`Map` 不能用下标 |
 | X0331 | 函数不能当作值。lambda 只能直接写在 `map`、`filter`、`sorted_by` 这些列表方法里 |
 | X0340 | 每条路都要 `return`；走不到的地方写 `fail("原因")` |

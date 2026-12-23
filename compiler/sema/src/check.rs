@@ -3,6 +3,7 @@
 //! 在名字解析之后进行，只检查没有名字错误的包。每个文件单独检查；用到别的文件、别的模块里的声明时，
 //! 按声明所在文件的 `use` 和泛型参数去理解它的类型。
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use x_syntax::ast::{self, *};
@@ -14,7 +15,7 @@ use crate::load::{FileId, ModId, World};
 use crate::prelude;
 use crate::resolve::{file_uses, suggest, Def, DefKind, ModTable};
 use crate::ty::{union, FloatK, Infer, IntK, Ty, TypeId};
-use crate::typed::{key, Callee, PatRef, Ref, Typed};
+use crate::typed::{key, Callee, Key, PatRef, Ref, Typed};
 
 const I64: Ty = Ty::Int(IntK::I64);
 
@@ -51,6 +52,17 @@ pub struct Ctx<'w> {
     uses: Vec<HashMap<String, ModId>>,
     /// 类型 → 方法名（含类型上的函数）→ (文件, 第几个声明)。
     methods: HashMap<TypeId, HashMap<String, (FileId, usize)>>,
+    consts: RefCell<Consts>,
+}
+
+/// 模块和线的常量的类型：用到时才推断，常量由它的语法树节点指明。
+#[derive(Default)]
+struct Consts {
+    done: HashMap<Key, Ty>,
+    /// 正在推断的，后一个写在前一个的值里。
+    doing: Vec<Key>,
+    /// 值绕一圈又用到自己的。
+    loops: HashSet<Key>,
 }
 
 impl<'w> Ctx<'w> {
@@ -76,7 +88,7 @@ impl<'w> Ctx<'w> {
                 }
             }
         }
-        Ctx { w, tables, uses, methods }
+        Ctx { w, tables, uses, methods, consts: RefCell::default() }
     }
 
     fn def(&self, m: ModId, name: &str) -> Option<Def> {
@@ -168,20 +180,21 @@ enum Part<'w> {
 }
 
 #[derive(Clone)]
-enum Member {
+enum Member<'w> {
     Need { ty: Ty, optional: bool },
     Give(Ty),
     Keep(Ty),
     Var(Ty),
-    Const(Ty),
+    Const(&'w ConstDecl),
     /// 线里的 fn / act / tool：成员的序号。
     Callable(usize),
 }
 
+#[derive(Clone)]
 struct StrandCx<'w> {
     id: TypeId,
     ast: &'w Strand,
-    members: HashMap<String, Member>,
+    members: HashMap<String, Member<'w>>,
 }
 
 /// 调用外面包着的效应关键字。
@@ -504,7 +517,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         None
     }
 
-    fn member(&self, n: &str) -> Option<Member> {
+    fn member(&self, n: &str) -> Option<Member<'w>> {
         self.strand.as_ref()?.members.get(n).cloned()
     }
 
@@ -1538,13 +1551,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 MemberKind::Give(g) => Some((g.key.name.clone(), Member::Give(self.iface_ty(&g.iface)))),
                 MemberKind::Keep(k) => Some((k.name.name.clone(), Member::Keep(self.conv(self.f, &k.ty, &[], false)))),
                 MemberKind::Var(v) => Some((v.name.name.clone(), Member::Var(self.conv(self.f, &v.ty, &[], false)))),
-                MemberKind::Const(c) => {
-                    let t = match &c.ty {
-                        Some(t) => self.conv(self.f, t, &[], false),
-                        None => lit_default(&c.value),
-                    };
-                    Some((c.name.name.clone(), Member::Const(t)))
-                }
+                MemberKind::Const(c) => Some((c.name.name.clone(), Member::Const(c))),
                 MemberKind::Fn(fd) => Some((fd.sig.name.name.clone(), Member::Callable(i))),
                 MemberKind::Act(a) => Some((a.sig.name.name.clone(), Member::Callable(i))),
                 MemberKind::Tool(t) => Some((t.name.name.clone(), Member::Callable(i))),
@@ -1710,7 +1717,60 @@ impl<'c, 'w> Fx<'c, 'w> {
         z.map(&|x| matches!(x, Ty::Var(_)).then_some(Ty::Unknown))
     }
 
+    /// 模块（第 `file` 个文件里的）或这根线的常量的类型。没写类型就看值；值里可以用到别的常量。
+    fn const_ty(&mut self, file: FileId, c: &'w ConstDecl, strand: Option<StrandCx<'w>>) -> Ty {
+        let declared = c.ty.as_ref().map(|t| self.conv(file, t, &[], false));
+        let lit = lit_default(&c.value);
+        if lit != Ty::Unknown {
+            return declared.unwrap_or(lit);
+        }
+        let cx = self.cx;
+        let k = key(c);
+        {
+            let mut cs = cx.consts.borrow_mut();
+            if let Some(t) = cs.done.get(&k) {
+                return t.clone();
+            }
+            if let Some(i) = cs.doing.iter().position(|d| *d == k) {
+                let ring = cs.doing[i..].to_vec();
+                cs.loops.extend(ring);
+                return declared.unwrap_or(Ty::Unknown);
+            }
+            cs.doing.push(k);
+        }
+        // 另起一份来看，这里报的错不要：检查到这个常量的声明时会报。
+        let mut fx = Fx::blank(cx, file);
+        fx.strand = strand;
+        let t = match declared {
+            Some(d) => {
+                fx.check(&c.value, &d);
+                d
+            }
+            None => {
+                let t = fx.expr(&c.value, None);
+                fx.zonk(&t).map(&|x| matches!(x, Ty::Var(_)).then_some(Ty::Unknown))
+            }
+        };
+        let mut cs = cx.consts.borrow_mut();
+        cs.doing.pop();
+        cs.done.insert(k, t.clone());
+        t
+    }
+
+    fn strand_const(&mut self, c: &'w ConstDecl) -> Ty {
+        let strand = self.strand.clone();
+        self.const_ty(self.f, c, strand)
+    }
+
     fn const_decl(&mut self, c: &'w ConstDecl, local: bool) {
+        if !local {
+            self.strand_const(c);
+            if self.cx.consts.borrow().loops.contains(&key(c)) {
+                self.report(
+                    diag("X0327", c.name.pos, format!("常量 `{}` 的值绕了一圈又用到它自己，算不出来", c.name.name)).hint("把其中一个常量写成具体的值"),
+                );
+            }
+        }
         let gn = self.gen_names();
         let declared = c.ty.as_ref().map(|t| self.conv(self.f, t, &gn, true));
         let t = match &c.else_ {
@@ -2507,7 +2567,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn expr_inner(&mut self, e: &'w Expr, exp: Option<&Ty>) -> Ty {
         match &e.kind {
             ExprKind::Int(s) => self.lit_int(parse_int(s), s, exp, e.pos),
-            ExprKind::Float(_) => self.lit_float(exp, e.pos),
+            ExprKind::Float(s) => self.lit_float(s, exp, e.pos),
             ExprKind::Qty { num, unit } => {
                 if qty(num, unit).is_none() {
                     let most = if unit == "tok" { "9223372036854775807tok" } else { "2562047h，大约 292 年" };
@@ -2689,7 +2749,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn lit_int(&mut self, v: Option<i128>, text: &str, exp: Option<&Ty>, pos: Pos) -> Ty {
         let k = match exp.map(|t| self.inf.shallow(t)) {
             Some(Ty::Int(k)) => k,
-            Some(Ty::Float(k)) => return Ty::Float(k),
+            Some(Ty::Float(_)) => return self.lit_float(text, exp, pos),
             Some(Ty::Unknown) => return Ty::Unknown,
             Some(v @ Ty::Var(_)) => {
                 self.inf.unify(&v, &I64);
@@ -2712,8 +2772,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         Ty::Int(k)
     }
 
-    fn lit_float(&mut self, exp: Option<&Ty>, pos: Pos) -> Ty {
-        match exp.map(|t| self.inf.shallow(t)) {
+    fn lit_float(&mut self, text: &str, exp: Option<&Ty>, pos: Pos) -> Ty {
+        let t = match exp.map(|t| self.inf.shallow(t)) {
             Some(Ty::Float(k)) => Ty::Float(k),
             Some(Ty::Int(k)) => {
                 self.report(
@@ -2729,7 +2789,16 @@ impl<'c, 'w> Fx<'c, 'w> {
                 f
             }
             _ => Ty::Float(FloatK::F64),
+        };
+        let plain = text.replace('_', "");
+        let (big, name, most) = match t {
+            Ty::Float(FloatK::F32) => (plain.parse::<f32>().is_ok_and(f32::is_infinite), "F32", "3.4e38"),
+            _ => (plain.parse::<f64>().is_ok_and(f64::is_infinite), "F64", "1.79e308"),
+        };
+        if big {
+            self.report(diag("X0321", pos, format!("{text} 装不下 {name}（最大约 {most}）")));
         }
+        t
     }
 
     /// `x.成员`、`x.字段` 左边的依赖名是合法的用法（types.md 9.1）。
@@ -2769,7 +2838,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     ty
                 }
                 Member::Give(_) => Ty::Unknown,
-                Member::Keep(t) | Member::Var(t) | Member::Const(t) => t,
+                Member::Keep(t) | Member::Var(t) => t,
+                Member::Const(c) => self.strand_const(c),
                 Member::Callable(_) => {
                     self.report(diag("X0331", pos, format!("`{n}` 是函数，不能当作值")).hint(format!("要调用它就写 `{n}(...)`")));
                     Ty::Unknown
@@ -2797,10 +2867,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn def_value(&mut self, d: Def, n: &str, pos: Pos) -> Ty {
         match d.kind {
             DefKind::Const => match self.cx.item(&d) {
-                ItemKind::Const(c) => match &c.ty {
-                    Some(t) => self.conv(d.file, t, &[], false),
-                    None => lit_default(&c.value),
-                },
+                ItemKind::Const(c) => self.const_ty(d.file, c, None),
                 _ => Ty::Unknown,
             },
             DefKind::Fn | DefKind::Act => {
@@ -3112,7 +3179,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
             }
             Ty::Strand(_) => match self.member(n) {
-                Some(Member::Var(t) | Member::Keep(t) | Member::Const(t)) => Ok(t),
+                Some(Member::Var(t) | Member::Keep(t)) => Ok(t),
+                Some(Member::Const(c)) => Ok(self.strand_const(c)),
                 _ => Err(self
                     .strand
                     .as_ref()
@@ -3244,8 +3312,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 if let ExprKind::Int(s) = &inner.kind {
                     return self.lit_int(parse_int(s).map(|v| -v), &format!("-{s}"), exp, pos);
                 }
-                if let ExprKind::Float(_) = &inner.kind {
-                    return self.lit_float(exp, pos);
+                if let ExprKind::Float(s) = &inner.kind {
+                    return self.lit_float(&format!("-{s}"), exp, pos);
                 }
                 let t = self.expr(operand, exp);
                 let z = self.zonk(&t);
@@ -4284,10 +4352,7 @@ impl<'c, 'w> Query<'c, 'w> {
         let w = self.fx.cx.w;
         let Some(ast) = &w.files[f].ast else { return Ty::Unknown };
         match &ast.items[item].kind {
-            ItemKind::Const(c) => match &c.ty {
-                Some(t) => self.conv(f, t, &[]),
-                None => lit_default(&c.value),
-            },
+            ItemKind::Const(c) => self.fx.const_ty(f, c, None),
             _ => Ty::Unknown,
         }
     }
@@ -4313,6 +4378,32 @@ mod tests {
         assert_eq!(qty(&"9".repeat(60), "tok"), None);
         assert_eq!(qty(&format!("1.{}", "3".repeat(60)), "h"), Some(4_800_000_000_000 - 1));
         assert_eq!(codes("too_long", "fn f() -> Bool {\n    const a = 9999999h\n    return a > 1s\n}\n"), ["X0321"]);
+    }
+
+    /// 没写类型的常量，值不是字面量时也要知道类型。以前当成“不知道”，用错了不报，编译出来是坏的。
+    #[test]
+    fn constants_take_the_type_of_their_value() {
+        let f = |value: &str, ret: &str| format!("const a = {value}\nconst b = 2\n\nfn f() -> {ret} {{\n    return a\n}}\n");
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("[1.5]", "List[I64]", &["X0320"]),
+            ("some(1)", "I64", &["X0320"]),
+            ("1 + 2", "String", &["X0320"]),
+            ("[1, b]", "List[I64]", &[]),
+            ("b + b", "I64", &[]),
+            ("-b", "F64", &["X0320"]),
+            ("a", "I64", &["X0327"]),
+            ("f()", "I64", &[]),
+            ("1e400", "F64", &["X0321"]),
+        ];
+        for (i, (value, ret, want)) in cases.iter().enumerate() {
+            assert_eq!(codes(&format!("const_{i}"), &f(value, ret)), *want, "{value}");
+        }
+        // 互相用到；线里的也一样。
+        assert_eq!(codes("const_ring", "const a: I64 = b\nconst b = a + 1\n\nfn f() -> I64 {\n    return a\n}\n"), ["X0327", "X0327"]);
+        let strand = |a: &str| format!("/// s\nstrand S @1 {{\n    const a = {a}\n    const b = a\n\n    fn f() -> I64 {{\n        return b\n    }}\n}}\n");
+        assert_eq!(codes("const_strand", &strand("[1].len()")), [""; 0]);
+        assert_eq!(codes("const_strand_text", &strand("[1]")), ["X0320"]);
+        assert_eq!(codes("const_strand_ring", &strand("b")), ["X0327", "X0327"]);
     }
 
     /// 预置类型上没有的名字当作值用。以前不报错，编译出来是空的。

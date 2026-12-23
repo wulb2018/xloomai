@@ -209,6 +209,27 @@ mod tests {
         assert_eq!(fmt(src), src);
     }
 
+    #[test]
+    fn migrate_with_a_type_like_name() {
+        let src = "strand S @1 {\n    migrate n from I64 as Old {\n        ()\n    }\n}\n";
+        assert_eq!(fmt(src), src);
+    }
+
+    /// 换行坏成了 `\r\r\n` 的文件：多出来的回车不算字符串的内容。
+    #[test]
+    fn doubled_carriage_returns() {
+        let src = "fn f() {\r\r\n    const s =\r\r\n        \\\\a\r\r\n    g(s)\r\r\n}\r\r\n";
+        assert_eq!(fmt(src), src.replace("\r\r", "\r"));
+    }
+
+    /// 下标写了好几个是错的（X0331），但整理两遍要一样。
+    #[test]
+    fn many_subscripts_settle_at_once() {
+        let long = "s.int(lo: 1, hi: 6), ".repeat(5);
+        let once = fmt(&format!("fn f() {{\n    b[{long}7, 8]\n}}\n"));
+        assert_eq!(fmt(&once), once);
+    }
+
     /// 签名里的 `uses reweave` 是效应，不是 `reweave` 块的开头。
     #[test]
     fn uses_reweave_is_not_a_block() {

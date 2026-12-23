@@ -146,8 +146,8 @@ pub fn judge(path: &Path, text: &str, dir: &Path) -> (Vec<Bad>, Reach) {
                 Some(Ok(())) => reach.images += 1,
                 Some(Err(e)) => {
                     let text = format!("{e:#}");
-                    // 用了 0.2 才有的写法，按 0.1 编译就该这样说。
-                    if version == x_xir::Version::V0_1 && text.contains("需要 XIR 0.2") {
+                    // 用了 0.2 才有的写法，按 0.1 编译就该这样说。类型套了 64 层以上，说得也清楚。
+                    if (version == x_xir::Version::V0_1 && text.contains("需要 XIR 0.2")) || text.contains("嵌套太深，最多 64 层") {
                         continue;
                     }
                     // 名字每个例子都不同，去掉以后才能归类。
