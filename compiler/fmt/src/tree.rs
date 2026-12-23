@@ -453,7 +453,7 @@ impl Builder<'_> {
         while let Some(Elem::Tok(i)) = self.s.order.get(k) {
             match &self.s.toks[*i].tok {
                 Tok::Kw(Kw::Pub) => k += 1,
-                Tok::Kw(w @ (Kw::Fn | Kw::Act | Kw::Tool | Kw::Record | Kw::Choice | Kw::Strand | Kw::Interface | Kw::Membrane | Kw::During)) => {
+                Tok::Kw(w @ (Kw::Fn | Kw::Act | Kw::Tool | Kw::Record | Kw::Choice | Kw::Strand | Kw::Interface | Kw::Membrane | Kw::During | Kw::Migrate)) => {
                     ctx.header = Some(*w);
                     break;
                 }
@@ -678,7 +678,9 @@ impl Builder<'_> {
         if can && author_break {
             return true;
         }
-        let hard = |i: &Item| i.nodes.iter().filter(|n| n.hard_in(self.s)).count();
+        // 下标、类型参数的括号自己不折：里面的括号折开了，它也不动，不然再整理一遍又会变。
+        let text = |n: &&Node| matches!(n, Node::Tok(i) if matches!(self.s.toks[*i].tok, Tok::MStr(_)));
+        let hard = |i: &Item| i.nodes.iter().filter(|n| if kind == Kind::Plain { text(n) } else { n.hard_in(self.s) }).count();
         // 最后一项里恰好有一对括号占多行：外层的括号跟着它走，自己不折。
         let hugs = kind != Kind::Record && hard(last) == 1 && last.nodes.iter().any(|n| matches!(n, Node::Group(g) if g.hard()));
         rest.iter().any(|i| hard(i) > 0) || (hard(last) > 0 && !hugs)

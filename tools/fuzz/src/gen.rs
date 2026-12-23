@@ -130,6 +130,11 @@ fn blank(t: &str) -> bool {
 /// 一个例子最多这么多字节。
 const MAX_LEN: usize = 200_000;
 
+/// `len` 个字节的一段最多重复几次。重复过的再重复，不管住的话会有几个 GB。
+fn fit(len: usize, times: usize) -> usize {
+    times.min(MAX_LEN / len.max(1))
+}
+
 /// 第 `n` 个例子：选一个种子文件，改一处到几处。
 pub fn case(seeds: &[Seed], seed: u64, n: u64) -> Seed {
     let mut r = Rng::new(seed, n);
@@ -276,6 +281,7 @@ fn large(toks: &mut Vec<String>, seeds: &[Seed], r: &mut Rng) {
                 &("f(", ")"),
                 &("fn() -> ", ""),
             ]);
+            let deep = fit(open.len() + close.len(), deep);
             toks.insert(end, close.repeat(deep));
             toks.insert(i, open.repeat(deep));
         }
@@ -283,14 +289,15 @@ fn large(toks: &mut Vec<String>, seeds: &[Seed], r: &mut Rng) {
         13 => {
             let many = [10, 300, 3000][r.below(3)];
             let part = *r.pick(&[&" + 1", &", 1", &".len()", &"?", &" and true", &"a", &" == 1", &"[0]", &"1", &"\\{1}", &" | none", &"\\n", &"()"]);
-            toks.insert(end, part.repeat(many));
+            toks.insert(end, part.repeat(fit(part.len(), many)));
         }
         // 同样的几行重复很多次。
         14 => {
             let a = (0..=i).rev().find(|k| *k == 0 || toks[*k - 1] == "\n").unwrap_or(0);
             let b = (i..toks.len()).find(|k| toks[*k] == "\n").map_or(toks.len(), |k| k + 1);
             let line = toks[a..b].concat();
-            toks.insert(a, line.repeat([2, 20, 400][r.below(3)]));
+            let times = [2, 20, 400][r.below(3)];
+            toks.insert(a, line.repeat(fit(line.len(), times)));
         }
         _ => toks[i] = r.pick(ODD).to_string(),
     }

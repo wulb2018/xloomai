@@ -133,7 +133,7 @@ impl Lexer {
             s.push(ch);
             self.adv();
         }
-        if s.ends_with('\r') {
+        while s.ends_with('\r') {
             s.pop();
         }
         s
