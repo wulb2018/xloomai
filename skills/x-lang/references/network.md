@@ -1,6 +1,6 @@
 # 联网：HTTP、JSON、调用大模型、对外提供网页
 
-目录：1 要点 · 2 发请求 · 3 调用大模型（Anthropic 与 OpenAI 兼容） · 4 让模型按格式回答 · 5 对外提供网页
+目录：1 要点 · 2 发请求 · 3 调用大模型（Anthropic 与 OpenAI 兼容） · 4 边收边显示、WebSocket · 5 让模型按格式回答 · 6 对外提供网页
 
 ## 1　要点
 
@@ -9,7 +9,7 @@
 - 404、500 不是 `err`，要看 `r.status` 或 `r.is_ok()`。`err` 只表示没有拿到回答。
 - 默认超时 30 秒（`net.default_timeout`）。**调用大模型要加长**：`var req = ...`，然后 `set req.timeout = 5min`。
 - **key 不要写在代码里**，也不要让用户把 key 传给工具。在 `x.pack` 写 `allow key "名字"`，请求上用 `with_key` 或 `with_bearer`，由宿主在发送时填上，程序看不到内容。
-- 只支持 HTTP 和 HTTPS，没有流式回答、WebSocket。回答最大 16 MiB。
+- `http` 要收完整个回答才返回，最大 16 MiB。想边收边显示用 `net.Live`，对方会主动推消息过来用 `net.Socket`（第 4 节），权限和 key 的写法一样。
 
 `x.pack` 里和网络有关的行：
 
@@ -366,7 +366,338 @@ test "OpenAI 兼容的格式" {
 - Anthropic 的请求不要带 `temperature`、`top_p`、`top_k`，会被拒绝（400）。
 - 服务返回 429 或 5xx 时可以等一会儿再试。最多试几次，每次之间 `wait 5s`，不要无限重试。
 
-## 4　让模型按格式回答
+## 4　边收边显示
+
+回答要等十几秒时，让字一段一段出来：用 `net.Live` 代替 `net.Http`，收到的一块块交给 `net.EventReader` 拆成事件，边收边存进字段，界面隔一会儿来取一次。
+
+- `live.open(req)?` 发 GET，`fire live.open_send(req)?` 发 POST，收到状态码和头部就返回 `net.Opened`（`id: net.LiveId`、`status`、`headers`，`is_ok()`、`header(name)`）。
+- `live.next(s.id)?` 等下一块：`some(bytes)` 是一块，`none` 是收完了。等的时候线让出来，别的工具照常能调用。
+- `req.timeout` 是多久没有新内容就算超时，不是总时间，所以不用设得很长。
+- 一块可能断在一个汉字中间，**不要自己 `text.decode` 每一块**，交给 `EventReader`。`reader.feed(part)` 返回 `List[net.Event]`，`Event` 有 `name`、`data`、`id`。
+- 打开连接的那次调用结束时，连接自动关掉。提前不要了写 `live.close(s.id)`。
+- 状态码不是 2xx 时也要用 `next` 把正文读完，错误的说明在里面。
+
+下面的包可以照抄。两根模型线都 `give` 同一个接口，运行时只织入一根。
+
+```pack talk/x.pack
+pack talk @0.1.0
+allow net "api.anthropic.com:443"
+allow net "api.openai.com:443"
+allow key "model"
+```
+
+```x talk/model.x
+use std.text
+
+/// 模型没有回答完的原因。
+pub choice TalkErr {
+    /// 连不上，或者中途断了。
+    network(reason: String)
+    /// 服务报错。
+    service(code: U16, body: String)
+    /// 回答不完整：太长被截断，或者模型拒绝回答。
+    stopped(reason: String)
+}
+
+/// 会边想边说的模型。
+pub interface Talker @1 {
+    /// 回答一次，说完才返回全部内容。
+    /// question: 问题
+    fn ask(question: String) -> Result[String, TalkErr] uses fire
+    /// 这一次说到哪里了。
+    fn so_far() -> String
+}
+
+/// 把没有成功的回答读完，变成错误。
+/// status: 状态码
+/// parts: 收到的一块块
+pub fn failed(status: U16, parts: List[Bytes]) -> TalkErr {
+    return TalkErr.service(code: status, body: text.decode_lossy(Bytes.join(parts)))
+}
+```
+
+```x talk/anthropic.x
+use std.json
+use std.net
+
+record Ask {
+    model: String
+    max_tokens: I64
+    stream: Bool
+    messages: List[AskMessage]
+}
+
+record AskMessage {
+    role: String
+    content: String
+}
+
+/// 只写用得到的字段，别的事件、别的字段不管。
+record Step {
+    delta: Option[Delta]
+}
+
+record Delta {
+    text: Option[String]
+    stop_reason: Option[String]
+}
+
+/// Anthropic 的模型。
+strand Anthropic @1 {
+    need live: net.Live@1
+    /// 模型。
+    give talker: Talker@1
+
+    var said: String = ""
+
+    weave {
+        provide talker = self
+    }
+
+    fn so_far() -> String {
+        return said
+    }
+
+    fn ask(question: String) -> Result[String, TalkErr] uses fire {
+        set said = copy("")
+        const body = json.encode(Ask {
+            model: "claude-opus-5-6",
+            max_tokens: 16000,
+            stream: true,
+            messages: [AskMessage { role: "user", content: question }],
+        })
+        var req = net.Request.post(
+            url: "https://api.anthropic.com/v1/messages",
+            body: body,
+            content_type: "application/json",
+        )
+        set req.timeout = 2min
+        set req = req.with_header(name: "anthropic-version", value: "2026-10-21")
+        set req = req.with_key(header: "x-api-key", key: "model")
+        const sent = fire live.open_send(req)
+            compensate none
+        const s = sent else |e| {
+            return err(TalkErr.network(reason: "\{e}"))
+        }
+        var reader = net.EventReader.new()
+        var raw: List[Bytes] = []
+        var why = ""
+        while true {
+            const got = live.next(s.id) else |e| {
+                return err(TalkErr.network(reason: "\{e}"))
+            }
+            const part = got else {
+                break
+            }
+            if not s.is_ok() {
+                raw.push(part)
+                continue
+            }
+            for e in reader.feed(part) {
+                if e.name == "error" {
+                    return err(TalkErr.service(code: s.status, body: e.data))
+                }
+                const step = json.decode[Step](e.data).unwrap_or(Step { delta: none })
+                const delta = step.delta else {
+                    continue
+                }
+                if e.name == "content_block_delta" {
+                    const more = delta.text.unwrap_or("")
+                    set said = copy("\{said}\{more}")
+                }
+                if e.name == "message_delta" {
+                    set why = delta.stop_reason.unwrap_or(why)
+                }
+            }
+        }
+        if not s.is_ok() {
+            return err(failed(status: s.status, parts: raw))
+        }
+        if why != "end_turn" and why != "stop_sequence" {
+            return err(TalkErr.stopped(reason: why))
+        }
+        return ok(said)
+    }
+}
+```
+
+```x talk/openai.x
+use std.json
+use std.net
+
+record OpenAiAsk {
+    model: String
+    stream: Bool
+    messages: List[AskMessage]
+}
+
+record Chunk {
+    choices: List[ChunkChoice]
+}
+
+record ChunkChoice {
+    delta: ChunkDelta
+    finish_reason: Option[String]
+}
+
+record ChunkDelta {
+    content: Option[String]
+}
+
+/// OpenAI 兼容的模型。改网址和模型名就能用别的服务。
+strand OpenAi @1 {
+    need live: net.Live@1
+    /// 模型。
+    give talker: Talker@1
+
+    var said: String = ""
+
+    weave {
+        provide talker = self
+    }
+
+    fn so_far() -> String {
+        return said
+    }
+
+    fn ask(question: String) -> Result[String, TalkErr] uses fire {
+        set said = copy("")
+        const body = json.encode(OpenAiAsk {
+            model: "填用户指定的模型名",
+            stream: true,
+            messages: [AskMessage { role: "user", content: question }],
+        })
+        var req = net.Request.post(
+            url: "https://api.openai.com/v1/chat/completions",
+            body: body,
+            content_type: "application/json",
+        )
+        set req.timeout = 2min
+        const sent = fire live.open_send(req.with_bearer("model"))
+            compensate none
+        const s = sent else |e| {
+            return err(TalkErr.network(reason: "\{e}"))
+        }
+        var reader = net.EventReader.new()
+        var raw: List[Bytes] = []
+        var why = ""
+        while true {
+            const got = live.next(s.id) else |e| {
+                return err(TalkErr.network(reason: "\{e}"))
+            }
+            const part = got else {
+                break
+            }
+            if not s.is_ok() {
+                raw.push(part)
+                continue
+            }
+            for e in reader.feed(part) {
+                // 最后一个事件是 [DONE]，不是 JSON。
+                const chunk = json.decode[Chunk](e.data).unwrap_or(Chunk { choices: [] })
+                for c in chunk.choices {
+                    const more = c.delta.content.unwrap_or("")
+                    set said = copy("\{said}\{more}")
+                    set why = c.finish_reason.unwrap_or(why)
+                }
+            }
+        }
+        if not s.is_ok() {
+            return err(failed(status: s.status, parts: raw))
+        }
+        if why != "stop" {
+            return err(TalkErr.stopped(reason: why))
+        }
+        return ok(said)
+    }
+}
+```
+
+```x talk/talk.x
+/// 问答。
+strand Talk @1 {
+    need talker: Talker@1
+
+    /// 问一句，说完才返回。等的时候用 `partial` 看说到哪里了。
+    /// question: 问题
+    tool ask(question: String len 1..=4000) -> Result[String, TalkErr] uses fire {
+        const r = fire talker.ask(question)
+            compensate none
+        return r
+    }
+
+    /// 现在说到哪里了。界面每 200 毫秒取一次。
+    tool partial() -> String {
+        return talker.so_far()
+    }
+}
+```
+
+```x talk/talk_test.x
+use std.net
+use std.testing
+
+test "Anthropic：一段一段地出来" {
+    const web = weave testing.FakeLive
+    web.answer(
+        part: "/v1/messages",
+        chunks: [
+            "event: content_block_delta\ndata: {\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"delta\":{\"type\":\"text_delta\",\"text\":\"你\"}}\n\n",
+            "event: ping\ndata: {}\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"好\"}}\n\n",
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        ],
+    )
+    weave Anthropic
+    const talk = weave Talk
+    const r = fire talk.ask("在吗")
+        compensate none
+    expect r == ok("你好")
+    expect talk.partial() == "你好"
+}
+
+test "说到一半时能看到" {
+    const web = weave testing.FakeLive
+    web.answer(
+        part: "",
+        chunks: [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"一\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"二\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        ],
+    )
+    web.slow_down(2s)
+    weave OpenAi
+    const talk = weave Talk
+    const both = together {
+        whole: fire talk.ask("数数")
+            compensate none
+        half: look_later(talk)
+    }
+    expect both.half == "一"
+    expect both.whole == ok("一二")
+}
+
+fn look_later(talk: Talk) -> String {
+    wait 3s
+    return talk.partial()
+}
+
+test "服务报错时说出原因" {
+    const web = weave testing.FakeLive
+    web.answer_with(part: "", res: net.Response { status: 429, headers: [], body: "太忙了".bytes() })
+    weave OpenAi
+    const talk = weave Talk
+    const r = fire talk.ask("在吗")
+        compensate none
+    expect r == err(TalkErr.service(code: 429, body: "太忙了"))
+}
+```
+
+别的服务一行一个 JSON、不是 SSE 时（回答里没有 `data:`），把收到的 `Bytes` 放进列表，收完再 `text.decode_lossy(Bytes.join(parts))`。
+
+**WebSocket** 用 `need feed: net.Socket@1`：`const id = fire feed.connect(net.Request.get("wss://..."))?` 换行 `compensate none`，得到 `net.SocketId`，然后循环 `feed.next(id)?`。`none` 是对方关了，`some(net.Message.text(body))`、`some(net.Message.bytes(body))` 是一条消息；发消息写 `fire feed.send(id: id, message: net.Message.text(body: s))?` 换行 `compensate none`。`next` 会一直等，所以放在一个单独的工具里，用 `--keep-tool` 让它常驻。没有现成的假线，测试里自己写一根 `give` 它的。
+
+## 5　让模型按格式回答
 
 在 `system` 里写清楚要什么 JSON，把回答直接解码成自己的类型。解码失败时，把错误发回给模型再要一次。
 
@@ -403,7 +734,7 @@ fn ask_again(problem: json.JsonErr) -> String {
 }
 ```
 
-## 5　对外提供网页
+## 6　对外提供网页
 
 线 `give` 一个 `net.Handler@1`，`x.pack` 用 `listen` 把端口接过来。只给本机用就写 `127.0.0.1`。
 

@@ -140,7 +140,7 @@ log("用了 \{time.monotonic() - t0}")
 
 ## 7　`std.net` 与 `std.testing`
 
-- `std.net`：HTTP 的出站接口 `Http@1`、入站接口 `Handler@1`，以及 `Request`、`Response`、`NetErr` 等类型，见 [net.md](net.md) 第 2 节。`Http` 由宿主提供，没有原生函数。
+- `std.net`：HTTP 的出站接口 `Http@1`、入站接口 `Handler@1`、边收边读的 `Live@1`、WebSocket 的 `Socket@1`，以及 `Request`、`Response`、`NetErr`、`EventReader` 等类型，见 [net.md](net.md) 第 2、4–6 节。`Http`、`Live`、`Socket` 由宿主提供，没有原生函数。
 - `std.testing`：只能在测试文件里用，见 [testing.md](testing.md) 第 4 节。
 
 ## 8　`std.upgrade`

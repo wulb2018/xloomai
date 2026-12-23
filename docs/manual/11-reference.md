@@ -97,8 +97,8 @@
 | `std.hash` | `sha256` `hmac_sha256` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
-| `std.net` | `Http` `Handler` `Request` `Response` `default_timeout` |
-| `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` |
+| `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`；边收边读 `Live` `Opened` `EventReader` `Event`；WebSocket `Socket` `Message` |
+| `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` `FakeLive` |
 | `std.upgrade` | `Refused` `last_failure` |
 | `std.project` | `Project` `Change` `has_errors` |
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |

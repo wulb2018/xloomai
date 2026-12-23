@@ -458,6 +458,17 @@ pub const NET_HANDLER: &str = "std.net.Handler";
 /// 宿主提供的 HTTP 客户端（net.md 第 2 节）。
 pub const NET_HTTP: &str = "std.net.Http";
 
+/// 宿主提供的边收边读的 HTTP 客户端（net.md 第 5 节）。
+pub const NET_LIVE: &str = "std.net.Live";
+
+/// 宿主提供的 WebSocket 客户端（net.md 第 6 节）。
+pub const NET_SOCKET: &str = "std.net.Socket";
+
+/// 是不是由宿主提供的、要网络范围的接口：`need` 了其中一个 @1 的线才有 `net`、`key` 行。
+pub fn is_net_client(iface: &str) -> bool {
+    matches!(iface, NET_HTTP | NET_LIVE | NET_SOCKET)
+}
+
 /// 检查 key 的名字（net.md 3.1）：1 到 64 个字符，只有小写字母、数字、`-`、`_`，第一个是字母或数字。错误时返回原因。
 pub fn check_key_name(s: &str) -> Result<(), String> {
     if s.is_empty() {

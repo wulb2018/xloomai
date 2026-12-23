@@ -110,7 +110,7 @@
 |---|---|
 | X0150 | `x.pack` 写错了，对照 `network.md` 和 `apps.md` |
 | X0151 | 依赖的路径、名字或版本不对；git 依赖先运行一次 `x build` |
-| X0480 | 要用 `net.Http`，先建包，并在 `x.pack` 写 `allow net "主机:443"` |
+| X0480 | 要用 `net.Http`、`net.Live`、`net.Socket`，先建包，并在 `x.pack` 写 `allow net "主机:443"` |
 | X0481 | `listen ... to 线名.键`：键要是 `give` 的 `net.Handler@1` |
 | X0483 | 在根包写 `allow key "名字" for 依赖包` |
 | X0026、X0027、X0030 | `test`、`expect`、`weave 线名` 只能写在 `_test.x` 里 |

@@ -121,7 +121,7 @@ mod tests {
         assert!(crate::print(&unit).contains("host.replace [worker], v1, v3, v5"));
     }
 
-    /// 宿主保管的 key（xir.md 6.4）：只在 0.2，只用在要 `std.net.Http` 的线上，名字要合规、不重复。
+    /// 宿主保管的 key（xir.md 6.4）：只在 0.2，只用在要 `std.net` 的 `Http`、`Live`、`Socket` 的线上，名字要合规、不重复。
     #[test]
     fn key_lines() {
         let src = |version: &str, need: &str, keys: &str| {
@@ -140,6 +140,10 @@ mod tests {
         assert_eq!(codes(&src("0.2", http, "    key \"model\"\n    key \"model\"\n")), ["X1011"]);
         assert_eq!(codes(&src("0.2", http, "    key \"Model\"\n")), ["X1011"]);
         assert_eq!(codes(&src("0.2", "", "    key \"model\"\n")), ["X1011"]);
+        for iface in ["std.net.Live", "std.net.Socket"] {
+            assert!(codes(&good.replace("std.net.Http", iface)).is_empty(), "{iface}");
+        }
+        assert_eq!(codes(&good.replace("std.net.Http", "std.net.Handler")), ["X1011", "X1011"]);
     }
 
     #[test]

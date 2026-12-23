@@ -162,7 +162,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0472 | 义 | 废弃（2026-12-23，现在可以在测试里调用返回 `Preview` 的工具，testing.md 3.3）。临时：把草稿整个写进插值时还报它，等旧用例改好（[T7 范围](../tests/scope/T7-fakes-claude.md)的答疑） |
 | X0473 | 义 | 不是测试文件却 `use std.testing` |
 | X0474 | 义 | `together` 的分支里 `weave` 或 `testing.remove`（测试按顺序装配，[testing.md](testing.md) 3.1） |
-| X0480 | 包 | 线 `need` 了 `net.Http`，它所在的包却没有网络权限（根包没写 `allow net`，或者根包没有授予这个依赖，或者是不在包里的单文件程序，[net.md](net.md) 第 3 节）。依赖的线报在根包的 `x.pack` 上 |
+| X0480 | 包 | 线 `need` 了 `net.Http`、`net.Live` 或 `net.Socket`，它所在的包却没有网络权限（根包没写 `allow net`，或者根包没有授予这个依赖，或者是不在包里的单文件程序，[net.md](net.md) 第 3 节）。依赖的线报在根包的 `x.pack` 上 |
 | X0481 | 包 | `listen` 的目标不对：线不存在或不唯一、键不是 `give` 的 `net.Handler@1`，或者同一个地址写了两次（net.md 第 4 节） |
 | X0482 | 包 | **警告**：依赖包里的 `listen` 不生效（只有根包的 `listen` 生效）。报在根包的 `x.pack` 上 |
 | X0483 | 包 | **警告**：依赖包要用某个由宿主保管的 key（`allow key`），根包没有授予它（net.md 3.1）。报在根包的 `x.pack` 上 |

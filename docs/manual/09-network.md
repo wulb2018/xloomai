@@ -158,6 +158,69 @@ x run ask ask question=用一句话介绍你自己 --allow-net api.anthropic.com
 
 很多服务用的是 OpenAI 兼容的格式，key 放在 `authorization` 里，用 `req.with_bearer("model")`，地址和 JSON 的样子也不同。两种格式的完整写法，见 [skill 的网络一章](../../skills/x-lang/references/network.md)。
 
+## 边收边显示
+
+大模型说完一段话要十几秒。`net.Http` 收完整个回答才返回，界面只能干等。想让字一段一段出来，用 `net.Live`：
+
+```pack talk/x.pack
+pack talk @0.1.0
+allow net "example.com:443"
+```
+
+```x talk/talk.x
+use std.net
+
+/// 收一段会慢慢出来的文字。
+strand Talk @1 {
+    need live: net.Live@1
+
+    var said: String = ""
+
+    /// 开始收，收完才返回。
+    tool start() -> Result[Bool, net.NetErr] {
+        set said = copy("")
+        const s = live.open(net.Request.get("https://example.com/story"))?
+        var reader = net.EventReader.new()
+        while true {
+            const part = live.next(s.id)? else {
+                break
+            }
+            for e in reader.feed(part) {
+                set said = copy("\{said}\{e.data}")
+            }
+        }
+        return ok(s.is_ok())
+    }
+
+    /// 现在收到哪里了。
+    tool partial() -> String {
+        return said
+    }
+}
+```
+
+```x talk/talk_test.x
+use std.testing
+
+test "一段一段地出来" {
+    const web = weave testing.FakeLive
+    web.answer(part: "story", chunks: ["data: 从前\n\n", "data: 有座山\n\n"])
+    const talk = weave Talk
+    expect talk.start() == ok(true)
+    expect talk.partial() == "从前有座山"
+}
+```
+
+- `live.open` 收到状态码就返回，正文还没来。`live.next` 每次等下一块，返回 `none` 就是收完了。
+- 等的时候这根线是空闲的，`partial` 照样能调用。界面每 200 毫秒取一次，字就动起来了。
+- 大模型的服务大多用一种叫 SSE 的格式：一行 `data:` 加内容，空一行算一个事件。`net.EventReader` 负责拆，一个汉字被切在两块里也不会乱。
+- 发 POST 用 `fire live.open_send(req)`，和 `http.send` 一样要写 `compensate`。
+- 开始收的那次调用一结束，连接就关了，不用自己关。
+
+接真的大模型的完整写法，两种服务都有，见 [skill 的网络一章](../../skills/x-lang/references/network.md)第 4 节。
+
+对方会主动推消息过来的（行情、聊天室），用 WebSocket：`need feed: net.Socket@1`，`connect` 连上，`next` 等一条，`send` 发一条。写法也在那一节。
+
 ## 对外提供网页
 
 ```pack site/x.pack

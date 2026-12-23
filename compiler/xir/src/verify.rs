@@ -428,7 +428,7 @@ impl<'a> Verifier<'a> {
                 self.err("X1011", n.pos, format!("网络范围 `{}` 写错了：{why}", n.pattern));
             }
         }
-        let http = s.needs.iter().any(|n| !n.membrane && n.target == NET_HTTP && n.major == 1);
+        let client = s.needs.iter().any(|n| !n.membrane && is_net_client(&n.target) && n.major == 1);
         let mut keys = HashSet::new();
         for k in &s.keys {
             if old {
@@ -441,8 +441,8 @@ impl<'a> Verifier<'a> {
             if !keys.insert(k.name.as_str()) {
                 self.err("X1011", k.pos, format!("key `{}` 写了两次", k.name.escape_debug()));
             }
-            if !http {
-                self.err("X1011", k.pos, format!("`key` 只能用在 need 了 `{NET_HTTP}` @1 的线上"));
+            if !client {
+                self.err("X1011", k.pos, format!("`key` 只能用在 need 了 `{NET_HTTP}`、`{NET_LIVE}` 或 `{NET_SOCKET}` @1 的线上"));
             }
         }
         let mut addrs = HashSet::new();

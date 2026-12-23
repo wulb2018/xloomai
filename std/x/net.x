@@ -1,6 +1,6 @@
-// 标准库 std.net：HTTP 的出站与入站（spec/net.md）。
+// 标准库 std.net：HTTP 的出站与入站，边收边读的回答，WebSocket（spec/net.md）。
 //
-// 这里只有接口和类型。`Http` 由宿主提供：线写 `need net: std.net.Http@1`，宿主在织入时把它接到
+// 这里只有接口和类型。`Http`、`Live`、`Socket` 由宿主提供：线写 `need net: std.net.Http@1`，宿主在织入时把它接到
 // 自己的 HTTP 客户端上，只放行这个包在 x.pack 里得到的地址（net.md 第 3 节）。测试时由测试文件里
 // `give` 了 `Http` 的假线提供，不联网（testing.md 第 3 节）。
 
@@ -87,6 +87,64 @@ pub interface Http @1 {
     /// 发出会改变外界的请求（POST、PUT、PATCH、DELETE 等）。撤不回来，调用时要写 `fire`。
     /// req: 请求
     fn send(req: Request) -> Result[Response, NetErr] uses fire
+}
+
+/// 一个边收边读的回答的编号，`Live` 给的。只在打开它的那次调用结束以前有用。
+pub distinct LiveId = I64
+
+/// 边收边读的回答：状态码和头部已经到了，正文用 `next` 一块一块取。
+pub record Opened {
+    /// 取正文时用的编号。
+    id: LiveId
+    /// 状态码，例如 200、404。
+    status: U16
+    /// 头部。
+    headers: List[Header]
+}
+
+/// 边收边读的 HTTP 客户端，由宿主提供（net.md 第 5 节）。回答很长、想来一点显示一点时用它，别的时候用 `Http`。
+/// `Request.timeout` 是最多等多久没有新内容：连上、收到头部、每次等下一块，各算各的。
+pub interface Live @1 {
+    /// 发出只读的请求（GET），收到状态码和头部就返回。别的方法返回 `NetErr.not_read`。
+    /// req: 请求
+    fn open(req: Request) -> Result[Opened, NetErr]
+    /// 发出会改变外界的请求（POST 等），收到状态码和头部就返回。撤不回来，调用时要写 `fire`。
+    /// req: 请求
+    fn open_send(req: Request) -> Result[Opened, NetErr] uses fire
+    /// 等正文的下一块。`none` 是收完了。一块在哪里断开没有规律，可能断在一个汉字中间。
+    /// id: `open` 给的编号
+    fn next(id: LiveId) -> Result[Option[Bytes], NetErr]
+    /// 不要了，提前关掉。打开它的那次调用结束时会自动关。
+    /// id: `open` 给的编号
+    fn close(id: LiveId)
+}
+
+/// 一个 WebSocket 连接的编号，`Socket` 给的。只在打开它的那次调用结束以前有用。
+pub distinct SocketId = I64
+
+/// WebSocket 的一条消息。
+pub choice Message {
+    /// 文字。
+    text(body: String)
+    /// 字节。
+    bytes(body: Bytes)
+}
+
+/// WebSocket 客户端，由宿主提供（net.md 第 6 节）：连上以后，对方随时可以发消息过来。
+pub interface Socket @1 {
+    /// 连上。地址以 `wss://` 或 `ws://` 开头，头部照样可以设；`timeout` 是最多等多久连上。
+    /// req: 请求，用 `Request.get(url)` 建
+    fn connect(req: Request) -> Result[SocketId, NetErr] uses fire
+    /// 等下一条消息，一直等到有为止。`none` 是对方关了连接。
+    /// id: `connect` 给的编号
+    fn next(id: SocketId) -> Result[Option[Message], NetErr]
+    /// 发一条消息。
+    /// id: `connect` 给的编号
+    /// message: 消息
+    fn send(id: SocketId, message: Message) -> Result[Unit, NetErr] uses fire
+    /// 关掉连接。打开它的那次调用结束时会自动关。
+    /// id: `connect` 给的编号
+    fn close(id: SocketId)
 }
 
 /// 对外提供的 HTTP 服务。线写 `give web: std.net.Handler@1`，根包的 x.pack 写 `listen` 把端口接过来（net.md 第 4 节）。
@@ -218,6 +276,143 @@ pub fn (r: Response) header(name: String) -> Option[String] {
 /// 状态码是不是 2xx。
 pub fn (r: Response) is_ok() -> Bool {
     return r.status >= 200 and r.status < 300
+}
+
+/// 名字是 `name` 的第一个头部（不分大小写）。
+/// name: 头部的名字
+pub fn (o: Opened) header(name: String) -> Option[String] {
+    return find_header(headers: o.headers, name: name)
+}
+
+/// 状态码是不是 2xx。
+pub fn (o: Opened) is_ok() -> Bool {
+    return o.status >= 200 and o.status < 300
+}
+
+/// 服务器推过来的一个事件（SSE）。大模型一个字一个字的回答就是这种格式。
+pub record Event {
+    /// 事件的名字，没有写时是 `message`。
+    name: String
+    /// 内容，多半是 JSON。OpenAI 兼容的接口最后一个是 `[DONE]`。
+    data: String
+    /// 编号，没有写过时是空的。
+    id: String
+}
+
+/// 把一块一块的正文拆成事件（SSE）。网络上来的一块可能断在一行、一个字的中间，没收完的部分它先留着。
+pub record EventReader {
+    /// 还没有收完的一行。
+    rest: List[Bytes]
+    /// 上一块的最后一个字节是回车。
+    after_cr: Bool
+    /// 已经读过第一行。
+    started: Bool
+    name: String
+    data: List[String]
+    id: String
+}
+
+/// 建一个，从头开始读。
+pub fn EventReader.new() -> EventReader {
+    return EventReader { rest: [], after_cr: false, started: false, name: "", data: [], id: "" }
+}
+
+/// 喂进一块，返回到现在为止收完整的事件，可能一个都没有。
+/// part: `Live.next` 给的一块
+pub fn (var r: EventReader) feed(part: Bytes) -> List[Event] {
+    var out: List[Event] = []
+    const bytes = part.list()
+    var start = 0
+    // 回车加换行算一次换行，它们可能分在两块里。
+    if r.after_cr and bytes.len() > 0 {
+        set r.after_cr = false
+        if bytes[0] == 10 {
+            set start = 1
+        }
+    }
+    var i = start
+    while i < bytes.len() {
+        const b = bytes[i]
+        if b != 10 and b != 13 {
+            set i = i + 1
+            continue
+        }
+        r.rest.push(part.slice(start: start, end: i))
+        const line = text.decode_lossy(Bytes.join(r.rest))
+        r.rest.clear()
+        match r.line(line) {
+            some(e) => out.push(e)
+            none => {}
+        }
+        set i = i + 1
+        if b == 13 {
+            if i == bytes.len() {
+                set r.after_cr = true
+            } else if bytes[i] == 10 {
+                set i = i + 1
+            }
+        }
+        set start = i
+    }
+    if start < bytes.len() {
+        r.rest.push(part.slice(start: start, end: part.len()))
+    }
+    return out
+}
+
+/// 读一行。空行表示一个事件写完了。
+fn (var r: EventReader) line(raw: String) -> Option[Event] {
+    var line = raw
+    if not r.started {
+        set r.started = true
+        if line.starts_with("\u{feff}") {
+            set line = text.slice(s: line, start: 1, end: line.chars().len())
+        }
+    }
+    if line.is_empty() {
+        const name = r.name
+        const data = r.data
+        set r.name = ""
+        set r.data = []
+        if data.is_empty() {
+            return none
+        }
+        return some(
+            Event {
+                name: if_empty(s: name, other: "message"),
+                data: text.join(parts: data, sep: "\n"),
+                id: r.id,
+            },
+        )
+    }
+    const at = text.find(s: line, part: ":")
+    const field = match at {
+        some(i) => text.slice(s: line, start: 0, end: i)
+        none => line
+    }
+    var value = match at {
+        some(i) => text.slice(s: line, start: i + 1, end: line.chars().len())
+        none => ""
+    }
+    if value.starts_with(" ") {
+        set value = text.slice(s: value, start: 1, end: value.chars().len())
+    }
+    // 冒号开头的是注释，多半用来保持连接；不认识的不管。
+    if field == "data" {
+        r.data.push(value)
+    } else if field == "event" {
+        set r.name = value
+    } else if field == "id" and not value.contains("\u{0}") {
+        set r.id = value
+    }
+    return none
+}
+
+fn if_empty(s: String, other: String) -> String {
+    if s.is_empty() {
+        return other
+    }
+    return s
 }
 
 fn find_header(headers: List[Header], name: String) -> Option[String] {

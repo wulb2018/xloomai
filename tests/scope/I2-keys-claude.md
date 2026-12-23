@@ -1,7 +1,7 @@
 # I2 测试范围：宿主保管的 key，语言侧（Claude）
 
 被测对象：`x.pack` 的 `allow key` 的检查和降级（`compiler/sema`、`compiler/lower`）；XIR 的 `key` 行（`compiler/xir`）；标准库 `net.Request` 的 `with_header`、`with_key`、`with_bearer`（`std/x/net.x`）。
-依据：[`spec/net.md`](../../spec/net.md) 3.1、第 6 节；[`spec/xir.md`](../../spec/xir.md) 6.4；[`spec/grammar.md`](../../spec/grammar.md) 第 8 节。
+依据：[`spec/net.md`](../../spec/net.md) 3.1、第 8 节；[`spec/xir.md`](../../spec/xir.md) 6.4；[`spec/grammar.md`](../../spec/grammar.md) 第 8 节。
 
 都归测试员 A。**不测真的发请求**：填写 key、检查地址、存取 key 归 Codex 的范围。用例里只写名字，不要写任何真的 key。
 
