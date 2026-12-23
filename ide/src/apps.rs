@@ -567,10 +567,13 @@ fn problems(out: &str) -> String {
     text
 }
 
-/// 没有读到原因时，给出标准错误的最后几行。
+/// 没有读到原因时，给出标准错误的最后几行。那里也是空的，就说清楚它是怎么结束的，不能给一段空的话。
 fn or_tail(text: String, done: &Output) -> String {
     if !text.is_empty() {
         return text;
+    }
+    if done.err.trim().is_empty() {
+        return format!("x 没有说明原因就结束了（{}）。这不是源码的问题，再试一次", done.status);
     }
     let lines: Vec<&str> = done.err.lines().collect();
     lines[lines.len().saturating_sub(20)..].join("\n")
@@ -582,6 +585,14 @@ mod tests {
 
     fn app() -> App {
         App { name: "a".into(), root: PathBuf::from("root") }
+    }
+
+    #[test]
+    fn failures_are_never_silent() {
+        let done = |err: &str| Output { ok: false, status: "exit code: 101".into(), out: String::new(), err: err.into() };
+        assert_eq!(or_tail("a.x:1:1 错误".into(), &done("x")), "a.x:1:1 错误");
+        assert_eq!(or_tail(String::new(), &done("没有线\n")), "没有线");
+        assert!(or_tail(String::new(), &done("\n")).contains("exit code: 101"));
     }
 
     #[test]

@@ -222,7 +222,13 @@ impl Host {
                 Ok(Some(v)) => self.see(&v),
                 Ok(None) => {
                     let faults = std::mem::take(&mut self.faults);
-                    return Err(format!("应用没有启动起来：\n{faults}{}", self.log(15)));
+                    let mut why = format!("{faults}{}", self.log(15));
+                    if why.trim().is_empty() {
+                        let ended = timeout(Duration::from_secs(1), self.child.wait()).await;
+                        let how = ended.ok().and_then(Result::ok).map_or("不清楚怎么结束的".into(), |s| s.to_string());
+                        why = format!("xhost 没有说明原因就结束了（{how}）。这不是源码的问题，再试一次");
+                    }
+                    return Err(format!("应用没有启动起来：\n{why}"));
                 }
                 Err(_) => return Err(format!("应用 30 秒还没有启动好\n{}", self.log(15))),
             }

@@ -69,7 +69,12 @@ fn main() -> ExitCode {
     quit_when_unread();
     match std::thread::Builder::new().stack_size(STACK).spawn(command).map(|t| t.join()) {
         Ok(Ok(code)) => code,
-        _ => ExitCode::from(101),
+        // 原因已经由 panic 自己写出来了。
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(e) => {
+            eprintln!("x 启动不了，可能是内存不够：{e}");
+            ExitCode::from(101)
+        }
     }
 }
 
