@@ -67,11 +67,11 @@ impl Heap {
         }
         Ok(())
     }
-    /// 从 `p` 到它所在那一块的结尾有多少字节。不在这个主人名下时是 `None`。
-    fn rest(&self, p: usize) -> Option<usize> {
+    /// `p` 是不是指在这个主人名下的某一块里。
+    fn holds(&self, p: usize) -> bool {
         let blocks = self.blocks.lock().unwrap();
-        let (_, block) = blocks.range(..=p).next_back()?;
-        (block.addr + block.layout.size()).checked_sub(p).filter(|n| *n > 0)
+        let block = blocks.range(..=p).next_back().map(|b| b.1);
+        block.is_some_and(|b| p - b.addr < b.layout.size())
     }
     pub fn string(&self, s: String) -> Result<(u64, u64), String> {
         let p = self.alloc(s.len(), 1)?;
@@ -86,12 +86,15 @@ impl Heap {
 pub(super) struct Temps {
     id: u64,
     outer: Vec<(u64, Arc<Heap>)>,
+    /// 激活开始时 `outer` 有几个。
+    base: usize,
 }
 impl Default for Temps {
     fn default() -> Self {
         Self {
             id: Self::ROOT,
             outer: vec![],
+            base: 0,
         }
     }
 }
@@ -101,8 +104,16 @@ impl Temps {
     fn find(&self, id: u64) -> Option<usize> {
         self.outer.iter().rposition(|o| o.0 == id)
     }
-    pub(super) fn is_root(&self) -> bool {
-        self.outer.is_empty()
+    /// 进入过的都离开了。
+    pub(super) fn closed(&self) -> bool {
+        self.outer.len() == self.base
+    }
+    /// 交给里面的激活（`pay` 的体、`together` 的分支）：外面的主人照样能用。
+    pub(super) fn inherit(&self) -> Self {
+        Self {
+            base: self.outer.len(),
+            ..self.clone()
+        }
     }
 }
 
@@ -237,21 +248,26 @@ impl Call<'_> {
         let next = self._reader.is_some().then(|| self.vm.heap.enter());
         self._reader = next
     }
-    /// `p` 开头的 `n` 字节属于比 `owner` 晚进入的主人时，在 `owner` 名下另存一份。
+    /// 让 `p` 开头的 `n` 字节活得和 `owner` 一样久。已经在它或者更早进入的主人名下、或者是镜像里的常量时
+    /// 不用动；别的（晚进入的主人、线的主人、参数）在 `owner` 名下另存一份。
     fn keep(&self, owner: u64, p: usize, n: usize) -> Result<usize, String> {
-        if owner == self.temps.id || n == 0 {
+        if n == 0 {
             return Ok(p);
         }
-        let at = self.temps.find(owner).ok_or("主人没有进入过，或者已经离开")?;
-        let later = self.temps.outer[at + 1..].iter().map(|o| &o.1);
-        let Some(rest) = later.chain([&self.temp]).find_map(|h| h.rest(p)) else {
-            return Ok(p);
+        let outer = &self.temps.outer;
+        let (own, earlier) = if owner == self.temps.id {
+            (&self.temp, &outer[..])
+        } else {
+            let at = self.temps.find(owner);
+            let at = at.ok_or("主人没有进入过，或者已经离开")?;
+            (&outer[at].1, &outer[..at])
         };
-        if n > rest {
-            return Err("要留下的内容超出了它所在的那一块".into());
+        if own.holds(p) || earlier.iter().any(|o| o.1.holds(p)) || self.vm.in_image(p) {
+            return Ok(p);
         }
-        let q = self.temps.outer[at].1.alloc(n, 1)?;
-        unsafe { std::ptr::copy_nonoverlapping(p as *const u8, q as *mut u8, n) };
+        let bytes = guard::copy_in(p, n).ok_or("要留下的内容无法读取")?;
+        let q = own.alloc(n, 1)?;
+        copy_out(q, &bytes)?;
         Ok(q)
     }
     pub(super) fn native(&self, op: &str, a: &mut abi::Args) -> Result<(), String> {

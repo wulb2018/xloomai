@@ -249,8 +249,6 @@ struct Call<'a> {
     snapshot: Option<usize>,
     group: Option<Arc<Mutex<Effects>>>,
     _reader: Option<Reader>,
-    /// 刚调用过的线。结果可能指向它名下的内存，调用方复制走以前它不能回收。
-    lender: Option<Reader>,
 }
 type Reader = x_execution::Reader<memory::Block>;
 
@@ -263,7 +261,6 @@ impl<'a> Call<'a> {
     fn new(vm: Vm) -> Self {
         Self {
             _reader: (vm.spec.info.abi_version == v6::VERSION).then(|| vm.heap.enter()),
-            lender: None,
             temps: Temps::default(),
             keeper: None,
             stop: Stop::default(),
@@ -290,7 +287,7 @@ impl<'a> Call<'a> {
         Self {
             temp: self.temp.clone(),
             temps: if self.vm.id == vm.id {
-                self.temps.clone()
+                self.temps.inherit()
             } else {
                 Temps::default()
             },
@@ -328,7 +325,7 @@ impl<'a> Call<'a> {
         if !self.journal.trials.is_empty() {
             return Err("调用返回时仍有未结束的 trial".into());
         }
-        if !self.temps.is_root() {
+        if !self.temps.closed() {
             return Err("调用返回时仍有没有离开的主人".into());
         }
         Ok(std::mem::take(&mut self.journal.effects))
@@ -394,10 +391,6 @@ extern "win64" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -
         }
         let mut a =
             guard::probe(|| unsafe { buf.read_volatile() }).map_err(|_| "不能读取宿主参数")?;
-        // 除了复制结果，做别的事就说明已经复制完了。
-        if call.lender.is_some() && !matches!(op, "alloc" | "owner_call" | "owner_strand") {
-            call.lender = None
-        }
         call.operation(op, &mut a)?;
         call.publish_branch();
         if !unsafe { guard::write_out(buf, a) } {

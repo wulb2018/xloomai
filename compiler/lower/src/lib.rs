@@ -20,6 +20,7 @@ pub mod helpers;
 pub mod json;
 pub mod layout;
 pub mod limits;
+pub mod rounds;
 pub mod step;
 pub mod tools;
 pub mod strand;
@@ -87,7 +88,8 @@ fn fix_frames(cx: &mut Cx) {
 
 fn finish(mut cx: Cx, out: &mut Lowered) {
     fix_frames(&mut cx);
-    let Cx { unit, diags, .. } = cx;
+    let Cx { mut unit, diags, loops, entries, .. } = cx;
+    rounds::tidy(&mut unit, &loops, &entries);
     let errs = x_xir::verify(&unit);
     if !errs.is_empty() {
         out.invalid.push((unit.name.clone(), errs));

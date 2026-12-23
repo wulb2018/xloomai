@@ -273,7 +273,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     let addr = self.local_addr(&b.local)?;
                     return Some(match b.local {
                         crate::body::Local::Recv { owner, .. } => PlaceV { addr, own: Own::V(owner) },
-                        _ => PlaceV { addr, own: self.own },
+                        _ => PlaceV { addr, own: self.level_own(b.level) },
                     });
                 }
                 match self.cx.typed.refs.get(&key(e)) {
@@ -1628,17 +1628,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     fn map_mutate(&mut self, p: PlaceV, k: &Ty, v: &Ty, n: &str, args: [Option<&Expr>; 2], ty: &Ty, written: Option<(&Type, String)>) -> V {
-        // 要放进映射的值：主人和放进列表时一样（见 list_mutate 的 push）。
-        let keep = |me: &mut Self, x: V, t: &Ty, o: Value| {
-            if p.own != me.own && me.cx.tys.has_heap(t) {
-                me.clone_val_to(o, x.v, t)
-            } else {
-                me.owned(x, t)
-            }
-        };
         if n == "clear" {
             let hdr = self.b.load(MType::Ptr, p.addr, 0);
             let m = self.map_parts(k, v);
+            self.drop_items(p, &m.pair);
             self.call_rt("x.rt.map_clear", &[hdr, m.size], &[]);
             return V::z();
         }
@@ -1670,6 +1663,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let end = self.b.blk("removed");
             self.b.brif(has, cut, &[], end, &[]);
             self.b.switch_to(cut);
+            // 取出来的值这次调用里还能读，见 rounds.rs。
+            let data = self.b.load(MType::Ptr, hdr, 0);
+            let off = self.b.bin(BinaryOp::Imul, i, m.size);
+            let a = self.b.paddv(data, off);
+            self.drop_at(p.own, a, &m.pair);
             self.call_rt("x.rt.map_cut", &[hdr, i, m.size, m.hash], &[]);
             self.b.jump(end, &[]);
             self.b.switch_to(end);
@@ -1678,7 +1676,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         // insert：键已经在时只换值，位置不变。
         let o = self.own_value(p.own);
         let Some(value) = value else { return V::z() };
-        let val = keep(self, value, v, o);
+        let val = self.placed(p.own, value, v);
         let old = self.b.blk("replace");
         let new = self.b.blk("add");
         let end = self.b.blk("inserted");
@@ -1688,11 +1686,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let off = self.b.bin(BinaryOp::Imul, i, m.size);
         let a = self.b.paddv(data, off);
         let a = self.b.padd(a, m.value as i64);
+        self.drop_at(p.own, a, v);
         self.store_val(a, val, v);
         self.b.jump(end, &[]);
         self.b.switch_to(new);
-        let kv = keep(self, key, k, o);
-        let a = self.call_rt("x.rt.map_slot", &[o, p.addr, m.size, m.align, m.hash], &[MType::Ptr])[0];
+        let kv = self.placed(p.own, key, k);
+        let a = self.growing(p, |me| me.call_rt("x.rt.map_slot", &[o, p.addr, m.size, m.align, m.hash], &[MType::Ptr])[0]);
         self.store_val(a, kv, k);
         let va = self.b.padd(a, m.value as i64);
         self.store_val(va, val, v);
@@ -2240,8 +2239,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let v = self.expr_to(a, et);
                 check(self, v.v);
                 let o = self.own_value(p.own);
-                let val = if p.own != self.own && self.cx.tys.has_heap(et) { self.clone_val_to(o, v.v, et) } else { self.owned(v, et) };
-                let slot = self.call_rt("x.rt.list_push", &[o, p.addr, sz, al], &[MType::Ptr])[0];
+                let val = self.placed(p.own, v, et);
+                let slot = self.growing(p, |me| me.call_rt("x.rt.list_push", &[o, p.addr, sz, al], &[MType::Ptr])[0]);
                 self.store_val(slot, val, et);
                 V::z()
             }
@@ -2251,8 +2250,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let v = self.expr_to(a, et);
                 check(self, v.v);
                 let o = self.own_value(p.own);
-                let val = if p.own != self.own && self.cx.tys.has_heap(et) { self.clone_val_to(o, v.v, et) } else { self.owned(v, et) };
-                let slot = self.call_rt("x.rt.list_insert", &[o, p.addr, i, sz, al], &[MType::Ptr])[0];
+                let val = self.placed(p.own, v, et);
+                let slot = self.growing(p, |me| me.call_rt("x.rt.list_insert", &[o, p.addr, i, sz, al], &[MType::Ptr])[0]);
                 self.store_val(slot, val, et);
                 V::z()
             }
@@ -2287,6 +2286,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let po = self.payload_off(ty);
                 let pa = self.b.padd(res, po as i64);
                 self.b.memcpy(pa, ea, ei.size());
+                // 取出来的值这次调用里还能读，见 rounds.rs。
+                self.drop_at(p.own, ea, et);
                 self.call_rt("x.rt.list_cut", &[hdr, i, esv], &[]);
                 self.b.jump(end, &[]);
                 self.b.switch_to(end);
@@ -2301,6 +2302,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let end = self.b.blk("cleared");
                 self.b.brif(is_null, end, &[], set, &[]);
                 self.b.switch_to(set);
+                self.drop_items(p, et);
                 let z = self.b.i64(0);
                 self.b.store(z, hdr, 8);
                 self.b.jump(end, &[]);

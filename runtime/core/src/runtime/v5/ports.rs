@@ -192,7 +192,6 @@ impl Call<'_> {
         ) {
             return Ok(1);
         }
-        self.lender = sub._reader.take();
         let effects = sub.finish()?;
         self.accept(target, args, ret, effects, kept)
     }
@@ -249,7 +248,6 @@ impl Call<'_> {
                 sub.rollback().await;
                 return Ok(1);
             }
-            self.lender = sub._reader.take();
             self.accept(target, args, ret, sub.finish()?, kept)?;
             Ok(u64::from(stop.stopped()))
         })

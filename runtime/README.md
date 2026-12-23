@@ -385,6 +385,16 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 - `--control` 不记 `replace` 换上的版本，下次启动用哪个镜像由启动它的程序决定。数据用 `--state` 留着，见下一节。
 - 嵌入式宿主可以直接用 `Runtime::update`（按名字换，等到结果）、`Runtime::health`（线能不能用、为什么不能）、`Runtime::listen`（给后来才激活的线补上监听）。
 
+## 081 内存什么时候放掉
+
+依据 [spec/xir.md](../spec/xir.md) 7.1、12.7，[spec/concurrency.md](../spec/concurrency.md) 第 8 节。实现在 `core/src/runtime/v5/memory.rs`。
+
+- 每次激活有一摞临时主人：最底下的是激活自己的，`host.owner_enter` 每进入一层循环加一个，`host.owner_next` 清空，`host.owner_leave` 拿掉。激活结束时宿主检查都已离开。
+- `host.owner_undo` 建的主人跟着下一次登记进撤销账本，那一项执行完或者不要了就放掉。`host.act` 时，被调用方这次执行造的值也一起留在账本里。
+- 线的内存换下来以后，等当时已经开始的激活都结束才回收。`host.fresh` 让一直不结束的激活重新登记一次。
+- 开发版（debug）回收临时主人和线的内存时先填上 `0xDD`。读到放掉的内存时，结果会明显不对，不会碰巧读到旧内容。
+- 以前编译的镜像不用重编也能用，只是内存还是老样子；重编一次才有上面的效果。
+
 ## I2 关掉再开，数据还在：`--state`
 
 ```powershell

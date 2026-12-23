@@ -98,10 +98,8 @@ impl Runtime {
             key.id,
             Saved {
                 // 草稿只属于这一代，换线后作废，不必留住旧镜像。
-                // 草稿的内容是自己的一份，不用拦着线回收内存。
                 output: ToolOutput {
                     _lease: None,
-                    _reader: None,
                     ..output
                 },
                 inputs,

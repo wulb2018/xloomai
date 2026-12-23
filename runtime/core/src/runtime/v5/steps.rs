@@ -463,7 +463,7 @@ impl Call<'_> {
         for _ in 0..width {
             let vm = self.vm.clone();
             let temp = self.temp.clone();
-            let temps = self.temps.clone();
+            let temps = self.temps.inherit();
             let limits = self.limits.clone();
             let snapshot = self.snapshot.or(Some(snap));
             let undo = self.undo;

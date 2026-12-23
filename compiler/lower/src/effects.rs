@@ -193,8 +193,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 生成一个闭包函数（`thunk` 或 `branch`），返回函数名和环境的地址。
     ///
-    /// `deferred`：闭包会在这次调用结束以后才运行（撤销、补偿、静止时）。这时环境放在线的主人名下，
-    /// 捕获的值深复制过去，闭包里新造的值用它自己那次调用的主人；否则环境放在栈上，捕获的值只是借用，
+    /// `deferred`：闭包会在这次调用结束以后才运行（撤销、补偿、静止时）。这时环境放在 `extras[0]` 名下
+    /// （见 [`Fl::undo_owner`]），捕获的值深复制过去，闭包里新造的值用它自己那次调用的主人；否则环境放在栈上，捕获的值只是借用，
     /// 闭包里新造的值放在 `extras[0]` 这个主人名下。
     pub fn closure<F>(&mut self, kind: FuncKind, names: &HashSet<String>, extras: &[Value], deferred: bool, body: F) -> (String, Value)
     where
@@ -203,8 +203,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let caps = self.captures(names);
         let lay = self.env_layout(extras.len(), caps);
         let env = if deferred {
-            let o = self.b.host1(Host::OwnerStrand);
-            self.b.alloc(o, lay.size, lay.align)
+            self.b.alloc(extras[0], lay.size, lay.align)
         } else {
             self.b.slot(lay.size, lay.align)
         };
@@ -216,8 +215,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let dst = self.b.padd(env, *off as i64);
             if deferred {
                 let src = self.to_mem(v.v, &b.ty);
-                let o = self.b.host1(Host::OwnerStrand);
-                self.deep_copy(o, dst, src, &b.ty);
+                self.deep_copy(extras[0], dst, src, &b.ty);
             } else {
                 self.store_val(dst, v.v, &b.ty);
             }
@@ -274,10 +272,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.emit_return(v, &ct, pos);
             }
             TryMode::Branch { slot, .. } => {
-                let n = self.size(&ct);
-                if n > 0 {
-                    self.b.memcpy(slot, addr, n);
-                }
+                let v = self.load_val(addr, &ct);
+                let v = self.carry_out(v, &ct);
+                self.store_val(slot, v, &ct);
                 let one = self.branch_error();
                 self.b.term_dead(Term::Return(vec![one]));
             }
@@ -615,11 +612,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
     }
 
-    /// 登记一个逆操作：撤销时运行 `e`（用到的名字复制进线的主人名下）。
+    /// 登记一个逆操作：撤销时运行 `e`（用到的名字各复制一份）。
     fn register_undo(&mut self, e: &Expr, after_quiet: bool) {
         let mut names = HashSet::new();
         names_expr(e, &mut names);
-        let o = self.b.host1(Host::OwnerStrand);
+        let o = self.undo_owner();
         let kind = self.deferred_kind(e);
         let (f, env) = self.closure(kind, &names, &[o], true, move |fl, _env, _ps, _offs| {
             fl.expr(e);
@@ -664,7 +661,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if let Some(c) = compensate {
             names_expr(c, &mut names);
         }
-        let o = self.b.host1(Host::OwnerStrand);
+        let o = self.undo_owner();
         let (a, c) = (action, compensate);
         let kind = self.deferred_kind(action);
         let (f, env) = self.closure(kind, &names, &[o], true, move |fl, _env, _ps, _offs| {
@@ -724,13 +721,13 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         let (name, step) = self.want_callee(fwd);
         let r = self.call_local(&name, &sig, &[], &vals, step);
-        // 逆操作的环境：forward 的参数和结果，复制进线的主人名下。
+        // 逆操作的环境：forward 的参数和结果，各复制一份。
         let thunk = self.act_undo_thunk(bwd, &sig);
         let mut tys: Vec<Ty> = sig.params.iter().map(|(_, t)| t.clone()).collect();
         tys.push(sig.ret.clone());
         let lays: Vec<_> = tys.iter().map(|t| self.cx.tys.info(t).lay).collect();
         let (offs, lay) = x_xir::xtype::record(&lays);
-        let o = self.b.host1(Host::OwnerStrand);
+        let o = self.undo_owner();
         let env = self.b.alloc(o, lay.size.max(8), lay.align.max(8));
         let all: Vec<Val> = vals.iter().map(|v| v.v).chain(std::iter::once(r.v)).collect();
         for ((v, t), off) in all.into_iter().zip(&tys).zip(&offs) {
@@ -821,6 +818,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 依赖接口
 
+    fn arg_value(&mut self, args: &[Arg], sig: &Signature, i: usize) -> V {
+        let t = &sig.params[i].1;
+        match arg_for(args, &sig.params, i) {
+            Some(a) => self.expr_to(a, t),
+            None => self.dummy(t),
+        }
+    }
+
     /// 经宿主调用依赖接口的成员：`fn` 用 `host.call`，`act` 用 `host.act`（宿主登记 backward）。
     pub fn call_iface(&mut self, k: &str, iface: &x_sema::ty::TypeId, name: &str, args: &[Arg], ty: &Ty) -> V {
         let members = self.cx.tys.q.iface_members(iface);
@@ -828,9 +833,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let (size, align, offs) = self.arg_record(&sig.params);
         let ri = self.cx.tys.info(&sig.ret);
         let act = sig.act;
-        // act 的参数记录和返回槽要一直有效到撤销或拆出：放在线的主人名下。
+        // act 的参数记录和返回槽要一直有效到撤销完或者作废。先求好全部参数：里面可能也有 act。
+        let mut early = Vec::new();
+        if act {
+            for (i, (_, pt)) in sig.params.iter().enumerate() {
+                let v = self.arg_value(args, &sig, i);
+                early.push(V { v: self.settle(v, pt), place: false, fresh: v.fresh });
+            }
+        }
         let (rec, ret, o) = if act {
-            let o = self.b.host1(Host::OwnerStrand);
+            let o = self.undo_owner();
             let rec = self.b.alloc(o, size.max(1), align);
             let ret = self.b.alloc(o, ri.size().max(1), ri.align());
             (rec, ret, Some(o))
@@ -840,9 +852,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             (rec, ret, None)
         };
         for (i, (_, pt)) in sig.params.iter().enumerate() {
-            let v = match arg_for(args, &sig.params, i) {
-                Some(a) => self.expr_to(a, pt),
-                None => self.dummy(pt),
+            let v = match early.get(i) {
+                Some(v) => *v,
+                None => self.arg_value(args, &sig, i),
             };
             let a = self.b.padd(rec, offs[i] as i64);
             match o {
@@ -874,9 +886,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.host1(Host::Call { target, args: rec, ret, cell: None })
         };
         self.b.cancel_unless_zero(r);
-        // 别的线交来的值：复制进自己的主人名下。
+        // 别的线交来的值：在自己的主人名下留一份。v0.2 里大多已经是了，常量还在它的镜像里。
         let v = self.load_val(ret, &sig.ret);
-        let v = if self.cx.tys.has_heap(&sig.ret) { self.clone_val(v, &sig.ret) } else { v };
+        let v = match self.cx.tys.has_heap(&sig.ret) {
+            true if self.cx.v2 => {
+                let o = self.owner();
+                self.keep_val(o, v, &sig.ret)
+            }
+            true => self.clone_val(v, &sig.ret),
+            false => v,
+        };
         V::fresh(v)
     }
 
