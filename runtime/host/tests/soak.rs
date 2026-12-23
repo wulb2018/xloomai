@@ -1,0 +1,531 @@
+//! 长跑测试：同一件事反复做，看宿主占的内存、句柄、线程会不会一直涨。平时不跑，约一分钟：
+//!
+//! ```powershell
+//! cargo build --workspace
+//! cargo test -p xhost --test soak -- --ignored --nocapture long_run
+//! ```
+//!
+//! 每一种在自己的宿主进程里跑，最多同时 4 个。先热身，再跑一段时间，隔一会儿量一次；
+//! 后一半的中位数比前一半多出太多就算失败。只跑几种：环境变量 `SOAK_ONLY` 写名字的一部分，用逗号隔开；
+//! `SOAK_SECONDS` 是热身以后跑几秒，默认 10。
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const JOBS: usize = 4;
+const WARM: Duration = Duration::from_secs(3);
+/// 这一种留下的内容每次大小不同，内存要二十来秒才稳定，所以排在最前面，热身也长。
+const SLOW: &str = "增删到一半被取消";
+const GAP: Duration = Duration::from_millis(200);
+/// 后一半比前一半最多多出这么多。内存是字节。
+const SPARE: Usage = Usage {
+    memory: 1 << 20,
+    handles: 4,
+    threads: 2,
+};
+
+#[derive(Clone, Copy, Default)]
+struct Usage {
+    memory: u64,
+    handles: u64,
+    threads: u64,
+}
+
+#[cfg(windows)]
+fn usage(child: &Child) -> Usage {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Memory {
+        size: u32,
+        faults: u32,
+        sizes: [usize; 9],
+    }
+    #[repr(C)]
+    struct Entry {
+        size: u32,
+        usage: u32,
+        pid: u32,
+        heap: usize,
+        module: u32,
+        threads: u32,
+        parent: u32,
+        priority: i32,
+        flags: u32,
+        file: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(process: *mut c_void, out: *mut Memory, size: u32) -> i32;
+        fn GetProcessHandleCount(process: *mut c_void, out: *mut u32) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, entry: *mut Entry) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, entry: *mut Entry) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    let process = child.as_raw_handle();
+    let mut memory = Memory {
+        size: size_of::<Memory>() as u32,
+        ..Default::default()
+    };
+    let (mut handles, mut threads) = (0, 0);
+    // SAFETY: 句柄来自还没有回收的子进程；结构的大小照实填写。
+    unsafe {
+        assert_ne!(
+            K32GetProcessMemoryInfo(process, &mut memory, memory.size),
+            0
+        );
+        assert_ne!(GetProcessHandleCount(process, &mut handles), 0);
+        let snapshot = CreateToolhelp32Snapshot(2, 0);
+        let mut e: Entry = std::mem::zeroed();
+        e.size = size_of::<Entry>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut e);
+        while more != 0 {
+            if e.pid == child.id() {
+                threads = e.threads;
+            }
+            more = Process32NextW(snapshot, &mut e);
+        }
+        CloseHandle(snapshot);
+    }
+    Usage {
+        memory: memory.sizes[8] as u64,
+        handles: handles.into(),
+        threads: threads.into(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn usage(child: &Child) -> Usage {
+    let dir = PathBuf::from(format!("/proc/{}", child.id()));
+    let status = std::fs::read_to_string(dir.join("status")).unwrap();
+    let field = |name: &str| -> u64 {
+        let line = status.lines().find_map(|l| l.strip_prefix(name)).unwrap();
+        line.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    Usage {
+        memory: field("RssAnon:") << 10,
+        handles: std::fs::read_dir(dir.join("fd")).unwrap().count() as u64,
+        threads: field("Threads:"),
+    }
+}
+
+/// 一个子进程，一行一行地说话。
+struct Host {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    /// 标准错误的最后几行，做不下去时才显示。
+    said: Arc<Mutex<VecDeque<String>>>,
+    last: u64,
+}
+
+impl Host {
+    fn start(cmd: &mut Command) -> Self {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = Arc::new(Mutex::new(VecDeque::new()));
+        let (lines, keep) = (BufReader::new(child.stderr.take().unwrap()), said.clone());
+        std::thread::spawn(move || {
+            for line in lines.lines().map_while(Result::ok) {
+                let mut keep = keep.lock().unwrap();
+                keep.push_back(line);
+                if keep.len() > 10 {
+                    keep.pop_front();
+                }
+            }
+        });
+        Self {
+            said,
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            child,
+            last: 0,
+        }
+    }
+    fn control(args: &[&str], image: &Path) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_xhost"));
+        Self::start(cmd.arg("--control").args(args).arg(image))
+    }
+    fn write(&mut self, line: &str) {
+        writeln!(self.input, "{line}").unwrap();
+        self.input.flush().unwrap();
+    }
+    fn read(&mut self) -> String {
+        let mut line = String::new();
+        assert_ne!(self.output.read_line(&mut line).unwrap(), 0, "宿主提前退出");
+        line
+    }
+    fn send(&mut self, op: &str, mut body: Value) -> u64 {
+        self.last += 1;
+        body["id"] = self.last.into();
+        body["op"] = op.into();
+        self.write(&body.to_string());
+        self.last
+    }
+    fn answer(&mut self, id: u64) -> Result<Value, String> {
+        loop {
+            let m: Value = serde_json::from_str(&self.read()).unwrap();
+            assert_ne!(m["event"], "fault", "断线：{m}");
+            if m["id"] == id {
+                return match m.get("error") {
+                    Some(e) => Err(e.as_str().unwrap().to_owned()),
+                    None => Ok(m["ok"].clone()),
+                };
+            }
+        }
+    }
+    fn call(&mut self, strand: &str, tool: &str, args: Value) -> Value {
+        let id = self.send(
+            "call",
+            json!({"strand": format!("soak.{strand}"), "tool": tool, "args": args}),
+        );
+        self.answer(id).unwrap_or_else(|e| panic!("{tool}：{e}"))
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for line in self.said.lock().unwrap().iter() {
+                eprintln!("  宿主：{line}");
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const BODY: &str = "好";
+
+/// 不断回答的本机 HTTP 服务。
+fn serve(listener: TcpListener) {
+    fn talk(mut s: TcpStream) -> std::io::Result<()> {
+        let body = BODY.repeat(500);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+        loop {
+            while let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                got.drain(..end + 4);
+                s.write_all(head.as_bytes())?;
+                s.write_all(body.as_bytes())?;
+            }
+            match s.read(&mut buf)? {
+                0 => return Ok(()),
+                n => got.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+    for s in listener.incoming().flatten() {
+        std::thread::spawn(|| talk(s));
+    }
+}
+
+/// 做一轮，返回做了几遍。
+type Round = Box<dyn FnMut(&mut Host) -> u64>;
+
+/// 只调用一个工具，结果要和 `want` 一样。
+fn tool(strand: &'static str, name: &'static str, args: Value, want: Value) -> Round {
+    let n = args["n"].as_u64().unwrap();
+    Box::new(move |h| {
+        let got = h.call(strand, name, args.clone());
+        assert!(want.is_null() || got == want, "{name} 得到 {got}");
+        n
+    })
+}
+
+struct Lab {
+    images: PathBuf,
+    files: PathBuf,
+    port: u16,
+}
+
+const NAMES: [&str; 17] = [
+    SLOW,
+    "换文字",
+    "放进列表再拿出来",
+    "盖掉映射的同一个键",
+    "换列表",
+    "循环里的临时值",
+    "常驻工具在等，别的换字段",
+    "编码再解码",
+    "做了又撤",
+    "几件事同时做",
+    "等到时限",
+    "织入再拆出",
+    "宿主换版本",
+    "自己换版本",
+    "发网络请求",
+    "读写文件",
+    "运行小程序",
+];
+
+impl Lab {
+    fn image(&self, strand: &str) -> PathBuf {
+        self.images.join(format!("soak.{strand}.xs"))
+    }
+    fn open(&self, name: &str) -> (Host, Round) {
+        let notes = |round| (Host::control(&[], &self.image("Notes")), round);
+        let simple = |t, n: u64, want| notes(tool("Notes", t, json!({"n": n}), want));
+        match name {
+            "换文字" => simple("lines", 1000, Value::Null),
+            "放进列表再拿出来" => simple("queued", 1000, Value::Null),
+            "盖掉映射的同一个键" => simple("same_key", 1000, Value::Null),
+            "换列表" => simple("lists", 1000, Value::Null),
+            "循环里的临时值" => simple("temps", 100_000, json!(200_000)),
+            "编码再解码" => simple("coded", 200, json!(0)),
+            "做了又撤" => simple("undone", 200, json!(0)),
+            "几件事同时做" => simple("together_all", 100, Value::Null),
+            "等到时限" => simple("late", 20, json!(20)),
+            "常驻工具在等，别的换字段" => {
+                let (mut h, round) = simple("lines", 1000, Value::Null);
+                h.send(
+                    "call",
+                    json!({"strand": "soak.Notes", "tool": "resident", "args": {}}),
+                );
+                (h, round)
+            }
+            SLOW => {
+                let mut ms = 0;
+                notes(Box::new(move |h| {
+                    ms = ms % 7 + 1;
+                    let body = json!({"strand": "soak.Notes", "tool": "churn", "args": {}, "limit_ms": ms});
+                    let id = h.send("call", body);
+                    let e = h.answer(id).unwrap_err();
+                    assert!(e.contains("已经取消"), "{e}");
+                    assert_eq!(h.call("Notes", "broken", json!({})), 0, "内容坏了");
+                    1
+                }))
+            }
+            "织入再拆出" => {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--ignored", "--exact", "--nocapture", "come_and_go"])
+                    .env("SOAK_IMAGE", self.image("Leaf"));
+                let round = |h: &mut Host| {
+                    h.write("5");
+                    while !h.read().trim_end().ends_with("做完") {}
+                    5
+                };
+                (Host::start(&mut cmd), Box::new(round))
+            }
+            "宿主换版本" | "自己换版本" => {
+                let image = self.image("Leaf");
+                let dir = self.images.to_str().unwrap();
+                let h = Host::control(&["--allow-reweave", dir], &image);
+                let by_host = name == "宿主换版本";
+                let mut times = 0;
+                let round = move |h: &mut Host| {
+                    if by_host {
+                        let id = h.send("replace", json!({"images": [image]}));
+                        h.answer(id).unwrap();
+                    } else {
+                        let args = json!({"path": "soak.Leaf.xs"});
+                        assert_eq!(h.call("Leaf", "renew", args), true);
+                    }
+                    times += 1;
+                    assert_eq!(h.call("Leaf", "count", json!({})), times, "keep 没有交接");
+                    1
+                };
+                (h, Box::new(round))
+            }
+            "发网络请求" => {
+                let at = format!("127.0.0.1:{}", self.port);
+                let args = json!({"url": format!("http://{at}"), "n": 5});
+                let h = Host::control(&["--allow-net", &at], &self.image("Web"));
+                let want = json!({"ok": 5 * BODY.len() * 500});
+                let mut fetch = tool("Web", "fetch", args, want);
+                // 每个请求新开一个连接，关掉以后系统还要留着端口一两分钟。做得太快会占满这台电脑的临时端口，
+                // 别的程序也连不上网，所以每秒最多一百个。
+                let round = move |h: &mut Host| {
+                    std::thread::sleep(Duration::from_millis(50));
+                    fetch(h)
+                };
+                (h, Box::new(round))
+            }
+            "读写文件" => {
+                let allow = ["--allow-write", "soak.Files.box"];
+                let allow = format!("{}={}", allow[1], self.files.display());
+                let h = Host::control(&["--allow-write", &allow], &self.image("Files"));
+                (h, tool("Files", "pass", json!({"n": 5}), json!(0)))
+            }
+            "运行小程序" => {
+                let allow = format!("soak.Runs.prog={}", env!("CARGO_BIN_EXE_xhost"));
+                let h = Host::control(&["--allow-program", &allow], &self.image("Runs"));
+                (h, tool("Runs", "pass", json!({"n": 1}), json!(0)))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn run(&self, name: &str, run: Duration) -> Report {
+        let (mut h, mut round) = self.open(name);
+        let start = Instant::now();
+        let warm = if name == SLOW { WARM * 8 } else { WARM };
+        let (mut samples, mut count, mut next) = (Vec::new(), 0, warm);
+        while start.elapsed() < warm + run {
+            let n = round(&mut h);
+            if start.elapsed() >= next {
+                next = start.elapsed() + GAP;
+                samples.push(usage(&h.child));
+            }
+            if !samples.is_empty() {
+                count += n;
+            }
+        }
+        assert!(
+            samples.len() >= 8,
+            "{name} 太慢，只量了 {} 次",
+            samples.len()
+        );
+        let (a, b) = samples.split_at(samples.len() / 2);
+        Report {
+            count,
+            first: middle(a),
+            second: middle(b),
+        }
+    }
+}
+
+struct Report {
+    count: u64,
+    first: Usage,
+    second: Usage,
+}
+
+impl Report {
+    fn grows(&self) -> bool {
+        let over = |f: fn(&Usage) -> u64| f(&self.second) > f(&self.first) + f(&SPARE);
+        over(|u| u.memory) || over(|u| u.handles) || over(|u| u.threads)
+    }
+}
+
+/// 每一项各自的中位数。
+fn middle(samples: &[Usage]) -> Usage {
+    let of = |f: fn(&Usage) -> u64| {
+        let mut all: Vec<_> = samples.iter().map(f).collect();
+        all.sort_unstable();
+        all[all.len() / 2]
+    };
+    Usage {
+        memory: of(|u| u.memory),
+        handles: of(|u| u.handles),
+        threads: of(|u| u.threads),
+    }
+}
+
+/// 编译线镜像。`x` 和宿主放在同一个目录，要先 `cargo build`。
+fn build(port: u16) -> Lab {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("soak");
+    let _ = std::fs::remove_dir_all(&root);
+    let lab = Lab {
+        images: root.join("images"),
+        files: root.join("files"),
+        port,
+    };
+    let source = root.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&lab.files).unwrap();
+    std::fs::write(source.join("soak.x"), include_str!("soak/soak.x")).unwrap();
+    let pack = format!("pack soak @1.0.0\n\nallow net \"127.0.0.1:{port}\"\n");
+    std::fs::write(source.join("x.pack"), pack).unwrap();
+    let x = Path::new(env!("CARGO_BIN_EXE_xhost")).with_file_name(if cfg!(windows) {
+        "x.exe"
+    } else {
+        "x"
+    });
+    let out = Command::new(&x)
+        .arg("build")
+        .arg(&source)
+        .args(["--offline", "--out"])
+        .arg(&lab.images)
+        .output()
+        .unwrap_or_else(|e| panic!("先运行 cargo build --workspace（{}：{e}）", x.display()));
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    lab
+}
+
+#[test]
+#[ignore = "长跑测试，要时手动跑"]
+fn long_run() {
+    let only = std::env::var("SOAK_ONLY").unwrap_or_default();
+    let run = std::env::var("SOAK_SECONDS").map_or(10, |s| s.parse().unwrap());
+    let names: Vec<_> = NAMES
+        .into_iter()
+        .filter(|n| only.split(',').any(|o| n.contains(o)))
+        .collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let lab = build(listener.local_addr().unwrap().port());
+    std::thread::spawn(|| serve(listener));
+
+    let next = AtomicUsize::new(0);
+    let bad = Mutex::new(Vec::new());
+    println!("名字：做了几遍；前一半 → 后一半的内存（KB）、句柄、线程");
+    std::thread::scope(|s| {
+        for _ in 0..JOBS.min(names.len()) {
+            s.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, SeqCst)) {
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        lab.run(name, Duration::from_secs(run))
+                    }));
+                    let Ok(r) = done else {
+                        bad.lock().unwrap().push(format!("{name}：做不下去"));
+                        continue;
+                    };
+                    let (a, b) = (r.first, r.second);
+                    let line = format!(
+                        "{name}：{} 遍；内存 {} → {}，句柄 {} → {}，线程 {} → {}",
+                        r.count,
+                        a.memory >> 10,
+                        b.memory >> 10,
+                        a.handles,
+                        b.handles,
+                        a.threads,
+                        b.threads
+                    );
+                    println!("{} {line}", if r.grows() { "涨" } else { "好" });
+                    if r.grows() {
+                        bad.lock().unwrap().push(line);
+                    }
+                }
+            });
+        }
+    });
+    let bad = bad.into_inner().unwrap();
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}
+
+/// “织入再拆出”用的子进程：读一行数字，织入、拆出这么多遍，写一行“做完”。单独运行时什么也不做。
+#[test]
+#[ignore = "长跑测试自己启动的子进程"]
+fn come_and_go() {
+    let Some(image) = std::env::var_os("SOAK_IMAGE") else {
+        return;
+    };
+    let rt = x_runtime::Runtime::new().unwrap();
+    for line in std::io::stdin().lines() {
+        for _ in 0..line.unwrap().parse().unwrap() {
+            let id = rt.weave(Path::new(&image)).unwrap();
+            rt.settle();
+            rt.unweave(id);
+            drop(rt.take_events());
+        }
+        println!("做完");
+    }
+}

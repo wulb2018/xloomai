@@ -326,6 +326,21 @@ async fn fetch(
     })
     .await
 }
+/// 所有请求共用一个，不留着连接。建一个要把系统的证书全部读一遍，在 Linux 上约 10 毫秒。
+fn http_client() -> Result<&'static reqwest::Client, Failure> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .dns_resolver(Arc::new(Resolver))
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(failure)?;
+    Ok(CLIENT.get_or_init(|| client))
+}
 async fn send(
     mut req: Request,
     mut headers: Vec<(String, header::HeaderValue)>,
@@ -335,13 +350,7 @@ async fn send(
     manifest: &[String],
     policy: &[String],
 ) -> Result<Response, Failure> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .dns_resolver(Arc::new(Resolver))
-        .pool_max_idle_per_host(0)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(failure)?;
+    let client = http_client()?;
     for hop in 0..=5 {
         let mut b = client.request(req.method.clone(), url.clone());
         for (name, value) in &headers {

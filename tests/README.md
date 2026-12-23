@@ -229,6 +229,20 @@ cargo run -p x -- lower 某个文件或目录 --out 输出目录
 cargo test -p tester_a
 ```
 
+### 4.1　长跑测试
+
+同一件事反复做，看宿主占的内存、句柄、线程会不会一直涨：换字段、撤销、取消、限时、织入拆出、换版本、发网络请求（连本机的假服务）、读写文件、运行小程序，共 17 种。平时不跑，改了运行时、降级或者代码生成以后手动跑一次，约一分钟，最多同时开 4 个宿主：
+
+```powershell
+cargo build --workspace
+```
+
+```powershell
+cargo test -p xhost --test soak -- --ignored --nocapture long_run
+```
+
+每一种打印一行，写着前一半和后一半的中位数。后一半多出 1 MB 内存、4 个句柄或者 2 个线程以上，算失败。拿不准是不是还在涨时，跑久一点、只跑那几种：先设环境变量 `SOAK_SECONDS`（跑几秒）和 `SOAK_ONLY`（名字的一部分，用逗号隔开）。程序在 `runtime/host/tests/soak.rs`。
+
 ## 5　记录发现
 
 用例失败，并且你确认用例本身写对了，就在自己的 `FINDINGS.md` 末尾追加一节：

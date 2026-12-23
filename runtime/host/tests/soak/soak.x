@@ -1,0 +1,301 @@
+//! 长跑测试用的线（`tests/soak.rs`）。每个工具做 `n` 遍同一件事，做完什么也不该多占。
+use std.fs
+use std.json
+use std.net
+use std.process
+
+/// 一件东西。
+record Item {
+    name: String
+    tags: List[String]
+}
+
+/// 占地方用的文字。
+fn long(i: I64) -> String {
+    return "第 \{i} 份：0123456789012345678901234567890123456789"
+}
+
+/// 只在内存里做事。
+strand Notes @1 {
+    var line: String = ""
+    var queue: List[String] = []
+    var seen: Map[String, String] = Map.new()
+    var nums: List[I64] = []
+    var items: List[Item] = []
+    var by: Map[I64, Item] = Map.new()
+    var layers: List[String] = []
+    var stay: Bool = false
+
+    /// 换文字。
+    /// n: 几遍
+    tool lines(n: I64) {
+        for i in 0..n {
+            set line = copy(long(i))
+        }
+    }
+
+    /// 放进去再拿出来。
+    /// n: 几遍
+    tool queued(n: I64) {
+        for i in 0..n {
+            queue.push(copy(long(i)))
+            queue.remove(0)
+        }
+    }
+
+    /// 盖掉同一个键。
+    /// n: 几遍
+    tool same_key(n: I64) {
+        for i in 0..n {
+            seen.insert(key: copy("键"), value: copy(long(i)))
+        }
+    }
+
+    /// 换列表。
+    /// n: 几遍
+    tool lists(n: I64) {
+        for i in 0..n {
+            set nums = copy([i, i + 1, i + 2, i + 3])
+        }
+    }
+
+    /// 只造临时的值，不存。
+    /// n: 几遍
+    tool temps(n: I64) -> I64 {
+        var sum = 0
+        for i in 0..n {
+            const parts = long(i).split("：")
+            set sum = sum + parts.len()
+        }
+        return sum
+    }
+
+    /// 编码再解码。
+    /// n: 几遍
+    tool coded(n: I64) -> I64 {
+        var bad = 0
+        for i in 0..n {
+            const text = json.encode(Item { name: long(i), tags: ["甲", "乙"] })
+            const back: Result[Item, json.JsonErr] = json.decode(text)
+            if back.is_err() {
+                set bad = bad + 1
+            }
+        }
+        return bad
+    }
+
+    /// 一直增删，到被取消为止。
+    tool churn() {
+        var i = 0
+        while i >= 0 {
+            const t = long(i)
+            items.push(copy(Item { name: t, tags: [t, t] }))
+            by.insert(key: i % 61, value: copy(Item { name: t, tags: [t] }))
+            if i % 3 == 0 {
+                items.pop()
+                by.remove(i % 7)
+            }
+            if items.len() > 100 {
+                items.clear()
+                by.clear()
+            }
+            set i = i + 1
+        }
+    }
+
+    /// 留下的内容坏了几处。
+    tool broken() -> I64 {
+        var bad = 0
+        for it in items {
+            for t in it.tags {
+                if t != it.name {
+                    set bad = bad + 1
+                }
+            }
+        }
+        for k in by.keys() {
+            const it = by.get(k) else {
+                set bad = bad + 1
+                continue
+            }
+            for t in it.tags {
+                if t != it.name {
+                    set bad = bad + 1
+                }
+            }
+        }
+        return bad
+    }
+
+    /// 加一层，可以撤掉。
+    /// name: 名字
+    act add_layer(name: String) -> I64 {
+        forward {
+            layers.push(copy(name))
+            return layers.len() - 1
+        }
+        backward(index) {
+            layers.remove(index)
+        }
+    }
+
+    /// 做了又撤掉。
+    /// n: 几遍
+    tool undone(n: I64) -> I64 {
+        for i in 0..n {
+            trial {
+                do add_layer(long(i))
+                do add_layer(long(i + 1))
+                require layers.is_empty()
+            } otherwise {
+                set line = copy(long(i))
+            }
+        }
+        return layers.len()
+    }
+
+    /// 几件事同时做。
+    /// n: 几遍
+    tool together_all(n: I64) -> I64 {
+        var sum = 0
+        for i in 0..n {
+            const r = together {
+                a: temps(3)
+                b: long(i)
+                c: temps(4)
+            }
+            set sum = sum + r.a + r.b.len() + r.c
+        }
+        return sum
+    }
+
+    /// 到时限就停的等待。
+    /// n: 几遍
+    tool late(n: I64) -> I64 uses pay {
+        var over = 0
+        for i in 0..n {
+            const r = pay slow(i) within 1ms
+            if r.is_err() {
+                set over = over + 1
+            }
+        }
+        return over
+    }
+
+    fn slow(i: I64) -> String uses pay {
+        const t = long(i)
+        wait 1min
+        return t
+    }
+
+    /// 一直不结束的工具，每 10 毫秒看一眼。
+    tool resident() {
+        set stay = true
+        while stay {
+            wait 10ms
+        }
+    }
+
+    /// 让上面那个结束。
+    tool leave() {
+        set stay = false
+    }
+}
+
+/// 连网络。
+strand Web @1 {
+    need web: net.Http@1
+
+    /// 取回来，返回正文一共几个字节。
+    /// url: 网址
+    /// n: 几遍
+    tool fetch(url: String, n: I64) -> Result[I64, net.NetErr] {
+        var sum = 0
+        for i in 0..n {
+            const res = web.get("\{url}/\{i}")?
+            set sum = sum + res.body.len()
+        }
+        return ok(sum)
+    }
+}
+
+/// 读写文件。
+strand Files @1 {
+    need box: fs.Folder@1
+
+    /// 写了再读，返回没成的次数。
+    /// n: 几遍
+    tool pass(n: I64) -> I64 uses fire {
+        var bad = 0
+        for i in 0..n {
+            const path = "甲\{i % 20}.txt"
+            const wrote = fire box.write(path: path, data: long(i).bytes())
+                compensate none
+            const more = fire box.append(path: path, data: long(i).bytes())
+                compensate none
+            const back = box.read_text(path).unwrap_or("")
+            const all = box.list("")
+            if wrote.is_err() or more.is_err() or all.is_err() or back != "\{long(i)}\{long(i)}" {
+                set bad = bad + 1
+            }
+        }
+        return bad
+    }
+}
+
+/// 运行别的程序。
+strand Runs @1 {
+    need prog: process.Program@1
+
+    /// 运行，返回没成的次数。
+    /// n: 几遍
+    tool pass(n: I64) -> I64 uses fire {
+        var bad = 0
+        for i in 0..n {
+            const out = fire prog.run(process.Call.of(["--version"]))
+                compensate none
+            if not out.is_ok() {
+                set bad = bad + 1
+            }
+        }
+        return bad
+    }
+}
+
+/// 换自己、被换掉、来来去去的线。
+strand Leaf @1 {
+    keep times: I64 = 0
+    keep names: List[String] = []
+    var now: String = ""
+
+    weave {
+        do mark(long(times))
+    }
+
+    /// 写上，拆出时擦掉。
+    /// text: 内容
+    act mark(text: String) {
+        forward {
+            set now = copy(text)
+        }
+        backward {
+            set now = copy("")
+        }
+    }
+
+    /// 记一次。
+    tool count() -> I64 {
+        set times = times + 1
+        set names = copy([long(times)])
+        return times
+    }
+
+    /// 换成镜像里的那一个。
+    /// path: 镜像
+    tool renew(path: String) -> Bool uses reweave {
+        const r = reweave {
+            replace self with path
+        }
+        return r.is_ok()
+    }
+}
