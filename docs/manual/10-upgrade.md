@@ -205,7 +205,7 @@ strand Csv @1 {
 
 完整的例子见 [`spec/examples/formats.x`](../../spec/examples/formats.x)。
 
-> 装插件和 `many` 要等宿主的下一个版本。现在 `x check` 能检查上面的写法，`x build` 会报“未知宿主操作”。
+> 装插件和 `many` 要等宿主的下一个版本。现在 `x check` 能检查上面的写法；运行时装插件一律得到 `denied`，用了 `many` 的线 `x build` 会报“未知宿主操作 many”。
 
 ## 控制别的语言写的程序
 

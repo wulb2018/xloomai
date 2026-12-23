@@ -10,6 +10,7 @@ use x_sema::check::Signature;
 use x_sema::load::FileId;
 use x_sema::ty::{Ty, TypeId};
 use x_sema::typed::{key, Ref};
+use x_sema::waits::Changes;
 use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, Ident, ItemKind, MemberKind, StrSeg, UnOp};
 use x_xir::{Host, KeyRef, MType, Op, Term, Value};
 
@@ -172,12 +173,9 @@ impl Fl<'_, '_, '_, '_> {
         } else {
             self.b.slot(size.max(1), align)
         };
+        let vals = self.args(args, &sig.params, &Changes { waits: true, ..Default::default() });
         for (i, (_, pt)) in sig.params.iter().enumerate() {
-            let v = match crate::expr::arg_for(args, &sig.params, i) {
-                Some(a) => self.expr_to(a, pt),
-                None => self.dummy(pt),
-            };
-            let v = if draft { self.owned(v, pt) } else { v.v };
+            let v = if draft { self.owned(vals[i], pt) } else { vals[i].v };
             let a = self.b.padd(rec, offs[i] as i64);
             self.store_val(a, v, pt);
         }
@@ -225,13 +223,12 @@ impl Fl<'_, '_, '_, '_> {
             let ret = if ri.size() == 0 { self.b.null() } else { self.b.slot(ri.size(), ri.align()) };
             (rec, ret)
         };
+        let vals = self.args(args, &sig.params, &Changes { waits: true, ..Default::default() });
         for (i, (_, pt)) in sig.params.iter().enumerate() {
-            let v = match crate::expr::arg_for(args, &sig.params, i) {
-                Some(a) => self.expr_to(a, pt),
-                None => self.dummy(pt),
-            };
+            // `act` 撤销时还要用参数：测试后来改了自己的变量也不能影响它。
+            let v = if sig.act { self.owned(vals[i], pt) } else { vals[i].v };
             let a = self.b.padd(rec, offs[i] as i64);
-            self.store_val(a, v.v, pt);
+            self.store_val(a, v, pt);
         }
         let (key_s, member) = (give_key.to_string(), name.to_string());
         self.test_wait(|cell| Host::TestServe { target: t, key: key_s, member, handle: h, args: rec, ret, cell });

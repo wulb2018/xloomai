@@ -489,7 +489,7 @@ cmp:
     return v8
 }
 
-// 字符串的字符数（Unicode 标量值）：不是 10xxxxxx 的字节个数。工具参数的 `len` 限制用（agent.md 第 3 节）。
+// 字符串的字符数（Unicode 标量值）：不是 10xxxxxx 的字节个数。工具参数的 `len` 限制（agent.md 第 3 节）和 `s.chars().len()` 用。
 func @x.rt.str_count(ptr, i64) -> (i64) {
 b0(v0: ptr, v1: i64):
     v2 = iconst.i64 0
@@ -569,20 +569,13 @@ last(v19: ptr, v20: i64):
     return v22
 }
 
-// UTF-8 解码成 List[Char]（假定输入是合法的 UTF-8）。
-func @x.rt.str_chars(ptr, ptr, i64) -> (ptr) {
-b0(v0: ptr, v1: ptr, v2: i64):
-    v3 = slot 8, 8
+// 从第 at 个字节起的一个字符，和它后面的位置（假定输入是合法的 UTF-8）。
+func @x.rt.str_next(ptr, i64) -> (i32, i64) {
+b0(v1: ptr, v6: i64):
     v4 = iconst.i64 4
-    v5 = iconst.i64 0
     v101 = iconst.i64 1
     v102 = iconst.i64 2
     v103 = iconst.i64 3
-    jump loop(v5)
-loop(v6: i64):
-    v7 = icmp.slt v6, v2
-    brif v7, body, done
-body:
     v8 = padd v1, v6
     v9 = load.i8 v8, 0
     v10 = uext.i32 v9
@@ -633,13 +626,28 @@ four:
     v45 = bor v44, v40
     jump put(v45, v4)
 put(v46: i32, v47: i64):
-    v48 = call @x.rt.list_push(v0, v3, v4, v4)
-    store v46, v48, 0
     v49 = iadd v6, v47
-    jump loop(v49)
+    return v46, v49
+}
+
+// UTF-8 解码成 List[Char]。
+func @x.rt.str_chars(ptr, ptr, i64) -> (ptr) {
+b0(v0: ptr, v1: ptr, v2: i64):
+    v3 = slot 8, 8
+    v4 = iconst.i64 4
+    v5 = iconst.i64 0
+    jump loop(v5)
+loop(v6: i64):
+    v7 = icmp.slt v6, v2
+    brif v7, body, done
+body:
+    v8, v9 = call @x.rt.str_next(v1, v6)
+    v10 = call @x.rt.list_push(v0, v3, v4, v4)
+    store v8, v10, 0
+    jump loop(v9)
 done:
-    v50 = load.ptr v3, 0
-    return v50
+    v11 = load.ptr v3, 0
+    return v11
 }
 
 data @x.rt.s_index = "列表的下标越界"

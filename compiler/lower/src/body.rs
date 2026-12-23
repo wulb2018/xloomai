@@ -1,9 +1,9 @@
 //! 函数体的降级：局部名字、值与位置、语句、控制流、`match`、`?`。表达式见 expr.rs，效应见 effects.rs。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use x_sema::ty::Ty;
-use x_sema::typed::{key, PatRef};
+use x_sema::ty::{prelude_err, Ty};
+use x_sema::typed::{key, Callee, PatRef};
 use x_syntax::ast::{self, Arm, ArmBody, Block, ConstDecl, Expr, ExprKind, Ident, Pattern, Pos, Stmt, StmtKind, StrSeg, Type};
 use x_xir::{BinaryOp, FloatCC, Host, IntCC, MType, Op, Term, Value};
 
@@ -80,6 +80,9 @@ pub struct Bind {
     pub grow: Option<Value>,
     /// 声明在第几层循环里（rounds.rs）。
     pub level: usize,
+    /// `const` 的内容不和别的名字共用；以后只用一次（moves.rs）。
+    pub unique: bool,
+    pub once: bool,
 }
 
 /// `return` 怎么交出值。
@@ -192,6 +195,12 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub open: Vec<Open>,
     /// 线里的代码：可以访问线的字段。
     pub in_strand: bool,
+    /// 调用方把返回值当作新做的（moves.rs）：交出去的值不能和别的名字共用内存。
+    pub gives: bool,
+    /// 正在求 `return` 的值，这些名字可以直接交出去（moves.rs）。
+    pub moving: HashSet<String>,
+    /// 正在降级的函数体里，只用一次的 `const`（names.rs）。
+    pub once: Option<HashSet<String>>,
 }
 
 impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
@@ -215,6 +224,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             stepping: None,
             open: Vec::new(),
             in_strand,
+            gives: false,
+            moving: HashSet::new(),
+            once: None,
         }
     }
 
@@ -326,7 +338,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
         let level = self.rounds.len();
-        self.scopes.last_mut().expect("至少有一层作用域").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level });
+        self.scopes.last_mut().expect("至少有一层作用域").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false });
     }
 
     /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
@@ -364,6 +376,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.bind(name, l, ty.clone(), false);
         } else {
             self.bind(name, Local::Val(val), ty.clone(), false);
+        }
+        if (v.fresh || v.place) && self.cx.v2 && self.cx.tys.has_mut_heap(ty) {
+            let once = self.once.as_ref().is_some_and(|o| o.contains(name));
+            if let Some(b) = self.scopes.last_mut().and_then(|s| s.last_mut()) {
+                (b.unique, b.once) = (true, once);
+            }
         }
     }
 
@@ -502,7 +520,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         path.push(d.dep.name.clone());
         let Some(inner) = st.inner_durings.get(&path).cloned() else { return };
         let mut names = std::collections::HashSet::new();
-        crate::effects::names_block(&d.body, &mut names);
+        crate::names::names_block(&d.body, &mut names);
         let mut caps = Vec::new();
         for b in self.captures(&names) {
             let i = self.cx.tys.info(&b.ty);
@@ -528,6 +546,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     // ------------------------------------------------------------ 块与语句
 
     pub fn block(&mut self, b: &Block) {
+        let top = self.once.is_none();
+        if top {
+            self.once = Some(crate::names::used_once(b));
+        }
         self.push();
         for (i, s) in b.stmts.iter().enumerate() {
             if !self.b.live() {
@@ -538,6 +560,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.may_grow(s, &b.stmts[i + 1..]);
         }
         self.pop();
+        if top {
+            self.once = None;
+        }
     }
 
     /// 从这里开始，生成的指令来自这一行（xir.md 13.12）。返回原来的位置，做完以后放回去。
@@ -863,6 +888,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if let Some(k) = self.cx.typed.many.get(&x_sema::typed::key(iter)).cloned() {
             return self.for_many(var, iter, &k, body);
         }
+        if let Some(s) = self.chars_of(iter) {
+            return self.for_chars(var, s, body);
+        }
         // 遍历列表：开始时记下表头（遍历中途往列表里加元素不影响这次遍历）。
         let lt = self.ty_of(iter);
         let Ty::List(et) = self.cx.tys.strip(&lt) else {
@@ -871,12 +899,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         };
         let et = (*et).clone();
         let lv = self.expr(iter);
-        // 直接遍历位置里的列表时，它可能在线的内存里，循环的中途也可能变长。
-        let fresh = !lv.place && self.can_fresh(body);
+        // 循环体会改这个列表时（或者等待时别的调用可能改），遍历开始时的那一份。
+        let copy = self.risky(lv, iter, &lt, |me| me.changed_by_block(body));
+        // 直接遍历位置里的列表时，它可能在线的内存里。
+        let fresh = (!lv.place || copy) && self.can_fresh(body);
         let lv = if fresh {
             self.own_names();
             let owner = self.owner();
-            V { v: self.keep_val(owner, lv.v, &lt), ..lv }
+            V { v: self.keep_val(owner, lv.v, &lt), place: false, fresh: lv.fresh }
+        } else if copy {
+            V::fresh(self.settle(lv, &lt))
         } else {
             lv
         };
@@ -1190,19 +1222,90 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ return 与 ?
 
+    /// `s.chars()` 的 `s`。
+    pub fn chars_of<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        match &e.kind {
+            ExprKind::Paren(x) => self.chars_of(x),
+            ExprKind::Call { callee, .. } => match (&callee.kind, self.cx.typed.calls.get(&key(e))) {
+                (ExprKind::Field { base, .. }, Some(Callee::Builtin(n))) if n == "chars" => Some(base),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `for c in s.chars()`：一个一个解出来，不先做成列表。
+    fn for_chars(&mut self, var: &Ident, s: &Expr, body: &Block) {
+        let v = self.expr(s);
+        // 文字的内容不会变，只有 `host.fresh` 以后旧的内存才可能被回收。
+        let fresh = self.can_fresh(body);
+        let v = if fresh {
+            self.own_names();
+            let owner = self.owner();
+            self.keep_val(owner, v.v, &Ty::Str)
+        } else {
+            v.v
+        };
+        let (p, n) = self.str_parts(v);
+        let (tl, ta) = self.counter(&Ty::Str);
+        let (il, ia) = self.counter(&Ty::Int(x_sema::ty::IntK::I64));
+        self.b.store(p, ta, 0);
+        self.b.store(n, ta, 8);
+        let zero = self.b.i64(0);
+        self.b.store(zero, ia, 0);
+        self.enter_round();
+        let exit = self.b.blk("endfor");
+        let from = self.b.blocks.len();
+        let head = self.b.blk("for");
+        let bodyb = self.b.blk("each");
+        self.b.jump(head, &[]);
+        self.b.switch_to(head);
+        let ta = self.local_addr(&tl).expect("有地址");
+        let ia = self.local_addr(&il).expect("有地址");
+        let i = self.b.load(MType::I64, ia, 0);
+        let n = self.b.load(MType::I64, ta, 8);
+        let c = self.b.icmp(IntCC::Slt, i, n);
+        self.b.brif(c, bodyb, &[], exit, &[]);
+        self.b.switch_to(bodyb);
+        self.next_round(fresh);
+        let p = self.b.load(MType::Ptr, ta, 0);
+        let r = self.call_rt("x.rt.str_next", &[p, i], &[MType::I32, MType::I64]);
+        self.b.store(r[1], ia, 0);
+        self.push();
+        self.bind_const(&var.name, &Ty::Char, V::fresh(Val::S(r[0])));
+        self.loops.push((exit, head, self.open.len(), self.trials.len()));
+        self.block(body);
+        self.loops.pop();
+        self.pop();
+        self.b.jump(head, &[]);
+        self.b.switch_to(exit);
+        self.leave_round(from);
+    }
+
     fn return_(&mut self, v: Option<&Expr>, pos: Pos) {
         let rt = self.ret_ty.clone();
         let val = match v {
             Some(e) => {
+                self.moving = self.return_moves(e);
                 let x = self.expr_to(e, &rt);
+                self.moving.clear();
                 if let Some(a) = self.ret_limit.clone() {
                     self.check_written(x.v, &rt, Some(&a), "返回值");
                 }
-                self.settle(x, &rt)
+                self.hand_over(x, &rt)
             }
             None => Val::Z,
         };
         self.emit_return(val, &rt, pos);
+    }
+
+    /// 准备好要交出去的返回值。调用方当作新做的时（moves.rs），和别的名字共用的要复制一份；
+    /// 在循环里面的不用，离开循环时总要复制（[`Fl::carry_out`]）。
+    pub fn hand_over(&mut self, v: V, rt: &Ty) -> Val {
+        if self.gives && !v.fresh && !v.place && self.rounds.is_empty() && self.cx.tys.has_mut_heap(rt) {
+            return self.clone_val(v.v, rt);
+        }
+        self.settle(v, rt)
     }
 
     /// 交出返回值并结束。
@@ -1317,7 +1420,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         let one = self.branch_error();
                         self.b.term_dead(Term::Return(vec![one]));
                     }
-                    _ => self.emit_return(rv, &rt, pos),
+                    _ => {
+                        let rv = self.hand_over(V { v: rv, place: false, fresh: v.fresh || v.place }, &rt);
+                        self.emit_return(rv, &rt, pos)
+                    }
                 }
             }
             TryMode::Report | TryMode::Branch { report: true, .. } => {
@@ -1535,6 +1641,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             _ => None,
         };
+        // 每个分支的结果都是新做的（或者下面 `settle` 复制出来的），整个结果才算新做的。
+        let mut fresh = true;
         for arm in arms {
             let next = self.b.blk("arm");
             self.push();
@@ -1544,6 +1652,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     Some(r) => {
                         let v = self.expr_to(x, r);
                         if self.b.live() {
+                            fresh &= v.fresh || v.place;
                             let val = self.settle(v, r);
                             match (rrepr, val) {
                                 (Some(Repr::Scalar(_)), Val::S(s)) => self.b.jump(end, &[s]),
@@ -1582,8 +1691,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.fail_text("match 没有匹配的分支");
         self.b.switch_to(end);
         match (rrepr, rslot) {
-            (Some(Repr::Scalar(_)), _) => V::fresh(Val::S(end_vals[0])),
-            (Some(Repr::Mem), Some(s)) => V::tmp(Val::M(s)),
+            (Some(Repr::Scalar(_)), _) => V { v: Val::S(end_vals[0]), place: false, fresh },
+            (Some(Repr::Mem), Some(s)) => V { v: Val::M(s), place: false, fresh },
             _ => V::z(),
         }
     }
@@ -1630,7 +1739,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                                         continue;
                                     }
                                 }
-                                if self.cx.tys.variant_index(m, &name).is_some() {
+                                if prelude_err(m) == Some(name.as_str()) || self.cx.tys.variant_index(m, &name).is_some() {
                                     found = Some((k, m.clone()));
                                     break;
                                 }
@@ -1652,6 +1761,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         } else {
                             (addr, st.clone())
                         };
+                        // 预置的错误只有一个值，没有标签。
+                        if prelude_err(&ct) == Some(name.as_str()) {
+                            return;
+                        }
                         let Some(vi) = self.cx.tys.variant_index(&ct, &name) else {
                             self.b.jump(fail, &[]);
                             let d = self.b.blk("dead");

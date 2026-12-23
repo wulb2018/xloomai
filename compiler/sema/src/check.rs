@@ -15,7 +15,7 @@ use crate::habits;
 use crate::load::{FileId, ModId, World};
 use crate::prelude;
 use crate::resolve::{file_uses, suggest, Def, DefKind, ModTable};
-use crate::ty::{union, FloatK, Infer, IntK, Ty, TypeId};
+use crate::ty::{is_prelude_err, prelude_err, union, FloatK, Infer, IntK, Ty, TypeId};
 use crate::typed::{key, Callee, Key, PatRef, Ref, Typed};
 
 mod size;
@@ -2217,11 +2217,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
-    /// 记下修改线的字段的地方，供 waits.rs 找出经由调用修改字段的 together 项（X0430）。
+    /// 记下修改线的字段、局部的 `var` 的地方，供 waits.rs 找出经由调用修改字段的 together 项（X0430）和 `Changes`。
     fn note_write(&mut self, root: &Root, e: &Expr) {
-        if matches!(root, Root::Member { mutable: true, .. }) {
-            self.typed.field_writes.insert(key(e));
-        }
+        match root {
+            Root::Member { mutable: true, .. } => self.typed.field_writes.insert(key(e)),
+            Root::Local { mutable: true, .. } => self.typed.local_writes.insert(key(e)),
+            _ => false,
+        };
     }
 
     fn outer_change(&mut self, root: &Root, pos: Pos) {
@@ -4155,7 +4157,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                         let (a2, e2) = (self.zonk(&at), self.zonk(&e));
                         self.report(
                             diag("X0320", a.pos, format!("这里的错误类型应该是 {e2}，写的是 {a2}"))
-                                .hint(format!("在返回类型的错误部分加上 {a2}：`Result[..., {e2} | {a2}]`")),
+                                .hint(format!("在返回类型的错误部分加上 {a2}：`Result[..., {}]`", union(vec![e2.clone(), a2.clone()]))),
                         );
                     }
                 }
@@ -4284,15 +4286,15 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Opt(x) => Some(vec![("some".into(), vec![*x]), ("none".into(), vec![])]),
             Ty::Res(x, e) => Some(vec![("ok".into(), vec![*x]), ("err".into(), vec![*e])]),
             Ty::Union(ms) => {
-                let mut out = Vec::new();
-                for m in &ms {
-                    if !matches!(m, Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Choice)) {
-                        return None;
-                    }
-                    out.extend(self.ctors(m)?);
+                let (all, open) = self.union_ctors(&ms);
+                let mut out: Vec<(String, Vec<Ty>)> = all.into_iter().map(|b| (b.key, b.data)).collect();
+                if open {
+                    // 字符串、记录这些没有分支的成员：只有 `_` 或者新名字接得住。
+                    out.push(("_".into(), vec![]));
                 }
                 Some(out)
             }
+            t if prelude_err(&t).is_some() => Some(vec![(prelude_err(&t)?.to_string(), vec![])]),
             Ty::Adt(id, args) if self.adt_kind(&id) == Some(DefKind::Choice) => Some(
                 self.variants(&id, &args)?
                     .into_iter()
@@ -4301,6 +4303,42 @@ impl<'c, 'w> Fx<'c, 'w> {
             ),
             _ => None,
         }
+    }
+
+    /// 并列的几个错误类型的全部分支，和有没有不是选择的成员。
+    fn union_ctors(&mut self, ms: &[Ty]) -> (Vec<UnionCtor>, bool) {
+        let mut out: Vec<UnionCtor> = Vec::new();
+        let mut open = false;
+        for m in ms {
+            let choice = match m {
+                Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Choice) => Some(id.clone()),
+                _ => None,
+            };
+            if choice.is_none() && prelude_err(m).is_none() {
+                open = true;
+                continue;
+            }
+            // 别的模块的类型写成 `net.NetErr`。
+            let shown = match &choice {
+                Some(id) if !self.cx.w.modules[id.m].files.contains(&self.f) => {
+                    let name = &self.cx.w.modules[id.m].name;
+                    format!("{}.{}", name.rsplit('.').next().unwrap_or(name), id.name)
+                }
+                Some(id) => id.name.clone(),
+                None => String::new(),
+            };
+            for (name, data) in self.ctors(m).unwrap_or_default() {
+                out.push(UnionCtor { of: choice.clone(), key: name.clone(), full: format!("{shown}.{name}"), name, data });
+            }
+        }
+        // 几个选择有同名的分支时，名字前面带上类型才分得清。
+        let twice: Vec<bool> = out.iter().map(|b| out.iter().filter(|c| c.name == b.name).count() > 1).collect();
+        for (b, twice) in out.iter_mut().zip(twice) {
+            if twice {
+                b.key = b.full.clone();
+            }
+        }
+        (out, open)
     }
 
     fn match_(&mut self, scrutinee: &'w Expr, arms: &'w [Arm], exp: Option<&Ty>, stmt: bool, pos: Pos) -> Ty {
@@ -4398,7 +4436,18 @@ impl<'c, 'w> Fx<'c, 'w> {
                         _ => None,
                     }
                 };
-                let bind = qual.is_empty() && args.is_none() && !self.ctors(&tz).is_some_and(|cs| cs.iter().any(|(n, _)| *n == last.name));
+                // 名字对得上的分支：几个错误类型并列时，可能不止一个选择有它。
+                let same: Vec<UnionCtor> = match &tz {
+                    Ty::Union(ms) => self.union_ctors(ms).0.into_iter().filter(|b| b.name == last.name && (qid.is_none() || b.of == qid)).collect(),
+                    _ => Vec::new(),
+                };
+                let cs = self.ctors(&tz);
+                let found = match &tz {
+                    Ty::Union(_) => same.first().map(|b| (b.key.clone(), b.data.clone())),
+                    _ => cs.as_ref().and_then(|cs| cs.iter().find(|(n, _)| *n == last.name).cloned()),
+                };
+                let alone = qual.is_empty() && args.is_none();
+                let bind = alone && found.is_none() && !is_prelude_err(&last.name);
                 self.typed.pats.insert(key(p), if bind { PatRef::Bind } else { PatRef::Ctor { qual: qid, name: last.name.clone() } });
                 if !qual.is_empty() {
                     let gn = self.gen_names();
@@ -4419,8 +4468,10 @@ impl<'c, 'w> Fx<'c, 'w> {
                         }
                     }
                 }
-                let cs = self.ctors(&tz);
-                let found = cs.as_ref().and_then(|cs| cs.iter().find(|(n, _)| *n == last.name).cloned());
+                if qual.is_empty() && same.len() > 1 {
+                    let names: Vec<String> = same.iter().map(|b| format!("`{}`", b.full)).collect();
+                    self.report(diag("X0311", last.pos, format!("几种错误都有分支 `{}`，分不清是哪一个", last.name)).hint(format!("写成 {}", names.join(" 或者 "))));
+                }
                 match (found, args) {
                     (Some((n, payload)), Some(sub)) => {
                         if sub.len() != payload.len() {
@@ -4449,7 +4500,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     }
                     (None, Some(sub)) => {
                         if tz != Ty::Unknown {
-                            let names: Vec<String> = cs.unwrap_or_default().into_iter().map(|(n, _)| n).collect();
+                            let names: Vec<String> = cs.unwrap_or_default().into_iter().map(|(n, _)| n).filter(|n| n != "_").collect();
                             let mut dg = diag("X0311", last.pos, format!("{tz} 没有叫 `{}` 的分支", last.name));
                             if let Some(h) = suggest(&last.name, &names) {
                                 dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(last, &h));
@@ -4464,7 +4515,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                         Pat::Wild
                     }
                     (None, None) => {
-                        if !qual.is_empty() {
+                        if !bind {
                             if tz != Ty::Unknown {
                                 self.report(diag("X0311", last.pos, format!("{tz} 没有叫 `{}` 的分支", last.name)));
                             }
@@ -4477,6 +4528,18 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
         }
     }
+}
+
+/// 并列的错误类型里的一个分支。
+struct UnionCtor {
+    /// 属于哪个选择；预置的错误是 `None`。
+    of: Option<TypeId>,
+    name: String,
+    /// 带类型的写法：`net.NetErr.closed`。
+    full: String,
+    /// 在这个并集里认它用的名字：没有重名时就是 `name`。
+    key: String,
+    data: Vec<Ty>,
 }
 
 type Member_ = ast::Member;
@@ -4611,6 +4674,38 @@ mod tests {
         assert_eq!(qty(&"9".repeat(60), "tok"), None);
         assert_eq!(qty(&format!("1.{}", "3".repeat(60)), "h"), Some(4_800_000_000_000 - 1));
         assert_eq!(codes("too_long", "fn f() -> Bool {\n    const a = 9999999h\n    return a > 1s\n}\n"), ["X0321"]);
+    }
+
+    /// 几种错误并列时的 `match`（types.md 6.4）。
+    #[test]
+    fn errors_side_by_side() {
+        let f = |errs: &str, arms: &str| {
+            format!(
+                "choice A {{\n    low\n    high(n: I64)\n}}\n\nchoice B {{\n    red\n    low(why: String)\n}}\n\n\
+                 fn f(r: Result[I64, {errs}]) -> I64 {{\n    return match r {{\n        ok(n) => n\n{}    }}\n}}\n",
+                arms.split(';').map(|a| format!("        err({}) => 0\n", a.trim())).collect::<String>()
+            )
+        };
+        for (errs, arms) in [
+            ("A | OverBudget", "low; high(_); OverBudget"),
+            ("A | OverBudget | RangeErr", "RangeErr; low; OverBudget; high(_)"),
+            ("OverBudget", "OverBudget"),
+            ("A | B", "A.low; high(_); red; B.low(_)"),
+            ("A | B", "red; _"),
+            ("A | String", "low; _"),
+        ] {
+            assert_eq!(codes("errors_good", &f(errs, arms)), [] as [&str; 0], "{errs}: {arms}");
+        }
+        for (errs, arms, want) in [
+            ("A | OverBudget", "low; high(_)", "X0310"),
+            ("A | B", "A.low; high(_); red", "X0310"),
+            ("A | B", "low; _", "X0311"),
+            ("A | String", "low; high(_)", "X0310"),
+            ("A | B", "OverBudget; _", "X0311"),
+            ("A", "RangeErr; _", "X0311"),
+        ] {
+            assert_eq!(codes("errors_bad", &f(errs, arms)), [want], "{errs}: {arms}");
+        }
     }
 
     /// 写错的限制（types.md 1.3）。

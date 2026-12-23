@@ -9,7 +9,7 @@
 - 404、500 不是 `err`，要看 `r.status` 或 `r.is_ok()`。`err` 只表示没有拿到回答。
 - 默认超时 30 秒（`net.default_timeout`）。**调用大模型要加长**：`var req = ...`，然后 `set req.timeout = 5min`。
 - **key 不要写在代码里**，也不要让用户把 key 传给工具。在 `x.pack` 写 `allow key "名字"`，请求上用 `with_key` 或 `with_bearer`，由宿主在发送时填上，程序看不到内容。
-- `http` 要收完整个回答才返回，最大 16 MiB。想边收边显示用 `net.Live`，对方会主动推消息过来用 `net.Socket`（第 4 节，宿主还没做好，先不要用），权限和 key 的写法一样。
+- `http` 要收完整个回答才返回，最大 16 MiB。想边收边显示用 `net.Live`，对方会主动推消息过来用 `net.Socket`（第 4 节），权限和 key 的写法一样。
 
 `x.pack` 里和网络有关的行：
 
@@ -368,8 +368,6 @@ test "OpenAI 兼容的格式" {
 
 ## 4　边收边显示
 
-**`net.Live`、`net.Socket` 的宿主部分还没有做好，先不要用**：检查和测试都能过，真正运行时线会一直等不到它们。现在写应用用第 3 节的 `net.Http`。
-
 回答要等十几秒时，让字一段一段出来：用 `net.Live` 代替 `net.Http`，收到的一块块交给 `net.EventReader` 拆成事件，边收边存进字段，界面隔一会儿来取一次。
 
 - `live.open(req)?` 发 GET，`fire live.open_send(req)?` 发 POST，收到状态码和头部就返回 `net.Opened`（`id: net.LiveId`、`status`、`headers`，`is_ok()`、`header(name)`）。
@@ -697,7 +695,7 @@ test "服务报错时说出原因" {
 
 别的服务一行一个 JSON、不是 SSE 时（回答里没有 `data:`），把收到的 `Bytes` 放进列表，收完再 `text.decode_lossy(Bytes.join(parts))`。
 
-**WebSocket** 用 `need feed: net.Socket@1`：`const id = fire feed.connect(net.Request.get("wss://..."))?` 换行 `compensate none`，得到 `net.SocketId`，然后循环 `feed.next(id)?`。`none` 是对方关了，`some(net.Message.text(body))`、`some(net.Message.bytes(body))` 是一条消息；发消息写 `fire feed.send(id: id, message: net.Message.text(body: s))?` 换行 `compensate none`。`next` 会一直等，所以放在一个单独的工具里，用 `--keep-tool` 让它常驻。没有现成的假线，测试里自己写一根 `give` 它的。
+**WebSocket** 用 `need feed: net.Socket@1`：`const id = fire feed.connect(net.Request.get("wss://..."))?` 换行 `compensate none`，得到 `net.SocketId`，然后循环 `feed.next(id)?`。`none` 是对方关了，`some(net.Message.text(body))`、`some(net.Message.bytes(body))` 是一条消息；发消息写 `fire feed.send(id: id, message: net.Message.text(body: s))?` 换行 `compensate none`。`next` 会一直等，所以放在一个单独的工具里，用 `--keep-tool` 让它常驻。只想等几秒时，写 `fn next_paid(id: net.SocketId) -> Result[Option[net.Message], net.NetErr] uses pay`，里面 `return feed.next(id)`，再用 `pay next_paid(id) within 5s`，没有等到是 `err(OverBudget)`，连接还在。没有现成的假线，测试里自己写一根 `give` 它的。
 
 ## 5　让模型按格式回答
 

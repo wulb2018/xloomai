@@ -5,154 +5,15 @@ use std::collections::HashSet;
 
 use x_sema::check::Signature;
 use x_sema::ty::Ty;
-use x_syntax::ast::{Arg, ArmBody, Block, Expr, ExprKind, Ident, Pattern, Pos, StmtKind, StrSeg};
+use x_sema::waits::Changes;
+use x_syntax::ast::{Arg, Expr, ExprKind, Ident, Pos};
 use x_xir::{BinaryOp, ConvertOp, FuncKind, Host, IntCC, KeyRef, MType, Op, StepSpec, StepUse, Term, Value};
 
 use crate::body::{Bind, Fl, Local, Own, TryMode, Val, V};
 use crate::cx::Job;
 use crate::expr::arg_for;
 use crate::layout::{Repr, Shape};
-
-// ---------------------------------------------------------------- 用到的名字
-
-/// 表达式里出现的名字（不区分遮蔽，宁多勿少）。
-pub fn names_expr(e: &Expr, out: &mut HashSet<String>) {
-    match &e.kind {
-        ExprKind::Name(n) => {
-            out.insert(n.clone());
-        }
-        ExprKind::Str(segs) => {
-            for s in segs {
-                if let StrSeg::Interp(x) = s {
-                    names_expr(x, out);
-                }
-            }
-        }
-        ExprKind::Paren(x) | ExprKind::Do(x) | ExprKind::Reweave(x) | ExprKind::Unary { operand: x, .. } => names_expr(x, out),
-        ExprKind::List(xs) => xs.iter().for_each(|x| names_expr(x, out)),
-        ExprKind::Replace(deps) => deps.iter().for_each(|(_, x)| names_expr(x, out)),
-        ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| names_expr(x, out)),
-        ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, x)| names_expr(x, out)),
-        ExprKind::Lambda { body, .. } => names_expr(body, out),
-        ExprKind::Match { scrutinee, arms } => {
-            names_expr(scrutinee, out);
-            for a in arms {
-                names_pat(&a.pat, out);
-                match &a.body {
-                    ArmBody::Expr(x) => names_expr(x, out),
-                    ArmBody::Block(b) => names_block(b, out),
-                }
-            }
-        }
-        ExprKind::Field { base, .. } => names_expr(base, out),
-        ExprKind::Call { callee, args } => {
-            names_expr(callee, out);
-            args.iter().for_each(|a| names_expr(&a.value, out));
-        }
-        ExprKind::Index { base, args } => {
-            names_expr(base, out);
-            args.iter().for_each(|x| names_expr(x, out));
-        }
-        ExprKind::Try { inner, context } => {
-            names_expr(inner, out);
-            if let Some(c) = context {
-                names_expr(c, out);
-            }
-        }
-        ExprKind::Binary { lhs, rhs, .. } => {
-            names_expr(lhs, out);
-            names_expr(rhs, out);
-        }
-        ExprKind::WaitField { field, old, within } => {
-            names_expr(field, out);
-            names_expr(old, out);
-            within.iter().for_each(|x| names_expr(x, out));
-        }
-        ExprKind::Pay { call, within } => {
-            names_expr(call, out);
-            within.iter().for_each(|x| names_expr(x, out));
-        }
-        ExprKind::Fire { action, compensate } => {
-            names_expr(action, out);
-            compensate.iter().for_each(|x| names_expr(x, out));
-        }
-        ExprKind::Together(items) => items.iter().for_each(|(_, x)| names_expr(x, out)),
-        ExprKind::TogetherFor { iter, limit, body, .. } => {
-            names_expr(iter, out);
-            if let Some(l) = limit {
-                names_expr(l, out);
-            }
-            names_expr(body, out);
-        }
-        _ => {}
-    }
-}
-
-fn names_pat(p: &Pattern, out: &mut HashSet<String>) {
-    match p {
-        Pattern::Lit(e) => names_expr(e, out),
-        Pattern::Name { args: Some(xs), .. } => xs.iter().for_each(|x| names_pat(x, out)),
-        _ => {}
-    }
-}
-
-pub fn names_block(b: &Block, out: &mut HashSet<String>) {
-    for s in &b.stmts {
-        match &s.kind {
-            StmtKind::Const(c) => {
-                names_expr(&c.value, out);
-                if let Some(e) = &c.else_ {
-                    names_block(&e.body, out);
-                }
-            }
-            StmtKind::Var { value, .. } => names_expr(value, out),
-            StmtKind::Set { place, value } | StmtKind::RevAssign { place, value } => {
-                names_expr(place, out);
-                names_expr(value, out);
-            }
-            StmtKind::If { arms, else_ } => {
-                for (c, b) in arms {
-                    names_expr(c, out);
-                    names_block(b, out);
-                }
-                if let Some(b) = else_ {
-                    names_block(b, out);
-                }
-            }
-            StmtKind::For { iter, body, .. } => {
-                names_expr(iter, out);
-                names_block(body, out);
-            }
-            StmtKind::While { cond, body } => {
-                names_expr(cond, out);
-                names_block(body, out);
-            }
-            StmtKind::Trial { body, otherwise } => {
-                names_block(body, out);
-                if let Some(o) = otherwise {
-                    names_block(o, out);
-                }
-            }
-            StmtKind::Hold(b) => names_block(b, out),
-            StmtKind::Return(Some(e)) | StmtKind::Require(e) | StmtKind::Expect(e) | StmtKind::Wait(e) => names_expr(e, out),
-            StmtKind::Fire { action, compensate, .. } => {
-                names_expr(action, out);
-                if let Some(c) = compensate {
-                    names_expr(c, out);
-                }
-            }
-            StmtKind::Draft(b) | StmtKind::Apply { body: b, .. } => names_block(b, out),
-            StmtKind::During(d) => names_block(&d.body, out),
-            StmtKind::Expr { expr, undo } => {
-                names_expr(expr, out);
-                if let Some(u) = undo {
-                    names_expr(u, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
+use crate::names::names_expr;
 
 /// 闭包的环境：开头是几个 `ptr` 字段（第一个是主人），然后是捕获的名字。
 pub struct EnvLayout {
@@ -273,6 +134,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         match self.try_ {
             TryMode::Return => {
+                let v = self.hand_over(V::tmp(v), &ct);
                 self.emit_return(v, &ct, pos);
             }
             TryMode::Branch { slot, .. } => {
@@ -428,6 +290,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let Ty::List(et) = self.cx.tys.strip(&lt) else { return self.dummy(ty) };
         let et = (*et).clone();
         let src = self.expr(iter);
+        let src = self.steady(src, iter, &lt, |me| {
+            let mut c = me.changed_by(limit.into_iter().chain([body]));
+            c.waits = true;
+            c
+        });
         let Val::S(hdr) = src.v else { return self.dummy(ty) };
         let n = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
         let owner = self.owner();
@@ -722,8 +589,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let v = V { v: self.settle(v, pt), place: false, fresh: v.fresh };
             vals.push(v);
         }
+        let new = self.cx.gives_new(&fwd);
         let (name, step) = self.want_callee(fwd);
-        let r = self.call_local(&name, &sig, &[], &vals, step);
+        let r = self.call_local(&name, &sig, &[], &vals, step, new);
         // 逆操作的环境：forward 的参数和结果，各复制一份。
         let thunk = self.act_undo_thunk(bwd, &sig);
         let mut tys: Vec<Ty> = sig.params.iter().map(|(_, t)| t.clone()).collect();
@@ -794,7 +662,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 调用 `local` 函数：参数已经求好值。
     /// `step`：被调用的是 `step local` 函数（`want_callee` 的结果），按状态机的方式调用。
-    pub fn call_local(&mut self, name: &str, sig: &Signature, recv: &[Value], vals: &[V], step: bool) -> V {
+    pub fn call_local(&mut self, name: &str, sig: &Signature, recv: &[Value], vals: &[V], step: bool, new: bool) -> V {
         let abi = self.abi(sig);
         let ret_heap = self.cx.tys.has_mut_heap(&sig.ret);
         let mut args = Vec::new();
@@ -816,18 +684,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             (None, Some(&x)) => Val::S(x),
             _ => Val::Z,
         };
-        V::tmp(r)
+        V { v: r, place: false, fresh: new }
     }
 
     // ------------------------------------------------------------ 依赖接口
-
-    fn arg_value(&mut self, args: &[Arg], sig: &Signature, i: usize) -> V {
-        let t = &sig.params[i].1;
-        match arg_for(args, &sig.params, i) {
-            Some(a) => self.expr_to(a, t),
-            None => self.dummy(t),
-        }
-    }
 
     /// 经宿主调用依赖接口的成员：`fn` 用 `host.call`，`act` 用 `host.act`（宿主登记 backward）。
     /// `one`：`many` 的依赖里的哪一根，是循环变量的名字；这时用 `host.many_call`。
@@ -838,13 +698,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let ri = self.cx.tys.info(&sig.ret);
         let act = sig.act;
         // act 的参数记录和返回槽要一直有效到撤销完或者作废。先求好全部参数：里面可能也有 act。
-        let mut early = Vec::new();
-        if act {
-            for (i, (_, pt)) in sig.params.iter().enumerate() {
-                let v = self.arg_value(args, &sig, i);
-                early.push(V { v: self.settle(v, pt), place: false, fresh: v.fresh });
-            }
-        }
+        // 对方直接读我们的内存，这期间别的调用可能改字段。
+        let vals = self.args(args, &sig.params, &Changes { waits: true, ..Default::default() });
         let (rec, ret, o) = if act {
             let o = self.undo_owner();
             let rec = self.b.alloc(o, size.max(1), align);
@@ -856,10 +711,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             (rec, ret, None)
         };
         for (i, (_, pt)) in sig.params.iter().enumerate() {
-            let v = match early.get(i) {
-                Some(v) => *v,
-                None => self.arg_value(args, &sig, i),
-            };
+            let v = vals[i];
             let a = self.b.padd(rec, offs[i] as i64);
             match o {
                 Some(o) if self.cx.tys.has_heap(pt) => {
