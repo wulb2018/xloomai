@@ -299,3 +299,164 @@ strand Leaf @1 {
         return r.is_ok()
     }
 }
+
+/// 一直连着，边收边读。
+strand Talk @1 {
+    need live: net.Live@1
+    need feed: net.Socket@1
+
+    /// 收几件事就算一件，返回一共几件。有的收到完，有的提前关，有的不关就走。
+    /// url: 网址
+    /// n: 开几个连接
+    tool listen(url: String, n: I64) -> Result[I64, net.NetErr] {
+        var got = 0
+        for i in 0..n {
+            const s = live.open(net.Request.get(url))?
+            var reader = net.EventReader.new()
+            while true {
+                match live.next(s.id)? {
+                    none => {
+                        break
+                    }
+                    some(part) => {
+                        set got = got + reader.feed(part).len()
+                    }
+                }
+                if i % 3 == 1 {
+                    live.close(s.id)
+                    break
+                }
+                if i % 3 == 2 {
+                    break
+                }
+            }
+        }
+        return ok(got)
+    }
+
+    /// 发一条等一条，返回没有原样收回来的条数。
+    /// url: 网址
+    /// n: 开几个连接
+    tool chat(url: String, n: I64) -> Result[I64, net.NetErr] uses fire {
+        var bad = 0
+        for i in 0..n {
+            const id = fire feed.connect(net.Request.get(url))?
+                compensate none
+            for k in 0..10 {
+                const said = long(k)
+                fire feed.send(id: id, message: net.Message.text(body: said))?
+                    compensate none
+                const same = match feed.next(id)? {
+                    some(net.Message.text(body)) => body == said
+                    _ => false
+                }
+                if not same {
+                    set bad = bad + 1
+                }
+            }
+            if i % 2 == 0 {
+                feed.close(id)
+            }
+        }
+        return ok(bad)
+    }
+}
+
+/// 几个插件都给的接口。
+pub interface Part @1 {
+    /// 名字。
+    /// n: 第几次问
+    fn name(n: I64) -> String
+}
+
+/// 装插件的应用。
+strand App @1 {
+    need parts: Part@1 many
+
+    /// 装上。
+    /// path: 镜像
+    tool install(path: String) -> Bool uses reweave {
+        const r = reweave {
+            insert path
+        }
+        return r.is_ok()
+    }
+
+    /// 换成新版本。
+    /// name: 全名
+    /// path: 镜像
+    tool renew(name: String, path: String) -> Bool uses reweave {
+        const r = reweave {
+            retire name
+            insert path
+        }
+        return r.is_ok()
+    }
+
+    /// 拆掉。
+    /// name: 全名
+    tool remove(name: String) -> Bool uses reweave {
+        const r = reweave {
+            retire name
+        }
+        return r.is_ok()
+    }
+
+    /// 挨个问，返回问到几次。
+    /// n: 几遍
+    tool ask(n: I64) -> I64 {
+        var got = 0
+        for i in 0..n {
+            for p in parts {
+                if p.name(i).len() > 0 {
+                    set got = got + 1
+                }
+            }
+        }
+        return got
+    }
+
+    /// 不停地问，不会返回。
+    tool resident() -> Unit {
+        var i = 0
+        while true {
+            var last = ""
+            for p in parts {
+                set last = p.name(i)
+            }
+            wait 1ms
+            set i = i + last.len()
+        }
+    }
+}
+
+/// 一个插件，回答写死的话。
+strand PlugA @1 {
+    /// 几种里的一种。
+    give part: Part@1 many
+
+    keep asked: I64 = 0
+
+    weave {
+        provide part = self
+    }
+
+    fn name(n: I64) -> String {
+        set asked = asked + 1
+        return "甲"
+    }
+}
+
+/// 一个插件，回答现拼的话。
+strand PlugB @1 {
+    /// 几种里的一种。
+    give part: Part@1 many
+
+    weave {
+        provide part = self
+    }
+
+    fn name(n: I64) -> String {
+        return "乙\{n}"
+    }
+}
