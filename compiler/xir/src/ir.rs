@@ -919,6 +919,16 @@ pub enum Host {
     OwnerCall,
     OwnerNew,
     OwnerFree { owner: Value },
+    /// 循环每一轮的临时主人（7.1，v0.2）：进入以后，它就是这次激活的临时主人，直到离开。
+    OwnerEnter,
+    OwnerNext { owner: Value },
+    OwnerLeave { owner: Value },
+    /// `ptr` 开头的 `len` 字节要活得和 `owner` 一样久：属于比它晚进入的主人时另存一份，返回能用的地址。
+    OwnerKeep { owner: Value, ptr: Value, len: Value },
+    /// 新建一个主人，交给撤销账本：登记它以后的逆操作都执行完或者作废时释放。
+    OwnerUndo,
+    /// 从这里起，这次激活重新算作刚开始（concurrency.md 第 8 节）。
+    Fresh,
     Alloc { owner: Value, size: Value, align: Value },
     Free { owner: Value, ptr: Value },
     Log { text: Value, len: Value },
@@ -977,6 +987,12 @@ impl Host {
             Host::OwnerCall => "host.owner_call",
             Host::OwnerNew => "host.owner_new",
             Host::OwnerFree { .. } => "host.owner_free",
+            Host::OwnerEnter => "host.owner_enter",
+            Host::OwnerNext { .. } => "host.owner_next",
+            Host::OwnerLeave { .. } => "host.owner_leave",
+            Host::OwnerKeep { .. } => "host.owner_keep",
+            Host::OwnerUndo => "host.owner_undo",
+            Host::Fresh => "host.fresh",
             Host::Alloc { .. } => "host.alloc",
             Host::Free { .. } => "host.free",
             Host::Log { .. } => "host.log",
@@ -1073,8 +1089,10 @@ impl Host {
     pub fn operands(&self) -> Vec<(Value, MType)> {
         use MType::*;
         match self {
-            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono => vec![],
-            Host::OwnerFree { owner } => vec![(*owner, Ptr)],
+            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::OwnerEnter | Host::OwnerUndo | Host::Fresh => vec![],
+            Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono => vec![],
+            Host::OwnerFree { owner } | Host::OwnerNext { owner } | Host::OwnerLeave { owner } => vec![(*owner, Ptr)],
+            Host::OwnerKeep { owner, ptr, len } => vec![(*owner, Ptr), (*ptr, Ptr), (*len, I64)],
             Host::Alloc { owner, size, align } => vec![(*owner, Ptr), (*size, I64), (*align, I64)],
             Host::Free { owner, ptr } => vec![(*owner, Ptr), (*ptr, Ptr)],
             Host::Log { text, len } | Host::Report { text, len } => vec![(*text, Ptr), (*len, I64)],
@@ -1117,6 +1135,7 @@ impl Host {
         use MType::*;
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Alloc { .. } => &[Ptr],
+            Host::OwnerEnter | Host::OwnerKeep { .. } | Host::OwnerUndo => &[Ptr],
             Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } | Host::FieldWait { .. } => &[I32],
             Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } => &[I32],
             Host::TestDraft { .. } | Host::TestApprove { .. } => &[I32],
@@ -1153,8 +1172,10 @@ impl Host {
     /// 值参数，可以改写（降级把状态机里跨越等待的值换成从帧里读出的值时用）。
     pub fn operands_mut(&mut self) -> Vec<&mut Value> {
         match self {
-            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono => vec![],
-            Host::OwnerFree { owner } => vec![owner],
+            Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::OwnerEnter | Host::OwnerUndo | Host::Fresh => vec![],
+            Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono => vec![],
+            Host::OwnerFree { owner } | Host::OwnerNext { owner } | Host::OwnerLeave { owner } => vec![owner],
+            Host::OwnerKeep { owner, ptr, len } => vec![owner, ptr, len],
             Host::Alloc { owner, size, align } => vec![owner, size, align],
             Host::Free { owner, ptr } => vec![owner, ptr],
             Host::Log { text, len } | Host::Report { text, len } => vec![text, len],

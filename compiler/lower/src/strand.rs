@@ -288,10 +288,21 @@ fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool
         if let Some(&r) = rs.first() {
             fl.b.store(r, ret, 0);
         }
+        own_result(&mut fl, ret, &sig.ret);
     }
     let z = fl.b.i32(0);
     fl.b.ret(&[z]);
     add(fl);
+}
+
+/// 交给宿主的结果不能指着线的内存：入口返回以后，那里的旧值随时会放掉（backward 还要用这个结果）。
+fn own_result(fl: &mut Fl, ret: Value, t: &Ty) {
+    if fl.cx.v2 && fl.cx.tys.has_heap(t) {
+        let v = fl.load_val(ret, t);
+        let o = fl.owner();
+        let v = fl.keep_val(o, v, t);
+        fl.store_val(ret, v, t);
+    }
 }
 
 /// v0.2 的状态机收尾：写好入口块的分派，安排跨越等待的值（step.rs），记下帧，加进单元。
@@ -357,6 +368,7 @@ fn lower_local_step(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<Str
     }
     bind_params(&mut fl, &sig.params, &ps[i..]);
     check_params(&mut fl, sig, w);
+    fl.top = Some(fl.scopes.len() + 1);
     fl.block(body);
     finish_body(&mut fl, body.pos);
     finish_step(fl, entry, start, k, header, 4, StepUse::Local);
@@ -392,6 +404,7 @@ fn backward_params(cx: &mut Cx, sig: &Signature) -> Vec<MType> {
 /// 从参数记录取出参数，调用成员的 `step local` 版本，结果写进返回槽。`bwd`：backward 的入口，
 /// 返回槽里放的是 forward 的结果，它是 backward 的最后一个参数。
 fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool, lims: &[Limits]) {
+    cx.entries.insert(name.to_string());
     let bparams = backward_params(cx, sig);
     let (mut fl, entry, start, k, (args, ret)) =
         begin_step(cx, name, StepUse::Call, sig.ret.clone(), RetMode::Zero, Own::Call, |b, fp| (b.load(MType::Ptr, fp, 16), b.load(MType::Ptr, fp, 24)));
@@ -423,6 +436,7 @@ fn lower_entry_step(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd:
         if let Some(&r) = rs.first() {
             fl.b.store(r, ret, 0);
         }
+        own_result(&mut fl, ret, &sig.ret);
     }
     fl.step_done();
     finish_step(fl, entry, start, k, 32, 8, StepUse::Call);
@@ -594,6 +608,7 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
             fl.b.switch_to(skip);
         }
     }
+    fl.top = Some(fl.scopes.len() + 1);
     fl.block(body);
     finish_body(&mut fl, body.pos);
     if v2 {

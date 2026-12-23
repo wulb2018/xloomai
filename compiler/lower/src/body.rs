@@ -78,6 +78,8 @@ pub struct Bind {
     pub limit: Option<std::rc::Rc<Type>>,
     /// `var` 的字符串，后面有 `set s = "\{s}…"`：接在后面写的构造器（24 字节，见 `append`）。
     pub grow: Option<Value>,
+    /// 声明在第几层循环里（rounds.rs）。
+    pub level: usize,
 }
 
 /// `return` 怎么交出值。
@@ -122,8 +124,9 @@ pub struct Frame {
 pub struct TrialCx {
     pub fail: Bid,
     pub mark: Local,
-    /// 进入 `trial` 时打开着几层 `hold`。
+    /// 进入 `trial` 时打开着几层 `hold`、在第几层循环里。
     pub holds: usize,
+    pub level: usize,
 }
 
 /// `"\{s}后面的"`：开头就是 `s` 自己，返回后面的部分。
@@ -166,6 +169,10 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub own: Own,
     /// 循环：`break`、`continue` 跳到哪里，进入循环时打开着几层 `hold`。
     pub loops: Vec<(Bid, Bid, usize)>,
+    /// 每一层循环的主人（rounds.rs）。
+    pub rounds: Vec<crate::rounds::Round>,
+    /// 宿主调用的函数体、`during` 体里直接写着的语句有几层作用域。
+    pub top: Option<usize>,
     pub trials: Vec<TrialCx>,
     pub frame: Option<Frame>,
     /// v0.2 的状态机（step.rs）。
@@ -190,6 +197,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             try_: TryMode::Return,
             own,
             loops: Vec::new(),
+            rounds: Vec::new(),
+            top: None,
             trials: Vec::new(),
             frame: None,
             stepping: None,
@@ -305,7 +314,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
-        self.scopes.last_mut().expect("至少有一层作用域").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None });
+        let level = self.rounds.len();
+        self.scopes.last_mut().expect("至少有一层作用域").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level });
     }
 
     /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
@@ -487,10 +497,15 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let i = self.cx.tys.info(&b.ty);
             let off = self.cx.st.as_mut().expect("线里").hidden(i.size(), i.align());
             let v = self.read_local(&b);
-            let val = self.settle(v, &b.ty);
             let s = self.b.host1(Host::State);
             let a = self.b.padd(s, off as i64);
-            self.store_val(a, val, &b.ty);
+            if self.cx.v2 {
+                // 织入体做完以后 `during` 才执行：在线的主人名下留一份。
+                self.store_place(&PlaceV { addr: a, own: Own::Strand }, v, &b.ty);
+            } else {
+                let val = self.settle(v, &b.ty);
+                self.store_val(a, val, &b.ty);
+            }
             caps.push((b.name.clone(), b.ty.clone(), off));
         }
         let s = self.b.host1(Host::State);
@@ -547,11 +562,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             StmtKind::If { arms, else_ } => self.if_(arms, else_.as_ref()),
             StmtKind::For { var, iter, body } => self.for_(var, iter, body),
             StmtKind::While { cond, body } => {
+                let fresh = self.can_fresh(body);
+                if fresh {
+                    self.own_names();
+                }
+                self.enter_round();
+                let exit = self.b.blk("wend");
+                let from = self.b.blocks.len();
                 let head = self.b.blk("while");
                 let bodyb = self.b.blk("do");
-                let exit = self.b.blk("wend");
                 self.b.jump(head, &[]);
                 self.b.switch_to(head);
+                self.next_round(fresh);
                 let c = self.cond(cond);
                 self.b.brif(c, bodyb, &[], exit, &[]);
                 self.b.switch_to(bodyb);
@@ -560,6 +582,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.loops.pop();
                 self.b.jump(head, &[]);
                 self.b.switch_to(exit);
+                self.leave_round(from);
             }
             StmtKind::Trial { body, otherwise } => self.trial(body, otherwise.as_ref()),
             // xir 0.1 里等待都是阻塞的，本来就不交出执行权，`hold` 等于普通的块。
@@ -599,19 +622,20 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             },
             StmtKind::Require(e) => {
                 let c = self.cond(e);
-                let fail = self.trials.last().map(|t| (t.fail, t.holds));
+                let fail = self.trials.last().map(|t| (t.fail, t.holds, t.level));
                 match fail {
-                    Some((f, h)) if h < self.holds => {
-                        // 跳到 `trial` 的失败出口之前，先关掉 `trial` 里面打开的 `hold`。
+                    Some((f, h, level)) if h < self.holds || level < self.rounds.len() => {
+                        // 跳到 `trial` 的失败出口之前，先关掉 `trial` 里面打开的 `hold`，离开里面的循环。
                         let ok = self.b.blk("required");
                         let bad = self.b.blk("require_failed");
                         self.b.brif(c, ok, &[], bad, &[]);
                         self.b.switch_to(bad);
                         self.close_holds(h);
+                        self.quit_rounds(level);
                         self.b.jump(f, &[]);
                         self.b.switch_to(ok);
                     }
-                    Some((f, _)) => {
+                    Some((f, ..)) => {
                         let ok = self.b.blk("required");
                         self.b.brif(c, ok, &[], f, &[]);
                         self.b.switch_to(ok);
@@ -775,10 +799,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let (hl, ha) = self.counter(&t);
             self.b.store(lo, ia, 0);
             self.b.store(hi, ha, 0);
+            let fresh = self.can_fresh(body);
+            if fresh {
+                self.own_names();
+            }
+            self.enter_round();
+            let exit = self.b.blk("endfor");
+            let from = self.b.blocks.len();
             let head = self.b.blk("for");
             let bodyb = self.b.blk("each");
             let step = self.b.blk("next");
-            let exit = self.b.blk("endfor");
             self.b.jump(head, &[]);
             self.b.switch_to(head);
             let ia = self.local_addr(&il).expect("有地址");
@@ -794,6 +824,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let c = self.b.icmp(cc, i, h);
             self.b.brif(c, bodyb, &[], exit, &[]);
             self.b.switch_to(bodyb);
+            self.next_round(fresh);
             self.push();
             self.bind_const(&var.name, &t, V::tmp(Val::S(i)));
             self.loops.push((exit, step, self.holds));
@@ -816,6 +847,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.store(n, ia, 0);
             self.b.jump(head, &[]);
             self.b.switch_to(exit);
+            self.leave_round(from);
             return;
         }
         // 遍历列表：开始时记下表头（遍历中途往列表里加元素不影响这次遍历）。
@@ -826,16 +858,27 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         };
         let et = (*et).clone();
         let lv = self.expr(iter);
+        // 直接遍历位置里的列表时，它可能在线的内存里，循环的中途也可能变长。
+        let fresh = !lv.place && self.can_fresh(body);
+        let lv = if fresh {
+            self.own_names();
+            let owner = self.owner();
+            V { v: self.keep_val(owner, lv.v, &lt), ..lv }
+        } else {
+            lv
+        };
         let Val::S(hdr) = lv.v else { return };
         let (hl, ha) = self.counter(&Ty::Int(x_sema::ty::IntK::I64));
         let (il, ia) = self.counter(&Ty::Int(x_sema::ty::IntK::I64));
         self.b.store(hdr, ha, 0);
         let zero = self.b.i64(0);
         self.b.store(zero, ia, 0);
+        self.enter_round();
+        let exit = self.b.blk("endfor");
+        let from = self.b.blocks.len();
         let head = self.b.blk("for");
         let bodyb = self.b.blk("each");
         let step = self.b.blk("next");
-        let exit = self.b.blk("endfor");
         self.b.jump(head, &[]);
         self.b.switch_to(head);
         let ha = self.local_addr(&hl).expect("有地址");
@@ -846,6 +889,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let c = self.b.icmp(IntCC::Slt, i, n);
         self.b.brif(c, bodyb, &[], exit, &[]);
         self.b.switch_to(bodyb);
+        self.next_round(fresh);
         let es = self.size(&et);
         let data = self.b.load(MType::Ptr, hdr, 0);
         let es_v = self.b.i64(i128::from(es));
@@ -867,6 +911,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.store(n, ia, 0);
         self.b.jump(head, &[]);
         self.b.switch_to(exit);
+        self.leave_round(from);
     }
 
     fn trial(&mut self, body: &Block, otherwise: Option<&Block>) {
@@ -875,7 +920,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.store(mark, ma, 0);
         let fail = self.b.blk("trial_failed");
         let end = self.b.blk("trial_end");
-        self.trials.push(TrialCx { fail, mark: ml.clone(), holds: self.holds });
+        self.trials.push(TrialCx { fail, mark: ml.clone(), holds: self.holds, level: self.rounds.len() });
         self.block(body);
         self.trials.pop();
         if self.b.live() {
@@ -948,7 +993,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 对不上时（第一次、或者 `s` 被改成了别的）就先复制一份。
     fn append(&mut self, place: &Expr, h: Value, more: &[StrSeg]) {
         let Some(p) = self.place(place) else { return };
-        let owner = self.owner();
+        let owner = self.own_value(p.own);
         let (data, len) = (self.b.load(MType::Ptr, p.addr, 0), self.b.load(MType::I64, p.addr, 8));
         let (hd, hl) = (self.b.load(MType::Ptr, h, 0), self.b.load(MType::I64, h, 8));
         let (a, b) = (self.b.icmp(IntCC::Eq, data, hd), self.b.icmp(IntCC::Eq, len, hl));
@@ -998,6 +1043,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let dst = self.b.slot(i.size(), i.align());
             let o = self.own_value(p.own);
             self.deep_copy(o, dst, src, &pt);
+            self.drop_at(p.own, p.addr, &pt);
             let n = i.size();
             if n > 0 {
                 self.b.memcpy(p.addr, dst, n);
@@ -1007,15 +1053,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.store_place(&p, v, &pt);
     }
 
-    /// 把值写进位置：主人不是当前的主人（例如线的字段）时深复制进位置的主人名下。
+    /// 把值写进位置：主人不是当前的主人（例如线的字段）时深复制进位置的主人名下，放掉原来的值。
     pub fn store_place(&mut self, p: &PlaceV, v: V, ty: &Ty) {
-        // 位置的主人不是当前的主人（例如在 fn 里改线的字段）：堆上的部分深复制进位置的主人名下。
-        let val = if p.own != self.own && self.cx.tys.has_heap(ty) {
-            let o = self.own_value(p.own);
-            self.clone_val_to(o, v.v, ty)
-        } else {
-            self.owned(v, ty)
-        };
+        let val = self.placed(p.own, v, ty);
+        self.drop_at(p.own, p.addr, ty);
         self.store_val(p.addr, val, ty);
     }
 
@@ -1057,9 +1098,19 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 交出返回值并结束。
     pub fn emit_return(&mut self, val: Val, rt: &Ty, pos: Pos) {
-        if !matches!(self.ret, RetMode::Forbidden) {
+        let val = if matches!(self.ret, RetMode::Forbidden) {
+            val
+        } else {
             self.close_holds(0);
-        }
+            match self.ret {
+                // 交给宿主的结果不能指着线的内存，见 strand.rs 的 own_result。
+                RetMode::Slot { .. } if self.cx.v2 && self.rounds.is_empty() => {
+                    let o = self.owner();
+                    self.keep_val(o, val, rt)
+                }
+                _ => self.carry_out(val, rt),
+            }
+        };
         match self.ret {
             RetMode::Local { out } => match (self.repr(rt), val) {
                 (Repr::Scalar(_), Val::S(x)) => self.b.term_dead(Term::Return(vec![x])),
@@ -1149,6 +1200,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let rv = self.propagate(v, &it, &rt, pos);
                 match self.try_ {
                     TryMode::Branch { slot, .. } => {
+                        let rv = self.carry_out(rv, &rt);
                         self.store_val(slot, rv, &rt);
                         let one = self.branch_error();
                         self.b.term_dead(Term::Return(vec![one]));
@@ -1167,8 +1219,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 };
                 match self.try_ {
                     TryMode::Branch { slot, .. } => {
-                        self.b.store(msg.0, slot, 0);
-                        self.b.store(msg.1, slot, 8);
+                        let s = self.b.slot(16, 8);
+                        self.b.store(msg.0, s, 0);
+                        self.b.store(msg.1, s, 8);
+                        let v = self.carry_out(Val::M(s), &Ty::Str);
+                        self.store_val(slot, v, &Ty::Str);
                         let one = self.branch_error();
                         self.b.term_dead(Term::Return(vec![one]));
                     }

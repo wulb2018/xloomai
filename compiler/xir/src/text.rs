@@ -1381,12 +1381,22 @@ impl Parser {
             "owner_strand" => Host::OwnerStrand,
             "owner_call" => Host::OwnerCall,
             "owner_new" => Host::OwnerNew,
+            "owner_enter" => Host::OwnerEnter,
+            "owner_undo" => Host::OwnerUndo,
+            "fresh" => Host::Fresh,
             "trial" => Host::Trial,
             "hold" => Host::Hold,
             "hold_end" => Host::HoldEnd,
             "now" => Host::Now,
             "mono" => Host::Mono,
             "owner_free" => Host::OwnerFree { owner: self.value()? },
+            "owner_next" => Host::OwnerNext { owner: self.value()? },
+            "owner_leave" => Host::OwnerLeave { owner: self.value()? },
+            "owner_keep" => {
+                let owner = self.value()?;
+                let ptr = self.comma_value()?;
+                Host::OwnerKeep { owner, ptr, len: self.comma_value()? }
+            }
             "alloc" => {
                 let owner = self.value()?;
                 let size = self.comma_value()?;

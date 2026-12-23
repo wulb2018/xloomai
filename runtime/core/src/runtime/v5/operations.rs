@@ -31,6 +31,10 @@ impl Call<'_> {
                     | "owner_call"
                     | "owner_new"
                     | "owner_free"
+                    | "owner_enter"
+                    | "owner_next"
+                    | "owner_leave"
+                    | "owner_keep"
                     | "alloc"
                     | "free"
                     | "report"
@@ -80,28 +84,16 @@ impl Call<'_> {
             }
             "hold" => self.holds = self.holds.checked_add(1).ok_or("hold 深度溢出")?,
             "hold_end" => self.holds = self.holds.checked_sub(1).ok_or("hold_end 缺少 hold")?,
-            "owner_strand" => a[0] = 1,
-            "owner_call" => a[0] = 2,
-            "owner_new" => {
-                static NEXT: AtomicU64 = AtomicU64::new(3);
-                let key = NEXT.fetch_add(1, Ordering::Relaxed);
-                self.vm
-                    .owners
-                    .lock()
-                    .unwrap()
-                    .insert(key, Heap::new(self.vm.heap.live.clone()));
-                a[0] = key;
-            }
-            "owner_free" => {
-                self.vm
-                    .owners
-                    .lock()
-                    .unwrap()
-                    .remove(&x)
-                    .ok_or("主人无效或已经释放")?;
+            "owner_strand" | "owner_call" | "owner_new" | "owner_free" | "owner_enter"
+            | "owner_next" | "owner_leave" | "owner_keep" | "owner_undo" | "fresh" => {
+                self.owners(op, a)?
             }
             "alloc" => a[0] = self.owner(x)?.alloc(y as usize, z as usize)? as u64,
-            "free" => self.owner(x)?.free(y as usize)?,
+            // 值可能直接指向镜像里的常量，那不用放。
+            "free" => match self.owner(x)?.free(y as usize) {
+                Err(_) if self.vm.in_image(y as usize) => {}
+                done => done?,
+            },
             "log" => self.vm.log(text(x, y)?),
             "report" => self.report = Some(text(x, y)?),
             "fail" => return Err(text(x, y)?),
@@ -363,7 +355,10 @@ impl Call<'_> {
         let id = self.vm.id;
         let generation = Arc::downgrade(&self.vm.heap);
         let undo = op == "undo";
+        let kept = self.keeper.take();
         let run = move || async move {
+            // `env` 在它名下，执行完就可以放掉。
+            let _kept = kept;
             let mut effects = Effects::default();
             if let Some(inner) = weak.upgrade() {
                 if let Ok(vm) = Vm::get(&inner, id) {

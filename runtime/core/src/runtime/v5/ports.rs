@@ -181,9 +181,7 @@ impl Call<'_> {
         };
         let vm = Vm::get(&self.vm.inner, id)?;
         let mut sub = self.child(vm.clone());
-        if act {
-            sub.temp = self.vm.heap.clone()
-        }
+        let kept = self.keep_for_undo(&mut sub, act);
         if !matches!(
             self.vm.clock.clone().block_on(sub.drive(
                 entry,
@@ -195,7 +193,7 @@ impl Call<'_> {
             return Ok(1);
         }
         let effects = sub.finish()?;
-        self.accept(target, args, ret, effects)
+        self.accept(target, args, ret, effects, kept)
     }
 
     pub(super) async fn cross_wait(
@@ -233,9 +231,7 @@ impl Call<'_> {
         };
         let vm = Vm::get(&self.vm.inner, target.id)?;
         let mut sub = self.child(vm);
-        if act {
-            sub.temp = self.vm.heap.clone()
-        }
+        let kept = self.keep_for_undo(&mut sub, act);
         let stop = sub.stop.clone();
         stop.watch(&active, async {
             let Ok(mut chain) = Chain::enter(queue, sub.vm.spec.info.stateless, &stop).await else {
@@ -252,10 +248,21 @@ impl Call<'_> {
                 sub.rollback().await;
                 return Ok(1);
             }
-            self.accept(target, args, ret, sub.finish()?)?;
+            self.accept(target, args, ret, sub.finish()?, kept)?;
             Ok(u64::from(stop.stopped()))
         })
         .await
+    }
+
+    /// `act` 的参数、结果和它执行时造出来的值，backward 还要用，由撤销账本拿着，撤完或者作废就放掉。
+    fn keep_for_undo(&mut self, sub: &mut Call<'_>, act: bool) -> Vec<Arc<Heap>> {
+        if !act {
+            return vec![];
+        }
+        // 没有另外给主人的旧镜像，参数和结果放在线的主人名下。
+        let given = self.keeper.take().map(|k| k.1);
+        sub.temp = Heap::new(self.vm.heap.live.clone());
+        given.into_iter().chain([sub.temp.clone()]).collect()
     }
 
     fn accept(
@@ -264,6 +271,7 @@ impl Call<'_> {
         args: usize,
         ret: usize,
         mut effects: Effects,
+        kept: Vec<Arc<Heap>>,
     ) -> Result<u64, String> {
         let Target {
             id,
@@ -312,6 +320,7 @@ impl Call<'_> {
                         caller.log(format!("backward 未完成 {e}"))
                     }
                 }
+                drop(kept)
             });
         }
         self.journal.effects.append(effects);

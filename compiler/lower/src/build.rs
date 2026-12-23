@@ -39,7 +39,7 @@ fn can_fail(op: &Op) -> bool {
     use BinaryOp::*;
     match op {
         Op::Call { .. } | Op::CallPtr { .. } | Op::Convert { .. } | Op::Unary { .. } => true,
-        Op::Host(h) => !matches!(h, Host::OwnerCall | Host::OwnerStrand | Host::State),
+        Op::Host(h) => !matches!(h, Host::OwnerCall | Host::OwnerStrand | Host::OwnerEnter | Host::OwnerNext { .. } | Host::OwnerLeave { .. } | Host::OwnerUndo | Host::Fresh | Host::State),
         Op::Binary { op, .. } => matches!(op, IaddS | IaddU | IsubS | IsubU | ImulS | ImulU | Sdiv | Udiv | Srem | Urem),
         _ => false,
     }

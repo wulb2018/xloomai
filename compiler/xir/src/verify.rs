@@ -1441,6 +1441,8 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                 self.err("X1013", pos, format!("带等待格的 `{name}` 要 xir 0.2（13.4）"));
             } else if matches!(h, Host::Hold | Host::HoldEnd) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（13.7）"));
+            } else if matches!(h, Host::OwnerEnter | Host::OwnerNext { .. } | Host::OwnerLeave { .. } | Host::OwnerKeep { .. } | Host::OwnerUndo | Host::Fresh) {
+                self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.1）"));
             } else if matches!(h, Host::Now | Host::Mono) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.3）"));
             } else if matches!(h, Host::FieldWait { .. }) {

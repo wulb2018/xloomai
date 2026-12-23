@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use x_sema::ty::Ty;
-use x_xir::{BinaryOp, ConvertOp, FloatCC, FuncKind, IntCC, MType, Op, StepSpec, StepUse, Unit, Value};
+use x_xir::{BinaryOp, ConvertOp, FloatCC, FuncKind, Host, IntCC, MType, Op, StepSpec, StepUse, Unit, Value};
 
 use crate::body::{Fl, Own, Val};
 use crate::layout::{mangle, Repr, Shape};
@@ -120,23 +120,35 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 深复制
 
-    /// `x.clone.T(owner, dst, src)`：把 `src` 处的值复制到 `dst`，堆上的部分在 `owner` 名下另做一份。
-    pub fn helper_clone(&mut self, ty: &Ty) -> String {
+    /// 一个类型用一个的辅助函数 `<名字>.T(owner, …)`，没有结果。第一次用到时生成。
+    pub fn helper<F>(&mut self, name: &str, ty: &Ty, params: Vec<MType>, f: F) -> String
+    where
+        F: for<'y> FnOnce(&mut Fl<'y, 'a, 'c, 'w>, &[Value], &Ty),
+    {
         let canon = self.cx.tys.canon(ty);
-        let name = format!("x.clone.{}", mangle(&canon));
-        if !self.cx.helpers.insert(name.clone()) {
-            return name;
+        let name = format!("{name}.{}", mangle(&canon));
+        if self.cx.helpers.insert(name.clone()) {
+            let ty = ty.clone();
+            self.sub_fn(&name, FuncKind::Local, params, vec![], Some(0), move |fl, ps| f(fl, ps, &ty));
         }
-        let ty = ty.clone();
-        self.sub_fn(&name, FuncKind::Local, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![], Some(0), move |fl, ps| {
-            let (owner, dst, src) = (ps[0], ps[1], ps[2]);
-            fl.clone_body(owner, dst, src, &ty);
-            fl.b.ret(&[]);
-        });
         name
     }
 
-    fn clone_body(&mut self, owner: Value, dst: Value, src: Value, ty: &Ty) {
+    /// `x.clone.T(owner, dst, src)`：把 `src` 处的值复制到 `dst`，堆上的部分在 `owner` 名下另做一份。
+    pub fn helper_clone(&mut self, ty: &Ty) -> String {
+        self.helper_copy(ty, false)
+    }
+
+    /// `keep`：`x.keep.T(owner, dst, src)`，同样复制，但已经活得和 `owner` 一样久的文字不另做一份（xir.md 7.1）。
+    pub fn helper_copy(&mut self, ty: &Ty, keep: bool) -> String {
+        let name = if keep { "x.keep" } else { "x.clone" };
+        self.helper(name, ty, vec![MType::Ptr, MType::Ptr, MType::Ptr], move |fl, ps, ty| {
+            fl.clone_body(ps[0], ps[1], ps[2], ty, keep);
+            fl.b.ret(&[]);
+        })
+    }
+
+    fn clone_body(&mut self, owner: Value, dst: Value, src: Value, ty: &Ty, shared: bool) {
         let st = self.cx.tys.strip(ty);
         let info = self.cx.tys.info(&st);
         match info.shape.clone() {
@@ -154,8 +166,13 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.store(p, dst, 0);
                 self.b.jump(end, &[]);
                 self.b.switch_to(copy);
-                let q = self.b.allocv(owner, n, 1);
-                self.b.memcpyv(q, p, n);
+                let q = if shared {
+                    self.b.host1(Host::OwnerKeep { owner, ptr: p, len: n })
+                } else {
+                    let q = self.b.allocv(owner, n, 1);
+                    self.b.memcpyv(q, p, n);
+                    q
+                };
                 self.b.store(q, dst, 0);
                 self.b.jump(end, &[]);
                 self.b.switch_to(end);
@@ -181,7 +198,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let nd = self.b.load(MType::Ptr, new, 0);
                 let od = self.b.load(MType::Ptr, hdr, 0);
                 if self.cx.tys.has_heap(&et) {
-                    let f = self.helper_clone(&et);
+                    let f = self.helper_copy(&et, shared);
                     let (head, hv) = self.b.block("each", &[MType::I64]);
                     let body = self.b.blk("item");
                     let z = self.b.i64(0);
@@ -209,7 +226,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.memcpy(dst, src, info.size());
                 for f in fs {
                     if self.cx.tys.has_heap(&f.ty) {
-                        let h = self.helper_clone(&f.ty);
+                        let h = self.helper_copy(&f.ty, shared);
                         let d = self.b.padd(dst, f.off as i64);
                         let s = self.b.padd(src, f.off as i64);
                         self.b.call(&h, &[owner, d, s], &[]);
@@ -242,7 +259,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 for (b, fs) in bodies {
                     self.b.switch_to(b);
                     for f in fs {
-                        let h = self.helper_clone(&f.ty);
+                        let h = self.helper_copy(&f.ty, shared);
                         let d = self.b.padd(dst, f.off as i64);
                         let s = self.b.padd(src, f.off as i64);
                         self.b.call(&h, &[owner, d, s], &[]);
@@ -274,7 +291,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let n = self.b.bin(BinaryOp::Imul, len, m.size);
                 self.b.memcpyv(nd, od, n);
                 if self.cx.tys.has_heap(&m.pair) {
-                    let f = self.helper_clone(&m.pair);
+                    let f = self.helper_copy(&m.pair, shared);
                     self.each(len, |me, i| {
                         let off = me.b.bin(BinaryOp::Imul, i, m.size);
                         let d = me.b.paddv(nd, off);
@@ -293,6 +310,98 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------ 放掉
+
+    /// 放掉 `at` 处的值在 `owner` 名下的每一块。线名下的值各有自己的一份（存进去时总是深复制），不会放两次。
+    pub fn drop_body(&mut self, owner: Value, at: Value, ty: &Ty) {
+        let st = self.cx.tys.strip(ty);
+        let info = self.cx.tys.info(&st);
+        match info.shape.clone() {
+            Shape::Str => {
+                // 空字符串的地址没有意义。
+                let n = self.b.load(MType::I64, at, 8);
+                let z = self.b.i64(0);
+                let has = self.b.icmp(IntCC::Ne, n, z);
+                self.when(has, |me| {
+                    let p = me.b.load(MType::Ptr, at, 0);
+                    me.b.op0(Op::Host(Host::Free { owner, ptr: p }));
+                });
+            }
+            Shape::List(_) | Shape::Map(..) => {
+                let item = match info.shape.clone() {
+                    Shape::Map(k, v) => self.map_parts(&k, &v).pair,
+                    Shape::List(et) => et.clone(),
+                    _ => return,
+                };
+                let hdr = self.b.load(MType::Ptr, at, 0);
+                let nul = self.b.null();
+                let has = self.b.icmp(IntCC::Ne, hdr, nul);
+                self.when(has, |me| {
+                    me.drop_each(owner, hdr, &item);
+                    let data = me.b.load(MType::Ptr, hdr, 0);
+                    me.b.op0(Op::Host(Host::Free { owner, ptr: data }));
+                    me.b.op0(Op::Host(Host::Free { owner, ptr: hdr }));
+                });
+            }
+            Shape::Record(fs) => {
+                for f in fs {
+                    self.drop_field(owner, at, &f);
+                }
+            }
+            Shape::Tagged { variants, .. } => {
+                let tag = self.b.load(MType::I32, at, 0);
+                for (k, (_, fs)) in variants.iter().enumerate() {
+                    if fs.iter().any(|f| self.cx.tys.has_heap(&f.ty)) {
+                        let kv = self.b.i32(k as i128);
+                        let is = self.b.icmp(IntCC::Eq, tag, kv);
+                        self.when(is, |me| {
+                            for f in fs {
+                                me.drop_field(owner, at, f);
+                            }
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn drop_field(&mut self, owner: Value, at: Value, f: &crate::layout::Field) {
+        if self.cx.tys.has_heap(&f.ty) {
+            let a = self.b.padd(at, f.off as i64);
+            let d = self.helper_drop(&f.ty);
+            self.b.call(&d, &[owner, a], &[]);
+        }
+    }
+
+    /// 放掉列表或映射（表头 `hdr`）的每一项，表头和数据块不动。
+    pub fn drop_each(&mut self, owner: Value, hdr: Value, item: &Ty) {
+        if !self.cx.tys.has_heap(item) {
+            return;
+        }
+        let d = self.helper_drop(item);
+        let size = self.size(item);
+        let n = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+        self.each(n, |me, i| {
+            let data = me.b.load(MType::Ptr, hdr, 0);
+            let sz = me.b.i64(i128::from(size));
+            let off = me.b.bin(BinaryOp::Imul, i, sz);
+            let a = me.b.paddv(data, off);
+            me.b.call(&d, &[owner, a], &[]);
+        });
+    }
+
+    /// `cond` 是 1 时执行 `f` 生成的代码。
+    fn when(&mut self, cond: Value, f: impl FnOnce(&mut Self)) {
+        let yes = self.b.blk("when");
+        let end = self.b.blk("after");
+        self.b.brif(cond, yes, &[], end, &[]);
+        self.b.switch_to(yes);
+        f(self);
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
     }
 
     // ------------------------------------------------------------ 相等

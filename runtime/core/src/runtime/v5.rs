@@ -23,7 +23,7 @@ pub(crate) mod remote;
 pub mod testing;
 mod tools;
 pub use allowed::Allow;
-use memory::{copy_out, text, Heap};
+use memory::{copy_out, text, Heap, Temps};
 pub use metadata::ImageInfo;
 pub(crate) use metadata::Metadata;
 pub use net::Listening;
@@ -196,6 +196,11 @@ impl Vm {
             }
         }
     }
+    fn in_image(&self, addr: usize) -> bool {
+        let st = self.st();
+        let lib = st.strands[&self.id].lib.as_ref();
+        lib.is_some_and(|l| l.contains(addr))
+    }
     fn check_code(&self, addr: usize) -> Result<(), String> {
         if self.st().strands[&self.id]
             .lib
@@ -222,7 +227,11 @@ struct Limit {
 }
 struct Call<'a> {
     vm: Vm,
+    /// 当前的临时主人。
     temp: Arc<Heap>,
+    temps: Temps,
+    /// 给接下来登记的那个逆操作用的主人，登记时交给它。
+    keeper: Option<(u64, Arc<Heap>)>,
     journal: Journal,
     branch: Option<&'a Branch>,
     branch_root: bool,
@@ -239,8 +248,9 @@ struct Call<'a> {
     inherited: bool,
     snapshot: Option<usize>,
     group: Option<Arc<Mutex<Effects>>>,
-    _reader: Option<x_execution::Reader<memory::Block>>,
+    _reader: Option<Reader>,
 }
+type Reader = x_execution::Reader<memory::Block>;
 
 thread_local! {
     // TLS 只在 invoke 的动态范围内有效。跨线调用时保存并恢复外层上下文。
@@ -250,7 +260,9 @@ thread_local! {
 impl<'a> Call<'a> {
     fn new(vm: Vm) -> Self {
         Self {
-            _reader: (vm.spec.info.abi_version == v6::VERSION).then(|| vm.heap.generations.enter()),
+            _reader: (vm.spec.info.abi_version == v6::VERSION).then(|| vm.heap.enter()),
+            temps: Temps::default(),
+            keeper: None,
             stop: Stop::default(),
             waiting: None,
             holds: 0,
@@ -274,6 +286,11 @@ impl<'a> Call<'a> {
     fn child(&self, vm: Vm) -> Self {
         Self {
             temp: self.temp.clone(),
+            temps: if self.vm.id == vm.id {
+                self.temps.inherit()
+            } else {
+                Temps::default()
+            },
             limits: self.limits.clone(),
             branch: self.branch,
             stop: self.stop.child(),
@@ -307,6 +324,9 @@ impl<'a> Call<'a> {
         }
         if !self.journal.trials.is_empty() {
             return Err("调用返回时仍有未结束的 trial".into());
+        }
+        if !self.temps.closed() {
+            return Err("调用返回时仍有没有离开的主人".into());
         }
         Ok(std::mem::take(&mut self.journal.effects))
     }
