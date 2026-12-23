@@ -44,6 +44,16 @@ impl Swap {
     }
 }
 
+/// 已经拆出、还不能解除映射的镜像，见 [`Lineage::lease`]。
+pub(super) struct Leased {
+    pub(super) id: StrandId,
+    pub(super) name: String,
+    pub(super) lib: Image,
+    pub(super) lease: Arc<()>,
+}
+// 镜像只有这一个主人，可以在线程间移交。
+unsafe impl Send for Leased {}
+
 /// 换线和退回时跟着线走的记录。
 #[derive(Default, Clone)]
 pub(super) struct Lineage {
@@ -52,7 +62,7 @@ pub(super) struct Lineage {
     /// 启动时给的镜像的摘要。
     pub(super) start: Option<String>,
     pub(super) failure: Option<String>,
-    /// 交给宿主的调用结果各持一份。结果里的字符串常量指向镜像，放掉以前不能卸载。
+    /// 交给宿主的调用结果、遍历过它的调用各持一份。结果里的字符串常量指向镜像，放掉以前不能卸载。
     pub(super) lease: Arc<()>,
 }
 
@@ -231,16 +241,16 @@ impl Inner {
             .map(|(id, _)| *id)
     }
 
-    /// 旧镜像已经换下，但调用结果还在宿主手里。放掉以后再解除映射。
+    /// 不再用的镜像，调用结果可能还在宿主或者别的线手里。放掉以后再解除映射。
     pub(super) fn close_released(&mut self, force: bool) {
         let mut i = 0;
         while i < self.leased.len() {
-            if force || Arc::strong_count(&self.leased[i].1.lineage.lease) == 1 {
-                let (id, old) = self.leased.remove(i);
+            if force || Arc::strong_count(&self.leased[i].lease) == 1 {
+                let Leased { id, name, lib, .. } = self.leased.remove(i);
                 self.events.push(Event::Removed {
                     id,
-                    name: old.header.name,
-                    unmapped: Some(old.lib.close()),
+                    name,
+                    unmapped: Some(lib.close()),
                 });
             } else {
                 i += 1;
@@ -396,6 +406,17 @@ impl Runtime {
 
     /// 重新预检，然后走普通换线的步骤。返回 false 表示这次还不能换。
     fn swap(&self, id: StrandId) -> bool {
+        {
+            let mut st = self.st();
+            let leaving = st.depart([id], vec![]);
+            let clear = leaving.clear(&Waker::from(self.wakeups.clone()));
+            if let Some(f) = st.strands.get_mut(&id) {
+                f.leaving = Some(leaving)
+            }
+            if !clear {
+                return false;
+            }
+        }
         let _route = self.gateway.drain();
         let _orch = self.orch.lock();
         // 等 HTTP 请求做完时可能又登记了动作。
@@ -422,8 +443,9 @@ impl Runtime {
         };
         // 编号没变说明重新预检就没有通过，旧版本没有停过。其余情况在事务退回时记录。
         let mut st = self.st();
-        if let Some(f) = st.strands.get(&id) {
+        if let Some(f) = st.strands.get_mut(&id) {
             f.swap.lock().unwrap().failure = Some(msg.clone());
+            f.leaving = None;
             let name = f.name.clone();
             st.events.push(Event::Rewoven {
                 old: id,

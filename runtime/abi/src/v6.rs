@@ -27,6 +27,9 @@ pub const KEY: u32 = 15;
 ///   知道时再有 `行号的增减（zigzag）* 2 + 换没换文件`；换了文件时再有文件编号。
 ///   开头的文件是 0，行号是 0。
 pub const LINES: u32 = 16;
+/// key 为写了 `many` 的提供键（xir.md 7.9）。写了 `many` 的依赖在 NEED 行的 flags 里是 4。
+/// 17 已经分给测试用的字段表。
+pub const MANY: u32 = 18;
 pub const ENTRY: u32 = 1;
 pub const BRANCH: u32 = 2;
 pub const THUNK: u32 = 3;
@@ -102,6 +105,11 @@ const V6_APPEND: &[&str] = &[
     "fresh",
     "plug.wait",
     "inserted",
+    "many",
+    "many_next",
+    "many_end",
+    "many_call",
+    "many_call.wait",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {

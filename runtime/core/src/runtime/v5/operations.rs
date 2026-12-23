@@ -65,7 +65,7 @@ impl Call<'_> {
         }
         if self.interrupted() {
             match op {
-                "call" | "act" | "sleep" | "field_wait" => {
+                "call" | "act" | "many_call" | "sleep" | "field_wait" => {
                     a[0] = 1;
                     return Ok(());
                 }
@@ -117,6 +117,21 @@ impl Call<'_> {
             "provide" => self.provide(x as usize, y as usize)?,
             "call" | "act" => {
                 a[0] = self.cross(x as usize, y as usize, z as usize, w as usize, op == "act")?
+            }
+            "many" => {
+                let walk = self.vm.st().walk(self.vm.id, x as usize)?;
+                self.stop.walk(walk.entry(x as usize));
+                self.walks.push(walk)
+            }
+            "many_next" => a[0] = self.many_next()?,
+            "many_end" => {
+                self.walks.pop().ok_or("many_end 缺少 many")?;
+                self.stop.walked()
+            }
+            "many_call" => {
+                let clock = self.vm.clock.clone();
+                let run = self.many_call(x as usize, y as usize, z, w as usize, s as usize);
+                a[0] = clock.block_on(run)?
             }
             "trial" => a[0] = self.journal.begin(),
             "trial_ok" | "trial_undo" => self.journal.end(x, op == "trial_ok")?,
@@ -312,8 +327,8 @@ impl Call<'_> {
         retain: bool,
     ) -> Result<u64, String> {
         let changes = pairs(keys, paths)?;
-        let (inner, id) = (self.vm.inner.clone(), self.vm.id);
-        let run = |wakeups| manage::replace(inner, wakeups, id, changes);
+        let (inner, id, chain) = (self.vm.inner.clone(), self.vm.id, self.stop.walks());
+        let run = |wakeups| manage::replace(inner, wakeups, id, chain, changes);
         self.manage(run, out, retain, "替换别的线").await
     }
 
@@ -326,9 +341,24 @@ impl Call<'_> {
         retain: bool,
     ) -> Result<u64, String> {
         let changes = pairs(kinds, texts)?;
-        let (inner, id, callers) = (self.vm.inner.clone(), self.vm.id, self.stop.callers());
-        let run = |wakeups| manage::plug(inner, wakeups, id, callers, changes);
+        let (inner, id) = (self.vm.inner.clone(), self.vm.id);
+        let from = manage::From {
+            callers: self.stop.callers(),
+            walks: self.stop.walks(),
+        };
+        let run = |wakeups| manage::plug(inner, wakeups, id, from, changes);
         self.manage(run, out, retain, "装拆线").await
+    }
+
+    /// 名单里的下一根，已经断线的跳过，0 是没有了。
+    fn many_next(&mut self) -> Result<u64, String> {
+        let walk = self.walks.last_mut().ok_or("many_next 缺少 many")?;
+        while let Some(id) = walk.advance() {
+            if self.vm.st().strands.get(&id).is_some_and(Strand::up) {
+                return Ok(id);
+            }
+        }
+        Ok(0)
     }
 
     /// 能动别的线时执行 `run`，结果写在 `out`。返回 1 表示被取消。

@@ -132,6 +132,11 @@ pub struct Upgrade {
 }
 
 impl Upgrade {
+    /// 要停下的各根线，先是换掉的，再是拆出的。
+    pub(super) fn targets(&self) -> impl Iterator<Item = StrandId> + '_ {
+        let members = self.members.iter().map(|m| m.old);
+        members.chain(self.removed.iter().map(|r| r.old))
+    }
     /// 要人同意的权限。
     fn widens(&self) -> bool {
         let members = self.members.iter().map(|m| &m.added);
@@ -178,6 +183,18 @@ pub(super) struct Order {
     plug: Option<Plug>,
     /// 动手时没有在运行的目标。坏了的插件也可以拆、可以换。
     lame: OnceLock<Vec<StrandId>>,
+    /// 发起它的调用外面正在进行的遍历。
+    walks: Vec<u64>,
+    /// 轮到它了，正在等遍历这些线的做完。
+    leaving: Mutex<Option<walks::Departing>>,
+}
+
+/// 发起请求的调用是怎么来的。
+pub(super) struct From {
+    /// 一路经过的线。
+    pub(super) callers: Vec<StrandId>,
+    /// 一路上正在进行的遍历。
+    pub(super) walks: Vec<u64>,
 }
 
 impl Order {
@@ -213,6 +230,7 @@ impl Order {
         if let Some(plug) = &self.plug {
             plug.turn.release();
         }
+        self.leaving.lock().unwrap().take();
         let _ = done.send(result);
     }
     pub(super) fn plug(&self) -> Option<&Plug> {
@@ -227,8 +245,7 @@ impl Order {
     }
     /// 要停下的各根线，先是换掉的，再是拆出的。
     pub(super) fn targets(&self) -> impl Iterator<Item = StrandId> + '_ {
-        let members = self.upgrade.members.iter().map(|m| m.old);
-        members.chain(self.upgrade.removed.iter().map(|r| r.old))
+        self.upgrade.targets()
     }
 }
 
@@ -240,6 +257,7 @@ impl Drop for Ticket {
         if let (Some(_), Some(plug)) = (&images, &self.0.plug) {
             plug.turn.release();
         }
+        self.0.leaving.lock().unwrap().take();
         drop(images)
     }
 }
@@ -299,23 +317,24 @@ pub(super) async fn replace(
     inner: Arc<Mutex<Inner>>,
     wakeups: Arc<Wakeups>,
     by: StrandId,
+    walks: Vec<u64>,
     changes: Vec<(String, String)>,
 ) -> Result<(), Refusal> {
     let (upgrade, images) = examine(&inner, by, &changes)?;
-    carry_out(inner, wakeups, upgrade, images, None).await
+    carry_out(inner, wakeups, upgrade, images, None, walks).await
 }
 
-/// `host.plug`：同 [`replace`]，插入、拆出线。`callers` 是这次调用一路经过的线。
+/// `host.plug`：同 [`replace`]，插入、拆出线。
 pub(super) async fn plug(
     inner: Arc<Mutex<Inner>>,
     wakeups: Arc<Wakeups>,
     by: StrandId,
-    callers: Vec<StrandId>,
+    from: From,
     changes: Vec<(String, String)>,
 ) -> Result<(), Refusal> {
-    let (plug, scene, images) = plugins::examine(&inner, by, callers, changes)?;
+    let (plug, scene, images) = plugins::examine(&inner, by, from.callers, changes)?;
     let (upgrade, images) = Locked::new(&inner).describe(by, &scene, images)?;
-    carry_out(inner, wakeups, upgrade, images, Some(plug)).await
+    carry_out(inner, wakeups, upgrade, images, Some(plug), from.walks).await
 }
 
 /// 检查过的请求：等人同意，排队，等到做完。
@@ -325,8 +344,13 @@ async fn carry_out(
     upgrade: Upgrade,
     images: Vec<Prepared>,
     plug: Option<Plug>,
+    walks: Vec<u64>,
 ) -> Result<(), Refusal> {
-    let approver = Locked::new(&inner).manage.approver.clone();
+    let approver = {
+        let st = Locked::new(&inner);
+        st.untangled(upgrade.targets(), &walks)?;
+        st.manage.approver.clone()
+    };
     let agreed = !upgrade.widens()
         || match ask(&inner, &upgrade, &images, approver) {
             Some(decision) => decision.await.unwrap_or(false),
@@ -339,6 +363,8 @@ async fn carry_out(
         done: Mutex::new(Some(done)),
         plug,
         lame: OnceLock::new(),
+        walks,
+        leaving: Mutex::default(),
     });
     if !agreed {
         order.finish(&mut Locked::new(&inner), &[], &[], Err(Refusal::Rejected));
@@ -770,19 +796,29 @@ impl Runtime {
             let mine = |t: &Txn| matches!(&t.origin, Origin::Update(o) if Arc::ptr_eq(o, &outcome));
             outcome.get().is_none() && st.txns.iter().any(mine)
         };
+        let mut names = HashSet::new();
+        let mut ready = Vec::with_capacity(images.len());
+        for image in images {
+            let new = self.images.prepare(image, Arc::default())?;
+            let name = &new.header.name;
+            if !names.insert(name.clone()) {
+                return Err(format!("有两个镜像都是线 {name}"));
+            }
+            ready.push(new);
+        }
+        let _leaving = self.await_walks(|st| {
+            let all = st.strands.iter();
+            let old = all.filter(|(_, f)| names.contains(&f.name));
+            old.map(|(id, _)| *id).collect()
+        });
         {
             // 先等 HTTP 请求做完，再替换端口后面的线。
             let _route = self.gateway.drain();
             let _orch = self.orch.lock();
-            let mut staged = Vec::with_capacity(images.len());
+            let mut staged = Vec::with_capacity(ready.len());
             let mut removed = HashSet::new();
-            let mut names = HashSet::new();
-            for image in images {
-                let new = self.images.prepare(image, Arc::default())?;
+            for new in ready {
                 let name = &new.header.name;
-                if !names.insert(name.clone()) {
-                    return Err(format!("有两个镜像都是线 {name}"));
-                }
                 let st = self.st();
                 let mut same = st
                     .strands
@@ -831,9 +867,38 @@ impl Runtime {
         later.append(&mut st.manage.orders);
         st.manage.orders = later;
     }
+}
 
+impl Inner {
+    /// 没有谁还在遍历要停下的线。有的话登记一次，做完时会再来。
+    fn unwalked(&mut self, order: &Order) -> Result<bool, Refusal> {
+        let waker = Waker::from(self.images.membranes.wakeups().clone());
+        let mut slot = order.leaving.lock().unwrap();
+        if slot.is_none() {
+            self.untangled(order.targets(), &order.walks)?;
+        }
+        let new = || self.depart(order.targets(), order.walks.clone());
+        Ok(slot.get_or_insert_with(new).clear(&waker))
+    }
+}
+
+impl Runtime {
     /// 返回 false 表示这次还不能换。
     fn replace_now(&self, order: &Arc<Order>) -> bool {
+        {
+            let mut st = self.st();
+            if !order.pending() {
+                return true;
+            }
+            match st.unwalked(order) {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(refusal) => {
+                    order.finish(&mut st, &[], &[], Err(refusal));
+                    return true;
+                }
+            }
+        }
         // 先等 HTTP 请求做完。等的时候发起方可能已经取消。只插入新线时，正在运行的都不停，不用等。
         let _route = order.targets().next().map(|_| self.gateway.drain());
         let _orch = self.orch.lock();

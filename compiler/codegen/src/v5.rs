@@ -113,7 +113,7 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
             key: n.key.clone(),
             value: n.target.clone(),
             a: n.major as usize,
-            flags: u32::from(n.optional) | (u32::from(n.membrane) << 1),
+            flags: u32::from(n.optional) | (u32::from(n.membrane) << 1) | (u32::from(n.many) << 2),
             ..Row::default()
         });
         if n.membrane {
@@ -142,6 +142,13 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
                 });
             }
         }
+    }
+    for g in s.gives.iter().filter(|g| g.many) {
+        rows.push(Row {
+            kind: x_abi::v6::MANY,
+            key: g.key.clone(),
+            ..Row::default()
+        });
     }
     for a in &s.acts {
         rows.push(Row {

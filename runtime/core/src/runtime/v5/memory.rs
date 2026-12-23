@@ -251,7 +251,11 @@ impl Call<'_> {
                 self.keeper = Some((a[0], self.new_heap()))
             }
             // 先登记新的，再放掉旧的：中间没有空档。
-            "fresh" => self.renew(),
+            // 看得见的值都另存过了，借来的也不用再留。
+            "fresh" => {
+                self.renew();
+                self.loans.clear()
+            }
             _ => unreachable!(),
         }
         Ok(())
