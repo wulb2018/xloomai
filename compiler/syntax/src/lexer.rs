@@ -562,9 +562,11 @@ impl Lexer {
 
     /// 游标处的字符在别的语言里有意思时，换上说得出 X 写法的提示。
     fn habit(&self, d: Diag) -> Diag {
-        let before = self.c[..self.i].iter().rev().take_while(|x| **x != '\n').count();
+        // 只往前看一小段：一行里有几千个认不出的字符时，不能每个都从行首看起。
+        let before = self.c[..self.i].iter().rev().take(200).take_while(|x| **x != '\n').count();
         let line: String = self.c[self.i - before..self.i].iter().collect();
-        match crate::habits::symbol(&self.c[self.i..], line.chars().last(), &line) {
+        let rest = &self.c[self.i..self.c.len().min(self.i + 200)];
+        match crate::habits::symbol(rest, line.chars().last(), &line) {
             Some((hint, fix)) => {
                 let fix = fix.map(|(len, replace)| Fix { line: d.line, col: d.col, len, replace });
                 Diag { hint: Some(hint), fix, ..d }
