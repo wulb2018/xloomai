@@ -6,10 +6,10 @@
 cd tools/fuzz
 cargo build --release --offline
 target/release/x_fuzz run --seconds 60            # 试 60 秒
-target/release/x_fuzz run --seconds 3600 --seed 7 --jobs 6
+target/release/x_fuzz run --seconds 3600 --seed 7 --jobs 4
 ```
 
-`--seed` 是随机种子（默认 1），`--jobs` 是同时跑几个进程（默认用三分之一的核）。发现问题时退出码是 1，每种问题缩到很短，放在 `target/fuzz/found/`，同时打印出来。
+`--seed` 是随机种子（默认 1），`--jobs` 是同时跑几个进程（默认用三分之一的核，最多 4 个；这台电脑大家共用，不要开更多，否则会卡）。发现问题时退出码是 1，每种问题缩到很短，放在 `target/fuzz/found/`，同时打印出来。
 
 ## 查一个问题
 

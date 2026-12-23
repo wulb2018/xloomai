@@ -73,7 +73,7 @@ fn command(args: &[String]) -> ExitCode {
     match (args.first().map(String::as_str), plain.as_slice(), numbers.as_slice()) {
         (Some("run"), [], _) => {
             let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-            let (Some(seconds), Some(seed), Some(jobs)) = (number("seconds", 60), number("seed", 1), number("jobs", (cores / 3).max(1) as u64)) else { return usage() };
+            let (Some(seconds), Some(seed), Some(jobs)) = (number("seconds", 60), number("seed", 1), number("jobs", (cores / 3).clamp(1, 4) as u64)) else { return usage() };
             run(Duration::from_secs(seconds), seed, jobs.max(1))
         }
         (Some("case"), _, [Some(seed), Some(n)]) => {
