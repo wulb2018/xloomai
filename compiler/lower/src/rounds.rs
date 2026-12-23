@@ -195,14 +195,19 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
     }
 
-    /// 清空 `p` 处的列表或映射以前，放掉里面的每一项。
+    /// 清空 `p` 处的列表或映射以前，放掉里面的每一项。逐项放的循环要在辅助函数里：写在用户的函数里会在半路被停下来
+    /// （codegen 的 `loops`），留下已经放掉、却还在列表里的内容。
     pub fn drop_items(&mut self, p: PlaceV, item: &Ty) {
         if !self.cx.tys.has_heap(item) {
             return;
         }
         self.if_strand(p.own, |me, o| {
             let hdr = me.b.load(MType::Ptr, p.addr, 0);
-            me.drop_each(o, hdr, item);
+            let f = me.helper("x.drop_items", item, vec![MType::Ptr, MType::Ptr], |fl, ps, ty| {
+                fl.drop_each(ps[0], ps[1], ty);
+                fl.b.ret(&[]);
+            });
+            me.b.call(&f, &[o, hdr], &[]);
         });
     }
 

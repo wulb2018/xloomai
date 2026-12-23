@@ -67,3 +67,13 @@ v5 使用 [操作号表](../../runtime/abi/src/v5.rs)及 6 个 64 位字。值�
 `native.fmt_f32`、`native.fmt_f64`、`native.str_trim`、`native.str_upper`、`native.str_lower` 委托给 [x_native](../../std/native/src/lib.rs)，字符串由指定主人持有。另兼容手写 perf_tuner.xir 使用的 `std.fmt.f32` 和 `std.text.concat3`。这两个兼容入口返回本次调用的临时值。
 
 [T3 原生函数](../../spec/std.md) 使用同一套适配器。数学、解析小数、时钟的结果按单值 ABI 返回。String 参数传入地址，宿主先读取指针和长度，再复制 UTF-8 文本。旧的双返回值函数仍通过隐含结果区返回。v5 和 v6 共享的新操作号追加在已发布的 v6 等待操作之后，保证旧镜像编号稳定。见 [Calculator](../../runtime/host/demo/calculator.x)。
+
+## 生成的代码怎么变快的
+
+- 打开了 Cranelift 的优化（`opt_level=speed`）。
+- 只被整格读写或整段复制、地址没有交给别人的栈槽拆成变量，放进寄存器（`src/regs.rs`）。超过 256 字节或 16 格的不拆。留在栈上的只清零接着没有写满的部分。
+- 复制、清零、比较内存一次 8 个字节（`src/mem.rs`）。写死的长度不超过 128 字节时一句句展开。
+- 降级自己生成的短小辅助函数（取下标、取长度等，不超过 16 条指令，没有循环和源码位置）在调用处展开。断线时报的仍是调用处那一行。
+- `native.math_sqrt` 直接用处理器的开平方指令，不调用宿主。XIR 里仍是一次普通的调用。
+
+比较快慢用 `tools/bench`。

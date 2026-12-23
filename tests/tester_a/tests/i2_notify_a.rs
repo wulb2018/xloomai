@@ -1106,19 +1106,25 @@ fn i2_nt8_reserved_prefix_concurrent_create_and_linux_lifecycle() {
     for round in 0..10 {
         let name = unique_name(&format!("nt8_race_{round}"));
         let barrier = Arc::new(Barrier::new(12));
+        let creators_done = Arc::new(Barrier::new(8));
         let created = Arc::new(AtomicUsize::new(0));
         let mut threads = Vec::new();
 
         for _ in 0..8 {
             let b = Arc::clone(&barrier);
+            let cd = Arc::clone(&creators_done);
             let c = Arc::clone(&created);
             let n = name.clone();
             threads.push(thread::spawn(move || {
                 b.wait();
-                if let Ok(seg) = Segment::create(&n, 64) {
+                let res = Segment::create(&n, 64);
+                if res.is_ok() {
                     c.fetch_add(1, Ordering::SeqCst);
-                    // 保持一小会儿让打开方可以打开
-                    thread::sleep(Duration::from_millis(30));
+                }
+                // 等所有 8 个创建线程都试过之后再关闭，避免早关被慢线程合法抢注
+                cd.wait();
+                if let Ok(seg) = res {
+                    thread::sleep(Duration::from_millis(10));
                     drop(seg);
                 }
             }));

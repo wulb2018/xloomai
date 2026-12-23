@@ -1,8 +1,8 @@
-// case: 标准库的参数和结果暂不检查
+// case: std.fs 现已实现并照常类型检查
 // stage: types
 // expect: ok
 use std.fs
 
-fn f() -> I64 {
-    return fs.read("a.txt")
+fn f() -> String {
+    return fs.join(folder: "a", name: "b.txt")
 }

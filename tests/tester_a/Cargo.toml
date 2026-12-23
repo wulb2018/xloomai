@@ -21,6 +21,10 @@ x_runtime = { path = "../../runtime/core" }
 x_remote = { path = "../../runtime/remote" }
 x_keys = { path = "../../runtime/keys" }
 x_mic = { path = "../../runtime/mic" }
+x_code = { path = "../../runtime/code" }
+x_mcp = { path = "../../runtime/mcp" }
+x_pdf = { path = "../../runtime/pdf" }
+x_shell = { path = "../../runtime/shell" }
 x_agent = { path = "../../runtime/agent" }
 x_membrane = { path = "../../membrane" }
 x_codegen = { path = "../../compiler/codegen" }

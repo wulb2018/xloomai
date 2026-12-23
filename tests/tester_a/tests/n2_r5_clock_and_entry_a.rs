@@ -354,10 +354,11 @@ test "virtual clock wait 1h matches time.since" {
         "越界调用时提供方函数体不得执行"
     );
 
-    // 非 remote 接口不检查入口限制
+    // 非 remote 接口按新规则（Q3 types.md 1.3）在范围内可正常调用；
+    // 旧的“越界 n=9 应当成功”断言已按 Q3 答疑移除，以便编译器去掉 local_fn 例外。
     assert_eq!(
-        val(caller.call("call_local", r#"{"n":9}"#, None).unwrap()),
-        json!(9)
+        val(caller.call("call_local", r#"{"n":3}"#, None).unwrap()),
+        json!(3)
     );
 
     rt.unweave_all();

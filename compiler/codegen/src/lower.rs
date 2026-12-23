@@ -2,6 +2,7 @@ use super::*;
 use cranelift_codegen::ir::{
     condcodes::IntCC, Block, BlockArg, MemFlags, StackSlotData, StackSlotKind, TrapCode, Value,
 };
+use cranelift_frontend::Variable;
 use std::mem::offset_of;
 use x::{Host, Op, Term};
 
@@ -9,23 +10,62 @@ struct Body<'a, 'u> {
     module: &'a mut ObjectModule,
     symbols: &'a Symbols<'u>,
     unit: &'u x::Unit,
+    host: Value,
+    checks: ops::Checks,
+    places: &'a mut Places,
+    frame: Frame<'u>,
+    /// 正在展开的函数，见 [`Body::inline`]。
+    inside: Vec<&'u str>,
+}
+
+/// 正在翻译的一个函数：外面的，或者在调用处展开的。
+struct Frame<'u> {
     blocks: HashMap<&'u str, Block>,
     vals: HashMap<x::Value, Value>,
-    host: Value,
-    output: Option<Value>,
-    checks: ops::Checks,
+    slots: regs::Slots,
+    /// 放进寄存器的栈槽，每一格（从哪里起）是哪个变量。
+    vars: HashMap<x::Value, Vec<(i64, ir::Type, Variable)>>,
+    exit: Exit,
 }
+
+/// 返回时怎么交出结果。
+#[derive(Clone, Copy)]
+enum Exit {
+    Return,
+    /// 写进调用方给的结果区。
+    Area(Value),
+    /// 展开的：带着结果跳到这个块。
+    Join(Block),
+}
+
+/// 辅助函数里再展开辅助函数，最多这么多层。
+const DEPTH: usize = 3;
 
 /// 每个循环里至少有一个的块：深度优先遍历时又跳回到的、还没有走完的块。
 ///
 /// 降级自己生成的辅助函数（复制、比较、整理映射等）不算：圈数有限，
 /// 而且停在半路会留下整理到一半的列表和映射。它们名字以 `x.` 开头，也没有源码位置。
 pub(super) fn loops(f: &x::Func) -> HashSet<&str> {
-    let mut heads = HashSet::new();
-    let mut ops = f.blocks.iter().flat_map(|b| &b.insts);
-    if f.name.starts_with("x.") && !ops.any(|i| matches!(i.op, Op::At { .. })) {
-        return heads;
+    if helper(f) {
+        return HashSet::new();
     }
+    heads(f)
+}
+
+/// 降级自己生成的辅助函数。
+fn helper(f: &x::Func) -> bool {
+    let mut ops = f.blocks.iter().flat_map(|b| &b.insts);
+    f.name.starts_with("x.") && !ops.any(|i| matches!(i.op, Op::At { .. }))
+}
+
+/// 短小的辅助函数，在调用处展开比调用它还省。没有循环，也没有源码位置，断线时报的还是调用处那一行。
+pub(super) fn small(f: &x::Func) -> bool {
+    let len: usize = f.blocks.iter().map(|b| b.insts.len() + 1).sum();
+    len <= 16 && f.kind == x::FuncKind::Local && helper(f) && heads(f).is_empty()
+}
+
+fn heads(f: &x::Func) -> HashSet<&str> {
+    let mut heads = HashSet::new();
     let targets: HashMap<_, _> = f
         .blocks
         .iter()
@@ -58,78 +98,37 @@ pub(super) fn loops(f: &x::Func) -> HashSet<&str> {
     heads
 }
 
-pub(super) fn function(
+pub(super) fn function<'u>(
     module: &mut ObjectModule,
-    symbols: &Symbols,
-    unit: &x::Unit,
-    f: &x::Func,
+    symbols: &Symbols<'u>,
+    unit: &'u x::Unit,
+    f: &'u x::Func,
     loops: &HashSet<&str>,
     places: &mut Places,
     func: &mut ir::Function,
 ) -> Result<()> {
     let mut fb = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(func, &mut fb);
-    let mut blocks = HashMap::new();
-    let mut vals = HashMap::new();
-    for (i, block) in f.blocks.iter().enumerate() {
-        let id = b.create_block();
-        blocks.insert(block.name.as_str(), id);
-        if i == 0 {
-            b.append_block_params_for_function_params(id);
-            let hidden = 1 + usize::from(f.rets.len() > 1);
-            for ((v, _), actual) in block.params.iter().zip(&b.block_params(id)[hidden..]) {
-                vals.insert(*v, *actual);
-            }
-        } else {
-            for (v, t) in &block.params {
-                vals.insert(*v, b.append_block_param(id, ty(*t)));
-            }
-        }
-    }
-    let entry = f.blocks.first().context("没有入口块")?;
-    let params = b.block_params(blocks[entry.name.as_str()]);
+    let start = b.create_block();
+    b.append_block_params_for_function_params(start);
+    b.switch_to_block(start);
+    let params = b.block_params(start).to_vec();
+    let hidden = 1 + usize::from(f.rets.len() > 1);
+    let exit = match hidden {
+        1 => Exit::Return,
+        _ => Exit::Area(params[1]),
+    };
     let mut body = Body {
         module,
         symbols,
         unit,
-        blocks,
-        vals,
         host: params[0],
         checks: ops::Checks::default(),
-        output: (f.rets.len() > 1).then(|| params[1]),
+        places,
+        frame: Frame::empty(exit),
+        inside: vec![&f.name],
     };
-    // 先翻译支配块，允许源文件把循环体、汇合块写在任意位置。
-    let by_name: HashMap<_, _> = f
-        .blocks
-        .iter()
-        .map(|block| (block.name.as_str(), block))
-        .collect();
-    let mut seen = HashSet::new();
-    let mut stack = vec![entry];
-    while let Some(block) = stack.pop() {
-        if !seen.insert(&block.name) {
-            continue;
-        }
-        b.switch_to_block(body.blocks[block.name.as_str()]);
-        b.set_srcloc(Default::default());
-        if loops.contains(block.name.as_str()) {
-            body.pause(&mut b)?;
-        }
-        for inst in &block.insts {
-            if let Op::At { file, line } = inst.op {
-                b.set_srcloc(places.id(file, line));
-            }
-            let results = body
-                .instruction(&mut b, &inst.op)
-                .with_context(|| format!("{} 第 {} 行", block.name, inst.pos.line))?;
-            ensure!(results.len() == inst.results.len(), "指令结果数量不匹配");
-            body.vals.extend(inst.results.iter().copied().zip(results));
-        }
-        body.terminate(&mut b, &block.term)?;
-        for target in block.term.targets().into_iter().rev() {
-            stack.push(by_name[target.block.as_str()]);
-        }
-    }
+    body.translate(&mut b, f, &params[hidden..], loops)?;
     for ((reason, place), fail) in std::mem::take(&mut body.checks.0) {
         b.switch_to_block(fail);
         b.set_srcloc(place);
@@ -147,6 +146,14 @@ pub(super) fn function(
     b.seal_all_blocks();
     b.finalize();
     Ok(())
+}
+
+fn zero(b: &mut FunctionBuilder, t: ir::Type) -> Value {
+    match t {
+        F32 => b.ins().f32const(0.0),
+        F64 => b.ins().f64const(0.0),
+        t => b.ins().iconst(t, 0),
+    }
 }
 
 // XIR 接受有符号和无符号写法。Cranelift 的窄立即数只保留目标位宽内的位。
@@ -182,66 +189,162 @@ pub(super) fn slot(b: &mut FunctionBuilder, size: u64, align: u64) -> Result<Val
     Ok(b.ins().band_imm(p, -(align as i64)))
 }
 
-// 不引入 CRT。长度为零时不访问地址，memcmp 按无符号字节比较。
-enum Memory {
-    Copy(Value),
-    Set(Value),
-    Compare(Value),
+impl Frame<'_> {
+    fn empty(exit: Exit) -> Self {
+        Frame {
+            blocks: HashMap::new(),
+            vals: HashMap::new(),
+            slots: regs::Slots::default(),
+            vars: HashMap::new(),
+            exit,
+        }
+    }
 }
 
-fn memory(b: &mut FunctionBuilder, dst: Value, n: Value, op: Memory) -> Vec<Value> {
-    let head = b.create_block();
-    let body = b.create_block();
-    let done = b.create_block();
-    let i = b.append_block_param(head, I64);
-    let compare = matches!(op, Memory::Compare(_));
-    if compare {
-        b.append_block_param(done, I32);
-    }
-    let zero = b.ins().iconst(I64, 0);
-    let equal = b.ins().iconst(I32, 0);
-    let args = if compare {
-        vec![BlockArg::Value(equal)]
-    } else {
-        vec![]
-    };
-    b.ins().jump(head, &[zero.into()]);
-    b.switch_to_block(head);
-    let more = b.ins().icmp(IntCC::UnsignedLessThan, i, n);
-    b.ins().brif(more, body, &[], done, &args);
-    b.switch_to_block(body);
-    let at = b.ins().iadd(dst, i);
-    let flags = MemFlags::new();
-    let next = b.ins().iadd_imm(i, 1);
-    match op {
-        Memory::Set(byte) => {
-            b.ins().store(flags, byte, at, 0);
+impl<'u> Body<'_, 'u> {
+    /// 翻译 `f` 的全部块。调用时停在还没有写完的一块，由它跳进入口。
+    fn translate(
+        &mut self,
+        b: &mut FunctionBuilder,
+        f: &'u x::Func,
+        args: &[Value],
+        loops: &HashSet<&str>,
+    ) -> Result<()> {
+        for block in &f.blocks {
+            let id = b.create_block();
+            self.frame.blocks.insert(&block.name, id);
+            for (v, t) in &block.params {
+                let actual = b.append_block_param(id, ty(*t));
+                self.frame.vals.insert(*v, actual);
+            }
         }
-        Memory::Copy(src) | Memory::Compare(src) => {
-            let p = b.ins().iadd(src, i);
-            let byte = b.ins().load(I8, flags, p, 0);
-            if compare {
-                let a = b.ins().load(I8, flags, at, 0);
-                let lt = b.ins().icmp(IntCC::UnsignedLessThan, a, byte);
-                let ne = b.ins().icmp(IntCC::NotEqual, a, byte);
-                let neg = b.ins().iconst(I32, i64::from(u32::MAX));
-                let pos = b.ins().iconst(I32, 1);
-                let result = b.ins().select(lt, neg, pos);
-                b.ins()
-                    .brif(ne, done, &[result.into()], head, &[next.into()]);
-            } else {
-                b.ins().store(flags, byte, at, 0);
+        // 先翻译支配块，允许源文件把循环体、汇合块写在任意位置。
+        let order = regs::order(f);
+        self.frame.slots = regs::slots(self.unit, &order);
+        let entry = order.first().context("没有入口块")?;
+        let args: Vec<BlockArg> = args.iter().map(|v| (*v).into()).collect();
+        b.ins().jump(self.frame.blocks[entry.name.as_str()], &args);
+        let place = b.srcloc();
+        for block in order {
+            b.switch_to_block(self.frame.blocks[block.name.as_str()]);
+            b.set_srcloc(place);
+            if loops.contains(block.name.as_str()) {
+                self.pause(b)?;
+            }
+            for inst in &block.insts {
+                let results = self
+                    .instruction(b, inst)
+                    .with_context(|| format!("{} 第 {} 行", block.name, inst.pos.line))?;
+                ensure!(results.len() == inst.results.len(), "指令结果数量不匹配");
+                let results = inst.results.iter().copied().zip(results);
+                self.frame.vals.extend(results);
+            }
+            self.terminate(b, &block.term)?;
+        }
+        Ok(())
+    }
+
+    /// 在这里展开 `f`，不调用它。
+    fn inline(
+        &mut self,
+        b: &mut FunctionBuilder,
+        f: &'u x::Func,
+        args: &[x::Value],
+    ) -> Result<Vec<Value>> {
+        let args: Vec<_> = args.iter().map(|v| self.frame.vals[v]).collect();
+        let join = b.create_block();
+        for t in &f.rets {
+            b.append_block_param(join, ty(*t));
+        }
+        let place = b.srcloc();
+        let outer = std::mem::replace(&mut self.frame, Frame::empty(Exit::Join(join)));
+        self.inside.push(&f.name);
+        self.translate(b, f, &args, &HashSet::new())?;
+        self.inside.pop();
+        self.frame = outer;
+        b.switch_to_block(join);
+        b.set_srcloc(place);
+        Ok(b.block_params(join).to_vec())
+    }
+
+    /// 执行到 `slot`：准备好它的地方，都是 0。
+    fn open(
+        &mut self,
+        b: &mut FunctionBuilder,
+        s: x::Value,
+        size: u64,
+        align: u64,
+    ) -> Result<Value> {
+        let slots = &self.frame.slots;
+        if let Some(cells) = slots.cells(s) {
+            let mut vars = Vec::new();
+            for (at, t) in cells {
+                let var = b.declare_var(*t);
+                let zero = zero(b, *t);
+                b.def_var(var, zero);
+                vars.push((*at, *t, var));
+            }
+            self.frame.vars.insert(s, vars);
+            // 没有地址，也没有人用。
+            return Ok(b.ins().iconst(I64, 0));
+        }
+        let p = slot(b, size, align)?;
+        for (from, to) in slots.zero(s) {
+            mem::zero(b, p, *from, *to);
+        }
+        Ok(p)
+    }
+
+    /// `ptr + offset` 处的变量，和它的类型。不在寄存器里时没有。
+    fn var(&self, ptr: x::Value, offset: i64) -> Result<Option<Variable>> {
+        let Some((s, at)) = self.frame.slots.place(ptr) else {
+            return Ok(None);
+        };
+        let cells = &self.frame.vars[&s];
+        let cell = cells.iter().find(|c| c.0 == at + offset);
+        Ok(Some(cell.context("栈槽里没有这一格")?.2))
+    }
+
+    /// 从 `ptr` 起 `len` 个字节里的各格，位置从 `ptr` 算起。不在寄存器里时没有。
+    fn span(&self, ptr: x::Value, len: i64) -> Option<Vec<(i64, ir::Type, Variable)>> {
+        let (s, from) = self.frame.slots.place(ptr)?;
+        let cells = self.frame.vars[&s].iter();
+        let cells = cells.map(|(at, t, var)| (at - from, *t, *var));
+        Some(cells.filter(|c| (0..len).contains(&c.0)).collect())
+    }
+
+    fn copy(&mut self, b: &mut FunctionBuilder, dst: x::Value, src: x::Value, len: x::Value) {
+        let n = self.frame.slots.len(len);
+        let (d, s) = (self.frame.vals[&dst], self.frame.vals[&src]);
+        let (to, from) = match n {
+            Some(n) => (self.span(dst, n), self.span(src, n)),
+            None => (None, None),
+        };
+        match (to, from) {
+            (None, None) => mem::copy(b, d, s, self.frame.vals[&len], n),
+            (Some(to), None) => {
+                for (at, t, var) in to {
+                    let v = mem::load(b, t, s, at);
+                    b.def_var(var, v);
+                }
+            }
+            (None, Some(from)) => {
+                for (at, _, var) in from {
+                    let v = b.use_var(var);
+                    mem::store(b, v, d, at);
+                }
+            }
+            // 两边的格一样，见 `regs`。
+            (Some(to), Some(from)) => {
+                debug_assert_eq!(to.len(), from.len());
+                for ((.., to), (.., from)) in to.into_iter().zip(from) {
+                    let v = b.use_var(from);
+                    b.def_var(to, v);
+                }
             }
         }
     }
-    if !compare {
-        b.ins().jump(head, &[next.into()]);
-    }
-    b.switch_to_block(done);
-    b.block_params(done).to_vec()
-}
 
-impl Body<'_, '_> {
     /// 宿主要问时才调用它，平时只多读一次内存。
     fn pause(&mut self, b: &mut FunctionBuilder) -> Result<()> {
         let pause = self.symbols.pause.context("缺少循环的检查")?;
@@ -260,9 +363,9 @@ impl Body<'_, '_> {
         Ok(())
     }
 
-    fn instruction(&mut self, b: &mut FunctionBuilder, op: &Op) -> Result<Vec<Value>> {
-        let v = |i: &x::Value| self.vals[i];
-        let result = match op {
+    fn instruction(&mut self, b: &mut FunctionBuilder, inst: &'u x::Inst) -> Result<Vec<Value>> {
+        let v = |i: &x::Value| self.frame.vals[i];
+        let result = match &inst.op {
             Op::Iconst { ty: t, value } => b.ins().iconst(ty(*t), immediate(*value, t.bytes() * 8)),
             Op::Fconst {
                 ty: MType::F32,
@@ -282,52 +385,62 @@ impl Body<'_, '_> {
                     .declare_func_in_func(self.symbols.funcs[name.as_str()], b.func);
                 b.ins().func_addr(I64, f)
             }
-            // 源码位置（xir.md 13.12），排期 Q2：现在还没有写进镜像。
-            Op::At { .. } => return Ok(Vec::new()),
-            Op::Slot { size, align } => {
-                let p = slot(b, *size, *align)?;
-                let n = b.ins().iconst(I64, *size as i64);
-                let zero = b.ins().iconst(I8, 0);
-                memory(b, p, n, Memory::Set(zero));
-                p
+            // 源码位置（xir.md 13.12）。
+            Op::At { file, line } => {
+                b.set_srcloc(self.places.id(*file, *line));
+                return Ok(vec![]);
             }
+            Op::Slot { size, align } => self.open(b, inst.results[0], *size, *align)?,
             Op::Binary { op, a, b: c } => self.checks.binary(b, *op, v(a), v(c)),
             Op::Unary { op, a } => self.checks.unary(b, *op, v(a)),
             Op::Convert { op, to, a } => self.checks.convert(b, *op, ty(*to), v(a)),
             Op::Icmp { cond, a, b: c } => b.ins().icmp(ops::int(*cond), v(a), v(c)),
             Op::Fcmp { cond, a, b: c } => b.ins().fcmp(ops::float(*cond), v(a), v(c)),
             Op::Select { cond, a, b: c } => b.ins().select(v(cond), v(a), v(c)),
-            Op::Load { ty: t, ptr, offset } => {
-                let p = b.ins().iadd_imm(v(ptr), *offset);
-                b.ins().load(ty(*t), MemFlags::new(), p, 0)
-            }
+            Op::Load { ty: t, ptr, offset } => match self.var(*ptr, *offset)? {
+                Some(var) => b.use_var(var),
+                None => mem::load(b, ty(*t), v(ptr), *offset),
+            },
             Op::Store { ptr, value, offset } => {
-                let p = b.ins().iadd_imm(v(ptr), *offset);
-                b.ins().store(MemFlags::new(), v(value), p, 0);
+                match self.var(*ptr, *offset)? {
+                    Some(var) => b.def_var(var, v(value)),
+                    None => mem::store(b, v(value), v(ptr), *offset),
+                }
                 return Ok(vec![]);
             }
             Op::Memcpy { dst, src, len } => {
-                return Ok(memory(b, v(dst), v(len), Memory::Copy(v(src))))
+                self.copy(b, *dst, *src, *len);
+                return Ok(vec![]);
             }
             Op::Memset { dst, byte, len } => {
-                return Ok(memory(b, v(dst), v(len), Memory::Set(v(byte))))
+                let n = self.frame.slots.len(*len);
+                if let Some(cells) = n.and_then(|n| self.span(*dst, n)) {
+                    // 放进寄存器的只会整段清零，见 `regs`。
+                    for (_, t, var) in cells {
+                        let zero = zero(b, t);
+                        b.def_var(var, zero);
+                    }
+                } else if let (Some(n @ 0..), Some(0)) = (n, self.frame.slots.len(*byte)) {
+                    mem::zero(b, v(dst), 0, n);
+                } else {
+                    mem::fill(b, v(dst), v(byte), v(len));
+                }
+                return Ok(vec![]);
             }
-            Op::Memcmp { a, b: c, len } => {
-                return Ok(memory(b, v(a), v(len), Memory::Compare(v(c))))
+            Op::Memcmp { a, b: c, len } => mem::compare(b, v(a), v(c), v(len)),
+            // 处理器有现成的指令，不用去问宿主。签名在 `v5::native` 里核对过。
+            Op::Call { func, args }
+                if self.symbols.output == Output::V5 && func == "native.math_sqrt" =>
+            {
+                b.ins().sqrt(v(&args[1]))
             }
             Op::Call { func, args } => {
-                let rets = self
-                    .unit
-                    .func(func)
-                    .map(|f| &f.rets)
-                    .or_else(|| {
-                        self.unit
-                            .externs
-                            .iter()
-                            .find(|f| f.name == *func)
-                            .map(|f| &f.rets)
-                    })
-                    .context("未知函数")?;
+                if let Some(f) = self.symbols.small.get(func.as_str()) {
+                    if self.inside.len() <= DEPTH && !self.inside.contains(&func.as_str()) {
+                        return self.inline(b, f, args);
+                    }
+                }
+                let rets = regs::rets(self.unit, func).context("未知函数")?;
                 let f = self
                     .module
                     .declare_func_in_func(self.symbols.funcs[func.as_str()], b.func);
@@ -361,7 +474,7 @@ impl Body<'_, '_> {
         if rets.len() > 1 {
             params.push(slot(b, rets.len() as u64 * 8, 8)?);
         }
-        params.extend(args.iter().map(|v| self.vals[v]));
+        params.extend(args.iter().map(|v| self.frame.vals[v]));
         let inst = emit(b, &params);
         if rets.len() > 1 {
             return Ok(rets
@@ -378,8 +491,8 @@ impl Body<'_, '_> {
 
     fn target(&self, t: &x::Target) -> (Block, Vec<BlockArg>) {
         (
-            self.blocks[t.block.as_str()],
-            t.args.iter().map(|v| self.vals[v].into()).collect(),
+            self.frame.blocks[t.block.as_str()],
+            t.args.iter().map(|v| self.frame.vals[v].into()).collect(),
         )
     }
 
@@ -392,14 +505,14 @@ impl Body<'_, '_> {
             Term::Brif { cond, then, other } => {
                 let (yes, a) = self.target(then);
                 let (no, c) = self.target(other);
-                b.ins().brif(self.vals[cond], yes, &a, no, &c);
+                b.ins().brif(self.frame.vals[cond], yes, &a, no, &c);
             }
             Term::Switch {
                 value,
                 default,
                 cases,
             } => {
-                let x = self.vals[value];
+                let x = self.frame.vals[value];
                 let bits = b.func.dfg.value_type(x).bits();
                 let mut seen = HashSet::new();
                 for (n, t) in cases {
@@ -415,18 +528,26 @@ impl Body<'_, '_> {
                 b.ins().jump(block, &args);
             }
             Term::Return(values) => {
-                if let Some(out) = self.output {
-                    for (i, v) in values.iter().enumerate() {
-                        b.ins()
-                            .store(MemFlags::new(), self.vals[v], out, (i * 8) as i32);
+                let values: Vec<_> = values.iter().map(|v| self.frame.vals[v]).collect();
+                match self.frame.exit {
+                    Exit::Return => {
+                        b.ins().return_(&values);
                     }
-                    b.ins().return_(&[]);
-                } else {
-                    let args: Vec<_> = values.iter().map(|v| self.vals[v]).collect();
-                    b.ins().return_(&args);
+                    Exit::Area(out) => {
+                        for (i, v) in values.into_iter().enumerate() {
+                            mem::store(b, v, out, i as i64 * 8);
+                        }
+                        b.ins().return_(&[]);
+                    }
+                    Exit::Join(block) => {
+                        let args: Vec<BlockArg> = values.into_iter().map(Into::into).collect();
+                        b.ins().jump(block, &args);
+                    }
                 }
             }
-            Term::Fail { text, len } => self.fail(b, self.vals[text], self.vals[len])?,
+            Term::Fail { text, len } => {
+                self.fail(b, self.frame.vals[text], self.frame.vals[len])?
+            }
             Term::Cancel => {
                 ensure!(
                     self.symbols.output != Output::V4,
@@ -514,7 +635,7 @@ impl Body<'_, '_> {
             let Host::Log { text, len } = h else {
                 bail!("{} 需要 ABI v5", h.name())
             };
-            self.log_v4(b, self.vals[text], self.vals[len])?;
+            self.log_v4(b, self.frame.vals[text], self.frame.vals[len])?;
             return Ok(vec![]);
         }
         let mut args = Vec::new();
@@ -612,7 +733,7 @@ impl Body<'_, '_> {
             }
             _ => {}
         }
-        args.extend(h.operands().iter().map(|(v, _)| self.vals[v]));
+        args.extend(h.operands().iter().map(|(v, _)| self.frame.vals[v]));
         let name = h.name().trim_start_matches("host.");
         if h.cell().is_some() {
             self.adapter(b, &format!("{name}.wait"), &args, h.results())

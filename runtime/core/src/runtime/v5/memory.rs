@@ -271,6 +271,11 @@ impl Call<'_> {
         Ok(q)
     }
     pub(super) fn native(&self, op: &str, a: &mut abi::Args) -> Result<(), String> {
+        // 标量结果覆盖参数区的第一个字。不分配内存，所以不看主人，镜像给的是空的。
+        if let Some(value) = self.scalar(op, a)? {
+            a[0] = value;
+            return Ok(());
+        }
         let owner = if op.starts_with("std.") {
             self.temp.clone()
         } else {
@@ -301,8 +306,22 @@ impl Call<'_> {
             result[8..].copy_from_slice(&(digest.len() as u64).to_le_bytes());
             return copy_out(a[1] as usize, &result);
         }
-        // 标量结果覆盖参数区的第一个字，不在 owner 下分配结果槽。
-        let scalar = match op {
+        let value = match op {
+            "native.fmt_f32" => x_native::fmt_f32(f32::from_bits(a[1] as u32)),
+            "native.fmt_f64" => x_native::fmt_f64(f64::from_bits(a[1])),
+            "native.str_trim" => x_native::str_trim(&text(a[1], a[2])?),
+            "native.str_upper" => x_native::str_upper(&text(a[1], a[2])?),
+            "native.str_lower" => x_native::str_lower(&text(a[1], a[2])?),
+            "std.fmt.f32" => x_native::fmt_f32(f32::from_bits(a[0] as u32)),
+            "std.text.concat3" => text(a[0], a[1])? + &text(a[2], a[3])? + &text(a[4], a[5])?,
+            _ => return Err(format!("未知原生操作 {op}")),
+        };
+        (a[0], a[1]) = owner.string(value)?;
+        Ok(())
+    }
+    /// 结果是一个数或真假的原生函数。别的操作是 `None`。
+    fn scalar(&self, op: &str, a: &abi::Args) -> Result<Option<u64>, String> {
+        Ok(match op {
             "native.text_utf8_ok" => Some(u64::from(x_native::text_utf8_ok(&bytes_arg(a[1])?))),
             "native.text_float_ok" => Some(u64::from(x_native::text_float_ok(&string_arg(a[1])?))),
             "native.text_float_of" => Some(
@@ -321,22 +340,6 @@ impl Call<'_> {
                 .strip_prefix("native.math_")
                 .and_then(|name| x_native::math(name, f64::from_bits(a[1]), f64::from_bits(a[2])))
                 .map(f64::to_bits),
-        };
-        if let Some(value) = scalar {
-            a[0] = value;
-            return Ok(());
-        }
-        let value = match op {
-            "native.fmt_f32" => x_native::fmt_f32(f32::from_bits(a[1] as u32)),
-            "native.fmt_f64" => x_native::fmt_f64(f64::from_bits(a[1])),
-            "native.str_trim" => x_native::str_trim(&text(a[1], a[2])?),
-            "native.str_upper" => x_native::str_upper(&text(a[1], a[2])?),
-            "native.str_lower" => x_native::str_lower(&text(a[1], a[2])?),
-            "std.fmt.f32" => x_native::fmt_f32(f32::from_bits(a[0] as u32)),
-            "std.text.concat3" => text(a[0], a[1])? + &text(a[2], a[3])? + &text(a[4], a[5])?,
-            _ => return Err(format!("未知原生操作 {op}")),
-        };
-        (a[0], a[1]) = owner.string(value)?;
-        Ok(())
+        })
     }
 }
