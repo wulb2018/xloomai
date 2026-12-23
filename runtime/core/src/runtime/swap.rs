@@ -266,7 +266,7 @@ impl Inner {
             .filter(|n| {
                 !n.optional
                     && self.provider_of(&n.key, id).is_none()
-                    && !self.serves_http(id, n)
+                    && !self.serves_net(id, n)
                     && self.offers(id, n).is_none()
             })
             .map(|n| format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major))

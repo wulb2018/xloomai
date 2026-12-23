@@ -248,6 +248,12 @@ struct Call<'a> {
     inherited: bool,
     snapshot: Option<usize>,
     group: Option<Arc<Mutex<Effects>>>,
+    /// 这次调用打开的连接。`pay`、分支和它共用一份，跨线的调用有自己的。
+    lines: net::Lines,
+    /// 等到了、还没有交到程序手里的内容。
+    receipt: Option<net::Receipt>,
+    /// 已经把连接上的内容交给程序了。
+    received: bool,
     _reader: Option<Reader>,
 }
 type Reader = x_execution::Reader<memory::Block>;
@@ -269,6 +275,9 @@ impl<'a> Call<'a> {
             inherited: false,
             snapshot: None,
             group: None,
+            lines: Default::default(),
+            receipt: None,
+            received: false,
             temp: Heap::new(vm.heap.live.clone()),
             vm,
             journal: Default::default(),
