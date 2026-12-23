@@ -1,4 +1,4 @@
-# M1 测试范围：内存不再只增不减（Codex，需求单 079、081）
+# G1 测试范围：内存不再只增不减（Codex，需求单 079、081）
 
 被测对象：`x build` 生成的循环和给字段换值的代码，宿主回收内存的时机。
 依据：[`spec/xir.md`](../../spec/xir.md) 7.1、12.7，[`spec/concurrency.md`](../../spec/concurrency.md) 第 8 节，[runtime/README.md](../../runtime/README.md) 的“081 内存什么时候放掉”。
