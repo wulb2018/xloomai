@@ -400,6 +400,21 @@ strand Main @1 {
         assert!(!old.diags.is_empty() && old.diags.iter().all(|(_, d)| d.code == crate::cx::UNSUPPORTED));
     }
 
+    /// 用了标准库的原生函数而报错时，位置是调用的地方，不是标准库里声明的行号。
+    #[test]
+    fn unsupported_points_at_the_call() {
+        const SRC: &str = "use std.upgrade\n\n/// 应用。\nstrand App @1 {\n    /// 装了哪些。\n    tool installed() -> List[String] {\n        return upgrade.inserted()\n    }\n\n    /// 换。\n    tool swap() -> Result[Unit, upgrade.Refused] uses reweave {\n        return reweave {\n            replace self with \"a.xs\"\n        }\n    }\n}\n";
+        let path = x_sema::abs_path(&std::env::temp_dir().join("x-lower-inserted.x"));
+        let overlay = std::collections::HashMap::from([(path.clone(), SRC.to_string())]);
+        let prog = x_sema::load_program_overlay(&[path.to_str().expect("路径是 UTF-8")], overlay).expect("能读入");
+        assert!(prog.report.diags.is_empty(), "{:?}", prog.report.diags);
+        let found: Vec<_> = crate::lower(&prog).diags.iter().map(|(f, d)| (f.clone(), d.line, d.message.clone())).collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].1 == 7 && found[0].2.contains("列出装过的插件"), "{found:?}");
+        assert!(found[1].1 == 13 && found[1].2.contains("换掉自己"), "{found:?}");
+        assert!(found.iter().all(|(f, ..)| prog.world.files[*f].path.ends_with("x-lower-inserted.x")), "{found:?}");
+    }
+
     /// 遍历 `many` 的依赖（xir.md 7.9）：名单在每一条离开循环的路上都松开，`return`、`?`、`require` 也一样；
     /// `continue`、`break` 不多松；`together` 的分支调用的是外面取到的那根线。
     #[test]

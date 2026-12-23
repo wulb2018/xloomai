@@ -765,7 +765,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     if self.cx.w.std_mods.get("json") == Some(&self.cx.w.files[file].module) {
                         return self.json_native(file, item, targs, args, ty);
                     }
-                    return self.native_call(file, item, args, ty);
+                    return self.native_call(e.pos, file, item, args, ty);
                 }
                 let job = Job::Item { file, item, targs };
                 let recv = match &callee.kind {
@@ -853,8 +853,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 调用标准库的 `native fn`（spec/std.md 第 2 节）：只换个类型的几个由降级直接生成，其余是 `extern func @native.模块_函数`，
-    /// 参数是 `owner`、（结果在内存里时）结果槽、各个参数（按普通函数的约定）。
-    fn native_call(&mut self, file: usize, item: usize, args: &[Arg], ty: &Ty) -> V {
+    /// 参数是 `owner`、（结果在内存里时）结果槽、各个参数（按普通函数的约定）。`pos` 是调用的位置，报错用它：
+    /// 声明在标准库里，和正在降级的不是同一个文件。
+    fn native_call(&mut self, pos: Pos, file: usize, item: usize, args: &[Arg], ty: &Ty) -> V {
         let w = self.cx.w;
         let module = &w.modules[w.files[file].module].name;
         let short = module.strip_prefix("std.").unwrap_or(module).to_string();
@@ -864,12 +865,13 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let vals = self.args(args, &sig.params, &Changes::default());
         // 测试用的宿主操作（xir.md 14.2）。
         if short == "testing" {
-            return self.testing_native(fd.sig.name.pos, &fname, vals, ty);
+            return self.testing_native(pos, &fname, vals, ty);
         }
         // 换掉自己（xir.md 7.6）：`{ status: I64 @0, reason: String @8 }`，宿主只写 reason。
         if short == "upgrade" {
             if !self.cx.v2 {
-                return self.unsupported(fd.sig.name.pos, "xir 0.1 里换掉自己", ty);
+                let what = if fname == "inserted" { "xir 0.1 里列出装过的插件" } else { "xir 0.1 里换掉自己" };
+                return self.unsupported(pos, what, ty);
             }
             // 这根线插入过、现在还在的线（xir.md 7.8）。
             if fname == "inserted" {
@@ -942,6 +944,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// `reweave { replace self with 路径 }`：调用 `std.upgrade` 的 `replace_self`（std/x/upgrade.x）。
     fn reweave_self(&mut self, path: &Expr, ty: &Ty) -> V {
+        if !self.cx.v2 {
+            return self.unsupported(path.pos, "xir 0.1 里换掉自己", ty);
+        }
         let Some(job) = self.upgrade_fn("replace_self") else { return self.dummy(ty) };
         let v = self.expr_to(path, &Ty::Str);
         let (sig, _) = self.cx.job_sig(&job);
