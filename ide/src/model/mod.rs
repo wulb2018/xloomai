@@ -114,6 +114,15 @@ impl Failure {
     }
 }
 
+/// 这个服务有哪些模型。
+pub async fn list(service: &Service) -> Result<Vec<String>, Failure> {
+    let secret = service.secret().map_err(Failure::key)?;
+    match service.kind {
+        Kind::Anthropic => claude::list(service, secret).await,
+        Kind::OpenAi => openai::list(service, secret).await,
+    }
+}
+
 /// 一次对话。前面说过的都记在里面，只往后加，不改。
 pub enum Chat {
     Claude(Box<claude::Chat>),
@@ -168,7 +177,7 @@ impl Chat {
     }
 
     /// 发出去，等它回答完。失败时对话不变，可以再发一次；中途丢掉这个 future 也一样。
-    pub async fn turn(&mut self, on: &mut dyn FnMut(Delta)) -> Result<Reply, Failure> {
+    pub async fn turn(&mut self, on: &mut (impl FnMut(Delta) + ?Sized)) -> Result<Reply, Failure> {
         match self {
             Self::Claude(chat) => chat.turn(on).await,
             Self::OpenAi(chat) => chat.turn(on).await,

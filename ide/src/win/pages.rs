@@ -1,4 +1,4 @@
-//! 网页控件（WebView2）：应用自己的窗口、试用时看不见的窗口、上网查资料的窗口。
+//! 网页控件（WebView2）：应用自己的窗口、试用时看不见的窗口、上网查资料的窗口、设置的窗口。
 //!
 //! 控件只能在界面线程里用。别的线程拿着 [`Pages`] 发请求，等它回答。
 
@@ -44,10 +44,11 @@ use windows_sys::Win32::{
     Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::HiDpi::*, UI::WindowsAndMessaging::*,
 };
 
-use super::wide;
+use super::{setup as own, wide};
 pub use crate::screen::Which;
 use crate::{
     screen::{Asked, Wanted, What},
+    setup::{self, KeyAsk},
     site::Site,
 };
 
@@ -55,7 +56,19 @@ use crate::{
 pub type Files = BTreeMap<String, Vec<u8>>;
 type Reply<T> = oneshot::Sender<Result<T, String>>;
 
-const HOST: &str = "https://app.x/";
+/// 设置的网址和应用的不同，应用的界面碰不到设置里的东西。
+fn host(which: Which) -> &'static str {
+    match which {
+        Which::Settings | Which::Key => "https://settings.x/",
+        _ => "https://app.x/",
+    }
+}
+
+/// 用户看得到、能打字的窗口。
+fn seen(which: Which) -> bool {
+    matches!(which, Which::App | Which::Settings | Which::Key)
+}
+
 /// 界面只能用自己的文件，不能连外面。要联网的事由 X 做，那里有用户同意过的名单。
 const POLICY: &str = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; \
     style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'none'; object-src 'none'; \
@@ -72,6 +85,8 @@ enum Ask {
     Close(Which),
     Confirm(String, Reply<bool>),
     Pick(Asked, Reply<Option<PathBuf>>),
+    Key(KeyAsk, Reply<bool>),
+    KeyStored,
 }
 
 #[derive(Clone)]
@@ -146,6 +161,16 @@ impl Pages {
         self.ask(1800, |to| Ask::Pick(what, to)).await
     }
 
+    /// 打开“填 key”的窗口，等用户填好。他关掉窗口就是假。
+    pub async fn key(&self, ask: KeyAsk) -> Result<bool, String> {
+        self.ask(24 * 3600, |to| Ask::Key(ask, to)).await
+    }
+
+    /// key 已经存好，关掉窗口。
+    pub fn key_stored(&self) {
+        self.send(Ask::KeyStored);
+    }
+
     /// 上次看过以后，页面又报了哪些错误。
     pub fn problems(&self, which: Which) -> Vec<String> {
         self.problems.lock().unwrap().remove(&which).unwrap_or_default()
@@ -171,6 +196,8 @@ struct Desk {
     views: HashMap<Which, View>,
     /// 正在建的，建好以后接着打开。
     making: HashMap<Which, Vec<Ask>>,
+    /// 正在请用户填的 key，填好了告诉谁。
+    key: Option<(KeyAsk, Reply<bool>)>,
     next: u64,
 }
 
@@ -220,6 +247,7 @@ pub fn start(folder: PathBuf, app: HWND, calls: mpsc::UnboundedSender<Wanted>) -
         environment: None,
         views: HashMap::new(),
         making: HashMap::new(),
+        key: None,
         next: 1,
     };
     DESK.with(|d| *d.borrow_mut() = Some(desk));
@@ -281,6 +309,33 @@ pub fn focus(which: Which) {
     }
 }
 
+/// 打开设置的窗口，已经开着就拿到前面来。
+pub fn settings() {
+    let open = desk(|d| d.views.get(&Which::Settings).map(|v| v.window)).flatten();
+    match open {
+        Some(window) => own::front(window),
+        None => unsafe {
+            let (to, _) = oneshot::channel();
+            handle(Ask::Open(Which::Settings, setup::page(), to));
+        },
+    }
+}
+
+/// 设置或者“填 key”的窗口关了。
+pub fn closed(which: Which) {
+    let view = desk(|d| d.views.remove(&which)).flatten();
+    if let Some(view) = view {
+        unsafe {
+            let _ = view.controller.Close();
+        }
+    }
+    if which == Which::Key {
+        if let Some((_, to)) = desk(|d| d.key.take()).flatten() {
+            let _ = to.send(Ok(false));
+        }
+    }
+}
+
 fn rect(r: RECT) -> Rect {
     Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
 }
@@ -336,7 +391,7 @@ unsafe fn handle(ask: Ask) {
                 resize(window, &controller, &site);
             }
             *loading.borrow_mut() = Some(to);
-            if let Err(e) = web.Navigate(&HSTRING::from(format!("{HOST}index.html"))) {
+            if let Err(e) = web.Navigate(&HSTRING::from(format!("{}index.html", host(which)))) {
                 done(&loading, Err(failed("打不开界面", e)));
             }
         }
@@ -417,6 +472,7 @@ unsafe fn handle(ask: Ask) {
             let view = desk(|d| d.views.remove(&which)).flatten();
             if let Some(view) = view {
                 let _ = view.controller.Close();
+                closed(which);
                 if which != Which::App {
                     DestroyWindow(view.window);
                 }
@@ -430,6 +486,19 @@ unsafe fn handle(ask: Ask) {
         }
         Ask::Pick(what, to) => {
             let _ = to.send(choose(desk(|d| d.app).unwrap_or(null_mut()), what));
+        }
+        Ask::Key(ask, to) => {
+            let site = setup::key_page(&ask);
+            // 上一个还没填的不等了。
+            desk(|d| d.key = Some((ask, to)));
+            let (to, _) = oneshot::channel();
+            handle(Ask::Open(Which::Key, site, to));
+        }
+        Ask::KeyStored => {
+            if let Some((_, to)) = desk(|d| d.key.take()).flatten() {
+                let _ = to.send(Ok(true));
+            }
+            handle(Ask::Close(Which::Key));
         }
     }
 }
@@ -597,6 +666,13 @@ unsafe fn make(which: Which) {
 fn give_up(which: Which, e: Option<windows::core::Error>) {
     let why = e.map(|e| e.message().trim().to_string()).unwrap_or_default();
     let why = format!("打不开网页控件，电脑上可能没有装 WebView2：{why}");
+    if which == Which::Key {
+        if let Some((_, to)) = desk(|d| d.key.take()).flatten() {
+            let _ = to.send(Err(why.clone()));
+        }
+    } else if which == Which::Settings {
+        own::failed(&why);
+    }
     for ask in desk(|d| d.making.remove(&which)).flatten().unwrap_or_default() {
         if let Ask::Open(_, _, to) | Ask::Visit(_, to) = ask {
             let _ = to.send(Err(why.clone()));
@@ -607,6 +683,10 @@ fn give_up(which: Which, e: Option<windows::core::Error>) {
 unsafe fn make_view(which: Which, environment: ICoreWebView2Environment) {
     let window = match which {
         Which::App => desk(|d| d.app).filter(|w| !w.is_null()).unwrap_or_else(|| outside()),
+        Which::Settings | Which::Key => {
+            let owner = desk(|d| d.app).unwrap_or(null_mut());
+            own::create(which, owner).unwrap_or_else(|| outside())
+        }
         _ => outside(),
     };
     let env = environment.clone();
@@ -621,6 +701,10 @@ unsafe fn make_view(which: Which, environment: ICoreWebView2Environment) {
                     for ask in desk(|d| d.making.remove(&which)).flatten().unwrap_or_default() {
                         handle(ask);
                     }
+                }
+                // 还没建好，用户就关掉了窗口。
+                Err(_) if IsWindow(window) == 0 => {
+                    desk(|d| d.making.remove(&which));
                 }
                 Err(e) => give_up(which, Some(e)),
             }
@@ -653,10 +737,19 @@ unsafe fn set_up(
     let settings = web.Settings()?;
     settings.SetAreDevToolsEnabled(false)?;
     settings.SetIsStatusBarEnabled(false)?;
-    settings.SetAreDefaultContextMenusEnabled(false)?;
+    // 填 key 时要能点右键粘贴。
+    let ours = host(which) != host(Which::App);
+    settings.SetAreDefaultContextMenusEnabled(ours)?;
     settings.SetIsZoomControlEnabled(which == Which::App)?;
     // 屏幕外面的窗口弹了对话框没人能按。
     settings.SetAreDefaultScriptDialogsEnabled(which == Which::App)?;
+    if ours {
+        // 填过的内容不让控件自己记下来。
+        let more: ICoreWebView2Settings4 = settings.cast()?;
+        more.SetIsPasswordAutosaveEnabled(false)?;
+        more.SetIsGeneralAutofillEnabled(false)?;
+        more.SetAreBrowserAcceleratorKeysEnabled(false)?;
+    }
     settings.SetIsWebMessageEnabled(which != Which::Web)?;
 
     let files = Rc::new(RefCell::new(Arc::<Files>::default()));
@@ -678,7 +771,7 @@ unsafe fn set_up(
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
         )?;
         web.AddWebResourceRequestedFilter(
-            &HSTRING::from(format!("{HOST}*")),
+            &HSTRING::from(format!("{}*", host(which))),
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         )?;
         let (env, from) = (environment.clone(), files.clone());
@@ -686,7 +779,7 @@ unsafe fn set_up(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let url = text(|t| args.Request()?.Uri(t));
-                let path = url.strip_prefix(HOST).unwrap_or("").split(['?', '#']).next().unwrap_or("");
+                let path = url.strip_prefix(host(which)).unwrap_or("").split(['?', '#']).next().unwrap_or("");
                 let path = if path.is_empty() { "index.html" } else { path };
                 let from = from.borrow().clone();
                 let (data, code): (&[u8], i32) = match from.get(path) {
@@ -712,7 +805,7 @@ unsafe fn set_up(
         web.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
-                if text(|t| args.Source(t)).starts_with(HOST) {
+                if text(|t| args.Source(t)).starts_with(host(which)) {
                     if let Ok(v) = serde_json::from_str(&text(|t| args.WebMessageAsJson(t))) {
                         heard(which, v, &running);
                     }
@@ -726,13 +819,13 @@ unsafe fn set_up(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let url = text(|t| args.Uri(t));
-                if url.starts_with(HOST) {
+                if url.starts_with(host(which)) {
                     return Ok(());
                 }
                 args.SetCancel(true)?;
                 let mut by_user = BOOL(0);
                 args.IsUserInitiated(&mut by_user)?;
-                if by_user.as_bool() && which == Which::App {
+                if by_user.as_bool() && seen(which) {
                     super::open(&url);
                 }
                 Ok(())
@@ -746,7 +839,7 @@ unsafe fn set_up(
             args.SetHandled(true)?;
             let mut by_user = BOOL(0);
             args.IsUserInitiated(&mut by_user)?;
-            if by_user.as_bool() && which == Which::App {
+            if by_user.as_bool() && seen(which) {
                 super::open(&text(|t| args.Uri(t)));
             }
             Ok(())
@@ -805,6 +898,8 @@ unsafe fn set_up(
     desk(|d| d.views.insert(which, view));
     if which == Which::App {
         super::shell::arrange();
+    } else if ours && !super::shell::hidden() {
+        focus(which);
     }
     Ok(())
 }
@@ -827,6 +922,15 @@ fn heard(which: Which, mut v: Value, scripts: &RefCell<HashMap<u64, Reply<Value>
                 list.push(problem.to_string());
             }
         });
+    } else if v["close"] == true && host(which) != host(Which::App) {
+        // 在页面里按了“关闭”或者 Esc。
+        desk(|d| d.pages.close(which));
+    } else if which == Which::Key {
+        let ask = desk(|d| d.key.as_ref().map(|k| k.0.clone())).flatten();
+        if let Some(ask) = ask {
+            let wanted = Wanted { from: which, id: v["id"].take(), what: What::Key(ask, v["args"].take()) };
+            desk(|d| d.calls.send(wanted));
+        }
     } else if let Some(what) = What::read(&mut v) {
         let wanted = Wanted { from: which, id: v["id"].take(), what };
         desk(|d| d.calls.send(wanted));

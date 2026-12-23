@@ -6,6 +6,7 @@
 mod draw;
 pub mod icon;
 pub mod pages;
+mod setup;
 mod shell;
 
 use std::{
@@ -26,7 +27,6 @@ use windows_sys::{
         System::{
             DataExchange::*,
             LibraryLoader::GetModuleHandleW,
-            Memory::*,
             Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
             Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
         },
@@ -54,6 +54,7 @@ const TIMER: usize = 1;
 const ID_INPUT: usize = 100;
 const ID_PANEL: usize = 101;
 const ID_MIC: usize = 102;
+const ID_SETUP: usize = 103;
 /// 展开区里的按钮从这个编号开始。
 const ID_BUTTON: usize = 200;
 
@@ -61,6 +62,8 @@ const ID_BUTTON: usize = 200;
 const WIDTH: i32 = 460;
 const MARGIN: i32 = 12;
 const FIELD: i32 = 44;
+/// 设置按钮，没有外框，不抢眼。
+const SETUP: i32 = 28;
 const GAP: i32 = 8;
 const PAD: i32 = 12;
 const PANEL_MAX: i32 = 260;
@@ -127,6 +130,7 @@ struct App {
     input: Cell<HWND>,
     panel: Cell<HWND>,
     mic: Cell<HWND>,
+    setup: Cell<HWND>,
     buttons: RefCell<Vec<(HWND, Action)>>,
     dpi: Cell<i32>,
     font: Cell<HFONT>,
@@ -240,6 +244,7 @@ pub fn run(
             input: Cell::default_null(),
             panel: Cell::default_null(),
             mic: Cell::default_null(),
+            setup: Cell::default_null(),
             buttons: RefCell::default(),
             dpi: Cell::new(96),
             font: Cell::default_null(),
@@ -354,11 +359,13 @@ impl App {
         let edit = (ES_MULTILINE | ES_AUTOVSCROLL) as u32;
         self.input.set(child("EDIT", "", WS_VISIBLE | WS_TABSTOP | edit, ID_INPUT));
         self.mic.set(child("BUTTON", "", WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32, ID_MIC));
+        let flat = WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32;
+        self.setup.set(child("BUTTON", "设置", flat, ID_SETUP));
         self.panel.set(child("EDIT", "", WS_TABSTOP | edit | ES_READONLY as u32, ID_PANEL));
         SendMessageW(self.input.get(), EM_SETLIMITTEXT, 20_000, 0);
         SendMessageW(self.panel.get(), EM_SETLIMITTEXT, 0, 0);
         DragAcceptFiles(window, 1);
-        for control in [self.input.get(), self.mic.get(), self.panel.get()] {
+        for control in [self.input.get(), self.mic.get(), self.setup.get(), self.panel.get()] {
             subclass(control);
             DragAcceptFiles(control, 1);
         }
@@ -500,7 +507,7 @@ impl App {
         RECT {
             left: self.px(MARGIN),
             top: self.px(MARGIN),
-            right: self.px(WIDTH - MARGIN - FIELD - GAP),
+            right: self.px(WIDTH - MARGIN - SETUP - FIELD - GAP),
             bottom: r.bottom + (r.top - self.px(MARGIN)),
         }
     }
@@ -510,7 +517,8 @@ impl App {
         let (margin, field, gap, pad) =
             (self.px(MARGIN), self.px(FIELD), self.px(GAP), self.px(PAD));
         let width = self.px(WIDTH);
-        let inner = width - margin * 2 - field - gap - pad * 2;
+        let setup = self.px(SETUP);
+        let inner = width - margin * 2 - setup - field - gap - pad * 2;
         let place = |control, x, y, w, h| {
             SetWindowPos(control, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         };
@@ -529,7 +537,9 @@ impl App {
         let above = ((field - line) / 2).max(self.px(6));
         place(self.input.get(), margin + pad, margin + above, inner, text_height);
         let field_height = text_height + above * 2;
-        place(self.mic.get(), width - margin - field, margin, field, field);
+        place(self.mic.get(), width - margin - setup - field, margin, field, field);
+        // 靠右一点，和窗口的边对齐的是图标，不是它看不见的外框。
+        place(self.setup.get(), width - margin - setup + self.px(6), margin + (field - setup) / 2, setup, setup);
         let mut y = margin + field_height + margin;
 
         let has_text = GetWindowTextLengthW(self.panel.get()) > 0;
@@ -668,6 +678,14 @@ impl App {
             }
             text = if mode == Mode::Idle { "\u{e720}" } else { "\u{e71a}" }.to_string();
             font = self.icons.get();
+        } else if item.CtlID as usize == ID_SETUP {
+            if down || hot || focused {
+                let edge = focused.then_some((theme.accent, line));
+                canvas.round(Frame { x: 0.0, y: 0.0, w, h }, self.px(8) as f32, theme.hot, edge);
+            }
+            text = "\u{e713}".to_string();
+            font = self.icons.get();
+            color = if hot { theme.text } else { theme.faint };
         } else {
             let edge = if focused { theme.accent } else { theme.line };
             let frame = Frame { x: 0.0, y: 0.0, w, h };
@@ -791,10 +809,8 @@ impl App {
                         self.flash();
                     }
                     // 能录音就是设置好了，教人设置的那段话不用再留着。
-                    let copies = |b: &(HWND, Action)| matches!(b.1, Action::Copy(_));
-                    if mode == Mode::Listening && self.buttons.borrow().iter().any(copies) {
-                        self.said.take();
-                        self.set_buttons(Vec::new());
+                    if mode == Mode::Listening {
+                        self.forget_setup();
                     }
                     self.mode.set(mode);
                     if self.inside {
@@ -850,6 +866,7 @@ impl App {
                         self.flash();
                     }
                 }
+                Event::Settings => pages::settings(),
                 Event::Show => shell::show_talk(),
                 Event::Look(looks) => shell::change(&looks.0, &looks.1),
                 Event::Quit => {
@@ -870,6 +887,21 @@ impl App {
                     InvalidateRect(self.mic.get(), null(), 0);
                 }
             }
+        }
+    }
+
+    /// 正说着“还没有设置”，就清掉。
+    unsafe fn forget_setup(&self) {
+        // 换模型时也有这个按钮，那是在问问题，要留着。
+        let (mut setup, mut asks) = (false, false);
+        for (_, action) in self.buttons.borrow().iter() {
+            setup |= *action == Action::Settings;
+            asks |= matches!(action, Action::Answer(..));
+        }
+        if setup && !asks {
+            self.said.take();
+            self.set_buttons(Vec::new());
+            self.show_panel();
         }
     }
 
@@ -972,6 +1004,9 @@ impl App {
     }
 
     unsafe fn clicked(&self, id: usize) {
+        if id == ID_SETUP {
+            return pages::settings();
+        }
         if id == ID_MIC {
             let command =
                 if self.mode.get() == Mode::Working { Command::Stop } else { Command::Mic };
@@ -981,12 +1016,7 @@ impl App {
         }
         let action = self.buttons.borrow().get(id.wrapping_sub(ID_BUTTON)).map(|b| b.1.clone());
         match action {
-            Some(Action::Copy(text)) => {
-                copy(self.window.get(), &text);
-                SetWindowTextW(GetDlgItem(self.window.get(), id as i32), wide("已复制").as_ptr());
-                self.layout();
-            }
-            Some(Action::Open(url)) => open(&url),
+            Some(Action::Settings) => pages::settings(),
             Some(Action::Reveal(path)) => start_file(&path.to_string_lossy()),
             Some(Action::Back) => {
                 self.said.take();
@@ -1006,10 +1036,10 @@ impl App {
 
     /// 按 Tab 在输入框和按钮之间移动。
     unsafe fn next_control(&self, from: HWND, back: bool) {
-        let mut order = vec![self.input.get(), self.mic.get()];
+        let mut order = vec![self.input.get(), self.mic.get(), self.setup.get()];
         order.extend(self.buttons.borrow().iter().map(|b| b.0));
         if IsWindowVisible(self.panel.get()) != 0 {
-            order.insert(2, self.panel.get());
+            order.insert(3, self.panel.get());
         }
         let at = order.iter().position(|c| *c == from).unwrap_or(0);
         let step = if back { order.len() - 1 } else { 1 };
@@ -1042,7 +1072,7 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPAR
             let (id, code) = (w & 0xffff, (w >> 16) as u32);
             if id == ID_INPUT && code == EN_CHANGE {
                 app.typed();
-            } else if (id == ID_MIC || id >= ID_BUTTON) && code == BN_CLICKED {
+            } else if (id == ID_MIC || id == ID_SETUP || id >= ID_BUTTON) && code == BN_CLICKED {
                 app.clicked(id);
             }
         }
@@ -1068,6 +1098,17 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPAR
         _ => return DefWindowProcW(window, msg, w, l),
     }
     0
+}
+
+/// 设置的窗口关了。已经选好模型，就不用再说“还没有设置”。
+fn settled() {
+    let ready = crate::settings::Settings::load().is_ok_and(|s| s.chat().is_some());
+    if let (true, Some(app)) = (ready, app()) {
+        unsafe {
+            app.forget_setup();
+            SetFocus(app.input.get());
+        }
+    }
 }
 
 const OLD_PROC: &str = "xide.proc";
@@ -1221,23 +1262,6 @@ unsafe fn has_font(face: &str) -> bool {
     DeleteObject(font);
     ReleaseDC(null_mut(), dc);
     String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize]) == face
-}
-
-unsafe fn copy(window: HWND, text: &str) {
-    if OpenClipboard(window) == 0 {
-        return;
-    }
-    EmptyClipboard();
-    let text = wide(text);
-    let memory = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2);
-    let to = GlobalLock(memory).cast::<u16>();
-    if !to.is_null() {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
-        GlobalUnlock(memory);
-        const CF_UNICODETEXT: u32 = 13;
-        SetClipboardData(CF_UNICODETEXT, memory);
-    }
-    CloseClipboard();
 }
 
 /// 用浏览器打开。只认本机和网页地址，别的一律不打开：地址来自模型写的应用。

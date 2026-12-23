@@ -1,0 +1,69 @@
+/* 颜色取自定稿的 05「经纬」。底色和 win/setup.rs 里的一样，打开时不闪。 */
+:root {
+  color-scheme: light dark;
+  --back: #f5f8ff; --card: #fff; --line: #c6d1ec; --soft: #e8eefc;
+  --text: #151b3b; --faint: #5a6582; --main: #3043ee; --on: #fff; --bad: #b3202c; --good: #0b7a55;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #1b1d26; --card: #252834; --line: #3e4458; --soft: #30364a;
+    --text: #eef1fb; --faint: #a3adc8; --main: #8b9aff; --on: #10132b; --bad: #ff8d95; --good: #5fd3a5;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--back); color: var(--text); font: 14px/1.6 "Microsoft YaHei UI", system-ui, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 18px 24px 24px; }
+h1 { font-size: 18px; margin: 0 0 12px; }
+h2 { font-size: 14px; margin: 22px 0 8px; color: var(--faint); font-weight: 600; }
+p { margin: 6px 0; }
+a { color: var(--main); }
+b { font-weight: 600; }
+.faint { color: var(--faint); font-size: 13px; }
+.bad { color: var(--bad); }
+.good { color: var(--good); }
+.bad:empty, .good:empty { display: none; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; margin-bottom: 10px; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row + .row { margin-top: 8px; }
+.end { justify-content: flex-end; margin-top: 16px; }
+.grow { flex: 1; min-width: 0; }
+.what { width: 68px; color: var(--faint); }
+.host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 9px; background: var(--card); min-height: 34px; padding: 4px 12px; }
+button { cursor: pointer; }
+button:hover { background: var(--soft); }
+button:disabled { opacity: .55; cursor: default; }
+button.main { background: var(--main); border-color: var(--main); color: var(--on); padding: 4px 20px; }
+button.main:hover { filter: brightness(1.08); }
+button.plain { border-color: transparent; background: none; color: var(--faint); padding: 4px 8px; }
+button.plain:hover { color: var(--text); background: var(--soft); }
+button.wide { width: 100%; border-style: dashed; min-height: 42px; color: var(--main); background: none; }
+button.wide:hover { background: var(--soft); }
+:focus-visible { outline: 2px solid var(--main); outline-offset: 1px; }
+label { display: block; margin: 12px 0 4px; font-weight: 600; }
+input:not([type=checkbox]):not([type=radio]), select { width: 100%; }
+input[type=checkbox], input[type=radio] { min-height: 0; accent-color: var(--main); margin: 0; }
+.row > input:not([type=checkbox]):not([type=radio]), .row > select { width: auto; flex: 1; min-width: 0; }
+details { margin-top: 12px; }
+summary { cursor: pointer; color: var(--faint); }
+
+.chip { display: inline-flex; max-width: 100%; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.chip button { border: 0; border-radius: 0; min-height: 30px; padding: 2px 10px; }
+.chip button:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button:last-child { padding: 2px 9px; color: var(--faint); }
+.chip.now { border-color: var(--main); }
+.chip.now button:first-child { background: var(--main); color: var(--on); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.grid button { text-align: left; padding: 10px 14px; border-radius: 14px; min-height: 64px; }
+.grid small { display: block; color: var(--faint); font-size: 13px; }
+.tag { font-size: 12px; color: var(--main); background: var(--soft); border-radius: 6px; padding: 1px 6px; margin-left: 6px; font-weight: 400; }
+
+.list { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--card); margin: 10px 0; }
+.list label { display: flex; align-items: center; gap: 10px; margin: 0; padding: 7px 14px; font-weight: 400; cursor: pointer; word-break: break-all; }
+.list label:hover { background: var(--soft); }
+.list p { padding: 4px 14px; }
+.tabs { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; margin-bottom: 10px; }
+.tabs button { border: 0; border-radius: 0; }
+.tabs [aria-pressed=true] { background: var(--main); color: var(--on); }

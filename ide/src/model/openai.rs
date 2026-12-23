@@ -56,6 +56,23 @@ pub async fn refused(response: reqwest::Response) -> Failure {
     }
 }
 
+pub async fn list(service: &Service, secret: Option<Secret>) -> Result<Vec<String>, Failure> {
+    let mut request = client()?.get(format!("{}/models", service.url));
+    if let Some(secret) = &secret {
+        request = request.bearer_auth(secret.expose());
+    }
+    let response = request.send().await.map_err(send_failed)?;
+    if !response.status().is_success() {
+        return Err(refused(response).await);
+    }
+    let body: Value = response.json().await.map_err(send_failed)?;
+    let all = body["data"].as_array().ok_or_else(|| Failure::new("服务没有给出模型的列表"))?;
+    let mut names: Vec<_> = all.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 impl Chat {
     pub fn new(
         service: &Service,
@@ -119,7 +136,7 @@ impl Chat {
         had
     }
 
-    pub async fn turn(&mut self, on: &mut dyn FnMut(Delta)) -> Result<Reply, Failure> {
+    pub async fn turn(&mut self, on: &mut (impl FnMut(Delta) + ?Sized)) -> Result<Reply, Failure> {
         let body = json!({
             "model": self.model, "messages": self.messages, "tools": self.tools,
             "stream": true, "stream_options": {"include_usage": true},
@@ -163,7 +180,7 @@ struct Reading {
 }
 
 impl Reading {
-    fn line(&mut self, line: &str, on: &mut dyn FnMut(Delta)) -> Result<(), Failure> {
+    fn line(&mut self, line: &str, on: &mut (impl FnMut(Delta) + ?Sized)) -> Result<(), Failure> {
         let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { return Ok(()) };
         if data == "[DONE]" || data.is_empty() {
             return Ok(());

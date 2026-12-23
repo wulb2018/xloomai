@@ -15,11 +15,12 @@ pub enum Slash {
     Timers,
     Usage,
     Model,
+    Settings,
     Help,
 }
 
 /// 中文名、英文名、做什么。
-const ALL: [(Slash, &str, &str, &str); 12] = [
+const ALL: [(Slash, &str, &str, &str); 13] = [
     (Slash::Plan, "计划", "plan", "先给计划，你点头以后才动手，例如 /计划 加一个统计页"),
     (Slash::Undo, "撤回", "undo", "撤回上一次改动"),
     (Slash::New, "新对话", "new", "忘掉前面说的，从头开始"),
@@ -30,7 +31,8 @@ const ALL: [(Slash, &str, &str, &str); 12] = [
     (Slash::Connect, "接工具", "mcp", "看接了哪些别人做的工具（MCP）"),
     (Slash::Timers, "定时", "timers", "看定了哪些时"),
     (Slash::Usage, "用量", "usage", "这次对话用了多少"),
-    (Slash::Model, "模型", "model", "现在用哪个大模型，怎样换"),
+    (Slash::Model, "模型", "model", "现在用哪个大模型，换一个"),
+    (Slash::Settings, "设置", "settings", "厂商、key、大模型、语音识别"),
     (Slash::Help, "帮助", "help", "看所有命令"),
 ];
 

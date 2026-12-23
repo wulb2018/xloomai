@@ -25,6 +25,6 @@ put() {
     cp "$1" "$to" 2>/dev/null || { mv "$to" "$to.$RANDOM.old" && cp "$1" "$to"; }
 }
 for name in x xhost xtest; do put "target/dist/$target/release/$name.exe"; done
-for name in xide xideset; do put "ide/target/dist/$target/release/$name.exe"; done
+put "ide/target/dist/$target/release/xide.exe"
 echo "放在 $out："
 ls -l "$out"

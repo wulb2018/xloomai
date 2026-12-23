@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use crate::setup::KeyAsk;
+
 #[cfg(windows)]
 pub use crate::win::pages::{hidden, Pages};
 
@@ -13,6 +15,10 @@ pub enum Which {
     Trial,
     /// 上网查资料，在屏幕外面。
     Web,
+    /// 设置的窗口，是 IDE 自己的，不是大模型写的。
+    Settings,
+    /// 请用户填一个 key 的窗口，也是 IDE 自己的。
+    Key,
 }
 
 /// 请用户选什么。
@@ -44,6 +50,8 @@ pub enum What {
     Picked { need: String },
     /// 不再用它。
     Unpick { need: String },
+    /// 用户在“填 key”的窗口里填好了。
+    Key(KeyAsk, Value),
 }
 
 impl What {
@@ -70,7 +78,7 @@ pub use stub::*;
 mod stub {
     use serde_json::Value;
 
-    use super::{Asked, Wanted, Which};
+    use super::{Asked, KeyAsk, Wanted, Which};
     use crate::site::Site;
 
     const NO: &str = "这个系统上还没有应用的窗口";
@@ -103,6 +111,10 @@ mod stub {
         pub async fn pick(&self, _: Asked) -> Result<Option<std::path::PathBuf>, String> {
             Err(NO.into())
         }
+        pub async fn key(&self, _: KeyAsk) -> Result<bool, String> {
+            Err(NO.into())
+        }
+        pub fn key_stored(&self) {}
         pub fn problems(&self, _: Which) -> Vec<String> {
             Vec::new()
         }

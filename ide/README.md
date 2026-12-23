@@ -8,20 +8,17 @@
 
 ## 第一次用
 
-窗口里不填 key。在终端（PowerShell）里运行一条命令，按提示粘贴 key，粘贴时不显示：
+按窗口右边的齿轮（或者打 `/设置`），打开设置的窗口：
 
-| 要设置什么 | 命令 |
-|---|---|
-| 用 Claude | `xideset claude` |
-| 用 OpenAI 兼容的大模型 | `xideset openai --url https://地址/v1 --model 模型名` |
-| 语音输入（OpenAI 兼容的转写接口） | `xideset voice --url https://地址/v1 --model 模型名` |
-| 看现在的设置 | `xideset show` |
+1. 选一家厂商：DeepSeek、智谱、Kimi、阿里云百炼、火山方舟、硅基流动、Claude、OpenAI、OpenRouter、Groq、装在自己电脑上的 Ollama，或者自己填地址。
+2. 点链接去它的网站拿一个 key，粘贴进来，按“保存”。
+3. 勾上要用的模型。
 
-没设置就发一句话，窗口会显示这些命令，带完整路径，点按钮就能复制。做好的软件和 IDE 用同一份设置。
+可以加很多家，每家勾很多个模型，在最上面随时换，也可以打 `/模型` 换。大模型和语音识别分开选，可以是不同的厂商；带“有语音”的厂商才能听写。按“试一下”会真的问一次，看能不能用。做好的软件和 IDE 用同一份设置。
 
-key 存在 Windows 的凭据管理器里，只会发给设置时写的那个地址。不把 key 写成命令的参数，是因为 PowerShell 会把输过的命令原样存进历史文件。
+key 存在 Windows 的凭据管理器里，只会发给这一家的地址，改了地址要重新填。软件或者外面的工具要用 key 时，也是弹出一个窗口来填。
 
-默认的 Claude 模型是 `claude-opus-5-6`，它要求账号允许保留 30 天数据；不允许时用 `--model claude-opus-5-5`。模型拒绝回答时，服务会自动换另一个 Claude 模型接着答。
+Claude 的 `claude-opus-5-6` 要求账号允许保留 30 天数据；不允许时选 `claude-opus-5-5`。模型拒绝回答时，服务会自动换另一个 Claude 模型接着答。
 
 ## 怎么用
 
@@ -40,7 +37,9 @@ key 存在 Windows 的凭据管理器里，只会发给设置时写的那个地�
 | `/放手` | 这次对话里不再一件件问，会删文件、装程序这类有危险的照样问；再打一次恢复 |
 | `/接工具` | 看接了哪些别人做的工具（MCP） |
 | `/技能`、`/技能名 要求` | 看有哪些技能；用一个技能 |
-| `/定时`、`/用量`、`/模型`、`/帮助` | 看定了哪些时；用了多少；用的是哪个模型；所有命令 |
+| `/模型`、`/模型 名字` | 换一个大模型 |
+| `/设置` | 打开设置的窗口，和按齿轮一样 |
+| `/定时`、`/用量`、`/帮助` | 看定了哪些时；用了多少；所有命令 |
 
 ## 智能体会什么
 
@@ -60,7 +59,15 @@ key 存在 Windows 的凭据管理器里，只会发给设置时写的那个地�
 
 ## 东西放在哪里
 
-都在 `%USERPROFILE%\xloom` 里：
+设置放在 `%USERPROFILE%\.xloom` 里，和别的智能体（`.claude`、`.codex`）放在一起：
+
+| 路径 | 内容 |
+|---|---|
+| `settings.json` | 厂商、地址和模型名，没有 key |
+| `mcp.json` | 接着的外面的工具。要 key 的地方写 `${key}`，不写真的 key |
+| `skills/` | 技能 |
+
+做出来的东西放在 `%USERPROFILE%\xloom` 里：
 
 | 路径 | 内容 |
 |---|---|
@@ -70,9 +77,6 @@ key 存在 Windows 的凭据管理器里，只会发给设置时写的那个地�
 | `versions/<名字>/` | 以前交付过的源码，和每次改动以前的样子 |
 | `memory/` | 对话、以前的要求、同意过的权限、关于你的喜好、定时 |
 | `folders/` | 每个软件用的是哪个文件夹、哪个程序 |
-| `skills/` | 技能 |
-| `mcp.json` | 接着的外面的工具。要 key 的地方写 `${key}`，不写真的 key |
-| `settings.json` | 地址和模型名，没有 key |
 | `build/`、`trial/`、`bin/`、`webview/`、`pasted/` | 编译结果、试运行的数据、工具、界面的缓存、贴进来的图，删掉也没关系 |
 
 ## 安全上的边界
@@ -112,7 +116,8 @@ bash ide/dist.sh                              # 在仓库根目录，打包到 i
 | `src/skills.rs`、`src/timers.rs`、`src/clock.rs`、`src/slash.rs` | 技能、定时、时间、命令的名字 |
 | `src/win/` | 窗口，直接用 Win32；`pages.rs` 是应用的界面和看不见的试用窗口，`shell.rs` 是应用的窗口 |
 | `src/voice.rs` | 语音输入。录音是运行时侧的 `runtime/mic` |
-| `src/settings.rs`、`src/bin/xideset.rs` | 设置和 key |
+| `src/settings.rs` | 设置：现成的厂商、选了哪些模型 |
+| `src/setup.rs`、`src/win/setup.rs`、`src/win/setup/` | 设置的窗口和填 key 的窗口：做的事、窗口、页面 |
 | `tests/loop.rs` | 从一句话到软件打开、自己改自己、退回，走一遍真的程序，只有大模型是假的 |
 
-开发时用的环境变量：`XIDE_HOME` 换数据目录，`XIDE_BIN` 指定 `x`、`xhost`、`xtest` 在哪个目录，`XIDE_KEY_GROUP` 换一组 key（**测试时一定要换**），`XIDE_THEME=dark` 或 `light` 换深浅色，`XIDE_HIDDEN` 把应用的窗口开在屏幕外面。
+开发时用的环境变量：`XIDE_HOME` 换数据目录（设置也放在里面），`XIDE_BIN` 指定 `x`、`xhost`、`xtest` 在哪个目录，`XIDE_KEY_GROUP` 换一组 key（**测试时一定要换**），`XIDE_THEME=dark` 或 `light` 换深浅色，`XIDE_HIDDEN` 把应用的窗口开在屏幕外面。

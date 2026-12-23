@@ -16,11 +16,6 @@ path = "src/lib.rs"
 name = "xide"
 path = "src/main.rs"
 
-# 存大模型的地址和 key，在终端里运行
-[[bin]]
-name = "xideset"
-path = "src/bin/xideset.rs"
-
 [dependencies]
 anthropic = { version = "0.4.0", default-features = false, features = ["native-tls"] }
 base64 = "0.23"
@@ -56,11 +51,9 @@ features = [
     "Win32_Graphics_GdiPlus",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
-    "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
-    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_System_Threading",

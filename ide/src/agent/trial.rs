@@ -20,7 +20,9 @@ use crate::{
     folders::{self, Given, Grant},
     host::{Host, Permits, Space},
     payload::{self, Manifest},
+    process,
     settings::group,
+    setup::KeyAsk,
     site::Site,
 };
 
@@ -51,7 +53,7 @@ impl Live {
 }
 
 /// 应用的 exe 里带着的工具。
-const TOOLS: [&str; 4] = ["x", "xhost", "xtest", "xideset"];
+const TOOLS: [&str; 3] = ["x", "xhost", "xtest"];
 
 impl Agent {
     /// 正在用的是不是手上这个应用。
@@ -712,7 +714,7 @@ impl Agent {
         Ok(yes)
     }
 
-    /// 应用要用的 key 存了没有。没存就给用户一条命令，等他存好。返回它绑定的地址。
+    /// 应用要用的 key 存了没有。没存就弹出一个窗口请用户填，等他填好。返回它绑定的地址。
     pub(super) async fn key(
         &mut self,
         talk: &mut Talk,
@@ -722,39 +724,28 @@ impl Agent {
             Ok(to) => to,
             Err(why) => return Ok(Err(why)),
         };
-        loop {
-            let found = x_keys::Keys::open(&group()).and_then(|k| k.get(&want.name));
-            match found {
-                Ok(Some((_, bound))) if bound == to => return Ok(Ok(bound)),
-                Ok(Some((_, bound))) => {
-                    return Ok(Err(format!(
-                        "用户已经存了名叫 {} 的 key，但它只能发给 {bound}。换一个名字",
-                        want.name
-                    )))
-                }
-                Ok(None) => {}
-                Err(why) => return Ok(Err(why)),
+        match x_keys::Keys::open(&group()).and_then(|k| k.get(&want.name)) {
+            Ok(Some((_, bound))) if bound == to => return Ok(Ok(bound)),
+            Ok(Some((_, bound))) => {
+                return Ok(Err(format!(
+                    "用户已经存了名叫 {} 的 key，但它只能发给 {bound}。换一个名字",
+                    want.name
+                )))
             }
-            let line = format!(
-                "& \"{}\" key set {} --to {}",
-                process::tool("xhost").display(),
-                want.name,
-                want.host
-            );
-            let text = format!(
-                "要用一个 key，用来{}，还没有存。在终端里运行下面这条命令，\
-                 按提示粘贴 key，再回来按“存好了”。它只会发给 {}。\n\n{line}",
-                want.why, want.host
-            );
-            let copy = vec![("复制命令".to_string(), Action::Copy(line))];
-            match talk.ask(&text, copy, &["存好了", "先不用"]).await? {
-                Answer::Choice(0) => talk.step("正在看 key 存好了没有"),
-                Answer::Choice(_) => return Ok(Err("用户现在不想存这个 key".into())),
-                Answer::Text(text) => {
-                    return Ok(Err(format!("用户没有存 key，他说：{text}")));
-                }
-            }
+            Ok(None) => {}
+            Err(why) => return Ok(Err(why)),
         }
+        talk.step(format!("等你在弹出的窗口里填 key，用来{}", want.why));
+        let ask = KeyAsk { name: want.name.clone(), to: to.clone(), why: want.why.clone() };
+        let filled = talk.or_stop(self.pages.key(ask)).await;
+        if filled.is_err() {
+            self.pages.close(Which::Key);
+        }
+        Ok(match filled? {
+            Ok(true) => Ok(to),
+            Ok(false) => Err("用户关掉了填 key 的窗口，现在不想存这个 key".into()),
+            Err(why) => Err(why),
+        })
     }
 }
 

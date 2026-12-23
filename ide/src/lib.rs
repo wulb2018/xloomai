@@ -12,6 +12,7 @@ pub mod payload;
 pub mod process;
 pub mod screen;
 pub mod settings;
+pub mod setup;
 pub mod site;
 pub mod skills;
 pub mod slash;

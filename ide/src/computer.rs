@@ -67,9 +67,10 @@ impl Grants {
 }
 
 /// 放 key、密码和系统文件的地方，用户同意也不去。
-const NEVER: [&str; 14] = [
+const NEVER: [&str; 15] = [
     "appdata", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".git", "windows",
     "programdata", "$recycle.bin", "system volume information", ".claude", ".config",
+    ".xloom",
 ];
 
 /// 看起来像存着 key 的文件。
@@ -88,7 +89,7 @@ pub fn may_show_secrets(command: &str) -> bool {
     let words = command.split(|c: char| c.is_whitespace() || "\\/\"'`=;:,|()[]{}$<>".contains(c));
     let places = &NEVER[..7];
     words.map(str::to_ascii_lowercase).any(|w| {
-        w.ends_with("appdata") || places.contains(&w.as_str()) || w == ".claude" || w == ".config" || is_secret(&w)
+        w.ends_with("appdata") || places.contains(&w.as_str()) || [".claude", ".config", ".xloom"].contains(&w.as_str()) || is_secret(&w)
     })
 }
 
@@ -402,7 +403,7 @@ mod tests {
     #[test]
     fn stays_out_of_private_places() {
         let home = std::env::home_dir().unwrap();
-        for bad in [".ssh", "AppData\\Local", ".claude"] {
+        for bad in [".ssh", "AppData\\Local", ".claude", ".xloom"] {
             assert!(real(&home.join(bad).to_string_lossy()).is_err(), "{bad}");
         }
         for bad in ["a.txt", "..\\a.txt", "C:\\a\\..\\b", "C:\\", "\\\\server\\share\\a"] {

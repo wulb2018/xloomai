@@ -1,4 +1,4 @@
-//! 外面的工具（MCP 服务）的设置：`xloom/mcp.json`，格式和 Claude Code 的 `.mcp.json` 一样。
+//! 外面的工具（MCP 服务）的设置：`.xloom/mcp.json`，格式和 Claude Code 的 `.mcp.json` 一样。
 //!
 //! 多一种写法：`${key}` 换成用户存在凭据管理器里的 key，每个服务一个，名字是 `mcp-服务名`。
 //! key 只交给存它时写的地址；启动程序的服务，地址写 `localhost`。
@@ -8,12 +8,12 @@ use std::{fs, path::PathBuf};
 use serde_json::{json, Map, Value};
 use x_mcp::Config;
 
-use crate::settings::{address, group, home};
+use crate::settings::{address, config as place, group, write};
 
 const KEY: &str = "${key}";
 
 pub fn file() -> PathBuf {
-    home().join("mcp.json")
+    place().join("mcp.json")
 }
 
 /// 所有服务的设置，原样。
@@ -35,9 +35,7 @@ fn load() -> Result<Map<String, Value>, String> {
 
 fn save(servers: Map<String, Value>) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&json!({ "mcpServers": servers })).expect("都能写成 JSON");
-    fs::create_dir_all(home())
-        .and_then(|()| fs::write(file(), text))
-        .map_err(|e| format!("写不了 {}：{e}", file().display()))
+    write(&file(), &text)
 }
 
 /// 没有设置文件时建一个空的，用户才有地方改。

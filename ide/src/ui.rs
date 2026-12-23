@@ -24,10 +24,8 @@ pub enum Command {
 /// 按下按钮以后做什么。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// 复制一段文字。
-    Copy(String),
-    /// 用浏览器打开一个地址。
-    Open(String),
+    /// 打开设置的窗口。
+    Settings,
     /// 打开一个文件夹，或者启动做好的软件。
     Reveal(PathBuf),
     /// 退回上一版。
@@ -67,6 +65,8 @@ pub enum Event {
     Input(String),
     /// 麦克风的音量，0.0 到 1.0。
     Level(f32),
+    /// 打开设置的窗口。
+    Settings,
     /// 有要紧的话，收起来的小窗口要打开。
     Show,
     /// 应用换了新版本，窗口的样子从哪个变成哪个。
