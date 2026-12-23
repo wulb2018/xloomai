@@ -267,10 +267,10 @@ impl Lexer {
         } else if ch == '\'' {
             self.char_lit(l, c);
         } else if !ch.is_ascii() {
-            self.err(
-                Diag::new("X0001", l, c, format!("字符串和注释以外不能出现非 ASCII 字符 `{ch}`"))
-                    .hint("名字只能用英文字母、数字和下划线；中文请写在字符串或注释里"),
-            );
+            let d = Diag::new("X0001", l, c, format!("字符串和注释以外不能出现非 ASCII 字符 `{ch}`"))
+                .hint("名字只能用英文字母、数字和下划线；中文请写在字符串或注释里");
+            let d = self.habit(d);
+            self.err(d);
             self.adv();
         } else {
             self.punct(l, c);
@@ -540,7 +540,14 @@ impl Lexer {
                 }
                 return;
             }
-            self.err(Diag::new("X0002", l, c, "字符字面量没有结束，或者不是恰好一个字符").hint("字符用单引号括起一个字符，例如 'x'；多个字符请用双引号写成字符串"));
+            let mut d = Diag::new("X0002", l, c, "字符字面量没有结束，或者不是恰好一个字符").hint("字符用单引号括起一个字符，例如 'x'；多个字符请用双引号写成字符串");
+            // `'abc'`：整个换成双引号。里面有 `\`、`"` 的不动，换了意思可能变。
+            let body: Vec<char> = self.c[self.tok_start + 1..].iter().copied().take_while(|x| !matches!(x, '\'' | '\n')).collect();
+            let closed = self.c.get(self.tok_start + 1 + body.len()) == Some(&'\'');
+            if closed && !body.iter().any(|x| matches!(x, '\\' | '"')) {
+                d = d.fix(Fix { line: l, col: c, len: body.len() as u32 + 2, replace: format!("\"{}\"", body.iter().collect::<String>()) });
+            }
+            self.err(d);
             while self.peek().is_some_and(|x| x != '\'' && x != '\n') {
                 self.adv();
             }
@@ -551,6 +558,19 @@ impl Lexer {
         }
         self.adv();
         self.push(Tok::Char(value.unwrap()), l, c);
+    }
+
+    /// 游标处的字符在别的语言里有意思时，换上说得出 X 写法的提示。
+    fn habit(&self, d: Diag) -> Diag {
+        let before = self.c[..self.i].iter().rev().take_while(|x| **x != '\n').count();
+        let line: String = self.c[self.i - before..self.i].iter().collect();
+        match crate::habits::symbol(&self.c[self.i..], line.chars().last(), &line) {
+            Some((hint, fix)) => {
+                let fix = fix.map(|(len, replace)| Fix { line: d.line, col: d.col, len, replace });
+                Diag { hint: Some(hint), fix, ..d }
+            }
+            None => d,
+        }
     }
 
     fn punct(&mut self, l: u32, c: u32) {
@@ -596,13 +616,9 @@ impl Lexer {
                 return;
             }
             (other, _, _) => {
+                let d = self.habit(Diag::new("X0001", l, c, format!("无法识别的字符 `{other}`")).hint("这个字符不是 X 的符号"));
+                self.err(d);
                 self.adv();
-                let hint = match other {
-                    '!' => "取反写作 not",
-                    '&' => "逻辑与写作 and",
-                    _ => "这个字符不是 X 的符号",
-                };
-                self.err(Diag::new("X0001", l, c, format!("无法识别的字符 `{other}`")).hint(hint));
                 return;
             }
         };

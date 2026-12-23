@@ -160,8 +160,16 @@ impl Parser {
         if t.tok == Tok::NL {
             d = d.hint("这一行还没写完就换行了；只有在圆括号或方括号里才能折行");
         }
-        self.error(d);
+        self.error(self.habit(d, want));
         Err(())
+    }
+
+    /// 这里像是别的语言的写法时，换上说得出 X 写法的提示。
+    fn habit(&self, d: Diag, want: &str) -> Diag {
+        match crate::habits::at(&self.toks, self.i, want) {
+            Some(h) => Diag { hint: Some(h.hint), fix: h.fix, ..d },
+            None => d,
+        }
     }
 
     pub(crate) fn expect_p(&mut self, p: P, want: &str) -> PResult<()> {
@@ -206,6 +214,11 @@ impl Parser {
         if !is_snake(&id.name) {
             let d = Diag::new("X0103", id.pos.line, id.pos.col, format!("{what}的名字 `{}` 必须是 snake_case", id.name));
             let good = to_snake(&id.name);
+            // `circle(F64)`：只写了类型，没有写名字。
+            if what == "参数" && !self.at_p(P::Colon) && is_upper_camel(&id.name) {
+                self.error(d.hint(format!("每一项都要先起名字，再写类型：`名字: {}`", id.name)));
+                return Ok(id);
+            }
             // 改完还不能用的（`_1`、改成关键字的）不给，免得照着改又报一次。
             self.error(if is_snake(&good) && Kw::from_str(&good).is_none() {
                 d.hint(format!("改成 `{good}`"))
@@ -239,10 +252,9 @@ impl Parser {
             Tok::Eof => Ok(()),
             _ => {
                 let t = self.cur().clone();
-                self.error(
-                    Diag::new("X0020", t.line, t.col, format!("期望换行，遇到{}", t.tok.describe()))
-                        .hint("X 规定一行只写一件事：前面的语句到这里应该结束了"),
-                );
+                let d = Diag::new("X0020", t.line, t.col, format!("期望换行，遇到{}", t.tok.describe()))
+                    .hint("X 规定一行只写一件事：前面的语句到这里应该结束了");
+                self.error(self.habit(d, "换行"));
                 Err(())
             }
         }
@@ -1097,11 +1109,13 @@ impl Parser {
         let last = path.last().expect("路径至少有一段");
         if !is_upper_camel(&last.name) {
             let (name, pos) = (last.name.clone(), last.pos);
-            self.error(
-                Diag::new("X0101", pos.line, pos.col, format!("类型名 `{name}` 必须是 UpperCamel"))
-                    .hint(format!("改成 `{}`；类型路径的最后一段是类型名，前面几段是模块名", to_camel(&name)))
-                    .fix(Fix { line: pos.line, col: pos.col, len: name.chars().count() as u32, replace: to_camel(&name) }),
-            );
+            let (hint, to) = match crate::habits::type_name(&name).filter(|_| path.len() == 1) {
+                Some((h, to)) => (h, to.map(str::to_string)),
+                None => (format!("改成 `{}`；类型路径的最后一段是类型名，前面几段是模块名", to_camel(&name)), Some(to_camel(&name))),
+            };
+            let d = Diag::new("X0101", pos.line, pos.col, format!("类型名 `{name}` 必须是 UpperCamel")).hint(hint);
+            let len = name.chars().count() as u32;
+            self.error(Diag { fix: to.map(|replace| Fix { line: pos.line, col: pos.col, len, replace }), ..d });
         }
         let mut args = Vec::new();
         if self.eat_p(P::LBracket) {

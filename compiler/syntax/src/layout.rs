@@ -13,7 +13,7 @@ struct Open {
 
 pub fn check(tokens: &[Token]) -> Option<Diag> {
     let mut stack: Vec<Open> = Vec::new();
-    for t in tokens {
+    for (i, t) in tokens.iter().enumerate() {
         if t.first_on_line && !matches!(t.tok, Tok::NL | Tok::Eof) {
             let d = stack.iter().filter(|o| o.kind == P::LBrace).count() as u32;
             let in_paren = stack.iter().any(|o| o.kind != P::LBrace);
@@ -37,7 +37,13 @@ pub fn check(tokens: &[Token]) -> Option<Diag> {
             for (line, indent) in lines {
                 if !ok(indent) {
                     let want = if closing { base.saturating_sub(4) } else { base };
-                    return Some(mismatch(line, indent, want, !cont && !in_paren, cont, &stack));
+                    let d = mismatch(line, indent, want, !cont && !in_paren, cont, &stack);
+                    // 上一行最后一个记号（隔着换行）。
+                    let prev = tokens[..i].iter().rev().find(|p| p.tok != Tok::NL);
+                    return Some(match crate::habits::colon_block(prev).filter(|_| indent > want) {
+                        Some(h) => d.hint(h),
+                        None => d,
+                    });
                 }
             }
         }

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod cases;
+mod fix;
 mod fmt;
 mod json;
 mod new;
@@ -33,7 +34,9 @@ const USAGE: &str = "用法：
                                      一行一个命令。--yes 直接同意要人点头的事；
                                      --keep-tool \"工具 名字=值\" 让一个工具一直运行；
                                      --allow-net、--allow-read、--state 等选项交给宿主
-  x check <文件或目录>... [--json]   检查源码，报告诊断；有错误时退出码为 1
+  x check <文件或目录>... [--fix] [--json]
+                                     检查源码，报告诊断；有错误时退出码为 1。
+                                     --fix 先把能机械改的直接改进文件，再报告剩下的
   x parse <文件>                     打印语法树
   x fmt [--check] <文件或目录>...    把源码排成规定的格式（spec/format.md），直接改写文件；
                                      --check 只列出需要整理的文件，有的话退出码为 1；x fmt - 从标准输入读
@@ -80,7 +83,7 @@ fn command() -> ExitCode {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }),
-        "check" if !paths.is_empty() => check(&paths, json),
+        "check" if !paths.is_empty() => check(&paths, json, args.iter().any(|a| a == "--fix")),
         "parse" if paths.len() == 1 => parse(paths[0]),
         "fmt" => fmt::run(&args[1..]).unwrap_or_else(|| {
             eprintln!("{USAGE}");
@@ -144,7 +147,25 @@ pub fn display(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn check(paths: &[&str], json: bool) -> ExitCode {
+fn check(paths: &[&str], json: bool, fix: bool) -> ExitCode {
+    if fix {
+        match fix::apply(paths) {
+            Ok(done) => {
+                for f in &done {
+                    if json {
+                        let (file, text) = (x_syntax::diag::json_str(&f.file), x_syntax::diag::json_str(&f.text));
+                        println!("{{\"file\":{file},\"line\":{},\"fixed\":\"{}\",\"text\":{text}}}", f.line, f.code);
+                    } else {
+                        println!("{}:{}: 已改 {}: {}", f.file, f.line, f.code, f.text);
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let report = match x_sema::check_paths(paths) {
         Ok(r) => r,
         Err(e) => {
