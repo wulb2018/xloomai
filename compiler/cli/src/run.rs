@@ -15,7 +15,7 @@ use crate::{check_and_lower, display, Show};
 /// 原样交给宿主的选项，每个后面跟一个值。
 const FOR_HOST: &[&str] = &[
     "--allow-net", "--allow-key", "--allow-read", "--allow-write", "--allow-program", "--allow-project",
-    "--allow-manage", "--allow-reweave", "--key-group", "--listen", "--state", "--versions", "--wait-ms",
+    "--allow-manage", "--allow-reweave", "--allow-insert", "--key-group", "--listen", "--state", "--versions", "--wait-ms",
 ];
 
 #[derive(Default)]
@@ -214,6 +214,12 @@ fn bracket_end(s: &str) -> usize {
     s.len()
 }
 
+/// 这根线会不会装别的线（`reweave { insert ... }`）。
+fn inserts(u: &x_xir::Unit) -> bool {
+    let mut ops = u.funcs.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.insts).map(|i| &i.op);
+    ops.any(|op| matches!(op, x_xir::Op::Host(x_xir::Host::Plug { inserts, .. }) if inserts.contains(&true)))
+}
+
 /// 程序要用、但命令行上没有放行的东西，一行一样。
 fn not_allowed(units: &[&x_xir::Unit], host: &[String]) -> Vec<String> {
     let has = |flag: &str, start: &str| host.chunks(2).any(|p| p[0] == flag && p[1].starts_with(start));
@@ -235,6 +241,10 @@ fn not_allowed(units: &[&x_xir::Unit], host: &[String]) -> Vec<String> {
                 "std.process.Program" if !has("--allow-program", &at) => out.push(format!("--allow-program {at}程序的完整路径")),
                 _ => {}
             }
+        }
+        let at = format!("{}=", u.name);
+        if inserts(u) && !has("--allow-insert", &at) {
+            out.push(format!("--allow-insert {at}放插件的目录"));
         }
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -662,6 +672,20 @@ mod tests {
                 "required": ["note", "amount"]}, "output_schema": {"type": "null"}}]}"#,
         );
         tools_of("ledger.Ledger", &described.unwrap()).remove(0)
+    }
+
+    /// 会装插件的线，没有放行目录时要列出来；只拆出的不用。
+    #[test]
+    fn inserting_needs_a_folder() {
+        let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/xir-examples/plug.xir")).expect("能读文件");
+        let (unit, ds) = x_xir::check(&src);
+        assert!(ds.is_empty(), "{ds:?}");
+        let want = format!("--allow-insert {}=放插件的目录", unit.name);
+        assert_eq!(not_allowed(&[&unit], &[]), [want]);
+        let given = ["--allow-insert".to_string(), format!("{}=D:/plugins", unit.name)];
+        assert!(not_allowed(&[&unit], &given).is_empty());
+        let (retire, _) = x_xir::check(&src.replace("[retire, insert]", "[retire, retire]"));
+        assert!(not_allowed(&[&retire], &[]).is_empty());
     }
 
     fn args(line: &str) -> Result<String, String> {

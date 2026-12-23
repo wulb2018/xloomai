@@ -41,8 +41,8 @@
 | `--json` | 结果原样打印成 JSON |
 | `--keep-tool "工具 参数"` | 让一个工具一直运行，可以写几次。不能和“调用一次”一起用 |
 | `--locked`、`--offline` | 同 `x build` |
-| `--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-project`、`--allow-manage`、`--allow-reweave`、`--key-group`、`--listen`、`--state`、`--versions`、`--wait-ms` | 每个后面一个值，原样交给宿主，写在哪里都行 |
+| `--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-project`、`--allow-manage`、`--allow-reweave`、`--allow-insert`、`--key-group`、`--listen`、`--state`、`--versions`、`--wait-ms` | 每个后面一个值，原样交给宿主，写在哪里都行 |
 
-程序声明了要用、命令行上没有放行的网址、key、文件夹和程序，启动时列出来，连同要加的选项。
+程序声明了要用、命令行上没有放行的网址、key、文件夹、程序，还有装插件的目录（`reweave { insert ... }`），启动时列出来，连同要加的选项。
 
 **退出码**：0 做成了；1 源码有错误、工具失败、没有同意、启动不了；2 命令写错了。
