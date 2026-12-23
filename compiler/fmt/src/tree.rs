@@ -487,9 +487,7 @@ impl Builder<'_> {
         };
         match &self.s.toks[i].tok {
             Tok::P(P::LBrace) => {
-                let record = ctx.header.is_none()
-                    && i > 0
-                    && matches!(&self.s.toks[i - 1].tok, Tok::Ident(n) if is_upper_camel(n));
+                let record = ctx.header.is_none() && self.record_name(i);
                 if record {
                     return self.items(i, Kind::Record);
                 }
@@ -521,6 +519,23 @@ impl Builder<'_> {
                 Some(Node::Tok(i))
             }
         }
+    }
+
+    /// `{`（第 `i` 个记号）前面是不是记录的名字：`名字 { . 名字 }`，最后一段是 UpperCamel，判断方法和语法分析一致。
+    /// `0.D {`、`f().D {` 是取字段，后面的 `{` 是块。
+    fn record_name(&self, i: usize) -> bool {
+        let tok = |back: usize| i.checked_sub(back).map(|k| &self.s.toks[k].tok);
+        let mut back = 1;
+        if !matches!(tok(back), Some(Tok::Ident(n)) if is_upper_camel(n)) {
+            return false;
+        }
+        while tok(back + 1) == Some(&Tok::P(P::Dot)) {
+            back += 2;
+            if !matches!(tok(back), Some(Tok::Ident(_))) {
+                return false;
+            }
+        }
+        true
     }
 
     /// 第 `i` 个记号是不是 `uses` 后面列出的效应。
@@ -678,11 +693,12 @@ impl Builder<'_> {
         if can && author_break {
             return true;
         }
-        // 下标、类型参数的括号自己不折：里面的括号折开了，它也不动，不然再整理一遍又会变。
+        // 下标、类型参数的括号，和里面只有一项的圆括号，自己不折：里面的括号折开了，它也不动，不然再整理一遍又会变。
+        let still = kind == Kind::Plain || (kind == Kind::Paren && rest.is_empty());
         let text = |n: &&Node| matches!(n, Node::Tok(i) if matches!(self.s.toks[*i].tok, Tok::MStr(_)));
-        let hard = |i: &Item| i.nodes.iter().filter(|n| if kind == Kind::Plain { text(n) } else { n.hard_in(self.s) }).count();
+        let hard = |i: &Item| i.nodes.iter().filter(|n| if still { text(n) } else { n.hard_in(self.s) }).count();
         // 最后一项里恰好有一对括号占多行：外层的括号跟着它走，自己不折。
-        let hugs = kind != Kind::Record && hard(last) == 1 && last.nodes.iter().any(|n| matches!(n, Node::Group(g) if g.hard()));
+        let hugs = kind != Kind::Record && !still && hard(last) == 1 && last.nodes.iter().any(|n| matches!(n, Node::Group(g) if g.hard()));
         rest.iter().any(|i| hard(i) > 0) || (hard(last) > 0 && !hugs)
     }
 }
