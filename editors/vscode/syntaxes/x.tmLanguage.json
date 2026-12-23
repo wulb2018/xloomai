@@ -380,7 +380,7 @@
                     }
                 },
                 {
-                    "match": "^\\s*(retire|insert)\\s+(?=[A-Za-z_])",
+                    "match": "^\\s*(retire|insert)\\s+(?=[A-Za-z_\"])",
                     "captures": {
                         "1": {
                             "name": "keyword.control.x"

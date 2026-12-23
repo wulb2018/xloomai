@@ -428,7 +428,7 @@ impl<'a> Verifier<'a> {
                 self.err("X1011", n.pos, format!("网络范围 `{}` 写错了：{why}", n.pattern));
             }
         }
-        let http = s.needs.iter().any(|n| !n.membrane && n.target == NET_HTTP && n.major == 1);
+        let client = s.needs.iter().any(|n| !n.membrane && is_net_client(&n.target) && n.major == 1);
         let mut keys = HashSet::new();
         for k in &s.keys {
             if old {
@@ -441,8 +441,8 @@ impl<'a> Verifier<'a> {
             if !keys.insert(k.name.as_str()) {
                 self.err("X1011", k.pos, format!("key `{}` 写了两次", k.name.escape_debug()));
             }
-            if !http {
-                self.err("X1011", k.pos, format!("`key` 只能用在 need 了 `{NET_HTTP}` @1 的线上"));
+            if !client {
+                self.err("X1011", k.pos, format!("`key` 只能用在 need 了 `{NET_HTTP}`、`{NET_LIVE}` 或 `{NET_SOCKET}` @1 的线上"));
             }
         }
         let mut addrs = HashSet::new();
@@ -1435,7 +1435,9 @@ impl<'v, 'a> FnCheck<'v, 'a> {
         let name = h.name();
         let step = self.f.kind.is_step();
         if self.v.u.version < Version::V0_2 {
-            if matches!(h, Host::Replace { .. }) {
+            if matches!(h, Host::Plug { .. } | Host::Inserted) {
+                self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.8）"));
+            } else if matches!(h, Host::Replace { .. }) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.7）"));
             } else if h.cell().is_some() {
                 self.err("X1013", pos, format!("带等待格的 `{name}` 要 xir 0.2（13.4）"));
@@ -1460,8 +1462,8 @@ impl<'v, 'a> FnCheck<'v, 'a> {
             (true, false) => {
                 self.err("X1009", pos, format!("xir 0.2 的 step 函数里要用带等待格的写法：最后多写 `{extra}`（13.4）"));
             }
-            (false, true) if matches!(h, Host::Replace { .. }) => {
-                self.err("X1009", pos, format!("`{name}` 只能写在 step 函数里，不能写在 {} 函数里（7.7）", kind_text(self.f.kind)));
+            (false, true) if matches!(h, Host::Replace { .. } | Host::Plug { .. }) => {
+                self.err("X1009", pos, format!("`{name}` 只能写在 step 函数里，不能写在 {} 函数里（7.7、7.8）", kind_text(self.f.kind)));
             }
             (false, true) => {
                 self.err("X1009", pos, format!("只有 step 函数里能用带等待格的 `{name}`，{} 函数里不写 `{extra}`（13.4）", kind_text(self.f.kind)));

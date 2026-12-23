@@ -1,0 +1,4 @@
+pack live_chat @0.1.0
+
+allow net "api.example.com:443"
+allow key "model"

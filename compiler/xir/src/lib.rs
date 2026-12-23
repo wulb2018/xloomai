@@ -121,7 +121,25 @@ mod tests {
         assert!(crate::print(&unit).contains("host.replace [worker], v1, v3, v5"));
     }
 
-    /// 宿主保管的 key（xir.md 6.4）：只在 0.2，只用在要 `std.net.Http` 的线上，名字要合规、不重复。
+    /// 插入、拆出线（xir.md 7.8）：只在 0.2 里有，`host.plug` 只能写在 step 函数里。
+    #[test]
+    fn plug_rules() {
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/xir-examples/plug.xir")).expect("能读文件");
+        let codes = |from: &str, to: &str| -> Vec<&str> {
+            assert!(src.contains(from), "{from}");
+            crate::check(&src.replace(from, to)).1.iter().map(|d| d.code).collect()
+        };
+        assert!(codes("xir 0.2", "xir 0.2").is_empty());
+        // 两个 `step call` 函数头，加上 `host.plug`、`host.inserted`。
+        assert_eq!(codes("xir 0.2", "xir 0.1").iter().filter(|c| **c == "X1013").count(), 4);
+        assert_eq!(codes("[retire, insert]", "[replace]"), ["X1001"]);
+        assert_eq!(codes("[retire, insert]", "[]"), ["X1001"]);
+        assert_eq!(codes("v5 = padd v0, v4", "v5 = slot 16, 8"), ["X1009"]);
+        let (unit, _) = crate::parse(&src);
+        assert!(crate::print(&unit).contains("host.plug [retire, insert], v1, v3, v5"));
+    }
+
+    /// 宿主保管的 key（xir.md 6.4）：只在 0.2，只用在要 `std.net` 的 `Http`、`Live`、`Socket` 的线上，名字要合规、不重复。
     #[test]
     fn key_lines() {
         let src = |version: &str, need: &str, keys: &str| {
@@ -140,6 +158,10 @@ mod tests {
         assert_eq!(codes(&src("0.2", http, "    key \"model\"\n    key \"model\"\n")), ["X1011"]);
         assert_eq!(codes(&src("0.2", http, "    key \"Model\"\n")), ["X1011"]);
         assert_eq!(codes(&src("0.2", "", "    key \"model\"\n")), ["X1011"]);
+        for iface in ["std.net.Live", "std.net.Socket"] {
+            assert!(codes(&good.replace("std.net.Http", iface)).is_empty(), "{iface}");
+        }
+        assert_eq!(codes(&good.replace("std.net.Http", "std.net.Handler")), ["X1011", "X1011"]);
     }
 
     #[test]

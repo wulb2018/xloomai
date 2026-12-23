@@ -1432,6 +1432,26 @@ impl Parser {
                 let out = self.comma_value()?;
                 Host::Replace { keys, paths, out, cell: self.comma_value()? }
             }
+            "plug" => {
+                self.p('[')?;
+                let mut inserts = Vec::new();
+                loop {
+                    let pos = self.pos();
+                    inserts.push(match self.ident()?.as_str() {
+                        "insert" => true,
+                        "retire" => false,
+                        other => return self.err(pos, format!("`host.plug` 里只能写 `insert`、`retire`，不能写 `{other}`（7.8）")),
+                    });
+                    if !self.eat(',') {
+                        break;
+                    }
+                }
+                self.p(']')?;
+                let texts = self.comma_value()?;
+                let out = self.comma_value()?;
+                Host::Plug { inserts, texts, out, cell: self.comma_value()? }
+            }
+            "inserted" => Host::Inserted,
             "provide" => {
                 let key = self.ident()?;
                 Host::Provide { key, value: self.comma_value()? }

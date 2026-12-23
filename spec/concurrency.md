@@ -35,7 +35,7 @@
 2. `pay ...`；
 3. `together` 块；
 4. `wait`：等一段时间，或者等膜的字段变化（types.md 9.3）；
-5. `reweave { replace 键 with 路径 }`：等别的线换完（types.md 8.7）。换自己的 `replace self` 不是；
+5. `reweave { replace 键 with 路径 }`：等别的线换完（types.md 8.7）；`reweave { insert 路径 }`、`reweave { retire 全名 }`：等装好、拆完（types.md 8.8）。换自己的 `replace self` 不是；
 6. 调用**会等待的函数**：函数体里直接有等待点，或者调用了会等待的函数。
 
 lambda 里不能有等待点（W1 起，报 `X0442`），所以通过函数值调用不会停下。

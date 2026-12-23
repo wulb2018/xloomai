@@ -191,9 +191,11 @@ pub fn (d: Draft[T]) approve() -> Result[Unit, ApproveErr]
 | `FakeFolder` | `folder: fs.Folder@1` | `put(path:, body:)`、`put_bytes(path:, data:)` 事先放文件；`content(path)` 是现在的内容，`paths()` 是所有文件；`read_only()` 从现在起只放行读；`fail_next(why)` 下一次读写失败 |
 | `FakeProgram` | `program: process.Program@1` | `answer(out)`、`answer_failure(code:, message:)`、`fail_next(why)` 依次准备每次运行的结果；`calls()` 是每次收到的 `process.Call` |
 | `FakeHttp` | `http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 给网址里有 `part` 的请求准备回答，后准备的优先；`slow_down(by)` 每个回答都等这么久；`requests()` 是收到过的请求 |
+| `FakeLive` | `live: net.Live@1` | `answer(part:, chunks:)` 准备一块一块的正文，状态码 200；`answer_bytes(part:, chunks:)` 用字节准备，能测断在一个汉字中间；`answer_with(part:, res:)` 准备别的状态码；`break_off(part:, chunks:, why:)` 给出几块以后断开；`refuse(part:, why:)` 连不上；`slow_down(by)` 每一块都等这么久；`requests()` 是收到过的请求 |
 
 - `FakeFolder` 的路径规则、大小限制、返回哪种错误，都和宿主给的一样（fs.md 第 2、3 节）；修改的时刻用虚拟时钟。不一样的有：名字一律分大小写，不模拟回收站和磁盘满。
 - `FakeProgram` 没有准备结果时返回 `failed`，写明是第几次运行。
+- `FakeLive` 不模拟“打开它的那次调用结束时自动关”（net.md 第 5 节）。`net.Socket` 没有现成的假线，自己写一根 `give` 它的。
 - `FakeHttp` 没有准备的网址是 `refused`；等的时间超过请求的 `timeout` 时，到时限返回 `timeout`；`read` 照样只收 GET、HEAD。它不检查 `x.pack` 的网络权限。
 
 ## 5　测试的外界

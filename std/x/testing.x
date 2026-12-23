@@ -566,3 +566,175 @@ strand FakeHttp @1 {
         return reply(req)
     }
 }
+
+/// 假的边收边读里准备好的一条。
+record LiveAnswer {
+    part: String
+    opened: Result[net.Opened, net.NetErr]
+    parts: List[Bytes]
+    /// 收完这些以后断开的原因，没有时是正常收完。
+    broken: Option[net.NetErr]
+}
+
+/// 一个打开着的回答。
+record LiveOne {
+    parts: List[Bytes]
+    broken: Option[net.NetErr]
+    timeout: Duration
+    is_open: Bool
+}
+
+/// 假的边收边读：不联网，按网址把事先准备好的正文一块一块给出来，没有准备的是 `refused`。
+/// 被测的线把这个依赖叫 `model` 时，写 `weave testing.FakeLive as model`。
+strand FakeLive @1 {
+    /// 这个网络。
+    give live: net.Live@1
+
+    var answers: List[LiveAnswer] = []
+    var streams: List[LiveOne] = []
+    var seen: List[net.Request] = []
+    var pause: Duration = 0s
+
+    weave {
+        provide live = self
+    }
+
+    /// 网址里有 `part` 的请求都这样回答：状态码 200，正文分成这几块来。几条都对得上时用后准备的。
+    /// part: 网址里的一段；空字符串对得上所有的
+    /// chunks: 一块一块的正文，例如 `["data: 你\n\n", "data: 好\n\n"]`
+    tool answer(part: String, chunks: List[String]) {
+        plan(
+            part: part,
+            res: net.Response.of_text(""),
+            parts: chunks.map(|c| c.bytes()),
+            broken: none,
+        )
+    }
+
+    /// 同 `answer`，正文是字节，用来测断在一个汉字中间。
+    /// part: 网址里的一段
+    /// chunks: 一块一块的正文
+    tool answer_bytes(part: String, chunks: List[Bytes]) {
+        plan(part: part, res: net.Response.of_text(""), parts: chunks, broken: none)
+    }
+
+    /// 网址里有 `part` 的请求得到这个回答，正文一块给完。用来测状态码不是 200 的时候。
+    /// part: 网址里的一段
+    /// res: 回答，例如 `net.Response.empty(429)`
+    tool answer_with(part: String, res: net.Response) {
+        var parts: List[Bytes] = []
+        if res.body.len() > 0 {
+            parts.push(res.body)
+        }
+        plan(part: part, res: res, parts: parts, broken: none)
+    }
+
+    /// 给出这几块以后就断开。
+    /// part: 网址里的一段
+    /// chunks: 断开以前收到的
+    /// why: 原因，例如 `net.NetErr.closed`
+    tool break_off(part: String, chunks: List[String], why: net.NetErr) {
+        plan(
+            part: part,
+            res: net.Response.of_text(""),
+            parts: chunks.map(|c| c.bytes()),
+            broken: some(why),
+        )
+    }
+
+    /// 网址里有 `part` 的请求连不上。
+    /// part: 网址里的一段
+    /// why: 原因，例如 `net.NetErr.timeout`
+    tool refuse(part: String, why: net.NetErr) {
+        answers.push(copy(LiveAnswer { part: part, opened: err(why), parts: [], broken: none }))
+    }
+
+    /// 每一块都要等这么久才来。比请求的时限还久时，到了时限就是 `timeout`。
+    /// by: 多久
+    tool slow_down(by: Duration) {
+        set pause = by
+    }
+
+    /// 收到过的请求，按先后。key 的地方是占位符，看不到内容。
+    tool requests() -> List[net.Request] {
+        return seen
+    }
+
+    fn plan(part: String, res: net.Response, parts: List[Bytes], broken: Option[net.NetErr]) {
+        const opened = net.Opened { id: net.LiveId(0), status: res.status, headers: res.headers }
+        answers.push(
+            copy(LiveAnswer { part: part, opened: ok(opened), parts: parts, broken: broken }),
+        )
+    }
+
+    fn start(req: net.Request) -> Result[net.Opened, net.NetErr] {
+        seen.push(copy(req))
+        var found: Option[LiveAnswer] = none
+        for a in answers {
+            if req.url.contains(a.part) {
+                set found = copy(some(a))
+            }
+        }
+        const a = found else {
+            return err(net.NetErr.refused)
+        }
+        const o = a.opened?
+        streams.push(
+            copy(LiveOne { parts: a.parts, broken: a.broken, timeout: req.timeout, is_open: true }),
+        )
+        return ok(
+            net.Opened { id: net.LiveId(streams.len()), status: o.status, headers: o.headers },
+        )
+    }
+
+    fn open(req: net.Request) -> Result[net.Opened, net.NetErr] {
+        if req.method != net.Method.get {
+            return err(net.NetErr.not_read)
+        }
+        return start(req)
+    }
+
+    fn open_send(req: net.Request) -> Result[net.Opened, net.NetErr] uses fire {
+        return start(req)
+    }
+
+    fn next(id: net.LiveId) -> Result[Option[Bytes], net.NetErr] {
+        const at = place(id)?
+        const limit = streams[at].timeout
+        if pause > limit {
+            wait limit
+            return err(net.NetErr.timeout)
+        }
+        if pause > 0s {
+            wait pause
+        }
+        place(id)?
+        const part = copy(streams[at].parts.remove(0))
+        if part.is_some() {
+            return ok(part)
+        }
+        return match streams[at].broken {
+            some(why) => err(why)
+            none => ok(none)
+        }
+    }
+
+    fn close(id: net.LiveId) {
+        match place(id) {
+            ok(at) => {
+                set streams[at].is_open = false
+            }
+            err(_) => {}
+        }
+    }
+
+    /// 这个编号在 `streams` 的哪里。没有打开过、已经关掉的是 `closed`。
+    fn place(id: net.LiveId) -> Result[I64, net.NetErr] {
+        for i in 0..streams.len() {
+            if net.LiveId(i + 1) == id and streams[i].is_open {
+                return ok(i)
+            }
+        }
+        return err(net.NetErr.closed)
+    }
+}

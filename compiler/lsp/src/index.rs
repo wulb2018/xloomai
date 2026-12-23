@@ -921,15 +921,6 @@ impl<'a> Walk<'a, '_> {
             }
             StmtKind::Hold(b) | StmtKind::Draft(b) => self.block(b),
             StmtKind::During(d) => self.during(d),
-            StmtKind::Reweave(ops) => {
-                let need = |k: &MemberKind| matches!(k, MemberKind::Need(_));
-                for op in ops {
-                    match op {
-                        ReweaveOp::Retire(t) => self.key(t, need),
-                        ReweaveOp::Insert(e) => self.expr(e),
-                    }
-                }
-            }
             StmtKind::Return(e) => {
                 if let Some(e) = e {
                     self.expr(e);
@@ -1012,6 +1003,7 @@ impl<'a> Walk<'a, '_> {
                     self.expr(x);
                 }
             }
+            ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| self.expr(x)),
             ExprKind::Record { ty, fields } => {
                 let rec = self.path(ty, false);
                 for (n, v) in fields {

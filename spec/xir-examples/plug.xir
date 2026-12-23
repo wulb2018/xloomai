@@ -1,0 +1,57 @@
+// 手写（示意）：换插件的版本（7.8），拆掉旧的，插入新的。工具等到做完，把宿主的代码原样交出去。
+//
+// strand Main {
+//     tool update(name: String, path: String) -> I64 uses reweave { ... }
+//     tool installed() -> List[String]
+// }
+xir 0.2
+unit "demo.Main"
+
+strand "demo.Main" @1 {
+    state size 0 align 1
+    weave @demo.Main.weave frame 4 align 4
+    tool update(name: "String", path: "String") -> "I64" entry @demo.Main.update.entry
+    tool installed() -> "List[String]" entry @demo.Main.installed.entry
+}
+
+func @demo.Main.weave(ptr) -> (i32) step {
+b0(v0: ptr):
+    v1 = iconst.i32 0
+    return v1
+}
+
+// 帧：@0 恢复点，@8 this，@16 args，@24 ret（13.1），@32..56 宿主的回答，@56..72 等待格。帧开始时是零。
+// 参数 { name: String @0, path: String @16 } 紧挨着，正好是 texts 要的样子，直接用它的地址。
+func @demo.Main.update.entry(ptr) -> (i32) step call frame 72 align 8 {
+b0(v0: ptr):
+    v1 = load.ptr v0, 16
+    v2 = iconst.i64 32
+    v3 = padd v0, v2
+    v4 = iconst.i64 56
+    v5 = padd v0, v4
+    v6 = host.plug [retire, insert], v1, v3, v5
+    switch v6, stop, [0: done, 3: pend]
+pend:
+    v7 = iconst.i32 1
+    store v7, v0, 0
+    v8 = iconst.i32 2
+    return v8
+stop:
+    cancel
+done:
+    v9 = load.ptr v0, 24
+    v10 = load.i32 v0, 32
+    v11 = sext.i64 v10
+    store v11, v9, 0
+    v12 = iconst.i32 0
+    return v12
+}
+
+func @demo.Main.installed.entry(ptr) -> (i32) step call frame 32 align 8 {
+b0(v0: ptr):
+    v1 = load.ptr v0, 24
+    v2 = host.inserted
+    store v2, v1, 0
+    v3 = iconst.i32 0
+    return v3
+}

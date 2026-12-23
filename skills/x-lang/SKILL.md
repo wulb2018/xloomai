@@ -458,7 +458,7 @@ strand Notify @1 {
 
 不要编造这些模块，编译不过，或者编译过了也不能运行：
 
-- **环境变量、命令行参数、标准输入**：都没有。外界只能通过接口接触：网络用 `std.net` 的 `Http`，用户的文件用 `std.fs` 的 `Folder`（一个依赖就是用户放行的一个文件夹，没有打开任意路径的函数），用户装好的程序用 `std.process` 的 `Program`，改自己的源码用 `std.project` 的 `Project`，和别的程序共享内存用 `membrane`。
+- **环境变量、命令行参数、标准输入**：都没有。外界只能通过接口接触：网络用 `std.net` 的 `Http`、`Live`、`Socket`，用户的文件用 `std.fs` 的 `Folder`（一个依赖就是用户放行的一个文件夹，没有打开任意路径的函数），用户装好的程序用 `std.process` 的 `Program`，改自己的源码用 `std.project` 的 `Project`，和别的程序共享内存用 `membrane`。
 - 标准库只有 `math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`json`、`net`、`testing`、`upgrade`、`project`、`fs`、`process`。**没有**正则、加密、数据库、WebSocket、流式回答。
 - `keep` 换成新版本时保留。**宿主重启以后还在不在，看启动时有没有写 `--state 目录`**：写了就存在那个目录里，没写就没了。IDE 做出来的软件总是存的。
 - 没有定时任务的语法。要定时做事，写一个一直循环、`wait` 的常驻工具（见 `references/apps.md`）。
@@ -479,7 +479,7 @@ strand Notify @1 {
 | 要做什么 | 读 |
 |---|---|
 | 查内置方法和标准库的函数 | `references/stdlib.md` |
-| 联网、调用大模型、收发 JSON、对外提供网页 | `references/network.md` |
+| 联网、调用大模型、边收边显示、WebSocket、收发 JSON、对外提供网页 | `references/network.md` |
 | 读写用户的文件、运行用户装好的程序 | `references/files.md` |
 | 用假的提供方写测试、测 JSON 参数、测时间 | `references/testing.md` |
 | `during`、`trial`、`hold`、`together`、草稿与许可、状态迁移、共享内存 | `references/strands.md` |

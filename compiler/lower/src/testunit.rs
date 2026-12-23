@@ -517,7 +517,7 @@ pub fn text(e: &Expr) -> String {
         }
         ExprKind::Unit => "()".into(),
         ExprKind::Reweave(x) => format!("reweave {{ replace self with {} }}", text(x)),
-        ExprKind::Replace(_) => "reweave { … }".into(),
+        ExprKind::Replace(_) | ExprKind::Plug(_) => "reweave { … }".into(),
         ExprKind::Do(x) => format!("do {}", text(x)),
         ExprKind::Pay { call, .. } => format!("pay {} within …", text(call)),
         ExprKind::Fire { action, .. } => format!("fire {} compensate …", text(action)),
