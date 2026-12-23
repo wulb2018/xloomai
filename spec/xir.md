@@ -293,7 +293,7 @@ migrate state shape "{value: I64, names: List[String]}" @counter.Counter.migrate
 
 **激活时。** 织入体开始时，`var` 照常求初始值；`keep` 只在标志为 0 时求初始值，求完把标志设为 1。所以依赖离开再回来（重新激活）时 `keep` 保留；宿主在织入体执行之前放进来的值，织入体也不会覆盖。
 
-**换线时宿主的步骤**（`Replace`、`ReplaceWith`，以及 7.6 的 `host.reweave`、7.7 的 `host.replace`）：
+**换线时宿主的步骤**（`Replace`、`ReplaceWith`，以及 7.6 的 `host.reweave`、7.7 的 `host.replace`、7.8 的 `host.plug`）：
 
 1. **预检。** 新版本的每个 `keep` 按名字找旧版本的 `keep`：没有，就照常初始化；结构文本相同，就交接；不同，就在新版本里找这个名字的、结构文本等于旧版本结构文本的 `migrate`；找不到就拒绝这次换线，旧配置不动。旧版本有、新版本没有的 `keep` 丢弃。旧镜像没有 keep 表（ABI v5 镜像、`xir 0.1` 的单元）时当作没有 `keep`。
 2. **停下旧版本。** 照常停止接收调用，让在途的调用结束，再撤销旧版本的效应。在途的调用这样结束：
@@ -442,7 +442,7 @@ strand "weather.Weather" @1 {
 
 ### 7.5　取消点
 
-**取消点**是会等待、并且可能报告"被取消"的宿主操作：`host.call`、`host.act`、`host.together`、`host.pay`、`host.sleep`、`host.field_wait`、`host.replace`。降级在每个取消点之后检查结果，被取消时以 `cancel` 结束（8.5）。取消发生在：`together` 的兄弟分支用 `?` 传出了错误；`pay` 超出预算；这根线正在拆出；被调用的提供方断线。
+**取消点**是会等待、并且可能报告"被取消"的宿主操作：`host.call`、`host.act`、`host.together`、`host.pay`、`host.sleep`、`host.field_wait`、`host.replace`、`host.plug`。降级在每个取消点之后检查结果，被取消时以 `cancel` 结束（8.5）。取消发生在：`together` 的兄弟分支用 `?` 传出了错误；`pay` 超出预算；这根线正在拆出；被调用的提供方断线。
 
 没有取消点的计算（纯计算的循环）不会被打断，到下一个取消点才停下（[concurrency.md](concurrency.md) 第 7 节第 8 条）。第 13 节的等待指令同样是取消点。
 
@@ -499,6 +499,23 @@ strand "weather.Weather" @1 {
 - 是取消点。取消时还没开始换，请求作废；已经开始，就换完或者退回。
 - 镜像在请求提交时读进内存。换线的步骤见 6.3，和 `host.reweave` 不同的是不等这次调用结束。
 - `xir 0.1` 没有这个操作（X1013）。
+
+### 7.8　插入、拆出线（v0.2，排期 K2）
+
+语言层见 [types.md](types.md) 8.8。
+
+| 操作 | 参数 | 结果 | 含义 |
+|---|---|---|---|
+| `host.plug [insert, retire, ...], texts, out, cell` | `ptr` `ptr` `ptr` | `i32` | 插入、拆出几根线，等到做完。方括号里一行一个，只有 `insert`、`retire` 两种，至少一个，可以重复。结果同 `host.replace`：`0` 有结果，写在 `out`；`1` 被取消，不写 `out`；`3` 还没好 |
+| `host.inserted` | — | `ptr` | 这根线插入过、现在还在的线的全名：`List[String]` 的头部，在 `host.owner_call` 名下，先插入的在前。没有时是长度为 0 的列表。不等待，不是取消点 |
+
+- `texts` 指向和方括号里一样多的 `String`（每个 16 字节，紧挨着），依次对应：`insert` 的是镜像的路径，`retire` 的是线的全名。
+- `out` 的布局和代码同 `host.replace`（7.7）。`4` 另有 types.md 8.8 列出的几种情况；`6` 是做了但新的线没起来，都已经退回原来的样子。
+- **先后不由写的次序决定**：宿主把整个块当成一件事，先拆后插，不成就整体退回。同一个块里拆出又插入同一个全名的，按换成新版本处理（6.3 的步骤，`keep` 照样交接）。
+- 镜像在请求提交时读进内存。取消时还没开始做，请求作废；已经开始，就做完或者退回。
+- `host.plug` 只有带等待格的写法（13.4），只能写在 `step` 函数里，写在别处报 X1009。
+- `host.inserted` 在不属于织入的线的代码里、在测试宿主里返回空的列表。测试宿主里 `host.plug` 的代码总是 `1`（拒绝）。
+- `xir 0.1` 没有这两个操作（X1013）。
 
 ---
 
@@ -822,7 +839,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 
 下面的写法通过了类型检查，但降级到 v0.1 的 XIR 还不支持，报 `X1101`（diagnostics.md），在那里生成 `fail`，其余部分照常降级：
 
-- `reweave` 里的 `retire`、`insert`；`xir 0.1` 里还包括换掉自己和别的线（7.6、7.7）。
+- `xir 0.1` 里的 `reweave`：换掉自己和别的线、插入、拆出（7.6 到 7.8）。
 
 `xir 0.1` 的单元里没有 keep 表和 `migrate`（6.3），`keep` 每次激活都重新求初始值；不报错。
 
@@ -843,7 +860,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 | 会等待的 `act` backward | 另生成一个 `step local` 版本（名字后加 `.backward.step`）；登记给 `host.undo` 的撤销函数是 `step body`，调用这个版本；宿主调用的 backward 入口是 `step call` |
 | 工具会等待时，返回 `Preview[T]` 的工具的草稿和提交 | 都是 `step call`，体直接写在里面 |
 
-不是状态机的代码（不会等待的入口、`thunk`、普通函数）调用会等待的函数时，调用的是它的普通版本，里面的等待照旧阻塞（13 节开头）。会等待的函数的普通版本也照常生成，给这些地方用。`host.replace` 没有阻塞的写法（7.7），普通版本在那里生成 `fail`：这些地方都不能换别的线（types.md 8.7），执行不到。
+不是状态机的代码（不会等待的入口、`thunk`、普通函数）调用会等待的函数时，调用的是它的普通版本，里面的等待照旧阻塞（13 节开头）。会等待的函数的普通版本也照常生成，给这些地方用。`host.replace`、`host.plug` 没有阻塞的写法（7.7、7.8），普通版本在那里生成 `fail`：这些地方都不能换别的线、装拆插件（types.md 8.7、8.8），执行不到。
 
 **`step local` 的帧。** 偏移 0 是恢复点；从偏移 8 开始依次放参数，类型和顺序与 `local` 版本的参数相同（内存里的值放地址，`var` 接收者放地址和主人，结果在内存里时第一个是写结果的地址），每个按自己的大小对齐；接着放机器值的结果；再往后是函数自己用的部分。调用方在 `host.owner_call` 名下 `host.alloc` 这块帧（大小等被调用的函数降级完以后填上），存好参数，执行 `call`；做完以后取出结果，`host.free` 这块帧。
 
@@ -937,6 +954,7 @@ v0.2 的 `step` 函数在 `step` 后面写**用途**。宿主看用途决定帧�
 | `host.sleep nanos, cell` | `i64` `ptr` | `i32` | `3` |
 | `host.field_wait 键.字段, old, nanos, dst, cell` | `ptr` `i64` `ptr` `ptr` | `i32` | `3` |
 | `host.replace [键, ...], paths, out, cell` | `ptr` `ptr` `ptr` | `i32` | `3`（没有不带 `cell` 的写法，7.7） |
+| `host.plug [insert, ...], texts, out, cell` | `ptr` `ptr` `ptr` | `i32` | `3`（没有不带 `cell` 的写法，7.8） |
 | `host.trial_undo m, cell` | `i64` `ptr` | `i32` | `3`；撤销完返回 `0` |
 
 其余结果的含义与 v0.1 相同（7.2、7.3）。`snap` 见 13.5。

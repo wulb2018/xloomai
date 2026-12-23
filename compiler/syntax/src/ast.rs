@@ -369,8 +369,6 @@ pub enum StmtKind {
     /// `hold` 块：块里等待时不交出执行权（concurrency.md 第 5 节）。
     Hold(Block),
     During(During),
-    /// 拆出、插入。换线是表达式 `ExprKind::Reweave`、`ExprKind::Replace`。
-    Reweave(Vec<ReweaveOp>),
     Return(Option<Expr>),
     Break,
     Continue,
@@ -387,10 +385,13 @@ pub enum StmtKind {
     Expr { expr: Expr, undo: Option<Expr> },
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum ReweaveOp {
-    Retire(Ident),
-    Insert(Expr),
+/// 装插件、拆插件（grammar.md 6.4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlugOp {
+    /// `insert 路径`
+    Insert,
+    /// `retire 全名`
+    Retire,
 }
 
 // ---------- 表达式 ----------
@@ -487,6 +488,8 @@ pub enum ExprKind {
     Reweave(Box<Expr>),
     /// `reweave { replace 键 with 路径 ... }`：依赖的键和路径，至少一项，键不重复（types.md 8.7）。值的类型同上，要等到换完。
     Replace(Vec<(Ident, Expr)>),
+    /// `reweave { insert 路径 ... retire 全名 ... }`：至少一项（types.md 8.8）。值的类型同上，也要等到做完。
+    Plug(Vec<(PlugOp, Expr)>),
     Unary { op: UnOp, operand: Box<Expr> },
     Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
     Do(Box<Expr>),

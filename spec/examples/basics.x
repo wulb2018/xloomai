@@ -98,10 +98,11 @@ strand Mailer @1 {
         return answer
     }
 
-    fn upgrade() {
-        reweave {
-            retire model
+    fn upgrade() uses reweave {
+        const r = reweave {
+            retire "old.Metrics"
             insert "metrics.xs"
         }
+        log("\{r}")
     }
 }

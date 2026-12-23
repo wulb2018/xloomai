@@ -21,6 +21,7 @@
 | `--allow-net 主机:端口` | 放行能连的地址 |
 | `--allow-key 线全名=名字` | 放行这根线用这个 key |
 | `--allow-reweave 目录` | 允许线换成这个目录里的新版本 |
+| `--allow-insert 线全名=目录` | 允许这根线装这个目录里的插件（宿主的下一个版本才有） |
 | `--allow-manage 线全名.键=目录` | 允许一根线把它依赖的线换成这个目录里的新版本 |
 | `--allow-project 线全名.键=项目目录` | 允许一根线改这个项目的源码，并检查、测试、编译 |
 
@@ -99,7 +100,7 @@
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`；边收边读 `Live` `Opened` `EventReader` `Event`；WebSocket `Socket` `Message` |
 | `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` `FakeLive` |
-| `std.upgrade` | `Refused` `last_failure` |
+| `std.upgrade` | `Refused` `last_failure` `inserted` |
 | `std.project` | `Project` `Change` `has_errors` |
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |
 | `std.process` | `Program` `Call` `Output` `ProcessErr` |

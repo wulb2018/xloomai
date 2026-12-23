@@ -1875,16 +1875,6 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             StmtKind::Hold(b) => self.block(b),
             StmtKind::During(d) => self.during_block(d),
-            StmtKind::Reweave(ops) => {
-                for op in ops {
-                    match op {
-                        ReweaveOp::Insert(with) => {
-                            self.check(with, &Ty::Str);
-                        }
-                        ReweaveOp::Retire(_) => {}
-                    }
-                }
-            }
             StmtKind::Return(v) => self.ret(v.as_ref(), s.pos),
             StmtKind::Break | StmtKind::Continue => {
                 if self.loops == 0 {
@@ -2325,6 +2315,19 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    /// `retire` 后面写成了依赖的键（types.md 8.8）：键指的是谁由装配决定，能拆的又只有自己插入的线，所以要写全名。
+    fn retire_by_key(&mut self, x: &Expr) -> bool {
+        let ExprKind::Name(n) = &x.kind else { return false };
+        if self.local(n).is_some() || !matches!(self.member(n), Some(Member::Need { .. })) {
+            return false;
+        }
+        self.report(
+            diag("X0320", x.pos, format!("`retire` 后面要写线的全名（String），`{n}` 是依赖的键"))
+                .hint("写成 `retire \"模块.线名\"`；能拆的只有这根线自己插入的，`upgrade.inserted()` 列得出来"),
+        );
+        true
+    }
+
     fn effects(&mut self, sig: &Signature, wraps: Wraps, pos: Pos) {
         let l = sig.label.clone();
         if sig.reweave {
@@ -2673,6 +2676,16 @@ impl<'c, 'w> Fx<'c, 'w> {
                 for (k, path) in deps {
                     self.replace_key(k);
                     self.check(path, &Ty::Str);
+                }
+                self.refused()
+            }
+            ExprKind::Plug(ops) => {
+                self.effect_ctx(Eff::Reweave, e.pos);
+                for (op, x) in ops {
+                    if *op == PlugOp::Retire && self.retire_by_key(x) {
+                        continue;
+                    }
+                    self.check(x, &Ty::Str);
                 }
                 self.refused()
             }

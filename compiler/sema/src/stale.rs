@@ -277,6 +277,12 @@ impl<'a> Flow<'a> {
                 // 值是宿主的回答，和路径无关。
                 self.temps.truncate(m);
             }
+            ExprKind::Plug(ops) => {
+                let m = self.temps.len();
+                ops.iter().for_each(|(_, x)| self.expr(x));
+                self.wait();
+                self.temps.truncate(m);
+            }
             ExprKind::Try { inner, context } => {
                 self.expr(inner);
                 if let Some(c) = context {
@@ -450,7 +456,7 @@ impl<'a> Flow<'a> {
                 }
             }
             StmtKind::Expr { expr, .. } => self.expr(expr),
-            StmtKind::Reweave(_) | StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
         }
         self.temps.truncate(m);
     }

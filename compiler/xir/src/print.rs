@@ -357,6 +357,10 @@ fn host(h: &Host) -> String {
     match h {
         Host::Provide { key, value } => format!("{name} {key}, {value}"),
         Host::Replace { keys, paths, out, cell } => format!("{name} [{}], {paths}, {out}, {cell}", keys.join(", ")),
+        Host::Plug { inserts, texts, out, cell } => {
+            let ops: Vec<&str> = inserts.iter().map(|i| if *i { "insert" } else { "retire" }).collect();
+            format!("{name} [{}], {texts}, {out}, {cell}", ops.join(", "))
+        }
         Host::Call { target, args, ret, cell } | Host::Act { target, args, ret, cell } => match cell {
             Some(c) => format!("{name} {target}, {args}, {ret}, {c}"),
             None => format!("{name} {target}, {args}, {ret}"),

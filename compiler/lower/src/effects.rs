@@ -31,6 +31,7 @@ pub fn names_expr(e: &Expr, out: &mut HashSet<String>) {
         ExprKind::Paren(x) | ExprKind::Do(x) | ExprKind::Reweave(x) | ExprKind::Unary { operand: x, .. } => names_expr(x, out),
         ExprKind::List(xs) => xs.iter().for_each(|x| names_expr(x, out)),
         ExprKind::Replace(deps) => deps.iter().for_each(|(_, x)| names_expr(x, out)),
+        ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| names_expr(x, out)),
         ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, x)| names_expr(x, out)),
         ExprKind::Lambda { body, .. } => names_expr(body, out),
         ExprKind::Match { scrutinee, arms } => {

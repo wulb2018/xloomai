@@ -290,6 +290,8 @@ xhost --allow-project evolve.Main.app=项目目录 --allow-manage evolve.Main.wo
 
 改了 `keep` 的类型，要写 `migrate` 才换得上，见 `strands.md` 第 8 节。
 
+**装插件**（宿主还没有做好，现在 `x build` 会报“未知宿主操作 plug”，**先不要用**，用上面的办法换干活的线）：`reweave { insert 路径 }` 装上一根新的线，`reweave { retire 全名 }` 拆掉自己装的线，后面都是 `String`，结果和换线一样。`upgrade.inserted()` 是自己装过、现在还在的线的全名。换插件的版本，把两行写在同一个块里。
+
 ## 6　拆成几个包
 
 几个应用共用的代码才值得单独成包。在 `x.pack` 里写依赖，路径相对于本包的目录：

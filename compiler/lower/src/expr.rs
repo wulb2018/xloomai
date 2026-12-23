@@ -167,7 +167,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             ExprKind::Unit => V::z(),
             ExprKind::Reweave(path) => self.reweave_self(path, ty),
-            ExprKind::Replace(deps) => self.replace(deps, e.pos, ty),
+            ExprKind::Replace(deps) => {
+                let keys = deps.iter().map(|(k, _)| k.name.clone()).collect();
+                self.reweave_now(deps.iter().map(|(_, x)| x), e.pos, ty, |paths, out, cell| Host::Replace { keys, paths, out, cell })
+            }
+            ExprKind::Plug(ops) => {
+                let kinds = ops.iter().map(|(op, _)| *op == x_syntax::ast::PlugOp::Insert).collect();
+                self.reweave_now(ops.iter().map(|(_, x)| x), e.pos, ty, |texts, out, cell| Host::Plug { inserts: kinds, texts, out, cell })
+            }
             ExprKind::Unary { op, operand } => self.unary(*op, operand, ty),
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, ty, e.pos),
             ExprKind::Do(x) => self.expr(x),
@@ -835,6 +842,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             if !self.cx.v2 {
                 return self.unsupported(fd.sig.name.pos, "xir 0.1 里换掉自己", ty);
             }
+            // 这根线插入过、现在还在的线（xir.md 7.8）。
+            if fname == "inserted" {
+                return V::fresh(Val::S(self.b.host1(Host::Inserted)));
+            }
             let ret = self.b.slot(24, 8);
             let why = self.b.padd(ret, 8);
             let op = match (fname.as_str(), vals.as_slice()) {
@@ -916,33 +927,32 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         Some(Job::Item { file, item, targs: Vec::new() })
     }
 
-    /// `reweave { replace 键 with 路径 ... }`（xir.md 7.7）。宿主的回答和 `std.upgrade` 的 `Reply` 布局相同
-    /// （代码写在清零过的 8 字节的低 4 字节里），交给它的 `outcome` 换成 `Result`。
-    fn replace(&mut self, deps: &[(x_syntax::ast::Ident, Expr)], pos: Pos, ty: &Ty) -> V {
+    /// 当场就做的 `reweave`：换别的线、装插件、拆插件（xir.md 7.7、7.8）。`texts` 是各行的路径或者全名，`op` 写出宿主操作。
+    /// 宿主的回答和 `std.upgrade` 的 `Reply` 布局相同（代码写在清零过的 8 字节的低 4 字节里），交给它的 `outcome` 换成 `Result`。
+    fn reweave_now<'e>(&mut self, texts: impl Iterator<Item = &'e Expr>, pos: Pos, ty: &Ty, op: impl FnOnce(Value, Value, Value) -> Host) -> V {
         if !self.cx.v2 {
-            return self.unsupported(pos, "xir 0.1 里用 `reweave` 换线", ty);
+            return self.unsupported(pos, "xir 0.1 里用 `reweave` 换线、装插件、拆插件", ty);
         }
         // 会等待的函数还有一个普通版本，给不是状态机的代码调用。那些地方都不能换别的线（X0442，types.md 8.7），
         // 所以执行不到这里；宿主操作也没有阻塞的写法（xir.md 7.7）。
         if self.stepping.is_none() {
-            self.fail_text("换别的线只能在状态机里做");
+            self.fail_text("换别的线、装拆插件只能在状态机里做");
             return self.dummy(ty);
         }
         let Some(job) = self.upgrade_fn("outcome") else { return self.dummy(ty) };
         let (sig, _) = self.cx.job_sig(&job);
         let Some(reply) = sig.params.first().map(|(_, t)| t.clone()) else { return self.dummy(ty) };
         let mut vals = Vec::new();
-        for (_, path) in deps {
-            vals.push(self.expr_to(path, &Ty::Str).v);
+        for x in texts {
+            vals.push(self.expr_to(x, &Ty::Str).v);
         }
-        let paths = self.b.slot(16 * deps.len() as u64, 8);
+        let list = self.b.slot(16 * vals.len() as u64, 8);
         for (i, v) in vals.into_iter().enumerate() {
-            let at = self.b.padd(paths, 16 * i as i64);
+            let at = self.b.padd(list, 16 * i as i64);
             self.store_val(at, v, &Ty::Str);
         }
         let out = self.b.slot(24, 8);
-        let keys = deps.iter().map(|(k, _)| k.name.clone()).collect();
-        let r = self.wait_host(3, |cell| Host::Replace { keys, paths, out, cell });
+        let r = self.wait_host(3, |cell| op(list, out, cell));
         self.b.cancel_unless_zero(r);
         let got = V::fresh(self.load_val(out, &reply));
         let (name, step) = self.want_callee(job);

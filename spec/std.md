@@ -145,21 +145,22 @@ log("用了 \{time.monotonic() - t0}")
 
 ## 8　`std.upgrade`
 
-换线时用到的类型和查询，规则见 [types.md](types.md) 8.6、8.7。写了 `reweave { replace ... }` 的文件会自动读入这个模块；要用到下面的名字时照常写 `use std.upgrade`。
+换线、装插件时用到的类型和查询，规则见 [types.md](types.md) 8.6 到 8.8。写了 `reweave` 的文件会自动读入这个模块；要用到下面的名字时照常写 `use std.upgrade`。
 
 | 声明 | 说明 |
 |---|---|
-| `choice Refused` | 没有换成的原因。换自己时只会得到前五种，表示请求没有登记成功 |
+| `choice Refused` | 没有换成、没有装上、没有拆掉的原因。换自己时只会得到前五种，表示请求没有登记成功 |
 | `Refused.denied` | 宿主没有放行，或者路径不在放行的目录里 |
 | `Refused.missing` | 文件不存在，或者读不出来 |
 | `Refused.bad_image(reason: String)` | 不是可用的镜像，ABI 版本不支持，或者不是同一根线 |
-| `Refused.conflict(reason: String)` | 装配检查不通过，或者 `keep` 的结构变了又没有对应的 `migrate`；换别的线时还有 types.md 8.7 列出的几种 |
+| `Refused.conflict(reason: String)` | 装配检查不通过，或者 `keep` 的结构变了又没有对应的 `migrate`；换别的线、装拆插件时还有 types.md 8.7、8.8 列出的几种 |
 | `Refused.busy` | 已经有一个请求在等 |
-| `Refused.failed(reason: String)` | 只在换别的线时有：换了，但新版本没起来，已经退回旧版本 |
-| `Refused.rejected` | 只在换别的线时有：新版本要的权限变多，没有得到同意 |
+| `Refused.failed(reason: String)` | 做了，但新的线没起来，已经退回原来的样子。换自己时没有 |
+| `Refused.rejected` | 新的线要的权限变多，没有得到同意。换自己时没有 |
 | `last_failure() -> Option[String]` | 最近一次换自己失败的原因：登记成功了，真正换的时候失败，宿主已经退回旧版本。下一次请求登记成功以后清掉 |
+| `inserted() -> List[String]` | 这根线用 `insert` 装上、现在还在的线的全名，先装的在前。断线的、停下等依赖的也算；`x test` 里总是空的 |
 
-原生函数 `request`、`failure` 由降级直接写成 `host.reweave`、`host.reweave_error`（xir.md 7.6），没有原生实现。换别的线由降级写成 `host.replace`（xir.md 7.7），再用私有函数 `outcome` 把结果换成 `Result`。
+原生函数 `request`、`failure` 由降级直接写成 `host.reweave`、`host.reweave_error`（xir.md 7.6），没有原生实现。`inserted` 写成 `host.inserted`。换别的线由降级写成 `host.replace`（xir.md 7.7），装拆插件写成 `host.plug`（xir.md 7.8），再用私有函数 `outcome` 把结果换成 `Result`。
 
 ## 9　`std.json`
 

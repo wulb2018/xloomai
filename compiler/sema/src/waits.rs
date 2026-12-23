@@ -171,13 +171,6 @@ impl<'a> Scan<'a> {
             StmtKind::Hold(b) => self.held("hold 块", |s| s.block(b)),
             StmtKind::Draft(b) | StmtKind::Apply { body: b, .. } => self.block(b),
             StmtKind::During(d) => self.deferred(|s| s.block(&d.body)),
-            StmtKind::Reweave(ops) => {
-                for op in ops {
-                    if let ReweaveOp::Insert(with) = op {
-                        self.expr(with);
-                    }
-                }
-            }
             StmtKind::Return(e) => {
                 if let Some(e) = e {
                     self.expr(e);
@@ -265,8 +258,12 @@ impl<'a> Scan<'a> {
             }
             ExprKind::Reweave(x) => self.expr(x),
             // lambda、`migrate` 里的 `reweave` 类型检查已经报过 X0442。
-            ExprKind::Replace(deps) => {
-                deps.iter().for_each(|(_, x)| self.expr(x));
+            ExprKind::Replace(_) | ExprKind::Plug(_) => {
+                match &e.kind {
+                    ExprKind::Replace(deps) => deps.iter().for_each(|(_, x)| self.expr(x)),
+                    ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| self.expr(x)),
+                    _ => {}
+                }
                 self.quiet_in_lambda(|s| s.wait(e.pos, "reweave"));
                 if self.lambda == 0 {
                     self.facts.replaces = true;
@@ -610,9 +607,28 @@ strand Main @1 {
         one(&f("replace nope with \"p\""), "X0170", 3);
         one(&f("replace w with 1"), "X0320", 3);
         one(&f("replace w with \"p\"\n            replace w with \"q\""), "X0032", 4);
-        one(&f("replace w with \"p\"\n            retire v"), "X0032", 4);
+        one(&f("replace w with \"p\"\n            retire \"a.B\""), "X0032", 4);
+        one(&f("retire \"a.B\"\n            replace w with \"p\""), "X0032", 4);
+        one(&f("replace self with \"p\"\n            insert \"q\""), "X0032", 4);
         one(&f("replace w with \"p\"\n            replace self with \"q\""), "X0032", 4);
-        one(&f("retire v"), "X0032", 2);
+    }
+
+    /// 装拆插件（types.md 8.8）：两种能混着写，后面是 `String`；能写在哪里和换别的线一样。
+    #[test]
+    fn plug() {
+        let f = |line: &str| format!("    fn a(p: String) uses reweave {{\n        const r = reweave {{\n            {line}\n        }}\n        log(\"\\{{r}}\")\n    }}");
+        for ok in ["insert p", "retire p", "insert \"\\{p}.xs\"\n            retire \"a.B\"\n            insert p"] {
+            assert_eq!(check(&f(ok)), [], "{ok}");
+        }
+        one(&f("insert 1"), "X0320", 3);
+        one(&f("retire v"), "X0320", 3);
+        one(&f("retire nope"), "X0170", 3);
+        one("    fn a() uses reweave {\n        const r = reweave {}\n        log(\"\\{r}\")\n    }", "X0020", 2);
+        one("    fn a() uses reweave {\n        reweave {\n            insert \"p\"\n        }\n    }", "X0353", 2);
+        one("    fn a() {\n        const r = reweave {\n            insert \"p\"\n        }\n        log(\"\\{r}\")\n    }", "X0441", 2);
+        let held = "    fn b() uses reweave {\n        const r = reweave {\n            insert \"p\"\n        }\n        log(\"\\{r}\")\n    }\n    fn a() uses reweave {\n        hold {\n            b()\n        }\n    }";
+        one(held, "X0442", 9);
+        one(&held.replace("hold {", "trial {"), "X0442", 9);
     }
 
     /// 等待时不让出执行权的地方不能换别的线，隔着函数也不行（types.md 8.7）。

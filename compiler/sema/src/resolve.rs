@@ -699,7 +699,7 @@ impl<'w> Cx<'w> {
         self.report(d);
     }
 
-    /// `reweave` 里 `replace` / `retire` 后面的名字：本线某个 `need` 的键，指提供它的那根线（grammar.md 6.4）。
+    /// `reweave` 里 `replace` 后面的名字：本线某个 `need` 的键，指提供它的那根线（grammar.md 6.4）。
     fn reweave_target(&mut self, t: &Ident) {
         match self.strand.as_ref().map(|s| s.get(&t.name).copied()) {
             Some(Some(MemberTag::Need)) => {}
@@ -1221,14 +1221,6 @@ impl<'w> Cx<'w> {
                 }
                 self.during_top = top;
             }
-            StmtKind::Reweave(ops) => {
-                for op in ops {
-                    match op {
-                        ReweaveOp::Insert(e) => self.expr(e),
-                        ReweaveOp::Retire(target) => self.reweave_target(target),
-                    }
-                }
-            }
             StmtKind::Return(e) => {
                 if let Some(e) = e {
                     self.expr(e);
@@ -1492,6 +1484,12 @@ impl<'w> Cx<'w> {
                     }
                     self.expr(path);
                 }
+            }
+            ExprKind::Plug(ops) => {
+                if self.strand.is_none() {
+                    self.report(diag("X0170", e.pos, "`reweave` 只能写在线里").hint("写到线的工具或函数里；文件顶层的函数和测试不属于任何一根线"));
+                }
+                ops.iter().for_each(|(_, x)| self.expr(x));
             }
             ExprKind::Try { inner, context } => {
                 self.expr(inner);
