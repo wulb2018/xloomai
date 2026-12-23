@@ -18,10 +18,10 @@ files() {
     ' "$1"
 }
 
-# “测试和运行”一节里的命令（$2 是 powershell）和应该看到的输出（text）。
+# “第一个程序”“测试和运行”两节里的命令（$2 是 powershell）和应该看到的输出（text）。
 blocks() {
     awk -v kind="$2" '
-        /^## / { on = /测试和运行/ }
+        /^## / { on = /第一个程序|测试和运行/ }
         !on { next }
         /^```/ && !open { open = 1; take = $0 == "```" kind; next }
         /^```/ { open = 0; next }
@@ -29,13 +29,24 @@ blocks() {
     ' "$1"
 }
 
-# 每一行都要出现在输出里。
+# 每一行都要出现在输出里。“> ” 开头的是要打的字，不是输出。
 expect() {
     local line bad=0
     while IFS= read -r line; do
+        case "$line" in "> "*) continue ;; esac
         grep -qF -- "$line" output.txt || { echo "输出里没有：$line" >&2; bad=1; }
     done
     if [ "$bad" = 1 ]; then cat output.txt >&2; return 1; fi
+}
+
+# `x run hello` 等着人打字：手册里 “> ” 后面的字从标准输入给它。
+typed() { blocks "$1" text | sed -n 's/^> //p'; }
+
+# `x new` 建出的文件要和手册里印的一样。
+same_files() {
+    mkdir ../手册
+    (cd ../手册 && mkdir hello && files "$1")
+    diff -r --strip-trailing-cr ../手册/hello hello || { echo "x new 建的文件和手册第 1 篇不一样" >&2; return 1; }
 }
 
 # 程序里不该有这台电脑上的目录名。
@@ -65,17 +76,17 @@ windows() {
     no_paths "$bin"/*.exe
     cd "$work/项目"
     doc="$bin/docs/manual/01-start.md"
-    mkdir hello
-    files "$doc"
+    typed "$doc" > ../typed.txt
     # PowerShell 5.1 要有 BOM 才认得 UTF-8。
     { printf '\xef\xbb\xbf$ErrorActionPreference = "Stop"\n'
-      echo 'x --version'; echo 'xhost --version'; echo 'x fmt --check hello'; echo 'x check hello'
-      blocks "$doc" powershell; } > "../go.ps1"
+      echo 'x --version'; echo 'xhost --version'
+      blocks "$doc" powershell; echo 'x fmt --check hello'; echo 'x check hello'; } > "../go.ps1"
     env -i SYSTEMROOT="$SYSTEMROOT" SYSTEMDRIVE="$SYSTEMDRIVE" PATHEXT=".COM;.EXE;.BAT;.CMD" TEMP="$(cygpath -w "$work")" TMP="$(cygpath -w "$work")" \
         PATH="$bin:/c/Windows/System32:/c/Windows" \
         /c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass \
-        -File "$(cygpath -w "$work/go.ps1")" > output.txt 2>&1 < /dev/null || { cat output.txt >&2; return 1; }
+        -File "$(cygpath -w "$work/go.ps1")" > output.txt 2>&1 < ../typed.txt || { cat output.txt >&2; return 1; }
     blocks "$doc" text | expect
+    same_files "$doc"
     echo "Windows：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
     cd "$here"
     rm -rf -- "${base:?}"
@@ -92,13 +103,12 @@ linux() {
     no_paths "$bin"/x "$bin"/xhost "$bin"/xtest
     cd "$work/项目"
     doc="$bin/docs/manual/01-start.md"
-    mkdir hello
-    files "$doc"
-    # 手册的命令是 PowerShell 5.1 的写法，Linux 上引号前面不加反斜杠。
-    { echo 'set -e'; echo 'x --version'; echo 'xhost --version'; echo 'x fmt --check hello'; echo 'x check hello'
-      blocks "$doc" powershell | sed 's/\\"/"/g'; } > ../go.sh
-    env -i PATH="$bin:/usr/bin:/bin" HOME="$work" sh ../go.sh > output.txt 2>&1 < /dev/null || { cat output.txt >&2; return 1; }
+    typed "$doc" > ../typed.txt
+    { echo 'set -e'; echo 'x --version'; echo 'xhost --version'
+      blocks "$doc" powershell; echo 'x fmt --check hello'; echo 'x check hello'; } > ../go.sh
+    env -i PATH="$bin:/usr/bin:/bin" HOME="$work" sh ../go.sh > output.txt 2>&1 < ../typed.txt || { cat output.txt >&2; return 1; }
     blocks "$doc" text | expect
+    same_files "$doc"
     echo "Linux：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
     cd "$here"
     rm -rf -- "${base:?}"

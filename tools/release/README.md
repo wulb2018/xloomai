@@ -42,9 +42,9 @@ bash tools/release/verify.sh      # 验证，约 15 秒
 
 `verify.sh` 把包解到一个新的临时目录（名字里有空格和汉字），清空环境变量，PATH 里只留这个包和系统自带的程序，然后：
 
-1. 从**包里的**手册第 1 篇取出三个文件，写到项目目录；
-2. 运行 `x --version`、`xhost --version`、`x fmt --check`、`x check`，再运行手册“测试和运行”一节的每一条命令（Windows 上用自带的 PowerShell 5.1）；
-3. 手册里写的每一行输出都要出现；
+1. 照**包里的**手册第 1 篇，运行 `x new`、`x test`、`x run` 等每一条命令（Windows 上用自带的 PowerShell 5.1），再运行 `--version`、`x fmt --check`、`x check`；`x run` 等人打字时，把手册里 `> ` 后面的字给它；
+2. 手册里写的每一行输出都要出现；
+3. `x new` 建出的三个文件要和手册里印的一样；
 4. 检查程序不需要 C 运行库（Windows），里面没有这台电脑的目录名。
 
 它验证不了的：在真的没装过任何开发工具的电脑上、在旧的 Linux 发行版上运行。
