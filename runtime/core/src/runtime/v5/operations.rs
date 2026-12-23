@@ -65,7 +65,8 @@ impl Call<'_> {
             }
         }
         match op {
-            "weave" | "remove" | "tool" | "serve" | "tool_json" | "expect_fail" => {
+            "weave" | "remove" | "tool" | "serve" | "tool_json" | "draft" | "approve"
+            | "expect_fail" => {
                 a[0] = self.vm.clock.clone().block_on(self.testing(op, *a))?;
             }
             "now" => a[0] = self.vm.now_ns() as u64,

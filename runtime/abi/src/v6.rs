@@ -18,6 +18,15 @@ pub const TEST_UNIT: u32 = 13;
 pub const TEST_ENTRY: u32 = 14;
 /// key 为调用方要用的、由宿主保管的 key 的名字。
 pub const KEY: u32 = 15;
+/// 源码位置，最多一项。key 为各个源文件的路径，用换行隔开；value 不是文本，是按 8 对齐的表：
+///
+/// - `u32` 函数个数，`u32` 0；
+/// - 每个函数的机器码首地址，`u64`；
+/// - 每个函数的那一段从表的哪里开始，`u32`，从小到大。到下一段或者表尾为止；
+/// - 各段。一段是一串变化，每个数都是 LEB128：先是 `离上一次变化多少字节 * 2 + 知不知道位置`；
+///   知道时再有 `行号的增减（zigzag）* 2 + 换没换文件`；换了文件时再有文件编号。
+///   开头的文件是 0，行号是 0。
+pub const LINES: u32 = 16;
 pub const ENTRY: u32 = 1;
 pub const BRANCH: u32 = 2;
 pub const THUNK: u32 = 3;
@@ -81,6 +90,10 @@ const V6_APPEND: &[&str] = &[
     "native.hash_sha256",
     "native.hash_hmac_sha256",
     "loop",
+    "draft",
+    "draft.wait",
+    "approve",
+    "approve.wait",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {

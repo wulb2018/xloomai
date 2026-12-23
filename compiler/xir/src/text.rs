@@ -1493,6 +1493,19 @@ impl Parser {
                 let ret = self.comma_value()?;
                 Host::TestTool { target, handle, args, ret, cell: self.opt_value()? }
             }
+            "draft" => {
+                let target = self.key_ref()?;
+                let handle = self.comma_value()?;
+                let args = self.comma_value()?;
+                let ret = self.comma_value()?;
+                let id = self.comma_value()?;
+                Host::TestDraft { target, handle, args, ret, id, cell: self.opt_value()? }
+            }
+            "approve" => {
+                let id = self.value()?;
+                let ret = self.comma_value()?;
+                Host::TestApprove { id, ret, cell: self.opt_value()? }
+            }
             "serve" => {
                 let rpos = self.pos();
                 let s = self.ident()?;

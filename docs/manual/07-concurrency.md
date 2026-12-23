@@ -191,7 +191,7 @@ strand Heartbeat @1 {
 ```
 
 ```powershell
-xhost build/app.Heartbeat.xs --keep-tool 1.serve --serve
+x run app --keep-tool serve
 ```
 
-`--keep-tool` 让这个工具常驻：线暂停、换了新版本以后，会自动重新运行它。`--serve` 让程序一直开着。
+`--keep-tool` 让这个工具常驻：线暂停、换了新版本以后，会自动重新运行它，程序也一直开着。

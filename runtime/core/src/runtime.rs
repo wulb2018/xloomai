@@ -144,7 +144,9 @@ pub enum Event {
     Fault {
         id: StrandId,
         name: String,
+        /// 知道位置时开头是 `文件:行号：`。
         detail: String,
+        at: Option<v5::Place>,
     },
     /// 线换掉自己的结果。`old` 是发起请求的编号，`id` 是现在的编号。
     /// `error` 为空表示已经换成新版本，否则是退回旧版本的原因。
@@ -231,6 +233,8 @@ struct Strand {
     retired: bool,
     /// 出过故障：先按正常顺序拆除（消费方先走），之后停在 Failed。
     faulted: Option<String>,
+    /// 最近一次断线的原因和位置，只有知道位置时才有。
+    broke: Option<(String, v5::Place)>,
     /// 分步激活的帧（在本线内存区里，随内存区回收）。
     frame: *mut u8,
     /// Loading 中、在等唤醒。
@@ -938,6 +942,7 @@ impl Runtime {
                 table: HashMap::new(),
                 retired: false,
                 faulted: None,
+                broke: None,
                 frame: std::ptr::null_mut(),
                 pending: false,
                 token: 0,
@@ -2124,6 +2129,7 @@ impl Runtime {
             id: culprit,
             name,
             detail,
+            at: None,
         });
         Some(culprit)
     }

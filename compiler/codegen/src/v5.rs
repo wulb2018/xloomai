@@ -239,18 +239,52 @@ pub(super) fn dispatch(
 
 /// 循环每隔一会儿来问一次要不要停，要停时不返回。
 pub(super) fn pause(module: &mut ObjectModule) -> Result<FuncId> {
+    // 寄存器都由它保存，免得循环里别的值为了这次很少发生的调用来回搬。
+    ask(
+        module,
+        "x_native.loop",
+        isa::CallConv::PreserveAll,
+        "loop",
+        None,
+    )
+}
+
+/// 报告原因，不返回。检查很多，所以每种原因一份，不在每个地方展开。
+pub(super) fn fail(module: &mut ObjectModule, n: usize, reason: &str) -> Result<FuncId> {
+    let conv = module.isa().default_call_conv();
+    ask(
+        module,
+        &format!("x_native.fail{n}"),
+        conv,
+        "fail",
+        Some(reason),
+    )
+}
+
+/// 只调用一次宿主的小函数。
+fn ask(
+    module: &mut ObjectModule,
+    name: &str,
+    conv: isa::CallConv,
+    op: &str,
+    text: Option<&str>,
+) -> Result<FuncId> {
     let mut ctx = module.make_context();
     ctx.func.signature = signature(module, &[], &[]);
-    // 寄存器都由它保存，免得循环里别的值为了这次很少发生的调用来回搬。
-    ctx.func.signature.call_conv = isa::CallConv::PreserveAll;
-    let id = module.declare_function("x_native.loop", Linkage::Local, &ctx.func.signature)?;
+    ctx.func.signature.call_conv = conv;
+    let id = module.declare_function(name, Linkage::Local, &ctx.func.signature)?;
     let mut fb = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb);
     let start = b.create_block();
     b.append_block_params_for_function_params(start);
     b.switch_to_block(start);
     let host = b.block_params(start)[0];
-    dispatch(module, &mut b, host, "loop", &[], &[])?;
+    let mut args = vec![];
+    if let Some(text) = text {
+        args.push(lower::text(module, &mut b, text)?);
+        args.push(b.ins().iconst(I64, text.len() as i64));
+    }
+    dispatch(module, &mut b, host, op, &args, &[])?;
     b.ins().return_(&[]);
     b.seal_all_blocks();
     b.finalize();

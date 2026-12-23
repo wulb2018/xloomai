@@ -15,6 +15,7 @@ mod memory;
 mod metadata;
 pub(super) mod net;
 mod operations;
+pub mod places;
 mod ports;
 pub(super) mod project;
 mod pulse;
@@ -26,6 +27,7 @@ use memory::{copy_out, text, Heap};
 pub use metadata::ImageInfo;
 pub(crate) use metadata::Metadata;
 pub use net::Listening;
+pub use places::Place;
 mod drafts;
 pub use drafts::StoredDraft;
 pub use tools::ToolOutput;
@@ -175,16 +177,21 @@ impl Vm {
         });
     }
     fn fault(&self, detail: String) {
+        self.fault_at(detail, None)
+    }
+    fn fault_at(&self, detail: String, at: Option<Place>) {
         let mut st = self.st();
         if let Some(f) = st.strands.get_mut(&self.id) {
             if f.faulted.is_none() {
                 f.faulted = Some(detail.clone());
+                f.broke = at.clone().map(|at| (detail.clone(), at));
                 f.calls.close();
                 let name = f.name.clone();
                 st.events.push(Event::Fault {
                     id: self.id,
                     name,
                     detail,
+                    at,
                 });
             }
         }
@@ -329,7 +336,12 @@ impl<'a> Call<'a> {
             .take()
             .or_else(|| result.as_ref().err().map(Fault::describe))
         {
-            self.vm.fault(msg.clone());
+            // 镜像还映射着，表可以读。
+            let trace = result.as_ref().err().map_or(&[][..], |f| &f.trace);
+            let places = self.vm.spec.places.as_ref();
+            let at = places.and_then(|p| p.find(trace));
+            let msg = at.as_ref().map_or(msg.clone(), |at| format!("{at}：{msg}"));
+            self.vm.fault_at(msg.clone(), at);
             return Err(msg);
         }
         result.map_err(|f| f.describe())

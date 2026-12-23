@@ -64,6 +64,7 @@ pub(super) fn function(
     unit: &x::Unit,
     f: &x::Func,
     loops: &HashSet<&str>,
+    places: &mut Places,
     func: &mut ir::Function,
 ) -> Result<()> {
     let mut fb = FunctionBuilderContext::new();
@@ -110,10 +111,14 @@ pub(super) fn function(
             continue;
         }
         b.switch_to_block(body.blocks[block.name.as_str()]);
+        b.set_srcloc(Default::default());
         if loops.contains(block.name.as_str()) {
             body.pause(&mut b)?;
         }
         for inst in &block.insts {
+            if let Op::At { file, line } = inst.op {
+                b.set_srcloc(places.id(file, line));
+            }
             let results = body
                 .instruction(&mut b, &inst.op)
                 .with_context(|| format!("{} 第 {} 行", block.name, inst.pos.line))?;
@@ -125,8 +130,16 @@ pub(super) fn function(
             stack.push(by_name[target.block.as_str()]);
         }
     }
-    for (reason, fail) in std::mem::take(&mut body.checks.0) {
+    for ((reason, place), fail) in std::mem::take(&mut body.checks.0) {
         b.switch_to_block(fail);
+        b.set_srcloc(place);
+        if symbols.output == Output::V5 {
+            let fail = symbols.fail(body.module, reason)?;
+            let fail = body.module.declare_func_in_func(fail, b.func);
+            b.ins().call(fail, &[body.host]);
+            b.ins().trap(TrapCode::unwrap_user(1));
+            continue;
+        }
         let text = body.text(&mut b, reason)?;
         let len = b.ins().iconst(I64, reason.len() as i64);
         body.fail(&mut b, text, len)?;
@@ -139,6 +152,16 @@ pub(super) fn function(
 // XIR 接受有符号和无符号写法。Cranelift 的窄立即数只保留目标位宽内的位。
 fn immediate(n: i128, bits: u32) -> i64 {
     (n & ((1_i128 << bits) - 1)) as i64
+}
+
+/// 一段只读文本的地址。
+pub(super) fn text(module: &mut ObjectModule, b: &mut FunctionBuilder, s: &str) -> Result<Value> {
+    let id = module.declare_anonymous_data(false, false)?;
+    let mut desc = DataDescription::new();
+    desc.define(s.as_bytes().into());
+    module.define_data(id, &desc)?;
+    let gv = module.declare_data_in_func(id, b.func);
+    Ok(b.ins().global_value(I64, gv))
 }
 
 pub(super) fn slot(b: &mut FunctionBuilder, size: u64, align: u64) -> Result<Value> {
@@ -446,14 +469,8 @@ impl Body<'_, '_> {
         Ok(b.inst_results(call).to_vec())
     }
 
-    /// 一段只读文本的地址。
-    fn text(&mut self, b: &mut FunctionBuilder, text: &str) -> Result<Value> {
-        let id = self.module.declare_anonymous_data(false, false)?;
-        let mut desc = DataDescription::new();
-        desc.define(text.as_bytes().into());
-        self.module.define_data(id, &desc)?;
-        let gv = self.module.declare_data_in_func(id, b.func);
-        Ok(b.ins().global_value(I64, gv))
+    fn text(&mut self, b: &mut FunctionBuilder, s: &str) -> Result<Value> {
+        text(self.module, b, s)
     }
 
     fn fail(&mut self, b: &mut FunctionBuilder, text: Value, len: Value) -> Result<()> {
@@ -507,23 +524,30 @@ impl Body<'_, '_> {
             Ok(())
         };
         match h {
-            Host::TestWeave { target, .. } => {
-                index(self.unit.targets.iter().position(|t| t.name == *target))?
+            Host::TestWeave { target, key, .. } => {
+                index(self.unit.targets.iter().position(|t| t.name == *target))?;
+                let key = key.as_deref().unwrap_or("");
+                args.push(self.text(b, key)?);
+                args.push(b.ins().iconst(I64, i64::try_from(key.len())?));
             }
-            Host::TestTool { target, .. } => {
+            Host::TestTool { target, .. } | Host::TestDraft { target, .. } => {
                 let n = self
                     .unit
                     .targets
                     .iter()
                     .position(|t| t.name == target.key)
                     .context("测试目标未声明")?;
-                index(Some(n))?;
-                index(
-                    self.unit.targets[n]
-                        .tools
-                        .iter()
-                        .position(|t| t.name == target.name),
-                )?;
+                let tools = &self.unit.targets[n].tools;
+                let tool = tools.iter().position(|t| t.name == target.name);
+                if let Host::TestDraft { .. } = h {
+                    // 草稿的编号多占一个字，目标和工具的序号就合用一个字。
+                    let tool = u32::try_from(tool.context("测试目标没有这个工具")?)?;
+                    let both = (u64::from(tool) << 32) | u64::from(u32::try_from(n)?);
+                    args.push(b.ins().iconst(I64, both as i64));
+                } else {
+                    index(Some(n))?;
+                    index(tool)?;
+                }
             }
             Host::TestServe {
                 target,

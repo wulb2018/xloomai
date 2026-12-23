@@ -83,6 +83,10 @@ pub struct Row {
     pub b: usize,
     pub entry: Option<FuncId>,
     pub apply: Option<FuncId>,
+    /// 不空时代替 `value`，按 8 对齐。
+    pub data: Vec<u8>,
+    /// `data` 里要填函数地址的位置。
+    pub functions: Vec<(usize, FuncId)>,
 }
 pub struct Extension {
     pub version: u32,
@@ -134,7 +138,17 @@ impl Strand<'_> {
                     b.u32(at + offset_of!(v5::Row, kind), r.kind);
                     b.u32(at + offset_of!(v5::Row, flags), r.flags);
                     b.text(at + offset_of!(v5::Row, key), &r.key)?;
-                    b.text(at + offset_of!(v5::Row, value), &r.value)?;
+                    let value = at + offset_of!(v5::Row, value);
+                    if r.data.is_empty() {
+                        b.text(value, &r.value)?;
+                    } else {
+                        let start = b.table::<u64>(r.data.len().div_ceil(8))?;
+                        b.bytes[start..start + r.data.len()].copy_from_slice(&r.data);
+                        b.pointers.push((value + offset_of!(XStr, ptr), start));
+                        b.word(value + offset_of!(XStr, len), r.data.len());
+                        let moved = r.functions.iter().map(|(off, id)| (start + off, *id));
+                        b.functions.extend(moved);
+                    }
                     b.word(at + offset_of!(v5::Row, a), r.a);
                     b.word(at + offset_of!(v5::Row, b), r.b);
                     for (off, id) in [

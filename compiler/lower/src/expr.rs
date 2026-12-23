@@ -3,7 +3,7 @@
 use x_sema::check::Signature;
 use x_sema::ty::{FloatK, IntK, Ty};
 use x_sema::typed::{key, Callee, Ref};
-use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, Pos, StrSeg, Type, TypeTerm, UnOp};
+use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, Ident, Pos, StrSeg, Type, TypeTerm, UnOp};
 use x_xir::{BinaryOp, ConvertOp, FloatCC, Host, IntCC, KeyRef, MType, Op, Term, UnaryOp, Value};
 
 use crate::body::{Fl, Own, PlaceV, Val, V};
@@ -29,6 +29,15 @@ pub fn parse_int(s: &str) -> Option<i128> {
         t.parse().ok()?
     };
     Some(if neg { -v } else { v })
+}
+
+/// 同一种数字相加：整数溢出时断线。
+fn add_op(st: &Ty) -> BinaryOp {
+    match st {
+        Ty::Float(_) => BinaryOp::Fadd,
+        Ty::Int(k) if !k.signed() => BinaryOp::IaddU,
+        _ => BinaryOp::IaddS,
+    }
 }
 
 /// 按名字（或唯一一个不写名字的参数）找到第 `i` 个参数的表达式。
@@ -141,7 +150,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::Paren(x) => self.expr(x),
             ExprKind::List(xs) => self.list_lit(xs, ty),
             ExprKind::Record { fields, .. } => self.record_lit(fields, ty),
-            ExprKind::Lambda { .. } => self.unsupported(e.pos, "lambda 只能作为参数传给内置方法 map、filter、any、all", ty),
+            ExprKind::Lambda { .. } => self.unsupported(e.pos, "lambda 只能作为参数传给列表的内置方法", ty),
             ExprKind::Match { scrutinee, arms } => {
                 let r = ty.clone();
                 self.match_(scrutinee, arms, Some(&r))
@@ -635,18 +644,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         let (Val::S(a), Val::S(b)) = (lv.v, rv.v) else { return self.dummy(ty) };
         let bop = match (&st, op) {
-            (Ty::Float(_), BinOp::Add) => BinaryOp::Fadd,
+            (_, BinOp::Add) => add_op(&st),
             (Ty::Float(_), BinOp::Sub) => BinaryOp::Fsub,
             (Ty::Float(_), BinOp::Mul) => BinaryOp::Fmul,
             (Ty::Float(_), BinOp::Div) => BinaryOp::Fdiv,
             (Ty::Int(k), _) if !k.signed() => match op {
-                BinOp::Add => BinaryOp::IaddU,
                 BinOp::Sub => BinaryOp::IsubU,
                 BinOp::Mul => BinaryOp::ImulU,
                 BinOp::Div => BinaryOp::Udiv,
                 _ => BinaryOp::Urem,
             },
-            (_, BinOp::Add) => BinaryOp::IaddS,
             (_, BinOp::Sub) => BinaryOp::IsubS,
             (_, BinOp::Mul) => BinaryOp::ImulS,
             (_, BinOp::Div) => BinaryOp::Sdiv,
@@ -1343,9 +1350,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         match &st {
             Ty::List(et) => {
                 let et = (**et).clone();
-                // `insert(index:, item:)` 有两个参数，按名字找。
-                let two = [("index".to_string(), Ty::Unknown), ("item".to_string(), Ty::Unknown)];
-                let (a0, item) = if n == "insert" { (arg_for(args, &two, 0), arg_for(args, &two, 1)) } else { (a0, None) };
+                // `insert(index:, item:)`、`fold(start:, f:)` 有两个参数，按名字找。
+                let two = |a: &str, b: &str| {
+                    let names = [(a.to_string(), Ty::Unknown), (b.to_string(), Ty::Unknown)];
+                    (arg_for(args, &names, 0), arg_for(args, &names, 1))
+                };
+                let (a0, item) = match n {
+                    "insert" => two("index", "item"),
+                    "fold" => two("start", "f"),
+                    _ => (a0, None),
+                };
                 self.list_method(base, &et, n, a0, item, ty, pos)
             }
             Ty::Str | Ty::Bytes => {
@@ -1901,8 +1915,282 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.call_rt("x.rt.list_sort", &[owner, h, sz, al, lt], &[]);
                 V::fresh(Val::S(h))
             }
+            _ => self.list_more(lv, hdr, len, et, n, [a0, item], ty, pos),
+        }
+    }
+
+    /// 第 `i` 项的地址。
+    fn item_at(&mut self, hdr: Value, i: Value, size: Value) -> Value {
+        let data = self.b.load(MType::Ptr, hdr, 0);
+        let off = self.b.bin(BinaryOp::Imul, i, size);
+        self.b.paddv(data, off)
+    }
+
+    /// 对一项执行 lambda，得到类型是 `want` 的值。
+    fn apply(&mut self, lam: Option<(&[Ident], &Expr)>, items: &[(&Ty, V)], want: &Ty) -> V {
+        let Some((params, body)) = lam else { return self.dummy(want) };
+        self.push();
+        for (p, (t, v)) in params.iter().zip(items) {
+            self.bind_const(&p.name, t, *v);
+        }
+        let r = self.expr_to(body, want);
+        self.pop();
+        r
+    }
+
+    /// `List` 上由遍历组成的方法（types.md 附录 A）。lambda 里没有等待点，所以循环里的值不用放进帧。
+    #[allow(clippy::too_many_arguments)]
+    fn list_more(&mut self, lv: V, hdr: Value, len: Value, et: &Ty, n: &str, args: [Option<&Expr>; 2], ty: &Ty, pos: Pos) -> V {
+        let int = Ty::Int(IntK::I64);
+        let ei = self.cx.tys.info(et);
+        let (es, al) = (self.b.i64(i128::from(ei.size())), self.b.i64(i128::from(ei.align())));
+        let (zero, one) = (self.b.i64(0), self.b.i64(1));
+        let (place, fresh) = (lv.place, lv.fresh);
+        let lam = args.iter().flatten().find_map(|a| match &a.kind {
+            ExprKind::Lambda { params, body } => Some((params.as_slice(), body.as_ref())),
+            _ => None,
+        });
+        if lam.is_none() && !matches!(n, "take" | "skip" | "min" | "max" | "sum") {
+            return self.unsupported(pos, &format!("`{n}` 的参数要是 lambda"), ty);
+        }
+        match n {
+            "find" | "position" => {
+                let i = self.seek(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let r = me.apply(lam, &[(et, V { v, place, fresh: false })], &Ty::Bool);
+                    match r.v {
+                        Val::S(c) => c,
+                        _ => me.b.i8(0),
+                    }
+                });
+                let has = self.b.icmp(IntCC::Sge, i, zero);
+                if n == "find" {
+                    let r = self.map_some(ty, has, |me| me.item_at(hdr, i, es), et);
+                    return V { v: Val::M(r), place, fresh: false };
+                }
+                let at = self.b.slot(8, 8);
+                self.b.store(i, at, 0);
+                V::fresh(Val::M(self.map_some(ty, has, |_| at, &int)))
+            }
+            "count" => {
+                let sum = self.b.slot(8, 8);
+                self.b.store(zero, sum, 0);
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    if let Val::S(c) = me.apply(lam, &[(et, V { v, place, fresh: false })], &Ty::Bool).v {
+                        let more = me.b.select(c, one, zero);
+                        let s = me.b.load(MType::I64, sum, 0);
+                        let s = me.b.bin(BinaryOp::Iadd, s, more);
+                        me.b.store(s, sum, 0);
+                    }
+                });
+                V::fresh(Val::S(self.b.load(MType::I64, sum, 0)))
+            }
+            "take" | "skip" => {
+                let Some(a) = args[0] else { return self.dummy(ty) };
+                let Val::S(k) = self.expr_to(a, &int).v else { return self.dummy(ty) };
+                let low = self.b.icmp(IntCC::Slt, k, zero);
+                let k = self.b.select(low, zero, k);
+                let high = self.b.icmp(IntCC::Sgt, k, len);
+                let k = self.b.select(high, len, k);
+                let (from, m) = if n == "take" { (zero, k) } else { (k, self.b.bin(BinaryOp::Isub, len, k)) };
+                let owner = self.owner();
+                let out = self.call_rt("x.rt.list_new", &[owner, m, es, al], &[MType::Ptr])[0];
+                self.each(m, |me, i| {
+                    let j = me.b.bin(BinaryOp::Iadd, from, i);
+                    let a = me.item_at(hdr, j, es);
+                    let v = me.load_val(a, et);
+                    let v = me.owned(V { v, place, fresh }, et);
+                    let d = me.item_at(out, i, es);
+                    me.store_val(d, v, et);
+                });
+                V::fresh(Val::S(out))
+            }
+            // 先把每一项的键和位置排好，再照着位置取。
+            "sorted_by" => {
+                let kt = lam.map_or(Ty::Unknown, |l| self.ty_of(l.1));
+                let pair = self.cx.tys.info(&Ty::Anon(vec![("key".into(), kt.clone()), ("at".into(), int)]));
+                let at = match &pair.shape {
+                    Shape::Record(fs) => fs[1].off as i64,
+                    _ => 0,
+                };
+                let (ps, pal) = (self.b.i64(i128::from(pair.size())), self.b.i64(i128::from(pair.align())));
+                let owner = self.owner();
+                let keys = self.call_rt("x.rt.list_new", &[owner, len, ps, pal], &[MType::Ptr])[0];
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let k = me.apply(lam, &[(et, V { v, place, fresh: false })], &kt);
+                    let k = me.settle(k, &kt);
+                    let d = me.item_at(keys, i, ps);
+                    me.store_val(d, k, &kt);
+                    me.b.store(i, d, at);
+                });
+                let f = self.helper_lt(&kt);
+                let lt = self.b.func_addr(&f);
+                self.call_rt("x.rt.list_sort", &[owner, keys, ps, pal, lt], &[]);
+                let out = self.call_rt("x.rt.list_new", &[owner, len, es, al], &[MType::Ptr])[0];
+                self.each(len, |me, i| {
+                    let p = me.item_at(keys, i, ps);
+                    let j = me.b.load(MType::I64, p, at);
+                    let a = me.item_at(hdr, j, es);
+                    let v = me.load_val(a, et);
+                    let v = me.owned(V { v, place, fresh }, et);
+                    let d = me.item_at(out, i, es);
+                    me.store_val(d, v, et);
+                });
+                V::fresh(Val::S(out))
+            }
+            "min" | "max" | "min_by" | "max_by" => {
+                let kt = lam.map_or(et.clone(), |l| self.ty_of(l.1));
+                let st = self.cx.tys.strip(&kt);
+                let ki = self.cx.tys.info(&kt);
+                let (key, best) = (self.b.slot(ki.size(), ki.align()), self.b.slot(8, 8));
+                self.b.store(zero, best, 0);
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let k = if lam.is_some() { me.apply(lam, &[(et, V { v, place, fresh: false })], &kt).v } else { v };
+                    let (test, take, next) = (me.b.blk("compare"), me.b.blk("better"), me.b.blk("next"));
+                    let first = me.b.icmp(IntCC::Eq, i, zero);
+                    me.b.brif(first, take, &[], test, &[]);
+                    me.b.switch_to(test);
+                    let old = me.load_val(key, &kt);
+                    let (x, y) = if n.starts_with("min") { (k, old) } else { (old, k) };
+                    let better = me.order(BinOp::Lt, x, y, &st);
+                    me.b.brif(better, take, &[], next, &[]);
+                    me.b.switch_to(take);
+                    me.store_val(key, k, &kt);
+                    me.b.store(i, best, 0);
+                    me.b.jump(next, &[]);
+                    me.b.switch_to(next);
+                });
+                let has = self.b.icmp(IntCC::Sgt, len, zero);
+                let r = self.map_some(ty, has, |me| {
+                    let i = me.b.load(MType::I64, best, 0);
+                    me.item_at(hdr, i, es)
+                }, et);
+                V { v: Val::M(r), place, fresh: false }
+            }
+            "sum" => {
+                let op = add_op(&self.cx.tys.strip(et));
+                let sum = self.b.slot(ei.size(), ei.align());
+                let none = self.dummy(et);
+                self.store_val(sum, none.v, et);
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    if let (Val::S(s), Val::S(v)) = (me.load_val(sum, et), me.load_val(a, et)) {
+                        let s = me.b.bin(op, s, v);
+                        me.store_val(sum, Val::S(s), et);
+                    }
+                });
+                V::fresh(self.load_val(sum, et))
+            }
+            "fold" => {
+                let Some(a) = args[0] else { return self.dummy(ty) };
+                let i = self.cx.tys.info(ty);
+                let acc = self.b.slot(i.size(), i.align());
+                let v = self.expr_to(a, ty);
+                let v = self.owned(v, ty);
+                self.store_val(acc, v, ty);
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let so_far = me.load_val(acc, ty);
+                    let r = me.apply(lam, &[(ty, V { v: so_far, place: false, fresh: false }), (et, V { v, place, fresh: false })], ty);
+                    let r = me.owned(r, ty);
+                    me.store_val(acc, r, ty);
+                });
+                V::fresh(self.load_val(acc, ty))
+            }
+            "flat_map" => {
+                let Ty::List(ut) = self.cx.tys.strip(ty) else { return self.dummy(ty) };
+                let ui = self.cx.tys.info(&ut);
+                let (us, ual) = (self.b.i64(i128::from(ui.size())), self.b.i64(i128::from(ui.align())));
+                let owner = self.owner();
+                let out = self.b.slot(8, 8);
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let part = me.apply(lam, &[(et, V { v, place, fresh: false })], ty);
+                    let Val::S(h) = part.v else { return };
+                    let m = me.call_rt("x.rt.list_len", &[h], &[MType::I64])[0];
+                    me.each(m, |me, j| {
+                        let a = me.item_at(h, j, us);
+                        let v = me.load_val(a, &ut);
+                        let v = me.owned(V { v, place: part.place, fresh: part.fresh }, &ut);
+                        let d = me.call_rt("x.rt.list_push", &[owner, out, us, ual], &[MType::Ptr])[0];
+                        me.store_val(d, v, &ut);
+                    });
+                });
+                V::fresh(Val::S(self.b.load(MType::Ptr, out, 0)))
+            }
+            "group_by" => {
+                let Ty::Map(kt, _) = self.cx.tys.strip(ty) else { return self.dummy(ty) };
+                let m = self.map_parts(&kt, &Ty::list(et.clone()));
+                let eq = self.map_eq(&kt);
+                let owner = self.owner();
+                let out = self.b.slot(8, 8);
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let k = me.apply(lam, &[(et, V { v, place, fresh: false })], &kt);
+                    let k = me.owned(k, &kt);
+                    let kp = me.to_mem(k, &kt);
+                    let map = me.b.load(MType::Ptr, out, 0);
+                    let j = me.call_rt("x.rt.map_find", &[map, kp, m.size, eq, m.hash], &[MType::I64])[0];
+                    let has = me.b.icmp(IntCC::Sge, j, zero);
+                    let (old, new) = (me.b.blk("group"), me.b.blk("new_group"));
+                    let (add, to) = me.b.block("add_to_group", &[MType::Ptr]);
+                    me.b.brif(has, old, &[], new, &[]);
+                    me.b.switch_to(old);
+                    let p = me.item_at(map, j, m.size);
+                    me.b.jump(add, &[p]);
+                    me.b.switch_to(new);
+                    let p = me.call_rt("x.rt.map_slot", &[owner, out, m.size, m.align, m.hash], &[MType::Ptr])[0];
+                    me.store_val(p, k, &kt);
+                    let null = me.b.null();
+                    me.b.store(null, p, m.value as i64);
+                    let map = me.b.load(MType::Ptr, out, 0);
+                    me.call_rt("x.rt.map_added", &[map, m.size, m.hash], &[]);
+                    me.b.jump(add, &[p]);
+                    me.b.switch_to(add);
+                    let group = me.b.padd(to[0], m.value as i64);
+                    let d = me.call_rt("x.rt.list_push", &[owner, group, es, al], &[MType::Ptr])[0];
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let v = me.owned(V { v, place, fresh }, et);
+                    me.store_val(d, v, et);
+                });
+                V::fresh(Val::S(self.b.load(MType::Ptr, out, 0)))
+            }
             _ => self.unsupported(pos, &format!("List 的方法 `{n}`"), ty),
         }
+    }
+
+    /// 从头找，`test` 第一次为真时的位置；都不为真时是 -1。
+    fn seek(&mut self, len: Value, test: impl FnOnce(&mut Self, Value) -> Value) -> Value {
+        let (end, at) = self.b.block("found", &[MType::I64]);
+        let (head, hv) = self.b.block("seek", &[MType::I64]);
+        let z = self.b.i64(0);
+        self.b.jump(head, &[z]);
+        self.b.switch_to(head);
+        let i = hv[0];
+        let c = self.b.icmp(IntCC::Slt, i, len);
+        let (body, next) = (self.b.blk("test"), self.b.blk("seek_next"));
+        let none = self.b.i64(-1);
+        self.b.brif(c, body, &[], end, &[none]);
+        self.b.switch_to(body);
+        let t = test(self, i);
+        self.b.brif(t, end, &[i], next, &[]);
+        self.b.switch_to(next);
+        let one = self.b.i64(1);
+        let i2 = self.b.bin(BinaryOp::Iadd, i, one);
+        self.b.jump(head, &[i2]);
+        self.b.switch_to(end);
+        at[0]
     }
 
     /// 遍历列表，`test` 对某个元素为真时结果是 `hit`，都不为真时是 `!hit`。

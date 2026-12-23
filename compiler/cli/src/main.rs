@@ -1,6 +1,9 @@
 //! X 语言命令行工具 `x`。
 //!
 //! ```text
+//! x new <目录>                       建一个新项目（spec/run.md）
+//! x run <文件或目录> [工具 [名字=值]...]
+//!                                    编译并运行（spec/run.md）
 //! x check <文件或目录>... [--json]   检查源码（语法与名字解析），报告诊断；有错误时退出码为 1
 //! x parse <文件>                     打印语法树
 //! x fmt [--check] <文件或目录>...    把源码排成规定的格式（spec/format.md）
@@ -20,9 +23,17 @@ use std::process::ExitCode;
 mod cases;
 mod fmt;
 mod json;
+mod new;
+mod run;
 mod test;
 
 const USAGE: &str = "用法：
+  x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试
+  x run <文件或目录> [工具 [名字=值]...] [--yes] [--json] [宿主的选项]
+                                     编译并运行（spec/run.md）。写了工具就调用一次，打印结果；不写就一直运行，
+                                     一行一个命令。--yes 直接同意要人点头的事；
+                                     --keep-tool \"工具 名字=值\" 让一个工具一直运行；
+                                     --allow-net、--allow-read、--state 等选项交给宿主
   x check <文件或目录>... [--json]   检查源码，报告诊断；有错误时退出码为 1
   x parse <文件>                     打印语法树
   x fmt [--check] <文件或目录>...    把源码排成规定的格式（spec/format.md），直接改写文件；
@@ -66,6 +77,11 @@ fn command() -> ExitCode {
     let json = args.iter().any(|a| a == "--json");
     let paths: Vec<&str> = args[1..].iter().filter(|a| !a.starts_with("--")).map(|s| s.as_str()).collect();
     match cmd.as_str() {
+        "new" if args.len() == 2 && !args[1].starts_with('-') => new::run(&args[1]),
+        "run" => run::run(&args[1..]).unwrap_or_else(|| {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }),
         "check" if !paths.is_empty() => check(&paths, json),
         "parse" if paths.len() == 1 => parse(paths[0]),
         "fmt" => fmt::run(&args[1..]).unwrap_or_else(|| {
@@ -315,9 +331,19 @@ fn out_args<'a>(args: &'a [String], flags: &[&str], seen: &mut Vec<&'a str>) -> 
     (!paths.is_empty()).then_some((paths, out))
 }
 
+/// 诊断写到哪里。
+enum Show {
+    /// 标准输出，给人看的一两行。
+    Text,
+    /// 标准输出，每条一行 JSON（diagnostics.md 第 1 节）。
+    Json,
+    /// 标准错误：标准输出留给程序的结果。
+    Aside,
+}
+
 /// 先做完整的检查，没有错误才降级。打印检查和降级的诊断，返回降级结果和错误数；检查有错误时返回退出码。
-/// `resolve`：读入之前先解析包的依赖（`x build`）。`json`：诊断每条一行 JSON（diagnostics.md 第 1 节）。
-fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>, opts: x_lower::Options, json: bool) -> Result<(x_sema::Program, x_lower::Lowered, usize), ExitCode> {
+/// `resolve`：读入之前先解析包的依赖（`x build`）。
+fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>, opts: x_lower::Options, to: Show) -> Result<(x_sema::Program, x_lower::Lowered, usize), ExitCode> {
     let loaded = match resolve {
         Some(o) => x_sema::load_program_resolved(paths, o),
         None => x_sema::load_program(paths),
@@ -333,7 +359,11 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>,
     for e in &p.report.io_errors {
         eprintln!("{e}");
     }
-    let show = |d: &x_syntax::Diag, file: &str| println!("{}", if json { d.render_json(file) } else { d.render(file) });
+    let show = |d: &x_syntax::Diag, file: &str| match to {
+        Show::Text => println!("{}", d.render(file)),
+        Show::Json => println!("{}", d.render_json(file)),
+        Show::Aside => eprintln!("{}", d.render(file)),
+    };
     // 警告照样打印，但不挡住降级（diagnostics.md 第 1 节）。
     for fd in &p.report.diags {
         errors += usize::from(!fd.diag.is_warning());
@@ -414,7 +444,7 @@ fn build(args: &[String]) -> ExitCode {
         update: seen.contains(&"--update"),
     };
     let json = seen.contains(&"--json");
-    let (p, l, errors) = match check_and_lower(&paths, "编译", Some(options), xir, json) {
+    let (p, l, errors) = match check_and_lower(&paths, "编译", Some(options), xir, if json { Show::Json } else { Show::Text }) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -508,7 +538,7 @@ fn lower(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let (_, l, errors) = match check_and_lower(&paths, "降级", None, xir, false) {
+    let (_, l, errors) = match check_and_lower(&paths, "降级", None, xir, Show::Text) {
         Ok(r) => r,
         Err(code) => return code,
     };

@@ -252,7 +252,12 @@ impl Runtime {
             f.calls.close();
             f.faulted = Some(detail.clone());
             let name = f.name.clone();
-            inner.events.push(Event::Fault { id, name, detail });
+            inner.events.push(Event::Fault {
+                id,
+                name,
+                detail,
+                at: None,
+            });
         }
     }
 

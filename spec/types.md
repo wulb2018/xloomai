@@ -588,9 +588,18 @@ strand Counter @2 {
 | `first()`、`last()` | `Option[T]` |
 | `contains(item: T)`（`T: Eq`） | `Bool` |
 | `map(f)`：`f` 是 `\|T\| U` | `List[U]` |
+| `flat_map(f)`：`f` 是 `\|T\| List[U]` | `List[U]`：各项得到的列表接成一个 |
 | `filter(f)`、`any(f)`、`all(f)`：`f` 是 `\|T\| Bool` | `List[T]`、`Bool`、`Bool` |
+| `find(f)`、`position(f)`、`count(f)`：`f` 是 `\|T\| Bool` | `Option[T]`（第一个符合的）、`Option[I64]`（它的位置）、`I64`（有几个符合） |
+| `take(n: I64)`、`skip(n: I64)` | `List[T]`：前 `n` 项；去掉前 `n` 项以后剩下的 |
 | `reversed()` | `List[T]` |
 | `sorted()`（`T: Order`） | `List[T]` |
+| `sorted_by(f)`：`f` 是 `\|T\| K`（`K: Order`） | `List[T]`：按 `f` 的结果从小到大排 |
+| `min()`、`max()`（`T: Order`） | `Option[T]` |
+| `min_by(f)`、`max_by(f)`：`f` 是 `\|T\| K`（`K: Order`） | `Option[T]`：`f` 的结果最小、最大的那一项 |
+| `sum()`（`T` 能用 `+` 相加） | `T`：全部加起来，空列表是 0 |
+| `group_by(f)`：`f` 是 `\|T\| K`（`K: Hash`） | `Map[K, List[T]]`：`f` 的结果相同的放在一起 |
+| `fold(start: U, f)`：`f` 是 `\|U, T\| U` | `U`：从 `start` 开始，依次和每一项合并 |
 | `push(item: T)` [var] | `Unit` |
 | `pop()` [var] | `Option[T]` |
 | `insert(index: I64, item: T)` [var] | `Unit` |
@@ -599,7 +608,14 @@ strand Counter @2 {
 
 `xs[i]` 取第 `i` 项（`i` 是 `I64`），越界时断线；不确定是否越界，用 `get`。
 
-`insert` 把新的一项放在第 `index` 项之前，`index` 等于 `len()` 时放在最后；是负数或者大于 `len()` 时断线。`sorted` 返回从小到大排好的新列表，相等的项保持原来的先后，原来的列表不变。
+`insert` 把新的一项放在第 `index` 项之前，`index` 等于 `len()` 时放在最后；是负数或者大于 `len()` 时断线。`sorted`、`sorted_by` 返回从小到大排好的新列表，相等的项保持原来的先后，原来的列表不变。所以要先按甲、甲相同再按乙排，就先排乙再排甲：`xs.sorted_by(|x| x.乙).sorted_by(|x| x.甲)`。从大到小排：数字用 `sorted_by(|x| -x.amount)`，别的用 `.reversed()`（相等的项也会反过来）。
+
+- `take`、`skip` 的 `n` 小于 0 时当作 0，大于长度时当作长度，不会断线。
+- `min`、`max`、`min_by`、`max_by` 有几项一样时取最前面的；空列表是 `none`。
+- `sum` 溢出时断线，和 `+` 一样。合计某个字段：`xs.map(|x| x.amount).sum()`。
+- `group_by` 的键按第一次出现的先后排，每组里保持原来的先后。
+- `fold` 有两个参数，要写名字：`xs.fold(start: "", f: |s, x| "\{s}\{x.name} ")`。
+- `sorted_by`、`min_by`、`max_by`、`group_by` 的 `f` 对每一项正好执行一次；`find`、`position`、`any`、`all` 有了结果就停。
 
 **`Map[K, V]`**（`K: Hash`）：`Map.new()` 建一个空表，类型由期望的类型决定。
 

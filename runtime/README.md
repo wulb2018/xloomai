@@ -137,7 +137,17 @@ cargo run --offline -p x_runtime --example till -- target/w1
 
 - 撤销的代码（`backward`、`compensate`）里的死循环。撤销要做完，不能停在半路。
 - 没有循环、一直调用自己的递归。它很快用完栈，这根线断线；调用次数很多但是不深的，要等它做完。
-- 这次改动以前编译的镜像，重新编译就好。新镜像不能放到旧宿主上，循环会报“未定义的宿主操作”。
+- 这次改动以前编译的镜像，重新编译就好。新镜像不能放到旧宿主上，旧宿主会拒绝。
+
+## Q2 断线说出在哪一行
+
+断线的原因前面带着位置，例如 `ledger.x:42：列表的下标越界`。规则见 [`spec/xir.md`](../spec/xir.md) 13.12：从断线的地方往调用者找，取第一个知道位置、又不在标准库里的；都在标准库里时取最里面的。
+
+- **给程序读的位置**另外单独给：`Event::Fault` 的 `at`（`x_runtime::Place`），`Runtime::fault_place`，`--control` 的 `fault` 事件和 `call` 的回答里的 `"at":{"file":"./ledger.x","line":42}`。`file` 按规范写，根包的文件开头有 `./`；原因文字里不写 `./`。
+- **是断线的那根线的位置。** 调用别的线，对方断线时，调用方得到的还是“调用已取消”，位置在对方的 `fault` 事件里。
+- **怎么做的。** `x build` 在镜像里放一张“机器码 → 文件和行号”的表，平时不读，不影响速度。断线那一刻顺着栈记下一层层的返回地址，最多 256 层，回到宿主以后再查表。表的格式写在 `x_abi::v6::LINES`。
+- 没有这张表的镜像照常能用，只是没有位置：以前编译的，手写的 XIR 没有写 `at` 的，XIR 0.1 的。
+- 镜像大小几乎不变：表占几百字节到几 KB，同时把报错的代码改成每个镜像一份，省下来的差不多。
 
 ## M5 模型工具
 
@@ -348,7 +358,7 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 | 命令 | `ok` 的内容 |
 |---|---|
 | `{"id":1,"op":"tools"}` | `{"strands":[…]}`，同 `--tools-json` |
-| `{"id":2,"op":"call","strand":"todo.Todo","tool":"add","args":{…}}` | 结果。预览工具另有 `"draft":草稿号`，`ok` 是草稿。`args` 没有参数时可以不写。加上 `"limit_ms":5000`，超过这么久就取消，撤销它的效应，回答 `error` |
+| `{"id":2,"op":"call","strand":"todo.Todo","tool":"add","args":{…}}` | 结果。预览工具另有 `"draft":草稿号`，`ok` 是草稿。`args` 没有参数时可以不写。加上 `"limit_ms":5000`，超过这么久就取消，撤销它的效应，回答 `error`。工具断线时 `error` 旁边另有 `"at":{"file":…,"line":…}`，见“Q2 断线说出在哪一行” |
 | `{"id":3,"op":"approve","draft":1}`、`"discard"` | `null` |
 | `{"id":4,"op":"replace","images":["路径",…]}` | `null`。按线的全名对应，要么都换要么都不换；原来没有的线就织入，没写到的线不动 |
 | `{"id":5,"op":"allow","strand":…,"key":…,"folder":"文件夹","write":true}` | `null`。把文件夹放行给这个依赖，没写 `write` 就只能读，见“T5 放行文件夹” |
@@ -362,7 +372,7 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 |---|---|
 | `{"event":"ready"}` | 每根线都激活了，或者确定起不来（前面有 `fault`）。最多等 `--wait-ms`，默认 10 秒 |
 | `{"event":"active","strand":…}` | 激活了，或者从故障里恢复 |
-| `{"event":"fault","strand":…,"reason":…}` | 断线、没能激活、缺依赖、不能用 key、监听不了、常驻工具出错。`strand` 是 `null` 时表示启动失败，随后退出 |
+| `{"event":"fault","strand":…,"reason":…}` | 断线、没能激活、缺依赖、不能用 key、监听不了、常驻工具出错。`strand` 是 `null` 时表示启动失败，随后退出。断线并且知道位置时另有 `"at":{"file":…,"line":…}` |
 | `{"event":"listening","strand":…,"address":"127.0.0.1:8080","declared":…}` | 开始监听，要写 `--serve`。`declared` 是 `x.pack` 里的地址。监听全部网卡时 `address` 给本机能打开的地址 |
 | `{"event":"approval","request":1,"by":…,"strands":[{"strand":…,"adds":[…]}]}` | 主控线要换上权限更多的版本，等 `answer`。`by` 是主控线，`adds` 是多要的权限 |
 | `{"event":"returned","strand":…,"tool":…,"value":…}` | 常驻工具自己返回了，不再启动 |
@@ -615,3 +625,5 @@ xhost target/utf8/utf8.Reader.xs --call-json '1.decode={"body":"5L2g5aW9"}' --ca
 独立调试时，`x lower --tests <包目录> --out <目录>` 生成测试单元。用 xir-build 链接对应 .xs，并在同一目录准备被测线、测试文件内的假提供方和有工具的线的 .tools.json。运行 `xtest <目录>/模块.tests.xs --images <目录> --test 0`。序号从 0 起，最后一行是 JSON，通过、失败、命令行错误的退出码分别是 0、1、2。普通 xhost 拒绝测试镜像。
 
 测试入口和被测线使用独立的装配表，共享该次测试的虚拟时钟。测试按全名装配，使用工具前核对签名与输入限制，接口调用走实例的调用队列。直接调用 act 时保留参数和返回值，并在移除提供方前逆序执行 backward。结束时先撤销剩余操作，按相反顺序拆出线，检查草稿、映射和主人内存。
+
+返回 `Preview[T]` 的工具在测试里分两步：先出草稿，再像用户同意了那样提交，走的是和正式宿主一样的 `draft`、`apply`。草稿的值分配在测试自己的临时主人名下，提交以后、拆出以后都还能读。一份草稿最多提交一次；提交过、出草稿的线拆出或者停过，再提交得到“作废”，不会执行。没有提交的草稿在拆出线或者测试结束时放弃，不算残留。

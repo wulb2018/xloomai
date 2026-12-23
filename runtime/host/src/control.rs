@@ -9,7 +9,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use x_agent::{Draft, Notice, Resident, Response, Tools};
-use x_runtime::{Allow, Approval, Event, Health, Runtime, StrandId};
+use x_runtime::{Allow, Approval, Event, Health, Place, Runtime, StrandId};
 
 /// 主线程隔多久看一次事件和要不要停。
 const TICK: Duration = Duration::from_millis(50);
@@ -58,13 +58,24 @@ impl Console {
         self.line(&event.to_string())
     }
     fn fault(&self, strand: Option<&str>, reason: &str) {
-        self.event(json!({"event": "fault", "strand": strand, "reason": reason}))
+        self.broke(strand, reason, None)
+    }
+    fn broke(&self, strand: Option<&str>, reason: &str, at: Option<Place>) {
+        let mut event = json!({"event": "fault", "strand": strand, "reason": reason});
+        if let Some(at) = at {
+            event["at"] = json!({"file": at.file, "line": at.line})
+        }
+        self.event(event)
     }
     fn error(&self, id: &str, reason: &str) {
-        self.line(&format!(
-            "{{\"id\":{id},\"error\":{}}}",
-            Value::from(reason)
-        ))
+        self.failed(id, &reason.into())
+    }
+    fn failed(&self, id: &str, e: &Failure) {
+        let reason = Value::from(e.reason.as_str());
+        let at = e.at.as_ref().map_or(String::new(), |at| {
+            format!(",\"at\":{}", json!({"file": at.file, "line": at.line}))
+        });
+        self.line(&format!("{{\"id\":{id},\"error\":{reason}{at}}}"))
     }
     /// 回答 `stop`。
     fn stopped(&self, failure: Option<&str>) {
@@ -150,6 +161,18 @@ impl Request {
     }
 }
 
+/// 命令没有做成的原因。工具断线时另有位置。
+struct Failure {
+    reason: String,
+    at: Option<Place>,
+}
+impl<T: Into<String>> From<T> for Failure {
+    fn from(reason: T) -> Self {
+        let reason = reason.into();
+        Self { reason, at: None }
+    }
+}
+
 struct Host<'r> {
     rt: &'r Arc<Runtime>,
     console: &'r Arc<Console>,
@@ -170,11 +193,11 @@ impl<'r> Host<'r> {
     fn handle(&self, mut req: Request) {
         match self.answer(&mut req) {
             Ok(rest) => self.console.line(&format!("{{\"id\":{},{rest}}}", req.id)),
-            Err(e) => self.console.error(&req.id, &e),
+            Err(e) => self.console.failed(&req.id, &e),
         }
     }
     /// 返回 id 后面的字段。
-    fn answer(&self, req: &mut Request) -> Result<String, String> {
+    fn answer(&self, req: &mut Request) -> Result<String, Failure> {
         let ok = |v: &Value| format!("\"ok\":{v}");
         match req.op.as_str() {
             "tools" => {
@@ -281,7 +304,7 @@ impl<'r> Host<'r> {
                 self.settle(&strand);
                 Ok(ok(&Value::Null))
             }
-            op => Err(format!("没有 {op} 这个命令")),
+            op => Err(format!("没有 {op} 这个命令").into()),
         }
     }
 
@@ -329,17 +352,19 @@ impl<'r> Host<'r> {
         tool: &str,
         args: &str,
         limit: Option<Duration>,
-    ) -> Result<Response<'r>, String> {
+    ) -> Result<Response<'r>, Failure> {
         let id = self.ready(strand)?;
         let result =
             Tools::bind(self.rt, id).and_then(|t| t.call_within(tool, args, self.draft_ttl, limit));
         result.map_err(|e| {
+            let at = self.rt.fault_place(id, &e);
             let moved = self.rt.current(id) != Some(id);
-            if moved || self.rt.health(id) == Some(Health::Busy) {
+            let reason = if moved || self.rt.health(id) == Some(Health::Busy) {
                 format!("{e}（{strand} 正在换版本或者停下）")
             } else {
                 e
-            }
+            };
+            Failure { reason, at }
         })
     }
     fn tools(&self) -> Value {
@@ -405,7 +430,11 @@ impl<'r> Host<'r> {
                 continue;
             }
             match &now {
-                Health::Down(reason) => self.console.fault(Some(&name), reason),
+                Health::Down(reason) => {
+                    let id = self.rt.current(id).unwrap_or(id);
+                    let at = self.rt.fault_place(id, reason);
+                    self.console.broke(Some(&name), reason, at)
+                }
                 _ => self
                     .console
                     .event(json!({"event": "active", "strand": name})),

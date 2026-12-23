@@ -36,6 +36,7 @@ pub(crate) struct Metadata {
     pub(super) remotes: HashMap<String, Arc<remote::Contract>>,
     pub(crate) info: ImageInfo,
     pub(super) test: Option<testing::Program>,
+    pub(super) places: Option<places::Table>,
     pub(super) keeps: Vec<keep::Field>,
     /// 有 `keep` 时是整个类型表的原文，和数据一起存盘。
     pub(super) keep_types: Arc<str>,
@@ -147,6 +148,13 @@ impl Images {
         let mut test_header = None;
         let mut tests = vec![];
         for r in unsafe { lib.table(d.rows, d.count)? } {
+            if r.kind == v6::LINES && version == v6::VERSION {
+                if m.places.is_some() {
+                    return Err("镜像里有两份源码位置表".into());
+                }
+                m.places = Some(places::Table::parse(lib, r)?);
+                continue;
+            }
             let key = lib.text(r.key)?;
             let value = lib.text(r.value)?;
             if key.is_empty()

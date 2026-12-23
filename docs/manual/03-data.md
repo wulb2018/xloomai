@@ -108,8 +108,32 @@ set nums[0] = 9
 ```
 
 - `nums[0]` 取第一项，位置不存在时程序会停下。拿不准就用 `get`，得到 `Option`。
-- `|n| n > 2` 是一个小函数，只能直接写在 `map`、`filter`、`any`、`all` 的括号里。
-- 按别的规则排序、求和、查找，用 `for` 循环写。
+- `|n| n > 2` 是一个小函数，只能直接写在 `map`、`filter` 这些列表方法的括号里。
+
+列表里放的是记录时，常用这些：
+
+```x
+/// 一笔账。
+pub record Entry {
+    /// 分类。
+    kind: String
+    /// 金额。
+    amount: I64
+}
+
+fn report(entries: List[Entry]) -> String {
+    const total = entries.map(|e| e.amount).sum()
+    const top = entries.sorted_by(|e| -e.amount).take(3)
+    const food = entries.find(|e| e.kind == "吃饭")
+    const kinds = entries.group_by(|e| e.kind)
+    return "共 \{total}，最大的三笔 \{top}，第一笔饭钱 \{food}，有 \{kinds.len()} 类"
+}
+```
+
+- `sorted_by` 按你说的字段从小到大排。前面加负号，就是从大到小。
+- `group_by` 得到一张表：每个分类对应一个列表。表的用法见下一节。
+- `find` 找第一个符合的，`count` 数有几个，`min_by`、`max_by` 找最小、最大的一项。
+- 全部方法见[速查表](11-reference.md)。它们都得到新的结果，原来的列表不变。
 
 ## 表：按名字查
 

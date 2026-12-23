@@ -4,12 +4,14 @@
 
 | 命令 | 作用 |
 |---|---|
+| `x new 目录` | 建一个新项目 |
+| `x run 目录 工具 名字=值` | 编译并调用一次工具，打印结果。不写工具就一直开着，一行一个命令。`--yes` 直接同意要点头的事，`--json` 原样打印结果，`--keep-tool "工具 名字=值"` 让一个工具常驻，下面写在线前面的选项都能加 |
 | `x check 目录` | 检查，列出错误和警告 |
 | `x fmt 目录` | 排整齐。加 `--check` 只列出不整齐的文件 |
 | `x test 目录` | 运行测试。`-k 文字` 只运行名字里有这段文字的，`--update` 更新工具说明的快照 |
 | `x build 目录 --out build` | 编译，每根线一个 `.xs` |
 | `x tools 目录` | 打印给大模型看的工具说明 |
-| `xhost 选项 线.xs ... 操作` | 运行。放行的选项写在线的前面，操作写在后面 |
+| `xhost 选项 线.xs ... 操作` | 运行编译好的线。放行的选项写在线的前面，操作写在后面 |
 | `xhost key set 名字 --to 地址` | 存一个 key，只会发给这个地址。`key list` 列出，`key remove` 删除 |
 
 `xhost` 常用的选项和操作。线按先后编号，从 1 开始：
@@ -72,7 +74,7 @@
 
 | 类型 | 方法 |
 |---|---|
-| 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `filter` `any` `all` `reversed` `sorted` `push`* `pop`* `insert`* `remove`* `clear`* |
+| 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `flat_map` `filter` `any` `all` `find` `position` `count` `take` `skip` `reversed` `sorted` `sorted_by` `min` `max` `min_by` `max_by` `sum` `group_by` `fold` `push`* `pop`* `insert`* `remove`* `clear`* |
 | 表 | `len` `is_empty` `get` `contains` `keys` `values` `insert`* `remove`* `clear`* |
 | 文字 | `len`（字节数） `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `upper` `lower` |
 | 字节 | `len` `is_empty` `get` `slice` `find` `list`；用 `Bytes.of(列表)`、`Bytes.join(几段)`、`文字.bytes()` 得到 |

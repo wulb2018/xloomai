@@ -29,6 +29,8 @@ pub(in crate::runtime) struct Session {
     report: Mutex<TestReport>,
     handles: Mutex<BTreeMap<StrandId, usize>>,
     undo: Mutex<Vec<Undo>>,
+    /// 测试拿到的草稿和出草稿的线。提交过的不在里面，线拆出以后是空的。
+    drafts: Mutex<HashMap<u64, (StrandId, Option<StoredDraft>)>>,
 }
 struct Undo {
     id: StrandId,
@@ -72,6 +74,7 @@ impl Runtime {
             report: Default::default(),
             handles: Default::default(),
             undo: Default::default(),
+            drafts: Default::default(),
         });
         let root = Self::with_clock(LoaderKind::Mapped, clock, Some(run.clone()))?;
         let id = root.weave(image)?;
@@ -198,6 +201,12 @@ impl Session {
     fn remove(&self, id: StrandId) -> Result<(), String> {
         if self.handles.lock().unwrap().remove(&id).is_some() {
             let result = self.reverse(Some(id));
+            // 没有提交的草稿就此放弃。
+            for (line, draft) in self.drafts.lock().unwrap().values_mut() {
+                if *line == id {
+                    *draft = None
+                }
+            }
             if self
                 .world
                 .st()
@@ -238,7 +247,8 @@ impl Program {
             .get(index as usize)
             .ok_or_else(|| "测试目标越界".into())
     }
-    fn weave(&self, n: u64, out: u64) -> Result<(), String> {
+    /// `key` 不是空的时，它唯一的 `give` 这一次改叫这个名字。
+    fn weave(&self, n: u64, key: String, out: u64) -> Result<(), String> {
         let t = self.target(n)?;
         let name = &t.strand;
         if name
@@ -249,7 +259,7 @@ impl Program {
         }
         let rt = &self.run.world;
         let path = self.run.images.join(format!("{name}.xs"));
-        let p = rt.images.prepare(&path, Arc::default())?;
+        let mut p = rt.images.prepare(&path, Arc::default())?;
         let info = &p.plan.native.as_ref().ok_or("需要 v6 镜像")?.info;
         if info.strand != *name {
             return Err(format!("目标名不符 {name}"));
@@ -268,10 +278,8 @@ impl Program {
             }
         }
         for tool in &t.tools {
-            if info.tools.get(&tool.name) != Some(&signature(&tool.params, &tool.ret))
-                || info.previews.contains(&tool.name)
-            {
-                return Err(format!("目标工具 {} 签名不符或需要许可", tool.name));
+            if info.tools.get(&tool.name) != Some(&signature(&tool.params, &tool.ret)) {
+                return Err(format!("目标工具 {} 签名不符", tool.name));
             }
         }
         for g in &t.gives {
@@ -292,6 +300,12 @@ impl Program {
             {
                 return Err(format!("接口 {} 的指纹不符", g.iface));
             }
+        }
+        if !key.is_empty() {
+            let [give] = p.header.gives.as_mut_slice() else {
+                return Err(format!("{name} 不是恰好提供一个接口，不能换名字"));
+            };
+            give.key = key
         }
         let id = {
             let mut st = rt.st();
@@ -363,22 +377,45 @@ impl Program {
                 .codec
                 .json(rt, id, &load_string(name)?, &load_string(args)?)
         };
-        let (p, n) = heap.string(value)?;
-        let mut out = [0; 24];
-        for (dst, v) in out.as_chunks_mut::<8>().0.iter_mut().zip([status, p, n]) {
-            *dst = v.to_le_bytes()
-        }
-        copy_out(ret as usize, &out)
+        answer(heap, status, value, ret)
     }
+    /// 像用户同意了那样提交。
+    async fn approve(&self, heap: &Heap, id: u64, ret: u64) -> Result<(), String> {
+        let draft = self.run.drafts.lock().unwrap().remove(&id);
+        let (status, value) = match draft {
+            None => (4, "这份草稿已经提交过".to_owned()),
+            Some((_, Some(draft))) if draft.valid() => match draft.commit(&self.run.world).await {
+                Ok(()) => (0, String::new()),
+                Err(e) => (2, e),
+            },
+            Some((line, _)) => {
+                self.run.drafts.lock().unwrap().insert(id, (line, None));
+                (4, "这份草稿已经作废，出草稿的线拆出了或者停过".to_owned())
+            }
+        };
+        answer(heap, status, value, ret)
+    }
+}
+/// 写出 `{ status: i64, text: String }`。
+fn answer(heap: &Heap, status: u64, value: String, ret: u64) -> Result<(), String> {
+    let (p, n) = heap.string(value)?;
+    let mut out = [0; 24];
+    for (dst, v) in out.as_chunks_mut::<8>().0.iter_mut().zip([status, p, n]) {
+        *dst = v.to_le_bytes()
+    }
+    copy_out(ret as usize, &out)
 }
 
 impl Program {
-    async fn invoke(
-        &self,
-        heap: Arc<Heap>,
-        serve: bool,
-        [n, idx, id, args, ret, _]: abi::Args,
-    ) -> Result<(), String> {
+    async fn invoke(&self, heap: Arc<Heap>, op: &str, a: abi::Args) -> Result<(), String> {
+        let (serve, draft) = (op == "serve", op == "draft");
+        // 草稿的编号多占一个字，目标和工具的序号就合用一个字。
+        let ([n, idx, id, args, ret], number) = match a {
+            [both, id, args, ret, number, _] if draft => {
+                ([both & 0xffff_ffff, both >> 32, id, args, ret], number)
+            }
+            [n, idx, id, args, ret, _] => ([n, idx, id, args, ret], 0),
+        };
         let t = self.target(n)?;
         if let Some(message) = self.inactive(id) {
             return Err(message);
@@ -388,6 +425,7 @@ impl Program {
         }
         let rt = &self.run.world;
         let (vm, q) = rt.v6_tool(id)?.ok_or("测试需要 v6 入口")?;
+        let mut apply = 0;
         let (this, pc, back, params, ty) = if serve {
             let give = t
                 .gives
@@ -403,10 +441,16 @@ impl Program {
                     .filter(|f| f.kind == MemberKind::Act)
                     .count();
             let st = rt.st();
-            let table = st.strands[&id]
+            let line = &st.strands[&id];
+            // 只有一个时可能换过名字。
+            let key = match line.gives.as_slice() {
+                [only] => &only.key,
+                _ => &give.key,
+            };
+            let table = line
                 .native
                 .as_ref()
-                .and_then(|s| s.ports.get(&give.key))
+                .and_then(|s| s.ports.get(key))
                 .ok_or("没有提供接口")?;
             (
                 table[0],
@@ -417,9 +461,10 @@ impl Program {
             )
         } else {
             let tool = t.tools.get(idx as usize).ok_or("工具序号越界")?;
-            let (pc, apply) = *vm.spec.tools.get(&tool.name).ok_or("工具不存在")?;
-            if apply != 0 {
-                return Err("测试不能调用预览工具".into());
+            let (pc, commit) = *vm.spec.tools.get(&tool.name).ok_or("工具不存在")?;
+            apply = commit;
+            if (apply != 0) != draft {
+                return Err(format!("工具 {} 的调用方式和它的返回类型不符", tool.name));
             }
             (vm.state, pc, None, &tool.params, &tool.ret)
         };
@@ -444,10 +489,25 @@ impl Program {
             result: vec![0; len],
             _temp: heap,
             _lease: None,
-            draft: None,
+            draft: draft.then(|| tools::Draft {
+                id,
+                generation: q.clone(),
+                apply,
+            }),
         };
         let out = rt.start_entry(vm, q.clone(), pc, this, out)?.await?;
         let write = copy_out(ret as usize, out.bytes());
+        if draft {
+            write?;
+            let saved = rt.store_draft(out, Vec::new(), None)?;
+            let key = saved.id();
+            self.run
+                .drafts
+                .lock()
+                .unwrap()
+                .insert(key, (id, Some(saved)));
+            return copy_out(number as usize, &key.to_le_bytes());
+        }
         if let Some(pc) = back {
             self.run.undo.lock().unwrap().push(Undo {
                 id,
@@ -470,9 +530,10 @@ impl Call<'_> {
             .ok_or("测试操作只能由测试入口发起")?;
         let [x, y, z, w, _, _] = a;
         let result = match op {
-            "weave" => p.weave(x, y),
+            "weave" => text(y, z).and_then(|key| p.weave(x, key, w)),
             "remove" => p.run.remove(x),
-            "tool" | "serve" => p.invoke(self.temp.clone(), op == "serve", a).await,
+            "tool" | "serve" | "draft" => p.invoke(self.temp.clone(), op, a).await,
+            "approve" => p.approve(&self.temp, x, y).await,
             "tool_json" => p.json(&self.temp, x, y, z, w),
             "expect_fail" => p.expect(x, y as usize),
             _ => return Err("未知测试操作".into()),
@@ -482,7 +543,7 @@ impl Call<'_> {
             p.run.fail(
                 match op {
                     "weave" => "weave",
-                    "tool" | "tool_json" => "tool",
+                    "tool" | "tool_json" | "draft" | "approve" => "tool",
                     _ => "fail",
                 },
                 e,

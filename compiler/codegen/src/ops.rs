@@ -2,7 +2,7 @@
 use super::*;
 use cranelift_codegen::ir::{
     condcodes::{FloatCC, IntCC},
-    Block, MemFlags, Value,
+    Block, MemFlags, SourceLoc, Value,
 };
 
 pub fn int(cc: x::IntCC) -> IntCC {
@@ -43,18 +43,20 @@ fn widen(b: &mut FunctionBuilder, v: Value, signed: bool) -> Value {
     }
 }
 
-// 一个函数内相同原因共用一个冷块。按首次出现的顺序输出，保持产物稳定。
+// 一个函数内同一行的相同原因共用一个冷块。按首次出现的顺序输出，保持产物稳定。
 #[derive(Default)]
-pub struct Checks(pub Vec<(&'static str, Block)>);
+pub struct Checks(pub Vec<((&'static str, SourceLoc), Block)>);
 
 impl Checks {
     fn guard(&mut self, b: &mut FunctionBuilder, bad: Value, reason: &'static str) {
-        let fail = match self.0.iter().find(|(msg, _)| *msg == reason) {
+        let key = (reason, b.srcloc());
+        // 同一行的都挨着，从后面找。
+        let fail = match self.0.iter().rev().find(|(k, _)| *k == key) {
             Some((_, block)) => *block,
             None => {
                 let block = b.create_block();
                 b.set_cold_block(block);
-                self.0.push((reason, block));
+                self.0.push((key, block));
                 block
             }
         };
@@ -74,14 +76,14 @@ impl Checks {
         let t = b.func.dfg.value_type(a);
         if matches!(op, Sdiv | Srem | Udiv | Urem) {
             let zero = b.ins().icmp_imm(IntCC::Equal, c, 0);
-            self.guard(b, zero, "integer division by zero");
+            self.guard(b, zero, "整数除以零");
             if op == Sdiv && t.bits() >= 32 {
                 let min = b
                     .ins()
                     .icmp_imm(IntCC::Equal, a, -(1_i128 << (t.bits() - 1)) as i64);
                 let neg = b.ins().icmp_imm(IntCC::Equal, c, -1);
                 let bad = b.ins().band(min, neg);
-                self.guard(b, bad, "integer overflow");
+                self.guard(b, bad, "整数溢出");
             }
         }
         if t.bits() < 32 && matches!(op, Sdiv | Srem | Udiv | Urem | ImulS | ImulU) {
@@ -98,7 +100,7 @@ impl Checks {
             let short = b.ins().ireduce(t, v);
             let extended = widen(b, short, signed);
             let bad = b.ins().icmp(IntCC::NotEqual, extended, v);
-            self.guard(b, bad, "integer overflow");
+            self.guard(b, bad, "整数溢出");
             return short;
         }
         let (value, overflow) = match op {
@@ -126,7 +128,7 @@ impl Checks {
             Fmul => return b.ins().fmul(a, c),
             Fdiv => return b.ins().fdiv(a, c),
         };
-        self.guard(b, overflow, "integer overflow");
+        self.guard(b, overflow, "整数溢出");
         value
     }
 
@@ -188,7 +190,7 @@ impl Checks {
                 let lt = b.ins().fcmp(FloatCC::LessThan, rounded, upper);
                 let ok = b.ins().band(ge, lt);
                 let bad = b.ins().icmp_imm(IntCC::Equal, ok, 0);
-                self.guard(b, bad, "invalid float to integer conversion");
+                self.guard(b, bad, "小数转成整数时装不下");
                 let dst = if t.bits() < 32 { I32 } else { t };
                 let v = if op == Ftos {
                     b.ins().fcvt_to_sint(dst, rounded)

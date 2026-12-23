@@ -148,15 +148,13 @@ fn answer(reply: Reply) -> String {
 }
 ```
 
-编译和运行：
+运行：
 
 ```powershell
-x build ask --out build
+x run ask ask question=用一句话介绍你自己 --allow-net api.anthropic.com:443 --allow-key ask.Asker=model
 ```
 
-```powershell
-xhost --allow-net api.anthropic.com:443 --allow-key ask.Asker=model build/ask.Asker.xs --call-json '1.ask={\"question\": \"用一句话介绍你自己\"}'
-```
+第一个 `ask` 是目录，第二个是工具。忘了放行时，`x run` 会列出还要加哪些选项。
 
 很多服务用的是 OpenAI 兼容的格式，key 放在 `authorization` 里，用 `req.with_bearer("model")`，地址和 JSON 的样子也不同。两种格式的完整写法，见 [skill 的网络一章](../../skills/x-lang/references/network.md)。
 
@@ -191,7 +189,7 @@ strand Web @1 {
 ```
 
 ```powershell
-xhost build/site.Web.xs --serve
+x run site
 ```
 
 `127.0.0.1` 表示只有本机能访问。每来一个请求，调用一次 `handle`。

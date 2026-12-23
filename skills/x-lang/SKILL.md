@@ -10,7 +10,7 @@ X 是静态强类型、编译成机器码的语言，专门用来写 agent 应�
 ## 1　工作流程
 
 ```text
-写文件 → x fmt . → x check . → 按诊断改 → x test . → x build . --out build
+写文件 → x fmt . → x check . → 按诊断改 → x test . → x run . 工具 名字=值
 ```
 
 - **每写完一个文件就 `x check`**，不要攒到最后。诊断都带行号，多数还有“提示”，照提示改通常一次就对。
@@ -126,7 +126,7 @@ test "出错的情况" {
 | 元组 `(a, b)` | 没有。定义一个 `record` |
 | 默认参数、重载、可变参数 | 都没有 |
 | `class` | 数据用 `record` 加方法，有状态的服务用 `strand` |
-| 把函数或 lambda 存进变量、传给自己的函数 | 不行。lambda 只能直接写在 `map`、`filter`、`any`、`all` 的括号里，主体是一个表达式 |
+| 把函数或 lambda 存进变量、传给自己的函数 | 不行。lambda 只能直接写在 `map`、`filter`、`sorted_by`、`group_by` 这些列表方法的括号里（全部见 `references/stdlib.md` 第 2 节），主体是一个表达式 |
 | 循环里改外面的变量用 lambda | 用 `for` 循环 |
 | `x as i64` | 变大用 `widen(x)`，可能装不下用 `narrow[U8](x)`，得到 `Result` |
 | `println` | `log("...")` |
