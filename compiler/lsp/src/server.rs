@@ -886,6 +886,24 @@ mod tests {
         assert_eq!(pack.ask(&mut st, "implementation", "wood/wood.x", "n: I64"), ["null"]);
     }
 
+    /// `many` 的依赖：循环变量就是其中一根线的句柄，`.` 后面列得出接口的成员，也能转到实现。
+    #[test]
+    fn loops_over_many_strands_know_the_interface() {
+        let user = USER.replace("api.Shelf@1\n\n    /// 有几本。", "api.Shelf@1 many\n\n    /// 有几本。").replace("        return books.count()", "        var sum = 0\n        for b in books {\n            set sum = sum + b.count()\n        }\n        return sum");
+        let pack = Pack::new("many", &[("api/api.x", IFACE), ("wood/wood.x", WOOD), ("use/use.x", &user)]);
+        let mut st = State::default();
+        let mut got = pack.ask(&mut st, "implementation", "use/use.x", "count()\n        }");
+        got.sort();
+        assert_eq!(got, ["use.x:27 tool count() -> I64 {", "wood.x:13 fn count() -> I64 {"]);
+        let path = normalize(&pack.0.join("use/use.x"));
+        let line = user.lines().position(|l| l.contains("b.count()")).unwrap();
+        let character = user.lines().nth(line).unwrap().find("b.count").unwrap() + 2;
+        let q = json!({ "textDocument": { "uri": uri::from_path(&path) }, "position": { "line": line, "character": character } });
+        st.set(path.clone(), &uri::from_path(&path), user.clone(), 0);
+        let all = st.request("textDocument/completion", &q).unwrap().to_string();
+        assert!(all.contains("\"count\"") && all.contains("\"put\""), "{all}");
+    }
+
     #[test]
     fn interfaces_with_the_same_name_are_kept_apart() {
         let other = "use std.net\n\n/// 另一种书架。\npub interface Shelf @1 {\n    /// 有几本。\n    fn count() -> I64\n}\n\n/// 铁的。\nstrand Iron @1 {\n    /// 书架。\n    give a: Shelf@1\n    /// 书架。\n    give b: Shelf@1\n\n    /// 有几本。\n    tool count() -> I64 {\n        return 1\n    }\n}\n\n/// 假的网络。\nstrand Net @1 {\n    /// 网络。\n    give http: net.Http@1\n}\n";

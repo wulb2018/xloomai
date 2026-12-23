@@ -388,6 +388,26 @@
                     }
                 },
                 {
+                    "match": "^\\s*(need|give)\\s+([a-z_][a-z0-9_]*)\\s*:\\s*([A-Za-z0-9_.]+)\\s*(@)\\s*([0-9]+)\\s+(many)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "storage.modifier.x"
+                        },
+                        "2": {
+                            "name": "variable.other.member.x"
+                        },
+                        "3": {
+                            "name": "entity.name.type.x"
+                        },
+                        "5": {
+                            "name": "constant.numeric.x"
+                        },
+                        "6": {
+                            "name": "storage.modifier.x"
+                        }
+                    }
+                },
+                {
                     "match": "\\b(compensate)\\s+(none)\\b",
                     "captures": {
                         "1": {

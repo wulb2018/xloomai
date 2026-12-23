@@ -232,11 +232,17 @@ impl Printer {
         }
         for n in &s.needs {
             let mem = if n.membrane { "membrane " } else { "" };
-            let opt = if n.optional { " optional" } else { "" };
+            let opt = match (n.optional, n.many) {
+                (false, false) => "",
+                (true, false) => " optional",
+                (false, true) => " many",
+                (true, true) => " optional many",
+            };
             self.line(1, &format!("need {} {mem}{} @{}{opt}", n.key, quote(&n.target), n.major));
         }
         for g in &s.gives {
-            self.line(1, &format!("give {} {} @{}", g.key, quote(&g.iface), g.major));
+            let many = if g.many { " many" } else { "" };
+            self.line(1, &format!("give {} {} @{}{many}", g.key, quote(&g.iface), g.major));
         }
         if let Some(w) = &s.weave {
             self.line(1, &format!("weave @{} {}", w.func, frame(w.frame)));
@@ -359,6 +365,7 @@ fn host(h: &Host) -> String {
     let name = h.name();
     match h {
         Host::Provide { key, value } => format!("{name} {key}, {value}"),
+        Host::Many { key } => format!("{name} {key}"),
         Host::Replace { keys, paths, out, cell } => format!("{name} [{}], {paths}, {out}, {cell}", keys.join(", ")),
         Host::Plug { inserts, texts, out, cell } => {
             let ops: Vec<&str> = inserts.iter().map(|i| if *i { "insert" } else { "retire" }).collect();
@@ -378,7 +385,7 @@ fn host(h: &Host) -> String {
             let cell = cell.iter().map(|c| format!(", {c}")).collect::<String>();
             format!("{name} {target}{key}, {out}{cell}")
         }
-        Host::TestTool { target, handle, args, ret, cell } => match cell {
+        Host::ManyCall { target, who: handle, args, ret, cell } | Host::TestTool { target, handle, args, ret, cell } => match cell {
             Some(c) => format!("{name} {target}, {handle}, {args}, {ret}, {c}"),
             None => format!("{name} {target}, {handle}, {args}, {ret}"),
         },

@@ -108,7 +108,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 重新算作刚开始
 
-    /// 这个循环每一轮要不要 `host.fresh`：会等待，直接写在宿主调用的函数体、`during` 体里，不在 `trial`、`hold` 里。
+    /// 这个循环每一轮要不要 `host.fresh`：会等待，直接写在宿主调用的函数体、`during` 体里，不在 `trial`、`hold` 里，
+    /// 也不在遍历 `many` 依赖的循环里（那里已经有外层的循环）。
     /// 函数是不是只由宿主调用，收尾时才知道（[`tidy`]）。
     pub fn can_fresh(&self, body: &Block) -> bool {
         let strand = self.cx.st.as_ref().map(|s| s.item);
@@ -118,7 +119,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             && self.top == Some(self.scopes.len())
             && self.rounds.is_empty()
             && self.trials.is_empty()
-            && self.holds == 0
+            && self.open.is_empty()
             && !self.scopes.iter().flatten().any(|b| matches!(b.local, Local::Recv { .. }))
             && x_sema::waits::block_waits(self.cx.typed, self.cx.file, strand, body)
     }
@@ -261,6 +262,9 @@ fn allocates(op: &Op, callees: &HashSet<String>) -> bool {
                 | Host::TrialOk { .. }
                 | Host::Hold
                 | Host::HoldEnd
+                | Host::Many { .. }
+                | Host::ManyNext
+                | Host::ManyEnd
                 | Host::Now
                 | Host::Mono
                 | Host::Sleep { .. }

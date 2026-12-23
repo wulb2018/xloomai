@@ -21,6 +21,8 @@ use crate::undo::{is_record, path_of, Touched, Write};
 enum Site {
     Wait(&'static str, &'static str),
     Call(FnKey, &'static str),
+    /// `many` 依赖的循环变量用在了以后才执行的代码里（types.md 9.6）。
+    Late(String),
 }
 
 /// 一个函数体：直接有没有等待点、有没有修改线的字段、有没有换别的线，调用了哪些函数。
@@ -55,6 +57,9 @@ fn field_of(e: &Expr) -> Option<&str> {
 /// [`analyze`] 的结果：会等待的函数、每个 `trial` 块可能改到的字段、线的每个成员改到的字段（undo.rs）、诊断。
 type Found = (HashSet<FnKey>, HashMap<Key, Vec<String>>, HashMap<FnKey, Touched>, Vec<(FileId, Diag)>);
 
+/// 遍历 `many` 依赖的循环，写进诊断里（[`Scan::held`]）。
+const EACH: &str = "遍历 many 依赖的循环";
+
 struct Scan<'a> {
     typed: &'a Typed,
     file: FileId,
@@ -83,6 +88,9 @@ struct Scan<'a> {
     open: Vec<usize>,
     /// 在撤销的代码里面。
     back: bool,
+    /// 在几层以后才执行的代码里面；正在遍历的 `many` 依赖：循环变量，循环写在第几层。
+    later: usize,
+    each: Vec<(String, usize)>,
     /// 改到的字段和调用的函数，撤销的代码里的也在内（undo.rs）；`places` 是改的地方的类型，和 `touched.writes` 一一对应。
     touched: Touched,
     places: Vec<Ty>,
@@ -107,6 +115,8 @@ impl<'a> Scan<'a> {
             trials: Vec::new(),
             open: Vec::new(),
             back: false,
+            later: 0,
+            each: Vec::new(),
             touched: Touched::default(),
             places: Vec::new(),
         }
@@ -161,7 +171,9 @@ impl<'a> Scan<'a> {
     /// 不算这次执行的等待，但里面的 lambda 照样要查。
     fn deferred(&mut self, f: impl FnOnce(&mut Self)) {
         let saved = (std::mem::take(&mut self.facts), std::mem::replace(&mut self.back, true));
+        self.later += 1;
         f(self);
+        self.later -= 1;
         (self.facts, self.back) = saved;
     }
 
@@ -200,9 +212,15 @@ impl<'a> Scan<'a> {
                     self.block(b);
                 }
             }
-            StmtKind::For { iter, body, .. } => {
+            StmtKind::For { var, iter, body } => {
                 self.expr(iter);
-                self.block(body);
+                if self.typed.many.contains_key(&key(iter)) {
+                    self.each.push((var.name.clone(), self.later));
+                    self.held(EACH, |s| s.block(body));
+                    self.each.pop();
+                } else {
+                    self.block(body);
+                }
             }
             StmtKind::While { cond, body } => {
                 self.expr(cond);
@@ -375,7 +393,13 @@ impl<'a> Scan<'a> {
                 self.items(|s| s.expr(body));
                 self.wait(e.pos, "together");
             }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Qty { .. } | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::SelfRef | ExprKind::Name(_) => {}
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Qty { .. } | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::SelfRef => {}
+            ExprKind::Name(n) => {
+                let of = self.each.iter().rev().find(|(v, _)| v == n);
+                if of.is_some_and(|(_, at)| *at < self.later) && self.typed.many.contains_key(&key(e)) {
+                    self.sites.push((e.pos, Site::Late(n.clone())));
+                }
+            }
         }
     }
 }
@@ -546,6 +570,14 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
             Site::Wait(what, ctx) => (format!("{ctx} 里不能有等待点（{what}）"), ctx),
             Site::Call(k, ctx) if may.contains(&k) => (format!("{ctx} 里调用了会等待的函数 `{}`", fn_name(w, k)), ctx),
             Site::Call(..) => continue,
+            Site::Late(n) => {
+                diags.push((
+                    f,
+                    Diag::new("X0455", pos.line, pos.col, format!("`{n}` 不能用在以后才执行的代码里（undo、compensate、after quiet）"))
+                        .hint("那时循环已经做完，这根线可能已经拆掉了：在循环里当场调用，把结果留下来用（types.md 9.6）"),
+                ));
+                continue;
+            }
         };
         let (msg, ctx) = msg;
         let hint = if ctx == "migrate" {
@@ -561,10 +593,12 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
             Some(k) if replaces.contains(&k) => format!("{place}里不能调用会换别的线的 `{}`", fn_name(w, k)),
             Some(_) => continue,
         };
-        diags.push((
-            f,
-            Diag::new("X0442", pos.line, pos.col, msg).hint("这里等待时不让出执行权，换线又要等它让出，会互相等死（types.md 8.7）：移到外面"),
-        ));
+        let hint = if place == EACH {
+            "正在遍历的线要等循环做完才能拆、才能换，会互相等死（types.md 9.6）：先在循环里记下要换的，循环做完再换"
+        } else {
+            "这里等待时不让出执行权，换线又要等它让出，会互相等死（types.md 8.7）：移到外面"
+        };
+        diags.push((f, Diag::new("X0442", pos.line, pos.col, msg).hint(hint)));
     }
     // 测试按顺序装配（xir.md 14.2）：together 的项里不能织入、拆出线。
     let x0474 = |pos: Pos, what: &str| {
@@ -731,5 +765,74 @@ strand Main @1 {
         one("    fn b() uses reweave {\n        swap(\"p\")\n    }\n    fn a() uses reweave {\n        hold {\n            b()\n        }\n    }", "X0442", 6);
         one("    during w {\n        const r = reweave {\n            replace v with \"p\"\n        }\n        log(\"\\{r}\")\n    }", "X0442", 2);
         one("    fn a() {\n        const r = reweave {\n            replace w with \"p\"\n        }\n        log(\"\\{r}\")\n    }", "X0441", 2);
+    }
+
+    const MANY: &str = r#"/// f
+interface F @1 {
+    fn name() -> String
+    act mark()
+}
+/// m
+membrane M @1 {
+    from shared "Local\\x_many"
+    /// n
+    field seq: U32 at 0x00 read
+}
+/// s
+strand Main @1 {
+    need fs: F@1 many
+    fn touch() {
+        log("t")
+    }
+    fn swap(p: String) uses reweave {
+        const r = reweave {
+            insert p
+        }
+        log("\{r}")
+    }
+"#;
+
+    fn many(body: &str) -> Vec<(String, u32)> {
+        let path = crate::abs_path(&std::env::temp_dir().join("x-many-test.x"));
+        let src = format!("{MANY}{body}\n}}\n");
+        let prog = crate::load_program_overlay(&[path.to_str().expect("路径是 UTF-8")], HashMap::from([(path.clone(), src)])).expect("能装入");
+        let skip = MANY.lines().count() as i64;
+        prog.report.diags.iter().map(|d| (d.diag.code.to_string(), (i64::from(d.diag.line) - skip) as u32)).collect()
+    }
+
+    /// `many` 的依赖（types.md 9.6）：能写的地方。
+    #[test]
+    fn many_ok() {
+        for body in [
+            "    fn a() -> List[String] {\n        var out: List[String] = []\n        for f in fs {\n            out.push(f.name())\n            for g in fs {\n                out.push(g.name())\n            }\n        }\n        return out\n    }",
+            "    fn a() {\n        for f in fs {\n            const r = together {\n                x: f.name()\n                y: f.name()\n            }\n            log(r.x)\n            log(r.y)\n        }\n    }",
+            // 循环以外再换；循环里换自己不等待。
+            "    fn a() uses reweave {\n        for f in fs {\n            log(f.name())\n            const r = reweave {\n                replace self with \"p\"\n            }\n            log(\"\\{r}\")\n        }\n        swap(\"p\")\n    }",
+            "    /// g\n    give g: F@1 many\n    fn name() -> String {\n        return \"\"\n    }\n    act mark() {\n        forward {\n        }\n        backward {\n        }\n    }\n    weave {\n        provide g = self\n    }",
+        ] {
+            assert_eq!(many(body), [], "{body}");
+        }
+    }
+
+    #[test]
+    fn many_misused() {
+        let one = |body: &str, code: &str, line: u32| assert_eq!(many(body), [(code.to_string(), line)], "{body}");
+        let within = |s: &str| format!("    fn a() uses reweave {{\n        for f in fs {{\n            {s}\n        }}\n    }}");
+        // 名字只能写在 for 里，循环变量只能当场调用。
+        one("    fn a() {\n        log(fs.name())\n    }", "X0455", 2);
+        one("    fn a() {\n        log(\"\\{fs}\")\n    }", "X0455", 2);
+        one("    fn a() -> List[String] {\n        return together for f in fs {\n            f.name()\n        }\n    }", "X0455", 2);
+        one(&within("const g = f\n            log(g.name())"), "X0453", 3);
+        one(&within("log(\"\\{f}\")"), "X0322", 3);
+        one(&within("do f.mark()"), "X0455", 3);
+        one(&within("do touch() undo log(f.name())"), "X0455", 3);
+        // 名单里的线要等循环做完才能拆、才能换。
+        one(&within("log(f.name())\n            swap(\"p\")"), "X0442", 4);
+        // 声明。
+        one("    need m: M@1 many", "X0455", 1);
+        one("    need g: F@1 optional many", "X0455", 1);
+        one("    need g: F@1 many optional", "X0455", 1);
+        one("    during fs {\n        log(\"1\")\n    }", "X0455", 1);
+        one("    fn a() uses reweave {\n        const r = reweave {\n            replace fs with \"p\"\n        }\n        log(\"\\{r}\")\n    }", "X0444", 3);
     }
 }

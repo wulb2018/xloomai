@@ -609,6 +609,8 @@ pub struct Need {
     pub major: u32,
     pub membrane: bool,
     pub optional: bool,
+    /// 对应所有写了 `many`、接口相同的提供方（7.9，v0.2）。
+    pub many: bool,
     pub pos: Pos,
 }
 
@@ -617,6 +619,8 @@ pub struct Give {
     pub key: String,
     pub iface: String,
     pub major: u32,
+    /// 只给写了 `many` 的依赖用，不占键名（7.9，v0.2）。
+    pub many: bool,
     pub pos: Pos,
 }
 
@@ -976,6 +980,11 @@ pub enum Host {
     /// `hold` 开始、结束（13.7）。
     Hold,
     HoldEnd,
+    /// 遍历 `many` 的依赖（7.9，v0.2）：定下名单、取下一根线、松开名单，调用取到的那根线。
+    Many { key: String },
+    ManyNext,
+    ManyEnd,
+    ManyCall { target: KeyRef, who: Value, args: Value, ret: Value, cell: Option<Value> },
     /// 宿主的时钟（7.3，v0.2）：墙钟、单调时钟，都是纳秒。
     Now,
     Mono,
@@ -1041,6 +1050,10 @@ impl Host {
             Host::FieldWait { .. } => "host.field_wait",
             Host::Hold => "host.hold",
             Host::HoldEnd => "host.hold_end",
+            Host::Many { .. } => "host.many",
+            Host::ManyNext => "host.many_next",
+            Host::ManyEnd => "host.many_end",
+            Host::ManyCall { .. } => "host.many_call",
             Host::Now => "host.now",
             Host::Mono => "host.mono",
             Host::Reweave { .. } => "host.reweave",
@@ -1079,6 +1092,7 @@ impl Host {
         match self {
             Host::Call { cell, .. } | Host::Act { cell, .. } | Host::TrialUndo { cell, .. } | Host::Pay { cell, .. } | Host::Sleep { cell, .. } => *cell,
             Host::FieldWait { cell, .. }
+            | Host::ManyCall { cell, .. }
             | Host::TestWeave { cell, .. }
             | Host::TestRemove { cell, .. }
             | Host::TestTool { cell, .. }
@@ -1103,6 +1117,7 @@ impl Host {
                 | Host::Pay { .. }
                 | Host::Sleep { .. }
                 | Host::FieldWait { .. }
+                | Host::ManyCall { .. }
                 | Host::Replace { .. }
                 | Host::Plug { .. }
                 | Host::TestWeave { .. }
@@ -1121,6 +1136,8 @@ impl Host {
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::OwnerEnter | Host::OwnerUndo | Host::Fresh => vec![],
             Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono | Host::Inserted => vec![],
+            Host::Many { .. } | Host::ManyNext | Host::ManyEnd => vec![],
+            Host::ManyCall { who, args, ret, cell, .. } => with_cell(vec![(*who, I64), (*args, Ptr), (*ret, Ptr)], *cell),
             Host::OwnerFree { owner } | Host::OwnerNext { owner } | Host::OwnerLeave { owner } => vec![(*owner, Ptr)],
             Host::OwnerKeep { owner, ptr, len } => vec![(*owner, Ptr), (*ptr, Ptr), (*len, I64)],
             Host::Alloc { owner, size, align } => vec![(*owner, Ptr), (*size, I64), (*align, I64)],
@@ -1171,7 +1188,8 @@ impl Host {
             Host::TestDraft { .. } | Host::TestApprove { .. } => &[I32],
             Host::TrialUndo { cell: Some(_), .. } => &[I32],
             Host::Reweave { .. } | Host::ReweaveError { .. } | Host::Replace { .. } | Host::Plug { .. } => &[I32],
-            Host::Trial | Host::Together { .. } | Host::Now | Host::Mono => &[I64],
+            Host::Trial | Host::Together { .. } | Host::Now | Host::Mono | Host::ManyNext => &[I64],
+            Host::ManyCall { .. } => &[I32],
             _ => &[],
         }
     }
@@ -1186,6 +1204,7 @@ impl Host {
                 | Host::Pay { .. }
                 | Host::Sleep { .. }
                 | Host::FieldWait { .. }
+                | Host::ManyCall { .. }
                 | Host::Replace { .. }
                 | Host::Plug { .. }
                 | Host::TestWeave { .. }
@@ -1205,6 +1224,12 @@ impl Host {
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::OwnerEnter | Host::OwnerUndo | Host::Fresh => vec![],
             Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono | Host::Inserted => vec![],
+            Host::Many { .. } | Host::ManyNext | Host::ManyEnd => vec![],
+            Host::ManyCall { who, args, ret, cell, .. } => {
+                let mut v = vec![who, args, ret];
+                v.extend(cell.as_mut());
+                v
+            }
             Host::OwnerFree { owner } | Host::OwnerNext { owner } | Host::OwnerLeave { owner } => vec![owner],
             Host::OwnerKeep { owner, ptr, len } => vec![owner, ptr, len],
             Host::Alloc { owner, size, align } => vec![owner, size, align],

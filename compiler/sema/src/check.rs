@@ -172,6 +172,8 @@ struct Local {
     ty: Ty,
     mutable: bool,
     what: &'static str,
+    /// 遍历 `many` 依赖的循环变量：依赖的键（types.md 9.6）。
+    many: Option<String>,
 }
 
 /// 线里给句柄用的部分（testing.md 3.2）。
@@ -182,7 +184,7 @@ enum Part<'w> {
 
 #[derive(Clone)]
 enum Member<'w> {
-    Need { ty: Ty, optional: bool },
+    Need { ty: Ty, optional: bool, many: bool },
     Give(Ty),
     Keep(Ty),
     Var(Ty),
@@ -518,7 +520,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     fn bind(&mut self, name: &str, ty: Ty, mutable: bool, what: &'static str) {
-        self.scopes.last_mut().expect("至少有一层作用域").push(Local { name: name.to_string(), ty, mutable, what });
+        self.scopes.last_mut().expect("至少有一层作用域").push(Local { name: name.to_string(), ty, mutable, what, many: None });
     }
 
     fn local(&self, n: &str) -> Option<(usize, &Local)> {
@@ -1609,7 +1611,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         let mut members = HashMap::new();
         for (i, mm) in s.members.iter().enumerate() {
             let entry = match &mm.kind {
-                MemberKind::Need(n) => Some((n.key.name.clone(), Member::Need { ty: self.iface_ty(&n.iface), optional: n.optional })),
+                MemberKind::Need(n) => Some((n.key.name.clone(), Member::Need { ty: self.iface_ty(&n.iface), optional: n.optional, many: n.many })),
                 MemberKind::Give(g) => Some((g.key.name.clone(), Member::Give(self.iface_ty(&g.iface)))),
                 MemberKind::Keep(k) => Some((k.name.name.clone(), Member::Keep(self.conv(self.f, &k.ty, &[], false)))),
                 MemberKind::Var(v) => Some((v.name.name.clone(), Member::Var(self.conv(self.f, &v.ty, &[], false)))),
@@ -1649,6 +1651,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 MemberKind::Act(a) => self.act(a, true),
                 MemberKind::Tool(t) => self.tool(t),
                 MemberKind::Migrate(mg) => self.migrate(mg, s),
+                MemberKind::Need(n) if n.many => self.many_decl(&n.key, &n.iface, n.optional),
+                MemberKind::Give(g) if g.many => self.many_decl(&g.key, &g.iface, false),
                 MemberKind::Need(_) | MemberKind::Give(_) => {}
             }
         }
@@ -1718,7 +1722,14 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn during_block(&mut self, d: &'w During) {
         let saved = self.body.clone();
         self.body = Body { strand_code: false, ..Body::new(Kind::During, Ty::Unit) };
-        self.during.push(d.dep.name.clone());
+        let n = &d.dep.name;
+        if matches!(self.member(n), Some(Member::Need { many: true, .. })) {
+            self.report(
+                diag("X0455", d.dep.pos, format!("`{n}` 可能对应几根线，不能写 `during {n}`"))
+                    .hint("要在某一根来去时做事，让那根线自己在织入体里调用你提供的接口，用 act 登记，走的时候自动撤销"),
+            );
+        }
+        self.during.push(n.clone());
         self.block(&d.body);
         self.during.pop();
         self.body = saved;
@@ -2044,7 +2055,44 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    /// `need`、`give` 后面的 `many`（types.md 9.6）：只能是普通线提供的接口，不和 `optional` 一起写。
+    fn many_decl(&mut self, k: &Ident, r: &IfaceRef, optional: bool) {
+        let ty = self.iface_ty(r);
+        let n = &k.name;
+        let std = |m: ModId| self.cx.w.std_mods.values().any(|&x| x == m);
+        let dg = match &ty {
+            Ty::Membrane(_) => diag("X0455", k.pos, format!("`{n}` 是膜，不能写 many")).hint("many 只用在接口上：几根线提供同一个接口"),
+            Ty::Iface(id) if std(id.m) => {
+                diag("X0455", k.pos, format!("标准库的接口 `{}` 不能写 many", id.name)).hint("它由宿主提供，只有一份：去掉 many")
+            }
+            Ty::Iface(_) if optional => {
+                diag("X0455", k.pos, format!("`{n}` 写了 many，不能再写 optional")).hint("many 的依赖一个都没有时也照常运行，循环一次都不执行：去掉 optional")
+            }
+            _ => return,
+        };
+        self.report(dg);
+    }
+
+    /// `for f in x` 的 `x` 是本线 `many` 的依赖时，它的键。
+    fn many_iter(&self, iter: &Expr) -> Option<String> {
+        let ExprKind::Name(n) = &iter.kind else { return None };
+        (self.local(n).is_none() && matches!(self.member(n), Some(Member::Need { many: true, .. }))).then(|| n.clone())
+    }
+
+    /// 不能用在 `for ... in` 以外的 `many` 依赖。
+    fn many_misuse(&mut self, n: &str, pos: Pos) {
+        self.report(
+            diag("X0455", pos, format!("`{n}` 可能对应几根线，只能写在 `for ... in {n}` 里"))
+                .hint(format!("挨个调用：`for one in {n} {{ one.成员(...) }}`；一根都没有时循环一次都不执行（types.md 9.6）")),
+        );
+    }
+
     fn for_(&mut self, var: &'w Ident, iter: &'w Expr, body: &'w Block) {
+        let many = self.many_iter(iter);
+        if let Some(k) = &many {
+            self.typed.many.insert(key(iter), k.clone());
+            self.handle_base(iter);
+        }
         let vt = match &iter.kind {
             ExprKind::Binary { op: BinOp::Range | BinOp::RangeIncl, lhs, rhs } => {
                 let (l, r) = self.operands(lhs, rhs, None);
@@ -2062,6 +2110,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let t = self.expr(iter, None);
                 match self.zonk(&t) {
                     Ty::List(x) => *x,
+                    t @ Ty::Iface(_) if many.is_some() => t,
                     Ty::Unknown | Ty::Never => Ty::Unknown,
                     Ty::Map(..) => {
                         self.report(diag("X0320", iter.pos, "for 不能直接遍历 Map").hint("遍历 `m.keys()` 或 `m.values()`"));
@@ -2081,6 +2130,9 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.loops += 1;
         self.push();
         self.bind(&var.name, vt, false, "for 变量");
+        if let Some(l) = self.scopes.last_mut().and_then(|s| s.last_mut()) {
+            l.many = many;
+        }
         self.block(body);
         self.pop();
         self.loops -= 1;
@@ -2364,8 +2416,14 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// `replace` 后面的键要是可选的接口依赖（types.md 8.7）。不是依赖的，名字解析已经报过 X0170。
     fn replace_key(&mut self, k: &Ident) {
-        let Some(Member::Need { ty, optional }) = self.member(&k.name) else { return };
+        let Some(Member::Need { ty, optional, many }) = self.member(&k.name) else { return };
         let n = &k.name;
+        if many {
+            self.report(
+                diag("X0444", k.pos, format!("`{n}` 可能有好几根线，不能按键换")).hint("写出要换的那根线的全名：同一个块里 `retire 全名`、`insert 路径`（types.md 8.8）"),
+            );
+            return;
+        }
         if matches!(ty, Ty::Membrane(_)) {
             self.report(diag("X0444", k.pos, format!("`{n}` 是膜，不能换")).hint("能换的是提供接口的线：写接口依赖的键"));
         } else if !optional {
@@ -2895,7 +2953,18 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn name(&mut self, e: &'w Expr, n: &str, exp: Option<&Ty>) -> Ty {
         let pos = e.pos;
         if let Some((_, l)) = self.local(n) {
-            return l.ty.clone();
+            let ty = l.ty.clone();
+            if let Some(k) = l.many.clone() {
+                self.typed.many.insert(key(e), k);
+                if !self.handles.contains(&key(e)) {
+                    self.report(
+                        diag("X0453", pos, format!("`{n}` 只能用来调用成员，不能当作值"))
+                            .hint(format!("写成 `{n}.成员(...)`；循环做完它就不能用了，不能存起来、传给别处（types.md 9.6）")),
+                    );
+                    return Ty::Unknown;
+                }
+            }
+            return ty;
         }
         if let Some(mb) = self.member(n) {
             if self.migrate_member(n, &mb, pos) {
@@ -2903,7 +2972,14 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             self.typed.refs.insert(key(e), Ref::Member(n.to_string()));
             return match mb {
-                Member::Need { ty, optional } => {
+                Member::Need { many: true, ty, .. } => {
+                    if !self.typed.many.contains_key(&key(e)) {
+                        self.many_misuse(n, pos);
+                        return Ty::Unknown;
+                    }
+                    ty
+                }
+                Member::Need { ty, optional, .. } => {
                     if optional && !self.during.iter().any(|d| d == n) {
                         self.report(
                             diag("X0451", pos, format!("可选依赖 `{n}` 只能在 `during {n} {{ }}` 里使用"))
@@ -3753,6 +3829,13 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Iface(id) => {
                 if let Some(mut sig) = self.iface_member(id, n) {
                     sig.label = format!("`{}.{n}`", id.name);
+                    if sig.act && self.typed.many.contains_key(&key(base)) {
+                        self.report(
+                            diag("X0455", name.pos, format!("不能通过 many 的依赖调用 act `{n}`"))
+                                .hint("撤销它的时候那根线可能已经拆掉了：接口里换成普通的 fn（types.md 9.6）"),
+                        );
+                        return Target::Loose;
+                    }
                     return Target::Sig { sig, recv: None, who: Callee::Iface { iface: id.clone(), name: n.to_string() } };
                 }
                 let cands: Vec<String> = match self.cx.def(id.m, &id.name).map(|d| self.cx.item(&d)) {

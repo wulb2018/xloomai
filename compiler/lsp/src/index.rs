@@ -1246,6 +1246,8 @@ fn has_variant(p: &Program, t: &Ty, n: &str) -> bool {
 fn elem(t: &Ty) -> Ty {
     match t {
         Ty::List(x) | Ty::Range(x) => (**x).clone(),
+        // `many` 的依赖：一次一根线（types.md 9.6）。
+        Ty::Iface(_) => t.clone(),
         _ => Ty::Unknown,
     }
 }

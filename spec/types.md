@@ -287,7 +287,7 @@ entries.insert(key: copy(key), value: copy(value))
 | `act` 的 `forward` / `backward` | `pay`、`fire`、`reweave` |
 | `draft` | `do`、`pay`、`fire`、`reweave`、`<~` |
 | `together` 的各项；`undo`、`compensate`、`after quiet` 的动作 | `reweave` |
-| `trial`、`hold` 块，`pay` 的调用 | 换别的线、装拆插件的 `reweave`（8.7、8.8） |
+| `trial`、`hold` 块，`pay` 的调用，遍历 `many` 依赖的循环（9.6） | 换别的线、装拆插件的 `reweave`（8.7、8.8） |
 | lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`reweave`、`<~`；lambda 和 `migrate` 里还不能有等待点：调用依赖、`wait`、`together`（W1 起，[concurrency.md](concurrency.md) 第 3 节） |
 | `fn`、`tool`、`act`、`test` | `<~`（只能写在织入体和 `during` 里） |
 
@@ -450,6 +450,7 @@ tool update(name: String, path: String) -> Result[Unit, upgrade.Refused] uses re
 - 要拆的线（连同它装的），别的线正必需地依赖它。原因里列出是哪几根；把它们写进同一个块一起拆就行；
 - 要拆的线是这根线必需的依赖，直接的、间接的都算；
 - 这次调用是从要拆的那根线里来的（插件调用应用的“卸载”，卸的是它自己）：拆它会取消它正在等的这次调用，没有人拿到结果；
+- 要拆、要换的线正在被这次调用的来路遍历（9.6）：循环等着这次调用，拆它又要等循环；
 - 发起它的调用来自 HTTP 请求或者远程调用，理由同 8.7；
 - 装配检查不通过，或者换版本时 `keep` 的结构变了又没有对应的 `migrate`。
 
@@ -464,6 +465,8 @@ tool update(name: String, path: String) -> Result[Unit, upgrade.Refused] uses re
 - `need x: 接口@N` 的 `x` 是这个接口的句柄，`x.成员(...)` 调用接口的成员。`need x: 膜@N` 的 `x.字段` 是膜的字段。
 - **句柄只能用来访问成员和字段**：`x.成员(...)`、`x.字段`、`x.字段 <~ 值`，以及写在 `during x` 的路径里。把 `x` 本身当作值——赋给常量或变量、作为参数、放进列表或记录、作为返回值——报 `X0453`；写进插值报 `X0322`（3.2）。所以句柄不会交给别的线、不会放进 `keep`，依赖撤走以后也不会还被留着。
 - **可选依赖（`optional`）只能在 `during x { }` 里使用**，在别处使用报 `X0451`。依赖来去时，只有对应的 `during` 块生效或撤销。
+
+- **一种接口对应几根线**写成 `need x: 接口@N many`，只能用 `for` 挨个调用，见 9.6。
 
 ### 9.2　`provide`
 
@@ -607,6 +610,72 @@ strand Counter @2 {
 
 运行时怎样交接见 [xir.md](xir.md) 6.3。
 
+### 9.6　一种接口，几根线：`many`
+
+普通的依赖一个键对应一根线。插件常常不是这样：导出格式有好几种，每个插件提供一种，应用挨个调用。两边都写上 `many`：
+
+```x
+/// 一种导出格式。
+pub interface Format @1 {
+    /// 名字。
+    fn name() -> String
+}
+
+/// 应用。
+strand Exporter @1 {
+    need formats: Format@1 many
+
+    /// 现在能导出哪些格式。
+    tool names() -> List[String] {
+        var out: List[String] = []
+        for f in formats {
+            out.push(f.name())
+        }
+        return out
+    }
+}
+
+/// 一个插件。
+strand Csv @1 {
+    /// 是几种格式里的一种。
+    give format: Format@1 many
+
+    weave {
+        provide format = self
+    }
+
+    fn name() -> String {
+        return "csv"
+    }
+}
+```
+
+**按接口配对，不看键的名字。** `need ... many` 找到所有写了 `give ... many`、接口和主版本相同、正在运行的线，不包括自己。写了 `many` 的 `give` 不占键名，几根线可以用同一个名字；没写 `many` 的 `need` 找不到它。原来的配对规则一点不变。
+
+**不影响启动。** 一根都没有时这根线照常织入，循环一次都不执行；插件来去也不让它停下。所以 `many` 不和 `optional` 一起写。插件必需地依赖应用、应用又 `many` 地依赖插件，不算绕圈。
+
+**只能写在 `for f in formats { ... }` 里。** `f` 是其中一根线的句柄，和别的句柄一样只能 `f.成员(...)`（`X0453`），而且：
+
+| 写法 | 诊断 |
+|---|---|
+| `formats` 用在 `for ... in` 以外：`formats.name()`、`together for f in formats`、`during formats` | X0455 |
+| `do f.成员(...)`：成员是 `act`。撤销它的时候那根线可能已经拆掉了 | X0455 |
+| `f` 用在循环做完以后才执行的代码里：`undo`、`compensate`、`after quiet` | X0455 |
+| 循环里换别的线、装拆插件，直接的或者经由调用的函数。被遍历的线要等循环做完，会互相等死 | X0442 |
+| `many` 写在膜、标准库的接口后面（它们由宿主提供，只有一份），或者和 `optional` 写在一起 | X0455 |
+
+换掉自己（8.6）要等这次调用结束才开始，可以写在循环里。
+
+**名单在循环开始时定下来**，按插入的先后；换成新版本不改变位置。正在启动、正在拆出、已经断线的不在名单里。循环开始以后才来的，这次循环看不到。
+
+**名单里的线等循环做完才能拆出、才能换**，也就是循环里拿到的 `f` 一直能用。用 `break`、`return`、`?` 离开也算做完；这次调用被取消、断线时同样松开。循环里最好不要 `ask` 问人，插件要一直等着。应用和名单里的插件一起拆出时，先取消应用正在做的调用，不等循环。
+
+**一根线断线时**，正在进行的那次 `f.成员(...)` 和普通的依赖一样：这次调用跟着取消。轮到它以前就断线了的，跳过去。不想让一个插件连累别的，就在接口里返回 `Result`，把可以预料的失败当作值返回。
+
+**从名单里的线反过来拆它自己**：应用在循环里调用插件，插件又调用应用的“卸载”去拆名单里的某根线，等下去就是互相等死。这时那次 `reweave` 得到 `err(conflict(原因))`，和 8.8 列出的情况一样。
+
+测试里照常 `weave` 几根提供它的线，先织入的在前；`h.键.成员(...)` 对写了 `many` 的 `give` 照样能用（[testing.md](testing.md) 3.2）。运行时怎样做见 [xir.md](xir.md) 7.9。
+
 ---
 
 ## 10　返回与跳转
@@ -614,7 +683,7 @@ strand Counter @2 {
 - 有返回类型（不是 `Unit`）的函数、工具、`act` 的 `forward`、`draft`、`migrate`，必须在每条路径上 `return` 或 `fail`，否则报 `X0340`。
 - `return` 的值要符合返回类型：返回 `Unit` 的地方 `return` 不能带值，其他地方必须带值，否则报 `X0320`。
 - `break`、`continue` 只能写在 `for` / `while` 里，否则报 `X0342`。
-- `if`、`while`、`require`、`expect` 的条件必须是 `Bool`；`wait` 后面必须是 `Duration`；`for x in e` 的 `e` 必须是 `List` 或范围。不符合都报 `X0320`。
+- `if`、`while`、`require`、`expect` 的条件必须是 `Bool`；`wait` 后面必须是 `Duration`；`for x in e` 的 `e` 必须是 `List`、范围，或者 `many` 的依赖（9.6）。不符合都报 `X0320`。
 
 ---
 

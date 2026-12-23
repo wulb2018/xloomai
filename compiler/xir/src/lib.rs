@@ -139,6 +139,30 @@ mod tests {
         assert!(crate::print(&unit).contains("host.plug [retire, insert], v1, v3, v5"));
     }
 
+    /// 一种接口对应几根线（xir.md 7.9）：只在 0.2 里有，写了 `many` 的依赖和别的依赖各用各的操作。
+    #[test]
+    fn many_rules() {
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/xir-examples/many.xir")).expect("能读文件");
+        let codes = |from: &str, to: &str| -> Vec<&str> {
+            assert!(src.contains(from), "{from}");
+            crate::check(&src.replace(from, to)).1.iter().map(|d| d.code).collect()
+        };
+        assert!(codes("xir 0.2", "xir 0.2").is_empty());
+        // 头部的 `many`、四个操作、`step call` 函数头。
+        assert_eq!(codes("xir 0.2", "xir 0.1").iter().filter(|c| **c == "X1013").count(), 6);
+        assert_eq!(codes("@1 many", "@1"), ["X1004", "X1004"]);
+        assert_eq!(codes("@1 many", "@1 optional many"), ["X1011"]);
+        assert_eq!(codes("host.many_call parts.count, v5,", "host.call parts.count,"), ["X1004"]);
+        assert_eq!(codes("    fn count()", "    act count()"), ["X1004"]);
+        assert_eq!(codes("host.many parts", "host.many other"), ["X1003"]);
+        assert_eq!(codes("v8, v10", "v8"), ["X1009"]);
+        assert_eq!(codes("\n    tool total", "\n    during parts @demo.Main.weave frame 4 align 4\n    tool total"), ["X1011"]);
+        let (unit, _) = crate::parse(&src);
+        let text = crate::print(&unit);
+        assert!(text.contains("host.many_call parts.count, v5, v6, v8, v10") && text.contains("need parts \"demo.Part\" @1 many"), "{text}");
+        assert_eq!(crate::print(&crate::parse(&text).0), text);
+    }
+
     /// 字段表（xir.md 6.3a）：只在 0.2 里有，位置要对齐、在状态区里面，名字不重复，类型要在类型表里。
     #[test]
     fn field_lines() {

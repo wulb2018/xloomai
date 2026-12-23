@@ -102,12 +102,16 @@ pub struct Need {
     pub key: Ident,
     pub iface: IfaceRef,
     pub optional: bool,
+    /// 可能对应几根线，用 `for` 挨个调用（types.md 9.6）。
+    pub many: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Give {
     pub key: Ident,
     pub iface: IfaceRef,
+    /// 是几根里的一根，只给写了 `many` 的 `need` 用（types.md 9.6）。
+    pub many: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

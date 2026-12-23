@@ -261,7 +261,12 @@ const AFTER: &[&str] = &["and", "or", "in", "else", "within", "undo", "after", "
 
 fn keywords(b: &Before, test: bool) -> Vec<&'static str> {
     if !b.line_start {
-        return if b.place == Place::Top || b.place == Place::Strand { AFTER.to_vec() } else { [EXPR, AFTER].concat() };
+        return match b.place {
+            Place::Top => AFTER.to_vec(),
+            // `many` 是上下文词，只写在 `need`、`give` 的接口后面。
+            Place::Strand => [AFTER, &["many"]].concat(),
+            _ => [EXPR, AFTER].concat(),
+        };
     }
     match b.place {
         Place::Top => {

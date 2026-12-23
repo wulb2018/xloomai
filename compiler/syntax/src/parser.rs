@@ -601,6 +601,15 @@ impl Parser {
         Ok(Strand { name, version, members })
     }
 
+    /// 上下文词 `many`，写在 `need`、`give` 的接口后面。
+    fn eat_many(&mut self) -> bool {
+        let many = self.at_ident("many");
+        if many {
+            self.bump();
+        }
+        many
+    }
+
     fn iface_ref(&mut self) -> PResult<IfaceRef> {
         let mut path = vec![self.ident("接口名")?];
         while self.eat_p(P::Dot) {
@@ -619,8 +628,11 @@ impl Parser {
                 let key = self.value_name("依赖键")?;
                 self.expect_p(P::Colon, " `:`")?;
                 let iface = self.iface_ref()?;
-                let optional = self.eat_kw(Kw::Optional);
-                MemberKind::Need(Need { key, iface, optional })
+                // 两个都写的由类型检查报（X0455）。
+                let mut optional = self.eat_kw(Kw::Optional);
+                let many = self.eat_many();
+                optional |= self.eat_kw(Kw::Optional);
+                MemberKind::Need(Need { key, iface, optional, many })
             }
             Tok::Kw(Kw::Give) => {
                 self.bump();
@@ -628,7 +640,8 @@ impl Parser {
                 self.expect_p(P::Colon, " `:`")?;
                 let iface = self.iface_ref()?;
                 self.require_doc(&doc, pos, &format!("提供 `{}` ", key.name));
-                MemberKind::Give(Give { key, iface })
+                let many = self.eat_many();
+                MemberKind::Give(Give { key, iface, many })
             }
             Tok::Kw(Kw::Keep) => {
                 self.bump();

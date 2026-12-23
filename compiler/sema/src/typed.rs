@@ -92,6 +92,8 @@ pub struct Typed {
     pub trial_fields: HashMap<Key, Vec<String>>,
     /// 线的 `fn` 成员里，经 `provide` 交给别的线的（键是成员）。
     pub served: HashSet<Key>,
+    /// `many` 的依赖用在哪里（types.md 9.6）：`for f in x` 里的 `x`，和循环里每次用到的 `f` → 依赖的键。
+    pub many: HashMap<Key, String>,
     /// 有 `act` 的线（键是线），`x test` 要比较的字段（undo.rs）。
     pub act_fields: HashMap<Key, ActFields>,
 }
@@ -114,6 +116,7 @@ impl Typed {
         self.field_writes.extend(o.field_writes);
         self.trial_fields.extend(o.trial_fields);
         self.served.extend(o.served);
+        self.many.extend(o.many);
         self.act_fields.extend(o.act_fields);
     }
 

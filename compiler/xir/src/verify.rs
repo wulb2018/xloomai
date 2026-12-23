@@ -552,6 +552,10 @@ impl<'a> Verifier<'a> {
             };
             match major {
                 Err(what) => self.err("X1003", n.pos, format!("单元里没有声明{what} `{}`", n.target)),
+                Ok(_) if n.many && u.version < Version::V0_2 => self.err("X1013", n.pos, "`many` 要 xir 0.2（7.9）"),
+                Ok(_) if n.many && (n.optional || n.membrane) => {
+                    self.err("X1011", n.pos, format!("`need {}` 写了 many：不能是膜，也不和 optional 一起写（7.9）", n.key));
+                }
                 Ok(m) if m != n.major => {
                     self.err("X1011", n.pos, format!("`need {}` 要的是 @{}，单元里声明的是 @{m}", n.key, n.major))
                 }
@@ -564,6 +568,7 @@ impl<'a> Verifier<'a> {
             }
             match u.iface(&g.iface) {
                 None => self.err("X1003", g.pos, format!("单元里没有声明接口 `{}`", g.iface)),
+                Some(_) if g.many && u.version < Version::V0_2 => self.err("X1013", g.pos, "`many` 要 xir 0.2（7.9）"),
                 Some(i) if i.major != g.major => {
                     self.err("X1011", g.pos, format!("`give {}` 写的是 @{}，单元里声明的是 @{}", g.key, g.major, i.major))
                 }
@@ -587,6 +592,9 @@ impl<'a> Verifier<'a> {
                 }
                 if !s.needs.iter().any(|n| &n.key == k) {
                     self.err("X1011", d.pos, format!("`during` 的路径里的 `{k}` 不是 need 的依赖键"));
+                }
+                if s.needs.iter().any(|n| &n.key == k && n.many) {
+                    self.err("X1011", d.pos, format!("`during` 的路径里的 `{k}` 写了 many，没有单独的来去（7.9）"));
                 }
             }
             if !paths.insert(d.path.clone()) {
@@ -1358,8 +1366,25 @@ impl<'v, 'a> FnCheck<'v, 'a> {
                             format!("`{target}` 是 fn 成员，要用 host.call")
                         };
                         self.err("X1004", pos, msg);
+                    } else if self.is_many(&target.key) {
+                        self.err("X1004", pos, format!("`{}` 写了 many，要用 host.many_call（7.9）", target.key));
                     } else if want == MemberKind::Act && !u.strand.iter().flat_map(|s| &s.acts).any(|a| a.key == target.key && a.name == target.name) {
                         self.err("X1011", pos, format!("`{target}` 没有在线的头部用 `act {target}` 声明"));
+                    }
+                }
+            }
+            Host::Many { key } if !u.strand.iter().flat_map(|s| &s.needs).any(|n| &n.key == key) => {
+                self.err("X1003", pos, format!("线的头部没有依赖键 `{key}`"));
+            }
+            Host::Many { key } if !self.is_many(key) => {
+                self.err("X1004", pos, format!("`need {key}` 没有写 many，不能用 `{name}`（7.9）"));
+            }
+            Host::ManyCall { target, .. } => {
+                if let Some(m) = self.v.member(target, pos) {
+                    if m.kind != MemberKind::Fn {
+                        self.err("X1004", pos, format!("`{target}` 是 act 成员，many 的依赖只能调用 fn（7.9）"));
+                    } else if !self.is_many(&target.key) {
+                        self.err("X1004", pos, format!("`need {}` 没有写 many，要用 host.call（7.9）", target.key));
                     }
                 }
             }
@@ -1450,12 +1475,18 @@ impl<'v, 'a> FnCheck<'v, 'a> {
         self.wait_form(h, pos);
     }
 
+    fn is_many(&self, key: &str) -> bool {
+        self.v.u.strand.iter().flat_map(|s| &s.needs).any(|n| n.key == key && n.many)
+    }
+
     /// 等待格和 `hold` 的写法（13.4、13.7、13.10）。
     fn wait_form(&mut self, h: &Host, pos: Pos) {
         let name = h.name();
         let step = self.f.kind.is_step();
         if self.v.u.version < Version::V0_2 {
-            if matches!(h, Host::Plug { .. } | Host::Inserted) {
+            if matches!(h, Host::Many { .. } | Host::ManyNext | Host::ManyEnd | Host::ManyCall { .. }) {
+                self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.9）"));
+            } else if matches!(h, Host::Plug { .. } | Host::Inserted) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.8）"));
             } else if matches!(h, Host::Replace { .. }) {
                 self.err("X1013", pos, format!("`{name}` 要 xir 0.2（7.7）"));

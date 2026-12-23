@@ -254,6 +254,14 @@ impl Parser {
         matches!(self.peek(), Tok::Ident(s) if s == kw)
     }
 
+    fn eat_kw(&mut self, kw: &str) -> bool {
+        let is = self.is_kw(kw);
+        if is {
+            self.bump();
+        }
+        is
+    }
+
     fn kw(&mut self, kw: &str) -> R<()> {
         if self.is_kw(kw) {
             self.bump();
@@ -616,7 +624,7 @@ impl Parser {
                     let key = p.ident()?;
                     let iface = p.string()?;
                     let major = p.version()?;
-                    t.gives.push(Give { key, iface, major, pos: lpos });
+                    t.gives.push(Give { key, iface, major, many: false, pos: lpos });
                 }
                 other => return p.err(lpos, format!("`{other}` 不能写在 target 块里，应为 tool 或 give")),
             }
@@ -919,13 +927,15 @@ impl Parser {
                     if optional {
                         p.bump();
                     }
-                    s.needs.push(Need { key, target, major, membrane, optional, pos: lpos });
+                    let many = p.eat_kw("many");
+                    s.needs.push(Need { key, target, major, membrane, optional, many, pos: lpos });
                 }
                 "give" => {
                     let key = p.ident()?;
                     let iface = p.string()?;
                     let major = p.version()?;
-                    s.gives.push(Give { key, iface, major, pos: lpos });
+                    let many = p.eat_kw("many");
+                    s.gives.push(Give { key, iface, major, many, pos: lpos });
                 }
                 "weave" => {
                     let func = p.at()?;
@@ -1394,6 +1404,16 @@ impl Parser {
             "trial" => Host::Trial,
             "hold" => Host::Hold,
             "hold_end" => Host::HoldEnd,
+            "many" => Host::Many { key: self.ident()? },
+            "many_next" => Host::ManyNext,
+            "many_end" => Host::ManyEnd,
+            "many_call" => {
+                let target = self.key_ref()?;
+                let who = self.comma_value()?;
+                let args = self.comma_value()?;
+                let ret = self.comma_value()?;
+                Host::ManyCall { target, who, args, ret, cell: self.opt_value()? }
+            }
             "now" => Host::Now,
             "mono" => Host::Mono,
             "owner_free" => Host::OwnerFree { owner: self.value()? },
