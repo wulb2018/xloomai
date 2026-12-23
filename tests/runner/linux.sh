@@ -12,7 +12,25 @@
 # 每个工作目录各用一份，几个会话可以同时跑。设置 X_LINUX_COPY 可以换一个复制目录；仓库本来就在 Linux 磁盘上时，直接就地编译。
 #
 # 宿主的 TLS 用系统的 OpenSSL，编译前要装 pkg-config 和 libssl-dev（Debian / Ubuntu 的包名）。
+#
+# 读写过的文件，Linux 会一直留在内存里：在 WSL 里跑一次全部会留下十几 GB，占着不还给 Windows。
+# 所以在 WSL 里用 root 跑时，整个脚本放进单独的一组（cgroup），这一组超过 X_LINUX_MEM（默认 6G）时先放掉文件缓存，
+# 跑完把剩下的也放掉。只管这一次运行自己用的，不影响同时在跑的别的会话。
 set -uo pipefail
+
+if [ -z "${X_LINUX_SCOPE:-}" ] && [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && grep -qi microsoft /proc/version; then
+    export X_LINUX_SCOPE=1
+    exec systemd-run --scope --quiet --collect -p MemoryHigh="${X_LINUX_MEM:-6G}" bash "${BASH_SOURCE[0]}" "$@"
+fi
+if [ -n "${X_LINUX_SCOPE:-}" ]; then
+    give_back() {
+        local group
+        group="/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)"
+        # 放不掉的（程序自己正在用的）会让这一步报错，不影响测试的结果。
+        cat "$group/memory.current" >"$group/memory.reclaim" 2>/dev/null || true
+    }
+    trap give_back EXIT
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 

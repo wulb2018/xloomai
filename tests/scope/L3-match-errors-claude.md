@@ -11,10 +11,10 @@
 | **ME3** 同名的分支 | 两个、三个选择有同名分支，数据的个数、类型不同：写出类型时数据取得对；不写类型报 X0311，提示里有每一种写法；漏写一个报 X0310。选择在别的模块里时提示写成 `net.NetErr.closed`，照着写能通过 |
 | **ME4** 有不是选择的成员 | `String`、记录、`Bool`、`Option` 并列时，没有 `_` 或绑定报 X0310；选择的分支照样认得出 |
 | **ME5** 不该有的 | 被匹配的值没有这种错误时写 `OverBudget`、`RangeErr` 报 X0311；`OverBudget(x)` 报错；单独匹配一个选择、`Option`、`Bool` 的行为没有变 |
-| **ME6** 编辑器 | 悬停、跳到定义、改名：写了类型的同名分支跳到对的那个选择；`OverBudget` 不当成新名字，不会被改名 |
+| **ME6** 编辑器 | 在 `err(` 里补全：同名的分支带上类型，列得出 `OverBudget`，写了 `High.` 以后只列它自己的；悬停、跳到定义、改名：写了类型的同名分支跳到对的那个选择；`OverBudget` 不当成新名字，不会被改名 |
 | **ME7** 限时的 `next` | 照 net.md 第 6 节的 `Quiet`：到时间得到 `OverBudget`，连接还在，之后的消息不丢 |
 
-开发者已经跑过的检查：`compiler/cli/tests/std/errors_test.x`，`x_sema` 的 `errors_side_by_side`。ME6 没有实测过，ME7 只检查过能编译（宿主那边的同类检查见 N3-socket 的 WS13）。
+开发者已经跑过的检查：`compiler/cli/tests/std/errors_test.x`，`x_sema`、`x_lsp` 的 `errors_side_by_side`（ME6 的补全和跳转；悬停、改名没有测）。ME7 只检查过能编译（宿主那边的同类检查见 N3-socket 的 WS13）。
 
 ## 答疑
 

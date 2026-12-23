@@ -904,6 +904,34 @@ mod tests {
         assert!(all.contains("\"count\"") && all.contains("\"put\""), "{all}");
     }
 
+    /// 几种错误并列（types.md 6.4）：同名的分支跳到写出的那个类型，补全带上类型，`OverBudget` 也列得出。
+    #[test]
+    fn errors_side_by_side() {
+        let code = "use std.net\n\nchoice Low {\n    timeout\n    small(n: I64)\n}\n\nchoice High {\n    small(why: String)\n}\n\nfn f(r: Result[I64, Low | High | net.NetErr | OverBudget]) -> I64 {\n    return match r {\n        ok(n) => n\n        err(High.small(_)) => 1\n        err(Low.small(_)) => 2\n        err(OverBudget) => 3\n        err(_) => 4\n    }\n}\n";
+        let pack = Pack::new("errors", &[("e/e.x", code)]);
+        let mut st = State::default();
+        assert_eq!(pack.ask(&mut st, "definition", "e/e.x", "small(_)) => 1"), ["e.x:9 small(why: String)"]);
+        assert_eq!(pack.ask(&mut st, "definition", "e/e.x", "small(_)) => 2"), ["e.x:5 small(n: I64)"]);
+        let path = normalize(&pack.0.join("e/e.x"));
+        let mut labels = |old: &str, new: &str| -> Vec<String> {
+            let text = code.replace(old, new);
+            let line = text.lines().position(|l| l.contains(new)).unwrap();
+            let character = text.lines().nth(line).unwrap().find(new).unwrap() + new.find(')').unwrap();
+            let q = json!({ "textDocument": { "uri": uri::from_path(&path) }, "position": { "line": line, "character": character } });
+            st.set(path.clone(), &uri::from_path(&path), text, 0);
+            let got = st.request("textDocument/completion", &q).unwrap();
+            let list = got["items"].as_array().or(got.as_array()).unwrap().clone();
+            list.iter().map(|i| i["label"].as_str().unwrap().to_string()).collect()
+        };
+        let all = labels("err(_) => 4", "err() => 4");
+        for want in ["Low.timeout", "net.NetErr.timeout", "Low.small", "High.small", "closed", "OverBudget", "_"] {
+            assert_eq!(all.iter().filter(|l| *l == want).count(), 1, "{want}: {all:?}");
+        }
+        assert!(!all.iter().any(|l| l == "timeout" || l == "small"), "{all:?}");
+        let one = labels("err(_) => 4", "err(High.) => 4");
+        assert!(one.iter().any(|l| l == "small") && !one.iter().any(|l| l.contains("timeout") || l == "OverBudget"), "{one:?}");
+    }
+
     #[test]
     fn interfaces_with_the_same_name_are_kept_apart() {
         let other = "use std.net\n\n/// 另一种书架。\npub interface Shelf @1 {\n    /// 有几本。\n    fn count() -> I64\n}\n\n/// 铁的。\nstrand Iron @1 {\n    /// 书架。\n    give a: Shelf@1\n    /// 书架。\n    give b: Shelf@1\n\n    /// 有几本。\n    tool count() -> I64 {\n        return 1\n    }\n}\n\n/// 假的网络。\nstrand Net @1 {\n    /// 网络。\n    give http: net.Http@1\n}\n";
