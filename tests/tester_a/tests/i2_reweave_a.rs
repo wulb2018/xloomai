@@ -87,14 +87,9 @@ fn i2_rw1_to_rw7_check_tools_and_lower() {
     expect_code("rw3_weave", "X0442", "/// s\nstrand S @1 {\n    weave {\n        const r = reweave {\n            replace self with \"a.xs\"\n        }\n        log(\"\\{r}\")\n    }\n}\n");
     expect_code("rw3_top", "X0170", "fn f() uses reweave {\n    const r = reweave {\n        replace self with \"a.xs\"\n    }\n    log(\"\\{r}\")\n}\n");
 
-    // RW4: replace 不存在的依赖报 X0170；存在的依赖通过 check 但 lower 报 X1101
-    expect_code("rw4_missing", "X0170", "/// s\nstrand S @1 {\n    /// t\n    tool t() uses reweave {\n        reweave {\n            retire ghost\n        }\n    }\n}\n");
-    let rw4_dep = dir.join("rw4_dep.x");
-    fs::write(&rw4_dep, "/// i\ninterface I @1 {\n    fn ping() -> I64\n}\n/// s\nstrand S @1 {\n    need dep: I@1\n    /// t\n    tool t() uses reweave {\n        reweave {\n            retire dep\n        }\n    }\n}\n").unwrap();
-    assert_eq!(Command::new(&x).args(["check"]).arg(&rw4_dep).output().unwrap().status.code(), Some(0));
-    let l_dep = Command::new(&x).args(["lower"]).arg(&rw4_dep).args(["--out"]).arg(dir.join("out_dep")).output().unwrap();
-    let msg_dep = format!("{}{}", String::from_utf8_lossy(&l_dep.stdout), String::from_utf8_lossy(&l_dep.stderr));
-    assert!(msg_dep.contains("X1101"), "RW4: retire dep 降级应报 X1101:\n{msg_dep}");
+    // RW4（按 K2 答疑更新）: retire 不存在的名字报 X0170；retire 依赖的键在检查时报 X0320
+    expect_code("rw4_missing", "X0170", "/// s\nstrand S @1 {\n    /// t\n    tool t() uses reweave {\n        const r = reweave {\n            retire ghost\n        }\n        log(\"\\{r}\")\n    }\n}\n");
+    expect_code("rw4_dep", "X0320", "/// i\ninterface I @1 {\n    fn ping() -> I64\n}\n/// s\nstrand S @1 {\n    need dep: I@1\n    /// t\n    tool t() uses reweave {\n        const r = reweave {\n            retire dep\n        }\n        log(\"\\{r}\")\n    }\n}\n");
 
     // RW7: Unit 的值 () 合法用法 + 类型位置写 () 报 X0020 + 无返回值函数 return () 报 X0320
     let rw7_ok = dir.join("rw7_ok.x");

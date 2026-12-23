@@ -1,9 +1,7 @@
 // case: ro2-cannot-mix-or-dup-key
 // stage: syntax
-// expect: error X0032 @ 11
-// expect: error X0032 @ 15
-// expect: error X0032 @ 17
-// expect: error X0032 @ 20
+// expect: error X0032 @ 9
+// expect: error X0032 @ 13
 
 fn mix_tests() {
     const a = reweave {
@@ -13,12 +11,6 @@ fn mix_tests() {
     const b = reweave {
         replace w with "a.xs"
         replace w with "b.xs"
-    }
-    const c = reweave {
-        retire old_w
-    }
-    const d = reweave {
-        insert "new.xs"
     }
     return a
 }
