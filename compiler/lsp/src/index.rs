@@ -1186,8 +1186,9 @@ impl<'a> Walk<'a, '_> {
             return;
         }
         // 几个错误类型并列（`A | B`）：分支在其中一个里。
+        let said = |t: &Ty| path.len() < 2 || matches!(t, Ty::Adt(id, _) if id.name == path[path.len() - 2].name);
         let t = match t {
-            Ty::Union(ts) => ts.iter().find(|t| has_variant(self.p, t, &last.name) && (path.len() < 2 || matches!(t, Ty::Adt(id, _) if id.name == path[path.len() - 2].name))).unwrap_or(t),
+            Ty::Union(ts) => ts.iter().find(|t| said(t) && (marked(&last.name) || has_variant(self.p, t, &last.name))).unwrap_or(t),
             t => t,
         };
         let mut choice = match t {

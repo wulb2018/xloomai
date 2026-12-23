@@ -5,7 +5,7 @@
 
 use x_sema::load::FileId;
 use x_sema::resolve::{file_uses, Def, DefKind};
-use x_sema::ty::Ty;
+use x_sema::ty::{prelude_err, Ty};
 use x_sema::{prelude, stdlib};
 use x_syntax::ast::*;
 use x_syntax::lexer::lex;
@@ -469,6 +469,17 @@ impl Gen<'_> {
     }
 
     fn patterns(&mut self, t: &Ty) {
+        let members = if let Ty::Union(ts) = t { ts.as_slice() } else { std::slice::from_ref(t) };
+        // 几种错误有同名的分支时要写出类型（types.md 6.4）。
+        let names: Vec<&str> = members.iter().filter_map(|m| self.v.choice(m)).flat_map(|(_, _, c)| c.variants.iter().map(|x| x.name.name.as_str())).collect();
+        let twice: Vec<String> = names.iter().filter(|n| names.iter().filter(|m| m == n).count() > 1).map(|n| n.to_string()).collect();
+        for m in members {
+            self.branches(m, &twice);
+        }
+        self.plain("_", Kind::Keyword, "其余的情况", 5);
+    }
+
+    fn branches(&mut self, t: &Ty, twice: &[String]) {
         let with = |n: &str, args: &[String]| if args.is_empty() { n.to_string() } else { format!("{n}({})", args.join(", ")) };
         match t {
             Ty::Opt(_) | Ty::Res(..) => {
@@ -483,18 +494,25 @@ impl Gen<'_> {
                 self.plain("true", Kind::Keyword, "", 1);
                 self.plain("false", Kind::Keyword, "", 1);
             }
-            Ty::Union(ts) => ts.iter().for_each(|t| self.patterns(t)),
+            _ if prelude_err(t).is_some() => {
+                let n = prelude_err(t).unwrap_or_default();
+                self.sym(n, &Sym::Prelude(n.to_string()), 1);
+            }
             _ => {
                 if let Some((f, i, c)) = self.v.choice(t) {
+                    let files = &self.v.p.world.files;
+                    let (own, of) = (files[self.f].module, files[f].module);
+                    let module = &self.v.p.world.modules[of].name;
+                    let ty = if own == of { c.name.name.clone() } else { format!("{}.{}", module.rsplit('.').next().unwrap_or(module), c.name.name) };
                     for (k, x) in c.variants.iter().enumerate() {
                         let args: Vec<String> = x.fields.iter().flatten().map(|p| p.name.name.clone()).collect();
-                        self.sym(&x.name.name, &Sym::Variant(f, i, k), 1);
-                        self.insert(with(&x.name.name, &args));
+                        let n = if twice.contains(&x.name.name) { format!("{ty}.{}", x.name.name) } else { x.name.name.clone() };
+                        self.sym(&n, &Sym::Variant(f, i, k), 1);
+                        self.insert(with(&n, &args));
                     }
                 }
             }
         }
-        self.plain("_", Kind::Keyword, "其余的情况", 5);
     }
 
     /// `use` 后面的下一段。
