@@ -170,7 +170,9 @@ impl Call<'_> {
             "approve.wait" => 2,
             "tool_json.wait" => 4,
             "remove.wait" | "sleep.wait" | "trial_undo.wait" => 1,
-            "call.wait" | "act.wait" | "pay.wait" | "replace.wait" | "weave.wait" => 4,
+            "call.wait" | "act.wait" | "pay.wait" | "replace.wait" | "plug.wait" | "weave.wait" => {
+                4
+            }
             "together.wait" | "field_wait.wait" => 5,
             _ => return Err("未知等待操作".into()),
         };
@@ -317,6 +319,7 @@ impl Call<'_> {
                                 let run = self.replace((x, y), z as usize, w as usize, retain);
                                 chain.wait(retain, run).await?
                             }
+                            "plug.wait" => self.plug((x, y), z as usize, w as usize)?,
                             "call.wait" | "act.wait" => {
                                 let result = chain
                                     .wait(

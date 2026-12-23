@@ -14,6 +14,18 @@ fn normalize(bools: &[usize], bytes: &mut [u8]) {
     }
 }
 
+/// 用空格隔开的几个词，和 `texts` 指向的同样多的 `String`，一一对应。
+fn pairs(words: (u64, u64), texts: usize) -> Result<Vec<(String, String)>, String> {
+    let words = text(words.0, words.1)?;
+    let pair = |(i, word): (usize, &str)| {
+        let slot = guard::copy_in(texts + 16 * i, 16).ok_or("文字的地址无效")?;
+        let (ptr, len) = slot.split_at(8);
+        let number = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
+        Ok((word.to_owned(), text(number(ptr), number(len))?))
+    };
+    words.split(' ').enumerate().map(pair).collect()
+}
+
 impl Call<'_> {
     pub(super) fn interrupted(&self) -> bool {
         self.stop.stopped()
@@ -117,6 +129,7 @@ impl Call<'_> {
             }
             "reweave" => a[0] = self.reweave(x, y, z as usize)?,
             "reweave_error" => a[0] = self.reweave_error(x as usize)?,
+            "inserted" => a[0] = self.inserted()?,
             "after_quiet" | "undo" => self.defer(op, x as usize, y as usize)?,
             "timer" => {
                 let token = self.vm.st().strands[&self.vm.id].token;
@@ -298,14 +311,7 @@ impl Call<'_> {
         out: usize,
         retain: bool,
     ) -> Result<u64, String> {
-        let keys = text(keys.0, keys.1)?;
-        let mut changes = vec![];
-        for (i, key) in keys.split(' ').enumerate() {
-            let slot = guard::copy_in(paths + 16 * i, 16).ok_or("镜像路径地址无效")?;
-            let (ptr, len) = slot.split_at(8);
-            let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
-            changes.push((key.to_owned(), text(word(ptr), word(len))?));
-        }
+        let changes = pairs(keys, paths)?;
         let refusal = if self.vm.spec.test.is_some() || self.vm.clock.is_virtual() {
             Some(swap::Refusal::Denied)
         } else if retain {
@@ -324,10 +330,32 @@ impl Call<'_> {
                 Some(result) => result.err(),
             }
         };
+        self.settled(out, refusal)
+    }
+
+    /// 插入、拆出线（xir.md 7.8）。`kinds` 是用空格隔开的 `insert`、`retire`，`texts` 指向同样多的 `String`。
+    /// 真宿主还没有做，和测试宿主一样拒绝。
+    pub(super) fn plug(
+        &mut self,
+        kinds: (u64, u64),
+        texts: usize,
+        out: usize,
+    ) -> Result<u64, String> {
+        pairs(kinds, texts)?;
+        self.settled(out, Some(swap::Refusal::Denied))
+    }
+
+    /// 换线、装拆插件的结果：代码写在 `out`，原因写在 `out + 8`。
+    fn settled(&self, out: usize, refusal: Option<swap::Refusal>) -> Result<u64, String> {
         let (code, msg) = refusal.map_or((0, None), swap::Refusal::code);
         copy_out(out, &code.to_le_bytes())?;
         msg.map_or(Ok(()), |msg| self.explain(out + 8, msg))?;
         Ok(0)
+    }
+
+    /// 这根线插入过、现在还在的线。
+    fn inserted(&self) -> Result<u64, String> {
+        self.temp.strings(vec![])
     }
 
     fn reweave_error(&mut self, why: usize) -> Result<u64, String> {

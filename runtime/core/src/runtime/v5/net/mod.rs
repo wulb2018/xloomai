@@ -9,11 +9,6 @@ pub use gateway::Listening;
 pub(in crate::runtime) use secret::Policy;
 type Headers = Vec<(String, String)>;
 const HTTP: &str = "std.net.Http";
-/// 由宿主提供、要网络范围的接口：`need` 了其中一个 @1 的线才能有 key 行，测试里要先织入假的提供方。
-/// Live、Socket 的提供方还没有做，真宿主织入时报缺少提供方。x_xir::is_net_client 合进来以后换成它。
-pub(super) fn client(iface: &str) -> bool {
-    matches!(iface, HTTP | "std.net.Live" | "std.net.Socket")
-}
 const LIMIT: usize = 16 << 20;
 const METHODS: [Method; 6] = [
     Method::GET,
@@ -327,7 +322,7 @@ async fn fetch(
     .await
 }
 /// 所有请求共用一个，不留着连接。建一个要把系统的证书全部读一遍，在 Linux 上约 10 毫秒。
-fn http_client() -> Result<&'static reqwest::Client, Failure> {
+fn client() -> Result<&'static reqwest::Client, Failure> {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     if let Some(client) = CLIENT.get() {
         return Ok(client);
@@ -350,7 +345,7 @@ async fn send(
     manifest: &[String],
     policy: &[String],
 ) -> Result<Response, Failure> {
-    let client = http_client()?;
+    let client = client()?;
     for hop in 0..=5 {
         let mut b = client.request(req.method.clone(), url.clone());
         for (name, value) in &headers {

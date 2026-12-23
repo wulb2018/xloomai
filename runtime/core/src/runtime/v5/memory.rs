@@ -78,6 +78,18 @@ impl Heap {
         unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), p as *mut u8, s.len()) };
         Ok((p as u64, s.len() as u64))
     }
+    /// 一个 `List[String]`，返回表头。
+    pub fn strings(&self, all: Vec<String>) -> Result<u64, String> {
+        let len = all.len();
+        let data = self.alloc(16 * len, 8)?;
+        for (i, s) in all.into_iter().enumerate() {
+            let (p, n) = self.string(s)?;
+            unsafe { ((data + 16 * i) as *mut [u64; 2]).write([p, n]) };
+        }
+        let head = self.alloc(24, 8)?;
+        unsafe { (head as *mut [u64; 3]).write([data as u64, len as u64, len as u64]) };
+        Ok(head as u64)
+    }
 }
 
 /// 一次激活里进入了、还没有离开的临时主人。`Call::temp` 是最里面的那个，编号是 `id`；外面的依次在 `outer` 里。

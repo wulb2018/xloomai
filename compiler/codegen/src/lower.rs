@@ -731,6 +731,15 @@ impl Body<'_, '_> {
                 args.push(self.text(b, &keys)?);
                 args.push(b.ins().iconst(I64, i64::try_from(keys.len())?));
             }
+            Host::Plug { inserts, .. } => {
+                let kinds: Vec<_> = inserts
+                    .iter()
+                    .map(|insert| if *insert { "insert" } else { "retire" })
+                    .collect();
+                let kinds = kinds.join(" ");
+                args.push(self.text(b, &kinds)?);
+                args.push(b.ins().iconst(I64, i64::try_from(kinds.len())?));
+            }
             _ => {}
         }
         args.extend(h.operands().iter().map(|(v, _)| self.frame.vals[v]));

@@ -220,7 +220,8 @@ impl Images {
                         if !value.is_empty() || m.info.keys.contains(&key) {
                             return Err(format!("key {key} 的声明重复或含目标键").into());
                         }
-                        let client = |n: &Need| net::client(&n.iface.name) && n.iface.major == 1;
+                        let client =
+                            |n: &Need| x_xir::is_net_client(&n.iface.name) && n.iface.major == 1;
                         if !h.needs.iter().any(client) {
                             return Err(format!(
                                 "声明了 key {key}，但没有需要 std.net.Http、std.net.Live 或 std.net.Socket 的 @1"
@@ -504,7 +505,7 @@ impl Images {
                 for n in h
                     .needs
                     .iter()
-                    .filter(|n| !n.optional && net::client(&n.iface.name))
+                    .filter(|n| !n.optional && x_xir::is_net_client(&n.iface.name))
                 {
                     let inner = self.inner.upgrade().ok_or("宿主已释放")?;
                     let provider = Locked::new(&inner).provider_of(&n.key, 0);
