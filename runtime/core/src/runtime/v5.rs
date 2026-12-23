@@ -302,7 +302,7 @@ impl<'a> Call<'a> {
             },
             limits: self.limits.clone(),
             branch: self.branch,
-            stop: self.stop.child(),
+            stop: self.stop.child(Some(vm.id)),
             snapshot: if self.vm.id == vm.id {
                 self.snapshot
             } else {

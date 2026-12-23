@@ -21,6 +21,7 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --key-group 组名         从哪一组读 key，默认 xloom
   --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
   --allow-manage 线全名.键=目录  允许这根线把提供该依赖的线换成目录里的镜像，可重复，默认不允许
+  --allow-insert 线全名=目录  允许这根线插入目录里的镜像，拆掉它自己插入的，可重复，默认不允许
   --allow-project 线全名.键=项目目录  允许这根线通过该依赖改项目里的源码，并检查、测试、编译，可重复，默认不允许
   --allow-read 线全名.键=文件夹   允许这根线通过该依赖（std.fs.Folder@1）读这个文件夹，可重复，默认不允许
   --allow-write 线全名.键=文件夹  同上，还能写。名字以点开头的，和 --state、--versions 用的，照样不给
@@ -37,7 +38,7 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --serve                 同上，一直服务到常驻工具都自己返回。没有常驻工具时不会停
   --keep-tool 编号.工具[=JSON]  常驻工具：线激活着就让它运行，线停下或换了版本以后重新启动，
                           它自己返回才算结束。配合 --serve 或 --serve-ms
-  --versions 文件         记下线换成了哪个镜像，下次启动时接着用
+  --versions 文件         记下线换成了哪个镜像、插入了哪些线，下次启动时接着用
   --state 目录            把 keep 的数据存在这里，下次启动时接着用。一个目录同时只能给一个 xhost 用
   --virtual-time          用独立的虚拟时钟运行 v6 镜像，禁止访问外部膜
   --tools                 列出当前 ABI v5/v6 工具
@@ -47,7 +48,7 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --draft-ms 毫秒         后续草稿的有效期，默认保留到命令结束
   --approve 草稿号        许可并提交指定草稿一次
   --discard 草稿号        放弃指定草稿
-                          替换别的线的请求要更多权限时，也用这两个选项答复，写在发起请求的调用后面，
+                          替换、插入别的线的请求要更多权限时，也用这两个选项答复，写在发起请求的调用后面，
                           编号是请求的序号，从 1 开始。没有写就按不同意处理
   --remove 编号            拆出该线，其他编号保持原样
   --replace 编号 线.xs     事务式换线，沿用编号。线换掉自己以后编号也不变
@@ -66,6 +67,7 @@ struct Config {
     group: Option<String>,
     reweave: Vec<PathBuf>,
     manage: Vec<(String, String, PathBuf)>,
+    insert: Vec<(String, PathBuf)>,
     projects: Vec<(String, String, PathBuf)>,
     given: Vec<(String, String, Allow)>,
     images: Option<PathBuf>,
@@ -160,6 +162,14 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 let raw = next()?.to_string_lossy().into_owned();
                 let (strand, key) = raw.split_once('=').ok_or("--allow-key 需要 线全名=名字")?;
                 config.keys.push((strand.to_owned(), key.to_owned()));
+                continue;
+            }
+            Some("--allow-insert") if actions.is_empty() => {
+                let raw = next()?.to_string_lossy().into_owned();
+                let (strand, dir) = raw
+                    .split_once('=')
+                    .ok_or("--allow-insert 需要 线全名=目录")?;
+                config.insert.push((strand.to_owned(), dir.into()));
                 continue;
             }
             Some("--key-group") if actions.is_empty() && config.group.is_none() => {
@@ -375,16 +385,19 @@ fn main() -> ExitCode {
 /// 替换别的线的请求要更多权限。这时命令正停在发起请求的调用上，所以看它后面写了什么。
 fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
     let upgrade = approval.upgrade();
-    eprintln!("替换请求 {}，由 {} 发起", upgrade.request, upgrade.name);
+    let what = match upgrade.members.is_empty() {
+        true => "装拆",
+        false => "替换",
+    };
+    eprintln!("{what}请求 {}，由 {} 发起", upgrade.request, upgrade.name);
+    let effects =
+        |i: &x_runtime::ImageInfo| Tools::effects(i.tool_document.as_deref().unwrap_or_default());
     for (member, (old, new)) in upgrade.members.iter().zip(approval.images()) {
-        eprintln!("  {} {}", member.key, member.name);
+        eprintln!("  换掉 {} {}", member.key, member.name);
         eprintln!("    旧镜像 {}\n    新镜像 {}", member.before, member.after);
         for added in &member.added {
             eprintln!("    多要的权限：{added}");
         }
-        let effects = |i: &x_runtime::ImageInfo| {
-            Tools::effects(i.tool_document.as_deref().unwrap_or_default())
-        };
         let known = effects(old);
         for (tool, list) in effects(new) {
             let more = |e: &&String| !known.get(&tool).is_some_and(|k| k.contains(e));
@@ -393,6 +406,21 @@ fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
                 eprintln!("    仅供参考：工具 {tool} 新增 {}", more.join("、"));
             }
         }
+    }
+    for (line, image) in upgrade.inserted.iter().zip(approval.inserted()) {
+        eprintln!("  插入 {}\n    镜像 {}", line.name, line.image);
+        for added in &line.added {
+            eprintln!("    要的权限：{added}");
+        }
+        for (tool, list) in effects(image) {
+            if !list.is_empty() {
+                let list: Vec<_> = list.into_iter().collect();
+                eprintln!("    仅供参考：工具 {tool} 会 {}", list.join("、"));
+            }
+        }
+    }
+    for line in &upgrade.removed {
+        eprintln!("  拆出 {}", line.name);
     }
     let request = upgrade.request;
     let mut actions = actions.lock().unwrap();
@@ -520,6 +548,9 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     for (strand, key, dir) in config.manage {
         rt.allow_manage(&strand, &key, &dir)?;
     }
+    for (strand, dir) in config.insert {
+        rt.allow_insert(&strand, &dir)?;
+    }
     if let Some(file) = &config.versions {
         rt.remember_versions(file)?;
     }
@@ -575,11 +606,14 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     error: Some(_),
                     ..
                 } if old != id => broken.retain(|id| !rolled.contains(id)),
-                // 主控线替换别的线失败、已经退回，同样不算。
+                // 主控线替换、插入别的线失败、已经退回，同样不算。
                 Event::Replaced {
                     upgrade,
                     error: Some(_),
-                } if upgrade.members.iter().any(|m| m.old != m.id) => {
+                } if upgrade.members.iter().any(|m| m.old != m.id)
+                    || upgrade.inserted.iter().any(|i| i.id.is_some())
+                    || upgrade.removed.iter().any(|r| r.id != Some(r.old)) =>
+                {
                     broken.retain(|id| !rolled.contains(id))
                 }
                 Event::Removed {
@@ -691,6 +725,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     slots.push(Some((path, id)));
                     let rest = actions.lock().unwrap();
                     if !rest.iter().any(|a| matches!(a, Action::Weave(_))) {
+                        rt.weave_inserted();
                         for (strand, why) in rt.unused_allowed(true) {
                             eprintln!("{strand}：{why}");
                         }

@@ -73,7 +73,7 @@ impl Runtime {
         let id = vm.id;
         Ok(self.clock.spawn(async move {
             // 线停下时只取消停在等待点的调用。已经执行完的照常交出结果（xir.md 6.3）。
-            let closing = stop.child();
+            let closing = stop.child(Some(id));
             let mut call = Call::new(vm.clone());
             call.temp = output._temp.clone();
             call.stop = closing.clone();
