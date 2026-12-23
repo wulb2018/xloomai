@@ -642,6 +642,26 @@ impl<'a> Verifier<'a> {
             }
         }
         self.keeps(s);
+        self.fields(s);
+    }
+
+    /// 字段表（6.3a）。
+    fn fields(&mut self, s: &'a Strand) {
+        if !s.fields.is_empty() && self.u.version < Version::V0_2 {
+            self.err("X1013", s.pos, "`field` 要 xir 0.2（6.3a）");
+            return;
+        }
+        let mut names = HashSet::new();
+        for f in &s.fields {
+            if !names.insert(f.name.as_str()) {
+                self.err("X1011", f.pos, format!("field `{}` 重复", f.name));
+            }
+            self.type_text(&f.ty, f.pos);
+            let Some(Ok(l)) = self.type_syntax(&f.ty, f.pos).map(|t| self.layouts.of(&t)) else { continue };
+            if f.at % l.align != 0 || f.at + l.size > s.state.size {
+                self.err("X1010", f.pos, format!("field `{}` 在 {}，大小 {}、对齐 {}，不在状态区里或者没有对齐", f.name, f.at, l.size, l.align));
+            }
+        }
     }
 
     /// keep 表和 migrate 表（6.3）。

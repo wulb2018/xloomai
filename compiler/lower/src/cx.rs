@@ -135,6 +135,8 @@ pub struct Cx<'a, 'c, 'w> {
     pub file: FileId,
     /// 产出 xir 0.2：会等待的代码编译成状态机（xir.md 第 13 节）。
     pub v2: bool,
+    /// 给 `x test` 用：有 `act` 的线带上字段表（xir.md 6.3a）。
+    pub tests: bool,
     /// 调用 `step local` 函数时给它分配的帧：要等它降级完才知道大小。调用方的函数名、写着大小的 `iconst` 的值、被调用的函数名。
     pub frame_fixups: Vec<(String, x_xir::Value, String)>,
     /// 降级完的循环，和只由宿主调用的入口（rounds.rs）。
@@ -163,6 +165,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
             counter: 0,
             file: 0,
             v2: false,
+            tests: false,
             frame_fixups: Vec::new(),
             loops: Vec::new(),
             entries: HashSet::new(),

@@ -420,6 +420,8 @@ pub struct Strand {
     pub keeps: Vec<Keep>,
     /// `migrate`：换线时把旧结构的 keep 换成现在的类型（6.3，v0.2）。
     pub migrates: Vec<Migrate>,
+    /// `field`：字段在状态区里的位置，只有给 `x test` 编译时才写（6.3a，v0.2）。
+    pub fields: Vec<StateField>,
     /// `net "模式"`：这根线得到的网络范围（6.4，v0.2）。没有就不能联网。
     pub nets: Vec<Net>,
     /// `key "名字"`：这根线可以用的、由宿主保管的 key（6.4，v0.2）。
@@ -578,6 +580,15 @@ pub struct Keep {
     pub out: String,
     /// 把值深复制进来的 `entry` 函数。
     pub inp: String,
+    pub pos: Pos,
+}
+
+/// `field 名字 "类型" at 偏移`（6.3a）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateField {
+    pub name: String,
+    pub ty: String,
+    pub at: u64,
     pub pos: Pos,
 }
 

@@ -27,6 +27,7 @@ mod json;
 mod new;
 mod run;
 mod test;
+mod undone;
 
 const USAGE: &str = "用法：
   x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试

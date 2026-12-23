@@ -13,7 +13,9 @@ use x_syntax::ast::*;
 use x_syntax::Diag;
 
 use crate::load::{FileId, World};
+use crate::ty::Ty;
 use crate::typed::{key, Callee, FnKey, Key, Typed};
+use crate::undo::{is_record, path_of, Touched, Write};
 
 /// lambda 里的一处等待：直接的等待点，或者调用了某个函数（算完以后才知道它会不会等待）。
 enum Site {
@@ -50,6 +52,9 @@ fn field_of(e: &Expr) -> Option<&str> {
     }
 }
 
+/// [`analyze`] 的结果：会等待的函数、每个 `trial` 块可能改到的字段、线的每个成员改到的字段（undo.rs）、诊断。
+type Found = (HashSet<FnKey>, HashMap<Key, Vec<String>>, HashMap<FnKey, Touched>, Vec<(FileId, Diag)>);
+
 struct Scan<'a> {
     typed: &'a Typed,
     file: FileId,
@@ -78,6 +83,9 @@ struct Scan<'a> {
     open: Vec<usize>,
     /// 在撤销的代码里面。
     back: bool,
+    /// 改到的字段和调用的函数，撤销的代码里的也在内（undo.rs）；`places` 是改的地方的类型，和 `touched.writes` 一一对应。
+    touched: Touched,
+    places: Vec<Ty>,
 }
 
 impl<'a> Scan<'a> {
@@ -99,6 +107,8 @@ impl<'a> Scan<'a> {
             trials: Vec::new(),
             open: Vec::new(),
             back: false,
+            touched: Touched::default(),
+            places: Vec::new(),
         }
     }
 
@@ -113,6 +123,7 @@ impl<'a> Scan<'a> {
     }
 
     fn call(&mut self, pos: Pos, k: FnKey) {
+        self.touched.calls.push((k, self.back));
         if !self.back {
             self.facts.ahead.push(k);
             for &t in &self.open {
@@ -242,6 +253,10 @@ impl<'a> Scan<'a> {
     fn expr(&mut self, e: &Expr) {
         if self.typed.field_writes.contains(&key(e)) {
             self.facts.writes |= self.lambda == 0;
+            if let Some(path) = path_of(e) {
+                self.touched.writes.push(Write { path, record: false, back: self.back });
+                self.places.push(self.typed.ty(e));
+            }
             if let Some(f) = field_of(e).filter(|_| !self.back) {
                 self.facts.fields.insert(f.to_string());
                 for &t in &self.open {
@@ -402,7 +417,8 @@ pub fn block_waits(typed: &Typed, file: FileId, strand: Option<usize>, b: &Block
     s.facts.direct || s.facts.callees.iter().any(|k| typed.may_wait.contains(k))
 }
 
-pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, HashMap<Key, Vec<String>>, Vec<(FileId, Diag)>) {
+pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
+    let mut touched: HashMap<FnKey, Touched> = HashMap::new();
     let mut facts: HashMap<FnKey, Facts> = HashMap::new();
     let mut sites: Vec<(FileId, Pos, Site)> = Vec::new();
     let mut together_calls: Vec<(FileId, Pos, FnKey)> = Vec::new();
@@ -496,6 +512,10 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, H
                         together_weaves.extend(ms.together_weaves.drain(..).map(|p| (f, p)));
                         held_sites.extend(ms.held_sites.drain(..).map(|(p, at, k)| (f, p, at, k)));
                         trials.append(&mut ms.trials);
+                        for (wr, t) in ms.touched.writes.iter_mut().zip(&ms.places) {
+                            wr.record = is_record(w, t);
+                        }
+                        touched.insert(k, std::mem::take(&mut ms.touched));
                         if mine {
                             facts.insert(k, ms.facts);
                         }
@@ -569,7 +589,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, H
             ));
         }
     }
-    (may, trial_fields(&facts, trials), diags)
+    (may, trial_fields(&facts, trials), touched, diags)
 }
 
 /// 每个 `trial` 块里可能改到的字段：直接改的，加上里面调用的函数（直接或间接）改的。

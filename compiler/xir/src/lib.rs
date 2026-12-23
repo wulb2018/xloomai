@@ -139,6 +139,26 @@ mod tests {
         assert!(crate::print(&unit).contains("host.plug [retire, insert], v1, v3, v5"));
     }
 
+    /// 字段表（xir.md 6.3a）：只在 0.2 里有，位置要对齐、在状态区里面，名字不重复，类型要在类型表里。
+    #[test]
+    fn field_lines() {
+        let src = |version: &str, fields: &str| {
+            format!(
+                "xir {version}\nunit \"m.S\"\nstrand \"m.S\" @1 {{\n    state size 16 align 8\n    weave @m.S.weave frame 4 align 4\n{fields}}}\nfunc @m.S.weave(ptr) -> (i32) step {{\nb0(v0: ptr):\n    v1 = iconst.i32 0\n    return v1\n}}\n"
+            )
+        };
+        let codes = |version: &str, fields: &str| -> Vec<&str> { crate::check(&src(version, fields)).1.iter().map(|d| d.code).collect() };
+        let two = "    field a \"I64\" at 0\n    field b \"I64\" at 8\n";
+        assert_eq!(codes("0.2", two), [""; 0]);
+        assert!(codes("0.1", two).contains(&"X1013"));
+        assert_eq!(codes("0.2", "    field a \"I64\" at 4\n"), ["X1010"]);
+        assert_eq!(codes("0.2", "    field a \"I64\" at 16\n"), ["X1010"]);
+        assert_eq!(codes("0.2", &two.replace(" b ", " a ")), ["X1011"]);
+        assert_eq!(codes("0.2", "    field a \"m.T\" at 0\n"), ["X1010"]);
+        let (unit, _) = crate::parse(&src("0.2", two));
+        assert!(crate::print(&unit).contains(two));
+    }
+
     /// 宿主保管的 key（xir.md 6.4）：只在 0.2，只用在要 `std.net` 的 `Http`、`Live`、`Socket` 的线上，名字要合规、不重复。
     #[test]
     fn key_lines() {

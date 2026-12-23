@@ -2544,6 +2544,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 problems.push(format!("缺少 {} `{name}`", if is_act { "act" } else { "fn" }));
                 continue;
             };
+            self.typed.served.insert(crate::typed::key(&sast.members[i]));
             let have = self.member_sig(i);
             let show = |s: &Signature| s.params.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ");
             if want.params != have.params {

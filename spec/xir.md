@@ -311,6 +311,16 @@ migrate state shape "{value: I64, names: List[String]}" @counter.Counter.migrate
 - `out`、`in`、`migrate` 引用的都是 `entry` 函数（X1008）；
 - `migrate` 的名字必须是某个 `keep` 的；结构文本不能和这个 `keep` 现在的相同；同一个 `keep` 的 `migrate` 结构文本不重复（X1011）。
 
+### 6.3a　字段表（v0.2，只给测试用）
+
+`x test` 编译有 `act` 的线时，头部为每个 `var`、`keep` 各写一行，测试宿主用它读出字段的值（14.5）。`x build` 不写。
+
+```
+field state "counter.State" at 0
+```
+
+名字是源码里的，不重复（X1011）；类型是规范类型文本（3.4），写进类型表（3.5，X1010）；偏移是值在状态区里的位置，按类型对齐（X1010）。只能写在 `xir 0.2` 里（X1013）。
+
 ### 6.4　网络（v0.2，N1）
 
 ```
@@ -1171,6 +1181,30 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 - `show` 的类型要在类型表里（X1003），偏移按类型对齐（X1010）；
 - 测试用的宿主操作写在测试单元以外报 X1014。
 
+### 14.5　报告 `act` 撤销以后的字段
+
+给 `x test` 的撤销检查和交换检查用（testing.md 5.1）。宿主只管报告，比较由 `x test` 做。
+
+测试通过时，最后一行的 JSON 加上两项：
+
+```json
+{"status": "pass", "logs": [], "swap": true, "acts": [
+  {"strand": "counter.Counter", "start": {"state": {"value": 0, "hits": 0}}, "end": {"state": {"value": 0, "hits": 2}}}
+]}
+```
+
+- `acts`：这个测试织入的线里，自己的 `act` 被调用过、镜像里有 `field` 行的，按织入的先后；同一根线织入两次就有两项。谁调用的都算：测试直接调用、别的线、线自己。
+- `start`：织入体执行完时各个字段的值。依赖离开再回来、又激活一次的，用最后一次的。
+- `end`：拆出它之前的值。这时用到它的线都已经拆出，测试直接调用的 `act` 也已经撤销。
+- 值按类型表编码（agent.md 第 2 节）；不能编码的字段不写。
+- `swap`：有一根线的、写了 `commutes` 的 `act`，曾经同时有两次以上做了还没有撤销，不管是不是同一个成员。
+
+`xtest` 加上 `--undo first` 时换一种撤销的次序，别的都一样：
+
+- 测试的账本里，同一根线的、写了 `commutes` 的那几次 `act`，互相之间改成先做的先撤；别的记录仍在原来的位置。`host.remove h` 执行的那一部分也这样。
+- 收尾拆线时，每次在“没有别的线还依赖它”的线里，拆最先织入的那一根。平时是拆最后织入的。
+- 一根线自己做过的几次 `act`，仍然是后做的先撤。
+
 ---
 
 ## 附录 A　版本
@@ -1181,3 +1215,4 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 | v0.2 | 2026-12-20 | 排期 W1：可以等待的调用（第 13 节）：`step` 函数写用途（call / branch / body / local）、等待格、`together` 的快照、撤销也可以等待（`host.trial_undo m, cell`）、子激活与执行权、`hold`、`stateless`；12.6 降级到 v0.2 的约定；临时主人活到整次激活结束、线主人名下的内存延迟回收（7.1、7.2）；`trial` 期间不交出执行权（7.2）；库单元可以有 `step branch` / `body` / `local`（4.1）。12-19 的草案按 Codex 的评审（需求单 009 回单）修订后定稿 |
 | v0.2 增补 | 2026-12-23 | 需求单 081：循环每一轮的临时主人 `host.owner_enter`、`owner_next`、`owner_leave`、`owner_keep`，撤销用的主人 `host.owner_undo`，`host.fresh`；`host.free` 遇到常量什么也不做（7.1）；降级的约定 12.7。以前的镜像照旧能用 |
 | v0.2 增补 | 2026-12-23 | 需求单 084：结果是一个数或真假的原生函数不看主人（12.3）。以前的镜像照旧能用 |
+| v0.2 增补 | 2026-12-23 | 排期 T7：字段表 `field`（6.3a），测试宿主报告 `act` 撤销以后的字段、`--undo first`（14.5） |

@@ -856,6 +856,14 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
     // 接口、膜、类型表。
     let mut sig_types: Vec<Ty> = tool_types;
     sig_types.extend(keep_types);
+    // 字段表（xir.md 6.3a）：测试宿主用它读出字段，比较 `act` 撤销以后的值。
+    let mut table = Vec::new();
+    if cx.tests && s.members.iter().any(|m| matches!(m.kind, MemberKind::Act(_))) {
+        for ((n, t, _), at) in field_list.iter().zip(&offs) {
+            table.push(x_xir::StateField { name: n.clone(), ty: cx.tys.canon(t), at: *at, pos: x_xir::Pos::default() });
+            sig_types.push(t.clone());
+        }
+    }
     let mut needs_out = Vec::new();
     let mut ifaces: BTreeMap<String, x_xir::Iface> = BTreeMap::new();
     let mut membranes: BTreeMap<String, x_xir::Membrane> = BTreeMap::new();
@@ -917,6 +925,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         stateless: cx.v2 && st.state_end == 0,
         keeps,
         migrates,
+        fields: table,
         nets,
         keys,
         listens,

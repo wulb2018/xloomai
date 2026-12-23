@@ -996,6 +996,13 @@ impl Parser {
                     let func = p.at()?;
                     s.migrates.push(Migrate { keep, shape, func, pos: lpos });
                 }
+                "field" => {
+                    let name = p.ident()?;
+                    let ty = p.string()?;
+                    p.kw("at")?;
+                    let at = p.uint()?;
+                    s.fields.push(StateField { name, ty, at, pos: lpos });
+                }
                 "net" => {
                     let pattern = p.string()?;
                     s.nets.push(Net { pattern, pos: lpos });
@@ -1016,7 +1023,7 @@ impl Parser {
                     s.stateless = true;
                 }
                 other => {
-                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write、keep、migrate、net、listen"))
+                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write、keep、migrate、field、net、listen"))
                 }
             }
             p.end_line()

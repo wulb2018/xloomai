@@ -266,6 +266,9 @@ impl Printer {
         for m in &s.migrates {
             self.line(1, &format!("migrate {} shape {} @{}", m.keep, quote(&m.shape), m.func));
         }
+        for f in &s.fields {
+            self.line(1, &format!("field {} {} at {}", f.name, quote(&f.ty), f.at));
+        }
         for n in &s.nets {
             self.line(1, &format!("net {}", quote(&n.pattern)));
         }
