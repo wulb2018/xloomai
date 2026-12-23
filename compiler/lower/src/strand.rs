@@ -728,8 +728,14 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
     let mut gives = HashMap::new();
     let mut callables = HashMap::new();
     let mut need_decls = Vec::new();
+    // 写了 `many` 的键（types.md 9.6）。
+    let mut many = std::collections::HashSet::new();
     let mut give_decls = Vec::new();
     for (i, mem) in s.members.iter().enumerate() {
+        let one_of_many = matches!(&mem.kind, MemberKind::Need(ast::Need { many: true, .. }) | MemberKind::Give(ast::Give { many: true, .. }));
+        if one_of_many && !cx.v2 {
+            cx.diag("X1101", mem.pos, "降级暂不支持：`many` 要 xir 0.2");
+        }
         match &mem.kind {
             MemberKind::Var(v) => field_list.push((v.name.name.clone(), cx.tys.q.conv(file, &v.ty, &[]), &v.init)),
             MemberKind::Keep(k) => field_list.push((k.name.name.clone(), cx.tys.q.conv(file, &k.ty, &[]), &k.init)),
@@ -739,11 +745,17 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
             MemberKind::Need(n) => {
                 let t = cx.tys.q.iface_ref(file, &n.iface);
                 needs.insert(n.key.name.clone(), t.clone());
+                if n.many && cx.v2 {
+                    many.insert(n.key.name.as_str());
+                }
                 need_decls.push((n.key.name.clone(), t, n.iface.major, n.optional, mem.pos));
             }
             MemberKind::Give(g) => {
                 let t = cx.tys.q.iface_ref(file, &g.iface);
                 gives.insert(g.key.name.clone(), t.clone());
+                if g.many && cx.v2 {
+                    many.insert(g.key.name.as_str());
+                }
                 give_decls.push((g.key.name.clone(), t, g.iface.major, mem.pos));
             }
             MemberKind::Fn(fd) => {
@@ -872,12 +884,12 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
             Ty::Iface(iid) => {
                 let name = cx.tys.full(iid);
                 iface_decl(cx, iid, *major, &mut ifaces, &mut sig_types);
-                needs_out.push(x_xir::Need { key: key.clone(), target: name, major: *major as u32, membrane: false, optional: *optional, pos: x_xir::Pos::default() });
+                needs_out.push(x_xir::Need { key: key.clone(), target: name, major: *major as u32, membrane: false, optional: *optional, many: many.contains(key.as_str()), pos: x_xir::Pos::default() });
             }
             Ty::Membrane(mid) => {
                 let name = cx.tys.full(mid);
                 membrane_decl(cx, mid, *major, &mut membranes, &mut sig_types);
-                needs_out.push(x_xir::Need { key: key.clone(), target: name, major: *major as u32, membrane: true, optional: *optional, pos: x_xir::Pos::default() });
+                needs_out.push(x_xir::Need { key: key.clone(), target: name, major: *major as u32, membrane: true, optional: *optional, many: false, pos: x_xir::Pos::default() });
             }
             _ => {}
         }
@@ -886,7 +898,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
     for (key, t, major, _pos) in &give_decls {
         if let Ty::Iface(iid) = t {
             iface_decl(cx, iid, *major, &mut ifaces, &mut sig_types);
-            gives_out.push(x_xir::Give { key: key.clone(), iface: cx.tys.full(iid), major: *major as u32, pos: x_xir::Pos::default() });
+            gives_out.push(x_xir::Give { key: key.clone(), iface: cx.tys.full(iid), major: *major as u32, many: many.contains(key.as_str()), pos: x_xir::Pos::default() });
         }
     }
     let types = type_table(cx, &sig_types);

@@ -120,12 +120,19 @@ pub struct Frame {
     pub resumes: Vec<Bid>,
 }
 
+/// 打开着、离开时要告诉宿主的东西：`hold` 块，正在遍历的 `many` 依赖。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Open {
+    Hold,
+    Many,
+}
+
 /// `trial` 的失败出口和账本位置放在哪里。
 pub struct TrialCx {
     pub fail: Bid,
     pub mark: Local,
-    /// 进入 `trial` 时打开着几层 `hold`、在第几层循环里。
-    pub holds: usize,
+    /// 进入 `trial` 时打开着几样（[`Fl::open`]）、在第几层循环里。
+    pub open: usize,
     pub level: usize,
     /// 里面的 `?` 带着错误离开时去的地方，错误放在哪里（所在函数不能写 `?` 时没有），有没有用到。
     pub broke: Bid,
@@ -171,7 +178,7 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub ret: RetMode,
     pub try_: TryMode,
     pub own: Own,
-    /// 循环：`break`、`continue` 跳到哪里，进入循环时打开着几层 `hold`。
+    /// 循环：`break`、`continue` 跳到哪里，进入循环时打开着几样（`open`）、几层 `trial`。
     pub loops: Vec<(Bid, Bid, usize, usize)>,
     /// 每一层循环的主人（rounds.rs）。
     pub rounds: Vec<crate::rounds::Round>,
@@ -181,8 +188,8 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub frame: Option<Frame>,
     /// v0.2 的状态机（step.rs）。
     pub stepping: Option<crate::step::Stepping>,
-    /// 打开着几层 `hold`（v0.2）。
-    pub holds: usize,
+    /// 打开着的 `hold` 和 `many` 循环，里面的在后（v0.2）。
+    pub open: Vec<Open>,
     /// 线里的代码：可以访问线的字段。
     pub in_strand: bool,
 }
@@ -206,7 +213,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             trials: Vec::new(),
             frame: None,
             stepping: None,
-            holds: 0,
+            open: Vec::new(),
             in_strand,
         }
     }
@@ -581,7 +588,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let c = self.cond(cond);
                 self.b.brif(c, bodyb, &[], exit, &[]);
                 self.b.switch_to(bodyb);
-                self.loops.push((exit, head, self.holds, self.trials.len()));
+                self.loops.push((exit, head, self.open.len(), self.trials.len()));
                 self.block(body);
                 self.loops.pop();
                 self.b.jump(head, &[]);
@@ -594,9 +601,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             StmtKind::Hold(b) => {
                 if self.cx.v2 {
                     self.b.op0(Op::Host(Host::Hold));
-                    self.holds += 1;
+                    self.open.push(Open::Hold);
                     self.block(b);
-                    self.holds -= 1;
+                    self.open.pop();
                     if self.b.live() {
                         self.b.op0(Op::Host(Host::HoldEnd));
                     }
@@ -610,7 +617,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             StmtKind::Break => match self.loops.last() {
                 Some(&(brk, _, h, t)) => {
                     self.pass_trials(t);
-                    self.close_holds(h);
+                    self.close(h);
                     self.b.jump(brk, &[]);
                 }
                 None => self.fail_text("break 不在循环里"),
@@ -618,22 +625,22 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             StmtKind::Continue => match self.loops.last() {
                 Some(&(_, cont, h, t)) => {
                     self.pass_trials(t);
-                    self.close_holds(h);
+                    self.close(h);
                     self.b.jump(cont, &[]);
                 }
                 None => self.fail_text("continue 不在循环里"),
             },
             StmtKind::Require(e) => {
                 let c = self.cond(e);
-                let fail = self.trials.last().map(|t| (t.fail, t.holds, t.level));
+                let fail = self.trials.last().map(|t| (t.fail, t.open, t.level));
                 match fail {
-                    Some((f, h, level)) if h < self.holds || level < self.rounds.len() => {
-                        // 跳到 `trial` 的失败出口之前，先关掉 `trial` 里面打开的 `hold`，离开里面的循环。
+                    Some((f, h, level)) if h < self.open.len() || level < self.rounds.len() => {
+                        // 跳到 `trial` 的失败出口之前，先关掉 `trial` 里面打开的，离开里面的循环。
                         let ok = self.b.blk("required");
                         let bad = self.b.blk("require_failed");
                         self.b.brif(c, ok, &[], bad, &[]);
                         self.b.switch_to(bad);
-                        self.close_holds(h);
+                        self.close(h);
                         self.quit_rounds(level);
                         self.b.jump(f, &[]);
                         self.b.switch_to(ok);
@@ -830,7 +837,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.next_round(fresh);
             self.push();
             self.bind_const(&var.name, &t, V::tmp(Val::S(i)));
-            self.loops.push((exit, step, self.holds, self.trials.len()));
+            self.loops.push((exit, step, self.open.len(), self.trials.len()));
             self.block(body);
             self.loops.pop();
             self.pop();
@@ -852,6 +859,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.switch_to(exit);
             self.leave_round(from);
             return;
+        }
+        if let Some(k) = self.cx.typed.many.get(&x_sema::typed::key(iter)).cloned() {
+            return self.for_many(var, iter, &k, body);
         }
         // 遍历列表：开始时记下表头（遍历中途往列表里加元素不影响这次遍历）。
         let lt = self.ty_of(iter);
@@ -901,7 +911,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let ev = self.load_val(ea, &et);
         self.push();
         self.bind_const(&var.name, &et, V { v: ev, place: lv.place, fresh: false });
-        self.loops.push((exit, step, self.holds, self.trials.len()));
+        self.loops.push((exit, step, self.open.len(), self.trials.len()));
         self.block(body);
         self.loops.pop();
         self.pop();
@@ -915,6 +925,41 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.jump(head, &[]);
         self.b.switch_to(exit);
         self.leave_round(from);
+    }
+
+    /// 遍历 `many` 的依赖（types.md 9.6，xir.md 7.9）：宿主在开始时定下名单，每一轮取下一根线，离开循环时松开。
+    fn for_many(&mut self, var: &Ident, iter: &Expr, k: &str, body: &Block) {
+        if !self.cx.v2 {
+            self.unsupported(iter.pos, "`many` 的依赖要 xir 0.2", &Ty::Unit);
+            return;
+        }
+        self.b.op0(Op::Host(Host::Many { key: k.to_string() }));
+        self.open.push(Open::Many);
+        self.enter_round();
+        let exit = self.b.blk("endfor");
+        let from = self.b.blocks.len();
+        let head = self.b.blk("for");
+        let bodyb = self.b.blk("each");
+        self.b.jump(head, &[]);
+        self.b.switch_to(head);
+        let who = self.b.host1(Host::ManyNext);
+        let zero = self.b.i64(0);
+        let c = self.b.icmp(IntCC::Ne, who, zero);
+        self.b.brif(c, bodyb, &[], exit, &[]);
+        self.b.switch_to(bodyb);
+        self.next_round(false);
+        self.push();
+        // 循环变量放的是宿主给的号码，只交给 host.many_call。
+        self.bind_const(&var.name, &Ty::Int(x_sema::ty::IntK::I64), V::tmp(Val::S(who)));
+        self.loops.push((exit, head, self.open.len(), self.trials.len()));
+        self.block(body);
+        self.loops.pop();
+        self.pop();
+        self.b.jump(head, &[]);
+        self.b.switch_to(exit);
+        self.leave_round(from);
+        self.open.pop();
+        self.b.op0(Op::Host(Host::ManyEnd));
     }
 
     fn trial(&mut self, body: &Block, otherwise: Option<&Block>, pos: Pos) {
@@ -937,7 +982,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         let ct = self.carrier_ty();
         let error = matches!(ct, Ty::Opt(_) | Ty::Res(..) | Ty::Str).then(|| self.storage(&ct));
-        self.trials.push(TrialCx { fail, mark: ml.clone(), holds: self.holds, level: self.rounds.len(), broke, error, broken: false });
+        self.trials.push(TrialCx { fail, mark: ml.clone(), open: self.open.len(), level: self.rounds.len(), broke, error, broken: false });
         self.block(body);
         let error = self.trials.pop().filter(|t| t.broken).and_then(|t| t.error);
         if self.b.live() {
@@ -977,7 +1022,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let Some(t) = self.trials.last_mut() else { return false };
         let Some(l) = t.error.clone() else { return false };
         t.broken = true;
-        let (broke, holds, level) = (t.broke, t.holds, t.level);
+        let (broke, open, level) = (t.broke, t.open, t.level);
         let ct = self.carrier_ty();
         let v = match self.rounds.get(level).map(|r| r.outer) {
             Some(o) => self.keep_val(o, v, &ct),
@@ -985,7 +1030,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         };
         let a = self.local_addr(&l).expect("有地址");
         self.store_val(a, v, &ct);
-        self.close_holds(holds);
+        self.close(open);
         self.quit_rounds(level);
         self.b.jump(broke, &[]);
         true
@@ -1166,7 +1211,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             val
         } else {
             self.pass_trials(0);
-            self.close_holds(0);
+            self.close(0);
             match self.ret {
                 // 交给宿主的结果不能指着线的内存，见 strand.rs 的 own_result。
                 RetMode::Slot { .. } if self.cx.v2 && self.rounds.is_empty() => {

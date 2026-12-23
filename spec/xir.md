@@ -227,8 +227,9 @@ strand "photo_tools.relight.Relight" @2 {
 |---|---|
 | `state size S align A` | 状态区的大小和对齐（6.2） |
 | `need 键 "接口" @主版本 [optional]` | 依赖。`键` 是源码里的名字，**不带** `?`；可选依赖在镜像里怎么表示由链接决定 |
+| `need 键 "接口" @主版本 many` | 提供这个接口的几根线（7.9，v0.2）。不和 `optional`、`membrane` 一起写，不能出现在 `during` 的路径里（X1011） |
 | `need 键 membrane "膜" @主版本` | 膜依赖 |
-| `give 键 "接口" @主版本` | 提供 |
+| `give 键 "接口" @主版本 [many]` | 提供。`many`（v0.2）：只给写了 `many` 的依赖用，不占键名（7.9） |
 | `weave @函数 frame S align A` | 织入体的状态机（8.3）和它的帧 |
 | `during 键 ... @函数 frame S align A` | 条件块：依赖键的路径从外到内列出。嵌套的 `during` 各自一行，内层的路径以外层的路径开头，外层写在前面。**宿主先把外层的体执行完，再进入内层**（降级靠这一点传递外层的局部名字，12.4） |
 | `tool 名字(参数: "类型", ...) -> "类型" entry @函数` | 普通工具 |
@@ -452,7 +453,7 @@ strand "weather.Weather" @1 {
 
 ### 7.5　取消点
 
-**取消点**是会等待、并且可能报告"被取消"的宿主操作：`host.call`、`host.act`、`host.together`、`host.pay`、`host.sleep`、`host.field_wait`、`host.replace`、`host.plug`。降级在每个取消点之后检查结果，被取消时以 `cancel` 结束（8.5）。取消发生在：`together` 的兄弟分支用 `?` 传出了错误；`pay` 超出预算；这根线正在拆出；被调用的提供方断线。
+**取消点**是会等待、并且可能报告"被取消"的宿主操作：`host.call`、`host.act`、`host.many_call`、`host.together`、`host.pay`、`host.sleep`、`host.field_wait`、`host.replace`、`host.plug`。降级在每个取消点之后检查结果，被取消时以 `cancel` 结束（8.5）。取消发生在：`together` 的兄弟分支用 `?` 传出了错误；`pay` 超出预算；这根线正在拆出；被调用的提供方断线。
 
 没有取消点的计算（纯计算的循环）不会被打断，到下一个取消点才停下（[concurrency.md](concurrency.md) 第 7 节第 8 条）。第 13 节的等待指令同样是取消点。
 
@@ -526,6 +527,27 @@ strand "weather.Weather" @1 {
 - `host.plug` 只有带等待格的写法（13.4），只能写在 `step` 函数里，写在别处报 X1009。
 - `host.inserted` 在不属于织入的线的代码里、在测试宿主里返回空的列表。测试宿主里 `host.plug` 的代码总是 `1`（拒绝）。
 - `xir 0.1` 没有这两个操作（X1013）。
+
+### 7.9　遍历几根线（v0.2，排期 K2）
+
+语言层见 [types.md](types.md) 9.6。头部写了 `many` 的依赖只能用这几个操作，`host.call`、`host.act`、`host.replace` 不行（X1004）；没写 `many` 的不能用这几个（X1004）。
+
+| 操作 | 参数 | 结果 | 含义 |
+|---|---|---|---|
+| `host.many 键` | | | 开始遍历：把现在正在运行的、写了 `give ... many`、接口和主版本相同的线定成名单，不包括自己，按插入的先后（换版本不改变位置） |
+| `host.many_next` | | `i64` | 最近开始、还没结束的那次遍历的下一根线，`0` 表示没有了。轮到时已经断线的跳过 |
+| `host.many_end` | | | 结束最近开始的那次遍历，松开名单 |
+| `host.many_call 键.成员, who, args, ret` | `i64` `ptr` `ptr` | `i32` | 调用 `who` 那根线的 `fn` 成员，别的同 `host.call`（7.2）。`who` 是 `host.many_next` 给的号码，不是 `0`，只在那次遍历结束以前有效 |
+
+- 前三个不等待，不是取消点，也不在 `host.owner_call` 名下分配内存。`host.many_call` 是取消点，`step` 函数里写成 `host.many_call 键.成员, who, args, ret, cell`（13.4，"还没好"是 `3`）。
+- 遍历可以嵌套，同一个键也可以。和 `hold` 一样按激活链记（13.7），随激活保存；`together` 的分支里可以用外面的遍历取到的 `who`，也可以自己开始遍历。
+- **降级保证配对**：循环正常做完、用 `break`、`return`、`?` 离开，`require` 不成立，都先执行 `host.many_end`。激活链结束（做完、`cancel`、`fail`、被取消）时，宿主清掉没结束的。
+- **名单里的线**在遍历结束以前不拆出、不换版本：请求照常排队，停下它的第一步（6.3）是等这些遍历结束，期限和等它自己在途的调用一样。这期间它照常接受 `host.many_call`。它断线不用等，那次 `host.many_call` 返回非 `0`。
+- 遍历它的线也在同一批里要拆出、要换时，先取消那根线在途的调用，不然两边互相等。
+- `host.reweave` 以外的换线请求，顺着发起它的调用往回找，有哪一层的名单里有要拆、要换的线，结果是 `4`（`conflict`）。
+- **配对**：`many` 的 `need` 不参加装配检查，不等提供方，不算依赖的先后，也不算绕圈；`many` 的 `give` 不和别的线抢键名。
+- 测试宿主（第 14 节）同样实现这几个操作，名单按织入的先后。`host.serve`（14.2）对写了 `many` 的 `give` 照常用键名。
+- 头部的 `many` 和这几个操作，`xir 0.1` 都没有（X1013）。
 
 ---
 
@@ -849,7 +871,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 
 下面的写法通过了类型检查，但降级到 v0.1 的 XIR 还不支持，报 `X1101`（diagnostics.md），在那里生成 `fail`，其余部分照常降级：
 
-- `xir 0.1` 里的 `reweave`：换掉自己和别的线、插入、拆出（7.6 到 7.8）。
+- `xir 0.1` 里的 `reweave`：换掉自己和别的线、插入、拆出（7.6 到 7.8）；`xir 0.1` 里的 `many`（7.9）。
 
 `xir 0.1` 的单元里没有 keep 表和 `migrate`（6.3），`keep` 每次激活都重新求初始值；不报错。
 
@@ -965,6 +987,7 @@ v0.2 的 `step` 函数在 `step` 后面写**用途**。宿主看用途决定帧�
 | `host.together n, limit, f, env, snap, cell` | `i64` `i64` `ptr` `ptr` `ptr` `ptr` | `i64` | `-3` |
 | `host.sleep nanos, cell` | `i64` `ptr` | `i32` | `3` |
 | `host.field_wait 键.字段, old, nanos, dst, cell` | `ptr` `i64` `ptr` `ptr` | `i32` | `3` |
+| `host.many_call 键.成员, who, args, ret, cell` | `i64` `ptr` `ptr` `ptr` | `i32` | `3`（7.9） |
 | `host.replace [键, ...], paths, out, cell` | `ptr` `ptr` `ptr` | `i32` | `3`（没有不带 `cell` 的写法，7.7） |
 | `host.plug [insert, ...], texts, out, cell` | `ptr` `ptr` `ptr` | `i32` | `3`（没有不带 `cell` 的写法，7.8） |
 | `host.trial_undo m, cell` | `i64` `ptr` | `i32` | `3`；撤销完返回 `0` |
@@ -1215,4 +1238,5 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 | v0.2 | 2026-12-20 | 排期 W1：可以等待的调用（第 13 节）：`step` 函数写用途（call / branch / body / local）、等待格、`together` 的快照、撤销也可以等待（`host.trial_undo m, cell`）、子激活与执行权、`hold`、`stateless`；12.6 降级到 v0.2 的约定；临时主人活到整次激活结束、线主人名下的内存延迟回收（7.1、7.2）；`trial` 期间不交出执行权（7.2）；库单元可以有 `step branch` / `body` / `local`（4.1）。12-19 的草案按 Codex 的评审（需求单 009 回单）修订后定稿 |
 | v0.2 增补 | 2026-12-23 | 需求单 081：循环每一轮的临时主人 `host.owner_enter`、`owner_next`、`owner_leave`、`owner_keep`，撤销用的主人 `host.owner_undo`，`host.fresh`；`host.free` 遇到常量什么也不做（7.1）；降级的约定 12.7。以前的镜像照旧能用 |
 | v0.2 增补 | 2026-12-23 | 需求单 084：结果是一个数或真假的原生函数不看主人（12.3）。以前的镜像照旧能用 |
+| v0.2 增补 | 2026-12-23 | 排期 K2：一种接口对应几根线，头部的 `many`，`host.many`、`host.many_next`、`host.many_end`、`host.many_call`（7.9） |
 | v0.2 增补 | 2026-12-23 | 排期 T7：字段表 `field`（6.3a），测试宿主报告 `act` 撤销以后的字段、`--undo first`（14.5） |

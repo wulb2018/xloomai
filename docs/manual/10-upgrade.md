@@ -159,7 +159,53 @@ strand App @1 {
 
 插件怎么把自己的功能加进应用，见例子 [`spec/examples/plugins.x`](../../spec/examples/plugins.x)。
 
-> 装插件要等宿主的下一个版本。现在 `x check` 能检查上面的写法，`x build` 会报“未知宿主操作”。
+### 几个插件做同一类事
+
+导出格式有好几种，每个插件提供一种，应用挨个调用。两边都写上 `many`：
+
+```x
+/// 一种导出格式。
+interface Format @1 {
+    /// 名字。
+    fn name() -> String
+}
+
+/// 应用。
+strand Exporter @1 {
+    need formats: Format@1 many
+
+    /// 现在能导出哪些格式。
+    tool names() -> List[String] {
+        var out: List[String] = []
+        for f in formats {
+            out.push(f.name())
+        }
+        return out
+    }
+}
+
+/// 一个插件。
+strand Csv @1 {
+    /// 是几种格式里的一种。
+    give format: Format@1 many
+
+    weave {
+        provide format = self
+    }
+
+    fn name() -> String {
+        return "csv"
+    }
+}
+```
+
+- 一个插件都没有时应用照常运行，循环一次都不执行。先装的在前。
+- `f` 只能在循环里用来调用，不能存起来。循环做完以前，正在用的插件不会被拆掉。
+- 几个插件的 `give` 可以用同一个名字。
+
+完整的例子见 [`spec/examples/formats.x`](../../spec/examples/formats.x)。
+
+> 装插件和 `many` 要等宿主的下一个版本。现在 `x check` 能检查上面的写法，`x build` 会报“未知宿主操作”。
 
 ## 控制别的语言写的程序
 

@@ -10,7 +10,7 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 
 2026-12-22（排期 I2）：`wait 膜.字段 != 旧值 [within 时长]`（6.5，X0033）；`reweave { replace self with 路径 }` 是有结果的表达式，效应标记 `uses reweave`（6.4、5.6，X0032、X0443）；`replace`、`retire` 后面的名字要是本线的依赖（X0170）；`Unit` 的值写成 `()`（6.5 的 `Primary`）。同日（需求单 040）：`reweave { replace 键 with 路径 }` 也是有结果的表达式（6.4，X0032、X0444）。
 
-2026-12-23（排期 K2）：`reweave { insert 路径 }`、`reweave { retire 全名 }` 从语句改成有结果的表达式，`retire` 后面从依赖的键改成线的全名（6.4，X0032）。
+2026-12-23（排期 K2）：上下文词 `many`，写在 `need`、`give` 的接口后面（5.3、5.9，X0455）；`reweave { insert 路径 }`、`reweave { retire 全名 }` 从语句改成有结果的表达式，`retire` 后面从依赖的键改成线的全名（6.4，X0032）。
 
 2026-12-22（排期 N2）：接口的 `remote` 标记和上下文词 `remote`（5.4、2.4）；接口成员不能带泛型参数（X0454）。
 
@@ -110,6 +110,7 @@ within
 | `replace` `with` `retire` `insert` | `reweave` 块（6.4） |
 | `limit` | `together for ... limit N`（6.7） |
 | `remote` | `interface 名字 @N remote`（5.4） |
+| `many` | `need`、`give` 的接口后面（5.3） |
 
 ### 2.5　字面量
 
@@ -261,8 +262,8 @@ Strand       = "strand" IDENT Version Body(StrandMember)
 Body(M)      = "{" NL { { DOC NL } M } "}" NL
 StrandMember = Need | Give | Keep | FieldVar | ConstDecl | Weave | During
              | Fn | Act | Tool | Migrate
-Need         = "need" IDENT ":" IfaceRef [ "optional" ] NL
-Give         = "give" IDENT ":" IfaceRef NL
+Need         = "need" IDENT ":" IfaceRef [ "optional" | "many" ] NL
+Give         = "give" IDENT ":" IfaceRef [ "many" ] NL
 Keep         = "keep" IDENT ":" Type [ Version ] "=" Expr NL
 FieldVar     = "var" IDENT ":" Type "=" Expr NL
 Weave        = "weave" Block NL
@@ -385,7 +386,9 @@ ElseClause = "else" [ "|" IDENT "|" ] Block
 |---|---|
 | `need canvas: Canvas@1` | 依赖：有第 1 版 Canvas 时织入 |
 | `need audit: Audit@1 optional` | 可选依赖 |
+| `need formats: Format@1 many` | 提供这个接口的几根线，用 `for` 挨个调用（[types.md](types.md) 9.6） |
 | `give relight: Brightener@1` | 声明这根线提供什么；真正交出实现要用 `provide`（6.4） |
+| `give format: Format@1 many` | 是几根里的一根，只给写了 `many` 的依赖用，不占键名 |
 
 ### 5.10　类型
 

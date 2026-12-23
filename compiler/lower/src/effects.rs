@@ -830,7 +830,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 经宿主调用依赖接口的成员：`fn` 用 `host.call`，`act` 用 `host.act`（宿主登记 backward）。
-    pub fn call_iface(&mut self, k: &str, iface: &x_sema::ty::TypeId, name: &str, args: &[Arg], ty: &Ty) -> V {
+    /// `one`：`many` 的依赖里的哪一根，是循环变量的名字；这时用 `host.many_call`。
+    pub fn call_iface(&mut self, k: &str, one: Option<&str>, iface: &x_sema::ty::TypeId, name: &str, args: &[Arg], ty: &Ty) -> V {
         let members = self.cx.tys.q.iface_members(iface);
         let Some((_, sig)) = members.into_iter().find(|(n, _)| n == name) else { return self.dummy(ty) };
         let (size, align, offs) = self.arg_record(&sig.params);
@@ -874,7 +875,20 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 st.acts.insert((k.to_string(), name.to_string()));
             }
         }
-        let r = if self.stepping.is_some() {
+        let who = one.map(|n| match self.lookup(n) {
+            Some(b) => match self.read_local(&b).v {
+                Val::S(x) => x,
+                _ => self.b.i64(0),
+            },
+            None => self.b.i64(0),
+        });
+        let r = if let Some(who) = who {
+            if self.stepping.is_some() {
+                self.wait_host(3, |cell| Host::ManyCall { target, who, args: rec, ret, cell: Some(cell) })
+            } else {
+                self.b.host1(Host::ManyCall { target, who, args: rec, ret, cell: None })
+            }
+        } else if self.stepping.is_some() {
             // v0.2 的状态机：用等待格，还没好就停下（xir.md 13.4）。
             self.wait_host(3, |cell| {
                 if act {

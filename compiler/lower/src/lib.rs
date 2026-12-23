@@ -397,6 +397,98 @@ strand Main @1 {
         assert!(!old.diags.is_empty() && old.diags.iter().all(|(_, d)| d.code == crate::cx::UNSUPPORTED));
     }
 
+    /// 遍历 `many` 的依赖（xir.md 7.9）：名单在每一条离开循环的路上都松开，`return`、`?`、`require` 也一样；
+    /// `continue`、`break` 不多松；`together` 的分支调用的是外面取到的那根线。
+    #[test]
+    fn many_loops() {
+        const SRC: &str = r#"/// f
+interface F @1 {
+    fn name() -> String
+    fn load(at: I64) -> Result[I64, String]
+}
+/// s
+strand Main @1 {
+    need fs: F@1 many
+    /// f
+    give mine: F@1 many
+    fn name() -> String {
+        return "main"
+    }
+    fn load(at: I64) -> Result[I64, String] {
+        return ok(at)
+    }
+    weave {
+        provide mine = self
+    }
+    /// 名字。
+    tool names() -> List[String] {
+        var out: List[String] = []
+        for f in fs {
+            const n = f.name()
+            if n == "" {
+                continue
+            }
+            if n == "last" {
+                break
+            }
+            out.push(n)
+        }
+        return out
+    }
+    /// 第一个能读的。
+    tool first(at: I64) -> Result[I64, String] {
+        for f in fs {
+            for g in fs {
+                const both = together {
+                    a: f.name()
+                    b: g.name()
+                }
+                if both.a == both.b {
+                    return ok(f.load(at)?)
+                }
+            }
+        }
+        return err("none")
+    }
+    /// 都要能读。
+    tool all() -> Bool {
+        var good = true
+        trial {
+            for f in fs {
+                require f.load(1).is_ok()
+            }
+        } otherwise {
+            set good = false
+        }
+        return good
+    }
+}
+"#;
+        let path = x_sema::abs_path(&std::env::temp_dir().join("manyloops.x"));
+        let overlay = std::collections::HashMap::from([(path.clone(), SRC.to_string())]);
+        let prog = x_sema::load_program_overlay(&[path.to_str().expect("路径是 UTF-8")], overlay).expect("能读入");
+        assert!(prog.report.diags.is_empty(), "{:?}", prog.report.diags);
+
+        let l = crate::lower_with(&prog, crate::Options { xir: x_xir::Version::V0_2, ..Default::default() });
+        assert!(l.diags.is_empty() && l.invalid.is_empty(), "{:?} {:?}", l.diags, l.invalid);
+        let text: String = l.units.iter().map(x_xir::print).collect();
+        assert!(text.contains("need fs \"manyloops.F\" @1 many") && text.contains("give mine \"manyloops.F\" @1 many"), "{text}");
+        assert!(!text.contains("host.call "), "{text}");
+        let ops = |tool: &str| {
+            let f = text.split("\nfunc ").find(|f| f.starts_with(&format!("@manyloops.Main.{tool}.step("))).unwrap_or_else(|| panic!("{tool}: {text}"));
+            (f.matches("host.many fs").count(), f.matches("host.many_end").count())
+        };
+        // 一个循环：正常做完、`break` 都到同一个出口。
+        assert_eq!(ops("names"), (1, 1), "{text}");
+        // 两层循环各自的出口，加上 `return`、`?`、`together` 传出错误时各松两层。
+        assert_eq!(ops("first"), (2, 8), "{text}");
+        // `require` 失败时先松开，再去撤回。
+        assert_eq!(ops("all"), (1, 2), "{text}");
+
+        let old = crate::lower(&prog);
+        assert!(!old.diags.is_empty() && old.diags.iter().all(|(_, d)| d.code == crate::cx::UNSUPPORTED) && old.invalid.is_empty(), "{:?}", old.invalid);
+    }
+
     /// 按 xir 0.2 降级 spec/examples：生成的单元都通过校验、打印后再读入不变；会等待的代码确实编译成了状态机。
     #[test]
     fn spec_examples_v2() {

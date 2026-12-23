@@ -761,7 +761,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     }
                 }
                 let ExprKind::Name(k) = &base.kind else { return self.unsupported(e.pos, "依赖的成员要通过依赖键调用", ty) };
-                self.call_iface(k, &iface, &name, args, ty)
+                // 遍历 `many` 依赖的循环变量（types.md 9.6）：键是那个依赖的，调用哪一根由变量说明。
+                let many = self.cx.typed.many.get(&x_sema::typed::key(&**base)).cloned();
+                match many {
+                    Some(need) => self.call_iface(&need, Some(k), &iface, &name, args, ty),
+                    None => self.call_iface(k, None, &iface, &name, args, ty),
+                }
             }
             Some(Callee::Builtin(n)) => {
                 let ExprKind::Field { base, .. } = &callee.kind else { return self.dummy(ty) };

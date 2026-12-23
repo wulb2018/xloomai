@@ -120,7 +120,7 @@ impl Cx<'_, '_, '_> {
         }
         let tt = self.target_mut(&t)?;
         if !tt.gives.iter().any(|x| x.key == give_key) {
-            tt.gives.push(x_xir::Give { key: give_key.to_string(), iface, major: major as u32, pos: x_xir::Pos::default() });
+            tt.gives.push(x_xir::Give { key: give_key.to_string(), iface, major: major as u32, many: false, pos: x_xir::Pos::default() });
         }
         Some(t)
     }

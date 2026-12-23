@@ -404,10 +404,13 @@ impl Fl<'_, '_, '_, '_> {
         self.b.i32(code)
     }
 
-    /// 关掉从 `from` 层往里打开的 `hold`（离开 `hold` 块时配对，xir.md 13.7）。
-    pub fn close_holds(&mut self, from: usize) {
-        for _ in from..self.holds {
-            self.b.op0(Op::Host(Host::HoldEnd));
+    /// 从里到外关掉第 `from` 个以后打开的 `hold`、`many` 循环（提前离开时也要配对，xir.md 7.9、13.7）。
+    pub fn close(&mut self, from: usize) {
+        for i in (from..self.open.len()).rev() {
+            self.b.op0(Op::Host(match self.open[i] {
+                crate::body::Open::Hold => Host::HoldEnd,
+                crate::body::Open::Many => Host::ManyEnd,
+            }));
         }
     }
 }
