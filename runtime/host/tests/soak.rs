@@ -26,6 +26,13 @@ const SLOW: &str = "增删到一半被取消";
 const SWAPS: &str = "一边问一边换插件";
 /// 开到五百来个连接以后内存才稳定。
 const TALK: &str = "双方随时说话";
+/// 每次只留下几十字节时，跑十秒看不出来，所以多跑一会儿（需求单 107）。内存分配器偶尔一次多要几百 KB，
+/// 比前后两半会误报，所以分成小段，看是不是每一段都在涨。
+const RENEW: [&str; 2] = ["宿主换版本", "自己换版本"];
+const PARTS: usize = 16;
+/// 按多数小段涨的样子算，后一半最多多出这么多字节。
+const FEW: u64 = 128 << 10;
+const JUMP: u64 = 4 << 20;
 const GAP: Duration = Duration::from_millis(200);
 /// 后一半比前一半最多多出这么多。内存是字节。
 const SPARE: Usage = Usage {
@@ -358,6 +365,8 @@ struct Lab {
 
 const NAMES: [&str; 22] = [
     SLOW,
+    RENEW[0],
+    RENEW[1],
     "换文字",
     "放进列表再拿出来",
     "盖掉映射的同一个键",
@@ -369,8 +378,6 @@ const NAMES: [&str; 22] = [
     "几件事同时做",
     "等到时限",
     "织入再拆出",
-    "宿主换版本",
-    "自己换版本",
     "发网络请求",
     "读写文件",
     "运行小程序",
@@ -531,11 +538,14 @@ impl Lab {
     fn run(&self, name: &str, run: Duration) -> Report {
         let (mut h, mut round) = self.open(name);
         let start = Instant::now();
+        let strict = RENEW.contains(&name);
         let warm = match name {
             SLOW => WARM * 8,
             SWAPS | TALK => WARM * 5,
+            _ if strict => WARM * 5,
             _ => WARM,
         };
+        let run = if strict { run * 4 } else { run };
         let (mut samples, mut count, mut next) = (Vec::new(), 0, warm);
         while start.elapsed() < warm + run {
             let n = round(&mut h);
@@ -557,6 +567,7 @@ impl Lab {
             count,
             first: middle(a),
             second: middle(b),
+            steady: strict.then(|| steady(&samples)),
         }
     }
 }
@@ -565,13 +576,30 @@ struct Report {
     count: u64,
     first: Usage,
     second: Usage,
+    /// 见 [`steady`]，只有 [`RENEW`] 看它。
+    steady: Option<u64>,
 }
 
 impl Report {
     fn grows(&self) -> bool {
         let over = |f: fn(&Usage) -> u64| f(&self.second) > f(&self.first) + f(&SPARE);
-        over(|u| u.memory) || over(|u| u.handles) || over(|u| u.threads)
+        let memory = match self.steady {
+            // 隔一阵才涨一大截的，小段里看不出来。
+            Some(more) => more > FEW || self.second.memory > self.first.memory + JUMP,
+            None => over(|u| u.memory),
+        };
+        memory || over(|u| u.handles) || over(|u| u.threads)
     }
+}
+
+/// 多数小段都在涨时，照这样涨半程会多出多少内存。
+fn steady(samples: &[Usage]) -> u64 {
+    let size = (samples.len() / PARTS).max(1);
+    let parts: Vec<_> = samples.chunks(size).map(|c| middle(c).memory).collect();
+    let steps = parts.windows(2).map(|w| w[1].saturating_sub(w[0]));
+    let mut steps: Vec<_> = steps.collect();
+    steps.sort_unstable();
+    steps[steps.len() / 2] * (PARTS as u64 / 2)
 }
 
 /// 每一项各自的中位数。
@@ -662,6 +690,10 @@ fn long_run() {
                         a.threads,
                         b.threads
                     );
+                    let line = match r.steady {
+                        Some(n) => format!("{line}；内存稳定地多出 {} KB", n >> 10),
+                        None => line,
+                    };
                     println!("{} {line}", if r.grows() { "涨" } else { "好" });
                     if r.grows() {
                         bad.lock().unwrap().push(line);

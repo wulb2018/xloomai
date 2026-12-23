@@ -57,8 +57,7 @@ unsafe impl Send for Leased {}
 /// 换线和退回时跟着线走的记录。
 #[derive(Default, Clone)]
 pub(super) struct Lineage {
-    /// 用过的编号，按先后排列。
-    pub(super) former: Vec<StrandId>,
+    pub(super) former: Former,
     /// 启动时给的镜像的摘要。
     pub(super) start: Option<String>,
     pub(super) failure: Option<String>,
@@ -69,7 +68,52 @@ pub(super) struct Lineage {
 impl Lineage {
     /// 现在编号是 `now` 的线第一次织入时的编号。换多少次版本都不变。
     pub(super) fn root(&self, now: StrandId) -> StrandId {
-        self.former.first().copied().unwrap_or(now)
+        self.former.first().unwrap_or(now)
+    }
+}
+
+/// 用过的编号，按先后排列。每次换版本都多一个，而且要整份复制，所以隔得一样远的记成一段：
+/// 反复换同一根线、轮流换几根线时，不会越记越长；
+/// 没有规律地换几根线时还是会。
+#[derive(Default, Clone)]
+pub(super) struct Former(Vec<Run>);
+
+#[derive(Clone, Copy)]
+struct Run {
+    first: StrandId,
+    step: u64,
+    count: u64,
+}
+
+impl Former {
+    /// `id` 比以前的都大。
+    pub(super) fn push(&mut self, id: StrandId) {
+        if let Some(run) = self.0.last_mut() {
+            if run.count == 1 {
+                run.step = id - run.first;
+            }
+            if id == run.first + run.step * run.count {
+                run.count += 1;
+                return;
+            }
+        }
+        self.0.push(Run {
+            first: id,
+            step: 1,
+            count: 1,
+        })
+    }
+    pub(super) fn contains(&self, id: &StrandId) -> bool {
+        self.0.iter().any(|run| {
+            let past = id.checked_sub(run.first);
+            past.is_some_and(|n| n % run.step == 0 && n / run.step < run.count)
+        })
+    }
+    fn first(&self) -> Option<StrandId> {
+        self.0.first().map(|run| run.first)
+    }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
