@@ -38,11 +38,14 @@ impl Seat {
         all.insert(id, Entry { owner, open, line });
         Some(Self(id))
     }
-    /// 连接没有了，名额让出来，编号还认得。
-    pub(super) fn vacate(&self) {
-        if let Some(e) = ENTRIES.lock().unwrap().get_mut(&self.0) {
-            e.open = false
-        }
+    pub(super) fn id(&self) -> i64 {
+        self.0
+    }
+}
+/// 连接没有了，名额让出来，编号还认得。
+pub(super) fn vacate(id: i64) {
+    if let Some(e) = ENTRIES.lock().unwrap().get_mut(&id) {
+        e.open = false
     }
 }
 impl Drop for Seat {
@@ -53,6 +56,7 @@ impl Drop for Seat {
 
 pub(super) enum Kind {
     Live(live::Flow),
+    Socket(socket::Socket),
 }
 
 /// 一个连接。它的调用结束、`close` 以后，还在等它的 `next` 得到 `closed`。
@@ -74,9 +78,10 @@ impl Line {
     }
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        self.seat.vacate();
+        vacate(self.seat.id());
         match &self.kind {
             Kind::Live(flow) => flow.stop(),
+            Kind::Socket(socket) => socket.stop(),
         }
     }
     fn open(&self) -> bool {

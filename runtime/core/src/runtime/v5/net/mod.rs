@@ -1,4 +1,4 @@
-//! N1、N3。未绑定到普通提供方的 Http@1、Live@1 由宿主处理。镜像和宿主各自授权，取交集。
+//! N1、N3。未绑定到普通提供方的 Http@1、Live@1、Socket@1 由宿主处理。镜像和宿主各自授权，取交集。
 use super::*;
 use reqwest::{header, Method, Url};
 mod dial;
@@ -6,10 +6,11 @@ mod gateway;
 mod line;
 mod live;
 mod secret;
+mod socket;
 mod wire;
 pub(in crate::runtime) use gateway::Gateway;
 pub use gateway::Listening;
-use line::{Kind, Line, Owner, Seat};
+use line::{vacate, Kind, Line, Owner, Seat};
 pub(super) use line::{Lines, Receipt};
 pub(in crate::runtime) use secret::Policy;
 type Headers = Vec<(String, String)>;
@@ -123,8 +124,11 @@ impl Call<'_> {
             (HTTP, 0..=2) => self.http(member, args, ret).await,
             (x_xir::NET_LIVE, 0 | 1) => self.live_open(member == 0, args, ret).await,
             (x_xir::NET_LIVE, 2) => self.live_next(args, ret).await,
-            (x_xir::NET_LIVE, 3) => {
-                if let Some(line) = Line::find(Owner::of(&self.vm), wire::id(args)?) {
+            (x_xir::NET_SOCKET, 0) => self.socket_connect(args, ret).await,
+            (x_xir::NET_SOCKET, 1) => self.socket_next(args, ret).await,
+            (x_xir::NET_SOCKET, 2) => self.socket_send(args, ret).await,
+            (x_xir::NET_LIVE | x_xir::NET_SOCKET, 3) => {
+                if let Some(line) = self.line(wire::id(args)?) {
                     self.lines.close(&line)
                 }
                 Ok(0)
@@ -147,8 +151,7 @@ impl Call<'_> {
     async fn live_open(&mut self, follow: bool, args: usize, ret: usize) -> Result<u64, String> {
         let req = wire::request(1, args)?;
         let Some(seat) = Seat::take(Owner::of(&self.vm)) else {
-            wire::refuse(&self.temp, ret, Failure::Large)?;
-            return Ok(0);
+            return self.refuse(ret, Failure::Large);
         };
         let vm = self.vm.clone();
         let allow = granted(&vm);
@@ -162,38 +165,105 @@ impl Call<'_> {
                 let id = self.lines.add(seat, Kind::Live(flow));
                 wire::opened(&self.temp, ret, id, status, &headers)?
             }
-            Err(e) => wire::refuse(&self.temp, ret, e)?,
+            Err(e) => return self.refuse(ret, e),
         }
         Ok(0)
     }
     async fn live_next(&mut self, args: usize, ret: usize) -> Result<u64, String> {
-        let line = Line::find(Owner::of(&self.vm), wire::id(args)?);
-        let Some(line) = line else {
-            wire::refuse(&self.temp, ret, Failure::Closed)?;
-            return Ok(0);
+        let line = self.line(wire::id(args)?);
+        let Some((line, Kind::Live(flow))) = line.as_ref().map(|l| (l, &l.kind)) else {
+            return self.refuse(ret, Failure::Closed);
         };
-        let Kind::Live(flow) = &line.kind;
         let Some(got) = self.stop.until(on_io(flow.next())).await else {
             return Ok(1);
         };
         let Some((part, turn)) = got else {
-            self.vm.fault(BUSY.into());
-            return Err(BUSY.into());
+            return Err(self.busy());
         };
         if turn.over() {
-            line.seat.vacate()
+            vacate(line.seat.id())
         }
         match part {
-            Err(_) | Ok(None) if line.closed() => wire::refuse(&self.temp, ret, Failure::Closed)?,
-            Ok(part) => {
-                wire::part(&self.temp, ret, part.as_deref())?;
-                if let Some(part) = part {
-                    self.receipt = Some(Receipt::new(|| turn.put_back(part)))
-                }
+            Ok(Some(part)) => {
+                wire::part(&self.temp, ret, &part)?;
+                self.receipt = Some(Receipt::new(|| turn.put_back(part)));
+                Ok(0)
             }
-            Err(e) => wire::refuse(&self.temp, ret, e)?,
+            other => self.last(ret, line, other.err()),
+        }
+    }
+    async fn socket_connect(&mut self, args: usize, ret: usize) -> Result<u64, String> {
+        let req = wire::request(1, args)?;
+        let Some(seat) = Seat::take(Owner::of(&self.vm)) else {
+            return self.refuse(ret, Failure::Large);
+        };
+        let vm = self.vm.clone();
+        let allow = granted(&vm);
+        let id = seat.id();
+        let call = on_io(socket::connect(req, &allow, move || vacate(id)));
+        let Some(res) = self.stop.until(call).await else {
+            return Ok(1);
+        };
+        self.report_key(&res);
+        match res {
+            Ok(socket) => wire::plain(ret, self.lines.add(seat, Kind::Socket(socket)))?,
+            Err(e) => return self.refuse(ret, e),
         }
         Ok(0)
+    }
+    async fn socket_next(&mut self, args: usize, ret: usize) -> Result<u64, String> {
+        let line = self.line(wire::id(args)?);
+        let Some((line, Kind::Socket(socket))) = line.as_ref().map(|l| (l, &l.kind)) else {
+            return self.refuse(ret, Failure::Closed);
+        };
+        let Some(got) = self.stop.until(socket.next()).await else {
+            return Ok(1);
+        };
+        let Some((message, turn)) = got else {
+            return Err(self.busy());
+        };
+        match message {
+            Ok(Some(message)) => {
+                wire::message(&self.temp, ret, &message)?;
+                self.receipt = Some(Receipt::new(|| turn.put_back(message)));
+                Ok(0)
+            }
+            other => self.last(ret, line, other.err()),
+        }
+    }
+    async fn socket_send(&mut self, args: usize, ret: usize) -> Result<u64, String> {
+        let (id, message) = wire::outgoing(args)?;
+        let line = self.line(id);
+        let Some(Kind::Socket(socket)) = line.as_ref().map(|l| &l.kind) else {
+            return self.refuse(ret, Failure::Closed);
+        };
+        match self.stop.until(socket.send(message)).await {
+            None => return Ok(1),
+            Some(Err(e)) => return self.refuse(ret, e),
+            Some(Ok(())) => wire::plain(ret, 0)?,
+        }
+        Ok(0)
+    }
+    fn line(&self, id: i64) -> Option<Arc<Line>> {
+        Line::find(Owner::of(&self.vm), id)
+    }
+    fn refuse(&self, ret: usize, e: Failure) -> Result<u64, String> {
+        wire::refuse(&self.temp, ret, e)?;
+        Ok(0)
+    }
+    /// `next` 没有等到内容：出错了，或者收完了。等的时候被关掉的算 `closed`。
+    fn last(&self, ret: usize, line: &Line, e: Option<Failure>) -> Result<u64, String> {
+        match e {
+            _ if line.closed() => self.refuse(ret, Failure::Closed),
+            Some(e) => self.refuse(ret, e),
+            None => wire::plain(ret, 0).map(|()| 0),
+        }
+    }
+    /// 第二个 `next`，断线。
+    fn busy(&self) -> String {
+        let why = "同一个连接上已经有一个 next 在等，不能再等一个";
+        self.vm.fault(why.into());
+        why.into()
     }
     /// 不能用 key 的原因告诉宿主。
     fn report_key<T>(&self, res: &Result<T, Failure>) {
@@ -209,8 +279,6 @@ impl Call<'_> {
         }
     }
 }
-
-const BUSY: &str = "同一个连接上已经有一个 next 在等，不能再等一个";
 
 fn granted(vm: &Vm) -> Allowed<'_> {
     let st = vm.st();

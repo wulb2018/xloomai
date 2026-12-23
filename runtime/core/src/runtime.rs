@@ -407,9 +407,9 @@ impl Inner {
             .iter()
             .any(|(other, s)| *other != id && gives(s))
     }
-    /// 由宿主自己的网络客户端提供。`net.Socket` 还没有做。
+    /// 由宿主自己的网络客户端提供。
     fn serves_net(&self, id: StrandId, need: &Need) -> bool {
-        matches!(need.iface.name.as_str(), x_xir::NET_HTTP | x_xir::NET_LIVE)
+        x_xir::is_net_client(&need.iface.name)
             && !self.clock.is_virtual()
             && self.strands[&id].waits()
             && self.vacant(id, need)
