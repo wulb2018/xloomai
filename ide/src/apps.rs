@@ -425,15 +425,27 @@ impl App {
         run("x", c, Duration::from_secs(limit)).await
     }
 
-    /// 检查。`Ok` 里是警告，`Err` 里是要改的错误。
-    pub async fn check(&self) -> Result<String, String> {
-        let done = self.x(&["check", ".", "--json"], 60).await?;
+    /// 检查刚写的代码。能机械改的（`let`、`+=`、行尾的分号之类）由 `x check --fix` 直接改好，大模型不用再来一趟。
+    /// 返回给大模型看的话。
+    pub async fn check(&self) -> String {
+        let done = match self.x(&["check", ".", "--fix", "--json"], 60).await {
+            Ok(done) => done,
+            Err(why) => return format!("检查没有做成：{why}"),
+        };
         let found = problems(&done.out);
-        if done.ok {
-            Ok(found)
-        } else {
-            Err(or_tail(found, &done))
+        let mut text = match (done.ok, found.is_empty()) {
+            (true, true) => "检查通过，没有错误。".to_string(),
+            (true, false) => format!("检查通过，有警告：\n{found}"),
+            (false, _) => format!("检查没有通过：\n{}", or_tail(found, &done)),
+        };
+        let fixed: Vec<String> = lines(&done.out)
+            .filter(|v| v["fixed"].is_string())
+            .map(|v| format!("{}:{} {}", v["file"].as_str().unwrap_or(""), v["line"], v["text"].as_str().unwrap_or("")))
+            .collect();
+        if !fixed.is_empty() {
+            text.push_str(&format!("\n这些不合 X 的写法，已经直接改进文件，现在是这样，不用再改：\n{}", fixed.join("\n")));
         }
+        text
     }
 
     pub async fn test(&self) -> Result<String, String> {

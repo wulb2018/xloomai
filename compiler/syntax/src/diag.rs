@@ -41,6 +41,11 @@ impl Diag {
         Diag { code, line, col, message: message.into(), hint: None, fix: None }
     }
 
+    /// 改法是猜的：换成一个长得像的名字。`x check --fix` 不套用这样的。
+    pub fn is_guess(&self) -> bool {
+        self.hint.as_ref().is_some_and(|h| h.starts_with("是不是想写"))
+    }
+
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self

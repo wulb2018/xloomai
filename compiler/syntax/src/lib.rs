@@ -5,6 +5,7 @@
 pub mod ast;
 pub mod diag;
 mod expr;
+pub mod habits;
 pub mod layout;
 pub mod lexer;
 pub mod parser;

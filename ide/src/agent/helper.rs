@@ -75,11 +75,7 @@ pub(super) async fn run(service: &Service, hands: Hands, task: &HelperTask) -> R
                     input.push(Input::Result { id: call.id.clone(), text, failed });
                 }
                 if let (true, Some(app)) = (wrote, &hands.app) {
-                    let found = match app.check().await {
-                        Ok(found) if found.is_empty() => "检查通过，没有错误。".into(),
-                        Ok(found) => format!("检查通过，有警告：\n{found}"),
-                        Err(why) => format!("检查没有通过：\n{why}"),
-                    };
+                    let found = app.check().await;
                     if let Some(Input::Result { text, .. }) = input.last_mut() {
                         text.push_str(&format!("\n{}", cut(found)));
                     }
