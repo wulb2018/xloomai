@@ -3,7 +3,7 @@
 被测对象：`xhost`、`xhost --control` 提供的 `net.Live@1`。
 依据：[`spec/net.md`](../../spec/net.md) 第 3、5、7 节。
 
-分工：**全部归测试员 A**，Windows 和 Linux 都要测。`net.Socket` 还没有做，做完另写。
+分工：**全部归测试员 A**，Windows 和 Linux 都要测。`net.Socket` 见 [N3-socket-codex.md](N3-socket-codex.md)。
 
 用自己写的本机服务器测，不联网。服务器要能一块一块地给、停下来不给、突然断开，还要记下对方什么时候关了连接。
 请求不要发得太快：每个连接关掉以后，端口要留一两分钟，每秒不超过一百个。

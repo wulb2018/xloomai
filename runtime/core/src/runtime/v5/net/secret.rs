@@ -156,7 +156,7 @@ pub(super) fn mask(res: &mut Result<Response, Failure>, secrets: &[Secret]) {
     }
 }
 
-fn hide_bytes(body: &mut [u8], key: &[u8]) {
+pub(super) fn hide_bytes(body: &mut [u8], key: &[u8]) {
     let mut at = 0;
     while let Some(i) = body[at..].iter().position(|b| *b == key[0]) {
         at += i;

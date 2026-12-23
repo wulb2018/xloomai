@@ -19,6 +19,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util"] }
 tokio-native-tls = "0.3"
 url = "2"
+base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

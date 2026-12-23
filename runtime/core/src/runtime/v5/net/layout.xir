@@ -8,6 +8,11 @@ type "std.net.Header" record size 32 align 8 {
 
 type "std.net.LiveId" distinct "I64"
 
+type "std.net.Message" choice size 24 align 8 {
+    text(body: "String" @8)
+    bytes(body: "Bytes" @8)
+}
+
 type "std.net.Method" choice size 4 align 4 {
     get
     head
@@ -49,6 +54,8 @@ type "std.net.Response" record size 32 align 8 {
     body: "Bytes" @16
 }
 
+type "std.net.SocketId" distinct "I64"
+
 iface "std.net.Http" @1 {
     fn get(url: "String") -> "Result[std.net.Response, std.net.NetErr]"
     fn read(req: "std.net.Request") -> "Result[std.net.Response, std.net.NetErr]"
@@ -60,6 +67,13 @@ iface "std.net.Live" @1 {
     fn open_send(req: "std.net.Request") -> "Result[std.net.Opened, std.net.NetErr]" uses fire
     fn next(id: "std.net.LiveId") -> "Result[Option[Bytes], std.net.NetErr]"
     fn close(id: "std.net.LiveId") -> "Unit"
+}
+
+iface "std.net.Socket" @1 {
+    fn connect(req: "std.net.Request") -> "Result[std.net.SocketId, std.net.NetErr]" uses fire
+    fn next(id: "std.net.SocketId") -> "Result[Option[std.net.Message], std.net.NetErr]"
+    fn send(id: "std.net.SocketId", message: "std.net.Message") -> "Result[Unit, std.net.NetErr]" uses fire
+    fn close(id: "std.net.SocketId") -> "Unit"
 }
 
 iface "std.net.Handler" @1 {
