@@ -17,6 +17,7 @@ mod scopes;
 mod swap;
 pub(crate) mod v5;
 mod versions;
+mod walks;
 
 use crate::desk::{CommitError, Desk, Permit, Preview};
 use crate::guard::{self, Fault};
@@ -229,6 +230,8 @@ struct Strand {
     bindings: BTreeMap<usize, Vec<StrandId>>,
     running: Option<scopes::Running>,
     quiet: BTreeMap<u64, x_execution::Deferred>,
+    /// 要换掉自己，正在等遍历它的线做完。
+    leaving: Option<walks::Departing>,
     name: String,
     lib: Option<Image>,
     desc: *const StrandDesc,
@@ -274,11 +277,14 @@ struct Inner {
     reweave_from: Vec<PathBuf>,
     manage: manage::Manager,
     versions: Option<versions::Versions>,
+    walks: walks::Walks,
+    /// 接口对不上、已经说过一次的，见 [`Inner::walk`]。
+    mismatched: HashSet<(StrandId, StrandId)>,
     store: Option<Arc<v5::keep::Store>>,
     /// 换线过程中已经拆下旧版本、还没装上新版本的线。
     replacing: Vec<Moving>,
     /// 已换下、但宿主还拿着调用结果的旧镜像。
-    leased: Vec<(StrandId, Prepared)>,
+    leased: Vec<swap::Leased>,
     clock: x_execution::scheduler::Clock,
     strands: BTreeMap<StrandId, Strand>,
     next_id: StrandId,
@@ -392,7 +398,13 @@ impl Inner {
 
     /// 事务已有结果，关闭换下来的镜像，返回新成员。
     fn close_old(&mut self, txn: Txn) -> Vec<StrandId> {
-        self.leased.extend(txn.fallbacks);
+        let old = txn.fallbacks.into_iter();
+        self.leased.extend(old.map(|(id, old)| swap::Leased {
+            id,
+            name: old.header.name,
+            lib: old.lib,
+            lease: old.lineage.lease,
+        }));
         self.close_released(false);
         txn.members
     }
@@ -518,6 +530,10 @@ impl Inner {
             if matches!(f.state, State::Active | State::Loading)
                 && self.target(*id).as_ref() != f.committed.as_ref()
             {
+                // 还在别人的名单里，先看别的。
+                if self.walked(*id) {
+                    continue;
+                }
                 return Some(if f.state == State::Active {
                     Step::Leave(*id)
                 } else {
@@ -848,6 +864,8 @@ impl Runtime {
                 reweave_from: Vec::new(),
                 manage: Default::default(),
                 versions: None,
+                walks: Default::default(),
+                mismatched: HashSet::new(),
                 store: None,
                 replacing: Vec::new(),
                 leased: Vec::new(),
@@ -961,6 +979,7 @@ impl Runtime {
                 bindings: BTreeMap::new(),
                 running: None,
                 quiet: BTreeMap::new(),
+                leaving: None,
                 memory: Arc::default(),
                 name: name.clone(),
                 lib,
@@ -986,7 +1005,9 @@ impl Runtime {
     }
 
     /// 退役（O-Retire），随后推进到静止态；退役线拆出后被移除，镜像解除映射。
+    /// 正被别的线遍历时（types.md 9.6），等那次遍历做完。
     pub fn unweave(&self, id: StrandId) {
+        let _leaving = self.await_walks(|st| st.taken_with(id));
         let _orch = self.orch.lock();
         {
             let mut st = self.st();
@@ -1037,6 +1058,15 @@ impl Runtime {
     /// 返回新线的编号（按 `Insert` / `Replace` 出现的顺序）。新成员有异步激活尚未完成时也返回 `Ok`，
     /// 提交或回滚随后在 `settle` 中发生（见 [`Event::Committed`] / [`Event::RolledBack`]）。
     pub fn transaction(&self, changes: &[Change]) -> Result<Vec<StrandId>, String> {
+        let _leaving = self.await_walks(|_| {
+            let old = |c: &Change| match c {
+                Change::Replace(id, _) | Change::ReplaceWith(id, _, _) | Change::Retire(id) => {
+                    Some(*id)
+                }
+                _ => None,
+            };
+            changes.iter().filter_map(old).collect()
+        });
         // 先让已进入的 HTTP 请求在旧版上完成，再替换端口后面的实例。
         let _route = self.gateway.drain();
         let _orch = self.orch.lock();
@@ -1090,9 +1120,18 @@ impl Runtime {
             false => e,
         };
         let mut fallbacks = BTreeMap::new();
+        let _leaving;
         {
             let mut inner = self.st();
             inner.admit_set(&nodes, &removed).map_err(unaffected)?;
+            // 调用方已经等过。刚好又开始的，这次就不动。
+            let leaving = inner.depart(removed.iter().copied(), vec![]);
+            if !leaving.clear(&self.wakeups.clone().into()) {
+                return Err(unaffected(
+                    "要停下的线正在被别的线遍历，过一会儿再试".into(),
+                ));
+            }
+            _leaving = leaving;
             for item in &staged {
                 if let (Some(old), Some(new)) = (item.old, &item.new) {
                     v5::keep::check(&inner.strands[&old], &new.plan).map_err(unaffected)?;
@@ -1479,11 +1518,13 @@ impl Runtime {
                     let f = inner.strands.remove(&id).unwrap();
                     // 被事务接管的旧镜像直到提交或回滚才知道能否解除映射。
                     if let Some(lib) = f.lib {
-                        inner.events.push(Event::Removed {
+                        inner.leased.push(swap::Leased {
                             id,
                             name: f.name,
-                            unmapped: Some(lib.close()),
+                            lib,
+                            lease: f.lineage.lease,
                         });
+                        inner.close_released(false);
                     } else if f.plan.native.as_ref().is_some_and(|m| m.proxy.is_some()) {
                         inner.events.push(Event::Removed {
                             id,
@@ -2001,7 +2042,14 @@ impl Runtime {
             .gives
             .iter()
             .map(|g| format!("give {}: {}", g.key, g.iface));
-        needs.chain(gives).collect()
+        let many = f.plan.native.as_ref().map(|m| &m.many);
+        let many = many.into_iter().flat_map(|m| {
+            let needs = m.needs.iter();
+            let needs = needs.map(|n| format!("need {}: {} many", n.key, n.iface));
+            let gives = m.gives.iter();
+            needs.chain(gives.map(|g| format!("give {}: {} many", g.key, g.iface)))
+        });
+        needs.chain(gives).chain(many).collect()
     }
 
     pub fn strand_count(&self) -> usize {

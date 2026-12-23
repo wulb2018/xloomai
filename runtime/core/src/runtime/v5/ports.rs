@@ -15,8 +15,18 @@ impl Call<'_> {
     pub(super) fn provide(&mut self, index: usize, ptr: usize) -> Result<(), String> {
         let mut st = self.vm.st();
         let f = st.strands.get_mut(&self.vm.id).unwrap();
-        let give = f.gives.get(index).ok_or("提供端口序号无效")?;
-        if f.state != State::Loading || f.table.contains_key(&give.key) {
+        // 写了 `many` 的在另一张表里，序号要分开数。
+        let order = &self.vm.spec.many.order;
+        let many = order.get(index).copied().unwrap_or(false);
+        let same = order.iter().take(index).filter(|m| **m == many).count();
+        let give = match (many, order.is_empty()) {
+            (true, _) => self.vm.spec.many.gives.get(same),
+            (_, true) => f.gives.get(index),
+            _ => f.gives.get(same),
+        };
+        let give = give.ok_or("提供端口序号无效")?;
+        let given = &f.native.as_ref().unwrap().ports;
+        if f.state != State::Loading || given.contains_key(&give.key) {
             return Err("非织入期或重复提供".into());
         }
         let words = guard::copy_in(ptr, give.iface.fields.len() * 8).ok_or("接口表无法读取")?;
@@ -40,22 +50,33 @@ impl Call<'_> {
             .unwrap()
             .ports
             .insert(key.clone(), entries);
+        // 普通的依赖从 `table` 里找提供方，不该找到它。
+        if many {
+            return Ok(());
+        }
         f.table.insert(key.clone(), ptr as *const c_void);
         f.acc.push(Inverse::Withdraw(key));
         Ok(())
     }
 
-    fn target(&self, port: usize, member: usize, act: bool) -> Result<Option<Target>, String> {
+    /// `who` 是名单里的一根（xir.md 7.9），没有时由普通的依赖决定。
+    fn target(
+        &self,
+        port: usize,
+        member: usize,
+        act: bool,
+        who: Option<StrandId>,
+    ) -> Result<Option<Target>, String> {
         let key = self.vm.spec.needs.get(port).ok_or("依赖序号无效")?;
         let (id, caller, queue, this, entry, back, watch) = {
             let st = self.vm.st();
             let f = &st.strands[&self.vm.id];
-            let iface = &f
-                .needs
-                .iter()
-                .find(|n| n.key == *key)
-                .ok_or("非接口依赖")?
-                .iface;
+            let need = match who {
+                Some(_) => self.vm.spec.many(port),
+                None => f.needs.iter().find(|n| n.key == *key),
+            };
+            let need = need.ok_or("非接口依赖")?;
+            let iface = &need.iface;
             let (slot, field) = iface
                 .fields
                 .iter()
@@ -74,7 +95,7 @@ impl Call<'_> {
             {
                 return Err("未声明的 act 或错误的调用种类".into());
             }
-            let bound = Self::bound(f, key);
+            let bound = who.or_else(|| Self::bound(f, key));
             let Some(id) = bound else { return Ok(None) };
             // 由宿主提供的接口没有对应的线，只能经过 cross_wait 调用。
             let Some(provider) = st.strands.get(&id) else {
@@ -89,7 +110,16 @@ impl Call<'_> {
             {
                 return Ok(None);
             }
-            let Some(table) = provider.native.as_ref().and_then(|v| v.ports.get(key)) else {
+            // 两边写了 `many` 时按接口配对，键名可以不同。
+            let give = match (who, &provider.plan.native) {
+                (Some(_), Some(m)) => m.gives_many(need).map(|g| &g.key),
+                _ => Some(key),
+            };
+            let ports = provider.native.as_ref().map(|v| &v.ports);
+            if who.is_some() {
+                self.loans.hold(&st, id)
+            }
+            let Some(table) = ports.zip(give).and_then(|(p, key)| p.get(key)) else {
                 return Ok(None);
             };
             let back = if act {
@@ -154,7 +184,7 @@ impl Call<'_> {
                 .clone()
                 .block_on(self.remote_call(remote, member, args, ret));
         }
-        let Some(target) = self.target(port, member, act)? else {
+        let Some(target) = self.target(port, member, act, None)? else {
             return Ok(1);
         };
         if !self.undo
@@ -170,6 +200,11 @@ impl Call<'_> {
                 .clone()
                 .block_on(self.cross_wait(port, member, args, ret, act));
         }
+        self.enter(target, args, ret, act)
+    }
+
+    /// 不排队等待，直接占着这个线程做完。
+    fn enter(&mut self, target: Target, args: usize, ret: usize, act: bool) -> Result<u64, String> {
         let Target {
             ref caller,
             id,
@@ -225,13 +260,41 @@ impl Call<'_> {
             }
             return self.remote_call(remote, member, args, ret).await;
         }
-        let Some(target) = self.target(port, member, act)? else {
+        let Some(target) = self.target(port, member, act, None)? else {
             return Ok(1);
         };
+        self.visit(target, args, ret, act).await
+    }
+
+    /// `host.many_call`：调用名单里的一根。
+    pub(super) async fn many_call(
+        &mut self,
+        port: usize,
+        member: usize,
+        who: StrandId,
+        args: usize,
+        ret: usize,
+    ) -> Result<u64, String> {
+        if !self.stop.covers(self.vm.id, port, who) {
+            return Err("要调用的线不在正在进行的遍历里".into());
+        }
+        match self.target(port, member, false, Some(who))? {
+            Some(target) => self.visit(target, args, ret, false).await,
+            None => Ok(1),
+        }
+    }
+
+    async fn visit(
+        &mut self,
+        target: Target,
+        args: usize,
+        ret: usize,
+        act: bool,
+    ) -> Result<u64, String> {
         let queue = target.queue.clone();
         let Ok(active) = queue.activate() else {
             if self.undo {
-                return self.cross(port, member, args, ret, act);
+                return self.enter(target, args, ret, act);
             }
             return Ok(1);
         };

@@ -196,15 +196,18 @@ impl Inner {
         roots
     }
 
-    /// 拆出这根线，和它装的、它们又装的。
-    pub(super) fn retire_all(&mut self, id: StrandId) {
+    /// 拆出这根线时一起拆出的：它自己，它装的、它们又装的。
+    pub(super) fn taken_with(&self, id: StrandId) -> Vec<StrandId> {
         let Some(f) = self.strands.get(&id) else {
-            return;
+            return vec![];
         };
-        for root in self.brood(vec![f.lineage.root(id)]) {
-            if let Some(id) = self.at(root) {
-                self.retire(id)
-            }
+        let brood = self.brood(vec![f.lineage.root(id)]);
+        brood.into_iter().filter_map(|root| self.at(root)).collect()
+    }
+
+    pub(super) fn retire_all(&mut self, id: StrandId) {
+        for id in self.taken_with(id) {
+            self.retire(id)
         }
     }
 

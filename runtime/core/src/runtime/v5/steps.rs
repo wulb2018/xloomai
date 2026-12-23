@@ -21,6 +21,8 @@ struct Signal {
     queue: Mutex<Weak<CallQueue>>,
     /// 执行这段代码的线。
     strand: Option<StrandId>,
+    /// 这段代码正在进行的遍历。
+    walks: Mutex<Vec<walks::Entry>>,
 }
 #[derive(Clone, Default)]
 pub(super) struct Stop(Arc<Signal>);
@@ -54,6 +56,33 @@ impl Stop {
         let mut found: Vec<_> = self.0.strand.into_iter().collect();
         found.extend(self.0.parent.iter().flat_map(Stop::callers));
         found
+    }
+    pub(super) fn walk(&self, entry: walks::Entry) {
+        self.0.walks.lock().unwrap().push(entry)
+    }
+    pub(super) fn walked(&self) {
+        self.0.walks.lock().unwrap().pop();
+    }
+    /// 这次调用和一路上各层调用正在进行的遍历。
+    pub(super) fn walks(&self) -> Vec<u64> {
+        let mut found: Vec<_> = {
+            let walks = self.0.walks.lock().unwrap();
+            walks.iter().map(|w| w.serial).collect()
+        };
+        found.extend(self.0.parent.iter().flat_map(Stop::walks));
+        found
+    }
+    /// `who` 在线 `me` 对依赖 `port` 的某次遍历里。`pay` 和 `together` 的分支里可以用外面的。
+    pub(super) fn covers(&self, me: StrandId, port: usize, who: StrandId) -> bool {
+        self.0.strand.is_none_or(|s| s == me)
+            && (self
+                .0
+                .walks
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|w| w.covers(port, who))
+                || (self.0.parent.as_ref()).is_some_and(|p| p.covers(me, port, who)))
     }
     /// 线自己的织入体和条件块。
     fn of(strand: StrandId) -> Self {
@@ -189,7 +218,7 @@ impl Call<'_> {
             "call.wait" | "act.wait" | "pay.wait" | "replace.wait" | "plug.wait" | "weave.wait" => {
                 4
             }
-            "together.wait" | "field_wait.wait" => 5,
+            "together.wait" | "field_wait.wait" | "many_call.wait" => 5,
             _ => return Err("未知等待操作".into()),
         };
         let cell = args[index] as usize;
@@ -364,6 +393,13 @@ impl Call<'_> {
                                 chain.resume().await?;
                                 result?
                             }
+                            "many_call.wait" => {
+                                let run = self
+                                    .many_call(x as usize, y as usize, z, w as usize, s as usize);
+                                let result = chain.wait(retain, run).await;
+                                chain.resume().await?;
+                                result?
+                            }
                             "pay.wait" => {
                                 self.pay_wait(
                                     x as i64, y as i64, z as usize, w as usize, retain, chain,
@@ -430,6 +466,7 @@ impl Call<'_> {
         });
         sub.inherited = retain;
         sub.lines = self.lines.clone();
+        sub.loans = self.loans.clone();
         sub.limits.push(limit.clone());
         if limit.over() {
             return Ok(1);
@@ -508,6 +545,7 @@ impl Call<'_> {
             let first = error.clone();
             let index = next.clone();
             let lines = self.lines.clone();
+            let loans = self.loans.clone();
             let received = received.clone();
             jobs.push(self.vm.clock.spawn(async move {
                 while !stop.stopped() {
@@ -527,6 +565,7 @@ impl Call<'_> {
                     sub.snapshot = snapshot;
                     sub.limits = limits.clone();
                     sub.lines = lines.clone();
+                    sub.loans = loans.clone();
                     sub.stop = stop.child(None);
                     let result = sub
                         .drive(pc, Args::Branch(env, i as u64), &mut Chain::default())

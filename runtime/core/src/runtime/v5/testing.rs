@@ -339,10 +339,9 @@ impl Program {
             }
         }
         for g in &t.gives {
-            let given = p
-                .header
-                .gives
-                .iter()
+            let many = p.plan.native.iter().flat_map(|m| &m.many.gives);
+            let given = (p.header.gives.iter())
+                .chain(many)
                 .find(|a| a.key == g.key)
                 .ok_or("目标未提供声明的键")?;
             let iface = self.unit.iface(&g.iface).ok_or("测试接口未声明")?;
@@ -358,10 +357,13 @@ impl Program {
             }
         }
         if !key.is_empty() {
-            let [give] = p.header.gives.as_mut_slice() else {
-                return Err(format!("{name} 不是恰好提供一个接口，不能换名字"));
-            };
-            give.key = key
+            let many = p.plan.native.as_ref().map_or(0, |m| m.many.gives.len());
+            match (p.header.gives.as_mut_slice(), many) {
+                ([give], 0) => give.key = key,
+                // 写了 `many` 的不按名字配对，叫什么都一样。
+                ([], 1) => {}
+                _ => return Err(format!("{name} 不是恰好提供一个接口，不能换名字")),
+            }
         }
         let watch = p.plan.native.as_ref().and_then(|m| m.watch.clone());
         if let Some(watch) = watch {
@@ -506,9 +508,11 @@ impl Program {
                     .count();
             let st = rt.st();
             let line = &st.strands[&id];
+            let mut many = line.plan.native.iter().flat_map(|m| &m.many.gives);
+            let many = many.any(|g| g.key == give.key);
             // 只有一个时可能换过名字。
             let key = match line.gives.as_slice() {
-                [only] => &only.key,
+                [only] if !many => &only.key,
                 _ => &give.key,
             };
             let table = line
