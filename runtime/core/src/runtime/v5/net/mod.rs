@@ -9,6 +9,11 @@ pub use gateway::Listening;
 pub(in crate::runtime) use secret::Policy;
 type Headers = Vec<(String, String)>;
 const HTTP: &str = "std.net.Http";
+/// 由宿主提供、要网络范围的接口：`need` 了其中一个 @1 的线才能有 key 行，测试里要先织入假的提供方。
+/// Live、Socket 的提供方还没有做，真宿主织入时报缺少提供方。x_xir::is_net_client 合进来以后换成它。
+pub(super) fn client(iface: &str) -> bool {
+    matches!(iface, HTTP | "std.net.Live" | "std.net.Socket")
+}
 const LIMIT: usize = 16 << 20;
 const METHODS: [Method; 6] = [
     Method::GET,
