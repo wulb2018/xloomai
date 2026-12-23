@@ -877,7 +877,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 
 **`hold`**：写成 `host.hold` / `host.hold_end`。从块里用 `return`、`?`、`break`、`continue` 离开，或者 `require` 不满足跳到 `trial` 的失败处时，先关掉这些出口越过的 `hold`。
 
-**`trial`**：进入时把块里可能改到的字段（直接改的，经由线的函数改的）在 `host.owner_call` 名下各复制一份。`require` 不满足或 `?` 遇到错误时先 `host.trial_undo`，再把字段放回去，放掉换下来的内容；嵌套时从里到外逐层做。用 `return`、`break`、`continue` 离开时，从里到外逐层 `host.trial_ok`。
+**`trial`**：进入时把块里可能改到的字段（直接改的，经由线的函数改的；撤销的代码里改的不算）在 `host.owner_call` 名下各复制一份。`require` 不满足或 `?` 遇到错误时先 `host.trial_undo`，再把字段放回去，放掉换下来的内容；嵌套时从里到外逐层做。用 `return`、`break`、`continue` 离开时，从里到外逐层 `host.trial_ok`。
 
 **`stateless`**：线没有字段、也没有隐藏位置（12.4）时写上。
 

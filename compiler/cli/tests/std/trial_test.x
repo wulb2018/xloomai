@@ -12,6 +12,7 @@ strand Box @1 {
     var item: Item = Item { name: "原来", tags: ["一"] }
     var stock: Map[String, I64] = Map.new()
     var log_lines: List[String] = []
+    var undone: I64 = 0
     keep untouched: I64 = 7
 
     /// 直接改一个数。
@@ -61,18 +62,20 @@ strand Box @1 {
         }
         backward {
             log_lines.pop()
+            set undone = undone + 1
             set n = n + 1000
         }
     }
 
-    /// 撤回 `do` 的时候又改了字段。
+    /// 撤回 `do` 的时候又改了 `n`，另外记了一笔。
     tool with_do() -> String {
         trial {
+            set n = 3
             do mark("a")
             do mark("b")
             require log_lines.len() > 5
         } otherwise {
-            return "\{n} \{log_lines}"
+            return "\{n} \{log_lines} \{undone}"
         }
         return "?"
     }
@@ -128,9 +131,9 @@ test "列表、记录、映射和隔着函数改的" {
     expect b.show() != before
 }
 
-test "撤销时改的也放回去" {
+test "往前做时改过的放回去，只在撤销时改的留着" {
     const b = weave Box
-    expect b.with_do() == "0 []"
+    expect b.with_do() == "0 [] 2"
 }
 
 test "嵌套和等待" {

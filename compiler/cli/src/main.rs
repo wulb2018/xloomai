@@ -65,10 +65,27 @@ const USAGE: &str = "用法：
 const STACK: usize = 256 << 20;
 
 fn main() -> ExitCode {
+    quit_when_unread();
     match std::thread::Builder::new().stack_size(STACK).spawn(command).map(|t| t.join()) {
         Ok(Ok(code)) => code,
         _ => ExitCode::from(101),
     }
+}
+
+/// `x build … | head -1`：对方读够了就关掉管道。`println!` 这时会 panic，改成安静地退出；写不进去是别的原因
+/// （例如磁盘满了）就说明原因。
+fn quit_when_unread() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.payload().downcast_ref::<String>().map(String::as_str).unwrap_or_default();
+        let Some(why) = text.strip_prefix("failed printing to ") else { return usual(info) };
+        // Linux 是 32；Windows 是 232（管道正在关闭）或 109（管道已经结束）。
+        let closed = ["(os error 32)", "(os error 232)", "(os error 109)"].iter().any(|e| why.contains(e));
+        if !closed {
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("写不出结果：{why}\n"));
+        }
+        std::process::exit(1);
+    }));
 }
 
 fn command() -> ExitCode {

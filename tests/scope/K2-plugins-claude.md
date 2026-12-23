@@ -31,3 +31,4 @@
 | `tests/tester_a/cases/i2_replace/ro02-mix-errors.x` | 去掉 `c`、`d` 两段和第 17、20 行的期望：它们现在是对的写法 |
 | `tests/tester_a/cases/m3/l14-membrane-tool/002-reweave-unsupported.x` | 函数加上 `uses reweave`，结果用 `const` 接住。现在能降级，`xir 0.1` 里仍报 X1101 |
 | `tests/tester_a/tests/i2_reweave_a.rs` 的 RW4 | `retire dep`（依赖的键）现在在检查时报 X0320；`retire ghost` 仍报 X0170 |
+| `tests/tester_a/tests/m3_lower_a.rs` 的 `l15_cli_lower…` 第 3 段 | `has_reweave.x` 里 `go()` 加上 `uses reweave`，写成 `const r = reweave { insert "a.xs" }` 再 `log("\{r}")`：现在它能降级，要测 X1101 得换一种不支持的写法 |

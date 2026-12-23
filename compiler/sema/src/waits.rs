@@ -28,11 +28,12 @@ struct Facts {
     writes: bool,
     replaces: bool,
     callees: Vec<FnKey>,
-    /// 直接改了线的哪些字段。
+    /// 往前执行时直接改了线的哪些字段、调用了哪些函数：撤销的代码（`backward`、`undo`、补偿）里的不算。
     fields: BTreeSet<String>,
+    ahead: Vec<FnKey>,
 }
 
-/// 一个 `trial` 块：直接改了哪些字段，调用了哪些函数（lambda、`undo` 里的也算）。
+/// 一个 `trial` 块：直接改了哪些字段，调用了哪些函数（lambda 里的也算，撤销的代码里的不算）。
 struct TrialSite {
     block: Key,
     fields: BTreeSet<String>,
@@ -75,6 +76,8 @@ struct Scan<'a> {
     /// 看过的 `trial` 块；`open` 是正在里面的几个（在 `trials` 里的第几个）。
     trials: Vec<TrialSite>,
     open: Vec<usize>,
+    /// 在撤销的代码里面。
+    back: bool,
 }
 
 impl<'a> Scan<'a> {
@@ -95,6 +98,7 @@ impl<'a> Scan<'a> {
             held_sites: Vec::new(),
             trials: Vec::new(),
             open: Vec::new(),
+            back: false,
         }
     }
 
@@ -109,8 +113,11 @@ impl<'a> Scan<'a> {
     }
 
     fn call(&mut self, pos: Pos, k: FnKey) {
-        for &t in &self.open {
-            self.trials[t].callees.push(k);
+        if !self.back {
+            self.facts.ahead.push(k);
+            for &t in &self.open {
+                self.trials[t].callees.push(k);
+            }
         }
         if self.lambda > 0 {
             if self.quiet == 0 {
@@ -142,9 +149,9 @@ impl<'a> Scan<'a> {
     /// 以后才执行的代码（`undo`、`compensate`、`after quiet`、内层 `during`）：
     /// 不算这次执行的等待，但里面的 lambda 照样要查。
     fn deferred(&mut self, f: impl FnOnce(&mut Self)) {
-        let saved = std::mem::take(&mut self.facts);
+        let saved = (std::mem::take(&mut self.facts), std::mem::replace(&mut self.back, true));
         f(self);
-        self.facts = saved;
+        (self.facts, self.back) = saved;
     }
 
     fn quiet_in_lambda(&mut self, f: impl FnOnce(&mut Self)) {
@@ -235,7 +242,7 @@ impl<'a> Scan<'a> {
     fn expr(&mut self, e: &Expr) {
         if self.typed.field_writes.contains(&key(e)) {
             self.facts.writes |= self.lambda == 0;
-            if let Some(f) = field_of(e) {
+            if let Some(f) = field_of(e).filter(|_| !self.back) {
                 self.facts.fields.insert(f.to_string());
                 for &t in &self.open {
                     self.trials[t].fields.insert(f.to_string());
@@ -444,7 +451,9 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, H
                             }
                             MemberKind::Act(a) => {
                                 ms.block(&a.forward);
+                                ms.back = true;
                                 ms.block(&a.backward);
+                                ms.back = false;
                                 true
                             }
                             MemberKind::Tool(t) => {
@@ -576,7 +585,7 @@ fn trial_fields(facts: &HashMap<FnKey, Facts>, trials: Vec<TrialSite>) -> HashMa
             }
             if let Some(fx) = facts.get(&k) {
                 fields.extend(fx.fields.iter().cloned());
-                todo.extend(&fx.callees);
+                todo.extend(&fx.ahead);
             }
         }
         if !fields.is_empty() {

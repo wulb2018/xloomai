@@ -7,7 +7,7 @@
 | 编号 | 测什么 |
 |---|---|
 | **TL1** 恢复字段 | `var`、`keep` 各种类型：数、文字、列表、映射、嵌套的记录、`Option`；改整个字段、改里面的一项、调用 `push`、`insert`、`remove`；`require` 不成立后和进入以前一模一样，`otherwise` 里读到的就是恢复后的值；同一个工具反复做成、反复失败 |
-| **TL2** 隔着函数改 | 在 `trial` 里调用线的 `fn`，它再调用别的 `fn` 改字段；`act` 的 `forward`、`backward` 里改字段 |
+| **TL2** 隔着函数改 | 在 `trial` 里调用线的 `fn`，它再调用别的 `fn` 改字段；`act` 的 `forward` 里改字段。只有 `backward`、`undo` 才改的字段不恢复，留着撤销时改成的样子 |
 | **TL3** 不恢复的 | 局部名字（`var`）保留在 `trial` 里改成的样子；没有改到的字段不受影响 |
 | **TL4** 做成了离开 | `return`、`break`、`continue`：`do` 和字段的改动都留下；离开几层；`trial` 在循环里、循环在 `trial` 里 |
 | **TL5** 带着错误离开 | `?` 遇到 `err`、`none`：先撤回、恢复，再把错误交给调用方，不执行 `otherwise`；几层 `trial` 一起撤回；`together` 的一项里的 `?`；织入体、`during` 里的 `?` |
