@@ -344,6 +344,7 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
                 }
             }
         }
+        out.extend(check::check_instances(&cx, &typed));
         let (may_wait, trial_fields, touched, ds) = waits::analyze(w, &typed, &checked);
         typed.may_wait = may_wait;
         typed.trial_fields = trial_fields;

@@ -90,7 +90,7 @@ pub struct TypeId {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum Ty {
     /// 不知道的类型：标准库的结果、出过错的表达式。和任何类型都相容，不再报错。
     Unknown,
@@ -330,6 +330,16 @@ impl Infer {
 
     pub fn restore(&mut self, s: Vec<Option<Ty>>) {
         self.vars = s;
+    }
+
+    /// 变量 `i` 推断成了什么。
+    pub fn bound(&self, i: u32) -> Option<&Ty> {
+        self.vars[i as usize].as_ref()
+    }
+
+    /// 所有变量都当作不知道。
+    pub fn forget(&mut self) {
+        self.vars.iter_mut().for_each(|v| *v = Some(Ty::Unknown));
     }
 
     /// 只解开最外层的变量。

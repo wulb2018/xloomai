@@ -18,6 +18,10 @@ use crate::resolve::{file_uses, suggest, Def, DefKind, ModTable};
 use crate::ty::{union, FloatK, Infer, IntK, Ty, TypeId};
 use crate::typed::{key, Callee, Key, PatRef, Ref, Typed};
 
+mod size;
+
+pub use size::{check_instances, Site};
+
 const I64: Ty = Ty::Int(IntK::I64);
 
 /// 函数、方法、可撤销操作、工具的签名。
@@ -54,6 +58,8 @@ pub struct Ctx<'w> {
     /// 类型 → 方法名（含类型上的函数）→ (文件, 第几个声明)。
     methods: HashMap<TypeId, HashMap<String, (FileId, usize)>>,
     consts: RefCell<Consts>,
+    /// 算过的类型大小（size.rs）。
+    sizes: RefCell<size::Sizes>,
 }
 
 /// 模块和线的常量的类型：用到时才推断，常量由它的语法树节点指明。
@@ -64,6 +70,10 @@ struct Consts {
     doing: Vec<Key>,
     /// 值绕一圈又用到自己的。
     loops: HashSet<Key>,
+    /// 把别的常量代进去以后有多少个式子（size.rs）。
+    len: HashMap<Key, u64>,
+    /// 代进去以后太长的；第一次超过上限的记下有多长，外面几层不记。
+    long: HashMap<Key, Option<u64>>,
 }
 
 impl<'w> Ctx<'w> {
@@ -89,7 +99,7 @@ impl<'w> Ctx<'w> {
                 }
             }
         }
-        Ctx { w, tables, uses, methods, consts: RefCell::default() }
+        Ctx { w, tables, uses, methods, consts: RefCell::default(), sizes: RefCell::default() }
     }
 
     fn def(&self, m: ModId, name: &str) -> Option<Def> {
@@ -118,9 +128,11 @@ pub fn check_file_typed(cx: &Ctx, f: FileId) -> (Vec<Diag>, Typed) {
     let w = cx.w;
     let Some(ast) = &w.files[f].ast else { return (Vec::new(), Typed::default()) };
     let mut fx = Fx::blank(cx, f);
-    for item in &ast.items {
+    for (i, item) in ast.items.iter().enumerate() {
+        fx.owner = (f, i);
         fx.item(item);
     }
+    fx.fit_open();
     fx.late_bounds();
     let inf = fx.inf;
     let mut typed = fx.typed;
@@ -453,6 +465,13 @@ struct Fx<'c, 'w> {
     diags: Vec<Diag>,
     /// 调用时类型还没有推断出来的约束，整个文件检查完再查（`late_bounds`）。
     pending: Vec<Bound>,
+    /// 正在检查第几个文件的第几个声明。
+    owner: (FileId, usize),
+    /// 当时还没有推断完的类型，和已经报过太大的类型（size.rs）。
+    open: Vec<(Ty, Pos)>,
+    big: HashSet<Ty>,
+    /// 报过类型太长的声明。
+    long: Option<(FileId, usize)>,
     /// 留给降级的结果。
     typed: Typed,
 }
@@ -497,6 +516,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             migrating: false,
             diags: Vec::new(),
             pending: Vec::new(),
+            owner: (f, 0),
+            open: Vec::new(),
+            big: HashSet::new(),
+            long: None,
             typed: Typed::default(),
         }
     }
@@ -608,6 +631,9 @@ impl<'c, 'w> Fx<'c, 'w> {
         let t = self.bare_term(file, tt, gens, report, pos);
         if let (true, Some(r)) = (report, &tt.refine) {
             self.refine(&t, r, tt.path.first().map_or(pos, |p| p.pos));
+        }
+        if report {
+            return self.fit_written(t, tt.path.first().map_or(pos, |p| p.pos));
         }
         t
     }
@@ -907,17 +933,18 @@ impl<'c, 'w> Fx<'c, 'w> {
         inner.iter().any(|x| self.holds(x, id, seen))
     }
 
-    /// 记录、选择的一个字段，或者区分类型的底层类型，直接放着正在声明的类型自己：这样的值没有尽头。
-    fn endless(&mut self, name: &Ident, part: Option<&Ident>, t: &Ty, pos: Pos) {
+    /// 记录、选择的一个字段，或者区分类型的底层类型，直接放着正在声明的类型自己：这样的值没有尽头。报了错返回真。
+    fn endless(&mut self, name: &Ident, part: Option<&Ident>, t: &Ty, pos: Pos) -> bool {
         let id = TypeId { m: self.m, name: name.name.clone() };
         if !self.holds(t, &id, &mut Vec::new()) {
-            return;
+            return false;
         }
         let what = part.map_or("它".to_string(), |p| format!(" `{}` ", p.name));
         self.report(
             diag("X0326", pos, format!("`{}` 里面又放着一个 `{}`，这样的值没有尽头", name.name, name.name))
                 .hint(format!("把{what}换成列表，例如 `List[{}]`：没有的时候是空列表，有一个时就放一项", name.name)),
         );
+        true
     }
 
     /// 工具的参数和结果：在 [`Self::json_bad`] 之外，还不能含 `std.json` 的 `Value`。宿主按类型表编码，不认识它（agent.md 第 2 节）。
@@ -1408,23 +1435,37 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             ItemKind::Record(r) => {
                 let g: Vec<String> = r.generics.iter().map(|g| g.name.name.clone()).collect();
+                let mut parts = Vec::new();
+                let mut endless = false;
                 for fl in &r.fields {
                     let t = self.conv(self.f, &fl.ty, &g, true);
-                    self.endless(&r.name, Some(&fl.name), &t, fl.ty.pos);
+                    endless |= self.endless(&r.name, Some(&fl.name), &t, fl.ty.pos);
+                    parts.push(t);
+                }
+                if !endless {
+                    self.fit_declared(&r.name, &parts);
                 }
             }
             ItemKind::Choice(c) => {
                 let g: Vec<String> = c.generics.iter().map(|g| g.name.name.clone()).collect();
+                let mut parts = Vec::new();
+                let mut endless = false;
                 for v in &c.variants {
                     for p in v.fields.iter().flatten() {
                         let t = self.conv(self.f, &p.ty, &g, true);
-                        self.endless(&c.name, Some(&p.name), &t, p.ty.pos);
+                        endless |= self.endless(&c.name, Some(&p.name), &t, p.ty.pos);
+                        parts.push(t);
                     }
+                }
+                if !endless {
+                    self.fit_declared(&c.name, &parts);
                 }
             }
             ItemKind::Distinct(d) => {
                 let t = self.conv(self.f, &d.ty, &[], true);
-                self.endless(&d.name, None, &t, d.ty.pos);
+                if !self.endless(&d.name, None, &t, d.ty.pos) {
+                    self.fit_declared(&d.name, &[t]);
+                }
             }
             ItemKind::Membrane(mb) => self.membrane_decl(mb),
             ItemKind::Fn(fd) => self.fn_decl(fd, false),
@@ -1783,10 +1824,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         if !z.has_var() {
             return z;
         }
-        self.report(
-            diag("X0323", name.pos, format!("推断不出 `{}` 的类型", name.name))
-                .hint("写出类型，例如 `var xs: List[I64] = []`、`const r: Result[I64, ParseErr] = ok(1)`"),
-        );
+        // 报过太长的类型当作不知道，用到它的也推断不出来。
+        if self.long != Some(self.owner) {
+            self.report(
+                diag("X0323", name.pos, format!("推断不出 `{}` 的类型", name.name))
+                    .hint("写出类型，例如 `var xs: List[I64] = []`、`const r: Result[I64, ParseErr] = ok(1)`"),
+            );
+        }
         z.map(&|x| matches!(x, Ty::Var(_)).then_some(Ty::Unknown))
     }
 
@@ -1824,6 +1868,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 fx.zonk(&t).map(&|x| matches!(x, Ty::Var(_)).then_some(Ty::Unknown))
             }
         };
+        fx.const_len(c);
         let mut cs = cx.consts.borrow_mut();
         cs.doing.pop();
         cs.done.insert(k, t.clone());
@@ -1838,6 +1883,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn const_decl(&mut self, c: &'w ConstDecl, local: bool) {
         if !local {
             self.strand_const(c);
+            self.long_const(c);
             if self.cx.consts.borrow().loops.contains(&key(c)) {
                 self.report(
                     diag("X0327", c.name.pos, format!("常量 `{}` 的值绕了一圈又用到它自己，算不出来", c.name.name)).hint("把其中一个常量写成具体的值"),
@@ -2695,6 +2741,7 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     fn expr(&mut self, e: &'w Expr, exp: Option<&Ty>) -> Ty {
         let t = self.expr_inner(e, exp);
+        let t = self.fit(t, e);
         self.typed.types.insert(key(e), t.clone());
         t
     }
@@ -3898,6 +3945,9 @@ impl<'c, 'w> Fx<'c, 'w> {
         };
         // `remove` 的参数只用来查找，不存进去。
         let stores = !matches!(&who, Callee::Builtin(n) if n == "remove");
+        if matches!(&who, Callee::Item { targs, .. } if !targs.is_empty()) {
+            self.typed.sites.push(Site { from: self.owner, at: key(e), pos, call: true });
+        }
         self.typed.calls.insert(key(e), who);
         if !targs.is_empty() {
             let own: Vec<&String> = sig.generics[sig.outer..].iter().map(|(n, _)| n).collect();
@@ -4615,6 +4665,72 @@ mod tests {
             let text = format!("fn f() -> I64 {{\n    return {value}\n}}\n");
             assert_eq!(codes(&format!("on_prelude_{i}"), &text), [*code], "{value}");
         }
+    }
+
+    /// 一层套一层、每层用两次的写法（size.rs）。以前要检查、编译几分钟到永远，或者编译出要占 1 TB 的值。
+    #[test]
+    fn doubling_every_layer_stops() {
+        let layers = |n: usize, f: &dyn Fn(usize) -> String| (1..=n).map(f).collect::<String>();
+        let two = |head: &str, body: &str, n: usize| {
+            format!("{head}\n{}\nfn f(x: R{n}) -> I64 {{\n    return 1\n}}\n", layers(n, &|i| body.replace("NEW", &i.to_string()).replace("OLD", &(i - 1).to_string())))
+        };
+        let pair = "record P[A, B] {\n    a: A\n    b: B\n}\n\n";
+        let record = "record RNEW {\n    a: ROLD\n    b: ROLD\n}\n\n";
+        let choice = "choice RNEW {\n    a(x: ROLD)\n    b(x: ROLD)\n}\n\n";
+        let texts = "record R0 {\n    a: String\n    b: String\n    c: String\n    d: String\n}\n";
+        let calls = |step: &str, n: usize| {
+            let gs = layers(n, &|i| format!("fn g{}[T](x: T) -> I64 {{\n    return g{i}(x: {step})\n}}\n\n", i - 1));
+            format!("{pair}{gs}fn g{n}[T](x: T) -> I64 {{\n    return 1\n}}\n\nfn f() -> I64 {{\n    return g0(x: 1)\n}}\n")
+        };
+        let locals = |step: &str, n: usize| {
+            let cs = layers(n, &|i| format!("    const a{i} = {}\n", step.replace("OLD", &format!("a{}", i - 1))));
+            format!("{pair}fn f() -> I64 {{\n    const a0 = 1\n{cs}    const xs = [a{n}]\n    return xs.len()\n}}\n")
+        };
+        let consts = |n: usize| {
+            let cs = layers(n, &|i| format!("const a{i} = a{} + a{}\n", i - 1, i - 1));
+            format!("const a0 = 1\n{cs}\nfn f() -> I64 {{\n    return a{n}\n}}\n")
+        };
+        let grows = |arg: &str| format!("fn g[T](x: T, n: I64) -> I64 {{\n    if n == 0 {{\n        return 0\n    }}\n    return g(x: {arg}, n: n - 1)\n}}\n\nfn f() -> I64 {{\n    return g(x: 1, n: 3)\n}}\n");
+        let field = |t: &str| format!("{texts}{pair}{}fn f(x: {t}) -> I64 {{\n    return 1\n}}\n", layers(10, &|i| record.replace("NEW", &i.to_string()).replace("OLD", &(i - 1).to_string())));
+        let bad = [
+            ("record", two("record R0 {\n    a: I64\n}\n", record, 40)),
+            // 不占地方的，和只有分支翻倍的。
+            ("record_unit", two("record R0 {\n    a: Unit\n}\n", record, 40)),
+            ("choice", two("choice R0 {\n    a\n    b\n}\n", choice, 40)),
+            ("bytes", two(texts, record, 11)),
+            ("bytes_in_a_type", field("P[R10, I64]")),
+            ("together", locals("together {\n        x: OLD\n        y: OLD\n    }", 40)),
+            ("generic_record", locals("P { a: OLD, b: OLD }", 40)),
+            ("list", locals("[OLD]", 60)),
+            ("consts", consts(60)),
+            ("chain", calls("P { a: x, b: x }", 40)),
+            ("grows", grows("[x]")),
+            ("unfolds", "record R[T] {\n    a: T\n    next: List[R[Option[T]]]\n}\n\nrecord Uses[T] {\n    a: List[R[T]]\n}\n\nrecord Plain {\n    a: R[I64]\n}\n".to_string()),
+            ("unfolds_chain", format!("{pair}{}record R0[T] {{\n    a: T\n}}\n", layers(20, &|i| format!("record R{i}[T] {{\n    a: List[R{}[P[T, T]]]\n}}\n\n", i - 1)))),
+            ("grows_both", grows("some(ok_of(x))").replace("fn g[", "fn ok_of[T](x: T) -> List[T] {\n    return [x]\n}\n\nfn g[")),
+        ];
+        for (name, text) in bad {
+            assert_eq!(codes(&format!("doubling_{name}"), &text), ["X0329"], "{name}");
+        }
+        let good = [
+            ("record", two("record R0 {\n    a: I64\n}\n", record, 11)),
+            ("bytes", two(texts, record, 10)),
+            ("bytes_in_a_type", field("List[R10]")),
+            ("behind_lists", two("record R0 {\n    a: I64\n}\n", "record RNEW {\n    a: List[ROLD]\n    b: List[ROLD]\n}\n\n", 40)),
+            ("together", locals("together {\n        x: OLD\n        y: OLD\n    }", 8)),
+            ("generic_record", locals("P { a: OLD, b: OLD }", 8)),
+            ("list", locals("[OLD]", 45)),
+            ("consts", consts(14)),
+            ("chain", calls("P { a: x, b: x }", 8)),
+            ("same_type", grows("x")),
+            ("unfolds", "record R[T] {\n    a: T\n    next: List[R[T]]\n    other: Map[String, R[I64]]\n}\n".to_string()),
+        ];
+        for (name, text) in good {
+            assert_eq!(codes(&format!("doubling_ok_{name}"), &text), [""; 0], "{name}");
+        }
+        // 绕很大一圈放着自己的：每个都报一次。以前只找 100 层。
+        let ring = layers(150, &|i| format!("record R{i} {{\n    a: R{}\n}}\n\n", i % 150 + 1));
+        assert_eq!(codes("doubling_ring", &ring), ["X0326"; 150]);
     }
 
     /// 值里面直接放着自己的类型没有尽头。以前通过了检查，编译时栈溢出。
