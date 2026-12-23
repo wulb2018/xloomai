@@ -90,6 +90,12 @@ pub(in crate::runtime) fn user_given(iface: &IfaceInfo) -> bool {
     Kind::of(iface).is_some()
 }
 
+/// 这种依赖由人放行，说明时怎么称呼。
+pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str> {
+    let project = || project::provides(iface).then_some("项目");
+    Kind::of(iface).map(Kind::noun).or_else(project)
+}
+
 enum What {
     Folder(Folder),
     Program(Arc<Program>),
@@ -291,8 +297,11 @@ impl Runtime {
         let mut unused = vec![];
         for g in &st.allowed.0 {
             let kind = g.site.what.kind();
+            let woven = st.strands.values().any(|f| f.name == g.strand);
             let why = match st.takes(&g.strand, &g.key, kind) {
                 Ok(()) => continue,
+                // 可能是以后才插入的线。
+                Err(_) if !woven && st.manage.plugins.expected() => continue,
                 Err(Unused::Absent(_)) if !all => continue,
                 Err(e) => e.why(),
             };

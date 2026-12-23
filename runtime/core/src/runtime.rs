@@ -12,6 +12,7 @@
 mod images;
 pub(crate) mod manage;
 pub(crate) mod membrane;
+mod plugins;
 mod scopes;
 mod swap;
 pub(crate) mod v5;
@@ -165,7 +166,16 @@ pub enum Event {
         failed: Option<StrandId>,
         error: Option<String>,
     },
-    /// 主控线替换别的线的结果。没有换成时 `error` 是原因。
+    /// 启动时照版本记录装回上次插入的线（[`Runtime::weave_inserted`]）。没有装回来时 `id` 为空，`error` 是原因。
+    Reinserted {
+        id: Option<StrandId>,
+        /// 当初插入它的线。
+        owner: String,
+        name: String,
+        image: String,
+        error: Option<String>,
+    },
+    /// 主控线替换、插入、拆出别的线的结果。没有做成时 `error` 是原因。
     Replaced {
         upgrade: manage::Upgrade,
         error: Option<String>,
@@ -246,8 +256,7 @@ struct Strand {
 impl Strand {
     /// 调用时能停下来等，由宿主做的事都要这样。
     fn waits(&self) -> bool {
-        let native = self.plan.native.as_ref();
-        native.is_some_and(|m| m.info.abi_version == x_abi::v6::VERSION)
+        self.plan.waits()
     }
 }
 
@@ -266,8 +275,8 @@ struct Inner {
     manage: manage::Manager,
     versions: Option<versions::Versions>,
     store: Option<Arc<v5::keep::Store>>,
-    /// 换线过程中已经拆下旧版本、还没装上新版本的编号。
-    replacing: Vec<StrandId>,
+    /// 换线过程中已经拆下旧版本、还没装上新版本的线。
+    replacing: Vec<Moving>,
     /// 已换下、但宿主还拿着调用结果的旧镜像。
     leased: Vec<(StrandId, Prepared)>,
     clock: x_execution::scheduler::Clock,
@@ -277,6 +286,14 @@ struct Inner {
     txns: Vec<Txn>,
     /// 影子目录随它删除，要等上面的镜像都释放，所以放在最后。
     images: Arc<Images>,
+}
+
+/// 正在停下的旧版本，这时表里和事务里都没有它。
+struct Moving {
+    /// 用过的编号。
+    ids: Vec<StrandId>,
+    name: String,
+    gives: Vec<Give>,
 }
 
 /// 进行中的事务：新成员全部激活成功才提交（关闭旧镜像）；任何一个失败就整体回滚
@@ -365,6 +382,14 @@ impl Strand {
 }
 
 impl Inner {
+    fn retire(&mut self, id: StrandId) {
+        if let Some(f) = self.strands.get_mut(&id) {
+            f.retired = true;
+            let (name, needs) = (f.name.clone(), f.needs.clone());
+            self.forget_early(&name, &needs);
+        }
+    }
+
     /// 事务已有结果，关闭换下来的镜像，返回新成员。
     fn close_old(&mut self, txn: Txn) -> Vec<StrandId> {
         self.leased.extend(txn.fallbacks);
@@ -409,20 +434,27 @@ impl Inner {
     }
     /// 由宿主自己的网络客户端提供。
     fn serves_net(&self, id: StrandId, need: &Need) -> bool {
-        x_xir::is_net_client(&need.iface.name)
-            && !self.clock.is_virtual()
-            && self.strands[&id].waits()
-            && self.vacant(id, need)
+        self.nets(self.strands[&id].waits(), need) && self.vacant(id, need)
+    }
+    fn nets(&self, waits: bool, need: &Need) -> bool {
+        waits && x_xir::is_net_client(&need.iface.name) && !self.clock.is_virtual()
     }
     /// 放行给这根线的项目或者文件夹。
     fn offers(&self, id: StrandId, need: &Need) -> Option<StrandId> {
         let f = &self.strands[&id];
-        let given = if self.projects.serves(&f.name, need) {
+        let given = self.given(&f.name, f.waits(), need);
+        given.filter(|_| self.vacant(id, need))
+    }
+    fn given(&self, name: &str, waits: bool, need: &Need) -> Option<StrandId> {
+        if self.projects.serves(name, need) {
             Some(membrane::HOST)
         } else {
-            self.allowed.serves(&f.name, need).filter(|_| f.waits())
-        };
-        given.filter(|_| self.vacant(id, need))
+            self.allowed.serves(name, need).filter(|_| waits)
+        }
+    }
+    /// 没有别的线提供时，宿主会不会向这根线提供这个依赖。线可以还没有织入。
+    fn hosted(&self, name: &str, waits: bool, need: &Need) -> bool {
+        self.nets(waits, need) || self.given(name, waits, need).is_some()
     }
 
     /// 目标视图（定义 53）：退役或依赖不满足时为 None。
@@ -958,11 +990,7 @@ impl Runtime {
         let _orch = self.orch.lock();
         {
             let mut st = self.st();
-            if let Some(f) = st.strands.get_mut(&id) {
-                f.retired = true;
-                let (name, needs) = (f.name.clone(), f.needs.clone());
-                st.forget_early(&name, &needs);
-            }
+            st.retire_all(id);
         }
         self.settle();
     }
@@ -1096,8 +1124,13 @@ impl Runtime {
                 }
             }
             for (id, old) in &fallbacks {
-                inner.replacing.push(*id);
-                inner.replacing.extend(&old.lineage.former);
+                let mut ids = old.lineage.former.clone();
+                ids.push(*id);
+                inner.replacing.push(Moving {
+                    ids,
+                    name: old.header.name.clone(),
+                    gives: old.header.gives.clone(),
+                });
             }
         }
         self.advance(false);
@@ -1166,7 +1199,7 @@ impl Runtime {
     fn resolve_txns(&self) -> bool {
         let mut inner = self.st();
         inner.report_restored();
-        let mut changed = false;
+        let mut changed = inner.reap();
         let mut i = 0;
         while i < inner.txns.len() {
             let t = &inner.txns[i];
@@ -1200,7 +1233,8 @@ impl Runtime {
                         let msg = format!("旧版本无法重新装配：{msg}");
                         match &t.origin {
                             manage::Origin::Managed(order) => {
-                                order.finish(&mut inner, &[], Err(swap::Refusal::Failed(msg)))
+                                let failed = Err(swap::Refusal::Failed(msg));
+                                order.finish(&mut inner, &t.members, &[], failed)
                             }
                             manage::Origin::Update(outcome) => {
                                 let _ = outcome.set(Err(msg));
@@ -1239,7 +1273,7 @@ impl Runtime {
                     match t.origin {
                         manage::Origin::Managed(order) => {
                             let ids = order.targets().map(|id| now[&id]).collect();
-                            inner.restore(order, ids, reason, &self.wakeups);
+                            inner.restore(order, ids, t.members, reason, &self.wakeups);
                         }
                         manage::Origin::Update(outcome) => {
                             let _ = outcome.set(Err(reason));
@@ -1253,10 +1287,11 @@ impl Runtime {
             }
             let all_active = t.members.iter().all(|m| state(m) == Some(State::Active));
             let any_loading = t.members.iter().any(|m| state(m) == Some(State::Loading));
-            let failed = t
-                .members
-                .iter()
-                .any(|m| matches!(state(m), None | Some(State::Failed)));
+            let orphaned = inner.orphaned(&t.origin);
+            let failed = orphaned
+                || t.members
+                    .iter()
+                    .any(|m| matches!(state(m), None | Some(State::Failed)));
             // 织入体都做完了，只剩条件块。它可能一直等下去，过一会儿还没失败就不再等它。
             let woven = !failed
                 && !self.clock.is_virtual()
@@ -1270,7 +1305,7 @@ impl Runtime {
                 .find(|m| matches!(state(m), None | Some(State::Failed)))
                 .or_else(|| t.members.iter().find(|m| state(m) != Some(State::Active)))
                 .copied();
-            if all_active || (woven && inner.txns[i].limits.settled(&self.wakeups)) {
+            if !failed && all_active || (woven && inner.txns[i].limits.settled(&self.wakeups)) {
                 let t = inner.txns.remove(i);
                 let origin = t.origin.clone();
                 let old = t.fallbacks.keys().next().copied();
@@ -1280,6 +1315,9 @@ impl Runtime {
                 let members = inner.close_old(t);
                 for id in &members {
                     inner.strands.get_mut(id).unwrap().lasting = true;
+                }
+                if let manage::Origin::Managed(order) = &origin {
+                    inner.planted(order, &members);
                 }
                 inner.events.push(Event::Committed {
                     members: members.clone(),
@@ -1299,7 +1337,9 @@ impl Runtime {
                             error: None,
                         });
                     }
-                    manage::Origin::Managed(order) => order.finish(&mut inner, &members, Ok(())),
+                    manage::Origin::Managed(order) => {
+                        order.finish(&mut inner, &members, &[], Ok(()))
+                    }
                     manage::Origin::Update(outcome) => {
                         let _ = outcome.set(Ok(members));
                     }
@@ -1312,8 +1352,10 @@ impl Runtime {
                 let members = inner.txns[i].members.clone();
                 if !matches!(inner.txns[i].origin, manage::Origin::Host) {
                     let mut why = match culprit {
-                        Some(_) if late && !failed => {
-                            format!("新版本 {:?} 内没有激活完", inner.manage.limit())
+                        _ if orphaned => "插入它的线已经拆出".into(),
+                        Some(id) if late && !failed => {
+                            let what = inner.version(id);
+                            format!("{what} {:?} 内没有激活完", inner.manage.limit())
                         }
                         Some(id) => inner.why_inactive(id),
                         None => "新版本未能激活".into(),
