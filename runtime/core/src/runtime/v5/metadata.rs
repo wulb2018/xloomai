@@ -220,11 +220,12 @@ impl Images {
                         if !value.is_empty() || m.info.keys.contains(&key) {
                             return Err(format!("key {key} 的声明重复或含目标键").into());
                         }
-                        let http = |n: &Need| n.iface.name == x_xir::NET_HTTP && n.iface.major == 1;
-                        if !h.needs.iter().any(http) {
-                            return Err(
-                                format!("声明了 key {key}，但没有需要 std.net.Http@1").into()
-                            );
+                        let client = |n: &Need| net::client(&n.iface.name) && n.iface.major == 1;
+                        if !h.needs.iter().any(client) {
+                            return Err(format!(
+                                "声明了 key {key}，但没有需要 std.net.Http、std.net.Live 或 std.net.Socket 的 @1"
+                            )
+                            .into());
                         }
                         m.info.keys.push(key);
                     } else {
@@ -503,14 +504,14 @@ impl Images {
                 for n in h
                     .needs
                     .iter()
-                    .filter(|n| !n.optional && n.iface.name == "std.net.Http")
+                    .filter(|n| !n.optional && net::client(&n.iface.name))
                 {
                     let inner = self.inner.upgrade().ok_or("宿主已释放")?;
                     let provider = Locked::new(&inner).provider_of(&n.key, 0);
                     if provider.is_none() {
                         return Err(format!(
-                            "offline：请先为 {} 织入假的 std.net.Http 提供方",
-                            n.key
+                            "offline：请先为 {} 织入假的 {} 提供方",
+                            n.key, n.iface.name
                         )
                         .into());
                     }
