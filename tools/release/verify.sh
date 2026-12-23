@@ -50,6 +50,12 @@ same_files() {
     diff -r --strip-trailing-cr -x x.lock -x .x -I '^ *///' ../手册/hello hello || { echo "x new 建的文件和手册第 1 篇不一样" >&2; return 1; }
 }
 
+# 第三方依赖的许可声明要在，原文文件不能是空的。
+notices() {
+    grep -q '^| serde_json | ' "$1/licenses/README.md" && grep -q 'Permission is hereby granted' "$1/licenses/texts.txt" ||
+        { echo "包里缺少第三方代码的许可声明" >&2; return 1; }
+}
+
 # 程序里不该有这台电脑上的目录名。
 no_paths() {
     local p
@@ -74,7 +80,8 @@ windows() {
         echo "这些程序需要 C 运行库，新装的 Windows 上没有" >&2
         return 1
     fi
-    no_paths "$bin"/*.exe
+    no_paths "$bin"/*.exe "$bin"/licenses/*
+    notices "$bin"
     cd "$work/项目"
     doc="$bin/docs/manual/01-start.md"
     typed "$doc" > ../typed.txt
@@ -101,7 +108,8 @@ linux() {
     mkdir -p "$work/项目"
     tar -xzf "$tgz" -C "$work"
     bin=$(echo "$work"/x-*)
-    no_paths "$bin"/x "$bin"/xhost "$bin"/xtest
+    no_paths "$bin"/x "$bin"/xhost "$bin"/xtest "$bin"/licenses/*
+    notices "$bin"
     cd "$work/项目"
     doc="$bin/docs/manual/01-start.md"
     typed "$doc" > ../typed.txt
