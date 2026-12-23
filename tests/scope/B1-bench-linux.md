@@ -32,7 +32,7 @@
 ## 已跑过的检查
 
 - Windows、Linux 各完整跑过一遍，两种语言的输出全部相同，表格在 [`REPORT.md`](../../tools/bench/REPORT.md)。
-- `--quick` 在 Windows 上 27 秒，完整一遍 145 秒；Linux 每项 3 遍 103 秒。
+- `--quick` 在 Windows 上 29 秒，完整一遍 189 秒；Linux 每项 3 遍 125 秒。
 
 ## 答疑
 

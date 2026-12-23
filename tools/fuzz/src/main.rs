@@ -279,6 +279,23 @@ fn watch(seed: u64, first: u64, step: u64, until: Instant, totals: &std::sync::M
     }
 }
 
+/// 每分钟写一行，中途被结束时也知道做到哪里、发现了什么。
+fn progress(begin: Instant, time: Duration, totals: &std::sync::Mutex<Totals>) {
+    let mut told = std::collections::BTreeSet::new();
+    let mut next = Duration::from_secs(60);
+    while next < time {
+        std::thread::sleep(next.saturating_sub(begin.elapsed()));
+        let t = totals.lock().unwrap();
+        println!("{} 秒：{} 个例子，{} 个镜像，{} 种问题", next.as_secs(), t.cases, t.images, t.found.len());
+        for (kind, f) in &t.found {
+            if told.insert(kind.clone()) {
+                println!("   {kind}　重放：case <种子> {}", f.n);
+            }
+        }
+        next += Duration::from_secs(60);
+    }
+}
+
 fn run(time: Duration, seed: u64, jobs: u64) -> ExitCode {
     let seeds = gen::seeds(&root());
     let begin = Instant::now();
@@ -289,6 +306,7 @@ fn run(time: Duration, seed: u64, jobs: u64) -> ExitCode {
             let (totals, seeds) = (&totals, &seeds);
             s.spawn(move || watch(seed, j, jobs, begin + time, totals, seeds));
         }
+        s.spawn(|| progress(begin, time, &totals));
     });
     let t = totals.into_inner().unwrap();
     println!("试了 {} 个例子：{} 个通过检查，{} 个通过降级，编译出 {} 个镜像；最慢的 {} 毫秒（编号 {}）", t.cases, t.checked, t.lowered, t.images, t.slow.0, t.slow.1);

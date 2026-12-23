@@ -37,7 +37,7 @@ const CASES: &[Case] = &[
 
 const USAGE: &str = "\
 用法：x_bench [--quick] [--runs 遍数] [--only 名字,名字] [--bin 目录] [--out 文件]
-  --quick      规模小十倍，每项 3 遍，一分钟以内
+  --quick      规模小 3 到 7 倍，每项 3 遍，一分钟以内
   --runs 遍数  每项跑几遍，取最小的（默认 5）
   --only       只跑这几个
   --bin 目录   x 和 xhost 在哪里（默认用 tools/release/pack.sh 打包时编译的，没有就用 target/release）
