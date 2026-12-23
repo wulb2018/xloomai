@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::load::FileId;
 use crate::ty::{Ty, TypeId};
+use crate::undo::ActFields;
 
 /// 语法树节点的地址。
 pub type Key = usize;
@@ -87,6 +88,12 @@ pub struct Typed {
     pub may_wait: HashSet<FnKey>,
     /// 修改线的字段的地方：`set` 的目标、调用会修改接收者的方法时的接收者（concurrency.md 7.3）。
     pub field_writes: HashSet<Key>,
+    /// `trial` 块（键是它的块）里可能改到的线的字段，直接改的和经由调用改的都算（waits.rs）。失败时要恢复它们（grammar.md 6.3）。
+    pub trial_fields: HashMap<Key, Vec<String>>,
+    /// 线的 `fn` 成员里，经 `provide` 交给别的线的（键是成员）。
+    pub served: HashSet<Key>,
+    /// 有 `act` 的线（键是线），`x test` 要比较的字段（undo.rs）。
+    pub act_fields: HashMap<Key, ActFields>,
 }
 
 impl Typed {
@@ -105,6 +112,9 @@ impl Typed {
         self.binds.extend(o.binds);
         self.may_wait.extend(o.may_wait);
         self.field_writes.extend(o.field_writes);
+        self.trial_fields.extend(o.trial_fields);
+        self.served.extend(o.served);
+        self.act_fields.extend(o.act_fields);
     }
 
     /// 对表里的每个类型做一次变换（检查结束时代入推断结果）。

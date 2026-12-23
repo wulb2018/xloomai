@@ -10,6 +10,8 @@ v0.3 相对 v0.2 的变化（排期 W1，含义见 [concurrency.md](concurrency.
 
 2026-12-22（排期 I2）：`wait 膜.字段 != 旧值 [within 时长]`（6.5，X0033）；`reweave { replace self with 路径 }` 是有结果的表达式，效应标记 `uses reweave`（6.4、5.6，X0032、X0443）；`replace`、`retire` 后面的名字要是本线的依赖（X0170）；`Unit` 的值写成 `()`（6.5 的 `Primary`）。同日（需求单 040）：`reweave { replace 键 with 路径 }` 也是有结果的表达式（6.4，X0032、X0444）。
 
+2026-12-23（排期 K2）：`reweave { insert 路径 }`、`reweave { retire 全名 }` 从语句改成有结果的表达式，`retire` 后面从依赖的键改成线的全名（6.4，X0032）。
+
 2026-12-22（排期 N2）：接口的 `remote` 标记和上下文词 `remote`（5.4、2.4）；接口成员不能带泛型参数（X0454）。
 
 2026-12-21（排期 N1）：`const 名字 = fire ...` 取 fire 的结果（6.2、6.4，X0031）；`x.pack` 的 `allow net`、`listen`（第 8 节）。2026-12-22（排期 I2）：`x.pack` 的 `allow key`（第 8 节）；`together` 的一项可以是 `fire`（6.7）。
@@ -364,7 +366,7 @@ MemField  = "field" IDENT ":" Type "at" INT Access NL
 Access    = "read" | "write" [ "layered" ]
 ```
 
-字段能用的类型、偏移的规则、读写的含义见 [types.md](types.md) 9.3。
+共享内存的名字不能是空的（报 `X0020`）。字段能用的类型、偏移的规则、读写的含义见 [types.md](types.md) 9.3。
 
 ### 5.8　常量
 
@@ -398,6 +400,8 @@ Lit        = [ "-" ] ( INT | FLOAT )
 ```
 
 例如 `U8 in 1..=128`、`String len 1..=200`、`Result[Config, ReadErr | ParseErr]`、`view Snapshot[Gray8]`。
+
+限制写错了（一个值也不满足、写在不能限制的类型后面）报 `X0328`（[types.md](types.md) 1.3）。
 
 `|` 把几个类型并列，目前只用来写 `Result` 的错误部分。
 
@@ -476,6 +480,14 @@ During = "during" IDENT Block
 
 `hold` 块执行期间，这根线在等待时也不让别的调用进来（[concurrency.md](concurrency.md) 第 5 节）。`hold` 只能写在线里（线的函数、工具、`act`、织入体、`during` 体），写在文件顶层的函数、测试等地方报 `X0029`。可以嵌套。
 
+**`trial` 是"试一试"。** 块里的 `require` 都成立、执行到末尾，就算做成。没做成时，按相反的顺序撤回块里做过的 `do`，块里改过的线的字段（`var`、`keep`，包括经由线的 `fn`、`act` 改的）恢复成进入时的值，然后执行 `otherwise`。局部名字不恢复；只有撤销的代码（`backward`、`undo`、补偿）才改的字段，留着它改成的样子，例如记下“撤销过几次”。提前离开时：
+
+| 怎样离开 | 结果 |
+|---|---|
+| `require` 不成立 | 没做成：撤回，执行 `otherwise` |
+| `?` 遇到错误或 `none` | 没做成：撤回，把错误交给外面，不执行 `otherwise`；外面还有 `trial` 时也一样撤回 |
+| `return`、`break`、`continue` | 算做成：做过的都留下 |
+
 ### 6.4　效应相关的语句
 
 ```
@@ -483,7 +495,7 @@ Fire    = "fire" Expr "compensate" ( "none" | Expr ) [ "after" "quiet" ]
 Replace = "reweave" "{" NL ( Self | Dep { Dep } ) "}"                    // 表达式（6.5 的 Primary）
 Self    = "replace" "self" "with" Expr NL
 Dep     = "replace" IDENT "with" Expr NL
-Reweave = "reweave" "{" NL { ( "retire" IDENT | "insert" Expr ) NL } "}"
+Plug    = "reweave" "{" NL ( "insert" | "retire" ) Expr NL { ( "insert" | "retire" ) Expr NL } "}"   // 表达式（6.5 的 Primary）
 Draft   = "draft" Block
 Apply   = "apply" "(" IDENT ")" Block
 ```
@@ -493,9 +505,9 @@ Apply   = "apply" "(" IDENT ")" Block
 - `compensate` 后面的表达式里，`it` 指 `fire` 的那个动作的结果（modules.md 4.4）。
 - `reweave { replace self with 路径 }` 把这根线换成新版本。它是表达式，值是 `Result[Unit, upgrade.Refused]`，后面可以写 `?`，也可以交给 `const` 或 `match`（含义和能写在哪里见 [types.md](types.md) 8.6）。`replace self` 要单独写一个块。
 - `reweave { replace 键 with 路径 }` 把提供这个依赖的线换成新版本，可以写几行，要么都换，要么都不换。它也是表达式，类型相同，但会等到换完才有结果（[types.md](types.md) 8.7）。
-- 拆出、插入是语句，没有值，现在只做检查，还不能编译（`X1101`）。
-- `replace`、`retire` 后面写本线某个 `need` 的键，指提供它的那根线，写错报 `X0170`。
-- `replace self` 和别的操作写在一块里，`replace 键` 和 `retire`、`insert` 写在一块里，同一个键写了两次，或者把 `retire`、`insert` 用作表达式，报 `X0032`。
+- `reweave { insert 路径 }` 插入一根新的线，`reweave { retire 全名 }` 拆出一根自己插入的线。可以写几行，两种可以混着写，要么都做成，要么都不做。它也是表达式，类型相同，也要等到做完（[types.md](types.md) 8.8）。
+- `replace` 后面写本线某个 `need` 的键，指提供它的那根线，写错报 `X0170`。`insert`、`retire` 后面是 `String`，写成别的类型报 `X0320`。
+- `replace self` 和别的操作写在一块里，`replace 键` 和 `insert`、`retire` 写在一块里，或者同一个键写了两次，报 `X0032`。空的 `reweave` 块报 `X0020`。
 - 一个工具里最多有一个 `draft` 和一个 `apply`。只有 `apply` 没有 `draft`，或者重复出现，都报 `X0406`。
 
 ### 6.5　表达式与运算

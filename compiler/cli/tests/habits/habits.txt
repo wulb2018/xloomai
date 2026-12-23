@@ -1081,3 +1081,13 @@ fn f(xs: List[I64]) {
         log("a")
     }
 }
+
+== f.web_socket X0170
+WebSocket 要先写依赖 `need chat: net.Socket@1`（`use std.net`），再 `fire chat.connect(net.Request.get(网址))? compensate none`
+const ws = WebSocket("wss://example.com")
+log("\{ws}")
+
+== f.event_source X0170
+边收边读要先写依赖 `need live: net.Live@1`（`use std.net`），收到的一块块交给 `net.EventReader` 拆成事件
+const s = EventSource("https://example.com")
+log("\{s}")

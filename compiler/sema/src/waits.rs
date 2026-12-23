@@ -1,18 +1,21 @@
 //! 会等待的函数（concurrency.md 第 3 节）和 lambda 里的等待点（X0442）；
 //! `together` 的项经由调用修改线的字段（X0430，concurrency.md 7.3）；
-//! `trial`、`hold`、`pay` 里换别的线（X0442，types.md 8.7）。
+//! `trial`、`hold`、`pay` 里换别的线（X0442，types.md 8.7）；
+//! `trial` 块里可能改到哪些字段（`Typed::trial_fields`，grammar.md 6.3）。
 //!
 //! 类型检查之后做：函数体里直接有等待点（调用依赖的成员、`pay`、`together`、`wait`），
 //! 或者调用了会等待的函数，这个函数就会等待。结果记在 `Typed::may_wait` 里，降级（W1.7）
 //! 据此把会等待的函数编译成状态机。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use x_syntax::ast::*;
 use x_syntax::Diag;
 
 use crate::load::{FileId, World};
-use crate::typed::{key, Callee, FnKey, Typed};
+use crate::ty::Ty;
+use crate::typed::{key, Callee, FnKey, Key, Typed};
+use crate::undo::{is_record, path_of, Touched, Write};
 
 /// lambda 里的一处等待：直接的等待点，或者调用了某个函数（算完以后才知道它会不会等待）。
 enum Site {
@@ -27,7 +30,30 @@ struct Facts {
     writes: bool,
     replaces: bool,
     callees: Vec<FnKey>,
+    /// 往前执行时直接改了线的哪些字段、调用了哪些函数：撤销的代码（`backward`、`undo`、补偿）里的不算。
+    fields: BTreeSet<String>,
+    ahead: Vec<FnKey>,
 }
+
+/// 一个 `trial` 块：直接改了哪些字段，调用了哪些函数（lambda 里的也算，撤销的代码里的不算）。
+struct TrialSite {
+    block: Key,
+    fields: BTreeSet<String>,
+    callees: Vec<FnKey>,
+}
+
+/// `set` 的位置、方法的接收者（`a.b[i]`）说的是哪个字段。
+fn field_of(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n),
+        ExprKind::Field { base, name } if matches!(base.kind, ExprKind::SelfRef) => Some(&name.name),
+        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } | ExprKind::Paren(base) => field_of(base),
+        _ => None,
+    }
+}
+
+/// [`analyze`] 的结果：会等待的函数、每个 `trial` 块可能改到的字段、线的每个成员改到的字段（undo.rs）、诊断。
+type Found = (HashSet<FnKey>, HashMap<Key, Vec<String>>, HashMap<FnKey, Touched>, Vec<(FileId, Diag)>);
 
 struct Scan<'a> {
     typed: &'a Typed,
@@ -52,6 +78,14 @@ struct Scan<'a> {
     held: Option<&'static str>,
     /// 这些地方里换别的线（`None`）、调用函数（算完以后才知道它换不换）。
     held_sites: Vec<(Pos, &'static str, Option<FnKey>)>,
+    /// 看过的 `trial` 块；`open` 是正在里面的几个（在 `trials` 里的第几个）。
+    trials: Vec<TrialSite>,
+    open: Vec<usize>,
+    /// 在撤销的代码里面。
+    back: bool,
+    /// 改到的字段和调用的函数，撤销的代码里的也在内（undo.rs）；`places` 是改的地方的类型，和 `touched.writes` 一一对应。
+    touched: Touched,
+    places: Vec<Ty>,
 }
 
 impl<'a> Scan<'a> {
@@ -70,6 +104,11 @@ impl<'a> Scan<'a> {
             together_weaves: Vec::new(),
             held: None,
             held_sites: Vec::new(),
+            trials: Vec::new(),
+            open: Vec::new(),
+            back: false,
+            touched: Touched::default(),
+            places: Vec::new(),
         }
     }
 
@@ -84,6 +123,13 @@ impl<'a> Scan<'a> {
     }
 
     fn call(&mut self, pos: Pos, k: FnKey) {
+        self.touched.calls.push((k, self.back));
+        if !self.back {
+            self.facts.ahead.push(k);
+            for &t in &self.open {
+                self.trials[t].callees.push(k);
+            }
+        }
         if self.lambda > 0 {
             if self.quiet == 0 {
                 self.sites.push((pos, Site::Call(k, self.ctx)));
@@ -114,9 +160,9 @@ impl<'a> Scan<'a> {
     /// 以后才执行的代码（`undo`、`compensate`、`after quiet`、内层 `during`）：
     /// 不算这次执行的等待，但里面的 lambda 照样要查。
     fn deferred(&mut self, f: impl FnOnce(&mut Self)) {
-        let saved = std::mem::take(&mut self.facts);
+        let saved = (std::mem::take(&mut self.facts), std::mem::replace(&mut self.back, true));
         f(self);
-        self.facts = saved;
+        (self.facts, self.back) = saved;
     }
 
     fn quiet_in_lambda(&mut self, f: impl FnOnce(&mut Self)) {
@@ -163,7 +209,10 @@ impl<'a> Scan<'a> {
                 self.block(body);
             }
             StmtKind::Trial { body, otherwise } => {
+                self.open.push(self.trials.len());
+                self.trials.push(TrialSite { block: key(body), fields: BTreeSet::new(), callees: Vec::new() });
                 self.held("trial 块", |s| s.block(body));
+                self.open.pop();
                 if let Some(b) = otherwise {
                     self.block(b);
                 }
@@ -171,13 +220,6 @@ impl<'a> Scan<'a> {
             StmtKind::Hold(b) => self.held("hold 块", |s| s.block(b)),
             StmtKind::Draft(b) | StmtKind::Apply { body: b, .. } => self.block(b),
             StmtKind::During(d) => self.deferred(|s| s.block(&d.body)),
-            StmtKind::Reweave(ops) => {
-                for op in ops {
-                    if let ReweaveOp::Insert(with) = op {
-                        self.expr(with);
-                    }
-                }
-            }
             StmtKind::Return(e) => {
                 if let Some(e) = e {
                     self.expr(e);
@@ -209,8 +251,18 @@ impl<'a> Scan<'a> {
     }
 
     fn expr(&mut self, e: &Expr) {
-        if self.lambda == 0 && self.typed.field_writes.contains(&key(e)) {
-            self.facts.writes = true;
+        if self.typed.field_writes.contains(&key(e)) {
+            self.facts.writes |= self.lambda == 0;
+            if let Some(path) = path_of(e) {
+                self.touched.writes.push(Write { path, record: false, back: self.back });
+                self.places.push(self.typed.ty(e));
+            }
+            if let Some(f) = field_of(e).filter(|_| !self.back) {
+                self.facts.fields.insert(f.to_string());
+                for &t in &self.open {
+                    self.trials[t].fields.insert(f.to_string());
+                }
+            }
         }
         match &e.kind {
             ExprKind::Weave { .. } => {
@@ -265,8 +317,12 @@ impl<'a> Scan<'a> {
             }
             ExprKind::Reweave(x) => self.expr(x),
             // lambda、`migrate` 里的 `reweave` 类型检查已经报过 X0442。
-            ExprKind::Replace(deps) => {
-                deps.iter().for_each(|(_, x)| self.expr(x));
+            ExprKind::Replace(_) | ExprKind::Plug(_) => {
+                match &e.kind {
+                    ExprKind::Replace(deps) => deps.iter().for_each(|(_, x)| self.expr(x)),
+                    ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| self.expr(x)),
+                    _ => {}
+                }
                 self.quiet_in_lambda(|s| s.wait(e.pos, "reweave"));
                 if self.lambda == 0 {
                     self.facts.replaces = true;
@@ -361,12 +417,14 @@ pub fn block_waits(typed: &Typed, file: FileId, strand: Option<usize>, b: &Block
     s.facts.direct || s.facts.callees.iter().any(|k| typed.may_wait.contains(k))
 }
 
-pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, Vec<(FileId, Diag)>) {
+pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
+    let mut touched: HashMap<FnKey, Touched> = HashMap::new();
     let mut facts: HashMap<FnKey, Facts> = HashMap::new();
     let mut sites: Vec<(FileId, Pos, Site)> = Vec::new();
     let mut together_calls: Vec<(FileId, Pos, FnKey)> = Vec::new();
     let mut together_weaves: Vec<(FileId, Pos)> = Vec::new();
     let mut held_sites: Vec<(FileId, Pos, &'static str, Option<FnKey>)> = Vec::new();
+    let mut trials: Vec<TrialSite> = Vec::new();
     // `std.testing` 的 `call_raw`、`approve_raw`、`remove` 是测试用的宿主操作（xir.md 14.2），会等待。
     let testing = w.std_mods.get("testing").copied();
     let mut waiting_natives = Vec::new();
@@ -409,7 +467,9 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
                             }
                             MemberKind::Act(a) => {
                                 ms.block(&a.forward);
+                                ms.back = true;
                                 ms.block(&a.backward);
+                                ms.back = false;
                                 true
                             }
                             MemberKind::Tool(t) => {
@@ -451,6 +511,11 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
                         together_calls.extend(ms.together_calls.drain(..).map(|(p, k)| (f, p, k)));
                         together_weaves.extend(ms.together_weaves.drain(..).map(|p| (f, p)));
                         held_sites.extend(ms.held_sites.drain(..).map(|(p, at, k)| (f, p, at, k)));
+                        trials.append(&mut ms.trials);
+                        for (wr, t) in ms.touched.writes.iter_mut().zip(&ms.places) {
+                            wr.record = is_record(w, t);
+                        }
+                        touched.insert(k, std::mem::take(&mut ms.touched));
                         if mine {
                             facts.insert(k, ms.facts);
                         }
@@ -524,7 +589,30 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
             ));
         }
     }
-    (may, diags)
+    (may, trial_fields(&facts, trials), touched, diags)
+}
+
+/// 每个 `trial` 块里可能改到的字段：直接改的，加上里面调用的函数（直接或间接）改的。
+fn trial_fields(facts: &HashMap<FnKey, Facts>, trials: Vec<TrialSite>) -> HashMap<Key, Vec<String>> {
+    let mut out = HashMap::new();
+    for t in trials {
+        let mut fields = t.fields;
+        let mut seen: HashSet<FnKey> = HashSet::new();
+        let mut todo = t.callees;
+        while let Some(k) = todo.pop() {
+            if !seen.insert(k) {
+                continue;
+            }
+            if let Some(fx) = facts.get(&k) {
+                fields.extend(fx.fields.iter().cloned());
+                todo.extend(&fx.ahead);
+            }
+        }
+        if !fields.is_empty() {
+            out.insert(t.block, fields.into_iter().collect());
+        }
+    }
+    out
 }
 
 /// 不动点：本身满足 `own` 的函数，加上直接或间接调用了它们的函数。
@@ -610,9 +698,28 @@ strand Main @1 {
         one(&f("replace nope with \"p\""), "X0170", 3);
         one(&f("replace w with 1"), "X0320", 3);
         one(&f("replace w with \"p\"\n            replace w with \"q\""), "X0032", 4);
-        one(&f("replace w with \"p\"\n            retire v"), "X0032", 4);
+        one(&f("replace w with \"p\"\n            retire \"a.B\""), "X0032", 4);
+        one(&f("retire \"a.B\"\n            replace w with \"p\""), "X0032", 4);
+        one(&f("replace self with \"p\"\n            insert \"q\""), "X0032", 4);
         one(&f("replace w with \"p\"\n            replace self with \"q\""), "X0032", 4);
-        one(&f("retire v"), "X0032", 2);
+    }
+
+    /// 装拆插件（types.md 8.8）：两种能混着写，后面是 `String`；能写在哪里和换别的线一样。
+    #[test]
+    fn plug() {
+        let f = |line: &str| format!("    fn a(p: String) uses reweave {{\n        const r = reweave {{\n            {line}\n        }}\n        log(\"\\{{r}}\")\n    }}");
+        for ok in ["insert p", "retire p", "insert \"\\{p}.xs\"\n            retire \"a.B\"\n            insert p"] {
+            assert_eq!(check(&f(ok)), [], "{ok}");
+        }
+        one(&f("insert 1"), "X0320", 3);
+        one(&f("retire v"), "X0320", 3);
+        one(&f("retire nope"), "X0170", 3);
+        one("    fn a() uses reweave {\n        const r = reweave {}\n        log(\"\\{r}\")\n    }", "X0020", 2);
+        one("    fn a() uses reweave {\n        reweave {\n            insert \"p\"\n        }\n    }", "X0353", 2);
+        one("    fn a() {\n        const r = reweave {\n            insert \"p\"\n        }\n        log(\"\\{r}\")\n    }", "X0441", 2);
+        let held = "    fn b() uses reweave {\n        const r = reweave {\n            insert \"p\"\n        }\n        log(\"\\{r}\")\n    }\n    fn a() uses reweave {\n        hold {\n            b()\n        }\n    }";
+        one(held, "X0442", 9);
+        one(&held.replace("hold {", "trial {"), "X0442", 9);
     }
 
     /// 等待时不让出执行权的地方不能换别的线，隔着函数也不行（types.md 8.7）。

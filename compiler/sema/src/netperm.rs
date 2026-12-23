@@ -2,7 +2,7 @@
 //!
 //! - 根包（命令行给出的包）自己写的、不带 `for` 的 `allow net` 是它的范围；依赖的包得到的是各个根包
 //!   用 `allow net "..." for 包名` 授予它的。依赖自己写的 `allow net` 只是请求，用在提示里。
-//! - 线 `need` 了 `std.net.Http`，所在的包却没有范围，报 X0480。根包的线报在 `need` 这一行；依赖的线
+//! - 线 `need` 了 `std.net` 的 `Http`、`Live` 或 `Socket`，所在的包却没有范围，报 X0480。根包的线报在 `need` 这一行；依赖的线
 //!   要根包来改，报在根包的 `x.pack` 上。
 //! - `allow key` 的规则和 `allow net` 一样；依赖请求了、根包没有授予时只报警告 X0483（net.md 3.1）。
 //! - `listen` 只看根包的；依赖里的报警告 X0482，也报在根包的 `x.pack` 上。
@@ -70,6 +70,9 @@ pub fn listens_of<'w>(w: &'w World, p: PkgId, strand: &str) -> Vec<&'w crate::pa
     pk.listens.iter().filter(|l| l.strand == strand).collect()
 }
 
+/// 由宿主提供的、要网络范围的接口。
+const CLIENTS: [&str; 3] = ["Http", "Live", "Socket"];
+
 /// `std.net` 里的类型。
 fn is_net(w: &World, ty: &Ty, name: &str) -> bool {
     matches!(ty, Ty::Iface(TypeId { m, name: n }) if Some(*m) == w.std_mods.get("net").copied() && n == name)
@@ -80,8 +83,8 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
     let mut fds = Vec::new();
     let mut pds = Vec::new();
 
-    // 要联网的线：包 → 线名（单文件模块直接报）。
-    let mut wants: BTreeMap<PkgId, Vec<String>> = BTreeMap::new();
+    // 要联网的线：包 → （线名，要的接口）（单文件模块直接报）。
+    let mut wants: BTreeMap<PkgId, Vec<(String, &str)>> = BTreeMap::new();
     for &f in checked {
         let file = &w.files[f];
         if file.test || w.is_std(file.module) {
@@ -92,29 +95,28 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
             let ItemKind::Strand(s) = &item.kind else { continue };
             for m in &s.members {
                 let MemberKind::Need(n) = &m.kind else { continue };
-                if !is_net(w, &q.iface_ref(f, &n.iface), "Http") {
-                    continue;
-                }
+                let ty = q.iface_ref(f, &n.iface);
+                let Some(what) = CLIENTS.into_iter().find(|c| is_net(w, &ty, c)) else { continue };
                 let sname = &s.name.name;
                 match w.modules[file.module].pkg {
                     None => fds.push((
                         f,
-                        Diag::new("X0480", m.pos.line, m.pos.col, format!("线 `{sname}` 要联网（need net.Http），单文件程序没有网络权限"))
+                        Diag::new("X0480", m.pos.line, m.pos.col, format!("线 `{sname}` 要联网（need net.{what}），单文件程序没有网络权限"))
                             .hint("在这个目录建 x.pack（第一行 `pack 名字 @0.1.0`），再写 `allow net \"主机:端口\"`；任何地址写 `allow net \"*\"`（net.md 第 3 节）"),
                     )),
                     Some(p) if w.packages[p].is_root => {
                         if scope(w, p).is_empty() {
                             fds.push((
                                 f,
-                                Diag::new("X0480", m.pos.line, m.pos.col, format!("线 `{sname}` 要联网（need net.Http），包 `{}` 却没有网络权限", w.packages[p].name))
+                                Diag::new("X0480", m.pos.line, m.pos.col, format!("线 `{sname}` 要联网（need net.{what}），包 `{}` 却没有网络权限", w.packages[p].name))
                                     .hint("在 x.pack 里写 `allow net \"主机:端口\"`，任何地址写 `allow net \"*\"`（net.md 第 3 节）"),
                             ));
                         }
                     }
                     Some(p) => {
                         let v = wants.entry(p).or_default();
-                        if !v.contains(sname) {
-                            v.push(sname.clone());
+                        if !v.iter().any(|(s, _)| s == sname) {
+                            v.push((sname.clone(), what));
                         }
                     }
                 }
@@ -133,6 +135,7 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
             if let Some(strands) = wants.get(&p) {
                 let granted = rp.allows.iter().any(|a| a.to.as_deref() == Some(pk.name.as_str()));
                 if !granted {
+                    let names: Vec<&str> = strands.iter().map(|(s, _)| s.as_str()).collect();
                     let asked: Vec<&str> = pk.allows.iter().filter(|a| a.to.is_none()).map(|a| a.pattern.as_str()).collect();
                     let hint = if asked.is_empty() {
                         format!("在根包的 x.pack 里写 `allow net \"主机:端口\" for {}`（net.md 第 3 节）", pk.name)
@@ -142,7 +145,7 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
                     };
                     pds.push((
                         r,
-                        Diag::new("X0480", line, 1, format!("依赖 `{}` 的线 `{}` 要联网（need net.Http），根包没有授予它网络权限", pk.name, strands.join("`、`"))).hint(hint),
+                        Diag::new("X0480", line, 1, format!("依赖 `{}` 的线 `{}` 要联网（need net.{}），根包没有授予它网络权限", pk.name, names.join("`、`"), strands[0].1)).hint(hint),
                     ));
                 }
             }

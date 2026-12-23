@@ -1,0 +1,7 @@
+[package]
+name = "x_bench"
+version = "0.1.0"
+edition = "2021"
+
+# 单独的工作区：不在根目录的 cargo test --workspace 里。
+[workspace]

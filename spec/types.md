@@ -60,7 +60,7 @@ const n: U64 = id.value       // .value 取出里面的值
 | 写在哪里 | 什么时候检查 | 不满足时 |
 |---|---|---|
 | 工具的参数 | 执行工具体之前 | 这次调用被拒绝（[agent.md](agent.md) 第 3 节） |
-| 别的线调用的 `fn`、`act` 的参数（接口里写的和提供方自己写的都算） | 提供方的入口，执行函数体之前 | 这次调用被取消，提供方不受影响（`remote` 接口见 [remote.md](remote.md) 第 3 节）。临时：不带 `remote` 的接口的 `fn` 还没有查，等旧用例改好（[Q3 范围](../tests/scope/Q3-limits-claude.md)的答疑） |
+| 别的线调用的 `fn`、`act` 的参数（接口里写的和提供方自己写的都算） | 提供方的入口，执行函数体之前 | 这次调用被取消，提供方不受影响（`remote` 接口见 [remote.md](remote.md) 第 3 节）。|
 | 自己的 `fn`、`act` 的参数，返回类型 | 进入函数体时；`return` 时 | 断线 |
 | 记录的字段、选择分支的字段、区分类型的底层类型 | 做这个值的时候 | 断线。`json.decode` 报 `out_of_range`，不断线（[std.md](std.md)） |
 | `const`、`var`、`keep` 写的类型 | 初始值，以及每次 `set` | 断线 |
@@ -70,6 +70,7 @@ const n: U64 = id.value       // .value 取出里面的值
 - 里面各层的泛型参数上的限制一起检查：`List[U8 in 0..=9]` 的每一项，`Map` 的键和值，`Option`、`Result`、`Preview` 里面的值。这样的检查要走一遍所有的项，只在写了限制的地方付这个代价。
 - **限制属于写它的地方，不属于值。** 把写了限制的名字传给没写限制的函数，那个函数里不再检查。
 - 编译时不判断字面量是否满足限制（第 12 节）。
+- **限制本身写错了报 `X0328`**：`in` 只能写在整数、小数后面，`len` 只能写在 `String`、`Bytes`、`List` 后面（底层是它们的区分类型也可以）；整数的范围和长度两头要写整数；至少要有一个值满足它，`I64 in 5..=1`、`U8 in 300..=400` 都不行。有一部分超出类型的范围可以（`U8 in 0..=500`）。
 
 ### 1.4　`view`
 
@@ -277,7 +278,7 @@ entries.insert(key: copy(key), value: copy(value))
 
 ### 8.2　在哪里可以有效应
 
-- 函数体或工具体里有 `pay` / `fire`，签名就必须写 `uses pay` / `uses fire`，否则报 `X0441`。用 `reweave` 换线同样要写 `uses reweave`（8.6、8.7）。
+- 函数体或工具体里有 `pay` / `fire`，签名就必须写 `uses pay` / `uses fire`，否则报 `X0441`。用 `reweave` 换线、装拆插件同样要写 `uses reweave`（8.6 到 8.8）。
 - 下面这些地方不能有效应，写了报 `X0442`：
 
 | 地方 | 不能写 |
@@ -286,7 +287,7 @@ entries.insert(key: copy(key), value: copy(value))
 | `act` 的 `forward` / `backward` | `pay`、`fire`、`reweave` |
 | `draft` | `do`、`pay`、`fire`、`reweave`、`<~` |
 | `together` 的各项；`undo`、`compensate`、`after quiet` 的动作 | `reweave` |
-| `trial`、`hold` 块，`pay` 的调用 | 换别的线的 `reweave`（8.7） |
+| `trial`、`hold` 块，`pay` 的调用 | 换别的线、装拆插件的 `reweave`（8.7、8.8） |
 | lambda、常量和字段的初始值、`migrate` | `do`、`pay`、`fire`、`reweave`、`<~`；lambda 和 `migrate` 里还不能有等待点：调用依赖、`wait`、`together`（W1 起，[concurrency.md](concurrency.md) 第 3 节） |
 | `fn`、`tool`、`act`、`test` | `<~`（只能写在织入体和 `during` 里） |
 
@@ -381,6 +382,78 @@ tool upgrade_worker(path: String) -> Result[Unit, upgrade.Refused] uses reweave 
 - 装配检查不通过，或者 `keep` 的结构变了又没有对应的 `migrate`（同 8.6）。
 
 等的时候这次调用被取消：还没开始换，请求作废；已经开始，就换完或者退回，不会停在一半。
+
+### 8.8　装插件、拆插件
+
+```x
+/// 装上一个插件。
+/// path: 镜像，相对于宿主放行的目录
+tool install(path: String) -> Result[Unit, upgrade.Refused] uses reweave {
+    reweave {
+        insert path
+    }?
+    return ok(())
+}
+
+/// 拆掉一个插件。
+/// name: 线的全名，例如 weather.Weather
+tool uninstall(name: String) -> Result[Unit, upgrade.Refused] uses reweave {
+    reweave {
+        retire name
+    }?
+    return ok(())
+}
+```
+
+`insert` 插入一根新的线，`retire` 拆出一根这根线以前插入的线，两个后面都是 `String`。类型、签名、没处理的结果、等待和取消、能写在哪里，都和换别的线（8.7）一样。
+
+**可以写几行**，两种可以混着写：要么都做成，要么都不做。行的先后没有影响，互相依赖的几根线可以一起插入。
+
+**换插件的版本**：同一个块里拆掉旧的、插入同一个全名的新镜像，就是把它换成新版本。`keep` 按 9.5 交给新版本，新版本没起来就退回旧版本。插件没有依赖的键，用不了 `replace`，所以这样写：
+
+```x
+/// 换成新版本。
+tool update(name: String, path: String) -> Result[Unit, upgrade.Refused] uses reweave {
+    return reweave {
+        retire name
+        insert path
+    }
+}
+```
+
+**`insert` 的 `ok(())` 表示新的线已经在运行**，不是“放着等依赖”。装插件的多半是大模型，“装好了，但是什么都没发生”很难查。所以：
+
+- 它必需的依赖现在没有线提供，返回 `conflict`，说明缺哪个；提供方正在启动、已经断线也算没有，原因里写明它的状态。缺的是要人放行的文件夹、程序时，原因里写明要人放行，放行以后再插入一次。
+- 它的织入体失败，或者 30 秒还没有运行起来，就拆掉它，返回 `failed`。
+- 插入以后依赖撤走了，照旧停下来等，和别的线一样。
+
+**`retire` 只能拆自己插入的线。** 别的线是人放进来的，要由人来拆。`upgrade.inserted()` 列出这根线插入过、现在还在的线。
+
+**归属。** 插入的线归插入它的那根线：
+
+- 插入它的线被拆出时，一起拆出，和“拆出时撤回做过的事”是同一个道理；
+- 插入它的线换成新版本时不拆，交给新版本；
+- 插入它的线只是停下（依赖撤走了）或者断线时不拆。
+
+插件自己也可以装插件，规则相同，拆它时它装的一起拆。
+
+**关掉再开。** 宿主用 `--versions` 记换线时，插入了哪些线也记在里面，下次启动时，启动参数给的线都装好以后，按记录的先后插入，同一个块的一起。镜像不见了、被改过、目录不再放行的不插入，宿主说明原因，记录留着，别的照常。没有这个文件时，关掉就没有了。`--state` 里 `keep` 的数据按线的全名存：插件拆掉以后还在，以后插入同名的插件会接着用。
+
+**宿主会拒绝的情况。** 宿主默认不放行，用 `--allow-insert 线全名=目录` 说明哪根线能从哪个目录插入。没有放行是 `err(denied)`。新的线要用网络、key、文件夹、程序、共享内存时，和换线时权限变多一样：有人能答复就问，没有同意、没有人答复都是 `err(rejected)`；什么都不要的线直接插入。任何时候都不超过宿主启动时放行的范围。
+
+`err(busy)`：上一个请求还没做完；同名的线正在拆出或者正在换；它必需的依赖的提供方正在换版本。过一会儿再试。
+
+`err(conflict(原因))`：
+
+- `insert` 的线已经有同名的在运行，这个块里又没有拆它；
+- `retire` 的名字不是这根线插入的，或者已经不在了，或者写了两次；
+- 要拆的线（连同它装的），别的线正必需地依赖它。原因里列出是哪几根；把它们写进同一个块一起拆就行；
+- 要拆的线是这根线必需的依赖，直接的、间接的都算；
+- 这次调用是从要拆的那根线里来的（插件调用应用的“卸载”，卸的是它自己）：拆它会取消它正在等的这次调用，没有人拿到结果；
+- 发起它的调用来自 HTTP 请求或者远程调用，理由同 8.7；
+- 装配检查不通过，或者换版本时 `keep` 的结构变了又没有对应的 `migrate`。
+
+`x test` 的宿主一律拒绝。要测插件，直接用 `weave` 织入它（[testing.md](testing.md)）。
 
 ---
 

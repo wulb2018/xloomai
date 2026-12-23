@@ -74,6 +74,8 @@ pub(crate) fn name(n: &str) -> Option<Habit> {
         "uuid" | "Uuid" | "UUID" => say("标准库没有 uuid：用 `std.random` 取随机数，或者自己在 `keep` 里数编号"),
         "JSON" => say("写成 `json.parse(文字)`、`json.encode(值)`，文件开头写 `use std.json`"),
         "requests" | "axios" | "fetch" | "reqwest" | "urllib" => say("上网要先写依赖 `need http: net.Http@1`（`use std.net`），再 `http.get(网址)?`"),
+        "WebSocket" | "websocket" | "websockets" => say("WebSocket 要先写依赖 `need chat: net.Socket@1`（`use std.net`），再 `fire chat.connect(net.Request.get(网址))? compensate none`"),
+        "EventSource" | "sse" | "SSE" => say("边收边读要先写依赖 `need live: net.Live@1`（`use std.net`），收到的一块块交给 `net.EventReader` 拆成事件"),
         "open" | "File" | "Path" | "path" | "fopen" => say("读写文件要先写依赖 `need folder: fs.Folder@1`（`use std.fs`），再 `folder.read_text(路径)?`"),
         "panic" | "unreachable" | "todo" | "unimplemented" | "abort" => Some(Habit { hint: "程序写错了用 `fail(\"原因\")`；可以预料的失败返回 `err(原因)`".into(), replace: Some("fail".into()) }),
         "error" | "Error" | "Exception" | "throw" | "raise" | "ValueError" => say(NO_ERROR),
@@ -142,6 +144,8 @@ pub(crate) fn in_module(module: &str, n: &str) -> Option<Habit> {
             say("文件要通过依赖读写：线里写 `need folder: fs.Folder@1`，再 `folder.read_text(路径)?`；有没有这个文件用 `folder.about(路径)`")
         }
         ("std.net", "get" | "fetch" | "post" | "request" | "send" | "Client" | "http") => say("上网要通过依赖：线里写 `need http: net.Http@1`，再 `http.get(网址)?`"),
+        ("std.net", "stream" | "Stream" | "EventSource" | "iter_lines" | "iter_content") => say("边收边读要通过依赖：线里写 `need live: net.Live@1`，再 `live.open(请求)?`、`live.next(编号)?`"),
+        ("std.net", "WebSocket" | "websocket" | "connect" | "ws") => say("WebSocket 要通过依赖：线里写 `need chat: net.Socket@1`，再 `fire chat.connect(net.Request.get(网址))? compensate none`"),
         ("std.random", "random" | "randint" | "rand" | "int" | "range" | "choice" | "shuffle" | "below" | "between") => {
             say("先有一个随机数的来源：`var r = random.seeded(random.system_seed())`，再用它的方法")
         }

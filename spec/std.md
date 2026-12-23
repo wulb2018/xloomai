@@ -30,7 +30,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 - 标准库里用 X 写的函数和别的模块的函数一样：用到哪个，降级时就把它（以及它调用的函数，泛型函数按实际类型）复制进单元（xir.md 第 1 节）。
 - 调用原生函数时，降级生成对 `extern func @native.模块_函数` 的调用，例如 `math.sqrt` 是 `@native.math_sqrt`，`time` 模块的私有函数 `now_ns` 是 `@native.time_now_ns`。由标准库的原生部分（`std/native`，Codex）提供。调用约定（不含隐含的 `host`，xir.md 8.1）：
 
-  1. 第一个参数是 `owner: ptr`：结果里有字符串、列表等堆上的内容时，分配在它名下；
+  1. 第一个参数是 `owner: ptr`：结果里有字符串、列表等堆上的内容时，分配在它名下。结果是一个数或真假的函数不看这个参数，v0.2 里传 `null`；
   2. 结果在内存里（xir.md 第 3 节，不是标量）时，接着是结果槽的地址，函数把结果写进去，不返回值；结果是标量时直接返回；
   3. 然后按顺序是各个参数：标量传值，内存里的值（`String` 等）传地址，大小为 0 的不传。
 
@@ -140,26 +140,27 @@ log("用了 \{time.monotonic() - t0}")
 
 ## 7　`std.net` 与 `std.testing`
 
-- `std.net`：HTTP 的出站接口 `Http@1`、入站接口 `Handler@1`，以及 `Request`、`Response`、`NetErr` 等类型，见 [net.md](net.md) 第 2 节。`Http` 由宿主提供，没有原生函数。
+- `std.net`：HTTP 的出站接口 `Http@1`、入站接口 `Handler@1`、边收边读的 `Live@1`、WebSocket 的 `Socket@1`，以及 `Request`、`Response`、`NetErr`、`EventReader` 等类型，见 [net.md](net.md) 第 2、4–6 节。`Http`、`Live`、`Socket` 由宿主提供，没有原生函数。
 - `std.testing`：只能在测试文件里用，见 [testing.md](testing.md) 第 4 节。
 
 ## 8　`std.upgrade`
 
-换线时用到的类型和查询，规则见 [types.md](types.md) 8.6、8.7。写了 `reweave { replace ... }` 的文件会自动读入这个模块；要用到下面的名字时照常写 `use std.upgrade`。
+换线、装插件时用到的类型和查询，规则见 [types.md](types.md) 8.6 到 8.8。写了 `reweave` 的文件会自动读入这个模块；要用到下面的名字时照常写 `use std.upgrade`。
 
 | 声明 | 说明 |
 |---|---|
-| `choice Refused` | 没有换成的原因。换自己时只会得到前五种，表示请求没有登记成功 |
+| `choice Refused` | 没有换成、没有装上、没有拆掉的原因。换自己时只会得到前五种，表示请求没有登记成功 |
 | `Refused.denied` | 宿主没有放行，或者路径不在放行的目录里 |
 | `Refused.missing` | 文件不存在，或者读不出来 |
 | `Refused.bad_image(reason: String)` | 不是可用的镜像，ABI 版本不支持，或者不是同一根线 |
-| `Refused.conflict(reason: String)` | 装配检查不通过，或者 `keep` 的结构变了又没有对应的 `migrate`；换别的线时还有 types.md 8.7 列出的几种 |
+| `Refused.conflict(reason: String)` | 装配检查不通过，或者 `keep` 的结构变了又没有对应的 `migrate`；换别的线、装拆插件时还有 types.md 8.7、8.8 列出的几种 |
 | `Refused.busy` | 已经有一个请求在等 |
-| `Refused.failed(reason: String)` | 只在换别的线时有：换了，但新版本没起来，已经退回旧版本 |
-| `Refused.rejected` | 只在换别的线时有：新版本要的权限变多，没有得到同意 |
+| `Refused.failed(reason: String)` | 做了，但新的线没起来，已经退回原来的样子。换自己时没有 |
+| `Refused.rejected` | 新的线要的权限变多，没有得到同意。换自己时没有 |
 | `last_failure() -> Option[String]` | 最近一次换自己失败的原因：登记成功了，真正换的时候失败，宿主已经退回旧版本。下一次请求登记成功以后清掉 |
+| `inserted() -> List[String]` | 这根线用 `insert` 装上、现在还在的线的全名，先装的在前。断线的、停下等依赖的也算；`x test` 里总是空的 |
 
-原生函数 `request`、`failure` 由降级直接写成 `host.reweave`、`host.reweave_error`（xir.md 7.6），没有原生实现。换别的线由降级写成 `host.replace`（xir.md 7.7），再用私有函数 `outcome` 把结果换成 `Result`。
+原生函数 `request`、`failure` 由降级直接写成 `host.reweave`、`host.reweave_error`（xir.md 7.6），没有原生实现。`inserted` 写成 `host.inserted`。换别的线由降级写成 `host.replace`（xir.md 7.7），装拆插件写成 `host.plug`（xir.md 7.8），再用私有函数 `outcome` 把结果换成 `Result`。
 
 ## 9　`std.json`
 

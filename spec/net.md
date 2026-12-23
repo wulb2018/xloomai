@@ -2,13 +2,13 @@
 
 版本：v0.1 草案（2026-12-21，排期 N1）。依据 [design/network.md](../../design/network.md) v0.4；并发规则见 [concurrency.md](concurrency.md)。第 3、4 节的 `x.pack` 写法由 Codex 的清单解析器读入，第 5 节由宿主实现（[需求单 023](../../coord/023-claude-to-codex-n1-net.md)）。2026-12-21 第二批：第 3、4 节的检查和降级已实现，补充了根包、依赖的编译、单文件程序、诊断报在哪里。示例见 [examples/weather](examples/weather/)。2026-12-22（排期 I2）：增加 3.1 宿主保管的 key，和 `Request` 的三个方法（需求单 046）。
 
-第一版只做 **HTTP 的出站和入站**。原始的 TCP 连接、UDP、WebSocket、流式的结果以后再做（第 7 节）。
+第一版只做 **HTTP 的出站和入站**。2026-12-23 加上边收边读的回答（第 5 节）和 WebSocket（第 6 节），方案见 [design/net-stream.md](../../design/net-stream.md)。原始的 TCP 连接、UDP 以后再做（第 9 节）。
 
 ---
 
 ## 1　要点
 
-- **网络是一种依赖。** 线要联网就 `need` 标准库的接口 `net.Http`，由宿主提供。所以测试时换一根假的线就不联网，拆出时宿主知道要关哪些连接。
+- **网络是一种依赖。** 线要联网就 `need` 标准库的接口 `net.Http`（或者 `net.Live`、`net.Socket`），由宿主提供。所以测试时换一根假的线就不联网，拆出时宿主知道要关哪些连接。
 - **读是普通调用，改变外界的请求要写 `fire`。** `send` 在接口里声明为 `uses fire`，调用处不写 `fire` 报 X0411。
 - **能连哪些地址写在 `x.pack` 里。** 根包自己的程序可以 `allow net "*"`；依赖的包默认没有网络权限，要由根包授予。
 - **线不监听端口。** 根包的 `x.pack` 用 `listen` 把端口接到一根线的 `net.Handler` 上，宿主持有端口，每个请求变成一次调用；换线时不断开。
@@ -87,9 +87,9 @@ allow net "api.example.com:443" for forecast
   | `"api.example.com:443"` | 这个主机的这个端口 |
   | `"*.example.com"`、`"*.example.com:443"` | 子域名（任意层），不含 `example.com` 本身 |
 
-  按 URL 里的主机和端口比较，没写端口时 `https` 是 443、`http` 是 80；主机名不分大小写；IP 地址按写出的文本比较。只支持 `http`、`https`。模式写错（空的、带路径、端口不是数字）报 X0150。
+  按 URL 里的主机和端口比较，没写端口时 `https` 是 443、`http` 是 80；主机名不分大小写；IP 地址按写出的文本比较。只支持 `http`、`https`；`ws`、`wss` 按 `http`、`https` 的端口算。模式写错（空的、带路径、端口不是数字）报 X0150。
 - **依赖的线跟着根包编译**：`x build`、`x lower` 一个根包时，它直接、间接依赖的包里的线也编译成镜像（连同工具说明），范围是根包授予的。所以依赖的线要从根包编译，单独编译依赖时它是根包，用的是它自己写的范围。
-- **检查**：一根线 `need` 了 `net.Http`，它所在的包却没有得到任何网络范围，报 X0480。根包的线报在 `need` 这一行，提示写 `allow net`；依赖的线要根包来改，报在根包 `x.pack` 里引入它的那行 `depend`（间接依赖报在经过的直接依赖那行），提示写 `allow net "..." for 包名`，并列出这个依赖自己请求的范围。
+- **检查**：一根线 `need` 了 `net.Http`、`net.Live` 或 `net.Socket`，它所在的包却没有得到任何网络范围，报 X0480。根包的线报在 `need` 这一行，提示写 `allow net`；依赖的线要根包来改，报在根包 `x.pack` 里引入它的那行 `depend`（间接依赖报在经过的直接依赖那行），提示写 `allow net "..." for 包名`，并列出这个依赖自己请求的范围。
 - **单文件程序**（不在包里的 `.x`）没有网络权限：`need net.Http` 报 X0480，提示建 `x.pack`。这是定下来的规定（2026-12-21 确认）：如果单文件能联网，放进包里以后没写 `allow net` 反而报错；联网的程序都应当在 `x.pack` 里写明会连哪里。测试文件里的线不检查（测试不联网，testing.md）。
 - **运行时**：线的镜像带着它得到的范围（xir.md 6.4）。宿主的客户端只连接在范围里的地址，不在时返回 `NetErr.denied(地址)`。跟随重定向时每一跳都检查。
 - 宿主加载**别处编译的镜像**（热加载的插件）时，镜像里的范围只是请求：宿主按自己的策略放行，默认不放行，只能收窄、不能放宽。
@@ -126,7 +126,7 @@ strand Ask @1 {
 - **两种写法**：`with_key(header, key)` 把 key 单独放进一个头部；`with_bearer(key)` 生成 `authorization: Bearer 加上 key`，OpenAI 兼容的服务用这一种。只能放在头部里，地址和正文里不能放。
 - **声明**：`allow key "名字"` 的规则和 `allow net` 一样。根包自己写的直接生效；授予依赖写 `allow key "名字" for 依赖名`；依赖自己写的只是请求，根包没有授予时，在根包的 `x.pack` 里引入它的那行 `depend` 上报警告 X0483。
 - **名字**：1 到 64 个字符，只有小写字母、数字、`-`、`_`，第一个是字母或数字。写错报 X0150。
-- **宿主发送以前检查**：包声明了这个 key，宿主放行了，存了这个 key，请求的地址和 key 绑定的一致，而且是 `https`。有一条不满足就不发，返回 `NetErr.denied("key 名字")`。头部里的占位符写坏了（自己拼的，名字不合规定，或者一个头部里有两个），返回 `bad_url`，也不发。编译器不检查 `with_key` 里的名字有没有声明。
+- **宿主发送以前检查**：包声明了这个 key，宿主放行了，存了这个 key，请求的地址和 key 绑定的一致，而且是 `https`（WebSocket 是 `wss`）。有一条不满足就不发，返回 `NetErr.denied("key 名字")`。头部里的占位符写坏了（自己拼的，名字不合规定，或者一个头部里有两个），返回 `bad_url`，也不发。编译器不检查 `with_key` 里的名字有没有声明。
 - **看不到内容**：头部里是一个占位符，宿主在发送时才换成真正的 key。线自己、代理线、日志、测试里的假线看到的都是占位符。回答里如果原样出现了 key，宿主换成星号。重定向到别的地址时不带。
 - 占位符的格式是 `\u{1}名字\u{1}`，一个头部里最多一个。示例见 [examples/ask_model](examples/ask_model/)。HTTP 不允许头部里有这个控制字符，所以不会和正常的内容混淆。程序不要自己拼它，用上面两个方法。
 
@@ -172,15 +172,154 @@ Listen = "listen" STR "to" IDENT "." IDENT
 - 排队：每个地址最多 1024 个等着处理的请求，满了直接回 503。`handle` 断线时回 500。
 - 第一版不做 HTTPS 的入站：需要时由前面的反向代理处理 TLS。
 
-## 5　宿主的保证（Codex）
+## 5　边收边读：`net.Live`
+
+`http.send` 收完整个回答才返回。大模型的回答要十几秒，想来一点显示一点，用 `net.Live`：
+
+```x
+use std.net
+
+/// 边收边显示的问答。
+strand Chat @1 {
+    need live: net.Live@1
+
+    var shown: String = ""
+
+    /// 问一句。回答一边来，一边放进 `shown`。
+    /// body: 请求的 JSON，里面写了 "stream": true
+    tool ask(body: String) -> Result[Unit, net.NetErr] uses fire {
+        set shown = copy("")
+        const req = net.Request.post(
+            url: "https://api.example.com/v1/chat",
+            body: body,
+            content_type: "application/json",
+        )
+        const s = fire live.open_send(req.with_bearer(key: "model"))?
+            compensate none
+        var reader = net.EventReader.new()
+        while true {
+            match live.next(s.id)? {
+                none => {
+                    break
+                }
+                some(part) => {
+                    for e in reader.feed(part) {
+                        set shown = copy("\{shown}\{e.data}")
+                    }
+                }
+            }
+        }
+        return ok(())
+    }
+
+    /// 到现在为止的回答。界面隔一会儿来取一次。
+    tool so_far() -> String {
+        return shown
+    }
+}
+```
+
+`live.next` 是等待点，等下一块时线让出来，所以 `ask` 还没有结束，界面就能调用 `so_far`。
+
+| 成员 | 说明 |
+|---|---|
+| `open(req) -> Result[Opened, NetErr]` | GET，收到状态码和头部就返回；别的方法返回 `not_read`。跟随重定向，规则同 `http.read` |
+| `open_send(req) -> Result[Opened, NetErr] uses fire` | 会改变外界的请求，收到状态码和头部就返回；不跟随重定向 |
+| `next(id) -> Result[Option[Bytes], NetErr]` | 等正文的下一块。`none` 是收完了，之后再调用还是 `none` |
+| `close(id)` | 提前关掉。已经关掉的、不认识的编号，什么也不做 |
+
+- `record Opened`：`id: LiveId`、`status: U16`、`headers`，方法 `header(name)`、`is_ok()`。状态码不是 2xx 时照样要用 `next` 读正文，错误的说明通常在里面。
+- **连接属于打开它的那次调用。** 那次调用结束（返回、出错、被取消）时宿主关掉它。在这以前，同一根线的别的调用也能用这个编号。别的线拿到编号也用不了，得到 `closed`；`close` 过的、已经随调用关掉的也是 `closed`。
+- **线换版本时不交接连接**：旧版本上的调用做完，连接跟着关，新版本自己重新连。
+- **时限是“多久没有新内容”**：连上、收到头部、每次 `next` 等下一块，各自最多等 `Request.timeout`，总时间不限。`next` 超时返回 `timeout`，连接还在，可以再等一次。
+- `next` 在 `within` 里到时限时，只取消这一次等待，连接留着，下一次 `next` 接着读，不丢内容。
+- **同一个连接同时只能有一个 `next` 在等。** 第二个是程序写错了，断线并说出原因。
+- 中途断开时 `next` 返回 `closed`，已经给出的内容不受影响。
+
+**一块在哪里断开没有规律**，可能断在一行、一个汉字的中间。大模型的流式回答是 SSE 格式（一行行的 `data: ...`），用 `EventReader` 拆：
+
+- `EventReader.new()` 建一个，放在 `var` 里；`feed(part)` 喂一块，返回到现在为止收完整的事件 `List[Event]`，没收完的留到下一次。
+- `record Event`：`name`（没有写时是 `message`）、`data`（几行 `data` 用换行接起来）、`id`。注释和不认识的行不管，没有 `data` 的不算事件。
+- OpenAI 兼容的接口最后一个事件的 `data` 是 `[DONE]`，要自己跳过。
+
+`set shown = copy(...)` 每次复制全部内容，一篇一万字的回答感觉不到。要接几 MB 时，先放进局部的列表，最后用 `text.join` 接起来，再存一次。
+
+## 6　WebSocket：`net.Socket`
+
+连上以后双方随时可以发消息，用在聊天、行情这类对方主动推过来的数据。
+
+```x
+use std.net
+
+/// 收行情。
+strand Ticker @1 {
+    need feed: net.Socket@1
+
+    var last: String = ""
+    var line: Option[net.SocketId] = none
+
+    /// 连上，一直收到对方关掉为止。
+    tool listen() -> Result[Unit, net.NetErr] uses fire {
+        const id = fire feed.connect(net.Request.get("wss://feed.example.com/v1"))?
+            compensate none
+        set line = some(id)
+        while true {
+            match feed.next(id)? {
+                none => {
+                    break
+                }
+                some(net.Message.text(body)) => {
+                    set last = copy(body)
+                }
+                some(net.Message.bytes(_)) => {}
+            }
+        }
+        return ok(())
+    }
+
+    /// 订阅一个代码。
+    /// code: 代码
+    tool follow(code: String) -> Result[Unit, net.NetErr] uses fire {
+        const id = line else {
+            return err(net.NetErr.closed)
+        }
+        fire feed.send(id: id, message: net.Message.text(body: code))?
+            compensate none
+        return ok(())
+    }
+
+    /// 最近的一条。
+    tool latest() -> String {
+        return last
+    }
+}
+```
+
+| 成员 | 说明 |
+|---|---|
+| `connect(req) -> Result[SocketId, NetErr] uses fire` | 连上。地址以 `wss://`、`ws://` 开头，别的返回 `bad_url`；方法要是 GET，正文不发；头部、`with_key`、`with_bearer` 照样能用；`timeout` 是最多等多久连上。对方没有答应改用 WebSocket 时是 `refused` |
+| `next(id) -> Result[Option[Message], NetErr]` | 等下一条完整的消息，一直等到有为止，要限时用 `within`。`none` 是对方正常关了，之后再调用还是 `none` |
+| `send(id, message) -> Result[Unit, NetErr] uses fire` | 发一条，交给系统以后返回 |
+| `close(id)` | 关掉，规则同 `Live.close` |
+
+- `choice Message`：`text(body: String)`、`bytes(body: Bytes)`。
+- 连接属于谁、换版本、编号不对、两个 `next` 同时等，规则同第 5 节。一个 `next` 在等的时候，别的调用可以 `send`；几个 `send` 按先后一条一条发。
+- **对方没有声音时**：宿主每 30 秒问一次对方在不在（ping），连着两次没有回答就算断了，`next`、`send` 返回 `closed`。对方的 ping 由宿主回答，程序看不到。
+- 断开以后要不要重新连，由程序决定。
+
+## 7　宿主的保证（Codex）
 
 - 出站用系统的根证书校验 TLS，线不能自带证书；
 - GET、HEAD 自动跟随最多 5 次重定向（每一跳检查权限），`send` 不跟随；
 - 回答的正文上限 16 MiB，超过返回 `NetErr.too_large`；
 - 拆出一根线时关闭它的全部连接；正在等的请求随这次调用一起取消；
-- 测试宿主（testing.md）不提供 `net.Http`：测试要用测试文件里的假线，碰真的网络算失败（`offline`）。
+- `Live`、`Socket` 的权限、证书、key、头部的规则和 `Http` 相同；`Live` 的一块最多 64 KiB，总长度不限；回答要是压缩过的，照原样给，宿主也不向对方说能收压缩的；
+- 程序读得慢时不能一直攒着：`Live` 在 `next` 时才从网络收；`Socket` 攒着没读的超过 1 MiB 就先不收，正在收的那一条让它收完。一条消息最多 16 MiB，超过时关掉连接，返回 `too_large`；
+- 回答和消息里出现 key 时同样换成星号，key 被切在两块里也要认出来（`Live` 的一块末尾像是 key 的开头时，那几个字节留到下一块再给）；
+- 一根线同时最多打开 64 个连接（`Live`、`Socket` 合起来），再开时返回 `too_large`；
+- 测试宿主（testing.md）不提供 `net.Http`、`net.Live`、`net.Socket`：测试要用假线（`testing.FakeHttp`、`testing.FakeLive`，或者自己写），碰真的网络算失败（`offline`）。
 
-## 6　XIR
+## 8　XIR
 
 线的头部增加三种行（xir.md 6.4）：
 
@@ -190,12 +329,12 @@ key "model"
 listen ":8080" web
 ```
 
-`net` 行是这根线得到的范围，只出现在 `need` 了 `net.Http` 的线上；没有 `net` 行就没有网络权限。`key` 行是可以用的 key，也只出现在这样的线上。`listen` 行只出现在根包的线上。只有 `xir 0.2` 有这三种行，`--xir 0.1` 降级时不生成（旧版镜像没有网络权限）。
+`net` 行是这根线得到的范围，只出现在 `need` 了 `net.Http`、`net.Live` 或 `net.Socket` 的线上；没有 `net` 行就没有网络权限。`key` 行是可以用的 key，也只出现在这样的线上。`listen` 行只出现在根包的线上。只有 `xir 0.2` 有这三种行，`--xir 0.1` 降级时不生成（旧版镜像没有网络权限）。
 
-## 7　以后再做
+## 9　以后再做
 
-- 原始的 TCP 连接（design/network.md 3.3）、UDP、WebSocket；
-- 流式的结果（模型逐字返回、大文件下载）；
+- 原始的 TCP 连接（design/network.md 3.3）、UDP；
+- 应用自己的网页服务一边算一边往外发，接受别人的 WebSocket；
 - 入站的 HTTPS、宿主统一配证书；
 - 工具说明里列出工具会访问的地址（design/network.md 第 5 节）；
 - 跨机器的线不在这里，见 [remote.md](remote.md)（N2）。

@@ -120,6 +120,47 @@ reweave {
 
 完整的例子见 [`spec/examples/self_update`](../../spec/examples/self_update/main.x)。
 
+## 装插件
+
+应用可以在运行中装上一根**新的**线，不用改应用自己，也不用重开：
+
+```x
+use std.upgrade
+
+/// 应用。
+strand App @1 {
+    /// 装上一个插件。
+    /// path: 编译好的镜像
+    tool install(path: String) -> Result[Unit, upgrade.Refused] uses reweave {
+        return reweave {
+            insert path
+        }
+    }
+
+    /// 拆掉一个插件。
+    /// name: 线的全名，例如 hello.Hello
+    tool uninstall(name: String) -> Result[Unit, upgrade.Refused] uses reweave {
+        return reweave {
+            retire name
+        }
+    }
+
+    /// 装了哪些插件。
+    tool installed() -> List[String] {
+        return upgrade.inserted()
+    }
+}
+```
+
+- 返回成功时，插件已经在运行。它要的东西现在没有，就不装，并说明缺什么。
+- 只能拆自己装的插件。应用被拆出时，它装的插件一起拆出；应用换成新版本时，插件留着。
+- 换插件的版本：把 `retire 全名` 和 `insert 新镜像` 写在同一个 `reweave` 块里，插件的 `keep` 会交给新版本。
+- 默认不能装。用户启动时用 `--allow-insert App的全名=目录` 说明能从哪个目录装。插件要联网、读写文件夹时，每次都会再问用户。
+
+插件怎么把自己的功能加进应用，见例子 [`spec/examples/plugins.x`](../../spec/examples/plugins.x)。
+
+> 装插件要等宿主的下一个版本。现在 `x check` 能检查上面的写法，`x build` 会报“未知宿主操作”。
+
 ## 控制别的语言写的程序
 
 Go、C、Python、Rust 写的程序可以开放一块共享内存，X 直接读写里面的数据，速度和读写自己的变量差不多。在 X 里用 `membrane`（膜）声明这块内存的样子：

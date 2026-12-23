@@ -47,6 +47,8 @@ pub struct Lowered {
     pub units: Vec<Unit>,
     /// 降级的诊断（X1101）：所在的文件和诊断。
     pub diags: Vec<(FileId, Diag)>,
+    /// 有 `act` 的线（单元名），`x test` 要比较的字段（testing.md 5.1）。只有给测试用时才有。
+    pub acts: BTreeMap<String, x_sema::undo::ActFields>,
     /// 生成的 XIR 没有通过校验（这是降级的缺陷）：单元名和校验的诊断。
     pub invalid: Vec<(String, Vec<Diag>)>,
 }
@@ -84,6 +86,14 @@ fn fix_frames(cx: &mut Cx) {
             }
         }
     }
+}
+
+/// 一根线一个单元。
+fn finish_strand(cx: Cx, s: &x_syntax::ast::Strand, out: &mut Lowered) {
+    if let Some(a) = cx.typed.act_fields.get(&x_sema::typed::key(s)).filter(|_| cx.tests) {
+        out.acts.insert(cx.unit.name.clone(), a.clone());
+    }
+    finish(cx, out);
 }
 
 fn finish(mut cx: Cx, out: &mut Lowered) {
@@ -164,6 +174,7 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
     let v2 = opts.xir == x_xir::Version::V0_2;
     let start = |cx: &mut Cx| {
         cx.v2 = v2;
+        cx.tests = opts.tests && v2;
         cx.unit.version = opts.xir;
     };
     let w = &p.world;
@@ -238,7 +249,7 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
                 let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &full, false);
                 start(&mut cx);
                 strand::lower_strand(&mut cx, f, s);
-                finish(cx, &mut out);
+                finish_strand(cx, s, &mut out);
             }
         }
         // 测试单元。
@@ -264,7 +275,7 @@ pub fn lower_with(p: &Program, opts: Options) -> Lowered {
                 let mut cx = Cx::new(w, &p.typed, Types::new(Query::new(&ctx)), &full, false);
                 start(&mut cx);
                 strand::lower_strand(&mut cx, f, s);
-                finish(cx, &mut out);
+                finish_strand(cx, s, &mut out);
             }
         }
     }

@@ -299,6 +299,18 @@ pub fn qty(num: &str, unit: &str) -> Option<i64> {
     i64::try_from(whole.parse::<i128>().ok()?.checked_mul(factor)?.checked_add(rest)?).ok()
 }
 
+/// 限制里写的整数下限和上限（都含）。大到放不下的数按最大的算；不是整数时是 `None`。
+fn whole_bounds(r: &Refine) -> Option<(i128, i128)> {
+    let num = |s: &str| {
+        let (neg, s) = s.strip_prefix('-').map_or((false, s), |x| (true, x));
+        let whole = s.chars().all(|c| c.is_ascii_digit() || c == '_');
+        let v = parse_int(s).or(whole.then_some(i128::MAX))?;
+        Some(if neg { -v } else { v })
+    };
+    let (lo, hi) = (num(&r.lo)?, num(&r.hi)?);
+    Some((lo, if r.inclusive { hi } else { hi.saturating_sub(1) }))
+}
+
 fn strip_paren(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Paren(x) => strip_paren(x),
@@ -591,6 +603,55 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     fn term(&mut self, file: FileId, tt: &TypeTerm, gens: &[String], report: bool, pos: Pos) -> Ty {
+        let t = self.bare_term(file, tt, gens, report, pos);
+        if let (true, Some(r)) = (report, &tt.refine) {
+            self.refine(&t, r, tt.path.first().map_or(pos, |p| p.pos));
+        }
+        t
+    }
+
+    /// 写在类型 `t` 后面的限制（types.md 1.3）：种类要对得上，边界要写对，至少要有一个值满足它（X0328）。
+    fn refine(&mut self, t: &Ty, r: &Refine, pos: Pos) {
+        let mut base = t.clone();
+        while let Ty::Adt(id, _) = &base {
+            match self.distinct_base(id) {
+                Some(b) if b != base => base = b,
+                _ => break,
+            }
+        }
+        let shown = format!("{} {}{}{}", if r.kind == RefineKind::In { "in" } else { "len" }, r.lo, if r.inclusive { "..=" } else { ".." }, r.hi);
+        let (msg, hint) = match (&base, r.kind) {
+            (Ty::Unknown | Ty::Param(_), _) => return,
+            (Ty::Int(k), RefineKind::In) => match whole_bounds(r) {
+                None => (format!("`{t} {shown}` 的边界不是整数"), "整数类型的范围两头都写整数"),
+                Some((lo, hi)) => {
+                    let (min, max) = k.range();
+                    if lo.max(min) <= hi.min(max) {
+                        return;
+                    }
+                    (format!("`{t} {shown}` 里一个数也没有"), "小的写在前面，并且要在这个类型装得下的数里面")
+                }
+            },
+            (Ty::Float(_), RefineKind::In) => {
+                let num = |s: &str| s.replace('_', "").parse::<f64>().ok();
+                match (num(&r.lo), num(&r.hi)) {
+                    (Some(lo), Some(hi)) if lo < hi || lo == hi && r.inclusive => return,
+                    (Some(_), Some(_)) => (format!("`{t} {shown}` 里一个数也没有"), "小的写在前面"),
+                    _ => (format!("`{t} {shown}` 的边界要写成十进制的数"), "例如 `F64 in 0.5..=2.5`"),
+                }
+            }
+            (Ty::Str | Ty::Bytes | Ty::List(_), RefineKind::Len) => match whole_bounds(r) {
+                None => (format!("`{t} {shown}` 的边界不是整数"), "长度两头都写整数"),
+                Some((lo, hi)) if lo.max(0) <= hi => return,
+                Some(_) => (format!("`{t} {shown}` 里一个长度也没有"), "小的写在前面，长度不会是负数"),
+            },
+            (_, RefineKind::In) => (format!("{t} 后面不能写 `{shown}`"), "`in` 只能写在整数和小数后面；限制 String、Bytes、List 的长度写 `len`"),
+            (_, RefineKind::Len) => (format!("{t} 后面不能写 `{shown}`"), "`len` 只能写在 String、Bytes、List 后面；限制数的大小写 `in`"),
+        };
+        self.report(diag("X0328", pos, msg).hint(hint));
+    }
+
+    fn bare_term(&mut self, file: FileId, tt: &TypeTerm, gens: &[String], report: bool, pos: Pos) -> Ty {
         let shown = tt.path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
         let pos = tt.path.first().map(|p| p.pos).unwrap_or(pos);
         match self.head(file, &tt.path, gens) {
@@ -1875,16 +1936,6 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             StmtKind::Hold(b) => self.block(b),
             StmtKind::During(d) => self.during_block(d),
-            StmtKind::Reweave(ops) => {
-                for op in ops {
-                    match op {
-                        ReweaveOp::Insert(with) => {
-                            self.check(with, &Ty::Str);
-                        }
-                        ReweaveOp::Retire(_) => {}
-                    }
-                }
-            }
             StmtKind::Return(v) => self.ret(v.as_ref(), s.pos),
             StmtKind::Break | StmtKind::Continue => {
                 if self.loops == 0 {
@@ -2325,6 +2376,19 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    /// `retire` 后面写成了依赖的键（types.md 8.8）：键指的是谁由装配决定，能拆的又只有自己插入的线，所以要写全名。
+    fn retire_by_key(&mut self, x: &Expr) -> bool {
+        let ExprKind::Name(n) = &x.kind else { return false };
+        if self.local(n).is_some() || !matches!(self.member(n), Some(Member::Need { .. })) {
+            return false;
+        }
+        self.report(
+            diag("X0320", x.pos, format!("`retire` 后面要写线的全名（String），`{n}` 是依赖的键"))
+                .hint("写成 `retire \"模块.线名\"`；能拆的只有这根线自己插入的，`upgrade.inserted()` 列得出来"),
+        );
+        true
+    }
+
     fn effects(&mut self, sig: &Signature, wraps: Wraps, pos: Pos) {
         let l = sig.label.clone();
         if sig.reweave {
@@ -2480,6 +2544,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 problems.push(format!("缺少 {} `{name}`", if is_act { "act" } else { "fn" }));
                 continue;
             };
+            self.typed.served.insert(crate::typed::key(&sast.members[i]));
             let have = self.member_sig(i);
             let show = |s: &Signature| s.params.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ");
             if want.params != have.params {
@@ -2604,10 +2669,6 @@ impl<'c, 'w> Fx<'c, 'w> {
                         let z = self.zonk(&t);
                         if matches!(z, Ty::Func(..) | Ty::Iface(_) | Ty::Membrane(_) | Ty::Strand(_) | Ty::Anon(_)) {
                             self.report(diag("X0322", x.pos, format!("{z} 不能写进插值")));
-                        } else if self.is_draft(&z) {
-                            // 临时：测试员 A 的 T4 用例还写着旧规则（测试里调用返回 `Preview` 的工具报 X0472），它把草稿
-                            // 写进插值。改掉以后删掉这一支，X0472 就不再报了（tests/scope/T7-fakes-claude.md 的答疑）。
-                            self.report(diag("X0472", x.pos, "草稿不能整个写进插值").hint("草稿的内容写 `.value`"));
                         }
                     }
                 }
@@ -2673,6 +2734,16 @@ impl<'c, 'w> Fx<'c, 'w> {
                 for (k, path) in deps {
                     self.replace_key(k);
                     self.check(path, &Ty::Str);
+                }
+                self.refused()
+            }
+            ExprKind::Plug(ops) => {
+                self.effect_ctx(Eff::Reweave, e.pos);
+                for (op, x) in ops {
+                    if *op == PlugOp::Retire && self.retire_by_key(x) {
+                        continue;
+                    }
+                    self.check(x, &Ty::Str);
                 }
                 self.refused()
             }
@@ -4407,6 +4478,25 @@ mod tests {
         assert_eq!(qty(&"9".repeat(60), "tok"), None);
         assert_eq!(qty(&format!("1.{}", "3".repeat(60)), "h"), Some(4_800_000_000_000 - 1));
         assert_eq!(codes("too_long", "fn f() -> Bool {\n    const a = 9999999h\n    return a > 1s\n}\n"), ["X0321"]);
+    }
+
+    /// 写错的限制（types.md 1.3）。
+    #[test]
+    fn limits_must_make_sense() {
+        let f = |t: &str| format!("distinct Small = U8\n\nrecord R {{\n    a: {t}\n}}\n");
+        for bad in [
+            "I64 in 5..=1", "U8 in 300..=400", "U8 in -5..=-1", "U8 in 9..9", "I64 in 1.5..=2.5", "Bool len 1..=2", "String in 1..=2", "Map[String, I64] len 1..=2",
+            "Duration in 1..=5", "F64 in 2.0..2.0", "F64 in 3..=2", "F64 in 0x1..=0x2", "Bytes len -3..=-1", "List[U8 in 9..=1]", "List[U8] in 1..=2", "Small len 1..=2",
+            "Small in 256..=300",
+        ] {
+            assert_eq!(codes("limit_bad", &f(bad)), ["X0328"], "{bad}");
+        }
+        for good in [
+            "I64 in 1..=1", "U8 in -5..=500", "I64 in 0x10..=0x20", "I64 in 0..=99999999999999999999999999999999999999999", "F64 in 1..=2", "F32 in -0.5..0.5",
+            "String len 0..=0", "Bytes len -1..=3", "List[U8 in 0..=9] len 1..5", "Small in 1..=5",
+        ] {
+            assert_eq!(codes("limit_good", &f(good)), [] as [&str; 0], "{good}");
+        }
     }
 
     /// 没写类型的常量，值不是字面量时也要知道类型。以前当成“不知道”，用错了不报，编译出来是坏的。

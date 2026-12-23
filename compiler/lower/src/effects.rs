@@ -31,6 +31,7 @@ pub fn names_expr(e: &Expr, out: &mut HashSet<String>) {
         ExprKind::Paren(x) | ExprKind::Do(x) | ExprKind::Reweave(x) | ExprKind::Unary { operand: x, .. } => names_expr(x, out),
         ExprKind::List(xs) => xs.iter().for_each(|x| names_expr(x, out)),
         ExprKind::Replace(deps) => deps.iter().for_each(|(_, x)| names_expr(x, out)),
+        ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| names_expr(x, out)),
         ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, x)| names_expr(x, out)),
         ExprKind::Lambda { body, .. } => names_expr(body, out),
         ExprKind::Match { scrutinee, arms } => {
@@ -264,15 +265,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 分支传出的错误（放在 `addr`）：按所在函数的方式接着传出去。
-    fn rethrow(&mut self, addr: Value, pos: Pos) {
+    pub fn rethrow(&mut self, addr: Value, pos: Pos) {
         let ct = self.carrier_ty();
+        let v = self.load_val(addr, &ct);
+        if self.break_trial(v) {
+            return;
+        }
         match self.try_ {
             TryMode::Return => {
-                let v = self.load_val(addr, &ct);
                 self.emit_return(v, &ct, pos);
             }
             TryMode::Branch { slot, .. } => {
-                let v = self.load_val(addr, &ct);
                 let v = self.carry_out(v, &ct);
                 self.store_val(slot, v, &ct);
                 let one = self.branch_error();

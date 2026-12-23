@@ -132,7 +132,7 @@ test "价格超出范围时不执行" {
 
 **测线。** `weave 线名` 织入一根线，得到它的句柄，再用 `句柄.工具(...)` 调用工具。它需要的接口，由测试里的**假线**提供，所以要先织入假线，再织入被测的线。假线就是一根普通的线，也可以有自己的工具，用来布置场景、查看收到了什么。
 
-文件夹、程序、网络的假线不用自己写，标准库里有：`testing.FakeFolder`、`testing.FakeProgram`、`testing.FakeHttp`。例如一根读说明的线：
+文件夹、程序、网络的假线不用自己写，标准库里有：`testing.FakeFolder`、`testing.FakeProgram`、`testing.FakeHttp`、`testing.FakeLive`。例如一根读说明的线：
 
 ```pack notes/x.pack
 pack notes @0.1.0

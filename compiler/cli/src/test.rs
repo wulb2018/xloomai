@@ -2,7 +2,7 @@
 //!
 //! 检查、工具说明的快照（6.1）；然后降级出测试单元（xir.md 第 14 节）和各根线，编译成镜像放进临时目录，
 //! 每个测试启动一个测试宿主 `xtest` 的子进程（testing.md 第 8 节），读它最后一行的 JSON。
-//! 找不到 `xtest`、或者代码生成还不支持某个单元时，相应的测试报"跳过"。
+//! 通过以后再查 `act` 的撤销（5.1，undone.rs）。找不到 `xtest`、或者代码生成还不支持某个单元时，相应的测试报"跳过"。
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::display;
 use crate::json::{self, Json};
+use crate::undone::{not_undone, order_matters, Acts};
 
 const USAGE: &str = "用法：x test [路径...] [-k 文字] [--json] [--update] [--timeout 秒]";
 
@@ -199,7 +200,7 @@ pub fn run(args: &[String]) -> ExitCode {
     for c in &cases {
         let out = match &host {
             Err(why) => Outcome::Skip(why.clone()),
-            Ok(h) => h.run(c, o.timeout),
+            Ok(h) => h.check(c, o.timeout, &l.acts),
         };
         match &out {
             Outcome::Pass => pass += 1,
@@ -261,12 +262,35 @@ impl Host {
         Ok(Host { xtest, dir, failed })
     }
 
-    fn run(&self, c: &Case, timeout: u64) -> Outcome {
+    /// 运行一个测试。通过时再查做过的 `act`：撤销以后回到原样；写了 `commutes` 的，换一种次序撤销结果也一样（testing.md 5.1）。
+    fn check(&self, c: &Case, timeout: u64, acts: &Acts) -> Outcome {
+        let (out, report) = self.run(c, timeout, false);
+        let (Outcome::Pass, Some(report)) = (&out, report) else { return out };
+        let failed = |reason: &str, message: String| Outcome::Fail(Failure { reason: reason.into(), message: Some(message), ..Failure::default() });
+        if let Some(why) = not_undone(acts, &report) {
+            return failed("undo", why);
+        }
+        if report.get("swap") != Some(&Json::Bool(true)) {
+            return out;
+        }
+        match self.run(c, timeout, true) {
+            (Outcome::Pass, Some(other)) => order_matters(acts, &report, &other).map_or(out, |why| failed("commutes", why)),
+            // 先做的先撤以后，测试自己都通不过了。超时、宿主出错照原样报。
+            (Outcome::Fail(f), _) if !matches!(f.reason.as_str(), "timeout" | "host") => {
+                let why = f.message.as_deref().map(|m| format!("：{m}")).unwrap_or_default();
+                failed("commutes", format!("先做的先撤，这个测试就通不过了，{}{why}", reason_text(&f.reason)))
+            }
+            (other, _) => other,
+        }
+    }
+
+    /// 启动一次测试宿主。返回结果，和它最后一行的 JSON。`first`：撤销时先做的先撤（xir.md 14.5）。
+    fn run(&self, c: &Case, timeout: u64, first: bool) -> (Outcome, Option<Json>) {
         // 测试单元或它要织入的线编译失败：跳过（代码生成还不支持）。
         let needs = std::iter::once(c.unit.name.as_str()).chain(c.unit.targets.iter().map(|t| t.strand.as_str()));
         for n in needs {
             if let Some((_, e)) = self.failed.iter().find(|(u, _)| u == n) {
-                return Outcome::Skip(format!("{n} 编译失败：{e}"));
+                return (Outcome::Skip(format!("{n} 编译失败：{e}")), None);
             }
         }
         let image = self.dir.join(format!("{}.xs", c.unit.name));
@@ -276,13 +300,14 @@ impl Host {
             .arg(&self.dir)
             .arg("--test")
             .arg(c.index.to_string())
+            .args(if first { &["--undo", "first"][..] } else { &[] })
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
         let mut child = match child {
             Ok(ch) => ch,
-            Err(e) => return Outcome::Skip(format!("无法启动测试宿主：{e}")),
+            Err(e) => return (Outcome::Skip(format!("无法启动测试宿主：{e}")), None),
         };
         let mut so = child.stdout.take();
         let mut se = child.stderr.take();
@@ -316,16 +341,16 @@ impl Host {
         let stdout = out_t.join().unwrap_or_default();
         let stderr = err_t.join().unwrap_or_default();
         let Some(status) = status else {
-            return Outcome::Fail(Failure { reason: "timeout".into(), message: Some(format!("超过 {timeout} 秒")), ..Failure::default() });
+            return (Outcome::Fail(Failure { reason: "timeout".into(), message: Some(format!("超过 {timeout} 秒")), ..Failure::default() }), None);
         };
         let last = stdout.lines().rev().find(|l| !l.trim().is_empty()).and_then(json::parse);
         match (status.code(), last) {
-            (Some(0 | 1), Some(j)) => outcome(&j),
+            (Some(0 | 1), Some(j)) => (outcome(&j), Some(j)),
             (code, _) => {
                 let code = code.map_or_else(|| "被信号结束".to_string(), |c| format!("退出码 {c}"));
                 let tail: Vec<&str> = stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
                 let tail = if tail.is_empty() { String::new() } else { format!("：{}", tail.join(" / ")) };
-                Outcome::Fail(Failure { reason: "host".into(), message: Some(format!("测试宿主出错（{code}）{tail}")), ..Failure::default() })
+                (Outcome::Fail(Failure { reason: "host".into(), message: Some(format!("测试宿主出错（{code}）{tail}")), ..Failure::default() }), None)
             }
         }
     }
@@ -378,6 +403,8 @@ fn reason_text(r: &str) -> &str {
         "offline" => "碰了真的外界",
         "leak" => "有残留",
         "timeout" => "超时",
+        "undo" => "act 撤销以后没有回到原样",
+        "commutes" => "act 写了 commutes，换一种次序撤销，结果不一样",
         "host" => "测试宿主出错",
         r => r,
     }

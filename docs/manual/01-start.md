@@ -56,7 +56,6 @@ x new hello
 
 ```pack hello/x.pack
 pack hello @0.1.0
-/// 第一个 X 程序。
 ```
 
 `hello.x` 是程序：

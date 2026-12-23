@@ -266,6 +266,9 @@ impl Printer {
         for m in &s.migrates {
             self.line(1, &format!("migrate {} shape {} @{}", m.keep, quote(&m.shape), m.func));
         }
+        for f in &s.fields {
+            self.line(1, &format!("field {} {} at {}", f.name, quote(&f.ty), f.at));
+        }
         for n in &s.nets {
             self.line(1, &format!("net {}", quote(&n.pattern)));
         }
@@ -357,6 +360,10 @@ fn host(h: &Host) -> String {
     match h {
         Host::Provide { key, value } => format!("{name} {key}, {value}"),
         Host::Replace { keys, paths, out, cell } => format!("{name} [{}], {paths}, {out}, {cell}", keys.join(", ")),
+        Host::Plug { inserts, texts, out, cell } => {
+            let ops: Vec<&str> = inserts.iter().map(|i| if *i { "insert" } else { "retire" }).collect();
+            format!("{name} [{}], {texts}, {out}, {cell}", ops.join(", "))
+        }
         Host::Call { target, args, ret, cell } | Host::Act { target, args, ret, cell } => match cell {
             Some(c) => format!("{name} {target}, {args}, {ret}, {c}"),
             None => format!("{name} {target}, {args}, {ret}"),

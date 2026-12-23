@@ -420,6 +420,8 @@ pub struct Strand {
     pub keeps: Vec<Keep>,
     /// `migrate`：换线时把旧结构的 keep 换成现在的类型（6.3，v0.2）。
     pub migrates: Vec<Migrate>,
+    /// `field`：字段在状态区里的位置，只有给 `x test` 编译时才写（6.3a，v0.2）。
+    pub fields: Vec<StateField>,
     /// `net "模式"`：这根线得到的网络范围（6.4，v0.2）。没有就不能联网。
     pub nets: Vec<Net>,
     /// `key "名字"`：这根线可以用的、由宿主保管的 key（6.4，v0.2）。
@@ -457,6 +459,17 @@ pub const NET_HANDLER: &str = "std.net.Handler";
 
 /// 宿主提供的 HTTP 客户端（net.md 第 2 节）。
 pub const NET_HTTP: &str = "std.net.Http";
+
+/// 宿主提供的边收边读的 HTTP 客户端（net.md 第 5 节）。
+pub const NET_LIVE: &str = "std.net.Live";
+
+/// 宿主提供的 WebSocket 客户端（net.md 第 6 节）。
+pub const NET_SOCKET: &str = "std.net.Socket";
+
+/// 是不是由宿主提供的、要网络范围的接口：`need` 了其中一个 @1 的线才有 `net`、`key` 行。
+pub fn is_net_client(iface: &str) -> bool {
+    matches!(iface, NET_HTTP | NET_LIVE | NET_SOCKET)
+}
 
 /// 检查 key 的名字（net.md 3.1）：1 到 64 个字符，只有小写字母、数字、`-`、`_`，第一个是字母或数字。错误时返回原因。
 pub fn check_key_name(s: &str) -> Result<(), String> {
@@ -567,6 +580,15 @@ pub struct Keep {
     pub out: String,
     /// 把值深复制进来的 `entry` 函数。
     pub inp: String,
+    pub pos: Pos,
+}
+
+/// `field 名字 "类型" at 偏移`（6.3a）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateField {
+    pub name: String,
+    pub ty: String,
+    pub at: u64,
     pub pos: Pos,
 }
 
@@ -963,6 +985,11 @@ pub enum Host {
     /// 换掉提供这几个依赖的线，等到换完（7.7，v0.2）。`paths` 是和键一样多的 `String`，`out` 是清零的 24 字节。
     /// 只有带等待格的写法。
     Replace { keys: Vec<String>, paths: Value, out: Value, cell: Value },
+    /// 插入、拆出几根线，等到做完（7.8，v0.2）。`inserts` 一行一个：`true` 是插入，`false` 是拆出；`texts` 是一样多的 `String`，
+    /// 依次是路径或者线的全名；`out` 同 `Replace`。只有带等待格的写法。
+    Plug { inserts: Vec<bool>, texts: Value, out: Value, cell: Value },
+    /// 这根线插入过、现在还在的线的全名，`List[String]`（7.8，v0.2）。
+    Inserted,
     /// 测试用的宿主操作（14.2），只能写在测试单元里。`target` 是 `target` 块的名字（`t0`）。
     /// `host.weave tN [as 键], out`：写了键时，这根线唯一的 `give` 对别的线来说叫这个名字。
     TestWeave { target: String, key: Option<String>, out: Value, cell: Option<Value> },
@@ -1019,6 +1046,8 @@ impl Host {
             Host::Reweave { .. } => "host.reweave",
             Host::ReweaveError { .. } => "host.reweave_error",
             Host::Replace { .. } => "host.replace",
+            Host::Plug { .. } => "host.plug",
+            Host::Inserted => "host.inserted",
             Host::TestWeave { .. } => "host.weave",
             Host::TestRemove { .. } => "host.remove",
             Host::TestTool { .. } => "host.tool",
@@ -1058,7 +1087,7 @@ impl Host {
             | Host::TestDraft { cell, .. }
             | Host::TestApprove { cell, .. } => *cell,
             Host::Together { wait, .. } => wait.map(|(_, c)| c),
-            Host::Replace { cell, .. } => Some(*cell),
+            Host::Replace { cell, .. } | Host::Plug { cell, .. } => Some(*cell),
             _ => None,
         }
     }
@@ -1075,6 +1104,7 @@ impl Host {
                 | Host::Sleep { .. }
                 | Host::FieldWait { .. }
                 | Host::Replace { .. }
+                | Host::Plug { .. }
                 | Host::TestWeave { .. }
                 | Host::TestRemove { .. }
                 | Host::TestTool { .. }
@@ -1090,7 +1120,7 @@ impl Host {
         use MType::*;
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::OwnerEnter | Host::OwnerUndo | Host::Fresh => vec![],
-            Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono => vec![],
+            Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono | Host::Inserted => vec![],
             Host::OwnerFree { owner } | Host::OwnerNext { owner } | Host::OwnerLeave { owner } => vec![(*owner, Ptr)],
             Host::OwnerKeep { owner, ptr, len } => vec![(*owner, Ptr), (*ptr, Ptr), (*len, I64)],
             Host::Alloc { owner, size, align } => vec![(*owner, Ptr), (*size, I64), (*align, I64)],
@@ -1098,7 +1128,7 @@ impl Host {
             Host::Log { text, len } | Host::Report { text, len } => vec![(*text, Ptr), (*len, I64)],
             Host::Reweave { path, len, why } => vec![(*path, Ptr), (*len, I64), (*why, Ptr)],
             Host::ReweaveError { why } => vec![(*why, Ptr)],
-            Host::Replace { paths, out, cell, .. } => vec![(*paths, Ptr), (*out, Ptr), (*cell, Ptr)],
+            Host::Replace { paths, out, cell, .. } | Host::Plug { texts: paths, out, cell, .. } => vec![(*paths, Ptr), (*out, Ptr), (*cell, Ptr)],
             Host::Provide { value, .. } => vec![(*value, Ptr)],
             Host::Call { args, ret, cell, .. } | Host::Act { args, ret, cell, .. } => with_cell(vec![(*args, Ptr), (*ret, Ptr)], *cell),
             Host::Undo { func, env } | Host::AfterQuiet { func, env } => vec![(*func, Ptr), (*env, Ptr)],
@@ -1135,12 +1165,12 @@ impl Host {
         use MType::*;
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::Alloc { .. } => &[Ptr],
-            Host::OwnerEnter | Host::OwnerKeep { .. } | Host::OwnerUndo => &[Ptr],
+            Host::OwnerEnter | Host::OwnerKeep { .. } | Host::OwnerUndo | Host::Inserted => &[Ptr],
             Host::Call { .. } | Host::Act { .. } | Host::Pay { .. } | Host::Sleep { .. } | Host::FieldWait { .. } => &[I32],
             Host::TestWeave { .. } | Host::TestRemove { .. } | Host::TestTool { .. } | Host::TestServe { .. } | Host::TestToolJson { .. } => &[I32],
             Host::TestDraft { .. } | Host::TestApprove { .. } => &[I32],
             Host::TrialUndo { cell: Some(_), .. } => &[I32],
-            Host::Reweave { .. } | Host::ReweaveError { .. } | Host::Replace { .. } => &[I32],
+            Host::Reweave { .. } | Host::ReweaveError { .. } | Host::Replace { .. } | Host::Plug { .. } => &[I32],
             Host::Trial | Host::Together { .. } | Host::Now | Host::Mono => &[I64],
             _ => &[],
         }
@@ -1157,6 +1187,7 @@ impl Host {
                 | Host::Sleep { .. }
                 | Host::FieldWait { .. }
                 | Host::Replace { .. }
+                | Host::Plug { .. }
                 | Host::TestWeave { .. }
                 | Host::TestRemove { .. }
                 | Host::TestTool { .. }
@@ -1173,7 +1204,7 @@ impl Host {
     pub fn operands_mut(&mut self) -> Vec<&mut Value> {
         match self {
             Host::State | Host::OwnerStrand | Host::OwnerCall | Host::OwnerNew | Host::OwnerEnter | Host::OwnerUndo | Host::Fresh => vec![],
-            Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono => vec![],
+            Host::Trial | Host::Hold | Host::HoldEnd | Host::Now | Host::Mono | Host::Inserted => vec![],
             Host::OwnerFree { owner } | Host::OwnerNext { owner } | Host::OwnerLeave { owner } => vec![owner],
             Host::OwnerKeep { owner, ptr, len } => vec![owner, ptr, len],
             Host::Alloc { owner, size, align } => vec![owner, size, align],
@@ -1181,7 +1212,7 @@ impl Host {
             Host::Log { text, len } | Host::Report { text, len } => vec![text, len],
             Host::Reweave { path, len, why } => vec![path, len, why],
             Host::ReweaveError { why } => vec![why],
-            Host::Replace { paths, out, cell, .. } => vec![paths, out, cell],
+            Host::Replace { paths, out, cell, .. } | Host::Plug { texts: paths, out, cell, .. } => vec![paths, out, cell],
             Host::Provide { value, .. } => vec![value],
             Host::Call { args, ret, cell, .. } | Host::Act { args, ret, cell, .. } => {
                 let mut v = vec![args, ret];

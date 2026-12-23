@@ -996,6 +996,13 @@ impl Parser {
                     let func = p.at()?;
                     s.migrates.push(Migrate { keep, shape, func, pos: lpos });
                 }
+                "field" => {
+                    let name = p.ident()?;
+                    let ty = p.string()?;
+                    p.kw("at")?;
+                    let at = p.uint()?;
+                    s.fields.push(StateField { name, ty, at, pos: lpos });
+                }
                 "net" => {
                     let pattern = p.string()?;
                     s.nets.push(Net { pattern, pos: lpos });
@@ -1016,7 +1023,7 @@ impl Parser {
                     s.stateless = true;
                 }
                 other => {
-                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write、keep、migrate、net、listen"))
+                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write、keep、migrate、field、net、listen"))
                 }
             }
             p.end_line()
@@ -1432,6 +1439,26 @@ impl Parser {
                 let out = self.comma_value()?;
                 Host::Replace { keys, paths, out, cell: self.comma_value()? }
             }
+            "plug" => {
+                self.p('[')?;
+                let mut inserts = Vec::new();
+                loop {
+                    let pos = self.pos();
+                    inserts.push(match self.ident()?.as_str() {
+                        "insert" => true,
+                        "retire" => false,
+                        other => return self.err(pos, format!("`host.plug` 里只能写 `insert`、`retire`，不能写 `{other}`（7.8）")),
+                    });
+                    if !self.eat(',') {
+                        break;
+                    }
+                }
+                self.p(']')?;
+                let texts = self.comma_value()?;
+                let out = self.comma_value()?;
+                Host::Plug { inserts, texts, out, cell: self.comma_value()? }
+            }
+            "inserted" => Host::Inserted,
             "provide" => {
                 let key = self.ident()?;
                 Host::Provide { key, value: self.comma_value()? }

@@ -293,7 +293,7 @@ migrate state shape "{value: I64, names: List[String]}" @counter.Counter.migrate
 
 **激活时。** 织入体开始时，`var` 照常求初始值；`keep` 只在标志为 0 时求初始值，求完把标志设为 1。所以依赖离开再回来（重新激活）时 `keep` 保留；宿主在织入体执行之前放进来的值，织入体也不会覆盖。
 
-**换线时宿主的步骤**（`Replace`、`ReplaceWith`，以及 7.6 的 `host.reweave`、7.7 的 `host.replace`）：
+**换线时宿主的步骤**（`Replace`、`ReplaceWith`，以及 7.6 的 `host.reweave`、7.7 的 `host.replace`、7.8 的 `host.plug`）：
 
 1. **预检。** 新版本的每个 `keep` 按名字找旧版本的 `keep`：没有，就照常初始化；结构文本相同，就交接；不同，就在新版本里找这个名字的、结构文本等于旧版本结构文本的 `migrate`；找不到就拒绝这次换线，旧配置不动。旧版本有、新版本没有的 `keep` 丢弃。旧镜像没有 keep 表（ABI v5 镜像、`xir 0.1` 的单元）时当作没有 `keep`。
 2. **停下旧版本。** 照常停止接收调用，让在途的调用结束，再撤销旧版本的效应。在途的调用这样结束：
@@ -311,6 +311,16 @@ migrate state shape "{value: I64, names: List[String]}" @counter.Counter.migrate
 - `out`、`in`、`migrate` 引用的都是 `entry` 函数（X1008）；
 - `migrate` 的名字必须是某个 `keep` 的；结构文本不能和这个 `keep` 现在的相同；同一个 `keep` 的 `migrate` 结构文本不重复（X1011）。
 
+### 6.3a　字段表（v0.2，只给测试用）
+
+`x test` 编译有 `act` 的线时，头部为每个 `var`、`keep` 各写一行，测试宿主用它读出字段的值（14.5）。`x build` 不写。
+
+```
+field state "counter.State" at 0
+```
+
+名字是源码里的，不重复（X1011）；类型是规范类型文本（3.4），写进类型表（3.5，X1010）；偏移是值在状态区里的位置，按类型对齐（X1010）。只能写在 `xir 0.2` 里（X1013）。
+
 ### 6.4　网络（v0.2，N1）
 
 ```
@@ -324,8 +334,8 @@ strand "weather.Weather" @1 {
 ```
 
 - `net "模式"`：降级按 `x.pack` 的 `allow net` 算出这根线所在的包得到的范围，每个模式一行（[net.md](net.md) 第 3 节）。模式是 `*`、`主机`、`主机:端口`、`*.域名`、`*.域名:端口`，IPv6 地址写在方括号里；写错报 X1011。
-- `key "名字"`：降级按 `x.pack` 的 `allow key` 算出，每个名字一行，顺序照 `x.pack`（net.md 3.1）。只能出现在 `need` 了 `std.net.Http` @1 的线上；名字写错、写了两次报 X1011。
-- `need 键 "std.net.Http" @1` 是普通的依赖：织入的线里没有 `give` 它的，就由宿主自带的客户端提供，宿主按**调用方这根线**的 `net` 行放行（net.md 第 2 节）。
+- `key "名字"`：降级按 `x.pack` 的 `allow key` 算出，每个名字一行，顺序照 `x.pack`（net.md 3.1）。只能出现在 `need` 了 `std.net.Http`、`std.net.Live` 或 `std.net.Socket` @1 的线上；名字写错、写了两次报 X1011。
+- `need 键 "std.net.Http" @1`（还有 `std.net.Live`、`std.net.Socket`，net.md 第 5、6 节）是普通的依赖：织入的线里没有 `give` 它的，就由宿主自带的客户端提供，宿主按**调用方这根线**的 `net` 行放行（net.md 第 2 节）。
 - `listen "地址" 键`：只出现在根包的线上。地址是 `主机:端口` 或 `:端口`；`键` 必须是这根线 `give` 的、接口是 `std.net.Handler` @1；同一个地址只能写一次。违反时报 X1011。宿主持有端口，每个请求变成一次对 `键.handle` 的调用（第 13 节的可以等待的调用）；`Replace` 时不关端口。
 - 只能写在 `xir 0.2` 的单元里（X1013）。
 
@@ -442,7 +452,7 @@ strand "weather.Weather" @1 {
 
 ### 7.5　取消点
 
-**取消点**是会等待、并且可能报告"被取消"的宿主操作：`host.call`、`host.act`、`host.together`、`host.pay`、`host.sleep`、`host.field_wait`、`host.replace`。降级在每个取消点之后检查结果，被取消时以 `cancel` 结束（8.5）。取消发生在：`together` 的兄弟分支用 `?` 传出了错误；`pay` 超出预算；这根线正在拆出；被调用的提供方断线。
+**取消点**是会等待、并且可能报告"被取消"的宿主操作：`host.call`、`host.act`、`host.together`、`host.pay`、`host.sleep`、`host.field_wait`、`host.replace`、`host.plug`。降级在每个取消点之后检查结果，被取消时以 `cancel` 结束（8.5）。取消发生在：`together` 的兄弟分支用 `?` 传出了错误；`pay` 超出预算；这根线正在拆出；被调用的提供方断线。
 
 没有取消点的计算（纯计算的循环）不会被打断，到下一个取消点才停下（[concurrency.md](concurrency.md) 第 7 节第 8 条）。第 13 节的等待指令同样是取消点。
 
@@ -499,6 +509,23 @@ strand "weather.Weather" @1 {
 - 是取消点。取消时还没开始换，请求作废；已经开始，就换完或者退回。
 - 镜像在请求提交时读进内存。换线的步骤见 6.3，和 `host.reweave` 不同的是不等这次调用结束。
 - `xir 0.1` 没有这个操作（X1013）。
+
+### 7.8　插入、拆出线（v0.2，排期 K2）
+
+语言层见 [types.md](types.md) 8.8。
+
+| 操作 | 参数 | 结果 | 含义 |
+|---|---|---|---|
+| `host.plug [insert, retire, ...], texts, out, cell` | `ptr` `ptr` `ptr` | `i32` | 插入、拆出几根线，等到做完。方括号里一行一个，只有 `insert`、`retire` 两种，至少一个，可以重复。结果同 `host.replace`：`0` 有结果，写在 `out`；`1` 被取消，不写 `out`；`3` 还没好 |
+| `host.inserted` | — | `ptr` | 这根线插入过、现在还在的线的全名：`List[String]` 的头部，在 `host.owner_call` 名下，先插入的在前。没有时是长度为 0 的列表。不等待，不是取消点 |
+
+- `texts` 指向和方括号里一样多的 `String`（每个 16 字节，紧挨着），依次对应：`insert` 的是镜像的路径，`retire` 的是线的全名。
+- `out` 的布局和代码同 `host.replace`（7.7）。`4` 另有 types.md 8.8 列出的几种情况；`6` 是做了但新的线没起来，都已经退回原来的样子。
+- **先后不由写的次序决定**：宿主把整个块当成一件事，先拆后插，不成就整体退回。同一个块里拆出又插入同一个全名的，按换成新版本处理（6.3 的步骤，`keep` 照样交接）。
+- 镜像在请求提交时读进内存。取消时还没开始做，请求作废；已经开始，就做完或者退回。
+- `host.plug` 只有带等待格的写法（13.4），只能写在 `step` 函数里，写在别处报 X1009。
+- `host.inserted` 在不属于织入的线的代码里、在测试宿主里返回空的列表。测试宿主里 `host.plug` 的代码总是 `1`（拒绝）。
+- `xir 0.1` 没有这两个操作（X1013）。
 
 ---
 
@@ -822,7 +849,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 
 下面的写法通过了类型检查，但降级到 v0.1 的 XIR 还不支持，报 `X1101`（diagnostics.md），在那里生成 `fail`，其余部分照常降级：
 
-- `reweave` 里的 `retire`、`insert`；`xir 0.1` 里还包括换掉自己和别的线（7.6、7.7）。
+- `xir 0.1` 里的 `reweave`：换掉自己和别的线、插入、拆出（7.6 到 7.8）。
 
 `xir 0.1` 的单元里没有 keep 表和 `migrate`（6.3），`keep` 每次激活都重新求初始值；不报错。
 
@@ -843,7 +870,7 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 | 会等待的 `act` backward | 另生成一个 `step local` 版本（名字后加 `.backward.step`）；登记给 `host.undo` 的撤销函数是 `step body`，调用这个版本；宿主调用的 backward 入口是 `step call` |
 | 工具会等待时，返回 `Preview[T]` 的工具的草稿和提交 | 都是 `step call`，体直接写在里面 |
 
-不是状态机的代码（不会等待的入口、`thunk`、普通函数）调用会等待的函数时，调用的是它的普通版本，里面的等待照旧阻塞（13 节开头）。会等待的函数的普通版本也照常生成，给这些地方用。`host.replace` 没有阻塞的写法（7.7），普通版本在那里生成 `fail`：这些地方都不能换别的线（types.md 8.7），执行不到。
+不是状态机的代码（不会等待的入口、`thunk`、普通函数）调用会等待的函数时，调用的是它的普通版本，里面的等待照旧阻塞（13 节开头）。会等待的函数的普通版本也照常生成，给这些地方用。`host.replace`、`host.plug` 没有阻塞的写法（7.7、7.8），普通版本在那里生成 `fail`：这些地方都不能换别的线、装拆插件（types.md 8.7、8.8），执行不到。
 
 **`step local` 的帧。** 偏移 0 是恢复点；从偏移 8 开始依次放参数，类型和顺序与 `local` 版本的参数相同（内存里的值放地址，`var` 接收者放地址和主人，结果在内存里时第一个是写结果的地址），每个按自己的大小对齐；接着放机器值的结果；再往后是函数自己用的部分。调用方在 `host.owner_call` 名下 `host.alloc` 这块帧（大小等被调用的函数降级完以后填上），存好参数，执行 `call`；做完以后取出结果，`host.free` 这块帧。
 
@@ -859,6 +886,8 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 **`together` 的快照**（13.5）：线有状态区时，在 `host.owner_call` 名下复制整个状态区，字段里堆上的部分逐个深复制；没有状态区时传空地址。
 
 **`hold`**：写成 `host.hold` / `host.hold_end`。从块里用 `return`、`?`、`break`、`continue` 离开，或者 `require` 不满足跳到 `trial` 的失败处时，先关掉这些出口越过的 `hold`。
+
+**`trial`**：进入时把块里可能改到的字段（直接改的，经由线的函数改的；撤销的代码里改的不算）在 `host.owner_call` 名下各复制一份。`require` 不满足或 `?` 遇到错误时先 `host.trial_undo`，再把字段放回去，放掉换下来的内容；嵌套时从里到外逐层做。用 `return`、`break`、`continue` 离开时，从里到外逐层 `host.trial_ok`。
 
 **`stateless`**：线没有字段、也没有隐藏位置（12.4）时写上。
 
@@ -937,6 +966,7 @@ v0.2 的 `step` 函数在 `step` 后面写**用途**。宿主看用途决定帧�
 | `host.sleep nanos, cell` | `i64` `ptr` | `i32` | `3` |
 | `host.field_wait 键.字段, old, nanos, dst, cell` | `ptr` `i64` `ptr` `ptr` | `i32` | `3` |
 | `host.replace [键, ...], paths, out, cell` | `ptr` `ptr` `ptr` | `i32` | `3`（没有不带 `cell` 的写法，7.7） |
+| `host.plug [insert, ...], texts, out, cell` | `ptr` `ptr` `ptr` | `i32` | `3`（没有不带 `cell` 的写法，7.8） |
 | `host.trial_undo m, cell` | `i64` `ptr` | `i32` | `3`；撤销完返回 `0` |
 
 其余结果的含义与 v0.1 相同（7.2、7.3）。`snap` 见 13.5。
@@ -1151,6 +1181,30 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 - `show` 的类型要在类型表里（X1003），偏移按类型对齐（X1010）；
 - 测试用的宿主操作写在测试单元以外报 X1014。
 
+### 14.5　报告 `act` 撤销以后的字段
+
+给 `x test` 的撤销检查和交换检查用（testing.md 5.1）。宿主只管报告，比较由 `x test` 做。
+
+测试通过时，最后一行的 JSON 加上两项：
+
+```json
+{"status": "pass", "logs": [], "swap": true, "acts": [
+  {"strand": "counter.Counter", "start": {"state": {"value": 0, "hits": 0}}, "end": {"state": {"value": 0, "hits": 2}}}
+]}
+```
+
+- `acts`：这个测试织入的线里，自己的 `act` 被调用过、镜像里有 `field` 行的，按织入的先后；同一根线织入两次就有两项。谁调用的都算：测试直接调用、别的线、线自己。
+- `start`：织入体执行完时各个字段的值。依赖离开再回来、又激活一次的，用最后一次的。
+- `end`：拆出它之前的值。这时用到它的线都已经拆出，测试直接调用的 `act` 也已经撤销。
+- 值按类型表编码（agent.md 第 2 节）；不能编码的字段不写。
+- `swap`：有一根线的、写了 `commutes` 的 `act`，曾经同时有两次以上做了还没有撤销，不管是不是同一个成员。
+
+`xtest` 加上 `--undo first` 时换一种撤销的次序，别的都一样：
+
+- 测试的账本里，同一根线的、写了 `commutes` 的那几次 `act`，互相之间改成先做的先撤；别的记录仍在原来的位置。`host.remove h` 执行的那一部分也这样。
+- 收尾拆线时，每次在“没有别的线还依赖它”的线里，拆最先织入的那一根。平时是拆最后织入的。
+- 一根线自己做过的几次 `act`，仍然是后做的先撤。
+
 ---
 
 ## 附录 A　版本
@@ -1161,3 +1215,4 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 | v0.2 | 2026-12-20 | 排期 W1：可以等待的调用（第 13 节）：`step` 函数写用途（call / branch / body / local）、等待格、`together` 的快照、撤销也可以等待（`host.trial_undo m, cell`）、子激活与执行权、`hold`、`stateless`；12.6 降级到 v0.2 的约定；临时主人活到整次激活结束、线主人名下的内存延迟回收（7.1、7.2）；`trial` 期间不交出执行权（7.2）；库单元可以有 `step branch` / `body` / `local`（4.1）。12-19 的草案按 Codex 的评审（需求单 009 回单）修订后定稿 |
 | v0.2 增补 | 2026-12-23 | 需求单 081：循环每一轮的临时主人 `host.owner_enter`、`owner_next`、`owner_leave`、`owner_keep`，撤销用的主人 `host.owner_undo`，`host.fresh`；`host.free` 遇到常量什么也不做（7.1）；降级的约定 12.7。以前的镜像照旧能用 |
 | v0.2 增补 | 2026-12-23 | 需求单 084：结果是一个数或真假的原生函数不看主人（12.3）。以前的镜像照旧能用 |
+| v0.2 增补 | 2026-12-23 | 排期 T7：字段表 `field`（6.3a），测试宿主报告 `act` 撤销以后的字段、`--undo first`（14.5） |
