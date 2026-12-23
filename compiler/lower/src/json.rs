@@ -112,7 +112,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let job = self.json_fn(None, name);
         let (sig, _) = self.cx.job_sig(&job);
         let (name, step) = self.want_callee(job);
-        self.call_local(&name, &sig, &[], vals, step)
+        self.call_local(&name, &sig, &[], vals, step, false)
     }
 
     /// 调用 `Cursor` 的方法：`c` 是它的地址。
@@ -121,7 +121,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let (sig, _) = self.cx.job_sig(&job);
         let (name, step) = self.want_callee(job);
         let owner = self.owner();
-        self.call_local(&name, &sig, &[c, owner], vals, step)
+        self.call_local(&name, &sig, &[c, owner], vals, step, false)
     }
 
     fn cur_s(&mut self, c: Value, name: &str, vals: &[V]) -> Value {

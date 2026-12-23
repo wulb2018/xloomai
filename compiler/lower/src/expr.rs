@@ -199,7 +199,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn name(&mut self, e: &Expr, n: &str, ty: &Ty) -> V {
         if let Some(b) = self.lookup(n) {
-            return self.read_local(&b);
+            let v = self.read_local(&b);
+            // 以后不再用这个名字：内容直接交出去（moves.rs）。
+            let last = b.once || self.moving.contains(n);
+            return if last { V::fresh(v.v) } else { v };
         }
         match self.cx.typed.refs.get(&key(e)).cloned() {
             Some(Ref::Member(m)) => self.member_value(&m, e.pos, ty),
@@ -255,7 +258,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     pub fn is_place(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Name(n) => match self.lookup(n) {
-                Some(b) => b.mutable,
+                Some(b) => b.mutable && !self.moving.contains(n),
                 None => matches!(self.cx.typed.refs.get(&key(e)), Some(Ref::Member(m)) if self.cx.st.as_ref().is_some_and(|s| s.fields.contains_key(m))),
             },
             ExprKind::Field { base, name } => {
@@ -395,7 +398,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let Val::M(a) = bv.v else { return self.dummy(ty) };
                 let fa = self.b.padd(a, f.off as i64);
                 let v = self.load_val(fa, ty);
-                V { v, place: bv.place, fresh: false }
+                V { v, place: bv.place, fresh: bv.fresh }
             }
             // 区分类型的 `.value`。
             _ => bv,
@@ -417,7 +420,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let esv = self.b.i64(i128::from(es));
         let a = self.call_rt("x.rt.list_at", &[hdr, i, esv], &[MType::Ptr])[0];
         let v = self.load_val(a, ty);
-        V { v, place: bv.place, fresh: false }
+        V { v, place: bv.place, fresh: bv.fresh }
     }
 
     // ------------------------------------------------------------ 字面量：列表、记录、字符串
@@ -943,7 +946,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let v = self.expr_to(path, &Ty::Str);
         let (sig, _) = self.cx.job_sig(&job);
         let (name, step) = self.want_callee(job);
-        self.call_local(&name, &sig, &[], &[v], step)
+        self.call_local(&name, &sig, &[], &[v], step, false)
     }
 
     /// `std.upgrade` 里的私有函数。
@@ -984,7 +987,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.cancel_unless_zero(r);
         let got = V::fresh(self.load_val(out, &reply));
         let (name, step) = self.want_callee(job);
-        self.call_local(&name, &sig, &[], &[got], step)
+        self.call_local(&name, &sig, &[], &[got], step, false)
     }
 
     /// `wait 膜.字段 != 旧值 [within 时长]`（xir.md 7.4）。宿主把新的值写进 `dst`。
@@ -1050,6 +1053,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     pub fn call_job(&mut self, job: Job, recv: Option<&Expr>, args: &[Arg], _ty: &Ty) -> V {
         let (sig, _) = self.cx.job_sig(&job);
         let during = self.changed_by_call(&job, recv.filter(|_| sig.recv_mut));
+        let new = self.cx.gives_new(&job);
         let (name, step) = self.want_callee(job);
         let ret_heap = self.cx.tys.has_mut_heap(&sig.ret);
         let mut rv = Vec::new();
@@ -1086,7 +1090,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         } else {
             vals = self.args(args, &sig.params, &during);
         }
-        self.call_local(&name, &sig, &rv, &vals, step)
+        self.call_local(&name, &sig, &rv, &vals, step, new)
     }
 
     /// 传一个参数：参数只读，直接传地址；但被调用的函数可能把它原样返回，这时来自可修改位置的值要先复制。
@@ -1772,6 +1776,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.check_written(Val::S(h), &Ty::List(Box::new(et.clone())), Some(&only), &format!("`{what}`"));
             }
             return r;
+        }
+        if let ("len", Some(s)) = (n, self.chars_of(base)) {
+            // 只数个数，不用做成列表。
+            let v = self.expr(s);
+            let (p, l) = self.str_parts(v.v);
+            return V::fresh(Val::S(self.call_rt("x.rt.str_count", &[p, l], &[MType::I64])[0]));
         }
         let lv = self.expr(base);
         let lv = self.steady(lv, base, &Ty::List(Box::new(et.clone())), |me| me.changed_by([a0, item].into_iter().flatten()));

@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use x_sema::check::Signature;
 use x_sema::load::{FileId, World};
 use x_sema::ty::{Ty, TypeId};
-use x_sema::typed::Typed;
+use x_sema::typed::{FnKey, Typed};
 use x_syntax::ast::{ConstDecl, ItemKind, MemberKind, Pos, Strand};
 use x_syntax::Diag;
 use x_xir::{Data, Extern, Func, MType, Unit};
@@ -130,6 +130,9 @@ pub struct Cx<'a, 'c, 'w> {
     pub helpers: HashSet<String>,
     pub diags: Vec<(FileId, Diag)>,
     pub st: Option<StrandCx<'w>>,
+    /// 返回的值是不是新做的（moves.rs）；正在降级的函数是不是。
+    pub news: HashMap<FnKey, bool>,
+    pub giving: bool,
     counter: u32,
     /// 正在降级的代码所在的文件（报诊断用）。
     pub file: FileId,
@@ -162,6 +165,8 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
             helpers: HashSet::new(),
             diags: Vec::new(),
             st: None,
+            news: HashMap::new(),
+            giving: false,
             counter: 0,
             file: 0,
             v2: false,

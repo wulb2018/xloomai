@@ -20,6 +20,8 @@ pub mod helpers;
 pub mod json;
 pub mod layout;
 pub mod limits;
+pub mod moves;
+pub mod names;
 pub mod rounds;
 pub mod steady;
 pub mod step;
