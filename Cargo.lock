@@ -1697,6 +1697,8 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "tokio-native-tls",
+ "url",
  "x_abi",
  "x_execution",
  "x_files",

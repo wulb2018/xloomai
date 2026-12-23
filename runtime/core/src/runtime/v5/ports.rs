@@ -204,8 +204,8 @@ impl Call<'_> {
         ret: usize,
         act: bool,
     ) -> Result<u64, String> {
-        if self.builtin_http(port) {
-            return self.http(member, args, ret, act).await;
+        if let Some(iface) = self.builtin_net(port) {
+            return self.net(&iface, member, args, ret, act).await;
         }
         if let Some(site) = self.site(port) {
             return self.project(site, member, args, ret, act).await;

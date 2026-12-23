@@ -10,10 +10,10 @@ pub(super) fn validate(iface: &IfaceInfo, types: &[TypeDecl]) -> Result<(), Stri
         assert!(d.is_empty(), "{d:?}");
         u
     });
-    let unused: &[_] = if iface.name == x_xir::NET_HANDLER {
-        &["std.net.NetErr"]
-    } else {
-        &[]
+    let unused: &[_] = match iface.name.as_str() {
+        x_xir::NET_HANDLER => &["std.net.NetErr", "std.net.LiveId", "std.net.Opened"],
+        x_xir::NET_LIVE => &["std.net.Response"],
+        _ => &["std.net.LiveId", "std.net.Opened"],
     };
     same_layout(expected, iface, types, unused)
 }
@@ -118,30 +118,70 @@ pub(super) fn result(
             put_headers(heap, &mut out[16..], &r.headers)?;
             store(heap, &mut out[24..], &r.body)?;
         }
-        Err(e) => {
-            out[0] = 1;
-            out[8] = match e {
-                Failure::Denied(url) => {
-                    store(heap, &mut out[16..], url.as_bytes())?;
-                    0
-                }
-                Failure::Key { name, .. } => {
-                    store(heap, &mut out[16..], format!("key {name}").as_bytes())?;
-                    0
-                }
-                Failure::Bad(reason) => {
-                    store(heap, &mut out[16..], reason.as_bytes())?;
-                    1
-                }
-                Failure::Dns => 2,
-                Failure::Refused => 3,
-                Failure::Tls => 4,
-                Failure::Timeout => 5,
-                Failure::Closed => 6,
-                Failure::Large => 7,
-                Failure::NotRead => 8,
-            };
+        Err(e) => put_failure(heap, &mut out, e)?,
+    }
+    copy_out(ret, &out)
+}
+
+/// `Result` 的 `err(NetErr)`，写在开头。
+fn put_failure(heap: &Heap, out: &mut [u8], e: Failure) -> Result<(), String> {
+    out[0] = 1;
+    out[8] = match e {
+        Failure::Denied(url) => {
+            store(heap, &mut out[16..], url.as_bytes())?;
+            0
         }
+        Failure::Key { name, .. } => {
+            store(heap, &mut out[16..], format!("key {name}").as_bytes())?;
+            0
+        }
+        Failure::Bad(reason) => {
+            store(heap, &mut out[16..], reason.as_bytes())?;
+            1
+        }
+        Failure::Dns => 2,
+        Failure::Refused => 3,
+        Failure::Tls => 4,
+        Failure::Timeout => 5,
+        Failure::Closed => 6,
+        Failure::Large => 7,
+        Failure::NotRead => 8,
+    };
+    Ok(())
+}
+
+/// 成功时的内容不比 `NetErr` 大的 `Result`，写成失败。
+pub(super) fn refuse(heap: &Heap, ret: usize, e: Failure) -> Result<(), String> {
+    let mut out = [0; 32];
+    put_failure(heap, &mut out, e)?;
+    copy_out(ret, &out)
+}
+
+/// 只有一个编号的参数。
+pub(super) fn id(args: usize) -> Result<i64, String> {
+    Ok(word(&read(args, 8)?) as i64)
+}
+
+pub(super) fn opened(
+    heap: &Heap,
+    ret: usize,
+    id: i64,
+    status: u16,
+    headers: &Headers,
+) -> Result<(), String> {
+    let mut out = [0; 32];
+    set(&mut out[8..], id as usize);
+    out[16..18].copy_from_slice(&status.to_le_bytes());
+    put_headers(heap, &mut out[24..], headers)?;
+    copy_out(ret, &out)
+}
+
+/// `ok(some(一块))` 或者 `ok(none)`。
+pub(super) fn part(heap: &Heap, ret: usize, part: Option<&[u8]>) -> Result<(), String> {
+    let mut out = [0; 32];
+    if let Some(part) = part {
+        out[8] = 1;
+        store(heap, &mut out[16..], part)?;
     }
     copy_out(ret, &out)
 }

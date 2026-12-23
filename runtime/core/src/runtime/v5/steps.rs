@@ -190,6 +190,15 @@ impl Call<'_> {
                 return Err("恢复时等待格或参数不匹配".into());
             }
             args[0] = wait.result.ok_or("等待尚未完成")?;
+            if let Some(receipt) = self.receipt.take() {
+                // 这时已经到了时限或者取消了，程序不会用它，还回去。
+                if self.interrupted() {
+                    args[0] = 1
+                } else {
+                    receipt.accept();
+                    self.received = true
+                }
+            }
             copy_out(cell, &[0; 16])?;
             return Ok(());
         }
@@ -401,6 +410,7 @@ impl Call<'_> {
             exceeded: AtomicBool::new(false),
         });
         sub.inherited = retain;
+        sub.lines = self.lines.clone();
         sub.limits.push(limit.clone());
         if limit.over() {
             return Ok(1);
@@ -418,7 +428,10 @@ impl Call<'_> {
             })
             .await
         };
-        if limit.over() || sub.cancelled || self.interrupted() || result != Ok(0) {
+        // 收到了内容又做完了，正好这时到时限也算成功，否则这些内容就丢了。
+        let kept = sub.received && !sub.cancelled && result == Ok(0);
+        self.received |= kept;
+        if !kept && (limit.over() || sub.cancelled || self.interrupted() || result != Ok(0)) {
             sub.rollback().await;
             if self.interrupted() {
                 return Ok(2);
@@ -460,6 +473,7 @@ impl Call<'_> {
         let ledger = Arc::new(Mutex::new(Effects::default()));
         let error = Arc::new(Mutex::new(None));
         let next = Arc::new(AtomicUsize::new(0));
+        let received = Arc::new(AtomicBool::new(false));
         let mut jobs = Vec::new();
         let width = if limit == 0 { n } else { n.min(limit) };
         jobs.try_reserve(width).map_err(|_| "分支数量过大")?;
@@ -474,6 +488,8 @@ impl Call<'_> {
             let group = ledger.clone();
             let first = error.clone();
             let index = next.clone();
+            let lines = self.lines.clone();
+            let received = received.clone();
             jobs.push(self.vm.clock.spawn(async move {
                 while !stop.stopped() {
                     let i = index.fetch_add(1, Ordering::Relaxed);
@@ -491,11 +507,13 @@ impl Call<'_> {
                     sub.undo = undo;
                     sub.snapshot = snapshot;
                     sub.limits = limits.clone();
+                    sub.lines = lines.clone();
                     sub.stop = stop.child();
                     let result = sub
                         .drive(pc, Args::Branch(env, i as u64), &mut Chain::default())
                         .await;
                     sub.publish_branch();
+                    received.fetch_or(sub.received, Ordering::AcqRel);
                     let cancelled = sub.cancelled;
                     let status = match result {
                         Ok(0) if sub.journal.trials.is_empty() => continue,
@@ -522,7 +540,10 @@ impl Call<'_> {
         chain.resume().await?;
         let effects = std::mem::take(&mut *ledger.lock().unwrap());
         let failure = error.lock().unwrap().take();
-        if self.interrupted() || failure.is_some() {
+        // 和 `pay` 一样，都做完了又收到过内容，就不因为时限作废。
+        let kept = failure.is_none() && received.load(Ordering::Acquire);
+        self.received |= kept;
+        if !kept && (self.interrupted() || failure.is_some()) {
             effects.unwind().await;
             return failure.unwrap_or(Ok((-2i64) as u64));
         }

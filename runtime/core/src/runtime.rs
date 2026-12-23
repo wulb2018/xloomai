@@ -407,8 +407,9 @@ impl Inner {
             .iter()
             .any(|(other, s)| *other != id && gives(s))
     }
-    fn serves_http(&self, id: StrandId, need: &Need) -> bool {
-        need.iface.name == x_xir::NET_HTTP
+    /// 由宿主自己的网络客户端提供。`net.Socket` 还没有做。
+    fn serves_net(&self, id: StrandId, need: &Need) -> bool {
+        matches!(need.iface.name.as_str(), x_xir::NET_HTTP | x_xir::NET_LIVE)
             && !self.clock.is_virtual()
             && self.strands[&id].waits()
             && self.vacant(id, need)
@@ -455,7 +456,7 @@ impl Inner {
                 Some(p) => {
                     view.insert(n.key.clone(), p);
                 }
-                None if self.serves_http(id, n) => {}
+                None if self.serves_net(id, n) => {}
                 None => match self.offers(id, n) {
                     Some(p) => {
                         view.insert(n.key.clone(), p);

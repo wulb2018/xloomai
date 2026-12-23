@@ -1,6 +1,7 @@
 //! 由宿主保管的 key（net.md 3.1）。请求头里的占位符到发送时才换成内容，回答里原样出现的换成星号。
 use super::*;
 use header::HeaderValue;
+use hyper::body::Bytes;
 use x_keys::{Keys, Secret};
 use x_xir::check_key_name;
 
@@ -165,5 +166,51 @@ fn hide_bytes(body: &mut [u8], key: &[u8]) {
         } else {
             at += 1;
         }
+    }
+}
+
+/// 遮住一段一段来的内容里的 key。末尾像是 key 的开头时先留着，和下一段一起看。
+pub(super) struct Veil {
+    secrets: Vec<Secret>,
+    kept: Vec<u8>,
+}
+impl Veil {
+    pub(super) fn new(secrets: Vec<Secret>) -> Self {
+        let kept = vec![];
+        Self { secrets, kept }
+    }
+    pub(super) fn pass(&mut self, part: Bytes) -> Bytes {
+        if self.secrets.is_empty() {
+            return part;
+        }
+        let mut data = std::mem::take(&mut self.kept);
+        data.extend_from_slice(&part);
+        let mut at = 0;
+        while at < data.len() {
+            let rest = &data[at..];
+            let keys = || self.secrets.iter().map(|s| s.expose().as_bytes());
+            // 可能是更长的一个，还要看后面。
+            if keys().any(|k| k.len() > rest.len() && k.starts_with(rest)) {
+                self.kept = data.split_off(at);
+                break;
+            }
+            let whole = keys().filter(|k| rest.starts_with(k)).map(<[u8]>::len);
+            match whole.max().unwrap_or(0) {
+                0 => at += 1,
+                n => {
+                    data[at..at + n].fill(b'*');
+                    at += n
+                }
+            }
+        }
+        data.into()
+    }
+    /// 后面没有了，把留着的给出来。
+    pub(super) fn rest(&mut self) -> Bytes {
+        let mut data = std::mem::take(&mut self.kept);
+        for secret in &self.secrets {
+            hide_bytes(&mut data, secret.expose().as_bytes())
+        }
+        data.into()
     }
 }
