@@ -63,7 +63,7 @@ impl Jobs {
 fn find_x() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let mut path: Vec<_> = process::tool("x").parent().map(PathBuf::from).into_iter().collect();
+        let mut path: Vec<_> = crate::process::tool("x").parent().map(PathBuf::from).into_iter().collect();
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         if let Ok(path) = std::env::join_paths(path) {
             std::env::set_var("PATH", path);

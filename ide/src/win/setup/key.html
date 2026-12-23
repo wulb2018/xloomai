@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>填 key</title>
+<link rel="stylesheet" href="setup.css">
+<main>
+  <form id="form">
+    <h1>要用一个 key</h1>
+    <p>用来<span id="why"></span>。</p>
+    <label for="key"><span id="name"></span></label>
+    <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴在这里" autofocus>
+    <p class="faint">只会发给 <b id="to"></b>。存在系统的凭据管理器里，软件和大模型都看不到。</p>
+    <p class="bad" id="bad" role="alert"></p>
+    <div class="row end">
+      <button type="button" id="no">先不给</button>
+      <button class="main">存好</button>
+    </div>
+  </form>
+</main>
+<script src="key.js"></script>

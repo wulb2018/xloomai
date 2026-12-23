@@ -2,7 +2,7 @@
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use anthropic::{
-    types::{beta::messages::*, messages::Model},
+    types::{beta::messages::*, messages::Model, models::ModelListParams},
     ApiErrorKind, CallError, Client, StreamError,
 };
 use serde_json::Value;
@@ -18,6 +18,21 @@ pub struct Chat {
 
 const OFFICIAL: &str = "https://api.anthropic.com";
 
+fn client(service: &Service, secret: Option<Secret>) -> Result<Client, Failure> {
+    let key = secret.as_ref().map_or("none", |s| s.expose());
+    anthropic::ClientBuilder::new()
+        .api_key(key)
+        .base_url(&service.url)
+        .build()
+        .map_err(|e| Failure::new(format!("大模型的设置有误：{e}")))
+}
+
+pub async fn list(service: &Service, secret: Option<Secret>) -> Result<Vec<String>, Failure> {
+    let params = ModelListParams::new().limit(1000);
+    let page = client(service, secret)?.models().list(params).await.map_err(call_failed)?;
+    Ok(page.data.into_iter().map(|m| m.id).collect())
+}
+
 impl Chat {
     pub fn new(
         service: &Service,
@@ -25,12 +40,7 @@ impl Chat {
         system: &str,
         tools: &[Tool],
     ) -> Result<Self, Failure> {
-        let key = secret.as_ref().map_or("none", |s| s.expose());
-        let client = anthropic::ClientBuilder::new()
-            .api_key(key)
-            .base_url(&service.url)
-            .build()
-            .map_err(|e| Failure::new(format!("大模型的设置有误：{e}")))?;
+        let client = client(service, secret)?;
         let effort = match service.effort.as_deref() {
             Some("low") => BetaEffortLevel::Low,
             Some("high") => BetaEffortLevel::High,
@@ -114,7 +124,7 @@ impl Chat {
         self.params.messages.push(message.into());
     }
 
-    pub async fn turn(&mut self, on: &mut dyn FnMut(Delta)) -> Result<Reply, Failure> {
+    pub async fn turn(&mut self, on: &mut (impl FnMut(Delta) + ?Sized)) -> Result<Reply, Failure> {
         let call = self.client.beta().messages().create_stream(&self.params);
         let mut stream = call.accumulate().await.map_err(call_failed)?;
         while let Some(event) = stream.try_next().await.map_err(stream_failed)? {

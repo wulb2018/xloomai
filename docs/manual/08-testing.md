@@ -242,6 +242,69 @@ FAIL shop/shop_test.x:40 买到了，按满减以后的价格收
 
 会显示哪一行不成立、当时的值，以及只重跑这一个的命令。
 
+## 自动检查撤销写得对不对
+
+`act` 的 `backward` 写错了，平时看不出来，等到插件拆掉时数据才会乱。所以只要测试里调用过 `act`，`x test` 就会在通过以后多做一步：全部撤销，看字段有没有回到原来的值。不用另外写代码。
+
+```pack counter/x.pack
+pack counter @0.1.0
+```
+
+```x counter/counter.x
+/// 计数。
+pub interface Counter @1 {
+    /// 加上一个数。
+    /// n: 加多少
+    act bump(n: I64) commutes
+}
+
+/// 计数的线。
+strand Count @1 {
+    /// 计数。
+    give counter: Counter@1
+
+    var total: I64 = 0
+
+    weave {
+        provide counter = self
+    }
+
+    act bump(n: I64) commutes {
+        forward {
+            set total = total + n
+        }
+        backward {
+            set total = total - n
+        }
+    }
+
+    /// 现在是多少。
+    tool now() -> I64 {
+        return total
+    }
+}
+```
+
+```x counter/counter_test.x
+test "加两次" {
+    const c = weave Count
+    do c.counter.bump(2)
+    do c.counter.bump(3)
+    expect c.now() == 5
+}
+```
+
+把 `backward` 写成 `total - n - 1`，测试就不通过：
+
+```text
+FAIL counter/counter_test.x:1 加两次
+  act 撤销以后没有回到原样：counter.Count 的 total 原来是 0，撤销以后是 -2
+```
+
+写了 `commutes`（几次之间换个次序撤销也一样）的，做两次以上时还会换一种次序再撤一遍。常见的错是记下旧值、撤销时整个写回去，这样会把别人后来的改动也盖掉。
+
+有两种情况查不出来，要自己写测试：`backward` 里完全忘了提的字段；线自己用 `do` 调用自己的 `act`。
+
 ## 工具说明的快照
 
 工具的说明改了，大模型的用法可能跟着变。运行一次 `x test 目录 --update`，把现在的说明存成快照文件；以后说明有变化，`x test` 会列出改了哪里。确认没问题，再运行一次 `--update`。

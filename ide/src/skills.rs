@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::settings::home;
+use crate::settings::config;
 
 const MAX: u64 = 200 * 1024;
 
@@ -16,7 +16,7 @@ pub struct Skill {
 }
 
 pub fn folder() -> PathBuf {
-    home().join("skills")
+    config().join("skills")
 }
 
 fn good_name(name: &str) -> bool {

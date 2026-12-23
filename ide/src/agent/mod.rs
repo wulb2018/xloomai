@@ -37,11 +37,10 @@ use crate::{
     host::Line,
     model::{Call, Chat, Delta, Failure, Input, Stop},
     payload::Package,
-    process,
     folders::{self, Given, Grant},
     screen::{Asked, Pages, Wanted, What, Which},
     settings::{Service, Settings},
-    skills,
+    setup, skills,
     timers::{Timer, Timers},
     ui::{Action, Command, Event, Mode},
 };
@@ -132,8 +131,8 @@ pub struct Agent {
     /// 一共发了几次、用了多少，给 `/用量` 看。
     spent: (u32, i64),
     timers: Timers,
-    /// 这次对话用的设置。用户改了设置就换一个新的对话。
-    settings: Settings,
+    /// 这次对话用的模型。用户换了模型就换一个新的对话。
+    using: Option<Service>,
     tokens: i64,
     app: Option<App>,
     memory: Memory,
@@ -174,7 +173,7 @@ impl Agent {
             touched: false,
             spent: (0, 0),
             timers: Timers::load(chats::IDE),
-            settings: Settings::default(),
+            using: None,
             tokens: 0,
             app: None,
             memory: Memory::default(),
@@ -208,7 +207,7 @@ impl Agent {
     }
 
     fn service(&self) -> &Service {
-        self.settings.model.as_ref().expect("调用前检查过")
+        self.using.as_ref().expect("调用前检查过")
     }
 
     /// 换一个新的对话。
@@ -230,19 +229,17 @@ impl Agent {
         talk.say(Event::Mode(Mode::Working));
         talk.step("正在想");
         talk.extra.clear();
-        let settings = Settings::load();
-        let ready = matches!(&settings, Ok(s) if s.model.is_some());
-        if !ready {
-            // 刚打的字还给用户，设置好以后直接按回车就行。
-            talk.say(Event::Input(text));
-            talk.say(Event::Mode(Mode::Idle));
-            match settings {
-                Err(why) => talk.say(Event::Say(why)),
-                Ok(_) => show_setup(talk, "还没有设置大模型。"),
+        let service = match Settings::load().map(|s| s.chat()) {
+            Ok(Some(service)) => service,
+            other => {
+                // 刚打的字还给用户，设置好以后直接按回车就行。
+                talk.say(Event::Input(text));
+                talk.say(Event::Mode(Mode::Idle));
+                show_setup(talk, &other.err().map_or("还没有设置大模型。".into(), |why| format!("{why}。")));
+                return;
             }
-            return;
-        }
-        self.use_settings(settings.unwrap_or_default());
+        };
+        self.use_service(service);
         self.plan.clear();
         self.delivered = None;
         self.kept = false;
@@ -284,14 +281,14 @@ impl Agent {
         talk.say(Event::Buttons(self.buttons()));
     }
 
-    /// 每次用的时候再读设置：用户可能刚在终端里改过。换了模型就换一个新的对话。
-    fn use_settings(&mut self, settings: Settings) {
-        if settings != self.settings {
-            if self.settings.model.is_some() {
+    /// 每次用的时候再读设置：用户可能刚在设置里改过。换了模型就换一个新的对话。
+    fn use_service(&mut self, service: Service) {
+        if self.using.as_ref() != Some(&service) {
+            if self.using.is_some() {
                 self.restart();
             }
             self.blind = false;
-            self.settings = settings;
+            self.using = Some(service);
         }
     }
 
@@ -309,7 +306,7 @@ impl Agent {
 
     /// 存下对话。刚做好的应用也存一份，它里面的智能体从这里接着说。
     fn keep_chat(&self) {
-        let (Some(chat), Some(service)) = (&self.chat, &self.settings.model) else { return };
+        let (Some(chat), Some(service)) = (&self.chat, &self.using) else { return };
         let (system, tools) = (system(), tools());
         let mut owners = vec![self.owner()];
         if let (true, Some(app)) = (self.leave, &self.app) {
@@ -367,7 +364,7 @@ impl Agent {
             let chat = match &mut self.chat {
                 Some(chat) => chat,
                 None => {
-                    let service = self.settings.model.as_ref().expect("调用前检查过");
+                    let service = self.using.as_ref().expect("调用前检查过");
                     match Chat::new(service, &system(), &tools()) {
                         Ok(chat) => self.chat.insert(chat),
                         Err(failure) => return Ok(Err(failure)),
@@ -1041,17 +1038,8 @@ fn cut(text: String) -> String {
 
 /// 告诉用户怎样设置大模型。
 fn show_setup(talk: &Talk, why: &str) {
-    let tool = process::tool("xideset");
-    let claude = format!("& \"{}\" claude", tool.display());
-    let other = format!("& \"{}\" openai --url https://地址/v1 --model 模型名", tool.display());
-    talk.say(Event::Say(format!(
-        "{why}在终端（PowerShell）里运行下面其中一条命令，按提示粘贴 key，再回来按回车。\n\n\
-         用 Claude：\n{claude}\n\n用 OpenAI 兼容的服务，把地址和模型名换成你的：\n{other}"
-    )));
-    talk.say(Event::Buttons(vec![
-        ("复制 Claude 的命令".into(), Action::Copy(claude)),
-        ("复制另一条命令".into(), Action::Copy(other)),
-    ]));
+    talk.say(Event::Say(format!("{why}在设置里选一家厂商，填上它的 key，再选一个模型，就能用了。")));
+    talk.say(Event::Buttons(vec![("打开设置".into(), Action::Settings)]));
 }
 
 fn system() -> String {
@@ -1065,24 +1053,34 @@ fn manual() -> &'static str {
 
 /// 界面调用应用的工具：转给宿主，再把结果送回界面。智能体正在忙时也照常用。
 async fn answer_calls(mut calls: UnboundedReceiver<Wanted>, lines: Lines, pages: Pages) {
-    while let Some(wanted) = calls.recv().await {
+    while let Some(mut wanted) = calls.recv().await {
         let (lines, pages) = (lines.clone(), pages.clone());
         tokio::spawn(async move {
-            let done = match lines.get(wanted.from).await {
-                Some(line) => {
-                    let done = from_page(&line, &pages, &wanted).await;
-                    if wanted.from == Which::App && !line.is_open() {
-                        lines.broken.notify_one();
+            let done = match (wanted.from, &mut wanted.what) {
+                // 这两个窗口是 IDE 自己的，和应用没有关系，应用没有在运行也能用。
+                (Which::Settings, What::Call { tool, args }) => setup::answer(tool, args.take()).await,
+                (Which::Key, What::Key(ask, args)) => setup::store(ask, args),
+                (Which::Settings | Which::Key, _) => Err("这个窗口里没有这件事".into()),
+                _ => match lines.get(wanted.from).await {
+                    Some(line) => {
+                        let done = from_page(&line, &pages, &wanted).await;
+                        if wanted.from == Which::App && !line.is_open() {
+                            lines.broken.notify_one();
+                        }
+                        done
                     }
-                    done
-                }
-                None => Err("软件没有在运行，稍等一下再试".into()),
+                    None => Err("软件没有在运行，稍等一下再试".into()),
+                },
             };
+            let stored = wanted.from == Which::Key && done.is_ok();
             let answer = match done {
                 Ok(v) => json!({"id": wanted.id, "ok": v}),
                 Err(why) => json!({"id": wanted.id, "error": why}),
             };
             pages.post(wanted.from, answer);
+            if stored {
+                pages.key_stored();
+            }
         });
     }
 }
@@ -1103,6 +1101,7 @@ async fn from_page(line: &Line, pages: &Pages, wanted: &Wanted) -> Result<Value,
             }
             return Ok(Value::Null);
         }
+        What::Key(..) => return Err("没有这个工具".into()),
     };
     let (strand, tool) = line.find(tool)?;
     let args = if args.is_null() { json!({}) } else { args.clone() };
@@ -1184,6 +1183,10 @@ pub async fn serve(
             let app = State::load().current.and_then(|name| App::open(&name).ok());
             if let Some(app) = app {
                 agent.take_app(app);
+            }
+            // 第一次打开，直接说要先做什么，不用等他打完一句话才知道。
+            if matches!(Settings::load(), Ok(s) if s.vendors.is_empty()) {
+                show_setup(&talk, "第一次用，先选一个大模型。");
             }
             opened(Ok(()));
         }

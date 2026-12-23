@@ -19,7 +19,8 @@ use xide::{
     apps::shelf,
     payload::Package,
     screen::{hidden, Pages, Which},
-    settings::{Kind, Service, Settings},
+    settings::{Chosen, Kind, Settings, Vendor},
+    setup,
     ui::{Action, Command, Event, Mode},
 };
 
@@ -863,8 +864,19 @@ impl Scene {
 }
 
 fn model_is(kind: Kind, url: String) {
-    let service = Service { kind, url, model: "m".into(), key: None, effort: None };
-    Settings { model: Some(service), voice: None }.save().unwrap();
+    let vendor = Vendor {
+        id: "test".into(),
+        from: None,
+        name: "测试".into(),
+        kind,
+        url,
+        key: false,
+        effort: None,
+        models: vec!["m".into()],
+        voices: Vec::new(),
+    };
+    let model = Some(Chosen { vendor: vendor.id.clone(), model: "m".into() });
+    Settings { vendors: vec![vendor], model, voice: None }.save().unwrap();
 }
 
 fn is_say(e: &Event, text: &str) -> bool {
@@ -981,15 +993,175 @@ fn programs() {
         std::fs::copy(from.join(name), to.join(name)).unwrap();
     }
     std::fs::copy(env!("CARGO_BIN_EXE_xide"), to.join("xide.exe")).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_xideset"), to.join("xideset.exe")).unwrap();
     std::env::set_var("XIDE_BIN", to);
     std::env::set_var("XIDE_HIDDEN", "1");
+}
+
+/// 不是真的 key。
+const FAKE: &str = "not-a-real-key-1";
+
+/// 假的厂商：列出模型，回答一句话，收一段声音。返回地址，和每次请求的第一行、带来的 key。
+async fn vendor() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let (mut got, mut part) = (Vec::new(), [0; 8192]);
+            let head = loop {
+                let n = s.read(&mut part).await.unwrap();
+                got.extend_from_slice(&part[..n]);
+                let text = String::from_utf8_lossy(&got).to_ascii_lowercase();
+                let Some(at) = text.find("\r\n\r\n") else { continue };
+                let size = text.split("content-length: ").nth(1).and_then(|t| t.lines().next()?.parse().ok());
+                if got.len() >= at + 4 + size.unwrap_or(0) {
+                    break String::from_utf8_lossy(&got[..at]).into_owned();
+                }
+            };
+            let key = head.lines().find(|l| l.to_ascii_lowercase().starts_with("authorization")).unwrap_or("没有 key");
+            let first = head.lines().next().unwrap().to_string();
+            log.lock().unwrap().push(format!("{first} {key}"));
+            let done = "data: {\"choices\":[{\"delta\":{\"content\":\"能用\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let (status, body) = match first.split(' ').nth(1).unwrap() {
+                _ if !key.ends_with(FAKE) => ("401 Unauthorized", "{}"),
+                "/v1/models" => ("200 OK", r#"{"data":[{"id":"big"},{"id":"small"},{"id":"whisper-9"},{"id":"embed-1"}]}"#),
+                "/v1/chat/completions" => ("200 OK", done),
+                "/v1/audio/transcriptions" => ("200 OK", r#"{"text":""}"#),
+                _ => ("404 Not Found", "{}"),
+            };
+            let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+            s.write_all((head + body).as_bytes()).await.unwrap();
+        }
+    });
+    (url, seen)
+}
+
+/// 在看不见的窗口里，像用户一样把设置点一遍。
+async fn use_setup() {
+    let (url, seen) = vendor().await;
+    let keys = || x_keys::Keys::open(&xide::settings::group()).unwrap();
+    let page = tokio::task::LocalSet::new();
+    page.run_until(async {
+        let mut s = scene(None);
+        // 第一次打开就说要先设置什么，给一个按钮。
+        s.until(|e| matches!(e, Event::Buttons(b) if b.iter().any(|b| b.1 == Action::Settings))).await;
+        s.pages.open(Which::Settings, setup::page()).await.unwrap();
+        // 等到页面上有这些字，再点或者填。
+        const HELP: &str = r#"
+            const see = async (text) => {
+              for (let i = 0; i < 200; i++) {
+                if (document.body.innerText.includes(text)) return;
+                await new Promise((r) => setTimeout(r, 50));
+              }
+              throw new Error(`没有等到“${text}”：${document.body.innerText}`);
+            };
+            const all = (tag, text) => [...document.querySelectorAll(tag)].filter((e) => e.innerText.includes(text));
+            const press = async (text) => { await see(text); all("button", text)[0].click(); };
+            const tick = async (text) => { await see(text); all(".list label", text)[0].querySelector("input").click(); };
+            const type = (id, text) => (document.getElementById(id).value = text);
+            const body = () => document.body.innerText.replace(/\s+/g, " ");
+        "#;
+        let mine = s.pages.clone();
+        let run = |code: String| {
+            let pages = mine.clone();
+            async move { pages.script(Which::Settings, &format!("{HELP}\n{code}")).await.unwrap() }
+        };
+        // key 填错了：存得下，但是拿不到模型的列表，说清楚原因。
+        let text = run(format!(
+            "await see('先选一家'); await see('DeepSeek'); await press('别的厂商'); type('name', '假的一家'); \
+             type('url', '{url}/chat/completions'); type('key', 'wrong-key-000'); await press('保存'); \
+             await see('没有拿到模型的列表'); return body()"
+        ))
+        .await;
+        assert!(text.as_str().unwrap().contains("key 不对"), "{text}");
+        // 改对，勾两个模型，加一个语音的，再换成第二个，各试一下。
+        let text = run(format!(
+            "await press('改 key'); type('key', '{FAKE}'); await press('保存'); await see('small'); \
+             const list = body(); await tick('big'); await tick('small'); await press('好了'); await see('big　在用'); \
+             await press('small'); await see('small　在用'); return list"
+        ))
+        .await;
+        let text = text.as_str().unwrap();
+        assert!(!text.contains("whisper-9") && !text.contains("embed-1"), "不能写应用的先不列出来：{text}");
+        let text = run(
+            "all('button', '＋ 加')[1].click(); await tick('whisper-9'); await press('好了'); await see('whisper-9　在用'); \
+             all('button', '试一下')[0].click(); await see('能用，它回答：能用'); \
+             all('button', '试一下')[1].click(); await see('点麦克风说一句试试'); return document.body.innerHTML"
+                .into(),
+        )
+        .await;
+        assert!(!text.to_string().contains(FAKE), "窗口里不留 key");
+        let settings = Settings::load().unwrap();
+        assert_eq!(settings.chat().unwrap().model, "small");
+        assert_eq!(settings.listener().unwrap().service.model, "whisper-9");
+        assert_eq!(settings.vendors[0].url, url, "复制来的完整地址要去掉后面那一段");
+        let file = std::fs::read_to_string(xide::settings::file()).unwrap();
+        assert!(!file.contains(FAKE), "{file}");
+        assert!(seen.lock().unwrap().iter().any(|l| l.starts_with("POST /v1/audio/transcriptions")));
+
+        // 不用打开窗口，也能在对话里换。
+        s.to.send(Command::Submit("/模型 big".into())).unwrap();
+        s.until(|e| is_say(e, "好，换成 big（假的一家）。下一句从头开始一个新的对话。")).await;
+        assert_eq!(Settings::load().unwrap().chat().unwrap().model, "big");
+        s.to.send(Command::Submit("/模型".into())).unwrap();
+        let asked = s.until(|e| matches!(e, Event::Buttons(b) if b.len() > 1)).await;
+        let Some(Event::Buttons(all)) = asked.last() else { unreachable!() };
+        let names: Vec<_> = all.iter().map(|b| b.0.as_str()).collect();
+        assert_eq!(names, ["打开设置", "small（假的一家）", "不换"]);
+        let Action::Answer(id, n) = all[1].1 else { panic!("{all:?}") };
+        s.to.send(Command::Answer(id, n)).unwrap();
+        s.until(|e| is_say(e, "好，换成 small（假的一家）。下一句从头开始一个新的对话。")).await;
+
+        // 换了地址，原来的 key 不跟过去。删掉一家，key 也删掉。
+        let text = run(
+            "await press('改'); await see('接口'); type('url', 'https://b.example.com/v1'); await press('保存'); \
+             await see('key 要重新填一次'); await press('返回'); await press('删掉'); await see('它的 key 也会'); \
+             await press('删掉'); await see('先选一家'); return body()"
+                .into(),
+        )
+        .await;
+        assert!(text.as_str().unwrap().contains("智谱"));
+        assert_eq!(Settings::load().unwrap(), Settings::default());
+        assert!(keys().get("vendor-custom").unwrap().is_none());
+
+        // 软件要用一个 key：弹出窗口，填好自己关掉；用户关掉就是不给。
+        let ask = || setup::KeyAsk { name: "weather".into(), to: "a.example.com:443".into(), why: "查天气".into() };
+        for (press, given) in [("存好", true), ("先不给", false)] {
+            let fill = async {
+                let code = format!(
+                    "{HELP}\nawait see('查天气'); await see('a.example.com'); type('key', 'short'); \
+                     if ({given}) {{ await press('存好'); await see('长度'); type('key', '{FAKE}') }} \
+                     setTimeout(() => press('{press}'), 50)"
+                );
+                // 窗口还没建好时先等一下。
+                for _ in 0..100 {
+                    if s.pages.script(Which::Key, "return 1").await.is_ok() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                s.pages.script(Which::Key, &code).await.unwrap();
+            };
+            let (done, ()) = tokio::join!(s.pages.key(ask()), fill);
+            assert_eq!(done.unwrap(), given);
+            let stored = keys().get("weather").unwrap();
+            assert_eq!(stored.map(|(k, to)| (k.expose() == FAKE, to)), given.then(|| (true, "a.example.com:443".into())));
+            keys().remove("weather").unwrap();
+        }
+        s.close().await;
+    })
+    .await;
 }
 
 /// 环境变量是整个进程的，所以放在一个测试里先后做。
 #[tokio::test]
 async fn makes_an_app() {
     programs();
+    std::env::set_var("XIDE_KEY_GROUP", "x-test-ide-loop");
+    home("setup");
+    use_setup().await;
     home("claude");
     talk_through(Kind::Anthropic).await;
     home("asking");

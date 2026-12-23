@@ -1,7 +1,10 @@
 //! 斜杠命令和定时的事。
 
 use super::*;
-use crate::slash::{find, split, Slash};
+use crate::{
+    settings::{Chosen, Vendor},
+    slash::{find, split, Slash},
+};
 
 impl Agent {
     /// 用户打的是命令就当场做完，返回 `None`；要交给大模型的返回那句话。
@@ -62,7 +65,7 @@ impl Agent {
             Slash::Connect => match crate::connect::prepare().and_then(|()| crate::connect::show()) {
                 Err(why) => format!("{why}。"),
                 Ok(all) => {
-                    buttons.push(("打开设置文件夹".to_string(), Action::Reveal(crate::settings::home())));
+                    buttons.push(("打开设置文件夹".to_string(), Action::Reveal(crate::settings::config())));
                     let how = "想接哪个，直接说，例如“接上 GitHub”。也可以自己写进 mcp.json，\
                                格式和 Claude Code 的 .mcp.json 一样。";
                     if all.is_empty() { format!("还没有接别人做的工具。\n\n{how}") } else { format!("{all}\n{how}") }
@@ -87,10 +90,9 @@ impl Agent {
                  现在的对话有 {} 个 token，到 {} 会自动整理。",
                 self.spent.0, self.spent.1, self.tokens, MAX_TOKENS
             ),
-            Slash::Model => {
-                let now = Settings::load().ok().and_then(|s| s.model);
-                let now = now.map(|m| format!("现在用的是 {}（{}）。换别的：", m.model, m.url));
-                show_setup(talk, &now.unwrap_or("还没有设置大模型。".into()));
+            Slash::Model => return self.choose_model(talk, rest).await,
+            Slash::Settings => {
+                talk.say(Event::Settings);
                 return None;
             }
             Slash::Help => crate::slash::hint("/"),
@@ -100,12 +102,91 @@ impl Agent {
         None
     }
 
+    /// 换大模型：后面写了名字就直接换，没写就列出来选。用户没选、打了一句别的话，返回那句话。
+    async fn choose_model(&mut self, talk: &mut Talk, name: &str) -> Option<String> {
+        let mut settings = match Settings::load() {
+            Ok(settings) if settings.vendors.iter().any(|v| !v.models.is_empty()) => settings,
+            Ok(_) => {
+                show_setup(talk, "还没有设置大模型。");
+                return None;
+            }
+            Err(why) => {
+                show_setup(talk, &format!("{why}。"));
+                return None;
+            }
+        };
+        let of = |v: &Vendor| {
+            let (id, vendor) = (v.id.clone(), v.name.clone());
+            let one = move |m: &String| (Chosen { vendor: id.clone(), model: m.clone() }, vendor.clone());
+            v.models.iter().map(one).collect::<Vec<_>>()
+        };
+        let all: Vec<_> = settings.vendors.iter().flat_map(of).collect();
+        let now = all.iter().find(|(c, _)| Some(c) == settings.model.as_ref());
+        let others: Vec<_> = all.iter().filter(|(c, _)| Some(c) != settings.model.as_ref()).collect();
+        let show = |(c, vendor): &(Chosen, String)| format!("{}（{vendor}）", c.model);
+        let now = now.map_or("还没有选用哪个大模型。".into(), |n| format!("现在用的是 {}。", show(n)));
+        let say = |text: String, buttons| {
+            talk.say(Event::Say(text));
+            talk.say(Event::Buttons(buttons));
+        };
+        let open = ("打开设置".to_string(), Action::Settings);
+        let chosen = if !name.is_empty() {
+            let same = |full: bool| {
+                let name = name.to_lowercase();
+                let fits = move |m: &str| if full { m == name } else { m.contains(&name) };
+                others.iter().filter(|(c, _)| fits(&c.model.to_lowercase())).copied().collect::<Vec<_>>()
+            };
+            let mut found = same(true);
+            if found.is_empty() {
+                found = same(false);
+            }
+            match found[..] {
+                [one] => one,
+                [] => {
+                    say(format!("{now}\n\n别的模型里没有叫 {name} 的。"), vec![open]);
+                    return None;
+                }
+                _ => {
+                    let all: Vec<_> = found.into_iter().map(show).collect();
+                    say(format!("叫 {name} 的有几个：{}。名字写全一点。", all.join("、")), vec![open]);
+                    return None;
+                }
+            }
+        } else {
+            // 按钮太多就看不过来，剩下的在设置里选。
+            let few = &others[..others.len().min(6)];
+            if few.is_empty() {
+                say(now, vec![open]);
+                return None;
+            }
+            let mut names: Vec<_> = few.iter().map(|o| show(o)).collect();
+            names.push("不换".into());
+            let names: Vec<_> = names.iter().map(String::as_str).collect();
+            talk.say(Event::Mode(Mode::Working));
+            let text = format!("{now}要换成哪个？换了以后从头开始一个新的对话。");
+            let answer = talk.ask(&text, vec![open], &names).await;
+            talk.say(Event::Mode(Mode::Idle));
+            match answer {
+                Ok(Answer::Choice(n)) if n < few.len() => few[n],
+                Ok(Answer::Text(text)) => return Some(text),
+                _ => return None,
+            }
+        };
+        settings.model = Some(chosen.0.clone());
+        let said = match settings.save() {
+            Ok(()) => format!("好，换成 {}。下一句从头开始一个新的对话。", show(chosen)),
+            Err(why) => format!("{why}。"),
+        };
+        talk.say(Event::Say(said));
+        None
+    }
+
     fn continue_last(&mut self) -> String {
         if self.chat.is_some() {
             return "对话一直接着，直接说就行。".into();
         }
-        match Settings::load() {
-            Ok(settings) if settings.model.is_some() => self.use_settings(settings),
+        match Settings::load().map(|s| s.chat()) {
+            Ok(Some(service)) => self.use_service(service),
             _ => return "还没有设置大模型。".into(),
         }
         match self.resume(self.owner().to_string().as_str(), true) {
