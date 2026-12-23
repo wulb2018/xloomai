@@ -398,16 +398,16 @@ fn l15_cli_lower_stdout_out_dir_check_error_and_x1101() {
     assert_eq!(p_bad.status.code(), Some(1));
     assert!(!String::from_utf8_lossy(&p_bad.stdout).contains("xir 0.1"));
 
-    // 3. 有 X1101（reweave）时退出码 1，但单元照样生成
+    // 3. 有 X1101（--xir 0.1 下 reweave insert）时退出码 1，但单元照样生成
     let x1101_file = dir.join("has_reweave.x");
     fs::write(
         &x1101_file,
-        "/// 升级线。\nstrand Up @1 {\n    fn go() {\n        reweave {\n            insert \"a.xs\"\n        }\n    }\n}\n",
+        "/// 升级线。\nstrand Up @1 {\n    fn go() uses reweave {\n        const r = reweave {\n            insert \"a.xs\"\n        }\n        log(\"\\{r}\")\n    }\n}\n",
     )
     .unwrap();
     let out_dir2 = dir.join("out_x1101");
     let p_x1101 = Command::new(&bin)
-        .args(["lower"])
+        .args(["lower", "--xir", "0.1"])
         .arg(&x1101_file)
         .args(["--out"])
         .arg(&out_dir2)
