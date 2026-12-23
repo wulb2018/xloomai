@@ -1,4 +1,4 @@
-//! 长跑测试：同一件事反复做，看宿主占的内存、句柄、线程会不会一直涨。平时不跑，约一分钟：
+//! 长跑测试：同一件事反复做，看宿主占的内存、句柄、线程会不会一直涨。平时不跑，约两分钟：
 //!
 //! ```powershell
 //! cargo build --workspace
@@ -22,6 +22,10 @@ const JOBS: usize = 4;
 const WARM: Duration = Duration::from_secs(3);
 /// 这一种留下的内容每次大小不同，内存要二十来秒才稳定，所以排在最前面，热身也长。
 const SLOW: &str = "增删到一半被取消";
+/// 换到两千多次以后内存才稳定。
+const SWAPS: &str = "一边问一边换插件";
+/// 开到五百来个连接以后内存才稳定。
+const TALK: &str = "双方随时说话";
 const GAP: Duration = Duration::from_millis(200);
 /// 后一半比前一半最多多出这么多。内存是字节。
 const SPARE: Usage = Usage {
@@ -209,8 +213,10 @@ impl Drop for Host {
 }
 
 const BODY: &str = "好";
+/// `/live` 一次给几件事。
+const NEWS: usize = 5;
 
-/// 不断回答的本机 HTTP 服务。
+/// 不断回答的本机服务：`/live` 一件一件地给，WebSocket 原样说回去，别的一次给完。
 fn serve(listener: TcpListener) {
     fn talk(mut s: TcpStream) -> std::io::Result<()> {
         let body = BODY.repeat(500);
@@ -218,7 +224,20 @@ fn serve(listener: TcpListener) {
         let (mut got, mut buf) = (Vec::new(), [0; 4096]);
         loop {
             while let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
-                got.drain(..end + 4);
+                let asked: Vec<_> = got.drain(..end + 4).collect();
+                let asked = String::from_utf8_lossy(&asked).into_owned();
+                if let Some(key) = header(&asked, "sec-websocket-key") {
+                    return echo(s, got, key);
+                }
+                if asked.starts_with("GET /live ") {
+                    s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")?;
+                    let part = format!("data: {}\n\n", BODY.repeat(50));
+                    for _ in 0..NEWS {
+                        write!(s, "{:x}\r\n{part}\r\n", part.len())?;
+                    }
+                    s.write_all(b"0\r\n\r\n")?;
+                    continue;
+                }
                 s.write_all(head.as_bytes())?;
                 s.write_all(body.as_bytes())?;
             }
@@ -231,6 +250,91 @@ fn serve(listener: TcpListener) {
     for s in listener.incoming().flatten() {
         std::thread::spawn(|| talk(s));
     }
+}
+
+fn header<'a>(asked: &'a str, name: &str) -> Option<&'a str> {
+    let mut lines = asked.lines().filter_map(|l| l.split_once(':'));
+    let hit = lines.find(|(k, _)| k.eq_ignore_ascii_case(name));
+    hit.map(|(_, v)| v.trim())
+}
+
+/// 答应改用 WebSocket，收到什么就发回什么，对方道别为止。
+fn echo(mut s: TcpStream, mut got: Vec<u8>, key: &str) -> std::io::Result<()> {
+    use base64::prelude::{Engine, BASE64_STANDARD};
+    s.set_nodelay(true)?;
+    let sum = sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
+    let yes = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade";
+    let accept = BASE64_STANDARD.encode(sum);
+    write!(s, "{yes}\r\nSec-WebSocket-Accept: {accept}\r\n\r\n")?;
+    let mut buf = [0; 4096];
+    loop {
+        while let Some((kind, body, used)) = frame(&got) {
+            got.drain(..used);
+            // 问在不在的，回答在。
+            let kind = if kind == 9 { 10 } else { kind };
+            assert!(body.len() < 126, "这里只发短的");
+            let mut out = vec![0x80 | kind, body.len() as u8];
+            out.extend(body);
+            s.write_all(&out)?;
+            if kind == 8 {
+                return Ok(());
+            }
+        }
+        match s.read(&mut buf)? {
+            0 => return Ok(()),
+            n => got.extend_from_slice(&buf[..n]),
+        }
+    }
+}
+
+/// 开头的一帧：种类、内容、一共几个字节。没有收完时为空。
+fn frame(b: &[u8]) -> Option<(u8, Vec<u8>, usize)> {
+    let len = usize::from(b.get(1)? & 127);
+    let mask = b.get(2..6)?;
+    let body = b.get(6..6 + len)?;
+    let plain = body.iter().zip(mask.iter().cycle()).map(|(a, m)| a ^ m);
+    Some((b[0] & 15, plain.collect(), 6 + len))
+}
+
+/// WebSocket 握手规定用它。
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut all = data.to_vec();
+    all.push(0x80);
+    while all.len() % 64 != 56 {
+        all.push(0)
+    }
+    all.extend((data.len() as u64 * 8).to_be_bytes());
+    for block in all.chunks(64) {
+        let mut w = [0u32; 80];
+        for (w, b) in w.iter_mut().zip(block.chunks(4)) {
+            *w = u32::from_be_bytes(b.try_into().unwrap())
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1)
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, w) in w.iter().enumerate() {
+            let (f, k) = match i / 20 {
+                0 => ((b & c) | (!b & d), 0x5A827999),
+                1 => (b ^ c ^ d, 0x6ED9EBA1),
+                2 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let sum = [f, e, k, *w]
+                .into_iter()
+                .fold(a.rotate_left(5), u32::wrapping_add);
+            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, sum);
+        }
+        for (h, v) in h.iter_mut().zip([a, b, c, d, e]) {
+            *h = h.wrapping_add(v)
+        }
+    }
+    let mut out = [0; 20];
+    for (o, h) in out.chunks_mut(4).zip(h) {
+        o.copy_from_slice(&h.to_be_bytes())
+    }
+    out
 }
 
 /// 做一轮，返回做了几遍。
@@ -252,7 +356,7 @@ struct Lab {
     port: u16,
 }
 
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 22] = [
     SLOW,
     "换文字",
     "放进列表再拿出来",
@@ -270,7 +374,21 @@ const NAMES: [&str; 17] = [
     "发网络请求",
     "读写文件",
     "运行小程序",
+    "边收边读",
+    TALK,
+    "插件装上再拆",
+    "挨个问插件",
+    SWAPS,
 ];
+
+/// 每个新连接关掉以后，系统还要留着端口一两分钟。做得太快会占满这台电脑的临时端口，
+/// 别的程序也连不上网，所以每秒最多一百个。`round` 一次开五个。
+fn slowly(mut round: Round) -> Round {
+    Box::new(move |h| {
+        std::thread::sleep(Duration::from_millis(50));
+        round(h)
+    })
+}
 
 impl Lab {
     fn image(&self, strand: &str) -> PathBuf {
@@ -345,12 +463,53 @@ impl Lab {
                 let args = json!({"url": format!("http://{at}"), "n": 5});
                 let h = Host::control(&["--allow-net", &at], &self.image("Web"));
                 let want = json!({"ok": 5 * BODY.len() * 500});
-                let mut fetch = tool("Web", "fetch", args, want);
-                // 每个请求新开一个连接，关掉以后系统还要留着端口一两分钟。做得太快会占满这台电脑的临时端口，
-                // 别的程序也连不上网，所以每秒最多一百个。
+                (h, slowly(tool("Web", "fetch", args, want)))
+            }
+            "边收边读" | TALK => {
+                let at = format!("127.0.0.1:{}", self.port);
+                let h = Host::control(&["--allow-net", &at], &self.image("Talk"));
+                let round: Round = if name == "边收边读" {
+                    let args = json!({"url": format!("http://{at}/live"), "n": 5});
+                    Box::new(move |h| {
+                        let got = h.call("Talk", "listen", args.clone());
+                        // 两次收到完，三次收到一块就走。
+                        let least = 2 * NEWS as u64 + 3;
+                        assert!(got["ok"].as_u64().is_some_and(|n| n >= least), "{got}");
+                        5
+                    })
+                } else {
+                    let args = json!({"url": format!("ws://{at}/"), "n": 5});
+                    tool("Talk", "chat", args, json!({"ok": 0}))
+                };
+                (h, slowly(round))
+            }
+            "插件装上再拆" | "挨个问插件" | SWAPS => {
+                let allow = format!("soak.App={}", self.images.display());
+                let mut h = Host::control(&["--allow-insert", &allow], &self.image("App"));
+                let install = json!({"path": "soak.PlugA.xs"});
+                let remove = json!({"name": "soak.PlugA"});
+                if name == "插件装上再拆" {
+                    let round = move |h: &mut Host| {
+                        assert_eq!(h.call("App", "install", install.clone()), true);
+                        assert_eq!(h.call("App", "ask", json!({"n": 1})), 1);
+                        assert_eq!(h.call("App", "remove", remove.clone()), true);
+                        1
+                    };
+                    return (h, Box::new(round));
+                }
+                for plug in ["soak.PlugA.xs", "soak.PlugB.xs"] {
+                    assert_eq!(h.call("App", "install", json!({"path": plug})), true);
+                }
+                if name == "挨个问插件" {
+                    let want = json!(2000);
+                    return (h, tool("App", "ask", json!({"n": 1000}), want));
+                }
+                let resident = json!({"strand": "soak.App", "tool": "resident", "args": {}});
+                h.send("call", resident);
+                let renew = json!({"name": "soak.PlugA", "path": "soak.PlugA.xs"});
                 let round = move |h: &mut Host| {
-                    std::thread::sleep(Duration::from_millis(50));
-                    fetch(h)
+                    assert_eq!(h.call("App", "renew", renew.clone()), true);
+                    1
                 };
                 (h, Box::new(round))
             }
@@ -372,7 +531,11 @@ impl Lab {
     fn run(&self, name: &str, run: Duration) -> Report {
         let (mut h, mut round) = self.open(name);
         let start = Instant::now();
-        let warm = if name == SLOW { WARM * 8 } else { WARM };
+        let warm = match name {
+            SLOW => WARM * 8,
+            SWAPS | TALK => WARM * 5,
+            _ => WARM,
+        };
         let (mut samples, mut count, mut next) = (Vec::new(), 0, warm);
         while start.elapsed() < warm + run {
             let n = round(&mut h);

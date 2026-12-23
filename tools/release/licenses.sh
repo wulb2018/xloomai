@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# 写包里的 licenses/：程序里用到的第三方代码、各自的许可证和原文。由 pack.sh、linux.sh 运行。
+#
+#   bash tools/release/licenses.sh <仓库> <包的目录> <编译目标>
+#
+# 哪些依赖编进了程序，由 cargo 照 Cargo.lock 算；原文从已经下载的源码里取。不联网。
+set -euo pipefail
+export LC_ALL=C.UTF-8
+repo="$1" to="$2/licenses" target="$3"
+sources=("${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/)
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+mkdir -p "$to"
+
+# 名字|版本|许可证|网址，每个依赖一行。仓库自己的 crate 后面带着路径，不算。
+(cd "$repo" && cargo tree --offline --locked -p x -p xhost -p xtest -e normal --target "$target" --prefix none -f '{p}|{l}|{r}') > "$work/tree"
+tr -d '\r' < "$work/tree" | sed -E 's/ \(\*\)$//; s/ \(proc-macro\)\|/|/' | sort -u |
+    awk -F'|' '$1 ~ /^[^ ]+ v[^ ]+$/ { sub(/ v/, "|", $1); print $1 "|" $2 "|" $3 }' > "$work/list"
+# 仓库自己的 crate 都有路径。别的样子（例如 git 依赖）这里不认得，不能悄悄漏掉。
+odd=$(tr -d '\r' < "$work/tree" | awk -F'|' '$0 != "" && $1 !~ /^[^ ]+ v[^ ]+( \(proc-macro\))?$/ && $1 !~ / \(([A-Za-z]:|\/)[^)]*\)$/' | sort -u)
+[ -z "$odd" ] || { printf '不认得这些依赖：\n%s\n' "$odd" >&2; exit 1; }
+[ -s "$work/list" ] || { echo "cargo tree 没有列出依赖" >&2; exit 1; }
+
+while IFS='|' read -r name version license url; do
+    dir=
+    for s in "${sources[@]}"; do [ ! -d "$s$name-$version" ] || dir="$s$name-$version"; done
+    [ -n "$dir" ] || { echo "本机没有 $name $version 的源码" >&2; exit 1; }
+    [ -n "$license" ] || { echo "$name $version 没有写许可证" >&2; exit 1; }
+    printf '%s\n' "$dir"
+done < "$work/list" > "$work/dirs"
+
+# 各个依赖里的许可证文件：依赖|目录|文件。
+tr '\n' '\0' < "$work/dirs" | xargs -0 sh -c 'find "$@" -type f \( -iname "licen[cs]e*" -o -iname "copying*" -o -iname "unlicense*" -o -iname "notice*" -o -iname "copyright*" \) ! -name "*.rs"' find |
+    sort > "$work/files"
+
+# 内容相同的原文只放一份，前面写着哪些依赖用它。没有原文的记进 missing。
+awk -F'|' -v dirs="$work/dirs" -v files="$work/files" -v missing="$work/missing" -v count="$work/count" '
+    BEGIN {
+        printf "" > missing
+        while ((getline file < files) > 0) all[++n] = file
+        print "下面是各个依赖自带的许可证原文，内容相同的只放一份。每一份前面写着哪些依赖用它。"
+    }
+    {
+        getline dir < dirs
+        found = 0
+        for (i = 1; i <= n; i++) {
+            if (index(all[i], dir "/") != 1) continue
+            found = 1
+            text = ""
+            while ((ok = (getline line < all[i])) > 0) { sub(/[ \t\r]+$/, "", line); text = text line "\n" }
+            if (ok < 0 || text == "") { print "读不了 " all[i] > "/dev/stderr"; exit 1 }
+            close(all[i])
+            if (!(text in users)) order[++m] = text
+            users[text] = users[text] $1 " " $2 "（" substr(all[i], length(dir) + 2) "）\n"
+        }
+        if (!found) print > missing
+    }
+    END {
+        double = sprintf("%80s", ""); single = double
+        gsub(/ /, "=", double); gsub(/ /, "-", single)
+        for (i = 1; i <= m; i++) printf "\n%s\n%s%s\n\n%s", double, users[order[i]], single, order[i]
+        print m + 0 > count
+    }' "$work/list" > "$to/texts.txt"
+
+rust=$(rustc --print sysroot | tr -d '\r')
+std="$rust/share/doc/rust/COPYRIGHT-library.html"
+[ -f "$std" ] && cp "$std" "$to/rust-std.html"
+
+rows() { awk -F'|' '{ printf "| %s | %s | `%s` | %s |\n", $1, $2, $3, "<" ($4 != "" ? $4 : "https://crates.io/crates/" $1 "/" $2) ">" }' "$1"; }
+{
+    echo '# 第三方代码的许可声明'
+    echo
+    echo "\`x\`、\`xhost\`、\`xtest\` 里用到了 $(wc -l < "$work/list" | tr -d ' ') 个第三方库，许可证的原文在 [texts.txt](texts.txt)。许可证写着 \`OR\` 或 \`/\` 的，可以任选一种。"
+    echo
+    if [ -f "$to/rust-std.html" ]; then
+        echo "程序里还有 Rust 的标准库（$(rustc --version | cut -d' ' -f2)，\`MIT OR Apache-2.0\`），它的声明在 [rust-std.html](rust-std.html)。"
+    else
+        echo "程序里还有 Rust 的标准库（$(rustc --version | cut -d' ' -f2)，\`MIT OR Apache-2.0\`，<https://github.com/rust-lang/rust>），打包的电脑上没有找到它的声明。"
+    fi
+    if [ -s "$work/missing" ]; then
+        printf '\n## 没有带许可证原文的\n\n这几个库发布的源码里没有许可证文件，原文请到它们的网址看。\n\n| 库 | 版本 | 许可证 | 网址 |\n|---|---|---|---|\n'
+        rows "$work/missing"
+    fi
+    printf '\n## 全部\n\n| 库 | 版本 | 许可证 | 网址 |\n|---|---|---|---|\n'
+    rows "$work/list"
+} > "$to/README.md"
+echo "许可声明：$(wc -l < "$work/list" | tr -d ' ') 个库，$(cat "$work/count") 份原文，没有原文的 $(wc -l < "$work/missing" | tr -d ' ') 个"

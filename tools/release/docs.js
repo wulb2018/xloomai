@@ -54,7 +54,8 @@ x --version
 | \`skills/x-lang/\` | 写给大模型看的手册。让 AI 写 X 代码时给它；用 Claude Code 的话，把这个文件夹复制到 \`~/.claude/skills/\` |
 | \`spec/\` | 语言规范和示例程序（\`spec/examples/\`） |
 | \`editors/x-lang.vsix\` | VS Code、Cursor 的插件：高亮、错误提示、补全、跳转 |
-${intellij ? '| `editors/xlang-intellij.zip` | IDEA、GoLand、PyCharm 等 JetBrains 付费版 IDE（2024.1 以后）的插件 |\n' : ''}
+${intellij ? '| `editors/xlang-intellij.zip` | IDEA、GoLand、PyCharm 等 JetBrains 付费版 IDE（2024.1 以后）的插件 |\n' : ''}| \`licenses/\` | 程序里用到的第三方代码的许可声明 |
+
 装 VS Code 的插件：\`code --install-extension editors/x-lang.vsix\`，然后重新加载窗口。Cursor 用 \`cursor --install-extension\`。
 ${intellij ? '\n装 JetBrains 的插件：设置 → 插件 → 齿轮图标 → “从磁盘安装插件…”，选 `xlang-intellij.zip`（不用解开），重启 IDE。\n' : ''}
 插件靠 PATH 找到 \`x\`。找不到时，在编辑器的设置里写明 \`x\` 的完整路径。
