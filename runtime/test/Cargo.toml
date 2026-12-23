@@ -11,3 +11,9 @@ serde_json = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+x_codegen = { path = "../../compiler/codegen" }
+x_lower = { path = "../../compiler/lower" }
+x_sema = { path = "../../compiler/sema" }
+x_xir = { path = "../../compiler/xir" }

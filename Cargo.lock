@@ -1763,7 +1763,11 @@ dependencies = [
  "libc",
  "serde_json",
  "x_agent",
+ "x_codegen",
+ "x_lower",
  "x_runtime",
+ "x_sema",
+ "x_xir",
 ]
 
 [[package]]
