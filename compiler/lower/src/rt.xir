@@ -141,20 +141,18 @@ have:
 func @x.rt.list_at(ptr, i64, i64) -> (ptr) {
 b0(v0: ptr, v1: i64, v2: i64):
     v3 = call @x.rt.list_len(v0)
-    v4 = iconst.i64 0
-    v5 = icmp.slt v1, v4
-    v6 = icmp.sge v1, v3
-    v7 = bor v5, v6
-    brif v7, out, ok
+    // 长度不是负的，所以按无符号比，负的下标也算越界。没有越界时乘不会溢出。
+    v4 = icmp.uge v1, v3
+    brif v4, out, ok
 ok:
-    v8 = load.ptr v0, 0
-    v9 = imul.s v1, v2
-    v10 = padd v8, v9
-    return v10
+    v5 = load.ptr v0, 0
+    v6 = imul v1, v2
+    v7 = padd v5, v6
+    return v7
 out:
-    v11 = data @x.rt.s_index
-    v12 = iconst.i64 21
-    fail v11, v12
+    v8 = data @x.rt.s_index
+    v9 = iconst.i64 21
+    fail v8, v9
 }
 
 // 在第 index 个位置插入一个元素：返回空出来的位置（已清零）。index 可以等于长度；超出时断线。

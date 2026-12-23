@@ -2,8 +2,10 @@
 #![forbid(unsafe_code)]
 
 mod lower;
+mod mem;
 mod ops;
 mod places;
+mod regs;
 mod v5;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -93,6 +95,8 @@ fn signature(module: &ObjectModule, args: &[MType], rets: &[MType]) -> ir::Signa
 struct Symbols<'a> {
     funcs: HashMap<&'a str, FuncId>,
     data: HashMap<&'a str, DataId>,
+    /// 在调用处展开的函数，见 [`lower::small`]。
+    small: HashMap<&'a str, &'a x::Func>,
     /// 循环用的，见 [`v5::pause`]。没有循环时没有。
     pause: Option<FuncId>,
     /// 报告一种原因的函数，见 [`v5::fail`]。
@@ -191,6 +195,7 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
     let mut flags = settings::builder();
     flags.enable("enable_probestack")?;
     flags.set("probestack_strategy", "inline")?;
+    flags.set("opt_level", "speed")?;
     if output == Output::V5 && !unit.sources.is_empty() {
         // 断线时宿主顺着它往调用者找位置。
         flags.enable("preserve_frame_pointers")?;
@@ -203,6 +208,12 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
     let mut symbols = Symbols {
         funcs: HashMap::new(),
         data: HashMap::new(),
+        small: unit
+            .funcs
+            .iter()
+            .filter(|f| lower::small(f))
+            .map(|f| (f.name.as_str(), f))
+            .collect(),
         pause: None,
         fails: RefCell::default(),
         output,
