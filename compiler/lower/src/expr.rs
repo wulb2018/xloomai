@@ -877,7 +877,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let mut params = vec![MType::Ptr];
         params.extend(abi.params.iter().copied());
         self.cx.extern_(&name, &params, &abi.rets);
-        let o = self.owner();
+        // 结果是一个数或真假时不分配内存，不用主人。去取的话，循环的每一轮都会白白单开一个（rounds.rs）。
+        let plain = self.cx.v2 && matches!(abi.rets[..], [t] if t != MType::Ptr);
+        let o = if plain { self.b.null() } else { self.owner() };
         let mut call_args = vec![o];
         let out = if abi.out {
             let lay = self.cx.tys.info(ty).lay;

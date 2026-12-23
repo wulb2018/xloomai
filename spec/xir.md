@@ -792,11 +792,11 @@ func @名字(参数类型, ...) -> (返回类型, ...) [entry | step | branch | 
 | 织入体、`during` 体 | `@线.weave`、`@线.during.键`，嵌套的 `during` 是 `@线.during.外层键.内层键` |
 | 闭包（`together` 的分支、`pay` 的体、撤销、补偿、`after quiet`） | 所在函数名后加 `.k` 和序号，例如 `@st.Store.during.other.k1`；本地 act 的撤销函数是 `@….backward.undo` |
 | 会等待的函数的 `step local` 版本（v0.2，12.6） | 普通版本的名字后加 `.step`，例如 `@shop.Shop.buy.step`；backward 的是 `.backward.step` |
-| 辅助函数 | `@x.clone.类型编码`（深复制）、`@x.eq.类型编码`（比较相等）、`@x.fmt.类型编码`（插值的写法）、`@x.hash.类型编码`（映射的键的散列，3.6）、`@x.lt.类型编码`（排序用的比较）、`@x.jenc.类型编码` 和 `@x.jdec.类型编码`（JSON 的编码、解码，std.md 9.4）、`@x.rt.名字`（固定的辅助函数，源码在 `compiler/lower/src/rt.xir`） |
+| 辅助函数 | `@x.clone.类型编码`（深复制）、`@x.drop.类型编码` 和 `@x.drop_items.类型编码`（放掉线内存里的一个值、列表或映射里的每一项，12.7）、`@x.eq.类型编码`（比较相等）、`@x.fmt.类型编码`（插值的写法）、`@x.hash.类型编码`（映射的键的散列，3.6）、`@x.lt.类型编码`（排序用的比较）、`@x.jenc.类型编码` 和 `@x.jdec.类型编码`（JSON 的编码、解码，std.md 9.4）、`@x.rt.名字`（固定的辅助函数，源码在 `compiler/lower/src/rt.xir`） |
 
 ### 12.3　外部函数
 
-降级用到下面这些 `extern func`，以及标准库的原生函数（`@native.模块_函数`，调用约定和清单见 [std.md](std.md) 第 2 节），都由标准库的原生部分（`std/native`，Codex）提供。第一个参数 `owner` 是主人：返回的字符串分配在它名下。
+降级用到下面这些 `extern func`，以及标准库的原生函数（`@native.模块_函数`，调用约定和清单见 [std.md](std.md) 第 2 节），都由标准库的原生部分（`std/native`，Codex）提供。第一个参数 `owner` 是主人：返回的字符串分配在它名下。结果是一个数或真假的不分配内存，不看这个参数，降级传 `null`（v0.2；取一次临时主人会让循环的每一轮都单开一个，12.7）。`@native.math_sqrt` 由后端换成一条处理器指令，写法不变。
 
 | 函数 | 签名（不含隐含参数） | 含义 |
 |---|---|---|
@@ -1160,3 +1160,4 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 | v0.1 草案 | 2026-12-19 | 第一版，等 Codex 确认第 7、8、11 节。同日补充：库单元（4.1）、`slot` 每次执行都清零、第 12 节降级的约定；按 Codex 在需求单 005 回复里的意见补充：登记的内存活多久（7.2）、谁来扣 token、负的预算和时长（7.3）、撤销时的取消（7.5）、`switch` 按位宽判重（8.5） |
 | v0.2 | 2026-12-20 | 排期 W1：可以等待的调用（第 13 节）：`step` 函数写用途（call / branch / body / local）、等待格、`together` 的快照、撤销也可以等待（`host.trial_undo m, cell`）、子激活与执行权、`hold`、`stateless`；12.6 降级到 v0.2 的约定；临时主人活到整次激活结束、线主人名下的内存延迟回收（7.1、7.2）；`trial` 期间不交出执行权（7.2）；库单元可以有 `step branch` / `body` / `local`（4.1）。12-19 的草案按 Codex 的评审（需求单 009 回单）修订后定稿 |
 | v0.2 增补 | 2026-12-23 | 需求单 081：循环每一轮的临时主人 `host.owner_enter`、`owner_next`、`owner_leave`、`owner_keep`，撤销用的主人 `host.owner_undo`，`host.fresh`；`host.free` 遇到常量什么也不做（7.1）；降级的约定 12.7。以前的镜像照旧能用 |
+| v0.2 增补 | 2026-12-23 | 需求单 084：结果是一个数或真假的原生函数不看主人（12.3）。以前的镜像照旧能用 |
