@@ -14,7 +14,7 @@ use crate::cx::Job;
 use crate::expr::arg_for;
 use crate::layout::{mangle, Field, Shape};
 use crate::limits::has_refine;
-use crate::tools::{arg_of, int_bounds, int_range, range_text, refine_of};
+use crate::tools::{arg_of, int_bounds, int_range, len_bounds, range_text, refine_of};
 
 /// 对象里的一个字段：名字、类型、在值里的偏移、源码里写的类型（限制从它取）。
 type FieldOf<'w> = (Field, Option<&'w Type>);
@@ -245,7 +245,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 长度限制。
     fn len_within(&mut self, d: &Dec, n: Value, r: Option<&Refine>) {
         let Some(r) = r.filter(|r| r.kind == RefineKind::Len) else { return };
-        let Some((lo, hi)) = int_bounds(r) else { return };
+        let Some((lo, hi)) = len_bounds(r) else { return };
         let (lo, hi) = (self.b.i64(lo), self.b.i64(hi));
         let x = self.b.icmp(IntCC::Sge, n, lo);
         let y = self.b.icmp(IntCC::Sle, n, hi);
@@ -263,10 +263,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.guard(d);
             }
             Ty::Int(k) => {
-                let (mut lo, mut hi) = int_range(*k);
-                if let Some((x, y)) = r.filter(|r| r.kind == RefineKind::In).and_then(int_bounds) {
-                    (lo, hi) = (lo.max(x), hi.min(y));
-                }
+                let (lo, hi) = r.filter(|r| r.kind == RefineKind::In).and_then(|r| int_bounds(r, *k)).unwrap_or(int_range(*k));
                 let method = if *k == IntK::U64 { "uint" } else { "int" };
                 self.jdec_int(d, out, method, lo, hi, *k);
             }

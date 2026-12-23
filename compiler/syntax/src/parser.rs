@@ -11,6 +11,12 @@ pub type PResult<T> = Result<T, ()>;
 /// 一个文件最多报告这么多条语法诊断，避免连锁错误刷屏。
 const MAX_DIAGS: usize = 50;
 
+/// 表达式、语句块、类型、模式最多套这么多层。后面的检查、降级、排版都是递归的，不设上限会栈溢出。
+const MAX_NEST: usize = 256;
+
+/// `a + b + c`、`x.f().g()`、`else if` 这样连着写，最多这么长：语法树的高度随它增加。
+const MAX_CHAIN: usize = 10_000;
+
 pub struct Parser {
     pub(crate) toks: Vec<Token>,
     pub(crate) i: usize,
@@ -24,6 +30,12 @@ pub struct Parser {
     pub(crate) block_depth: u32,
     /// 见过 `reweave { replace ... }`。
     pub(crate) reweaves: bool,
+    /// 现在套了几层（[`MAX_NEST`]）。
+    pub(crate) nest: usize,
+    /// 正在分析的语句或表达式，到现在为止语法树最多有多高（[`MAX_CHAIN`]）。
+    pub(crate) tall: usize,
+    /// 嵌套太深或者太长，已经放弃分析：不再报别的错误。
+    pub(crate) gave_up: bool,
 }
 
 /// `test_file`：是不是测试文件（文件名以 `_test.x` 结尾），只有测试文件能写 `test` 块。
@@ -32,6 +44,11 @@ pub fn parse(tokens: Vec<Token>, test_file: bool) -> (File, Vec<Diag>) {
     p.test_file = test_file;
     let file = p.file();
     (file, p.diags)
+}
+
+/// 分析不下去的那种错误。其余的（名字的写法、漏写 `set` 等）不影响语法树。
+fn hard(d: &Diag) -> bool {
+    d.code < "X0100"
 }
 
 /// `UpperCamel`：大写字母开头，只含字母和数字。
@@ -87,7 +104,7 @@ pub fn is_place(e: &Expr) -> bool {
 
 impl Parser {
     pub(crate) fn new(toks: Vec<Token>) -> Self {
-        Parser { toks, i: 0, diags: Vec::new(), trial_depth: 0, test_file: false, test_depth: 0, block_depth: 0, reweaves: false }
+        Parser { toks, i: 0, diags: Vec::new(), trial_depth: 0, test_file: false, test_depth: 0, block_depth: 0, reweaves: false, nest: 0, tall: 0, gave_up: false }
     }
 
     // ---------- 基础操作 ----------
@@ -148,9 +165,57 @@ impl Parser {
     }
 
     pub(crate) fn error(&mut self, d: Diag) {
+        if self.gave_up {
+            return;
+        }
         if self.diags.len() < MAX_DIAGS {
             self.diags.push(d);
+        } else if hard(&d) && !self.diags.iter().any(hard) {
+            // 已经报满了，都是名字的写法之类：至少留一条真正的语法错误。
+            self.diags[MAX_DIAGS - 1] = d;
         }
+    }
+
+    /// 报告 `d`，这个文件剩下的部分不再分析。
+    fn give_up<T>(&mut self, d: Diag) -> PResult<T> {
+        self.error(d);
+        self.stop();
+        Err(())
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.gave_up = true;
+        self.i = self.toks.len() - 1;
+    }
+
+    /// 分析里面的一层：套得太深时放弃。
+    pub(crate) fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        if self.nest >= MAX_NEST {
+            let pos = self.pos();
+            return self.give_up(
+                Diag::new("X0034", pos.line, pos.col, format!("嵌套太深，超过了 {MAX_NEST} 层"))
+                    .hint("把里面的部分拆出来，放进 const 或者单独的函数"),
+            );
+        }
+        self.nest += 1;
+        let outer = std::mem::take(&mut self.tall);
+        let r = f(self);
+        self.nest -= 1;
+        self.tall = outer.max(self.tall + 1);
+        r
+    }
+
+    /// 一串里又多了一项：太长时放弃。
+    pub(crate) fn longer(&mut self) -> PResult<()> {
+        self.tall += 1;
+        if self.tall > MAX_CHAIN {
+            let pos = self.pos();
+            return self.give_up(
+                Diag::new("X0034", pos.line, pos.col, format!("连着写得太长，超过了 {MAX_CHAIN} 项"))
+                    .hint("分成几段，中间的结果放进 const"),
+            );
+        }
+        Ok(())
     }
 
     /// 报"期望……，遇到……"。
@@ -1091,6 +1156,10 @@ impl Parser {
     // ---------- 类型 ----------
 
     pub(crate) fn type_(&mut self) -> PResult<Type> {
+        self.nested(Self::type_inner)
+    }
+
+    fn type_inner(&mut self) -> PResult<Type> {
         let pos = self.pos();
         let mut terms = vec![self.type_term()?];
         while self.eat_p(P::Pipe) {
@@ -1177,7 +1246,7 @@ impl Parser {
     /// `tool_top`：这是工具体的顶层，允许 `draft` / `apply`。
     fn block_with(&mut self, tool_top: bool) -> PResult<Block> {
         self.block_depth += 1;
-        let r = self.block_inner(tool_top);
+        let r = self.nested(|p| p.block_inner(tool_top));
         self.block_depth -= 1;
         r
     }
@@ -1210,6 +1279,13 @@ impl Parser {
     }
 
     fn stmt(&mut self, tool_top: bool) -> PResult<Stmt> {
+        let outer = std::mem::take(&mut self.tall);
+        let r = self.stmt_inner(tool_top);
+        self.tall = outer.max(self.tall);
+        r
+    }
+
+    fn stmt_inner(&mut self, tool_top: bool) -> PResult<Stmt> {
         let pos = self.pos();
         let kind = match self.peek().clone() {
             // `const 名字 = fire ...`：取 fire 的结果（types.md 8.1）。
@@ -1375,6 +1451,7 @@ impl Parser {
         let mut arms = vec![(cond, body)];
         let mut else_ = None;
         while self.eat_kw(Kw::Else) {
+            self.longer()?;
             if self.eat_kw(Kw::If) {
                 let cond = self.expr()?;
                 let body = self.block()?;
@@ -1591,6 +1668,49 @@ mod tests {
         let body: String = lines.iter().map(|l| format!("    {l}\n")).collect();
         let src = format!("fn f() uses fire {{\n{body}}}\n");
         crate::parse_source(&src).diags.into_iter().map(|d| (d.code.to_string(), d.line as usize)).collect()
+    }
+
+    /// 前面报满了名字的问题，后面真正的语法错误也要留一条。
+    #[test]
+    fn a_syntax_error_is_never_dropped() {
+        let mut lines: Vec<String> = (0..80).map(|i| format!("const A{i} = 1")).collect();
+        lines.push("const b = *".into());
+        let got = codes(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(got.len(), 50);
+        assert_eq!(got[49], ("X0020".to_string(), 82));
+    }
+
+    /// 套得太深、连着写得太长，都报错停下，不会栈溢出；没超过的照常通过。
+    #[test]
+    fn nesting_and_chains_are_limited() {
+        let line = |e: String| codes(&[&format!("const r = {e}")]);
+        let wrap = move |a: &str, mid: &str, b: &str, n: usize| line(format!("{}{mid}{}", a.repeat(n), b.repeat(n)));
+        // 测试的线程只有 2 MB 的栈，另开一根大的。
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                for (a, mid, b) in [("(", "1", ")"), ("[", "", "]"), ("-", "1", ""), ("not ", "x", ""), ("g(", "1", ")"), ("|x| ", "1", ""), ("a[", "1", "]")] {
+                    assert_eq!(wrap(a, mid, b, 200), [], "{a}");
+                    assert_eq!(wrap(a, mid, b, 300), [("X0034".to_string(), 2)], "{a}");
+                    assert_eq!(wrap(a, mid, b, 50_000), [("X0034".to_string(), 2)], "{a}");
+                }
+                for x in [" + 1", ".b", "?", "(1)", " and b"] {
+                    assert_eq!(wrap("", "a", x, 9_000), [], "{x}");
+                    assert_eq!(wrap("", "a", x, 50_000), [("X0034".to_string(), 2)], "{x}");
+                }
+                // 每一层都不深，加起来太高的也不行；一条条语句、一项项列表不累加。
+                let tall = format!("({})", "a".to_string() + &" + 1".repeat(4_000));
+                assert_eq!(line(format!("({tall}{0}){0}", " + 1".repeat(4_000))), [("X0034".to_string(), 2)]);
+                assert_eq!(line(format!("[{}]", format!("{tall}, ").repeat(5))), []);
+                let deep = format!("const r: {}I64{} = 1", "List[".repeat(300), "]".repeat(300));
+                assert_eq!(codes(&[&deep]), [("X0034".to_string(), 2)]);
+                let mut ifs: Vec<String> = (0..300).map(|i| format!("{}if a {{", "    ".repeat(i))).collect();
+                ifs.extend((0..300).rev().map(|i| format!("{}}}", "    ".repeat(i))));
+                assert_eq!(codes(&ifs.iter().map(String::as_str).collect::<Vec<_>>())[0].0, "X0034");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// `together` 的一项可以是 fire；放在别的表达式里、带 `after quiet`、漏写 compensate 都要报。

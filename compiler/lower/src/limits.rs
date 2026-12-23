@@ -10,7 +10,7 @@ use x_xir::{BinaryOp, FloatCC, FuncKind, IntCC, MType, Op, Value};
 
 use crate::body::{Fl, Val};
 use crate::layout::{up, Repr, Shape};
-use crate::tools::{arg_of, int_bounds, int_range, range_text, refine_of};
+use crate::tools::{arg_of, int_bounds, int_range, len_bounds, range_text, refine_of};
 
 /// 类型的写法里有没有限制，包括各层泛型参数上的。用到的记录、选择自己字段上的不算：做那些值的时候已经查过。
 pub fn has_refine(t: &Type) -> bool {
@@ -36,7 +36,7 @@ impl Fl<'_, '_, '_, '_> {
         match (&t, r.kind) {
             (Ty::Int(k), RefineKind::In) => {
                 let (Repr::Scalar(m), Val::S(v)) = (self.repr(&t), v) else { return None };
-                let (lo, hi) = int_bounds(r)?;
+                let (lo, hi) = int_bounds(r, *k)?;
                 let (tlo, thi) = int_range(*k);
                 let (ge, le) = if k.signed() { (IntCC::Sge, IntCC::Sle) } else { (IntCC::Uge, IntCC::Ule) };
                 let mut ok = None;
@@ -60,7 +60,7 @@ impl Fl<'_, '_, '_, '_> {
                 Some(self.both(Some(a), b))
             }
             (Ty::Str | Ty::Bytes | Ty::List(_), RefineKind::Len) => {
-                let (lo, hi) = int_bounds(r)?;
+                let (lo, hi) = len_bounds(r)?;
                 let n = match (&t, v) {
                     (Ty::Str, v) => {
                         let (p, n) = self.str_parts(v);

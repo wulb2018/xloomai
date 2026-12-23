@@ -90,6 +90,10 @@ const V6_APPEND: &[&str] = &[
     "native.hash_sha256",
     "native.hash_hmac_sha256",
     "loop",
+    "draft",
+    "draft.wait",
+    "approve",
+    "approve.wait",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {

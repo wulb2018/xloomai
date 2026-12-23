@@ -530,20 +530,24 @@ impl Body<'_, '_> {
                 args.push(self.text(b, key)?);
                 args.push(b.ins().iconst(I64, i64::try_from(key.len())?));
             }
-            Host::TestTool { target, .. } => {
+            Host::TestTool { target, .. } | Host::TestDraft { target, .. } => {
                 let n = self
                     .unit
                     .targets
                     .iter()
                     .position(|t| t.name == target.key)
                     .context("测试目标未声明")?;
-                index(Some(n))?;
-                index(
-                    self.unit.targets[n]
-                        .tools
-                        .iter()
-                        .position(|t| t.name == target.name),
-                )?;
+                let tools = &self.unit.targets[n].tools;
+                let tool = tools.iter().position(|t| t.name == target.name);
+                if let Host::TestDraft { .. } = h {
+                    // 草稿的编号多占一个字，目标和工具的序号就合用一个字。
+                    let tool = u32::try_from(tool.context("测试目标没有这个工具")?)?;
+                    let both = (u64::from(tool) << 32) | u64::from(u32::try_from(n)?);
+                    args.push(b.ins().iconst(I64, both as i64));
+                } else {
+                    index(Some(n))?;
+                    index(tool)?;
+                }
             }
             Host::TestServe {
                 target,

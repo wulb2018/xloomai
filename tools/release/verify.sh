@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# 验证安装包：解到一个新的目录，环境里只有它和系统自带的程序，照手册第 1 篇从头做一遍。
+#
+#   bash tools/release/verify.sh           两个包都验证（Linux 的在 WSL 里）
+#   bash tools/release/verify.sh windows|linux
+#
+# 手册里的文件和命令是直接从包里的 docs/manual/01-start.md 取出来的，所以也顺便验证了手册。
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+out="$here/out"
+
+# 取出手册里写明文件名的代码块（```x hello/hello.x），写成文件。
+files() {
+    awk '
+        /^```/ && !open { open = 1; n = split($0, w, " "); to = n == 2 ? w[2] : ""; if (to != "") printf "" > to; next }
+        /^```/ { open = 0; if (to != "") close(to); to = ""; next }
+        open && to != "" { print >> to }
+    ' "$1"
+}
+
+# “第一个程序”“测试和运行”两节里的命令（$2 是 powershell）和应该看到的输出（text）。
+blocks() {
+    awk -v kind="$2" '
+        /^## / { on = /第一个程序|测试和运行/ }
+        !on { next }
+        /^```/ && !open { open = 1; take = $0 == "```" kind; next }
+        /^```/ { open = 0; next }
+        open && take { print }
+    ' "$1"
+}
+
+# 每一行都要出现在输出里。“> ” 开头的是要打的字，不是输出。
+expect() {
+    local line bad=0
+    while IFS= read -r line; do
+        case "$line" in "> "*) continue ;; esac
+        grep -qF -- "$line" output.txt || { echo "输出里没有：$line" >&2; bad=1; }
+    done
+    if [ "$bad" = 1 ]; then cat output.txt >&2; return 1; fi
+}
+
+# `x run hello` 等着人打字：手册里 “> ” 后面的字从标准输入给它。
+typed() { blocks "$1" text | sed -n 's/^> //p'; }
+
+# `x new` 建出的文件要和手册里印的一样。
+same_files() {
+    mkdir ../手册
+    (cd ../手册 && mkdir hello && files "$1")
+    diff -r --strip-trailing-cr ../手册/hello hello || { echo "x new 建的文件和手册第 1 篇不一样" >&2; return 1; }
+}
+
+# 程序里不该有这台电脑上的目录名。
+no_paths() {
+    local p
+    for p in "$@"; do
+        if grep -aoE '[A-Za-z]:\\+Users\\+[A-Za-z0-9_.-]+|/root/\.cargo|/home/[a-z]+/|AI_Projects' "$p" | sort | uniq -c | grep .; then
+            echo "$p 里有这台电脑上的目录名" >&2
+            return 1
+        fi
+    done
+}
+
+windows() {
+    local zip bin base work doc
+    zip=$(ls "$out"/x-*-windows-x64.zip)
+    # 名字里有空格和汉字，更容易看出问题。
+    base=$(mktemp -d)
+    work="$base/新 目录"
+    mkdir -p "$work/项目"
+    (cd "$work" && /c/Windows/System32/tar.exe -xf "$(cygpath -w "$zip")")
+    bin=$(echo "$work"/x-*)
+    if grep -laiE 'vcruntime140|api-ms-win-crt|msvcp140' "$bin"/*.exe; then
+        echo "这些程序需要 C 运行库，新装的 Windows 上没有" >&2
+        return 1
+    fi
+    no_paths "$bin"/*.exe
+    cd "$work/项目"
+    doc="$bin/docs/manual/01-start.md"
+    typed "$doc" > ../typed.txt
+    # PowerShell 5.1 要有 BOM 才认得 UTF-8。
+    { printf '\xef\xbb\xbf$ErrorActionPreference = "Stop"\n'
+      echo 'x --version'; echo 'xhost --version'
+      blocks "$doc" powershell; echo 'x fmt --check hello'; echo 'x check hello'; } > "../go.ps1"
+    env -i SYSTEMROOT="$SYSTEMROOT" SYSTEMDRIVE="$SYSTEMDRIVE" PATHEXT=".COM;.EXE;.BAT;.CMD" TEMP="$(cygpath -w "$work")" TMP="$(cygpath -w "$work")" \
+        PATH="$bin:/c/Windows/System32:/c/Windows" \
+        /c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass \
+        -File "$(cygpath -w "$work/go.ps1")" > output.txt 2>&1 < ../typed.txt || { cat output.txt >&2; return 1; }
+    blocks "$doc" text | expect
+    same_files "$doc"
+    echo "Windows：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
+    cd "$here"
+    rm -rf -- "${base:?}"
+}
+
+linux() {
+    local tgz bin base work doc
+    tgz=$(ls "$out"/x-*-linux-x64.tar.gz)
+    base=$(mktemp -d)
+    work="$base/新 目录"
+    mkdir -p "$work/项目"
+    tar -xzf "$tgz" -C "$work"
+    bin=$(echo "$work"/x-*)
+    no_paths "$bin"/x "$bin"/xhost "$bin"/xtest
+    cd "$work/项目"
+    doc="$bin/docs/manual/01-start.md"
+    typed "$doc" > ../typed.txt
+    { echo 'set -e'; echo 'x --version'; echo 'xhost --version'
+      blocks "$doc" powershell; echo 'x fmt --check hello'; echo 'x check hello'; } > ../go.sh
+    env -i PATH="$bin:/usr/bin:/bin" HOME="$work" sh ../go.sh > output.txt 2>&1 < ../typed.txt || { cat output.txt >&2; return 1; }
+    blocks "$doc" text | expect
+    same_files "$doc"
+    echo "Linux：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
+    cd "$here"
+    rm -rf -- "${base:?}"
+}
+
+case "${1:-all}" in
+    windows) windows ;;
+    linux)
+        if [ "$(uname -s)" = Linux ]; then
+            linux
+        else
+            p=$(cygpath -m "$here")
+            MSYS_NO_PATHCONV=1 wsl.exe -d "${X_WSL:-Ubuntu}" -e bash "/mnt/$(echo "${p%%:*}" | tr 'A-Z' 'a-z')${p#*:}/verify.sh" linux
+        fi
+        ;;
+    all) "$0" windows && "$0" linux ;;
+    *) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+esac

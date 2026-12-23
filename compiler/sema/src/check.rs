@@ -268,6 +268,24 @@ fn parse_int(s: &str) -> Option<i128> {
     }
 }
 
+/// `1.5s` 这样的量：数值乘以单位，得到纳秒数或 token 数，不足 1 的部分舍去。装不进 `I64` 时是 `None`。
+pub fn qty(num: &str, unit: &str) -> Option<i64> {
+    let factor: i128 = match unit {
+        "us" => 1_000,
+        "ms" => 1_000_000,
+        "s" => 1_000_000_000,
+        "min" => 60_000_000_000,
+        "h" => 3_600_000_000_000,
+        _ => 1,
+    };
+    let t: String = num.chars().filter(|c| *c != '_').collect();
+    let (whole, part) = t.split_once('.').unwrap_or((&t, ""));
+    // 小数点后面第 18 位以后的数，乘上最大的单位也不到 1 纳秒。
+    let part = &part[..part.len().min(18)];
+    let rest = part.parse::<i128>().unwrap_or(0) * factor / 10i128.pow(part.len() as u32);
+    i64::try_from(whole.parse::<i128>().ok()?.checked_mul(factor)?.checked_add(rest)?).ok()
+}
+
 fn strip_paren(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Paren(x) => strip_paren(x),
@@ -788,6 +806,44 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    /// `t` 的值里面是不是直接放着一个 `id` 的值。`List`、`Map` 的内容放在别处，不算。
+    fn holds(&mut self, t: &Ty, id: &TypeId, seen: &mut Vec<Ty>) -> bool {
+        let inner: Vec<Ty> = match t {
+            Ty::Opt(x) | Ty::Preview(x) => vec![(**x).clone()],
+            Ty::Res(a, b) => vec![(**a).clone(), (**b).clone()],
+            Ty::Union(ms) => ms.clone(),
+            Ty::Adt(i, _) if i == id => return true,
+            Ty::Adt(i, args) => {
+                // 泛型每一层都换一种参数时没有尽头；这种类型在检查它自己的时候会报错。
+                if seen.len() > 100 || seen.contains(t) {
+                    return false;
+                }
+                seen.push(t.clone());
+                match self.adt_kind(i) {
+                    Some(DefKind::Record) => self.record_fields(i, args).unwrap_or_default().into_iter().map(|(_, x)| x).collect(),
+                    Some(DefKind::Choice) => self.variants(i, args).unwrap_or_default().into_iter().flat_map(|(_, fs)| fs.unwrap_or_default()).map(|(_, x)| x).collect(),
+                    Some(DefKind::Distinct) => self.distinct_base(i).into_iter().collect(),
+                    _ => Vec::new(),
+                }
+            }
+            _ => return false,
+        };
+        inner.iter().any(|x| self.holds(x, id, seen))
+    }
+
+    /// 记录、选择的一个字段，或者区分类型的底层类型，直接放着正在声明的类型自己：这样的值没有尽头。
+    fn endless(&mut self, name: &Ident, part: Option<&Ident>, t: &Ty, pos: Pos) {
+        let id = TypeId { m: self.m, name: name.name.clone() };
+        if !self.holds(t, &id, &mut Vec::new()) {
+            return;
+        }
+        let what = part.map_or("它".to_string(), |p| format!(" `{}` ", p.name));
+        self.report(
+            diag("X0326", pos, format!("`{}` 里面又放着一个 `{}`，这样的值没有尽头", name.name, name.name))
+                .hint(format!("把{what}换成列表，例如 `List[{}]`：没有的时候是空列表，有一个时就放一项", name.name)),
+        );
+    }
+
     /// 工具的参数和结果：在 [`Self::json_bad`] 之外，还不能含 `std.json` 的 `Value`。宿主按类型表编码，不认识它（agent.md 第 2 节）。
     fn tool_json_bad(&mut self, t: &Ty) -> Option<String> {
         let mut seen = Vec::new();
@@ -1277,19 +1333,22 @@ impl<'c, 'w> Fx<'c, 'w> {
             ItemKind::Record(r) => {
                 let g: Vec<String> = r.generics.iter().map(|g| g.name.name.clone()).collect();
                 for fl in &r.fields {
-                    self.conv(self.f, &fl.ty, &g, true);
+                    let t = self.conv(self.f, &fl.ty, &g, true);
+                    self.endless(&r.name, Some(&fl.name), &t, fl.ty.pos);
                 }
             }
             ItemKind::Choice(c) => {
                 let g: Vec<String> = c.generics.iter().map(|g| g.name.name.clone()).collect();
                 for v in &c.variants {
                     for p in v.fields.iter().flatten() {
-                        self.conv(self.f, &p.ty, &g, true);
+                        let t = self.conv(self.f, &p.ty, &g, true);
+                        self.endless(&c.name, Some(&p.name), &t, p.ty.pos);
                     }
                 }
             }
             ItemKind::Distinct(d) => {
-                self.conv(self.f, &d.ty, &[], true);
+                let t = self.conv(self.f, &d.ty, &[], true);
+                self.endless(&d.name, None, &t, d.ty.pos);
             }
             ItemKind::Membrane(mb) => self.membrane_decl(mb),
             ItemKind::Fn(fd) => self.fn_decl(fd, false),
@@ -2462,6 +2521,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Int(s) => self.lit_int(parse_int(s), s, exp, e.pos),
             ExprKind::Float(_) => self.lit_float(exp, e.pos),
             ExprKind::Qty { num, unit } => {
+                if qty(num, unit).is_none() {
+                    let most = if unit == "tok" { "9223372036854775807tok" } else { "2562047h，大约 292 年" };
+                    self.report(diag("X0321", e.pos, format!("`{num}{unit}` 太大了（最多 {most}）")));
+                }
                 if unit == "tok" {
                     if num.contains('.') {
                         self.report(diag("X0321", e.pos, "token 数只能是整数"));
@@ -2976,7 +3039,17 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// `类型.名字` 当作值：不带数据的分支。
     fn type_member_value(&mut self, head: Head, tname: &str, name: &Ident, exp: Option<&Ty>) -> Ty {
-        let Head::Def(m, d) = head else { return Ty::Unknown };
+        let Head::Def(m, d) = head else {
+            if let Head::Prelude(p) = &head {
+                // 自己定义的类型由名字解析报告；预置的类型那边不查。
+                self.report(if prelude_fn(p, &name.name) {
+                    diag("X0331", name.pos, format!("`{p}.{}` 是函数，不能当作值", name.name)).hint(format!("要调用它就写 `{p}.{}(...)`", name.name))
+                } else {
+                    diag("X0330", name.pos, format!("`{p}` 上没有叫 `{}` 的值", name.name))
+                });
+            }
+            return Ty::Unknown;
+        };
         let id = TypeId { m, name: tname.to_string() };
         if d.kind == DefKind::Choice {
             let n = self.adt_generics(&id).len();
@@ -3488,7 +3561,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 Target::Loose
             }
-            Head::Prelude(p) if matches!((p.as_str(), name.name.as_str()), ("Map", "new") | ("Bytes", "of" | "join")) => Target::Prelude(format!("{p}.{}", name.name)),
+            Head::Prelude(p) if prelude_fn(&p, &name.name) => Target::Prelude(format!("{p}.{}", name.name)),
             Head::Prelude(p) => {
                 self.report(diag("X0330", name.pos, format!("`{p}` 上没有叫 `{}` 的函数", name.name)));
                 Target::Loose
@@ -4246,5 +4319,56 @@ impl<'c, 'w> Query<'c, 'w> {
             },
             _ => Ty::Unknown,
         }
+    }
+}
+
+/// 预置类型上的函数：`Map.new()` 这些。
+fn prelude_fn(ty: &str, name: &str) -> bool {
+    matches!((ty, name), ("Map", "new") | ("Bytes", "of" | "join"))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::resolve::tests::codes;
+
+    #[test]
+    fn quantities() {
+        use super::qty;
+        assert_eq!(qty("1.5", "s"), Some(1_500_000_000));
+        assert_eq!(qty("1_000", "tok"), Some(1000));
+        assert_eq!(qty("0.3", "ns"), Some(0));
+        assert_eq!(qty("2562047", "h"), Some(9_223_369_200_000_000_000));
+        assert_eq!(qty("2562048", "h"), None);
+        assert_eq!(qty(&"9".repeat(60), "tok"), None);
+        assert_eq!(qty(&format!("1.{}", "3".repeat(60)), "h"), Some(4_800_000_000_000 - 1));
+        assert_eq!(codes("too_long", "fn f() -> Bool {\n    const a = 9999999h\n    return a > 1s\n}\n"), ["X0321"]);
+    }
+
+    /// 预置类型上没有的名字当作值用。以前不报错，编译出来是空的。
+    #[test]
+    fn unknown_values_on_prelude_types() {
+        for (i, (value, code)) in [("I64.max", "X0330"), ("Tokens.t", "X0330"), ("Option.none", "X0330"), ("Map.new", "X0331"), ("Bytes.of", "X0331")].iter().enumerate() {
+            let text = format!("fn f() -> I64 {{\n    return {value}\n}}\n");
+            assert_eq!(codes(&format!("on_prelude_{i}"), &text), [*code], "{value}");
+        }
+    }
+
+    /// 值里面直接放着自己的类型没有尽头。以前通过了检查，编译时栈溢出。
+    #[test]
+    fn types_that_hold_themselves() {
+        let bad = [
+            "record A {\n    b: Option[A]\n}\n",
+            "choice Expr {\n    num(v: I64)\n    add(a: List[Expr], b: Expr)\n}\n",
+            "record Box[T] {\n    v: T\n}\n\nrecord C {\n    c: Box[Box[C]]\n}\n",
+            "record Deep[T] {\n    d: Result[Deep[List[T]], String]\n}\n\nrecord Uses {\n    d: Deep[I64]\n}\n",
+            "distinct D = Option[D]\n",
+        ];
+        for (i, text) in bad.iter().enumerate() {
+            assert_eq!(codes(&format!("endless_{i}"), text), ["X0326"], "{text}");
+        }
+        let pair = "record A {\n    b: Option[B]\n}\n\nrecord B {\n    a: A\n}\n";
+        assert_eq!(codes("endless_pair", pair), ["X0326"; 2]);
+        let good = "record Tree {\n    kids: List[Tree]\n    named: Map[String, Tree]\n    pair: Pair[Pair[I64]]\n}\n\nrecord Pair[T] {\n    a: T\n    b: Option[T]\n}\n";
+        assert!(codes("endless_good", good).is_empty());
     }
 }

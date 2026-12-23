@@ -453,7 +453,7 @@ impl Builder<'_> {
         while let Some(Elem::Tok(i)) = self.s.order.get(k) {
             match &self.s.toks[*i].tok {
                 Tok::Kw(Kw::Pub) => k += 1,
-                Tok::Kw(w @ (Kw::Fn | Kw::Act | Kw::Tool | Kw::Record | Kw::Choice | Kw::Strand | Kw::Interface | Kw::Membrane)) => {
+                Tok::Kw(w @ (Kw::Fn | Kw::Act | Kw::Tool | Kw::Record | Kw::Choice | Kw::Strand | Kw::Interface | Kw::Membrane | Kw::During)) => {
                     ctx.header = Some(*w);
                     break;
                 }

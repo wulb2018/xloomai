@@ -1421,15 +1421,16 @@ impl<'w> Cx<'w> {
                 }
             }
             ExprKind::Weave { strand: path, .. } => {
-                if let Some(TypeTarget::Def(_, d)) = self.type_path(path) {
-                    if d.kind != DefKind::Strand {
-                        let shown = path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
-                        self.report(
-                            diag("X0470", path[0].pos, format!("`{shown}` 是{}，`weave` 后面要写线的名字", d.kind.label()))
-                                .hint("测试里用 `weave 线名` 织入一根线（testing.md 3.1）"),
-                        );
-                    }
-                }
+                let what = match self.type_path(path) {
+                    Some(TypeTarget::Def(_, d)) if d.kind != DefKind::Strand => d.kind.label(),
+                    Some(TypeTarget::Prelude | TypeTarget::Generic) => "类型",
+                    _ => return,
+                };
+                let shown = path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
+                self.report(
+                    diag("X0470", path[0].pos, format!("`{shown}` 是{what}，`weave` 后面要写线的名字"))
+                        .hint("测试里用 `weave 线名` 织入一根线（testing.md 3.1）"),
+                );
             }
             ExprKind::Record { ty, fields } => {
                 self.record_lit(ty, fields);
@@ -1707,17 +1708,26 @@ pub(crate) fn suggest(name: &str, cands: &[String]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn codes(name: &str, text: &str) -> Vec<&'static str> {
+    /// 检查一个文件，返回诊断码。`name` 以 `_test` 结尾时是测试文件。
+    pub(crate) fn codes(name: &str, text: &str) -> Vec<&'static str> {
         let dir = std::env::temp_dir().join(format!("x_resolve_{name}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.x");
+        let file = dir.join(if name.ends_with("_test") { "a_test.x" } else { "a.x" });
         std::fs::write(&file, text).unwrap();
         let report = crate::check_paths(&[file.to_str().unwrap()]).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         report.diags.iter().map(|d| d.diag.code).collect()
+    }
+
+    /// `weave` 后面写了别的东西。预置的类型以前不报错。
+    #[test]
+    fn only_strands_can_be_woven() {
+        let test = |what: &str| format!("record R {{\n    a: I64\n}}\n\ntest \"织\" {{\n    const a = weave {what}\n    a.stop()\n}}\n");
+        assert_eq!(codes("weave_record_test", &test("R")), ["X0470"]);
+        assert_eq!(codes("weave_prelude_test", &test("U8")), ["X0470"]);
     }
 
     /// 类型是推断出来的值，写它的分支：换线的结果不用 `use`，写了也不算多余；别的模块要 `use`，用到分支就算用到。

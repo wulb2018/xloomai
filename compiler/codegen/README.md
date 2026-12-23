@@ -1,6 +1,6 @@
 # C1 后端
 
-`x_codegen` 接受通过校验的 XIR v0.1 和 v0.2 单元，用 Cranelift 0.132.3 生成 Windows x64 机器码。`x_link` 构造 ABI 描述符，调用 rust-lld 并检查 PE 镜像。当前选用 SSE4.1 来实现浮点取整，栈探测和内存操作都在镜像内完成，不依赖 CRT。
+`x_codegen` 接受通过校验的 XIR v0.1 和 v0.2 单元，用 Cranelift 0.132.3 生成 Windows x64 机器码。`x_link` 构造 ABI 描述符，把目标文件写成 PE 镜像并检查，不需要外面的链接器。当前选用 SSE4.1 来实现浮点取整，栈探测和内存操作都在镜像内完成，不依赖 CRT。
 
 ## 从 XIR 到运行
 
@@ -53,7 +53,7 @@ cargo run -p x_runtime --example perf_tuner -- target/c1/demo/perf_tuner.PerfTun
 - `x_codegen::read_unit(text)` 读取文本。`x_codegen::object(unit)` 和 `build` 都会执行 XIR 校验。`.obj` 包含函数和常量，保留原生与宿主适配符号，不含线描述符，无法直接织入。
 - XIR v0.1 生成 [ABI v5](../../runtime/abi/src/v5.rs)，v0.2 生成 [ABI v6](../../runtime/abi/src/v6.rs)。唯一导出为 `x_strand_v0`，头部记录状态与帧布局、接口指纹、类型表、端口、工具、during、act 和膜字段。镜像内的适配器把调用转发到宿主，无需解析 DLL 导入。未知 extern 或已知原生函数签名不符会在链接前报错。
 - `x_codegen::build_v4` 和 `xir-build --abi-v4` 保留旧版的无状态子集。v4 不能表示的功能会返回错误。v4 只接受 XIR 0.1。三个版本都可加载，v4 端口只能与 v4 绑定，v5 与 v6 通过宿主互调。
-- `x_link` 默认从 rustc 的 sysroot 定位 rust-lld，也可指定绝对路径 `X_RUST_LLD`。优先使用 `RUSTC`，未设置时从 PATH 查找 rustc，找不到再查 `CARGO_HOME/bin`（默认在用户目录的 `.cargo/bin`）。链接在独立临时目录中进行，完成 PE 检查后才替换目标文件。运行时仍执行装载和描述符检查。
+- `x_link` 自己把目标文件写成镜像（`compiler/link/src/pe.rs`），只支持线用得到的：没有导入、没有展开表、一个导出。排法和 LLD 一样，结果逐字节相同。环境变量 `X_RUST_LLD` 写了 rust-lld 的绝对路径时改用它，用来对照。镜像先写在独立的临时目录里，完成 PE 检查后才替换目标文件。运行时仍执行装载和描述符检查。
 
 ## 调用约定
 

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# 由 pack.sh 在 WSL 里运行：编译 Linux 版并打包。参数：准备好的目录、包的名字、放到哪里。
+set -euo pipefail
+stage="$1" name="$2" out="$3"
+command -v cargo >/dev/null || source "$HOME/.cargo/env"
+
+work="$HOME/.cache/xloom-release"
+rm -rf "$HOME/.cache/xloom-release/source" "$HOME/.cache/xloom-release/pack"
+mkdir -p "$work/source" "$work/pack"
+# -m：时间写成现在，不然 cargo 看到提交时间比上次编译早，会以为没有改过。
+tar -xm -C "$work/source" -f "$stage/source.tar"
+cd "$work/source"
+s=$'\x1f'
+CARGO_TARGET_DIR="$work/target" \
+    CARGO_PROFILE_RELEASE_STRIP=symbols \
+    CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work/source=x${s}--remap-path-prefix=$HOME/.cargo/registry/src=crates${s}--remap-path-prefix=$(rustc --print sysroot)=rust" \
+    cargo build --release --locked --offline --target x86_64-unknown-linux-gnu -p x -p xhost -p xtest
+
+cp -r "$stage/$name" "$work/pack/"
+cd "$work/pack"
+# Windows 的磁盘上所有文件都像是可以运行的，这里改回来。
+find "$name" -type d -exec chmod 755 {} +
+find "$name" -type f -exec chmod 644 {} +
+for p in x xhost xtest; do install -m 755 "$work/target/x86_64-unknown-linux-gnu/release/$p" "$name/"; done
+
+# README 里写的系统要求要和程序实际需要的一致。
+# 标着 WEAK 的是有就用、没有也行的。
+need=$(for p in x xhost xtest; do readelf -V "$name/$p"; done | grep 'Name: GLIBC_' | grep -v WEAK | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
+grep -q "glibc ${need#GLIBC_} " "$name/README.md" || { echo "程序要 $need，和 README 里写的不一致，请改 tools/release/docs.js" >&2; exit 1; }
+
+tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"

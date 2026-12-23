@@ -227,10 +227,25 @@ pub(crate) fn int_lit(s: &str) -> Option<i128> {
     Some(if neg { -v } else { v })
 }
 
-/// 整数限制：下限和上限（都含）。
-pub(crate) fn int_bounds(r: &Refine) -> Option<(i128, i128)> {
-    let (lo, hi) = (int_lit(&r.lo)?, int_lit(&r.hi)?);
-    Some((lo, if r.inclusive { hi } else { hi - 1 }))
+/// 限制里写的下限和上限（都含）。大到放不下的数按最大的算。
+fn bounds(r: &Refine) -> Option<(i128, i128)> {
+    let num = |s: &str| {
+        let whole = s.trim_start_matches('-').chars().all(|c| c.is_ascii_digit() || c == '_');
+        int_lit(s).or_else(|| whole.then_some(if s.starts_with('-') { i128::MIN } else { i128::MAX }))
+    };
+    let (lo, hi) = (num(&r.lo)?, num(&r.hi)?);
+    Some((lo, if r.inclusive { hi } else { hi.saturating_sub(1) }))
+}
+
+/// 整数类型 `k` 上的范围限制 `in`：下限和上限（都含），都是 `k` 装得下的数。没有数满足时下限是最大的、上限是最小的。
+pub(crate) fn int_bounds(r: &Refine, k: IntK) -> Option<(i128, i128)> {
+    let ((lo, hi), (min, max)) = (bounds(r)?, int_range(k));
+    Some(if lo > max || hi < min { (max, min) } else { (lo.max(min), hi.min(max)) })
+}
+
+/// 长度限制 `len`：下限和上限（都含），都是 `I64` 装得下的数。
+pub(crate) fn len_bounds(r: &Refine) -> Option<(i128, i128)> {
+    int_bounds(r, IntK::I64)
 }
 
 pub(crate) fn int_range(k: IntK) -> (i128, i128) {
@@ -281,10 +296,7 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
         match t {
             Ty::Bool => J::Obj(vec![ty("boolean")]),
             Ty::Int(k) => {
-                let (mut lo, mut hi) = int_range(*k);
-                if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::In).and_then(int_bounds) {
-                    (lo, hi) = (lo.max(a), hi.min(b));
-                }
+                let (lo, hi) = r.filter(|r| r.kind == RefineKind::In).and_then(|r| int_bounds(r, *k)).unwrap_or(int_range(*k));
                 J::Obj(vec![ty("integer"), ("minimum".into(), J::Num(lo.to_string())), ("maximum".into(), J::Num(hi.to_string()))])
             }
             Ty::Float(_) => {
@@ -298,7 +310,7 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
             Ty::Char => J::Obj(vec![ty("string"), ("minLength".into(), J::Num("1".into())), ("maxLength".into(), J::Num("1".into()))]),
             Ty::Str => {
                 let mut o = vec![ty("string")];
-                if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::Len).and_then(int_bounds) {
+                if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::Len).and_then(len_bounds) {
                     o.push(("minLength".into(), J::Num(a.to_string())));
                     o.push(("maxLength".into(), J::Num(b.to_string())));
                 }
@@ -307,7 +319,7 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
             Ty::Bytes => {
                 let mut o = vec![ty("string"), ("contentEncoding".into(), J::Str("base64".into()))];
                 // 字节数 Schema 里表示不了，用 x- 开头的关键字给宿主看（agent.md 第 3 节）。
-                if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::Len).and_then(int_bounds) {
+                if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::Len).and_then(len_bounds) {
                     o.push(("x-minBytes".into(), J::Num(a.to_string())));
                     o.push(("x-maxBytes".into(), J::Num(b.to_string())));
                 }
@@ -318,7 +330,7 @@ impl<'c, 'w> Gen<'_, 'c, 'w> {
             Ty::Unit | Ty::RangeErr | Ty::OverBudget => J::Obj(vec![ty("null")]),
             Ty::List(x) => {
                 let mut o = vec![ty("array"), ("items".into(), self.schema(x, arg_of(a, "List", 0)))];
-                if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::Len).and_then(int_bounds) {
+                if let Some((a, b)) = r.filter(|r| r.kind == RefineKind::Len).and_then(len_bounds) {
                     o.push(("minItems".into(), J::Num(a.to_string())));
                     o.push(("maxItems".into(), J::Num(b.to_string())));
                 }
@@ -548,5 +560,27 @@ impl J {
 
     fn scalar(&self) -> bool {
         matches!(self, J::Bool(_) | J::Num(_) | J::Str(_)) || matches!(self, J::Arr(x) if x.is_empty()) || matches!(self, J::Obj(x) if x.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 限制里的数再大，得到的两端也是类型装得下的；没有数满足时，下限比上限大。
+    #[test]
+    fn bounds_fit_the_type() {
+        let r = |kind, lo: &str, hi: &str, inclusive| Refine { kind, lo: lo.into(), hi: hi.into(), inclusive };
+        let within = |k, lo, hi, inclusive| int_bounds(&r(RefineKind::In, lo, hi, inclusive), k);
+        assert_eq!(within(IntK::U8, "1", "0x80", true), Some((1, 128)));
+        assert_eq!(within(IntK::U8, "-5", "1_000", false), Some((0, 255)));
+        assert_eq!(within(IntK::U8, "300", "400", true), Some((255, 0)));
+        assert_eq!(within(IntK::U8, "0", "0", false), Some((255, 0)));
+        assert_eq!(within(IntK::I64, "5", "1", true), Some((5, 1)));
+        assert_eq!(within(IntK::I64, "9223372036854775808", "9223372036854775809", true), Some((i64::MAX.into(), i64::MIN.into())));
+        let (huge, low) = ("9".repeat(60), format!("-{}", "9".repeat(60)));
+        assert_eq!(within(IntK::I64, &low, &huge, false), Some(int_range(IntK::I64)));
+        assert_eq!(within(IntK::I64, "1.5", "2.5", true), None);
+        assert_eq!(len_bounds(&r(RefineKind::Len, "1", &huge, true)), Some((1, i64::MAX.into())));
     }
 }
