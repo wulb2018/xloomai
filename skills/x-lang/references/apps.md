@@ -290,9 +290,9 @@ xhost --allow-project evolve.Main.app=项目目录 --allow-manage evolve.Main.wo
 
 改了 `keep` 的类型，要写 `migrate` 才换得上，见 `strands.md` 第 8 节。
 
-**装插件**（宿主还没有做好，现在 `x build` 会报“未知宿主操作 plug”，**先不要用**，用上面的办法换干活的线）：`reweave { insert 路径 }` 装上一根新的线，`reweave { retire 全名 }` 拆掉自己装的线，后面都是 `String`，结果和换线一样。`upgrade.inserted()` 是自己装过、现在还在的线的全名。换插件的版本，把两行写在同一个块里。
+**装插件**（宿主还没有做好，现在运行时一律得到 `denied`，**先不要用**，用上面的办法换干活的线）：`reweave { insert 路径 }` 装上一根新的线，`reweave { retire 全名 }` 拆掉自己装的线，后面都是 `String`，结果和换线一样。`upgrade.inserted()` 是自己装过、现在还在的线的全名。换插件的版本，把两行写在同一个块里。
 
-几个插件提供同一个接口（几种导出格式、几个数据来源），应用挨个调用：应用写 `need formats: Format@1 many`，插件写 `give format: Format@1 many`，各个插件的键可以重名。应用里只能写 `for f in formats { ... f.成员(...) ... }`，`f` 不能存起来，也不能调用 `act`；一个插件都没有时循环不执行。同样要等宿主做好。
+几个插件提供同一个接口（几种导出格式、几个数据来源），应用挨个调用：应用写 `need formats: Format@1 many`，插件写 `give format: Format@1 many`，各个插件的键可以重名。应用里只能写 `for f in formats { ... f.成员(...) ... }`，`f` 不能存起来，也不能调用 `act`；一个插件都没有时循环不执行。同样要等宿主做好，现在 `x build` 会报“未知宿主操作 many”。
 
 ## 6　拆成几个包
 

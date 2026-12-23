@@ -9,7 +9,7 @@
 - 404、500 不是 `err`，要看 `r.status` 或 `r.is_ok()`。`err` 只表示没有拿到回答。
 - 默认超时 30 秒（`net.default_timeout`）。**调用大模型要加长**：`var req = ...`，然后 `set req.timeout = 5min`。
 - **key 不要写在代码里**，也不要让用户把 key 传给工具。在 `x.pack` 写 `allow key "名字"`，请求上用 `with_key` 或 `with_bearer`，由宿主在发送时填上，程序看不到内容。
-- `http` 要收完整个回答才返回，最大 16 MiB。想边收边显示用 `net.Live`，对方会主动推消息过来用 `net.Socket`（第 4 节，宿主还没做好，先不要用），权限和 key 的写法一样。
+- `http` 要收完整个回答才返回，最大 16 MiB。想边收边显示用 `net.Live`，对方会主动推消息过来用 `net.Socket`（第 4 节），权限和 key 的写法一样。
 
 `x.pack` 里和网络有关的行：
 
@@ -367,8 +367,6 @@ test "OpenAI 兼容的格式" {
 - 服务返回 429 或 5xx 时可以等一会儿再试。最多试几次，每次之间 `wait 5s`，不要无限重试。
 
 ## 4　边收边显示
-
-**`net.Live`、`net.Socket` 的宿主部分还没有做好，先不要用**：检查和测试都能过，真正运行时线会一直等不到它们。现在写应用用第 3 节的 `net.Http`。
 
 回答要等十几秒时，让字一段一段出来：用 `net.Live` 代替 `net.Http`，收到的一块块交给 `net.EventReader` 拆成事件，边收边存进字段，界面隔一会儿来取一次。
 
