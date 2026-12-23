@@ -1619,7 +1619,9 @@ impl<'w> Cx<'w> {
             Pattern::Wild(_) => {}
             Pattern::Lit(e) => self.expr(e),
             Pattern::Name { path, args } => {
-                if path.len() == 1 {
+                if path.len() == 1 && args.is_none() && crate::ty::is_prelude_err(&path[0].name) {
+                    // 预置的错误：不是新名字。
+                } else if path.len() == 1 {
                     let id = &path[0];
                     let from = self.variants.get(&id.name);
                     if args.is_some() || from.is_some() {

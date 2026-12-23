@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use x_sema::ty::Ty;
+use x_sema::ty::{prelude_err, Ty};
 use x_sema::typed::{key, Callee, PatRef};
 use x_syntax::ast::{self, Arm, ArmBody, Block, ConstDecl, Expr, ExprKind, Ident, Pattern, Pos, Stmt, StmtKind, StrSeg, Type};
 use x_xir::{BinaryOp, FloatCC, Host, IntCC, MType, Op, Term, Value};
@@ -1739,7 +1739,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                                         continue;
                                     }
                                 }
-                                if self.cx.tys.variant_index(m, &name).is_some() {
+                                if prelude_err(m) == Some(name.as_str()) || self.cx.tys.variant_index(m, &name).is_some() {
                                     found = Some((k, m.clone()));
                                     break;
                                 }
@@ -1761,6 +1761,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         } else {
                             (addr, st.clone())
                         };
+                        // 预置的错误只有一个值，没有标签。
+                        if prelude_err(&ct) == Some(name.as_str()) {
+                            return;
+                        }
                         let Some(vi) = self.cx.tys.variant_index(&ct, &name) else {
                             self.b.jump(fail, &[]);
                             let d = self.b.blk("dead");

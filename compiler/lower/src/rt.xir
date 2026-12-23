@@ -489,7 +489,7 @@ cmp:
     return v8
 }
 
-// 字符串的字符数（Unicode 标量值）：不是 10xxxxxx 的字节个数。工具参数的 `len` 限制用（agent.md 第 3 节）。
+// 字符串的字符数（Unicode 标量值）：不是 10xxxxxx 的字节个数。工具参数的 `len` 限制（agent.md 第 3 节）和 `s.chars().len()` 用。
 func @x.rt.str_count(ptr, i64) -> (i64) {
 b0(v0: ptr, v1: i64):
     v2 = iconst.i64 0
@@ -648,30 +648,6 @@ body:
 done:
     v11 = load.ptr v3, 0
     return v11
-}
-
-// 有几个字符：不是 10xxxxxx 的字节有几个。
-func @x.rt.str_count(ptr, i64) -> (i64) {
-b0(v0: ptr, v1: i64):
-    v2 = iconst.i64 0
-    v3 = iconst.i64 1
-    v4 = iconst.i8 192
-    v5 = iconst.i8 128
-    jump loop(v2, v2)
-loop(v6: i64, v7: i64):
-    v8 = icmp.slt v6, v1
-    brif v8, body, done
-body:
-    v9 = padd v0, v6
-    v10 = load.i8 v9, 0
-    v11 = band v10, v4
-    v12 = icmp.ne v11, v5
-    v13 = uext.i64 v12
-    v14 = iadd v7, v13
-    v15 = iadd v6, v3
-    jump loop(v15, v14)
-done:
-    return v7
 }
 
 data @x.rt.s_index = "列表的下标越界"

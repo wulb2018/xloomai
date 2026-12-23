@@ -1,6 +1,6 @@
 # X 语言规范 · 类型与效应检查
 
-版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)；2026-12-20 按 K1 重写 9.5；2026-12-22 按 I2 增加 8.6、8.7，9.3 增加等字段变化和膜的来去，补上 `Unit` 的值 `()`；同日 `Map` 可以写进插值，附录 A 写明顺序和代价；2026-12-23 按 I2 在 9.5 写明关掉宿主以后的 `keep`；同日增加 7.2，写明值不跟着别的名字变和求值的次序）
+版本：v0.1（2026-12-18；2026-12-19 补充 3.2 插值的写法；同日按 W1 补充 8.4、8.5，见 [concurrency.md](concurrency.md)；2026-12-20 按 K1 重写 9.5；2026-12-22 按 I2 增加 8.6、8.7，9.3 增加等字段变化和膜的来去，补上 `Unit` 的值 `()`；同日 `Map` 可以写进插值，附录 A 写明顺序和代价；2026-12-23 按 I2 在 9.5 写明关掉宿主以后的 `keep`；同日增加 7.2，写明值不跟着别的名字变和求值的次序，6.4 写明几种错误并列时怎么认）
 
 本文规定 `x check` 在名字解析（[modules.md](modules.md)）之后做的检查：类型、调用、`match`、`Result` 与 `?`、效应标记、可修改性、线的接口。文法见 [grammar.md](grammar.md)，诊断码见 [diagnostics.md](diagnostics.md)。
 
@@ -230,6 +230,9 @@ const n = text.parse_int(s) else |e| {
 - **必须处理所有情况**，否则报 `X0310`，诊断里给出一个没处理的例子，例如 `err(bad_line(_))`。选择、`Option`、`Result`、`Bool` 按分支判断；整数、字符串等要有 `_` 或一个绑定兜底。
 - 各分支的值类型必须相同。`match` 用作语句时，分支的值不检查类型。
 - `Result` 的错误部分有几个类型并列时，`err(...)` 里可以写其中任何一个选择的分支：`err(not_found(p))`。
+  - 几个选择有同名的分支时要写出类型：`err(AskErr.busy)`、`err(net.NetErr.closed)`。不写就分不清，报 `X0311`。
+  - 预置的错误直接写名字：`err(OverBudget)`、`err(RangeErr)`。这两个名字在模式里总是指这两种错误，不会当成新绑定；被匹配的值没有这种错误时报 `X0311`。
+  - 并列的有不是选择的类型（`String`、记录）时，它们要用 `_` 或一个绑定接住。
 
 ---
 
@@ -318,6 +321,18 @@ entries.insert(key: copy(key), value: copy(value))
 | 其他类型 `T` | `Result[T, OverBudget]` |
 
 `within` 后面写一个 `Tokens`、一个 `Duration`，或者各一个，不能重复，否则报 `X0422`。
+
+要分开处理时用 `match`（6.4）：
+
+```x
+return match pay model.ask(prompt: q) within 2000tok, 8s {
+    ok(answer) => answer
+    err(OverBudget) => "超出预算了"
+    err(e) => "没有答上来：\{e}"
+}
+```
+
+`pay` 只能用在 `uses pay` 的函数上，否则报 `X0421`。想给别的等待限时（例如 [net.md](net.md) 第 6 节的 `next`），包一层声明了 `uses pay` 的函数。
 
 ### 8.4　`together`
 

@@ -333,7 +333,7 @@ fn first_word(s: String) -> String {
 
 - `e?` 出错就从函数返回；函数的错误类型里要包含它。几种错误用 `|` 并列，只能写在 `Result` 的第二个位置。
 - `const x = 可能没有的值 else { ... }`：`else` 块最后必须是 `return`、`fail`、`break` 或 `continue`。`Result` 可以写 `else |e| { ... }`。
-- `match` 要处理所有情况。分支里要做几件事就写成换行的大括号；**大括号的分支没有值**，要值就写成单个表达式，或者在里面 `return`。
+- `match` 要处理所有情况。几种错误有同名的分支时写出类型：`err(net.NetErr.closed)`。分支里要做几件事就写成换行的大括号；**大括号的分支没有值**，要值就写成单个表达式，或者在里面 `return`。
 - `Result` 不能丢着不管（X0353）：用 `?`、`match` 或 `else`。
 
 ## 5　线、接口、工具
@@ -451,7 +451,7 @@ strand Notify @1 {
 
 - **调用自己写的函数也一样**：函数签名写了 `uses fire`，每次调用它都要写 `fire f()` 换行 `compensate none`，在同一根线里也不例外。
 - 要结果就写 `const id = fire ... compensate ...`。`fire` 是语句，不能写在别的表达式或 `match` 的单行分支里；唯一的例外是可以作 `together` 的一项，用来同时问几次大模型（`references/strands.md` 第 6 节）。
-- `pay` 的结果多一种错误 `OverBudget`，所以类型是 `Result[T, E | OverBudget]`。
+- `pay` 的结果多一种错误 `OverBudget`，所以类型是 `Result[T, E | OverBudget]`。单独处理就在 `match` 里写 `err(OverBudget) => ...`。
 - `fire`、`pay` 不能写在 `weave`、`during`、`act`、lambda 里（X0442），只能写在工具和函数里。
 - 调用依赖、`wait 5s`、`together` 会让出执行，等待期间别的调用可能改了字段。所以**等待之后重新读字段**，不要用等待之前存下的旧值去写（警告 X0460）。
 

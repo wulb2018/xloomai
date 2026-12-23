@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use x_sema::check::{Ctx, Query};
 use x_sema::load::{FileId, ModId};
 use x_sema::resolve::{file_uses, Def, DefKind};
-use x_sema::ty::{Ty, TypeId};
+use x_sema::ty::{is_prelude_err, Ty, TypeId};
 use x_sema::typed::{key, PatRef};
 use x_sema::{prelude, Program};
 use x_syntax::ast::*;
@@ -1187,7 +1187,7 @@ impl<'a> Walk<'a, '_> {
         }
         // 几个错误类型并列（`A | B`）：分支在其中一个里。
         let t = match t {
-            Ty::Union(ts) => ts.iter().find(|t| has_variant(self.p, t, &last.name)).unwrap_or(t),
+            Ty::Union(ts) => ts.iter().find(|t| has_variant(self.p, t, &last.name) && (path.len() < 2 || matches!(t, Ty::Adt(id, _) if id.name == path[path.len() - 2].name))).unwrap_or(t),
             t => t,
         };
         let mut choice = match t {
@@ -1223,7 +1223,7 @@ impl<'a> Walk<'a, '_> {
         });
         if let Some(v) = variant {
             self.add(last, v, false);
-        } else if prelude::VARIANTS.contains(&last.name.as_str()) && !matches!(self.p.typed.pats.get(&key(p)), Some(PatRef::Bind)) {
+        } else if (prelude::VARIANTS.contains(&last.name.as_str()) || is_prelude_err(&last.name)) && !matches!(self.p.typed.pats.get(&key(p)), Some(PatRef::Bind)) {
             self.add(last, Sym::Prelude(last.name.clone()), false);
         } else if path.len() == 1 && args.is_none() {
             self.bind(last, "匹配的绑定", t.clone());

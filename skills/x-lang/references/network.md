@@ -695,7 +695,7 @@ test "服务报错时说出原因" {
 
 别的服务一行一个 JSON、不是 SSE 时（回答里没有 `data:`），把收到的 `Bytes` 放进列表，收完再 `text.decode_lossy(Bytes.join(parts))`。
 
-**WebSocket** 用 `need feed: net.Socket@1`：`const id = fire feed.connect(net.Request.get("wss://..."))?` 换行 `compensate none`，得到 `net.SocketId`，然后循环 `feed.next(id)?`。`none` 是对方关了，`some(net.Message.text(body))`、`some(net.Message.bytes(body))` 是一条消息；发消息写 `fire feed.send(id: id, message: net.Message.text(body: s))?` 换行 `compensate none`。`next` 会一直等，所以放在一个单独的工具里，用 `--keep-tool` 让它常驻。没有现成的假线，测试里自己写一根 `give` 它的。
+**WebSocket** 用 `need feed: net.Socket@1`：`const id = fire feed.connect(net.Request.get("wss://..."))?` 换行 `compensate none`，得到 `net.SocketId`，然后循环 `feed.next(id)?`。`none` 是对方关了，`some(net.Message.text(body))`、`some(net.Message.bytes(body))` 是一条消息；发消息写 `fire feed.send(id: id, message: net.Message.text(body: s))?` 换行 `compensate none`。`next` 会一直等，所以放在一个单独的工具里，用 `--keep-tool` 让它常驻。只想等几秒时，写 `fn next_paid(id: net.SocketId) -> Result[Option[net.Message], net.NetErr] uses pay`，里面 `return feed.next(id)`，再用 `pay next_paid(id) within 5s`，没有等到是 `err(OverBudget)`，连接还在。没有现成的假线，测试里自己写一根 `give` 它的。
 
 ## 5　让模型按格式回答
 

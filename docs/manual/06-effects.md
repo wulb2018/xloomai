@@ -112,7 +112,7 @@ strand Summary @1 {
 }
 ```
 
-`within 2000tok, 8s` 是预算：最多 2000 个 token，最多 8 秒，可以只写一个。超出时得到 `err(OverBudget)`，所以返回类型里要写上它。
+`within 2000tok, 8s` 是预算：最多 2000 个 token，最多 8 秒，可以只写一个。超出时得到 `err(OverBudget)`，所以返回类型里要写上它。想换一句话告诉用户时，在 `match` 里写 `err(OverBudget) => "太久了，下次再试"`。
 
 ## 先看草稿：`Preview`
 
