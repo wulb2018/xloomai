@@ -74,8 +74,16 @@ impl Images {
         src: &Path,
     ) -> Result<Prepared, Reject> {
         let desc = lib.desc()?;
-        let header = unsafe { read_header(&lib, desc)? };
+        let mut header = unsafe { read_header(&lib, desc)? };
         let plan = self.prepare_v5(&lib, desc, &header, plan, Some((bytes, src)))?;
+        // 写了 `many` 的不参加配对。
+        if let Some(m) = &plan.native {
+            let ports = &m.many;
+            let named = |key: &String| ports.needs.iter().any(|n| n.key == *key);
+            header.needs.retain(|n| !named(&n.key));
+            let mut many = ports.order.iter();
+            header.gives.retain(|_| many.next() != Some(&true));
+        }
         Ok(Prepared {
             exports: Default::default(),
             keeps: Default::default(),
