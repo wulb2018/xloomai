@@ -9,3 +9,6 @@ anyhow = "1"
 cranelift-module = "0.132.3"
 object = { version = "0.39", default-features = false, features = ["std", "read_core", "pe"] }
 x_abi = { path = "../../runtime/abi" }
+
+[dev-dependencies]
+object = { version = "0.39", default-features = false, features = ["write", "coff"] }

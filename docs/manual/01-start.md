@@ -17,21 +17,30 @@ X 编译成机器码运行，没有虚拟机。能在 Windows 和 Linux（64 位
 
 ## 安装
 
-目前要从源码编译。先安装 [Rust](https://rustup.rs)，然后在 X 的源码目录里运行：
+X 的安装包是一个压缩包，解开就能用，不用装别的东西：
 
-```powershell
-cargo build --release -p x -p xhost -p xtest
-```
+| 系统 | 安装包 |
+|---|---|
+| Windows 10、11（64 位） | `x-版本-windows-x64.zip` |
+| Linux（x86_64，glibc 2.34 以上：Ubuntu 22.04、Debian 12 以后都行） | `x-版本-linux-x64.tar.gz` |
 
-得到三个程序，都在 `target/release` 里。把这个目录加进 PATH。
+1. 解开，把里面的文件夹放到一个固定的地方。
+2. 把这个文件夹加进 PATH，然后重新打开终端。包里的 `README.md` 写了怎么加。
+3. 运行 `x --version`，看到版本号就是装好了。
+
+安装包还没有放到网上，现在要从源码打包，办法见 [`tools/release/`](../../tools/release/README.md)。
+
+文件夹里有三个程序，要放在一起：
 
 | 程序 | 用途 |
 |---|---|
-| `x` | 检查、排版、测试、编译 |
+| `x` | 建项目、检查、排版、测试、编译、运行 |
 | `xhost` | 运行编译好的线 |
 | `xtest` | `x test` 用它运行测试，不用直接碰 |
 
-用 VS Code 的话，照 [插件说明](../../editors/vscode/README.md) 装上插件，写代码时就有高亮、补全和错误提示。
+编辑器插件在 `editors/` 里，装上以后，写代码时就有高亮、补全和错误提示：VS Code 和 Cursor 用 `x-lang.vsix`，IDEA、GoLand、PyCharm 等 JetBrains 的付费版 IDE 用 `xlang-intellij.zip`。装法也在包里的 `README.md`。
+
+改 X 本身的代码时，要装 [Rust](https://rustup.rs)，在源码目录里运行 `cargo build --release -p x -p xhost -p xtest`，得到的程序在 `target/release` 里。
 
 ## 第一个程序
 

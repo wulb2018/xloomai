@@ -202,6 +202,13 @@ mod tests {
         assert_eq!(fmt(src), src);
     }
 
+    /// `during` 后面的名字写成大写也只是名字不对（X0103），后面的 `{` 是块，不是记录字面量。
+    #[test]
+    fn during_with_a_type_like_name() {
+        let src = "strand S @1 {\n    during Clock {\n        ()\n    }\n}\n";
+        assert_eq!(fmt(src), src);
+    }
+
     /// 签名里的 `uses reweave` 是效应，不是 `reweave` 块的开头。
     #[test]
     fn uses_reweave_is_not_a_block() {

@@ -31,29 +31,6 @@ pub fn parse_int(s: &str) -> Option<i128> {
     Some(if neg { -v } else { v })
 }
 
-/// `1.5s` 这样的量：数值乘以单位，得到整数（纳秒、token 数）。
-fn qty_value(num: &str, unit: &str) -> i128 {
-    let factor: i128 = match unit {
-        "ns" | "tok" => 1,
-        "us" => 1_000,
-        "ms" => 1_000_000,
-        "s" => 1_000_000_000,
-        "min" => 60_000_000_000,
-        "h" => 3_600_000_000_000,
-        _ => 1,
-    };
-    let t: String = num.chars().filter(|c| *c != '_').collect();
-    let (ip, fp) = t.split_once('.').unwrap_or((&t, ""));
-    let i: i128 = ip.parse().unwrap_or(0);
-    let mut v = i * factor;
-    if !fp.is_empty() {
-        let f: i128 = fp.parse().unwrap_or(0);
-        let scale = 10i128.pow(fp.len() as u32);
-        v += f * factor / scale;
-    }
-    v
-}
-
 /// 同一种数字相加：整数溢出时断线。
 fn add_op(st: &Ty) -> BinaryOp {
     match st {
@@ -161,8 +138,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
             }
             ExprKind::Qty { num, unit } => {
-                let v = qty_value(num, unit);
-                V::fresh(Val::S(self.b.i64(v)))
+                // 太大的在检查时已经报过。
+                let v = x_sema::check::qty(num, unit).unwrap_or(0);
+                V::fresh(Val::S(self.b.i64(v.into())))
             }
             ExprKind::Str(segs) => self.string(segs),
             ExprKind::Char(c) => V::fresh(Val::S(self.b.i32(*c as i128))),

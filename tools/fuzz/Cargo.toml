@@ -1,0 +1,21 @@
+# 单独的工作区：不进全量测试。用法见 README.md。
+[package]
+name = "x_fuzz"
+version = "0.1.0"
+edition = "2021"
+description = "把好的 X 代码随意弄坏，看编译器会不会崩溃、卡住、说错位置"
+
+[workspace]
+
+[dependencies]
+x_codegen = { path = "../../compiler/codegen" }
+x_fmt = { path = "../../compiler/fmt" }
+x_lower = { path = "../../compiler/lower" }
+x_sema = { path = "../../compiler/sema" }
+x_syntax = { path = "../../compiler/syntax" }
+x_xir = { path = "../../compiler/xir" }
+
+# 又快又查得严：溢出、断言都算出错。崩溃要能接住，所以不用 panic = "abort"。
+[profile.release]
+debug-assertions = true
+overflow-checks = true

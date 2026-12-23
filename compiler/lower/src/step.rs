@@ -111,34 +111,32 @@ impl FB {
             }
         }
 
-        // 从恢复点 r 出发、不经过块 d 能走到的块。
-        let mut cache: HashMap<(usize, usize), HashSet<usize>> = HashMap::new();
-        let mut reach = |r: usize, d: usize| -> HashSet<usize> {
-            cache
-                .entry((r, d))
-                .or_insert_with(|| {
-                    let mut seen = HashSet::from([r]);
-                    let mut stack = vec![r];
-                    while let Some(x) = stack.pop() {
-                        for &s in &succ[x] {
-                            if s != d && seen.insert(s) {
-                                stack.push(s);
-                            }
-                        }
-                    }
-                    seen
-                })
-                .clone()
-        };
-        let starts: Vec<usize> = resumes.iter().map(|b| b.0).collect();
-        // 值 → 要在开头读出它的块。
-        let mut need: HashMap<Value, Vec<usize>> = HashMap::new();
+        // 定义所在的块 → 这些值在哪些块里用到。
+        let mut by_def: Vec<Vec<(usize, Value)>> = vec![Vec::new(); n];
         for (u, vs) in used.iter().enumerate() {
             for &v in vs {
-                let d = defs[&v].block;
-                if starts.iter().any(|&r| r != d && reach(r, d).contains(&u)) {
-                    need.entry(v).or_default().push(u);
+                by_def[defs[&v].block].push((u, v));
+            }
+        }
+        // 值 → 要在开头读出它的块：从别的恢复点出发、不经过定义它的块 d 就能走到的。
+        let mut need: HashMap<Value, Vec<usize>> = HashMap::new();
+        // 块最近一次是在看哪个 d 的时候走到的。
+        let mut seen: Vec<usize> = vec![usize::MAX; n];
+        for (d, uses) in by_def.iter().enumerate().filter(|(_, uses)| !uses.is_empty()) {
+            let mut stack: Vec<usize> = resumes.iter().map(|b| b.0).filter(|&r| r != d).collect();
+            for &r in &stack {
+                seen[r] = d;
+            }
+            while let Some(x) = stack.pop() {
+                for &s in &succ[x] {
+                    if s != d && seen[s] != d {
+                        seen[s] = d;
+                        stack.push(s);
+                    }
                 }
+            }
+            for &(u, v) in uses.iter().filter(|(u, _)| seen[*u] == d) {
+                need.entry(v).or_default().push(u);
             }
         }
         if need.is_empty() {

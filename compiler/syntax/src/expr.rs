@@ -23,7 +23,7 @@ pub fn within_ends(a: &Tok, b: &Tok) -> bool {
 
 impl Parser {
     pub(crate) fn expr(&mut self) -> PResult<Expr> {
-        self.logic()
+        self.nested(Self::logic)
     }
 
     /// 第 1 层：`and` / `or`，同一串里只能用一种。
@@ -49,6 +49,7 @@ impl Parser {
                 }
                 _ => {}
             }
+            self.longer()?;
             self.bump();
             let rhs = self.cmp()?;
             lhs = bin(op, lhs, rhs);
@@ -90,6 +91,7 @@ impl Parser {
                     .hint("拆成两个比较再用 and 连接，例如 a < b and b < c"),
             );
             while let Some(op) = self.cmp_op() {
+                self.longer()?;
                 self.bump();
                 let rhs = self.arith()?;
                 e = bin(op, e, rhs);
@@ -122,6 +124,7 @@ impl Parser {
                 );
             }
             group.get_or_insert(mul);
+            self.longer()?;
             self.bump();
             let rhs = self.unary()?;
             lhs = bin(op, lhs, rhs);
@@ -135,11 +138,11 @@ impl Parser {
         let kind = match self.peek() {
             Tok::P(P::Minus) => {
                 self.bump();
-                ExprKind::Unary { op: UnOp::Neg, operand: Box::new(self.unary()?) }
+                ExprKind::Unary { op: UnOp::Neg, operand: Box::new(self.nested(Self::unary)?) }
             }
             Tok::Kw(Kw::Not) => {
                 self.bump();
-                ExprKind::Unary { op: UnOp::Not, operand: Box::new(self.unary()?) }
+                ExprKind::Unary { op: UnOp::Not, operand: Box::new(self.nested(Self::unary)?) }
             }
             Tok::Kw(Kw::Do) => {
                 self.bump();
@@ -194,6 +197,9 @@ impl Parser {
     fn postfix(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
         loop {
+            if matches!(self.peek(), Tok::P(P::Dot | P::LParen | P::LBracket | P::Question)) {
+                self.longer()?;
+            }
             let pos = e.pos;
             let kind = match self.peek() {
                 Tok::P(P::Dot) => {
@@ -521,6 +527,10 @@ impl Parser {
     }
 
     pub(crate) fn pattern(&mut self) -> PResult<Pattern> {
+        self.nested(Self::pattern_inner)
+    }
+
+    fn pattern_inner(&mut self) -> PResult<Pattern> {
         let pos = self.pos();
         match self.peek().clone() {
             Tok::Ident(n) if n == "_" => {
@@ -575,6 +585,7 @@ impl Parser {
                     sub.test_file = self.test_file;
                     sub.test_depth = self.test_depth;
                     sub.block_depth = self.block_depth;
+                    sub.nest = self.nest;
                     if *sub.peek() == Tok::NL || *sub.peek() == Tok::Eof {
                         self.error(Diag::new("X0006", line, col, "插值 `\\{}` 里没有表达式"));
                         return Err(());
@@ -586,9 +597,13 @@ impl Parser {
                             let _ = sub.fail::<()>("插值的结尾 `}`");
                         }
                     }
+                    self.tall = self.tall.max(sub.tall);
                     let failed = !sub.diags.is_empty();
                     for d in sub.diags {
                         self.error(d);
+                    }
+                    if sub.gave_up {
+                        self.stop();
                     }
                     match e {
                         Ok(e) if !failed => out.push(StrSeg::Interp(e)),

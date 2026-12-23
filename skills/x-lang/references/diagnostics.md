@@ -23,6 +23,7 @@
 | X0020 | 看“遇到”的是什么：关键字当了名字；`{ return x }` 写在一行；`if`、`fire` 用在了表达式里；线的成员写了 `pub`（工具、线的函数都不写）；写了 `+=`；`match` 里写了 `1 \| 2` |
 | X0021 | 去掉分号 |
 | X0024 | `else`、`otherwise` 要和前面的 `}` 在同一行 |
+| X0034 | 套了 256 层以上，或者连着写了 10000 项以上：里面的部分先放进 `const` 或者单独的函数 |
 | X0101、X0103 | 类型用 `UpperCamel`，其他用 `snake_case`，`choice` 的分支也是 |
 | X0102 | 修改变量要写 `set` |
 | X0201 | 两个以上参数时，每个都写名字 |
@@ -57,6 +58,7 @@
 | X0322 | 两边类型不同：先 `widen` 或 `narrow`。字符串拼接用插值 |
 | X0323 | 写出类型：`var xs: List[String] = []`、`json.decode[T](s)` |
 | X0325 | 类型写错。`A \| B` 只能放在 `Result` 的第二个位置 |
+| X0326 | 类型不能直接包含自己（`next: Option[Node]`、`add(a: Expr, b: Expr)` 都不行）。用列表：`next: List[Node]`、`add(parts: List[Expr])` |
 | X0330 | 没有这个字段或方法，查 `stdlib.md`；`Map` 不能用下标 |
 | X0331 | 函数不能当作值。lambda 只能直接写在 `map`、`filter`、`sorted_by` 这些列表方法里 |
 | X0340 | 每条路都要 `return`；走不到的地方写 `fail("原因")` |

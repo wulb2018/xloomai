@@ -6,6 +6,7 @@ compile_error!("x_link 要求 64 位构建宿主");
 
 mod descriptor;
 mod image;
+mod pe;
 pub use descriptor::{Extension, Field, Interface, Port, Row, Strand};
 pub use image::{link, validate_image};
 
