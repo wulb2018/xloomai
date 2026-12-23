@@ -156,6 +156,13 @@ strand App @1 {
 - 只能拆自己装的插件。应用被拆出时，它装的插件一起拆出；应用换成新版本时，插件留着。
 - 换插件的版本：把 `retire 全名` 和 `insert 新镜像` 写在同一个 `reweave` 块里，插件的 `keep` 会交给新版本。
 - 默认不能装。用户启动时用 `--allow-insert App的全名=目录` 说明能从哪个目录装。插件要联网、读写文件夹时，每次都会再问用户。
+- 想让插件在关掉再开以后还在，启动时加上 `--versions 文件名`：装过哪些记在这个文件里，下次自动装回来。镜像文件要留在原来的地方。
+
+试一次：应用和插件各自编译，再启动应用，让它从 `plugins` 目录里装。
+
+```powershell
+xhost --allow-insert app.App=plugins --versions plugins.txt build/app.App.xs --call-json '1.install={"path":"hello.Hello.xs"}'
+```
 
 插件怎么把自己的功能加进应用，见例子 [`spec/examples/plugins.x`](../../spec/examples/plugins.x)。
 
@@ -205,7 +212,7 @@ strand Csv @1 {
 
 完整的例子见 [`spec/examples/formats.x`](../../spec/examples/formats.x)。
 
-> 装插件和 `many` 要等宿主的下一个版本。现在 `x check` 能检查上面的写法；运行时装插件一律得到 `denied`，用了 `many` 的线 `x build` 会报“未知宿主操作 many”。
+> `many` 要等宿主的下一个版本。现在 `x check` 能检查它的写法，`x build` 会报“未知宿主操作 many”。
 
 ## 控制别的语言写的程序
 
