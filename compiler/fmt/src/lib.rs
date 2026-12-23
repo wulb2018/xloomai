@@ -230,6 +230,26 @@ mod tests {
         assert_eq!(fmt(&once), once);
     }
 
+    /// 圆括号里只有一项，没有能换行的运算符：自己不折（format.md 第 98 行），里面折开两处也一样。
+    #[test]
+    fn single_item_parens_never_break() {
+        let long = "word_word_word_word: 1, ".repeat(5);
+        let once = fmt(&format!("fn f() {{\n    const x = (aaaa.bbbb({long}z: 2).cccc({long}z: 2))\n}}\n"));
+        assert!(once.contains("const x = (aaaa.bbbb(\n"), "{once}");
+        assert!(once.contains("    ).cccc(\n"), "{once}");
+        assert_eq!(fmt(&once), once);
+    }
+
+    /// 取字段后面的 `{` 是块；只有 `名字.名字 {` 才是记录字面量，和语法分析一致。
+    #[test]
+    fn field_of_a_value_is_not_a_record() {
+        for cond in ["0.D", "g().D", "a[0].b.D", "self.D"] {
+            let src = format!("fn f() {{\n    if {cond} {{\n        0\n    }}\n}}\n");
+            assert_eq!(fmt(&src), src);
+        }
+        assert_eq!(fmt("fn f() {\n    const x = m.D {a: 1}\n}\n"), "fn f() {\n    const x = m.D { a: 1 }\n}\n");
+    }
+
     /// 签名里的 `uses reweave` 是效应，不是 `reweave` 块的开头。
     #[test]
     fn uses_reweave_is_not_a_block() {
