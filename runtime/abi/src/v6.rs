@@ -100,6 +100,8 @@ const V6_APPEND: &[&str] = &[
     "owner_keep",
     "owner_undo",
     "fresh",
+    "plug.wait",
+    "inserted",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {

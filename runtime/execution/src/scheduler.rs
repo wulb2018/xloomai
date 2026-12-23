@@ -68,6 +68,8 @@ pub fn busy() {
         lend()
     }
 }
+// Rust 1.100 把 fetch_update 改名为 try_update，1.95 还没有新名字。
+#[allow(deprecated)]
 fn lend() {
     let take = |n: usize| n.checked_sub(1);
     if !WORKER.get()
