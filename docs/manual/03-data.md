@@ -134,6 +134,7 @@ fn report(entries: List[Entry]) -> String {
 - `group_by` 得到一张表：每个分类对应一个列表。表的用法见下一节。
 - `find` 找第一个符合的，`count` 数有几个，`min_by`、`max_by` 找最小、最大的一项。
 - 全部方法见[速查表](11-reference.md)。它们都得到新的结果，原来的列表不变。
+- 列表是一份内容，不是一个“指向”：`const old = xs` 以后再改 `xs`，`old` 不变。传给函数的也一样。
 
 ## 表：按名字查
 

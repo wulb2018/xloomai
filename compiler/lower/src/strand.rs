@@ -105,6 +105,7 @@ fn lower_local(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, 
         None
     };
     let mut fl = Fl::new(cx, b, sig.ret.clone(), RetMode::Local { out }, Own::Call);
+    fl.gives = fl.cx.giving;
     fl.subst = subst;
     if let (Some(rt), Some(rn)) = (&sig.recv, recv) {
         if sig.recv_mut {
@@ -338,6 +339,7 @@ fn lower_local_step(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<Str
         None
     };
     fl.ret = RetMode::StepLocal { out, ret };
+    fl.gives = fl.cx.giving;
     fl.subst = subst;
     if let (Some(rt), Some(rn)) = (&sig.recv, recv) {
         if sig.recv_mut {
@@ -605,6 +607,7 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
 /// 处理队列里的一个函数。
 pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
     let (sig, subst) = cx.job_sig(job);
+    cx.giving = cx.gives_new(job);
     match job {
         Job::Item { file, item, .. } | Job::ItemBwd { file, item, .. } | Job::ItemStep { file, item, .. } | Job::ItemBwdStep { file, item, .. } => {
             cx.file = *file;

@@ -576,7 +576,7 @@ Pattern = "_" | INT | STR | CHAR | "true" | "false"
         | TypePath "." IDENT [ "(" Pattern { "," Pattern } ")" ]
 ```
 
-单独一个名字，是选择的一个分支（例如 `empty`）还是一个新绑定（例如 `other`），由语义分析根据被匹配值的类型决定。
+单独一个名字，是选择的一个分支（例如 `empty`）还是一个新绑定（例如 `other`），由语义分析根据被匹配值的类型决定。`OverBudget`、`RangeErr` 总是指预置的错误（types.md 6.4）。
 
 ### 6.7　`together`：几件事同时进行
 

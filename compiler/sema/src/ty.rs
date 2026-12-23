@@ -219,6 +219,20 @@ impl Ty {
     }
 }
 
+/// 没有数据的预置错误：`match` 里直接写名字，和选择的分支一样用（types.md 6.4）。
+pub fn prelude_err(t: &Ty) -> Option<&'static str> {
+    match t {
+        Ty::OverBudget => Some("OverBudget"),
+        Ty::RangeErr => Some("RangeErr"),
+        _ => None,
+    }
+}
+
+/// `n` 是预置错误的名字，不能拿来当新名字。
+pub fn is_prelude_err(n: &str) -> bool {
+    matches!(n, "OverBudget" | "RangeErr")
+}
+
 /// 把几个错误类型并成一个：展开嵌套、去重、排序；只有一个时就是它本身。
 pub fn union(xs: Vec<Ty>) -> Ty {
     let mut out: Vec<Ty> = Vec::new();

@@ -232,7 +232,7 @@ strand Chat @1 {
 - **连接属于打开它的那次调用。** 那次调用结束（返回、出错、被取消）时宿主关掉它。在这以前，同一根线的别的调用也能用这个编号。别的线拿到编号也用不了，得到 `closed`；`close` 过的、已经随调用关掉的也是 `closed`。
 - **线换版本时不交接连接**：旧版本上的调用做完，连接跟着关，新版本自己重新连。
 - **时限是“多久没有新内容”**：连上、收到头部、每次 `next` 等下一块，各自最多等 `Request.timeout`，总时间不限。`next` 超时返回 `timeout`，连接还在，可以再等一次。
-- `next` 在 `within` 里到时限时，只取消这一次等待，连接留着，下一次 `next` 接着读，不丢内容。
+- `next` 外面的限时（第 6 节末尾的写法，或者 `together` 里别的一项先出错）只取消这一次等待，连接留着，下一次 `next` 接着读，不丢内容。
 - **同一个连接同时只能有一个 `next` 在等。** 第二个是程序写错了，断线并说出原因。
 - 中途断开时 `next` 返回 `closed`，已经给出的内容不受影响。
 
@@ -298,14 +298,46 @@ strand Ticker @1 {
 | 成员 | 说明 |
 |---|---|
 | `connect(req) -> Result[SocketId, NetErr] uses fire` | 连上。地址以 `wss://`、`ws://` 开头，别的返回 `bad_url`；方法要是 GET，正文不发；头部、`with_key`、`with_bearer` 照样能用；`timeout` 是最多等多久连上。对方没有答应改用 WebSocket 时是 `refused` |
-| `next(id) -> Result[Option[Message], NetErr]` | 等下一条完整的消息，一直等到有为止，要限时用 `within`。`none` 是对方正常关了，之后再调用还是 `none` |
-| `send(id, message) -> Result[Unit, NetErr] uses fire` | 发一条，交给系统以后返回 |
+| `next(id) -> Result[Option[Message], NetErr]` | 等下一条完整的消息，一直等到有为止，要限时见下面。`none` 是对方正常关了，之后再调用还是 `none` |
+| `send(id, message) -> Result[Unit, NetErr] uses fire` | 发一条，交给系统以后返回。超过 16 MiB 的返回 `too_large`，没有发出去，连接不断开 |
 | `close(id)` | 关掉，规则同 `Live.close` |
 
 - `choice Message`：`text(body: String)`、`bytes(body: Bytes)`。
 - 连接属于谁、换版本、编号不对、两个 `next` 同时等，规则同第 5 节。一个 `next` 在等的时候，别的调用可以 `send`；几个 `send` 按先后一条一条发。
 - **对方没有声音时**：宿主每 30 秒问一次对方在不在（ping），连着两次没有回答就算断了，`next`、`send` 返回 `closed`。对方的 ping 由宿主回答，程序看不到。
+- **怎样算正常关了**：对方道别时没有给代码，或者代码是 1000（做完了）、1001（要走了，例如服务器重启），`next` 是 `none`。别的代码、没有道别就断开的是 `closed`。两种情况下，断开以前收到的消息都先给完。
 - 断开以后要不要重新连，由程序决定。
+
+`next` 没有时限。只想等一会儿时，包一层声明了 `uses pay` 的函数，再用 `within`：
+
+```x
+use std.net
+
+/// 收消息，太久没有就说一声。
+strand Quiet @1 {
+    need feed: net.Socket@1
+
+    var line: Option[net.SocketId] = none
+
+    /// `within` 只能用在 `uses pay` 的函数上，所以包一层。
+    fn next_paid(id: net.SocketId) -> Result[Option[net.Message], net.NetErr] uses pay {
+        return feed.next(id)
+    }
+
+    /// 等一条文字，最多等 5 秒。没有等到时连接还在，下次接着等。
+    tool wait_one() -> Result[String, net.NetErr | OverBudget] uses pay {
+        const id = line else {
+            return err(net.NetErr.closed)
+        }
+        return match pay next_paid(id) within 5s {
+            ok(some(net.Message.text(body))) => ok(body)
+            ok(_) => ok("")
+            err(OverBudget) => ok("还没有消息")
+            err(e) => err(e)
+        }
+    }
+}
+```
 
 ## 7　宿主的保证（Codex）
 

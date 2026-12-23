@@ -3,6 +3,7 @@
 use x_sema::check::Signature;
 use x_sema::ty::{FloatK, IntK, Ty};
 use x_sema::typed::{key, Callee, Ref};
+use x_sema::waits::Changes;
 use x_syntax::ast::{Arg, BinOp, Expr, ExprKind, Ident, Pos, StrSeg, Type, TypeTerm, UnOp};
 use x_xir::{BinaryOp, ConvertOp, FloatCC, Host, IntCC, KeyRef, MType, Op, Term, UnaryOp, Value};
 
@@ -198,7 +199,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn name(&mut self, e: &Expr, n: &str, ty: &Ty) -> V {
         if let Some(b) = self.lookup(n) {
-            return self.read_local(&b);
+            let v = self.read_local(&b);
+            // 以后不再用这个名字：内容直接交出去（moves.rs）。
+            let last = b.once || self.moving.contains(n);
+            return if last { V::fresh(v.v) } else { v };
         }
         match self.cx.typed.refs.get(&key(e)).cloned() {
             Some(Ref::Member(m)) => self.member_value(&m, e.pos, ty),
@@ -254,7 +258,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     pub fn is_place(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Name(n) => match self.lookup(n) {
-                Some(b) => b.mutable,
+                Some(b) => b.mutable && !self.moving.contains(n),
                 None => matches!(self.cx.typed.refs.get(&key(e)), Some(Ref::Member(m)) if self.cx.st.as_ref().is_some_and(|s| s.fields.contains_key(m))),
             },
             ExprKind::Field { base, name } => {
@@ -271,6 +275,35 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 可修改的位置的地址和主人。
     pub fn place(&mut self, e: &Expr) -> Option<PlaceV> {
+        let at = self.indexes(e);
+        self.place_at(e, &mut at.into_iter())
+    }
+
+    /// 先求出位置里的各个下标，从左到右。下标里的调用可能让前面的列表换了存放的地方，所以全部求完再算地址（[`Self::place_at`]）。
+    pub fn indexes(&mut self, e: &Expr) -> Vec<Value> {
+        let mut out = Vec::new();
+        if self.is_place(e) {
+            self.push_indexes(e, &mut out);
+        }
+        out
+    }
+
+    fn push_indexes(&mut self, e: &Expr, out: &mut Vec<Value>) {
+        match &e.kind {
+            ExprKind::Field { base, .. } if !matches!(base.kind, ExprKind::SelfRef) => self.push_indexes(base, out),
+            ExprKind::Paren(x) => self.push_indexes(x, out),
+            ExprKind::Index { base, args } => {
+                self.push_indexes(base, out);
+                if let Some(Val::S(i)) = args.first().map(|a| self.expr(a).v) {
+                    out.push(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 位置的地址；`at` 是 [`Self::indexes`] 求好的下标。
+    pub fn place_at(&mut self, e: &Expr, at: &mut std::vec::IntoIter<Value>) -> Option<PlaceV> {
         match &e.kind {
             ExprKind::Name(n) => {
                 if let Some(b) = self.lookup(n) {
@@ -296,7 +329,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     return self.field_place(&name.name);
                 }
                 let bt = self.ty_of(base);
-                let p = self.place(base)?;
+                let p = self.place_at(base, at)?;
                 let st = self.cx.tys.strip(&bt);
                 match &self.cx.tys.info(&st).shape {
                     Shape::Record(fs) => {
@@ -309,21 +342,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     _ => Some(p),
                 }
             }
-            ExprKind::Index { base, args } => {
+            ExprKind::Index { base, .. } => {
                 let bt = self.ty_of(base);
                 let Ty::List(et) = self.cx.tys.strip(&bt) else { return None };
-                let p = self.place(base)?;
+                let p = self.place_at(base, at)?;
                 let hdr = self.b.load(MType::Ptr, p.addr, 0);
-                let i = match self.expr(args.first()?).v {
-                    Val::S(i) => i,
-                    _ => return None,
-                };
+                let i = at.next()?;
                 let es = self.size(&et);
                 let esv = self.b.i64(i128::from(es));
                 let addr = self.call_rt("x.rt.list_at", &[hdr, i, esv], &[MType::Ptr])[0];
                 Some(PlaceV { addr, ..p })
             }
-            ExprKind::Paren(x) => self.place(x),
+            ExprKind::Paren(x) => self.place_at(x, at),
             _ => None,
         }
     }
@@ -368,7 +398,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let Val::M(a) = bv.v else { return self.dummy(ty) };
                 let fa = self.b.padd(a, f.off as i64);
                 let v = self.load_val(fa, ty);
-                V { v, place: bv.place, fresh: false }
+                V { v, place: bv.place, fresh: bv.fresh }
             }
             // 区分类型的 `.value`。
             _ => bv,
@@ -390,7 +420,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let esv = self.b.i64(i128::from(es));
         let a = self.call_rt("x.rt.list_at", &[hdr, i, esv], &[MType::Ptr])[0];
         let v = self.load_val(a, ty);
-        V { v, place: bv.place, fresh: false }
+        V { v, place: bv.place, fresh: bv.fresh }
     }
 
     // ------------------------------------------------------------ 字面量：列表、记录、字符串
@@ -632,6 +662,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         let ot = self.ty_of(l);
         let lv = self.expr(l);
+        let lv = self.steady(lv, l, &ot, |me| me.changed_by([r]));
         let rv = self.expr(r);
         let st = self.cx.tys.strip(&ot);
         match op {
@@ -830,14 +861,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let Some(x_syntax::ast::ItemKind::Fn(fd)) = w.files[file].ast.as_ref().map(|a| &a.items[item].kind) else { return self.dummy(ty) };
         let fname = fd.sig.name.name.clone();
         let sig = self.cx.tys.q.item_sig(file, item);
-        let mut vals = Vec::new();
-        for (k, (_, pt)) in sig.params.iter().enumerate() {
-            let v = match arg_for(args, &sig.params, k) {
-                Some(a) => self.expr_to(a, pt),
-                None => self.dummy(pt),
-            };
-            vals.push(v);
-        }
+        let vals = self.args(args, &sig.params, &Changes::default());
         // 测试用的宿主操作（xir.md 14.2）。
         if short == "testing" {
             return self.testing_native(fd.sig.name.pos, &fname, vals, ty);
@@ -922,7 +946,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let v = self.expr_to(path, &Ty::Str);
         let (sig, _) = self.cx.job_sig(&job);
         let (name, step) = self.want_callee(job);
-        self.call_local(&name, &sig, &[], &[v], step)
+        self.call_local(&name, &sig, &[], &[v], step, false)
     }
 
     /// `std.upgrade` 里的私有函数。
@@ -963,7 +987,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.cancel_unless_zero(r);
         let got = V::fresh(self.load_val(out, &reply));
         let (name, step) = self.want_callee(job);
-        self.call_local(&name, &sig, &[], &[got], step)
+        self.call_local(&name, &sig, &[], &[got], step, false)
     }
 
     /// `wait 膜.字段 != 旧值 [within 时长]`（xir.md 7.4）。宿主把新的值写进 `dst`。
@@ -1028,12 +1052,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 调用一个降级成 `local` 函数的 X 函数。
     pub fn call_job(&mut self, job: Job, recv: Option<&Expr>, args: &[Arg], _ty: &Ty) -> V {
         let (sig, _) = self.cx.job_sig(&job);
+        let during = self.changed_by_call(&job, recv.filter(|_| sig.recv_mut));
+        let new = self.cx.gives_new(&job);
         let (name, step) = self.want_callee(job);
         let ret_heap = self.cx.tys.has_mut_heap(&sig.ret);
         let mut rv = Vec::new();
+        let vals;
         if let (Some(rt), Some(base)) = (&sig.recv, recv) {
             if sig.recv_mut {
-                match self.place(base) {
+                // 参数里的调用可能让接收者换了存放的地方：下标先求，地址最后算。
+                let at = self.indexes(base);
+                vals = self.args(args, &sig.params, &during);
+                match self.place_at(base, &mut at.into_iter()) {
                     Some(p) => {
                         rv.push(p.addr);
                         let o = self.own_value(p.own);
@@ -1049,18 +1079,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
             } else {
                 let v = self.expr_to(base, rt);
+                let v = self.steady(v, base, rt, |me| {
+                    let mut c = me.changed_by(args.iter().map(|a| &a.value));
+                    c.extend(&during);
+                    c
+                });
                 self.push_arg(v, rt, ret_heap, &mut rv);
+                vals = self.args(args, &sig.params, &during);
             }
+        } else {
+            vals = self.args(args, &sig.params, &during);
         }
-        let mut vals = Vec::new();
-        for (k, (_, pt)) in sig.params.iter().enumerate() {
-            let v = match arg_for(args, &sig.params, k) {
-                Some(a) => self.expr_to(a, pt),
-                None => self.dummy(pt),
-            };
-            vals.push(v);
-        }
-        self.call_local(&name, &sig, &rv, &vals, step)
+        self.call_local(&name, &sig, &rv, &vals, step, new)
     }
 
     /// 传一个参数：参数只读，直接传地址；但被调用的函数可能把它原样返回，这时来自可修改位置的值要先复制。
@@ -1459,6 +1489,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             Repr::Scalar(m) => {
                                 let (end, vs) = self.b.block("unwrapped", &[m]);
                                 let dflt = self.b.blk("default");
+                                let place;
                                 if let Val::S(x) = payload {
                                     self.b.brif(ok, end, &[x], dflt, &[]);
                                 }
@@ -1467,8 +1498,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                                 if let Val::S(y) = d.v {
                                     self.b.jump(end, &[y]);
                                 }
+                                place = v.place || d.place;
                                 self.b.switch_to(end);
-                                V { v: Val::S(vs[0]), place: false, fresh: false }
+                                V { v: Val::S(vs[0]), place, fresh: v.fresh && d.fresh }
                             }
                             Repr::Mem => {
                                 let i = self.cx.tys.info(&inner);
@@ -1485,7 +1517,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                                 self.store_val(s, d.v, &inner);
                                 self.b.jump(end, &[]);
                                 self.b.switch_to(end);
-                                V { v: Val::M(s), place: v.place, fresh: false }
+                                V { v: Val::M(s), place: v.place || d.place, fresh: v.fresh && d.fresh }
                             }
                             Repr::Zero => V::z(),
                         }
@@ -1508,11 +1540,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let params = [("key".to_string(), k.clone()), ("value".to_string(), v.clone())];
         let params = if n == "insert" { &params[..] } else { &params[..1] };
         if matches!(n, "insert" | "remove" | "clear") {
-            let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的映射", ty) };
             let a = self.written_place(base);
-            return self.map_mutate(p, k, v, n, [arg_for(args, params, 0), arg_for(args, params, 1)], ty, a.as_ref().map(|a| (a, place_text(base))));
+            return self.map_mutate(base, k, v, n, [arg_for(args, params, 0), arg_for(args, params, 1)], ty, a.as_ref().map(|a| (a, place_text(base))), pos);
         }
         let mv = self.expr(base);
+        let mv = self.steady(mv, base, &Ty::Map(Box::new(k.clone()), Box::new(v.clone())), |me| me.changed_by(args.iter().map(|a| &a.value)));
         let Val::S(hdr) = mv.v else { return self.dummy(ty) };
         match n {
             "len" => V::fresh(Val::S(self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0])),
@@ -1644,8 +1676,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         res
     }
 
-    fn map_mutate(&mut self, p: PlaceV, k: &Ty, v: &Ty, n: &str, args: [Option<&Expr>; 2], ty: &Ty, written: Option<(&Type, String)>) -> V {
+    /// 修改映射的方法。先求参数，再算位置：参数里的调用可能让映射换了存放的地方。
+    #[allow(clippy::too_many_arguments)]
+    fn map_mutate(&mut self, base: &Expr, k: &Ty, v: &Ty, n: &str, args: [Option<&Expr>; 2], ty: &Ty, written: Option<(&Type, String)>, pos: Pos) -> V {
         if n == "clear" {
+            let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的映射", ty) };
             let hdr = self.b.load(MType::Ptr, p.addr, 0);
             let m = self.map_parts(k, v);
             self.drop_items(p, &m.pair);
@@ -1653,11 +1688,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             return V::z();
         }
         let Some(ka) = args[0] else { return self.dummy(ty) };
+        let at = self.indexes(base);
         let key = self.expr_to(ka, k);
+        let key = self.steady(key, ka, k, |me| me.changed_by(args[1]));
         let value = match args[1] {
             Some(a) if n == "insert" => Some(self.expr_to(a, v)),
             _ => None,
         };
+        let Some(p) = self.place_at(base, &mut at.into_iter()) else { return self.unsupported(pos, "修改不是变量的映射", ty) };
         if let (Some((a, what)), Some(value)) = (&written, &value) {
             self.check_written(key.v, k, arg_of(Some(a), "Map", 0), &format!("放进 `{what}` 的键"));
             self.check_written(value.v, v, arg_of(Some(a), "Map", 1), &format!("放进 `{what}` 的值"));
@@ -1725,11 +1763,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let es = ei.size();
         // 会修改列表的方法：在位置上就地修改。
         if matches!(n, "push" | "pop" | "insert" | "remove" | "clear") {
-            let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的列表", ty) };
-            let Some(a) = self.written_place(base) else { return self.list_mutate(p, et, n, a0, item, ty, None) };
+            let a = self.written_place(base);
             let what = place_text(base);
-            let addr = p.addr;
-            let r = self.list_mutate(p, et, n, a0, item, ty, Some((&a, &what)));
+            let Some((r, addr)) = self.list_mutate(base, et, n, a0, item, ty, a.as_ref().map(|a| (a, what.as_str()))) else {
+                return self.unsupported(pos, "修改不是变量的列表", ty);
+            };
+            let Some(a) = a else { return r };
             if let (Some(limit), true) = (refine_of(&a), self.b.live()) {
                 // 改完以后看长度还在不在范围里。
                 let only = Type { terms: vec![TypeTerm { args: Vec::new(), refine: Some(limit.clone()), ..a.terms[0].clone() }], pos: a.pos };
@@ -1738,7 +1777,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             return r;
         }
+        if let ("len", Some(s)) = (n, self.chars_of(base)) {
+            // 只数个数，不用做成列表。
+            let v = self.expr(s);
+            let (p, l) = self.str_parts(v.v);
+            return V::fresh(Val::S(self.call_rt("x.rt.str_count", &[p, l], &[MType::I64])[0]));
+        }
         let lv = self.expr(base);
+        let lv = self.steady(lv, base, &Ty::List(Box::new(et.clone())), |me| me.changed_by([a0, item].into_iter().flatten()));
         let Val::S(hdr) = lv.v else { return self.dummy(ty) };
         let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
         match n {
@@ -2240,7 +2286,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         V::fresh(Val::S(vs[0]))
     }
 
-    fn list_mutate(&mut self, p: PlaceV, et: &Ty, n: &str, a0: Option<&Expr>, item: Option<&Expr>, ty: &Ty, written: Option<(&Type, &str)>) -> V {
+    /// 修改列表的方法，返回结果和列表的地址。先求参数，再算位置：参数里的调用可能让列表换了存放的地方。
+    #[allow(clippy::too_many_arguments)]
+    fn list_mutate(&mut self, base: &Expr, et: &Ty, n: &str, a0: Option<&Expr>, item: Option<&Expr>, ty: &Ty, written: Option<(&Type, &str)>) -> Option<(V, Value)> {
         // 放进来的一项满足列表的类型上写的限制。
         let check = |me: &mut Self, v: Val| {
             if let Some((a, what)) = written {
@@ -2252,34 +2300,39 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let al = self.b.i64(i128::from(ei.align()));
         match n {
             "push" => {
-                let Some(a) = a0 else { return V::z() };
-                let v = self.expr_to(a, et);
+                let at = self.indexes(base);
+                let v = self.expr_to(a0?, et);
                 check(self, v.v);
+                let p = self.place_at(base, &mut at.into_iter())?;
                 let o = self.own_value(p.own);
                 let val = self.placed(p.own, v, et);
                 let slot = self.growing(p, |me| me.call_rt("x.rt.list_push", &[o, p.addr, sz, al], &[MType::Ptr])[0]);
                 self.store_val(slot, val, et);
-                V::z()
+                Some((V::z(), p.addr))
             }
             "insert" => {
-                let (Some(ia), Some(a)) = (a0, item) else { return V::z() };
-                let Val::S(i) = self.expr_to(ia, &Ty::Int(IntK::I64)).v else { return V::z() };
-                let v = self.expr_to(a, et);
+                let at = self.indexes(base);
+                let Val::S(i) = self.expr_to(a0?, &Ty::Int(IntK::I64)).v else { return None };
+                let v = self.expr_to(item?, et);
                 check(self, v.v);
+                let p = self.place_at(base, &mut at.into_iter())?;
                 let o = self.own_value(p.own);
                 let val = self.placed(p.own, v, et);
                 let slot = self.growing(p, |me| me.call_rt("x.rt.list_insert", &[o, p.addr, i, sz, al], &[MType::Ptr])[0]);
                 self.store_val(slot, val, et);
-                V::z()
+                Some((V::z(), p.addr))
             }
             "pop" | "remove" => {
+                let idx = self.indexes(base);
+                let at = if n == "remove" { a0.map(|a| self.expr(a).v) } else { None };
+                let p = self.place_at(base, &mut idx.into_iter())?;
                 let hdr = self.b.load(MType::Ptr, p.addr, 0);
                 let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
                 let i = if n == "pop" {
                     let one = self.b.i64(1);
                     self.b.bin(BinaryOp::Isub, len, one)
                 } else {
-                    match a0.map(|a| self.expr(a).v) {
+                    match at {
                         Some(Val::S(i)) => i,
                         _ => self.b.i64(0),
                     }
@@ -2308,10 +2361,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.call_rt("x.rt.list_cut", &[hdr, i, esv], &[]);
                 self.b.jump(end, &[]);
                 self.b.switch_to(end);
-                V::fresh(Val::M(res))
+                Some((V::fresh(Val::M(res)), p.addr))
             }
             _ => {
                 // clear：长度归零（表头不在时本来就是空的）。
+                let p = self.place(base)?;
                 let hdr = self.b.load(MType::Ptr, p.addr, 0);
                 let nul = self.b.null();
                 let is_null = self.b.icmp(IntCC::Eq, hdr, nul);
@@ -2324,7 +2378,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.store(z, hdr, 8);
                 self.b.jump(end, &[]);
                 self.b.switch_to(end);
-                V::z()
+                Some((V::z(), p.addr))
             }
         }
     }
