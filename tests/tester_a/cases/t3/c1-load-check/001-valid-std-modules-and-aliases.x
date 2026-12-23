@@ -40,7 +40,7 @@ strand StdOk @1 {
                 t.NumErr.out_of_range => -2
             }
         }
-        const fs_val = fs.read("a.txt")
+        const fs_val = fs.join(folder: "a", name: "b.txt")
         const js_val = json.parse("{}")
         log("\{x},\{m},\{fs_val},\{js_val}")
         return math.pi + math.max(a: 1.0, b: 2.0) + math.sqrt(4.0)

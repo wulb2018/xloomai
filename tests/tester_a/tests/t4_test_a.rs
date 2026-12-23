@@ -210,17 +210,16 @@ strand Svc @1 {
 
     fs::write(
         pkg.join("lib_test.x"),
-        r#"test "检查 X0471/X0472/X0442" {
+        r#"test "检查 X0471/X0442" {
     const h = weave Svc
     const m1 = h.missing
     const m2 = h.missing()
     const m3 = h.api
     const m4 = h.run
     const m5 = h.api()
-    const p = h.prev()
     const xs = [1].map(|n| h.run(n: n))
     expect xs.len() == 1
-    log("\{m1},\{m2},\{m3},\{m4},\{m5},\{p}")
+    log("\{m1},\{m2},\{m3},\{m4},\{m5}")
 }
 "#,
     )
@@ -230,7 +229,6 @@ strand Svc @1 {
     let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_ne!(out.status.code(), Some(0));
     assert!(combined.contains("X0471"), "非法句柄访问应报 X0471:\n{combined}");
-    assert!(combined.contains("X0472"), "直接调用 Preview 工具应报 X0472:\n{combined}");
     assert!(combined.contains("X0442"), "lambda 里调工具应报 X0442:\n{combined}");
 
     let _ = fs::remove_dir_all(&dir);

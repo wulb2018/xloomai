@@ -148,11 +148,11 @@ strand StdLower @1 {
         assert!(!xir.contains("@native.text_code"), "{tag} text.code 不应生成 extern");
     }
 
-    // std.fs 仍报 X1101
+    // std.fs 现已实现，正常降级为合法 XIR（原 fs.read 报 X1101 已按 T5 答疑移除）
     let fs_src = dir.join("use_fs.x");
     fs::write(
         &fs_src,
-        "use std.fs\n/// s\nstrand S @1 {\n    /// t\n    tool f() {\n        const v = fs.read(\"a.txt\")\n        log(\"\\{v}\")\n    }\n}\n",
+        "use std.fs\n/// s\nstrand S @1 {\n    /// t\n    tool f() -> String {\n        return fs.join(folder: \"a\", name: \"b.txt\")\n    }\n}\n",
     )
     .unwrap();
     let fs_res = Command::new(&x)
@@ -162,13 +162,13 @@ strand StdLower @1 {
         .arg(dir.join("fs_out"))
         .output()
         .unwrap();
-    assert_ne!(fs_res.status.code(), Some(0));
-    let combined = format!(
-        "{}{}",
+    assert_eq!(
+        fs_res.status.code(),
+        Some(0),
+        "std.fs 正常降级应成功:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&fs_res.stdout),
         String::from_utf8_lossy(&fs_res.stderr)
     );
-    assert!(combined.contains("X1101"), "std.fs 降级应报 X1101，实际:\n{combined}");
 
     let _ = fs::remove_dir_all(&dir);
 }
