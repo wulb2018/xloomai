@@ -162,6 +162,8 @@ x run ask ask question=用一句话介绍你自己 --allow-net api.anthropic.com
 
 大模型说完一段话要十几秒。`net.Http` 收完整个回答才返回，界面只能干等。想让字一段一段出来，用 `net.Live`：
 
+> `net.Live` 和 `net.Socket` 要等宿主的下一个版本。现在能检查、能用假线测试，真正运行时线会一直等不到它们。
+
 ```pack talk/x.pack
 pack talk @0.1.0
 allow net "example.com:443"
