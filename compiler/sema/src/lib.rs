@@ -347,6 +347,7 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
         let (may_wait, trial_fields, touched, ds) = waits::analyze(w, &typed, &checked);
         typed.may_wait = may_wait;
         typed.trial_fields = trial_fields;
+        typed.changes = waits::changes(&touched);
         typed.act_fields = undo::act_fields(w, &typed, &checked, &touched);
         out.extend(ds);
         out.extend(stale::analyze(w, &typed, &checked));

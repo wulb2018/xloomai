@@ -2171,11 +2171,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
-    /// 记下修改线的字段的地方，供 waits.rs 找出经由调用修改字段的 together 项（X0430）。
+    /// 记下修改线的字段、局部的 `var` 的地方，供 waits.rs 找出经由调用修改字段的 together 项（X0430）和 `Changes`。
     fn note_write(&mut self, root: &Root, e: &Expr) {
-        if matches!(root, Root::Member { mutable: true, .. }) {
-            self.typed.field_writes.insert(key(e));
-        }
+        match root {
+            Root::Member { mutable: true, .. } => self.typed.field_writes.insert(key(e)),
+            Root::Local { mutable: true, .. } => self.typed.local_writes.insert(key(e)),
+            _ => false,
+        };
     }
 
     fn outer_change(&mut self, root: &Root, pos: Pos) {

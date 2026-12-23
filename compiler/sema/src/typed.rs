@@ -3,7 +3,7 @@
 //! 语法树的节点没有编号，所以用节点的地址作键：只要 `World` 还在、语法树没有被改动，地址就不会变。
 //! 表里的类型都已经代入了推断的结果；推断不出的部分是 `Ty::Unknown`。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::load::FileId;
 use crate::ty::{Ty, TypeId};
@@ -88,6 +88,10 @@ pub struct Typed {
     pub may_wait: HashSet<FnKey>,
     /// 修改线的字段的地方：`set` 的目标、调用会修改接收者的方法时的接收者（concurrency.md 7.3）。
     pub field_writes: HashSet<Key>,
+    /// 同上，修改局部的 `var` 的地方。
+    pub local_writes: HashSet<Key>,
+    /// 线的成员执行时可能改到哪些字段，经由调用改的、撤销时改的都算（waits.rs 的 `Changes`）。
+    pub changes: HashMap<FnKey, BTreeSet<String>>,
     /// `trial` 块（键是它的块）里可能改到的线的字段，直接改的和经由调用改的都算（waits.rs）。失败时要恢复它们（grammar.md 6.3）。
     pub trial_fields: HashMap<Key, Vec<String>>,
     /// 线的 `fn` 成员里，经 `provide` 交给别的线的（键是成员）。
@@ -114,6 +118,8 @@ impl Typed {
         self.binds.extend(o.binds);
         self.may_wait.extend(o.may_wait);
         self.field_writes.extend(o.field_writes);
+        self.local_writes.extend(o.local_writes);
+        self.changes.extend(o.changes);
         self.trial_fields.extend(o.trial_fields);
         self.served.extend(o.served);
         self.many.extend(o.many);

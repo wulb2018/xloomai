@@ -94,6 +94,8 @@ struct Scan<'a> {
     /// 改到的字段和调用的函数，撤销的代码里的也在内（undo.rs）；`places` 是改的地方的类型，和 `touched.writes` 一一对应。
     touched: Touched,
     places: Vec<Ty>,
+    /// 改到的字段和局部的 `var`，撤销的代码里的也在内。
+    names: BTreeSet<String>,
 }
 
 impl<'a> Scan<'a> {
@@ -119,6 +121,7 @@ impl<'a> Scan<'a> {
             each: Vec::new(),
             touched: Touched::default(),
             places: Vec::new(),
+            names: BTreeSet::new(),
         }
     }
 
@@ -269,6 +272,9 @@ impl<'a> Scan<'a> {
     }
 
     fn expr(&mut self, e: &Expr) {
+        if self.typed.field_writes.contains(&key(e)) || self.typed.local_writes.contains(&key(e)) {
+            self.names.extend(field_of(e).map(str::to_string));
+        }
         if self.typed.field_writes.contains(&key(e)) {
             self.facts.writes |= self.lambda == 0;
             if let Some(path) = path_of(e) {
@@ -439,6 +445,66 @@ pub fn block_waits(typed: &Typed, file: FileId, strand: Option<usize>, b: &Block
     let mut s = Scan::new(typed, file, strand);
     s.block(b);
     s.facts.direct || s.facts.callees.iter().any(|k| typed.may_wait.contains(k))
+}
+
+/// 执行一段代码时可能改到的东西。降级用它决定正在用的值要不要先留一份（types.md 7.1）。
+#[derive(Debug, Default, Clone)]
+pub struct Changes {
+    /// 线的字段、局部的 `var` 的名字（X 不许重名，不用区分）。
+    pub names: BTreeSet<String>,
+    /// 会等待：这期间别的调用可能改线的任何字段。
+    pub waits: bool,
+}
+
+impl Changes {
+    fn of(typed: &Typed, s: Scan) -> Changes {
+        let mut c = Changes { waits: s.facts.direct, names: s.names };
+        for (k, _) in &s.touched.calls {
+            c.add_call(typed, *k);
+        }
+        c
+    }
+
+    /// 再加上调用 `k`。
+    pub fn add_call(&mut self, typed: &Typed, k: FnKey) {
+        self.names.extend(typed.changes.get(&k).into_iter().flatten().cloned());
+        self.waits |= typed.may_wait.contains(&k);
+    }
+
+    pub fn extend(&mut self, o: &Changes) {
+        self.names.extend(o.names.iter().cloned());
+        self.waits |= o.waits;
+    }
+
+    pub fn exprs<'e>(typed: &Typed, file: FileId, strand: Option<usize>, es: impl IntoIterator<Item = &'e Expr>) -> Changes {
+        let mut s = Scan::new(typed, file, strand);
+        es.into_iter().for_each(|e| s.expr(e));
+        Changes::of(typed, s)
+    }
+
+    pub fn block(typed: &Typed, file: FileId, strand: Option<usize>, b: &Block) -> Changes {
+        let mut s = Scan::new(typed, file, strand);
+        s.block(b);
+        Changes::of(typed, s)
+    }
+}
+
+/// 线的每个成员可能改到的字段：自己改的，加上直接、间接调用的成员改的。
+pub fn changes(touched: &HashMap<FnKey, Touched>) -> HashMap<FnKey, BTreeSet<String>> {
+    let mut out: HashMap<FnKey, BTreeSet<String>> = touched.iter().map(|(k, t)| (*k, t.writes.iter().filter_map(|w| w.path.first().cloned()).collect())).collect();
+    loop {
+        let mut grown = false;
+        for (k, t) in touched {
+            let more: Vec<String> = t.calls.iter().filter_map(|(c, _)| out.get(c)).flatten().filter(|n| !out[k].contains(*n)).cloned().collect();
+            if !more.is_empty() {
+                grown = true;
+                out.get_mut(k).expect("刚放进去").extend(more);
+            }
+        }
+        if !grown {
+            return out;
+        }
+    }
 }
 
 pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {

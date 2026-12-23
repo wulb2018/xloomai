@@ -871,12 +871,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         };
         let et = (*et).clone();
         let lv = self.expr(iter);
-        // 直接遍历位置里的列表时，它可能在线的内存里，循环的中途也可能变长。
-        let fresh = !lv.place && self.can_fresh(body);
+        // 循环体会改这个列表时（或者等待时别的调用可能改），遍历开始时的那一份。
+        let copy = self.risky(lv, iter, &lt, |me| me.changed_by_block(body));
+        // 直接遍历位置里的列表时，它可能在线的内存里。
+        let fresh = (!lv.place || copy) && self.can_fresh(body);
         let lv = if fresh {
             self.own_names();
             let owner = self.owner();
-            V { v: self.keep_val(owner, lv.v, &lt), ..lv }
+            V { v: self.keep_val(owner, lv.v, &lt), place: false, fresh: lv.fresh }
+        } else if copy {
+            V::fresh(self.settle(lv, &lt))
         } else {
             lv
         };
@@ -1535,6 +1539,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             _ => None,
         };
+        // 每个分支的结果都是新做的（或者下面 `settle` 复制出来的），整个结果才算新做的。
+        let mut fresh = true;
         for arm in arms {
             let next = self.b.blk("arm");
             self.push();
@@ -1544,6 +1550,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     Some(r) => {
                         let v = self.expr_to(x, r);
                         if self.b.live() {
+                            fresh &= v.fresh || v.place;
                             let val = self.settle(v, r);
                             match (rrepr, val) {
                                 (Some(Repr::Scalar(_)), Val::S(s)) => self.b.jump(end, &[s]),
@@ -1582,8 +1589,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.fail_text("match 没有匹配的分支");
         self.b.switch_to(end);
         match (rrepr, rslot) {
-            (Some(Repr::Scalar(_)), _) => V::fresh(Val::S(end_vals[0])),
-            (Some(Repr::Mem), Some(s)) => V::tmp(Val::M(s)),
+            (Some(Repr::Scalar(_)), _) => V { v: Val::S(end_vals[0]), place: false, fresh },
+            (Some(Repr::Mem), Some(s)) => V { v: Val::M(s), place: false, fresh },
             _ => V::z(),
         }
     }

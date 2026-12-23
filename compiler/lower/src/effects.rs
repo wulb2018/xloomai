@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use x_sema::check::Signature;
 use x_sema::ty::Ty;
+use x_sema::waits::Changes;
 use x_syntax::ast::{Arg, ArmBody, Block, Expr, ExprKind, Ident, Pattern, Pos, StmtKind, StrSeg};
 use x_xir::{BinaryOp, ConvertOp, FuncKind, Host, IntCC, KeyRef, MType, Op, StepSpec, StepUse, Term, Value};
 
@@ -428,6 +429,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let Ty::List(et) = self.cx.tys.strip(&lt) else { return self.dummy(ty) };
         let et = (*et).clone();
         let src = self.expr(iter);
+        let src = self.steady(src, iter, &lt, |me| {
+            let mut c = me.changed_by(limit.into_iter().chain([body]));
+            c.waits = true;
+            c
+        });
         let Val::S(hdr) = src.v else { return self.dummy(ty) };
         let n = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
         let owner = self.owner();
@@ -821,14 +827,6 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 依赖接口
 
-    fn arg_value(&mut self, args: &[Arg], sig: &Signature, i: usize) -> V {
-        let t = &sig.params[i].1;
-        match arg_for(args, &sig.params, i) {
-            Some(a) => self.expr_to(a, t),
-            None => self.dummy(t),
-        }
-    }
-
     /// 经宿主调用依赖接口的成员：`fn` 用 `host.call`，`act` 用 `host.act`（宿主登记 backward）。
     /// `one`：`many` 的依赖里的哪一根，是循环变量的名字；这时用 `host.many_call`。
     pub fn call_iface(&mut self, k: &str, one: Option<&str>, iface: &x_sema::ty::TypeId, name: &str, args: &[Arg], ty: &Ty) -> V {
@@ -838,13 +836,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let ri = self.cx.tys.info(&sig.ret);
         let act = sig.act;
         // act 的参数记录和返回槽要一直有效到撤销完或者作废。先求好全部参数：里面可能也有 act。
-        let mut early = Vec::new();
-        if act {
-            for (i, (_, pt)) in sig.params.iter().enumerate() {
-                let v = self.arg_value(args, &sig, i);
-                early.push(V { v: self.settle(v, pt), place: false, fresh: v.fresh });
-            }
-        }
+        // 对方直接读我们的内存，这期间别的调用可能改字段。
+        let vals = self.args(args, &sig.params, &Changes { waits: true, ..Default::default() });
         let (rec, ret, o) = if act {
             let o = self.undo_owner();
             let rec = self.b.alloc(o, size.max(1), align);
@@ -856,10 +849,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             (rec, ret, None)
         };
         for (i, (_, pt)) in sig.params.iter().enumerate() {
-            let v = match early.get(i) {
-                Some(v) => *v,
-                None => self.arg_value(args, &sig, i),
-            };
+            let v = vals[i];
             let a = self.b.padd(rec, offs[i] as i64);
             match o {
                 Some(o) if self.cx.tys.has_heap(pt) => {
