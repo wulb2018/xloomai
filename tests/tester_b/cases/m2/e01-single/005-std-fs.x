@@ -4,5 +4,5 @@
 use std.fs
 
 fn show() {
-    log(fs.read())
+    log(fs.join(folder: "a", name: "b.txt"))
 }
