@@ -27,7 +27,9 @@ bash tools/release/verify.sh      # 验证，约 15 秒
 
 ## 包里有什么
 
-`x`、`xhost`、`xtest`，`docs/manual/`、`skills/x-lang/`、`spec/`，两个编辑器插件，一页 `README.md`。`README.md` 由 `docs.js` 写；文档里指向包外的链接改成普通文字。
+`x`、`xhost`、`xtest`，`docs/manual/`、`skills/x-lang/`、`spec/`，两个编辑器插件，第三方代码的许可声明 `licenses/`，一页 `README.md`。`README.md` 由 `docs.js` 写；文档里指向包外的链接改成普通文字。
+
+`licenses/` 由 `licenses.sh` 写：cargo 照 `Cargo.lock` 算出编进程序的依赖，许可证的原文从已经下载的源码里取，不联网。`README.md` 是清单，`texts.txt` 是原文，`rust-std.html` 是 Rust 标准库的声明。源码里没有许可证文件的依赖，在清单开头单独列出。**X 自己的许可证还没有定**，包里没有写。
 
 没有放 `membrane/`（控制别的程序用的开发包）：它要用的动态库得另外编译，现在的说明也是照源码目录写的。
 
@@ -45,6 +47,6 @@ bash tools/release/verify.sh      # 验证，约 15 秒
 1. 照**包里的**手册第 1 篇，运行 `x new`、`x test`、`x run` 等每一条命令（Windows 上用自带的 PowerShell 5.1），再运行 `--version`、`x fmt --check`、`x check`；`x run` 等人打字时，把手册里 `> ` 后面的字给它；
 2. 手册里写的每一行输出都要出现；
 3. `x new` 建出的三个文件要和手册里印的一样；
-4. 检查程序不需要 C 运行库（Windows），里面没有这台电脑的目录名。
+4. 检查程序不需要 C 运行库（Windows），里面没有这台电脑的目录名，第三方代码的许可声明都在。
 
 它验证不了的：在真的没装过任何开发工具的电脑上、在旧的 Linux 发行版上运行。

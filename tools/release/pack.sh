@@ -64,6 +64,7 @@ windows() {
     mkdir -p "$stage/$name"
     for p in x xhost xtest; do cp "target/dist/$target/release/$p.exe" "$stage/$name/"; done
     common "$stage/$name" windows
+    bash tools/release/licenses.sh . "$stage/$name" "$target"
     rm -f "$out/$name.zip"
     # Windows 自带的 tar 能写 zip。
     (cd "$stage" && /c/Windows/System32/tar.exe -a -c -f "../../../$out/$name.zip" "$name")

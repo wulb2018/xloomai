@@ -113,13 +113,35 @@ const V6_APPEND: &[&str] = &[
     "many_call.wait",
 ];
 
-pub fn opcode(name: &str) -> Option<usize> {
-    crate::v5::OPS
-        .iter()
-        .chain(EXTRA_OPS)
-        .chain(SHARED_OPS)
-        .chain(V6_APPEND)
-        .position(|n| *n == name)
+/// 编译时也能算。
+pub const fn opcode(name: &str) -> Option<usize> {
+    let tables = [crate::v5::OPS, EXTRA_OPS, SHARED_OPS, V6_APPEND];
+    let (mut table, mut before) = (0, 0);
+    while table < tables.len() {
+        let mut i = 0;
+        while i < tables[table].len() {
+            if same(tables[table][i].as_bytes(), name.as_bytes()) {
+                return Some(before + i);
+            }
+            i += 1;
+        }
+        before += tables[table].len();
+        table += 1;
+    }
+    None
+}
+const fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 pub fn operation(version: u32, n: usize) -> Option<&'static str> {
     if let Some(&op) = crate::v5::OPS.get(n) {

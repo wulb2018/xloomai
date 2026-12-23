@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 由 pack.sh 在 WSL 里运行：编译 Linux 版并打包。参数：准备好的目录、包的名字、放到哪里。
 set -euo pipefail
-stage="$1" name="$2" out="$3"
+stage="$1" name="$2" out="$3" here="$(cd "$(dirname "$0")" && pwd)"
 command -v cargo >/dev/null || source "$HOME/.cargo/env"
 
 work="$HOME/.cache/xloom-release"
@@ -17,6 +17,7 @@ CARGO_TARGET_DIR="$work/target" \
     cargo build --release --locked --offline --target x86_64-unknown-linux-gnu -p x -p xhost -p xtest
 
 cp -r "$stage/$name" "$work/pack/"
+bash "$here/licenses.sh" "$work/source" "$work/pack/$name" x86_64-unknown-linux-gnu
 cd "$work/pack"
 # Windows 的磁盘上所有文件都像是可以运行的，这里改回来。
 find "$name" -type d -exec chmod 755 {} +
