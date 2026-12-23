@@ -31,7 +31,8 @@
 ## 已跑过的检查
 
 - `cargo test -p x_runtime --lib`：随机地要、放、清空 20 万次，各块不重叠、给出去时都是 0、放错地址和放两次会报错、最后一个字节都不剩；清空以后留着的大块接着用；线自己的内存等激活结束才回收。
-- 长跑测试 17 种（`cargo test -p xhost --test soak -- --ignored --nocapture long_run`，Windows）：内存、句柄、线程都不涨。
+- 长跑测试 17 种（`cargo test -p xhost --test soak -- --ignored --nocapture long_run`，两个系统）：内存、句柄、线程都不涨。只有连续换几万次版本时每次多占约 40 字节，F2 以前就这样，见需求单 107。
+- MR8：F2 以前编译的二叉树用新的宿主运行，连启动一起从 229 毫秒降到 84 毫秒。
 
 ## 答疑
 
