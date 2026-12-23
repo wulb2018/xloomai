@@ -130,7 +130,8 @@ mod tests {
             crate::check(&src.replace(from, to)).1.iter().map(|d| d.code).collect()
         };
         assert!(codes("xir 0.2", "xir 0.2").is_empty());
-        assert_eq!(codes("xir 0.2", "xir 0.1").iter().filter(|c| **c == "X1013").count(), 2);
+        // 两个 `step call` 函数头，加上 `host.plug`、`host.inserted`。
+        assert_eq!(codes("xir 0.2", "xir 0.1").iter().filter(|c| **c == "X1013").count(), 4);
         assert_eq!(codes("[retire, insert]", "[replace]"), ["X1001"]);
         assert_eq!(codes("[retire, insert]", "[]"), ["X1001"]);
         assert_eq!(codes("v5 = padd v0, v4", "v5 = slot 16, 8"), ["X1009"]);

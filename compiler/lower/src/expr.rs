@@ -328,7 +328,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
     }
 
-    fn field_place(&mut self, m: &str) -> Option<PlaceV> {
+    pub fn field_place(&mut self, m: &str) -> Option<PlaceV> {
         let (off, _) = self.cx.st.as_ref()?.fields.get(m).cloned()?;
         let s = self.b.host1(Host::State);
         let addr = self.b.padd(s, off as i64);

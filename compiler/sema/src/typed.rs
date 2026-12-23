@@ -87,6 +87,8 @@ pub struct Typed {
     pub may_wait: HashSet<FnKey>,
     /// 修改线的字段的地方：`set` 的目标、调用会修改接收者的方法时的接收者（concurrency.md 7.3）。
     pub field_writes: HashSet<Key>,
+    /// `trial` 块（键是它的块）里可能改到的线的字段，直接改的和经由调用改的都算（waits.rs）。失败时要恢复它们（grammar.md 6.3）。
+    pub trial_fields: HashMap<Key, Vec<String>>,
 }
 
 impl Typed {
@@ -105,6 +107,7 @@ impl Typed {
         self.binds.extend(o.binds);
         self.may_wait.extend(o.may_wait);
         self.field_writes.extend(o.field_writes);
+        self.trial_fields.extend(o.trial_fields);
     }
 
     /// 对表里的每个类型做一次变换（检查结束时代入推断结果）。

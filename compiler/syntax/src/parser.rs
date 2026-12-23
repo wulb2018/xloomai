@@ -849,9 +849,15 @@ impl Parser {
         self.expect_word("shared")?;
         let source = match self.peek().clone() {
             Tok::Str(parts) => match parts.as_slice() {
-                [crate::token::StrPart::Lit(s)] => {
+                [crate::token::StrPart::Lit(s)] if !s.trim().is_empty() => {
                     self.bump();
                     s.clone()
+                }
+                [] | [crate::token::StrPart::Lit(_)] => {
+                    let p = self.pos();
+                    self.bump();
+                    self.error(Diag::new("X0020", p.line, p.col, "共享内存的名字不能是空的").hint("写那个程序开放这块内存时用的名字，例如 `from shared \"Local\\\\my_game\"`"));
+                    String::new()
                 }
                 _ => return self.fail("不含插值的字符串"),
             },

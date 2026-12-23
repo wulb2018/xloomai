@@ -343,8 +343,9 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
                 }
             }
         }
-        let (may_wait, ds) = waits::analyze(w, &typed, &checked);
+        let (may_wait, trial_fields, ds) = waits::analyze(w, &typed, &checked);
         typed.may_wait = may_wait;
+        typed.trial_fields = trial_fields;
         out.extend(ds);
         out.extend(stale::analyze(w, &typed, &checked));
         // 网络权限和 listen（net.md 第 3、4 节）。

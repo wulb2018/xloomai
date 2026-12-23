@@ -154,9 +154,6 @@ fn param_limits(ps: &[ast::Param]) -> Vec<Option<ast::Refine>> {
 /// 成员的入口要检查的限制：工具写的（agent.md 第 3 节），别的线调用的成员自己写的，以及它实现的接口的成员写的（types.md 1.3、remote.md 第 3 节）。
 fn limits(cx: &mut Cx, m: &MemberKind) -> Vec<Limits> {
     let mut out = Vec::new();
-    if local_fn(cx, m) {
-        return out;
-    }
     let name = match m {
         MemberKind::Tool(t) => {
             out.push(("工具参数", param_limits(&t.params)));
@@ -184,22 +181,6 @@ fn limits(cx: &mut Cx, m: &MemberKind) -> Vec<Limits> {
         }
     }
     out
-}
-
-/// 临时：只实现了不带 `remote` 的接口的 `fn`，参数上的限制先不查。测试员 A 的 N2-R5 用例还写着旧规则（不带 `remote` 的
-/// 接口不检查），他改掉以后删掉这个函数和用到它的地方（tests/scope/Q3-limits-claude.md 的答疑）。
-fn local_fn(cx: &mut Cx, m: &MemberKind) -> bool {
-    let MemberKind::Fn(fd) = m else { return false };
-    let mut local = false;
-    for i in given(cx) {
-        if i.members.iter().any(|im| matches!(&im.sig, ast::Sig::Fn(s) if s.name.name == fd.sig.name.name)) {
-            if i.remote {
-                return false;
-            }
-            local = true;
-        }
-    }
-    local
 }
 
 /// 这根线 `give` 的接口，每个只出现一次。
@@ -663,17 +644,16 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
             cx.file = file;
             let m = &ast.members[*idx].kind;
             let lims = limits(cx, m);
-            let of_fn = |cx: &mut Cx, fd: &'w ast::FnDecl| Written { params: if local_fn(cx, m) { &[] } else { &fd.sig.params }, ret: fd.sig.ret.as_ref() };
             match (m, job) {
                 (MemberKind::Fn(fd), Job::Member { .. }) => {
-                    let w = of_fn(cx, fd);
+                    let w = Written::of(&fd.sig.params, &fd.sig.ret);
                     lower_local(cx, name, &sig, subst, None, w, &fd.body);
                 }
                 (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, Written::of(&t.params, &t.ret), &t.body),
                 (MemberKind::Act(a), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
                 (MemberKind::Act(a), Job::MemberBwd { .. }) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 (MemberKind::Fn(fd), Job::MemberStep { .. }) => {
-                    let w = of_fn(cx, fd);
+                    let w = Written::of(&fd.sig.params, &fd.sig.ret);
                     lower_local_step(cx, name, &sig, subst, None, w, &fd.body);
                 }
                 (MemberKind::Tool(t), Job::MemberStep { .. }) => lower_local_step(cx, name, &sig, subst, None, Written::of(&t.params, &t.ret), &t.body),

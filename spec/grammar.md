@@ -366,7 +366,7 @@ MemField  = "field" IDENT ":" Type "at" INT Access NL
 Access    = "read" | "write" [ "layered" ]
 ```
 
-字段能用的类型、偏移的规则、读写的含义见 [types.md](types.md) 9.3。
+共享内存的名字不能是空的（报 `X0020`）。字段能用的类型、偏移的规则、读写的含义见 [types.md](types.md) 9.3。
 
 ### 5.8　常量
 
@@ -400,6 +400,8 @@ Lit        = [ "-" ] ( INT | FLOAT )
 ```
 
 例如 `U8 in 1..=128`、`String len 1..=200`、`Result[Config, ReadErr | ParseErr]`、`view Snapshot[Gray8]`。
+
+限制写错了（一个值也不满足、写在不能限制的类型后面）报 `X0328`（[types.md](types.md) 1.3）。
 
 `|` 把几个类型并列，目前只用来写 `Result` 的错误部分。
 
@@ -477,6 +479,14 @@ During = "during" IDENT Block
 `during` 可以嵌套。它只能写成线的成员，或者直接写在织入体、另一个 `during` 体里，不能放进 `if`、循环、`trial`、函数等里面；同一条依赖路径只能有一个 `during`，路径里同一个键也不能出现两次。违反时报 `X0452`。写在织入体、`during` 体里的 `during` 可以使用外层在它前面定义的局部名字，看到的是外层执行到它时的值；外层的体执行完以后它才开始，外层这一次没执行到它（例如提前 `return`），它就不生效。
 
 `hold` 块执行期间，这根线在等待时也不让别的调用进来（[concurrency.md](concurrency.md) 第 5 节）。`hold` 只能写在线里（线的函数、工具、`act`、织入体、`during` 体），写在文件顶层的函数、测试等地方报 `X0029`。可以嵌套。
+
+**`trial` 是"试一试"。** 块里的 `require` 都成立、执行到末尾，就算做成。没做成时，按相反的顺序撤回块里做过的 `do`，块里改过的线的字段（`var`、`keep`，包括经由线的 `fn`、`act` 改的）恢复成进入时的值，然后执行 `otherwise`。局部名字不恢复。提前离开时：
+
+| 怎样离开 | 结果 |
+|---|---|
+| `require` 不成立 | 没做成：撤回，执行 `otherwise` |
+| `?` 遇到错误或 `none` | 没做成：撤回，把错误交给外面，不执行 `otherwise`；外面还有 `trial` 时也一样撤回 |
+| `return`、`break`、`continue` | 算做成：做过的都留下 |
 
 ### 6.4　效应相关的语句
 

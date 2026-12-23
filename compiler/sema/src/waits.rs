@@ -1,18 +1,19 @@
 //! 会等待的函数（concurrency.md 第 3 节）和 lambda 里的等待点（X0442）；
 //! `together` 的项经由调用修改线的字段（X0430，concurrency.md 7.3）；
-//! `trial`、`hold`、`pay` 里换别的线（X0442，types.md 8.7）。
+//! `trial`、`hold`、`pay` 里换别的线（X0442，types.md 8.7）；
+//! `trial` 块里可能改到哪些字段（`Typed::trial_fields`，grammar.md 6.3）。
 //!
 //! 类型检查之后做：函数体里直接有等待点（调用依赖的成员、`pay`、`together`、`wait`），
 //! 或者调用了会等待的函数，这个函数就会等待。结果记在 `Typed::may_wait` 里，降级（W1.7）
 //! 据此把会等待的函数编译成状态机。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use x_syntax::ast::*;
 use x_syntax::Diag;
 
 use crate::load::{FileId, World};
-use crate::typed::{key, Callee, FnKey, Typed};
+use crate::typed::{key, Callee, FnKey, Key, Typed};
 
 /// lambda 里的一处等待：直接的等待点，或者调用了某个函数（算完以后才知道它会不会等待）。
 enum Site {
@@ -27,6 +28,25 @@ struct Facts {
     writes: bool,
     replaces: bool,
     callees: Vec<FnKey>,
+    /// 直接改了线的哪些字段。
+    fields: BTreeSet<String>,
+}
+
+/// 一个 `trial` 块：直接改了哪些字段，调用了哪些函数（lambda、`undo` 里的也算）。
+struct TrialSite {
+    block: Key,
+    fields: BTreeSet<String>,
+    callees: Vec<FnKey>,
+}
+
+/// `set` 的位置、方法的接收者（`a.b[i]`）说的是哪个字段。
+fn field_of(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n),
+        ExprKind::Field { base, name } if matches!(base.kind, ExprKind::SelfRef) => Some(&name.name),
+        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } | ExprKind::Paren(base) => field_of(base),
+        _ => None,
+    }
 }
 
 struct Scan<'a> {
@@ -52,6 +72,9 @@ struct Scan<'a> {
     held: Option<&'static str>,
     /// 这些地方里换别的线（`None`）、调用函数（算完以后才知道它换不换）。
     held_sites: Vec<(Pos, &'static str, Option<FnKey>)>,
+    /// 看过的 `trial` 块；`open` 是正在里面的几个（在 `trials` 里的第几个）。
+    trials: Vec<TrialSite>,
+    open: Vec<usize>,
 }
 
 impl<'a> Scan<'a> {
@@ -70,6 +93,8 @@ impl<'a> Scan<'a> {
             together_weaves: Vec::new(),
             held: None,
             held_sites: Vec::new(),
+            trials: Vec::new(),
+            open: Vec::new(),
         }
     }
 
@@ -84,6 +109,9 @@ impl<'a> Scan<'a> {
     }
 
     fn call(&mut self, pos: Pos, k: FnKey) {
+        for &t in &self.open {
+            self.trials[t].callees.push(k);
+        }
         if self.lambda > 0 {
             if self.quiet == 0 {
                 self.sites.push((pos, Site::Call(k, self.ctx)));
@@ -163,7 +191,10 @@ impl<'a> Scan<'a> {
                 self.block(body);
             }
             StmtKind::Trial { body, otherwise } => {
+                self.open.push(self.trials.len());
+                self.trials.push(TrialSite { block: key(body), fields: BTreeSet::new(), callees: Vec::new() });
                 self.held("trial 块", |s| s.block(body));
+                self.open.pop();
                 if let Some(b) = otherwise {
                     self.block(b);
                 }
@@ -202,8 +233,14 @@ impl<'a> Scan<'a> {
     }
 
     fn expr(&mut self, e: &Expr) {
-        if self.lambda == 0 && self.typed.field_writes.contains(&key(e)) {
-            self.facts.writes = true;
+        if self.typed.field_writes.contains(&key(e)) {
+            self.facts.writes |= self.lambda == 0;
+            if let Some(f) = field_of(e) {
+                self.facts.fields.insert(f.to_string());
+                for &t in &self.open {
+                    self.trials[t].fields.insert(f.to_string());
+                }
+            }
         }
         match &e.kind {
             ExprKind::Weave { .. } => {
@@ -358,12 +395,13 @@ pub fn block_waits(typed: &Typed, file: FileId, strand: Option<usize>, b: &Block
     s.facts.direct || s.facts.callees.iter().any(|k| typed.may_wait.contains(k))
 }
 
-pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, Vec<(FileId, Diag)>) {
+pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, HashMap<Key, Vec<String>>, Vec<(FileId, Diag)>) {
     let mut facts: HashMap<FnKey, Facts> = HashMap::new();
     let mut sites: Vec<(FileId, Pos, Site)> = Vec::new();
     let mut together_calls: Vec<(FileId, Pos, FnKey)> = Vec::new();
     let mut together_weaves: Vec<(FileId, Pos)> = Vec::new();
     let mut held_sites: Vec<(FileId, Pos, &'static str, Option<FnKey>)> = Vec::new();
+    let mut trials: Vec<TrialSite> = Vec::new();
     // `std.testing` 的 `call_raw`、`approve_raw`、`remove` 是测试用的宿主操作（xir.md 14.2），会等待。
     let testing = w.std_mods.get("testing").copied();
     let mut waiting_natives = Vec::new();
@@ -448,6 +486,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
                         together_calls.extend(ms.together_calls.drain(..).map(|(p, k)| (f, p, k)));
                         together_weaves.extend(ms.together_weaves.drain(..).map(|p| (f, p)));
                         held_sites.extend(ms.held_sites.drain(..).map(|(p, at, k)| (f, p, at, k)));
+                        trials.append(&mut ms.trials);
                         if mine {
                             facts.insert(k, ms.facts);
                         }
@@ -521,7 +560,30 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> (HashSet<FnKey>, V
             ));
         }
     }
-    (may, diags)
+    (may, trial_fields(&facts, trials), diags)
+}
+
+/// 每个 `trial` 块里可能改到的字段：直接改的，加上里面调用的函数（直接或间接）改的。
+fn trial_fields(facts: &HashMap<FnKey, Facts>, trials: Vec<TrialSite>) -> HashMap<Key, Vec<String>> {
+    let mut out = HashMap::new();
+    for t in trials {
+        let mut fields = t.fields;
+        let mut seen: HashSet<FnKey> = HashSet::new();
+        let mut todo = t.callees;
+        while let Some(k) = todo.pop() {
+            if !seen.insert(k) {
+                continue;
+            }
+            if let Some(fx) = facts.get(&k) {
+                fields.extend(fx.fields.iter().cloned());
+                todo.extend(&fx.callees);
+            }
+        }
+        if !fields.is_empty() {
+            out.insert(t.block, fields.into_iter().collect());
+        }
+    }
+    out
 }
 
 /// 不动点：本身满足 `own` 的函数，加上直接或间接调用了它们的函数。

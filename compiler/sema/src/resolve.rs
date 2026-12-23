@@ -754,9 +754,6 @@ impl<'w> Cx<'w> {
                 }
                 Some(*d)
             }
-            // 临时：几个旧用例写着 `fs.read`，那时 `std.fs` 还没有写成。测试员改掉以后删掉这一支
-            // （tests/scope/T5-fs-claude.md 的答疑）。降级时照样报错。
-            _ if modname == "std.fs" && id.name == "read" => None,
             _ => {
                 let mut d = diag("X0170", id.pos, format!("模块 `{modname}` 里没有叫 `{}` 的声明", id.name));
                 let shown = |d: &Def| (d.public || d.kind == DefKind::Strand && self.test) && !d.test_only;

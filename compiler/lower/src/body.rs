@@ -127,6 +127,10 @@ pub struct TrialCx {
     /// 进入 `trial` 时打开着几层 `hold`、在第几层循环里。
     pub holds: usize,
     pub level: usize,
+    /// 里面的 `?` 带着错误离开时去的地方，错误放在哪里（所在函数不能写 `?` 时没有），有没有用到。
+    pub broke: Bid,
+    pub error: Option<Local>,
+    pub broken: bool,
 }
 
 /// `"\{s}后面的"`：开头就是 `s` 自己，返回后面的部分。
@@ -168,7 +172,7 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub try_: TryMode,
     pub own: Own,
     /// 循环：`break`、`continue` 跳到哪里，进入循环时打开着几层 `hold`。
-    pub loops: Vec<(Bid, Bid, usize)>,
+    pub loops: Vec<(Bid, Bid, usize, usize)>,
     /// 每一层循环的主人（rounds.rs）。
     pub rounds: Vec<crate::rounds::Round>,
     /// 宿主调用的函数体、`during` 体里直接写着的语句有几层作用域。
@@ -577,14 +581,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let c = self.cond(cond);
                 self.b.brif(c, bodyb, &[], exit, &[]);
                 self.b.switch_to(bodyb);
-                self.loops.push((exit, head, self.holds));
+                self.loops.push((exit, head, self.holds, self.trials.len()));
                 self.block(body);
                 self.loops.pop();
                 self.b.jump(head, &[]);
                 self.b.switch_to(exit);
                 self.leave_round(from);
             }
-            StmtKind::Trial { body, otherwise } => self.trial(body, otherwise.as_ref()),
+            StmtKind::Trial { body, otherwise } => self.trial(body, otherwise.as_ref(), s.pos),
             // xir 0.1 里等待都是阻塞的，本来就不交出执行权，`hold` 等于普通的块。
             // xir 0.2 写成 host.hold / host.hold_end，从块里提前离开时也配对（xir.md 13.7）。
             StmtKind::Hold(b) => {
@@ -604,14 +608,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             StmtKind::During(d) => self.reach_during(d),
             StmtKind::Return(v) => self.return_(v.as_ref(), s.pos),
             StmtKind::Break => match self.loops.last() {
-                Some(&(brk, _, h)) => {
+                Some(&(brk, _, h, t)) => {
+                    self.pass_trials(t);
                     self.close_holds(h);
                     self.b.jump(brk, &[]);
                 }
                 None => self.fail_text("break 不在循环里"),
             },
             StmtKind::Continue => match self.loops.last() {
-                Some(&(_, cont, h)) => {
+                Some(&(_, cont, h, t)) => {
+                    self.pass_trials(t);
                     self.close_holds(h);
                     self.b.jump(cont, &[]);
                 }
@@ -824,7 +830,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.next_round(fresh);
             self.push();
             self.bind_const(&var.name, &t, V::tmp(Val::S(i)));
-            self.loops.push((exit, step, self.holds));
+            self.loops.push((exit, step, self.holds, self.trials.len()));
             self.block(body);
             self.loops.pop();
             self.pop();
@@ -895,7 +901,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let ev = self.load_val(ea, &et);
         self.push();
         self.bind_const(&var.name, &et, V { v: ev, place: lv.place, fresh: false });
-        self.loops.push((exit, step, self.holds));
+        self.loops.push((exit, step, self.holds, self.trials.len()));
         self.block(body);
         self.loops.pop();
         self.pop();
@@ -911,15 +917,29 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.leave_round(from);
     }
 
-    fn trial(&mut self, body: &Block, otherwise: Option<&Block>) {
+    fn trial(&mut self, body: &Block, otherwise: Option<&Block>, pos: Pos) {
         let mark = self.b.host1(Host::Trial);
         let (ml, ma) = self.counter(&Ty::Int(x_sema::ty::IntK::I64));
         self.b.store(mark, ma, 0);
         let fail = self.b.blk("trial_failed");
+        let broke = self.b.blk("trial_broke");
         let end = self.b.blk("trial_end");
-        self.trials.push(TrialCx { fail, mark: ml.clone(), holds: self.holds, level: self.rounds.len() });
+        // 块里可能改到的字段各留一份底，失败时放回去（grammar.md 6.3）。块执行期间不交出执行权，别人改不到它们。
+        let names = self.cx.typed.trial_fields.get(&x_sema::typed::key(body)).cloned().unwrap_or_default();
+        let mut saved = Vec::new();
+        for name in names {
+            let Some((_, ty)) = self.cx.st.as_ref().and_then(|s| s.fields.get(&name).cloned()) else { continue };
+            let (l, a) = self.counter(&ty);
+            let Some(p) = self.field_place(&name) else { continue };
+            let o = self.owner();
+            self.deep_copy(o, a, p.addr, &ty);
+            saved.push((name, ty, l));
+        }
+        let ct = self.carrier_ty();
+        let error = matches!(ct, Ty::Opt(_) | Ty::Res(..) | Ty::Str).then(|| self.storage(&ct));
+        self.trials.push(TrialCx { fail, mark: ml.clone(), holds: self.holds, level: self.rounds.len(), broke, error, broken: false });
         self.block(body);
-        self.trials.pop();
+        let error = self.trials.pop().filter(|t| t.broken).and_then(|t| t.error);
         if self.b.live() {
             let ma = self.local_addr(&ml).expect("有地址");
             let m = self.b.load(MType::I64, ma, 0);
@@ -927,7 +947,53 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.jump(end, &[]);
         }
         self.b.switch_to(fail);
-        let ma = self.local_addr(&ml).expect("有地址");
+        self.undo_trial(&ml, &saved);
+        if let Some(o) = otherwise {
+            self.block(o);
+        }
+        self.b.jump(end, &[]);
+        // `?` 带着错误离开：同样撤回，再把错误接着往外传（外面还有 `trial` 时也一样撤回）。
+        if let Some(l) = error {
+            self.b.switch_to(broke);
+            self.undo_trial(&ml, &saved);
+            let a = self.local_addr(&l).expect("有地址");
+            self.rethrow(a, pos);
+        }
+        self.b.switch_to(end);
+    }
+
+    /// 用 `return`、`break`、`continue` 离开第 `from` 层以内的 `trial`：算做成了，里到外逐层交给外面。
+    fn pass_trials(&mut self, from: usize) {
+        for i in (from..self.trials.len()).rev() {
+            let l = self.trials[i].mark.clone();
+            let a = self.local_addr(&l).expect("有地址");
+            let m = self.b.load(MType::I64, a, 0);
+            self.b.op0(Op::Host(Host::TrialOk { mark: m }));
+        }
+    }
+
+    /// `?` 在 `trial` 里遇到错误：把要传出去的值 `v` 存好，去最里层 `trial` 的出口撤回。不在 `trial` 里时返回 `false`。
+    pub fn break_trial(&mut self, v: Val) -> bool {
+        let Some(t) = self.trials.last_mut() else { return false };
+        let Some(l) = t.error.clone() else { return false };
+        t.broken = true;
+        let (broke, holds, level) = (t.broke, t.holds, t.level);
+        let ct = self.carrier_ty();
+        let v = match self.rounds.get(level).map(|r| r.outer) {
+            Some(o) => self.keep_val(o, v, &ct),
+            None => v,
+        };
+        let a = self.local_addr(&l).expect("有地址");
+        self.store_val(a, v, &ct);
+        self.close_holds(holds);
+        self.quit_rounds(level);
+        self.b.jump(broke, &[]);
+        true
+    }
+
+    /// `trial` 没做成：撤回里面做过的 `do`，再把留了底的字段放回去。
+    fn undo_trial(&mut self, mark: &Local, saved: &[(String, Ty, Local)]) {
+        let ma = self.local_addr(mark).expect("有地址");
         let m = self.b.load(MType::I64, ma, 0);
         if self.stepping.is_some() {
             // 撤销也可能等待（xir.md 13.6）：全部撤销完返回 0。
@@ -935,11 +1001,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         } else {
             self.b.op0(Op::Host(Host::TrialUndo { mark: m, cell: None }));
         }
-        if let Some(o) = otherwise {
-            self.block(o);
+        // 先撤销，再放回字段：撤销的代码自己也可能改字段。
+        for (name, ty, l) in saved {
+            let (Some(a), Some(p)) = (self.local_addr(l), self.field_place(name)) else { continue };
+            let v = V { v: self.load_val(a, ty), place: true, fresh: false };
+            self.store_place(&p, v, ty);
         }
-        self.b.jump(end, &[]);
-        self.b.switch_to(end);
     }
 
     fn wait(&mut self, e: &Expr) {
@@ -1098,6 +1165,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let val = if matches!(self.ret, RetMode::Forbidden) {
             val
         } else {
+            self.pass_trials(0);
             self.close_holds(0);
             match self.ret {
                 // 交给宿主的结果不能指着线的内存，见 strand.rs 的 own_result。
@@ -1195,7 +1263,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             TryMode::Return | TryMode::Branch { report: false, .. } => {
                 let rt = self.ret_ty.clone();
                 let rv = self.propagate(v, &it, &rt, pos);
+                let done = self.break_trial(rv);
                 match self.try_ {
+                    _ if done => {}
                     TryMode::Branch { slot, .. } => {
                         let rv = self.carry_out(rv, &rt);
                         self.store_val(slot, rv, &rt);
@@ -1214,11 +1284,13 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     }
                     _ => self.text("值是 none"),
                 };
+                let s = self.b.slot(16, 8);
+                self.b.store(msg.0, s, 0);
+                self.b.store(msg.1, s, 8);
+                let done = self.break_trial(Val::M(s));
                 match self.try_ {
+                    _ if done => {}
                     TryMode::Branch { slot, .. } => {
-                        let s = self.b.slot(16, 8);
-                        self.b.store(msg.0, s, 0);
-                        self.b.store(msg.1, s, 8);
                         let v = self.carry_out(Val::M(s), &Ty::Str);
                         self.store_val(slot, v, &Ty::Str);
                         let one = self.branch_error();

@@ -21,4 +21,4 @@
 
 **请改一条旧用例（Claude，2026-12-23）。** `tests/tester_a/tests/n2_r5_clock_and_entry_a.rs` 最后一段写着"非 remote 接口不检查入口限制"：用 9 调用 `check_local(n: U8 in 1..=5)`，应当成功。这是照我当时的 N2 范围写的，没有写错，是规则变了：现在所有接口都检查（types.md 1.3），这次调用应当失败，提供方还激活着。
 
-在用例改好以前，产品里留了一处例外：只实现了不带 `remote` 的接口的 `fn`，参数先不查（`compiler/lower/src/strand.rs` 的 `local_fn`）。所以 **LM5 里 `fn` 的那一半现在测不过**，`act` 和 `remote` 接口的照常。改好以后告诉 Claude，删掉例外再测。
+用例已经改好，留的那处例外删掉了（2026-12-23），LM5 现在可以全测。

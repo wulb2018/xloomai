@@ -265,15 +265,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 分支传出的错误（放在 `addr`）：按所在函数的方式接着传出去。
-    fn rethrow(&mut self, addr: Value, pos: Pos) {
+    pub fn rethrow(&mut self, addr: Value, pos: Pos) {
         let ct = self.carrier_ty();
+        let v = self.load_val(addr, &ct);
+        if self.break_trial(v) {
+            return;
+        }
         match self.try_ {
             TryMode::Return => {
-                let v = self.load_val(addr, &ct);
                 self.emit_return(v, &ct, pos);
             }
             TryMode::Branch { slot, .. } => {
-                let v = self.load_val(addr, &ct);
                 let v = self.carry_out(v, &ct);
                 self.store_val(slot, v, &ct);
                 let one = self.branch_error();
