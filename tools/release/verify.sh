@@ -46,7 +46,8 @@ typed() { blocks "$1" text | sed -n 's/^> //p'; }
 same_files() {
     mkdir ../手册
     (cd ../手册 && mkdir hello && files "$1")
-    diff -r --strip-trailing-cr ../手册/hello hello || { echo "x new 建的文件和手册第 1 篇不一样" >&2; return 1; }
+    # 编译会另外写出 x.lock 和 .x 目录，手册里不印；`///` 的说明不要求一样。
+    diff -r --strip-trailing-cr -x x.lock -x .x -I '^ *///' ../手册/hello hello || { echo "x new 建的文件和手册第 1 篇不一样" >&2; return 1; }
 }
 
 # 程序里不该有这台电脑上的目录名。
