@@ -212,8 +212,6 @@ strand Csv @1 {
 
 完整的例子见 [`spec/examples/formats.x`](../../spec/examples/formats.x)。
 
-> `many` 要等宿主的下一个版本。现在 `x check` 能检查它的写法，`x build` 会报“未知宿主操作 many”。
-
 ## 控制别的语言写的程序
 
 Go、C、Python、Rust 写的程序可以开放一块共享内存，X 直接读写里面的数据，速度和读写自己的变量差不多。在 X 里用 `membrane`（膜）声明这块内存的样子：
