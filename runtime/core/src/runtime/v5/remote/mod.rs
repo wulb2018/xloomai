@@ -367,6 +367,7 @@ impl Endpoint {
             args: codec.decode(input, body, &heap)?,
             result: vec![0; output.size],
             _temp: heap,
+            _reader: None,
             _lease: None,
             draft: None,
         };

@@ -178,6 +178,7 @@ impl Runtime {
             args: wire::encode_request(&heap, req)?,
             result: vec![0; 32],
             _temp: heap,
+            _reader: None,
             _lease: None,
             draft: None,
         };

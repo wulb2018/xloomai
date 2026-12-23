@@ -5,6 +5,8 @@ pub struct ToolOutput {
     pub(super) args: Vec<u8>,
     pub(super) result: Vec<u8>,
     pub(super) _temp: Arc<Heap>,
+    /// 结果也可能指向线名下的内存，读完以前它不能回收。
+    pub(super) _reader: Option<Reader>,
     /// 结果可能指向镜像里的常量，放掉以前宿主不解除映射。
     pub(super) _lease: Option<Arc<()>>,
     pub(super) draft: Option<Draft>,
@@ -92,6 +94,7 @@ impl Runtime {
                     .err()
                     .unwrap_or_else(|| "工具调用失败或已取消".to_owned()));
             }
+            output._reader = call._reader.take();
             let mut effects = call.finish()?;
             let mut inner = vm.st();
             let f = inner.strands.get_mut(&id).unwrap();
@@ -180,6 +183,7 @@ impl Runtime {
                 args,
                 result: vec![0; size],
                 _temp: Heap::new(vm.heap.live.clone()),
+                _reader: None,
                 _lease: None,
                 draft,
             };
@@ -219,6 +223,7 @@ impl Runtime {
                 args,
                 result,
                 _temp: temp,
+                _reader: None,
                 _lease: Some(self.st().strands[&id].lineage.lease.clone()),
                 draft,
             })

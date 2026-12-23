@@ -463,6 +463,7 @@ impl Call<'_> {
         for _ in 0..width {
             let vm = self.vm.clone();
             let temp = self.temp.clone();
+            let temps = self.temps.clone();
             let limits = self.limits.clone();
             let snapshot = self.snapshot.or(Some(snap));
             let undo = self.undo;
@@ -481,6 +482,7 @@ impl Call<'_> {
                     }
                     let mut sub = Call::new(vm.clone());
                     sub.temp = temp.clone();
+                    sub.temps = temps.clone();
                     sub.group = Some(group.clone());
                     sub.branch_root = true;
                     sub.undo = undo;

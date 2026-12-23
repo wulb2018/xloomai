@@ -488,6 +488,7 @@ impl Program {
             args: bytes,
             result: vec![0; len],
             _temp: heap,
+            _reader: None,
             _lease: None,
             draft: draft.then(|| tools::Draft {
                 id,

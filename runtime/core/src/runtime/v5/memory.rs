@@ -1,6 +1,7 @@
 //! 机器码使用的地址必须稳定。每块分别分配，在所属主人的最后一个引用释放时回收。
 use super::*;
 use std::alloc::{alloc_zeroed, dealloc, Layout};
+use x_execution::Reader;
 
 pub(super) struct Block {
     addr: usize,
@@ -9,14 +10,20 @@ pub(super) struct Block {
 }
 impl Drop for Block {
     fn drop(&mut self) {
-        unsafe { dealloc(self.addr as *mut u8, self.layout) }
+        unsafe {
+            // 开发版里把放掉的内存涂花：还有人在读的话，马上看得出来。
+            if cfg!(debug_assertions) {
+                (self.addr as *mut u8).write_bytes(0xDD, self.layout.size())
+            }
+            dealloc(self.addr as *mut u8, self.layout)
+        }
         self.live.fetch_sub(self.layout.size(), Ordering::Relaxed);
     }
 }
 
 pub(super) struct Heap {
     pub live: Arc<AtomicUsize>,
-    blocks: Mutex<HashMap<usize, Block>>,
+    blocks: Mutex<BTreeMap<usize, Block>>,
     pub(super) generations: x_execution::Generations<Block>,
 }
 impl Heap {
@@ -44,6 +51,10 @@ impl Heap {
         );
         Ok(addr)
     }
+    /// 一次激活开始。它在的时候，换下来的内存先不回收。
+    pub(super) fn enter(&self) -> Reader<Block> {
+        self.generations.enter()
+    }
     pub fn free(&self, addr: usize) -> Result<(), String> {
         if addr != 0 {
             let old = self
@@ -56,11 +67,49 @@ impl Heap {
         }
         Ok(())
     }
+    /// 从 `p` 到它所在那一块的结尾有多少字节。不在这个主人名下时是 `None`。
+    fn rest(&self, p: usize) -> Option<usize> {
+        let blocks = self.blocks.lock().unwrap();
+        let (_, block) = blocks.range(..=p).next_back()?;
+        (block.addr + block.layout.size()).checked_sub(p).filter(|n| *n > 0)
+    }
     pub fn string(&self, s: String) -> Result<(u64, u64), String> {
         let p = self.alloc(s.len(), 1)?;
         unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), p as *mut u8, s.len()) };
         Ok((p as u64, s.len() as u64))
     }
+}
+
+/// 一次激活里进入了、还没有离开的临时主人。`Call::temp` 是最里面的那个，编号是 `id`；外面的依次在 `outer` 里。
+/// 循环进入一个，每一轮清空一次，这样循环里的临时值不会攒到激活结束。
+#[derive(Clone)]
+pub(super) struct Temps {
+    id: u64,
+    outer: Vec<(u64, Arc<Heap>)>,
+}
+impl Default for Temps {
+    fn default() -> Self {
+        Self {
+            id: Self::ROOT,
+            outer: vec![],
+        }
+    }
+}
+impl Temps {
+    /// 激活开始时的临时主人。
+    const ROOT: u64 = 2;
+    fn find(&self, id: u64) -> Option<usize> {
+        self.outer.iter().rposition(|o| o.0 == id)
+    }
+    pub(super) fn is_root(&self) -> bool {
+        self.outer.is_empty()
+    }
+}
+
+/// 主人的编号，1 是线的主人，2 是激活开始时的临时主人。
+fn next_owner() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(3);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 pub(super) fn copy_out(dst: usize, bytes: &[u8]) -> Result<(), String> {
@@ -109,7 +158,13 @@ impl Call<'_> {
     pub(super) fn owner(&self, id: u64) -> Result<Arc<Heap>, String> {
         match id {
             1 => Ok(self.vm.heap.clone()),
-            2 => Ok(self.temp.clone()),
+            _ if id == self.temps.id => Ok(self.temp.clone()),
+            _ if self.temps.find(id).is_some() => {
+                Ok(self.temps.outer[self.temps.find(id).unwrap()].1.clone())
+            }
+            _ if self.keeper.as_ref().is_some_and(|k| k.0 == id) => {
+                Ok(self.keeper.as_ref().unwrap().1.clone())
+            }
             _ => self
                 .vm
                 .owners
@@ -119,6 +174,85 @@ impl Call<'_> {
                 .cloned()
                 .ok_or_else(|| "未知的内存主人".into()),
         }
+    }
+    fn new_heap(&self) -> Arc<Heap> {
+        Heap::new(self.vm.heap.live.clone())
+    }
+    /// 离开比 `id` 晚进入的主人，让它成为当前的。
+    fn back_to(&mut self, id: u64) -> Result<(), String> {
+        if id != self.temps.id && self.temps.find(id).is_none() {
+            return Err("主人没有进入过，或者已经离开".into());
+        }
+        while self.temps.id != id {
+            (self.temps.id, self.temp) = self.temps.outer.pop().unwrap();
+        }
+        Ok(())
+    }
+    pub(super) fn owners(&mut self, op: &str, a: &mut abi::Args) -> Result<(), String> {
+        let [x, y, z, ..] = *a;
+        match op {
+            "owner_strand" => a[0] = 1,
+            "owner_call" => a[0] = self.temps.id,
+            "owner_new" => {
+                a[0] = next_owner();
+                let heap = self.new_heap();
+                self.vm.owners.lock().unwrap().insert(a[0], heap);
+            }
+            "owner_free" => {
+                let old = self.vm.owners.lock().unwrap().remove(&x);
+                old.ok_or("主人无效或已经释放")?;
+            }
+            "owner_enter" => {
+                let heap = self.new_heap();
+                let outer = std::mem::replace(&mut self.temp, heap);
+                a[0] = next_owner();
+                let id = std::mem::replace(&mut self.temps.id, a[0]);
+                self.temps.outer.push((id, outer));
+            }
+            "owner_next" => {
+                self.back_to(x)?;
+                if Arc::strong_count(&self.temp) == 1 {
+                    drop(std::mem::take(&mut *self.temp.blocks.lock().unwrap()))
+                } else {
+                    self.temp = self.new_heap()
+                }
+            }
+            "owner_leave" => {
+                self.back_to(x)?;
+                let outer = self.temps.outer.pop();
+                (self.temps.id, self.temp) = outer.ok_or("激活开始时的主人不能离开")?;
+            }
+            "owner_keep" => a[0] = self.keep(x, y as usize, z as usize)? as u64,
+            "owner_undo" => {
+                a[0] = next_owner();
+                self.keeper = Some((a[0], self.new_heap()))
+            }
+            // 先登记新的，再放掉旧的：中间没有空档。
+            "fresh" => self.renew(),
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+    fn renew(&mut self) {
+        let next = self._reader.is_some().then(|| self.vm.heap.enter());
+        self._reader = next
+    }
+    /// `p` 开头的 `n` 字节属于比 `owner` 晚进入的主人时，在 `owner` 名下另存一份。
+    fn keep(&self, owner: u64, p: usize, n: usize) -> Result<usize, String> {
+        if owner == self.temps.id || n == 0 {
+            return Ok(p);
+        }
+        let at = self.temps.find(owner).ok_or("主人没有进入过，或者已经离开")?;
+        let later = self.temps.outer[at + 1..].iter().map(|o| &o.1);
+        let Some(rest) = later.chain([&self.temp]).find_map(|h| h.rest(p)) else {
+            return Ok(p);
+        };
+        if n > rest {
+            return Err("要留下的内容超出了它所在的那一块".into());
+        }
+        let q = self.temps.outer[at].1.alloc(n, 1)?;
+        unsafe { std::ptr::copy_nonoverlapping(p as *const u8, q as *mut u8, n) };
+        Ok(q)
     }
     pub(super) fn native(&self, op: &str, a: &mut abi::Args) -> Result<(), String> {
         let owner = if op.starts_with("std.") {

@@ -94,6 +94,12 @@ const V6_APPEND: &[&str] = &[
     "draft.wait",
     "approve",
     "approve.wait",
+    "owner_enter",
+    "owner_next",
+    "owner_leave",
+    "owner_keep",
+    "owner_undo",
+    "fresh",
 ];
 
 pub fn opcode(name: &str) -> Option<usize> {
