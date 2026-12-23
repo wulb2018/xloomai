@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::membrane::{Declaration, Port};
+use crate::runtime::walks;
 use std::task::Poll;
 
 /// 从镜像复制出的说明，不暴露卸载后可能失效的入口地址。
@@ -44,6 +45,7 @@ pub(crate) struct Metadata {
     pub(super) keep_types: Arc<str>,
     pub(super) functions: HashMap<usize, (u32, usize, usize)>,
     pub(super) needs: Vec<String>,
+    pub(in crate::runtime) many: walks::Ports,
     pub(super) bools: HashMap<String, Vec<usize>>,
     pub(super) fields: HashMap<(usize, usize), (String, bool)>,
     pub(super) acts: HashSet<(String, String)>,
@@ -51,6 +53,16 @@ pub(crate) struct Metadata {
 }
 
 impl Metadata {
+    /// 序号是 `port` 的依赖，写了 `many` 时才有。
+    pub(in crate::runtime) fn many(&self, port: usize) -> Option<&Need> {
+        let key = self.needs.get(port)?;
+        self.many.needs.iter().find(|n| n.key == *key)
+    }
+    /// 能不能列进 `need` 的名单：写了 `many`，接口和主版本相同。
+    pub(in crate::runtime) fn gives_many(&self, need: &Need) -> Option<&Give> {
+        let same = |g: &&Give| g.iface.name == need.iface.name && g.iface.major == need.iface.major;
+        self.many.gives.iter().find(same)
+    }
     pub(in crate::runtime) fn has_keeps(&self) -> bool {
         !self.keeps.is_empty()
     }
@@ -278,7 +290,8 @@ impl Images {
                     migrations.push((key, value, r.entry));
                 }
                 abi::NEED => {
-                    if m.needs.contains(&key) || r.flags > 3 {
+                    let many = r.flags == 4 && version == v6::VERSION;
+                    if m.needs.contains(&key) || (r.flags > 3 && !many) {
                         return Err("v5 依赖重复或标志无效".into());
                     }
                     if r.flags & 2 != 0 {
@@ -295,8 +308,21 @@ impl Images {
                         {
                             return Err("v5 依赖顺序或版本与接口不符".into());
                         }
+                        if many {
+                            m.many.needs.push(n.clone())
+                        }
                     }
                     m.needs.push(key);
+                }
+                v6::MANY if version == v6::VERSION => {
+                    let at = h.gives.iter().position(|g| g.key == key);
+                    let at = at.ok_or("many 写在没有的提供键上")?;
+                    if m.many.order.is_empty() {
+                        m.many.order = vec![false; h.gives.len()]
+                    }
+                    if std::mem::replace(&mut m.many.order[at], true) || !value.is_empty() {
+                        return Err("many 行重复或含多余内容".into());
+                    }
                 }
                 abi::SOURCE => {
                     if !membranes.remove(&key) || value.is_empty() {
@@ -352,10 +378,11 @@ impl Images {
                     m.bools.insert(key, bools);
                 }
                 abi::ACT => {
+                    let many = |n: &&Need| m.many.needs.iter().any(|o| o.key == n.key);
                     let field = h
                         .needs
                         .iter()
-                        .find(|n| n.key == key)
+                        .find(|n| n.key == key && !many(n))
                         .and_then(|n| {
                             n.iface
                                 .fields
@@ -386,7 +413,10 @@ impl Images {
                     if r.entry == 0
                         || r.a < 4
                         || !paths.insert(key.clone())
-                        || path.iter().any(|k| !m.needs.iter().any(|n| n == k))
+                        || path.iter().any(|k| {
+                            !m.needs.iter().any(|n| n == k)
+                                || m.many.needs.iter().any(|n| n.key == *k)
+                        })
                     {
                         return Err("during 路径或入口无效".into());
                     }
@@ -437,6 +467,11 @@ impl Images {
                 _ => return Err("未知的 v5 扩展表项".into()),
             }
         }
+        let given = h.gives.iter().zip(&m.many.order);
+        m.many.gives = given
+            .filter(|(_, many)| **many)
+            .map(|(g, _)| g.clone())
+            .collect();
         if interfaces.next().is_some() || !membranes.is_empty() {
             return Err("v5 依赖表不完整".into());
         }

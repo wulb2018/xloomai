@@ -702,6 +702,7 @@ impl Body<'_, '_> {
             Host::Provide { key, .. } => index(self.unit.give_index(key))?,
             Host::Call { target, .. }
             | Host::Act { target, .. }
+            | Host::ManyCall { target, .. }
             | Host::FieldRead { target, .. }
             | Host::FieldWrite { target, .. }
             | Host::FieldWait { target, .. } => {
@@ -725,6 +726,7 @@ impl Body<'_, '_> {
                     )?;
                 }
             }
+            Host::Many { key } => index(self.unit.need_index(key))?,
             Host::Replace { keys, .. } => {
                 // 键的个数不定，连成一段文本。键是标识符，不会含空格。
                 let keys = keys.join(" ");

@@ -245,6 +245,9 @@ struct Call<'a> {
     stop: Stop,
     waiting: Option<Waiting>,
     holds: usize,
+    /// 正在进行的遍历，外层的在前。调用结束时一起松开。
+    walks: Vec<walks::Walk>,
+    loans: walks::Loans,
     inherited: bool,
     snapshot: Option<usize>,
     group: Option<Arc<Mutex<Effects>>>,
@@ -272,6 +275,8 @@ impl<'a> Call<'a> {
             stop: Stop::default(),
             waiting: None,
             holds: 0,
+            walks: vec![],
+            loans: Default::default(),
             inherited: false,
             snapshot: None,
             group: None,
@@ -330,6 +335,9 @@ impl<'a> Call<'a> {
     fn finish(mut self) -> Result<Effects, String> {
         if self.holds != 0 {
             return Err("调用返回时仍有未结束的 hold".into());
+        }
+        if !self.walks.is_empty() {
+            return Err("调用返回时仍有未结束的遍历".into());
         }
         if !self.journal.trials.is_empty() {
             return Err("调用返回时仍有未结束的 trial".into());
