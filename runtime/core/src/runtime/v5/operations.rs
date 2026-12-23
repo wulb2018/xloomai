@@ -312,37 +312,51 @@ impl Call<'_> {
         retain: bool,
     ) -> Result<u64, String> {
         let changes = pairs(keys, paths)?;
+        let (inner, id) = (self.vm.inner.clone(), self.vm.id);
+        let run = |wakeups| manage::replace(inner, wakeups, id, changes);
+        self.manage(run, out, retain, "替换别的线").await
+    }
+
+    /// 插入、拆出线（xir.md 7.8）。`kinds` 是用空格隔开的 `insert`、`retire`，`texts` 指向同样多的 `String`。
+    pub(super) async fn plug(
+        &mut self,
+        kinds: (u64, u64),
+        texts: usize,
+        out: usize,
+        retain: bool,
+    ) -> Result<u64, String> {
+        let changes = pairs(kinds, texts)?;
+        let (inner, id, callers) = (self.vm.inner.clone(), self.vm.id, self.stop.callers());
+        let run = |wakeups| manage::plug(inner, wakeups, id, callers, changes);
+        self.manage(run, out, retain, "装拆线").await
+    }
+
+    /// 能动别的线时执行 `run`，结果写在 `out`。返回 1 表示被取消。
+    async fn manage<F: Future<Output = Result<(), swap::Refusal>>>(
+        &mut self,
+        run: impl FnOnce(Arc<Wakeups>) -> F,
+        out: usize,
+        retain: bool,
+        what: &str,
+    ) -> Result<u64, String> {
         let refusal = if self.vm.spec.test.is_some() || self.vm.clock.is_virtual() {
             Some(swap::Refusal::Denied)
         } else if retain {
             // 换线要等本线让出执行权，这里又不让，会互相等下去。
-            let msg = "不能在 trial、hold 或撤销里替换别的线";
-            Some(swap::Refusal::Conflict(msg.into()))
+            let msg = format!("不能在 trial、hold 或撤销里{what}");
+            Some(swap::Refusal::Conflict(msg))
         } else if self.stop.routed() {
             // 换线前要等所有请求做完，包括发起它的这一个。
             let msg = "正在处理 HTTP 请求或远程调用，做完以后才能换";
             Some(swap::Refusal::Conflict(msg.into()))
         } else {
             let wakeups = self.vm.st().images.membranes.wakeups().clone();
-            let run = manage::replace(self.vm.inner.clone(), wakeups, self.vm.id, changes);
-            match self.stop.until(run).await {
+            match self.stop.until(run(wakeups)).await {
                 None => return Ok(1),
                 Some(result) => result.err(),
             }
         };
         self.settled(out, refusal)
-    }
-
-    /// 插入、拆出线（xir.md 7.8）。`kinds` 是用空格隔开的 `insert`、`retire`，`texts` 指向同样多的 `String`。
-    /// 真宿主还没有做，和测试宿主一样拒绝。
-    pub(super) fn plug(
-        &mut self,
-        kinds: (u64, u64),
-        texts: usize,
-        out: usize,
-    ) -> Result<u64, String> {
-        pairs(kinds, texts)?;
-        self.settled(out, Some(swap::Refusal::Denied))
     }
 
     /// 换线、装拆插件的结果：代码写在 `out`，原因写在 `out + 8`。
@@ -355,7 +369,8 @@ impl Call<'_> {
 
     /// 这根线插入过、现在还在的线。
     fn inserted(&self) -> Result<u64, String> {
-        self.temp.strings(vec![])
+        let names = self.vm.st().inserted(self.vm.id);
+        self.temp.strings(names)
     }
 
     fn reweave_error(&mut self, why: usize) -> Result<u64, String> {

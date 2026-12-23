@@ -1,9 +1,21 @@
-//! 记下线换成了哪个镜像，宿主重启以后接着用。只记线自己或者主控线换上的，不记宿主命令换的。
+//! 记下线换成了哪个镜像、线插入了哪些线，宿主重启以后接着用。只记线自己或者主控线做的，不记宿主命令做的。
 use super::*;
 use std::io::Write;
 
 const TITLE: &str =
-    "# X 宿主记录的当前版本，每行是线名、启动镜像的摘要、现在镜像的摘要和位置，不要手改";
+    "# X 宿主记录的当前版本，每行是线名、启动镜像的摘要、现在镜像的摘要和位置，不要手改
+# 加号开头的是由别的线插入的，依次是第几批、插入它的线、线名、镜像的摘要和位置，按插入的先后";
+
+/// 由别的线插入的线。
+#[derive(Clone)]
+pub(super) struct Planted {
+    /// 同一次请求插入的，这个数相同。
+    pub(super) block: u64,
+    pub(super) owner: String,
+    pub(super) name: String,
+    pub(super) digest: String,
+    pub(super) path: PathBuf,
+}
 
 struct Entry {
     /// 启动参数给的镜像。它变了说明人换了新的起点，这条记录就不再用。
@@ -21,6 +33,7 @@ struct Saved {
 pub(super) struct Versions {
     file: PathBuf,
     entries: BTreeMap<String, Entry>,
+    plugins: Vec<Planted>,
 }
 
 impl Versions {
@@ -31,17 +44,29 @@ impl Versions {
             Err(e) => return Err(format!("读取版本记录 {} 失败：{e}", file.display())),
         };
         let mut entries = BTreeMap::new();
+        let mut plugins = vec![];
         for (i, line) in text.lines().enumerate() {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let mut parts = line.splitn(4, '\t').map(str::to_owned);
-            let mut next = || {
-                parts
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| format!("版本记录 {} 第 {} 行无效", file.display(), i + 1))
-            };
+            let bad = || format!("版本记录 {} 第 {} 行无效", file.display(), i + 1);
+            let planted = line.strip_prefix("+\t");
+            let count = if planted.is_some() { 5 } else { 4 };
+            let mut parts = planted
+                .unwrap_or(line)
+                .splitn(count, '\t')
+                .map(str::to_owned);
+            let mut next = || parts.next().filter(|s| !s.is_empty()).ok_or_else(bad);
+            if planted.is_some() {
+                plugins.push(Planted {
+                    block: next()?.parse().map_err(|_| bad())?,
+                    owner: next()?,
+                    name: next()?,
+                    digest: next()?,
+                    path: next()?.into(),
+                });
+                continue;
+            }
             let name = next()?;
             let entry = Entry {
                 start: next()?,
@@ -53,6 +78,7 @@ impl Versions {
         Ok(Self {
             file: file.into(),
             entries,
+            plugins,
         })
     }
 
@@ -65,13 +91,23 @@ impl Versions {
 
     /// 先写到旁边再改名，中途断电也不会留下半份。
     fn save(&self) -> Result<(), String> {
-        let mut text = format!("{TITLE}\n");
-        for (name, e) in &self.entries {
-            let path = e.path.to_str().ok_or("镜像路径不是 Unicode")?;
+        fn plain(path: &Path) -> Result<&str, String> {
+            let path = path.to_str().ok_or("镜像路径不是 Unicode")?;
             if path.contains(['\n', '\r']) {
                 return Err("镜像路径里有换行".into());
             }
-            text += &format!("{name}\t{}\t{}\t{path}\n", e.start, e.digest);
+            Ok(path)
+        }
+        let mut text = format!("{TITLE}\n");
+        for (name, e) in &self.entries {
+            text += &format!("{name}\t{}\t{}\t{}\n", e.start, e.digest, plain(&e.path)?);
+        }
+        for p in &self.plugins {
+            let path = plain(&p.path)?;
+            text += &format!(
+                "+\t{}\t{}\t{}\t{}\t{path}\n",
+                p.block, p.owner, p.name, p.digest
+            );
         }
         let [file, next] = self.files();
         let write = || -> std::io::Result<()> {
@@ -91,8 +127,20 @@ impl Inner {
         let Some(versions) = &mut self.versions else {
             return;
         };
-        for f in members.iter().filter_map(|id| self.strands.get(id)) {
-            let Some((start, m)) = f.lineage.start.as_ref().zip(f.plan.native.as_ref()) else {
+        for (id, f) in members
+            .iter()
+            .filter_map(|id| self.strands.get_key_value(id))
+        {
+            let Some(m) = &f.plan.native else { continue };
+            if self.manage.plugins.holds(f.lineage.root(*id)) {
+                let mut plugins = versions.plugins.iter_mut();
+                if let Some(p) = plugins.find(|p| p.name == f.name) {
+                    p.digest = m.info.digest.clone();
+                    p.path = m.info.path.clone();
+                }
+                continue;
+            }
+            let Some(start) = &f.lineage.start else {
                 continue;
             };
             if *start == m.info.digest {
@@ -115,6 +163,55 @@ impl Inner {
         }
     }
 
+    /// 一次请求做成了，新插入的线从此归发起请求的线，`members` 是换上的和插入的。
+    /// 拆出的不用管，线不在了记录自己会清掉。
+    pub(super) fn planted(&mut self, order: &manage::Order, members: &[StrandId]) {
+        let Some(plug) = order.plug() else { return };
+        let upgrade = order.upgrade();
+        let fresh = &members[upgrade.members.len()..];
+        for (id, line) in fresh.iter().zip(&upgrade.inserted) {
+            let name = line.name.clone();
+            self.manage.plugins.add(plug.owner, *id, name);
+        }
+        let Some(versions) = &mut self.versions else {
+            return;
+        };
+        let gone = upgrade.removed.iter().map(|r| &r.name);
+        // 以前没有装回来的同名的线，也由新的代替。
+        let gone: Vec<_> = gone
+            .chain(upgrade.inserted.iter().map(|i| &i.name))
+            .collect();
+        versions.plugins.retain(|p| !gone.contains(&&p.name));
+        let block = versions.plugins.iter().map(|p| p.block).max();
+        let block = block.unwrap_or_default() + 1;
+        for f in fresh.iter().filter_map(|id| self.strands.get(id)) {
+            let Some(m) = &f.plan.native else { continue };
+            versions.plugins.push(Planted {
+                block,
+                owner: upgrade.name.clone(),
+                name: f.name.clone(),
+                digest: m.info.digest.clone(),
+                path: m.info.path.clone(),
+            });
+        }
+    }
+
+    /// 上次插入、要装回来的线。
+    pub(super) fn saved_plugins(&self) -> Vec<Planted> {
+        let versions = self.versions.as_ref();
+        versions.map(|v| v.plugins.clone()).unwrap_or_default()
+    }
+
+    pub(super) fn reinserted(&mut self, p: &Planted, id: Option<StrandId>, error: Option<String>) {
+        self.events.push(Event::Reinserted {
+            id,
+            owner: p.owner.clone(),
+            name: p.name.clone(),
+            image: p.path.display().to_string(),
+            error,
+        });
+    }
+
     /// 上次换上的镜像在哪里。只接受仍在放行目录里的。
     fn remembered(&self, base: &Prepared) -> Option<(PathBuf, Result<Saved, String>)> {
         let entry = self.versions.as_ref()?.entries.get(&base.header.name)?;
@@ -125,15 +222,22 @@ impl Inner {
         if entry.start != base.plan.digest() {
             return Err("启动用的镜像已经换过，以它为准".into());
         }
-        let allowed =
-            |p: &Path| self.reweave_from.iter().any(|r| p.starts_with(r)) || self.manage.permits(p);
-        match entry.path.canonicalize() {
-            Err(_) => Err("找不到镜像".into()),
-            Ok(p) if !allowed(&p) => Err("镜像不在放行的目录里".into()),
-            Ok(path) => Ok(Saved {
-                path,
-                digest: entry.digest.clone(),
-            }),
+        Ok(Saved {
+            path: self.usable_image(&entry.path, None)?,
+            digest: entry.digest.clone(),
+        })
+    }
+
+    /// 记录里的镜像还能不能用。`owner` 是插入它的线。
+    pub(super) fn usable_image(&self, path: &Path, owner: Option<&str>) -> Result<PathBuf, String> {
+        let path = path.canonicalize().map_err(|_| "找不到镜像")?;
+        let mut roots = self.reweave_from.iter();
+        let allowed = roots.any(|r| path.starts_with(r))
+            || self.manage.permits(&path)
+            || owner.is_some_and(|o| self.manage.plugins.permits(o, &path));
+        match allowed {
+            true => Ok(path),
+            false => Err("镜像不在放行的目录里".into()),
         }
     }
 }

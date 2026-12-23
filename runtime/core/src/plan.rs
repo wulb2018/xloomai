@@ -103,6 +103,12 @@ impl Plan {
         self.native.as_ref().map_or("", |m| &m.info.digest)
     }
 
+    /// 线里的调用能停下来等，由宿主做的事都要这样。
+    pub(crate) fn waits(&self) -> bool {
+        let native = self.native.as_ref();
+        native.is_some_and(|m| m.info.abi_version == x_abi::v6::VERSION)
+    }
+
     pub(crate) fn membrane(&self, key: &str) -> Option<&crate::runtime::membrane::Port> {
         self.membranes.iter().find(|m| m.key == key)
     }

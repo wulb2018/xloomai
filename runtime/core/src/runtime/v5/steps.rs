@@ -19,6 +19,8 @@ struct Signal {
     routed: bool,
     /// 这段代码所在的激活。
     queue: Mutex<Weak<CallQueue>>,
+    /// 执行这段代码的线。
+    strand: Option<StrandId>,
 }
 #[derive(Clone, Default)]
 pub(super) struct Stop(Arc<Signal>);
@@ -47,9 +49,23 @@ impl Stop {
     pub(super) fn routed(&self) -> bool {
         self.0.routed || self.0.parent.as_ref().is_some_and(Stop::routed)
     }
-    pub(super) fn child(&self) -> Self {
+    /// 从哪些线里一路调用过来，包括现在这一根。
+    pub(super) fn callers(&self) -> Vec<StrandId> {
+        let mut found: Vec<_> = self.0.strand.into_iter().collect();
+        found.extend(self.0.parent.iter().flat_map(Stop::callers));
+        found
+    }
+    /// 线自己的织入体和条件块。
+    fn of(strand: StrandId) -> Self {
+        Self(Arc::new(Signal {
+            strand: Some(strand),
+            ..Default::default()
+        }))
+    }
+    pub(super) fn child(&self, strand: Option<StrandId>) -> Self {
         let s = Self(Arc::new(Signal {
             parent: Some(self.clone()),
+            strand,
             ..Default::default()
         }));
         let mut children = self.0.children.lock().unwrap();
@@ -328,7 +344,10 @@ impl Call<'_> {
                                 let run = self.replace((x, y), z as usize, w as usize, retain);
                                 chain.wait(retain, run).await?
                             }
-                            "plug.wait" => self.plug((x, y), z as usize, w as usize)?,
+                            "plug.wait" => {
+                                let run = self.plug((x, y), z as usize, w as usize, retain);
+                                chain.wait(retain, run).await?
+                            }
                             "call.wait" | "act.wait" => {
                                 let result = chain
                                     .wait(
@@ -469,7 +488,7 @@ impl Call<'_> {
         if n == 0 {
             return Ok(u64::MAX);
         }
-        let cancel = self.stop.child();
+        let cancel = self.stop.child(None);
         let ledger = Arc::new(Mutex::new(Effects::default()));
         let error = Arc::new(Mutex::new(None));
         let next = Arc::new(AtomicUsize::new(0));
@@ -508,7 +527,7 @@ impl Call<'_> {
                     sub.snapshot = snapshot;
                     sub.limits = limits.clone();
                     sub.lines = lines.clone();
-                    sub.stop = stop.child();
+                    sub.stop = stop.child(None);
                     let result = sub
                         .drive(pc, Args::Branch(env, i as u64), &mut Chain::default())
                         .await;
@@ -560,7 +579,7 @@ pub(crate) struct ScopeJob {
 }
 impl ScopeJob {
     pub(super) fn new(vm: Vm, pc: usize, frame: usize, during_heap: Option<Arc<Heap>>) -> Self {
-        let stop = Stop::default();
+        let stop = Stop::of(vm.id);
         let child = stop.clone();
         let clock = vm.clock.clone();
         let patience = vm.st().patience(vm.id);

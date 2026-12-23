@@ -48,7 +48,7 @@ pub use desk::{CommitError, Desk, Permit, Preview};
 pub use loader::LoaderKind;
 pub use plan::{Context, Plan, Provider};
 pub use project::Project;
-pub use runtime::manage::{Approval, Replacement, Upgrade};
+pub use runtime::manage::{Approval, Insertion, Removal, Replacement, Upgrade};
 pub use runtime::v5::{Allow, ImageInfo, Listening, Place, StoredDraft, ToolOutput};
 pub use runtime::{Catalog, Change, Event, Health, Runtime, State, StrandId};
 pub use tools::{CallError, ToolRef};

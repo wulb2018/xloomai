@@ -323,6 +323,34 @@ xhost --allow-manage app.Main.worker=新镜像目录 旧/app.Worker.xs 旧/app.M
 - **主控线中途停下。** 还没开始换就作废，已经开始就做完或者退回。
 - **记录。** 每次请求有一条 `Replaced` 事件：谁发起、换了哪几根、新旧镜像的 SHA-256、多要的权限、结果。没有放行和找不到镜像的请求没有动过任何东西，不记。
 
+## K2 装插件：线自己插入、拆出别的线
+
+应用里写 `reweave { insert 路径 }`、`reweave { retire 全名 }`，插入和拆出的规则见 [types.md](../spec/types.md) 8.8，宿主操作见 [xir.md](../spec/xir.md) 7.8。例子是 [plugins.x](../spec/examples/plugins.x)：
+
+```powershell
+xhost --allow-insert plugins.App=插件目录 plugins.App.xs --call-json '1.install={"path":"plugins.Hello.xs"}' --call-json '1.items={}'
+```
+
+- **放行。** `xhost --allow-insert 线全名=目录`，可以写多个，嵌入式宿主用 `Runtime::allow_insert`。默认一条也没有。放行以后这根线能插入目录里的任何镜像，拆掉它自己插入的。路径规则同换掉自己。
+- **运行中放行、收回。** 控制命令 `allow`、`disallow` 加 `insert`，嵌入式宿主用 `Runtime::allow_insert`、`Runtime::disallow_insert`。收回只管以后：已经插入的照常运行，那根线还可以拆掉它们。插件自己也要装插件时，要按插件的全名另外放行。
+- **要权限的要人同意。** 新的线要联网、用 key、监听、用文件夹、程序、项目、共享内存时，和换线一样交给 `Runtime::approve_with` 的回调，`Upgrade::inserted` 里有它要的权限。普通的依赖不问，那是别的线给它的。换插件的版本时只问多出来的。同意也不会超过宿主放行的范围。
+- **文件夹、程序、项目要另外放行。** 没有放行时返回 `conflict`，原因里写明放行给谁。线还没有插入，所以要“提前放行”：命令行直接写 `--allow-read 插件全名.键=文件夹`，控制命令加 `"early":true`。写了 `--allow-insert` 时，不再提醒“没有线 …”，因为它可能以后才插入。
+- **一次一个。** 上一个请求没做完时是 `busy`，等人同意也算没做完。这时别的工具照常。
+- **等人同意、等 HTTP 请求做完的时候情况变了**，动手以前按当时的样子重新检查。只插入新线时没有线要停下，不等 HTTP 请求。
+- **坏掉的插件**（断线、一直没有激活）照样可以拆，可以换成新版本。新版本没起来就退回坏的那个，不再多说一句“没能重新激活”。
+- **归属**按插入它的线第一次织入时的编号记，那根线换多少次版本都不变，由宿主命令换掉也一样。宿主拆出那根线时，它装的一起拆。`Runtime::inserted` 列出全部由别的线插入的线。
+- **记录。** 每次真正比较过镜像的请求有一条 `Replaced` 事件，除了换掉的 `members`，还有 `inserted`、`removed`。
+
+### 关掉再开
+
+写了 `--versions 文件` 时，插入了哪些线也记在里面，加号开头，一行一根。嵌入式宿主在启动要织入的线都织入以后，调用一次 `Runtime::weave_inserted`，`xhost` 会自己调用。
+
+- 按插入的先后装回来，同一次请求插入的一起装。装回来的线和启动参数给的线一样：缺依赖时等着，起不来时停在故障里，都还归插入它的线，由它来拆。
+- 镜像不见了、被改过、目录不再放行、插入它的线这次没有启动、已经有同名的线：不装，事件是 `Reinserted`，`error` 写明原因。记录还在，下次再试。以后又插入了同名的线，就由新的代替。
+- 只在自己拆掉时才从记录里去掉。宿主拆出插入它的线时不去掉，下次启动那根线还在，它的插件也要在。
+- 插件换了版本（应用给它换的、它自己换的），记录跟着变；宿主命令换的不记。
+- 镜像要一直留在原来的位置。
+
 ## I2 重启后接着用上次的版本
 
 线把自己换掉，或者主控线把它换掉以后，宿主重启时应当用新版本。
@@ -364,6 +392,7 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 | `{"id":5,"op":"allow","strand":…,"key":…,"folder":"文件夹","write":true}` | `null`。把文件夹放行给这个依赖，没写 `write` 就只能读，见“T5 放行文件夹” |
 | `{"id":5,"op":"allow","strand":…,"key":…,"program":"程序"}` | `null`。放行一个程序，见“T5 放行程序”。两种都可以加 `"early":true`，见“提前放行” |
 | `{"id":6,"op":"disallow","strand":…,"key":…}` | `null`。收回，没有放行过也算做成 |
+| `{"id":5,"op":"allow","strand":…,"insert":"目录"}`、`"disallow"` | `null`。这根线能不能插入这个目录里的镜像，见“K2 装插件”。`allow` 时没有这根线是错误，除非加上 `"early":true` |
 | `{"id":5,"op":"answer","request":1,"allow":true}` | `null`。答复下面的 `approval` |
 | `{"id":6,"op":"stop"}` | `null`。拆出全部的线以后才回答，随后退出。关闭标准输入也一样 |
 | `{"id":7,"op":"save"}` | `null`。把 `keep` 存好才回答，要写 `--state`，见下一节。加上 `"to":"目录"` 时另外写一份到那个空目录里 |
@@ -374,9 +403,10 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 | `{"event":"active","strand":…}` | 激活了，或者从故障里恢复 |
 | `{"event":"fault","strand":…,"reason":…}` | 断线、没能激活、缺依赖、不能用 key、监听不了、常驻工具出错。`strand` 是 `null` 时表示启动失败，随后退出。断线并且知道位置时另有 `"at":{"file":…,"line":…}` |
 | `{"event":"listening","strand":…,"address":"127.0.0.1:8080","declared":…}` | 开始监听，要写 `--serve`。`declared` 是 `x.pack` 里的地址。监听全部网卡时 `address` 给本机能打开的地址 |
-| `{"event":"approval","request":1,"by":…,"strands":[{"strand":…,"adds":[…]}]}` | 主控线要换上权限更多的版本，等 `answer`。`by` 是主控线，`adds` 是多要的权限 |
+| `{"event":"approval","request":1,"by":…,"strands":[{"strand":…,"adds":[…]}]}` | 主控线要换上权限更多的版本，或者要插入一根要权限的线，等 `answer`。`by` 是主控线，`adds` 是多要的权限，新插入的那一项另有 `"insert":true` |
 | `{"event":"returned","strand":…,"tool":…,"value":…}` | 常驻工具自己返回了，不再启动 |
 
+- 由别的线插入的线也在 `tools` 里，也能 `call`，也有 `active`、`fault`，拆出以后就没有了。
 - **谁先做完谁先回答**，慢的调用不挡别的命令。要按顺序就等前一个的回答再发。
 - 线正在激活或者换版本时，`call` 等它，最多等 `--wait-ms`；确定起不来就马上报错。
 - `replace` 等新版本激活才回答，30 秒没有激活就退回旧版本。换之前先等旧版本手里的调用取消、HTTP 请求做完。

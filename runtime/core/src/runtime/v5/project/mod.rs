@@ -59,8 +59,12 @@ impl Projects {
     }
     /// 宿主是否向这根线提供这个依赖。
     pub(in crate::runtime) fn serves(&self, strand: &str, need: &Need) -> bool {
-        need.iface.name == IFACE && need.iface.major == 1 && self.find(strand, &need.key).is_some()
+        provides(&need.iface) && self.find(strand, &need.key).is_some()
     }
+}
+
+pub(in crate::runtime) fn provides(iface: &IfaceInfo) -> bool {
+    iface.name == IFACE && iface.major == 1
 }
 
 impl Runtime {

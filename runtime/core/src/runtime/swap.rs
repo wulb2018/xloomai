@@ -56,6 +56,13 @@ pub(super) struct Lineage {
     pub(super) lease: Arc<()>,
 }
 
+impl Lineage {
+    /// 现在编号是 `now` 的线第一次织入时的编号。换多少次版本都不变。
+    pub(super) fn root(&self, now: StrandId) -> StrandId {
+        self.former.first().copied().unwrap_or(now)
+    }
+}
+
 /// 记在调用账本里的请求。没有提交就被丢弃，表示请求作废。
 pub(super) struct Ticket(Option<Slot>);
 
@@ -121,7 +128,7 @@ impl Refusal {
             Self::Denied => "宿主没有放行".into(),
             Self::Missing => "找不到镜像".into(),
             Self::Busy => "已经有一个请求在处理".into(),
-            Self::Rejected => "新版本要的权限变多，没有得到同意".into(),
+            Self::Rejected => "要的权限没有得到同意".into(),
             Self::Image(msg) | Self::Conflict(msg) | Self::Failed(msg) => msg.clone(),
         }
     }
@@ -200,7 +207,7 @@ pub(super) fn request(
 impl Inner {
     /// 这个编号的线是否正在换，暂时不在表里。
     pub(super) fn in_transit(&self, id: StrandId) -> bool {
-        self.replacing.contains(&id)
+        self.replacing.iter().any(|m| m.ids.contains(&id))
             || self.txns.iter().any(|t| {
                 t.members.contains(&id)
                     || t.fallbacks
@@ -243,17 +250,26 @@ impl Inner {
 
     /// 新版本没能激活的原因，交给退回的旧版本读。
     pub(super) fn why_inactive(&self, id: StrandId) -> String {
+        let what = self.version(id);
         let Some(f) = self.strands.get(&id) else {
-            return "新版本在激活完成前被拆出".into();
+            return format!("{what}在激活完成前被拆出");
         };
         if let Some(cause) = f.faulted.as_ref().or(f.cause.as_ref()) {
             return cause.clone();
         }
         let missing = self.missing(id);
         if missing.is_empty() {
-            "新版本未能激活".into()
+            format!("{what}未能激活")
         } else {
-            format!("新版本缺少依赖 {}", missing.join("、"))
+            format!("{what}缺少依赖 {}", missing.join("、"))
+        }
+    }
+
+    /// 说明原因时怎么称呼它：换上的是新版本，插入的是线。
+    pub(super) fn version(&self, id: StrandId) -> &'static str {
+        match self.strands.get(&id) {
+            Some(f) if f.lineage.former.is_empty() => "线",
+            _ => "新版本",
         }
     }
 }

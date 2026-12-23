@@ -89,17 +89,18 @@ impl Console {
     fn stopping(&self) -> bool {
         self.stopping.load(SeqCst)
     }
-    /// 替换别的线的请求要更多权限，等 `answer`。
+    /// 替换、插入别的线的请求要更多权限，等 `answer`。
     pub fn ask(&self, approval: Approval) {
         let upgrade = approval.upgrade();
-        let list = |f: fn(&x_runtime::Replacement) -> Value| -> Vec<Value> {
-            upgrade.members.iter().map(f).collect()
-        };
+        let members = upgrade.members.iter();
+        let members = members.map(|m| json!({"strand": m.name, "adds": m.added}));
+        let inserted = upgrade.inserted.iter();
+        let inserted = inserted.map(|i| json!({"strand": i.name, "adds": i.added, "insert": true}));
         let event = json!({
             "event": "approval",
             "request": upgrade.request,
             "by": upgrade.name,
-            "strands": list(|m| json!({"strand": m.name, "adds": m.added})),
+            "strands": members.chain(inserted).collect::<Vec<_>>(),
         });
         self.approvals
             .lock()
@@ -275,13 +276,31 @@ impl<'r> Host<'r> {
                 self.replace(&images)?;
                 Ok(ok(&Value::Null))
             }
+            "allow" if req.fields.contains_key("insert") => {
+                let strand: String = req.take("strand", "线的全名")?;
+                let dir: PathBuf = req.take("insert", "放镜像的目录")?;
+                let early = req.flag("early")?;
+                req.done()?;
+                if !early && self.id(&strand).is_none() {
+                    return Err(format!("没有线 {strand}").into());
+                }
+                self.rt.allow_insert(&strand, &dir)?;
+                Ok(ok(&Value::Null))
+            }
+            "disallow" if req.fields.contains_key("insert") => {
+                let strand: String = req.take("strand", "线的全名")?;
+                let dir: PathBuf = req.take("insert", "放镜像的目录")?;
+                req.done()?;
+                self.rt.disallow_insert(&strand, Some(&dir));
+                Ok(ok(&Value::Null))
+            }
             "allow" => {
                 let (strand, key) = self.dependency(req)?;
                 let allow = if req.fields.contains_key("program") {
                     Allow::Program(req.take("program", "程序的路径")?)
                 } else {
                     if !req.fields.contains_key("folder") {
-                        return Err("allow 要有 folder 或者 program".into());
+                        return Err("allow 要有 folder、program 或者 insert".into());
                     }
                     Allow::Folder {
                         dir: req.take("folder", "文件夹的路径")?,
@@ -319,7 +338,13 @@ impl<'r> Host<'r> {
         }
     }
     fn id(&self, strand: &str) -> Option<StrandId> {
-        self.names.lock().unwrap().get(strand).copied()
+        self.strands().get(strand).copied()
+    }
+    /// 现在的各根线，包括由别的线插入的。
+    fn strands(&self) -> BTreeMap<String, StrandId> {
+        let mut all = self.names.lock().unwrap().clone();
+        all.extend(self.rt.inserted());
+        all
     }
     /// 等线能用，返回现在的编号。它正在激活或者换版本时等一会儿，确定起不来就马上说明原因。
     fn ready(&self, strand: &str) -> Result<StrandId, String> {
@@ -368,8 +393,8 @@ impl<'r> Host<'r> {
         })
     }
     fn tools(&self) -> Value {
-        let names = self.names.lock().unwrap().clone();
-        let docs: Vec<Value> = names
+        let docs: Vec<Value> = self
+            .strands()
             .into_keys()
             .filter_map(|name| {
                 let id = self.ready(&name).ok()?;
@@ -393,12 +418,16 @@ impl<'r> Host<'r> {
             return Err("正在停止".into());
         }
         let ids = self.rt.update(images)?;
+        // 由别的线插入的，拆出时名字也要跟着去掉，不记在这里。
+        let plugins: BTreeMap<_, _> = self.rt.inserted().into_iter().collect();
         let mut names = self.names.lock().unwrap();
         for id in ids {
             // 刚换好就又换了一次时，按现在的编号找名字。
             let now = self.rt.current(id).unwrap_or(id);
             if let Some(name) = self.rt.strand_name(now) {
-                names.insert(name, id);
+                if !plugins.contains_key(&name) {
+                    names.insert(name, id);
+                }
             }
         }
         self.replaced.fetch_add(1, SeqCst);
@@ -413,15 +442,16 @@ impl<'r> Host<'r> {
 
     /// 每根线都有结果了。
     fn settled(&self) -> bool {
-        let names = self.names.lock().unwrap();
-        !names
+        !self
+            .strands()
             .values()
             .any(|id| self.rt.health(*id) == Some(Health::Busy))
     }
     /// 线从好变坏、从坏变好时各报告一次。
     fn report_health(&self, known: &mut BTreeMap<String, Health>) {
-        let names = self.names.lock().unwrap().clone();
-        for (name, id) in names {
+        let strands = self.strands();
+        known.retain(|name, _| strands.contains_key(name));
+        for (name, id) in strands {
             let now = match self.rt.health(id) {
                 None | Some(Health::Busy) => continue,
                 Some(now) => now,
@@ -456,6 +486,15 @@ impl<'r> Host<'r> {
                 Event::Unsaved { name, reason } => self
                     .console
                     .fault(Some(name), &format!("数据没能存盘：{reason}")),
+                Event::Reinserted {
+                    name,
+                    owner,
+                    error: Some(e),
+                    ..
+                } => self.console.fault(
+                    Some(name),
+                    &format!("上次由 {owner} 插入，这次没有装回来：{e}"),
+                ),
                 _ => {}
             }
             log(&event);
@@ -496,13 +535,29 @@ fn log(event: &Event) {
         } => format!("{name} 不能用 key {key}：{reason}"),
         Event::Unsaved { name, reason } => format!("{name} 的数据没能存盘：{reason}"),
         Event::Replaced { upgrade, error } => {
-            let names: Vec<_> = upgrade.members.iter().map(|m| m.name.as_str()).collect();
-            let names = names.join("、");
+            let done = if error.is_none() { "了" } else { "" };
+            let list = |names: Vec<&str>| (!names.is_empty()).then(|| names.join("、"));
+            let members = list(upgrade.members.iter().map(|m| m.name.as_str()).collect());
+            let inserted = list(upgrade.inserted.iter().map(|i| i.name.as_str()).collect());
+            let removed = list(upgrade.removed.iter().map(|r| r.name.as_str()).collect());
+            let what = [
+                members.map(|m| format!("把 {m} 换成{done}新版本")),
+                inserted.map(|i| format!("插入{done} {i}")),
+                removed.map(|r| format!("拆出{done} {r}")),
+            ];
+            let what: Vec<_> = what.into_iter().flatten().collect();
+            let what = what.join("，");
             match error {
-                None => format!("{} 把 {names} 换成了新版本", upgrade.name),
-                Some(e) => format!("{} 没能把 {names} 换成新版本：{e}", upgrade.name),
+                None => format!("{} {what}", upgrade.name),
+                Some(e) => format!("{} 没能{what}：{e}", upgrade.name),
             }
         }
+        Event::Reinserted {
+            name, owner, error, ..
+        } => match error {
+            None => format!("{name} 上次由 {owner} 插入，照样装了回来"),
+            Some(e) => format!("{name} 上次由 {owner} 插入，这次没有装回来：{e}"),
+        },
         Event::Rewoven { name, error, .. } => match error {
             None => format!("{name} 换成了新版本"),
             Some(e) => format!("{name} 没能换成新版本：{e}"),
@@ -676,6 +731,7 @@ fn start(host: &Host, options: &Options, residents: &mut Vec<Resident>) -> Resul
         }
         ids.push(id);
     }
+    rt.weave_inserted();
     let listens = |addr: &String| {
         ids.iter()
             .filter_map(|id| rt.image_info(rt.current(*id)?))
