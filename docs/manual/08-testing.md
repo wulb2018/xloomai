@@ -171,6 +171,61 @@ test "有说明，没有说明" {
 
 **像大模型那样调用。** `testing.call_json` 用 JSON 传参数，会先检查范围。用它测“不合规定的参数会被拒绝”。
 
+## 先看草稿的工具
+
+返回 `Preview` 的工具（[第 6 篇](06-effects.md)）在测试里也分两步。调用它只得到草稿，什么都还没有改；`d.value` 是草稿的内容，`d.approve()` 等于用户点了“同意”：
+
+```pack todo/x.pack
+pack todo @0.1.0
+```
+
+```x todo/todo.x
+/// 待办。
+strand Todo @1 {
+    keep items: List[String] = []
+
+    /// 记一条。
+    /// what: 要做的事
+    tool add(what: String) {
+        items.push(copy(what))
+    }
+
+    /// 还没做的事。
+    tool left() -> List[String] {
+        return items
+    }
+
+    /// 删掉带这个词的事。先列出要删哪几条。
+    /// word: 要找的词
+    tool clear(word: String) -> Preview[List[String]] {
+        draft {
+            return items.filter(|i| i.contains(word))
+        }
+        apply(hit) {
+            set items = copy(items.filter(|i| not hit.contains(i)))
+        }
+    }
+}
+```
+
+```x todo/todo_test.x
+test "同意以后才删" {
+    const todo = weave Todo
+    todo.add("买菜")
+    todo.add("跑步")
+    todo.add("买书")
+
+    const d = todo.clear("买")
+    expect d.value == ["买菜", "买书"]
+    expect todo.left().len() == 3
+
+    d.approve()?
+    expect todo.left() == ["跑步"]
+}
+```
+
+提交也可能失败，例如 `apply` 里写文件写不进去，所以 `approve()` 后面写 `?`：失败时这个测试不通过，并说出原因。
+
 ## 时间
 
 测试里的时钟是假的。所有代码都在等待时，时钟直接跳到下一个该醒的时刻，所以 `wait 24h` 也是立刻完成。

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use x_syntax::ast::*;
 use x_syntax::{Diag, Fix};
 
+use crate::habits;
 use crate::load::{FileId, ModId, World};
 use crate::prelude;
 
@@ -309,6 +310,7 @@ enum Ref {
 
 struct Cx<'w> {
     w: &'w World,
+    src: &'w str,
     tables: &'w [Option<ModTable>],
     m: ModId,
     test: bool,
@@ -362,6 +364,7 @@ pub fn resolve_file(w: &World, tables: &[Option<ModTable>], f: FileId) -> Vec<Di
     let Some(ast) = &file.ast else { return Vec::new() };
     let mut cx = Cx {
         w,
+        src: &file.src,
         tables,
         m: file.module,
         test: file.test,
@@ -527,6 +530,11 @@ impl<'w> Cx<'w> {
                         "else 的绑定" => "不需要错误的值，就把 `|...|` 去掉",
                         _ => "删掉它；只想执行右边的表达式，就直接把表达式写成一行",
                     };
+                    // `"{n}"` 忘了反斜杠：字符串里写着这个名字，却没有用到它。
+                    let hint = match self.src.contains(&format!("{{{}}}", l.name)) {
+                        true => format!("字符串里插入值要写反斜杠：`\\{{{}}}`；确实不用它就删掉", l.name),
+                        false => hint.to_string(),
+                    };
                     self.report(diag("X0174", l.pos, format!("{what} `{}` 声明了却没有用到", l.name)).hint(hint));
                 }
             }
@@ -630,10 +638,25 @@ impl<'w> Cx<'w> {
         None
     }
 
+    /// 本模块哪个选择有叫 `name` 的分支：`red` 要写成 `Color.red`。
+    fn variant_of(&self, name: &str) -> Option<habits::Habit> {
+        let t = self.table(self.m)?;
+        let mut found = t.defs.iter().filter(|(_, d)| match item_of(self.w, d) {
+            ItemKind::Choice(c) => c.variants.iter().any(|v| v.name.name == name),
+            _ => false,
+        });
+        let (choice, _) = found.next()?;
+        let to = format!("{choice}.{name}");
+        let hint = format!("选择的分支要写上类型：`{to}`；只有 `match` 里可以直接写 `{name}`");
+        // 几个选择都有这个分支时，不知道是哪一个。
+        Some(habits::Habit { hint, replace: found.next().is_none().then_some(to) })
+    }
+
     fn undefined(&mut self, name: &str, pos: Pos, what: &str) {
         if self.failed_uses.contains(name) {
             return;
         }
+        // 程序自己的名字先猜；都不像时，再看是不是别的语言的名字，最后才猜预置的。
         let mut cands: Vec<String> = Vec::new();
         for s in &self.scopes {
             cands.extend(s.iter().map(|l| l.name.clone()));
@@ -645,11 +668,29 @@ impl<'w> Cx<'w> {
             cands.extend(t.defs.iter().filter(|(_, d)| !d.test_only || self.test).map(|(n, _)| n.clone()));
         }
         cands.extend(self.uses.keys().cloned());
-        cands.extend(prelude::VALUES.iter().chain(prelude::TYPES).map(|s| s.to_string()));
         cands.extend(self.generics.iter().cloned());
+        let own = suggest(name, &cands);
+        // 想写的多半是它：别再说它没有用到、可以删掉。
+        if let Some(l) = own.as_ref().and_then(|o| self.scopes.iter_mut().rev().flat_map(|s| s.iter_mut().rev()).find(|l| l.name == *o)) {
+            l.reads += 1;
+        }
+        let habit = match what {
+            "类型" => x_syntax::habits::type_name(name).map(|(hint, to)| habits::Habit { hint, replace: to.map(str::to_string) }),
+            "名字" => self.variant_of(name).or_else(|| habits::name(name)),
+            _ => None,
+        };
+        cands.extend(prelude::VALUES.iter().chain(prelude::TYPES).map(|s| s.to_string()));
+        let fix = |to: String| Fix { line: pos.line, col: pos.col, len: name.chars().count() as u32, replace: to };
         let mut d = diag("X0170", pos, format!("没有叫 `{name}` 的{what}"));
-        if let Some(h) = suggest(name, &cands) {
-            d = d.hint(format!("是不是想写 `{h}`？")).fix(Fix { line: pos.line, col: pos.col, len: name.chars().count() as u32, replace: h });
+        if let Some(b) = habit {
+            // 两种都说得通时都写上，不给改法。
+            d = match (own, b.replace) {
+                (Some(o), _) => d.hint(format!("是不是想写 `{o}`？也可能是：{}", b.hint)),
+                (None, Some(to)) => d.hint(b.hint).fix(fix(to)),
+                (None, None) => d.hint(b.hint),
+            };
+        } else if let Some(h) = suggest(name, &cands) {
+            d = d.hint(format!("是不是想写 `{h}`？")).fix(fix(h));
         } else if prelude::STD_MODULES.contains(&name) {
             d = d.hint(format!("要先在文件开头写 `use std.{name}`"));
         } else if let Some(m) = self.module_named(name) {
@@ -727,6 +768,10 @@ impl<'w> Cx<'w> {
                         len: id.name.chars().count() as u32,
                         replace: h,
                     });
+                }
+                if let Some(b) = habits::in_module(modname, &id.name) {
+                    let len = id.name.chars().count() as u32;
+                    d = Diag { hint: Some(b.hint), fix: b.replace.map(|replace| Fix { line: id.pos.line, col: id.pos.col, len, replace }), ..d };
                 }
                 self.report(d);
                 None
@@ -1519,10 +1564,21 @@ impl<'w> Cx<'w> {
         match self.path_ref(e) {
             Ref::Value | Ref::Error => {}
             Ref::Type(TypeTarget::Def(_, d)) if callee && d.kind == DefKind::Distinct => {}
-            Ref::Type(_) => {
+            Ref::Type(t) => {
+                let name = match &e.kind {
+                    ExprKind::Name(n) => n.as_str(),
+                    _ => "",
+                };
+                let hint = match t {
+                    TypeTarget::Prelude if callee => habits::cast(name),
+                    TypeTarget::Def(_, d) if callee && d.kind == DefKind::Record && !name.is_empty() => {
+                        Some(format!("记录用花括号写，每个字段写名字：`{name} {{ 字段: 值 }}`"))
+                    }
+                    _ => None,
+                };
                 self.report(
                     diag("X0175", e.pos, "这里需要一个值，写的却是类型")
-                        .hint("记录要写成 `类型 { 字段: 值 }`；选择的分支写成 `类型.分支`；区分类型写成 `类型(值)`"),
+                        .hint(hint.unwrap_or_else(|| "记录要写成 `类型 { 字段: 值 }`；选择的分支写成 `类型.分支`；区分类型写成 `类型(值)`".into())),
                 );
             }
             Ref::Module(_) => {

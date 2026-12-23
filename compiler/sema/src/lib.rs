@@ -4,6 +4,7 @@
 pub mod builtin;
 pub mod check;
 pub mod exhaust;
+mod habits;
 pub mod load;
 pub mod netperm;
 pub mod pack;

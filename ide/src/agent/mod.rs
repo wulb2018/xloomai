@@ -600,13 +600,7 @@ impl Agent {
         if let (Some(at), Some(app), false) = (wrote, &self.app, stopped) {
             talk.step("正在检查");
             match talk.or_stop(app.check()).await {
-                Ok(Ok(warnings)) if warnings.is_empty() => {
-                    results[at].1.push_str("\n检查通过，没有错误。");
-                }
-                Ok(Ok(warnings)) => {
-                    results[at].1.push_str(&format!("\n检查通过，有警告：\n{warnings}"));
-                }
-                Ok(Err(why)) => results[at].1.push_str(&cut(format!("\n检查没有通过：\n{why}"))),
+                Ok(found) => results[at].1.push_str(&cut(format!("\n{found}"))),
                 Err(Stopped) => stopped = true,
             }
         }

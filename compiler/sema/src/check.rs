@@ -10,6 +10,7 @@ use x_syntax::{Diag, Fix};
 
 use crate::builtin;
 use crate::exhaust::{self, Pat};
+use crate::habits;
 use crate::load::{FileId, ModId, World};
 use crate::prelude;
 use crate::resolve::{file_uses, suggest, Def, DefKind, ModTable};
@@ -2488,6 +2489,17 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 (Ty::Int(_) | Ty::Float(_), Ty::Duration) => "时间要带单位，例如 100ms、8s",
                 (Ty::Int(_), Ty::Tokens) => "token 数要带单位，例如 2000tok",
+                (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Duration, Ty::Str) => "变成文字写 `\"\\{值}\"`；和别的文字接在一起，直接写进一个字符串：`\"一共 \\{n} 个\"`",
+                (Ty::List(_), Ty::Str) => "列表接成文字用 `text.join(parts: xs, sep: \",\")`（`use std.text`），或者写 `\"\\{xs}\"`",
+                (Ty::Bytes, Ty::Str) => "字节变成文字用 `text.decode(b)`（`use std.text`），不是 UTF-8 时得到 none",
+                (Ty::Str, Ty::Bytes) => "文字变成字节写 `s.bytes()`",
+                (Ty::Str, Ty::Char) => "一个字符用单引号：'a'",
+                (Ty::Str, Ty::Int(_)) => "文字变成整数用 `text.parse_int(s)?`（`use std.text`）",
+                (Ty::Str, Ty::Float(_)) => "文字变成小数用 `text.parse_float(s)?`（`use std.text`）",
+                (Ty::Int(_) | Ty::Float(_), Ty::Bool) => "条件要写出比较，例如 `n != 0`",
+                (Ty::Str | Ty::List(_) | Ty::Map(..), Ty::Bool) => "条件要写出判断，例如 `not x.is_empty()`",
+                (Ty::Opt(_), Ty::Bool) => "有没有值写 `x.is_some()`；要用里面的值，写 match 或者 `const v = x else { ... }`",
+                (Ty::Res(..), Ty::Bool) => "成功没有写 `r.is_ok()`；要用里面的值，用 ? 或 match",
                 (Ty::Opt(_), _) => "这个值可能是 none：先用 else、match 或 ? 取出里面的值",
                 (Ty::Res(..), _) => "这个值可能是错误：先用 ?、else 或 match 取出里面的值",
                 (_, Ty::Res(..)) if !matches!(a, Ty::Res(..)) => "要返回成功的值，写成 ok(值)",
@@ -3133,6 +3145,9 @@ impl<'c, 'w> Fx<'c, 'w> {
                     dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(name, &h));
                 } else if builtin::method(&t, n).is_some() || matches!(&t, Ty::Adt(id, _) if self.cx.methods.get(id).is_some_and(|ms| ms.contains_key(n))) {
                     dg = dg.hint(format!("`{n}` 是方法，要写成 `{n}()`"));
+                } else if let Some(b) = habits::member(&t, n, false) {
+                    let fix = b.replace.map(|m| rename_fix(name, &format!("{m}()")));
+                    dg = Diag { fix, ..dg.hint(b.hint) };
                 }
                 self.report(dg);
                 Ty::Unknown
@@ -3158,7 +3173,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Ty::Unknown
             }
             Ty::Map(..) => {
-                self.report(diag("X0330", base.pos, "Map 不能用下标取值").hint("用 `m.get(key: 键)`，它返回 Option"));
+                self.report(diag("X0330", base.pos, "Map 不能用下标取值").hint("取值用 `m.get(键)`，它返回 Option；放进去用 `m.insert(key: 键, value: 值)`"));
                 Ty::Unknown
             }
             other => {
@@ -3292,6 +3307,13 @@ impl<'c, 'w> Fx<'c, 'w> {
             dg = dg.hint("数字类型之间不会自动转换：先用 widen(x) 或 narrow[T](x) 换成同一种");
         } else if self.is_draft(&a) || self.is_draft(&b) {
             dg = dg.hint(DRAFT_VALUE);
+        } else if let Some(h) = match (&a, &b) {
+            (Ty::Str, _) => self.mismatch_hint(&b, &a),
+            (_, Ty::Str) => self.mismatch_hint(&a, &b),
+            (Ty::Opt(_) | Ty::Res(..), _) => self.mismatch_hint(&a, &b),
+            _ => self.mismatch_hint(&b, &a),
+        } {
+            dg = dg.hint(h);
         }
         self.report(dg);
         false
@@ -3321,7 +3343,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Range | RangeIncl => {
                 self.operands(l, r, None);
                 self.report(
-                    diag("X0324", pos, "范围 a..b 只能写在 for ... in 后面").hint("要一组数，写成列表，或者在 for 里逐个处理"),
+                    diag("X0324", pos, "范围 a..b 只能写在 for ... in 后面").hint("要一组数，写成列表，或者在 for 里逐个处理；要列表的一段，写 `xs.skip(a).take(b - a)`"),
                 );
                 Ty::Unknown
             }
@@ -3629,7 +3651,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
         }
         let mut dg = diag("X0330", name.pos, format!("{t} 没有叫 `{n}` 的方法"));
-        if let Some(h) = suggest(n, &cands) {
+        if let Some(b) = habits::member(&t, n, true) {
+            let fix = b.replace.map(|m| rename_fix(name, &m));
+            dg = Diag { fix, ..dg.hint(b.hint) };
+        } else if let Some(h) = suggest(n, &cands) {
             dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(name, &h));
         } else if let Ty::Adt(id, args) = &t {
             if self.record_fields(id, args).unwrap_or_default().iter().any(|(f, _)| f == n) {
@@ -3776,13 +3801,17 @@ impl<'c, 'w> Fx<'c, 'w> {
                         Some(n) => {
                             let mut d = diag("X0203", n.pos, format!("{label} 没有叫 `{}` 的参数", n.name));
                             if let Some(h) = suggest(&n.name, &names) {
-                                d = d.fix(rename_fix(n, &h));
+                                d = d.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(n, &h));
                             }
                             d
                         }
                         None => diag("X0203", a.value.pos, format!("{label} {}", if params.is_empty() { "不需要参数" } else { "多出了参数" })),
                     };
-                    dg = if names.is_empty() { dg.hint("删掉这个参数") } else { dg.hint(format!("参数有：{}", names.join("、"))) };
+                    let all = if names.is_empty() { "删掉这个参数".to_string() } else { format!("参数有：{}", names.join("、")) };
+                    dg = match dg.hint.take() {
+                        Some(guess) => dg.hint(format!("{guess}{all}")),
+                        None => dg.hint(all),
+                    };
                     self.report(dg);
                     self.expr(&a.value, None);
                 }

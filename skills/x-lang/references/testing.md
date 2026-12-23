@@ -276,6 +276,55 @@ test "用户只放行了读" {
 
 不提交的草稿在测试结束时作废。`testing.call_json` 不能提交草稿，对这种工具总是得到 `failed`。
 
+```pack todo/x.pack
+pack todo @0.1.0
+```
+
+```x todo/todo.x
+/// 待办。
+strand Todo @1 {
+    keep items: List[String] = []
+
+    /// 记一条。
+    /// what: 要做的事
+    tool add(what: String) {
+        items.push(copy(what))
+    }
+
+    /// 还没做的事。
+    tool left() -> List[String] {
+        return items
+    }
+
+    /// 删掉带这个词的事。先列出要删哪几条。
+    /// word: 要找的词
+    tool clear(word: String) -> Preview[List[String]] {
+        draft {
+            return items.filter(|i| i.contains(word))
+        }
+        apply(hit) {
+            set items = copy(items.filter(|i| not hit.contains(i)))
+        }
+    }
+}
+```
+
+```x todo/todo_test.x
+test "同意以后才删" {
+    const todo = weave Todo
+    todo.add("买菜")
+    todo.add("跑步")
+    todo.add("买书")
+
+    const d = todo.clear("买")
+    expect d.value == ["买菜", "买书"]
+    expect todo.left().len() == 3
+
+    d.approve()?
+    expect todo.left() == ["跑步"]
+}
+```
+
 ## 4　时间
 
 测试里的时钟是虚拟的，从 2000-01-01 00:00:00 UTC 开始。所有代码都在等的时候，时钟直接跳到最早该醒的时刻，所以 `wait 24h` 立刻完成，结果也确定。要让时间过去，就在测试里 `wait`。
