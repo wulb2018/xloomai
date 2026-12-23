@@ -8,6 +8,8 @@ struct Target {
     this: usize,
     entry: usize,
     back: Option<usize>,
+    /// 测试里看着它的 `act`，以及这个 `act` 写没写 `commutes`。
+    watch: Option<(Arc<testing::Watch>, bool)>,
 }
 impl Call<'_> {
     pub(super) fn provide(&mut self, index: usize, ptr: usize) -> Result<(), String> {
@@ -66,7 +68,7 @@ impl Call<'_> {
         who: Option<StrandId>,
     ) -> Result<Option<Target>, String> {
         let key = self.vm.spec.needs.get(port).ok_or("依赖序号无效")?;
-        let (id, caller, queue, this, entry, back) = {
+        let (id, caller, queue, this, entry, back, watch) = {
             let st = self.vm.st();
             let f = &st.strands[&self.vm.id];
             let need = match who {
@@ -125,6 +127,8 @@ impl Call<'_> {
             } else {
                 None
             };
+            let native = provider.plan.native.as_ref().filter(|_| act);
+            let watch = native.and_then(|m| m.watch.clone());
             (
                 id,
                 f.calls.clone(),
@@ -132,6 +136,7 @@ impl Call<'_> {
                 table[0],
                 *table.get(slot).ok_or("缺少入口")?,
                 back,
+                watch.map(|w| (w, field.ty.ends_with(" commutes"))),
             )
         };
         Ok(Some(Target {
@@ -141,6 +146,7 @@ impl Call<'_> {
             this,
             entry,
             back,
+            watch,
         }))
     }
 
@@ -341,9 +347,11 @@ impl Call<'_> {
             queue,
             this,
             back,
+            watch,
             ..
         } = target;
         if let Some(pc) = back {
+            let did = watch.map(|(w, commutes)| w.did(commutes));
             let weak = Arc::downgrade(&self.vm.inner);
             let caller_id = self.vm.id;
             let generation = queue.clone();
@@ -383,7 +391,7 @@ impl Call<'_> {
                         caller.log(format!("backward 未完成 {e}"))
                     }
                 }
-                drop(kept)
+                drop((kept, did))
             });
         }
         self.journal.effects.append(effects);

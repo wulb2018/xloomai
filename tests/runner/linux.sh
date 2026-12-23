@@ -12,7 +12,25 @@
 # 每个工作目录各用一份，几个会话可以同时跑。设置 X_LINUX_COPY 可以换一个复制目录；仓库本来就在 Linux 磁盘上时，直接就地编译。
 #
 # 宿主的 TLS 用系统的 OpenSSL，编译前要装 pkg-config 和 libssl-dev（Debian / Ubuntu 的包名）。
+#
+# 读写过的文件，Linux 会一直留在内存里：在 WSL 里跑一次全部会留下十几 GB，占着不还给 Windows。
+# 所以在 WSL 里用 root 跑时，整个脚本放进单独的一组（cgroup），这一组超过 X_LINUX_MEM（默认 6G）时先放掉文件缓存，
+# 跑完把剩下的也放掉。只管这一次运行自己用的，不影响同时在跑的别的会话。
 set -uo pipefail
+
+if [ -z "${X_LINUX_SCOPE:-}" ] && [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && grep -qi microsoft /proc/version; then
+    export X_LINUX_SCOPE=1
+    exec systemd-run --scope --quiet --collect -p MemoryHigh="${X_LINUX_MEM:-6G}" bash "${BASH_SOURCE[0]}" "$@"
+fi
+if [ -n "${X_LINUX_SCOPE:-}" ]; then
+    give_back() {
+        local group
+        group="/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)"
+        # 放不掉的（程序自己正在用的）会让这一步报错，不影响测试的结果。
+        cat "$group/memory.current" >"$group/memory.reclaim" 2>/dev/null || true
+    }
+    trap give_back EXIT
+fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -38,11 +56,22 @@ case "$ROOT" in
     /mnt/*)
         WORK="${X_LINUX_COPY:-$HOME/.cache/xloom-$(basename "$ROOT")}"
         mkdir -p "$WORK"
-        # 清掉上一次复制的源码（保留 target/，下次编译更快），再复制一份新的。
-        # 不能只覆盖：Windows 上删掉的用例会留在这里，被误跑。
-        find "$WORK" -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+        # cargo 只看文件的时间，不看内容：时间比上次编译早，就当作没有改过。所以不能把 Windows 上的时间带过来，
+        # 否则上一轮还在编译时改的源码，下一轮不会重新编译，测的是旧代码。
+        # 按内容比较：变了的文件时间写成现在，没变的不动（下次编译更快），Windows 上删掉的这里也删掉，不会误跑。
         # ide/ 是单独的工作区，这里不编译它；它的编译产物有十几 GB。
-        tar -C "$ROOT" --exclude=./target --exclude=./.git --exclude=./ide/target --exclude=./ide/dist -cf - . | tar -C "$WORK" -xf -
+        by_content="$WORK/target/.copied-by-content"
+        if ! command -v rsync >/dev/null 2>&1 || [ ! -f "$by_content" ]; then
+            # 没有 rsync，或者现有的副本是带着时间复制的，已经编译出来的可能是旧代码：清掉源码（保留 target/），全部重来。
+            find "$WORK" -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+        fi
+        if command -v rsync >/dev/null 2>&1; then
+            rsync -rlpc --delete --exclude=/target --exclude=/.git --exclude=/ide/target --exclude=/ide/dist "$ROOT/" "$WORK/" || exit 2
+            mkdir -p "$WORK/target" && touch "$by_content"
+        else
+            rm -f "$by_content"
+            tar -C "$ROOT" --exclude=./target --exclude=./.git --exclude=./ide/target --exclude=./ide/dist -cf - . | tar -C "$WORK" -xmf - || exit 2
+        fi
         # 运行时的测试要用 Rust 写的参考镜像。它们只能在 Windows 上生成（runtime/rebuild-r1.ps1），
         # 两个系统共用同一份，所以把已经生成的带过来。
         for profile in debug release; do

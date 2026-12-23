@@ -37,6 +37,8 @@ pub(crate) struct Metadata {
     pub(super) remotes: HashMap<String, Arc<remote::Contract>>,
     pub(crate) info: ImageInfo,
     pub(super) test: Option<testing::Program>,
+    /// 只有给 `x test` 编译的镜像才有。
+    pub(super) watch: Option<Arc<testing::Watch>>,
     pub(super) places: Option<places::Table>,
     pub(super) keeps: Vec<keep::Field>,
     /// 有 `keep` 时是整个类型表的原文，和数据一起存盘。
@@ -157,6 +159,7 @@ impl Images {
         let mut features = false;
         let mut types = None;
         let mut migrations = Vec::new();
+        let mut state = Vec::new();
         let mut test_header = None;
         let mut tests = vec![];
         for r in unsafe { lib.table(d.rows, d.count)? } {
@@ -273,6 +276,12 @@ impl Images {
                         types.as_deref().unwrap(),
                         d.state_size,
                     )?);
+                }
+                v6::STATE if version == v6::VERSION => {
+                    if r.flags != 0 || r.b != 0 || r.entry != 0 || r.apply != 0 {
+                        return Err("字段表含非零保留字段".into());
+                    }
+                    state.push((key, value, r.a));
                 }
                 v6::MIGRATE if version == v6::VERSION => {
                     if r.flags != 0 || r.apply != 0 || r.a != 0 || r.b != 0 || value.is_empty() {
@@ -554,6 +563,10 @@ impl Images {
                 }
             }
             keep::validate(&mut m, migrations)?;
+            if !state.is_empty() {
+                let watch = testing::Watch::new(state, &m.info.types, d.state_size)?;
+                m.watch = Some(Arc::new(watch));
+            }
             if m.has_keeps() {
                 m.keep_types = m.info.types.as_str().into();
             }

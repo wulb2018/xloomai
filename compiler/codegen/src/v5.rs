@@ -97,6 +97,15 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
                 ..Row::default()
             });
         }
+        for f in &s.fields {
+            rows.push(Row {
+                kind: v6::STATE,
+                key: f.name.clone(),
+                value: f.ty.clone(),
+                a: f.at.try_into()?,
+                ..Row::default()
+            });
+        }
         for m in &s.migrates {
             rows.push(Row {
                 kind: v6::MIGRATE,

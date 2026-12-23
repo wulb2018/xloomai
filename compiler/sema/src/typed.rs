@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::check::Site;
 use crate::load::FileId;
 use crate::ty::{Ty, TypeId};
 use crate::undo::ActFields;
@@ -100,6 +101,8 @@ pub struct Typed {
     pub many: HashMap<Key, String>,
     /// 有 `act` 的线（键是线），`x test` 要比较的字段（undo.rs）。
     pub act_fields: HashMap<Key, ActFields>,
+    /// 对泛型函数的调用，和泛型函数里的值：按实际类型展开以后再看有没有太大的（check/size.rs）。
+    pub sites: Vec<Site>,
 }
 
 impl Typed {
@@ -124,6 +127,7 @@ impl Typed {
         self.served.extend(o.served);
         self.many.extend(o.many);
         self.act_fields.extend(o.act_fields);
+        self.sites.extend(o.sites);
     }
 
     /// 对表里的每个类型做一次变换（检查结束时代入推断结果）。

@@ -1,0 +1,516 @@
+//! 太大的类型和常量（X0329，spec/types.md 1.6）。
+//!
+//! 一层套一层、每层用两次的写法，大小按 2 的次方涨：二十几层就要检查、编译很久，四十层的一个值要占 1 TB。
+//! 这里给它们定上限，都在检查时报，后面的降级不用再管：
+//!
+//! - 一个值直接占的字节数（[`MAX_VALUE`]），和一层层拆开以后有多少部分（[`MAX_PARTS`]）；
+//! - 推断出来的类型写出来有多长、套多少层（[`MAX_TERMS`]、[`MAX_DEPTH`]）；
+//! - 泛型函数按实际类型展开以后的上面两项，以及一个函数展开成多少种（[`MAX_INSTANCES`]）；
+//! - 把别的常量代进去以后，一个常量的式子有多长（[`MAX_CONST`]）。
+//!
+//! 只在第一次超过的那一层报，外面几层不再报。
+
+use super::*;
+
+/// 一个值直接占的字节数。`String`、`List`、`Map` 的内容放在别处，不算。
+pub const MAX_VALUE: u64 = 64 * 1024;
+/// 一个值一层层拆开以后有多少部分，选择的每个分支都算。`List`、`Map` 里面的不算。
+/// 分支再多也不占地方，但是复制、比较、放掉这个值的代码要把每一部分都写出来。
+const MAX_PARTS: u64 = 10_000;
+/// 一个类型写出来有多少项：`Pair[I64, List[I64]]` 是 4 项。
+const MAX_TERMS: usize = 1000;
+/// 一个类型套多少层。XIR 的类型文本最多 64 层，留几层给降级自己加上去的。
+const MAX_DEPTH: usize = 50;
+/// 一个常量里用到的别的常量，代进去以后一共有多少个式子。常量在用到的地方现算。
+const MAX_CONST: u64 = 100_000;
+/// 一个泛型函数最多展开成多少种。
+const MAX_INSTANCES: usize = 10_000;
+
+/// 算过的类型大小，整个检查共用。
+#[derive(Default)]
+pub struct Sizes {
+    /// `None`：正在算。
+    of: HashMap<Ty, Option<Size>>,
+    /// 正在算的，后一个直接放在前一个里面。
+    doing: Vec<Ty>,
+    /// 值里面直接放着自己的（X0326）。
+    rings: HashSet<TypeId>,
+}
+
+/// 大小和对齐，规则同 spec/xir.md 第 3 节；以及拆开以后有多少部分。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Size {
+    bytes: u64,
+    align: u64,
+    parts: u64,
+}
+
+const NOTHING: Size = Size { bytes: 0, align: 1, parts: 1 };
+
+impl Size {
+    fn too_big(&self) -> bool {
+        self.bytes > MAX_VALUE || self.parts > MAX_PARTS
+    }
+
+    /// 写进诊断里：什么太大了。
+    fn why(&self) -> String {
+        if self.bytes > MAX_VALUE {
+            format!("的一个值直接占 {} 字节，太大了（最多 {MAX_VALUE}）", self.bytes)
+        } else {
+            format!("的一个值拆开以后有 {} 个部分，太多了（最多 {MAX_PARTS}）", self.parts)
+        }
+    }
+}
+
+fn scalar(bytes: u64) -> Size {
+    Size { bytes, align: bytes, parts: 1 }
+}
+
+fn parts(of: &[Size]) -> u64 {
+    of.iter().fold(1, |n, s| n.saturating_add(s.parts))
+}
+
+fn align_up(x: u64, a: u64) -> u64 {
+    x.div_ceil(a).saturating_mul(a)
+}
+
+fn record(fields: &[Size]) -> Size {
+    let align = fields.iter().map(|f| f.align).max().unwrap_or(1);
+    let end = fields.iter().fold(0, |end, f| align_up(end, f.align).saturating_add(f.bytes));
+    Size { bytes: align_up(end, align), align, parts: parts(fields) }
+}
+
+/// 几个分支里的一个，前面是 4 个字节的标签。
+fn tagged(variants: &[Size]) -> Size {
+    let inner = variants.iter().map(|v| v.align).max().unwrap_or(1);
+    let align = inner.max(4);
+    let most = variants.iter().map(|v| v.bytes).max().unwrap_or(0);
+    Size { bytes: align_up(align_up(4, inner).saturating_add(most), align), align, parts: parts(variants) }
+}
+
+/// 一个类型写出来有多长、套多少层。超过上限就不再往下数。
+#[derive(Default, Clone, Copy)]
+struct Span {
+    terms: usize,
+    depth: usize,
+    /// 还有没推断出来的部分。
+    open: bool,
+}
+
+impl Span {
+    fn too_long(&self) -> bool {
+        self.terms > MAX_TERMS || self.depth > MAX_DEPTH
+    }
+
+    /// `inf`：推断出来的变量；`args`：泛型参数各是什么，没有写的算一项。
+    fn add(&mut self, inf: &Infer, args: &HashMap<String, Span>, t: &Ty, depth: usize) {
+        self.terms += 1;
+        self.depth = self.depth.max(depth);
+        if self.too_long() {
+            return;
+        }
+        match t {
+            Ty::Var(i) => match inf.bound(*i) {
+                Some(x) => {
+                    self.terms -= 1;
+                    self.add(inf, args, x, depth);
+                }
+                None => self.open = true,
+            },
+            Ty::List(a) | Ty::Opt(a) | Ty::Preview(a) | Ty::Range(a) => self.add(inf, args, a, depth + 1),
+            Ty::Map(a, b) | Ty::Res(a, b) => {
+                self.add(inf, args, a, depth + 1);
+                self.add(inf, args, b, depth + 1);
+            }
+            Ty::Union(xs) => xs.iter().for_each(|x| self.add(inf, args, x, depth)),
+            Ty::Adt(_, xs) => xs.iter().for_each(|x| self.add(inf, args, x, depth + 1)),
+            Ty::Func(ps, r) => {
+                ps.iter().for_each(|x| self.add(inf, args, x, depth + 1));
+                self.add(inf, args, r, depth + 1);
+            }
+            Ty::Anon(fs) => fs.iter().for_each(|(_, x)| self.add(inf, args, x, depth + 1)),
+            Ty::Param(n) => {
+                if let Some(s) = args.get(n) {
+                    self.terms += s.terms - 1;
+                    self.depth = self.depth.max(depth + s.depth - 1);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 写进诊断里的类型：太长的不写。
+fn shown(t: &Ty) -> String {
+    let s = t.to_string();
+    if s.chars().count() <= 60 {
+        format!("`{s}`")
+    } else {
+        "这个类型".into()
+    }
+}
+
+const SMALLER: &str = "把里面大的部分放进 `List`：列表的内容放在别处，不算在这个值里";
+
+const NAMED: &str = "声明一个记录，把中间的结果放进去再往下传：记录的名字只算一项";
+
+fn too_long(what: &str) -> String {
+    format!("{what}太长：写出来超过 {MAX_TERMS} 项，或者套了 {MAX_DEPTH} 层以上")
+}
+
+impl<'c, 'w> Fx<'c, 'w> {
+    fn span(&self, t: &Ty) -> Span {
+        self.span_with(&HashMap::new(), t)
+    }
+
+    /// 把泛型参数换成实际类型以后的长度。不真的换：换出来的可能很长。
+    fn span_with(&self, args: &HashMap<String, Span>, t: &Ty) -> Span {
+        let mut s = Span::default();
+        s.add(&self.inf, args, t, 1);
+        s
+    }
+
+    /// 类型的大小。`t` 里不能有已经推断出来、还没代入的变量。
+    fn size(&mut self, t: &Ty) -> Size {
+        match t {
+            Ty::Bool => return scalar(1),
+            Ty::Int(k) => return scalar(u64::from(k.bits() / 8)),
+            Ty::Float(FloatK::F32) | Ty::Char => return scalar(4),
+            Ty::Float(FloatK::F64) | Ty::Duration | Ty::Tokens | Ty::Handle(_) | Ty::List(_) | Ty::Map(..) => return scalar(8),
+            Ty::Str | Ty::Bytes => return Size { bytes: 16, align: 8, parts: 1 },
+            Ty::Opt(_) | Ty::Res(..) | Ty::Union(_) | Ty::Preview(_) | Ty::Anon(_) | Ty::Adt(..) => {}
+            _ => return NOTHING,
+        }
+        {
+            let mut sizes = self.cx.sizes.borrow_mut();
+            if let Some(s) = sizes.of.get(t) {
+                if let Some(s) = s {
+                    return *s;
+                }
+                let i = sizes.doing.iter().position(|d| d == t).unwrap_or(0);
+                let ring: Vec<TypeId> = sizes.doing[i..].iter().filter_map(|d| if let Ty::Adt(id, _) = d { Some(id.clone()) } else { None }).collect();
+                sizes.rings.extend(ring);
+                return NOTHING;
+            }
+            sizes.of.insert(t.clone(), None);
+            sizes.doing.push(t.clone());
+        }
+        let all = |me: &mut Self, ts: &[Ty]| ts.iter().map(|x| me.size(x)).collect::<Vec<Size>>();
+        let s = match t {
+            Ty::Opt(x) => tagged(&[NOTHING, self.size(x)]),
+            Ty::Res(a, b) => tagged(&[self.size(a), self.size(b)]),
+            Ty::Union(xs) => tagged(&all(self, xs)),
+            Ty::Preview(x) => self.size(x),
+            Ty::Anon(fs) => record(&fs.iter().map(|(_, x)| self.size(x)).collect::<Vec<Size>>()),
+            // 泛型每一层都换一种参数时没有尽头（X0326）。
+            Ty::Adt(..) if self.span(t).too_long() => NOTHING,
+            Ty::Adt(id, args) => match self.adt_kind(id) {
+                Some(DefKind::Record) => {
+                    let fs: Vec<Ty> = self.record_fields(id, args).unwrap_or_default().into_iter().map(|(_, x)| x).collect();
+                    record(&all(self, &fs))
+                }
+                Some(DefKind::Choice) => {
+                    let mut vs = Vec::new();
+                    for (_, fs) in self.variants(id, args).unwrap_or_default() {
+                        let fs: Vec<Ty> = fs.unwrap_or_default().into_iter().map(|(_, x)| x).collect();
+                        vs.push(record(&all(self, &fs)));
+                    }
+                    tagged(&vs)
+                }
+                Some(DefKind::Distinct) => self.distinct_base(id).map_or(NOTHING, |b| self.size(&b)),
+                _ => NOTHING,
+            },
+            _ => NOTHING,
+        };
+        let mut sizes = self.cx.sizes.borrow_mut();
+        sizes.doing.pop();
+        sizes.of.insert(t.clone(), Some(s));
+        s
+    }
+
+    fn too_big(&mut self, t: &Ty) -> bool {
+        self.size(t).too_big()
+    }
+
+    /// 这个类型的值第一次超过上限：里面的各部分都还没有超过。返回它的大小。
+    /// 不带类型参数的记录、选择、区分类型自己就超过的，在声明它的地方报，这里不算。
+    fn first_too_big(&mut self, t: &Ty) -> Option<Size> {
+        let inner: Vec<Ty> = match t {
+            Ty::Opt(x) | Ty::Preview(x) => vec![(**x).clone()],
+            Ty::Res(a, b) => vec![(**a).clone(), (**b).clone()],
+            Ty::Union(xs) => xs.clone(),
+            Ty::Anon(fs) => fs.iter().map(|(_, x)| x.clone()).collect(),
+            Ty::Adt(_, args) if !args.is_empty() => args.clone(),
+            _ => return None,
+        };
+        if !self.too_big(t) || inner.iter().any(|x| self.too_big(x)) {
+            return None;
+        }
+        if let Ty::Adt(id, _) = t {
+            let own = self.adt_generics(id).into_iter().map(Ty::Param).collect();
+            if self.too_big(&Ty::Adt(id.clone(), own)) {
+                return None;
+            }
+        }
+        Some(self.size(t))
+    }
+
+    fn big_value(&mut self, t: &Ty, pos: Pos) {
+        if let Some(n) = self.first_too_big(t) {
+            if self.big.insert(t.clone()) {
+                self.report(diag("X0329", pos, format!("{}{}", shown(t), n.why())).hint(SMALLER));
+            }
+        }
+    }
+
+    /// 类型太长。一个声明里只报第一处：后面的多半是它带出来的。
+    fn long_type(&mut self, pos: Pos, hint: &str) {
+        if self.long != Some(self.owner) {
+            self.long = Some(self.owner);
+            self.report(diag("X0329", pos, too_long("这个类型")).hint(hint));
+        }
+    }
+
+    /// 源码里写出来的类型。
+    pub(super) fn fit_written(&mut self, t: Ty, pos: Pos) -> Ty {
+        if self.span(&t).too_long() {
+            self.long_type(pos, NAMED);
+            return Ty::Unknown;
+        }
+        self.big_value(&t, pos);
+        t
+    }
+
+    /// 声明的记录、选择、区分类型，不看类型参数会是什么。`parts`：各个字段的类型。
+    pub(super) fn fit_declared(&mut self, name: &Ident, parts: &[Ty]) {
+        let id = TypeId { m: self.m, name: name.name.clone() };
+        let t = Ty::Adt(id.clone(), self.adt_generics(&id).into_iter().map(Ty::Param).collect());
+        let big = self.too_big(&t);
+        if self.cx.sizes.borrow().rings.contains(&id) {
+            // 绕的圈太大，`endless` 没有找到底。
+            self.report(
+                diag("X0326", name.pos, format!("`{}` 的值里面绕了一圈又放着它自己，这样的值没有尽头", name.name)).hint("把其中一处换成列表，例如 `List[T]`"),
+            );
+        } else if let Some(again) = self.unfolds(&t) {
+            if again {
+                self.report(
+                    diag("X0329", name.pos, format!("`{}` 里面又用到它自己，每次换一种更长的类型参数，要用到的类型没有尽头", name.name))
+                        .hint("里面用到自己时，类型参数和声明的一样，例如 `record Node[T] { next: List[Node[T]] }`"),
+                );
+            } else {
+                // 里面用到的类型自己就太长时，在声明它的地方报。
+                let mut used = Vec::new();
+                parts.iter().for_each(|p| p.walk(&mut |x| if let Ty::Adt(i, _) = x { used.push(i.clone()) }));
+                let own = |me: &Self, i: &TypeId| Ty::Adt(i.clone(), me.adt_generics(i).into_iter().map(Ty::Param).collect());
+                if !used.iter().any(|i| self.unfolds(&own(self, i)).is_some()) {
+                    self.report(diag("X0329", name.pos, too_long(&format!("`{}` 里面用到的类型", name.name))).hint(NAMED));
+                }
+            }
+        } else if big && !parts.iter().any(|p| self.too_big(p)) {
+            let why = self.size(&t).why();
+            self.report(diag("X0329", name.pos, format!("`{}` {why}", name.name)).hint(SMALLER));
+        }
+    }
+
+    /// 泛型的记录、选择里用到的类型（`List`、`Map` 里面的也算）是不是会变得太长：`next: List[Node[List[T]]]`。
+    /// 会的时候，返回里面是不是又用到它自己。
+    fn unfolds(&mut self, t: &Ty) -> Option<bool> {
+        let mut seen: HashSet<Ty> = HashSet::new();
+        let t0 = t;
+        let mut todo = if matches!(t, Ty::Adt(_, args) if !args.is_empty()) { vec![t.clone()] } else { Vec::new() };
+        while let Some(t) = todo.pop() {
+            let Ty::Adt(id, args) = &t else { continue };
+            let mut inside: Vec<Ty> = self.record_fields(id, args).unwrap_or_default().into_iter().map(|(_, x)| x).collect();
+            inside.extend(self.variants(id, args).unwrap_or_default().into_iter().flat_map(|(_, fs)| fs.unwrap_or_default()).map(|(_, x)| x));
+            for x in &inside {
+                if self.span(x).too_long() {
+                    let me = |x: &Ty| matches!((x, &t0), (Ty::Adt(a, _), Ty::Adt(b, _)) if a == b);
+                    return Some(seen.iter().any(me));
+                }
+                // 总是接着看刚找到的：越来越长的几十步就超过上限。
+                x.walk(&mut |x| {
+                    if matches!(x, Ty::Adt(_, args) if !args.is_empty()) && !seen.contains(x) {
+                        seen.insert(x.clone());
+                        todo.push(x.clone());
+                    }
+                });
+            }
+        }
+        None
+    }
+
+    /// 表达式的类型。太长的报一次，然后当作不知道，免得外面的表达式再翻倍。
+    pub(super) fn fit(&mut self, t: Ty, e: &'w Expr) -> Ty {
+        match &t {
+            Ty::Adt(_, args) if args.is_empty() => return t,
+            Ty::List(_) | Ty::Map(..) | Ty::Opt(_) | Ty::Res(..) | Ty::Union(_) | Ty::Preview(_) | Ty::Anon(_) | Ty::Adt(..) | Ty::Func(..) | Ty::Var(_) => {}
+            _ => return t,
+        }
+        let span = self.span(&t);
+        if span.too_long() {
+            self.long_type(e.pos, NAMED);
+            return Ty::Unknown;
+        }
+        if span.open {
+            self.open.push((t.clone(), e.pos));
+        }
+        if !self.gens.is_empty() {
+            self.typed.sites.push(Site { from: self.owner, at: key(e), pos: e.pos, call: false });
+        }
+        let z = self.zonk(&t);
+        self.big_value(&z, e.pos);
+        t
+    }
+
+    /// 整个文件看完：当时还没有推断出来的类型，现在可能太长了。
+    pub(super) fn fit_open(&mut self) {
+        for (t, pos) in std::mem::take(&mut self.open) {
+            if self.span(&t).too_long() {
+                self.long_type(pos, NAMED);
+                // 不能再代入了：每代入一次都要把它整个写出来。
+                self.inf.forget();
+                return;
+            }
+        }
+    }
+
+    /// 算完一个常量以后，数把别的常量代进去以后有多少个式子。`self` 是算它用的那一份。
+    pub(super) fn const_len(&self, c: &ConstDecl) {
+        let mut cs = self.cx.consts.borrow_mut();
+        let mut used = 0u64;
+        let mut inner = false;
+        for r in self.typed.refs.values() {
+            let other = match r {
+                Ref::Const { file, item } => match self.cx.w.files[*file].ast.as_ref().map(|a| &a.items[*item].kind) {
+                    Some(ItemKind::Const(d)) => key(d),
+                    _ => continue,
+                },
+                Ref::Member(n) => match self.member(n) {
+                    Some(Member::Const(d)) => key(d),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            inner |= cs.long.contains_key(&other);
+            used = used.saturating_add(cs.len.get(&other).copied().unwrap_or(1));
+        }
+        cs.len.insert(key(c), used.saturating_add(self.typed.types.len() as u64));
+        if used > MAX_CONST {
+            cs.long.insert(key(c), (!inner).then_some(used));
+        }
+    }
+
+    pub(super) fn long_const(&mut self, c: &ConstDecl) {
+        let n = self.cx.consts.borrow().long.get(&key(c)).copied();
+        if let Some(Some(n)) = n {
+            self.report(
+                diag("X0329", c.name.pos, format!("常量 `{}` 太长：把它用到的常量代进去，一共有 {n} 个式子（最多 {MAX_CONST}）", c.name.name))
+                    .hint("常量在用到的地方现算，一层套一层会翻倍；把中间的一个写成算好的值"),
+            );
+        }
+    }
+}
+
+/// 泛型函数里的一处调用，或者一个值：类型要等知道泛型参数是什么才定得下来。
+#[derive(Debug, Clone, Copy)]
+pub struct Site {
+    /// 写在哪个声明里：文件和第几项。
+    pub from: (FileId, usize),
+    /// 表达式的键。
+    pub at: Key,
+    pub pos: Pos,
+    pub call: bool,
+}
+
+/// 一个泛型函数和它的泛型参数。
+type Instance = ((FileId, usize), Vec<Ty>);
+
+/// 从不是泛型的代码出发，把泛型函数按实际类型展开，看有没有太大的、展开不完的。
+pub fn check_instances(cx: &Ctx, typed: &Typed) -> Vec<(FileId, Diag)> {
+    let mut sites: HashMap<(FileId, usize), Vec<Site>> = HashMap::new();
+    for s in &typed.sites {
+        sites.entry(s.from).or_default().push(*s);
+    }
+    let mut fx = Fx::blank(cx, 0);
+    let mut names: HashMap<(FileId, usize), Vec<String>> = HashMap::new();
+    let mut generics = |fx: &mut Fx, (f, i): (FileId, usize)| {
+        names
+            .entry((f, i))
+            .or_insert_with(|| {
+                (fx.f, fx.m) = (f, cx.w.files[f].module);
+                let sig = match cx.w.files[f].ast.as_ref().map(|a| &a.items[i].kind) {
+                    Some(ItemKind::Fn(fd)) => fx.method_sig(f, fd),
+                    Some(ItemKind::Act(a)) => fx.act_sig(f, &a.sig),
+                    _ => Signature::default(),
+                };
+                sig.generics.into_iter().map(|(n, _)| n).collect()
+            })
+            .clone()
+    };
+    let mut out: Vec<(FileId, Diag)> = Vec::new();
+    // 一行只报一次：调用和它的参数多半是同一件事。
+    let mut said: HashSet<(FileId, u32)> = HashSet::new();
+    let mut seen: HashSet<Instance> = HashSet::new();
+    let mut count: HashMap<(FileId, usize), usize> = HashMap::new();
+    // 最后一项：用户自己的代码里引起这次展开的调用。标准库里的问题报在那里。
+    let mut todo: Vec<(Instance, Option<(FileId, Pos)>)> = Vec::new();
+    let mut starts: Vec<(FileId, usize)> = sites.keys().copied().collect();
+    starts.sort_unstable();
+    for s in starts {
+        if generics(&mut fx, s).is_empty() {
+            todo.push(((s, Vec::new()), None));
+        }
+    }
+    while let Some(((from, args), origin)) = todo.pop() {
+        let map = Fx::gen_map(&generics(&mut fx, from), &args);
+        let spans: HashMap<String, Span> = map.iter().map(|(n, t)| (n.clone(), fx.span(t))).collect();
+        let std = cx.w.is_std(cx.w.files[from.0].module);
+        for s in sites.get(&from).into_iter().flatten() {
+            let here = if std { origin.unwrap_or((from.0, s.pos)) } else { (from.0, s.pos) };
+            let mut say = |code: Diag| {
+                if said.insert((here.0, here.1.line)) {
+                    out.push((here.0, code));
+                }
+            };
+            if !s.call {
+                let Some(t) = typed.types.get(&s.at) else { continue };
+                if fx.span_with(&spans, t).too_long() {
+                    say(diag("X0329", here.1, too_long("泛型展开以后，这个类型")).hint(NAMED));
+                    continue;
+                }
+                let t = t.subst(&map);
+                if let Some(n) = fx.first_too_big(&t) {
+                    say(diag("X0329", here.1, format!("泛型展开以后，{}{}", shown(&t), n.why())).hint(SMALLER));
+                }
+                continue;
+            }
+            let Some(Callee::Item { file, item, targs }) = typed.calls.get(&s.at) else { continue };
+            let to = (*file, *item);
+            let name = match cx.w.files[*file].ast.as_ref().map(|a| &a.items[*item].kind) {
+                Some(ItemKind::Fn(fd)) => fd.sig.name.name.as_str(),
+                Some(ItemKind::Act(a)) => a.sig.name.name.as_str(),
+                _ => continue,
+            };
+            if targs.iter().any(|t| fx.span_with(&spans, t).too_long()) {
+                say(diag("X0329", here.1, format!("泛型展开以后，`{name}` 的类型参数一层比一层长，超过了 {MAX_TERMS} 项，或者套了 {MAX_DEPTH} 层以上"))
+                    .hint("每次调用都把参数再包一层时，要为每一层各做一份函数；让它一直用同一种类型，例如把各层放进一个 `List`"));
+                continue;
+            }
+            let next = (to, targs.iter().map(|t| t.subst(&map)).collect());
+            if seen.contains(&next) {
+                continue;
+            }
+            let n = count.entry(to).or_insert(0);
+            *n += 1;
+            if *n > MAX_INSTANCES {
+                if *n == MAX_INSTANCES + 1 {
+                    say(diag("X0329", here.1, format!("`{name}` 用在 {MAX_INSTANCES} 种以上的类型上，太多了")).hint("看看是不是每次调用都换了一种类型参数"));
+                }
+                continue;
+            }
+            seen.insert(next.clone());
+            todo.push((next, Some(here)));
+        }
+    }
+    out
+}

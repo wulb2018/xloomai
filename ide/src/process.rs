@@ -51,6 +51,8 @@ pub fn start_failed(name: &str, e: std::io::Error) -> String {
 
 pub struct Output {
     pub ok: bool,
+    /// 怎么结束的，例如 `exit code: 1`。
+    pub status: String,
     pub out: String,
     pub err: String,
 }
@@ -69,6 +71,7 @@ pub async fn run(name: &str, mut c: Command, limit: Duration) -> Result<Output, 
         .map_err(|e| format!("运行 {name} 时出错：{e}"))?;
     Ok(Output {
         ok: done.status.success(),
+        status: done.status.to_string(),
         out: String::from_utf8_lossy(&done.stdout).into_owned(),
         err: String::from_utf8_lossy(&done.stderr).into_owned(),
     })

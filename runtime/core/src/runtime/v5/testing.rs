@@ -5,6 +5,11 @@ use x_xir::{
     xtype::{self, Layouts},
     MemberKind, TestTarget, TypeDecl, Unit,
 };
+mod watch;
+pub(super) use watch::{Did, Watch};
+
+/// 一个值最多多少字节，超过的不编码、不传。
+const MOST: usize = 64 << 20;
 
 pub trait TestCodec: Send + Sync {
     fn show(&self, types: &[TypeDecl], ty: &str, data: &[u8]) -> Result<String, String>;
@@ -20,6 +25,18 @@ pub struct TestReport {
     /// 每个元素是一个 JSON 值的编码。
     pub values: Vec<String>,
     pub logs: Vec<String>,
+    /// 通过时才有：做过的 `act` 撤销以后各个字段的值。
+    pub acts: Vec<ActReport>,
+    /// 一根线写了 `commutes` 的 `act` 曾经同时有两次以上还没有撤销，换一种次序撤销才有意义。
+    pub swap: bool,
+}
+/// 一根线的字段，名字和 JSON。
+pub struct ActReport {
+    pub strand: String,
+    /// 织入体执行完时。
+    pub start: watch::Values,
+    /// 拆出之前。
+    pub end: watch::Values,
 }
 pub(in crate::runtime) struct Session {
     world: Runtime,
@@ -29,6 +46,10 @@ pub(in crate::runtime) struct Session {
     report: Mutex<TestReport>,
     handles: Mutex<BTreeMap<StrandId, usize>>,
     undo: Mutex<Vec<Undo>>,
+    /// 先做的先撤、先织入的先拆（`--undo first`）。
+    first: bool,
+    /// 织入过的线，按先后。
+    watches: Mutex<Vec<(String, Arc<Watch>)>>,
     /// 测试拿到的草稿和出草稿的线。提交过的不在里面，线拆出以后是空的。
     drafts: Mutex<HashMap<u64, (StrandId, Option<StoredDraft>)>>,
 }
@@ -38,6 +59,8 @@ struct Undo {
     pc: usize,
     queue: Arc<CallQueue>,
     out: ToolOutput,
+    commutes: bool,
+    _did: Option<Did>,
 }
 pub(super) struct Program {
     pub(super) pc: usize,
@@ -63,6 +86,7 @@ impl Runtime {
         image: &Path,
         images: &Path,
         number: usize,
+        first: bool,
         codec: Box<dyn TestCodec>,
     ) -> Result<TestReport, String> {
         let clock = scheduler::Clock::virtual_time();
@@ -74,6 +98,8 @@ impl Runtime {
             report: Default::default(),
             handles: Default::default(),
             undo: Default::default(),
+            first,
+            watches: Default::default(),
             drafts: Default::default(),
         });
         let root = Self::with_clock(LoaderKind::Mapped, clock, Some(run.clone()))?;
@@ -87,14 +113,7 @@ impl Runtime {
         if let Err(e) = run.reverse(None) {
             run.fail("fail", e)
         }
-        let ids = run
-            .handles
-            .lock()
-            .unwrap()
-            .keys()
-            .copied()
-            .collect::<Vec<_>>();
-        for id in ids.into_iter().rev() {
+        while let Some(id) = run.next_out() {
             if let Err(e) = run.remove(id) {
                 run.fail("fail", e)
             }
@@ -114,7 +133,16 @@ impl Runtime {
                 );
             }
         }
-        let report = std::mem::take(&mut *run.report.lock().unwrap());
+        let mut report = std::mem::take(&mut *run.report.lock().unwrap());
+        if report.reason.is_none() {
+            let watches = std::mem::take(&mut *run.watches.lock().unwrap());
+            report.swap = watches.iter().any(|(_, w)| w.swapped());
+            let act = |(strand, w): (String, Arc<Watch>)| {
+                let (start, end) = w.report()?;
+                Some(ActReport { strand, start, end })
+            };
+            report.acts = watches.into_iter().filter_map(act).collect();
+        }
         Ok(report)
     }
 }
@@ -154,7 +182,20 @@ impl Session {
             }
         }
     }
+    /// 收尾时下一根要拆的线：平时是最后织入的，换次序时是没有别的线依赖的里面最先织入的。
+    fn next_out(&self) -> Option<StrandId> {
+        let handles = self.handles.lock().unwrap();
+        if !self.first {
+            return handles.keys().next_back().copied();
+        }
+        let st = self.world.st();
+        let free = handles.keys().find(|&&id| !st.relied(id));
+        free.or(handles.keys().next()).copied()
+    }
     fn reverse(&self, only: Option<StrandId>) -> Result<(), String> {
+        if self.first {
+            flip(&mut self.undo.lock().unwrap(), only);
+        }
         let mut error = None;
         loop {
             let action = {
@@ -222,6 +263,21 @@ impl Session {
             result?;
         }
         Ok(())
+    }
+}
+
+/// 同一根线写了 `commutes` 的几次前后对调，别的留在原来的位置。
+fn flip(ledger: &mut [Undo], only: Option<StrandId>) {
+    let mut turns: BTreeMap<StrandId, Vec<usize>> = BTreeMap::new();
+    for (i, u) in ledger.iter().enumerate() {
+        if u.commutes && only.is_none_or(|id| u.id == id) {
+            turns.entry(u.id).or_default().push(i);
+        }
+    }
+    for at in turns.values() {
+        for (a, b) in at.iter().zip(at.iter().rev()).take(at.len() / 2) {
+            ledger.swap(*a, *b);
+        }
     }
 }
 
@@ -309,6 +365,12 @@ impl Program {
                 _ => return Err(format!("{name} 不是恰好提供一个接口，不能换名字")),
             }
         }
+        let watch = p.plan.native.as_ref().and_then(|m| m.watch.clone());
+        if let Some(watch) = watch {
+            Arc::make_mut(&mut p.plan).weave = Some(watch.clone().hook(&self.run));
+            let mut all = self.run.watches.lock().unwrap();
+            all.push((name.clone(), watch));
+        }
         let id = {
             let mut st = rt.st();
             st.admit_set(&[p.node()], &HashSet::new())?;
@@ -333,7 +395,7 @@ impl Program {
             let value = (|| {
                 let addr = ptr.checked_add(s.offset as usize)?;
                 let len = layouts.of_text(&s.ty).ok()?.size as usize;
-                if len > 64 << 20 {
+                if len > MOST {
                     return None;
                 }
                 let b = guard::copy_in(addr, len)?;
@@ -428,6 +490,7 @@ impl Program {
         let rt = &self.run.world;
         let (vm, q) = rt.v6_tool(id)?.ok_or("测试需要 v6 入口")?;
         let mut apply = 0;
+        let mut commutes = false;
         let (this, pc, back, params, ty) = if serve {
             let give = t
                 .gives
@@ -436,6 +499,7 @@ impl Program {
             let iface = self.unit.iface(&give.iface).ok_or("未声明的接口")?;
             let member = idx as u32 as usize;
             let m = iface.members.get(member).ok_or("未声明的接口成员")?;
+            commutes = m.commutes;
             let slot = 1
                 + member
                 + iface.members[..member]
@@ -479,7 +543,7 @@ impl Program {
             .collect::<Result<Vec<_>, _>>()?;
         let size = xtype::record(&fields).1.size as usize;
         let len = layouts.of_text(ty).map_err(|e| e.to_string())?.size as usize;
-        if size > 64 << 20 || len > 64 << 20 {
+        if size > MOST || len > MOST {
             return Err("测试参数或结果过大".into());
         }
         let bytes = guard::copy_in(args as usize, size).ok_or("测试参数无效")?;
@@ -499,6 +563,7 @@ impl Program {
                 apply,
             }),
         };
+        let watch = vm.spec.watch.clone();
         let out = rt.start_entry(vm, q.clone(), pc, this, out)?.await?;
         let write = copy_out(ret as usize, out.bytes());
         if draft {
@@ -519,6 +584,8 @@ impl Program {
                 pc,
                 queue: q,
                 out,
+                commutes,
+                _did: watch.map(|w| w.did(commutes)),
             })
         }
         write

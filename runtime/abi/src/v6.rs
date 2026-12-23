@@ -27,8 +27,9 @@ pub const KEY: u32 = 15;
 ///   知道时再有 `行号的增减（zigzag）* 2 + 换没换文件`；换了文件时再有文件编号。
 ///   开头的文件是 0，行号是 0。
 pub const LINES: u32 = 16;
+/// key 为字段名，value 为规范类型，a 为值在状态区里的偏移。只有给 `x test` 编译时才有，测试宿主用它读字段。
+pub const STATE: u32 = 17;
 /// key 为写了 `many` 的提供键（xir.md 7.9）。写了 `many` 的依赖在 NEED 行的 flags 里是 4。
-/// 17 已经分给测试用的字段表。
 pub const MANY: u32 = 18;
 pub const ENTRY: u32 = 1;
 pub const BRANCH: u32 = 2;
