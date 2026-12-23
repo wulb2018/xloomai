@@ -152,7 +152,7 @@ fn sort_relocations(object: &mut [u8]) -> Result<()> {
 
 /// 把编译器产生的可信 COFF 对象写成镜像，检查通过以后才替换 `out`。
 ///
-/// 环境变量 `X_RUST_LLD` 写了 rust-lld 的路径时改用它链接，用来和 `pe.rs` 对照。
+/// 环境变量 `X_RUST_LLD` 写了 rust-lld 的路径时改用它链接，用来和 `pe.rs` 对照；空的当作没写。
 pub fn link(object: &[u8], out: &Path) -> Result<()> {
     ensure!(
         out.extension()
@@ -166,7 +166,7 @@ pub fn link(object: &[u8], out: &Path) -> Result<()> {
     fs::create_dir_all(parent)?;
     let stage = Stage::new(parent)?;
     let image = stage.0.join("strand.xs");
-    match env::var_os("X_RUST_LLD") {
+    match env::var_os("X_RUST_LLD").filter(|p| !p.is_empty()) {
         Some(lld) => {
             with_lld(object, &stage.0, Path::new(&lld))?;
             validate_image(&fs::read(&image)?)?;

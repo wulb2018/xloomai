@@ -165,12 +165,15 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
             } else {
                 4
             };
-            let at = (p.at + inner) as usize;
-            let old = outs[p.out]
-                .data
-                .get(at..at + len)
-                .filter(|_| inner <= p.len - len as u32)
-                .context("重定位越界")?;
+            // 目标文件是坏的时候，地址可能落在这一节以外，甚至加起来溢出。
+            ensure!(
+                inner
+                    .checked_add(len as u32)
+                    .is_some_and(|end| end <= p.len),
+                "重定位越界"
+            );
+            let at = p.at as usize + inner as usize;
+            let old = outs[p.out].data.get(at..at + len).context("重定位越界")?;
             let bytes = match typ {
                 pe::IMAGE_REL_AMD64_ADDR64 => {
                     absolute.push(outs[p.out].rva + at as u32);
@@ -558,6 +561,15 @@ mod tests {
         reloc(&mut o, data, 8, entry, pe::IMAGE_REL_AMD64_ADDR64);
         let good = o.write().unwrap();
         image(&good, ENTRY).unwrap();
+        // 节比要改的 8 个字节还短：节表从第 20 个字节开始，每项 40 个字节，大小在第 16 个字节。
+        let mut short = good.clone();
+        let header = (20..)
+            .step_by(40)
+            .find(|&i| short[i..].starts_with(b".rdata"))
+            .unwrap();
+        short[header + 16..header + 20].copy_from_slice(&3u32.to_le_bytes());
+        let why = format!("{:#}", image(&short, ENTRY).unwrap_err());
+        assert_eq!(why, "重定位越界");
         for n in 0..good.len() {
             let _ = image(&good[..n], ENTRY);
             for bit in [1, 0x80, 0xff] {
