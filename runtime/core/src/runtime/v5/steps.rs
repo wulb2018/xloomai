@@ -235,6 +235,11 @@ impl Call<'_> {
                 return Err("恢复时等待格或参数不匹配".into());
             }
             args[0] = wait.result.ok_or("等待尚未完成")?;
+            if let Some(turn) = self.native_delivery.take() {
+                if self.interrupted() || !turn.accepts(self.undo) {
+                    args[0] = 1;
+                }
+            }
             if let Some(delivery) = self.delivery.take() {
                 if self.interrupted() || !delivery.accept(&mut self.received) {
                     args[0] = 1;

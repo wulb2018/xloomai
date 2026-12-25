@@ -8,9 +8,12 @@ use tokio::sync::Semaphore;
 use x_files::Folder;
 use x_xir::wire::Decl;
 mod drain;
+use drain::Gate;
 pub use drain::LocalDrain;
-use drain::{Gate, Turn};
+pub(super) use drain::Turn;
 mod files;
+mod native;
+pub use native::NativeAdapter;
 mod readers;
 pub(in crate::runtime) use readers::counts as reader_counts;
 pub(super) use readers::{Delivery, Readers};
@@ -31,6 +34,7 @@ pub enum Allow {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Native,
     Folder,
     Program,
 }
@@ -39,7 +43,7 @@ type Abi = (x_xir::Unit, Codec);
 
 /// 放行按资源种类管理，参数与返回布局跟随调用方实际声明的依赖。
 #[derive(Clone, Copy, PartialEq)]
-enum Contract {
+pub(super) enum Contract {
     Readers,
     Folder,
     SystemFolder,
@@ -54,11 +58,13 @@ impl Kind {
     fn noun(self) -> &'static str {
         match self {
             Self::Folder => "文件夹",
+            Self::Native => "原生适配器",
             Self::Program => "程序",
         }
     }
     fn iface(self) -> &'static str {
         match self {
+            Self::Native => "NativeApi@1",
             Self::Folder => "std.fs.Folder@1、std.system.Folder@1 或 std.system.Readers@1",
             Self::Program => "std.process.Program@1 或 std.system.Program@1",
         }
@@ -143,15 +149,25 @@ pub(in crate::runtime) fn user_given(iface: &IfaceInfo) -> bool {
 
 /// 这种依赖由人放行，说明时怎么称呼。
 pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str> {
+    if iface.major == 1 && iface.name.ends_with(".NativeApi") {
+        return Some("原生适配器");
+    }
     let project = || project::provides(iface).then_some("项目");
     Kind::of(iface).map(Kind::noun).or_else(project)
 }
 
 enum What {
+    Native(Arc<NativeAdapter>),
     Folder(Folder),
     Program(Arc<Program>),
 }
 impl What {
+    fn matches(&self, iface: &IfaceInfo) -> bool {
+        match self {
+            Self::Native(n) => n.matches(iface),
+            _ => Kind::of(iface) == Some(self.kind()),
+        }
+    }
     fn open(allow: Allow) -> Result<Self, String> {
         Ok(match allow {
             Allow::Folder { dir, can_write } => Self::Folder(Folder::open(&dir, can_write)?),
@@ -161,12 +177,14 @@ impl What {
     fn kind(&self) -> Kind {
         match self {
             Self::Folder(_) => Kind::Folder,
+            Self::Native(_) => Kind::Native,
             Self::Program(_) => Kind::Program,
         }
     }
     fn place(&self) -> String {
         match self {
             Self::Folder(f) => f.place(),
+            Self::Native(n) => n.name().into(),
             Self::Program(p) => p.place(),
         }
     }
@@ -204,7 +222,7 @@ impl Allowed {
         if !hit.site.gate.open() {
             return None;
         }
-        (Kind::of(&need.iface) == Some(hit.site.what.kind())).then_some(hit.site.id)
+        hit.site.what.matches(&need.iface).then_some(hit.site.id)
     }
     /// 放行给这根线的文件夹。
     fn folders(&self, strand: &Strand, undo: bool) -> Vec<Arc<Site>> {
@@ -241,14 +259,15 @@ impl Unused {
 
 impl Inner {
     /// 能不能把它放行给这个依赖。
-    fn takes(&self, strand: &str, key: &str, kind: Kind) -> Result<(), Unused> {
+    fn takes(&self, strand: &str, key: &str, what: &What) -> Result<(), Unused> {
+        let kind = what.kind();
         let mut all = self.strands.values();
         let f = all.find(|f| !f.retired && f.name == strand);
         let f = f.ok_or_else(|| Unused::Absent(format!("没有线 {strand}")))?;
         let need = f.needs.iter().find(|n| n.key == key);
         let need = need.ok_or_else(|| Unused::Absent(format!("{strand} 没有依赖 {key}")))?;
         let iface = &need.iface;
-        if Kind::of(iface) != Some(kind) {
+        if !what.matches(iface) {
             return Err(Unused::Unfit(format!(
                 "{strand} 的依赖 {key} 是 {}@{}，不是{}（{}）",
                 iface.name,
@@ -261,6 +280,9 @@ impl Inner {
             return Err(Unused::Unfit(format!(
                 "{strand} 是旧格式的镜像，要重新编译"
             )));
+        }
+        if let (What::Native(adapter), Some(metadata)) = (what, &f.plan.native) {
+            adapter.check(iface, metadata).map_err(Unused::Unfit)?;
         }
         Ok(())
     }
@@ -298,17 +320,27 @@ impl Runtime {
         early: bool,
         wait: Duration,
     ) -> Result<(), String> {
-        static NEXT: AtomicU64 = AtomicU64::new(1 << 62);
         if self.clock.is_virtual() {
             return Err("offline：测试运行时不能放行文件夹和程序，请织入假的提供方".into());
         }
-        let what = What::open(allow)?;
+        self.install_allowed(strand, key, What::open(allow)?, early, wait)
+    }
+
+    fn install_allowed(
+        &self,
+        strand: &str,
+        key: &str,
+        what: What,
+        early: bool,
+        wait: Duration,
+    ) -> Result<(), String> {
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 62);
         let mut replaced = false;
         loop {
             let mut st = self.st();
             st.allowed.prune();
             if !st.strands.is_empty() {
-                match st.takes(strand, key, what.kind()) {
+                match st.takes(strand, key, &what) {
                     Err(Unused::Absent(_)) if early => {}
                     fits => fits.map_err(Unused::why)?,
                 }
@@ -351,7 +383,7 @@ impl Runtime {
             }
             let kind = g.site.what.kind();
             let woven = st.strands.values().any(|f| f.name == g.strand);
-            let why = match st.takes(&g.strand, &g.key, kind) {
+            let why = match st.takes(&g.strand, &g.key, &g.site.what) {
                 Ok(()) => continue,
                 // 可能是以后才插入的线。
                 Err(_) if !woven && st.manage.plugins.expected() => continue,
@@ -381,9 +413,9 @@ impl Reply {
     }
 }
 
-pub(super) struct Binding {
-    site: Arc<Site>,
-    contract: Contract,
+pub(super) enum Binding {
+    Builtin(Arc<Site>, Contract),
+    Native(Arc<Site>, IfaceInfo),
 }
 
 impl Call<'_> {
@@ -395,12 +427,14 @@ impl Call<'_> {
         let id = Self::bound(strand, key)?;
         let grant = st.allowed.0.iter().find(|g| g.site.id == id)?;
         let need = strand.needs.iter().find(|n| n.key == *key)?;
-        let contract = Contract::of(&need.iface)?;
         let site = &grant.site;
-        (contract.kind() == site.what.kind() && site.gate.accepts(self.undo)).then(|| Binding {
-            site: site.clone(),
-            contract,
-        })
+        if !site.gate.accepts(self.undo) || !site.what.matches(&need.iface) {
+            return None;
+        }
+        match &site.what {
+            What::Native(_) => Some(Binding::Native(site.clone(), need.iface.clone())),
+            _ => Some(Binding::Builtin(site.clone(), Contract::of(&need.iface)?)),
+        }
     }
 
     pub(super) async fn use_allowed(
@@ -412,7 +446,16 @@ impl Call<'_> {
         ret: usize,
         act: bool,
     ) -> Result<u64, String> {
-        let Binding { site, contract } = binding;
+        let (site, contract) = match binding {
+            Binding::Builtin(site, c) => (site, c),
+            Binding::Native(site, iface) => {
+                let What::Native(adapter) = &site.what else {
+                    return Err("原生授权不匹配".into());
+                };
+                adapter.check(&iface, &self.vm.spec)?;
+                return self.call_native(&site, member, args, ret, act).await;
+            }
+        };
         let codec = &contract.abi().1;
         let Some((input, output)) = codec.calls.get(member).filter(|_| !act) else {
             return Err(format!("{} 没有这个成员", contract.iface()));

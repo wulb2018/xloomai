@@ -167,21 +167,23 @@ impl Allowed {
 }
 
 impl Observation {
-    pub(in crate::runtime) fn counts(self) -> (GrantCounts, GrantCounts) {
+    pub(in crate::runtime) fn counts(self) -> (GrantCounts, GrantCounts, GrantCounts) {
+        let mut native = GrantCounts::default();
         let mut folders = GrantCounts::default();
         let mut programs = GrantCounts::default();
         for (kind, gate) in self.0 {
             gate.count(match kind {
                 Kind::Folder => &mut folders,
                 Kind::Program => &mut programs,
+                Kind::Native => &mut native,
             });
         }
-        (folders, programs)
+        (folders, programs, native)
     }
 }
 
 /// 交给真正做事的线程。取消等待、丢弃 JoinHandle 都不能提前交还。
-pub(super) struct Turn {
+pub(in crate::runtime::v5) struct Turn {
     gate: Arc<Gate>,
     pub(super) stop: Arc<Stop>,
     _permit: Option<OwnedSemaphorePermit>,
@@ -198,6 +200,10 @@ impl Drop for Turn {
 }
 
 impl Turn {
+    pub(in crate::runtime::v5) fn accepts(&self, undo: bool) -> bool {
+        self.gate.accepts(undo)
+    }
+
     pub(super) fn idle(mut self) -> Self {
         self._permit.take();
         self

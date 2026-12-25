@@ -1,0 +1,18 @@
+/// Trusted native binding example.
+strand Example @1 {
+    need api: NativeApi@1
+
+    /// Pass a nested record by value.
+    tool change(input: AbiRecord) -> AbiRecord uses fire {
+        const changed = fire api.transform(input)
+            compensate none
+        return changed
+    }
+
+    /// Return a status or the sum.
+    tool sum(input: Bytes) -> Result[U32, I32] uses fire {
+        const answer = fire api.abi_sum(input)
+            compensate none
+        return answer
+    }
+}

@@ -43,6 +43,8 @@ pub struct ResourceSnapshot {
     pub net_revoking: bool,
     pub folders: GrantCounts,
     pub programs: GrantCounts,
+    /// 由嵌入宿主显式放行的原生适配器。
+    pub native: GrantCounts,
 }
 
 impl Runtime {
@@ -53,7 +55,7 @@ impl Runtime {
             let st = self.st();
             (st.outbound.clone(), st.allowed.observation())
         };
-        let (folders, programs) = local.counts();
+        let (folders, programs, native) = local.counts();
         let (outbound_pending, net_revoked, net_revoking) = outbound.observation();
         ResourceSnapshot {
             connections: super::v5::net::connection_counts(&self.inner),
@@ -63,6 +65,7 @@ impl Runtime {
             net_revoking,
             folders,
             programs,
+            native,
         }
     }
 }
