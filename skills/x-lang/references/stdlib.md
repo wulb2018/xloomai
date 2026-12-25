@@ -441,3 +441,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ### 有界消息和等待（`WaitEnd`）
 
 用 `system.Events@1` 的 channel、group 创建 `ChannelId`、`GroupId`。send 入队，select(owner, sources, deadline) 登记一次等待，返回 `WaitId`。截止用 now_ms 同域的绝对毫秒。`take` 返回 `Result[Option[WaitEnd], SystemErr]`。`ok(none)` 仍待决，`ok(some(end))` 只交付一次。`WaitEnd` 可为 message、drained、expired、cancelled 或 failed。cancel 单个或 stop 整组后仍要领取已决结果，再 finish。close 后读完才能 release。上限见 spec/std.md 18.5。测试文件里 weave testing.FakeEvents，p.advance(delta) 推动时钟，p.fail(id, cause) 注入故障。当前没有自动绑定的系统事件源。
+
+## 19　`std.os`
+
+`OsString` 保留 linux(Bytes) 或 windows(List[U16])，`wide` 从文本生成后者。strict 严格转文本，display 只展示，has_zero 检查嵌零。path 返回 `Path`（含 `Prefix`、原始前缀、根、绝对标志和分量）。strip_prefix 和 relative_to 返回可选的原始分量列表，不推导授权。`Environment` 的 snapshot 返回含 `Variable` 的 `Snapshot`，另有 directory、version。须单独提供并放行。

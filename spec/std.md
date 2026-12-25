@@ -517,3 +517,21 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 6. 注入故障、截止、消息、关闭、取消按提供方处理顺序竞争，首个终态不可更改。任务故障为 `WaitEnd.failed(cause)`，保留原始 `SystemErr` 的操作、来源、原始码、进度、确定性和重试建议。调用本身被拒用外层 `err`，操作名为 `events.` 加方法名，来源 library，无原始码，进度不适用，结果已知。禁止据此自动重发消息。
 
 离线实例同时最多 16 条通道、16 个组和 64 个未领取任务。满额或资源未排空为 `busy`，与 `would_block` 一样仅在条件变化后再尝试。容量、来源数、时限不合法分别为 `invalid_capacity`、`invalid_length`、`invalid_position`。未知编号、重复来源为 `invalid_state`。向已关闭通道发送、向已停止组登记为 `closed`。消息超限或编号用尽为 `too_large`。这些拒绝均不分配编号、不消费消息。
+
+## 19　`std.os`
+
+[源码](../std/x/os.x)的 `OsString.linux(Bytes)` 和 `OsString.windows(List[U16])` 显式选择平台，在任一宿主均可处理。Linux 文本用 `s.bytes()`，Windows 用 `os.wide(s)`。两种表示都保留嵌零，`has_zero()` 可在进入零结尾接口前检查并拒绝。严格转换 `strict()` 遇到非法 UTF-8 或未配对的代理项返回 none。`display()` 用替代字符显示，多个原值可显示为同一串。往返传递、比较、路径和授权都不能借道显示文字。
+
+### 19.1　词法路径
+
+`path()` 返回 `Path`。原始前缀 `prefix` 和类型 `kind` 分离。Linux 只有斜线分隔，反斜杠是普通字节。Windows 识别盘符、UNC 共享、设备和逐字前缀，普通路径接受两种斜杠。逐字前缀下只用反斜杠分隔，保留单点。普通路径折叠重复分隔符和内部单点，保留开头相对单点和所有双点。根不在 parts 内。Windows 的单个前导分隔符有根但不绝对，只有盘符没有根也是相对路径。UNC 共享自带根。结果不表示系统接受该拼写。分量视图无法还原尾分隔符，须保留原值。
+
+`target.strip_prefix(base)` 按完整分量去前缀。相等返回 some([])，失败返回 none。`target.relative_to(base)` 从目录 base 出发，忽略开头相对单点，用双点退回公共分量再追加目标尾部。无法倒退的基准双点、设备和逐字前缀拒绝相对化。两操作均要求平台、根状态、前缀类型和原始前缀完全相同，不折叠大小写。结果仅供词法计算，双点和链接都可能越界，访问仍由宿主核验。
+
+### 19.2　授权环境
+
+[示例](examples/startup_info.x)的 `need env: os.Environment@1` 是提供方依赖。导入模块不会读取本机信息。运行时接入见 R13。
+
+- `snapshot(names)` 返回同一启动时点的 `Snapshot`。args 为宿主明确传给该应用的参数，按顺序保留空值，不含宿主命令行。cwd 为授权的启动目录。variables 按请求顺序逐项返回 `Variable`，含重复项，空请求不枚举变量。保留请求的名字。已授权但缺失为 none，有值但为空为 some(空原值)。键匹配遵循目标系统，Linux 逐字节，Windows 按系统环境名规则。禁止读取其他线的配置。
+- `directory(name)` 逐项请求 home、temp、config、data、cache。缺失时返回 not_found，不创建目录。返回值不附带文件权限。`version()` 返回放行的操作系统版本文字，不拼入用户名、主机名和环境项。
+- 授权按实例、调用方和项目检查，快照含未放行项时整次拒绝，返回 policy / permission_denied，不泄露其存在性。变量名为空、含等号或零、平台不符以及未知目录键报 library / other("invalid_argument")。操作名为 os.snapshot、os.directory 或 os.version，字节进度不适用。仅真实系统错误携带相应原始码。所有操作只读，禁止通过修改进程全局环境或工作目录实现。
