@@ -1,0 +1,130 @@
+<Window xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="X · 经纬" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" AllowsTransparency="True"
+        FontFamily="Microsoft YaHei UI" FontSize="14" Background="Transparent"
+        Foreground="#151B3B" UseLayoutRounding="True">
+    <Window.Resources>
+        <LinearGradientBrush x:Key="Blue" StartPoint="0,0" EndPoint=".72,1">
+            <GradientStop Color="#637CFF" Offset="0"/>
+            <GradientStop Color="#303CEE" Offset=".5"/>
+            <GradientStop Color="#2733D0" Offset="1"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Warp" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#6984FF" Offset="0"/>
+            <GradientStop Color="#3034EE" Offset=".23"/>
+            <GradientStop Color="#101690" Offset=".45"/>
+            <GradientStop Color="#5164FF" Offset=".7"/>
+            <GradientStop Color="#2023C0" Offset="1"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Weft" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#32E7E9" Offset="0"/>
+            <GradientStop Color="#00CDDD" Offset=".25"/>
+            <GradientStop Color="#0051AA" Offset=".45"/>
+            <GradientStop Color="#00BCDB" Offset=".67"/>
+            <GradientStop Color="#0062D4" Offset="1"/>
+        </LinearGradientBrush>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource Blue}"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Padding" Value="14,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Face" CornerRadius="15" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".87"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".68"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Border BorderBrush="#C6D1EC" BorderThickness="1" CornerRadius="20">
+        <Border.Background>
+            <LinearGradientBrush StartPoint=".5,.4" EndPoint=".5,1">
+                <GradientStop Color="White" Offset="0"/>
+                <GradientStop Color="#F5F8FF" Offset="1"/>
+            </LinearGradientBrush>
+        </Border.Background>
+        <Grid>
+            <StackPanel>
+                <Grid MinHeight="72">
+                    <Grid Name="Mark" Width="56" Height="56" HorizontalAlignment="Left" Margin="8,0,0,0"
+                          Background="Transparent" ToolTip="单击打开菜单，拖动可移动窗口">
+                        <Grid.ContextMenu>
+                            <ContextMenu Name="Menu">
+                                <MenuItem Header="模型设置" Tag="/设置"/>
+                                <MenuItem Header="随手记示例" Tag="/示例"/>
+                                <MenuItem Header="运行应用" Tag="/运行"/>
+                                <MenuItem Header="查看源码" Tag="/源码"/>
+                                <MenuItem Header="撤回修改" Tag="/撤回"/>
+                                <MenuItem Header="帮助" Tag="/帮助"/>
+                                <Separator/>
+                                <MenuItem Header="最小化" Name="Minimize"/>
+                                <MenuItem Header="关闭" Name="Quit"/>
+                            </ContextMenu>
+                        </Grid.ContextMenu>
+                        <Viewbox Width="36" Height="36">
+                            <Canvas Width="100" Height="100">
+                                <Path Data="M2 10H16L80 90H66Z M20 10H34L98 90H84Z" Fill="{StaticResource Warp}"/>
+                                <Path Data="M66 10H80L16 90H2Z M84 10H98L34 90H20Z" Fill="{StaticResource Weft}"/>
+                                <Path Data="M20 10H34L98 90H84Z" Clip="M0 0H90L10 100H0Z" Fill="{StaticResource Warp}"/>
+                                <Path Data="M2 10H16L80 90H66Z" Clip="M90 0H100V100H10Z" Fill="{StaticResource Warp}"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Grid>
+                    <Grid Margin="76,14,72,14">
+                        <TextBlock Name="Hint" Foreground="#5A6582" FontSize="16" VerticalAlignment="Center" Text="想做一个什么软件？"/>
+                        <TextBox Name="Prompt" VerticalAlignment="Center" Background="Transparent" BorderThickness="0"
+                                 Padding="0" FontSize="16" MaxLines="6" TextWrapping="Wrap" AcceptsReturn="True"
+                                 VerticalScrollBarVisibility="Auto" CaretBrush="#3043EE" AutomationProperties.Name="输入要求"/>
+                    </Grid>
+                    <Button Name="Action" HorizontalAlignment="Right" Width="46" Height="44" Margin="0,0,17,0"
+                            Padding="0" ToolTip="语音输入" AutomationProperties.Name="语音输入">
+                        <Grid Width="24" Height="24">
+                            <Path Name="Glyph" Stroke="White" StrokeThickness="1.8" StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  Data="M8.25 5.75 A3.75 3.75 0 0 1 15.75 5.75 V11 A3.75 3.75 0 0 1 8.25 11 Z M5 10.5V11A7 7 0 0 0 19 11V10.5 M12 18V22"/>
+                        </Grid>
+                    </Button>
+                </Grid>
+                <StackPanel Name="Setup" Visibility="Collapsed" Margin="22,0,22,20">
+                    <TextBlock Text="模型设置" FontWeight="SemiBold" FontSize="16"/>
+                    <ComboBox Name="Vendor" Margin="0,10,0,0" Padding="8" DisplayMemberPath="name" SelectedValuePath="id"/>
+                    <TextBlock Name="Destination" Margin="0,6,0,10" Foreground="#5A6582" FontSize="12" TextWrapping="Wrap"/>
+                    <TextBlock Text="模型名" Margin="0,0,0,4"/>
+                    <ComboBox Name="Model" IsEditable="True" Padding="8"/>
+                    <TextBlock Text="API key · 留空沿用已保存的凭据" Margin="0,10,0,4"/>
+                    <PasswordBox Name="Secret" Padding="8" MaxLength="4096"/>
+                    <TextBlock Text="联网开发会发送你的需求、当前项目的源码、测试和诊断。每次最多请求三轮。" TextWrapping="Wrap" Margin="0,12" Foreground="#5A6582"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Name="Cancel" Content="取消" Foreground="#3043EE" Background="#E7ECFF" Margin="0,0,10,0"/>
+                        <Button Name="Save" Content="保存并使用"/>
+                    </StackPanel>
+                </StackPanel>
+                <Border Name="Result" Visibility="Collapsed" Margin="20,0,20,18" BorderThickness="0,1,0,0" BorderBrush="#DBE3F6">
+                    <TextBox Name="Report" Margin="0,12,0,0" IsReadOnly="True" Background="Transparent" BorderThickness="0"
+                             TextWrapping="Wrap" MinHeight="40" MaxHeight="310" VerticalScrollBarVisibility="Auto"/>
+                </Border>
+            </StackPanel>
+            <Canvas VerticalAlignment="Bottom" IsHitTestVisible="False" Height="18" Clip="M0 0H458 Q458 18 439 18H19 Q0 18 0 0Z">
+                <Canvas.Resources>
+                    <LinearGradientBrush x:Key="Indigo" StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#003643FF" Offset="0"/><GradientStop Color="#667B8DFF" Offset=".33"/>
+                        <GradientStop Color="#D93643FF" Offset=".67"/><GradientStop Color="#2E6274FF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="Cyan" StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#0000AEC8" Offset="0"/><GradientStop Color="#9958D9F4" Offset=".33"/>
+                        <GradientStop Color="#EF04BACE" Offset=".67"/><GradientStop Color="#3D20CFFF" Offset="1"/>
+                    </LinearGradientBrush>
+                </Canvas.Resources>
+                <Path Stroke="{StaticResource Indigo}" StrokeThickness="2.15" Data="M37 13C130 2 178 31 265 14S366 28 480 9 M37 16C130 5 178 34 265 17S366 31 480 12"/>
+                <Path Stroke="{StaticResource Cyan}" StrokeThickness="1.95" Data="M10 18C150 28 191 -1 280 16S369 -7 477 20 M10 21C150 31 191 2 280 19S369 -4 477 23"/>
+            </Canvas>
+        </Grid>
+    </Border>
+</Window>
