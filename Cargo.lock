@@ -1577,6 +1577,7 @@ dependencies = [
  "libc",
  "windows",
  "windows-core",
+ "windows-sys",
 ]
 
 [[package]]

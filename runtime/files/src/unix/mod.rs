@@ -1,5 +1,5 @@
 //! 每一段都用 `openat` 相对于上一段打开，`O_NOFOLLOW` 让链接打不开。
-use super::{Fault, Info, Res};
+use super::{Domain, Fault, Info, Legacy, Res};
 use libc::{c_char, c_int, mode_t, AT_FDCWD, AT_SYMLINK_NOFOLLOW};
 use std::ffi::{CStr, CString};
 use std::fs::File;
@@ -9,6 +9,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 mod trash;
+
+pub(super) const DOMAIN: Domain = Domain::Errno;
 
 const FOLDER: c_int = libc::O_PATH | libc::O_DIRECTORY;
 /// 管道没有人写时，打开它会一直等。
@@ -22,20 +24,20 @@ pub fn shown(path: &Path) -> String {
     path.display().to_string()
 }
 
-pub fn fault(e: &io::Error) -> Option<Fault> {
+pub fn fault(e: &io::Error) -> Option<Legacy> {
     Some(match e.raw_os_error()? {
-        libc::ENOENT => Fault::Missing,
-        libc::EEXIST => Fault::Exists,
-        libc::EACCES | libc::EPERM | libc::EROFS | libc::ELOOP => Fault::Denied,
-        libc::ENOTDIR | libc::EISDIR => Fault::WrongKind,
-        libc::ENAMETOOLONG | libc::EILSEQ => Fault::BadName,
-        libc::EBUSY | libc::ETXTBSY => Fault::Busy,
+        libc::ENOENT => Legacy::Missing,
+        libc::EEXIST => Legacy::Exists,
+        libc::EACCES | libc::EPERM | libc::EROFS | libc::ELOOP => Legacy::Denied,
+        libc::ENOTDIR | libc::EISDIR => Legacy::WrongKind,
+        libc::ENAMETOOLONG | libc::EILSEQ => Legacy::BadName,
+        libc::EBUSY | libc::ETXTBSY => Legacy::Busy,
         _ => return None,
     })
 }
 
 fn text(s: &[u8]) -> Res<CString> {
-    CString::new(s).map_err(|_| Fault::BadName)
+    CString::new(s).map_err(|_| Fault::library(Legacy::BadName))
 }
 fn check(n: c_int) -> io::Result<c_int> {
     match n {
@@ -62,14 +64,18 @@ pub struct Dir(OwnedFd);
 
 impl Dir {
     pub fn root(path: &Path) -> Res<Self> {
-        let gone = |why: String| Fault::Failed(format!("放行的文件夹 {} {why}", shown(path)));
+        let gone = |why: String| Legacy::Failed(format!("放行的文件夹 {} {why}", shown(path)));
         let name = text(path.as_os_str().as_bytes())?;
         let dir = open(AT_FDCWD, &name, FOLDER, 0);
-        let dir = Self(dir.map_err(|e| gone(format!("打不开：{e}")))?);
+        let dir = Self(dir.map_err(|e| {
+            let kind = gone(format!("打不开：{e}"));
+            Fault::from(e).remap(kind)
+        })?);
         // 放行以后它上面的某一段可能被换成了链接。
         match dir.path() {
             Ok(real) if real == path => Ok(dir),
-            _ => Err(gone("换了位置".into())),
+            Ok(_) => Err(Fault::moved(gone("换了位置".into()))),
+            Err(e) => Err(Fault::from(e).remap(gone("换了位置".into()))),
         }
     }
     fn path(&self) -> io::Result<PathBuf> {
@@ -95,7 +101,7 @@ impl Dir {
         let next = self.open(name, FOLDER, 0).map(Self);
         // 链接和文件都是“不是文件夹”，分开说。
         match next {
-            Err(Fault::WrongKind) => self.info(name).and(Err(Fault::WrongKind)),
+            Err(e) if matches!(e.kind, Legacy::WrongKind) => self.info(name).and(Err(e)),
             next => next,
         }
     }
@@ -111,11 +117,11 @@ impl Dir {
     pub fn itself(&self) -> Res<Info> {
         let mut s = unsafe { std::mem::zeroed() };
         check(unsafe { libc::fstat(self.0.as_raw_fd(), &mut s) })?;
-        describe(&s).ok_or(Fault::Denied)
+        describe(&s).ok_or_else(Fault::refused)
     }
     /// 链接、设备和管道是 `Denied`。
     pub fn info(&self, name: &str) -> Res<Info> {
-        describe(&self.stat(&text(name.as_bytes())?)?).ok_or(Fault::Denied)
+        describe(&self.stat(&text(name.as_bytes())?)?).ok_or_else(Fault::refused)
     }
 
     /// 每一项调用一次 `each`，它返回 `false` 时不再往下看。链接不算。
@@ -157,15 +163,15 @@ impl Dir {
     fn file(&self, name: &str, flags: c_int) -> Res<File> {
         // 先看一眼，打开设备可能有副作用。
         match self.info(name) {
-            Ok(i) if i.is_folder => return Err(Fault::WrongKind),
-            Err(Fault::Missing) if flags & libc::O_CREAT != 0 => {}
+            Ok(i) if i.is_folder => return Err(Fault::library(Legacy::WrongKind)),
+            Err(e) if matches!(e.kind, Legacy::Missing) && flags & libc::O_CREAT != 0 => {}
             Err(e) => return Err(e),
             Ok(_) => {}
         }
         let file = File::from(self.open(name, flags | FILE, 0o666)?);
         match file.metadata()?.is_file() {
             true => Ok(file),
-            false => Err(Fault::Denied),
+            false => Err(Fault::refused()),
         }
     }
     pub fn read(&self, name: &str) -> Res<File> {
@@ -181,7 +187,7 @@ impl Dir {
         // 改名不看原来的文件让不让写，自己先看。
         let old = match self.file(name, libc::O_WRONLY) {
             Ok(old) => Some(old),
-            Err(Fault::Missing) => None,
+            Err(e) if matches!(e.kind, Legacy::Missing) => None,
             Err(e) => return Err(e),
         };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);

@@ -8,17 +8,18 @@ pub fn put(dir: &Dir, name: &str) -> Res<()> {
     let disk = dir.stat(&from)?.st_dev;
     let above = dir.path()?;
     let path = above.join(name);
-    let no_bin = |why: &dyn std::fmt::Display| {
-        Fault::Failed(format!("{} 放不进回收站，没有删除：{why}", path.display()))
+    let no_bin = |why: io::Error| {
+        let kind = Legacy::Failed(format!("{} 放不进回收站，没有删除：{why}", path.display()));
+        Fault::from(why).remap(kind)
     };
-    let (bin, shown) = bin(&above, &path, disk as u64).map_err(|e| no_bin(&e))?;
+    let (bin, shown) = bin(&above, &path, disk as u64).map_err(no_bin)?;
     let info = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
         escaped(&shown),
         now()
     );
     let files = text(bin.join("files").as_os_str().as_bytes())?;
-    let files = Dir(open(AT_FDCWD, &files, FOLDER, 0).map_err(|e| no_bin(&e))?);
+    let files = Dir(open(AT_FDCWD, &files, FOLDER, 0).map_err(no_bin)?);
     for n in 1.. {
         let new = match n {
             1 => name.to_owned(),
@@ -32,7 +33,7 @@ pub fn put(dir: &Dir, name: &str) -> Res<()> {
             .open(&note);
         let mut made = match made {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            made => made.map_err(|e| no_bin(&e))?,
+            made => made.map_err(no_bin)?,
         };
         let done = made.write_all(info.as_bytes()).and_then(|_| {
             let new = CString::new(new)?;
@@ -41,7 +42,7 @@ pub fn put(dir: &Dir, name: &str) -> Res<()> {
         let Err(e) = done else { return Ok(()) };
         let _ = fs::remove_file(&note);
         if e.raw_os_error() != Some(libc::EEXIST) {
-            return Err(no_bin(&e));
+            return Err(no_bin(e));
         }
     }
     unreachable!()
