@@ -11,7 +11,9 @@ mod drain;
 use drain::Gate;
 pub use drain::LocalDrain;
 pub(super) use drain::Turn;
+mod events;
 mod files;
+pub use events::EventWake;
 mod native;
 pub use native::NativeAdapter;
 mod readers;
@@ -34,6 +36,7 @@ pub enum Allow {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Events,
     Native,
     Folder,
     Program,
@@ -44,6 +47,7 @@ type Abi = (x_xir::Unit, Codec);
 /// 放行按资源种类管理，参数与返回布局跟随调用方实际声明的依赖。
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Contract {
+    Events,
     Readers,
     Folder,
     SystemFolder,
@@ -58,12 +62,14 @@ impl Kind {
     fn noun(self) -> &'static str {
         match self {
             Self::Folder => "文件夹",
+            Self::Events => "事件队列",
             Self::Native => "原生适配器",
             Self::Program => "程序",
         }
     }
     fn iface(self) -> &'static str {
         match self {
+            Self::Events => "std.system.Events@1",
             Self::Native => "NativeApi@1",
             Self::Folder => "std.fs.Folder@1、std.system.Folder@1 或 std.system.Readers@1",
             Self::Program => "std.process.Program@1 或 std.system.Program@1",
@@ -72,7 +78,8 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
+        Self::Events,
         Self::Readers,
         Self::Folder,
         Self::SystemFolder,
@@ -82,6 +89,7 @@ impl Contract {
 
     fn kind(self) -> Kind {
         match self {
+            Self::Events => Kind::Events,
             Self::Folder | Self::SystemFolder | Self::Readers => Kind::Folder,
             Self::Program | Self::SystemProgram => Kind::Program,
         }
@@ -89,6 +97,7 @@ impl Contract {
 
     fn iface(self) -> &'static str {
         match self {
+            Self::Events => "std.system.Events",
             Self::Folder => "std.fs.Folder",
             Self::SystemFolder => "std.system.Folder",
             Self::Readers => "std.system.Readers",
@@ -101,12 +110,14 @@ impl Contract {
         all.find(|k| iface.name == k.iface() && iface.major == 1)
     }
     fn abi(self) -> &'static Abi {
+        static EVENTS: OnceLock<Abi> = OnceLock::new();
         static FOLDER: OnceLock<Abi> = OnceLock::new();
         static SYSTEM_FOLDER: OnceLock<Abi> = OnceLock::new();
         static READERS: OnceLock<Abi> = OnceLock::new();
         static SYSTEM_PROGRAM: OnceLock<Abi> = OnceLock::new();
         static PROGRAM: OnceLock<Abi> = OnceLock::new();
         let (abi, text) = match self {
+            Self::Events => (&EVENTS, include_str!("system-events.xir")),
             Self::Folder => (&FOLDER, include_str!("folder.xir")),
             Self::SystemFolder => (&SYSTEM_FOLDER, include_str!("system-folder.xir")),
             Self::Readers => (&READERS, include_str!("system-readers.xir")),
@@ -157,6 +168,7 @@ pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str
 }
 
 enum What {
+    Events(events::Events),
     Native(Arc<NativeAdapter>),
     Folder(Folder),
     Program(Arc<Program>),
@@ -177,6 +189,7 @@ impl What {
     fn kind(&self) -> Kind {
         match self {
             Self::Folder(_) => Kind::Folder,
+            Self::Events(_) => Kind::Events,
             Self::Native(_) => Kind::Native,
             Self::Program(_) => Kind::Program,
         }
@@ -184,6 +197,7 @@ impl What {
     fn place(&self) -> String {
         match self {
             Self::Folder(f) => f.place(),
+            Self::Events(_) => "std.system.Events@1".into(),
             Self::Native(n) => n.name().into(),
             Self::Program(p) => p.place(),
         }
@@ -357,12 +371,16 @@ impl Runtime {
                 replaced = true;
                 continue;
             }
+            let gate = Arc::new(Gate::new(what.place()));
+            if let What::Events(events) = &what {
+                events.start(&gate);
+            }
             st.allowed.0.push(Grant {
                 strand: strand.into(),
                 key: key.into(),
                 site: Arc::new(Site {
                     id: NEXT.fetch_add(1, Ordering::Relaxed),
-                    gate: Arc::new(Gate::new(what.place())),
+                    gate,
                     what,
                     turns: Arc::new(Semaphore::new(AT_ONCE as usize)),
                 }),
@@ -462,6 +480,7 @@ impl Call<'_> {
         };
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
+            Contract::Events => self.events(site, member, input, mem).await?,
             Contract::Readers => self.reader(site, member, input, mem).await?,
             Contract::Folder | Contract::SystemFolder => {
                 self.files(site, contract, member, input, mem).await?

@@ -45,6 +45,8 @@ pub struct ResourceSnapshot {
     pub programs: GrantCounts,
     /// 由嵌入宿主显式放行的原生适配器。
     pub native: GrantCounts,
+    /// 每代一个常驻事件处理任务，加上未交付的调用。
+    pub events: GrantCounts,
 }
 
 impl Runtime {
@@ -55,7 +57,7 @@ impl Runtime {
             let st = self.st();
             (st.outbound.clone(), st.allowed.observation())
         };
-        let (folders, programs, native) = local.counts();
+        let (folders, programs, native, events) = local.counts();
         let (outbound_pending, net_revoked, net_revoking) = outbound.observation();
         ResourceSnapshot {
             connections: super::v5::net::connection_counts(&self.inner),
@@ -66,6 +68,7 @@ impl Runtime {
             folders,
             programs,
             native,
+            events,
         }
     }
 }

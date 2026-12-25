@@ -3,6 +3,7 @@
 [环境检查与启动探测](environment.md) · [系统能力逐项复核](coverage.md)
 
 嵌入者可以用[静态原生适配器](core/native/README.md)向指定依赖放行已链接的同步 C 函数。
+嵌入者也可以为指定依赖建立[实时 Events 提供方](core/events.md)，等待通知后再领取消息。
 
 原生镜像宿主运行在 Windows x64（MSVC）和 Linux x86_64（glibc）上，两个系统使用同一份 `.xs`。Linux 上编译前要安装 `pkg-config` 和 `libssl-dev`，系统加载器只有 Windows 上能用。线镜像包含原生机器码，和宿主共享地址空间。只织入可信来源的镜像。故障隔离能处理线内的 panic、访问违例和栈溢出，无法防止任意原生代码改写宿主内存。
 
