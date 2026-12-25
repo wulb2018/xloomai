@@ -589,3 +589,19 @@ X41 是平台中立的小窗合同和可离线运行的消息处理代码。需�
 `zone(name, year)` 按名称和公历年向提供方请求带版本的 `std.date.ZoneTable`。名称是数据标识，不能作为文件路径打开。规则应覆盖所请求年份及换算所需边界，无法提供时报错，不回退为本机时区。时间错误分别使用 `clock.sleep_until` 和 `clock.zone`。没有内置完整时区数据库。
 
 `ZoneTable` 在 UTC 半开区间 [start, end) 内有效。名称、版本非空，转换点严格递增且位于内部，偏移是 -1439 到 1439 的整数分钟。`offset_at(t)` 从变更时刻起应用新偏移。`resolve(local)` 严格检查日历日期，并要求用最大正负偏移得到的候选都在有效范围内。规则无效、日期非法、覆盖不足分别为 invalid_rules、invalid_date、outside。候选按所处区间校验，零个为 skipped，一个为 unique，两个为 repeated，先后按 UTC 排序，超过两个报 invalid_rules。由调用方决定跳过、改期或在重复时间中选择。原有 `DateTime.to_instant(Zone)` 的兼容规则不变。
+
+## 22　目录观察和快照对照
+
+`std.os.Changes@1` 是目录授权下的资源接口。`open(path, capacity)` 申请一个观察代，容量 1 到 4096。沿用 Files 的逐段核权、所有者调用与关闭规则，只观察一层。监听先于首次枚举建立。`WatchId` 不能跨键、实例或代复用。`now_ms(id)` 给出该观察域的非负单调毫秒，`next(id, timeout_ms)` 等待 0 到 30000 毫秒。关闭、取消、撤权后停止投递，按调用的正常取消规则结束，不能把失权当作目录空了。
+
+`snapshot(id)` 返回 Listing。root 是当时核对的目录身份，epoch 为非空观察代标识，sequence 是本次已覆盖的非负序号。只有全部条目已取到且与通知交接无缺口才标 complete。枚举中发生变化时保留未覆盖的通知，无法保证则返回不完整，重新枚举。禁止截断后当作完整。根被替换或无法再核实须报告 invalidated 或错误，不能悄悄切换。重启换代须重新取得完整快照。若用[单批原生扩展](abi-examples/watch/README.md)，两次建立间的空档必须按丢失处理。
+
+`Hint.changed` 表示已有变化，序号逐一递增，tick 为观察时刻。队列满或底层丢失必须明确返回 overflow，直到成功重扫前不得恢复普通投递。timeout 表示没有等到变化，cancelled 表示观察终止。`Pending.decide` 以相同域的 now_ms 合并通知，最后一次变化后 50 毫秒或首条变化后 500 毫秒取较早者。超过截止、丢失、序号中断或无效计时触发 rescan。idle 仅表示没有积压。调用者不能把 timeout 当成完整性证明。
+
+[双端 CLI](examples/changes.x) 的 compare 只接收两份快照，不接受系统路径。`Listing.compare` 拒绝不同平台、根变化、同代序号倒退、不完整快照、重复原始名和空身份。跨代只比较完整快照，不推算中间事件。同名对象缺少身份、身份改变或类型改变归入 conflicts。身份相同但元数据变化归入 modified，不能据此证明内容未变。missing 按旧枚举顺序，其余按新顺序。任何结果都不直接触发删除、重命名或覆盖。
+
+```text
+x run spec/examples/changes.x decide --json '{"pending":{"sequence":4,"first_ms":null,"last_ms":null},"hint":{"changed":{"sequence":5,"tick":100}},"now_ms":112}'
+```
+
+返回截止 150 和待处理状态。原始名采用 OsString 的 JSON 表示，Linux 二进制为 Base64，Windows 为 UTF-16 单元数组。compare 的参数为 baseline 和 current。离线用法不需要目录授权。[实时示例](examples/monitor.x)使用同一组计算，需宿主提供 Changes。

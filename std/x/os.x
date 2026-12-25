@@ -1,4 +1,5 @@
 // 字符串和路径计算只处理已有数据。文件操作通过显式绑定的提供方执行。
+use std.encode
 use std.io
 use std.text
 use std.time
@@ -508,4 +509,206 @@ pub interface Directory @1 {
     fn recycle(path: Relative) -> Result[Unit, system.SystemErr] uses fire
     fn delete_permanently(path: Relative) -> Result[Unit, system.SystemErr] uses fire
     fn sync(path: Relative) -> Result[Unit, system.SystemErr] uses fire
+}
+
+/// 单次观察的目录快照。complete 为假时不能用缺少的条目推断删除。
+pub record Listing {
+    root: FileIdentity
+    epoch: Bytes
+    sequence: I64
+    windows: Bool
+    complete: Bool
+    entries: List[DirectoryEntry]
+}
+
+/// 事件只使快照失效。时间为本次观察所用的单调毫秒。
+pub choice Hint {
+    changed(sequence: I64, tick: I64)
+    overflow
+    invalidated
+    cancelled
+    timeout
+}
+
+/// 先开始接收变化，再取得同代快照。
+pub distinct WatchId = I64
+
+/// 单次调用持有一个有界目录观察。超时不撤销观察。
+pub interface Changes @1 resource {
+    fn open(path: Relative, capacity: I64) -> Result[WatchId, system.SystemErr]
+    fn now_ms(id: WatchId) -> Result[I64, system.SystemErr]
+    fn snapshot(id: WatchId) -> Result[Listing, system.SystemErr]
+    fn next(id: WatchId, timeout_ms: I64) -> Result[Hint, system.SystemErr]
+    fn close(id: WatchId)
+}
+
+/// 跨批次只保留已观察到的最后序号与去抖截止。
+pub record Pending {
+    sequence: I64
+    first_ms: Option[I64]
+    last_ms: Option[I64]
+}
+
+/// 调用方决定何时等待、重扫、报告冲突或停止。
+pub choice Decision {
+    idle
+    delay(until_ms: I64, pending: Pending)
+    rescan
+    conflict
+    stopped
+}
+
+/// 合并相邻事件，静默 50 毫秒或累计 500 毫秒后重扫。序号不连续时立即重扫。
+pub fn (p: Pending) decide(hint: Hint, now_ms: I64) -> Decision {
+    var seq = p.sequence
+    var first = p.first_ms
+    var last = p.last_ms
+    match hint {
+        cancelled => {
+            return Decision.stopped
+        }
+        invalidated => {
+            return Decision.conflict
+        }
+        overflow => {
+            return Decision.rescan
+        }
+        timeout => {}
+        changed(n, tick) => {
+            if first.is_none() != last.is_none() or first.unwrap_or(
+                0,
+            ) < 0 or first.unwrap_or(0) > last.unwrap_or(0) {
+                return Decision.rescan
+            }
+            if seq < 0 or seq == 9223372036854775807 or n != seq + 1 {
+                return Decision.rescan
+            }
+            if tick < 0 or tick > now_ms or tick < last.unwrap_or(0) {
+                return Decision.rescan
+            }
+            if not last.is_none() and tick - last.unwrap_or(0) >= 50 {
+                return Decision.rescan
+            }
+            if first.is_none() {
+                set first = some(tick)
+            }
+            set last = some(tick)
+            set seq = n
+        }
+    }
+    if now_ms < 0 or seq < 0 or first.is_none() != last.is_none() {
+        return Decision.rescan
+    }
+    const start = first else {
+        return Decision.idle
+    }
+    const end = last.unwrap_or(-1)
+    if start < 0 or end < start or end > now_ms or end > 9223372036854775757 {
+        return Decision.rescan
+    }
+    var due = end + 50
+    if start <= 9223372036854775307 and start + 500 < due {
+        set due = start + 500
+    }
+    if now_ms >= due {
+        return Decision.rescan
+    }
+    return Decision.delay(
+        until_ms: due,
+        pending: Pending { sequence: seq, first_ms: first, last_ms: last },
+    )
+}
+
+/// 按原始名比较，绝不自动删除或覆盖。身份缺失的同名项单独报告。
+pub record Delta {
+    added: List[OsString]
+    missing: List[OsString]
+    modified: List[OsString]
+    conflicts: List[OsString]
+}
+
+/// 只在快照完整、同根且可比较时才计算差异。
+pub choice ScanError {
+    root_changed
+    incomplete
+    stale
+    invalid
+}
+
+fn (s: OsString) key_bytes() -> String {
+    match s {
+        linux(data) => {
+            return encode.hex(data)
+        }
+        windows(units) => {
+            var raw: List[U8] = []
+            for u in units {
+                raw.push(narrow[U8](u % 256).unwrap_or(0))
+                raw.push(narrow[U8](u / 256).unwrap_or(0))
+            }
+            return encode.hex(Bytes.of(raw))
+        }
+    }
+}
+
+fn (s: Listing) index() -> Result[Map[String, I64], ScanError] {
+    if not s.complete {
+        return err(ScanError.incomplete)
+    }
+    if s.sequence < 0 or s.epoch.len() == 0 or s.root.volume.len() == 0 or s.root.object.len() == 0 {
+        return err(ScanError.invalid)
+    }
+    var positions: Map[String, I64] = Map.new()
+    for i in 0..s.entries.len() {
+        const name = s.entries[i].name
+        const path = Relative { names: [name] }
+        match s.entries[i].info.identity {
+            some(identity) => {
+                if identity.volume.len() == 0 or identity.object.len() == 0 {
+                    return err(ScanError.invalid)
+                }
+            }
+            none => {}
+        }
+        const key = name.key_bytes()
+        if not path.valid(s.windows) or positions.contains(key) {
+            return err(ScanError.invalid)
+        }
+        positions.insert(key: key, value: i)
+    }
+    return ok(positions)
+}
+
+/// 两次完整枚举的差异。跨观察期不比较序号，不能据此推断期间所有事件。
+pub fn (before: Listing) compare(newer: Listing) -> Result[Delta, ScanError] {
+    if before.windows != newer.windows or before.root != newer.root {
+        return err(ScanError.root_changed)
+    }
+    const old = before.index()?
+    const current = newer.index()?
+    if before.epoch == newer.epoch and newer.sequence < before.sequence {
+        return err(ScanError.stale)
+    }
+    var added: List[OsString] = []
+    var missing: List[OsString] = []
+    var modified: List[OsString] = []
+    var conflicts: List[OsString] = []
+    for entry in before.entries {
+        if not current.contains(entry.name.key_bytes()) {
+            missing.push(entry.name)
+        }
+    }
+    for entry in newer.entries {
+        const pos = old.get(entry.name.key_bytes()) else {
+            added.push(entry.name)
+            continue
+        }
+        const prior = before.entries[pos].info
+        if prior.identity.is_none() or prior.identity != entry.info.identity or prior.kind != entry.info.kind {
+            conflicts.push(entry.name)
+        } else if prior != entry.info {
+            modified.push(entry.name)
+        }
+    }
+    return ok(Delta { added: added, missing: missing, modified: modified, conflicts: conflicts })
 }
