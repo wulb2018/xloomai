@@ -666,9 +666,16 @@ impl Web {
         })?;
         let held = self.sockets.hold(&tcp, ask.last)?;
         let _ = tcp.set_nodelay(true);
+        #[cfg(windows)]
+        if ask.until.is_some() {
+            tcp.set_nonblocking(true)
+                .map_err(|e| self.cut(e, ask.until))?;
+        }
         let mut timed = Timed {
             tcp,
             until: ask.until,
+            #[cfg(windows)]
+            stop: (!ask.last).then(|| self.sockets.clone()),
         };
         if let Some(proxy) = &proxy {
             let place = if host.contains(':') {
@@ -772,9 +779,50 @@ fn dial(host: &str, port: u16, until: Option<Instant>) -> Result<TcpStream, Faul
 struct Timed {
     tcp: TcpStream,
     until: Option<Instant>,
+    #[cfg(windows)]
+    stop: Option<Arc<Sockets>>,
 }
 
 impl Timed {
+    // Windows 的套接字限时可能比调用截止早到。只等就绪，按同一截止
+    // 复核空唤醒。实际读写只做一次，不凭系统错误码猜测调用已经到期。
+    #[cfg(windows)]
+    fn ready(&self, until: Instant, events: i16) -> io::Result<()> {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, WSAPoll, WSAPOLLFD};
+
+        let mut fd = WSAPOLLFD {
+            fd: self.tcp.as_raw_socket() as _,
+            events,
+            revents: 0,
+        };
+        loop {
+            if self.stop.as_ref().is_some_and(|s| s.is_closed()) {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(late());
+            }
+            // CancelIoEx 不保证唤醒轮询，长调用也要及时看到 stop。
+            let ms = left.as_nanos().div_ceil(1_000_000).min(50) as i32;
+            // SAFETY: fd 是一个可写的描述符，轮询期间 self 持有套接字。
+            let n = unsafe { WSAPoll(&mut fd, 1, ms) };
+            if n < 0 {
+                // SAFETY: 立即读取本线程上一次 Winsock 调用的错误。
+                return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+            }
+            if n > 0 {
+                // 挂断或连接出错也会唤醒，由实际读写返回 EOF 或具体错误。
+                return if Instant::now() < until {
+                    Ok(())
+                } else {
+                    Err(late())
+                };
+            }
+        }
+    }
+
     fn left(&self) -> io::Result<Option<Duration>> {
         let left = self
             .until
@@ -799,8 +847,26 @@ fn plain(e: io::Error) -> io::Error {
     }
 }
 
+// 就绪后仍然无法读写时保留系统错误，避免 TLS 把它当成继续握手的信号。
+#[cfg(windows)]
+fn transport(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::WouldBlock {
+        io::Error::other(e)
+    } else {
+        e
+    }
+}
+
 impl Read for Timed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(windows)]
+        if let Some(until) = self.until {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.ready(until, windows_sys::Win32::Networking::WinSock::POLLRDNORM)?;
+            return self.tcp.read(buf).map_err(transport);
+        }
         self.tcp.set_read_timeout(self.left()?)?;
         self.tcp.read(buf).map_err(plain)
     }
@@ -808,6 +874,14 @@ impl Read for Timed {
 
 impl Write for Timed {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        #[cfg(windows)]
+        if let Some(until) = self.until {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.ready(until, windows_sys::Win32::Networking::WinSock::POLLWRNORM)?;
+            return self.tcp.write(buf).map_err(transport);
+        }
         self.tcp.set_write_timeout(self.left()?)?;
         self.tcp.write(buf).map_err(plain)
     }

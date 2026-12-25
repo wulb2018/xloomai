@@ -1107,6 +1107,7 @@ dependencies = [
  "x_code",
  "x_codegen",
  "x_execution",
+ "x_files",
  "x_fmt",
  "x_keys",
  "x_link",
