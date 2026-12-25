@@ -55,7 +55,17 @@ serde_json = "1"
         def run(*args):
             return json.loads(subprocess.check_output([helper, *args], cwd=directory, timeout=25))
         cases = run()
-        usage = run("usage")
+        def mixed():
+            report = run("measure")
+            rounds = report.pop("round_ns")
+            total = sum(report[k] for k in ("messages", "cancelled", "expired", "drained"))
+            if len(rounds) != 1000 or total != 10000 or report["reweaves"] != 10:
+                raise RuntimeError(report)
+            report["round_ns"] = percentiles(rounds)
+            report["terminals_per_second"] = round(total * 1000000000 / sum(rounds))
+            return report
+        usage = mixed()
+        restart = mixed()
         (directory / "bench").mkdir()
         (directory / "bench/input").write_bytes(b"abcd")
         samples = run("bench")
@@ -70,7 +80,7 @@ serde_json = "1"
             if result != 22:
                 raise RuntimeError("cross-process result")
         samples.update(new_process=cold[10:], sleep_overshoot=jitter[10:])
-        return dict(cases=cases, usage=usage, profile="dev", warmup=10, repeats=100,
+        return dict(cases=cases, usage=usage, restart=restart, profile="dev", warmup=10, repeats=100,
                     version=subprocess.check_output(["rustc", "-V"], text=True).strip(),
                     ns={key:percentiles(values) for key,values in samples.items()})
 

@@ -1,0 +1,54 @@
+{
+  "usage": {
+    "baseline_after_each": true,
+    "cancelled": 500,
+    "child_calls": 10,
+    "cpu_model": "13th Gen Intel(R) Core(TM) i7-13700K",
+    "cpu_ns": 6287899000,
+    "drained": 1000,
+    "elapsed_ns": 6302543675,
+    "expired": 4000,
+    "file_calls": 1000,
+    "final_zero": true,
+    "messages": 4500,
+    "overflow": 4000,
+    "peak_bytes": 24498176,
+    "pending_revoked": 1,
+    "reweaves": 10,
+    "round_ns": {
+      "p100": 29347188,
+      "p50": 6020105,
+      "p95": 7541228,
+      "p99": 11883267
+    },
+    "startup_ns": 14878934,
+    "terminals_per_second": 1592
+  },
+  "restart": {
+    "baseline_after_each": true,
+    "cancelled": 500,
+    "child_calls": 10,
+    "cpu_model": "13th Gen Intel(R) Core(TM) i7-13700K",
+    "cpu_ns": 5803027000,
+    "drained": 1000,
+    "elapsed_ns": 5819228795,
+    "expired": 4000,
+    "file_calls": 1000,
+    "final_zero": true,
+    "messages": 4500,
+    "overflow": 4000,
+    "peak_bytes": 23724032,
+    "pending_revoked": 1,
+    "reweaves": 10,
+    "round_ns": {
+      "p100": 17273667,
+      "p50": 5659774,
+      "p95": 6925200,
+      "p99": 10060904
+    },
+    "startup_ns": 9053475,
+    "terminals_per_second": 1723
+  },
+  "version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "profile": "dev"
+}
