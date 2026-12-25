@@ -47,6 +47,8 @@ pub struct ResourceSnapshot {
     pub native: GrantCounts,
     /// 每代一个常驻事件处理任务，加上未交付的调用。
     pub events: GrantCounts,
+    /// 仅计授权数，不包含启动信息。
+    pub environments: GrantCounts,
 }
 
 impl Runtime {
@@ -57,7 +59,7 @@ impl Runtime {
             let st = self.st();
             (st.outbound.clone(), st.allowed.observation())
         };
-        let (folders, programs, native, events) = local.counts();
+        let (folders, programs, native, events, environments) = local.counts();
         let (outbound_pending, net_revoked, net_revoking) = outbound.observation();
         ResourceSnapshot {
             connections: super::v5::net::connection_counts(&self.inner),
@@ -69,6 +71,7 @@ impl Runtime {
             programs,
             native,
             events,
+            environments,
         }
     }
 }
