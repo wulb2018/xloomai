@@ -1,0 +1,810 @@
+{
+  "base": "C:\\base",
+  "paths": [
+    {
+      "id": "empty",
+      "input": "",
+      "components": [],
+      "absolute": false,
+      "root": false,
+      "parent": null,
+      "name": null,
+      "stem": null,
+      "extension": null,
+      "base_join_input": "C:\\base\\",
+      "input_join_tail": "tail",
+      "prefix": "",
+      "stripped": ""
+    },
+    {
+      "id": "dot",
+      "input": ".",
+      "components": [
+        [
+          "CurDir",
+          "."
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "",
+      "name": null,
+      "stem": null,
+      "extension": null,
+      "base_join_input": "C:\\base\\.",
+      "input_join_tail": ".\\tail",
+      "prefix": ".",
+      "stripped": ""
+    },
+    {
+      "id": "dotdot",
+      "input": "..",
+      "components": [
+        [
+          "ParentDir",
+          ".."
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "",
+      "name": null,
+      "stem": null,
+      "extension": null,
+      "base_join_input": "C:\\base\\..",
+      "input_join_tail": "..\\tail",
+      "prefix": ".",
+      "stripped": null
+    },
+    {
+      "id": "current",
+      "input": "./a/./b",
+      "components": [
+        [
+          "CurDir",
+          "."
+        ],
+        [
+          "Normal",
+          "a"
+        ],
+        [
+          "Normal",
+          "b"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "./a",
+      "name": "b",
+      "stem": "b",
+      "extension": null,
+      "base_join_input": "C:\\base\\./a/./b",
+      "input_join_tail": "./a/./b\\tail",
+      "prefix": "./a",
+      "stripped": "b"
+    },
+    {
+      "id": "parent",
+      "input": "a/../b",
+      "components": [
+        [
+          "Normal",
+          "a"
+        ],
+        [
+          "ParentDir",
+          ".."
+        ],
+        [
+          "Normal",
+          "b"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "a/..",
+      "name": "b",
+      "stem": "b",
+      "extension": null,
+      "base_join_input": "C:\\base\\a/../b",
+      "input_join_tail": "a/../b\\tail",
+      "prefix": "a",
+      "stripped": "../b"
+    },
+    {
+      "id": "repeated",
+      "input": "a//b///c",
+      "components": [
+        [
+          "Normal",
+          "a"
+        ],
+        [
+          "Normal",
+          "b"
+        ],
+        [
+          "Normal",
+          "c"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "a//b",
+      "name": "c",
+      "stem": "c",
+      "extension": null,
+      "base_join_input": "C:\\base\\a//b///c",
+      "input_join_tail": "a//b///c\\tail",
+      "prefix": "a/b",
+      "stripped": "c"
+    },
+    {
+      "id": "root",
+      "input": "/",
+      "components": [
+        [
+          "RootDir",
+          "\\"
+        ]
+      ],
+      "absolute": false,
+      "root": true,
+      "parent": null,
+      "name": null,
+      "stem": null,
+      "extension": null,
+      "base_join_input": "C:/",
+      "input_join_tail": "/tail",
+      "prefix": "/",
+      "stripped": ""
+    },
+    {
+      "id": "drive_relative",
+      "input": "C:dir\\item",
+      "components": [
+        [
+          "Disk",
+          "C:"
+        ],
+        [
+          "Normal",
+          "dir"
+        ],
+        [
+          "Normal",
+          "item"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "C:dir",
+      "name": "item",
+      "stem": "item",
+      "extension": null,
+      "base_join_input": "C:dir\\item",
+      "input_join_tail": "C:dir\\item\\tail",
+      "prefix": "C:",
+      "stripped": "dir\\item"
+    },
+    {
+      "id": "drive_absolute",
+      "input": "C:\\dir\\item",
+      "components": [
+        [
+          "Disk",
+          "C:"
+        ],
+        [
+          "RootDir",
+          "\\"
+        ],
+        [
+          "Normal",
+          "dir"
+        ],
+        [
+          "Normal",
+          "item"
+        ]
+      ],
+      "absolute": true,
+      "root": true,
+      "parent": "C:\\dir",
+      "name": "item",
+      "stem": "item",
+      "extension": null,
+      "base_join_input": "C:\\dir\\item",
+      "input_join_tail": "C:\\dir\\item\\tail",
+      "prefix": "C:\\dir",
+      "stripped": "item"
+    },
+    {
+      "id": "root_no_drive",
+      "input": "\\dir\\item",
+      "components": [
+        [
+          "RootDir",
+          "\\"
+        ],
+        [
+          "Normal",
+          "dir"
+        ],
+        [
+          "Normal",
+          "item"
+        ]
+      ],
+      "absolute": false,
+      "root": true,
+      "parent": "\\dir",
+      "name": "item",
+      "stem": "item",
+      "extension": null,
+      "base_join_input": "C:\\dir\\item",
+      "input_join_tail": "\\dir\\item\\tail",
+      "prefix": "\\",
+      "stripped": "dir\\item"
+    },
+    {
+      "id": "unc",
+      "input": "\\\\host.invalid\\share\\dir\\item",
+      "components": [
+        [
+          "UNC",
+          "\\\\host.invalid\\share"
+        ],
+        [
+          "RootDir",
+          "\\"
+        ],
+        [
+          "Normal",
+          "dir"
+        ],
+        [
+          "Normal",
+          "item"
+        ]
+      ],
+      "absolute": true,
+      "root": true,
+      "parent": "\\\\host.invalid\\share\\dir",
+      "name": "item",
+      "stem": "item",
+      "extension": null,
+      "base_join_input": "\\\\host.invalid\\share\\dir\\item",
+      "input_join_tail": "\\\\host.invalid\\share\\dir\\item\\tail",
+      "prefix": "\\\\host.invalid\\share",
+      "stripped": "dir\\item"
+    },
+    {
+      "id": "verbatim",
+      "input": "\\\\?\\C:\\dir\\..\\item",
+      "components": [
+        [
+          "VerbatimDisk",
+          "\\\\?\\C:"
+        ],
+        [
+          "RootDir",
+          "\\"
+        ],
+        [
+          "Normal",
+          "dir"
+        ],
+        [
+          "ParentDir",
+          ".."
+        ],
+        [
+          "Normal",
+          "item"
+        ]
+      ],
+      "absolute": true,
+      "root": true,
+      "parent": "\\\\?\\C:\\dir\\..",
+      "name": "item",
+      "stem": "item",
+      "extension": null,
+      "base_join_input": "\\\\?\\C:\\dir\\..\\item",
+      "input_join_tail": "\\\\?\\C:\\dir\\..\\item\\tail",
+      "prefix": "\\\\?\\C:\\dir",
+      "stripped": "..\\item"
+    },
+    {
+      "id": "verbatim_unc",
+      "input": "\\\\?\\UNC\\host.invalid\\share\\item",
+      "components": [
+        [
+          "VerbatimUNC",
+          "\\\\?\\UNC\\host.invalid\\share"
+        ],
+        [
+          "RootDir",
+          "\\"
+        ],
+        [
+          "Normal",
+          "item"
+        ]
+      ],
+      "absolute": true,
+      "root": true,
+      "parent": "\\\\?\\UNC\\host.invalid\\share\\",
+      "name": "item",
+      "stem": "item",
+      "extension": null,
+      "base_join_input": "\\\\?\\UNC\\host.invalid\\share\\item",
+      "input_join_tail": "\\\\?\\UNC\\host.invalid\\share\\item\\tail",
+      "prefix": "\\\\?\\UNC\\host.invalid\\share",
+      "stripped": "\\item"
+    },
+    {
+      "id": "trailing",
+      "input": "a/b/",
+      "components": [
+        [
+          "Normal",
+          "a"
+        ],
+        [
+          "Normal",
+          "b"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "a",
+      "name": "b",
+      "stem": "b",
+      "extension": null,
+      "base_join_input": "C:\\base\\a/b/",
+      "input_join_tail": "a/b/tail",
+      "prefix": "a",
+      "stripped": "b"
+    },
+    {
+      "id": "backslash",
+      "input": "a\\b",
+      "components": [
+        [
+          "Normal",
+          "a"
+        ],
+        [
+          "Normal",
+          "b"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "a",
+      "name": "b",
+      "stem": "b",
+      "extension": null,
+      "base_join_input": "C:\\base\\a\\b",
+      "input_join_tail": "a\\b\\tail",
+      "prefix": "a",
+      "stripped": "b"
+    },
+    {
+      "id": "dotfile",
+      "input": ".profile",
+      "components": [
+        [
+          "Normal",
+          ".profile"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "",
+      "name": ".profile",
+      "stem": ".profile",
+      "extension": null,
+      "base_join_input": "C:\\base\\.profile",
+      "input_join_tail": ".profile\\tail",
+      "prefix": ".",
+      "stripped": null
+    },
+    {
+      "id": "many_dots",
+      "input": "a/archive.tar.gz",
+      "components": [
+        [
+          "Normal",
+          "a"
+        ],
+        [
+          "Normal",
+          "archive.tar.gz"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "a",
+      "name": "archive.tar.gz",
+      "stem": "archive.tar",
+      "extension": "gz",
+      "base_join_input": "C:\\base\\a/archive.tar.gz",
+      "input_join_tail": "a/archive.tar.gz\\tail",
+      "prefix": "a",
+      "stripped": "archive.tar.gz"
+    },
+    {
+      "id": "trailing_dot",
+      "input": "a/file.",
+      "components": [
+        [
+          "Normal",
+          "a"
+        ],
+        [
+          "Normal",
+          "file."
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "a",
+      "name": "file.",
+      "stem": "file",
+      "extension": "",
+      "base_join_input": "C:\\base\\a/file.",
+      "input_join_tail": "a/file.\\tail",
+      "prefix": "a",
+      "stripped": "file."
+    },
+    {
+      "id": "ordinary",
+      "input": "dir/report.txt",
+      "components": [
+        [
+          "Normal",
+          "dir"
+        ],
+        [
+          "Normal",
+          "report.txt"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "dir",
+      "name": "report.txt",
+      "stem": "report",
+      "extension": "txt",
+      "base_join_input": "C:\\base\\dir/report.txt",
+      "input_join_tail": "dir/report.txt\\tail",
+      "prefix": "dir",
+      "stripped": "report.txt"
+    },
+    {
+      "id": "reserved",
+      "input": "dir/CON",
+      "components": [
+        [
+          "Normal",
+          "dir"
+        ],
+        [
+          "Normal",
+          "CON"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "dir",
+      "name": "CON",
+      "stem": "CON",
+      "extension": null,
+      "base_join_input": "C:\\base\\dir/CON",
+      "input_join_tail": "dir/CON\\tail",
+      "prefix": "dir",
+      "stripped": "CON"
+    },
+    {
+      "id": "reserved_ext",
+      "input": "dir/NUL.txt",
+      "components": [
+        [
+          "Normal",
+          "dir"
+        ],
+        [
+          "Normal",
+          "NUL.txt"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "dir",
+      "name": "NUL.txt",
+      "stem": "NUL",
+      "extension": "txt",
+      "base_join_input": "C:\\base\\dir/NUL.txt",
+      "input_join_tail": "dir/NUL.txt\\tail",
+      "prefix": "dir",
+      "stripped": "NUL.txt"
+    },
+    {
+      "id": "segment_boundary",
+      "input": "alpha/item",
+      "components": [
+        [
+          "Normal",
+          "alpha"
+        ],
+        [
+          "Normal",
+          "item"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "alpha",
+      "name": "item",
+      "stem": "item",
+      "extension": null,
+      "base_join_input": "C:\\base\\alpha/item",
+      "input_join_tail": "alpha/item\\tail",
+      "prefix": "al",
+      "stripped": null
+    },
+    {
+      "id": "unicode",
+      "input": "\u76ee\u5f55/\ud83c\udf32.txt",
+      "components": [
+        [
+          "Normal",
+          "\u76ee\u5f55"
+        ],
+        [
+          "Normal",
+          "\ud83c\udf32.txt"
+        ]
+      ],
+      "absolute": false,
+      "root": false,
+      "parent": "\u76ee\u5f55",
+      "name": "\ud83c\udf32.txt",
+      "stem": "\ud83c\udf32",
+      "extension": "txt",
+      "base_join_input": "C:\\base\\\u76ee\u5f55/\ud83c\udf32.txt",
+      "input_join_tail": "\u76ee\u5f55/\ud83c\udf32.txt\\tail",
+      "prefix": "\u76ee\u5f55",
+      "stripped": "\ud83c\udf32.txt"
+    }
+  ],
+  "unit": "u16",
+  "raw": [
+    {
+      "id": "invalid_a",
+      "input": [
+        65,
+        55296,
+        66
+      ],
+      "output": [
+        65,
+        55296,
+        66
+      ],
+      "equal": true,
+      "valid_text": false,
+      "lossy": "A\ufffdB",
+      "contains_zero": false,
+      "name_units": [
+        65,
+        55296,
+        66
+      ],
+      "list_split_units": [
+        [
+          65,
+          55296,
+          66
+        ]
+      ]
+    },
+    {
+      "id": "invalid_b",
+      "input": [
+        65,
+        55297,
+        66
+      ],
+      "output": [
+        65,
+        55297,
+        66
+      ],
+      "equal": true,
+      "valid_text": false,
+      "lossy": "A\ufffdB",
+      "contains_zero": false,
+      "name_units": [
+        65,
+        55297,
+        66
+      ],
+      "list_split_units": [
+        [
+          65,
+          55297,
+          66
+        ]
+      ]
+    },
+    {
+      "id": "zero",
+      "input": [
+        65,
+        0,
+        66
+      ],
+      "output": [
+        65,
+        0,
+        66
+      ],
+      "equal": true,
+      "valid_text": true,
+      "lossy": "A\u0000B",
+      "contains_zero": true,
+      "name_units": [
+        65,
+        0,
+        66
+      ],
+      "list_split_units": [
+        [
+          65,
+          0,
+          66
+        ]
+      ]
+    },
+    {
+      "id": "unicode",
+      "input": [
+        26641,
+        55356,
+        57138
+      ],
+      "output": [
+        26641,
+        55356,
+        57138
+      ],
+      "equal": true,
+      "valid_text": true,
+      "lossy": "\u6811\ud83c\udf32",
+      "contains_zero": false,
+      "name_units": [
+        26641,
+        55356,
+        57138
+      ],
+      "list_split_units": [
+        [
+          26641,
+          55356,
+          57138
+        ]
+      ]
+    }
+  ],
+  "lossy_collision": true,
+  "lists": [
+    {
+      "id": "none",
+      "items": [],
+      "status": "ok",
+      "joined": "",
+      "split": [
+        ""
+      ]
+    },
+    {
+      "id": "empty",
+      "items": [
+        ""
+      ],
+      "status": "ok",
+      "joined": "",
+      "split": [
+        ""
+      ]
+    },
+    {
+      "id": "gaps",
+      "items": [
+        "",
+        "a",
+        "",
+        "b",
+        ""
+      ],
+      "status": "ok",
+      "joined": ";a;;b;",
+      "split": [
+        "",
+        "a",
+        "",
+        "b",
+        ""
+      ]
+    },
+    {
+      "id": "colon",
+      "items": [
+        "a:b",
+        "c"
+      ],
+      "status": "ok",
+      "joined": "a:b;c",
+      "split": [
+        "a:b",
+        "c"
+      ]
+    },
+    {
+      "id": "semicolon",
+      "items": [
+        "a;b",
+        "c"
+      ],
+      "status": "ok",
+      "joined": "\"a;b\";c",
+      "split": [
+        "a;b",
+        "c"
+      ]
+    },
+    {
+      "id": "quote",
+      "items": [
+        "a\"b",
+        "c"
+      ],
+      "status": "rejected",
+      "joined": null,
+      "split": null
+    },
+    {
+      "id": "drive",
+      "items": [
+        "C:\\dir",
+        "D:\\dir"
+      ],
+      "status": "ok",
+      "joined": "C:\\dir;D:\\dir",
+      "split": [
+        "C:\\dir",
+        "D:\\dir"
+      ]
+    },
+    {
+      "id": "zero",
+      "items": [
+        "a\u0000b",
+        "c"
+      ],
+      "status": "ok",
+      "joined": "a\u0000b;c",
+      "split": [
+        "a\u0000b",
+        "c"
+      ]
+    }
+  ],
+  "rustc": "1.95.0",
+  "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860",
+  "target": "x86_64-pc-windows-msvc"
+}
