@@ -10,7 +10,7 @@ mod socket;
 mod wire;
 pub(in crate::runtime) use gateway::Gateway;
 pub use gateway::Listening;
-use line::{vacate, Kind, Line, Owner, Seat};
+use line::{vacate, Kind, Line, Owner, Resource, Seat};
 pub(super) use line::{Lines, Receipt};
 pub(in crate::runtime) use secret::Policy;
 type Headers = Vec<(String, String)>;
@@ -128,8 +128,14 @@ impl Call<'_> {
             (x_xir::NET_SOCKET, 1) => self.socket_next(args, ret).await,
             (x_xir::NET_SOCKET, 2) => self.socket_send(args, ret).await,
             (x_xir::NET_LIVE | x_xir::NET_SOCKET, 3) => {
-                if let Some(line) = self.line(wire::id(args)?) {
-                    self.lines.close(&line)
+                let id = wire::id(args)?;
+                let resource = if iface == x_xir::NET_LIVE {
+                    Resource::Live(id)
+                } else {
+                    Resource::Socket(id)
+                };
+                if let Some(line) = self.line(resource) {
+                    line.close()
                 }
                 Ok(0)
             }
@@ -170,13 +176,16 @@ impl Call<'_> {
         Ok(0)
     }
     async fn live_next(&mut self, args: usize, ret: usize) -> Result<u64, String> {
-        let line = self.line(wire::id(args)?);
+        let line = self.line(Resource::Live(wire::id(args)?));
         let Some((line, Kind::Live(flow))) = line.as_ref().map(|l| (l, &l.kind)) else {
             return self.refuse(ret, Failure::Closed);
         };
         let Some(got) = self.stop.until(on_io(flow.next())).await else {
             return Ok(1);
         };
+        if line.closed() {
+            return self.refuse(ret, Failure::Closed);
+        }
         let Some((part, turn)) = got else {
             return Err(self.busy());
         };
@@ -212,13 +221,16 @@ impl Call<'_> {
         Ok(0)
     }
     async fn socket_next(&mut self, args: usize, ret: usize) -> Result<u64, String> {
-        let line = self.line(wire::id(args)?);
+        let line = self.line(Resource::Socket(wire::id(args)?));
         let Some((line, Kind::Socket(socket))) = line.as_ref().map(|l| (l, &l.kind)) else {
             return self.refuse(ret, Failure::Closed);
         };
         let Some(got) = self.stop.until(socket.next()).await else {
             return Ok(1);
         };
+        if line.closed() {
+            return self.refuse(ret, Failure::Closed);
+        }
         let Some((message, turn)) = got else {
             return Err(self.busy());
         };
@@ -233,7 +245,7 @@ impl Call<'_> {
     }
     async fn socket_send(&mut self, args: usize, ret: usize) -> Result<u64, String> {
         let (id, message) = wire::outgoing(args)?;
-        let line = self.line(id);
+        let line = self.line(Resource::Socket(id));
         let Some(Kind::Socket(socket)) = line.as_ref().map(|l| &l.kind) else {
             return self.refuse(ret, Failure::Closed);
         };
@@ -244,8 +256,8 @@ impl Call<'_> {
         }
         Ok(0)
     }
-    fn line(&self, id: i64) -> Option<Arc<Line>> {
-        Line::find(Owner::of(&self.vm), id)
+    fn line(&self, resource: Resource) -> Option<Arc<Line>> {
+        Line::find(Owner::of(&self.vm), resource)
     }
     fn refuse(&self, ret: usize, e: Failure) -> Result<u64, String> {
         wire::refuse(&self.temp, ret, e)?;
