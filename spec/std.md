@@ -2,7 +2,9 @@
 
 版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`；2026-12-23 增加第 11 节 `std.fs`、`std.process`，排期 T5；同日增加第 12–16 节 `std.date`、`std.random`、`std.encode`、`std.hash`、`std.csv`，补充 `std.math`、`std.text`，排期 T6）。
 
-本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–16 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
+2026-12-25 增加第 17 节 `std.io` 的内存读取，排期 OS1。
+
+本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–17 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
 ## 1　标准库是怎样写成的
 
@@ -23,7 +25,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）、`std.date`（第 12 节）、`std.random`（第 13 节）、`std.encode`（第 14 节）、`std.hash`（第 15 节）、`std.csv`（第 16 节）。
 
-每个模块都写成了。
+第 17 节的 `std.io` 提供内存游标。文件、网络和进程仍由各自的依赖提供。
 
 ## 2　编译
 
@@ -421,3 +423,17 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
     return ok(sum)
 }
 ```
+
+## 17　`std.io`
+
+[源码](../std/x/io.x) · [从十六进制中取一段](examples/byte_reader.x)
+
+`cursor(data: Bytes) -> Cursor` 为已有字节建立只读游标。`Cursor.data` 是原字节，`Cursor.position` 是下一次读取的字节位置，从 0 开始，类型为 `I64`。游标按值复制，复制后的位置互不影响。方法会改变接收者，需使用 `var`。所有失败都保留调用前的位置。
+
+| 方法 | 行为 |
+| --- | --- |
+| `read(len: I64) -> Result[Bytes, IoErr]` | 取剩余数据和 `len` 中较小的字节数，按实际读取量前进。已在末尾或超过末尾时返回空字节，不移动 |
+| `read_exact(len: I64) -> Result[Bytes, IoErr]` | 必须读满。剩余不足时返回 `unexpected_eof(needed: I64, available: I64)`，不会消耗剩余数据 |
+| `seek(origin: SeekFrom) -> Result[I64, IoErr]` | 返回新位置。`start(position: I64)` 从开头计，`current(offset: I64)` 从当前位置计，`end(offset: I64)` 从数据长度计。偏移以字节为单位 |
+
+两个读取方法先检查长度，负数返回 `invalid_length`。当前位置为负数时读取或相对当前位置定位返回 `invalid_position`。合法位置为 0 到 `I64` 最大值，包括末尾以外的位置。定位的数学结果超出范围时返回 `invalid_position`，计算不得回绕。合法位置上读 0 个字节总是成功。游标不打开系统资源，不引入等待点，也不改变文件或网络权限。
