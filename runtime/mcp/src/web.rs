@@ -305,6 +305,9 @@ impl Web {
             match self.follow(reply, Some(id), &mut place, Some(until)) {
                 Ok(Some(answer)) => return Ok(answer),
                 Err(Fault::Late) => return Err(Fault::Late),
+                // stop 先标记关闭，再 shutdown。阻塞读也可能被唤醒为 EOF，
+                // 这时既不是对端断流，也不应按旧协议重连。
+                Ok(None) if self.sockets.is_closed() => return Err(stopped()),
                 // 旧版允许先断开，过一会儿凭编号接着问。
                 Ok(None) | Err(_)
                     if place.last.is_some() && matches!(mode, Mode::Fresh | Mode::Old { .. }) => {}
