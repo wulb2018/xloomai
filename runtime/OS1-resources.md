@@ -17,7 +17,11 @@
 
 ### 138 通用宿主资源表
 
-[resources.rs](core/src/runtime/resources.rs) 只在运行时内部使用。[网络接入](core/src/runtime/v5/net/line.rs) 让 Live 和 Socket 共用一张 `Table<Connection>`，同一实例同一线至多占用 64 个名额。短 Http 仍随单次请求结束。文件、进程和事件源尚未迁移。
+[resources.rs](core/src/runtime/resources.rs) 只在运行时内部使用。[网络接入](core/src/runtime/v5/net/line.rs) 让 Live 和 Socket 共用一张 `Table<Connection>`，同一实例同一线至多占用 64 个名额。读取器使用独立表。短 Http 仍随单次请求结束。进程和事件源尚未迁移。
+
+R05 将每代出站授权和本地放行分别作为 Parent。预留项和已发布对象都是该代的子项。封口、拒绝新预留、标记旧项在同一表锁内完成，锁外逐一停止。新父项的分配身份不同，即使目录相同也不能接管旧对象。多把独立放行共用按实例和线统计的限额。查找时在锁内比对实例、StrandId、镜像元数据的分配身份、父项和完整槽代，同时取得强引用。弱引用防止对象地址复用混淆旧代，无需保留整个运行时。
+
+同一根线的其他调用仍可借用原调用持有的连接，见 [网络规范](../spec/net.md)。文件额外核对打开时的调用作用域。普通 X 提供方的自定义编号未进入内置表，X05 的静态检查不会代替提供方的运行时授权。多层原生对象的析构顺序随各提供方另验。
 
 | 环节 | 核验与回收 |
 | --- | --- |
@@ -30,7 +34,7 @@
 ### 新提供方的最小接入步骤
 
 1. 以一个稳定的种类枚举实现 `Managed::kind`，用 `Managed::stop` 发起关停。为共享配额的对象声明一张静态 `Table::new(limit)`，每个调用建立一个 `Arc<Scope<T>>`，只在同一所有者的分支中共享。
-2. 先登记授权并调用 `reserve(&vm.inner, vm.id)`。需要异步完成通知时取 `reservation.on_finish()`。打开成功后调用 `reservation.publish(&scope, value, still_allowed)`。复核函数可以被调用两次，必须无副作用。只在成功时交付 `handle.id()`。提供方负责在结果写入失败或未交付时关闭对象。
+2. 每代授权创建独立的 `Parent::new(&TABLE)`，先登记授权并调用 `parent.reserve(vm.resource_owner())`。需要异步完成通知时取 `reservation.on_finish()`。打开成功后调用 `reservation.publish(&scope, value, still_allowed)`。复核函数可以被调用两次，必须无副作用。只在成功时交付 `handle.id()`。提供方负责在结果写入失败或未交付时关闭对象。
 3. 每次操作先复核权限，用 `find(&vm.inner, vm.id, kind, id)` 查找并持有返回的 Arc 直到操作结束。正常终态用 `finish()`，显式关闭用 `close()`。撤权先在提供方禁止新操作，再调用 `table.revoke(&runtime.inner)`。表不保存授权策略。
 4. 表锁和作用域锁不跨等待或提供方回调。具备线程亲和性的对象由指定线程持有，表中只放能安全跨线程传递的代理。提供方负责排队、取消、缓冲保活、迟到结果丢弃、回调退出和排空确认。释放名额或槽不能替代确认。普通 X 不持有系统句柄。
 

@@ -133,6 +133,14 @@ struct Vm {
     spec: Arc<Metadata>,
 }
 impl Vm {
+    fn resource_owner(&self) -> resources::Owner<'_> {
+        resources::Owner {
+            instance: &self.inner,
+            strand: self.id,
+            version: &self.spec,
+        }
+    }
+
     fn mono_ns(&self) -> i64 {
         self.clock
             .elapsed_virtual()

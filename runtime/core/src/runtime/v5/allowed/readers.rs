@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime::resources::{Handle, Managed, Scope, Table};
 use x_files::{RawCode, Reader, Retry, Source};
 
-static TABLE: Table<FileSlot> = Table::new(64);
+pub(super) static TABLE: Table<FileSlot> = Table::new(64);
 
 pub(in crate::runtime) fn counts(instance: &Arc<Mutex<Inner>>) -> crate::runtime::ConnectionCounts {
     TABLE.counts(instance)
@@ -112,7 +112,7 @@ impl Call<'_> {
         let What::Folder(folder) = &site.what else {
             return Err("读取器需要文件夹".into());
         };
-        let Some(seat) = TABLE.reserve(&self.vm.inner, self.vm.id) else {
+        let Some(seat) = site.gate.readers.reserve(self.vm.resource_owner()) else {
             return Ok(failure("fs.open_reader", 5, None));
         };
         let Some(turn) = self.turn(&site).await else {
@@ -147,10 +147,6 @@ impl Call<'_> {
         }) else {
             return Ok(Reply::Cancelled);
         };
-        if !site.gate.watch(&handle) {
-            handle.close();
-            return Ok(Reply::Cancelled);
-        }
         let mut out = Output(vec![0]);
         out.i64(handle.id() as u64);
         self.delivery = Some(Delivery(Some(Pending::Open(handle))));
@@ -194,8 +190,10 @@ impl Call<'_> {
         }
         let start = start.map(|n| n as u64);
         let len = len.map(|n| n as u64);
-        let found = TABLE
-            .find(&self.vm.inner, self.vm.id, site.id, id)
+        let found = site
+            .gate
+            .readers
+            .find(self.vm.resource_owner(), site.id, id)
             .filter(|h| h.belongs(&self.readers.0));
         if member == 5 {
             if let Some(handle) = found {

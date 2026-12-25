@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 pub(in crate::runtime) struct Outbound {
+    pub(super) connections: resources::Parent<Connection>,
     revoked: AtomicBool,
     wake: Notify,
     pending: Mutex<Pending>,
@@ -40,6 +41,12 @@ impl Drop for Scan {
 
 /// 一次登记覆盖调用和派生的网络、解析及凭据任务，最后一个持有者退出才归还。
 pub(super) struct Permit(Arc<Outbound>);
+
+impl Default for resources::Parent<Connection> {
+    fn default() -> Self {
+        Self::new(&CONNECTIONS)
+    }
+}
 
 impl Outbound {
     pub(in crate::runtime) fn observation(&self) -> (usize, bool, bool) {
@@ -81,6 +88,10 @@ impl Drop for Permit {
 }
 
 impl Permit {
+    pub(super) fn connections(&self) -> &resources::Parent<Connection> {
+        &self.0.connections
+    }
+
     pub(super) fn revoked(&self) -> bool {
         self.0.revoked()
     }
@@ -130,7 +141,7 @@ impl Runtime {
             closing
         };
         closing.0.wake.notify_waiters();
-        CONNECTIONS.revoke(&self.inner);
+        closing.0.connections.revoke();
     }
 
     /// 在管理线程等待撤销排空。未发起或超时返回 false，可用 Duration::ZERO 复核。

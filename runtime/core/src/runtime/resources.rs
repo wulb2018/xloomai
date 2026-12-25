@@ -18,7 +18,22 @@ struct Key(i64);
 // 仅在某张表没有空闲槽时取一次，常规复用不碰全局计数器。
 static LAST_SLOT: Mutex<u32> = Mutex::new(0);
 
+/// 当前执行的镜像实例。相同名称或声明版本不代表同一次织入。
+pub(super) struct Owner<'a> {
+    pub instance: &'a Arc<Mutex<Inner>>,
+    pub strand: StrandId,
+    pub version: &'a Arc<super::v5::Metadata>,
+}
+
+/// 一个父授权关联一张表。封口只影响该代子项，旧票据不能向下一代发布。
+pub(super) struct Parent<T: Managed> {
+    table: &'static Table<T>,
+    closed: Arc<AtomicBool>,
+}
+
 struct Entry<T: Managed> {
+    version: Weak<super::v5::Metadata>,
+    parent: Arc<AtomicBool>,
     // 弱引用保留分配身份，不延长运行时的生命期。换线后不能沿用旧 StrandId。
     instance: Weak<Mutex<Inner>>,
     strand: StrandId,
@@ -48,43 +63,6 @@ impl<T: Managed> Table<T> {
         }
     }
 
-    /// 打开前占位。此时只有完成通知可以归还配额，外部还查不到对象。
-    pub(super) fn reserve(
-        &'static self,
-        instance: &Arc<Mutex<Inner>>,
-        strand: StrandId,
-    ) -> Option<Reservation<T>> {
-        let instance = Arc::downgrade(instance);
-        let mut state = self.state.lock().unwrap();
-        let used = state
-            .entries
-            .values()
-            .filter(|e| e.charged && e.strand == strand && e.instance.ptr_eq(&instance))
-            .count();
-        if used >= self.limit {
-            return None;
-        }
-        let key = match state.free.pop() {
-            Some(next) => next,
-            None => {
-                let mut last = LAST_SLOT.lock().unwrap();
-                *last = last.checked_add(1)?;
-                Key(i64::from(*last))
-            }
-        };
-        state.entries.insert(
-            key,
-            Entry {
-                instance,
-                strand,
-                charged: true,
-                closing: false,
-                object: None,
-            },
-        );
-        Some(Reservation { table: self, key })
-    }
-
     /// 以运行时的分配身份过滤，不升级对象弱引用，也不查询提供方。
     pub(super) fn counts(&self, instance: &Arc<Mutex<Inner>>) -> ConnectionCounts {
         let instance = Arc::downgrade(instance);
@@ -108,20 +86,69 @@ impl<T: Managed> Table<T> {
         }
         counts
     }
+}
+impl<T: Managed> Parent<T> {
+    pub(super) fn new(table: &'static Table<T>) -> Self {
+        Self {
+            table,
+            closed: Arc::default(),
+        }
+    }
 
-    pub(super) fn find(
-        &self,
-        instance: &Arc<Mutex<Inner>>,
-        strand: StrandId,
-        kind: T::Kind,
-        raw: i64,
-    ) -> Option<Arc<Handle<T>>> {
+    pub(super) fn reserve(&self, owner: Owner<'_>) -> Option<Reservation<T>> {
+        let Owner {
+            instance,
+            strand,
+            version,
+        } = owner;
+        let instance = Arc::downgrade(instance);
+        let mut state = self.table.state.lock().unwrap();
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let used = state
+            .entries
+            .values()
+            .filter(|e| e.charged && e.strand == strand && e.instance.ptr_eq(&instance))
+            .count();
+        if used >= self.table.limit {
+            return None;
+        }
+        let key = match state.free.pop() {
+            Some(next) => next,
+            None => {
+                let mut last = LAST_SLOT.lock().unwrap();
+                *last = last.checked_add(1)?;
+                Key(i64::from(*last))
+            }
+        };
+        state.entries.insert(
+            key,
+            Entry {
+                instance,
+                strand,
+                version: Arc::downgrade(version),
+                parent: self.closed.clone(),
+                charged: true,
+                closing: false,
+                object: None,
+            },
+        );
+        Some(Reservation {
+            table: self.table,
+            key,
+        })
+    }
+
+    pub(super) fn find(&self, owner: Owner<'_>, kind: T::Kind, raw: i64) -> Option<Arc<Handle<T>>> {
         let object = {
-            let state = self.state.lock().unwrap();
+            let state = self.table.state.lock().unwrap();
             let entry = state.entries.get(&Key(raw))?;
             if entry.closing
-                || entry.strand != strand
-                || entry.instance.as_ptr() != Arc::as_ptr(instance)
+                || entry.strand != owner.strand
+                || entry.instance.as_ptr() != Arc::as_ptr(owner.instance)
+                || entry.version.as_ptr() != Arc::as_ptr(owner.version)
+                || !Arc::ptr_eq(&entry.parent, &self.closed)
             {
                 return None;
             }
@@ -132,12 +159,15 @@ impl<T: Managed> Table<T> {
     }
 
     /// 提供方先禁止新操作，再标记存量和预留项。关闭回调不在表锁内执行。
-    pub(super) fn revoke(&self, instance: &Arc<Mutex<Inner>>) {
+    pub(super) fn revoke(&self) {
         let mut closing = Vec::new();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.table.state.lock().unwrap();
+            if self.closed.swap(true, Ordering::AcqRel) {
+                return;
+            }
             for entry in state.entries.values_mut() {
-                if entry.instance.as_ptr() == Arc::as_ptr(instance) {
+                if Arc::ptr_eq(&entry.parent, &self.closed) {
                     entry.closing = true;
                     entry.charged = false;
                     if let Some(object) = &entry.object {
@@ -152,7 +182,8 @@ impl<T: Managed> Table<T> {
             }
         }
     }
-
+}
+impl<T: Managed> Table<T> {
     fn finish(&self, key: Key) {
         if let Some(entry) = self.state.lock().unwrap().entries.get_mut(&key) {
             entry.charged = false;
