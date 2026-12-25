@@ -95,6 +95,23 @@ pub(super) enum Resource {
     Socket(i64),
 }
 
+pub(super) fn revoke(runtime: usize) {
+    // 只复制弱引用。停止提供方、唤醒调用和析构都在表锁外进行。
+    let lines: Vec<_> = TABLE
+        .lock()
+        .unwrap()
+        .entries
+        .values()
+        .filter(|e| e.owner.0 == runtime)
+        .map(|e| e.line.clone())
+        .collect();
+    for weak in lines {
+        if let Some(line) = weak.upgrade() {
+            line.close();
+        }
+    }
+}
+
 /// 一个连接。它的调用结束、`close` 以后，还在等它的 `next` 得到 `closed`。
 pub(super) struct Line {
     pub kind: Kind,
@@ -159,7 +176,7 @@ pub(in crate::runtime::v5) struct Lines(Arc<Opened>);
 #[derive(Default)]
 struct Opened(Mutex<Vec<Arc<Line>>>);
 impl Lines {
-    pub(super) fn add(&self, seat: Seat, kind: Kind) -> i64 {
+    pub(super) fn add(&self, seat: Seat, kind: Kind, permit: &Permit) -> Option<i64> {
         let id = seat.id();
         let line = Arc::new(Line {
             kind,
@@ -176,7 +193,13 @@ impl Lines {
         }
         mine.push(line.clone());
         TABLE.lock().unwrap().entries.get_mut(&id).unwrap().line = Arc::downgrade(&line);
-        id.0
+        drop(mine);
+        // 先发布再核验。撤销要么扫描到它，要么这里负责关闭刚刚连上的旧请求。
+        if permit.revoked() {
+            line.close();
+            return None;
+        }
+        Some(id.0)
     }
 }
 impl Drop for Opened {

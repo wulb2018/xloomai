@@ -60,6 +60,13 @@ fn headers(d: &[u8]) -> Result<Headers, String> {
         .map(|b| Ok((string(b)?, string(&b[16..])?)))
         .collect()
 }
+pub(super) fn request_url(direct: bool, args: usize) -> Result<String, String> {
+    if direct {
+        string(&read(args, 16)?)
+    } else {
+        string(&read(args, 24)?[8..])
+    }
+}
 pub(super) fn request(member: usize, args: usize) -> Result<Request, String> {
     if member == 0 {
         return Ok(Request {

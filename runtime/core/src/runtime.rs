@@ -268,6 +268,7 @@ unsafe impl Send for Strand {}
 
 struct Inner {
     net_allow: Vec<String>,
+    outbound: Arc<v5::net::Outbound>,
     keys: v5::net::Policy,
     projects: v5::project::Projects,
     allowed: v5::allowed::Allowed,
@@ -857,6 +858,7 @@ impl Runtime {
                     inner: inner.clone(),
                 }),
                 net_allow: Vec::new(),
+                outbound: Default::default(),
                 keys: Default::default(),
                 projects: Default::default(),
                 allowed: Default::default(),

@@ -123,7 +123,7 @@ pub(super) async fn open(
     Ok((head.status, head.headers, flow))
 }
 
-async fn send(
+pub(super) async fn send(
     req: Request,
     follow: bool,
     mut url: Url,
@@ -139,7 +139,7 @@ async fn send(
             headers: &headers,
             body: body.clone(),
         };
-        let (res, job) = ask.send(req.timeout).await?;
+        let (res, job) = ask.send(req.timeout, allow.permit).await?;
         let status = res.status().as_u16();
         if follow && hop < 5 {
             if let Some((next, there)) = allow.redirect(status, res.headers(), &url, &host)? {
