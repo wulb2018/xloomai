@@ -247,3 +247,7 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 | X0901 | 缺说明 | 在上一行写 `/// ...` |
 
 全部编号见 [诊断说明](../../spec/diagnostics.md)。
+
+### 离线核对系统包
+
+已有格式 2 声明时，可以用 `x abi 声明.json --target 目标 --bind 请求.json 库.json` 检查目标、版本、摘要声明、隔离模式和逐项权限。[完整示例](../../spec/c-abi.md#5系统包绑定计划)输出的计划仍需宿主验证实际来源并独立放行。

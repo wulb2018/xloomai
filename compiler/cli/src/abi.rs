@@ -8,16 +8,18 @@ use std::path::Path;
 use std::process::ExitCode;
 use x_xir::c_layout::{self, Layout, Target};
 
+mod binding;
 mod functions;
 use functions::{Function, Prototype};
 
 const USAGE: &str =
-    "用法：x abi <声明.json> --target <x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu> [--emit json|x|c-check]";
+    "用法：x abi <声明.json> --target <x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu> [--emit json|x|c-check | --bind <请求.json> <库.json>]";
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut path = None;
     let mut target = None;
     let mut emit = None;
+    let mut bind = None;
     let mut args = args.iter().map(String::as_str);
     let usage = || {
         eprintln!("{USAGE}");
@@ -35,7 +37,16 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                 }
             }
-            "--emit" if emit.is_none() => match args.next() {
+            "--bind" if bind.is_none() && emit.is_none() => {
+                let (Some(request), Some(offer)) = (args.next(), args.next()) else {
+                    return usage();
+                };
+                if request.starts_with('-') || offer.starts_with('-') {
+                    return usage();
+                }
+                bind = Some((request, offer));
+            }
+            "--emit" if emit.is_none() && bind.is_none() => match args.next() {
                 Some(e @ ("x" | "json" | "c-check")) => emit = Some(e),
                 _ => return usage(),
             },
@@ -53,11 +64,30 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match generate(
-        text.trim_start_matches('\u{feff}'),
-        target,
-        emit.unwrap_or("json"),
-    ) {
+    let files = if let Some((a, b)) = bind {
+        let read = |name: &str| crate::read(Path::new(name)).map_err(|e| eprintln!("{e}"));
+        let Ok(request) = read(a) else {
+            return ExitCode::from(2);
+        };
+        let Ok(offer) = read(b) else {
+            return ExitCode::from(2);
+        };
+        Some((request, offer))
+    } else {
+        None
+    };
+    let inputs = files.as_ref().map(|(a, b)| {
+        (
+            a.trim_start_matches('\u{feff}'),
+            b.trim_start_matches('\u{feff}'),
+        )
+    });
+    let parsed: Result<Object<Manifest>, _> =
+        serde_json::from_str(text.trim_start_matches('\u{feff}'));
+    match parsed
+        .map_err(|e| format!("C 声明格式有误，{e}"))
+        .and_then(|Object(m)| generate(m, target, emit.unwrap_or("json"), inputs))
+    {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
@@ -247,9 +277,12 @@ fn resolve<'a>(
     Ok(())
 }
 
-fn generate(text: &str, target: Target, emit: &str) -> Result<String, String> {
-    let Object(m): Object<Manifest> =
-        serde_json::from_str(text).map_err(|e| format!("C 声明格式有误，{e}"))?;
+fn generate(
+    m: Manifest,
+    target: Target,
+    emit: &str,
+    bind: Option<(&str, &str)>,
+) -> Result<String, String> {
     let funcs = match (m.version, m.functions.as_deref()) {
         (1, None) if !m.records.is_empty() => &[][..],
         (1, None) => return Err("records 不能为空".into()),
@@ -286,6 +319,11 @@ fn generate(text: &str, target: Target, emit: &str) -> Result<String, String> {
         .iter()
         .map(|f| f.resolve(target, &records))
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some((request, offer)) = bind {
+        let layout = report(target, &m.records, &table, &signatures);
+        x_records(target, &m.records, &table, &signatures)?;
+        return binding::plan(target, &signatures, &layout, request, offer);
+    }
     match emit {
         "x" => x_records(target, &m.records, &table, &signatures),
         "c-check" => {
