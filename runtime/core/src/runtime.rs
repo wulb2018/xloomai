@@ -12,6 +12,7 @@
 mod images;
 pub(crate) mod manage;
 pub(crate) mod membrane;
+mod observation;
 mod plugins;
 mod resources;
 mod scopes;
@@ -19,6 +20,8 @@ mod swap;
 pub(crate) mod v5;
 mod versions;
 mod walks;
+
+pub use observation::{ConnectionCounts, GrantCounts, ResourceSnapshot};
 
 use crate::desk::{CommitError, Desk, Permit, Preview};
 use crate::guard::{self, Fault};

@@ -16,6 +16,11 @@ pub(super) use line::{Lines, Receipt};
 pub(in crate::runtime) use outbound::Outbound;
 use outbound::Permit;
 pub(in crate::runtime) use secret::Policy;
+
+pub(in crate::runtime) fn connection_counts(instance: &Arc<Mutex<Inner>>) -> ConnectionCounts {
+    CONNECTIONS.counts(instance)
+}
+
 type Headers = Vec<(String, String)>;
 const HTTP: &str = "std.net.Http";
 const LIMIT: usize = 16 << 20;

@@ -1,5 +1,5 @@
 //! 宿主内部的分代资源表。提供方负责授权、停止协议和实际排空。
-use super::{Inner, StrandId};
+use super::{ConnectionCounts, Inner, StrandId};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -23,8 +23,8 @@ struct Entry<T: Managed> {
     instance: Weak<Mutex<Inner>>,
     strand: StrandId,
     charged: bool,
-    revoked: bool,
-    object: Weak<Handle<T>>,
+    closing: bool,
+    object: Option<Weak<Handle<T>>>,
 }
 
 struct State<T: Managed> {
@@ -78,11 +78,35 @@ impl<T: Managed> Table<T> {
                 instance,
                 strand,
                 charged: true,
-                revoked: false,
-                object: Weak::new(),
+                closing: false,
+                object: None,
             },
         );
         Some(Reservation { table: self, key })
+    }
+
+    /// 以运行时的分配身份过滤，不升级对象弱引用，也不查询提供方。
+    pub(super) fn counts(&self, instance: &Arc<Mutex<Inner>>) -> ConnectionCounts {
+        let instance = Arc::downgrade(instance);
+        let state = self.state.lock().unwrap();
+        let mut counts = ConnectionCounts::default();
+        for entry in state
+            .entries
+            .values()
+            .filter(|e| e.instance.ptr_eq(&instance))
+        {
+            counts.quota_used += usize::from(entry.charged);
+            if entry.closing {
+                counts.closing += 1;
+            } else if entry.object.is_none() {
+                counts.reserved += 1;
+            } else if entry.charged {
+                counts.active += 1;
+            } else {
+                counts.retained += 1;
+            }
+        }
+        counts
     }
 
     pub(super) fn find(
@@ -95,13 +119,13 @@ impl<T: Managed> Table<T> {
         let object = {
             let state = self.state.lock().unwrap();
             let entry = state.entries.get(&Key(raw))?;
-            if entry.revoked
+            if entry.closing
                 || entry.strand != strand
                 || entry.instance.as_ptr() != Arc::as_ptr(instance)
             {
                 return None;
             }
-            entry.object.upgrade()?
+            entry.object.as_ref()?.upgrade()?
         };
         // 提供方方法以及未命中时最后一个 Arc 的析构都可能重入。
         (object.value.kind() == kind && !object.closed()).then_some(object)
@@ -114,9 +138,11 @@ impl<T: Managed> Table<T> {
             let mut state = self.state.lock().unwrap();
             for entry in state.entries.values_mut() {
                 if entry.instance.as_ptr() == Arc::as_ptr(instance) {
-                    entry.revoked = true;
+                    entry.closing = true;
                     entry.charged = false;
-                    closing.push(entry.object.clone());
+                    if let Some(object) = &entry.object {
+                        closing.push(object.clone());
+                    }
                 }
             }
         }
@@ -169,7 +195,7 @@ impl<T: Managed> Reservation<T> {
             // 同时需要两把锁时，先作用域后表。两处都不在锁内释放对象。
             let mut owned = scope.0.lock().unwrap();
             let mut state = table.state.lock().unwrap();
-            if !state.entries[&key].revoked {
+            if !state.entries[&key].closing {
                 // 长期作用域保留最近的终态，便于收完后再次读取 EOF。
                 if owned.len() >= table.limit.saturating_mul(2) {
                     if let Some(i) = owned.iter().position(|h| {
@@ -182,7 +208,7 @@ impl<T: Managed> Reservation<T> {
                     }
                 }
                 owned.push(object.clone());
-                state.entries.get_mut(&key).unwrap().object = Arc::downgrade(&object);
+                state.entries.get_mut(&key).unwrap().object = Some(Arc::downgrade(&object));
                 true
             } else {
                 false
@@ -233,10 +259,16 @@ impl<T: Managed> Handle<T> {
     }
 
     pub(super) fn close(self: &Arc<Self>) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
+        {
+            let mut state = self.reservation.table.state.lock().unwrap();
+            if self.closed.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            // 明确关闭和正常 EOF 都交还名额，只有后者继续提供终态。
+            let entry = state.entries.get_mut(&self.reservation.key).unwrap();
+            entry.charged = false;
+            entry.closing = true;
         }
-        self.finish();
         let removed = self.scope.upgrade().and_then(|scope| {
             let mut owned = scope.0.lock().unwrap();
             let i = owned.iter().position(|h| Arc::ptr_eq(h, self))?;
