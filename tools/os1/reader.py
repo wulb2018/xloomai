@@ -19,14 +19,16 @@ def observe():
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
         directory = Path(tmp)
         shutil.copyfile(HERE / "reader.x", directory / "reader.x")
+        shutil.copyfile(ROOT / "spec/examples/process_status.x", directory / "process_status.x")
         shutil.copyfile(ROOT / "Cargo.lock", directory / "Cargo.lock")
         def build(cwd, target, *args):
             subprocess.run(["cargo", "build", "--offline", "-j2", "--target-dir", target, *args],
                            cwd=cwd, timeout=900, check=True)
         build(ROOT, CACHE / "compiler", "--locked", "-p", "x")
         x = CACHE / "compiler/debug" / ("x" + EXE)
-        subprocess.run([x, "build", "reader.x", "--out", "."], cwd=directory,
-                       timeout=30, check=True, stdout=subprocess.DEVNULL)
+        for unit in ("reader.x", "process_status.x"):
+            subprocess.run([x, "build", unit, "--out", "."], cwd=directory,
+                           timeout=30, check=True, stdout=subprocess.DEVNULL)
         def quote(path):
             return json.dumps(path.as_posix(), ensure_ascii=False)
         (directory / "Cargo.toml").write_text(f"""
@@ -53,6 +55,7 @@ serde_json = "1"
         def run(*args):
             return json.loads(subprocess.check_output([helper, *args], cwd=directory, timeout=25))
         cases = run()
+        usage = run("usage")
         (directory / "bench").mkdir()
         (directory / "bench/input").write_bytes(b"abcd")
         samples = run("bench")
@@ -67,7 +70,7 @@ serde_json = "1"
             if result != 22:
                 raise RuntimeError("cross-process result")
         samples.update(new_process=cold[10:], sleep_overshoot=jitter[10:])
-        return dict(cases=cases, profile="dev", warmup=10, repeats=100,
+        return dict(cases=cases, usage=usage, profile="dev", warmup=10, repeats=100,
                     version=subprocess.check_output(["rustc", "-V"], text=True).strip(),
                     ns={key:percentiles(values) for key,values in samples.items()})
 

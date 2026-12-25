@@ -194,8 +194,77 @@ fn benchmark(single: bool) -> Value {
     json!({"rust":raw,"x_files":bound,"public_x":package})
 }
 
+fn usage() -> Value {
+    fs::create_dir("usage").unwrap();
+    let dir = fs::canonicalize("usage").unwrap();
+    fs::write(dir.join("input"), b"abcd").unwrap();
+    let rt = Runtime::new().unwrap();
+    let program = "process_status.Version";
+    rt.allow(
+        program,
+        "app",
+        Allow::Program(std::env::current_exe().unwrap()),
+        false,
+        LIMIT,
+    )
+    .unwrap();
+    rt.allow(
+        "reader.Meter",
+        "files",
+        Allow::Folder {
+            dir,
+            can_write: false,
+        },
+        false,
+        LIMIT,
+    )
+    .unwrap();
+    let f = rt.weave(Path::new("reader.Meter.xs")).unwrap();
+    let p = rt.weave(Path::new("process_status.Version.xs")).unwrap();
+    let files = Tools::bind(&rt, f).unwrap();
+    let process = Tools::bind(&rt, p).unwrap();
+    let baseline = rt.resource_snapshot();
+    assert_eq!((baseline.folders.open, baseline.programs.open), (1, 1));
+    let mut exits = 0;
+    for i in 0..1000 {
+        let Response::Value(data) = files
+            .call_within("probe", r#"{"follow":false}"#, None, Some(LIMIT))
+            .unwrap()
+        else {
+            panic!("draft")
+        };
+        assert_eq!(data, json!({"ok":22}));
+        if i % 100 == 0 {
+            let Response::Value(exit) = process
+                .call_within("status", "{}", None, Some(LIMIT))
+                .unwrap()
+            else {
+                panic!("draft")
+            };
+            assert_eq!(exit, json!({"ok":{"exited":{"code":0}}}));
+            exits += 1;
+        }
+        await_state(|| rt.resource_snapshot() == baseline);
+    }
+    assert!(rt.revoke_local(program, "app", Duration::ZERO).wait(LIMIT));
+    assert_eq!(rt.resource_snapshot().folders, baseline.folders);
+    assert!(rt
+        .revoke_local("reader.Meter", "files", Duration::ZERO)
+        .wait(LIMIT));
+    await_state(|| rt.resource_snapshot() == Default::default());
+    json!({"file_calls":1000,"child_calls":exits,"baseline_after_each":true,"final_zero":true})
+}
+
 fn main() {
     if let Some(mode) = std::env::args().nth(1) {
+        if mode == "--version" {
+            println!("local probe");
+            return;
+        }
+        if mode == "usage" {
+            println!("{}", usage());
+            return;
+        }
         assert!(matches!(mode.as_str(), "single" | "bench"));
         println!("{}", benchmark(mode == "single"));
         return;
