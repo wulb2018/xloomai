@@ -101,11 +101,18 @@ impl Call<'_> {
         let Some(turn) = self.turn(site).await else {
             return Ok(1);
         };
+        // 跨 Runtime 的同步适配器共用 FIFO 名额。排队不占 x-io 阻塞线程，
+        // 调用方放弃等待也不能提前归还仍在 C 中使用的名额。
+        static BLOCKING: Semaphore = Semaphore::const_new(16);
+        let Some(Ok(permit)) = turn.stop.until(BLOCKING.acquire()).await else {
+            return Ok(1);
+        };
         let data = codec.encode(input, mem)?;
         let undo = self.undo;
         let invoke = adapter.invoke;
         let result = net::io()
             .spawn_blocking(move || {
+                let _permit = permit;
                 if turn.stop.stopped() || !turn.accepts(undo) {
                     return None;
                 }

@@ -22,7 +22,7 @@ mod pulse;
 pub(crate) mod remote;
 pub mod testing;
 mod tools;
-pub use allowed::{Allow, LocalDrain, NativeAdapter};
+pub use allowed::{Allow, EventWake, LocalDrain, NativeAdapter};
 use memory::{copy_out, text, Heap, Temps};
 pub use metadata::ImageInfo;
 pub(crate) use metadata::Metadata;
