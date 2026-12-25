@@ -90,3 +90,7 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 
 #surface details{font-size:12px;color:var(--muted);margin-bottom:8px;overflow-wrap:anywhere}
 #surface summary{cursor:pointer}
+
+#window[data-inspect] > :not(#surface),#window[data-inspect] #surface > :not(iframe){display:none!important}
+#window[data-inspect] #surface{padding:0;pointer-events:none}
+#window[data-inspect] iframe{border:0}

@@ -85,6 +85,22 @@ function modeTo(next) {
   refresh();
   input.focus();
 }
+let inspecting, readout, watchdog, pendingPhoto;
+function finishInspection(photo=''){
+  if (!inspecting || calls.length || !readout) return;
+  if(inspecting==='look' && pendingPhoto===undefined){
+    pendingPhoto=true;
+    send('capture');
+    return;
+  }
+  clearTimeout(watchdog);
+  inspecting=null;
+  mounted=false;
+  $('window').removeAttribute('data-inspect');
+  $('page').removeAttribute('src');
+  progress('正在检查试用结果');
+  send('observed',{data:readout,photo});
+}
 let mounted=false;
 let calls=[];
 function sendNext(){
@@ -95,8 +111,34 @@ function resolvePage(result){
   const {id}=calls.shift();
   $('page').contentWindow.postMessage({id,ok:result.ok,error:result.error}, '*');
   sendNext();
+  if (inspecting && readout) finishInspection();
 }
 function renderSurface(r){
+  if(r.page.idle){
+    state='idle';
+    refresh();
+    if(queued){const next=queued;queued='';submit(next);}
+    return;
+  }
+  if(r.page.check){
+    inspecting=r.page.check;
+    readout='';
+    pendingPhoto=undefined;
+    mounted=true;
+    $('window').dataset.inspect=inspecting;
+    $('page').onload=()=>{
+      $('page').onload=null;
+      $('page').contentWindow.postMessage({check:inspecting,dark:r.page.dark},'*');
+    };
+    pane('surface');
+    $('page').src='https://page.x/';
+    watchdog=setTimeout(()=>{
+      if(!inspecting)return;
+      if(calls.length){stop();return;}
+      readout='页面试用超时。';pendingPhoto=false;finishInspection();
+    },35000);
+    return;
+  }
   if(!r.page.methods){ resolvePage(r.page);return; }
   state='idle';
   restoreQueue();
@@ -113,9 +155,14 @@ function renderSurface(r){
 window.addEventListener('message',e=>{
   if(!mounted || e.source!==$('page').contentWindow || e.origin!=='null')return;
   const {id,name,args,toggle}=e.data||{};
+  if(inspecting && typeof e.data?.observation==='string'){
+    readout=e.data.observation.slice(0,20000);
+    finishInspection();
+    return;
+  }
   if(toggle){changeMode();return;}
   if(!Number.isSafeInteger(id) || typeof name!=='string' || !args || typeof args!=='object')return;
-  if(state!=='idle'||$('surface').hidden || calls.length>=24){
+  if((!inspecting && state!=='idle')||$('surface').hidden || calls.length>=24){
     $('page').contentWindow.postMessage({id,error:'应用已切换或有其他操作正在执行。'},'*');
     return;
   }
@@ -185,6 +232,7 @@ function submit(value) {
   if (!line || state !== 'idle') return;
   if (mode === 'studio' && ['/设置', '/settings'].includes(line)) { settings(); return; }
   state = 'busy';
+  if(line==='/时钟'){ topic='定时任务';send('submit',{input:line,app:false});return; }
   topic = line.slice(0,70);
   progress(mode === 'app' ? '应用正在处理' : line === '/撤回' ? '正在恢复上一版' : '正在读取项目');
   send('submit', {app:mode === 'app', input: value});
@@ -333,7 +381,11 @@ host.addEventListener('message', ({data:r}) => {
     case 'dictated':
       if (r.token===token) dictated(r);
       break;
-    case 'phase': $('phase').textContent = r.text; break;
+    case 'phase':
+      if(topic==='定时任务' && state==='busy')progress(r.text);
+      else $('phase').textContent = r.text;
+      break;
+    case 'captured': if(inspecting==='look' && pendingPhoto)finishInspection(r.data); break;
     case 'screen': renderSurface(r); break;
     case 'answer':
       show(r.text, false, r.review);
@@ -343,6 +395,7 @@ host.addEventListener('message', ({data:r}) => {
     case 'app':
       mounted=false;restoreQueue(); hasApp=true; config.last=true; modeTo('app'); break;
     case 'stopped':
+      clearTimeout(watchdog);inspecting=null;calls=[];$('window').removeAttribute('data-inspect');
       hasApp=r.app;
       if (!hasApp) modeTo('studio');
       show('已停止。已经写入的内容不会自动撤回。');
@@ -356,3 +409,8 @@ host.addEventListener('message', ({data:r}) => {
 });
 refresh();
 send('init');
+setInterval(()=>{
+  if(config?.selected && state==='idle' && mode==='studio' && !calls.length && !input.value &&
+      !composing && !pendingTimer && $('surface').hidden && $('menu').hidden && $('setup').hidden &&
+      $('review').hidden && $('activity').hidden) submit('/时钟');
+},30000);

@@ -92,6 +92,7 @@ function Open-Session {
                       '--allow-project', "xide.Studio.buildbox=$root\buildbox",
                       '--allow-read', "xide.Studio.compiled=$root\buildbox\build",
                       '--allow-read', "xide.Studio.kit=$PSScriptRoot",
+                      '--allow-program', "xide.Studio.compiler=$PSScriptRoot\x.exe",
                       '--allow-write', "xide.Studio.desk=$root\desk",
                       '--allow-read', "xide.Studio.guide=$PSScriptRoot\guide")
         if ($selected) {

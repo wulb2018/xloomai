@@ -1,5 +1,6 @@
 //! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
 use crate::bridge;
+use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -11,7 +12,7 @@ use std::{
     },
 };
 use webview2_com::{
-    take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
+    take_pwstr, CapturePreviewCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
@@ -21,6 +22,7 @@ use windows::{
     core::{Interface, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{HWND as Handle, RECT as Bounds},
+        System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET},
         UI::Shell::SHCreateMemStream,
     },
 };
@@ -53,6 +55,44 @@ pub fn post(event: Value) {
     unsafe {
         PostMessageW(WINDOW.load(Ordering::Acquire) as HWND, DELIVER, 0, 0);
     }
+}
+
+unsafe fn png(stream: &IStream) -> windows::core::Result<String> {
+    let mut info = STATSTG::default();
+    stream.Stat(&mut info, STATFLAG_NONAME)?;
+    if info.cbSize > 625_000 {
+        return Ok(String::new());
+    }
+    stream.Seek(0, STREAM_SEEK_SET, None)?;
+    let mut bytes = vec![0; info.cbSize as usize];
+    let mut count = 0;
+    stream
+        .Read(
+            bytes.as_mut_ptr().cast(),
+            bytes.len() as u32,
+            Some(&mut count),
+        )
+        .ok()?;
+    bytes.truncate(count as usize);
+    Ok(BASE64_STANDARD.encode(bytes))
+}
+
+unsafe fn capture() -> windows::core::Result<()> {
+    let (Some(c), Some(stream)) = (VIEW.with(|v| v.borrow().clone()), SHCreateMemStream(None))
+    else {
+        return Err(windows::core::Error::from_thread());
+    };
+    let image = stream.clone();
+    let complete = CapturePreviewCompletedHandler::create(Box::new(move |status| {
+        let data = status.and_then(|_| png(&image)).unwrap_or_default();
+        post(json!({"event":"captured","data":data}));
+        Ok(())
+    }));
+    c.CoreWebView2()?.CapturePreview(
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        &stream,
+        &complete,
+    )
 }
 
 unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
@@ -298,6 +338,9 @@ unsafe fn connect(
                 return Ok(());
             };
             match v["op"].as_str().unwrap_or("") {
+                "capture" => {
+                    capture().unwrap_or_else(|_| post(json!({"event":"captured","data":""})))
+                }
                 "height" => resize(h, v["height"].as_i64().unwrap_or(74) as i32),
                 "drag" => {
                     PostMessageW(h, DRAG, 0, 0);
@@ -316,7 +359,7 @@ unsafe fn connect(
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
                 "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
-                | "page" | "submit" | "stop" | "save" | "resume" => {
+                | "observed" | "page" | "submit" | "stop" | "save" | "resume" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });

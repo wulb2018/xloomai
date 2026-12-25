@@ -76,3 +76,30 @@ fn screen_reply(body: String) -> Panel {
 fn display_page(surface: Surface, info: String) -> Panel {
     return Panel { message: info, image: "", review: false, io: "", screen: json.encode(surface) }
 }
+
+// 只在独立的试运行页面执行操作。发行包不包含试用脚本。
+fn exercise(surface: Surface, call: Action) -> Panel {
+    var pages = surface.pages
+    const code = field(v: call.args, key: "code")
+    if call.name == "try_ui" {
+        pages.insert(
+            key: "__exercise.js",
+            value: "window.__exercise = async function (ui) {\n\{code}\n}",
+        )
+    }
+    const dark = json.get[Bool](value: call.args, path: "$.dark").unwrap_or(false)
+    return screen_reply(
+        "{\"pages\":\{json.encode(pages)},\"check\":\{json.encode(call.name)},\"dark\":\{dark}}",
+    )
+}
+
+fn picture_message(png: String, anthropic: Bool) -> json.Value {
+    if anthropic {
+        return as_json(
+            "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\{json.encode(png)}}}",
+        )
+    }
+    return as_json(
+        "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,\{png}\"}}",
+    )
+}

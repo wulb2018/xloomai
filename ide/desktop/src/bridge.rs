@@ -532,6 +532,8 @@ impl Session {
                         "xide.Studio.compiled={}",
                         self.root.join("buildbox/build").display()
                     ),
+                    "--allow-program".into(),
+                    format!("xide.Studio.compiler={}", self.bin.join("x.exe").display()),
                     "--allow-write".into(),
                     format!("xide.Studio.desk={}", self.root.join("desk").display()),
                     "--allow-read".into(),
@@ -572,6 +574,8 @@ impl Session {
                         ("model.x", include_str!("../../x/model.x")),
                         ("library.x", include_str!("../../x/library.x")),
                         ("connect.x", include_str!("../../x/connect.x")),
+                        ("schedule.x", include_str!("../../x/schedule.x")),
+                        ("code.x", include_str!("../../x/code.x")),
                         ("player.x", include_str!("../../x/player.x")),
                         ("dispatch.x", include_str!("../../x/dispatch.x")),
                         ("agent.x", include_str!("../../x/agent.x")),
@@ -754,6 +758,17 @@ impl Session {
                     } else if env::args().nth(1).as_deref() == Some("--app") {
                         self.open(&self.last.clone())?;
                     }
+                }
+                "observed" => {
+                    self.studio.as_mut().ok_or("请重新试运行。")?.call(
+                        1,
+                        "xide.Studio",
+                        "observed",
+                        json!({"data":request["data"],"photo":request["photo"]}),
+                        600000,
+                    )?;
+                    self.poll = Some(Instant::now());
+                    self.busy = Some(false);
                 }
                 "page" => {
                     self.studio.as_mut().ok_or("请重新打开应用。")?.call(

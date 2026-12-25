@@ -53,6 +53,8 @@ fn as_json(s: String) -> json.Value {
 
 fn tool_catalog(anthropic: Bool) -> String {
     const definitions =
+        \\helpers|并行分配独立分析或写不同文件，最多 6 项。每项会发一个模型请求|tasks:tasks
+        \\schedule|定时任务 add list remove。只在用户要求后添加|action task? after_minutes:integer? every_minutes:integer? daily_at? id:integer?
         \\plan|列出当前进度，每步 text、done|steps:steps
         \\propose_plan|请用户批准计划|text
         \\ask_user|向用户提问|question choices:array?
@@ -66,6 +68,7 @@ fn tool_catalog(anthropic: Bool) -> String {
         \\list_files|列出应用的文件|
         \\read_file|读一个源文件|path
         \\search_files|查找含有原文的代码行|text
+        \\find_code|查询 X 符号的 definition references implementations about 或 outline|action path line:integer? name?
         \\write_file|写整个文件|path content
         \\edit_file|替换唯一一处匹配|path old new
         \\delete_file|删除一个源文件|path
@@ -73,6 +76,8 @@ fn tool_catalog(anthropic: Bool) -> String {
         \\check|检查代码|
         \\run|编译并在隔离的宿主试运行，返回工具目录|
         \\call_tool|调用试运行的应用工具|strand tool args:object
+        \\look|查看试运行页面的截图|dark:boolean?
+        \\try_ui|试用页面。代码中可写 await ui.click(文字或选择器)，await ui.type(选择器,文字)，await ui.key("Enter")，await ui.wait(毫秒)，return ui.text()|code
         \\app_log|查看试运行的输出|
         \\versions|列出已保存版本|
         \\restore_version|恢复一个历史版本|version:integer
@@ -97,6 +102,9 @@ fn tool_catalog(anthropic: Bool) -> String {
             var spec = "{\"type\":\{json.encode(kind)}}"
             if kind == "array" {
                 set spec = "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
+            }
+            if kind == "tasks" {
+                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"writes\":{\"type\":\"boolean\"}},\"required\":[\"title\",\"task\",\"writes\"]}}"
             }
             if kind == "steps" {
                 set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"done\":{\"type\":\"boolean\"}},\"required\":[\"text\",\"done\"]}}"
