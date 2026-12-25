@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "records": [],
+  "functions": [
+    {
+      "name": "abi_count",
+      "abi": "c",
+      "returns": "int",
+      "params": [
+        {
+          "name": "input",
+          "type": "uint8_t",
+          "mode": "bytes_or_null",
+          "length": "length"
+        },
+        {
+          "name": "length",
+          "mode": "length",
+          "type": "size_t"
+        },
+        {
+          "name": "needle",
+          "type": "uint8_t",
+          "mode": "value"
+        },
+        {
+          "name": "out",
+          "type": "uint32_t",
+          "mode": "out"
+        }
+      ]
+    }
+  ]
+}

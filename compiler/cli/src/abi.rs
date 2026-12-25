@@ -13,7 +13,7 @@ mod functions;
 use functions::{Function, Prototype};
 
 const USAGE: &str =
-    "用法：x abi <声明.json> --target <x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu> [--emit json|x|c-check | --bind <请求.json> <库.json>]";
+    "用法：x abi <声明.json> --target <x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu> [--emit json|x|c-check|c-header | --bind <请求.json> <库.json>]";
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut path = None;
@@ -47,7 +47,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 bind = Some((request, offer));
             }
             "--emit" if emit.is_none() && bind.is_none() => match args.next() {
-                Some(e @ ("x" | "json" | "c-check")) => emit = Some(e),
+                Some(e @ ("x" | "json" | "c-check" | "c-header")) => emit = Some(e),
                 _ => return usage(),
             },
             p if !p.starts_with('-') && path.is_none() => path = Some(p),
@@ -325,6 +325,7 @@ fn generate(
         return binding::plan(target, &signatures, &layout, request, offer);
     }
     match emit {
+        "c-header" => Ok(header(target, &m.records, &table, &signatures)),
         "x" => x_records(target, &m.records, &table, &signatures),
         "c-check" => {
             let mut out = assertions(target, &m.records, &table);
@@ -436,8 +437,45 @@ fn x_records(
     x_fmt::format(&out).map_err(|e| format!("整理 X 记录失败，{e:?}"))
 }
 
+// 输出独立的 C11 声明头。导出符号由适配器实现，不是 X 线的入口地址。
+fn header(
+    target: Target,
+    records: &[Record],
+    table: &Table,
+    signatures: &[Prototype<'_>],
+) -> String {
+    let mut out = String::from("/* Generated C11 declarations. */\n#pragma once\n");
+    out.push_str(&target_check(target));
+    // resolve 已检查了无环性。稳定排序保证同深度保持原声明顺序。
+    let mut sorted: Vec<_> = records.iter().collect();
+    sorted.sort_by_key(|r| table[r.name.as_str()].depth);
+    for r in sorted {
+        out.push_str("\ntypedef struct {\n");
+        for f in &r.fields {
+            write!(out, "    {} {}", f.ty, f.name).unwrap();
+            if let Some(count) = f.count {
+                write!(out, "[{count}]").unwrap();
+            }
+            out.push_str(";\n");
+        }
+        writeln!(out, "}} {};", r.name).unwrap();
+    }
+    for f in signatures {
+        writeln!(out, "extern {};", f.declaration).unwrap();
+    }
+    out.push_str(&layout_checks(records, table));
+    out
+}
+
 // 声明名经过白名单检查，类型只能来自已知标量或已核验的 typedef。
 fn assertions(target: Target, records: &[Record], table: &Table) -> String {
+    let mut out = String::from("/* Include the original declarations first. */\n");
+    out.push_str(&target_check(target));
+    out.push_str(&layout_checks(records, table));
+    out
+}
+
+fn target_check(target: Target) -> String {
     let guard = match target {
         Target::WindowsX64 => {
             "defined(_WIN32) && defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)"
@@ -445,10 +483,15 @@ fn assertions(target: Target, records: &[Record], table: &Table) -> String {
         Target::LinuxX64 => "defined(__linux__) && defined(__x86_64__) && !defined(__ILP32__)",
     };
     let mut out = format!(
-        "/* Include the original declarations first. */\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if !({guard})\n#error Expected {}\n#endif\n",
+        "#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if !({guard})\n#error Expected {}\n#endif\n",
         target.triple()
     );
     out.push_str("_Static_assert(CHAR_BIT == 8 && sizeof(void *) == 8, \"data model\");\n");
+    out
+}
+
+fn layout_checks(records: &[Record], table: &Table) -> String {
+    let mut out = String::new();
     for r in records {
         let name = &r.name;
         let item = &table[name.as_str()];
