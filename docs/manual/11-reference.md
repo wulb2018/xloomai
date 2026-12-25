@@ -99,6 +99,7 @@
 | `std.hash` | `sha256` `hmac_sha256` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
+| `std.ipc` | 本地消息与映射，见[接口说明](../../spec/std.md#23stdipc) |
 | `std.os` | `wide` 创建 Windows `OsString`。用 `strict` 严格转文本、`display` 展示、`path` 取分量、`relative_to` 相对化。`Environment` 只读取授权快照，见[第 19 节](../../spec/std.md#19stdos) |
 | `std.window` | `begin` 用 `WindowId` 和 `Size` 创建 `View`。`receive` 处理输入，`TextFrame` 限定只读预览。真实窗口依赖 `Desktop`，见[窗口规则](../../spec/std.md#20stdwindow) |
 | `std.system` | `Folder` 返回文件错误 `SystemErr`。`Readers` 使用 `ReaderId` 读取 `ReadChunk`。`Program` 分开报告 `ProcessOutput` 与 `ProcessFailure`。用 `from_cursor`、`from_buffer`、`from_fs`、`from_process` 转换已有错误。`Events` 通过 `ChannelId`、`GroupId` 和 `WaitId` 选择消息，领取一次 `WaitEnd`，见[规则与示例](../../spec/std.md#185events1)。`remaining_bytes` 计算已知差额，`wait_for_ready` 提示等待，`confirmed_not_started` 核对启动失败。三者都不重试 |
@@ -275,3 +276,13 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 `std.os.Sessions@1` 通过 `open(Spawn)` 启动已授权的固定程序。`SessionId` 只在所有者调用内借用，`ChildInfo` 的 pid 只供观察。`Transport` 选管道或伪终端，`Containment` 指定管理范围。需要整树保证时用 strict_tree，不支持就拒绝启动。
 
 写入检查实际量，`close_input` 只关闭输入。按 `Channel` 区分 stdout、stderr 和合并的 terminal，`PipeRead` 分开数据、超时和 EOF。`join` 返回 none 只代表这次没有取得终态。`Completion` 保留实际退出状态、`StopReason` 和截断证据。`send_signal` 使用 `Signal` 和 `Recipient`，不接收任意 PID。`stop` 请求停止，`close` 释放会话。使用前需要宿主绑定。
+
+### 受管本地通信
+
+`Links@1` 按 `Backend` 和 `Role` 取得 `LinkId`，`Peer` 只用于观察。`Received` 区分完整消息、超时和正常结束，`frame_length` 检查四字节小端头与 4 MiB 限额。`Views@1` 按 `Source`、`Region`、`Rights` 和 `Sharing` 打开 `ViewId`。`fits` 和 `subrange` 核对范围，`permits` 判断缩权方向。`Destination` 与 `Ticket` 都要由宿主核验，不能通过发送一个数字取得对象。COM 和 D-Bus 各有目标专用包，不直接传原生指针。
+
+### 按调用方放行网络
+
+`std.net.Resolver@1` 解析 `Endpoint`，`Family` 指定地址族。`Listener@1` 用 `ListenerId` 等待一次性 `AcceptTicket`，`Tcp@1` 用 `TcpOpen` 和 `Route` 主动连接或取走连接。`TcpId` 上的 `StreamRead` 区分非空数据、超时和结束，`Half` 指定半关闭方向。`Udp@1` 使用 `UdpId`、`Membership` 和 `Datagram`，完整性见 `Integrity`。`Server@1` 用 `ExchangeId` 处理一次入站 HTTP 流式响应或 WebSocket 升级。
+
+这些依赖仍需 x.pack 的 `allow net`。发起线的地址范围不包含密钥，不能代替宿主对监听、代理、解析结果、组播和实际目标的逐项放行。新提供方接入前只做编译和离线替身验证。

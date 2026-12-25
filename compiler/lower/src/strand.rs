@@ -905,14 +905,17 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
         }
     }
     let types = type_table(cx, &sig_types);
-    // 网络范围和监听（net.md 第 3、4 节，xir.md 6.4）：要联网的线（net.Http、net.Live、net.Socket）带上它的包得到的范围和 key；
+    // 网络范围和监听（net.md 第 3、4、9 节，xir.md 6.4）：所有网络依赖携带范围，只有原有 HTTP 客户端携带 key；
     // 根包 `listen` 到这根线的地址。只有 xir 0.2 有这三种行。
     let (mut nets, mut keys, mut listens) = (Vec::new(), Vec::new(), Vec::new());
     let pkg = cx.w.modules[cx.w.files[file].module].pkg;
     if let (true, Some(p)) = (cx.v2 && !cx.w.files[file].test, pkg) {
+        let network = need_decls.iter().any(|(_, t, ..)| matches!(t, Ty::Iface(iid) if x_sema::netperm::requires_scope(&cx.tys.full(iid))));
+        if network {
+            nets = x_sema::netperm::scope(cx.w, p).into_iter().map(|pattern| x_xir::Net { pattern, pos: x_xir::Pos::default() }).collect();
+        }
         let client = need_decls.iter().any(|(_, t, ..)| matches!(t, Ty::Iface(iid) if x_xir::is_net_client(&cx.tys.full(iid))));
         if client {
-            nets = x_sema::netperm::scope(cx.w, p).into_iter().map(|pattern| x_xir::Net { pattern, pos: x_xir::Pos::default() }).collect();
             keys = x_sema::netperm::keys(cx.w, p).into_iter().map(|name| x_xir::Key { name, pos: x_xir::Pos::default() }).collect();
         }
         listens = x_sema::netperm::listens_of(cx.w, p, &s.name.name)

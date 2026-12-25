@@ -4,6 +4,7 @@
 // 自己的 HTTP 客户端上，只放行这个包在 x.pack 里得到的地址（net.md 第 3 节）。测试时由测试文件里
 // `give` 了 `Http` 的假线提供，不联网（testing.md 第 3 节）。
 
+use std.system
 use std.text
 
 /// 请求的方法。
@@ -423,4 +424,153 @@ fn find_header(headers: List[Header], name: String) -> Option[String] {
         }
     }
     return none
+}
+
+/// 地址族。双栈监听必须由提供方显式支持。
+pub choice Family {
+    v4
+    v6
+    dual
+}
+
+/// 主机名或数字地址，不含端口、协议和凭据。
+pub record Endpoint {
+    host: String
+    port: U16
+}
+
+/// 地址解析不产生连接授权。
+pub interface Resolver @1 {
+    fn resolve(
+        target: Endpoint,
+        family: Family,
+        timeout_ms: I64,
+    ) -> Result[List[Endpoint], system.SystemErr]
+}
+
+/// 仅选择已经核准的宿主配置，证书、代理凭据和私钥不交给 X。
+pub record Route {
+    proxy: Option[String]
+    tls: Bool
+}
+
+/// 只可在原调用的配对键上消费一次。
+pub distinct AcceptTicket = I64
+
+/// 受管监听器的本地编号。
+pub distinct ListenerId = I64
+
+/// 新监听和接收请求需要独立的入站放行。
+pub interface Listener @1 resource {
+    fn open(
+        local: Endpoint,
+        family: Family,
+        backlog: I64,
+    ) -> Result[ListenerId, system.SystemErr] uses fire
+    fn local_address(id: ListenerId) -> Result[Endpoint, system.SystemErr]
+    fn accept(
+        id: ListenerId,
+        timeout_ms: I64,
+    ) -> Result[Option[AcceptTicket], system.SystemErr] uses fire
+    fn discard(id: ListenerId, ticket: AcceptTicket)
+    fn close(id: ListenerId)
+}
+
+/// 主动连接与取走已接受的连接分开。
+pub choice TcpOpen {
+    connect(target: Endpoint, family: Family, route: Route, timeout_ms: I64)
+    accepted(ticket: AcceptTicket)
+}
+
+/// 关闭读端、写端或两端。
+pub choice Half {
+    receive
+    transmit
+    both
+}
+
+/// 已连接流的本地编号。
+pub distinct TcpId = I64
+
+/// 无数据的等待超时与对端结束分开。
+pub choice StreamRead {
+    chunk(bytes: Bytes)
+    timeout
+    eof
+}
+
+/// 字节流，读取必须给出正容量。
+pub interface Tcp @1 resource {
+    fn open(request: TcpOpen) -> Result[TcpId, system.SystemErr] uses fire
+    fn local_address(id: TcpId) -> Result[Endpoint, system.SystemErr]
+    fn peer_address(id: TcpId) -> Result[Endpoint, system.SystemErr]
+    fn set_nodelay(id: TcpId, enabled: Bool) -> Result[Unit, system.SystemErr] uses fire
+    fn read(id: TcpId, capacity: I64, timeout_ms: I64) -> Result[StreamRead, system.SystemErr]
+    fn write(id: TcpId, data: Bytes, timeout_ms: I64) -> Result[I64, system.SystemErr] uses fire
+    fn shutdown(id: TcpId, side: Half) -> Result[Unit, system.SystemErr] uses fire
+    fn close(id: TcpId)
+}
+
+/// 数据报边界是否确定。刚好填满缓冲并不证明完整。
+pub choice Integrity {
+    whole
+    truncated
+    unknown
+}
+
+/// 报文即使没有内容也有来源。
+pub record Datagram {
+    source: Endpoint
+    body: Bytes
+    integrity: Integrity
+}
+
+/// 本机接口由提供方按名称核权。
+pub record Membership {
+    group: String
+    adapter: String
+}
+
+/// 已绑定数据报端点。
+pub distinct UdpId = I64
+
+/// 每次发送都要核对实际目标，接收时也要核对来源。
+pub interface Udp @1 resource {
+    fn open(local: Endpoint, family: Family) -> Result[UdpId, system.SystemErr] uses fire
+    fn local_address(id: UdpId) -> Result[Endpoint, system.SystemErr]
+    fn join(id: UdpId, membership: Membership) -> Result[Unit, system.SystemErr] uses fire
+    fn leave(id: UdpId, membership: Membership) -> Result[Unit, system.SystemErr] uses fire
+    fn set_hops(id: UdpId, hops: U8) -> Result[Unit, system.SystemErr] uses fire
+    fn send(
+        id: UdpId,
+        target: Endpoint,
+        body: Bytes,
+        timeout_ms: I64,
+    ) -> Result[Unit, system.SystemErr] uses fire
+    fn receive(
+        id: UdpId,
+        capacity: I64,
+        timeout_ms: I64,
+    ) -> Result[Option[Datagram], system.SystemErr]
+    fn close(id: UdpId)
+}
+
+/// 每个服务端交换只对应一个已接受的请求。
+pub distinct ExchangeId = I64
+
+/// 由宿主绑定具体监听地址、TLS 身份和协议，X 只处理本次交换。
+pub interface Server @1 resource {
+    fn open(timeout_ms: I64) -> Result[ExchangeId, system.SystemErr] uses fire
+    fn request(id: ExchangeId) -> Result[Request, system.SystemErr]
+    fn begin(
+        id: ExchangeId,
+        status: U16,
+        headers: List[Header],
+    ) -> Result[Unit, system.SystemErr] uses fire
+    fn chunk(id: ExchangeId, body: Bytes) -> Result[Unit, system.SystemErr] uses fire
+    fn finish(id: ExchangeId) -> Result[Unit, system.SystemErr] uses fire
+    fn upgrade(id: ExchangeId, protocol: Option[String]) -> Result[Unit, system.SystemErr] uses fire
+    fn next(id: ExchangeId, timeout_ms: I64) -> Result[Option[Message], system.SystemErr]
+    fn send(id: ExchangeId, message: Message) -> Result[Unit, system.SystemErr] uses fire
+    fn close(id: ExchangeId)
 }
