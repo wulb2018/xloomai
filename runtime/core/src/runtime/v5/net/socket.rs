@@ -214,7 +214,7 @@ pub(super) async fn connect(
         body: Bytes::new(),
     };
     let upgraded = async {
-        let (res, job) = ask.send(limit).await?;
+        let (res, job) = ask.send(limit, allow.permit).await?;
         if !agreed(&res, &key, offered) {
             return Err(Failure::Refused);
         }
@@ -225,8 +225,17 @@ pub(super) async fn connect(
     let (wire, job) = upgraded.map_err(|_| Failure::Timeout)??;
     let shared = Arc::new(Shared::default());
     let (outgoing, queue) = mpsc::channel(1);
-    let run = run(wire, shared.clone(), queue, filled.secrets, job, over);
-    io().spawn(run);
+    allow.permit.check()?;
+    let run = run(
+        wire,
+        shared.clone(),
+        queue,
+        filled.secrets,
+        job,
+        over,
+        allow.permit.clone(),
+    );
+    allow.permit.spawn(run);
     Ok(Socket {
         shared,
         outgoing,
@@ -265,18 +274,19 @@ async fn run(
     secrets: Vec<x_keys::Secret>,
     _job: Job,
     over: impl FnOnce(),
+    permit: Arc<Permit>,
 ) {
     let (from, to) = tokio::io::split(TokioIo::new(wire));
     let (tell, told) = oneshot::channel();
     let own = shared.clone();
-    let mut reader = tokio::spawn(async move {
+    let mut reader = permit.spawn(async move {
         let mut from = tokio::io::BufReader::new(from);
         let _ = tell.send(read(&mut from, &own, &secrets).await);
         // 剩下的收完丢掉。没收完就断开，对方可能看不到道别。
         let _ = tokio::io::copy(&mut from, &mut tokio::io::sink()).await;
     });
     let own = shared.clone();
-    let mut writer = tokio::spawn(async move { write(to, &own, queue).await });
+    let mut writer = permit.spawn(async move { write(to, &own, queue).await });
     let mut first = JoinSet::new();
     first.spawn(async { told.await.unwrap_or(Finish(End::Broken, None)) });
     let own = shared.clone();

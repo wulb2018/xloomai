@@ -65,6 +65,7 @@ impl Access<'_> {
         list: Headers,
         url: &Url,
         host: &str,
+        permit: &Arc<Permit>,
     ) -> Result<Filled, Failure> {
         let bad = |_| Failure::Bad("HTTP 请求格式无效".into());
         let mut filled = Filled {
@@ -78,7 +79,9 @@ impl Access<'_> {
             let value = match split(&value)? {
                 None => HeaderValue::from_str(&value).map_err(bad)?,
                 Some((before, key, after)) => {
-                    let read = self.read(key, url, host).await;
+                    permit.check()?;
+                    let read = self.read(key, url, host, permit.clone()).await;
+                    permit.check()?;
                     let secret = read.map_err(|reason| Failure::Key {
                         name: key.into(),
                         reason,
@@ -95,7 +98,13 @@ impl Access<'_> {
         Ok(filled)
     }
     /// 错误时返回原因，只给宿主看。每次现读，换了 key 马上生效。
-    async fn read(&self, key: &str, url: &Url, host: &str) -> Result<Secret, String> {
+    async fn read(
+        &self,
+        key: &str,
+        url: &Url,
+        host: &str,
+        permit: Arc<Permit>,
+    ) -> Result<Secret, String> {
         let has = |list: &[String]| list.iter().any(|k| k == key);
         if !has(self.declared) {
             return Err("镜像没有声明要用它，请在 x.pack 里写 allow key".into());
@@ -108,9 +117,14 @@ impl Access<'_> {
         }
         // 别的程序正在存 key 时要等它，所以不占用线的线程。
         let (store, name) = (self.store.clone(), key.to_owned());
-        let found = io().spawn_blocking(move || match store {
-            Some(keys) => keys.get(&name),
-            None => Keys::open(x_keys::DEFAULT)?.get(&name),
+        let found = io().spawn_blocking(move || {
+            if permit.revoked() {
+                return Err("网络许可已收回".to_owned());
+            }
+            match store {
+                Some(keys) => keys.get(&name),
+                None => Keys::open(x_keys::DEFAULT)?.get(&name),
+            }
         });
         let found = found.await.map_err(|e| e.to_string())??;
         let (secret, to) = found.ok_or("还没有存")?;

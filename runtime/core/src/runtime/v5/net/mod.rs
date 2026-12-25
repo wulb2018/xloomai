@@ -5,6 +5,7 @@ mod dial;
 mod gateway;
 mod line;
 mod live;
+mod outbound;
 mod secret;
 mod socket;
 mod wire;
@@ -12,6 +13,8 @@ pub(in crate::runtime) use gateway::Gateway;
 pub use gateway::Listening;
 use line::{vacate, Kind, Line, Owner, Resource, Seat};
 pub(super) use line::{Lines, Receipt};
+pub(in crate::runtime) use outbound::Outbound;
+use outbound::Permit;
 pub(in crate::runtime) use secret::Policy;
 type Headers = Vec<(String, String)>;
 const HTTP: &str = "std.net.Http";
@@ -86,6 +89,9 @@ impl Runtime {
             return Err("offline：测试运行时不能授权网络".into());
         }
         let mut st = self.st();
+        if st.outbound.revoked() {
+            return Err("此运行时已收回网络许可".into());
+        }
         if !st.strands.is_empty() {
             return Err("网络策略须在织入前设置".into());
         }
@@ -120,32 +126,66 @@ impl Call<'_> {
         if act || self.vm.spec.info.abi_version != v6::VERSION {
             return Err(format!("无效的 {iface} 调用"));
         }
-        match (iface, member) {
-            (HTTP, 0..=2) => self.http(member, args, ret).await,
-            (x_xir::NET_LIVE, 0 | 1) => self.live_open(member == 0, args, ret).await,
-            (x_xir::NET_LIVE, 2) => self.live_next(args, ret).await,
-            (x_xir::NET_SOCKET, 0) => self.socket_connect(args, ret).await,
-            (x_xir::NET_SOCKET, 1) => self.socket_next(args, ret).await,
-            (x_xir::NET_SOCKET, 2) => self.socket_send(args, ret).await,
-            (x_xir::NET_LIVE | x_xir::NET_SOCKET, 3) => {
-                let id = wire::id(args)?;
-                let resource = if iface == x_xir::NET_LIVE {
-                    Resource::Live(id)
-                } else {
-                    Resource::Socket(id)
-                };
-                if let Some(line) = self.line(resource) {
-                    line.close()
-                }
-                Ok(0)
+        if matches!((iface, member), (x_xir::NET_LIVE | x_xir::NET_SOCKET, 3)) {
+            let id = wire::id(args)?;
+            let resource = if iface == x_xir::NET_LIVE {
+                Resource::Live(id)
+            } else {
+                Resource::Socket(id)
+            };
+            if let Some(line) = self.line(resource) {
+                line.close()
             }
+            return Ok(0);
+        }
+        let permit = self.vm.st().outbound.enter();
+        if let Some(permit) = permit {
+            let work = self.outgoing(iface, member, args, ret, &permit);
+            match permit.until(work).await {
+                // 取消线和宿主错误仍走原通道。撤销先于结果提交时不交付旧数据。
+                Some(Ok(0)) if permit.revoked() => drop(self.receipt.take()),
+                Some(result) => return result,
+                None => {}
+            }
+            return self.refuse(ret, Failure::Closed);
+        }
+        match (iface, member) {
+            (HTTP, 0..=2) | (x_xir::NET_LIVE, 0 | 1) | (x_xir::NET_SOCKET, 0) => {
+                let url = wire::request_url(iface == HTTP && member == 0, args)?;
+                self.refuse(ret, Failure::Denied(url))
+            }
+            (x_xir::NET_LIVE, 2) | (x_xir::NET_SOCKET, 1 | 2) => self.refuse(ret, Failure::Closed),
             _ => Err(format!("无效的 {iface} 调用")),
         }
     }
-    async fn http(&mut self, member: usize, args: usize, ret: usize) -> Result<u64, String> {
+    async fn outgoing(
+        &mut self,
+        iface: &str,
+        member: usize,
+        args: usize,
+        ret: usize,
+        permit: &Arc<Permit>,
+    ) -> Result<u64, String> {
+        match (iface, member) {
+            (HTTP, 0..=2) => self.http(member, args, ret, permit).await,
+            (x_xir::NET_LIVE, 0 | 1) => self.live_open(member == 0, args, ret, permit).await,
+            (x_xir::NET_LIVE, 2) => self.live_next(args, ret).await,
+            (x_xir::NET_SOCKET, 0) => self.socket_connect(args, ret, permit).await,
+            (x_xir::NET_SOCKET, 1) => self.socket_next(args, ret).await,
+            (x_xir::NET_SOCKET, 2) => self.socket_send(args, ret).await,
+            _ => Err(format!("无效的 {iface} 调用")),
+        }
+    }
+    async fn http(
+        &mut self,
+        member: usize,
+        args: usize,
+        ret: usize,
+        permit: &Arc<Permit>,
+    ) -> Result<u64, String> {
         let req = wire::request(member, args)?;
         let vm = self.vm.clone();
-        let allow = granted(&vm);
+        let allow = granted(&vm, permit);
         let call = on_io(fetch(req, member, &allow));
         let Some(res) = self.stop.until(call).await else {
             return Ok(1);
@@ -154,13 +194,19 @@ impl Call<'_> {
         wire::result(&self.temp, ret, res)?;
         Ok(0)
     }
-    async fn live_open(&mut self, follow: bool, args: usize, ret: usize) -> Result<u64, String> {
+    async fn live_open(
+        &mut self,
+        follow: bool,
+        args: usize,
+        ret: usize,
+        permit: &Arc<Permit>,
+    ) -> Result<u64, String> {
         let req = wire::request(1, args)?;
         let Some(seat) = Seat::take(Owner::of(&self.vm)) else {
             return self.refuse(ret, Failure::Large);
         };
         let vm = self.vm.clone();
-        let allow = granted(&vm);
+        let allow = granted(&vm, permit);
         let call = on_io(live::open(req, follow, &allow));
         let Some(res) = self.stop.until(call).await else {
             return Ok(1);
@@ -168,7 +214,9 @@ impl Call<'_> {
         self.report_key(&res);
         match res {
             Ok((status, headers, flow)) => {
-                let id = self.lines.add(seat, Kind::Live(flow));
+                let Some(id) = self.lines.add(seat, Kind::Live(flow), permit) else {
+                    return self.refuse(ret, Failure::Closed);
+                };
                 wire::opened(&self.temp, ret, id, status, &headers)?
             }
             Err(e) => return self.refuse(ret, e),
@@ -201,13 +249,18 @@ impl Call<'_> {
             other => self.last(ret, line, other.err()),
         }
     }
-    async fn socket_connect(&mut self, args: usize, ret: usize) -> Result<u64, String> {
+    async fn socket_connect(
+        &mut self,
+        args: usize,
+        ret: usize,
+        permit: &Arc<Permit>,
+    ) -> Result<u64, String> {
         let req = wire::request(1, args)?;
         let Some(seat) = Seat::take(Owner::of(&self.vm)) else {
             return self.refuse(ret, Failure::Large);
         };
         let vm = self.vm.clone();
-        let allow = granted(&vm);
+        let allow = granted(&vm, permit);
         let id = seat.id();
         let call = on_io(socket::connect(req, &allow, move || vacate(id)));
         let Some(res) = self.stop.until(call).await else {
@@ -215,7 +268,12 @@ impl Call<'_> {
         };
         self.report_key(&res);
         match res {
-            Ok(socket) => wire::plain(ret, self.lines.add(seat, Kind::Socket(socket)))?,
+            Ok(socket) => {
+                let Some(id) = self.lines.add(seat, Kind::Socket(socket), permit) else {
+                    return self.refuse(ret, Failure::Closed);
+                };
+                wire::plain(ret, id)?
+            }
             Err(e) => return self.refuse(ret, e),
         }
         Ok(0)
@@ -292,10 +350,11 @@ impl Call<'_> {
     }
 }
 
-fn granted(vm: &Vm) -> Allowed<'_> {
+fn granted<'a>(vm: &'a Vm, permit: &'a Arc<Permit>) -> Allowed<'a> {
     let st = vm.st();
     let keys = &vm.spec.info.keys;
     Allowed {
+        permit,
         manifest: &vm.spec.info.nets,
         policy: st.net_allow.clone(),
         keys: st.keys.access(&st.name(vm.id), keys),
@@ -389,48 +448,6 @@ fn check(
     }
     Ok(host)
 }
-fn failure(e: reqwest::Error) -> Failure {
-    if e.is_timeout() {
-        return Failure::Timeout;
-    }
-    if e.is_builder() {
-        return Failure::Bad("HTTP 请求格式无效".into());
-    }
-    let mut cause = std::error::Error::source(&e);
-    while let Some(c) = cause {
-        if c.is::<native_tls::Error>() {
-            return Failure::Tls;
-        }
-        if c.is::<DnsFailure>() {
-            return Failure::Dns;
-        }
-        cause = c.source();
-    }
-    if e.is_connect() {
-        Failure::Refused
-    } else {
-        Failure::Closed
-    }
-}
-#[derive(Debug)]
-struct DnsFailure;
-impl std::fmt::Display for DnsFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("DNS 解析失败")
-    }
-}
-impl std::error::Error for DnsFailure {}
-struct Resolver;
-impl reqwest::dns::Resolve for Resolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async move {
-            let addrs = tokio::net::lookup_host((name.as_str().to_owned(), 0))
-                .await
-                .map_err(|_| DnsFailure)?;
-            Ok(Box::new(addrs) as reqwest::dns::Addrs)
-        })
-    }
-}
 fn valid_header(name: &str) -> bool {
     !matches!(
         name.to_ascii_lowercase().as_str(),
@@ -448,6 +465,7 @@ fn valid_header(name: &str) -> bool {
 }
 /// 一次请求能连哪里、能用哪些 key。
 struct Allowed<'a> {
+    permit: &'a Arc<Permit>,
     manifest: &'a [String],
     policy: Vec<String>,
     keys: secret::Access<'a>,
@@ -479,8 +497,10 @@ impl Allowed<'_> {
         if limit.is_zero() {
             return Err(Failure::Timeout);
         }
-        let filled = tokio::time::timeout(limit, self.keys.fill(headers, &url, &host));
+        self.permit.check()?;
+        let filled = tokio::time::timeout(limit, self.keys.fill(headers, &url, &host, self.permit));
         let filled = filled.await.map_err(|_| Failure::Timeout)??;
+        self.permit.check()?;
         Ok(Admitted { url, host, filled })
     }
     /// 要跟随时返回下一跳的地址和主机。
@@ -491,6 +511,7 @@ impl Allowed<'_> {
         url: &Url,
         host: &str,
     ) -> Result<Option<(Url, String)>, Failure> {
+        self.permit.check()?;
         let location = headers.get(header::LOCATION);
         let Some(location) = location.filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))
         else {
@@ -528,69 +549,36 @@ async fn fetch(mut req: Request, member: usize, allow: &Allowed<'_>) -> Result<R
     let end = tokio::time::Instant::now() + req.timeout;
     let headers = std::mem::take(&mut req.headers);
     let Admitted { url, host, filled } = allow.admit(&req.url, headers, req.timeout).await?;
-    let sent = send(req, filled.headers, url, host, member != 2, allow);
+    let sent = collect(req, filled.headers, url, host, member != 2, allow);
     let sent = tokio::time::timeout_at(end, sent).await;
     let mut res = sent.unwrap_or(Err(Failure::Timeout));
     secret::mask(&mut res, &filled.secrets);
     res
 }
-/// 所有请求共用一个，不留着连接。建一个要把系统的证书全部读一遍，在 Linux 上约 10 毫秒。
-fn client() -> Result<&'static reqwest::Client, Failure> {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    if let Some(client) = CLIENT.get() {
-        return Ok(client);
-    }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .dns_resolver(Arc::new(Resolver))
-        .pool_max_idle_per_host(0)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(failure)?;
-    Ok(CLIENT.get_or_init(|| client))
-}
-async fn send(
-    mut req: Request,
-    mut headers: Vec<(String, header::HeaderValue)>,
-    mut url: Url,
-    mut host: String,
+/// 与 Live 共用可中止的连接任务，短请求仍受总时限和正文上限约束。
+async fn collect(
+    req: Request,
+    headers: Vec<(String, header::HeaderValue)>,
+    url: Url,
+    host: String,
     follow: bool,
     allow: &Allowed<'_>,
 ) -> Result<Response, Failure> {
-    let client = client()?;
-    for hop in 0..=5 {
-        let mut b = client.request(req.method.clone(), url.clone());
-        for (name, value) in &headers {
-            b = b.header(name, value)
-        }
-        let mut r = b.body(req.body.clone()).send().await.map_err(failure)?;
-        let status = r.status().as_u16();
-        if follow && hop < 5 {
-            if let Some((next, there)) = allow.redirect(status, r.headers(), &url, &host)? {
-                if next.origin() != url.origin() {
-                    headers.clear();
-                    req.body.clear()
-                }
-                (url, host) = (next, there);
-                continue;
-            }
-        }
-        if r.content_length().is_some_and(|n| n > LIMIT as u64) {
+    use http_body_util::BodyExt;
+    use hyper::body::Body;
+    let (mut response, mut body, _job) = live::send(req, follow, url, host, headers, allow).await?;
+    if body.size_hint().lower() > LIMIT as u64 {
+        return Err(Failure::Large);
+    }
+    while let Some(frame) = body.frame().await {
+        allow.permit.check()?;
+        let Ok(chunk) = frame.map_err(|_| Failure::Closed)?.into_data() else {
+            continue;
+        };
+        if chunk.len() > LIMIT - response.body.len() {
             return Err(Failure::Large);
         }
-        let list = listed(r.headers());
-        let mut body = Vec::new();
-        while let Some(chunk) = r.chunk().await.map_err(failure)? {
-            if chunk.len() > LIMIT - body.len() {
-                return Err(Failure::Large);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        return Ok(Response {
-            status,
-            headers: list,
-            body,
-        });
+        response.body.extend_from_slice(&chunk);
     }
-    unreachable!()
+    Ok(response)
 }

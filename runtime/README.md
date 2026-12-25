@@ -649,6 +649,8 @@ target/debug/xhost --virtual-time --wait-ms 1000 target/clock/clock.Reminder.xs 
 
 ## N1 网络声明和正文解码
 
+已织入时，嵌入式宿主可用 `Runtime::revoke_net()` 永久收回本实例内置 Http、Live、Socket 的全部出站许可，再用 `Runtime::wait_net_revoked(wait)` 等待排空。超时后权限仍已收回，可传 `Duration::ZERO` 复核。见[资源归属和排空边界](OS1-resources.md)。
+
 v6 镜像的 NET 行将主机模式保存在 key，LISTEN 行将地址保存在 key、提供方的键保存在 value。加载时重新校验后，可以从 `Runtime::image_info` 读取 `nets` 和 `listens`。
 
 [正文读取示例](host/demo/utf8.x) 直接从工具参数接收 Base64 编码的字节。运行 `x build runtime/host/demo/utf8.x --out target/utf8` 后，在 PowerShell 里执行以下命令。第一项返回“你好”，第二项返回“a�b”。
