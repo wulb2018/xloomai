@@ -560,3 +560,32 @@ X41 是平台中立的小窗合同和可离线运行的消息处理代码。需�
 `fire ui.present(frame)` 的 TextFrame 仅含窗口号、正递增 revision 与最多 1 MiB UTF-8 正文。提供方在实际显示前核验当前代与窗口，按 `frame.accepts(id, previous)` 对照上次成功版本（初值 0），串行显示成功后才推进版本。迟到的旧帧不能覆盖新帧。预览只按文字显示，HTML、链接、文件名、脚本、工具调用和设置指令都没有执行语义。与设置、授权、外部网页的输入、存储和通信分开。未来的 WebView 不继承此接口以外的权限。
 
 错误用 system.SystemErr，操作名为 window.open、window.next、window.present 或 window.close。错误区分无桌面、平台不支持 other("unsupported")、无效尺寸 invalid_length、消息超限 too_large、旧代或版本 invalid_state、已结束 closed。只有实际系统错误有系统来源，关闭和显示结果不明时不自动重放。
+
+## 21　标准流、终端与时钟
+
+### 21.1　有界复制与分段
+
+`std.io` 沿用第 17 节的顺序读、精确读、定位和全量写。以下方法只改变接收者，失败时保留原内容与位置。参见[分段示例](examples/scatter.x)。
+
+- `Buffer.read_vectored(lengths: List[I64]) -> Result[Option[List[Bytes]], BufferErr]` 先检查所有长度，任一负数均报 invalid_length。依次读入各段，段数不变，剩余段可为空。不对各段上限求和。只要有正长度且无数据，按是否结束返回 none 或 would_block。全零或空请求成功且不消费数据。
+- `Buffer.write_vectored(parts: List[Bytes]) -> Result[I64, BufferErr]` 等价于顺序写入拼接后的前缀。开放时空请求成功写入零字节，非空完全写不进报 would_block。已有进度则返回实际总量。结束后包括空请求均报 closed。
+- `Buffer.copy_from(source: Cursor, limit: I64) -> Result[Cursor, BufferErr]` 最多复制剩余量、限额和可用空间三者中的最小值。使用返回的游标继续，传入的游标值不变。负限额报 invalid_length，负位置报 invalid_state。已结束报 closed。开放时零限额或已到末尾即使缓冲已满仍成功，非空完全写不进报 would_block。
+
+### 21.2　标准流和终端
+
+`std.system.Console@1` 是显式依赖，由宿主按实例和键分别放行 `Standard.input`、`output`、`diagnostic`。不隐式继承控制协议、工具 JSON 或日志通道。接口声明不提供真实设备。见[控制台示例](examples/console.x)。
+
+- `info(stream)` 区分 redirected 和 terminal，终端尺寸以字符格数表示，未知为 none。只有明确支持时 color 才为真。查询失败返回 SystemErr，不能靠猜测开启控制码。提供方不得给重定向自动添加颜色、换行或编码转换。
+- `read(len, mode)` 从输入读取至多 len 字节，使用 ReadChunk 的 EOF 规则。`normal` 不改变模式。`hidden` 临时关闭回显，`raw` 请求临时原始模式，两者只适用于终端。取不到原设置或无法切换时读前失败，禁止降级成回显。互斥持有模式直到恢复，包括成功、失败、取消、撤权和换线。恢复失败不得报告成功，停止继续借用，清理与审计不得记录输入。关闭回显本身不保护 X 返回值，不能把私密数据作为工具结果。
+- `write(stream, parts)` 只向输出或诊断流依序写原始字节，允许短写，返回已接收总量。非空请求不得以零进度成功。`flush(stream)` 只推进该输出流的缓冲，不能保证持久化。读、写、刷新都需要 fire。read 长度和 write 总量为 0 到 4194304，写最多 1024 段。零请求不探测 EOF。先核权、检查方向、长度和总量，再接触设备。
+- 错误操作名为 `console.info/read/write/flush` 中相应的一项，沿用第 18 节。部分进度与实际系统码按证据保存。中断后只能在确认没有进度且调用仍有效时重试。管道背压要能取消，不能把暂时不可用当成 EOF，不能重发已经写出的前缀。
+
+### 21.3　日历、时区与单调截止
+
+`std.time.deadline(start: Duration, delay: Duration)` 从同一单调时钟域的非负读数和非负等待计算 `Option[Deadline]`。纳秒相加超出 I64 时返回 none。`Deadline.remaining(now_tick)` 到期为零，负读数或负截止返回 none。不得与 Unix 时间相减或跨实例、重启复用。
+
+`std.system.Clock@1` 的 `tick()` 返回非负单调读数。`sleep_until(deadline)` 只用该域的绝对截止，返回真正醒来时的单调读数。已到期可立即成功，提前唤醒重新比较原截止，不能重新累计完整等待。系统时钟校正不得提前完成等待。取消、撤权或换线不交付迟到的成功。负截止报 invalid_length。系统休眠期间经过的时间按该提供方单调源的实际推进计算。
+
+`zone(name, year)` 按名称和公历年向提供方请求带版本的 `std.date.ZoneTable`。名称是数据标识，不能作为文件路径打开。规则应覆盖所请求年份及换算所需边界，无法提供时报错，不回退为本机时区。时间错误分别使用 `clock.sleep_until` 和 `clock.zone`。没有内置完整时区数据库。
+
+`ZoneTable` 在 UTC 半开区间 [start, end) 内有效。名称、版本非空，转换点严格递增且位于内部，偏移是 -1439 到 1439 的整数分钟。`offset_at(t)` 从变更时刻起应用新偏移。`resolve(local)` 严格检查日历日期，并要求用最大正负偏移得到的候选都在有效范围内。规则无效、日期非法、覆盖不足分别为 invalid_rules、invalid_date、outside。候选按所处区间校验，零个为 skipped，一个为 unique，两个为 repeated，先后按 UTC 排序，超过两个报 invalid_rules。由调用方决定跳过、改期或在重复时间中选择。原有 `DateTime.to_instant(Zone)` 的兼容规则不变。

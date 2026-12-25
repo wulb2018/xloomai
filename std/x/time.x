@@ -37,3 +37,30 @@ native fn now_ns() -> I64
 
 /// 单调时钟的纳秒数。
 native fn mono_ns() -> I64
+
+/// 仅在同一单调时钟域内有意义的绝对截止时间。
+pub record Deadline {
+    tick_ns: I64
+}
+
+/// 从非负单调读数计算截止。负等待或加法溢出时返回 none。
+pub fn deadline(start: Duration, delay: Duration) -> Option[Deadline] {
+    const base = to_ns(start)
+    const delta = to_ns(delay)
+    if base < 0 or delta < 0 or base > 9223372036854775807 - delta {
+        return none
+    }
+    return some(Deadline { tick_ns: base + delta })
+}
+
+/// 截止或已过期时返回零。拒绝负读数和无效的截止值。
+pub fn (d: Deadline) remaining(now_tick: Duration) -> Option[Duration] {
+    const n = to_ns(now_tick)
+    if n < 0 or d.tick_ns < 0 {
+        return none
+    }
+    if n >= d.tick_ns {
+        return some(from_ns(0))
+    }
+    return some(from_ns(d.tick_ns - n))
+}
