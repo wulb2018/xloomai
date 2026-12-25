@@ -30,13 +30,11 @@ pub(crate) enum Reason {
     PermissionDenied,
     TimedOut,
     Cancelled,
-    #[expect(dead_code, reason = "旧 ProcessErr 不携带底层 I/O 类别")]
     Io(ErrorKind),
     Failed,
 }
 
 #[derive(Debug, Clone, Copy)]
-#[expect(dead_code, reason = "旧 ProcessErr 不携带来源和原始码")]
 pub(crate) struct Cause {
     pub source: Source,
     pub reason: Reason,
@@ -133,7 +131,6 @@ pub(crate) enum StopReason {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[expect(dead_code, reason = "旧 Program@1 不交付操作名、阶段或结构化原因")]
 pub(crate) struct Detail {
     pub operation: &'static str,
     pub stage: Stage,

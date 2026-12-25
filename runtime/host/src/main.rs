@@ -25,7 +25,7 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --allow-project 线全名.键=项目目录  允许这根线通过该依赖改项目里的源码，并检查、测试、编译，可重复，默认不允许
   --allow-read 线全名.键=文件夹   允许这根线通过该依赖（std.fs.Folder@1 或 std.system.Folder@1）读这个文件夹，可重复，默认不允许
   --allow-write 线全名.键=文件夹  同上，还能写。名字以点开头的，和 --state、--versions 用的，照样不给
-  --allow-program 线全名.键=程序的完整路径  允许这根线通过该依赖（std.process.Program@1）运行这个程序，
+  --allow-program 线全名.键=程序的完整路径  允许这根线通过该依赖（std.process.Program@1 或 std.system.Program@1）运行这个程序，
                           可重复，默认不允许。运行的程序有你自己的权限，宿主管不到它做什么
   --project-images 目录    编译出来的镜像放在哪里，默认是项目目录下的 build。要换上它们，
                           还要用 --allow-manage 或 --allow-reweave 放行这个目录

@@ -1,19 +1,20 @@
-//! std.system.Folder@1 的失败分支。顺序见 system-folder.xir。这里只接受无路径的结构化字段。
+//! std.system 的共用错误布局和文件夹错误。顺序见 system-folder.xir 与 system-program.xir。
 use super::*;
 use std::io::ErrorKind as IoKind;
 use x_files::{Cause, Detail, Domain, RawCode, Reason, Retry, Source, Unit};
 
-fn choice(out: &mut Output, tag: u32) {
+pub(super) fn choice(out: &mut Output, tag: u32) {
     out.u32(tag).record(|_| {});
 }
 
-fn kind(out: &mut Output, reason: Reason) {
+pub(super) fn other(out: &mut Output, name: &'static str) {
+    out.u32(19).record(|o| {
+        o.string(name);
+    });
+}
+
+pub(super) fn kind(out: &mut Output, reason: Reason) {
     use Reason::*;
-    let other = |out: &mut Output, name: &str| {
-        out.u32(19).record(|o| {
-            o.string(name);
-        });
-    };
     let tag = match reason {
         Missing | Io(IoKind::NotFound) => 0,
         AlreadyExists | Io(IoKind::AlreadyExists) => 1,
@@ -67,42 +68,66 @@ fn amount(out: &mut Output, n: Option<u64>) {
     });
 }
 
+/// SystemErr 的公共字段。只有按字节计量的操作提供请求量和完成量。
+pub(super) struct SystemError {
+    pub operation: &'static str,
+    pub source: Source,
+    pub raw: RawCode,
+    pub bytes: Option<(Option<u64>, Option<u64>)>,
+    pub outcome_known: bool,
+    pub retry: Retry,
+}
+
+impl SystemError {
+    pub fn write(self, out: &mut Output, write_kind: impl FnOnce(&mut Output)) {
+        out.record(|o| {
+            o.string(self.operation);
+            choice(
+                o,
+                match self.source {
+                    Source::System => 0,
+                    Source::Policy => 1,
+                    Source::Library => 2,
+                    Source::Reconstructed => 3,
+                    _ => 4,
+                },
+            );
+            write_kind(o);
+            raw(o, self.raw);
+            if let Some((requested, completed)) = self.bytes {
+                o.u32(2).record(|p| {
+                    amount(p, requested);
+                    amount(p, completed);
+                });
+            } else {
+                choice(o, 0);
+            }
+            o.0.push(self.outcome_known.into());
+            choice(
+                o,
+                match self.retry {
+                    Retry::No => 1,
+                    Retry::WhenReady => 2,
+                    _ => 0,
+                },
+            );
+        });
+    }
+}
+
 pub(super) fn failure(detail: Detail) -> Result<Reply, String> {
     let cause = detail.failure.ok_or("文件操作失败但没有结构化原因")?;
     let mut out = Output::default();
     out.0.push(1); // Result.err
-    out.record(|o| {
-        o.string(detail.operation);
-        choice(
-            o,
-            match cause.source {
-                Source::System => 0,
-                Source::Policy => 1,
-                Source::Library => 2,
-                Source::Reconstructed => 3,
-                _ => 4,
-            },
-        );
-        kind(o, cause.reason);
-        raw(o, cause.raw);
-        if detail.unit == Unit::Bytes {
-            o.u32(2).record(|p| {
-                amount(p, detail.requested);
-                amount(p, detail.completed);
-            });
-        } else {
-            choice(o, 0)
-        }
-        o.0.push(detail.outcome_known.into());
-        choice(
-            o,
-            match detail.retry {
-                Retry::No => 1,
-                Retry::WhenReady => 2,
-                _ => 0,
-            },
-        );
-    });
+    SystemError {
+        operation: detail.operation,
+        source: cause.source,
+        raw: cause.raw,
+        bytes: (detail.unit == Unit::Bytes).then_some((detail.requested, detail.completed)),
+        outcome_known: detail.outcome_known,
+        retry: detail.retry,
+    }
+    .write(&mut out, |o| kind(o, cause.reason));
     Ok(Reply::Done(out.0))
 }
 

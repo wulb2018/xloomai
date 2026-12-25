@@ -1,0 +1,108 @@
+xir 0.2
+unit "std.system" library
+
+type "std.process.Call" record size 56 align 8 {
+    args: "List[String]" @0
+    folder: "Option[String]" @8
+    input: "Bytes" @32
+    limit: "Duration" @48
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.ExitStatus" choice size 16 align 8 {
+    exited(code: "I64" @8)
+    signaled(number: "I32" @8)
+    unknown
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.ProcessFailure" record size 160 align 8 {
+    cause: "std.system.SystemErr" @0
+    phase: "std.system.ProcessPhase" @128
+    state: "std.system.ProcessState" @136
+}
+
+type "std.system.ProcessOutput" record size 56 align 8 {
+    status: "std.system.ExitStatus" @0
+    out: "Bytes" @16
+    err: "Bytes" @32
+    out_cut: "Bool" @48
+    err_cut: "Bool" @49
+}
+
+type "std.system.ProcessPhase" choice size 4 align 4 {
+    request
+    directory
+    launch
+    running
+    response
+    unknown
+}
+
+type "std.system.ProcessState" choice size 24 align 8 {
+    not_started
+    started(status: "std.system.ExitStatus" @8)
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+iface "std.system.Program" @1 {
+    fn place() -> "String"
+    fn run(call: "std.process.Call") -> "Result[std.system.ProcessOutput, std.system.ProcessFailure]" uses fire
+}

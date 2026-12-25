@@ -1,4 +1,4 @@
-//! `std.process.Program@1`：运行放行的程序。
+//! 两种 Program@1 的放行、启动和回收只走一次，按调用方合同交付。
 use super::*;
 use crate::child::Stop;
 use crate::program::{self, Cause, Detail, Failure, Reason, Report, Stage, StopReason};
@@ -52,15 +52,16 @@ impl Drop for Cancel {
     }
 }
 
-/// 兼容编码只读旧结果。结构化事实留给宿主内部的调用边界。
-fn deliver(report: Report) -> (Reply, Detail) {
-    (Reply::Done(answer(&report.result)), report.detail)
+enum Completion {
+    Done(Report),
+    Cancelled(Detail),
 }
 
 impl Call<'_> {
     pub(super) async fn run_program(
         &mut self,
         site: Arc<Site>,
+        contract: Contract,
         member: usize,
         input: &Slot,
         mem: Vec<u8>,
@@ -71,29 +72,40 @@ impl Call<'_> {
         if member == 0 {
             return Ok(Reply::text(&program.place()));
         }
-        let (reply, _detail) = self
-            .run_detailed(&site, program.clone(), input, mem)
-            .await?;
-        Ok(reply)
+        let codec = &contract.abi().1;
+        match self
+            .run_detailed(&site, program.clone(), codec, input, mem)
+            .await?
+        {
+            Completion::Cancelled(detail) => {
+                debug_assert!(detail.cancelled);
+                Ok(Reply::Cancelled)
+            }
+            Completion::Done(report) if contract == Contract::SystemProgram => {
+                system_program::answer(report, codec.byte_limit())
+            }
+            Completion::Done(report) => Ok(Reply::Done(answer(&report.result))),
+        }
     }
 
     async fn run_detailed(
         &mut self,
         site: &Site,
         program: Arc<Program>,
+        codec: &Codec,
         input: &Slot,
         mem: Vec<u8>,
-    ) -> Result<(Reply, Detail), String> {
-        let Ok(data) = Contract::Program.abi().1.encode(input, mem) else {
+    ) -> Result<Completion, String> {
+        let Ok(data) = codec.encode(input, mem) else {
             let why = Failure::Failed("给程序的参数和输入太多".into());
             let d = Detail::before(Stage::Arguments, Cause::library(Reason::TooLarge));
-            return Ok(deliver(d.failed(why)));
+            return Ok(Completion::Done(d.failed(why)));
         };
         let Asked { mut call, folder } = request(&data).ok_or("std.process 的参数无效")?;
         drop(data);
         let Some(turn) = self.turn(site).await else {
             let d = Detail::before(Stage::Queue, Cause::library(Reason::Cancelled));
-            return Ok((Reply::Cancelled, d.cancelled()));
+            return Ok(Completion::Cancelled(d.cancelled()));
         };
         let folders = if folder.is_some() {
             let st = self.vm.st();
@@ -139,7 +151,7 @@ impl Call<'_> {
             });
         if let Err(e) = spawned {
             let why = Failure::Failed(format!("宿主开不了新线程：{e}"));
-            return Ok(deliver(
+            return Ok(Completion::Done(
                 Detail::before(Stage::Worker, Cause::io(&e)).failed(why),
             ));
         }
@@ -151,8 +163,8 @@ impl Call<'_> {
             if requested {
                 d.stop = Some(StopReason::Cancelled);
             }
-            return Ok((Reply::Cancelled, d));
+            return Ok(Completion::Cancelled(d));
         };
-        Ok(deliver(done.unwrap_or_else(lost)))
+        Ok(Completion::Done(done.unwrap_or_else(lost)))
     }
 }
