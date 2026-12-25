@@ -82,3 +82,11 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 #review{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
 @media(prefers-reduced-motion:no-preference){#activity svg{stroke-dasharray:68 22;animation:weave 2.4s linear infinite}@keyframes weave{to{stroke-dashoffset:-90}}}
 @media(forced-colors:active){button,#action{border:1px solid ButtonText}textarea:focus{outline:1px solid Highlight}.threads{display:none}}
+
+#surface{padding:0 12px 14px}
+#surface .row{margin-bottom:8px}
+#page{display:block;width:100%;height:min(490px,calc(var(--work-height) - 160px));background:white;border:1px solid var(--line);border-radius:12px}
+#menu{overflow:auto;max-height:calc(var(--work-height) - 102px)}
+
+#surface details{font-size:12px;color:var(--muted);margin-bottom:8px;overflow-wrap:anywhere}
+#surface summary{cursor:pointer}

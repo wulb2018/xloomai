@@ -26,9 +26,15 @@ fn why(e: impl std::fmt::Display) -> String {
 }
 
 pub fn home() -> PathBuf {
-    env::var_os("X_STUDIO_HOME")
+    let root = env::var_os("X_STUDIO_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("xloom-studio"))
+        .unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("xloom-studio"));
+    if let Ok(exe) = env::current_exe() {
+        if exe.with_file_name("release.json").is_file() {
+            return root.join("installed").join(exe.file_stem().unwrap());
+        }
+    }
+    root
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -195,12 +201,23 @@ struct Session {
     poll: Option<Instant>,
     changing: Option<String>,
     last: String,
+    device: crate::io::Device,
+    waiting: bool,
+    player: crate::io::Device,
+    playing: bool,
 }
 
 impl Session {
     fn new() -> Result<Self> {
         let root = home();
-        for sub in ["app", "scratch/build", "session", "state"] {
+        for sub in [
+            "app",
+            "scratch/build",
+            "session",
+            "state",
+            "desk/skills",
+            "buildbox/build",
+        ] {
             fs::create_dir_all(root.join(sub)).map_err(why)?;
         }
         let bin = env::current_exe()
@@ -241,6 +258,10 @@ impl Session {
             poll: None,
             changing: None,
             last,
+            device: Default::default(),
+            waiting: false,
+            player: Default::default(),
+            playing: false,
         })
     }
 
@@ -333,6 +354,7 @@ impl Session {
             || self.config.efforts != next.efforts
         {
             self.studio = None;
+            self.player = Default::default();
         }
         self.config = next;
         Ok(())
@@ -457,6 +479,7 @@ impl Session {
             Keys::open(&self.group)?.set(&id, &to, &key)?;
             if self.config.chat.selected == id {
                 self.studio = None;
+                self.player = Default::default();
             }
         }
         self.persist(next)?;
@@ -497,6 +520,20 @@ impl Session {
                         "xide.Studio.scratch={}",
                         self.root.join("scratch").display()
                     ),
+                    "--allow-project".into(),
+                    format!(
+                        "xide.Studio.buildbox={}",
+                        self.root.join("buildbox").display()
+                    ),
+                    "--allow-read".into(),
+                    format!("xide.Studio.kit={}", self.bin.display()),
+                    "--allow-read".into(),
+                    format!(
+                        "xide.Studio.compiled={}",
+                        self.root.join("buildbox/build").display()
+                    ),
+                    "--allow-write".into(),
+                    format!("xide.Studio.desk={}", self.root.join("desk").display()),
                     "--allow-read".into(),
                     format!(
                         "xide.Studio.images={}",
@@ -533,6 +570,10 @@ impl Session {
                         ("x.pack", manifest.as_str()),
                         ("x.lock", include_str!("../../x/x.lock")),
                         ("model.x", include_str!("../../x/model.x")),
+                        ("library.x", include_str!("../../x/library.x")),
+                        ("connect.x", include_str!("../../x/connect.x")),
+                        ("player.x", include_str!("../../x/player.x")),
+                        ("dispatch.x", include_str!("../../x/dispatch.x")),
                         ("agent.x", include_str!("../../x/agent.x")),
                         ("workspace.x", include_str!("../../x/workspace.x")),
                     ] {
@@ -613,6 +654,24 @@ impl Session {
         let Some(app) = self.busy else { return Ok(()) };
         let host = if app { &mut self.app } else { &mut self.studio };
         let h = host.as_mut().ok_or("宿主未启动")?;
+        if self.waiting {
+            let device = if self.playing {
+                &mut self.player
+            } else {
+                &mut self.device
+            };
+            if let Some(data) = device.poll() {
+                self.waiting = false;
+                h.call(
+                    1,
+                    "xide.Studio",
+                    "received",
+                    json!({"data":data.to_string()}),
+                    600000,
+                )?;
+            }
+            return Ok(());
+        }
         if !app && self.poll.is_some_and(|t| t <= Instant::now()) {
             self.poll = None;
             h.call(2, "xide.Studio", "status", json!({}), 3000)?;
@@ -635,6 +694,7 @@ impl Session {
             if let Some(reason) = r["error"].as_str() {
                 if !app {
                     self.studio = None;
+                    self.player = Default::default();
                 }
                 self.changing = None;
                 return Err(reason.into());
@@ -645,9 +705,25 @@ impl Session {
                 }
             } else if app {
                 post(json!({"event":"answer","text":r["ok"]}));
+            } else if let Some(data) = r["ok"]["io"].as_str().filter(|s| !s.is_empty()) {
+                self.playing =
+                    serde_json::from_str::<Value>(data).map_err(why)?["channel"] == "player";
+                if self.playing {
+                    self.player.begin(data);
+                } else {
+                    self.device.begin(data);
+                }
+                self.busy = Some(false);
+                self.waiting = true;
+                post(json!({"event":"phase","text":"正在等待工具响应"}));
+            } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
+                let page: Value = serde_json::from_str(screen).map_err(why)?;
+                post(json!({"event":"screen","page":page,"text":r["ok"]["message"]}));
             } else if let Some(path) = r["ok"]["image"].as_str().filter(|s| !s.is_empty()) {
+                self.device = Default::default();
                 self.open(path)?;
             } else {
+                self.device = Default::default();
                 post(
                     json!({"event":"answer","text":r["ok"]["message"],"review":r["ok"]["review"]}),
                 );
@@ -659,20 +735,35 @@ impl Session {
     fn receive(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
         if op == "stop" {
+            self.device = Default::default();
+            self.waiting = false;
             if self.busy.take() == Some(true) {
                 self.app = None;
                 self.changing = None;
             } else {
                 self.studio = None;
+                self.player = Default::default();
             }
             post(json!({"event":"stopped","app":self.app.is_some()}));
         } else if self.busy.is_none() {
             match op {
                 "init" => {
                     self.info();
-                    if env::args().nth(1).as_deref() == Some("--app") {
+                    if self.bin.join("release.json").is_file() {
+                        self.submit("/启动发行版", false)?;
+                    } else if env::args().nth(1).as_deref() == Some("--app") {
                         self.open(&self.last.clone())?;
                     }
+                }
+                "page" => {
+                    self.studio.as_mut().ok_or("请重新打开应用。")?.call(
+                        1,
+                        "xide.Studio",
+                        "page_call",
+                        json!({"name":request["name"],"data":request["args"].to_string()}),
+                        60000,
+                    )?;
+                    self.busy = Some(false);
                 }
                 "resume" => self.open(&self.last.clone())?,
                 "save" | "probe" => self.configure(request)?,
@@ -723,6 +814,8 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
             };
             if let Err(e) = done.and_then(|_| s.pump()) {
                 s.busy = None;
+                s.waiting = false;
+                s.device = Default::default();
                 post(json!({"event":"error","text":e}));
             }
         }

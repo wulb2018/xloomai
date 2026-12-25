@@ -1,0 +1,209 @@
+use std.json
+use std.text
+use std.net
+
+// 工具参数、消息和外部结果始终走 JSON。工具名从模型协议提取，正文永不执行。
+record Action {
+    id: String
+    name: String
+    args: json.Value
+}
+
+record Step {
+    reply: String
+    calls: List[Action]
+    wire: json.Value
+    tokens: I64
+}
+
+fn field(v: json.Value, key: String) -> String {
+    return json.get[String](value: v, path: "$.\{key}").unwrap_or("")
+}
+
+fn number(v: json.Value, key: String) -> I64 {
+    return json.get[I64](value: v, path: "$.\{key}").unwrap_or(0)
+}
+
+fn object_of(v: json.Value, key: String) -> json.Value {
+    return json.get[json.Value](value: v, path: "$.\{key}").unwrap_or(json.Value.null)
+}
+
+fn simple_name(name: String) -> Bool {
+    return not name.is_empty() and name.len() <= 100 and name.chars().all(
+        |c| (
+            c >= 'a'
+            and c <= 'z'
+        ) or (
+            c >= 'A'
+            and c <= 'Z'
+        ) or (c >= '0' and c <= '9') or c == '_' or c == '-' or (c >= '一' and c <= '龥'),
+    )
+}
+
+fn clipped(s: String, limit: I64) -> String {
+    if s.len() <= limit {
+        return s
+    }
+    return "\{text.slice(s: s, start: 0, end: limit)}\n…（已截短）"
+}
+
+fn as_json(s: String) -> json.Value {
+    return json.parse(s).unwrap_or(json.Value.null)
+}
+
+fn tool_catalog(anthropic: Bool) -> String {
+    const definitions =
+        \\plan|列出当前进度，每步 text、done|steps:steps
+        \\propose_plan|请用户批准计划|text
+        \\ask_user|向用户提问|question choices:array?
+        \\remember|记住用户偏好或移除含该字样的记忆|add? remove?
+        \\read_manual|读 X 手册 apps network stdlib strands files testing diagnostics|name
+        \\use_skill|读取技能或技能目录中的参考文件|name file?
+        \\save_skill|保存技能|name about text
+        \\connectors|MCP 服务 list 列出，tools 列工具，add 添加，remove 移除|action name? command? args:array? url? headers:object? env:object? why?
+        \\use_connector|调用一个 MCP 工具|name tool args:object why
+        \\open_app|打开应用，新建时 create 为 true|name create:boolean
+        \\list_files|列出应用的文件|
+        \\read_file|读一个源文件|path
+        \\search_files|查找含有原文的代码行|text
+        \\write_file|写整个文件|path content
+        \\edit_file|替换唯一一处匹配|path old new
+        \\delete_file|删除一个源文件|path
+        \\test|运行 X 测试|
+        \\check|检查代码|
+        \\run|编译并在隔离的宿主试运行，返回工具目录|
+        \\call_tool|调用试运行的应用工具|strand tool args:object
+        \\app_log|查看试运行的输出|
+        \\versions|列出已保存版本|
+        \\restore_version|恢复一个历史版本|version:integer
+        \\deliver|导出已试运行的应用，保存版本并打开|said?
+    var tools: List[String] = []
+    for row in text.lines(definitions) {
+        const parts = row.split("|")
+        if parts.len() < 3 {
+            continue
+        }
+        var props: Map[String, json.Value] = Map.new()
+        var required: List[String] = []
+        for item in parts[2].split(" ") {
+            if item.is_empty() {
+                continue
+            }
+            const pair = text.replace(s: item, old: "?", new: "").split(":")
+            if not item.ends_with("?") {
+                required.push(pair[0])
+            }
+            const kind = pair.get(1).unwrap_or("string")
+            var spec = "{\"type\":\{json.encode(kind)}}"
+            if kind == "array" {
+                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
+            }
+            if kind == "steps" {
+                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"done\":{\"type\":\"boolean\"}},\"required\":[\"text\",\"done\"]}}"
+            }
+            props.insert(key: pair[0], value: as_json(spec))
+        }
+        const params = "{\"type\":\"object\",\"properties\":\{json.encode(props)},\"required\":\{json.encode(required)}}"
+        const meta = "\"name\":\{json.encode(parts[0])},\"description\":\{json.encode(parts[1])}"
+        if anthropic {
+            tools.push("{\{meta},\"input_schema\":\{params}}")
+        } else {
+            tools.push("{\"type\":\"function\",\"function\":{\{meta},\"parameters\":\{params}}}")
+        }
+    }
+    const all = text.join(parts: tools, sep: ",")
+    return "[\{all}]"
+}
+
+fn prompt(
+    link: Connection,
+    model: String,
+    instructions: String,
+    turns: List[json.Value],
+) -> Result[net.Request, String] {
+    var messages = turns
+    var extra = ""
+    if link.anthropic {
+        set extra = ",\"system\":\{json.encode(instructions)}"
+        if not link.effort.is_empty() {
+            set extra = "\{extra},\"output_config\":\{json.encode(Reasoning { effort: link.effort })}"
+        }
+    } else {
+        set messages = [json.to_value(Message { role: "system", content: instructions })]
+        for turn in turns {
+            messages.push(turn)
+        }
+    }
+    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":8192,\"stream\":false,\"messages\":\{json.encode(messages)},\"tools\":\{tool_catalog(link.anthropic)}\{extra}}"
+    return authorized(link: link, body: body)
+}
+
+fn understand(response: net.Response, anthropic: Bool) -> Result[Step, String] {
+    if not response.is_ok() {
+        return err("模型服务返回 HTTP \{response.status}。请检查接口、模型和工具调用支持。")
+    }
+    const v = json.parse(response.text()) else {
+        return err("模型服务没有返回 JSON。")
+    }
+    var calls: List[Action] = []
+    var reply = ""
+    var wire = object_of(v: v, key: "choices[0].message")
+    var tokens = number(v: v, key: "usage.total_tokens")
+    if anthropic {
+        const blocks = json.get[List[json.Value]](value: v, path: "$.content") else {
+            return err("模型没有返回内容块。")
+        }
+        set wire = as_json("{\"role\":\"assistant\",\"content\":\{json.encode(blocks)}}")
+        set tokens = number(v: v, key: "usage.input_tokens") + number(
+            v: v,
+            key: "usage.output_tokens",
+        )
+        for b in blocks {
+            const kind = field(v: b, key: "type")
+            if kind == "text" {
+                const body = field(v: b, key: "text")
+                set reply = "\{reply}\{body}"
+            } else if kind == "tool_use" {
+                calls.push(
+                    Action {
+                        id: field(v: b, key: "id"),
+                        name: field(v: b, key: "name"),
+                        args: object_of(v: b, key: "input"),
+                    },
+                )
+            }
+        }
+    } else {
+        set reply = field(v: wire, key: "content")
+        const items = json.get[List[json.Value]](value: wire, path: "$.tool_calls").unwrap_or([])
+        for item in items {
+            const args = json.parse(field(v: item, key: "function.arguments")) else {
+                return err("工具参数不是 JSON，未执行。")
+            }
+            calls.push(
+                Action {
+                    id: field(v: item, key: "id"),
+                    name: field(v: item, key: "function.name"),
+                    args: args,
+                },
+            )
+        }
+    }
+    if calls.len() > 24 or calls.any(|c| c.id.is_empty() or c.name.is_empty()) {
+        return err("无效的工具调用，未执行。")
+    }
+    if calls.is_empty() and reply.trim().is_empty() {
+        return err("模型没有返回正文或工具调用。")
+    }
+    return ok(Step { reply: reply, calls: calls, wire: wire, tokens: tokens })
+}
+
+fn tool_reply(id: String, output: String, anthropic: Bool) -> json.Value {
+    const data = json.encode(clipped(s: output, limit: 24000))
+    if anthropic {
+        return as_json(
+            "{\"type\":\"tool_result\",\"tool_use_id\":\{json.encode(id)},\"content\":\{data}}",
+        )
+    }
+    return as_json("{\"role\":\"tool\",\"tool_call_id\":\{json.encode(id)},\"content\":\{data}}")
+}

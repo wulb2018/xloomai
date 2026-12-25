@@ -220,6 +220,10 @@ fn question(
     if link.url.is_empty() or model.trim().is_empty() {
         return err("还没选择模型。先输入 /帮助 查看离线操作和模型设置。")
     }
+    return authorized(link: link, body: body)
+}
+
+fn authorized(link: Connection, body: String) -> Result[net.Request, String] {
     const req = net.Request.post(url: link.url, body: body, content_type: "application/json")
     if link.anthropic {
         const versioned = req.with_header(name: "anthropic-version", value: "2023-06-01")

@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const host = window.chrome.webview;
 const send = (op, args = {}) => host.postMessage({op, ...args});
 const input = $('prompt');
-const panes = ['menu', 'pending', 'setup', 'activity', 'result'];
+const panes = ['surface', 'menu', 'pending', 'setup', 'activity', 'result'];
 let mode = 'studio', state = 'idle', hasApp = false, config;
 let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
@@ -85,8 +85,50 @@ function modeTo(next) {
   refresh();
   input.focus();
 }
+let mounted=false;
+let calls=[];
+function sendNext(){
+  if (calls.length) send('page', {name:calls[0].name, args:calls[0].args});
+}
+function resolvePage(result){
+  if(!calls.length) return;
+  const {id}=calls.shift();
+  $('page').contentWindow.postMessage({id,ok:result.ok,error:result.error}, '*');
+  sendNext();
+}
+function renderSurface(r){
+  if(!r.page.methods){ resolvePage(r.page);return; }
+  state='idle';
+  restoreQueue();
+  calls=[];
+  mounted=true;
+  $('pageName').textContent=r.page.name;
+  $('pageName').title=r.text;
+  $('releaseInfo').textContent=r.text;
+  $('page').src='https://page.x/';
+  $('page').title=r.page.name;
+  pane('surface');
+  refresh();
+}
+window.addEventListener('message',e=>{
+  if(!mounted || e.source!==$('page').contentWindow || e.origin!=='null')return;
+  const {id,name,args,toggle}=e.data||{};
+  if(toggle){changeMode();return;}
+  if(!Number.isSafeInteger(id) || typeof name!=='string' || !args || typeof args!=='object')return;
+  if(state!=='idle'||$('surface').hidden || calls.length>=24){
+    $('page').contentWindow.postMessage({id,error:'应用已切换或有其他操作正在执行。'},'*');
+    return;
+  }
+  calls.push({id,name,args});
+  if(calls.length===1)sendNext();
+});
+$('back').onclick=()=>{ if(!calls.length)collapse(); };
 function changeMode() {
   if (state !== 'idle' || !$('setup').hidden) return;
+  if(mounted && mode==='studio'){
+    if (!calls.length) pane($('surface').hidden?'surface':null);
+    return;
+  }
   if (hasApp) modeTo(mode === 'studio' ? 'app' : 'studio');
   else if (config?.last) {
     state = 'busy'; topic = '上次的应用'; progress('正在打开应用'); send('resume');
@@ -138,9 +180,10 @@ $('copy').onclick = () => {
 };
 
 function submit(value) {
+  if(calls.length)return;
   const line = value.trim();
   if (!line || state !== 'idle') return;
-  if (mode === 'studio' && line === '/设置') { settings(); return; }
+  if (mode === 'studio' && ['/设置', '/settings'].includes(line)) { settings(); return; }
   state = 'busy';
   topic = line.slice(0,70);
   progress(mode === 'app' ? '应用正在处理' : line === '/撤回' ? '正在恢复上一版' : '正在读取项目');
@@ -291,19 +334,21 @@ host.addEventListener('message', ({data:r}) => {
       if (r.token===token) dictated(r);
       break;
     case 'phase': $('phase').textContent = r.text; break;
+    case 'screen': renderSurface(r); break;
     case 'answer':
       show(r.text, false, r.review);
       if (queued && $('review').hidden) { const next=queued; queued=''; submit(next); }
       else { restoreQueue(); refresh(); }
       break;
     case 'app':
-      restoreQueue(); hasApp=true; config.last=true; modeTo('app'); break;
+      mounted=false;restoreQueue(); hasApp=true; config.last=true; modeTo('app'); break;
     case 'stopped':
       hasApp=r.app;
       if (!hasApp) modeTo('studio');
       show('已停止。已经写入的内容不会自动撤回。');
       break;
     case 'error':
+      if(calls.length){resolvePage({error:r.text}); break;}
       restoreQueue();
       if (!$('setup').hidden) { lockSettings(false); invalidate(); $('formError').textContent=r.text; }
       else show(r.text, true);

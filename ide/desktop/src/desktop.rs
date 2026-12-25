@@ -44,6 +44,7 @@ fn hidden() -> bool {
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 thread_local! {
+    static PAGES: RefCell<Value> = const {RefCell::new(Value::Null)};
     static VIEW: RefCell<Option<ICoreWebView2Controller>> = const {RefCell::new(None)};
 }
 
@@ -174,7 +175,10 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             if let Some(c) = controller() {
                 let events = std::mem::take(&mut *EVENTS.lock().unwrap());
                 if let Ok(web) = c.CoreWebView2() {
-                    for e in events {
+                    for mut e in events {
+                        if e["event"] == "screen" && e["page"]["pages"].is_object() {
+                            PAGES.with(|assets| assets.replace(e["page"]["pages"].take()));
+                        }
                         let _ = web.PostWebMessageAsJson(&HSTRING::from(e.to_string()));
                     }
                 }
@@ -213,13 +217,34 @@ unsafe fn connect(
     extended.SetAreBrowserAcceleratorKeysEnabled(false)?;
     let mut token = 0;
     let env = env.clone();
-    web.AddWebResourceRequestedFilter(
+    let resources: ICoreWebView2_22 = web.cast()?;
+    resources.AddWebResourceRequestedFilterWithRequestSourceKinds(
         windows::core::w!("*"),
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     )?;
     web.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_,a|{
         let Some(a)=a else {return Ok(())};
         let uri=text(|p|a.Request()?.Uri(p));
+        if let Some(path)=uri.strip_prefix("https://page.x/"){
+            let name=if path.is_empty() {"index.html"} else {path};
+            let (mime, data)=if name=="__bridge.js"{
+                ("text/javascript",include_str!("../ui/frame.js").to_owned())
+            }else{
+                let body=PAGES.with(|assets| assets.borrow()[name].as_str().unwrap_or("").to_owned());
+                match name.rsplit('.').next().unwrap_or("") {
+                    "html"=>("text/html",format!("<!doctype html><meta charset=utf-8><script src=\"/__bridge.js\"></script>{body}")),
+                    "js"=>("text/javascript",body),
+                    "css"=>("text/css",body),
+                    "svg"=>("image/svg+xml",body),
+                    "json"=>("application/json",body),
+                    _=>("text/plain",String::new()),
+                }
+            };
+            let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src https://page.x data:; style-src https://page.x 'unsafe-inline'; script-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors https://studio.x; sandbox allow-scripts");
+            let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
+            return a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data.as_bytes())).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
+        }
         let (mime,data):(&str,&[u8])=match uri.strip_prefix(HOME) {
             Some("") => ("text/html",include_bytes!("../ui/index.html")),
             Some("main.css") => ("text/css",include_bytes!("../ui/main.css")),
@@ -229,7 +254,7 @@ unsafe fn connect(
             Some("motion.svg") => ("image/svg+xml",include_bytes!("../motion.svg")),
             _ => ("text/plain",b""),
         };
-        let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
         a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data)).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
     })),&mut token)?;
@@ -291,7 +316,7 @@ unsafe fn connect(
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
                 "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
-                | "submit" | "stop" | "save" | "resume" => {
+                | "page" | "submit" | "stop" | "save" | "resume" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });

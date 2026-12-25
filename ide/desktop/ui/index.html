@@ -34,6 +34,11 @@
       </button>
     </div>
   </header>
+  <section id="surface" hidden>
+    <div class="row"><strong id="pageName"></strong><button id="back">返回智能体 · F2</button></div>
+    <details><summary>应用信息</summary><div id="releaseInfo"></div></details>
+    <iframe id="page" title="应用" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+  </section>
   <section id="pending" hidden><div class="row"><span id="countdown" role="status"></span><button id="edit">保留并编辑</button></div></section>
   <section id="menu" aria-label="菜单" hidden>
     <div class="row"><strong id="identity">X</strong><button data-op="minimize">最小化</button><button data-op="tray">收进托盘</button><button data-op="close">退出</button></div>
@@ -41,6 +46,11 @@
       <button data-text="/设置">模型设置</button><button data-text="/示例">随手记示例</button>
       <button data-text="/源码">查看源码</button><button data-text="/编译">编译</button>
       <button data-text="/运行">运行应用</button><button data-text="/撤回">撤回修改</button>
+      <button data-text="/智能体">智能体</button><button data-text="/应用">我的应用</button>
+      <button data-text="/技能">技能</button><button data-text="/接工具">连接器 · MCP</button>
+      <button data-text="/继续">恢复对话</button><button data-text="/新对话">新对话</button>
+      <button data-text="/启动">打开应用</button><button data-text="/版本">版本</button>
+      <button data-text="/计划">计划进度</button><button data-text="/记忆">记忆</button>
       <button data-text="/用量">用量</button><button data-text="/帮助">帮助</button>
     </div>
     <button class="link" id="appSetup" hidden>模型设置</button>
@@ -87,7 +97,7 @@
   <section id="result" hidden>
     <div class="row"><strong id="heading"></strong><button id="copy">复制</button><button id="dismiss">收起</button></div>
     <pre id="report" tabindex="0" role="status"></pre>
-    <div id="review" hidden><button class="primary" data-text="/确认">保存预览</button><button data-text="/取消">丢弃</button></div>
+    <div id="review" hidden><button class="primary" data-text="/确认">确认</button><button data-text="/取消">取消</button></div>
   </section>
   <svg class="threads" viewBox="0 0 460 20" preserveAspectRatio="none" aria-hidden="true">
     <defs>
