@@ -414,6 +414,8 @@ fn read_tag(data: Bytes) -> Result[Option[Bytes], io.BufferErr] {
 
 ## 18　`std.system`
 
+`Progress.remaining_bytes()` 只按已知有效进度计算差额。`SystemErr.wait_for_ready()` 只提示等待条件变化。`ProcessFailure.confirmed_not_started()` 同时核对阶段、状态及原因。不要自动重放写入或启动。
+
 要对照 C 的结构体，按 [C 声明格式](../../../spec/c-abi.md)提供 JSON，用 `x abi 声明.json --target x86_64-pc-windows-msvc` 或 `--target x86_64-unknown-linux-gnu` 查看字段偏移。加 `--emit x` 生成已检查的普通 X 记录，`--emit c-check` 生成应放在原头文件之后的 C11 断言。两目标的 `long` 宽度不同。X 的 `List` 不能直接当 C 内联数组。生成值类型不授予调用原生库的权限。
 
 格式 2 需要 `records` 和非空 `functions`。按 C 顺序声明 `value`、`bytes` 或 `bytes_or_null` 和对应 `length`、至多一个 `out`。`--emit x` 生成 `NativeApi@1` 的 `uses fire` 成员，输出参数与 int 状态合成 Result。回调仅可生成 JSON 与 C11 校验头。不要将声明当作已可执行的提供方。

@@ -306,3 +306,54 @@ pub interface Events @1 {
     fn stop(owner: GroupId) -> Result[I64, SystemErr]
     fn finish(owner: GroupId) -> Result[Unit, SystemErr]
 }
+
+/// 请求与完成量都已知且相容时返回差值。零不代表操作整体成功。
+pub fn (p: Progress) remaining_bytes() -> Option[I64] {
+    match p {
+        bytes(requested, completed) => {
+            const total = requested else {
+                return none
+            }
+            const done = completed else {
+                return none
+            }
+            if done < 0 or total < done {
+                return none
+            }
+            return some(total - done)
+        }
+        _ => {
+            return none
+        }
+    }
+}
+
+/// 只有确认未产生效果、完成量为零的非空字节操作才提示等待条件改变。
+pub fn (e: SystemErr) wait_for_ready() -> Bool {
+    if not e.outcome_known or e.retry != Retry.when_ready {
+        return false
+    }
+    if e.kind != ErrorKind.would_block and e.kind != ErrorKind.busy {
+        return false
+    }
+    return match e.progress {
+        bytes(requested, completed) => completed == some(0) and requested.unwrap_or(0) > 0
+        _ => false
+    }
+}
+
+/// 同时核实状态和原因，避免把超时、未知终态或矛盾记录当成未启动。
+pub fn (failure: ProcessFailure) confirmed_not_started() -> Bool {
+    if failure.state != ProcessState.not_started or not failure.cause.outcome_known {
+        return false
+    }
+    if failure.cause.operation != "process.run" or failure.cause.progress != Progress.not_applicable {
+        return false
+    }
+    return match failure.phase {
+        request => true
+        directory => true
+        launch => true
+        _ => false
+    }
+}

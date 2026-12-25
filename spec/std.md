@@ -480,6 +480,13 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 
 这些值可以由普通 X 代码构造，不能当作宿主授权或实际操作的证据。记录和选择按普通值编码，转换不会从旧错误中拷贝路径或原因文本。自填的操作名、域和类别名不会自动清洗。
 
+#### 18.1.1　部分进度和重试
+
+- `Progress.bytes` 只记录本次请求。已完成前缀 k 用 some(k)，确认零用 some(0)，无法观测或超出 I64 用 none。请求量和完成量独立记录。没有任何进度信息用 unknown，非字节操作用 not_applicable。`remaining_bytes()` 只在 0 ≤ k ≤ 已知请求量时返回差值。读到、交给上层、写入临时文件、提交到最终目标和持久化是不同事实，须按具体方法解释。最终提交失败时，即使剩余为零也保留错误。
+- 因中断而未交付结果，保留确知的进度，不能推测已经回滚。不能确定效果时 outcome_known 为假。没有更细分类时可用 other("interrupted")，不把取消、断管、超时和中断合并。原始码按本次调用的实际域和来源保留，已被下层处理的中断不伪造为上层失败。
+- `SystemErr.wait_for_ready()` 是保守的字节流提示。仅在 busy 或 would_block、when_ready、已知结果、正请求和已知完成零时返回 true。提示仅用于等待条件变化。部分完成、未知效果、取消和断管都不能据此自动重放。无论返回值如何，重新操作仍须自行核对位置、幂等性、时限和授权。
+- `ProcessFailure.confirmed_not_started()` 仅在 process.run 的 request、directory 或 launch 阶段，状态 not_started、结果已知且字节量不适用时返回 true。接管失败也可能已经启动。启动后超时即使取得了退出码也不证明无副作用。原始错误和进程终态分开，退出码不冒充系统错误码。对照 [进程记录](../runtime/core/src/program.md)和[文件错误](../runtime/files/README.md)。
+
 ### 18.2　转换为 `SystemErr`
 
 | 函数 | 保留的信息 |
