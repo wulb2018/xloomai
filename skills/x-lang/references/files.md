@@ -148,7 +148,7 @@ strand History @1 {
 - Windows 上只能放行 `.exe`、`.com`，不收 `.bat`、`.cmd`。
 - 用户的电脑上可能没有装这个程序，或者装在别处，所以不要假设它一定在，运行失败时告诉用户原因。
 
-测试不碰真的文件和程序。`std.testing` 有现成的 `FakeFolder`、`FakeProgram`，写法见 `testing.md`；依赖的键要叫 `folder`、`program` 才配得上，叫别的名字时自己写一根假线。
+测试使用 `std.testing` 的 `FakeFolder`、`FakeSystemFolder`、`FakeProgram`。依赖键不同可用 `weave … as 键`。测 `system.Folder@1` 时先织入 `testing.FakeFolder as storage`，再织入 `testing.FakeSystemFolder`。要模拟真实域和码，用后者的 `fail_next`。详见 [testing.md](testing.md)。
 
 ## 6　启动时放行
 

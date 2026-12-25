@@ -150,7 +150,7 @@ strand Album @1 {
 
 ## 6　测试
 
-测试宿主不提供真实文件夹和程序。`std.testing` 的 `FakeFolder` 和 `FakeProgram` 分别提供 `fs.Folder@1` 和 `process.Program@1`（[testing.md](testing.md) 4.1）。使用 `system.Folder@1` 时须提供相同接口的假线。
+测试宿主不提供真实文件夹和程序。`std.testing` 的 `FakeFolder` 和 `FakeProgram` 分别提供 `fs.Folder@1` 和 `process.Program@1`。使用 `system.Folder@1` 时可把 `FakeFolder` 织入为 `storage`，再织入 `FakeSystemFolder` 提供新接口。用它的 `fail_next` 指定一次结构化错误，详见 [testing.md 第 4.1 节](testing.md)。
 
 ## 7　以后再做
 

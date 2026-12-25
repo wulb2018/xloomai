@@ -174,16 +174,19 @@ test "服务不在时用不了" {
 
 ### 现成的假文件夹、假程序、假网络
 
-`std.testing` 里有四根现成的假线，不用自己写：
+`std.testing` 提供以下假线。
 
 | 线 | 被测的线要这样写 | 工具 |
 |---|---|---|
 | `testing.FakeFolder` | `need folder: fs.Folder@1` | `put(path:, body:)`、`put_bytes(path:, data:)` 放文件，`content(path)` → `Option[String]`，`paths()` → `List[String]`，`read_only()`，`fail_next(why)` |
+| `testing.FakeSystemFolder` | `need folder: system.Folder@1` | 先 `weave testing.FakeFolder as storage` 布置文件。`fail_next(why)` 指定一次 `system.SystemErr` |
 | `testing.FakeProgram` | `need program: process.Program@1` | `answer(out)`、`answer_failure(code:, message:)`、`fail_next(why)` 依次准备每次运行的结果，`calls()` → `List[process.Call]` |
 | `testing.FakeHttp` | `need http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 按网址里的一段准备回答，`slow_down(by)`，`requests()` → `List[net.Request]` |
 | `testing.FakeLive` | `need live: net.Live@1` | `answer(part:, chunks:)` 准备一块一块的正文，`answer_bytes(part:, chunks:)` 用字节准备，`answer_with(part:, res:)` 准备别的状态码，`break_off(part:, chunks:, why:)` 给几块以后断开，`refuse(part:, why:)`，`slow_down(by)` 每块等这么久，`requests()` |
 
 依赖按键的名字配对。被测的线里键叫别的名字，或者要两个文件夹时，织入时换名字：`weave testing.FakeFolder as photos` 提供的就是 `photos`。句柄上调用接口的成员仍写原来的键：`p.folder.read_text("a.txt")`。自己写的假线只有一个 `give` 时也能这样换；没有 `give` 或者有几个时报 X0470。
+
+测 `need files: system.Folder@1` 时，先 `const disk = weave testing.FakeFolder as storage`，再 `const f = weave testing.FakeSystemFolder as files`，最后织入被测线。用 `disk.put`、`disk.content` 准备和查看文件。使用同一 `storage` 的各根假线共享文件。`f.fail_next(why)` 只影响本线，后一次覆盖前一次。`place` 和 `can_write` 不消耗错误。指定的错误原样返回，跳过底层操作。底层自己的错误按 `system.from_fs` 转换。
 
 ```pack album/x.pack
 pack album @0.1.0

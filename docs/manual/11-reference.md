@@ -101,7 +101,7 @@
 | `std.system` | `Folder` 的文件操作可直接返回 `SystemErr`。用 `from_cursor`、`from_buffer`、`from_fs`、`from_process` 转换已有错误 |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`；边收边读 `Live` `Opened` `EventReader` `Event`；WebSocket `Socket` `Message` |
-| `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` `FakeLive` |
+| `std.testing` | `call_json` `remove`、假的提供方 `FakeFolder` `FakeSystemFolder` `FakeProgram` `FakeHttp` `FakeLive` |
 | `std.upgrade` | `Refused` `last_failure` `inserted` |
 | `std.project` | `Project` `Change` `has_errors` |
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |
