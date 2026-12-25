@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "publisher": "demo",
+  "library": "sample",
+  "target": "x86_64-pc-windows-msvc",
+  "adapter": 1,
+  "isolation": "worker",
+  "artifact": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "release": "1.2.1",
+  "api": {
+    "version": 2,
+    "records": [],
+    "functions": [
+      {
+        "name": "abi_sum",
+        "abi": "c",
+        "returns": "int",
+        "params": [
+          {
+            "name": "input",
+            "type": "uint8_t",
+            "mode": "bytes_or_null",
+            "length": "length"
+          },
+          {
+            "name": "length",
+            "mode": "length",
+            "type": "size_t"
+          },
+          {
+            "name": "out",
+            "type": "uint32_t",
+            "mode": "out"
+          }
+        ]
+      }
+    ]
+  },
+  "exports": [
+    {
+      "symbol": "abi_sum",
+      "permission": "sample.sum",
+      "blocking": false,
+      "lifetime": "call",
+      "c_type": "int (*)(const uint8_t *, size_t, uint32_t *)"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "publisher": "demo",
+  "library": "sample",
+  "target": "x86_64-pc-windows-msvc",
+  "adapter": 1,
+  "isolation": "worker",
+  "artifact": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "package": "demo.sums",
+  "minimum": "1.2.0",
+  "imports": [
+    {
+      "symbol": "abi_sum",
+      "permission": "sample.sum",
+      "blocking": false,
+      "lifetime": "call"
+    }
+  ]
+}

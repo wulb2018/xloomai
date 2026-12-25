@@ -451,3 +451,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 20　`std.window`
 
 `begin` 从 `WindowId` 和 `Size` 建立 `View`，receive 按窗口和序号处理 `Message` 的 `Input`，返回 `Action`。仅 submit 提交文字。组合串在失焦或关闭时清空。预览用 `TextFrame`，正文只显示文字。`Desktop` 需要单独提供，open、present、close 用 fire，无桌面时保留 no_desktop。
+
+### 离线系统包核对
+
+`x abi 声明.json --target 目标 --bind 请求.json 库.json` 只生成未授权的计划。系统包请求和库清单按 spec/c-abi.md 第 5 节锁定同一发布者、目标、库摘要、权限和调用边界。普通包不能声明 native fn 或访问指针。
