@@ -69,4 +69,44 @@ let drained = old.wait(Duration::ZERO);
 - 并发上限仍由信号量控制。排队者拿到许可后必须再次登记。已开始的写入允许写完。读调用可以先取消，排空仍等阻塞工作退出。使用放行目录作工作目录的程序同时登记在该目录和程序下，直到受管进程清理结束。Linux 自行另开会话的进程仍在管理范围外。排空不等 X 消费结果或整个线完成拆出。
 - 原 `disallow(strand, key, wait)` 共用一个宽限与排空预算。返回错误时不恢复权限。按键再次调用会选取当时的放行。并发替换遇到正在收回或已被别人替换的授权会报错。非零宽限会同步推进生命周期，已进入的编排步骤不能被时限抢占。需要独立限时等待时用上面的零宽限方式，并保持调度器运行。
 
+## 153 按实例观察占用
+
+嵌入式 Rust 宿主可用 `Runtime::resource_snapshot() -> ResourceSnapshot` 排查持续占用。示例在两个采样时刻比较名额与旧授权。
+
+```rust,ignore
+let before = runtime.resource_snapshot();
+// 在管理线程下一轮观察时再次采样。
+let now = runtime.resource_snapshot();
+println!("连接配额占用 {} → {}，保留终态 {}，待释放 {}",
+    before.connections.quota_used, now.connections.quota_used,
+    now.connections.retained, now.connections.closing);
+println!("出站登记 {}，排空中的文件夹 {}，程序 {}",
+    now.outbound_pending, now.folders.draining, now.programs.draining);
+```
+
+### 连接与出站
+
+`connections` 是当前实例所有线的 Live 和 Socket 表项合计。按运行时分配的弱引用身份匹配。下列四行互斥。
+
+| ConnectionCounts 字段 | 计数单位 | 占配额 |
+| --- | --- | --- |
+| reserved | 已预留尚未发布的表项 | 通常占。Socket 可能在发布前收到结束通知，提前归还名额 |
+| active | 已发布且仍记账的表项 | 占 |
+| retained | 已发布并归还名额，保留终态供后续读取 | 不占 |
+| closing | 已明确关闭、被淘汰、作用域退出或撤权标记后，尚未释放的表项，包含撤权中的预留 | 不占 |
+
+`quota_used` 单独从记账位统计，等于 active 加仍记账的预留。上限 64 分别适用于每根线，实例合计可以大于 64。终态可能是正常 EOF 或失败，表里没有记录原因。表项释放和底层传输任务退出可以先后发生，不能从 closing 推算尚存的系统句柄数。
+
+`outbound_pending` 统计内置出站登记，覆盖短 Http、Live、Socket。一次登记及其派生的解析、凭据或传输任务合计一次，到最后一个持有者退出才减一。短 Http 不占连接表。一个 Live 在等 next 时，可能同时有打开时保留的传输登记和 next 的登记。不要把登记数与连接表相加。`net_revoked` 表示停止接受新出站调用，`net_revoking` 表示撤权扫描仍在进行。扫描单独阻止排空，不计入请求量。
+
+### 文件夹和程序
+
+`folders` 与 `programs` 各返回一组 GrantCounts。`open`、`undo_only`、`draining` 依次统计开放、只接受撤销效应、封口后仍有后台工作的授权代数，三项互斥。包含提前放行。同名重新放行后，新代可与排空中的旧代同时出现。已排空但尚未清理的旧代不计入。
+
+`work` 是这些授权下已登记的工作总量，排队尚未登记的不算。程序检查放行目录时也在该目录登记，选作工作目录后一直登记到程序结束。因此一个程序可同时贡献一份程序工作和一份文件夹工作。读取消后未退出的阻塞线程和收尾中的写入仍在其中。
+
+### 一致性
+
+结果只含数量和布尔状态。采样先复制本实例的授权登记状态引用，再逐个取样，出站状态与连接表各用自己的短锁。连接表内的计数来自同一次扫描，单个授权的阶段和工作量也一起读取。各授权之间、各组之间没有统一时刻，期间的放行、关闭或回收可能只在下一次采样出现。读取不清理表项、不持有连接或在途许可、不调用提供方、不等待排空。结果可长期保存。判定收回完成仍用 `wait_net_revoked` 或原来的 `LocalDrain::wait`。
+
 验收入口见 [OS1 测试范围](../tests/scope/OS1-codex.md)。

@@ -37,6 +37,17 @@ pub(super) struct Gate {
 }
 
 impl Gate {
+    fn count(&self, counts: &mut GrantCounts) {
+        let state = self.state.lock().unwrap();
+        match state.phase {
+            Phase::Open => counts.open += 1,
+            Phase::Undo => counts.undo_only += 1,
+            Phase::Closed if !state.workers.is_empty() => counts.draining += 1,
+            Phase::Closed => return,
+        }
+        counts.work += state.workers.len();
+    }
+
     pub(super) fn new(place: String) -> Self {
         Self {
             place,
@@ -134,6 +145,34 @@ impl Gate {
             stop,
             _permit: permit,
         })
+    }
+}
+
+/// 只带出登记状态，不带出 Site、文件夹或程序。在运行时锁外逐个读。
+pub(in crate::runtime) struct Observation(Vec<(Kind, Arc<Gate>)>);
+
+impl Allowed {
+    pub(in crate::runtime) fn observation(&self) -> Observation {
+        Observation(
+            self.0
+                .iter()
+                .map(|g| (g.site.what.kind(), g.site.gate.clone()))
+                .collect(),
+        )
+    }
+}
+
+impl Observation {
+    pub(in crate::runtime) fn counts(self) -> (GrantCounts, GrantCounts) {
+        let mut folders = GrantCounts::default();
+        let mut programs = GrantCounts::default();
+        for (kind, gate) in self.0 {
+            gate.count(match kind {
+                Kind::Folder => &mut folders,
+                Kind::Program => &mut programs,
+            });
+        }
+        (folders, programs)
     }
 }
 

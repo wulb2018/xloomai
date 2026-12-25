@@ -9,14 +9,53 @@ use tokio::sync::Notify;
 pub(in crate::runtime) struct Outbound {
     revoked: AtomicBool,
     wake: Notify,
-    pending: Mutex<usize>,
+    pending: Mutex<Pending>,
     drained: Condvar,
+}
+
+#[derive(Default)]
+struct Pending {
+    work: usize,
+    scanning: bool,
+}
+
+impl Pending {
+    fn drained(&self) -> bool {
+        self.work == 0 && !self.scanning
+    }
+}
+
+/// 扫描也阻止排空，单独登记以免多算一次出站调用。
+struct Scan(Arc<Outbound>);
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        let mut pending = self.0.pending.lock().unwrap();
+        pending.scanning = false;
+        if pending.drained() {
+            self.0.drained.notify_all();
+        }
+    }
 }
 
 /// 一次登记覆盖调用和派生的网络、解析及凭据任务，最后一个持有者退出才归还。
 pub(super) struct Permit(Arc<Outbound>);
 
 impl Outbound {
+    pub(in crate::runtime) fn observation(&self) -> (usize, bool, bool) {
+        let pending = self.pending.lock().unwrap();
+        (pending.work, self.revoked(), pending.scanning)
+    }
+
+    fn begin_revoke(self: &Arc<Self>) -> Option<Scan> {
+        let mut pending = self.pending.lock().unwrap();
+        if self.revoked.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        pending.scanning = true;
+        Some(Scan(self.clone()))
+    }
+
     pub(super) fn revoked(&self) -> bool {
         self.revoked.load(Ordering::Acquire)
     }
@@ -26,7 +65,7 @@ impl Outbound {
         if self.revoked() {
             return None;
         }
-        *pending += 1;
+        pending.work += 1;
         Some(Arc::new(Permit(self.clone())))
     }
 }
@@ -34,8 +73,8 @@ impl Outbound {
 impl Drop for Permit {
     fn drop(&mut self) {
         let mut pending = self.0.pending.lock().unwrap();
-        *pending -= 1;
-        if *pending == 0 {
+        pending.work -= 1;
+        if pending.drained() {
             self.0.drained.notify_all();
         }
     }
@@ -84,10 +123,9 @@ impl Runtime {
         let closing = {
             let mut st = self.st();
             // 把关闭过程本身也算入排空，避免另一个线程在连接扫描前就观察到零。
-            let Some(closing) = st.outbound.enter() else {
+            let Some(closing) = st.outbound.begin_revoke() else {
                 return;
             };
-            st.outbound.revoked.store(true, Ordering::Release);
             st.net_allow.clear();
             closing
         };
@@ -104,8 +142,8 @@ impl Runtime {
         let pending = gate.pending.lock().unwrap();
         let (pending, _) = gate
             .drained
-            .wait_timeout_while(pending, wait, |n| *n != 0)
+            .wait_timeout_while(pending, wait, |n| !n.drained())
             .unwrap();
-        *pending == 0
+        pending.drained()
     }
 }
