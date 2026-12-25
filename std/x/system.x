@@ -273,3 +273,36 @@ pub fn from_buffer(operation: String, error: io.BufferErr) -> SystemErr {
     }
     return memory(operation: operation, kind: kind, progress: progress)
 }
+
+/// 同一提供方内的消息通道编号。
+pub distinct ChannelId = I64
+
+/// 等待任务组编号。
+pub distinct GroupId = I64
+
+/// 单次选择等待编号。
+pub distinct WaitId = I64
+
+/// 已消耗的消息，或最先观察到的结束原因。
+pub choice WaitEnd {
+    message(channel: ChannelId, data: Bytes)
+    drained(channel: ChannelId)
+    expired
+    cancelled
+    failed(cause: SystemErr)
+}
+
+/// 有界字节消息与单次选择等待。时间为提供方本地单调毫秒。
+pub interface Events @1 {
+    fn now_ms() -> I64
+    fn channel(capacity: I64) -> Result[ChannelId, SystemErr]
+    fn send(id: ChannelId, data: Bytes) -> Result[Unit, SystemErr]
+    fn close(id: ChannelId) -> Result[Unit, SystemErr]
+    fn release(id: ChannelId) -> Result[Unit, SystemErr]
+    fn group() -> Result[GroupId, SystemErr]
+    fn select(owner: GroupId, sources: List[ChannelId], deadline: I64) -> Result[WaitId, SystemErr]
+    fn take(id: WaitId) -> Result[Option[WaitEnd], SystemErr]
+    fn cancel(id: WaitId) -> Result[Bool, SystemErr]
+    fn stop(owner: GroupId) -> Result[I64, SystemErr]
+    fn finish(owner: GroupId) -> Result[Unit, SystemErr]
+}

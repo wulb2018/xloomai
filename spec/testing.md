@@ -332,3 +332,7 @@ xtest <测试单元的镜像> --images <目录> --test <序号>
 - 假模型、可设种子的随机数；
 - 按工具说明自动生成参数、预算检查（summary 的"以后"）；
 - 用 X 的值调用工具时，检查"入口会拒绝"的写法。
+
+### 虚拟事件提供方
+
+`const p = weave testing.FakeEvents` 提供 [system.Events@1](std.md#185events1)，通过 `p.events` 操作。每个实例从 0 毫秒开始，真实等待不推动虚拟时间。`p.advance(delta)` 接受非负 I64 毫秒，结算到期等待后返回新时间。负数或相加溢出返回 invalid_position，时间和任务保持原状。`p.fail(id, cause)` 仅在任务仍待决时保存故障并返回 true。已结束但未领取时返回 false，未知或已领取编号报 invalid_state。按不同顺序调用 advance、send、stop 和 fail 可以复现竞争，无需睡眠或系统设备。

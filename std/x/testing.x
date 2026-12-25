@@ -901,3 +901,308 @@ strand FakeLive @1 {
         return err(net.NetErr.closed)
     }
 }
+
+record Inbox {
+    id: system.ChannelId
+    capacity: I64
+    closed: Bool
+    items: List[Bytes]
+}
+
+record EventGroup {
+    id: system.GroupId
+    stopped: Bool
+    cursor: I64
+}
+
+record Selection {
+    id: system.WaitId
+    owner: system.GroupId
+    sources: List[system.ChannelId]
+    deadline: I64
+    outcome: Option[system.WaitEnd]
+}
+
+fn event_error(op: String, kind: system.ErrorKind) -> system.SystemErr {
+    const retry = match kind {
+        would_block => system.Retry.when_ready
+        busy => system.Retry.when_ready
+        _ => system.Retry.no
+    }
+    return system.SystemErr {
+        operation: "events.\{op}",
+        origin: system.Origin.library,
+        kind: kind,
+        raw: system.RawCode.absent,
+        progress: system.Progress.not_applicable,
+        outcome_known: true,
+        retry: retry,
+    }
+}
+
+/// 离线消息、等待任务和单调时钟。只有 advance 改变时间。
+strand FakeEvents @1 {
+    /// 用虚拟毫秒时钟调度消息和等待。
+    give events: system.Events@1
+    var clock: I64 = 0
+    var serial: I64 = 0
+    var boxes: List[Inbox] = []
+    var groups: List[EventGroup] = []
+    var jobs: List[Selection] = []
+
+    weave {
+        provide events = self
+    }
+
+    fn allocate(op: String) -> Result[I64, system.SystemErr] {
+        if serial == 9223372036854775807 {
+            return err(event_error(op: op, kind: system.ErrorKind.too_large))
+        }
+        set serial = serial + 1
+        return ok(serial)
+    }
+
+    fn box_at(id: system.ChannelId, op: String) -> Result[I64, system.SystemErr] {
+        var i = 0
+        while i < boxes.len() {
+            if boxes[i].id == id {
+                return ok(i)
+            }
+            set i = i + 1
+        }
+        return err(event_error(op: op, kind: system.ErrorKind.invalid_state))
+    }
+
+    fn group_at(id: system.GroupId, op: String) -> Result[I64, system.SystemErr] {
+        var i = 0
+        while i < groups.len() {
+            if groups[i].id == id {
+                return ok(i)
+            }
+            set i = i + 1
+        }
+        return err(event_error(op: op, kind: system.ErrorKind.invalid_state))
+    }
+
+    fn job_at(id: system.WaitId, op: String) -> Result[I64, system.SystemErr] {
+        var i = 0
+        while i < jobs.len() {
+            if jobs[i].id == id {
+                return ok(i)
+            }
+            set i = i + 1
+        }
+        return err(event_error(op: op, kind: system.ErrorKind.invalid_state))
+    }
+
+    // 只从 pending 变为终态。每个调用内无等待点，按登记顺序分配消息。
+    fn settle() {
+        var i = 0
+        while i < jobs.len() {
+            if jobs[i].outcome.is_none() {
+                if clock >= jobs[i].deadline {
+                    set jobs[i].outcome = copy(some(system.WaitEnd.expired))
+                } else {
+                    choose(i)
+                }
+            }
+            set i = i + 1
+        }
+    }
+
+    fn choose(i: I64) {
+        const g = group_at(id: jobs[i].owner, op: "select") else {
+            return
+        }
+        const n = jobs[i].sources.len()
+        var j = 0
+        while j < n {
+            const slot = (groups[g].cursor + j) % n
+            const id = jobs[i].sources[slot]
+            const b = box_at(id: id, op: "select") else {
+                return
+            }
+            if boxes[b].items.len() > 0 {
+                const data = copy(boxes[b].items.remove(0)) else {
+                    return
+                }
+                set jobs[i].outcome = copy(some(system.WaitEnd.message(channel: id, data: data)))
+            } else if boxes[b].closed {
+                set jobs[i].outcome = copy(some(system.WaitEnd.drained(id)))
+            }
+            if jobs[i].outcome.is_some() {
+                set groups[g].cursor = (slot + 1) % n
+                return
+            }
+            set j = j + 1
+        }
+    }
+
+    fn now_ms() -> I64 {
+        return clock
+    }
+
+    /// 向前移动虚拟时间，零也合法。
+    /// delta: 毫秒数
+    tool advance(delta: I64) -> Result[I64, system.SystemErr] {
+        if delta < 0 or delta > 9223372036854775807 - clock {
+            return err(event_error(op: "advance", kind: system.ErrorKind.invalid_position))
+        }
+        set clock = clock + delta
+        settle()
+        return ok(clock)
+    }
+
+    /// 注入一次底层故障。返回是否赢得此次等待的终态。
+    /// id: 等待编号
+    /// cause: 原始失败
+    tool fail(id: system.WaitId, cause: system.SystemErr) -> Result[Bool, system.SystemErr] {
+        const i = job_at(id: id, op: "fail")?
+        if jobs[i].outcome.is_some() {
+            return ok(false)
+        }
+        set jobs[i].outcome = copy(some(system.WaitEnd.failed(cause)))
+        return ok(true)
+    }
+
+    fn channel(capacity: I64) -> Result[system.ChannelId, system.SystemErr] {
+        if capacity < 1 or capacity > 64 {
+            return err(event_error(op: "channel", kind: system.ErrorKind.invalid_capacity))
+        }
+        if boxes.len() >= 16 {
+            return err(event_error(op: "channel", kind: system.ErrorKind.busy))
+        }
+        const id = system.ChannelId(allocate("channel")?)
+        boxes.push(copy(Inbox { id: id, capacity: capacity, closed: false, items: [] }))
+        return ok(id)
+    }
+
+    fn send(id: system.ChannelId, data: Bytes) -> Result[Unit, system.SystemErr] {
+        const i = box_at(id: id, op: "send")?
+        if boxes[i].closed {
+            return err(event_error(op: "send", kind: system.ErrorKind.closed))
+        }
+        if data.len() > 4096 {
+            return err(event_error(op: "send", kind: system.ErrorKind.too_large))
+        }
+        if boxes[i].items.len() >= boxes[i].capacity {
+            return err(event_error(op: "send", kind: system.ErrorKind.would_block))
+        }
+        boxes[i].items.push(copy(data))
+        settle()
+        return ok(())
+    }
+
+    fn close(id: system.ChannelId) -> Result[Unit, system.SystemErr] {
+        const i = box_at(id: id, op: "close")?
+        set boxes[i].closed = true
+        settle()
+        return ok(())
+    }
+
+    fn release(id: system.ChannelId) -> Result[Unit, system.SystemErr] {
+        const i = box_at(id: id, op: "release")?
+        if not boxes[i].closed or boxes[i].items.len() > 0 {
+            return err(event_error(op: "release", kind: system.ErrorKind.busy))
+        }
+        boxes.remove(i)
+        return ok(())
+    }
+
+    fn group() -> Result[system.GroupId, system.SystemErr] {
+        if groups.len() >= 16 {
+            return err(event_error(op: "group", kind: system.ErrorKind.busy))
+        }
+        const id = system.GroupId(allocate("group")?)
+        groups.push(EventGroup { id: id, stopped: false, cursor: 0 })
+        return ok(id)
+    }
+
+    fn select(
+        owner: system.GroupId,
+        sources: List[system.ChannelId],
+        deadline: I64,
+    ) -> Result[system.WaitId, system.SystemErr] {
+        const g = group_at(id: owner, op: "select")?
+        if groups[g].stopped {
+            return err(event_error(op: "select", kind: system.ErrorKind.closed))
+        }
+        if deadline < 0 {
+            return err(event_error(op: "select", kind: system.ErrorKind.invalid_position))
+        }
+        if sources.len() < 1 or sources.len() > 16 {
+            return err(event_error(op: "select", kind: system.ErrorKind.invalid_length))
+        }
+        var seen: List[system.ChannelId] = []
+        for source in sources {
+            box_at(id: source, op: "select")?
+            for prev in seen {
+                if source == prev {
+                    return err(event_error(op: "select", kind: system.ErrorKind.invalid_state))
+                }
+            }
+            seen.push(source)
+        }
+        if jobs.len() >= 64 {
+            return err(event_error(op: "select", kind: system.ErrorKind.busy))
+        }
+        const id = system.WaitId(allocate("select")?)
+        jobs.push(
+            copy(
+                Selection {
+                    id: id,
+                    owner: owner,
+                    sources: sources,
+                    deadline: deadline,
+                    outcome: none,
+                },
+            ),
+        )
+        settle()
+        return ok(id)
+    }
+
+    fn take(id: system.WaitId) -> Result[Option[system.WaitEnd], system.SystemErr] {
+        const i = job_at(id: id, op: "take")?
+        const result = copy(jobs[i].outcome)
+        if result.is_some() {
+            jobs.remove(i)
+        }
+        return ok(result)
+    }
+
+    fn cancel(id: system.WaitId) -> Result[Bool, system.SystemErr] {
+        const i = job_at(id: id, op: "cancel")?
+        if jobs[i].outcome.is_some() {
+            return ok(false)
+        }
+        set jobs[i].outcome = copy(some(system.WaitEnd.cancelled))
+        return ok(true)
+    }
+
+    fn stop(owner: system.GroupId) -> Result[I64, system.SystemErr] {
+        const g = group_at(id: owner, op: "stop")?
+        set groups[g].stopped = true
+        var count = 0
+        var i = 0
+        while i < jobs.len() {
+            if jobs[i].owner == owner and jobs[i].outcome.is_none() {
+                set jobs[i].outcome = copy(some(system.WaitEnd.cancelled))
+                set count = count + 1
+            }
+            set i = i + 1
+        }
+        return ok(count)
+    }
+
+    fn finish(owner: system.GroupId) -> Result[Unit, system.SystemErr] {
+        const g = group_at(id: owner, op: "finish")?
+        for job in jobs {
+            if job.owner == owner {
+                return err(event_error(op: "finish", kind: system.ErrorKind.busy))
+            }
+        }
+        groups.remove(g)
+        return ok(())
+    }
+}
