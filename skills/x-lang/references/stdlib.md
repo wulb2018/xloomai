@@ -489,3 +489,9 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 23　`std.ipc`
 
 `Links@1` 按 `Backend` 和 `Role` 取得 `LinkId`，`Peer` 只用于观察。`Received` 区分完整消息、超时和正常结束，`frame_length` 检查四字节小端头与 4 MiB 限额。`Views@1` 按 `Source`、`Region`、`Rights` 和 `Sharing` 打开 `ViewId`。`fits` 和 `subrange` 核对范围，`permits` 判断缩权方向。`Destination` 与 `Ticket` 都要由宿主核验，不能通过发送一个数字取得对象。COM 和 D-Bus 各有目标专用包，不直接传原生指针。
+
+## 24　`std.jobs`
+
+`Supervisor@1` 按 `Intent` 和 `Lifetime` 申请 `Claim`，用 `Lease` 核对身份。`Admission` 判断当前单实例登记能否复用。`Progress` 保存序号和 `Phase`，仅接受连续 `Update`。`Recovery` 分开首次启动、重连、核实、交付和已完成。`Budget` 只限制重连，不负责重启。
+
+`Schedule` 按 `Missed` 生成 `Batch`，latest 取最新，skip 跳过错过的槽，bounded 按顺序补跑。持久水位不可回退，操作号跨重试保持稳定。计划计算不注册系统服务。
