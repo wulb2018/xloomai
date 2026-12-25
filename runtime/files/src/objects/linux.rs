@@ -227,3 +227,59 @@ pub(super) fn set_permissions(f: &File, data: &[u8]) -> Result<()> {
 pub(super) fn secure(dir: &File, s: &OsStr, _write: bool) -> Result<File> {
     node(dir, s)
 }
+use super::watch::Batch;
+pub(super) struct Events(File);
+impl Events {
+    pub(super) fn new(dir: &File) -> Result<Self> {
+        let path = name(OsStr::new(&format!("/proc/self/fd/{}", dir.as_raw_fd())))?;
+        // SAFETY: each observer owns its own non-blocking fd, closed on drop.
+        let fd = check(unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) })?;
+        let file = unsafe { File::from_raw_fd(fd) };
+        let mask = libc::IN_ATTRIB
+            | libc::IN_MODIFY
+            | libc::IN_CREATE
+            | libc::IN_DELETE
+            | libc::IN_MOVE
+            | libc::IN_DELETE_SELF
+            | libc::IN_MOVE_SELF
+            | libc::IN_ONLYDIR;
+        check(unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) })?;
+        Ok(Self(file))
+    }
+    pub(super) fn poll(&mut self) -> Result<Batch> {
+        let mut buf = [0u8; 16384];
+        let n = match self.0.read(&mut buf) {
+            Ok(0) => return Ok(Batch::Invalid),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(Batch::Empty),
+            Err(e) => return Err(e),
+        };
+        let mut pos = 0;
+        let mut count = 0;
+        let mut lost = false;
+        while pos < n {
+            if n - pos < 16 {
+                return Ok(Batch::Lost);
+            }
+            let mask = u32::from_ne_bytes(buf[pos + 4..pos + 8].try_into().unwrap());
+            let len = u32::from_ne_bytes(buf[pos + 12..pos + 16].try_into().unwrap()) as usize;
+            if len > n - pos - 16 {
+                return Ok(Batch::Lost);
+            }
+            if mask
+                & (libc::IN_IGNORED | libc::IN_UNMOUNT | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF)
+                != 0
+            {
+                return Ok(Batch::Invalid);
+            }
+            lost |= mask & libc::IN_Q_OVERFLOW != 0;
+            count += 1;
+            pos += 16 + len;
+        }
+        Ok(if lost {
+            Batch::Lost
+        } else {
+            Batch::Count(count)
+        })
+    }
+}

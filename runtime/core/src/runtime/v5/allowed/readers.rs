@@ -19,6 +19,7 @@ struct OpenFile {
 }
 
 enum Device {
+    Watch(Box<x_files::objects::watch::Watch>),
     Reader(Reader),
     Object(Box<x_files::objects::Opened>),
 }
@@ -88,6 +89,7 @@ impl Delivery {
                     reader.set_position(next).expect("读取结果和绝对位置已检查")
                 }
                 Device::Object(file) => file.position = next,
+                Device::Watch(w) => w.accept(next),
             }
             // pay 恰在交付后到期时，不能把已推进的位置报告成未消费。
             *received = true;
