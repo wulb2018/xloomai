@@ -1,0 +1,122 @@
+{
+  "actions": [
+    {
+      "argument": 0,
+      "result": 11,
+      "slot": "A",
+      "tool": "current"
+    },
+    {
+      "argument": 4294967301,
+      "result": 12884901914,
+      "slot": "A",
+      "tool": "change"
+    },
+    {
+      "argument": 0,
+      "result": 11,
+      "slot": "B",
+      "tool": "current"
+    },
+    {
+      "argument": -23,
+      "result": -58,
+      "slot": "B",
+      "tool": "change"
+    },
+    {
+      "argument": 0,
+      "result": 12884901914,
+      "slot": "A",
+      "tool": "current"
+    },
+    {
+      "argument": 0,
+      "result": 12884901914,
+      "slot": "A",
+      "tool": "current"
+    },
+    {
+      "argument": 0,
+      "result": 12884901914,
+      "slot": "A",
+      "tool": "current"
+    },
+    {
+      "argument": -4294967302,
+      "result": 8,
+      "slot": "A",
+      "tool": "change"
+    },
+    {
+      "argument": 0,
+      "result": -58,
+      "slot": "B",
+      "tool": "current"
+    },
+    {
+      "argument": 0,
+      "result": 11,
+      "slot": "C",
+      "tool": "current"
+    },
+    {
+      "argument": 7,
+      "result": 32,
+      "slot": "C",
+      "tool": "change"
+    },
+    {
+      "argument": 0,
+      "result": -58,
+      "slot": "B",
+      "tool": "current"
+    }
+  ],
+  "counts": {
+    "after_rejection": {
+      "calls": 0,
+      "cleaned": 1,
+      "live": 0,
+      "rejected": 1,
+      "woven": 1
+    },
+    "both": {
+      "calls": 0,
+      "cleaned": 1,
+      "live": 2,
+      "rejected": 1,
+      "woven": 3
+    },
+    "end": {
+      "calls": 12,
+      "cleaned": 4,
+      "live": 0,
+      "rejected": 1,
+      "woven": 4
+    }
+  },
+  "direct_tools_equal": true,
+  "equal": true,
+  "failed_outputs_unchanged": true,
+  "runs": 2,
+  "rustc": "1.95.0",
+  "scratch_empty": true,
+  "statuses": {
+    "double_release": 2,
+    "null_change": 1,
+    "null_create": 1,
+    "null_snapshot": 1,
+    "old_after_create": 2,
+    "release_a": 0,
+    "release_b": 0,
+    "release_c": 0,
+    "retired": 2,
+    "stale_release": 2,
+    "unknown_handle": 2,
+    "unknown_source": 7,
+    "unknown_tool": 3,
+    "wrong_signature": 4
+  },
+  "target": "x86_64-pc-windows-msvc"
+}
