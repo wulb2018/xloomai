@@ -1,0 +1,11 @@
+
+/// Explicitly approved call.
+strand Example @1 {
+    need api: NativeApi@1
+    /// Sum the input bytes.
+    tool sum(input: Bytes) -> Result[U32, I32] uses fire {
+        const answer = fire api.abi_sum(input)
+            compensate none
+        return answer
+    }
+}

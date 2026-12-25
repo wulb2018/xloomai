@@ -1,0 +1,278 @@
+//! X09 编译期绑定。只允许嵌入者审核的无额外动态依赖、同步且可重入的库。
+use crate::{
+    child::Stop,
+    program::{Call, Program},
+    NativeAdapter,
+};
+use std::{
+    ffi::{c_void, CString},
+    fs::File,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+mod platform;
+
+const LIMIT: usize = 8 << 20;
+const WORKER: &str = "--x-native-worker-v1";
+// 只说明当前可执行文件接入了工作进程协议，不能代替每个实例的授权。
+static WORKERS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+
+type Bridge =
+    unsafe extern "C" fn(*const *mut c_void, usize, *const u8, usize, *mut u8, usize) -> usize;
+
+/// 两种执行方式不能互相回退。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Trusted,
+    Worker,
+}
+
+/// 宿主从独立信任源取得的批准。digest 覆盖完整 binding.json。
+pub struct Approval<'a> {
+    pub digest: &'a str,
+    pub mode: Mode,
+    pub permissions: &'a [&'a str],
+    pub worker_timeout: Duration,
+}
+
+/// 只由与 C 入口同时生成并审核的 Rust 代码构造。
+#[derive(Clone, Copy)]
+pub struct Binding {
+    digest: &'static str,
+    artifact: &'static str,
+    mode: Mode,
+    permissions: &'static [&'static str],
+    symbols: &'static [&'static str],
+    capacities: &'static [usize],
+    xir: &'static str,
+    bridge: Bridge,
+}
+
+pub(crate) struct Bound {
+    binding: Binding,
+    worker: Option<Program>,
+    timeout: Duration,
+}
+
+impl Binding {
+    /// # Safety
+    /// 限已审核的生成物。必须确保生成的入口、类型及实际库完全对应，
+    /// 安装目录与当前可执行文件不可被不可信方修改。worker 需在入口最先分派。
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn new(
+        digest: &'static str,
+        artifact: &'static str,
+        mode: Mode,
+        permissions: &'static [&'static str],
+        symbols: &'static [&'static str],
+        capacities: &'static [usize],
+        xir: &'static str,
+        bridge: Bridge,
+    ) -> Self {
+        Self {
+            digest,
+            artifact,
+            mode,
+            permissions,
+            symbols,
+            capacities,
+            xir,
+            bridge,
+        }
+    }
+
+    fn file(self) -> Result<(File, PathBuf), String> {
+        let ext = if cfg!(windows) { "dll" } else { "so" };
+        let path = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name(format!("{}.{ext}", self.artifact));
+        let mut f = platform::open(&path).map_err(|e| format!("绑定库不可用：{e}"))?;
+        let meta = f.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() > 64 << 20 {
+            return Err("绑定库文件类型或长度无效".into());
+        }
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut f)
+            .take((64 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 != meta.len() || crate::sha256::hex(&bytes) != self.artifact {
+            return Err("绑定库摘要不符".into());
+        }
+        Ok((f, path))
+    }
+
+    /// 核对批准后构造一次性授权。再由 Runtime::allow_native 指定实例、线和依赖。
+    pub fn adapter(self, approval: Approval<'_>) -> Result<NativeAdapter, String> {
+        if self.mode != approval.mode
+            || self.digest != approval.digest
+            || self.permissions != approval.permissions
+        {
+            return Err("绑定身份、权限或隔离方式未获批准".into());
+        }
+        if self.symbols.is_empty()
+            || self.symbols.len() != self.capacities.len()
+            || self.capacities.iter().any(|&c| c > LIMIT)
+        {
+            return Err("绑定入口容量无效".into());
+        }
+        self.file()?;
+        let worker = if self.mode == Mode::Worker {
+            if !WORKERS
+                .get()
+                .is_some_and(|entries| entries.contains(&self.digest))
+            {
+                return Err("宿主未登记此工作进程入口".into());
+            }
+            if approval.worker_timeout.is_zero()
+                || approval.worker_timeout > Duration::from_secs(3600)
+            {
+                return Err("工作进程时限无效".into());
+            }
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            Some(Program::open(&exe)?.with_environment(Vec::new())?)
+        } else {
+            None
+        };
+        NativeAdapter::bound(
+            self.xir,
+            Bound {
+                binding: self,
+                worker,
+                timeout: approval.worker_timeout,
+            },
+        )
+    }
+
+    fn call(self, member: usize, input: &[u8]) -> Result<Vec<u8>, String> {
+        let cap = *self.capacities.get(member).ok_or("未声明的原生成员")?;
+        if input.len() > LIMIT || cap > LIMIT {
+            return Err("适配器缓冲超过上限".into());
+        }
+        let (file, path) = self.file()?;
+        let lib = platform::Library::load(&file, &path)?;
+        let mut pointers = Vec::new();
+        for symbol in self.symbols {
+            let name = CString::new(*symbol).map_err(|_| "无效符号")?;
+            pointers.push(lib.symbol(&name)?);
+        }
+        let mut output = vec![0u8; cap.max(1)];
+        // SAFETY: 构造者保证原型。库和参数存活到同步返回，C 侧还会核对精确容量。
+        let n = unsafe {
+            (self.bridge)(
+                pointers.as_ptr(),
+                member,
+                input.as_ptr(),
+                input.len(),
+                output.as_mut_ptr(),
+                cap,
+            )
+        };
+        if n > cap {
+            return Err("原生值布局不符，结果未知".into());
+        }
+        output.truncate(n);
+        Ok(output)
+    }
+
+    /// 在嵌入宿主 main 最先调用。工作进程只运行一个编译进来的绑定，不接收路径。
+    pub fn dispatch_worker(bindings: &[Self]) {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() != Some(std::ffi::OsStr::new(WORKER)) {
+            WORKERS.get_or_init(|| {
+                bindings
+                    .iter()
+                    .filter(|b| b.mode == Mode::Worker)
+                    .map(|b| b.digest)
+                    .collect()
+            });
+            return;
+        }
+        let digest = args.next().unwrap_or_default();
+        let Some(binding) = bindings
+            .iter()
+            .find(|b| b.mode == Mode::Worker && digest == b.digest)
+        else {
+            std::process::exit(64)
+        };
+        let mut bytes = Vec::new();
+        if std::io::stdin()
+            .take((LIMIT + 5) as u64)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() < 4
+            || bytes.len() > LIMIT + 4
+        {
+            std::process::exit(65)
+        }
+        let member = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let Ok(data) = binding.call(member, &bytes[4..]) else {
+            std::process::exit(66)
+        };
+        let mut out = std::io::stdout().lock();
+        if out
+            .write_all(b"XRB1")
+            .and_then(|_| out.write_all(&(data.len() as u32).to_le_bytes()))
+            .and_then(|_| out.write_all(&data))
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            std::process::exit(67)
+        }
+        std::process::exit(0)
+    }
+}
+
+impl Bound {
+    pub(crate) fn invoke(
+        &self,
+        member: usize,
+        data: &[u8],
+        stop: &Stop,
+    ) -> Result<Vec<u8>, String> {
+        if data.len() > LIMIT {
+            return Err("原生输入超限，未发送".into());
+        }
+        let Some(worker) = &self.worker else {
+            return self.binding.call(member, data);
+        };
+        let cap = *self
+            .binding
+            .capacities
+            .get(member)
+            .ok_or("未声明的原生成员")?;
+        let mut input = (member as u32).to_le_bytes().to_vec();
+        input.extend(data);
+        let report = worker.run(
+            Call {
+                args: vec![WORKER.into(), self.binding.digest.into()],
+                folder: None,
+                input,
+                limit: self.timeout,
+            },
+            stop,
+        );
+        if report.detail.started == Some(false) {
+            return Err("原生工作进程未启动，未发送".into());
+        }
+        let unknown = "原生工作进程中断或回执无效，结果未知，不可重发";
+        let output = report.result.map_err(|_| unknown)?;
+        if output.code != 0
+            || output.is_cut
+            || !output.out.starts_with(b"XRB1")
+            || output.out.len() < 8
+            || output.out.len() > 8 + cap
+            || report
+                .detail
+                .stdout
+                .is_none_or(|p| p.read != Some(output.out.len() as u64))
+            || u32::from_le_bytes(output.out[4..8].try_into().unwrap()) as usize
+                != output.out.len() - 8
+        {
+            return Err(unknown.into());
+        }
+        Ok(output.out[8..].to_vec())
+    }
+}

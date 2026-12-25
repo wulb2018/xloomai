@@ -1,19 +1,31 @@
-//! 由嵌入者在编译时链接的同步提供方。接口声明与调用入口成对注册。
+//! 由嵌入者在编译时链接的同步适配器。接口声明与调用入口成对注册。
 use super::*;
 
+enum Handler {
+    Static(Invoke),
+    Bound(crate::binding::Bound),
+}
 type Invoke = fn(usize, &[u8]) -> Result<Vec<u8>, String>;
 
 /// 可信适配器。只接收宿主复制的值，不直接接触镜像的指针。
 pub struct NativeAdapter {
     abi: Abi,
-    invoke: Invoke,
+    invoke: Handler,
     // 只缓存最后一次通过检查的调用方，不让旧镜像因放行而常驻。
-    checked: Mutex<std::sync::Weak<Metadata>>,
+    checked: Mutex<Option<std::sync::Weak<Metadata>>>,
 }
 
 impl NativeAdapter {
     /// 供生成代码使用。一个 XIR 库只声明一个本地 NativeApi@1。
     pub fn new(xir: &str, invoke: Invoke) -> Result<Self, String> {
+        Self::parse(xir, Handler::Static(invoke))
+    }
+
+    pub(crate) fn bound(xir: &str, bound: crate::binding::Bound) -> Result<Self, String> {
+        Self::parse(xir, Handler::Bound(bound))
+    }
+
+    fn parse(xir: &str, invoke: Handler) -> Result<Self, String> {
         let (unit, errors) = x_xir::check(xir);
         if !errors.is_empty() {
             return Err(format!("原生接口声明无效：{errors:?}"));
@@ -50,21 +62,27 @@ impl NativeAdapter {
     }
 
     pub(super) fn check(&self, iface: &IfaceInfo, metadata: &Arc<Metadata>) -> Result<(), String> {
-        if self.checked.lock().unwrap().as_ptr() == Arc::as_ptr(metadata) {
-            return Ok(());
+        let mut checked = self.checked.lock().unwrap();
+        if let Some(old) = &*checked {
+            if old.as_ptr() == Arc::as_ptr(metadata) {
+                return Ok(());
+            }
+            if matches!(self.invoke, Handler::Bound(_)) {
+                return Err("动态库更换调用镜像后需要重新授权".into());
+            }
         }
         let (actual, errors) = x_xir::check(&metadata.info.types);
         if !errors.is_empty() {
             return Err("调用方类型表无效".into());
         }
         same_layout(&self.abi.0, iface, &actual.types, &[])?;
-        *self.checked.lock().unwrap() = Arc::downgrade(metadata);
+        *checked = Some(Arc::downgrade(metadata));
         Ok(())
     }
 }
 
 impl Runtime {
-    /// 显式授权该线的指定依赖使用静态适配器。收回和排空沿用 revoke_local。
+    /// 显式授权该线的指定依赖使用适配器。收回和排空沿用 revoke_local。
     pub fn allow_native(
         &self,
         strand: &str,
@@ -109,17 +127,28 @@ impl Call<'_> {
         };
         let data = codec.encode(input, mem)?;
         let undo = self.undo;
-        let invoke = adapter.invoke;
-        let result = net::io()
-            .spawn_blocking(move || {
-                let _permit = permit;
-                if turn.stop.stopped() || !turn.accepts(undo) {
-                    return None;
-                }
-                Some((invoke(member, &data), turn))
-            })
-            .await
-            .map_err(|e| format!("原生适配器退出：{e}"))?;
+        let adapter = adapter.clone();
+        let stop = turn.stop.clone();
+        let child = Arc::new(crate::child::Stop::default());
+        let worker = child.clone();
+        let mut work = net::io().spawn_blocking(move || {
+            let _permit = permit;
+            if turn.stop.stopped() || !turn.accepts(undo) {
+                return None;
+            }
+            let value = match &adapter.invoke {
+                Handler::Static(invoke) => invoke(member, &data),
+                Handler::Bound(binding) => binding.invoke(member, &data, &worker),
+            };
+            Some((value, turn))
+        });
+        let result = if let Some(result) = stop.until(&mut work).await {
+            result
+        } else {
+            child.now();
+            work.await
+        }
+        .map_err(|e| format!("原生适配器退出：{e}"))?;
         // 已进入 C 的调用必须等实际返回。撤销或换线不再交付其结果。
         let Some((result, turn)) = result else {
             return Ok(1);
