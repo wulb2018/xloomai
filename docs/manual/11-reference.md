@@ -97,6 +97,7 @@
 | `std.encode` | `base64` `base64_url` `from_base64` `hex` `from_hex` `percent` `from_percent` |
 | `std.hash` | `sha256` `hmac_sha256` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
+| `std.io` | `cursor` 创建内存游标 `Cursor`，支持 `read`、`read_exact`、`seek`。定位方式 `SeekFrom`，错误 `IoErr` |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`；边收边读 `Live` `Opened` `EventReader` `Event`；WebSocket `Socket` `Message` |
 | `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` `FakeLive` |
@@ -161,6 +162,20 @@ fn draw(file: String) -> Result[String, csv.CsvErr] {
 ```
 
 同一个种子抽出来的结果一样。上面用系统给的种子，所以每次不同；在测试里，系统给的种子是固定的。
+
+如果一段二进制数据最后四个字节保存了编号，可以从末尾向前定位，再准确读四个字节。
+
+```x
+use std.io
+
+fn trailer(data: Bytes) -> Result[Bytes, io.IoErr] {
+    var r = io.cursor(data)
+    r.seek(io.SeekFrom.end(-4))?
+    return r.read_exact(4)
+}
+```
+
+`r.position` 从 0 开始，按字节计。输入不到四字节时，上例定位失败。`read` 允许少读，`read_exact` 读不满时返回错误并保留原位置。游标只能处理已有的字节，打开文件仍需获得文件夹权限。
 
 每个函数的参数和细节，见 [规范的标准库一章](../../spec/std.md)。
 

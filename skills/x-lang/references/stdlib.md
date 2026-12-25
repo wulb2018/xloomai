@@ -1,6 +1,6 @@
 # 内置方法和标准库
 
-目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法
+目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io`
 
 `std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`，`std.fs`、`std.process` 见 `files.md`。这里没列出的函数就是没有，不要猜名字。
 
@@ -381,5 +381,18 @@ fn until_hour(hour: I64) -> Option[Duration] {
     }
     const at = next.to_instant(date.Zone.local)?
     return some(time.from_ns(at.unix_ns - time.now().unix_ns))
+}
+```
+
+## 17　`std.io`
+
+`cursor(data: Bytes)` 返回 `Cursor`。用 `var` 保存。`position` 是下一次读的字节位置，初始为 0。`read(n)` 最多取 n 字节，末尾返回空字节。`read_exact(n)` 少于 n 字节时返回 `IoErr.unexpected_eof(needed, available)`。负长度报 `invalid_length`。`seek` 使用 `SeekFrom.start(n)`、`current(delta)` 或 `end(delta)`，返回新位置，允许超过末尾，结果为负或溢出报 `invalid_position`。所有失败都不移动游标。处理文件先用获得许可的 `fs.Folder` 读取数据。
+
+```x
+use std.io
+
+fn header(data: Bytes) -> Result[Bytes, io.IoErr] {
+    var input = io.cursor(data)
+    return input.read_exact(8)
 }
 ```
