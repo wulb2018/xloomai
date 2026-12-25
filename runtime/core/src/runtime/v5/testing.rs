@@ -69,14 +69,35 @@ pub(super) struct Program {
 }
 
 // 子进程的真实时间上限由 x test 控制，这里只推进虚拟队列。
-fn settle_virtual(rt: &Runtime) -> bool {
+fn settle_virtual(root: &Runtime, world: &Runtime) -> bool {
+    loop {
+        // 测试里的 wait 唤醒目标线以后，也要收尾它的 during、进入后续条件块。
+        world.settle();
+        root.settle();
+        if !root.has_pending() {
+            return true;
+        }
+        if !root.clock.tick() {
+            return false;
+        }
+    }
+}
+
+// testing.md 3.1：织入体（包括依赖刚到的旧线）可以拨钟。之后仍要跑完
+// 当前可做的事，包括 during 等待的跨线调用，但不能替测试等待下一个定时器。
+fn settle_weave(rt: &Runtime) -> bool {
     loop {
         rt.settle();
         if !rt.has_pending() {
             return true;
         }
-        if !rt.clock.tick() {
-            return false;
+        let loading = rt.st().strands.values().any(|f| f.state == State::Loading);
+        if loading {
+            if !rt.clock.tick() {
+                return false;
+            }
+        } else if !rt.clock.tick_ready() {
+            return rt.clock.has_timer();
         }
     }
 }
@@ -104,7 +125,7 @@ impl Runtime {
         });
         let root = Self::with_clock(LoaderKind::Mapped, clock, Some(run.clone()))?;
         let id = root.weave(image)?;
-        let finished = settle_virtual(&root);
+        let finished = settle_virtual(&root, &run.world);
         let ok = finished && root.state(id) == Some(State::Active);
         run.events(&root);
         if !ok {
@@ -377,7 +398,7 @@ impl Program {
             Runtime::install(&mut st, p)
         };
         self.run.handles.lock().unwrap().insert(id, n as usize);
-        if !settle_virtual(rt) || rt.state(id) == Some(State::Failed) {
+        if !settle_weave(rt) || rt.state(id) == Some(State::Failed) {
             return Err(format!("{name} 织入失败"));
         }
         copy_out(out as usize, &id.to_le_bytes())

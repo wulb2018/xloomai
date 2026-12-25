@@ -241,7 +241,7 @@ cargo build --workspace
 cargo test -p xhost --test soak -- --ignored --nocapture long_run
 ```
 
-每一种打印一行，写着前一半和后一半的中位数。后一半多出 1 MB 内存、4 个句柄或者 2 个线程以上，算失败。拿不准是不是还在涨时，跑久一点、只跑那几种：先设环境变量 `SOAK_SECONDS`（跑几秒）和 `SOAK_ONLY`（名字的一部分，用逗号隔开）。程序在 `runtime/host/tests/soak.rs`。
+每一种打印一行，写着前一半和后一半的中位数。后一半多出 1 MB 内存（换版本的两种多跑一会儿，看是不是一直在稳定地涨）、4 个句柄或者 2 个线程以上，算失败。拿不准是不是还在涨时，跑久一点、只跑那几种：先设环境变量 `SOAK_SECONDS`（跑几秒）和 `SOAK_ONLY`（名字的一部分，用逗号隔开）。程序在 `runtime/host/tests/soak.rs`。
 
 ## 5　记录发现
 

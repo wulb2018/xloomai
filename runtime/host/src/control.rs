@@ -210,7 +210,10 @@ impl<'r> Host<'r> {
                 let tool: String = req.take("tool", "工具名")?;
                 let args = req.raw("args");
                 let limit = match req.fields.contains_key("limit_ms") {
-                    true => Some(Duration::from_millis(req.take("limit_ms", "毫秒数")?)),
+                    true => {
+                        let ms: std::num::NonZeroU64 = req.take("limit_ms", "正整数毫秒数")?;
+                        Some(Duration::from_millis(ms.get()))
+                    }
                     false => None,
                 };
                 req.done()?;

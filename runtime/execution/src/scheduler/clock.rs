@@ -16,7 +16,7 @@ impl Local {
         self.state.lock().unwrap().ready.tasks.push_back(task)
     }
     // 一轮先推进一个就绪任务。没有可运行任务才跳时，同一时刻的通知一起取出。
-    fn tick(&self) -> bool {
+    fn tick(&self, advance: bool) -> bool {
         let mut s = self.state.lock().unwrap();
         if let Some(task) = s.ready.tasks.pop_front() {
             drop(s);
@@ -26,6 +26,9 @@ impl Local {
         let Some((&(first, _), _)) = s.ready.timers.first_key_value() else {
             return false;
         };
+        if !advance && first > s.now {
+            return false;
+        }
         s.now = s.now.max(first);
         let mut wakes = vec![];
         while s
@@ -163,7 +166,17 @@ impl Clock {
         }
     }
     pub fn tick(&self) -> bool {
-        self.0.as_ref().is_some_and(|q| q.tick())
+        self.0.as_ref().is_some_and(|q| q.tick(true))
+    }
+    /// 只推进当前时刻可运行的任务和已经到期的通知。
+    pub fn tick_ready(&self) -> bool {
+        self.0.as_ref().is_some_and(|q| q.tick(false))
+    }
+    /// 队列静止后，区分等定时器和没有任何唤醒来源。
+    pub fn has_timer(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|q| !q.state.lock().unwrap().ready.timers.is_empty())
     }
     pub fn block_on<T>(&self, f: impl Future<Output = T>) -> T {
         if !self.is_virtual() {

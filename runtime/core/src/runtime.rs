@@ -297,7 +297,7 @@ struct Inner {
 /// 正在停下的旧版本，这时表里和事务里都没有它。
 struct Moving {
     /// 用过的编号。
-    ids: Vec<StrandId>,
+    ids: swap::Former,
     name: String,
     gives: Vec<Give>,
 }
@@ -1199,7 +1199,9 @@ impl Runtime {
                             }
                             new.lineage.start = old.lineage.start.clone();
                             new.lineage.former = old.lineage.former.clone();
-                            new.lineage.former.extend(item.old);
+                            item.old
+                                .into_iter()
+                                .for_each(|id| new.lineage.former.push(id));
                         }
                         let id = Self::install(&mut inner, new);
                         inner.strands.get_mut(&id).unwrap().lasting = false;
@@ -1987,7 +1989,9 @@ impl Runtime {
             .strands
             .iter()
             .find(|(now, f)| **now == id || f.lineage.former.contains(&id))?;
-        if st.txns.iter().any(|t| t.members.contains(id)) {
+        // 自换请求提交后，另一个线程可能已经取走请求、还没装入新版本。
+        // 这段时间不能把即将关闭的旧调用队列当成可用。
+        if f.wants_swap() || f.leaving.is_some() || st.txns.iter().any(|t| t.members.contains(id)) {
             return Some(Health::Busy);
         }
         Some(match f.state {
