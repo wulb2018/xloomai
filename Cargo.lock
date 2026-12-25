@@ -1706,6 +1706,7 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "url",
+ "windows-sys",
  "x_abi",
  "x_execution",
  "x_files",

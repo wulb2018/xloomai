@@ -43,6 +43,7 @@ enum Kind {
     Files,
     Directory,
     Changes,
+    Sessions,
     Console,
     Clock,
     Environment,
@@ -60,6 +61,7 @@ pub(super) enum Contract {
     Files,
     Directory,
     Changes,
+    Sessions,
     Console,
     Clock,
     Environment,
@@ -81,6 +83,7 @@ impl Kind {
             Self::Files => "文件对象",
             Self::Directory => "目录项",
             Self::Changes => "目录观察",
+            Self::Sessions => "进程会话",
             Self::Console => "标准流",
             Self::Clock => "时钟",
             Self::Environment => "启动环境",
@@ -95,6 +98,7 @@ impl Kind {
             Self::Files => "std.os.Files@1",
             Self::Directory => "std.os.Directory@1",
             Self::Changes => "std.os.Changes@1",
+            Self::Sessions => "std.os.Sessions@1",
             Self::Console => "std.system.Console@1",
             Self::Clock => "std.system.Clock@1",
             Self::Events => "std.system.Events@1",
@@ -106,10 +110,11 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
+        Self::Sessions,
         Self::Clock,
         Self::Console,
         Self::Environment,
@@ -127,6 +132,7 @@ impl Contract {
             Self::Files => Kind::Files,
             Self::Directory => Kind::Directory,
             Self::Changes => Kind::Changes,
+            Self::Sessions => Kind::Sessions,
             Self::Clock => Kind::Clock,
             Self::Console => Kind::Console,
             Self::Events => Kind::Events,
@@ -141,6 +147,7 @@ impl Contract {
             Self::Files => "std.os.Files",
             Self::Directory => "std.os.Directory",
             Self::Changes => "std.os.Changes",
+            Self::Sessions => "std.os.Sessions",
             Self::Console => "std.system.Console",
             Self::Clock => "std.system.Clock",
             Self::Events => "std.system.Events",
@@ -158,6 +165,7 @@ impl Contract {
     fn abi(self) -> &'static Abi {
         static ENVIRONMENT: OnceLock<Abi> = OnceLock::new();
         static FILES: OnceLock<Abi> = OnceLock::new();
+        static SESSIONS: OnceLock<Abi> = OnceLock::new();
         static CHANGES: OnceLock<Abi> = OnceLock::new();
         static DIRECTORY: OnceLock<Abi> = OnceLock::new();
         static CLOCK: OnceLock<Abi> = OnceLock::new();
@@ -173,6 +181,7 @@ impl Contract {
             Self::Files => (&FILES, include_str!("os-files.xir")),
             Self::Directory => (&DIRECTORY, include_str!("os-directory.xir")),
             Self::Changes => (&CHANGES, include_str!("os-changes.xir")),
+            Self::Sessions => (&SESSIONS, include_str!("os-sessions.xir")),
             Self::Console => (&CONSOLE, include_str!("system-console.xir")),
             Self::Clock => (&CLOCK, include_str!("system-clock.xir")),
             Self::Events => (&EVENTS, include_str!("system-events.xir")),
@@ -226,6 +235,7 @@ pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str
 }
 
 enum What {
+    Sessions(Arc<crate::program::session::Grant>, OnceLock<StrandId>),
     Objects(Kind, Arc<x_files::objects::Root>, OnceLock<StrandId>),
     Console(Arc<streams::Endpoints>),
     Clock(streams::Clock),
@@ -253,6 +263,7 @@ impl What {
             Self::Folder(_) => Kind::Folder,
             Self::Environment(_) => Kind::Environment,
             Self::Objects(k, ..) => *k,
+            Self::Sessions(..) => Kind::Sessions,
             Self::Console(_) => Kind::Console,
             Self::Clock(_) => Kind::Clock,
             Self::Events(_) => Kind::Events,
@@ -265,6 +276,7 @@ impl What {
             Self::Folder(f) => f.place(),
             Self::Environment(_) => "std.os.Environment@1".into(),
             Self::Objects(k, ..) => k.iface().into(),
+            Self::Sessions(..) => Kind::Sessions.iface().into(),
             Self::Console(_) => "std.system.Console@1".into(),
             Self::Clock(_) => "std.system.Clock@1".into(),
             Self::Events(_) => "std.system.Events@1".into(),
@@ -550,6 +562,7 @@ impl Call<'_> {
         };
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
+            Contract::Sessions => self.sessions(site, member, input, mem).await?,
             Contract::Environment => self.environment(site, member, input, mem).await?,
             Contract::Files | Contract::Directory | Contract::Changes => {
                 self.objects(site, contract, member, input, mem).await?

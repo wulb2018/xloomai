@@ -1,3 +1,4 @@
+mod sessions;
 use super::*;
 use std::{
     ffi::{OsStr, OsString},
@@ -105,29 +106,32 @@ fn path(input: &mut Input<'_>) -> ResultIo<Names> {
     }
     let mut names = Names::new();
     for _ in 0..n {
-        let (kind, mut data) = case(&mut p)?;
-        if kind != usize::from(cfg!(windows)) {
-            return Err(bad());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            names.push(OsString::from_vec(data.bytes().ok_or_else(bad)?));
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            let count = data.count().ok_or_else(bad)?;
-            let units = data
-                .take(count * 2)
-                .ok_or_else(bad)?
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                .collect::<Vec<_>>();
-            names.push(OsString::from_wide(&units));
-        }
+        names.push(native(&mut p)?);
     }
     Ok(names)
+}
+fn native(p: &mut Input<'_>) -> ResultIo<OsString> {
+    let (kind, mut data) = case(p)?;
+    if kind != usize::from(cfg!(windows)) {
+        return Err(bad());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(OsString::from_vec(data.bytes().ok_or_else(bad)?))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let count = data.count().ok_or_else(bad)?;
+        let units = data
+            .take(count * 2)
+            .ok_or_else(bad)?
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect::<Vec<_>>();
+        Ok(OsString::from_wide(&units))
+    }
 }
 fn options(data: &[u8]) -> ResultIo<Options> {
     let mut input = section(&mut Input::new(data))?;
@@ -268,6 +272,7 @@ fn problem(
     } else {
         Source::Library
     };
+    let uncertain_write = cfg!(windows) && op == "sessions.write" && code.is_some();
     let write = |o: &mut Output| {
         system::SystemError {
             operation: op,
@@ -280,8 +285,9 @@ fn problem(
                 },
                 code: c as u32,
             }),
-            bytes: amount.map(|n| (Some(n), Some(0))),
-            outcome_known: !matches!(op, "directory.copy_file" | "directory.recycle"),
+            bytes: amount.map(|n| (Some(n), (!uncertain_write).then_some(0))),
+            outcome_known: !uncertain_write
+                && !matches!(op, "directory.copy_file" | "directory.recycle"),
             retry: Retry::No,
         }
         .write(o, |o| match e.kind() {
@@ -577,7 +583,7 @@ impl Call<'_> {
                     turn.stop.stopped() || loan.handle.closed()
                 })
                 .unwrap_or_else(|e| (problem(op, e, None, None), None)),
-                Device::Reader(_) => unreachable!(),
+                Device::Reader(_) | Device::Session(_) => unreachable!(),
             };
             Some((turn, loan, reply, next))
         });

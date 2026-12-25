@@ -1,6 +1,7 @@
 //! 运行用户放行的一个程序（spec/fs.md 第 5 节）。都是阻塞的，和线的交界在 `runtime/v5/allowed`。
 mod detail;
 mod input;
+pub(crate) mod session;
 use crate::child::{StartError, Stop};
 pub(crate) use detail::*;
 use input::Writer;
