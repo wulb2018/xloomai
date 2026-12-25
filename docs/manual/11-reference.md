@@ -251,3 +251,11 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 ### 离线核对系统包
 
 已有格式 2 声明时，可以用 `x abi 声明.json --target 目标 --bind 请求.json 库.json` 检查目标、版本、摘要声明、隔离模式和逐项权限。[完整示例](../../spec/c-abi.md#5系统包绑定计划)输出的计划仍需宿主验证实际来源并独立放行。
+
+### 分段复制、终端与时间
+
+`std.io.Buffer.read_vectored(lengths)` 每段返回至多指定字节数，`write_vectored(parts)` 返回实际写入的总量。`copy_from(source: c, limit: 4096)` 返回已推进的新游标。只把返回值用于下次复制，避免重复字节。精确读用 `read_exact`，需要全写用 `write_all`。
+
+`std.system.Console@1` 的 `info` 区分 `Standard` 三路的 `Endpoint`，`TerminalSize` 用字符格数。输入的 `InputMode.hidden` 只对终端生效，不能回退到普通回显。`read`、`write`、`flush` 需要 fire。`Clock@1` 的 `tick` 与 `sleep_until` 配合 `std.time.deadline` 和 `Deadline.remaining`，不把墙钟时间用于超时。两种接口都需要宿主提供。
+
+`Clock.zone` 返回带版本的 `std.date.ZoneTable`。每条 `Transition` 给出变更时刻与新偏移。用 `offset_at` 查询偏移，用 `resolve` 将本地日历值转成 `Resolution`。明确处理 skipped、unique、repeated 和 `ZoneErr`，不可把范围不足当作跳时。

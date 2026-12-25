@@ -597,3 +597,119 @@ fn (var c: Cursor) zone() -> Result[Zone, DateErr] {
     }
     return ok(Zone.fixed(minutes: (hours * 60) + minutes))
 }
+
+/// 变更时刻起开始使用新的 UTC 分钟偏移。
+pub record Transition {
+    at: time.Instant
+    minutes: I64
+}
+
+/// 具名时区的一段规则。覆盖 [start, end)，由调用方提供版本和数据。
+pub record ZoneTable {
+    name: String
+    version: String
+    start: time.Instant
+    end: time.Instant
+    initial: I64
+    changes: List[Transition]
+}
+
+/// 局部日历时间的可能解释。重复时保留两个候选，按实际时间排序。
+pub choice Resolution {
+    unique(at: time.Instant)
+    skipped
+    repeated(first: time.Instant, second: time.Instant)
+}
+
+/// 不把规则缺失、范围不足或无效日期误报为夏令时跳时。
+pub choice ZoneErr {
+    invalid_rules
+    invalid_date
+    outside
+}
+
+fn (z: ZoneTable) validate() -> Result[Unit, ZoneErr] {
+    if z.name == "" or z.version == "" or z.start.unix_ns >= z.end.unix_ns {
+        return err(ZoneErr.invalid_rules)
+    }
+    if z.initial < -1439 or z.initial > 1439 {
+        return err(ZoneErr.invalid_rules)
+    }
+    var last = z.start.unix_ns
+    for change in z.changes {
+        if change.at.unix_ns <= last or change.at.unix_ns >= z.end.unix_ns {
+            return err(ZoneErr.invalid_rules)
+        }
+        if change.minutes < -1439 or change.minutes > 1439 {
+            return err(ZoneErr.invalid_rules)
+        }
+        set last = change.at.unix_ns
+    }
+    return ok(())
+}
+
+/// 在表的有效期内查询 UTC 偏移，单位为分钟。
+pub fn (z: ZoneTable) offset_at(t: time.Instant) -> Result[I64, ZoneErr] {
+    z.validate()?
+    if t.unix_ns < z.start.unix_ns or t.unix_ns >= z.end.unix_ns {
+        return err(ZoneErr.outside)
+    }
+    var offset_minutes = z.initial
+    for change in z.changes {
+        if t.unix_ns < change.at.unix_ns {
+            break
+        }
+        set offset_minutes = change.minutes
+    }
+    return ok(offset_minutes)
+}
+
+/// 枚举落在各偏移有效区间内的候选。要求所有合法分钟偏移的候选都在表内。
+pub fn (z: ZoneTable) resolve(local: DateTime) -> Result[Resolution, ZoneErr] {
+    z.validate()?
+    if local.year < 1600 or local.year > 2300 {
+        return err(ZoneErr.outside)
+    }
+    if local.day > days_in_month(year: local.year, month: local.month) {
+        return err(ZoneErr.invalid_date)
+    }
+    const earliest = local.to_instant(Zone.fixed(1439)) else {
+        return err(ZoneErr.outside)
+    }
+    const latest = local.to_instant(Zone.fixed(-1439)) else {
+        return err(ZoneErr.outside)
+    }
+    if earliest.unix_ns < z.start.unix_ns or latest.unix_ns >= z.end.unix_ns {
+        return err(ZoneErr.outside)
+    }
+    var begin = z.start.unix_ns
+    var minutes = z.initial
+    var hits: List[time.Instant] = []
+    const total = z.changes.len()
+    for i in 0..=total {
+        var stop = z.end.unix_ns
+        if i < total {
+            set stop = z.changes[i].at.unix_ns
+        }
+        const candidate = local.to_instant(Zone.fixed(minutes)) else {
+            return err(ZoneErr.outside)
+        }
+        if candidate.unix_ns >= begin and candidate.unix_ns < stop {
+            hits.push(candidate)
+        }
+        if i < total {
+            set begin = stop
+            set minutes = z.changes[i].minutes
+        }
+    }
+    if hits.len() == 0 {
+        return ok(Resolution.skipped)
+    }
+    if hits.len() == 1 {
+        return ok(Resolution.unique(hits[0]))
+    }
+    if hits.len() == 2 {
+        return ok(Resolution.repeated(first: hits[0], second: hits[1]))
+    }
+    return err(ZoneErr.invalid_rules)
+}

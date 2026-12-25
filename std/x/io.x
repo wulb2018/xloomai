@@ -305,3 +305,81 @@ pub fn (var b: Buffer) read_line() -> Result[Option[String], BufferErr] {
     b.consume(count)
     return ok(some(line))
 }
+
+/// 按各段容量依次取出字节。保留空段，未填满的尾段也保留。
+pub fn (var b: Buffer) read_vectored(lengths: List[I64]) -> Result[Option[List[Bytes]], BufferErr] {
+    b.check_state()?
+    var requested = false
+    for n in lengths {
+        if n < 0 {
+            return err(BufferErr.invalid_length)
+        }
+        if n > 0 {
+            set requested = true
+        }
+    }
+    if requested and b.size == 0 {
+        if b.finished {
+            return ok(none)
+        }
+        return err(BufferErr.would_block)
+    }
+    var parts: List[Bytes] = []
+    for n in lengths {
+        const count = match n < b.size {
+            true => n
+            false => b.size
+        }
+        parts.push(b.take_front(count))
+    }
+    return ok(some(parts))
+}
+
+/// 写入拼接后能放下的前缀。只在非空输入完全写不进时返回 would_block。
+pub fn (var b: Buffer) write_vectored(parts: List[Bytes]) -> Result[I64, BufferErr] {
+    b.check_state()?
+    if b.finished {
+        return err(BufferErr.closed)
+    }
+    const before = b.size
+    for part in parts {
+        if part.len() > 0 {
+            if b.size == b.capacity and b.size > before {
+                break
+            }
+            b.write(part)?
+        }
+    }
+    return ok(b.size - before)
+}
+
+/// 从给定游标复制至多 limit 个字节，返回实际推进后的游标。原游标是值参数。
+pub fn (var b: Buffer) copy_from(source: Cursor, limit: I64) -> Result[Cursor, BufferErr] {
+    b.check_state()?
+    if b.finished {
+        return err(BufferErr.closed)
+    }
+    if limit < 0 {
+        return err(BufferErr.invalid_length)
+    }
+    if source.position < 0 {
+        return err(BufferErr.invalid_state)
+    }
+    if limit == 0 or source.position >= source.data.len() {
+        return ok(source)
+    }
+    const free = b.capacity - b.size
+    if free == 0 {
+        return err(BufferErr.would_block)
+    }
+    const count = match free < limit {
+        true => free
+        false => limit
+    }
+    var next = source
+    const part = next.read(count) else {
+        return err(BufferErr.invalid_state)
+    }
+    b.write_all(part)?
+    return ok(next)
+}
