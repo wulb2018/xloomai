@@ -133,13 +133,14 @@ impl Call<'_> {
         };
         let own = self.vm.st().own_places();
         let changes = request.changes();
+        let stop = turn.stop.clone();
         let folder = folder.clone();
         let mut work = net::io().spawn_blocking(move || {
             let _turn = turn;
             let own: Vec<_> = own.iter().filter_map(|p| real(p)).collect();
             folder.perform(request, &own)
         });
-        let done = match self.stop.until(&mut work).await {
+        let done = match stop.until(&mut work).await {
             Some(done) => done,
             // 已经开始写就写完，照实返回，这样写好的能撤销。
             None if changes => work.await,

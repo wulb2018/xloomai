@@ -49,7 +49,7 @@ pub use loader::LoaderKind;
 pub use plan::{Context, Plan, Provider};
 pub use project::Project;
 pub use runtime::manage::{Approval, Insertion, Removal, Replacement, Upgrade};
-pub use runtime::v5::{Allow, ImageInfo, Listening, Place, StoredDraft, ToolOutput};
+pub use runtime::v5::{Allow, ImageInfo, Listening, LocalDrain, Place, StoredDraft, ToolOutput};
 pub use runtime::{Catalog, Change, Event, Health, Runtime, State, StrandId};
 pub use tools::{CallError, ToolRef};
 pub use x_execution::{
