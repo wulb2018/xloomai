@@ -12,7 +12,7 @@ WIN = os.name == "nt"
 EXT = ".exe" if WIN else ""
 
 
-def build(d, unit):
+def build(d, unit, *, files=False):
     x = ROOT / "target/debug" / ("x" + EXT)
     shutil.copyfile(HERE / (unit + ".x"), d / (unit + ".x"))
     subprocess.run([x, "build", unit + ".x", "--offline", "--out", "."], cwd=d, check=True, timeout=30)
@@ -36,6 +36,9 @@ x_agent = {{path = "../../runtime/agent"}}
 serde_json = "1"
 libc = "0.2"
 """, encoding="ascii")
+    if files:
+        with (d / "Cargo.toml").open("a", encoding="ascii") as manifest:
+            manifest.write('x_files = {path = "../../runtime/files"}\n')
     subprocess.run(["cargo", "build", "--offline", "-j2", "--target-dir", ROOT / "target"],
                    cwd=d, check=True, timeout=900)
     return ROOT / "target/debug" / (name + EXT)
