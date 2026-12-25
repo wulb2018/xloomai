@@ -187,7 +187,7 @@ impl Observation {
         let mut programs = GrantCounts::default();
         for (kind, gate) in self.0 {
             gate.count(match kind {
-                Kind::Folder => &mut folders,
+                Kind::Folder | Kind::Files | Kind::Directory => &mut folders,
                 Kind::Program => &mut programs,
                 Kind::Environment => &mut environments,
                 Kind::Console => &mut consoles,

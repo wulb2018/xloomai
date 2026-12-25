@@ -1,0 +1,181 @@
+xir 0.2
+unit "std.os" library
+
+type "std.io.SeekFrom" choice size 16 align 8 {
+    start(position: "I64" @8)
+    current(offset: "I64" @8)
+    end(offset: "I64" @8)
+}
+
+type "std.os.Access" choice size 4 align 4 {
+    read
+    update
+    append
+}
+
+type "std.os.Creation" choice size 4 align 4 {
+    existing
+    exclusive
+    open_or_create
+    truncate
+}
+
+type "std.os.FileId" distinct "I64"
+
+type "std.os.FileIdentity" record size 32 align 8 {
+    volume: "Bytes" @0
+    object: "Bytes" @16
+}
+
+type "std.os.FileLock" choice size 4 align 4 {
+    shared
+    exclusive
+}
+
+type "std.os.FileTarget" choice size 16 align 8 {
+    single
+    child(path: "std.os.Relative" @8)
+    temporary(parent: "std.os.Relative" @8)
+}
+
+type "std.os.Metadata" record size 128 align 8 {
+    kind: "std.os.NodeKind" @0
+    identity: "Option[std.os.FileIdentity]" @8
+    length: "Option[I64]" @48
+    modified: "Option[std.time.Instant]" @64
+    created: "Option[std.time.Instant]" @80
+    mode: "Option[U32]" @96
+    links: "Option[I64]" @104
+    sparse: "Option[Bool]" @120
+}
+
+type "std.os.NodeKind" choice size 4 align 4 {
+    regular
+    directory
+    symbolic
+    reparse
+    other
+}
+
+type "std.os.OpenOptions" record size 32 align 8 {
+    target: "std.os.FileTarget" @0
+    access: "std.os.Access" @16
+    creation: "std.os.Creation" @20
+    sparse: "Bool" @24
+}
+
+type "std.os.OsString" choice size 24 align 8 {
+    linux(data: "Bytes" @8)
+    windows(units: "List[U16]" @8)
+}
+
+type "std.os.Publication" record size 20 align 4 {
+    visible: "Option[Bool]" @0
+    file_synced: "Bool" @8
+    directory_synced: "Bool" @9
+    backup_created: "Option[Bool]" @12
+}
+
+type "std.os.PublishFailure" record size 152 align 8 {
+    cause: "std.system.SystemErr" @0
+    evidence: "std.os.Publication" @128
+}
+
+type "std.os.Relative" record size 8 align 8 {
+    names: "List[std.os.OsString]" @0
+}
+
+type "std.os.Replacement" record size 32 align 8 {
+    destination: "std.os.Relative" @0
+    backup: "Option[std.os.Relative]" @8
+    durable: "Bool" @24
+}
+
+type "std.os.Sync" choice size 4 align 4 {
+    data_only
+    full
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.ReadChunk" record size 24 align 8 {
+    data: "Bytes" @0
+    eof: "Bool" @16
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.time.Instant" record size 8 align 8 {
+    unix_ns: "I64" @0
+}
+
+iface "std.os.Files" @1 {
+    fn open(options: "std.os.OpenOptions") -> "Result[std.os.FileId, std.system.SystemErr]" uses fire
+    fn metadata(id: "std.os.FileId") -> "Result[std.os.Metadata, std.system.SystemErr]"
+    fn read(id: "std.os.FileId", len: "I64") -> "Result[std.system.ReadChunk, std.system.SystemErr]"
+    fn read_at(id: "std.os.FileId", start: "I64", len: "I64") -> "Result[std.system.ReadChunk, std.system.SystemErr]"
+    fn seek(id: "std.os.FileId", origin: "std.io.SeekFrom") -> "Result[I64, std.system.SystemErr]"
+    fn write(id: "std.os.FileId", data: "Bytes") -> "Result[I64, std.system.SystemErr]" uses fire
+    fn write_at(id: "std.os.FileId", start: "I64", data: "Bytes") -> "Result[I64, std.system.SystemErr]" uses fire
+    fn resize(id: "std.os.FileId", length: "I64") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn sync(id: "std.os.FileId", level: "std.os.Sync") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn try_lock(id: "std.os.FileId", mode: "std.os.FileLock") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn unlock(id: "std.os.FileId") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn publish(id: "std.os.FileId", request: "std.os.Replacement") -> "Result[std.os.Publication, std.os.PublishFailure]" uses fire
+    fn close(id: "std.os.FileId") -> "Unit"
+}

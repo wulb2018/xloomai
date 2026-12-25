@@ -130,6 +130,9 @@ struct Opening {
 pub struct Dir(OwnedHandle);
 
 impl Dir {
+    pub(crate) fn pinned(f: File) -> Self {
+        Self(f.into())
+    }
     pub fn root(path: &Path) -> Res<Self> {
         let gone = |why: String| Legacy::Failed(format!("放行的文件夹 {} {why}", shown(path)));
         let dir = OpenOptions::new()
