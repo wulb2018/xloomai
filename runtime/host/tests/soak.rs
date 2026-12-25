@@ -30,8 +30,8 @@ const TALK: &str = "双方随时说话";
 /// 比前后两半会误报，所以分成小段，看是不是每一段都在涨。
 const RENEW: [&str; 2] = ["宿主换版本", "自己换版本"];
 const PARTS: usize = 16;
-/// 按多数小段涨的样子算，后一半最多多出这么多字节。
-const FEW: u64 = 128 << 10;
+/// 对照 107 里每次约 40 字节的增长，按次数判断，不依赖机器速度和跑多久。
+const BYTES_PER_SWAP: f64 = 16.0;
 const JUMP: u64 = 4 << 20;
 const GAP: Duration = Duration::from_millis(200);
 /// 后一半比前一半最多多出这么多。内存是字节。
@@ -547,11 +547,15 @@ impl Lab {
         };
         let run = if strict { run * 4 } else { run };
         let (mut samples, mut count, mut next) = (Vec::new(), 0, warm);
+        let mut swaps = Vec::new();
         while start.elapsed() < warm + run {
             let n = round(&mut h);
             if start.elapsed() >= next {
                 next = start.elapsed() + GAP;
                 samples.push(usage(&h.child));
+                if strict {
+                    swaps.push(count);
+                }
             }
             if !samples.is_empty() {
                 count += n;
@@ -567,7 +571,7 @@ impl Lab {
             count,
             first: middle(a),
             second: middle(b),
-            steady: strict.then(|| steady(&samples)),
+            steady: strict.then(|| steady(&samples, &swaps)),
         }
     }
 }
@@ -577,7 +581,7 @@ struct Report {
     first: Usage,
     second: Usage,
     /// 见 [`steady`]，只有 [`RENEW`] 看它。
-    steady: Option<u64>,
+    steady: Option<f64>,
 }
 
 impl Report {
@@ -585,21 +589,30 @@ impl Report {
         let over = |f: fn(&Usage) -> u64| f(&self.second) > f(&self.first) + f(&SPARE);
         let memory = match self.steady {
             // 隔一阵才涨一大截的，小段里看不出来。
-            Some(more) => more > FEW || self.second.memory > self.first.memory + JUMP,
+            Some(rate) => rate > BYTES_PER_SWAP || self.second.memory > self.first.memory + JUMP,
             None => over(|u| u.memory),
         };
         memory || over(|u| u.handles) || over(|u| u.threads)
     }
 }
 
-/// 多数小段都在涨时，照这样涨半程会多出多少内存。
-fn steady(samples: &[Usage]) -> u64 {
+/// 相邻两段的内存中位数之差除以两段中点之间实际换的次数，再取中位数。
+fn steady(samples: &[Usage], swaps: &[u64]) -> f64 {
     let size = (samples.len() / PARTS).max(1);
-    let parts: Vec<_> = samples.chunks(size).map(|c| middle(c).memory).collect();
-    let steps = parts.windows(2).map(|w| w[1].saturating_sub(w[0]));
-    let mut steps: Vec<_> = steps.collect();
-    steps.sort_unstable();
-    steps[steps.len() / 2] * (PARTS as u64 / 2)
+    let parts: Vec<_> = samples
+        .chunks_exact(size)
+        .zip(swaps.chunks_exact(size))
+        .map(|(s, n)| (middle(s).memory, n[size / 2]))
+        .collect();
+    let mut rates: Vec<_> = parts
+        .windows(2)
+        .map(|w| {
+            let [(a, start), (b, end)] = [w[0], w[1]];
+            b.saturating_sub(a) as f64 / (end - start) as f64
+        })
+        .collect();
+    rates.sort_unstable_by(f64::total_cmp);
+    rates[rates.len() / 2]
 }
 
 /// 每一项各自的中位数。
@@ -691,7 +704,7 @@ fn long_run() {
                         b.threads
                     );
                     let line = match r.steady {
-                        Some(n) => format!("{line}；内存稳定地多出 {} KB", n >> 10),
+                        Some(rate) => format!("{line}；每次换版本稳定增长 {rate:.2} 字节"),
                         None => line,
                     };
                     println!("{} {line}", if r.grows() { "涨" } else { "好" });
