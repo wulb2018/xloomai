@@ -385,40 +385,124 @@ strand Client @1 {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// --- HK6 (Linux): 文件权限 600/700、拒绝过宽权限并给出 chmod 提示、符号链接与坏行 ---
+// --- HK6 (Linux): 102-3 新路径（~/.xloom/groups/<组>/keys 与隔离 HOME 默认组 ~/.xloom/keys）、
+//     忽略 XDG_CONFIG_HOME、权限 600/700、chmod 提示、符号链接拒绝、不改动旧文件与 IDE 设置 ---
 
 #[cfg(target_os = "linux")]
 #[test]
 fn i2_hk6_linux_file_permissions_and_symlink_rejection() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
+    // 1. 临时组：落在 $HOME/.xloom/groups/<group>/keys，目录 700、文件 600
     let group = unique_group("hk6");
     let _cleanup = GroupCleanup(group.clone());
     let ks = Keys::open(&group).unwrap();
     ks.set("k1", "example.com", &Secret::new("linux-secret-1234".into()))
         .unwrap();
 
-    let home = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap()).join(".config"));
-    let dir = home.join(&group);
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let dir = home.join(".xloom").join("groups").join(&group);
     let file = dir.join("keys");
-    assert!(file.exists(), "Linux 应创建 {:?}", file);
+    assert!(file.exists(), "Linux 临时组应创建 {:?}", file);
 
     let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
     assert_eq!(dir_mode, 0o700, "新建目录权限应为 700，实际 {:o}", dir_mode);
     let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "新建 key 文件权限应为 600，实际 {:o}", mode);
 
-    // 放宽权限到 644 -> 读写都拒绝且报错包含 chmod
+    // 放宽权限到 644 -> 读写都拒绝且报错包含 chmod，原文件不变
+    let orig_bytes = fs::read(&file).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     let err = ks.get("k1").unwrap_err();
     assert!(err.contains("chmod"), "权限过宽报错应含 chmod 提示: {err}");
     assert!(ks.set("k2", "example.com", &Secret::new("another-secret-123".into())).is_err());
+    assert_eq!(fs::read(&file).unwrap(), orig_bytes, "拒绝时原文件不得被改动");
 
     // 恢复权限 600 -> 正常
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(ks.get("k1").unwrap().unwrap().0.expose(), "linux-secret-1234");
+
+    // 符号链接拒绝：keys 换成符号链接后读写均拒绝，指向目标不被改动
+    let sym_target = temp_dir("hk6_sym_target").join("real_target");
+    fs::write(&sym_target, b"untouched-target\n").unwrap();
+    fs::set_permissions(&sym_target, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(&file).unwrap();
+    symlink(&sym_target, &file).unwrap();
+    assert!(ks.get("k1").is_err(), "keys 为符号链接时读应拒绝");
+    assert!(
+        ks.set("k2", "example.com", &Secret::new("another-secret-123".into()))
+            .is_err(),
+        "keys 为符号链接时写应拒绝"
+    );
+    assert_eq!(
+        fs::read(&sym_target).unwrap(),
+        b"untouched-target\n",
+        "符号链接目标文件不得被改动"
+    );
+    let _ = fs::remove_file(&file);
+    let _ = fs::remove_dir_all(sym_target.parent().unwrap());
+
     drop(_cleanup);
     let _ = fs::remove_dir_all(&dir);
+
+    // 2. 在隔离的临时 HOME 中验证默认组（$HOME/.xloom/keys）、XDG_CONFIG_HOME 不改路径、
+    //    以及旧文件（$HOME/.config/xloom/keys）与 IDE 设置（$HOME/.xloom/settings.json）不受影响
+    let iso = temp_dir("hk6_iso_home");
+    let fake_home = iso.join("home");
+    let fake_xdg = iso.join("xdg");
+    fs::create_dir_all(fake_home.join(".xloom")).unwrap();
+    fs::set_permissions(fake_home.join(".xloom"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(fake_home.join(".config").join("xloom")).unwrap();
+    fs::create_dir_all(&fake_xdg).unwrap();
+
+    let ide_settings = fake_home.join(".xloom").join("settings.json");
+    let old_keys = fake_home.join(".config").join("xloom").join("keys");
+    fs::write(&ide_settings, b"{\"model\":\"keep-me\"}\n").unwrap();
+    fs::write(&old_keys, b"# old-keys-untouched\n").unwrap();
+
+    let xhost = bin_path("xhost");
+    let mut child = Command::new(&xhost)
+        .args(["key", "set", "def_k", "--to", "api.example.com"])
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &fake_xdg)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"default-group-secret-9999\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "隔离 HOME 下默认组 xhost key set 失败:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let def_file = fake_home.join(".xloom").join("keys");
+    assert!(def_file.exists(), "默认组应落在 $HOME/.xloom/keys: {:?}", def_file);
+    assert!(
+        !fake_xdg.join("xloom").join("keys").exists(),
+        "设了 XDG_CONFIG_HOME 也不应改路径"
+    );
+    let def_mode = fs::metadata(&def_file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(def_mode, 0o600, "默认组 keys 权限应为 600，实际 {:o}", def_mode);
+    assert_eq!(
+        fs::read(&ide_settings).unwrap(),
+        b"{\"model\":\"keep-me\"}\n",
+        "IDE settings.json 不应受影响"
+    );
+    assert_eq!(
+        fs::read(&old_keys).unwrap(),
+        b"# old-keys-untouched\n",
+        "旧位置 .config/xloom/keys 不应受影响"
+    );
+
+    let _ = fs::remove_dir_all(&iso);
 }
