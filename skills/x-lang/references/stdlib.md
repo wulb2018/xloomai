@@ -396,3 +396,18 @@ fn header(data: Bytes) -> Result[Bytes, io.IoErr] {
     return input.read_exact(8)
 }
 ```
+
+分块收发用 `buffer(capacity: I64) -> Result[Buffer, BufferErr]`，容量必须为正，按字节计。`size` 只计未读数据。`write(data)` 返回写入量，`write_all(data)` 空间不足不会写入。`finish()` 表示没有后续输入，仍可读剩余内容。`read(n)` 返回 `Result[Option[Bytes], BufferErr]`。`read_exact(n)` 直接返回 `Result[Bytes, BufferErr]`。`read_until(delimiter)` 包含末尾的分隔字节，`read_line()` 按 UTF-8 解码并去掉 LF 或 CRLF。不要把每个分块单独解码。
+
+`would_block` 表示暂时不能完成，先等新输入或读走已有数据，不能在原地空转。`too_large` 表示请求超过容量，或分隔符还没到缓冲就满了。确认输入结束后调用 `finish` 取得无换行尾段。读取失败不消耗数据。`invalid_utf8` 后可用 `read_until(10)` 取回原始行。普通读取的 `none` 表示输入结束且已读空，空行是 `some("")`。不要手工改动字段或把整个缓冲区发送给外部。
+
+```x
+use std.io
+
+fn read_tag(data: Bytes) -> Result[Option[Bytes], io.BufferErr] {
+    var input = io.buffer(1024)?
+    input.write_all(data)?
+    input.finish()
+    return input.read_until(0)
+}
+```

@@ -2,7 +2,7 @@
 
 版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`；2026-12-23 增加第 11 节 `std.fs`、`std.process`，排期 T5；同日增加第 12–16 节 `std.date`、`std.random`、`std.encode`、`std.hash`、`std.csv`，补充 `std.math`、`std.text`，排期 T6）。
 
-2026-12-25 增加第 17 节 `std.io` 的内存读取，排期 OS1。
+2026-12-25 增加第 17 节 `std.io` 的内存游标和有界缓冲，排期 OS1。
 
 本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–17 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
@@ -25,7 +25,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）、`std.date`（第 12 节）、`std.random`（第 13 节）、`std.encode`（第 14 节）、`std.hash`（第 15 节）、`std.csv`（第 16 节）。
 
-第 17 节的 `std.io` 提供内存游标。文件、网络和进程仍由各自的依赖提供。
+第 17 节的 `std.io` 提供内存游标和有界缓冲。文件、网络和进程仍由各自的依赖提供。
 
 ## 2　编译
 
@@ -428,6 +428,8 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 
 [源码](../std/x/io.x) · [从十六进制中取一段](examples/byte_reader.x)
 
+### 17.1　内存游标
+
 `cursor(data: Bytes) -> Cursor` 为已有字节建立只读游标。`Cursor.data` 是原字节，`Cursor.position` 是下一次读取的字节位置，从 0 开始，类型为 `I64`。游标按值复制，复制后的位置互不影响。方法会改变接收者，需使用 `var`。所有失败都保留调用前的位置。
 
 | 方法 | 行为 |
@@ -437,3 +439,23 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 | `seek(origin: SeekFrom) -> Result[I64, IoErr]` | 返回新位置。`start(position: I64)` 从开头计，`current(offset: I64)` 从当前位置计，`end(offset: I64)` 从数据长度计。偏移以字节为单位 |
 
 两个读取方法先检查长度，负数返回 `invalid_length`。当前位置为负数时读取或相对当前位置定位返回 `invalid_position`。合法位置为 0 到 `I64` 最大值，包括末尾以外的位置。定位的数学结果超出范围时返回 `invalid_position`，计算不得回绕。合法位置上读 0 个字节总是成功。游标不打开系统资源，不引入等待点，也不改变文件或网络权限。
+
+### 17.2　有界字节缓冲
+
+[分块读取文本行和二进制报文](examples/byte_stream.x)
+
+`buffer(capacity: I64) -> Result[Buffer, BufferErr]` 建立一个先进先出的内存缓冲。容量为正，否则返回 `invalid_capacity`。容量按字节计，限制缓冲中尚未读走的数据。创建时不按容量分配。读写都是同步的纯内存操作，不打开资源、不产生等待点、不向其它线共享可写内存。调用方负责在可继续时重试。
+
+以 `var` 保存缓冲。`capacity` 为总容量，`size` 为未读字节数，`finished` 表示输入是否结束。用方法维护记录，勿自行修改字段。`storage`、`head`、`delimiter` 和 `scanned` 只用于存储和增量查找，可能含已读数据，不要把整份记录当作可发送的数据或日志。复制缓冲得到独立的值。能检测到的非法布局返回 `invalid_state`，不得依靠这个检查认证外部数据。
+
+| 方法 | 结果 | 约定 |
+| --- | --- | --- |
+| `write(data: Bytes)` | `Result[I64, BufferErr]` | 写入可容纳的前缀，返回实际数量。空输入写 0。满时写非空输入返回 `would_block`，调用方保留未写部分 |
+| `write_all(data: Bytes)` | `Result[Unit, BufferErr]` | 超过总容量返回 `too_large`。只是当前空间不足则返回 `would_block`。失败不写入任何字节 |
+| `finish()` | `Unit` | 关闭写入端，可重复。此后两种写法即使输入为空也返回 `closed`，原有字节仍可读 |
+| `read(len: I64)` | `Result[Option[Bytes], BufferErr]` | 最多取 len 字节。读取 0 字节总是 `some` 空字节。正长度读取暂时无数据时返回 `would_block`，输入结束且读空才返回 `none` |
+| `read_exact(len: I64)` | `Result[Bytes, BufferErr]` | 先拒绝超过容量的长度（`too_large`）。不足时输入未结束报 `would_block`，已结束报 `unexpected_eof(needed, available)`。读 0 字节成功 |
+| `read_until(delimiter: U8)` | `Result[Option[Bytes], BufferErr]` | 取到首个分隔字节为止，包含该字节。结束时交付无分隔符的非空尾段，再读返回 `none` |
+| `read_line()` | `Result[Option[String], BufferErr]` | 按 LF 取一行，去掉末尾的 LF 或 CRLF。单独的 CR 保留。整行到齐或输入结束才校验 UTF-8。空行是 `some("")`，结束且读空才是 `none` |
+
+`read` 和 `read_exact` 的负长度报 `invalid_length`。按分隔符或按行读取时，分隔字节也占容量。未找到分隔符且输入未结束，有空间报 `would_block`，已满报 `too_large`。这时可以改用普通读取，或在确认没有后续输入时调用 `finish` 再取最后一段。所有读取失败都不消费数据，包括 `invalid_utf8`。允许随后通过 `read_until(10)` 取得该行原始字节。已经读出的字节不受后续缓冲复用影响。
