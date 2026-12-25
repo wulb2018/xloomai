@@ -1,7 +1,7 @@
 //! 宿主内部的分代资源表。提供方负责授权、停止协议和实际排空。
 use super::{Inner, StrandId};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 /// 一个共享配额的资源族。类型在对象的整个生命期保持不变。
@@ -15,7 +15,8 @@ pub(super) trait Managed: Send + Sync + 'static {
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 struct Key(i64);
 
-static LAST_SLOT: AtomicU32 = AtomicU32::new(0);
+// 仅在某张表没有空闲槽时取一次，常规复用不碰全局计数器。
+static LAST_SLOT: Mutex<u32> = Mutex::new(0);
 
 struct Entry<T: Managed> {
     // 弱引用保留分配身份，不延长运行时的生命期。换线后不能沿用旧 StrandId。
@@ -66,10 +67,9 @@ impl<T: Managed> Table<T> {
         let key = match state.free.pop() {
             Some(next) => next,
             None => {
-                let last = LAST_SLOT
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                    .ok()?;
-                Key(i64::from(last) + 1)
+                let mut last = LAST_SLOT.lock().unwrap();
+                *last = last.checked_add(1)?;
+                Key(i64::from(*last))
             }
         };
         state.entries.insert(
