@@ -8,14 +8,25 @@ use crate::typed::{key, Callee, Key, Ref, Typed};
 use x_syntax::ast::*;
 use x_syntax::Diag;
 
-pub(super) fn check(block: &Block, typed: &Typed, net: Option<ModId>, diags: &mut Vec<Diag>) {
-    Check { typed, net, diags, bindings: Vec::new(), flow: Flow::default(), loops: Vec::new(), fence: 0, resource_it: false }.block(block);
+pub(super) fn check(block: &Block, typed: &Typed, modules: &HashMap<String, ModId>, diags: &mut Vec<Diag>) {
+    Check { typed, modules, diags, bindings: Vec::new(), flow: Flow::default(), loops: Vec::new(), fence: 0, resource_it: false }.block(block);
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Live,
     Socket,
+    Reader,
+}
+
+impl Kind {
+    fn borrows(self, method: &str) -> bool {
+        match self {
+            Self::Live => method == "next",
+            Self::Socket => matches!(method, "next" | "send"),
+            Self::Reader => matches!(method, "read" | "read_at" | "position" | "set_position"),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +65,7 @@ struct Loop {
 
 struct Check<'a, 't> {
     typed: &'t Typed,
-    net: Option<ModId>,
+    modules: &'t HashMap<String, ModId>,
     diags: &'t mut Vec<Diag>,
     bindings: Vec<Resource<'a>>,
     flow: Flow,
@@ -70,12 +81,10 @@ impl<'a> Check<'a, '_> {
         let Callee::Iface { iface, .. } = self.typed.calls.get(&key(e))? else {
             return None;
         };
-        if Some(iface.m) != self.net {
-            return None;
-        }
         let kind = match iface.name.as_str() {
-            "Live" => Kind::Live,
-            "Socket" => Kind::Socket,
+            "Live" if self.modules.get("net") == Some(&iface.m) => Kind::Live,
+            "Socket" if self.modules.get("net") == Some(&iface.m) => Kind::Socket,
+            "Readers" if self.modules.get("system") == Some(&iface.m) => Kind::Reader,
             _ => return None,
         };
         let ExprKind::Call { callee, .. } = &e.kind else {
@@ -100,14 +109,14 @@ impl<'a> Check<'a, '_> {
             _ => None,
         };
         if let Some((provider, kind, op)) = call.and_then(|e| self.operation(e)) {
-            if matches!((kind, op), (Kind::Live, "open" | "open_send") | (Kind::Socket, "connect")) {
+            if matches!((kind, op), (Kind::Live, "open" | "open_send") | (Kind::Socket, "connect") | (Kind::Reader, "open")) {
                 self.bindings.push(Resource { binding, provider, kind });
                 return;
             }
         }
         self.diags.push(
-            diag("X0713", value.pos, "resource 要直接取得标准网络依赖打开的连接")
-                .hint("用 `resource s = live.open(req)?` 或带 else 的写法。open_send 和 connect 要用 fire、? 和 compensate。普通值用 const"),
+            diag("X0713", value.pos, "resource 要直接取得标准依赖打开的连接或文件读取器")
+                .hint("用 `resource s = live.open(req)?`、`resource f = files.open(path)?` 或带 else 的写法。open_send 和 connect 要用 fire、? 和 compensate。普通值用 const"),
         );
     }
 
@@ -123,7 +132,7 @@ impl<'a> Check<'a, '_> {
         let n = &r.binding.name;
         let id = key(r.binding);
         if i < self.fence {
-            self.diags.push(diag("X0714", pos, format!("这里不能捕获外层的资源 `{n}`")).hint("在原调用中使用连接。需要跨作用域的数据，请先取出普通值"));
+            self.diags.push(diag("X0714", pos, format!("这里不能捕获外层的资源 `{n}`")).hint("在原调用中使用资源。需要跨作用域的数据，请先取出普通值"));
         } else if let Some(at) = self.flow.closed.get(&id) {
             self.diags.push(
                 diag("X0715", pos, format!("资源 `{n}` 在到达这里的路径上可能已关闭"))
@@ -289,11 +298,11 @@ impl<'a> Check<'a, '_> {
         }
     }
 
-    // HTTP 用 reply.id，WebSocket 直接用 socket。编号只能作为 id 参数原样借出。
+    // HTTP 用 reply.id，Socket 和 Readers 直接用绑定。编号只能作为 id 参数原样借出。
     fn argument(&self, value: &Expr) -> Option<usize> {
         match &strip_paren(value).kind {
             ExprKind::Field { base, name } if name.name == "id" => self.lookup(base).filter(|&i| self.bindings[i].kind == Kind::Live),
-            _ => self.lookup(value).filter(|&i| self.bindings[i].kind == Kind::Socket),
+            _ => self.lookup(value).filter(|&i| matches!(self.bindings[i].kind, Kind::Socket | Kind::Reader)),
         }
     }
 
@@ -310,7 +319,7 @@ impl<'a> Check<'a, '_> {
                     continue;
                 }
                 match verb {
-                    "next" | "send" => self.access(i, pos, false),
+                    _ if kind.borrows(verb) => self.access(i, pos, false),
                     "close" if statement => self.access(i, pos, true),
                     "close" => self.diags.push(diag("X0714", pos, "关闭资源要单独写成一条语句")),
                     _ => self.expr(&a.value),

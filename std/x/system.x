@@ -94,6 +94,31 @@ pub interface Folder @1 {
     fn remove(path: String) -> Result[Unit, SystemErr] uses fire
 }
 
+/// 读取器编号。提供方还要核对调用者、放行代和对象身份。
+pub distinct ReaderId = I64
+
+/// 一次读取的内容。eof 只表示本次实际观察到文件末尾。
+pub record ReadChunk {
+    data: Bytes
+    eof: Bool
+}
+
+/// 在放行目录中打开普通文件，持续读取同一次打开的对象。
+pub interface Readers @1 {
+    /// 每次打开都有独立的逻辑位置，从零开始。
+    fn open(path: String) -> Result[ReaderId, SystemErr]
+    /// 交付成功后按实际交付量推进。
+    fn read(id: ReaderId, len: I64) -> Result[ReadChunk, SystemErr]
+    /// 按绝对位置读取，不影响顺序读取。
+    fn read_at(id: ReaderId, start: I64, len: I64) -> Result[ReadChunk, SystemErr]
+    /// 下一次顺序读取的字节位置。
+    fn position(id: ReaderId) -> Result[I64, SystemErr]
+    /// 设置顺序位置，可超过末尾。
+    fn set_position(id: ReaderId, start: I64) -> Result[Unit, SystemErr]
+    /// 放弃本次打开的读取器。
+    fn close(id: ReaderId)
+}
+
 /// 直接观察到的进程终态。没有取得状态时不从其它数字推算。
 pub choice ExitStatus {
     exited(code: I64)
