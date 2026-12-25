@@ -7,7 +7,43 @@ record Member {
     size: I64
 }
 
+record Appearance {
+    title: String
+    width: I64
+    height: I64
+    resizable: Bool
+}
+
+fn appearance(pages: Map[String, String], name: String) -> Result[Appearance, String] {
+    const raw = pages.get("app.json") else {
+        return ok(Appearance { title: name, width: 434, height: 490, resizable: true })
+    }
+    const v = as_json(raw)
+    const title = field(v: v, key: "title").trim()
+    const width = number(v: v, key: "width")
+    const height = number(v: v, key: "height")
+    if title.is_empty() or title.len() > 20 or title.starts_with(
+        ".",
+    ) or title.ends_with(".") or title.chars().any(
+        |c| c < ' ' or "\\/:*?\"<>|".contains("\{c}"),
+    ) {
+        return err("ui/app.json 的 title 要能用作文件名，长度 1 到 20。")
+    }
+    if width < 240 or width > 1600 or height < 200 or height > 1100 {
+        return err("ui/app.json 的 width 应为 240 到 1600，height 应为 200 到 1100。")
+    }
+    return ok(
+        Appearance {
+            title: title,
+            width: width,
+            height: height,
+            resizable: json.get[Bool](value: v, path: "$.resizable").unwrap_or(true),
+        },
+    )
+}
+
 record Surface {
+    look: Appearance
     name: String
     permissions: json.Value
     pages: Map[String, String]
@@ -108,7 +144,7 @@ fn exercise(surface: Surface, call: Action) -> Panel {
     }
     const dark = json.get[Bool](value: call.args, path: "$.dark").unwrap_or(false)
     return screen_reply(
-        "{\"pages\":\{json.encode(pages)},\"check\":\{json.encode(call.name)},\"dark\":\{dark}}",
+        "{\"look\":\{json.encode(surface.look)},\"pages\":\{json.encode(pages)},\"check\":\{json.encode(call.name)},\"dark\":\{dark}}",
     )
 }
 

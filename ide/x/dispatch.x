@@ -68,7 +68,7 @@ fn tool_catalog(anthropic: Bool) -> String {
         \\list_folder|列出用户指定的文件夹，完整路径|path
         \\search_folder|在指定的普通文件夹内搜索文本或文件名|path text
         \\read_computer_file|读取普通文本、小型 PNG、JPEG 或 PDF，页码如 3-5，picture 为 true 时读 PDF 页面图|path pages? picture:boolean?
-        \\change_file|更改文档 write folder move bin，旧文件移入同目录 X-Recovery|action path content? to?
+        \\change_file|更改文档 write folder move bin，覆盖前备份到 X-Recovery，bin 送入系统回收站|action path content? to?
         \\command|运行获准的 Windows 命令。wait_seconds 为零时在后台运行。禁止运行其他语言的脚本|command why folder? wait_seconds:integer?
         \\command_output|查看后台进程的新输出或停止进程|id:integer wait_seconds:integer? stop:boolean?
         \\run_program|运行用户选定的程序，program 和 folder 必须完整路径|program args:array folder why

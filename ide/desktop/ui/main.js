@@ -13,8 +13,9 @@ function listAttachments(){
   $('attachments').hidden=!files.length||mode!=='studio';
   $('attachments').replaceChildren(...files.map(path=>{
     const node=document.createElement('button');
-    node.title=path;
-    node.textContent=path.split(/[\\/]/).pop()+'  ×';
+    const screenshot=path.startsWith('data:image/png;base64,');
+    node.title=screenshot?'发送时会把截图交给当前模型，点击移除':path;
+    node.textContent=(screenshot?'粘贴的截图 · 将发给模型':path.split(/[\\/]/).pop())+'  ×';
     node.onclick=()=>{files=files.filter(p=>p!==path); listAttachments();};
     return node;
   }));
@@ -28,10 +29,60 @@ $('chooseFile').onclick=()=>{collapse();$('picker').click();};
 $('picker').onchange=()=>{attach($('picker').files);$('picker').value='';};
 window.addEventListener('dragover',e=>e.preventDefault());
 window.addEventListener('drop',e=>{e.preventDefault();attach(e.dataTransfer.files);});
-input.addEventListener('paste',e=>{if(e.clipboardData.files.length){e.preventDefault();attach(e.clipboardData.files);}});
+input.addEventListener('paste',async e=>{
+  const list=e.clipboardData.files;
+  if(!list.length)return;
+  e.preventDefault();
+  const item=list[0];
+  if(!item.type.startsWith('image/')){attach(list);return;}
+  if(state!=='idle'||mode!=='studio')return;
+  try{
+    const image=await createImageBitmap(item);
+    const canvas=document.createElement('canvas');
+    let factor=Math.min(1,1600/Math.max(image.width,image.height));
+    let url;
+    do{
+      canvas.width=Math.max(1,Math.floor(image.width*factor));
+      canvas.height=Math.max(1,Math.floor(image.height*factor));
+      canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+      url=canvas.toDataURL('image/png');
+      factor*=0.75;
+    }while(url.length>720000);
+    image.close();
+    if(state==='idle' && mode==='studio'){
+      files=[...files.filter(f=>!f.startsWith('data:image/')).slice(0,15),url];
+      listAttachments();
+    }
+  }catch{show('无法粘贴图片，请另存后选择文件。',true);}
+});
+let pageWidth=434, pageHeight=490, dragSize;
 function fit() {
-  send('height', {height: Math.ceil($('window').getBoundingClientRect().height)});
+  const check=$('window').hasAttribute('data-inspect');
+  const width=$('surface').hidden ? 460 : pageWidth + (check ? 2 : 26);
+  send('height', {width,height:Math.ceil($('window').getBoundingClientRect().height)});
 }
+function resizePage(width,height){
+  pageWidth=Math.min(1600,Math.max(240,Math.round(width)||434));
+  pageHeight=Math.min(1100,Math.max(200,Math.round(height)||490));
+  $('page').style.maxWidth=pageWidth+'px';
+  $('page').style.height='min('+pageHeight+'px, calc(var(--work-height) - 160px))';
+  layout();
+}
+const grip=$('pageGrip');
+grip.onpointerdown=e=>{
+  if(e.button!==0)return;
+  grip.setPointerCapture(e.pointerId);
+  dragSize={x:e.screenX,y:e.screenY,w:pageWidth,h:pageHeight};
+};
+grip.onpointermove=e=>{
+  if(dragSize && e.buttons===1)resizePage(dragSize.w+e.screenX-dragSize.x,dragSize.h+e.screenY-dragSize.y);
+};
+grip.onlostpointercapture=()=>{dragSize=null;};
+grip.onkeydown=e=>{
+  if(!e.key.startsWith('Arrow'))return;
+  e.preventDefault();
+  resizePage(pageWidth+({ArrowLeft:-20,ArrowRight:20}[e.key]||0),pageHeight+({ArrowUp:-20,ArrowDown:20}[e.key]||0));
+};
 // Reserve space for the open panel, then fit as many whole lines as the monitor allows.
 const autoSize = CSS.supports('field-sizing', 'content');
 function sizePrompt() {
@@ -171,6 +222,10 @@ function renderSurface(r){
     if(queued){const next=queued;queued='';submit(next);}
     return;
   }
+  if(r.page.look){
+    resizePage(r.page.look.width,r.page.look.height);
+    grip.hidden=!r.page.look.resizable;
+  }
   if(r.page.check){
     inspecting=r.page.check;
     readout='';
@@ -195,7 +250,7 @@ function renderSurface(r){
   restoreQueue();
   calls=[];
   mounted=true;
-  $('pageName').textContent=r.page.name;
+  $('pageName').textContent=r.page.look?.title||r.page.name;
   $('pageName').title=r.text;
   $('releaseInfo').textContent=r.text;
   $('page').src='https://page.x/';
@@ -239,8 +294,8 @@ function menu() {
   $('commands').hidden = mode === 'app';
   $('chooseFile').hidden=mode==='app';
   $('identity').textContent = mode === 'app' ? '应用' : 'X';
-  $('toggle').hidden = !hasApp && !config?.last;
-  $('toggle').textContent = mode === 'app' ? '修改应用 · F2' : hasApp ? '返回应用 · F2' : '打开上次的应用';
+  $('toggle').hidden = !mounted && !hasApp && !config?.last;
+  $('toggle').textContent = mode === 'app' ? '修改应用 · F2' : (mounted || hasApp) ? '返回应用 · F2' : '打开上次的应用';
   pane($('menu').hidden ? 'menu' : null);
 }
 let press;

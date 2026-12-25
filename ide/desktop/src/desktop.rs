@@ -119,7 +119,7 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
     Shell_NotifyIconW(action, &n) != 0
 }
 
-unsafe fn resize(h: HWND, height: i32) {
+unsafe fn resize(h: HWND, width: i32, height: i32) {
     let dpi = GetDpiForWindow(h).max(96) as i32;
     let px = |x| (x * dpi + 48) / 96;
     let mut r = RECT::default();
@@ -130,7 +130,7 @@ unsafe fn resize(h: HWND, height: i32) {
     };
     GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor);
     let area = monitor.rcWork;
-    let width = px(460).min(area.right - area.left);
+    let width = px(width.clamp(240, 1640)).min(area.right - area.left);
     let work_height = area.bottom - area.top;
     let height = px(height.clamp(74, work_height.max(74))).min(work_height);
     let x = if hidden() {
@@ -357,7 +357,11 @@ unsafe fn connect(
                 "capture" => {
                     capture().unwrap_or_else(|_| post(json!({"event":"captured","data":""})))
                 }
-                "height" => resize(h, v["height"].as_i64().unwrap_or(74) as i32),
+                "height" => resize(
+                    h,
+                    v["width"].as_i64().unwrap_or(460) as i32,
+                    v["height"].as_i64().unwrap_or(74) as i32,
+                ),
                 "drag" => {
                     PostMessageW(h, DRAG, 0, 0);
                 }
@@ -399,7 +403,7 @@ unsafe fn connect(
     })?;
     c.SetIsVisible(true)?;
     VIEW.set(Some(c.clone()));
-    resize(h, 74);
+    resize(h, 460, 74);
     c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
     web.Navigate(&HSTRING::from(HOME))
 }
@@ -479,7 +483,7 @@ pub fn run() {
         }
         WINDOW.store(h as usize, Ordering::Release);
         let (tx, join) = bridge::start();
-        resize(h, 74);
+        resize(h, 460, 74);
         ShowWindow(h, if hidden() { SW_SHOWNOACTIVATE } else { SW_SHOW });
         if let Err(err) = create(h, tx.clone()) {
             fatal(h, err);

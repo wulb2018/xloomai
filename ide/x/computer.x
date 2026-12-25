@@ -304,8 +304,13 @@ strand Documents @1 {
                 compensate none
             return json.encode(moved)
         }
-        if action == "bin" or action == "write" {
-            if action == "write" and not json.get[String](value: args, path: "$.content").is_ok() {
+        if action == "bin" {
+            const moved = fire directory.remove(leaf)
+                compensate none
+            return json.encode(moved)
+        }
+        if action == "write" {
+            if not json.get[String](value: args, path: "$.content").is_ok() {
                 return "缺少文件内容。"
             }
             if directory.about(leaf).is_ok() {
@@ -317,11 +322,9 @@ strand Documents @1 {
                 }
                 const old = fire directory.rename(path: leaf, to: "X-Recovery/\{now}/\{leaf}")
                     compensate none
-                if not old.is_ok() or action == "bin" {
+                if not old.is_ok() {
                     return "移至 X-Recovery/\{now}/\{leaf} 的结果 \{json.encode(old)}"
                 }
-            } else if action == "bin" {
-                return "文件不存在。"
             }
             const data = json.get[String](value: args, path: "$.content") else {
                 return "缺少文件内容。"
