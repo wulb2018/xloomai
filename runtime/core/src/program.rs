@@ -1,7 +1,9 @@
 //! 运行用户放行的一个程序（spec/fs.md 第 5 节）。都是阻塞的，和线的交界在 `runtime/v5/allowed`。
 mod detail;
+mod input;
 use crate::child::{StartError, Stop};
 pub(crate) use detail::*;
+use input::Writer;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -152,10 +154,10 @@ impl Program {
                 return report;
             }
         };
-        if let Some(mut pipe) = child.stdin.take() {
-            // 它可以不读完就结束。
-            thread::spawn(move || pipe.write_all(&call.input));
-        }
+        let input = child
+            .stdin
+            .take()
+            .map(|pipe| Writer::start(pipe, call.input));
         let out = Kept::from(child.stdout.take().unwrap());
         let err = Kept::from(child.stderr.take().unwrap());
         let limit = call.limit.min(LONGEST);
@@ -177,6 +179,7 @@ impl Program {
                     let cause = Cause::io(&e);
                     let mut d = interrupted(cause, StopReason::WaitFailed);
                     d.wait_error = Some(cause);
+                    d.stdin = input.map(Writer::snapshot);
                     d.stdout = out.snapshot();
                     d.stderr = err.snapshot();
                     return d.failed(Failure::Failed(format!("等不到 {}：{e}", self.place())));
@@ -199,6 +202,7 @@ impl Program {
                         }
                     }
                 }
+                d.stdin = input.map(Writer::snapshot);
                 d.stdout = out.snapshot();
                 d.stderr = err.snapshot();
                 return d.failed(Failure::Timeout);
@@ -208,7 +212,8 @@ impl Program {
             thread::sleep(pause.min(limit - past));
         };
         let ((out, a), (err, b)) = (out.finish(), err.finish());
-        let detail = Detail::finished(status, a, b);
+        let mut detail = Detail::finished(status, a, b);
+        detail.stdin = input.map(Writer::snapshot);
         Report {
             detail,
             result: Ok(Output {
@@ -268,12 +273,13 @@ impl Kept {
         let mine = data.clone();
         thread::spawn(move || {
             let mut block = vec![0; 1 << 16];
-            let mut read = Some(0_u64);
+            mine.lock().unwrap().1.received = Some(0);
             loop {
                 let n = match pipe.read(&mut block) {
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Ok(0) => {
-                        mine.lock().unwrap().1.read = read;
+                        let mut data = mine.lock().unwrap();
+                        data.1.read = data.1.received;
                         break;
                     }
                     Err(e) => {
@@ -287,7 +293,10 @@ impl Kept {
                 data.0.extend(&block[..room]);
                 data.1.kept = data.0.len();
                 data.1.cut |= room < n;
-                read = read.and_then(|total| total.checked_add(n as u64));
+                data.1.received = data
+                    .1
+                    .received
+                    .and_then(|total| total.checked_add(n as u64));
             }
             let _ = done.send(());
         });
