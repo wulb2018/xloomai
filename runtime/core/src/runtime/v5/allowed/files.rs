@@ -1,4 +1,4 @@
-//! `std.fs.Folder@1`：成员的参数和结果，换成 `x_files` 的请求和回答。
+//! 两种 Folder@1 共用参数、执行路径和成功值。失败按调用方的合同交付。
 use super::*;
 use x_files::{Answer, Entry, Error, Request};
 
@@ -6,6 +6,10 @@ enum Asked {
     Place,
     CanWrite,
     Files(Request),
+}
+
+fn negative(start: i64, len: i64) -> String {
+    format!("read 的 start、len 不能是负数，这里是 {start}、{len}")
 }
 
 /// 外层没有值是参数读不出来，里层的错误是线写错了。
@@ -21,9 +25,7 @@ fn request(member: usize, data: &[u8]) -> Option<Result<Asked, String>> {
             let path = input.string()?;
             let (start, len) = (input.i64()?, input.i64()?);
             let (Ok(start), Ok(len)) = (start.try_into(), len.try_into()) else {
-                return Some(Err(format!(
-                    "read 的 start、len 不能是负数，这里是 {start}、{len}"
-                )));
+                return Some(Err(negative(start, len)));
             };
             Request::Read { path, start, len }
         }
@@ -89,7 +91,7 @@ fn answer(answer: &Result<Answer, Error>) -> Vec<u8> {
 
 /// 只读出第一个参数。
 fn path(input: &Slot, mem: Vec<u8>) -> String {
-    let path = Kind::Folder.abi().1.encode(&input.first(), mem);
+    let path = Contract::Folder.abi().1.encode(&input.first(), mem);
     let path = path.ok().and_then(|p| Input::new(&p).string());
     path.unwrap_or_default()
 }
@@ -109,6 +111,7 @@ impl Call<'_> {
     pub(super) async fn files(
         &mut self,
         site: Arc<Site>,
+        contract: Contract,
         member: usize,
         input: &Slot,
         mem: Vec<u8>,
@@ -116,9 +119,30 @@ impl Call<'_> {
         let What::Folder(folder) = &site.what else {
             return Err("std.fs 的提供方不对".into());
         };
-        let Ok(data) = Kind::Folder.abi().1.encode(input, mem.clone()) else {
-            let path = path(input, mem);
-            return Ok(Reply::Done(answer(&Err(Error::TooLarge(path)))));
+        let codec = &contract.abi().1;
+        let initial = if contract == Contract::SystemFolder && member >= 2 {
+            let detail = system::arguments(member, input, &mem, codec.byte_limit())?;
+            if detail.failure.is_some() {
+                if member == 5 {
+                    let start = input.word(&mem, 1, 0).ok_or("缺少 read 起点")? as i64;
+                    let len = input.word(&mem, 2, 0).ok_or("缺少 read 长度")? as i64;
+                    if start < 0 || len < 0 {
+                        return Ok(Reply::Broken(negative(start, len)));
+                    }
+                }
+                return system::failure(detail);
+            }
+            Some(detail)
+        } else {
+            None
+        };
+        let data = match codec.encode(input, mem.clone()) {
+            Ok(data) => data,
+            Err(e) if contract == Contract::SystemFolder => return Err(e),
+            Err(_) => {
+                let path = path(input, mem);
+                return Ok(Reply::Done(answer(&Err(Error::TooLarge(path)))));
+            }
         };
         let asked = request(member, &data).ok_or("std.fs 的参数无效")?;
         drop(data);
@@ -138,7 +162,7 @@ impl Call<'_> {
         let mut work = net::io().spawn_blocking(move || {
             let _turn = turn;
             let own: Vec<_> = own.iter().filter_map(|p| real(p)).collect();
-            folder.perform(request, &own)
+            folder.perform_detailed(request, &own)
         });
         let done = match stop.until(&mut work).await {
             Some(done) => done,
@@ -146,7 +170,27 @@ impl Call<'_> {
             None if changes => work.await,
             None => return Ok(Reply::Cancelled),
         };
-        let done = done.unwrap_or_else(|e| Err(Error::Failed(format!("宿主出错：{e}"))));
-        Ok(Reply::Done(answer(&done)))
+        let report = match done {
+            Ok(report) => report,
+            Err(e) => {
+                if let Some(detail) = initial {
+                    if e.is_cancelled() {
+                        return Ok(Reply::Cancelled);
+                    }
+                    return system::worker_failed(detail);
+                }
+                return Ok(Reply::Done(answer(&Err(Error::Failed(format!(
+                    "宿主出错：{e}"
+                ))))));
+            }
+        };
+        if contract == Contract::SystemFolder && report.result.is_err() {
+            return system::failure(report.detail);
+        }
+        let encoded = answer(&report.result);
+        if contract == Contract::SystemFolder && encoded.len() > codec.byte_limit() {
+            return system::output_too_large(report.detail);
+        }
+        Ok(Reply::Done(encoded))
     }
 }

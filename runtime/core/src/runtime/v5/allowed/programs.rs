@@ -66,7 +66,7 @@ impl Call<'_> {
         if member == 0 {
             return Ok(Reply::text(&program.place()));
         }
-        let Ok(data) = Kind::Program.abi().1.encode(input, mem) else {
+        let Ok(data) = Contract::Program.abi().1.encode(input, mem) else {
             let why = Failure::Failed("给程序的参数和输入太多".into());
             return Ok(Reply::Done(answer(&Err(why))));
         };
