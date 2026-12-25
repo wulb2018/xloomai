@@ -17,7 +17,7 @@ strand Chat @1 {
             body: body,
             content_type: "application/json",
         )
-        const s = fire live.open_send(req.with_bearer(key: "model"))?
+        resource s = fire live.open_send(req.with_bearer(key: "model"))?
             compensate none
         var reader = net.EventReader.new()
         while true {
@@ -32,6 +32,7 @@ strand Chat @1 {
                 }
             }
         }
+        live.close(s.id)
         return ok(())
     }
 

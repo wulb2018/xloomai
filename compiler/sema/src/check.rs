@@ -18,6 +18,7 @@ use crate::resolve::{file_uses, suggest, Def, DefKind, ModTable};
 use crate::ty::{is_prelude_err, prelude_err, union, FloatK, Infer, IntK, Ty, TypeId};
 use crate::typed::{key, Callee, Key, PatRef, Ref, Typed};
 
+mod resource;
 mod size;
 
 pub use size::{check_instances, Site};
@@ -447,6 +448,9 @@ struct Fx<'c, 'w> {
     m: ModId,
     inf: Infer,
     scopes: Vec<Vec<Local>>,
+    /// 只对含 resource 声明的最外层语句块做一次控制流检查。
+    block_depth: usize,
+    has_resources: bool,
     gens: Vec<(String, Vec<String>)>,
     strand: Option<StrandCx<'w>>,
     body: Body,
@@ -504,6 +508,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             m: cx.w.files.get(f).map_or(0, |x| x.module),
             inf: Infer::default(),
             scopes: vec![Vec::new()],
+            block_depth: 0,
+            has_resources: false,
             gens: Vec::new(),
             strand: None,
             body: Body::new(Kind::Init, Ty::Unknown),
@@ -1779,11 +1785,17 @@ impl<'c, 'w> Fx<'c, 'w> {
     // ------------------------------------------------------------ 语句
 
     fn block(&mut self, b: &'w Block) {
+        self.block_depth += 1;
         self.push();
         for s in &b.stmts {
+            self.has_resources |= s.resource;
             self.stmt(s);
         }
         self.pop();
+        self.block_depth -= 1;
+        if self.block_depth == 0 && std::mem::take(&mut self.has_resources) {
+            resource::check(b, &self.typed, self.cx.w.std_mods.get("net").copied(), &mut self.diags);
+        }
     }
 
     fn diverges(&self, b: &Block) -> bool {

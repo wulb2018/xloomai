@@ -878,7 +878,7 @@ impl<'a> Walk<'a, '_> {
                     self.pop();
                 }
                 let t = self.bind_ty(&c.name);
-                self.bind(&c.name, "const", t);
+                self.bind(&c.name, if s.resource { "resource" } else { "const" }, t);
             }
             StmtKind::Var { name, ty, value } => {
                 if let Some(t) = ty {
@@ -937,7 +937,7 @@ impl<'a> Walk<'a, '_> {
                 let t = self.ty_of(action);
                 if let Some(b) = bind {
                     let known = self.bind_ty(b);
-                    self.bind(b, "const", if known == Ty::Unknown { t } else { known });
+                    self.bind(b, if s.resource { "resource" } else { "const" }, if known == Ty::Unknown { t } else { known });
                 }
             }
             StmtKind::Apply { binding, body } => {

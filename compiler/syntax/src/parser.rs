@@ -1306,7 +1306,10 @@ impl Parser {
 
     fn stmt_inner(&mut self, tool_top: bool) -> PResult<Stmt> {
         let pos = self.pos();
-        let kind = match self.peek().clone() {
+        // resource 是上下文词。复用 const 的解包、fire 和补偿语法，不改变同名变量和函数。
+        let resource = self.at_ident("resource") && matches!(self.peek_n(1), Tok::Ident(_)) && matches!(self.peek_n(2), Tok::P(P::Eq));
+        let head = if resource { Tok::Kw(Kw::Const) } else { self.peek().clone() };
+        let kind = match head {
             // `const 名字 = fire ...`：取 fire 的结果（types.md 8.1）。
             Tok::Kw(Kw::Const)
                 if matches!(self.peek_n(1), Tok::Ident(_))
@@ -1459,7 +1462,7 @@ impl Parser {
             _ => self.expr_stmt()?,
         };
         self.expect_nl()?;
-        Ok(Stmt { kind, pos })
+        Ok(Stmt { kind, pos, resource })
     }
 
     fn if_stmt(&mut self) -> PResult<StmtKind> {

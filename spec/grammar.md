@@ -109,6 +109,7 @@ within
 | `none` | `fire ... compensate none`（6.4） |
 | `replace` `with` `retire` `insert` | `reweave` 块（6.4） |
 | `limit` | `together for ... limit N`（6.7） |
+| `resource` | 块内的 `resource 名字 = ...`（6.2），其它位置仍可作名字 |
 | `remote` | `interface 名字 @N remote`（5.4） |
 | `many` | `need`、`give` 的接口后面（5.3） |
 
@@ -443,6 +444,7 @@ Block = "{" NL { Stmt } "}"
 
 ```
 Stmt = ConstDecl
+     | "resource" IDENT "=" ( Expr [ ElseClause ] | Fire ) NL
      | "var" IDENT [ ":" Type ] "=" Expr NL
      | "set" Place "=" Expr NL
      | Place "<~" Expr NL
@@ -464,6 +466,7 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 - 写成 `名字 = 值` 而没有 `set`，报 `X0102`，诊断会附带改正后的写法。
 - `undo` 只能跟在以 `do` 开头的表达式后面（报 `X0402`）。
 - `const 名字 = fire ...` 取 `fire` 的结果（`?` 以后的），用法同普通的 `const`。`fire` 不是表达式，除了 `together` 的一项（6.7），不能写在别的地方；带 `after quiet` 的 `fire` 不能取结果（报 `X0031`）。
+- `resource 名字 = ...` 声明调用内的资源引用。只在一条语句开头依次出现 `resource`、标识符和 `=` 时识别，类型由来源推断。第一批接受标准网络依赖的打开操作，见 [types.md 第 7.3 节](types.md)。
 - `require` 只能写在 `trial` 块里（报 `X0404`）。
 - `expect` 只能写在 `test` 块里（包括其中的 `if`、`for` 等块），写在别处报 `X0027`。条件不成立，这个测试就失败并停止。
 - `<~` 的左边必须是一个位置（变量、字段或下标），否则报 `X0405`。

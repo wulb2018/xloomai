@@ -179,6 +179,8 @@ Listen = "listen" STR "to" IDENT "." IDENT
 
 ## 5　边收边读：`net.Live`
 
+只在一次调用内使用连接时，可用 [`resource` 局部绑定](types.md)要求编译器核对来源和关闭状态。下面的 `const` 形式仍可用。两种写法使用相同的连接操作、权限和时限。第 6 节的跨工具订阅会保存普通编号，不适合改用 `resource`。
+
 `http.send` 收完整个回答才返回。大模型的回答要十几秒，想来一点显示一点，用 `net.Live`：
 
 ```x

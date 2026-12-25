@@ -293,6 +293,23 @@ entries.insert(key: copy(key), value: copy(value))
 
 做到这些不等于每次都复制：编译器看得出中途没有人改时，传的只是地址。
 
+### 7.3　调用内的资源引用（OS1）
+
+`resource` 是可选的局部绑定。编译器给每处声明记录资源种类、打开它的依赖键和关闭状态。沿用已有接口的参数和结果布局，普通 `const`、`var` 和 `distinct` 的规则保持不变。[完整示例](examples/live_chat/chat.x)。
+
+| 打开操作 | 允许的使用 |
+| --- | --- |
+| `resource s = live.open(req)?` 或 `resource s = live.open(req) else ...` | `live.next(s.id)`、`live.close(s.id)`，取 `s.status`、`s.headers` 或调用 `s.header(name)`、`s.is_ok()` |
+| `resource s = fire live.open_send(req)?` 后接 `compensate` | 同上。已有的 `uses fire` 和补偿规则继续生效 |
+| `resource id = fire feed.connect(req)?` 后接 `compensate` | `feed.next(id)`、`fire feed.send(id: id, message: msg)` 后接补偿、`feed.close(id)` |
+
+1. **来源（X0713）。** 必须直接调用 `need` 键提供的 `std.net.Live@1` 或 `std.net.Socket@1`，按上表取出成功值。`?` 可带上下文。拒绝整数、已有编号、未解包的结果、自定义同名接口、包装函数和遍历 `many` 得到的临时提供方。测试或其它线提供同一标准接口时也按这条规则检查。
+2. **使用（X0714）。** 引用和其中的编号只可按表中写法交给原键，不能换成另一个同类型依赖。允许在同一调用中跨等待点继续用。禁止普通赋值、`copy`、`.value`、构造容器或记录、传给辅助函数、作为结果返回、写入字段、插值或序列化。检查发生在使用引用的位置，所以套入泛型或多层 `some` 也会报错。单独取出的状态码、响应头、正文和消息是普通值。
+3. **捕获（X0714）。** lambda、`together` 的并行项、`during`、`draft`、`apply`、`trial` 和 `otherwise`、`undo`、补偿及 `after quiet` 不能用外层资源。打开资源的补偿也不能通过隐式名字 `it` 取回引用。作为值使用的 `match` 中，块形式的分支同样不能捕获外层资源。需要时先把普通值取出来。
+4. **关闭（X0715）。** `close` 直接写成语句，也可以是 `match` 语句的分支动作，嵌入其它表达式报 X0714。关闭后不能再用该引用，重复关闭也报错。`if` 和 `match` 汇合时，只要有一条能继续的路径已关闭，后续就不能使用。已返回的路径不参与汇合。循环内关闭外层资源时，该路径必须离开循环，不能继续下一轮。`break` 路径上的关闭在循环后仍有效。检查不推断条件恒真或两次条件等价。
+
+离开词法块只结束名字的可见性，不插入 `close` 调用。内置宿主仍在打开它的那次调用结束时回收连接。要在长循环中及时释放，显式关闭。自定义提供方负责自己的回收逻辑。撤权、对端断开、配额和换线由宿主或提供方处理，程序仍须处理运行错误。见 [net.md 第 3、5、6 节](net.md)。
+
 ---
 
 ## 8　效应

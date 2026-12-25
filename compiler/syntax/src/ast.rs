@@ -357,6 +357,8 @@ pub struct Block {
 pub struct Stmt {
     pub kind: StmtKind,
     pub pos: Pos,
+    /// 局部 `resource 名字 = ...`。只用于 Const 或带绑定的 Fire，检查后沿用其布局。
+    pub resource: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
