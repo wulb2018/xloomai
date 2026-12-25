@@ -3,6 +3,7 @@
 use std.fs
 use std.net
 use std.process
+use std.system
 use std.text
 use std.time
 
@@ -426,6 +427,113 @@ fn is_name(part: String) -> Bool {
     )
 }
 
+/// 用内存文件夹提供 system.Folder。先 weave testing.FakeFolder as storage。
+/// 用 storage 的工具布置文件，用本线的 fail_next 注入一次结构化错误。
+strand FakeSystemFolder @1 {
+    need storage: fs.Folder@1
+
+    /// 供被测线使用的文件夹。
+    give folder: system.Folder@1
+
+    var next_error: Option[system.SystemErr] = none
+
+    weave {
+        provide folder = self
+    }
+
+    /// 下一次文件操作直接返回指定的错误，不访问下层文件夹。再次设置会替换上一次。
+    /// why: 要交付的完整错误，包括模拟的域、码和完成量
+    tool fail_next(why: system.SystemErr) {
+        set next_error = copy(some(why))
+    }
+
+    fn planned() -> Result[Unit, system.SystemErr] {
+        const e = copy(next_error) else {
+            return ok(())
+        }
+        set next_error = none
+        return err(e)
+    }
+
+    fn place() -> String {
+        return storage.place()
+    }
+
+    fn can_write() -> Bool {
+        return storage.can_write()
+    }
+
+    fn list(path: String) -> Result[List[fs.Entry], system.SystemErr] {
+        planned()?
+        const result = storage.list(path)
+        return folder_result(operation: "fs.list", result: result)
+    }
+
+    fn about(path: String) -> Result[fs.Entry, system.SystemErr] {
+        planned()?
+        const result = storage.about(path)
+        return folder_result(operation: "fs.about", result: result)
+    }
+
+    fn read_text(path: String) -> Result[String, system.SystemErr] {
+        planned()?
+        const result = storage.read_text(path)
+        return folder_result(operation: "fs.read_text", result: result)
+    }
+
+    fn read(path: String, start: I64, len: I64) -> Result[Bytes, system.SystemErr] {
+        if start < 0 or len < 0 {
+            fail("读 \{path} 的 start、len 不能是负数")
+        }
+        planned()?
+        const result = storage.read(path: path, start: start, len: len)
+        return folder_result(operation: "fs.read", result: result)
+    }
+
+    fn write(path: String, data: Bytes) -> Result[Unit, system.SystemErr] uses fire {
+        planned()?
+        const result = fire storage.write(path: path, data: data)
+            compensate none
+        return folder_result(operation: "fs.write", result: result)
+    }
+
+    fn append(path: String, data: Bytes) -> Result[Unit, system.SystemErr] uses fire {
+        planned()?
+        const result = fire storage.append(path: path, data: data)
+            compensate none
+        return folder_result(operation: "fs.append", result: result)
+    }
+
+    fn make_folder(path: String) -> Result[Unit, system.SystemErr] uses fire {
+        planned()?
+        const result = fire storage.make_folder(path)
+            compensate none
+        return folder_result(operation: "fs.make_folder", result: result)
+    }
+
+    fn rename(path: String, to: String) -> Result[Unit, system.SystemErr] uses fire {
+        planned()?
+        const result = fire storage.rename(path: path, to: to)
+            compensate none
+        return folder_result(operation: "fs.rename", result: result)
+    }
+
+    fn remove(path: String) -> Result[Unit, system.SystemErr] uses fire {
+        planned()?
+        const result = fire storage.remove(path)
+            compensate none
+        return folder_result(operation: "fs.remove", result: result)
+    }
+}
+
+// 下层文件夹只给出了 FsErr，不能从中生成虚构的系统码。
+fn folder_result[T](operation: String, result: Result[T, fs.FsErr]) -> Result[T, system.SystemErr] {
+    return match result {
+        ok(value) => ok(value)
+        err(error) => err(system.from_fs(operation: operation, error: error))
+    }
+}
+
 /// 假的程序：不运行任何东西，按顺序给出事先准备好的结果。
 /// 被测的线把这个依赖叫 `git` 时，写 `weave testing.FakeProgram as git`。
 strand FakeProgram @1 {
@@ -484,6 +592,61 @@ strand FakeProgram @1 {
         seen.push(copy(call))
         return results.remove(0).unwrap_or(
             err(process.ProcessErr.failed("测试没有准备第 \{seen.len()} 次运行的结果")),
+        )
+    }
+}
+
+/// 按准备顺序交付程序结果和失败，不启动任何进程。
+strand FakeSystemProgram @1 {
+    /// 提供结构化结果的程序。
+    give program: system.Program@1
+
+    var results: List[Result[system.ProcessOutput, system.ProcessFailure]] = []
+    var seen: List[process.Call] = []
+
+    weave {
+        provide program = self
+    }
+
+    /// 排入一次程序结果，可以指定退出码、信号终止和两路截断。
+    /// output: 模拟的结果
+    tool answer(output: system.ProcessOutput) {
+        results.push(copy(ok(output)))
+    }
+
+    /// 排入一次调用失败，保留所有字段。
+    /// why: 模拟的失败
+    tool fail_next(why: system.ProcessFailure) {
+        results.push(copy(err(why)))
+    }
+
+    /// 按调用顺序查看收到的参数。
+    tool calls() -> List[process.Call] {
+        return seen
+    }
+
+    fn place() -> String {
+        return "fake-program"
+    }
+
+    fn run(call: process.Call) -> Result[system.ProcessOutput, system.ProcessFailure] uses fire {
+        seen.push(copy(call))
+        return results.remove(0).unwrap_or(
+            err(
+                system.ProcessFailure {
+                    cause: system.SystemErr {
+                        operation: "process.run",
+                        origin: system.Origin.library,
+                        kind: system.ErrorKind.other("unplanned"),
+                        raw: system.RawCode.absent,
+                        progress: system.Progress.not_applicable,
+                        outcome_known: true,
+                        retry: system.Retry.no,
+                    },
+                    phase: system.ProcessPhase.request,
+                    state: system.ProcessState.not_started,
+                },
+            ),
         )
     }
 }

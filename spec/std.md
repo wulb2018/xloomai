@@ -496,3 +496,7 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 ### 18.3　`Folder@1`
 
 `need files: system.Folder@1` 通过提供方读写放行的目录，成员和错误的对应关系见 [fs.md 第 2.1 节](fs.md)。使用支持该接口的宿主时，文件操作失败可直接返回 `SystemErr`。`from_fs` 仅供使用旧的 `fs.Folder@1` 时转换。两种接口都必须遵守文件夹的路径、效应和授权限制。
+
+### 18.4　`Program@1`
+
+`need app: system.Program@1` 通过提供方运行放行的程序。`place()` 返回完整路径，`run(call: process.Call)` 使用 `fire` 并返回 `Result[ProcessOutput, ProcessFailure]`。`ProcessOutput` 分开报告 `ExitStatus` 和两路字节及截断标记。`ProcessFailure` 保留 `SystemErr`、`ProcessPhase` 和 `ProcessState`。字段及未知值的含义见 [fs.md 第 5.1 节](fs.md)。旧的 `from_process` 不能恢复终态。

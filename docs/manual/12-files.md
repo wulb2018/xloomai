@@ -85,4 +85,30 @@ x run photos --allow-program photos.History.git="C:\Program Files\Git\cmd\git.ex
 
 限定的时间到了、软件关掉了，它启动的程序也一起结束。Windows 上只能给 `.exe` 和 `.com`。
 
+## 判断程序有没有启动
+
+使用支持 `system.Program@1` 的提供方时，可以把“程序报告失败”和“没有启动成功”分别处理。下面的工具只报告终态，程序输出留在线里。
+
+```x
+use std.process
+use std.system
+
+/// 查询受信程序的版本命令能否正常运行。
+strand Version @1 {
+    need app: system.Program@1
+
+    /// 执行一次 --version，报告退出状态或调用失败的原因。
+    tool status() -> Result[system.ExitStatus, system.ProcessFailure] uses fire {
+        const result = fire app.run(process.Call.of(["--version"]))
+            compensate none
+        const output = result?
+        return ok(output.status)
+    }
+}
+```
+
+`ok(exited(137))` 表示程序以 137 退出。`ok(signaled(9))` 表示观察到信号 9。不能通过减去 128 把前者解释成后者。需要判断命令成功时，用 `output.is_ok()`，它只接受退出码 0。
+
+调用失败时，`cause` 说明原因，`phase` 说明在哪一步，`state` 说明是否启动。时限为零时程序没有启动。运行中超时，即使程序已经被收回，它也可能写过文件，不能自动再跑一次。旧宿主可继续使用 `process.Program@1`。
+
 全部的规则见 [`spec/fs.md`](../../spec/fs.md)，大一点的例子是 [`spec/examples/album`](../../spec/examples/album/main.x)。

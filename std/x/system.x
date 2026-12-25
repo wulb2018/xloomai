@@ -1,4 +1,4 @@
-// std.system 的错误转换只处理已有值。Folder 通过放行的提供方取得系统错误。
+// std.system 的错误转换只处理已有值。Folder 和 Program 通过放行的提供方取得系统错误。
 use std.fs
 use std.io
 use std.process
@@ -92,6 +92,64 @@ pub interface Folder @1 {
     fn rename(path: String, to: String) -> Result[Unit, SystemErr] uses fire
     /// 放入回收站。
     fn remove(path: String) -> Result[Unit, SystemErr] uses fire
+}
+
+/// 直接观察到的进程终态。没有取得状态时不从其它数字推算。
+pub choice ExitStatus {
+    exited(code: I64)
+    signaled(number: I32)
+    unknown
+}
+
+/// 一次程序调用成功交付的结果。程序的退出码可以非零。
+pub record ProcessOutput {
+    status: ExitStatus
+    out: Bytes
+    err: Bytes
+    out_cut: Bool
+    err_cut: Bool
+}
+
+/// 仅观察到程序以零退出码结束时为真。
+pub fn (o: ProcessOutput) is_ok() -> Bool {
+    return o.status == ExitStatus.exited(0)
+}
+
+/// 至少一路输出有因容量限制而丢弃的字节。
+pub fn (o: ProcessOutput) is_cut() -> Bool {
+    return o.out_cut or o.err_cut
+}
+
+/// 此次失败出现在哪一步。错误的具体原因见 ProcessFailure.cause。
+pub choice ProcessPhase {
+    request
+    directory
+    launch
+    running
+    response
+    unknown
+}
+
+/// 启动与否和进程终态分开。started(unknown) 表示已启动但没有观察到终态。
+pub choice ProcessState {
+    not_started
+    started(status: ExitStatus)
+    unknown
+}
+
+/// 调用失败。内置提供方的 cause.operation 为 "process.run"。
+pub record ProcessFailure {
+    cause: SystemErr
+    phase: ProcessPhase
+    state: ProcessState
+}
+
+/// 用户放行的程序。沿用 process.Call、工作目录检查、时限和取消规则。
+pub interface Program @1 {
+    /// 程序的完整路径。
+    fn place() -> String
+    /// 运行一次，分别返回程序结果或调用失败的证据。
+    fn run(call: process.Call) -> Result[ProcessOutput, ProcessFailure] uses fire
 }
 
 // 旧的文件和程序接口没有承诺出错前完成了多少，也没有区分策略与系统拒绝。
