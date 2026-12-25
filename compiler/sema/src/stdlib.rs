@@ -10,6 +10,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("hash", include_str!("../../../std/x/hash.x")),
     ("io", include_str!("../../../std/x/io.x")),
     ("ipc", include_str!("../../../std/x/ipc.x")),
+    ("web", include_str!("../../../std/x/web.x")),
     ("gui", include_str!("../../../std/x/gui.x")),
     ("jobs", include_str!("../../../std/x/jobs.x")),
     ("json", include_str!("../../../std/x/json.x")),

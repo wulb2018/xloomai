@@ -678,3 +678,15 @@ latest 只执行最后一个已到期槽。skip 跳过过去的槽，恰好在�
 ### 25.2　Editor
 
 editor 和 handle 在 X 内维护选择、文字、焦点与主题。正文上限 65536 UTF-8 字节，超限不截断。Ctrl+A/C/V 对应全选、复制和粘贴。Tab 依次切换编辑区、菜单、清空按钮。低于 160×96 任一维度只保留编辑区，宽度达到 480 且高度足够时增加逐行预览。失焦清除合成串，过期粘贴不写回。双窗口互不共享正文。
+
+## 26　`std.web`
+
+[消息策略](../std/x/web.x) 与 [双窗便签](examples/pages/pages.x) 共用 Browser@1。构建用 `x build spec/examples/pages --offline --out target/pages`。发布时另附同目录 index.html、page.js 和 page.css，入口相对于只读资源根。绑定 browser，对 Pages 依次调用 open(false)、open(true)，循环串行调用 step()，均关闭时结束。无提供方时只可检查和构建，不应获得系统权限。
+
+### 26.1　文档和消息
+
+- 仅在受信本地应用的顶层文档初始化 `window.xloom`。宿主按部署清单、实际来源、主框架、实例和当前授权生成 Source，禁止从 JSON 反序列化授权。精确匹配资源、禁止跳转和子框架，设置、授权、预览、外站各用隔离存储且不注入此桥。默认拒绝网络、下载、权限请求与任意路径访问。无桌面、无引擎、门户缺失、拒绝与超时各自返回错误，不改用权限更高的路径。
+- 公共 JS 对象提供只读 document、send(packet)、receive(callback)。document 为 {id, generation}，均为 1 至 9007199254740991 的整数。id 是 WindowId 的数值。每次刷新、导航或换线重新签发更大的 generation，编号耗尽时关闭。旧文档销毁时先断开回调、取消选择、撤销引用，再送 refreshed 或 detached。新框架不得读到旧消息。终止或撤权后丢弃 Gate。
+- send 只接收 Message 的六个字段。严格 JSON、UTF-8，整个包最多 512 KiB，拒绝缺失、重复、额外字段和非法类型。版本为 1，number 在同文档内正整数严格递增，范围同 id。一窗至多一项在途。submit 只回显非空白文字，最多 65536 UTF-8 字节；pick 需要用户手势与单独选择授权，payload 为空。取消用原号、action 为 cancel、payload 为空、cancel 为 true。普通请求 cancel 为 false。拒绝不执行操作，取消不承诺已经回滚，业务端不能自动重试。
+- receive 仅交付 Reply，包含 document、number、text 和 file。file 为 null 或 FileRef。选择成功时宿主在内部将不可猜 token 绑定至单个调用方、文档、选择请求和所选只读对象。不得传递绝对路径、原生句柄或访问同目录的权力。示例仅展示结果，不打开文件。取消、失效和迟到结果立即释放。对话框由平台异步发起，不阻塞其他窗口。
+- X 的 Gate 检查消息顺序、内容及身份一致性。系统提供方在入队、系统操作与实际交付时独立核对当前来源及授权，按文档串行调度。deliver 即使通过 X 检查也不能跨代。重复或过期结果不得投递。应用失败时停止分派、撤销本次会话并回收未交付引用。
