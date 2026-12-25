@@ -1,0 +1,142 @@
+{
+  "system": "Windows",
+  "python": "3.13.5",
+  "runs": [
+    {
+      "delay_us": 0,
+      "counts": {
+        "overflow": 2000,
+        "data": 4000,
+        "cancel": 1000,
+        "stale": 1000,
+        "error": 1000,
+        "end": 1000
+      },
+      "missing": 0,
+      "duplicate": 0,
+      "rounds": 1000,
+      "startup_ns": 194600,
+      "latency_ns": {
+        "p50": 20100,
+        "p95": 47900,
+        "p99": 68200,
+        "p100": 285500
+      },
+      "elapsed_ns": 85129400,
+      "cpu_ns": 109375000,
+      "accepted_per_s": 93975,
+      "baseline": {
+        "handles": 154,
+        "threads": 8,
+        "regions": 340,
+        "rss": 23052288
+      },
+      "samples": [
+        {
+          "handles": 154,
+          "threads": 8,
+          "regions": 340,
+          "rss": 23134208
+        },
+        {
+          "handles": 154,
+          "threads": 8,
+          "regions": 340,
+          "rss": 23203840
+        },
+        {
+          "handles": 154,
+          "threads": 8,
+          "regions": 340,
+          "rss": 23298048
+        },
+        {
+          "handles": 154,
+          "threads": 8,
+          "regions": 340,
+          "rss": 23355392
+        }
+      ],
+      "drained": {
+        "handles": 154,
+        "threads": 8,
+        "regions": 340,
+        "rss": 23363584
+      },
+      "joined": {
+        "handles": 152,
+        "threads": 7,
+        "regions": 337,
+        "rss": 23416832
+      }
+    },
+    {
+      "delay_us": 100,
+      "counts": {
+        "overflow": 2000,
+        "data": 4000,
+        "cancel": 1000,
+        "stale": 1000,
+        "error": 1000,
+        "end": 1000
+      },
+      "missing": 0,
+      "duplicate": 0,
+      "rounds": 1000,
+      "startup_ns": 200700,
+      "latency_ns": {
+        "p50": 2468600,
+        "p95": 3376900,
+        "p99": 3677900,
+        "p100": 4400200
+      },
+      "elapsed_ns": 4374472900,
+      "cpu_ns": 484375000,
+      "accepted_per_s": 1829,
+      "baseline": {
+        "handles": 154,
+        "threads": 8,
+        "regions": 341,
+        "rss": 23445504
+      },
+      "samples": [
+        {
+          "handles": 154,
+          "threads": 8,
+          "regions": 341,
+          "rss": 23453696
+        },
+        {
+          "handles": 154,
+          "threads": 8,
+          "regions": 341,
+          "rss": 23453696
+        },
+        {
+          "handles": 154,
+          "threads": 8,
+          "regions": 341,
+          "rss": 23457792
+        },
+        {
+          "handles": 154,
+          "threads": 8,
+          "regions": 341,
+          "rss": 23506944
+        }
+      ],
+      "drained": {
+        "handles": 154,
+        "threads": 8,
+        "regions": 341,
+        "rss": 23511040
+      },
+      "joined": {
+        "handles": 152,
+        "threads": 7,
+        "regions": 337,
+        "rss": 23519232
+      }
+    }
+  ]
+}

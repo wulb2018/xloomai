@@ -1,0 +1,142 @@
+{
+  "system": "Linux",
+  "python": "3.14.4",
+  "runs": [
+    {
+      "delay_us": 0,
+      "counts": {
+        "overflow": 2000,
+        "data": 4000,
+        "cancel": 1000,
+        "stale": 1000,
+        "error": 1000,
+        "end": 1000
+      },
+      "missing": 0,
+      "duplicate": 0,
+      "rounds": 1000,
+      "startup_ns": 243942,
+      "latency_ns": {
+        "p50": 35475,
+        "p95": 83573,
+        "p99": 116117,
+        "p100": 367797
+      },
+      "elapsed_ns": 132671730,
+      "cpu_ns": 126684428,
+      "accepted_per_s": 60299,
+      "baseline": {
+        "fds": 6,
+        "threads": 2,
+        "regions": 98,
+        "rss": 17772544
+      },
+      "samples": [
+        {
+          "fds": 6,
+          "threads": 2,
+          "regions": 98,
+          "rss": 17903616
+        },
+        {
+          "fds": 6,
+          "threads": 2,
+          "regions": 98,
+          "rss": 17969152
+        },
+        {
+          "fds": 6,
+          "threads": 2,
+          "regions": 98,
+          "rss": 18034688
+        },
+        {
+          "fds": 6,
+          "threads": 2,
+          "regions": 98,
+          "rss": 18104320
+        }
+      ],
+      "drained": {
+        "fds": 6,
+        "threads": 2,
+        "regions": 98,
+        "rss": 18104320
+      },
+      "joined": {
+        "fds": 6,
+        "threads": 1,
+        "regions": 98,
+        "rss": 18350080
+      }
+    },
+    {
+      "delay_us": 100,
+      "counts": {
+        "overflow": 2000,
+        "data": 4000,
+        "cancel": 1000,
+        "stale": 1000,
+        "error": 1000,
+        "end": 1000
+      },
+      "missing": 0,
+      "duplicate": 0,
+      "rounds": 1000,
+      "startup_ns": 149860,
+      "latency_ns": {
+        "p50": 833364,
+        "p95": 1064081,
+        "p99": 1114873,
+        "p100": 2247393
+      },
+      "elapsed_ns": 1441974462,
+      "cpu_ns": 244581253,
+      "accepted_per_s": 5548,
+      "baseline": {
+        "fds": 6,
+        "threads": 2,
+        "regions": 98,
+        "rss": 18345984
+      },
+      "samples": [
+        {
+          "fds": 6,
+          "threads": 2,
+          "regions": 98,
+          "rss": 18345984
+        },
+        {
+          "fds": 6,
+          "threads": 2,
+          "regions": 98,
+          "rss": 18350080
+        },
+        {
+          "fds": 6,
+          "threads": 2,
+          "regions": 98,
+          "rss": 18358272
+        },
+        {
+          "fds": 6,
+          "threads": 2,
+          "regions": 98,
+          "rss": 18370560
+        }
+      ],
+      "drained": {
+        "fds": 6,
+        "threads": 2,
+        "regions": 98,
+        "rss": 18370560
+      },
+      "joined": {
+        "fds": 6,
+        "threads": 1,
+        "regions": 98,
+        "rss": 18460672
+      }
+    }
+  ]
+}
