@@ -432,6 +432,11 @@ host.addEventListener('message', ({data:r}) => {
       else $('phase').textContent = r.text;
       break;
     case 'captured': if(inspecting==='look' && pendingPhoto)finishInspection(r.data); break;
+    case 'unmount':
+      mounted=false;
+      $('page').onload=null;
+      $('page').removeAttribute('src');
+      break;
     case 'screen': renderSurface(r); break;
     case 'answer':
       show(r.text, false, r.review);
@@ -441,6 +446,7 @@ host.addEventListener('message', ({data:r}) => {
     case 'app':
       mounted=false;restoreQueue(); hasApp=true; config.last=true; modeTo('app'); break;
     case 'stopped':
+      mounted=false;
       clearTimeout(watchdog);inspecting=null;calls=[];$('window').removeAttribute('data-inspect');
       hasApp=r.app;
       if (!hasApp) modeTo('studio');

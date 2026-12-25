@@ -303,6 +303,7 @@ impl Device {
             });
         } else {
             if op.start {
+                self.pipe = None;
                 self.pipe = Some(Pipe::open(op.target)?);
             }
             let pipe = self.pipe.as_ref().ok_or("进程未启动")?;

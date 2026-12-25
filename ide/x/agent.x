@@ -97,12 +97,15 @@ strand Studio @1 {
     need kit: fs.Folder@1
     need compiler: process.Program@1
     need compiled: fs.Folder@1
+    var release_pending: Option[Surface] = none
     var running: Option[Surface] = none
     var playing: Option[Exchange] = none
     var operation: String = ""
     var events: String = ""
     var reads: I64 = 0
     var tested_revision: String = ""
+    var seen_ui: Bool = false
+    var tried_ui: Bool = false
     var report: String = ""
 
     fn surface_of(built: project.Built, files: Map[String, String]) -> Result[Surface, String] {
@@ -129,7 +132,15 @@ strand Studio @1 {
                 value: schema.tools.filter(|m| not m.preview).map(|m| m.name),
             )
         }
-        return ok(Surface { name: active, pages: pages, images: built.images, methods: methods })
+        return ok(
+            Surface {
+                name: active,
+                permissions: as_json("{}"),
+                pages: pages,
+                images: built.images,
+                methods: methods,
+            },
+        )
     }
 
     fn export_file(path: String, to: String, image: Bool) -> Result[Unit, String] uses fire {
@@ -201,6 +212,8 @@ strand Studio @1 {
                     compensate none
             }
         }
+        fire save(path: "\{folder}/sources.json", body: revision)?
+            compensate none
         fire save(path: "\{folder}/release.json", body: json.encode(surface))?
             compensate none
         var executable = active
@@ -208,9 +221,59 @@ strand Studio @1 {
             set executable = "\{active}-app"
         }
         const path = "\{folder}/\{executable}.exe"
-        fire export_file(path: "xstudio.exe", to: path, image: false)?
+        var launcher = "xstudio.exe"
+        if not kit.about(launcher).is_ok() {
+            set launcher = "\{executable}.exe"
+        }
+        fire export_file(path: launcher, to: "\{folder}/xstudio.exe", image: false)?
+            compensate none
+        fire export_file(path: launcher, to: path, image: false)?
             compensate none
         return ok("\{desk.place()}/\{path}")
+    }
+
+    fn fixture_root(surface: Surface, intent: String) -> String {
+        if intent == "run" {
+            const dir = surface.images[0].path.split("/")[0]
+            return "practice/\{surface.name}/\{dir}"
+        }
+        return "storage/\{surface.name}"
+    }
+
+    fn start_screen(
+        surface: Surface,
+        folder: String,
+        intent: String,
+    ) -> Result[Panel, String] uses fire {
+        if surface.images.is_empty() or not unit_label(surface.name) or not surface.images.all(
+            |image| safe_path(image.path),
+        ) {
+            return err("应用信息无效。")
+        }
+        if intent != "run" and surface.pages.get("index.html").unwrap_or("").trim().is_empty() {
+            return err("应用缺少 ui/index.html，请先补齐界面。")
+        }
+        const root = fixture_root(surface: surface, intent: intent)
+        const options = surface.permissions
+        for item in resources(options: options, name: "files") {
+            const key = field(v: item, key: "need")
+            const path = field(v: item, key: "path")
+            if not simple_name(key) or not safe_path(path) or not editable(path) {
+                return err("样例文件需要有效的依赖名和普通文档相对路径。")
+            }
+            const relative = "\{root}/\{key}/\{path}"
+            if intent == "run" {
+                fire save(path: relative, body: field(v: item, key: "text"))?
+                    compensate none
+            } else {
+                const made = fire desk.make_folder("\{root}/\{key}")
+                    compensate none
+                if not made.is_ok() {
+                    return err("应用目录创建失败。")
+                }
+            }
+        }
+        return play(surface: surface, folder: folder, intent: intent)
     }
 
     fn play(surface: Surface, folder: String, intent: String) -> Result[Panel, String] {
@@ -221,7 +284,16 @@ strand Studio @1 {
         if intent != "run" {
             set state = "\{desk.place()}/data/\{surface.name}"
         }
-        const op = launch_spec(surface: surface, bin: kit.place(), folder: folder, state: state)?
+        const op = launch_spec(
+            surface: surface,
+            bin: kit.place(),
+            folder: folder,
+            state: state,
+            storage: "\{desk.place()}/\{fixture_root(surface: surface, intent: intent)}",
+        )?
+        set tested_revision = copy("")
+        set seen_ui = false
+        set tried_ui = false
         set running = copy(some(surface))
         set operation = copy(intent)
         set events = copy("")
@@ -461,10 +533,20 @@ strand Studio @1 {
         if built.images.is_empty() or project.has_errors(built.problems) {
             return err("没有可用镜像。\{built.problems}")
         }
-        const surface = surface_of(built: built, files: files)?
+        var surface = surface_of(built: built, files: files)?
+        if kind == "run" and has_access(args) {
+            set surface.permissions = args
+        }
+        if kind == "deliver" {
+            const tested_app = running else {
+                return err("请先运行。")
+            }
+            set surface.permissions = tested_app.permissions
+        }
         set report = copy(summary)
         if kind == "run" or kind == "show" {
-            play(surface: surface, folder: compiled.place(), intent: kind)?
+            fire start_screen(surface: surface, folder: compiled.place(), intent: kind)?
+                compensate none
             return ok(summary)
         }
         if tested_revision != revision {
@@ -476,8 +558,10 @@ strand Studio @1 {
         }
         const path = fire ship(surface: surface, folder: "exports/\{active}/\{n}")?
             compensate none
-        set report = copy("\{summary} 已导出 \{path}")
-        play(surface: surface, folder: compiled.place(), intent: "deliver")?
+        const said = field(v: args, key: "said")
+        set report = copy("\{said}\n\{summary} 已导出 \{path}")
+        fire start_screen(surface: surface, folder: compiled.place(), intent: "deliver")?
+            compensate none
         fire save(path: "\{archive}/\{n}.json", body: loaded)?
             compensate none
         return ok("\{summary}保存了 \{active} 第 \{n} 版。")
@@ -547,6 +631,15 @@ strand Studio @1 {
             const label = destination(server)?
             set target_json = copy(json.encode(server))
             set hint = "\{label}\n"
+        }
+        if call.name == "run" {
+            set hint = "请核对应用申请的权限。授权的目录、网络与程序在试运行时就可使用。\n"
+        }
+        if call.name == "deliver" {
+            const app_info = running else {
+                return err("请先试运行当前版本。")
+            }
+            set hint = "会同时导出项目源码。请核对要随应用保留的权限。\n\{json.pretty(app_info.permissions)}\n"
         }
         if shell_action(call.name) {
             const folder = compiled.place()
@@ -1050,6 +1143,13 @@ strand Studio @1 {
         }
         set observing = false
         set sending = none
+        const errors = json.get[List[json.Value]](value: as_json(data), path: "$.errors")
+        const valid = errors.is_ok() and errors.unwrap_or([]).is_empty()
+        if queue[0].name == "try_ui" {
+            set tried_ui = valid and not field(v: queue[0].args, key: "code").trim().is_empty()
+        } else if queue[0].name == "look" {
+            set seen_ui = valid and not photo.is_empty()
+        }
         if queue[0].name == "look" and not photo.is_empty() and photo.len() < 850000 {
             captures.push(copy(picture_message(png: photo, anthropic: provider.anthropic)))
         }
@@ -1104,6 +1204,23 @@ strand Studio @1 {
     }
 
     fn converse(input: String, link: Connection, model: String) -> Result[Panel, String] uses fire {
+        if release_pending.is_some() {
+            const surface = release_pending else {
+                return err("应用启动请求已经取消。")
+            }
+            set release_pending = none
+            set paused = false
+            if input != "/确认" {
+                return ok(say("未授权，应用没有启动。"))
+            }
+            const panel = fire start_screen(
+                surface: surface,
+                folder: "\{kit.place()}/images",
+                intent: "release",
+            )?
+                compensate none
+            return ok(panel)
+        }
         if input == "/取消" {
             set captures = copy([])
             set interactive = false
@@ -1215,6 +1332,20 @@ strand Studio @1 {
                 }
                 return ok(say(text.join(parts: lines, sep: "\n\n")))
             }
+            if input == "/应用凭据" or input.starts_with("/应用凭据 ") {
+                const parts = input.trim().split(" ")
+                if parts.len() != 3 or not unit_label(active) or not simple_name(parts[1]) {
+                    return ok(say("请先 /打开 应用名，再输入 /应用凭据 凭据名 主机:端口。密钥只能填在随后弹出的密码框里。"))
+                }
+                const address = parts[2]
+                const title = "\{active} · \{parts[1]}"
+                const detail = "只允许此应用在 \{address} 使用。请核对主机和端口。"
+                return ok(
+                    screen_reply(
+                        "{\"vault\":\{json.encode(parts[1])},\"app\":\{json.encode(active)},\"host\":\{json.encode(address)},\"name\":\{json.encode(title)},\"detail\":\{json.encode(detail)}}",
+                    ),
+                )
+            }
             if input.starts_with("/凭据 ") {
                 const name = text.slice(s: input, start: 4, end: input.len()).trim()
                 const server = servers()?.endpoints.get(name) else {
@@ -1246,9 +1377,32 @@ strand Studio @1 {
                 const surface = json.decode[Surface](raw) else {
                     return err("发行清单格式不正确。")
                 }
+                if not unit_label(surface.name) {
+                    return err("应用名无效。")
+                }
+                const project_path = "apps/\{surface.name}.json"
+                if not desk.about(project_path).is_ok() {
+                    const original = kit.read_text("sources.json").unwrap_or("")
+                    if json.decode[ProjectFiles](original).is_ok() {
+                        fire save(path: project_path, body: original)?
+                            compensate none
+                    }
+                }
                 set active = copy(surface.name)
+                set revision = copy(desk.read_text(project_path).unwrap_or(""))
                 set report = copy(surface.name)
-                return play(surface: surface, folder: "\{kit.place()}/images", intent: "release")
+                if has_access(surface.permissions) {
+                    set paused = true
+                    set release_pending = copy(some(surface))
+                    return ok(inspection("此应用请求以下权限。确认后才会启动。\n\{json.pretty(surface.permissions)}"))
+                }
+                const opened = fire start_screen(
+                    surface: surface,
+                    folder: "\{kit.place()}/images",
+                    intent: "release",
+                )?
+                    compensate none
+                return ok(opened)
             }
             if input == "/启动" {
                 const summary = fire project_action(
@@ -1335,6 +1489,32 @@ strand Studio @1 {
                     const list = text.join(parts: choices, sep: " · ")
                     return ok(say("\{question_text}\n\{list}\n输入你的回答，或 /取消。"))
                 }
+                if planning and not [
+                    "plan",
+                    "propose_plan",
+                    "use_skill",
+                    "read_manual",
+                    "list_files",
+                    "read_file",
+                    "find_code",
+                    "search_files",
+                ].contains(call.name) {
+                    take_result(output: "请先用 propose_plan 提交计划。", anthropic: link.anthropic)
+                    continue
+                }
+                if call.name == "deliver" {
+                    if tested_revision != revision or tested_revision.is_empty() or not seen_ui or not tried_ui {
+                        take_result(
+                            output: "这版还不能交付。需要 run 通过测试并启动，再用 look 检查和 try_ui 操作界面，确保没有错误。",
+                            anthropic: link.anthropic,
+                        )
+                        continue
+                    }
+                    if field(v: call.args, key: "said").trim().is_empty() {
+                        take_result(output: "请用 said 告诉用户做好了什么、怎么用。", anthropic: link.anthropic)
+                        continue
+                    }
+                }
                 if call.name == "look" or call.name == "try_ui" {
                     const surface = running else {
                         take_result(output: "先 run 再试用。", anthropic: link.anthropic)
@@ -1354,24 +1534,15 @@ strand Studio @1 {
                     set observing = true
                     return ok(exercise(surface: surface, call: call))
                 }
-                if planning and not [
-                    "plan",
-                    "propose_plan",
-                    "use_skill",
-                    "read_manual",
-                    "list_files",
-                    "read_file",
-                    "find_code",
-                    "search_files",
-                ].contains(call.name) {
-                    take_result(output: "请先用 propose_plan 提交计划。", anthropic: link.anthropic)
-                    continue
-                }
                 if needs_review(call) and not (
                     free_mode
                     and ["helpers", "save_skill", "remember"].contains(call.name)
                 ) {
-                    return authorize(call)
+                    const review = authorize(call) else |why| {
+                        take_result(output: why, anthropic: link.anthropic)
+                        continue
+                    }
+                    return ok(review)
                 }
                 const outcome = fire execute(call: call, link: link, model: model)
                     compensate none

@@ -3,6 +3,7 @@ use std.project
 
 record Surface {
     name: String
+    permissions: json.Value
     pages: Map[String, String]
     images: List[project.Image]
     methods: Map[String, List[String]]
@@ -31,11 +32,22 @@ fn launch_spec(
     bin: String,
     folder: String,
     state: String,
+    storage: String,
 ) -> Result[Exchange, String] {
     var args = ["--control"]
     if not state.is_empty() {
         args.push("--state")
         args.push(state)
+    }
+    if has_access(surface.permissions) {
+        const extra = launch_flags(
+            surface: surface,
+            options: surface.permissions,
+            storage: storage,
+        )?
+        for arg in extra {
+            args.push(arg)
+        }
     }
     for item in surface.images {
         if not safe_path(item.path) or not item.path.ends_with(".xs") {
@@ -103,4 +115,111 @@ fn picture_message(png: String, anthropic: Bool) -> json.Value {
     return as_json(
         "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,\{png}\"}}",
     )
+}
+
+fn resources(options: json.Value, name: String) -> List[json.Value] {
+    return json.get[List[json.Value]](value: options, path: "$.\{name}").unwrap_or([])
+}
+
+fn has_access(options: json.Value) -> Bool {
+    return [
+        "network",
+        "programs",
+        "folders",
+        "background",
+        "keys",
+        "files",
+    ].any(|name| not resources(options: options, name: name).is_empty())
+}
+
+fn owner_of(surface: Surface, item: json.Value) -> Result[String, String] {
+    const name = field(v: item, key: "strand")
+    if name.is_empty() and surface.images.len() == 1 {
+        return ok(surface.images[0].name)
+    }
+    if name.is_empty() or not surface.images.any(|entry| entry.name == name) {
+        return err("请写明权限属于哪根线。")
+    }
+    return ok(name)
+}
+
+fn launch_flags(
+    surface: Surface,
+    options: json.Value,
+    storage: String,
+) -> Result[List[String], String] {
+    var flags = ["--key-group", "xapp-\{surface.name}"]
+    for address in json.get[List[String]](value: options, path: "$.network").unwrap_or([]) {
+        if address.is_empty() or address.contains(
+            "*",
+        ) or address.starts_with("-") or not address.contains(":") {
+            return err("只允许具体的主机和端口。")
+        }
+        flags.push("--allow-net")
+        flags.push(address)
+    }
+    for item in resources(options: options, name: "keys") {
+        const key = field(v: item, key: "name")
+        const owner = owner_of(surface: surface, item: item)?
+        if not simple_name(key) {
+            return err("凭据名无效。")
+        }
+        flags.push("--allow-key")
+        flags.push("\{owner}=\{key}")
+    }
+    for item in resources(options: options, name: "background") {
+        const owner = owner_of(surface: surface, item: item)?
+        const name = field(v: item, key: "tool")
+        if not simple_name(name) {
+            return err("常驻工具名无效。")
+        }
+        for i in 0..surface.images.len() {
+            if surface.images[i].name == owner {
+                flags.push("--keep-tool")
+                flags.push("\{i + 1}.\{name}")
+            }
+        }
+    }
+    var bound: List[String] = []
+    for file in resources(options: options, name: "files") {
+        const key = field(v: file, key: "need")
+        const owner = owner_of(surface: surface, item: file)?
+        if not simple_name(key) {
+            return err("样例依赖名无效。")
+        }
+        const pair = "\{owner}.\{key}"
+        if not bound.contains(pair) {
+            flags.push("--allow-write")
+            flags.push("\{pair}=\{storage}/\{key}")
+            bound.push(pair)
+        }
+    }
+    for group in ["folders", "programs"] {
+        for item in resources(options: options, name: group) {
+            const key = field(v: item, key: "need")
+            const owner = owner_of(surface: surface, item: item)?
+            if not simple_name(key) {
+                return err("请写明应用依赖名 need。")
+            }
+            var path = local_path(field(v: item, key: "path"))
+            if group == "programs" {
+                set path = local_path(field(v: item, key: "program"))
+                if not allowed_program(path) {
+                    return err("请使用普通程序的 EXE 完整路径，不可指定命令行或其他语言工具。")
+                }
+                flags.push("--allow-program")
+            } else {
+                if not file_ok(path) {
+                    return err("文件夹路径无效。")
+                }
+                if json.get[Bool](value: item, path: "$.write").unwrap_or(false) {
+                    flags.push("--allow-write")
+                } else {
+                    flags.push("--allow-read")
+                }
+            }
+            flags.push("\{owner}.\{key}=\{path}")
+        }
+    }
+    return ok(flags)
 }

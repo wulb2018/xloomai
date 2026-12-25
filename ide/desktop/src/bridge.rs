@@ -190,7 +190,7 @@ struct Session {
     bin: PathBuf,
     root: PathBuf,
     group: String,
-    vault: Option<(String, String)>,
+    vault: Option<(String, String, String)>,
     settings: Host,
     catalog: Vec<Vendor>,
     listeners: Vec<Value>,
@@ -721,7 +721,12 @@ impl Session {
                 let mut op = serde_json::from_str::<Value>(data).map_err(why)?;
                 self.channel = op["channel"].as_str().unwrap_or_default().into();
                 match self.channel.as_str() {
-                    "player" => self.player.begin(data, &self.group),
+                    "player" => {
+                        if op["start"] == true {
+                            post(json!({"event":"unmount"}));
+                        }
+                        self.player.begin(data, &self.group)
+                    }
                     "process" => self.processes.begin(op["target"].take()),
                     _ => self.device.begin(data, &self.group),
                 }
@@ -731,9 +736,16 @@ impl Session {
             } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
                 let page: Value = serde_json::from_str(screen).map_err(why)?;
                 if let Some(slot) = page["vault"].as_str() {
-                    let address =
-                        crate::io::binding(slot, page["url"].as_str().unwrap_or_default())?;
-                    self.vault = Some((slot.to_owned(), address));
+                    let (group, address) = if let Some(app) = page["app"].as_str() {
+                        let host = page["host"].as_str().ok_or("缺少应用服务地址")?;
+                        (format!("xapp-{app}"), x_keys::check(slot, host)?)
+                    } else {
+                        (
+                            format!("ext-{}", self.group),
+                            crate::io::binding(slot, page["url"].as_str().unwrap_or_default())?,
+                        )
+                    };
+                    self.vault = Some((slot.to_owned(), address, group));
                 }
                 post(json!({"event":"screen","page":page,"text":r["ok"]["message"]}));
             } else if let Some(path) = r["ok"]["image"].as_str().filter(|s| !s.is_empty()) {
@@ -774,9 +786,9 @@ impl Session {
                     }
                 }
                 "vault" => {
-                    let (slot, address) =
+                    let (slot, address, group) =
                         self.vault.as_ref().ok_or("请先选择要设置凭据的服务。")?;
-                    let keys = Keys::open(&format!("ext-{}", self.group))?;
+                    let keys = Keys::open(group)?;
                     if request["forget"] == true {
                         keys.remove(slot)?;
                     } else {

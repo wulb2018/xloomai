@@ -120,7 +120,10 @@ fn unit_label(label: String) -> Bool {
 
 fn needs_review(call: Action) -> Bool {
     const name = call.name
-    return shell_action(name) or disk_action(name) or web_action(name) or [
+    return (
+        name == "run"
+        and has_access(call.args)
+    ) or shell_action(name) or disk_action(name) or web_action(name) or [
         "save_skill",
         "helpers",
         "propose_plan",
@@ -140,5 +143,5 @@ fn inspection(message: String) -> Panel {
 }
 
 fn studio_help() -> String {
-    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本\n/新对话　/继续　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
+    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/应用凭据\n/新对话　/继续　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
 }

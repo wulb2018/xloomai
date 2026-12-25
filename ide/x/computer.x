@@ -105,39 +105,43 @@ fn plain_page(body: String) -> String {
     return text.replace(s: text.join(parts: lines, sep: " "), old: "&amp;", new: "&")
 }
 
+fn allowed_program(exe: String) -> Bool {
+    const name = exe.split("/").last().unwrap_or("").lower()
+    return not (not file_ok(exe) or not name.ends_with(".exe") or exe.contains("..") or [
+        "cmd.",
+        "powershell",
+        "pwsh",
+        "python",
+        "node",
+        "npm",
+        "cscript",
+        "wscript",
+        "bash",
+        "wsl",
+        "mshta",
+        "rundll",
+        "regsvr",
+        "msbuild",
+        "gcc",
+        "rustc",
+        "cargo",
+        "java",
+        "deno",
+        "perl",
+        "ruby",
+        "php",
+        "dotnet",
+        "sh.",
+        "git-bash",
+    ].any(|prefix| name.starts_with(prefix)))
+}
+
 fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
     const path = local_path(field(v: call.args, key: "path"))
     var args = ["--control"]
     if call.name == "run_program" {
         const exe = local_path(field(v: call.args, key: "program"))
-        const name = exe.split("/").last().unwrap_or("").lower()
-        if not exe.contains(":/") or not name.ends_with(".exe") or exe.contains("..") or [
-            "cmd.",
-            "powershell",
-            "pwsh",
-            "python",
-            "node",
-            "npm",
-            "cscript",
-            "wscript",
-            "bash",
-            "wsl",
-            "mshta",
-            "rundll",
-            "regsvr",
-            "msbuild",
-            "gcc",
-            "rustc",
-            "cargo",
-            "java",
-            "deno",
-            "perl",
-            "ruby",
-            "php",
-            "dotnet",
-            "sh.",
-            "git-bash",
-        ].any(|prefix| name.starts_with(prefix)) {
+        if not allowed_program(exe) {
             return err("请使用可执行程序的完整路径，不可指定命令行或其他语言工具。")
         }
         args.push("--allow-program")

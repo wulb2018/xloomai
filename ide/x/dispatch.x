@@ -83,14 +83,14 @@ fn tool_catalog(anthropic: Bool) -> String {
         \\delete_file|删除一个源文件|path
         \\test|运行 X 测试|
         \\check|检查代码|
-        \\run|编译并在隔离的宿主试运行，返回工具目录|
+        \\run|隔离试运行。权限须用户确认。network 为主机:端口。各项写 strand，folders 写 need path write，files 写 need path text 做样例，programs 写 need program，keys 写 name host，background 写 tool。|network:array? keys:objects? background:objects? programs:objects? files:objects? folders:objects?
         \\call_tool|调用试运行的应用工具|strand tool args:object
         \\look|查看试运行页面的截图|dark:boolean?
         \\try_ui|试用页面。代码中可写 await ui.click(文字或选择器)，await ui.type(选择器,文字)，await ui.key("Enter")，await ui.wait(毫秒)，return ui.text()|code
         \\app_log|查看试运行的输出|
         \\versions|列出已保存版本|
         \\restore_version|恢复一个历史版本|version:integer
-        \\deliver|导出已试运行的应用，保存版本并打开|said?
+        \\deliver|先成功运行、look 和 try_ui。导出应用并保存版本，said 说明用法|said
     var tools: List[String] = []
     for row in text.lines(definitions) {
         const parts = row.split("|")
@@ -111,6 +111,9 @@ fn tool_catalog(anthropic: Bool) -> String {
             var spec = "{\"type\":\{json.encode(kind)}}"
             if kind == "array" {
                 set spec = "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
+            }
+            if kind == "objects" {
+                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\"}}"
             }
             if kind == "tasks" {
                 set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"writes\":{\"type\":\"boolean\"}},\"required\":[\"title\",\"task\",\"writes\"]}}"
