@@ -1,5 +1,6 @@
 //! 模型侧只得到 JSON 值和草稿。许可由宿主针对已展示的一份草稿签发。
 mod codec;
+pub mod export;
 mod resident;
 mod schema;
 use codec::{Codec, Signature};
