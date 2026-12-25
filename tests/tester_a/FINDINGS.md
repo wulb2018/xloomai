@@ -99,4 +99,4 @@
 - 期望：在等待 `text/event-stream` 响应期间调用 `Server::stop()` 后，调用及时返回并报告已停止（如“已经停掉了”，与 Windows 及停后调用一致）
 - 实际：Linux 上 `tcp.shutdown(Shutdown::Both)` 使阻塞中的读返回 EOF（`Ok(0)`），`follow()` 返回 `Ok(None)`，`ask()` 未先检查 `self.sockets.is_closed()`，直接返回 `MCP 服务“mock162”出错：服务还没有给出结果就断开了`
 - 复现：`wsl.exe bash tests/runner/linux.sh`（或 Linux 上 `cargo test -p tester_a --test os2_abi_and_mcp_162_a i2_162_mcp_deadlines_concurrency_stop_and_errors`）
-- 状态：未修复（已知失败，归属 Linux / `runtime/mcp/src/web.rs`）
+- 状态：已修复（`2b69c933` 修复，Linux 复验通过）
