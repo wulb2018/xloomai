@@ -113,10 +113,21 @@ impl Exit {
     }
 }
 
+/// 非空输入的本地写入证据。未写完且没有错误表示尚未观测到终态。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InputPipe {
+    pub requested: u64,
+    /// 只计写调用成功返回的字节。没有成功返回时不能由断管推断零。
+    pub confirmed: Option<u64>,
+    pub failure: Option<Cause>,
+}
+
 /// kept 和 cut 是取样时已经保留和已经丢弃的事实。仅 EOF 能确定读到的总量。
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Pipe {
     pub kept: usize,
+    /// 包括超过保留量的读取。读取失败仍保留此前确认的前缀。
+    pub received: Option<u64>,
     pub cut: bool,
     pub read: Option<u64>,
     pub failure: Option<Cause>,
@@ -143,6 +154,7 @@ pub(crate) struct Detail {
     pub stop: Option<StopReason>,
     pub exit: Option<Exit>,
     pub wait_error: Option<Cause>,
+    pub stdin: Option<InputPipe>,
     pub stdout: Option<Pipe>,
     pub stderr: Option<Pipe>,
 }
@@ -158,6 +170,7 @@ impl Detail {
             stop: None,
             exit: None,
             wait_error: None,
+            stdin: None,
             stdout: None,
             stderr: None,
         }
@@ -200,6 +213,7 @@ impl Detail {
             stop: None,
             exit: Exit::observed(status),
             wait_error: None,
+            stdin: None,
             stdout: Some(stdout),
             stderr: Some(stderr),
         }

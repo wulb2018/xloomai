@@ -11,6 +11,8 @@ mod drain;
 use drain::Gate;
 pub use drain::LocalDrain;
 pub(super) use drain::Turn;
+mod environment;
+pub use environment::{Environment, Startup};
 mod events;
 mod files;
 pub use events::EventWake;
@@ -36,6 +38,7 @@ pub enum Allow {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Environment,
     Events,
     Native,
     Folder,
@@ -47,6 +50,7 @@ type Abi = (x_xir::Unit, Codec);
 /// 放行按资源种类管理，参数与返回布局跟随调用方实际声明的依赖。
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Contract {
+    Environment,
     Events,
     Readers,
     Folder,
@@ -62,6 +66,7 @@ impl Kind {
     fn noun(self) -> &'static str {
         match self {
             Self::Folder => "文件夹",
+            Self::Environment => "启动环境",
             Self::Events => "事件队列",
             Self::Native => "原生适配器",
             Self::Program => "程序",
@@ -69,6 +74,7 @@ impl Kind {
     }
     fn iface(self) -> &'static str {
         match self {
+            Self::Environment => "std.os.Environment@1",
             Self::Events => "std.system.Events@1",
             Self::Native => "NativeApi@1",
             Self::Folder => "std.fs.Folder@1、std.system.Folder@1 或 std.system.Readers@1",
@@ -78,7 +84,8 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
+        Self::Environment,
         Self::Events,
         Self::Readers,
         Self::Folder,
@@ -89,6 +96,7 @@ impl Contract {
 
     fn kind(self) -> Kind {
         match self {
+            Self::Environment => Kind::Environment,
             Self::Events => Kind::Events,
             Self::Folder | Self::SystemFolder | Self::Readers => Kind::Folder,
             Self::Program | Self::SystemProgram => Kind::Program,
@@ -97,6 +105,7 @@ impl Contract {
 
     fn iface(self) -> &'static str {
         match self {
+            Self::Environment => "std.os.Environment",
             Self::Events => "std.system.Events",
             Self::Folder => "std.fs.Folder",
             Self::SystemFolder => "std.system.Folder",
@@ -110,6 +119,7 @@ impl Contract {
         all.find(|k| iface.name == k.iface() && iface.major == 1)
     }
     fn abi(self) -> &'static Abi {
+        static ENVIRONMENT: OnceLock<Abi> = OnceLock::new();
         static EVENTS: OnceLock<Abi> = OnceLock::new();
         static FOLDER: OnceLock<Abi> = OnceLock::new();
         static SYSTEM_FOLDER: OnceLock<Abi> = OnceLock::new();
@@ -117,6 +127,7 @@ impl Contract {
         static SYSTEM_PROGRAM: OnceLock<Abi> = OnceLock::new();
         static PROGRAM: OnceLock<Abi> = OnceLock::new();
         let (abi, text) = match self {
+            Self::Environment => (&ENVIRONMENT, include_str!("os-environment.xir")),
             Self::Events => (&EVENTS, include_str!("system-events.xir")),
             Self::Folder => (&FOLDER, include_str!("folder.xir")),
             Self::SystemFolder => (&SYSTEM_FOLDER, include_str!("system-folder.xir")),
@@ -168,6 +179,7 @@ pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str
 }
 
 enum What {
+    Environment(Arc<Environment>),
     Events(events::Events),
     Native(Arc<NativeAdapter>),
     Folder(Folder),
@@ -189,6 +201,7 @@ impl What {
     fn kind(&self) -> Kind {
         match self {
             Self::Folder(_) => Kind::Folder,
+            Self::Environment(_) => Kind::Environment,
             Self::Events(_) => Kind::Events,
             Self::Native(_) => Kind::Native,
             Self::Program(_) => Kind::Program,
@@ -197,6 +210,7 @@ impl What {
     fn place(&self) -> String {
         match self {
             Self::Folder(f) => f.place(),
+            Self::Environment(_) => "std.os.Environment@1".into(),
             Self::Events(_) => "std.system.Events@1".into(),
             Self::Native(n) => n.name().into(),
             Self::Program(p) => p.place(),
@@ -480,6 +494,7 @@ impl Call<'_> {
         };
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
+            Contract::Environment => self.environment(site, member, input, mem).await?,
             Contract::Events => self.events(site, member, input, mem).await?,
             Contract::Readers => self.reader(site, member, input, mem).await?,
             Contract::Folder | Contract::SystemFolder => {

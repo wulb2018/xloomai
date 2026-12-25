@@ -49,7 +49,10 @@ pub use loader::LoaderKind;
 pub use plan::{Context, Plan, Provider};
 pub use project::Project;
 pub use runtime::manage::{Approval, Insertion, Removal, Replacement, Upgrade};
-pub use runtime::v5::{Allow, EventWake, ImageInfo, Listening, LocalDrain, NativeAdapter, Place, StoredDraft, ToolOutput};
+pub use runtime::v5::{
+    Allow, Environment, EventWake, ImageInfo, Listening, LocalDrain, NativeAdapter, Place, Startup,
+    StoredDraft, ToolOutput,
+};
 pub use runtime::{
     Catalog, Change, ConnectionCounts, Event, GrantCounts, Health, ResourceSnapshot, Runtime,
     State, StrandId,

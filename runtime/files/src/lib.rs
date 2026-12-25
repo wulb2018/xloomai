@@ -495,8 +495,26 @@ impl Work<'_> {
         at.limit(data.len() as u64, MAX_WHOLE)?;
         self.detail.changing();
         let (dir, name) = self.beside(&at, true).map_err(at.fail())?;
-        let done = retry(|| dir.append(name)).and_then(|mut f| Ok(f.write_all(data)?));
-        done.map_err(at.fail())?;
+        let mut file = retry(|| dir.append(name)).map_err(at.fail())?;
+        // write_all 不返回出错前已确认的前缀。不能用文件长度差推算，
+        // 其他进程也可能在追加。只重试未写入的 Interrupted。
+        let mut written = 0;
+        while written < data.len() {
+            let error = match file.write(&data[written..]) {
+                Ok(0) => io::Error::from(io::ErrorKind::WriteZero),
+                Ok(n) => {
+                    written += n;
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => e,
+            };
+            if written != 0 {
+                self.detail.completed = Some(written as u64);
+                self.detail.retry = Retry::No;
+            }
+            return Err(Fault::from(error).at(path));
+        }
         Ok(Answer::Done)
     }
     fn make_folder(&mut self, path: &str) -> Checked<Answer> {
