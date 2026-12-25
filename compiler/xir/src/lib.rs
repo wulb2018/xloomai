@@ -14,6 +14,8 @@
 //! assert_eq!(x_xir::print(&unit), src);
 //! ```
 
+/// 目标平台的 C 数据布局。独立于线镜像使用的 xtype。
+pub mod c_layout;
 pub mod ir;
 mod names;
 pub mod print;

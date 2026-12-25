@@ -38,7 +38,7 @@ X 自己就是一台**织机**（loom），而且是为 AI 而造的织机。这
 | `compiler/codegen/`、`compiler/link/` | 代码生成（Cranelift）、`.xs` 镜像 | ✅ C1 |
 | `compiler/pack/` | 包管理：依赖解析、git 依赖、`x.lock` | ✅ T2 |
 | `compiler/lsp/` | 语言服务器 `x lsp`（`spec/lsp.md`） | ✅ I1 |
-| `compiler/cli/` | 命令行 `x`：`check` / `parse` / `fmt` / `cases` / `xir` / `lower` / `build` / `lsp` | ✅ |
+| `compiler/cli/` | 命令行 `x`，含 `check` / `parse` / `fmt` / `cases` / `xir` / `lower` / `build` / `lsp` / [`abi`](spec/c-abi.md) | ✅ |
 | `editors/` | 编辑器插件：VS Code（`editors/vscode/`）；IntelliJ 系列待写 | 🔄 I1 |
 | `runtime/` | 运行时：织入 / 拆出、依赖解析、故障隔离；宿主程序 `xhost`、测试宿主 `xtest`。在 Windows 和 Linux x86_64 上运行同一份 `.xs` | ✅ R1、R2、E1、P1 |
 | `tests/` | 测试规则、测试范围、测试员的用例目录 | 见 `tests/README.md` |

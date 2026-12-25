@@ -1,0 +1,370 @@
+//! x abi：离线检查 C 声明并生成指定目标的布局、X 值类型或 C11 断言。
+use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+use std::path::Path;
+use std::process::ExitCode;
+use x_xir::c_layout::{self, Layout, Target};
+
+const USAGE: &str =
+    "用法：x abi <声明.json> --target <x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu> [--emit json|x|c-check]";
+
+pub fn run(args: &[String]) -> ExitCode {
+    let mut path = None;
+    let mut target = None;
+    let mut emit = None;
+    let mut args = args.iter().map(String::as_str);
+    let usage = || {
+        eprintln!("{USAGE}");
+        ExitCode::from(2)
+    };
+    while let Some(arg) = args.next() {
+        match arg {
+            "--target" if target.is_none() => {
+                let Some(t) = args.next() else { return usage() };
+                match t.parse::<Target>() {
+                    Ok(t) => target = Some(t),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return usage();
+                    }
+                }
+            }
+            "--emit" if emit.is_none() => match args.next() {
+                Some(e @ ("x" | "json" | "c-check")) => emit = Some(e),
+                _ => return usage(),
+            },
+            p if !p.starts_with('-') && path.is_none() => path = Some(p),
+            _ => return usage(),
+        }
+    }
+    let (Some(path), Some(target)) = (path, target) else {
+        return usage();
+    };
+    let text = match crate::read(Path::new(path)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    match generate(text.trim_start_matches('\u{feff}'), target, emit.unwrap_or("json")) {
+        Ok(output) => {
+            print!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+// Serde 的结构默认也接受按字段顺序排列的数组。这里每一层都必须写出成员名。
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Named<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON 对象")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(Named(std::marker::PhantomData))
+    }
+}
+
+fn objects<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(Vec::<Object<T>>::deserialize(d)?.into_iter().map(|v| v.0).collect())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u32,
+    #[serde(deserialize_with = "objects")]
+    records: Vec<Record>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    name: String,
+    #[serde(default, deserialize_with = "present")]
+    x_name: Option<String>,
+    #[serde(deserialize_with = "objects")]
+    fields: Vec<Field>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Field {
+    name: String,
+    #[serde(default, deserialize_with = "present")]
+    x_name: Option<String>,
+    #[serde(rename = "type")]
+    ty: String,
+    #[serde(default, deserialize_with = "present")]
+    count: Option<u64>,
+}
+
+// 可选字段可以省略。明确写 null 不能把数组悄悄变成标量。
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl Record {
+    fn x_name(&self) -> &str {
+        self.x_name.as_deref().unwrap_or(&self.name)
+    }
+}
+impl Field {
+    fn x_name(&self) -> &str {
+        self.x_name.as_deref().unwrap_or(&self.name)
+    }
+}
+
+fn identifier(s: &str) -> bool {
+    s.len() <= 128
+        && s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn validate_names<'a>(names: impl Iterator<Item = (&'a str, &'a str)>, at: &str) -> Result<(), String> {
+    const C_KEYWORDS: &str = "auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while";
+    let mut c_seen = HashSet::new();
+    let mut x_seen = HashSet::new();
+    for (c, x) in names {
+        if !identifier(c) || C_KEYWORDS.split_whitespace().any(|k| k == c) {
+            return Err(format!("{at}: 无效的 C 名字 {c:?}"));
+        }
+        if !identifier(x) || x_syntax::token::Kw::from_str(x).is_some() {
+            return Err(format!("{at}.{c}: 无效的 X 名字 {x:?}，可指定 x_name"));
+        }
+        if !c_seen.insert(c) || !x_seen.insert(x) {
+            return Err(format!("{at}: C 名字 {c} 或 X 名字 {x} 重复"));
+        }
+    }
+    Ok(())
+}
+
+struct Member {
+    layout: Layout,
+    x_type: String,
+}
+
+struct Resolved {
+    layout: Layout,
+    members: Vec<Member>,
+    offsets: Vec<u64>,
+    depth: usize,
+}
+
+type Table<'a> = HashMap<&'a str, Resolved>;
+
+// 记录可以前向引用。同一类型只计算一次，检查完整的依赖深度，包括复用的子树。
+fn resolve<'a>(
+    r: &'a Record,
+    target: Target,
+    records: &HashMap<&str, &'a Record>,
+    done: &mut Table<'a>,
+    visiting: &mut HashSet<&'a str>,
+) -> Result<(), String> {
+    if done.contains_key(r.name.as_str()) {
+        return Ok(());
+    }
+    if !visiting.insert(&r.name) {
+        return Err(format!("结构体 {} 存在按值循环引用", r.name));
+    }
+    let deep = || format!("结构体 {} 嵌套超过 50 层", r.name);
+    if visiting.len() > 50 {
+        return Err(deep());
+    }
+    let mut depth = 1;
+    let mut members = Vec::new();
+    for f in &r.fields {
+        let at = || format!("{}.{}", r.name, f.name);
+        let (mut layout, x) = if let Some(s) = target.scalar(&f.ty) {
+            s
+        } else {
+            let child = records
+                .get(f.ty.as_str())
+                .ok_or_else(|| format!("{}: 未声明或不支持的 C 类型 {:?}", at(), f.ty))?;
+            resolve(child, target, records, done, visiting)?;
+            let resolved = &done[f.ty.as_str()];
+            depth = depth.max(resolved.depth + 1);
+            if depth > 50 {
+                return Err(deep());
+            }
+            (resolved.layout, child.x_name())
+        };
+        let x_type = if let Some(count) = f.count {
+            layout = layout.array(count).map_err(|e| format!("{}: {e}", at()))?;
+            format!("List[{x}] len {count}..={count}")
+        } else {
+            x.to_owned()
+        };
+        members.push(Member { layout, x_type });
+    }
+    let fields: Vec<_> = members.iter().map(|m| m.layout).collect();
+    let (layout, offsets) = c_layout::record(&fields).map_err(|e| format!("{}: {e}", r.name))?;
+    visiting.remove(r.name.as_str());
+    done.insert(
+        &r.name,
+        Resolved {
+            layout,
+            members,
+            offsets,
+            depth,
+        },
+    );
+    Ok(())
+}
+
+fn generate(text: &str, target: Target, emit: &str) -> Result<String, String> {
+    let Object(m): Object<Manifest> = serde_json::from_str(text).map_err(|e| format!("C 声明格式有误，{e}"))?;
+    if m.version != 1 {
+        return Err(format!("不支持声明版本 {}", m.version));
+    }
+    if m.records.is_empty() {
+        return Err("records 不能为空".into());
+    }
+    validate_names(m.records.iter().map(|r| (r.name.as_str(), r.x_name())), "records")?;
+    let mut records = HashMap::new();
+    for r in &m.records {
+        if target.scalar(&r.name).is_some() || x_sema::prelude::contains(r.x_name()) {
+            return Err(format!("{} 与内置类型或名字冲突", r.name));
+        }
+        validate_names(r.fields.iter().map(|f| (f.name.as_str(), f.x_name())), &r.name)?;
+        records.insert(r.name.as_str(), r);
+    }
+    let mut table = Table::new();
+    let mut visiting = HashSet::new();
+    for r in &m.records {
+        resolve(r, target, &records, &mut table, &mut visiting)?;
+    }
+    match emit {
+        "x" => x_records(target, &m.records, &table),
+        "c-check" => Ok(assertions(target, &m.records, &table)),
+        _ => Ok(report(target, &m.records, &table)),
+    }
+}
+
+fn report(target: Target, records: &[Record], table: &Table) -> String {
+    let records: Vec<_> = records
+        .iter()
+        .map(|r| {
+            let item = &table[r.name.as_str()];
+            let fields: Vec<_> = r
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let member = &item.members[i];
+                    json!({
+                        "name": f.name, "type": f.ty, "count": f.count, "offset": item.offsets[i],
+                        "size": member.layout.size, "align": member.layout.align,
+                        "x_name": f.x_name(), "x_type": member.x_type,
+                    })
+                })
+                .collect();
+            json!({
+                "name": r.name, "x_name": r.x_name(), "size": item.layout.size,
+                "align": item.layout.align, "fields": fields,
+            })
+        })
+        .collect();
+    format!(
+        "{:#}\n",
+        json!({"version":1, "target":target.triple(), "records":records})
+    )
+}
+
+fn x_records(target: Target, records: &[Record], table: &Table) -> Result<String, String> {
+    let mut out = format!("// {} 的 X 值类型，跨 C 边界须逐字段转换。\n", target.triple());
+    for r in records {
+        let item = &table[r.name.as_str()];
+        writeln!(
+            out,
+            "\n/// C 结构体 {}，大小 {} 字节，对齐 {} 字节。",
+            r.name, item.layout.size, item.layout.align
+        )
+        .unwrap();
+        writeln!(out, "pub record {} {{", r.x_name()).unwrap();
+        for (i, (field, member)) in r.fields.iter().zip(&item.members).enumerate() {
+            writeln!(
+                out,
+                "    /// C 字段 {}，偏移 {} 字节，大小 {} 字节。",
+                field.name, item.offsets[i], member.layout.size
+            )
+            .unwrap();
+            writeln!(out, "    {}: {}", field.x_name(), member.x_type).unwrap();
+        }
+        out.push_str("}\n");
+    }
+    if let Some(d) = x_sema::check_generated(out.clone())
+        .into_iter()
+        .find(|d| !d.is_warning())
+    {
+        return Err(format!("生成的 X 第 {} 行未通过检查，{} {}", d.line, d.code, d.message));
+    }
+    x_fmt::format(&out).map_err(|e| format!("整理 X 记录失败，{e:?}"))
+}
+
+// 声明名经过白名单检查，类型只能来自已知标量或已核验的 typedef。
+fn assertions(target: Target, records: &[Record], table: &Table) -> String {
+    let guard = match target {
+        Target::WindowsX64 => "defined(_WIN32) && defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)",
+        Target::LinuxX64 => "defined(__linux__) && defined(__x86_64__) && !defined(__ILP32__)",
+    };
+    let mut out = format!(
+        "/* Include the original declarations first. */\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if !({guard})\n#error Expected {}\n#endif\n",
+        target.triple()
+    );
+    out.push_str("_Static_assert(CHAR_BIT == 8 && sizeof(void *) == 8, \"data model\");\n");
+    for r in records {
+        let name = &r.name;
+        let item = &table[name.as_str()];
+        writeln!(
+            out,
+            "_Static_assert(sizeof({name}) == {}, \"{name} size\");",
+            item.layout.size
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "_Static_assert(_Alignof({name}) == {}, \"{name} alignment\");",
+            item.layout.align
+        )
+        .unwrap();
+        for (i, (f, offset)) in r.fields.iter().zip(&item.offsets).enumerate() {
+            let field = &f.name;
+            let ty = &f.ty;
+            let ptr = f.count.map_or_else(|| format!("{ty} *"), |n| format!("{ty} (*)[{n}]"));
+            writeln!(
+                out,
+                "_Static_assert(offsetof({name}, {field}) == {offset}, \"{name}.{field} offset\");"
+            )
+            .unwrap();
+            let size = item.members[i].layout.size;
+            writeln!(
+                out,
+                "_Static_assert(sizeof((({name} *)0)->{field}) == {size}, \"{name}.{field} size\");"
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "_Static_assert(_Generic(&(({name} *)0)->{field}, {ptr}: 1, default: 0), \"{name}.{field} type\");"
+            )
+            .unwrap();
+        }
+    }
+    out
+}
