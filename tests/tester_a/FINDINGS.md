@@ -89,3 +89,14 @@
 - 实际：`x lower` 把 `return -1.0` 直接降级成 `v0 = fconst.f64 0.0; return v0`，把 `return -1.0 / 0.0` 也降级成 `fconst.f64 0.0; return v12`，导致运行时返回 `0.0` 而非 `-1.0` / `"-Infinity"`
 - 复现：`cargo test -p tester_a --test m5_tools_a m5_f_a_009_unary_neg_float_lowering`
 - 状态：已修复
+
+## F-A-010　Linux 上等待 SSE 事件流期间调用 `Server::stop()` 误报“服务还没有给出结果就断开了”，未报告停止
+
+- 基线提交：`fc3815b`
+- 用例：`tests/tester_a/tests/os2_abi_and_mcp_162_a.rs`（`i2_162_mcp_deadlines_concurrency_stop_and_errors`，Windows 通过，Linux 失败）
+- 范围条目：`I2-162-linux.md` MD5
+- 依据：`tests/scope/I2-162-linux.md` MD5 要求“等待期间 stop 能及时解除调用并报告停止”
+- 期望：在等待 `text/event-stream` 响应期间调用 `Server::stop()` 后，调用及时返回并报告已停止（如“已经停掉了”，与 Windows 及停后调用一致）
+- 实际：Linux 上 `tcp.shutdown(Shutdown::Both)` 使阻塞中的读返回 EOF（`Ok(0)`），`follow()` 返回 `Ok(None)`，`ask()` 未先检查 `self.sockets.is_closed()`，直接返回 `MCP 服务“mock162”出错：服务还没有给出结果就断开了`
+- 复现：`wsl.exe bash tests/runner/linux.sh`（或 Linux 上 `cargo test -p tester_a --test os2_abi_and_mcp_162_a i2_162_mcp_deadlines_concurrency_stop_and_errors`）
+- 状态：未修复（已知失败，归属 Linux / `runtime/mcp/src/web.rs`）
