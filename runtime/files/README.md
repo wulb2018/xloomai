@@ -21,11 +21,17 @@ let answer = report.result;
 - `Absent` 表示本层已确认没有原始码，包括本地校验及无原始码的标准库错误。`Unrecorded` 表示历史路径没有提供足够信息，例如 Windows 回收站只有综合拒绝结果时，来源记 Unknown。Reconstructed 预留给用已有数值重建的错误。兼容消息转换不构成新的系统失败。
 - 新增详细信息不重试，不补做目标探测。保留原来的平台行为，包括 Windows 占用重试、Linux 打开被中断后的处理、核对链接和目录种类。只记录最终返回的错误。已有目录的 make_folder 是成功，Linux 中间的 EEXIST 不作为失败上报。列表中按原规则忽略的条目、清理失败和早期重试不另作错误历史。
 
-## 完成量与后续接入
+## 完成量
 
 - `unit` 对读写为 Bytes，对 list、about 为 Entries，对目录、改名和移除为 Operations。后者表示一次完整请求，不能据此推断创建了几层目录。列表计交付项。读文本按解码及去 BOM 前读入的字节计。未指定请求数量时 requested 为 None。
 - 读失败仍记录本次已读入的字节。成功短读与正长度请求在 EOF 返回空都可观察到 EOF，读满或零长度请求不证明已到 EOF。`eof_observed` 为假仅表示未观测到。读取失败不靠返回空内容推断。
 - 前置校验拒绝时 completed 为 Some(0)。可能已有副作用的阶段失败时，完成量缺乏证据就用 None，outcome_known 为假。包括逐级创建、临时文件替换、write_all 部分写入、改名和回收站。不会补猜已写数量。策略或输入错误建议 No，其余默认 Unknown。没有证据时不建议 WhenReady。
-- 未来版本可在 `runtime/core/src/runtime/v5/allowed/files.rs` 的阻塞任务中选择详细入口。与纯 X `std.system.SystemErr` 对接时，operation 原样传递，System 对应 os，其余来源按同义分支映射。Missing、AlreadyExists、InvalidPath、WrongKind、PermissionDenied 等对应 not_found、already_exists、bad_path、wrong_kind、permission_denied。细分类别可用 other 的固定名称，不能传调试字符串。码域用 errno、win32、ntstatus、hresult，u32 无损转 I64。Absent 与 Unrecorded 分别对应 absent 和 not_recorded。字节量转 Progress.bytes，超过 I64 的量不能截断。非字节量在 X 端未扩展前用 not_applicable。outcome_known 与 retry 按同义字段传递。旧 FsErr 的转换只能保留旧值已有的信息。
 
-本次没有改变 X 的接入方式。Folder::open、holds、运行时进入文件库前的拒绝和取消不属于 perform_detailed 的观测范围。
+## X 调用
+
+[宿主](../core/src/runtime/v5/allowed/files.rs)在原阻塞任务里调用一次 `perform_detailed`。旧 `std.fs.Folder@1` 仍取兼容结果。新 `std.system.Folder@1` 共享成功值，失败只按 [detail 的映射](../core/src/runtime/v5/allowed/system.rs)交付 `SystemErr`，不提取本地消息，也不再次访问文件。
+
+- operation 原样传递。System 对应 os，其余来源按同义分支映射。Missing、AlreadyExists、InvalidPath、WrongKind、NotText 分别对应 not_found、already_exists、bad_path、wrong_kind、invalid_utf8。只读授权、保护对象与隐藏名统一为 policy / permission_denied，系统权限拒绝为 os / permission_denied。RootChanged 对应 other("root_changed")。常见 I/O 按 ErrorKind 细分，其余 I/O 为 other("io")。
+- 原始域为 errno、win32、ntstatus 或 hresult，u32 无损转 I64。Absent 与 Unrecorded 分别对应 absent 和 not_recorded。字节量转 Progress.bytes，每项未知或超过 I64 时独立给 none。非字节操作给 not_applicable。outcome_known 与 retry 按同义字段传递。
+- 新接口的参数超过本地编解码容量时，尚未执行操作，返回 library / too_large、absent、完成零字节（适用时）、结果确定、不可重试。返回值超限则保留操作已有的完成量和确定性。文件库自身的读写额度仍按策略处理。负起点或长度仍断线。
+- 阻塞任务异常退出且没有报告时，给 library / failed、absent、完成量未知、结果不确定、重试建议未知。未放行、撤权、取消、线故障和参数地址无效仍走各自原有通道。Folder::open 与 holds 不在 perform_detailed 的观测范围内。

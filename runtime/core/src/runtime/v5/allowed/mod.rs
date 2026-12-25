@@ -12,6 +12,7 @@ pub use drain::LocalDrain;
 use drain::{Gate, Turn};
 mod files;
 mod programs;
+mod system;
 
 /// 一次放行同时做几件事，别的排队。
 const AT_ONCE: u32 = 8;
@@ -32,18 +33,17 @@ enum Kind {
 
 type Abi = (x_xir::Unit, Codec);
 
-impl Kind {
-    const ALL: [Self; 2] = [Self::Folder, Self::Program];
+/// 放行按资源种类管理，参数与返回布局跟随调用方实际声明的依赖。
+#[derive(Clone, Copy, PartialEq)]
+enum Contract {
+    Folder,
+    SystemFolder,
+    Program,
+}
 
-    fn iface(self) -> &'static str {
-        match self {
-            Self::Folder => "std.fs.Folder",
-            Self::Program => "std.process.Program",
-        }
-    }
+impl Kind {
     fn of(iface: &IfaceInfo) -> Option<Self> {
-        let mut all = Self::ALL.into_iter();
-        all.find(|k| iface.name == k.iface() && iface.major == 1)
+        Contract::of(iface).map(Contract::kind)
     }
     fn noun(self) -> &'static str {
         match self {
@@ -51,11 +51,42 @@ impl Kind {
             Self::Program => "程序",
         }
     }
+    fn iface(self) -> &'static str {
+        match self {
+            Self::Folder => "std.fs.Folder@1 或 std.system.Folder@1",
+            Self::Program => "std.process.Program@1",
+        }
+    }
+}
+
+impl Contract {
+    const ALL: [Self; 3] = [Self::Folder, Self::SystemFolder, Self::Program];
+
+    fn kind(self) -> Kind {
+        match self {
+            Self::Folder | Self::SystemFolder => Kind::Folder,
+            Self::Program => Kind::Program,
+        }
+    }
+
+    fn iface(self) -> &'static str {
+        match self {
+            Self::Folder => "std.fs.Folder",
+            Self::SystemFolder => "std.system.Folder",
+            Self::Program => "std.process.Program",
+        }
+    }
+    fn of(iface: &IfaceInfo) -> Option<Self> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|k| iface.name == k.iface() && iface.major == 1)
+    }
     fn abi(self) -> &'static Abi {
         static FOLDER: OnceLock<Abi> = OnceLock::new();
+        static SYSTEM_FOLDER: OnceLock<Abi> = OnceLock::new();
         static PROGRAM: OnceLock<Abi> = OnceLock::new();
         let (abi, text) = match self {
             Self::Folder => (&FOLDER, include_str!("folder.xir")),
+            Self::SystemFolder => (&SYSTEM_FOLDER, include_str!("system-folder.xir")),
             Self::Program => (&PROGRAM, include_str!("program.xir")),
         };
         abi.get_or_init(|| {
@@ -72,18 +103,17 @@ impl Kind {
 
 /// 镜像里的接口和类型要和宿主的一致。
 pub(super) fn validate(h: &Header, m: &Metadata) -> Result<(), String> {
-    for kind in Kind::ALL {
-        let mut ports = h.needs.iter().map(|n| &n.iface);
-        let Some(iface) = ports.find(|i| i.name == kind.iface()) else {
+    let mut parsed = None;
+    for iface in h.needs.iter().map(|n| &n.iface) {
+        // 同名但版本不符也交给 same_layout 拒绝。混用多个键只解析一次类型表。
+        let Some(contract) = Contract::ALL.into_iter().find(|c| c.iface() == iface.name) else {
             continue;
         };
-        let (unit, diags) = x_xir::check(&m.info.types);
+        let (unit, diags) = parsed.get_or_insert_with(|| x_xir::check(&m.info.types));
         if !diags.is_empty() {
             return Err(format!("{} 的类型表无效", iface.name));
         }
-        std::iter::once(iface)
-            .chain(ports.filter(|i| i.name == kind.iface()))
-            .try_for_each(|i| same_layout(&kind.abi().0, i, &unit.types, &[]))?;
+        same_layout(&contract.abi().0, iface, &unit.types, &[])?;
     }
     Ok(())
 }
@@ -198,7 +228,7 @@ impl Inner {
         let iface = &need.iface;
         if Kind::of(iface) != Some(kind) {
             return Err(Unused::Unfit(format!(
-                "{strand} 的依赖 {key} 是 {}@{}，不是{}（{}@1）",
+                "{strand} 的依赖 {key} 是 {}@{}，不是{}（{}）",
                 iface.name,
                 iface.major,
                 kind.noun(),
@@ -329,35 +359,48 @@ impl Reply {
     }
 }
 
+pub(super) struct Binding {
+    site: Arc<Site>,
+    contract: Contract,
+}
+
 impl Call<'_> {
     /// 这个依赖现在是用户放行的东西时，返回它。
-    pub(super) fn allowed(&self, port: usize) -> Option<Arc<Site>> {
+    pub(super) fn allowed(&self, port: usize) -> Option<Binding> {
         let key = self.vm.spec.needs.get(port)?;
         let st = self.vm.st();
-        let id = Self::bound(st.strands.get(&self.vm.id)?, key)?;
-        let mut all = st.allowed.0.iter();
-        all.find(|g| g.site.id == id && g.site.gate.accepts(self.undo))
-            .map(|g| g.site.clone())
+        let strand = st.strands.get(&self.vm.id)?;
+        let id = Self::bound(strand, key)?;
+        let grant = st.allowed.0.iter().find(|g| g.site.id == id)?;
+        let need = strand.needs.iter().find(|n| n.key == *key)?;
+        let contract = Contract::of(&need.iface)?;
+        let site = &grant.site;
+        (contract.kind() == site.what.kind() && site.gate.accepts(self.undo)).then(|| Binding {
+            site: site.clone(),
+            contract,
+        })
     }
 
     pub(super) async fn use_allowed(
         &mut self,
-        site: Arc<Site>,
+        binding: Binding,
         port: usize,
         member: usize,
         args: usize,
         ret: usize,
         act: bool,
     ) -> Result<u64, String> {
-        let kind = site.what.kind();
-        let codec = &kind.abi().1;
+        let Binding { site, contract } = binding;
+        let codec = &contract.abi().1;
         let Some((input, output)) = codec.calls.get(member).filter(|_| !act) else {
-            return Err(format!("{} 没有这个成员", kind.iface()));
+            return Err(format!("{} 没有这个成员", contract.iface()));
         };
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
-        let reply = match kind {
-            Kind::Folder => self.files(site, member, input, mem).await?,
-            Kind::Program => self.run_program(site, member, input, mem).await?,
+        let reply = match contract {
+            Contract::Folder | Contract::SystemFolder => {
+                self.files(site, contract, member, input, mem).await?
+            }
+            Contract::Program => self.run_program(site, member, input, mem).await?,
         };
         match reply {
             Reply::Done(data) => {

@@ -1,0 +1,86 @@
+xir 0.2
+unit "std.system" library
+
+type "std.fs.Entry" record size 40 align 8 {
+    path: "String" @0
+    is_folder: "Bool" @16
+    size: "I64" @24
+    modified: "std.time.Instant" @32
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.time.Instant" record size 8 align 8 {
+    unix_ns: "I64" @0
+}
+
+iface "std.system.Folder" @1 {
+    fn place() -> "String"
+    fn can_write() -> "Bool"
+    fn list(path: "String") -> "Result[List[std.fs.Entry], std.system.SystemErr]"
+    fn about(path: "String") -> "Result[std.fs.Entry, std.system.SystemErr]"
+    fn read_text(path: "String") -> "Result[String, std.system.SystemErr]"
+    fn read(path: "String", start: "I64", len: "I64") -> "Result[Bytes, std.system.SystemErr]"
+    fn write(path: "String", data: "Bytes") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn append(path: "String", data: "Bytes") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn make_folder(path: "String") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn rename(path: "String", to: "String") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn remove(path: "String") -> "Result[Unit, std.system.SystemErr]" uses fire
+}
