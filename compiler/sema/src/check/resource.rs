@@ -1,22 +1,96 @@
 //! OS1：在普通类型检查之后检查 resource 绑定（spec/types.md）。编号只能直接用在原依赖上，
 //! 在构造容器、泛型实参或普通别名之前就拦住泄漏。普通 const 沿用原规则。
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use super::{diag, strip_paren};
-use crate::load::ModId;
+use super::{diag, strip_paren, Ctx, DefKind, Fx, Ty, TypeId, I64};
 use crate::typed::{key, Callee, Key, Ref, Typed};
 use x_syntax::ast::*;
 use x_syntax::Diag;
 
-pub(super) fn check(block: &Block, typed: &Typed, modules: &HashMap<String, ModId>, diags: &mut Vec<Diag>) {
-    Check { typed, modules, diags, bindings: Vec::new(), flow: Flow::default(), loops: Vec::new(), fence: 0, resource_it: false }.block(block);
+impl Fx<'_, '_> {
+    pub(super) fn resource_protocol(&mut self, iface: &Interface) {
+        let mut methods = Vec::new();
+        for member in &iface.members {
+            let Sig::Fn(f) = &member.sig else {
+                self.report(diag("X0716", member.pos, "资源接口只接受 fn 成员"));
+                return;
+            };
+            let sig = self.fn_sig(self.f, f, &[]);
+            methods.push((f, sig));
+        }
+        let handle = methods.iter().find_map(|(f, s)| match &s.ret {
+            Ty::Res(ok, _) if f.name.name == "open" => match ok.as_ref() {
+                Ty::Adt(id, args) if args.is_empty() && self.distinct_base(id) == Some(I64) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some(id) = handle else {
+            self.report(diag("X0716", iface.name.pos, "资源接口需要 open 返回 Result[编号, 错误]，编号须为 distinct I64"));
+            return;
+        };
+        if !methods.iter().any(|(f, _)| f.name.name == "close") {
+            self.report(diag("X0716", iface.name.pos, "资源接口需要 fn close(id: 编号)"));
+        }
+        let mut seen = HashSet::new();
+        for (f, s) in &methods {
+            let (extra, result) = if f.name.name == "open" {
+                let Ty::Res(_, err) = &s.ret else { continue };
+                (&s.params[..], err.as_ref())
+            } else {
+                if !matches!(s.params.first(), Some((n, Ty::Adt(t, _))) if n == "id" && t == id) {
+                    self.report(diag("X0716", f.name.pos, "资源操作的首个参数应为 id，类型与 open 返回的编号一致"));
+                    continue;
+                }
+                if f.name.name == "close" && (s.params.len() != 1 || s.ret != Ty::Unit || !f.uses.is_empty()) {
+                    self.report(diag("X0716", f.name.pos, "close 只接收 id，返回 Unit，不能声明效应"));
+                }
+                (&s.params[1..], &s.ret)
+            };
+            if extra.iter().any(|(_, ty)| self.contains_handle(ty, id, &mut seen)) || self.contains_handle(result, id, &mut seen) {
+                self.report(diag("X0716", f.name.pos, "资源编号只能出现在 open 的成功值和其它操作的 id 参数中"));
+                // 后续成员也可能经过同一种包装类型泄漏编号。
+                seen.clear();
+            }
+        }
+    }
+
+    // 先检查每次实例化的实参，再按声明去重，避免递归记录无限展开。
+    fn contains_handle(&mut self, ty: &Ty, handle: &TypeId, seen: &mut HashSet<TypeId>) -> bool {
+        match ty {
+            Ty::List(t) | Ty::Opt(t) | Ty::Preview(t) => self.contains_handle(t, handle, seen),
+            Ty::Map(a, b) | Ty::Res(a, b) => self.contains_handle(a, handle, seen) || self.contains_handle(b, handle, seen),
+            Ty::Union(ts) => ts.iter().any(|t| self.contains_handle(t, handle, seen)),
+            Ty::Adt(id, args) => {
+                if id == handle || args.iter().any(|t| self.contains_handle(t, handle, seen)) {
+                    return true;
+                }
+                if !seen.insert(id.clone()) {
+                    return false;
+                }
+                let Some(def) = self.cx.def(id.m, &id.name) else { return false };
+                match def.kind {
+                    DefKind::Record => self.record_fields(id, args).unwrap_or_default().iter().any(|(_, t)| self.contains_handle(t, handle, seen)),
+                    DefKind::Choice => self.variants(id, args).unwrap_or_default().into_iter()
+                        .flat_map(|(_, fs)| fs.unwrap_or_default()).any(|(_, t)| self.contains_handle(&t, handle, seen)),
+                    DefKind::Distinct => self.distinct_base(id).is_some_and(|t| self.contains_handle(&t, handle, seen)),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn check(block: &Block, typed: &Typed, cx: &Ctx<'_>, diags: &mut Vec<Diag>) {
+    Check { typed, cx, diags, bindings: Vec::new(), flow: Flow::default(), loops: Vec::new(), fence: 0, resource_it: false }.block(block);
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Live,
     Socket,
-    Reader,
+    Declared,
 }
 
 impl Kind {
@@ -24,7 +98,7 @@ impl Kind {
         match self {
             Self::Live => method == "next",
             Self::Socket => matches!(method, "next" | "send"),
-            Self::Reader => matches!(method, "read" | "read_at" | "position" | "set_position"),
+            Self::Declared => !matches!(method, "open" | "close"),
         }
     }
 }
@@ -65,7 +139,7 @@ struct Loop {
 
 struct Check<'a, 't> {
     typed: &'t Typed,
-    modules: &'t HashMap<String, ModId>,
+    cx: &'t Ctx<'t>,
     diags: &'t mut Vec<Diag>,
     bindings: Vec<Resource<'a>>,
     flow: Flow,
@@ -76,16 +150,22 @@ struct Check<'a, 't> {
 }
 
 impl<'a> Check<'a, '_> {
-    // 不能仅按方法名识别。只认标准库的接口和同一个直接 need 键。
+    // 旧网络接口保持原状，其它接口必须由声明方显式选择资源协议。
     fn operation(&self, e: &'a Expr) -> Option<(&'a str, Kind, &'a str)> {
         let Callee::Iface { iface, .. } = self.typed.calls.get(&key(e))? else {
             return None;
         };
         let kind = match iface.name.as_str() {
-            "Live" if self.modules.get("net") == Some(&iface.m) => Kind::Live,
-            "Socket" if self.modules.get("net") == Some(&iface.m) => Kind::Socket,
-            "Readers" if self.modules.get("system") == Some(&iface.m) => Kind::Reader,
-            _ => return None,
+            "Live" if self.cx.w.std_mods.get("net") == Some(&iface.m) => Kind::Live,
+            "Socket" if self.cx.w.std_mods.get("net") == Some(&iface.m) => Kind::Socket,
+            _ => {
+                let def = self.cx.def(iface.m, &iface.name)?;
+                let ItemKind::Interface(i) = self.cx.item(&def) else { return None };
+                if !i.resource {
+                    return None;
+                }
+                Kind::Declared
+            }
         };
         let ExprKind::Call { callee, .. } = &e.kind else {
             return None;
@@ -109,13 +189,13 @@ impl<'a> Check<'a, '_> {
             _ => None,
         };
         if let Some((provider, kind, op)) = call.and_then(|e| self.operation(e)) {
-            if matches!((kind, op), (Kind::Live, "open" | "open_send") | (Kind::Socket, "connect") | (Kind::Reader, "open")) {
+            if matches!((kind, op), (Kind::Live, "open" | "open_send") | (Kind::Socket, "connect") | (Kind::Declared, "open")) {
                 self.bindings.push(Resource { binding, provider, kind });
                 return;
             }
         }
         self.diags.push(
-            diag("X0713", value.pos, "resource 要直接取得标准依赖打开的连接或文件读取器")
+            diag("X0713", value.pos, "resource 要直接从资源接口或标准网络依赖取得资源")
                 .hint("用 `resource s = live.open(req)?`、`resource f = files.open(path)?` 或带 else 的写法。open_send 和 connect 要用 fire、? 和 compensate。普通值用 const"),
         );
     }
@@ -302,7 +382,7 @@ impl<'a> Check<'a, '_> {
     fn argument(&self, value: &Expr) -> Option<usize> {
         match &strip_paren(value).kind {
             ExprKind::Field { base, name } if name.name == "id" => self.lookup(base).filter(|&i| self.bindings[i].kind == Kind::Live),
-            _ => self.lookup(value).filter(|&i| matches!(self.bindings[i].kind, Kind::Socket | Kind::Reader)),
+            _ => self.lookup(value).filter(|&i| self.bindings[i].kind != Kind::Live),
         }
     }
 
@@ -338,7 +418,7 @@ impl<'a> Check<'a, '_> {
                 } else if self.lookup(e).is_some() {
                     self.diags.push(
                         diag("X0714", e.pos, format!("资源 `{n}` 不能作为普通值使用"))
-                            .hint("不能复制、保存、返回或提取编号。向打开它的依赖借用，或只取状态码和响应头"),
+                            .hint("不能复制、保存、返回或提取编号。把它借给原依赖的操作，取出普通数据再传递"),
                     );
                 }
             }

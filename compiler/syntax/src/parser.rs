@@ -739,6 +739,10 @@ impl Parser {
         if remote {
             self.bump();
         }
+        let resource = !remote && self.at_ident("resource");
+        if resource {
+            self.bump();
+        }
         let mut members = Vec::new();
         if self.body_open()? {
             while !self.body_end()? {
@@ -782,7 +786,7 @@ impl Parser {
                 members.push(IfaceMember { doc, sig, pos });
             }
         }
-        Ok(Interface { name, version, remote, members })
+        Ok(Interface { name, version, remote, resource, members })
     }
 
     fn record(&mut self) -> PResult<Record> {
