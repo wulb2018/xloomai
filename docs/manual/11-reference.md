@@ -275,3 +275,9 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 `std.os.Sessions@1` 通过 `open(Spawn)` 启动已授权的固定程序。`SessionId` 只在所有者调用内借用，`ChildInfo` 的 pid 只供观察。`Transport` 选管道或伪终端，`Containment` 指定管理范围。需要整树保证时用 strict_tree，不支持就拒绝启动。
 
 写入检查实际量，`close_input` 只关闭输入。按 `Channel` 区分 stdout、stderr 和合并的 terminal，`PipeRead` 分开数据、超时和 EOF。`join` 返回 none 只代表这次没有取得终态。`Completion` 保留实际退出状态、`StopReason` 和截断证据。`send_signal` 使用 `Signal` 和 `Recipient`，不接收任意 PID。`stop` 请求停止，`close` 释放会话。使用前需要宿主绑定。
+
+### 按调用方放行网络
+
+`std.net.Resolver@1` 解析 `Endpoint`，`Family` 指定地址族。`Listener@1` 用 `ListenerId` 等待一次性 `AcceptTicket`，`Tcp@1` 用 `TcpOpen` 和 `Route` 主动连接或取走连接。`TcpId` 上的 `StreamRead` 区分非空数据、超时和结束，`Half` 指定半关闭方向。`Udp@1` 使用 `UdpId`、`Membership` 和 `Datagram`，完整性见 `Integrity`。`Server@1` 用 `ExchangeId` 处理一次入站 HTTP 流式响应或 WebSocket 升级。
+
+这些依赖仍需 x.pack 的 `allow net`。发起线的地址范围不包含密钥，不能代替宿主对监听、代理、解析结果、组播和实际目标的逐项放行。新提供方接入前只做编译和离线替身验证。

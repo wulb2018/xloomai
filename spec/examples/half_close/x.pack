@@ -1,0 +1,2 @@
+pack half_close @1.0.0
+allow net "127.0.0.1:9000"

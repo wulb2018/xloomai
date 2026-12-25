@@ -334,7 +334,7 @@ strand "weather.Weather" @1 {
 }
 ```
 
-- `net "模式"`：降级按 `x.pack` 的 `allow net` 算出这根线所在的包得到的范围，每个模式一行（[net.md](net.md) 第 3 节）。模式是 `*`、`主机`、`主机:端口`、`*.域名`、`*.域名:端口`，IPv6 地址写在方括号里；写错报 X1011。
+- `net "模式"`：降级按 `x.pack` 的 `allow net` 算出这根线所在的包得到的范围，每个模式一行（[net.md](net.md) 第 3 节）。模式是 `*`、`主机`、`主机:端口`、`*.域名`、`*.域名:端口`，IPv6 地址写在方括号里；写错报 X1011。 net.md 第 9 节的 Resolver、Listener、Tcp、Udp、Server 同样携带包范围，单独使用这些接口不发 `key` 行。
 - `key "名字"`：降级按 `x.pack` 的 `allow key` 算出，每个名字一行，顺序照 `x.pack`（net.md 3.1）。只能出现在 `need` 了 `std.net.Http`、`std.net.Live` 或 `std.net.Socket` @1 的线上；名字写错、写了两次报 X1011。
 - `need 键 "std.net.Http" @1`（还有 `std.net.Live`、`std.net.Socket`，net.md 第 5、6 节）是普通的依赖：织入的线里没有 `give` 它的，就由宿主自带的客户端提供，宿主按**调用方这根线**的 `net` 行放行（net.md 第 2 节）。
 - `listen "地址" 键`：只出现在根包的线上。地址是 `主机:端口` 或 `:端口`；`键` 必须是这根线 `give` 的、接口是 `std.net.Handler` @1；同一个地址只能写一次。违反时报 X1011。宿主持有端口，每个请求变成一次对 `键.handle` 的调用（第 13 节的可以等待的调用）；`Replace` 时不关端口。

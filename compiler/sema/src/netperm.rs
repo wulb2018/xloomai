@@ -2,7 +2,7 @@
 //!
 //! - 根包（命令行给出的包）自己写的、不带 `for` 的 `allow net` 是它的范围；依赖的包得到的是各个根包
 //!   用 `allow net "..." for 包名` 授予它的。依赖自己写的 `allow net` 只是请求，用在提示里。
-//! - 线 `need` 了 `std.net` 的 `Http`、`Live` 或 `Socket`，所在的包却没有范围，报 X0480。根包的线报在 `need` 这一行；依赖的线
+//! - 线 `need` 了 `std.net` 的 受管网络接口，所在的包却没有范围，报 X0480。根包的线报在 `need` 这一行；依赖的线
 //!   要根包来改，报在根包的 `x.pack` 上。
 //! - `allow key` 的规则和 `allow net` 一样；依赖请求了、根包没有授予时只报警告 X0483（net.md 3.1）。
 //! - `listen` 只看根包的；依赖里的报警告 X0482，也报在根包的 `x.pack` 上。
@@ -71,7 +71,12 @@ pub fn listens_of<'w>(w: &'w World, p: PkgId, strand: &str) -> Vec<&'w crate::pa
 }
 
 /// 由宿主提供的、要网络范围的接口。
-const CLIENTS: [&str; 3] = ["Http", "Live", "Socket"];
+const CLIENTS: [&str; 8] = ["Http", "Live", "Socket", "Resolver", "Listener", "Tcp", "Udp", "Server"];
+
+/// 降级与前端核对同一份接口清单。地址范围和宿主 key 是两项独立能力。
+pub fn requires_scope(iface: &str) -> bool {
+    iface.strip_prefix("std.net.").is_some_and(|name| CLIENTS.contains(&name))
+}
 
 /// `std.net` 里的类型。
 fn is_net(w: &World, ty: &Ty, name: &str) -> bool {
