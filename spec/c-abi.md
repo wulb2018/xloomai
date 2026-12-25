@@ -1,8 +1,8 @@
 # 目标 C 布局、函数签名与 X 声明
 
-`x abi` 以显式目标计算 C 结构体布局。格式 1 只描述结构体，格式 2 另含函数原型，见[第 4 节](#4函数声明格式-2)。输入是一份经人工核对或由工具生成的 JSON 声明。命令只读取这份文件，结果写到标准输出。它不执行头文件、加载动态库、申请资源或改变 `.xs` 的线 ABI。真正调用外部函数还要由适配器检查权限、参数、所有权与生命周期。
+`x abi` 以显式目标计算 C 结构体布局。格式 1 只描述结构体，格式 2 另含函数原型，见[第 4 节](#4函数声明格式-2)。输入是一份经人工核对或由工具生成的 JSON 声明。生成模式只读取声明文件，`--bind` 另读取两份清单，结果写到标准输出。它不执行头文件、加载动态库、申请资源或改变 `.xs` 的线 ABI。真正调用外部函数还要由适配器检查权限、参数、所有权与生命周期。
 
-## 1　从一份声明生成三种文件
+## 1　从一份声明生成四种文件
 
 在仓库根目录使用编译出的 `x`。下列例子以 PowerShell 7 为例。声明见 [reference.json](abi-examples/reference.json)，对应 [reference.h](../tools/abi/reference.h) 中的两个结构体。
 
@@ -13,6 +13,7 @@ x abi $inputFile --target $t
 x abi $inputFile --target $t --emit x > target/records.x
 x check target/records.x
 x abi $inputFile --target $t --emit c-check > target/records.check.h
+x abi $inputFile --target $t --emit c-header > target/records.h
 ```
 
 `--target` 必填。可选 `x86_64-pc-windows-msvc` 或 `x86_64-unknown-linux-gnu`。在任一平台均可生成两个目标的结果。`--emit` 只能指定一次。完成返回 0，声明有误或生成失败返回 1，参数、目标、读取或文件编码错误返回 2。失败时诊断写到标准错误，命令不输出半份结果。
@@ -22,6 +23,7 @@ x abi $inputFile --target $t --emit c-check > target/records.check.h
 | `json`（默认） | `version`、`target`、`records`。按输入顺序给出 C 与 X 名字、记录和字段的 `size`、`align`、每个字段的 `offset`、`type`、`count` 和 `x_type`。单位为字节，偏移相对直接包含字段的结构体。报告中非数组的 `count` 为 `null` |
 | `x` | 生成带文档注释的 `pub record`。在内存中按独立 X 模块检查并格式化。X 记录保留字段的值和类型，不能把它的内存当作 C 结构体。固定数组用 `List[T] len N..=N` 表达，跨边界时仍须逐元素转换 |
 | `c-check` | 生成 C11 编译期断言，需在原头文件之后包含。核对目标宏、字节和指针宽度、结构体大小和对齐、成员偏移、大小及兼容类型。数组还核对元素类型和长度。类型检查使用字段地址的 `_Generic`，不会读取空指针 |
+| `c-header` | 生成独立的 C11 结构定义、函数声明及布局断言，供适配器的调用方包含，见第 6 节 |
 
 要让 C 编译器独立复核声明，在 `target/check.c` 写入下面两行。
 
@@ -150,3 +152,31 @@ x abi spec/abi-examples/sum.json --target x86_64-pc-windows-msvc --bind spec/abi
 ### 5.2　宿主边界
 
 成功输出包含双方身份、协商版本、锁定摘要、隔离模式、去重排序后的 permissions、逐项 imports、完整 abi 和 authorized=false。计划是可伪造的普通数据。宿主须从可信来源重新核实包、发布者、适配器、目标、实际库与依赖闭包、摘要、导出和原型。装载前按实例、调用方和具体能力独立检查，撤权后阻止新调用，并等待进入库的调用全部退出再释放。版本或绑定变化时不得复用旧授权。R08 的静态适配器不自动执行该计划。实际装载、原始文件校验、依赖锁和隔离由 R09 验收。
+
+## 6　C11 头文件、回调与反向入口
+
+`--emit c-header` 生成独立的 C11 头文件。按目标检查指针和字节宽度，按依赖顺序写 typedef、定长数组、extern 原型和布局断言。同一文件可重复包含。采用默认目标调用约定，调用方不得另行指定打包或改变调用约定。C 符号必须避开目标头文件的保留名和宏。输出是给调用方的声明，不包含动态装载、导出实现或跳转到 X 线的地址。已有库另用 `--emit c-check` 在独立翻译单元包含原头后比对，避免重复定义结构体。
+
+```text
+x abi spec/abi-examples/visit.json --target x86_64-pc-windows-msvc --emit c-header
+x abi spec/abi-examples/count.json --target x86_64-unknown-linux-gnu --emit c-header
+x abi spec/abi-examples/exports.json --target x86_64-unknown-linux-gnu --emit c-header
+```
+
+### 6.1　从 X 调用同步回调库
+
+[visit.json](abi-examples/visit.json) 的 byte_callback 是 `uint32_t (*)(void *, uint8_t)`，紧随一个 context。只允许原生调用线程在函数返回前同步调用。输入按字节顺序借用，回调不得保存指针、跨线程、重入同一条 X 线、等待自身或让异常越过 C 边界。不能确认这些条件就拒绝本模式。含回调的原声明仍不能生成普通 X 接口或通过适配器 1 的绑定检查。
+
+[调用示例](abi-examples/count.x.in)把需要比较的字节作为值传入。[count.c](abi-examples/count.c) 使用本次调用独有的局部上下文，调用 [126 的 abi_visit](../tools/abi/reference.c)。长度大于 UINT32_MAX 时先返回 -2；成功只写一次输出。空输入返回零，零字节也是普通数据。X 不接触指针。复现时用相同目标生成 visit.h、count.h，分别对应 visit.json 和 [count.json](abi-examples/count.json)。以 count.json 运行 [R08 生成器](../runtime/core/native/README.md)，模块取 sample，头取 count.h。把 count.x.in 追加到生成的 sample.x，构建 sample.Counter。编译 adapter.c、count.c 和 reference.c，一起链接到静态适配宿主。按 R08 示例给 sample.Counter 的 api 放行，调用 count 并确认草稿，输入 `{"input":"AgAC/w==","needle":2}` 得到 `{"ok":2}`。使用完成后撤销并核对排空。
+
+### 6.2　从 C 调用 X
+
+[exports.json](abi-examples/exports.json) 描述 [180 适配器](../tools/abi/embedded/README.md) 的四个 C 入口。两目标上 int 对应 int32_t，句柄为 uint64_t。生成的头不定义应用自有的状态常量，数值约定沿用 [ledger.h](../tools/abi/embedded/ledger.h)。C 客户端使用生成头时仅补充原头里的 ledger_status、ledger_handle 别名及 LEDGER_ 常量。结构定义和函数原型只保留生成的那一份。
+
+创建时先核实来源与绑定资格，再织入受信任镜像、激活并核验工具签名。句柄为适配器颁发的不透明编号，绑定创建线程、实例和代际。错误线程、未知工具、错签名、空输出、旧句柄、重复释放必须拒绝，不写输出。数字不能直接转换为线程、宿主或 X 对象指针。非空输出须由调用方保证有效、对齐、可写，不支持别名覆盖。适配器先在自己的缓冲区取得成功值，再逐字段复制。不得跨边界展开异常或泄露 X 内存。返回错误不能据此推断外部操作已回滚。现有样本由 Rust 适配器导出符号，状态和计算位于 [X 线](../tools/abi/embedded/state.x)，只验证单线程合同。
+
+### 6.3　异步与撤销
+
+异步订阅另走 R10 的受控提供方，不能冒充同步 context。注册时固定调用方、实例、键、代际、线程归属、生产者停止方法、容量、溢出行为和释放者。生产线程在准入与在途计数的同一临界区核验代际。进入后复制有界数据并排队，由拥有执行权的线消费。不得直接操作线字段。排队、消费和回传都检查同一代。满队列明确拒绝或按声明合并状态事件，不能吞掉终态。停止和完成只交付一个终态。
+
+撤权、换线或释放先关闭旧代入口，再请求停产，拒绝迟到投递，同时归还已持有的对象。在回调内停止只登记请求，不能自等。由外部持有者确认所有生产者不再进入、在途回调退出、队列排空或取消和线程清理完成后，才释放上下文及库。不能证明停产时保留资源或整体回收原先隔离的进程，超时不能当作正常卸载。见 [174 双端验证](../tools/abi/LIFETIME.md)。

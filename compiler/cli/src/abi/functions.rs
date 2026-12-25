@@ -69,6 +69,8 @@ pub(super) struct Prototype<'a> {
     returns: &'a str,
     params: &'a [Param],
     pub c_type: String,
+    #[serde(skip)]
+    pub declaration: String,
     pub x_signature: Option<String>,
     success_code: Option<i32>,
 }
@@ -181,6 +183,7 @@ impl Function {
             returns: &self.returns,
             params: &self.params,
             c_type: format!("{} (*)({params})", self.returns),
+            declaration: format!("{} {name}({params})", self.returns),
             x_signature: (!callback).then(|| {
                 format!(
                     "fn {}({}) -> {result} uses fire",
