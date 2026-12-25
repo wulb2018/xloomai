@@ -573,7 +573,7 @@ X41 是平台中立的小窗合同和可离线运行的消息处理代码。需�
 
 ### 21.2　标准流和终端
 
-`std.system.Console@1` 是显式依赖，由宿主按实例和键分别放行 `Standard.input`、`output`、`diagnostic`。不隐式继承控制协议、工具 JSON 或日志通道。接口声明不提供真实设备。见[控制台示例](examples/console.x)。
+`std.system.Console@1` 是显式依赖，由宿主按实例和键分别放行 `Standard.input`、`output`、`diagnostic`。不隐式继承控制协议、工具 JSON 或日志通道。嵌入式宿主需[单独绑定](../runtime/core/streams.md)。见[控制台示例](examples/console.x)。
 
 - `info(stream)` 区分 redirected 和 terminal，终端尺寸以字符格数表示，未知为 none。只有明确支持时 color 才为真。查询失败返回 SystemErr，不能靠猜测开启控制码。提供方不得给重定向自动添加颜色、换行或编码转换。
 - `read(len, mode)` 从输入读取至多 len 字节，使用 ReadChunk 的 EOF 规则。`normal` 不改变模式。`hidden` 临时关闭回显，`raw` 请求临时原始模式，两者只适用于终端。取不到原设置或无法切换时读前失败，禁止降级成回显。互斥持有模式直到恢复，包括成功、失败、取消、撤权和换线。恢复失败不得报告成功，停止继续借用，清理与审计不得记录输入。关闭回显本身不保护 X 返回值，不能把私密数据作为工具结果。
@@ -605,3 +605,33 @@ x run spec/examples/changes.x decide --json '{"pending":{"sequence":4,"first_ms"
 ```
 
 返回截止 150 和待处理状态。原始名采用 OsString 的 JSON 表示，Linux 二进制为 Base64，Windows 为 UTF-16 单元数组。compare 的参数为 baseline 和 current。离线用法不需要目录授权。[实时示例](examples/monitor.x)使用同一组计算，需宿主提供 Changes。
+
+## 23　`std.ipc`
+
+### 23.1　消息与身份
+
+`Links@1` 绑定 Windows named_pipe 或 Linux unix_socket，一个键对应一个已审核的本机端点、角色、用户边界和协议。connect 主动连接，accept 仅接收一条已核准的连接。实际地址来自宿主，不能通过本机接口转向网络管道、远端主机或任意路径。先用操作系统提供的凭据核验对端，再交付 LinkId。无法确认身份时拒绝。`peer` 返回不含系统句柄的 principal 和 incarnation，进程号、路径和自报字段均不能证明身份。连接更换必须换代。
+
+消息用四个小端字节表示无符号正文长度，最大 4194304 字节。`frame_length(header)` 只接受完整四字节头，超限返回 none。先核长度再分配。每次 send 只提交一个完整消息，头与正文不可与其它消息交错。部分发送后结果不明时停止该连接，不盲目重发。receive 将空 message、timeout 与正常 eof 分开。超时保留未完成帧，半帧断开、长度超限或损坏返回错误并终止，禁止把残片当成下一帧。timeout_ms 为 0 至 60000，零只查当前状态。
+
+### 23.2　视图
+
+`Views@1.open` 的 source 为预先放行的对象或收到的转交票据。`Region` 用非负 I64 字节偏移和长度，打开长度必须大于零。`fits(size)` 和 `subrange(child)` 先核上界再相加，空子范围可以位于末尾。视图内所有偏移都相对于本视图。不得因页对齐扩大可访问区间。read 只给独立 Bytes，write 只接收已有数据，单次最多 4 MiB。不暴露地址、页引用、可执行映射或跨线共享可写值。见[前缀快照](examples/mapped.x)。
+
+`Rights.snapshot` 固定打开时的只读副本。read 是对授权对象的只读访问，update 才允许写。restrict 只允许 `permits` 指定的同级或缩权方向，转为 snapshot 时先固定副本。private_pages 的写入不落回原对象，禁止以 flush 假装持久。shared_pages 需要另外放行，提供方负责同步，flush 成功只表示该范围已要求回写，不保证目录或硬件已同步。
+
+提供方使用稳定对象并逐次检查有效长度。对象缩短或底层变化不能造成越界、进程崩溃或访问别的对象。不能安全保持活视图时拒绝或要求显式快照。取消只撤销交付，不允许立即复用内核仍持有的缓冲。阻止新借用，等映射、固定页与在途操作全部释放后才能认定排空。
+
+### 23.3　受限转交
+
+`destination` 只为当前链接签发 Destination，不能由 Peer 或地址换得。`offer` 指定已核准的收件通道、原视图的子范围和缩减后的权限。发送方、接收方、对象和本次转交均需单独放行。限同一服务管理域的本地通道，禁止跨主体时隐式继承权利。私有页只能转交独立快照，不能把快照变成活对象。
+
+收件方用 `take_ticket` 接收宿主管理的带外凭据，超时为 none。普通消息中的数字不是凭据。`Views.open(transferred)` 只对指定收件实例、调用、键及代生效，范围相对于转交子区间，再次核权后至多消费一次。不得通过重新打开改变共享方式、扩大范围或增加写权限。关闭、撤权、拆出与换代回收未领票据，禁止迟到回复进入新代。已授出的活视图保留对原授权的依赖。close 幂等，调用结束时宿主回收。
+
+### 23.4　目标专用包
+
+[Windows COM](abi-examples/win_com/api.x) 的 Objects 按已审核的类、接口、成员与参数布局绑定。线程归属由宿主维护，单线程单元必须在所属线程调度和释放，跨单元使用需要正规封送。不得把输入字节当成接口指针。失败保留实际 HRESULT 与来源。
+
+[Linux D-Bus](abi-examples/linux_dbus/api.x) 的 Proxies 分开授权 session 和 system_bus。服务名、对象路径、接口及允许的成员、签名由绑定决定。打开时固定唯一所有者，调用前校验参数，回复要核对来源、调用序号和授权代。所有者改变时旧代理失效。无文件描述符转交权限时拒绝附加句柄。
+
+两个包只提供 X 声明和示例，不能仅凭安装包获得权限。超时不保证对端没有执行，取消和失败不得自动重放。未实现的平台设施应拒绝绑定，不能假装成功。

@@ -485,3 +485,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 `std.net.Resolver@1` 解析 `Endpoint`，`Family` 指定地址族。`Listener@1` 用 `ListenerId` 等待一次性 `AcceptTicket`，`Tcp@1` 用 `TcpOpen` 和 `Route` 主动连接或取走连接。`TcpId` 上的 `StreamRead` 区分非空数据、超时和结束，`Half` 指定半关闭方向。`Udp@1` 使用 `UdpId`、`Membership` 和 `Datagram`，完整性见 `Integrity`。`Server@1` 用 `ExchangeId` 处理一次入站 HTTP 流式响应或 WebSocket 升级。
 
 这些依赖仍需 x.pack 的 `allow net`。发起线的地址范围不包含密钥，不能代替宿主对监听、代理、解析结果、组播和实际目标的逐项放行。新提供方接入前只做编译和离线替身验证。
+
+## 23　`std.ipc`
+
+`Links@1` 按 `Backend` 和 `Role` 取得 `LinkId`，`Peer` 只用于观察。`Received` 区分完整消息、超时和正常结束，`frame_length` 检查四字节小端头与 4 MiB 限额。`Views@1` 按 `Source`、`Region`、`Rights` 和 `Sharing` 打开 `ViewId`。`fits` 和 `subrange` 核对范围，`permits` 判断缩权方向。`Destination` 与 `Ticket` 都要由宿主核验，不能通过发送一个数字取得对象。COM 和 D-Bus 各有目标专用包，不直接传原生指针。
