@@ -1,0 +1,29 @@
+{
+  "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860",
+  "rustc": "1.95.0",
+  "samples": {
+    "early.writer_result": {
+      "portable_kind": "BrokenPipe",
+      "raw_code": 232,
+      "raw_domain": "win32"
+    },
+    "missing.error": {
+      "portable_kind": "NotFound",
+      "raw_code": 2,
+      "raw_domain": "win32"
+    },
+    "opaque": {
+      "code": 0,
+      "poll_wait_repeat_equal": true,
+      "success": true,
+      "units": [
+        65,
+        55296,
+        32,
+        56320,
+        66
+      ]
+    }
+  },
+  "target": "x86_64-pc-windows-msvc"
+}
