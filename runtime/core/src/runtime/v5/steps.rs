@@ -235,6 +235,11 @@ impl Call<'_> {
                 return Err("恢复时等待格或参数不匹配".into());
             }
             args[0] = wait.result.ok_or("等待尚未完成")?;
+            if let Some(delivery) = self.delivery.take() {
+                if self.interrupted() || !delivery.accept(&mut self.received) {
+                    args[0] = 1;
+                }
+            }
             if let Some(receipt) = self.receipt.take() {
                 // 这时已经到了时限或者取消了，程序不会用它，还回去。
                 if self.interrupted() {
@@ -465,6 +470,7 @@ impl Call<'_> {
         });
         sub.inherited = retain;
         sub.lines = self.lines.clone();
+        sub.readers = self.readers.clone();
         sub.loans = self.loans.clone();
         sub.limits.push(limit.clone());
         if limit.over() {
@@ -544,6 +550,7 @@ impl Call<'_> {
             let first = error.clone();
             let index = next.clone();
             let lines = self.lines.clone();
+            let readers = self.readers.clone();
             let loans = self.loans.clone();
             let received = received.clone();
             jobs.push(self.vm.clock.spawn(async move {
@@ -564,6 +571,7 @@ impl Call<'_> {
                     sub.snapshot = snapshot;
                     sub.limits = limits.clone();
                     sub.lines = lines.clone();
+                    sub.readers = readers.clone();
                     sub.loans = loans.clone();
                     sub.stop = stop.child(None);
                     let result = sub

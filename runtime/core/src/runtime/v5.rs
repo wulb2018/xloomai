@@ -253,6 +253,8 @@ struct Call<'a> {
     group: Option<Arc<Mutex<Effects>>>,
     /// 这次调用打开的连接。`pay`、分支和它共用一份，跨线的调用有自己的。
     lines: net::Lines,
+    readers: allowed::Readers,
+    delivery: Option<allowed::Delivery>,
     /// 等到了、还没有交到程序手里的内容。
     receipt: Option<net::Receipt>,
     /// 已经把连接上的内容交给程序了。
@@ -290,6 +292,8 @@ impl<'a> Call<'a> {
             snapshot: None,
             group: None,
             lines: Default::default(),
+            readers: Default::default(),
+            delivery: None,
             receipt: None,
             received: false,
             temp,

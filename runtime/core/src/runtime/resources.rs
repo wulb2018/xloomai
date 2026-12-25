@@ -246,6 +246,10 @@ pub(super) struct Handle<T: Managed> {
 }
 
 impl<T: Managed> Handle<T> {
+    pub(super) fn belongs(&self, scope: &Arc<Scope<T>>) -> bool {
+        self.scope.as_ptr() == Arc::as_ptr(scope)
+    }
+
     pub(super) fn id(&self) -> i64 {
         self.reservation.key.0
     }
