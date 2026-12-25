@@ -13,6 +13,7 @@ mod images;
 pub(crate) mod manage;
 pub(crate) mod membrane;
 mod plugins;
+mod resources;
 mod scopes;
 mod swap;
 pub(crate) mod v5;

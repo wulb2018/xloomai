@@ -240,8 +240,7 @@ impl Call<'_> {
                 if self.interrupted() {
                     args[0] = 1
                 } else {
-                    receipt.accept();
-                    self.received = true
+                    self.received |= receipt.accept()
                 }
             }
             copy_out(cell, &[0; 16])?;

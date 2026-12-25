@@ -92,7 +92,7 @@ impl Runtime {
             closing
         };
         closing.0.wake.notify_waiters();
-        line::revoke(Arc::as_ptr(&self.inner) as usize);
+        CONNECTIONS.revoke(&self.inner);
     }
 
     /// 在管理线程等待撤销排空。未发起或超时返回 false，可用 Duration::ZERO 复核。
