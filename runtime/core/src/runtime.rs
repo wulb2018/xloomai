@@ -1989,7 +1989,9 @@ impl Runtime {
             .strands
             .iter()
             .find(|(now, f)| **now == id || f.lineage.former.contains(&id))?;
-        if st.txns.iter().any(|t| t.members.contains(id)) {
+        // 自换请求提交后，另一个线程可能已经取走请求、还没装入新版本。
+        // 这段时间不能把即将关闭的旧调用队列当成可用。
+        if f.wants_swap() || f.leaving.is_some() || st.txns.iter().any(|t| t.members.contains(id)) {
             return Some(Health::Busy);
         }
         Some(match f.state {
