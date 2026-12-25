@@ -8,6 +8,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use x_xir::c_layout::{self, Layout, Target};
 
+mod functions;
+use functions::{Function, Prototype};
+
 const USAGE: &str =
     "用法：x abi <声明.json> --target <x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu> [--emit json|x|c-check]";
 
@@ -50,7 +53,11 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match generate(text.trim_start_matches('\u{feff}'), target, emit.unwrap_or("json")) {
+    match generate(
+        text.trim_start_matches('\u{feff}'),
+        target,
+        emit.unwrap_or("json"),
+    ) {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
@@ -82,7 +89,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 }
 
 fn objects<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Vec<T>, D::Error> {
-    Ok(Vec::<Object<T>>::deserialize(d)?.into_iter().map(|v| v.0).collect())
+    Ok(Vec::<Object<T>>::deserialize(d)?
+        .into_iter()
+        .map(|v| v.0)
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -91,6 +101,12 @@ struct Manifest {
     version: u32,
     #[serde(deserialize_with = "objects")]
     records: Vec<Record>,
+    #[serde(default, deserialize_with = "function_list")]
+    functions: Option<Vec<Function>>,
+}
+
+fn function_list<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Function>>, D::Error> {
+    objects(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -137,7 +153,10 @@ fn identifier(s: &str) -> bool {
         && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-fn validate_names<'a>(names: impl Iterator<Item = (&'a str, &'a str)>, at: &str) -> Result<(), String> {
+fn validate_names<'a>(
+    names: impl Iterator<Item = (&'a str, &'a str)>,
+    at: &str,
+) -> Result<(), String> {
     const C_KEYWORDS: &str = "auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while";
     let mut c_seen = HashSet::new();
     let mut x_seen = HashSet::new();
@@ -229,20 +248,33 @@ fn resolve<'a>(
 }
 
 fn generate(text: &str, target: Target, emit: &str) -> Result<String, String> {
-    let Object(m): Object<Manifest> = serde_json::from_str(text).map_err(|e| format!("C 声明格式有误，{e}"))?;
-    if m.version != 1 {
-        return Err(format!("不支持声明版本 {}", m.version));
+    let Object(m): Object<Manifest> =
+        serde_json::from_str(text).map_err(|e| format!("C 声明格式有误，{e}"))?;
+    let funcs = match (m.version, m.functions.as_deref()) {
+        (1, None) if !m.records.is_empty() => &[][..],
+        (1, None) => return Err("records 不能为空".into()),
+        (1, Some(_)) => return Err("函数声明需要版本 2".into()),
+        (2, Some(fs)) if !fs.is_empty() => fs,
+        (2, _) => return Err("版本 2 要求非空的 functions 数组".into()),
+        _ => return Err(format!("不支持声明版本 {}", m.version)),
+    };
+    if !funcs.is_empty() && m.records.iter().any(|r| r.x_name() == "NativeApi") {
+        return Err("结构体与生成的接口 NativeApi 重名，请指定 x_name".into());
     }
-    if m.records.is_empty() {
-        return Err("records 不能为空".into());
-    }
-    validate_names(m.records.iter().map(|r| (r.name.as_str(), r.x_name())), "records")?;
+    let names = m.records.iter().map(|r| (r.name.as_str(), r.x_name()));
+    validate_names(
+        names.chain(funcs.iter().map(|f| (f.name.as_str(), f.x_name()))),
+        "records/functions",
+    )?;
     let mut records = HashMap::new();
     for r in &m.records {
         if target.scalar(&r.name).is_some() || x_sema::prelude::contains(r.x_name()) {
             return Err(format!("{} 与内置类型或名字冲突", r.name));
         }
-        validate_names(r.fields.iter().map(|f| (f.name.as_str(), f.x_name())), &r.name)?;
+        validate_names(
+            r.fields.iter().map(|f| (f.name.as_str(), f.x_name())),
+            &r.name,
+        )?;
         records.insert(r.name.as_str(), r);
     }
     let mut table = Table::new();
@@ -250,14 +282,34 @@ fn generate(text: &str, target: Target, emit: &str) -> Result<String, String> {
     for r in &m.records {
         resolve(r, target, &records, &mut table, &mut visiting)?;
     }
+    let signatures = funcs
+        .iter()
+        .map(|f| f.resolve(target, &records))
+        .collect::<Result<Vec<_>, _>>()?;
     match emit {
-        "x" => x_records(target, &m.records, &table),
-        "c-check" => Ok(assertions(target, &m.records, &table)),
-        _ => Ok(report(target, &m.records, &table)),
+        "x" => x_records(target, &m.records, &table, &signatures),
+        "c-check" => {
+            let mut out = assertions(target, &m.records, &table);
+            for f in &signatures {
+                writeln!(
+                    out,
+                    "_Static_assert(_Generic(&{}, {}: 1, default: 0), \"{} prototype\");",
+                    f.name, f.c_type, f.name
+                )
+                .unwrap();
+            }
+            Ok(out)
+        }
+        _ => Ok(report(target, &m.records, &table, &signatures)),
     }
 }
 
-fn report(target: Target, records: &[Record], table: &Table) -> String {
+fn report(
+    target: Target,
+    records: &[Record],
+    table: &Table,
+    signatures: &[Prototype<'_>],
+) -> String {
     let records: Vec<_> = records
         .iter()
         .map(|r| {
@@ -281,14 +333,24 @@ fn report(target: Target, records: &[Record], table: &Table) -> String {
             })
         })
         .collect();
-    format!(
-        "{:#}\n",
-        json!({"version":1, "target":target.triple(), "records":records})
-    )
+    let mut report = json!({"version":1, "target":target.triple(), "records":records});
+    if !signatures.is_empty() {
+        report["version"] = json!(2);
+        report["functions"] = json!(signatures);
+    }
+    format!("{report:#}\n")
 }
 
-fn x_records(target: Target, records: &[Record], table: &Table) -> Result<String, String> {
-    let mut out = format!("// {} 的 X 值类型，跨 C 边界须逐字段转换。\n", target.triple());
+fn x_records(
+    target: Target,
+    records: &[Record],
+    table: &Table,
+    signatures: &[Prototype<'_>],
+) -> Result<String, String> {
+    let mut out = format!(
+        "// {} 的 X 值类型，跨 C 边界须逐字段转换。\n",
+        target.triple()
+    );
     for r in records {
         let item = &table[r.name.as_str()];
         writeln!(
@@ -309,11 +371,29 @@ fn x_records(target: Target, records: &[Record], table: &Table) -> Result<String
         }
         out.push_str("}\n");
     }
+    if !signatures.is_empty() {
+        out.push_str(
+            "\n/// 本地 C 适配器的接口，使用前须单独绑定并放行。\npub interface NativeApi @1 {\n",
+        );
+        for f in signatures {
+            let Some(sig) = &f.x_signature else {
+                return Err(format!(
+                    "{} 含回调，只能生成布局和 C11 校验，尚无 X 回调适配",
+                    f.name
+                ));
+            };
+            writeln!(out, "    /// 调用 C 函数 {}。\n    {sig}", f.name).unwrap();
+        }
+        out.push_str("}\n");
+    }
     if let Some(d) = x_sema::check_generated(out.clone())
         .into_iter()
         .find(|d| !d.is_warning())
     {
-        return Err(format!("生成的 X 第 {} 行未通过检查，{} {}", d.line, d.code, d.message));
+        return Err(format!(
+            "生成的 X 第 {} 行未通过检查，{} {}",
+            d.line, d.code, d.message
+        ));
     }
     x_fmt::format(&out).map_err(|e| format!("整理 X 记录失败，{e:?}"))
 }
@@ -321,7 +401,9 @@ fn x_records(target: Target, records: &[Record], table: &Table) -> Result<String
 // 声明名经过白名单检查，类型只能来自已知标量或已核验的 typedef。
 fn assertions(target: Target, records: &[Record], table: &Table) -> String {
     let guard = match target {
-        Target::WindowsX64 => "defined(_WIN32) && defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)",
+        Target::WindowsX64 => {
+            "defined(_WIN32) && defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)"
+        }
         Target::LinuxX64 => "defined(__linux__) && defined(__x86_64__) && !defined(__ILP32__)",
     };
     let mut out = format!(
@@ -347,7 +429,9 @@ fn assertions(target: Target, records: &[Record], table: &Table) -> String {
         for (i, (f, offset)) in r.fields.iter().zip(&item.offsets).enumerate() {
             let field = &f.name;
             let ty = &f.ty;
-            let ptr = f.count.map_or_else(|| format!("{ty} *"), |n| format!("{ty} (*)[{n}]"));
+            let ptr = f
+                .count
+                .map_or_else(|| format!("{ty} *"), |n| format!("{ty} (*)[{n}]"));
             writeln!(
                 out,
                 "_Static_assert(offsetof({name}, {field}) == {offset}, \"{name}.{field} offset\");"

@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "records": [],
+  "functions": [
+    {
+      "name": "abi_sum",
+      "abi": "c",
+      "returns": "int",
+      "params": [
+        {
+          "name": "input",
+          "type": "uint8_t",
+          "mode": "bytes_or_null",
+          "length": "length"
+        },
+        {
+          "name": "length",
+          "mode": "length",
+          "type": "size_t"
+        },
+        {
+          "name": "out",
+          "type": "uint32_t",
+          "mode": "out"
+        }
+      ]
+    }
+  ]
+}

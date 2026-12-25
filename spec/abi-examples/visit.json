@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "records": [],
+  "functions": [
+    {
+      "name": "abi_visit",
+      "abi": "c",
+      "returns": "int",
+      "params": [
+        {
+          "name": "input",
+          "type": "uint8_t",
+          "mode": "bytes_or_null",
+          "length": "length"
+        },
+        {
+          "name": "length",
+          "mode": "length",
+          "type": "size_t"
+        },
+        {
+          "name": "callback",
+          "mode": "callback",
+          "type": "byte_callback"
+        },
+        {
+          "name": "context",
+          "mode": "context",
+          "type": "void"
+        },
+        {
+          "name": "out",
+          "type": "uint32_t",
+          "mode": "out"
+        }
+      ]
+    }
+  ]
+}

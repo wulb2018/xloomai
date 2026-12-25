@@ -1,6 +1,6 @@
-# 目标 C 布局与 X 值类型
+# 目标 C 布局、函数签名与 X 声明
 
-OS2 第一批，声明格式 1。`x abi` 以显式目标计算 C 结构体布局。输入是一份经人工核对或由工具生成的 JSON 声明。命令只读取这份文件，结果写到标准输出。它不执行头文件、加载动态库、申请资源或改变 `.xs` 的线 ABI。真正调用外部函数还要由适配器检查权限、参数、所有权与生命周期。
+`x abi` 以显式目标计算 C 结构体布局。格式 1 只描述结构体，格式 2 另含函数原型，见[第 4 节](#4函数声明格式-2)。输入是一份经人工核对或由工具生成的 JSON 声明。命令只读取这份文件，结果写到标准输出。它不执行头文件、加载动态库、申请资源或改变 `.xs` 的线 ABI。真正调用外部函数还要由适配器检查权限、参数、所有权与生命周期。
 
 ## 1　从一份声明生成三种文件
 
@@ -76,3 +76,42 @@ Windows 在 VS x64 开发者命令行用 `cl /std:c11 /W4 /WX /TC /c target/chec
 | `abi_record` | 32、8、[0, 4, 16, 24] | 48、8、[0, 8, 32, 40] |
 
 实测对照见 [Windows](../tools/abi/windows.json) 和 [Linux](../tools/abi/linux.json)。计算器不读取这些结果。普通 X 记录的布局仍按 [XIR 第 3 节](xir.md)。
+
+## 4　函数声明格式 2
+
+`version` 写整数 2。`records` 仍须给出，可为空数组，记录规则同第 2 节。`functions` 为非空对象数组，顺序决定生成的成员次序。格式 1 不接受 `functions`。格式 2 中函数和记录共用 C 名字检查与 X 名字检查，记录不能占用 X 接口名 `NativeApi`。函数和参数沿用 `name` 和可选的 `x_name`。C 类型用原名，不能用 X 别名。所有拼写都按白名单检查。
+
+每个函数都要写 `abi`、`returns`、`params`。`abi` 只接受 `"c"`，分别采用目标平台默认的 Win64 或 System V AMD64 原型。`returns` 可为第 2 节的标量、记录或 `void`。`params` 是按 C 形参顺序排列的对象数组，无参数写 `[]`，生成 `(void)`。每项除名字外须写 `mode` 和 `type`。
+
+| mode | type 与对应的 C 参数 | 生成规则 |
+| --- | --- | --- |
+| `value` | 标量或记录，按值传入 | 使用对应 X 值类型。结构体在边界逐字段转换 |
+| `bytes` 或 `bytes_or_null` | `uint8_t` 对应 `const uint8_t *` | 必须写 `length`，值为紧随其后的长度参数的 C 名。只读，借用到本次同步返回，单位为字节。前者长度为零也要求有效地址，后者仅空时允许空指针 |
+| `length` | `size_t` | 必须紧随对应输入。从 X 的 `Bytes` 长度导出，X 侧没有单独的长度参数 |
+| `out` | 标量或记录 T 对应 `T *` | 至多一个，只配合 `returns: "int"`。适配器提供独立、非空、正确对齐的输出空间。状态码为零才可读取已完整初始化的值。成功交付 `ok(T)`，非零交付 `err(I32)`，不读输出 |
+| `callback` | `byte_callback` 对应 `uint32_t (*)(void *, uint8_t)` | 仅一对同步回调，后跟上下文。只做 C 原型验证 |
+| `context` | `void` 对应 `void *` | 必须紧随回调，存活到返回，不得保留。无 X 地址表示 |
+
+只有字节输入能写 `length`。不支持变参、非默认调用约定、通用裸指针、可写缓冲或异步保留。声明方负责核对函数真实行为，尤其是指针保留期、成功码及输出初始化条件。
+
+- `--emit json` 保留记录报告，`version` 为 2。`functions` 列出 `name`、最终 `x_name`、`abi`、`returns`、有序 `params`、C 函数指针类型 `c_type`、`x_signature` 和 `success_code`。没有输出参数时 `success_code` 为 null，返回值直接映射，void 对应 Unit。含回调的函数 `x_signature` 为 null。
+- `--emit x` 在记录之后生成 `pub interface NativeApi @1`。成员保守地声明 `uses fire`。调用者仍须声明依赖，由获准的提供方实现。任何函数涉及回调时整份 X 输出失败，退出 1，不写半份接口。
+- `--emit c-check` 在布局断言之后以 `_Generic` 检查每个函数地址与目标原型是否类型相容。应包含带完整原型的原头文件，C11 旧式无原型声明可能兼容多种类型。只编译可检查类型，不能验证链接符号可用性、参数含义、实际权限或调用生命周期。
+
+### 4.1　复核三个例子
+
+[functions.json](abi-examples/functions.json) 对应 `abi_transform`，[visit.json](abi-examples/visit.json) 对应 `abi_visit`。两者均使用 [reference.h](../tools/abi/reference.h)。[sum.json](abi-examples/sum.json) 对应下面的示例原型，无需链接。用第 1 节的目标生成各校验头，将三份都放在以下两行之后编译。
+
+```c
+#include "../tools/abi/reference.h"
+int abi_sum(const uint8_t *input, size_t length, uint32_t *out);
+```
+
+```powershell
+x abi spec/abi-examples/functions.json --target $t --emit x > target/transform.x
+x abi spec/abi-examples/sum.json --target $t --emit x > target/sum.x
+x check target/transform.x
+x check target/sum.x
+```
+
+这两份 X 文件各自声明 `NativeApi`，分别使用。合并多个函数时应在同一份清单中列出。
