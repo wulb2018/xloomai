@@ -1,6 +1,10 @@
 //! Desktop capabilities available only to the built-in document. No command lines,
-//! arbitrary paths, URLs, scripts or raw xhost packets cross the web boundary.
-use crate::desktop::post;
+//! arbitrary paths, scripts or raw xhost packets cross the web boundary.
+use crate::{
+    desktop::post,
+    service::{Service, Vendor},
+    voice,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -27,15 +31,48 @@ pub fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("xloom-studio"))
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Profiles {
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Selection {
     selected: String,
     profiles: BTreeMap<String, Vec<String>>,
+}
+
+fn default_pause() -> u64 {
+    5
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Profiles {
+    #[serde(flatten)]
+    chat: Selection,
+    #[serde(default)]
+    voice: Selection,
+    #[serde(default = "default_pause")]
+    pause: u64,
+    #[serde(default)]
+    custom: Vec<Vendor>,
+    #[serde(default)]
+    efforts: BTreeMap<String, String>,
+}
+impl Profiles {
+    fn selected(&self, voice: bool) -> &Selection {
+        if voice {
+            &self.voice
+        } else {
+            &self.chat
+        }
+    }
+    fn pause(&self) -> u64 {
+        match self.pause {
+            0 | 3 | 5 | 8 => self.pause,
+            _ => 5,
+        }
+    }
 }
 
 struct Host {
     child: Child,
     output: Receiver<Value>,
+    private_image: Option<tempfile::TempDir>,
 }
 
 impl Host {
@@ -72,7 +109,11 @@ impl Host {
                 .last()
                 .unwrap_or_default()
         });
-        let host = Self { child, output };
+        let host = Self {
+            child,
+            output,
+            private_image: None,
+        };
         let mut active = false;
         loop {
             let event = match host.output.recv_timeout(Duration::from_secs(14)) {
@@ -144,7 +185,9 @@ struct Session {
     root: PathBuf,
     group: String,
     settings: Host,
-    catalog: Value,
+    catalog: Vec<Vendor>,
+    listeners: Vec<Value>,
+    mic: Option<Sender<bool>>,
     config: Profiles,
     studio: Option<Host>,
     app: Option<Host>,
@@ -167,13 +210,20 @@ impl Session {
             .to_owned();
         let group = env::var("X_STUDIO_KEY_GROUP").unwrap_or_else(|_| "x-studio".into());
         let mut settings = Host::start(&bin, &["xide.Settings.xs".into()])?;
-        let catalog = settings.settings("providers", json!({}))?;
+        let mut catalog: Vec<Vendor> =
+            serde_json::from_value(settings.settings("providers", json!({}))?).map_err(why)?;
+        for v in &mut catalog {
+            v.anthropic = v.id == "anthropic";
+            v.keyed = v.id != "ollama";
+        }
+        let listeners =
+            serde_json::from_value(settings.settings("listeners", json!({}))?).map_err(why)?;
         let file = root.join("settings.json");
         let config = if file.exists() {
             let text = fs::read_to_string(file).map_err(why)?;
             serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(why)?
         } else {
-            Profiles::default()
+            serde_json::from_value(json!({"selected":"","profiles":{}})).map_err(why)?
         };
         let last = fs::read_to_string(root.join("active.txt")).unwrap_or_default();
         Ok(Self {
@@ -182,6 +232,8 @@ impl Session {
             group,
             settings,
             catalog,
+            listeners,
+            mic: None,
             config,
             studio: None,
             app: None,
@@ -193,62 +245,221 @@ impl Session {
     }
 
     fn info(&self) {
-        post(
-            json!({"event":"settings","profiles":self.config.profiles,"selected":self.config.selected,
-            "services":self.catalog,"last":!self.last.is_empty()}),
-        );
+        let mut data = json!(&self.config);
+        data["event"] = json!("settings");
+        data["services"] = json!(self.catalog);
+        data["listeners"] = json!(self.listeners);
+        data["last"] = json!(!self.last.is_empty());
+        data["pause"] = json!(self.config.pause());
+        let keys = Keys::open(&self.group)
+            .and_then(|k| k.list())
+            .unwrap_or_default();
+        data["keys"] = json!(keys
+            .iter()
+            .filter(|k| self.vendor(&k.name).is_ok())
+            .map(|k| &k.name)
+            .collect::<Vec<_>>());
+        post(data);
     }
 
-    // The UI can select an id, never an address.
-    fn endpoint(&self, id: &str) -> Result<String> {
-        let url = self
-            .catalog
-            .as_array()
-            .and_then(|a| a.iter().find(|x| x["id"] == id))
-            .and_then(|x| x["url"].as_str())
-            .ok_or("未知的厂商")?;
-        if id == "ollama" {
-            return Ok("127.0.0.1:11434".into());
-        }
-        let name = url
-            .strip_prefix("https://")
-            .and_then(|s| s.split('/').next())
-            .ok_or("厂商地址不正确")?;
-        Ok(format!("{name}:443"))
+    fn vendor(&self, id: &str) -> Result<Vendor> {
+        self.catalog
+            .iter()
+            .chain(&self.config.custom)
+            .find(|v| v.id == id)
+            .cloned()
+            .ok_or_else(|| "未知的厂商。".into())
     }
-
-    fn choose(&mut self, mut request: Value) -> Result<()> {
-        let provider = request["provider"].as_str().ok_or("缺少厂商")?;
-        let answer = self.settings.settings(
-            "choose",
-            json!({"current":self.config,"provider":provider,"model":request["model"]}),
-        )?;
-        if let Some(e) = answer["err"].as_str() {
-            return Err(e.into());
+    fn listener(&self, v: &Vendor) -> Result<(bool, u64)> {
+        if v.id.starts_with("custom-") && !v.anthropic {
+            return Ok((false, 300));
         }
-        let next: Profiles = serde_json::from_value(answer["ok"].clone()).map_err(why)?;
-        if !next.selected.is_empty() && next.selected != "ollama" {
-            let to = self.endpoint(&next.selected)?;
-            let keys = Keys::open(&self.group)?;
-            if let Value::String(s) = request["secret"].take() {
-                if !s.is_empty() {
-                    keys.set(&next.selected, &to, &Secret::new(s))?;
-                }
-            }
-            if !keys
-                .list()?
-                .iter()
-                .any(|entry| entry.name == next.selected && entry.to == to)
-            {
-                return Err("请填写这家厂商的 API key。".into());
-            }
+        let item = self
+            .listeners
+            .iter()
+            .find(|s| s["id"] == v.id)
+            .ok_or("该厂商没有语音接口。")?;
+        Ok((
+            item["chat"] == true,
+            item["seconds"].as_u64().unwrap_or(300).clamp(1, 300),
+        ))
+    }
+    fn request_vendor(&self, request: &Value) -> Result<Vendor> {
+        let id = request["provider"].as_str().ok_or("缺少厂商")?;
+        if id == "new" {
+            let n = (1..)
+                .find(|n| {
+                    !self
+                        .config
+                        .custom
+                        .iter()
+                        .any(|v| v.id == format!("custom-{n}"))
+                })
+                .unwrap();
+            return Vendor::custom(format!("custom-{n}"), request);
         }
+        self.vendor(id)
+    }
+    fn stored_voice(&self) -> Result<Option<Service>> {
+        let selected = &self.config.voice;
+        if selected.selected.is_empty() {
+            return Ok(None);
+        }
+        let vendor = self.vendor(&selected.selected)?;
+        let model = selected
+            .profiles
+            .get(&vendor.id)
+            .and_then(|m| m.first())
+            .ok_or("请设置语音模型。")?
+            .clone();
+        let (chat_audio, seconds) = self.listener(&vendor)?;
+        let key = vendor.secret(&self.group)?;
+        Ok(Some(Service {
+            vendor,
+            model,
+            key,
+            chat_audio,
+            seconds,
+            effort: String::new(),
+        }))
+    }
+    fn persist(&mut self, next: Profiles) -> Result<()> {
         save(
             &self.root.join("settings.json"),
             &serde_json::to_vec_pretty(&next).map_err(why)?,
         )?;
+        if self.config.chat.selected != next.chat.selected
+            || self.config.chat.profiles != next.chat.profiles
+            || self.config.efforts != next.efforts
+        {
+            self.studio = None;
+        }
         self.config = next;
-        self.studio = None;
+        Ok(())
+    }
+    fn forget(&mut self, r: &Value) -> Result<()> {
+        let v = self.vendor(r["provider"].as_str().unwrap_or(""))?;
+        let mut next = self.config.clone();
+        let single = r["op"] == "removeModel";
+        for (is_voice, slot) in [(false, &mut next.chat), (true, &mut next.voice)] {
+            if single && (r["voice"] == true) != is_voice {
+                continue;
+            }
+            if single {
+                if let Some(names) = slot.profiles.get_mut(&v.id) {
+                    names.retain(|m| r["model"] != *m);
+                    if !names.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            slot.profiles.remove(&v.id);
+            if slot.selected == v.id {
+                slot.selected.clear();
+            }
+        }
+        if !single {
+            next.custom.retain(|c| c.id != v.id);
+            next.efforts.remove(&v.id);
+        }
+        self.persist(next)?;
+        if !single && v.keyed {
+            Keys::open(&self.group)?.remove(&v.id)?;
+        }
+        self.info();
+        Ok(())
+    }
+    fn configure(&mut self, mut request: Value) -> Result<()> {
+        let voice = request["voice"] == true;
+        let mut next = self.config.clone();
+        if voice {
+            next.pause = match request["pause"].as_u64() {
+                Some(p @ (0 | 3 | 5 | 8)) => p,
+                _ => return Err("请选择停顿时长。".into()),
+            };
+        }
+        let probe = request["op"] == "probe";
+        let list = request["list"] == true;
+        let mut id = String::new();
+        let mut service = None;
+        let mut fresh = None;
+        if request["provider"] != "" || probe {
+            let v = self.request_vendor(&request)?;
+            let (chat_audio, seconds) = if voice {
+                self.listener(&v)?
+            } else {
+                (false, 300)
+            };
+            let (to, _) = v.address()?;
+            id = v.id.clone();
+            if request["provider"] == "new" {
+                next.custom.push(v.clone());
+            }
+            let model = request["model"].as_str().unwrap_or("").trim().to_string();
+            if !list && (model.is_empty() || model.len() > 256) {
+                return Err("请填写有效的模型名。".into());
+            }
+            let effort = request["effort"].as_str().unwrap_or("").to_owned();
+            if v.anthropic {
+                if !matches!(
+                    effort.as_str(),
+                    "" | "low" | "medium" | "high" | "xhigh" | "max"
+                ) {
+                    return Err("请选择思考深度。".into());
+                }
+                next.efforts.insert(id.clone(), effort.clone());
+            }
+            let key = match request["secret"].take() {
+                Value::String(s) if v.keyed && !s.trim().is_empty() => {
+                    fresh = Some(to);
+                    Some(Secret::new(s.trim().into()))
+                }
+                _ if request["provider"] == "new" && v.keyed => {
+                    return Err("请填写新厂商的 API key。".into())
+                }
+                _ => v.secret(&self.group)?,
+            };
+            service = Some(Service {
+                vendor: v,
+                model,
+                key,
+                seconds,
+                chat_audio,
+                effort: effort.to_owned(),
+            });
+        }
+        if probe {
+            let ticket = request["ticket"].clone();
+            let service = service.ok_or("请先选择厂商。")?;
+            thread::spawn(move || {
+                let result = service
+                    .probe(list, voice)
+                    .unwrap_or_else(|e| json!({"error":e}));
+                post(json!({"event":"probe","ticket":ticket,"result":result}));
+            });
+            return Ok(());
+        }
+        let answer = self.settings.settings(
+            "choose",
+            json!({"current":next.selected(voice),"provider":id,"model":request["model"]}),
+        )?;
+        if let Some(e) = answer["err"].as_str() {
+            return Err(e.into());
+        }
+        let chosen = serde_json::from_value(answer["ok"].clone()).map_err(why)?;
+        if voice {
+            next.voice = chosen;
+        } else {
+            next.chat = chosen;
+        }
+        if let Some(to) = fresh {
+            let key = service.and_then(|s| s.key).ok_or("缺少凭据。")?;
+            Keys::open(&self.group)?.set(&id, &to, &key)?;
+            if self.config.chat.selected == id {
+                self.studio = None;
+            }
+        }
+        self.persist(next)?;
         self.info();
         Ok(())
     }
@@ -263,7 +474,18 @@ impl Session {
                 30000,
             )?;
         } else {
-            let id = &self.config.selected;
+            let id = &self.config.chat.selected;
+            let v = if id.is_empty() {
+                Vendor {
+                    id: String::new(),
+                    url: String::new(),
+                    name: String::new(),
+                    keyed: false,
+                    anthropic: false,
+                }
+            } else {
+                self.vendor(id)?
+            };
             if self.studio.is_none() {
                 let mut options = vec![
                     "--state".into(),
@@ -284,8 +506,8 @@ impl Session {
                     format!("xide.Studio.guide={}", self.bin.join("guide").display()),
                 ];
                 if !id.is_empty() {
-                    options.extend(["--allow-net".into(), self.endpoint(id)?]);
-                    if id != "ollama" {
+                    options.extend(["--allow-net".into(), v.address()?.0]);
+                    if v.keyed {
                         options.extend([
                             "--allow-key".into(),
                             format!("xide.Studio={id}"),
@@ -294,11 +516,50 @@ impl Session {
                         ]);
                     }
                 }
-                options.push("xide.Studio.xs".into());
-                self.studio = Some(Host::start(&self.bin, &options)?);
+                // Never grant a wildcard to the studio. A custom destination gets
+                // its own manifest, built only from the embedded trusted sources.
+                let private_image = if id.starts_with("custom-") {
+                    let dir = tempfile::Builder::new()
+                        .prefix("studio-")
+                        .tempdir_in(&self.root)
+                        .map_err(why)?;
+                    let base = dir.path().canonicalize().map_err(why)?;
+                    let (to, _) = v.address()?;
+                    let mut manifest = format!("pack xide @0.1.0\nallow net \"{to}\"\n");
+                    if v.keyed {
+                        manifest.push_str(&format!("allow key \"{id}\"\n"))
+                    }
+                    for (name, source) in [
+                        ("x.pack", manifest.as_str()),
+                        ("x.lock", include_str!("../../x/x.lock")),
+                        ("model.x", include_str!("../../x/model.x")),
+                        ("agent.x", include_str!("../../x/agent.x")),
+                        ("workspace.x", include_str!("../../x/workspace.x")),
+                    ] {
+                        fs::write(base.join(name), source).map_err(why)?;
+                    }
+                    let build = Command::new(self.bin.join("x.exe"))
+                        .current_dir(&base)
+                        .args(["build", ".", "--offline", "--locked", "--out", "out"])
+                        .creation_flags(0x08000000)
+                        .output()
+                        .map_err(why)?;
+                    if !build.status.success() {
+                        return Err("无法为自定义厂商构建主控，请检查接口地址和编译器版本。".into());
+                    }
+                    options.push(base.join("out/xide.Studio.xs").display().to_string());
+                    Some(dir)
+                } else {
+                    options.push("xide.Studio.xs".into());
+                    None
+                };
+                let mut host = Host::start(&self.bin, &options)?;
+                host.private_image = private_image;
+                self.studio = Some(host);
             }
             let model = self
                 .config
+                .chat
                 .profiles
                 .get(id)
                 .and_then(|a| a.first())
@@ -306,8 +567,8 @@ impl Session {
             self.studio.as_mut().unwrap().call(
                 1,
                 "xide.Studio",
-                "submit",
-                json!({"input":input,"model":model,"provider":id}),
+                "submit_to",
+                json!({"input":input,"model":model,"link":{"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)}}),
                 600000,
             )?;
             self.poll = Some(Instant::now());
@@ -414,7 +675,16 @@ impl Session {
                     }
                 }
                 "resume" => self.open(&self.last.clone())?,
-                "save" => self.choose(request)?,
+                "save" | "probe" => self.configure(request)?,
+                "removeModel" | "forget" => self.forget(&request)?,
+                "record" => {
+                    self.mic = Some(voice::start(self.stored_voice()?, request["token"].clone()));
+                }
+                "cancel" | "finish" => {
+                    if let Some(tx) = &self.mic {
+                        let _ = tx.send(op == "finish");
+                    }
+                }
                 "submit" => self.submit(
                     request["input"].as_str().ok_or("没有输入")?,
                     request["app"] == true,

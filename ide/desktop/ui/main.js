@@ -3,9 +3,9 @@ const $ = id => document.getElementById(id);
 const host = window.chrome.webview;
 const send = (op, args = {}) => host.postMessage({op, ...args});
 const input = $('prompt');
-const panes = ['menu', 'setup', 'activity', 'result'];
+const panes = ['menu', 'pending', 'setup', 'activity', 'result'];
 let mode = 'studio', state = 'idle', hasApp = false, config;
-let topic = '', composing = false, canceled = false, queued = '';
+let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
 
 function fit() {
@@ -38,13 +38,12 @@ layout();
 function pane(id) {
   panes.forEach(name => $(name).hidden = name !== id);
   $('mark').setAttribute('aria-expanded', String(id === 'menu'));
-  $('preferences').setAttribute('aria-expanded', String(id === 'setup'));
   if (id !== 'setup') $('secret').value = '';
   input.disabled = id === 'setup';
   $('action').disabled = id === 'setup';
+  layout();
 }
 function refresh() {
-  $('preferences').disabled = state !== 'idle' || !config;
   const recording = state === 'recording';
   input.hidden = recording;
   $('hearing').hidden = !recording;
@@ -60,7 +59,7 @@ function show(message, error = false, review = false) {
   state = 'idle';
   pane('result');
   $('result').classList.toggle('error', error);
-  $('heading').textContent = error ? '未完成' : mode === 'app' ? '应用' : 'X · 经纬';
+  $('heading').textContent = error ? '未完成' : mode === 'app' ? '应用' : 'X';
   $('report').textContent = message || '已完成';
   $('report').classList.toggle('code', mode === 'studio' && message.includes('main.x\n'));
   $('report').scrollTop = 0;
@@ -96,8 +95,9 @@ function changeMode() {
 
 function menu() {
   if (state !== 'idle') return;
+  $('appSetup').hidden = mode !== 'app';
   $('commands').hidden = mode === 'app';
-  $('identity').textContent = mode === 'app' ? '应用' : 'X · 经纬';
+  $('identity').textContent = mode === 'app' ? '应用' : 'X';
   $('toggle').hidden = !hasApp && !config?.last;
   $('toggle').textContent = mode === 'app' ? '修改应用 · F2' : hasApp ? '返回应用 · F2' : '打开上次的应用';
   pane($('menu').hidden ? 'menu' : null);
@@ -121,38 +121,9 @@ document.querySelectorAll('[data-op]').forEach(b => b.onclick = () => {
   if ($('menu').contains(b)) pane();
   send(b.dataset.op);
 });
-$('preferences').onclick = () => $('setup').hidden ? settings() : collapse();
 document.querySelectorAll('[data-text]').forEach(b => b.onclick = () => submit(b.dataset.text));
 $('toggle').onclick = changeMode;
 
-function vendorChanged() {
-  const id = $('vendor').value;
-  const vendor = config.services.find(s => s.id === id);
-  $('destination').textContent = vendor?.url || '仅使用本地命令';
-  $('modelRow').hidden = !vendor;
-  $('keyRow').hidden = !vendor || id === 'ollama';
-  $('secret').value = '';
-  const names = config.profiles[id] || [];
-  $('model').value = names[0] || '';
-  $('choices').replaceChildren(...names.map(n => new Option(n,n)));
-  $('notice').textContent = vendor ? '开发时会发送需求、项目源码、测试和诊断给选中的模型。一次最多三轮请求。' : '输入 /示例 可在本机制作随手记。';
-  $('formError').textContent = '';
-}
-function settings() {
-  if (!config) return;
-  pane('setup');
-  $('vendor').replaceChildren(new Option('离线',''), ...config.services.map(s => new Option(s.name,s.id)));
-  $('vendor').value = config.selected;
-  vendorChanged();
-  $('vendor').focus();
-}
-$('vendor').onchange = vendorChanged;
-$('setup').onsubmit = e => {
-  e.preventDefault();
-  $('save').disabled = true;
-  send('save', {provider:$('vendor').value, model:$('model').value.trim(), secret:$('secret').value});
-  $('secret').value = '';
-};
 function collapse() { pane(); input.focus(); }
 $('cancel').onclick = $('dismiss').onclick = collapse;
 $('copy').onclick = () => {
@@ -191,9 +162,9 @@ function enter() {
 function restoreQueue() {
   if (queued) { input.value = queued + (input.value ? '\n'+input.value : ''); queued = ''; }
 }
-input.oncompositionstart = () => composing = true;
+input.oncompositionstart = () => { hold(); composing = true; };
 input.oncompositionend = () => composing = false;
-input.oninput = refresh;
+input.oninput = () => {hold(); refresh();};
 input.onkeydown = e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !composing && e.keyCode !== 229) {
     e.preventDefault(); enter();
@@ -201,30 +172,97 @@ input.onkeydown = e => {
 };
 function stop() {
   if (state === 'recording' || state === 'dictating') {
-    canceled = true; send('cancel');
-    progress('正在取消听写'); state = 'dictating';
+    ++token; send('cancel'); state='idle'; refresh(); collapse();
   } else if (state === 'busy') {
     restoreQueue(); send('stop'); progress('正在停止');
   } else collapse();
 }
 document.addEventListener('keydown', e => {
+  if (pendingTimer) hold();
   if (e.isComposing || composing) return;
   if (e.key === 'F2') { e.preventDefault(); changeMode(); }
   if (e.key === 'Escape') { e.preventDefault(); stop(); }
   if (e.altKey && e.code === 'Space') { e.preventDefault(); menu(); }
 });
 for (let i=0; i<24; ++i) $('wave').append(document.createElement('i'));
+// Use elapsed capture time, not the UI timer. Only sustained activity starts a turn.
+// A second phrase cancels the countdown while the same recording is still open.
+let token = 0, detector, pendingTimer;
+function hear(ms,volume) {
+  const d = detector;
+  const seconds = Math.floor(ms/1000);
+  $('elapsed').textContent = Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+  const bars = $('wave').children;
+  for (let i=0; i<bars.length; ++i) bars[i].style.height = bars[i+1]?.style.height || (4+24*volume)+'px';
+  if (!config.pause) return;
+  d.samples.push(volume);
+  if (d.samples.length > 60) d.samples.shift();
+  const sorted = [...d.samples].sort((a,b)=>a-b);
+  const noise = sorted[Math.floor(sorted.length/6)];
+  const threshold = Math.max(.13,Math.min(.42,noise+.09));
+  if (volume >= threshold) {
+    d.hits++;
+    if (d.hits >= 3) d.started = true;
+    d.last = ms;
+  } else d.hits = 0;
+  if (!d.started && ms >= 30000) {
+    stop(); show('没有检测到持续说话，已停止录音。',true); return;
+  }
+  const remaining = Math.ceil((d.last+config.pause*1000-ms)/1000);
+  $('listening').textContent = d.started && remaining<=Math.min(3,config.pause-1) ? Math.max(1,remaining)+' 秒后结束' : '正在听';
+  if (d.started && remaining<=0) finishVoice();
+}
+function finishVoice() {
+  state='dictating'; send('finish'); progress('正在识别语音');
+}
+function hold() {
+  clearTimeout(pendingTimer);
+  pendingTimer = undefined;
+  if (!$('pending').hidden) pane();
+}
+function dictated(r) {
+  if (r.error) return show(r.error,true);
+  const text = r.text?.trim();
+  if (!text) return show('没有识别到文字，请再试一次。',true);
+  const changed = input.value.trim() || composing;
+  input.value += text;
+  state='idle'; refresh(); collapse();
+  // Never auto-run a slash command, a truncated utterance or a mixed typed draft.
+  if (r.capped) return show('已到录音时长上限，请确认文字后发送。');
+  if (!config.pause || changed || /^[／/]/.test(text) || document.hidden || detector.interrupted) return;
+  pane('pending');
+  $('countdown').textContent = '2 秒后发送 · Esc 保留';
+  pendingTimer = setTimeout(() => {
+    $('countdown').textContent = '1 秒后发送 · Esc 保留';
+    pendingTimer = setTimeout(() => {
+      hold();
+      if (state==='idle' && !document.hidden && input.value.trim()===text) enter();
+    },1000);
+  },1000);
+}
+$('edit').onclick = () => { hold(); input.focus(); };
+document.addEventListener('pointerdown',e => {if (pendingTimer && !e.target.closest('#edit')) hold();}, true);
+window.addEventListener('blur',() => {
+  if (detector && (state==='recording' || state==='dictating')) detector.interrupted = true;
+  hold();
+});
+document.addEventListener('visibilitychange',()=>{if (document.hidden) hold();});
+$('cancelVoice').onclick = stop;
 $('action').onclick = () => {
-  if (state === 'recording') { state='dictating'; send('finish'); progress('正在本机识别'); }
+  hold();
+  if (state === 'recording') finishVoice();
   else if (state !== 'idle') stop();
   else if (input.value.trim()) enter();
-  else {
-    topic = 'Windows 本机听写';
-    canceled = false; state='recording'; pane(); refresh();
+  else if (config) {
+    topic = vendor(config.voice.selected)?.name || 'Windows 本机听写';
+    state='recording'; pane(); refresh();
+    detector = {samples:[],hits:0,last:0,started:false};
+    $('listening').textContent = '正在听';
     $('elapsed').textContent = '0:00';
-    send('record');
+    send('record',{token:++token});
   }
 };
+
 
 host.addEventListener('message', ({data:r}) => {
   switch (r.event) {
@@ -233,23 +271,24 @@ host.addEventListener('message', ({data:r}) => {
       const changed = !!config;
       config = r;
       refresh();
-      $('save').disabled = false;
-      if (changed) show(r.selected ? $('vendor').selectedOptions[0].text + ' · ' + r.profiles[r.selected][0] : '已切换到离线模式。');
+      if (changed) {
+        lockSettings(false);
+        if (!$('setup').hidden) {
+          settings(speech);
+          $('feedback').textContent = '设置已保存。';
+        }
+      }
       break;
     }
+    case 'probe': probed(r); break;
     case 'level':
-      $('elapsed').textContent = Math.floor(r.seconds/60)+':'+String(r.seconds%60).padStart(2,'0');
-      Array.from($('wave').children).forEach((el,i,list) => {
-        el.style.height = list[i+1]?.style.height || (4+24*r.volume)+'px';
-      });
+      if (r.token===token && state==='recording') hear(r.ms,r.volume);
       break;
-    case 'transcribing': state = 'dictating'; progress('正在本机识别'); break;
+    case 'transcribing':
+      if (r.token===token) {state='dictating'; progress('正在识别语音');}
+      break;
     case 'dictated':
-      if (!canceled && r.error) show(r.error,true);
-      else {
-        if (!canceled && r.text) input.value += r.text;
-        state='idle'; refresh(); collapse();
-      }
+      if (r.token===token) dictated(r);
       break;
     case 'phase': $('phase').textContent = r.text; break;
     case 'answer':
@@ -266,7 +305,7 @@ host.addEventListener('message', ({data:r}) => {
       break;
     case 'error':
       restoreQueue();
-      if (!$('setup').hidden) { $('save').disabled=false; $('formError').textContent=r.text; }
+      if (!$('setup').hidden) { lockSettings(false); invalidate(); $('formError').textContent=r.text; }
       else show(r.text, true);
   }
 });

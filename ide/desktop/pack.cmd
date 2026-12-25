@@ -3,6 +3,7 @@ setlocal
 pushd "%~dp0..\.."
 if errorlevel 1 exit /b 1
 set "out=ide\dist\X-Desktop"
+if not "%~2"=="" set "out=%~2"
 set "bin=%~1"
 if not defined bin set "bin=ide\dist\X"
 if not exist "%out%\guide" mkdir "%out%\guide"

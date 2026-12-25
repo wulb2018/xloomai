@@ -6,11 +6,9 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc::{self, Sender},
+        mpsc::Sender,
         Mutex,
     },
-    thread,
-    time::{Duration, Instant},
 };
 use webview2_com::{
     take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
@@ -47,7 +45,6 @@ static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 thread_local! {
     static VIEW: RefCell<Option<ICoreWebView2Controller>> = const {RefCell::new(None)};
-    static MIC: RefCell<Option<Sender<bool>>> = const {RefCell::new(None)};
 }
 
 pub fn post(event: Value) {
@@ -57,52 +54,11 @@ pub fn post(event: Value) {
     }
 }
 
-fn microphone(command: &str) {
-    MIC.with_borrow_mut(|mic| {
-        if command != "record" {
-            if let Some(tx) = mic.take() { let _ = tx.send(command == "finish"); }
-            return;
-        }
-        if mic.is_some() { return; }
-        let (tx,rx) = mpsc::channel();
-        *mic = Some(tx);
-        thread::spawn(move || {
-            let run = || -> Result<String,String> {
-                let capture = x_mic::start()?;
-                let start = Instant::now();
-                let mut peak = 0f32;
-                loop {
-                    match rx.recv_timeout(Duration::from_millis(80)) {
-                        Ok(true) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if start.elapsed().as_secs() >= 300 {break}
-                            let volume = capture.level();
-                            peak = peak.max(volume);
-                            post(json!({"event":"level","volume":volume,"seconds":start.elapsed().as_secs()}));
-                        }
-                        _ => return Ok(String::new()),
-                    }
-                }
-                let wav = capture.finish()?;
-                if peak < 0.005 && wav[44..].iter().all(|byte| *byte==0) {
-                    return Err("录音设备没有声音。请检查默认麦克风、静音状态和手机连接。".into());
-                }
-                post(json!({"event":"transcribing"}));
-                x_mic::transcribe(&wav)
-            };
-            match run() {
-                Ok(s) => post(json!({"event":"dictated","text":s})),
-                Err(e) => post(json!({"event":"dictated","error":e})),
-            }
-        });
-    })
-}
-
 unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
     let text: Vec<u16> = format!("无法启动 X 桌面窗口。请检查 WebView2。\n{reason}\0")
         .encode_utf16()
         .collect();
-    MessageBoxW(h, text.as_ptr(), w!("X · 经纬"), MB_ICONERROR);
+    MessageBoxW(h, text.as_ptr(), w!("X"), MB_ICONERROR);
     PostMessageW(h, WM_CLOSE, 0, 0);
 }
 
@@ -116,7 +72,7 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
         hIcon: LoadIconW(GetModuleHandleW(null()), 1 as _),
         ..Default::default()
     };
-    for (out, c) in n.szTip.iter_mut().zip("X · 经纬".encode_utf16()) {
+    for (out, c) in n.szTip.iter_mut().zip("X".encode_utf16()) {
         *out = c;
     }
     Shell_NotifyIconW(action, &n) != 0
@@ -219,9 +175,6 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 let events = std::mem::take(&mut *EVENTS.lock().unwrap());
                 if let Ok(web) = c.CoreWebView2() {
                     for e in events {
-                        if e["event"] == "dictated" {
-                            MIC.take();
-                        }
                         let _ = web.PostWebMessageAsJson(&HSTRING::from(e.to_string()));
                     }
                 }
@@ -271,6 +224,7 @@ unsafe fn connect(
             Some("") => ("text/html",include_bytes!("../ui/index.html")),
             Some("main.css") => ("text/css",include_bytes!("../ui/main.css")),
             Some("main.js") => ("text/javascript",include_bytes!("../ui/main.js")),
+            Some("settings.js") => ("text/javascript",include_bytes!("../ui/settings.js")),
             Some("mark.svg") => ("image/svg+xml",include_bytes!("../mark.svg")),
             Some("motion.svg") => ("image/svg+xml",include_bytes!("../motion.svg")),
             _ => ("text/plain",b""),
@@ -336,8 +290,8 @@ unsafe fn connect(
                 "close" => {
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
-                command @ ("record" | "finish" | "cancel") => microphone(command),
-                "init" | "submit" | "stop" | "save" | "resume" => {
+                "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
+                | "submit" | "stop" | "save" | "resume" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });
@@ -423,7 +377,7 @@ pub fn run() {
         let h = CreateWindowExW(
             WS_EX_APPWINDOW,
             class,
-            w!("X · 经纬"),
+            w!("X"),
             WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
             (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
@@ -450,7 +404,7 @@ pub fn run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        microphone("cancel");
+        let _ = tx.send(json!({"op":"cancel"}));
         let _ = tx.send(json!({"op":"shutdown"}));
         drop(tx);
         CoUninitialize();

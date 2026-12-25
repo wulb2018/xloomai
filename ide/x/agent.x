@@ -45,12 +45,41 @@ strand Studio @1 {
     /// provider: 宿主已授权的服务
     /// model: 选定的模型名
     tool submit(input: String, provider: String, model: String) -> Panel uses fire {
+        var url = ""
+        for service in services() {
+            if service.id == provider {
+                set url = service.url
+            }
+        }
+        const link = Connection {
+            id: provider,
+            url: url,
+            anthropic: provider == "anthropic",
+            keyed: provider != "ollama",
+            effort: "",
+        }
+        const panel = fire dispatch(input: input, link: link, model: model)
+            compensate none
+        return panel
+    }
+
+    /// 在宿主批准的模型接口上工作。
+    /// input: 用户输入
+    /// link: 宿主选择的接口
+    /// model: 模型名
+    tool submit_to(input: String, link: Connection, model: String) -> Panel uses fire {
+        const panel = fire dispatch(input: input, link: link, model: model)
+            compensate none
+        return panel
+    }
+
+    fn dispatch(input: String, link: Connection, model: String) -> Panel uses fire {
         if busy {
             return say("上一项工作还没完成。")
         }
         set busy = true
         set phase = copy("正在读取项目")
-        const result = fire handle(input: input.trim(), provider: provider, model: model)
+        const result = fire handle(input: input.trim(), link: link, model: model)
             compensate none
         set busy = false
         set phase = copy("")
@@ -62,7 +91,7 @@ strand Studio @1 {
 
     fn handle(
         input: String,
-        provider: String,
+        link: Connection,
         model: String,
     ) -> Result[Panel, project.ProjectErr] uses fire {
         if input.is_empty() or input == "/帮助" or input == "/" {
@@ -90,14 +119,14 @@ strand Studio @1 {
             if model.is_empty() {
                 return ok(say("离线模式。输入 /设置 选择厂商和模型。"))
             }
-            return ok(say("\{provider} · \{model}\n模型请求会带上当前项目的源码、测试和诊断。"))
+            return ok(say("\{link.id} · \{model}\n模型请求会带上当前项目的源码、测试和诊断。"))
         }
         if app.list()?.is_empty() {
             fire app.write(empty_project())?
                 compensate none
         }
         if app.read("x.pack")?.text != manifest() {
-            return ok(say("包清单不是经纬项目的固定清单，已停止。"))
+            return ok(say("包清单不是X 项目的固定清单，已停止。"))
         }
         const original = Snapshot {
             main: app.read("main.x")?,
@@ -163,7 +192,7 @@ strand Studio @1 {
                 set phase = copy("第 \{turn} 轮 · 正在生成 X 代码")
                 const task = Task { request: goal, current: next, diagnostics: feedback }
                 const req = question(
-                    provider: provider,
+                    link: link,
                     model: model,
                     manual: manual,
                     task: task,
@@ -176,7 +205,7 @@ strand Studio @1 {
                 const response = sent else |why| {
                     return ok(say("连接模型失败。\n\{why}"))
                 }
-                const proposed = answer(provider: provider, response: response) else |why| {
+                const proposed = answer(anthropic: link.anthropic, response: response) else |why| {
                     return ok(say(why))
                 }
                 set next = proposed

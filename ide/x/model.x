@@ -20,6 +20,35 @@ record Question {
     stream: Bool
 }
 
+record Reasoning {
+    effort: String
+}
+
+record DeepQuestion {
+    model: String
+    messages: List[Message]
+    max_tokens: I64
+    stream: Bool
+    output_config: Reasoning
+}
+
+/// 用户保存的接口。宿主只给本次选择的目标发放权限。
+pub record Connection {
+    id: String
+    url: String
+    anthropic: Bool
+    keyed: Bool
+    effort: String
+}
+
+/// 可接收录音的预设服务及其时长上限。
+pub record Listener {
+    id: String
+    models: List[String]
+    seconds: I64
+    chat: Bool
+}
+
 record Task {
     request: String
     current: Code
@@ -47,6 +76,11 @@ fn services() -> List[Service] {
             id: "deepseek",
             name: "DeepSeek",
             url: "https://api.deepseek.com/chat/completions",
+        },
+        Service {
+            id: "minimax",
+            name: "MiniMax",
+            url: "https://api.minimax.cn/v1/chat/completions",
         },
         Service { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1/chat/completions" },
         Service { id: "anthropic", name: "Claude", url: "https://api.anthropic.com/v1/messages" },
@@ -97,6 +131,32 @@ strand Settings @1 {
         return services()
     }
 
+    /// 语音与大模型独立选择，未选择时由系统本机听写。
+    tool listeners() -> List[Listener] {
+        return [
+            Listener { id: "zhipu", models: ["glm-asr-2512"], seconds: 30, chat: false },
+            Listener { id: "aliyun", models: ["qwen3-asr-flash"], seconds: 230, chat: true },
+            Listener {
+                id: "siliconflow",
+                models: ["FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"],
+                seconds: 300,
+                chat: false,
+            },
+            Listener {
+                id: "openai",
+                models: ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"],
+                seconds: 300,
+                chat: false,
+            },
+            Listener {
+                id: "groq",
+                models: ["whisper-large-v3-turbo", "whisper-large-v3"],
+                seconds: 300,
+                chat: false,
+            },
+        ]
+    }
+
     /// 保存设置前验证选择，把本次选中的模型排到该厂商的第一位。
     /// current: 上次保存的模型
     /// provider: 厂商名，空串为离线
@@ -104,7 +164,7 @@ strand Settings @1 {
     tool choose(current: Profiles, provider: String, model: String) -> Result[Profiles, String] {
         var saved = current.profiles
         if not provider.is_empty() {
-            if not services().any(|s| s.id == provider) {
+            if not provider.starts_with("custom-") and not services().any(|s| s.id == provider) {
                 return err("请选择列表中的厂商。")
             }
             const name = model.trim()
@@ -125,7 +185,7 @@ strand Settings @1 {
 }
 
 fn question(
-    provider: String,
+    link: Connection,
     model: String,
     manual: String,
     task: Task,
@@ -135,7 +195,7 @@ fn question(
         \\只返回 JSON 对象，键 source 和 tests，值分别为完整 main.x 和 main_test.x 的字符串，不要 Markdown。
         \\包名 work，只有一根 strand App @1，窗口调用 tool reply(input: String) -> String。用中文写 /// 说明，包括 input: 参数。用 keep 保存应用状态。
         \\不要写包清单、外部依赖、网络、文件或进程权限。保留已有功能和有效测试，新功能写能运行的测试。
-    const body = json.encode(Question {
+    const request = Question {
         model: model,
         messages: [
             Message { role: "user", content: "\{rules}\n\{manual}\n\{rules}" },
@@ -144,35 +204,44 @@ fn question(
         ],
         max_tokens: 8192,
         stream: false,
-    })
-    var url = ""
-    for service in services() {
-        if service.id == provider {
-            set url = service.url
-        }
     }
-    if url.is_empty() or model.trim().is_empty() {
+    var body = json.encode(request)
+    if link.anthropic and not link.effort.is_empty() {
+        set body = json.encode(
+            DeepQuestion {
+                model: model,
+                messages: request.messages,
+                max_tokens: request.max_tokens,
+                stream: false,
+                output_config: Reasoning { effort: link.effort },
+            },
+        )
+    }
+    if link.url.is_empty() or model.trim().is_empty() {
         return err("还没选择模型。先输入 /帮助 查看离线操作和模型设置。")
     }
-    const req = net.Request.post(url: url, body: body, content_type: "application/json")
-    if provider == "ollama" {
-        return ok(req)
+    const req = net.Request.post(url: link.url, body: body, content_type: "application/json")
+    if link.anthropic {
+        const versioned = req.with_header(name: "anthropic-version", value: "2023-06-01")
+        if link.keyed {
+            return ok(versioned.with_key(header: "x-api-key", key: link.id))
+        }
+        return ok(versioned)
     }
-    if provider == "anthropic" {
-        const keyed = req.with_key(header: "x-api-key", key: provider)
-        return ok(keyed.with_header(name: "anthropic-version", value: "2023-06-01"))
+    if link.keyed {
+        return ok(req.with_bearer(link.id))
     }
-    return ok(req.with_bearer(provider))
+    return ok(req)
 }
 
-fn answer(provider: String, response: net.Response) -> Result[Code, String] {
+fn answer(anthropic: Bool, response: net.Response) -> Result[Code, String] {
     if not response.is_ok() {
         return err("模型服务返回 HTTP \{response.status}，请检查模型名、额度和凭据。")
     }
     const value = json.parse(response.text()) else {
         return err("模型服务的回答不是 JSON。")
     }
-    const path = match provider == "anthropic" {
+    const path = match anthropic {
         true => "$.content[0].text"
         false => "$.choices[0].message.content"
     }

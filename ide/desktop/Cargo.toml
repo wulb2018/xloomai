@@ -4,9 +4,12 @@
 name = "xstudio"
 version = "0.1.0"
 edition = "2021"
-description = "经纬桌面宿主，加载内置 WebView2 页面和 X 线"
+description = "X 桌面宿主，加载内置 WebView2 页面和 X 线"
 
 [dependencies]
+base64 = "0.23"
+tempfile = "3"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "json", "multipart", "system-proxy"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 x_keys = { path = "../../runtime/keys" }

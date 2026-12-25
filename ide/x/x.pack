@@ -1,8 +1,9 @@
 pack xide @0.1.0
-/// 经纬。宿主启动时只放行用户选中的那一家。
+/// X 桌面版。宿主启动时只放行用户选中的那一家。
 
 allow net "127.0.0.1:11434"
 allow net "api.deepseek.com:443"
+allow net "api.minimax.cn:443"
 allow net "api.openai.com:443"
 allow net "api.anthropic.com:443"
 allow net "open.bigmodel.cn:443"
@@ -13,6 +14,7 @@ allow net "api.siliconflow.cn:443"
 allow net "openrouter.ai:443"
 allow net "api.groq.com:443"
 allow key "deepseek"
+allow key "minimax"
 allow key "openai"
 allow key "anthropic"
 allow key "zhipu"
