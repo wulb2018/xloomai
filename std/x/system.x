@@ -1,7 +1,9 @@
 // std.system 的错误转换只处理已有值。Folder 和 Program 通过放行的提供方取得系统错误。
+use std.date
 use std.fs
 use std.io
 use std.process
+use std.time
 
 /// 错误的来源。用已有数值重新构造的错误不能算作本次系统调用失败。
 pub choice Origin {
@@ -356,4 +358,45 @@ pub fn (failure: ProcessFailure) confirmed_not_started() -> Bool {
         launch => true
         _ => false
     }
+}
+
+/// 标准流由宿主逐项放行。程序不能传入描述符。
+pub choice Standard {
+    input
+    output
+    diagnostic
+}
+
+/// 终端尺寸为字符格数。未知时不假设默认尺寸。
+pub record TerminalSize {
+    columns: I64
+    rows: I64
+}
+
+/// redirected 与无法查询分开，后者由 info 返回错误。
+pub choice Endpoint {
+    redirected
+    terminal(size: Option[TerminalSize], color: Bool)
+}
+
+/// hidden 和 raw 仅限本次终端读取，结束时由提供方恢复原状态。
+pub choice InputMode {
+    normal
+    hidden
+    raw
+}
+
+/// 一次有界操作。每次读取量与写入总量上限均为 4 MiB。
+pub interface Console @1 {
+    fn info(stream: Standard) -> Result[Endpoint, SystemErr]
+    fn read(len: I64, mode: InputMode) -> Result[ReadChunk, SystemErr] uses fire
+    fn write(stream: Standard, parts: List[Bytes]) -> Result[I64, SystemErr] uses fire
+    fn flush(stream: Standard) -> Result[Unit, SystemErr] uses fire
+}
+
+/// 单调计时。调用者只在同一提供方、同一代内使用得到的读数。
+pub interface Clock @1 {
+    fn zone(name: String, year: I64) -> Result[date.ZoneTable, SystemErr]
+    fn tick() -> Duration
+    fn sleep_until(deadline: time.Deadline) -> Result[Duration, SystemErr]
 }

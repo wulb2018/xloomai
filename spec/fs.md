@@ -188,6 +188,12 @@ strand Album @1 {
 
 例如目录验证通过后，零时限给 `timed_out`、`request`、`not_started`。启动后超时给 `timed_out`、`running`、`started(status)`，终态按实际观察填写。两者都不能凭超时补造系统码。程序一旦启动，单凭回收或退出不能断定外部效果。取消与断线继续走原通道，不因此生成第二个返回结果。换线取消在途调用时只交付一次取消，后续调用使用新接口。工作目录可来自同线获准的两种文件夹接口，拒绝时不得泄露未放行的目录是否存在。
 
+### 5.2　组合读取器、程序和文件夹
+
+[二进制过滤示例](examples/filter.x)分别申请 source、transform 和 sink。仅将可信程序和允许该程序处理的输入放在一起。程序仍具有自身的系统权限。每次读最多 1024 字节，累计最多 8192 字节。恰好填满时仍要确认 EOF，短读本身不代表结束。空块没有 EOF 时停止，避免反复空转。关闭读取器后再启动一次程序。
+
+调用失败保留阶段和进程状态。成功交付的非零退出或任一路截断另报 rejected。只有确认零退出且输出完整时才追加一次。追加失败时程序已经运行，文件可能已经改变，保留实际进度与来源，不自动重放。这里的两个 `compensate none` 均不提供回滚。
+
 ## 6　测试
 
 测试宿主不提供真实文件夹和程序。`std.testing` 的 `FakeFolder` 和 `FakeProgram` 分别提供 `fs.Folder@1` 和 `process.Program@1`。使用 `system.Folder@1` 时可把 `FakeFolder` 织入为 `storage`，再织入 `FakeSystemFolder` 提供新接口。用它的 `fail_next` 指定一次结构化错误，详见 [testing.md 第 4.1 节](testing.md)。
@@ -196,6 +202,6 @@ strand Album @1 {
 
 ## 7　以后再做
 
-- 文件夹里有变化时通知；
+- 连续目录观察和快照核对。已有[单批通知扩展示例](abi-examples/watch/README.md)；
 - 一边运行一边读输出，和正在运行的程序对话；
 - 放行单个文件。
