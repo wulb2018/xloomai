@@ -51,6 +51,19 @@ def main(previous):
         for rows, result in zip(groups.values(), targets):
             if result == "ok":
                 rows.add(name)
+    members = json.loads((BASE / "members.json").read_bytes())
+    if members["source"] != digest(BASE / "extensions.json") or members["targets"] != baseline["targets"]:
+        raise ValueError("member metadata")
+    expected = {row[0] for row in extensions["documentation_only"]}
+    for name, _, mask in members["members"]:
+        if mask not in ("11", "01", "10") or name in prior:
+            raise ValueError(name)
+        expected.remove(name)
+        for rows, bit in zip(groups.values(), mask):
+            if bit == "1":
+                rows.add(name)
+    if expected:
+        raise ValueError("members missing")
     win, linux = groups.values()
     evidence = {}
     for pattern in ("lexical", "files", "process", "errors", "loopback", "stream", "objects",
