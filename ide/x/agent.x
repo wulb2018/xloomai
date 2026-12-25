@@ -164,6 +164,7 @@ strand Studio @1 {
     need compiler: process.Program@1
     need compiled: fs.Folder@1
     var release_pending: Option[Surface] = none
+    var from_build: Bool = false
     var running: Option[Surface] = none
     var playing: Option[Exchange] = none
     var operation: String = ""
@@ -514,6 +515,8 @@ strand Studio @1 {
             if operation == "deliver" {
                 set queue = copy([])
                 set messages = copy([])
+                fire save(path: "access/\{active}.json", body: json.encode(surface.permissions))?
+                    compensate none
                 fire finish_chat(body)?
                     compensate none
             }
@@ -667,6 +670,17 @@ strand Studio @1 {
             return err("没有可用镜像。\{built.problems}")
         }
         var surface = surface_of(built: built, files: files)?
+        if kind == "show" {
+            const raw = desk.read_text("access/\{active}.json").unwrap_or("{}")
+            set surface.permissions = as_json(raw)
+            if has_access(surface.permissions) {
+                set report = copy(summary)
+                set paused = true
+                set from_build = true
+                set release_pending = copy(some(surface))
+                return ok("请核对重新启动时要授予的权限。\n\{json.pretty(surface.permissions)}")
+            }
+        }
         if kind == "run" and has_access(args) {
             set surface.permissions = args
         }
@@ -1371,10 +1385,16 @@ strand Studio @1 {
             if input != "/确认" {
                 return ok(say("未授权，应用没有启动。"))
             }
+            var folder = "\{kit.place()}/images"
+            var intent = "release"
+            if from_build {
+                set folder = compiled.place()
+                set intent = "show"
+            }
             const panel = fire start_screen(
                 surface: surface,
-                folder: "\{kit.place()}/images",
-                intent: "release",
+                folder: folder,
+                intent: intent,
             )?
                 compensate none
             return ok(panel)
@@ -1560,6 +1580,11 @@ strand Studio @1 {
                     if json.decode[ProjectFiles](original).is_ok() {
                         fire save(path: project_path, body: original)?
                             compensate none
+                        fire save(
+                            path: "access/\{surface.name}.json",
+                            body: json.encode(surface.permissions),
+                        )?
+                            compensate none
                     }
                 }
                 set active = copy(surface.name)
@@ -1568,6 +1593,7 @@ strand Studio @1 {
                 set report = copy(surface.name)
                 if has_access(surface.permissions) {
                     set paused = true
+                    set from_build = false
                     set release_pending = copy(some(surface))
                     return ok(inspection("此应用请求以下权限。确认后才会启动。\n\{json.pretty(surface.permissions)}"))
                 }
@@ -1584,6 +1610,9 @@ strand Studio @1 {
                     Action { name: "show", id: "local", args: as_json("{}") },
                 )?
                     compensate none
+                if release_pending.is_some() {
+                    return ok(inspection(summary))
+                }
                 const op = playing else {
                     return err(summary)
                 }
