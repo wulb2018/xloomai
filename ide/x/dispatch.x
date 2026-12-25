@@ -65,6 +65,15 @@ fn tool_catalog(anthropic: Bool) -> String {
         \\connectors|MCP 服务 list 列出，tools 列工具，add 添加，remove 移除|action name? command? args:array? url? headers:object? env:object? why?
         \\use_connector|调用一个 MCP 工具|name tool args:object why
         \\open_app|打开应用，新建时 create 为 true|name create:boolean
+        \\list_folder|列出用户指定的文件夹，完整路径|path
+        \\search_folder|在指定的普通文件夹内搜索文本或文件名|path text
+        \\read_computer_file|读取普通文本或小型 PNG、JPEG，必须完整路径|path
+        \\change_file|更改文档 write folder move bin，旧文件移入同目录 X-Recovery|action path content? to?
+        \\command|运行获准的 Windows 命令。wait_seconds 为零时在后台运行。禁止运行其他语言的脚本|command why folder? wait_seconds:integer?
+        \\command_output|查看后台进程的新输出或停止进程|id:integer wait_seconds:integer? stop:boolean?
+        \\run_program|运行用户选定的程序，program 和 folder 必须完整路径|program args:array folder why
+        \\search_web|搜索公开网页|words
+        \\read_web|读取公开网页|url
         \\list_files|列出应用的文件|
         \\read_file|读一个源文件|path
         \\search_files|查找含有原文的代码行|text

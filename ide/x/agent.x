@@ -185,6 +185,10 @@ strand Studio @1 {
             "xide.Studio.xs",
             "xide.Settings.xs",
             "xide.Settings.tools.json",
+            "xide.Documents.xs",
+            "xide.Documents.tools.json",
+            "xide.Program.xs",
+            "xide.Program.tools.json",
             "xide.Studio.tools.json",
             "guide/SKILL.md",
         ] {
@@ -525,6 +529,10 @@ strand Studio @1 {
         return ok("已更新连接器。")
     }
 
+    var next_job: I64 = 1
+    var planning: Bool = false
+    var free_mode: Bool = false
+
     fn authorize(call: Action) -> Result[Panel, String] {
         var hint = ""
         set target_json = copy("")
@@ -540,6 +548,32 @@ strand Studio @1 {
             set target_json = copy(json.encode(server))
             set hint = "\{label}\n"
         }
+        if shell_action(call.name) {
+            const folder = compiled.place()
+            const parent = text.slice(s: folder, start: 0, end: folder.len() - 6)
+            const spec = command_spec(call: call, serial: next_job, default_folder: parent)?
+            set target_json = copy(json.encode(spec))
+            if call.name == "command" {
+                set hint = "PowerShell · \{spec.folder}\n请检查完整命令。它以当前用户的权限执行，输出会发给所选模型。\n"
+            }
+        }
+        if disk_action(call.name) {
+            const spec = isolated(call: call, bin: kit.place())?
+            set target_json = copy(json.encode(spec))
+            set hint = "此操作的结果将发给所选模型。"
+            if call.name == "change_file" {
+                set hint = "原文件会移入同目录的 X-Recovery 文件夹。"
+            }
+            if call.name == "run_program" {
+                set hint = "程序将以当前用户的权限运行。"
+            }
+            set hint = "\{hint}\n"
+        }
+        if web_action(call.name) {
+            const endpoint = remote_target(call)?
+            set target_json = copy(json.encode(endpoint))
+            set hint = "访问 \{json.encode(endpoint)}\n"
+        }
         set paused = true
         return ok(
             inspection("请求确认 · \{call.name}\n\{hint}\{json.pretty(call.args)}\n/确认 执行，/取消 停止。"),
@@ -547,6 +581,24 @@ strand Studio @1 {
     }
 
     fn outgoing() -> Panel {
+        if shell_action(queue[0].name) {
+            return transfer(
+                Exchange {
+                    target: as_json(target_json),
+                    channel: "process",
+                    start: true,
+                    finish: false,
+                    write: "",
+                    read: true,
+                    headers: Map.new(),
+                },
+            )
+        }
+        if disk_action(queue[0].name) or web_action(queue[0].name) {
+            return transfer(
+                system_packet(call: queue[0], target: as_json(target_json), step: channel_step),
+            )
+        }
         return transfer(
             mcp_packet(
                 call: queue[0],
@@ -564,6 +616,56 @@ strand Studio @1 {
             return err(why)
         }
         const body = field(v: packet, key: "body")
+        const call = queue[0]
+        if shell_action(call.name) {
+            return ok(some(json.encode(packet)))
+        }
+        if web_action(call.name) {
+            return ok(some(plain_page(clipped(s: body, limit: 120000))))
+        }
+        if disk_action(call.name) {
+            const value = as_json(body)
+            const event = field(v: value, key: "event")
+            if event == "fault" or channel_step > 48 {
+                return err("无法启动独立工具。\{body}")
+            }
+            if number(v: value, key: "id") == 5 {
+                const data = json.get[String](value: value, path: "$.ok") else {
+                    return err("调用失败。\{body}")
+                }
+                const path = field(v: call.args, key: "path").lower()
+                if call.name == "read_computer_file" and (
+                    path.ends_with(".png")
+                    or path.ends_with(".jpg")
+                    or path.ends_with(".jpeg")
+                ) and (data.starts_with("iVBORw0") or data.starts_with("/9j/")) {
+                    const provider = sending else {
+                        return err("模型已切换。")
+                    }
+                    var picture = picture_message(png: data, anthropic: provider.anthropic)
+                    if not path.ends_with(".png") {
+                        set picture = as_json(
+                            text.replace(
+                                s: json.encode(picture),
+                                old: "image/png",
+                                new: "image/jpeg",
+                            ),
+                        )
+                    }
+                    captures.push(copy(picture))
+                    return ok(some("已附图片。"))
+                }
+                return ok(some(data))
+            }
+            if event == "ready" {
+                set channel_step = 2
+            } else if channel_step < 2 {
+                set channel_step = 1
+            } else {
+                set channel_step = channel_step + 1
+            }
+            return ok(none)
+        }
         if channel_step == 0 {
             const init = mcp_reply(data: body, id: 1)?
             const version = field(v: init, key: "protocolVersion")
@@ -846,6 +948,7 @@ strand Studio @1 {
             return ok(steps)
         }
         if kind == "propose_plan" {
+            set planning = false
             set steps = copy(field(v: args, key: "text"))
             return ok("用户已同意此计划。")
         }
@@ -953,6 +1056,8 @@ strand Studio @1 {
         }
         if input == "/新对话" or input == "/new" {
             set interactive = false
+            set free_mode = false
+            set planning = false
             set conversation = copy([])
             set queue = copy([])
             set messages = copy([])
@@ -973,6 +1078,9 @@ strand Studio @1 {
                 take_result(output: input, anthropic: link.anthropic)
             } else if input == "/确认" {
                 if not target_json.is_empty() {
+                    if call.name == "command" {
+                        set next_job = next_job + 1
+                    }
                     set paused = false
                     set connecting = true
                     set sending = copy(some(link))
@@ -1013,6 +1121,13 @@ strand Studio @1 {
             }
             if input == "/用量" or input == "/usage" {
                 return ok(say("本次启动共发起 \{requests} 次模型请求。智能体累计收到 \{used} 个计量 token（以服务返回为准）。"))
+            }
+            if input == "/放手" or input == "/free" {
+                set free_mode = not free_mode
+                if free_mode {
+                    return ok(say("本次对话可直接保存技能、记忆和派发帮手。程序、连接器、定时、外部文件、删除及交付仍需确认。再次输入 /放手 恢复。"))
+                }
+                return ok(say("已恢复逐项询问。"))
             }
             if input == "/计划" or input == "/plan" {
                 if steps.is_empty() {
@@ -1108,6 +1223,7 @@ strand Studio @1 {
                 const name = text.slice(s: input, start: 4, end: input.len()).trim()
                 return ok(say(skill(name: name, file: "SKILL.md")?))
             }
+            set planning = input.starts_with("/计划 ") or input.starts_with("/plan ")
             var goal = input
             var extra = ""
             if input == "/整理" or input == "/compact" {
@@ -1115,6 +1231,8 @@ strand Studio @1 {
                     return ok(say("没有需要整理的对话。"))
                 }
                 set goal = "把上面的对话整理成短摘要，保留用户目标、决定、进度和未解决问题。不要调用工具。"
+            } else if planning {
+                set goal = "用户要求先看计划，必须用 propose_plan，请求批准前不要动手。\n\{input}"
             } else if input.starts_with("/") {
                 const name = text.slice(s: input.split(" ")[0], start: 1, end: input.len())
                 const content = skill(name: name, file: "SKILL.md") else {
@@ -1170,7 +1288,23 @@ strand Studio @1 {
                     set observing = true
                     return ok(exercise(surface: surface, call: call))
                 }
-                if needs_review(call) {
+                if planning and not [
+                    "plan",
+                    "propose_plan",
+                    "use_skill",
+                    "read_manual",
+                    "list_files",
+                    "read_file",
+                    "find_code",
+                    "search_files",
+                ].contains(call.name) {
+                    take_result(output: "请先用 propose_plan 提交计划。", anthropic: link.anthropic)
+                    continue
+                }
+                if needs_review(call) and not (
+                    free_mode
+                    and ["helpers", "save_skill", "remember"].contains(call.name)
+                ) {
                     return authorize(call)
                 }
                 const outcome = fire execute(call: call, link: link, model: model)
@@ -1245,6 +1379,12 @@ strand Studio @1 {
         set busy = true
         set phase = copy("正在读取项目")
         var line = input.trim()
+        if line == "/undo" {
+            set line = "/撤回"
+        }
+        if line == "/model" {
+            set line = "/模型"
+        }
         if line == "/时钟" {
             var task = ""
             if not paused and not small and not model.is_empty() and not pending.is_some() {

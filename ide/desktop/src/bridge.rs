@@ -204,7 +204,8 @@ struct Session {
     device: crate::io::Device,
     waiting: bool,
     player: crate::io::Device,
-    playing: bool,
+    channel: String,
+    processes: crate::io::Processes,
 }
 
 impl Session {
@@ -261,7 +262,8 @@ impl Session {
             device: Default::default(),
             waiting: false,
             player: Default::default(),
-            playing: false,
+            channel: String::new(),
+            processes: Default::default(),
         })
     }
 
@@ -355,6 +357,7 @@ impl Session {
         {
             self.studio = None;
             self.player = Default::default();
+            self.processes = Default::default();
         }
         self.config = next;
         Ok(())
@@ -480,6 +483,7 @@ impl Session {
             if self.config.chat.selected == id {
                 self.studio = None;
                 self.player = Default::default();
+                self.processes = Default::default();
             }
         }
         self.persist(next)?;
@@ -575,6 +579,7 @@ impl Session {
                         ("library.x", include_str!("../../x/library.x")),
                         ("connect.x", include_str!("../../x/connect.x")),
                         ("schedule.x", include_str!("../../x/schedule.x")),
+                        ("computer.x", include_str!("../../x/computer.x")),
                         ("code.x", include_str!("../../x/code.x")),
                         ("player.x", include_str!("../../x/player.x")),
                         ("dispatch.x", include_str!("../../x/dispatch.x")),
@@ -659,12 +664,12 @@ impl Session {
         let host = if app { &mut self.app } else { &mut self.studio };
         let h = host.as_mut().ok_or("宿主未启动")?;
         if self.waiting {
-            let device = if self.playing {
-                &mut self.player
-            } else {
-                &mut self.device
+            let value = match self.channel.as_str() {
+                "player" => self.player.poll(),
+                "process" => self.processes.poll(),
+                _ => self.device.poll(),
             };
-            if let Some(data) = device.poll() {
+            if let Some(data) = value {
                 self.waiting = false;
                 h.call(
                     1,
@@ -699,6 +704,7 @@ impl Session {
                 if !app {
                     self.studio = None;
                     self.player = Default::default();
+                    self.processes = Default::default();
                 }
                 self.changing = None;
                 return Err(reason.into());
@@ -710,12 +716,12 @@ impl Session {
             } else if app {
                 post(json!({"event":"answer","text":r["ok"]}));
             } else if let Some(data) = r["ok"]["io"].as_str().filter(|s| !s.is_empty()) {
-                self.playing =
-                    serde_json::from_str::<Value>(data).map_err(why)?["channel"] == "player";
-                if self.playing {
-                    self.player.begin(data);
-                } else {
-                    self.device.begin(data);
+                let mut op = serde_json::from_str::<Value>(data).map_err(why)?;
+                self.channel = op["channel"].as_str().unwrap_or_default().into();
+                match self.channel.as_str() {
+                    "player" => self.player.begin(data),
+                    "process" => self.processes.begin(op["target"].take()),
+                    _ => self.device.begin(data),
                 }
                 self.busy = Some(false);
                 self.waiting = true;
@@ -747,6 +753,7 @@ impl Session {
             } else {
                 self.studio = None;
                 self.player = Default::default();
+                self.processes = Default::default();
             }
             post(json!({"event":"stopped","app":self.app.is_some()}));
         } else if self.busy.is_none() {

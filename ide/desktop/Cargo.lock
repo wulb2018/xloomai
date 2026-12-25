@@ -1289,6 +1289,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_shell"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "x_syntax"
 version = "0.1.0"
 
@@ -1313,6 +1320,7 @@ dependencies = [
  "windows-sys",
  "x_keys",
  "x_mic",
+ "x_shell",
 ]
 
 [[package]]
