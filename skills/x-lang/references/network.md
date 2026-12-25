@@ -33,6 +33,8 @@ listen "127.0.0.1:8080" to Web.page 把端口接到线 Web 的 give 键 page
 | `r.status`、`r.is_ok()`、`r.text()`、`r.header(name)` | 看回答。`net.Response` 的字段是 `status`、`headers`、`body: Bytes` |
 | `net.Response.of_text(s)`、`net.Response.of_json(s)`、`net.Response.empty(404)` | 造一个回答，写网页服务和测试时用 |
 
+让用户通过 `xhost key set` 录入 key，代码中只使用凭据名称。Windows 使用系统凭据管理器，Linux 和 WSL 的默认组存放在 `~/.xloom/keys`。旧配置目录不会自动迁移，升级后缺少凭据时请提示用户重新保存。不要让模型读取凭据文件内容。
+
 `net.NetErr` 的分支：`denied(addr)`（没有权限，或者 key 不能用）、`bad_url(reason)`、`dns`、`refused`、`tls`、`timeout`、`closed`、`too_large`、`not_read`。
 
 ```pack weather/x.pack
