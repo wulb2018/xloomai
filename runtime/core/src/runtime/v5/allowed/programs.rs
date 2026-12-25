@@ -1,7 +1,7 @@
 //! `std.process.Program@1`：运行放行的程序。
 use super::*;
 use crate::child::Stop;
-use crate::program::{self, Failure};
+use crate::program::{self, Cause, Detail, Failure, Reason, Report, Stage, StopReason};
 
 struct Asked {
     call: program::Call,
@@ -52,6 +52,11 @@ impl Drop for Cancel {
     }
 }
 
+/// 兼容编码只读旧结果。结构化事实留给宿主内部的调用边界。
+fn deliver(report: Report) -> (Reply, Detail) {
+    (Reply::Done(answer(&report.result)), report.detail)
+}
+
 impl Call<'_> {
     pub(super) async fn run_program(
         &mut self,
@@ -66,14 +71,29 @@ impl Call<'_> {
         if member == 0 {
             return Ok(Reply::text(&program.place()));
         }
+        let (reply, _detail) = self
+            .run_detailed(&site, program.clone(), input, mem)
+            .await?;
+        Ok(reply)
+    }
+
+    async fn run_detailed(
+        &mut self,
+        site: &Site,
+        program: Arc<Program>,
+        input: &Slot,
+        mem: Vec<u8>,
+    ) -> Result<(Reply, Detail), String> {
         let Ok(data) = Contract::Program.abi().1.encode(input, mem) else {
             let why = Failure::Failed("给程序的参数和输入太多".into());
-            return Ok(Reply::Done(answer(&Err(why))));
+            let d = Detail::before(Stage::Arguments, Cause::library(Reason::TooLarge));
+            return Ok(deliver(d.failed(why)));
         };
         let Asked { mut call, folder } = request(&data).ok_or("std.process 的参数无效")?;
         drop(data);
-        let Some(turn) = self.turn(&site).await else {
-            return Ok(Reply::Cancelled);
+        let Some(turn) = self.turn(site).await else {
+            let d = Detail::before(Stage::Queue, Cause::library(Reason::Cancelled));
+            return Ok((Reply::Cancelled, d.cancelled()));
         };
         let folders = if folder.is_some() {
             let st = self.vm.st();
@@ -88,7 +108,6 @@ impl Call<'_> {
         let signal = turn.stop.clone();
         let cancel = Cancel(Arc::default());
         let stop = cancel.0.clone();
-        let program = program.clone();
         let work = move || {
             let _directory;
             if let Some(place) = folder {
@@ -100,9 +119,11 @@ impl Call<'_> {
                     let guard = site.gate.enter(undo, turn.stop.clone(), None)?;
                     Some((f.holds(&place)?, guard))
                 });
-                let (real, guard) = found.ok_or_else(|| {
-                    Failure::Denied(format!("没有把 {place} 放行给这根线，或者没有这个文件夹"))
-                })?;
+                let Some((real, guard)) = found else {
+                    let why =
+                        Failure::Denied(format!("没有把 {place} 放行给这根线，或者没有这个文件夹"));
+                    return Detail::before(Stage::Directory, Cause::denied()).failed(why);
+                };
                 _directory = guard;
                 call.folder = Some(real);
             }
@@ -113,18 +134,25 @@ impl Call<'_> {
         let (send, mut done) = tokio::sync::oneshot::channel();
         let spawned = std::thread::Builder::new()
             .name("x-run".into())
-            .spawn(move || send.send(work()));
+            .spawn(move || {
+                let _ = send.send(work());
+            });
         if let Err(e) = spawned {
             let why = Failure::Failed(format!("宿主开不了新线程：{e}"));
-            return Ok(Reply::Done(answer(&Err(why))));
+            return Ok(deliver(
+                Detail::before(Stage::Worker, Cause::io(&e)).failed(why),
+            ));
         }
+        let lost = |_| Detail::lost_worker().failed(Failure::Failed("宿主出错".into()));
         let Some(done) = signal.until(&mut done).await else {
-            // 等它们都结束，线停下以后就没有留下的程序。
-            cancel.0.now();
-            let _ = done.await;
-            return Ok(Reply::Cancelled);
+            // 仍按原规则等待回收。取消交付与孩子实际退出状态分别记录。
+            let requested = cancel.0.stop_running();
+            let mut d = done.await.unwrap_or_else(lost).detail.cancelled();
+            if requested {
+                d.stop = Some(StopReason::Cancelled);
+            }
+            return Ok((Reply::Cancelled, d));
         };
-        let done = done.unwrap_or_else(|_| Err(Failure::Failed("宿主出错".into())));
-        Ok(Reply::Done(answer(&done)))
+        Ok(deliver(done.unwrap_or_else(lost)))
     }
 }
