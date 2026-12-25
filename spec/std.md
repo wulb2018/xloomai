@@ -25,7 +25,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）、`std.date`（第 12 节）、`std.random`（第 13 节）、`std.encode`（第 14 节）、`std.hash`（第 15 节）、`std.csv`（第 16 节）。
 
-第 17 节的 `std.io` 提供内存游标和有界缓冲。第 18 节的 `std.system` 提供系统错误值与旧错误转换。文件、网络和进程仍由各自的依赖提供。
+第 17 节的 `std.io` 提供内存游标和有界缓冲。第 18 节的 `std.system` 提供系统错误值、旧错误转换和带结构化错误的文件夹依赖。文件、网络和进程仍由各自的依赖提供。
 
 ## 2　编译
 
@@ -462,7 +462,7 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 
 ## 18　`std.system`
 
-[源码](../std/x/system.x)全部用 X 写成，只处理值。`use std.system` 不取得系统权限，不访问操作系统。已有 `Folder@1`、`Program@1`、内存游标和缓冲的错误签名、编码及行为保持不变。转换由调用方显式选择。宿主采集的原始码尚未通过这些旧接口传入 X。
+[源码](../std/x/system.x)用 X 写成。`use std.system` 本身不取得系统权限。转换函数只处理值。已有 `fs.Folder@1`、`process.Program@1`、内存游标和缓冲的错误签名、编码及行为保持不变。宿主采集的原始码不会通过这些旧接口传入 X。
 
 ### 18.1　`SystemErr`
 
@@ -492,3 +492,7 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 文件和程序的旧错误统一保留 `unknown` 来源、`not_recorded` 原始码、`outcome_known = false` 和 `unknown` 重试建议。即使文字中含有数字，也不能据此恢复系统码、停止原因或退出状态。
 
 内存游标和缓冲的来源为 `library`，原始码为 `absent`，结果确定。除 `would_block` 外均给出 `no`。精确读提前结束时，原有 `needed` 进入请求量，`available` 是失败时还可读取的字节数，完成量为零。该约定只针对第 17 节的两种内存实现。示例见[解析报文头](examples/system_errors.x)。
+
+### 18.3　`Folder@1`
+
+`need files: system.Folder@1` 通过提供方读写放行的目录，成员和错误的对应关系见 [fs.md 第 2.1 节](fs.md)。使用支持该接口的宿主时，文件操作失败可直接返回 `SystemErr`。`from_fs` 仅供使用旧的 `fs.Folder@1` 时转换。两种接口都必须遵守文件夹的路径、效应和授权限制。
