@@ -1,0 +1,353 @@
+{
+  "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "errors": [
+    {
+      "operation": "file.exclusive_again",
+      "portable_kind": "AlreadyExists",
+      "raw_code": 17,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "source": "141",
+      "system_returned": true
+    },
+    {
+      "operation": "file.open_missing",
+      "portable_kind": "NotFound",
+      "raw_code": 2,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "source": "141",
+      "system_returned": true
+    },
+    {
+      "operation": "directory.create_dir_again",
+      "portable_kind": "AlreadyExists",
+      "raw_code": 17,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "source": "141",
+      "system_returned": true
+    },
+    {
+      "operation": "directory.dangling_follow",
+      "portable_kind": "NotFound",
+      "raw_code": 2,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "source": "141",
+      "system_returned": true
+    },
+    {
+      "operation": "directory.old_path_after_rename",
+      "portable_kind": "NotFound",
+      "raw_code": 2,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "source": "141",
+      "system_returned": true
+    },
+    {
+      "operation": "permissions.write_open",
+      "portable_kind": "PermissionDenied",
+      "raw_code": 13,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "source": "141",
+      "system_returned": true
+    },
+    {
+      "operation": "early.writer_result",
+      "portable_kind": "BrokenPipe",
+      "raw_code": null,
+      "raw_domain": null,
+      "raw_state": "not_recorded",
+      "source": "147",
+      "system_returned": null
+    },
+    {
+      "operation": "missing.error",
+      "portable_kind": "NotFound",
+      "raw_code": null,
+      "raw_domain": null,
+      "raw_state": "not_recorded",
+      "source": "147",
+      "system_returned": null
+    },
+    {
+      "operation": "constructed",
+      "portable_kind": "NotFound",
+      "raw_code": null,
+      "raw_domain": null,
+      "raw_state": "absent",
+      "rust_kind_debug": "NotFound",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "constructed",
+      "portable_kind": "AlreadyExists",
+      "raw_code": null,
+      "raw_domain": null,
+      "raw_state": "absent",
+      "rust_kind_debug": "AlreadyExists",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "constructed",
+      "portable_kind": "PermissionDenied",
+      "raw_code": null,
+      "raw_domain": null,
+      "raw_state": "absent",
+      "rust_kind_debug": "PermissionDenied",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "constructed",
+      "portable_kind": "BrokenPipe",
+      "raw_code": null,
+      "raw_domain": null,
+      "raw_state": "absent",
+      "rust_kind_debug": "BrokenPipe",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "constructed",
+      "portable_kind": "TimedOut",
+      "raw_code": null,
+      "raw_domain": null,
+      "raw_state": "absent",
+      "rust_kind_debug": "TimedOut",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "reconstructed",
+      "portable_kind": "NotFound",
+      "raw_code": 2,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "rust_kind_debug": "NotFound",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "reconstructed",
+      "portable_kind": "PermissionDenied",
+      "raw_code": 13,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "rust_kind_debug": "PermissionDenied",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "reconstructed",
+      "portable_kind": "AlreadyExists",
+      "raw_code": 17,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "rust_kind_debug": "AlreadyExists",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "synthetic_raw",
+      "portable_kind": "unmapped",
+      "raw_code": 2147483647,
+      "raw_domain": "errno",
+      "raw_state": "present",
+      "rust_kind_debug": "Uncategorized",
+      "source": "150",
+      "system_returned": false
+    },
+    {
+      "operation": "read_exact",
+      "portable_kind": "UnexpectedEof",
+      "raw_code": null,
+      "raw_domain": null,
+      "raw_state": "absent",
+      "rust_kind_debug": "UnexpectedEof",
+      "source": "150",
+      "system_returned": false
+    }
+  ],
+  "process": {
+    "args": {
+      "deadline_ms": null,
+      "exit_code": 0,
+      "operation": "args",
+      "poll_wait_repeat_equal": true,
+      "signal": null,
+      "source": "147",
+      "stop_reason": null,
+      "stop_requested": false,
+      "success": true
+    },
+    "binary": {
+      "deadline_ms": null,
+      "exit_code": 0,
+      "operation": "binary",
+      "poll_wait_repeat_equal": true,
+      "signal": null,
+      "source": "147",
+      "stop_reason": null,
+      "stop_requested": false,
+      "success": true
+    },
+    "clear": {
+      "deadline_ms": null,
+      "exit_code": 0,
+      "operation": "clear",
+      "poll_wait_repeat_equal": true,
+      "signal": null,
+      "source": "147",
+      "stop_reason": null,
+      "stop_requested": false,
+      "success": true
+    },
+    "dual": {
+      "deadline_ms": null,
+      "exit_code": 0,
+      "operation": "dual",
+      "poll_wait_repeat_equal": true,
+      "signal": null,
+      "source": "147",
+      "stop_reason": null,
+      "stop_requested": false,
+      "success": true
+    },
+    "early": {
+      "deadline_ms": null,
+      "exit_code": 0,
+      "operation": "early",
+      "poll_wait_repeat_equal": true,
+      "signal": null,
+      "source": "147",
+      "stop_reason": null,
+      "stop_requested": false,
+      "success": true
+    },
+    "empty": {
+      "deadline_ms": null,
+      "exit_code": 0,
+      "operation": "empty",
+      "poll_wait_repeat_equal": true,
+      "signal": null,
+      "source": "147",
+      "stop_reason": null,
+      "stop_requested": false,
+      "success": true
+    },
+    "hold": {
+      "deadline_ms": 100,
+      "exit_code": null,
+      "operation": "hold",
+      "poll_wait_repeat_equal": true,
+      "signal": 9,
+      "source": "147",
+      "stop_reason": "probe_deadline",
+      "stop_requested": true,
+      "success": false
+    },
+    "missing": {
+      "exit_code": null,
+      "operation": "missing",
+      "signal": null,
+      "source": "147",
+      "started": false,
+      "stop_reason": null
+    },
+    "nonzero": {
+      "deadline_ms": null,
+      "exit_code": 23,
+      "operation": "nonzero",
+      "poll_wait_repeat_equal": true,
+      "signal": null,
+      "source": "147",
+      "stop_reason": null,
+      "stop_requested": false,
+      "success": false
+    },
+    "override": {
+      "deadline_ms": null,
+      "exit_code": 0,
+      "operation": "override",
+      "poll_wait_repeat_equal": true,
+      "signal": null,
+      "source": "147",
+      "stop_reason": null,
+      "stop_requested": false,
+      "success": true
+    }
+  },
+  "reads": [
+    {
+      "count": 0,
+      "operation": "file.empty_read",
+      "outcome": "zero_length_request",
+      "requested": 0,
+      "source": "141"
+    },
+    {
+      "count": 0,
+      "operation": "file.past_read",
+      "outcome": "eof",
+      "requested": 1,
+      "source": "141"
+    },
+    {
+      "operation": "empty.eof",
+      "outcome": "eof",
+      "payload": [],
+      "source": "147"
+    },
+    {
+      "operation": "binary.eof",
+      "outcome": "eof",
+      "payload": [
+        65,
+        0,
+        255,
+        128,
+        66
+      ],
+      "source": "147"
+    },
+    {
+      "count": 2,
+      "operation": "cursor.read",
+      "outcome": "short_read",
+      "payload": [
+        65,
+        66
+      ],
+      "requested": 4,
+      "source": "150"
+    },
+    {
+      "count": 0,
+      "operation": "cursor.read",
+      "outcome": "eof",
+      "payload": [],
+      "requested": 4,
+      "source": "150"
+    }
+  ],
+  "rustc": "1.100.1",
+  "sources": {
+    "files-linux.json": {
+      "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+      "rustc": "1.100.1",
+      "sha256_lf": "f7c9b2d061a29d7fbf5d501919387bf48b19e016af3426eb0c58cc5dfdd6dbf1"
+    },
+    "process-linux.json": {
+      "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+      "rustc": "1.100.1",
+      "sha256_lf": "943df0840a010b5ea01b7f86a3dfe5dabb1900b03c651500bc709de8fd968f03"
+    }
+  },
+  "target": "x86_64-unknown-linux-gnu"
+}

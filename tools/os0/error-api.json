@@ -1,0 +1,842 @@
+{
+  "compiled_counts": {
+    "x86_64-pc-windows-msvc": 50,
+    "x86_64-unknown-linux-gnu": 55
+  },
+  "compiler": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "entries": {
+    "std::io::Error::downcast": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::downcast::<std::io::Error>",
+      "signature": "pub fn downcast<E>(self) -> Result<E, Error>where E: Error + Send + Sync + 'static,",
+      "since": "1.79.0",
+      "stability": "stable"
+    },
+    "std::io::Error::from_raw_os_error": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::from_raw_os_error",
+      "signature": "pub fn from_raw_os_error(code: RawOsError) -> Error",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::Error::get_mut": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::get_mut",
+      "signature": "pub fn get_mut(&mut self) -> Option<&mut (dyn Error + Send + Sync + 'static)>",
+      "since": "1.3.0",
+      "stability": "stable"
+    },
+    "std::io::Error::get_ref": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::get_ref",
+      "signature": "pub fn get_ref(&self) -> Option<&(dyn Error + Send + Sync + 'static)>",
+      "since": "1.3.0",
+      "stability": "stable"
+    },
+    "std::io::Error::into_inner": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::into_inner",
+      "signature": "pub fn into_inner(self) -> Option<Box<dyn Error + Send + Sync>>",
+      "since": "1.3.0",
+      "stability": "stable"
+    },
+    "std::io::Error::kind": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::kind",
+      "signature": "pub fn kind(&self) -> ErrorKind",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::Error::last_os_error": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::last_os_error",
+      "signature": "pub fn last_os_error() -> Error",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::Error::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::new::<&str>",
+      "signature": "pub fn new<E>(kind: ErrorKind, error: E) -> Errorwhere E: Into<Box<dyn Error + Send + Sync>>,",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::Error::other": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::other::<&str>",
+      "signature": "pub fn other<E>(error: E) -> Errorwhere E: Into<Box<dyn Error + Send + Sync>>,",
+      "since": "1.74.0",
+      "stability": "stable"
+    },
+    "std::io::Error::raw_os_error": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "io/struct.Error.html",
+      "reference": "std::io::Error::raw_os_error",
+      "signature": "pub fn raw_os_error(&self) -> Option<i32>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::AddrInUse": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::AddrInUse",
+      "signature": "AddrInUse",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::AddrNotAvailable": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::AddrNotAvailable",
+      "signature": "AddrNotAvailable",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::AlreadyExists": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::AlreadyExists",
+      "signature": "AlreadyExists",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::ArgumentListTooLong": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::ArgumentListTooLong",
+      "signature": "ArgumentListTooLong",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::BrokenPipe": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::BrokenPipe",
+      "signature": "BrokenPipe",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::ConnectionAborted": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::ConnectionAborted",
+      "signature": "ConnectionAborted",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::ConnectionRefused": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::ConnectionRefused",
+      "signature": "ConnectionRefused",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::ConnectionReset": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::ConnectionReset",
+      "signature": "ConnectionReset",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::CrossesDevices": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::CrossesDevices",
+      "signature": "CrossesDevices",
+      "since": "1.85.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::Deadlock": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::Deadlock",
+      "signature": "Deadlock",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::DirectoryNotEmpty": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::DirectoryNotEmpty",
+      "signature": "DirectoryNotEmpty",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::ExecutableFileBusy": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::ExecutableFileBusy",
+      "signature": "ExecutableFileBusy",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::FileTooLarge": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::FileTooLarge",
+      "signature": "FileTooLarge",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::FilesystemLoop": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::FilesystemLoop",
+      "signature": "FilesystemLoop",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::io::ErrorKind::HostUnreachable": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::HostUnreachable",
+      "signature": "HostUnreachable",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::InProgress": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::InProgress",
+      "signature": "InProgress",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::io::ErrorKind::InputOutputError": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::InputOutputError",
+      "signature": "InputOutputError",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::io::ErrorKind::Interrupted": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::Interrupted",
+      "signature": "Interrupted",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::InvalidData": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::InvalidData",
+      "signature": "InvalidData",
+      "since": "1.2.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::InvalidFilename": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::InvalidFilename",
+      "signature": "InvalidFilename",
+      "since": "1.87.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::InvalidInput": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::InvalidInput",
+      "signature": "InvalidInput",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::IsADirectory": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::IsADirectory",
+      "signature": "IsADirectory",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::NetworkDown": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::NetworkDown",
+      "signature": "NetworkDown",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::NetworkUnreachable": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::NetworkUnreachable",
+      "signature": "NetworkUnreachable",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::NotADirectory": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::NotADirectory",
+      "signature": "NotADirectory",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::NotConnected": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::NotConnected",
+      "signature": "NotConnected",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::NotFound": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::NotFound",
+      "signature": "NotFound",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::NotSeekable": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::NotSeekable",
+      "signature": "NotSeekable",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::Other": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::Other",
+      "signature": "Other",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::OutOfMemory": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::OutOfMemory",
+      "signature": "OutOfMemory",
+      "since": "1.54.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::PermissionDenied": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::PermissionDenied",
+      "signature": "PermissionDenied",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::QuotaExceeded": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::QuotaExceeded",
+      "signature": "QuotaExceeded",
+      "since": "1.85.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::ReadOnlyFilesystem": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::ReadOnlyFilesystem",
+      "signature": "ReadOnlyFilesystem",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::ResourceBusy": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::ResourceBusy",
+      "signature": "ResourceBusy",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::StaleNetworkFileHandle": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::StaleNetworkFileHandle",
+      "signature": "StaleNetworkFileHandle",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::StorageFull": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::StorageFull",
+      "signature": "StorageFull",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::TimedOut": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::TimedOut",
+      "signature": "TimedOut",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::TooManyLinks": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::TooManyLinks",
+      "signature": "TooManyLinks",
+      "since": "1.83.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::TooManyOpenFiles": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::TooManyOpenFiles",
+      "signature": "TooManyOpenFiles",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::io::ErrorKind::UnexpectedEof": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::UnexpectedEof",
+      "signature": "UnexpectedEof",
+      "since": "1.6.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::Unsupported": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::Unsupported",
+      "signature": "Unsupported",
+      "since": "1.53.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::WouldBlock": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::WouldBlock",
+      "signature": "WouldBlock",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::io::ErrorKind::WriteZero": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "io/enum.ErrorKind.html",
+      "reference": "std::io::ErrorKind::WriteZero",
+      "signature": "WriteZero",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::os::unix::process::ExitStatusExt::continued": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "required",
+      "page": "os/unix/process/trait.ExitStatusExt.html",
+      "reference": "<std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::continued",
+      "signature": "fn continued(&self) -> bool",
+      "since": "1.58.0",
+      "stability": "stable"
+    },
+    "std::os::unix::process::ExitStatusExt::core_dumped": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "required",
+      "page": "os/unix/process/trait.ExitStatusExt.html",
+      "reference": "<std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::core_dumped",
+      "signature": "fn core_dumped(&self) -> bool",
+      "since": "1.58.0",
+      "stability": "stable"
+    },
+    "std::os::unix::process::ExitStatusExt::from_raw": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "required",
+      "page": "os/unix/process/trait.ExitStatusExt.html",
+      "reference": "<std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw",
+      "signature": "fn from_raw(raw: i32) -> Self",
+      "since": "1.12.0",
+      "stability": "stable"
+    },
+    "std::os::unix::process::ExitStatusExt::into_raw": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "required",
+      "page": "os/unix/process/trait.ExitStatusExt.html",
+      "reference": "<std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::into_raw",
+      "signature": "fn into_raw(self) -> i32",
+      "since": "1.58.0",
+      "stability": "stable"
+    },
+    "std::os::unix::process::ExitStatusExt::signal": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "required",
+      "page": "os/unix/process/trait.ExitStatusExt.html",
+      "reference": "<std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::signal",
+      "signature": "fn signal(&self) -> Option<i32>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::os::unix::process::ExitStatusExt::stopped_signal": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "required",
+      "page": "os/unix/process/trait.ExitStatusExt.html",
+      "reference": "<std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::stopped_signal",
+      "signature": "fn stopped_signal(&self) -> Option<i32>",
+      "since": "1.58.0",
+      "stability": "stable"
+    },
+    "std::os::windows::process::ExitCodeExt::from_raw": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "required",
+      "page": "os/windows/process/trait.ExitCodeExt.html",
+      "reference": "<std::process::ExitCode as std::os::windows::process::ExitCodeExt>::from_raw",
+      "signature": "fn from_raw(raw: u32) -> Self",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::os::windows::process::ExitStatusExt::from_raw": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "kind": "required",
+      "page": "os/windows/process/trait.ExitStatusExt.html",
+      "reference": "<std::process::ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw",
+      "signature": "fn from_raw(raw: u32) -> Self",
+      "since": "1.12.0",
+      "stability": "stable"
+    }
+  },
+  "executed": [],
+  "html_sha256": {
+    "io/enum.ErrorKind.html": "e30e88cebb5881ab0a21f10dc6ce001b066b0818ef8acddafc5b16d72d021d50",
+    "io/struct.Error.html": "134e7f5cdb89d7e85e0e28f2781f38c01a0a995dc56872869d8bd41828ed553a",
+    "os/unix/process/trait.ExitStatusExt.html": "70b000b6f6dde96896acf7cbcd78e484611a77ea99ef770cc9ba10357301ae60",
+    "os/windows/process/trait.ExitCodeExt.html": "4bf509d81829bdd962e9bf82fe17675854338b1a2d7ff3b5200237959d0a4ccc",
+    "os/windows/process/trait.ExitStatusExt.html": "34635942959b0d88e68030f253a1d80b3de9df0a3d53e9556dc3b1cf452ef4d9"
+  },
+  "not_verified": [
+    "future or hidden variants",
+    "all generic arguments",
+    "nightly references",
+    "runtime behavior",
+    "other targets"
+  ],
+  "pages": {
+    "io/enum.ErrorKind.html": {
+      "deprecated": null,
+      "non_exhaustive": true,
+      "owner": "std::io::ErrorKind",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "io/struct.Error.html": {
+      "deprecated": null,
+      "non_exhaustive": false,
+      "owner": "std::io::Error",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "os/unix/process/trait.ExitStatusExt.html": {
+      "deprecated": null,
+      "non_exhaustive": false,
+      "owner": "std::os::unix::process::ExitStatusExt",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "os/windows/process/trait.ExitCodeExt.html": {
+      "deprecated": null,
+      "non_exhaustive": false,
+      "owner": "std::os::windows::process::ExitCodeExt",
+      "since": null,
+      "stability": "unstable"
+    },
+    "os/windows/process/trait.ExitStatusExt.html": {
+      "deprecated": null,
+      "non_exhaustive": false,
+      "owner": "std::os::windows::process::ExitStatusExt",
+      "since": "1.12.0",
+      "stability": "stable"
+    }
+  },
+  "previous_page": "process/struct.ExitStatus.html",
+  "unchecked": {
+    "std::io::ErrorKind::FilesystemLoop": "unstable",
+    "std::io::ErrorKind::InProgress": "unstable",
+    "std::io::ErrorKind::InputOutputError": "unstable",
+    "std::io::ErrorKind::TooManyOpenFiles": "unstable",
+    "std::os::windows::process::ExitCodeExt::from_raw": "unstable"
+  },
+  "version": "1.100.1",
+  "windows_std_sha256": "d0c5ef973943cc926f5d57716ffbaec82f94f30557da4607a668ba9b09b922a6"
+}
