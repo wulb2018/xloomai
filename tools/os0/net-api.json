@@ -1,7 +1,7 @@
 {
   "compiled_counts": {
-    "x86_64-pc-windows-msvc": 129,
-    "x86_64-unknown-linux-gnu": 129
+    "x86_64-pc-windows-msvc": 131,
+    "x86_64-unknown-linux-gnu": 131
   },
   "compiler": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
   "entries": {
@@ -1227,6 +1227,19 @@
       "since": "1.0.0",
       "stability": "stable"
     },
+    "std::net::TcpListener::only_v6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": "1.16.0",
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::only_v6",
+      "signature": "pub fn only_v6(&self) -> Result<bool>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
     "std::net::TcpListener::set_nonblocking": {
       "checked": [
         "x86_64-pc-windows-msvc",
@@ -1237,6 +1250,19 @@
       "page": "net/struct.TcpListener.html",
       "reference": "std::net::TcpListener::set_nonblocking",
       "signature": "pub fn set_nonblocking(&self, nonblocking: bool) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::set_only_v6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": "1.16.0",
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::set_only_v6",
+      "signature": "pub fn set_only_v6(&self, only_v6: bool) -> Result<()>",
       "since": "1.9.0",
       "stability": "stable"
     },

@@ -15,9 +15,9 @@ PAGES = [
 ]
 
 
-def items(body, trait):
-    yield from methods(body, trait)
-    head = re.split(r'<h2 id="(?:trait-implementations|implementors|synthetic-implementations)', body)[0]
+def items(head, trait):
+    # The 132 parser expects class="method". Keep the separate stability banner intact.
+    yield from methods(head.replace('class="method deprecated"', 'class="method"'), trait)
     parts = re.split(r'<section id="(variant|associatedconstant|associatedtype)\.(\w+)"', head)
     for kind, name, part in zip(parts[1::3], parts[2::3], parts[3::3]):
         header, tail = part.split("</section>", 1)
@@ -50,7 +50,9 @@ def main(archive):
         decl, parent = definition(body)
         report["pages"][page] = dict(parent, owner=owner)
         variants = []
-        for name, kind, signature, state in items(body, path.startswith("trait.")):
+        direct = re.split(r'<h2 id="(?:trait-implementations|implementors|'
+                          r'synthetic-implementations|dyn-compatibility)', body)[0]
+        for name, kind, signature, state in items(direct, path.startswith("trait.")):
             key = owner + "::" + name
             if key in entries:
                 raise ValueError("duplicate " + key)
@@ -60,8 +62,13 @@ def main(archive):
                 state["stability"] = parent["stability"]
             entries[key] = dict(state, page=page, kind=kind, signature=signature, checked=[],
                                 reference=reference(owner, name, kind, signature))
-        if not any(v["page"] == page for v in entries.values()):
-            raise ValueError("missing declarations: " + page)
+        # Independently check section ids, including methods with unexpected CSS classes.
+        names = re.findall(r'\bid="(?:method|tymethod|variant|associatedconstant|associatedtype)\.(\w+)"', direct)
+        rows = {k.split("::")[-1]: v for k, v in entries.items() if v["page"] == page}
+        if not names or sorted(names) != sorted(rows):
+            raise ValueError("declaration mismatch: " + page)
+        if direct.count("stab deprecated") != sum(v["deprecated"] is not None for v in rows.values()):
+            raise ValueError("deprecation mismatch: " + page)
         if path.startswith("enum.") and variants != re.findall(r"\b(\w+)(?:\(\w+\))?,", decl):
             raise ValueError("variant mismatch: " + page)
     verify(report, archive)
