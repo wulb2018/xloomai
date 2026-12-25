@@ -89,6 +89,11 @@ function Open-Session {
         $options += @('--state', "$root\session", '--allow-project', "xide.Studio.app=$root\app",
                       '--allow-project', "xide.Studio.scratch=$root\scratch",
                       '--allow-read', "xide.Studio.images=$root\scratch\build",
+                      '--allow-project', "xide.Studio.buildbox=$root\buildbox",
+                      '--allow-read', "xide.Studio.compiled=$root\buildbox\build",
+                      '--allow-read', "xide.Studio.kit=$PSScriptRoot",
+                      '--allow-program', "xide.Studio.compiler=$PSScriptRoot\x.exe",
+                      '--allow-write', "xide.Studio.desk=$root\desk",
                       '--allow-read', "xide.Studio.guide=$PSScriptRoot\guide")
         if ($selected) {
             $url = [uri]($catalog | Where-Object id -CEQ $selected).url
@@ -359,7 +364,7 @@ $Action.Add_Click({
     }
 })
 try {
-    $null = New-Item -ItemType Directory -Force -Path "$root\app","$root\scratch\build"
+    $null = New-Item -ItemType Directory -Force -Path "$root\app","$root\scratch\build","$root\buildbox\build","$root\desk\skills"
     $Vendor.ItemsSource = @([pscustomobject]@{id='';name='离线';url='只使用本地命令'}) + $catalog
     if (Test-Path -LiteralPath "$root\settings.json") {
         $config = Get-Content -Raw -Encoding UTF8 -LiteralPath "$root\settings.json" | ConvertFrom-Json

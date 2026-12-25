@@ -1,6 +1,10 @@
 //! Desktop capabilities available only to the built-in document. No command lines,
-//! arbitrary paths, URLs, scripts or raw xhost packets cross the web boundary.
-use crate::desktop::post;
+//! arbitrary paths, scripts or raw xhost packets cross the web boundary.
+use crate::{
+    desktop::post,
+    service::{Service, Vendor},
+    voice,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -21,21 +25,64 @@ fn why(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-pub fn home() -> PathBuf {
+fn base() -> PathBuf {
     env::var_os("X_STUDIO_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("xloom-studio"))
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Profiles {
+pub fn home() -> PathBuf {
+    let root = base();
+    if let Ok(exe) = env::current_exe() {
+        if crate::package::embedded(&exe) || exe.with_file_name("release.json").is_file() {
+            return root.join("installed").join(exe.file_stem().unwrap());
+        }
+    }
+    root
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Selection {
     selected: String,
     profiles: BTreeMap<String, Vec<String>>,
+}
+
+fn default_pause() -> u64 {
+    5
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Profiles {
+    #[serde(flatten)]
+    chat: Selection,
+    #[serde(default)]
+    voice: Selection,
+    #[serde(default = "default_pause")]
+    pause: u64,
+    #[serde(default)]
+    custom: Vec<Vendor>,
+    #[serde(default)]
+    efforts: BTreeMap<String, String>,
+}
+impl Profiles {
+    fn selected(&self, voice: bool) -> &Selection {
+        if voice {
+            &self.voice
+        } else {
+            &self.chat
+        }
+    }
+    fn pause(&self) -> u64 {
+        match self.pause {
+            0 | 3 | 5 | 8 => self.pause,
+            _ => 5,
+        }
+    }
 }
 
 struct Host {
     child: Child,
     output: Receiver<Value>,
+    private_image: Option<tempfile::TempDir>,
 }
 
 impl Host {
@@ -72,7 +119,11 @@ impl Host {
                 .last()
                 .unwrap_or_default()
         });
-        let host = Self { child, output };
+        let host = Self {
+            child,
+            output,
+            private_image: None,
+        };
         let mut active = false;
         loop {
             let event = match host.output.recv_timeout(Duration::from_secs(14)) {
@@ -139,12 +190,28 @@ fn save(file: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(tmp, file).map_err(why)
 }
 
+// Only the built-in settings strand can describe provider requests. No keys or
+// audio cross the control pipe. Do not hold the lock across network calls.
+#[derive(Clone)]
+pub(crate) struct Settings(std::sync::Arc<std::sync::Mutex<Host>>);
+impl Settings {
+    pub(crate) fn call(&self, tool: &str, args: Value) -> Result<Value> {
+        self.0
+            .lock()
+            .map_err(|_| "设置进程不可用")?
+            .settings(tool, args)
+    }
+}
+
 struct Session {
     bin: PathBuf,
     root: PathBuf,
     group: String,
-    settings: Host,
-    catalog: Value,
+    vault: Option<(String, String, String)>,
+    settings: Settings,
+    catalog: Vec<Vendor>,
+    listeners: Vec<Value>,
+    mic: Option<Sender<bool>>,
     config: Profiles,
     studio: Option<Host>,
     app: Option<Host>,
@@ -152,36 +219,66 @@ struct Session {
     poll: Option<Instant>,
     changing: Option<String>,
     last: String,
+    device: crate::io::Device,
+    waiting: bool,
+    player: crate::io::Device,
+    channel: String,
+    processes: crate::io::Processes,
+    // Drop after all child hosts and their handles.
+    _bundle: Option<tempfile::TempDir>,
 }
 
 impl Session {
     fn new() -> Result<Self> {
         let root = home();
-        for sub in ["app", "scratch/build", "session", "state"] {
+        for sub in [
+            "app",
+            "scratch/build",
+            "session",
+            "state",
+            "desk/skills",
+            "buildbox/build",
+        ] {
             fs::create_dir_all(root.join(sub)).map_err(why)?;
         }
-        let bin = env::current_exe()
-            .map_err(why)?
-            .parent()
-            .unwrap()
+        let exe = env::current_exe().map_err(why)?;
+        let bundle = if crate::package::embedded(&exe) {
+            Some(crate::package::unpack(&exe, &root).map_err(why)?)
+        } else {
+            None
+        };
+        let bin = bundle
+            .as_ref()
+            .map(|d| d.path())
+            .unwrap_or_else(|| exe.parent().unwrap())
             .to_owned();
         let group = env::var("X_STUDIO_KEY_GROUP").unwrap_or_else(|_| "x-studio".into());
         let mut settings = Host::start(&bin, &["xide.Settings.xs".into()])?;
-        let catalog = settings.settings("providers", json!({}))?;
-        let file = root.join("settings.json");
+        let mut catalog: Vec<Vendor> =
+            serde_json::from_value(settings.settings("providers", json!({}))?).map_err(why)?;
+        for v in &mut catalog {
+            v.anthropic = v.id == "anthropic";
+            v.keyed = v.id != "ollama";
+        }
+        let listeners =
+            serde_json::from_value(settings.settings("listeners", json!({}))?).map_err(why)?;
+        let file = base().join("settings.json");
         let config = if file.exists() {
             let text = fs::read_to_string(file).map_err(why)?;
             serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(why)?
         } else {
-            Profiles::default()
+            serde_json::from_value(json!({"selected":"","profiles":{}})).map_err(why)?
         };
         let last = fs::read_to_string(root.join("active.txt")).unwrap_or_default();
         Ok(Self {
             bin,
             root,
             group,
-            settings,
+            vault: None,
+            settings: Settings(std::sync::Arc::new(std::sync::Mutex::new(settings))),
             catalog,
+            listeners,
+            mic: None,
             config,
             studio: None,
             app: None,
@@ -189,71 +286,253 @@ impl Session {
             poll: None,
             changing: None,
             last,
+            device: Default::default(),
+            waiting: false,
+            player: Default::default(),
+            channel: String::new(),
+            processes: Default::default(),
+            _bundle: bundle,
         })
     }
 
     fn info(&self) {
-        post(
-            json!({"event":"settings","profiles":self.config.profiles,"selected":self.config.selected,
-            "services":self.catalog,"last":!self.last.is_empty()}),
-        );
+        let mut data = json!(&self.config);
+        data["event"] = json!("settings");
+        data["services"] = json!(self.catalog);
+        data["listeners"] = json!(self.listeners);
+        data["last"] = json!(!self.last.is_empty());
+        data["pause"] = json!(self.config.pause());
+        let keys = Keys::open(&self.group)
+            .and_then(|k| k.list())
+            .unwrap_or_default();
+        data["keys"] = json!(keys
+            .iter()
+            .filter(|k| self.vendor(&k.name).is_ok())
+            .map(|k| &k.name)
+            .collect::<Vec<_>>());
+        post(data);
     }
 
-    // The UI can select an id, never an address.
-    fn endpoint(&self, id: &str) -> Result<String> {
-        let url = self
-            .catalog
-            .as_array()
-            .and_then(|a| a.iter().find(|x| x["id"] == id))
-            .and_then(|x| x["url"].as_str())
-            .ok_or("未知的厂商")?;
-        if id == "ollama" {
-            return Ok("127.0.0.1:11434".into());
+    fn vendor(&self, id: &str) -> Result<Vendor> {
+        self.catalog
+            .iter()
+            .chain(&self.config.custom)
+            .find(|v| v.id == id)
+            .cloned()
+            .ok_or_else(|| "未知的厂商。".into())
+    }
+    fn listener(&self, v: &Vendor) -> Result<(bool, u64)> {
+        if v.id.starts_with("custom-") && !v.anthropic {
+            return Ok((false, 300));
         }
-        let name = url
-            .strip_prefix("https://")
-            .and_then(|s| s.split('/').next())
-            .ok_or("厂商地址不正确")?;
-        Ok(format!("{name}:443"))
+        let item = self
+            .listeners
+            .iter()
+            .find(|s| s["id"] == v.id)
+            .ok_or("该厂商没有语音接口。")?;
+        Ok((
+            item["chat"] == true,
+            item["seconds"].as_u64().unwrap_or(300).clamp(1, 300),
+        ))
     }
-
-    fn choose(&mut self, mut request: Value) -> Result<()> {
-        let provider = request["provider"].as_str().ok_or("缺少厂商")?;
-        let answer = self.settings.settings(
+    fn request_vendor(&self, request: &Value) -> Result<Vendor> {
+        let id = request["provider"].as_str().ok_or("缺少厂商")?;
+        if id == "new" {
+            let n = (1..)
+                .find(|n| {
+                    !self
+                        .config
+                        .custom
+                        .iter()
+                        .any(|v| v.id == format!("custom-{n}"))
+                })
+                .unwrap();
+            let url = self.settings.call(
+                "endpoint",
+                json!({"url": request["url"],"anthropic":request["anthropic"]==true}),
+            )?;
+            return Vendor::custom(
+                format!("custom-{n}"),
+                request,
+                url.as_str().ok_or("接口地址为空")?.into(),
+            );
+        }
+        self.vendor(id)
+    }
+    fn stored_voice(&self) -> Result<Option<Service>> {
+        let selected = &self.config.voice;
+        if selected.selected.is_empty() {
+            return Ok(None);
+        }
+        let vendor = self.vendor(&selected.selected)?;
+        let model = selected
+            .profiles
+            .get(&vendor.id)
+            .and_then(|m| m.first())
+            .ok_or("请设置语音模型。")?
+            .clone();
+        let (chat_audio, seconds) = self.listener(&vendor)?;
+        let key = vendor.secret(&self.group)?;
+        Ok(Some(Service {
+            settings: self.settings.clone(),
+            vendor,
+            model,
+            key,
+            chat_audio,
+            seconds,
+            effort: String::new(),
+        }))
+    }
+    fn persist(&mut self, next: Profiles) -> Result<()> {
+        save(
+            &base().join("settings.json"),
+            &serde_json::to_vec_pretty(&next).map_err(why)?,
+        )?;
+        if self.config.chat.selected != next.chat.selected
+            || self.config.chat.profiles != next.chat.profiles
+            || self.config.efforts != next.efforts
+        {
+            self.studio = None;
+            self.player = Default::default();
+            self.processes = Default::default();
+        }
+        self.config = next;
+        Ok(())
+    }
+    fn forget(&mut self, r: &Value) -> Result<()> {
+        let v = self.vendor(r["provider"].as_str().unwrap_or(""))?;
+        let mut next = self.config.clone();
+        let single = r["op"] == "removeModel";
+        for (is_voice, slot) in [(false, &mut next.chat), (true, &mut next.voice)] {
+            if single && (r["voice"] == true) != is_voice {
+                continue;
+            }
+            let model = if single {
+                r["model"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("没有模型名。")?
+            } else {
+                ""
+            };
+            *slot = serde_json::from_value(self.settings.call(
+                "forget",
+                json!({
+                    "current": &*slot, "provider": v.id, "model":model
+                }),
+            )?)
+            .map_err(why)?;
+        }
+        if !single {
+            next.custom.retain(|c| c.id != v.id);
+            next.efforts.remove(&v.id);
+        }
+        self.persist(next)?;
+        if !single && v.keyed {
+            Keys::open(&self.group)?.remove(&v.id)?;
+        }
+        self.info();
+        Ok(())
+    }
+    fn configure(&mut self, mut request: Value) -> Result<()> {
+        let voice = request["voice"] == true;
+        let mut next = self.config.clone();
+        if voice {
+            next.pause = match request["pause"].as_u64() {
+                Some(p @ (0 | 3 | 5 | 8)) => p,
+                _ => return Err("请选择停顿时长。".into()),
+            };
+        }
+        let probe = request["op"] == "probe";
+        let list = request["list"] == true;
+        let mut id = String::new();
+        let mut service = None;
+        let mut fresh = None;
+        if request["provider"] != "" || probe {
+            let v = self.request_vendor(&request)?;
+            let (chat_audio, seconds) = if voice {
+                self.listener(&v)?
+            } else {
+                (false, 300)
+            };
+            let (to, _) = v.address()?;
+            id = v.id.clone();
+            if request["provider"] == "new" {
+                next.custom.push(v.clone());
+            }
+            let model = request["model"].as_str().unwrap_or("").trim().to_string();
+            if !list && (model.is_empty() || model.len() > 256) {
+                return Err("请填写有效的模型名。".into());
+            }
+            let effort = request["effort"].as_str().unwrap_or("").to_owned();
+            if v.anthropic {
+                if !matches!(
+                    effort.as_str(),
+                    "" | "low" | "medium" | "high" | "xhigh" | "max"
+                ) {
+                    return Err("请选择思考深度。".into());
+                }
+                next.efforts.insert(id.clone(), effort.clone());
+            }
+            let key = match request["secret"].take() {
+                Value::String(s) if v.keyed && !s.trim().is_empty() => {
+                    fresh = Some(to);
+                    Some(Secret::new(s.trim().into()))
+                }
+                _ if request["provider"] == "new" && v.keyed => {
+                    return Err("请填写新厂商的 API key。".into())
+                }
+                _ => v.secret(&self.group)?,
+            };
+            service = Some(Service {
+                settings: self.settings.clone(),
+                vendor: v,
+                model,
+                key,
+                seconds,
+                chat_audio,
+                effort: effort.to_owned(),
+            });
+        }
+        if probe {
+            let ticket = request["ticket"].clone();
+            let service = service.ok_or("请先选择厂商。")?;
+            thread::spawn(move || {
+                let result = service
+                    .probe(list, voice)
+                    .unwrap_or_else(|e| json!({"error":e}));
+                post(json!({"event":"probe","ticket":ticket,"result":result}));
+            });
+            return Ok(());
+        }
+        let answer = self.settings.call(
             "choose",
-            json!({"current":self.config,"provider":provider,"model":request["model"]}),
+            json!({"current":next.selected(voice),"provider":id,"model":request["model"]}),
         )?;
         if let Some(e) = answer["err"].as_str() {
             return Err(e.into());
         }
-        let next: Profiles = serde_json::from_value(answer["ok"].clone()).map_err(why)?;
-        if !next.selected.is_empty() && next.selected != "ollama" {
-            let to = self.endpoint(&next.selected)?;
-            let keys = Keys::open(&self.group)?;
-            if let Value::String(s) = request["secret"].take() {
-                if !s.is_empty() {
-                    keys.set(&next.selected, &to, &Secret::new(s))?;
-                }
-            }
-            if !keys
-                .list()?
-                .iter()
-                .any(|entry| entry.name == next.selected && entry.to == to)
-            {
-                return Err("请填写这家厂商的 API key。".into());
+        let chosen = serde_json::from_value(answer["ok"].clone()).map_err(why)?;
+        if voice {
+            next.voice = chosen;
+        } else {
+            next.chat = chosen;
+        }
+        if let Some(to) = fresh {
+            let key = service.and_then(|s| s.key).ok_or("缺少凭据。")?;
+            Keys::open(&self.group)?.set(&id, &to, &key)?;
+            if self.config.chat.selected == id {
+                self.studio = None;
+                self.player = Default::default();
+                self.processes = Default::default();
             }
         }
-        save(
-            &self.root.join("settings.json"),
-            &serde_json::to_vec_pretty(&next).map_err(why)?,
-        )?;
-        self.config = next;
-        self.studio = None;
+        self.persist(next)?;
         self.info();
         Ok(())
     }
 
-    fn submit(&mut self, input: &str, app: bool) -> Result<()> {
+    fn submit(&mut self, input: &str, app: bool, files: Value) -> Result<()> {
         if app {
             self.app.as_mut().ok_or("请先运行应用")?.call(
                 1,
@@ -263,7 +542,18 @@ impl Session {
                 30000,
             )?;
         } else {
-            let id = &self.config.selected;
+            let id = &self.config.chat.selected;
+            let v = if id.is_empty() {
+                Vendor {
+                    id: String::new(),
+                    url: String::new(),
+                    name: String::new(),
+                    keyed: false,
+                    anthropic: false,
+                }
+            } else {
+                self.vendor(id)?
+            };
             if self.studio.is_none() {
                 let mut options = vec![
                     "--state".into(),
@@ -275,6 +565,22 @@ impl Session {
                         "xide.Studio.scratch={}",
                         self.root.join("scratch").display()
                     ),
+                    "--allow-project".into(),
+                    format!(
+                        "xide.Studio.buildbox={}",
+                        self.root.join("buildbox").display()
+                    ),
+                    "--allow-read".into(),
+                    format!("xide.Studio.kit={}", self.bin.display()),
+                    "--allow-read".into(),
+                    format!(
+                        "xide.Studio.compiled={}",
+                        self.root.join("buildbox/build").display()
+                    ),
+                    "--allow-program".into(),
+                    format!("xide.Studio.compiler={}", self.bin.join("x.exe").display()),
+                    "--allow-write".into(),
+                    format!("xide.Studio.desk={}", self.root.join("desk").display()),
                     "--allow-read".into(),
                     format!(
                         "xide.Studio.images={}",
@@ -284,8 +590,8 @@ impl Session {
                     format!("xide.Studio.guide={}", self.bin.join("guide").display()),
                 ];
                 if !id.is_empty() {
-                    options.extend(["--allow-net".into(), self.endpoint(id)?]);
-                    if id != "ollama" {
+                    options.extend(["--allow-net".into(), v.address()?.0]);
+                    if v.keyed {
                         options.extend([
                             "--allow-key".into(),
                             format!("xide.Studio={id}"),
@@ -294,11 +600,57 @@ impl Session {
                         ]);
                     }
                 }
-                options.push("xide.Studio.xs".into());
-                self.studio = Some(Host::start(&self.bin, &options)?);
+                // Never grant a wildcard to the studio. A custom destination gets
+                // its own manifest, built only from the embedded trusted sources.
+                let private_image = if id.starts_with("custom-") {
+                    let dir = tempfile::Builder::new()
+                        .prefix("studio-")
+                        .tempdir_in(&self.root)
+                        .map_err(why)?;
+                    let base = dir.path().canonicalize().map_err(why)?;
+                    let (to, _) = v.address()?;
+                    let mut manifest = format!("pack xide @0.1.0\nallow net \"{to}\"\n");
+                    if v.keyed {
+                        manifest.push_str(&format!("allow key \"{id}\"\n"))
+                    }
+                    for (name, source) in [
+                        ("x.pack", manifest.as_str()),
+                        ("x.lock", include_str!("../../x/x.lock")),
+                        ("model.x", include_str!("../../x/model.x")),
+                        ("library.x", include_str!("../../x/library.x")),
+                        ("connect.x", include_str!("../../x/connect.x")),
+                        ("schedule.x", include_str!("../../x/schedule.x")),
+                        ("computer.x", include_str!("../../x/computer.x")),
+                        ("code.x", include_str!("../../x/code.x")),
+                        ("player.x", include_str!("../../x/player.x")),
+                        ("dispatch.x", include_str!("../../x/dispatch.x")),
+                        ("agent.x", include_str!("../../x/agent.x")),
+                        ("workspace.x", include_str!("../../x/workspace.x")),
+                    ] {
+                        fs::write(base.join(name), source).map_err(why)?;
+                    }
+                    let build = Command::new(self.bin.join("x.exe"))
+                        .current_dir(&base)
+                        .args(["build", ".", "--offline", "--locked", "--out", "out"])
+                        .creation_flags(0x08000000)
+                        .output()
+                        .map_err(why)?;
+                    if !build.status.success() {
+                        return Err("无法为自定义厂商构建主控，请检查接口地址和编译器版本。".into());
+                    }
+                    options.push(base.join("out/xide.Studio.xs").display().to_string());
+                    Some(dir)
+                } else {
+                    options.push("xide.Studio.xs".into());
+                    None
+                };
+                let mut host = Host::start(&self.bin, &options)?;
+                host.private_image = private_image;
+                self.studio = Some(host);
             }
             let model = self
                 .config
+                .chat
                 .profiles
                 .get(id)
                 .and_then(|a| a.first())
@@ -306,8 +658,8 @@ impl Session {
             self.studio.as_mut().unwrap().call(
                 1,
                 "xide.Studio",
-                "submit",
-                json!({"input":input,"model":model,"provider":id}),
+                "submit_files",
+                json!({"input":input,"files":files,"model":model,"link":{"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)}}),
                 600000,
             )?;
             self.poll = Some(Instant::now());
@@ -352,6 +704,24 @@ impl Session {
         let Some(app) = self.busy else { return Ok(()) };
         let host = if app { &mut self.app } else { &mut self.studio };
         let h = host.as_mut().ok_or("宿主未启动")?;
+        if self.waiting {
+            let value = match self.channel.as_str() {
+                "player" => self.player.poll(),
+                "process" => self.processes.poll(),
+                _ => self.device.poll(),
+            };
+            if let Some(data) = value {
+                self.waiting = false;
+                h.call(
+                    1,
+                    "xide.Studio",
+                    "received",
+                    json!({"data":data.to_string()}),
+                    600000,
+                )?;
+            }
+            return Ok(());
+        }
         if !app && self.poll.is_some_and(|t| t <= Instant::now()) {
             self.poll = None;
             h.call(2, "xide.Studio", "status", json!({}), 3000)?;
@@ -374,6 +744,8 @@ impl Session {
             if let Some(reason) = r["error"].as_str() {
                 if !app {
                     self.studio = None;
+                    self.player = Default::default();
+                    self.processes = Default::default();
                 }
                 self.changing = None;
                 return Err(reason.into());
@@ -384,9 +756,42 @@ impl Session {
                 }
             } else if app {
                 post(json!({"event":"answer","text":r["ok"]}));
+            } else if let Some(data) = r["ok"]["io"].as_str().filter(|s| !s.is_empty()) {
+                let mut op = serde_json::from_str::<Value>(data).map_err(why)?;
+                self.channel = op["channel"].as_str().unwrap_or_default().into();
+                match self.channel.as_str() {
+                    "player" => {
+                        if op["start"] == true {
+                            post(json!({"event":"unmount"}));
+                        }
+                        self.player.begin(data, &self.group)
+                    }
+                    "process" => self.processes.begin(op["target"].take()),
+                    _ => self.device.begin(data, &self.group),
+                }
+                self.busy = Some(false);
+                self.waiting = true;
+                post(json!({"event":"phase","text":"正在等待工具响应"}));
+            } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
+                let page: Value = serde_json::from_str(screen).map_err(why)?;
+                if let Some(slot) = page["vault"].as_str() {
+                    let (group, address) = if let Some(app) = page["app"].as_str() {
+                        let host = page["host"].as_str().ok_or("缺少应用服务地址")?;
+                        (format!("xapp-{app}"), x_keys::check(slot, host)?)
+                    } else {
+                        (
+                            format!("ext-{}", self.group),
+                            crate::io::binding(slot, page["url"].as_str().unwrap_or_default())?,
+                        )
+                    };
+                    self.vault = Some((slot.to_owned(), address, group));
+                }
+                post(json!({"event":"screen","page":page,"text":r["ok"]["message"]}));
             } else if let Some(path) = r["ok"]["image"].as_str().filter(|s| !s.is_empty()) {
+                self.device = Default::default();
                 self.open(path)?;
             } else {
+                self.device = Default::default();
                 post(
                     json!({"event":"answer","text":r["ok"]["message"],"review":r["ok"]["review"]}),
                 );
@@ -398,26 +803,89 @@ impl Session {
     fn receive(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
         if op == "stop" {
+            self.device = Default::default();
+            self.waiting = false;
             if self.busy.take() == Some(true) {
                 self.app = None;
                 self.changing = None;
             } else {
                 self.studio = None;
+                self.player = Default::default();
+                self.processes = Default::default();
             }
             post(json!({"event":"stopped","app":self.app.is_some()}));
         } else if self.busy.is_none() {
             match op {
                 "init" => {
                     self.info();
-                    if env::args().nth(1).as_deref() == Some("--app") {
+                    if self.bin.join("release.json").is_file() {
+                        self.submit("/启动发行版", false, json!([]))?;
+                    } else if env::args().nth(1).as_deref() == Some("--app") {
                         self.open(&self.last.clone())?;
                     }
                 }
+                "vault" => {
+                    let (slot, address, group) =
+                        self.vault.as_ref().ok_or("请先选择要设置凭据的服务。")?;
+                    let keys = Keys::open(group)?;
+                    if request["forget"] == true {
+                        keys.remove(slot)?;
+                    } else {
+                        let secret =
+                            Secret::new(request["value"].as_str().unwrap_or("").trim().to_owned());
+                        keys.set(slot, address, &secret)?;
+                    }
+                    self.vault = None;
+                    post(json!({"event":"answer","text":"已更新系统凭据。"}));
+                }
+                "chooseDraft" => {
+                    self.studio.as_mut().ok_or("应用已停止。")?.call(
+                        1,
+                        "xide.Studio",
+                        "choose_draft",
+                        json!({"allow":request["allow"] == true}),
+                        60000,
+                    )?;
+                    self.busy = Some(false);
+                }
+                "observed" => {
+                    self.studio.as_mut().ok_or("请重新试运行。")?.call(
+                        1,
+                        "xide.Studio",
+                        "observed",
+                        json!({"data":request["data"],"photo":request["photo"]}),
+                        600000,
+                    )?;
+                    self.poll = Some(Instant::now());
+                    self.busy = Some(false);
+                }
+                "page" => {
+                    self.studio.as_mut().ok_or("请重新打开应用。")?.call(
+                        1,
+                        "xide.Studio",
+                        "page_call",
+                        json!({"name":request["name"],"data":request["args"].to_string()}),
+                        60000,
+                    )?;
+                    self.busy = Some(false);
+                }
                 "resume" => self.open(&self.last.clone())?,
-                "save" => self.choose(request)?,
+                "save" | "probe" => self.configure(request)?,
+                "removeModel" | "forget" => self.forget(&request)?,
+                "record" => {
+                    self.mic = Some(voice::start(self.stored_voice()?, request["token"].clone()));
+                }
+                "cancel" | "finish" => {
+                    if let Some(tx) = &self.mic {
+                        let _ = tx.send(op == "finish");
+                    }
+                }
                 "submit" => self.submit(
                     request["input"].as_str().ok_or("没有输入")?,
                     request["app"] == true,
+                    request["files"]
+                        .as_array()
+                        .map_or_else(|| json!([]), |v| json!(v)),
                 )?,
                 _ => {}
             }
@@ -453,6 +921,8 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
             };
             if let Err(e) = done.and_then(|_| s.pump()) {
                 s.busy = None;
+                s.waiting = false;
+                s.device = Default::default();
                 post(json!({"event":"error","text":e}));
             }
         }

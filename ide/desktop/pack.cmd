@@ -3,12 +3,15 @@ setlocal
 pushd "%~dp0..\.."
 if errorlevel 1 exit /b 1
 set "out=ide\dist\X-Desktop"
+if not "%~2"=="" set "out=%~2"
 set "bin=%~1"
 if not defined bin set "bin=ide\dist\X"
 if not exist "%out%\guide" mkdir "%out%\guide"
 for %%i in (x.exe xhost.exe xtest.exe) do (
     copy /y "%bin%\%%i" "%out%\%%i" >nul || goto failed
 )
+if not exist "%out%\guide\references" mkdir "%out%\guide\references"
+copy /y "skills\x-lang\references\*.md" "%out%\guide\references\" >nul || goto failed
 copy /y "skills\x-lang\SKILL.md" "%out%\guide\SKILL.md" >nul || goto failed
 "%out%\x.exe" build ide\x --offline --locked --out "%out%" || goto failed
 cargo build --locked --release --manifest-path ide\desktop\Cargo.toml --target-dir ide\target\desktop || goto failed

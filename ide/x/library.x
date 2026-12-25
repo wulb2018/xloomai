@@ -1,0 +1,147 @@
+use std.json
+use std.text
+use std.project
+
+record ProjectFiles {
+    files: Map[String, String]
+}
+
+fn safe_path(path: String) -> Bool {
+    return not path.is_empty() and not path.contains(
+        "\\",
+    ) and not path.contains(":") and path.split("/").all(
+        |p| not p.is_empty() and not p.starts_with(".") and not p.ends_with(".") and p.trim() == p,
+    )
+}
+
+fn source_path(path: String) -> Bool {
+    if not safe_path(path) {
+        return false
+    }
+    if path.starts_with("ui/") {
+        return ["html", "css", "js", "svg", "json"].any(|ext| path.ends_with(".\{ext}"))
+    }
+    return path == "x.pack" or path.ends_with(".x") or path.ends_with(".md") or path.ends_with(
+        ".txt",
+    ) or path.ends_with(
+        ".json",
+    )
+}
+
+fn revise(before: ProjectFiles, call: Action) -> Result[ProjectFiles, String] {
+    const path = field(v: call.args, key: "path")
+    if not source_path(path) {
+        return err("只允许 X 项目源文件和 ui/ 下的界面文件。")
+    }
+    var files = before.files
+    var next = ""
+    if call.name == "write_file" {
+        const value = json.get[String](value: call.args, path: "$.content") else {
+            return err("缺少 content。")
+        }
+        set next = value
+    } else {
+        const old = files.get(path) else {
+            return err("没有这个文件。")
+        }
+        if call.name == "delete_file" {
+            files.remove(path)
+            return ok(ProjectFiles { files: files })
+        }
+        if call.name != "edit_file" {
+            return err("未知操作。")
+        }
+        const find = field(v: call.args, key: "old")
+        const replacement = json.get[String](value: call.args, path: "$.new") else {
+            return err("缺少 new。")
+        }
+        if find.is_empty() or old.split(find).len() != 2 {
+            return err("old 必须在文件里恰好出现一次。")
+        }
+        set next = text.replace(s: old, old: find, new: replacement)
+    }
+    files.insert(key: path, value: next)
+    return ok(ProjectFiles { files: files })
+}
+
+// 对独立编译区应用差量。网页资源不能交给编译器。
+fn sync_sources(files: Map[String, String], entries: List[project.Entry]) -> List[project.Change] {
+    var changes: List[project.Change] = []
+    for entry in entries {
+        const old = project.Source { text: "", rev: entry.rev }
+        const path = entry.path
+        const body = files.get(path) else {
+            changes.push(project.Change.remove(path: path, old: old))
+            continue
+        }
+        changes.push(project.Change.edit(path: path, old: old, text: body))
+    }
+    for path in files.keys() {
+        if not path.starts_with("ui/") and not entries.any(|e| e.path == path) {
+            changes.push(project.Change.create(path: path, text: files.get(path).unwrap_or("")))
+        }
+    }
+    return changes
+}
+
+fn grep_sources(files: Map[String, String], term: String) -> String {
+    var found: List[String] = []
+    for path in files.keys() {
+        const lines = text.lines(files.get(path).unwrap_or(""))
+        for i in 0..lines.len() {
+            if lines[i].contains(term) {
+                found.push("\{path}:\{i + 1}  \{lines[i]}")
+                if found.len() >= 100 {
+                    break
+                }
+            }
+        }
+        if found.len() >= 100 {
+            break
+        }
+    }
+    return text.join(parts: found, sep: "\n")
+}
+
+fn description_of(content: String) -> String {
+    for line in text.lines(content).take(32) {
+        if line.starts_with("description:") {
+            return clipped(s: text.slice(s: line, start: 12, end: line.len()).trim(), limit: 256)
+        }
+    }
+    return ""
+}
+
+fn unit_label(label: String) -> Bool {
+    return simple_name(label) and label.chars().all(
+        |c| (c >= 'a' and c <= 'z') or c == '_' or (c >= '0' and c <= '9'),
+    ) and label.chars()[0] >= 'a'
+}
+
+fn needs_review(call: Action) -> Bool {
+    const name = call.name
+    return (
+        name == "run"
+        and has_access(call.args)
+    ) or shell_action(name) or disk_action(name) or web_action(name) or [
+        "save_skill",
+        "helpers",
+        "propose_plan",
+        "remember",
+        "delete_file",
+        "restore_version",
+        "use_connector",
+        "deliver",
+    ].contains(name) or (
+        (name == "schedule" or name == "connectors")
+        and field(v: call.args, key: "action") != "list"
+    )
+}
+
+fn inspection(message: String) -> Panel {
+    return Panel { message: message, image: "", screen: "", io: "", review: true }
+}
+
+fn studio_help() -> String {
+    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/应用凭据\n/新对话　/继续　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
+}

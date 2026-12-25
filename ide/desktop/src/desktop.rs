@@ -1,19 +1,18 @@
 //! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
 use crate::bridge;
+use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc::{self, Sender},
+        mpsc::Sender,
         Mutex,
     },
-    thread,
-    time::{Duration, Instant},
 };
 use webview2_com::{
-    take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
+    take_pwstr, CapturePreviewCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
@@ -23,6 +22,7 @@ use windows::{
     core::{Interface, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{HWND as Handle, RECT as Bounds},
+        System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET},
         UI::Shell::SHCreateMemStream,
     },
 };
@@ -46,8 +46,8 @@ fn hidden() -> bool {
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 thread_local! {
+    static PAGES: RefCell<Value> = const {RefCell::new(Value::Null)};
     static VIEW: RefCell<Option<ICoreWebView2Controller>> = const {RefCell::new(None)};
-    static MIC: RefCell<Option<Sender<bool>>> = const {RefCell::new(None)};
 }
 
 pub fn post(event: Value) {
@@ -57,52 +57,49 @@ pub fn post(event: Value) {
     }
 }
 
-fn microphone(command: &str) {
-    MIC.with_borrow_mut(|mic| {
-        if command != "record" {
-            if let Some(tx) = mic.take() { let _ = tx.send(command == "finish"); }
-            return;
-        }
-        if mic.is_some() { return; }
-        let (tx,rx) = mpsc::channel();
-        *mic = Some(tx);
-        thread::spawn(move || {
-            let run = || -> Result<String,String> {
-                let capture = x_mic::start()?;
-                let start = Instant::now();
-                let mut peak = 0f32;
-                loop {
-                    match rx.recv_timeout(Duration::from_millis(80)) {
-                        Ok(true) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if start.elapsed().as_secs() >= 300 {break}
-                            let volume = capture.level();
-                            peak = peak.max(volume);
-                            post(json!({"event":"level","volume":volume,"seconds":start.elapsed().as_secs()}));
-                        }
-                        _ => return Ok(String::new()),
-                    }
-                }
-                let wav = capture.finish()?;
-                if peak < 0.005 && wav[44..].iter().all(|byte| *byte==0) {
-                    return Err("录音设备没有声音。请检查默认麦克风、静音状态和手机连接。".into());
-                }
-                post(json!({"event":"transcribing"}));
-                x_mic::transcribe(&wav)
-            };
-            match run() {
-                Ok(s) => post(json!({"event":"dictated","text":s})),
-                Err(e) => post(json!({"event":"dictated","error":e})),
-            }
-        });
-    })
+unsafe fn png(stream: &IStream) -> windows::core::Result<String> {
+    let mut info = STATSTG::default();
+    stream.Stat(&mut info, STATFLAG_NONAME)?;
+    if info.cbSize > 625_000 {
+        return Ok(String::new());
+    }
+    stream.Seek(0, STREAM_SEEK_SET, None)?;
+    let mut bytes = vec![0; info.cbSize as usize];
+    let mut count = 0;
+    stream
+        .Read(
+            bytes.as_mut_ptr().cast(),
+            bytes.len() as u32,
+            Some(&mut count),
+        )
+        .ok()?;
+    bytes.truncate(count as usize);
+    Ok(BASE64_STANDARD.encode(bytes))
+}
+
+unsafe fn capture() -> windows::core::Result<()> {
+    let (Some(c), Some(stream)) = (VIEW.with(|v| v.borrow().clone()), SHCreateMemStream(None))
+    else {
+        return Err(windows::core::Error::from_thread());
+    };
+    let image = stream.clone();
+    let complete = CapturePreviewCompletedHandler::create(Box::new(move |status| {
+        let data = status.and_then(|_| png(&image)).unwrap_or_default();
+        post(json!({"event":"captured","data":data}));
+        Ok(())
+    }));
+    c.CoreWebView2()?.CapturePreview(
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        &stream,
+        &complete,
+    )
 }
 
 unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
     let text: Vec<u16> = format!("无法启动 X 桌面窗口。请检查 WebView2。\n{reason}\0")
         .encode_utf16()
         .collect();
-    MessageBoxW(h, text.as_ptr(), w!("X · 经纬"), MB_ICONERROR);
+    MessageBoxW(h, text.as_ptr(), w!("X"), MB_ICONERROR);
     PostMessageW(h, WM_CLOSE, 0, 0);
 }
 
@@ -116,13 +113,13 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
         hIcon: LoadIconW(GetModuleHandleW(null()), 1 as _),
         ..Default::default()
     };
-    for (out, c) in n.szTip.iter_mut().zip("X · 经纬".encode_utf16()) {
+    for (out, c) in n.szTip.iter_mut().zip("X".encode_utf16()) {
         *out = c;
     }
     Shell_NotifyIconW(action, &n) != 0
 }
 
-unsafe fn resize(h: HWND, height: i32) {
+unsafe fn resize(h: HWND, width: i32, height: i32) {
     let dpi = GetDpiForWindow(h).max(96) as i32;
     let px = |x| (x * dpi + 48) / 96;
     let mut r = RECT::default();
@@ -133,7 +130,7 @@ unsafe fn resize(h: HWND, height: i32) {
     };
     GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor);
     let area = monitor.rcWork;
-    let width = px(460).min(area.right - area.left);
+    let width = px(width.clamp(240, 1640)).min(area.right - area.left);
     let work_height = area.bottom - area.top;
     let height = px(height.clamp(74, work_height.max(74))).min(work_height);
     let x = if hidden() {
@@ -218,9 +215,9 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             if let Some(c) = controller() {
                 let events = std::mem::take(&mut *EVENTS.lock().unwrap());
                 if let Ok(web) = c.CoreWebView2() {
-                    for e in events {
-                        if e["event"] == "dictated" {
-                            MIC.take();
+                    for mut e in events {
+                        if e["event"] == "screen" && e["page"]["pages"].is_object() {
+                            PAGES.with(|assets| assets.replace(e["page"]["pages"].take()));
                         }
                         let _ = web.PostWebMessageAsJson(&HSTRING::from(e.to_string()));
                     }
@@ -260,22 +257,44 @@ unsafe fn connect(
     extended.SetAreBrowserAcceleratorKeysEnabled(false)?;
     let mut token = 0;
     let env = env.clone();
-    web.AddWebResourceRequestedFilter(
+    let resources: ICoreWebView2_22 = web.cast()?;
+    resources.AddWebResourceRequestedFilterWithRequestSourceKinds(
         windows::core::w!("*"),
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     )?;
     web.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_,a|{
         let Some(a)=a else {return Ok(())};
         let uri=text(|p|a.Request()?.Uri(p));
+        if let Some(path)=uri.strip_prefix("https://page.x/"){
+            let name=if path.is_empty() {"index.html"} else {path};
+            let (mime, data)=if name=="__bridge.js"{
+                ("text/javascript",include_str!("../ui/frame.js").to_owned())
+            }else{
+                let body=PAGES.with(|assets| assets.borrow()[name].as_str().unwrap_or("").to_owned());
+                match name.rsplit('.').next().unwrap_or("") {
+                    "html"=>("text/html",format!("<!doctype html><meta charset=utf-8><script src=\"/__bridge.js\"></script>{body}")),
+                    "js"=>("text/javascript",body),
+                    "css"=>("text/css",body),
+                    "svg"=>("image/svg+xml",body),
+                    "json"=>("application/json",body),
+                    _=>("text/plain",String::new()),
+                }
+            };
+            let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src https://page.x data:; style-src https://page.x 'unsafe-inline'; script-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors https://studio.x; sandbox allow-scripts");
+            let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
+            return a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data.as_bytes())).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
+        }
         let (mime,data):(&str,&[u8])=match uri.strip_prefix(HOME) {
             Some("") => ("text/html",include_bytes!("../ui/index.html")),
             Some("main.css") => ("text/css",include_bytes!("../ui/main.css")),
             Some("main.js") => ("text/javascript",include_bytes!("../ui/main.js")),
+            Some("settings.js") => ("text/javascript",include_bytes!("../ui/settings.js")),
             Some("mark.svg") => ("image/svg+xml",include_bytes!("../mark.svg")),
             Some("motion.svg") => ("image/svg+xml",include_bytes!("../motion.svg")),
             _ => ("text/plain",b""),
         };
-        let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
         a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data)).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
     })),&mut token)?;
@@ -319,7 +338,30 @@ unsafe fn connect(
                 return Ok(());
             };
             match v["op"].as_str().unwrap_or("") {
-                "height" => resize(h, v["height"].as_i64().unwrap_or(74) as i32),
+                "files" => {
+                    let list = a
+                        .cast::<ICoreWebView2WebMessageReceivedEventArgs2>()?
+                        .AdditionalObjects()?;
+                    let mut count = 0;
+                    list.Count(&mut count)?;
+                    let mut paths = Vec::new();
+                    for i in 0..count.min(16) {
+                        let file = list.GetValueAtIndex(i)?.cast::<ICoreWebView2File>()?;
+                        let path = text(|p| file.Path(p));
+                        if !path.is_empty() {
+                            paths.push(path);
+                        }
+                    }
+                    post(json!({"event":"files","paths":paths}));
+                }
+                "capture" => {
+                    capture().unwrap_or_else(|_| post(json!({"event":"captured","data":""})))
+                }
+                "height" => resize(
+                    h,
+                    v["width"].as_i64().unwrap_or(460) as i32,
+                    v["height"].as_i64().unwrap_or(74) as i32,
+                ),
                 "drag" => {
                     PostMessageW(h, DRAG, 0, 0);
                 }
@@ -336,8 +378,9 @@ unsafe fn connect(
                 "close" => {
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
-                command @ ("record" | "finish" | "cancel") => microphone(command),
-                "init" | "submit" | "stop" | "save" | "resume" => {
+                "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
+                | "vault" | "chooseDraft" | "observed" | "page" | "submit" | "stop" | "save"
+                | "resume" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });
@@ -360,7 +403,7 @@ unsafe fn connect(
     })?;
     c.SetIsVisible(true)?;
     VIEW.set(Some(c.clone()));
-    resize(h, 74);
+    resize(h, 460, 74);
     c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
     web.Navigate(&HSTRING::from(HOME))
 }
@@ -423,7 +466,7 @@ pub fn run() {
         let h = CreateWindowExW(
             WS_EX_APPWINDOW,
             class,
-            w!("X · 经纬"),
+            w!("X"),
             WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
             (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
@@ -440,7 +483,7 @@ pub fn run() {
         }
         WINDOW.store(h as usize, Ordering::Release);
         let (tx, join) = bridge::start();
-        resize(h, 74);
+        resize(h, 460, 74);
         ShowWindow(h, if hidden() { SW_SHOWNOACTIVATE } else { SW_SHOW });
         if let Err(err) = create(h, tx.clone()) {
             fatal(h, err);
@@ -450,7 +493,7 @@ pub fn run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        microphone("cancel");
+        let _ = tx.send(json!({"op":"cancel"}));
         let _ = tx.send(json!({"op":"shutdown"}));
         drop(tx);
         CoUninitialize();

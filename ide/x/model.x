@@ -20,6 +20,35 @@ record Question {
     stream: Bool
 }
 
+record Reasoning {
+    effort: String
+}
+
+record DeepQuestion {
+    model: String
+    messages: List[Message]
+    max_tokens: I64
+    stream: Bool
+    output_config: Reasoning
+}
+
+/// 用户保存的接口。宿主只给本次选择的目标发放权限。
+pub record Connection {
+    id: String
+    url: String
+    anthropic: Bool
+    keyed: Bool
+    effort: String
+}
+
+/// 可接收录音的预设服务及其时长上限。
+pub record Listener {
+    id: String
+    models: List[String]
+    seconds: I64
+    chat: Bool
+}
+
 record Task {
     request: String
     current: Code
@@ -47,6 +76,11 @@ fn services() -> List[Service] {
             id: "deepseek",
             name: "DeepSeek",
             url: "https://api.deepseek.com/chat/completions",
+        },
+        Service {
+            id: "minimax",
+            name: "MiniMax",
+            url: "https://api.minimax.cn/v1/chat/completions",
         },
         Service { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1/chat/completions" },
         Service { id: "anthropic", name: "Claude", url: "https://api.anthropic.com/v1/messages" },
@@ -90,11 +124,193 @@ pub record Profiles {
     profiles: Map[String, List[String]]
 }
 
+/// 设置线描述传输格式。操作系统适配层核对目标、填入音频字节和凭据。
+pub record SettingsRequest {
+    url: String
+    format: String
+    body: String
+    audio_pointer: String
+    read_as: String
+}
+
+fn base_address(url: String) -> String {
+    var base = url.trim()
+    while base.ends_with("/") {
+        set base = text.slice(s: base, start: 0, end: base.len() - 1)
+    }
+    for suffix in ["/chat/completions", "/audio/transcriptions", "/models", "/messages"] {
+        if base.ends_with(suffix) {
+            return text.slice(s: base, start: 0, end: base.len() - suffix.len())
+        }
+    }
+    return base
+}
+
 /// 设置窗口和宿主都从这里取得允许的厂商，不需要授予任何权限。
 strand Settings @1 {
     /// 选择厂商时只放行其中一个地址。
     tool providers() -> List[Service] {
         return services()
+    }
+
+    /// 语音与大模型独立选择，未选择时由系统本机听写。
+    tool listeners() -> List[Listener] {
+        return [
+            Listener { id: "zhipu", models: ["glm-asr-2512"], seconds: 30, chat: false },
+            Listener { id: "aliyun", models: ["qwen3-asr-flash"], seconds: 230, chat: true },
+            Listener {
+                id: "siliconflow",
+                models: ["FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"],
+                seconds: 300,
+                chat: false,
+            },
+            Listener {
+                id: "openai",
+                models: ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"],
+                seconds: 300,
+                chat: false,
+            },
+            Listener {
+                id: "groq",
+                models: ["whisper-large-v3-turbo", "whisper-large-v3"],
+                seconds: 300,
+                chat: false,
+            },
+        ]
+    }
+
+    /// 按选定接口补齐服务路径。主机和凭据由系统另行检查。
+    /// url: 用户填的地址
+    /// anthropic: 是否为 messages 格式
+    tool endpoint(url: String, anthropic: Bool) -> String {
+        const base = base_address(url)
+        if anthropic {
+            if base.ends_with("/v1") {
+                return "\{base}/messages"
+            }
+            return "\{base}/v1/messages"
+        }
+        return "\{base}/chat/completions"
+    }
+
+    /// 选择模型列表、问候、聊天音频或 multipart 转写。无需接触实际录音。
+    /// link: 不含密钥的目标
+    /// model: 使用的模型
+    /// list: 查询可用模型
+    /// voice: 转写
+    /// chat: 音频是否放在消息中
+    tool prepare(
+        link: Connection,
+        model: String,
+        list: Bool,
+        voice: Bool,
+        chat: Bool,
+    ) -> SettingsRequest {
+        const base = base_address(link.url)
+        if list {
+            return SettingsRequest {
+                url: "\{base}/models",
+                format: "get",
+                body: "",
+                audio_pointer: "",
+                read_as: "models",
+            }
+        }
+        if voice {
+            if chat {
+                const body = "{\"model\":\{json.encode(model)},\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"\"}}]}]}"
+                return SettingsRequest {
+                    url: link.url,
+                    format: "json",
+                    body: body,
+                    audio_pointer: "/messages/0/content/0/input_audio/data",
+                    read_as: "voice_message",
+                }
+            }
+            return SettingsRequest {
+                url: "\{base}/audio/transcriptions",
+                format: "multipart",
+                body: model,
+                audio_pointer: "",
+                read_as: "voice",
+            }
+        }
+        var extra = ""
+        if link.anthropic and not link.effort.is_empty() {
+            set extra = ",\"output_config\":\{json.encode(Reasoning { effort: link.effort })}"
+        }
+        const body = "{\"model\":\{json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":\"请只回答 OK\"}],\"max_tokens\":256,\"stream\":false\{extra}}"
+        return SettingsRequest {
+            url: link.url,
+            format: "json",
+            body: body,
+            audio_pointer: "",
+            read_as: "chat",
+        }
+    }
+
+    /// 将未经信任的接口回答缩成设置窗口所需的内容。
+    /// kind: 请求对应的读取方式
+    /// data: 服务返回的 JSON
+    tool parse_reply(kind: String, data: String) -> Result[String, String] {
+        const v = json.parse(data) else {
+            return err("服务未返回有效的 JSON。")
+        }
+        if kind == "models" {
+            const items = json.get[List[json.Value]](value: v, path: "$.data") else {
+                return err("未找到模型列表，请手动填写。")
+            }
+            var names: List[String] = []
+            for item in items.take(2000) {
+                const name = field(v: item, key: "id")
+                if not name.trim().is_empty() and name.len() <= 256 {
+                    names.push(name)
+                }
+            }
+            if names.is_empty() {
+                return err("列表为空，请手动填写。")
+            }
+            return ok("{\"models\":\{json.encode(names)}}")
+        }
+        if kind == "chat" {
+            if not json.get[List[json.Value]](
+                value: v,
+                path: "$.content",
+            ).is_ok() and not json.get[Map[String, json.Value]](
+                value: v,
+                path: "$.choices[0].message",
+            ).is_ok() {
+                return err("未收到有效的对话回答。")
+            }
+            return ok("{\"status\":\"模型已响应。\"}")
+        }
+        var path = "$.text"
+        if kind == "voice_message" {
+            set path = "$.choices[0].message.content"
+        }
+        const words = json.get[String](value: v, path: path) else {
+            return err("语音服务没有返回文字。")
+        }
+        return ok("{\"status\":\"接口已接受静音样本。\",\"text\":\{json.encode(words.trim())}}")
+    }
+
+    /// 移除保存的模型。只移除其中一个时，让下一个已保存模型接替。
+    /// current: 一组已保存的模型
+    /// provider: 厂商名
+    /// model: 留空时移除该厂商下全部模型
+    tool forget(current: Profiles, provider: String, model: String) -> Profiles {
+        var updated = current
+        const previous = updated.profiles.get(provider).unwrap_or([])
+        const remaining = previous.filter(|item| item != model)
+        if not model.is_empty() and not remaining.is_empty() {
+            updated.profiles.insert(key: provider, value: remaining)
+        } else {
+            updated.profiles.remove(provider)
+            if updated.selected == provider {
+                set updated.selected = ""
+            }
+        }
+        return updated
     }
 
     /// 保存设置前验证选择，把本次选中的模型排到该厂商的第一位。
@@ -104,7 +320,7 @@ strand Settings @1 {
     tool choose(current: Profiles, provider: String, model: String) -> Result[Profiles, String] {
         var saved = current.profiles
         if not provider.is_empty() {
-            if not services().any(|s| s.id == provider) {
+            if not provider.starts_with("custom-") and not services().any(|s| s.id == provider) {
                 return err("请选择列表中的厂商。")
             }
             const name = model.trim()
@@ -125,7 +341,7 @@ strand Settings @1 {
 }
 
 fn question(
-    provider: String,
+    link: Connection,
     model: String,
     manual: String,
     task: Task,
@@ -135,7 +351,7 @@ fn question(
         \\只返回 JSON 对象，键 source 和 tests，值分别为完整 main.x 和 main_test.x 的字符串，不要 Markdown。
         \\包名 work，只有一根 strand App @1，窗口调用 tool reply(input: String) -> String。用中文写 /// 说明，包括 input: 参数。用 keep 保存应用状态。
         \\不要写包清单、外部依赖、网络、文件或进程权限。保留已有功能和有效测试，新功能写能运行的测试。
-    const body = json.encode(Question {
+    const request = Question {
         model: model,
         messages: [
             Message { role: "user", content: "\{rules}\n\{manual}\n\{rules}" },
@@ -144,35 +360,48 @@ fn question(
         ],
         max_tokens: 8192,
         stream: false,
-    })
-    var url = ""
-    for service in services() {
-        if service.id == provider {
-            set url = service.url
-        }
     }
-    if url.is_empty() or model.trim().is_empty() {
+    var body = json.encode(request)
+    if link.anthropic and not link.effort.is_empty() {
+        set body = json.encode(
+            DeepQuestion {
+                model: model,
+                messages: request.messages,
+                max_tokens: request.max_tokens,
+                stream: false,
+                output_config: Reasoning { effort: link.effort },
+            },
+        )
+    }
+    if link.url.is_empty() or model.trim().is_empty() {
         return err("还没选择模型。先输入 /帮助 查看离线操作和模型设置。")
     }
-    const req = net.Request.post(url: url, body: body, content_type: "application/json")
-    if provider == "ollama" {
-        return ok(req)
-    }
-    if provider == "anthropic" {
-        const keyed = req.with_key(header: "x-api-key", key: provider)
-        return ok(keyed.with_header(name: "anthropic-version", value: "2023-06-01"))
-    }
-    return ok(req.with_bearer(provider))
+    return authorized(link: link, body: body)
 }
 
-fn answer(provider: String, response: net.Response) -> Result[Code, String] {
+fn authorized(link: Connection, body: String) -> Result[net.Request, String] {
+    const req = net.Request.post(url: link.url, body: body, content_type: "application/json")
+    if link.anthropic {
+        const versioned = req.with_header(name: "anthropic-version", value: "2023-06-01")
+        if link.keyed {
+            return ok(versioned.with_key(header: "x-api-key", key: link.id))
+        }
+        return ok(versioned)
+    }
+    if link.keyed {
+        return ok(req.with_bearer(link.id))
+    }
+    return ok(req)
+}
+
+fn answer(anthropic: Bool, response: net.Response) -> Result[Code, String] {
     if not response.is_ok() {
         return err("模型服务返回 HTTP \{response.status}，请检查模型名、额度和凭据。")
     }
     const value = json.parse(response.text()) else {
         return err("模型服务的回答不是 JSON。")
     }
-    const path = match provider == "anthropic" {
+    const path = match anthropic {
         true => "$.content[0].text"
         false => "$.choices[0].message.content"
     }

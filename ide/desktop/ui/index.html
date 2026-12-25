@@ -3,11 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>X · 经纬</title>
+  <title>X</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="main.css">
   <script src="main.js" defer></script>
+  <script src="settings.js" defer></script>
 </head>
 <body>
+<dialog id="askDraft" aria-labelledby="draftTitle">
+  <strong id="draftTitle">应用请求执行以下操作</strong>
+  <pre id="draftText"></pre>
+  <form method="dialog" class="row">
+    <button value="discard" autofocus>放弃</button>
+    <button value="approve" class="primary">同意执行</button>
+  </form>
+</dialog>
 <main id="window">
   <header>
     <button id="mark" aria-label="打开菜单，拖动可移动窗口" aria-expanded="false" aria-controls="menu" title="菜单 · 拖动移动">
@@ -15,14 +25,8 @@
     </button>
     <div id="entry">
       <textarea id="prompt" rows="1" aria-label="输入要求" autofocus placeholder="想做一个什么软件？" spellcheck="false"></textarea>
-      <div id="hearing" hidden><span>正在听</span><time id="elapsed">0:00</time><div id="wave"></div></div>
+      <div id="hearing" hidden><span id="listening">正在听</span><time id="elapsed">0:00</time><div id="wave"></div><button type="button" id="cancelVoice">取消</button></div>
     </div>
-    <button id="preferences" class="icon" aria-label="模型设置" title="模型设置" aria-controls="setup" aria-expanded="false">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M9.5 4.4 10.2 2h3.6l.7 2.4 2.2 1.3 2.4-.6 1.8 3.2-1.7 1.8v3.8l1.7 1.8-1.8 3.2-2.4-.6-2.2 1.3-.7 2.4h-3.6l-.7-2.4-2.2-1.3-2.4.6-1.8-3.2 1.7-1.8v-3.8L3.1 8.3l1.8-3.2 2.4.6Z"/>
-        <circle cx="12" cy="12" r="3.4"/>
-      </svg>
-    </button>
     <button id="action" title="语音输入" aria-label="语音输入">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <g id="mic"><rect x="8.25" y="2" width="7.5" height="12.7" rx="3.75"/><path d="M5 10.5v.6a7 7 0 0 0 14 0v-.6M12 18.2v3.6"/></g>
@@ -30,6 +34,13 @@
         <rect id="stop" x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>
       </svg>
     </button>
+    <div id="appBar" hidden>
+      <details id="appInfo">
+        <summary title="查看应用信息"><strong id="pageName"></strong></summary>
+        <div id="releaseInfo"></div>
+      </details>
+      <button id="back" title="返回智能体 · F2" aria-label="返回智能体 · F2">F2</button>
+    </div>
     <div id="caption" role="group" aria-label="窗口控制">
       <button class="icon" id="minimize" data-op="minimize" title="最小化" aria-label="最小化">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg>
@@ -39,26 +50,73 @@
       </button>
     </div>
   </header>
+  <section id="surface" hidden>
+    <iframe id="page" title="应用" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+    <button id="pageGrip" title="拖动或用方向键调整大小" aria-label="调整应用大小"></button>
+  </section>
+  <div id="attachments" hidden></div>
+  <input id="picker" type="file" multiple hidden>
+  <section id="pending" hidden><div class="row"><span id="countdown" role="status"></span><button id="edit">保留并编辑</button></div></section>
   <section id="menu" aria-label="菜单" hidden>
-    <div class="row"><strong id="identity">X · 经纬</strong><button data-op="minimize">最小化</button><button data-op="tray">收进托盘</button><button data-op="close">退出</button></div>
+    <div class="row"><strong id="identity">X</strong><button data-op="minimize">最小化</button><button data-op="tray">收进托盘</button><button data-op="close">退出</button></div>
     <div id="commands">
-      <button data-text="/设置">模型设置</button><button data-text="/示例">随手记示例</button>
-      <button data-text="/源码">查看源码</button><button data-text="/编译">编译</button>
-      <button data-text="/运行">运行应用</button><button data-text="/撤回">撤回修改</button>
+      <button data-text="/设置">模型设置</button><button data-text="/技能">技能</button>
+      <button data-text="/接工具">连接器</button><button data-text="/定时">定时任务</button>
+      <button data-text="/新对话">新对话</button><button data-text="/继续">恢复对话</button>
+      <button data-text="/整理">整理对话</button><button data-text="/记忆">记忆</button>
+      <button data-text="/智能体">智能体</button><button data-text="/应用">我的应用</button>
+      <button data-text="/启动">打开应用</button><button data-text="/版本">版本</button>
+      <button data-text="/计划">计划进度</button><button data-text="/撤回">撤回修改</button>
       <button data-text="/用量">用量</button><button data-text="/帮助">帮助</button>
+      <details id="examples">
+        <summary>文本项目</summary>
+        <button data-text="/文本项目">进入项目</button><button data-text="/示例">随手记示例</button>
+        <button data-text="/源码">源码</button><button data-text="/编译">编译</button>
+        <button data-text="/运行">运行</button>
+      </details>
     </div>
+    <button class="link" id="chooseFile">添加文件 · Ctrl+O</button>
+    <button class="link" id="appSetup" hidden>模型设置</button>
     <button class="link" id="toggle" hidden>返回应用 · F2</button>
   </section>
+  <form id="vault" autocomplete="off" hidden>
+    <div class="row"><strong id="vaultName"></strong><button id="cancelVault" type="button">取消</button></div>
+    <p id="vaultDetail"></p>
+    <label>密钥<input id="vaultValue" type="password" autocomplete="new-password" placeholder="保存在系统凭据中" maxlength="1280"></label>
+    <div class="row"><button id="forgetVault" type="button">移除密钥</button><button class="primary" type="submit">保存</button></div>
+  </form>
   <form id="setup" autocomplete="off" hidden>
-    <div class="row"><strong>模型设置</strong><button type="button" id="cancel">取消</button></div>
-    <label>厂商<select id="vendor"></select></label>
+    <div class="row"><strong>模型设置</strong><button type="button" id="cancel">完成</button></div>
+    <div class="tabs" role="group" aria-label="模型类型">
+      <button type="button" id="chatTab">大模型</button>
+      <button type="button" id="voiceTab">语音识别</button>
+    </div>
+    <div id="using" class="sub"></div>
+    <label><span id="vendorLabel">厂商</span><select id="vendor"></select></label>
+    <div id="custom" hidden>
+      <label>厂商名称<input id="customName" maxlength="64"></label>
+      <label>接口地址<input id="base" type="url" placeholder="https://example.com/v1"></label>
+      <label id="kindRow">接口格式<select id="kind"><option value="openai">OpenAI 兼容</option><option value="anthropic">Claude 兼容</option></select></label>
+    </div>
     <div id="destination" class="sub"></div>
-    <label id="modelRow">模型名<input id="model" list="choices" maxlength="256" placeholder="填写或选择已保存的模型名" autocomplete="off"></label>
-    <datalist id="choices"></datalist>
-    <label id="keyRow">API key<input type="password" id="secret" autocomplete="new-password" placeholder="留空沿用已保存的凭据"></label>
+    <div id="remote">
+      <label id="keyRow">API key<input type="password" id="secret" autocomplete="new-password" placeholder="留空沿用已保存的凭据"></label>
+      <div class="row"><label for="model">模型名称</label><button type="button" id="fetchModels">获取列表</button></div>
+      <input id="model" list="choices" maxlength="256" placeholder="选择或输入模型名称" autocomplete="off" spellcheck="false">
+      <datalist id="choices"></datalist>
+      <div id="saved"></div>
+      <label id="effortRow">思考深度<select id="effort">
+        <option value="">模型默认</option><option value="low">低</option><option value="medium">中</option>
+        <option value="high">高</option><option value="xhigh">很高</option><option value="max">最高</option>
+      </select></label>
+    </div>
+    <label id="pauseRow">说完后何时发送<select id="pause">
+      <option value="3">停顿 3 秒 · 快速</option><option value="5">停顿 5 秒 · 标准</option>
+      <option value="8">停顿 8 秒 · 慢慢说</option><option value="0">手动结束并确认</option>
+    </select></label>
     <p id="notice" class="sub"></p>
-    <div id="formError" role="alert"></div>
-    <div class="row"><span class="sub">听写由 Windows 在本机完成</span><button class="primary" id="save">保存并使用</button></div>
+    <div id="formError" role="alert"></div><div id="feedback" role="status"></div>
+    <div class="row"><button type="button" id="forget">移除厂商</button><button type="button" id="probe">试一下</button><button class="primary" id="save">保存并使用</button></div>
   </form>
   <section id="activity" role="status" hidden>
     <img src="motion.svg" width="34" height="34" alt="">
@@ -68,7 +126,7 @@
   <section id="result" hidden>
     <div class="row"><strong id="heading"></strong><button id="copy">复制</button><button id="dismiss">收起</button></div>
     <pre id="report" tabindex="0" role="status"></pre>
-    <div id="review" hidden><button class="primary" data-text="/确认">保存预览</button><button data-text="/取消">丢弃</button></div>
+    <div id="review" hidden><button class="primary" data-text="/确认">确认</button><button data-text="/取消">取消</button></div>
   </section>
   <svg class="threads" viewBox="0 0 460 20" preserveAspectRatio="none" aria-hidden="true">
     <defs>

@@ -1,0 +1,64 @@
+use crate::{desktop::post, service::Service};
+use serde_json::{json, Value};
+use std::{
+    sync::mpsc::{self, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub fn start(service: Option<Service>, token: Value) -> Sender<bool> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let limit = service.as_ref().map_or(300, |s| s.seconds);
+        let mut capped = false;
+        let run = || -> Result<String, String> {
+            let capture = x_mic::start()?;
+            let start = Instant::now();
+            loop {
+                match rx.recv_timeout(Duration::from_millis(60)) {
+                    Ok(true) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let ms = start.elapsed().as_millis() as u64;
+                        if ms >= limit * 1000 {
+                            capped = true;
+                            break;
+                        }
+                        post(
+                            json!({"event":"level","token":token,"volume":capture.level(),"ms":ms}),
+                        );
+                    }
+                    _ => return Ok(String::new()),
+                }
+            }
+            let mut wav = capture.finish()?;
+            if rx.try_recv() == Ok(false) {
+                return Ok(String::new());
+            }
+            if wav.len() < 44
+                || wav[44..]
+                    .chunks_exact(2)
+                    .all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() < 64)
+            {
+                return Err("没有录到声音，请检查默认输入设备或手机连接。".into());
+            }
+            // A callback may have delivered one more block at the provider's cutoff.
+            let max = limit as usize * 32000;
+            if wav.len() > 44 + max {
+                wav.truncate(44 + max);
+                wav[4..8].copy_from_slice(&((max + 36) as u32).to_le_bytes());
+                wav[40..44].copy_from_slice(&(max as u32).to_le_bytes());
+                capped = true;
+            }
+            post(json!({"event":"transcribing","token":token}));
+            match service {
+                Some(s) => s.transcribe(wav),
+                None => x_mic::transcribe(&wav),
+            }
+        };
+        match run() {
+            Ok(text) => post(json!({"event":"dictated","token":token,"text":text,"capped":capped})),
+            Err(error) => post(json!({"event":"dictated","token":token,"error":error})),
+        }
+    });
+    tx
+}
