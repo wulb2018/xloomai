@@ -1289,6 +1289,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_pdf"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "x_shell"
 version = "0.1.0"
 dependencies = [
@@ -1320,6 +1327,7 @@ dependencies = [
  "windows-sys",
  "x_keys",
  "x_mic",
+ "x_pdf",
  "x_shell",
 ]
 

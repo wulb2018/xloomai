@@ -1,8 +1,11 @@
 use std.json
 use std.text
+use std.encode
+use std.hash
 
 // 底层只收发一段字节。协商版本、通知和请求的次序、会话与回复匹配都由 X 控制。
 record Exchange {
+    credential: String
     target: json.Value
     channel: String
     start: Bool
@@ -70,6 +73,7 @@ fn mcp_packet(
         headers.insert(key: "mcp-protocol-version", value: version)
     }
     return Exchange {
+        credential: credential_slot(name: field(v: call.args, key: "name"), target: target),
         target: target,
         channel: "external",
         start: step == 0,
@@ -108,4 +112,30 @@ fn mcp_reply(data: String, id: I64) -> Result[json.Value, String] {
 
 fn transfer(exchange: Exchange) -> Panel {
     return Panel { message: "", image: "", review: false, screen: "", io: json.encode(exchange) }
+}
+
+fn credential_slot(name: String, target: json.Value) -> String {
+    const raw = json.encode(target)
+    if not raw.contains("\u{24}{key}") {
+        return ""
+    }
+    const digest = encode.hex(hash.sha256("\{name}\n\{raw}".bytes()))
+    return "c\{text.slice(s: digest, start: 0, end: 30)}"
+}
+
+fn key_screen(name: String, target: json.Value) -> Result[Panel, String] {
+    const slot = credential_slot(name: name, target: target)
+    if slot.is_empty() {
+        return err("先在该连接器的 headers 或 env 里用 \u{24}{key} 标出要填凭据的位置。")
+    }
+    const detail = destination(target)?
+    const url = field(v: target, key: "url")
+    if url.starts_with("http://") {
+        return err("带凭据的 HTTP 服务必须使用 HTTPS。")
+    }
+    return ok(
+        screen_reply(
+            "{\"vault\":\{json.encode(slot)},\"url\":\{json.encode(url)},\"name\":\{json.encode(name)},\"detail\":\{json.encode(detail)}}",
+        ),
+    )
 }

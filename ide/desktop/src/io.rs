@@ -1,5 +1,6 @@
 //! OS primitives for the trusted X strand. No browser message can request these.
 //! Only opaque bytes cross this boundary. The X program owns protocol state.
+use base64::prelude::{Engine, BASE64_STANDARD};
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -13,6 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use x_keys::{Keys, Secret};
 
 type Result<T> = std::result::Result<T, String>;
 const MAX: u64 = 2 * 1024 * 1024;
@@ -22,6 +24,10 @@ type Dict = BTreeMap<String, String>;
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Target {
+    path: String,
+    first: u32,
+    last: u32,
+    picture: bool,
     url: String,
     command: String,
     args: Vec<String>,
@@ -31,6 +37,7 @@ struct Target {
 
 #[derive(Deserialize)]
 struct Operation {
+    credential: String,
     channel: String,
     target: Target,
     start: bool,
@@ -41,6 +48,49 @@ struct Operation {
 }
 
 fn request_bytes(op: Operation) -> Result<Value> {
+    if op.channel == "pdf" {
+        let path = std::path::Path::new(&op.target.path);
+        if !path.is_absolute()
+            || !op.target.path.to_ascii_lowercase().ends_with(".pdf")
+            || op.target.first == 0
+            || op.target.first > op.target.last
+        {
+            return Err("无效的 PDF 或页码".into());
+        }
+        let first = op.target.first;
+        if op.target.picture {
+            let count = x_pdf::pages(path)?;
+            if first > count || op.target.last - first >= 5 {
+                return Err("页码越界".into());
+            }
+            let mut images = Vec::new();
+            let mut bytes = 0;
+            for page in first..=op.target.last.min(count) {
+                let data = x_pdf::draw(path, page, 1000)?;
+                bytes += data.len();
+                if bytes > 600000 {
+                    return Err("图片过大，请缩小页码范围。".into());
+                }
+                images.push(BASE64_STANDARD.encode(data));
+            }
+            return Ok(json!({"images":images,"count":count}));
+        }
+        let pages = x_pdf::text(path)?;
+        if first as usize > pages.len() {
+            return Err("页码越界".into());
+        }
+        let mut selected = Vec::new();
+        let mut available = 30000;
+        for page in &pages[(first - 1) as usize..pages.len().min(op.target.last as usize)] {
+            if available == 0 {
+                break;
+            }
+            let value: String = page.chars().take(available).collect();
+            available -= value.chars().count();
+            selected.push(value);
+        }
+        return Ok(json!({"pages":selected,"count":pages.len()}));
+    }
     let url = Url::parse(&op.target.url).map_err(|_| "地址无效")?;
     let get = op.channel == "get";
     if !url.username().is_empty()
@@ -186,8 +236,27 @@ impl Pipe {
     }
 }
 
+pub fn binding(slot: &str, endpoint: &str) -> Result<String> {
+    if endpoint.is_empty() {
+        return x_keys::check(slot, "local-process.invalid");
+    }
+    let url = Url::parse(endpoint).map_err(|_| "服务地址无效")?;
+    if url.scheme() != "https" {
+        return Err("带凭据的接口须使用 HTTPS。".into());
+    }
+    x_keys::check(
+        slot,
+        &format!(
+            "{}:{}",
+            url.host_str().ok_or("缺少主机名")?,
+            url.port().unwrap_or(443)
+        ),
+    )
+}
+
 #[derive(Default)]
 pub struct Device {
+    secret: Option<Secret>,
     pipe: Option<Pipe>,
     network: Option<Receiver<Value>>,
     deadline: Option<Instant>,
@@ -196,17 +265,37 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn begin(&mut self, raw: &str) {
-        if let Err(e) = self.launch(raw) {
+    pub fn begin(&mut self, raw: &str, group: &str) {
+        if let Err(e) = self.launch(raw, group) {
             self.immediate = Some(json!({"error":e}));
             self.finish = true;
         }
     }
-    fn launch(&mut self, raw: &str) -> Result<()> {
-        let op: Operation = serde_json::from_str(raw).map_err(|_| "读写参数无效")?;
+    fn launch(&mut self, raw: &str, group: &str) -> Result<()> {
+        let mut op: Operation = serde_json::from_str(raw).map_err(|_| "读写参数无效")?;
+        if !op.credential.is_empty() {
+            let address = binding(&op.credential, &op.target.url)?;
+            let (secret, bound) = Keys::open(&format!("ext-{group}"))?
+                .get(&op.credential)?
+                .ok_or("请先用 /凭据 名称 保存连接器密钥。")?;
+            if address != bound {
+                return Err("凭据绑定的地址已变化。".into());
+            }
+            for value in op
+                .target
+                .headers
+                .values_mut()
+                .chain(op.target.env.values_mut())
+            {
+                *value = value.replace("${key}", secret.expose());
+            }
+            self.secret = Some(secret);
+        } else {
+            self.secret = None;
+        }
         self.finish = op.finish;
         self.deadline = Some(Instant::now() + TIMEOUT);
-        if !op.target.url.is_empty() {
+        if op.channel == "pdf" || !op.target.url.is_empty() {
             let (tx, rx) = mpsc::channel();
             self.network = Some(rx);
             thread::spawn(move || {
@@ -249,6 +338,15 @@ impl Device {
         self.network = None;
         if self.finish || value["error"].is_string() {
             self.pipe = None;
+        }
+        if let Some(secret) = &self.secret {
+            if value.to_string().contains(secret.expose())
+                || value["body"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(secret.expose()))
+            {
+                return Some(json!({"error":"响应包含凭据，已丢弃。"}));
+            }
         }
         Some(value)
     }

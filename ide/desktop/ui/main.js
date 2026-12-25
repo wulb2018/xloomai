@@ -3,11 +3,32 @@ const $ = id => document.getElementById(id);
 const host = window.chrome.webview;
 const send = (op, args = {}) => host.postMessage({op, ...args});
 const input = $('prompt');
-const panes = ['surface', 'menu', 'pending', 'setup', 'activity', 'result'];
+const panes = ['vault', 'surface', 'menu', 'pending', 'setup', 'activity', 'result'];
 let mode = 'studio', state = 'idle', hasApp = false, config;
 let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
 
+let files=[];
+function listAttachments(){
+  $('attachments').hidden=!files.length||mode!=='studio';
+  $('attachments').replaceChildren(...files.map(path=>{
+    const node=document.createElement('button');
+    node.title=path;
+    node.textContent=path.split(/[\\/]/).pop()+'  ×';
+    node.onclick=()=>{files=files.filter(p=>p!==path); listAttachments();};
+    return node;
+  }));
+  layout();
+}
+function attach(list){
+  if(state!=='idle'||mode!=='studio'||!list.length)return;
+  host.postMessageWithAdditionalObjects({op:'files'},Array.from(list));
+}
+$('chooseFile').onclick=()=>{collapse();$('picker').click();};
+$('picker').onchange=()=>{attach($('picker').files);$('picker').value='';};
+window.addEventListener('dragover',e=>e.preventDefault());
+window.addEventListener('drop',e=>{e.preventDefault();attach(e.dataTransfer.files);});
+input.addEventListener('paste',e=>{if(e.clipboardData.files.length){e.preventDefault();attach(e.clipboardData.files);}});
 function fit() {
   send('height', {height: Math.ceil($('window').getBoundingClientRect().height)});
 }
@@ -39,8 +60,9 @@ function pane(id) {
   panes.forEach(name => $(name).hidden = name !== id);
   $('mark').setAttribute('aria-expanded', String(id === 'menu'));
   if (id !== 'setup') $('secret').value = '';
-  input.disabled = id === 'setup';
-  $('action').disabled = id === 'setup';
+  if(id!=='vault') $('vaultValue').value='';
+  input.disabled = id === 'setup' || id === 'vault';
+  $('action').disabled = input.disabled;
   layout();
 }
 function refresh() {
@@ -81,6 +103,7 @@ function modeTo(next) {
     input.value = drafts[next];
   }
   pane();
+  listAttachments();
   state = 'idle';
   refresh();
   input.focus();
@@ -113,7 +136,21 @@ function resolvePage(result){
   sendNext();
   if (inspecting && readout) finishInspection();
 }
+$('cancelVault').onclick=()=>collapse();
+$('vault').onsubmit=e=>{
+  e.preventDefault();
+  send('vault',{value:$('vaultValue').value});
+  $('vaultValue').value='';
+};
+$('forgetVault').onclick=()=>send('vault',{forget:true});
 function renderSurface(r){
+  if(r.page.vault){
+    state='idle';pane('vault');refresh();
+    $('vaultName').textContent=r.page.name;
+    $('vaultDetail').textContent=r.page.detail;
+    $('vaultValue').focus();
+    return;
+  }
   if(r.page.idle){
     state='idle';
     refresh();
@@ -186,6 +223,7 @@ function menu() {
   if (state !== 'idle') return;
   $('appSetup').hidden = mode !== 'app';
   $('commands').hidden = mode === 'app';
+  $('chooseFile').hidden=mode==='app';
   $('identity').textContent = mode === 'app' ? '应用' : 'X';
   $('toggle').hidden = !hasApp && !config?.last;
   $('toggle').textContent = mode === 'app' ? '修改应用 · F2' : hasApp ? '返回应用 · F2' : '打开上次的应用';
@@ -235,7 +273,9 @@ function submit(value) {
   if(line==='/时钟'){ topic='定时任务';send('submit',{input:line,app:false});return; }
   topic = line.slice(0,70);
   progress(mode === 'app' ? '应用正在处理' : line === '/撤回' ? '正在恢复上一版' : '正在读取项目');
-  send('submit', {app:mode === 'app', input: value});
+  const selected=mode==='studio' && !line.startsWith('/') ? files : [];
+  send('submit', {app:mode === 'app', input:value,files:selected});
+  if(selected.length){files=[];listAttachments();}
 }
 function enter() {
   if (!input.value.trim() || composing) return;
@@ -271,6 +311,9 @@ function stop() {
 document.addEventListener('keydown', e => {
   if (pendingTimer) hold();
   if (e.isComposing || composing) return;
+  if($('vault').hidden && e.ctrlKey && e.key.toLowerCase()==='o' && mode==='studio' && state==='idle' && $('setup').hidden){
+    e.preventDefault();$('chooseFile').click();return;
+  }
   if (e.key === 'F2') { e.preventDefault(); changeMode(); }
   if (e.key === 'Escape') { e.preventDefault(); stop(); }
   if (e.altKey && e.code === 'Space') { e.preventDefault(); menu(); }
@@ -357,6 +400,9 @@ $('action').onclick = () => {
 
 host.addEventListener('message', ({data:r}) => {
   switch (r.event) {
+    case 'files':
+      if(!r.paths.length){show('无法获取文件路径，请选择磁盘中的文件。',true);break;}
+      files=[...new Set([...files,...r.paths])].slice(0,16);listAttachments();input.focus();break;
     case 'dpi': layout(); break;
     case 'settings': {
       const changed = !!config;
@@ -412,5 +458,5 @@ send('init');
 setInterval(()=>{
   if(config?.selected && state==='idle' && mode==='studio' && !calls.length && !input.value &&
       !composing && !pendingTimer && $('surface').hidden && $('menu').hidden && $('setup').hidden &&
-      $('review').hidden && $('activity').hidden) submit('/时钟');
+      $('vault').hidden && $('review').hidden && $('activity').hidden) submit('/时钟');
 },30000);

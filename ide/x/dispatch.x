@@ -62,12 +62,12 @@ fn tool_catalog(anthropic: Bool) -> String {
         \\read_manual|读 X 手册 apps network stdlib strands files testing diagnostics|name
         \\use_skill|读取技能或技能目录中的参考文件|name file?
         \\save_skill|保存技能|name about text
-        \\connectors|MCP 服务 list 列出，tools 列工具，add 添加，remove 移除|action name? command? args:array? url? headers:object? env:object? why?
+        \\connectors|MCP 服务 list 列出，tools 列工具，add 添加，remove 移除。headers 和 env 中的凭据写占位符 ${key}，用户用 /凭据 名称 保存，禁止明文|action name? command? args:array? url? headers:object? env:object? why?
         \\use_connector|调用一个 MCP 工具|name tool args:object why
         \\open_app|打开应用，新建时 create 为 true|name create:boolean
         \\list_folder|列出用户指定的文件夹，完整路径|path
         \\search_folder|在指定的普通文件夹内搜索文本或文件名|path text
-        \\read_computer_file|读取普通文本或小型 PNG、JPEG，必须完整路径|path
+        \\read_computer_file|读取普通文本、小型 PNG、JPEG 或 PDF，页码如 3-5，picture 为 true 时读 PDF 页面图|path pages? picture:boolean?
         \\change_file|更改文档 write folder move bin，旧文件移入同目录 X-Recovery|action path content? to?
         \\command|运行获准的 Windows 命令。wait_seconds 为零时在后台运行。禁止运行其他语言的脚本|command why folder? wait_seconds:integer?
         \\command_output|查看后台进程的新输出或停止进程|id:integer wait_seconds:integer? stop:boolean?

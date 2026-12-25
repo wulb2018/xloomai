@@ -190,6 +190,7 @@ struct Session {
     bin: PathBuf,
     root: PathBuf,
     group: String,
+    vault: Option<(String, String)>,
     settings: Host,
     catalog: Vec<Vendor>,
     listeners: Vec<Value>,
@@ -248,6 +249,7 @@ impl Session {
             bin,
             root,
             group,
+            vault: None,
             settings,
             catalog,
             listeners,
@@ -491,7 +493,7 @@ impl Session {
         Ok(())
     }
 
-    fn submit(&mut self, input: &str, app: bool) -> Result<()> {
+    fn submit(&mut self, input: &str, app: bool, files: Value) -> Result<()> {
         if app {
             self.app.as_mut().ok_or("请先运行应用")?.call(
                 1,
@@ -617,8 +619,8 @@ impl Session {
             self.studio.as_mut().unwrap().call(
                 1,
                 "xide.Studio",
-                "submit_to",
-                json!({"input":input,"model":model,"link":{"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)}}),
+                "submit_files",
+                json!({"input":input,"files":files,"model":model,"link":{"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)}}),
                 600000,
             )?;
             self.poll = Some(Instant::now());
@@ -719,15 +721,20 @@ impl Session {
                 let mut op = serde_json::from_str::<Value>(data).map_err(why)?;
                 self.channel = op["channel"].as_str().unwrap_or_default().into();
                 match self.channel.as_str() {
-                    "player" => self.player.begin(data),
+                    "player" => self.player.begin(data, &self.group),
                     "process" => self.processes.begin(op["target"].take()),
-                    _ => self.device.begin(data),
+                    _ => self.device.begin(data, &self.group),
                 }
                 self.busy = Some(false);
                 self.waiting = true;
                 post(json!({"event":"phase","text":"正在等待工具响应"}));
             } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
                 let page: Value = serde_json::from_str(screen).map_err(why)?;
+                if let Some(slot) = page["vault"].as_str() {
+                    let address =
+                        crate::io::binding(slot, page["url"].as_str().unwrap_or_default())?;
+                    self.vault = Some((slot.to_owned(), address));
+                }
                 post(json!({"event":"screen","page":page,"text":r["ok"]["message"]}));
             } else if let Some(path) = r["ok"]["image"].as_str().filter(|s| !s.is_empty()) {
                 self.device = Default::default();
@@ -761,10 +768,24 @@ impl Session {
                 "init" => {
                     self.info();
                     if self.bin.join("release.json").is_file() {
-                        self.submit("/启动发行版", false)?;
+                        self.submit("/启动发行版", false, json!([]))?;
                     } else if env::args().nth(1).as_deref() == Some("--app") {
                         self.open(&self.last.clone())?;
                     }
+                }
+                "vault" => {
+                    let (slot, address) =
+                        self.vault.as_ref().ok_or("请先选择要设置凭据的服务。")?;
+                    let keys = Keys::open(&format!("ext-{}", self.group))?;
+                    if request["forget"] == true {
+                        keys.remove(slot)?;
+                    } else {
+                        let secret =
+                            Secret::new(request["value"].as_str().unwrap_or("").trim().to_owned());
+                        keys.set(slot, address, &secret)?;
+                    }
+                    self.vault = None;
+                    post(json!({"event":"answer","text":"已更新系统凭据。"}));
                 }
                 "observed" => {
                     self.studio.as_mut().ok_or("请重新试运行。")?.call(
@@ -801,6 +822,9 @@ impl Session {
                 "submit" => self.submit(
                     request["input"].as_str().ok_or("没有输入")?,
                     request["app"] == true,
+                    request["files"]
+                        .as_array()
+                        .map_or_else(|| json!([]), |v| json!(v)),
                 )?,
                 _ => {}
             }

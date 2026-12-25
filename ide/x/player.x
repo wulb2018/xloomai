@@ -15,6 +15,7 @@ record ProcessSpec {
 
 fn preview_io(target: json.Value, start: Bool, body: String) -> Exchange {
     return Exchange {
+        credential: "",
         target: target,
         channel: "player",
         start: start,

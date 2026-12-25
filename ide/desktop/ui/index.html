@@ -39,24 +39,37 @@
     <details><summary>应用信息</summary><div id="releaseInfo"></div></details>
     <iframe id="page" title="应用" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
   </section>
+  <div id="attachments" hidden></div>
+  <input id="picker" type="file" multiple hidden>
   <section id="pending" hidden><div class="row"><span id="countdown" role="status"></span><button id="edit">保留并编辑</button></div></section>
   <section id="menu" aria-label="菜单" hidden>
     <div class="row"><strong id="identity">X</strong><button data-op="minimize">最小化</button><button data-op="tray">收进托盘</button><button data-op="close">退出</button></div>
     <div id="commands">
-      <button data-text="/设置">模型设置</button><button data-text="/示例">随手记示例</button>
-      <button data-text="/源码">查看源码</button><button data-text="/编译">编译</button>
-      <button data-text="/运行">运行应用</button><button data-text="/撤回">撤回修改</button>
+      <button data-text="/设置">模型设置</button><button data-text="/技能">技能</button>
+      <button data-text="/接工具">连接器</button><button data-text="/定时">定时任务</button>
+      <button data-text="/新对话">新对话</button><button data-text="/继续">恢复对话</button>
+      <button data-text="/整理">整理对话</button><button data-text="/记忆">记忆</button>
       <button data-text="/智能体">智能体</button><button data-text="/应用">我的应用</button>
-      <button data-text="/技能">技能</button><button data-text="/接工具">连接器 · MCP</button>
-      <button data-text="/继续">恢复对话</button><button data-text="/新对话">新对话</button>
       <button data-text="/启动">打开应用</button><button data-text="/版本">版本</button>
-      <button data-text="/计划">计划进度</button><button data-text="/记忆">记忆</button>
-      <button data-text="/定时">定时任务</button><button data-text="/整理">整理对话</button>
+      <button data-text="/计划">计划进度</button><button data-text="/撤回">撤回修改</button>
       <button data-text="/用量">用量</button><button data-text="/帮助">帮助</button>
+      <details id="examples">
+        <summary>文本项目</summary>
+        <button data-text="/文本项目">进入项目</button><button data-text="/示例">随手记示例</button>
+        <button data-text="/源码">源码</button><button data-text="/编译">编译</button>
+        <button data-text="/运行">运行</button>
+      </details>
     </div>
+    <button class="link" id="chooseFile">添加文件 · Ctrl+O</button>
     <button class="link" id="appSetup" hidden>模型设置</button>
     <button class="link" id="toggle" hidden>返回应用 · F2</button>
   </section>
+  <form id="vault" autocomplete="off" hidden>
+    <div class="row"><strong id="vaultName"></strong><button id="cancelVault" type="button">取消</button></div>
+    <p id="vaultDetail"></p>
+    <label>连接器密钥<input id="vaultValue" type="password" autocomplete="new-password" placeholder="保存在系统凭据中" maxlength="1280"></label>
+    <div class="row"><button id="forgetVault" type="button">移除密钥</button><button class="primary" type="submit">保存</button></div>
+  </form>
   <form id="setup" autocomplete="off" hidden>
     <div class="row"><strong>模型设置</strong><button type="button" id="cancel">完成</button></div>
     <div class="tabs" role="group" aria-label="模型类型">

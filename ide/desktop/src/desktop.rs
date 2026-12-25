@@ -338,6 +338,22 @@ unsafe fn connect(
                 return Ok(());
             };
             match v["op"].as_str().unwrap_or("") {
+                "files" => {
+                    let list = a
+                        .cast::<ICoreWebView2WebMessageReceivedEventArgs2>()?
+                        .AdditionalObjects()?;
+                    let mut count = 0;
+                    list.Count(&mut count)?;
+                    let mut paths = Vec::new();
+                    for i in 0..count.min(16) {
+                        let file = list.GetValueAtIndex(i)?.cast::<ICoreWebView2File>()?;
+                        let path = text(|p| file.Path(p));
+                        if !path.is_empty() {
+                            paths.push(path);
+                        }
+                    }
+                    post(json!({"event":"files","paths":paths}));
+                }
                 "capture" => {
                     capture().unwrap_or_else(|_| post(json!({"event":"captured","data":""})))
                 }
@@ -359,7 +375,7 @@ unsafe fn connect(
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
                 "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
-                | "observed" | "page" | "submit" | "stop" | "save" | "resume" => {
+                | "vault" | "observed" | "page" | "submit" | "stop" | "save" | "resume" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });

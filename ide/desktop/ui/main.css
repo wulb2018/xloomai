@@ -94,3 +94,13 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 #window[data-inspect] > :not(#surface),#window[data-inspect] #surface > :not(iframe){display:none!important}
 #window[data-inspect] #surface{padding:0;pointer-events:none}
 #window[data-inspect] iframe{border:0}
+
+#attachments{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 8px;max-height:120px;overflow:auto}
+#attachments button{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--soft)}
+
+#examples{grid-column:1/-1;color:var(--muted);margin:6px 0 0;padding-top:8px;border-top:1px solid var(--line)}
+#examples summary{cursor:pointer;padding:4px 8px;font-size:13px}
+#examples button{padding:6px 10px;color:var(--accent);margin:4px 2px}
+#vault{padding:0 18px 14px}
+#vaultDetail{white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto;color:var(--muted)}
+#vaultValue{display:block;width:100%;margin:6px 0 12px;border:1px solid var(--line);border-radius:8px;padding:8px}

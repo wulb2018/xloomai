@@ -174,6 +174,7 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
 
 fn system_packet(call: Action, target: json.Value, step: I64) -> Exchange {
     var op = Exchange {
+        credential: "",
         target: target,
         channel: "external",
         start: step == 0,
@@ -394,4 +395,44 @@ fn command_spec(call: Action, serial: I64, default_folder: String) -> Result[Ope
         return err("请检查任务编号和等待秒数。")
     }
     return ok(Operation { id: id, folder: folder, command: command, seconds: seconds, stop: stop })
+}
+
+record PdfRequest {
+    path: String
+    picture: Bool
+    first: I64
+    last: I64
+}
+
+fn is_pdf(call: Action) -> Bool {
+    return call.name == "read_computer_file" and field(
+        v: call.args,
+        key: "path",
+    ).lower().ends_with(".pdf")
+}
+
+fn pdf_request(call: Action) -> Result[PdfRequest, String] {
+    const path = local_path(field(v: call.args, key: "path"))
+    if not file_ok(path) {
+        return err("PDF 路径不允许。")
+    }
+    const pages = field(v: call.args, key: "pages").trim()
+    const picture = json.get[Bool](value: call.args, path: "$.picture").unwrap_or(false)
+    var first = 1
+    var last = 500
+    if picture {
+        set last = 1
+    }
+    if not pages.is_empty() {
+        const pair = pages.split("-")
+        if pair.len() > 2 {
+            return err("请写页码或页码范围。")
+        }
+        set first = text.parse_int(pair[0]).unwrap_or(0)
+        set last = text.parse_int(pair.last().unwrap_or("")).unwrap_or(0)
+    }
+    if first < 1 or last < first or last > 1000000 or (picture and last - first >= 5) {
+        return err("页码无效，图片一次最多 5 页。")
+    }
+    return ok(PdfRequest { path: path, picture: picture, first: first, last: last })
 }
