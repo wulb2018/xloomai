@@ -495,3 +495,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 `Supervisor@1` 按 `Intent` 和 `Lifetime` 申请 `Claim`，用 `Lease` 核对身份。`Admission` 判断当前单实例登记能否复用。`Progress` 保存序号和 `Phase`，仅接受连续 `Update`。`Recovery` 分开首次启动、重连、核实、交付和已完成。`Budget` 只限制重连，不负责重启。
 
 `Schedule` 按 `Missed` 生成 `Batch`，latest 取最新，skip 跳过错过的槽，bounded 按顺序补跑。持久水位不可回退，操作号跨重试保持稳定。计划计算不注册系统服务。
+
+## 25　`std.gui`
+
+用 editor 建立独立窗口状态，handle 消费 Notice，frame 产生布局和可访问控件。应用串行调用 Native@1，先 present，再按 Effect 请求剪贴板或关闭确认。按窗口编号和帧版本核对答复。参考 spec/examples/notebook.x，无 WebView 依赖。
