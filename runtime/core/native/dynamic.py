@@ -40,6 +40,13 @@ def main(mode):
     with (out / "mathlib.x").open("ab") as f:
         f.write((example / "bound.x.in").read_bytes())
     run(X, "build", out / "mathlib.x", "--offline", "--out", d / "images")
+    exe = link_host(d, example, example / "bound.rs")
+    # Local fixture only. Deployment obtains approval independently.
+    run(exe, summary["binding"], mode, d / "images/mathlib.Example.xs")
+
+
+def link_host(d, example, main_rs):
+    out = d / "binding"
     if WIN:
         run("cl.exe", "/nologo", "/std:c11", "/MD", "/W4", "/WX",
             "/c", "/I" + str(example), "adapter.c", cwd=out)
@@ -48,9 +55,9 @@ def main(mode):
         run("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
             "-c", "-I", example, "adapter.c", cwd=out)
         run("ar", "rcs", "libbound.a", "adapter.o", cwd=out)
-    shutil.copyfile(example / "bound.rs", out / "main.rs")
+    shutil.copyfile(main_rs, out / "main.rs")
     # Every temporary build shares Cargo dependencies, never a binary target.
-    binary = "bound_" + d.name.removeprefix("bound-")
+    binary = "bound_" + d.name.removeprefix("bound-").replace("-", "_")
     (d / "Cargo.toml").write_text("""[workspace]
 [package]
 name = "bound_example"
@@ -72,9 +79,7 @@ x_agent = {path = "../../runtime/agent"}
     name = binary + (".exe" if WIN else "")
     exe = out / name
     shutil.copy2(ROOT / "target/debug" / name, exe)
-    # Only this locally built example trusts its own fresh build. Deployment
-    # must get its approval independently of the candidate package.
-    run(exe, summary["binding"], mode, d / "images/mathlib.Example.xs")
+    return exe
 
 
 if __name__ == "__main__":

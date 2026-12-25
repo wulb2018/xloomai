@@ -151,6 +151,11 @@ impl Call<'_> {
         let stop = turn.stop.clone();
         let child = Arc::new(crate::child::Stop::default());
         let worker = child.clone();
+        let cancel = match &adapter.invoke {
+            Handler::Bound(b) => b.cancellation()?,
+            _ => None,
+        };
+        let signal = cancel.clone();
         let mut work = net::io().spawn_blocking(move || {
             let _permit = permit;
             if turn.stop.stopped() || !turn.accepts(undo) {
@@ -159,7 +164,9 @@ impl Call<'_> {
             let value = match &adapter.invoke {
                 Handler::Static(invoke) => invoke(member, &data),
                 Handler::Private(service) => service.invoke(member, &data, &turn),
-                Handler::Bound(binding) => binding.invoke(member, &data, &worker),
+                Handler::Bound(binding) => {
+                    binding.invoke(member, &data, &worker, signal.as_deref())
+                }
             };
             Some((value, turn))
         });
@@ -167,6 +174,9 @@ impl Call<'_> {
             result
         } else {
             child.now();
+            if let Some(event) = cancel {
+                event.signal()
+            }
             if let What::Native(native) = &site.what {
                 if let Handler::Private(service) = &native.invoke {
                     service.stop()

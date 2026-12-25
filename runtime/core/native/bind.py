@@ -1,4 +1,4 @@
-"""Provision one approved, dependency-free library using a freshly checked X09 contract."""
+"""Provision an X09 library, optionally with the trusted directory scope."""
 import argparse
 import hashlib
 import json
@@ -12,8 +12,11 @@ import generate
 import verify
 
 
-def inspect_library(path, exports):
-    # This first profile accepts no imported libraries. Inspect without executing.
+def inspect_library(path, exports, directory=False):
+    # Inspect without executing. Ordinary bindings still require zero imports.
+    dependencies = []
+    if directory:
+        exports = [*exports, "x_directory_scope_v1"]
     if os.name == "nt":
         data = path.read_bytes()
         generate.checked(data[:2] == b"MZ", "expected PE")
@@ -21,9 +24,14 @@ def inspect_library(path, exports):
         generate.checked(data[pe:pe + 6] == b"PE\0\0\x64\x86" and
                          data[pe+24:pe+26] == b"\x0b\x02", "expected PE32+ x64")
         dirs = pe + 24 + 112
-        for index in (1, 11, 13):
+        for index in ((11, 13) if directory else (1, 11, 13)):
             generate.checked(data[dirs+8*index:dirs+8*index+8] == bytes(8),
                              "imported dependencies are not allowed")
+        if directory:
+            listing = generate.command("dumpbin.exe", "/nologo", "/dependents", path)
+            dependencies = sorted(line.strip().lower() for line in listing.splitlines()
+                                  if re.fullmatch(r"\s+\S+\.dll\s*", line, re.I))
+            generate.checked(dependencies == ["kernel32.dll"], "unexpected directory imports")
         listing = generate.command("dumpbin.exe", "/nologo", "/exports", path)
         found = set(re.findall(r"^\s*\d+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+(\w+)\s*$",
                                listing, re.MULTILINE))
@@ -33,13 +41,20 @@ def inspect_library(path, exports):
         generate.checked(header.startswith(b"\x7fELF\x02\x01") and
                          header[16:] == b"\x03\x00\x3e\x00", "expected x86_64 shared object")
         dynamic = generate.command("readelf", "-dW", path)
+        if directory:
+            dependencies = sorted(re.findall(r"\(NEEDED\)[^\n]*\[([^\]]+)\]", dynamic))
+            generate.checked(dependencies == ["ld-linux-x86-64.so.2", "libc.so.6"],
+                             "unexpected directory imports")
+            dynamic = dynamic.replace("(NEEDED)", "")
         generate.checked(not re.search(r"\((NEEDED|FILTER|AUXILIARY|AUDIT|DEPAUDIT|RPATH|RUNPATH)\)",
                                        dynamic), "imported dependencies are not allowed")
         listing = generate.command("nm", "-D", "--defined-only", path)
         found = set(re.findall(r"^[0-9a-fA-F]+ T (\w+)$", listing, re.MULTILINE))
-        generate.checked(not generate.command("nm", "-D", "-u", path).strip(),
-                         "undefined external symbols")
+        if not directory:
+            generate.checked(not generate.command("nm", "-D", "-u", path).strip(),
+                             "undefined external symbols")
     generate.checked(set(exports) <= found, "missing or forwarded export")
+    return dependencies
 
 
 def provision(args, tmp):
@@ -61,7 +76,10 @@ def provision(args, tmp):
     lib = tmp / filename
     lib.write_bytes(data)
     names = [i["symbol"] for i in plan["imports"]]
-    inspect_library(lib, names)
+    if args.directory_scope:
+        generate.checked(plan["permissions"] == ["directory.observe"] and
+                         plan["isolation"] == "trusted", "expected trusted directory grant")
+    dependencies = inspect_library(lib, names, args.directory_scope)
     report = verify.verify(argparse.Namespace(spec=args.spec, x=args.x, module=args.module,
         header=args.header, target=args.target, library=None, lifetime="call"), tmp)
     generate.checked(report["stage"] == "compile", "header not verified")
@@ -69,7 +87,7 @@ def provision(args, tmp):
     _, abi = generate.generate(argparse.Namespace(spec=args.spec, x=args.x, module=args.module,
         header=args.header.name, target=args.target, out=out), dynamic=True)
     generate.checked(abi == plan["abi"], "negotiated layout changed")
-    lock = {"plan": plan, "module": args.module, "dependencies": [],
+    lock = {"plan": plan, "module": args.module, "dependencies": dependencies,
             "wrapper": hashlib.sha256((out / "adapter.c").read_bytes()).hexdigest()}
     encoded = json.dumps(lock, sort_keys=True, separators=(",", ":")).encode()
     binding = hashlib.sha256(encoded).hexdigest()
@@ -98,6 +116,7 @@ if __name__ == "__main__":
     parser.add_argument("--x", required=True, type=Path)
     parser.add_argument("--target", choices=[generate.LINUX, generate.WINDOWS], required=True)
     parser.add_argument("--module", required=True)
+    parser.add_argument("--directory-scope", action="store_true")
     parser.add_argument("--out", required=True, type=Path)
     try:
         with tempfile.TemporaryDirectory() as work:
