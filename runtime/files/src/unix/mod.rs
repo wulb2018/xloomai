@@ -63,6 +63,9 @@ fn describe(s: &libc::stat) -> Option<Info> {
 pub struct Dir(OwnedFd);
 
 impl Dir {
+    pub(crate) fn pinned(f: File) -> Self {
+        Self(f.into())
+    }
     pub fn root(path: &Path) -> Res<Self> {
         let gone = |why: String| Legacy::Failed(format!("放行的文件夹 {} {why}", shown(path)));
         let name = text(path.as_os_str().as_bytes())?;
