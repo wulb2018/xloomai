@@ -503,3 +503,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 26　`std.web`
 
 `Browser@1` 发送 `Event`。根据宿主 `Source` 的 `Surface` 与 `Document` 用 `connect` 建立 `Gate`。用 `receive` 检查 `Message` 得到 `Decision`。选文件只收 `FileRef`，`finish` 核对当代请求后才交付 `Reply`。失效就 `revoke`。示例见 spec/examples/pages，禁止把网页自报内容当作来源或权限。
+
+## 27　`std.vault`
+
+`Identity@1` 返回 `Principal`、公开 `Certificate` 或系统随机字节。`Reference` 绑定 `Backend`、代际和 `Binding`，不携带秘密。用 `Credentials@1` 的 `open` 获得 `AccessId` 临时资源，通过 `check` 核对，最后 `close`。`Administration@1` 独立授权，以 `ChangeKind` 区分 `Change` 的迁移和轮换。由 `Journal` 的 `Stage` 和 `plan` 决定下一 `Action`，遇 `Failure` 核实结果。见 spec/examples/profile.x。

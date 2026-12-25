@@ -690,3 +690,29 @@ editor 和 handle 在 X 内维护选择、文字、焦点与主题。正文上�
 - send 只接收 Message 的六个字段。严格 JSON、UTF-8，整个包最多 512 KiB，拒绝缺失、重复、额外字段和非法类型。版本为 1，number 在同文档内正整数严格递增，范围同 id。一窗至多一项在途。submit 只回显非空白文字，最多 65536 UTF-8 字节；pick 需要用户手势与单独选择授权，payload 为空。取消用原号、action 为 cancel、payload 为空、cancel 为 true。普通请求 cancel 为 false。拒绝不执行操作，取消不承诺已经回滚，业务端不能自动重试。
 - receive 仅交付 Reply，包含 document、number、text 和 file。file 为 null 或 FileRef。选择成功时宿主在内部将不可猜 token 绑定至单个调用方、文档、选择请求和所选只读对象。不得传递绝对路径、原生句柄或访问同目录的权力。示例仅展示结果，不打开文件。取消、失效和迟到结果立即释放。对话框由平台异步发起，不阻塞其他窗口。
 - X 的 Gate 检查消息顺序、内容及身份一致性。系统提供方在入队、系统操作与实际交付时独立核对当前来源及授权，按文档串行调度。deliver 即使通过 X 检查也不能跨代。重复或过期结果不得投递。应用失败时停止分派、撤销本次会话并回收未交付引用。
+
+## 27　`std.vault`
+
+[身份与凭据](../std/x/vault.x) 和 [配置变更示例](examples/profile.x) 只处理公开元数据。普通应用不得接收凭据正文。三个接口独立放行，访问权不蕴含管理权。本文只定义 X 与宿主的边界，系统后端另验。
+
+### 27.1　身份和存储
+
+- Identity.principal 返回当前授权主体及组，authority 标明标识所属的安全域。Windows 和 Linux 使用平台原始标识，不按显示名判断身份。roots 只列出获准存储中的公开证书描述。有效期是 Unix 秒，不代替宿主的信任验证。entropy 一次请求 1 至 65536 字节，使用系统随机源，不能满足精确长度就失败。普通伪随机数不可用作回退。
+- Reference 是配置定位信息，不是持有即授权的令牌。Binding 的 instance、caller、subject、authority、grant、target、purpose 分别绑定实例、调用者、主体、安全域、授权代、精确目标和用途。宿主从真实会话、批准的地址和配置查出这些字段，与请求逐项比对。换用户、委托插件、换地址或重定向时重新核权。旧代一律不再授权。网络请求仍服从 [宿主网络规则](net.md)，本接口没有开放原始连接或注入权限。
+- Credentials.open 只返回临时资源，check 前重新核实权限，close 幂等释放。资源不能逃逸到状态、事件、其他实例或等待后的调用。所有错误、日志和调试信息均排除秘密。引用、日志中的非秘密标识仍需访问控制。
+- 默认平台库受锁、无会话或缺失分别报告 locked、no_session、unavailable。拒绝报告 denied。外部提供方、仅内存和受限文件必须另行明确选择。禁止自动切换。来源是既有宿主配置槽，页面不能指定任意路径。轮换的新秘密由受信宿主获取，不经 X 参数或返回值。
+
+### 27.2　迁移、轮换与中断
+
+Administration.inspect 按稳定操作号返回当前记录。初次检查时核实旧配置、精确目标和权限。返回 original、正 revision、current 等于 prior、无候选。重复操作号对应的意图必须完全相同。transfer 更换存储，rotate 保持存储。每次 advance 由宿主在同一授权下比对 revision 和实际当前代，核实动作合法。并发变更返回 changed，不覆盖。
+
+| 当前阶段 | 正向 | 请求撤销 |
+| --- | --- | --- |
+| original | stage 创建另一个受保护的候选代，旧配置保持有效 | done |
+| copied | verify 由提供方回读并核对 | discard 放弃未激活候选 |
+| verified | switch_to_new 原子切换，保留受保护的恢复来源 | discard |
+| switched | done | restore 以更高新代恢复旧配置，已失效的引用不复活 |
+| restored | inspect，新操作需重新登记 | done |
+| uncertain 或记录不一致 | inspect | inspect |
+
+discard 只撤销本次候选，不清除来源。恢复完成后 current 指向原存储，候选为空。轮换涉及外部发行方时，如旧值已撤销或恢复条件不成立，必须拒绝或报告 uncertain，不能把本地切换当作外部回滚成功。中断后重读权威日志，未确认的变更禁止自动重做。done 和 inspect 不可传给 advance。清理旧来源需要额外授权。
