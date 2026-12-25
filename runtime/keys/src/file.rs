@@ -1,4 +1,4 @@
-//! `~/.config/组/keys`，每行是名字、绑定的地址、内容，用制表符隔开。文件权限 600，目录权限 700。
+//! `~/.xloom/keys`，其他组在 `~/.xloom/groups/组/keys`。文件权限 600，目录权限 700。
 use super::{Entry, Secret};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -8,7 +8,10 @@ use zeroize::Zeroizing;
 
 const TITLE: &str = "# X 宿主保管的 key。请用 xhost key 修改，不要给别人看\n";
 
-pub(super) struct Store(PathBuf);
+pub(super) struct Store {
+    base: PathBuf,
+    dir: PathBuf,
+}
 
 struct Row<'a> {
     name: &'a str,
@@ -18,20 +21,51 @@ struct Row<'a> {
 
 impl Store {
     pub(super) fn open(group: &str) -> Result<Self, String> {
-        let absolute = |name| {
-            let dir = PathBuf::from(std::env::var_os(name)?);
-            dir.is_absolute().then_some(dir)
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or("找不到用户目录：HOME 必须是绝对路径")?;
+        let base = home.join(".xloom");
+        let dir = if group == super::DEFAULT {
+            base.clone()
+        } else {
+            base.join("groups").join(group)
         };
-        let base = absolute("XDG_CONFIG_HOME")
-            .or_else(|| Some(absolute("HOME")?.join(".config")))
-            .ok_or("找不到用户目录：没有设置 HOME")?;
-        Ok(Self(base.join(group)))
+        Ok(Self { base, dir })
+    }
+    // 和 IDE 共用 .xloom。逐层检查，不跟随符号链接，也不改变已有目录的权限。
+    fn directories(&self, create: bool) -> Result<(), String> {
+        let mut dirs = Vec::new();
+        for path in self.dir.ancestors() {
+            dirs.push(path);
+            if path == self.base {
+                break;
+            }
+        }
+        for path in dirs.into_iter().rev() {
+            if create {
+                match fs::DirBuilder::new().mode(0o700).create(path) {
+                    Err(e) if e.kind() != ErrorKind::AlreadyExists => {
+                        return Err(format!("创建 {} 失败：{e}", path.display()));
+                    }
+                    _ => {}
+                }
+            }
+            let meta = fs::symlink_metadata(path);
+            match &meta {
+                Err(e) if !create && e.kind() == ErrorKind::NotFound => return Ok(()),
+                Ok(m) if !m.is_dir() => return Err(format!("{} 必须是普通目录", path.display())),
+                _ => private(path, &meta, 0o022, "700")?,
+            }
+        }
+        Ok(())
     }
     fn file(&self) -> PathBuf {
-        self.0.join("keys")
+        self.dir.join("keys")
     }
     /// 读出全部内容。文件不存在时为空，别人能读写时拒绝。
     fn read(&self) -> Result<Zeroizing<String>, String> {
+        self.directories(false)?;
         let path = self.file();
         let mut text = Zeroizing::new(String::new());
         let open = OpenOptions::new()
@@ -43,7 +77,6 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(text),
             Err(e) => return Err(format!("打开 {} 失败：{e}", path.display())),
         };
-        private(&self.0, &fs::metadata(&self.0), 0o022, "700")?;
         private(&path, &file.metadata(), 0o077, "600")?;
         file.read_to_string(&mut text)
             .map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
@@ -70,12 +103,7 @@ impl Store {
         add: Option<Row<'_>>,
     ) -> Result<T, String> {
         let failed = |e: std::io::Error| format!("写入 {} 失败：{e}", self.file().display());
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.0)
-            .map_err(failed)?;
-        private(&self.0, &fs::metadata(&self.0), 0o022, "700")?;
+        self.directories(true)?;
         let create = |name: &str| {
             let mut options = OpenOptions::new();
             options
@@ -83,7 +111,7 @@ impl Store {
                 .create(true)
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW);
-            options.open(self.0.join(name))
+            options.open(self.dir.join(name))
         };
         let lock = create("keys.lock").map_err(failed)?;
         lock.lock().map_err(failed)?;
@@ -97,7 +125,7 @@ impl Store {
             }
         }
         // 上次中断留下的半份直接去掉，免得沿用它的权限。
-        let next = self.0.join("keys.new");
+        let next = self.dir.join("keys.new");
         match fs::remove_file(&next) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(e)),
             _ => {}

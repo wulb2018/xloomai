@@ -33,3 +33,7 @@
 | **HK15** 镜像 | `x build` 的镜像带着 `allow key` 的名字，`image_info().keys` 能读到。改坏镜像里的名字、改成重复的，加载时拒绝，进程不受影响 |
 | **HK16** 换线 | 新版本多声明了 key 要人同意，少了不用。同意以后，没有 `--allow-key` 的仍然不能用 |
 | **HK17** 选项 | `--allow-key` 缺 `=`、线名为空、名字不合规定，`--key-group` 不合规定，和 `--virtual-time` 一起用：报错，不织入 |
+
+## 答疑
+
+102 第 3 项调整了 Linux 路径。请测试员 A 更新 `i2_hk6_linux_file_permissions_and_symlink_rejection` 的目录断言。临时组在 `$HOME/.xloom/groups/<组名>/keys`。默认组在 `$HOME/.xloom/keys`，只在隔离的临时 HOME 里验证默认组。设了 XDG_CONFIG_HOME 也不改路径。确认旧文件、IDE 设置和其他组不受影响，并复查 HK6 的权限与符号链接。
