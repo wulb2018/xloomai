@@ -1,0 +1,89 @@
+{
+  "callbacks": {
+    "actions": 12,
+    "statuses": 14,
+    "end": {
+      "calls": 12,
+      "cleaned": 4,
+      "live": 0,
+      "rejected": 1,
+      "woven": 4
+    },
+    "blocked": true,
+    "trace": [
+      "queued=0 overflow=2",
+      "packet=[7, 0, 255, 128]",
+      "X result=Some(Number(32))",
+      "late=1 end=Some(Stopped)",
+      "reweave return=Err(Closed) end=Some(Stopped) repeat=None",
+      "old=Err(Closed) fresh=Ok(None)",
+      "last=Ok(Some(12))",
+      "terminal=Some(Completed) repeat=None",
+      "foreign 2 -1"
+    ]
+  },
+  "sqlite": {
+    "version": "3.46.1",
+    "symbols": 25,
+    "rows": 5,
+    "states": 8,
+    "counts": [
+      [
+        "26",
+        "26",
+        "0"
+      ]
+    ],
+    "errors": [
+      2067,
+      2067,
+      5,
+      5
+    ]
+  },
+  "watch": {
+    "imports": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6"
+    ],
+    "target": "x86_64-unknown-linux-gnu",
+    "changes": [
+      [
+        [
+          "added",
+          "alpha",
+          256
+        ],
+        [
+          "changed",
+          "alpha",
+          2
+        ]
+      ],
+      [
+        [
+          "moved_from",
+          "alpha",
+          64
+        ],
+        [
+          "moved_to",
+          "beta",
+          128
+        ]
+      ],
+      [
+        [
+          "removed",
+          "beta",
+          512
+        ]
+      ]
+    ],
+    "rescan": [
+      "loss",
+      "truncated"
+    ],
+    "drained": true
+  }
+}
