@@ -1,6 +1,6 @@
 # 内置方法和标准库
 
-目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io`
+目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io` · 18 `std.system`
 
 `std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`，`std.fs`、`std.process` 见 `files.md`。这里没列出的函数就是没有，不要猜名字。
 
@@ -411,3 +411,21 @@ fn read_tag(data: Bytes) -> Result[Option[Bytes], io.BufferErr] {
     return input.read_until(0)
 }
 ```
+
+## 18　`std.system`
+
+统一返回 `system.SystemErr` 时可调用 `from_fs(operation: String, error: fs.FsErr)`、`from_process(error: process.ProcessErr)`、`from_cursor(operation: String, error: io.IoErr)` 或 `from_buffer(operation: String, error: io.BufferErr)`。这些纯函数不发起操作。传固定操作名，不传路径、输入或诊断文字。
+
+```x
+use std.fs
+use std.system
+
+fn read_error(problem: fs.FsErr) -> system.SystemErr {
+    return system.from_fs(operation: "fs.read", error: problem)
+}
+```
+
+- 按 `kind: ErrorKind` 分支。未知的稳定类别用 `other(name: String)`。`origin: Origin` 区分 `os`、`policy`、`library`、`reconstructed` 和 `unknown`。旧文件和程序错误的来源未知，转换不带出路径或原因文本。
+- `raw: RawCode` 用 `present(domain: String, code: I64)`、`absent` 或 `not_recorded`。本地内存错误确实无码，旧文件和程序错误未记录码。不要从类别猜测系统码。
+- `progress: Progress` 有 `bytes(requested: Option[I64], completed: Option[I64])`、`unknown` 和 `not_applicable`。内存精确读失败时 `unexpected_eof` 的 `available` 是可读量，`completed` 为 `some(0)`。`outcome_known` 表示实际效果是否确定。
+- `retry: Retry` 为 `no`、`when_ready` 或 `unknown`。仅内存缓冲的 `would_block` 建议等条件变化。未经确认不要重放有副作用的操作。转换不获取权限。

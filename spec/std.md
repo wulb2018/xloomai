@@ -2,9 +2,9 @@
 
 版本：v0.1 草案（2026-12-20，排期 T3；2026-12-21 时钟改由宿主提供，见第 2 节；同日增加 `std.text` 的 `decode`、`decode_lossy` 和第 7 节 `std.net`，排期 N1；2026-12-22 增加第 8 节 `std.upgrade`，排期 I2；同日增加第 9 节 `std.json`、第 10 节 `std.project`；2026-12-23 增加第 11 节 `std.fs`、`std.process`，排期 T5；同日增加第 12–16 节 `std.date`、`std.random`、`std.encode`、`std.hash`、`std.csv`，补充 `std.math`、`std.text`，排期 T6）。
 
-2026-12-25 增加第 17 节 `std.io` 的内存游标和有界缓冲，排期 OS1。
+2026-12-25 增加第 17 节 `std.io` 的内存游标和有界缓冲、第 18 节 `std.system` 的结构化错误，排期 OS1。
 
-本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–17 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
+本文规定标准库怎样写成、怎样检查和编译（第 1、2 节），以及已经写成的模块（第 3–18 节）。每个函数的完整说明以 `std/x/` 下源码里的文档注释为准，本文列出签名和要点。
 
 ## 1　标准库是怎样写成的
 
@@ -25,7 +25,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
 已经写成的模块：`std.math`（第 3 节）、`std.text`（第 4 节）、`std.collections`（第 5 节）、`std.time`（第 6 节）、`std.net` 与 `std.testing`（第 7 节）、`std.upgrade`（第 8 节）、`std.json`（第 9 节）、`std.project`（第 10 节）、`std.fs` 与 `std.process`（第 11 节）、`std.date`（第 12 节）、`std.random`（第 13 节）、`std.encode`（第 14 节）、`std.hash`（第 15 节）、`std.csv`（第 16 节）。
 
-第 17 节的 `std.io` 提供内存游标和有界缓冲。文件、网络和进程仍由各自的依赖提供。
+第 17 节的 `std.io` 提供内存游标和有界缓冲。第 18 节的 `std.system` 提供系统错误值与旧错误转换。文件、网络和进程仍由各自的依赖提供。
 
 ## 2　编译
 
@@ -459,3 +459,36 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 | `read_line()` | `Result[Option[String], BufferErr]` | 按 LF 取一行，去掉末尾的 LF 或 CRLF。单独的 CR 保留。整行到齐或输入结束才校验 UTF-8。空行是 `some("")`，结束且读空才是 `none` |
 
 `read` 和 `read_exact` 的负长度报 `invalid_length`。按分隔符或按行读取时，分隔字节也占容量。未找到分隔符且输入未结束，有空间报 `would_block`，已满报 `too_large`。这时可以改用普通读取，或在确认没有后续输入时调用 `finish` 再取最后一段。所有读取失败都不消费数据，包括 `invalid_utf8`。允许随后通过 `read_until(10)` 取得该行原始字节。已经读出的字节不受后续缓冲复用影响。
+
+## 18　`std.system`
+
+[源码](../std/x/system.x)全部用 X 写成，只处理值。`use std.system` 不取得系统权限，不访问操作系统。已有 `Folder@1`、`Program@1`、内存游标和缓冲的错误签名、编码及行为保持不变。转换由调用方显式选择。宿主采集的原始码尚未通过这些旧接口传入 X。
+
+### 18.1　`SystemErr`
+
+| 字段 | 类型 | 约定 |
+| --- | --- | --- |
+| `operation` | `String` | 操作名，例如 `fs.read`。调用者传固定名称，不能用路径、参数或消息代替 |
+| `origin` | `Origin` | `os` 系统操作，`policy` 策略，`library` 库，`reconstructed` 从旧码重建，`unknown` 来源无法确定 |
+| `kind` | `ErrorKind` | 可移植的原因，用于分支处理。未识别的类别用 `other(name: String)` 携带稳定名称。不能依据展示文本、原始码是否存在来猜测来源 |
+| `raw` | `RawCode` | `present(domain: String, code: I64)` 同时保留域和数值，如 `win32`、`errno`。`absent` 表示确认没有原始码，`not_recorded` 表示当时没有记录。数值 0 不代表缺失 |
+| `progress` | `Progress` | `not_applicable` 无此计量，`unknown` 无法确认进度，`bytes(requested: Option[I64], completed: Option[I64])` 分别记请求量与完成量。已知数量非负，`none` 和 `some(0)` 含义不同 |
+| `outcome_known` | `Bool` | 操作已产生的效果是否确定。知道错误类别不保证知道实际写入量或进程终态 |
+| `retry` | `Retry` | `no` 不原样重试，`when_ready` 等输入或空间等条件改变，`unknown` 没有可靠建议。没有分支会发起重试或绕过授权 |
+
+`ErrorKind` 覆盖 `not_found`、`already_exists`、`bad_path`、`wrong_kind`、`permission_denied`、`busy`、`too_large`、`invalid_length`、`invalid_position`、`invalid_capacity`、`invalid_state`、`invalid_utf8`、`unexpected_eof(available: Option[I64])`、`would_block`、`closed`、`broken_pipe`、`timed_out`、`cancelled`、`failed` 和 `other(name: String)`。`failed` 对应旧接口无法细分的失败。编码未知类别时显式使用 `other`，解码器仍按第 9 节处理未声明的选择分支。
+
+这些值可以由普通 X 代码构造，不能当作宿主授权或实际操作的证据。记录和选择按普通值编码，转换不会从旧错误中拷贝路径或原因文本。自填的操作名、域和类别名不会自动清洗。
+
+### 18.2　转换为 `SystemErr`
+
+| 函数 | 保留的信息 |
+| --- | --- |
+| `from_fs(operation: String, error: fs.FsErr)` | `missing`、`exists`、`not_text`、`denied` 分别转成 `not_found`、`already_exists`、`invalid_utf8`、`permission_denied`。其余按同名分支。进度未知 |
+| `from_process(error: process.ProcessErr)` | 操作名固定为 `process.run`。`denied`、`timeout`、`failed` 分别对应 `permission_denied`、`timed_out`、`failed`。进度不适用。普通非零退出仍由调用者处理 `Output` |
+| `from_cursor(operation: String, error: io.IoErr)` | 保留长度、位置或提前结束类别。除精确读提前结束外，进度不适用 |
+| `from_buffer(operation: String, error: io.BufferErr)` | 保留各分支。容量无效时进度不适用。其它失败完成量为零，只有提前结束时知道请求量。`would_block` 给出 `when_ready` |
+
+文件和程序的旧错误统一保留 `unknown` 来源、`not_recorded` 原始码、`outcome_known = false` 和 `unknown` 重试建议。即使文字中含有数字，也不能据此恢复系统码、停止原因或退出状态。
+
+内存游标和缓冲的来源为 `library`，原始码为 `absent`，结果确定。除 `would_block` 外均给出 `no`。精确读提前结束时，原有 `needed` 进入请求量，`available` 是失败时还可读取的字节数，完成量为零。该约定只针对第 17 节的两种内存实现。示例见[解析报文头](examples/system_errors.x)。
