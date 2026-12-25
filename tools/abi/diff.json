@@ -1,0 +1,51 @@
+{
+  "layout_bytes": {
+    "abi_inner.align": {
+      "linux": 8,
+      "windows": 4
+    },
+    "abi_inner.code": {
+      "linux": 16,
+      "windows": 8
+    },
+    "abi_inner.delta": {
+      "linux": 8,
+      "windows": 4
+    },
+    "abi_inner.size": {
+      "linux": 24,
+      "windows": 12
+    },
+    "abi_record.flags": {
+      "linux": 40,
+      "windows": 24
+    },
+    "abi_record.inner": {
+      "linux": 8,
+      "windows": 4
+    },
+    "abi_record.scale": {
+      "linux": 32,
+      "windows": 16
+    },
+    "abi_record.size": {
+      "linux": 48,
+      "windows": 32
+    }
+  },
+  "results_equal": true,
+  "width_bits": {
+    "long": {
+      "linux": 64,
+      "windows": 32
+    },
+    "long double": {
+      "linux": 128,
+      "windows": 64
+    },
+    "wchar_t": {
+      "linux": 32,
+      "windows": 16
+    }
+  }
+}

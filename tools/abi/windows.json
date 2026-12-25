@@ -1,0 +1,13 @@
+{
+  "target":"x86_64-pc-windows-msvc",
+  "width_bits":{"char":8,"short":16,"int":32,"long":32,"long long":64,"float":32,"double":64,"long double":64,"size_t":64,"wchar_t":16,"void *":64,"abi_callback":64},
+  "layout_bytes":{
+    "abi_inner":{"size":12,"align":4,"tag":0,"delta":4,"code":8},
+    "abi_record":{"size":32,"align":8,"id":0,"inner":4,"scale":16,"flags":24}},
+  "results":{
+    "returned":{"id":-17,"tag":252,"delta":-1234567,"code":18542,"scale":-1.25,"flags":36},
+    "visit":{"status":0,"sum":269371387,"calls":5,"state":260682011},
+    "empty":{"status":0,"out":0},
+    "invalid":{"status":-1,"out":99}
+  }
+}
