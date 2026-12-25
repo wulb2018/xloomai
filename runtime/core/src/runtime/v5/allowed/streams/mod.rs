@@ -182,12 +182,11 @@ impl Clock {
                     }
                     o.i64(z.initial as u64)
                         .list(&z.transitions, |row, &(at, m)| {
-                            row.record(|t| {
-                                t.record(|v| {
-                                    v.i64(at as u64);
-                                });
-                                t.i64(m as u64);
-                            })
+                            // list 已包好 Transition，只为嵌套的 Instant 写长度。
+                            row.record(|v| {
+                                v.i64(at as u64);
+                            });
+                            row.i64(m as u64);
                         });
                 });
             }
