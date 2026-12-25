@@ -98,6 +98,7 @@
 | `std.hash` | `sha256` `hmac_sha256` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
+| `std.system` | 用 `from_cursor`、`from_buffer`、`from_fs`、`from_process` 把不同接口的错误转换为 `SystemErr` |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`；边收边读 `Live` `Opened` `EventReader` `Event`；WebSocket `Socket` `Message` |
 | `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` `FakeLive` |
@@ -192,6 +193,27 @@ fn first_line(a: Bytes, b: Bytes) -> Result[Option[String], io.BufferErr] {
 ```
 
 这里两块合计最多 4096 字节。持续到达的数据可以边写边读。`write` 返回实际写入量，只重试未写进去的部分。`write_all` 要么全部写入，要么保留原样。读到 `would_block` 表示还需要输入，确认输入结束再调用 `finish`。空行返回 `some("")`，结束且读空才是 `none`。完整示例见[分块读取](../../spec/examples/byte_stream.x)。
+
+### 分清还剩多少和已经读了多少
+
+读取四字节标记时，如果只剩两字节，`read_exact` 会保留这两字节。用 `system.from_cursor` 可以让上层按错误类别处理，不用解析显示文字。
+
+```x
+use std.io
+use std.system
+
+fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
+    var input = io.cursor(data)
+    const tag = input.read_exact(4) else |error| {
+        return err(system.from_cursor(operation: "header.tag", error: error))
+    }
+    return ok(tag)
+}
+```
+
+传入 `"AB".bytes()` 时，`kind` 是 `unexpected_eof`，可读量为 2，`progress` 记录请求 4、完成 0。这个操作只读内存，因此 `raw` 是 `absent`。文件和程序的旧错误没有记录原始码，转换后为 `not_recorded`。不要把这两种情况都记成错误码 0。
+
+操作名用固定的短名称。转换会丢弃旧错误里的路径和原因文本，但会保留传入的操作名。`retry` 只给出建议，无法确定写入量时不要重发整段数据。可运行示例见[解析报文头](../../spec/examples/system_errors.x)。
 
 每个函数的参数和细节，见 [规范的标准库一章](../../spec/std.md)。
 
