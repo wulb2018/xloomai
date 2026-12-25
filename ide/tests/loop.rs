@@ -566,8 +566,9 @@ strand Sorter @1 {
     /// 排好的几行。
     /// lines: 几行
     tool sorted(lines: List[String]) -> Result[String, process.ProcessErr] uses fire {
-        const input = text.join(parts: lines, sep: "\n")
-        const call = process.Call { args: [], folder: none, input: "\{input}\n".bytes(), limit: 10s }
+        // 给 Windows sort.exe 传 CRLF，避免只有 LF 的短输入被误读。
+        const input = text.join(parts: lines, sep: "\r\n")
+        const call = process.Call { args: [], folder: none, input: "\{input}\r\n".bytes(), limit: 10s }
         const done = fire sort.run(call)?
             compensate none
         return ok(text.replace(s: text.decode_lossy(done.out), old: "\r", new: ""))
