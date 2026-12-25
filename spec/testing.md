@@ -191,6 +191,7 @@ pub fn (d: Draft[T]) approve() -> Result[Unit, ApproveErr]
 | `FakeFolder` | `folder: fs.Folder@1` | `put(path:, body:)`、`put_bytes(path:, data:)` 事先放文件；`content(path)` 是现在的内容，`paths()` 是所有文件；`read_only()` 从现在起只放行读；`fail_next(why)` 下一次读写失败 |
 | `FakeSystemFolder` | `folder: system.Folder@1` | `fail_next(why)` 为下一次返回 `Result` 的文件操作指定完整的 `system.SystemErr` |
 | `FakeProgram` | `program: process.Program@1` | `answer(out)`、`answer_failure(code:, message:)`、`fail_next(why)` 依次准备每次运行的结果；`calls()` 是每次收到的 `process.Call` |
+| `FakeEvents` | `events: system.Events@1` | 用 `advance(delta)` 推进时间，`fail(id, cause)` 注入故障，见第 4.2 节 |
 | `FakeSystemProgram` | `program: system.Program@1` | `answer(output)` 和 `fail_next(why)` 依次准备 `system.ProcessOutput` 和 `system.ProcessFailure`。`calls()` 是按顺序收到的 `process.Call` |
 | `FakeHttp` | `http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 给网址里有 `part` 的请求准备回答，后准备的优先；`slow_down(by)` 每个回答都等这么久；`requests()` 是收到过的请求 |
 | `FakeLive` | `live: net.Live@1` | `answer(part:, chunks:)` 准备一块一块的正文，状态码 200；`answer_bytes(part:, chunks:)` 用字节准备，能测断在一个汉字中间；`answer_with(part:, res:)` 准备别的状态码；`break_off(part:, chunks:, why:)` 给出几块以后断开；`refuse(part:, why:)` 连不上；`slow_down(by)` 每一块都等这么久；`requests()` 是收到过的请求 |
@@ -202,6 +203,10 @@ pub fn (d: Draft[T]) approve() -> Result[Unit, ApproveErr]
 - `FakeSystemProgram` 不启动程序。`place()` 返回占位名 `fake-program`，不消耗结果。每次 `run` 记录一次请求，顺序取出一项，保留全部字段。队列为空时给 `library` 的 `other("unplanned")`，阶段为 `request`，状态为 `not_started`。时限和停止须通过预先给定的结果模拟。
 - `FakeLive` 不模拟“打开它的那次调用结束时自动关”（net.md 第 5 节）。`net.Socket` 没有现成的假线，自己写一根 `give` 它的。
 - `FakeHttp` 没有准备的网址是 `refused`；等的时间超过请求的 `timeout` 时，到时限返回 `timeout`；`read` 照样只收 GET、HEAD。它不检查 `x.pack` 的网络权限。
+
+### 4.2　虚拟事件提供方
+
+`const p = weave testing.FakeEvents` 提供 [system.Events@1](std.md#185events1)，通过 `p.events` 操作。每个实例从 0 毫秒开始，真实等待不推动虚拟时间。`p.advance(delta)` 接受非负 I64 毫秒，结算到期等待后返回新时间。负数或相加溢出返回 invalid_position，时间和任务保持原状。`p.fail(id, cause)` 仅在任务仍待决时保存故障并返回 true。已结束但未领取时返回 false，未知或已领取编号报 invalid_state。按不同顺序调用 advance、send、stop 和 fail 可以复现竞争，无需睡眠或系统设备。
 
 ## 5　测试的外界
 

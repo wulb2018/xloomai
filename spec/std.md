@@ -502,3 +502,18 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 ### 18.4　`Program@1`
 
 `need app: system.Program@1` 通过提供方运行放行的程序。`place()` 返回完整路径，`run(call: process.Call)` 使用 `fire` 并返回 `Result[ProcessOutput, ProcessFailure]`。`ProcessOutput` 分开报告 `ExitStatus` 和两路字节及截断标记。`ProcessFailure` 保留 `SystemErr`、`ProcessPhase` 和 `ProcessState`。字段及未知值的含义见 [fs.md 第 5.1 节](fs.md)。旧的 `from_process` 不能恢复终态。
+
+### 18.5　`Events@1`
+
+`need events: system.Events@1` 只处理提供方内的字节消息。每根提供线独立排序，在一次操作内决定结果。普通线不共享可变内存。接口不授予系统权限，也不会启动线程。当前可用的 [FakeEvents](testing.md) 用虚拟时钟，原生事件唤醒、限额归属和撤权排空由 R06 联调。
+
+`ChannelId`、`GroupId`、`WaitId` 为不同的 I64 编号。同一实例从 1 起单调分配，不回绕、不复用。它们只在该提供方内有意义，不能作为身份凭据。不要混用两个提供方的编号，数值可能相同。同一提供方的客户须互信。实例结束后所有编号失效，不能携带旧编号向新实例重放。
+
+1. `channel(capacity)` 为一条 FIFO 分配 1–64 个消息位。发送 `send(id, data)` 每次交付一整条消息，0–4096 字节。满时返回 `would_block`，不覆盖、不截断。成功只表示队列或等待者已接收。`close(id)` 可重复，拒绝后续发送，已有消息仍可取。关闭且队列清空后 `release(id)` 归还通道名额。已分配给任务的结果不受释放影响。
+2. `group()` 建立一组等待任务。`select(owner, sources, deadline)` 先验证组开放、绝对截止毫秒非负和 1–16 个有效且互异的通道，再登记一个任务并立即尝试分配。`now_ms()` 只在同一提供方内可比。当前时间大于或等于截止时间即为 `expired`，不消费消息。登记成功会占用一个名额，包括立即结束的任务。
+3. 按登记顺序处理待决任务。每组从第 0 个来源开始扫描，选中后下次从该位置的下一项开始，按当次列表长度取模。选中非空队列时移出队首得到 `message(channel, data)`，选中已关闭的空队列得到 `drained(channel)`。空消息仍是消息。其他分支不消费。稳定顺序的就绪来源轮转，调用者可在观察到结束后移除该来源。
+4. `take(id)` 在待决时返回 `ok(none)`，无副作用。收到事件后再查，避免忙轮询。终态返回 `ok(some(WaitEnd))` 并归还名额，再取报 `invalid_state`。`cancel(id)` 仅首次从待决转为 `cancelled` 时返回 true。若已决但未取则返回 false，须照常领取。见[立即检查两个来源](examples/choose_message.x)。
+5. `stop(owner)` 封组，拒绝新任务，将本组所有待决任务转为 `cancelled`，返回实际取消数。重复停止返回 0。逐个领取结果后调用 `finish(owner)` 归还组名额。没有任务的组也可直接结束。对仍有任务的组执行 finish 返回 `busy`，不改变组。任务组只管理等待，不拥有来源通道。
+6. 注入故障、截止、消息、关闭、取消按提供方处理顺序竞争，首个终态不可更改。任务故障为 `WaitEnd.failed(cause)`，保留原始 `SystemErr` 的操作、来源、原始码、进度、确定性和重试建议。调用本身被拒用外层 `err`，操作名为 `events.` 加方法名，来源 library，无原始码，进度不适用，结果已知。禁止据此自动重发消息。
+
+离线实例同时最多 16 条通道、16 个组和 64 个未领取任务。满额或资源未排空为 `busy`，与 `would_block` 一样仅在条件变化后再尝试。容量、来源数、时限不合法分别为 `invalid_capacity`、`invalid_length`、`invalid_position`。未知编号、重复来源为 `invalid_state`。向已关闭通道发送、向已停止组登记为 `closed`。消息超限或编号用尽为 `too_large`。这些拒绝均不分配编号、不消费消息。

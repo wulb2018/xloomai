@@ -437,3 +437,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 - `raw: RawCode` 用 `present(domain: String, code: I64)`、`absent` 或 `not_recorded`。本地内存错误确实无码，旧文件和程序错误未记录码。不要从类别猜测系统码。
 - `progress: Progress` 有 `bytes(requested: Option[I64], completed: Option[I64])`、`unknown` 和 `not_applicable`。内存精确读失败时 `unexpected_eof` 的 `available` 是可读量，`completed` 为 `some(0)`。`outcome_known` 表示实际效果是否确定。
 - `retry: Retry` 为 `no`、`when_ready` 或 `unknown`。仅内存缓冲的 `would_block` 建议等条件变化。未经确认不要重放有副作用的操作。转换不获取权限。
+
+### 有界消息和等待（`WaitEnd`）
+
+用 `system.Events@1` 的 channel、group 创建 `ChannelId`、`GroupId`。send 入队，select(owner, sources, deadline) 登记一次等待，返回 `WaitId`。截止用 now_ms 同域的绝对毫秒。`take` 返回 `Result[Option[WaitEnd], SystemErr]`。`ok(none)` 仍待决，`ok(some(end))` 只交付一次。`WaitEnd` 可为 message、drained、expired、cancelled 或 failed。cancel 单个或 stop 整组后仍要领取已决结果，再 finish。close 后读完才能 release。上限见 spec/std.md 18.5。测试文件里 weave testing.FakeEvents，p.advance(delta) 推动时钟，p.fail(id, cause) 注入故障。当前没有自动绑定的系统事件源。
