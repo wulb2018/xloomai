@@ -1,0 +1,166 @@
+// std.system 只处理错误值，不执行系统操作。旧错误没有记录的事实不能从展示文本推断。
+use std.fs
+use std.io
+use std.process
+
+/// 错误的来源。用已有数值重新构造的错误不能算作本次系统调用失败。
+pub choice Origin {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+/// 原始码。absent 表示确认没有，not_recorded 表示当时没有记录。
+pub choice RawCode {
+    present(domain: String, code: I64)
+    absent
+    not_recorded
+}
+
+/// 跨平台的原因。新类别通过 other 保留稳定的名称，不放入诊断文本。
+pub choice ErrorKind {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: Option[I64])
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: String)
+}
+
+/// 字节数指本次请求和实际完成的量。none 与 some(0) 不同。
+pub choice Progress {
+    not_applicable
+    unknown
+    bytes(requested: Option[I64], completed: Option[I64])
+}
+
+/// 对原请求的建议。when_ready 要等条件变化，不能据此自动重放有副作用的操作。
+pub choice Retry {
+    unknown
+    no
+    when_ready
+}
+
+/// operation 用固定的操作名，不填路径或输入内容。outcome_known 表示是否知道操作的实际效果。
+pub record SystemErr {
+    operation: String
+    origin: Origin
+    kind: ErrorKind
+    raw: RawCode
+    progress: Progress
+    outcome_known: Bool
+    retry: Retry
+}
+
+// 旧的文件和程序接口没有承诺出错前完成了多少，也没有区分策略与系统拒绝。
+fn legacy(operation: String, kind: ErrorKind, progress: Progress) -> SystemErr {
+    return SystemErr {
+        operation: operation,
+        origin: Origin.unknown,
+        kind: kind,
+        raw: RawCode.not_recorded,
+        progress: progress,
+        outcome_known: false,
+        retry: Retry.unknown,
+    }
+}
+
+/// 转换 Folder@1 的错误，丢弃路径和原因文本。operation 由调用者提供，例如 "fs.read"。
+pub fn from_fs(operation: String, error: fs.FsErr) -> SystemErr {
+    const kind = match error {
+        bad_path(_) => ErrorKind.bad_path
+        missing(_) => ErrorKind.not_found
+        exists(_) => ErrorKind.already_exists
+        wrong_kind(_) => ErrorKind.wrong_kind
+        not_text(_) => ErrorKind.invalid_utf8
+        too_large(_) => ErrorKind.too_large
+        denied(_) => ErrorKind.permission_denied
+        busy(_) => ErrorKind.busy
+        failed(_) => ErrorKind.failed
+    }
+    return legacy(operation: operation, kind: kind, progress: Progress.unknown)
+}
+
+/// 转换 Program@1.run 的错误。超时不提供退出码或信号。
+pub fn from_process(error: process.ProcessErr) -> SystemErr {
+    const kind = match error {
+        denied(_) => ErrorKind.permission_denied
+        timeout => ErrorKind.timed_out
+        failed(_) => ErrorKind.failed
+    }
+    return legacy(operation: "process.run", kind: kind, progress: Progress.not_applicable)
+}
+
+fn memory(operation: String, kind: ErrorKind, progress: Progress) -> SystemErr {
+    const retry = match kind {
+        would_block => Retry.when_ready
+        _ => Retry.no
+    }
+    return SystemErr {
+        operation: operation,
+        origin: Origin.library,
+        kind: kind,
+        raw: RawCode.absent,
+        progress: progress,
+        outcome_known: true,
+        retry: retry,
+    }
+}
+
+// 内存精确读失败没有消耗数据。现有的可读量和本次读取量不同。
+fn short_input(operation: String, needed: I64, available: I64) -> SystemErr {
+    return memory(
+        operation: operation,
+        kind: ErrorKind.unexpected_eof(available: some(available)),
+        progress: Progress.bytes(requested: some(needed), completed: some(0)),
+    )
+}
+
+/// 转换 std.io 内存游标的读取或定位错误，保留精确读取所需的字节数。
+pub fn from_cursor(operation: String, error: io.IoErr) -> SystemErr {
+    const kind = match error {
+        invalid_length => ErrorKind.invalid_length
+        invalid_position => ErrorKind.invalid_position
+        unexpected_eof(needed, available) => {
+            return short_input(operation: operation, needed: needed, available: available)
+        }
+    }
+    return memory(operation: operation, kind: kind, progress: Progress.not_applicable)
+}
+
+/// 转换 std.io 有界缓冲的错误。失败时没有读走或写入字节。
+pub fn from_buffer(operation: String, error: io.BufferErr) -> SystemErr {
+    const kind = match error {
+        invalid_capacity => ErrorKind.invalid_capacity
+        invalid_state => ErrorKind.invalid_state
+        invalid_length => ErrorKind.invalid_length
+        would_block => ErrorKind.would_block
+        too_large => ErrorKind.too_large
+        closed => ErrorKind.closed
+        invalid_utf8 => ErrorKind.invalid_utf8
+        unexpected_eof(needed, available) => {
+            return short_input(operation: operation, needed: needed, available: available)
+        }
+    }
+    const progress = match kind {
+        invalid_capacity => Progress.not_applicable
+        _ => Progress.bytes(requested: none, completed: some(0))
+    }
+    return memory(operation: operation, kind: kind, progress: progress)
+}
