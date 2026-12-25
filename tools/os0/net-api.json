@@ -1,0 +1,2110 @@
+{
+  "compiled_counts": {
+    "x86_64-pc-windows-msvc": 129,
+    "x86_64-unknown-linux-gnu": 129
+  },
+  "compiler": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "entries": {
+    "std::net::IpAddr::V4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::V4",
+      "signature": "V4(Ipv4Addr)",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::IpAddr::V6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::V6",
+      "signature": "V6(Ipv6Addr)",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::IpAddr::as_octets": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::as_octets",
+      "signature": "pub const fn as_octets(&self) -> &[u8]",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::IpAddr::is_benchmarking": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::is_benchmarking",
+      "signature": "pub const fn is_benchmarking(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::IpAddr::is_documentation": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::is_documentation",
+      "signature": "pub const fn is_documentation(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::IpAddr::is_global": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::is_global",
+      "signature": "pub const fn is_global(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::IpAddr::is_ipv4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::is_ipv4",
+      "signature": "pub const fn is_ipv4(&self) -> bool",
+      "since": "1.16.0",
+      "stability": "stable"
+    },
+    "std::net::IpAddr::is_ipv6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::is_ipv6",
+      "signature": "pub const fn is_ipv6(&self) -> bool",
+      "since": "1.16.0",
+      "stability": "stable"
+    },
+    "std::net::IpAddr::is_loopback": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::is_loopback",
+      "signature": "pub const fn is_loopback(&self) -> bool",
+      "since": "1.12.0",
+      "stability": "stable"
+    },
+    "std::net::IpAddr::is_multicast": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::is_multicast",
+      "signature": "pub const fn is_multicast(&self) -> bool",
+      "since": "1.12.0",
+      "stability": "stable"
+    },
+    "std::net::IpAddr::is_unspecified": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::is_unspecified",
+      "signature": "pub const fn is_unspecified(&self) -> bool",
+      "since": "1.12.0",
+      "stability": "stable"
+    },
+    "std::net::IpAddr::parse_ascii": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::parse_ascii",
+      "signature": "pub fn parse_ascii(b: &[u8]) -> Result<IpAddr, AddrParseError>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::IpAddr::to_canonical": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::to_canonical",
+      "signature": "pub const fn to_canonical(&self) -> IpAddr",
+      "since": "1.75.0",
+      "stability": "stable"
+    },
+    "std::net::IpAddr::unspecified_from": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.IpAddr.html",
+      "reference": "std::net::IpAddr::unspecified_from",
+      "signature": "pub const fn unspecified_from(this: IpAddr) -> IpAddr",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv4Addr::BITS": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "associatedconstant",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::BITS",
+      "signature": "pub const BITS: u32 = 32",
+      "since": "1.80.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::BROADCAST": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "associatedconstant",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::BROADCAST",
+      "signature": "pub const BROADCAST: Ipv4Addr",
+      "since": "1.30.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::LOCALHOST": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "associatedconstant",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::LOCALHOST",
+      "signature": "pub const LOCALHOST: Ipv4Addr",
+      "since": "1.30.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::UNSPECIFIED": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "associatedconstant",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::UNSPECIFIED",
+      "signature": "pub const UNSPECIFIED: Ipv4Addr",
+      "since": "1.30.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::as_octets": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::as_octets",
+      "signature": "pub const fn as_octets(&self) -> &[u8; 4]",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv4Addr::from_bits": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::from_bits",
+      "signature": "pub const fn from_bits(bits: u32) -> Ipv4Addr",
+      "since": "1.80.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::from_octets": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::from_octets",
+      "signature": "pub const fn from_octets(octets: [u8; 4]) -> Ipv4Addr",
+      "since": "1.91.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::is_benchmarking": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_benchmarking",
+      "signature": "pub const fn is_benchmarking(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv4Addr::is_broadcast": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_broadcast",
+      "signature": "pub const fn is_broadcast(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::is_documentation": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_documentation",
+      "signature": "pub const fn is_documentation(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::is_global": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_global",
+      "signature": "pub const fn is_global(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv4Addr::is_link_local": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_link_local",
+      "signature": "pub const fn is_link_local(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::is_loopback": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_loopback",
+      "signature": "pub const fn is_loopback(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::is_multicast": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_multicast",
+      "signature": "pub const fn is_multicast(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::is_private": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_private",
+      "signature": "pub const fn is_private(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::is_reserved": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_reserved",
+      "signature": "pub const fn is_reserved(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv4Addr::is_shared": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_shared",
+      "signature": "pub const fn is_shared(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv4Addr::is_unspecified": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::is_unspecified",
+      "signature": "pub const fn is_unspecified(&self) -> bool",
+      "since": "1.12.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::new",
+      "signature": "pub const fn new(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::octets": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::octets",
+      "signature": "pub const fn octets(&self) -> [u8; 4]",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::parse_ascii": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::parse_ascii",
+      "signature": "pub fn parse_ascii(b: &[u8]) -> Result<Ipv4Addr, AddrParseError>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv4Addr::to_bits": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::to_bits",
+      "signature": "pub const fn to_bits(self) -> u32",
+      "since": "1.80.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::to_ipv6_compatible": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::to_ipv6_compatible",
+      "signature": "pub const fn to_ipv6_compatible(&self) -> Ipv6Addr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv4Addr::to_ipv6_mapped": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv4Addr.html",
+      "reference": "std::net::Ipv4Addr::to_ipv6_mapped",
+      "signature": "pub const fn to_ipv6_mapped(&self) -> Ipv6Addr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::BITS": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "associatedconstant",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::BITS",
+      "signature": "pub const BITS: u32 = 128",
+      "since": "1.80.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::LOCALHOST": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "associatedconstant",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::LOCALHOST",
+      "signature": "pub const LOCALHOST: Ipv6Addr",
+      "since": "1.30.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::UNSPECIFIED": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "associatedconstant",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::UNSPECIFIED",
+      "signature": "pub const UNSPECIFIED: Ipv6Addr",
+      "since": "1.30.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::as_octets": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::as_octets",
+      "signature": "pub const fn as_octets(&self) -> &[u8; 16]",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::from_bits": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::from_bits",
+      "signature": "pub const fn from_bits(bits: u128) -> Ipv6Addr",
+      "since": "1.80.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::from_octets": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::from_octets",
+      "signature": "pub const fn from_octets(octets: [u8; 16]) -> Ipv6Addr",
+      "since": "1.91.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::from_segments": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::from_segments",
+      "signature": "pub const fn from_segments(segments: [u16; 8]) -> Ipv6Addr",
+      "since": "1.91.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::is_benchmarking": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_benchmarking",
+      "signature": "pub const fn is_benchmarking(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::is_documentation": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_documentation",
+      "signature": "pub const fn is_documentation(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::is_global": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_global",
+      "signature": "pub const fn is_global(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::is_ipv4_mapped": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_ipv4_mapped",
+      "signature": "pub const fn is_ipv4_mapped(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::is_loopback": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_loopback",
+      "signature": "pub const fn is_loopback(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::is_multicast": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_multicast",
+      "signature": "pub const fn is_multicast(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::is_unicast": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_unicast",
+      "signature": "pub const fn is_unicast(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::is_unicast_global": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_unicast_global",
+      "signature": "pub const fn is_unicast_global(&self) -> bool",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::is_unicast_link_local": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_unicast_link_local",
+      "signature": "pub const fn is_unicast_link_local(&self) -> bool",
+      "since": "1.84.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::is_unique_local": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_unique_local",
+      "signature": "pub const fn is_unique_local(&self) -> bool",
+      "since": "1.84.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::is_unspecified": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::is_unspecified",
+      "signature": "pub const fn is_unspecified(&self) -> bool",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::multicast_scope": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::multicast_scope",
+      "signature": "pub const fn multicast_scope(&self) -> Option<Ipv6MulticastScope>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::new",
+      "signature": "pub const fn new( a: u16, b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16, ) -> Ipv6Addr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::octets": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::octets",
+      "signature": "pub const fn octets(&self) -> [u8; 16]",
+      "since": "1.12.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::parse_ascii": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::parse_ascii",
+      "signature": "pub fn parse_ascii(b: &[u8]) -> Result<Ipv6Addr, AddrParseError>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::Ipv6Addr::segments": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::segments",
+      "signature": "pub const fn segments(&self) -> [u16; 8]",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::to_bits": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::to_bits",
+      "signature": "pub const fn to_bits(self) -> u128",
+      "since": "1.80.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::to_canonical": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::to_canonical",
+      "signature": "pub const fn to_canonical(&self) -> IpAddr",
+      "since": "1.75.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::to_ipv4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::to_ipv4",
+      "signature": "pub const fn to_ipv4(&self) -> Option<Ipv4Addr>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Ipv6Addr::to_ipv4_mapped": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.Ipv6Addr.html",
+      "reference": "std::net::Ipv6Addr::to_ipv4_mapped",
+      "signature": "pub const fn to_ipv4_mapped(&self) -> Option<Ipv4Addr>",
+      "since": "1.63.0",
+      "stability": "stable"
+    },
+    "std::net::Shutdown::Both": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "net/enum.Shutdown.html",
+      "reference": "std::net::Shutdown::Both",
+      "signature": "Both",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Shutdown::Read": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "net/enum.Shutdown.html",
+      "reference": "std::net::Shutdown::Read",
+      "signature": "Read",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::Shutdown::Write": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "net/enum.Shutdown.html",
+      "reference": "std::net::Shutdown::Write",
+      "signature": "Write",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::V4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::V4",
+      "signature": "V4(SocketAddrV4)",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::V6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "variant",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::V6",
+      "signature": "V6(SocketAddrV6)",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::ip": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::ip",
+      "signature": "pub const fn ip(&self) -> IpAddr",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::is_ipv4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::is_ipv4",
+      "signature": "pub const fn is_ipv4(&self) -> bool",
+      "since": "1.16.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::is_ipv6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::is_ipv6",
+      "signature": "pub const fn is_ipv6(&self) -> bool",
+      "since": "1.16.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::new",
+      "signature": "pub const fn new(ip: IpAddr, port: u16) -> SocketAddr",
+      "since": "1.7.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::parse_ascii": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::parse_ascii",
+      "signature": "pub fn parse_ascii(b: &[u8]) -> Result<SocketAddr, AddrParseError>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::SocketAddr::port": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::port",
+      "signature": "pub const fn port(&self) -> u16",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::set_ip": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::set_ip",
+      "signature": "pub const fn set_ip(&mut self, new_ip: IpAddr)",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::set_port": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::set_port",
+      "signature": "pub const fn set_port(&mut self, new_port: u16)",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddr::unspecified_from": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/enum.SocketAddr.html",
+      "reference": "std::net::SocketAddr::unspecified_from",
+      "signature": "pub const fn unspecified_from(this: SocketAddr) -> SocketAddr",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::SocketAddrV4::ip": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV4.html",
+      "reference": "std::net::SocketAddrV4::ip",
+      "signature": "pub const fn ip(&self) -> &Ipv4Addr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV4::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV4.html",
+      "reference": "std::net::SocketAddrV4::new",
+      "signature": "pub const fn new(ip: Ipv4Addr, port: u16) -> SocketAddrV4",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV4::parse_ascii": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV4.html",
+      "reference": "std::net::SocketAddrV4::parse_ascii",
+      "signature": "pub fn parse_ascii(b: &[u8]) -> Result<SocketAddrV4, AddrParseError>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::SocketAddrV4::port": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV4.html",
+      "reference": "std::net::SocketAddrV4::port",
+      "signature": "pub const fn port(&self) -> u16",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV4::set_ip": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV4.html",
+      "reference": "std::net::SocketAddrV4::set_ip",
+      "signature": "pub const fn set_ip(&mut self, new_ip: Ipv4Addr)",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV4::set_port": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV4.html",
+      "reference": "std::net::SocketAddrV4::set_port",
+      "signature": "pub const fn set_port(&mut self, new_port: u16)",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::flowinfo": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::flowinfo",
+      "signature": "pub const fn flowinfo(&self) -> u32",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::ip": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::ip",
+      "signature": "pub const fn ip(&self) -> &Ipv6Addr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::new",
+      "signature": "pub const fn new( ip: Ipv6Addr, port: u16, flowinfo: u32, scope_id: u32, ) -> SocketAddrV6",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::parse_ascii": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::parse_ascii",
+      "signature": "pub fn parse_ascii(b: &[u8]) -> Result<SocketAddrV6, AddrParseError>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::SocketAddrV6::port": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::port",
+      "signature": "pub const fn port(&self) -> u16",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::scope_id": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::scope_id",
+      "signature": "pub const fn scope_id(&self) -> u32",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::set_flowinfo": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::set_flowinfo",
+      "signature": "pub const fn set_flowinfo(&mut self, new_flowinfo: u32)",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::set_ip": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::set_ip",
+      "signature": "pub const fn set_ip(&mut self, new_ip: Ipv6Addr)",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::set_port": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::set_port",
+      "signature": "pub const fn set_port(&mut self, new_port: u16)",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::SocketAddrV6::set_scope_id": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.SocketAddrV6.html",
+      "reference": "std::net::SocketAddrV6::set_scope_id",
+      "signature": "pub const fn set_scope_id(&mut self, new_scope_id: u32)",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::accept": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::accept",
+      "signature": "pub fn accept(&self) -> Result<(TcpStream, SocketAddr)>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::bind": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::bind::<std::net::SocketAddr>",
+      "signature": "pub fn bind<A: ToSocketAddrs>(addr: A) -> Result<TcpListener>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::incoming": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::incoming",
+      "signature": "pub fn incoming(&self) -> Incoming<'_>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::into_incoming": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::into_incoming",
+      "signature": "pub fn into_incoming(self) -> IntoIncoming",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::TcpListener::local_addr": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::local_addr",
+      "signature": "pub fn local_addr(&self) -> Result<SocketAddr>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::set_nonblocking": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::set_nonblocking",
+      "signature": "pub fn set_nonblocking(&self, nonblocking: bool) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::set_ttl": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::set_ttl",
+      "signature": "pub fn set_ttl(&self, ttl: u32) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::take_error": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::take_error",
+      "signature": "pub fn take_error(&self) -> Result<Option<Error>>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::try_clone": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::try_clone",
+      "signature": "pub fn try_clone(&self) -> Result<TcpListener>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpListener::ttl": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpListener.html",
+      "reference": "std::net::TcpListener::ttl",
+      "signature": "pub fn ttl(&self) -> Result<u32>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::connect": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::connect::<std::net::SocketAddr>",
+      "signature": "pub fn connect<A: ToSocketAddrs>(addr: A) -> Result<TcpStream>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::connect_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::connect_timeout",
+      "signature": "pub fn connect_timeout( addr: &SocketAddr, timeout: Duration, ) -> Result<TcpStream>",
+      "since": "1.21.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::keepalive": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::keepalive",
+      "signature": "pub fn keepalive(&self) -> Result<bool>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::TcpStream::linger": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::linger",
+      "signature": "pub fn linger(&self) -> Result<Option<Duration>>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::TcpStream::local_addr": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::local_addr",
+      "signature": "pub fn local_addr(&self) -> Result<SocketAddr>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::nodelay": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::nodelay",
+      "signature": "pub fn nodelay(&self) -> Result<bool>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::peek": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::peek",
+      "signature": "pub fn peek(&self, buf: &mut [u8]) -> Result<usize>",
+      "since": "1.18.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::peer_addr": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::peer_addr",
+      "signature": "pub fn peer_addr(&self) -> Result<SocketAddr>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::read_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::read_timeout",
+      "signature": "pub fn read_timeout(&self) -> Result<Option<Duration>>",
+      "since": "1.4.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::set_keepalive": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::set_keepalive",
+      "signature": "pub fn set_keepalive(&self, keepalive: bool) -> Result<()>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::TcpStream::set_linger": {
+      "checked": [],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::set_linger",
+      "signature": "pub fn set_linger(&self, linger: Option<Duration>) -> Result<()>",
+      "since": null,
+      "stability": "unstable"
+    },
+    "std::net::TcpStream::set_nodelay": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::set_nodelay",
+      "signature": "pub fn set_nodelay(&self, nodelay: bool) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::set_nonblocking": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::set_nonblocking",
+      "signature": "pub fn set_nonblocking(&self, nonblocking: bool) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::set_read_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::set_read_timeout",
+      "signature": "pub fn set_read_timeout(&self, dur: Option<Duration>) -> Result<()>",
+      "since": "1.4.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::set_ttl": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::set_ttl",
+      "signature": "pub fn set_ttl(&self, ttl: u32) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::set_write_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::set_write_timeout",
+      "signature": "pub fn set_write_timeout(&self, dur: Option<Duration>) -> Result<()>",
+      "since": "1.4.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::shutdown": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::shutdown",
+      "signature": "pub fn shutdown(&self, how: Shutdown) -> Result<()>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::take_error": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::take_error",
+      "signature": "pub fn take_error(&self) -> Result<Option<Error>>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::try_clone": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::try_clone",
+      "signature": "pub fn try_clone(&self) -> Result<TcpStream>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::ttl": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::ttl",
+      "signature": "pub fn ttl(&self) -> Result<u32>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::TcpStream::write_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.TcpStream.html",
+      "reference": "std::net::TcpStream::write_timeout",
+      "signature": "pub fn write_timeout(&self) -> Result<Option<Duration>>",
+      "since": "1.4.0",
+      "stability": "stable"
+    },
+    "std::net::ToSocketAddrs::Iter": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "associatedtype",
+      "page": "net/trait.ToSocketAddrs.html",
+      "reference": "std::mem::size_of::<<std::net::SocketAddr as std::net::ToSocketAddrs>::Iter>",
+      "signature": "type Iter: Iterator<Item = SocketAddr>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::ToSocketAddrs::to_socket_addrs": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "required",
+      "page": "net/trait.ToSocketAddrs.html",
+      "reference": "<std::net::SocketAddr as std::net::ToSocketAddrs>::to_socket_addrs",
+      "signature": "fn to_socket_addrs(&self) -> Result<Self::Iter>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::bind": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::bind::<std::net::SocketAddr>",
+      "signature": "pub fn bind<A: ToSocketAddrs>(addr: A) -> Result<UdpSocket>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::broadcast": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::broadcast",
+      "signature": "pub fn broadcast(&self) -> Result<bool>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::connect": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::connect::<std::net::SocketAddr>",
+      "signature": "pub fn connect<A: ToSocketAddrs>(&self, addr: A) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::join_multicast_v4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::join_multicast_v4",
+      "signature": "pub fn join_multicast_v4( &self, multiaddr: &Ipv4Addr, interface: &Ipv4Addr, ) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::join_multicast_v6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::join_multicast_v6",
+      "signature": "pub fn join_multicast_v6( &self, multiaddr: &Ipv6Addr, interface: u32, ) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::leave_multicast_v4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::leave_multicast_v4",
+      "signature": "pub fn leave_multicast_v4( &self, multiaddr: &Ipv4Addr, interface: &Ipv4Addr, ) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::leave_multicast_v6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::leave_multicast_v6",
+      "signature": "pub fn leave_multicast_v6( &self, multiaddr: &Ipv6Addr, interface: u32, ) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::local_addr": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::local_addr",
+      "signature": "pub fn local_addr(&self) -> Result<SocketAddr>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::multicast_loop_v4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::multicast_loop_v4",
+      "signature": "pub fn multicast_loop_v4(&self) -> Result<bool>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::multicast_loop_v6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::multicast_loop_v6",
+      "signature": "pub fn multicast_loop_v6(&self) -> Result<bool>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::multicast_ttl_v4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::multicast_ttl_v4",
+      "signature": "pub fn multicast_ttl_v4(&self) -> Result<u32>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::peek": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::peek",
+      "signature": "pub fn peek(&self, buf: &mut [u8]) -> Result<usize>",
+      "since": "1.18.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::peek_from": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::peek_from",
+      "signature": "pub fn peek_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)>",
+      "since": "1.18.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::peer_addr": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::peer_addr",
+      "signature": "pub fn peer_addr(&self) -> Result<SocketAddr>",
+      "since": "1.40.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::read_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::read_timeout",
+      "signature": "pub fn read_timeout(&self) -> Result<Option<Duration>>",
+      "since": "1.4.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::recv": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::recv",
+      "signature": "pub fn recv(&self, buf: &mut [u8]) -> Result<usize>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::recv_from": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::recv_from",
+      "signature": "pub fn recv_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::send": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::send",
+      "signature": "pub fn send(&self, buf: &[u8]) -> Result<usize>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::send_to": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::send_to::<std::net::SocketAddr>",
+      "signature": "pub fn send_to<A: ToSocketAddrs>(&self, buf: &[u8], addr: A) -> Result<usize>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::set_broadcast": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::set_broadcast",
+      "signature": "pub fn set_broadcast(&self, broadcast: bool) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::set_multicast_loop_v4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::set_multicast_loop_v4",
+      "signature": "pub fn set_multicast_loop_v4(&self, multicast_loop_v4: bool) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::set_multicast_loop_v6": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::set_multicast_loop_v6",
+      "signature": "pub fn set_multicast_loop_v6(&self, multicast_loop_v6: bool) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::set_multicast_ttl_v4": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::set_multicast_ttl_v4",
+      "signature": "pub fn set_multicast_ttl_v4(&self, multicast_ttl_v4: u32) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::set_nonblocking": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::set_nonblocking",
+      "signature": "pub fn set_nonblocking(&self, nonblocking: bool) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::set_read_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::set_read_timeout",
+      "signature": "pub fn set_read_timeout(&self, dur: Option<Duration>) -> Result<()>",
+      "since": "1.4.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::set_ttl": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::set_ttl",
+      "signature": "pub fn set_ttl(&self, ttl: u32) -> Result<()>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::set_write_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::set_write_timeout",
+      "signature": "pub fn set_write_timeout(&self, dur: Option<Duration>) -> Result<()>",
+      "since": "1.4.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::take_error": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::take_error",
+      "signature": "pub fn take_error(&self) -> Result<Option<Error>>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::try_clone": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::try_clone",
+      "signature": "pub fn try_clone(&self) -> Result<UdpSocket>",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::ttl": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::ttl",
+      "signature": "pub fn ttl(&self) -> Result<u32>",
+      "since": "1.9.0",
+      "stability": "stable"
+    },
+    "std::net::UdpSocket::write_timeout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "kind": "inherent",
+      "page": "net/struct.UdpSocket.html",
+      "reference": "std::net::UdpSocket::write_timeout",
+      "signature": "pub fn write_timeout(&self) -> Result<Option<Duration>>",
+      "since": "1.4.0",
+      "stability": "stable"
+    }
+  },
+  "executed": [],
+  "html_sha256": {
+    "net/enum.IpAddr.html": "12d9c9fa29a4dbe5ab2c748539c25266eefd1b30d96d4d67bb26061e94e884b2",
+    "net/enum.Shutdown.html": "b7980f9e14835618352ee9963a506ab524c63269a89665bc050a8ded017347d8",
+    "net/enum.SocketAddr.html": "3c17a0c2857e5f65960d7b69664291abb619ca684bcf3ae8591632dbcf3786f1",
+    "net/struct.Ipv4Addr.html": "97a88b0c65de5d6191664f53d098bdd9f99d1b2f3a972285061fd537db72d419",
+    "net/struct.Ipv6Addr.html": "5b245f4ebec6e99bad486cc00b4d506760da8fd6d0fda6ae9b27d1968617c000",
+    "net/struct.SocketAddrV4.html": "ab9cc265f1b2187071f4393226572e6fc1316f3850bbe0abd2b394124b8d1b95",
+    "net/struct.SocketAddrV6.html": "dbe61d805f0927cc9c632b33898890d7430ca803e9dee11bdc5fed6049105778",
+    "net/struct.TcpListener.html": "4ad3e3af80a35b77ce3fd16551cf24fcfe9f94cdbef2aae060cee81135685aac",
+    "net/struct.TcpStream.html": "99cc5c7778932edd3ba9cf22a6fd6f895a3c56c7eff394c7b635f95ff4393be3",
+    "net/struct.UdpSocket.html": "6695be8ab4f5d5e426bce369e4d1a8ea5d38e9d5218fa12c1f020ce2c3bd3ec7",
+    "net/trait.ToSocketAddrs.html": "af142973f6c6d76a8d5e055622d020f06c9e137501cfc9b21dba8362dd2bfe7e"
+  },
+  "not_verified": [
+    "other pages",
+    "trait implementations",
+    "all generic instantiations",
+    "nightly references",
+    "runtime behavior",
+    "other targets"
+  ],
+  "pages": {
+    "net/enum.IpAddr.html": {
+      "deprecated": null,
+      "owner": "std::net::IpAddr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/enum.Shutdown.html": {
+      "deprecated": null,
+      "owner": "std::net::Shutdown",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/enum.SocketAddr.html": {
+      "deprecated": null,
+      "owner": "std::net::SocketAddr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/struct.Ipv4Addr.html": {
+      "deprecated": null,
+      "owner": "std::net::Ipv4Addr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/struct.Ipv6Addr.html": {
+      "deprecated": null,
+      "owner": "std::net::Ipv6Addr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/struct.SocketAddrV4.html": {
+      "deprecated": null,
+      "owner": "std::net::SocketAddrV4",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/struct.SocketAddrV6.html": {
+      "deprecated": null,
+      "owner": "std::net::SocketAddrV6",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/struct.TcpListener.html": {
+      "deprecated": null,
+      "owner": "std::net::TcpListener",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/struct.TcpStream.html": {
+      "deprecated": null,
+      "owner": "std::net::TcpStream",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/struct.UdpSocket.html": {
+      "deprecated": null,
+      "owner": "std::net::UdpSocket",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "net/trait.ToSocketAddrs.html": {
+      "deprecated": null,
+      "owner": "std::net::ToSocketAddrs",
+      "since": "1.0.0",
+      "stability": "stable"
+    }
+  },
+  "unchecked": {
+    "std::net::IpAddr::as_octets": "unstable",
+    "std::net::IpAddr::is_benchmarking": "unstable",
+    "std::net::IpAddr::is_documentation": "unstable",
+    "std::net::IpAddr::is_global": "unstable",
+    "std::net::IpAddr::parse_ascii": "unstable",
+    "std::net::IpAddr::unspecified_from": "unstable",
+    "std::net::Ipv4Addr::as_octets": "unstable",
+    "std::net::Ipv4Addr::is_benchmarking": "unstable",
+    "std::net::Ipv4Addr::is_global": "unstable",
+    "std::net::Ipv4Addr::is_reserved": "unstable",
+    "std::net::Ipv4Addr::is_shared": "unstable",
+    "std::net::Ipv4Addr::parse_ascii": "unstable",
+    "std::net::Ipv6Addr::as_octets": "unstable",
+    "std::net::Ipv6Addr::is_benchmarking": "unstable",
+    "std::net::Ipv6Addr::is_documentation": "unstable",
+    "std::net::Ipv6Addr::is_global": "unstable",
+    "std::net::Ipv6Addr::is_ipv4_mapped": "unstable",
+    "std::net::Ipv6Addr::is_unicast": "unstable",
+    "std::net::Ipv6Addr::is_unicast_global": "unstable",
+    "std::net::Ipv6Addr::multicast_scope": "unstable",
+    "std::net::Ipv6Addr::parse_ascii": "unstable",
+    "std::net::SocketAddr::parse_ascii": "unstable",
+    "std::net::SocketAddr::unspecified_from": "unstable",
+    "std::net::SocketAddrV4::parse_ascii": "unstable",
+    "std::net::SocketAddrV6::parse_ascii": "unstable",
+    "std::net::TcpListener::into_incoming": "unstable",
+    "std::net::TcpStream::keepalive": "unstable",
+    "std::net::TcpStream::linger": "unstable",
+    "std::net::TcpStream::set_keepalive": "unstable",
+    "std::net::TcpStream::set_linger": "unstable"
+  },
+  "version": "1.100.1",
+  "windows_std_sha256": "d0c5ef973943cc926f5d57716ffbaec82f94f30557da4607a668ba9b09b922a6"
+}
