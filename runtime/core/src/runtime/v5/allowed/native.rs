@@ -1,8 +1,10 @@
 //! 由嵌入者在编译时链接的同步适配器。接口声明与调用入口成对注册。
 use super::*;
+mod private;
 
 enum Handler {
     Static(Invoke),
+    Private(Arc<private::Private>),
     Bound(crate::binding::Bound),
 }
 type Invoke = fn(usize, &[u8]) -> Result<Vec<u8>, String>;
@@ -33,13 +35,25 @@ impl NativeAdapter {
         let [iface] = unit.ifaces.as_slice() else {
             return Err("原生适配器需要一个接口".into());
         };
+        let private = matches!(invoke, Handler::Private(_));
         if iface.major != 1
-            || !iface.name.ends_with(".NativeApi")
+            || (!private && !iface.name.ends_with(".NativeApi"))
+            || (private && (iface.name.starts_with("std.") || iface.name.ends_with(".NativeApi")))
             || iface.remote
             || iface.members.is_empty()
-            || iface.members.iter().any(|m| !m.fire || m.pay || m.commutes)
+            || iface.members.iter().any(|m| {
+                m.fire == private
+                    || m.pay
+                    || m.commutes
+                    || (private && m.kind != x_xir::MemberKind::Fn)
+            })
         {
-            return Err("需要本地 NativeApi@1 同步效应接口".into());
+            return Err(if private {
+                "需要独立的本地私有值接口"
+            } else {
+                "需要本地 NativeApi@1 同步效应接口"
+            }
+            .into());
         }
         let codec = Codec::local(&Decl {
             iface: iface.clone(),
@@ -66,6 +80,9 @@ impl NativeAdapter {
         if let Some(old) = &*checked {
             if old.as_ptr() == Arc::as_ptr(metadata) {
                 return Ok(());
+            }
+            if matches!(self.invoke, Handler::Private(_)) {
+                return Err("私有会话更换调用镜像后需要重新授权".into());
             }
             if matches!(self.invoke, Handler::Bound(_)) {
                 return Err("动态库更换调用镜像后需要重新授权".into());
@@ -126,6 +143,9 @@ impl Call<'_> {
             return Ok(1);
         };
         let data = codec.encode(input, mem)?;
+        if let Handler::Private(service) = &adapter.invoke {
+            service.attach(&self.vm, site)?;
+        }
         let undo = self.undo;
         let adapter = adapter.clone();
         let stop = turn.stop.clone();
@@ -138,6 +158,7 @@ impl Call<'_> {
             }
             let value = match &adapter.invoke {
                 Handler::Static(invoke) => invoke(member, &data),
+                Handler::Private(service) => service.invoke(member, &data, &turn),
                 Handler::Bound(binding) => binding.invoke(member, &data, &worker),
             };
             Some((value, turn))
@@ -146,6 +167,11 @@ impl Call<'_> {
             result
         } else {
             child.now();
+            if let What::Native(native) = &site.what {
+                if let Handler::Private(service) = &native.invoke {
+                    service.stop()
+                }
+            }
             work.await
         }
         .map_err(|e| format!("原生适配器退出：{e}"))?;
