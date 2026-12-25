@@ -52,3 +52,17 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
     out
 }
+
+/// 在本机听写 Recording::finish 返回的 WAV。同步调用，请放在后台线程。
+pub fn transcribe(wav: &[u8]) -> Result<String, String> {
+    #[cfg(windows)]
+    return dictation::transcribe(wav);
+    #[cfg(not(windows))]
+    {
+        let _ = wav;
+        Err("本机听写目前只支持 Windows".into())
+    }
+}
+
+#[cfg(windows)]
+mod dictation;
