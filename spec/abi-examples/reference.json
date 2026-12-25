@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "name": "abi_inner",
+      "x_name": "AbiInner",
+      "fields": [
+        {"name": "tag", "type": "uint8_t"},
+        {"name": "delta", "type": "long"},
+        {"name": "code", "type": "uint16_t"}
+      ]
+    },
+    {
+      "name": "abi_record",
+      "x_name": "AbiRecord",
+      "fields": [
+        {"name": "id", "type": "int32_t"},
+        {"name": "inner", "type": "abi_inner"},
+        {"name": "scale", "type": "double"},
+        {"name": "flags", "type": "uint8_t"}
+      ]
+    }
+  ]
+}

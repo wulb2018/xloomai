@@ -63,6 +63,17 @@ fn walk(dir: &Path, xs: &mut BTreeSet<PathBuf>, packs: &mut BTreeSet<PathBuf>) {
     }
 }
 
+/// 检查一份生成的独立模块，不解析当前目录的包或读写文件。
+pub fn check_generated(src: String) -> Vec<Diag> {
+    let mut world = World::new();
+    let path = world.abs(Path::new("generated.x"));
+    world.overlay.insert(path.clone(), src);
+    let file = world.load_single(&path);
+    world.load_std();
+    analyze(&mut world, Level::Types);
+    std::mem::take(&mut world.files[file].diags)
+}
+
 /// 分析做到哪一步。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
