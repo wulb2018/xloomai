@@ -16,7 +16,10 @@ const MAX_OUTPUT: usize = 16 << 20;
 const LONGEST: Duration = Duration::from_secs(3600);
 
 /// 用户放行的一个程序。
-pub(crate) struct Program(PathBuf);
+pub(crate) struct Program {
+    path: PathBuf,
+    environment: Option<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
+}
 
 pub(crate) struct Call {
     pub args: Vec<String>,
@@ -72,10 +75,27 @@ impl Program {
         if std::os::unix::fs::PermissionsExt::mode(&info.permissions()) & 0o111 == 0 {
             return Err(format!("{shown} 没有运行的权限"));
         }
-        Ok(Self(path))
+        Ok(Self {
+            path,
+            environment: None,
+        })
     }
+    pub fn with_environment(
+        mut self,
+        values: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    ) -> Result<Self, String> {
+        if values
+            .iter()
+            .any(|(k, v)| secret_name(k) || v.as_encoded_bytes().contains(&0))
+        {
+            return Err("程序环境包含受限名称或无效值".into());
+        }
+        self.environment = Some(values);
+        Ok(self)
+    }
+
     pub fn place(&self) -> String {
-        self.0.to_string_lossy().into()
+        self.path.to_string_lossy().into()
     }
 
     /// 同一次执行保留兼容回答与结构化事实。
@@ -99,7 +119,7 @@ impl Program {
                 }
             },
         };
-        let mut command = Command::new(&self.0);
+        let mut command = Command::new(&self.path);
         command
             .args(&call.args)
             .current_dir(&folder)
@@ -110,7 +130,11 @@ impl Program {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        hide_secrets(&mut command);
+        if let Some(values) = &self.environment {
+            command.env_clear().envs(values.iter().map(|(k, v)| (k, v)));
+        } else {
+            hide_secrets(&mut command);
+        }
         let started = Instant::now();
         let mut child = match stop.start_detailed(&mut command) {
             Ok(Some(child)) => child,
@@ -205,7 +229,7 @@ impl Program {
         let failure = if e.kind() == ErrorKind::PermissionDenied || blocked {
             cause.reason = Reason::PermissionDenied;
             Failure::Denied(format!("系统不让运行 {place}：{e}"))
-        } else if !self.0.is_file() {
+        } else if !self.path.is_file() {
             // 仅保留旧错误文本原有的检查，详细原因来自启动操作本身。
             Failure::Failed(format!("没有这个程序了：{place}"))
         } else {
@@ -216,11 +240,16 @@ impl Program {
 }
 
 /// 别的环境变量照用户的给，代理设置也在里面。
+fn secret_name(name: &std::ffi::OsStr) -> bool {
+    let upper = name.to_string_lossy().to_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"]
+        .iter()
+        .any(|w| upper.contains(w))
+}
+
 fn hide_secrets(command: &mut Command) {
     for (name, _) in std::env::vars_os() {
-        let upper = name.to_string_lossy().to_uppercase();
-        let secret = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"];
-        if secret.iter().any(|w| upper.contains(w)) {
+        if secret_name(&name) {
             command.env_remove(name);
         }
     }

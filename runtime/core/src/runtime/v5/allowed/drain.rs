@@ -167,7 +167,16 @@ impl Allowed {
 }
 
 impl Observation {
-    pub(in crate::runtime) fn counts(self) -> (GrantCounts, GrantCounts, GrantCounts, GrantCounts) {
+    pub(in crate::runtime) fn counts(
+        self,
+    ) -> (
+        GrantCounts,
+        GrantCounts,
+        GrantCounts,
+        GrantCounts,
+        GrantCounts,
+    ) {
+        let mut environments = GrantCounts::default();
         let mut events = GrantCounts::default();
         let mut native = GrantCounts::default();
         let mut folders = GrantCounts::default();
@@ -176,11 +185,12 @@ impl Observation {
             gate.count(match kind {
                 Kind::Folder => &mut folders,
                 Kind::Program => &mut programs,
+                Kind::Environment => &mut environments,
                 Kind::Events => &mut events,
                 Kind::Native => &mut native,
             });
         }
-        (folders, programs, native, events)
+        (folders, programs, native, events, environments)
     }
 }
 
