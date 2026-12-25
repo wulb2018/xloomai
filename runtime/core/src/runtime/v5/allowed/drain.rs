@@ -11,6 +11,7 @@ enum Phase {
 }
 
 struct State {
+    readers: Vec<std::sync::Weak<crate::runtime::resources::Handle<readers::FileSlot>>>,
     phase: Phase,
     workers: Vec<Worker>,
 }
@@ -37,6 +38,26 @@ pub(super) struct Gate {
 }
 
 impl Gate {
+    pub(super) fn watch(
+        &self,
+        file: &Arc<crate::runtime::resources::Handle<readers::FileSlot>>,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.phase != Phase::Open {
+            return false;
+        }
+        state.readers.retain(|r| r.strong_count() != 0);
+        state.readers.push(Arc::downgrade(file));
+        true
+    }
+
+    fn close_readers(&self) {
+        let readers = std::mem::take(&mut self.state.lock().unwrap().readers);
+        for file in readers.into_iter().filter_map(|r| r.upgrade()) {
+            file.close();
+        }
+    }
+
     fn count(&self, counts: &mut GrantCounts) {
         let state = self.state.lock().unwrap();
         match state.phase {
@@ -53,6 +74,7 @@ impl Gate {
             place,
             state: Mutex::new(State {
                 phase: Phase::Open,
+                readers: vec![],
                 workers: vec![],
             }),
             done: Condvar::new(),
@@ -91,6 +113,8 @@ impl Gate {
         if state.phase == Phase::Open {
             state.phase = Phase::Closed;
             self.done.notify_all();
+            drop(state);
+            self.close_readers();
         }
     }
 
@@ -193,6 +217,13 @@ impl Drop for Turn {
     }
 }
 
+impl Turn {
+    pub(super) fn idle(mut self) -> Self {
+        self._permit.take();
+        self
+    }
+}
+
 /// 一次收回选中的授权。没有当前放行时，覆盖该键仍在排空的旧代。
 /// 不持有运行时，也不查找以后同名的放行。
 #[derive(Clone)]
@@ -259,6 +290,7 @@ impl Runtime {
 
     pub(super) fn finish_local(&self, site: &Site, grace: Duration) -> LocalDrain {
         let start = Instant::now();
+        site.gate.close_readers();
         self.wakeups.notify();
         if !grace.is_zero() {
             // 编排的卸载步骤会同步等在途调用。先通知读和程序取消，

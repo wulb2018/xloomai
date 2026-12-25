@@ -33,6 +33,8 @@ pub struct GrantCounts {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResourceSnapshot {
     pub connections: ConnectionCounts,
+    /// 按线单独限额的普通文件读取器。EOF 仍为活动状态。
+    pub readers: ConnectionCounts,
     /// 内置 Http、Live、Socket 的在途登记数，包含派生任务还未结束的调用。
     pub outbound_pending: usize,
     /// 本实例已禁止新的内置出站操作。
@@ -55,6 +57,7 @@ impl Runtime {
         let (outbound_pending, net_revoked, net_revoking) = outbound.observation();
         ResourceSnapshot {
             connections: super::v5::net::connection_counts(&self.inner),
+            readers: super::v5::allowed::reader_counts(&self.inner),
             outbound_pending,
             net_revoked,
             net_revoking,

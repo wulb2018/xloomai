@@ -97,7 +97,7 @@ fn path(input: &Slot, mem: Vec<u8>) -> String {
 }
 
 /// 解析过链接的位置。文件可以还不存在。
-fn real(path: &Path) -> Option<PathBuf> {
+pub(super) fn real(path: &Path) -> Option<PathBuf> {
     path.canonicalize().ok().or_else(|| {
         let dir = match path.parent()? {
             d if d.as_os_str().is_empty() => Path::new("."),

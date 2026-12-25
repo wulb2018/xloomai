@@ -11,6 +11,9 @@ mod drain;
 pub use drain::LocalDrain;
 use drain::{Gate, Turn};
 mod files;
+mod readers;
+pub(in crate::runtime) use readers::counts as reader_counts;
+pub(super) use readers::{Delivery, Readers};
 mod programs;
 mod system;
 mod system_program;
@@ -37,6 +40,7 @@ type Abi = (x_xir::Unit, Codec);
 /// 放行按资源种类管理，参数与返回布局跟随调用方实际声明的依赖。
 #[derive(Clone, Copy, PartialEq)]
 enum Contract {
+    Readers,
     Folder,
     SystemFolder,
     Program,
@@ -55,14 +59,15 @@ impl Kind {
     }
     fn iface(self) -> &'static str {
         match self {
-            Self::Folder => "std.fs.Folder@1 或 std.system.Folder@1",
+            Self::Folder => "std.fs.Folder@1、std.system.Folder@1 或 std.system.Readers@1",
             Self::Program => "std.process.Program@1 或 std.system.Program@1",
         }
     }
 }
 
 impl Contract {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
+        Self::Readers,
         Self::Folder,
         Self::SystemFolder,
         Self::Program,
@@ -71,7 +76,7 @@ impl Contract {
 
     fn kind(self) -> Kind {
         match self {
-            Self::Folder | Self::SystemFolder => Kind::Folder,
+            Self::Folder | Self::SystemFolder | Self::Readers => Kind::Folder,
             Self::Program | Self::SystemProgram => Kind::Program,
         }
     }
@@ -80,6 +85,7 @@ impl Contract {
         match self {
             Self::Folder => "std.fs.Folder",
             Self::SystemFolder => "std.system.Folder",
+            Self::Readers => "std.system.Readers",
             Self::Program => "std.process.Program",
             Self::SystemProgram => "std.system.Program",
         }
@@ -91,11 +97,13 @@ impl Contract {
     fn abi(self) -> &'static Abi {
         static FOLDER: OnceLock<Abi> = OnceLock::new();
         static SYSTEM_FOLDER: OnceLock<Abi> = OnceLock::new();
+        static READERS: OnceLock<Abi> = OnceLock::new();
         static SYSTEM_PROGRAM: OnceLock<Abi> = OnceLock::new();
         static PROGRAM: OnceLock<Abi> = OnceLock::new();
         let (abi, text) = match self {
             Self::Folder => (&FOLDER, include_str!("folder.xir")),
             Self::SystemFolder => (&SYSTEM_FOLDER, include_str!("system-folder.xir")),
+            Self::Readers => (&READERS, include_str!("system-readers.xir")),
             Self::SystemProgram => (&SYSTEM_PROGRAM, include_str!("system-program.xir")),
             Self::Program => (&PROGRAM, include_str!("program.xir")),
         };
@@ -205,6 +213,10 @@ impl Allowed {
             .filter(|g| {
                 g.strand == strand.name
                     && matches!(g.site.what, What::Folder(_))
+                    // 只读对象的依赖不能给程序额外提供工作目录。
+                    && !strand.needs.iter().any(|n| {
+                        n.key == g.key && Contract::of(&n.iface) == Some(Contract::Readers)
+                    })
                     && Call::bound(strand, &g.key).is_none_or(|id| id == g.site.id)
                     && g.site.gate.accepts(undo)
             })
@@ -407,6 +419,7 @@ impl Call<'_> {
         };
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
+            Contract::Readers => self.reader(site, member, input, mem).await?,
             Contract::Folder | Contract::SystemFolder => {
                 self.files(site, contract, member, input, mem).await?
             }

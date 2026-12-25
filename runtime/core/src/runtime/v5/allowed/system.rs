@@ -27,6 +27,7 @@ pub(super) fn kind(out: &mut Output, reason: Reason) {
         | Io(IoKind::PermissionDenied | IoKind::ReadOnlyFilesystem) => 4,
         Busy | Io(IoKind::ResourceBusy | IoKind::ExecutableFileBusy) => 5,
         TooLarge | Io(IoKind::FileTooLarge) => 6,
+        InvalidPosition => 8,
         NotText => 11,
         Io(IoKind::UnexpectedEof) => {
             out.u32(12).record(|o| o.0.push(0)); // 没有可用量证据
