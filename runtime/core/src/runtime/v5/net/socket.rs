@@ -63,6 +63,7 @@ struct State {
     ready: VecDeque<Message>,
     held: usize,
     end: Option<End>,
+    writer_gone: bool,
     /// 要回答的 ping，只留最近一个。
     pong: Option<Vec<u8>>,
     ask: bool,
@@ -100,6 +101,20 @@ impl Shared {
 
 /// 要发的一条，发完了说一声。
 type Outgoing = (Message, oneshot::Sender<()>);
+
+/// reserve 得到的许可在接收端退出后仍可写入。退出必须和实际入队互斥，
+/// 否则接收端已清空队列，迟到的请求会把自己的回执一直留在通道里。
+struct Outbox {
+    shared: Arc<Shared>,
+    queue: mpsc::Receiver<Outgoing>,
+}
+
+impl Drop for Outbox {
+    fn drop(&mut self) {
+        // 先停止接纳，再由 queue 的析构释放所有尚未回答的请求。
+        self.shared.state().writer_gone = true;
+    }
+}
 
 pub(super) struct Socket {
     shared: Arc<Shared>,
@@ -160,9 +175,18 @@ impl Socket {
         if message.len() > LIMIT {
             return Err(Failure::Large);
         }
-        let place = self.outgoing.reserve().await;
+        if self.shared.state().end.is_some() {
+            return Err(Failure::Closed);
+        }
+        let place = self.outgoing.reserve().await.map_err(|_| Failure::Closed)?;
         let (tell, told) = oneshot::channel();
-        place.map_err(|_| Failure::Closed)?.send((message, tell));
+        {
+            let state = self.shared.state();
+            if state.end.is_some() || state.writer_gone {
+                return Err(Failure::Closed);
+            }
+            place.send((message, tell));
+        }
         told.await.map_err(|_| Failure::Closed)
     }
 }
@@ -225,11 +249,15 @@ pub(super) async fn connect(
     let (wire, job) = upgraded.map_err(|_| Failure::Timeout)??;
     let shared = Arc::new(Shared::default());
     let (outgoing, queue) = mpsc::channel(1);
+    let outbox = Outbox {
+        shared: shared.clone(),
+        queue,
+    };
     allow.permit.check()?;
     let run = run(
         wire,
         shared.clone(),
-        queue,
+        outbox,
         filled.secrets,
         job,
         over,
@@ -270,7 +298,7 @@ fn random() -> [u8; 8] {
 async fn run(
     wire: Upgraded,
     shared: Arc<Shared>,
-    queue: mpsc::Receiver<Outgoing>,
+    outbox: Outbox,
     secrets: Vec<x_keys::Secret>,
     _job: Job,
     over: impl FnOnce(),
@@ -285,8 +313,7 @@ async fn run(
         // 剩下的收完丢掉。没收完就断开，对方可能看不到道别。
         let _ = tokio::io::copy(&mut from, &mut tokio::io::sink()).await;
     });
-    let own = shared.clone();
-    let mut writer = permit.spawn(async move { write(to, &own, queue).await });
+    let mut writer = permit.spawn(write(to, outbox));
     let mut first = JoinSet::new();
     first.spawn(async { told.await.unwrap_or(Finish(End::Broken, None)) });
     let own = shared.clone();
@@ -333,11 +360,8 @@ async fn pulse(shared: &Shared) -> Finish {
     }
 }
 
-async fn write(
-    mut to: WriteHalf<TokioIo<Upgraded>>,
-    shared: &Shared,
-    mut queue: mpsc::Receiver<Outgoing>,
-) {
+async fn write(mut to: WriteHalf<TokioIo<Upgraded>>, mut outbox: Outbox) {
+    let shared = &outbox.shared;
     loop {
         let (ask, pong, bye) = {
             let mut st = shared.state();
@@ -367,7 +391,7 @@ async fn write(
                 if control.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(None);
                 }
-                queue.poll_recv(cx).map(Some)
+                outbox.queue.poll_recv(cx).map(Some)
             })
             .await
         };
@@ -380,6 +404,10 @@ async fn write(
                 continue;
             }
         };
+        if shared.state().end.is_some() {
+            // 已排队但还没开始写。丢弃回执，让等待者收到 closed。
+            continue;
+        }
         let data = match message {
             Message::Text(s) => frame(TEXT, s.as_bytes()),
             Message::Bytes(b) => frame(BINARY, &b),
