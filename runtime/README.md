@@ -525,9 +525,9 @@ xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.c
 
 ## T5 放行程序
 
-线写 `need git: process.Program@1`，用户放行一个程序，线就能运行它。规定见 [`spec/fs.md`](../spec/fs.md) 第 5 节。
+线写 `need git: process.Program@1` 或 `need git: system.Program@1`，用户放行一个程序，线就能运行它。规定见 [`spec/fs.md`](../spec/fs.md) 第 5 节。
 
-运行时在同一次调用中分别记录启动、停止原因、实际终态和两路输出。见[受管程序的内部结果](core/src/program.md)。当前 X 接口仍返回原来的 Output 或 ProcessErr。
+两种接口共用同一类程序授权，均可在获准的 `fs.Folder@1` 和 `system.Folder@1` 中运行。宿主按每次调用开始时的完整接口名和布局交付结果。`process.Program@1` 仍返回 Output 或 ProcessErr，`system.Program@1` 返回 ProcessOutput 或 ProcessFailure，分别报告真实退出状态、两路截断和失败时的启动情况。见[受管程序的内部结果](core/src/program.md)。
 
 ```powershell
 xhost --allow-program tool.Tool.git="C:\Program Files\Git\cmd\git.exe" tool.Tool.xs --control

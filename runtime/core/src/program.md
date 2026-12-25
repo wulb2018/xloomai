@@ -1,14 +1,32 @@
 # 受管程序的内部结果
 
-[Program::run](program.rs) 在一次执行中返回 [Report](program/detail.rs)。[受管调用](runtime/v5/allowed/programs.rs) 的 run_detailed 还覆盖入队、选工作目录、创建工作线程、回收与取消交付。仅供运行时内部使用。没有增加可直接启动程序的公共入口、控制命令或 X 类型。
+[Program::run](program.rs) 在一次执行中返回 [Report](program/detail.rs)。[受管调用](runtime/v5/allowed/programs.rs) 的 run_detailed 还覆盖入队、选工作目录、创建工作线程、回收与取消交付。Report 仅供运行时内部使用。两种 X 合同共用原授权，不增加可直接启动程序的公共入口或控制命令。
 
 ## 两份结果各自的用途
 
 - **兼容结果**由原 `std.process.Program@1` 消费。Output 含 code、两路内容与合并的 is_cut，Failure 可含程序路径、目录和系统消息。不要把它作为新的诊断信息。取消仍走原取消通道。
-- **Detail** 只保存下列结构化事实。调用结束后由原适配器丢弃，无日志、历史或跨运行时缓存。未来 X 接口可以在同一处消费该记录。保留旧接口时不要额外启动程序或事后补查路径。启动失败后原有的 is_file 检查只决定旧文案。
+- **Detail** 只保存下列结构化事实。[std.system.Program@1](runtime/v5/allowed/system_program.rs) 成功时用实际终态、两路截断标志和原输出字节，失败时只用 Detail。无日志、历史或跨运行时缓存。不额外启动程序或事后补查路径。启动失败后原有的 is_file 检查只决定旧文案。
 - **范围**从受管调用开始。放行程序时的 Program::open、place、镜像与地址故障、调用任务被直接丢弃后无法交付的结果都不在其中。任务丢弃仍触发原取消守卫。
 
-## 可交给 X 的事实
+## 结构化接口
+
+加载时按完整合同核验主版本、成员和嵌套布局。调用开始时选定合同，等待期间不随授权或换线改变。取消走原通道，不补发结果。正常返回的进程即使退出值非零或被信号终止也交付成功分支。未观察到终态给 unknown。out_cut 和 err_cut 只反映已知的限额截断，不能据此推断已读到 EOF。
+
+失败时交付 ProcessFailure。cause 固定使用 process.run 与 not_applicable。参数含零为 other("invalid_argument")，编解码超限为 too_large，目录未获准为 policy / permission_denied，时限为 timed_out。I/O 复用文件接口的错误分类和码域，未细分的为 other("io")。确认没有启动才给 outcome_known 为真。明确的参数、权限、时限与取消错误给 retry.no，其他给 unknown。不会自动重放。
+
+| 内部证据 | X 可见值 |
+| --- | --- |
+| Arguments、Queue、Limit、创建工作线程失败 | phase.request |
+| Directory、Temporary | phase.directory |
+| Start、Adopt | phase.launch |
+| Wait | phase.running |
+| Finished 后结果编码超限 | phase.response，保留实际终态 |
+| 工作线程失联 | phase.unknown、state.unknown、来源 unknown、原始码 not_recorded |
+| started 明确为假或真 | state.not_started 或 state.started(status)。已启动但终态不可得时用 started(unknown) |
+
+停止请求、回收等待的次要错误、读取量与管道错误留在内部。失败时不交付输出字节。
+
+## 内部事实
 
 | 字段 | 含义 |
 | --- | --- |
@@ -21,7 +39,7 @@
 | stdout、stderr | 每路单独记录保留字节数 kept、已观察到丢弃的 cut、读到 EOF 时的实际读取量 read、读失败原因 failure。未取到快照时该路为 None |
 
 - 原始码保留 Win32、errno 或 Windows 恢复进程时的 NTSTATUS。域和 32 位值可无损转成 X 的字符串域与 I64。系统来源有实际码。库内检查、无原始码的标准库错误和策略拒绝为 Absent，失联的工作线程为 Unknown / Unrecorded。原因按枚举或 I/O ErrorKind 记录，不能由消息猜测。
-- 旧接口将 Windows 退出码的位模式解释为 I32，将 Unix 信号映射为 128 加信号号。新接口宜分别给出退出码和信号。停止请求不能证明进程确实因此退出，观察到直接子进程终态也不能证明所有后代的状态。Linux 自行另开会话的进程仍不受原进程组管理。
+- 旧接口将 Windows 退出码的位模式解释为 I32，将 Unix 信号映射为 128 加信号号。新接口分别给出无符号扩展到 I64 的退出码和 I32 信号。停止请求不能证明进程确实因此退出，观察到直接子进程终态也不能证明所有后代的状态。Linux 自行另开会话的进程仍不受原进程组管理。
 - 兼容接口仍各保留最多 16 MiB，任一路截断即 is_cut。沿用原管道读取与等待预算。超时、等待失败时只尝试立即取得快照，未见 EOF 或计数溢出时 read 留空。cut 为假只能说明快照时尚未见到截断。标准输入实际写入量与子进程实际读写量都未知，不建议用 kept 填充进度或自动重放已启动的程序。
 
 ## 阶段与来源

@@ -13,6 +13,7 @@ use drain::{Gate, Turn};
 mod files;
 mod programs;
 mod system;
+mod system_program;
 
 /// 一次放行同时做几件事，别的排队。
 const AT_ONCE: u32 = 8;
@@ -39,6 +40,7 @@ enum Contract {
     Folder,
     SystemFolder,
     Program,
+    SystemProgram,
 }
 
 impl Kind {
@@ -54,18 +56,23 @@ impl Kind {
     fn iface(self) -> &'static str {
         match self {
             Self::Folder => "std.fs.Folder@1 或 std.system.Folder@1",
-            Self::Program => "std.process.Program@1",
+            Self::Program => "std.process.Program@1 或 std.system.Program@1",
         }
     }
 }
 
 impl Contract {
-    const ALL: [Self; 3] = [Self::Folder, Self::SystemFolder, Self::Program];
+    const ALL: [Self; 4] = [
+        Self::Folder,
+        Self::SystemFolder,
+        Self::Program,
+        Self::SystemProgram,
+    ];
 
     fn kind(self) -> Kind {
         match self {
             Self::Folder | Self::SystemFolder => Kind::Folder,
-            Self::Program => Kind::Program,
+            Self::Program | Self::SystemProgram => Kind::Program,
         }
     }
 
@@ -74,6 +81,7 @@ impl Contract {
             Self::Folder => "std.fs.Folder",
             Self::SystemFolder => "std.system.Folder",
             Self::Program => "std.process.Program",
+            Self::SystemProgram => "std.system.Program",
         }
     }
     fn of(iface: &IfaceInfo) -> Option<Self> {
@@ -83,10 +91,12 @@ impl Contract {
     fn abi(self) -> &'static Abi {
         static FOLDER: OnceLock<Abi> = OnceLock::new();
         static SYSTEM_FOLDER: OnceLock<Abi> = OnceLock::new();
+        static SYSTEM_PROGRAM: OnceLock<Abi> = OnceLock::new();
         static PROGRAM: OnceLock<Abi> = OnceLock::new();
         let (abi, text) = match self {
             Self::Folder => (&FOLDER, include_str!("folder.xir")),
             Self::SystemFolder => (&SYSTEM_FOLDER, include_str!("system-folder.xir")),
+            Self::SystemProgram => (&SYSTEM_PROGRAM, include_str!("system-program.xir")),
             Self::Program => (&PROGRAM, include_str!("program.xir")),
         };
         abi.get_or_init(|| {
@@ -400,7 +410,9 @@ impl Call<'_> {
             Contract::Folder | Contract::SystemFolder => {
                 self.files(site, contract, member, input, mem).await?
             }
-            Contract::Program => self.run_program(site, member, input, mem).await?,
+            Contract::Program | Contract::SystemProgram => {
+                self.run_program(site, contract, member, input, mem).await?
+            }
         };
         match reply {
             Reply::Done(data) => {
