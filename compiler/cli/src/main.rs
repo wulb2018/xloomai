@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! x new <目录>                       建一个新项目（spec/run.md）
-//! x abi <声明.json> --target <目标> [--emit json|x|c-check] 计算目标 C 布局并校验函数签名
+//! x abi <声明.json> --target <目标> [--emit json|x|c-check|c-header] 计算目标 C 布局并校验函数签名
 //! x run <文件或目录> [工具 [名字=值]...]
 //!                                    编译并运行（spec/run.md）
 //! x check <文件或目录>... [--json]   检查源码（语法与名字解析），报告诊断；有错误时退出码为 1
@@ -42,8 +42,8 @@ fn local_grant(target: &str) -> Option<&'static str> {
 
 const USAGE: &str = "用法：
   x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试
-  x abi <声明.json> --target <目标> [--emit json|x|c-check]
-                                     输出 C 布局与函数签名、X 声明或 C11 校验代码（spec/c-abi.md）
+  x abi <声明.json> --target <目标> [--emit json|x|c-check|c-header]
+                                     输出 C 布局与函数签名、X 声明、C11 校验代码或独立头文件（spec/c-abi.md）
   x abi <声明.json> --target <目标> --bind <请求.json> <库.json>
                                      离线核对系统包与原生库，不装载或放行
   x run <文件或目录> [工具 [名字=值]...] [--yes] [--json] [宿主的选项]

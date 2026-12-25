@@ -10,7 +10,7 @@
 | `x fmt 目录` | 排整齐。加 `--check` 只列出不整齐的文件 |
 | `x test 目录` | 运行测试。`-k 文字` 只运行名字里有这段文字的，`--update` 更新工具说明的快照 |
 | `x build 目录 --out build` | 编译，每根线一个 `.xs` |
-| `x abi 声明.json --target x86_64-pc-windows-msvc` | 计算 C 布局。格式 2 另校验有序函数原型。加 `--emit x` 生成 X 记录和 NativeApi 接口声明，`--emit c-check` 生成 C11 断言。Linux 目标为 `x86_64-unknown-linux-gnu`。见[双端示例](../../spec/c-abi.md) |
+| `x abi 声明.json --target x86_64-pc-windows-msvc` | 计算 C 布局。格式 2 另校验有序函数原型。加 `--emit x` 生成 X 记录和 NativeApi 接口声明，`--emit c-check` 生成 C11 断言，`--emit c-header` 生成独立 C11 头。Linux 目标为 `x86_64-unknown-linux-gnu`。见[双端示例](../../spec/c-abi.md) |
 | `x tools 目录` | 打印给大模型看的工具说明 |
 | `xhost 选项 线.xs ... 操作` | 运行编译好的线。放行的选项写在线的前面，操作写在后面 |
 | `xhost key set 名字 --to 地址` | 存一个 key，只会发给这个地址。`key list` 列出，`key remove` 删除 |

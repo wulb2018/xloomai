@@ -1,0 +1,13 @@
+/// 仅把数据值交给适配器，回调上下文不进入 X。
+strand Counter @1 {
+    need api: NativeApi@1
+
+    /// 统计相等的字节数，包括零字节。
+    /// input: 待检查的二进制数据
+    /// needle: 要统计的字节
+    tool count(input: Bytes, needle: U8) -> Result[U32, I32] uses fire {
+        const answer = fire api.abi_count(input: input, needle: needle)
+            compensate none
+        return answer
+    }
+}
