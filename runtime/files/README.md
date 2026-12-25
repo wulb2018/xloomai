@@ -27,7 +27,8 @@ let answer = report.result;
 
 - `unit` 对读写为 Bytes，对 list、about 为 Entries，对目录、改名和移除为 Operations。后者表示一次完整请求，不能据此推断创建了几层目录。列表计交付项。读文本按解码及去 BOM 前读入的字节计。未指定请求数量时 requested 为 None。
 - 读失败仍记录本次已读入的字节。成功短读与正长度请求在 EOF 返回空都可观察到 EOF，读满或零长度请求不证明已到 EOF。`eof_observed` 为假仅表示未观测到。读取失败不靠返回空内容推断。
-- 前置校验拒绝时 completed 为 Some(0)。可能已有副作用的阶段失败时，完成量缺乏证据就用 None，outcome_known 为假。包括逐级创建、临时文件替换、write_all 部分写入、改名和回收站。不会补猜已写数量。策略或输入错误建议 No，其余默认 Unknown。没有证据时不建议 WhenReady。
+- 前置校验拒绝时 completed 为 Some(0)。可能已有副作用的阶段失败时，完成量缺乏证据就用 None，outcome_known 为假。包括逐级创建、临时文件替换、改名和回收站。策略或输入错误建议 No，其余默认 Unknown。没有证据时不建议 WhenReady。
+- 追加遇错时，已成功写入的前缀计入 completed，按本次写调用的返回值累加。无法确认前缀时保留 None。即使已确认部分字节，整个操作仍可能有其他影响，outcome_known 为假，已写入部分时 retry 为 No。不能通过前后文件长度推算，也不能自动重放原请求。
 
 ## X 调用
 
