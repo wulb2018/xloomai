@@ -199,6 +199,7 @@ impl Vm {
             if f.faulted.is_none() {
                 f.faulted = Some(detail.clone());
                 f.broke = at.clone().map(|at| (detail.clone(), at));
+                f.callbacks.close();
                 f.calls.close();
                 let name = f.name.clone();
                 st.events.push(Event::Fault {

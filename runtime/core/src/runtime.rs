@@ -9,6 +9,7 @@
 //! - 激活是同步调用线的 `activate`；它经 HostApi 做的每件事都登记进累加器。
 //!   失败时按论文 4.4 节"Failure"扩展回滚已做的部分，线进入 Failed。
 
+pub mod callbacks;
 mod images;
 pub(crate) mod manage;
 pub(crate) mod membrane;
@@ -220,6 +221,7 @@ struct Give {
 }
 
 struct Strand {
+    callbacks: callbacks::Registrations,
     exports: v5::remote::Exports,
     keeps: v5::keep::Handoff,
     /// 数据可以存盘。新版本要等换线提交以后。
@@ -395,6 +397,7 @@ impl Strand {
 impl Inner {
     fn retire(&mut self, id: StrandId) {
         if let Some(f) = self.strands.get_mut(&id) {
+            f.callbacks.close();
             f.retired = true;
             let (name, needs) = (f.name.clone(), f.needs.clone());
             self.forget_early(&name, &needs);
@@ -974,6 +977,7 @@ impl Runtime {
         inner.strands.insert(
             id,
             Strand {
+                callbacks: Default::default(),
                 exports,
                 keeps,
                 lasting: true,
@@ -1032,6 +1036,7 @@ impl Runtime {
                 inner.close_old(txn);
             }
             for strand in inner.strands.values_mut() {
+                strand.callbacks.close();
                 strand.retired = true;
             }
         }
@@ -1146,6 +1151,7 @@ impl Runtime {
             // 2. 旧镜像按实例号保留至整批提交，回滚不依赖源文件仍在原路径。
             for id in staged.iter().filter_map(|s| s.old) {
                 let f = inner.strands.get_mut(&id).unwrap();
+                f.callbacks.close();
                 f.retired = true;
                 let lineage = f.lineage();
                 if let Some(lib) = f.lib.take() {
@@ -1415,6 +1421,7 @@ impl Runtime {
                 inner.txns[i].rolling_back = true;
                 for m in &members {
                     if let Some(f) = inner.strands.get_mut(m) {
+                        f.callbacks.close();
                         f.retired = true;
                     }
                 }
@@ -1468,6 +1475,7 @@ impl Runtime {
                     let mut inner = self.st();
                     let name = inner.name(id);
                     let f = inner.strands.get_mut(&id).unwrap();
+                    f.callbacks.close();
                     f.calls.close();
                     if let Some(proxy) = f.plan.native.as_ref().and_then(|m| m.proxy.as_ref()) {
                         proxy.close();

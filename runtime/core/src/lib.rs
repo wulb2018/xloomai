@@ -49,6 +49,7 @@ pub use desk::{CommitError, Desk, Permit, Preview};
 pub use loader::LoaderKind;
 pub use plan::{Context, Plan, Provider};
 pub use project::Project;
+pub use runtime::callbacks;
 pub use runtime::manage::{Approval, Insertion, Removal, Replacement, Upgrade};
 pub use runtime::v5::{
     Allow, Environment, EventWake, ImageInfo, Listening, LocalDrain, NativeAdapter, Place, Startup,

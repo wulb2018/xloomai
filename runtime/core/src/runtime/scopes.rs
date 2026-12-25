@@ -249,6 +249,7 @@ impl Runtime {
         let mut inner = self.st();
         let f = inner.strands.get_mut(&id).unwrap();
         if f.faulted.is_none() {
+            f.callbacks.close();
             f.calls.close();
             f.faulted = Some(detail.clone());
             let name = f.name.clone();
