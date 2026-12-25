@@ -378,7 +378,33 @@ test "OpenAI 兼容的格式" {
 - `req.timeout` 是多久没有新内容就算超时，不是总时间，所以不用设得很长。
 - 一块可能断在一个汉字中间，**不要自己 `text.decode` 每一块**，交给 `EventReader`。`reader.feed(part)` 返回 `List[net.Event]`，`Event` 有 `name`、`data`、`id`。
 - 打开连接的那次调用结束时，连接自动关掉。提前不要了写 `live.close(s.id)`。
+- 只在当前调用里使用连接时，可写 `resource s = live.open(req)?` 或 `resource s = fire live.open_send(req)?` 后接补偿。GET 也可以写 `resource s = live.open(req) else |e| { ... }`。`s.id` 只能直接传给同一依赖的 `next` 或 `close`。先取出状态、头或正文再传给别处。需要把错误换成另一种错误时，下面的 `const sent` 和 `else` 仍可用。
 - 状态码不是 2xx 时也要用 `next` 把正文读完，错误的说明在里面。
+
+WebSocket 也可以在一次调用内打开、读一条、关闭。`close` 是单独一条语句。当前调用出错返回时，内置宿主会回收连接。不能把 `resource` 存入字段、交给另一个依赖、从 `together` 分支使用或在关闭后再读。
+
+```pack one_message/x.pack
+pack one_message @0.1.0
+allow net "feed.example.com:443"
+```
+
+```x one_message/feed.x
+use std.net
+
+/// 读取一条通知。
+strand Inbox @1 {
+    need feed: net.Socket@1
+
+    /// 读取第一条消息。对端正常关闭时返回 none。
+    tool first() -> Result[Option[net.Message], net.NetErr] uses fire {
+        resource id = fire feed.connect(net.Request.get("wss://feed.example.com/events"))?
+            compensate none
+        const message = feed.next(id)?
+        feed.close(id)
+        return ok(message)
+    }
+}
+```
 
 下面的包可以照抄。两根模型线都 `give` 同一个接口，运行时只织入一根。
 

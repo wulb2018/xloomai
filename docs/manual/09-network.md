@@ -183,7 +183,7 @@ strand Talk @1 {
     /// 开始收，收完才返回。
     tool start() -> Result[Bool, net.NetErr] {
         set said = copy("")
-        const s = live.open(net.Request.get("https://example.com/story"))?
+        resource s = live.open(net.Request.get("https://example.com/story"))?
         var reader = net.EventReader.new()
         while true {
             const part = live.next(s.id)? else {
@@ -193,7 +193,9 @@ strand Talk @1 {
                 set said = copy("\{said}\{e.data}")
             }
         }
-        return ok(s.is_ok())
+        const success = s.is_ok()
+        live.close(s.id)
+        return ok(success)
     }
 
     /// 现在收到哪里了。
@@ -219,7 +221,8 @@ test "一段一段地出来" {
 - 等的时候这根线是空闲的，`partial` 照样能调用。界面每 200 毫秒取一次，字就动起来了。
 - 大模型的服务大多用一种叫 SSE 的格式：一行 `data:` 加内容，空一行算一个事件。`net.EventReader` 负责拆，一个汉字被切在两块里也不会乱。
 - 发 POST 用 `fire live.open_send(req)`，和 `http.send` 一样要写 `compensate`。
-- 开始收的那次调用一结束，连接就关了，不用自己关。
+- `resource s` 让编译器跟踪这条连接。`s.id` 只能直接传给原来的 `live.next` 和 `live.close`。要在关闭后查看状态，像上面一样先取出 `success`。
+- 内置宿主在打开连接的那次调用结束时回收连接。离开 `if` 或循环的花括号不会提前关掉它。需要及时释放就写 `live.close(s.id)`，关闭后不要再用 `s`。
 
 接真的大模型的完整写法，两种服务都有，见 [skill 的网络一章](../../skills/x-lang/references/network.md)第 4 节。
 

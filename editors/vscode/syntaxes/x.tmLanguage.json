@@ -467,7 +467,7 @@
                 },
                 {
                     "name": "storage.type.x",
-                    "match": "\\b(?:const|var|set|strand|interface|record|choice|distinct|membrane|fn|act|tool)\\b"
+                    "match": "\\b(?:const|var|set|strand|interface|record|choice|distinct|membrane|fn|act|tool)\\b|^\\s*\\bresource\\b(?=\\s+\\w+\\s*=)"
                 }
             ]
         },

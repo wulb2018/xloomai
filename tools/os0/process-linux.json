@@ -1,0 +1,142 @@
+{
+  "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "rustc": "1.100.1",
+  "samples": {
+    "args": {
+      "code": 0,
+      "poll_wait_repeat_equal": true,
+      "received": [
+        "",
+        "two words",
+        "a\"b",
+        "end\\",
+        "two words\\",
+        "\u4e2d\u6587",
+        "a\\\"b"
+      ],
+      "sent": [
+        "",
+        "two words",
+        "a\"b",
+        "end\\",
+        "two words\\",
+        "\u4e2d\u6587",
+        "a\\\"b"
+      ],
+      "success": true
+    },
+    "binary": {
+      "code": 0,
+      "eof": true,
+      "pending_before_close": true,
+      "poll_wait_repeat_equal": true,
+      "received": [
+        65,
+        0,
+        255,
+        128,
+        66
+      ],
+      "sent": [
+        65,
+        0,
+        255,
+        128,
+        66
+      ],
+      "success": true
+    },
+    "clear": {
+      "child_cwd": true,
+      "code": 0,
+      "poll_wait_repeat_equal": true,
+      "success": true,
+      "values": [
+        "<missing>",
+        "<missing>",
+        "<missing>",
+        "<missing>",
+        "<missing>"
+      ]
+    },
+    "dual": {
+      "code": 0,
+      "content_equal": true,
+      "lengths": [
+        16384,
+        16384
+      ],
+      "poll_wait_repeat_equal": true,
+      "success": true
+    },
+    "early": {
+      "code": 0,
+      "poll_wait_repeat_equal": true,
+      "success": true,
+      "writer_result": "BrokenPipe"
+    },
+    "empty": {
+      "code": 0,
+      "eof": true,
+      "pending_before_close": true,
+      "poll_wait_repeat_equal": true,
+      "received": [],
+      "success": true
+    },
+    "env": {
+      "after": [
+        "keep",
+        "parent",
+        "parent",
+        "parent",
+        "<missing>"
+      ],
+      "before": [
+        "keep",
+        "parent",
+        "parent",
+        "parent",
+        "<missing>"
+      ],
+      "keys": [
+        "X147_KEEP",
+        "X147_EMPTY",
+        "X147_OVERRIDE",
+        "X147_REMOVE",
+        "X147_ABSENT"
+      ],
+      "parent_cwd_unchanged": true
+    },
+    "hold": {
+      "code": null,
+      "pending_before_close": true,
+      "poll_wait_repeat_equal": true,
+      "signal": 9,
+      "stop_requested": true,
+      "success": false,
+      "timeout_ms": 100
+    },
+    "missing": {
+      "error": "NotFound"
+    },
+    "nonzero": {
+      "code": 23,
+      "poll_wait_repeat_equal": true,
+      "success": false
+    },
+    "override": {
+      "child_cwd": true,
+      "code": 0,
+      "poll_wait_repeat_equal": true,
+      "success": true,
+      "values": [
+        "keep",
+        "",
+        "child",
+        "<missing>",
+        "<missing>"
+      ]
+    }
+  },
+  "target": "x86_64-unknown-linux-gnu"
+}

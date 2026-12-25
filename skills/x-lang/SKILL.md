@@ -480,7 +480,7 @@ strand Notify @1 {
 | 要做什么 | 读 |
 |---|---|
 | 查内置方法和标准库的函数 | `references/stdlib.md` |
-| 联网、调用大模型、边收边显示、WebSocket、收发 JSON、对外提供网页 | `references/network.md` |
+| 联网、调用大模型、边收边显示、WebSocket、`resource` 局部连接、收发 JSON、对外提供网页 | `references/network.md` |
 | 读写用户的文件、运行用户装好的程序 | `references/files.md` |
 | 用假的提供方写测试、测 JSON 参数、测时间 | `references/testing.md` |
 | `during`、`trial`、`hold`、`together`、草稿与许可、状态迁移、共享内存 | `references/strands.md` |

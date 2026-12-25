@@ -215,6 +215,9 @@ fn first_line(a: Bytes, b: Bytes) -> Result[Option[String], io.BufferErr] {
 | X0460 | 等待以后用了旧的值（警告） | 等待以后重新读 |
 | X0480 | 没有网络权限 | 在 `x.pack` 里写 `allow net` |
 | X0710 | 存进状态没写 `copy` | 写 `copy(...)` |
+| X0713 | `resource` 的来源或解包方式不对 | 从 `live.open(req)?`、`fire live.open_send(req)?` 或 `fire feed.connect(req)?` 直接取得 |
+| X0714 | 连接交给了别的依赖或被当作普通值 | 把编号直接交给原依赖，只保存取出的普通数据 |
+| X0715 | 连接可能已关闭 | 把读取放在关闭前，检查分支和下一轮循环 |
 | X0901 | 缺说明 | 在上一行写 `/// ...` |
 
 全部编号见 [诊断说明](../../spec/diagnostics.md)。
