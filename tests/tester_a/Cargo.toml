@@ -25,6 +25,7 @@ x_code = { path = "../../runtime/code" }
 x_mcp = { path = "../../runtime/mcp" }
 x_pdf = { path = "../../runtime/pdf" }
 x_shell = { path = "../../runtime/shell" }
+x_files = { path = "../../runtime/files" }
 x_agent = { path = "../../runtime/agent" }
 x_membrane = { path = "../../membrane" }
 x_codegen = { path = "../../compiler/codegen" }
