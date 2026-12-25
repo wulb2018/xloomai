@@ -1,0 +1,23 @@
+# Rustdoc page paths relative to std/. The module list drives free-function discovery.
+modules = ["env", "fs", "io", "process"]
+types = [
+  "path/struct.Path", "path/struct.PathBuf", "path/enum.Component", "path/struct.Components",
+  "ffi/struct.OsStr", "ffi/struct.OsString", "fs/struct.Metadata", "fs/struct.Permissions",
+  "fs/struct.DirEntry", "fs/struct.ReadDir", "fs/struct.FileType",
+]
+previous = ["os/windows/fs/trait.FileExt", "os/unix/fs/trait.FileExt"]
+
+# Map extension traits to the concrete receiver used for a qualified reference.
+[extensions]
+"os/windows/ffi" = ["OsStrExt", "OsStringExt"]
+"os/unix/ffi" = ["OsStrExt", "OsStringExt"]
+"os/windows/fs" = ["MetadataExt", "FileTypeExt", "PermissionsExt", "FileTimesExt", "OpenOptionsExt", "OpenOptionsExt2"]
+"os/unix/fs" = ["MetadataExt", "FileTypeExt", "PermissionsExt", "DirEntryExt", "DirEntryExt2", "DirBuilderExt", "OpenOptionsExt"]
+
+# One specimen per type parameter. Lifetime parameters are inferred.
+[arguments]
+"std::ffi::OsStr::slice_encoded_bytes" = "std::ops::Range<usize>"
+"std::env::join_paths" = "[&str; 1], &str"
+"std::io::copy" = "std::io::Empty, std::io::Sink"
+"std::io::read_to_string" = "std::io::Empty"
+"std::fs::write" = "&str, &[u8]"
