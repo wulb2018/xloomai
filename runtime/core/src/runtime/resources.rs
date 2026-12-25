@@ -1,0 +1,265 @@
+//! 宿主内部的分代资源表。提供方负责授权、停止协议和实际排空。
+use super::{Inner, StrandId};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+/// 一个共享配额的资源族。类型在对象的整个生命期保持不变。
+pub(super) trait Managed: Send + Sync + 'static {
+    type Kind: Eq;
+    fn kind(&self) -> Self::Kind;
+    fn stop(&self);
+}
+
+/// 低 32 位是槽，高 31 位是代。不同表的新槽也不重号，复用只在原表内进行。
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+struct Key(i64);
+
+static LAST_SLOT: AtomicU32 = AtomicU32::new(0);
+
+struct Entry<T: Managed> {
+    // 弱引用保留分配身份，不延长运行时的生命期。换线后不能沿用旧 StrandId。
+    instance: Weak<Mutex<Inner>>,
+    strand: StrandId,
+    charged: bool,
+    revoked: bool,
+    object: Weak<Handle<T>>,
+}
+
+struct State<T: Managed> {
+    entries: BTreeMap<Key, Entry<T>>,
+    free: Vec<Key>,
+}
+
+pub(super) struct Table<T: Managed> {
+    limit: usize,
+    state: Mutex<State<T>>,
+}
+
+impl<T: Managed> Table<T> {
+    pub(super) const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            state: Mutex::new(State {
+                entries: BTreeMap::new(),
+                free: Vec::new(),
+            }),
+        }
+    }
+
+    /// 打开前占位。此时只有完成通知可以归还配额，外部还查不到对象。
+    pub(super) fn reserve(
+        &'static self,
+        instance: &Arc<Mutex<Inner>>,
+        strand: StrandId,
+    ) -> Option<Reservation<T>> {
+        let instance = Arc::downgrade(instance);
+        let mut state = self.state.lock().unwrap();
+        let used = state
+            .entries
+            .values()
+            .filter(|e| e.charged && e.strand == strand && e.instance.ptr_eq(&instance))
+            .count();
+        if used >= self.limit {
+            return None;
+        }
+        let key = match state.free.pop() {
+            Some(next) => next,
+            None => {
+                let last = LAST_SLOT
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                    .ok()?;
+                Key(i64::from(last) + 1)
+            }
+        };
+        state.entries.insert(
+            key,
+            Entry {
+                instance,
+                strand,
+                charged: true,
+                revoked: false,
+                object: Weak::new(),
+            },
+        );
+        Some(Reservation { table: self, key })
+    }
+
+    pub(super) fn find(
+        &self,
+        instance: &Arc<Mutex<Inner>>,
+        strand: StrandId,
+        kind: T::Kind,
+        raw: i64,
+    ) -> Option<Arc<Handle<T>>> {
+        let object = {
+            let state = self.state.lock().unwrap();
+            let entry = state.entries.get(&Key(raw))?;
+            if entry.revoked
+                || entry.strand != strand
+                || entry.instance.as_ptr() != Arc::as_ptr(instance)
+            {
+                return None;
+            }
+            entry.object.upgrade()?
+        };
+        // 提供方方法以及未命中时最后一个 Arc 的析构都可能重入。
+        (object.value.kind() == kind && !object.closed()).then_some(object)
+    }
+
+    /// 提供方先禁止新操作，再标记存量和预留项。关闭回调不在表锁内执行。
+    pub(super) fn revoke(&self, instance: &Arc<Mutex<Inner>>) {
+        let mut closing = Vec::new();
+        {
+            let mut state = self.state.lock().unwrap();
+            for entry in state.entries.values_mut() {
+                if entry.instance.as_ptr() == Arc::as_ptr(instance) {
+                    entry.revoked = true;
+                    entry.charged = false;
+                    closing.push(entry.object.clone());
+                }
+            }
+        }
+        for weak in closing {
+            if let Some(object) = weak.upgrade() {
+                object.close();
+            }
+        }
+    }
+
+    fn finish(&self, key: Key) {
+        if let Some(entry) = self.state.lock().unwrap().entries.get_mut(&key) {
+            entry.charged = false;
+        }
+    }
+}
+
+/// 不可复制。发布后移入 Handle，未发布时由错误或取消路径自动归还。
+pub(super) struct Reservation<T: Managed> {
+    table: &'static Table<T>,
+    key: Key,
+}
+
+impl<T: Managed> Reservation<T> {
+    /// 只捕获表和完整代号，不让迟到通知持有原对象。
+    pub(super) fn on_finish(&self) -> impl FnOnce() + Send + 'static {
+        let (table, key) = (self.table, self.key);
+        move || table.finish(key)
+    }
+
+    pub(super) fn publish(
+        self,
+        scope: &Arc<Scope<T>>,
+        value: T,
+        authorized: impl Fn() -> bool,
+    ) -> Option<Arc<Handle<T>>> {
+        if !authorized() {
+            value.stop();
+            return None;
+        }
+        let (table, key) = (self.table, self.key);
+        let object = Arc::new(Handle {
+            value,
+            closed: AtomicBool::new(false),
+            scope: Arc::downgrade(scope),
+            reservation: self,
+        });
+        let mut evicted = None;
+        let published = {
+            // 同时需要两把锁时，先作用域后表。两处都不在锁内释放对象。
+            let mut owned = scope.0.lock().unwrap();
+            let mut state = table.state.lock().unwrap();
+            if !state.entries[&key].revoked {
+                // 长期作用域保留最近的终态，便于收完后再次读取 EOF。
+                if owned.len() >= table.limit.saturating_mul(2) {
+                    if let Some(i) = owned.iter().position(|h| {
+                        state
+                            .entries
+                            .get(&h.reservation.key)
+                            .is_some_and(|e| !e.charged)
+                    }) {
+                        evicted = Some(owned.remove(i));
+                    }
+                }
+                owned.push(object.clone());
+                state.entries.get_mut(&key).unwrap().object = Arc::downgrade(&object);
+                true
+            } else {
+                false
+            }
+        };
+        if let Some(old) = evicted {
+            old.close();
+        }
+        // 覆盖旧授权在撤销扫描后才预留的情形。
+        if !published || !authorized() || object.closed() {
+            object.close();
+            return None;
+        }
+        Some(object)
+    }
+}
+
+impl<T: Managed> Drop for Reservation<T> {
+    fn drop(&mut self) {
+        let mut state = self.table.state.lock().unwrap();
+        state.entries.remove(&self.key);
+        // 代耗尽的槽永久退役。
+        if let Some(next) = self.key.0.checked_add(1 << 32) {
+            state.free.push(Key(next));
+        }
+    }
+}
+
+/// 在途操作各持有一份 Arc。最后一份离开时先析构提供方，再释放槽。
+pub(super) struct Handle<T: Managed> {
+    pub(super) value: T,
+    closed: AtomicBool,
+    scope: Weak<Scope<T>>,
+    reservation: Reservation<T>,
+}
+
+impl<T: Managed> Handle<T> {
+    pub(super) fn id(&self) -> i64 {
+        self.reservation.key.0
+    }
+
+    pub(super) fn closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub(super) fn finish(&self) {
+        self.reservation.table.finish(self.reservation.key);
+    }
+
+    pub(super) fn close(self: &Arc<Self>) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.finish();
+        let removed = self.scope.upgrade().and_then(|scope| {
+            let mut owned = scope.0.lock().unwrap();
+            let i = owned.iter().position(|h| Arc::ptr_eq(h, self))?;
+            Some(owned.remove(i))
+        });
+        drop(removed);
+        self.value.stop();
+    }
+}
+
+/// 一次调用及其分支共享强引用。作用域退出时即使还有在途请求也要发起停止。
+pub(super) struct Scope<T: Managed>(Mutex<Vec<Arc<Handle<T>>>>);
+
+impl<T: Managed> Default for Scope<T> {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+impl<T: Managed> Drop for Scope<T> {
+    fn drop(&mut self) {
+        for object in self.0.get_mut().unwrap() {
+            object.close();
+        }
+    }
+}
