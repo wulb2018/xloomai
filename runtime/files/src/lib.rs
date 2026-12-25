@@ -2,9 +2,12 @@
 //!
 //! 每次从放行的文件夹开始，一段一段地往里开，每一段都相对于上一段的句柄，遇到链接就停。
 //! 所以检查以后路径被别人换成链接，也不会跑到外面去。
+mod detail;
 #[cfg_attr(windows, path = "windows/mod.rs")]
 #[cfg_attr(unix, path = "unix/mod.rs")]
 mod system;
+pub use detail::{Cause, Detail, Domain, RawCode, Reason, Report, Retry, Source, Unit};
+use detail::{Checked, Failure};
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -78,8 +81,12 @@ pub enum Error {
     Failed(String),
 }
 
-/// 还不知道是哪个路径的错误。
-enum Fault {
+/// 兼容分支和原始来源分开。改变显示方式不覆盖最初的失败信息。
+struct Fault {
+    kind: Legacy,
+    cause: Cause,
+}
+enum Legacy {
     BadName,
     Missing,
     Exists,
@@ -91,27 +98,75 @@ enum Fault {
 }
 type Res<T> = Result<T, Fault>;
 
+impl Legacy {
+    fn reason(&self) -> Reason {
+        match self {
+            Self::BadName => Reason::InvalidPath,
+            Self::Missing => Reason::Missing,
+            Self::Exists => Reason::AlreadyExists,
+            Self::WrongKind => Reason::WrongKind,
+            Self::Denied => Reason::PermissionDenied,
+            Self::Busy => Reason::Busy,
+            Self::Io(e) => Reason::Io(e.kind()),
+            Self::Failed(_) => Reason::Other,
+        }
+    }
+}
+
 impl From<io::Error> for Fault {
     fn from(e: io::Error) -> Self {
-        system::fault(&e).unwrap_or(Self::Io(e))
+        let code = e.raw_os_error();
+        let kind = system::fault(&e).unwrap_or(Legacy::Io(e));
+        let reason = kind.reason();
+        let cause = match code {
+            Some(code) => Cause::system(reason, system::DOMAIN, code as u32),
+            None => Cause::local(Source::Library, reason),
+        };
+        Self { kind, cause }
     }
 }
 impl Fault {
-    fn at(self, path: &str) -> Error {
+    fn library(kind: Legacy) -> Self {
+        Self {
+            cause: Cause::local(Source::Library, kind.reason()),
+            kind,
+        }
+    }
+    fn refused() -> Self {
+        Self {
+            kind: Legacy::Denied,
+            cause: Cause::local(Source::Policy, Reason::Forbidden),
+        }
+    }
+    fn moved(kind: Legacy) -> Self {
+        Self {
+            kind,
+            cause: Cause::local(Source::Policy, Reason::RootChanged),
+        }
+    }
+    fn remap(self, kind: Legacy) -> Self {
+        Self {
+            kind,
+            cause: self.cause,
+        }
+    }
+
+    fn at(self, path: &str) -> Failure {
         let path = path.to_owned();
-        match self {
-            Self::BadName => Error::BadPath(path),
-            Self::Missing => Error::Missing(path),
-            Self::Exists => Error::Exists(path),
-            Self::WrongKind => Error::WrongKind(path),
-            Self::Denied => Error::Denied(path),
-            Self::Busy => Error::Busy(path),
-            Self::Io(e) if e.kind() == io::ErrorKind::StorageFull => {
+        let legacy = match self.kind {
+            Legacy::BadName => Error::BadPath(path),
+            Legacy::Missing => Error::Missing(path),
+            Legacy::Exists => Error::Exists(path),
+            Legacy::WrongKind => Error::WrongKind(path),
+            Legacy::Denied => Error::Denied(path),
+            Legacy::Busy => Error::Busy(path),
+            Legacy::Io(e) if e.kind() == io::ErrorKind::StorageFull => {
                 Error::Failed(format!("{path}：磁盘满了"))
             }
-            Self::Io(e) => Error::Failed(format!("{path}：{e}")),
-            Self::Failed(why) => Error::Failed(why),
-        }
+            Legacy::Io(e) => Error::Failed(format!("{path}：{e}")),
+            Legacy::Failed(why) => Error::Failed(why),
+        };
+        Failure(legacy, self.cause)
     }
 }
 
@@ -137,18 +192,24 @@ struct At<'a> {
     parts: Vec<&'a str>,
 }
 impl<'a> At<'a> {
-    fn parse(text: &'a str) -> Result<Self, Error> {
+    fn parse(text: &'a str) -> Checked<Self> {
         let parts: Vec<_> = text.split('/').collect();
         if !parts.iter().all(|s| spelled(s)) {
-            return Err(Error::BadPath(text.into()));
+            return Err(Failure::library(
+                Error::BadPath(text.into()),
+                Reason::InvalidPath,
+            ));
         }
         if parts.iter().any(|s| hidden(s)) {
-            return Err(Error::Denied(text.into()));
+            return Err(Failure::policy(
+                Error::Denied(text.into()),
+                Reason::Forbidden,
+            ));
         }
         Ok(Self { text, parts })
     }
     /// 同上，空的是放行的文件夹自己。
-    fn whole(text: &'a str) -> Result<Self, Error> {
+    fn whole(text: &'a str) -> Checked<Self> {
         if text.is_empty() {
             return Ok(Self {
                 text,
@@ -157,12 +218,15 @@ impl<'a> At<'a> {
         }
         Self::parse(text)
     }
-    fn fail(&self) -> impl Fn(Fault) -> Error + '_ {
+    fn fail(&self) -> impl Fn(Fault) -> Failure + '_ {
         |e| e.at(self.text)
     }
-    fn limit(&self, size: u64, most: u64) -> Result<(), Error> {
+    fn limit(&self, size: u64, most: u64) -> Checked<()> {
         if size > most {
-            return Err(Error::TooLarge(self.text.into()));
+            return Err(Failure::policy(
+                Error::TooLarge(self.text.into()),
+                Reason::TooLarge,
+            ));
         }
         Ok(())
     }
@@ -193,7 +257,9 @@ fn retry<T>(mut act: impl FnMut() -> Res<T>) -> Res<T> {
     let times = if cfg!(windows) { 20 } else { 0 };
     for _ in 0..times {
         match act() {
-            Err(Fault::Busy) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) if matches!(e.kind, Legacy::Busy) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             done => return done,
         }
     }
@@ -245,13 +311,22 @@ impl Folder {
 
     /// `own` 是宿主自己的文件夹和文件，在放行的文件夹里也不给，要写已经解析过链接的位置。
     pub fn perform(&self, request: Request, own: &[PathBuf]) -> Result<Answer, Error> {
+        self.perform_detailed(request, own).result
+    }
+
+    /// 同一次执行同时给出兼容回答与结构化信息。对外只传递经过筛选的 detail。
+    pub fn perform_detailed(&self, request: Request, own: &[PathBuf]) -> Report {
         let own: Vec<Vec<&str>> = own
             .iter()
             .filter_map(|p| p.strip_prefix(&self.root).ok()?.to_str())
             .map(|p| p.split(std::path::is_separator).collect())
             .collect();
-        let work = Work { folder: self, own };
-        match request {
+        let mut work = Work {
+            folder: self,
+            own,
+            detail: Detail::new(&request),
+        };
+        let result = match request {
             Request::List(path) => work.list(&path).map(Answer::List),
             Request::About(path) => work.about(&path).map(Answer::About),
             Request::ReadText(path) => work.read_text(&path).map(Answer::Text),
@@ -261,29 +336,37 @@ impl Folder {
             Request::MakeFolder(path) => work.make_folder(&path),
             Request::Rename { path, to } => work.rename(&path, &to),
             Request::Remove(path) => work.remove(&path),
-        }
+        };
+        work.detail.finish(result)
     }
 }
 
 struct Work<'a> {
     folder: &'a Folder,
+    detail: Detail,
     /// 宿主自己的，相对于放行的文件夹。
     own: Vec<Vec<&'a str>>,
 }
 
 impl Work<'_> {
     /// 碰不碰得到宿主自己的东西。`whole` 是连里面的一起动。
-    fn guard(&self, at: &At, whole: bool) -> Result<(), Error> {
+    fn guard(&self, at: &At, whole: bool) -> Checked<()> {
         let parts = &at.parts;
         let hit = |own: &Vec<&str>| within(parts, own) || whole && within(own, parts);
         if self.own.iter().any(hit) {
-            return Err(Error::Denied(at.text.into()));
+            return Err(Failure::policy(
+                Error::Denied(at.text.into()),
+                Reason::Protected,
+            ));
         }
         Ok(())
     }
-    fn change(&self, at: &At, whole: bool) -> Result<(), Error> {
+    fn change(&self, at: &At, whole: bool) -> Checked<()> {
         if !self.folder.can_write {
-            return Err(Error::Denied(at.text.into()));
+            return Err(Failure::policy(
+                Error::Denied(at.text.into()),
+                Reason::ReadOnly,
+            ));
         }
         self.guard(at, whole)
     }
@@ -308,10 +391,13 @@ impl Work<'_> {
     /// 走到它所在的文件夹。
     fn beside<'p>(&self, at: &At<'p>, make: bool) -> Res<(Dir, &'p str)> {
         let (name, above) = at.parts.split_last().expect("空的路径不会到这里");
-        let dir = self.enter(above, make).map_err(|e| match e {
-            // 上面的一段是文件，它里面当然没有。
-            Fault::WrongKind if !make => Fault::Missing,
-            e => e,
+        let dir = self.enter(above, make).map_err(|e| {
+            // 兼容接口把上层非目录报告为缺失。详细信息保留原原因。
+            if !make && matches!(e.kind, Legacy::WrongKind) {
+                e.remap(Legacy::Missing)
+            } else {
+                e
+            }
         })?;
         if name.contains('~') && dir.info(name).is_ok() {
             dir.known(name)?;
@@ -319,7 +405,7 @@ impl Work<'_> {
         Ok((dir, name))
     }
 
-    fn list(&self, path: &str) -> Result<Vec<Entry>, Error> {
+    fn list(&self, path: &str) -> Checked<Vec<Entry>> {
         let at = At::whole(path)?;
         self.guard(&at, false)?;
         let mut found = vec![];
@@ -342,7 +428,7 @@ impl Work<'_> {
         Ok(found)
     }
 
-    fn about(&self, path: &str) -> Result<Entry, Error> {
+    fn about(&self, path: &str) -> Checked<Entry> {
         let at = At::whole(path)?;
         self.guard(&at, false)?;
         let info = if at.parts.is_empty() {
@@ -353,86 +439,97 @@ impl Work<'_> {
         info.map(|i| i.entry(path)).map_err(at.fail())
     }
 
-    fn open(&self, at: &At) -> Result<File, Error> {
+    fn open(&self, at: &At) -> Checked<File> {
         self.guard(at, false)?;
         let file = self.beside(at, false);
         file.and_then(|(dir, name)| retry(|| dir.read(name)))
             .map_err(at.fail())
     }
-    fn take(at: &At, file: &mut File, most: u64) -> Result<Vec<u8>, Error> {
+    fn take(&mut self, at: &At, file: &mut File, most: u64) -> Checked<Vec<u8>> {
         let mut data = vec![];
         let done = file.take(most).read_to_end(&mut data);
+        self.detail.completed = Some(data.len() as u64);
         done.map_err(|e| Fault::from(e).at(at.text))?;
+        self.detail.eof_observed = (data.len() as u64) < most;
         Ok(data)
     }
-    fn read_text(&self, path: &str) -> Result<String, Error> {
+    fn read_text(&mut self, path: &str) -> Checked<String> {
         let at = At::parse(path)?;
         let mut file = self.open(&at)?;
-        let data = Self::take(&at, &mut file, MAX_WHOLE + 1)?;
+        let data = self.take(&at, &mut file, MAX_WHOLE + 1)?;
         at.limit(data.len() as u64, MAX_WHOLE)?;
-        let text = String::from_utf8(data).map_err(|_| Error::NotText(path.into()))?;
+        let text = String::from_utf8(data)
+            .map_err(|_| Failure::library(Error::NotText(path.into()), Reason::NotText))?;
         match text.strip_prefix('\u{feff}') {
             Some(rest) => Ok(rest.into()),
             None => Ok(text),
         }
     }
-    fn read(&self, path: &str, start: u64, len: u64) -> Result<Vec<u8>, Error> {
+    fn read(&mut self, path: &str, start: u64, len: u64) -> Checked<Vec<u8>> {
         let at = At::parse(path)?;
         at.limit(len, MAX_PART)?;
         let mut file = self.open(&at)?;
         let there = file.seek(SeekFrom::Start(start));
         there.map_err(|e| Fault::from(e).at(path))?;
-        Self::take(&at, &mut file, len)
+        self.take(&at, &mut file, len)
     }
 
-    fn write(&self, path: &str, data: &[u8]) -> Result<Answer, Error> {
+    fn write(&mut self, path: &str, data: &[u8]) -> Checked<Answer> {
         let at = At::parse(path)?;
         self.change(&at, false)?;
         at.limit(data.len() as u64, MAX_WHOLE)?;
+        self.detail.changing();
         let (dir, name) = self.beside(&at, true).map_err(at.fail())?;
         dir.write(name, data).map_err(at.fail())?;
         Ok(Answer::Done)
     }
-    fn append(&self, path: &str, data: &[u8]) -> Result<Answer, Error> {
+    fn append(&mut self, path: &str, data: &[u8]) -> Checked<Answer> {
         let at = At::parse(path)?;
         self.change(&at, false)?;
         at.limit(data.len() as u64, MAX_WHOLE)?;
+        self.detail.changing();
         let (dir, name) = self.beside(&at, true).map_err(at.fail())?;
         let done = retry(|| dir.append(name)).and_then(|mut f| Ok(f.write_all(data)?));
         done.map_err(at.fail())?;
         Ok(Answer::Done)
     }
-    fn make_folder(&self, path: &str) -> Result<Answer, Error> {
+    fn make_folder(&mut self, path: &str) -> Checked<Answer> {
         let at = At::whole(path)?;
         self.change(&at, false)?;
+        self.detail.changing();
         self.enter(&at.parts, true).map_err(at.fail())?;
         Ok(Answer::Done)
     }
-    fn rename(&self, path: &str, to: &str) -> Result<Answer, Error> {
+    fn rename(&mut self, path: &str, to: &str) -> Checked<Answer> {
         let (from, to) = (At::parse(path)?, At::parse(to)?);
         self.change(&from, true)?;
         self.change(&to, false)?;
         // 不能放进自己里面。
         if to.parts.len() > from.parts.len() && within(&to.parts, &from.parts) {
-            return Err(Error::BadPath(to.text.into()));
+            return Err(Failure::library(
+                Error::BadPath(to.text.into()),
+                Reason::InvalidPath,
+            ));
         }
         let (dir, name) = self.beside(&from, false).map_err(from.fail())?;
         dir.info(name).map_err(from.fail())?;
         if from.parts == to.parts {
             return Ok(Answer::Done);
         }
+        self.detail.changing();
         let (into, new) = self.beside(&to, true).map_err(to.fail())?;
         match retry(|| dir.rename(name, &into, new)) {
-            Err(e @ (Fault::Exists | Fault::BadName)) => Err(e.at(to.text)),
+            Err(e) if matches!(e.kind, Legacy::Exists | Legacy::BadName) => Err(e.at(to.text)),
             Err(e) => Err(e.at(path)),
             Ok(()) => Ok(Answer::Done),
         }
     }
-    fn remove(&self, path: &str) -> Result<Answer, Error> {
+    fn remove(&mut self, path: &str) -> Checked<Answer> {
         let at = At::parse(path)?;
         self.change(&at, true)?;
         let (dir, name) = self.beside(&at, false).map_err(at.fail())?;
         dir.info(name).map_err(at.fail())?;
+        self.detail.changing();
         dir.trash(name).map_err(at.fail())?;
         Ok(Answer::Done)
     }
@@ -449,6 +546,6 @@ impl Dir {
             found = system::same(n, name);
             !found
         })?;
-        found.then_some(()).ok_or(Fault::Denied)
+        found.then_some(()).ok_or_else(Fault::refused)
     }
 }

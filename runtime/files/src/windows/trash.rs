@@ -1,5 +1,5 @@
 //! 放进回收站。由资源管理器的接口来做，和用户自己按 Delete 一样，能从回收站还原。
-use super::super::{Fault, Res};
+use super::super::{Cause, Domain, Fault, Legacy, RawCode, Reason, Res, Source};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::{implement, w, Ref, Result, HRESULT, HSTRING, PCWSTR};
@@ -27,7 +27,14 @@ struct Outcome {
 struct Watcher(Arc<Mutex<Outcome>>);
 
 pub fn put(path: &str) -> Res<()> {
-    let no_bin = || Fault::Failed(format!("{path} 放不进回收站，没有删除"));
+    let no_bin = || Fault {
+        kind: Legacy::Failed(format!("{path} 放不进回收站，没有删除")),
+        cause: Cause {
+            source: Source::Unknown,
+            reason: Reason::Other,
+            raw: RawCode::Unrecorded,
+        },
+    };
     if bin_is_off(path) {
         return Err(no_bin());
     }
@@ -53,19 +60,23 @@ pub fn put(path: &str) -> Res<()> {
             (Err(e), _) => e.code(),
             _ => return Err(no_bin()),
         };
+        let failed = |kind: Legacy| Fault {
+            cause: Cause::system(kind.reason(), Domain::HResult, code.0 as u32),
+            kind,
+        };
         if !IN_USE.contains(&code) {
             let why = match code {
-                COPYENGINE_E_ACCESS_DENIED_SRC => return Err(Fault::Denied),
+                COPYENGINE_E_ACCESS_DENIED_SRC => return Err(failed(Legacy::Denied)),
                 COPYENGINE_E_RECYCLE_PATH_TOO_LONG => "路径太长".into(),
                 COPYENGINE_E_RECYCLE_SIZE_TOO_BIG => "比回收站还大".into(),
                 code => format!("{}（{:#x}）", code.message(), code.0),
             };
-            return Err(Fault::Failed(format!(
+            return Err(failed(Legacy::Failed(format!(
                 "{path} 放不进回收站，没有删除：{why}"
-            )));
+            ))));
         }
         if turn == 3 {
-            return Err(Fault::Busy);
+            return Err(failed(Legacy::Busy));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

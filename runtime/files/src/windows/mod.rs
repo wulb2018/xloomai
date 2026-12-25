@@ -1,5 +1,5 @@
 //! 每一段都用 `NtCreateFile` 相对于上一段的句柄打开。`OBJ_DONT_REPARSE` 让系统遇到链接就停。
-use super::{Fault, Info, Res};
+use super::{Cause, Domain, Fault, Info, Legacy, Res};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -16,7 +16,10 @@ use windows::Win32::Security::ACE_HEADER;
 use windows::Win32::Security::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::{Security as security, Storage::FileSystem as fs};
 mod trash;
+
+pub(super) const DOMAIN: Domain = Domain::Win32;
 
 const SHARE: FILE_SHARE_MODE =
     FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0);
@@ -45,41 +48,45 @@ pub fn shown(path: &Path) -> String {
     }
 }
 
-pub fn fault(e: &io::Error) -> Option<Fault> {
+pub fn fault(e: &io::Error) -> Option<Legacy> {
     Some(match WIN32_ERROR(e.raw_os_error()? as u32) {
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Fault::Missing,
-        ERROR_ACCESS_DENIED | ERROR_WRITE_PROTECT => Fault::Denied,
-        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => Fault::Busy,
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Legacy::Missing,
+        ERROR_ACCESS_DENIED | ERROR_WRITE_PROTECT => Legacy::Denied,
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => Legacy::Busy,
         _ => return None,
     })
 }
 
 fn check(status: NTSTATUS) -> Res<()> {
-    Err(match status {
+    let kind = match status {
         s if s.is_ok() => return Ok(()),
         STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND | STATUS_NO_SUCH_FILE => {
-            Fault::Missing
+            Legacy::Missing
         }
-        STATUS_OBJECT_NAME_COLLISION => Fault::Exists,
+        STATUS_OBJECT_NAME_COLLISION => Legacy::Exists,
         STATUS_OBJECT_NAME_INVALID | STATUS_OBJECT_PATH_SYNTAX_BAD | STATUS_NAME_TOO_LONG => {
-            Fault::BadName
+            Legacy::BadName
         }
-        STATUS_FILE_IS_A_DIRECTORY | STATUS_NOT_A_DIRECTORY => Fault::WrongKind,
+        STATUS_FILE_IS_A_DIRECTORY | STATUS_NOT_A_DIRECTORY => Legacy::WrongKind,
         STATUS_REPARSE_POINT_ENCOUNTERED
         | STATUS_STOPPED_ON_SYMLINK
         | STATUS_IO_REPARSE_TAG_NOT_HANDLED
         | STATUS_ACCESS_DENIED
         | STATUS_CANNOT_DELETE
-        | STATUS_MEDIA_WRITE_PROTECTED => Fault::Denied,
+        | STATUS_MEDIA_WRITE_PROTECTED => Legacy::Denied,
         STATUS_SHARING_VIOLATION
         | STATUS_FILE_LOCK_CONFLICT
         | STATUS_USER_MAPPED_FILE
-        | STATUS_DELETE_PENDING => Fault::Busy,
+        | STATUS_DELETE_PENDING => Legacy::Busy,
         s => {
             let code = unsafe { RtlNtStatusToDosError(s) };
-            return Err(io::Error::from_raw_os_error(code as i32).into());
+            // 只为兼容分支和旧消息做转换，结构化码保留转换前的 NTSTATUS。
+            let e = io::Error::from_raw_os_error(code as i32);
+            fault(&e).unwrap_or(Legacy::Io(e))
         }
-    })
+    };
+    let cause = Cause::system(kind.reason(), Domain::NtStatus, status.0 as u32);
+    Err(Fault { kind, cause })
 }
 
 fn raw(file: &impl AsRawHandle) -> HANDLE {
@@ -91,7 +98,10 @@ fn last() -> Fault {
 
 fn info(file: &impl AsRawHandle) -> Res<(Info, BY_HANDLE_FILE_INFORMATION)> {
     let mut i = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(raw(file), &mut i) }.map_err(|_| last())?;
+    // 直接读取 BOOL，失败后立刻取码，避免绑定先转换成 HRESULT。
+    if unsafe { fs::GetFileInformationByHandle(raw(file).0, (&raw mut i).cast()) } == 0 {
+        return Err(last());
+    }
     let join = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
     let time = i.ftLastWriteTime;
     let kind = i.dwFileAttributes;
@@ -121,17 +131,24 @@ pub struct Dir(OwnedHandle);
 
 impl Dir {
     pub fn root(path: &Path) -> Res<Self> {
-        let gone = |why: String| Fault::Failed(format!("放行的文件夹 {} {why}", shown(path)));
+        let gone = |why: String| Legacy::Failed(format!("放行的文件夹 {} {why}", shown(path)));
         let dir = OpenOptions::new()
             .access_mode(ENTER.0)
             .share_mode(SHARE.0)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
             .open(path);
-        let dir = Self(dir.map_err(|e| gone(format!("打不开：{e}")))?.into());
+        let dir = Self(
+            dir.map_err(|e| {
+                let kind = gone(format!("打不开：{e}"));
+                Fault::from(e).remap(kind)
+            })?
+            .into(),
+        );
         // 放行以后它上面的某一段可能被换成了链接。
         match dir.path() {
             Ok(real) if real == path => Ok(dir),
-            _ => Err(gone("换了位置".into())),
+            Ok(_) => Err(Fault::moved(gone("换了位置".into()))),
+            Err(e) => Err(e.remap(gone("换了位置".into()))),
         }
     }
     fn path(&self) -> Res<PathBuf> {
@@ -144,7 +161,7 @@ impl Dir {
                 n if n > name.len() => name.resize(n, 0),
                 n => {
                     let name = String::from_utf16(&name[..n]);
-                    return Ok(name.map_err(|_| Fault::BadName)?.into());
+                    return Ok(name.map_err(|_| Fault::library(Legacy::BadName))?.into());
                 }
             }
         }
@@ -152,7 +169,7 @@ impl Dir {
 
     fn open(&self, name: &str, o: Opening) -> Res<OwnedHandle> {
         let mut wide: Vec<u16> = name.encode_utf16().collect();
-        let len = u16::try_from(wide.len() * 2).map_err(|_| Fault::BadName)?;
+        let len = u16::try_from(wide.len() * 2).map_err(|_| Fault::library(Legacy::BadName))?;
         let name = UNICODE_STRING {
             Length: len,
             MaximumLength: len,
@@ -208,7 +225,7 @@ impl Dir {
     }
     pub fn make(&self, name: &str) -> Res<Self> {
         self.folder(name, FILE_OPEN_IF).map_err(|e| match e {
-            Fault::Exists => Fault::WrongKind,
+            e if matches!(e.kind, Legacy::Exists) => e.remap(Legacy::WrongKind),
             e => e,
         })
     }
@@ -227,8 +244,9 @@ impl Dir {
         loop {
             let size = (buffer.len() * 8) as u32;
             let at = buffer.as_mut_ptr().cast();
-            let more = unsafe { GetFileInformationByHandleEx(raw(&self.0), class, at, size) };
-            if more.is_err() {
+            let more =
+                unsafe { fs::GetFileInformationByHandleEx(raw(&self.0).0, class.0, at, size) };
+            if more == 0 {
                 let e = io::Error::last_os_error();
                 return match WIN32_ERROR(e.raw_os_error().unwrap_or_default() as u32) {
                     ERROR_NO_MORE_FILES => Ok(()),
@@ -285,7 +303,7 @@ impl Dir {
         };
         match self.open(name, o) {
             // 目录联接也是“不是文件”，分开说。
-            Err(Fault::WrongKind) => self.info(name).and(Err(Fault::WrongKind)),
+            Err(e) if matches!(e.kind, Legacy::WrongKind) => self.info(name).and(Err(e)),
             file => file.map(File::from),
         }
     }
@@ -304,7 +322,7 @@ impl Dir {
             let access = FILE_WRITE_DATA | READ_CONTROL | LOOK;
             match self.existing(name, access) {
                 Ok(old) => Ok(Some(old)),
-                Err(Fault::Missing) => Ok(None),
+                Err(e) if matches!(e.kind, Legacy::Missing) => Ok(None),
                 Err(e) => Err(e),
             }
         })?;
@@ -312,7 +330,7 @@ impl Dir {
             .as_ref()
             .is_some_and(|f| info(f).is_ok_and(|(i, _)| i.is_folder))
         {
-            return Err(Fault::WrongKind);
+            return Err(Fault::library(Legacy::WrongKind));
         }
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let o = Opening {
@@ -380,7 +398,7 @@ impl Dir {
         };
         match check(status) {
             // 打开时已经看过权限，这时不让，是有别的程序开着它或者它里面的东西。
-            Err(Fault::Denied) => Err(Fault::Busy),
+            Err(e) if matches!(e.kind, Legacy::Denied) => Err(e.remap(Legacy::Busy)),
             done => done,
         }
     }
@@ -412,7 +430,9 @@ fn copy_settings(old: &OwnedHandle, new: &File) -> Res<()> {
     unsafe {
         let size = size_of_val(&basic) as u32;
         let at = (&raw const basic).cast();
-        SetFileInformationByHandle(raw(new), FileBasicInfo, at, size).map_err(|_| last())?;
+        if fs::SetFileInformationByHandle(raw(new).0, FileBasicInfo.0, at, size) == 0 {
+            return Err(last());
+        }
 
         let mut list: *mut ACL = std::ptr::null_mut();
         let mut all = PSECURITY_DESCRIPTOR::default();
@@ -434,12 +454,16 @@ fn copy_settings(old: &OwnedHandle, new: &File) -> Res<()> {
         let all = Owned::new(HLOCAL(all.0));
         let (mut control, mut revision) = (0, 0);
         let whole = PSECURITY_DESCRIPTOR(all.0);
-        GetSecurityDescriptorControl(whole, &mut control, &mut revision).map_err(|_| last())?;
+        if security::GetSecurityDescriptorControl(whole.0, &mut control, &mut revision) == 0 {
+            return Err(last());
+        }
         let alone = control & SE_DACL_PROTECTED.0 != 0;
         let mut own = alone;
         for i in 0..u32::from((*list).AceCount) {
             let mut ace = std::ptr::null_mut();
-            GetAce(list, i, &mut ace).map_err(|_| last())?;
+            if security::GetAce(list.cast(), i, &mut ace) == 0 {
+                return Err(last());
+            }
             let flags = u32::from((*ace.cast::<ACE_HEADER>()).AceFlags);
             own |= flags & INHERITED_ACE.0 == 0;
         }
@@ -457,8 +481,11 @@ fn copy_settings(old: &OwnedHandle, new: &File) -> Res<()> {
                 Some(list),
                 None,
             );
-            done.ok()
-                .map_err(|e| Fault::Failed(format!("保留不了原来的权限：{}", e.message())))?;
+            done.ok().map_err(|e| {
+                Fault::from(io::Error::from_raw_os_error(done.0 as i32)).remap(Legacy::Failed(
+                    format!("保留不了原来的权限：{}", e.message()),
+                ))
+            })?;
         }
     }
     Ok(())
