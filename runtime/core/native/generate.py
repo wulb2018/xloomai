@@ -25,7 +25,8 @@ def command(*args):
 class Bridge:
     """Records have length-prefixed wire fields, without C padding."""
 
-    def __init__(self, report):
+    def __init__(self, report, dynamic=False):
+        self.dynamic = dynamic
         self.records = {r["name"]: r for r in report["records"]}
         self.width = {}
         self.definitions = {}
@@ -104,7 +105,13 @@ class Bridge:
         stack += max(count, self.records.get(out or result, {}).get("size", 0))
         checked(stack <= 65536, "by-value data exceeds 64 KiB")
         capacity = 1 + max(count, 4) if out else count
-        call = fn["name"] + "(" + ", ".join(args) + ")"
+        name = fn["name"]
+        if self.dynamic:
+            name = "xrb_function"
+            ptr = fn["c_type"].replace("(*)", "(*xrb_function)")
+            lines += [f"{ptr};", '_Static_assert(sizeof(xrb_function) == sizeof(void *), "function pointer");',
+                      f"memcpy(&xrb_function, &xrb_symbols[{index}], sizeof(xrb_function));"]
+        call = name + "(" + ", ".join(args) + ")"
         lines.append(f"if (xrb_left || xrb_capacity != {capacity}) return 0;")
         if out:
             lines += [f"int xrb_status = {call};", "if (xrb_status != 0) {",
@@ -138,8 +145,10 @@ class Bridge:
     memcpy(*dst, &n, 4); *dst += 4;
 }
 """
+        extra = "void *const *xrb_symbols, " if self.dynamic else ""
+        actual = "xrb_symbols, " if self.dynamic else ""
         return f"""{prefix}{helpers}
-static int xrb_call(size_t member, const uint8_t **xrb_src, size_t xrb_left,
+static int xrb_call({extra}size_t member, const uint8_t **xrb_src, size_t xrb_left,
                     uint8_t **xrb_dst, size_t xrb_capacity) {{
     (void)xrb_src; (void)xrb_dst;
     switch (member) {{
@@ -148,10 +157,10 @@ static int xrb_call(size_t member, const uint8_t **xrb_src, size_t xrb_left,
     }}
 }}
 
-size_t {symbol}(size_t member, const uint8_t *input, size_t length,
+size_t {symbol}({extra}size_t member, const uint8_t *input, size_t length,
                 uint8_t *output, size_t capacity) {{
     uint8_t *cursor = output;
-    if (!xrb_call(member, &input, length, &cursor, capacity)) return SIZE_MAX;
+    if (!xrb_call({actual}member, &input, length, &cursor, capacity)) return SIZE_MAX;
     return (size_t)(cursor - output);
 }}
 """, caps
@@ -190,7 +199,31 @@ pub unsafe fn adapter() -> Result<x_runtime::NativeAdapter, String> {{
 '''
 
 
-def generate(args):
+def bound_rust(symbol, caps, target, xir):
+    system = 'target_os = "windows", target_env = "msvc"' if target == WINDOWS else \
+             'target_os = "linux", target_env = "gnu"'
+    return f'''#[cfg(not(all(target_arch = "x86_64", {system})))]
+compile_error!("binding target mismatch");
+
+unsafe extern "C" {{
+    fn {symbol}(symbols: *const *mut std::ffi::c_void, member: usize,
+        input: *const u8, length: usize, output: *mut u8, capacity: usize) -> usize;
+}}
+
+/// # Safety
+/// The host must audit this binding, its artifact and the immutable installation
+/// directory. The worker process provides fault isolation, not a hostile-code sandbox.
+pub unsafe fn binding() -> x_runtime::binding::Binding {{
+    unsafe {{ x_runtime::binding::Binding::new(
+        "BINDING_DIGEST", "ARTIFACT_DIGEST", x_runtime::binding::Mode::BINDING_MODE,
+        &BINDING_PERMISSIONS, &BINDING_SYMBOLS, &{list(caps)},
+        r##"{xir}"##, {symbol})
+    }}
+}}
+'''
+
+
+def generate(args, dynamic=False):
     checked(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", args.module), "invalid module")
     checked(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.h", args.header), "expected header basename")
     with tempfile.TemporaryDirectory() as d:
@@ -211,13 +244,13 @@ def generate(args):
     checked(0 < start < end and f'iface "{args.module}.NativeApi" @1' in lowered[:end],
             "missing lowered NativeApi")
     xir = f'xir 0.2\nunit "{args.module}" library' + lowered[start:end]
-    bridge = Bridge(report)
+    bridge = Bridge(report, dynamic)
     key = hashlib.sha256((args.header + xir + checks + json.dumps(report, sort_keys=True)).encode()).hexdigest()
-    symbol = "xrb_v1_" + key[:32]
+    symbol = ("xrb_dyn_" if dynamic else "xrb_v1_") + key[:32]
     body, caps = bridge.emit(report["functions"], symbol)
     c = f'#include <string.h>\n#include "{args.header}"\n{checks}\n{body}'
     files = {args.module + ".x": source, "adapter.xir": xir, "adapter.c": c,
-             "adapter.rs": rust(symbol, caps, args.target, xir)}
+             "adapter.rs": (bound_rust if dynamic else rust)(symbol, caps, args.target, xir)}
     args.out.mkdir(parents=True, exist_ok=False)
     for name, text in files.items():
         (args.out / name).write_bytes(text.encode("utf-8"))

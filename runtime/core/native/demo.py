@@ -45,6 +45,7 @@ def main():
         run("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-c",
             "-I" + str(abi), *sources, cwd=d)
         run("ar", "rcs", "libsample.a", "adapter.o", "sample.o", "reference.o", cwd=d)
+    binary = "sample_native_" + project.name.removeprefix("native-")
     (project / "Cargo.toml").write_text("""[workspace]
 [package]
 name = "sample_native_host"
@@ -58,12 +59,12 @@ panic = "abort"
 [dependencies]
 x_runtime = {path = "../../runtime/core"}
 x_agent = {path = "../../runtime/agent"}
-""", encoding="utf-8")
+""".replace("sample_native_host", binary), encoding="utf-8")
     shutil.copyfile(ROOT / "Cargo.lock", project / "Cargo.lock")
     # Reuse cached workspace dependencies.
     run("cargo", "rustc", "--offline", "--manifest-path", project / "Cargo.toml",
         "--target-dir", ROOT / "target", "--", "-Lnative=" + str(d), "-lstatic=sample")
-    host = ROOT / "target/debug" / ("sample_native_host.exe" if WIN else "sample_native_host")
+    host = ROOT / "target/debug" / (binary + (".exe" if WIN else ""))
     run(host, project / "images/sample.Example.xs")
 
 
