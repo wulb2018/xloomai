@@ -1,0 +1,52 @@
+{
+  "version": 2,
+  "records": [
+    {
+      "name": "x_watch_batch",
+      "x_name": "WatchBatch",
+      "fields": [
+        {
+          "name": "platform",
+          "type": "uint32_t"
+        },
+        {
+          "name": "status",
+          "type": "uint32_t"
+        },
+        {
+          "name": "os_code",
+          "type": "uint32_t"
+        },
+        {
+          "name": "used",
+          "type": "uint32_t"
+        },
+        {
+          "name": "data",
+          "type": "uint8_t",
+          "count": 4096
+        }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "x_watch",
+      "x_name": "observe",
+      "abi": "c",
+      "returns": "int",
+      "params": [
+        {
+          "name": "timeout_ms",
+          "type": "uint32_t",
+          "mode": "value"
+        },
+        {
+          "name": "out",
+          "type": "x_watch_batch",
+          "mode": "out"
+        }
+      ]
+    }
+  ]
+}

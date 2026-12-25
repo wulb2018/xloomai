@@ -184,3 +184,7 @@ x abi spec/abi-examples/exports.json --target x86_64-unknown-linux-gnu --emit c-
 ## 7　SQLite 资源关系
 
 [私有内存库示例](abi-examples/sqlite/README.md)用独立 X 包表达父连接、子语句、列的复制和事务状态。默认只织入离线模型。真实绑定另由通用提供方接入，不能用第 5 节的调用期借用表示跨调用存活的 SQLite 指针。
+
+## 8　目录变化扩展
+
+[单批目录通知](abi-examples/watch/README.md)用同一份声明分别编译 Windows 和 Linux 提供方。X 只传等待时间，解码一批有界通知。已授权的目录和取消信号由宿主按调用借出。出现丢失时重扫，不能把通知当成完整变更日志。
