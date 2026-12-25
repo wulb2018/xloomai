@@ -34,7 +34,7 @@ mod undone;
 /// 构建清单和运行提示共用同一份依赖到放行种类的对应关系。
 fn local_grant(target: &str) -> Option<&'static str> {
     match target {
-        "std.fs.Folder" | "std.system.Folder" => Some("folder"),
+        "std.fs.Folder" | "std.system.Folder" | "std.system.Readers" => Some("folder"),
         "std.process.Program" | "std.system.Program" => Some("program"),
         _ => None,
     }

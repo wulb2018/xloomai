@@ -96,6 +96,8 @@ fn tell(e: fs.FsErr) -> String {
 
 使用 `use std.system` 和 `need files: system.Folder@1`。需要支持此接口的提供方。上表成员名、顺序、参数、`fs.Entry`、成功值、`fire` 和授权规则不变，九个 `Result` 的错误改用 `system.SystemErr`。可直接在返回该错误类型的函数中使用 `?`。`place()`、`can_write()` 仍直接返回。
 
+同一打开对象要多次读取时，要求提供方支持 `need files: system.Readers@1`。用 `resource f = files.open(path)?`，然后用 `files.position(f)`、`files.set_position(id: f, start: p)`、`files.read(id: f, len: n)`、`files.read_at(id: f, start: p, len: n)`，最后单独写 `files.close(f)`。`ReaderId` 只能交回原键。两种读取成功得到 `ReadChunk`，用 `data` 和 `eof`。`read_at` 不推进。读满、零长都不能证明 EOF。取消交付前不推进。无内置提供方时不能用路径重开模拟同一对象。
+
 按 `kind` 和 `origin` 处理错误。`policy` 与 `os` 都可能给 `permission_denied`。`raw` 为 `present(domain, code)` 时同时保留域和码。不要把 `absent`、`not_recorded` 当作 0。操作结果不确定时不要重发。旧的 `fs.Folder@1` 和 `testing.FakeFolder` 仍给 `fs.FsErr`。`system.from_fs` 只能转换已知字段，不能恢复系统码。
 
 ## 4　路径
