@@ -3,11 +3,13 @@
 //! 每次从放行的文件夹开始，一段一段地往里开，每一段都相对于上一段的句柄，遇到链接就停。
 //! 所以检查以后路径被别人换成链接，也不会跑到外面去。
 mod detail;
+mod reader;
 #[cfg_attr(windows, path = "windows/mod.rs")]
 #[cfg_attr(unix, path = "unix/mod.rs")]
 mod system;
 pub use detail::{Cause, Detail, Domain, RawCode, Reason, Report, Retry, Source, Unit};
 use detail::{Checked, Failure};
+pub use reader::{ReadChunk, Reader};
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -314,18 +316,22 @@ impl Folder {
         self.perform_detailed(request, own).result
     }
 
-    /// 同一次执行同时给出兼容回答与结构化信息。对外只传递经过筛选的 detail。
-    pub fn perform_detailed(&self, request: Request, own: &[PathBuf]) -> Report {
+    fn work<'a>(&'a self, own: &'a [PathBuf], detail: Detail) -> Work<'a> {
         let own: Vec<Vec<&str>> = own
             .iter()
             .filter_map(|p| p.strip_prefix(&self.root).ok()?.to_str())
             .map(|p| p.split(std::path::is_separator).collect())
             .collect();
-        let mut work = Work {
+        Work {
             folder: self,
             own,
-            detail: Detail::new(&request),
-        };
+            detail,
+        }
+    }
+
+    /// 同一次执行同时给出兼容回答与结构化信息。对外只传递经过筛选的 detail。
+    pub fn perform_detailed(&self, request: Request, own: &[PathBuf]) -> Report {
+        let mut work = self.work(own, Detail::new(&request));
         let result = match request {
             Request::List(path) => work.list(&path).map(Answer::List),
             Request::About(path) => work.about(&path).map(Answer::About),

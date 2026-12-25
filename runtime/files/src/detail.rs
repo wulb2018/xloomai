@@ -60,6 +60,7 @@ pub enum Source {
 #[non_exhaustive]
 pub enum Reason {
     InvalidPath,
+    InvalidPosition,
     ReadOnly,
     Protected,
     Forbidden,
@@ -128,6 +129,10 @@ impl Detail {
             Rename { .. } => ("fs.rename", Operations, Some(1)),
             Remove(_) => ("fs.remove", Operations, Some(1)),
         };
+        Self::begin(operation, unit, requested)
+    }
+
+    pub(super) fn begin(operation: &'static str, unit: Unit, requested: Option<u64>) -> Self {
         Self {
             operation,
             unit,
@@ -146,6 +151,19 @@ impl Detail {
         self.outcome_known = false;
     }
 
+    pub(super) fn failed(mut self, cause: Cause) -> Self {
+        self.failure = Some(cause);
+        if cause.source == Source::Policy
+            || matches!(
+                cause.reason,
+                Reason::InvalidPath | Reason::InvalidPosition | Reason::TooLarge | Reason::NotText
+            )
+        {
+            self.retry = Retry::No;
+        }
+        self
+    }
+
     pub(super) fn finish(mut self, result: Checked<Answer>) -> Report {
         let result = match result {
             Ok(answer) => {
@@ -158,15 +176,7 @@ impl Detail {
                 Ok(answer)
             }
             Err(Failure(error, cause)) => {
-                self.failure = Some(cause);
-                if cause.source == Source::Policy
-                    || matches!(
-                        cause.reason,
-                        Reason::InvalidPath | Reason::TooLarge | Reason::NotText
-                    )
-                {
-                    self.retry = Retry::No;
-                }
+                self = self.failed(cause);
                 Err(error)
             }
         };
