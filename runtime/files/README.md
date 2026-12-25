@@ -1,5 +1,7 @@
 # 文件操作的结构化结果
 
+要在多次读取中保留同一个已打开文件和独立位置，见[只读文件读取器](#只读文件读取器)。原 Folder.read 每次按路径打开。
+
 嵌入式宿主在原来调用 `Folder::perform` 的位置选择 `perform_detailed`，只调用一次。两个入口走同一个分派、授权和平台操作。原入口只取 `Report.result`，旧 `Folder@1` 的布局、分支和文本不变。
 
 ```rust,ignore
@@ -35,3 +37,32 @@ let answer = report.result;
 - 原始域为 errno、win32、ntstatus 或 hresult，u32 无损转 I64。Absent 与 Unrecorded 分别对应 absent 和 not_recorded。字节量转 Progress.bytes，每项未知或超过 I64 时独立给 none。非字节操作给 not_applicable。outcome_known 与 retry 按同义字段传递。
 - 新接口的参数超过本地编解码容量时，尚未执行操作，返回 library / too_large、absent、完成零字节（适用时）、结果确定、不可重试。返回值超限则保留操作已有的完成量和确定性。文件库自身的读写额度仍按策略处理。负起点或长度仍断线。
 - 阻塞任务异常退出且没有报告时，给 library / failed、absent、完成量未知、结果不确定、重试建议未知。未放行、撤权、取消、线故障和参数地址无效仍走各自原有通道。Folder::open 与 holds 不在 perform_detailed 的观测范围内。
+
+## 只读文件读取器
+
+仅供 Rust 嵌入者使用的[同步接口](src/reader.rs)。从已经放行的 Folder 按相对路径打开。和 perform_detailed 一样，own 由可信宿主传入，使用与 Folder::root 相同形式的已解析绝对路径，包含要保护的目录与文件。没有保护项时才传空切片。沿用逐段打开、名称、链接和普通文件检查。放行根本身处于受保护目录时也拒绝打开。
+
+```rust,ignore
+let mut reader = folder.open_reader("logs/today.bin", &own)?;
+let first = reader.read(32)?;
+let next = reader.position();
+let header = reader.read_at(0, 8)?;
+reader.set_position(next)?;
+reader.close();
+```
+
+| 操作 | 位置和结果 |
+| --- | --- |
+| open_reader | 只读打开一次。每个 Reader 的初始位置为 0。打开错误的 operation 为 fs.open_reader |
+| position、set_position | 查询或设置绝对字节位置。可定位到文件末尾之后，不扩展文件。超过 I64 最大值给 fs.reader.set_position 的 InvalidPosition，保持原位置 |
+| read | fs.reader.read 从顺序位置读取。仅在成功后按实际返回的字节数推进 |
+| read_at | fs.reader.read_at 从指定位置读取。成功、短读或失败均不改变顺序位置 |
+| close、析构 | close 消耗 Reader。离开作用域自动关闭，无需再调 close。不导出句柄、克隆或按路径重开 |
+
+- 两种读取都需要独占借用。跨线程共享由宿主串行化，想要独立位置时另外打开。Windows 的 seek_read 会移动系统文件位置，Linux 的 read_at 不移动。实现把逻辑位置单独保存在 Reader，每次底层读取都显式传入偏移，无需保存或恢复系统游标。
+- 单次容量上限为 MAX_PART（4 MiB），超限给 Policy / TooLarge。起点和起点加容量都必须在 0 到 I64 最大值之间，溢出给 Library / InvalidPosition。先核对容量再核对范围，拒绝时未读任何字节。没有负值的 u64 入参，未来从有符号值转换前还需检查负数。
+- 成功返回 ReadChunk，含 bytes 和 Detail。零容量不发起 I/O，不确认 EOF。单次底层读取不足时继续读取，直到读满、正容量读取返回零或出错。读满不证明 EOF。短读或正容量 EOF 都成功，eof_observed 为真。文件以后仍可增长。
+- 失败返回 Detail。requested 是本次容量，completed 是已经由成功读取确认的字节数。若读到一部分后出错，丢弃本次数据，保留已知完成量，顺序位置不提交。不报告系统内部无法观察到的传输量。错误不含路径或文件内容。
+- 保存的是已打开的文件对象。改名、原路径重建或成功替换后，旧读取器仍针对原对象，新打开的读取器访问当时路径对应的对象。对原对象本身的修改可能可见。系统可能拒绝替换正在使用的文件，不承诺跨平台都能替换。
+
+读取器本身没有运行时授权代，也不因丢弃 Folder 或路径变化自行撤销。嵌入者须控制其寿命。接入 X 前的[资源登记与排空要求](../OS1-resources.md#183-只读文件读取器)仍待实现。
