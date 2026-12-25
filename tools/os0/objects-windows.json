@@ -1,0 +1,77 @@
+{
+  "cross_volume": {
+    "errno": 18,
+    "winerror": 17
+  },
+  "environment": {
+    "elevated": false,
+    "filesystem": "NTFS"
+  },
+  "path": {
+    "env_present_empty_equal": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        1,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ]
+    ],
+    "name_units": [
+      110,
+      0,
+      0,
+      216,
+      32,
+      0,
+      120,
+      0,
+      0,
+      220
+    ],
+    "nul_rejected": true,
+    "rename_read_remove": true,
+    "unc_lexical_only": [
+      "\\\\example.invalid\\share",
+      "\\dir"
+    ]
+  },
+  "reader": {
+    "after_eof": [
+      103
+    ],
+    "after_regrowth": [
+      104
+    ],
+    "failed_seek_errno": 22,
+    "independent": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      104
+    ],
+    "position_after_failure": 7,
+    "position_after_shrink": 7,
+    "positions_after_replace": [
+      2,
+      1
+    ],
+    "remaining": [
+      99,
+      100,
+      101,
+      102
+    ]
+  }
+}

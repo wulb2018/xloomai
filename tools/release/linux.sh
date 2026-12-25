@@ -17,14 +17,21 @@ fi
 stage="$1" name="$2" out="$3" here="$(cd "$(dirname "$0")" && pwd)"
 command -v cargo >/dev/null || source "$HOME/.cargo/env"
 
-work="$HOME/.cache/xloom-release"
-rm -rf "$HOME/.cache/xloom-release/source" "$HOME/.cache/xloom-release/pack"
+cache="$HOME/.cache/xloom-release"
+mkdir -p "$cache"
+work=$(mktemp -d "$cache/stage.XXXXXXXX")
+cleanup() {
+    rm -rf -- "${work:?}"
+    if [ -n "${X_LINUX_SCOPE:-}" ]; then give_back; fi
+}
+trap cleanup EXIT
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 mkdir -p "$work/source" "$work/pack"
 # -m：时间写成现在，不然 cargo 看到提交时间比上次编译早，会以为没有改过。
 tar -xm -C "$work/source" -f "$stage/source.tar"
 cd "$work/source"
 s=$'\x1f'
-CARGO_TARGET_DIR="$work/target" \
+CARGO_TARGET_DIR="$cache/target" \
     CARGO_PROFILE_RELEASE_STRIP=symbols \
     CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work/source=x${s}--remap-path-prefix=$HOME/.cargo/registry/src=crates${s}--remap-path-prefix=$(rustc --print sysroot)=rust" \
     cargo build --release --locked --offline --target x86_64-unknown-linux-gnu -p x -p xhost -p xtest
@@ -35,7 +42,7 @@ cd "$work/pack"
 # Windows 的磁盘上所有文件都像是可以运行的，这里改回来。
 find "$name" -type d -exec chmod 755 {} +
 find "$name" -type f -exec chmod 644 {} +
-for p in x xhost xtest; do install -m 755 "$work/target/x86_64-unknown-linux-gnu/release/$p" "$name/"; done
+for p in x xhost xtest; do install -m 755 "$cache/target/x86_64-unknown-linux-gnu/release/$p" "$name/"; done
 
 # README 里写的系统要求要和程序实际需要的一致。
 # 标着 WEAK 的是有就用、没有也行的。

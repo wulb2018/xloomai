@@ -8,6 +8,11 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 out="$here/out"
+if [ -n "${2:-}" ]; then
+    [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || exit 2
+    out="$out/$2"
+fi
+(cd "$out" && sha256sum -c SHA256SUMS)
 
 # 取出手册里写明文件名的代码块（```x hello/hello.x），写成文件。
 files() {
@@ -130,9 +135,9 @@ case "${1:-all}" in
             linux
         else
             p=$(cygpath -m "$here")
-            MSYS_NO_PATHCONV=1 wsl.exe -d "${X_WSL:-Ubuntu}" -e bash "/mnt/$(echo "${p%%:*}" | tr 'A-Z' 'a-z')${p#*:}/verify.sh" linux
+            MSYS_NO_PATHCONV=1 wsl.exe -d "${X_WSL:-Ubuntu}" -e bash "/mnt/$(echo "${p%%:*}" | tr 'A-Z' 'a-z')${p#*:}/verify.sh" linux "${2:-}"
         fi
         ;;
-    all) "$0" windows && "$0" linux ;;
+    all) bash "$0" windows "${2:-}" && bash "$0" linux "${2:-}" ;;
     *) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

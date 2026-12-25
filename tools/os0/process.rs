@@ -46,8 +46,36 @@ fn emit(stream: impl Write, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
+#[cfg(unix)]
+fn opaque() -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    std::ffi::OsString::from_vec(vec![65, 255, 32, 128, 66])
+}
+
+#[cfg(windows)]
+fn opaque() -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(&[65, 0xd800, 32, 0xdc00, 66])
+}
+
 fn helper(mode: &str) -> io::Result<i32> {
     match mode {
+        "opaque" => {
+            let value = env::args_os().nth(2).unwrap();
+            if value != opaque() || value.to_str().is_some() {
+                return Err(io::Error::other("argument changed"));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                println!("{:?}", value.as_bytes());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::ffi::OsStrExt;
+                println!("{:?}", value.encode_wide().collect::<Vec<_>>());
+            }
+        }
         "args" => {
             let args: Vec<_> = env::args().skip(2).collect();
             println!("{args:?}");
@@ -71,6 +99,12 @@ fn helper(mode: &str) -> io::Result<i32> {
             let result = emit(io::stdout(), BINARY);
             match result {
                 Ok(()) => eprintln!("ok"),
+                Err(e) if cfg!(l42) => {
+                    if e.kind() != io::ErrorKind::BrokenPipe {
+                        return Err(e);
+                    }
+                    eprintln!("{}", e.raw_os_error().expect("pipe code"));
+                }
                 Err(e) => eprintln!("{:?}", e.kind()),
             }
         }
@@ -128,6 +162,9 @@ fn run(mode: &str) -> io::Result<()> {
     match mode {
         "args" => {
             cmd.args(ARGS);
+        }
+        "opaque" => {
+            cmd.arg(opaque()).env_clear();
         }
         "override" => {
             cmd.env("X147_EMPTY", "")
@@ -207,6 +244,17 @@ fn run(mode: &str) -> io::Result<()> {
         return Err(io::Error::other("unexpected stderr"));
     }
     match mode {
+        "opaque" => {
+            if !status.success() {
+                return Err(io::Error::other("opaque child"));
+            }
+            println!("opaque.units\t{}", String::from_utf8_lossy(&out).trim());
+        }
+        "early" if cfg!(l42) => {
+            let raw: i32 = String::from_utf8_lossy(&err).trim().parse().unwrap();
+            println!("early.raw\t{raw}");
+            println!("early.writer_result\t\"BrokenPipe\"");
+        }
         "args" => {
             if out.len() > 512 {
                 return Err(io::Error::other("argument length"));
@@ -250,8 +298,8 @@ fn run(mode: &str) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    if let Some(mode) = env::args().nth(1) {
-        std::process::exit(helper(&mode)?);
+    if let Some(mode) = env::args_os().nth(1) {
+        std::process::exit(helper(mode.to_str().unwrap())?);
     }
     let cwd = env::current_dir()?;
     std::fs::create_dir("child")?;
@@ -265,11 +313,19 @@ fn main() -> io::Result<()> {
     ] {
         run(mode)?;
     }
+    if cfg!(l42) {
+        run("opaque")?;
+    }
     println!("env.after\t{:?}", sample_env());
     println!("env.parent_cwd_unchanged\t{}", env::current_dir()? == cwd);
     // Absolute nonexistent name in the driver's new directory. No PATH search.
     match Command::new(cwd.join("absent-147.exe")).env_clear().spawn() {
-        Err(e) => println!("missing.error\t{:?}", format!("{:?}", e.kind())),
+        Err(e) => {
+            if cfg!(l42) {
+                println!("missing.raw\t{}", e.raw_os_error().expect("spawn code"));
+            }
+            println!("missing.error\t{:?}", format!("{:?}", e.kind()));
+        }
         Ok(child) => {
             let _guard = Direct(child);
             return Err(io::Error::other("unexpected executable"));

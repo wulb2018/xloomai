@@ -1,0 +1,29 @@
+{
+  "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "rustc": "1.100.1",
+  "samples": {
+    "early.writer_result": {
+      "portable_kind": "BrokenPipe",
+      "raw_code": 32,
+      "raw_domain": "errno"
+    },
+    "missing.error": {
+      "portable_kind": "NotFound",
+      "raw_code": 2,
+      "raw_domain": "errno"
+    },
+    "opaque": {
+      "code": 0,
+      "poll_wait_repeat_equal": true,
+      "success": true,
+      "units": [
+        65,
+        255,
+        32,
+        128,
+        66
+      ]
+    }
+  },
+  "target": "x86_64-unknown-linux-gnu"
+}

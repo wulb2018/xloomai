@@ -1,0 +1,29 @@
+{
+  "environment": "wsl",
+  "gtk3": "loaded",
+  "gtk4": "missing_at_system_path",
+  "packages": {
+    "alsa": "missing",
+    "gtk+-3.0": "missing",
+    "gtk4": "missing",
+    "libpipewire-0.3": "missing",
+    "libpulse": "missing",
+    "libsecret-1": "missing",
+    "openssl": "3.5.5",
+    "wayland-client": "missing",
+    "webkit2gtk-4.1": "missing",
+    "webkitgtk-6.0": "missing",
+    "x11": "missing"
+  },
+  "portal": "no_session_bus",
+  "probes": {
+    "DBUS_SESSION_BUS_ADDRESS": "missing",
+    "DISPLAY": "missing",
+    "WAYLAND_DISPLAY": "missing"
+  },
+  "session": "headless",
+  "wayland": "no_local_display",
+  "webkit41": "missing_at_system_path",
+  "webkit60": "missing_at_system_path",
+  "x11": "no_local_display"
+}
