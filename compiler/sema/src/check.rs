@@ -965,6 +965,9 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// 接口的成员：不能带泛型参数；写了 `remote` 时，成员和类型要能跨机器（remote.md 第 2 节）。
     fn iface_decl(&mut self, i: &'w Interface) {
+        if i.resource {
+            self.resource_protocol(i);
+        }
         let mut used: Vec<String> = Vec::new();
         for im in &i.members {
             let (name, generics, params, ret) = match &im.sig {
@@ -1794,7 +1797,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.pop();
         self.block_depth -= 1;
         if self.block_depth == 0 && std::mem::take(&mut self.has_resources) {
-            resource::check(b, &self.typed, &self.cx.w.std_mods, &mut self.diags);
+            resource::check(b, &self.typed, self.cx, &mut self.diags);
         }
     }
 
