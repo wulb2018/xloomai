@@ -303,7 +303,8 @@ pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Windows 上杀毒软件和索引服务会短暂占用刚改过的文件。
 fn retry(mut act: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    for _ in 0..if cfg!(windows) { 20 } else { 0 } {
+    #[cfg(windows)]
+    for _ in 0..20 {
         match act() {
             Err(e) if e.kind() == ErrorKind::PermissionDenied => {
                 std::thread::sleep(Duration::from_millis(20));

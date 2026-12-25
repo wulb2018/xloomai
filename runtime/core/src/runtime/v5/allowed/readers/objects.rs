@@ -7,6 +7,15 @@ use x_files::objects::{Access, Creation, Evidence, Info, Names, Opened, Options,
 type ResultIo<T> = io::Result<T>;
 
 impl Runtime {
+    pub fn allow_changes(
+        &self,
+        strand: &str,
+        key: &str,
+        root: Root,
+        wait: Duration,
+    ) -> Result<(), String> {
+        self.allow_objects(strand, key, root, Kind::Changes, wait)
+    }
     pub fn allow_files(
         &self,
         strand: &str,
@@ -472,7 +481,12 @@ impl Call<'_> {
             self.native_delivery = Some(turn);
             return Ok(Reply::Done(reply));
         }
-        let op = FILES[member];
+        let changes = contract == Contract::Changes;
+        let op = if changes {
+            CHANGES[member]
+        } else {
+            FILES[member]
+        };
         if member == 0 {
             let Some(seat) = site.gate.readers.reserve(self.vm.resource_owner()) else {
                 return Ok(failure(op, 5, None));
@@ -484,9 +498,16 @@ impl Call<'_> {
                 if turn.stop.stopped() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                let file = root.open(options(&data)?)?;
+                let file = if changes {
+                    let mut input = Input::new(&data);
+                    let names = path(&mut input)?;
+                    let capacity = number(&mut input)?;
+                    Device::Watch(Box::new(root.watch(names, capacity as usize)?))
+                } else {
+                    Device::Object(Box::new(root.open(options(&data)?)?))
+                };
                 Ok::<_, io::Error>(OpenFile {
-                    file: Device::Object(Box::new(file)),
+                    file,
                     _registration: turn.idle(),
                 })
             });
@@ -515,7 +536,7 @@ impl Call<'_> {
             .readers
             .find(self.vm.resource_owner(), site.id, id)
             .filter(|h| h.belongs(&self.readers.0));
-        if member == 12 {
+        if member == (if changes { 4 } else { 12 }) {
             if let Some(h) = found {
                 h.close()
             }
@@ -550,10 +571,14 @@ impl Call<'_> {
             if turn.stop.stopped() || loan.handle.closed() {
                 return None;
             }
-            let Device::Object(file) = &mut loan.held.as_mut().unwrap().file else {
-                unreachable!()
+            let (reply, next) = match &mut loan.held.as_mut().unwrap().file {
+                Device::Object(file) => operation(&root, file, member, &data[8..]),
+                Device::Watch(w) => observe(&root, w, member, &data[8..], || {
+                    turn.stop.stopped() || loan.handle.closed()
+                })
+                .unwrap_or_else(|e| (problem(op, e, None, None), None)),
+                Device::Reader(_) => unreachable!(),
             };
-            let (reply, next) = operation(&root, file, member, &data[8..]);
             Some((turn, loan, reply, next))
         });
         let Some((turn, loan, reply, next)) = work.await.map_err(|e| e.to_string())? else {
@@ -565,4 +590,65 @@ impl Call<'_> {
         self.delivery = Some(Delivery(Some(Pending::Borrow(loan, next))));
         Ok(Reply::Done(reply))
     }
+}
+const CHANGES: [&str; 5] = [
+    "changes.open",
+    "changes.now_ms",
+    "changes.snapshot",
+    "changes.next",
+    "changes.close",
+];
+fn observe(
+    root: &Root,
+    watch: &mut x_files::objects::watch::Watch,
+    index: usize,
+    data: &[u8],
+    stop: impl Fn() -> bool,
+) -> ResultIo<(Vec<u8>, Option<u64>)> {
+    use x_files::objects::watch::Hint;
+    let mut out = Output(vec![0]);
+    let mut commit = None;
+    match index {
+        1 => {
+            out.i64(watch.now());
+        }
+        2 => {
+            let snapshot = watch.snapshot(root)?;
+            out.record(|o| {
+                o.record(|i| {
+                    i.bytes(&snapshot.identity.0.to_le_bytes())
+                        .bytes(&snapshot.identity.1);
+                });
+                o.bytes(&snapshot.epoch).i64(snapshot.sequence);
+                o.0.extend([cfg!(windows) as u8, snapshot.complete as u8]);
+                o.list(&snapshot.entries, |o, (s, m)| {
+                    name(o, s);
+                    metadata(o, m)
+                });
+            });
+            if out.0.len() > Contract::Changes.abi().1.byte_limit() {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            if snapshot.complete {
+                commit = Some(0)
+            }
+        }
+        3 => {
+            let ms = number(&mut Input::new(data))?;
+            match watch.next(root, ms, stop)? {
+                Hint::Changed(n, t) => {
+                    out.u32(0).record(|o| {
+                        o.i64(n).i64(t);
+                    });
+                    commit = Some(n)
+                }
+                Hint::Overflow => system::choice(&mut out, 1),
+                Hint::Invalidated => system::choice(&mut out, 2),
+                Hint::Cancelled => system::choice(&mut out, 3),
+                Hint::Timeout => system::choice(&mut out, 4),
+            }
+        }
+        _ => return Err(bad()),
+    }
+    Ok((out.0, commit))
 }

@@ -12,6 +12,7 @@ use std::{
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "linux.rs")]
 mod os;
+pub mod watch;
 
 pub type Names = Vec<OsString>;
 type Result<T> = io::Result<T>;
@@ -49,6 +50,7 @@ pub struct Options {
 }
 
 pub struct Root {
+    origin: Option<std::path::PathBuf>,
     file: File,
     single: Option<Access>,
     rights: Rights,
@@ -121,6 +123,7 @@ impl Root {
         Ok(Self {
             file,
             single: None,
+            origin: Some(path.to_owned()),
             rights,
             serial: Arc::default(),
         })
@@ -133,6 +136,7 @@ impl Root {
         Ok(Self {
             file,
             single: Some(access),
+            origin: None,
             rights: Rights::default(),
             serial: Arc::default(),
         })
@@ -348,12 +352,15 @@ impl Root {
     pub fn entries(&self, path: &[OsString]) -> Result<Vec<(OsString, Info)>> {
         let dir = self.walk(path)?;
         let _guard = self.serial.lock().unwrap();
-        let mut names = os::entries(&dir)?;
+        Self::list_dir(&dir)
+    }
+    fn list_dir(dir: &File) -> Result<Vec<(OsString, Info)>> {
+        let mut names = os::entries(dir)?;
         names.sort();
         names
             .into_iter()
             .map(|name| {
-                let meta = info(&os::node(&dir, &name)?)?;
+                let meta = info(&os::node(dir, &name)?)?;
                 Ok((name, meta))
             })
             .collect()

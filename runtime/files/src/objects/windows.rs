@@ -66,6 +66,16 @@ fn child(
     how: NTCREATEFILE_CREATE_DISPOSITION,
     opts: NTCREATEFILE_CREATE_OPTIONS,
 ) -> Result<File> {
+    child_io(parent, name, rights, how, opts, true)
+}
+fn child_io(
+    parent: &File,
+    name: &OsStr,
+    rights: u32,
+    how: NTCREATEFILE_CREATE_DISPOSITION,
+    opts: NTCREATEFILE_CREATE_OPTIONS,
+    sync: bool,
+) -> Result<File> {
     let mut wide: Vec<_> = name.encode_wide().collect();
     let n = u16::try_from(wide.len() * 2).map_err(|_| invalid())?;
     let name = UNICODE_STRING {
@@ -94,7 +104,12 @@ fn child(
             FILE_ATTRIBUTE_NORMAL,
             ALL,
             how,
-            opts | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+            opts | FILE_OPEN_REPARSE_POINT
+                | if sync {
+                    FILE_SYNCHRONOUS_IO_NONALERT
+                } else {
+                    NTCREATEFILE_CREATE_OPTIONS(0)
+                },
             None,
             0,
         )
@@ -423,4 +438,108 @@ pub(super) fn set_permissions(f: &File, data: &[u8]) -> Result<()> {
         }
     }
     Ok(())
+}
+use super::watch::Batch;
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+// Both allocations stay at fixed addresses until completion. The dedicated
+// asynchronous handle has at most one outstanding request, without an APC.
+pub(super) struct Events {
+    handle: File,
+    state: Box<OVERLAPPED>,
+    buffer: Box<[u32; 8192]>,
+    armed: bool,
+}
+// SAFETY: exclusive ownership transfers with Events. The null event and
+// unused OVERLAPPED pointer do not refer to thread-local state.
+unsafe impl Send for Events {}
+impl Events {
+    pub(super) fn new(dir: &File) -> Result<Self> {
+        let handle = child_io(
+            dir,
+            OsStr::new(""),
+            DIR,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+            false,
+        )?;
+        if identity(&handle)? != identity(dir)? {
+            return Err(deny());
+        }
+        let mut events = Self {
+            handle,
+            state: Box::default(),
+            buffer: Box::new([0; 8192]),
+            armed: false,
+        };
+        events.arm()?;
+        Ok(events)
+    }
+    fn arm(&mut self) -> Result<()> {
+        *self.state = OVERLAPPED::default();
+        let result = unsafe {
+            fs::ReadDirectoryChangesW(
+                raw(&self.handle).0,
+                self.buffer.as_mut_ptr().cast(),
+                32768,
+                0,
+                0x15f,
+                std::ptr::null_mut(),
+                &mut *self.state,
+                None,
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.armed = true;
+        Ok(())
+    }
+    pub(super) fn poll(&mut self) -> Result<Batch> {
+        let mut size = 0;
+        if unsafe { GetOverlappedResult(raw(&self.handle).0, &*self.state, &mut size, 0) } == 0 {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(996) {
+                return Ok(Batch::Empty);
+            }
+            self.armed = false;
+            if e.raw_os_error() != Some(1022) {
+                return Ok(Batch::Invalid);
+            }
+            size = 0;
+        }
+        self.armed = false;
+        let mut batch = Batch::Lost;
+        let mut count = 0;
+        let mut pos = 0;
+        while pos + 12 <= size as usize {
+            let next = self.buffer[pos / 4] as usize;
+            let len = self.buffer[pos / 4 + 2] as usize;
+            if len > size as usize - pos - 12 {
+                break;
+            }
+            count += 1;
+            if next == 0 {
+                batch = Batch::Count(count);
+                break;
+            }
+            if !next.is_multiple_of(4) || next < 12 + len {
+                break;
+            }
+            pos += next;
+        }
+        self.arm()?;
+        Ok(batch)
+    }
+}
+impl Drop for Events {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut size = 0;
+            unsafe {
+                CancelIoEx(raw(&self.handle).0, &*self.state);
+                GetOverlappedResult(raw(&self.handle).0, &*self.state, &mut size, 1);
+            }
+        }
+    }
 }

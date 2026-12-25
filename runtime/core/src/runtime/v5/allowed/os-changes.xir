@@ -1,0 +1,130 @@
+xir 0.2
+unit "std.os" library
+
+type "std.os.DirectoryEntry" record size 152 align 8 {
+    name: "std.os.OsString" @0
+    info: "std.os.Metadata" @24
+}
+
+type "std.os.FileIdentity" record size 32 align 8 {
+    volume: "Bytes" @0
+    object: "Bytes" @16
+}
+
+type "std.os.Hint" choice size 24 align 8 {
+    changed(sequence: "I64" @8, tick: "I64" @16)
+    overflow
+    invalidated
+    cancelled
+    timeout
+}
+
+type "std.os.Listing" record size 72 align 8 {
+    root: "std.os.FileIdentity" @0
+    epoch: "Bytes" @32
+    sequence: "I64" @48
+    windows: "Bool" @56
+    complete: "Bool" @57
+    entries: "List[std.os.DirectoryEntry]" @64
+}
+
+type "std.os.Metadata" record size 128 align 8 {
+    kind: "std.os.NodeKind" @0
+    identity: "Option[std.os.FileIdentity]" @8
+    length: "Option[I64]" @48
+    modified: "Option[std.time.Instant]" @64
+    created: "Option[std.time.Instant]" @80
+    mode: "Option[U32]" @96
+    links: "Option[I64]" @104
+    sparse: "Option[Bool]" @120
+}
+
+type "std.os.NodeKind" choice size 4 align 4 {
+    regular
+    directory
+    symbolic
+    reparse
+    other
+}
+
+type "std.os.OsString" choice size 24 align 8 {
+    linux(data: "Bytes" @8)
+    windows(units: "List[U16]" @8)
+}
+
+type "std.os.Relative" record size 8 align 8 {
+    names: "List[std.os.OsString]" @0
+}
+
+type "std.os.WatchId" distinct "I64"
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.time.Instant" record size 8 align 8 {
+    unix_ns: "I64" @0
+}
+
+iface "std.os.Changes" @1 {
+    fn open(path: "std.os.Relative", capacity: "I64") -> "Result[std.os.WatchId, std.system.SystemErr]"
+    fn now_ms(id: "std.os.WatchId") -> "Result[I64, std.system.SystemErr]"
+    fn snapshot(id: "std.os.WatchId") -> "Result[std.os.Listing, std.system.SystemErr]"
+    fn next(id: "std.os.WatchId", timeout_ms: "I64") -> "Result[std.os.Hint, std.system.SystemErr]"
+    fn close(id: "std.os.WatchId") -> "Unit"
+}

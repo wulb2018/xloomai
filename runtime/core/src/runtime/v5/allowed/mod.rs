@@ -42,6 +42,7 @@ pub enum Allow {
 enum Kind {
     Files,
     Directory,
+    Changes,
     Console,
     Clock,
     Environment,
@@ -58,6 +59,7 @@ type Abi = (x_xir::Unit, Codec);
 pub(super) enum Contract {
     Files,
     Directory,
+    Changes,
     Console,
     Clock,
     Environment,
@@ -78,6 +80,7 @@ impl Kind {
             Self::Folder => "文件夹",
             Self::Files => "文件对象",
             Self::Directory => "目录项",
+            Self::Changes => "目录观察",
             Self::Console => "标准流",
             Self::Clock => "时钟",
             Self::Environment => "启动环境",
@@ -91,6 +94,7 @@ impl Kind {
             Self::Environment => "std.os.Environment@1",
             Self::Files => "std.os.Files@1",
             Self::Directory => "std.os.Directory@1",
+            Self::Changes => "std.os.Changes@1",
             Self::Console => "std.system.Console@1",
             Self::Clock => "std.system.Clock@1",
             Self::Events => "std.system.Events@1",
@@ -102,9 +106,10 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Files,
         Self::Directory,
+        Self::Changes,
         Self::Clock,
         Self::Console,
         Self::Environment,
@@ -121,6 +126,7 @@ impl Contract {
             Self::Environment => Kind::Environment,
             Self::Files => Kind::Files,
             Self::Directory => Kind::Directory,
+            Self::Changes => Kind::Changes,
             Self::Clock => Kind::Clock,
             Self::Console => Kind::Console,
             Self::Events => Kind::Events,
@@ -134,6 +140,7 @@ impl Contract {
             Self::Environment => "std.os.Environment",
             Self::Files => "std.os.Files",
             Self::Directory => "std.os.Directory",
+            Self::Changes => "std.os.Changes",
             Self::Console => "std.system.Console",
             Self::Clock => "std.system.Clock",
             Self::Events => "std.system.Events",
@@ -151,6 +158,7 @@ impl Contract {
     fn abi(self) -> &'static Abi {
         static ENVIRONMENT: OnceLock<Abi> = OnceLock::new();
         static FILES: OnceLock<Abi> = OnceLock::new();
+        static CHANGES: OnceLock<Abi> = OnceLock::new();
         static DIRECTORY: OnceLock<Abi> = OnceLock::new();
         static CLOCK: OnceLock<Abi> = OnceLock::new();
         static CONSOLE: OnceLock<Abi> = OnceLock::new();
@@ -164,6 +172,7 @@ impl Contract {
             Self::Environment => (&ENVIRONMENT, include_str!("os-environment.xir")),
             Self::Files => (&FILES, include_str!("os-files.xir")),
             Self::Directory => (&DIRECTORY, include_str!("os-directory.xir")),
+            Self::Changes => (&CHANGES, include_str!("os-changes.xir")),
             Self::Console => (&CONSOLE, include_str!("system-console.xir")),
             Self::Clock => (&CLOCK, include_str!("system-clock.xir")),
             Self::Events => (&EVENTS, include_str!("system-events.xir")),
@@ -542,7 +551,7 @@ impl Call<'_> {
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
             Contract::Environment => self.environment(site, member, input, mem).await?,
-            Contract::Files | Contract::Directory => {
+            Contract::Files | Contract::Directory | Contract::Changes => {
                 self.objects(site, contract, member, input, mem).await?
             }
             Contract::Clock | Contract::Console => {
