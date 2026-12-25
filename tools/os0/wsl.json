@@ -1,0 +1,81 @@
+{
+  "arch": "x86_64",
+  "audio_device": "untested",
+  "linux": {
+    "advertised": {
+      "DBUS_SESSION_BUS_ADDRESS": true,
+      "DISPLAY": true,
+      "PULSE_SERVER": true,
+      "WAYLAND_DISPLAY": true
+    },
+    "container_marker": false,
+    "distro": "ubuntu",
+    "environment": "wsl",
+    "glibc": "2.43",
+    "kernel": "6.18.33.2",
+    "packages": {
+      "alsa": "missing",
+      "gtk+-3.0": "missing",
+      "gtk4": "missing",
+      "libpipewire-0.3": "missing",
+      "libpulse": "missing",
+      "libsecret-1": "missing",
+      "openssl": "3.5.5",
+      "wayland-client": "missing",
+      "webkit2gtk-4.1": "missing",
+      "webkitgtk-6.0": "missing",
+      "x11": "missing"
+    },
+    "pkg_config": "2.5.1",
+    "probes": {
+      "DBUS_SESSION_BUS_ADDRESS": "ok",
+      "DISPLAY": "connected",
+      "WAYLAND_DISPLAY": "connected"
+    },
+    "release": "26.04",
+    "session": "socket_connected",
+    "wsl": true,
+    "wslg_mount": true
+  },
+  "logical_cpus": 24,
+  "os": "Linux",
+  "python": "3.14.4",
+  "rust": {
+    "cargo": "1.100.1",
+    "host": "x86_64-unknown-linux-gnu",
+    "rustc": "1.100.1",
+    "std_html_sha256": "5cbff4f2cf7cc84aa05c228170e06e9eba49add6c71400dd68c34260d1a1d924",
+    "std_lib_rs_sha256": "missing",
+    "targets": {
+      "x86_64-pc-windows-msvc": {
+        "cfg": [
+          "target_abi=\"\"",
+          "target_arch=\"x86_64\"",
+          "target_endian=\"little\"",
+          "target_env=\"msvc\"",
+          "target_family=\"windows\"",
+          "target_os=\"windows\"",
+          "target_pointer_width=\"64\"",
+          "target_vendor=\"pc\""
+        ],
+        "std": "missing"
+      },
+      "x86_64-unknown-linux-gnu": {
+        "cfg": [
+          "target_abi=\"\"",
+          "target_arch=\"x86_64\"",
+          "target_endian=\"little\"",
+          "target_env=\"gnu\"",
+          "target_family=\"unix\"",
+          "target_os=\"linux\"",
+          "target_pointer_width=\"64\"",
+          "target_vendor=\"unknown\""
+        ],
+        "std": "present"
+      }
+    }
+  },
+  "schema": 1,
+  "window_smoke": "untested",
+  "windows": "not_applicable"
+}
