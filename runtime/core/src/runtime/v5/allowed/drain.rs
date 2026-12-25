@@ -11,7 +11,6 @@ enum Phase {
 }
 
 struct State {
-    readers: Vec<std::sync::Weak<crate::runtime::resources::Handle<readers::FileSlot>>>,
     phase: Phase,
     workers: Vec<Worker>,
 }
@@ -32,32 +31,13 @@ impl State {
 }
 
 pub(super) struct Gate {
+    pub(super) readers: resources::Parent<readers::FileSlot>,
     place: String,
     state: Mutex<State>,
     done: Condvar,
 }
 
 impl Gate {
-    pub(super) fn watch(
-        &self,
-        file: &Arc<crate::runtime::resources::Handle<readers::FileSlot>>,
-    ) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if state.phase != Phase::Open {
-            return false;
-        }
-        state.readers.retain(|r| r.strong_count() != 0);
-        state.readers.push(Arc::downgrade(file));
-        true
-    }
-
-    fn close_readers(&self) {
-        let readers = std::mem::take(&mut self.state.lock().unwrap().readers);
-        for file in readers.into_iter().filter_map(|r| r.upgrade()) {
-            file.close();
-        }
-    }
-
     fn count(&self, counts: &mut GrantCounts) {
         let state = self.state.lock().unwrap();
         match state.phase {
@@ -71,10 +51,10 @@ impl Gate {
 
     pub(super) fn new(place: String) -> Self {
         Self {
+            readers: resources::Parent::new(&readers::TABLE),
             place,
             state: Mutex::new(State {
                 phase: Phase::Open,
-                readers: vec![],
                 workers: vec![],
             }),
             done: Condvar::new(),
@@ -114,7 +94,7 @@ impl Gate {
             state.phase = Phase::Closed;
             self.done.notify_all();
             drop(state);
-            self.close_readers();
+            self.readers.revoke();
         }
     }
 
@@ -290,7 +270,7 @@ impl Runtime {
 
     pub(super) fn finish_local(&self, site: &Site, grace: Duration) -> LocalDrain {
         let start = Instant::now();
-        site.gate.close_readers();
+        site.gate.readers.revoke();
         self.wakeups.notify();
         if !grace.is_zero() {
             // 编排的卸载步骤会同步等在途调用。先通知读和程序取消，

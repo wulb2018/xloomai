@@ -207,7 +207,7 @@ impl Call<'_> {
         permit: &Arc<Permit>,
     ) -> Result<u64, String> {
         let req = wire::request(1, args)?;
-        let Some(seat) = CONNECTIONS.reserve(&self.vm.inner, self.vm.id) else {
+        let Some(seat) = permit.connections().reserve(self.vm.resource_owner()) else {
             return self.refuse(ret, Failure::Large);
         };
         let vm = self.vm.clone();
@@ -266,7 +266,7 @@ impl Call<'_> {
         permit: &Arc<Permit>,
     ) -> Result<u64, String> {
         let req = wire::request(1, args)?;
-        let Some(seat) = CONNECTIONS.reserve(&self.vm.inner, self.vm.id) else {
+        let Some(seat) = permit.connections().reserve(self.vm.resource_owner()) else {
             return self.refuse(ret, Failure::Large);
         };
         let vm = self.vm.clone();
@@ -329,7 +329,8 @@ impl Call<'_> {
         Ok(0)
     }
     fn line(&self, kind: Kind, id: i64) -> Option<Arc<Line>> {
-        CONNECTIONS.find(&self.vm.inner, self.vm.id, kind, id)
+        let grant = self.vm.st().outbound.clone();
+        grant.connections.find(self.vm.resource_owner(), kind, id)
     }
     fn refuse(&self, ret: usize, e: Failure) -> Result<u64, String> {
         wire::refuse(&self.temp, ret, e)?;
