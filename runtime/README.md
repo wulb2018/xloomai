@@ -527,6 +527,8 @@ xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.c
 
 线写 `need git: process.Program@1`，用户放行一个程序，线就能运行它。规定见 [`spec/fs.md`](../spec/fs.md) 第 5 节。
 
+运行时在同一次调用中分别记录启动、停止原因、实际终态和两路输出。见[受管程序的内部结果](core/src/program.md)。当前 X 接口仍返回原来的 Output 或 ProcessErr。
+
 ```powershell
 xhost --allow-program tool.Tool.git="C:\Program Files\Git\cmd\git.exe" tool.Tool.xs --control
 ```

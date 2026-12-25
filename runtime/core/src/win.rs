@@ -201,6 +201,16 @@ extern "system" {
 /// 一个子进程和它启动的全部进程。放在一个作业里，宿主意外退出时也跟着结束。
 pub struct Tree(*mut c_void);
 
+#[derive(Debug)]
+pub(crate) struct ResumeError(pub u32);
+
+impl std::fmt::Display for ResumeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("启动以后没有运行起来")
+    }
+}
+impl std::error::Error for ResumeError {}
+
 // SAFETY: 句柄可以在任何线程上使用。
 unsafe impl Send for Tree {}
 
@@ -234,8 +244,9 @@ impl Tree {
             {
                 return Err(std::io::Error::last_os_error());
             }
-            if NtResumeProcess(child.as_raw_handle()) < 0 {
-                return Err(std::io::Error::other("启动以后没有运行起来"));
+            let status = NtResumeProcess(child.as_raw_handle());
+            if status < 0 {
+                return Err(std::io::Error::other(ResumeError(status as u32)));
             }
             Ok(job)
         }

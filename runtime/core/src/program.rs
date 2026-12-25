@@ -1,8 +1,10 @@
 //! 运行用户放行的一个程序（spec/fs.md 第 5 节）。都是阻塞的，和线的交界在 `runtime/v5/allowed`。
-use crate::child::Stop;
+mod detail;
+use crate::child::{StartError, Stop};
+pub(crate) use detail::*;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -76,22 +78,26 @@ impl Program {
         self.0.to_string_lossy().into()
     }
 
-    /// 运行一次，等它结束。返回时它和它启动的程序都已经结束，包括它留在后台的。
-    pub fn run(&self, call: Call, stop: &Stop) -> Result<Output, Failure> {
+    /// 同一次执行保留兼容回答与结构化事实。
+    pub fn run(&self, call: Call, stop: &Stop) -> Report {
         if call.limit.is_zero() {
-            return Err(Failure::Timeout);
+            return Detail::before(Stage::Limit, Cause::library(Reason::TimedOut))
+                .failed(Failure::Timeout);
         }
         if call.args.iter().any(|a| a.contains('\0')) {
-            return Err(Failure::Failed("参数里不能有编号为 0 的字符".into()));
+            return Detail::before(Stage::Arguments, Cause::library(Reason::InvalidArgument))
+                .failed(Failure::Failed("参数里不能有编号为 0 的字符".into()));
         }
         let mut empty = None;
         let folder = match call.folder {
             Some(folder) => folder,
-            None => {
-                let made = Empty::new();
-                let made = made.map_err(|e| Failure::Failed(format!("建不了临时文件夹：{e}")))?;
-                empty.insert(made).0.clone()
-            }
+            None => match Empty::new() {
+                Ok(made) => empty.insert(made).0.clone(),
+                Err(e) => {
+                    return Detail::before(Stage::Temporary, Cause::io(&e))
+                        .failed(Failure::Failed(format!("建不了临时文件夹：{e}")))
+                }
+            },
         };
         let mut command = Command::new(&self.0);
         command
@@ -106,10 +112,21 @@ impl Program {
             .stderr(Stdio::piped());
         hide_secrets(&mut command);
         let started = Instant::now();
-        let mut child = match stop.start(&mut command) {
+        let mut child = match stop.start_detailed(&mut command) {
             Ok(Some(child)) => child,
-            Ok(None) => return Err(Failure::Failed("已取消".into())),
-            Err(e) => return Err(self.refused(&e)),
+            Ok(None) => {
+                return Detail::before(Stage::Start, Cause::library(Reason::Cancelled))
+                    .cancelled()
+                    .failed(Failure::Failed("已取消".into()))
+            }
+            Err(StartError::Spawn(e)) => return self.refused(Stage::Start, &e),
+            Err(StartError::Adopt(e, status)) => {
+                let mut report = self.refused(Stage::Adopt, &e);
+                report.detail.started = Some(true);
+                report.detail.stop = Some(StopReason::AdoptFailed);
+                report.detail.waited(status);
+                return report;
+            }
         };
         if let Some(mut pipe) = child.stdin.take() {
             // 它可以不读完就结束。
@@ -118,57 +135,84 @@ impl Program {
         let out = Kept::from(child.stdout.take().unwrap());
         let err = Kept::from(child.stderr.take().unwrap());
         let limit = call.limit.min(LONGEST);
+        let interrupted = |cause, reason| {
+            let mut detail = Detail::before(Stage::Wait, cause);
+            detail.started = Some(true);
+            if stop.stop_running() {
+                detail.stop = Some(reason);
+            } else {
+                detail.stop = Some(StopReason::Cancelled);
+                detail.cancelled = true;
+            }
+            detail
+        };
         let status = loop {
             match stop.settle(&mut child) {
                 Ok(Some(status)) => break status,
                 Err(e) => {
-                    stop.now();
-                    return Err(Failure::Failed(format!("等不到 {}：{e}", self.place())));
+                    let cause = Cause::io(&e);
+                    let mut d = interrupted(cause, StopReason::WaitFailed);
+                    d.wait_error = Some(cause);
+                    d.stdout = out.snapshot();
+                    d.stderr = err.snapshot();
+                    return d.failed(Failure::Failed(format!("等不到 {}：{e}", self.place())));
                 }
                 Ok(None) => {}
             }
             let past = started.elapsed();
             if past >= limit {
-                stop.now();
-                while matches!(stop.settle(&mut child), Ok(None)) {
-                    thread::sleep(Duration::from_millis(1));
+                let mut d = interrupted(Cause::library(Reason::TimedOut), StopReason::Timeout);
+                loop {
+                    match stop.settle(&mut child) {
+                        Ok(None) => thread::sleep(Duration::from_millis(1)),
+                        Ok(Some(status)) => {
+                            d.waited(Ok(status));
+                            break;
+                        }
+                        Err(e) => {
+                            d.waited(Err(e));
+                            break;
+                        }
+                    }
                 }
-                return Err(Failure::Timeout);
+                d.stdout = out.snapshot();
+                d.stderr = err.snapshot();
+                return d.failed(Failure::Timeout);
             }
             // 短的很快就知道，长的不用一直看。
             let pause = (past / 10).clamp(Duration::from_millis(1), Duration::from_millis(50));
             thread::sleep(pause.min(limit - past));
         };
         let ((out, a), (err, b)) = (out.finish(), err.finish());
-        Ok(Output {
-            code: exit_code(status),
-            out,
-            err,
-            is_cut: a || b,
-        })
+        let detail = Detail::finished(status, a, b);
+        Report {
+            detail,
+            result: Ok(Output {
+                code: detail.exit.map_or(1, Exit::compatible),
+                out,
+                err,
+                is_cut: a.cut || b.cut,
+            }),
+        }
     }
 
-    fn refused(&self, e: &io::Error) -> Failure {
+    fn refused(&self, stage: Stage, e: &io::Error) -> Report {
         /// 要管理员才能运行；杀毒软件不让运行。
         const BLOCKED: [i32; 3] = [740, 225, 1260];
         let place = self.place();
+        let mut cause = Cause::io(e);
         let blocked = cfg!(windows) && e.raw_os_error().is_some_and(|c| BLOCKED.contains(&c));
-        if e.kind() == ErrorKind::PermissionDenied || blocked {
-            return Failure::Denied(format!("系统不让运行 {place}：{e}"));
-        }
-        if !self.0.is_file() {
-            return Failure::Failed(format!("没有这个程序了：{place}"));
-        }
-        Failure::Failed(format!("运行不了 {place}：{e}"))
+        let failure = if e.kind() == ErrorKind::PermissionDenied || blocked {
+            cause.reason = Reason::PermissionDenied;
+            Failure::Denied(format!("系统不让运行 {place}：{e}"))
+        } else if !self.0.is_file() {
+            // 仅保留旧错误文本原有的检查，详细原因来自启动操作本身。
+            Failure::Failed(format!("没有这个程序了：{place}"))
+        } else {
+            Failure::Failed(format!("运行不了 {place}：{e}"))
+        };
+        Detail::before(stage, cause).failed(failure)
     }
-}
-
-fn exit_code(status: ExitStatus) -> i32 {
-    #[cfg(unix)]
-    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
-        return 128 + signal;
-    }
-    status.code().unwrap_or(1)
 }
 
 /// 别的环境变量照用户的给，代理设置也在里面。
@@ -185,33 +229,47 @@ fn hide_secrets(command: &mut Command) {
 /// 一边运行一边收下来的输出，满了以后的读出来丢掉，免得程序停在写上。
 struct Kept {
     /// 收到的，和有没有丢掉的。
-    data: Arc<Mutex<(Vec<u8>, bool)>>,
+    data: Arc<Mutex<(Vec<u8>, Pipe)>>,
     end: mpsc::Receiver<()>,
 }
 impl Kept {
     fn from(mut pipe: impl Read + Send + 'static) -> Self {
-        let data = Arc::<Mutex<(Vec<u8>, bool)>>::default();
+        let data = Arc::<Mutex<(Vec<u8>, Pipe)>>::default();
         let (done, end) = mpsc::channel();
         let mine = data.clone();
         thread::spawn(move || {
             let mut block = vec![0; 1 << 16];
+            let mut read = Some(0_u64);
             loop {
                 let n = match pipe.read(&mut block) {
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => {
+                        mine.lock().unwrap().1.read = read;
+                        break;
+                    }
+                    Err(e) => {
+                        mine.lock().unwrap().1.failure = Some(Cause::io(&e));
+                        break;
+                    }
                     Ok(n) => n,
                 };
                 let mut data = mine.lock().unwrap();
                 let room = (MAX_OUTPUT - data.0.len()).min(n);
                 data.0.extend(&block[..room]);
-                data.1 |= room < n;
+                data.1.kept = data.0.len();
+                data.1.cut |= room < n;
+                read = read.and_then(|total| total.checked_add(n as u64));
             }
             let _ = done.send(());
         });
         Self { data, end }
     }
+    /// 原来不等管道的失败路径只试取快照，不延长等待。
+    fn snapshot(&self) -> Option<Pipe> {
+        self.data.try_lock().ok().map(|data| data.1)
+    }
     /// 程序都结束以后马上就到头了。Linux 上自己另开会话的程序可能还占着，不等它。
-    fn finish(self) -> (Vec<u8>, bool) {
+    fn finish(self) -> (Vec<u8>, Pipe) {
         let _ = self.end.recv_timeout(Duration::from_secs(1));
         std::mem::take(&mut *self.data.lock().unwrap())
     }
