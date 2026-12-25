@@ -1,4 +1,4 @@
-//! X09 编译期绑定。只允许嵌入者审核的无额外动态依赖、同步且可重入的库。
+//! X09 编译期绑定。普通库无额外动态依赖，目录观察单独核对系统依赖和借用。
 use crate::{
     child::Stop,
     program::{Call, Program},
@@ -12,7 +12,9 @@ use std::{
     time::Duration,
 };
 
+mod directory;
 mod platform;
+pub(crate) use directory::Cancel;
 
 const LIMIT: usize = 8 << 20;
 const WORKER: &str = "--x-native-worker-v1";
@@ -51,6 +53,7 @@ pub struct Binding {
 }
 
 pub(crate) struct Bound {
+    directory: Option<Box<directory::Directory>>,
     binding: Binding,
     worker: Option<Program>,
     timeout: Duration,
@@ -106,6 +109,23 @@ impl Binding {
 
     /// 核对批准后构造一次性授权。再由 Runtime::allow_native 指定实例、线和依赖。
     pub fn adapter(self, approval: Approval<'_>) -> Result<NativeAdapter, String> {
+        self.authorize(approval, None)
+    }
+
+    /// Trusted host grant. The path comes from the embedding application, never X.
+    pub fn directory_adapter(
+        self,
+        approval: Approval<'_>,
+        path: &Path,
+    ) -> Result<NativeAdapter, String> {
+        self.authorize(approval, Some(path))
+    }
+
+    fn authorize(
+        self,
+        approval: Approval<'_>,
+        path: Option<&Path>,
+    ) -> Result<NativeAdapter, String> {
         if self.mode != approval.mode
             || self.digest != approval.digest
             || self.permissions != approval.permissions
@@ -119,6 +139,17 @@ impl Binding {
             return Err("绑定入口容量无效".into());
         }
         self.file()?;
+        let directory = match path {
+            Some(root)
+                if self.mode == Mode::Trusted && self.permissions == ["directory.observe"] =>
+            {
+                Some(Box::new(
+                    directory::Directory::open(root).map_err(|e| format!("无法授权目录：{e}"))?,
+                ))
+            }
+            None if !self.permissions.contains(&"directory.observe") => None,
+            _ => return Err("目录观察需要独立批准和本地目录".into()),
+        };
         let worker = if self.mode == Mode::Worker {
             if !WORKERS
                 .get()
@@ -139,6 +170,7 @@ impl Binding {
         NativeAdapter::bound(
             self.xir,
             Bound {
+                directory,
                 binding: self,
                 worker,
                 timeout: approval.worker_timeout,
@@ -146,13 +178,21 @@ impl Binding {
         )
     }
 
-    fn call(self, member: usize, input: &[u8]) -> Result<Vec<u8>, String> {
+    fn call(
+        self,
+        member: usize,
+        input: &[u8],
+        scope: Option<(&directory::Directory, &Cancel)>,
+    ) -> Result<Vec<u8>, String> {
         let cap = *self.capacities.get(member).ok_or("未声明的原生成员")?;
         if input.len() > LIMIT || cap > LIMIT {
             return Err("适配器缓冲超过上限".into());
         }
         let (file, path) = self.file()?;
         let lib = platform::Library::load(&file, &path)?;
+        let _loan = scope
+            .map(|(root, cancel)| directory::Loan::enter(&lib, root, cancel))
+            .transpose()?;
         let mut pointers = Vec::new();
         for symbol in self.symbols {
             let name = CString::new(*symbol).map_err(|_| "无效符号")?;
@@ -208,7 +248,7 @@ impl Binding {
             std::process::exit(65)
         }
         let member = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-        let Ok(data) = binding.call(member, &bytes[4..]) else {
+        let Ok(data) = binding.call(member, &bytes[4..], None) else {
             std::process::exit(66)
         };
         let mut out = std::io::stdout().lock();
@@ -226,17 +266,30 @@ impl Binding {
 }
 
 impl Bound {
+    pub(crate) fn cancellation(&self) -> Result<Option<std::sync::Arc<Cancel>>, String> {
+        self.directory
+            .as_ref()
+            .map(|_| Cancel::new().map(std::sync::Arc::new))
+            .transpose()
+            .map_err(|e| e.to_string())
+    }
     pub(crate) fn invoke(
         &self,
         member: usize,
         data: &[u8],
         stop: &Stop,
+        cancel: Option<&Cancel>,
     ) -> Result<Vec<u8>, String> {
         if data.len() > LIMIT {
             return Err("原生输入超限，未发送".into());
         }
         let Some(worker) = &self.worker else {
-            return self.binding.call(member, data);
+            let scope = match (&self.directory, cancel) {
+                (Some(root), Some(cancel)) => Some((root.as_ref(), cancel)),
+                (None, None) => None,
+                _ => return Err("目录借用缺少取消对象".into()),
+            };
+            return self.binding.call(member, data, scope);
         };
         let cap = *self
             .binding

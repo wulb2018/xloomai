@@ -185,9 +185,19 @@ pub unsafe extern "C" fn notify(context: *mut c_void, data: *const u8, len: usiz
 }
 
 #[derive(Default)]
-pub(super) struct Registrations(HashMap<String, Weak<Mutex<Queue>>>);
+pub(super) struct Registrations(
+    HashMap<String, Weak<Mutex<Queue>>>,
+    Vec<Weak<tokio::sync::Notify>>,
+);
 impl Registrations {
+    pub(super) fn watch(&mut self, release: &Arc<tokio::sync::Notify>) {
+        self.1.retain(|r| r.strong_count() > 0);
+        self.1.push(Arc::downgrade(release));
+    }
     pub(super) fn close(&mut self) {
+        for release in self.1.drain(..).filter_map(|r| r.upgrade()) {
+            release.notify_one();
+        }
         for (_, weak) in self.0.drain() {
             if let Some(gate) = weak.upgrade() {
                 Callback(gate).finish(End::Stopped)
