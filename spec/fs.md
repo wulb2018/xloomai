@@ -166,7 +166,7 @@ strand Album @1 {
 | `phase: ProcessPhase` | `request` 为参数、排队准备或启动前时限。`directory` 为工作目录授权或临时目录准备。`launch` 为启动。`running` 为运行、等待或停止。`response` 为交付结果。证据不足给 `unknown` |
 | `state: ProcessState` | `not_started` 确认没有启动。`started(status)` 确认已经启动，其中 `status` 为观察到的 `ExitStatus`，缺少终态时为 `unknown`。连是否启动都不能确认时用外层 `unknown` |
 
-例如零时限给 `timed_out`、`request`、`not_started`。启动后超时给 `timed_out`、`running`、`started(status)`，终态按实际观察填写。两者都不能凭超时补造系统码。程序一旦启动，单凭回收或退出不能断定外部效果。取消与断线继续走原通道，不因此生成第二个返回结果。工作目录可来自同线获准的两种文件夹接口，拒绝时不得泄露未放行的目录是否存在。
+例如目录验证通过后，零时限给 `timed_out`、`request`、`not_started`。启动后超时给 `timed_out`、`running`、`started(status)`，终态按实际观察填写。两者都不能凭超时补造系统码。程序一旦启动，单凭回收或退出不能断定外部效果。取消与断线继续走原通道，不因此生成第二个返回结果。换线取消在途调用时只交付一次取消，后续调用使用新接口。工作目录可来自同线获准的两种文件夹接口，拒绝时不得泄露未放行的目录是否存在。
 
 ## 6　测试
 

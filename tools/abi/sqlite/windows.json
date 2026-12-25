@@ -1,0 +1,192 @@
+{
+  "equal": true,
+  "observed": {
+    "close": [
+      {
+        "busy": 1,
+        "extended": 5,
+        "primary": 5,
+        "rc": 5,
+        "statements": 2
+      },
+      {
+        "busy": 0,
+        "extended": 5,
+        "primary": 5,
+        "rc": 5,
+        "statements": 1
+      },
+      {
+        "busy": 0,
+        "rc": 0,
+        "statements": 0
+      }
+    ],
+    "finalized": 26,
+    "memory_only": true,
+    "payload_binding": [
+      "blob",
+      "empty_blob",
+      "unbound",
+      "null",
+      "blob"
+    ],
+    "prepared": 26,
+    "rows": [
+      {
+        "id": 1,
+        "label": {
+          "kind": "text",
+          "length": 5,
+          "value": "hello"
+        },
+        "payload": {
+          "kind": "blob",
+          "length": 4,
+          "value": "4100ff80"
+        }
+      },
+      {
+        "id": 2,
+        "label": {
+          "kind": "text",
+          "length": 6,
+          "value": "\u4e2d\u6587"
+        },
+        "payload": {
+          "kind": "blob",
+          "length": 0,
+          "value": ""
+        }
+      },
+      {
+        "id": 3,
+        "label": {
+          "kind": "text",
+          "length": 7,
+          "value": "unbound"
+        },
+        "payload": {
+          "kind": "null",
+          "length": 0,
+          "value": null
+        }
+      },
+      {
+        "id": 4,
+        "label": {
+          "kind": "text",
+          "length": 0,
+          "value": ""
+        },
+        "payload": {
+          "kind": "null",
+          "length": 0,
+          "value": null
+        }
+      },
+      {
+        "id": 5,
+        "label": {
+          "kind": "text",
+          "length": 5,
+          "value": "again"
+        },
+        "payload": {
+          "kind": "blob",
+          "length": 1,
+          "value": "00"
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "autocommit": true,
+        "stage": "created",
+        "visible": 0
+      },
+      {
+        "autocommit": false,
+        "stage": "before_commit",
+        "visible": 4
+      },
+      {
+        "autocommit": true,
+        "stage": "committed",
+        "visible": 4
+      },
+      {
+        "autocommit": false,
+        "stage": "before_rollback",
+        "visible": 5
+      },
+      {
+        "autocommit": true,
+        "stage": "rolled_back",
+        "visible": 4
+      },
+      {
+        "autocommit": false,
+        "stage": "unique_failed",
+        "visible": 5
+      },
+      {
+        "autocommit": true,
+        "stage": "failure_rolled_back",
+        "visible": 4
+      },
+      {
+        "autocommit": true,
+        "stage": "reused",
+        "visible": 5
+      }
+    ],
+    "unique": {
+      "after_rollback": 0,
+      "autocommit": false,
+      "extended": 2067,
+      "finalize": 19,
+      "pending_after_finalize": 0,
+      "primary": 19,
+      "rc": 19,
+      "stage": "step"
+    }
+  },
+  "runs": 2,
+  "system": {
+    "architecture": "x86_64",
+    "file": "winsqlite3.dll",
+    "format": "PE",
+    "library": "winsqlite3.dll",
+    "required": [
+      "sqlite3_bind_blob",
+      "sqlite3_bind_null",
+      "sqlite3_bind_text",
+      "sqlite3_clear_bindings",
+      "sqlite3_close",
+      "sqlite3_column_blob",
+      "sqlite3_column_bytes",
+      "sqlite3_column_count",
+      "sqlite3_column_int64",
+      "sqlite3_column_text",
+      "sqlite3_column_type",
+      "sqlite3_db_filename",
+      "sqlite3_errcode",
+      "sqlite3_extended_errcode",
+      "sqlite3_finalize",
+      "sqlite3_get_autocommit",
+      "sqlite3_libversion",
+      "sqlite3_libversion_number",
+      "sqlite3_next_stmt",
+      "sqlite3_open_v2",
+      "sqlite3_prepare_v2",
+      "sqlite3_reset",
+      "sqlite3_sourceid",
+      "sqlite3_step",
+      "sqlite3_stmt_busy"
+    ],
+    "source_id": "2026-07-24 19:02:57 bf7c7f30031888f4e796e429ab3978879485813aaca6f641c7b33e4e09459bcc",
+    "version": "3.53.4",
+    "version_number": 3053004
+  }
+}

@@ -414,6 +414,8 @@ fn read_tag(data: Bytes) -> Result[Option[Bytes], io.BufferErr] {
 
 ## 18　`std.system`
 
+要对照 C 的结构体，按 [C 声明格式](../../../spec/c-abi.md)提供 JSON，用 `x abi 声明.json --target x86_64-pc-windows-msvc` 或 `--target x86_64-unknown-linux-gnu` 查看字段偏移。加 `--emit x` 生成已检查的普通 X 记录，`--emit c-check` 生成应放在原头文件之后的 C11 断言。两目标的 `long` 宽度不同。X 的 `List` 不能直接当 C 内联数组。生成值类型不授予调用原生库的权限。
+
 宿主支持时，用 `need files: system.Folder@1` 直接接收结构化文件错误，见 [files.md](files.md)。它与 `fs.Folder@1` 是两个接口，成功值相同。
 
 用 `need app: system.Program@1` 区分 `ProcessOutput.status` 和 `ProcessFailure`。前者是 `ExitStatus`，后者包含 `cause: SystemErr`、`phase: ProcessPhase`、`state: ProcessState`。传入 `process.Call`，仍用 `fire` 和补偿。详见 [files.md 第 5.1 节](files.md)。

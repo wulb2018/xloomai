@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! x new <目录>                       建一个新项目（spec/run.md）
+//! x abi <声明.json> --target <目标> [--emit json|x|c-check] 计算目标 C 布局
 //! x run <文件或目录> [工具 [名字=值]...]
 //!                                    编译并运行（spec/run.md）
 //! x check <文件或目录>... [--json]   检查源码（语法与名字解析），报告诊断；有错误时退出码为 1
@@ -20,6 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod abi;
 mod cases;
 mod fix;
 mod fmt;
@@ -40,6 +42,8 @@ fn local_grant(target: &str) -> Option<&'static str> {
 
 const USAGE: &str = "用法：
   x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试
+  x abi <声明.json> --target <目标> [--emit json|x|c-check]
+                                     输出目标 C 布局、X 记录或 C11 校验代码（spec/c-abi.md）
   x run <文件或目录> [工具 [名字=值]...] [--yes] [--json] [宿主的选项]
                                      编译并运行（spec/run.md）。写了工具就调用一次，打印结果；不写就一直运行，
                                      一行一个命令。--yes 直接同意要人点头的事；
@@ -112,6 +116,7 @@ fn command() -> ExitCode {
     let json = args.iter().any(|a| a == "--json");
     let paths: Vec<&str> = args[1..].iter().filter(|a| !a.starts_with("--")).map(|s| s.as_str()).collect();
     match cmd.as_str() {
+        "abi" => abi::run(&args[1..]),
         "new" if args.len() == 2 && !args[1].starts_with('-') => new::run(&args[1]),
         "run" => run::run(&args[1..]).unwrap_or_else(|| {
             eprintln!("{USAGE}");
