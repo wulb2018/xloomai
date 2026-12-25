@@ -10,6 +10,7 @@
 - 默认超时 30 秒（`net.default_timeout`）。**调用大模型要加长**：`var req = ...`，然后 `set req.timeout = 5min`。
 - **key 不要写在代码里**，也不要让用户把 key 传给工具。在 `x.pack` 写 `allow key "名字"`，请求上用 `with_key` 或 `with_bearer`，由宿主在发送时填上，程序看不到内容。
 - `http` 要收完整个回答才返回，最大 16 MiB。想边收边显示用 `net.Live`，对方会主动推消息过来用 `net.Socket`（第 4 节），权限和 key 的写法一样。
+- 宿主可能撤销当前实例的内置出站权限。新请求返回 `denied`，在途请求和旧连接可能返回 `closed`。换线无法恢复权限。请求可能已经送达，涉及写入时先核对结果，避免重复执行。
 
 `x.pack` 里和网络有关的行：
 
