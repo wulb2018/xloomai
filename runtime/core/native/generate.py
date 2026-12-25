@@ -221,6 +221,7 @@ def generate(args):
     args.out.mkdir(parents=True, exist_ok=False)
     for name, text in files.items():
         (args.out / name).write_bytes(text.encode("utf-8"))
+    return symbol, report
 
 
 if __name__ == "__main__":

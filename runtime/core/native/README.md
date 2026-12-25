@@ -28,3 +28,25 @@ Linux 改用 target/debug/x 和 x86_64-unknown-linux-gnu。输出目录须尚不
 - 每代放行共享本地并发上限。已进入 C 的调用不能强制打断。取消或封口后不再交付迟到结果，已经发生的外部效果不会自动回滚。适配器必须在有限时间返回。用 resource_snapshot().native 观察，用 revoke_local 和 LocalDrain::wait 确认实际退出。未获确认时不得提前卸载代码或释放其依赖。
 
 [测试员 A 范围](../../../tests/scope/OS2-R08-codex.md)
+
+## R43 编译与链接预检
+
+只使用可信的本地编译工具、声明、头文件、对象与库。在工作树根执行，Windows 使用 VS x64 开发者终端。
+
+```text
+python -B runtime/core/native/verify.py spec/abi-examples/ledger.json --x target/debug/x.exe --module inspectabi --target x86_64-pc-windows-msvc --header tools/abi/embedded/ledger.h --lifetime call --header-only
+cl /nologo /std:c11 /MD /c tools/abi/reference.c /Fotarget/reference.obj
+python -B runtime/core/native/verify.py spec/abi-examples/functions.json --x target/debug/x.exe --module inspectabi --target x86_64-pc-windows-msvc --header tools/abi/reference.h --lifetime call --library target/reference.obj
+```
+
+Linux 示例
+
+```text
+python3 -B runtime/core/native/verify.py spec/abi-examples/ledger.json --x target/debug/x --module inspectabi --target x86_64-unknown-linux-gnu --header tools/abi/embedded/ledger.h --lifetime call --header-only
+cc -std=c11 -c tools/abi/reference.c -o target/reference.o
+python3 -B runtime/core/native/verify.py spec/abi-examples/functions.json --x target/debug/x --module inspectabi --target x86_64-unknown-linux-gnu --header tools/abi/reference.h --lifetime call --library target/reference.o
+```
+
+- `--header-only` 编译整个生成的 C 适配器。`--library` 再将适配器和指定对象或归档（.obj、.lib、.o、.a）链接到临时程序。预检不运行它。成功返回 0，JSON 列出入口、参数模式与成功码。失败时先看 ok，再看 stage 和 error。compile 表示编译阶段，包括字段或原型不兼容。link 包括缺符号或链接依赖不全。library_missing、library_format、header_missing、target、declaration、lifetime 分别定位缺库、文件格式、缺头、目标、声明和生命周期。
+- 必须明确声明 `--lifetime call`。输入由调用端持有到返回，输出槽由适配器管理，只在成功时读取并复制。release 为 none 表示无需调用库的释放函数。拒绝转移、保留、异步回调和其他所有权模式。不得将带有释放义务的句柄伪装成普通整数。
+- [180 的 ledger.h](../../../tools/abi/embedded/ledger.h) 只核对 snapshot 的编译合同。它的实例归创建线程，不能交给任意阻塞线程。预检无法从二进制证明实现遵守借用、线程约束或与头文件同版。对象和归档可引用其他库，Windows 导入库也能满足链接。结果不证明运行时动态依赖可加载。动态库装载、符号版本和隔离另属 R09。
