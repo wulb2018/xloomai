@@ -712,3 +712,154 @@ pub fn (before: Listing) compare(newer: Listing) -> Result[Delta, ScanError] {
     }
     return ok(Delta { added: added, missing: missing, modified: modified, conflicts: conflicts })
 }
+
+/// 由宿主创建标准管道，或带初始尺寸的伪终端。
+pub choice Transport {
+    pipes
+    pty(size: system.TerminalSize)
+}
+
+/// 单进程、尽量管理进程组、必须保证整树受控。
+pub choice Containment {
+    child
+    group
+    strict_tree
+}
+
+/// 用户只给参数，不指定程序路径。目录键由提供方按本次调用核权。
+pub record Spawn {
+    args: List[OsString]
+    environment: List[Variable]
+    directory_key: Option[String]
+    transport: Transport
+    containment: Containment
+    limit: Duration
+    capacity: I64
+}
+
+/// 每路只保留指定容量，超出时继续排水并记录截断。
+pub fn (request: Spawn) valid(windows: Bool) -> Bool {
+    if request.capacity <= 0 or request.capacity > 4194304 or time.to_ns(request.limit) <= 0 {
+        return false
+    }
+    if request.directory_key == some("") {
+        return false
+    }
+    for arg in request.args {
+        if arg.is_win() != windows or arg.has_zero() {
+            return false
+        }
+    }
+    var seen: Map[String, Bool] = Map.new()
+    for variable in request.environment {
+        const name = variable.name
+        if name.is_win() != windows or name.has_zero() {
+            return false
+        }
+        const units = name.units16()
+        if units.len() == 0 {
+            return false
+        }
+        for unit in units {
+            if unit == 61 {
+                return false
+            }
+        }
+        const key = name.key_bytes()
+        if seen.contains(key) {
+            return false
+        }
+        seen.insert(key: key, value: true)
+        match variable.value {
+            some(value) => {
+                if value.is_win() != windows or value.has_zero() {
+                    return false
+                }
+            }
+            none => {}
+        }
+    }
+    return match request.transport {
+        pipes => true
+        pty(size) => size.columns > 0 and size.columns <= 32767 and size.rows > 0 and size.rows <= 32767
+    }
+}
+
+/// pid 仅作观测，不作为信号或停止的目标凭据。
+pub record ChildInfo {
+    pid: I64
+    containment: Containment
+    transport: Transport
+}
+
+/// 终端输出合并，管道分开。超时不表示 EOF。
+pub choice Channel {
+    stdout
+    stderr
+    terminal
+}
+
+/// 暂无数据、永久结束和非空数据分开。
+pub choice PipeRead {
+    chunk(data: Bytes)
+    timeout
+    eof(truncated: Bool)
+}
+
+/// 报告首次启动停止流程的原因，不从退出结果推断。
+pub choice StopReason {
+    requested
+    deadline
+    revoked
+    cancelled
+    released
+    failed
+}
+
+/// 退出与两路输出状态分别记录。
+pub record Completion {
+    status: system.ExitStatus
+    reason: Option[StopReason]
+    out_cut: Bool
+    err_cut: Bool
+}
+
+/// 请求只针对本次打开的对象，不能传入系统 PID。
+pub choice Signal {
+    interrupt
+    terminate
+    suspend
+    resume
+}
+
+/// 只允许向已核权的子进程或受管组请求。
+pub choice Recipient {
+    child
+    group
+}
+
+/// 当前调用的受管会话。
+pub distinct SessionId = I64
+
+/// open 执行一次 spawn。等待超时返回 none，进程仍可继续运行。
+pub interface Sessions @1 resource {
+    fn open(request: Spawn) -> Result[SessionId, system.ProcessFailure] uses fire
+    fn info(id: SessionId) -> Result[ChildInfo, system.SystemErr]
+    fn write(id: SessionId, data: Bytes) -> Result[I64, system.SystemErr] uses fire
+    fn close_input(id: SessionId) -> Result[Unit, system.SystemErr] uses fire
+    fn read(
+        id: SessionId,
+        channel: Channel,
+        len: I64,
+        timeout_ms: I64,
+    ) -> Result[PipeRead, system.SystemErr]
+    fn resize(id: SessionId, size: system.TerminalSize) -> Result[Unit, system.SystemErr] uses fire
+    fn send_signal(
+        id: SessionId,
+        signal: Signal,
+        recipient: Recipient,
+    ) -> Result[Unit, system.SystemErr] uses fire
+    fn stop(id: SessionId) -> Result[Unit, system.SystemErr] uses fire
+    fn join(id: SessionId, timeout_ms: I64) -> Result[Option[Completion], system.SystemErr]
+    fn close(id: SessionId)
+}
