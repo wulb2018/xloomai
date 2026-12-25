@@ -29,6 +29,15 @@ mod run;
 mod test;
 mod undone;
 
+/// 构建清单和运行提示共用同一份依赖到放行种类的对应关系。
+fn local_grant(target: &str) -> Option<&'static str> {
+    match target {
+        "std.fs.Folder" | "std.system.Folder" => Some("folder"),
+        "std.process.Program" | "std.system.Program" => Some("program"),
+        _ => None,
+    }
+}
+
 const USAGE: &str = "用法：
   x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试
   x run <文件或目录> [工具 [名字=值]...] [--yes] [--json] [宿主的选项]
@@ -530,11 +539,7 @@ fn build(args: &[String]) -> ExitCode {
                     let s = u.strand.as_ref();
                     // 用户放行的文件夹和程序（fs.md 第 4 节）。
                     let need = |n: &x_xir::Need| {
-                        let kind = match n.target.as_str() {
-                            "std.fs.Folder" | "std.system.Folder" => "folder",
-                            "std.process.Program" => "program",
-                            _ => return None,
-                        };
+                        let kind = local_grant(&n.target)?;
                         let (key, optional) = (test::esc(&n.key), n.optional);
                         Some(format!("{{\"key\": {key}, \"kind\": \"{kind}\", \"optional\": {optional}}}"))
                     };

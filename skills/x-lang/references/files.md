@@ -150,6 +150,12 @@ strand History @1 {
 
 测试使用 `std.testing` 的 `FakeFolder`、`FakeSystemFolder`、`FakeProgram`。依赖键不同可用 `weave … as 键`。测 `system.Folder@1` 时先织入 `testing.FakeFolder as storage`，再织入 `testing.FakeSystemFolder`。要模拟真实域和码，用后者的 `fail_next`。详见 [testing.md](testing.md)。
 
+### 5.1　程序的终态和调用失败
+
+支持时，声明 `need app: system.Program@1`，仍用 `fire app.run(process.Call.of(["--version"]))` 和补偿。返回 `Result[system.ProcessOutput, system.ProcessFailure]`。`output.status` 是 `exited(code: I64)`、`signaled(number: I32)` 或 `unknown`。不要把非零退出当作启动失败。`output.is_ok()` 只接受零退出码。`out`、`err` 是字节，`out_cut`、`err_cut` 分别表示超容量截断，`is_cut()` 合并两路。
+
+`ProcessFailure.cause` 是 `system.SystemErr`。`phase` 为 `request`、`directory`、`launch`、`running`、`response` 或 `unknown`。`state` 区分 `not_started`、`started(status)` 和 `unknown`。已启动但未见终态用 `started(system.ExitStatus.unknown)`。不得从时限推测退出码、信号或是否可重试。测试用 `testing.FakeSystemProgram`。旧接口及放行方式不变。
+
 ## 6　启动时放行
 
 ```text

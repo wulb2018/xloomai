@@ -2,7 +2,7 @@
 
 版本：v0.1 草案（2026-12-23，排期 T5）。宿主部分见需求单 066 和 [`runtime/README.md`](../runtime/README.md)，都做好了。
 
-线要读写用户的文件、运行用户装好的程序，都通过依赖。2026-12-25 增加 `std.system.Folder@1`（第 2.1 节，OS1），与旧 `std.fs.Folder@1` 并存。程序使用 `std.process.Program@1`。
+线要读写用户的文件、运行用户装好的程序，都通过依赖。2026-12-25 增加 `std.system.Folder@1`（第 2.1 节）和 `std.system.Program@1`（第 5.1 节），与 `std.fs.Folder@1` 和 `std.process.Program@1` 并存。
 
 ## 1　要点
 
@@ -148,9 +148,31 @@ strand Album @1 {
 - 宿主按名称过滤继承的环境变量。把名称转成大写后，含 `KEY`、`TOKEN`、`SECRET`、`PASSWORD` 或 `PASSWD` 的项不会传给程序。其它变量仍可能包含敏感信息。启动时不弹黑窗口。
 - **运行的程序有用户自己的权限**，它能做什么由它自己决定，宿主管不到。所以放行一个程序，比放行一个文件夹要慎重。
 
+### 5.1　`system.Program@1` 的调用结果
+
+需要区分进程终态与调用失败时，可声明 `need app: system.Program@1`。它与 `process.Program@1` 的成员顺序、`place()`、`run(call: process.Call)` 的参数、`fire` 效应、工作目录、时限、取消和放行规则相同。两者的构建清单都标为 `program`，对应同一类 `--allow-program` 放行。只有支持所声明接口的提供方才能响应，`give` 必须匹配完整接口名和版本。旧宿主需要升级或继续使用旧接口。不得按另一接口的布局解释结果。同键换线时，按每次调用开始时的合同选择布局。
+
+`run` 只运行一次，返回 `Result[system.ProcessOutput, system.ProcessFailure]`。旧接口的返回类型和退出码映射不变。见[完整声明](../std/x/system.x)和[版本查询示例](examples/process_status.x)。
+
+**已取得运行结果。** `ProcessOutput.status` 为 `ExitStatus`。正常退出给 `exited(code: I64)`，Windows 的 32 位退出码无符号扩展。由信号结束给 `signaled(number: I32)`。没有可靠证据时给 `unknown`。非零退出和观察到的信号终止均可作为成功交付的结果。不得从旧返回码反推信号，也不能凭信号推算是谁发起了停止。`is_ok()` 仅在 `exited(0)` 时为真。
+
+`out` 和 `err` 各保留至多 16 MiB 的字节。`out_cut`、`err_cut` 分别记录已知因容量限制丢弃的字节是否存在，`is_cut()` 为二者的逻辑或。未观察到截断不能证明子孙进程已经关闭所有管道。保留长度不代表写入总量。
+
+**调用失败。** `ProcessFailure` 包含以下三项。失败不额外交付程序输出。
+
+| 字段 | 约定 |
+| --- | --- |
+| `cause: SystemErr` | `operation` 为 `process.run`，`progress` 为 `not_applicable`。保留实际来源与可用系统码，结构化错误中不含路径、参数、环境、输入输出或系统消息。不得重试执行 |
+| `phase: ProcessPhase` | `request` 为参数、排队准备或启动前时限。`directory` 为工作目录授权或临时目录准备。`launch` 为启动。`running` 为运行、等待或停止。`response` 为交付结果。证据不足给 `unknown` |
+| `state: ProcessState` | `not_started` 确认没有启动。`started(status)` 确认已经启动，其中 `status` 为观察到的 `ExitStatus`，缺少终态时为 `unknown`。连是否启动都不能确认时用外层 `unknown` |
+
+例如零时限给 `timed_out`、`request`、`not_started`。启动后超时给 `timed_out`、`running`、`started(status)`，终态按实际观察填写。两者都不能凭超时补造系统码。程序一旦启动，单凭回收或退出不能断定外部效果。取消与断线继续走原通道，不因此生成第二个返回结果。工作目录可来自同线获准的两种文件夹接口，拒绝时不得泄露未放行的目录是否存在。
+
 ## 6　测试
 
 测试宿主不提供真实文件夹和程序。`std.testing` 的 `FakeFolder` 和 `FakeProgram` 分别提供 `fs.Folder@1` 和 `process.Program@1`。使用 `system.Folder@1` 时可把 `FakeFolder` 织入为 `storage`，再织入 `FakeSystemFolder` 提供新接口。用它的 `fail_next` 指定一次结构化错误，详见 [testing.md 第 4.1 节](testing.md)。
+
+`testing.FakeSystemProgram` 提供 `system.Program@1`，可准备任意退出状态、输出和失败，详见 [testing.md 第 4.1 节](testing.md)。
 
 ## 7　以后再做
 

@@ -596,6 +596,61 @@ strand FakeProgram @1 {
     }
 }
 
+/// 按准备顺序交付程序结果和失败，不启动任何进程。
+strand FakeSystemProgram @1 {
+    /// 提供结构化结果的程序。
+    give program: system.Program@1
+
+    var results: List[Result[system.ProcessOutput, system.ProcessFailure]] = []
+    var seen: List[process.Call] = []
+
+    weave {
+        provide program = self
+    }
+
+    /// 排入一次程序结果，可以指定退出码、信号终止和两路截断。
+    /// output: 模拟的结果
+    tool answer(output: system.ProcessOutput) {
+        results.push(copy(ok(output)))
+    }
+
+    /// 排入一次调用失败，保留所有字段。
+    /// why: 模拟的失败
+    tool fail_next(why: system.ProcessFailure) {
+        results.push(copy(err(why)))
+    }
+
+    /// 按调用顺序查看收到的参数。
+    tool calls() -> List[process.Call] {
+        return seen
+    }
+
+    fn place() -> String {
+        return "fake-program"
+    }
+
+    fn run(call: process.Call) -> Result[system.ProcessOutput, system.ProcessFailure] uses fire {
+        seen.push(copy(call))
+        return results.remove(0).unwrap_or(
+            err(
+                system.ProcessFailure {
+                    cause: system.SystemErr {
+                        operation: "process.run",
+                        origin: system.Origin.library,
+                        kind: system.ErrorKind.other("unplanned"),
+                        raw: system.RawCode.absent,
+                        progress: system.Progress.not_applicable,
+                        outcome_known: true,
+                        retry: system.Retry.no,
+                    },
+                    phase: system.ProcessPhase.request,
+                    state: system.ProcessState.not_started,
+                },
+            ),
+        )
+    }
+}
+
 /// 假的网络里准备好的一条。
 record Answer {
     part: String

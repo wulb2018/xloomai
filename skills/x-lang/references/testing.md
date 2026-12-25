@@ -180,6 +180,7 @@ test "服务不在时用不了" {
 |---|---|---|
 | `testing.FakeFolder` | `need folder: fs.Folder@1` | `put(path:, body:)`、`put_bytes(path:, data:)` 放文件，`content(path)` → `Option[String]`，`paths()` → `List[String]`，`read_only()`，`fail_next(why)` |
 | `testing.FakeSystemFolder` | `need folder: system.Folder@1` | 先 `weave testing.FakeFolder as storage` 布置文件。`fail_next(why)` 指定一次 `system.SystemErr` |
+| `testing.FakeSystemProgram` | `need program: system.Program@1` | `answer(output)` 与 `fail_next(why)` 按顺序交付 `system.ProcessOutput` 与 `system.ProcessFailure`，用 `calls()` 查请求。没有准备时返回 `other("unplanned")` |
 | `testing.FakeProgram` | `need program: process.Program@1` | `answer(out)`、`answer_failure(code:, message:)`、`fail_next(why)` 依次准备每次运行的结果，`calls()` → `List[process.Call]` |
 | `testing.FakeHttp` | `need http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 按网址里的一段准备回答，`slow_down(by)`，`requests()` → `List[net.Request]` |
 | `testing.FakeLive` | `need live: net.Live@1` | `answer(part:, chunks:)` 准备一块一块的正文，`answer_bytes(part:, chunks:)` 用字节准备，`answer_with(part:, res:)` 准备别的状态码，`break_off(part:, chunks:, why:)` 给几块以后断开，`refuse(part:, why:)`，`slow_down(by)` 每块等这么久，`requests()` |

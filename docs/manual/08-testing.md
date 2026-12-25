@@ -134,7 +134,7 @@ test "价格超出范围时不执行" {
 
 依赖齐备时，`weave` 先等织入体第一次执行完。织入体里要等时间，测试时钟会往前走。接着，已经能进入的 `during` 会执行完或停在等时间的地方，期间时钟不再自动前进。比如 `during` 每隔 200 毫秒轮询一次，首次等时间时 `weave` 就能返回。要看下一次轮询，在测试里写 `wait 200ms`。
 
-标准库为文件夹、程序和网络提供了 `testing.FakeFolder`、`testing.FakeSystemFolder`、`testing.FakeProgram`、`testing.FakeHttp` 和 `testing.FakeLive`。下面这根线从文件夹里读说明。
+标准库为文件夹、程序和网络提供了 `testing.FakeFolder`、`testing.FakeSystemFolder`、`testing.FakeProgram`、`testing.FakeSystemProgram`、`testing.FakeHttp` 和 `testing.FakeLive`。下面这根线从文件夹里读说明。
 
 ```pack notes/x.pack
 pack notes @0.1.0
@@ -174,6 +174,8 @@ test "有说明，没有说明" {
 如果依赖是 `need docs: system.Folder@1`，先写 `const disk = weave testing.FakeFolder as storage`，再写 `const docs = weave testing.FakeSystemFolder as docs`，最后织入被测线。用 `disk.put` 准备内容，用 `disk.content` 查看结果。普通的内存文件错误经 `system.from_fs` 转换，来源为 `unknown`。
 
 要试一试程序能否区分只读授权和操作系统拒绝，给 `docs.fail_next(why)` 传入对应的 `system.SystemErr`。下一次读写会直接得到这个错误，文件保持原样。之后的操作又会访问内存文件夹。测试不需要放行真实目录。
+
+测 [第 12 章](12-files.md) 的 `Version` 时，用 `const p = weave testing.FakeSystemProgram as app`。用 `p.answer(output)` 安排一次程序结果，用 `p.fail_next(why)` 安排一次调用失败。两种结果按准备的顺序交付。用 `p.calls()` 查看实际收到的请求，能检查超时后有没有意外重跑。测试期间不会启动外部程序。
 
 **像大模型那样调用。** `testing.call_json` 用 JSON 传参数，会先检查范围。用它测“不合规定的参数会被拒绝”。
 

@@ -191,6 +191,7 @@ pub fn (d: Draft[T]) approve() -> Result[Unit, ApproveErr]
 | `FakeFolder` | `folder: fs.Folder@1` | `put(path:, body:)`、`put_bytes(path:, data:)` 事先放文件；`content(path)` 是现在的内容，`paths()` 是所有文件；`read_only()` 从现在起只放行读；`fail_next(why)` 下一次读写失败 |
 | `FakeSystemFolder` | `folder: system.Folder@1` | `fail_next(why)` 为下一次返回 `Result` 的文件操作指定完整的 `system.SystemErr` |
 | `FakeProgram` | `program: process.Program@1` | `answer(out)`、`answer_failure(code:, message:)`、`fail_next(why)` 依次准备每次运行的结果；`calls()` 是每次收到的 `process.Call` |
+| `FakeSystemProgram` | `program: system.Program@1` | `answer(output)` 和 `fail_next(why)` 依次准备 `system.ProcessOutput` 和 `system.ProcessFailure`。`calls()` 是按顺序收到的 `process.Call` |
 | `FakeHttp` | `http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 给网址里有 `part` 的请求准备回答，后准备的优先；`slow_down(by)` 每个回答都等这么久；`requests()` 是收到过的请求 |
 | `FakeLive` | `live: net.Live@1` | `answer(part:, chunks:)` 准备一块一块的正文，状态码 200；`answer_bytes(part:, chunks:)` 用字节准备，能测断在一个汉字中间；`answer_with(part:, res:)` 准备别的状态码；`break_off(part:, chunks:, why:)` 给出几块以后断开；`refuse(part:, why:)` 连不上；`slow_down(by)` 每一块都等这么久；`requests()` 是收到过的请求 |
 
@@ -198,6 +199,7 @@ pub fn (d: Draft[T]) approve() -> Result[Unit, ApproveErr]
 - `FakeSystemFolder` 依赖 `storage: fs.Folder@1`。先 `weave testing.FakeFolder as storage`，再 `weave testing.FakeSystemFolder as files`。用前者准备和查看文件。多个后者使用同一个 `storage` 时共享内容，各有自己的待交付错误。平时每次只转交一次操作，成功值原样返回，错误用 `system.from_fs` 转换，操作名为 `fs.` 加成员名，来源 `unknown`，原始码 `not_recorded`。
 - `FakeSystemFolder.fail_next` 保留传入的全部字段。再次指定会覆盖上一次。`place` 和 `can_write` 不消耗错误，`read` 的负起点或负长度仍先断线。交付指定错误时不访问 `storage`，不消耗它的待交付错误。模拟部分写入时，须自己布置已写入的内容。
 - `FakeProgram` 没有准备结果时返回 `failed`，写明是第几次运行。
+- `FakeSystemProgram` 不启动程序。`place()` 返回占位名 `fake-program`，不消耗结果。每次 `run` 记录一次请求，顺序取出一项，保留全部字段。队列为空时给 `library` 的 `other("unplanned")`，阶段为 `request`，状态为 `not_started`。时限和停止须通过预先给定的结果模拟。
 - `FakeLive` 不模拟“打开它的那次调用结束时自动关”（net.md 第 5 节）。`net.Socket` 没有现成的假线，自己写一根 `give` 它的。
 - `FakeHttp` 没有准备的网址是 `refused`；等的时间超过请求的 `timeout` 时，到时限返回 `timeout`；`read` 照样只收 GET、HEAD。它不检查 `x.pack` 的网络权限。
 

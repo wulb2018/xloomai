@@ -234,11 +234,11 @@ fn not_allowed(units: &[&x_xir::Unit], host: &[String]) -> Vec<String> {
         }
         for n in &s.needs {
             let at = format!("{}.{}=", u.name, n.key);
-            match n.target.as_str() {
-                "std.fs.Folder" | "std.system.Folder" if !has("--allow-read", &at) && !has("--allow-write", &at) => {
+            match crate::local_grant(&n.target) {
+                Some("folder") if !has("--allow-read", &at) && !has("--allow-write", &at) => {
                     out.push(format!("--allow-read {at}文件夹（要能改就写 --allow-write）"));
                 }
-                "std.process.Program" if !has("--allow-program", &at) => out.push(format!("--allow-program {at}程序的完整路径")),
+                Some("program") if !has("--allow-program", &at) => out.push(format!("--allow-program {at}程序的完整路径")),
                 _ => {}
             }
         }
