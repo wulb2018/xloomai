@@ -542,3 +542,21 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 - `snapshot(names)` 返回同一启动时点的 `Snapshot`。args 为宿主明确传给该应用的参数，按顺序保留空值，不含宿主命令行。cwd 为授权的启动目录。variables 按请求顺序逐项返回 `Variable`，含重复项，空请求不枚举变量。保留请求的名字。已授权但缺失为 none，有值但为空为 some(空原值)。键匹配遵循目标系统，Linux 逐字节，Windows 按系统环境名规则。禁止读取其他线的配置。
 - `directory(name)` 逐项请求 home、temp、config、data、cache。缺失时返回 not_found，不创建目录。返回值不附带文件权限。`version()` 返回放行的操作系统版本文字，不拼入用户名、主机名和环境项。
 - 授权按实例、调用方和项目检查，快照含未放行项时整次拒绝，返回 policy / permission_denied，不泄露其存在性。变量名为空、含等号或零、平台不符以及未知目录键报 library / other("invalid_argument")。操作名为 os.snapshot、os.directory 或 os.version，字节进度不适用。仅真实系统错误携带相应原始码。所有操作只读，禁止通过修改进程全局环境或工作目录实现。
+
+## 20　`std.window`
+
+X41 是平台中立的小窗合同和可离线运行的消息处理代码。需要通过 `need ui: window.Desktop@1` 取得真实窗口，导入模块不会连接桌面或装载浏览器。示例见 [窗口输入](examples/window_input.x)。实际窗口提供方与线程验收另见 R41 和 GUI1。
+
+### 20.1　窗口和消息
+
+- `fire ui.open(title, size)` 经授权在所属 UI 线程创建单个窗口。Size 的宽高按逻辑单位计，各 1–16384，scale 为千分比 250–8000，1250 表示 125%。检查后由适配器换算物理像素。初始化失败不交付编号。没有可用桌面返回 library / other("no_desktop")，未获授权返回 policy / permission_denied。不得因此回退到其他桌面、外部浏览器或开放调试端口。
+- WindowId 为正数，作用域限同一提供方和实例，不携带原生句柄。每次打开分配新编号，禁止复用。提供方验证调用者、代际和授权。切换或重载新的预览文档必须另开新代。旧消息和响应不得传递给新代。
+- `ui.next(id)` 返回已排队的下一条 Message，暂时为空时返回 ok(none)，通过宿主事件通知继续处理，不忙轮询。按窗口从 1 起分配严格递增序号，可有间隙，不能回绕。尺寸和连续移动可合并，不得越过按键、提交、焦点和关闭边界。失去消息不能伪装成空队列，队列无法继续时应报告 too_large 并安全关闭。
+- `window.begin(id, size)` 建立本地 View。用可变接收者 receive 依次应用消息。编号不符、序号重复或倒退、已经关闭的消息均为 ignored。有效的新序号即使因失焦或尺寸无效被忽略也已消耗。key 的 name 使用物理键名（如 Enter），down 与 repeated 表示方向和重复，不能从按键推断文字。pointer 为相对客户区的逻辑坐标和主键按下状态。需要原始按键或坐标时，在 changed 后读取本条输入。
+- composing 只更新输入法组合串，commit 清空组合串并产生一次 submit。失焦丢弃组合串，失焦期间不接受键盘与文字。按回车选词不得重复提交。close_requested 清空焦点和组合串，只产生一次 request_close。调用端发出 `fire ui.close(id)`，其成功只表示收到关闭请求。在途期间只接受 closed，最终 ended 一次。直接收到 closed 也能结束。界面线程不得同步等自身退出。撤权和异常退出停止生产、拒绝新消息、等待已进入的回调离开后再释放资源。
+
+### 20.2　预览
+
+`fire ui.present(frame)` 的 TextFrame 仅含窗口号、正递增 revision 与最多 1 MiB UTF-8 正文。提供方在实际显示前核验当前代与窗口，按 `frame.accepts(id, previous)` 对照上次成功版本（初值 0），串行显示成功后才推进版本。迟到的旧帧不能覆盖新帧。预览只按文字显示，HTML、链接、文件名、脚本、工具调用和设置指令都没有执行语义。与设置、授权、外部网页的输入、存储和通信分开。未来的 WebView 不继承此接口以外的权限。
+
+错误用 system.SystemErr，操作名为 window.open、window.next、window.present 或 window.close。错误区分无桌面、平台不支持 other("unsupported")、无效尺寸 invalid_length、消息超限 too_large、旧代或版本 invalid_state、已结束 closed。只有实际系统错误有系统来源，关闭和显示结果不明时不自动重放。

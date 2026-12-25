@@ -21,6 +21,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("testing", include_str!("../../../std/x/testing.x")),
     ("time", include_str!("../../../std/x/time.x")),
     ("upgrade", include_str!("../../../std/x/upgrade.x")),
+    ("window", include_str!("../../../std/x/window.x")),
 ];
 
 pub fn source(name: &str) -> Option<&'static str> {
