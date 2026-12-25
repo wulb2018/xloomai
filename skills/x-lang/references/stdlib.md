@@ -498,4 +498,4 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 
 ## 25　`std.gui`
 
-用 editor 建立独立窗口状态，handle 消费 Notice，frame 产生布局和可访问控件。应用串行调用 Native@1，先 present，再按 Effect 请求剪贴板或关闭确认。按窗口编号和帧版本核对答复。参考 spec/examples/notebook.x，无 WebView 依赖。
+用 `editor` 按 `Theme` 建立独立 `Editor`。每条 `Notice` 携带一个 `Event`，`handle` 返回 `Effect`。菜单和按钮共用 `Command`。用 `frame` 生成 `Frame`，其中每个 `Control` 包含 `Rect` 与 `Role`，编辑区按 `Selection` 表示选区。应用串行调用 `Native@1`，先 present，再按 Effect 请求剪贴板或关闭确认。按窗口编号和帧版本核对答复。参考 spec/examples/notebook.x，无 WebView 依赖。
