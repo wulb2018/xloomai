@@ -1,0 +1,52 @@
+{
+  "archive": "x-0.1.0-linux-x64.tar.gz",
+  "batch": "L27-f0ad143",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "missing_control": {
+    "code": null,
+    "rejected": true
+  },
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "sdk": {
+    "cc": "15.2.0",
+    "glibc": "glibc 2.43",
+    "openssl": "3.5.5"
+  },
+  "sha256": "b0f1f0752182024cc6204a5d19ca4b882d4dd0db759413bfec40ad0b5c21e800",
+  "system": "6.18.33.2-microsoft-standard-WSL2",
+  "tools": {
+    "x": {
+      "absent_in_cache": [],
+      "glibc": "2.34",
+      "imports": [
+        "ld-linux-x86-64.so.2",
+        "libc.so.6",
+        "libgcc_s.so.1"
+      ]
+    },
+    "xhost": {
+      "absent_in_cache": [],
+      "glibc": "2.34",
+      "imports": [
+        "ld-linux-x86-64.so.2",
+        "libc.so.6",
+        "libcrypto.so.3",
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libssl.so.3"
+      ]
+    },
+    "xtest": {
+      "absent_in_cache": [],
+      "glibc": "2.34",
+      "imports": [
+        "ld-linux-x86-64.so.2",
+        "libc.so.6",
+        "libcrypto.so.3",
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libssl.so.3"
+      ]
+    }
+  }
+}

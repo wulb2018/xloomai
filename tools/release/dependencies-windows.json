@@ -1,0 +1,69 @@
+{
+  "archive": "x-0.1.0-windows-x64.zip",
+  "batch": "L27-f0ad143",
+  "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+  "missing_control": {
+    "code": null,
+    "rejected": true
+  },
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "sdk": {
+    "msvc": "14.44.35207",
+    "node": "v26.14.0",
+    "windows_kit": "10.0.26100.0"
+  },
+  "sha256": "60f0b5b78aaeb31e326bfe3892038729ae9d99f89e705e5b13b9a6c246fc70f3",
+  "system": "11",
+  "tools": {
+    "x": {
+      "absent_in_system32": [],
+      "imports": [
+        "KERNEL32.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "bcryptprimitives.dll",
+        "ntdll.dll"
+      ]
+    },
+    "xhost": {
+      "absent_in_system32": [],
+      "imports": [
+        "ADVAPI32.dll",
+        "KERNEL32.dll",
+        "WS2_32.dll",
+        "advapi32.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "bcryptprimitives.dll",
+        "combase.dll",
+        "crypt32.dll",
+        "kernel32.dll",
+        "ncrypt.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "oleaut32.dll",
+        "secur32.dll",
+        "shell32.dll",
+        "ws2_32.dll"
+      ]
+    },
+    "xtest": {
+      "absent_in_system32": [],
+      "imports": [
+        "ADVAPI32.dll",
+        "KERNEL32.dll",
+        "WS2_32.dll",
+        "advapi32.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "bcryptprimitives.dll",
+        "combase.dll",
+        "crypt32.dll",
+        "kernel32.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "oleaut32.dll",
+        "secur32.dll",
+        "shell32.dll",
+        "ws2_32.dll"
+      ]
+    }
+  }
+}
