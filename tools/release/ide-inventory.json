@@ -1,0 +1,498 @@
+{
+  "candidates": {
+    "build_tools": {
+      "ide/build.rs": [
+        10,
+        11,
+        32,
+        34
+      ],
+      "ide/desktop/build.rs": [
+        10,
+        11,
+        12,
+        38,
+        40
+      ],
+      "ide/desktop/ui/frame.js": [
+        35,
+        36,
+        37,
+        39,
+        40,
+        41,
+        47,
+        48,
+        49,
+        54,
+        55,
+        56,
+        57
+      ],
+      "ide/desktop/ui/main.js": [
+        15,
+        17,
+        18,
+        19,
+        20
+      ],
+      "ide/dist.sh": [
+        10,
+        11,
+        12,
+        14,
+        15,
+        16
+      ],
+      "ide/src/agent/tools.rs": [
+        534
+      ],
+      "ide/src/computer.rs": [
+        341,
+        343
+      ],
+      "ide/x/computer.x": [
+        115,
+        126,
+        127
+      ],
+      "tools/release/licenses.sh": [
+        10,
+        16,
+        22,
+        65,
+        76,
+        78
+      ],
+      "tools/release/linux.sh": [
+        18,
+        36,
+        37
+      ],
+      "tools/release/pack.sh": [
+        12,
+        34,
+        38,
+        54,
+        55,
+        61,
+        62,
+        63,
+        67,
+        68,
+        83,
+        90
+      ]
+    },
+    "embedded": {
+      "ide/desktop/src/bridge.rs": [
+        618,
+        619,
+        620,
+        621,
+        622,
+        623,
+        624,
+        625,
+        626,
+        627,
+        628
+      ],
+      "ide/desktop/src/desktop.rs": [
+        272,
+        289,
+        290,
+        291,
+        292,
+        293,
+        294
+      ],
+      "ide/src/agent/mod.rs": [
+        62,
+        1046,
+        1254
+      ],
+      "ide/src/agent/tools.rs": [
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "ide/src/setup.rs": [
+        33,
+        34,
+        35,
+        46,
+        52
+      ],
+      "ide/src/win/pages.rs": [
+        765,
+        767
+      ]
+    },
+    "environment": {
+      "ide/build.rs": [
+        12,
+        32
+      ],
+      "ide/desktop/build.rs": [
+        13,
+        38
+      ],
+      "ide/desktop/src/bridge.rs": [
+        29,
+        31,
+        255
+      ],
+      "ide/desktop/src/desktop.rs": [
+        44
+      ],
+      "ide/desktop/src/io.rs": [
+        187,
+        189,
+        190,
+        191,
+        197
+      ],
+      "ide/dist.sh": [
+        10
+      ],
+      "ide/src/agent/shell.rs": [
+        67
+      ],
+      "ide/src/computer.rs": [
+        356,
+        443
+      ],
+      "ide/src/folders.rs": [
+        157,
+        212
+      ],
+      "ide/src/process.rs": [
+        17,
+        26,
+        27,
+        33
+      ],
+      "ide/src/settings.rs": [
+        244,
+        249
+      ],
+      "ide/src/win/mod.rs": [
+        1233
+      ],
+      "ide/src/win/pages.rs": [
+        511
+      ],
+      "ide/src/win/shell.rs": [
+        127
+      ],
+      "tools/release/pack.sh": [
+        12,
+        61
+      ]
+    },
+    "fixed_path_candidate": {
+      "ide/dist.sh": [
+        1
+      ],
+      "ide/src/agent/tools.rs": [
+        152
+      ],
+      "ide/src/apps.rs": [
+        604
+      ],
+      "ide/src/computer.rs": [
+        100,
+        409,
+        421,
+        422,
+        425,
+        426,
+        427,
+        428,
+        443,
+        446,
+        454,
+        460,
+        461
+      ],
+      "ide/src/folders.rs": [
+        213,
+        236,
+        249
+      ],
+      "ide/src/payload.rs": [
+        303
+      ],
+      "ide/src/web.rs": [
+        120
+      ],
+      "tools/release/docs.js": [
+        17,
+        21
+      ],
+      "tools/release/licenses.sh": [
+        1
+      ],
+      "tools/release/linux.sh": [
+        1
+      ],
+      "tools/release/pack.sh": [
+        1,
+        91
+      ]
+    },
+    "native_load": {
+      "ide/desktop/Cargo.toml": [
+        7
+      ],
+      "ide/desktop/src/desktop.rs": [
+        15,
+        16,
+        17,
+        50,
+        91,
+        99,
+        157,
+        217,
+        243,
+        244,
+        247,
+        254,
+        260,
+        324,
+        343,
+        349,
+        413,
+        414,
+        415,
+        419,
+        426,
+        428
+      ],
+      "ide/src/win/mod.rs": [
+        1050,
+        1122
+      ],
+      "ide/src/win/pages.rs": [
+        23,
+        24,
+        25,
+        182,
+        183,
+        195,
+        343,
+        548,
+        623,
+        637,
+        642,
+        643,
+        655,
+        668,
+        683,
+        694,
+        713,
+        729,
+        730,
+        732,
+        748,
+        873
+      ],
+      "ide/src/win/setup.rs": [
+        92
+      ],
+      "ide/src/win/shell.rs": [
+        236
+      ]
+    },
+    "tool_lookup": {
+      "ide/desktop/src/bridge.rs": [
+        36,
+        90,
+        244,
+        632
+      ],
+      "ide/desktop/src/io.rs": [
+        184
+      ],
+      "ide/src/agent/mod.rs": [
+        799
+      ],
+      "ide/src/agent/shell.rs": [
+        93
+      ],
+      "ide/src/agent/trial.rs": [
+        401
+      ],
+      "ide/src/apps.rs": [
+        422
+      ],
+      "ide/src/computer.rs": [
+        380
+      ],
+      "ide/src/folders.rs": [
+        222
+      ],
+      "ide/src/host.rs": [
+        93
+      ],
+      "ide/src/main.rs": [
+        25
+      ],
+      "ide/src/payload.rs": [
+        166,
+        287,
+        293,
+        296
+      ],
+      "ide/src/process.rs": [
+        16,
+        23,
+        24
+      ]
+    }
+  },
+  "cli": [
+    "x",
+    "xhost",
+    "xtest"
+  ],
+  "cli_only": [],
+  "dependencies": {
+    "cfg(windows)": {
+      "webview2-com": {
+        "locked": [
+          "0.39.1"
+        ],
+        "path": null
+      },
+      "windows": {
+        "locked": [
+          "0.62.2"
+        ],
+        "path": null
+      },
+      "windows-sys": {
+        "locked": [
+          "0.61.2",
+          "0.101.0"
+        ],
+        "path": null
+      }
+    },
+    "common": {
+      "anthropic": {
+        "locked": [
+          "0.4.0"
+        ],
+        "path": null
+      },
+      "base64": {
+        "locked": [
+          "0.22.1",
+          "0.23.1"
+        ],
+        "path": null
+      },
+      "futures-util": {
+        "locked": [
+          "0.3.34"
+        ],
+        "path": null
+      },
+      "reqwest": {
+        "locked": [
+          "0.13.5"
+        ],
+        "path": null
+      },
+      "serde": {
+        "locked": [
+          "1.0.230"
+        ],
+        "path": null
+      },
+      "serde_json": {
+        "locked": [
+          "1.0.157"
+        ],
+        "path": null
+      },
+      "tokio": {
+        "locked": [
+          "1.55.0"
+        ],
+        "path": null
+      },
+      "x_code": {
+        "locked": [
+          "0.1.0"
+        ],
+        "path": "../runtime/code"
+      },
+      "x_keys": {
+        "locked": [
+          "0.1.0"
+        ],
+        "path": "../runtime/keys"
+      },
+      "x_mcp": {
+        "locked": [
+          "0.1.0"
+        ],
+        "path": "../runtime/mcp"
+      },
+      "x_mic": {
+        "locked": [
+          "0.1.0"
+        ],
+        "path": "../runtime/mic"
+      },
+      "x_pdf": {
+        "locked": [
+          "0.1.0"
+        ],
+        "path": "../runtime/pdf"
+      },
+      "x_shell": {
+        "locked": [
+          "0.1.0"
+        ],
+        "path": "../runtime/shell"
+      }
+    }
+  },
+  "files": {
+    "": 1,
+    ".cmd": 3,
+    ".css": 2,
+    ".html": 3,
+    ".ico": 2,
+    ".js": 8,
+    ".lock": 3,
+    ".manifest": 1,
+    ".md": 2,
+    ".pack": 1,
+    ".ps1": 2,
+    ".rs": 49,
+    ".sh": 4,
+    ".svg": 2,
+    ".toml": 2,
+    ".x": 10,
+    ".xaml": 1
+  },
+  "ide": [
+    "x",
+    "xhost",
+    "xide",
+    "xtest"
+  ],
+  "ide_only": [
+    "xide"
+  ],
+  "inputs_sha256": "51173fd4a23a8d424c4363738cd99d4c71bc3aad0cb5a9bcd10736999a98d846"
+}
