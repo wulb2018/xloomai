@@ -17,9 +17,14 @@ if [ -n "$(git status --porcelain)" ]; then
     echo "注意：有没提交的改动。文档和 Linux 版用提交过的内容（$commit），Windows 版用现在的源码。" >&2
 fi
 out=tools/release/out
-stage=target/dist/stage
-rm -rf target/dist/stage
-mkdir -p "$out" "$stage"
+mkdir -p "$out" target/dist
+if [ -n "${2:-}" ]; then
+    [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || exit 2
+    out="$out/$2"
+    mkdir "$out"  # Never overwrite an earlier batch.
+fi
+stage=$(mktemp -d target/dist/stage.XXXXXXXX)
+trap 'rm -rf -- "${stage:?}"' EXIT
 
 # 两个包都有的：文档、给大模型看的手册、编辑器插件。文字文件一律用提交里的 LF。
 common() {
@@ -89,6 +94,7 @@ wslpath_of() {
 intellij
 [ "$what" = linux ] || windows
 [ "$what" = windows ] || linux
-(cd "$out" && rm -f SHA256SUMS && sha256sum -- *.zip *.tar.gz 2>/dev/null > SHA256SUMS || true)
+(cd "$out" && shopt -s nullglob && packages=(*.zip *.tar.gz) &&
+    [ "${#packages[@]}" -gt 0 ] && sha256sum -- "${packages[@]}" > SHA256SUMS) || exit 1
 ls -l "$out"
 cat "$out/SHA256SUMS"
