@@ -11,7 +11,7 @@ pub const VALUES: &[&str] = &["some", "none", "ok", "err", "log", "fail", "copy"
 pub const VARIANTS: &[&str] = &["some", "none", "ok", "err"];
 
 /// 标准库模块的名字，用在提示里。和 stdlib.rs 的表要一致，那里有测试。
-pub const STD_MODULES: &[&str] = &["text", "collections", "math", "fs", "time", "date", "random", "encode", "hash", "csv", "io", "json", "net", "testing", "upgrade", "project", "process", "system", "os"];
+pub const STD_MODULES: &[&str] = &["text", "collections", "math", "fs", "time", "date", "random", "encode", "hash", "csv", "io", "json", "net", "testing", "upgrade", "project", "process", "system", "os", "window"];
 
 pub fn is_type(name: &str) -> bool {
     TYPES.contains(&name)

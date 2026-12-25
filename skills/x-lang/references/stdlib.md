@@ -447,3 +447,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 19　`std.os`
 
 `OsString` 保留 linux(Bytes) 或 windows(List[U16])，`wide` 从文本生成后者。strict 严格转文本，display 只展示，has_zero 检查嵌零。path 返回 `Path`（含 `Prefix`、原始前缀、根、绝对标志和分量）。strip_prefix 和 relative_to 返回可选的原始分量列表，不推导授权。`Environment` 的 snapshot 返回含 `Variable` 的 `Snapshot`，另有 directory、version。须单独提供并放行。
+
+## 20　`std.window`
+
+`begin` 从 `WindowId` 和 `Size` 建立 `View`，receive 按窗口和序号处理 `Message` 的 `Input`，返回 `Action`。仅 submit 提交文字。组合串在失焦或关闭时清空。预览用 `TextFrame`，正文只显示文字。`Desktop` 需要单独提供，open、present、close 用 fire，无桌面时保留 no_desktop。
