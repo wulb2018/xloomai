@@ -1,0 +1,92 @@
+{
+  "c_snapshot_equal": true,
+  "host_runs": 2,
+  "per_host": {
+    "cycles_equal": true,
+    "layout_bytes": {
+      "abi_inner": {
+        "align": 4,
+        "code": 8,
+        "delta": 4,
+        "size": 12,
+        "tag": 0
+      },
+      "abi_record": {
+        "align": 8,
+        "flags": 24,
+        "id": 0,
+        "inner": 4,
+        "scale": 16,
+        "size": 32
+      }
+    },
+    "long_bits": 32,
+    "missing": {
+      "domain": "win32",
+      "file": 126,
+      "symbol": 127
+    },
+    "per_cycle": {
+      "boundary_calls": 0,
+      "empty": {
+        "out": 0,
+        "status": 0
+      },
+      "invalid": {
+        "out": 99,
+        "status": -1
+      },
+      "long_delta": -2147483639,
+      "null_callback": {
+        "out": 99,
+        "status": -1
+      },
+      "null_output": -1,
+      "order_a": [
+        65,
+        0,
+        255,
+        128,
+        66,
+        3
+      ],
+      "order_b": [
+        3,
+        255,
+        1
+      ],
+      "resumed": {
+        "calls": 6,
+        "state": 3786175048,
+        "status": 0,
+        "sum": 3786175048
+      },
+      "returned": {
+        "code": 18542,
+        "delta": -1234567,
+        "flags": 36,
+        "id": -17,
+        "scale": -1.25,
+        "tag": 252
+      },
+      "second": {
+        "calls": 3,
+        "state": 4294948294,
+        "status": 0,
+        "sum": 4294947653
+      },
+      "visit": {
+        "calls": 5,
+        "state": 260682011,
+        "status": 0,
+        "sum": 269371387
+      }
+    },
+    "successful_opens": 2,
+    "successful_releases": 2
+  },
+  "reference_126": "windows.json",
+  "runs_equal": true,
+  "rustc": "1.95.0",
+  "target": "x86_64-pc-windows-msvc"
+}
