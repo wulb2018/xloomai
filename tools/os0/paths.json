@@ -1,0 +1,3635 @@
+{
+  "compiled_counts": {
+    "x86_64-pc-windows-msvc": 175,
+    "x86_64-unknown-linux-gnu": 191
+  },
+  "compiler": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "entries": {
+    "std::env::args": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "env/fn.args.html",
+      "reference": "std::env::args",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::args_os": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "env/fn.args_os.html",
+      "reference": "std::env::args_os",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::current_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "env/fn.current_dir.html",
+      "reference": "std::env::current_dir",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::current_exe": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "env/fn.current_exe.html",
+      "reference": "std::env::current_exe",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::home_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "env/fn.home_dir.html",
+      "reference": "std::env::home_dir",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::join_paths": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<I, T>",
+      "kind": "function",
+      "page": "env/fn.join_paths.html",
+      "reference": "std::env::join_paths::<[&str; 1], &str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::remove_var": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<K: AsRef<OsStr>>",
+      "kind": "function",
+      "page": "env/fn.remove_var.html",
+      "reference": "std::env::remove_var::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": true
+    },
+    "std::env::set_current_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "env/fn.set_current_dir.html",
+      "reference": "std::env::set_current_dir::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::set_var": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<K: AsRef<OsStr>, V: AsRef<OsStr>>",
+      "kind": "function",
+      "page": "env/fn.set_var.html",
+      "reference": "std::env::set_var::<&str, &str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": true
+    },
+    "std::env::split_paths": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<T: AsRef<OsStr> + ?Sized>",
+      "kind": "function",
+      "page": "env/fn.split_paths.html",
+      "reference": "std::env::split_paths::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::temp_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "env/fn.temp_dir.html",
+      "reference": "std::env::temp_dir",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::var": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<K: AsRef<OsStr>>",
+      "kind": "function",
+      "page": "env/fn.var.html",
+      "reference": "std::env::var::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::var_os": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<K: AsRef<OsStr>>",
+      "kind": "function",
+      "page": "env/fn.var_os.html",
+      "reference": "std::env::var_os::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::vars": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "env/fn.vars.html",
+      "reference": "std::env::vars",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::env::vars_os": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "env/fn.vars_os.html",
+      "reference": "std::env::vars_os",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::as_encoded_bytes": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::as_encoded_bytes",
+      "since": "1.74.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::as_os_str": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::as_os_str",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::display": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::display",
+      "since": "1.87.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::eq_ignore_ascii_case": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr>>",
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::eq_ignore_ascii_case::<&str>",
+      "since": "1.53.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::from_encoded_bytes_unchecked": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::from_encoded_bytes_unchecked",
+      "since": "1.74.0",
+      "stability": "stable",
+      "unsafe": true
+    },
+    "std::ffi::OsStr::into_os_string": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::into_os_string",
+      "since": "1.20.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::is_ascii": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::is_ascii",
+      "since": "1.53.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::is_empty": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::is_empty",
+      "since": "1.9.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::len": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::len",
+      "since": "1.9.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::make_ascii_lowercase": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::make_ascii_lowercase",
+      "since": "1.53.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::make_ascii_uppercase": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::make_ascii_uppercase",
+      "since": "1.53.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr> + ?Sized>",
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::new::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::slice_encoded_bytes": {
+      "checked": [],
+      "deprecated": null,
+      "generic": "<R: RangeBounds<usize>>",
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::slice_encoded_bytes::<std::ops::Range<usize>>",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::split_at": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::split_at",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::split_at_checked": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::split_at_checked",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::to_ascii_lowercase": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::to_ascii_lowercase",
+      "since": "1.53.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::to_ascii_uppercase": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::to_ascii_uppercase",
+      "since": "1.53.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::to_os_string": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::to_os_string",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::to_str": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::to_str",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsStr::to_string_lossy": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsStr.html",
+      "reference": "std::ffi::OsStr::to_string_lossy",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::as_os_str": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::as_os_str",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::capacity": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::capacity",
+      "since": "1.9.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::clear": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::clear",
+      "since": "1.9.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::from_encoded_bytes_unchecked": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::from_encoded_bytes_unchecked",
+      "since": "1.74.0",
+      "stability": "stable",
+      "unsafe": true
+    },
+    "std::ffi::OsString::into_boxed_os_str": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::into_boxed_os_str",
+      "since": "1.20.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::into_encoded_bytes": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::into_encoded_bytes",
+      "since": "1.74.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::into_string": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::into_string",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::leak": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<'a>",
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::leak",
+      "since": "1.89.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::new",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::push": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<T: AsRef<OsStr>>",
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::push::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::reserve": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::reserve",
+      "since": "1.9.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::reserve_exact": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::reserve_exact",
+      "since": "1.9.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::shrink_to": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::shrink_to",
+      "since": "1.56.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::shrink_to_fit": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::shrink_to_fit",
+      "since": "1.19.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::truncate": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::truncate",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::try_reserve": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::try_reserve",
+      "since": "1.63.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::try_reserve_exact": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::try_reserve_exact",
+      "since": "1.63.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::ffi::OsString::with_capacity": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "ffi/struct.OsString.html",
+      "reference": "std::ffi::OsString::with_capacity",
+      "since": "1.9.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::DirEntry::file_name": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.DirEntry.html",
+      "reference": "std::fs::DirEntry::file_name",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::DirEntry::file_type": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.DirEntry.html",
+      "reference": "std::fs::DirEntry::file_type",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::DirEntry::metadata": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.DirEntry.html",
+      "reference": "std::fs::DirEntry::metadata",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::DirEntry::path": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.DirEntry.html",
+      "reference": "std::fs::DirEntry::path",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::FileType::is_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.FileType.html",
+      "reference": "std::fs::FileType::is_dir",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::FileType::is_file": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.FileType.html",
+      "reference": "std::fs::FileType::is_file",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::FileType::is_symlink": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.FileType.html",
+      "reference": "std::fs::FileType::is_symlink",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::accessed": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::accessed",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::created": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::created",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::file_type": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::file_type",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::is_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::is_dir",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::is_file": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::is_file",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::is_symlink": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::is_symlink",
+      "since": "1.58.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::len": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::len",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::modified": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::modified",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Metadata::permissions": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Metadata.html",
+      "reference": "std::fs::Metadata::permissions",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Permissions::readonly": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Permissions.html",
+      "reference": "std::fs::Permissions::readonly",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::Permissions::set_readonly": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "fs/struct.Permissions.html",
+      "reference": "std::fs::Permissions::set_readonly",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::canonicalize": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.canonicalize.html",
+      "reference": "std::fs::canonicalize::<&str>",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::copy": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>, Q: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.copy.html",
+      "reference": "std::fs::copy::<&str, &str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::create_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.create_dir.html",
+      "reference": "std::fs::create_dir::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::create_dir_all": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.create_dir_all.html",
+      "reference": "std::fs::create_dir_all::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::exists": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.exists.html",
+      "reference": "std::fs::exists::<&str>",
+      "since": "1.81.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::hard_link": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>, Q: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.hard_link.html",
+      "reference": "std::fs::hard_link::<&str, &str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::metadata": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.metadata.html",
+      "reference": "std::fs::metadata::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::read": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.read.html",
+      "reference": "std::fs::read::<&str>",
+      "since": "1.26.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::read_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.read_dir.html",
+      "reference": "std::fs::read_dir::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::read_link": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.read_link.html",
+      "reference": "std::fs::read_link::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::read_to_string": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.read_to_string.html",
+      "reference": "std::fs::read_to_string::<&str>",
+      "since": "1.26.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::remove_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.remove_dir.html",
+      "reference": "std::fs::remove_dir::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::remove_dir_all": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.remove_dir_all.html",
+      "reference": "std::fs::remove_dir_all::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::remove_file": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.remove_file.html",
+      "reference": "std::fs::remove_file::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::rename": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>, Q: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.rename.html",
+      "reference": "std::fs::rename::<&str, &str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::set_permissions": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.set_permissions.html",
+      "reference": "std::fs::set_permissions::<&str>",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::set_permissions_nofollow": {
+      "checked": [],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.set_permissions_nofollow.html",
+      "reference": "std::fs::set_permissions_nofollow::<&str>",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::fs::set_times": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.set_times.html",
+      "reference": "std::fs::set_times::<&str>",
+      "since": "1.99.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::set_times_nofollow": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.set_times_nofollow.html",
+      "reference": "std::fs::set_times_nofollow::<&str>",
+      "since": "1.99.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::soft_link": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": "1.1.0",
+      "generic": "<P: AsRef<Path>, Q: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.soft_link.html",
+      "reference": "std::fs::soft_link::<&str, &str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::symlink_metadata": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "function",
+      "page": "fs/fn.symlink_metadata.html",
+      "reference": "std::fs::symlink_metadata::<&str>",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::fs::write": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>, C: AsRef<[u8]>>",
+      "kind": "function",
+      "page": "fs/fn.write.html",
+      "reference": "std::fs::write::<&str, &[u8]>",
+      "since": "1.26.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::copy": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<R, W>",
+      "kind": "function",
+      "page": "io/fn.copy.html",
+      "reference": "std::io::copy::<std::io::Empty, std::io::Sink>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::empty": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "io/fn.empty.html",
+      "reference": "std::io::empty",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::pipe": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "io/fn.pipe.html",
+      "reference": "std::io::pipe",
+      "since": "1.87.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::read_to_string": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<R>",
+      "kind": "function",
+      "page": "io/fn.read_to_string.html",
+      "reference": "std::io::read_to_string::<std::io::Empty>",
+      "since": "1.65.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::repeat": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "io/fn.repeat.html",
+      "reference": "std::io::repeat",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::sink": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "io/fn.sink.html",
+      "reference": "std::io::sink",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::stderr": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "io/fn.stderr.html",
+      "reference": "std::io::stderr",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::stdin": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "io/fn.stdin.html",
+      "reference": "std::io::stdin",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::io::stdout": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "io/fn.stdout.html",
+      "reference": "std::io::stdout",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::ffi::OsStrExt::as_bytes": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/ffi/trait.OsStrExt.html",
+      "reference": "<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::as_bytes",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::ffi::OsStrExt::from_bytes": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/ffi/trait.OsStrExt.html",
+      "reference": "<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::ffi::OsStringExt::from_vec": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/ffi/trait.OsStringExt.html",
+      "reference": "<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::ffi::OsStringExt::into_vec": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/ffi/trait.OsStringExt.html",
+      "reference": "<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::into_vec",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::DirBuilderExt::mode": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.DirBuilderExt.html",
+      "reference": "<std::fs::DirBuilder as std::os::unix::fs::DirBuilderExt>::mode",
+      "since": "1.6.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::DirEntryExt2::file_name_ref": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.DirEntryExt2.html",
+      "reference": "<std::fs::DirEntry as std::os::unix::fs::DirEntryExt2>::file_name_ref",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::DirEntryExt::ino": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.DirEntryExt.html",
+      "reference": "<std::fs::DirEntry as std::os::unix::fs::DirEntryExt>::ino",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::FileTypeExt::is_block_device": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.FileTypeExt.html",
+      "reference": "<std::fs::FileType as std::os::unix::fs::FileTypeExt>::is_block_device",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::FileTypeExt::is_char_device": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.FileTypeExt.html",
+      "reference": "<std::fs::FileType as std::os::unix::fs::FileTypeExt>::is_char_device",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::FileTypeExt::is_fifo": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.FileTypeExt.html",
+      "reference": "<std::fs::FileType as std::os::unix::fs::FileTypeExt>::is_fifo",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::FileTypeExt::is_socket": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.FileTypeExt.html",
+      "reference": "<std::fs::FileType as std::os::unix::fs::FileTypeExt>::is_socket",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::atime": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::atime",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::atime_nsec": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::atime_nsec",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::blksize": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::blksize",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::blocks": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::blocks",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::ctime": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::ctime",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::ctime_nsec": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::ctime_nsec",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::dev": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::dev",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::gid": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::gid",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::ino": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::ino",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::mode": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::mode",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::mtime": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::mtime",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::mtime_nsec": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::mtime_nsec",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::nlink": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::nlink",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::rdev": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::rdev",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::size": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::size",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::MetadataExt::uid": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::unix::fs::MetadataExt>::uid",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::OpenOptionsExt::custom_flags": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.OpenOptionsExt.html",
+      "reference": "<std::fs::OpenOptions as std::os::unix::fs::OpenOptionsExt>::custom_flags",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::OpenOptionsExt::mode": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.OpenOptionsExt.html",
+      "reference": "<std::fs::OpenOptions as std::os::unix::fs::OpenOptionsExt>::mode",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::PermissionsExt::from_mode": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.PermissionsExt.html",
+      "reference": "<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::PermissionsExt::mode": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.PermissionsExt.html",
+      "reference": "<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::mode",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::unix::fs::PermissionsExt::set_mode": {
+      "checked": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/unix/fs/trait.PermissionsExt.html",
+      "reference": "<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::set_mode",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::ffi::OsStrExt::encode_wide": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/ffi/trait.OsStrExt.html",
+      "reference": "<std::ffi::OsStr as std::os::windows::ffi::OsStrExt>::encode_wide",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::ffi::OsStringExt::from_wide": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/ffi/trait.OsStringExt.html",
+      "reference": "<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::FileTimesExt::set_created": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.FileTimesExt.html",
+      "reference": "<std::fs::FileTimes as std::os::windows::fs::FileTimesExt>::set_created",
+      "since": "1.75.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::FileTypeExt::is_symlink_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.FileTypeExt.html",
+      "reference": "<std::fs::FileType as std::os::windows::fs::FileTypeExt>::is_symlink_dir",
+      "since": "1.64.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::FileTypeExt::is_symlink_file": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.FileTypeExt.html",
+      "reference": "<std::fs::FileType as std::os::windows::fs::FileTypeExt>::is_symlink_file",
+      "since": "1.64.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::change_time": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::change_time",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::creation_time": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::creation_time",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::file_attributes": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::file_attributes",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::file_index": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::file_index",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::file_size": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::file_size",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::last_access_time": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::last_access_time",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::last_write_time": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::last_write_time",
+      "since": "1.1.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::number_of_links": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::number_of_links",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::MetadataExt::volume_serial_number": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.MetadataExt.html",
+      "reference": "<std::fs::Metadata as std::os::windows::fs::MetadataExt>::volume_serial_number",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::OpenOptionsExt2::freeze_last_access_time": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.OpenOptionsExt2.html",
+      "reference": "<std::fs::OpenOptions as std::os::windows::fs::OpenOptionsExt2>::freeze_last_access_time",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::OpenOptionsExt2::freeze_last_write_time": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.OpenOptionsExt2.html",
+      "reference": "<std::fs::OpenOptions as std::os::windows::fs::OpenOptionsExt2>::freeze_last_write_time",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::OpenOptionsExt::access_mode": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.OpenOptionsExt.html",
+      "reference": "<std::fs::OpenOptions as std::os::windows::fs::OpenOptionsExt>::access_mode",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::OpenOptionsExt::attributes": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.OpenOptionsExt.html",
+      "reference": "<std::fs::OpenOptions as std::os::windows::fs::OpenOptionsExt>::attributes",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::OpenOptionsExt::custom_flags": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.OpenOptionsExt.html",
+      "reference": "<std::fs::OpenOptions as std::os::windows::fs::OpenOptionsExt>::custom_flags",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::OpenOptionsExt::security_qos_flags": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.OpenOptionsExt.html",
+      "reference": "<std::fs::OpenOptions as std::os::windows::fs::OpenOptionsExt>::security_qos_flags",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::OpenOptionsExt::share_mode": {
+      "checked": [
+        "x86_64-pc-windows-msvc"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.OpenOptionsExt.html",
+      "reference": "<std::fs::OpenOptions as std::os::windows::fs::OpenOptionsExt>::share_mode",
+      "since": "1.10.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::PermissionsExt::file_attributes": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.PermissionsExt.html",
+      "reference": "<std::fs::Permissions as std::os::windows::fs::PermissionsExt>::file_attributes",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::PermissionsExt::from_file_attributes": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.PermissionsExt.html",
+      "reference": "<std::fs::Permissions as std::os::windows::fs::PermissionsExt>::from_file_attributes",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::os::windows::fs::PermissionsExt::set_file_attributes": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "required",
+      "page": "os/windows/fs/trait.PermissionsExt.html",
+      "reference": "<std::fs::Permissions as std::os::windows::fs::PermissionsExt>::set_file_attributes",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::Component::as_os_str": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/enum.Component.html",
+      "reference": "std::path::Component::as_os_str",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Components::as_path": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Components.html",
+      "reference": "std::path::Components::as_path",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::absolute": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::absolute",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::Path::ancestors": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::ancestors",
+      "since": "1.28.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::as_mut_os_str": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::as_mut_os_str",
+      "since": "1.70.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::as_os_str": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::as_os_str",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::as_path": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::as_path",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::Path::canonicalize": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::canonicalize",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::components": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::components",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::display": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::display",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::ends_with": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::ends_with::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::exists": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::exists",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::extension": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::extension",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::file_name": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::file_name",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::file_prefix": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::file_prefix",
+      "since": "1.91.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::file_stem": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::file_stem",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::has_root": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::has_root",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::has_trailing_sep": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::has_trailing_sep",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::Path::into_path_buf": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::into_path_buf",
+      "since": "1.20.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::is_absolute": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::is_absolute",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::is_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::is_dir",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::is_empty": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::is_empty",
+      "since": "1.98.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::is_file": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::is_file",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::is_relative": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::is_relative",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::is_symlink": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::is_symlink",
+      "since": "1.58.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::iter": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::iter",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::join": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::join::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::metadata": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::metadata",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr> + ?Sized>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::new::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::normalize_lexically": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::normalize_lexically",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::Path::parent": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::parent",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::read_dir": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::read_dir",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::read_link": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::read_link",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::starts_with": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::starts_with::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::strip_prefix": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::strip_prefix::<&str>",
+      "since": "1.7.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::symlink_metadata": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::symlink_metadata",
+      "since": "1.5.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::to_path_buf": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::to_path_buf",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::to_str": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::to_str",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::to_string_lossy": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::to_string_lossy",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::trim_prefix": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::trim_prefix::<&str>",
+      "since": "1.100.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::trim_trailing_sep": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::trim_trailing_sep",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::Path::try_exists": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::try_exists",
+      "since": "1.63.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::with_added_extension": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr>>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::with_added_extension::<&str>",
+      "since": "1.91.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::with_extension": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr>>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::with_extension::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::with_file_name": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr>>",
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::with_file_name::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::Path::with_trailing_sep": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.Path.html",
+      "reference": "std::path::Path::with_trailing_sep",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::add_extension": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr>>",
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::add_extension::<&str>",
+      "since": "1.91.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::as_mut_os_string": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::as_mut_os_string",
+      "since": "1.70.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::as_path": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::as_path",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::capacity": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::capacity",
+      "since": "1.44.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::clear": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::clear",
+      "since": "1.44.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::into_boxed_path": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::into_boxed_path",
+      "since": "1.20.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::into_os_string": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::into_os_string",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::into_string": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::into_string",
+      "since": "1.98.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::leak": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<'a>",
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::leak",
+      "since": "1.89.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::new": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::new",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::pop": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::pop",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::pop_trailing_sep": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::pop_trailing_sep",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::push": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<P: AsRef<Path>>",
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::push::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::push_trailing_sep": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::push_trailing_sep",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::reserve": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::reserve",
+      "since": "1.44.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::reserve_exact": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::reserve_exact",
+      "since": "1.44.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::set_extension": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr>>",
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::set_extension::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::set_file_name": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": "<S: AsRef<OsStr>>",
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::set_file_name::<&str>",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::set_trailing_sep": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::set_trailing_sep",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::shrink_to": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::shrink_to",
+      "since": "1.56.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::shrink_to_fit": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::shrink_to_fit",
+      "since": "1.44.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::try_reserve": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::try_reserve",
+      "since": "1.63.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::try_reserve_exact": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::try_reserve_exact",
+      "since": "1.63.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::path::PathBuf::with_capacity": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "inherent",
+      "page": "path/struct.PathBuf.html",
+      "reference": "std::path::PathBuf::with_capacity",
+      "since": "1.44.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::process::abort": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "process/fn.abort.html",
+      "reference": "std::process::abort",
+      "since": "1.17.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::process::abort_immediate": {
+      "checked": [],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "process/fn.abort_immediate.html",
+      "reference": "std::process::abort_immediate",
+      "since": null,
+      "stability": "unstable",
+      "unsafe": false
+    },
+    "std::process::exit": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "process/fn.exit.html",
+      "reference": "std::process::exit",
+      "since": "1.0.0",
+      "stability": "stable",
+      "unsafe": false
+    },
+    "std::process::id": {
+      "checked": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "deprecated": null,
+      "generic": null,
+      "kind": "function",
+      "page": "process/fn.id.html",
+      "reference": "std::process::id",
+      "since": "1.26.0",
+      "stability": "stable",
+      "unsafe": false
+    }
+  },
+  "excluded": [
+    "trait implementations",
+    "deref methods",
+    "reexports",
+    "other modules"
+  ],
+  "executed": [],
+  "html_sha256": {
+    "env/fn.args.html": "da542f14271c07fe5e979407a6b518022abf2728faa28ba45395afd586559d68",
+    "env/fn.args_os.html": "986aa8ee2806861eb87f598f396e9e109b13a28068b86a3027a298da8f37a722",
+    "env/fn.current_dir.html": "19360682107d92a2e1b3d973ad4cc8db0b4218ef5f0c18c4cc584e0c25e97a5d",
+    "env/fn.current_exe.html": "1940b6edf53f13836ee630e14d54967967b894707db2bb54e84e734d35906159",
+    "env/fn.home_dir.html": "e3f51d90f01fd63715977495833b6052b761bf58d46c294adba8197dfb032404",
+    "env/fn.join_paths.html": "f88cfc8d3d2652517776a24489318d417a1b00d53726bbf1a042d5a4eb2e1335",
+    "env/fn.remove_var.html": "00a4985849eda08353920f8e517db428c29ae1bf2acda529896bfdbadabf277f",
+    "env/fn.set_current_dir.html": "b43f3a4112214bdbd9ea2a2df44d8f34cd317d6eacd4215ff7e0432575394027",
+    "env/fn.set_var.html": "292241a9b5a50b93a035482b92390abb21936a7dd87b8d03e8a7d7f4ca370faf",
+    "env/fn.split_paths.html": "b1101a7777d7c612582fb3456b6ebc1ed0ffdbd5be5fc5dbc5222da7cf76f74e",
+    "env/fn.temp_dir.html": "8c77c60635d139affc668af29610afe714b9f807fd5b146f59cedc6546d298db",
+    "env/fn.var.html": "e9c1b7ad4cab5856bc7d32bb4c77214551542721593673f515336ca9a885d3fe",
+    "env/fn.var_os.html": "a09b1ae446610ad575b0f1a809d9cac8cff42a0c92d036bf5b9508169191b2a9",
+    "env/fn.vars.html": "4cace35210fa3ec753d86ff33494c04cb223ee991f80df9ef4387eaa61140b39",
+    "env/fn.vars_os.html": "68ce4e48b03c4c81558fa6aa5ff526cb1fd3493c8ef6603747699b28a2c2842a",
+    "env/index.html": "9610e9566035a82f488fd72519cb911d9ea26596f3b27c022c0815fc97e1dba5",
+    "ffi/struct.OsStr.html": "4c2046297982353ca358871a8dbb0bf77ac60fb9184ab685af891df358041aeb",
+    "ffi/struct.OsString.html": "c9a920ee3e876a3b4196a4e4b57b00081b51cb2756ec2d083cea4a34c2eaaeba",
+    "fs/fn.canonicalize.html": "f9de057f91c42c497902dd18ad3869527bbea69cbd7262047f06f30736b2f748",
+    "fs/fn.copy.html": "28ec7f02e8ca4d5a851b90fe22971766c33a15187dc71e959937ee5f315dd532",
+    "fs/fn.create_dir.html": "116459016854fabc3d1da393c90e3d2c788638ed5cd246fb5e3abf8efe6fecfc",
+    "fs/fn.create_dir_all.html": "383cb5cc63786641175d3b0e773643f4d2b0973cb59600eb4eeb086aaca06061",
+    "fs/fn.exists.html": "605be49809ec5be7952e56a3ee41fa398f0f6db09a4a7a883df738e81fbc3042",
+    "fs/fn.hard_link.html": "68166f239057257ed667d3eae279afe4b863641f3bd5441f4b356ff2ff266f39",
+    "fs/fn.metadata.html": "b9c22e747ea21f9e576e4348ec9692491d70929faf08cea8437b750fc9083d1e",
+    "fs/fn.read.html": "481156f9d69188f33db482f73f9bde09983352b9cf07096970d6961ba77ecee7",
+    "fs/fn.read_dir.html": "4a0b379ad6aeb464bc68dd4da21635f9a4e75d10c755ca6e29fe0dc06ee28853",
+    "fs/fn.read_link.html": "e166d4231777d6cc51e221f5aad3e0ef66afcb498521b7ee029ac461b4f2b16d",
+    "fs/fn.read_to_string.html": "f1a502cab7cb49afcea4edc20dbe0bf3f45f561baffdfacf63eaa73c313dccac",
+    "fs/fn.remove_dir.html": "714f1f99a5c9948d32ac2577a7ea1eccbda256352d00ad1481a63ff128db6076",
+    "fs/fn.remove_dir_all.html": "55fab9301a0b776f189edbffad32485cc9d2b08b1872a27dad5f4d3e5dba6b3d",
+    "fs/fn.remove_file.html": "b5902c8ed53ebb95811ef153a45575fae57c762d1a2b4cf65140ea2e4838c205",
+    "fs/fn.rename.html": "ff539ed983a6c9741c31f52f316a6a83d4d37807ff3b0e833c60e96db359fd80",
+    "fs/fn.set_permissions.html": "dfc3a7f3ee6c522d228ba0680792db009f9112076fe11fba981ecdd11e8dbda4",
+    "fs/fn.set_permissions_nofollow.html": "79c570a7ddb5a943b4feacdd2ed79d5432b67af0130036e289b3ee8aa2a4f6e6",
+    "fs/fn.set_times.html": "4b7903302a1db9c2efa7063f8503fa7f173713cc6a6bd3c6c1ac5e1f3f5ced4d",
+    "fs/fn.set_times_nofollow.html": "99a3092af95b401d99c1b0f1addcb9a186e21bd1b735b290b949fbfd536e44b6",
+    "fs/fn.soft_link.html": "d95d77b9ef5421f259917c19e9e8bd82934b2586c5f1d25c10428693cb722b18",
+    "fs/fn.symlink_metadata.html": "7580a3cb16b010a457382e7700a378e383f278aede52c38036bc6e5f6540eddc",
+    "fs/fn.write.html": "1aac7417b1a8896eebfa3e305899a1612af40fa5657bd5219b96743259f826f5",
+    "fs/index.html": "dc57d59c17f2f4d33619b47352d2c11a2f59c343cfd272571b9e200d9b5f43f0",
+    "fs/struct.DirEntry.html": "710fc2c9dc47a7b3134e37b12fe3675400c45b1e58d51f2919340feb0b86fe85",
+    "fs/struct.FileType.html": "a81414aa75b405fdd422da3f1ec5876e5ac7c815035c601ba98da03997e623f8",
+    "fs/struct.Metadata.html": "943ad6a955d54c5b5c5c550e0671f0d73ce791dee9a5c8ea2105ed2207c39a37",
+    "fs/struct.Permissions.html": "319673d0774bc05400cab78303ea2570cb7a74b81b9de205ba6f99a4731739b6",
+    "fs/struct.ReadDir.html": "aecc2f6bdb3e4280fba3600adab9d43868b0fc8410314da94e693b3c735ac7fc",
+    "io/fn.copy.html": "d4f2db70e32e5ccd98178ceaae9f1ebfc809bf848b34287d5c8c3c70ba834202",
+    "io/fn.empty.html": "7cb5c7bb28b6f134e7f54dff4bbcc3a23444ee433d508e4f289ccd29856f9f8f",
+    "io/fn.pipe.html": "3c23248a1ab42fa96017efa6a75d905c848f0ac8c245ba0f01126427a72d45d7",
+    "io/fn.read_to_string.html": "45a7bbde3f349405742d3f60c0880e9a8cce1c100224ffe38bb1bd947b550698",
+    "io/fn.repeat.html": "66c60c4759841988de1297d41d8586411f128a39d843ac386fcf6d204f5e86ff",
+    "io/fn.sink.html": "fbf51c0e97d640c2795a180b0ba5395aca357b3f484399b00b190ef2df922ab0",
+    "io/fn.stderr.html": "40a579dcb43ece7b48c3f0e962f4814bcc0e6655973d739f7a58fb0c9558f496",
+    "io/fn.stdin.html": "84889ec53c3fc945c42643c2d1b921c39055f66549bf0478040bb22422933235",
+    "io/fn.stdout.html": "94b7bb1140539db9a1e2f685f24bebed8e22d138972935ea9fd3a5de435794a5",
+    "io/index.html": "188996d1e2e6bed2851157f45e874f253ec1ae8416a9bd312bdad9f786f2c407",
+    "os/unix/ffi/trait.OsStrExt.html": "f9466ff6bf6db24f6d93f3bc27f15034ecadb566e9a77bb6d8becd7a6772037c",
+    "os/unix/ffi/trait.OsStringExt.html": "811be6dc42e9a080d987847048121c4b539a1aa28ea20013a753534783f7e9fc",
+    "os/unix/fs/trait.DirBuilderExt.html": "73c5c4f3cf5fbb6bffdd065a164ce7c4460733c57071544491fec408b6af0100",
+    "os/unix/fs/trait.DirEntryExt.html": "31d3c6b42d643ce4426e37769087f1b7f3d291311f4c3a11a927ccd9eb91d36a",
+    "os/unix/fs/trait.DirEntryExt2.html": "f50fcd9eb81e14ffab54de5bef5cdc532d248ee1f9ca943152a55eb8101b919e",
+    "os/unix/fs/trait.FileTypeExt.html": "b5c7f699ccde9a24583d30906a684daf46ce5b2a567d8216586a1c0d22505d92",
+    "os/unix/fs/trait.MetadataExt.html": "36aeb8b7cd44fa23509c59c42e4f2d5d593a8bbc53ade8154322010cba44b75a",
+    "os/unix/fs/trait.OpenOptionsExt.html": "b97f509d356c04e513cbe2b27bd6ad81edcc300db2c26e111e6991d926630e9b",
+    "os/unix/fs/trait.PermissionsExt.html": "2f896ae66254a3040b388655355c83d4b49f73ef0c98688548d3b130cbbb77fa",
+    "os/windows/ffi/trait.OsStrExt.html": "13c0a88e74ae0384621503681b5d348bd801cf078c976858d0deb81ba4030008",
+    "os/windows/ffi/trait.OsStringExt.html": "5b6a255fb4308db4ed9b124a718d8db6961e5fea7ac34e1d9a0eae860e8aa9d2",
+    "os/windows/fs/trait.FileTimesExt.html": "b5d064cd442e386d8d9c13c5527af3b2967afbce7c4acbc6bfa089e311d6ef20",
+    "os/windows/fs/trait.FileTypeExt.html": "c395f7755ca632d82a6dfc99b892d6d5ca4cc4a22d20f006844718d947dd9b54",
+    "os/windows/fs/trait.MetadataExt.html": "75546fb8956fcbff8372e2a34757f39e72f1b0fa3c66b60bb60d0adf96edf25a",
+    "os/windows/fs/trait.OpenOptionsExt.html": "45e4de157aba6cdad65a017d2de75120c7d35148c41906ca88e612ec6c811637",
+    "os/windows/fs/trait.OpenOptionsExt2.html": "13e1fb1e6133bac264a4378a5d2e411de4f6544110c2a7d515e0166d06926bed",
+    "os/windows/fs/trait.PermissionsExt.html": "0ffc55d9f624bda12017462816eb3eedd34523d72c1c00c123e2b0f9fa962d60",
+    "path/enum.Component.html": "7b11e5d59e2c75ac82d29dbfd554e5648e9516530b50ecf48de0b67f011a585b",
+    "path/struct.Components.html": "fa695e834b03f051fb537fb486b77e2b1e9f9426a62737b0e8f71c19fa2b2dd5",
+    "path/struct.Path.html": "c2b92498330d5e62c6188a52ea57e458cda50036bc0fc2e926a1afb9cfe9dc07",
+    "path/struct.PathBuf.html": "b1dbc6dfa6ca2c03dd5f7ab22edb6d880e9b78f85257624e0d3d7dc687fdb90e",
+    "process/fn.abort.html": "a03c2755a2ec9a9054b2baacc2fae271932db4fcc92b278decc9301766a22b5a",
+    "process/fn.abort_immediate.html": "98ac92cf721bdb5f6522c45c26a607f3f92efd4b9044ea284aae234f1adbcbbe",
+    "process/fn.exit.html": "8db1ba831237198aab57c7230c6b94e8b32ecba6800d42f92aea557177be189f",
+    "process/fn.id.html": "a4cfbf9477f62e0b9b12d5f54f2c10116fa99f13de24f8216b3098fc88c372e2",
+    "process/index.html": "762cbf0a629aa2a21a27736b0ad2d66ab12bbf303a6619e55ff2999179e15e2b"
+  },
+  "module_unavailable": {
+    "x86_64-pc-windows-msvc": "std::os::unix",
+    "x86_64-unknown-linux-gnu": "std::os::windows"
+  },
+  "not_verified": [
+    "runtime semantics",
+    "all generic instantiations",
+    "nightly availability",
+    "other targets",
+    "signature equivalence"
+  ],
+  "pages": {
+    "ffi/struct.OsStr.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 20,
+      "iterator_impl": false,
+      "owner": "std::ffi::OsStr",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "ffi/struct.OsString.html": {
+      "deprecated": null,
+      "deref": [
+        "OsStr"
+      ],
+      "direct": 18,
+      "iterator_impl": false,
+      "owner": "std::ffi::OsString",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "fs/struct.DirEntry.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 4,
+      "iterator_impl": false,
+      "owner": "std::fs::DirEntry",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "fs/struct.FileType.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 3,
+      "iterator_impl": false,
+      "owner": "std::fs::FileType",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.1.0",
+      "stability": "stable"
+    },
+    "fs/struct.Metadata.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 9,
+      "iterator_impl": false,
+      "owner": "std::fs::Metadata",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "fs/struct.Permissions.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 2,
+      "iterator_impl": false,
+      "owner": "std::fs::Permissions",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "fs/struct.ReadDir.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 0,
+      "iterator_impl": true,
+      "owner": "std::fs::ReadDir",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "os/unix/ffi/trait.OsStrExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 2,
+      "iterator_impl": false,
+      "owner": "std::os::unix::ffi::OsStrExt",
+      "owner_generic": null,
+      "receiver": "std::ffi::OsStr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "os/unix/ffi/trait.OsStringExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 2,
+      "iterator_impl": false,
+      "owner": "std::os::unix::ffi::OsStringExt",
+      "owner_generic": null,
+      "receiver": "std::ffi::OsString",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "os/unix/fs/trait.DirBuilderExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 1,
+      "iterator_impl": false,
+      "owner": "std::os::unix::fs::DirBuilderExt",
+      "owner_generic": null,
+      "receiver": "std::fs::DirBuilder",
+      "since": "1.6.0",
+      "stability": "stable"
+    },
+    "os/unix/fs/trait.DirEntryExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 1,
+      "iterator_impl": false,
+      "owner": "std::os::unix::fs::DirEntryExt",
+      "owner_generic": null,
+      "receiver": "std::fs::DirEntry",
+      "since": "1.1.0",
+      "stability": "stable"
+    },
+    "os/unix/fs/trait.DirEntryExt2.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 1,
+      "iterator_impl": false,
+      "owner": "std::os::unix::fs::DirEntryExt2",
+      "owner_generic": null,
+      "receiver": "std::fs::DirEntry",
+      "since": null,
+      "stability": "unstable"
+    },
+    "os/unix/fs/trait.FileTypeExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 4,
+      "iterator_impl": false,
+      "owner": "std::os::unix::fs::FileTypeExt",
+      "owner_generic": null,
+      "receiver": "std::fs::FileType",
+      "since": "1.5.0",
+      "stability": "stable"
+    },
+    "os/unix/fs/trait.MetadataExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 16,
+      "iterator_impl": false,
+      "owner": "std::os::unix::fs::MetadataExt",
+      "owner_generic": null,
+      "receiver": "std::fs::Metadata",
+      "since": "1.1.0",
+      "stability": "stable"
+    },
+    "os/unix/fs/trait.OpenOptionsExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 2,
+      "iterator_impl": false,
+      "owner": "std::os::unix::fs::OpenOptionsExt",
+      "owner_generic": null,
+      "receiver": "std::fs::OpenOptions",
+      "since": "1.1.0",
+      "stability": "stable"
+    },
+    "os/unix/fs/trait.PermissionsExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 3,
+      "iterator_impl": false,
+      "owner": "std::os::unix::fs::PermissionsExt",
+      "owner_generic": null,
+      "receiver": "std::fs::Permissions",
+      "since": "1.1.0",
+      "stability": "stable"
+    },
+    "os/windows/ffi/trait.OsStrExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 1,
+      "iterator_impl": false,
+      "owner": "std::os::windows::ffi::OsStrExt",
+      "owner_generic": null,
+      "receiver": "std::ffi::OsStr",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "os/windows/ffi/trait.OsStringExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 1,
+      "iterator_impl": false,
+      "owner": "std::os::windows::ffi::OsStringExt",
+      "owner_generic": null,
+      "receiver": "std::ffi::OsString",
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "os/windows/fs/trait.FileTimesExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 1,
+      "iterator_impl": false,
+      "owner": "std::os::windows::fs::FileTimesExt",
+      "owner_generic": null,
+      "receiver": "std::fs::FileTimes",
+      "since": "1.75.0",
+      "stability": "stable"
+    },
+    "os/windows/fs/trait.FileTypeExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 2,
+      "iterator_impl": false,
+      "owner": "std::os::windows::fs::FileTypeExt",
+      "owner_generic": null,
+      "receiver": "std::fs::FileType",
+      "since": "1.64.0",
+      "stability": "stable"
+    },
+    "os/windows/fs/trait.MetadataExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 9,
+      "iterator_impl": false,
+      "owner": "std::os::windows::fs::MetadataExt",
+      "owner_generic": null,
+      "receiver": "std::fs::Metadata",
+      "since": "1.1.0",
+      "stability": "stable"
+    },
+    "os/windows/fs/trait.OpenOptionsExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 5,
+      "iterator_impl": false,
+      "owner": "std::os::windows::fs::OpenOptionsExt",
+      "owner_generic": null,
+      "receiver": "std::fs::OpenOptions",
+      "since": "1.10.0",
+      "stability": "stable"
+    },
+    "os/windows/fs/trait.OpenOptionsExt2.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 2,
+      "iterator_impl": false,
+      "owner": "std::os::windows::fs::OpenOptionsExt2",
+      "owner_generic": null,
+      "receiver": "std::fs::OpenOptions",
+      "since": null,
+      "stability": "unstable"
+    },
+    "os/windows/fs/trait.PermissionsExt.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 3,
+      "iterator_impl": false,
+      "owner": "std::os::windows::fs::PermissionsExt",
+      "owner_generic": null,
+      "receiver": "std::fs::Permissions",
+      "since": null,
+      "stability": "unstable"
+    },
+    "path/enum.Component.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 1,
+      "iterator_impl": false,
+      "owner": "std::path::Component",
+      "owner_generic": "<'a>",
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "path/struct.Components.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 1,
+      "iterator_impl": true,
+      "owner": "std::path::Components",
+      "owner_generic": "<'a>",
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "path/struct.Path.html": {
+      "deprecated": null,
+      "deref": [],
+      "direct": 44,
+      "iterator_impl": false,
+      "owner": "std::path::Path",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    },
+    "path/struct.PathBuf.html": {
+      "deprecated": null,
+      "deref": [
+        "Path"
+      ],
+      "direct": 24,
+      "iterator_impl": false,
+      "owner": "std::path::PathBuf",
+      "owner_generic": null,
+      "receiver": null,
+      "since": "1.0.0",
+      "stability": "stable"
+    }
+  },
+  "previous_pages": [
+    "os/windows/fs/trait.FileExt.html",
+    "os/unix/fs/trait.FileExt.html"
+  ],
+  "target_difference": {
+    "x86_64-pc-windows-msvc": [
+      "std::os::windows::ffi::OsStrExt::encode_wide",
+      "std::os::windows::ffi::OsStringExt::from_wide",
+      "std::os::windows::fs::FileTimesExt::set_created",
+      "std::os::windows::fs::FileTypeExt::is_symlink_dir",
+      "std::os::windows::fs::FileTypeExt::is_symlink_file",
+      "std::os::windows::fs::MetadataExt::creation_time",
+      "std::os::windows::fs::MetadataExt::file_attributes",
+      "std::os::windows::fs::MetadataExt::file_size",
+      "std::os::windows::fs::MetadataExt::last_access_time",
+      "std::os::windows::fs::MetadataExt::last_write_time",
+      "std::os::windows::fs::OpenOptionsExt::access_mode",
+      "std::os::windows::fs::OpenOptionsExt::attributes",
+      "std::os::windows::fs::OpenOptionsExt::custom_flags",
+      "std::os::windows::fs::OpenOptionsExt::security_qos_flags",
+      "std::os::windows::fs::OpenOptionsExt::share_mode"
+    ],
+    "x86_64-unknown-linux-gnu": [
+      "std::os::unix::ffi::OsStrExt::as_bytes",
+      "std::os::unix::ffi::OsStrExt::from_bytes",
+      "std::os::unix::ffi::OsStringExt::from_vec",
+      "std::os::unix::ffi::OsStringExt::into_vec",
+      "std::os::unix::fs::DirBuilderExt::mode",
+      "std::os::unix::fs::DirEntryExt::ino",
+      "std::os::unix::fs::FileTypeExt::is_block_device",
+      "std::os::unix::fs::FileTypeExt::is_char_device",
+      "std::os::unix::fs::FileTypeExt::is_fifo",
+      "std::os::unix::fs::FileTypeExt::is_socket",
+      "std::os::unix::fs::MetadataExt::atime",
+      "std::os::unix::fs::MetadataExt::atime_nsec",
+      "std::os::unix::fs::MetadataExt::blksize",
+      "std::os::unix::fs::MetadataExt::blocks",
+      "std::os::unix::fs::MetadataExt::ctime",
+      "std::os::unix::fs::MetadataExt::ctime_nsec",
+      "std::os::unix::fs::MetadataExt::dev",
+      "std::os::unix::fs::MetadataExt::gid",
+      "std::os::unix::fs::MetadataExt::ino",
+      "std::os::unix::fs::MetadataExt::mode",
+      "std::os::unix::fs::MetadataExt::mtime",
+      "std::os::unix::fs::MetadataExt::mtime_nsec",
+      "std::os::unix::fs::MetadataExt::nlink",
+      "std::os::unix::fs::MetadataExt::rdev",
+      "std::os::unix::fs::MetadataExt::size",
+      "std::os::unix::fs::MetadataExt::uid",
+      "std::os::unix::fs::OpenOptionsExt::custom_flags",
+      "std::os::unix::fs::OpenOptionsExt::mode",
+      "std::os::unix::fs::PermissionsExt::from_mode",
+      "std::os::unix::fs::PermissionsExt::mode",
+      "std::os::unix::fs::PermissionsExt::set_mode"
+    ]
+  },
+  "unchecked": {
+    "std::ffi::OsStr::as_os_str": "unstable",
+    "std::ffi::OsStr::slice_encoded_bytes": "unstable",
+    "std::ffi::OsStr::split_at": "unstable",
+    "std::ffi::OsStr::split_at_checked": "unstable",
+    "std::ffi::OsString::truncate": "unstable",
+    "std::fs::set_permissions_nofollow": "unstable",
+    "std::os::unix::fs::DirEntryExt2::file_name_ref": "unstable",
+    "std::os::windows::fs::MetadataExt::change_time": "unstable",
+    "std::os::windows::fs::MetadataExt::file_index": "unstable",
+    "std::os::windows::fs::MetadataExt::number_of_links": "unstable",
+    "std::os::windows::fs::MetadataExt::volume_serial_number": "unstable",
+    "std::os::windows::fs::OpenOptionsExt2::freeze_last_access_time": "unstable",
+    "std::os::windows::fs::OpenOptionsExt2::freeze_last_write_time": "unstable",
+    "std::os::windows::fs::PermissionsExt::file_attributes": "unstable",
+    "std::os::windows::fs::PermissionsExt::from_file_attributes": "unstable",
+    "std::os::windows::fs::PermissionsExt::set_file_attributes": "unstable",
+    "std::path::Path::absolute": "unstable",
+    "std::path::Path::as_path": "unstable",
+    "std::path::Path::has_trailing_sep": "unstable",
+    "std::path::Path::normalize_lexically": "unstable",
+    "std::path::Path::trim_trailing_sep": "unstable",
+    "std::path::Path::with_trailing_sep": "unstable",
+    "std::path::PathBuf::pop_trailing_sep": "unstable",
+    "std::path::PathBuf::push_trailing_sep": "unstable",
+    "std::path::PathBuf::set_trailing_sep": "unstable",
+    "std::process::abort_immediate": "unstable"
+  },
+  "version": "1.100.1",
+  "windows_std_sha256": "d0c5ef973943cc926f5d57716ffbaec82f94f30557da4607a668ba9b09b922a6"
+}
