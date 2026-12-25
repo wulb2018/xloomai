@@ -9,6 +9,9 @@ use std::{
 use x_agent::{Response, Tools};
 use x_runtime::{Allow, Runtime};
 
+#[path = "../bench/src/process.rs"]
+mod measure;
+
 const LIMIT: Duration = Duration::from_secs(4);
 
 fn await_state(mut ready: impl FnMut() -> bool) {
@@ -195,8 +198,10 @@ fn benchmark(single: bool) -> Value {
 }
 
 fn usage() -> Value {
-    fs::create_dir("usage").unwrap();
-    let dir = fs::canonicalize("usage").unwrap();
+    let start = Instant::now();
+    let sample = format!("usage-{}", std::process::id());
+    fs::create_dir(&sample).unwrap();
+    let dir = fs::canonicalize(sample).unwrap();
     fs::write(dir.join("input"), b"abcd").unwrap();
     let rt = Runtime::new().unwrap();
     let program = "process_status.Version";
@@ -219,14 +224,37 @@ fn usage() -> Value {
         LIMIT,
     )
     .unwrap();
+    let mail = "reader.Mail";
+    let wake = rt.allow_events(mail, "events", LIMIT).unwrap();
+    let image = Path::new("reader.Mail.xs");
+    let mut m = rt.weave(image).unwrap();
+    let mut events = Tools::bind(&rt, m).unwrap();
     let f = rt.weave(Path::new("reader.Meter.xs")).unwrap();
     let p = rt.weave(Path::new("process_status.Version.xs")).unwrap();
     let files = Tools::bind(&rt, f).unwrap();
     let process = Tools::bind(&rt, p).unwrap();
     let baseline = rt.resource_snapshot();
     assert_eq!((baseline.folders.open, baseline.programs.open), (1, 1));
+    assert_eq!((baseline.events.open, baseline.events.work), (1, 1));
+    let begin = |events: &Tools| {
+        let Response::Value(value) = events
+            .call_within("begin", "{}", None, Some(LIMIT))
+            .unwrap()
+        else {
+            panic!("draft")
+        };
+        assert!(value["ok"].is_object(), "{value}");
+        assert_eq!(wake.wait(Duration::ZERO), Some(false));
+        value["ok"].clone()
+    };
     let mut exits = 0;
+    let mut cancelled = 0;
+    let startup = start.elapsed().as_nanos();
+    let mut rounds = Vec::new();
+    let mut swaps = 0;
     for i in 0..1000 {
+        let tick = Instant::now();
+        let pending = begin(&events);
         let Response::Value(data) = files
             .call_within("probe", r#"{"follow":false}"#, None, Some(LIMIT))
             .unwrap()
@@ -243,16 +271,54 @@ fn usage() -> Value {
             };
             assert_eq!(exit, json!({"ok":{"exited":{"code":0}}}));
             exits += 1;
+            m = rt.reweave(m, image).unwrap();
+            assert!(events
+                .call_within("begin", "{}", None, Some(LIMIT))
+                .is_err());
+            events = Tools::bind(&rt, m).unwrap();
+            swaps += 1;
         }
+        let abort = i % 2 == 1;
+        let args = json!({"pending":pending, "abort":abort}).to_string();
+        let Response::Value(done) = events
+            .call_within("settle", &args, None, Some(LIMIT))
+            .unwrap()
+        else {
+            panic!("draft")
+        };
+        assert_eq!(done, json!({"ok":true}));
+        assert_eq!(wake.wait(LIMIT), Some(true));
+        assert_eq!(wake.wait(Duration::ZERO), Some(false));
+        cancelled += usize::from(abort);
+        let Response::Value(burst) = events
+            .call_within("burst", "{}", None, Some(LIMIT))
+            .unwrap()
+        else {
+            panic!("draft")
+        };
+        assert_eq!(burst, json!({"ok":true}));
+        assert_eq!(wake.wait(LIMIT), Some(true));
+        assert_eq!(wake.wait(Duration::ZERO), Some(false));
         await_state(|| rt.resource_snapshot() == baseline);
+        rounds.push(tick.elapsed().as_nanos());
     }
+    let _pending = begin(&events);
+    assert!(rt.revoke_local(mail, "events", Duration::ZERO).wait(LIMIT));
+    assert_eq!(wake.wait(LIMIT), None);
+    let mut remaining = baseline;
+    remaining.events = Default::default();
+    await_state(|| rt.resource_snapshot() == remaining);
     assert!(rt.revoke_local(program, "app", Duration::ZERO).wait(LIMIT));
     assert_eq!(rt.resource_snapshot().folders, baseline.folders);
     assert!(rt
         .revoke_local("reader.Meter", "files", Duration::ZERO)
         .wait(LIMIT));
     await_state(|| rt.resource_snapshot() == Default::default());
-    json!({"file_calls":1000,"child_calls":exits,"baseline_after_each":true,"final_zero":true})
+    let n = rounds.len();
+    json!({"file_calls":n,"child_calls":exits,"baseline_after_each":true,"final_zero":true,
+           "messages":5*n-cancelled,"cancelled":cancelled,"pending_revoked":1,
+           "expired":4*n,"drained":n,"overflow":4*n,"reweaves":swaps,
+           "startup_ns":startup,"round_ns":rounds})
 }
 
 fn main() {
@@ -262,7 +328,25 @@ fn main() {
             return;
         }
         if mode == "usage" {
+            // Bound the measured child independently of its supervising process.
+            thread::spawn(|| {
+                thread::sleep(Duration::from_secs(23));
+                std::process::exit(124);
+            });
             println!("{}", usage());
+            return;
+        }
+        if mode == "measure" {
+            let used = measure::run(
+                std::process::Command::new(std::env::current_exe().unwrap()).arg("usage"),
+            )
+            .unwrap();
+            let mut report: Value = serde_json::from_str(&used.output).unwrap();
+            report["cpu_ns"] = json!(used.cpu.as_nanos());
+            report["cpu_model"] = json!(measure::cpu());
+            report["peak_bytes"] = json!(used.memory);
+            report["elapsed_ns"] = json!(used.time.as_nanos());
+            println!("{report}");
             return;
         }
         assert!(matches!(mode.as_str(), "single" | "bench"));
