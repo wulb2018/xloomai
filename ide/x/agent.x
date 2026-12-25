@@ -129,7 +129,7 @@ strand Studio @1 {
             }
             methods.insert(
                 key: item.name,
-                value: schema.tools.filter(|m| not m.preview).map(|m| m.name),
+                value: schema.tools.map(|m| m.name),
             )
         }
         return ok(
@@ -143,7 +143,7 @@ strand Studio @1 {
         )
     }
 
-    fn export_file(path: String, to: String, image: Bool) -> Result[Unit, String] uses fire {
+    fn export_file(path: String, to: String, image: Bool) -> Result[Member, String] uses fire {
         const stat = match image {
             true => compiled.about(path)
             false => kit.about(path)
@@ -163,7 +163,7 @@ strand Studio @1 {
             if data.len() == 0 {
                 return err("发行文件不完整。")
             }
-            if offset == 0 {
+            if offset == 0 and path == "xstudio.exe" {
                 const written = fire desk.write(path: to, data: data)
                     compensate none
                 if not written.is_ok() {
@@ -178,16 +178,28 @@ strand Studio @1 {
             }
             set offset = offset + data.len()
         }
-        return ok(())
+        var key = path
+        if image {
+            set key = "images/\{path}"
+        }
+        return ok(Member { path: key, size: offset })
     }
 
     fn ship(surface: Surface, folder: String) -> Result[String, String] uses fire {
+        const path = "\{folder}/\{active}.exe"
+        const temp = "\{path}.partial"
+        var members: List[Member] = []
+        const first = fire export_file(path: "xstudio.exe", to: temp, image: false)?
+            compensate none
+        members.push(first)
         for item in surface.images {
             const schema = text.replace(s: item.path, old: ".xs", new: ".tools.json")
-            fire export_file(path: schema, to: "\{folder}/images/\{schema}", image: true)?
+            const meta = fire export_file(path: schema, to: temp, image: true)?
                 compensate none
-            fire export_file(path: item.path, to: "\{folder}/images/\{item.path}", image: true)?
+            members.push(meta)
+            const chunk = fire export_file(path: item.path, to: temp, image: true)?
                 compensate none
+            members.push(chunk)
         }
         for file in [
             "xhost.exe",
@@ -203,32 +215,33 @@ strand Studio @1 {
             "xide.Studio.tools.json",
             "guide/SKILL.md",
         ] {
-            fire export_file(path: file, to: "\{folder}/\{file}", image: false)?
+            const chunk = fire export_file(path: file, to: temp, image: false)?
                 compensate none
+            members.push(chunk)
         }
         for item in kit.list("guide/references").unwrap_or([]) {
             if item.extension() == "md" {
-                fire export_file(path: item.path, to: "\{folder}/\{item.path}", image: false)?
+                const chunk = fire export_file(path: item.path, to: temp, image: false)?
                     compensate none
+                members.push(chunk)
             }
         }
-        fire save(path: "\{folder}/sources.json", body: revision)?
+        const release_data = json.encode(surface)
+        members.push(Member { path: "sources.json", size: revision.bytes().len() })
+        members.push(Member { path: "release.json", size: release_data.bytes().len() })
+        const index = json.encode(members)
+        const length = index.bytes().len()
+        const trailer = "\{revision}\{release_data}\{index}\n\{length}XLOOMPK1"
+        const ended = fire desk.append(path: temp, data: trailer.bytes())
             compensate none
-        fire save(path: "\{folder}/release.json", body: json.encode(surface))?
-            compensate none
-        var executable = active
-        if ["x", "xhost", "xtest", "xstudio"].contains(active) {
-            set executable = "\{active}-app"
+        if not ended.is_ok() {
+            return err("无法写入发行清单。")
         }
-        const path = "\{folder}/\{executable}.exe"
-        var launcher = "xstudio.exe"
-        if not kit.about(launcher).is_ok() {
-            set launcher = "\{executable}.exe"
+        const done = fire desk.rename(path: temp, to: path)
+            compensate none
+        if not done.is_ok() {
+            return err("导出失败，请检查目标是否已存在或正在运行。")
         }
-        fire export_file(path: launcher, to: "\{folder}/xstudio.exe", image: false)?
-            compensate none
-        fire export_file(path: launcher, to: path, image: false)?
-            compensate none
         return ok("\{desk.place()}/\{path}")
     }
 
@@ -313,11 +326,34 @@ strand Studio @1 {
         return ok(transfer(op))
     }
 
+    var waiting_draft: Option[I64] = none
+    var accepted: Bool = false
+    var draft_value: String = ""
+
+    /// 只接受外层窗口的决定，草稿编号不交给应用和模型。
+    /// allow: 用户是否许可
+    tool choose_draft(allow: Bool) -> Panel {
+        const id = waiting_draft else {
+            return say("没有正在等待的应用操作。")
+        }
+        set waiting_draft = none
+        set accepted = allow
+        var decision = "discard"
+        if allow {
+            set decision = "approve"
+        }
+        const body = "{\"id\":9,\"op\":\"\{decision}\",\"draft\":\{id}}"
+        const op = preview_io(target: as_json("{}"), start: false, body: body)
+        set reads = 0
+        set playing = copy(some(op))
+        return transfer(op)
+    }
+
     /// 页面只能调用当前应用公开的工具。
     /// name: 工具名
     /// data: 一份 JSON 参数
     tool page_call(name: String, data: String) -> Panel {
-        if busy or connecting or playing.is_some() {
+        if busy or connecting or playing.is_some() or waiting_draft.is_some() {
             return screen_reply("{\"error\":\"正在执行其他操作。\"}")
         }
         return match interact(name: name, args: as_json(data), origin: "page") {
@@ -370,8 +406,36 @@ strand Studio @1 {
             return ok(transfer(preview_io(target: as_json("{}"), start: false, body: "")))
         }
         set playing = none
-        if operation == "page" {
-            return ok(screen_reply(body))
+        var reply = body
+        if operation == "page" or operation == "call_tool" {
+            const packet = as_json(body)
+            const ticket = json.get[I64](value: packet, path: "$.draft")
+            if ticket.is_ok() {
+                const value = json.get[json.Value](
+                    value: packet,
+                    path: "$.ok",
+                ).unwrap_or(json.Value.null)
+                set draft_value = copy(json.encode(value))
+                set waiting_draft = some(ticket.unwrap_or(0))
+                return ok(
+                    screen_reply(
+                        "{\"askDraft\":true,\"description\":\{json.encode(json.pretty(value))}}",
+                    ),
+                )
+            }
+            if not draft_value.is_empty() {
+                if result.is_ok() and field(v: packet, key: "error").is_empty() {
+                    if accepted {
+                        set reply = "{\"ok\":\{draft_value}}"
+                    } else {
+                        set reply = "{\"error\":\"用户拒绝了这次操作，已放弃草稿。\"}"
+                    }
+                }
+                set draft_value = copy("")
+            }
+            if operation == "page" {
+                return ok(screen_reply(reply))
+            }
         }
         if operation == "release" or operation == "deliver" or operation == "show" {
             const surface = running else {
@@ -390,7 +454,7 @@ strand Studio @1 {
             }
             return ok(display_page(surface: surface, info: body))
         }
-        set ready_result = copy(some(body))
+        set ready_result = copy(some(reply))
         const provider = sending else {
             return err("模型已切换。")
         }

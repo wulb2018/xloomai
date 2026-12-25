@@ -9,6 +9,14 @@
   <script src="settings.js" defer></script>
 </head>
 <body>
+<dialog id="askDraft" aria-labelledby="draftTitle">
+  <strong id="draftTitle">应用请求执行以下操作</strong>
+  <pre id="draftText"></pre>
+  <form method="dialog" class="row">
+    <button value="discard" autofocus>放弃</button>
+    <button value="approve" class="primary">同意执行</button>
+  </form>
+</dialog>
 <main id="window">
   <header>
     <button id="mark" aria-label="打开菜单，拖动可移动窗口" aria-expanded="false" aria-controls="menu" title="菜单 · 拖动移动">
@@ -67,7 +75,7 @@
   <form id="vault" autocomplete="off" hidden>
     <div class="row"><strong id="vaultName"></strong><button id="cancelVault" type="button">取消</button></div>
     <p id="vaultDetail"></p>
-    <label>连接器密钥<input id="vaultValue" type="password" autocomplete="new-password" placeholder="保存在系统凭据中" maxlength="1280"></label>
+    <label>密钥<input id="vaultValue" type="password" autocomplete="new-password" placeholder="保存在系统凭据中" maxlength="1280"></label>
     <div class="row"><button id="forgetVault" type="button">移除密钥</button><button class="primary" type="submit">保存</button></div>
   </form>
   <form id="setup" autocomplete="off" hidden>

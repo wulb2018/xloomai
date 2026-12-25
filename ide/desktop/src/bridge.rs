@@ -25,12 +25,16 @@ fn why(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-pub fn home() -> PathBuf {
-    let root = env::var_os("X_STUDIO_HOME")
+fn base() -> PathBuf {
+    env::var_os("X_STUDIO_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("xloom-studio"));
+        .unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("xloom-studio"))
+}
+
+pub fn home() -> PathBuf {
+    let root = base();
     if let Ok(exe) = env::current_exe() {
-        if exe.with_file_name("release.json").is_file() {
+        if crate::package::embedded(&exe) || exe.with_file_name("release.json").is_file() {
             return root.join("installed").join(exe.file_stem().unwrap());
         }
     }
@@ -207,6 +211,8 @@ struct Session {
     player: crate::io::Device,
     channel: String,
     processes: crate::io::Processes,
+    // Drop after all child hosts and their handles.
+    _bundle: Option<tempfile::TempDir>,
 }
 
 impl Session {
@@ -222,10 +228,16 @@ impl Session {
         ] {
             fs::create_dir_all(root.join(sub)).map_err(why)?;
         }
-        let bin = env::current_exe()
-            .map_err(why)?
-            .parent()
-            .unwrap()
+        let exe = env::current_exe().map_err(why)?;
+        let bundle = if crate::package::embedded(&exe) {
+            Some(crate::package::unpack(&exe, &root).map_err(why)?)
+        } else {
+            None
+        };
+        let bin = bundle
+            .as_ref()
+            .map(|d| d.path())
+            .unwrap_or_else(|| exe.parent().unwrap())
             .to_owned();
         let group = env::var("X_STUDIO_KEY_GROUP").unwrap_or_else(|_| "x-studio".into());
         let mut settings = Host::start(&bin, &["xide.Settings.xs".into()])?;
@@ -237,7 +249,7 @@ impl Session {
         }
         let listeners =
             serde_json::from_value(settings.settings("listeners", json!({}))?).map_err(why)?;
-        let file = root.join("settings.json");
+        let file = base().join("settings.json");
         let config = if file.exists() {
             let text = fs::read_to_string(file).map_err(why)?;
             serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(why)?
@@ -266,6 +278,7 @@ impl Session {
             player: Default::default(),
             channel: String::new(),
             processes: Default::default(),
+            _bundle: bundle,
         })
     }
 
@@ -350,7 +363,7 @@ impl Session {
     }
     fn persist(&mut self, next: Profiles) -> Result<()> {
         save(
-            &self.root.join("settings.json"),
+            &base().join("settings.json"),
             &serde_json::to_vec_pretty(&next).map_err(why)?,
         )?;
         if self.config.chat.selected != next.chat.selected
@@ -798,6 +811,16 @@ impl Session {
                     }
                     self.vault = None;
                     post(json!({"event":"answer","text":"已更新系统凭据。"}));
+                }
+                "chooseDraft" => {
+                    self.studio.as_mut().ok_or("应用已停止。")?.call(
+                        1,
+                        "xide.Studio",
+                        "choose_draft",
+                        json!({"allow":request["allow"] == true}),
+                        60000,
+                    )?;
+                    self.busy = Some(false);
                 }
                 "observed" => {
                     self.studio.as_mut().ok_or("请重新试运行。")?.call(

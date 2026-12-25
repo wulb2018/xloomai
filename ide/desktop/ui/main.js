@@ -144,6 +144,20 @@ $('vault').onsubmit=e=>{
 };
 $('forgetVault').onclick=()=>send('vault',{forget:true});
 function renderSurface(r){
+  if(r.page.askDraft===true){
+    const box=$('askDraft');
+    $('draftText').textContent=r.page.description;
+    clearTimeout(watchdog);
+    box.returnValue='discard';
+    box.onclose=()=>{
+      if(inspecting)watchdog=setTimeout(stop,35000);
+      send('chooseDraft',{allow:box.returnValue==='approve'});
+      layout();
+    };
+    box.showModal();
+    layout();
+    return;
+  }
   if(r.page.vault){
     state='idle';pane('vault');refresh();
     $('vaultName').textContent=r.page.name;
@@ -268,6 +282,21 @@ function submit(value) {
   if(calls.length)return;
   const line = value.trim();
   if (!line || state !== 'idle') return;
+  if(mode==='studio' && /^\/(模型|model)(?:\s|$)/.test(line)){
+    const name=line.replace(/^\/(模型|model)/,'').trim();
+    settings();
+    if(!name)return;
+    const matches=Object.entries(config.profiles).filter(([,models])=>models.includes(name));
+    if(matches.length!==1){
+      $('formError').textContent=matches.length?'多个厂商有这个模型，请选择厂商。':'没有保存过这个模型，请先配置。';
+      return;
+    }
+    $('vendor').value=matches[0][0];
+    vendorChanged();
+    $('model').value=name;
+    change('save',fields());
+    return;
+  }
   if (mode === 'studio' && ['/设置', '/settings'].includes(line)) { settings(); return; }
   state = 'busy';
   if(line==='/时钟'){ topic='定时任务';send('submit',{input:line,app:false});return; }
@@ -309,6 +338,7 @@ function stop() {
   } else collapse();
 }
 document.addEventListener('keydown', e => {
+  if($('askDraft').open)return;
   if (pendingTimer) hold();
   if (e.isComposing || composing) return;
   if($('vault').hidden && e.ctrlKey && e.key.toLowerCase()==='o' && mode==='studio' && state==='idle' && $('setup').hidden){

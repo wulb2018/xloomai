@@ -104,3 +104,8 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 #vault{padding:0 18px 14px}
 #vaultDetail{white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto;color:var(--muted)}
 #vaultValue{display:block;width:100%;margin:6px 0 12px;border:1px solid var(--line);border-radius:8px;padding:8px}
+
+#askDraft{width:calc(100% - 42px);padding:18px;border:1px solid var(--line);border-radius:14px;color:inherit}
+#askDraft::backdrop{background:rgb(11 19 53 / 44%)}
+#draftText{max-height:44vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+body:has(#askDraft[open]) #window{min-height:300px}

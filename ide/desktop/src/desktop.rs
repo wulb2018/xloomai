@@ -375,7 +375,8 @@ unsafe fn connect(
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
                 "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
-                | "vault" | "observed" | "page" | "submit" | "stop" | "save" | "resume" => {
+                | "vault" | "chooseDraft" | "observed" | "page" | "submit" | "stop" | "save"
+                | "resume" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });
