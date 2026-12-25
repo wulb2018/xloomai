@@ -124,6 +124,28 @@ pub record Profiles {
     profiles: Map[String, List[String]]
 }
 
+/// 设置线描述传输格式。操作系统适配层核对目标、填入音频字节和凭据。
+pub record SettingsRequest {
+    url: String
+    format: String
+    body: String
+    audio_pointer: String
+    read_as: String
+}
+
+fn base_address(url: String) -> String {
+    var base = url.trim()
+    while base.ends_with("/") {
+        set base = text.slice(s: base, start: 0, end: base.len() - 1)
+    }
+    for suffix in ["/chat/completions", "/audio/transcriptions", "/models", "/messages"] {
+        if base.ends_with(suffix) {
+            return text.slice(s: base, start: 0, end: base.len() - suffix.len())
+        }
+    }
+    return base
+}
+
 /// 设置窗口和宿主都从这里取得允许的厂商，不需要授予任何权限。
 strand Settings @1 {
     /// 选择厂商时只放行其中一个地址。
@@ -155,6 +177,140 @@ strand Settings @1 {
                 chat: false,
             },
         ]
+    }
+
+    /// 按选定接口补齐服务路径。主机和凭据由系统另行检查。
+    /// url: 用户填的地址
+    /// anthropic: 是否为 messages 格式
+    tool endpoint(url: String, anthropic: Bool) -> String {
+        const base = base_address(url)
+        if anthropic {
+            if base.ends_with("/v1") {
+                return "\{base}/messages"
+            }
+            return "\{base}/v1/messages"
+        }
+        return "\{base}/chat/completions"
+    }
+
+    /// 选择模型列表、问候、聊天音频或 multipart 转写。无需接触实际录音。
+    /// link: 不含密钥的目标
+    /// model: 使用的模型
+    /// list: 查询可用模型
+    /// voice: 转写
+    /// chat: 音频是否放在消息中
+    tool prepare(
+        link: Connection,
+        model: String,
+        list: Bool,
+        voice: Bool,
+        chat: Bool,
+    ) -> SettingsRequest {
+        const base = base_address(link.url)
+        if list {
+            return SettingsRequest {
+                url: "\{base}/models",
+                format: "get",
+                body: "",
+                audio_pointer: "",
+                read_as: "models",
+            }
+        }
+        if voice {
+            if chat {
+                const body = "{\"model\":\{json.encode(model)},\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"\"}}]}]}"
+                return SettingsRequest {
+                    url: link.url,
+                    format: "json",
+                    body: body,
+                    audio_pointer: "/messages/0/content/0/input_audio/data",
+                    read_as: "voice_message",
+                }
+            }
+            return SettingsRequest {
+                url: "\{base}/audio/transcriptions",
+                format: "multipart",
+                body: model,
+                audio_pointer: "",
+                read_as: "voice",
+            }
+        }
+        var extra = ""
+        if link.anthropic and not link.effort.is_empty() {
+            set extra = ",\"output_config\":\{json.encode(Reasoning { effort: link.effort })}"
+        }
+        const body = "{\"model\":\{json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":\"请只回答 OK\"}],\"max_tokens\":256,\"stream\":false\{extra}}"
+        return SettingsRequest {
+            url: link.url,
+            format: "json",
+            body: body,
+            audio_pointer: "",
+            read_as: "chat",
+        }
+    }
+
+    /// 将未经信任的接口回答缩成设置窗口所需的内容。
+    /// kind: 请求对应的读取方式
+    /// data: 服务返回的 JSON
+    tool parse_reply(kind: String, data: String) -> Result[String, String] {
+        const v = json.parse(data) else {
+            return err("服务未返回有效的 JSON。")
+        }
+        if kind == "models" {
+            const items = json.get[List[json.Value]](value: v, path: "$.data") else {
+                return err("未找到模型列表，请手动填写。")
+            }
+            var names: List[String] = []
+            for item in items.take(2000) {
+                const name = field(v: item, key: "id")
+                if not name.trim().is_empty() and name.len() <= 256 {
+                    names.push(name)
+                }
+            }
+            if names.is_empty() {
+                return err("列表为空，请手动填写。")
+            }
+            return ok("{\"models\":\{json.encode(names)}}")
+        }
+        if kind == "chat" {
+            if not json.get[List[json.Value]](
+                value: v,
+                path: "$.content",
+            ).is_ok() and not json.get[Map[String, json.Value]](
+                value: v,
+                path: "$.choices[0].message",
+            ).is_ok() {
+                return err("未收到有效的对话回答。")
+            }
+            return ok("{\"status\":\"模型已响应。\"}")
+        }
+        var path = "$.text"
+        if kind == "voice_message" {
+            set path = "$.choices[0].message.content"
+        }
+        const words = json.get[String](value: v, path: path) else {
+            return err("语音服务没有返回文字。")
+        }
+        return ok("{\"status\":\"接口已接受静音样本。\",\"text\":\{json.encode(words.trim())}}")
+    }
+
+    /// 移除保存的模型。只移除其中一个时，让下一个已保存模型接替。
+    /// current: 一组已保存的模型
+    /// provider: 厂商名
+    /// model: 留空时移除该厂商下全部模型
+    tool forget(current: Profiles, provider: String, model: String) -> Profiles {
+        var updated = current
+        const previous = updated.profiles.get(provider).unwrap_or([])
+        const remaining = previous.filter(|item| item != model)
+        if not model.is_empty() and not remaining.is_empty() {
+            updated.profiles.insert(key: provider, value: remaining)
+        } else {
+            updated.profiles.remove(provider)
+            if updated.selected == provider {
+                set updated.selected = ""
+            }
+        }
+        return updated
     }
 
     /// 保存设置前验证选择，把本次选中的模型排到该厂商的第一位。

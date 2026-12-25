@@ -190,12 +190,25 @@ fn save(file: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(tmp, file).map_err(why)
 }
 
+// Only the built-in settings strand can describe provider requests. No keys or
+// audio cross the control pipe. Do not hold the lock across network calls.
+#[derive(Clone)]
+pub(crate) struct Settings(std::sync::Arc<std::sync::Mutex<Host>>);
+impl Settings {
+    pub(crate) fn call(&self, tool: &str, args: Value) -> Result<Value> {
+        self.0
+            .lock()
+            .map_err(|_| "设置进程不可用")?
+            .settings(tool, args)
+    }
+}
+
 struct Session {
     bin: PathBuf,
     root: PathBuf,
     group: String,
     vault: Option<(String, String, String)>,
-    settings: Host,
+    settings: Settings,
     catalog: Vec<Vendor>,
     listeners: Vec<Value>,
     mic: Option<Sender<bool>>,
@@ -262,7 +275,7 @@ impl Session {
             root,
             group,
             vault: None,
-            settings,
+            settings: Settings(std::sync::Arc::new(std::sync::Mutex::new(settings))),
             catalog,
             listeners,
             mic: None,
@@ -334,7 +347,15 @@ impl Session {
                         .any(|v| v.id == format!("custom-{n}"))
                 })
                 .unwrap();
-            return Vendor::custom(format!("custom-{n}"), request);
+            let url = self.settings.call(
+                "endpoint",
+                json!({"url": request["url"],"anthropic":request["anthropic"]==true}),
+            )?;
+            return Vendor::custom(
+                format!("custom-{n}"),
+                request,
+                url.as_str().ok_or("接口地址为空")?.into(),
+            );
         }
         self.vendor(id)
     }
@@ -353,6 +374,7 @@ impl Session {
         let (chat_audio, seconds) = self.listener(&vendor)?;
         let key = vendor.secret(&self.group)?;
         Ok(Some(Service {
+            settings: self.settings.clone(),
             vendor,
             model,
             key,
@@ -385,18 +407,21 @@ impl Session {
             if single && (r["voice"] == true) != is_voice {
                 continue;
             }
-            if single {
-                if let Some(names) = slot.profiles.get_mut(&v.id) {
-                    names.retain(|m| r["model"] != *m);
-                    if !names.is_empty() {
-                        continue;
-                    }
-                }
-            }
-            slot.profiles.remove(&v.id);
-            if slot.selected == v.id {
-                slot.selected.clear();
-            }
+            let model = if single {
+                r["model"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("没有模型名。")?
+            } else {
+                ""
+            };
+            *slot = serde_json::from_value(self.settings.call(
+                "forget",
+                json!({
+                    "current": &*slot, "provider": v.id, "model":model
+                }),
+            )?)
+            .map_err(why)?;
         }
         if !single {
             next.custom.retain(|c| c.id != v.id);
@@ -460,6 +485,7 @@ impl Session {
                 _ => v.secret(&self.group)?,
             };
             service = Some(Service {
+                settings: self.settings.clone(),
                 vendor: v,
                 model,
                 key,
@@ -479,7 +505,7 @@ impl Session {
             });
             return Ok(());
         }
-        let answer = self.settings.settings(
+        let answer = self.settings.call(
             "choose",
             json!({"current":next.selected(voice),"provider":id,"model":request["model"]}),
         )?;

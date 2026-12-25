@@ -24,30 +24,12 @@ pub struct Vendor {
 }
 
 impl Vendor {
-    pub fn custom(id: String, r: &Value) -> Result<Self> {
+    pub fn custom(id: String, r: &Value, url: String) -> Result<Self> {
         let name = r["name"].as_str().unwrap_or("").trim();
         if name.is_empty() || name.len() > 128 {
             return Err("请填写厂商名。".into());
         }
         let anthropic = r["anthropic"] == true;
-        let raw = r["url"].as_str().unwrap_or("").trim().trim_end_matches('/');
-        let mut base = raw;
-        for suffix in [
-            "/chat/completions",
-            "/audio/transcriptions",
-            "/models",
-            "/messages",
-        ] {
-            if let Some(v) = raw.strip_suffix(suffix) {
-                base = v;
-                break;
-            }
-        }
-        let url = if anthropic {
-            format!("{}/v1/messages", base.trim_end_matches("/v1"))
-        } else {
-            format!("{base}/chat/completions")
-        };
         let mut v = Self {
             id,
             name: name.into(),
@@ -91,18 +73,19 @@ impl Vendor {
             None => Err("请填写这家厂商的 API key。".into()),
         }
     }
-    fn base(&self) -> &str {
-        self.url
-            .strip_suffix(if self.anthropic {
-                "/messages"
-            } else {
-                "/chat/completions"
-            })
-            .unwrap_or(&self.url)
-    }
+}
+
+#[derive(Deserialize)]
+struct Transport {
+    url: String,
+    format: String,
+    body: String,
+    audio_pointer: String,
+    read_as: String,
 }
 
 pub struct Service {
+    pub settings: crate::bridge::Settings,
     pub vendor: Vendor,
     pub model: String,
     pub key: Option<Secret>,
@@ -120,7 +103,7 @@ fn http() -> Result<Client> {
         .map_err(|_| "无法创建模型连接。".into())
 }
 impl Service {
-    fn send(&self, mut req: RequestBuilder) -> Result<Value> {
+    fn send(&self, mut req: RequestBuilder) -> Result<String> {
         if self.vendor.anthropic {
             req = req.header("anthropic-version", "2023-06-01");
         }
@@ -148,75 +131,96 @@ impl Service {
         if body.len() as u64 > LIMIT {
             return Err("响应过大。".into());
         }
-        serde_json::from_slice(&body).map_err(|_| "服务未返回有效的 JSON。".into())
+        String::from_utf8(body).map_err(|_| "响应不是 UTF-8。".into())
     }
-    fn echoes_key(&self, text: &str) -> bool {
-        self.key
-            .as_ref()
-            .is_some_and(|key| text.contains(key.expose()))
-    }
-    pub fn probe(&self, list: bool, voice: bool) -> Result<Value> {
-        if list {
-            let res = self.send(http()?.get(format!("{}/models", self.vendor.base())))?;
-            let ids: Vec<_> = res["data"]
-                .as_array()
-                .ok_or("未找到模型列表，请手动填写。")?
-                .iter()
-                .filter_map(|item| item["id"].as_str())
-                .filter(|s| s.len() <= 256 && !self.echoes_key(s))
-                .take(2000)
-                .collect();
-            if ids.is_empty() {
-                return Err("列表为空，请手动填写。".into());
-            }
-            return Ok(json!({"models":ids}));
+
+    fn transfer(&self, list: bool, wav: Option<Vec<u8>>) -> Result<Value> {
+        let plan: Transport = serde_json::from_value(self.settings.call(
+            "prepare",
+            json!({
+                "link":{"id":self.vendor.id,"url":self.vendor.url,"anthropic":self.vendor.anthropic,
+                        "keyed":self.vendor.keyed,"effort":self.effort},
+                "model":self.model,"list":list,"voice":wav.is_some(),"chat":self.chat_audio
+            }),
+        )?)
+        .map_err(|_| "无法读取接口请求。")?;
+
+        let mut target = self.vendor.clone();
+        target.url.clone_from(&plan.url);
+        let original = Url::parse(&self.vendor.url).map_err(|_| "接口地址无效")?;
+        let endpoint = Url::parse(&target.url).map_err(|_| "接口地址无效")?;
+        if original.origin() != endpoint.origin() || self.vendor.address()? != target.address()? {
+            return Err("请求超出已授权地址。".into());
         }
-        if voice {
-            // One second of generated silence. Never open the user's microphone here.
-            let mut wav=b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\0\x7d\0\0".to_vec();
-            wav.resize(32044, 0);
-            self.transcribe(wav)?;
-            return Ok(json!({"status":"接口已接受静音样本。"}));
-        }
-        let mut body = json!({"model":self.model,"messages":[{"role":"user","content":"请只回答 OK"}],"max_tokens":256,"stream":false});
-        if self.vendor.anthropic && !self.effort.is_empty() {
-            body["output_config"] = json!({"effort":self.effort});
-        }
-        let res = self.send(http()?.post(&self.vendor.url).json(&body))?;
-        if !res["content"].is_array() && !res["choices"][0]["message"].is_object() {
-            return Err("未收到有效的对话回答。".into());
-        }
-        Ok(json!({"status":"模型已响应。"}))
-    }
-    pub fn transcribe(&self, wav: Vec<u8>) -> Result<String> {
+
         let client = http()?;
-        let req = if self.chat_audio {
-            let sound = format!("data:audio/wav;base64,{}", BASE64_STANDARD.encode(wav));
-            client.post(&self.vendor.url).json(&json!({"model":self.model,"stream":false,
-                "messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":sound}}]}]}))
-        } else {
-            let part = multipart::Part::bytes(wav)
-                .file_name("speech.wav")
-                .mime_str("audio/wav")
-                .map_err(|_| "音频格式错误。")?;
-            client
-                .post(format!("{}/audio/transcriptions", self.vendor.base()))
-                .multipart(
+        let req = match plan.format.as_str() {
+            "get" => client.get(endpoint),
+            "multipart" => {
+                let part = multipart::Part::bytes(wav.ok_or("缺少录音数据。")?)
+                    .file_name("speech.wav")
+                    .mime_str("audio/wav")
+                    .map_err(|_| "音频格式错误。")?;
+                client.post(endpoint).multipart(
                     multipart::Form::new()
-                        .text("model", self.model.clone())
+                        .text("model", plan.body)
                         .part("file", part),
                 )
+            }
+            "json" => {
+                let mut body: Value =
+                    serde_json::from_str(&plan.body).map_err(|_| "请求格式错误。")?;
+                if !plan.audio_pointer.is_empty() {
+                    let field = body
+                        .pointer_mut(&plan.audio_pointer)
+                        .ok_or("缺少音频位置。")?;
+                    *field = Value::String(format!(
+                        "data:audio/wav;base64,{}",
+                        BASE64_STANDARD.encode(wav.ok_or("缺少录音数据。")?)
+                    ));
+                }
+                client.post(endpoint).json(&body)
+            }
+            _ => return Err("不支持的传输格式。".into()),
         };
-        let res = self.send(req)?;
-        let text = if self.chat_audio {
-            &res["choices"][0]["message"]["content"]
-        } else {
-            &res["text"]
-        };
-        let text = text.as_str().ok_or("语音服务没有返回文字。")?.trim();
-        if self.echoes_key(text) {
+        let data = self.send(req)?;
+        if self
+            .key
+            .as_ref()
+            .is_some_and(|key| data.contains(key.expose()))
+        {
             return Err("服务意外返回了凭据，已丢弃响应。".into());
         }
-        Ok(text.into())
+        let reply = self
+            .settings
+            .call("parse_reply", json!({"kind":plan.read_as,"data":data}))?;
+        if let Some(reason) = reply["err"].as_str() {
+            return Err(reason.into());
+        }
+        let raw = reply["ok"].as_str().ok_or("无法读取服务响应。")?;
+        if self
+            .key
+            .as_ref()
+            .is_some_and(|key| raw.contains(key.expose()))
+        {
+            return Err("服务意外返回了凭据，已丢弃响应。".into());
+        }
+        serde_json::from_str(raw).map_err(|_| "无法解码服务响应。".into())
+    }
+    pub fn probe(&self, list: bool, voice: bool) -> Result<Value> {
+        let wav = (voice && !list).then(||{
+            // One second of generated PCM silence. Do not open the microphone.
+            let mut wav=b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\0\x7d\0\0".to_vec();
+            wav.resize(32044, 0);
+            wav
+        });
+        self.transfer(list, wav)
+    }
+    pub fn transcribe(&self, wav: Vec<u8>) -> Result<String> {
+        let response = self.transfer(false, Some(wav))?;
+        Ok(response["text"]
+            .as_str()
+            .ok_or("缺少转写结果。")?
+            .to_owned())
     }
 }

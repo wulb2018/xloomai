@@ -66,7 +66,7 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `agent.x`、`dispatch.x`、`model.x` | 对话、授权、工具编排、OpenAI 与 Anthropic 消息、厂商目录和模型排序。每轮上限 200 次主模型请求，每批至多 24 个工具调用。支持多个并行帮手，每个单独请求一次，合并时拦截写入冲突 |
+| `agent.x`、`dispatch.x`、`model.x` | 对话、授权、工具编排、OpenAI 与 Anthropic 消息、厂商目录、模型排序与移除、接口地址、模型列表、探测请求、语音转写格式与回答解析。每轮上限 200 次主模型请求，每批至多 24 个工具调用。支持多个并行帮手，每个单独请求一次，合并时拦截写入冲突 |
 | `library.x`、`code.x`、`player.x` | 项目快照、LSP 查询、应用宿主命令、页面试用和权限参数。项目在 `desk/apps`，历史源码在 `desk/previous` 和 `desk/versions`，应用状态在 `desk/data` |
 | `connect.x`、`computer.x`、`schedule.x` | MCP 协商、外部文件与程序、网页、命令和定时。定时按本地时间执行，窗口运行、空闲且仍选中登记时的模型才会触发。支持一次、按分钟重复和每天定时 |
 | `workspace.x` | 单线文本项目及其版本，入口 `strand App @1` 的 `tool reply(input: String) -> String`。使用原有的 `app`、`scratch`、`state` 和 `active.txt` |
