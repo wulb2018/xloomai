@@ -1674,6 +1674,7 @@ dependencies = [
 name = "x_mic"
 version = "0.1.0"
 dependencies = [
+ "windows",
  "windows-sys 0.61.2",
 ]
 

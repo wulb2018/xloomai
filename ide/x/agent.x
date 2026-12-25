@@ -10,10 +10,12 @@ pub record Panel {
     message: String
     /// 要打开的本地应用镜像，空串表示留在 IDE。
     image: String
+    /// 仅在有可提交的草稿时展示确认、取消按钮。
+    review: Bool
 }
 
 fn say(message: String) -> Panel {
-    return Panel { message: message, image: "" }
+    return Panel { message: message, image: "", review: false }
 }
 
 fn help() -> String {
@@ -238,17 +240,17 @@ strand Studio @1 {
                     const changes = original.changes(next: next, history: previous)
                     if preview {
                         set pending = copy(some(changes))
-                        return ok(
-                            say(
-                                "\{summary} · 尚未写入\n/确认 保存，/取消 丢弃\n\nmain.x\n\{next.source}\nmain_test.x\n\{next.tests}",
-                            ),
-                        )
+                        return ok(Panel {
+                            message: "\{summary} · 尚未写入\n/确认 保存，/取消 丢弃\n\nmain.x\n\{next.source}\nmain_test.x\n\{next.tests}",
+                            image: "",
+                            review: true,
+                        })
                     }
                     fire app.write(changes)?
                         compensate none
                 }
                 if input == "/运行" {
-                    return ok(Panel { message: summary, image: image })
+                    return ok(Panel { message: summary, image: image, review: false })
                 }
                 return ok(say("\{summary}\n输入 /运行 打开应用，或输入 /源码 查看代码。"))
             }
