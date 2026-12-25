@@ -1,0 +1,55 @@
+{
+  "arch": "x86_64",
+  "audio_device": "untested",
+  "linux": "not_applicable",
+  "logical_cpus": 24,
+  "os": "Windows",
+  "python": "3.13.5",
+  "rust": {
+    "cargo": "1.95.0",
+    "host": "x86_64-pc-windows-msvc",
+    "rustc": "1.95.0",
+    "std_html_sha256": "e26bb92b622feff138a028298215318366a020bd0b4414c5e8ed27e0929bb4f4",
+    "std_lib_rs_sha256": "6079d1a27a12eb3117a5cccf311f63dd27fb49445b9aef52ba028bf7b792243e",
+    "targets": {
+      "x86_64-pc-windows-msvc": {
+        "cfg": [
+          "target_abi=\"\"",
+          "target_arch=\"x86_64\"",
+          "target_endian=\"little\"",
+          "target_env=\"msvc\"",
+          "target_family=\"windows\"",
+          "target_os=\"windows\"",
+          "target_pointer_width=\"64\"",
+          "target_vendor=\"pc\""
+        ],
+        "std": "present"
+      },
+      "x86_64-unknown-linux-gnu": {
+        "cfg": [
+          "target_abi=\"\"",
+          "target_arch=\"x86_64\"",
+          "target_endian=\"little\"",
+          "target_env=\"gnu\"",
+          "target_family=\"unix\"",
+          "target_os=\"linux\"",
+          "target_pointer_width=\"64\"",
+          "target_vendor=\"unknown\""
+        ],
+        "std": "missing"
+      }
+    }
+  },
+  "schema": 1,
+  "window_smoke": "untested",
+  "windows": {
+    "input_desktop": "accessible",
+    "sdk_headers_default": [
+      "10.0.22621.0",
+      "10.0.26100.0"
+    ],
+    "version": "10.0.26300",
+    "vs_with_cpp": "17.14.36408.4",
+    "webview2_runtime": "untested"
+  }
+}
