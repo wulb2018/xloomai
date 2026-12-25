@@ -39,7 +39,11 @@ strand Filter @1 {
             match buf.write_all(chunk.data) {
                 err(e) => {
                     source.close(file)
-                    return err(FilterFailure.buffer(system.from_buffer(operation: "buffer.write_all", error: e)))
+                    return err(
+                        FilterFailure.buffer(
+                            system.from_buffer(operation: "buffer.write_all", error: e),
+                        ),
+                    )
                 }
                 ok(_) => {}
             }
@@ -55,7 +59,9 @@ strand Filter @1 {
         buf.finish()
         const size = buf.size
         const body = buf.read_exact(size) else |e| {
-            return err(FilterFailure.buffer(system.from_buffer(operation: "buffer.read_exact", error: e)))
+            return err(
+                FilterFailure.buffer(system.from_buffer(operation: "buffer.read_exact", error: e)),
+            )
         }
         return ok(body)
     }
@@ -70,7 +76,13 @@ strand Filter @1 {
             return err(FilterFailure.program(e))
         }
         if not output.is_ok() or output.is_cut() {
-            return err(FilterFailure.rejected(status: output.status, out_cut: output.out_cut, err_cut: output.err_cut))
+            return err(
+                FilterFailure.rejected(
+                    status: output.status,
+                    out_cut: output.out_cut,
+                    err_cut: output.err_cut,
+                ),
+            )
         }
         const saved = fire sink.append(path: "result.bin", data: output.out)
             compensate none
