@@ -3,6 +3,7 @@
 //! 每次从放行的文件夹开始，一段一段地往里开，每一段都相对于上一段的句柄，遇到链接就停。
 //! 所以检查以后路径被别人换成链接，也不会跑到外面去。
 mod detail;
+pub mod objects;
 mod reader;
 #[cfg_attr(windows, path = "windows/mod.rs")]
 #[cfg_attr(unix, path = "unix/mod.rs")]

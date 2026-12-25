@@ -1,5 +1,6 @@
 //! 读取器在空闲和借出之间移动同一个文件。文件先于授权登记释放。
 use super::*;
+mod objects;
 use crate::runtime::resources::{Handle, Managed, Scope, Table};
 use x_files::{RawCode, Reader, Retry, Source};
 
@@ -13,8 +14,13 @@ pub(in crate::runtime) fn counts(instance: &Arc<Mutex<Inner>>) -> crate::runtime
 pub(in crate::runtime::v5) struct Readers(Arc<Scope<FileSlot>>);
 
 struct OpenFile {
-    file: Reader,
+    file: Device,
     _registration: Turn,
+}
+
+enum Device {
+    Reader(Reader),
+    Object(Box<x_files::objects::Opened>),
 }
 
 pub(super) struct FileSlot {
@@ -77,12 +83,12 @@ impl Delivery {
             return false;
         }
         if let Some(Pending::Borrow(mut loan, Some(next))) = self.0.take() {
-            loan.held
-                .as_mut()
-                .unwrap()
-                .file
-                .set_position(next)
-                .expect("读取结果和绝对位置已检查");
+            match &mut loan.held.as_mut().unwrap().file {
+                Device::Reader(reader) => {
+                    reader.set_position(next).expect("读取结果和绝对位置已检查")
+                }
+                Device::Object(file) => file.position = next,
+            }
             // pay 恰在交付后到期时，不能把已推进的位置报告成未消费。
             *received = true;
         }
@@ -125,7 +131,7 @@ impl Call<'_> {
             let own: Vec<_> = own.iter().filter_map(|p| files::real(p)).collect();
             let file = folder.open_reader(&path, &own)?;
             Ok(OpenFile {
-                file,
+                file: Device::Reader(file),
                 _registration: turn.idle(),
             })
         });
@@ -208,7 +214,10 @@ impl Call<'_> {
         let Some(file) = held else {
             return Ok(failure(op, if handle.closed() { 14 } else { 5 }, len));
         };
-        let pos = file.file.position();
+        let Device::Reader(ref reader) = file.file else {
+            unreachable!()
+        };
+        let pos = reader.position();
         let mut loan = Loan {
             handle,
             held: Some(file),
@@ -222,12 +231,10 @@ impl Call<'_> {
             let stop = turn.stop.clone();
             let work = net::io().spawn_blocking(move || {
                 let _turn = turn;
-                let chunk = loan
-                    .held
-                    .as_mut()
-                    .unwrap()
-                    .file
-                    .read_at(start.unwrap_or(pos), n);
+                let Device::Reader(reader) = &mut loan.held.as_mut().unwrap().file else {
+                    unreachable!()
+                };
+                let chunk = reader.read_at(start.unwrap_or(pos), n);
                 (loan, chunk)
             });
             let Some(result) = stop.until(work).await else {
