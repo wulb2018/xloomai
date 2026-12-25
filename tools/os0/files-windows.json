@@ -1,0 +1,170 @@
+{
+  "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860",
+  "directory": {
+    "after_read": [
+      97,
+      98,
+      99,
+      100,
+      101
+    ],
+    "before_length": 3,
+    "before_read": [
+      97,
+      98,
+      99
+    ],
+    "create_dir_again": "AlreadyExists",
+    "create_dir_again_os_code": 183,
+    "dangling_follow": "NotFound",
+    "dangling_follow_os_code": 2,
+    "dangling_nofollow": "symlink",
+    "folder_entry_metadata": "directory",
+    "folder_entry_type": "directory",
+    "folder_follow": "directory",
+    "folder_nofollow": "directory",
+    "folder_stat": "ok",
+    "fresh_entry_length": 5,
+    "hard_link": "PermissionDenied",
+    "hard_link_os_code": 5,
+    "held_entry_length": 3,
+    "item_entry_metadata": "file",
+    "item_entry_type": "file",
+    "item_follow": "file",
+    "item_nofollow": "file",
+    "item_stat": "ok",
+    "moved_read": [
+      97,
+      98,
+      99,
+      100,
+      101
+    ],
+    "old_path_after_rename": "NotFound",
+    "old_path_after_rename_os_code": 2,
+    "path_metadata_length": 5,
+    "relative_target": true,
+    "saved_metadata_length": 3,
+    "sym_entry_metadata": "symlink",
+    "sym_entry_type": "symlink",
+    "sym_follow": "file",
+    "sym_nofollow": "symlink",
+    "sym_stat": "ok",
+    "symbolic_link": "ok",
+    "symbolic_read": [
+      97,
+      98,
+      99,
+      100,
+      101
+    ]
+  },
+  "environment": {
+    "elevated": false,
+    "filesystem": "NTFS"
+  },
+  "file": {
+    "after": [
+      5,
+      5,
+      0
+    ],
+    "after_clone": [
+      3,
+      3,
+      0
+    ],
+    "after_empty": 0,
+    "after_independent": [
+      3,
+      3,
+      2
+    ],
+    "append_content": [
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      33
+    ],
+    "append_position": 7,
+    "append_seek": 0,
+    "append_write": 1,
+    "before": [
+      1,
+      1,
+      0
+    ],
+    "clone_read": [
+      98,
+      99
+    ],
+    "content_after_empty": [
+      65,
+      66
+    ],
+    "created_length": 0,
+    "empty_read": 0,
+    "empty_write": 0,
+    "exclusive_again": "AlreadyExists",
+    "exclusive_again_os_code": 80,
+    "final_content": [
+      65,
+      66,
+      0,
+      0,
+      0,
+      90
+    ],
+    "independent_read": [
+      97,
+      98
+    ],
+    "initial_content": [
+      97,
+      98,
+      99,
+      100,
+      101,
+      102
+    ],
+    "initial_write": 6,
+    "length_after_seek": 2,
+    "open_missing": "NotFound",
+    "open_missing_os_code": 2,
+    "past_position": 5,
+    "past_read": 0,
+    "past_seek": 5,
+    "past_write": 1,
+    "positional_bytes": [
+      100,
+      101
+    ],
+    "positional_count": 2,
+    "reopen_content": [
+      97,
+      98,
+      99,
+      100,
+      101,
+      102
+    ],
+    "reopen_length": 6,
+    "truncate_content": [],
+    "write_after_truncate": 2
+  },
+  "permissions": {
+    "initial_readonly": false,
+    "read_open": "ok",
+    "restored_readonly": false,
+    "restored_write_open": "ok",
+    "restrict": "ok",
+    "restricted_readonly": true,
+    "write_open": "PermissionDenied",
+    "write_open_os_code": 5
+  },
+  "rustc": "1.95.0",
+  "target": "x86_64-pc-windows-msvc"
+}
