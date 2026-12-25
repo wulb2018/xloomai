@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "records": [
+    {
+      "name": "ledger_counts",
+      "x_name": "LedgerCounts",
+      "fields": [
+        {"name": "live", "type": "uint64_t"},
+        {"name": "woven", "type": "uint64_t"},
+        {"name": "rejected", "type": "uint64_t"},
+        {"name": "calls", "type": "uint64_t"},
+        {"name": "cleaned", "type": "uint64_t"}
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "ledger_snapshot",
+      "x_name": "snapshot",
+      "abi": "c",
+      "returns": "int",
+      "params": [
+        {"name": "out", "type": "ledger_counts", "mode": "out"}
+      ]
+    }
+  ]
+}

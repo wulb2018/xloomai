@@ -115,3 +115,16 @@ x check target/sum.x
 ```
 
 这两份 X 文件各自声明 `NativeApi`，分别使用。合并多个函数时应在同一份清单中列出。
+
+### 4.2　核对资源统计与错误路径
+
+[ledger.json](abi-examples/ledger.json) 描述 [ledger.h](../tools/abi/embedded/ledger.h) 中的 `ledger_snapshot`。在两个受支持的目标上，`ledger_status` 对应的 `int32_t` 与 int 类型相容。生成 `fn snapshot() -> Result[LedgerCounts, I32] uses fire`。实际适配器只在 `LEDGER_OK` 时交付五个计数，失败时不读取输出槽。示例没有暴露实例句柄。不能据此把 `ledger_handle` 当作任意 X 代码都可转交的普通数值。
+
+| 改动 | 应当何时发现 |
+| --- | --- |
+| 将 out 类型写成 `ledger_counts *` | 声明解析报不支持，out 已经表示一层指针 |
+| 复制 out 并另取名字，或把返回类型改成 `void` | 声明解析拒绝不明确的交付规则 |
+| 将 out 改为 `value`，或将输出类型改为 `uint64_t` | 这两种写法各自可以描述另一种函数。对照实际头文件编译时原型断言失败 |
+| 仅把某个计数从 `uint64_t` 换成 `int64_t` | 大小和偏移不变，C11 的字段类型断言失败 |
+
+相同声明和目标应生成确定的输出。对两个目标分别生成三种格式，在各自宿主重复生成后比较。跨宿主时仅统一文本换行，不能把不同目标的产物混作同一个结果。
