@@ -4,9 +4,12 @@ use crate::program::Program;
 use bytes::{Input, Output};
 use codec::{Codec, Slot};
 use std::sync::OnceLock;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use x_files::Folder;
 use x_xir::wire::Decl;
+mod drain;
+pub use drain::LocalDrain;
+use drain::{Gate, Turn};
 mod files;
 mod programs;
 
@@ -124,8 +127,6 @@ impl What {
 struct Grant {
     strand: String,
     key: String,
-    /// 已经收回，用着它的线正在停下。撤销效应时还能用。
-    leaving: bool,
     site: Arc<Site>,
 }
 
@@ -133,30 +134,42 @@ pub(super) struct Site {
     id: StrandId,
     what: What,
     turns: Arc<Semaphore>,
+    gate: Arc<Gate>,
 }
 
 #[derive(Default)]
 pub(in crate::runtime) struct Allowed(Vec<Grant>);
 
 impl Allowed {
-    fn find(&mut self, strand: &str, key: &str) -> Option<&mut Grant> {
-        let mut all = self.0.iter_mut();
-        all.find(|g| !g.leaving && g.strand == strand && g.key == key)
+    // 只在还有后台工作时保留旧代。外部的复核凭据不影响回收。
+    fn prune(&mut self) {
+        self.0.retain(|g| !g.site.gate.drained());
+    }
+    fn find(&self, strand: &str, key: &str) -> Option<&Grant> {
+        self.0
+            .iter()
+            .find(|g| g.strand == strand && g.key == key && !g.site.gate.closed())
     }
     /// 这个依赖现在由哪一次放行提供。
     pub(in crate::runtime) fn serves(&self, strand: &str, need: &Need) -> Option<StrandId> {
-        let mut all = self.0.iter();
-        let hit = all.find(|g| !g.leaving && g.strand == strand && g.key == need.key)?;
+        let hit = self.find(strand, &need.key)?;
+        if !hit.site.gate.open() {
+            return None;
+        }
         (Kind::of(&need.iface) == Some(hit.site.what.kind())).then_some(hit.site.id)
     }
     /// 放行给这根线的文件夹。
-    fn folders(&self, strand: &str) -> Vec<Folder> {
-        let mine = self.0.iter().filter(|g| g.strand == strand);
-        mine.filter_map(|g| match &g.site.what {
-            What::Folder(f) => Some(f.clone()),
-            What::Program(_) => None,
-        })
-        .collect()
+    fn folders(&self, strand: &Strand, undo: bool) -> Vec<Arc<Site>> {
+        self.0
+            .iter()
+            .filter(|g| {
+                g.strand == strand.name
+                    && matches!(g.site.what, What::Folder(_))
+                    && Call::bound(strand, &g.key).is_none_or(|id| id == g.site.id)
+                    && g.site.gate.accepts(undo)
+            })
+            .map(|g| g.site.clone())
+            .collect()
     }
 }
 
@@ -204,7 +217,12 @@ impl Inner {
         let mut rest = self.strands.values();
         if !rest.any(|f| !f.retired && f.name == strand) {
             let has = |g: &Grant| needs.iter().any(|n| n.key == g.key);
-            self.allowed.0.retain(|g| g.strand != strand || has(g));
+            for g in &self.allowed.0 {
+                if g.strand == strand && !has(g) {
+                    g.site.gate.forget_early();
+                }
+            }
+            self.allowed.prune();
         }
     }
     /// 宿主自己的数据，在放行的文件夹里也不给线。
@@ -233,25 +251,34 @@ impl Runtime {
             return Err("offline：测试运行时不能放行文件夹和程序，请织入假的提供方".into());
         }
         let what = What::open(allow)?;
+        let mut replaced = false;
         loop {
             let mut st = self.st();
+            st.allowed.prune();
             if !st.strands.is_empty() {
                 match st.takes(strand, key, what.kind()) {
                     Err(Unused::Absent(_)) if early => {}
                     fits => fits.map_err(Unused::why)?,
                 }
             }
-            if st.allowed.find(strand, key).is_some() {
+            if let Some(g) = st.allowed.find(strand, key) {
+                if replaced || !g.site.gate.leave() {
+                    return Err(format!("{strand}.{key} 正在收回或已被另一次放行替换"));
+                }
+                let site = g.site.clone();
                 drop(st);
-                self.disallow(strand, key, wait)?;
+                let start = Instant::now();
+                self.finish_local(&site, wait)
+                    .confirm(strand, key, wait, start)?;
+                replaced = true;
                 continue;
             }
             st.allowed.0.push(Grant {
                 strand: strand.into(),
                 key: key.into(),
-                leaving: false,
                 site: Arc::new(Site {
                     id: NEXT.fetch_add(1, Ordering::Relaxed),
+                    gate: Arc::new(Gate::new(what.place())),
                     what,
                     turns: Arc::new(Semaphore::new(AT_ONCE as usize)),
                 }),
@@ -262,40 +289,14 @@ impl Runtime {
         Ok(())
     }
 
-    /// 收回放行，没有放行过也算做成。用着它的线先停下、撤销效应，最多等 `wait`，返回以后不会再碰它。
-    pub fn disallow(&self, strand: &str, key: &str, wait: Duration) -> Result<(), String> {
-        let end = Instant::now() + wait;
-        let left = || end.saturating_duration_since(Instant::now());
-        let site = match self.st().allowed.find(strand, key) {
-            Some(grant) => {
-                grant.leaving = true;
-                grant.site.clone()
-            }
-            None => return Ok(()),
-        };
-        self.wakeups.notify();
-        self.run_until(wait, |rt| !rt.st().relied(site.id));
-        // 时间到了还没停下的，以后的调用都按取消处理。
-        self.st().allowed.0.retain(|g| g.site.id != site.id);
-        let all = async {
-            let rest = tokio::time::timeout(left(), site.turns.acquire_many(AT_ONCE)).await;
-            site.turns.close();
-            rest.is_ok()
-        };
-        if net::io().block_on(all) {
-            return Ok(());
-        }
-        Err(format!(
-            "{strand}.{key} 已经收回，但是 {wait:?} 内 {} 还没有用完",
-            site.what.place()
-        ))
-    }
-
     /// 没有用上的放行：线的全名和原因。`all` 是连现在还没有这根线、这个依赖的也算上。
     pub fn unused_allowed(&self, all: bool) -> Vec<(String, String)> {
         let st = self.st();
         let mut unused = vec![];
         for g in &st.allowed.0 {
+            if !g.site.gate.open() {
+                continue;
+            }
             let kind = g.site.what.kind();
             let woven = st.strands.values().any(|f| f.name == g.strand);
             let why = match st.takes(&g.strand, &g.key, kind) {
@@ -335,7 +336,8 @@ impl Call<'_> {
         let st = self.vm.st();
         let id = Self::bound(st.strands.get(&self.vm.id)?, key)?;
         let mut all = st.allowed.0.iter();
-        all.find(|g| g.site.id == id).map(|g| g.site.clone())
+        all.find(|g| g.site.id == id && g.site.gate.accepts(self.undo))
+            .map(|g| g.site.clone())
     }
 
     pub(super) async fn use_allowed(
@@ -372,8 +374,10 @@ impl Call<'_> {
     }
 
     /// 排队，取消或者收回时为空。
-    async fn turn(&mut self, site: &Site) -> Option<OwnedSemaphorePermit> {
+    async fn turn(&mut self, site: &Site) -> Option<Turn> {
         let turn = site.turns.clone().acquire_owned();
-        self.stop.until(turn).await?.ok()
+        let permit = self.stop.until(turn).await?.ok()?;
+        site.gate
+            .enter(self.undo, Arc::new(self.stop.child(None)), Some(permit))
     }
 }

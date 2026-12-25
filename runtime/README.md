@@ -485,7 +485,7 @@ xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.c
 
 - **启动时放行**用 `--allow-read`、`--allow-write`。文件夹不存在时 `xhost` 不启动。线或者依赖的名字写错了照常启动，但是会说“放行的文件夹没有用上”（`--control` 时是 `fault` 事件），因为线换过版本以后可能不再要这个依赖。
 - **运行中放行和收回**用控制命令 `allow`、`disallow`，嵌入式宿主用 `Runtime::allow`、`Runtime::disallow`。`allow` 等线激活好、`during` 进完才回答，最多等 `--wait-ms`。
-- **收回时**正在做的调用取消，效应照常撤销，撤销时还能用这个文件夹。`disallow` 回答以后不会再碰它。用着它的线停不下来时（例如撤销的代码里有死循环），等到 `--wait-ms` 就强行收回。
+- **收回时**停止接受普通操作，给撤销效应留出使用旧授权的时间。`disallow` 成功表示这一代已封口，登记的后台工作已结束。超时时不恢复授权，旧读写或程序可能仍在收尾。要在同名重新放行后继续确认旧代，嵌入式宿主可用 [Runtime::revoke_local 和 LocalDrain](OS1-resources.md)。
 - 正在读时取消，马上放弃；正在写时取消，写完再停，写好的照常撤销。
 - 一个文件夹最多同时做 8 件事，别的排队。读写在单独的线程上，不占执行 X 代码的线程。
 

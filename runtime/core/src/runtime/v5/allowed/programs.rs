@@ -75,21 +75,38 @@ impl Call<'_> {
         let Some(turn) = self.turn(&site).await else {
             return Ok(Reply::Cancelled);
         };
-        let folders = {
+        let folders = if folder.is_some() {
             let st = self.vm.st();
-            st.allowed.folders(&st.name(self.vm.id))
+            st.strands
+                .get(&self.vm.id)
+                .map(|strand| st.allowed.folders(strand, self.undo))
+                .unwrap_or_default()
+        } else {
+            vec![]
         };
+        let undo = self.undo;
+        let signal = turn.stop.clone();
         let cancel = Cancel(Arc::default());
         let stop = cancel.0.clone();
         let program = program.clone();
         let work = move || {
-            let _turn = turn;
+            let _directory;
             if let Some(place) = folder {
-                let real = folders.iter().find_map(|f| f.holds(&place));
-                call.folder = Some(real.ok_or_else(|| {
+                // 目录检查和整个子进程也占用选中的文件夹授权。
+                let found = folders.iter().find_map(|site| {
+                    let What::Folder(f) = &site.what else {
+                        return None;
+                    };
+                    let guard = site.gate.enter(undo, turn.stop.clone(), None)?;
+                    Some((f.holds(&place)?, guard))
+                });
+                let (real, guard) = found.ok_or_else(|| {
                     Failure::Denied(format!("没有把 {place} 放行给这根线，或者没有这个文件夹"))
-                })?);
+                })?;
+                _directory = guard;
+                call.folder = Some(real);
             }
+            let _turn = turn;
             program.run(call, &stop)
         };
         // 可能运行一个小时，不占公用的线程。
@@ -101,7 +118,7 @@ impl Call<'_> {
             let why = Failure::Failed(format!("宿主开不了新线程：{e}"));
             return Ok(Reply::Done(answer(&Err(why))));
         }
-        let Some(done) = self.stop.until(&mut done).await else {
+        let Some(done) = signal.until(&mut done).await else {
             // 等它们都结束，线停下以后就没有留下的程序。
             cancel.0.now();
             let _ = done.await;
