@@ -269,3 +269,9 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 ### 观察目录与比较快照
 
 `std.os.Changes@1` 用 `WatchId` 取得一次观察期内的 `Listing` 和 `Hint`。把序号和单调时间交给 `Pending.decide`，依照 `Decision` 等待、重扫、报告冲突或停止。列表不完整时不能推断删除。`Listing.compare` 以原始名字生成 `Delta`，同名异对象单列冲突。`ScanError` 区分根变化、缺项、旧序号和无效数据。离线运行 `x run spec/examples/changes.x compare --json` 时传一个含 baseline 和 current 的 JSON 对象。
+
+### 进程会话
+
+`std.os.Sessions@1` 通过 `open(Spawn)` 启动已授权的固定程序。`SessionId` 只在所有者调用内借用，`ChildInfo` 的 pid 只供观察。`Transport` 选管道或伪终端，`Containment` 指定管理范围。需要整树保证时用 strict_tree，不支持就拒绝启动。
+
+写入检查实际量，`close_input` 只关闭输入。按 `Channel` 区分 stdout、stderr 和合并的 terminal，`PipeRead` 分开数据、超时和 EOF。`join` 返回 none 只代表这次没有取得终态。`Completion` 保留实际退出状态、`StopReason` 和截断证据。`send_signal` 使用 `Signal` 和 `Recipient`，不接收任意 PID。`stop` 请求停止，`close` 释放会话。使用前需要宿主绑定。
