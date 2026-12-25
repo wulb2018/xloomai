@@ -661,3 +661,5 @@ x run spec/examples/changes.x decide --json '{"pending":{"sequence":4,"first_ms"
 `Schedule.due(now_ms, through)` 使用固定的非负 UTC 毫秒原点、正间隔和持久槽号。首槽为零，初始水位为 -1。日历规则另用第 21 节，睡眠和超时仍用单调时钟。任务名、不可变计划版本与槽号共同组成稳定操作号。修改计划必须显式迁移或分配新版本。
 
 latest 只执行最后一个已到期槽。skip 跳过过去的槽，恰好在边界时执行当前槽。bounded 按最早未处理槽依次给出 1 到 64 项。`Batch.through` 是整批完成后才可提交的水位。中途失败最多保存已连续完成的部分，恢复时按原槽号查登记。时钟回拨不降低水位。未来原点与重复查询均可能给出空批次，空批次不代表失败。
+
+[工作目录助手](examples/workspace_helper/README.md) 用公开接口组合 Changes 和 Supervisor。消费方按完整登记与序号持久去重，保存成功再确认。换线和恢复时保留尚未确认的输出，查询远端进度不会跳过本地尚未处理的事件。
