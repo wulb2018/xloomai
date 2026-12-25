@@ -1,0 +1,425 @@
+{
+  "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "deadline_seconds": 15,
+  "observations_equal": true,
+  "runs": [
+    {
+      "127.0.0.1": {
+        "canonical": "127.0.0.1",
+        "ipv6": false,
+        "loopback": true,
+        "socket": "127.0.0.1:0"
+      },
+      "::1": {
+        "canonical": "::1",
+        "ipv6": true,
+        "loopback": true,
+        "mapped": false,
+        "socket": "[::1]:0"
+      },
+      "::ffff:127.0.0.1": {
+        "canonical": "127.0.0.1",
+        "ipv6": true,
+        "loopback": false,
+        "mapped": true,
+        "socket": "[::ffff:127.0.0.1]:0"
+      },
+      "tcp/127.0.0.1": {
+        "bound": true,
+        "capacity": 16,
+        "client_eof": 0,
+        "complete": true,
+        "connected": true,
+        "empty_request": 0,
+        "first_count": 3,
+        "nonblocking": {
+          "operation": "tcp/127.0.0.1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "received": [
+          65,
+          0,
+          255,
+          128,
+          90
+        ],
+        "reverse": [
+          0,
+          254
+        ],
+        "server_eof": 0,
+        "timeout": {
+          "operation": "tcp/127.0.0.1.timeout",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "tcp/::1": {
+        "bound": true,
+        "capacity": 16,
+        "client_eof": 0,
+        "complete": true,
+        "connected": true,
+        "empty_request": 0,
+        "first_count": 3,
+        "nonblocking": {
+          "operation": "tcp/::1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "received": [
+          65,
+          0,
+          255,
+          128,
+          90
+        ],
+        "reverse": [
+          0,
+          254
+        ],
+        "server_eof": 0,
+        "timeout": {
+          "operation": "tcp/::1.timeout",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "udp/127.0.0.1": {
+        "after_empty": [
+          3
+        ],
+        "after_large": [
+          10
+        ],
+        "bound": true,
+        "capacity": 3,
+        "complete": true,
+        "connected": true,
+        "empty_datagram": [],
+        "first": [
+          1,
+          0,
+          255
+        ],
+        "nonblocking": {
+          "operation": "udp/127.0.0.1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "second": [
+          2
+        ],
+        "sent_large": [
+          4,
+          0,
+          254,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "timeout": {
+          "operation": "udp/127.0.0.1.timeout",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "undersized": [
+          4,
+          0,
+          254
+        ]
+      },
+      "udp/::1": {
+        "after_empty": [
+          3
+        ],
+        "after_large": [
+          10
+        ],
+        "bound": true,
+        "capacity": 3,
+        "complete": true,
+        "connected": true,
+        "empty_datagram": [],
+        "first": [
+          1,
+          0,
+          255
+        ],
+        "nonblocking": {
+          "operation": "udp/::1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "second": [
+          2
+        ],
+        "sent_large": [
+          4,
+          0,
+          254,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "timeout": {
+          "operation": "udp/::1.timeout",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "undersized": [
+          4,
+          0,
+          254
+        ]
+      }
+    },
+    {
+      "127.0.0.1": {
+        "canonical": "127.0.0.1",
+        "ipv6": false,
+        "loopback": true,
+        "socket": "127.0.0.1:0"
+      },
+      "::1": {
+        "canonical": "::1",
+        "ipv6": true,
+        "loopback": true,
+        "mapped": false,
+        "socket": "[::1]:0"
+      },
+      "::ffff:127.0.0.1": {
+        "canonical": "127.0.0.1",
+        "ipv6": true,
+        "loopback": false,
+        "mapped": true,
+        "socket": "[::ffff:127.0.0.1]:0"
+      },
+      "tcp/127.0.0.1": {
+        "bound": true,
+        "capacity": 16,
+        "client_eof": 0,
+        "complete": true,
+        "connected": true,
+        "empty_request": 0,
+        "first_count": 3,
+        "nonblocking": {
+          "operation": "tcp/127.0.0.1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "received": [
+          65,
+          0,
+          255,
+          128,
+          90
+        ],
+        "reverse": [
+          0,
+          254
+        ],
+        "server_eof": 0,
+        "timeout": {
+          "operation": "tcp/127.0.0.1.timeout",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "tcp/::1": {
+        "bound": true,
+        "capacity": 16,
+        "client_eof": 0,
+        "complete": true,
+        "connected": true,
+        "empty_request": 0,
+        "first_count": 3,
+        "nonblocking": {
+          "operation": "tcp/::1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "received": [
+          65,
+          0,
+          255,
+          128,
+          90
+        ],
+        "reverse": [
+          0,
+          254
+        ],
+        "server_eof": 0,
+        "timeout": {
+          "operation": "tcp/::1.timeout",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "udp/127.0.0.1": {
+        "after_empty": [
+          3
+        ],
+        "after_large": [
+          10
+        ],
+        "bound": true,
+        "capacity": 3,
+        "complete": true,
+        "connected": true,
+        "empty_datagram": [],
+        "first": [
+          1,
+          0,
+          255
+        ],
+        "nonblocking": {
+          "operation": "udp/127.0.0.1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "second": [
+          2
+        ],
+        "sent_large": [
+          4,
+          0,
+          254,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "timeout": {
+          "operation": "udp/127.0.0.1.timeout",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "undersized": [
+          4,
+          0,
+          254
+        ]
+      },
+      "udp/::1": {
+        "after_empty": [
+          3
+        ],
+        "after_large": [
+          10
+        ],
+        "bound": true,
+        "capacity": 3,
+        "complete": true,
+        "connected": true,
+        "empty_datagram": [],
+        "first": [
+          1,
+          0,
+          255
+        ],
+        "nonblocking": {
+          "operation": "udp/::1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "second": [
+          2
+        ],
+        "sent_large": [
+          4,
+          0,
+          254,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "timeout": {
+          "operation": "udp/::1.timeout",
+          "portable_kind": "WouldBlock",
+          "raw_code": 11,
+          "raw_domain": "errno",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "undersized": [
+          4,
+          0,
+          254
+        ]
+      }
+    }
+  ],
+  "rustc": "1.100.1",
+  "target": "x86_64-unknown-linux-gnu"
+}
