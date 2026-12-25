@@ -1,5 +1,7 @@
-// 系统字符串与路径只在内存中处理。
+// 字符串和路径计算只处理已有数据。文件操作通过显式绑定的提供方执行。
+use std.io
 use std.text
+use std.time
 use std.system
 
 /// 原始系统字符串。保留非文本数据和嵌零。
@@ -308,4 +310,202 @@ pub fn (target: OsString) relative_to(base: OsString) -> Option[List[OsString]] 
         set j = j + 1
     }
     return some(out)
+}
+
+/// 一个原始目录项。序列为空表示授权根，不能用来打开普通文件。
+pub record Relative {
+    names: List[OsString]
+}
+
+/// 仅做词法预检。不可代替宿主的逐段核权和对象身份验证。
+pub fn (path: Relative) valid(windows: Bool) -> Bool {
+    for name in path.names {
+        if name.is_win() != windows or name.has_zero() {
+            return false
+        }
+        const units = name.units16()
+        if units.len() == 0 or units == [46] or units == [46, 46] {
+            return false
+        }
+        for unit in units {
+            if unit == 47 or (windows and (unit == 92 or unit == 58)) {
+                return false
+            }
+        }
+        if windows and (units[units.len() - 1] == 46 or units[units.len() - 1] == 32) {
+            return false
+        }
+    }
+    return true
+}
+
+/// 已放行的单个文件、目录内相对文件，或在指定目录创建独占临时对象。
+pub choice FileTarget {
+    single
+    child(path: Relative)
+    temporary(parent: Relative)
+}
+
+/// 追加不允许按位置写，不能由先定位再写模拟。
+pub choice Access {
+    read
+    update
+    append
+}
+
+/// 打开已有文件、原子独占创建、已有则打开、截短已有文件。
+pub choice Creation {
+    existing
+    exclusive
+    open_or_create
+    truncate
+}
+
+/// 稀疏创建是必需条件。无法保证时应在创建前拒绝。
+pub record OpenOptions {
+    target: FileTarget
+    access: Access
+    creation: Creation
+    sparse: Bool
+}
+
+/// 对选项做纯值检查。权限、保留名、链接、文件系统支持仍由提供方核实。
+pub fn (o: OpenOptions) valid(windows: Bool) -> Bool {
+    if o.access == Access.read and o.creation != Creation.existing {
+        return false
+    }
+    if o.creation == Creation.truncate and o.access != Access.update {
+        return false
+    }
+    if o.sparse and o.creation != Creation.exclusive {
+        return false
+    }
+    return match o.target {
+        single => o.creation == Creation.existing
+        child(path) => path.names.len() > 0 and path.valid(windows)
+        temporary(parent) => o.access == Access.update and o.creation == Creation.exclusive and parent.valid(
+            windows,
+        )
+    }
+}
+
+/// 文件身份在同一文件系统和对象存活期内比较，不能用于取得权限。
+pub record FileIdentity {
+    volume: Bytes
+    object: Bytes
+}
+
+/// 不跟随链接时观察到的项目类型。
+pub choice NodeKind {
+    regular
+    directory
+    symbolic
+    reparse
+    other
+}
+
+/// 不支持或未得到的字段保持 none。
+pub record Metadata {
+    kind: NodeKind
+    identity: Option[FileIdentity]
+    length: Option[I64]
+    modified: Option[time.Instant]
+    created: Option[time.Instant]
+    mode: Option[U32]
+    links: Option[I64]
+    sparse: Option[Bool]
+}
+
+/// 原始名称与枚举时的元数据。需要当前信息时重新查询。
+pub record DirectoryEntry {
+    name: OsString
+    info: Metadata
+}
+
+/// 非阻塞的整文件锁。
+pub choice FileLock {
+    shared
+    exclusive
+}
+
+/// 同步内容或同时同步元数据。
+pub choice Sync {
+    data_only
+    full
+}
+
+/// 分开报告目录项可见和同步成功。不能保证原子替换时禁止降级为复制覆盖。
+pub record Publication {
+    visible: Option[Bool]
+    file_synced: Bool
+    directory_synced: Bool
+    backup_created: Option[Bool]
+}
+
+/// 失败不保证目标未变。未知可见性不得填 false。
+pub record PublishFailure {
+    cause: system.SystemErr
+    evidence: Publication
+}
+
+/// 发布临时文件。指定备份时绝不覆盖已有备份。
+pub record Replacement {
+    destination: Relative
+    backup: Option[Relative]
+    durable: Bool
+}
+
+/// 按已打开对象持有的文件资源。
+pub distinct FileId = I64
+
+/// 所有写入进度均按实际完成字节数报告。
+pub interface Files @1 resource {
+    fn open(options: OpenOptions) -> Result[FileId, system.SystemErr] uses fire
+    fn metadata(id: FileId) -> Result[Metadata, system.SystemErr]
+    fn read(id: FileId, len: I64) -> Result[system.ReadChunk, system.SystemErr]
+    fn read_at(id: FileId, start: I64, len: I64) -> Result[system.ReadChunk, system.SystemErr]
+    fn seek(id: FileId, origin: io.SeekFrom) -> Result[I64, system.SystemErr]
+    fn write(id: FileId, data: Bytes) -> Result[I64, system.SystemErr] uses fire
+    fn write_at(id: FileId, start: I64, data: Bytes) -> Result[I64, system.SystemErr] uses fire
+    fn resize(id: FileId, length: I64) -> Result[Unit, system.SystemErr] uses fire
+    fn sync(id: FileId, level: Sync) -> Result[Unit, system.SystemErr] uses fire
+    fn try_lock(id: FileId, mode: FileLock) -> Result[Unit, system.SystemErr] uses fire
+    fn unlock(id: FileId) -> Result[Unit, system.SystemErr] uses fire
+    fn publish(id: FileId, request: Replacement) -> Result[Publication, PublishFailure] uses fire
+    fn close(id: FileId)
+}
+
+/// 平台专属权限不能互相替代。
+pub choice Permissions {
+    unix_mode(bits: U32)
+    windows_dacl(descriptor: Bytes)
+}
+
+/// 目录操作不跟随链接。读取链接正文不等于放行链接目标。
+pub interface Directory @1 {
+    fn entries(path: Relative) -> Result[List[DirectoryEntry], system.SystemErr]
+    fn metadata(path: Relative) -> Result[Metadata, system.SystemErr]
+    fn link_target(path: Relative) -> Result[OsString, system.SystemErr]
+    fn make(path: Relative) -> Result[Unit, system.SystemErr] uses fire
+    fn copy_file(
+        source: Relative,
+        destination: Relative,
+    ) -> Result[Unit, system.SystemErr] uses fire
+    fn rename(source: Relative, destination: Relative) -> Result[Unit, system.SystemErr] uses fire
+    fn hard_link(
+        source: Relative,
+        destination: Relative,
+    ) -> Result[Unit, system.SystemErr] uses fire
+    fn symbolic_link(
+        source: Relative,
+        destination: Relative,
+    ) -> Result[Unit, system.SystemErr] uses fire
+    fn permissions(path: Relative) -> Result[Permissions, system.SystemErr]
+    fn set_permissions(
+        path: Relative,
+        value: Permissions,
+    ) -> Result[Unit, system.SystemErr] uses fire
+    fn recycle(path: Relative) -> Result[Unit, system.SystemErr] uses fire
+    fn delete_permanently(path: Relative) -> Result[Unit, system.SystemErr] uses fire
+    fn sync(path: Relative) -> Result[Unit, system.SystemErr] uses fire
 }
