@@ -469,3 +469,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 `std.os.Relative` 保存各层 `OsString`。它和 `OpenOptions` 的 `valid(windows)` 只做预检。`Files@1` 的 `open` 需要 fire，按 `FileTarget`、`Access`、`Creation` 和 sparse 打开 `FileId`。用 `resource` 限制借用。`FileLock` 控制整文件锁，`Sync` 区分数据和元数据。临时文件完整写入后才用 `Replacement` 发布。`Publication` 和 `PublishFailure` 分别记录可见性与同步证据，报错时不能直接假设文件未变。
 
 `Directory@1` 单独放行，枚举返回 `DirectoryEntry`、`Metadata`、`NodeKind` 和可选 `FileIdentity`。`Permissions` 区分 Unix 模式与 Windows DACL。回收与永久删除各自授权。旧 Folder 不跟随链接。本组接口依赖宿主支持。
+
+### 观察目录与比较快照
+
+`std.os.Changes@1` 用 `WatchId` 取得一次观察期内的 `Listing` 和 `Hint`。把序号和单调时间交给 `Pending.decide`，依照 `Decision` 等待、重扫、报告冲突或停止。列表不完整时不能推断删除。`Listing.compare` 以原始名字生成 `Delta`，同名异对象单列冲突。`ScanError` 区分根变化、缺项、旧序号和无效数据。离线运行 `x run spec/examples/changes.x compare --json` 时传一个含 baseline 和 current 的 JSON 对象。
