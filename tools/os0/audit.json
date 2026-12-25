@@ -1,0 +1,582 @@
+{
+  "version": "1.100.1",
+  "stale": [],
+  "delta": {
+    "added": [],
+    "removed": [],
+    "changed": []
+  },
+  "common": 865,
+  "windows_only": [
+    "std::os::windows::ffi::EncodeWide",
+    "std::os::windows::ffi::OsStrExt",
+    "std::os::windows::ffi::OsStrExt::encode_wide",
+    "std::os::windows::ffi::OsStringExt",
+    "std::os::windows::ffi::OsStringExt::from_wide",
+    "std::os::windows::fs::FileExt",
+    "std::os::windows::fs::FileExt::seek_read",
+    "std::os::windows::fs::FileExt::seek_write",
+    "std::os::windows::fs::FileTimesExt",
+    "std::os::windows::fs::FileTimesExt::set_created",
+    "std::os::windows::fs::FileTypeExt",
+    "std::os::windows::fs::FileTypeExt::is_symlink_dir",
+    "std::os::windows::fs::FileTypeExt::is_symlink_file",
+    "std::os::windows::fs::MetadataExt",
+    "std::os::windows::fs::MetadataExt::creation_time",
+    "std::os::windows::fs::MetadataExt::file_attributes",
+    "std::os::windows::fs::MetadataExt::file_size",
+    "std::os::windows::fs::MetadataExt::last_access_time",
+    "std::os::windows::fs::MetadataExt::last_write_time",
+    "std::os::windows::fs::OpenOptionsExt",
+    "std::os::windows::fs::OpenOptionsExt::access_mode",
+    "std::os::windows::fs::OpenOptionsExt::attributes",
+    "std::os::windows::fs::OpenOptionsExt::custom_flags",
+    "std::os::windows::fs::OpenOptionsExt::security_qos_flags",
+    "std::os::windows::fs::OpenOptionsExt::share_mode",
+    "std::os::windows::fs::symlink_dir",
+    "std::os::windows::fs::symlink_file",
+    "std::os::windows::io::AsHandle",
+    "std::os::windows::io::AsRawHandle",
+    "std::os::windows::io::AsRawSocket",
+    "std::os::windows::io::AsSocket",
+    "std::os::windows::io::BorrowedHandle",
+    "std::os::windows::io::BorrowedSocket",
+    "std::os::windows::io::FromRawHandle",
+    "std::os::windows::io::FromRawSocket",
+    "std::os::windows::io::HandleOrInvalid",
+    "std::os::windows::io::HandleOrNull",
+    "std::os::windows::io::IntoRawHandle",
+    "std::os::windows::io::IntoRawSocket",
+    "std::os::windows::io::InvalidHandleError",
+    "std::os::windows::io::NullHandleError",
+    "std::os::windows::io::OwnedHandle",
+    "std::os::windows::io::OwnedSocket",
+    "std::os::windows::io::RawHandle",
+    "std::os::windows::io::RawSocket",
+    "std::os::windows::process::ChildExt",
+    "std::os::windows::process::CommandExt",
+    "std::os::windows::process::CommandExt::creation_flags",
+    "std::os::windows::process::CommandExt::raw_arg",
+    "std::os::windows::process::CommandExt::show_window",
+    "std::os::windows::process::ExitStatusExt",
+    "std::os::windows::process::ExitStatusExt::from_raw",
+    "std::os::windows::raw::HANDLE",
+    "std::os::windows::raw::SOCKET"
+  ],
+  "linux_only": [
+    "std::os::fd::AsFd",
+    "std::os::fd::AsRawFd",
+    "std::os::fd::BorrowedFd",
+    "std::os::fd::FromRawFd",
+    "std::os::fd::IntoRawFd",
+    "std::os::fd::OwnedFd",
+    "std::os::fd::RawFd",
+    "std::os::linux::fs::MetadataExt",
+    "std::os::linux::net::SocketAddrExt",
+    "std::os::linux::net::TcpStreamExt",
+    "std::os::linux::raw::blkcnt_t",
+    "std::os::linux::raw::blksize_t",
+    "std::os::linux::raw::dev_t",
+    "std::os::linux::raw::ino_t",
+    "std::os::linux::raw::mode_t",
+    "std::os::linux::raw::nlink_t",
+    "std::os::linux::raw::off_t",
+    "std::os::linux::raw::pthread_t",
+    "std::os::linux::raw::stat",
+    "std::os::linux::raw::time_t",
+    "std::os::unix::ffi::OsStrExt",
+    "std::os::unix::ffi::OsStrExt::as_bytes",
+    "std::os::unix::ffi::OsStrExt::from_bytes",
+    "std::os::unix::ffi::OsStringExt",
+    "std::os::unix::ffi::OsStringExt::from_vec",
+    "std::os::unix::ffi::OsStringExt::into_vec",
+    "std::os::unix::fs::DirBuilderExt",
+    "std::os::unix::fs::DirBuilderExt::mode",
+    "std::os::unix::fs::DirEntryExt",
+    "std::os::unix::fs::DirEntryExt::ino",
+    "std::os::unix::fs::FileExt",
+    "std::os::unix::fs::FileExt::read_at",
+    "std::os::unix::fs::FileExt::read_exact_at",
+    "std::os::unix::fs::FileExt::write_all_at",
+    "std::os::unix::fs::FileExt::write_at",
+    "std::os::unix::fs::FileTypeExt",
+    "std::os::unix::fs::FileTypeExt::is_block_device",
+    "std::os::unix::fs::FileTypeExt::is_char_device",
+    "std::os::unix::fs::FileTypeExt::is_fifo",
+    "std::os::unix::fs::FileTypeExt::is_socket",
+    "std::os::unix::fs::MetadataExt",
+    "std::os::unix::fs::MetadataExt::atime",
+    "std::os::unix::fs::MetadataExt::atime_nsec",
+    "std::os::unix::fs::MetadataExt::blksize",
+    "std::os::unix::fs::MetadataExt::blocks",
+    "std::os::unix::fs::MetadataExt::ctime",
+    "std::os::unix::fs::MetadataExt::ctime_nsec",
+    "std::os::unix::fs::MetadataExt::dev",
+    "std::os::unix::fs::MetadataExt::gid",
+    "std::os::unix::fs::MetadataExt::ino",
+    "std::os::unix::fs::MetadataExt::mode",
+    "std::os::unix::fs::MetadataExt::mtime",
+    "std::os::unix::fs::MetadataExt::mtime_nsec",
+    "std::os::unix::fs::MetadataExt::nlink",
+    "std::os::unix::fs::MetadataExt::rdev",
+    "std::os::unix::fs::MetadataExt::size",
+    "std::os::unix::fs::MetadataExt::uid",
+    "std::os::unix::fs::OpenOptionsExt",
+    "std::os::unix::fs::OpenOptionsExt::custom_flags",
+    "std::os::unix::fs::OpenOptionsExt::mode",
+    "std::os::unix::fs::PermissionsExt",
+    "std::os::unix::fs::PermissionsExt::from_mode",
+    "std::os::unix::fs::PermissionsExt::mode",
+    "std::os::unix::fs::PermissionsExt::set_mode",
+    "std::os::unix::fs::chown",
+    "std::os::unix::fs::chroot",
+    "std::os::unix::fs::fchown",
+    "std::os::unix::fs::lchown",
+    "std::os::unix::fs::symlink",
+    "std::os::unix::net::Incoming",
+    "std::os::unix::net::SocketAddr",
+    "std::os::unix::net::UnixDatagram",
+    "std::os::unix::net::UnixListener",
+    "std::os::unix::net::UnixStream",
+    "std::os::unix::process::CommandExt",
+    "std::os::unix::process::CommandExt::arg0",
+    "std::os::unix::process::CommandExt::before_exec",
+    "std::os::unix::process::CommandExt::exec",
+    "std::os::unix::process::CommandExt::gid",
+    "std::os::unix::process::CommandExt::pre_exec",
+    "std::os::unix::process::CommandExt::process_group",
+    "std::os::unix::process::CommandExt::uid",
+    "std::os::unix::process::ExitStatusExt",
+    "std::os::unix::process::ExitStatusExt::continued",
+    "std::os::unix::process::ExitStatusExt::core_dumped",
+    "std::os::unix::process::ExitStatusExt::from_raw",
+    "std::os::unix::process::ExitStatusExt::into_raw",
+    "std::os::unix::process::ExitStatusExt::signal",
+    "std::os::unix::process::ExitStatusExt::stopped_signal",
+    "std::os::unix::process::parent_id",
+    "std::os::unix::raw::blkcnt_t",
+    "std::os::unix::raw::blksize_t",
+    "std::os::unix::raw::dev_t",
+    "std::os::unix::raw::gid_t",
+    "std::os::unix::raw::ino_t",
+    "std::os::unix::raw::mode_t",
+    "std::os::unix::raw::nlink_t",
+    "std::os::unix::raw::off_t",
+    "std::os::unix::raw::pid_t",
+    "std::os::unix::raw::pthread_t",
+    "std::os::unix::raw::time_t",
+    "std::os::unix::raw::uid_t",
+    "std::os::unix::thread::JoinHandleExt",
+    "std::os::unix::thread::RawPthread"
+  ],
+  "evidence": {
+    "lexical": {
+      "windows": {
+        "digest": "0194fcff8c3c35421fd85fe639512bd9ee6a0e650df533eda06d90c8bb370d21",
+        "version": "1.95.0",
+        "sections": [
+          "base",
+          "commit",
+          "lists",
+          "lossy_collision",
+          "paths",
+          "raw",
+          "rustc",
+          "target",
+          "unit"
+        ]
+      },
+      "linux": {
+        "digest": "64d964241af58db626a11ca971e4dff7fdd27a6bc1b0cef91650fab88f429476",
+        "version": "1.100.1",
+        "sections": [
+          "base",
+          "commit",
+          "lists",
+          "lossy_collision",
+          "paths",
+          "raw",
+          "rustc",
+          "target",
+          "unit"
+        ]
+      }
+    },
+    "files": {
+      "windows": {
+        "digest": "7d82a03892d1da4fd6bac94103bb2a3dcc8cc563f81ad2cff874a4d686a507bd",
+        "version": "1.95.0",
+        "sections": [
+          "commit",
+          "directory",
+          "environment",
+          "file",
+          "permissions",
+          "rustc",
+          "target"
+        ]
+      },
+      "linux": {
+        "digest": "f7c9b2d061a29d7fbf5d501919387bf48b19e016af3426eb0c58cc5dfdd6dbf1",
+        "version": "1.100.1",
+        "sections": [
+          "commit",
+          "directory",
+          "environment",
+          "file",
+          "permissions",
+          "rustc",
+          "target"
+        ]
+      }
+    },
+    "process": {
+      "windows": {
+        "digest": "cd25b7dd59d32a01f17c25ae61f29164e9b70ded15015d60cbd8289186c9cfdd",
+        "version": "1.95.0",
+        "sections": [
+          "commit",
+          "rustc",
+          "samples",
+          "target"
+        ]
+      },
+      "linux": {
+        "digest": "943df0840a010b5ea01b7f86a3dfe5dabb1900b03c651500bc709de8fd968f03",
+        "version": "1.100.1",
+        "sections": [
+          "commit",
+          "rustc",
+          "samples",
+          "target"
+        ]
+      }
+    },
+    "errors": {
+      "windows": {
+        "digest": "ed8a0a8594ce8f605c7c34973f70e5362f2d9c4101713caa5e4da41e6f4be2a5",
+        "version": "1.95.0",
+        "sections": [
+          "commit",
+          "errors",
+          "process",
+          "reads",
+          "rustc",
+          "sources",
+          "target"
+        ]
+      },
+      "linux": {
+        "digest": "b34962c5359797e745322470778bbe0be2a5a1c918980bb485668f3d2531b16e",
+        "version": "1.100.1",
+        "sections": [
+          "commit",
+          "errors",
+          "process",
+          "reads",
+          "rustc",
+          "sources",
+          "target"
+        ]
+      }
+    },
+    "loopback": {
+      "windows": {
+        "digest": "0d272ce64bc16d2c11bd367e2e08a0bc1aa279832041e8ad61a9bf3eb07610aa",
+        "version": "1.95.0",
+        "sections": [
+          "commit",
+          "deadline_seconds",
+          "observations_equal",
+          "runs",
+          "rustc",
+          "target"
+        ]
+      },
+      "linux": {
+        "digest": "6fb2e6855987305e3a5ea9863cd7d5a2848da7c3c300955988acb8bbabec54c9",
+        "version": "1.100.1",
+        "sections": [
+          "commit",
+          "deadline_seconds",
+          "observations_equal",
+          "runs",
+          "rustc",
+          "target"
+        ]
+      }
+    },
+    "stream": {
+      "windows": {
+        "digest": "69a28d57ad4aeeefac89bae797a535f99d4f8824e5f496a15ae3dc81130b3408",
+        "version": "1.95.0",
+        "sections": [
+          "commit",
+          "rustc",
+          "samples",
+          "target"
+        ]
+      },
+      "linux": {
+        "digest": "0a49da253269791d1d4095525d4ab7f27d284b837030cca8be7c6acb461d33da",
+        "version": "1.100.1",
+        "sections": [
+          "commit",
+          "rustc",
+          "samples",
+          "target"
+        ]
+      }
+    },
+    "objects": {
+      "windows": {
+        "digest": "91dcb5f7541be7e0ab4d935a36b1518a9fceb18e3a56a6fcf62e782b76765a7b",
+        "version": null,
+        "sections": [
+          "cross_volume",
+          "environment",
+          "path",
+          "reader"
+        ]
+      },
+      "linux": {
+        "digest": "be90da476d566097ac63c2352b735eac33f689038dd04b651b935d2443fe26c0",
+        "version": null,
+        "sections": [
+          "cross_volume",
+          "environment",
+          "path",
+          "reader"
+        ]
+      }
+    },
+    "../abi/sqlite/{}": {
+      "windows": {
+        "digest": "ff24f064236873c89337a3898e62154a481d0323c0f3e2749619a79c40f26175",
+        "version": null,
+        "sections": [
+          "equal",
+          "observed",
+          "runs",
+          "system"
+        ]
+      },
+      "linux": {
+        "digest": "8a86dd51bdf5269c0e4f28399e3ac58644d6d22f044eee3deb9c0a5c711f7d07",
+        "version": null,
+        "sections": [
+          "equal",
+          "observed",
+          "runs",
+          "system"
+        ]
+      }
+    },
+    "../abi/embedded/{}": {
+      "windows": {
+        "digest": "af843ab1523986a434a3cb249b88c958681559edce7c6f234f80fb606e5cc92d",
+        "version": "1.95.0",
+        "sections": [
+          "actions",
+          "counts",
+          "direct_tools_equal",
+          "equal",
+          "failed_outputs_unchanged",
+          "runs",
+          "rustc",
+          "scratch_empty",
+          "statuses",
+          "target"
+        ]
+      },
+      "linux": {
+        "digest": "afe97ebf9ab1430706fb0b5cd6c5743b902a5290694ac11443b0c830d28c2e48",
+        "version": "1.100.1",
+        "sections": [
+          "actions",
+          "counts",
+          "direct_tools_equal",
+          "equal",
+          "failed_outputs_unchanged",
+          "runs",
+          "rustc",
+          "scratch_empty",
+          "statuses",
+          "target"
+        ]
+      }
+    },
+    "../os1/stress-{}": {
+      "windows": {
+        "digest": "5245f73fa983305149b3c5090891d04d8a9bb141e7638f59359a40463de6de82",
+        "version": "3.13.5",
+        "sections": [
+          "python",
+          "runs",
+          "system"
+        ]
+      },
+      "linux": {
+        "digest": "9a00718653048a0ca35b9464e956fdd1d576b4e02781a2df7cef436d04165873",
+        "version": "3.14.4",
+        "sections": [
+          "python",
+          "runs",
+          "system"
+        ]
+      }
+    },
+    "../os1/reader-{}": {
+      "windows": {
+        "digest": "7fad9f2b2ae444ec7aca3cfe60e228e6c68c6955215a5e2af16cd5064070179f",
+        "version": "rustc 1.95.0 (59807616e 2026-04-14)",
+        "sections": [
+          "cases",
+          "ns",
+          "profile",
+          "repeats",
+          "version",
+          "warmup"
+        ],
+        "ns": {
+          "new_process": {
+            "p100": 27700800,
+            "p50": 19547200,
+            "p95": 24346300,
+            "p99": 25689500
+          },
+          "public_x": {
+            "p100": 863300,
+            "p50": 605700,
+            "p95": 787200,
+            "p99": 847600
+          },
+          "rust": {
+            "p100": 177400,
+            "p50": 68700,
+            "p95": 117300,
+            "p99": 122300
+          },
+          "sleep_overshoot": {
+            "p100": 660900,
+            "p50": 247200,
+            "p95": 532200,
+            "p99": 635200
+          },
+          "x_files": {
+            "p100": 373500,
+            "p50": 165100,
+            "p95": 296500,
+            "p99": 310500
+          }
+        },
+        "cases": [
+          {
+            "case": "revoke",
+            "drained": true,
+            "normal": {
+              "ok": 22
+            },
+            "outcome": "revoked",
+            "shared_lock": true
+          },
+          {
+            "case": "shrink",
+            "drained": true,
+            "normal": {
+              "ok": 22
+            },
+            "outcome": {
+              "ok": 21
+            },
+            "shared_lock": true
+          },
+          {
+            "case": "cancel",
+            "drained": true,
+            "normal": {
+              "ok": 22
+            },
+            "outcome": "cancelled",
+            "shared_lock": true
+          }
+        ]
+      },
+      "linux": {
+        "digest": "b3e1ff1867ed564fdad06426d394314c88590413909de9124f9e25641f2cb2db",
+        "version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+        "sections": [
+          "cases",
+          "ns",
+          "profile",
+          "repeats",
+          "version",
+          "warmup"
+        ],
+        "ns": {
+          "new_process": {
+            "p100": 13246750,
+            "p50": 6369091,
+            "p95": 9652049,
+            "p99": 11109406
+          },
+          "public_x": {
+            "p100": 596218,
+            "p50": 359698,
+            "p95": 432139,
+            "p99": 543757
+          },
+          "rust": {
+            "p100": 1026,
+            "p50": 952,
+            "p95": 990,
+            "p99": 1014
+          },
+          "sleep_overshoot": {
+            "p100": 280325,
+            "p50": 82882,
+            "p95": 121032,
+            "p99": 152997
+          },
+          "x_files": {
+            "p100": 3994,
+            "p50": 3673,
+            "p95": 3821,
+            "p99": 3955
+          }
+        },
+        "cases": [
+          {
+            "case": "revoke",
+            "drained": true,
+            "normal": {
+              "ok": 22
+            },
+            "outcome": "revoked",
+            "shared_lock": true
+          },
+          {
+            "case": "shrink",
+            "drained": true,
+            "normal": {
+              "ok": 22
+            },
+            "outcome": {
+              "ok": 21
+            },
+            "shared_lock": true
+          },
+          {
+            "case": "cancel",
+            "drained": true,
+            "normal": {
+              "ok": 22
+            },
+            "outcome": "cancelled",
+            "shared_lock": true
+          }
+        ]
+      }
+    }
+  }
+}
