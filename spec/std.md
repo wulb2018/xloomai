@@ -480,6 +480,13 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 
 这些值可以由普通 X 代码构造，不能当作宿主授权或实际操作的证据。记录和选择按普通值编码，转换不会从旧错误中拷贝路径或原因文本。自填的操作名、域和类别名不会自动清洗。
 
+#### 18.1.1　部分进度和重试
+
+- `Progress.bytes` 只记录本次请求。已完成前缀 k 用 some(k)，确认零用 some(0)，无法观测或超出 I64 用 none。请求量和完成量独立记录。没有任何进度信息用 unknown，非字节操作用 not_applicable。`remaining_bytes()` 只在 0 ≤ k ≤ 已知请求量时返回差值。读到、交给上层、写入临时文件、提交到最终目标和持久化是不同事实，须按具体方法解释。最终提交失败时，即使剩余为零也保留错误。
+- 因中断而未交付结果，保留确知的进度，不能推测已经回滚。不能确定效果时 outcome_known 为假。没有更细分类时可用 other("interrupted")，不把取消、断管、超时和中断合并。原始码按本次调用的实际域和来源保留，已被下层处理的中断不伪造为上层失败。
+- `SystemErr.wait_for_ready()` 是保守的字节流提示。仅在 busy 或 would_block、when_ready、已知结果、正请求和已知完成零时返回 true。提示仅用于等待条件变化。部分完成、未知效果、取消和断管都不能据此自动重放。无论返回值如何，重新操作仍须自行核对位置、幂等性、时限和授权。
+- `ProcessFailure.confirmed_not_started()` 仅在 process.run 的 request、directory 或 launch 阶段，状态 not_started、结果已知且字节量不适用时返回 true。接管失败也可能已经启动。启动后超时即使取得了退出码也不证明无副作用。原始错误和进程终态分开，退出码不冒充系统错误码。对照 [进程记录](../runtime/core/src/program.md)和[文件错误](../runtime/files/README.md)。
+
 ### 18.2　转换为 `SystemErr`
 
 | 函数 | 保留的信息 |
@@ -517,3 +524,39 @@ pub fn total(file: String, column: String) -> Result[F64, csv.CsvErr] {
 6. 注入故障、截止、消息、关闭、取消按提供方处理顺序竞争，首个终态不可更改。任务故障为 `WaitEnd.failed(cause)`，保留原始 `SystemErr` 的操作、来源、原始码、进度、确定性和重试建议。调用本身被拒用外层 `err`，操作名为 `events.` 加方法名，来源 library，无原始码，进度不适用，结果已知。禁止据此自动重发消息。
 
 离线实例同时最多 16 条通道、16 个组和 64 个未领取任务。满额或资源未排空为 `busy`，与 `would_block` 一样仅在条件变化后再尝试。容量、来源数、时限不合法分别为 `invalid_capacity`、`invalid_length`、`invalid_position`。未知编号、重复来源为 `invalid_state`。向已关闭通道发送、向已停止组登记为 `closed`。消息超限或编号用尽为 `too_large`。这些拒绝均不分配编号、不消费消息。
+
+## 19　`std.os`
+
+[源码](../std/x/os.x)的 `OsString.linux(Bytes)` 和 `OsString.windows(List[U16])` 显式选择平台，在任一宿主均可处理。Linux 文本用 `s.bytes()`，Windows 用 `os.wide(s)`。两种表示都保留嵌零，`has_zero()` 可在进入零结尾接口前检查并拒绝。严格转换 `strict()` 遇到非法 UTF-8 或未配对的代理项返回 none。`display()` 用替代字符显示，多个原值可显示为同一串。往返传递、比较、路径和授权都不能借道显示文字。
+
+### 19.1　词法路径
+
+`path()` 返回 `Path`。原始前缀 `prefix` 和类型 `kind` 分离。Linux 只有斜线分隔，反斜杠是普通字节。Windows 识别盘符、UNC 共享、设备和逐字前缀，普通路径接受两种斜杠。逐字前缀下只用反斜杠分隔，保留单点。普通路径折叠重复分隔符和内部单点，保留开头相对单点和所有双点。根不在 parts 内。Windows 的单个前导分隔符有根但不绝对，只有盘符没有根也是相对路径。UNC 共享自带根。结果不表示系统接受该拼写。分量视图无法还原尾分隔符，须保留原值。
+
+`target.strip_prefix(base)` 按完整分量去前缀。相等返回 some([])，失败返回 none。`target.relative_to(base)` 从目录 base 出发，忽略开头相对单点，用双点退回公共分量再追加目标尾部。无法倒退的基准双点、设备和逐字前缀拒绝相对化。两操作均要求平台、根状态、前缀类型和原始前缀完全相同，不折叠大小写。结果仅供词法计算，双点和链接都可能越界，访问仍由宿主核验。
+
+### 19.2　授权环境
+
+[示例](examples/startup_info.x)的 `need env: os.Environment@1` 是提供方依赖。导入模块不会读取本机信息。运行时接入见 R13。
+
+- `snapshot(names)` 返回同一启动时点的 `Snapshot`。args 为宿主明确传给该应用的参数，按顺序保留空值，不含宿主命令行。cwd 为授权的启动目录。variables 按请求顺序逐项返回 `Variable`，含重复项，空请求不枚举变量。保留请求的名字。已授权但缺失为 none，有值但为空为 some(空原值)。键匹配遵循目标系统，Linux 逐字节，Windows 按系统环境名规则。禁止读取其他线的配置。
+- `directory(name)` 逐项请求 home、temp、config、data、cache。缺失时返回 not_found，不创建目录。返回值不附带文件权限。`version()` 返回放行的操作系统版本文字，不拼入用户名、主机名和环境项。
+- 授权按实例、调用方和项目检查，快照含未放行项时整次拒绝，返回 policy / permission_denied，不泄露其存在性。变量名为空、含等号或零、平台不符以及未知目录键报 library / other("invalid_argument")。操作名为 os.snapshot、os.directory 或 os.version，字节进度不适用。仅真实系统错误携带相应原始码。所有操作只读，禁止通过修改进程全局环境或工作目录实现。
+
+## 20　`std.window`
+
+X41 是平台中立的小窗合同和可离线运行的消息处理代码。需要通过 `need ui: window.Desktop@1` 取得真实窗口，导入模块不会连接桌面或装载浏览器。示例见 [窗口输入](examples/window_input.x)。实际窗口提供方与线程验收另见 R41 和 GUI1。
+
+### 20.1　窗口和消息
+
+- `fire ui.open(title, size)` 经授权在所属 UI 线程创建单个窗口。Size 的宽高按逻辑单位计，各 1–16384，scale 为千分比 250–8000，1250 表示 125%。检查后由适配器换算物理像素。初始化失败不交付编号。没有可用桌面返回 library / other("no_desktop")，未获授权返回 policy / permission_denied。不得因此回退到其他桌面、外部浏览器或开放调试端口。
+- WindowId 为正数，作用域限同一提供方和实例，不携带原生句柄。每次打开分配新编号，禁止复用。提供方验证调用者、代际和授权。切换或重载新的预览文档必须另开新代。旧消息和响应不得传递给新代。
+- `ui.next(id)` 返回已排队的下一条 Message，暂时为空时返回 ok(none)，通过宿主事件通知继续处理，不忙轮询。按窗口从 1 起分配严格递增序号，可有间隙，不能回绕。尺寸和连续移动可合并，不得越过按键、提交、焦点和关闭边界。失去消息不能伪装成空队列，队列无法继续时应报告 too_large 并安全关闭。
+- `window.begin(id, size)` 建立本地 View。用可变接收者 receive 依次应用消息。编号不符、序号重复或倒退、已经关闭的消息均为 ignored。有效的新序号即使因失焦或尺寸无效被忽略也已消耗。key 的 name 使用物理键名（如 Enter），down 与 repeated 表示方向和重复，不能从按键推断文字。pointer 为相对客户区的逻辑坐标和主键按下状态。需要原始按键或坐标时，在 changed 后读取本条输入。
+- composing 只更新输入法组合串，commit 清空组合串并产生一次 submit。失焦丢弃组合串，失焦期间不接受键盘与文字。按回车选词不得重复提交。close_requested 清空焦点和组合串，只产生一次 request_close。调用端发出 `fire ui.close(id)`，其成功只表示收到关闭请求。在途期间只接受 closed，最终 ended 一次。直接收到 closed 也能结束。界面线程不得同步等自身退出。撤权和异常退出停止生产、拒绝新消息、等待已进入的回调离开后再释放资源。
+
+### 20.2　预览
+
+`fire ui.present(frame)` 的 TextFrame 仅含窗口号、正递增 revision 与最多 1 MiB UTF-8 正文。提供方在实际显示前核验当前代与窗口，按 `frame.accepts(id, previous)` 对照上次成功版本（初值 0），串行显示成功后才推进版本。迟到的旧帧不能覆盖新帧。预览只按文字显示，HTML、链接、文件名、脚本、工具调用和设置指令都没有执行语义。与设置、授权、外部网页的输入、存储和通信分开。未来的 WebView 不继承此接口以外的权限。
+
+错误用 system.SystemErr，操作名为 window.open、window.next、window.present 或 window.close。错误区分无桌面、平台不支持 other("unsupported")、无效尺寸 invalid_length、消息超限 too_large、旧代或版本 invalid_state、已结束 closed。只有实际系统错误有系统来源，关闭和显示结果不明时不自动重放。
