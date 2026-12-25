@@ -164,6 +164,14 @@ pub(in crate::runtime::v5) struct Slot {
     fields: Fields,
 }
 impl Slot {
+    /// 从已复制的参数槽里取一个字，不访问参数指向的数据。
+    pub fn word(&self, mem: &[u8], field: usize, offset: usize) -> Option<u64> {
+        let start = self.fields.get(field)?.0.checked_add(offset)?;
+        Some(u64::from_le_bytes(
+            mem.get(start..)?.get(..8)?.try_into().ok()?,
+        ))
+    }
+
     /// 只看第一项。
     pub fn first(&self) -> Self {
         Self {
@@ -178,6 +186,10 @@ pub(in crate::runtime::v5) struct Codec {
     pub calls: Vec<(Slot, Slot)>,
 }
 impl Codec {
+    pub fn byte_limit(&self) -> usize {
+        self.limits.bytes
+    }
+
     /// 宿主自己提供的接口用。
     pub fn local(decl: &Decl) -> Res<Self> {
         let limits = LOCAL;

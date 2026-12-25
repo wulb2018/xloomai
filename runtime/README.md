@@ -477,7 +477,7 @@ xhost --control --state data build/todo.Todo.xs build/todo.Web.xs
 
 ## T5 放行文件夹
 
-线写 `need photos: fs.Folder@1`，用户放行一个文件夹，这个依赖就来了。规定见 [`spec/fs.md`](../spec/fs.md)，下面是宿主的做法。
+线写 `need photos: fs.Folder@1` 或 `need photos: system.Folder@1`，用户按键放行文件夹。两者共用放行、排队、工作目录、撤销和排空规则。宿主加载镜像时分别核验完整接口与布局，调用时按这根线在该键上声明的接口编解码。同一根线可在不同键上使用两种接口，换线后同一键也可切换接口。规定见 [`spec/fs.md`](../spec/fs.md)。
 
 ```powershell
 xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.count={}'
@@ -497,7 +497,7 @@ xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.c
 
 **不给线看的**，除了名字以点开头的，还有 `--state` 的目录、`--versions` 的文件。别把放镜像的文件夹放行写：能改镜像就能运行任何代码。
 
-各种情况返回什么：
+下表的错误分支按 `fs.Folder@1` 列出。`system.Folder@1` 保留成功值和断线规则，失败时交付[结构化错误](files/README.md#x-调用)。
 
 | 情况 | 结果 |
 |---|---|
@@ -510,8 +510,10 @@ xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.c
 | 设备、管道 | `denied`，`list` 不列出 |
 | 名字里有 `?` `*` `<` `>` `\|` `"`，名字太长 | Windows 上是 `bad_path`，Linux 上能用的照常用 |
 | 磁盘上的名字不能写成这里的路径（以空格结尾等）、带“隐藏”和“系统”两个属性 | `list` 不列出 |
-| 放行以后文件夹被删掉、搬走或者换成了链接 | `failed`，写明是哪个文件夹 |
+| 放行的根路径已打不开，或打开后解析到别处 | `failed`，写明是哪个文件夹。新接口仅在核实解析位置不同时给 `other("root_changed")`，打开失败保留实际原因 |
 | `read` 的 `start`、`len` 是负数 | 断线，原因里写明是哪个依赖 |
+
+两种接口都按放行时解析得到的路径重新打开根目录。若原目录搬走后在同一路径建了另一个普通目录，解析位置仍相同，后续调用会访问新目录。宿主不跟踪原目录的文件标识。
 
 ### 提前放行
 
