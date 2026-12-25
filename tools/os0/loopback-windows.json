@@ -1,0 +1,441 @@
+{
+  "commit": "59807616e1fa2540724bfbac14d7976d7e4a3860",
+  "deadline_seconds": 15,
+  "observations_equal": true,
+  "runs": [
+    {
+      "127.0.0.1": {
+        "canonical": "127.0.0.1",
+        "ipv6": false,
+        "loopback": true,
+        "socket": "127.0.0.1:0"
+      },
+      "::1": {
+        "canonical": "::1",
+        "ipv6": true,
+        "loopback": true,
+        "mapped": false,
+        "socket": "[::1]:0"
+      },
+      "::ffff:127.0.0.1": {
+        "canonical": "127.0.0.1",
+        "ipv6": true,
+        "loopback": false,
+        "mapped": true,
+        "socket": "[::ffff:127.0.0.1]:0"
+      },
+      "tcp/127.0.0.1": {
+        "bound": true,
+        "capacity": 16,
+        "client_eof": 0,
+        "complete": true,
+        "connected": true,
+        "empty_request": 0,
+        "first_count": 3,
+        "nonblocking": {
+          "operation": "tcp/127.0.0.1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 10035,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "received": [
+          65,
+          0,
+          255,
+          128,
+          90
+        ],
+        "reverse": [
+          0,
+          254
+        ],
+        "server_eof": 0,
+        "timeout": {
+          "operation": "tcp/127.0.0.1.timeout",
+          "portable_kind": "TimedOut",
+          "raw_code": 10060,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "tcp/::1": {
+        "bound": true,
+        "capacity": 16,
+        "client_eof": 0,
+        "complete": true,
+        "connected": true,
+        "empty_request": 0,
+        "first_count": 3,
+        "nonblocking": {
+          "operation": "tcp/::1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 10035,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "received": [
+          65,
+          0,
+          255,
+          128,
+          90
+        ],
+        "reverse": [
+          0,
+          254
+        ],
+        "server_eof": 0,
+        "timeout": {
+          "operation": "tcp/::1.timeout",
+          "portable_kind": "TimedOut",
+          "raw_code": 10060,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "udp/127.0.0.1": {
+        "after_empty": [
+          3
+        ],
+        "after_large": [
+          10
+        ],
+        "bound": true,
+        "capacity": 3,
+        "complete": true,
+        "connected": true,
+        "empty_datagram": [],
+        "first": [
+          1,
+          0,
+          255
+        ],
+        "nonblocking": {
+          "operation": "udp/127.0.0.1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 10035,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "second": [
+          2
+        ],
+        "sent_large": [
+          4,
+          0,
+          254,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "timeout": {
+          "operation": "udp/127.0.0.1.timeout",
+          "portable_kind": "TimedOut",
+          "raw_code": 10060,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "undersized": {
+          "operation": "udp/127.0.0.1.undersized",
+          "portable_kind": "Uncategorized",
+          "raw_code": 10040,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "udp/::1": {
+        "after_empty": [
+          3
+        ],
+        "after_large": [
+          10
+        ],
+        "bound": true,
+        "capacity": 3,
+        "complete": true,
+        "connected": true,
+        "empty_datagram": [],
+        "first": [
+          1,
+          0,
+          255
+        ],
+        "nonblocking": {
+          "operation": "udp/::1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 10035,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "second": [
+          2
+        ],
+        "sent_large": [
+          4,
+          0,
+          254,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "timeout": {
+          "operation": "udp/::1.timeout",
+          "portable_kind": "TimedOut",
+          "raw_code": 10060,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "undersized": {
+          "operation": "udp/::1.undersized",
+          "portable_kind": "Uncategorized",
+          "raw_code": 10040,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      }
+    },
+    {
+      "127.0.0.1": {
+        "canonical": "127.0.0.1",
+        "ipv6": false,
+        "loopback": true,
+        "socket": "127.0.0.1:0"
+      },
+      "::1": {
+        "canonical": "::1",
+        "ipv6": true,
+        "loopback": true,
+        "mapped": false,
+        "socket": "[::1]:0"
+      },
+      "::ffff:127.0.0.1": {
+        "canonical": "127.0.0.1",
+        "ipv6": true,
+        "loopback": false,
+        "mapped": true,
+        "socket": "[::ffff:127.0.0.1]:0"
+      },
+      "tcp/127.0.0.1": {
+        "bound": true,
+        "capacity": 16,
+        "client_eof": 0,
+        "complete": true,
+        "connected": true,
+        "empty_request": 0,
+        "first_count": 3,
+        "nonblocking": {
+          "operation": "tcp/127.0.0.1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 10035,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "received": [
+          65,
+          0,
+          255,
+          128,
+          90
+        ],
+        "reverse": [
+          0,
+          254
+        ],
+        "server_eof": 0,
+        "timeout": {
+          "operation": "tcp/127.0.0.1.timeout",
+          "portable_kind": "TimedOut",
+          "raw_code": 10060,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "tcp/::1": {
+        "bound": true,
+        "capacity": 16,
+        "client_eof": 0,
+        "complete": true,
+        "connected": true,
+        "empty_request": 0,
+        "first_count": 3,
+        "nonblocking": {
+          "operation": "tcp/::1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 10035,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "received": [
+          65,
+          0,
+          255,
+          128,
+          90
+        ],
+        "reverse": [
+          0,
+          254
+        ],
+        "server_eof": 0,
+        "timeout": {
+          "operation": "tcp/::1.timeout",
+          "portable_kind": "TimedOut",
+          "raw_code": 10060,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "udp/127.0.0.1": {
+        "after_empty": [
+          3
+        ],
+        "after_large": [
+          10
+        ],
+        "bound": true,
+        "capacity": 3,
+        "complete": true,
+        "connected": true,
+        "empty_datagram": [],
+        "first": [
+          1,
+          0,
+          255
+        ],
+        "nonblocking": {
+          "operation": "udp/127.0.0.1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 10035,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "second": [
+          2
+        ],
+        "sent_large": [
+          4,
+          0,
+          254,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "timeout": {
+          "operation": "udp/127.0.0.1.timeout",
+          "portable_kind": "TimedOut",
+          "raw_code": 10060,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "undersized": {
+          "operation": "udp/127.0.0.1.undersized",
+          "portable_kind": "Uncategorized",
+          "raw_code": 10040,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      },
+      "udp/::1": {
+        "after_empty": [
+          3
+        ],
+        "after_large": [
+          10
+        ],
+        "bound": true,
+        "capacity": 3,
+        "complete": true,
+        "connected": true,
+        "empty_datagram": [],
+        "first": [
+          1,
+          0,
+          255
+        ],
+        "nonblocking": {
+          "operation": "udp/::1.nonblocking",
+          "portable_kind": "WouldBlock",
+          "raw_code": 10035,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "second": [
+          2
+        ],
+        "sent_large": [
+          4,
+          0,
+          254,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "timeout": {
+          "operation": "udp/::1.timeout",
+          "portable_kind": "TimedOut",
+          "raw_code": 10060,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        },
+        "undersized": {
+          "operation": "udp/::1.undersized",
+          "portable_kind": "Uncategorized",
+          "raw_code": 10040,
+          "raw_domain": "winsock",
+          "raw_state": "present",
+          "source": "156",
+          "system_returned": true
+        }
+      }
+    }
+  ],
+  "rustc": "1.95.0",
+  "target": "x86_64-pc-windows-msvc"
+}
