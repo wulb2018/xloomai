@@ -2,7 +2,7 @@
 
 版本：v0.1 草案（2026-12-23，排期 T5）。宿主部分见需求单 066 和 [`runtime/README.md`](../runtime/README.md)，都做好了。
 
-线要读写用户的文件、运行用户装好的程序，都通过依赖。标准库模块是 `std.fs`、`std.process`，源码 `std/x/fs.x`、`std/x/process.x`。
+线要读写用户的文件、运行用户装好的程序，都通过依赖。2026-12-25 增加 `std.system.Folder@1`（第 2.1 节，OS1），与旧 `std.fs.Folder@1` 并存。程序使用 `std.process.Program@1`。
 
 ## 1　要点
 
@@ -69,6 +69,23 @@ strand Album @1 {
 - 每个成员都是等待点，等的时候这根线照常让出执行权。调用被取消时，读的马上放弃，写已经开始就写完。
 - `fs.join(folder, name)`、`e.name()`、`e.extension()` 是处理路径的小函数。
 
+### 2.1　`system.Folder@1` 的结构化错误
+
+`use std.system` 后可声明 `need files: system.Folder@1`。它与 `fs.Folder@1` 有不同的完整接口名。两个接口的成员次序、参数、成功值、效应和等待行为相同。`place` 和 `can_write` 仍直接返回值。其余九个成员的错误类型为 [`system.SystemErr`](std.md)，`list` 和 `about` 的条目仍为 `fs.Entry`。见[完整声明](../std/x/system.x)和[读取示例](examples/folder_errors.x)。
+
+实际提供方按依赖的接口返回结果。放行仍用同一种文件夹授权，适用第 3、4 节和原有读写限制。两个键可分别使用两种接口。同一键换线后，按新调用的声明选择结果布局。在途调用保留原布局。`give` 仍要求接口全名和主版本相同。旧宿主不提供新接口时须升级宿主或继续使用旧接口。不得把 `FsErr` 的内存解释为 `SystemErr`。
+
+内置宿主对一次操作只执行一次请求。操作名是 `fs.` 加成员名。只在该请求返回错误时交付其结构化原因，不另查文件或解析系统文字。取消、断线和负 `start`、`len` 仍按原规则处理。返回的错误不包含路径、文件内容、偏移量、系统消息或调用参数。成功值里的文件名和内容照常返回。
+
+| 字段 | 内置提供方的约定 |
+| --- | --- |
+| `origin`、`kind` | 只读授权、受保护位置和隐藏项统一给 `policy`、`permission_denied`。系统拒绝给 `os`、`permission_denied`。非法路径给 `library`、`bad_path`。缺失、已存在、种类不符、占用、非文本和超限分别对应 `not_found`、`already_exists`、`wrong_kind`、`busy`、`invalid_utf8`、`too_large`。授权根改变可用 `other("root_changed")`，未细分的 I/O 用 `other("io")`。以发生处的原因分类，可能比旧分支更精确 |
+| `raw` | 保留宿主取得的 `errno`、`win32`、`ntstatus` 或 `hresult` 域。原始 32 位值无符号扩展为 `I64`。策略和本地校验没有系统码时给 `absent`，缺少记录时给 `not_recorded` |
+| `progress` | 读写用 `bytes`，以本次请求量、实际完成量为准。`read_text` 未指定长度，按去 BOM 和解码前读入的字节计。未知或超出 `I64` 的单项为 `none`。非字节单位在本版给 `not_applicable`。成功短读与 EOF 沿用第 2 节的返回值 |
+| `outcome_known`、`retry` | 按是否确定操作的实际效果及能否重试分别传递。事前拒绝时字节完成量为零。可能发生部分写入而无法确认时，不能填零，不能自动重放 |
+
+`system.from_fs` 只能转换旧接口已经给出的错误。它不重新调用文件操作，也无法取得旧结果未记录的原始码。
+
 ## 3　路径
 
 - 相对于放行的文件夹，用 `/` 分隔。空字符串是文件夹自己，只能用在 `list`、`about`、`make_folder` 里。
@@ -101,7 +118,7 @@ strand Album @1 {
 - 宿主不替用户记住，下次启动要重新写明。记住是启动它的程序的事。
 - 别的线 `give` 了 `Folder@1`、`Program@1` 时，用那根线（测试里的假线就这样写），规则同 `net.Http`。
 
-`x build --json` 的每个线镜像一行里，`needs` 列出这根线要的这两种依赖：`[{"key":"photos","kind":"folder","optional":false}]`，`kind` 是 `folder` 或 `program`。
+`x build --json` 的每个线镜像一行里，`needs` 列出这根线需要的放行，例如 `[{"key":"photos","kind":"folder","optional":false}]`。两种文件夹接口的 `kind` 都是 `folder`，程序仍是 `program`。`x run` 对两种文件夹给出相同的放行提示。
 
 ### 4.1　收回与排空
 
@@ -133,7 +150,7 @@ strand Album @1 {
 
 ## 6　测试
 
-测试宿主不提供这两种依赖。测试里织入一根 `give` 它的假线，用内存里的内容代替：`std.testing` 有现成的 `FakeFolder`、`FakeProgram`（[testing.md](testing.md) 4.1）。
+测试宿主不提供真实文件夹和程序。`std.testing` 的 `FakeFolder` 和 `FakeProgram` 分别提供 `fs.Folder@1` 和 `process.Program@1`（[testing.md](testing.md) 4.1）。使用 `system.Folder@1` 时须提供相同接口的假线。
 
 ## 7　以后再做
 

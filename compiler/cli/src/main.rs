@@ -531,7 +531,7 @@ fn build(args: &[String]) -> ExitCode {
                     // 用户放行的文件夹和程序（fs.md 第 4 节）。
                     let need = |n: &x_xir::Need| {
                         let kind = match n.target.as_str() {
-                            "std.fs.Folder" => "folder",
+                            "std.fs.Folder" | "std.system.Folder" => "folder",
                             "std.process.Program" => "program",
                             _ => return None,
                         };

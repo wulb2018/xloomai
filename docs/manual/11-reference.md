@@ -98,7 +98,7 @@
 | `std.hash` | `sha256` `hmac_sha256` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
-| `std.system` | 用 `from_cursor`、`from_buffer`、`from_fs`、`from_process` 把不同接口的错误转换为 `SystemErr` |
+| `std.system` | `Folder` 的文件操作可直接返回 `SystemErr`。用 `from_cursor`、`from_buffer`、`from_fs`、`from_process` 转换已有错误 |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`；边收边读 `Live` `Opened` `EventReader` `Event`；WebSocket `Socket` `Message` |
 | `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` `FakeLive` |

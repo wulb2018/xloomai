@@ -1,4 +1,4 @@
-// std.system 只处理错误值，不执行系统操作。旧错误没有记录的事实不能从展示文本推断。
+// std.system 的错误转换只处理已有值。Folder 通过放行的提供方取得系统错误。
 use std.fs
 use std.io
 use std.process
@@ -66,6 +66,32 @@ pub record SystemErr {
     progress: Progress
     outcome_known: Bool
     retry: Retry
+}
+
+/// 用户放行的文件夹。与 fs.Folder@1 使用相同的成功值和效应，失败直接返回结构化错误。
+pub interface Folder @1 {
+    /// 放行目录的完整路径。
+    fn place() -> String
+    /// 用户是否允许写入。
+    fn can_write() -> Bool
+    /// 列出一层可见项。
+    fn list(path: String) -> Result[List[fs.Entry], SystemErr]
+    /// 查询文件或目录。
+    fn about(path: String) -> Result[fs.Entry, SystemErr]
+    /// 读取 UTF-8 文本。
+    fn read_text(path: String) -> Result[String, SystemErr]
+    /// 从 start 起最多读取 len 个字节。两个数都必须非负。
+    fn read(path: String, start: I64, len: I64) -> Result[Bytes, SystemErr]
+    /// 写入整个文件。
+    fn write(path: String, data: Bytes) -> Result[Unit, SystemErr] uses fire
+    /// 在文件末尾追加。
+    fn append(path: String, data: Bytes) -> Result[Unit, SystemErr] uses fire
+    /// 创建目录，包括缺少的上级目录。
+    fn make_folder(path: String) -> Result[Unit, SystemErr] uses fire
+    /// 移动或改名，不覆盖已有目标。
+    fn rename(path: String, to: String) -> Result[Unit, SystemErr] uses fire
+    /// 放入回收站。
+    fn remove(path: String) -> Result[Unit, SystemErr] uses fire
 }
 
 // 旧的文件和程序接口没有承诺出错前完成了多少，也没有区分策略与系统拒绝。

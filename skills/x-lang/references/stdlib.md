@@ -414,6 +414,8 @@ fn read_tag(data: Bytes) -> Result[Option[Bytes], io.BufferErr] {
 
 ## 18　`std.system`
 
+宿主支持时，用 `need files: system.Folder@1` 直接接收结构化文件错误，见 [files.md](files.md)。它与 `fs.Folder@1` 是两个接口，成功值相同。
+
 统一返回 `system.SystemErr` 时可调用 `from_fs(operation: String, error: fs.FsErr)`、`from_process(error: process.ProcessErr)`、`from_cursor(operation: String, error: io.IoErr)` 或 `from_buffer(operation: String, error: io.BufferErr)`。这些纯函数不发起操作。传固定操作名，不传路径、输入或诊断文字。
 
 ```x

@@ -51,6 +51,28 @@ x run album --allow-read album.Album.photos=D:\照片
 
 `--allow-read` 只能看，`--allow-write` 能看也能改。等号左边是"包名.线名.依赖的名字"。
 
+## 需要知道文件操作为什么失败时
+
+需要区分“用户只允许读取”和“操作系统拒绝访问”时，使用支持 `system.Folder@1` 的宿主。文件夹授权方式和成功返回值不变。下面这根线把错误直接交给调用者。
+
+```x
+use std.system
+
+/// 查看笔记。
+strand Notes @1 {
+    need notes: system.Folder@1
+
+    /// 读首页。
+    tool home() -> Result[String, system.SystemErr] {
+        return notes.read_text("首页.txt")
+    }
+}
+```
+
+先看 `kind`，例如缺文件是 `not_found`。同样是 `permission_denied`，`origin` 为 `policy` 时应检查放行范围，`os` 时应检查系统权限。只有 `raw` 是 `present` 时才有可读的错误域和数值。不要根据消息文字猜码，也不要因为出现错误就重新追加内容。
+
+旧项目可继续使用 `fs.Folder@1`。用 `system.from_fs` 转换旧错误时，拿不到之前没有记录的系统码。见[报错字段](11-reference.md)和[可运行示例](../../spec/examples/folder_errors.x)。
+
 ## 运行别的程序
 
 `std.process` 用同样的办法运行你装好的程序：线里写 `need git: process.Program@1`，你决定 `git` 是哪个程序。它只能运行这一个，也不经过命令行。它运行起来有你自己的权限，信得过才给。

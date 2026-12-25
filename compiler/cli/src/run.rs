@@ -235,7 +235,7 @@ fn not_allowed(units: &[&x_xir::Unit], host: &[String]) -> Vec<String> {
         for n in &s.needs {
             let at = format!("{}.{}=", u.name, n.key);
             match n.target.as_str() {
-                "std.fs.Folder" if !has("--allow-read", &at) && !has("--allow-write", &at) => {
+                "std.fs.Folder" | "std.system.Folder" if !has("--allow-read", &at) && !has("--allow-write", &at) => {
                     out.push(format!("--allow-read {at}文件夹（要能改就写 --allow-write）"));
                 }
                 "std.process.Program" if !has("--allow-program", &at) => out.push(format!("--allow-program {at}程序的完整路径")),
