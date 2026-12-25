@@ -175,7 +175,11 @@ impl Observation {
         GrantCounts,
         GrantCounts,
         GrantCounts,
+        GrantCounts,
+        GrantCounts,
     ) {
+        let mut consoles = GrantCounts::default();
+        let mut clocks = GrantCounts::default();
         let mut environments = GrantCounts::default();
         let mut events = GrantCounts::default();
         let mut native = GrantCounts::default();
@@ -186,11 +190,21 @@ impl Observation {
                 Kind::Folder => &mut folders,
                 Kind::Program => &mut programs,
                 Kind::Environment => &mut environments,
+                Kind::Console => &mut consoles,
+                Kind::Clock => &mut clocks,
                 Kind::Events => &mut events,
                 Kind::Native => &mut native,
             });
         }
-        (folders, programs, native, events, environments)
+        (
+            folders,
+            programs,
+            native,
+            events,
+            environments,
+            consoles,
+            clocks,
+        )
     }
 }
 

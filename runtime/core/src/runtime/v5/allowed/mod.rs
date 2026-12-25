@@ -8,9 +8,11 @@ use tokio::sync::Semaphore;
 use x_files::Folder;
 use x_xir::wire::Decl;
 mod drain;
+mod streams;
 use drain::Gate;
 pub use drain::LocalDrain;
 pub(super) use drain::Turn;
+pub use streams::{Console, Zone};
 mod environment;
 pub use environment::{Environment, Startup};
 mod events;
@@ -38,6 +40,8 @@ pub enum Allow {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Console,
+    Clock,
     Environment,
     Events,
     Native,
@@ -50,6 +54,8 @@ type Abi = (x_xir::Unit, Codec);
 /// 放行按资源种类管理，参数与返回布局跟随调用方实际声明的依赖。
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Contract {
+    Console,
+    Clock,
     Environment,
     Events,
     Readers,
@@ -66,6 +72,8 @@ impl Kind {
     fn noun(self) -> &'static str {
         match self {
             Self::Folder => "文件夹",
+            Self::Console => "标准流",
+            Self::Clock => "时钟",
             Self::Environment => "启动环境",
             Self::Events => "事件队列",
             Self::Native => "原生适配器",
@@ -75,6 +83,8 @@ impl Kind {
     fn iface(self) -> &'static str {
         match self {
             Self::Environment => "std.os.Environment@1",
+            Self::Console => "std.system.Console@1",
+            Self::Clock => "std.system.Clock@1",
             Self::Events => "std.system.Events@1",
             Self::Native => "NativeApi@1",
             Self::Folder => "std.fs.Folder@1、std.system.Folder@1 或 std.system.Readers@1",
@@ -84,7 +94,9 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
+        Self::Clock,
+        Self::Console,
         Self::Environment,
         Self::Events,
         Self::Readers,
@@ -97,6 +109,8 @@ impl Contract {
     fn kind(self) -> Kind {
         match self {
             Self::Environment => Kind::Environment,
+            Self::Clock => Kind::Clock,
+            Self::Console => Kind::Console,
             Self::Events => Kind::Events,
             Self::Folder | Self::SystemFolder | Self::Readers => Kind::Folder,
             Self::Program | Self::SystemProgram => Kind::Program,
@@ -106,6 +120,8 @@ impl Contract {
     fn iface(self) -> &'static str {
         match self {
             Self::Environment => "std.os.Environment",
+            Self::Console => "std.system.Console",
+            Self::Clock => "std.system.Clock",
             Self::Events => "std.system.Events",
             Self::Folder => "std.fs.Folder",
             Self::SystemFolder => "std.system.Folder",
@@ -120,6 +136,8 @@ impl Contract {
     }
     fn abi(self) -> &'static Abi {
         static ENVIRONMENT: OnceLock<Abi> = OnceLock::new();
+        static CLOCK: OnceLock<Abi> = OnceLock::new();
+        static CONSOLE: OnceLock<Abi> = OnceLock::new();
         static EVENTS: OnceLock<Abi> = OnceLock::new();
         static FOLDER: OnceLock<Abi> = OnceLock::new();
         static SYSTEM_FOLDER: OnceLock<Abi> = OnceLock::new();
@@ -128,6 +146,8 @@ impl Contract {
         static PROGRAM: OnceLock<Abi> = OnceLock::new();
         let (abi, text) = match self {
             Self::Environment => (&ENVIRONMENT, include_str!("os-environment.xir")),
+            Self::Console => (&CONSOLE, include_str!("system-console.xir")),
+            Self::Clock => (&CLOCK, include_str!("system-clock.xir")),
             Self::Events => (&EVENTS, include_str!("system-events.xir")),
             Self::Folder => (&FOLDER, include_str!("folder.xir")),
             Self::SystemFolder => (&SYSTEM_FOLDER, include_str!("system-folder.xir")),
@@ -179,6 +199,8 @@ pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str
 }
 
 enum What {
+    Console(Arc<streams::Endpoints>),
+    Clock(streams::Clock),
     Environment(Arc<Environment>),
     Events(events::Events),
     Native(Arc<NativeAdapter>),
@@ -202,6 +224,8 @@ impl What {
         match self {
             Self::Folder(_) => Kind::Folder,
             Self::Environment(_) => Kind::Environment,
+            Self::Console(_) => Kind::Console,
+            Self::Clock(_) => Kind::Clock,
             Self::Events(_) => Kind::Events,
             Self::Native(_) => Kind::Native,
             Self::Program(_) => Kind::Program,
@@ -211,6 +235,8 @@ impl What {
         match self {
             Self::Folder(f) => f.place(),
             Self::Environment(_) => "std.os.Environment@1".into(),
+            Self::Console(_) => "std.system.Console@1".into(),
+            Self::Clock(_) => "std.system.Clock@1".into(),
             Self::Events(_) => "std.system.Events@1".into(),
             Self::Native(n) => n.name().into(),
             Self::Program(p) => p.place(),
@@ -495,6 +521,10 @@ impl Call<'_> {
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
             Contract::Environment => self.environment(site, member, input, mem).await?,
+            Contract::Clock | Contract::Console => {
+                self.stream_or_clock(site, contract, member, input, mem)
+                    .await?
+            }
             Contract::Events => self.events(site, member, input, mem).await?,
             Contract::Readers => self.reader(site, member, input, mem).await?,
             Contract::Folder | Contract::SystemFolder => {

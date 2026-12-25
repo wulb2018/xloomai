@@ -1,0 +1,95 @@
+xir 0.2
+unit "std.system" library
+
+type "std.system.Endpoint" choice size 40 align 8 {
+    redirected
+    terminal(size: "Option[std.system.TerminalSize]" @8, color: "Bool" @32)
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.InputMode" choice size 4 align 4 {
+    normal
+    hidden
+    raw
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.ReadChunk" record size 24 align 8 {
+    data: "Bytes" @0
+    eof: "Bool" @16
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.Standard" choice size 4 align 4 {
+    input
+    output
+    diagnostic
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.system.TerminalSize" record size 16 align 8 {
+    columns: "I64" @0
+    rows: "I64" @8
+}
+
+iface "std.system.Console" @1 {
+    fn info(stream: "std.system.Standard") -> "Result[std.system.Endpoint, std.system.SystemErr]"
+    fn read(len: "I64", mode: "std.system.InputMode") -> "Result[std.system.ReadChunk, std.system.SystemErr]" uses fire
+    fn write(stream: "std.system.Standard", parts: "List[Bytes]") -> "Result[I64, std.system.SystemErr]" uses fire
+    fn flush(stream: "std.system.Standard") -> "Result[Unit, std.system.SystemErr]" uses fire
+}
