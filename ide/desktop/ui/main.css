@@ -83,17 +83,27 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 @media(prefers-reduced-motion:no-preference){#activity svg{stroke-dasharray:68 22;animation:weave 2.4s linear infinite}@keyframes weave{to{stroke-dashoffset:-90}}}
 @media(forced-colors:active){button,#action{border:1px solid ButtonText}textarea:focus{outline:1px solid Highlight}.threads{display:none}}
 
-#surface{padding:0 12px 14px}
-#surface .row{margin-bottom:8px}
-#page{display:block;width:100%;height:min(490px,calc(var(--work-height) - 160px));background:white;border:1px solid var(--line);border-radius:12px}
+#surface{position:relative;margin:0;border:0;padding:0 12px 14px}
+#page{display:block;width:100%;height:min(490px,calc(var(--work-height) - 160px));background:white;border:0;outline:1px solid var(--line);border-radius:12px}
 #menu{overflow:auto;max-height:calc(var(--work-height) - 102px)}
 
-#surface details{font-size:12px;color:var(--muted);margin-bottom:8px;overflow-wrap:anywhere}
-#surface summary{cursor:pointer}
+#window[data-app]>header{grid-template-columns:54px minmax(0,1fr) 88px;min-height:50px}
+#window[data-app] :is(#entry,#action,#attachments){display:none}
+#window[data-app] #mark{width:40px;height:40px;margin:5px 0 0 8px}
+#window[data-app] #mark img{width:26px;height:26px}
+#window[data-app] #caption{margin-top:8px}
+#appBar{display:flex;gap:8px;min-width:0;align-items:center;margin-top:8px;height:34px}
+#appInfo{min-width:0;margin-right:auto}
+#appInfo summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:9px}
+#pageName{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#appInfo summary::after{content:"";border:solid var(--muted);border-width:0 1px 1px 0;width:5px;height:5px;transform:rotate(45deg);margin:0 4px 3px 0;flex-shrink:0}
+#appInfo[open] summary::after{transform:rotate(225deg);margin-top:6px}
+#releaseInfo{position:absolute;top:45px;left:12px;right:12px;z-index:2;border:1px solid var(--line);background:white;border-radius:12px;box-shadow:0 6px 18px #1728581a;padding:12px;font-size:13px;overflow-wrap:anywhere}
+#back{font-size:12px;color:var(--accent);font-weight:600;background:var(--soft);padding:2px 8px;border-radius:6px}
 
 #window[data-inspect] > :not(#surface),#window[data-inspect] #surface > :not(iframe){display:none!important}
 #window[data-inspect] #surface{padding:0;pointer-events:none}
-#window[data-inspect] iframe{border:0}
+#window[data-inspect] iframe{outline:0}
 
 #attachments{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 8px;max-height:120px;overflow:auto}
 #attachments button{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--soft)}
@@ -110,7 +120,6 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 #draftText{max-height:44vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 body:has(#askDraft[open]) #window{min-height:300px}
 
-#surface{position:relative}
 #pageGrip{position:absolute;bottom:0;right:2px;width:22px;height:22px;cursor:nwse-resize;touch-action:none}
 #pageGrip::after{content:'';display:block;position:absolute;right:6px;bottom:6px;width:6px;height:6px;border:solid var(--muted);border-width:0 2px 2px 0}
 #releaseInfo{max-height:120px;overflow:auto;white-space:pre-wrap}

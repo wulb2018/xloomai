@@ -109,6 +109,10 @@ screen.addEventListener('change', layout);
 layout();
 function pane(id) {
   panes.forEach(name => $(name).hidden = name !== id);
+  const playing=id==='surface' && !$('window').hasAttribute('data-inspect');
+  $('appBar').hidden=!playing;
+  $('window').toggleAttribute('data-app',playing);
+  if(!playing)$('appInfo').open=false;
   $('mark').setAttribute('aria-expanded', String(id === 'menu'));
   if (id !== 'setup') $('secret').value = '';
   if(id!=='vault') $('vaultValue').value='';
@@ -251,7 +255,7 @@ function renderSurface(r){
   calls=[];
   mounted=true;
   $('pageName').textContent=r.page.look?.title||r.page.name;
-  $('pageName').title=r.text;
+  $('pageName').title='应用信息 · '+r.text;
   $('releaseInfo').textContent=r.text;
   $('page').src='https://page.x/';
   $('page').title=r.page.name;
@@ -277,9 +281,12 @@ window.addEventListener('message',e=>{
 });
 $('back').onclick=()=>{ if(!calls.length)collapse(); };
 function changeMode() {
-  if (state !== 'idle' || !$('setup').hidden) return;
+  if (state !== 'idle' || !$('setup').hidden || !$('vault').hidden) return;
   if(mounted && mode==='studio'){
-    if (!calls.length) pane($('surface').hidden?'surface':null);
+    if (!calls.length){
+      if($('surface').hidden)pane('surface');
+      else collapse();
+    }
     return;
   }
   if (hasApp) modeTo(mode === 'studio' ? 'app' : 'studio');

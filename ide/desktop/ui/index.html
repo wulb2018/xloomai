@@ -34,6 +34,13 @@
         <rect id="stop" x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>
       </svg>
     </button>
+    <div id="appBar" hidden>
+      <details id="appInfo">
+        <summary title="查看应用信息"><strong id="pageName"></strong></summary>
+        <div id="releaseInfo"></div>
+      </details>
+      <button id="back" title="返回智能体 · F2" aria-label="返回智能体 · F2">F2</button>
+    </div>
     <div id="caption" role="group" aria-label="窗口控制">
       <button class="icon" id="minimize" data-op="minimize" title="最小化" aria-label="最小化">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg>
@@ -44,8 +51,6 @@
     </div>
   </header>
   <section id="surface" hidden>
-    <div class="row"><strong id="pageName"></strong><button id="back">返回智能体 · F2</button></div>
-    <details><summary>应用信息</summary><div id="releaseInfo"></div></details>
     <iframe id="page" title="应用" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
     <button id="pageGrip" title="拖动或用方向键调整大小" aria-label="调整应用大小"></button>
   </section>
