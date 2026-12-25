@@ -1,0 +1,92 @@
+{
+  "c_snapshot_equal": true,
+  "host_runs": 2,
+  "per_host": {
+    "cycles_equal": true,
+    "layout_bytes": {
+      "abi_inner": {
+        "align": 8,
+        "code": 16,
+        "delta": 8,
+        "size": 24,
+        "tag": 0
+      },
+      "abi_record": {
+        "align": 8,
+        "flags": 40,
+        "id": 0,
+        "inner": 8,
+        "scale": 32,
+        "size": 48
+      }
+    },
+    "long_bits": 64,
+    "missing": {
+      "domain": "dlerror",
+      "file": "present",
+      "symbol": "present"
+    },
+    "per_cycle": {
+      "boundary_calls": 0,
+      "empty": {
+        "out": 0,
+        "status": 0
+      },
+      "invalid": {
+        "out": 99,
+        "status": -1
+      },
+      "long_delta": -9223372036854775799,
+      "null_callback": {
+        "out": 99,
+        "status": -1
+      },
+      "null_output": -1,
+      "order_a": [
+        65,
+        0,
+        255,
+        128,
+        66,
+        3
+      ],
+      "order_b": [
+        3,
+        255,
+        1
+      ],
+      "resumed": {
+        "calls": 6,
+        "state": 3786175048,
+        "status": 0,
+        "sum": 3786175048
+      },
+      "returned": {
+        "code": 18542,
+        "delta": -1234567,
+        "flags": 36,
+        "id": -17,
+        "scale": -1.25,
+        "tag": 252
+      },
+      "second": {
+        "calls": 3,
+        "state": 4294948294,
+        "status": 0,
+        "sum": 4294947653
+      },
+      "visit": {
+        "calls": 5,
+        "state": 260682011,
+        "status": 0,
+        "sum": 269371387
+      }
+    },
+    "successful_opens": 2,
+    "successful_releases": 2
+  },
+  "reference_126": "linux.json",
+  "runs_equal": true,
+  "rustc": "1.100.1",
+  "target": "x86_64-unknown-linux-gnu"
+}
