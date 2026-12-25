@@ -96,6 +96,12 @@ strand Header @1 {
 
 成功值的 `data` 是字节，`eof` 表示这次观察到了末尾。读满八字节时可能恰好到末尾，要再读才能确认。顺序位置只在读取成功交付时推进。用 `files.position(f)` 查位置，`files.set_position(id: f, start: 0)` 回到开头。若只想查看指定部分而不改变位置，见[按位置取样](../../spec/examples/file_reader.x)。每次最多读 4 MiB。不要把编号交给其它依赖。
 
+## 为自己的接口声明资源
+
+在版本号后写 `resource`，例如 `interface Counters @1 resource`。先声明区分类型 `Ticket`，以 I64 为底层。让 `open` 返回 `Result[Ticket, String]`，其它成员的第一个参数写 `id: Ticket`。`close` 只收这个参数，直接结束会话。不要把编号包装到返回的记录或错误里。见[完整例子](../../spec/examples/resource_provider.x)。
+
+调用方写 `resource handle = counters.open()?`，用 `counters.current(handle)` 借用，最后单独执行 `counters.close(handle)`。编译器会阻止把这个局部引用传给其它依赖。提供方仍须校验编号并处理调用取消。
+
 ## 运行别的程序
 
 `std.process` 用同样的办法运行你装好的程序：线里写 `need git: process.Program@1`，你决定 `git` 是哪个程序。它只能运行这一个，也不经过命令行。它运行起来有你自己的权限，信得过才给。

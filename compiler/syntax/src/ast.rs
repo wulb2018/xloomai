@@ -150,6 +150,8 @@ pub struct Interface {
     pub version: u64,
     /// 写了 `remote`：能跨机器使用（remote.md）。
     pub remote: bool,
+    /// 显式声明本地资源的取得、借用和关闭协议。
+    pub resource: bool,
     pub members: Vec<IfaceMember>,
 }
 

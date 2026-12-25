@@ -109,7 +109,7 @@ within
 | `none` | `fire ... compensate none`（6.4） |
 | `replace` `with` `retire` `insert` | `reweave` 块（6.4） |
 | `limit` | `together for ... limit N`（6.7） |
-| `resource` | 块内的 `resource 名字 = ...`（6.2），其它位置仍可作名字 |
+| `resource` | `interface 名字 @N resource`（5.4）和块内的 `resource 名字 = ...`（6.2），其它位置仍可作名字 |
 | `remote` | `interface 名字 @N remote`（5.4） |
 | `many` | `need`、`give` 的接口后面（5.3） |
 
@@ -278,13 +278,15 @@ Migrate      = "migrate" IDENT "from" Type "as" IDENT Block NL
 ### 5.4　接口
 
 ```
-Interface   = "interface" IDENT Version [ "remote" ] Body(IfaceMember)
+Interface   = "interface" IDENT Version [ "remote" | "resource" ] Body(IfaceMember)
 IfaceMember = FnSig NL | ActSig NL
 ```
 
 接口里的 `fn` 和 `act` 都只有签名，没有函数体，也不能带泛型参数（X0454）：接口是两根线之间的边界，双方分开编译，不知道对方会用哪些类型。
 
 `remote` 表示这个接口能跨机器使用，成员和类型有额外的要求（[remote.md](remote.md) 第 2 节）。
+
+`resource` 声明本地资源接口，不能与 `remote` 并用。成员须符合[资源规则](types.md)第 7.3 节。它不改变成员的二进制布局。
 
 ### 5.5　记录、选择、区分类型
 
@@ -466,7 +468,7 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 - 写成 `名字 = 值` 而没有 `set`，报 `X0102`，诊断会附带改正后的写法。
 - `undo` 只能跟在以 `do` 开头的表达式后面（报 `X0402`）。
 - `const 名字 = fire ...` 取 `fire` 的结果（`?` 以后的），用法同普通的 `const`。`fire` 不是表达式，除了 `together` 的一项（6.7），不能写在别的地方；带 `after quiet` 的 `fire` 不能取结果（报 `X0031`）。
-- `resource 名字 = ...` 声明调用内的资源引用。只在一条语句开头依次出现 `resource`、标识符和 `=` 时识别，类型由来源推断。接受标准网络和文件读取器依赖的打开操作，见 [types.md 第 7.3 节](types.md)。
+- `resource 名字 = ...` 声明调用内的资源引用。只在一条语句开头依次出现 `resource`、标识符和 `=` 时识别，类型由来源推断。接受标准网络依赖与显式声明的本地资源接口的打开操作，见 [types.md 第 7.3 节](types.md)。
 - `require` 只能写在 `trial` 块里（报 `X0404`）。
 - `expect` 只能写在 `test` 块里（包括其中的 `if`、`for` 等块），写在别处报 `X0027`。条件不成立，这个测试就失败并停止。
 - `<~` 的左边必须是一个位置（变量、字段或下标），否则报 `X0405`。

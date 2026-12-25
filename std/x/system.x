@@ -104,7 +104,7 @@ pub record ReadChunk {
 }
 
 /// 在放行目录中打开普通文件，持续读取同一次打开的对象。
-pub interface Readers @1 {
+pub interface Readers @1 resource {
     /// 每次打开都有独立的逻辑位置，从零开始。
     fn open(path: String) -> Result[ReaderId, SystemErr]
     /// 交付成功后按实际交付量推进。

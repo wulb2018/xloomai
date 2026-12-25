@@ -240,7 +240,8 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 | X0710 | 存进状态没写 `copy` | 写 `copy(...)` |
 | X0713 | `resource` 的来源或解包方式不对 | 从 `files.open(path)?`、`live.open(req)?`、`fire live.open_send(req)?` 或 `fire feed.connect(req)?` 直接取得 |
 | X0714 | 连接交给了别的依赖或被当作普通值 | 把编号直接交给原依赖，只保存取出的普通数据 |
-| X0715 | 连接可能已关闭 | 把读取放在关闭前，检查分支和下一轮循环 |
+| X0715 | 资源可能已关闭 | 把读取放在关闭前，检查分支和下一轮循环 |
+| X0716 | 资源接口的成员不合要求 | 对照[自定义资源](../../spec/examples/resource_provider.x)检查 open、close 和首个参数 id |
 | X0901 | 缺说明 | 在上一行写 `/// ...` |
 
 全部编号见 [诊断说明](../../spec/diagnostics.md)。

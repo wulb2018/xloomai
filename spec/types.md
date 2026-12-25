@@ -295,6 +295,12 @@ entries.insert(key: copy(key), value: copy(value))
 
 ### 7.3　调用内的资源引用（OS1）
 
+本地接口可在主版本后写 `resource`，例如 [Counters](examples/resource_provider.x)。按声明决定是否支持资源绑定。普通接口即使有同名成员也不自动加入。`std.system.Readers@1` 使用这一规则。旧 Live 和 Socket 保留各自的取得与借用方式。
+
+**资源接口的签名（X0716）。** 只可声明 `fn`。必须有 `open(...) -> Result[H, E]`，其中 H 是底层为 I64 的区分类型。必须有 `close(id: H)`，只收一个参数、无效应、返回 Unit。其余成员借用编号，首个参数必须是 `id: H`。在同一接口中，H 不能出现在其它参数、错误或返回值中，包括类型实参、记录字段、选择分支和区分类型的底层类型。资源局部变量只能直接交给原依赖的借用成员或关闭操作。
+
+该标记约束接口签名和显式 `resource` 绑定。它不授予系统权限，不会把普通 `distinct` 改成不可构造类型，也不替自定义提供方验证编号、释放或撤销。调用者和提供方仍按已有接口版本和布局配对。
+
 `resource` 是可选的局部绑定。编译器给每处声明记录资源种类、打开它的依赖键和关闭状态。沿用已有接口的参数和结果布局，普通 `const`、`var` 和 `distinct` 的规则保持不变。[完整示例](examples/live_chat/chat.x)。
 
 | 打开操作 | 允许的使用 |
@@ -304,7 +310,7 @@ entries.insert(key: copy(key), value: copy(value))
 | `resource id = fire feed.connect(req)?` 后接 `compensate` | `feed.next(id)`、`fire feed.send(id: id, message: msg)` 后接补偿、`feed.close(id)` |
 | `resource f = files.open(path)?` 或 `resource f = files.open(path) else ...` | `files.read(id: f, len: n)`、`files.read_at(id: f, start: p, len: n)`、`files.position(f)`、`files.set_position(id: f, start: p)`、`files.close(f)`。见[文件读取器](fs.md) |
 
-1. **来源（X0713）。** 必须直接调用 `need` 键提供的 `std.net.Live@1`、`std.net.Socket@1` 或 `std.system.Readers@1`，按上表取出成功值。`?` 可带上下文。拒绝整数、已有编号、未解包的结果、自定义同名接口、包装函数和遍历 `many` 得到的临时提供方。测试或其它线提供同一标准接口时也按这条规则检查。
+1. **来源（X0713）。** 必须直接调用 `need` 键提供的 `std.net.Live@1`、`std.net.Socket@1` 或显式声明 `resource` 的本地接口。自定义接口也按表中 files 的方式打开，使用各自的借用成员。`?` 可带上下文。拒绝整数、已有编号、未解包的结果、未标记的同名接口、包装函数和遍历 `many` 得到的临时提供方。测试或其它线提供同一标准接口时也按这条规则检查。
 2. **使用（X0714）。** 引用和其中的编号只可按表中写法交给原键，不能换成另一个同类型依赖。允许在同一调用中跨等待点继续用。禁止普通赋值、`copy`、`.value`、构造容器或记录、传给辅助函数、作为结果返回、写入字段、插值或序列化。检查发生在使用引用的位置，所以套入泛型或多层 `some` 也会报错。单独取出的状态码、响应头、正文和消息是普通值。
 3. **捕获（X0714）。** lambda、`together` 的并行项、`during`、`draft`、`apply`、`trial` 和 `otherwise`、`undo`、补偿及 `after quiet` 不能用外层资源。打开资源的补偿也不能通过隐式名字 `it` 取回引用。作为值使用的 `match` 中，块形式的分支同样不能捕获外层资源。需要时先把普通值取出来。
 4. **关闭（X0715）。** `close` 直接写成语句，也可以是 `match` 语句的分支动作，嵌入其它表达式报 X0714。关闭后不能再用该引用，重复关闭也报错。`if` 和 `match` 汇合时，只要有一条能继续的路径已关闭，后续就不能使用。已返回的路径不参与汇合。循环内关闭外层资源时，该路径必须离开循环，不能继续下一轮。`break` 路径上的关闭在循环后仍有效。检查不推断条件恒真或两次条件等价。

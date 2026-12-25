@@ -109,6 +109,7 @@
 | X0713 | `resource` 直接绑定 `files.open(path)?`、 `live.open(req)?`，或用 `fire`、`?` 和 `compensate` 打开 Live 或 Socket。已有编号不能转成资源 |
 | X0714 | 引用或编号只传给打开它的依赖。不要复制到字段、传给辅助函数、捕获或序列化。另取普通数据再传 |
 | X0715 | 关闭后不能继续使用。检查未返回的分支和能回到循环头的路径 |
+| X0716 | `interface Name @1 resource` 只写本地 fn。open 返回 Result[H, E]，H 为 distinct I64。其余成员首参 id: H。close 只有 id，无效应，返回 Unit。其它位置禁止嵌套 H |
 
 ## 8　包、网络和测试
 
