@@ -73,6 +73,29 @@ strand Notes @1 {
 
 旧项目可继续使用 `fs.Folder@1`。用 `system.from_fs` 转换旧错误时，拿不到之前没有记录的系统码。见[报错字段](11-reference.md)和[可运行示例](../../spec/examples/folder_errors.x)。
 
+## 文件改名后继续读
+
+如果要分段读取一个可能被改名的文件，选择支持 `system.Readers@1` 的提供方。下面先保留本次读取的结果，再关闭读取器。即使读取返回错误也能执行关闭。
+
+```x
+use std.system
+
+/// 读取文件开头。
+strand Header @1 {
+    need files: system.Readers@1
+
+    /// 最多读取八个字节。
+    tool first() -> Result[system.ReadChunk, system.SystemErr] {
+        resource f = files.open("sample.bin")?
+        const part = files.read(id: f, len: 8)
+        files.close(f)
+        return part
+    }
+}
+```
+
+成功值的 `data` 是字节，`eof` 表示这次观察到了末尾。读满八字节时可能恰好到末尾，要再读才能确认。顺序位置只在读取成功交付时推进。用 `files.position(f)` 查位置，`files.set_position(id: f, start: 0)` 回到开头。若只想查看指定部分而不改变位置，见[按位置取样](../../spec/examples/file_reader.x)。每次最多读 4 MiB。不要把编号交给其它依赖。
+
 ## 运行别的程序
 
 `std.process` 用同样的办法运行你装好的程序：线里写 `need git: process.Program@1`，你决定 `git` 是哪个程序。它只能运行这一个，也不经过命令行。它运行起来有你自己的权限，信得过才给。

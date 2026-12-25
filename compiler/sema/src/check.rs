@@ -1794,7 +1794,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.pop();
         self.block_depth -= 1;
         if self.block_depth == 0 && std::mem::take(&mut self.has_resources) {
-            resource::check(b, &self.typed, self.cx.w.std_mods.get("net").copied(), &mut self.diags);
+            resource::check(b, &self.typed, &self.cx.w.std_mods, &mut self.diags);
         }
     }
 
