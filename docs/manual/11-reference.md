@@ -97,7 +97,7 @@
 | `std.encode` | `base64` `base64_url` `from_base64` `hex` `from_hex` `percent` `from_percent` |
 | `std.hash` | `sha256` `hmac_sha256` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
-| `std.io` | `cursor` 创建内存游标 `Cursor`，支持 `read`、`read_exact`、`seek`。定位方式 `SeekFrom`，错误 `IoErr` |
+| `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`；边收边读 `Live` `Opened` `EventReader` `Event`；WebSocket `Socket` `Message` |
 | `std.testing` | `call_json` `remove`；假的提供方 `FakeFolder` `FakeProgram` `FakeHttp` `FakeLive` |
@@ -176,6 +176,22 @@ fn trailer(data: Bytes) -> Result[Bytes, io.IoErr] {
 ```
 
 `r.position` 从 0 开始，按字节计。输入不到四字节时，上例定位失败。`read` 允许少读，`read_exact` 读不满时返回错误并保留原位置。游标只能处理已有的字节，打开文件仍需获得文件夹权限。
+
+数据分多次到达时，用 `io.buffer` 暂存还没读完的部分。下面从两块数据中取第一行。即使换行符或一个汉字被分到两块里，也能一起读出来。
+
+```x
+use std.io
+
+fn first_line(a: Bytes, b: Bytes) -> Result[Option[String], io.BufferErr] {
+    var input = io.buffer(4096)?
+    input.write_all(a)?
+    input.write_all(b)?
+    input.finish()
+    return input.read_line()
+}
+```
+
+这里两块合计最多 4096 字节。持续到达的数据可以边写边读。`write` 返回实际写入量，只重试未写进去的部分。`write_all` 要么全部写入，要么保留原样。读到 `would_block` 表示还需要输入，确认输入结束再调用 `finish`。空行返回 `some("")`，结束且读空才是 `none`。完整示例见[分块读取](../../spec/examples/byte_stream.x)。
 
 每个函数的参数和细节，见 [规范的标准库一章](../../spec/std.md)。
 
