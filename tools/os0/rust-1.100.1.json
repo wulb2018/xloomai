@@ -1,0 +1,27 @@
+{
+  "version": "1.100.1",
+  "manifest": "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml",
+  "manifest_sha256": "5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273",
+  "archives": {
+    "rust-docs-x86_64-pc-windows-msvc": {
+      "url": "https://static.rust-lang.org/dist/2026-11-27/rust-docs-1.100.1-x86_64-pc-windows-msvc.tar.xz",
+      "sha256": "7756271f16e3d944e5e3b3647b525fd036c5d2b2bf564a4cab9741e138130d79",
+      "verified": "manifest_only"
+    },
+    "rust-docs-x86_64-unknown-linux-gnu": {
+      "url": "https://static.rust-lang.org/dist/2026-11-27/rust-docs-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "c6ad763d795e1d6ad98c824e33380e5e334d541dc05746da1ca9292826de7f91",
+      "verified": "manifest_only"
+    },
+    "rust-src-*": {
+      "url": "https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.xz",
+      "sha256": "7fa2b6310c255785f6567c5745b38a7c75070703f777d0c8c53a867019b31128",
+      "verified": "archive_sha256",
+      "modules": {
+        "windows": "c7440bc6d75699a5e0d24a327b607a272a58a6c9b34d6c556370bfff7191eb75",
+        "unix": "6953b7cd23241c1813b714be4f9437ad5bf38e146ab0ae355ea2c67bd2754dae",
+        "linux": "34a438c71db76a163ab340564011d1cadbde6a4efff08eaa8ac316046152baa2"
+      }
+    }
+  }
+}
