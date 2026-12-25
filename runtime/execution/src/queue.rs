@@ -31,6 +31,8 @@ struct State {
     issued: u64,
     serving: u64,
     running: bool,
+    // 仅统计在 changed 上睡眠的线程。异步 ticket 和激活另有各自的 Waker。
+    sleepers: usize,
     next_id: u64,
     cleanup: Vec<Waker>,
     active: BTreeMap<u64, Option<Waker>>,
@@ -214,7 +216,7 @@ impl CallQueue {
                     s.running = true;
                     return Ok(());
                 }
-                Phase::Open => s = self.changed.wait(s).unwrap(),
+                Phase::Open => s = self.sleep(s),
             }
         }
     }
@@ -244,13 +246,22 @@ impl CallQueue {
         self.enter()
     }
 
+    // 在判断条件的同一把锁下登记，直到重新取得锁才注销，避免漏掉关闭或取消。
+    fn sleep<'a>(
+        &self,
+        mut s: std::sync::MutexGuard<'a, State>,
+    ) -> std::sync::MutexGuard<'a, State> {
+        s.sleepers += 1;
+        let mut s = self.changed.wait(s).unwrap();
+        s.sleepers -= 1;
+        s
+    }
+
     pub fn wait_idle(&self) {
-        let s = self.state.lock().unwrap();
-        drop(
-            self.changed
-                .wait_while(s, |s| s.running || !s.active.is_empty())
-                .unwrap(),
-        );
+        let mut s = self.state.lock().unwrap();
+        while s.running || !s.active.is_empty() {
+            s = self.sleep(s);
+        }
     }
 }
 
@@ -301,8 +312,11 @@ impl CallQueue {
         }
         let notify = if s.busy() { None } else { s.on_idle.take() };
         let free = if s.free() { s.on_free.take() } else { None };
+        let wake_threads = s.sleepers != 0;
         drop(s);
-        self.changed.notify_all();
+        if wake_threads {
+            self.changed.notify_all();
+        }
         for w in ready {
             w.wake()
         }

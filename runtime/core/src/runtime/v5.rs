@@ -269,13 +269,19 @@ thread_local! {
 
 impl<'a> Call<'a> {
     fn new(vm: Vm) -> Self {
+        let temp = Heap::new(vm.heap.live.clone());
+        Self::with_context(vm, temp, Stop::default())
+    }
+
+    // 子调用直接使用继承的临时堆和子取消信号，避免构造后立即丢弃默认值。
+    fn with_context(vm: Vm, temp: Arc<Heap>, stop: Stop) -> Self {
         Self {
             _reader: (vm.spec.info.abi_version == v6::VERSION)
                 .then(|| vm.heap.enter())
                 .flatten(),
             temps: Temps::default(),
             keeper: None,
-            stop: Stop::default(),
+            stop,
             waiting: None,
             holds: 0,
             walks: vec![],
@@ -286,7 +292,7 @@ impl<'a> Call<'a> {
             lines: Default::default(),
             receipt: None,
             received: false,
-            temp: Heap::new(vm.heap.live.clone()),
+            temp,
             vm,
             journal: Default::default(),
             branch: None,
@@ -301,8 +307,8 @@ impl<'a> Call<'a> {
         }
     }
     fn child(&self, vm: Vm) -> Self {
+        let stop = self.stop.child(Some(vm.id));
         Self {
-            temp: self.temp.clone(),
             temps: if self.vm.id == vm.id {
                 self.temps.inherit()
             } else {
@@ -310,14 +316,13 @@ impl<'a> Call<'a> {
             },
             limits: self.limits.clone(),
             branch: self.branch,
-            stop: self.stop.child(Some(vm.id)),
             snapshot: if self.vm.id == vm.id {
                 self.snapshot
             } else {
                 None
             },
             undo: self.undo,
-            ..Self::new(vm)
+            ..Self::with_context(vm, self.temp.clone(), stop)
         }
     }
     // 同一提供方的 act 必须在交还队列执行权之前交到账本。
