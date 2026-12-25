@@ -460,7 +460,7 @@ strand Notify @1 {
 不要编造这些模块，编译不过，或者编译过了也不能运行：
 
 - **环境变量、命令行参数、标准输入**：都没有。外界只能通过接口接触：网络用 `std.net` 的 `Http`、`Live`、`Socket`，用户的文件用 `std.fs` 的 `Folder`（一个依赖就是用户放行的一个文件夹，没有打开任意路径的函数），用户装好的程序用 `std.process` 的 `Program`，改自己的源码用 `std.project` 的 `Project`，和别的程序共享内存用 `membrane`。
-- 标准库只有 `math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`json`、`net`、`testing`、`upgrade`、`project`、`fs`、`process`。**没有**正则、加密、数据库、WebSocket、流式回答。
+- 标准库有 `math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`io`（内存字节游标）、`json`、`net`（含 WebSocket 和流式回答）、`testing`、`upgrade`、`project`、`fs`、`process`。**没有**正则、加密、数据库。
 - `keep` 换成新版本时保留。**宿主重启以后还在不在，看启动时有没有写 `--state 目录`**：写了就存在那个目录里，没写就没了。IDE 做出来的软件总是存的。
 - 没有定时任务的语法。要定时做事，写一个一直循环、`wait` 的常驻工具（见 `references/apps.md`）。
 

@@ -1,0 +1,13 @@
+{
+  "target":"x86_64-linux",
+  "width_bits":{"char":8,"short":16,"int":32,"long":64,"long long":64,"float":32,"double":64,"long double":128,"size_t":64,"wchar_t":32,"void *":64,"abi_callback":64},
+  "layout_bytes":{
+    "abi_inner":{"size":24,"align":8,"tag":0,"delta":8,"code":16},
+    "abi_record":{"size":48,"align":8,"id":0,"inner":8,"scale":32,"flags":40}},
+  "results":{
+    "returned":{"id":-17,"tag":252,"delta":-1234567,"code":18542,"scale":-1.25,"flags":36},
+    "visit":{"status":0,"sum":269371387,"calls":5,"state":260682011},
+    "empty":{"status":0,"out":0},
+    "invalid":{"status":-1,"out":99}
+  }
+}

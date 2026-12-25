@@ -1,0 +1,1030 @@
+{
+  "checked": {
+    "x86_64-pc-windows-msvc": 90,
+    "x86_64-unknown-linux-gnu": 96
+  },
+  "compiler": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "module_unavailable": {
+    "x86_64-pc-windows-msvc": "std::os::unix",
+    "x86_64-unknown-linux-gnu": "std::os::windows"
+  },
+  "pages": {
+    "fs/struct.File.html": {
+      "methods": {
+        "create": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "create_buffered": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": null,
+          "status": "unstable"
+        },
+        "create_new": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.77.0",
+          "status": "stable"
+        },
+        "lock": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.89.0",
+          "status": "stable"
+        },
+        "lock_shared": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.89.0",
+          "status": "stable"
+        },
+        "metadata": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "open": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "open_buffered": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": null,
+          "status": "unstable"
+        },
+        "options": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.58.0",
+          "status": "stable"
+        },
+        "set_len": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "set_modified": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.75.0",
+          "status": "stable"
+        },
+        "set_permissions": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.16.0",
+          "status": "stable"
+        },
+        "set_times": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.75.0",
+          "status": "stable"
+        },
+        "sync_all": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "sync_data": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "try_clone": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.9.0",
+          "status": "stable"
+        },
+        "try_lock": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.89.0",
+          "status": "stable"
+        },
+        "try_lock_shared": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.89.0",
+          "status": "stable"
+        },
+        "unlock": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.89.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "4a8901aa9bcc66e1bc1f93bfdba50036b4eaf796d257ba950027634c50f2ffb4",
+      "sha256": "d6504ddbe0e32f6fe20bbefa4f5eeaec574d2ee7ac349d8d9dceb3dee2c746b2",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "fs/struct.OpenOptions.html": {
+      "methods": {
+        "append": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "create": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "create_new": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.9.0",
+          "status": "stable"
+        },
+        "new": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "open": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "read": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "truncate": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "write": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "b2d99bfe5674c5410052a906e031af708b05aa11dedc3620a378a56cf710f0d9",
+      "sha256": "2d0571927983ce8be1d989c3638ba4ccb6c9b3f254205f743a94b4bd44026699",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "io/struct.Cursor.html": {
+      "methods": {
+        "get_mut": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "get_ref": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "into_inner": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "new": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "position": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "set_position": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "split": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": null,
+          "status": "unstable"
+        },
+        "split_mut": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": null,
+          "status": "unstable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "3404f99d73bc43f372876150919f5af4fa866f545b989445f123dbb1cf648b6e",
+      "sha256": "ec89d7dcee83c669a9e9f857e117abd59aee66d41cdad6efb1e86b6c7e7624d9",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "io/trait.BufRead.html": {
+      "methods": {
+        "consume": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "fill_buf": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "has_data_left": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "lines": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "read_line": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "read_until": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "skip_until": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.83.0",
+          "status": "stable"
+        },
+        "split": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "1f8e7be6c56df509d54d498728421efee7b0591f4da8234f3b722eeedbedca32",
+      "sha256": "85d921a48c7c348dd195629a42fe732a3f7534884cb28e2ed74ac5617c3595dc",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "io/trait.Read.html": {
+      "methods": {
+        "by_ref": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "bytes": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "chain": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "is_read_vectored": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "read": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "read_array": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "read_be": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "read_buf": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "read_buf_exact": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "read_exact": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.6.0",
+          "status": "stable"
+        },
+        "read_le": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "read_to_end": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "read_to_string": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "read_vectored": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.36.0",
+          "status": "stable"
+        },
+        "take": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {
+        "read": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "read_be": null,
+        "read_le": null
+      },
+      "previous_sha256": "97fbb51983ea5284c45e09790e03ee4c81e9c9645c6adc1a868c0dce640f60c6",
+      "sha256": "8225565498acd4a3c1b0ed367a33f26e346499919883f6d5af61694842e9f497",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "io/trait.Seek.html": {
+      "methods": {
+        "rewind": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.55.0",
+          "status": "stable"
+        },
+        "seek": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "seek_relative": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.80.0",
+          "status": "stable"
+        },
+        "stream_len": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "stream_position": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.51.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "4d95558511fccbacc4e47dd780696ad96b5e4f00ce80ebf3925595d738d5cd65",
+      "sha256": "3c76801a9495cc550d85dababa79d8899ba414cb950070996ed72a7b75490da4",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "io/trait.Write.html": {
+      "methods": {
+        "by_ref": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "flush": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "is_write_vectored": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "write": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "write_all": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "write_all_vectored": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "write_fmt": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "write_vectored": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.36.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "2c765f4c950e34bd942ece4f3bf4b0395a464672121e3bb601a0b4101aec343e",
+      "sha256": "de659583d7349eabb65c38fd752dbefed0fe8b0a708a6ccaeb26ffe6584677a6",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "os/unix/fs/trait.FileExt.html": {
+      "methods": {
+        "read_at": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.15.0",
+          "status": "stable"
+        },
+        "read_buf_at": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "read_buf_exact_at": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "read_exact_at": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.33.0",
+          "status": "stable"
+        },
+        "read_vectored_at": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "write_all_at": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": "1.33.0",
+          "status": "stable"
+        },
+        "write_at": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.15.0",
+          "status": "stable"
+        },
+        "write_vectored_at": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "ad81b08ce9019df3d10230782deb3342af5ad86164c5226f791cfb06b93f2e9f",
+      "sha256": "214bc56b273bf2c8339b59567692e31c76180d6e9fb8cfe2c578f9c3a1aaba3e",
+      "stable_checked_on": [
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "os/unix/process/trait.CommandExt.html": {
+      "methods": {
+        "arg0": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.45.0",
+          "status": "stable"
+        },
+        "before_exec": {
+          "deprecated": "1.37.0",
+          "kind": "provided",
+          "since": "1.15.0",
+          "status": "stable"
+        },
+        "chroot": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "exec": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.9.0",
+          "status": "stable"
+        },
+        "gid": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "groups": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "pre_exec": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.34.0",
+          "status": "stable"
+        },
+        "process_group": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.64.0",
+          "status": "stable"
+        },
+        "setsid": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "uid": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.0.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "d048261b29e89a87f3c682f1e0cb058a0804e8a3e38c437970971b25a669f3af",
+      "sha256": "61297d401a5ff7cdd54b4005b877dff4b01b895c4d0ac58eddd3f3ed52a4f8cf",
+      "stable_checked_on": [
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "os/windows/fs/trait.FileExt.html": {
+      "methods": {
+        "seek_read": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.15.0",
+          "status": "stable"
+        },
+        "seek_read_buf": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "seek_read_exact": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        },
+        "seek_write": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.15.0",
+          "status": "stable"
+        },
+        "seek_write_all": {
+          "deprecated": null,
+          "kind": "provided",
+          "since": null,
+          "status": "unstable"
+        }
+      },
+      "previous_differences": {
+        "seek_read_exact": null,
+        "seek_write_all": null
+      },
+      "previous_sha256": "47722f72f24e7d10abc7678378d0117ea915085c1df21d0d8aa0797d5c85a534",
+      "sha256": "d1b2cd3fa869da191436d3580b5fac4fc64e77831a117c9fbe7fcf484c2913d0",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc"
+      ]
+    },
+    "os/windows/process/trait.CommandExt.html": {
+      "methods": {
+        "async_pipes": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "creation_flags": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.16.0",
+          "status": "stable"
+        },
+        "desktop": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "force_quotes": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "inherit_handles": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "raw_arg": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.62.0",
+          "status": "stable"
+        },
+        "show_window": {
+          "deprecated": null,
+          "kind": "required",
+          "since": "1.100.0",
+          "status": "stable"
+        },
+        "spawn_with_attributes": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "startupinfo_force_feedback": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "startupinfo_fullscreen": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        },
+        "startupinfo_untrusted_source": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        }
+      },
+      "previous_differences": {
+        "desktop": null,
+        "show_window": {
+          "deprecated": null,
+          "kind": "required",
+          "since": null,
+          "status": "unstable"
+        }
+      },
+      "previous_sha256": "8939b478cb49afc9a2c8d755858b250987c481c6bf3359e08f50cb138b418b56",
+      "sha256": "51d2f35120c8c709b1a11cd09f7c08b9c9f3628ca3973ac3429b9bad4e0a0b06",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc"
+      ]
+    },
+    "process/struct.Child.html": {
+      "methods": {
+        "id": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.3.0",
+          "status": "stable"
+        },
+        "kill": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "try_wait": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.18.0",
+          "status": "stable"
+        },
+        "wait": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "wait_with_output": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "86fcaf51aa177a5700c8d343067f7ed9b39c756f6ac14fd3cc00c91462431ff0",
+      "sha256": "3e2096e8bad85601675efcad35cec6156ff01a583f3a4faf5e4228f989b20ca8",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "process/struct.Command.html": {
+      "methods": {
+        "arg": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "args": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "current_dir": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "env": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "env_clear": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "env_remove": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "envs": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.19.0",
+          "status": "stable"
+        },
+        "get_args": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.57.0",
+          "status": "stable"
+        },
+        "get_current_dir": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.57.0",
+          "status": "stable"
+        },
+        "get_env_clear": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": null,
+          "status": "unstable"
+        },
+        "get_envs": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.57.0",
+          "status": "stable"
+        },
+        "get_program": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.57.0",
+          "status": "stable"
+        },
+        "get_resolved_envs": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": null,
+          "status": "unstable"
+        },
+        "new": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "output": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "spawn": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "status": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "stderr": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "stdin": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "stdout": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {
+        "get_resolved_envs": null
+      },
+      "previous_sha256": "bf0e940907680f9c13c3e9571c406ee45c679038deabc90093dd7e48072b9ee9",
+      "sha256": "d4c321e72e855f3b9765f547cda06238b3321858712515bf0111c3f7d48e440b",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "process/struct.ExitStatus.html": {
+      "methods": {
+        "code": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "exit_ok": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": null,
+          "status": "unstable"
+        },
+        "success": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "aff624b52842037892d995b672e29526b12ea7210c00bbc9ed4776b6bee229d9",
+      "sha256": "4c302922b3ada50bc91577eee023c37f676b846d13bd47eca48b31836f9259a7",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    "process/struct.Stdio.html": {
+      "methods": {
+        "inherit": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "makes_pipe": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": null,
+          "status": "unstable"
+        },
+        "null": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        },
+        "piped": {
+          "deprecated": null,
+          "kind": "inherent",
+          "since": "1.0.0",
+          "status": "stable"
+        }
+      },
+      "previous_differences": {},
+      "previous_sha256": "93536a9a77dc92c56981eeaaf77a0f727e0f2e8342e0cd6e773b865bba80c2d2",
+      "sha256": "542f15513cb5222cb41cef8e619b99bda0e50af9426553cd7a27602dd0cc6e8e",
+      "stable_checked_on": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu"
+      ]
+    }
+  },
+  "previous": "1.95.0",
+  "show_window_source_since": "1.100.0",
+  "source_sha256": "7fa2b6310c255785f6567c5745b38a7c75070703f777d0c8c53a867019b31128",
+  "unverified": [
+    "runtime behavior",
+    "other targets",
+    "unlisted APIs",
+    "nightly-only methods",
+    "complete signature compatibility"
+  ],
+  "version": "1.100.1",
+  "windows_std_sha256": "d0c5ef973943cc926f5d57716ffbaec82f94f30557da4607a668ba9b09b922a6"
+}
