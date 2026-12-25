@@ -1,6 +1,7 @@
 use std.system
 use std.time
 use std.date
+use std.jobs
 
 /// Exercise explicitly granted endpoints and a synthetic zone.
 strand Probe @1 {
@@ -61,16 +62,40 @@ strand Probe @1 {
             return ok(false)
         }
         const correct = match fold {
-            repeated(a, b) => b.unix_ns - a.unix_ns == 3600000000000
+            repeated(a, b) => a.unix_ns == 1792888200000000000 and b.unix_ns == 1792891800000000000
             _ => false
         }
         return ok(correct and gap == date.Resolution.skipped)
     }
 
-    /// Wait against a monotonic deadline.
+    /// Apply synthetic wall-clock corrections during one real monotonic wait.
     tool delay() -> Result[Bool, system.SystemErr] {
         const start = clock.tick()
         const until = time.deadline(start: start, delay: 10ms) else {
+            return ok(false)
+        }
+        const schedule = jobs.Schedule {
+            origin_ms: 0,
+            interval_ms: 60000,
+            policy: jobs.Missed.latest,
+        }
+        const initial = schedule.due(now_ms: 3600000, through: -1) else {
+            return ok(false)
+        }
+        const earlier = schedule.due(now_ms: 0, through: initial.through) else {
+            return ok(false)
+        }
+        if initial.through != 60 or earlier.through != 60 or earlier.slots.len() != 0 {
+            return ok(false)
+        }
+        const middle = time.deadline(start: start, delay: 5ms) else {
+            return ok(false)
+        }
+        clock.sleep_until(middle)?
+        const later = schedule.due(now_ms: 7200000, through: earlier.through) else {
+            return ok(false)
+        }
+        if later.through != 120 or later.slots.len() != 1 or later.slots[0] != 120 {
             return ok(false)
         }
         clock.sleep_until(until)?
