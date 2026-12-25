@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>X · 经纬</title>
+  <link rel="stylesheet" href="main.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+<main id="window">
+  <header>
+    <button id="mark" aria-label="打开菜单，拖动可移动窗口" aria-expanded="false" aria-controls="menu" title="菜单 · 拖动移动">
+      <img src="mark.svg" alt="" width="36" height="36">
+    </button>
+    <div id="entry">
+      <textarea id="prompt" rows="1" aria-label="输入要求" autofocus placeholder="想做一个什么软件？" spellcheck="false"></textarea>
+      <div id="hearing" hidden><span>正在听</span><time id="elapsed">0:00</time><div id="wave"></div></div>
+    </div>
+    <button id="preferences" class="icon" aria-label="模型设置" title="模型设置" aria-controls="setup" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9.5 4.4 10.2 2h3.6l.7 2.4 2.2 1.3 2.4-.6 1.8 3.2-1.7 1.8v3.8l1.7 1.8-1.8 3.2-2.4-.6-2.2 1.3-.7 2.4h-3.6l-.7-2.4-2.2-1.3-2.4.6-1.8-3.2 1.7-1.8v-3.8L3.1 8.3l1.8-3.2 2.4.6Z"/>
+        <circle cx="12" cy="12" r="3.4"/>
+      </svg>
+    </button>
+    <button id="action" title="语音输入" aria-label="语音输入">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <g id="mic"><rect x="8.25" y="2" width="7.5" height="12.7" rx="3.75"/><path d="M5 10.5v.6a7 7 0 0 0 14 0v-.6M12 18.2v3.6"/></g>
+        <path id="send" d="M19 5v9H5m5-5-5 5 5 5"/>
+        <rect id="stop" x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
+    <div id="caption" role="group" aria-label="窗口控制">
+      <button class="icon" id="minimize" data-op="minimize" title="最小化" aria-label="最小化">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg>
+      </button>
+      <button class="icon" id="close" data-op="close" title="关闭 · Alt+F4" aria-label="关闭">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M5 15 15 5"/></svg>
+      </button>
+    </div>
+  </header>
+  <section id="menu" aria-label="菜单" hidden>
+    <div class="row"><strong id="identity">X · 经纬</strong><button data-op="minimize">最小化</button><button data-op="tray">收进托盘</button><button data-op="close">退出</button></div>
+    <div id="commands">
+      <button data-text="/设置">模型设置</button><button data-text="/示例">随手记示例</button>
+      <button data-text="/源码">查看源码</button><button data-text="/编译">编译</button>
+      <button data-text="/运行">运行应用</button><button data-text="/撤回">撤回修改</button>
+      <button data-text="/用量">用量</button><button data-text="/帮助">帮助</button>
+    </div>
+    <button class="link" id="toggle" hidden>返回应用 · F2</button>
+  </section>
+  <form id="setup" autocomplete="off" hidden>
+    <div class="row"><strong>模型设置</strong><button type="button" id="cancel">取消</button></div>
+    <label>厂商<select id="vendor"></select></label>
+    <div id="destination" class="sub"></div>
+    <label id="modelRow">模型名<input id="model" list="choices" maxlength="256" placeholder="填写或选择已保存的模型名" autocomplete="off"></label>
+    <datalist id="choices"></datalist>
+    <label id="keyRow">API key<input type="password" id="secret" autocomplete="new-password" placeholder="留空沿用已保存的凭据"></label>
+    <p id="notice" class="sub"></p>
+    <div id="formError" role="alert"></div>
+    <div class="row"><span class="sub">听写由 Windows 在本机完成</span><button class="primary" id="save">保存并使用</button></div>
+  </form>
+  <section id="activity" role="status" hidden>
+    <img src="motion.svg" width="34" height="34" alt="">
+    <div><strong id="phase"></strong><div id="task" class="sub"></div></div>
+    <svg viewBox="0 0 88 32" aria-hidden="true"><path d="M1 7C46 7 38 26 87 26M1 12C46 12 38 31 87 31"/><path d="M1 26C46 26 38 7 87 7M1 21C46 21 38 2 87 2"/></svg>
+  </section>
+  <section id="result" hidden>
+    <div class="row"><strong id="heading"></strong><button id="copy">复制</button><button id="dismiss">收起</button></div>
+    <pre id="report" tabindex="0" role="status"></pre>
+    <div id="review" hidden><button class="primary" data-text="/确认">保存预览</button><button data-text="/取消">丢弃</button></div>
+  </section>
+  <svg class="threads" viewBox="0 0 460 20" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="blue"><stop stop-color="#3643ff" stop-opacity="0"/><stop offset=".333" stop-color="#7b8dff" stop-opacity=".4"/><stop offset=".667" stop-color="#3643ff" stop-opacity=".85"/><stop offset="1" stop-color="#6274ff" stop-opacity=".18"/></linearGradient>
+      <linearGradient id="cyan"><stop stop-color="#00aec8" stop-opacity="0"/><stop offset=".333" stop-color="#58d9f4" stop-opacity=".6"/><stop offset=".667" stop-color="#04bace" stop-opacity=".94"/><stop offset="1" stop-color="#20cfff" stop-opacity=".24"/></linearGradient>
+      <g id="strands" fill="none">
+        <path d="M37 14C130 3 178 32 265 15S366 29 480 10" stroke="url(#blue)" stroke-width="2.15"/>
+        <path d="M10 19C150 29 191 0 280 17S369 -6 477 21" stroke="url(#cyan)" stroke-width="1.95"/>
+      </g>
+    </defs>
+    <use href="#strands"/><use href="#strands" y="3"/>
+  </svg>
+</main>
+</body>
+</html>

@@ -1,0 +1,459 @@
+//! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
+use crate::bridge;
+use serde_json::{json, Value};
+use std::{
+    cell::RefCell,
+    ptr::{null, null_mut},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Sender},
+        Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use webview2_com::{
+    take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+};
+use windows::{
+    core::{Interface, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{HWND as Handle, RECT as Bounds},
+        UI::Shell::SHCreateMemStream,
+    },
+};
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{Com::*, LibraryLoader::GetModuleHandleW},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::ReleaseCapture, Shell::*, WindowsAndMessaging::*},
+    },
+};
+
+const HOME: &str = "https://studio.x/";
+const DELIVER: u32 = WM_APP + 1;
+const TRAY: u32 = WM_APP + 2;
+const DRAG: u32 = WM_APP + 3;
+fn hidden() -> bool {
+    std::env::var_os("X_STUDIO_HIDDEN").is_some() && std::env::var_os("X_STUDIO_HOME").is_some()
+}
+static WINDOW: AtomicUsize = AtomicUsize::new(0);
+static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+thread_local! {
+    static VIEW: RefCell<Option<ICoreWebView2Controller>> = const {RefCell::new(None)};
+    static MIC: RefCell<Option<Sender<bool>>> = const {RefCell::new(None)};
+}
+
+pub fn post(event: Value) {
+    EVENTS.lock().unwrap().push(event);
+    unsafe {
+        PostMessageW(WINDOW.load(Ordering::Acquire) as HWND, DELIVER, 0, 0);
+    }
+}
+
+fn microphone(command: &str) {
+    MIC.with_borrow_mut(|mic| {
+        if command != "record" {
+            if let Some(tx) = mic.take() { let _ = tx.send(command == "finish"); }
+            return;
+        }
+        if mic.is_some() { return; }
+        let (tx,rx) = mpsc::channel();
+        *mic = Some(tx);
+        thread::spawn(move || {
+            let run = || -> Result<String,String> {
+                let capture = x_mic::start()?;
+                let start = Instant::now();
+                let mut peak = 0f32;
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(80)) {
+                        Ok(true) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if start.elapsed().as_secs() >= 300 {break}
+                            let volume = capture.level();
+                            peak = peak.max(volume);
+                            post(json!({"event":"level","volume":volume,"seconds":start.elapsed().as_secs()}));
+                        }
+                        _ => return Ok(String::new()),
+                    }
+                }
+                let wav = capture.finish()?;
+                if peak < 0.005 && wav[44..].iter().all(|byte| *byte==0) {
+                    return Err("录音设备没有声音。请检查默认麦克风、静音状态和手机连接。".into());
+                }
+                post(json!({"event":"transcribing"}));
+                x_mic::transcribe(&wav)
+            };
+            match run() {
+                Ok(s) => post(json!({"event":"dictated","text":s})),
+                Err(e) => post(json!({"event":"dictated","error":e})),
+            }
+        });
+    })
+}
+
+unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
+    let text: Vec<u16> = format!("无法启动 X 桌面窗口。请检查 WebView2。\n{reason}\0")
+        .encode_utf16()
+        .collect();
+    MessageBoxW(h, text.as_ptr(), w!("X · 经纬"), MB_ICONERROR);
+    PostMessageW(h, WM_CLOSE, 0, 0);
+}
+
+unsafe fn tray(h: HWND, action: u32) -> bool {
+    let mut n = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: h,
+        uID: 1,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: TRAY,
+        hIcon: LoadIconW(GetModuleHandleW(null()), 1 as _),
+        ..Default::default()
+    };
+    for (out, c) in n.szTip.iter_mut().zip("X · 经纬".encode_utf16()) {
+        *out = c;
+    }
+    Shell_NotifyIconW(action, &n) != 0
+}
+
+unsafe fn resize(h: HWND, height: i32) {
+    let dpi = GetDpiForWindow(h).max(96) as i32;
+    let px = |x| (x * dpi + 48) / 96;
+    let mut r = RECT::default();
+    GetWindowRect(h, &mut r);
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor);
+    let area = monitor.rcWork;
+    let width = px(460).min(area.right - area.left);
+    let work_height = area.bottom - area.top;
+    let height = px(height.clamp(74, work_height.max(74))).min(work_height);
+    let x = if hidden() {
+        -30000
+    } else {
+        r.left.clamp(area.left, area.right - width)
+    };
+    let y = r.top.clamp(area.top, area.bottom - height);
+    SetWindowPos(
+        h,
+        null_mut(),
+        x,
+        y,
+        width,
+        height,
+        SWP_NOACTIVATE | SWP_NOZORDER,
+    );
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(40), px(40));
+    if SetWindowRgn(h, region, 1) == 0 {
+        DeleteObject(region);
+    }
+}
+
+unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let controller = || VIEW.with_borrow(Clone::clone);
+    match msg {
+        WM_SIZE if w != SIZE_MINIMIZED as usize => {
+            if let Some(c) = controller() {
+                let mut r = RECT::default();
+                GetClientRect(h, &mut r);
+                let _ = c.SetBounds(Bounds {
+                    left: 0,
+                    top: 0,
+                    right: r.right,
+                    bottom: r.bottom,
+                });
+            }
+        }
+        WM_DPICHANGED => {
+            let r = *(l as *const RECT);
+            SetWindowPos(
+                h,
+                null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            post(json!({"event":"dpi"}));
+        }
+        WM_MOVE => {
+            if let Some(c) = controller() {
+                let _ = c.NotifyParentWindowPositionChanged();
+            }
+        }
+        WM_SETFOCUS => {
+            if let Some(c) = controller() {
+                let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+        }
+        WM_CLOSE => {
+            DestroyWindow(h);
+        }
+        WM_DESTROY => {
+            tray(h, NIM_DELETE);
+            if let Some(c) = VIEW.take() {
+                let _ = c.Close();
+            }
+            PostQuitMessage(0);
+        }
+        TRAY if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP) => {
+            tray(h, NIM_DELETE);
+            ShowWindow(h, SW_RESTORE);
+            SetForegroundWindow(h);
+        }
+        DRAG => {
+            ReleaseCapture();
+            SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        }
+        DELIVER => {
+            if let Some(c) = controller() {
+                let events = std::mem::take(&mut *EVENTS.lock().unwrap());
+                if let Ok(web) = c.CoreWebView2() {
+                    for e in events {
+                        if e["event"] == "dictated" {
+                            MIC.take();
+                        }
+                        let _ = web.PostWebMessageAsJson(&HSTRING::from(e.to_string()));
+                    }
+                }
+            }
+        }
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    0
+}
+
+unsafe fn text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
+    let mut p = PWSTR::null();
+    if read(&mut p).is_ok() {
+        take_pwstr(p)
+    } else {
+        String::new()
+    }
+}
+
+unsafe fn connect(
+    h: HWND,
+    env: &ICoreWebView2Environment,
+    c: ICoreWebView2Controller,
+    tx: Sender<Value>,
+) -> windows::core::Result<()> {
+    let web = c.CoreWebView2()?;
+    let settings = web.Settings()?;
+    settings.SetAreDevToolsEnabled(false)?;
+    settings.SetIsStatusBarEnabled(false)?;
+    settings.SetIsZoomControlEnabled(false)?;
+    settings.SetAreDefaultScriptDialogsEnabled(false)?;
+    settings.SetIsWebMessageEnabled(true)?;
+    let extended: ICoreWebView2Settings4 = settings.cast()?;
+    extended.SetIsGeneralAutofillEnabled(false)?;
+    extended.SetIsPasswordAutosaveEnabled(false)?;
+    extended.SetAreBrowserAcceleratorKeysEnabled(false)?;
+    let mut token = 0;
+    let env = env.clone();
+    web.AddWebResourceRequestedFilter(
+        windows::core::w!("*"),
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    )?;
+    web.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_,a|{
+        let Some(a)=a else {return Ok(())};
+        let uri=text(|p|a.Request()?.Uri(p));
+        let (mime,data):(&str,&[u8])=match uri.strip_prefix(HOME) {
+            Some("") => ("text/html",include_bytes!("../ui/index.html")),
+            Some("main.css") => ("text/css",include_bytes!("../ui/main.css")),
+            Some("main.js") => ("text/javascript",include_bytes!("../ui/main.js")),
+            Some("mark.svg") => ("image/svg+xml",include_bytes!("../mark.svg")),
+            Some("motion.svg") => ("image/svg+xml",include_bytes!("../motion.svg")),
+            _ => ("text/plain",b""),
+        };
+        let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
+        a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data)).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
+    })),&mut token)?;
+    web.add_NavigationStarting(
+        &NavigationStartingEventHandler::create(Box::new(|_, args| {
+            if let Some(a) = args {
+                if text(|p| a.Uri(p)) != HOME {
+                    a.SetCancel(true)?;
+                }
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+    web.add_NewWindowRequested(
+        &NewWindowRequestedEventHandler::create(Box::new(|_, a| {
+            a.map_or(Ok(()), |a| a.SetHandled(true))
+        })),
+        &mut token,
+    )?;
+    web.add_PermissionRequested(
+        &PermissionRequestedEventHandler::create(Box::new(|_, a| {
+            a.map_or(Ok(()), |a| a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY))
+        })),
+        &mut token,
+    )?;
+    let browser: ICoreWebView2_4 = web.cast()?;
+    browser.add_DownloadStarting(
+        &DownloadStartingEventHandler::create(Box::new(|_, a| {
+            a.map_or(Ok(()), |a| a.SetCancel(true))
+        })),
+        &mut token,
+    )?;
+    web.add_WebMessageReceived(
+        &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(a) = args else { return Ok(()) };
+            if text(|p| a.Source(p)) != HOME {
+                return Ok(());
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&text(|p| a.WebMessageAsJson(p))) else {
+                return Ok(());
+            };
+            match v["op"].as_str().unwrap_or("") {
+                "height" => resize(h, v["height"].as_i64().unwrap_or(74) as i32),
+                "drag" => {
+                    PostMessageW(h, DRAG, 0, 0);
+                }
+                "minimize" => {
+                    ShowWindow(h, SW_MINIMIZE);
+                }
+                "tray" => {
+                    if tray(h, NIM_ADD) {
+                        ShowWindow(h, SW_HIDE);
+                    } else {
+                        ShowWindow(h, SW_MINIMIZE);
+                    }
+                }
+                "close" => {
+                    PostMessageW(h, WM_CLOSE, 0, 0);
+                }
+                command @ ("record" | "finish" | "cancel") => microphone(command),
+                "init" | "submit" | "stop" | "save" | "resume" => {
+                    tx.send(v).unwrap_or_else(|_| {
+                        post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
+                    });
+                }
+                _ => {}
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+    // The top-level window may already be 460 x 74. In that case resize()
+    // won't emit WM_SIZE, leaving the controller's initial desktop-sized bounds.
+    let mut client = RECT::default();
+    GetClientRect(h, &mut client);
+    c.SetBounds(Bounds {
+        left: 0,
+        top: 0,
+        right: client.right,
+        bottom: client.bottom,
+    })?;
+    c.SetIsVisible(true)?;
+    VIEW.set(Some(c.clone()));
+    resize(h, 74);
+    c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+    web.Navigate(&HSTRING::from(HOME))
+}
+
+unsafe fn create(h: HWND, tx: Sender<Value>) -> windows::core::Result<()> {
+    let folder = bridge::home().join("webview");
+    let options: ICoreWebView2EnvironmentOptions =
+        webview2_com::CoreWebView2EnvironmentOptions::default().into();
+    CreateCoreWebView2EnvironmentWithOptions(
+        PCWSTR::null(),
+        &HSTRING::from(folder.as_path()),
+        &options,
+        &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |err, env| {
+            let Some(env) = env else {
+                fatal(h, format!("{err:?}"));
+                return Ok(());
+            };
+            let e = env.clone();
+            let tx = tx.clone();
+            let result = env.CreateCoreWebView2Controller(
+                Handle(h),
+                &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |err, c| {
+                    if let Some(c) = c {
+                        if let Err(e) = connect(h, &e, c, tx.clone()) {
+                            fatal(h, e);
+                        }
+                    } else {
+                        fatal(h, format!("{err:?}"));
+                    }
+                    Ok(())
+                })),
+            );
+            if let Err(e) = result {
+                fatal(h, e);
+            }
+            Ok(())
+        })),
+    )
+}
+
+pub fn run() {
+    unsafe {
+        if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return;
+        }
+        let module = GetModuleHandleW(null());
+        let class = w!("xloom.studio.desktop");
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(window_proc),
+            hInstance: module,
+            hIcon: LoadIconW(module, 1 as _),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let dpi = GetDpiForSystem().max(96) as i32;
+        let (width, height) = (460 * dpi / 96, 74 * dpi / 96);
+        let h = CreateWindowExW(
+            WS_EX_APPWINDOW,
+            class,
+            w!("X · 经纬"),
+            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+            (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
+            (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
+            width,
+            height,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        if h.is_null() {
+            fatal(h, std::io::Error::last_os_error());
+            return;
+        }
+        WINDOW.store(h as usize, Ordering::Release);
+        let (tx, join) = bridge::start();
+        resize(h, 74);
+        ShowWindow(h, if hidden() { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        if let Err(err) = create(h, tx.clone()) {
+            fatal(h, err);
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        microphone("cancel");
+        let _ = tx.send(json!({"op":"shutdown"}));
+        drop(tx);
+        CoUninitialize();
+        let _ = join.join();
+    }
+}

@@ -84,11 +84,43 @@ fn services() -> List[Service] {
     ]
 }
 
-/// 打包时从这里取出设置窗口要列出的厂商，不需要授予任何权限。
+/// 窗口选择的模型。磁盘上只保存模型名，不含凭据。
+pub record Profiles {
+    selected: String
+    profiles: Map[String, List[String]]
+}
+
+/// 设置窗口和宿主都从这里取得允许的厂商，不需要授予任何权限。
 strand Settings @1 {
     /// 选择厂商时只放行其中一个地址。
     tool providers() -> List[Service] {
         return services()
+    }
+
+    /// 保存设置前验证选择，把本次选中的模型排到该厂商的第一位。
+    /// current: 上次保存的模型
+    /// provider: 厂商名，空串为离线
+    /// model: 模型名
+    tool choose(current: Profiles, provider: String, model: String) -> Result[Profiles, String] {
+        var saved = current.profiles
+        if not provider.is_empty() {
+            if not services().any(|s| s.id == provider) {
+                return err("请选择列表中的厂商。")
+            }
+            const name = model.trim()
+            if name.is_empty() or name.len() > 256 {
+                return err("请填写有效的模型名。")
+            }
+            var models = [name]
+            const previous = saved.get(provider).unwrap_or([])
+            for item in previous {
+                if item != name {
+                    models.push(item)
+                }
+            }
+            saved.insert(key: provider, value: models)
+        }
+        return ok(Profiles { selected: provider, profiles: saved })
     }
 }
 
