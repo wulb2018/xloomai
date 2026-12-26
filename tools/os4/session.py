@@ -1,7 +1,9 @@
 """L17: compare bounded, real X sessions with the 147 native process observations."""
 import base64
 import json
+import os
 import subprocess
+import sys
 from host import ROOT, WIN, build, measure
 
 
@@ -9,7 +11,15 @@ def observe(d):
     exe = build(d, "session")
     system = "windows" if WIN else "linux"
     baseline = json.loads((ROOT / f"tools/os0/process-{system}.json").read_bytes())["samples"]
-    report = json.loads(subprocess.check_output([exe], cwd=d, stdin=subprocess.DEVNULL, timeout=35))
+    command = [exe]
+    reuse = "--reuse" in sys.argv
+    if reuse:
+        if sys.platform != "linux":
+            raise RuntimeError("PID namespace required")
+        parent = os.readlink("/proc/self/ns/pid")
+        command = ["unshare", "--pid", "--fork", "--mount-proc", "--net",
+                   exe, "--private-pids", parent]
+    report = json.loads(subprocess.check_output(command, cwd=d, stdin=subprocess.DEVNULL, timeout=35))
     def check(ok, key):
         if not ok:
             raise ValueError(key)
@@ -35,6 +45,10 @@ def observe(d):
         failure = report["strict"]["err"]
         check(failure["state"] == "not_started" and
               failure["cause"]["kind"] == {"other": {"name": "unsupported"}}, "strict_tree")
+    if reuse:
+        first, second = report["reused"]
+        check(first == second and first > 20000, f"private PID reuse: {first}, {second}")
+        print("private PID reuse", report["reused"], file=sys.stderr)
     return dict(system=system, drained_each=524288, retained_each=64, early=report["early"]["ok"]["done"]["status"],
                 tree=report["tree"]["ok"]["done"], terminal="ConPTY" if WIN else "PTY")
 

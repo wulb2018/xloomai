@@ -25,6 +25,83 @@ impl Storage for Temporary {
         self.inner.discard(r)
     }
 }
+#[cfg(target_os = "linux")]
+fn identities(mode: &str, initial: Reference, mut stores: BTreeMap<Backend, Arc<dyn Storage>>) {
+    use std::os::unix::fs::OpenOptionsExt;
+    assert_eq!(
+        std::env::current_dir().unwrap(),
+        std::path::Path::new("/work")
+    );
+    let owner = 65534u32.to_le_bytes().to_vec();
+    if mode == "foreign" {
+        assert_ne!(initial.binding.subject, owner);
+        let err = fs::File::open("first/journal").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        let mut foreign = initial;
+        foreign.binding.subject = owner;
+        let copy = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("second/copy")
+            .unwrap();
+        assert!(matches!(
+            Vault::open(copy, foreign, stores, None),
+            Err(Failure::Denied)
+        ));
+        println!("foreign owner path and copied reference denied");
+        return;
+    }
+    assert_eq!(initial.binding.subject, owner);
+    assert_eq!(std::env::var("HOME").unwrap(), "/work/first");
+    let target = Backend::RestrictedFile;
+    stores.insert(target, Arc::new(SystemStore::new("probe", target).unwrap()));
+    let create = mode == "stage";
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .create_new(create)
+        .open("first/journal")
+        .unwrap();
+    let vault = if create {
+        Vault::initialize(file, initial.clone(), stores, None)
+    } else {
+        Vault::open(file, initial.clone(), stores, None)
+    }
+    .unwrap();
+    let change = Change {
+        prior: initial.clone(),
+        operation: "move".into(),
+        destination: target,
+        rotate: false,
+    };
+    let state = vault.inspect(&change).unwrap();
+    if create {
+        let next = vault
+            .advance(&change, state.revision, Action::Stage)
+            .unwrap();
+        assert!(next.stage == Stage::Copied);
+        std::process::exit(73);
+    }
+    assert_eq!(mode, "resume");
+    assert!(state.stage == Stage::Copied);
+    let verified = vault
+        .advance(&change, state.revision, Action::Verify)
+        .unwrap();
+    let active = vault
+        .advance(&change, verified.revision, Action::Switch)
+        .unwrap();
+    assert_eq!(active.current.generation, 2);
+    assert_eq!(vault.check(&initial), Err(Failure::Changed));
+    vault.check(&active.current).unwrap();
+    let restored = vault
+        .advance(&change, active.revision, Action::Restore)
+        .unwrap();
+    assert_eq!(restored.current.generation, 3);
+    vault.check(&restored.current).unwrap();
+    println!("restricted store resumed after stage, switched=2 restored=3");
+}
+
 fn main() {
     let me = principal().unwrap();
     let initial = Reference {
@@ -52,6 +129,10 @@ fn main() {
         .unwrap();
     let mut stores: BTreeMap<Backend, Arc<dyn Storage>> = BTreeMap::new();
     stores.insert(Backend::Memory, source);
+    #[cfg(target_os = "linux")]
+    if let Some(mode) = std::env::args().nth(1) {
+        return identities(&mode, initial, stores);
+    }
     stores.insert(Backend::External, dest.clone());
     let file = |create: bool| {
         let mut opts = OpenOptions::new();

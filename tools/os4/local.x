@@ -50,6 +50,32 @@ strand Probe @1 {
         return current == reply
     }
 
+    /// Keep the reader idle until a bounded send has returned.
+    /// backend: Host-owned transport for both endpoints.
+    tool partial(backend: ipc.Backend) -> Result[List[system.ErrorKind], system.SystemErr] uses fire {
+        resource a = fire client.open(backend: backend, role: ipc.Role.connect, timeout_ms: 1000)?
+            compensate none
+        resource b = fire server.open(backend: backend, role: ipc.Role.accept, timeout_ms: 1000)?
+            compensate none
+        var payload = "x".bytes()
+        for i in 0..22 {
+            set payload = Bytes.join([payload, payload])
+        }
+        const sent = fire client.send(id: a, body: payload, timeout_ms: 50)
+            compensate none
+        const write_error = match sent {
+            ok(_) => system.ErrorKind.invalid_state
+            err(e) => e.kind
+        }
+        client.close(a)
+        const read_error = match server.receive(id: b, timeout_ms: 1000) {
+            ok(_) => system.ErrorKind.invalid_state
+            err(e) => e.kind
+        }
+        server.close(b)
+        return ok([write_error, read_error])
+    }
+
     /// Validate a proposed frame header before processing any body.
     /// header: Little-endian length prefix.
     tool frame(header: Bytes) -> Option[I64] {
