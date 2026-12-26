@@ -1,4 +1,4 @@
-pub mod local;
+mod local;
 use crate::{desktop::post, service::Service};
 use serde_json::{json, Value};
 use std::{
@@ -19,11 +19,42 @@ impl Control {
     }
 }
 
-pub fn start(service: Option<Service>, token: Value) -> Control {
+pub enum Route {
+    Local(local::Local),
+    Remote(Service),
+}
+
+#[derive(serde::Deserialize)]
+pub struct Plan {
+    pub seconds: u64,
+    engine: String,
+    service: String,
+}
+
+impl Plan {
+    pub fn bind(&self, bin: &std::path::Path, service: Option<Service>) -> Result<Route, String> {
+        match service {
+            None if self.service.is_empty() => {
+                local::Local::open(bin, &self.engine, self.seconds).map(Route::Local)
+            }
+            Some(s)
+                if self.engine.is_empty()
+                    && !self.service.is_empty()
+                    && self.service == s.vendor.id
+                    && (1..=300).contains(&self.seconds)
+                    && self.seconds == s.seconds =>
+            {
+                Ok(Route::Remote(s))
+            }
+            _ => Err("本轮听写配置无效。".into()),
+        }
+    }
+}
+
+pub fn start(route: Route, limit: u64, token: Value) -> Control {
     let (cancel, cancelled) = tokio::sync::oneshot::channel();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let limit = service.as_ref().map_or(300, |s| s.seconds);
         let mut capped = false;
         let run = || -> Result<String, String> {
             let capture = x_mic::start()?;
@@ -67,9 +98,9 @@ pub fn start(service: Option<Service>, token: Value) -> Control {
                 capped = true;
             }
             post(json!({"event":"transcribing","token":token}));
-            match service {
-                Some(s) => s.transcribe(wav, cancelled),
-                None => local::recognize(wav, &rx),
+            match route {
+                Route::Remote(s) => s.transcribe(wav, cancelled),
+                Route::Local(engine) => engine.recognize(wav, &rx),
             }
         };
         match run() {

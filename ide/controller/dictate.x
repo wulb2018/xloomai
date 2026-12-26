@@ -40,6 +40,13 @@ fn above(samples: List[I64], volume: I64) -> Bool {
     return count > samples.len() / 6
 }
 
+/// 可信宿主按名称绑定识别器。空引擎名只表示已选的远程服务。
+pub record CapturePlan {
+    seconds: I64
+    engine: String
+    service: String
+}
+
 /// 一窗一实例。只决定动作，不持有麦克风、模型或发送权限。
 strand Dictate @1 {
     var active: Option[voice.Session] = none
@@ -54,6 +61,40 @@ strand Dictate @1 {
     /// id: 本窗口递增轮号
     /// options: 停顿、采集上限和识别方式
     tool start(id: I64, options: voice.Options) -> Bool {
+        return initialize(id: id, options: options)
+    }
+
+    /// 根据已保存的配置开始一轮。远程必须指定厂商与时限，本机不接受外部引擎路径。
+    /// id: 窗口内递增轮号
+    /// pause_ms: 等待停顿的毫秒数
+    /// service: 已选择的远程厂商，空串为本机
+    /// seconds: 远程采集时限，本机传零
+    tool prepare(id: I64, pause_ms: I64, service: String, seconds: I64) -> CapturePlan {
+        const denied = CapturePlan { seconds: 0, engine: "", service: "" }
+        var plan = CapturePlan { seconds: seconds, engine: "", service: service }
+        var route = voice.Recognizer.remote(service)
+        if service.is_empty() {
+            if seconds != 0 {
+                return denied
+            }
+            set plan.seconds = 300
+            set plan.engine = "dictate"
+            set route = voice.Recognizer.offline(plan.engine)
+        } else if seconds < 1 or seconds > 300 or service.trim() != service {
+            return denied
+        }
+        const options = voice.Options {
+            silence_ms: pause_ms,
+            limit_ms: plan.seconds * 1000,
+            recognizer: route,
+        }
+        if not initialize(id: id, options: options) {
+            return denied
+        }
+        return plan
+    }
+
+    fn initialize(id: I64, options: voice.Options) -> Bool {
         if id <= latest {
             return false
         }

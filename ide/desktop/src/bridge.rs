@@ -912,22 +912,18 @@ impl Session {
         let id = token.as_i64().filter(|i| *i > 0).ok_or("录音编号无效")?;
         self.verify_selection(true)?;
         let service = self.stored_voice()?;
-        let options = json!({
-            "limit_ms":service.as_ref().map_or(300, |s| s.seconds)*1000,
-            "silence_ms":self.config.pause()*1000,
-            "recognizer":service.as_ref().map_or(json!("local_system"), |s|json!({"remote":{"service":s.vendor.id}}))
-        });
         let mut host = Host::start(&self.bin, &["controller.Dictate.xs".into()])?;
-        if host.query(
+        let plan: voice::Plan = serde_json::from_value(host.query(
             "controller.Dictate",
-            "start",
-            json!({"id":id,"options":options}),
-        )? != true
-        {
-            return Err("本轮录音配置无效".into());
-        }
+            "prepare",
+            json!({"id":id,"pause_ms":self.config.pause()*1000,
+                "service":service.as_ref().map_or("",|s|s.vendor.id.as_str()),
+                "seconds":service.as_ref().map_or(0,|s|s.seconds)}),
+        )?)
+        .map_err(why)?;
+        let route = plan.bind(&self.bin, service)?;
         self.dictation = Some((id, host));
-        self.mic = Some((id, voice::start(service, token.clone())));
+        self.mic = Some((id, voice::start(route, plan.seconds, token.clone())));
         Ok(())
     }
 
