@@ -21,6 +21,7 @@ compile_error!("x_runtime 目前只支持 Windows x64 MSVC 和 Linux x86_64 glib
 
 pub mod binding;
 pub mod admin;
+pub mod devices;
 pub mod release;
 mod child;
 pub mod desk;

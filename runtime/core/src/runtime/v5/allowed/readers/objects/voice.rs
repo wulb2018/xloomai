@@ -227,33 +227,72 @@ impl Runtime {
     }
 }
 impl Call<'_> {
-    pub(in crate::runtime::v5::allowed) async fn audio(
+    pub(in crate::runtime::v5::allowed) async fn channel(
         &mut self,
         site: Arc<Site>,
         member: usize,
         input: &Slot,
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
-        let What::Audio(policy) = &site.what else {
-            return Err("音频授权无效".into());
+        let (contract, ops) = match &site.what {
+            What::Audio(_) => (
+                Contract::Audio,
+                ["audio.open", "audio.capture", "audio.play"],
+            ),
+            What::Camera(p) => {
+                let ops = ["camera.open", "camera.next", "camera.close"];
+                if *p.owner.get_or_init(|| self.vm.id) != self.vm.id {
+                    return Ok(if member == 2 {
+                        Reply::Done(vec![])
+                    } else {
+                        error(ops[member], denied())
+                    });
+                }
+                (Contract::Camera, ops)
+            }
+            What::Ports(p) => {
+                let ops = ["ports.open", "ports.read", "ports.write"];
+                if *p.owner.get_or_init(|| self.vm.id) != self.vm.id {
+                    return Ok(if member == 3 {
+                        Reply::Done(vec![])
+                    } else {
+                        error(ops[member], denied())
+                    });
+                }
+                (Contract::Ports, ops)
+            }
+            _ => return Err("通道授权无效".into()),
         };
-        let policy = policy.clone();
-        let data = Contract::Audio.abi().1.encode(input, mem)?;
+        let data = contract.abi().1.encode(input, mem)?;
         if member == 0 {
             let Some(seat) = site.gate.readers.reserve(self.vm.resource_owner()) else {
-                return Ok(error("audio.open", io::ErrorKind::ResourceBusy.into()));
+                return Ok(error(ops[0], io::ErrorKind::ResourceBusy.into()));
             };
             let Some(turn) = self.turn(&site).await else {
                 return Ok(Reply::Cancelled);
             };
             let stop = turn.stop.clone();
+            let grant = site.clone();
             let work = net::io().spawn_blocking(move || {
                 if turn.stop.stopped() {
                     return Err(closed());
                 }
-                let channel = Channel::open(&policy, &data)?;
+                let file = match &grant.what {
+                    What::Audio(p) => Device::Audio(Box::new(Channel::open(p, &data)?)),
+                    What::Camera(p) => {
+                        Device::Camera(Box::new(camera::open(p.clone(), &data, &|| {
+                            turn.stop.stopped()
+                        })?))
+                    }
+                    What::Ports(p) => Device::Port(Box::new(ports::Connection::open(
+                        p.clone(),
+                        &data,
+                        &|| turn.stop.stopped(),
+                    )?)),
+                    _ => return Err(denied()),
+                };
                 Ok(OpenFile {
-                    file: Device::Audio(Box::new(channel)),
+                    file,
                     _registration: turn.idle(),
                 })
             });
@@ -262,7 +301,7 @@ impl Call<'_> {
             };
             let file = match result.map_err(|e| e.to_string())? {
                 Ok(v) => v,
-                Err(e) => return Ok(error("audio.open", e)),
+                Err(e) => return Ok(error(ops[0], e)),
             };
             let slot = FileSlot {
                 site: site.id,
@@ -285,17 +324,19 @@ impl Call<'_> {
             .readers
             .find(self.vm.resource_owner(), site.id, id)
             .filter(|h| h.belongs(&self.readers.0));
-        if member == 3 {
+        if member
+            == (if matches!(contract, Contract::Camera) {
+                2
+            } else {
+                3
+            })
+        {
             if let Some(h) = found {
                 h.close()
             }
             return Ok(Reply::Done(vec![]));
         }
-        let op = if member == 1 {
-            "audio.capture"
-        } else {
-            "audio.play"
-        };
+        let op = ops[member];
         let Some(handle) = found else {
             return Ok(error(op, closed()));
         };
@@ -311,12 +352,13 @@ impl Call<'_> {
         };
         let stop = turn.stop.clone();
         let work = net::io().spawn_blocking(move || {
-            let Device::Audio(ch) = &mut loan.held.as_mut().unwrap().file else {
-                unreachable!()
+            let cancelled = || turn.stop.stopped() || loan.handle.closed();
+            let result = match &mut loan.held.as_mut().unwrap().file {
+                Device::Audio(ch) => ch.operate(member, &data[8..], &cancelled),
+                Device::Camera(stream) => camera::next(stream, &data[8..], &cancelled),
+                Device::Port(ch) => ch.operate(member, &data[8..], &cancelled),
+                _ => Err(denied()),
             };
-            let result = ch.operate(member, &data[8..], &|| {
-                turn.stop.stopped() || loan.handle.closed()
-            });
             (turn, loan, result)
         });
         let Some(done) = stop.until(work).await else {

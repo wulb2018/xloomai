@@ -1,0 +1,106 @@
+xir 0.2
+unit "std.devices" library
+
+type "std.devices.Access" record size 64 align 8 {
+    device: "std.devices.Device" @0
+    channel: "std.devices.Channel" @32
+    writable: "Bool" @48
+    exclusive: "Bool" @49
+    capacity: "I64" @56
+}
+
+type "std.devices.Channel" choice size 16 align 8 {
+    serial(baud: "I64" @8)
+    usb(pipe: "I64" @8)
+    hid(report: "I64" @8)
+    bluetooth(characteristic: "I64" @8)
+}
+
+type "std.devices.Device" record size 32 align 8 {
+    kind: "std.devices.Kind" @0
+    token: "Bytes" @8
+    generation: "I64" @24
+}
+
+type "std.devices.Kind" choice size 4 align 4 {
+    serial
+    usb
+    hid
+    bluetooth
+    camera
+    printer
+}
+
+type "std.devices.PortId" distinct "I64"
+
+type "std.devices.Read" choice size 24 align 8 {
+    data(value: "Bytes" @8)
+    timeout
+    detached
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+iface "std.devices.Ports" @1 {
+    fn open(request: "std.devices.Access") -> "Result[std.devices.PortId, std.system.SystemErr]" uses fire
+    fn read(id: "std.devices.PortId", timeout_ms: "I64") -> "Result[std.devices.Read, std.system.SystemErr]"
+    fn write(id: "std.devices.PortId", data: "Bytes", timeout_ms: "I64") -> "Result[I64, std.system.SystemErr]" uses fire
+    fn close(id: "std.devices.PortId") -> "Unit"
+}

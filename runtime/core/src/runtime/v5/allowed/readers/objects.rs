@@ -1,10 +1,14 @@
 pub(in crate::runtime::v5::allowed) mod admin;
+mod camera;
+pub(in crate::runtime::v5::allowed) mod devices;
 pub(in crate::runtime::v5::allowed) mod endpoint;
 pub(in crate::runtime::v5::allowed) mod gui;
 pub(in crate::runtime::v5::allowed) mod ipc;
 pub(in crate::runtime::v5::allowed) mod jobs;
 pub(in crate::runtime::v5::allowed) mod launcher;
 pub(in crate::runtime::v5::allowed) mod media;
+pub(in crate::runtime::v5::allowed) mod ports;
+mod printer;
 mod sessions;
 pub(in crate::runtime::v5::allowed) mod vault;
 pub(in crate::runtime::v5::allowed) mod voice;
@@ -281,7 +285,8 @@ fn problem(
     } else {
         Source::Library
     };
-    let uncertain_write = (cfg!(windows) && op == "sessions.write" && code.is_some())
+    let uncertain_write = op == "ports.write"
+        || (cfg!(windows) && op == "sessions.write" && code.is_some())
         || (op == "ipc.links.send" && e.kind() != io::ErrorKind::InvalidInput)
         || (op == "ipc.views.write" && (code.is_some() || e.kind() == io::ErrorKind::WriteZero));
     let write = |o: &mut Output| {
@@ -337,6 +342,10 @@ fn problem(
                 io::ErrorKind::InvalidInput
                     if amount.is_some()
                         || op.starts_with("admin.")
+                        || op.starts_with("camera.")
+                        || op.starts_with("printer.")
+                        || op.starts_with("ports.")
+                        || op.starts_with("devices.")
                         || op.starts_with("ipc.")
                         || op.starts_with("jobs.") =>
                 {
@@ -633,7 +642,9 @@ impl Call<'_> {
                     turn.stop.stopped() || loan.handle.closed()
                 })
                 .unwrap_or_else(|e| (problem(op, e, None, None), None)),
-                Device::Audio(_)
+                Device::Camera(_)
+                | Device::Port(_)
+                | Device::Audio(_)
                 | Device::Credential(_)
                 | Device::Local(_)
                 | Device::Network(_)
