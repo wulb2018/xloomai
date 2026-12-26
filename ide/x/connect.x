@@ -50,6 +50,7 @@ fn mcp_packet(
     step: I64,
     session: String,
     version: String,
+    cursor: String,
 ) -> Exchange {
     var body = ""
     if step == 0 {
@@ -57,7 +58,11 @@ fn mcp_packet(
     } else if step == 1 {
         set body = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
     } else if call.name == "connectors" {
-        set body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
+        var params = "{}"
+        if step > 2 {
+            set params = "{\"cursor\":\{json.encode(cursor)}}"
+        }
+        set body = "{\"jsonrpc\":\"2.0\",\"id\":\{step},\"method\":\"tools/list\",\"params\":\{params}}"
     } else {
         const name = field(v: call.args, key: "tool")
         const args = json.get[json.Value](value: call.args, path: "$.args").unwrap_or(as_json("{}"))
@@ -80,7 +85,7 @@ fn mcp_packet(
         write: body,
         read: step != 1,
         headers: headers,
-        finish: step == 2,
+        finish: step == 2 and call.name != "connectors",
     }
 }
 
