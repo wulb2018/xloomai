@@ -64,3 +64,11 @@ target/debug/examples/supervise create HOME target/r29jobs/recovery.Archive.xs r
 Windows 改传 true。首次明确启动用工具 begin，args.expected 取 prepare 的 ok.lease。重连先 prepare 再核对 snapshot，不把较新的监督序号写入本地游标。逐次 advance 并按完整 lease 与连续 sequence 补读，分别拼接 stdout 与 stderr 的 payload。等待时可重试查询。ready 之后核对完整回执和持久性，业务方持久去重后才用 confirm，args.expected 为 snapshot 的 ok.progress。重复确认不会产生新任务。review 必须人工核实，不自动补发。Windows 发布失败若 visible 为真也要保留证据，回读核对并另外确认目录持久性。
 
 取消用 cancel 并传同一 lease。代理可独立发送 `{"op":"revoke","key":"work"}` 或把键改成 supervisor。closed 只代表封口，drained 才代表后台退出。恢复查询须重新认证和授权。代理关闭标准输入时服务主动撤权并等待排空。进程异常退出后仅用 recover 恢复日志。
+
+### 保留调用方状态
+
+将首参改为 `create-keep`，其余七个参数不变。它独占新建 HOME/journal 目录，在其中使用 jobs 监督日志和 keep 状态目录。恢复只用 `recover-keep`。普通模式的 HOME/journal 是单个文件，旧模式与新模式不能混用。不能对遗失的日志重新 create。不要将这些文件放入被监督任务能修改的路径。
+
+启动时先绑定独占目录，再织入和等待激活。恢复走 Runtime::resume_from，每根从磁盘恢复的线都须有原始 keep。缺少目录、存档、日志、状态损坏、目录被占用或策略不符均不得作为首次运行。单独收到监督日志中的完成事件也不能证明业务已入账。
+
+`{"op":"save"}` 在当前调用返回后执行 Runtime::save，等待成功返回 `{"saved":true}`。保存失败返回 broker_error 并结束代理。超时、管道断开或回执缺失都需要核对，不能推断未保存。使用支持业务通知的镜像时，route 后保存再启动，take_notice 后保存再交付，接收方按完整通知去重并持久入账，accept_notice 后再次保存。收到 review 时不自动重发。仅在核实归档持久性后 confirm。此模式不证明断电安全或防旧副本回滚。
