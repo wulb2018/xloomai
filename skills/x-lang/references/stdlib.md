@@ -515,3 +515,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 29　`std.media`
 
 `Media@1` 按 `Budget` 和 `Extent` 限制 `Codec` 图像与 `Raster`。`PageView` 核对单页。`Style` 产生含 `Glyph` 的 `Layout`。`Output@1` 仅在授权下打印或捕获。`Consent` 指向确切 `Target`，`Shot` 交付前后都要核对。
+
+## 30　`std.release`
+
+`locate` 按构建机和目标 `Platform` 选择唯一 `Tool`。按 `Bundle` 分开应用和工具链。`Manifest` 含带 `Kind` 的 `Entry` 与锁定的 `Dependency`，用 `Limits` 预检，失败返回 `Problem`。
