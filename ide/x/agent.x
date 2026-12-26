@@ -624,12 +624,9 @@ strand Studio @1 {
                 set next = revise(before: current, call: call)?
             }
             const encoded = json.encode(next)
-            fire save(path: "previous/\{active}.json", body: loaded)?
+            const result = fire commit_project(before: loaded, updated: encoded)
                 compensate none
-            fire save(path: file, body: encoded)?
-                compensate none
-            set revision = copy(encoded)
-            return ok("已更新 \{active}。")
+            return result
         }
         if not ["check", "test", "run", "deliver", "show", "find_code"].contains(kind) {
             return err("没有这个工具。")
@@ -1126,17 +1123,8 @@ strand Studio @1 {
                 return err("项目已变化或尚未打开，未合入修改。")
             }
             const next = json.encode(project_files)
-            fire save(path: "previous/\{active}.json", body: context)?
+            fire commit_project(before: context, updated: next)?
                 compensate none
-            fire save(path: file, body: next)?
-                compensate none
-            const stored = desk.read_text(file) else {
-                return err("无法重新读取项目。")
-            }
-            if stored != next {
-                return err("项目被其他窗口更改，请重新打开。")
-            }
-            set revision = copy(stored)
         }
         return ok(json.encode(summaries))
     }
@@ -1382,7 +1370,94 @@ strand Studio @1 {
         }
     }
 
+    var restoring: Option[RestoreRequest] = none
+
+    fn prepare_restore(input: String) -> Result[Panel, String] {
+        if not unit_label(active) {
+            return err("请先打开应用。")
+        }
+        const label = text.slice(s: input, start: 5, end: input.len()).trim()
+        const n = text.parse_int(label).unwrap_or(0)
+        if n <= 0 or label != "\{n}" {
+            return err("请用 /恢复版本 加正整数版本号。")
+        }
+        const source = desk.read_text("versions/\{active}/\{n}.json") else {
+            return err("无法读取第 \{n} 版。")
+        }
+        const candidate = json.decode[ProjectFiles](source) else {
+            return err("历史版本不可读。")
+        }
+        const original = json.decode[ProjectFiles](revision) else {
+            return err("请重新打开项目后再恢复。")
+        }
+        const summary = restore_summary(before: original, updated: candidate)?
+        set restoring = copy(
+            some(RestoreRequest { app: active, number: n, before: revision, updated: source }),
+        )
+        set paused = true
+        return ok(
+            inspection(
+                "将 \{active} 的项目源码恢复到第 \{n} 版。\n\{summary}\n不会切换运行实例、修改应用数据或恢复旧授权。\n/确认 恢复，/取消 保留当前源码。",
+            ),
+        )
+    }
+
+    fn complete_restore(input: String, request: RestoreRequest) -> Result[Panel, String] uses fire {
+        set restoring = none
+        set paused = false
+        if input != "/确认" {
+            return ok(say("已取消恢复，没有写入项目。"))
+        }
+        if request.app != active or request.before != revision {
+            return err("项目已改变，请重新选择版本。")
+        }
+        const archive = desk.read_text("versions/\{active}/\{request.number}.json") else {
+            return err("历史版本已不可用。")
+        }
+        if archive != request.updated {
+            return err("历史版本已改变，请重新核对。")
+        }
+        const changed = fire commit_project(before: request.before, updated: request.updated)?
+            compensate none
+        return ok(say(changed))
+    }
+
+    fn commit_project(before: String, updated: String) -> Result[String, String] uses fire {
+        const file = "apps/\{active}.json"
+        if not unit_label(
+            active,
+        ) or revision != before or before.is_empty() or desk.read_text(
+            file,
+        ).unwrap_or("") != before {
+            return err("项目已在其他窗口修改。请重新打开。")
+        }
+        if before == updated {
+            return ok("源码没有变化，已保留原撤回记录。")
+        }
+        fire save(path: "previous/\{active}.json", body: before)?
+            compensate none
+        if desk.read_text(file).unwrap_or("") != before {
+            return err("项目已改变，没有覆盖新源码。")
+        }
+        fire save(path: file, body: updated)?
+            compensate none
+        if desk.read_text(file).unwrap_or("") != updated {
+            return err("写入结果未确认，请重新打开项目。")
+        }
+        set revision = copy(updated)
+        set tested_revision = copy("")
+        return ok("已更新 \{active}。")
+    }
+
     fn converse(input: String, link: Connection, model: String) -> Result[Panel, String] uses fire {
+        match restoring {
+            some(request) => {
+                const result = fire complete_restore(input: input, request: request)
+                    compensate none
+                return result
+            }
+            none => {}
+        }
         if release_pending.is_some() {
             const surface = release_pending else {
                 return err("应用启动请求已经取消。")
@@ -1631,6 +1706,9 @@ strand Studio @1 {
             if input == "/应用" {
                 const apps = desk.list("apps").unwrap_or([]).map(|e| e.name())
                 return ok(say("当前应用 · \{active}\n\{json.encode(apps)}\n/打开 应用名"))
+            }
+            if input == "/恢复版本" or input.starts_with("/恢复版本 ") {
+                return prepare_restore(input)
             }
             if input.starts_with("/打开 ") or input == "/版本" or input == "/撤回" {
                 var name = "versions"

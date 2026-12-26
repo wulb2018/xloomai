@@ -630,6 +630,7 @@ impl Session {
                         ("dispatch.x", include_str!("../../x/dispatch.x")),
                         ("agent.x", include_str!("../../x/agent.x")),
                         ("workspace.x", include_str!("../../x/workspace.x")),
+                        ("targets.x", include_str!("../../x/targets.x")),
                     ] {
                         fs::write(base.join(name), source).map_err(why)?;
                     }

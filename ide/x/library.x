@@ -143,5 +143,42 @@ fn inspection(message: String) -> Panel {
 }
 
 fn studio_help() -> String {
-    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/应用凭据\n/新对话　/继续　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
+    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/恢复版本 版本号　/应用凭据\n/新对话　/继续　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
+}
+
+record RestoreRequest {
+    app: String
+    number: I64
+    before: String
+    updated: String
+}
+
+fn restore_summary(before: ProjectFiles, updated: ProjectFiles) -> Result[String, String] {
+    var names: Map[String, Bool] = Map.new()
+    var added = 0
+    var edited = 0
+    var removed = 0
+    for path in updated.files.keys() {
+        if not source_path(path) or names.contains(path.lower()) {
+            return err("历史版本含有无效或重名文件。")
+        }
+        names.insert(key: path.lower(), value: true)
+        if not before.files.contains(path) {
+            set added = added + 1
+        } else if before.files.get(path) != updated.files.get(path) {
+            set edited = edited + 1
+        }
+    }
+    for path in before.files.keys() {
+        if not updated.files.contains(path) {
+            set removed = removed + 1
+        }
+    }
+    if not updated.files.contains("x.pack") {
+        return err("历史版本缺少 x.pack。")
+    }
+    if added == 0 and edited == 0 and removed == 0 {
+        return err("当前源码与历史版本一致，没有写入。")
+    }
+    return ok("新增 \{added} 个文件，修改 \{edited} 个，移除 \{removed} 个。")
 }
