@@ -1,6 +1,7 @@
 //! X 语言命令行工具 `x`。
 //!
 //! ```text
+//! x doctor [--json]                 检查同目录运行和测试工具的目标头
 //! x new <目录>                       建一个新项目（spec/run.md）
 //! x abi <声明.json> --target <目标> [--emit json|x|c-check|c-header] 计算目标 C 布局并校验函数签名
 //! x run <文件或目录> [工具 [名字=值]...]
@@ -23,6 +24,7 @@ use std::process::ExitCode;
 
 mod abi;
 mod cases;
+mod doctor;
 mod fix;
 mod fmt;
 mod json;
@@ -42,6 +44,7 @@ fn local_grant(target: &str) -> Option<&'static str> {
 }
 
 const USAGE: &str = "用法：
+  x doctor [--json]                 检查同目录 xhost 和 xtest 的目标头（spec/support.md）
   x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试
   x native <文件.x> --target <目标> [--allocator caller]
                                      检查受信目标并输出原生操作序列（spec/native.md）
@@ -121,6 +124,7 @@ fn command() -> ExitCode {
     let json = args.iter().any(|a| a == "--json");
     let paths: Vec<&str> = args[1..].iter().filter(|a| !a.starts_with("--")).map(|s| s.as_str()).collect();
     match cmd.as_str() {
+        "doctor" => doctor::run(&args[1..]),
         "native" => native::run(&args[1..]),
         "abi" => abi::run(&args[1..]),
         "new" if args.len() == 2 && !args[1].starts_with('-') => new::run(&args[1]),
