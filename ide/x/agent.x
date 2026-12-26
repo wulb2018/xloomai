@@ -188,6 +188,27 @@ strand Studio @1 {
     var tried_ui: Bool = false
     var report: String = ""
 
+    // 编译器只给有工具的线生成说明。不可读、损坏或属于别的线不能当作缺失。
+    fn image_catalog(item: project.Image) -> Result[Catalog, String] {
+        const path = schema_path(item.path)?
+        const raw = match compiled.read_text(path) {
+            ok(body) => body
+            err(missing(_)) => {
+                return ok(Catalog { tools: [] })
+            }
+            err(_) => {
+                return err("无法读取应用接口。\{item.name}")
+            }
+        }
+        const catalog = json.decode[Catalog](raw) else {
+            return err("应用接口格式无效。\{item.name}")
+        }
+        if field(v: as_json(raw), key: "strand") != item.name or catalog.tools.is_empty() {
+            return err("应用接口与镜像不符。\{item.name}")
+        }
+        return ok(catalog)
+    }
+
     fn surface_of(built: project.Built, files: Map[String, String]) -> Result[Surface, String] {
         var pages: Map[String, String] = Map.new()
         for path in files.keys() {
@@ -200,13 +221,7 @@ strand Studio @1 {
         }
         var methods: Map[String, List[String]] = Map.new()
         for item in built.images {
-            const dir = item.path.split("/")[0]
-            const raw = compiled.read_text("\{dir}/\{item.name}.tools.json") else {
-                return err("找不到应用接口。\{item.name}")
-            }
-            const schema = json.decode[Catalog](raw) else {
-                return err("应用接口格式无效。")
-            }
+            const schema = image_catalog(item)?
             methods.insert(
                 key: item.name,
                 value: schema.tools.map(|m| m.name),
@@ -328,8 +343,10 @@ strand Studio @1 {
             sources.push(inspect_export(path: file, image: false)?)
         }
         for item in surface.images {
-            const schema = schema_path(item.path)?
-            sources.push(inspect_export(path: schema, image: true)?)
+            if not surface.methods.get(item.name).unwrap_or([]).is_empty() {
+                const schema = schema_path(item.path)?
+                sources.push(inspect_export(path: schema, image: true)?)
+            }
             sources.push(inspect_export(path: item.path, image: true)?)
         }
         const guides = kit.list("guide/references") else {
@@ -867,6 +884,9 @@ strand Studio @1 {
         if kind == "deliver" {
             const tested_app = running else {
                 return err("请先运行。")
+            }
+            if json.encode(surface.methods) != json.encode(tested_app.methods) {
+                return err("本次构建与试运行的工具列表不同，请重新试运行。")
             }
             set surface.permissions = tested_app.permissions
         }
@@ -1864,12 +1884,7 @@ strand Studio @1 {
 
     fn trial_image(item: project.Image) -> Result[TrialImage, String] {
         const image = inspect_export(path: item.path, image: true)?
-        const raw = compiled.read_text(schema_path(item.path)?) else {
-            return err("无法核对试启动接口。")
-        }
-        const catalog = json.decode[Catalog](raw) else {
-            return err("试启动接口无效。")
-        }
+        const catalog = image_catalog(item)?
         var chunks: List[Bytes] = []
         var offset = 0
         while offset < image.entry.size {
