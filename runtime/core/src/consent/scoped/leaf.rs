@@ -1,5 +1,8 @@
 use super::*;
+use std::ffi::OsString;
 use x_files::objects::{Access, Creation, Opened, Options, Rights, Target};
+
+const RECOVERY: &str = "X-Recovery";
 
 /// Exactly one direct child. No traversal, listing, removal or handle escape.
 #[derive(Clone, Copy)]
@@ -126,24 +129,121 @@ impl Book {
                 .root
                 .open(options(leaf.name, Access::Update, Creation::Exclusive))?,
         };
-        let mut pos = 0;
-        while pos < data.len() {
-            if flight.stop.stopped() || file.link_count()? != 1 {
+        replace(&flight, &mut file, data)?;
+        verify(&flight, &p.root, &[leaf.name.into()], &file)
+    }
+
+    /// Save a complete local copy before overwriting the approved object.
+    /// The host must control the parent, recovery directory and other writers.
+    /// A failure after publication may leave a partially updated original.
+    pub fn write_file_backed_up(
+        &self,
+        n: i64,
+        s: &Subject<'_>,
+        leaf: &Leaf<'_>,
+        data: &[u8],
+    ) -> io::Result<PathBuf> {
+        self.validate(s)?;
+        if self.provider != Provider::WriteFile || data.len() > leaf.max_bytes as usize {
+            return Err(deny());
+        }
+        let p = leaf.prepare(Provider::WriteFile)?;
+        let flight = self.enter(n, s, &p.scope)?;
+        let root = p.root;
+        let source = [OsString::from(leaf.name)];
+        let mut file = p.file.ok_or_else(deny)?;
+        file.lock(true)?;
+        verify(&flight, &root, &source, &file)?;
+        let old = snapshot(&flight, &mut file, leaf.max_bytes)?;
+        let dir = [OsString::from(RECOVERY)];
+        match root.make(&dir) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+            result => result?,
+        }
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(|_| io::Error::other("backup name"))?;
+        let nonce =
+            base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, random);
+        let stem = format!("{}-{nonce}", now()?);
+        let stage = [dir[0].clone(), format!("{stem}.part").into()];
+        let dest = [dir[0].clone(), format!("{stem}.bak").into()];
+        let relative = PathBuf::from(RECOVERY).join(&dest[1]);
+        // Child walks each component relative to the held root, rejecting
+        // symlinks/reparse points. Neither creation nor rename can replace.
+        let mut copy = root.open(Options {
+            target: Target::Child(stage.to_vec()),
+            access: Access::Update,
+            creation: Creation::Exclusive,
+            sparse: false,
+        })?;
+        copy.lock(true)?;
+        replace(&flight, &mut copy, &old)?;
+        verify(&flight, &root, &stage, &copy)?;
+        root.rename(&stage, &dest)?;
+        let mut update = || -> io::Result<()> {
+            // Ordinary Windows directory handles cannot FlushFileBuffers.
+            // Both platforms require a successful file flush above.
+            #[cfg(unix)]
+            {
+                root.sync(&dir)?;
+                root.sync(&[])?;
+            }
+            verify(&flight, &root, &dest, &copy)?;
+            if snapshot(&flight, &mut file, leaf.max_bytes)? != old {
                 return Err(deny());
             }
-            pos += file.write(Some(pos as u64), &data[pos..data.len().min(pos + 65536)])?;
-        }
-        if flight.stop.stopped() || file.link_count()? != 1 {
-            return Err(deny());
-        }
-        file.resize(pos as u64)?;
-        file.sync(true)?;
-        if flight.stop.stopped()
-            || file.link_count()? != 1
-            || p.root.info(&[leaf.name.into()])?.identity != Some(file.identity()?)
-        {
-            return Err(deny());
-        }
-        Ok(())
+            self.check(&self.lock()?.ledger, n, s, &p.scope)?;
+            verify(&flight, &root, &source, &file)?;
+            replace(&flight, &mut file, data)?;
+            verify(&flight, &root, &source, &file)?;
+            verify(&flight, &root, &dest, &copy)
+        };
+        update().map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", relative.display())))?;
+        Ok(relative)
     }
+}
+
+fn active(flight: &Flight<'_>, f: &Opened) -> io::Result<()> {
+    if flight.stop.stopped() || f.link_count()? != 1 {
+        return Err(deny());
+    }
+    Ok(())
+}
+fn verify(flight: &Flight<'_>, root: &Root, path: &[OsString], f: &Opened) -> io::Result<()> {
+    active(flight, f)?;
+    if root.info(path)?.identity != Some(f.identity()?) {
+        return Err(deny());
+    }
+    Ok(())
+}
+fn snapshot(flight: &Flight<'_>, f: &mut Opened, max: u32) -> io::Result<Vec<u8>> {
+    let meta = f.metadata()?;
+    if !meta.is_file() || meta.len() > u64::from(max) {
+        return Err(deny());
+    }
+    let len = meta.len() as usize;
+    let mut data = Vec::with_capacity(len);
+    while data.len() < len {
+        active(flight, f)?;
+        let chunk = f.read_at(data.len() as u64, (len - data.len()).min(65536))?;
+        if chunk.is_empty() {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    active(flight, f)?;
+    if f.metadata()?.len() != meta.len() {
+        return Err(deny());
+    }
+    Ok(data)
+}
+fn replace(flight: &Flight<'_>, file: &mut Opened, data: &[u8]) -> io::Result<()> {
+    let mut pos = 0;
+    while pos < data.len() {
+        active(flight, file)?;
+        pos += file.write(Some(pos as u64), &data[pos..data.len().min(pos + 65536)])?;
+    }
+    active(flight, file)?;
+    file.resize(pos as u64)?;
+    file.sync(true)
 }
