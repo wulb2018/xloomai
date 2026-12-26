@@ -623,6 +623,25 @@ impl Session {
                 json!({"input":input}),
                 30000,
             )?;
+        } else if self.studio.is_none()
+            && matches!(input.trim(), "/定时" | "/timers")
+            && files.as_array().is_some_and(Vec::is_empty)
+        {
+            let mut reader = Host::start(
+                &self.bin,
+                &[
+                    "--allow-read".into(),
+                    format!("xide.TimerView.desk={}", self.root.join("desk").display()),
+                    "xide.TimerView.xs".into(),
+                ],
+            )?;
+            let reply = reader.query("xide.TimerView", "inspect", json!({}))?;
+            if let Some(message) = reply["err"].as_str() {
+                return Err(message.into());
+            }
+            let message = reply["ok"].as_str().ok_or("无法读取定时任务。")?;
+            post(json!({"event":"answer","text":message,"review":false}));
+            return Ok(());
         } else {
             self.verify_selection(false)?;
             let id = &self.config.chat.selected;
