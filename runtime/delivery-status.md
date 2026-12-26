@@ -50,6 +50,9 @@
 | present | 26 · ed7e066f43eb | 6 · 4d48363413ef |
 | threads.x 动态库 | 5 · 1b9876d45537 | 3 · 9052dcd34b8b |
 | arena.x 无宿主 entry.elf，储区 4096 | 0 · b38cc09595b6 | 0 · a2d465aea092 |
+| x-dictate（d396759 补测） | 14 · 60b3a0c33e7b | 3 · a30968b0ab4c |
+
+[独立听写](mic/VOICE.md)由手写 Rust 监督进程和传递 WAV，宿主显式注册。Windows 直接导入包括 COM、Shell 辅助库、VC 和 CRT，另需已安装的 SAPI 引擎与对应语言。Ubuntu 构建的同名程序仅返回不支持，本地识别需另配兼容程序。该项不计入原有六类产物的批次或同步 C 适配的生成比例。
 
 - x 与 xhost 仍含项目手写 Rust。Windows 可见系统 DLL、VC 运行库和 CRT 接口，Linux 的 x 导入加载器、libc 和 libgcc_s，xhost 另有 libm、libssl 和 libcrypto。snapshot、present 在 Linux 也有这六项。离线进程链接了网络相关库不等于给应用放行网络。
 - 可选图形入口还依赖 wgpu、winit、平台显示和设备驱动。桌面依赖见 [GUI](core/desktop/GUI.md) 与 [Web](core/desktop/Web.md)。启动和切换策略见[双槽启动器](core/LAUNCHER.md)。IDE 产品依赖应按[发行清单](../tools/release/ide-inventory.json)重新核对。
@@ -59,3 +62,5 @@
 ## 4　故障复验与结项条件
 
 [负载与恢复](coverage.md#负载与恢复)记录事件、读写、工作目录和双槽升级的压力结果。[场景与服务](core/ENGINE.md)区分资源回退、换线授权和未声明监听拒绝。[无宿主](../compiler/codegen/native/bare/README.md)记录分配失败和合成异常。签收前还需 X29 最终入口的真实联调、R38 两端隔离签名环境与实际回收、独立平台结果和最低支持系统对照。
+
+R29 在 Windows 和 Ubuntu WSL 以虚拟音频复核独立进程。替身不读管道且派生同组子进程，300 毫秒工作时限、主动取消、Listener 250 毫秒工具时限与撤权分别结束调用。检查两级进程退出和重新授权后的下一轮成功。Windows 使用本地合成中文，经虚拟采集和实际 x-dictate 取得完整文本。未使用真实麦克风。Linux 替身只验证协议和回收。旧进程内入口、脱离进程组的程序以及整个桌面产品不在这项证明内。
