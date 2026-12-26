@@ -1003,6 +1003,20 @@ strand Studio @1 {
     var channel_step: I64 = 0
     var session_id: String = ""
     var negotiated: String = ""
+    var closing_list: Option[String] = none
+    var tool_cursors: List[String] = []
+    var tool_pages: List[json.Value] = []
+    var tool_names: Map[String, Bool] = Map.new()
+    var tool_bytes: I64 = 0
+
+    fn reset_pages() {
+        set closing_list = none
+        set tool_pages = copy([])
+        set tool_names = copy(Map.new())
+        set tool_bytes = 0
+        set tool_cursors = copy([])
+    }
+
     var sending: Option[Connection] = none
     var engine: String = ""
     var interactive: Bool = false
@@ -1788,6 +1802,7 @@ strand Studio @1 {
                 step: channel_step,
                 session: session_id,
                 version: negotiated,
+                cursor: tool_cursors.last().unwrap_or(""),
             ),
         )
     }
@@ -1878,9 +1893,40 @@ strand Studio @1 {
                     path: "$.headers[\"mcp-session-id\"]",
                 ).unwrap_or(""),
             )
-        } else if channel_step == 2 {
-            const output = mcp_reply(data: body, id: 2)?
-            return ok(some(json.encode(output)))
+        } else if channel_step >= 2 {
+            const output = mcp_reply(data: body, id: channel_step)?
+            if call.name != "connectors" {
+                return ok(some(json.encode(output)))
+            }
+            set tool_bytes = tool_bytes + body.bytes().len()
+            if tool_bytes > 1048576 {
+                return err("MCP 工具表超过 1 MiB。")
+            }
+            const entries = json.get[List[json.Value]](value: output, path: "$.tools") else {
+                return err("MCP 工具列表格式错误。")
+            }
+            if tool_pages.len() + entries.len() > 1024 {
+                return err("MCP 工具表超过 1024 项。")
+            }
+            for entry in entries {
+                const name = field(v: entry, key: "name")
+                if name.trim().is_empty() or tool_names.get(name).is_some() {
+                    return err("MCP 工具名称为空或重复。")
+                }
+                tool_names.insert(key: copy(name), value: true)
+                tool_pages.push(copy(entry))
+            }
+            if not json.get[json.Value](value: output, path: "$.nextCursor").is_ok() {
+                if channel_step == 2 {
+                    return ok(some(json.encode(output)))
+                }
+                return ok(some("{\"tools\":\{json.encode(tool_pages)}}"))
+            }
+            const next = field(v: output, key: "nextCursor")
+            if next.is_empty() or tool_cursors.contains(next) or channel_step >= 101 {
+                return err("MCP 工具列表分页标记无效、重复或超过 100 页。")
+            }
+            tool_cursors.push(copy(next))
         }
         set channel_step = channel_step + 1
         return ok(none)
@@ -1903,13 +1949,34 @@ strand Studio @1 {
         const provider = sending else {
             return say("会话已结束。")
         }
-        const output = match accept_packet(as_json(data)) {
-            ok(value) => value
-            err(why) => some("失败。\{why}")
+        var output = closing_list
+        if closing_list.is_none() {
+            set output = match accept_packet(as_json(data)) {
+                ok(value) => value
+                err(why) => some("失败。\{why}")
+            }
+            if output.is_some() and queue[0].name == "connectors" and field(
+                v: as_json(target_json),
+                key: "url",
+            ).is_empty() {
+                // 最后一页或协议错误。只关闭已有管道，不再发送任何请求。
+                set closing_list = copy(output)
+                return transfer(Exchange {
+                    credential: "",
+                    target: as_json("{}"),
+                    channel: "external",
+                    start: false,
+                    finish: true,
+                    write: "",
+                    read: false,
+                    headers: Map.new(),
+                })
+            }
         }
         const body = output else {
             return outgoing()
         }
+        reset_pages()
         set connecting = false
         set target_json = copy("")
         set sending = none
@@ -3148,6 +3215,7 @@ strand Studio @1 {
                     set connecting = true
                     set sending = copy(some(link))
                     set engine = copy(model)
+                    reset_pages()
                     set channel_step = 0
                     set session_id = copy("")
                     set negotiated = copy("")
