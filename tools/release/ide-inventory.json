@@ -90,8 +90,6 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        738,
-        739,
         740,
         741,
         742,
@@ -101,7 +99,9 @@
         746,
         747,
         748,
-        749
+        749,
+        750,
+        751
       ],
       "ide/desktop/src/desktop.rs": [
         272,
@@ -151,7 +151,7 @@
       "ide/desktop/src/bridge.rs": [
         31,
         33,
-        306
+        307
       ],
       "ide/desktop/src/desktop.rs": [
         44
@@ -163,8 +163,16 @@
         196,
         202
       ],
+      "ide/desktop/src/resident.rs": [
+        187,
+        212,
+        219
+      ],
       "ide/dist.sh": [
         10
+      ],
+      "ide/recovery/archive.x": [
+        96
       ],
       "ide/src/agent/shell.rs": [
         67
@@ -322,11 +330,16 @@
       "ide/desktop/src/bridge.rs": [
         38,
         96,
-        295,
-        753
+        296,
+        755
       ],
       "ide/desktop/src/io.rs": [
         189
+      ],
+      "ide/desktop/src/resident.rs": [
+        135,
+        147,
+        259
       ],
       "ide/src/agent/mod.rs": [
         799
@@ -546,6 +559,18 @@
           ],
           "path": null
         },
+        "x_agent": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../../runtime/agent"
+        },
+        "x_files": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../../runtime/files"
+        },
         "x_keys": {
           "locked": [
             "0.1.0"
@@ -599,7 +624,7 @@
     ".md": 4,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 52,
+    ".rs": 53,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
@@ -615,7 +640,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "73d05c25f273a0f04bba43fe106cfb9a8da6b6086de3eae2a04933c756b00ea3",
+  "inputs_sha256": "7ee28673e643973d293ef53d45a4cd5896a2c6bc9868a0204e8c3700428fae92",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
