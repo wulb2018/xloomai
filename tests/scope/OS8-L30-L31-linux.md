@@ -47,3 +47,20 @@ systemd-run --scope --quiet --collect -p MemoryHigh=6G -p CPUQuota=50% -p TasksM
 动态 UID 可变。两次分别 1 次模拟提交、1 个事件、74 字节报告。
 虚拟串口分别返回 permission_denied 和 not_found，各释放 3 次。
 第二次为低权限服务，容器证据仍用上节 WSL。未操作物理串口或修改系统服务配置。
+
+## [A] L31 Linux 伪终端与 Discovery 移除顺序
+
+2026-12-26 在本组 WSL 构建副本临时复用 observe.Serial、真实 Discovery 和
+Ports。只用 openpty 新建的主从端，原始模式、从端非阻塞。不打开现有设备。
+样本工具每次独占打开、读一次、关闭。临时驱动只复制继承的从端描述符，
+以 poll 等待，POLLHUP 映射到 NotConnected。两种顺序分别新建端点。
+
+1. 从端设置 TIOCEXCL。去掉 CAP_SYS_ADMIN 的独立进程再打开同一从端，
+   得到 EBUSY，原始 errno 16。这个检查独立于运行时的逻辑独占。
+2. 30 ms 空闲读得到 timeout。主端写入三个字节 L31，再读得到 data，
+   载荷 TDMx。关闭主端制造内核挂断。
+3. 若驱动只返回 NotConnected，设备仍登记，此次 ports.read 为 closed，
+   来源 library，无原始码。随后显式 remove。另一轮在驱动收到挂断时先
+   remove，再返回 NotConnected，本次读取得到 detached。
+4. 以原 token 重新 attach 后代号变化，旧授权配旧设备打开均为 closed。
+   撤销 ports 和 bus 后资源归零。未验证新硬件重连、串口电气参数或系统唤醒。

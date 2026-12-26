@@ -1,11 +1,26 @@
 use std.fs
 use std.hash
+use std.jobs as supervised
 use std.json
 use std.net
 use std.project
 use std.process
 use std.text
 use std.time
+
+/// 受信主控提供的配置代不含密钥。项目当前使用一个持久对话文件。
+pub record JobRecipient {
+    project: String
+    conversation: String
+    provider: String
+    model: String
+}
+
+/// 对应 recovery.Notice，只接收结果元数据，不接收输出和命令文本。
+pub record JobNotice {
+    recipient: JobRecipient
+    result: supervised.Progress
+}
 
 record ExportSource {
     entry: fs.Entry
@@ -1120,6 +1135,112 @@ strand Studio @1 {
             )
         }
         return ok(json.encode(packet))
+    }
+
+    /// 仅允许可信宿主在项目和模型已选择时获取稳定的接收方。
+    tool job_recipient(link: Connection, model: String, profile: String) -> Option[JobRecipient] {
+        return notice_owner(link: link, model: model, profile: profile)
+    }
+
+    fn notice_owner(link: Connection, model: String, profile: String) -> Option[JobRecipient] {
+        if active.is_empty() or not unit_label(
+            active,
+        ) or small or alternate.is_some() or model.trim().is_empty() or link.id.is_empty() or profile.trim().is_empty() {
+            return none
+        }
+        return some(JobRecipient {
+            project: active,
+            conversation: "chats/\{active}.json",
+            provider: fingerprint(json.encode([profile, json.encode(link)])),
+            model: model,
+        })
+    }
+
+    fn notice_path(
+        notice: JobNotice,
+        link: Connection,
+        model: String,
+        profile: String,
+    ) -> Result[String, String] {
+        if notice_owner(link: link, model: model, profile: profile) != some(notice.recipient) {
+            return err("请回到原项目和模型后再接收通知。")
+        }
+        const result = notice.result
+        var checked = result
+        if not checked.confirm(lease: result.lease, sequence: result.sequence) {
+            return err("任务尚未结束或登记无效。")
+        }
+        return ok("inbox/\{fingerprint(json.encode(result.lease))}")
+    }
+
+    /// 可信宿主只交付已核实的完成通知。先独占发布再回读，不发起模型调用。
+    tool receive_notice(
+        notice: JobNotice,
+        link: Connection,
+        model: String,
+        profile: String,
+    ) -> Result[Bool, String] uses fire {
+        hold {
+            const base = notice_path(notice: notice, link: link, model: model, profile: profile)?
+            const path = "\{base}.json"
+            const body = json.encode(notice)
+            if body.bytes().len() > 65536 {
+                return err("任务通知过大。")
+            }
+            if missing_file(path) {
+                fire install_file(path: path, body: body)?
+                    compensate none
+            }
+            if desk.read_text(path).unwrap_or("") != body {
+                return err("同一任务已有不同回执，请核对。")
+            }
+            return ok(true)
+        }
+    }
+
+    /// 先登记交付尝试。启动后中断或响应不明时，绝不自动重试。
+    tool resume_notice(
+        notice: JobNotice,
+        link: Connection,
+        model: String,
+        profile: String,
+    ) -> Panel uses fire {
+        if busy or connecting or observing or playing.is_some() or waiting_draft.is_some() or paused or pending.is_some() or ready_result.is_some() or stop_request.is_some() or not captures.is_empty() {
+            return screen_reply("{\"idle\":true}")
+        }
+        const base = notice_path(
+            notice: notice,
+            link: link,
+            model: model,
+            profile: profile,
+        ) else |why| {
+            return say(why)
+        }
+        const raw = json.encode(notice)
+        if desk.read_text("\{base}.json").unwrap_or("") != raw {
+            return say("请先核实后台任务的接收记录。")
+        }
+        const marker = "\{base}.attempt"
+        if not missing_file(marker) {
+            return say("已尝试交付后台结果。请核对会话记录，不会自动重发。")
+        }
+        const summary = match notice.result.phase {
+            completed(outcome) => json.encode(outcome)
+            _ => {
+                return say("尚无可交付的终态。")
+            }
+        }
+        set busy = true
+        const written = fire install_file(path: marker, body: fingerprint(raw))
+            compensate none
+        set busy = false
+        if not written.is_ok() or desk.read_text(marker).unwrap_or("") != fingerprint(raw) {
+            return say("无法核实后台通知的交付记录，没有发送。")
+        }
+        const line = "已获准的常驻后台任务结束。终态为 \{summary}。请接续之前的任务，不要重新执行该命令。未提供命令输出。"
+        const result = fire dispatch(input: line, link: link, model: model)
+            compensate none
+        return result
     }
 
     /// 只接收本实例可信宿主提供的结束状态。输出仍需单独确认。
