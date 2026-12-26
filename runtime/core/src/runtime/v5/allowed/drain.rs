@@ -188,7 +188,7 @@ impl Observation {
         for (kind, gate) in self.0 {
             gate.count(match kind {
                 Kind::Folder | Kind::Files | Kind::Directory | Kind::Changes => &mut folders,
-                Kind::Program | Kind::Sessions => &mut programs,
+                Kind::Program | Kind::Sessions | Kind::Supervisor => &mut programs,
                 Kind::Environment => &mut environments,
                 Kind::Console => &mut consoles,
                 Kind::Clock => &mut clocks,

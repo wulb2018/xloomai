@@ -55,7 +55,7 @@ fn size(input: &mut Input<'_>) -> ResultIo<Size> {
     };
     Ok((unit()?, unit()?))
 }
-fn request(data: &[u8]) -> ResultIo<Request> {
+pub(super) fn request(data: &[u8]) -> ResultIo<Request> {
     let mut input = section(&mut Input::new(data))?;
     let n = input.count().ok_or_else(bad)?;
     if n > 4096 {

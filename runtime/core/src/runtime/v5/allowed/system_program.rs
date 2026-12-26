@@ -55,7 +55,9 @@ pub(super) fn failure(d: &Detail, cause: Cause) -> Reply {
             Reason::TimedOut => choice(o, 16),
             Reason::Cancelled => choice(o, 17),
             Reason::Failed => choice(o, 18),
-            Reason::Io(std::io::ErrorKind::Unsupported) if d.operation == "sessions.open" => {
+            Reason::Io(std::io::ErrorKind::Unsupported)
+                if matches!(d.operation, "sessions.open" | "jobs.start") =>
+            {
                 other(o, "unsupported")
             }
             Reason::Io(io) => kind(o, x_files::Reason::Io(io)),

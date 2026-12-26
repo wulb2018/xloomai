@@ -45,18 +45,20 @@ use linux as os;
 #[cfg(windows)]
 use win as os;
 
+pub mod service;
 pub use desk::{CommitError, Desk, Permit, Preview};
 pub use loader::LoaderKind;
 pub use plan::{Context, Plan, Provider};
 pub use project::Project;
-pub use runtime::v5::{LocalPort,ViewObject,ViewPolicy};
-pub use runtime::v5::{Network, NetworkPort, Service};
 pub use runtime::callbacks;
 pub use runtime::manage::{Approval, Insertion, Removal, Replacement, Upgrade};
 pub use runtime::v5::{
     Allow, Console, Environment, EventWake, ImageInfo, Listening, LocalDrain, NativeAdapter, Place,
     Startup, StoredDraft, ToolOutput, Zone,
 };
+pub use runtime::v5::{JobPolicy, JobSupervisor};
+pub use runtime::v5::{LocalPort, ViewObject, ViewPolicy};
+pub use runtime::v5::{Network, NetworkPort, Service};
 pub use runtime::{
     Catalog, Change, ConnectionCounts, Event, GrantCounts, Health, ResourceSnapshot, Runtime,
     State, StrandId,

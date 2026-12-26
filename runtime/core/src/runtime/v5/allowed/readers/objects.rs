@@ -1,5 +1,6 @@
 pub(in crate::runtime::v5::allowed) mod endpoint;
 pub(in crate::runtime::v5::allowed) mod ipc;
+pub(in crate::runtime::v5::allowed) mod jobs;
 mod sessions;
 use super::*;
 use std::{
@@ -295,8 +296,14 @@ fn problem(
             retry: Retry::No,
         }
         .write(o, |o| match e.kind() {
+            io::ErrorKind::InvalidData if op == "jobs.next" => system::other(o, "history_gap"),
+            io::ErrorKind::InvalidData if op.starts_with("jobs.") => {
+                system::other(o, "unverified_history")
+            }
             io::ErrorKind::Unsupported => system::other(o, "unsupported"),
-            io::ErrorKind::InvalidInput if amount.is_some() || op.starts_with("ipc.") => {
+            io::ErrorKind::InvalidInput
+                if amount.is_some() || op.starts_with("ipc.") || op.starts_with("jobs.") =>
+            {
                 system::choice(o, 7)
             }
             io::ErrorKind::InvalidInput => system::choice(o, 2),

@@ -1,0 +1,205 @@
+xir 0.2
+unit "std.jobs" library
+
+type "std.jobs.Claim" choice size 80 align 8 {
+    granted(lease: "std.jobs.Lease" @8)
+    existing(lease: "std.jobs.Lease" @8)
+    busy
+    conflict
+}
+
+type "std.jobs.Intent" record size 128 align 8 {
+    task: "String" @0
+    operation: "String" @16
+    request: "std.os.Spawn" @32
+    lifetime: "std.jobs.Lifetime" @120
+}
+
+type "std.jobs.Lease" record size 72 align 8 {
+    caller: "Bytes" @0
+    supervisor: "Bytes" @16
+    generation: "I64" @32
+    task: "String" @40
+    operation: "String" @56
+}
+
+type "std.jobs.Lifetime" choice size 4 align 4 {
+    foreground
+    supervised
+}
+
+type "std.jobs.Phase" choice size 40 align 8 {
+    reserved
+    starting
+    running
+    uncertain
+    completed(result: "std.os.Completion" @8)
+}
+
+type "std.jobs.Progress" record size 128 align 8 {
+    lease: "std.jobs.Lease" @0
+    sequence: "I64" @72
+    phase: "std.jobs.Phase" @80
+    acknowledged: "Bool" @120
+}
+
+type "std.jobs.Update" record size 144 align 8 {
+    lease: "std.jobs.Lease" @0
+    sequence: "I64" @72
+    phase: "std.jobs.Phase" @80
+    channel: "Option[std.os.Channel]" @120
+    payload: "Bytes" @128
+}
+
+type "std.os.Channel" choice size 4 align 4 {
+    stdout
+    stderr
+    terminal
+}
+
+type "std.os.Completion" record size 32 align 8 {
+    status: "std.system.ExitStatus" @0
+    reason: "Option[std.os.StopReason]" @16
+    out_cut: "Bool" @24
+    err_cut: "Bool" @25
+}
+
+type "std.os.Containment" choice size 4 align 4 {
+    child
+    group
+    strict_tree
+}
+
+type "std.os.OsString" choice size 24 align 8 {
+    linux(data: "Bytes" @8)
+    windows(units: "List[U16]" @8)
+}
+
+type "std.os.Spawn" record size 88 align 8 {
+    args: "List[std.os.OsString]" @0
+    environment: "List[std.os.Variable]" @8
+    directory_key: "Option[String]" @16
+    transport: "std.os.Transport" @40
+    containment: "std.os.Containment" @64
+    limit: "Duration" @72
+    capacity: "I64" @80
+}
+
+type "std.os.StopReason" choice size 4 align 4 {
+    requested
+    deadline
+    revoked
+    cancelled
+    released
+    failed
+}
+
+type "std.os.Transport" choice size 24 align 8 {
+    pipes
+    pty(size: "std.system.TerminalSize" @8)
+}
+
+type "std.os.Variable" record size 56 align 8 {
+    name: "std.os.OsString" @0
+    value: "Option[std.os.OsString]" @24
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.ExitStatus" choice size 16 align 8 {
+    exited(code: "I64" @8)
+    signaled(number: "I32" @8)
+    unknown
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.ProcessFailure" record size 160 align 8 {
+    cause: "std.system.SystemErr" @0
+    phase: "std.system.ProcessPhase" @128
+    state: "std.system.ProcessState" @136
+}
+
+type "std.system.ProcessPhase" choice size 4 align 4 {
+    request
+    directory
+    launch
+    running
+    response
+    unknown
+}
+
+type "std.system.ProcessState" choice size 24 align 8 {
+    not_started
+    started(status: "std.system.ExitStatus" @8)
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.system.TerminalSize" record size 16 align 8 {
+    columns: "I64" @0
+    rows: "I64" @8
+}
+
+iface "std.jobs.Supervisor" @1 {
+    fn claim(intent: "std.jobs.Intent") -> "Result[std.jobs.Claim, std.system.SystemErr]" uses fire
+    fn start(lease: "std.jobs.Lease") -> "Result[Unit, std.system.ProcessFailure]" uses fire
+    fn inspect(lease: "std.jobs.Lease") -> "Result[std.jobs.Progress, std.system.SystemErr]"
+    fn next(lease: "std.jobs.Lease", sequence: "I64", timeout_ms: "I64") -> "Result[Option[std.jobs.Update], std.system.SystemErr]"
+    fn acknowledge(lease: "std.jobs.Lease", sequence: "I64") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn stop(lease: "std.jobs.Lease") -> "Result[Unit, std.system.SystemErr]" uses fire
+}
