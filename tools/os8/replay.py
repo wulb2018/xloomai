@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import statistics
 import subprocess
@@ -19,6 +20,56 @@ PRESENT = ROOT / "target/gpu32/debug" / ("present" + EXT)
 ADDR = "127.0.0.1:8703"
 BALLS = [dict(x=x, y=y, dx=dx, dy=dy) for x, y, dx, dy in
          [(480, 526, 3, 4), (704, 84, -2, 3), (132, 264, 4, -5)]]
+
+
+def profile(cmd, d):
+    """Bounded, silent batches. Sample the rendering child only."""
+    if EXT:
+        import psutil
+    for batch in range(5):
+        start = time.monotonic()
+        peak = 0
+        with (d / "report").open("w+b") as out, (d / "stats").open("w+b") as err:
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err) as proc:
+                try:
+                    proc.stdin.write(b'{"steps":600,"device":null}')
+                    proc.stdin.close()
+                    if EXT:
+                        child = psutil.Process(proc.pid)
+                    while proc.poll() is None:
+                        if time.monotonic() - start > 130:
+                            raise TimeoutError("presentation")
+                        if EXT:
+                            try:
+                                peak = max(peak, child.memory_info().peak_wset)
+                            except psutil.NoSuchProcess:
+                                break
+                        else:
+                            try:
+                                status = Path(f"/proc/{proc.pid}/status").read_text()
+                            except (FileNotFoundError, ProcessLookupError):
+                                break
+                            rss = re.search(r"VmHWM:\s+(\d+) kB", status)
+                            if rss:
+                                peak = max(peak, int(rss[1]) * 1024)
+                        time.sleep(0.1)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            elapsed = time.monotonic() - start
+            err.seek(0)
+            log = err.read().decode()
+            if proc.returncode or not peak:
+                raise RuntimeError(proc.returncode, log)
+            out.seek(0)
+            inputs = json.load(out)["ok"]["inputs"]
+        stats = dict(re.findall(r"(\w+)=(\d+)", log))
+        if stats["submissions"] != "600" or [i["sequence"] for i in inputs] != list(range(1, 601)):
+            raise RuntimeError("incomplete batch", stats)
+        times = sorted(i["elapsed_us"] for i in inputs[1:])
+        print(batch + 1, round(elapsed, 3), peak, stats["vertex_reuses"],
+              stats["peak_vertex_bytes"], stats["drain_us"], statistics.median(times),
+              times[569], times[593], times[-1], flush=True)
 
 
 def observe(d):
@@ -39,6 +90,8 @@ def observe(d):
     cmd = [PRESENT, app, "trails.Trails", "gpu", "run", "--provider", provider, "--offscreen"]
     if "--allow-software" in sys.argv:
         cmd.append("--allow-software")
+    if "--profile" in sys.argv:
+        return profile(cmd, d)
     start = time.monotonic()
     data = subprocess.check_output(cmd, input=b'{"steps":60,"device":null}', timeout=130)
     print("elapsed", time.monotonic() - start, flush=True)

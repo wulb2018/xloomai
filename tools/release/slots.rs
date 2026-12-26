@@ -70,7 +70,7 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    ensure!(matches!(case.as_str(), "normal" | "interrupt"));
+    ensure!(matches!(case.as_str(), "normal" | "interrupt" | "abrupt"));
     let root = env::current_dir()?.join(&case);
     ensure!(fs::read(root.join("user.data"))? == b"private");
     let mut policy = Policy {
@@ -134,7 +134,7 @@ fn main() -> Result<()> {
                 "healthy" => (Phase::Activated, Action::MarkHealthy, Phase::Healthy),
                 "commit" => (Phase::Healthy, Action::Commit, Phase::Committed),
                 "restore" => (
-                    if case == "normal" {
+                    if case != "interrupt" {
                         Phase::Committed
                     } else {
                         Phase::Activated
@@ -162,6 +162,13 @@ fn main() -> Result<()> {
                     "new"
                 },
             )?;
+        }
+    }
+    // Keep the launcher and its lock alive until the parent kills this child.
+    if case == "abrupt" {
+        fs::write("completed", step)?;
+        loop {
+            std::thread::park();
         }
     }
     Ok(())
