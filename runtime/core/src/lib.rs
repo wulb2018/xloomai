@@ -20,6 +20,7 @@
 compile_error!("x_runtime 目前只支持 Windows x64 MSVC 和 Linux x86_64 glibc");
 
 pub mod binding;
+pub mod consent;
 pub mod admin;
 pub mod devices;
 pub mod graphics;

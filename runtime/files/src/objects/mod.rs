@@ -73,6 +73,14 @@ impl Root {
         }
         os::identity(&self.file)
     }
+    /// Additional evidence for reopening a remembered directory. Read from
+    /// the held object, not the path. Never substitute modification time.
+    pub fn directory_created(&self) -> Result<std::time::SystemTime> {
+        if self.single.is_some() {
+            return Err(deny());
+        }
+        self.file.metadata()?.created()
+    }
     /// Compare a separate program grant with the original watch handle and
     /// current path. Neither the name alone nor the watch confers spawn rights.
     pub fn working_directory(&self, expected: &Path) -> Result<WorkingDirectory> {
