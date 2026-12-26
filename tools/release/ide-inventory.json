@@ -18,6 +18,9 @@
         21,
         23
       ],
+      "ide/desktop/src/bridge/permissions/connector/local.rs": [
+        176
+      ],
       "ide/desktop/ui/frame.js": [
         42,
         43,
@@ -577,6 +580,12 @@
           ],
           "path": "../../runtime/keys"
         },
+        "x_mcp": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../../runtime/mcp"
+        },
         "x_mic": {
           "locked": [
             "0.1.0"
@@ -624,7 +633,7 @@
     ".md": 4,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 54,
+    ".rs": 56,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
@@ -640,7 +649,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "5bb5c5d77664ad465cb1004e076894f1ccbe1baa0a49a05833f23621e6688cad",
+  "inputs_sha256": "ae79fcc3cd1483628546c0c2e69d8dd8f6caaaee22eb1b61d7120733b52ac06b",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
