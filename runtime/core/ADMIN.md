@@ -8,4 +8,8 @@
 - 每个受信操作者使用独占、持久、私有的 Ledger 目录，不与应用共享写权限。Maintenance.approved 必须独立核对完整请求。先持久记录意图，再由后端按旧值和修订写入，独立回读成功才保存回执。同号不同请求拒绝。只有意图时先核查实际状态，不重发。重新放行后不向新代提供旧代回执。撤销必须引用同对象同代的已确认原始操作，新号、新修订，严格反转原值。
 - Diagnostics 只把视图内匹配关联号的结构化事件序列化。至多暂存 64 份，每份上限 64 KiB，宿主用 take 取走。仅将随机编号交给 X。不读取进程地址空间，不写原始转储。
 
-本批只验证 Windows。Linux 的 XDG、procfs、sysfs、journal、cgroup 视图待继续接入。
+## Linux 宿主
+
+- XdgMode::open 由宿主选择可信绝对路径，末级拒绝符号链接。固定目录句柄，只读低九位权限作为属性。目录删除或 ctime 改变后必须重新授权。ProcResident 只取自身 statm 驻留页数，按运行系统页大小换算。OnlineCpu 从 sysfs 读取在线 CPU，报告整机容量，不能用作进程可用配额。
+- OwnCgroup::open 仅适用于标准挂载的非根 cgroup v2。读取自身组和可见父组的 memory.max、cpu.max、cpuset 和 pids.max，并与物理容量和宿主传入的 Ceilings 求交。宿主负责补充隐藏祖先、服务及容器的限制。默认未知，只有确认无额外限制时才传 Unlimited。CPU 向下取整到千分之一核，不足一个单位的正值记未知。pids.current 和 pids.max 使用内核任务口径，含线程。每次采样前后检查组归属与各层目录身份，迁组或对象替换后重新授权。不同指标不保证来自同一时刻。
+- startup_events 在宿主创建快照时通过绝对路径的 timeout 和 journalctl 查询系统日志。仅取 PID 1 的单元启动成功标记，固定投影 MESSAGE_ID，至多 128 条。不传单元名、日志文本或系统游标。不提供 systemd 或命令失败时拒绝创建。Linux 内置视图均只读。
