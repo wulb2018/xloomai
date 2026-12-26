@@ -17,3 +17,28 @@
 
 待 X37/R37 指定 ABI、提供目标与模拟器后核验入口、映射、符号、无堆链接及故障恢复。
 待 X38/R38、匹配的开发包、授权签名流程与独立可回滚虚拟机后才验装载、事件、卸载和失败恢复。
+
+## [A] L37 · aca3bd8 增量
+
+按 [本机构建说明](../../compiler/codegen/native/bare/README.md) 在各自目标上生成
+minimal、arena 4096、arena 0 三个 ELF。Windows 指定 VS 2022 的 x64 Clang 与 ld.lld，
+WSL 用 GNU as 和 ld。仅模拟自己构建的文件，不直接运行目标代码。
+
+1. WSL 对六份产物逐一用 nm -u、nm、readelf -lWr、readelf -SW 和 entry.map 交叉核对。
+   无未定义符号或重定位。入口 _start 为 0x100000，代码 RX，0x200000 起 RW。
+   Windows/WSL 的 x_entry 分别为 0x100088/0x100081，x_exit 为 0x100080/0x10007d。
+   只有两种 arena 产物定义 x_get、x_put。均有符号表，没有 DWARF 行号段。
+2. Windows 在工作树 target 下独立放置 Unicorn 2.1.4，用 run.py 分别加载两组文件。
+   每组状态与结果依次为 (0,64)、(0,42)、(1,0)，退出栈分别为 0x211000、
+   0x212000、0x212000。每次新建 CPU，检查栈恢复和 256 个门。
+3. 对两个 minimal 各传 --vector 0、6、31、32、255。前三项状态 2，后两项状态 3，
+   返回值全为 0，退出栈 0x211000。只验合成分派和异常终止，不覆盖故障点续跑、
+   真实硬件中断、上电或源码级调试。
+
+## [A] L38 · 独立云机只读检查
+
+2026-12-26 Ubuntu 7.0.0-44-generic 的 /lib/modules 对应 build 目录中存在 Makefile、
+include/generated/utsrelease.h、Module.symvers 和 scripts/sign-file，未见 rust/kernel/lib.rs
+或 vmlinux。启动配置启用 RUST、MODULES、MODULE_SIG、DEBUG_INFO、KGDB，
+MODULE_SIG_FORCE 未设置。配置不证明当前签名策略或可调试性。仅检查先决条件，
+共享云机不得当成可回滚的驱动测试机。未构建、签名或加载内核模块。
