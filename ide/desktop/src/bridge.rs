@@ -244,7 +244,7 @@ struct Session {
     settings: Settings,
     catalog: Vec<Vendor>,
     listeners: Vec<Value>,
-    mic: Option<(i64, Sender<bool>)>,
+    mic: Option<(i64, voice::Control)>,
     dictation: Option<(i64, Host)>,
     config: Profiles,
     document: document::Document,
@@ -480,7 +480,13 @@ impl Session {
         let data = self
             .profiles
             .profile("prepare", json!({"expected":self.revision,"change":change}))?;
-        Ok((guard, serde_json::from_value(data).map_err(why)?))
+        let plan = serde_json::from_value(data).map_err(why)?;
+        // Stop the old recording before replacing a credential or publishing a new route.
+        self.mic.take();
+        if let Some((id, _host)) = self.dictation.take() {
+            post(json!({"event":"dictation","token":id,"error":"设置已更改，本轮听写已停止。"}));
+        }
+        Ok((guard, plan))
     }
 
     fn publish(&mut self, plan: Prepared) -> Result<Option<String>> {
@@ -924,6 +930,7 @@ impl Session {
             reply["step"].as_str(),
             Some("cancelled" | "send" | "review")
         ) {
+            self.mic.take();
             self.dictation = None;
         }
         Ok(())
@@ -1016,6 +1023,7 @@ impl Session {
                 }
                 "dictation" => {
                     if let Err(error) = self.update_dictation(&request) {
+                        self.mic.take();
                         self.dictation = None;
                         post(json!({"event":"dictation","token":request["token"],"error":error}));
                     }
@@ -1024,9 +1032,11 @@ impl Session {
                     if let Some((id, tx)) = &self.mic {
                         if request["token"].as_i64() == Some(*id) {
                             if op == "cancel" {
+                                self.mic.take();
                                 self.dictation = None;
+                            } else {
+                                tx.finish();
                             }
-                            let _ = tx.send(op == "finish");
                         }
                     }
                 }

@@ -7,7 +7,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn start(service: Option<Service>, token: Value) -> Sender<bool> {
+// Dropping the controller closes both the capture channel and the HTTP cancellation signal.
+pub struct Control {
+    capture: Sender<bool>,
+    _cancel: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Control {
+    pub fn finish(&self) {
+        let _ = self.capture.send(true);
+    }
+}
+
+pub fn start(service: Option<Service>, token: Value) -> Control {
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let limit = service.as_ref().map_or(300, |s| s.seconds);
@@ -55,7 +68,7 @@ pub fn start(service: Option<Service>, token: Value) -> Sender<bool> {
             }
             post(json!({"event":"transcribing","token":token}));
             match service {
-                Some(s) => s.transcribe(wav),
+                Some(s) => s.transcribe(wav, cancelled),
                 None => local::recognize(wav, &rx),
             }
         };
@@ -64,5 +77,8 @@ pub fn start(service: Option<Service>, token: Value) -> Sender<bool> {
             Err(error) => post(json!({"event":"dictated","token":token,"error":error})),
         }
     });
-    tx
+    Control {
+        capture: tx,
+        _cancel: cancel,
+    }
 }

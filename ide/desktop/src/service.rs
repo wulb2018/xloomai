@@ -1,14 +1,11 @@
 //! Only the desktop process opens credentials and transfers recordings.
 //! Chat with project context goes through the X strand and its xhost grants.
 use base64::prelude::{Engine, BASE64_STANDARD};
-use reqwest::{
-    blocking::{multipart, Client, RequestBuilder},
-    redirect::Policy,
-    Url,
-};
+use reqwest::{multipart, redirect::Policy, Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{io::Read, time::Duration};
+use std::time::Duration;
+use tokio::sync::oneshot;
 use x_keys::{Keys, Secret};
 type Result<T> = std::result::Result<T, String>;
 
@@ -94,16 +91,31 @@ pub struct Service {
     pub effort: String,
 }
 
+// Yield between chunks so the control task can drop the transport even on fast loopback.
+// Bytes already accepted by the network stack cannot be withdrawn.
+fn upload(data: Vec<u8>) -> reqwest::Body {
+    let chunks = futures_util::stream::unfold(bytes::Bytes::from(data), |mut data| async move {
+        if data.is_empty() {
+            return None;
+        }
+        tokio::task::yield_now().await;
+        let block = data.split_to(data.len().min(16 * 1024));
+        Some((Ok::<_, std::io::Error>(block), data))
+    });
+    reqwest::Body::wrap_stream(chunks)
+}
+
 fn http() -> Result<Client> {
     Client::builder()
         .redirect(Policy::none())
+        .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(|_| "无法创建模型连接。".into())
 }
 impl Service {
-    fn send(&self, mut req: RequestBuilder) -> Result<String> {
+    async fn send(&self, mut req: RequestBuilder) -> Result<String> {
         if self.vendor.anthropic {
             req = req.header("anthropic-version", "2023-06-01");
         }
@@ -114,8 +126,9 @@ impl Service {
                 req.bearer_auth(key.expose())
             };
         }
-        let res = req
+        let mut res = req
             .send()
+            .await
             .map_err(|_| "连接模型失败，请检查网络与接口地址。")?;
         if !res.status().is_success() {
             return Err(format!(
@@ -124,17 +137,22 @@ impl Service {
             ));
         }
         let mut body = Vec::new();
-        const LIMIT: u64 = 4 * 1024 * 1024;
-        res.take(LIMIT + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| "响应未读完。")?;
-        if body.len() as u64 > LIMIT {
-            return Err("响应过大。".into());
+        const LIMIT: usize = 4 * 1024 * 1024;
+        while let Some(chunk) = res.chunk().await.map_err(|_| "响应未读完。")? {
+            if chunk.len() > LIMIT - body.len() {
+                return Err("响应过大。".into());
+            }
+            body.extend_from_slice(&chunk);
         }
         String::from_utf8(body).map_err(|_| "响应不是 UTF-8。".into())
     }
 
-    fn transfer(&self, list: bool, wav: Option<Vec<u8>>) -> Result<Value> {
+    fn transfer(
+        &self,
+        list: bool,
+        wav: Option<Vec<u8>>,
+        cancel: Option<oneshot::Receiver<()>>,
+    ) -> Result<Value> {
         let plan: Transport = serde_json::from_value(self.settings.call(
             "prepare",
             json!({
@@ -153,17 +171,48 @@ impl Service {
             return Err("请求超出已授权地址。".into());
         }
 
+        // One runtime per transfer. Dropping the request also shuts down its connection tasks.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "无法启动模型连接。")?;
+        let response = runtime.block_on(async {
+            let req = self.request(&plan, endpoint, wav)?;
+            let request = self.send(req);
+            if let Some(cancelled) = cancel {
+                tokio::select! {
+                    biased;
+                    _ = cancelled => Err("听写已取消。".into()),
+                    data = request => data,
+                }
+            } else {
+                request.await
+            }
+        });
+        runtime.shutdown_background();
+        let data = response?;
+        self.parse(&plan, data)
+    }
+
+    fn request(
+        &self,
+        plan: &Transport,
+        endpoint: Url,
+        wav: Option<Vec<u8>>,
+    ) -> Result<RequestBuilder> {
         let client = http()?;
         let req = match plan.format.as_str() {
             "get" => client.get(endpoint),
             "multipart" => {
-                let part = multipart::Part::bytes(wav.ok_or("缺少录音数据。")?)
+                let audio = wav.ok_or("缺少录音数据。")?;
+                let len = audio.len() as u64;
+                let part = multipart::Part::stream_with_length(upload(audio), len)
                     .file_name("speech.wav")
                     .mime_str("audio/wav")
                     .map_err(|_| "音频格式错误。")?;
                 client.post(endpoint).multipart(
                     multipart::Form::new()
-                        .text("model", plan.body)
+                        .text("model", plan.body.clone())
                         .part("file", part),
                 )
             }
@@ -178,12 +227,22 @@ impl Service {
                         "data:audio/wav;base64,{}",
                         BASE64_STANDARD.encode(wav.ok_or("缺少录音数据。")?)
                     ));
+                    let encoded = serde_json::to_vec(&body).map_err(|_| "请求编码失败。")?;
+                    client
+                        .post(endpoint)
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .header(reqwest::header::CONTENT_LENGTH, encoded.len())
+                        .body(upload(encoded))
+                } else {
+                    client.post(endpoint).json(&body)
                 }
-                client.post(endpoint).json(&body)
             }
             _ => return Err("不支持的传输格式。".into()),
         };
-        let data = self.send(req)?;
+        Ok(req)
+    }
+
+    fn parse(&self, plan: &Transport, data: String) -> Result<Value> {
         if self
             .key
             .as_ref()
@@ -214,10 +273,10 @@ impl Service {
             wav.resize(32044, 0);
             wav
         });
-        self.transfer(list, wav)
+        self.transfer(list, wav, None)
     }
-    pub fn transcribe(&self, wav: Vec<u8>) -> Result<String> {
-        let response = self.transfer(false, Some(wav))?;
+    pub fn transcribe(&self, wav: Vec<u8>, cancel: oneshot::Receiver<()>) -> Result<String> {
+        let response = self.transfer(false, Some(wav), Some(cancel))?;
         Ok(response["text"]
             .as_str()
             .ok_or("缺少转写结果。")?
