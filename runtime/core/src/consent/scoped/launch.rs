@@ -32,7 +32,6 @@ impl Launch<'_> {
         let op = match kind {
             Provider::Program => "run-program",
             Provider::Command => "run-command",
-            #[allow(unreachable_patterns)]
             _ => return Err(deny()),
         };
         let path = self.executable;

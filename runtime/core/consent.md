@@ -26,3 +26,11 @@ Windows 和 Ubuntu WSL 的临时目录验证使用独立 X 调用方枚举目录
 3. book.offer(&subject, &action, expires) 的 value 交 present。可信界面另展示完整请求、程序路径、工作目录、参数边界、内容摘要和限制，账本只留参数摘要。decide 保存后用 book.approve(offer, &subject, &action) 核对编号。重新取 book.proof(n, &subject, &action)，经 may_request 保存允许后才 book.run(n, &subject, &launch)。只在成功后记 used。返回 Completion 的 code 是原执行器兼容退出码，非零须单独处理。
 4. 不把审批转为通用 Program 授权。普通执行器按名再次启动，不能单独保证身份。此入口每次重查程序卷、编号、创建时间、路径、完整内容和工作目录对象。Windows 只在可信本地盘使用，持有无写入和删除共享的 exe 与逐级禁止删除的目录句柄，不支持可重定向盘符、可写映射或不可信加载目录。Linux 仅普通非提权 ELF，检查源执行权，从同一批核验字节建立封存 memfd，保留原 argv[0]。要求支持 /proc、执行快照和创建时间。依赖自身镜像路径、系统签名或路径强制策略的程序不得使用快照。两端都不提供恶意程序沙箱。
 5. 一次一调用。撤销可由另一线程 book.withdraw(n) 停止并持久化，再 book.drain(n, wait) 确认退出。返回 false 继续等待，出错停用。同步 X 撤销并保存。超时或撤销不能回滚已经发生的外部效果。
+
+## 单工具与文件
+
+同样使用 Book。每类用单独状态目录和 Permissions。所有类型都能用 book.binding(&subject, &action) 查询 X 的 latest，账本已满时也可查。只取完全相同范围最后一次批准，最新一次过期或撤销后不得退回旧编号。preview 只用于展示，确认时重新检查并用 present 生成可消费的 Presentation。其余步骤同上。
+
+- Provider::Connector 使用可信 [Connector](src/consent/scoped/connector.rs)。inspect 按当前会话及本次参数核实身份、凭据代、无密钥目标、传输、工具名、完整声明字节及敏感性，构造 Action::Tool(&tool)。实际调用 book.call_tool(n, &subject, &session, name, &arguments) 再次 inspect。批准适用于该单个工具的低风险请求，不跨工具。dispatch 必须持有同一认证会话，原子核对 expected，按本次参数走宿主出站审批和期限，轮询取消并在清理完成后返回。不能固定会话、核实来源或确定敏感性时拒绝，严禁让网页实现该接口。没有自动联网、凭据读取或 MCP 目录改动。Offer.path 为空，展示可信元数据，凭据只用代号。
+- [Leaf](src/consent/scoped/leaf.rs) 指明目录、直属单文件名、上限 1 到 4194304 字节。Provider 和 Action 同名。ReadFile 调 book.read_file(n, &subject, &leaf)，WriteFile 和 CreateFile 各自调 book.write_file(n, &subject, &leaf, bytes)。前者只完整改写同一已有对象，后者只独占新建指定名字，已有即拒绝。两者均不返回文件内容。不能列名、删除、穿越子树或换成同名对象。现有文件按对象允许内容变化，多硬链接拒绝。可信代理必须控制父路径、并发改名与硬链接创建，不能保证时禁用。
+- 写入成功表示文件已同步，未保证父目录断电持久化。撤权或失败可能留下空文件或部分改写，先人工核查，禁止重放。创建后原名已存在，不能再用新建条件核实，使用操作前保存的 proof 记 used。跨进程失联不把重新打开账本当作前一进程已排空的证明。

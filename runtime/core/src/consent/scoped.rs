@@ -2,19 +2,31 @@
 use super::*;
 use crate::child::Stop;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+mod connector;
 mod launch;
+mod leaf;
+pub use connector::{Connector, Tool};
 pub use launch::{Completion, Launch};
+pub use leaf::Leaf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
     Program,
     Command,
+    Connector,
+    ReadFile,
+    WriteFile,
+    CreateFile,
 }
 impl Provider {
     fn name(self) -> &'static str {
         match self {
             Self::Program => "local-program-v1",
             Self::Command => "local-command-v1",
+            Self::Connector => "connector-tool-v1",
+            Self::ReadFile => "local-read-file-v1",
+            Self::WriteFile => "local-write-file-v1",
+            Self::CreateFile => "local-create-file-v1",
         }
     }
 }
@@ -81,12 +93,20 @@ fn folder(root: &Root, path: &Path) -> io::Result<String> {
 pub enum Action<'a> {
     Program(&'a Launch<'a>),
     Command(&'a Launch<'a>),
+    Tool(&'a Tool<'a>),
+    ReadFile(&'a Leaf<'a>),
+    WriteFile(&'a Leaf<'a>),
+    CreateFile(&'a Leaf<'a>),
 }
 impl Action<'_> {
     fn scope(&self) -> io::Result<Scope> {
         match self {
             Self::Program(l) => Ok(l.prepare(Provider::Program)?.scope),
             Self::Command(l) => Ok(l.prepare(Provider::Command)?.scope),
+            Self::Tool(t) => t.scope(),
+            Self::ReadFile(l) => l.scope(Provider::ReadFile),
+            Self::WriteFile(l) => l.scope(Provider::WriteFile),
+            Self::CreateFile(l) => l.scope(Provider::CreateFile),
         }
     }
 }
@@ -151,6 +171,13 @@ impl Book {
         }
         Ok(t)
     }
+    /// For Permissions.latest. Do not fall back to older approvals.
+    pub fn binding(&self, s: &Subject<'_>, a: &Action<'_>) -> io::Result<Value> {
+        self.validate(s)?;
+        let scope = a.scope()?;
+        self.time(&self.lock()?.ledger, &scope)?;
+        Ok(scope.binding(s))
+    }
     pub fn offer(&self, s: &Subject<'_>, a: &Action<'_>, expires: i64) -> io::Result<Offer> {
         self.validate(s)?;
         let scope = a.scope()?;
@@ -177,7 +204,14 @@ impl Book {
         b.record(offer, t)
     }
     fn check(&self, b: &DirectoryBook, n: i64, s: &Subject<'_>, scope: &Scope) -> io::Result<i64> {
-        let d = &b.state.items[b.index(n)?];
+        let index = b.index(n)?;
+        let d = &b.state.items[index];
+        if b.state.items[index + 1..]
+            .iter()
+            .any(|later| later.binding == d.binding)
+        {
+            return Err(deny());
+        }
         let t = self.time(b, scope)?;
         if d.withdrawn.is_some() || t < d.issued || t >= d.expires || d.binding != scope.binding(s)
         {
