@@ -1,6 +1,6 @@
-# X45　IDE 离线恢复
+# X45 与 X29　IDE 恢复
 
-这是独立的 X 包，供后面的主控和 R45 对照。运行 `x check ide/recovery` 和 `x lower ide/recovery --out target/recovery`。不需要账号、设备、网络或真实子进程，不在 IDE 发行包里装入假授权。此包不写磁盘，也不签发能力。
+这是独立的 X 包，供后面的主控和 R45 对照。运行 `x check ide/recovery` 和 `x lower ide/recovery --out target/recovery`。不需要账号、设备、网络或真实子进程，不在 IDE 发行包里装入假授权。原来的状态机不写磁盘，也不签发能力。新增 Inbox 在实际调用时需要单独授权的只读回执和任务监督者。
 
 ## 现有入口核查
 
@@ -16,3 +16,12 @@
 4. [journal.x](journal.x) 用 FakeProvider 分离外部记录和主控记录。每个操作独立保存完整内容及唯一操作号。step 返回 persist 时先持久化副本再走下一步。只有本次首次提交 dispatched 成功的执行者才可调用 perform。重启看到 dispatched 一律先查询，查不到结果即 confirm，不从进程是否存在推断写入失败。committed 后的 consult 要求接收端按操作号去重，deliver 首次成功后再推进 sent 和 acknowledged。重复调用不能增加 writes 或重复接收。此演练以两份各自原子保存的记录为前提，真实崩溃边界由 R45 验证。
 
 所有记录可由普通 X 代码构造，只适合在可信边界内解释。用户输入、模型输出和旧日志不能自行决定 verified、approved 或 resident。实际持久存储、令牌、监督进程和桌面 UI 接入分别随 R45、X28 和 X29 验收。
+
+## Inbox · 接续受管任务
+
+[接收组件](inbox.x) 只供可信 IDE 主控使用，不能注册给用户模型、项目或插件。编译 `x build ide/recovery --offline --out target/recovery`。将 recovery.Inbox 的 supervisor 键绑定到[原监督对象或同一日志恢复的对象](../../runtime/core/jobs.md)，receipts 仅可读取当前已认证主体的业务回执目录。目录须由可信接收端独占写入，与任务输出路径、项目和模型可写范围隔离。允许写入的 Folder 会被拒绝。此处未将组件装入默认桌面启动器。
+
+1. 首次登记由独立发起端完成，授权后台常驻后才可交给此组件。接收端在同一次持久提交中保存已接收的业务结果和 checkpoint.json，UTF-8，最多 65536 字节。内容使用公开的 Checkpoint，第 1 版 progress 是 std.jobs.Progress。初始序号 0、阶段 reserved、acknowledged 为 false，lease 必须原样保存，不能用 PID 或业务名称重建。
+2. poll 重新读取登记、核对监督者与上次进度，只返回紧邻的一条 incoming。按完整登记和事件序号去重，把输出通道、字节及状态与新序号一起提交。未提交时重复轮询可再次得到相同事件。waiting 表示暂无更新，review 要人工核实。拒绝损坏、超前和不一致的回执，不发起任何进程。
+3. 收到 completed 并持久保存后，poll 返回 confirm。此时才能调用 confirm，它再次核对登记和终态，成功后返回 true。若回答丢失，先 poll，监督者已接收时为 done。更换业务回执要串行，不能把确认结果套给另一个任务。已确认任务的旧序号副本必须核实，不能当新任务启动。
+4. 实测使用临时 Rust 嵌入端、独立测试发起线、只读目录与一份真实监督日志。两端同一代先持久化终态，销毁并恢复运行时再确认，重新恢复后查 done。该验证没有模拟整机断电，也没有证明日常 IDE 主控已按上述要求原子保存用户数据。实际启动器仍需完成绑定及接收端事务。
