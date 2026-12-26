@@ -1,0 +1,2 @@
+pack snapshotdb @1.0.0
+depend flatpack @1.0 from path "../flatpack"
