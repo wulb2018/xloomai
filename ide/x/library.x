@@ -1,4 +1,5 @@
 use std.json
+use std.fs
 use std.text
 use std.project
 use std.encode
@@ -291,7 +292,15 @@ fn next_version(archives: List[String], exports: List[String]) -> Result[I64, St
     return ok(last + 1)
 }
 
+record TrialImage {
+    name: String
+    file: fs.Entry
+    chunks: List[Bytes]
+    tools: List[ToolInfo]
+}
+
 record LiveSwitch {
+    images: List[TrialImage]
     request: RestoreRequest
     surface: Surface
 }

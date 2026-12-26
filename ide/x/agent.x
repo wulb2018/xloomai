@@ -1,4 +1,5 @@
 use std.fs
+use std.hash
 use std.json
 use std.net
 use std.project
@@ -608,6 +609,14 @@ strand Studio @1 {
     }
 
     fn next_player(data: String) -> Result[Panel, String] uses fire {
+        if operation == "trial" {
+            const result = trial_result(as_json(data)) else |why| {
+                set switching = none
+                set playing = none
+                return err("试启动未通过，原应用继续运行。\{why}")
+            }
+            return ok(result)
+        }
         if operation == "switch" {
             const switched = fire switch_result(as_json(data))
                 compensate none
@@ -1838,7 +1847,7 @@ strand Studio @1 {
         set paused = true
         return ok(
             inspection(
-                "将 \{active} 正在运行的应用和项目源码切到第 \{n} 版。\n\{summary}\n先测试、构建，再按 keep 迁移当前数据，不恢复旧数据。新代码将沿用以下运行权限，请核对。\n\{access}\n/确认 切换，/取消 保持原版。",
+                "将 \{active} 正在运行的应用和项目源码切到第 \{n} 版。\n\{summary}\n先测试、构建，用无额外授权的独立进程试启动。通过后按 keep 迁移当前数据，不恢复旧数据。新代码将沿用以下运行权限，请核对。\n\{access}\n/确认 切换，/取消 保持原版。",
             ),
         )
     }
@@ -1851,6 +1860,31 @@ strand Studio @1 {
             return err("历史版本或项目已变化，请重新选择。")
         }
         return read_delivery(raw: raw, app: active, edition: change.number)
+    }
+
+    fn trial_image(item: project.Image) -> Result[TrialImage, String] {
+        const image = inspect_export(path: item.path, image: true)?
+        const raw = compiled.read_text(schema_path(item.path)?) else {
+            return err("无法核对试启动接口。")
+        }
+        const catalog = json.decode[Catalog](raw) else {
+            return err("试启动接口无效。")
+        }
+        var chunks: List[Bytes] = []
+        var offset = 0
+        while offset < image.entry.size {
+            const data = compiled.read(path: item.path, start: offset, len: 1048576) else {
+                return err("无法核对试启动镜像。")
+            }
+            if data.len() == 0 or data.len() > image.entry.size - offset {
+                return err("试启动镜像长度变化。")
+            }
+            chunks.push(hash.sha256(data))
+            set offset = offset + data.len()
+        }
+        return ok(
+            TrialImage { name: item.name, file: image.entry, chunks: chunks, tools: catalog.tools },
+        )
     }
 
     fn begin_switch(input: String, change: RestoreRequest) -> Result[Panel, String] uses fire {
@@ -1905,15 +1939,109 @@ strand Studio @1 {
         }
         switching_base()?
         verify_switch(change)?
+        var candidates: List[TrialImage] = []
+        for item in next.images {
+            const image = trial_image(item)?
+            if image.tools.map(
+                |tool_info| tool_info.name,
+            ) != next.methods.get(item.name).unwrap_or([]) {
+                return err("试启动前工具说明变化。")
+            }
+            candidates.push(image)
+        }
         const folder = compiled.place()
-        const paths = next.images.map(|item| "\{folder}/\{item.path}")
+        var args = ["--control"]
+        for item in next.images {
+            args.push("\{folder}/\{item.path}")
+        }
+        const spec = ProcessSpec { command: installed_host(kit.place())?, args: args }
+        const op = trial_io(target: json.to_value(spec), start: true, body: "", finish: false)
+        set phase = copy("正在独立试启动历史版本")
+        set switching = copy(
+            some(LiveSwitch { request: change, surface: next, images: candidates }),
+        )
+        set operation = copy("trial")
+        set started_lines = copy([])
+        set playing = copy(some(op))
+        set tested_revision = copy("")
+        return ok(transfer(op))
+    }
+
+    fn trial_result(packet: json.Value) -> Result[Panel, String] {
+        const plan = switching else {
+            return err("没有待切换的版本。")
+        }
+        const previous = playing else {
+            return err("没有试启动请求。")
+        }
+        if json.get[json.Value](value: packet, path: "$.error").is_ok() {
+            return err(field(v: packet, key: "error"))
+        }
+        const value = as_json(field(v: packet, key: "body"))
+        const event = field(v: value, key: "event")
+        if json.get[json.Value](value: value, path: "$.error").is_ok() {
+            return err(field(v: value, key: "error"))
+        }
+        if previous.write.is_empty() {
+            if json.get[json.Value](
+                value: value,
+                path: "$.id",
+            ).is_ok() or json.get[json.Value](value: value, path: "$.ok").is_ok() {
+                return err("试启动事件与应答混杂。")
+            }
+            var body = ""
+            if event == "active" {
+                const name = field(v: value, key: "strand")
+                if not plan.surface.methods.contains(name) or started_lines.contains(name) {
+                    return err("激活的线与候选版本不符。")
+                }
+                started_lines.push(copy(name))
+            } else {
+                if event != "ready" or started_lines.len() != plan.images.len() {
+                    return err("未能在无额外权限的环境激活全部应用线。")
+                }
+                set body = "{\"id\":11,\"op\":\"tools\"}"
+            }
+            const op = trial_io(target: as_json("{}"), start: false, body: body, finish: false)
+            set playing = copy(some(op))
+            return ok(transfer(op))
+        }
+        if not previous.finish {
+            if not event.is_empty() or number(v: value, key: "id") != 11 or not check_trial_tools(
+                value: value,
+                candidates: plan.images,
+            ) {
+                return err("试启动的工具列表与构建结果不符。")
+            }
+            const op = trial_io(
+                target: as_json("{}"),
+                start: false,
+                body: "{\"id\":12,\"op\":\"stop\"}",
+                finish: true,
+            )
+            set playing = copy(some(op))
+            return ok(transfer(op))
+        }
+        if not event.is_empty() or classify_replace(value: value, expected: 12) != "applied" {
+            return err("试启动进程没有确认停止。")
+        }
+        switching_base()?
+        verify_switch(plan.request)?
+        for i in 0..plan.images.len() {
+            const actual = trial_image(plan.surface.images[i])?
+            if plan.images[i] != actual {
+                return err("试启动期间镜像已变化。")
+            }
+        }
+        set phase = copy("正在切换应用版本")
+        const folder = compiled.place()
+        const paths = plan.surface.images.map(|item| "\{folder}/\{item.path}")
         const op = preview_io(
             target: as_json("{}"),
             start: false,
             body: "{\"id\":10,\"op\":\"replace\",\"images\":\{json.encode(paths)}}",
         )
         set operation = copy("switch")
-        set switching = copy(some(LiveSwitch { request: change, surface: next }))
         set playing = copy(some(op))
         set reads = 0
         set tested_revision = copy("")

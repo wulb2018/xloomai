@@ -282,3 +282,32 @@ fn page_reply(ticket: I64, body: String) -> Panel {
     }
     return screen_reply("{\"pageTicket\":\{ticket},\"ok\":\{json.encode(result)}}")
 }
+
+// 试启动走独立控制管道。只装载镜像，不带数据目录、权限或常驻工具。
+fn trial_io(target: json.Value, start: Bool, body: String, finish: Bool) -> Exchange {
+    var op = preview_io(target: target, start: start, body: body)
+    set op.channel = "trial"
+    set op.finish = finish
+    return op
+}
+
+fn check_trial_tools(value: json.Value, candidates: List[TrialImage]) -> Bool {
+    const docs = json.get[List[json.Value]](value: value, path: "$.ok.strands") else {
+        return false
+    }
+    var seen: List[String] = []
+    for doc in docs {
+        const name = field(v: doc, key: "strand")
+        const methods = json.get[List[ToolInfo]](value: doc, path: "$.tools") else {
+            return false
+        }
+        if seen.contains(name) or methods.is_empty() or not candidates.any(
+            |item| item.name == name and item.tools == methods,
+        ) {
+            return false
+        }
+        seen.push(name)
+    }
+    // xhost 的 tools 回答不列没有工具的线，其激活事件仍须核对。
+    return candidates.all(|item| seen.contains(item.name) or item.tools.is_empty())
+}
