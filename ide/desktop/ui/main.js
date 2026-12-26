@@ -42,7 +42,7 @@ function renderPermission(r){
   const a=item.approval, b=a.binding, s=b.scope;
   permissionTicket=r.ticket;
   const localProvider={
-    'local-program-v1':'xstudio-program','local-command-v1':'xstudio-command',
+    'connector-tool-v1':'xstudio-connector','local-program-v1':'xstudio-program','local-command-v1':'xstudio-command',
     'local-directory-v1':'xstudio-local','local-read-file-v1':'xstudio-read',
     'local-create-file-v1':'xstudio-create','local-write-file-v1':'xstudio-write'
   };
@@ -655,13 +655,23 @@ host.addEventListener('message', ({data:r}) => {
     case 'screen': renderSurface(r); break;
     case 'answer':
       listingTicket=r.listing?.ticket??null;
+      $('rememberListing').textContent='允许 7 天';
       $('rememberListing').hidden=!listingTicket;
       $('approveAction').dataset.text = r.resident ? '/确认常驻' : '/确认';
       $('approveAction').textContent = r.resident ? '确认常驻' : listingTicket ? '仅这次' : '确认';
       $('listingDetails').hidden=!listingTicket;
       $('listingDetails').open=false;
       $('listingFacts').textContent=listingTicket ? JSON.stringify(r.listing.page,null,2) : '';
-      if(listingTicket){
+      if(listingTicket && r.listing.connector){
+        const {details:d,stage,page,declaration}=r.listing.page;
+        const inspect=stage==='inspect';
+        $('permissionKind').value='connector';
+        $('rememberListing').textContent=inspect?'核对工具':'信任并允许 7 天';
+        const summary=d.app+' · '+d.server+' / '+d.tool+'\n'+d.command+'\n启动参数 '+JSON.stringify(d.argv)+'\n工具参数 '+JSON.stringify(d.args)+'\n结果发给 '+d.address+' 的 '+d.model;
+        const notice='仅限你已核实的独立、只读、非敏感程序。程序以当前用户权限运行，可读取部分系统环境。不要信任脚本、解释器或依赖可变文件的命令。';
+        const policy=inspect?'“核对工具”会先启动服务读取声明，不调用工具。':('服务声明只读、无破坏性且不访问外界。请独立核实，声明不保证实际行为。\n允许后，可重复启动此程序并调用同一工具和参数，直到 '+new Date(page.offer.expires).toLocaleString('zh-CN',{hour12:false})+'。停止运行会收回授权。');
+        show(summary+'\n\n'+notice+'\n'+policy+'\n“仅这次”按普通方式调用，不保存决定。\n程序 SHA-256 '+d.image+(declaration?'\n声明 SHA-256 '+declaration:''),false,true);
+      }else if(listingTicket){
         const {offer}=r.listing.page, b=offer.evidence.binding;
         const expiry=new Date(offer.expires).toLocaleString('zh-CN',{hour12:false});
         if(r.listing.native){
