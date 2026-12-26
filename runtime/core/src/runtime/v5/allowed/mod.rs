@@ -26,6 +26,7 @@ pub use readers::objects::endpoint::{Network, NetworkPort, Service};
 pub use readers::objects::gui::{Browser, Desktop};
 pub use readers::objects::ipc::{LocalPort, ViewObject, ViewPolicy};
 pub use readers::objects::jobs::{JobPolicy, JobSupervisor};
+pub use readers::objects::vault::Identity;
 pub(super) use readers::{Delivery, Readers};
 mod programs;
 mod system;
@@ -52,6 +53,9 @@ enum Kind {
     Supervisor,
     Gui,
     Browser,
+    Administration,
+    Credentials,
+    Identity,
     Views,
     Server,
     Tcp,
@@ -80,6 +84,9 @@ pub(super) enum Contract {
     Supervisor,
     Gui,
     Browser,
+    Administration,
+    Credentials,
+    Identity,
     Views,
     Server,
     Tcp,
@@ -112,6 +119,9 @@ impl Kind {
             Self::Supervisor => "Supervisor",
             Self::Gui => "Gui",
             Self::Browser => "Browser",
+            Self::Administration => "Administration",
+            Self::Credentials => "Credentials",
+            Self::Identity => "Identity",
             Self::Views => "Views",
             Self::Server => "Server",
             Self::Tcp => "Tcp",
@@ -137,6 +147,9 @@ impl Kind {
             Self::Supervisor => "std.jobs.Supervisor@1",
             Self::Gui => "std.gui.Native@1",
             Self::Browser => "std.web.Browser@1",
+            Self::Administration => "std.vault.Administration@1",
+            Self::Credentials => "std.vault.Credentials@1",
+            Self::Identity => "std.vault.Identity@1",
             Self::Views => "std.ipc.Views@1",
             Self::Server => "std.net.Server@1",
             Self::Tcp => "std.net.Tcp@1",
@@ -154,7 +167,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 26] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -163,6 +176,9 @@ impl Contract {
         Self::Supervisor,
         Self::Gui,
         Self::Browser,
+        Self::Administration,
+        Self::Credentials,
+        Self::Identity,
         Self::Views,
         Self::Server,
         Self::Tcp,
@@ -191,6 +207,9 @@ impl Contract {
             Self::Supervisor => Kind::Supervisor,
             Self::Gui => Kind::Gui,
             Self::Browser => Kind::Browser,
+            Self::Administration => Kind::Administration,
+            Self::Credentials => Kind::Credentials,
+            Self::Identity => Kind::Identity,
             Self::Views => Kind::Views,
             Self::Server => Kind::Server,
             Self::Tcp => Kind::Tcp,
@@ -216,6 +235,9 @@ impl Contract {
             Self::Supervisor => "std.jobs.Supervisor",
             Self::Gui => "std.gui.Native",
             Self::Browser => "std.web.Browser",
+            Self::Administration => "std.vault.Administration",
+            Self::Credentials => "std.vault.Credentials",
+            Self::Identity => "std.vault.Identity",
             Self::Views => "std.ipc.Views",
             Self::Server => "std.net.Server",
             Self::Tcp => "std.net.Tcp",
@@ -243,6 +265,9 @@ impl Contract {
         static LINKS: OnceLock<Abi> = OnceLock::new();
         static SUPERVISOR: OnceLock<Abi> = OnceLock::new();
         static GUI: OnceLock<Abi> = OnceLock::new();
+        static IDENTITY: OnceLock<Abi> = OnceLock::new();
+        static CREDENTIALS: OnceLock<Abi> = OnceLock::new();
+        static ADMINISTRATION: OnceLock<Abi> = OnceLock::new();
         static WEB: OnceLock<Abi> = OnceLock::new();
         static VIEWS: OnceLock<Abi> = OnceLock::new();
         static SERVER: OnceLock<Abi> = OnceLock::new();
@@ -270,6 +295,9 @@ impl Contract {
             Self::Supervisor => (&SUPERVISOR, include_str!("jobs-supervisor.xir")),
             Self::Gui => (&GUI, include_str!("gui-native.xir")),
             Self::Browser => (&WEB, include_str!("web-browser.xir")),
+            Self::Administration => (&ADMINISTRATION, include_str!("vault-administration.xir")),
+            Self::Credentials => (&CREDENTIALS, include_str!("vault-credentials.xir")),
+            Self::Identity => (&IDENTITY, include_str!("vault-identity.xir")),
             Self::Views => (&VIEWS, include_str!("ipc-views.xir")),
             Self::Server => (&SERVER, include_str!("net-server.xir")),
             Self::Tcp => (&TCP, include_str!("net-tcp.xir")),
@@ -333,6 +361,9 @@ enum What {
     Supervisor(Arc<JobSupervisor>, OnceLock<StrandId>),
     Gui(Arc<readers::objects::gui::Gui>),
     Browser(Arc<readers::objects::gui::Gui>),
+    Administration(Arc<readers::objects::vault::Access>),
+    Credentials(Arc<readers::objects::vault::Access>),
+    Identity(Identity),
     Views(ViewPolicy, OnceLock<StrandId>),
     Endpoint(Kind, Arc<Network>, OnceLock<StrandId>),
     Sessions(Arc<crate::program::session::Grant>, OnceLock<StrandId>),
@@ -366,6 +397,9 @@ impl What {
             Self::Supervisor(..) => Kind::Supervisor,
             Self::Gui(..) => Kind::Gui,
             Self::Browser(..) => Kind::Browser,
+            Self::Administration(..) => Kind::Administration,
+            Self::Credentials(..) => Kind::Credentials,
+            Self::Identity(..) => Kind::Identity,
             Self::Views(..) => Kind::Views,
             Self::Endpoint(k, ..) | Self::Objects(k, ..) => *k,
             Self::Sessions(..) => Kind::Sessions,
@@ -381,7 +415,11 @@ impl What {
             Self::Folder(f) => f.place(),
             Self::Environment(_) => "std.os.Environment@1".into(),
             Self::Supervisor(..) => self.kind().iface().into(),
-            Self::Gui(..) | Self::Browser(..) => self.kind().iface().into(),
+            Self::Gui(..)
+            | Self::Browser(..)
+            | Self::Administration(..)
+            | Self::Credentials(..)
+            | Self::Identity(..) => self.kind().iface().into(),
             Self::Links(..) | Self::Views(..) => self.kind().iface().into(),
             Self::Endpoint(k, ..) | Self::Objects(k, ..) => k.iface().into(),
             Self::Sessions(..) => Kind::Sessions.iface().into(),
@@ -686,6 +724,9 @@ impl Call<'_> {
         let reply = match contract {
             Contract::Supervisor => self.jobs(site, member, input, mem).await?,
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
+            Contract::Administration => self.administration(site, member, input, mem).await?,
+            Contract::Credentials => self.credentials(site, member, input, mem).await?,
+            Contract::Identity => self.identity(site, member, input, mem).await?,
             Contract::Links | Contract::Views => {
                 self.ipc(site, contract, member, input, mem).await?
             }

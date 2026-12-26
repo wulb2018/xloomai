@@ -23,6 +23,7 @@ struct OpenFile {
 }
 
 enum Device {
+    Credential(Box<x_keys::vault::Reference>),
     Local(Box<objects::ipc::Local>),
     Network(Box<objects::endpoint::Transport>),
     Session(Box<crate::program::session::Session>),
@@ -116,6 +117,7 @@ impl Delivery {
                 Device::Session(s) => s.consume(next),
                 Device::Local(x) => x.accept(next),
                 Device::Network(n) => n.accept(next),
+                Device::Credential(_) => return false,
             }
             // pay 恰在交付后到期时，不能把已推进的位置报告成未消费。
             *received = true;
