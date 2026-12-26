@@ -1147,6 +1147,120 @@ strand Studio @1 {
         return access_plan(link: link, model: model, profile: profile, kind: "read_computer_file")
     }
 
+    /// 仅允许已审核的直接前台调用。命令须完整匹配，不解析 shell 字符。
+    tool native_plan(link: Connection, model: String, profile: String) -> Option[String] {
+        if busy or connecting or not paused or queue.is_empty() or requested_by != some(
+            command_owner(link: link, model: model),
+        ) {
+            return none
+        }
+        const call = queue[0]
+        const owner = notice_owner(link: link, model: model, profile: profile) else {
+            return none
+        }
+        if revision.is_empty() or desk.read_text("apps/\{active}.json").unwrap_or("") != revision {
+            return none
+        }
+        const exe = local_path("\{kit.place()}/x.exe")
+        var args: List[String] = []
+        var folder = ""
+        var request = ""
+        if call.name == "command" {
+            const spec = json.decode[Operation](target_json) else {
+                return none
+            }
+            if spec.seconds < 5 or spec.stop or spec.id != next_job or next_job >= 9007199254740991 {
+                return none
+            }
+            set folder = local_path(spec.folder)
+            set request = spec.command
+            if request == "x doctor --json" {
+                set args = ["doctor", "--json"]
+            } else if request == "x doctor" {
+                set args = ["doctor"]
+            } else if request == "x --version" {
+                set args = ["--version"]
+            } else if request == "x --help" {
+                set args = ["--help"]
+            } else {
+                return none
+            }
+        } else if call.name == "run_program" {
+            if local_path(field(v: call.args, key: "program")) != exe {
+                return none
+            }
+            set folder = local_path(field(v: call.args, key: "folder"))
+            set args = json.get[List[String]](value: call.args, path: "$.args").unwrap_or([])
+            if args != ["--version"] and args != ["--help"] and args != ["doctor"] and args != [
+                "doctor",
+                "--json",
+            ] {
+                return none
+            }
+        } else {
+            return none
+        }
+        return some(
+            json.encode(
+                [
+                    owner.project,
+                    owner.provider,
+                    owner.model,
+                    folder,
+                    call.id,
+                    fingerprint(revision),
+                    call.name,
+                    exe,
+                    json.encode(args),
+                    request,
+                ],
+            ),
+        )
+    }
+
+    /// 仅接收与原计划一致的直接调用结果，前台调用不会转为后台。
+    tool native_result(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+        confirmed: Bool,
+        code: I64,
+        output: String,
+        errors: String,
+    ) -> Panel uses fire {
+        if native_plan(
+            link: link,
+            model: model,
+            profile: profile,
+        ) != some(expected) {
+            return say("程序请求已变化，结果未发送。")
+        }
+        if not confirmed or output.bytes().len() > 65536 or errors.bytes().len() > 65536 {
+            set paused = false
+            set target_json = copy("")
+            set requested_by = none
+            set queue = copy([])
+            set messages = copy([])
+            set captures = copy([])
+            set interactive = false
+            return say("程序执行或审批记录未确认，结果未发送。本轮已停止。")
+        }
+        var text_result = "退出码 \{code}\n\{output}\n\{errors}"
+        if queue[0].name == "command" {
+            const combined = "\{output}\{errors}"
+            set text_result = "{\"id\":\{next_job},\"running\":false,\"code\":\{code},\"output\":\{json.encode(combined)}}"
+            set next_job = next_job + 1
+        }
+        set paused = false
+        set target_json = copy("")
+        set requested_by = none
+        set ready_result = copy(some(text_result))
+        const reply = fire dispatch(input: "", link: link, model: model)
+            compensate none
+        return reply
+    }
+
     var guarded_write: Bool = false
     var writing: Option[String] = none
 
@@ -1611,7 +1725,7 @@ strand Studio @1 {
             const spec = isolated(call: call, bin: kit.place())?
             set target_json = copy(json.encode(spec))
             set hint = "此操作的结果将发给所选模型。"
-            if call.name == "list_folder" or call.name == "read_computer_file" or call.name == "change_file" {
+            if call.name == "list_folder" or call.name == "read_computer_file" or call.name == "change_file" or call.name == "run_program" {
                 set requested_by = copy(some(command_owner(link: link, model: model)))
             }
             if call.name == "change_file" {

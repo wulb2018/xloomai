@@ -1,5 +1,6 @@
 //! Only the trusted desktop may inspect this profile's local approval history.
 //! Paths come from a pending Studio action. The page only returns an opaque ticket.
+mod program;
 use super::{json, post, why, Host, Result, Session, Value};
 use std::{
     os::windows::fs::MetadataExt,
@@ -17,6 +18,7 @@ const IMAGE: &str = "recovery.Permissions.xs";
 
 #[derive(Default)]
 pub(super) struct History {
+    running: Option<program::Running>,
     ticket: u64,
     pending: Option<Pending>,
     visible: Option<(Kind, i64, Value)>,
@@ -69,6 +71,8 @@ impl Session {
         let stale = "授权记录已变化，请重新查看。";
         let action = request["action"].as_str().unwrap_or("");
         let kind = match request["kind"].as_str() {
+            Some("program") => Kind::Program,
+            Some("command") => Kind::Command,
             Some("read") => Kind::Read,
             Some("create") => Kind::Create,
             Some("write") => Kind::Write,
@@ -109,7 +113,7 @@ impl Session {
                     return Err(stale.into());
                 }
                 if kind != Kind::Names {
-                    self.file_book(kind, false)?
+                    self.scoped_book(kind, false)?
                         .withdraw(serial)
                         .map_err(|_| uncertain)?;
                 } else {
@@ -147,15 +151,22 @@ enum Kind {
     Read,
     Create,
     Write,
+    Program,
+    Command,
 }
 
 impl Kind {
+    fn native(self) -> bool {
+        matches!(self, Self::Program | Self::Command)
+    }
     fn writing(self) -> bool {
         matches!(self, Self::Create | Self::Write)
     }
     fn principal(self) -> &'static str {
         match self {
             Self::Names => SPACE,
+            Self::Program => "xstudio-program",
+            Self::Command => "xstudio-command",
             Self::Read => "xstudio-read",
             Self::Create => "xstudio-create",
             Self::Write => "xstudio-write",
@@ -164,6 +175,8 @@ impl Kind {
     fn provider(self) -> &'static str {
         match self {
             Self::Names => "local-directory-v1",
+            Self::Program => "local-program-v1",
+            Self::Command => "local-command-v1",
             Self::Read => "local-read-file-v1",
             Self::Create => "local-create-file-v1",
             Self::Write => "local-write-file-v1",
@@ -194,6 +207,8 @@ impl History {
 impl Session {
     fn permission_host(&self, kind: Kind) -> Result<Host> {
         let dir = self.root.join(match kind {
+            Kind::Program => "program-permissions",
+            Kind::Command => "command-permissions",
             Kind::Read => "read-permissions",
             Kind::Create => "create-permissions",
             Kind::Write => "write-permissions",
@@ -210,9 +225,11 @@ impl Session {
         .map_err(|_| "授权记录被占用或无法读取，请稍后重试。".into())
     }
 
-    fn file_book(&self, kind: Kind, first: bool) -> Result<Book> {
+    fn scoped_book(&self, kind: Kind, first: bool) -> Result<Book> {
         let (name, provider) = match kind {
             Kind::Names => return Err(STALE.into()),
+            Kind::Program => ("program.book", Provider::Program),
+            Kind::Command => ("command.book", Provider::Command),
             Kind::Read => ("read.book", Provider::ReadFile),
             Kind::Create => ("create.book", Provider::CreateFile),
             Kind::Write => ("write.book", Provider::WriteFile),
@@ -242,7 +259,11 @@ impl Session {
         }
         self.history.clear_offer();
         let text = message.as_str().unwrap_or("");
-        let kind = if text.starts_with("请求确认 · read_computer_file\n") {
+        let kind = if text.starts_with("请求确认 · run_program\n") {
+            Kind::Program
+        } else if text.starts_with("请求确认 · command\n") {
+            Kind::Command
+        } else if text.starts_with("请求确认 · read_computer_file\n") {
             Kind::Read
         } else if text.starts_with("请求确认 · change_file\n") {
             Kind::Create
@@ -339,12 +360,13 @@ impl Session {
             "xide.Studio",
             match kind {
                 Kind::Names => "listing_plan",
+                Kind::Program | Kind::Command => "native_plan",
                 Kind::Read => "reading_plan",
                 Kind::Create | Kind::Write => "writing_plan",
             },
             identity.clone(),
         )?;
-        if kind.writing() && plan.is_null() && approved.is_none() {
+        if (kind.writing() || kind.native()) && plan.is_null() && approved.is_none() {
             return Ok(Some(Value::Null));
         }
         let raw = plan
@@ -358,10 +380,17 @@ impl Session {
         } else {
             [raw.to_owned(), String::new()]
         };
-        let [app, provider, engine, path, _, source]: [String; 6] =
-            serde_json::from_str(&base).map_err(why)?;
+        let ([app, provider, engine, path, _, source], native) = if kind.native() {
+            let (head, info) = program::Plan::decode(kind, &self.bin, raw)?;
+            (head, Some(info))
+        } else {
+            (
+                serde_json::from_str::<[String; 6]>(&base).map_err(why)?,
+                None,
+            )
+        };
         let target = Path::new(&path);
-        let dir = if kind != Kind::Names {
+        let dir = if kind != Kind::Names && !kind.native() {
             target.parent().ok_or(STALE)?
         } else {
             target
@@ -406,12 +435,20 @@ impl Session {
             .and_then(|p| p.strip_prefix(r"\\?\"))
             .ok_or(STALE)?;
         if !actual.eq_ignore_ascii_case(&checked.to_str().ok_or(STALE)?.replace('/', r"\"))
-            || absolute.starts_with(self.root.canonicalize().map_err(why)?)
+            || (absolute.starts_with(self.root.canonicalize().map_err(why)?)
+                && !(kind == Kind::Command
+                    && absolute == self.root.join("buildbox").canonicalize().map_err(why)?))
         {
             return Err("仅支持普通本地目录。".into());
         }
         let publisher = format!("{source}/{provider}");
-        let purpose = if kind == Kind::Create {
+        let purpose = if let Some(info) = &native {
+            format!(
+                "向 {} 的 {engine} 返回 {} 的前台结果，工作目录 {path}",
+                v.address()?.0,
+                info.executable.display()
+            )
+        } else if kind == Kind::Create {
             format!(
                 "允许 {} 的 {engine} 在名称空缺时新建 {path}",
                 v.address()?.0
@@ -462,7 +499,14 @@ impl Session {
             name: target.file_name().and_then(|s| s.to_str()).ok_or(STALE)?,
             max_bytes: 65536,
         };
-        let action = if kind == Kind::Create {
+        let launch = native.as_ref().map(program::Plan::launch);
+        let action = if let Some(ref launch) = launch {
+            if kind == Kind::Command {
+                Action::Command(launch)
+            } else {
+                Action::Program(launch)
+            }
+        } else if kind == Kind::Create {
             Action::CreateFile(&leaf)
         } else if kind == Kind::Write {
             Action::WriteFile(&leaf)
@@ -471,16 +515,16 @@ impl Session {
         };
         enum Local {
             Names(DirectoryBook),
-            Text(Book),
+            Scoped(Book),
         }
         let temporary;
         let mut book = if kind != Kind::Names {
-            Local::Text(self.file_book(kind, first)?)
+            Local::Scoped(self.scoped_book(kind, first)?)
         } else {
             Local::Names(self.book(first)?)
         };
         let proof_for = |book: &Local, n| match book {
-            Local::Text(b) => b.proof(n, &subject, &action),
+            Local::Scoped(b) => b.proof(n, &subject, &action),
             Local::Names(b) => b.proof(n, &req),
         };
         let expires = if let Some(pending) = &approved {
@@ -496,7 +540,7 @@ impl Session {
             now + 7 * 24 * 3600 * 1000
         };
         let offer = match &book {
-            Local::Text(b) => b.offer(&subject, &action, expires),
+            Local::Scoped(b) => b.offer(&subject, &action, expires),
             Local::Names(b) => b.offer(&req, expires),
         }
         .map_err(why)?;
@@ -543,7 +587,7 @@ impl Session {
                 return Err(STALE.into());
             }
             let n = one.approve(offer, &subject, &action).map_err(why)?;
-            book = Local::Text(one);
+            book = Local::Scoped(one);
             n
         } else if let Some(n) = existing {
             if approved.is_some() {
@@ -569,7 +613,10 @@ impl Session {
                     shown: page.clone(),
                     created: Instant::now(),
                 });
-                return Ok(Some(json!({"ticket":token,"path":path,"page":page})));
+                let details=native.as_ref().map(|n|json!({"exe":n.executable,"args":n.args,"folder":n.directory,"command":n.command}));
+                return Ok(Some(
+                    json!({"ticket":token,"path":path,"page":page,"native":details}),
+                ));
             };
             if page != pending.shown {
                 return Err(STALE.into());
@@ -579,7 +626,7 @@ impl Session {
             let serial = decision["ok"].as_i64().ok_or(STALE)?;
             host.save_history()?;
             if match &mut book {
-                Local::Text(b) => b.approve(offer, &subject, &action),
+                Local::Scoped(b) => b.approve(offer, &subject, &action),
                 Local::Names(b) => b.approve(offer, &req),
             }
             .map_err(why)?
@@ -596,8 +643,26 @@ impl Session {
             }
             host.save_history()?;
         }
+        if let Some(native) = native {
+            let Local::Scoped(b) = book else {
+                return Err(STALE.into());
+            };
+            identity["expected"] = plan;
+            self.history.running = Some(program::Running::start(
+                b,
+                host,
+                serial,
+                proof,
+                identity,
+                _config_guard,
+                &subject,
+                native,
+            )?);
+            self.busy = Some(false);
+            return Ok(None);
+        }
         if kind.writing() {
-            let Local::Text(b) = &book else {
+            let Local::Scoped(b) = &book else {
                 return Err(STALE.into());
             };
             self.claim_write(&identity, &plan, true)?;
@@ -641,7 +706,7 @@ impl Session {
             return Ok(None);
         }
         let result = match &mut book {
-            Local::Text(b) => {
+            Local::Scoped(b) => {
                 let bytes = b
                     .read_file(serial, &subject, &leaf)
                     .map_err(|_| "无法读取该文件或超过 64 KiB。")?;
