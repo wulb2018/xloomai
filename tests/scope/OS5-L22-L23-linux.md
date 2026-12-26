@@ -40,3 +40,18 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS "$@"
 
 web.open 依次报告 no_desktop 和 no_engine。待 GTK 3 与 WebKitGTK 4.1 可用后
 复跑第二条调用。仍待验证真正浏览器中的弹窗、拖放、刷新、并发关窗和门户交互。
+
+## [A] L22–23 · WSL 临时 GTK 3 类型库复核
+
+2026-12-26，基线 44a26fd。系统已有 libgtk-3-0t64 3.24.52、Xvfb、xauth 和
+WSLg Wayland。只将 Ubuntu 26.04 对应版本的 gir1.2-gtk-3.0、atk、freedesktop、
+gdkpixbuf、harfbuzz 和 pango 类型库解包到工作树 target 下。保留原有类型库，
+复制后补齐缺项。只在独立的私有挂载命名空间中将合并目录只读绑定到
+/usr/lib/x86_64-linux-gnu/girepository-1.0，退出后确认原环境不变。
+
+- 在该环境执行 `xvfb-run -a python3 -B tools/os5/native.py`。无显示时 no_desktop，
+  X11（Xvfb）和 Wayland（WSLg）各返回 two_windows_drained。
+- 用上节 pages 产物，分别指定 GDK_BACKEND=x11（Xvfb）与 wayland（不传 DISPLAY）。
+  两端 web.open 退出码 1，均返回 library、no_engine、raw absent、retry no。
+- 离开该环境后执行 `python3 -B tools/os5/native.py --expect-missing-gtk`，
+  三项均为 no_desktop。仍缺真实输入法选词、读屏及 WebKit 页面交互验收。
