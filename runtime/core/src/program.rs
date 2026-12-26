@@ -2,6 +2,7 @@
 mod detail;
 mod input;
 pub(crate) mod session;
+pub(crate) mod speech;
 use crate::child::{StartError, Stop};
 pub(crate) use detail::*;
 use input::Writer;
