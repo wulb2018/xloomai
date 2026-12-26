@@ -1831,17 +1831,14 @@ strand Studio @1 {
         set switching = none
         set playing = none
         const why = field(v: value, key: "error")
-        const changed = why.starts_with("新版本已经换上，但是数据没有存好")
-        const ack = json.get[json.Value](value: value, path: "$.ok")
-        if number(v: value, key: "id") != 10 or not field(v: packet, key: "error").is_empty() or (
-            why.is_empty()
-            and (not ack.is_ok() or ack.unwrap_or(json.Value.null) != json.Value.null)
-        ) or (not why.is_empty() and ack.is_ok()) {
+        const outcome = classify_replace(value: value, expected: 10)
+        const changed = outcome == "unsaved"
+        if outcome == "unknown" or not field(v: packet, key: "error").is_empty() {
             set running = none
             set live_source = copy("")
             return err("换版结果未确认，已停止页面调用。请核对应用数据后重新打开，勿直接重试。")
         }
-        if not why.is_empty() and not changed {
+        if outcome == "rejected" {
             return err("换版未通过，保留原来的源码和页面。\n\{why}")
         }
         const request = plan.request

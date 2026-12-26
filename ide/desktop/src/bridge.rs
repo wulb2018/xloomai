@@ -784,14 +784,40 @@ impl Session {
                     file.display().to_string(),
                 ],
             )?);
-            self.activated(image.into())
+            self.activated(image.into(), String::new());
+            Ok(())
         }
     }
 
-    fn activated(&mut self, image: String) -> Result<()> {
+    fn activated(&mut self, image: String, mut warning: String) {
         self.last = image;
-        save(&self.root.join("active.txt"), self.last.as_bytes())?;
-        post(json!({"event":"app"}));
+        if let Err(e) = save(&self.root.join("active.txt"), self.last.as_bytes()) {
+            if !warning.is_empty() {
+                warning.push('\n');
+            }
+            warning.push_str(&format!(
+                "应用已在运行，但未能记录启动版本。下次打开可能仍是旧版。{e}"
+            ));
+        }
+        post(json!({"event":"app","warning":warning}));
+    }
+
+    fn replaced(&mut self, reply: Value) -> Result<()> {
+        let target = self.changing.take().ok_or("没有待确认的换版。")?;
+        let status = self
+            .settings
+            .call("replacement_status", json!({"packet":reply.to_string()}));
+        let reason = reply["error"].as_str().unwrap_or_default();
+        match status.as_ref().ok().and_then(Value::as_str) {
+            Some("applied") => self.activated(target, String::new()),
+            Some("unsaved") => self.activated(target, reason.into()),
+            Some("rejected") => return Err(reason.into()),
+            _ => {
+                self.app = None;
+                post(json!({"event":"stopped","app":false}));
+                return Err("换版结果未确认，已关闭应用。请核对数据后再打开，勿直接重试。".into());
+            }
+        }
         Ok(())
     }
 
@@ -825,6 +851,10 @@ impl Session {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(_) => {
                 *host = None;
+                if app {
+                    self.changing = None;
+                    post(json!({"event":"stopped","app":false}));
+                }
                 if !app {
                     self.processes = Default::default();
                     self.player = Default::default();
@@ -833,12 +863,19 @@ impl Session {
             }
             Ok(v) => v,
         };
+        if app && self.changing.is_some() {
+            if r.get("id").is_none() && r["event"].is_string() {
+                return Ok(());
+            }
+            self.busy = None;
+            return self.replaced(r);
+        }
         if r["id"] == 2 {
             self.poll = Some(Instant::now() + Duration::from_millis(350));
             if r["ok"].as_str().is_some_and(|s| !s.is_empty()) {
                 post(json!({"event":"phase","text":r["ok"]}));
             }
-        } else if r["id"] == 1 || r["id"] == 3 {
+        } else if r["id"] == 1 {
             self.busy = None;
             if let Some(reason) = r["error"].as_str() {
                 if !app {
@@ -849,11 +886,7 @@ impl Session {
                 self.changing = None;
                 return Err(reason.into());
             }
-            if r["id"] == 3 {
-                if let Some(target) = self.changing.take() {
-                    self.activated(target)?;
-                }
-            } else if app {
+            if app {
                 post(json!({"event":"answer","text":r["ok"]}));
             } else if let Some(data) = r["ok"]["io"].as_str().filter(|s| !s.is_empty()) {
                 let mut op = serde_json::from_str::<Value>(data).map_err(why)?;

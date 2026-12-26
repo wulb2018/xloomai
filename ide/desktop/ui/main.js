@@ -534,7 +534,9 @@ host.addEventListener('message', ({data:r}) => {
       else { restoreQueue(); refresh(); }
       break;
     case 'app':
-      unmountPage();restoreQueue(); hasApp=true; config.last=true; modeTo('app'); break;
+      unmountPage();restoreQueue(); hasApp=true; config.last=true; modeTo('app');
+      if (r.warning) show(r.warning);
+      break;
     case 'stopped':
       unmountPage();
       hasApp=r.app;
