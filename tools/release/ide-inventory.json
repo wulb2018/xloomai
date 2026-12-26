@@ -19,19 +19,19 @@
         23
       ],
       "ide/desktop/ui/frame.js": [
-        35,
-        36,
-        37,
-        39,
-        40,
-        41,
+        42,
+        43,
+        44,
+        46,
         47,
         48,
-        49,
         54,
         55,
         56,
-        57
+        61,
+        62,
+        63,
+        64
       ],
       "ide/desktop/ui/main.js": [
         84,
@@ -90,10 +90,6 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        741,
-        742,
-        743,
-        744,
         745,
         746,
         747,
@@ -101,7 +97,11 @@
         749,
         750,
         751,
-        752
+        752,
+        753,
+        754,
+        755,
+        756
       ],
       "ide/desktop/src/desktop.rs": [
         272,
@@ -151,7 +151,7 @@
       "ide/desktop/src/bridge.rs": [
         31,
         33,
-        308
+        310
       ],
       "ide/desktop/src/desktop.rs": [
         44
@@ -330,8 +330,8 @@
       "ide/desktop/src/bridge.rs": [
         38,
         96,
-        297,
-        756
+        299,
+        760
       ],
       "ide/desktop/src/io.rs": [
         189
@@ -640,7 +640,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "8e62bf0581ba0d63da75835bb1e98060b6df2f604d4ca6d5b45edfa5a0dc6002",
+  "inputs_sha256": "71377ae079e33bf2e0e9d3d1d7251c2c1141323e5946d4ea281149f762e159c0",
   "x_packages": {
     "ide/controller": {
       "sources": 7,

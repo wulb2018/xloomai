@@ -255,11 +255,14 @@ function finishInspection(photo=''){
   progress('正在检查试用结果');
   send('observed',{data:readout,photo});
 }
-let mounted=false;
+let mounted=false, pagePort=null, inspectionDark=false;
 let calls=[], nextTicket=0, lastId=0;
 function unmountPage(){
   clearTimeout(watchdog);
   mounted=false;
+  if(pagePort){pagePort.close();pagePort=null;}
+  const draft=$('askDraft');
+  if(draft.open){draft.onclose=null;draft.close('discard');}
   inspecting=null;
   pendingPhoto=undefined;
   calls=[];
@@ -279,7 +282,7 @@ function resolvePage(result){
   if(!mounted || !calls.length || calls[0].ticket!==result.pageTicket) return;
   const {id}=calls.shift();
   refreshAction();
-  $('page').contentWindow.postMessage({id,ok:result.ok,error:result.error}, '*');
+  pagePort?.postMessage({id,ok:result.ok,error:result.error});
   sendNext();
   if (inspecting && readout) finishInspection();
 }
@@ -298,7 +301,7 @@ function renderSurface(r){
     box.returnValue='discard';
     box.onclose=()=>{
       if(inspecting)watchdog=setTimeout(stop,35000);
-      send('chooseDraft',{allow:box.returnValue==='approve'});
+      send('chooseDraft',{allow:box.returnValue==='approve',ticket:r.page.decision});
       layout();
     };
     box.showModal();
@@ -331,10 +334,7 @@ function renderSurface(r){
     pendingPhoto=undefined;
     mounted=true;
     $('window').dataset.inspect=inspecting;
-    $('page').onload=()=>{
-      $('page').onload=null;
-      $('page').contentWindow.postMessage({check:inspecting,dark:r.page.dark},'*');
-    };
+    inspectionDark=r.page.dark;
     pane('surface');
     $('page').src='https://page.x/';
     watchdog=setTimeout(()=>{
@@ -361,21 +361,44 @@ function renderSurface(r){
 }
 window.addEventListener('message',e=>{
   if(!mounted || e.source!==$('page').contentWindow || e.origin!=='null')return;
+  // A WindowProxy survives same-frame navigation. Keep the actual document's port.
+  if(e.data?.attach!==true || e.ports.length!==1)return;
+  const port=e.ports[0];
+  if(pagePort){
+    port.close();
+    unmountPage();
+    send('stop');
+    return;
+  }
+  pagePort=port;
+  port.onmessage=event=>{
+    if(mounted && pagePort===port)pageMessage(event,port);
+  };
+  if(inspecting)port.postMessage({check:inspecting,dark:inspectionDark});
+});
+function pageMessage(e,port){
   const {id,name,args,toggle}=e.data||{};
-  if(inspecting && typeof e.data?.observation==='string'){
+  if(inspecting && Object.keys(e.data||{}).length===1 && typeof e.data?.observation==='string'){
     readout=e.data.observation.slice(0,20000);
     finishInspection();
     return;
   }
-  if(toggle){changeMode();return;}
+  if(toggle===true && Object.keys(e.data).length===1){changeMode();return;}
   if(!Number.isSafeInteger(id) || id<=lastId)return;
   lastId=id;
-  if(typeof name!=='string' || !args || typeof args!=='object' || Array.isArray(args)){
-    $('page').contentWindow.postMessage({id,error:'应用需要工具名和参数对象。'},'*');
+  if(Object.keys(e.data).length!==3 || typeof name!=='string' || !args || typeof args!=='object' || Array.isArray(args)){
+    port.postMessage({id,error:'应用需要工具名和参数对象。'});
     return;
   }
   if((!inspecting && state!=='idle')||$('surface').hidden || calls.length>=24){
-    $('page').contentWindow.postMessage({id,error:'应用已切换或有其他操作正在执行。'},'*');
+    port.postMessage({id,error:'应用已切换或有其他操作正在执行。'});
+    return;
+  }
+  try {
+    const packet=JSON.stringify({id,name,args});
+    if(new TextEncoder().encode(packet).length>1048576)throw Error();
+  } catch {
+    port.postMessage({id,error:'应用请求无法编码或超过 1 MiB。'});
     return;
   }
   calls.push({id,name,args,ticket:++nextTicket});
@@ -384,7 +407,7 @@ window.addEventListener('message',e=>{
     refreshAction();
     sendNext();
   }
-});
+}
 $('back').onclick=()=>{ if(!calls.length)collapse(); };
 function changeMode() {
   if (state !== 'idle' || !$('setup').hidden || !$('vault').hidden || !$('permissions').hidden) return;

@@ -1,6 +1,8 @@
 'use strict';
 // This document has an opaque origin. All calls go through the parent.
 (() => {
+  const {port1:port,port2}=new MessageChannel();
+  parent.postMessage({attach:true}, 'https://studio.x',[port2]);
   let sequence = 0;
   const pending = new Map();
   window.x = Object.freeze({
@@ -8,12 +10,18 @@
       return new Promise((resolve, reject) => {
         const id = ++sequence;
         pending.set(id, {resolve, reject});
-        parent.postMessage({id,name,args}, 'https://studio.x');
+        try {
+          const packet = JSON.stringify({id,name,args});
+          if(new TextEncoder().encode(packet).length>1048576)throw Error('应用请求过大。');
+          port.postMessage(JSON.parse(packet));
+        } catch(e) {
+          pending.delete(id);
+          reject(e);
+        }
       });
     }
   });
-  addEventListener('message', event => {
-    if (event.source !== parent || event.origin !== 'https://studio.x') return;
+  port.addEventListener('message', event => {
     const {id,ok,error} = event.data || {};
     const call = pending.get(id);
     if (!call) return;
@@ -21,12 +29,11 @@
     if (error) call.reject(new Error(error));
     else call.resolve(ok);
   });
+  port.start();
   addEventListener('keydown', event => {
-    if (event.key === 'F2') parent.postMessage({toggle:true}, 'https://studio.x');
+    if (event.key === 'F2') port.postMessage({toggle:true});
   });
-})();
 
-(() => {
   const errors = [];
   addEventListener('error', e=>errors.push(e.message || '资源加载失败'));
   addEventListener('unhandledrejection', e=>errors.push(String(e.reason)));
@@ -58,8 +65,9 @@
       await wait(200);
     }
   });
-  addEventListener('message', async event=>{
-    if(event.source!==parent || event.origin!=='https://studio.x'||!event.data?.check)return;
+  port.addEventListener('message', async event=>{
+    if(!event.data?.check)return;
+    if(document.readyState!=='complete')await new Promise(resolve=>addEventListener('load',resolve,{once:true}));
     if(event.data.dark)document.documentElement.style.colorScheme='dark';
     let result;
     try{
@@ -74,6 +82,6 @@
       }
       await wait(300);
     } catch(e){errors.push(String(e));}
-    parent.postMessage({observation:JSON.stringify({text:ui.text(),result,errors})},'https://studio.x');
+    port.postMessage({observation:JSON.stringify({text:ui.text(),result,errors})});
   });
 })();
