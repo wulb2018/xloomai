@@ -44,7 +44,9 @@ fn helper(mode: &str) {
 
 fn main() {
     if let Some(mode) = env::args().nth(1) {
-        return helper(&mode);
+        if mode != "--private-pids" {
+            return helper(&mode);
+        }
     }
     let rt = Runtime::new().unwrap();
     let owner = "session.Probe";
@@ -67,6 +69,30 @@ fn main() {
         )
     };
     let mut results = json!({});
+    #[cfg(target_os = "linux")]
+    if env::args().nth(1).as_deref() == Some("--private-pids") {
+        // The counter is per PID namespace. Never touch it in the invoking namespace.
+        let ns = std::fs::read_link("/proc/self/ns/pid").unwrap();
+        assert_eq!(process::id(), 1);
+        assert_eq!(std::fs::read_link("/proc/self").unwrap(), Path::new("1"));
+        assert_ne!(ns, Path::new(&env::args().nth(2).unwrap()));
+        // Initialize the worker pool before measuring child PID allocation.
+        assert!(run("early", false, 0)["ok"]["pid"].is_number());
+        let mut pids = Vec::new();
+        for mode in ["early", "dual"] {
+            std::fs::write("/proc/sys/kernel/ns_last_pid", "20000").unwrap();
+            let r = run(mode, false, pids.last().copied().unwrap_or(0));
+            let result = &r["ok"];
+            let pid = result["pid"].as_i64().unwrap_or_else(|| panic!("{r}"));
+            assert_eq!(
+                result["done"]["status"]["exited"]["code"],
+                if mode == "early" { 23 } else { 0 }
+            );
+            assert_eq!(result["done"]["out_cut"], mode == "dual");
+            pids.push(pid);
+        }
+        results["reused"] = json!(pids);
+    }
     if cfg!(unix) {
         results["strict"] = run("early", true, 0);
     }

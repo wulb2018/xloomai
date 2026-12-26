@@ -1,8 +1,9 @@
-"""No system credential store. Use two disposable in-memory adapters."""
+"""Disposable stores. Optional Linux cross-UID checks use a private tmpfs."""
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -32,6 +33,31 @@ x_keys = {{path = "../../runtime/keys"}}
         env.pop(k, None)
     exe = ROOT / "target/debug" / (name + (".exe" if os.name == "nt" else ""))
     subprocess.run([exe], cwd=d, env=env, stdin=subprocess.DEVNULL, timeout=20, check=True)
+    if "--identities" in sys.argv:
+        if not sys.platform.startswith("linux") or os.geteuid() != 0:
+            raise RuntimeError("requires a Linux isolation host with setpriv and bwrap")
+        # Only this probe, read-only runtime libraries and an empty tmpfs are visible.
+        script = """
+set -eu
+mkdir -m 700 first second
+chown 65534:65534 first
+chown 65533:65533 second
+owner() {
+    HOME=/work/first setpriv --no-new-privs --clear-groups --reuid=65534 --regid=65534 /probe "$1"
+}
+code=0
+owner stage || code=$?
+test "$code" = 73
+install -m 600 -o 65533 -g 65533 first/journal second/copy
+HOME=/work/second setpriv --no-new-privs --clear-groups --reuid=65533 --regid=65533 /probe foreign
+owner resume
+"""
+        subprocess.run(["bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid",
+                        "--unshare-ipc", "--unshare-uts", "--clearenv", "--setenv", "PATH", "/usr/bin",
+                        "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
+                        "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc",
+                        "--ro-bind", exe, "/probe", "--tmpfs", "/work", "--chdir", "/work",
+                        "/usr/bin/sh", "-ec", script], check=True, timeout=30, stdin=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

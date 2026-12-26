@@ -85,6 +85,22 @@ fn main() {
     let second = pair(native, "connect");
     assert_eq!(first["ok"]["principal"], second["ok"]["principal"]);
     assert_ne!(first["ok"]["incarnation"], second["ok"]["incarnation"]);
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("--identities") {
+        let mut foreign = second["ok"].clone();
+        if let Some(subject) = std::env::args().nth(2) {
+            foreign["principal"] = json!(subject);
+            assert_eq!(
+                invoke(
+                    &tools,
+                    "accepts",
+                    json!({"current":second["ok"],"reply":foreign})
+                ),
+                false
+            );
+        }
+        println!("{}", second["ok"]["principal"]);
+    }
     for (reply, accepted) in [(&first, false), (&second, true)] {
         assert_eq!(
             invoke(
@@ -93,6 +109,18 @@ fn main() {
                 json!({"current":second["ok"],"reply":reply["ok"]})
             ),
             accepted
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("--identities") {
+        revoke("client");
+        revoke("server");
+        grant();
+        assert!(rt.run_until(WAIT, |r| !r.has_pending()));
+        let result = invoke(&tools, "partial", json!({"backend":native}));
+        assert_eq!(
+            result,
+            json!({"ok":["timed_out",{"unexpected_eof":{"available":null}}]})
         );
     }
     let writer = thread::spawn(move || {
