@@ -25,9 +25,11 @@ header>:not(#entry){align-self:start}
 header #mark{margin-top:8px}
 header #action{margin-top:14px}
 textarea::placeholder,input::placeholder{color:var(--muted)}
-#action,.primary{color:white;background:linear-gradient(142deg,#637cff,#303cee 50%,#2733d0)}
-#action{width:46px;height:44px;border-radius:15px;display:grid;place-items:center;padding:0}
-#action:hover,.primary:hover{color:white;filter:brightness(1.12)}
+button.primary{color:white;background:linear-gradient(142deg,#455ff1,#303cee 50%,#2733d0)}
+#action{color:white;background:linear-gradient(142deg,#637cff,#303cee 50%,#2733d0);width:46px;height:44px;border-radius:15px;display:grid;place-items:center;padding:0}
+#action:hover{color:white;filter:brightness(1.12)}
+button.primary:enabled:hover{background:linear-gradient(142deg,#374ee4,#2634dc 50%,#1d28bb)}
+button.primary:enabled:active{background:#202cb9;filter:none}
 #action svg{width:24px;height:24px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
 #send,#stop,[data-state=send] #mic,[data-state=stop] #mic{display:none}
 [data-state=send] #send,[data-state=stop] #stop{display:block}
