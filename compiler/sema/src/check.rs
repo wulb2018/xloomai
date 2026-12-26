@@ -1505,7 +1505,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     fn missing_return(&mut self, ret: &Ty, body: &Block, name: &Ident, what: &str) {
-        if matches!(ret, Ty::Unit | Ty::Unknown | Ty::Never) || self.diverges(body) {
+        if matches!(ret, Ty::Unit | Ty::Unknown | Ty::Never) || Self::diverges(body) {
             return;
         }
         self.report(
@@ -1808,17 +1808,14 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
-    fn diverges(&self, b: &Block) -> bool {
-        b.stmts.iter().any(|s| self.stmt_diverges(s))
-    }
-
-    fn stmt_diverges(&self, s: &Stmt) -> bool {
-        match &s.kind {
+    fn diverges(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match &s.kind {
             StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
             StmtKind::Expr { expr, undo: None } => Self::expr_diverges(expr),
-            StmtKind::If { arms, else_: Some(e) } => arms.iter().all(|(_, b)| self.diverges(b)) && self.diverges(e),
+            StmtKind::Hold(body) => Self::diverges(body),
+            StmtKind::If { arms, else_: Some(e) } => arms.iter().all(|(_, b)| Self::diverges(b)) && Self::diverges(e),
             _ => false,
-        }
+        })
     }
 
     fn expr_diverges(e: &Expr) -> bool {
@@ -1829,11 +1826,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 !arms.is_empty()
                     && arms.iter().all(|a| match &a.body {
                         ArmBody::Expr(x) => Self::expr_diverges(x),
-                        ArmBody::Block(b) => b.stmts.iter().any(|s| match &s.kind {
-                            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
-                            StmtKind::Expr { expr, undo: None } => Self::expr_diverges(expr),
-                            _ => false,
-                        }),
+                        ArmBody::Block(b) => Self::diverges(b),
                     })
             }
             _ => false,
@@ -1947,7 +1940,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 self.block(&el.body);
                 self.pop();
-                if !self.diverges(&el.body) {
+                if !Self::diverges(&el.body) {
                     self.report(
                         diag("X0341", el.body.pos, format!("else 块走到结尾后会继续往下执行，这时 `{}` 没有值", c.name.name))
                             .hint("else 块的最后要写 return、fail(...)、break 或 continue"),
@@ -2053,7 +2046,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let loops = self.loops;
                 self.loops = 0;
                 self.block(b);
-                if !matches!(t, Ty::Unknown | Ty::Unit) && !self.diverges(b) {
+                if !matches!(t, Ty::Unknown | Ty::Unit) && !Self::diverges(b) {
                     self.report(diag("X0340", s.pos, format!("draft 要用 return 交出草稿（{t}）")).hint("在 draft 的最后写 `return 草稿`"));
                 }
                 self.loops = loops;
@@ -4393,7 +4386,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 ArmBody::Block(b) => {
                     self.block(b);
-                    if !stmt && !self.diverges(b) {
+                    if !stmt && !Self::diverges(b) {
                         match result.clone() {
                             Some(r) => {
                                 if !self.inf.assign(&Ty::Unit, &r) {
