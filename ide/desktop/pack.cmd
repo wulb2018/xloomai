@@ -14,6 +14,8 @@ if not exist "%out%\guide\references" mkdir "%out%\guide\references"
 copy /y "skills\x-lang\references\*.md" "%out%\guide\references\" >nul || goto failed
 copy /y "skills\x-lang\SKILL.md" "%out%\guide\SKILL.md" >nul || goto failed
 "%out%\x.exe" build ide\x --offline --locked --out "%out%" || goto failed
+"%out%\x.exe" build ide\controller --offline --locked --out "target\desktop-controller" || goto failed
+for %%i in (controller.Dictate.xs controller.Dictate.tools.json controller.Configuration.xs controller.Configuration.tools.json) do copy /y "target\desktop-controller\%%i" "%out%\%%i" >nul || goto failed
 cargo build --locked --release --manifest-path ide\desktop\Cargo.toml --target-dir ide\target\desktop || goto failed
 copy /y "ide\target\desktop\release\xstudio.exe" "%out%\xstudio.exe" >nul || goto failed
 copy /y "ide\desktop\App.cmd" "%out%\App.cmd" >nul || goto failed

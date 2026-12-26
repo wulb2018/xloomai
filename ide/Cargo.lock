@@ -1654,6 +1654,10 @@ name = "x_keys"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "openssl",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
  "x_xir",
  "zeroize",
 ]
@@ -1674,6 +1678,7 @@ dependencies = [
 name = "x_mic"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "windows",
  "windows-sys 0.61.2",
 ]

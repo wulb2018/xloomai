@@ -411,14 +411,14 @@ input.onkeydown = e => {
 };
 function stop() {
   if (state === 'recording' || state === 'dictating') {
-    ++token; send('cancel'); state='idle'; refresh(); collapse();
+    turn.cancel(); state='idle'; refresh(); collapse();
   } else if (state === 'busy') {
     restoreQueue(); send('stop'); progress('正在停止');
   } else collapse();
 }
 document.addEventListener('keydown', e => {
   if($('askDraft').open)return;
-  if (pendingTimer) hold();
+  if (turn.pending()) hold();
   if (e.isComposing || composing) return;
   if($('vault').hidden && e.ctrlKey && e.key.toLowerCase()==='o' && mode==='studio' && state==='idle' && $('setup').hidden){
     e.preventDefault();$('chooseFile').click();return;
@@ -428,82 +428,53 @@ document.addEventListener('keydown', e => {
   if (e.altKey && e.code === 'Space') { e.preventDefault(); menu(); }
 });
 for (let i=0; i<24; ++i) $('wave').append(document.createElement('i'));
-// Use elapsed capture time, not the UI timer. Only sustained activity starts a turn.
-// A second phrase cancels the countdown while the same recording is still open.
-let token = 0, detector, pendingTimer;
-function hear(ms,volume) {
-  const d = detector;
-  const seconds = Math.floor(ms/1000);
-  $('elapsed').textContent = Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
-  const bars = $('wave').children;
-  for (let i=0; i<bars.length; ++i) bars[i].style.height = bars[i+1]?.style.height || (4+24*volume)+'px';
-  if (!config.pause) return;
-  d.samples.push(volume);
-  if (d.samples.length > 60) d.samples.shift();
-  const sorted = [...d.samples].sort((a,b)=>a-b);
-  const noise = sorted[Math.floor(sorted.length/6)];
-  const threshold = Math.max(.13,Math.min(.42,noise+.09));
-  if (volume >= threshold) {
-    d.hits++;
-    if (d.hits >= 3) d.started = true;
-    d.last = ms;
-  } else d.hits = 0;
-  if (!d.started && ms >= 30000) {
-    stop(); show('没有检测到持续说话，已停止录音。',true); return;
-  }
-  const remaining = Math.ceil((d.last+config.pause*1000-ms)/1000);
-  $('listening').textContent = d.started && remaining<=Math.min(3,config.pause-1) ? Math.max(1,remaining)+' 秒后结束' : '正在听';
-  if (d.started && remaining<=0) finishVoice();
-}
-function finishVoice() {
-  state='dictating'; send('finish'); progress('正在识别语音');
-}
-function hold() {
-  clearTimeout(pendingTimer);
-  pendingTimer = undefined;
-  if (!$('pending').hidden) pane();
-}
-function dictated(r) {
-  if (r.error) return show(r.error,true);
-  const text = r.text?.trim();
-  if (!text) return show('没有识别到文字，请再试一次。',true);
-  const changed = input.value.trim() || composing;
-  input.value += text;
-  state='idle'; refresh(); collapse();
-  // Never auto-run a slash command, a truncated utterance or a mixed typed draft.
-  if (r.capped) return show('已到录音时长上限，请确认文字后发送。');
-  if (!config.pause || changed || /^[／/]/.test(text) || document.hidden || detector.interrupted) return;
-  pane('pending');
-  $('countdown').textContent = '2 秒后发送 · Esc 保留';
-  pendingTimer = setTimeout(() => {
-    $('countdown').textContent = '1 秒后发送 · Esc 保留';
-    pendingTimer = setTimeout(() => {
-      hold();
-      if (state==='idle' && !document.hidden && !composing && input.value.trim()===text) enter();
-    },1000);
-  },1000);
-}
-$('edit').onclick = () => { hold(); input.focus(); };
-document.addEventListener('pointerdown',e => {if (pendingTimer && !e.target.closest('#edit')) hold();}, true);
-function interruptVoice() {
-  if (detector && (state==='recording' || state==='dictating')) detector.interrupted = true;
-  hold();
-}
+const turn = dictation({
+  send,
+  editor:()=>({text:input.value,safe:!document.hidden && document.hasFocus() && !composing &&
+    !files.length && $('setup').hidden && $('menu').hidden && $('vault').hidden && state!=='busy'}),
+  render(r) {
+    if (r.remaining!==undefined) {
+      const seconds=Math.ceil(r.remaining/1000);
+      $('listening').textContent=seconds && seconds<=Math.min(3,config.pause-1) ? seconds+' 秒后结束' : '正在听';
+      return;
+    }
+    const seconds=Math.floor(r.ms/1000), bars=$('wave').children;
+    $('elapsed').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+    for(let i=0;i<bars.length;i++) bars[i].style.height=bars[i+1]?.style.height || (4+24*r.volume)+'px';
+  },
+  finish() {
+    state='dictating';send('finish');progress('正在识别语音');
+  },
+  append(text,capped) {
+    input.value+=text;
+    state='idle';refresh();collapse();
+    if(capped)show('已到录音时长上限，请确认文字后发送。');
+  },
+  countdown(seconds) {
+    pane('pending');$('countdown').textContent=seconds+' 秒后发送 · Esc 保留';
+  },
+  clear() { if(!$('pending').hidden)pane(); },
+  submit:()=>enter(),
+  fail:message=>show(message,true)
+});
+function hold(){if(turn.pending())turn.interrupt();}
+function interruptVoice(){turn.interrupt();}
+$('edit').onclick=()=>{hold();input.focus();};
+document.addEventListener('pointerdown',hold,true);
 window.addEventListener('blur',interruptVoice);
 document.addEventListener('visibilitychange',()=>{if (document.hidden) interruptVoice();});
 $('cancelVoice').onclick = stop;
 $('action').onclick = () => {
   hold();
-  if (state === 'recording') finishVoice();
+  if (state === 'recording') turn.manual();
   else if (state !== 'idle') stop();
   else if (input.value.trim()) enter();
   else if (config) {
     topic = vendor(config.voice.selected)?.name || 'Windows 本机听写';
     state='recording'; pane(); refresh();
-    detector = {samples:[],hits:0,last:0,started:false};
     $('listening').textContent = '正在听';
     $('elapsed').textContent = '0:00';
-    send('record',{token:++token});
+    turn.start();
   }
 };
 
@@ -532,18 +503,8 @@ host.addEventListener('message', ({data:r}) => {
       $('feedback').textContent = '设置已重建。原文件备份在 ' + r.path;
       break;
     case 'probe': probed(r); break;
-    case 'level':
-      if (r.token===token && state==='recording') hear(r.ms,r.volume);
-      break;
-    case 'transcribing':
-      if (r.token===token && state==='recording') {state='dictating'; progress('正在识别语音');}
-      break;
-    case 'dictated':
-      if (r.token===token && (state==='recording' || state==='dictating')) {
-        ++token; // Consume this recording once, including errors.
-        dictated(r);
-      }
-      break;
+    case 'level': case 'transcribing': case 'dictated': case 'dictation':
+      turn.receive(r); break;
     case 'phase':
       if(topic==='定时任务' && state==='busy')progress(r.text);
       else $('phase').textContent = r.text;
@@ -577,6 +538,6 @@ refresh();
 send('init');
 setInterval(()=>{
   if(config?.selected && state==='idle' && mode==='studio' && !calls.length && !input.value &&
-      !composing && !pendingTimer && $('surface').hidden && $('menu').hidden && $('setup').hidden &&
+      !composing && !turn.pending() && $('surface').hidden && $('menu').hidden && $('setup').hidden &&
       $('vault').hidden && $('review').hidden && $('activity').hidden) submit('/时钟');
 },30000);

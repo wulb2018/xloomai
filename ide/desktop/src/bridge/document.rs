@@ -1,6 +1,10 @@
 //! Settings I/O only. Policy and identifier allocation live in xide.Settings.
 use super::{why, Result};
-use std::{fs, io::Write, path::PathBuf};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::PathBuf,
+};
 
 pub(super) struct Document {
     path: PathBuf,
@@ -9,30 +13,48 @@ pub(super) struct Document {
 }
 
 fn read(path: &PathBuf) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(data) => Ok(Some(data)),
+    match fs::File::open(path) {
+        Ok(file) => {
+            let mut data = Vec::new();
+            file.take(1048577).read_to_end(&mut data).map_err(why)?;
+            if data.len() > 1048576 {
+                return Err("设置文件超过 1 MiB。".into());
+            }
+            Ok(Some(data))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(why(e)),
     }
 }
 
 impl Document {
-    pub(super) fn load<T: serde::de::DeserializeOwned>(
+    pub(super) fn load(
         path: PathBuf,
-        fallback: T,
-    ) -> Result<(Self, T)> {
+        read_snapshot: impl FnOnce() -> Result<serde_json::Value>,
+    ) -> Result<(Self, serde_json::Value)> {
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))
+            .map_err(why)?;
+        guard
+            .try_lock()
+            .map_err(|_| "另一个窗口正在保存设置，请稍后再试。")?;
         let bytes = read(&path)?;
-        let decoded = bytes.as_ref().and_then(|raw| {
-            serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw)).ok()
-        });
-        let damaged = bytes.is_some() && decoded.is_none();
+        let snapshot = read_snapshot()?;
+        if read(&path)? != bytes {
+            return Err("读取期间设置已更改，请重新打开 IDE。".into());
+        }
+        let damaged = snapshot["state"] == "damaged";
         Ok((
             Self {
                 path,
                 bytes,
                 damaged,
             },
-            decoded.unwrap_or(fallback),
+            snapshot,
         ))
     }
 

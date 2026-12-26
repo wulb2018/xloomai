@@ -68,13 +68,6 @@ fn empty_profiles() -> Result<Profiles> {
     serde_json::from_value(json!({"selected":"","profiles":{}})).map_err(why)
 }
 impl Profiles {
-    fn selected(&self, voice: bool) -> &Selection {
-        if voice {
-            &self.voice
-        } else {
-            &self.chat
-        }
-    }
     fn pause(&self) -> u64 {
         match self.pause {
             0 | 3 | 5 | 8 => self.pause,
@@ -83,7 +76,15 @@ impl Profiles {
     }
 }
 
+#[derive(Deserialize)]
+struct Prepared {
+    content: String,
+    backup: bool,
+    restart: bool,
+}
+
 struct Host {
+    query_id: i32,
     child: Child,
     output: Receiver<Value>,
     private_image: Option<tempfile::TempDir>,
@@ -124,6 +125,7 @@ impl Host {
                 .unwrap_or_default()
         });
         let host = Self {
+            query_id: 0,
             child,
             output,
             private_image: None,
@@ -156,14 +158,33 @@ impl Host {
         )
     }
 
+    fn profile(&mut self, tool: &str, args: Value) -> Result<Value> {
+        let mut reply = self.query("controller.Configuration", tool, args)?;
+        if let Some(value) = reply.get_mut("ok") {
+            return Ok(value.take());
+        }
+        Err(match reply["err"].as_str() {
+            Some("damaged") => "请先备份并重建损坏的设置。",
+            Some("invalid") => "设置内容无效，请核对厂商和模型。",
+            Some("large") => "设置文件超出 1 MiB。",
+            Some("stale") => "设置已更改或保存结果未确认，请重新打开 IDE。",
+            _ => "无法核对设置，请重新打开 IDE。",
+        }
+        .into())
+    }
     fn settings(&mut self, tool: &str, args: Value) -> Result<Value> {
-        self.call(1, "xide.Settings", tool, args, 5000)?;
+        self.query("xide.Settings", tool, args)
+    }
+
+    fn query(&mut self, strand: &str, tool: &str, args: Value) -> Result<Value> {
+        self.query_id = self.query_id.checked_add(1).ok_or("调用序号已用尽")?;
+        self.call(self.query_id, strand, tool, args, 5000)?;
         loop {
             let mut r = self
                 .output
                 .recv_timeout(Duration::from_secs(6))
                 .map_err(why)?;
-            if r["id"] == 1 {
+            if r["id"] == self.query_id {
                 if let Some(e) = r["error"].as_str() {
                     return Err(e.into());
                 }
@@ -224,8 +245,11 @@ struct Session {
     catalog: Vec<Vendor>,
     listeners: Vec<Value>,
     mic: Option<Sender<bool>>,
+    dictation: Option<(i64, Host)>,
     config: Profiles,
     document: document::Document,
+    profiles: Host,
+    revision: i64,
     studio: Option<Host>,
     app: Option<Host>,
     busy: Option<bool>,
@@ -277,7 +301,22 @@ impl Session {
         let listeners =
             serde_json::from_value(settings.settings("listeners", json!({}))?).map_err(why)?;
         let file = base().join("settings.json");
-        let (document, config) = document::Document::load(file, empty_profiles()?)?;
+        let mut profiles = Host::start(
+            &bin,
+            &[
+                "--allow-read".into(),
+                format!("controller.Configuration.home={}", base().display()),
+                "controller.Configuration.xs".into(),
+            ],
+        )?;
+        let (document, snapshot) =
+            document::Document::load(file, || profiles.profile("snapshot", json!({})))?;
+        let revision = snapshot["revision"].as_i64().ok_or("缺少设置版本")?;
+        let config = if document.damaged {
+            empty_profiles()?
+        } else {
+            serde_json::from_value(snapshot["current"].clone()).map_err(why)?
+        };
         let last = fs::read_to_string(root.join("active.txt")).unwrap_or_default();
         Ok(Self {
             bin,
@@ -288,8 +327,11 @@ impl Session {
             catalog,
             listeners,
             mic: None,
+            dictation: None,
             config,
             document,
+            profiles,
+            revision,
             studio: None,
             app: None,
             busy: None,
@@ -309,6 +351,7 @@ impl Session {
     fn info(&self) {
         let mut data = json!(&self.config);
         data["event"] = json!("settings");
+        data["revision"] = json!(self.revision);
         data["damaged"] = json!(self.document.damaged);
         data["services"] = json!(self.catalog);
         data["listeners"] = json!(self.listeners);
@@ -401,77 +444,83 @@ impl Session {
             effort: policy.effort,
         }))
     }
-    fn write_guard(&self, rebuild: bool) -> Result<fs::File> {
-        let (guard, unchanged) = self.document.lock()?;
-        let decision = self.settings.call(
-            "write_policy",
-            json!({
-                "damaged":self.document.damaged,"unchanged":unchanged,"rebuild":rebuild
-            }),
-        )?;
-        if let Some(msg) = decision["err"].as_str() {
-            return Err(msg.into());
+    fn verify_selection(&mut self, voice: bool) -> Result<()> {
+        let selected = if voice {
+            &self.config.voice
+        } else {
+            &self.config.chat
+        };
+        if self.document.damaged && selected.selected.is_empty() {
+            return Ok(());
         }
-        if decision["ok"].as_bool() != Some(rebuild) {
-            return Err("未取得写入许可。".into());
+        let current = self
+            .profiles
+            .profile("route", json!({"expected":self.revision,"voice":voice}))?;
+        if current.is_null() && selected.selected.is_empty() {
+            return Ok(());
         }
-        Ok(guard)
-    }
-    fn rebuild(&mut self) -> Result<()> {
-        let _guard = self.write_guard(true)?;
-        let next = empty_profiles()?;
-        let saved = self
-            .document
-            .replace(serde_json::to_vec_pretty(&next).map_err(why)?, true)?;
-        self.config = next;
-        self.info();
-        post(json!({"event":"rebuilt","path":saved}));
+        if current["chosen"]["provider"] != selected.selected
+            || current["chosen"]["model"].as_str()
+                != selected
+                    .profiles
+                    .get(&selected.selected)
+                    .and_then(|v| v.first())
+                    .map(String::as_str)
+        {
+            return Err("模型设置已经变化，请重新打开 IDE。".into());
+        }
         Ok(())
     }
-    fn persist(&mut self, next: Profiles) -> Result<()> {
-        self.document
-            .replace(serde_json::to_vec_pretty(&next).map_err(why)?, false)?;
-        if self.config.chat.selected != next.chat.selected
-            || self.config.chat.profiles != next.chat.profiles
-            || self.config.efforts != next.efforts
-        {
+
+    fn prepare(&mut self, change: Value) -> Result<(fs::File, Prepared)> {
+        let (guard, unchanged) = self.document.lock()?;
+        if !unchanged {
+            return Err("另一个窗口已更改设置。请重新打开 IDE，再核对配置。".into());
+        }
+        let data = self
+            .profiles
+            .profile("prepare", json!({"expected":self.revision,"change":change}))?;
+        Ok((guard, serde_json::from_value(data).map_err(why)?))
+    }
+
+    fn publish(&mut self, plan: Prepared) -> Result<Option<String>> {
+        let next = serde_json::from_str(&plan.content).map_err(why)?;
+        let saved = self
+            .document
+            .replace(plan.content.into_bytes(), plan.backup)?;
+        let revision = self
+            .profiles
+            .profile("published", json!({"expected":self.revision}))?
+            .as_i64()
+            .ok_or("设置已写入但未能确认，请重新打开 IDE。")?;
+        self.revision = revision;
+        if plan.restart {
             self.studio = None;
             self.player = Default::default();
             self.processes = Default::default();
         }
         self.config = next;
+        Ok(saved)
+    }
+
+    fn rebuild(&mut self) -> Result<()> {
+        let (_guard, plan) = self.prepare(json!("rebuild"))?;
+        let saved = self.publish(plan)?;
+        post(json!({"event":"rebuilt","path":saved}));
+        self.info();
         Ok(())
     }
+
     fn forget(&mut self, r: &Value) -> Result<()> {
         let v = self.vendor(r["provider"].as_str().unwrap_or(""))?;
-        let mut next = self.config.clone();
         let single = r["op"] == "removeModel";
-        for (is_voice, slot) in [(false, &mut next.chat), (true, &mut next.voice)] {
-            if single && (r["voice"] == true) != is_voice {
-                continue;
-            }
-            let model = if single {
-                r["model"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or("没有模型名。")?
-            } else {
-                ""
-            };
-            *slot = serde_json::from_value(self.settings.call(
-                "forget",
-                json!({
-                    "current": &*slot, "provider": v.id, "model":model
-                }),
-            )?)
-            .map_err(why)?;
-        }
-        if !single {
-            next.custom.retain(|c| c.id != v.id);
-            next.efforts.remove(&v.id);
-        }
-        let _guard = self.write_guard(false)?;
-        self.persist(next)?;
+        let change = if single {
+            json!({"remove":{"voice":r["voice"]==true,"provider":v.id,"model":r["model"]}})
+        } else {
+            json!({"forget":{"provider":v.id}})
+        };
+        let (_guard, plan) = self.prepare(change)?;
+        self.publish(plan)?;
         if !single && v.keyed {
             Keys::open(&self.group)?.remove(&v.id)?;
         }
@@ -480,11 +529,13 @@ impl Session {
     }
     fn configure(&mut self, mut request: Value) -> Result<()> {
         let voice = request["voice"] == true;
-        let mut next = self.config.clone();
+        let mut pause = self.config.pause();
+        let mut custom = None;
+        let mut effort = None;
         if voice {
             let seconds = request["pause"].as_i64().ok_or("请选择停顿时长。")?;
             let answer = self.settings.call("silence", json!({"seconds":seconds}))?;
-            next.pause = answer["ok"].as_u64().ok_or("请选择停顿时长。")?;
+            pause = answer["ok"].as_u64().ok_or("请选择停顿时长。")?;
         }
         let probe = request["op"] == "probe";
         let list = request["list"] == true;
@@ -503,10 +554,10 @@ impl Session {
             let (to, _) = v.address()?;
             id = v.id.clone();
             if request["provider"] == "new" {
-                next.custom.push(v.clone());
+                custom = Some(v.clone());
             }
             if v.anthropic {
-                next.efforts.insert(id.clone(), policy.effort.clone());
+                effort = Some(policy.effort.clone());
             }
             let key = match request["secret"].take() {
                 Value::String(s) if v.keyed && !s.trim().is_empty() => {
@@ -539,20 +590,10 @@ impl Session {
             });
             return Ok(());
         }
-        let answer = self.settings.call(
-            "choose",
-            json!({"current":next.selected(voice),"provider":id,"model":request["model"]}),
-        )?;
-        if let Some(e) = answer["err"].as_str() {
-            return Err(e.into());
-        }
-        let chosen = serde_json::from_value(answer["ok"].clone()).map_err(why)?;
-        if voice {
-            next.voice = chosen;
-        } else {
-            next.chat = chosen;
-        }
-        let _guard = self.write_guard(false)?;
+        let (_guard, plan) = self.prepare(json!({"choose":{
+            "provider":id,"model":request["model"].as_str().unwrap_or(""),"voice":voice,
+            "pause":pause,"custom":custom,"effort":effort
+        }}))?;
         if let Some(to) = fresh {
             let key = service.and_then(|s| s.key).ok_or("缺少凭据。")?;
             Keys::open(&self.group)?.set(&id, &to, &key)?;
@@ -562,7 +603,7 @@ impl Session {
                 self.processes = Default::default();
             }
         }
-        self.persist(next)?;
+        self.publish(plan)?;
         self.info();
         Ok(())
     }
@@ -577,6 +618,7 @@ impl Session {
                 30000,
             )?;
         } else {
+            self.verify_selection(false)?;
             let id = &self.config.chat.selected;
             let v = if id.is_empty() {
                 Vendor {
@@ -839,8 +881,61 @@ impl Session {
         Ok(())
     }
 
+    fn begin_dictation(&mut self, token: &Value) -> Result<()> {
+        let id = token.as_i64().filter(|i| *i > 0).ok_or("录音编号无效")?;
+        self.verify_selection(true)?;
+        let service = self.stored_voice()?;
+        let options = json!({
+            "limit_ms":service.as_ref().map_or(300, |s| s.seconds)*1000,
+            "silence_ms":self.config.pause()*1000,
+            "recognizer":service.as_ref().map_or(json!("local_system"), |s|json!({"remote":{"service":s.vendor.id}}))
+        });
+        let mut host = Host::start(&self.bin, &["controller.Dictate.xs".into()])?;
+        if host.query(
+            "controller.Dictate",
+            "start",
+            json!({"id":id,"options":options}),
+        )? != true
+        {
+            return Err("本轮录音配置无效".into());
+        }
+        self.dictation = Some((id, host));
+        self.mic = Some(voice::start(service, token.clone()));
+        Ok(())
+    }
+
+    fn update_dictation(&mut self, request: &Value) -> Result<()> {
+        let Some((id, host)) = self.dictation.as_mut() else {
+            return Ok(());
+        };
+        if request["token"].as_i64() != Some(*id) {
+            return Ok(());
+        }
+        let reply = host.query(
+            "controller.Dictate",
+            "update",
+            json!({
+                "id":*id,"ms":request["ms"],"event":request["signal"],
+                "input_text":request["input"],"safe":request["safe"]
+            }),
+        )?;
+        post(json!({"event":"dictation","token":*id,"reply":reply}));
+        if matches!(
+            reply["step"].as_str(),
+            Some("cancelled" | "send" | "review")
+        ) {
+            self.dictation = None;
+        }
+        Ok(())
+    }
+
     fn receive(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
+        if matches!(op, "save" | "removeModel" | "forget" | "rebuildSettings")
+            && request["revision"].as_i64() != Some(self.revision)
+        {
+            return Err("设置页面已过期，请重新打开设置。".into());
+        }
         if op == "stop" {
             self.page_ticket = None;
             self.device = Default::default();
@@ -915,9 +1010,20 @@ impl Session {
                 "save" | "probe" => self.configure(request)?,
                 "removeModel" | "forget" => self.forget(&request)?,
                 "record" => {
-                    self.mic = Some(voice::start(self.stored_voice()?, request["token"].clone()));
+                    if let Err(error) = self.begin_dictation(&request["token"]) {
+                        post(json!({"event":"dictation","token":request["token"],"error":error}));
+                    }
+                }
+                "dictation" => {
+                    if let Err(error) = self.update_dictation(&request) {
+                        self.dictation = None;
+                        post(json!({"event":"dictation","token":request["token"],"error":error}));
+                    }
                 }
                 "cancel" | "finish" => {
+                    if op == "cancel" {
+                        self.dictation = None;
+                    }
                     if let Some(tx) = &self.mic {
                         let _ = tx.send(op == "finish");
                     }

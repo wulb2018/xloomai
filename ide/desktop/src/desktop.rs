@@ -288,6 +288,7 @@ unsafe fn connect(
         let (mime,data):(&str,&[u8])=match uri.strip_prefix(HOME) {
             Some("") => ("text/html",include_bytes!("../ui/index.html")),
             Some("main.css") => ("text/css",include_bytes!("../ui/main.css")),
+            Some("dictation.js") => ("text/javascript",include_bytes!("../../controller/dictation.js")),
             Some("main.js") => ("text/javascript",include_bytes!("../ui/main.js")),
             Some("settings.js") => ("text/javascript",include_bytes!("../ui/settings.js")),
             Some("mark.svg") => ("image/svg+xml",include_bytes!("../mark.svg")),
@@ -383,7 +384,7 @@ unsafe fn connect(
                 }
                 "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
                 | "vault" | "chooseDraft" | "observed" | "page" | "submit" | "stop" | "save"
-                | "resume" | "rebuildSettings" => {
+                | "resume" | "rebuildSettings" | "dictation" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });

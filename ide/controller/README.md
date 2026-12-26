@@ -7,7 +7,13 @@
 3. 可信主控按当前窗口实例和页面的 revision 调 route(expected, voice)。文件字节有变就作废，恢复相同内容也要重新 load。换实例时还要更换页面通道，序号不能跨实例使用。离线返回 none。route 只给可信设置桥，不能暴露给模型或应用预览。
 4. 调用方仍需用 [xide.Settings](../x/model.x) 的 providers、listeners、policy 验证选择，用宿主核验自定义地址、凭据绑定与授权。这里不会通过配置签发权限。核对后文件仍可能被替换，提交时还需排他锁和再次核对。
 
-原桌面启动器仍使用 [bridge.rs](../desktop/src/bridge.rs) 的读取和写入路径。该组件已用真实 xhost 独立验证，尚未切换默认入口。凭据仍需宿主核对目的地址并单独提交。
+## 桌面设置的两步发布
+
+[桌面宿主](../desktop/src/bridge.rs) 启动独立的 Configuration。snapshot 返回带修订号的 Draft，损坏时没有 current。只有可信宿主持有完整设置。页面携带 revision 提交意图，不能直接调用这些工具、传路径或覆盖整份内容。发送和录音前再用 route 核对当前选择。
+
+1. 宿主核验厂商、模型和地址策略，持有 settings.lock，核对打开时的文件字节。prepare(expected, change) 再读原件。choose 分开维护聊天和语音历史，最近选择排首位。remove 只删指定列表的一项，forget 同时移除两边记录及自定义厂商和推理配置。损坏时只允许 rebuild，先备份原件。
+2. 准备成功即暂停路由。宿主按 Prepared 原样发布 UTF-8 内容，在同一把锁下调用 published(expected)。只有读回完全一致的字节才恢复路由并换代。确认只消费一次，失败或中断须重开核对，不能盲目重试。锁只协调守约的写入方。
+3. 凭据不经过 Configuration。系统凭据库与设置文件分别提交，其中一步失败时需分别检查。此路径由桌面宿主完成锁、备份和替换，独立 Editor 另用 Files 权限。
 
 ## 写入与备份
 
@@ -65,7 +71,7 @@ Listener 与 Dictate 分开授权。绑定 [Audio 和 Speech](../../runtime/mic/
 
 ## 可信桌面的听写桥
 
-[dictation.js](dictation.js) 只供受信设置和主窗口使用，禁止注入预览或模型页面。默认发行入口尚未加载它。桌面为每轮使用独立的 controller.Dictate，不授予目录、网络、工具或录音权限。录音和识别仍由提供方执行。start 的选项从当前设置读取，不能从应用页面导入。
+[dictation.js](dictation.js) 只供受信设置和主窗口使用，禁止注入预览或模型页面。桌面打包脚本随附 Dictate 和 Configuration。桌面为每轮使用独立的 controller.Dictate，不授予目录、网络、工具或录音权限。录音和识别仍由提供方执行。start 的选项从当前设置读取，不能从应用页面导入。
 
 - record 携带递增 token。宿主先绑定本轮选项，再开始采集。dictation 消息只交给该轮 update，映射 token、ms、signal、input、safe 到 id、ms、event、input_text、safe。回复带相同 token 和 reply，不暴露通用工具调用。发生异常时回复相同 token 和 error 并结束该轮。
 - 采集端每次报告 level 时使用采集毫秒数。之后按本机单调时间补足间隔。remaining_ms 由 X 计算，听取阶段供显示剩余停顿时间。倒计时阶段最多每秒发一次 tick，只有 X 返回 send 才能发送。输入框、前台状态、附件和轮号在发送前再次核对。编辑或失焦后迟到的 send 作废。

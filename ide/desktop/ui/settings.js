@@ -103,7 +103,7 @@ function lockSettings(lock) {
 }
 function change(op,args) {
   if (saving) return;
-  invalidate(); lockSettings(true); send(op,args); $('secret').value = '';
+  invalidate(); lockSettings(true); send(op,{...args,revision:config.revision}); $('secret').value = '';
 }
 function probe(list) {
   invalidate();

@@ -35,6 +35,7 @@ pub choice Problem {
     large
     stale
     exhausted
+    invalid
 }
 
 /// 设置页的状态。fresh 表示首次启动，damaged 表示只允许离线恢复。
@@ -202,6 +203,7 @@ strand Configuration @1 {
     keep revision: I64 = 0
     var opened: Bool = false
     var original: Option[Bytes] = none
+    var pending: Option[Bytes] = none
 
     fn read() -> Result[Option[Bytes], Problem] {
         if home.can_write() {
@@ -223,70 +225,109 @@ strand Configuration @1 {
         return ok(some(raw))
     }
 
+    fn refresh() -> Result[Draft, Problem] {
+        set opened = false
+        set original = none
+        set pending = none
+        if revision == 9223372036854775807 {
+            return err(Problem.exhausted)
+        }
+        set revision = revision + 1
+        const raw = read()?
+        set original = copy(raw)
+        set opened = true
+        const bytes = raw else {
+            return ok(Draft { revision: revision, state: Load.fresh, current: some(blank()) })
+        }
+        const config = decode(bytes) else {
+            return ok(Draft { revision: revision, state: Load.damaged, current: none })
+        }
+        return ok(Draft { revision: revision, state: Load.loaded, current: some(config) })
+    }
+
+    fn checked(expected: I64) -> Result[Option[Bytes], Problem] {
+        if not opened or expected != revision {
+            return err(Problem.stale)
+        }
+        const raw = read() else |why| {
+            set opened = false
+            return err(why)
+        }
+        if raw != original {
+            set opened = false
+            return err(Problem.stale)
+        }
+        return ok(raw)
+    }
+
     /// 读取旧版配置。读取失败立即作废旧选择。
     tool load() -> Result[View, Problem] {
         hold {
-            set opened = false
-            set original = none
+            const loaded = refresh()?
+            const config = loaded.current.unwrap_or(blank())
+            const chat = Selection { selected: config.selected, profiles: config.profiles }
+            return ok(View {
+                revision: loaded.revision,
+                state: loaded.state,
+                chat: selected(chat),
+                voice: selected(config.voice),
+                pause: config.pause,
+            })
+        }
+    }
+
+    /// 仅供持有设置目录的可信桌面宿主初始化使用。
+    tool snapshot() -> Result[Draft, Problem] {
+        hold {
+            return refresh()
+        }
+    }
+
+    /// 宿主持有设置写锁后生成一次发布内容，未确认期间禁止继续路由。
+    /// expected: 此实例打开时的修订号
+    /// change: 已核验的非秘密变更
+    tool prepare(expected: I64, change: Change) -> Result[Prepared, Problem] {
+        hold {
+            const raw = checked(expected)?
             if revision == 9223372036854775807 {
                 return err(Problem.exhausted)
             }
-            set revision = revision + 1
-            const raw = read()?
-            var config = blank()
-            var state = Load.fresh
-            match raw {
-                some(body) => {
-                    const settings = decode(body) else {
-                        return ok(
-                            View {
-                                revision: revision,
-                                state: Load.damaged,
-                                chat: none,
-                                voice: none,
-                                pause: 5,
-                            },
-                        )
-                    }
-                    set config = settings
-                    set state = Load.loaded
-                }
-                none => {}
+            const plan = prepare_change(raw: raw, change: change)?
+            set opened = false
+            set pending = copy(some(plan.content.bytes()))
+            return ok(plan)
+        }
+    }
+
+    /// 宿主仍持有锁。仅在固定文件与发布内容逐字节相同时恢复路由。
+    /// expected: 生成内容时的修订号
+    tool published(expected: I64) -> Result[I64, Problem] {
+        hold {
+            if expected != revision or pending.is_none() {
+                return err(Problem.stale)
             }
+            const wanted = pending
+            set pending = none
+            const raw = read()?
+            if raw != wanted {
+                return err(Problem.stale)
+            }
+            set revision = revision + 1
             set original = copy(raw)
             set opened = true
-            const chat = Selection { selected: config.selected, profiles: config.profiles }
-            return ok(
-                View {
-                    revision: revision,
-                    state: state,
-                    chat: selected(chat),
-                    voice: selected(config.voice),
-                    pause: config.pause,
-                },
-            )
+            return ok(revision)
         }
     }
 
     /// 核对页面代号和原始字节。调用方不能指定厂商、模型、地址或密钥。
     tool route(expected: I64, voice: Bool) -> Result[Option[Route], Problem] {
         hold {
-            if not opened or expected != revision {
-                return err(Problem.stale)
-            }
-            const raw = read() else |why| {
-                set opened = false
-                return err(why)
-            }
-            if raw != original {
-                set opened = false
-                return err(Problem.stale)
-            }
+            const raw = checked(expected)?
             const bytes = raw else {
                 return ok(none)
             }
             const config = decode(bytes) else {
-                return err(Problem.damaged)
+                return err(Problem.stale)
             }
             return ok(config.route_for(voice))
         }
