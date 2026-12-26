@@ -28,3 +28,18 @@ xhost --control target/pulse/replay.Replay.xs
 ## 已验证的范围
 
 Windows 与 WSL 各用 1、2、8、32 个运动体重放 120 条输入，分割点 1、37、84、119 的续播与整段相同。模拟图形提供方和离线 Recorder 同时运行，逐次把报告送给另一个独立程序比对。模拟设备的等待时间不能用来宣称硬件帧率。真实显示、播放、内存和调度验收仍需平台后端。
+
+## 场景编辑与无头服务
+
+```text
+x build spec/engine/studio --offline --locked --out target/pulse
+x build spec/engine/simulation --offline --locked --out target/pulse
+xhost --control target/pulse/simulation.Simulation.xs
+```
+
+[Studio](studio/main.x) 用 std.gui.Native@1，它需要部署方提供桌面并显式放行。edit 打开有界会话。左侧编辑完整 JSON，右侧以原生逐行控件显示运动体、挡板与命中数，实心标记是 selected 指向的对象。足够宽的窗口才显示预览。输入有效时接纳整个场景，文本未完成或资源无效时保留之前的运动状态继续模拟。结束时保留最后有效版本，不持久化无效草稿。原生预览是字符网格。viewport 另行返回同一场景的 graphics.Frame 三角形命令供图形客户端显示，尚无原生控件内的 GPU 合成。
+
+1. export_scene 导出版本 1、两种 RRGGBBAA 颜色、零起点选择编号和完整世界。可将文本另存为文件，再用 import_scene 恢复。输入最多 65536 字节，严格校验布局、运动状态、调色板和选择范围，拒绝未知字段。无文件授权时不自行落盘。
+2. play 接收有序输入，整批成功才提交。窗口运行时用 hold 串行处理当前会话。keep 只保留可重新验证的场景 JSON。replace_logic 需要宿主放行替换目录，返回成功只表示已登记。替换后重新打开窗口。用 last_failure 检查回退原因。
+3. [Simulation](simulation/main.x) 不需要 GUI、音频或模型。simulate 接收 session，其 world 为导出对象的 world 字段，inputs 为回放输入列表。返回同一版引擎的最终世界。每次请求独立。
+4. 默认清单不监听。若在**临时副本**根包的 x.pack 添加 `listen "127.0.0.1:8703" to Simulation.web` 并重新构建，部署方可显式使用 `xhost --control --listen 127.0.0.1:8703=127.0.0.1:0 target/pulse/simulation.Simulation.xs --serve`。向 listening 事件中的实际回环地址 POST /simulate，正文是上述 session 对象。只允许 UTF-8，应用限制 131072 字节。路径错误返回 404，方法不支持返回 405，过大返回 413，编码或布局错误返回 400，模拟输入不合法返回 422。传输层仍需单独的请求体和并发限制。
