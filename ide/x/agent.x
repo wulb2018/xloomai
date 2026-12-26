@@ -1003,14 +1003,14 @@ strand Studio @1 {
     var channel_step: I64 = 0
     var session_id: String = ""
     var negotiated: String = ""
-    var closing_list: Option[String] = none
+    var closing_connector: Option[String] = none
     var tool_cursors: List[String] = []
     var tool_pages: List[json.Value] = []
     var tool_names: Map[String, Bool] = Map.new()
     var tool_bytes: I64 = 0
 
     fn reset_pages() {
-        set closing_list = none
+        set closing_connector = none
         set tool_pages = copy([])
         set tool_names = copy(Map.new())
         set tool_bytes = 0
@@ -1718,6 +1718,142 @@ strand Studio @1 {
         set messages = copy([])
     }
 
+    fn collect_connector(output: json.Value, anthropic: Bool) -> Result[String, String] {
+        const result = connector_result(
+            value: output,
+            anthropic: anthropic,
+            text_only: text_only,
+            offset: captures.len(),
+            remaining: 4194304 - json.encode(captures).bytes().len(),
+        )?
+        for image in result.images {
+            captures.push(copy(image))
+        }
+        return ok(result.summary)
+    }
+
+    // 工具调用号由模型提供，可能重复。另给每次审批一个本线内不复用的编号。
+    var connector_serial: I64 = 0
+    var claimed_connector: Option[String] = none
+
+    fn pending_connector(link: Connection, model: String, profile: String) -> Option[String] {
+        if interactive or connecting or queue.is_empty() or queue[0].name != "use_connector" or requested_by != some(
+            command_owner(link: link, model: model),
+        ) {
+            return none
+        }
+        const owner = notice_owner(link: link, model: model, profile: profile) else {
+            return none
+        }
+        if revision.is_empty() or desk.read_text("apps/\{active}.json").unwrap_or("") != revision {
+            return none
+        }
+        const call = queue[0]
+        const name = field(v: call.args, key: "name")
+        const method = field(v: call.args, key: "tool")
+        if not simple_name(name) or method.trim().is_empty() or call.id.is_empty() {
+            return none
+        }
+        const config = servers() else {
+            return none
+        }
+        const server = config.endpoints.get(name) else {
+            return none
+        }
+        if json.encode(server) != target_json or field(v: server, key: "command").is_empty() {
+            return none
+        }
+        // 桌面另从本地读取配置、认证程序并核对全表。计划不携带环境或凭据。
+        const fields = json.get[Map[String, json.Value]](value: server, path: "$") else {
+            return none
+        }
+        if not fields.keys().all(
+            |k| k == "command" or k == "args",
+        ) or server_entry(server).is_err() {
+            return none
+        }
+        const args = json.get[json.Value](value: call.args, path: "$.args").unwrap_or(as_json("{}"))
+        if json.get[Map[String, json.Value]](value: args, path: "$").is_err() {
+            return none
+        }
+        return some(
+            json.encode(
+                [
+                    owner.project,
+                    owner.provider,
+                    owner.model,
+                    config.stamp,
+                    call.id,
+                    fingerprint(revision),
+                    name,
+                    method,
+                    json.encode(args),
+                    "\{connector_serial}",
+                ],
+            ),
+        )
+    }
+
+    /// 仅供受信宿主核对待审的本地工具请求。读取计划不授权启动服务。
+    tool connector_plan(link: Connection, model: String, profile: String) -> Option[String] {
+        if busy or not paused or claimed_connector.is_some() {
+            return none
+        }
+        return pending_connector(link: link, model: model, profile: profile)
+    }
+
+    /// 领取后不得再走普通确认入口。宿主必须回交执行结果或明确中止。
+    tool claim_connector(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+    ) -> Bool {
+        hold {
+            if connector_plan(link: link, model: model, profile: profile) != some(expected) {
+                return false
+            }
+            set claimed_connector = copy(some(fingerprint(expected)))
+            set paused = false
+            set busy = true
+            return true
+        }
+    }
+
+    /// 只收同一请求的一次结果。撤权、身份变化或回收未确认都停止本轮。
+    tool finish_connector(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+        confirmed: Bool,
+        output: String,
+    ) -> Panel uses fire {
+        if claimed_connector != some(fingerprint(expected)) {
+            return say("连接器请求已失效，未接收结果。")
+        }
+        set claimed_connector = none
+        set busy = false
+        if not confirmed or output.bytes().len() > 8388608 or pending_connector(
+            link: link,
+            model: model,
+            profile: profile,
+        ) != some(expected) {
+            discard_review()
+            return say("调用、身份或回收未确认，结果未发送。本轮已停止，工具可能已执行，请先核对。")
+        }
+        set target_json = copy("")
+        set requested_by = none
+        const summary = collect_connector(output: as_json(output), anthropic: link.anthropic)
+        set ready_result = copy(some(match summary {
+            ok(data) => data
+            err(why) => "失败。\{why}"
+        }))
+        const reply = fire dispatch(input: "", link: link, model: model)
+            compensate none
+        return reply
+    }
+
     fn connector_current(call: Action) -> Bool {
         const config = servers() else {
             return false
@@ -1760,6 +1896,12 @@ strand Studio @1 {
             const name = field(v: call.args, key: "name")
             const server = servers()?.endpoints.get(name) else {
                 return err("没有找到连接器 \{name}。")
+            }
+            if call.name == "use_connector" {
+                if connector_serial >= 9007199254740991 {
+                    return err("连接器请求编号已用尽。")
+                }
+                set connector_serial = connector_serial + 1
             }
             const label = destination(server)?
             set requested_by = copy(some(command_owner(link: link, model: model)))
@@ -1954,17 +2096,7 @@ strand Studio @1 {
                 const provider = sending else {
                     return err("会话已结束。")
                 }
-                const result = connector_result(
-                    value: output,
-                    anthropic: provider.anthropic,
-                    text_only: text_only,
-                    offset: captures.len(),
-                    remaining: 4194304 - json.encode(captures).bytes().len(),
-                )?
-                for image in result.images {
-                    captures.push(copy(image))
-                }
-                return ok(some(result.summary))
+                return ok(some(collect_connector(output: output, anthropic: provider.anthropic)?))
             }
             set tool_bytes = tool_bytes + body.bytes().len()
             if tool_bytes > 1048576 {
@@ -2017,18 +2149,27 @@ strand Studio @1 {
         const provider = sending else {
             return say("会话已结束。")
         }
-        var output = closing_list
-        if closing_list.is_none() {
-            set output = match accept_packet(as_json(data)) {
-                ok(value) => value
-                err(why) => some("失败。\{why}")
+        const call = queue[0]
+        const mcp = call.name == "connectors" or call.name == "use_connector"
+        var output = closing_connector
+        if closing_connector.is_none() {
+            if mcp and not connector_current(call) {
+                set output = some("失败。连接器配置已变化，未继续处理。工具可能已执行，请先核对，不要重试。")
+            } else {
+                set output = match accept_packet(as_json(data)) {
+                    ok(value) => value
+                    err(why) => some("失败。\{why}")
+                }
             }
-            if output.is_some() and queue[0].name == "connectors" and field(
+            // tools/call 的最后一包已随读关闭。协商提前结束和列表结束须显式关管道。
+            if output.is_some() and mcp and (
+                call.name == "connectors"
+                or channel_step < 2
+            ) and field(
                 v: as_json(target_json),
                 key: "url",
             ).is_empty() {
-                // 最后一页或协议错误。只关闭已有管道，不再发送任何请求。
-                set closing_list = copy(output)
+                set closing_connector = copy(output)
                 return transfer(Exchange {
                     credential: "",
                     target: as_json("{}"),
