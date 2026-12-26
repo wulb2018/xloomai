@@ -23,6 +23,7 @@ pub use native::NativeAdapter;
 mod readers;
 pub(in crate::runtime) use readers::counts as reader_counts;
 pub use readers::objects::endpoint::{Network, NetworkPort, Service};
+pub use readers::objects::ipc::{LocalPort, ViewObject, ViewPolicy};
 pub(super) use readers::{Delivery, Readers};
 mod programs;
 mod system;
@@ -45,6 +46,8 @@ enum Kind {
     Directory,
     Changes,
     Sessions,
+    Links,
+    Views,
     Server,
     Tcp,
     Udp,
@@ -68,6 +71,8 @@ pub(super) enum Contract {
     Directory,
     Changes,
     Sessions,
+    Links,
+    Views,
     Server,
     Tcp,
     Udp,
@@ -95,6 +100,8 @@ impl Kind {
             Self::Directory => "目录项",
             Self::Changes => "目录观察",
             Self::Sessions => "进程会话",
+            Self::Links => "Links",
+            Self::Views => "Views",
             Self::Server => "Server",
             Self::Tcp => "Tcp",
             Self::Udp => "Udp",
@@ -115,6 +122,8 @@ impl Kind {
             Self::Directory => "std.os.Directory@1",
             Self::Changes => "std.os.Changes@1",
             Self::Sessions => "std.os.Sessions@1",
+            Self::Links => "std.ipc.Links@1",
+            Self::Views => "std.ipc.Views@1",
             Self::Server => "std.net.Server@1",
             Self::Tcp => "std.net.Tcp@1",
             Self::Udp => "std.net.Udp@1",
@@ -131,11 +140,13 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 20] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
         Self::Sessions,
+        Self::Links,
+        Self::Views,
         Self::Server,
         Self::Tcp,
         Self::Udp,
@@ -159,6 +170,8 @@ impl Contract {
             Self::Directory => Kind::Directory,
             Self::Changes => Kind::Changes,
             Self::Sessions => Kind::Sessions,
+            Self::Links => Kind::Links,
+            Self::Views => Kind::Views,
             Self::Server => Kind::Server,
             Self::Tcp => Kind::Tcp,
             Self::Udp => Kind::Udp,
@@ -179,6 +192,8 @@ impl Contract {
             Self::Directory => "std.os.Directory",
             Self::Changes => "std.os.Changes",
             Self::Sessions => "std.os.Sessions",
+            Self::Links => "std.ipc.Links",
+            Self::Views => "std.ipc.Views",
             Self::Server => "std.net.Server",
             Self::Tcp => "std.net.Tcp",
             Self::Udp => "std.net.Udp",
@@ -202,6 +217,8 @@ impl Contract {
         static ENVIRONMENT: OnceLock<Abi> = OnceLock::new();
         static FILES: OnceLock<Abi> = OnceLock::new();
         static SESSIONS: OnceLock<Abi> = OnceLock::new();
+        static LINKS: OnceLock<Abi> = OnceLock::new();
+        static VIEWS: OnceLock<Abi> = OnceLock::new();
         static SERVER: OnceLock<Abi> = OnceLock::new();
         static TCP: OnceLock<Abi> = OnceLock::new();
         static UDP: OnceLock<Abi> = OnceLock::new();
@@ -223,6 +240,8 @@ impl Contract {
             Self::Directory => (&DIRECTORY, include_str!("os-directory.xir")),
             Self::Changes => (&CHANGES, include_str!("os-changes.xir")),
             Self::Sessions => (&SESSIONS, include_str!("os-sessions.xir")),
+            Self::Links => (&LINKS, include_str!("ipc-links.xir")),
+            Self::Views => (&VIEWS, include_str!("ipc-views.xir")),
             Self::Server => (&SERVER, include_str!("net-server.xir")),
             Self::Tcp => (&TCP, include_str!("net-tcp.xir")),
             Self::Udp => (&UDP, include_str!("net-udp.xir")),
@@ -281,6 +300,8 @@ pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str
 }
 
 enum What {
+    Links(LocalPort, OnceLock<StrandId>),
+    Views(ViewPolicy, OnceLock<StrandId>),
     Endpoint(Kind, Arc<Network>, OnceLock<StrandId>),
     Sessions(Arc<crate::program::session::Grant>, OnceLock<StrandId>),
     Objects(Kind, Arc<x_files::objects::Root>, OnceLock<StrandId>),
@@ -309,6 +330,8 @@ impl What {
         match self {
             Self::Folder(_) => Kind::Folder,
             Self::Environment(_) => Kind::Environment,
+            Self::Links(..) => Kind::Links,
+            Self::Views(..) => Kind::Views,
             Self::Endpoint(k, ..) | Self::Objects(k, ..) => *k,
             Self::Sessions(..) => Kind::Sessions,
             Self::Console(_) => Kind::Console,
@@ -322,6 +345,7 @@ impl What {
         match self {
             Self::Folder(f) => f.place(),
             Self::Environment(_) => "std.os.Environment@1".into(),
+            Self::Links(..) | Self::Views(..) => self.kind().iface().into(),
             Self::Endpoint(k, ..) | Self::Objects(k, ..) => k.iface().into(),
             Self::Sessions(..) => Kind::Sessions.iface().into(),
             Self::Console(_) => "std.system.Console@1".into(),
@@ -623,6 +647,9 @@ impl Call<'_> {
         };
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
+            Contract::Links | Contract::Views => {
+                self.ipc(site, contract, member, input, mem).await?
+            }
             Contract::Server
             | Contract::Tcp
             | Contract::Udp

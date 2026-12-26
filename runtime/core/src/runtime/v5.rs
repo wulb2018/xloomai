@@ -26,6 +26,7 @@ pub use allowed::{Allow, Console, Environment, EventWake, Startup, LocalDrain, N
 use memory::{copy_out, text, Heap, Temps};
 pub use metadata::ImageInfo;
 pub(crate) use metadata::Metadata;
+pub use allowed::{LocalPort,ViewObject,ViewPolicy};
 pub use allowed::{Network, NetworkPort, Service};
 pub use net::Listening;
 pub use places::Place;

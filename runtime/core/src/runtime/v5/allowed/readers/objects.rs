@@ -1,4 +1,5 @@
 pub(in crate::runtime::v5::allowed) mod endpoint;
+pub(in crate::runtime::v5::allowed) mod ipc;
 mod sessions;
 use super::*;
 use std::{
@@ -273,7 +274,9 @@ fn problem(
     } else {
         Source::Library
     };
-    let uncertain_write = cfg!(windows) && op == "sessions.write" && code.is_some();
+    let uncertain_write = (cfg!(windows) && op == "sessions.write" && code.is_some())
+        || (op == "ipc.links.send" && e.kind() != io::ErrorKind::InvalidInput)
+        || (op == "ipc.views.write" && (code.is_some() || e.kind() == io::ErrorKind::WriteZero));
     let write = |o: &mut Output| {
         system::SystemError {
             operation: op,
@@ -293,7 +296,9 @@ fn problem(
         }
         .write(o, |o| match e.kind() {
             io::ErrorKind::Unsupported => system::other(o, "unsupported"),
-            io::ErrorKind::InvalidInput if amount.is_some() => system::choice(o, 7),
+            io::ErrorKind::InvalidInput if amount.is_some() || op.starts_with("ipc.") => {
+                system::choice(o, 7)
+            }
             io::ErrorKind::InvalidInput => system::choice(o, 2),
             io::ErrorKind::NotConnected => system::choice(o, 14),
             _ => system::kind(o, x_files::Reason::Io(e.kind())),
@@ -584,7 +589,9 @@ impl Call<'_> {
                     turn.stop.stopped() || loan.handle.closed()
                 })
                 .unwrap_or_else(|e| (problem(op, e, None, None), None)),
-                Device::Network(_) | Device::Reader(_) | Device::Session(_) => unreachable!(),
+                Device::Local(_) | Device::Network(_) | Device::Reader(_) | Device::Session(_) => {
+                    unreachable!()
+                }
             };
             Some((turn, loan, reply, next))
         });

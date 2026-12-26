@@ -11,7 +11,11 @@ pub(in crate::runtime) fn counts(instance: &Arc<Mutex<Inner>>) -> crate::runtime
 }
 
 #[derive(Default, Clone)]
-pub(in crate::runtime::v5) struct Readers(Arc<Scope<FileSlot>>, Arc<objects::endpoint::Tickets>);
+pub(in crate::runtime::v5) struct Readers(
+    Arc<Scope<FileSlot>>,
+    Arc<objects::endpoint::Tickets>,
+    Arc<Mutex<objects::ipc::Book>>,
+);
 
 struct OpenFile {
     file: Device,
@@ -19,6 +23,7 @@ struct OpenFile {
 }
 
 enum Device {
+    Local(Box<objects::ipc::Local>),
     Network(Box<objects::endpoint::Transport>),
     Session(Box<crate::program::session::Session>),
     Watch(Box<x_files::objects::watch::Watch>),
@@ -96,6 +101,7 @@ impl Delivery {
                 Device::Object(file) => file.position = next,
                 Device::Watch(w) => w.accept(next),
                 Device::Session(s) => s.consume(next),
+                Device::Local(x) => x.accept(next),
                 Device::Network(n) => n.accept(next),
             }
             // pay 恰在交付后到期时，不能把已推进的位置报告成未消费。

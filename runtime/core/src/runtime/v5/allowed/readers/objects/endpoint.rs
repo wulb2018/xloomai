@@ -71,13 +71,13 @@ impl Runtime {
         )
     }
 }
-fn denied() -> io::Error {
+pub(super) fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
-fn late() -> io::Error {
+pub(super) fn late() -> io::Error {
     io::ErrorKind::TimedOut.into()
 }
-fn closed() -> io::Error {
+pub(super) fn closed() -> io::Error {
     io::ErrorKind::NotConnected.into()
 }
 fn unsupported() -> io::Error {
@@ -222,14 +222,14 @@ impl AccessScope {
         Ok(socket)
     }
 }
-fn deadline(input: &mut Input<'_>) -> ResultIo<Instant> {
+pub(super) fn deadline(input: &mut Input<'_>) -> ResultIo<Instant> {
     let ms = number(input)?;
     if ms > 60000 {
         return Err(bad());
     }
     Ok(Instant::now() + Duration::from_millis(ms))
 }
-fn wait<T>(
+pub(super) fn wait<T>(
     end: Instant,
     stop: &impl Fn() -> bool,
     mut action: impl FnMut() -> ResultIo<T>,
@@ -603,7 +603,7 @@ impl Drop for Listener {
             .retain(|_, t| t.owner != self.owner)
     }
 }
-fn serial() -> i64 {
+pub(super) fn serial() -> i64 {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }

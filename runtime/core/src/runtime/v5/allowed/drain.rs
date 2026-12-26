@@ -193,7 +193,9 @@ impl Observation {
                 Kind::Console => &mut consoles,
                 Kind::Clock => &mut clocks,
                 Kind::Events => &mut events,
-                Kind::Server
+                Kind::Links
+                | Kind::Views
+                | Kind::Server
                 | Kind::Tcp
                 | Kind::Udp
                 | Kind::Listener
