@@ -211,6 +211,27 @@ impl Tree {
         unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
     }
 
+    /// 终止 Job 返回成功也不表示其中已没有活动进程。
+    pub fn empty(&self) -> std::io::Result<bool> {
+        use windows_sys::Win32::System::JobObjects::*;
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: 持有 Job，输出结构及大小与查询类别一致。
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(info.ActiveProcesses == 0)
+        }
+    }
+
     /// 结束了没有。结束时把它留下的程序也结束。
     pub fn settle(&self, child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
         let status = child.try_wait()?;
@@ -254,6 +275,20 @@ impl Tree {
     pub fn kill(&self) {
         // SAFETY: 组长还没有回收，所以这个编号不会是别人的。
         unsafe { libc::killpg(self.0, libc::SIGKILL) };
+    }
+
+    /// 组长回收后只查询。不向可能复用的进程组号发送终止信号。
+    pub fn empty(&self) -> std::io::Result<bool> {
+        // SAFETY: pid 为启动时创建的正进程组号，信号 0 只检查存在性及权限。
+        if unsafe { libc::killpg(self.0, 0) } == 0 {
+            return Ok(false);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            Ok(true)
+        } else {
+            Err(err)
+        }
     }
 
     /// 结束了没有。先结束组里剩下的，再回收组长。

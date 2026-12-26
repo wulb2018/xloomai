@@ -144,3 +144,131 @@ fn key_screen(name: String, target: json.Value) -> Result[Panel, String] {
         ),
     )
 }
+
+record ConnectorResult {
+    summary: String
+    images: List[json.Value]
+}
+
+fn connector_image(data: String, mime: String, anthropic: Bool) -> Option[json.Value] {
+    const raw = encode.from_base64(data)?
+    if raw.len() < 12 {
+        return none
+    }
+    const prefix = encode.hex(raw.slice(start: 0, end: 12))
+    const matches = match mime {
+        "image/png" => prefix.starts_with("89504e470d0a1a0a")
+        "image/jpeg" => prefix.starts_with("ffd8ff")
+        "image/gif" => prefix.starts_with("474946383761") or prefix.starts_with("474946383961")
+        "image/webp" => prefix.starts_with("52494646") and prefix.ends_with("57454250")
+        _ => false
+    }
+    if not matches {
+        return none
+    }
+    return some(typed_picture(data: encode.base64(raw), mime: mime, anthropic: anthropic))
+}
+
+fn binary_size(data: String) -> String {
+    const raw = encode.from_base64(data) else {
+        return "数据损坏"
+    }
+    return "\{raw.len()} 字节"
+}
+
+// 仅提取工具结果中的可展示内容。服务自用的 _meta、二进制及未知块不进入文字消息。
+fn connector_result(
+    value: json.Value,
+    anthropic: Bool,
+    text_only: Bool,
+    offset: I64,
+    remaining: I64,
+) -> Result[ConnectorResult, String] {
+    if field(v: value, key: "resultType") == "input_required" {
+        return err("连接器需要补充输入，暂不支持。")
+    }
+    var failed = false
+    if json.get[json.Value](value: value, path: "$.isError").is_ok() {
+        const flag = json.get[Bool](value: value, path: "$.isError") else {
+            return err("连接器返回的错误标记无效。")
+        }
+        set failed = flag
+    }
+    var lines: List[String] = []
+    var images: List[json.Value] = []
+    var room = remaining
+    const blocks = json.get[List[json.Value]](value: value, path: "$.content")
+    if blocks.is_err() and json.get[json.Value](value: value, path: "$.content").is_ok() {
+        return err("连接器返回的内容格式无效。")
+    }
+    for part in blocks.unwrap_or([]) {
+        const kind = field(v: part, key: "type")
+        const mime = field(v: part, key: "mimeType")
+        if kind == "text" {
+            lines.push(field(v: part, key: "text"))
+        } else if kind == "image" {
+            if failed {
+                continue
+            }
+            const data = field(v: part, key: "data")
+            if text_only {
+                lines.push("（当前模型未接收图片。）")
+            } else if offset + images.len() >= 16 or data.bytes().len() > room {
+                lines.push("（图片超过本批附件限额，未附加。）")
+            } else {
+                const picture = connector_image(data: data, mime: mime, anthropic: anthropic) else {
+                    lines.push("（图片数据损坏或格式不支持。）")
+                    continue
+                }
+                var size = json.encode(picture).bytes().len()
+                if offset + images.len() > 0 {
+                    set size = size + 1
+                }
+                if size > room {
+                    lines.push("（图片超过本批附件限额，未附加。）")
+                    continue
+                }
+                set room = room - size
+                images.push(picture)
+                lines.push("（见本批第 \{offset + images.len()} 张图。）")
+            }
+        } else if kind == "audio" {
+            const size = binary_size(field(v: part, key: "data"))
+            lines.push("（声音，\{mime}，\{size}，未附加。）")
+        } else if kind == "resource_link" {
+            const name = field(v: part, key: "name")
+            const about = field(v: part, key: "description")
+            const uri = field(v: part, key: "uri")
+            lines.push("（链接 \{name} \{about} \{uri}）")
+        } else if kind == "resource" {
+            const inside = object_of(v: part, key: "resource")
+            const uri = field(v: inside, key: "uri")
+            match json.get[String](value: inside, path: "$.text") {
+                ok(words) => lines.push("\{uri}：\n\{words}")
+                err(_) => {
+                    const format = field(v: inside, key: "mimeType")
+                    const size = binary_size(field(v: inside, key: "blob"))
+                    lines.push("（文件 \{uri}，\{format}，\{size}，未附加。）")
+                }
+            }
+        } else {
+            lines.push("（未识别的内容类型 \{kind}。）")
+        }
+    }
+    if lines.is_empty() {
+        const structured = object_of(v: value, key: "structuredContent")
+        if structured != json.Value.null {
+            lines.push(json.encode(structured))
+        } else if blocks.is_err() and not failed {
+            return err("连接器未返回工具内容。")
+        }
+    }
+    const summary = text.join(parts: lines, sep: "\n")
+    if failed {
+        if summary.trim().is_empty() {
+            return err("连接器报告失败，未提供原因。")
+        }
+        return err(summary)
+    }
+    return ok(ConnectorResult { summary: summary, images: images })
+}

@@ -44,3 +44,23 @@ let result = server.call_once(once, arguments.clone(), remaining);
 宿主将配置代绑定到公开目标标识，并独立检查 credential_generation。对比完整 Tool 和本次请求参数，拒绝任何变化。调度器在独立线程执行阻塞调用，持有取消回调的线程轮询完成通道，取消时调用同一 Server 的 abort，再等待调用线程退出并丢弃专用 Server。不要跨线程传递没有 Sync 的回调。abort 关闭整个连接，子进程沿用原宽限清理，不能保证远端撤销。正常结束用 stop 或释放。不要在这一连接上混用可续期调用。
 
 NotSent 表示本次未发 tools/call，可能已发 tools/list。MayHaveRun 表示已进入写出或入队阶段，结果不确定。两种失败都不自动重试。成功返回原始 result，仍须检查 isError、内容和输出范围。
+
+## 在 dispatch 返回前核对本机子进程回收（207）
+
+`stop()` 和 `abort()` 仍立即发出关闭请求。若必须核实本机进程结束，在取消时或正常使用专用连接结束时取凭据。已有停止请求可再次取凭据。每次启动的 Server 都有独立状态。
+
+```rust
+let ticket = server.abort_and_reap();
+let reply = worker.join();  // 独立处理 RPC 结果，不能代替服务端回收
+match ticket.wait(remaining) {
+    ReapStatus::Pending => keep_cleaning(ticket),
+    ReapStatus::Reaped(status) => record_exit(status),
+    ReapStatus::Uncertain => mark_unverified(),
+}
+```
+
+凭据可克隆，多方等待互不消耗。传 Duration::ZERO 只取当前状态。Server 释放后仍能查询。简写 `server.stop_and_wait(limit)` 使用同一取消路径。调用者的超时只结束本次等待，既不终止后台检查也不重启两秒宽限。需要同步排空时，在 dispatch 内等到终态，调用方取消回调与调用线程的 join 仍由宿主管理。若业务时限先到，必须保留凭据和清理中标志。仅有 Book::drain 返回不能证明外部进程结束。
+
+Reaped 要求主进程 wait 或 try_wait 得到真实 ExitStatus、受管组查空、读标准输出和标准错误及写标准输入的三个线程均成功 join。退出码非零也可能已回收。Windows 查询本 Job 的 ActiveProcesses，Linux 在组长回收后只用信号 0 确认原进程组已不存在。脱离进程组、加入 Job 前启动的后代和服务委托的外部工作均不在证明范围。管道线程退出也不保证远端已经撤销工具副作用。
+
+主进程等待失败或耗尽内部时限、查询失败、工作线程异常或后台观察超过约 10 秒都不能确认回收，返回终态 Uncertain。HTTP 的取消只关闭本地连接，始终返回 Uncertain。不要据此重发调用或自动授予新权限。

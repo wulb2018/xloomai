@@ -149,14 +149,17 @@ fn exercise(surface: Surface, call: Action) -> Panel {
 }
 
 fn picture_message(png: String, anthropic: Bool) -> json.Value {
+    return typed_picture(data: png, mime: "image/png", anthropic: anthropic)
+}
+
+fn typed_picture(data: String, mime: String, anthropic: Bool) -> json.Value {
     if anthropic {
         return as_json(
-            "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\{json.encode(png)}}}",
+            "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\{json.encode(mime)},\"data\":\{json.encode(data)}}}",
         )
     }
-    return as_json(
-        "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,\{png}\"}}",
-    )
+    const url = "data:\{mime};base64,\{data}"
+    return as_json("{\"type\":\"image_url\",\"image_url\":{\"url\":\{json.encode(url)}}}")
 }
 
 fn resources(options: json.Value, name: String) -> List[json.Value] {
