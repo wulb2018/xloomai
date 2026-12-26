@@ -283,7 +283,32 @@ fn page_reply(ticket: I64, body: String) -> Panel {
     return screen_reply("{\"pageTicket\":\{ticket},\"ok\":\{json.encode(result)}}")
 }
 
-// 试启动走独立控制管道。只装载镜像，不带数据目录、权限或常驻工具。
+// 只把依赖名交给桌面适配层。每个键获得独立的临时只读空目录。
+record TrialSpec {
+    command: String
+    args: List[String]
+    empty_folders: List[String]
+}
+
+fn trial_folders(surface: Surface) -> Result[List[String], String] {
+    var pairs: List[String] = []
+    for group in ["files", "folders"] {
+        for item in resources(options: surface.permissions, name: group) {
+            const owner = owner_of(surface: surface, item: item)?
+            const key = field(v: item, key: "need")
+            if not simple_name(key) {
+                return err("试启动的文件夹依赖名无效。")
+            }
+            const pair = "\{owner}.\{key}"
+            if not pairs.contains(pair) {
+                pairs.push(pair)
+            }
+        }
+    }
+    return ok(pairs)
+}
+
+// 试启动走独立控制管道。不带真实数据目录、凭据或常驻工具。
 fn trial_io(target: json.Value, start: Bool, body: String, finish: Bool) -> Exchange {
     var op = preview_io(target: target, start: start, body: body)
     set op.channel = "trial"

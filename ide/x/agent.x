@@ -1867,7 +1867,7 @@ strand Studio @1 {
         set paused = true
         return ok(
             inspection(
-                "将 \{active} 正在运行的应用和项目源码切到第 \{n} 版。\n\{summary}\n先测试、构建，用无额外授权的独立进程试启动。通过后按 keep 迁移当前数据，不恢复旧数据。新代码将沿用以下运行权限，请核对。\n\{access}\n/确认 切换，/取消 保持原版。",
+                "将 \{active} 正在运行的应用和项目源码切到第 \{n} 版。\n\{summary}\n先测试、构建，再独立试启动。文件夹用临时只读空目录代替，不传入原授权。通过后按 keep 迁移当前数据，不恢复旧数据。新代码将沿用以下运行权限，请核对。\n\{access}\n/确认 切换，/取消 保持原版。",
             ),
         )
     }
@@ -1969,7 +1969,11 @@ strand Studio @1 {
         for item in next.images {
             args.push("\{folder}/\{item.path}")
         }
-        const spec = ProcessSpec { command: installed_host(kit.place())?, args: args }
+        const spec = TrialSpec {
+            command: installed_host(kit.place())?,
+            args: args,
+            empty_folders: trial_folders(next)?,
+        }
         const op = trial_io(target: json.to_value(spec), start: true, body: "", finish: false)
         set phase = copy("正在独立试启动历史版本")
         set switching = copy(
@@ -2013,7 +2017,7 @@ strand Studio @1 {
                 started_lines.push(copy(name))
             } else {
                 if event != "ready" or started_lines.len() != plan.images.len() {
-                    return err("未能在无额外权限的环境激活全部应用线。")
+                    return err("未能在试启动环境激活全部应用线。")
                 }
                 set body = "{\"id\":11,\"op\":\"tools\"}"
             }

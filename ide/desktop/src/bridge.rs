@@ -929,7 +929,7 @@ impl Session {
                         if op["start"] == true {
                             post(json!({"event":"unmount"}));
                         }
-                        self.player.begin(data, &self.group)
+                        self.player.begin(data, &self.group, &self.bin)
                     }
                     "release_job" => {
                         let id = op["id"].as_u64().ok_or("缺少后台命令编号")?;
@@ -938,7 +938,7 @@ impl Session {
                         return Ok(());
                     }
                     "process" => self.processes.begin(op["target"].take()),
-                    _ => self.device.begin(data, &self.group),
+                    _ => self.device.begin(data, &self.group, &self.bin),
                 }
                 self.busy = Some(false);
                 self.waiting = true;
