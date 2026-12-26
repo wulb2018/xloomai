@@ -1,0 +1,165 @@
+xir 0.2
+unit "std.gui" library
+
+type "std.gui.Command" choice size 4 align 4 {
+    select_all
+    copy_text
+    paste
+    clear
+    close
+}
+
+type "std.gui.Control" record size 120 align 8 {
+    id: "I64" @0
+    name: "String" @8
+    bounds: "std.gui.Rect" @24
+    role: "std.gui.Role" @56
+    enabled: "Bool" @112
+}
+
+type "std.gui.Effect" choice size 24 align 8 {
+    redraw
+    copy_text(value: "String" @8)
+    read_text
+    confirm_close
+    close
+    ended
+    ignored
+}
+
+type "std.gui.Event" choice size 40 align 8 {
+    input(value: "std.window.Input" @8)
+    select(range: "std.gui.Selection" @8)
+    invoke(action: "std.gui.Command" @8)
+    scroll(first: "I64" @8)
+    pasted(value: "String" @8)
+    answer(discard: "Bool" @8)
+}
+
+type "std.gui.Frame" record size 40 align 8 {
+    id: "std.window.WindowId" @0
+    revision: "I64" @8
+    theme: "std.gui.Theme" @16
+    focus: "I64" @24
+    controls: "List[std.gui.Control]" @32
+}
+
+type "std.gui.Notice" record size 64 align 8 {
+    id: "std.window.WindowId" @0
+    sequence: "I64" @8
+    revision: "I64" @16
+    event: "std.gui.Event" @24
+}
+
+type "std.gui.Rect" record size 32 align 8 {
+    x: "I64" @0
+    y: "I64" @8
+    width: "I64" @16
+    height: "I64" @24
+}
+
+type "std.gui.Role" choice size 56 align 8 {
+    menu(items: "List[std.gui.Command]" @8)
+    button(action: "std.gui.Command" @8)
+    editor(value: "String" @8, selection: "std.gui.Selection" @24, composing: "String" @40)
+    lines(items: "List[String]" @8, first: "I64" @16)
+    label(value: "String" @8)
+}
+
+type "std.gui.Selection" record size 16 align 8 {
+    anchor: "I64" @0
+    caret: "I64" @8
+}
+
+type "std.gui.Theme" choice size 4 align 4 {
+    system_default
+    light
+    dark
+    high_contrast
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.window.Input" choice size 32 align 8 {
+    resized(size: "std.window.Size" @8)
+    focus(active: "Bool" @8)
+    key(name: "String" @8, down: "Bool" @24, repeated: "Bool" @25)
+    pointer(x: "I64" @8, y: "I64" @16, primary: "Bool" @24)
+    composing(value: "String" @8)
+    commit(value: "String" @8)
+    close_requested
+    closed
+}
+
+type "std.window.Size" record size 24 align 8 {
+    width: "I64" @0
+    height: "I64" @8
+    scale: "I64" @16
+}
+
+type "std.window.WindowId" distinct "I64"
+
+iface "std.gui.Native" @1 {
+    fn open(title: "String", size: "std.window.Size") -> "Result[std.window.WindowId, std.system.SystemErr]" uses fire
+    fn next(timeout_ms: "I64") -> "Result[Option[std.gui.Notice], std.system.SystemErr]"
+    fn present(frame: "std.gui.Frame") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn perform(id: "std.window.WindowId", revision: "I64", effect: "std.gui.Effect") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn close(id: "std.window.WindowId") -> "Result[Unit, std.system.SystemErr]" uses fire
+}

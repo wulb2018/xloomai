@@ -69,6 +69,11 @@ impl Drop for Loan {
 }
 
 enum Pending {
+    Notice(
+        Turn,
+        tokio::sync::OwnedSemaphorePermit,
+        Arc<std::sync::atomic::AtomicBool>,
+    ),
     Open(FileHandle),
     Borrow(Loan, Option<u64>),
 }
@@ -87,6 +92,14 @@ impl Delivery {
     // 和关闭竞争时以最后一次检查为准。借出期间其他操作看不到未提交位置。
     pub(in crate::runtime::v5) fn accept(mut self, received: &mut bool) -> bool {
         let handle = match self.0.as_ref().unwrap() {
+            Pending::Notice(turn, _permit, ack) => {
+                if turn.stop.stopped() || !turn.accepts(false) {
+                    return false;
+                }
+                ack.store(true, std::sync::atomic::Ordering::Release);
+                *received = true;
+                return true;
+            }
             Pending::Open(h) => h,
             Pending::Borrow(loan, _) => &loan.handle,
         };

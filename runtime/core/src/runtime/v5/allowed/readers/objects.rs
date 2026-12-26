@@ -1,4 +1,5 @@
 pub(in crate::runtime::v5::allowed) mod endpoint;
+pub(in crate::runtime::v5::allowed) mod gui;
 pub(in crate::runtime::v5::allowed) mod ipc;
 pub(in crate::runtime::v5::allowed) mod jobs;
 mod sessions;
@@ -296,6 +297,8 @@ fn problem(
             retry: Retry::No,
         }
         .write(o, |o| match e.kind() {
+            io::ErrorKind::Unsupported if op.starts_with("gui.") => system::other(o, "no_desktop"),
+            io::ErrorKind::InvalidInput if op.starts_with("gui.") => system::choice(o, 10),
             io::ErrorKind::InvalidData if op == "jobs.next" => system::other(o, "history_gap"),
             io::ErrorKind::InvalidData if op.starts_with("jobs.") => {
                 system::other(o, "unverified_history")
