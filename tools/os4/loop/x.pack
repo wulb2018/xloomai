@@ -1,0 +1,4 @@
+pack network @0.1.0
+allow net "127.0.0.1"
+allow net "[::1]"
+allow net "mcp.test"
