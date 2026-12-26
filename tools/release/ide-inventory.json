@@ -86,17 +86,18 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        618,
-        619,
-        620,
-        621,
-        622,
-        623,
-        624,
-        625,
-        626,
-        627,
-        628
+        653,
+        654,
+        655,
+        656,
+        657,
+        658,
+        659,
+        660,
+        661,
+        662,
+        663,
+        664
       ],
       "ide/desktop/src/desktop.rs": [
         272,
@@ -143,9 +144,9 @@
         38
       ],
       "ide/desktop/src/bridge.rs": [
-        29,
-        31,
-        255
+        30,
+        32,
+        269
       ],
       "ide/desktop/src/desktop.rs": [
         44
@@ -267,12 +268,12 @@
         324,
         343,
         349,
-        413,
-        414,
-        415,
-        419,
-        426,
-        428
+        416,
+        417,
+        418,
+        422,
+        429,
+        431
       ],
       "ide/src/win/mod.rs": [
         1050,
@@ -311,10 +312,10 @@
     },
     "tool_lookup": {
       "ide/desktop/src/bridge.rs": [
-        36,
-        90,
-        244,
-        632
+        37,
+        94,
+        258,
+        668
       ],
       "ide/desktop/src/io.rs": [
         184
@@ -478,11 +479,11 @@
     ".md": 2,
     ".pack": 1,
     ".ps1": 2,
-    ".rs": 49,
+    ".rs": 50,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
-    ".x": 10,
+    ".x": 11,
     ".xaml": 1
   },
   "ide": [
@@ -494,5 +495,5 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "51173fd4a23a8d424c4363738cd99d4c71bc3aad0cb5a9bcd10736999a98d846"
+  "inputs_sha256": "1bc2eaa34ca15ba0846f6d45012aebe440b5f525f7215e5f97cc82fcbbae1c3c"
 }

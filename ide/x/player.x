@@ -97,7 +97,7 @@ fn launch_spec(
         }
         args.push("\{folder}/\{item.path}")
     }
-    const spec = ProcessSpec { command: "\{bin}/xhost.exe", args: args }
+    const spec = ProcessSpec { command: installed_host(bin)?, args: args }
     return ok(preview_io(target: json.to_value(spec), start: true, body: ""))
 }
 
@@ -264,4 +264,21 @@ fn launch_flags(
         }
     }
     return ok(flags)
+}
+
+fn page_error(ticket: I64, why: String) -> Panel {
+    return screen_reply("{\"pageTicket\":\{ticket},\"error\":\{json.encode(why)}}")
+}
+
+// 仅交付工具结果。应用数据不能成为桌面事件。
+fn page_reply(ticket: I64, body: String) -> Panel {
+    const packet = as_json(body)
+    const reason = field(v: packet, key: "error")
+    if not reason.is_empty() {
+        return page_error(ticket: ticket, why: reason)
+    }
+    const result = json.get[json.Value](value: packet, path: "$.ok") else {
+        return page_error(ticket: ticket, why: "没有收到应用工具结果。")
+    }
+    return screen_reply("{\"pageTicket\":\{ticket},\"ok\":\{json.encode(result)}}")
 }

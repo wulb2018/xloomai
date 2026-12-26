@@ -19,6 +19,14 @@ function settings(voice = false) {
   if (!config || saving || state !== 'idle') return;
   pane('setup');
   speech = voice;
+  $('repair').hidden = !config.damaged;
+  $('modelFields').hidden = !!config.damaged;
+  if (config.damaged) {
+    invalidate();
+    $('rebuild').textContent = '备份并重建设置';
+    $('cancel').focus();
+    return;
+  }
   $('voiceTab').setAttribute('aria-pressed',String(voice));
   $('chatTab').setAttribute('aria-pressed',String(!voice));
   const choices = vendors().filter(v => !voice || listener(v.id) || (v.id.startsWith('custom-') && !v.anthropic));
@@ -129,4 +137,14 @@ $('forget').onclick = () => {
     $('forget').textContent = '确认移除';
   } else change('forget',{provider:$('vendor').value});
 };
-$('setup').onsubmit = e => {e.preventDefault(); change('save',fields());};
+$('rebuild').onclick = () => {
+  if (!config.damaged || saving) return;
+  if (confirming !== 'rebuild') {
+    confirming = 'rebuild';
+    $('rebuild').textContent = '确认备份并重建';
+    $('formError').textContent = '重建后需要重新选择模型。';
+    return;
+  }
+  change('rebuildSettings',{});
+};
+$('setup').onsubmit = e => {e.preventDefault(); if (!config.damaged) change('save',fields());};

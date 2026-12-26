@@ -87,6 +87,12 @@
   </form>
   <form id="setup" autocomplete="off" hidden>
     <div class="row"><strong>模型设置</strong><button type="button" id="cancel">完成</button></div>
+    <section id="repair" hidden>
+      <p role="alert">无法解析模型设置，已离线打开。原文件仍在，系统凭据不受影响。</p>
+      <p class="sub">可以先关闭 IDE 自行修复 settings.json。选择重建会在原目录保留一份备份，并将模型和听写设置恢复为默认值。</p>
+      <button type="button" id="rebuild">备份并重建设置</button>
+    </section>
+    <div id="modelFields">
     <div class="tabs" role="group" aria-label="模型类型">
       <button type="button" id="chatTab">大模型</button>
       <button type="button" id="voiceTab">语音识别</button>
@@ -115,8 +121,9 @@
       <option value="8">停顿 8 秒 · 慢慢说</option><option value="0">手动结束并确认</option>
     </select></label>
     <p id="notice" class="sub"></p>
-    <div id="formError" role="alert"></div><div id="feedback" role="status"></div>
     <div class="row"><button type="button" id="forget">移除厂商</button><button type="button" id="probe">试一下</button><button class="primary" id="save">保存并使用</button></div>
+    </div>
+    <div id="formError" role="alert"></div><div id="feedback" role="status"></div>
   </form>
   <section id="activity" role="status" hidden>
     <img src="motion.svg" width="34" height="34" alt="">

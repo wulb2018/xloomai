@@ -86,6 +86,13 @@ strand Studio @1 {
             compensate none
         fire save(path: "last-chat.txt", body: active)?
             compensate none
+        match active_timer {
+            some(job) => {
+                fire clear_timer(job)?
+                    compensate none
+            }
+            none => {}
+        }
         return ok(())
     }
 
@@ -253,8 +260,38 @@ strand Studio @1 {
         return ok(Member { path: key, size: offset })
     }
 
+    fn version_names(path: String) -> Result[List[String], String] {
+        return match desk.list(path) {
+            ok(entries) => ok(entries.map(|e| e.name()))
+            err(missing(_)) => ok([])
+            err(_) => err("无法核对 \{path} 中已有的版本，未导出。")
+        }
+    }
+
+    fn reserve_export(folder: String) -> Result[Unit, String] uses fire {
+        const empty = "\{folder}.reserve"
+        const made = fire desk.make_folder(empty)
+            compensate none
+        if not made.is_ok() or not version_names(empty)?.is_empty() {
+            return err("无法准备空的导出目录。")
+        }
+        const moved = fire desk.rename(path: empty, to: folder)
+            compensate none
+        if not moved.is_ok() {
+            return err("无法取得导出目录，版本可能已被占用。请重试。")
+        }
+        return ok(())
+    }
+
     fn ship(surface: Surface, folder: String) -> Result[String, String] uses fire {
-        const path = "\{folder}/\{surface.look.title}.exe"
+        const platform = installed_platform(kit.place())?
+        if not windows_export(platform) {
+            return err("当前导出模板只支持 Windows，不能把它用作 Linux 可执行文件。")
+        }
+        const file_name = artifact_name(target: platform, stem: surface.look.title) else {
+            return err("应用标题不能作为成品文件名。")
+        }
+        const path = "\{folder}/\{file_name}"
         const temp = "\{path}.partial"
         var members: List[Member] = []
         const first = fire export_file(path: "xstudio.exe", to: temp, image: false)?
@@ -417,16 +454,29 @@ strand Studio @1 {
         return transfer(op)
     }
 
+    var last_page_ticket: I64 = 0
+
     /// 页面只能调用当前应用公开的工具。
     /// name: 工具名
-    /// data: 一份 JSON 参数
-    tool page_call(name: String, data: String) -> Panel {
-        if busy or connecting or playing.is_some() or waiting_draft.is_some() {
-            return screen_reply("{\"error\":\"正在执行其他操作。\"}")
+    /// data: JSON 对象
+    /// ticket: 外层窗口分配的单调递增调用号
+    tool page_call(name: String, data: String, ticket: I64) -> Panel {
+        if ticket <= last_page_ticket or ticket > 9007199254740991 {
+            return page_error(ticket: ticket, why: "页面请求已过期。")
         }
-        return match interact(name: name, args: as_json(data), origin: "page") {
+        if busy or connecting or playing.is_some() or waiting_draft.is_some() {
+            return page_error(ticket: ticket, why: "正在执行其他操作。")
+        }
+        set last_page_ticket = ticket
+        const args = match as_json(data) {
+            object(fields) => json.Value.object(fields)
+            _ => {
+                return page_error(ticket: ticket, why: "应用工具参数必须是 JSON 对象。")
+            }
+        }
+        return match interact(name: name, args: args, origin: "page") {
             ok(panel) => panel
-            err(why) => screen_reply("{\"error\":\{json.encode(why)}}")
+            err(why) => page_error(ticket: ticket, why: why)
         }
     }
 
@@ -502,7 +552,7 @@ strand Studio @1 {
                 set draft_value = copy("")
             }
             if operation == "page" {
-                return ok(screen_reply(reply))
+                return ok(page_reply(ticket: last_page_ticket, body: reply))
             }
         }
         if operation == "release" or operation == "deliver" or operation == "show" {
@@ -595,8 +645,7 @@ strand Studio @1 {
             return ok(grep_sources(files: files, term: field(v: args, key: "text")))
         }
         if kind == "versions" {
-            const list = desk.list(archive).unwrap_or([])
-            return ok(json.encode(list.map(|e| e.name())))
+            return ok(json.encode(version_names(archive)?))
         }
         if ["write_file", "edit_file", "delete_file", "restore_version", "undo"].contains(kind) {
             var next = current
@@ -617,12 +666,9 @@ strand Studio @1 {
                 set next = revise(before: current, call: call)?
             }
             const encoded = json.encode(next)
-            fire save(path: "previous/\{active}.json", body: loaded)?
+            const result = fire commit_project(before: loaded, updated: encoded)
                 compensate none
-            fire save(path: file, body: encoded)?
-                compensate none
-            set revision = copy(encoded)
-            return ok("已更新 \{active}。")
+            return result
         }
         if not ["check", "test", "run", "deliver", "show", "find_code"].contains(kind) {
             return err("没有这个工具。")
@@ -699,17 +745,28 @@ strand Studio @1 {
         if tested_revision != revision {
             return err("需要先试运行这一版本。")
         }
-        const n = desk.list(archive).unwrap_or([]).len() + 1
-        if desk.about("\{archive}/\{n}.json").is_ok() {
-            return err("版本号已存在。")
+        const exports = "exports/\{active}"
+        const n = next_version(archives: version_names(archive)?, exports: version_names(exports)?)?
+        const folder = "\{exports}/\{n}"
+        const snapshot = "\{archive}/\{n}.json"
+        if desk.read_text(file).unwrap_or("") != loaded {
+            return err("项目已在其他窗口修改，请重新打开后试运行。")
         }
-        const path = fire ship(surface: surface, folder: "exports/\{active}/\{n}")?
+        fire reserve_export(folder)?
             compensate none
+        const path = fire ship(surface: surface, folder: folder)?
+            compensate none
+        const staged = "\{folder}/source.partial"
+        fire save(path: staged, body: loaded)?
+            compensate none
+        const published = fire desk.rename(path: staged, to: snapshot)
+            compensate none
+        if not published.is_ok() {
+            return err("已导出 \{path}，保存历史版本失败。请检查存档目录。")
+        }
         const said = field(v: args, key: "said")
         set report = copy("\{said}\n\{summary} 已导出 \{path}")
         fire start_screen(surface: surface, folder: compiled.place(), intent: "deliver")?
-            compensate none
-        fire save(path: "\{archive}/\{n}.json", body: loaded)?
             compensate none
         return ok("\{summary}保存了 \{active} 第 \{n} 版。")
     }
@@ -1000,16 +1057,27 @@ strand Studio @1 {
         return answer_panel
     }
 
-    fn timers() -> Result[List[Reminder], String] {
+    var active_timer: Option[Reminder] = none
+
+    fn timers() -> Result[TimerBook, String] {
         const data = match desk.read_text("timers.json") {
             ok(raw) => raw
             err(missing(_)) => "[]"
             err(_) => ""
         }
-        const items = json.decode[List[Reminder]](data) else {
-            return err("定时任务文件无法读取。")
+        return timer_book(data)
+    }
+
+    fn store_timers(original: TimerBook, updated: TimerBook) -> Result[Unit, String] uses fire {
+        if timers()? != original {
+            return err("定时任务已在其他窗口修改，请重新查看。")
         }
-        return ok(items)
+        fire save(path: "timers.json", body: json.encode(updated))?
+            compensate none
+        if timers()? != updated {
+            return err("定时任务写入后发生变化，请核对 /定时。")
+        }
+        return ok(())
     }
 
     fn schedule(
@@ -1018,43 +1086,66 @@ strand Studio @1 {
         model: String,
     ) -> Result[String, String] uses fire {
         const action = field(v: args, key: "action")
-        var items = timers()?
+        const original = timers()?
+        var book = original
         if action == "add" {
-            items.push(reminder(args: args, provider: link.id, model: model)?)
+            var job = reminder(args: args, provider: link.id, model: model)?
+            var occupied = book.items.map(|t| t.id)
+            match book.running {
+                some(current) => occupied.push(current.id)
+                none => {}
+            }
+            while occupied.contains(job.id) {
+                if job.id == 9223372036854775807 {
+                    return err("无法分配定时任务编号。")
+                }
+                set job.id = job.id + 1
+            }
+            book.items.push(job)
         } else if action == "remove" {
             const id = number(v: args, key: "id")
-            set items = items.filter(|t| t.id != id)
+            set book.items = book.items.filter(|t| t.id != id)
         } else if action == "list" {
-            return ok(json.pretty(items))
+            return ok(json.pretty(book.items))
         } else {
             return err("未知的定时操作。")
         }
-        fire save(path: "timers.json", body: json.encode(items))?
+        fire store_timers(original: original, updated: book)?
             compensate none
-        return ok(json.pretty(items))
+        return ok(json.pretty(book.items))
+    }
+
+    fn clear_timer(job: Reminder) -> Result[Unit, String] uses fire {
+        const original = timers()?
+        if original.running != some(job) {
+            return err("任务状态已变化，请重新查看 /定时。")
+        }
+        var book = original
+        set book.running = none
+        fire store_timers(original: original, updated: book)?
+            compensate none
+        set active_timer = none
+        return ok(())
     }
 
     fn due_task(link: Connection, model: String) -> Result[String, String] uses fire {
-        const items = timers()?
-        const now = time.unix_ms(time.now())
-        for job in items {
-            if job.provider != link.id or job.model != model or job.due > now {
-                continue
-            }
-            var later = items.filter(|t| t.id != job.id)
-            var next = job
-            if job.period > 0 {
-                set next.due = now + (job.period * 60000)
-                later.push(next)
-            } else if not job.daily.is_empty() {
-                set next.due = next_day(job.daily)?
-                later.push(next)
-            }
-            fire save(path: "timers.json", body: json.encode(later))?
-                compensate none
-            return ok("此前已确认的定时任务 · \{job.task}")
+        const original = timers()?
+        const claim = claim_timer(
+            book: original,
+            provider: link.id,
+            model: model,
+            now: time.unix_ms(time.now()),
+        )?
+        const updated = claim else {
+            return ok("")
         }
-        return ok("")
+        const job = updated.running else {
+            return err("任务状态无效。")
+        }
+        fire store_timers(original: original, updated: updated)?
+            compensate none
+        set active_timer = copy(some(job))
+        return ok("此前已确认的定时任务 · \{job.task}")
     }
 
     fn helpers(call: Action, link: Connection, model: String) -> Result[String, String] uses fire {
@@ -1119,17 +1210,8 @@ strand Studio @1 {
                 return err("项目已变化或尚未打开，未合入修改。")
             }
             const next = json.encode(project_files)
-            fire save(path: "previous/\{active}.json", body: context)?
+            fire commit_project(before: context, updated: next)?
                 compensate none
-            fire save(path: file, body: next)?
-                compensate none
-            const stored = desk.read_text(file) else {
-                return err("无法重新读取项目。")
-            }
-            if stored != next {
-                return err("项目被其他窗口更改，请重新打开。")
-            }
-            set revision = copy(stored)
         }
         return ok(json.encode(summaries))
     }
@@ -1375,7 +1457,94 @@ strand Studio @1 {
         }
     }
 
+    var restoring: Option[RestoreRequest] = none
+
+    fn prepare_restore(input: String) -> Result[Panel, String] {
+        if not unit_label(active) {
+            return err("请先打开应用。")
+        }
+        const label = text.slice(s: input, start: 5, end: input.len()).trim()
+        const n = text.parse_int(label).unwrap_or(0)
+        if n <= 0 or label != "\{n}" {
+            return err("请用 /恢复版本 加正整数版本号。")
+        }
+        const source = desk.read_text("versions/\{active}/\{n}.json") else {
+            return err("无法读取第 \{n} 版。")
+        }
+        const candidate = json.decode[ProjectFiles](source) else {
+            return err("历史版本不可读。")
+        }
+        const original = json.decode[ProjectFiles](revision) else {
+            return err("请重新打开项目后再恢复。")
+        }
+        const summary = restore_summary(before: original, updated: candidate)?
+        set restoring = copy(
+            some(RestoreRequest { app: active, number: n, before: revision, updated: source }),
+        )
+        set paused = true
+        return ok(
+            inspection(
+                "将 \{active} 的项目源码恢复到第 \{n} 版。\n\{summary}\n不会切换运行实例、修改应用数据或恢复旧授权。\n/确认 恢复，/取消 保留当前源码。",
+            ),
+        )
+    }
+
+    fn complete_restore(input: String, request: RestoreRequest) -> Result[Panel, String] uses fire {
+        set restoring = none
+        set paused = false
+        if input != "/确认" {
+            return ok(say("已取消恢复，没有写入项目。"))
+        }
+        if request.app != active or request.before != revision {
+            return err("项目已改变，请重新选择版本。")
+        }
+        const archive = desk.read_text("versions/\{active}/\{request.number}.json") else {
+            return err("历史版本已不可用。")
+        }
+        if archive != request.updated {
+            return err("历史版本已改变，请重新核对。")
+        }
+        const changed = fire commit_project(before: request.before, updated: request.updated)?
+            compensate none
+        return ok(say(changed))
+    }
+
+    fn commit_project(before: String, updated: String) -> Result[String, String] uses fire {
+        const file = "apps/\{active}.json"
+        if not unit_label(
+            active,
+        ) or revision != before or before.is_empty() or desk.read_text(
+            file,
+        ).unwrap_or("") != before {
+            return err("项目已在其他窗口修改。请重新打开。")
+        }
+        if before == updated {
+            return ok("源码没有变化，已保留原撤回记录。")
+        }
+        fire save(path: "previous/\{active}.json", body: before)?
+            compensate none
+        if desk.read_text(file).unwrap_or("") != before {
+            return err("项目已改变，没有覆盖新源码。")
+        }
+        fire save(path: file, body: updated)?
+            compensate none
+        if desk.read_text(file).unwrap_or("") != updated {
+            return err("写入结果未确认，请重新打开项目。")
+        }
+        set revision = copy(updated)
+        set tested_revision = copy("")
+        return ok("已更新 \{active}。")
+    }
+
     fn converse(input: String, link: Connection, model: String) -> Result[Panel, String] uses fire {
+        match restoring {
+            some(request) => {
+                const result = fire complete_restore(input: input, request: request)
+                    compensate none
+                return result
+            }
+            none => {}
+        }
         if release_pending.is_some() {
             const surface = release_pending else {
                 return err("应用启动请求已经取消。")
@@ -1618,12 +1787,27 @@ strand Studio @1 {
                 }
                 return ok(transfer(op))
             }
+            if input.starts_with("/定时已核对") {
+                const book = timers()?
+                const job = book.running else {
+                    return err("没有待核对的定时任务。")
+                }
+                if input != "/定时已核对 \{job.id} \{job.due}" {
+                    return err("请先查看 /定时，按本次编号和时间核对。")
+                }
+                fire clear_timer(job)?
+                    compensate none
+                return ok(say("已清除本次标记，没有补发。"))
+            }
             if input == "/定时" or input == "/timers" {
-                return ok(say(json.pretty(timers()?)))
+                return ok(say(timer_summary(timers()?)))
             }
             if input == "/应用" {
                 const apps = desk.list("apps").unwrap_or([]).map(|e| e.name())
                 return ok(say("当前应用 · \{active}\n\{json.encode(apps)}\n/打开 应用名"))
+            }
+            if input == "/恢复版本" or input.starts_with("/恢复版本 ") {
+                return prepare_restore(input)
             }
             if input.starts_with("/打开 ") or input == "/版本" or input == "/撤回" {
                 var name = "versions"
@@ -1861,9 +2045,12 @@ strand Studio @1 {
         if line == "/model" {
             set line = "/模型"
         }
+        if not paused and not ready_result.is_some() {
+            set active_timer = none
+        }
         if line == "/时钟" {
             var task = ""
-            if not paused and not small and not model.is_empty() and not pending.is_some() {
+            if not paused and not small and not model.is_empty() and not pending.is_some() and not ready_result.is_some() {
                 const due = fire due_task(link: link, model: model)
                     compensate none
                 set task = due.unwrap_or("")

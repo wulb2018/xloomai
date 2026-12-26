@@ -878,7 +878,7 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// 工具的参数和结果，以及 `Json` 约束的类型，要能编码成 JSON（agent.md 第 2 节）。不能时返回原因。`seen`：已经看过的类型，
     /// 递归的类型只看一遍。
-    fn json_bad(&mut self, t: &Ty, seen: &mut Vec<String>) -> Option<String> {
+    fn json_bad(&mut self, t: &Ty, seen: &mut Vec<Ty>) -> Option<String> {
         match t {
             Ty::Param(n) => {
                 let ok = self.gens.iter().any(|(g, bs)| g == n && bs.iter().any(|b| b == "Json"));
@@ -897,11 +897,11 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             Ty::Union(ms) => ms.clone().iter().find_map(|m| self.json_bad(m, seen)),
             Ty::Adt(id, args) => {
-                let key = t.to_string();
-                if seen.contains(&key) {
+                // 显示名省略模块，不能拿来区分同名类型或泛型实参。
+                if seen.contains(t) {
                     return None;
                 }
-                seen.push(key);
+                seen.push(t.clone());
                 let inner: Vec<Ty> = match self.adt_kind(id) {
                     Some(DefKind::Record) => self.record_fields(id, args).unwrap_or_default().into_iter().map(|(_, x)| x).collect(),
                     Some(DefKind::Choice) => self.variants(id, args).unwrap_or_default().into_iter().flat_map(|(_, fs)| fs.unwrap_or_default()).map(|(_, x)| x).collect(),
@@ -959,8 +959,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         if let Some(why) = self.json_bad(t, &mut seen) {
             return Some(why);
         }
-        let value = self.cx.w.std_mods.get("json").map(|&m| Ty::Adt(TypeId { m, name: "Value".into() }, Vec::new()).to_string())?;
-        seen.contains(&value).then(|| "宿主还不认识 `json.Value`".into())
+        seen.iter().any(|ty| matches!(ty, Ty::Adt(id, _) if self.is_json_value(id)))
+            .then(|| "宿主还不认识 `json.Value`".into())
     }
 
     /// 接口的成员：不能带泛型参数；写了 `remote` 时，成员和类型要能跨机器（remote.md 第 2 节）。
@@ -968,7 +968,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         if i.resource {
             self.resource_protocol(i);
         }
-        let mut used: Vec<String> = Vec::new();
+        let mut used: Vec<Ty> = Vec::new();
         for im in &i.members {
             let (name, generics, params, ret) = match &im.sig {
                 ast::Sig::Fn(s) => (&s.name, &s.generics, &s.params, &s.ret),
@@ -1026,20 +1026,19 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     /// 类型 `t` 不能跨机器时，给出诊断码和原因。接口、膜、线本来就不能写成参数的类型（X0325）。`seen` 是这次已经看过的类型，`used` 收集用到的自己定义的类型。
-    fn wire_bad(&mut self, t: &Ty, seen: &mut Vec<String>, used: &mut Vec<String>) -> Option<(&'static str, String)> {
+    fn wire_bad(&mut self, t: &Ty, seen: &mut Vec<Ty>, used: &mut Vec<Ty>) -> Option<(&'static str, String)> {
         match t {
             Ty::Preview(_) => Some(("X0491", format!("`{t}` 是工具的草稿"))),
             Ty::List(x) | Ty::Opt(x) => self.wire_bad(x, seen, used),
             Ty::Map(k, v) | Ty::Res(k, v) => self.wire_bad(k, seen, used).or_else(|| self.wire_bad(v, seen, used)),
             Ty::Union(ms) => ms.iter().find_map(|m| self.wire_bad(m, seen, used)),
             Ty::Adt(id, args) => {
-                let key = format!("{id:?}{t}");
-                if seen.contains(&key) {
+                if seen.contains(t) {
                     return None;
                 }
-                seen.push(key.clone());
-                if !used.contains(&key) {
-                    used.push(key);
+                seen.push(t.clone());
+                if !used.contains(t) {
+                    used.push(t.clone());
                 }
                 let d = self.cx.def(id.m, &id.name)?;
                 let limited = match self.cx.item(&d) {
@@ -1079,7 +1078,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 );
                 continue;
             }
-            let lay = match self.shm_layout(&t, &mut Vec::new()) {
+            let lay = match self.shm_layout(&t, &mut HashMap::new()) {
                 Some(Ok(l)) => l,
                 Some(Err(why)) => {
                     self.report(diag("X0612", fl.ty.pos, format!("膜的字段 `{}` 不能放进共享内存：{why}", fl.name.name)).hint(hint));
@@ -1112,7 +1111,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     /// 能放进共享内存的类型的（大小，对齐）；不能放时给出原因；类型本身有错（已经报过）时为 `None`。
-    fn shm_layout(&mut self, t: &Ty, seen: &mut Vec<String>) -> Option<Result<(u64, u64), String>> {
+    fn shm_layout(&mut self, t: &Ty, seen: &mut HashMap<Ty, Option<(u64, u64)>>) -> Option<Result<(u64, u64), String>> {
         let ok = |n: u64| Some(Ok((n, n)));
         match t {
             Ty::Unknown => None,
@@ -1122,12 +1121,12 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Float(FloatK::F64) => ok(8),
             Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Map(..) => Some(Err(format!("`{t}` 的内容在 X 的内存里，别的程序读不到"))),
             Ty::Adt(id, args) => {
-                let key = t.to_string();
-                if seen.contains(&key) {
-                    return None;
+                // None 只代表当前递归路径上的类型。兄弟字段复用已经算完的布局。
+                if let Some(layout) = seen.get(t) {
+                    return layout.map(Ok);
                 }
-                seen.push(key);
-                match self.adt_kind(id) {
+                seen.insert(t.clone(), None);
+                let layout = match self.adt_kind(id) {
                     Some(DefKind::Distinct) => {
                         let refined = self.cx.def(id.m, &id.name).is_some_and(|d| {
                             matches!(self.cx.item(&d), ItemKind::Distinct(dd) if dd.ty.terms.iter().any(|tt| tt.refine.is_some()))
@@ -1144,16 +1143,24 @@ impl<'c, 'w> Fx<'c, 'w> {
                         for (fname, ft) in self.record_fields(id, args).unwrap_or_default() {
                             match self.shm_layout(&ft, seen)? {
                                 Ok((sz, al)) => {
-                                    off = off.div_ceil(al) * al + sz;
+                                    let Some(end) = off.div_ceil(al).checked_mul(al).and_then(|start| start.checked_add(sz)) else {
+                                        return Some(Err(format!("记录 `{t}` 的大小超出范围")));
+                                    };
+                                    off = end;
                                     align = align.max(al);
                                 }
                                 Err(why) => return Some(Err(format!("记录 `{t}` 的字段 `{fname}`：{why}"))),
                             }
                         }
-                        Some(Ok((off.div_ceil(align) * align, align)))
+                        Some(off.div_ceil(align).checked_mul(align).map(|size| (size, align))
+                            .ok_or_else(|| format!("记录 `{t}` 的大小超出范围")))
                     }
                     _ => Some(Err(format!("`{t}` 的布局由 X 决定（带标签），别的程序不该按字节读写"))),
+                };
+                if let Some(Ok(dimensions)) = layout {
+                    seen.insert(t.clone(), Some(dimensions));
                 }
+                layout
             }
             _ => Some(Err(format!("`{t}` 不是共享内存支持的类型"))),
         }
