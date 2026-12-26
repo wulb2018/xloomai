@@ -1596,6 +1596,10 @@ name = "x_keys"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "openssl",
+ "serde",
+ "serde_json",
+ "windows-sys",
  "x_xir",
  "zeroize",
 ]
@@ -1696,6 +1700,7 @@ name = "x_runtime"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "getrandom",
  "http-body-util",
  "httparse",
  "hyper",

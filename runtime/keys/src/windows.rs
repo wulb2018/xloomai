@@ -107,8 +107,17 @@ impl Store {
         wide(&format!("{}/{name}", self.0))
     }
     pub(super) fn set(&self, name: &str, to: &str, key: &str) -> Result<bool, String> {
+        self.put(name, to, key, true)
+    }
+    pub(super) fn create(&self, name: &str, to: &str, key: &str) -> Result<(), String> {
+        self.put(name, to, key, false).map(drop)
+    }
+    fn put(&self, name: &str, to: &str, key: &str, replace: bool) -> Result<bool, String> {
         let _turn = Turn::wait()?;
         let known = self.raw(name)?.is_some();
+        if known && !replace {
+            return Err("候选代已存在".into());
+        }
         let (mut target, mut user) = (self.target(name), wide(to));
         let mut blob: Zeroizing<Vec<u8>> =
             Zeroizing::new(key.encode_utf16().flat_map(u16::to_le_bytes).collect());
@@ -153,6 +162,31 @@ impl Store {
         let Some(owned) = self.raw(name)? else {
             return Ok(None);
         };
+        self.decode(name, owned)
+    }
+    pub(super) fn vault_read(&self, name: &str) -> crate::vault::Result<(Secret, String)> {
+        use crate::vault::Failure;
+        let _turn = Turn::wait().map_err(|_| Failure::Unavailable)?;
+        let mut out = null_mut();
+        let target = self.target(name);
+        // SAFETY: the terminated target lives across the call. Owned frees the result.
+        if unsafe { CredReadW(target.as_ptr(), GENERIC, 0, &mut out) } == 0 {
+            return Err(match std::io::Error::last_os_error().raw_os_error() {
+                Some(NOT_FOUND) => Failure::Missing,
+                Some(1312) => Failure::NoSession,
+                Some(5) => Failure::Denied,
+                _ => Failure::Unavailable,
+            });
+        }
+        self.decode(name, Owned(out))
+            .map_err(|_| Failure::Invalid)?
+            .ok_or(Failure::Missing)
+    }
+    fn decode(
+        &self,
+        name: &str,
+        owned: Owned<Credential>,
+    ) -> Result<Option<(Secret, String)>, String> {
         // SAFETY: 归还以前结构和它指向的内容都有效。内容的长度由 size 给出。
         let (key, to) = unsafe {
             let c = &*owned.0;

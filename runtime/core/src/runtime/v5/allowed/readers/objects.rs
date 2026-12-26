@@ -3,6 +3,7 @@ pub(in crate::runtime::v5::allowed) mod gui;
 pub(in crate::runtime::v5::allowed) mod ipc;
 pub(in crate::runtime::v5::allowed) mod jobs;
 mod sessions;
+pub(in crate::runtime::v5::allowed) mod vault;
 use super::*;
 use std::{
     ffi::{OsStr, OsString},
@@ -607,7 +608,11 @@ impl Call<'_> {
                     turn.stop.stopped() || loan.handle.closed()
                 })
                 .unwrap_or_else(|e| (problem(op, e, None, None), None)),
-                Device::Local(_) | Device::Network(_) | Device::Reader(_) | Device::Session(_) => {
+                Device::Credential(_)
+                | Device::Local(_)
+                | Device::Network(_)
+                | Device::Reader(_)
+                | Device::Session(_) => {
                     unreachable!()
                 }
             };

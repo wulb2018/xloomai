@@ -57,6 +57,7 @@ pub use runtime::v5::{
     Startup, StoredDraft, ToolOutput, Zone,
 };
 pub use runtime::v5::{Browser, Desktop};
+pub use runtime::v5::Identity;
 pub use runtime::v5::{JobPolicy, JobSupervisor};
 pub use runtime::v5::{LocalPort, ViewObject, ViewPolicy};
 pub use runtime::v5::{Network, NetworkPort, Service};

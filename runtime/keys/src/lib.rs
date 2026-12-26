@@ -5,6 +5,7 @@
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(not(windows), path = "file.rs")]
 mod store;
+pub mod vault;
 
 use x_xir::check_key_name as check_name;
 use zeroize::Zeroizing;

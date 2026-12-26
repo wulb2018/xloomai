@@ -1,0 +1,94 @@
+xir 0.2
+unit "std.vault" library
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.vault.Certificate" record size 80 align 8 {
+    store: "String" @0
+    identifier: "Bytes" @16
+    subject: "String" @32
+    issuer: "String" @48
+    valid_from: "I64" @64
+    valid_until: "I64" @72
+}
+
+type "std.vault.Failure" choice size 136 align 8 {
+    denied
+    locked
+    unavailable
+    no_session
+    changed
+    missing
+    invalid
+    uncertain
+    host(cause: "std.system.SystemErr" @8)
+}
+
+type "std.vault.Principal" record size 40 align 8 {
+    authority: "String" @0
+    subject: "Bytes" @16
+    groups: "List[Bytes]" @32
+}
+
+iface "std.vault.Identity" @1 {
+    fn principal() -> "Result[std.vault.Principal, std.vault.Failure]"
+    fn roots(store: "String") -> "Result[List[std.vault.Certificate], std.vault.Failure]"
+    fn entropy(length: "I64") -> "Result[Bytes, std.vault.Failure]"
+}

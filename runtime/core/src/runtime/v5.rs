@@ -26,6 +26,7 @@ pub use allowed::{
     Allow, Console, Environment, EventWake, LocalDrain, NativeAdapter, Startup, Zone,
 };
 pub use allowed::{Browser, Desktop};
+pub use allowed::Identity;
 pub use allowed::{JobPolicy, JobSupervisor};
 pub use allowed::{LocalPort, ViewObject, ViewPolicy};
 pub use allowed::{Network, NetworkPort, Service};

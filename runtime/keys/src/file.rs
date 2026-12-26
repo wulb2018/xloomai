@@ -118,6 +118,12 @@ impl Store {
         let text = self.read()?;
         let mut rows = self.rows(&text)?;
         let result = edit(&mut rows);
+        if add
+            .as_ref()
+            .is_some_and(|new| rows.iter().any(|r| r.name == new.name))
+        {
+            return Err("候选代已存在".into());
+        }
         let mut out = Zeroizing::new(String::from(TITLE));
         for r in rows.iter().chain(&add) {
             for part in [r.name, "\t", r.to, "\t", r.key, "\n"] {
@@ -140,6 +146,9 @@ impl Store {
     }
     pub(super) fn set(&self, name: &str, to: &str, key: &str) -> Result<bool, String> {
         self.change(|rows| take(rows, name), Some(Row { name, to, key }))
+    }
+    pub(super) fn create(&self, name: &str, to: &str, key: &str) -> Result<(), String> {
+        self.change(|_| (), Some(Row { name, to, key }))
     }
     pub(super) fn get(&self, name: &str) -> Result<Option<(Secret, String)>, String> {
         let text = self.read()?;
