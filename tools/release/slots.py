@@ -1,4 +1,5 @@
 """Exercise Launcher in private directories with locally built, disposable packages."""
+import argparse
 import hashlib
 import json
 import os
@@ -7,10 +8,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
-
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, utils
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -18,6 +16,10 @@ EXT = ".exe" if os.name == "nt" else ""
 
 
 def prepare(d):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
     shutil.copyfile(HERE / "slots.rs", d / "slots.rs")
     shutil.copyfile(ROOT / "Cargo.lock", d / "Cargo.lock")
     name = d.name.replace("-", "_")
@@ -63,8 +65,7 @@ serde_json = "1"
     return exe
 
 
-def exercise(d):
-    exe = prepare(d)
+def exercise(d, exe):
     env = os.environ.copy()
     env["PATH"] = os.path.join(os.environ["SystemRoot"], "System32") if EXT else "/usr/bin:/bin"
     for case in ("normal", "interrupt"):
@@ -94,6 +95,39 @@ def exercise(d):
     print("committed rollback and interrupted activation recovered, both uninstalled")
 
 
-if __name__ == "__main__":
+def payload():
+    return ("publisher", "old" + EXT, "new" + EXT, "old.pkg", "new.pkg", "launcher" + EXT)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--export", type=Path, help="create a self-contained Python archive")
+    mode.add_argument("--run", action="store_true", help="run this trusted archive offline")
+    args = parser.parse_args()
+    if args.run:
+        with tempfile.TemporaryDirectory(dir=HERE.parent, prefix="run-") as tmp:
+            d = Path(tmp)
+            with zipfile.ZipFile(HERE) as archive:
+                for name in payload():
+                    (d / name).write_bytes(archive.read(name))
+            exe = d / ("launcher" + EXT)
+            exe.chmod(0o700)
+            exercise(d, exe)
+        return
+    (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="slot-") as tmp:
-        exercise(Path(tmp))
+        d = Path(tmp)
+        exe = prepare(d)
+        if args.export:
+            with zipfile.ZipFile(args.export, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.write(__file__, "__main__.py")
+                for name in payload():
+                    archive.write(exe if name == "launcher" + EXT else d / name, name)
+            print(hashlib.sha256(args.export.read_bytes()).hexdigest(), args.export)
+        else:
+            exercise(d, exe)
+
+
+if __name__ == "__main__":
+    main()
