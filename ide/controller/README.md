@@ -1,6 +1,6 @@
-# X29　IDE 设置主控
+# X29　IDE 主控
 
-`x build ide/controller --offline --out target/controller-images` 生成只读的 controller.Configuration、独立授权的 controller.Editor 和 controller.Access。将 home 只读绑定到认证用户的设置目录，仅读取 settings.json。测试请用临时目录，不要传入个人配置。Configuration 没有网络、进程、凭据和写权限，单独编译时也不授予 xide.Studio 联网范围。
+`x build ide/controller --offline --out target/controller-images` 生成六个独立镜像。配置入口为只读的 controller.Configuration、独立授权的 controller.Editor 和 controller.Access。将 home 只读绑定到认证用户的设置目录，仅读取 settings.json。测试请用临时目录，不要传入个人配置。Configuration 没有网络、进程、凭据和写权限，单独编译时也不授予 xide.Studio 联网范围。
 
 1. 打开设置或重载时调用 load。fresh 表示没有文件，loaded 表示格式有效，damaged 返回离线空选择并禁用旧代。过大、不可读或放行了写权限均报错。页面只收 View。读取上限 1 MiB。
 2. 兼容 UTF-8 BOM 和只有 selected、profiles 的旧文件，可选 voice、pause、custom、efforts 按旧桌面规则补全。模型列表首项生效。停顿 0、3、5、8 秒有效，其余非负整数回到 5 秒。重复键、重复自定义编号、缺失已选模型、未知字段和无效类型都进入恢复状态，不写回原件。未来配置扩展需同步版本。
@@ -51,4 +51,14 @@ update 的 ms 是从本轮开始算起的单调毫秒数。level 用归一化音
 - input_text 取当前完整输入框，safe 要求窗口有焦点、可见且没有输入法组词。编辑、切窗、按 Esc 保留草稿或点其他控件时发 interrupt，即使之后又撤销编辑也不能自动发送。
 - countdown 后两秒用 tick 复核再发送。仅 send 允许提交一次，并由桌面在提交时再次核对轮号、前台状态和完整原文。命令、截断、手动结束和混合输入须复核。重启后不恢复倒计时。
 
-Windows 和 WSL 各通过 18 轮共 177 次模拟事件及启动调用，使用真实 X 镜像和 xhost。尚未切换默认桌面，未采集麦克风或调用语音服务。
+Windows 和 WSL 各通过 21 轮共 190 次模拟事件及启动调用，使用真实 X 镜像和 xhost。尚未切换默认桌面，未采集麦克风或调用语音服务。
+
+## 本地免按键听写
+
+Listener 与 Dictate 分开授权。绑定 [Audio 和 Speech](../../runtime/mic/VOICE.md) 到同一份许可设备清单，只给采集权限和指定的本机识别器，不传远程服务。可信桌面让用户从 devices 选择输入设备。每次明确开始时用相同的 id 和 options 启动 Dictate 和 Listener.listen。此入口只适用 3、5 或 8 秒停顿的本地模式，录音上限不超过 120 秒。每个窗口串行采集，取消须同时停止调用和作废轮号。
+
+按 16 kHz 单声道 16 位采集，使用提供方的块音量标志，连续 150 毫秒达标后按实际静音帧计时。它是独立的本机采集路径，不混用桌面 level 事件。两秒无数据报告 stalled，30 秒未起声停止，设备换代重新选择。不超过 16384 次采集，触及预算按截断处理。先关闭采集再识别，出错不换识别器。现有宿主将空白结果报为 invalid_length。
+
+只有 done 才能将同轮 Utterance 作为 local 事件交给 Dictate.update。其余终态发 failed。继续投递编辑、失焦及取消，按同样的两秒复核规则处理。识别期间无音量更新也不得绕过草稿保护。不要向预览或模型开放这两个工具。
+
+双端使用临时合成设备和本地测试引擎。续说后共交付 112000 帧，截断保留 4000 帧，识别器被调用时录音流均已释放。实机驱动、阻塞引擎的独立回收与默认入口仍待验。

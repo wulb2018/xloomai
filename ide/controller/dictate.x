@@ -8,6 +8,7 @@ pub choice InputEvent {
     interrupt
     failed
     recognized(text: String, capped: Bool)
+    local(value: Utterance)
     tick
 }
 
@@ -136,6 +137,22 @@ strand Dictate @1 {
             interrupt => {
                 set signal = voice.Signal.edited
             }
+            local(result) => {
+                if result.id != id or s.recognizing or s.options.silence_ms == 0 {
+                    return reply(voice.Step.ignored)
+                }
+                match s.options.recognizer {
+                    remote(_) => {
+                        return reply(voice.Step.ignored)
+                    }
+                    _ => {}
+                }
+                set s.recognizing = true
+                if result.capped {
+                    set s.manual = true
+                }
+                set signal = voice.Signal.transcript(result.text)
+            }
             recognized(value, capped) => {
                 if not s.recognizing or s.ready.is_some() {
                     return reply(voice.Step.ignored)
@@ -158,8 +175,8 @@ strand Dictate @1 {
         if s.ended {
             set pending = copy("")
         }
-        match event {
-            recognized(value, _) => {
+        match signal {
+            transcript(value) => {
                 if step == voice.Step.countdown or step == voice.Step.review {
                     if step == voice.Step.countdown {
                         set pending = copy(value.trim())
