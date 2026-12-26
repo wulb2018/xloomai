@@ -288,34 +288,36 @@ strand Configuration @1 {
             const config = decode(bytes) else {
                 return err(Problem.damaged)
             }
-            var slot = Selection { selected: config.selected, profiles: config.profiles }
-            if voice {
-                set slot = config.voice
-            }
-            const choice_now = selected(slot) else {
-                return ok(none)
-            }
-            var extra: Option[Custom] = none
-            for v in config.custom {
-                if v.id == slot.selected {
-                    set extra = some(v)
-                }
-            }
-            var effort = ""
-            if not voice {
-                set effort = config.efforts.get(slot.selected).unwrap_or("")
-            }
-            return ok(
-                some(
-                    Route {
-                        chosen: choice_now,
-                        custom: extra,
-                        effort: effort,
-                        voice: voice,
-                        pause: config.pause,
-                    },
-                ),
-            )
+            return ok(config.route_for(voice))
         }
     }
+}
+
+fn (config: Settings) route_for(voice: Bool) -> Option[Route] {
+    var slot = Selection { selected: config.selected, profiles: config.profiles }
+    if voice {
+        set slot = config.voice
+    }
+    const choice_now = selected(slot) else {
+        return none
+    }
+    var extra: Option[Custom] = none
+    for v in config.custom {
+        if v.id == slot.selected {
+            set extra = some(v)
+        }
+    }
+    var effort = ""
+    if not voice {
+        set effort = config.efforts.get(slot.selected).unwrap_or("")
+    }
+    return some(
+        Route {
+            chosen: choice_now,
+            custom: extra,
+            effort: effort,
+            voice: voice,
+            pause: config.pause,
+        },
+    )
 }

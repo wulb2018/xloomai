@@ -1,6 +1,6 @@
 # X29　IDE 设置主控
 
-`x build ide/controller --offline --out target/controller-images` 生成只读的 controller.Configuration 和独立授权的 controller.Editor。将 home 只读绑定到认证用户的设置目录，仅读取 settings.json。测试请用临时目录，不要传入个人配置。Configuration 没有网络、进程、凭据和写权限，单独编译时也不授予 xide.Studio 联网范围。
+`x build ide/controller --offline --out target/controller-images` 生成只读的 controller.Configuration、独立授权的 controller.Editor 和 controller.Access。将 home 只读绑定到认证用户的设置目录，仅读取 settings.json。测试请用临时目录，不要传入个人配置。Configuration 没有网络、进程、凭据和写权限，单独编译时也不授予 xide.Studio 联网范围。
 
 1. 打开设置或重载时调用 load。fresh 表示没有文件，loaded 表示格式有效，damaged 返回离线空选择并禁用旧代。过大、不可读或放行了写权限均报错。页面只收 View。读取上限 1 MiB。
 2. 兼容 UTF-8 BOM 和只有 selected、profiles 的旧文件，可选 voice、pause、custom、efforts 按旧桌面规则补全。模型列表首项生效。停顿 0、3、5、8 秒有效，其余非负整数回到 5 秒。重复键、重复自定义编号、缺失已选模型、未知字段和无效类型都进入恢复状态，不写回原件。未来配置扩展需同步版本。
@@ -20,3 +20,13 @@ Editor 由可信设置窗口单独持有。home 是只读 Folder，files 是同�
 5. 成功结果里的 backup 是手工备份名，evidence.backup_created 仅指发布接口自己的备份动作。如文件可见且已同步、目录同步失败而完整回读相同，返回 Saved 和原始 warning，界面应显示“设置已更新，目录同步未确认”。不能承诺断电后保留。其它发布错误保留原始证据。回读不符返回 published_unverified。遇不确定结果先核实，不能自动重写。
 
 临时双实例验证中，Windows 遇到 Win32 5 的目录同步警告，WSL 文件和目录同步均成功。两端均拒绝过期写入、现有写锁和备份重名，成功备份含无效 UTF-8 的原件与空文件。没有读取真实用户配置。
+
+## 聊天与语音凭据检查
+
+Access 单独织入。由可信宿主绑定 home 到只读设置目录，approval 到另一个禁止用户和模型写入的受保护目录。credentials 绑定当前实例、用途和调用者对应的 [Vault](../../runtime/keys/VAULT.md)，不给 Administration、网络或写权限。需要凭据的聊天和语音各自使用独立实例，不接受页面提供的授权文件、目标或身份。无凭据的本机服务不调用该入口。
+
+宿主生成 UTF-8 的 service.json，最多 64 KiB，对应 ServiceGrant。version 为 1，route 是当前授权的完整 Route，reference 是实际提供方签发的 vault.Reference。slot 对应厂商编号。purpose 分别为 chat、voice。签发前用受信厂商表或已核准的自定义地址解析并绑定精确目标，以实际主体、应用、调用者和代际为准。不要把该文件放在设置目录或作为公开部署资源。
+
+available(voice) 核对当前模型、用途、语音停顿和自定义服务配置，借用并检查引用后关闭。重读配置和授权，首次成功在本实例固定这条授权。返回 bool 或错误，不返回身份、授权或秘密。它只反映一次检查。实际发送仍须在宿主验证目标、授权和当前代，切换账户、撤销、换代或重配后应排空并换实例。默认桌面凭据路径尚未切换。
+
+Windows 和 WSL 各用两个临时内存库，缺文件、目的地址不符、用途交叉、配置变化、代号变更、凭据被移除时均未接受。无网络请求、真实密钥或录音。
