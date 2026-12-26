@@ -252,15 +252,17 @@ impl Call<'_> {
         &mut self,
         policy: &Speech,
         data: &[u8],
-        stop: Arc<Stop>,
-    ) -> ResultIo<String> {
+        turn: Turn,
+    ) -> ResultIo<Option<(Turn, String)>> {
         let (path, hz, bytes) = request(data)?;
+        let stop = turn.stop.clone();
         let engine = match path {
             Choice::Remote(name) => {
                 let service = policy.remote.get(&name).ok_or_else(denied)?;
-                return self
+                let text = self
                     .voice_upload(service.0.clone(), i64::from(hz), bytes, &stop)
-                    .await;
+                    .await?;
+                return Ok(Some((turn, text)));
             }
             Choice::Offline(name) => Some(policy.offline.get(&name).ok_or_else(denied)?.clone()),
             Choice::System if policy.local_system && hz == 16000 => None,
@@ -272,20 +274,23 @@ impl Call<'_> {
                 })
             }
         };
-        net::io()
-            .spawn_blocking(move || {
-                if stop.stopped() {
-                    return Err(closed());
-                }
-                let pcm = decode(&bytes, 100);
-                if let Some(engine) = engine {
-                    engine.recognize(hz, &pcm, &|| stop.stopped())
-                } else {
-                    x_mic::transcribe_pcm(&pcm).map_err(|_| io::ErrorKind::Unsupported.into())
-                }
-            })
-            .await
-            .map_err(io::Error::other)?
+        // 取消只结束等待。即使引擎不响应，旧代也要占用名额直到工作线程退出。
+        let work = net::io().spawn_blocking(move || {
+            if turn.stop.stopped() {
+                return Err(closed());
+            }
+            let pcm = decode(&bytes, 100);
+            let text = if let Some(engine) = engine {
+                engine.recognize(hz, &pcm, &|| turn.stop.stopped())?
+            } else {
+                x_mic::transcribe_pcm(&pcm).map_err(|_| io::ErrorKind::Unsupported)?
+            };
+            Ok((turn, text))
+        });
+        let Some(done) = stop.until(work).await else {
+            return Ok(None);
+        };
+        done.map_err(io::Error::other)?.map(Some)
     }
     pub(in crate::runtime::v5::allowed) async fn speech(
         &mut self,
@@ -302,7 +307,7 @@ impl Call<'_> {
             return Ok(Reply::Cancelled);
         };
         let mut out = Output(vec![0]);
-        if member == 0 {
+        let turn = if member == 0 {
             let Some(catalog) = &policy.devices else {
                 return Ok(error("speech.devices", denied()));
             };
@@ -310,15 +315,20 @@ impl Call<'_> {
                 o.bytes(&d.id).i64(d.epoch as u64).string(&d.label);
                 o.0.extend([d.default as u8, d.input as u8, d.output as u8]);
             });
+            turn
         } else {
-            match self.recognize_voice(policy, &data, turn.stop.clone()).await {
-                Ok(value) if value.len() <= 65536 && !value.trim().is_empty() => {
+            let stop = turn.stop.clone();
+            match self.recognize_voice(policy, &data, turn).await {
+                _ if stop.stopped() || self.interrupted() => return Ok(Reply::Cancelled),
+                Ok(None) => return Ok(Reply::Cancelled),
+                Ok(Some((turn, value))) if value.len() <= 65536 && !value.trim().is_empty() => {
                     out.string(&value);
+                    turn
                 }
                 Ok(_) => return Ok(error("speech.recognize", bad())),
                 Err(e) => return Ok(error("speech.recognize", e)),
             }
-        }
+        };
         if turn.stop.stopped() || !turn.accepts(self.undo) || self.interrupted() {
             return Ok(Reply::Cancelled);
         }
