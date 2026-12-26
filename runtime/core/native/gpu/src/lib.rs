@@ -9,7 +9,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-pub use surface::NativeGraphics;
+pub use surface::{FrameStats, NativeGraphics};
 use wgpu::util::DeviceExt;
 use x_runtime::graphics::{Adapter, Backend, ComputeDriver, Kernel};
 

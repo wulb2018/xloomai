@@ -7,6 +7,8 @@ pub(super) struct Renderer {
     sampler: wgpu::Sampler,
     layout: wgpu::BindGroupLayout,
     complete: Arc<AtomicI64>,
+    slots: [Option<(i64, wgpu::Buffer)>; 2],
+    pub stats: Arc<FrameStats>,
     depth: Option<((u32, u32), wgpu::TextureView)>,
 }
 fn key(draw: &x_runtime::graphics::Draw) -> usize {
@@ -126,6 +128,8 @@ impl Renderer {
             sampler,
             layout,
             complete: Arc::new(AtomicI64::new(0)),
+            slots: [None, None],
+            stats: Arc::default(),
             depth: None,
         })
     }
@@ -202,6 +206,9 @@ impl Renderer {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         if self.depth.as_ref().is_none_or(|(size, _)| *size != dims) {
+            // Resize has already waited for the old queue. Free both slots
+            // before budgeting a different render target.
+            self.slots = [None, None];
             let depth = make_texture(
                 d,
                 extent(dims.0, dims.1),
@@ -210,19 +217,41 @@ impl Renderer {
             );
             self.depth = Some((dims, depth.create_view(&Default::default())));
         }
+        let index = frame.number as usize % self.slots.len();
+        if self.slots[index]
+            .as_ref()
+            .is_some_and(|(n, _)| *n > self.complete.load(Ordering::Acquire))
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let view = target.create_view(&Default::default());
         let binding = frame
             .texture
             .as_ref()
             .map(|t| self.upload(c, t))
             .transpose()?;
-        let vertices = (!frame.vertices.is_empty()).then(|| {
-            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: &frame.vertices,
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
+        let entry = &mut self.slots[index];
+        let bytes = frame.vertices.len() as u64;
+        if entry.as_ref().is_some_and(|(_, b)| b.size() != bytes) {
+            *entry = None;
+        }
+        let mut reused = false;
+        if bytes != 0 {
+            reused = entry.is_some();
+            let (n, buffer) = entry.get_or_insert_with(|| {
+                (
+                    0,
+                    d.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: bytes,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }),
+                )
+            });
+            c.queue.write_buffer(buffer, 0, &frame.vertices);
+            *n = frame.number;
+        }
         let mut encoder = d.create_command_encoder(&Default::default());
         {
             let [r, g, b, a] = frame.clear.map(|v| v as f64 / 255.0);
@@ -248,7 +277,7 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let Some(v) = &vertices {
+            if let Some((_, v)) = entry.as_ref() {
                 pass.set_vertex_buffer(0, v.slice(..));
             }
             for draw in &frame.draws {
@@ -264,6 +293,7 @@ impl Renderer {
         }
         c.poll()?;
         c.queue.submit([encoder.finish()]);
+        self.stats.record(bytes, reused);
         let done = self.complete.clone();
         let number = frame.number;
         c.queue.on_submitted_work_done(move || {

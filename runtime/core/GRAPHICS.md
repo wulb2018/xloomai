@@ -29,3 +29,24 @@ target/gpu32/debug/orbit target/r32out/orbit.Orbit.xs 4
 Windows 使用 D3D12，Linux 使用 Vulkan。默认拒绝 CPU 适配器，允许软件验证时在各示例命令末尾追加 `--allow-software`。窗口需要可用的桌面。主线程取得窗口句柄并传递事件，工作线程初始化设备、执行调用和绘制。离屏模式在排空时读回最后一帧，输出字节数和非背景像素数。
 
 每表面最多 8388608 像素，每帧上传最多 64 MiB。提交前按三张颜色图和一张深度图、两个等额在途槽估算，合计上限 384 MiB。每槽计入顶点及暂存副本、纹理及按 256 字节对齐的暂存行。此值不包含驱动内部开销，也不代表实际可用显存。调整大小前等待旧帧完成。排空等候栅栏最多 3 秒，失败时销毁该设备。设备丢失后由调用方重新打开表面并上传新帧。
+
+## 通用呈现入口
+
+同一次构建还会生成 present。依次指定受信镜像、调用方全名、图形键和工具名，标准输入为不超过 1 MiB 的参数对象。每个 --provider 后指定一个受信提供方，最多 16 个。先为指定调用方登记图形授权再加载镜像。只接受直接返回的值，工具体限时 120 秒。不会授予音频和网络权限。诊断和排空统计写标准错误，工具结果写标准输出。
+
+```sh
+target/debug/x build spec/engine/recorder --offline --locked --out target/pulse
+target/debug/x build spec/engine/trails --offline --locked --out target/pulse
+echo '{"steps":60,"device":null}' | target/gpu32/debug/present target/pulse/trails.Trails.xs trails.Trails gpu run --provider target/pulse/recorder.Recorder.xs --offscreen
+```
+
+去掉 --offscreen 使用窗口。窗口线程处理事件，工作线程负责设备、装载、调用、撤权和排空。退出时等待工作线程结束。每个表面按帧号轮用两个顶点缓冲。只在旧提交完成且字节数相同时复用，大小改变时释放原槽，调整目标尺寸前等待旧队列。FrameStats 仅保留计数，不持有设备或缓冲。
+
+2026-12-26 静音运行上述场景，60 帧后把实际输入送入独立 replay.Replay.simulate，四轮均与原场景完整状态一致。每轮 55 次顶点复用，单帧最大顶点数据 6624 字节。下表为单次观察，时长含应用输入等待和栅栏，离屏排空含回读。
+
+| 后端 | 模式 | 帧时中位数 μs | P95 μs | 排空 μs |
+| --- | --- | ---: | ---: | ---: |
+| Windows UHD 770 D3D12 | 离屏 | 19035 | 19928 | 72048 |
+| Windows UHD 770 D3D12 | 窗口 | 28832 | 34267 | 50641 |
+| WSL llvmpipe 软件 Vulkan | 离屏 | 18669.5 | 19642 | 21806 |
+| WSL llvmpipe 软件 Vulkan | 窗口 | 18590.5 | 19495 | 2134 |

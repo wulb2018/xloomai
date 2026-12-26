@@ -4,10 +4,43 @@ use std::sync::Mutex;
 use winit::window::Window;
 use x_runtime::graphics::{Event, Frame, Size, Surface, SurfaceFactory};
 
+use std::sync::atomic::AtomicU64;
+
+/// Read after the host has drained the grant. Counts accepted queue submissions.
+#[derive(Default, Debug)]
+pub struct FrameStats {
+    submissions: AtomicU64,
+    vertex_bytes: AtomicU64,
+    peak_vertex_bytes: AtomicU64,
+    vertex_reuses: AtomicU64,
+}
+impl FrameStats {
+    pub(super) fn record(&self, bytes: u64, reused: bool) {
+        self.vertex_bytes.fetch_add(bytes, Ordering::Relaxed);
+        self.peak_vertex_bytes.fetch_max(bytes, Ordering::Relaxed);
+        self.vertex_reuses
+            .fetch_add(u64::from(reused), Ordering::Relaxed);
+        self.submissions.fetch_add(1, Ordering::Release);
+    }
+    pub fn submissions(&self) -> u64 {
+        self.submissions.load(Ordering::Acquire)
+    }
+    pub fn vertex_bytes(&self) -> u64 {
+        self.vertex_bytes.load(Ordering::Relaxed)
+    }
+    pub fn peak_vertex_bytes(&self) -> u64 {
+        self.peak_vertex_bytes.load(Ordering::Relaxed)
+    }
+    pub fn vertex_reuses(&self) -> u64 {
+        self.vertex_reuses.load(Ordering::Relaxed)
+    }
+}
+
 /// One host-owned destination per grant. A reopened window gets a new queue.
 pub struct NativeGraphics {
     info: Adapter,
     name: String,
+    stats: Arc<FrameStats>,
     state: Mutex<Option<Session>>,
 }
 struct Session {
@@ -90,6 +123,7 @@ impl NativeGraphics {
         Ok(Self {
             info: c.info,
             name: c.name.clone(),
+            stats: renderer.stats.clone(),
             state: Mutex::new(Some(Session {
                 context: c,
                 renderer,
@@ -97,6 +131,9 @@ impl NativeGraphics {
                 last: 0,
             })),
         })
+    }
+    pub fn stats(&self) -> Arc<FrameStats> {
+        self.stats.clone()
     }
     pub fn name(&self) -> &str {
         &self.name
