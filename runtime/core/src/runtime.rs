@@ -278,6 +278,7 @@ struct Inner {
     keys: v5::net::Policy,
     projects: v5::project::Projects,
     allowed: v5::allowed::Allowed,
+    session_slots: Arc<tokio::sync::Semaphore>,
     /// 见 [`Runtime::set_weave_patience`]。
     patience: Option<Duration>,
     /// 线可以从这些目录换掉自己，都已解析成真实路径。
@@ -869,6 +870,7 @@ impl Runtime {
                 keys: Default::default(),
                 projects: Default::default(),
                 allowed: Default::default(),
+                session_slots: Arc::new(tokio::sync::Semaphore::new(16)),
                 patience: None,
                 reweave_from: Vec::new(),
                 manage: Default::default(),

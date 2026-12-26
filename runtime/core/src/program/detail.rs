@@ -104,7 +104,7 @@ impl Exit {
             Self::Signal(n) => 128 + n,
         }
     }
-    fn observed(status: ExitStatus) -> Option<Self> {
+    pub(super) fn observed(status: ExitStatus) -> Option<Self> {
         #[cfg(unix)]
         if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
             return Some(Self::Signal(signal));

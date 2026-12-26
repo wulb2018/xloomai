@@ -19,6 +19,7 @@ struct OpenFile {
 }
 
 enum Device {
+    Session(Box<crate::program::session::Session>),
     Watch(Box<x_files::objects::watch::Watch>),
     Reader(Reader),
     Object(Box<x_files::objects::Opened>),
@@ -90,6 +91,7 @@ impl Delivery {
                 }
                 Device::Object(file) => file.position = next,
                 Device::Watch(w) => w.accept(next),
+                Device::Session(s) => s.consume(next),
             }
             // pay 恰在交付后到期时，不能把已推进的位置报告成未消费。
             *received = true;

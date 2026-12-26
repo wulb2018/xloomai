@@ -4,7 +4,7 @@ use super::{Output, Reply};
 use crate::program::{Cause, Detail, Exit, Reason, Report, Stage};
 use x_files::Retry;
 
-fn status(out: &mut Output, exit: Option<Exit>) {
+pub(super) fn status(out: &mut Output, exit: Option<Exit>) {
     match exit {
         Some(Exit::Code(code)) => out.u32(0).record(|o| {
             o.i64(u64::from(code));
@@ -28,7 +28,7 @@ fn phase(d: &Detail) -> u32 {
     }
 }
 
-fn failure(d: &Detail, cause: Cause) -> Reply {
+pub(super) fn failure(d: &Detail, cause: Cause) -> Reply {
     let mut out = Output::default();
     out.0.push(1);
     out.record(|o| {
@@ -55,6 +55,9 @@ fn failure(d: &Detail, cause: Cause) -> Reply {
             Reason::TimedOut => choice(o, 16),
             Reason::Cancelled => choice(o, 17),
             Reason::Failed => choice(o, 18),
+            Reason::Io(std::io::ErrorKind::Unsupported) if d.operation == "sessions.open" => {
+                other(o, "unsupported")
+            }
             Reason::Io(io) => kind(o, x_files::Reason::Io(io)),
         });
         choice(o, phase(d));

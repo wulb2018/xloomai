@@ -1,0 +1,185 @@
+xir 0.2
+unit "std.os" library
+
+type "std.os.Channel" choice size 4 align 4 {
+    stdout
+    stderr
+    terminal
+}
+
+type "std.os.ChildInfo" record size 40 align 8 {
+    pid: "I64" @0
+    containment: "std.os.Containment" @8
+    transport: "std.os.Transport" @16
+}
+
+type "std.os.Completion" record size 32 align 8 {
+    status: "std.system.ExitStatus" @0
+    reason: "Option[std.os.StopReason]" @16
+    out_cut: "Bool" @24
+    err_cut: "Bool" @25
+}
+
+type "std.os.Containment" choice size 4 align 4 {
+    child
+    group
+    strict_tree
+}
+
+type "std.os.OsString" choice size 24 align 8 {
+    linux(data: "Bytes" @8)
+    windows(units: "List[U16]" @8)
+}
+
+type "std.os.PipeRead" choice size 24 align 8 {
+    chunk(data: "Bytes" @8)
+    timeout
+    eof(truncated: "Bool" @8)
+}
+
+type "std.os.Recipient" choice size 4 align 4 {
+    child
+    group
+}
+
+type "std.os.SessionId" distinct "I64"
+
+type "std.os.Signal" choice size 4 align 4 {
+    interrupt
+    terminate
+    suspend
+    resume
+}
+
+type "std.os.Spawn" record size 88 align 8 {
+    args: "List[std.os.OsString]" @0
+    environment: "List[std.os.Variable]" @8
+    directory_key: "Option[String]" @16
+    transport: "std.os.Transport" @40
+    containment: "std.os.Containment" @64
+    limit: "Duration" @72
+    capacity: "I64" @80
+}
+
+type "std.os.StopReason" choice size 4 align 4 {
+    requested
+    deadline
+    revoked
+    cancelled
+    released
+    failed
+}
+
+type "std.os.Transport" choice size 24 align 8 {
+    pipes
+    pty(size: "std.system.TerminalSize" @8)
+}
+
+type "std.os.Variable" record size 56 align 8 {
+    name: "std.os.OsString" @0
+    value: "Option[std.os.OsString]" @24
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.ExitStatus" choice size 16 align 8 {
+    exited(code: "I64" @8)
+    signaled(number: "I32" @8)
+    unknown
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.ProcessFailure" record size 160 align 8 {
+    cause: "std.system.SystemErr" @0
+    phase: "std.system.ProcessPhase" @128
+    state: "std.system.ProcessState" @136
+}
+
+type "std.system.ProcessPhase" choice size 4 align 4 {
+    request
+    directory
+    launch
+    running
+    response
+    unknown
+}
+
+type "std.system.ProcessState" choice size 24 align 8 {
+    not_started
+    started(status: "std.system.ExitStatus" @8)
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.system.TerminalSize" record size 16 align 8 {
+    columns: "I64" @0
+    rows: "I64" @8
+}
+
+iface "std.os.Sessions" @1 {
+    fn open(request: "std.os.Spawn") -> "Result[std.os.SessionId, std.system.ProcessFailure]" uses fire
+    fn info(id: "std.os.SessionId") -> "Result[std.os.ChildInfo, std.system.SystemErr]"
+    fn write(id: "std.os.SessionId", data: "Bytes") -> "Result[I64, std.system.SystemErr]" uses fire
+    fn close_input(id: "std.os.SessionId") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn read(id: "std.os.SessionId", channel: "std.os.Channel", len: "I64", timeout_ms: "I64") -> "Result[std.os.PipeRead, std.system.SystemErr]"
+    fn resize(id: "std.os.SessionId", size: "std.system.TerminalSize") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn send_signal(id: "std.os.SessionId", signal: "std.os.Signal", recipient: "std.os.Recipient") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn stop(id: "std.os.SessionId") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn join(id: "std.os.SessionId", timeout_ms: "I64") -> "Result[Option[std.os.Completion], std.system.SystemErr]"
+    fn close(id: "std.os.SessionId") -> "Unit"
+}
