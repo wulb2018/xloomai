@@ -511,3 +511,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 28　`std.voice`
 
 用 `select` 从 `Device` 清单选设备，`Audio@1` 以 `Format` 打开 `StreamId`，区分 `Capture` 的样本、空闲和断开。`usable` 只判断片段格式与非零。`Speech@1` 需要明确的 `Recognizer`。以 `Options` 调用 `begin` 获得 `Session`，按顺序处理 `Signal`，只在 `Step.send` 时提交。`Input@1` 的剪贴板和全局快捷键由 `Controls` 和 `Gesture` 配合平台授权。见 spec/examples/dictation.x。
+
+## 29　`std.media`
+
+`Media@1` 按 `Budget` 和 `Extent` 限制 `Codec` 图像与 `Raster`。`PageView` 核对单页。`Style` 产生含 `Glyph` 的 `Layout`。`Output@1` 仅在授权下打印或捕获。`Consent` 指向确切 `Target`，`Shot` 交付前后都要核对。
