@@ -103,6 +103,16 @@ impl Pipe {
     }
 
     pub fn ask(&self, id: u64, message: &Value, until: Instant) -> Result<Value, Fault> {
+        self.ask_guarded(id, message, until, || Ok(()))
+    }
+
+    pub fn ask_guarded(
+        &self,
+        id: u64,
+        message: &Value,
+        until: Instant,
+        guard: impl FnOnce() -> Result<(), Fault>,
+    ) -> Result<Value, Fault> {
         let (give, take) = channel();
         {
             let mut state = lock(&self.0.state);
@@ -111,7 +121,15 @@ impl Pipe {
             }
             state.waiting.insert(id, give);
         }
-        self.tell(message);
+        let mut line = message.to_string().into_bytes();
+        line.push(b'\n');
+        if let Err(e) = guard() {
+            lock(&self.0.state).waiting.remove(&id);
+            return Err(e);
+        }
+        if let Some(lines) = &*lock(&self.0.lines) {
+            let _ = lines.send(line);
+        }
         match take.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(reply) => Ok(reply),
             Err(RecvTimeoutError::Timeout) => {

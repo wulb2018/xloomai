@@ -118,6 +118,9 @@ pub struct Web {
     sockets: Arc<Sockets>,
     /// 上一次连得上。
     reached: AtomicBool,
+    redirected: AtomicBool,
+    aborted: AtomicBool,
+    unverified: AtomicBool,
     inbox: Inbox,
     /// 平时是空的，用系统的代理和证书。测试时换成假的。
     pub(crate) fake: Option<(Setup, Option<Certificate>)>,
@@ -237,6 +240,9 @@ impl Web {
             mode: Mutex::new(Mode::Fresh),
             sockets: Arc::default(),
             reached: AtomicBool::new(true),
+            redirected: AtomicBool::new(false),
+            aborted: AtomicBool::new(false),
+            unverified: AtomicBool::new(false),
             inbox,
             fake: None,
         })
@@ -264,6 +270,80 @@ impl Web {
         self.reached.load(Ordering::Relaxed) && !self.sockets.is_closed()
     }
 
+    pub fn pinned(&self) -> bool {
+        self.is_running()
+            && !self.unverified.load(Ordering::Acquire)
+            && !self.redirected.load(Ordering::Acquire)
+            && self
+                .url
+                .host()
+                .is_some_and(|h| !matches!(h, Host::Domain(_)) && is_local(&h))
+            && self
+                .session()
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()))
+            && !self
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
+    }
+
+    // 严格调用只走一次 POST，不走 exchange 的跳转或 ask 的 SSE 恢复。
+    pub fn pinned_ask(
+        &self,
+        id: u64,
+        message: &Value,
+        until: Instant,
+        guard: impl FnOnce() -> Result<(), Fault>,
+    ) -> Result<Value, Fault> {
+        let ask = Ask {
+            method: "POST",
+            body: Some(message.to_string()),
+            headers: self.mine(message),
+            until: Some(until),
+            last: false,
+        };
+        let mut reply = self.once_guarded(&self.url, &ask, guard)?;
+        if !(200..300).contains(&reply.status)
+            || reply
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("mcp-session-id"))
+                .count()
+                > 1
+            || reply
+                .header("mcp-session-id")
+                .is_some_and(|v| Some(v) != self.session().as_deref())
+        {
+            self.unverified.store(true, Ordering::Release);
+            return Err(Fault::Broken("会话不可核实".into()));
+        }
+        // 核验路径只接受单响应，不为服务端的请求另发网络消息。
+        let one = |v: Value| {
+            if v.get("method").is_some() {
+                self.inbox.hear(&v);
+                return Err(stopped());
+            }
+            if wire::id(&v) != Some(id) {
+                return Err(stopped());
+            }
+            Ok(v)
+        };
+        if reply.is("text/event-stream") {
+            let mut from = BufReader::new(reply.body);
+            let mut place = Place::default();
+            while let Some(data) =
+                event(&mut from, &mut place).map_err(|e| self.cut(e, Some(until)))?
+            {
+                if !data.is_empty() {
+                    return one(serde_json::from_str(&data).map_err(|_| stopped())?);
+                }
+            }
+            return Err(stopped());
+        }
+        let bytes = read_all(&mut reply.body, MAX as u64).map_err(|e| self.cut(e, Some(until)))?;
+        one(serde_json::from_slice(&bytes).map_err(|_| stopped())?)
+    }
+
     /// 发一个请求，等编号是 `id` 的回答。
     pub fn ask(
         &self,
@@ -284,6 +364,15 @@ impl Web {
         })?;
         let mut reply = self.judge(reply, &mode, until)?;
         if hello {
+            self.unverified.store(
+                reply
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("mcp-session-id"))
+                    .count()
+                    != 1,
+                Ordering::Release,
+            );
             let session = reply.header("mcp-session-id").map(Into::into);
             self.set_mode(Mode::Old {
                 version: String::new(),
@@ -372,6 +461,7 @@ impl Web {
                         self.inbox.changed();
                     }
                     let _ = self.follow(reply, None, &mut place, None);
+                    self.inbox.invalidate();
                 }
                 Ok(_) | Err(Fault::Refused { .. }) => return,
                 Err(Fault::Status(code, _)) if code < 500 && code != 408 && code != 429 => return,
@@ -388,14 +478,23 @@ impl Web {
         }
     }
 
-    pub fn close(self: &Arc<Self>) {
+    pub fn abort(&self) {
+        self.aborted.store(true, Ordering::Release);
+        self.shutdown();
+    }
+
+    fn shutdown(&self) {
         {
             let mut open = lock(&self.sockets.open);
             open.closed = true;
             open.all.values().for_each(cut_off);
         }
         self.sockets.closed.notify_all();
-        if self.session().is_some() {
+    }
+
+    pub fn close(self: &Arc<Self>) {
+        self.shutdown();
+        if !self.aborted.load(Ordering::Acquire) && self.session().is_some() {
             // 告诉服务这个会话不用了。它没收到也没关系。
             let web = self.clone();
             thread::spawn(move || {
@@ -466,6 +565,7 @@ impl Web {
                 }
             )
         {
+            self.unverified.store(true, Ordering::Release);
             return Err(Fault::Expired);
         }
         let bytes = read_all(&mut reply.body, HEAD).unwrap_or_default();
@@ -561,6 +661,7 @@ impl Web {
             if !matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
                 return Ok(reply);
             }
+            self.redirected.store(true, Ordering::Release);
             let to = reply.header("location").and_then(|l| url.join(l).ok());
             let to = to.ok_or_else(|| {
                 Fault::Status(reply.status, "服务要求跳转，但是没有说跳到哪里".into())
@@ -575,6 +676,15 @@ impl Web {
     }
 
     fn once(&self, url: &Url, ask: &Ask) -> Result<Reply, Fault> {
+        self.once_guarded(url, ask, || Ok(()))
+    }
+
+    fn once_guarded(
+        &self,
+        url: &Url,
+        ask: &Ask,
+        guard: impl FnOnce() -> Result<(), Fault>,
+    ) -> Result<Reply, Fault> {
         let (stream, held) = self.connect(url, ask)?;
         let mut from = BufReader::new(stream);
         let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
@@ -610,6 +720,7 @@ impl Web {
         head += "\r\n";
         head += ask.body.as_deref().unwrap_or("");
         let to = from.get_mut();
+        guard()?;
         to.write_all(head.as_bytes())
             .and_then(|()| to.flush())
             .map_err(|e| self.cut(e, ask.until))?;
@@ -1099,7 +1210,7 @@ mod tests {
     }
 
     fn try_site(url: &str, proxy: String, root: bool) -> Result<Value, Fault> {
-        let mut web = Web::new(url, &[], Inbox(channel().0)).unwrap();
+        let mut web = Web::new(url, &[], Inbox::new(channel().0)).unwrap();
         let setup = Setup {
             proxy: Some(proxy),
             skip: Vec::new(),

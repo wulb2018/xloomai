@@ -59,9 +59,18 @@ impl std::fmt::Display for Fault {
 
 /// 收到服务主动发来的通知以后放在这里。
 #[derive(Clone)]
-pub struct Inbox(pub Sender<()>);
+pub struct Inbox(Sender<()>, std::sync::Arc<std::sync::atomic::AtomicU64>);
 
 impl Inbox {
+    pub fn new(tx: Sender<()>) -> Self {
+        Self(tx, Default::default())
+    }
+    pub fn generation(&self) -> u64 {
+        self.1.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn invalidate(&self) {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
     pub fn hear(&self, message: &Value) {
         if message["method"] == "notifications/tools/list_changed" {
             self.changed();
@@ -70,6 +79,7 @@ impl Inbox {
 
     /// 工具可能变了，要重新问一遍。
     pub fn changed(&self) {
+        self.invalidate();
         let _ = self.0.send(());
     }
 }
