@@ -1037,16 +1037,27 @@ strand Studio @1 {
         return answer_panel
     }
 
-    fn timers() -> Result[List[Reminder], String] {
+    var active_timer: Option[Reminder] = none
+
+    fn timers() -> Result[TimerBook, String] {
         const data = match desk.read_text("timers.json") {
             ok(raw) => raw
             err(missing(_)) => "[]"
             err(_) => ""
         }
-        const items = json.decode[List[Reminder]](data) else {
-            return err("定时任务文件无法读取。")
+        return timer_book(data)
+    }
+
+    fn store_timers(original: TimerBook, updated: TimerBook) -> Result[Unit, String] uses fire {
+        if timers()? != original {
+            return err("定时任务已在其他窗口修改，请重新查看。")
         }
-        return ok(items)
+        fire save(path: "timers.json", body: json.encode(updated))?
+            compensate none
+        if timers()? != updated {
+            return err("定时任务写入后发生变化，请核对 /定时。")
+        }
+        return ok(())
     }
 
     fn schedule(
@@ -1055,43 +1066,66 @@ strand Studio @1 {
         model: String,
     ) -> Result[String, String] uses fire {
         const action = field(v: args, key: "action")
-        var items = timers()?
+        const original = timers()?
+        var book = original
         if action == "add" {
-            items.push(reminder(args: args, provider: link.id, model: model)?)
+            var job = reminder(args: args, provider: link.id, model: model)?
+            var occupied = book.items.map(|t| t.id)
+            match book.running {
+                some(current) => occupied.push(current.id)
+                none => {}
+            }
+            while occupied.contains(job.id) {
+                if job.id == 9223372036854775807 {
+                    return err("无法分配定时任务编号。")
+                }
+                set job.id = job.id + 1
+            }
+            book.items.push(job)
         } else if action == "remove" {
             const id = number(v: args, key: "id")
-            set items = items.filter(|t| t.id != id)
+            set book.items = book.items.filter(|t| t.id != id)
         } else if action == "list" {
-            return ok(json.pretty(items))
+            return ok(json.pretty(book.items))
         } else {
             return err("未知的定时操作。")
         }
-        fire save(path: "timers.json", body: json.encode(items))?
+        fire store_timers(original: original, updated: book)?
             compensate none
-        return ok(json.pretty(items))
+        return ok(json.pretty(book.items))
+    }
+
+    fn clear_timer(job: Reminder) -> Result[Unit, String] uses fire {
+        const original = timers()?
+        if original.running != some(job) {
+            return err("任务状态已变化，请重新查看 /定时。")
+        }
+        var book = original
+        set book.running = none
+        fire store_timers(original: original, updated: book)?
+            compensate none
+        set active_timer = none
+        return ok(())
     }
 
     fn due_task(link: Connection, model: String) -> Result[String, String] uses fire {
-        const items = timers()?
-        const now = time.unix_ms(time.now())
-        for job in items {
-            if job.provider != link.id or job.model != model or job.due > now {
-                continue
-            }
-            var later = items.filter(|t| t.id != job.id)
-            var next = job
-            if job.period > 0 {
-                set next.due = now + (job.period * 60000)
-                later.push(next)
-            } else if not job.daily.is_empty() {
-                set next.due = next_day(job.daily)?
-                later.push(next)
-            }
-            fire save(path: "timers.json", body: json.encode(later))?
-                compensate none
-            return ok("此前已确认的定时任务 · \{job.task}")
+        const original = timers()?
+        const claim = claim_timer(
+            book: original,
+            provider: link.id,
+            model: model,
+            now: time.unix_ms(time.now()),
+        )?
+        const updated = claim else {
+            return ok("")
         }
-        return ok("")
+        const job = updated.running else {
+            return err("任务状态无效。")
+        }
+        fire store_timers(original: original, updated: updated)?
+            compensate none
+        set active_timer = copy(some(job))
+        return ok("此前已确认的定时任务 · \{job.task}")
     }
 
     fn helpers(call: Action, link: Connection, model: String) -> Result[String, String] uses fire {
@@ -1733,8 +1767,20 @@ strand Studio @1 {
                 }
                 return ok(transfer(op))
             }
+            if input.starts_with("/定时已核对") {
+                const book = timers()?
+                const job = book.running else {
+                    return err("没有待核对的定时任务。")
+                }
+                if input != "/定时已核对 \{job.id} \{job.due}" {
+                    return err("请先查看 /定时，按本次编号和时间核对。")
+                }
+                fire clear_timer(job)?
+                    compensate none
+                return ok(say("已清除本次标记，没有补发。"))
+            }
             if input == "/定时" or input == "/timers" {
-                return ok(say(json.pretty(timers()?)))
+                return ok(say(timer_summary(timers()?)))
             }
             if input == "/应用" {
                 const apps = desk.list("apps").unwrap_or([]).map(|e| e.name())
@@ -1958,6 +2004,13 @@ strand Studio @1 {
                 set messages = copy([])
                 fire finish_chat(result.reply)?
                     compensate none
+                match active_timer {
+                    some(job) => {
+                        fire clear_timer(job)?
+                            compensate none
+                    }
+                    none => {}
+                }
                 return ok(say(result.reply))
             }
             messages.push(copy(result.wire))
@@ -1979,9 +2032,12 @@ strand Studio @1 {
         if line == "/model" {
             set line = "/模型"
         }
+        if not paused and not ready_result.is_some() {
+            set active_timer = none
+        }
         if line == "/时钟" {
             var task = ""
-            if not paused and not small and not model.is_empty() and not pending.is_some() {
+            if not paused and not small and not model.is_empty() and not pending.is_some() and not ready_result.is_some() {
                 const due = fire due_task(link: link, model: model)
                     compensate none
                 set task = due.unwrap_or("")
