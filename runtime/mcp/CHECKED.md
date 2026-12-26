@@ -1,5 +1,32 @@
 # 仅在已核实的会话中调用一次
 
+## 将本机启动上下文绑定到审批（213）
+
+由可信宿主在准备审批及每次连接前分别调用 `StdioContext::capture()`。旧入口和新入口在 process.rs 共用同一份继承名单。Windows 41 个名称，Linux 另有四个小写代理变量。只传存在的项，空值仍然存在。下例按原桌面顺序向宿主的本地摘要器逐段输入，避免泄漏原始值。
+
+```rust
+let ctx = x_mcp::StdioContext::capture()?;
+digest.update(ctx.cwd().as_os_str().as_encoded_bytes());
+for (name, value) in ctx.variables() {
+    digest.update(&[0]);
+    digest.update(name.as_bytes());
+    if let Some(v) = value {
+        digest.update(b"=");
+        digest.update(v.as_encoded_bytes());
+    }
+}
+// 只把摘要纳入本机审批目标。另行锁定和比对可执行文件、配置、参数和请求方。
+if digest.finish() != approved_environment { return deny() }
+let server = x_mcp::Server::start_with_context(&config, binding, &ctx, limit)?;
+drop(ctx);
+```
+
+传入刚参与核对的同一份快照。进程创建时清空默认继承，设置该快照的工作目录和原生变量值。此后父进程修改环境或切换目录不改变这次启动。捕获是依次读取，不提供跨进程或并发修改的原子事务。宿主应避免在捕获时并发修改进程环境。目录以路径指定，不能替代文件身份锁或防止同名替换。原生编码只在同平台和兼容工具链下比较，不做有损文本转换。
+
+只接受绝对路径的 stdio，Windows 还要求盘符路径及 .exe 后缀，显式 env 必须为空。宿主仍要判断本地磁盘、程序可信性、参数、目录和凭据策略。新入口不解析 PATH，不创建 HTTP 连接，不因失败改走旧入口。旧 start 和 start_bound 仍按原规则处理显式覆盖。快照包含敏感数据，不提供 Debug 或序列化。不要打印、保存、放入模型上下文或发送原始值。释放快照不承诺清零内存或回收子程序自己的副本。
+
+## 会话核验（206）
+
 旧的 Server::tools 和 Server::call 继续使用原策略，包括旧 HTTP 的过期恢复。严格入口使用专用连接。宿主先认证对方并批准启动、访问目标、元数据查询和清理。这里没有增加网络放行，也不会把远端的只读注解当成权限。
 
 ## 身份与边界

@@ -11,6 +11,7 @@ pub use checked::{Binding, CheckedError, Snapshot, Transport};
 mod config;
 mod pipe;
 mod process;
+pub use process::StdioContext;
 mod proxy;
 mod reap;
 pub use reap::{ReapStatus, ReapTicket};
@@ -115,25 +116,46 @@ enum Link {
 impl Server {
     /// 启动或者连上服务，并且问好它有哪些工具。`limit` 要留够：用 `npx` 启动的服务第一次要先下载。
     pub fn start(config: &Config, limit: Duration) -> Result<Self, String> {
-        Self::start_inner(config, limit, None)
+        Self::start_inner(config, limit, None, None)
     }
 
     /// 由可信宿主在启动时绑定不含凭据的目标和配置代。不会授予网络或工具权限。
     pub fn start_bound(config: &Config, binding: Binding, limit: Duration) -> Result<Self, String> {
-        Self::start_inner(config, limit, Some(binding))
+        Self::start_inner(config, limit, Some(binding), None)
+    }
+
+    /// 按审批时的目录和环境启动本地程序。调用方另行核实程序身份和参数。
+    /// 不接受相对路径、显式环境覆盖或 HTTP，不回退到其他启动方式。
+    pub fn start_with_context(
+        config: &Config,
+        binding: Binding,
+        context: &StdioContext,
+        limit: Duration,
+    ) -> Result<Self, String> {
+        if !matches!(&config.how, How::Stdio { env, .. } if env.is_empty()) {
+            return Err("核验启动只接受无显式环境的 stdio 服务".into());
+        }
+        // 程序可能在握手失败、超时或 stderr 中回显继承值。
+        Self::start_inner(config, limit, Some(binding), Some(context))
+            .map_err(|_| "未能按已核验的上下文启动本地 MCP 服务".into())
     }
 
     fn start_inner(
         config: &Config,
         limit: Duration,
         binding: Option<Binding>,
+        context: Option<&StdioContext>,
     ) -> Result<Self, String> {
         let wrong = |e: String| format!("MCP 服务“{}”连不上：{e}", config.name);
         let (give, changes) = channel();
         let inbox = Inbox::new(give);
         let link = match &config.how {
             How::Stdio { command, args, env } => {
-                let ready = process::command(command, args, env).map_err(wrong)?;
+                let ready = match context {
+                    Some(snapshot) => snapshot.command(command, args),
+                    None => process::command(command, args, env),
+                }
+                .map_err(wrong)?;
                 Link::Pipe(Pipe::start(command, ready, inbox.clone()).map_err(wrong)?)
             }
             How::Http { url, headers } => Link::Web(Arc::new(

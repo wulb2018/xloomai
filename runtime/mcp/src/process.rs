@@ -1,8 +1,8 @@
 //! 启动别人的程序，用完以后连同它启动的程序一起结束。
 
 use std::{
-    ffi::OsStr,
-    path::PathBuf,
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
 };
 
@@ -53,6 +53,77 @@ const PASS: &[&str] = &[
     "SSL_CERT_DIR",
 ];
 
+// 旧入口和审批快照共用顺序、大小写和缺失规则。
+fn inherited() -> impl Iterator<Item = (&'static str, Option<OsString>)> {
+    // Windows 不区分大小写。Linux 还保留小写代理变量。
+    #[cfg(windows)]
+    let extra: &[&str] = &[];
+    #[cfg(not(windows))]
+    let extra = &["http_proxy", "https_proxy", "all_proxy", "no_proxy"];
+    PASS.iter()
+        .chain(extra)
+        .map(|&key| (key, std::env::var_os(key)))
+}
+
+/// 受信宿主的本机 stdio 启动快照。含敏感原始值，不实现 Debug 或序列化。
+/// 仅用于本地审批和启动，不得交给模型或写入日志。
+pub struct StdioContext {
+    cwd: PathBuf,
+    variables: Vec<(&'static str, Option<OsString>)>,
+}
+
+impl StdioContext {
+    /// 只读取允许继承的变量，保留缺失与显式空值的区别。
+    pub fn capture() -> std::io::Result<Self> {
+        Ok(Self {
+            cwd: std::env::current_dir()?,
+            variables: inherited().collect(),
+        })
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    /// 固定顺序，原生字符串。仅 Some 的条目传给子进程。
+    pub fn variables(&self) -> impl ExactSizeIterator<Item = (&'static str, Option<&OsStr>)> {
+        self.variables.iter().map(|(k, v)| (*k, v.as_deref()))
+    }
+
+    pub(super) fn command(&self, name: &str, args: &[String]) -> Result<Command, String> {
+        let path = Path::new(name);
+        if !path.is_absolute() {
+            return Err("核验启动需要绝对路径".into());
+        }
+        #[cfg(windows)]
+        if name.as_bytes().get(1) != Some(&b':')
+            || name[2..].contains(':')
+            || !path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+        {
+            return Err("核验启动需要盘符绝对路径的 exe".into());
+        }
+        let mut c = prepared(path, args);
+        c.current_dir(self.cwd());
+        c.envs(
+            self.variables()
+                .filter_map(|(key, value)| value.map(|v| (key, v))),
+        );
+        Ok(c)
+    }
+}
+
+fn prepared(path: &Path, args: &[String]) -> Command {
+    let mut c = Command::new(path);
+    c.args(args)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    c
+}
+
 pub fn command(name: &str, args: &[String], env: &[(String, String)]) -> Result<Command, String> {
     let path = env
         .iter()
@@ -60,25 +131,13 @@ pub fn command(name: &str, args: &[String], env: &[(String, String)]) -> Result<
         .map(|(_, v)| v.into())
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
-    let mut c = Command::new(find(name, &path).ok_or_else(|| missing(name))?);
-    c.args(args).env_clear();
-    for key in PASS {
-        if let Some(value) = std::env::var_os(key) {
+    let mut c = prepared(&find(name, &path).ok_or_else(|| missing(name))?, args);
+    for (key, value) in inherited() {
+        if let Some(value) = value {
             c.env(key, value);
         }
     }
-    // Linux 上代理的变量习惯写成小写。Windows 不分大小写。
-    if !cfg!(windows) {
-        for key in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
-            if let Some(value) = std::env::var_os(key) {
-                c.env(key, value);
-            }
-        }
-    }
     c.envs(env.iter().map(|(k, v)| (k, v)));
-    c.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     Ok(c)
 }
 
