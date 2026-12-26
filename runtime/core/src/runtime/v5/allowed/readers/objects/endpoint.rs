@@ -961,7 +961,7 @@ impl Call<'_> {
                 let state = ctx.open(contract, &mut Input::new(&data), &stop)?;
                 Ok(OpenFile {
                     file: Device::Network(Box::new(Transport { state, permit })),
-                    _registration: turn.idle(),
+                    _registration: Arc::new(turn.idle()),
                 })
             });
             let file = match work.await.map_err(|e| e.to_string())? {

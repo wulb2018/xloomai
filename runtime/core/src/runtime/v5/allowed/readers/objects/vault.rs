@@ -357,7 +357,7 @@ impl Call<'_> {
                 gate: site.gate.clone(),
                 idle: Mutex::new(Some(OpenFile {
                     file: Device::Credential(Box::new(r)),
-                    _registration: turn.idle(),
+                    _registration: Arc::new(turn.idle()),
                 })),
             };
             let Some(handle) = seat.publish(&self.readers.0, slot, || {

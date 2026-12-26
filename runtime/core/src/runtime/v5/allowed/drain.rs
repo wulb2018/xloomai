@@ -202,6 +202,7 @@ impl Observation {
                 | Kind::Ports
                 | Kind::Printer
                 | Kind::Compute
+                | Kind::Graphics
                 | Kind::Discovery
                 | Kind::Inspector
                 | Kind::Launcher

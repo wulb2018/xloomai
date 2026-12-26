@@ -1,5 +1,6 @@
 pub(in crate::runtime::v5::allowed) mod admin;
 mod camera;
+mod channel;
 mod compute;
 pub(in crate::runtime::v5::allowed) mod devices;
 pub(in crate::runtime::v5::allowed) mod endpoint;
@@ -11,6 +12,7 @@ pub(in crate::runtime::v5::allowed) mod media;
 pub(in crate::runtime::v5::allowed) mod ports;
 mod printer;
 mod sessions;
+pub(in crate::runtime::v5::allowed::readers) mod surface;
 pub(in crate::runtime::v5::allowed) mod vault;
 pub(in crate::runtime::v5::allowed) mod voice;
 use super::*;
@@ -346,6 +348,7 @@ fn problem(
                         || op.starts_with("camera.")
                         || op.starts_with("printer.")
                         || op.starts_with("compute.")
+                        || op.starts_with("surface.")
                         || op.starts_with("ports.")
                         || op.starts_with("devices.")
                         || op.starts_with("ipc.")
@@ -575,7 +578,7 @@ impl Call<'_> {
                 };
                 Ok::<_, io::Error>(OpenFile {
                     file,
-                    _registration: turn.idle(),
+                    _registration: Arc::new(turn.idle()),
                 })
             });
             let file = match work.await.map_err(|e| e.to_string())? {
@@ -644,7 +647,8 @@ impl Call<'_> {
                     turn.stop.stopped() || loan.handle.closed()
                 })
                 .unwrap_or_else(|e| (problem(op, e, None, None), None)),
-                Device::Camera(_)
+                Device::Surface(_)
+                | Device::Camera(_)
                 | Device::Port(_)
                 | Device::Audio(_)
                 | Device::Credential(_)
