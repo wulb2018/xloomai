@@ -1660,6 +1660,7 @@ dependencies = [
 name = "x_mic"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "windows",
  "windows-sys",
 ]
@@ -1720,6 +1721,7 @@ dependencies = [
  "x_files",
  "x_keys",
  "x_membrane",
+ "x_mic",
  "x_native",
  "x_pack",
  "x_remote",

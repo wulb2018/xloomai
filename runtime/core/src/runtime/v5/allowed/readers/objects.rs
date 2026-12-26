@@ -4,6 +4,7 @@ pub(in crate::runtime::v5::allowed) mod ipc;
 pub(in crate::runtime::v5::allowed) mod jobs;
 mod sessions;
 pub(in crate::runtime::v5::allowed) mod vault;
+pub(in crate::runtime::v5::allowed) mod voice;
 use super::*;
 use std::{
     ffi::{OsStr, OsString},
@@ -305,6 +306,14 @@ fn problem(
                 return system::other(o, reason.0);
             }
             match e.kind() {
+                io::ErrorKind::InvalidInput
+                    if op == "audio.play" || op == "audio.capture" || op == "speech.recognize" =>
+                {
+                    system::choice(o, 7)
+                }
+                io::ErrorKind::InvalidInput if op == "audio.open" || op.starts_with("input.") => {
+                    system::choice(o, 10)
+                }
                 io::ErrorKind::InvalidInput if op.starts_with("web.") => system::choice(o, 10),
                 io::ErrorKind::InvalidInput if op.starts_with("gui.") => system::choice(o, 10),
                 io::ErrorKind::InvalidData if op == "jobs.next" => system::other(o, "history_gap"),
@@ -608,7 +617,8 @@ impl Call<'_> {
                     turn.stop.stopped() || loan.handle.closed()
                 })
                 .unwrap_or_else(|e| (problem(op, e, None, None), None)),
-                Device::Credential(_)
+                Device::Audio(_)
+                | Device::Credential(_)
                 | Device::Local(_)
                 | Device::Network(_)
                 | Device::Reader(_)

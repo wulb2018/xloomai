@@ -325,7 +325,7 @@ fn check(code: u32) -> Result<(), String> {
 }
 
 /// 系统设置里关掉了麦克风。关掉时有的系统打不开设备，有的只给静音，所以先看设置。
-fn forbidden() -> bool {
+pub(super) fn forbidden() -> bool {
     let all = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone");
     let desktop = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged");
     denied(HKEY_LOCAL_MACHINE, all)

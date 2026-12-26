@@ -15,8 +15,8 @@ use line::{Connection, Kind, Line, CONNECTIONS};
 pub(super) use line::{Lines, Receipt};
 pub(in crate::runtime) use outbound::Outbound;
 pub(super) use outbound::Permit;
-pub(super) use socket::sha1 as websocket_accept;
 pub(in crate::runtime) use secret::Policy;
+pub(super) use socket::sha1 as websocket_accept;
 
 pub(in crate::runtime) fn connection_counts(instance: &Arc<Mutex<Inner>>) -> ConnectionCounts {
     CONNECTIONS.counts(instance)
@@ -106,6 +106,51 @@ impl Runtime {
     }
 }
 impl Call<'_> {
+    /// One explicitly selected service. Reuse the caller's manifest and the
+    /// runtime's outbound gate; never follow a redirect with audio content.
+    pub(super) async fn voice_upload(
+        &mut self,
+        url: String,
+        rate: i64,
+        pcm: Vec<u8>,
+        stop: &Stop,
+    ) -> std::io::Result<String> {
+        use std::io::ErrorKind;
+        let permit = self
+            .vm
+            .st()
+            .outbound
+            .enter()
+            .ok_or(ErrorKind::PermissionDenied)?;
+        let allow = granted(&self.vm, &permit);
+        let req = Request {
+            method: Method::POST,
+            url,
+            headers: vec![
+                ("content-type".into(), "application/octet-stream".into()),
+                ("x-pcm-rate".into(), rate.to_string()),
+            ],
+            body: pcm,
+            timeout: Duration::from_secs(30),
+        };
+        let res = stop
+            .until(permit.until(on_io(fetch(req, 2, &allow))))
+            .await
+            .flatten()
+            .ok_or(ErrorKind::Interrupted)?;
+        if permit.revoked() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let response = res.map_err(|e| match e {
+            Failure::Denied(_) | Failure::Key { .. } => ErrorKind::PermissionDenied,
+            Failure::Timeout => ErrorKind::TimedOut,
+            _ => ErrorKind::Other,
+        })?;
+        if !(200..300).contains(&response.status) || response.body.len() > 65536 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        String::from_utf8(response.body).map_err(|_| ErrorKind::InvalidData.into())
+    }
     /// 这个依赖由宿主提供时，返回接口的名字。
     pub(super) fn builtin_net(&self, port: usize) -> Option<String> {
         let key = self.vm.spec.needs.get(port)?;
