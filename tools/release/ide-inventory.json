@@ -564,8 +564,8 @@
     ".css": 2,
     ".html": 3,
     ".ico": 2,
-    ".js": 8,
-    ".lock": 3,
+    ".js": 9,
+    ".lock": 4,
     ".manifest": 1,
     ".md": 4,
     ".pack": 3,
@@ -586,11 +586,11 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "ef272609442b2f5998b0213cdbcb0b6e5edc73877ae891a38892140e8b6f4448",
+  "inputs_sha256": "2a960d1d43e8bac49c7f6af5de9e96e8b38839ba387e199725be08370692372c",
   "x_packages": {
     "ide/controller": {
       "sources": 6,
-      "tracked_lock": false
+      "tracked_lock": true
     },
     "ide/recovery": {
       "sources": 5,
