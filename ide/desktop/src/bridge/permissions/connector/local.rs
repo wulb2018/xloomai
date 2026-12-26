@@ -80,6 +80,7 @@ pub(super) struct Plan {
     pub method: String,
     config: Config,
     held: [Locked; 3],
+    environment: String,
 }
 fn label(v: &str) -> bool {
     !v.is_empty()
@@ -87,17 +88,66 @@ fn label(v: &str) -> bool {
         && v.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
-// Include even variables the current transport filters out. A change can
-// require fresh approval, never silently broaden the inherited environment.
+// Mirror runtime/mcp/src/process.rs PASS on Windows. WebView and launcher
+// variables that never reach the service must not invalidate an approval.
+// Bind names, presence, and exact native values, including empty values.
 fn context() -> Result<String> {
-    let mut vars: Vec<_> = std::env::vars_os().collect();
-    vars.sort();
-    let mut bytes = Vec::new();
-    for v in std::iter::once(std::env::current_dir().map_err(why)?.into_os_string())
-        .chain(vars.into_iter().flat_map(|(k, v)| [k, v]))
-    {
-        bytes.extend_from_slice(v.as_encoded_bytes());
+    const INHERITED: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        // Windows
+        "SystemRoot",
+        "SystemDrive",
+        "windir",
+        "ComSpec",
+        "PATHEXT",
+        "USERNAME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "CommonProgramFiles",
+        "PUBLIC",
+        "OS",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        // 联网时跟着用户的代理和证书走
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    ];
+    let mut bytes = std::env::current_dir()
+        .map_err(why)?
+        .into_os_string()
+        .into_encoded_bytes();
+    for key in INHERITED {
         bytes.push(0);
+        bytes.extend_from_slice(key.as_bytes());
+        if let Some(value) = std::env::var_os(key) {
+            bytes.push(b'=');
+            bytes.extend_from_slice(value.as_encoded_bytes());
+        }
     }
     hash(&bytes)
 }
@@ -220,6 +270,7 @@ impl Plan {
             .as_nanos()
             .to_string();
         let id = file_identity(&image.file).map_err(why)?;
+        let environment = context()?;
         let target = hash(
             &serde_json::to_vec(&json!([
                 stamp,
@@ -229,7 +280,7 @@ impl Plan {
                 command,
                 argv,
                 hash(args.as_bytes())?,
-                context()?
+                environment
             ]))
             .map_err(why)?,
         )?;
@@ -256,6 +307,7 @@ impl Plan {
             method,
             config,
             held: [settings, saved, image],
+            environment,
         })
     }
 
@@ -273,6 +325,9 @@ impl Plan {
         }
     }
     pub fn connect(&self) -> std::result::Result<Live<'_>, Failure> {
+        if context().map_err(|_| Failure::Denied)? != self.environment {
+            return Err(Failure::Denied);
+        }
         let num = |s: &str| {
             u64::from_str_radix(&s[..16], 16)
                 .map(|n| n.max(1))
