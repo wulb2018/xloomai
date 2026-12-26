@@ -16,10 +16,11 @@ pub choice InputEvent {
 pub record InputReply {
     step: voice.Step
     append: String
+    remaining_ms: I64
 }
 
 fn reply(step: voice.Step) -> InputReply {
-    return InputReply { step: step, append: "" }
+    return InputReply { step: step, append: "", remaining_ms: 0 }
 }
 
 /// 最近 60 个采样的低分位数。只需判断第六分位是否超过音量减去余量。
@@ -175,17 +176,37 @@ strand Dictate @1 {
         if s.ended {
             set pending = copy("")
         }
+        var remaining = 0
+        if not s.ended {
+            match s.ready {
+                some(since) => {
+                    set remaining = 2000 - (ms - since)
+                }
+                none => {
+                    if not s.recognizing and s.options.silence_ms > 0 {
+                        match s.speech {
+                            some(last) => {
+                                if ms - last < s.options.silence_ms {
+                                    set remaining = s.options.silence_ms - (ms - last)
+                                }
+                            }
+                            none => {}
+                        }
+                    }
+                }
+            }
+        }
         match signal {
             transcript(value) => {
                 if step == voice.Step.countdown or step == voice.Step.review {
                     if step == voice.Step.countdown {
                         set pending = copy(value.trim())
                     }
-                    return InputReply { step: step, append: value.trim() }
+                    return InputReply { step: step, append: value.trim(), remaining_ms: remaining }
                 }
             }
             _ => {}
         }
-        return reply(step)
+        return InputReply { step: step, append: "", remaining_ms: remaining }
     }
 }
