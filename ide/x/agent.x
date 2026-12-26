@@ -1690,6 +1690,27 @@ strand Studio @1 {
     var planning: Bool = false
     var free_mode: Bool = false
 
+    fn discard_review() {
+        set requested_by = none
+        set guarded_write = false
+        set captures = copy([])
+        set interactive = false
+        set target_json = copy("")
+        set paused = false
+        set queue = copy([])
+        set messages = copy([])
+    }
+
+    fn connector_current(call: Action) -> Bool {
+        const config = servers() else {
+            return false
+        }
+        const server = config.endpoints.get(field(v: call.args, key: "name")) else {
+            return false
+        }
+        return json.encode(server) == target_json
+    }
+
     fn authorize(call: Action, link: Connection, model: String) -> Result[Panel, String] {
         var hint = ""
         set guarded_write = false
@@ -1704,6 +1725,7 @@ strand Studio @1 {
                 return err("没有找到连接器 \{name}。")
             }
             const label = destination(server)?
+            set requested_by = copy(some(command_owner(link: link, model: model)))
             set target_json = copy(json.encode(server))
             set hint = "\{label}\n"
         }
@@ -3163,13 +3185,7 @@ strand Studio @1 {
             return ok(panel)
         }
         if input == "/取消" {
-            set guarded_write = false
-            set captures = copy([])
-            set interactive = false
-            set target_json = copy("")
-            set paused = false
-            set queue = copy([])
-            set messages = copy([])
+            discard_review()
             return ok(say("已停止这轮任务，没有执行待确认的操作。"))
         }
         if input == "/新对话" or input == "/new" {
@@ -3200,7 +3216,17 @@ strand Studio @1 {
                     return err("写入审批已失效，请取消后重新申请。")
                 }
                 if not target_json.is_empty() {
-                    if (shell_action(call.name) or requested_by.is_some()) and requested_by != some(
+                    if call.name == "connectors" or call.name == "use_connector" {
+                        if requested_by != some(
+                            command_owner(link: link, model: model),
+                        ) or not connector_current(call) {
+                            discard_review()
+                            return ok(say("连接器配置、项目或模型已变化或无法核对。本轮已取消，请重新申请。"))
+                        }
+                    } else if (
+                        shell_action(call.name)
+                        or requested_by.is_some()
+                    ) and requested_by != some(
                         command_owner(link: link, model: model),
                     ) {
                         return err("项目或模型已变更，请取消后重新申请操作。")
