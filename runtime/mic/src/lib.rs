@@ -1,7 +1,16 @@
 //! 从系统默认的麦克风录音，给 IDE 的语音输入用。现在只支持 Windows，别的系统能编译，开始时报错。
+pub mod pcm;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(not(windows), path = "other.rs")]
 mod system;
+
+/// Use the installed local recognizer exclusively, with no network fallback.
+pub fn transcribe_pcm(samples: &[i16]) -> Result<String, String> {
+    if samples.is_empty() || samples.len() > LONGEST {
+        return Err("录音长度无效".into());
+    }
+    transcribe(&wav(samples))
+}
 
 /// 语音识别服务通用的格式：16 kHz、单声道、16 位。
 const RATE: u32 = 16_000;

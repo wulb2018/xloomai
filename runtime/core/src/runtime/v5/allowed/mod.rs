@@ -27,6 +27,9 @@ pub use readers::objects::gui::{Browser, Desktop};
 pub use readers::objects::ipc::{LocalPort, ViewObject, ViewPolicy};
 pub use readers::objects::jobs::{JobPolicy, JobSupervisor};
 pub use readers::objects::vault::Identity;
+pub use readers::objects::voice::{
+    Audio, InputHost, InputPolicy, Recognizer, Shortcut, Speech, SpeechService,
+};
 pub(super) use readers::{Delivery, Readers};
 mod programs;
 mod system;
@@ -53,6 +56,9 @@ enum Kind {
     Supervisor,
     Gui,
     Browser,
+    VoiceInput,
+    Speech,
+    Audio,
     Administration,
     Credentials,
     Identity,
@@ -84,6 +90,9 @@ pub(super) enum Contract {
     Supervisor,
     Gui,
     Browser,
+    VoiceInput,
+    Speech,
+    Audio,
     Administration,
     Credentials,
     Identity,
@@ -119,6 +128,9 @@ impl Kind {
             Self::Supervisor => "Supervisor",
             Self::Gui => "Gui",
             Self::Browser => "Browser",
+            Self::VoiceInput => "VoiceInput",
+            Self::Speech => "Speech",
+            Self::Audio => "Audio",
             Self::Administration => "Administration",
             Self::Credentials => "Credentials",
             Self::Identity => "Identity",
@@ -147,6 +159,9 @@ impl Kind {
             Self::Supervisor => "std.jobs.Supervisor@1",
             Self::Gui => "std.gui.Native@1",
             Self::Browser => "std.web.Browser@1",
+            Self::VoiceInput => "std.voice.Input@1",
+            Self::Speech => "std.voice.Speech@1",
+            Self::Audio => "std.voice.Audio@1",
             Self::Administration => "std.vault.Administration@1",
             Self::Credentials => "std.vault.Credentials@1",
             Self::Identity => "std.vault.Identity@1",
@@ -167,7 +182,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 29] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -176,6 +191,9 @@ impl Contract {
         Self::Supervisor,
         Self::Gui,
         Self::Browser,
+        Self::VoiceInput,
+        Self::Speech,
+        Self::Audio,
         Self::Administration,
         Self::Credentials,
         Self::Identity,
@@ -207,6 +225,9 @@ impl Contract {
             Self::Supervisor => Kind::Supervisor,
             Self::Gui => Kind::Gui,
             Self::Browser => Kind::Browser,
+            Self::VoiceInput => Kind::VoiceInput,
+            Self::Speech => Kind::Speech,
+            Self::Audio => Kind::Audio,
             Self::Administration => Kind::Administration,
             Self::Credentials => Kind::Credentials,
             Self::Identity => Kind::Identity,
@@ -235,6 +256,9 @@ impl Contract {
             Self::Supervisor => "std.jobs.Supervisor",
             Self::Gui => "std.gui.Native",
             Self::Browser => "std.web.Browser",
+            Self::VoiceInput => "std.voice.Input",
+            Self::Speech => "std.voice.Speech",
+            Self::Audio => "std.voice.Audio",
             Self::Administration => "std.vault.Administration",
             Self::Credentials => "std.vault.Credentials",
             Self::Identity => "std.vault.Identity",
@@ -268,6 +292,9 @@ impl Contract {
         static IDENTITY: OnceLock<Abi> = OnceLock::new();
         static CREDENTIALS: OnceLock<Abi> = OnceLock::new();
         static ADMINISTRATION: OnceLock<Abi> = OnceLock::new();
+        static AUDIO: OnceLock<Abi> = OnceLock::new();
+        static SPEECH: OnceLock<Abi> = OnceLock::new();
+        static VOICEINPUT: OnceLock<Abi> = OnceLock::new();
         static WEB: OnceLock<Abi> = OnceLock::new();
         static VIEWS: OnceLock<Abi> = OnceLock::new();
         static SERVER: OnceLock<Abi> = OnceLock::new();
@@ -295,6 +322,9 @@ impl Contract {
             Self::Supervisor => (&SUPERVISOR, include_str!("jobs-supervisor.xir")),
             Self::Gui => (&GUI, include_str!("gui-native.xir")),
             Self::Browser => (&WEB, include_str!("web-browser.xir")),
+            Self::VoiceInput => (&VOICEINPUT, include_str!("voice-voiceinput.xir")),
+            Self::Speech => (&SPEECH, include_str!("voice-speech.xir")),
+            Self::Audio => (&AUDIO, include_str!("voice-audio.xir")),
             Self::Administration => (&ADMINISTRATION, include_str!("vault-administration.xir")),
             Self::Credentials => (&CREDENTIALS, include_str!("vault-credentials.xir")),
             Self::Identity => (&IDENTITY, include_str!("vault-identity.xir")),
@@ -361,6 +391,9 @@ enum What {
     Supervisor(Arc<JobSupervisor>, OnceLock<StrandId>),
     Gui(Arc<readers::objects::gui::Gui>),
     Browser(Arc<readers::objects::gui::Gui>),
+    VoiceInput(Arc<readers::objects::voice::Controls>),
+    Speech(Arc<readers::objects::voice::Speech>),
+    Audio(Arc<readers::objects::voice::Audio>),
     Administration(Arc<readers::objects::vault::Access>),
     Credentials(Arc<readers::objects::vault::Access>),
     Identity(Identity),
@@ -397,6 +430,9 @@ impl What {
             Self::Supervisor(..) => Kind::Supervisor,
             Self::Gui(..) => Kind::Gui,
             Self::Browser(..) => Kind::Browser,
+            Self::VoiceInput(..) => Kind::VoiceInput,
+            Self::Speech(..) => Kind::Speech,
+            Self::Audio(..) => Kind::Audio,
             Self::Administration(..) => Kind::Administration,
             Self::Credentials(..) => Kind::Credentials,
             Self::Identity(..) => Kind::Identity,
@@ -417,6 +453,9 @@ impl What {
             Self::Supervisor(..) => self.kind().iface().into(),
             Self::Gui(..)
             | Self::Browser(..)
+            | Self::VoiceInput(..)
+            | Self::Speech(..)
+            | Self::Audio(..)
             | Self::Administration(..)
             | Self::Credentials(..)
             | Self::Identity(..) => self.kind().iface().into(),
@@ -724,6 +763,9 @@ impl Call<'_> {
         let reply = match contract {
             Contract::Supervisor => self.jobs(site, member, input, mem).await?,
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
+            Contract::VoiceInput => self.voice_input(site, member, input, mem).await?,
+            Contract::Speech => self.speech(site, member, input, mem).await?,
+            Contract::Audio => self.audio(site, member, input, mem).await?,
             Contract::Administration => self.administration(site, member, input, mem).await?,
             Contract::Credentials => self.credentials(site, member, input, mem).await?,
             Contract::Identity => self.identity(site, member, input, mem).await?,

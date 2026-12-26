@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 description = "从系统默认的麦克风录音，给 IDE 的语音输入用"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [

@@ -16,6 +16,7 @@ x_membrane = { path = "../../membrane" }
 x_pack = { path = "../../compiler/pack" }
 serde_json = "1"
 getrandom = "0.4"
+x_mic = { path = "../mic" }
 serde = { version = "1", features = ["derive"] }
 
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util"] }

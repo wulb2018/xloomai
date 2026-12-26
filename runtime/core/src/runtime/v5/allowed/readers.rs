@@ -23,6 +23,7 @@ struct OpenFile {
 }
 
 enum Device {
+    Audio(Box<objects::voice::Channel>),
     Credential(Box<x_keys::vault::Reference>),
     Local(Box<objects::ipc::Local>),
     Network(Box<objects::endpoint::Transport>),
@@ -118,6 +119,11 @@ impl Delivery {
                 Device::Local(x) => x.accept(next),
                 Device::Network(n) => n.accept(next),
                 Device::Credential(_) => return false,
+                Device::Audio(audio) => {
+                    if !audio.accept() {
+                        return false;
+                    }
+                }
             }
             // pay 恰在交付后到期时，不能把已推进的位置报告成未消费。
             *received = true;
