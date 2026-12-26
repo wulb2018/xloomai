@@ -556,6 +556,57 @@ strand Studio @1 {
         return ok(none)
     }
 
+    var first_install: Bool = false
+
+    fn missing_file(path: String) -> Bool {
+        return match desk.about(path) {
+            err(missing(_)) => true
+            _ => false
+        }
+    }
+
+    // 只发布到空位置。暂存名按目标和内容区分，绝不覆盖已有项目或授权。
+    fn install_file(path: String, body: String) -> Result[Unit, String] uses fire {
+        const stamp = fingerprint("\{path}\n\{body}")
+        const temp = "install/\{stamp}.partial"
+        if not missing_file(temp) {
+            return err("发现未完成的导入，请检查 \{temp}。")
+        }
+        fire save(path: temp, body: body)?
+            compensate none
+        const moved = fire desk.rename(path: temp, to: path)
+            compensate none
+        if not moved.is_ok() {
+            return err("导入 \{path} 失败，请核对原文件和 \{temp}。")
+        }
+        return ok(())
+    }
+
+    fn install_release(surface: Surface) -> Result[Unit, String] uses fire {
+        const path = "apps/\{surface.name}.json"
+        const access = "access/\{surface.name}.json"
+        if not missing_file(path) or not missing_file(access) {
+            return err("已有项目或权限配置，或无法核对，未导入发行版源码。")
+        }
+        const original = kit.read_text("sources.json") else {
+            return err("无法读取发行版源码。")
+        }
+        if not json.decode_strict[ProjectFiles](original).is_ok() {
+            return err("发行版源码格式无效，未导入。")
+        }
+        fire install_file(path: path, body: original)?
+            compensate none
+        if desk.read_text(path).unwrap_or("") != original {
+            return err("项目已变化，未导入权限配置。")
+        }
+        const installed = fire install_file(path: access, body: json.encode(surface.permissions))
+            compensate none
+        return match installed {
+            ok(_) => ok(())
+            err(why) => err("源码已导入，权限配置未确认。\{why}")
+        }
+    }
+
     fn next_player(data: String) -> Result[Panel, String] uses fire {
         if operation == "switch" {
             const switched = fire switch_result(as_json(data))
@@ -612,6 +663,24 @@ strand Studio @1 {
             }
             const surface = running else {
                 return err("没有应用。")
+            }
+            if operation == "release" {
+                var info = body
+                if first_install {
+                    const installed = fire install_release(surface)
+                        compensate none
+                    match installed {
+                        ok(_) => ()
+                        err(why) => {
+                            set info = "\{body}\n\{why}"
+                        }
+                    }
+                }
+                set first_install = false
+                set active = copy(surface.name)
+                load_chat()
+                set revision = copy(desk.read_text("apps/\{active}.json").unwrap_or(""))
+                return ok(display_page(surface: surface, info: info))
             }
             if operation == "deliver" {
                 set queue = copy([])
@@ -2227,22 +2296,7 @@ strand Studio @1 {
                 if not unit_label(surface.name) {
                     return err("应用名无效。")
                 }
-                const project_path = "apps/\{surface.name}.json"
-                if not desk.about(project_path).is_ok() {
-                    const original = kit.read_text("sources.json").unwrap_or("")
-                    if json.decode[ProjectFiles](original).is_ok() {
-                        fire save(path: project_path, body: original)?
-                            compensate none
-                        fire save(
-                            path: "access/\{surface.name}.json",
-                            body: json.encode(surface.permissions),
-                        )?
-                            compensate none
-                    }
-                }
-                set active = copy(surface.name)
-                load_chat()
-                set revision = copy(desk.read_text(project_path).unwrap_or(""))
+                set first_install = missing_file("apps/\{surface.name}.json")
                 set report = copy(surface.name)
                 if has_access(surface.permissions) {
                     set paused = true
