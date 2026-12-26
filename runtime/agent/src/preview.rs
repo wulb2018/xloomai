@@ -5,10 +5,7 @@ use crate::schema;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
+    sync::{Arc, Mutex},
 };
 
 const MAX: usize = 1 << 20;
@@ -91,10 +88,12 @@ impl Preview {
         if !args.is_object() {
             return None;
         }
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let ticket = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .ok()?;
+        static LAST: Mutex<u64> = Mutex::new(0);
+        let ticket = {
+            let mut last = LAST.lock().ok()?;
+            *last = last.checked_add(1)?;
+            *last
+        };
         let packet = json!({
             "id": ticket, "op": "call", "strand": strand,
             "tool": tool, "args": args, "limit_ms": 30000
