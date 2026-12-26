@@ -535,3 +535,5 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 34　`std.graphics`
 
 `Graphics@1` 以 `Surface` 打开 `SurfaceId`。按 `Adapter` 与 `Backend` 限定预算，处理 `Event` 和 `Input`。在 `Frame` 里用 `Vertex`、`Draw`、`Pipeline` 和 `Shader` 批量提交，`Queue` 跟踪栅栏。`Compute@1` 单独调度 `Kernel`。
+
+用 `x doctor --json` 核对同目录的 xhost 和 xtest。header_match 只说明头字段通过初筛，不能推断 ABI、版本或授权。见[环境声明](../../../spec/support.md)。

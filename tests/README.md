@@ -327,6 +327,8 @@ wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin
 - 这样做有三个原因：WSL 读写 Windows 磁盘很慢；Linux 的编译产物不会混进 Windows 的 `target/`；各个工作目录用各自的副本，几个会话同时跑也互不干扰。
 - 每次运行都会按内容比较，把变了的文件复制过去（装了 `rsync` 时；没有时全部重新复制，编译会慢几分钟），所以 Windows 上刚改的用例会立即生效，删掉的用例也不会残留。副本里的时间是复制的时间，不是 Windows 上的，这样 `cargo` 才不会把改过的源码当作没改。**脚本不会往 Windows 的仓库里写任何东西。**
 - 脚本编译整个工作区，包括 `runtime/`。
+- WSL 副本默认关闭 Cargo 增量编译和 dev、test 的调试符号。仍然保留调试断言和溢出检查。需要源码调试时用 `wsl.exe env CARGO_PROFILE_DEV_DEBUG=2 CARGO_PROFILE_TEST_DEBUG=2 CARGO_INCREMENTAL=1 bash tests/runner/linux.sh`。原生 Linux 工作树和直接运行 Cargo 不受脚本默认值影响。
+- 每个副本的 `target/debug` 达 48 GiB 时会提示，脚本不会自动清理。用 `du -sh ~/.cache/xloom-*/target` 查各副本。Ubuntu 内部用 `df -h /` 查空间，还要用 Windows 的 `Get-PSDrive -PSProvider FileSystem` 查虚拟磁盘所在卷。两者的可用空间可能差几百 GiB。宿主卷接近满时先暂停构建，确认没有在途任务并区分自存文件和可重建缓存。删除 Linux 缓存后虚拟磁盘文件仍可能保留原大小。
 - Linux 会把读写过的文件留在内存里，跑一次全部有十几 GB，WSL 占着不还给 Windows。所以在 WSL 里用 root 跑时，脚本限制自己这一次最多占 6 GB（文件缓存先让出来），跑完全部归还。要改就设置 `X_LINUX_MEM`，例如 `X_LINUX_MEM=8G`。自己在 WSL 里直接跑 `cargo` 时没有这个限制，跑完记得归还：`wsl.exe -u root sh -c "echo 1 > /proc/sys/vm/drop_caches"`。
 - 运行时的测试要用 Rust 写的参考镜像，它们只能在 Windows 上生成（`runtime/rebuild-r1.ps1`）。脚本把 Windows 上已经生成的 `target/r1-regression/target/*/*.xs` 带进副本，所以要先在 Windows 上生成过一次。X 写的镜像在哪个系统上编译都一样，不用带。
 
