@@ -239,6 +239,17 @@ impl Call<'_> {
                 Contract::Audio,
                 ["audio.open", "audio.capture", "audio.play"],
             ),
+            What::Camera(p) => {
+                let ops = ["camera.open", "camera.next", "camera.close"];
+                if *p.owner.get_or_init(|| self.vm.id) != self.vm.id {
+                    return Ok(if member == 2 {
+                        Reply::Done(vec![])
+                    } else {
+                        error(ops[member], denied())
+                    });
+                }
+                (Contract::Camera, ops)
+            }
             What::Ports(p) => {
                 let ops = ["ports.open", "ports.read", "ports.write"];
                 if *p.owner.get_or_init(|| self.vm.id) != self.vm.id {
@@ -268,6 +279,11 @@ impl Call<'_> {
                 }
                 let file = match &grant.what {
                     What::Audio(p) => Device::Audio(Box::new(Channel::open(p, &data)?)),
+                    What::Camera(p) => {
+                        Device::Camera(Box::new(camera::open(p.clone(), &data, &|| {
+                            turn.stop.stopped()
+                        })?))
+                    }
                     What::Ports(p) => Device::Port(Box::new(ports::Connection::open(
                         p.clone(),
                         &data,
@@ -308,7 +324,13 @@ impl Call<'_> {
             .readers
             .find(self.vm.resource_owner(), site.id, id)
             .filter(|h| h.belongs(&self.readers.0));
-        if member == 3 {
+        if member
+            == (if matches!(contract, Contract::Camera) {
+                2
+            } else {
+                3
+            })
+        {
             if let Some(h) = found {
                 h.close()
             }
@@ -333,6 +355,7 @@ impl Call<'_> {
             let cancelled = || turn.stop.stopped() || loan.handle.closed();
             let result = match &mut loan.held.as_mut().unwrap().file {
                 Device::Audio(ch) => ch.operate(member, &data[8..], &cancelled),
+                Device::Camera(stream) => camera::next(stream, &data[8..], &cancelled),
                 Device::Port(ch) => ch.operate(member, &data[8..], &cancelled),
                 _ => Err(denied()),
             };

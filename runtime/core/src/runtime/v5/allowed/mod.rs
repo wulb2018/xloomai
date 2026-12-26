@@ -61,6 +61,7 @@ enum Kind {
     Browser,
     Diagnostics,
     Maintenance,
+    Camera,
     Ports,
     Discovery,
     Inspector,
@@ -103,6 +104,7 @@ pub(super) enum Contract {
     Browser,
     Diagnostics,
     Maintenance,
+    Camera,
     Ports,
     Discovery,
     Inspector,
@@ -149,6 +151,7 @@ impl Kind {
             Self::Browser => "Browser",
             Self::Diagnostics => "Diagnostics",
             Self::Maintenance => "Maintenance",
+            Self::Camera => "Camera",
             Self::Ports => "Ports",
             Self::Discovery => "Discovery",
             Self::Inspector => "Inspector",
@@ -188,6 +191,7 @@ impl Kind {
             Self::Browser => "std.web.Browser@1",
             Self::Diagnostics => "std.admin.Diagnostics@1",
             Self::Maintenance => "std.admin.Maintenance@1",
+            Self::Camera => "std.devices.Camera@1",
             Self::Ports => "std.devices.Ports@1",
             Self::Discovery => "std.devices.Discovery@1",
             Self::Inspector => "std.admin.Inspector@1",
@@ -217,7 +221,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 37] = [
+    const ALL: [Self; 38] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -228,6 +232,7 @@ impl Contract {
         Self::Browser,
         Self::Diagnostics,
         Self::Maintenance,
+        Self::Camera,
         Self::Ports,
         Self::Discovery,
         Self::Inspector,
@@ -270,6 +275,7 @@ impl Contract {
             Self::Browser => Kind::Browser,
             Self::Diagnostics => Kind::Diagnostics,
             Self::Maintenance => Kind::Maintenance,
+            Self::Camera => Kind::Camera,
             Self::Ports => Kind::Ports,
             Self::Discovery => Kind::Discovery,
             Self::Inspector => Kind::Inspector,
@@ -309,6 +315,7 @@ impl Contract {
             Self::Browser => "std.web.Browser",
             Self::Diagnostics => "std.admin.Diagnostics",
             Self::Maintenance => "std.admin.Maintenance",
+            Self::Camera => "std.devices.Camera",
             Self::Ports => "std.devices.Ports",
             Self::Discovery => "std.devices.Discovery",
             Self::Inspector => "std.admin.Inspector",
@@ -357,6 +364,7 @@ impl Contract {
         static MEDIA: OnceLock<Abi> = OnceLock::new();
         static MEDIAOUTPUT: OnceLock<Abi> = OnceLock::new();
         static LAUNCHER: OnceLock<Abi> = OnceLock::new();
+        static CAMERA: OnceLock<Abi> = OnceLock::new();
         static PORTS: OnceLock<Abi> = OnceLock::new();
         static DISCOVERY: OnceLock<Abi> = OnceLock::new();
         static INSPECTOR: OnceLock<Abi> = OnceLock::new();
@@ -391,6 +399,7 @@ impl Contract {
             Self::Browser => (&WEB, include_str!("web-browser.xir")),
             Self::Diagnostics => (&DIAGNOSTICS, include_str!("admin-diagnostics.xir")),
             Self::Maintenance => (&MAINTENANCE, include_str!("admin-maintenance.xir")),
+            Self::Camera => (&CAMERA, include_str!("devices-camera.xir")),
             Self::Ports => (&PORTS, include_str!("devices-ports.xir")),
             Self::Discovery => (&DISCOVERY, include_str!("devices-discovery.xir")),
             Self::Inspector => (&INSPECTOR, include_str!("admin-inspector.xir")),
@@ -468,6 +477,7 @@ enum What {
     Browser(Arc<readers::objects::gui::Gui>),
     Diagnostics(Arc<crate::admin::Diagnostics>),
     Maintenance(Arc<crate::admin::Maintenance>),
+    Camera(Arc<crate::devices::Camera>),
     Ports(Arc<crate::devices::Ports>),
     Discovery(Arc<crate::devices::Discovery>),
     Inspector(Arc<crate::admin::View>),
@@ -515,6 +525,7 @@ impl What {
             Self::Browser(..) => Kind::Browser,
             Self::Diagnostics(..) => Kind::Diagnostics,
             Self::Maintenance(..) => Kind::Maintenance,
+            Self::Camera(..) => Kind::Camera,
             Self::Ports(..) => Kind::Ports,
             Self::Discovery(..) => Kind::Discovery,
             Self::Inspector(..) => Kind::Inspector,
@@ -546,6 +557,7 @@ impl What {
             | Self::Browser(..)
             | Self::Diagnostics(..)
             | Self::Maintenance(..)
+            | Self::Camera(..)
             | Self::Ports(..)
             | Self::Discovery(..)
             | Self::Inspector(..)
@@ -864,6 +876,7 @@ impl Call<'_> {
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
             Contract::Diagnostics => self.diagnose(site, member, input, mem).await?,
             Contract::Maintenance => self.maintain(site, member, input, mem).await?,
+            Contract::Camera => self.channel(site, member, input, mem).await?,
             Contract::Ports => self.channel(site, member, input, mem).await?,
             Contract::Discovery => self.discover(site, member, input, mem).await?,
             Contract::Inspector => self.inspect(site, member, input, mem).await?,

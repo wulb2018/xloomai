@@ -22,7 +22,7 @@ impl MediaBudget {
             && (1..=16777216).contains(&self.pixels)
             && (1..=10000).contains(&self.pages)
     }
-    fn request(self, i: &mut Input<'_>) -> ResultIo<Self> {
+    pub(super) fn request(self, i: &mut Input<'_>) -> ResultIo<Self> {
         let mut b = section(i)?;
         let r = Self {
             bytes: positive(&mut b)?,

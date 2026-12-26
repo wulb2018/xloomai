@@ -1,4 +1,5 @@
 pub(in crate::runtime::v5::allowed) mod admin;
+mod camera;
 pub(in crate::runtime::v5::allowed) mod devices;
 pub(in crate::runtime::v5::allowed) mod endpoint;
 pub(in crate::runtime::v5::allowed) mod gui;
@@ -340,6 +341,7 @@ fn problem(
                 io::ErrorKind::InvalidInput
                     if amount.is_some()
                         || op.starts_with("admin.")
+                        || op.starts_with("camera.")
                         || op.starts_with("ports.")
                         || op.starts_with("devices.")
                         || op.starts_with("ipc.")
@@ -638,7 +640,8 @@ impl Call<'_> {
                     turn.stop.stopped() || loan.handle.closed()
                 })
                 .unwrap_or_else(|e| (problem(op, e, None, None), None)),
-                Device::Port(_)
+                Device::Camera(_)
+                | Device::Port(_)
                 | Device::Audio(_)
                 | Device::Credential(_)
                 | Device::Local(_)

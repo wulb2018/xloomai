@@ -16,7 +16,7 @@ impl Runtime {
         self.install_allowed(strand, key, What::Discovery(bus), false, wait)
     }
 }
-fn fields(o: &mut Output, d: &Device) {
+pub(super) fn fields(o: &mut Output, d: &Device) {
     system::choice(o, d.kind as u32);
     o.bytes(&d.token).i64(d.generation as u64);
 }
