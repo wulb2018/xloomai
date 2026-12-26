@@ -90,18 +90,18 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        745,
-        746,
-        747,
-        748,
-        749,
-        750,
-        751,
-        752,
-        753,
-        754,
-        755,
-        756
+        759,
+        760,
+        761,
+        762,
+        763,
+        764,
+        765,
+        766,
+        767,
+        768,
+        769,
+        770
       ],
       "ide/desktop/src/desktop.rs": [
         272,
@@ -331,7 +331,7 @@
         38,
         96,
         299,
-        760
+        774
       ],
       "ide/desktop/src/io.rs": [
         189
@@ -619,7 +619,7 @@
     ".html": 3,
     ".ico": 2,
     ".js": 9,
-    ".lock": 4,
+    ".lock": 5,
     ".manifest": 1,
     ".md": 4,
     ".pack": 3,
@@ -640,7 +640,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "b2d7e71191ab9c9ff11c754fed98297e3804a15c6f927c34e230af3ddb0bddbe",
+  "inputs_sha256": "9931a01fb44176a1c5464d6927a5e9ab36406ee94cc697cf4f99867ccb405d4b",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
@@ -648,7 +648,7 @@
     },
     "ide/recovery": {
       "sources": 6,
-      "tracked_lock": false
+      "tracked_lock": true
     },
     "ide/x": {
       "sources": 11,
