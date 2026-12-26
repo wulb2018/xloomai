@@ -12,7 +12,7 @@ WIN = os.name == "nt"
 EXT = ".exe" if WIN else ""
 
 
-def build(d, unit, source=None):
+def build(d, unit, source=None, *, host_dir=HERE):
     x = ROOT / "target/debug" / ("x" + EXT)
     source = source or HERE / (unit + ".x")
     if source.is_dir():
@@ -23,7 +23,7 @@ def build(d, unit, source=None):
     subprocess.run([x, "build", source, "--offline", "--out", "."], cwd=d, check=True, timeout=40)
     shutil.copyfile(ROOT / "Cargo.lock", d / "Cargo.lock")
     for file in ("support.rs", unit + ".rs"):
-        shutil.copyfile(HERE / file, d / file)
+        shutil.copyfile((HERE if file == "support.rs" else host_dir) / file, d / file)
     name = d.name.replace("-", "_")
     (d / "Cargo.toml").write_text(f"""
 [workspace]
