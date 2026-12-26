@@ -1025,17 +1025,25 @@ strand Studio @1 {
     fn servers() -> Result[Servers, String] {
         return match desk.read_text("mcp.json") {
             ok(body) => read_servers(body)
-            err(missing(_)) => ok(Servers { endpoints: Map.new() })
+            err(missing(_)) => ok(Servers { stamp: "", root: Map.new(), endpoints: Map.new() })
             err(_) => err("无法读取 mcp.json，请检查文件。")
         }
     }
 
+    var edit_stamp: Option[String] = none
+
     fn connector(call: Action) -> Result[String, String] uses fire {
         const action = field(v: call.args, key: "action")
         const name = field(v: call.args, key: "name")
-        var list = servers()?.endpoints
+        const expected = edit_stamp
+        set edit_stamp = none
+        const config = servers()?
+        var list = config.endpoints
         if action == "list" and call.name == "connectors" {
             return ok(json.encode(list.keys()))
+        }
+        if expected != some(config.stamp) {
+            return err("连接器配置已经变化，请重新申请。")
         }
         if not simple_name(name) {
             return err("连接器名称无效。")
@@ -1044,8 +1052,7 @@ strand Studio @1 {
             if list.get(name).is_some() {
                 return err("同名服务已经存在。")
             }
-            destination(call.args)?
-            list.insert(key: name, value: call.args)
+            list.insert(key: name, value: server_entry(call.args)?)
         } else if action == "remove" {
             if list.remove(name).is_none() {
                 return err("没有这个服务。")
@@ -1053,8 +1060,17 @@ strand Studio @1 {
         } else {
             return err("未知的连接器操作。")
         }
-        fire save(path: "mcp.json", body: "{\"mcpServers\":\{json.pretty(list)}}")?
+        var root = config.root
+        root.insert(key: "mcpServers", value: json.to_value(list))
+        const body = json.pretty(root)
+        if servers()?.stamp != config.stamp {
+            return err("保存前连接器配置已变化，未写入。")
+        }
+        fire save(path: "mcp.json", body: body)?
             compensate none
+        if desk.read_text("mcp.json").unwrap_or("") != body {
+            return err("保存后未能核对连接器配置。请检查 mcp.json，勿自动重试。")
+        }
         return ok("已更新连接器。")
     }
 
@@ -1691,6 +1707,7 @@ strand Studio @1 {
     var free_mode: Bool = false
 
     fn discard_review() {
+        set edit_stamp = none
         set requested_by = none
         set guarded_write = false
         set captures = copy([])
@@ -1714,8 +1731,28 @@ strand Studio @1 {
     fn authorize(call: Action, link: Connection, model: String) -> Result[Panel, String] {
         var hint = ""
         set guarded_write = false
-        set requested_by = none
         set target_json = copy("")
+        set requested_by = none
+        set edit_stamp = none
+        if call.name == "connectors" and ["add", "remove"].contains(
+            field(v: call.args, key: "action"),
+        ) {
+            const config = servers()?
+            const name = field(v: call.args, key: "name")
+            if not simple_name(name) {
+                return err("连接器名称无效。")
+            }
+            if field(v: call.args, key: "action") == "add" {
+                if config.endpoints.get(name).is_some() {
+                    return err("同名服务已经存在。")
+                }
+                server_entry(call.args)?
+            } else if config.endpoints.get(name).is_none() {
+                return err("没有这个服务。")
+            }
+            set requested_by = copy(some(command_owner(link: link, model: model)))
+            set edit_stamp = copy(some(config.stamp))
+        }
         if call.name == "use_connector" or (
             call.name == "connectors"
             and field(v: call.args, key: "action") == "tools"
@@ -3221,6 +3258,18 @@ strand Studio @1 {
             if call.name == "ask_user" {
                 take_result(output: input, anthropic: link.anthropic)
             } else if input == "/确认" {
+                if edit_stamp.is_some() {
+                    const current = servers() else {
+                        discard_review()
+                        return ok(say("连接器配置无法核对，本轮已取消。"))
+                    }
+                    if edit_stamp != some(current.stamp) or requested_by != some(
+                        command_owner(link: link, model: model),
+                    ) {
+                        discard_review()
+                        return ok(say("配置、项目或模型已变化，未修改连接器。请重新申请。"))
+                    }
+                }
                 if guarded_write and call.name == "change_file" {
                     return err("写入审批已失效，请取消后重新申请。")
                 }

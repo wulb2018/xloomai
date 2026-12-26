@@ -16,14 +16,20 @@ record Exchange {
 }
 
 record Servers {
+    stamp: String
+    root: Map[String, json.Value]
     endpoints: Map[String, json.Value]
 }
 
 fn read_servers(raw: String) -> Result[Servers, String] {
-    const all = json.get[Map[String, json.Value]](value: as_json(raw), path: "$.mcpServers") else {
+    const doc = as_json(raw)
+    const root = json.get[Map[String, json.Value]](value: doc, path: "$") else {
+        return err("mcp.json 需要是 JSON 对象。")
+    }
+    const all = json.get[Map[String, json.Value]](value: doc, path: "$.mcpServers") else {
         return err("无法读取 mcp.json。请检查 mcpServers 对象。")
     }
-    return ok(Servers { endpoints: all })
+    return ok(Servers { stamp: fingerprint(raw), root: root, endpoints: all })
 }
 
 fn destination(server: json.Value) -> Result[String, String] {
@@ -271,4 +277,40 @@ fn connector_result(
         return err(summary)
     }
     return ok(ConnectorResult { summary: summary, images: images })
+}
+
+// 只把连接参数写入新服务。申请理由、名称与动作属于本轮对话。
+fn server_entry(args: json.Value) -> Result[json.Value, String] {
+    destination(args)?
+    var keys = ["command", "args", "env"]
+    if field(v: args, key: "command").is_empty() {
+        set keys = ["url", "headers"]
+    }
+    var entry: Map[String, json.Value] = Map.new()
+    for key in keys {
+        const item = object_of(v: args, key: key)
+        if item != json.Value.null {
+            entry.insert(key: key, value: item)
+        }
+    }
+    const value = json.to_value(entry)
+    if entry.get("args").is_some() and json.get[List[String]](
+        value: value,
+        path: "$.args",
+    ).is_err() {
+        return err("程序参数必须是文字列表。")
+    }
+    if entry.get("env").is_some() and json.get[Map[String, String]](
+        value: value,
+        path: "$.env",
+    ).is_err() {
+        return err("环境变量必须是文字键值对。")
+    }
+    if entry.get("headers").is_some() and json.get[Map[String, String]](
+        value: value,
+        path: "$.headers",
+    ).is_err() {
+        return err("请求头必须是文字键值对。")
+    }
+    return ok(value)
 }
