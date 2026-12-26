@@ -26,6 +26,7 @@ mod cases;
 mod fix;
 mod fmt;
 mod json;
+mod native;
 mod new;
 mod run;
 mod test;
@@ -42,6 +43,7 @@ fn local_grant(target: &str) -> Option<&'static str> {
 
 const USAGE: &str = "用法：
   x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试
+  x native <文件.x> --target <目标>      检查受信目标并输出原生操作序列（spec/native.md）
   x abi <声明.json> --target <目标> [--emit json|x|c-check|c-header]
                                      输出 C 布局与函数签名、X 声明、C11 校验代码或独立头文件（spec/c-abi.md）
   x abi <声明.json> --target <目标> --bind <请求.json> <库.json>
@@ -118,6 +120,7 @@ fn command() -> ExitCode {
     let json = args.iter().any(|a| a == "--json");
     let paths: Vec<&str> = args[1..].iter().filter(|a| !a.starts_with("--")).map(|s| s.as_str()).collect();
     match cmd.as_str() {
+        "native" => native::run(&args[1..]),
         "abi" => abi::run(&args[1..]),
         "new" if args.len() == 2 && !args[1].starts_with('-') => new::run(&args[1]),
         "run" => run::run(&args[1..]).unwrap_or_else(|| {
