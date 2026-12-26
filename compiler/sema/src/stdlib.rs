@@ -14,6 +14,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("release", include_str!("../../../std/x/release.x")),
     ("slots", include_str!("../../../std/x/slots.x")),
     ("admin", include_str!("../../../std/x/admin.x")),
+    ("devices", include_str!("../../../std/x/devices.x")),
     ("media", include_str!("../../../std/x/media.x")),
     ("vault", include_str!("../../../std/x/vault.x")),
     ("web", include_str!("../../../std/x/web.x")),
