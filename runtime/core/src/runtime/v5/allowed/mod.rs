@@ -26,6 +26,9 @@ pub use readers::objects::endpoint::{Network, NetworkPort, Service};
 pub use readers::objects::gui::{Browser, Desktop};
 pub use readers::objects::ipc::{LocalPort, ViewObject, ViewPolicy};
 pub use readers::objects::jobs::{JobPolicy, JobSupervisor};
+pub use readers::objects::media::{
+    CaptureTarget, Captured, Consent, Media, MediaBudget, MediaOutput, MediaPortal, Pixels,
+};
 pub use readers::objects::vault::Identity;
 pub use readers::objects::voice::{
     Audio, InputHost, InputPolicy, Recognizer, Shortcut, Speech, SpeechService,
@@ -56,6 +59,8 @@ enum Kind {
     Supervisor,
     Gui,
     Browser,
+    MediaOutput,
+    Media,
     VoiceInput,
     Speech,
     Audio,
@@ -90,6 +95,8 @@ pub(super) enum Contract {
     Supervisor,
     Gui,
     Browser,
+    MediaOutput,
+    Media,
     VoiceInput,
     Speech,
     Audio,
@@ -128,6 +135,8 @@ impl Kind {
             Self::Supervisor => "Supervisor",
             Self::Gui => "Gui",
             Self::Browser => "Browser",
+            Self::MediaOutput => "MediaOutput",
+            Self::Media => "Media",
             Self::VoiceInput => "VoiceInput",
             Self::Speech => "Speech",
             Self::Audio => "Audio",
@@ -159,6 +168,8 @@ impl Kind {
             Self::Supervisor => "std.jobs.Supervisor@1",
             Self::Gui => "std.gui.Native@1",
             Self::Browser => "std.web.Browser@1",
+            Self::MediaOutput => "std.media.Output@1",
+            Self::Media => "std.media.Media@1",
             Self::VoiceInput => "std.voice.Input@1",
             Self::Speech => "std.voice.Speech@1",
             Self::Audio => "std.voice.Audio@1",
@@ -182,7 +193,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 31] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -191,6 +202,8 @@ impl Contract {
         Self::Supervisor,
         Self::Gui,
         Self::Browser,
+        Self::MediaOutput,
+        Self::Media,
         Self::VoiceInput,
         Self::Speech,
         Self::Audio,
@@ -225,6 +238,8 @@ impl Contract {
             Self::Supervisor => Kind::Supervisor,
             Self::Gui => Kind::Gui,
             Self::Browser => Kind::Browser,
+            Self::MediaOutput => Kind::MediaOutput,
+            Self::Media => Kind::Media,
             Self::VoiceInput => Kind::VoiceInput,
             Self::Speech => Kind::Speech,
             Self::Audio => Kind::Audio,
@@ -256,6 +271,8 @@ impl Contract {
             Self::Supervisor => "std.jobs.Supervisor",
             Self::Gui => "std.gui.Native",
             Self::Browser => "std.web.Browser",
+            Self::MediaOutput => "std.media.Output",
+            Self::Media => "std.media.Media",
             Self::VoiceInput => "std.voice.Input",
             Self::Speech => "std.voice.Speech",
             Self::Audio => "std.voice.Audio",
@@ -295,6 +312,8 @@ impl Contract {
         static AUDIO: OnceLock<Abi> = OnceLock::new();
         static SPEECH: OnceLock<Abi> = OnceLock::new();
         static VOICEINPUT: OnceLock<Abi> = OnceLock::new();
+        static MEDIA: OnceLock<Abi> = OnceLock::new();
+        static MEDIAOUTPUT: OnceLock<Abi> = OnceLock::new();
         static WEB: OnceLock<Abi> = OnceLock::new();
         static VIEWS: OnceLock<Abi> = OnceLock::new();
         static SERVER: OnceLock<Abi> = OnceLock::new();
@@ -322,6 +341,8 @@ impl Contract {
             Self::Supervisor => (&SUPERVISOR, include_str!("jobs-supervisor.xir")),
             Self::Gui => (&GUI, include_str!("gui-native.xir")),
             Self::Browser => (&WEB, include_str!("web-browser.xir")),
+            Self::MediaOutput => (&MEDIAOUTPUT, include_str!("media-mediaoutput.xir")),
+            Self::Media => (&MEDIA, include_str!("media-media.xir")),
             Self::VoiceInput => (&VOICEINPUT, include_str!("voice-voiceinput.xir")),
             Self::Speech => (&SPEECH, include_str!("voice-speech.xir")),
             Self::Audio => (&AUDIO, include_str!("voice-audio.xir")),
@@ -391,6 +412,8 @@ enum What {
     Supervisor(Arc<JobSupervisor>, OnceLock<StrandId>),
     Gui(Arc<readers::objects::gui::Gui>),
     Browser(Arc<readers::objects::gui::Gui>),
+    MediaOutput(Arc<readers::objects::media::Outlet>),
+    Media(Arc<readers::objects::media::Decoder>),
     VoiceInput(Arc<readers::objects::voice::Controls>),
     Speech(Arc<readers::objects::voice::Speech>),
     Audio(Arc<readers::objects::voice::Audio>),
@@ -430,6 +453,8 @@ impl What {
             Self::Supervisor(..) => Kind::Supervisor,
             Self::Gui(..) => Kind::Gui,
             Self::Browser(..) => Kind::Browser,
+            Self::MediaOutput(..) => Kind::MediaOutput,
+            Self::Media(..) => Kind::Media,
             Self::VoiceInput(..) => Kind::VoiceInput,
             Self::Speech(..) => Kind::Speech,
             Self::Audio(..) => Kind::Audio,
@@ -453,6 +478,8 @@ impl What {
             Self::Supervisor(..) => self.kind().iface().into(),
             Self::Gui(..)
             | Self::Browser(..)
+            | Self::MediaOutput(..)
+            | Self::Media(..)
             | Self::VoiceInput(..)
             | Self::Speech(..)
             | Self::Audio(..)
@@ -763,6 +790,8 @@ impl Call<'_> {
         let reply = match contract {
             Contract::Supervisor => self.jobs(site, member, input, mem).await?,
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
+            Contract::MediaOutput => self.media_output(site, member, input, mem).await?,
+            Contract::Media => self.media(site, member, input, mem).await?,
             Contract::VoiceInput => self.voice_input(site, member, input, mem).await?,
             Contract::Speech => self.speech(site, member, input, mem).await?,
             Contract::Audio => self.audio(site, member, input, mem).await?,

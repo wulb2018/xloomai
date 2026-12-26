@@ -20,6 +20,7 @@
 compile_error!("x_runtime 目前只支持 Windows x64 MSVC 和 Linux x86_64 glibc");
 
 pub mod binding;
+pub mod release;
 mod child;
 pub mod desk;
 pub mod guard;
@@ -59,6 +60,7 @@ pub use runtime::v5::{
 pub use runtime::v5::{Browser, Desktop};
 pub use runtime::v5::Identity;
 pub use runtime::v5::{Audio,Speech,Recognizer,SpeechService,InputHost,InputPolicy,Shortcut};
+pub use runtime::v5::{CaptureTarget,Captured,Consent,Media,MediaBudget,MediaOutput,MediaPortal,Pixels};
 pub use x_mic::pcm;
 pub use runtime::v5::{JobPolicy, JobSupervisor};
 pub use runtime::v5::{LocalPort, ViewObject, ViewPolicy};

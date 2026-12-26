@@ -4,9 +4,13 @@ version.workspace = true
 edition.workspace = true
 description = "X 线的 ABI 描述符与 Windows x64 镜像链接"
 
+[features]
+default = ["descriptor"]
+descriptor = ["dep:cranelift-module"]
+
 [dependencies]
 anyhow = "1"
-cranelift-module = "0.132.3"
+cranelift-module = { version = "0.132.3", optional = true }
 object = { version = "0.39", default-features = false, features = ["std", "read_core", "pe"] }
 x_abi = { path = "../../runtime/abi" }
 

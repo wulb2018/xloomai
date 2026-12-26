@@ -4,9 +4,11 @@
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("x_link 要求 64 位构建宿主");
 
+#[cfg(feature = "descriptor")]
 mod descriptor;
 mod image;
 mod pe;
+#[cfg(feature = "descriptor")]
 pub use descriptor::{Extension, Field, Interface, Port, Row, Strand};
 pub use image::{link, validate_image};
 
