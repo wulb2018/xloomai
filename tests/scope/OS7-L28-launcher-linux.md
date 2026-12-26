@@ -14,3 +14,14 @@ WSL 用 python3。需本地 Rust 工具链、离线 Cargo 缓存和 Python crypt
 
 此前 1000 轮为 [状态决策](OS7-L28-linux.md)。这里实测两条进程恢复路径，
 未在无 Rust 干净机验证安装，未验系统服务、断电、损坏文件系统或发布签名部署。
+
+## [A] 2026-12-26 无 Rust 主机补验
+
+在构建机运行 `python3 -B tools/release/slots.py --export target/L28-linux.pyz`。
+只执行自己构建或已核对来源和摘要的同平台包。密钥与签名每次新建，摘要随包变化。
+复制到独立可写目录后运行 `python3 -I -S -B L28-linux.pyz --run`。
+Windows 同理，用 python 和本机生成的包。无需第三方 Python 包或外部下载。
+
+Windows、WSL 和独立无桌面 Ubuntu 均通过上述两条路径。云端无 cargo 和 rustc，
+本次 Linux 包 SHA256 为 0cc370ff8de2f01eae3aa0cea1e817613e0f931b62716a601db8ed7355405fc3。
+退出后目录仅余原包。未物理断网，未模拟其他阶段的进程强退或断电。
