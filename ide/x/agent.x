@@ -424,6 +424,9 @@ strand Studio @1 {
         if intent != "run" and surface.pages.get("index.html").unwrap_or("").trim().is_empty() {
             return err("应用缺少 ui/index.html，请先补齐界面。")
         }
+        if intent != "run" {
+            switch_clear(surface.name)?
+        }
         const root = fixture_root(surface: surface, intent: intent)
         const options = surface.permissions
         for item in resources(options: options, name: "files") {
@@ -632,6 +635,21 @@ strand Studio @1 {
                 set playing = none
                 return err("试启动未通过，原应用继续运行。\{why}")
             }
+            if operation == "switch" {
+                const plan = switching else {
+                    return err("换版请求不存在。")
+                }
+                const logged = fire log_switch(plan.request)
+                    compensate none
+                match logged {
+                    ok(_) => {}
+                    err(why) => {
+                        set playing = none
+                        set switching = none
+                        return err("未发送换版请求。\{why} 请核对 /换版记录。")
+                    }
+                }
+            }
             return ok(result)
         }
         if operation == "switch" {
@@ -739,6 +757,7 @@ strand Studio @1 {
             const file = "apps/\{name}.json"
             const create = json.get[Bool](value: args, path: "$.create").unwrap_or(false)
             if create {
+                switch_clear(name)?
                 if desk.about(file).is_ok() {
                     return err("同名项目已存在。请用 create=false 打开。")
                 }
@@ -765,6 +784,9 @@ strand Studio @1 {
         }
         if active.is_empty() {
             return err("请先用 open_app 打开或新建应用。")
+        }
+        if kind == "show" or kind == "deliver" {
+            switch_clear(active)?
         }
         const file = "apps/\{active}.json"
         const loaded = desk.read_text(file) else {
@@ -1783,6 +1805,190 @@ strand Studio @1 {
     var switch_review: Option[RestoreRequest] = none
     var switching: Option[LiveSwitch] = none
 
+    var current_switch: Option[SwitchLog] = none
+    var checking_switch: Option[SwitchCheck] = none
+
+    fn last_switch(project_name: String) -> Result[Option[SwitchLog], String] {
+        if not unit_label(project_name) {
+            return err("请先 /打开 应用名 或用 /换版记录 应用名。")
+        }
+        const folder = "switches/\{project_name}"
+        const entries = match desk.list(folder) {
+            ok(items) => items
+            err(missing(_)) => {
+                return ok(none)
+            }
+            err(_) => {
+                return err("换版记录目录不可读，请核对 \{folder}。")
+            }
+        }
+        var latest = 0
+        var unresolved = 0
+        var stage = ""
+        var seen: Map[String, Bool] = Map.new()
+        for item in entries {
+            const parts = item.name().split(".")
+            if item.is_folder or parts.len() != 3 or parts[2] != "json" or seen.contains(parts[0]) {
+                return err("换版记录文件异常，请核对 \{folder}。")
+            }
+            const serial = text.parse_int(parts[0]).unwrap_or(0)
+            if serial < 1 or parts[0] != "\{serial}" {
+                return err("换版记录编号异常，请核对 \{folder}。")
+            }
+            if needs_check(parts[1]) {
+                if unresolved != 0 {
+                    return err("有多次未确认的换版，请核对 \{folder}。")
+                }
+                set unresolved = serial
+            } else if not [
+                "complete",
+                "rejected",
+                "checked_pending",
+                "checked_applied",
+                "checked_unsaved",
+                "checked_unsaved_synced",
+            ].contains(parts[1]) {
+                return err("换版阶段无效，请核对 \{folder}。")
+            }
+            seen.insert(key: parts[0], value: true)
+            if serial > latest {
+                set latest = serial
+                set stage = parts[1]
+            }
+        }
+        if latest == 0 {
+            return ok(none)
+        }
+        if latest != entries.len() or (unresolved != 0 and unresolved != latest) {
+            return err("换版记录缺号或次序异常，请核对 \{folder}。")
+        }
+        const path = "\{folder}/\{latest}.\{stage}.json"
+        const raw = desk.read_text(path) else {
+            return err("换版记录不可读，请核对 \{path}。")
+        }
+        const ticket = json.decode_strict[SwitchTicket](raw) else {
+            return err("换版记录已损坏，请核对 \{path}。")
+        }
+        if ticket.app != project_name or ticket.serial != latest or ticket.target < 1 or ticket.before.len() != 64 or ticket.updated.len() != 64 or ticket.receipt.len() != 64 or raw != json.encode(
+            ticket,
+        ) {
+            return err("换版记录内容异常，请核对 \{path}。")
+        }
+        return ok(some(SwitchLog { ticket: ticket, stage: stage }))
+    }
+
+    fn switch_clear(project_name: String) -> Result[Unit, String] {
+        const latest = last_switch(project_name)?
+        match latest {
+            some(journal) => {
+                if needs_check(journal.stage) {
+                    return err(
+                        "\{project_name} 第 \{journal.ticket.target} 版仍待核对。\{switch_stage(journal.stage)} 请用 /换版记录 \{project_name}。",
+                    )
+                }
+            }
+            none => {}
+        }
+        return ok(())
+    }
+
+    fn describe_switch(snapshot_check: SwitchCheck) -> String {
+        const journal = snapshot_check.journal
+        const ticket = journal.ticket
+        const source = snapshot_check.source
+        var state = "当前源码不可读或与两版均不相同"
+        if source == ticket.updated {
+            set state = "当前源码与目标版相同"
+        } else if source == ticket.before {
+            set state = "当前源码与换版前相同"
+        }
+        var archive = "交付存档未变"
+        if snapshot_check.receipt != ticket.receipt {
+            set archive = "交付存档已变或不可读"
+        }
+        var detail = switch_stage(journal.stage)
+        if journal.stage.starts_with("checked_") {
+            set detail = "用户已核对。原记录：\{switch_stage(text.slice(s: journal.stage, start: 8, end: journal.stage.len()))}"
+        }
+        return "\{ticket.app} · 第 \{ticket.serial} 次换版，目标第 \{ticket.target} 版。\n\{detail}\n\{state}，\{archive}。"
+    }
+
+    fn switch_report(project_name: String, review: Bool) -> Result[Panel, String] {
+        const latest = last_switch(project_name)?
+        const journal = latest else {
+            return ok(say("\{project_name} 没有换版记录。"))
+        }
+        const snapshot_check = observe_switch(journal)
+        const detail = describe_switch(snapshot_check)
+        if not needs_check(journal.stage) {
+            return ok(say(detail))
+        }
+        if not review {
+            return ok(say("\{detail}\n请核对项目、存档与应用数据。确认可继续后，打开此项目并输入 /换版已核对。"))
+        }
+        set checking_switch = copy(some(snapshot_check))
+        set paused = true
+        return ok(
+            inspection("\{detail}\n请先备份并核对数据兼容性。/确认 仅解除启动和换版限制，不修复数据、不修改源码、不重发请求。/取消 保留待核对状态。"),
+        )
+    }
+
+    fn observe_switch(journal: SwitchLog) -> SwitchCheck {
+        const ticket = journal.ticket
+        return SwitchCheck {
+            journal: journal,
+            source: fingerprint(desk.read_text("apps/\{ticket.app}.json").unwrap_or("")),
+            receipt: fingerprint(
+                desk.read_text("versions/\{ticket.app}/\{ticket.target}.json").unwrap_or(""),
+            ),
+        }
+    }
+
+    fn advance_switch(journal: SwitchLog, stage: String) -> Result[SwitchLog, String] uses fire {
+        if last_switch(journal.ticket.app)? != some(journal) {
+            return err("换版记录已改变，请重新核对。")
+        }
+        const next = SwitchLog { ticket: journal.ticket, stage: stage }
+        const moved = fire desk.rename(path: log_path(journal), to: log_path(next))
+            compensate none
+        if not moved.is_ok() or last_switch(journal.ticket.app)? != some(next) {
+            return err("无法更新换版记录，请查看 /换版记录。")
+        }
+        return ok(next)
+    }
+
+    fn log_switch(request: RestoreRequest) -> Result[Unit, String] uses fire {
+        const latest = last_switch(request.app)?
+        var serial = 1
+        match latest {
+            some(journal) => {
+                if needs_check(journal.stage) or journal.ticket.serial == 9223372036854775807 {
+                    return err("无法开始换版，请核对 /换版记录。")
+                }
+                set serial = journal.ticket.serial + 1
+            }
+            none => {}
+        }
+        const ticket = SwitchTicket {
+            app: request.app,
+            serial: serial,
+            target: request.number,
+            before: fingerprint(request.before),
+            updated: fingerprint(request.updated),
+            receipt: request.receipt,
+        }
+        const journal = SwitchLog { ticket: ticket, stage: "pending" }
+        fire install_file(path: log_path(journal), body: json.encode(ticket))?
+            compensate none
+        if last_switch(request.app)? != some(journal) {
+            return err("无法确认换版记录，未发送请求。")
+        }
+        switching_base()?
+        verify_switch(request)?
+        set current_switch = copy(some(journal))
+        return ok(())
+    }
+
     fn switching_base() -> Result[Surface, String] {
         const surface = running else {
             return err("请用 /启动 打开要换版的项目。")
@@ -1797,6 +2003,7 @@ strand Studio @1 {
 
     fn request_switch(input: String) -> Result[Panel, String] {
         const surface = switching_base()?
+        switch_clear(surface.name)?
         const folder = "versions/\{active}"
         var n = 0
         if input == "/退回上一版" {
@@ -2083,13 +2290,24 @@ strand Studio @1 {
         set playing = none
         const why = field(v: value, key: "error")
         const outcome = classify_replace(value: value, expected: 10)
-        const changed = outcome == "unsaved"
-        if outcome == "unknown" or not field(v: packet, key: "error").is_empty() {
+        const journal = current_switch else {
             set running = none
             set live_source = copy("")
-            return err("换版结果未确认，已停止页面调用。请核对应用数据后重新打开，勿直接重试。")
+            return err("换版记录缺失，请核对项目和数据。")
+        }
+        set current_switch = none
+        const changed = outcome == "unsaved"
+        if outcome == "unknown" or json.get[json.Value](
+            value: packet,
+            path: "$.error",
+        ).is_ok() or json.get[json.Value](value: value, path: "$.event").is_ok() {
+            set running = none
+            set live_source = copy("")
+            return err("换版结果未确认，已停止页面调用。请查看 /换版记录，勿直接重试。")
         }
         if outcome == "rejected" {
+            fire advance_switch(journal: journal, stage: "rejected")?
+                compensate none
             return err("换版未通过，保留原来的源码和页面。\n\{why}")
         }
         const request = plan.request
@@ -2101,6 +2319,12 @@ strand Studio @1 {
         if changed {
             set info = "\{info}\n\{why}"
         }
+        var stage = "applied"
+        if changed {
+            set stage = "unsaved"
+        }
+        const marked = fire advance_switch(journal: journal, stage: stage)
+            compensate none
         const saved = fire commit_project(before: request.before, updated: request.updated)
             compensate none
         match saved {
@@ -2108,6 +2332,22 @@ strand Studio @1 {
             err(reason) => {
                 set info = "\{info}\n运行实例已换版，但项目源码未确认同步。请核对后再修改。\{reason}"
             }
+        }
+        var recorded = false
+        if marked.is_ok() and saved.is_ok() {
+            var final_stage = "complete"
+            if changed {
+                set final_stage = "unsaved_synced"
+            }
+            const finished = fire advance_switch(
+                journal: marked.unwrap_or(journal),
+                stage: final_stage,
+            )
+                compensate none
+            set recorded = finished.is_ok()
+        }
+        if not recorded or changed {
+            set info = "\{info}\n请用 /换版记录 核对后再启动或换版。"
         }
         var panel = display_page(surface: plan.surface, info: info)
         match as_json(panel.screen) {
@@ -2210,6 +2450,26 @@ strand Studio @1 {
     }
 
     fn converse(input: String, link: Connection, model: String) -> Result[Panel, String] uses fire {
+        match checking_switch {
+            some(stamp) => {
+                set checking_switch = none
+                set paused = false
+                if input != "/确认" {
+                    return ok(say("已取消，仍待核对。"))
+                }
+                const latest = last_switch(active)?
+                const journal = latest else {
+                    return err("没有换版记录。")
+                }
+                if not needs_check(journal.stage) or observe_switch(journal) != stamp {
+                    return err("换版记录、项目或存档已变化，请重新核对。")
+                }
+                fire advance_switch(journal: journal, stage: "checked_\{journal.stage}")?
+                    compensate none
+                return ok(say("已标记为用户核对，未重发请求或修改源码和数据。"))
+            }
+            none => {}
+        }
         match switch_review {
             some(change) => {
                 const panel = fire begin_switch(input: input, change: change)
@@ -2491,6 +2751,15 @@ strand Studio @1 {
                 const apps = desk.list("apps").unwrap_or([]).map(|e| e.name())
                 return ok(say("当前应用 · \{active}\n\{json.encode(apps)}\n/打开 应用名"))
             }
+            if input == "/换版记录" or input == "/换版已核对" {
+                return switch_report(project_name: active, review: input == "/换版已核对")
+            }
+            if input.starts_with("/换版记录 ") {
+                return switch_report(
+                    project_name: text.slice(s: input, start: 6, end: input.len()).trim(),
+                    review: false,
+                )
+            }
             if input == "/退回上一版" or input == "/切换版本" or input.starts_with("/切换版本 ") {
                 return request_switch(input)
             }
@@ -2508,6 +2777,12 @@ strand Studio @1 {
                 const args = as_json("{\"name\":\{json.encode(label)},\"create\":false}")
                 const data = fire project_action(Action { id: "", name: name, args: args })?
                     compensate none
+                match switch_clear(active) {
+                    ok(_) => {}
+                    err(why) => {
+                        return ok(say("\{active} · \{data}\n\{why}"))
+                    }
+                }
                 return ok(say("\{active} · \{data}"))
             }
             if input == "/技能" or input == "/skills" {

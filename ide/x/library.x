@@ -146,7 +146,7 @@ fn inspection(message: String) -> Panel {
 }
 
 fn studio_help() -> String {
-    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/恢复版本 版本号　/切换版本 版本号　/退回上一版　/应用凭据\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
+    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/换版记录　/恢复版本 版本号　/切换版本 版本号　/退回上一版　/应用凭据\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
 }
 
 // 本机交付记录。摘要用于一致性检查，不是发布者签名。
@@ -290,6 +290,57 @@ fn next_version(archives: List[String], exports: List[String]) -> Result[I64, St
         return err("版本号已用完，未导出。")
     }
     return ok(last + 1)
+}
+
+// 内容只写一次。每次改名表示刚刚确认的阶段，保留未决记录供重启核对。
+record SwitchTicket {
+    app: String
+    serial: I64
+    target: I64
+    before: String
+    updated: String
+    receipt: String
+}
+
+record SwitchLog {
+    ticket: SwitchTicket
+    stage: String
+}
+
+record SwitchCheck {
+    journal: SwitchLog
+    source: String
+    receipt: String
+}
+
+fn log_path(journal: SwitchLog) -> String {
+    return "switches/\{journal.ticket.app}/\{journal.ticket.serial}.\{journal.stage}.json"
+}
+
+fn needs_check(stage: String) -> Bool {
+    return ["pending", "applied", "unsaved", "unsaved_synced"].contains(stage)
+}
+
+fn switch_stage(stage: String) -> String {
+    if stage == "pending" {
+        return "已准备发送换版请求，宿主结果未知。请勿重复发送。"
+    }
+    if stage == "applied" {
+        return "运行实例已换版，源码写回未确认。"
+    }
+    if stage == "unsaved" {
+        return "运行实例已换版，数据保存失败，源码写回未确认。"
+    }
+    if stage == "unsaved_synced" {
+        return "运行实例与源码已换版，数据保存失败。"
+    }
+    if stage == "complete" {
+        return "宿主已确认换版，项目源码已写回。"
+    }
+    if stage == "rejected" {
+        return "宿主拒绝换版，保留原版。"
+    }
+    return ""
 }
 
 record TrialImage {
