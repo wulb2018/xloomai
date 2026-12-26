@@ -12,6 +12,8 @@ mod config;
 mod pipe;
 mod process;
 mod proxy;
+mod reap;
+pub use reap::{ReapStatus, ReapTicket};
 mod tools;
 mod web;
 mod wire;
@@ -222,7 +224,7 @@ impl Server {
         }
     }
 
-    /// 停掉服务。正在用的调用马上返回错误；程序在后台退出，最多两秒，不用等它。
+    /// 停掉服务。正在用的调用马上返回错误；程序在后台清理，两秒宽限后请求强制结束。回收确认见 abort_and_reap。
     pub fn stop(&self) {
         match &self.0.link {
             Link::Pipe(p) => p.close(),
