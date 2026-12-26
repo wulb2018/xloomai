@@ -35,3 +35,11 @@ A 在各端对同一提交比较完整 JSON。WSL 若无法识别 Windows worktr
 x_runtime，程序引用增加 x-dictate。inputs_sha256 为
 `b760b19a7dcf4ba512971567a777fb07fec2f228f6c8e6dc36097d185a8888cd`。
 待语言组与 X29 一起集成后再验实际打包。正式分支输入变化时重新扫描。
+
+## [A] 第八批 X29 联合输入
+
+将上节提交换为 eb7ecec，按 LF 导出 134 个文件。使用 200 单第八批差异后，
+Windows 与 WSL 两个独立索引分别重扫完整 JSON，均一致。输入摘要为
+`ebba75edcda72f215db533a9deb372381678bc00bea4cbf6e9e9deeb8945ff30`。
+主控 7、恢复 6、应用 11 份 X 源，依赖和程序名单不变。IDE 仅验 Windows。
+WSL 复验扫描器，不打包 Linux 桌面 IDE。
