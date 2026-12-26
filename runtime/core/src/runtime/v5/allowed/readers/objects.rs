@@ -8,6 +8,7 @@ pub(in crate::runtime::v5::allowed) mod jobs;
 pub(in crate::runtime::v5::allowed) mod launcher;
 pub(in crate::runtime::v5::allowed) mod media;
 pub(in crate::runtime::v5::allowed) mod ports;
+mod printer;
 mod sessions;
 pub(in crate::runtime::v5::allowed) mod vault;
 pub(in crate::runtime::v5::allowed) mod voice;
@@ -342,6 +343,7 @@ fn problem(
                     if amount.is_some()
                         || op.starts_with("admin.")
                         || op.starts_with("camera.")
+                        || op.starts_with("printer.")
                         || op.starts_with("ports.")
                         || op.starts_with("devices.")
                         || op.starts_with("ipc.")

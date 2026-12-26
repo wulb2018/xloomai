@@ -306,6 +306,45 @@ fn durable(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 impl Ledger {
+    /// The directory is private to the actor. An incomplete record must
+    /// never turn into authorization to retry an external effect.
+    pub(crate) fn print_intent(
+        &self,
+        generation: i64,
+        operation: i64,
+        submit: Option<&str>,
+        cancel: bool,
+    ) -> io::Result<bool> {
+        if generation <= 0 || operation <= 0 {
+            return Err(denied());
+        }
+        let _guard = self.serial.lock().map_err(|_| invalid())?;
+        let path = self.root.join(format!("print-{generation}-{operation}"));
+        if !path.try_exists()? {
+            let digest = submit.ok_or(ErrorKind::NotFound)?;
+            durable(&path, digest.as_bytes())?;
+            return Ok(true);
+        }
+        plain(&path, false)?;
+        let mut data = Vec::new();
+        File::open(path)?.take(65).read_to_end(&mut data)?;
+        if data.len() != 64 || !data.iter().all(u8::is_ascii_hexdigit) {
+            return Err(invalid());
+        }
+        if submit.is_some_and(|digest| data != digest.as_bytes()) {
+            return Err(denied());
+        }
+        if cancel {
+            let mark = self
+                .root
+                .join(format!("print-cancel-{generation}-{operation}"));
+            if !mark.try_exists()? {
+                durable(&mark, b"cancel")?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub fn open(root: PathBuf) -> io::Result<Arc<Self>> {
         if !root.is_absolute() {
             return Err(denied());

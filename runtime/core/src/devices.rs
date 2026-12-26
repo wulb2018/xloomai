@@ -7,10 +7,12 @@ use std::sync::{
 use tokio::sync::watch;
 mod camera;
 mod port;
+mod printer;
 pub(crate) use camera::Stream;
 pub use camera::{Camera, CameraDriver, FrameSink};
 pub(crate) use port::Lease;
 pub use port::{Port, PortDriver, Ports};
+pub use printer::{PrintState, Printer, Spooler};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {

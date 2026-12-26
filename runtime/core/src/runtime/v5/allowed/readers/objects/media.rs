@@ -423,52 +423,14 @@ impl Outlet {
                 return Err(denied());
             }
             let op = positive(&mut i)? as i64;
-            let (tag, mut view) = case(&mut i)?;
-            let page = match tag {
-                0 => None,
-                1 => {
-                    let number = positive(&mut view)?;
-                    let total = positive(&mut view)?;
-                    if number > total || total > policy.budget.pages {
-                        return Err(limit());
-                    }
-                    Some((number, total))
-                }
-                _ => return Err(bad()),
-            };
-            let mut raster = section(&mut view)?;
-            let mut extent = section(&mut raster)?;
-            let width = positive(&mut extent)?;
-            let height = positive(&mut extent)?;
-            let stride = positive(&mut raster)?;
-            if !policy.budget.fits(width, height)
-                || stride < width * 4
-                || stride > policy.budget.bytes / height
-                || raster.count() != Some(height * stride)
-            {
-                return Err(limit());
-            }
-            let rows = raster.take(height * stride).ok_or_else(bad)?;
-            let mut rgba = Vec::with_capacity(width * height * 4);
-            for row in rows.chunks_exact(stride) {
-                rgba.extend_from_slice(&row[..width * 4])
-            }
+            let (page, image) = print_page(&mut i, policy.budget)?;
             if stopped() {
                 return Err(closed());
             }
             self.claim((member, 0, op))?;
             policy
                 .portal
-                .print(
-                    op,
-                    page,
-                    Pixels {
-                        width,
-                        height,
-                        rgba,
-                    },
-                    &stopped,
-                )
+                .print(op, page, image, &stopped)
                 .map_err(|_| io::Error::other(PlatformError("submission_unknown")))?;
         }
         Ok(out.0)
@@ -562,4 +524,46 @@ impl Call<'_> {
         self.native_delivery = Some(turn);
         Ok(result.map(Reply::Done).unwrap_or_else(error))
     }
+}
+
+type PrintedPage = (Option<(usize, usize)>, Pixels);
+pub(super) fn print_page(i: &mut Input<'_>, budget: MediaBudget) -> ResultIo<PrintedPage> {
+    let (tag, mut view) = case(i)?;
+    let page = match tag {
+        0 => None,
+        1 => {
+            let number = positive(&mut view)?;
+            let total = positive(&mut view)?;
+            if number > total || total > budget.pages {
+                return Err(limit());
+            }
+            Some((number, total))
+        }
+        _ => return Err(bad()),
+    };
+    let mut raster = section(&mut view)?;
+    let mut extent = section(&mut raster)?;
+    let width = positive(&mut extent)?;
+    let height = positive(&mut extent)?;
+    let stride = positive(&mut raster)?;
+    if !budget.fits(width, height)
+        || stride < width * 4
+        || stride > budget.bytes / height
+        || raster.count() != Some(height * stride)
+    {
+        return Err(limit());
+    }
+    let rows = raster.take(height * stride).ok_or_else(bad)?;
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for row in rows.chunks_exact(stride) {
+        rgba.extend_from_slice(&row[..width * 4])
+    }
+    Ok((
+        page,
+        Pixels {
+            width,
+            height,
+            rgba,
+        },
+    ))
 }
