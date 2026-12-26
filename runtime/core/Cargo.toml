@@ -5,6 +5,8 @@ edition.workspace = true
 description = "X 运行时：线状态机、效应账本、依赖表、线内存区与原生加载器"
 
 [dependencies]
+anyhow = "1"
+object = { version = "0.39", default-features = false, features = ["std", "read_core", "pe", "elf"] }
 x_abi = { path = "../abi" }
 x_remote = { path = "../remote" }
 x_execution = { path = "../execution" }
@@ -14,6 +16,7 @@ x_native = { path = "../../std/native" }
 x_xir = { path = "../../compiler/xir" }
 x_membrane = { path = "../../membrane" }
 x_pack = { path = "../../compiler/pack" }
+x_link = { path = "../../compiler/link", default-features = false }
 serde_json = "1"
 getrandom = "0.4"
 x_mic = { path = "../mic" }
@@ -34,6 +37,7 @@ socket2 = { version = "0.6", features = ["all"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+openssl = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_Globalization", "Win32_Security", "Win32_System_Console", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_Globalization", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
