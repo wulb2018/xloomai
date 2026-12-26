@@ -14,6 +14,8 @@ Windows 可用 pcm::WinMm::enumerate 枚举输入或输出，打开时复核枚�
 
 Speech 默认没有任何识别权限。Windows 的 local_system 使用 16 kHz 本地 SAPI，Linux 未提供系统引擎。offline 只调用宿主按名注册的 Recognizer，要求本地处理并定期检查停止信号。失败不切换引擎。
 
+本机识别期间取消调用或收回授权，调用方可停止等待。运行时丢弃迟到结果，但工作线程仍占用旧授权的并发名额，直到引擎返回。收回后在管理线程用 LocalDrain.wait 确认实际退出，不能把 is_closed 当成退出证明。不要在等待返回 false 时卸载引擎。此机制不会强杀不合作的进程内引擎，要求硬退出期限时需由宿主另行隔离。
+
 remote 仅查找指定的 SpeechService::https。当前编译器仅为声明受管网络接口的线生成网络范围。远程调用方须在同一条线上声明例如 `need http: net.Http@1`，在 x.pack 限定 `allow net "主机:端口"`，宿主再用 allow_net 授予匹配范围。仅声明 Speech 时，即使包中写了范围也拒绝上传。纯离线使用无需网络依赖。
 
 服务接收 HTTPS POST，正文为原始 PCM，最多 4 MiB，x-pcm-rate 为采样率。禁止跟随重定向。只接受成功状态、非空白 UTF-8 文本，最多 65536 字节。使用系统信任链。revoke_net 收紧出站权限，不能撤回已交付的字节。
