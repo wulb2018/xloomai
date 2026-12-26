@@ -19,8 +19,16 @@
 | 层次 | Windows x64 | Linux x86_64 GNU | 仍待证明 |
 | --- | --- | --- | --- |
 | 源码构建参考环境 | Windows 11、Rust MSVC 1.95.0、MSVC 14.44，SDK 与 UCRT 见探测记录 | WSL2、Rust 1.100.1、cc 15.2、glibc 2.43、OpenSSL 3.5.5 | 最低 Rust、系统、SDK、动态库版本均未确定 |
-| 普通 X 包 | x 编译、xhost 织入、xtest 测试 | 同左，在 WSL 验证 | 独立 Linux、干净机器、真实无桌面系统待复验 |
+| 普通 X 包 | x 编译、xhost 织入、xtest 测试 | 同左，在 WSL 验证 | 独立无桌面主机已验专用客户端，完整工具链及干净安装待复验 |
 | 宿主桥接 | 文件、程序、网络等逐项绑定提供方 | 同一接口仍需 Linux 提供方和放行 | 不从目标名推断桌面、媒体、设备或凭据可用 |
 | 受信系统包 | x abi 按目标核对 C 布局，库清单另验 | 同左，long 等宽度随目标变化 | 声明检查与绑定计划不会自动加载库。x native 的裸机描述不提供通用驱动环境 |
 
 仅承诺表中已验条件下的对应路径。最低可用配置按所需命令和提供方分别检查。普通应用不得直接获得宿主指针或跨线程共享可写状态，出站请求仍经宿主按调用方放行。额外 Rust 入口和成员的双目标编译见[平台补验](../tests/scope/OS0-L04-L39-linux.md)，不推导 X 已实现同名 API。
+
+## 3 如何判断现成包能否运行
+
+Linux x86_64 GNU 下对每个可执行文件运行 `readelf -WdV 文件名`。查看 NEEDED、Version needs 和 Flags。不要只取版本字符串的最大值。再用 `readelf -W --dyn-syms 文件名` 交叉核对导入项。
+
+2026-12-26 WSL 调试构建 fcfb295 的 x、xhost、xtest 均要求 GLIBC_2.34。三者的 GLIBC_2.39 版本项及对应的 pidfd_spawnp、pidfd_getpid 都标为 WEAK。xhost、xtest 还直接依赖 libssl.so.3 和 libcrypto.so.3，要求 OPENSSL_3.0.0。x 没有这两项直接依赖。缺少必需版本时请更换匹配的包或在目标环境重新构建。仅满足这些条目仍需检查传递依赖、动态加载的提供方并实际运行。其他构建要重新取证。
+
+[独立无桌面环境](../tests/scope/OS0-L04-L39-linux.md)是 Ubuntu 26.04.1 x86_64、glibc 2.43。该机运行了 WSL 构建的专用客户端和 network.Probe 镜像，与 Windows 做了[双向 TLS 验证](../tests/scope/OS4-L18-pair-linux.md)。连接经 SSH 转发到回环监听。没有在该机编译源码、运行完整命令行工具链或验证桌面依赖。
