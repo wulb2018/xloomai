@@ -196,6 +196,9 @@ impl Observation {
                 Kind::Events => &mut events,
                 Kind::Gui
                 | Kind::Browser
+                | Kind::Diagnostics
+                | Kind::Maintenance
+                | Kind::Inspector
                 | Kind::Launcher
                 | Kind::MediaOutput
                 | Kind::Media

@@ -59,6 +59,9 @@ enum Kind {
     Supervisor,
     Gui,
     Browser,
+    Diagnostics,
+    Maintenance,
+    Inspector,
     Launcher,
     MediaOutput,
     Media,
@@ -96,6 +99,9 @@ pub(super) enum Contract {
     Supervisor,
     Gui,
     Browser,
+    Diagnostics,
+    Maintenance,
+    Inspector,
     Launcher,
     MediaOutput,
     Media,
@@ -137,6 +143,9 @@ impl Kind {
             Self::Supervisor => "Supervisor",
             Self::Gui => "Gui",
             Self::Browser => "Browser",
+            Self::Diagnostics => "Diagnostics",
+            Self::Maintenance => "Maintenance",
+            Self::Inspector => "Inspector",
             Self::Launcher => "Launcher",
             Self::MediaOutput => "MediaOutput",
             Self::Media => "Media",
@@ -171,6 +180,9 @@ impl Kind {
             Self::Supervisor => "std.jobs.Supervisor@1",
             Self::Gui => "std.gui.Native@1",
             Self::Browser => "std.web.Browser@1",
+            Self::Diagnostics => "std.admin.Diagnostics@1",
+            Self::Maintenance => "std.admin.Maintenance@1",
+            Self::Inspector => "std.admin.Inspector@1",
             Self::Launcher => "std.slots.Launcher@1",
             Self::MediaOutput => "std.media.Output@1",
             Self::Media => "std.media.Media@1",
@@ -197,7 +209,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 32] = [
+    const ALL: [Self; 35] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -206,6 +218,9 @@ impl Contract {
         Self::Supervisor,
         Self::Gui,
         Self::Browser,
+        Self::Diagnostics,
+        Self::Maintenance,
+        Self::Inspector,
         Self::Launcher,
         Self::MediaOutput,
         Self::Media,
@@ -243,6 +258,9 @@ impl Contract {
             Self::Supervisor => Kind::Supervisor,
             Self::Gui => Kind::Gui,
             Self::Browser => Kind::Browser,
+            Self::Diagnostics => Kind::Diagnostics,
+            Self::Maintenance => Kind::Maintenance,
+            Self::Inspector => Kind::Inspector,
             Self::Launcher => Kind::Launcher,
             Self::MediaOutput => Kind::MediaOutput,
             Self::Media => Kind::Media,
@@ -277,6 +295,9 @@ impl Contract {
             Self::Supervisor => "std.jobs.Supervisor",
             Self::Gui => "std.gui.Native",
             Self::Browser => "std.web.Browser",
+            Self::Diagnostics => "std.admin.Diagnostics",
+            Self::Maintenance => "std.admin.Maintenance",
+            Self::Inspector => "std.admin.Inspector",
             Self::Launcher => "std.slots.Launcher",
             Self::MediaOutput => "std.media.Output",
             Self::Media => "std.media.Media",
@@ -322,6 +343,9 @@ impl Contract {
         static MEDIA: OnceLock<Abi> = OnceLock::new();
         static MEDIAOUTPUT: OnceLock<Abi> = OnceLock::new();
         static LAUNCHER: OnceLock<Abi> = OnceLock::new();
+        static INSPECTOR: OnceLock<Abi> = OnceLock::new();
+        static MAINTENANCE: OnceLock<Abi> = OnceLock::new();
+        static DIAGNOSTICS: OnceLock<Abi> = OnceLock::new();
         static WEB: OnceLock<Abi> = OnceLock::new();
         static VIEWS: OnceLock<Abi> = OnceLock::new();
         static SERVER: OnceLock<Abi> = OnceLock::new();
@@ -349,6 +373,9 @@ impl Contract {
             Self::Supervisor => (&SUPERVISOR, include_str!("jobs-supervisor.xir")),
             Self::Gui => (&GUI, include_str!("gui-native.xir")),
             Self::Browser => (&WEB, include_str!("web-browser.xir")),
+            Self::Diagnostics => (&DIAGNOSTICS, include_str!("admin-diagnostics.xir")),
+            Self::Maintenance => (&MAINTENANCE, include_str!("admin-maintenance.xir")),
+            Self::Inspector => (&INSPECTOR, include_str!("admin-inspector.xir")),
             Self::Launcher => (&LAUNCHER, include_str!("slots-launcher.xir")),
             Self::MediaOutput => (&MEDIAOUTPUT, include_str!("media-mediaoutput.xir")),
             Self::Media => (&MEDIA, include_str!("media-media.xir")),
@@ -421,6 +448,9 @@ enum What {
     Supervisor(Arc<JobSupervisor>, OnceLock<StrandId>),
     Gui(Arc<readers::objects::gui::Gui>),
     Browser(Arc<readers::objects::gui::Gui>),
+    Diagnostics(Arc<crate::admin::Diagnostics>),
+    Maintenance(Arc<crate::admin::Maintenance>),
+    Inspector(Arc<crate::admin::View>),
     Launcher(Arc<crate::release::launcher::Launcher>),
     MediaOutput(Arc<readers::objects::media::Outlet>),
     Media(Arc<readers::objects::media::Decoder>),
@@ -463,6 +493,9 @@ impl What {
             Self::Supervisor(..) => Kind::Supervisor,
             Self::Gui(..) => Kind::Gui,
             Self::Browser(..) => Kind::Browser,
+            Self::Diagnostics(..) => Kind::Diagnostics,
+            Self::Maintenance(..) => Kind::Maintenance,
+            Self::Inspector(..) => Kind::Inspector,
             Self::Launcher(..) => Kind::Launcher,
             Self::MediaOutput(..) => Kind::MediaOutput,
             Self::Media(..) => Kind::Media,
@@ -489,6 +522,9 @@ impl What {
             Self::Supervisor(..) => self.kind().iface().into(),
             Self::Gui(..)
             | Self::Browser(..)
+            | Self::Diagnostics(..)
+            | Self::Maintenance(..)
+            | Self::Inspector(..)
             | Self::Launcher(..)
             | Self::MediaOutput(..)
             | Self::Media(..)
@@ -802,6 +838,9 @@ impl Call<'_> {
         let reply = match contract {
             Contract::Supervisor => self.jobs(site, member, input, mem).await?,
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
+            Contract::Diagnostics => self.diagnose(site, member, input, mem).await?,
+            Contract::Maintenance => self.maintain(site, member, input, mem).await?,
+            Contract::Inspector => self.inspect(site, member, input, mem).await?,
             Contract::Launcher => self.launcher(site, member, input, mem).await?,
             Contract::MediaOutput => self.media_output(site, member, input, mem).await?,
             Contract::Media => self.media(site, member, input, mem).await?,
