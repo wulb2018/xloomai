@@ -1,4 +1,5 @@
-//! Headless compute. Device creation and native submission are host operations.
+//! Graphics and compute. Device creation and native submission are host operations.
+mod surface;
 use std::{
     io,
     sync::{
@@ -7,6 +8,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+pub use surface::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {

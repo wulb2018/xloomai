@@ -246,7 +246,7 @@ impl Call<'_> {
                 })?;
                 Ok::<_, Box<Detail>>(OpenFile {
                     file: Device::Session(Box::new(s)),
-                    _registration: turn.idle(),
+                    _registration: Arc::new(turn.idle()),
                 })
             });
             let file = match work.await.map_err(|e| e.to_string())? {
