@@ -25,3 +25,18 @@ Windows WinForms 双窗、事件循环和撤权成功。WSL 默认正向运行�
 `python3 -B tools/os5/native.py --expect-missing-gtk` 单独验证这个前提，
 再分别运行无显示、X11、Wayland，三次 gui.open 均明确返回 no_desktop。
 这三项只证明缺库时拒绝。待系统提供 GTK 3 GI 类型库后不带该参数重新验收。
+
+## L23 实际嵌入程序的拒绝路径
+
+WSL 在仓库根目录执行以下命令，先隔离显示变量，再保留 WSLg 环境。
+
+```sh
+cargo build -p x_agent --example pages --offline
+target/debug/x build spec/examples/pages --offline --out target/L23-pages
+set -- target/debug/examples/pages target/L23-pages/pages.Pages.xs runtime/core/desktop/web.py spec/examples/pages --hidden-check
+env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS "$@"
+"$@"
+```
+
+web.open 依次报告 no_desktop 和 no_engine。待 GTK 3 与 WebKitGTK 4.1 可用后
+复跑第二条调用。仍待验证真正浏览器中的弹窗、拖放、刷新、并发关窗和门户交互。
