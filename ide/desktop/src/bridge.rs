@@ -1,6 +1,7 @@
 //! Desktop capabilities available only to the built-in document. No command lines,
 //! arbitrary paths, scripts or raw xhost packets cross the web boundary.
 mod document;
+mod permissions;
 use crate::{
     desktop::post,
     service::{Service, Vendor},
@@ -179,6 +180,10 @@ impl Host {
     fn query(&mut self, strand: &str, tool: &str, args: Value) -> Result<Value> {
         self.query_id = self.query_id.checked_add(1).ok_or("调用序号已用尽")?;
         self.call(self.query_id, strand, tool, args, 5000)?;
+        self.response()
+    }
+
+    fn response(&mut self) -> Result<Value> {
         loop {
             let mut r = self
                 .output
@@ -188,7 +193,13 @@ impl Host {
                 if let Some(e) = r["error"].as_str() {
                     return Err(e.into());
                 }
-                return Ok(r["ok"].take());
+                if r.get("error").is_some() {
+                    return Err("宿主回复无效。".into());
+                }
+                return r
+                    .get_mut("ok")
+                    .map(Value::take)
+                    .ok_or_else(|| "宿主没有返回结果。".into());
             }
         }
     }
@@ -248,6 +259,7 @@ struct Session {
     dictation: Option<(i64, Host)>,
     config: Profiles,
     document: document::Document,
+    history: permissions::History,
     profiles: Host,
     revision: i64,
     studio: Option<Host>,
@@ -330,6 +342,7 @@ impl Session {
             dictation: None,
             config,
             document,
+            history: Default::default(),
             profiles,
             revision,
             studio: None,
@@ -352,6 +365,7 @@ impl Session {
         let mut data = json!(&self.config);
         data["event"] = json!("settings");
         data["revision"] = json!(self.revision);
+        data["permissionHistory"] = json!(self.history_available());
         data["damaged"] = json!(self.document.damaged);
         data["services"] = json!(self.catalog);
         data["listeners"] = json!(self.listeners);
@@ -1010,6 +1024,7 @@ impl Session {
         // Preview and studio requests share the busy slot. Dictation has its own host
         // and must keep receiving control messages while that slot is occupied.
         match op {
+            "permissions" => self.permission_request(&request),
             "record" => {
                 if let Err(error) = self.begin_dictation(&request["token"]) {
                     post(json!({"event":"dictation","token":request["token"],"error":error}));

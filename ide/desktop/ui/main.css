@@ -125,3 +125,19 @@ body:has(#askDraft[open]) #window{min-height:300px}
 #pageGrip{position:absolute;bottom:0;right:2px;width:22px;height:22px;cursor:nwse-resize;touch-action:none}
 #pageGrip::after{content:'';display:block;position:absolute;right:6px;bottom:6px;width:6px;height:6px;border:solid var(--muted);border-width:0 2px 2px 0}
 #releaseInfo{max-height:120px;overflow:auto;white-space:pre-wrap}
+
+#permissions{overflow-wrap:anywhere}
+#permissionsTitle{font-size:16px}
+#permissionMessage{margin:10px 0;color:var(--muted)}
+#permissionMessage:empty{display:none}
+#permissionCard{margin:10px 0;padding:12px 14px;border-radius:12px;background:var(--soft)}
+#permissionState{flex:none;font-size:12px;color:#2634aa}
+#permissionFields{display:grid;grid-template-columns:6em minmax(0,1fr);gap:5px;margin:12px 0;font-size:13px}
+#permissionFields dt{color:var(--muted)}
+#permissionFields dd{margin:0;unicode-bidi:plaintext;white-space:pre-wrap}
+#permissionActions,#permissionReview{border-top:1px solid #d2daf5;padding-top:8px}
+#permissionActions button:hover{background:white}
+#permissionActions #withdrawPermission,#permissionReview #confirmWithdrawal{color:#a1263e}
+#permissionReview #confirmWithdrawal{background:white}
+#permissionReview p{font-size:13px;margin:0 0 8px}
+#permissions>.sub{margin-bottom:0}

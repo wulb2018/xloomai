@@ -3,10 +3,71 @@ const $ = id => document.getElementById(id);
 const host = window.chrome.webview;
 const send = (op, args = {}) => host.postMessage({op, ...args});
 const input = $('prompt');
-const panes = ['vault', 'surface', 'menu', 'pending', 'setup', 'activity', 'result'];
+const panes = ['permissions', 'vault', 'surface', 'menu', 'pending', 'setup', 'activity', 'result'];
 let mode = 'studio', state = 'idle', hasApp = false, config;
 let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
+
+let permissionRequest=0, permissionTicket=null;
+function clearPermissionPage(){
+  ++permissionRequest;
+  permissionTicket=null;
+  $('permissionFields').replaceChildren();
+  $('permissionCard').hidden=$('permissionReview').hidden=true;
+  $('permissionActions').hidden=false;
+  for(const id of ['permissionApp','permissionState','permissionMessage','permissionIndex']) $(id).textContent='';
+}
+function readPermission(action){
+  const ticket=permissionTicket;
+  clearPermissionPage();
+  $('permissionMessage').textContent=action==='withdraw'?'正在保存本地撤销记录…':'正在读取本地记录…';
+  $('closePermissions').focus();
+  send('permissions',{request:permissionRequest,action,ticket});
+}
+function renderPermission(r){
+  if($('permissions').hidden || r.request!==permissionRequest)return;
+  if(r.error){$('permissionMessage').textContent=r.error;return;}
+  const page=r.page, item=page.record_seen;
+  if(!item){$('permissionMessage').textContent='当前没有本地长期审批记录。';return;}
+  const a=item.approval, b=a.binding, s=b.scope;
+  permissionTicket=r.ticket;
+  $('permissionMessage').textContent=item.withdrawal?'已在本地撤销。请另行核对提供方和已打开的资源。':'';
+  $('permissionApp').textContent=s.app;
+  $('permissionState').textContent=({withdrawn:'本地已撤销',expired:'已过期',clock:'请核对系统时间',recorded:'已记录'})[page.state]||'待核对';
+  const date=ms=>ms==null?'暂无':Number.isSafeInteger(ms)&&Number.isFinite(new Date(ms).valueOf())?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'时间超出显示范围';
+  const rows=[['操作',s.operation],['目标身份',s.object_key],['用途',b.purpose],['限制',s.limits],
+    ['能力',b.capability],['工作目录',b.directory_key??'未指定'],['发布者或内容',s.publisher],
+    ['使用者',s.principal],['提供方',s.provider],['批准时间',date(a.issued)],['到期时间',date(a.expires)],
+    ['最后使用',date(a.last_used)],['策略版本',page.policy_text],['撤销代',page.generation_text],['记录编号',page.serial_text]];
+  if(item.withdrawal)rows.push(['本地撤销',date(item.withdrawal.at)]);
+  for(const [label,value] of rows){
+    const dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label;dd.textContent=value;$('permissionFields').append(dt,dd);
+  }
+  $('permissionIndex').textContent=(page.index+1)+' / '+page.total;
+  $('olderPermission').disabled=page.index===0;
+  $('newerPermission').disabled=page.index+1>=page.total;
+  $('withdrawPermission').disabled=!!item.withdrawal;
+  $('permissionCard').hidden=false;
+  $('permissions').scrollTop=0;
+}
+$('openPermissions').onclick=()=>{pane('permissions');readPermission('open');};
+$('closePermissions').onclick=collapse;
+$('olderPermission').onclick=()=>readPermission('older');
+$('newerPermission').onclick=()=>readPermission('newer');
+$('withdrawPermission').onclick=()=>{
+  $('permissionActions').hidden=true;
+  $('permissionReview').hidden=false;
+  $('keepPermission').focus();
+};
+$('keepPermission').onclick=()=>{
+  $('permissionReview').hidden=true;
+  $('permissionActions').hidden=false;
+  $('withdrawPermission').focus();
+};
+$('confirmWithdrawal').onclick=()=>{
+  if(permissionTicket && !$('permissionReview').hidden)readPermission('withdraw');
+};
 
 let files=[];
 function listAttachments(){
@@ -108,6 +169,10 @@ new ResizeObserver(fit).observe($('window'));
 screen.addEventListener('change', layout);
 layout();
 function pane(id) {
+  if(id!=='permissions' && !$('permissions').hidden){
+    send('permissions',{action:'dismiss'});
+    clearPermissionPage();
+  }
   panes.forEach(name => $(name).hidden = name !== id);
   const playing=id==='surface' && !$('window').hasAttribute('data-inspect');
   $('appBar').hidden=!playing;
@@ -116,7 +181,7 @@ function pane(id) {
   $('mark').setAttribute('aria-expanded', String(id === 'menu'));
   if (id !== 'setup') $('secret').value = '';
   if(id!=='vault') $('vaultValue').value='';
-  input.disabled = id === 'setup' || id === 'vault';
+  input.disabled = id === 'setup' || id === 'vault' || id === 'permissions';
   refreshAction();
   layout();
 }
@@ -311,7 +376,7 @@ window.addEventListener('message',e=>{
 });
 $('back').onclick=()=>{ if(!calls.length)collapse(); };
 function changeMode() {
-  if (state !== 'idle' || !$('setup').hidden || !$('vault').hidden) return;
+  if (state !== 'idle' || !$('setup').hidden || !$('vault').hidden || !$('permissions').hidden) return;
   if(mounted && mode==='studio'){
     if (!calls.length){
       if($('surface').hidden)pane('surface');
@@ -329,6 +394,7 @@ function menu() {
   if (state !== 'idle') return;
   $('appSetup').hidden = mode !== 'app';
   $('commands').hidden = mode === 'app';
+  $('openPermissions').hidden = !config?.permissionHistory;
   $('chooseFile').hidden=mode==='app';
   $('identity').textContent = mode === 'app' ? '应用' : 'X';
   $('toggle').hidden = !mounted && !hasApp && !config?.last;
@@ -389,6 +455,11 @@ function submit(value) {
     change('save',fields());
     return;
   }
+  if (mode === 'studio' && line==='/授权记录') {
+    if(config?.permissionHistory)$('openPermissions').click();
+    else show('当前安装不包含本地授权记录。',true);
+    return;
+  }
   if (mode === 'studio' && ['/设置', '/settings'].includes(line)) { settings(); return; }
   state = 'busy';
   if(line==='/时钟'){ topic='定时任务';send('submit',{input:line,app:false});return; }
@@ -432,9 +503,12 @@ function stop() {
 }
 document.addEventListener('keydown', e => {
   if($('askDraft').open)return;
+  if(!$('permissions').hidden && e.key==='Escape' && !$('permissionReview').hidden){
+    e.preventDefault();$('keepPermission').click();return;
+  }
   if (turn.pending()) hold();
   if (e.isComposing || composing) return;
-  if($('vault').hidden && e.ctrlKey && e.key.toLowerCase()==='o' && mode==='studio' && state==='idle' && $('setup').hidden){
+  if($('permissions').hidden && $('vault').hidden && e.ctrlKey && e.key.toLowerCase()==='o' && mode==='studio' && state==='idle' && $('setup').hidden){
     e.preventDefault();$('chooseFile').click();return;
   }
   if (e.key === 'F2') { e.preventDefault(); changeMode(); }
@@ -445,7 +519,7 @@ for (let i=0; i<24; ++i) $('wave').append(document.createElement('i'));
 const turn = dictation({
   send,
   editor:()=>({text:input.value,safe:!document.hidden && document.hasFocus() && !composing &&
-    !files.length && !calls.length && $('setup').hidden && $('menu').hidden && $('vault').hidden && state!=='busy'}),
+    !files.length && !calls.length && $('setup').hidden && $('menu').hidden && $('vault').hidden && $('permissions').hidden && state!=='busy'}),
   render(r) {
     if (r.remaining!==undefined) {
       const seconds=Math.ceil(r.remaining/1000);
@@ -495,6 +569,7 @@ $('action').onclick = () => {
 
 host.addEventListener('message', ({data:r}) => {
   switch (r.event) {
+    case 'permissions': renderPermission(r); break;
     case 'files':
       if(!r.paths.length){show('无法获取文件路径，请选择磁盘中的文件。',true);break;}
       files=[...new Set([...files,...r.paths])].slice(0,16);listAttachments();input.focus();break;
@@ -555,5 +630,5 @@ send('init');
 setInterval(()=>{
   if(config?.selected && state==='idle' && mode==='studio' && !calls.length && !input.value &&
       !composing && !turn.pending() && $('surface').hidden && $('menu').hidden && $('setup').hidden &&
-      $('vault').hidden && $('review').hidden && $('activity').hidden) submit('/时钟');
+      $('permissions').hidden && $('vault').hidden && $('review').hidden && $('activity').hidden) submit('/时钟');
 },30000);

@@ -76,6 +76,17 @@ fn (item: Approval) matches(proof: Evidence, now: I64) -> Bool {
     })
 }
 
+/// 本地历史页。状态不代表真实资源仍可用。编号用字符串，避免浏览器丢失精度。
+pub record ApprovalPage {
+    index: I64
+    total: I64
+    state: String
+    serial_text: String
+    generation_text: String
+    policy_text: String
+    record_seen: Option[History]
+}
+
 /// 每个实例只绑定一个可信提供方和主体。只能由私有宿主调用，无资源放行能力。
 strand Permissions @1 {
     keep approvals: List[Approval] = []
@@ -174,6 +185,61 @@ strand Permissions @1 {
         return lookup(approvals[index].serial)
     }
 
+    /// 首次传 -1 表示最新一条。空记录不产生授权。
+    /// index: 从零开始的原始登记顺序
+    tool browse(index: I64) -> Result[ApprovalPage, String] {
+        const total = approvals.len()
+        if index < -1 or index >= total {
+            return err("range")
+        }
+        var position = index
+        if position == -1 {
+            set position = total - 1
+        }
+        if total == 0 {
+            return ok(ApprovalPage {
+                index: -1,
+                total: 0,
+                state: "empty",
+                serial_text: "",
+                generation_text: "",
+                policy_text: "",
+                record_seen: none,
+            })
+        }
+        const item = lookup(approvals[position].serial) else {
+            return err("missing")
+        }
+        const grant = item.approval
+        const now = time.unix_ms(time.now())
+        var status = "recorded"
+        if item.withdrawal.is_some() {
+            set status = "withdrawn"
+        } else if now < watermark or now < grant.issued {
+            set status = "clock"
+        } else if now >= grant.expires {
+            set status = "expired"
+        }
+        return ok(ApprovalPage {
+            index: position,
+            total: total,
+            state: status,
+            serial_text: "\{grant.serial}",
+            generation_text: "\{grant.binding.generation}",
+            policy_text: "\{grant.binding.policy_version}",
+            record_seen: some(item),
+        })
+    }
+
+    /// 本地撤销前复核用户看到的完整记录，包含最后使用和撤销状态。
+    /// expected: 由可信窗口宿主保留，禁止从网页重新构造
+    tool withdraw_visible(expected: History) -> Bool {
+        if lookup(expected.approval.serial) != some(expected) {
+            return false
+        }
+        return revoke_local(expected.approval.serial)
+    }
+
     fn eligible(proof: Evidence, now: I64) -> Bool {
         const item = lookup(proof.serial) else {
             return false
@@ -206,6 +272,10 @@ strand Permissions @1 {
     /// 本地撤销始终优先。时钟倒退也可撤销，采用最近一次观测的时间下界。
     /// serial: 原批准编号
     tool withdraw(serial: I64) -> Bool {
+        return revoke_local(serial)
+    }
+
+    fn revoke_local(serial: I64) -> Bool {
         set pending_offer = none
         const item = lookup(serial) else {
             return false
