@@ -1,7 +1,9 @@
+pub(in crate::runtime::v5::allowed) mod admin;
 pub(in crate::runtime::v5::allowed) mod endpoint;
 pub(in crate::runtime::v5::allowed) mod gui;
 pub(in crate::runtime::v5::allowed) mod ipc;
 pub(in crate::runtime::v5::allowed) mod jobs;
+pub(in crate::runtime::v5::allowed) mod launcher;
 pub(in crate::runtime::v5::allowed) mod media;
 mod sessions;
 pub(in crate::runtime::v5::allowed) mod vault;
@@ -296,10 +298,11 @@ fn problem(
             }),
             bytes: amount.map(|n| (Some(n), (!uncertain_write).then_some(0))),
             outcome_known: !(uncertain_write
+                || op == "admin.commit"
                 || matches!(op, "directory.copy_file" | "directory.recycle")
                 || e.get_ref()
                     .and_then(|v| v.downcast_ref::<gui::PlatformError>())
-                    .is_some_and(|v| v.0 == "submission_unknown")),
+                    .is_some_and(|v| matches!(v.0, "submission_unknown" | "inspect_installation"))),
             retry: Retry::No,
         }
         .write(o, |o| {
@@ -332,7 +335,10 @@ fn problem(
                 }
                 io::ErrorKind::Unsupported => system::other(o, "unsupported"),
                 io::ErrorKind::InvalidInput
-                    if amount.is_some() || op.starts_with("ipc.") || op.starts_with("jobs.") =>
+                    if amount.is_some()
+                        || op.starts_with("admin.")
+                        || op.starts_with("ipc.")
+                        || op.starts_with("jobs.") =>
                 {
                     system::choice(o, 7)
                 }

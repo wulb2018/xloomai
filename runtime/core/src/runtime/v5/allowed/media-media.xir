@@ -12,12 +12,6 @@ type "std.media.Codec" choice size 4 align 4 {
     jpeg
 }
 
-type "std.media.Consent" record size 40 align 8 {
-    target: "std.media.Target" @0
-    generation: "I64" @24
-    operation: "I64" @32
-}
-
 type "std.media.Extent" record size 16 align 8 {
     width: "I64" @0
     height: "I64" @8
@@ -48,21 +42,11 @@ type "std.media.Raster" record size 40 align 8 {
     data: "Bytes" @24
 }
 
-type "std.media.Shot" record size 80 align 8 {
-    consent: "std.media.Consent" @0
-    image: "std.media.Raster" @40
-}
-
 type "std.media.Style" record size 48 align 8 {
     family: "String" @0
     language: "String" @16
     right_to_left: "Bool" @32
     size_milli: "I64" @40
-}
-
-type "std.media.Target" choice size 24 align 8 {
-    own(id: "std.window.WindowId" @8)
-    desktop(display: "Bytes" @8)
 }
 
 type "std.system.ErrorKind" choice size 24 align 8 {
@@ -123,8 +107,6 @@ type "std.system.SystemErr" record size 128 align 8 {
     outcome_known: "Bool" @120
     retry: "std.system.Retry" @124
 }
-
-type "std.window.WindowId" distinct "I64"
 
 iface "std.media.Media" @1 {
     fn decode(data: "Bytes", codec: "std.media.Codec", budget: "std.media.Budget") -> "Result[std.media.Raster, std.system.SystemErr]"

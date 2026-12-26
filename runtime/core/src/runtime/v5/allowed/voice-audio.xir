@@ -80,20 +80,7 @@ type "std.voice.Format" record size 16 align 8 {
     volume: "I64" @8
 }
 
-type "std.voice.Gesture" record size 16 align 8 {
-    id: "std.window.WindowId" @0
-    sequence: "I64" @8
-}
-
-type "std.voice.Recognizer" choice size 24 align 8 {
-    local_system
-    offline(engine: "String" @8)
-    remote(service: "String" @8)
-}
-
 type "std.voice.StreamId" distinct "I64"
-
-type "std.window.WindowId" distinct "I64"
 
 iface "std.voice.Audio" @1 {
     fn open(device: "std.voice.Device", recording: "Bool", format: "std.voice.Format") -> "Result[std.voice.StreamId, std.system.SystemErr]" uses fire

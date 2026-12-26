@@ -7,11 +7,6 @@ type "std.media.Budget" record size 24 align 8 {
     max_pages: "I64" @16
 }
 
-type "std.media.Codec" choice size 4 align 4 {
-    png
-    jpeg
-}
-
 type "std.media.Consent" record size 40 align 8 {
     target: "std.media.Target" @0
     generation: "I64" @24
@@ -21,20 +16,6 @@ type "std.media.Consent" record size 40 align 8 {
 type "std.media.Extent" record size 16 align 8 {
     width: "I64" @0
     height: "I64" @8
-}
-
-type "std.media.Glyph" record size 56 align 8 {
-    face: "Bytes" @0
-    index: "I64" @16
-    start: "I64" @24
-    end: "I64" @32
-    x_milli: "I64" @40
-    y_milli: "I64" @48
-}
-
-type "std.media.Layout" record size 24 align 8 {
-    size: "std.media.Extent" @0
-    glyphs: "List[std.media.Glyph]" @16
 }
 
 type "std.media.PageView" choice size 64 align 8 {
@@ -51,13 +32,6 @@ type "std.media.Raster" record size 40 align 8 {
 type "std.media.Shot" record size 80 align 8 {
     consent: "std.media.Consent" @0
     image: "std.media.Raster" @40
-}
-
-type "std.media.Style" record size 48 align 8 {
-    family: "String" @0
-    language: "String" @16
-    right_to_left: "Bool" @32
-    size_milli: "I64" @40
 }
 
 type "std.media.Target" choice size 24 align 8 {

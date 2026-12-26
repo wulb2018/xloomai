@@ -1,0 +1,136 @@
+xir 0.2
+unit "std.slots" library
+
+type "std.slots.Evidence" record size 136 align 8 {
+    approval: "Option[std.slots.Proposal]" @0
+    trusted: "Bool" @120
+    consistent: "Bool" @121
+    health: "std.slots.Health" @124
+    failed: "Bool" @128
+}
+
+type "std.slots.Health" choice size 4 align 4 {
+    pending
+    passed
+    failed
+}
+
+type "std.slots.Next" choice size 4 align 4 {
+    prompt
+    confirm
+    stage
+    backup
+    convert
+    switch_slot
+    probe
+    mark_healthy
+    commit
+    restore
+    discard
+    finished
+    inspect
+}
+
+type "std.slots.Phase" choice size 4 align 4 {
+    offered
+    confirmed
+    staged
+    saved
+    migrated
+    activated
+    healthy
+    committed
+    restored
+}
+
+type "std.slots.Proposal" record size 112 align 8 {
+    operation: "String" @0
+    product: "String" @16
+    previous: "std.slots.Slot" @32
+    candidate: "std.slots.Slot" @36
+    from_version: "String" @40
+    to_version: "String" @56
+    digest: "Bytes" @72
+    permissions: "Bytes" @88
+    config: "I64" @104
+}
+
+type "std.slots.Slot" choice size 4 align 4 {
+    a
+    b
+}
+
+type "std.slots.State" record size 168 align 8 {
+    proposal: "std.slots.Proposal" @0
+    revision: "I64" @112
+    phase: "std.slots.Phase" @120
+    active: "std.slots.Slot" @124
+    config: "I64" @128
+    snapshot: "Option[I64]" @136
+    staged_config: "Option[I64]" @152
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+iface "std.slots.Launcher" @1 {
+    fn read(operation: "String") -> "Result[std.slots.State, std.system.SystemErr]"
+    fn evidence(proposal: "std.slots.Proposal", revision: "I64") -> "Result[std.slots.Evidence, std.system.SystemErr]"
+    fn advance(proposal: "std.slots.Proposal", revision: "I64", action: "std.slots.Next") -> "Result[std.slots.State, std.system.SystemErr]" uses fire
+}
