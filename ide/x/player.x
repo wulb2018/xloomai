@@ -97,7 +97,7 @@ fn launch_spec(
         }
         args.push("\{folder}/\{item.path}")
     }
-    const spec = ProcessSpec { command: "\{bin}/xhost.exe", args: args }
+    const spec = ProcessSpec { command: installed_host(bin)?, args: args }
     return ok(preview_io(target: json.to_value(spec), start: true, body: ""))
 }
 

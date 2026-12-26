@@ -1,0 +1,188 @@
+use std.os
+use std.release
+
+/// 发布包指定的目标与受信工具清单。只从宿主配置读取。
+pub record Kit {
+    host: release.Platform
+    target: release.Platform
+    version: String
+    tools: List[release.Tool]
+    containment: os.Containment
+}
+
+/// 启动计划不携带授权。运行前必须核对宿主实际放行的程序身份。
+pub record Launch {
+    program: release.Tool
+    request: os.Spawn
+}
+
+fn (kit: Kit) windows() -> Bool {
+    return kit.host == release.Platform.windows_x64
+}
+
+fn (kit: Kit) native_text(value: String) -> os.OsString {
+    if kit.windows() {
+        return os.wide(value)
+    }
+    return os.OsString.linux(value.bytes())
+}
+
+/// 仅处理绝对磁盘路径或 Linux 根路径，不对用户选择做有损文本转换。
+fn (kit: Kit) absolute(location: os.OsString) -> Bool {
+    const path = location.path()
+    if not path.absolute or location.has_zero() {
+        return false
+    }
+    if kit.windows() and path.kind != os.Prefix.disk {
+        return false
+    }
+    if not kit.windows() and path.kind != os.Prefix.plain {
+        return false
+    }
+    const parts = os.Relative { names: path.parts }
+    return parts.valid(kit.windows())
+}
+
+/// 程序与镜像从两个来源取得，工作目录中的同名文件不能选择宿主。
+pub fn (kit: Kit) preview(
+    root: os.OsString,
+    images: List[os.OsString],
+    state: Option[os.OsString],
+) -> Option[Launch] {
+    if kit.containment == os.Containment.child or kit.host != kit.target or not kit.absolute(
+        root,
+    ) or images.len() == 0 {
+        return none
+    }
+    const program = release.locate(
+        tools: kit.tools,
+        name: "xhost",
+        version: kit.version,
+        host: kit.host,
+        target: kit.host,
+    ) else {
+        return none
+    }
+    if images.len() > 4093 {
+        return none
+    }
+    var args = [kit.native_text("--control")]
+    match state {
+        some(path) => {
+            if not kit.absolute(path) or path.path().parts.len() == 0 {
+                return none
+            }
+            args.push(kit.native_text("--state"))
+            args.push(path)
+        }
+        none => {}
+    }
+    for image in images {
+        const tail = image.strip_prefix(root) else {
+            return none
+        }
+        if not kit.absolute(image) or tail.len() == 0 {
+            return none
+        }
+        if not image_name(tail[tail.len() - 1]) {
+            return none
+        }
+        args.push(image)
+    }
+    const request = os.Spawn {
+        args: args,
+        environment: [],
+        directory_key: none,
+        transport: os.Transport.pipes,
+        containment: kit.containment,
+        limit: 30min,
+        capacity: 1048576,
+    }
+    if not request.valid(kit.windows()) {
+        return none
+    }
+    return some(Launch { program: program, request: request })
+}
+
+/// 只向发行包写入可执行名称，不添加工具链。
+pub fn (kit: Kit) executable(stem: String) -> Option[String] {
+    return artifact_name(target: kit.target, stem: stem)
+}
+
+fn artifact_name(target: release.Platform, stem: String) -> Option[String] {
+    if stem.trim() != stem or stem.is_empty() or stem.starts_with(
+        ".",
+    ) or stem.ends_with(".") or stem.lower().ends_with(
+        ".exe",
+    ) {
+        return none
+    }
+    for ch in stem.chars() {
+        if "\\/:*?\u{22}<>|\r\n\t\u{0}".contains("\{ch}") {
+            return none
+        }
+    }
+    if target == release.Platform.windows_x64 {
+        const base = stem.lower().split(".")[0]
+        if " con prn aux nul com1 com2 com3 com4 com5 com6 com7 com8 com9 lpt1 lpt2 lpt3 lpt4 lpt5 lpt6 lpt7 lpt8 lpt9 ".contains(
+            " \{base} ",
+        ) {
+            return none
+        }
+        return some("\{stem}.exe")
+    }
+    return some(stem)
+}
+
+fn image_name(name: os.OsString) -> Bool {
+    match name {
+        windows(units) => {
+            const n = units.len()
+            return n > 3 and units[0] != 46 and units[n - 3] == 46 and units[n - 2] == 120 and units[n - 1] == 115
+        }
+        linux(data) => {
+            const n = data.len()
+            return n > 3 and data.get(0).unwrap_or(0) != 46 and data.slice(
+                start: n - 3,
+                end: n,
+            ) == ".xs".bytes()
+        }
+    }
+}
+
+// 兼容 Folder.place 的文本入口。只接受宿主放行的 kit 位置，不从工具请求取目录。
+// 非文本位置不能经此入口往返，留给原始单元启动计划。
+fn installed_platform(bin: String) -> Result[release.Platform, String] {
+    if bin.is_empty() or bin.contains("\u{0}") or bin.contains("\u{fffd}") {
+        return err("工具目录无法无损表示。")
+    }
+    if bin.starts_with("/") {
+        const path = os.OsString.linux(bin.bytes()).path()
+        if path.absolute and path.parts.len() > 0 and os.Relative {
+            names: path.parts,
+        }.valid(false) {
+            return ok(release.Platform.linux_x64)
+        }
+    } else {
+        const path = os.wide(bin).path()
+        if path.absolute and (
+            path.kind == os.Prefix.disk
+            or path.kind == os.Prefix.share
+        ) and path.parts.len() > 0 and os.Relative { names: path.parts }.valid(true) {
+            return ok(release.Platform.windows_x64)
+        }
+    }
+    return err("需要宿主提供有效的工具目录。")
+}
+
+fn installed_host(bin: String) -> Result[String, String] {
+    const platform = installed_platform(bin)?
+    const file = artifact_name(target: platform, stem: "xhost") else {
+        return err("无法确定宿主程序名。")
+    }
+    return ok("\{bin}/\{file}")
+}
+
+fn windows_export(platform: release.Platform) -> Bool {
+    return platform == release.Platform.windows_x64
+}

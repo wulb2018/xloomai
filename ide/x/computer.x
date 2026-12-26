@@ -173,7 +173,7 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
         args.push("xide.Documents.directory=\{folder}")
         args.push("\{bin}/xide.Documents.xs")
     }
-    return ok(json.to_value(ProcessSpec { command: "\{bin}/xhost.exe", args: args }))
+    return ok(json.to_value(ProcessSpec { command: installed_host(bin)?, args: args }))
 }
 
 fn system_packet(call: Action, target: json.Value, step: I64) -> Exchange {

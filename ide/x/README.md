@@ -91,3 +91,9 @@ ide\desktop\pack.cmd target\debug
 已有实例占用默认输出目录时，第二个参数可以指定单独的发行目录，例如 `ide\desktop\pack.cmd ide\dist\X ide\dist\X-Desktop-3`。新旧桌面版默认共用 X 版配置，请关闭旧窗口后再使用新版，避免同时修改同一项目。
 
 已有同版本的旧版发行目录时可直接运行 `ide\desktop\pack.cmd`。打包脚本只从那里复制三个工具，不使用旧版 xide.exe。`ide/x/pack.ps1` 只用于复现早期 WPF 版本。验收范围见 [I2-X](../../tests/scope/I2-X-claude.md)。
+
+## 工具位置与目标平台
+
+预览和本机操作用宿主授予的 kit 根目录定位 xhost，不从模型参数或当前工作目录搜索。现有 Folder.place 入口只能表示文本路径。Windows 仍走原有发行模板，Linux 不生成伪装成 ELF 的 Windows 文件。
+
+[targets.x](targets.x) 的 Kit.preview 为下一步受限进程会话准备原始系统参数，保留非文本单元。只处理不追加许可的预览。启动前还要核对实际授权程序身份和镜像对象，不能只依赖路径前缀。Linux 的严格进程树不可用时不自动降级。当前旧桌面桥仍使用文本 ProcessSpec，原始计划尚未切换成默认执行入口。

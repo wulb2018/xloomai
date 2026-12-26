@@ -254,7 +254,14 @@ strand Studio @1 {
     }
 
     fn ship(surface: Surface, folder: String) -> Result[String, String] uses fire {
-        const path = "\{folder}/\{surface.look.title}.exe"
+        const platform = installed_platform(kit.place())?
+        if not windows_export(platform) {
+            return err("当前导出模板只支持 Windows，不能把它用作 Linux 可执行文件。")
+        }
+        const file_name = artifact_name(target: platform, stem: surface.look.title) else {
+            return err("应用标题不能作为成品文件名。")
+        }
+        const path = "\{folder}/\{file_name}"
         const temp = "\{path}.partial"
         var members: List[Member] = []
         const first = fire export_file(path: "xstudio.exe", to: temp, image: false)?
