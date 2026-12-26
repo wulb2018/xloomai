@@ -34,3 +34,7 @@ Windows 和 Ubuntu WSL 的临时目录验证使用独立 X 调用方枚举目录
 - Provider::Connector 使用可信 [Connector](src/consent/scoped/connector.rs)。inspect 按当前会话及本次参数核实身份、凭据代、无密钥目标、传输、工具名、完整声明字节及敏感性，构造 Action::Tool(&tool)。实际调用 book.call_tool(n, &subject, &session, name, &arguments) 再次 inspect。批准适用于该单个工具的低风险请求，不跨工具。dispatch 必须持有同一认证会话，原子核对 expected，按本次参数走宿主出站审批和期限，轮询取消并在清理完成后返回。不能固定会话、核实来源或确定敏感性时拒绝，严禁让网页实现该接口。没有自动联网、凭据读取或 MCP 目录改动。Offer.path 为空，展示可信元数据，凭据只用代号。
 - [Leaf](src/consent/scoped/leaf.rs) 指明目录、直属单文件名、上限 1 到 4194304 字节。Provider 和 Action 同名。ReadFile 调 book.read_file(n, &subject, &leaf)，WriteFile 和 CreateFile 各自调 book.write_file(n, &subject, &leaf, bytes)。前者只完整改写同一已有对象，后者只独占新建指定名字，已有即拒绝。两者均不返回文件内容。不能列名、删除、穿越子树或换成同名对象。现有文件按对象允许内容变化，多硬链接拒绝。可信代理必须控制父路径、并发改名与硬链接创建，不能保证时禁用。
 - 写入成功表示文件已同步，未保证父目录断电持久化。撤权或失败可能留下空文件或部分改写，先人工核查，禁止重放。创建后原名已存在，不能再用新建条件核实，使用操作前保存的 proof 记 used。跨进程失联不把重新打开账本当作前一进程已排空的证明。
+
+## 目录审批的边界
+
+旧 DirectoryBook 的持久格式和绑定不变。with_directory 每次只能在已审核的线和键上发起一次根目录 entries，非空相对路径、第二次枚举、独立 metadata、link_target、permissions 和变更操作均拒绝。entries 的既有 ABI 仍向受信调用方返回直属项及随附元数据，桌面的 names 只向页面返回名称。普通 Runtime::allow_directory 不受此限制。

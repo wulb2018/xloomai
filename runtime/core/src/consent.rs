@@ -331,7 +331,7 @@ impl DirectoryBook {
         {
             return Err("目录审批已过期".into());
         }
-        rt.allow_directory(current.strand, current.key, root, wait)?;
+        rt.allow_listing_once(current.strand, current.key, root, wait)?;
         let mut closed = None;
         let lease = Lease {
             rt,
