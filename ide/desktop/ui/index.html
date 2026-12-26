@@ -85,12 +85,13 @@
   </section>
   <section id="permissions" aria-labelledby="permissionsTitle" hidden>
     <div class="row"><strong id="permissionsTitle">本地授权记录</strong><button id="closePermissions">完成</button></div>
+    <label>授权类型<select id="permissionKind"><option value="names">目录名称</option><option value="read">文件正文</option></select></label>
     <p id="permissionMessage" role="status"></p>
     <div id="permissionCard" hidden>
       <div class="row"><strong id="permissionApp"></strong><span id="permissionState"></span></div>
       <dl id="permissionFields"></dl>
       <div id="permissionReview" hidden>
-        <p>撤销这条本地记录？历史仍会保留。此操作不会关闭已打开的资源，也不会撤销提供方的授权。</p>
+        <p>撤销这条本地授权？历史仍会保留，已发送的内容无法收回。其他提供方和已打开的资源请单独核对。</p>
         <div class="row"><button id="keepPermission">取消</button><button id="confirmWithdrawal">确认本地撤销</button></div>
       </div>
       <div id="permissionActions" class="row">

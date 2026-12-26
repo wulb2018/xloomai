@@ -1080,9 +1080,10 @@ impl Session {
             } else {
                 self.device = Default::default();
                 if r["ok"]["review"] == true
-                    && r["ok"]["message"]
-                        .as_str()
-                        .is_some_and(|m| m.starts_with("请求确认 · list_folder\n"))
+                    && r["ok"]["message"].as_str().is_some_and(|m| {
+                        m.starts_with("请求确认 · list_folder\n")
+                            || m.starts_with("请求确认 · read_computer_file\n")
+                    })
                     && self.listing_review(&r["ok"]["message"])?
                 {
                     return Ok(());

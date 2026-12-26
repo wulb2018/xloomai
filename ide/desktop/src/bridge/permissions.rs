@@ -8,7 +8,7 @@ use std::{
 };
 use x_agent::{Response, Tools};
 use x_runtime::{
-    consent::{DirectoryBook, Request},
+    consent::{Action, Book, DirectoryBook, Leaf, Provider, Request, Subject},
     Runtime,
 };
 
@@ -19,7 +19,7 @@ const IMAGE: &str = "recovery.Permissions.xs";
 pub(super) struct History {
     ticket: u64,
     pending: Option<Pending>,
-    visible: Option<(i64, Value)>,
+    visible: Option<(bool, i64, Value)>,
 }
 
 impl Host {
@@ -68,13 +68,21 @@ impl Session {
         }
         let stale = "授权记录已变化，请重新查看。";
         let action = request["action"].as_str().unwrap_or("");
+        let read = match request["kind"].as_str() {
+            Some("read") => true,
+            Some("names") | None => false,
+            _ => return Err(stale.into()),
+        };
         let (index, expected) = if action == "open" {
             (-1, None)
         } else {
             if request["ticket"].as_str() != Some(old.as_str()) {
                 return Err(stale.into());
             }
-            let (index, seen) = visible.ok_or(stale)?;
+            let (was_read, index, seen) = visible.ok_or(stale)?;
+            if read != was_read {
+                return Err(stale.into());
+            }
             match action {
                 "older" if index > 0 => (index - 1, None),
                 "newer" => (index + 1, None),
@@ -82,17 +90,29 @@ impl Session {
                 _ => return Err(stale.into()),
             }
         };
-        let mut host = self.permission_host()?;
+        let mut host = self.permission_host(read)?;
         if let Some(seen) = expected {
             let uncertain = "本地撤销结果未确认，请重新查看并核对提供方。";
             let scope = &seen["approval"]["binding"]["scope"];
-            if scope["provider"] == "local-directory-v1" && scope["principal"] == SPACE {
+            if read || scope["provider"] == "local-directory-v1" && scope["principal"] == SPACE {
+                if read
+                    && (scope["provider"] != "local-read-file-v1"
+                        || scope["principal"] != READ_SPACE)
+                {
+                    return Err(stale.into());
+                }
                 let serial = seen["approval"]["serial"].as_i64().ok_or(stale)?;
                 let current = host.query(STRAND, "history", json!({"index":index}))?;
                 if current != seen {
                     return Err(stale.into());
                 }
-                self.book(false)?.withdraw(serial).map_err(|_| uncertain)?;
+                if read {
+                    self.reader(false)?
+                        .withdraw(serial)
+                        .map_err(|_| uncertain)?;
+                } else {
+                    self.book(false)?.withdraw(serial).map_err(|_| uncertain)?;
+                }
             }
             if host
                 .query(STRAND, "withdraw_visible", json!({"expected":seen}))
@@ -109,6 +129,7 @@ impl Session {
         let page = reply.get_mut("ok").ok_or(stale)?;
         if page["record_seen"].is_object() {
             self.history.visible = Some((
+                read,
                 page["index"].as_i64().ok_or(stale)?,
                 page["record_seen"].clone(),
             ));
@@ -118,11 +139,13 @@ impl Session {
 }
 
 const LIST: &str = "xide.Listing";
+const READ_SPACE: &str = "xstudio-read";
 const SPACE: &str = "xstudio-local";
-const STALE: &str = "目录、项目、模型或审批已变化。请重新申请。";
+const STALE: &str = "目标、项目、模型或审批已变化。请重新申请。";
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Pending {
+    read: bool,
     token: String,
     plan: String,
     shown: Value,
@@ -135,8 +158,12 @@ impl History {
 }
 
 impl Session {
-    fn permission_host(&self) -> Result<Host> {
-        let dir = self.root.join("permissions");
+    fn permission_host(&self, read: bool) -> Result<Host> {
+        let dir = self.root.join(if read {
+            "read-permissions"
+        } else {
+            "permissions"
+        });
         Host::start(
             &self.bin,
             &[
@@ -146,6 +173,16 @@ impl Session {
             ],
         )
         .map_err(|_| "授权记录被占用或无法读取，请稍后重试。".into())
+    }
+
+    fn reader(&self, first: bool) -> Result<Book> {
+        let path = self.root.join("read.book");
+        if first && !path.try_exists().map_err(why)? {
+            Book::create(&path, READ_SPACE, Provider::ReadFile)
+        } else {
+            Book::recover(&path, READ_SPACE, Provider::ReadFile)
+        }
+        .map_err(|_| "文件读取记录不可用，请检查原件或稍后重试。".into())
     }
 
     fn book(&self, first: bool) -> Result<DirectoryBook> {
@@ -163,7 +200,10 @@ impl Session {
             return Ok(false);
         }
         self.history.clear_offer();
-        match self.listing(None) {
+        let read = message
+            .as_str()
+            .is_some_and(|m| m.starts_with("请求确认 · read_computer_file\n"));
+        match self.listing(read, None) {
             Ok(Some(description)) => {
                 post(json!({"event":"answer","text":message,"review":true,"listing":description}));
             }
@@ -185,11 +225,11 @@ impl Session {
         {
             return Err(STALE.into());
         }
-        self.listing(Some(pending))?;
+        self.listing(pending.read, Some(pending))?;
         Ok(())
     }
 
-    fn listing(&mut self, approved: Option<Pending>) -> Result<Option<Value>> {
+    fn listing(&mut self, read: bool, approved: Option<Pending>) -> Result<Option<Value>> {
         self.verify_selection(false)?;
         let (_config_guard, unchanged) = self.document.lock()?;
         if !unchanged {
@@ -211,13 +251,20 @@ impl Session {
         });
         let plan = self.studio.as_mut().ok_or(STALE)?.query(
             "xide.Studio",
-            "listing_plan",
+            if read { "reading_plan" } else { "listing_plan" },
             identity.clone(),
         )?;
-        let raw = plan.as_str().ok_or("需要已保存的项目和单独的目录请求。")?;
+        let raw = plan
+            .as_str()
+            .ok_or("仅支持已保存项目的普通目录列名或非敏感 txt、md 正文。")?;
         let [app, provider, engine, path, _, source]: [String; 6] =
             serde_json::from_str(raw).map_err(why)?;
-        let dir = Path::new(&path);
+        let target = Path::new(&path);
+        let dir = if read {
+            target.parent().ok_or(STALE)?
+        } else {
+            target
+        };
         if !dir.is_absolute()
             || !dir.is_dir()
             || path.chars().any(|c| {
@@ -227,12 +274,12 @@ impl Session {
             return Err(STALE.into());
         }
         // Do not persist access through a junction, short alias or the profile itself.
-        for part in dir.ancestors() {
+        for part in target.ancestors() {
             if part.symlink_metadata().map_err(why)?.file_attributes() & 0x400 != 0 {
                 return Err("链接目录不能记住授权。".into());
             }
         }
-        let absolute = dir.canonicalize().map_err(why)?;
+        let absolute = target.canonicalize().map_err(why)?;
         let actual = absolute
             .to_str()
             .and_then(|p| p.strip_prefix(r"\\?\"))
@@ -243,10 +290,14 @@ impl Session {
             return Err("仅支持普通本地目录。".into());
         }
         let publisher = format!("{source}/{provider}");
-        let purpose = format!(
-            "向 {} 的 {engine} 发送 {path} 的本层文件和目录名称",
-            v.address()?.0
-        );
+        let purpose = if read {
+            format!("向 {} 的 {engine} 发送 {path} 的文本内容", v.address()?.0)
+        } else {
+            format!(
+                "向 {} 的 {engine} 发送 {path} 的本层文件和目录名称",
+                v.address()?.0
+            )
+        };
         let req = Request {
             principal: SPACE,
             app: &app,
@@ -261,10 +312,42 @@ impl Session {
             delegated: false,
             preview: false,
         };
-        let mut host = self.permission_host()?;
+        let mut host = self.permission_host(read)?;
         let last = host.query(STRAND, "browse", json!({"index":-1}))?;
         let total = last["ok"]["total"].as_i64().ok_or(STALE)?;
-        let mut book = self.book(total == 0 && approved.is_none())?;
+        let first = total == 0 && approved.is_none();
+        let subject = Subject {
+            principal: READ_SPACE,
+            app: &app,
+            publisher: &publisher,
+            version: &source,
+            purpose: &purpose,
+            policy_version: 1,
+            generation: 1,
+            verified: true,
+            sensitive: false,
+            delegated: false,
+            preview: false,
+        };
+        let leaf = Leaf {
+            directory: dir,
+            name: target.file_name().and_then(|s| s.to_str()).ok_or(STALE)?,
+            max_bytes: 65536,
+        };
+        let action = Action::ReadFile(&leaf);
+        enum Local {
+            Names(DirectoryBook),
+            Text(Book),
+        }
+        let mut book = if read {
+            Local::Text(self.reader(first)?)
+        } else {
+            Local::Names(self.book(first)?)
+        };
+        let proof_for = |book: &Local, n| match book {
+            Local::Text(b) => b.proof(n, &subject, &action),
+            Local::Names(b) => b.proof(n, &req),
+        };
         let expires = if let Some(pending) = &approved {
             if pending.plan != raw {
                 return Err(STALE.into());
@@ -277,7 +360,11 @@ impl Session {
                 .as_millis() as i64;
             now + 7 * 24 * 3600 * 1000
         };
-        let offer = book.offer(&req, expires).map_err(why)?;
+        let offer = match &book {
+            Local::Text(b) => b.offer(&subject, &action, expires),
+            Local::Names(b) => b.offer(&req, expires),
+        }
+        .map_err(why)?;
         let value = offer.value();
         if value["evidence"]["serial"] != total + 1 {
             return Err("审批双方记录不一致，请核对。".into());
@@ -289,7 +376,7 @@ impl Session {
         )?;
         let mut existing = None;
         if let Some(n) = previous.as_i64() {
-            if let Ok(proof) = book.proof(n, &req) {
+            if let Ok(proof) = proof_for(&book, n) {
                 let ok = host.query(STRAND, "may_request", json!({"proof":proof}))?;
                 host.save_history()?;
                 if ok == true {
@@ -315,6 +402,7 @@ impl Session {
                 self.history.ticket = self.history.ticket.checked_add(1).ok_or(STALE)?;
                 let token = self.history.ticket.to_string();
                 self.history.pending = Some(Pending {
+                    read,
                     token: token.clone(),
                     plan: raw.to_owned(),
                     shown: page.clone(),
@@ -329,48 +417,72 @@ impl Session {
                 host.query(STRAND, "decide", json!({"expected":page,"remember":true}))?;
             let serial = decision["ok"].as_i64().ok_or(STALE)?;
             host.save_history()?;
-            if book.approve(offer, &req).map_err(why)? != serial {
+            if match &mut book {
+                Local::Text(b) => b.approve(offer, &subject, &action),
+                Local::Names(b) => b.approve(offer, &req),
+            }
+            .map_err(why)?
+                != serial
+            {
                 return Err(STALE.into());
             }
             serial
         };
-        let proof = book.proof(serial, &req).map_err(why)?;
+        let proof = proof_for(&book, serial).map_err(why)?;
         if existing.is_none() {
             if host.query(STRAND, "may_request", json!({"proof":proof}))? != true {
                 return Err(STALE.into());
             }
             host.save_history()?;
         }
-        let rt = Runtime::new()?;
-        let names = book.with_directory(serial, &req, &rt, WAIT, || {
-            let strand = rt.weave(&self.bin.join("xide.Listing.xs"))?;
-            if !rt.run_until(WAIT, |r| !r.has_pending())
-                || rt.strand_name(strand).as_deref() != Some(LIST)
-            {
-                return Err(STALE.into());
+        let result = match &mut book {
+            Local::Text(b) => {
+                let bytes = b
+                    .read_file(serial, &subject, &leaf)
+                    .map_err(|_| "无法读取该文件或超过 64 KiB。")?;
+                let content = String::from_utf8(bytes).map_err(|_| "仅允许 UTF-8 文本。")?;
+                if content.contains('\0') {
+                    return Err("不允许二进制数据。".into());
+                }
+                json!(content)
             }
-            let Response::Value(mut response) =
-                Tools::bind(&rt, strand)?.call_within("names", "{}", None, Some(WAIT))?
-            else {
-                return Err(STALE.into());
-            };
-            response
-                .get_mut("ok")
-                .map(Value::take)
-                .ok_or_else(|| "无法列出目录。".into())
-        })?;
-        if book.proof(serial, &req).map_err(why)? != proof
+            Local::Names(book) => {
+                let rt = Runtime::new()?;
+                book.with_directory(serial, &req, &rt, WAIT, || {
+                    let strand = rt.weave(&self.bin.join("xide.Listing.xs"))?;
+                    if !rt.run_until(WAIT, |r| !r.has_pending())
+                        || rt.strand_name(strand).as_deref() != Some(LIST)
+                    {
+                        return Err(STALE.into());
+                    }
+                    let Response::Value(mut response) =
+                        Tools::bind(&rt, strand)?.call_within("names", "{}", None, Some(WAIT))?
+                    else {
+                        return Err(STALE.into());
+                    };
+                    response
+                        .get_mut("ok")
+                        .map(Value::take)
+                        .ok_or_else(|| "无法列出目录。".into())
+                })?
+            }
+        };
+        if proof_for(&book, serial).map_err(why)? != proof
             || host.query(STRAND, "used", json!({"proof":proof}))? != true
         {
             return Err(STALE.into());
         }
         host.save_history()?;
         identity["expected"] = plan;
-        identity["names"] = names;
+        identity[if read { "content" } else { "names" }] = result;
         self.studio.as_mut().ok_or(STALE)?.call(
             1,
             "xide.Studio",
-            "listing_result",
+            if read {
+                "reading_result"
+            } else {
+                "listing_result"
+            },
             identity,
             600000,
         )?;

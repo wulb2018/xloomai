@@ -14,7 +14,7 @@ $('rememberListing').onclick=()=>{
   state='busy';
   const ticket=listingTicket;
   listingTicket=null;
-  progress('正在重新核对目录和审批');
+  progress('正在重新核对目标和审批');
   send('rememberListing',{ticket});
 };
 function clearPermissionPage(){
@@ -30,8 +30,9 @@ function readPermission(action){
   clearPermissionPage();
   $('permissionMessage').textContent=action==='withdraw'?'正在保存本地撤销记录…':'正在读取本地记录…';
   $('closePermissions').focus();
-  send('permissions',{request:permissionRequest,action,ticket});
+  send('permissions',{request:permissionRequest,action,ticket,kind:$('permissionKind').value});
 }
+$('permissionKind').onchange=()=>readPermission('open');
 function renderPermission(r){
   if($('permissions').hidden || r.request!==permissionRequest)return;
   if(r.error){$('permissionMessage').textContent=r.error;return;}
@@ -39,7 +40,7 @@ function renderPermission(r){
   if(!item){$('permissionMessage').textContent='当前没有本地长期审批记录。';return;}
   const a=item.approval, b=a.binding, s=b.scope;
   permissionTicket=r.ticket;
-  $('permissionMessage').textContent=item.withdrawal?(s.provider==='local-directory-v1'&&s.principal==='xstudio-local'?'本机目录授权已撤销，下次将重新询问。':'已在本地撤销。请另行核对提供方和已打开的资源。'):'';
+  $('permissionMessage').textContent=item.withdrawal?(((s.provider==='local-directory-v1'&&s.principal==='xstudio-local')||(s.provider==='local-read-file-v1'&&s.principal==='xstudio-read'))?'本机授权已撤销，下次将重新询问。':'已在本地撤销。请另行核对提供方和已打开的资源。'):'';
   $('permissionApp').textContent=s.app;
   $('permissionState').textContent=({withdrawn:'本地已撤销',expired:'已过期',clock:'请核对系统时间',recorded:'已记录'})[page.state]||'待核对';
   const date=ms=>ms==null?'暂无':Number.isSafeInteger(ms)&&Number.isFinite(new Date(ms).valueOf())?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'时间超出显示范围';
@@ -648,7 +649,13 @@ host.addEventListener('message', ({data:r}) => {
       if(listingTicket){
         const {offer}=r.listing.page, b=offer.evidence.binding;
         const expiry=new Date(offer.expires).toLocaleString('zh-CN',{hour12:false});
-        show(b.scope.app+' · 列出目录\n'+b.purpose+'\n\n选择“允许 7 天”，同一项目版本和模型可自动获取本层名称，不读取内容。授权到 '+expiry+'，可在授权记录中撤销。仅这次按普通目录请求执行，包含大小和修改时间。',false,true);
+        if(b.scope.provider==='local-read-file-v1'){
+          $('permissionKind').value='read';
+          show(b.scope.app+' · 读取文件正文\n'+b.purpose+'\n\n仅对自己控制的普通目录中不含敏感信息的文件选择“允许 7 天”。同一项目版本和模型可读取该文件之后的修改，限 64 KiB 的 UTF-8 文本，最多发送 24000 字符。不能读取同目录其他文件。授权到 '+expiry+'，可在授权记录中撤销。',false,true);
+        }else{
+          $('permissionKind').value='names';
+          show(b.scope.app+' · 列出目录\n'+b.purpose+'\n\n选择“允许 7 天”，同一项目版本和模型可自动获取本层名称，不读取内容。授权到 '+expiry+'，可在授权记录中撤销。仅这次按普通目录请求执行，包含大小和修改时间。',false,true);
+        }
       }else show(r.text, false, r.review);
       if (queued && $('review').hidden) { const next=queued; queued=''; submit(next); }
       else { restoreQueue(); refresh(); }

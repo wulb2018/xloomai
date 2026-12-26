@@ -1137,9 +1137,23 @@ strand Studio @1 {
         return ok(json.encode(packet))
     }
 
-    /// 只从 X 的待确认请求取目录，页面不提供授权目标。
+    /// 只从 X 的待确认请求取路径，页面不提供授权目标。列名与正文不可互换。
     tool listing_plan(link: Connection, model: String, profile: String) -> Option[String] {
-        if busy or connecting or not paused or queue.is_empty() or queue[0].name != "list_folder" or requested_by != some(
+        return access_plan(link: link, model: model, profile: profile, kind: "list_folder")
+    }
+
+    /// 取得当前待确认的单文件文本读取请求。
+    tool reading_plan(link: Connection, model: String, profile: String) -> Option[String] {
+        return access_plan(link: link, model: model, profile: profile, kind: "read_computer_file")
+    }
+
+    fn access_plan(
+        link: Connection,
+        model: String,
+        profile: String,
+        kind: String,
+    ) -> Option[String] {
+        if busy or connecting or not paused or queue.is_empty() or queue[0].name != kind or requested_by != some(
             command_owner(link: link, model: model),
         ) {
             return none
@@ -1148,6 +1162,24 @@ strand Studio @1 {
             return none
         }
         const path = local_path(field(v: queue[0].args, key: "path"))
+        if kind == "read_computer_file" {
+            const name = path.lower()
+            if not (name.ends_with(".md") or name.ends_with(".txt")) or [
+                "secret",
+                "token",
+                "password",
+                "passwd",
+                "apikey",
+                "api_key",
+                "api-key",
+                "private",
+                "密钥",
+                "密码",
+                "口令",
+            ].any(|part| name.contains(part)) {
+                return none
+            }
+        }
         if not file_ok(path) or revision.is_empty() or desk.read_text(
             "apps/\{active}.json",
         ).unwrap_or("") != revision {
@@ -1186,6 +1218,30 @@ strand Studio @1 {
         set target_json = copy("")
         set requested_by = none
         set ready_result = copy(some(json.encode(names)))
+        const reply = fire dispatch(input: "", link: link, model: model)
+            compensate none
+        return reply
+    }
+
+    /// 可信桌面只交回经文件身份复核的 UTF-8 正文，沿用普通读取的模型输出上限。
+    tool reading_result(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+        content: String,
+    ) -> Panel uses fire {
+        if reading_plan(
+            link: link,
+            model: model,
+            profile: profile,
+        ) != some(expected) or content.bytes().len() > 65536 {
+            return say("文件请求已变化，结果未发送。")
+        }
+        set paused = false
+        set target_json = copy("")
+        set requested_by = none
+        set ready_result = copy(some(clipped(s: content, limit: 24000)))
         const reply = fire dispatch(input: "", link: link, model: model)
             compensate none
         return reply
@@ -1443,7 +1499,7 @@ strand Studio @1 {
             const spec = isolated(call: call, bin: kit.place())?
             set target_json = copy(json.encode(spec))
             set hint = "此操作的结果将发给所选模型。"
-            if call.name == "list_folder" {
+            if call.name == "list_folder" or call.name == "read_computer_file" {
                 set requested_by = copy(some(command_owner(link: link, model: model)))
             }
             if call.name == "change_file" {
