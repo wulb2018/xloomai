@@ -523,3 +523,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 31　`std.slots`
 
 `Slot` 和 `Proposal` 指明升级目标。`Launcher@1` 读取 `State`、`Phase` 和受信 `Evidence`，结合 `Health` 得出 `Next`。每步核对版本并重新读取。
+
+## 32　`std.admin`
+
+只读 `Inspector@1` 按 `Source` 和 `Target` 读取 `Sample`、`Status`、`Limit`。`Cursor` 核对 `Batch` 中每条 `Event` 和 `Activity`。维护用独立的 `Maintenance@1`，结合 `State`、`Value` 和 `Change` 核对回执和撤销条件。`Diagnostics@1` 只返回受控报告编号。

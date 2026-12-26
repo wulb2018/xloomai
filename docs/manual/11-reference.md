@@ -102,6 +102,7 @@
 | `std.ipc` | 本地消息与映射，见[接口说明](../../spec/std.md#23stdipc) |
 | `std.release` | `locate` 查找目标工具，[离线清单](../../spec/std.md#30stdrelease) 约束依赖和预算 |
 | `std.slots` | [应用双槽升级](../../spec/std.md#31stdslots) 和 [安装示例](../../spec/examples/installer.x) |
+| `std.admin` | [系统管理](../../spec/std.md#32stdadmin) 和 [资源查看器](../../spec/examples/service_monitor.x) |
 | `std.media` | [媒体接口](../../spec/std.md#29stdmedia) 和 [单页预览](../../spec/examples/viewer.x) |
 | `std.voice` | `select` 选设备，`usable` 检查片段，`begin` 启动[听写策略](../../spec/std.md#28stdvoice)，见[听写示例](../../spec/examples/dictation.x) |
 | `std.vault` | [身份与凭据](../../spec/std.md#27stdvault) 提供受限引用、受控变更和恢复决策，见[配置示例](../../spec/examples/profile.x) |
