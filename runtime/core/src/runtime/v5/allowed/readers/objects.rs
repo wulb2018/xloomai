@@ -296,22 +296,30 @@ fn problem(
                 && !matches!(op, "directory.copy_file" | "directory.recycle"),
             retry: Retry::No,
         }
-        .write(o, |o| match e.kind() {
-            io::ErrorKind::Unsupported if op.starts_with("gui.") => system::other(o, "no_desktop"),
-            io::ErrorKind::InvalidInput if op.starts_with("gui.") => system::choice(o, 10),
-            io::ErrorKind::InvalidData if op == "jobs.next" => system::other(o, "history_gap"),
-            io::ErrorKind::InvalidData if op.starts_with("jobs.") => {
-                system::other(o, "unverified_history")
-            }
-            io::ErrorKind::Unsupported => system::other(o, "unsupported"),
-            io::ErrorKind::InvalidInput
-                if amount.is_some() || op.starts_with("ipc.") || op.starts_with("jobs.") =>
+        .write(o, |o| {
+            if let Some(reason) = e
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<gui::PlatformError>())
             {
-                system::choice(o, 7)
+                return system::other(o, reason.0);
             }
-            io::ErrorKind::InvalidInput => system::choice(o, 2),
-            io::ErrorKind::NotConnected => system::choice(o, 14),
-            _ => system::kind(o, x_files::Reason::Io(e.kind())),
+            match e.kind() {
+                io::ErrorKind::InvalidInput if op.starts_with("web.") => system::choice(o, 10),
+                io::ErrorKind::InvalidInput if op.starts_with("gui.") => system::choice(o, 10),
+                io::ErrorKind::InvalidData if op == "jobs.next" => system::other(o, "history_gap"),
+                io::ErrorKind::InvalidData if op.starts_with("jobs.") => {
+                    system::other(o, "unverified_history")
+                }
+                io::ErrorKind::Unsupported => system::other(o, "unsupported"),
+                io::ErrorKind::InvalidInput
+                    if amount.is_some() || op.starts_with("ipc.") || op.starts_with("jobs.") =>
+                {
+                    system::choice(o, 7)
+                }
+                io::ErrorKind::InvalidInput => system::choice(o, 2),
+                io::ErrorKind::NotConnected => system::choice(o, 14),
+                _ => system::kind(o, x_files::Reason::Io(e.kind())),
+            }
         });
     };
     if let Some(e) = publication {

@@ -2,6 +2,7 @@
 //! No windowing library is loaded by command-line or server applications.
 use super::endpoint::{closed, denied};
 use super::*;
+mod web;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -11,6 +12,15 @@ use std::{
     sync::atomic::{AtomicI64, Ordering},
     time::Instant,
 };
+pub use web::Browser;
+#[derive(Debug)]
+pub(super) struct PlatformError(pub(super) &'static str);
+impl std::fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for PlatformError {}
 const OPS: [&str; 5] = [
     "gui.open",
     "gui.next",
@@ -28,6 +38,7 @@ pub struct Desktop {
     pub notification: Option<String>,
 }
 pub(in crate::runtime::v5::allowed) struct Gui {
+    browser: Option<Browser>,
     policy: Desktop,
     owner: OnceLock<StrandId>,
     session: Mutex<Option<Session>>,
@@ -40,6 +51,16 @@ impl Runtime {
         strand: &str,
         key: &str,
         policy: Desktop,
+        wait: Duration,
+    ) -> Result<(), String> {
+        self.desktop_site(strand, key, policy, None, wait)
+    }
+    fn desktop_site(
+        &self,
+        strand: &str,
+        key: &str,
+        policy: Desktop,
+        browser: Option<Browser>,
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
@@ -68,10 +89,16 @@ impl Runtime {
         {
             return Err("桌面提供方必须是 exe".into());
         }
+        let kind = if browser.is_some() {
+            What::Browser
+        } else {
+            What::Gui
+        };
         self.install_allowed(
             strand,
             key,
-            What::Gui(Arc::new(Gui {
+            kind(Arc::new(Gui {
+                browser,
                 policy,
                 owner: OnceLock::new(),
                 session: Mutex::new(None),
@@ -84,6 +111,7 @@ impl Runtime {
     }
 }
 struct Session {
+    pages: web::Pages,
     child: Arc<Mutex<Child>>,
     input: Arc<Mutex<Option<ChildStdin>>>,
     output: BufReader<ChildStdout>,
@@ -280,7 +308,7 @@ impl Drop for Session {
     }
 }
 impl Session {
-    fn spawn(policy: &Desktop, site: &Site) -> ResultIo<Self> {
+    fn spawn(policy: &Desktop, site: &Site, browser: Option<&Browser>) -> ResultIo<Self> {
         let hold = site
             .gate
             .enter(false, Arc::new(Stop::default()), None)
@@ -296,6 +324,8 @@ impl Session {
             cmd.creation_flags(0x08000000);
             for k in [
                 "SystemRoot",
+                "SystemDrive",
+                "ProgramData",
                 "WINDIR",
                 "TEMP",
                 "TMP",
@@ -363,6 +393,7 @@ impl Session {
             input: input.clone(),
             output,
             windows: BTreeMap::new(),
+            pages: Default::default(),
             pending: None,
             deadline: deadline.clone(),
         };
@@ -374,7 +405,7 @@ impl Session {
                     if hold.stop.stopped() {
                         if let Ok(mut pipe) = input.try_lock() {
                             pipe.take();
-                            for _ in 0..40 {
+                            for _ in 0..300 {
                                 if !matches!(c.try_wait(), Ok(None)) {
                                     return;
                                 }
@@ -400,7 +431,11 @@ impl Session {
                 }
                 std::thread::sleep(Duration::from_millis(15))
             })?;
-        session.send(json!({"op":"init","hidden":policy.hidden,"clipboard":policy.clipboard,"dialogs":policy.dialogs,"tray":policy.tray,"notification":policy.notification}))?;
+        if let Some(b) = browser {
+            session.send(b.init())?;
+        } else {
+            session.send(json!({"op":"init","hidden":policy.hidden,"clipboard":policy.clipboard,"dialogs":policy.dialogs,"tray":policy.tray,"notification":policy.notification}))?;
+        }
         Ok(session)
     }
     fn send(&mut self, request: Value) -> ResultIo<Value> {
@@ -434,18 +469,25 @@ impl Session {
         match value["error"].as_str() {
             None if value.get("ok").is_some() => Ok(value["ok"].clone()),
             Some("denied") => Err(denied()),
-            Some("no_desktop") => Err(io::ErrorKind::Unsupported.into()),
+            Some("no_desktop") => Err(io::Error::other(PlatformError("no_desktop"))),
+            Some("no_engine") => Err(io::Error::other(PlatformError("no_engine"))),
+            Some("no_portal") => Err(io::Error::other(PlatformError("no_portal"))),
+            Some("timeout") => Err(io::ErrorKind::TimedOut.into()),
             Some("overflow") => Err(io::ErrorKind::StorageFull.into()),
             _ => Err(bad()),
         }
     }
-    fn next(&mut self) -> ResultIo<Option<Vec<u8>>> {
+    fn next(&mut self, browser: Option<&Browser>) -> ResultIo<Option<Vec<u8>>> {
         if self.pending.is_some() {
             return Ok(self.pending.clone());
         }
         let v = self.send(json!({"op":"next"}))?;
         if v.is_null() {
             return Ok(None);
+        }
+        if let Some(b) = browser {
+            self.pending = self.pages.event(b, &v)?;
+            return Ok(self.pending.clone());
         }
         let id = v["id"].as_i64().ok_or_else(bad)?;
         let w = self.windows.get_mut(&id).ok_or_else(closed)?;
@@ -559,14 +601,14 @@ impl Gui {
             }
             let mut slot = self.session.lock().unwrap();
             if slot.is_none() {
-                *slot = Some(Session::spawn(&self.policy, site)?)
+                *slot = Some(Session::spawn(&self.policy, site, self.browser.as_ref())?)
             }
             let s = slot.as_mut().unwrap();
             if let Some(end) = end {
                 if self.received.swap(false, Ordering::AcqRel) {
                     s.pending.take();
                 }
-                if let Some(bytes) = s.next()? {
+                if let Some(bytes) = s.next(self.browser.as_ref())? {
                     if stop.stopped() {
                         return Err(closed());
                     }
@@ -580,6 +622,9 @@ impl Gui {
                     Duration::from_millis(3).min(end.saturating_duration_since(Instant::now())),
                 );
             } else {
+                if let Some(b) = &self.browser {
+                    return s.web(b, member, &mut input);
+                }
                 return s.execute(&self.policy, member, &mut input);
             }
         }
@@ -593,14 +638,16 @@ impl Call<'_> {
         input: &Slot,
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
-        let What::Gui(gui) = &site.what else {
-            return Err("桌面授权无效".into());
+        let (gui, contract, ops) = match &site.what {
+            What::Gui(g) => (g, Contract::Gui, &OPS[..]),
+            What::Browser(g) => (g, Contract::Browser, &web::OPS[..]),
+            _ => return Err("桌面授权无效".into()),
         };
         if *gui.owner.get_or_init(|| self.vm.id) != self.vm.id {
             return Err("桌面需要重新授权".into());
         }
         let gui = gui.clone();
-        let data = Contract::Gui.abi().1.encode(input, mem)?;
+        let data = contract.abi().1.encode(input, mem)?;
         let Some(turn) = self.turn(&site).await else {
             return Ok(Reply::Cancelled);
         };
@@ -611,7 +658,7 @@ impl Call<'_> {
                     Err(_) => {
                         return (
                             turn,
-                            problem(OPS[1], io::ErrorKind::ResourceBusy.into(), None, None),
+                            problem(ops[1], io::ErrorKind::ResourceBusy.into(), None, None),
                             None,
                         )
                     }
@@ -621,7 +668,7 @@ impl Call<'_> {
             };
             let result = gui
                 .run(&site, member, &data, &turn.stop)
-                .unwrap_or_else(|e| problem(OPS[member], e, None, None));
+                .unwrap_or_else(|e| problem(ops[member], e, None, None));
             let ack = permit
                 .filter(|_| result.starts_with(&[0, 1]))
                 .map(|p| (p, gui.received.clone()));
