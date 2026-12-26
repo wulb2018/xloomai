@@ -501,6 +501,7 @@ host.addEventListener('message', ({data:r}) => {
       const changed = !!config;
       config = r;
       refresh();
+      if (r.damaged && !changed) show('模型设置损坏，已离线打开。请从 X 菜单进入模型设置，核对后再恢复。',true);
       if (changed) {
         lockSettings(false);
         if (!$('setup').hidden) {
@@ -510,6 +511,9 @@ host.addEventListener('message', ({data:r}) => {
       }
       break;
     }
+    case 'rebuilt':
+      $('feedback').textContent = '设置已重建。原文件备份在 ' + r.path;
+      break;
     case 'probe': probed(r); break;
     case 'level':
       if (r.token===token && state==='recording') hear(r.ms,r.volume);

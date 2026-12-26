@@ -1,5 +1,6 @@
 //! Desktop capabilities available only to the built-in document. No command lines,
 //! arbitrary paths, scripts or raw xhost packets cross the web boundary.
+mod document;
 use crate::{
     desktop::post,
     service::{Service, Vendor},
@@ -62,6 +63,9 @@ struct Profiles {
     custom: Vec<Vendor>,
     #[serde(default)]
     efforts: BTreeMap<String, String>,
+}
+fn empty_profiles() -> Result<Profiles> {
+    serde_json::from_value(json!({"selected":"","profiles":{}})).map_err(why)
 }
 impl Profiles {
     fn selected(&self, voice: bool) -> &Selection {
@@ -221,6 +225,7 @@ struct Session {
     listeners: Vec<Value>,
     mic: Option<Sender<bool>>,
     config: Profiles,
+    document: document::Document,
     studio: Option<Host>,
     app: Option<Host>,
     busy: Option<bool>,
@@ -271,12 +276,7 @@ impl Session {
         let listeners =
             serde_json::from_value(settings.settings("listeners", json!({}))?).map_err(why)?;
         let file = base().join("settings.json");
-        let config = if file.exists() {
-            let text = fs::read_to_string(file).map_err(why)?;
-            serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(why)?
-        } else {
-            serde_json::from_value(json!({"selected":"","profiles":{}})).map_err(why)?
-        };
+        let (document, config) = document::Document::load(file, empty_profiles()?)?;
         let last = fs::read_to_string(root.join("active.txt")).unwrap_or_default();
         Ok(Self {
             bin,
@@ -288,6 +288,7 @@ impl Session {
             listeners,
             mic: None,
             config,
+            document,
             studio: None,
             app: None,
             busy: None,
@@ -306,6 +307,7 @@ impl Session {
     fn info(&self) {
         let mut data = json!(&self.config);
         data["event"] = json!("settings");
+        data["damaged"] = json!(self.document.damaged);
         data["services"] = json!(self.catalog);
         data["listeners"] = json!(self.listeners);
         data["last"] = json!(!self.last.is_empty());
@@ -352,21 +354,21 @@ impl Session {
     fn request_vendor(&self, request: &Value) -> Result<Vendor> {
         let id = request["provider"].as_str().ok_or("缺少厂商")?;
         if id == "new" {
-            let n = (1..)
-                .find(|n| {
-                    !self
-                        .config
-                        .custom
-                        .iter()
-                        .any(|v| v.id == format!("custom-{n}"))
-                })
-                .unwrap();
+            let mut taken: Vec<_> = self.config.custom.iter().map(|v| v.id.clone()).collect();
+            taken.extend(
+                Keys::open(&self.group)?
+                    .list()?
+                    .into_iter()
+                    .map(|entry| entry.name)
+                    .filter(|name| name.to_ascii_lowercase().starts_with("custom-")),
+            );
+            let slot = self.settings.call("custom_id", json!({"taken":taken}))?;
             let url = self.settings.call(
                 "endpoint",
                 json!({"url": request["url"],"anthropic":request["anthropic"]==true}),
             )?;
             return Vendor::custom(
-                format!("custom-{n}"),
+                slot.as_str().ok_or("没有可用的厂商编号。")?.into(),
                 request,
                 url.as_str().ok_or("接口地址为空")?.into(),
             );
@@ -397,11 +399,36 @@ impl Session {
             effort: policy.effort,
         }))
     }
-    fn persist(&mut self, next: Profiles) -> Result<()> {
-        save(
-            &base().join("settings.json"),
-            &serde_json::to_vec_pretty(&next).map_err(why)?,
+    fn write_guard(&self, rebuild: bool) -> Result<fs::File> {
+        let (guard, unchanged) = self.document.lock()?;
+        let decision = self.settings.call(
+            "write_policy",
+            json!({
+                "damaged":self.document.damaged,"unchanged":unchanged,"rebuild":rebuild
+            }),
         )?;
+        if let Some(msg) = decision["err"].as_str() {
+            return Err(msg.into());
+        }
+        if decision["ok"].as_bool() != Some(rebuild) {
+            return Err("未取得写入许可。".into());
+        }
+        Ok(guard)
+    }
+    fn rebuild(&mut self) -> Result<()> {
+        let _guard = self.write_guard(true)?;
+        let next = empty_profiles()?;
+        let saved = self
+            .document
+            .replace(serde_json::to_vec_pretty(&next).map_err(why)?, true)?;
+        self.config = next;
+        self.info();
+        post(json!({"event":"rebuilt","path":saved}));
+        Ok(())
+    }
+    fn persist(&mut self, next: Profiles) -> Result<()> {
+        self.document
+            .replace(serde_json::to_vec_pretty(&next).map_err(why)?, false)?;
         if self.config.chat.selected != next.chat.selected
             || self.config.chat.profiles != next.chat.profiles
             || self.config.efforts != next.efforts
@@ -441,6 +468,7 @@ impl Session {
             next.custom.retain(|c| c.id != v.id);
             next.efforts.remove(&v.id);
         }
+        let _guard = self.write_guard(false)?;
         self.persist(next)?;
         if !single && v.keyed {
             Keys::open(&self.group)?.remove(&v.id)?;
@@ -522,6 +550,7 @@ impl Session {
         } else {
             next.chat = chosen;
         }
+        let _guard = self.write_guard(false)?;
         if let Some(to) = fresh {
             let key = service.and_then(|s| s.key).ok_or("缺少凭据。")?;
             Keys::open(&self.group)?.set(&id, &to, &key)?;
@@ -875,6 +904,7 @@ impl Session {
                     self.busy = Some(false);
                 }
                 "resume" => self.open(&self.last.clone())?,
+                "rebuildSettings" => self.rebuild()?,
                 "save" | "probe" => self.configure(request)?,
                 "removeModel" | "forget" => self.forget(&request)?,
                 "record" => {

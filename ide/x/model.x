@@ -224,6 +224,37 @@ fn model_policy(
 
 /// 设置窗口和宿主都从这里取得允许的厂商，不需要授予任何权限。
 strand Settings @1 {
+    /// 用文件状态决定可否写入，配置正文和系统密钥不进控制消息。
+    /// damaged: 启动时读取到损坏的配置
+    /// unchanged: 持有设置写锁后核对的原文件是否仍相同
+    /// rebuild: 用户在恢复页明确要求备份并重建
+    tool write_policy(damaged: Bool, unchanged: Bool, rebuild: Bool) -> Result[Bool, String] {
+        if not unchanged {
+            return err("另一个窗口已更改设置。请重新打开 IDE，再核对配置。")
+        }
+        if damaged and not rebuild {
+            return err("当前设置文件无法读取，请先备份并重建。")
+        }
+        if rebuild and not damaged {
+            return err("设置文件无需重建。")
+        }
+        return ok(damaged)
+    }
+
+    /// 找到既没有配置也不占用旧凭据的自定义厂商编号。
+    /// taken: 已有配置及系统凭据的名称，不含凭据值
+    tool custom_id(taken: List[String]) -> String {
+        var used: Map[String, Bool] = Map.new()
+        for name in taken {
+            used.insert(key: name.lower(), value: true)
+        }
+        var n = 1
+        while used.contains("custom-\{n}") {
+            set n = n + 1
+        }
+        return "custom-\{n}"
+    }
+
     /// 选择厂商时只放行其中一个地址。
     tool providers() -> List[Service] {
         return services()
