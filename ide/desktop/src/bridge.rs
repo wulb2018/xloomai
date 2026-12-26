@@ -467,6 +467,19 @@ impl Session {
             effort: policy.effort,
         }))
     }
+    // Only while holding settings.lock. The session revision resets on each open.
+    fn profile_identity(&mut self) -> Result<String> {
+        let stamp = self
+            .profiles
+            .profile("stamp", json!({"expected":self.revision}))?;
+        Ok(json!([
+            "profile-v2",
+            self.group,
+            self.document.generation,
+            stamp.as_str().ok_or("设置摘要缺失")?
+        ])
+        .to_string())
+    }
     fn verify_selection(&mut self, voice: bool) -> Result<()> {
         let selected = if voice {
             &self.config.voice
@@ -504,6 +517,7 @@ impl Session {
             .profiles
             .profile("prepare", json!({"expected":self.revision,"change":change}))?;
         let plan = serde_json::from_value(data).map_err(why)?;
+        self.document.invalidate()?;
         // Stop the old recording before replacing a credential or publishing a new route.
         self.mic.take();
         if let Some((id, _host)) = self.dictation.take() {
@@ -805,7 +819,12 @@ impl Session {
                 {
                     return Err("仅开发版支持常驻，请勿附加文件。".into());
                 }
-                let identity = json!({"link":link,"model":model,"profile":json!([self.group,self.revision]).to_string()});
+                let (_guard, unchanged) = self.document.lock()?;
+                if !unchanged {
+                    return Err("模型设置已变化，请重新打开 IDE。".into());
+                }
+                let identity =
+                    json!({"link":link,"model":model,"profile":self.profile_identity()?});
                 let studio = self.studio.as_mut().unwrap();
                 let mut review = false;
                 let message = if matches!(text, "/常驻" | "/确认常驻") {

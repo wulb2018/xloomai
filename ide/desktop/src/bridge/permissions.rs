@@ -235,6 +235,7 @@ impl Session {
         if !unchanged {
             return Err(STALE.into());
         }
+        let profile = self.profile_identity()?;
         let id = &self.config.chat.selected;
         let model = self
             .config
@@ -247,7 +248,7 @@ impl Session {
         let mut identity = json!({
             "link":{"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,
                 "effort":self.config.efforts.get(id).map_or("",String::as_str)},
-            "model":model,"profile":json!([self.group,self.revision]).to_string()
+            "model":model,"profile":profile
         });
         let plan = self.studio.as_mut().ok_or(STALE)?.query(
             "xide.Studio",

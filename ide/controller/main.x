@@ -1,4 +1,6 @@
 use std.fs
+use std.hash
+use std.encode
 use std.json
 use std.text
 
@@ -258,6 +260,16 @@ strand Configuration @1 {
             return err(Problem.stale)
         }
         return ok(raw)
+    }
+
+    /// 核对设置原件并返回跨重启稳定的摘要，窗口修订号只检查当前调用。
+    tool stamp(expected: I64) -> Result[String, Problem] {
+        hold {
+            const raw = checked(expected)? else {
+                return err(Problem.stale)
+            }
+            return ok(encode.hex(hash.sha256(raw)))
+        }
     }
 
     /// 读取旧版配置。读取失败立即作废旧选择。

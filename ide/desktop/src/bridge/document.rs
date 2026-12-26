@@ -9,6 +9,7 @@ use std::{
 pub(super) struct Document {
     path: PathBuf,
     bytes: Option<Vec<u8>>,
+    pub(super) generation: String,
     pub(super) damaged: bool,
 }
 
@@ -27,6 +28,22 @@ fn read(path: &PathBuf) -> Result<Option<Vec<u8>>> {
     }
 }
 
+// A save may change only a credential, leaving settings.json byte-identical.
+// Publish a new local generation under settings.lock before changing either store.
+fn rotate(path: &PathBuf) -> Result<String> {
+    let id = format!(
+        "{:?}",
+        unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(why)?
+    );
+    let mut temp =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or("设置目录无效。")?).map_err(why)?;
+    temp.write_all(id.as_bytes()).map_err(why)?;
+    temp.as_file().sync_all().map_err(why)?;
+    temp.persist(path.with_extension("generation"))
+        .map_err(why)?;
+    Ok(id)
+}
+
 impl Document {
     pub(super) fn load(
         path: PathBuf,
@@ -42,6 +59,14 @@ impl Document {
         guard
             .try_lock()
             .map_err(|_| "另一个窗口正在保存设置，请稍后再试。")?;
+        let generation = match read(&path.with_extension("generation"))? {
+            Some(raw)
+                if raw.len() == 36 && raw.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-') =>
+            {
+                String::from_utf8(raw).map_err(why)?
+            }
+            _ => rotate(&path)?,
+        };
         let bytes = read(&path)?;
         let snapshot = read_snapshot()?;
         if read(&path)? != bytes {
@@ -51,6 +76,7 @@ impl Document {
         Ok((
             Self {
                 path,
+                generation,
                 bytes,
                 damaged,
             },
@@ -68,8 +94,15 @@ impl Document {
             .map_err(why)?;
         lock.try_lock()
             .map_err(|_| "另一个窗口正在保存设置，稍后再试。")?;
-        let unchanged = read(&self.path)? == self.bytes;
+        let unchanged = read(&self.path)? == self.bytes
+            && read(&self.path.with_extension("generation"))?.as_deref()
+                == Some(self.generation.as_bytes());
         Ok((lock, unchanged))
+    }
+
+    pub(super) fn invalidate(&mut self) -> Result<()> {
+        self.generation = rotate(&self.path)?;
+        Ok(())
     }
 
     pub(super) fn replace(&mut self, bytes: Vec<u8>, backup: bool) -> Result<Option<String>> {
