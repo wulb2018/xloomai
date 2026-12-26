@@ -73,7 +73,8 @@ record TimerBook {
 
 fn valid_reminder(job: Reminder) -> Bool {
     return job.id > 0 and job.due >= 0 and job.period >= 0 and job.period <= 5256000 and (
-        job.period == 0 or job.daily.is_empty()
+        job.period == 0
+        or job.daily.is_empty()
     ) and not job.task.trim().is_empty()
 }
 
@@ -102,7 +103,10 @@ fn timer_book(raw: String) -> Result[TimerBook, String] {
                 if item.id == current.id {
                     var next = current
                     set next.due = item.due
-                    if (current.period == 0 and current.daily.is_empty()) or item.due <= current.due or next != item {
+                    if (
+                        current.period == 0
+                        and current.daily.is_empty()
+                    ) or item.due <= current.due or next != item {
                         return err("执行记录与后续定时任务冲突，请核实原文件。")
                     }
                 }
@@ -199,6 +203,8 @@ strand TimerView @1 {
         const job = book.running else {
             return ok("定时任务 · 只读\n\{list}")
         }
-        return ok("定时任务 · 只读\n任务可能仍在其他窗口执行。不要重复启动。仅在原窗口已退出且结果已核实后，输入 /定时已核对 \{job.id} \{job.due} 清除本次标记，不会补发。\n\{json.pretty(job)}\n后续任务\n\{list}")
+        return ok(
+            "定时任务 · 只读\n任务可能仍在其他窗口执行。不要重复启动。仅在原窗口已退出且结果已核实后，输入 /定时已核对 \{job.id} \{job.due} 清除本次标记，不会补发。\n\{json.pretty(job)}\n后续任务\n\{list}",
+        )
     }
 }
