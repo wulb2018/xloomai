@@ -60,12 +60,6 @@ type "std.system.SystemErr" record size 128 align 8 {
     retry: "std.system.Retry" @124
 }
 
-type "std.voice.Capture" choice size 32 align 8 {
-    samples(pcm: "Bytes" @8, voice: "Bool" @24)
-    idle
-    disconnected
-}
-
 type "std.voice.Device" record size 48 align 8 {
     id: "Bytes" @0
     epoch: "I64" @16
@@ -75,25 +69,11 @@ type "std.voice.Device" record size 48 align 8 {
     output: "Bool" @42
 }
 
-type "std.voice.Format" record size 16 align 8 {
-    rate: "I64" @0
-    volume: "I64" @8
-}
-
-type "std.voice.Gesture" record size 16 align 8 {
-    id: "std.window.WindowId" @0
-    sequence: "I64" @8
-}
-
 type "std.voice.Recognizer" choice size 24 align 8 {
     local_system
     offline(engine: "String" @8)
     remote(service: "String" @8)
 }
-
-type "std.voice.StreamId" distinct "I64"
-
-type "std.window.WindowId" distinct "I64"
 
 iface "std.voice.Speech" @1 {
     fn devices() -> "Result[List[std.voice.Device], std.system.SystemErr]"
