@@ -1,6 +1,7 @@
 //! Desktop capabilities available only to the built-in document. No command lines,
 //! arbitrary paths, scripts or raw xhost packets cross the web boundary.
 mod document;
+mod permissions;
 use crate::{
     desktop::post,
     service::{Service, Vendor},
@@ -179,6 +180,10 @@ impl Host {
     fn query(&mut self, strand: &str, tool: &str, args: Value) -> Result<Value> {
         self.query_id = self.query_id.checked_add(1).ok_or("调用序号已用尽")?;
         self.call(self.query_id, strand, tool, args, 5000)?;
+        self.response()
+    }
+
+    fn response(&mut self) -> Result<Value> {
         loop {
             let mut r = self
                 .output
@@ -188,7 +193,13 @@ impl Host {
                 if let Some(e) = r["error"].as_str() {
                     return Err(e.into());
                 }
-                return Ok(r["ok"].take());
+                if r.get("error").is_some() {
+                    return Err("宿主回复无效。".into());
+                }
+                return r
+                    .get_mut("ok")
+                    .map(Value::take)
+                    .ok_or_else(|| "宿主没有返回结果。".into());
             }
         }
     }
@@ -248,6 +259,7 @@ struct Session {
     dictation: Option<(i64, Host)>,
     config: Profiles,
     document: document::Document,
+    history: permissions::History,
     profiles: Host,
     revision: i64,
     studio: Option<Host>,
@@ -260,6 +272,7 @@ struct Session {
     device: crate::io::Device,
     waiting: bool,
     player: crate::io::Device,
+    parallel: crate::io::Device,
     channel: String,
     processes: crate::io::Processes,
     // Drop after all child hosts and their handles.
@@ -330,6 +343,7 @@ impl Session {
             dictation: None,
             config,
             document,
+            history: Default::default(),
             profiles,
             revision,
             studio: None,
@@ -342,6 +356,7 @@ impl Session {
             device: Default::default(),
             waiting: false,
             player: Default::default(),
+            parallel: Default::default(),
             channel: String::new(),
             processes: Default::default(),
             _bundle: bundle,
@@ -352,6 +367,7 @@ impl Session {
         let mut data = json!(&self.config);
         data["event"] = json!("settings");
         data["revision"] = json!(self.revision);
+        data["permissionHistory"] = json!(self.history_available());
         data["damaged"] = json!(self.document.damaged);
         data["services"] = json!(self.catalog);
         data["listeners"] = json!(self.listeners);
@@ -503,6 +519,7 @@ impl Session {
         if plan.restart {
             self.studio = None;
             self.player = Default::default();
+            self.parallel = Default::default();
             self.processes = Default::default();
         }
         self.config = next;
@@ -606,6 +623,7 @@ impl Session {
             if self.config.chat.selected == id {
                 self.studio = None;
                 self.player = Default::default();
+                self.parallel = Default::default();
                 self.processes = Default::default();
             }
         }
@@ -623,6 +641,25 @@ impl Session {
                 json!({"input":input}),
                 30000,
             )?;
+        } else if self.studio.is_none()
+            && matches!(input.trim(), "/定时" | "/timers")
+            && files.as_array().is_some_and(Vec::is_empty)
+        {
+            let mut reader = Host::start(
+                &self.bin,
+                &[
+                    "--allow-read".into(),
+                    format!("xide.TimerView.desk={}", self.root.join("desk").display()),
+                    "xide.TimerView.xs".into(),
+                ],
+            )?;
+            let reply = reader.query("xide.TimerView", "inspect", json!({}))?;
+            if let Some(message) = reply["err"].as_str() {
+                return Err(message.into());
+            }
+            let message = reply["ok"].as_str().ok_or("无法读取定时任务。")?;
+            post(json!({"event":"answer","text":message,"review":false}));
+            return Ok(());
         } else {
             self.verify_selection(false)?;
             let id = &self.config.chat.selected;
@@ -784,14 +821,40 @@ impl Session {
                     file.display().to_string(),
                 ],
             )?);
-            self.activated(image.into())
+            self.activated(image.into(), String::new());
+            Ok(())
         }
     }
 
-    fn activated(&mut self, image: String) -> Result<()> {
+    fn activated(&mut self, image: String, mut warning: String) {
         self.last = image;
-        save(&self.root.join("active.txt"), self.last.as_bytes())?;
-        post(json!({"event":"app"}));
+        if let Err(e) = save(&self.root.join("active.txt"), self.last.as_bytes()) {
+            if !warning.is_empty() {
+                warning.push('\n');
+            }
+            warning.push_str(&format!(
+                "应用已在运行，但未能记录启动版本。下次打开可能仍是旧版。{e}"
+            ));
+        }
+        post(json!({"event":"app","warning":warning}));
+    }
+
+    fn replaced(&mut self, reply: Value) -> Result<()> {
+        let target = self.changing.take().ok_or("没有待确认的换版。")?;
+        let status = self
+            .settings
+            .call("replacement_status", json!({"packet":reply.to_string()}));
+        let reason = reply["error"].as_str().unwrap_or_default();
+        match status.as_ref().ok().and_then(Value::as_str) {
+            Some("applied") => self.activated(target, String::new()),
+            Some("unsaved") => self.activated(target, reason.into()),
+            Some("rejected") => return Err(reason.into()),
+            _ => {
+                self.app = None;
+                post(json!({"event":"stopped","app":false}));
+                return Err("换版结果未确认，已关闭应用。请核对数据后再打开，勿直接重试。".into());
+            }
+        }
         Ok(())
     }
 
@@ -802,6 +865,7 @@ impl Session {
         if self.waiting {
             let value = match self.channel.as_str() {
                 "player" => self.player.poll(),
+                "parallel" => self.parallel.poll(),
                 "process" => self.processes.poll(),
                 _ => self.device.poll(),
             };
@@ -825,45 +889,57 @@ impl Session {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(_) => {
                 *host = None;
+                if app {
+                    self.changing = None;
+                    post(json!({"event":"stopped","app":false}));
+                }
                 if !app {
                     self.processes = Default::default();
                     self.player = Default::default();
+                    self.parallel = Default::default();
                 }
                 return Err("宿主已经停止。".into());
             }
             Ok(v) => v,
         };
+        if app && self.changing.is_some() {
+            if r.get("id").is_none() && r["event"].is_string() {
+                return Ok(());
+            }
+            self.busy = None;
+            return self.replaced(r);
+        }
         if r["id"] == 2 {
             self.poll = Some(Instant::now() + Duration::from_millis(350));
             if r["ok"].as_str().is_some_and(|s| !s.is_empty()) {
                 post(json!({"event":"phase","text":r["ok"]}));
             }
-        } else if r["id"] == 1 || r["id"] == 3 {
+        } else if r["id"] == 1 {
             self.busy = None;
             if let Some(reason) = r["error"].as_str() {
                 if !app {
                     self.studio = None;
                     self.player = Default::default();
+                    self.parallel = Default::default();
                     self.processes = Default::default();
                 }
                 self.changing = None;
                 return Err(reason.into());
             }
-            if r["id"] == 3 {
-                if let Some(target) = self.changing.take() {
-                    self.activated(target)?;
-                }
-            } else if app {
+            if app {
                 post(json!({"event":"answer","text":r["ok"]}));
             } else if let Some(data) = r["ok"]["io"].as_str().filter(|s| !s.is_empty()) {
                 let mut op = serde_json::from_str::<Value>(data).map_err(why)?;
                 self.channel = op["channel"].as_str().unwrap_or_default().into();
                 match self.channel.as_str() {
+                    "parallel" => self
+                        .parallel
+                        .begin(data, &self.group, &self.bin, &self.root),
                     "player" => {
                         if op["start"] == true {
                             post(json!({"event":"unmount"}));
                         }
-                        self.player.begin(data, &self.group)
+                        self.player.begin(data, &self.group, &self.bin, &self.root)
                     }
                     "release_job" => {
                         let id = op["id"].as_u64().ok_or("缺少后台命令编号")?;
@@ -872,13 +948,17 @@ impl Session {
                         return Ok(());
                     }
                     "process" => self.processes.begin(op["target"].take()),
-                    _ => self.device.begin(data, &self.group),
+                    _ => self.device.begin(data, &self.group, &self.bin, &self.root),
                 }
                 self.busy = Some(false);
                 self.waiting = true;
                 post(json!({"event":"phase","text":"正在等待工具响应"}));
             } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
                 let page: Value = serde_json::from_str(screen).map_err(why)?;
+                if self.channel == "trial" && page["parallel"].as_u64().is_some_and(|n| n > 0) {
+                    // Promote the exact pipe that passed the X health checks.
+                    self.parallel = std::mem::take(&mut self.device);
+                }
                 if page.get("pageTicket").is_some() {
                     self.page_ticket = None;
                 }
@@ -958,6 +1038,7 @@ impl Session {
         // Preview and studio requests share the busy slot. Dictation has its own host
         // and must keep receiving control messages while that slot is occupied.
         match op {
+            "permissions" => self.permission_request(&request),
             "record" => {
                 if let Err(error) = self.begin_dictation(&request["token"]) {
                     post(json!({"event":"dictation","token":request["token"],"error":error}));
@@ -1004,6 +1085,7 @@ impl Session {
             } else {
                 self.studio = None;
                 self.player = Default::default();
+                self.parallel = Default::default();
                 self.processes = Default::default();
             }
             post(json!({"event":"stopped","app":self.app.is_some()}));

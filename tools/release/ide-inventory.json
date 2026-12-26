@@ -15,8 +15,8 @@
         40
       ],
       "ide/desktop/pack.cmd": [
-        19,
-        21
+        21,
+        23
       ],
       "ide/desktop/ui/frame.js": [
         35,
@@ -34,11 +34,11 @@
         57
       ],
       "ide/desktop/ui/main.js": [
-        15,
-        17,
-        18,
-        19,
-        20
+        76,
+        78,
+        79,
+        80,
+        81
       ],
       "ide/dist.sh": [
         10,
@@ -90,18 +90,18 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        701,
-        702,
-        703,
-        704,
-        705,
-        706,
-        707,
-        708,
-        709,
-        710,
-        711,
-        712
+        738,
+        739,
+        740,
+        741,
+        742,
+        743,
+        744,
+        745,
+        746,
+        747,
+        748,
+        749
       ],
       "ide/desktop/src/desktop.rs": [
         272,
@@ -149,19 +149,19 @@
         38
       ],
       "ide/desktop/src/bridge.rs": [
-        30,
-        32,
-        293
+        31,
+        33,
+        306
       ],
       "ide/desktop/src/desktop.rs": [
         44
       ],
       "ide/desktop/src/io.rs": [
-        187,
-        189,
-        190,
-        191,
-        197
+        192,
+        194,
+        195,
+        196,
+        202
       ],
       "ide/dist.sh": [
         10
@@ -320,13 +320,13 @@
     },
     "tool_lookup": {
       "ide/desktop/src/bridge.rs": [
-        37,
-        95,
-        282,
-        716
+        38,
+        96,
+        295,
+        753
       ],
       "ide/desktop/src/io.rs": [
-        184
+        189
       ],
       "ide/src/agent/mod.rs": [
         799
@@ -599,11 +599,11 @@
     ".md": 4,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 51,
+    ".rs": 52,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
-    ".x": 23,
+    ".x": 24,
     ".xaml": 1
   },
   "ide": [
@@ -615,14 +615,14 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "b760b19a7dcf4ba512971567a777fb07fec2f228f6c8e6dc36097d185a8888cd",
+  "inputs_sha256": "ebba75edcda72f215db533a9deb372381678bc00bea4cbf6e9e9deeb8945ff30",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
       "tracked_lock": true
     },
     "ide/recovery": {
-      "sources": 5,
+      "sources": 6,
       "tracked_lock": false
     },
     "ide/x": {

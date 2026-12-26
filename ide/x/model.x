@@ -222,8 +222,36 @@ fn model_policy(
     return ok(result)
 }
 
+// 两条运行路径共享同一个宿主终态约定。错误与 ok 不能共存。
+fn classify_replace(value: json.Value, expected: I64) -> String {
+    if number(v: value, key: "id") != expected {
+        return "unknown"
+    }
+    const ack = json.get[json.Value](value: value, path: "$.ok")
+    if json.get[json.Value](value: value, path: "$.error").is_ok() {
+        const reason = field(v: value, key: "error")
+        if ack.is_ok() or reason.is_empty() {
+            return "unknown"
+        }
+        if reason.starts_with("新版本已经换上，但是数据没有存好：") {
+            return "unsaved"
+        }
+        return "rejected"
+    }
+    if ack.is_ok() and ack.unwrap_or(json.Value.null) == json.Value.null {
+        return "applied"
+    }
+    return "unknown"
+}
+
 /// 设置窗口和宿主都从这里取得允许的厂商，不需要授予任何权限。
 strand Settings @1 {
+    /// 核对文本应用换版回执，不重发请求。
+    /// packet: 当前应用宿主返回的控制消息
+    tool replacement_status(packet: String) -> String {
+        return classify_replace(value: as_json(packet), expected: 3)
+    }
+
     /// 用文件状态决定可否写入，配置正文和系统密钥不进控制消息。
     /// damaged: 启动时读取到损坏的配置
     /// unchanged: 持有设置写锁后核对的原文件是否仍相同

@@ -25,9 +25,11 @@ header>:not(#entry){align-self:start}
 header #mark{margin-top:8px}
 header #action{margin-top:14px}
 textarea::placeholder,input::placeholder{color:var(--muted)}
-#action,.primary{color:white;background:linear-gradient(142deg,#637cff,#303cee 50%,#2733d0)}
-#action{width:46px;height:44px;border-radius:15px;display:grid;place-items:center;padding:0}
-#action:hover,.primary:hover{color:white;filter:brightness(1.12)}
+button.primary{color:white;background:linear-gradient(142deg,#455ff1,#303cee 50%,#2733d0)}
+#action{color:white;background:linear-gradient(142deg,#637cff,#303cee 50%,#2733d0);width:46px;height:44px;border-radius:15px;display:grid;place-items:center;padding:0}
+#action:hover{color:white;filter:brightness(1.12)}
+button.primary:enabled:hover{background:linear-gradient(142deg,#374ee4,#2634dc 50%,#1d28bb)}
+button.primary:enabled:active{background:#202cb9;filter:none}
 #action svg{width:24px;height:24px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
 #send,#stop,[data-state=send] #mic,[data-state=stop] #mic{display:none}
 [data-state=send] #send,[data-state=stop] #stop{display:block}
@@ -99,7 +101,7 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 #appInfo summary::after{content:"";border:solid var(--muted);border-width:0 1px 1px 0;width:5px;height:5px;transform:rotate(45deg);margin:0 4px 3px 0;flex-shrink:0}
 #appInfo[open] summary::after{transform:rotate(225deg);margin-top:6px}
 #releaseInfo{position:absolute;top:45px;left:12px;right:12px;z-index:2;border:1px solid var(--line);background:white;border-radius:12px;box-shadow:0 6px 18px #1728581a;padding:12px;font-size:13px;overflow-wrap:anywhere}
-#back{font-size:12px;color:var(--accent);font-weight:600;background:var(--soft);padding:2px 8px;border-radius:6px}
+#returnBase,#back{flex:none;font-size:12px;color:var(--accent);font-weight:600;background:var(--soft);padding:2px 8px;border-radius:6px}
 
 #window[data-inspect] > :not(#surface),#window[data-inspect] #surface > :not(iframe){display:none!important}
 #window[data-inspect] #surface{padding:0;pointer-events:none}
@@ -123,3 +125,19 @@ body:has(#askDraft[open]) #window{min-height:300px}
 #pageGrip{position:absolute;bottom:0;right:2px;width:22px;height:22px;cursor:nwse-resize;touch-action:none}
 #pageGrip::after{content:'';display:block;position:absolute;right:6px;bottom:6px;width:6px;height:6px;border:solid var(--muted);border-width:0 2px 2px 0}
 #releaseInfo{max-height:120px;overflow:auto;white-space:pre-wrap}
+
+#permissions{overflow-wrap:anywhere}
+#permissionsTitle{font-size:16px}
+#permissionMessage{margin:10px 0;color:var(--muted)}
+#permissionMessage:empty{display:none}
+#permissionCard{margin:10px 0;padding:12px 14px;border-radius:12px;background:var(--soft)}
+#permissionState{flex:none;font-size:12px;color:#2634aa}
+#permissionFields{display:grid;grid-template-columns:6em minmax(0,1fr);gap:5px;margin:12px 0;font-size:13px}
+#permissionFields dt{color:var(--muted)}
+#permissionFields dd{margin:0;unicode-bidi:plaintext;white-space:pre-wrap}
+#permissionActions,#permissionReview{border-top:1px solid #d2daf5;padding-top:8px}
+#permissionActions button:hover{background:white}
+#permissionActions #withdrawPermission,#permissionReview #confirmWithdrawal{color:#a1263e}
+#permissionReview #confirmWithdrawal{background:white}
+#permissionReview p{font-size:13px;margin:0 0 8px}
+#permissions>.sub{margin-bottom:0}

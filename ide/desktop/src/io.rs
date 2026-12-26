@@ -9,6 +9,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{IpAddr, ToSocketAddrs},
     os::windows::process::CommandExt,
+    path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -31,6 +32,8 @@ struct Target {
     url: String,
     command: String,
     args: Vec<String>,
+    empty_folders: Vec<String>,
+    profile: String,
     env: Dict,
     headers: Dict,
 }
@@ -162,6 +165,8 @@ struct Pipe {
     child: Child,
     send: Sender<String>,
     receive: Receiver<String>,
+    // Drop runs after the child is reaped, including timeout and cancellation.
+    _empty_folders: Vec<tempfile::TempDir>,
 }
 
 impl Drop for Pipe {
@@ -198,6 +203,19 @@ impl Pipe {
                 cmd.env(key, value);
             }
         }
+        let mut empty_folders = Vec::new();
+        for key in &t.empty_folders {
+            if key.is_empty() || key.contains(['=', '\0']) {
+                return Err("试启动文件夹依赖名无效。".into());
+            }
+            let folder = tempfile::Builder::new()
+                .prefix("x-trial-")
+                .tempdir()
+                .map_err(|e| format!("无法创建试启动目录。{e}"))?;
+            let path = folder.path().to_str().ok_or("试启动目录路径无效。")?;
+            cmd.arg("--allow-read").arg(format!("{key}={path}"));
+            empty_folders.push(folder);
+        }
         let mut child = cmd
             .args(t.args)
             .envs(t.env)
@@ -232,6 +250,7 @@ impl Pipe {
             child,
             send,
             receive,
+            _empty_folders: empty_folders,
         })
     }
 }
@@ -265,14 +284,50 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn begin(&mut self, raw: &str, group: &str) {
-        if let Err(e) = self.launch(raw, group) {
+    pub fn begin(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) {
+        if let Err(e) = self.launch(raw, group, bin, root) {
             self.immediate = Some(json!({"error":e}));
             self.finish = true;
         }
     }
-    fn launch(&mut self, raw: &str, group: &str) -> Result<()> {
+    fn launch(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) -> Result<()> {
         let mut op: Operation = serde_json::from_str(raw).map_err(|_| "读写参数无效")?;
+        if op.channel == "trial" && op.start {
+            // A trial may only boot the packaged host with candidate images.
+            if !op.credential.is_empty()
+                || !op.target.env.is_empty()
+                || !op.target.url.is_empty()
+                || !op.write.is_empty()
+                || op.target.args.first().map(String::as_str) != Some("--control")
+                || op.target.args.len() < 2
+                || op.target.args[1..]
+                    .iter()
+                    .any(|arg| !Path::new(arg).is_absolute() || !arg.ends_with(".xs"))
+            {
+                return Err("试启动参数无效。".into());
+            }
+            op.target.command = bin
+                .join("xhost.exe")
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "试启动宿主路径无效。")?;
+            // The trusted strand supplies an opaque version key, never a state path.
+            let key = &op.target.profile;
+            if !key.is_empty() {
+                if key.len() != 64 || !key.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+                    return Err("独立版本标识无效。".into());
+                }
+                let state = root
+                    .join("parallel")
+                    .join(key)
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "独立数据路径无效。")?;
+                op.target.args.splice(1..1, ["--state".into(), state]);
+            }
+        } else if !op.target.empty_folders.is_empty() || !op.target.profile.is_empty() {
+            return Err("临时文件夹只能用于独立试启动。".into());
+        }
         if !op.credential.is_empty() {
             let address = binding(&op.credential, &op.target.url)?;
             let (secret, bound) = Keys::open(&format!("ext-{group}"))?
