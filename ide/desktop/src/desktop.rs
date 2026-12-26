@@ -384,7 +384,8 @@ unsafe fn connect(
                 }
                 "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
                 | "vault" | "chooseDraft" | "observed" | "page" | "submit" | "stop" | "save"
-                | "permissions" | "resume" | "rebuildSettings" | "dictation" => {
+                | "permissions" | "rememberListing" | "resume" | "rebuildSettings"
+                | "dictation" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });

@@ -126,7 +126,8 @@ impl Host {
                 .unwrap_or_default()
         });
         let host = Self {
-            query_id: 0,
+            // Reserve 1 and 2 for asynchronous Studio replies and progress.
+            query_id: 2,
             child,
             output,
             private_image: None,
@@ -1069,6 +1070,14 @@ impl Session {
                 self.open(path)?;
             } else {
                 self.device = Default::default();
+                if r["ok"]["review"] == true
+                    && r["ok"]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with("请求确认 · list_folder\n"))
+                    && self.listing_review(&r["ok"]["message"])?
+                {
+                    return Ok(());
+                }
                 post(
                     json!({"event":"answer","text":r["ok"]["message"],"review":r["ok"]["review"]}),
                 );
@@ -1163,6 +1172,12 @@ impl Session {
             && request["revision"].as_i64() != Some(self.revision)
         {
             return Err("设置页面已过期，请重新打开设置。".into());
+        }
+        if op == "rememberListing" && self.busy.is_none() {
+            return self.remember_listing(&request);
+        }
+        if op != "submit" || request["input"] != "/时钟" {
+            self.history.clear_offer();
         }
         if op == "stop" {
             self.resident_review = None;

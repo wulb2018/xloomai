@@ -1137,6 +1137,60 @@ strand Studio @1 {
         return ok(json.encode(packet))
     }
 
+    /// 只从 X 的待确认请求取目录，页面不提供授权目标。
+    tool listing_plan(link: Connection, model: String, profile: String) -> Option[String] {
+        if busy or connecting or not paused or queue.is_empty() or queue[0].name != "list_folder" or requested_by != some(
+            command_owner(link: link, model: model),
+        ) {
+            return none
+        }
+        const owner = notice_owner(link: link, model: model, profile: profile) else {
+            return none
+        }
+        const path = local_path(field(v: queue[0].args, key: "path"))
+        if not file_ok(path) or revision.is_empty() or desk.read_text(
+            "apps/\{active}.json",
+        ).unwrap_or("") != revision {
+            return none
+        }
+        return some(
+            json.encode(
+                [
+                    owner.project,
+                    owner.provider,
+                    owner.model,
+                    path,
+                    queue[0].id,
+                    fingerprint(revision),
+                ],
+            ),
+        )
+    }
+
+    /// 仅在宿主已核对双方的审批并释放实际目录后接收文件名。
+    tool listing_result(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+        names: List[String],
+    ) -> Panel uses fire {
+        if listing_plan(
+            link: link,
+            model: model,
+            profile: profile,
+        ) != some(expected) or names.len() > 300 {
+            return say("目录请求已变化，结果未发送。")
+        }
+        set paused = false
+        set target_json = copy("")
+        set requested_by = none
+        set ready_result = copy(some(json.encode(names)))
+        const reply = fire dispatch(input: "", link: link, model: model)
+            compensate none
+        return reply
+    }
+
     /// 桌面只可转交当前正在等待用户确认的命令。先展示，再核对同一份计划并消费。
     tool resident_plan(
         link: Connection,
@@ -1389,6 +1443,9 @@ strand Studio @1 {
             const spec = isolated(call: call, bin: kit.place())?
             set target_json = copy(json.encode(spec))
             set hint = "此操作的结果将发给所选模型。"
+            if call.name == "list_folder" {
+                set requested_by = copy(some(command_owner(link: link, model: model)))
+            }
             if call.name == "change_file" {
                 set hint = "覆盖前把旧文件移入同目录的 X-Recovery，删除会送入系统回收站。"
             }

@@ -81,7 +81,10 @@ input,select{display:block;width:100%;padding:8px 10px;margin-top:5px;border-rad
 pre{white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;max-height:315px;scrollbar-width:thin;margin:5px 0 2px;font:14px/1.65 "Microsoft YaHei UI",sans-serif}
 pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 #result.error strong{color:#bb2442}
-#review{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+#listingDetails summary{font-size:13px;cursor:pointer;color:#3347cc;padding:6px 0}
+#listingFacts{max-height:125px;font-size:12px}
+#result:has(#listingDetails[open]) #report{max-height:150px}
+#review{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:12px}
 @media(prefers-reduced-motion:no-preference){#activity svg{stroke-dasharray:68 22;animation:weave 2.4s linear infinite}@keyframes weave{to{stroke-dashoffset:-90}}}
 @media(forced-colors:active){button,#action{border:1px solid ButtonText}textarea:focus{outline:1px solid Highlight}.threads{display:none}}
 

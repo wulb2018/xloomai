@@ -8,7 +8,15 @@ let mode = 'studio', state = 'idle', hasApp = false, config;
 let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
 
-let permissionRequest=0, permissionTicket=null;
+let permissionRequest=0, permissionTicket=null, listingTicket=null;
+$('rememberListing').onclick=()=>{
+  if(!listingTicket || state!=='idle' || mode!=='studio' || $('review').hidden)return;
+  state='busy';
+  const ticket=listingTicket;
+  listingTicket=null;
+  progress('正在重新核对目录和审批');
+  send('rememberListing',{ticket});
+};
 function clearPermissionPage(){
   ++permissionRequest;
   permissionTicket=null;
@@ -31,7 +39,7 @@ function renderPermission(r){
   if(!item){$('permissionMessage').textContent='当前没有本地长期审批记录。';return;}
   const a=item.approval, b=a.binding, s=b.scope;
   permissionTicket=r.ticket;
-  $('permissionMessage').textContent=item.withdrawal?'已在本地撤销。请另行核对提供方和已打开的资源。':'';
+  $('permissionMessage').textContent=item.withdrawal?(s.provider==='local-directory-v1'&&s.principal==='xstudio-local'?'本机目录授权已撤销，下次将重新询问。':'已在本地撤销。请另行核对提供方和已打开的资源。'):'';
   $('permissionApp').textContent=s.app;
   $('permissionState').textContent=({withdrawn:'本地已撤销',expired:'已过期',clock:'请核对系统时间',recorded:'已记录'})[page.state]||'待核对';
   const date=ms=>ms==null?'暂无':Number.isSafeInteger(ms)&&Number.isFinite(new Date(ms).valueOf())?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'时间超出显示范围';
@@ -212,6 +220,7 @@ function show(message, error = false, review = false) {
   $('report').classList.toggle('code', mode === 'studio' && message.includes('main.x\n'));
   $('report').scrollTop = 0;
   $('review').hidden = !review;
+  if(!review)$('listingDetails').hidden=true;
   $('copy').textContent = '复制';
   refresh();
   input.focus();
@@ -606,9 +615,18 @@ host.addEventListener('message', ({data:r}) => {
       break;
     case 'screen': renderSurface(r); break;
     case 'answer':
+      listingTicket=r.listing?.ticket??null;
+      $('rememberListing').hidden=!listingTicket;
       $('approveAction').dataset.text = r.resident ? '/确认常驻' : '/确认';
-      $('approveAction').textContent = r.resident ? '确认常驻' : '确认';
-      show(r.text, false, r.review);
+      $('approveAction').textContent = r.resident ? '确认常驻' : listingTicket ? '仅这次' : '确认';
+      $('listingDetails').hidden=!listingTicket;
+      $('listingDetails').open=false;
+      $('listingFacts').textContent=listingTicket ? JSON.stringify(r.listing.page,null,2) : '';
+      if(listingTicket){
+        const {offer}=r.listing.page, b=offer.evidence.binding;
+        const expiry=new Date(offer.expires).toLocaleString('zh-CN',{hour12:false});
+        show(b.scope.app+' · 列出目录\n'+b.purpose+'\n\n选择“允许 7 天”，同一项目版本和模型可自动获取本层名称，不读取内容。授权到 '+expiry+'，可在授权记录中撤销。仅这次按普通目录请求执行，包含大小和修改时间。',false,true);
+      }else show(r.text, false, r.review);
       if (queued && $('review').hidden) { const next=queued; queued=''; submit(next); }
       else { restoreQueue(); refresh(); }
       break;
