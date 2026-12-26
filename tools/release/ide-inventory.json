@@ -14,6 +14,9 @@
         38,
         40
       ],
+      "ide/desktop/pack.cmd": [
+        17
+      ],
       "ide/desktop/ui/frame.js": [
         35,
         36,
@@ -190,6 +193,9 @@
       ],
       "ide/src/win/shell.rs": [
         127
+      ],
+      "ide/x/start.ps1": [
+        7
       ],
       "tools/release/pack.sh": [
         12,
@@ -467,23 +473,108 @@
       }
     }
   },
+  "desktop": {
+    "dependencies": {
+      "common": {
+        "base64": {
+          "locked": [
+            "0.23.1"
+          ],
+          "path": null
+        },
+        "reqwest": {
+          "locked": [
+            "0.13.5"
+          ],
+          "path": null
+        },
+        "serde": {
+          "locked": [
+            "1.0.230"
+          ],
+          "path": null
+        },
+        "serde_json": {
+          "locked": [
+            "1.0.157"
+          ],
+          "path": null
+        },
+        "tempfile": {
+          "locked": [
+            "3.27.0"
+          ],
+          "path": null
+        },
+        "webview2-com": {
+          "locked": [
+            "0.39.1"
+          ],
+          "path": null
+        },
+        "windows": {
+          "locked": [
+            "0.62.2"
+          ],
+          "path": null
+        },
+        "windows-sys": {
+          "locked": [
+            "0.61.2"
+          ],
+          "path": null
+        },
+        "x_keys": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../../runtime/keys"
+        },
+        "x_mic": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../../runtime/mic"
+        },
+        "x_pdf": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../../runtime/pdf"
+        },
+        "x_shell": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../../runtime/shell"
+        }
+      }
+    },
+    "entry": "xstudio",
+    "executables": [
+      "x",
+      "xhost",
+      "xstudio",
+      "xtest"
+    ]
+  },
   "files": {
     "": 1,
     ".cmd": 3,
     ".css": 2,
     ".html": 3,
     ".ico": 2,
-    ".js": 8,
-    ".lock": 3,
+    ".js": 9,
+    ".lock": 4,
     ".manifest": 1,
-    ".md": 2,
-    ".pack": 1,
+    ".md": 4,
+    ".pack": 3,
     ".ps1": 2,
     ".rs": 50,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
-    ".x": 11,
+    ".x": 22,
     ".xaml": 1
   },
   "ide": [
@@ -495,5 +586,19 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "1bc2eaa34ca15ba0846f6d45012aebe440b5f525f7215e5f97cc82fcbbae1c3c"
+  "inputs_sha256": "2a960d1d43e8bac49c7f6af5de9e96e8b38839ba387e199725be08370692372c",
+  "x_packages": {
+    "ide/controller": {
+      "sources": 6,
+      "tracked_lock": true
+    },
+    "ide/recovery": {
+      "sources": 5,
+      "tracked_lock": false
+    },
+    "ide/x": {
+      "sources": 11,
+      "tracked_lock": true
+    }
+  }
 }

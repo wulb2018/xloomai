@@ -11,3 +11,15 @@ A 在工作树根用 Python 3.11+ 运行 `python -B tools/release/ide_inventory.
 | 资源 | 手册、技能、规范与编辑器 | 编译期嵌入提示、技能和网页，应用可附在 IDE 可执行文件尾部 | 核对 include 宏、临时目录、环境变量、代理传递和平台库，禁止提交用户值 |
 
 初扫构建工具 60 行、嵌入资源 35、环境 30、固定路径候选 27、原生接口 49、工具查找 20。运行入口见 ide/src/main.rs，非 Windows 分支只打印提示。未验二进制加载闭包、应用实机离线运行、干净机器和回退，待 R29、L28 后由 L29 复查。
+
+## L29 新增工作区
+
+自 908b6a1 的输入起一并核对 ide/controller、ide/recovery 和 ide/desktop。
+两份 Cargo.toml 只配对同目录 Cargo.lock，先核实根包直接依赖再列同名版本。
+xstudio 共 12 项直接依赖，其中 x_keys、x_mic、x_pdf、x_shell 为本地路径。
+桌面打包脚本提及 x、xhost、xtest、xstudio。清单只记录脚本引用，不表示已经完成打包。
+主控 6 份、恢复 5 份、原 IDE 11 份 X 源码。只将 git 跟踪的 x.lock 计为随包输入。
+
+A 在各端对同一提交比较完整 JSON。WSL 若无法识别 Windows worktree 的盘符，
+用本次进程的 GIT_DIR 和 GIT_WORK_TREE 指向对应索引和 Linux 工作树，不要改全局配置。
+没有 .git 的测试副本不能单独作清单证据。另核对 .cmd 和 .ps1 中的构建工具和环境候选行。
