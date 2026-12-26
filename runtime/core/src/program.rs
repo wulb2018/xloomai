@@ -104,6 +104,10 @@ impl Program {
 
     /// 同一次执行保留兼容回答与结构化事实。
     pub fn run(&self, call: Call, stop: &Stop) -> Report {
+        self.run_named(call, stop, None)
+    }
+
+    pub(super) fn run_named(&self, call: Call, stop: &Stop, _original: Option<&Path>) -> Report {
         if call.limit.is_zero() {
             return Detail::before(Stage::Limit, Cause::library(Reason::TimedOut))
                 .failed(Failure::Timeout);
@@ -124,6 +128,11 @@ impl Program {
             },
         };
         let mut command = Command::new(&self.path);
+        #[cfg(unix)]
+        if let Some(path) = _original {
+            use std::os::unix::process::CommandExt;
+            command.arg0(path);
+        }
         command
             .args(&call.args)
             .current_dir(&folder)

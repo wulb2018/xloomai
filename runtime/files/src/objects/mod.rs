@@ -15,6 +15,10 @@ mod os;
 pub mod watch;
 
 pub type Names = Vec<OsString>;
+/// Identity of a host-held file without reopening its name.
+pub fn file_identity(file: &File) -> io::Result<(u64, Vec<u8>)> {
+    os::identity(file)
+}
 type Result<T> = io::Result<T>;
 #[derive(Default, Clone, Copy)]
 pub struct Rights {

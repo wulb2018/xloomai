@@ -11,6 +11,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use x_files::objects::Root;
+mod scoped;
+pub use scoped::*;
 
 fn deny() -> io::Error {
     ErrorKind::PermissionDenied.into()
@@ -100,6 +102,8 @@ struct Decision {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct History {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
     principal: String,
     clock: i64,
     items: Vec<Decision>,
@@ -135,6 +139,9 @@ pub struct DirectoryBook {
 const MAX: u64 = 2 << 20;
 impl DirectoryBook {
     pub fn create(path: &Path, principal: &str) -> io::Result<Self> {
+        Self::create_for(path, principal, None)
+    }
+    fn create_for(path: &Path, principal: &str, provider: Option<String>) -> io::Result<Self> {
         if principal.trim().is_empty() || principal.len() > 1024 {
             return Err(deny());
         }
@@ -142,6 +149,7 @@ impl DirectoryBook {
         let mut book = Self {
             file,
             state: History {
+                provider,
                 principal: principal.into(),
                 ..History::default()
             },
@@ -151,6 +159,9 @@ impl DirectoryBook {
         Ok(book)
     }
     pub fn recover(path: &Path, principal: &str) -> io::Result<Self> {
+        Self::recover_for(path, principal, None)
+    }
+    fn recover_for(path: &Path, principal: &str, provider: Option<String>) -> io::Result<Self> {
         let mut file = Self::open(path, false)?;
         let mut data = Vec::new();
         Read::by_ref(&mut file)
@@ -163,7 +174,7 @@ impl DirectoryBook {
             return Err(invalid());
         }
         let state: History = serde_json::from_slice(&data[64..])?;
-        if state.principal != principal || state.items.len() > 128 {
+        if state.provider != provider || state.principal != principal || state.items.len() > 128 {
             return Err(deny());
         }
         Ok(Self {
@@ -242,10 +253,13 @@ impl DirectoryBook {
             return Err(deny());
         }
         let (_, binding) = r.resolve()?;
+        self.make_offer(binding, r.directory, expires)
+    }
+    fn make_offer(&self, binding: Value, path: &Path, expires: i64) -> io::Result<Offer> {
         let offer = Offer {
             serial: self.state.items.len() as i64 + 1,
             binding,
-            path: r.directory.to_owned(),
+            path: path.to_owned(),
             expires,
         };
         if serde_json::to_vec(&offer.value())?.len() > 8192 {
@@ -260,6 +274,9 @@ impl DirectoryBook {
             return Err(deny());
         }
         let issued = self.clock(current)?;
+        self.record(offer, issued)
+    }
+    fn record(&mut self, offer: Offer, issued: i64) -> io::Result<i64> {
         if issued >= offer.expires {
             return Err(deny());
         }
