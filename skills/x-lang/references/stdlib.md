@@ -519,3 +519,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 30　`std.release`
 
 `locate` 按构建机和目标 `Platform` 选择唯一 `Tool`。按 `Bundle` 分开应用和工具链。`Manifest` 含带 `Kind` 的 `Entry` 与锁定的 `Dependency`，用 `Limits` 预检，失败返回 `Problem`。
+
+## 31　`std.slots`
+
+`Slot` 和 `Proposal` 指明升级目标。`Launcher@1` 读取 `State`、`Phase` 和受信 `Evidence`，结合 `Health` 得出 `Next`。每步核对版本并重新读取。
