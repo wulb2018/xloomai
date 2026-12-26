@@ -1,3 +1,4 @@
+pub(in crate::runtime::v5::allowed) mod endpoint;
 mod sessions;
 use super::*;
 use std::{
@@ -583,7 +584,7 @@ impl Call<'_> {
                     turn.stop.stopped() || loan.handle.closed()
                 })
                 .unwrap_or_else(|e| (problem(op, e, None, None), None)),
-                Device::Reader(_) | Device::Session(_) => unreachable!(),
+                Device::Network(_) | Device::Reader(_) | Device::Session(_) => unreachable!(),
             };
             Some((turn, loan, reply, next))
         });

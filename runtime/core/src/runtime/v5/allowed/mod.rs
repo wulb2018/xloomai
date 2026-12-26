@@ -22,6 +22,7 @@ mod native;
 pub use native::NativeAdapter;
 mod readers;
 pub(in crate::runtime) use readers::counts as reader_counts;
+pub use readers::objects::endpoint::{Network, NetworkPort, Service};
 pub(super) use readers::{Delivery, Readers};
 mod programs;
 mod system;
@@ -44,6 +45,11 @@ enum Kind {
     Directory,
     Changes,
     Sessions,
+    Server,
+    Tcp,
+    Udp,
+    Listener,
+    Resolver,
     Console,
     Clock,
     Environment,
@@ -62,6 +68,11 @@ pub(super) enum Contract {
     Directory,
     Changes,
     Sessions,
+    Server,
+    Tcp,
+    Udp,
+    Listener,
+    Resolver,
     Console,
     Clock,
     Environment,
@@ -84,6 +95,11 @@ impl Kind {
             Self::Directory => "目录项",
             Self::Changes => "目录观察",
             Self::Sessions => "进程会话",
+            Self::Server => "Server",
+            Self::Tcp => "Tcp",
+            Self::Udp => "Udp",
+            Self::Listener => "Listener",
+            Self::Resolver => "Resolver",
             Self::Console => "标准流",
             Self::Clock => "时钟",
             Self::Environment => "启动环境",
@@ -99,6 +115,11 @@ impl Kind {
             Self::Directory => "std.os.Directory@1",
             Self::Changes => "std.os.Changes@1",
             Self::Sessions => "std.os.Sessions@1",
+            Self::Server => "std.net.Server@1",
+            Self::Tcp => "std.net.Tcp@1",
+            Self::Udp => "std.net.Udp@1",
+            Self::Listener => "std.net.Listener@1",
+            Self::Resolver => "std.net.Resolver@1",
             Self::Console => "std.system.Console@1",
             Self::Clock => "std.system.Clock@1",
             Self::Events => "std.system.Events@1",
@@ -110,11 +131,16 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 18] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
         Self::Sessions,
+        Self::Server,
+        Self::Tcp,
+        Self::Udp,
+        Self::Listener,
+        Self::Resolver,
         Self::Clock,
         Self::Console,
         Self::Environment,
@@ -133,6 +159,11 @@ impl Contract {
             Self::Directory => Kind::Directory,
             Self::Changes => Kind::Changes,
             Self::Sessions => Kind::Sessions,
+            Self::Server => Kind::Server,
+            Self::Tcp => Kind::Tcp,
+            Self::Udp => Kind::Udp,
+            Self::Listener => Kind::Listener,
+            Self::Resolver => Kind::Resolver,
             Self::Clock => Kind::Clock,
             Self::Console => Kind::Console,
             Self::Events => Kind::Events,
@@ -148,6 +179,11 @@ impl Contract {
             Self::Directory => "std.os.Directory",
             Self::Changes => "std.os.Changes",
             Self::Sessions => "std.os.Sessions",
+            Self::Server => "std.net.Server",
+            Self::Tcp => "std.net.Tcp",
+            Self::Udp => "std.net.Udp",
+            Self::Listener => "std.net.Listener",
+            Self::Resolver => "std.net.Resolver",
             Self::Console => "std.system.Console",
             Self::Clock => "std.system.Clock",
             Self::Events => "std.system.Events",
@@ -166,6 +202,11 @@ impl Contract {
         static ENVIRONMENT: OnceLock<Abi> = OnceLock::new();
         static FILES: OnceLock<Abi> = OnceLock::new();
         static SESSIONS: OnceLock<Abi> = OnceLock::new();
+        static SERVER: OnceLock<Abi> = OnceLock::new();
+        static TCP: OnceLock<Abi> = OnceLock::new();
+        static UDP: OnceLock<Abi> = OnceLock::new();
+        static LISTENER: OnceLock<Abi> = OnceLock::new();
+        static RESOLVER: OnceLock<Abi> = OnceLock::new();
         static CHANGES: OnceLock<Abi> = OnceLock::new();
         static DIRECTORY: OnceLock<Abi> = OnceLock::new();
         static CLOCK: OnceLock<Abi> = OnceLock::new();
@@ -182,6 +223,11 @@ impl Contract {
             Self::Directory => (&DIRECTORY, include_str!("os-directory.xir")),
             Self::Changes => (&CHANGES, include_str!("os-changes.xir")),
             Self::Sessions => (&SESSIONS, include_str!("os-sessions.xir")),
+            Self::Server => (&SERVER, include_str!("net-server.xir")),
+            Self::Tcp => (&TCP, include_str!("net-tcp.xir")),
+            Self::Udp => (&UDP, include_str!("net-udp.xir")),
+            Self::Listener => (&LISTENER, include_str!("net-listener.xir")),
+            Self::Resolver => (&RESOLVER, include_str!("net-resolver.xir")),
             Self::Console => (&CONSOLE, include_str!("system-console.xir")),
             Self::Clock => (&CLOCK, include_str!("system-clock.xir")),
             Self::Events => (&EVENTS, include_str!("system-events.xir")),
@@ -235,6 +281,7 @@ pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str
 }
 
 enum What {
+    Endpoint(Kind, Arc<Network>, OnceLock<StrandId>),
     Sessions(Arc<crate::program::session::Grant>, OnceLock<StrandId>),
     Objects(Kind, Arc<x_files::objects::Root>, OnceLock<StrandId>),
     Console(Arc<streams::Endpoints>),
@@ -262,7 +309,7 @@ impl What {
         match self {
             Self::Folder(_) => Kind::Folder,
             Self::Environment(_) => Kind::Environment,
-            Self::Objects(k, ..) => *k,
+            Self::Endpoint(k, ..) | Self::Objects(k, ..) => *k,
             Self::Sessions(..) => Kind::Sessions,
             Self::Console(_) => Kind::Console,
             Self::Clock(_) => Kind::Clock,
@@ -275,7 +322,7 @@ impl What {
         match self {
             Self::Folder(f) => f.place(),
             Self::Environment(_) => "std.os.Environment@1".into(),
-            Self::Objects(k, ..) => k.iface().into(),
+            Self::Endpoint(k, ..) | Self::Objects(k, ..) => k.iface().into(),
             Self::Sessions(..) => Kind::Sessions.iface().into(),
             Self::Console(_) => "std.system.Console@1".into(),
             Self::Clock(_) => "std.system.Clock@1".into(),
@@ -299,10 +346,24 @@ pub(super) struct Site {
     gate: Arc<Gate>,
 }
 
+impl Site {
+    pub(super) fn revoke_endpoint(&self) {
+        self.turns.close();
+        self.gate.readers.revoke();
+    }
+}
+
 #[derive(Default)]
 pub(in crate::runtime) struct Allowed(Vec<Grant>);
 
 impl Allowed {
+    pub(super) fn endpoints(&self) -> Vec<Arc<Site>> {
+        self.0
+            .iter()
+            .filter(|g| matches!(g.site.what, What::Endpoint(..)))
+            .map(|g| g.site.clone())
+            .collect()
+    }
     // 只在还有后台工作时保留旧代。外部的复核凭据不影响回收。
     fn prune(&mut self) {
         self.0.retain(|g| !g.site.gate.drained());
@@ -562,6 +623,11 @@ impl Call<'_> {
         };
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
+            Contract::Server
+            | Contract::Tcp
+            | Contract::Udp
+            | Contract::Listener
+            | Contract::Resolver => self.endpoint(site, contract, member, input, mem).await?,
             Contract::Sessions => self.sessions(site, member, input, mem).await?,
             Contract::Environment => self.environment(site, member, input, mem).await?,
             Contract::Files | Contract::Directory | Contract::Changes => {

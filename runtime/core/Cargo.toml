@@ -26,6 +26,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 
 native-tls = "0.2"
+httparse = "1"
+socket2 = { version = "0.6", features = ["all"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

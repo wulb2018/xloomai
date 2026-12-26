@@ -1,0 +1,102 @@
+xir 0.2
+unit "std.net" library
+
+type "std.net.ExchangeId" distinct "I64"
+
+type "std.net.Header" record size 32 align 8 {
+    name: "String" @0
+    value: "String" @16
+}
+
+type "std.net.Message" choice size 24 align 8 {
+    text(body: "String" @8)
+    bytes(body: "Bytes" @8)
+}
+
+type "std.net.Method" choice size 4 align 4 {
+    get
+    head
+    post
+    put
+    patch
+    delete
+}
+
+type "std.net.Request" record size 56 align 8 {
+    method: "std.net.Method" @0
+    url: "String" @8
+    headers: "List[std.net.Header]" @24
+    body: "Bytes" @32
+    timeout: "Duration" @48
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+iface "std.net.Server" @1 {
+    fn open(timeout_ms: "I64") -> "Result[std.net.ExchangeId, std.system.SystemErr]" uses fire
+    fn request(id: "std.net.ExchangeId") -> "Result[std.net.Request, std.system.SystemErr]"
+    fn begin(id: "std.net.ExchangeId", status: "U16", headers: "List[std.net.Header]") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn chunk(id: "std.net.ExchangeId", body: "Bytes") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn finish(id: "std.net.ExchangeId") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn upgrade(id: "std.net.ExchangeId", protocol: "Option[String]") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn next(id: "std.net.ExchangeId", timeout_ms: "I64") -> "Result[Option[std.net.Message], std.system.SystemErr]"
+    fn send(id: "std.net.ExchangeId", message: "std.net.Message") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn close(id: "std.net.ExchangeId") -> "Unit"
+}

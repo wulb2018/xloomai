@@ -541,7 +541,7 @@ fn farewell(data: &[u8]) -> Finish {
 }
 
 /// 只用来核对对方的回答，不用在要保密的地方。
-fn sha1(data: &[u8]) -> [u8; 20] {
+pub(in crate::runtime::v5) fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
     let mut data = data.to_vec();
     let bits = data.len() as u64 * 8;

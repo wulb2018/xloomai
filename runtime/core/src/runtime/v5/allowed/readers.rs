@@ -1,6 +1,6 @@
 //! 读取器在空闲和借出之间移动同一个文件。文件先于授权登记释放。
 use super::*;
-mod objects;
+pub(super) mod objects;
 use crate::runtime::resources::{Handle, Managed, Scope, Table};
 use x_files::{RawCode, Reader, Retry, Source};
 
@@ -11,7 +11,7 @@ pub(in crate::runtime) fn counts(instance: &Arc<Mutex<Inner>>) -> crate::runtime
 }
 
 #[derive(Default, Clone)]
-pub(in crate::runtime::v5) struct Readers(Arc<Scope<FileSlot>>);
+pub(in crate::runtime::v5) struct Readers(Arc<Scope<FileSlot>>, Arc<objects::endpoint::Tickets>);
 
 struct OpenFile {
     file: Device,
@@ -19,6 +19,7 @@ struct OpenFile {
 }
 
 enum Device {
+    Network(Box<objects::endpoint::Transport>),
     Session(Box<crate::program::session::Session>),
     Watch(Box<x_files::objects::watch::Watch>),
     Reader(Reader),
@@ -52,6 +53,9 @@ struct Loan {
 
 impl Drop for Loan {
     fn drop(&mut self) {
+        if let Some(Device::Network(n)) = self.held.as_ref().map(|h| &h.file) {
+            n.release_unissued();
+        }
         let mut idle = self.handle.value.idle.lock().unwrap();
         if !self.handle.closed() {
             *idle = self.held.take();
@@ -92,6 +96,7 @@ impl Delivery {
                 Device::Object(file) => file.position = next,
                 Device::Watch(w) => w.accept(next),
                 Device::Session(s) => s.consume(next),
+                Device::Network(n) => n.accept(next),
             }
             // pay 恰在交付后到期时，不能把已推进的位置报告成未消费。
             *received = true;

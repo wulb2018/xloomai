@@ -14,7 +14,8 @@ pub use gateway::Listening;
 use line::{Connection, Kind, Line, CONNECTIONS};
 pub(super) use line::{Lines, Receipt};
 pub(in crate::runtime) use outbound::Outbound;
-use outbound::Permit;
+pub(super) use outbound::Permit;
+pub(super) use socket::sha1 as websocket_accept;
 pub(in crate::runtime) use secret::Policy;
 
 pub(in crate::runtime) fn connection_counts(instance: &Arc<Mutex<Inner>>) -> ConnectionCounts {
@@ -388,7 +389,7 @@ pub(super) fn io() -> &'static tokio::runtime::Runtime {
             .expect("网络调度器初始化失败")
     })
 }
-fn allowed(patterns: &[String], url: &Url, host: &str) -> bool {
+pub(super) fn allowed(patterns: &[String], url: &Url, host: &str) -> bool {
     patterns.iter().any(|pat| {
         if pat == "*" {
             return true;

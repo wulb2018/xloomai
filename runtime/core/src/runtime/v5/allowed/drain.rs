@@ -193,7 +193,12 @@ impl Observation {
                 Kind::Console => &mut consoles,
                 Kind::Clock => &mut clocks,
                 Kind::Events => &mut events,
-                Kind::Native => &mut native,
+                Kind::Server
+                | Kind::Tcp
+                | Kind::Udp
+                | Kind::Listener
+                | Kind::Resolver
+                | Kind::Native => &mut native,
             });
         }
         (
