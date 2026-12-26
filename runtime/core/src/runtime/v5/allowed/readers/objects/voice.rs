@@ -78,7 +78,7 @@ fn rate(i: &mut Input<'_>) -> ResultIo<u32> {
         .ok_or_else(bad)
 }
 impl Channel {
-    fn open(policy: &Audio, data: &[u8]) -> ResultIo<Self> {
+    pub(super) fn open(policy: &Audio, data: &[u8]) -> ResultIo<Self> {
         let mut i = Input::new(data);
         let mut d = section(&mut i)?;
         let info = pcm::Info {
@@ -112,7 +112,7 @@ impl Channel {
         self.pending = None;
         self.catalog.current(self.epoch)
     }
-    fn operate(
+    pub(super) fn operate(
         &mut self,
         member: usize,
         data: &[u8],
@@ -224,156 +224,6 @@ impl Runtime {
             return Err("离线或识别服务名无效".into());
         }
         self.install_allowed(strand, key, What::Speech(Arc::new(policy)), false, wait)
-    }
-}
-impl Call<'_> {
-    pub(in crate::runtime::v5::allowed) async fn channel(
-        &mut self,
-        site: Arc<Site>,
-        member: usize,
-        input: &Slot,
-        mem: Vec<u8>,
-    ) -> Result<Reply, String> {
-        let (contract, ops) = match &site.what {
-            What::Audio(_) => (
-                Contract::Audio,
-                ["audio.open", "audio.capture", "audio.play"],
-            ),
-            What::Camera(p) => {
-                let ops = ["camera.open", "camera.next", "camera.close"];
-                if *p.owner.get_or_init(|| self.vm.id) != self.vm.id {
-                    return Ok(if member == 2 {
-                        Reply::Done(vec![])
-                    } else {
-                        error(ops[member], denied())
-                    });
-                }
-                (Contract::Camera, ops)
-            }
-            What::Ports(p) => {
-                let ops = ["ports.open", "ports.read", "ports.write"];
-                if *p.owner.get_or_init(|| self.vm.id) != self.vm.id {
-                    return Ok(if member == 3 {
-                        Reply::Done(vec![])
-                    } else {
-                        error(ops[member], denied())
-                    });
-                }
-                (Contract::Ports, ops)
-            }
-            _ => return Err("通道授权无效".into()),
-        };
-        let data = contract.abi().1.encode(input, mem)?;
-        if member == 0 {
-            let Some(seat) = site.gate.readers.reserve(self.vm.resource_owner()) else {
-                return Ok(error(ops[0], io::ErrorKind::ResourceBusy.into()));
-            };
-            let Some(turn) = self.turn(&site).await else {
-                return Ok(Reply::Cancelled);
-            };
-            let stop = turn.stop.clone();
-            let grant = site.clone();
-            let work = net::io().spawn_blocking(move || {
-                if turn.stop.stopped() {
-                    return Err(closed());
-                }
-                let file = match &grant.what {
-                    What::Audio(p) => Device::Audio(Box::new(Channel::open(p, &data)?)),
-                    What::Camera(p) => {
-                        Device::Camera(Box::new(camera::open(p.clone(), &data, &|| {
-                            turn.stop.stopped()
-                        })?))
-                    }
-                    What::Ports(p) => Device::Port(Box::new(ports::Connection::open(
-                        p.clone(),
-                        &data,
-                        &|| turn.stop.stopped(),
-                    )?)),
-                    _ => return Err(denied()),
-                };
-                Ok(OpenFile {
-                    file,
-                    _registration: turn.idle(),
-                })
-            });
-            let Some(result) = stop.until(work).await else {
-                return Ok(Reply::Cancelled);
-            };
-            let file = match result.map_err(|e| e.to_string())? {
-                Ok(v) => v,
-                Err(e) => return Ok(error(ops[0], e)),
-            };
-            let slot = FileSlot {
-                site: site.id,
-                gate: site.gate.clone(),
-                idle: Mutex::new(Some(file)),
-            };
-            let Some(h) = seat.publish(&self.readers.0, slot, || {
-                site.gate.open() && !self.stop.stopped()
-            }) else {
-                return Ok(Reply::Cancelled);
-            };
-            let mut out = Output(vec![0]);
-            out.i64(h.id() as u64);
-            self.delivery = Some(Delivery(Some(Pending::Open(h))));
-            return Ok(Reply::Done(out.0));
-        }
-        let id = Input::new(&data).i64().ok_or("缺少流编号")?;
-        let found = site
-            .gate
-            .readers
-            .find(self.vm.resource_owner(), site.id, id)
-            .filter(|h| h.belongs(&self.readers.0));
-        if member
-            == (if matches!(contract, Contract::Camera) {
-                2
-            } else {
-                3
-            })
-        {
-            if let Some(h) = found {
-                h.close()
-            }
-            return Ok(Reply::Done(vec![]));
-        }
-        let op = ops[member];
-        let Some(handle) = found else {
-            return Ok(error(op, closed()));
-        };
-        let Some(held) = handle.value.idle.lock().unwrap().take() else {
-            return Ok(error(op, io::ErrorKind::ResourceBusy.into()));
-        };
-        let mut loan = Loan {
-            handle,
-            held: Some(held),
-        };
-        let Some(turn) = self.turn(&site).await else {
-            return Ok(Reply::Cancelled);
-        };
-        let stop = turn.stop.clone();
-        let work = net::io().spawn_blocking(move || {
-            let cancelled = || turn.stop.stopped() || loan.handle.closed();
-            let result = match &mut loan.held.as_mut().unwrap().file {
-                Device::Audio(ch) => ch.operate(member, &data[8..], &cancelled),
-                Device::Camera(stream) => camera::next(stream, &data[8..], &cancelled),
-                Device::Port(ch) => ch.operate(member, &data[8..], &cancelled),
-                _ => Err(denied()),
-            };
-            (turn, loan, result)
-        });
-        let Some(done) = stop.until(work).await else {
-            return Ok(Reply::Cancelled);
-        };
-        let (turn, loan, result) = done.map_err(|e| e.to_string())?;
-        if turn.stop.stopped() || !turn.accepts(self.undo) || self.interrupted() {
-            return Ok(Reply::Cancelled);
-        }
-        let (bytes, next) = match result {
-            Ok(v) => v,
-            Err(e) => return Ok(error(op, e)),
-        };
-        self.delivery = Some(Delivery(Some(Pending::Borrow(loan, next))));
-        Ok(Reply::Done(bytes))
     }
 }
 enum Choice {

@@ -19,10 +19,23 @@ pub(in crate::runtime::v5) struct Readers(
 
 struct OpenFile {
     file: Device,
-    _registration: Turn,
+    _registration: Arc<Turn>,
 }
 
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        if let Device::Surface(slot) = &mut self.file {
+            let session = slot.take();
+            let registration = self._registration.clone();
+            net::io().spawn_blocking(move || {
+                drop(session);
+                drop(registration);
+            });
+        }
+    }
+}
 enum Device {
+    Surface(Option<Box<objects::surface::Session>>),
     Camera(Box<crate::devices::Stream>),
     Port(Box<objects::ports::Connection>),
     Audio(Box<objects::voice::Channel>),
@@ -127,7 +140,7 @@ impl Delivery {
                 Device::Session(s) => s.consume(next),
                 Device::Local(x) => x.accept(next),
                 Device::Network(n) => n.accept(next),
-                Device::Credential(_) => return false,
+                Device::Surface(_) | Device::Credential(_) => return false,
                 Device::Camera(stream) => {
                     if !stream.queue.accept(next) {
                         return false;
@@ -187,7 +200,7 @@ impl Call<'_> {
             let file = folder.open_reader(&path, &own)?;
             Ok(OpenFile {
                 file: Device::Reader(file),
-                _registration: turn.idle(),
+                _registration: Arc::new(turn.idle()),
             })
         });
         let Some(result) = stop.until(work).await else {
