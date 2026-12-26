@@ -56,6 +56,7 @@ pub use runtime::v5::{
     Allow, Console, Environment, EventWake, ImageInfo, Listening, LocalDrain, NativeAdapter, Place,
     Startup, StoredDraft, ToolOutput, Zone,
 };
+pub use runtime::v5::Desktop;
 pub use runtime::v5::{JobPolicy, JobSupervisor};
 pub use runtime::v5::{LocalPort, ViewObject, ViewPolicy};
 pub use runtime::v5::{Network, NetworkPort, Service};
