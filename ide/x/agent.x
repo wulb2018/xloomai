@@ -709,7 +709,12 @@ strand Studio @1 {
                 const saved = desk.read_text(path) else {
                     return err("没有这个历史版本。")
                 }
-                const old = json.decode[ProjectFiles](saved) else {
+                var raw = saved
+                if kind == "restore_version" {
+                    const entry = read_delivery(raw: saved, app: active, edition: n)?
+                    set raw = entry.source
+                }
+                const old = json.decode[ProjectFiles](raw) else {
                     return err("历史版本不可读。")
                 }
                 set next = old
@@ -803,10 +808,16 @@ strand Studio @1 {
         if desk.read_text(file).unwrap_or("") != loaded {
             return err("项目已在其他窗口修改，请重新打开后试运行。")
         }
+        const receipt = delivery_record(
+            surface: surface,
+            edition: n,
+            source: loaded,
+            passed: tested.passed,
+        )?
         const path = fire ship(surface: surface, folder: folder)?
             compensate none
         const staged = "\{folder}/source.partial"
-        fire save(path: staged, body: loaded)?
+        fire save(path: staged, body: receipt)?
             compensate none
         const published = fire desk.rename(path: staged, to: snapshot)
             compensate none
@@ -1695,14 +1706,22 @@ strand Studio @1 {
             var current = 0
             for entry in names {
                 const index = version_number(entry)
-                if index > current and desk.read_text(
-                    "\{folder}/\{entry}",
-                ).unwrap_or("") == live_source {
-                    set current = index
+                if index > current {
+                    const raw = desk.read_text("\{folder}/\{entry}").unwrap_or("")
+                    const record_result = read_delivery(raw: raw, app: active, edition: index)
+                    if record_result.is_ok() {
+                        const match_entry = record_result?
+                        if match_entry.source == live_source and check_delivery(
+                            entry: match_entry,
+                            surface: surface,
+                        ).is_ok() {
+                            set current = index
+                        }
+                    }
                 }
             }
             if current == 0 {
-                return err("当前源码不对应已交付版本。可用 /版本 查看记录，再用 /切换版本 编号。")
+                return err("当前源码和权限未匹配到交付版本。可用 /版本 查看记录，再用 /切换版本 编号。")
             }
             for entry in names {
                 const index = version_number(entry)
@@ -1726,7 +1745,9 @@ strand Studio @1 {
         const old = json.decode[ProjectFiles](live_source) else {
             return err("无法核对当前源码。")
         }
-        const next = json.decode[ProjectFiles](archived) else {
+        const entry = read_delivery(raw: archived, app: active, edition: n)?
+        check_delivery(entry: entry, surface: surface)?
+        const next = json.decode[ProjectFiles](entry.source) else {
             return err("历史版本不可读。")
         }
         const summary = restore_summary(before: old, updated: next)?
@@ -1735,7 +1756,15 @@ strand Studio @1 {
             set access = json.pretty(surface.permissions)
         }
         set switch_review = copy(
-            some(RestoreRequest { app: active, number: n, before: revision, updated: archived }),
+            some(
+                RestoreRequest {
+                    app: active,
+                    number: n,
+                    before: revision,
+                    updated: entry.source,
+                    receipt: fingerprint(archived),
+                },
+            ),
         )
         set paused = true
         return ok(
@@ -1745,13 +1774,14 @@ strand Studio @1 {
         )
     }
 
-    fn verify_switch(change: RestoreRequest) -> Result[Unit, String] {
-        if change.app != active or change.before != revision or desk.read_text(
+    fn verify_switch(change: RestoreRequest) -> Result[Delivery, String] {
+        const raw = desk.read_text(
             "versions/\{active}/\{change.number}.json",
-        ).unwrap_or("") != change.updated {
+        ).unwrap_or("")
+        if change.app != active or change.before != revision or fingerprint(raw) != change.receipt {
             return err("历史版本或项目已变化，请重新选择。")
         }
-        return ok(())
+        return read_delivery(raw: raw, app: active, edition: change.number)
     }
 
     fn begin_switch(input: String, change: RestoreRequest) -> Result[Panel, String] uses fire {
@@ -1761,7 +1791,8 @@ strand Studio @1 {
             return ok(say("已取消换版。"))
         }
         const surface = switching_base()?
-        verify_switch(change)?
+        const entry = verify_switch(change)?
+        check_delivery(entry: entry, surface: surface)?
         const source = json.decode[ProjectFiles](change.updated) else {
             return err("历史版本格式无效。")
         }
@@ -1799,6 +1830,10 @@ strand Studio @1 {
             return err("应用的线已增减或改名，不能在当前实例直接切换。")
         }
         set next.permissions = surface.permissions
+        check_delivery(entry: entry, surface: next)?
+        if entry.format == 1 and json.encode(next.methods) != json.encode(entry.methods) {
+            return err("重建后的应用工具与交付记录不一致，未换版。")
+        }
         switching_base()?
         verify_switch(change)?
         const folder = compiled.place()
@@ -1884,7 +1919,8 @@ strand Studio @1 {
         const source = desk.read_text("versions/\{active}/\{n}.json") else {
             return err("无法读取第 \{n} 版。")
         }
-        const candidate = json.decode[ProjectFiles](source) else {
+        const entry = read_delivery(raw: source, app: active, edition: n)?
+        const candidate = json.decode[ProjectFiles](entry.source) else {
             return err("历史版本不可读。")
         }
         const original = json.decode[ProjectFiles](revision) else {
@@ -1892,7 +1928,15 @@ strand Studio @1 {
         }
         const summary = restore_summary(before: original, updated: candidate)?
         set restoring = copy(
-            some(RestoreRequest { app: active, number: n, before: revision, updated: source }),
+            some(
+                RestoreRequest {
+                    app: active,
+                    number: n,
+                    before: revision,
+                    updated: entry.source,
+                    receipt: fingerprint(source),
+                },
+            ),
         )
         set paused = true
         return ok(
@@ -1914,7 +1958,7 @@ strand Studio @1 {
         const archive = desk.read_text("versions/\{active}/\{request.number}.json") else {
             return err("历史版本已不可用。")
         }
-        if archive != request.updated {
+        if fingerprint(archive) != request.receipt {
             return err("历史版本已改变，请重新核对。")
         }
         const changed = fire commit_project(before: request.before, updated: request.updated)?

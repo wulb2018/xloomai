@@ -1,6 +1,8 @@
 use std.json
 use std.text
 use std.project
+use std.encode
+use std.hash
 
 record ProjectFiles {
     files: Map[String, String]
@@ -146,7 +148,89 @@ fn studio_help() -> String {
     return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/恢复版本 版本号　/切换版本 版本号　/退回上一版　/应用凭据\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
 }
 
+// 本机交付记录。摘要用于一致性检查，不是发布者签名。
+record Delivery {
+    format: I64
+    app: String
+    number: I64
+    source: String
+    checksum: String
+    access: String
+    methods: Map[String, List[String]]
+    passed: I64
+}
+
+fn fingerprint(raw: String) -> String {
+    return encode.hex(hash.sha256(raw.bytes()))
+}
+
+fn access_stamp(surface: Surface) -> Result[String, String] {
+    if not has_access(surface.permissions) {
+        return ok("")
+    }
+    // 常驻工具按镜像序号绑定。连同顺序核对，不写入实际参数和路径。
+    const flags = launch_flags(
+        surface: surface,
+        options: surface.permissions,
+        storage: "<app-data>",
+    )?
+    return ok(fingerprint(json.encode([surface.images.map(|item| item.name), flags])))
+}
+
+fn delivery_record(
+    surface: Surface,
+    edition: I64,
+    source: String,
+    passed: I64,
+) -> Result[String, String] {
+    return ok(json.encode(Delivery {
+        format: 1,
+        app: surface.name,
+        number: edition,
+        source: source,
+        checksum: fingerprint(source),
+        access: access_stamp(surface)?,
+        methods: surface.methods,
+        passed: passed,
+    }))
+}
+
+fn read_delivery(raw: String, app: String, edition: I64) -> Result[Delivery, String] {
+    const entry = json.decode_strict[Delivery](raw) else {
+        if not json.decode_strict[ProjectFiles](raw).is_ok() {
+            return err("历史版本不可读。")
+        }
+        return ok(Delivery {
+            format: 0,
+            app: app,
+            number: edition,
+            source: raw,
+            checksum: fingerprint(raw),
+            access: "",
+            methods: Map.new(),
+            passed: 0,
+        })
+    }
+    if entry.format != 1 or entry.app != app or entry.number != edition or entry.passed < 0 or entry.checksum != fingerprint(
+        entry.source,
+    ) {
+        return err("交付记录与项目、版本号或源码不匹配。")
+    }
+    return ok(entry)
+}
+
+fn check_delivery(entry: Delivery, surface: Surface) -> Result[Unit, String] {
+    if entry.format == 0 and has_access(surface.permissions) {
+        return err("旧存档没有权限记录，无法沿用当前授权。可用 /恢复版本 只恢复源码。")
+    }
+    if entry.access != access_stamp(surface)? {
+        return err("目标版的运行权限或线顺序与当前实例不一致，未换版。可用 /恢复版本 只恢复源码，重新试运行并核对权限。")
+    }
+    return ok(())
+}
+
 record RestoreRequest {
+    receipt: String
     app: String
     number: I64
     before: String
