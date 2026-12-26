@@ -372,6 +372,17 @@ struct ProcessOp {
 }
 
 impl Processes {
+    // A readiness snapshot never drains stdout or frees a handle. X decides whom to notify.
+    pub fn finished(&self) -> Vec<Value> {
+        self.handles
+            .iter()
+            .filter_map(|(&id, job)| {
+                job.wait(Duration::ZERO)
+                    .map(|code| json!({"id":id,"code":code}))
+            })
+            .collect()
+    }
+
     pub fn begin(&mut self, spec: Value) {
         if let Err(why) = self.start(spec) {
             self.result = Some(json!({"error":why}));

@@ -443,3 +443,24 @@ fn pdf_request(call: Action) -> Result[PdfRequest, String] {
     }
     return ok(PdfRequest { path: path, picture: picture, first: first, last: last })
 }
+
+/// 桌面只报告终态，不在状态检查中读取进程输出。
+pub record ProcessExit {
+    id: I64
+    code: I64
+}
+
+// 后台结果只能送回启动时的工作区和模型连接。
+record CommandOwner {
+    anonymous: I64
+    project: String
+    link: Connection
+    model: String
+}
+
+record RunningCommand {
+    id: I64
+    owner: CommandOwner
+    exit: Option[I64]
+    reported: Bool
+}

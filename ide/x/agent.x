@@ -30,7 +30,7 @@ fn say(message: String) -> Panel {
 }
 
 fn help() -> String {
-    return "直接说需求即可开发。首次使用可输入 /示例 制作随手记。\n/运行 打开应用  ·  /源码 查看文件\n/编译 检查、测试和构建  ·  /撤回 恢复上次修改\n/预览 需求  先看通过检查的代码，再选 /确认 或 /取消。\n/写入 后接完整 X 源码，保留原测试。\n/设置 选择模型  ·  /用量 查看请求次数\n联网开发会发送需求、此项目的源码、测试和诊断。"
+    return "直接说需求即可开发。首次使用可输入 /示例 制作随手记。\n/运行 打开应用  ·  /源码 查看文件\n/编译 检查、测试和构建  ·  /撤回 恢复上次修改\n/预览 需求  先看通过检查的代码，再选 /确认 或 /取消。\n/写入 后接完整 X 源码，保留原测试。\n/设置 选择模型  ·  /用量 查看请求次数\n/后台 查看当前项目的命令状态\n联网开发会发送需求、此项目的源码、测试和诊断。"
 }
 
 /// 在临时项目里检查改动，成功后整批写回。
@@ -851,11 +851,121 @@ strand Studio @1 {
     }
 
     var next_job: I64 = 1
+    var anonymous_start: I64 = 1
+    var commands: List[RunningCommand] = []
+    var requested_by: Option[CommandOwner] = none
+
+    fn command_owner(link: Connection, model: String) -> CommandOwner {
+        var start: I64 = 0
+        if active.is_empty() {
+            set start = anonymous_start
+        }
+        return CommandOwner { anonymous: start, project: active, link: link, model: model }
+    }
+
+    fn command_list(owner: CommandOwner) -> String {
+        var lines: List[String] = []
+        for job in commands {
+            if job.owner == owner {
+                const description = match job.exit {
+                    some(code) => "已结束，退出码 \{code}，可确认读取输出"
+                    none => "尚未收到结束状态"
+                }
+                lines.push("\{job.id} · \{description}")
+            }
+        }
+        if lines.is_empty() {
+            return "当前项目和模型没有后台命令。"
+        }
+        return text.join(parts: lines, sep: "\n")
+    }
+
+    fn command_result(packet: json.Value) -> Result[String, String] {
+        const spec = json.decode[Operation](target_json) else {
+            return err("命令请求已失效。")
+        }
+        const owner = requested_by else {
+            return err("命令归属已失效。")
+        }
+        if number(v: packet, key: "id") != spec.id {
+            return err("命令回复编号不匹配。")
+        }
+        const running_now = json.get[Bool](value: packet, path: "$.running").unwrap_or(false)
+        if not running_now {
+            const stopped = json.get[Bool](value: packet, path: "$.stopped").unwrap_or(false)
+            if not stopped and not json.get[I64](value: packet, path: "$.code").is_ok() {
+                return err("没有取得命令终态。")
+            }
+            set commands = copy(commands.filter(|job| job.id != spec.id))
+        } else if not spec.command.is_empty() {
+            commands.push(
+                copy(RunningCommand { id: spec.id, owner: owner, exit: none, reported: false }),
+            )
+        }
+        return ok(json.encode(packet))
+    }
+
+    /// 只接收本实例可信宿主提供的结束状态。输出仍需单独确认。
+    /// listing: 用户主动查看本项目后台命令时只显示状态
+    /// finished: 已经结束且未取走输出的命令
+    /// link: 当前绑定的模型连接
+    /// model: 当前模型
+    tool process_tick(
+        listing: Bool,
+        finished: List[ProcessExit],
+        link: Connection,
+        model: String,
+    ) -> Panel uses fire {
+        if busy or connecting or observing or playing.is_some() or ready_result.is_some() or waiting_draft.is_some() {
+            return screen_reply("{\"idle\":true}")
+        }
+        if paused or pending.is_some() {
+            if listing {
+                var warning = say("请先处理当前请求，再查看后台命令。")
+                set warning.review = true
+                return warning
+            }
+            return screen_reply("{\"idle\":true}")
+        }
+        if not listing and (small or model.is_empty()) {
+            return screen_reply("{\"idle\":true}")
+        }
+        const owner = command_owner(link: link, model: model)
+        var updates: List[String] = []
+        var next: List[RunningCommand] = []
+        for job in commands {
+            var item = job
+            if not job.reported and job.owner == owner {
+                for outcome in finished {
+                    if outcome.id == job.id and not item.reported {
+                        set item.exit = some(outcome.code)
+                        set item.reported = not listing
+                        updates.push("后台命令 \{job.id} 已结束，退出码 \{outcome.code}。")
+                    }
+                }
+            }
+            next.push(item)
+        }
+        set commands = copy(next)
+        if listing {
+            return say(command_list(owner))
+        }
+        var line = "/时钟"
+        if not updates.is_empty() {
+            const notices = text.join(parts: updates, sep: "\n")
+            set line = "\{notices}\n如需读取结果请用 command_output，不要重复启动。"
+        }
+        const reply = fire dispatch(input: line, link: link, model: model)
+            compensate none
+        return reply
+    }
+
     var planning: Bool = false
     var free_mode: Bool = false
 
-    fn authorize(call: Action) -> Result[Panel, String] {
+    fn authorize(call: Action, link: Connection, model: String) -> Result[Panel, String] {
         var hint = ""
+        set requested_by = none
         set target_json = copy("")
         if call.name == "use_connector" or (
             call.name == "connectors"
@@ -882,9 +992,16 @@ strand Studio @1 {
             const folder = compiled.place()
             const parent = text.slice(s: folder, start: 0, end: folder.len() - 6)
             const spec = command_spec(call: call, serial: next_job, default_folder: parent)?
+            const owner = command_owner(link: link, model: model)
+            if call.name == "command_output" and not commands.any(
+                |job| job.id == spec.id and job.owner == owner,
+            ) {
+                return err("当前项目和模型没有这个后台命令。")
+            }
+            set requested_by = copy(some(owner))
             set target_json = copy(json.encode(spec))
             if call.name == "command" {
-                set hint = "PowerShell · \{spec.folder}\n请检查完整命令。它以当前用户的权限执行，输出会发给所选模型。\n"
+                set hint = "PowerShell · \{spec.folder}\n请检查完整命令。它以当前用户的权限执行，输出会发给所选模型。若转入后台，结束时会自动通知原模型一次并继续对话，读取剩余输出需另行确认。\n"
             }
         }
         if is_pdf(call) {
@@ -983,7 +1100,7 @@ strand Studio @1 {
             return ok(some(text.join(parts: lines, sep: "\n")))
         }
         if shell_action(call.name) {
-            return ok(some(json.encode(packet)))
+            return ok(some(command_result(packet)?))
         }
         if web_action(call.name) {
             return ok(some(plain_page(clipped(s: body, limit: 120000))))
@@ -1620,6 +1737,7 @@ strand Studio @1 {
             set paused = false
             set steps = copy("")
             set active = copy("")
+            set anonymous_start = next_job
             set revision = copy("")
             set pending = none
             set small = false
@@ -1634,7 +1752,15 @@ strand Studio @1 {
                 take_result(output: input, anthropic: link.anthropic)
             } else if input == "/确认" {
                 if not target_json.is_empty() {
+                    if shell_action(call.name) and requested_by != some(
+                        command_owner(link: link, model: model),
+                    ) {
+                        return err("项目或模型已变更，请取消后重新申请命令。")
+                    }
                     if call.name == "command" {
+                        if next_job >= 9007199254740991 {
+                            return err("命令编号已耗尽。")
+                        }
                         set next_job = next_job + 1
                     }
                     set paused = false
@@ -1668,7 +1794,7 @@ strand Studio @1 {
                     anthropic: link.anthropic,
                 )
             } else {
-                return authorize(call)
+                return authorize(call: call, link: link, model: model)
             }
             set paused = false
         } else {
@@ -1693,6 +1819,9 @@ strand Studio @1 {
             }
             if input == "/记忆" {
                 return ok(say(desk.read_text("notes.txt").unwrap_or("还没有记忆。")))
+            }
+            if input == "/后台" {
+                return ok(say(command_list(command_owner(link: link, model: model))))
             }
             if input == "/记录" {
                 return ok(say(trace))
@@ -1761,7 +1890,7 @@ strand Studio @1 {
                 const name = input.split(" ")[1]
                 const args = as_json("{\"action\":\"tools\",\"name\":\{json.encode(name)}}")
                 const call = Action { id: "local", name: "connectors", args: args }
-                const review = authorize(call)?
+                const review = authorize(call: call, link: link, model: model)?
                 set queue = copy([call])
                 set interactive = true
                 return ok(review)
@@ -1976,7 +2105,7 @@ strand Studio @1 {
                     free_mode
                     and ["helpers", "save_skill", "remember"].contains(call.name)
                 ) {
-                    const review = authorize(call) else |why| {
+                    const review = authorize(call: call, link: link, model: model) else |why| {
                         take_result(output: why, anthropic: link.anthropic)
                         continue
                     }

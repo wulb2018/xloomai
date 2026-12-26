@@ -739,13 +739,24 @@ impl Session {
                 .get(id)
                 .and_then(|a| a.first())
                 .map_or("", String::as_str);
-            self.studio.as_mut().unwrap().call(
-                1,
-                "xide.Studio",
-                "submit_files",
-                json!({"input":input,"files":files,"model":model,"link":{"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)}}),
-                600000,
-            )?;
+            let link = json!({"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)});
+            let (tool, args) = if matches!(input.trim(), "/后台" | "/时钟")
+                && files.as_array().is_some_and(Vec::is_empty)
+            {
+                (
+                    "process_tick",
+                    json!({"listing":input.trim()=="/后台","finished":self.processes.finished(),"model":model,"link":link}),
+                )
+            } else {
+                (
+                    "submit_files",
+                    json!({"input":input,"files":files,"model":model,"link":link}),
+                )
+            };
+            self.studio
+                .as_mut()
+                .unwrap()
+                .call(1, "xide.Studio", tool, args, 600000)?;
             self.poll = Some(Instant::now());
         }
         self.busy = Some(app);
@@ -814,6 +825,10 @@ impl Session {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(_) => {
                 *host = None;
+                if !app {
+                    self.processes = Default::default();
+                    self.player = Default::default();
+                }
                 return Err("宿主已经停止。".into());
             }
             Ok(v) => v,
