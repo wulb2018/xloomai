@@ -23,6 +23,8 @@ struct OpenFile {
 }
 
 enum Device {
+    Camera(Box<crate::devices::Stream>),
+    Port(Box<objects::ports::Connection>),
     Audio(Box<objects::voice::Channel>),
     Credential(Box<x_keys::vault::Reference>),
     Local(Box<objects::ipc::Local>),
@@ -102,7 +104,14 @@ impl Delivery {
                 *received = true;
                 return true;
             }
-            Pending::Open(h) => h,
+            Pending::Open(h) => {
+                match h.value.idle.lock().unwrap().as_ref().map(|v| &v.file) {
+                    Some(Device::Port(port)) if !port.live() => return false,
+                    Some(Device::Camera(stream)) if !stream.queue.live() => return false,
+                    _ => (),
+                }
+                h
+            }
             Pending::Borrow(loan, _) => &loan.handle,
         };
         if !handle.value.gate.open() || handle.closed() {
@@ -119,6 +128,16 @@ impl Delivery {
                 Device::Local(x) => x.accept(next),
                 Device::Network(n) => n.accept(next),
                 Device::Credential(_) => return false,
+                Device::Camera(stream) => {
+                    if !stream.queue.accept(next) {
+                        return false;
+                    }
+                }
+                Device::Port(port) => {
+                    if !port.accept(next) {
+                        return false;
+                    }
+                }
                 Device::Audio(audio) => {
                     if !audio.accept() {
                         return false;

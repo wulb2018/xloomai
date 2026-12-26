@@ -6,8 +6,6 @@ type "std.os.DirectoryEntry" record size 152 align 8 {
     info: "std.os.Metadata" @24
 }
 
-type "std.os.FileId" distinct "I64"
-
 type "std.os.FileIdentity" record size 32 align 8 {
     volume: "Bytes" @0
     object: "Bytes" @16

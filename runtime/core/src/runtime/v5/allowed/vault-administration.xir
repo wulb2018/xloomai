@@ -60,8 +60,6 @@ type "std.system.SystemErr" record size 128 align 8 {
     retry: "std.system.Retry" @124
 }
 
-type "std.vault.AccessId" distinct "I64"
-
 type "std.vault.Action" choice size 4 align 4 {
     stage
     verify

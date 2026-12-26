@@ -55,6 +55,17 @@ WORK="$ROOT"
 case "$ROOT" in
     /mnt/*)
         WORK="${X_LINUX_COPY:-$HOME/.cache/xloom-$(basename "$ROOT")}"
+        # 每个副本分别累计调试符号和增量缓存。只缩减本次回归的产物，不改变优化、
+        # 断言、溢出检查或用户直接调用 cargo 时的配置。保留显式覆盖。
+        export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+        export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+        export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
+        if [ -d "$WORK/target/debug" ]; then
+            blocks=$(du -sk -- "$WORK/target/debug" 2>/dev/null | cut -f1)
+            if [[ $blocks =~ ^[0-9]+$ ]] && (( blocks >= 48 * 1024 * 1024 )); then
+                echo "注意：$WORK/target/debug 已占 $((blocks / 1024 / 1024)) GiB。请同时检查 Windows 上 Ubuntu 虚拟磁盘所在卷的剩余空间。" >&2
+            fi
+        fi
         mkdir -p "$WORK"
         # cargo 只看文件的时间，不看内容：时间比上次编译早，就当作没有改过。所以不能把 Windows 上的时间带过来，
         # 否则上一轮还在编译时改的源码，下一轮不会重新编译，测的是旧代码。

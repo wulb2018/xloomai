@@ -1,0 +1,153 @@
+xir 0.2
+unit "std.admin" library
+
+type "std.admin.Activity" choice size 4 align 4 {
+    startup
+    shutdown
+    access
+    quota
+    update
+    crash
+}
+
+type "std.admin.Batch" record size 32 align 8 {
+    target: "std.admin.Target" @0
+    events: "List[std.admin.Event]" @24
+}
+
+type "std.admin.Cursor" record size 32 align 8 {
+    target: "std.admin.Target" @0
+    through: "I64" @24
+}
+
+type "std.admin.Event" record size 56 align 8 {
+    sequence: "I64" @0
+    trace: "I64" @8
+    location: "Option[I64]" @16
+    activity: "std.admin.Activity" @32
+    code: "Option[I64]" @40
+}
+
+type "std.admin.Limit" choice size 16 align 8 {
+    unknown
+    unlimited
+    finite(amount: "I64" @8)
+}
+
+type "std.admin.Sample" record size 120 align 8 {
+    target: "std.admin.Target" @0
+    account: "I64" @24
+    status: "std.admin.Status" @32
+    memory_bytes: "Option[I64]" @40
+    memory_limit: "std.admin.Limit" @56
+    cpu_millis: "std.admin.Limit" @72
+    processes: "Option[I64]" @88
+    process_limit: "std.admin.Limit" @104
+}
+
+type "std.admin.Source" choice size 4 align 4 {
+    service
+    process
+    registry
+    known_folder
+    event_log
+    counter
+    xdg
+    proc
+    sysfs
+    journal
+    cgroup
+}
+
+type "std.admin.State" record size 56 align 8 {
+    target: "std.admin.Target" @0
+    revision: "I64" @24
+    value: "std.admin.Value" @32
+}
+
+type "std.admin.Status" choice size 4 align 4 {
+    starting
+    running
+    stopping
+    stopped
+    failed
+    unknown
+}
+
+type "std.admin.Target" record size 24 align 8 {
+    source: "std.admin.Source" @0
+    object: "I64" @8
+    generation: "I64" @16
+}
+
+type "std.admin.Value" choice size 24 align 8 {
+    setting(data: "Bytes" @8)
+    permission(profile: "I64" @8)
+    attribute(flags: "I64" @8)
+    version(release: "I64" @8)
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+iface "std.admin.Inspector" @1 {
+    fn sample() -> "Result[std.admin.Sample, std.system.SystemErr]"
+    fn events(cursor: "std.admin.Cursor", limit: "I64") -> "Result[std.admin.Batch, std.system.SystemErr]"
+    fn read() -> "Result[std.admin.State, std.system.SystemErr]"
+}

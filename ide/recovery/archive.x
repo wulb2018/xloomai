@@ -1,0 +1,578 @@
+use std.fs
+use std.jobs
+use std.json
+use std.os
+use std.system
+use std.text
+use std.time
+
+/// 同一回执中的事件和游标必须能从头重放。仅用于短任务。
+pub record JobArchive {
+    version: I64
+    progress: jobs.Progress
+    events: List[jobs.Update]
+}
+
+/// 发布失败也可能已替换目标，保留原始证据供调用方核对。
+pub choice ArchiveError {
+    storage(cause: fs.FsErr)
+    host(cause: system.SystemErr)
+    invalid
+    changed
+    full
+    short_write(completed: I64)
+    publish_failed(cause: os.PublishFailure)
+}
+
+/// ready 表示已接收终态，仍须核对持久性后显式确认。
+pub choice Transfer {
+    waiting
+    stored(evidence: os.Publication)
+    review
+    ready
+    done
+}
+
+fn (recorded: JobArchive) consistent() -> Bool {
+    const saved = recorded.progress
+    const k = saved.lease
+    if recorded.version != 2 or saved.acknowledged or saved.sequence != recorded.events.len() or saved.sequence > 128 or k.caller.is_empty() or k.supervisor.is_empty() or k.generation <= 0 or k.task.trim().is_empty() or k.operation.trim().is_empty() {
+        return false
+    }
+    var replay = jobs.Progress {
+        lease: k,
+        sequence: 0,
+        phase: jobs.Phase.reserved,
+        acknowledged: false,
+    }
+    for event in recorded.events {
+        if replay.phase == jobs.Phase.uncertain or not replay.accept(event) {
+            return false
+        }
+    }
+    return replay == saved
+}
+
+/// 由可信主控在私有目录写入。程序由宿主按任务键放行。
+pub record JobPlan {
+    version: I64
+    task: String
+    operation: String
+    args: List[String]
+    timeout_ms: I64
+    directory_key: Option[String]
+}
+
+/// 登记失败时不尝试其他程序或自动更换操作号。
+pub choice DispatchError {
+    archive(cause: ArchiveError)
+    busy
+    conflict
+    start_failed(cause: system.ProcessFailure)
+}
+
+fn filename(name: String, windows: Bool) -> os.OsString {
+    if windows {
+        return os.wide(name)
+    }
+    return os.OsString.linux(name.bytes())
+}
+
+fn (plan: JobPlan) intent(windows: Bool) -> Result[jobs.Intent, ArchiveError] {
+    if plan.version != 1 or plan.task.trim().is_empty() or plan.operation.trim().is_empty() or plan.timeout_ms < 1 or plan.timeout_ms > 9223372036854 {
+        return err(ArchiveError.invalid)
+    }
+    var args: List[os.OsString] = []
+    for arg in plan.args {
+        args.push(filename(name: arg, windows: windows))
+    }
+    const request = os.Spawn {
+        args: args,
+        environment: [],
+        directory_key: plan.directory_key,
+        transport: os.Transport.pipes,
+        containment: os.Containment.group,
+        limit: time.from_ns(plan.timeout_ms * 1000000),
+        capacity: 65536,
+    }
+    if not request.valid(windows) {
+        return err(ArchiveError.invalid)
+    }
+    return ok(
+        jobs.Intent {
+            task: plan.task,
+            operation: plan.operation,
+            request: request,
+            lifetime: jobs.Lifetime.supervised,
+        },
+    )
+}
+
+/// 独占短任务的回执目录。只在受信的 IDE 主控中绑定，不提供给模型。
+strand Archive @1 {
+    need receipts: fs.Folder@1
+    need files: os.Files@1
+    need supervisor: jobs.Supervisor@1
+
+    // 每根线绑定一次登记。切换任务必须显式更换实例。
+    keep pinned: Option[jobs.Lease] = none
+
+    keep approved: Option[JobPlan] = none
+
+    fn plan() -> Result[JobPlan, ArchiveError] {
+        if receipts.can_write() {
+            return err(ArchiveError.invalid)
+        }
+        const raw = receipts.read(path: "intent.json", start: 0, len: 65537) else |e| {
+            return err(ArchiveError.storage(e))
+        }
+        if raw.len() > 65536 {
+            return err(ArchiveError.full)
+        }
+        const source = text.decode(raw) else {
+            return err(ArchiveError.invalid)
+        }
+        const parsed = json.decode_strict[JobPlan](source) else {
+            return err(ArchiveError.invalid)
+        }
+        return ok(parsed)
+    }
+
+    fn previous() -> Result[Option[JobArchive], ArchiveError] {
+        const saved = read_saved() else |e| {
+            match e {
+                storage(cause) => {
+                    match cause {
+                        missing(_) => {
+                            return ok(none)
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            return err(e)
+        }
+        return ok(some(saved))
+    }
+
+    /// 只登记和恢复，不启动。先把初始回执独占写入，再允许显式启动。
+    tool prepare(windows: Bool) -> Result[jobs.Progress, DispatchError] uses fire {
+        hold {
+            const answer = fire register(windows)
+                compensate none
+            return answer
+        }
+    }
+
+    fn register(windows: Bool) -> Result[jobs.Progress, DispatchError] uses fire {
+        const input = plan() else |e| {
+            return err(DispatchError.archive(e))
+        }
+        const request = input.intent(windows) else |e| {
+            return err(DispatchError.archive(e))
+        }
+        if approved.is_some() and approved != some(input) {
+            return err(DispatchError.conflict)
+        }
+        const old = previous() else |e| {
+            return err(DispatchError.archive(e))
+        }
+        match old {
+            some(recorded) => {
+                if not recorded.progress.lease.matches(request) {
+                    return err(DispatchError.conflict)
+                }
+                match verify(recorded) {
+                    err(why) => {
+                        return err(DispatchError.archive(why))
+                    }
+                    ok(_) => {}
+                }
+            }
+            none => {
+                if pinned.is_some() {
+                    return err(DispatchError.conflict)
+                }
+            }
+        }
+        const reply = fire supervisor.claim(request)
+            compensate none
+        const claim = reply else |e| {
+            return err(DispatchError.archive(ArchiveError.host(e)))
+        }
+        const lease = match claim {
+            granted(id) => id
+            existing(id) => id
+            busy => {
+                return err(DispatchError.busy)
+            }
+            conflict => {
+                return err(DispatchError.conflict)
+            }
+        }
+        if not lease.matches(request) or (pinned.is_some() and pinned != some(lease)) {
+            return err(DispatchError.conflict)
+        }
+        const latest = supervisor.inspect(lease) else |e| {
+            return err(DispatchError.archive(ArchiveError.host(e)))
+        }
+        if latest.lease != lease {
+            return err(DispatchError.conflict)
+        }
+        if old.is_none() {
+            if latest.sequence != 0 or latest.acknowledged or latest.phase != jobs.Phase.reserved {
+                return err(DispatchError.conflict)
+            }
+            const data = json.encode(
+                JobArchive { version: 2, progress: latest, events: [] },
+            ).bytes()
+            const seeded = fire seed(windows: windows, data: data)
+                compensate none
+            const count = seeded else |e| {
+                return err(DispatchError.archive(ArchiveError.host(e)))
+            }
+            if count != data.len() {
+                return err(DispatchError.archive(ArchiveError.short_write(count)))
+            }
+        }
+        const saved = read_saved() else |e| {
+            return err(DispatchError.archive(e))
+        }
+        const current = plan() else |e| {
+            return err(DispatchError.archive(e))
+        }
+        if current != input or saved.progress.lease != lease or (
+            old.is_some()
+            and old != some(saved)
+        ) or (
+            old.is_none()
+            and saved.progress != latest
+        ) {
+            return err(DispatchError.conflict)
+        }
+        if pinned.is_none() {
+            set pinned = copy(some(lease))
+        }
+        if approved.is_none() {
+            set approved = copy(some(input))
+        }
+        return ok(latest)
+    }
+
+    fn seed(windows: Bool, data: Bytes) -> Result[I64, system.SystemErr] uses fire {
+        const path = os.Relative { names: [filename(name: "archive.json", windows: windows)] }
+        const options = os.OpenOptions {
+            target: os.FileTarget.child(path),
+            creation: os.Creation.exclusive,
+            access: os.Access.update,
+            sparse: false,
+        }
+        resource f = fire files.open(options)?
+            compensate none
+        const written = fire files.write(id: f, data: data)
+            compensate none
+        const count = written else |why| {
+            files.close(f)
+            return err(why)
+        }
+        const sync_result = fire files.sync(id: f, level: os.Sync.full)
+            compensate none
+        files.close(f)
+        sync_result?
+        return ok(count)
+    }
+
+    /// 仅经可信主控明确批准的首次启动。其他阶段均不重放。
+    tool begin(expected: jobs.Lease) -> Result[Bool, DispatchError] uses fire {
+        hold {
+            if approved.is_none() or pinned != some(expected) {
+                return err(DispatchError.conflict)
+            }
+            const saved = read_saved() else |e| {
+                return err(DispatchError.archive(e))
+            }
+            if saved.progress.lease != expected {
+                return err(DispatchError.conflict)
+            }
+            const live = verify(saved) else |e| {
+                return err(DispatchError.archive(e))
+            }
+            if live.sequence != 0 or live.phase != jobs.Phase.reserved or live.acknowledged {
+                return ok(false)
+            }
+            const current = plan() else |e| {
+                return err(DispatchError.archive(e))
+            }
+            if approved != some(current) {
+                return err(DispatchError.conflict)
+            }
+            const started = fire supervisor.start(expected)
+                compensate none
+            match started {
+                ok(_) => {
+                    return ok(true)
+                }
+                err(why) => {
+                    return err(DispatchError.start_failed(why))
+                }
+            }
+        }
+    }
+
+    /// 向同一登记请求停止。返回 true 只表示已递交，结局仍由 advance 读取。
+    tool cancel(expected: jobs.Lease) -> Result[Bool, DispatchError] uses fire {
+        hold {
+            if approved.is_none() or pinned != some(expected) {
+                return err(DispatchError.conflict)
+            }
+            const live = supervisor.inspect(expected) else |e| {
+                return err(DispatchError.archive(ArchiveError.host(e)))
+            }
+            if live.lease != expected {
+                return err(DispatchError.conflict)
+            }
+            match live.phase {
+                completed(_) => {
+                    return ok(false)
+                }
+                uncertain => {
+                    return err(DispatchError.conflict)
+                }
+                _ => {}
+            }
+            const stopped = fire supervisor.stop(expected)
+                compensate none
+            match stopped {
+                ok(_) => {
+                    return ok(true)
+                }
+                err(why) => {
+                    return err(DispatchError.archive(ArchiveError.host(why)))
+                }
+            }
+        }
+    }
+
+    fn read_saved() -> Result[JobArchive, ArchiveError] {
+        if receipts.can_write() {
+            return err(ArchiveError.invalid)
+        }
+        const raw = receipts.read(path: "archive.json", start: 0, len: 1048577) else |why| {
+            return err(ArchiveError.storage(why))
+        }
+        if raw.len() > 1048576 {
+            return err(ArchiveError.full)
+        }
+        const content = text.decode(raw) else {
+            return err(ArchiveError.invalid)
+        }
+        const saved = json.decode_strict[JobArchive](content) else {
+            return err(ArchiveError.invalid)
+        }
+        if not saved.consistent() {
+            return err(ArchiveError.invalid)
+        }
+        return ok(saved)
+    }
+
+    /// 重新检查已保存的每一段内容。监督者确认后可能已回收事件。
+    fn verify(saved: JobArchive) -> Result[jobs.Progress, ArchiveError] {
+        const p = saved.progress
+        if pinned.is_some() and pinned != some(p.lease) {
+            return err(ArchiveError.changed)
+        }
+        const live = supervisor.inspect(p.lease) else |why| {
+            return err(ArchiveError.host(why))
+        }
+        if live.lease != p.lease or live.sequence < p.sequence or (
+            live.sequence == p.sequence
+            and live.phase != p.phase
+        ) {
+            return err(ArchiveError.changed)
+        }
+        if pinned.is_none() {
+            set pinned = copy(some(p.lease))
+        }
+        if live.acknowledged {
+            match p.phase {
+                completed(_) => {
+                    if live.sequence == p.sequence {
+                        return ok(live)
+                    }
+                }
+                _ => {}
+            }
+            return err(ArchiveError.changed)
+        }
+        for event in saved.events {
+            const found = supervisor.next(
+                lease: p.lease,
+                sequence: event.sequence - 1,
+                timeout_ms: 0,
+            ) else |why| {
+                return err(ArchiveError.host(why))
+            }
+            if found != some(event) {
+                return err(ArchiveError.changed)
+            }
+        }
+        return ok(live)
+    }
+
+    /// 核对当前完整回执，交给可信接收端。确认后只能依赖本地目录的完整性。
+    tool snapshot() -> Result[JobArchive, ArchiveError] {
+        hold {
+            const saved = read_saved()?
+            verify(saved)?
+            if read_saved()? != saved {
+                return err(ArchiveError.changed)
+            }
+            return ok(saved)
+        }
+    }
+
+    /// 每次至多吸收一个事件，平台参数只决定固定文件名的编码。
+    tool advance(windows: Bool) -> Result[Transfer, ArchiveError] uses fire {
+        hold {
+            const report = fire ingest(windows)
+                compensate none
+            return report
+        }
+    }
+
+    fn ingest(windows: Bool) -> Result[Transfer, ArchiveError] uses fire {
+        const saved = read_saved()?
+        const live = verify(saved)?
+        const p = saved.progress
+        if live.acknowledged {
+            return ok(Transfer.done)
+        }
+        match p.phase {
+            completed(_) => {
+                if live.sequence != p.sequence {
+                    return err(ArchiveError.changed)
+                }
+                return ok(Transfer.ready)
+            }
+            uncertain => {
+                return ok(Transfer.review)
+            }
+            _ => {}
+        }
+        const found = supervisor.next(
+            lease: p.lease,
+            sequence: p.sequence,
+            timeout_ms: 0,
+        ) else |why| {
+            return err(ArchiveError.host(why))
+        }
+        const update = found else {
+            if live.sequence > p.sequence {
+                return err(ArchiveError.changed)
+            }
+            return ok(Transfer.waiting)
+        }
+        if saved.events.len() >= 128 or update.payload.len() > 1048576 {
+            return err(ArchiveError.full)
+        }
+        var cursor = p
+        if not cursor.accept(update) {
+            return err(ArchiveError.changed)
+        }
+        var events = saved.events
+        events.push(update)
+        const next = JobArchive { version: 2, progress: cursor, events: events }
+        const data = json.encode(next).bytes()
+        if data.len() > 1048576 {
+            return err(ArchiveError.full)
+        }
+        var name = os.OsString.linux("archive.json".bytes())
+        if windows {
+            set name = os.wide("archive.json")
+        }
+        const target = os.Relative { names: [name] }
+        const options = os.OpenOptions {
+            target: os.FileTarget.temporary(os.Relative { names: [] }),
+            creation: os.Creation.exclusive,
+            access: os.Access.update,
+            sparse: false,
+        }
+        const result = fire stage(options: options, target: target, data: data, saved: saved)
+            compensate none
+        const attempted = result else |e| {
+            return err(ArchiveError.host(e))
+        }
+        return attempted
+    }
+
+    /// 主控在核对完整业务回执和持久性后显式调用，重新校验任务和序号。
+    tool confirm(expected: jobs.Progress) -> Result[Bool, ArchiveError] uses fire {
+        hold {
+            const saved = read_saved()?
+            if saved.progress != expected {
+                return err(ArchiveError.changed)
+            }
+            match expected.phase {
+                completed(_) => {}
+                _ => {
+                    return ok(false)
+                }
+            }
+            const live = verify(saved)?
+            if live.sequence != expected.sequence or read_saved()? != saved {
+                return err(ArchiveError.changed)
+            }
+            if not live.acknowledged {
+                const ack = fire supervisor.acknowledge(
+                    lease: expected.lease,
+                    sequence: expected.sequence,
+                )
+                    compensate none
+                match ack {
+                    err(why) => {
+                        return err(ArchiveError.host(why))
+                    }
+                    ok(_) => {}
+                }
+            }
+            return ok(true)
+        }
+    }
+
+    fn stage(
+        options: os.OpenOptions,
+        target: os.Relative,
+        data: Bytes,
+        saved: JobArchive,
+    ) -> Result[Result[Transfer, ArchiveError], system.SystemErr] uses fire {
+        resource f = fire files.open(options)?
+            compensate none
+        const result = fire files.write(id: f, data: data)
+            compensate none
+        const count = result else |e| {
+            files.close(f)
+            return ok(err(ArchiveError.host(e)))
+        }
+        if count != data.len() {
+            files.close(f)
+            return ok(err(ArchiveError.short_write(count)))
+        }
+        const current = read_saved() else |why| {
+            files.close(f)
+            return ok(err(why))
+        }
+        if current != saved {
+            files.close(f)
+            return ok(err(ArchiveError.changed))
+        }
+        const request = os.Replacement { destination: target, backup: none, durable: true }
+        const published = fire files.publish(id: f, request: request)
+            compensate none
+        files.close(f)
+        return ok(match published {
+            ok(report) => ok(Transfer.stored(report))
+            err(e) => err(ArchiveError.publish_failed(e))
+        })
+    }
+}

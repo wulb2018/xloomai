@@ -26,6 +26,9 @@ pub use readers::objects::endpoint::{Network, NetworkPort, Service};
 pub use readers::objects::gui::{Browser, Desktop};
 pub use readers::objects::ipc::{LocalPort, ViewObject, ViewPolicy};
 pub use readers::objects::jobs::{JobPolicy, JobSupervisor};
+pub use readers::objects::media::{
+    CaptureTarget, Captured, Consent, Media, MediaBudget, MediaOutput, MediaPortal, Pixels,
+};
 pub use readers::objects::vault::Identity;
 pub use readers::objects::voice::{
     Audio, InputHost, InputPolicy, Recognizer, Shortcut, Speech, SpeechService,
@@ -56,6 +59,17 @@ enum Kind {
     Supervisor,
     Gui,
     Browser,
+    Diagnostics,
+    Maintenance,
+    Camera,
+    Ports,
+    Printer,
+    Compute,
+    Discovery,
+    Inspector,
+    Launcher,
+    MediaOutput,
+    Media,
     VoiceInput,
     Speech,
     Audio,
@@ -90,6 +104,17 @@ pub(super) enum Contract {
     Supervisor,
     Gui,
     Browser,
+    Diagnostics,
+    Maintenance,
+    Camera,
+    Ports,
+    Printer,
+    Compute,
+    Discovery,
+    Inspector,
+    Launcher,
+    MediaOutput,
+    Media,
     VoiceInput,
     Speech,
     Audio,
@@ -128,6 +153,17 @@ impl Kind {
             Self::Supervisor => "Supervisor",
             Self::Gui => "Gui",
             Self::Browser => "Browser",
+            Self::Diagnostics => "Diagnostics",
+            Self::Maintenance => "Maintenance",
+            Self::Camera => "Camera",
+            Self::Ports => "Ports",
+            Self::Printer => "Printer",
+            Self::Compute => "Compute",
+            Self::Discovery => "Discovery",
+            Self::Inspector => "Inspector",
+            Self::Launcher => "Launcher",
+            Self::MediaOutput => "MediaOutput",
+            Self::Media => "Media",
             Self::VoiceInput => "VoiceInput",
             Self::Speech => "Speech",
             Self::Audio => "Audio",
@@ -159,6 +195,17 @@ impl Kind {
             Self::Supervisor => "std.jobs.Supervisor@1",
             Self::Gui => "std.gui.Native@1",
             Self::Browser => "std.web.Browser@1",
+            Self::Diagnostics => "std.admin.Diagnostics@1",
+            Self::Maintenance => "std.admin.Maintenance@1",
+            Self::Camera => "std.devices.Camera@1",
+            Self::Ports => "std.devices.Ports@1",
+            Self::Printer => "std.devices.Printer@1",
+            Self::Compute => "std.graphics.Compute@1",
+            Self::Discovery => "std.devices.Discovery@1",
+            Self::Inspector => "std.admin.Inspector@1",
+            Self::Launcher => "std.slots.Launcher@1",
+            Self::MediaOutput => "std.media.Output@1",
+            Self::Media => "std.media.Media@1",
             Self::VoiceInput => "std.voice.Input@1",
             Self::Speech => "std.voice.Speech@1",
             Self::Audio => "std.voice.Audio@1",
@@ -182,7 +229,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 40] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -191,6 +238,17 @@ impl Contract {
         Self::Supervisor,
         Self::Gui,
         Self::Browser,
+        Self::Diagnostics,
+        Self::Maintenance,
+        Self::Camera,
+        Self::Ports,
+        Self::Printer,
+        Self::Compute,
+        Self::Discovery,
+        Self::Inspector,
+        Self::Launcher,
+        Self::MediaOutput,
+        Self::Media,
         Self::VoiceInput,
         Self::Speech,
         Self::Audio,
@@ -225,6 +283,17 @@ impl Contract {
             Self::Supervisor => Kind::Supervisor,
             Self::Gui => Kind::Gui,
             Self::Browser => Kind::Browser,
+            Self::Diagnostics => Kind::Diagnostics,
+            Self::Maintenance => Kind::Maintenance,
+            Self::Camera => Kind::Camera,
+            Self::Ports => Kind::Ports,
+            Self::Printer => Kind::Printer,
+            Self::Compute => Kind::Compute,
+            Self::Discovery => Kind::Discovery,
+            Self::Inspector => Kind::Inspector,
+            Self::Launcher => Kind::Launcher,
+            Self::MediaOutput => Kind::MediaOutput,
+            Self::Media => Kind::Media,
             Self::VoiceInput => Kind::VoiceInput,
             Self::Speech => Kind::Speech,
             Self::Audio => Kind::Audio,
@@ -256,6 +325,17 @@ impl Contract {
             Self::Supervisor => "std.jobs.Supervisor",
             Self::Gui => "std.gui.Native",
             Self::Browser => "std.web.Browser",
+            Self::Diagnostics => "std.admin.Diagnostics",
+            Self::Maintenance => "std.admin.Maintenance",
+            Self::Camera => "std.devices.Camera",
+            Self::Ports => "std.devices.Ports",
+            Self::Printer => "std.devices.Printer",
+            Self::Compute => "std.graphics.Compute",
+            Self::Discovery => "std.devices.Discovery",
+            Self::Inspector => "std.admin.Inspector",
+            Self::Launcher => "std.slots.Launcher",
+            Self::MediaOutput => "std.media.Output",
+            Self::Media => "std.media.Media",
             Self::VoiceInput => "std.voice.Input",
             Self::Speech => "std.voice.Speech",
             Self::Audio => "std.voice.Audio",
@@ -295,6 +375,17 @@ impl Contract {
         static AUDIO: OnceLock<Abi> = OnceLock::new();
         static SPEECH: OnceLock<Abi> = OnceLock::new();
         static VOICEINPUT: OnceLock<Abi> = OnceLock::new();
+        static MEDIA: OnceLock<Abi> = OnceLock::new();
+        static MEDIAOUTPUT: OnceLock<Abi> = OnceLock::new();
+        static LAUNCHER: OnceLock<Abi> = OnceLock::new();
+        static CAMERA: OnceLock<Abi> = OnceLock::new();
+        static PORTS: OnceLock<Abi> = OnceLock::new();
+        static PRINTER: OnceLock<Abi> = OnceLock::new();
+        static COMPUTE: OnceLock<Abi> = OnceLock::new();
+        static DISCOVERY: OnceLock<Abi> = OnceLock::new();
+        static INSPECTOR: OnceLock<Abi> = OnceLock::new();
+        static MAINTENANCE: OnceLock<Abi> = OnceLock::new();
+        static DIAGNOSTICS: OnceLock<Abi> = OnceLock::new();
         static WEB: OnceLock<Abi> = OnceLock::new();
         static VIEWS: OnceLock<Abi> = OnceLock::new();
         static SERVER: OnceLock<Abi> = OnceLock::new();
@@ -322,6 +413,17 @@ impl Contract {
             Self::Supervisor => (&SUPERVISOR, include_str!("jobs-supervisor.xir")),
             Self::Gui => (&GUI, include_str!("gui-native.xir")),
             Self::Browser => (&WEB, include_str!("web-browser.xir")),
+            Self::Diagnostics => (&DIAGNOSTICS, include_str!("admin-diagnostics.xir")),
+            Self::Maintenance => (&MAINTENANCE, include_str!("admin-maintenance.xir")),
+            Self::Camera => (&CAMERA, include_str!("devices-camera.xir")),
+            Self::Ports => (&PORTS, include_str!("devices-ports.xir")),
+            Self::Printer => (&PRINTER, include_str!("devices-printer.xir")),
+            Self::Compute => (&COMPUTE, include_str!("graphics-compute.xir")),
+            Self::Discovery => (&DISCOVERY, include_str!("devices-discovery.xir")),
+            Self::Inspector => (&INSPECTOR, include_str!("admin-inspector.xir")),
+            Self::Launcher => (&LAUNCHER, include_str!("slots-launcher.xir")),
+            Self::MediaOutput => (&MEDIAOUTPUT, include_str!("media-mediaoutput.xir")),
+            Self::Media => (&MEDIA, include_str!("media-media.xir")),
             Self::VoiceInput => (&VOICEINPUT, include_str!("voice-voiceinput.xir")),
             Self::Speech => (&SPEECH, include_str!("voice-speech.xir")),
             Self::Audio => (&AUDIO, include_str!("voice-audio.xir")),
@@ -391,6 +493,17 @@ enum What {
     Supervisor(Arc<JobSupervisor>, OnceLock<StrandId>),
     Gui(Arc<readers::objects::gui::Gui>),
     Browser(Arc<readers::objects::gui::Gui>),
+    Diagnostics(Arc<crate::admin::Diagnostics>),
+    Maintenance(Arc<crate::admin::Maintenance>),
+    Camera(Arc<crate::devices::Camera>),
+    Ports(Arc<crate::devices::Ports>),
+    Printer(Arc<crate::devices::Printer>),
+    Compute(Arc<crate::graphics::Compute>),
+    Discovery(Arc<crate::devices::Discovery>),
+    Inspector(Arc<crate::admin::View>),
+    Launcher(Arc<crate::release::launcher::Launcher>),
+    MediaOutput(Arc<readers::objects::media::Outlet>),
+    Media(Arc<readers::objects::media::Decoder>),
     VoiceInput(Arc<readers::objects::voice::Controls>),
     Speech(Arc<readers::objects::voice::Speech>),
     Audio(Arc<readers::objects::voice::Audio>),
@@ -430,6 +543,17 @@ impl What {
             Self::Supervisor(..) => Kind::Supervisor,
             Self::Gui(..) => Kind::Gui,
             Self::Browser(..) => Kind::Browser,
+            Self::Diagnostics(..) => Kind::Diagnostics,
+            Self::Maintenance(..) => Kind::Maintenance,
+            Self::Camera(..) => Kind::Camera,
+            Self::Ports(..) => Kind::Ports,
+            Self::Printer(..) => Kind::Printer,
+            Self::Compute(..) => Kind::Compute,
+            Self::Discovery(..) => Kind::Discovery,
+            Self::Inspector(..) => Kind::Inspector,
+            Self::Launcher(..) => Kind::Launcher,
+            Self::MediaOutput(..) => Kind::MediaOutput,
+            Self::Media(..) => Kind::Media,
             Self::VoiceInput(..) => Kind::VoiceInput,
             Self::Speech(..) => Kind::Speech,
             Self::Audio(..) => Kind::Audio,
@@ -453,6 +577,17 @@ impl What {
             Self::Supervisor(..) => self.kind().iface().into(),
             Self::Gui(..)
             | Self::Browser(..)
+            | Self::Diagnostics(..)
+            | Self::Maintenance(..)
+            | Self::Camera(..)
+            | Self::Ports(..)
+            | Self::Printer(..)
+            | Self::Compute(..)
+            | Self::Discovery(..)
+            | Self::Inspector(..)
+            | Self::Launcher(..)
+            | Self::MediaOutput(..)
+            | Self::Media(..)
             | Self::VoiceInput(..)
             | Self::Speech(..)
             | Self::Audio(..)
@@ -763,9 +898,20 @@ impl Call<'_> {
         let reply = match contract {
             Contract::Supervisor => self.jobs(site, member, input, mem).await?,
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
+            Contract::Diagnostics => self.diagnose(site, member, input, mem).await?,
+            Contract::Maintenance => self.maintain(site, member, input, mem).await?,
+            Contract::Camera => self.channel(site, member, input, mem).await?,
+            Contract::Ports => self.channel(site, member, input, mem).await?,
+            Contract::Printer => self.printer(site, member, input, mem).await?,
+            Contract::Compute => self.compute(site, member, input, mem).await?,
+            Contract::Discovery => self.discover(site, member, input, mem).await?,
+            Contract::Inspector => self.inspect(site, member, input, mem).await?,
+            Contract::Launcher => self.launcher(site, member, input, mem).await?,
+            Contract::MediaOutput => self.media_output(site, member, input, mem).await?,
+            Contract::Media => self.media(site, member, input, mem).await?,
             Contract::VoiceInput => self.voice_input(site, member, input, mem).await?,
             Contract::Speech => self.speech(site, member, input, mem).await?,
-            Contract::Audio => self.audio(site, member, input, mem).await?,
+            Contract::Audio => self.channel(site, member, input, mem).await?,
             Contract::Administration => self.administration(site, member, input, mem).await?,
             Contract::Credentials => self.credentials(site, member, input, mem).await?,
             Contract::Identity => self.identity(site, member, input, mem).await?,
