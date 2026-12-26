@@ -56,6 +56,70 @@ pub struct Root {
     rights: Rights,
     serial: Arc<Mutex<()>>,
 }
+/// Keep these handles until process creation has consumed the directory.
+pub struct WorkingDirectory {
+    path: std::path::PathBuf,
+    _held: Vec<File>,
+}
+impl WorkingDirectory {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+impl Root {
+    pub fn directory_identity(&self) -> Result<(u64, Vec<u8>)> {
+        if self.single.is_some() {
+            return Err(deny());
+        }
+        os::identity(&self.file)
+    }
+    /// Compare a separate program grant with the original watch handle and
+    /// current path. Neither the name alone nor the watch confers spawn rights.
+    pub fn working_directory(&self, expected: &Path) -> Result<WorkingDirectory> {
+        if self.origin.as_deref() != Some(expected) {
+            return Err(deny());
+        }
+        let original = self.directory_identity()?;
+        #[cfg(windows)]
+        let (file, path, mut held) = {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            let mut held = Vec::new();
+            let mut prefix = std::path::PathBuf::new();
+            for part in expected.components() {
+                prefix.push(part);
+                if matches!(part, std::path::Component::ParentDir) {
+                    return Err(deny());
+                }
+                if !matches!(part, std::path::Component::Normal(_)) {
+                    continue;
+                }
+                // No FILE_SHARE_DELETE until CreateProcess has used the path.
+                let dir = File::options()
+                    .access_mode(0x80)
+                    .share_mode(3)
+                    .custom_flags(0x02000000 | 0x00200000)
+                    .open(&prefix)?;
+                if !dir.metadata()?.is_dir() || dir.metadata()?.file_attributes() & 0x400 != 0 {
+                    return Err(deny());
+                }
+                held.push(dir);
+            }
+            (os::root(expected, None)?, expected.to_owned(), held)
+        };
+        #[cfg(unix)]
+        let (file, path, mut held) = {
+            use std::os::fd::AsRawFd;
+            let file = os::root(expected, None)?;
+            let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+            (file, path, vec![])
+        };
+        if os::identity(&file)? != original {
+            return Err(deny());
+        }
+        held.push(file);
+        Ok(WorkingDirectory { path, _held: held })
+    }
+}
 pub struct Opened {
     file: File,
     access: Access,

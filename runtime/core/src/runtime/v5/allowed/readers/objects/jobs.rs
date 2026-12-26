@@ -33,6 +33,7 @@ pub struct JobPolicy {
     pub supervised: bool,
 }
 pub struct JobSupervisor {
+    root: Option<Root>,
     policy: JobPolicy,
     grant: Grant,
     log: Mutex<Journal>,
@@ -273,7 +274,7 @@ impl Journal {
         }
         Ok(())
     }
-    fn load(&mut self, policy: &JobPolicy) -> ResultIo<()> {
+    fn load(&mut self, policy: &JobPolicy, header: &[u8]) -> ResultIo<()> {
         if self.length <= 8 || self.length > MAX_LOG {
             return Err(invalid());
         }
@@ -301,7 +302,7 @@ impl Journal {
                 return Err(invalid());
             }
             if at == 8 {
-                if tag != 9 || data != policy.header() {
+                if tag != 9 || data != header {
                     return Err(denied());
                 }
             } else if tag == 0 {
@@ -336,10 +337,20 @@ impl JobSupervisor {
         Self::open(path, policy, false)
     }
     fn open(path: &Path, policy: JobPolicy, create: bool) -> ResultIo<Arc<Self>> {
+        let root = policy
+            .directory
+            .as_ref()
+            .map(|(_, path)| Root::directory(path, Default::default()))
+            .transpose()?;
+        let mut header = Output(policy.header());
+        if let Some(root) = &root {
+            let (volume, id) = root.directory_identity()?;
+            header.i64(volume).bytes(&id);
+        }
         if policy.caller.is_empty()
             || policy.supervisor.is_empty()
             || policy.task.trim().is_empty()
-            || policy.header().len() > 65536
+            || header.0.len() > 65536
         {
             return Err(bad());
         }
@@ -377,11 +388,12 @@ impl JobSupervisor {
             heartbeat: None,
         };
         if create {
-            log.append(9, &policy.header())?
+            log.append(9, &header.0)?
         } else {
-            log.load(&policy)?
+            log.load(&policy, &header.0)?
         }
         Ok(Arc::new(Self {
+            root,
             policy,
             grant,
             log: Mutex::new(log),
@@ -390,15 +402,37 @@ impl JobSupervisor {
     pub fn heartbeat_age(&self) -> Option<Duration> {
         self.log.lock().unwrap().heartbeat.map(|t| t.elapsed())
     }
+    fn directory(&self, site: &Site) -> ResultIo<x_files::objects::WorkingDirectory> {
+        let (_, path) = self.policy.directory.as_ref().ok_or_else(denied)?;
+        let root = self.root.as_ref().ok_or_else(denied)?;
+        match &site.what {
+            What::Folder(f) if f.root() == path => {}
+            What::Objects(Kind::Changes, watch, _)
+                if watch.directory_identity()? == root.directory_identity()? => {}
+            _ => return Err(denied()),
+        }
+        root.working_directory(path)
+    }
     fn claim(&self, data: Vec<u8>, folder: Option<&Arc<Site>>) -> ResultIo<Vec<u8>> {
         let (_, op, r, _) = intent(&data)?;
-        self.grant.validate(&r).map_err(|_| denied())?;
+        self.grant
+            .validate(&r)
+            .map_err(|e| match e.failure.map(|c| c.reason) {
+                Some(Reason::Io(kind)) => io::Error::from(kind),
+                Some(Reason::InvalidArgument | Reason::TooLarge) => bad(),
+                _ => denied(),
+            })?;
         if r.directory.is_some()
             && (folder.is_none()
                 || r.directory.as_ref() != self.policy.directory.as_ref().map(|d| &d.0))
         {
             return Err(denied());
         }
+        let _pin = if r.directory.is_some() {
+            Some(self.directory(folder.ok_or_else(denied)?)?)
+        } else {
+            None
+        };
         let mut log = self.log.lock().unwrap();
         if log.failed {
             return Err(invalid());
@@ -528,16 +562,13 @@ impl JobSupervisor {
                 return Err(denied());
             }
             let folder = ctx.folder.ok_or_else(denied)?;
-            let What::Folder(f) = &folder.what else {
-                return Err(denied());
-            };
             directory = Some(
                 folder
                     .gate
                     .enter(false, stop.clone(), None)
                     .ok_or_else(denied)?,
             );
-            dir = Some(f.root().to_path_buf());
+            dir = Some(self.directory(&folder)?);
         }
         let slot = ctx
             .slots
@@ -545,10 +576,15 @@ impl JobSupervisor {
             .map_err(|_| io::ErrorKind::ResourceBusy)?;
         log.publish(1, &[])?;
         let cancel = stop.clone();
-        let started = Session::start(&self.grant, request, dir, move || {
-            let _keep = &slot;
-            cancel.stopped() || (!supervised && ctx.caller.stopped())
-        });
+        let started = Session::start(
+            &self.grant,
+            request,
+            dir.as_ref().map(|d| d.path().to_owned()),
+            move || {
+                let _keep = &slot;
+                cancel.stopped() || (!supervised && ctx.caller.stopped())
+            },
+        );
         let mut session = match started {
             Ok(s) => s,
             Err(e) => {
@@ -670,6 +706,12 @@ impl Call<'_> {
             let folder = jobs.policy.directory.as_ref().and_then(|(key, path)| {
                 let strand = st.strands.get(&self.vm.id)?;
                 let requested = st.allowed.find(&strand.name, key)?;
+                if let What::Objects(Kind::Changes, _, owner) = &requested.site.what {
+                    return (requested.site.gate.open()
+                        && Call::bound(strand, key) == Some(requested.site.id)
+                        && *owner.get_or_init(|| self.vm.id) == self.vm.id)
+                        .then(|| requested.site.clone());
+                }
                 st.allowed.folders(strand, false).into_iter().find(|s| {
                     s.id == requested.site.id && matches!(&s.what,What::Folder(f) if f.root()==path)
                 })
