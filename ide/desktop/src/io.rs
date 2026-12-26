@@ -372,6 +372,12 @@ struct ProcessOp {
 }
 
 impl Processes {
+    pub fn release(&mut self, id: u64) -> Result<()> {
+        let job = self.handles.remove(&id).ok_or("没有这个后台命令")?;
+        drop(job);
+        Ok(())
+    }
+
     // A readiness snapshot never drains stdout or frees a handle. X decides whom to notify.
     pub fn finished(&self) -> Vec<Value> {
         self.handles

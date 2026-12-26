@@ -863,20 +863,58 @@ strand Studio @1 {
         return CommandOwner { anonymous: start, project: active, link: link, model: model }
     }
 
-    fn command_list(owner: CommandOwner) -> String {
+    var stop_request: Option[I64] = none
+
+    fn local_stop(line: String) -> Panel {
+        if busy or connecting or observing or playing.is_some() or paused or pending.is_some() or ready_result.is_some() or waiting_draft.is_some() {
+            return say("当前仍有待处理请求。未申请停止后台命令，请输入 /取消 放弃原请求后重试。")
+        }
+        if stop_request.is_some() {
+            const id = stop_request.unwrap_or(0)
+            if line == "/取消" {
+                set stop_request = none
+                return say("已取消，后台命令保持不变。")
+            }
+            if line != "/确认" {
+                return inspection("正在等待停止后台命令 \{id} 的确认。将终止进程树并丢弃剩余输出。请选择 /确认 或 /取消。")
+            }
+            set stop_request = none
+            set commands = copy(commands.filter(|job| job.id != id))
+            var receipt = say("已释放后台命令 \{id}。")
+            set receipt.io = "{\"channel\":\"release_job\",\"id\":\{id}}"
+            return receipt
+        }
+        for job in commands {
+            if line == "/停止后台 \{job.id}" {
+                set stop_request = some(job.id)
+                return inspection("停止后台命令 \{job.id}？将终止进程树并丢弃剩余输出，不发送给模型。请选择 /确认 或 /取消。")
+            }
+        }
+        return say("请用 /后台 全部 查看编号，再输入 /停止后台 编号。")
+    }
+
+    fn command_list(owner: CommandOwner, all_jobs: Bool) -> String {
         var lines: List[String] = []
         for job in commands {
-            if job.owner == owner {
+            if all_jobs or job.owner == owner {
+                var scope = ""
+                if job.owner != owner {
+                    set scope = "其他对话或模型 · "
+                }
                 const description = match job.exit {
-                    some(code) => "已结束，退出码 \{code}，可确认读取输出"
+                    some(code) => "已结束，退出码 \{code}"
                     none => "尚未收到结束状态"
                 }
-                lines.push("\{job.id} · \{description}")
+                lines.push("\{job.id} · \{scope}\{description}")
             }
         }
         if lines.is_empty() {
-            return "当前项目和模型没有后台命令。"
+            if all_jobs {
+                return "本窗口没有后台命令。"
+            }
+            return "当前项目和模型没有后台命令。可用 /后台 全部 查看本窗口编号。"
         }
+        lines.push("输入 /停止后台 编号 可停止并丢弃输出。")
         return text.join(parts: lines, sep: "\n")
     }
 
@@ -907,11 +945,13 @@ strand Studio @1 {
 
     /// 只接收本实例可信宿主提供的结束状态。输出仍需单独确认。
     /// listing: 用户主动查看本项目后台命令时只显示状态
+    /// all_jobs: 用户主动列出本窗口所有命令编号，不能读取内容
     /// finished: 已经结束且未取走输出的命令
     /// link: 当前绑定的模型连接
     /// model: 当前模型
     tool process_tick(
         listing: Bool,
+        all_jobs: Bool,
         finished: List[ProcessExit],
         link: Connection,
         model: String,
@@ -919,11 +959,9 @@ strand Studio @1 {
         if busy or connecting or observing or playing.is_some() or ready_result.is_some() or waiting_draft.is_some() {
             return screen_reply("{\"idle\":true}")
         }
-        if paused or pending.is_some() {
+        if paused or pending.is_some() or stop_request.is_some() {
             if listing {
-                var warning = say("请先处理当前请求，再查看后台命令。")
-                set warning.review = true
-                return warning
+                return say("请先处理当前请求，再查看后台命令。可输入 /取消 放弃原请求。")
             }
             return screen_reply("{\"idle\":true}")
         }
@@ -935,7 +973,7 @@ strand Studio @1 {
         var next: List[RunningCommand] = []
         for job in commands {
             var item = job
-            if not job.reported and job.owner == owner {
+            if not job.reported and (job.owner == owner or (listing and all_jobs)) {
                 for outcome in finished {
                     if outcome.id == job.id and not item.reported {
                         set item.exit = some(outcome.code)
@@ -948,7 +986,7 @@ strand Studio @1 {
         }
         set commands = copy(next)
         if listing {
-            return say(command_list(owner))
+            return say(command_list(owner: owner, all_jobs: all_jobs))
         }
         var line = "/时钟"
         if not updates.is_empty() {
@@ -1553,6 +1591,13 @@ strand Studio @1 {
         link: Connection,
         model: String,
     ) -> Panel uses fire {
+        const trimmed = input.trim()
+        if stop_request.is_some() or trimmed.starts_with("/停止后台") {
+            if not files.is_empty() {
+                return inspection("请先移除附件，再处理后台命令。")
+            }
+            return local_stop(trimmed)
+        }
         var line = input
         set pasted = copy("")
         if not files.is_empty() {
@@ -1821,7 +1866,14 @@ strand Studio @1 {
                 return ok(say(desk.read_text("notes.txt").unwrap_or("还没有记忆。")))
             }
             if input == "/后台" {
-                return ok(say(command_list(command_owner(link: link, model: model))))
+                return ok(
+                    say(
+                        command_list(
+                            owner: command_owner(link: link, model: model),
+                            all_jobs: false,
+                        ),
+                    ),
+                )
             }
             if input == "/记录" {
                 return ok(say(trace))

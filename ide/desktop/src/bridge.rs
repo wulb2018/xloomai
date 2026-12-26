@@ -740,12 +740,12 @@ impl Session {
                 .and_then(|a| a.first())
                 .map_or("", String::as_str);
             let link = json!({"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)});
-            let (tool, args) = if matches!(input.trim(), "/后台" | "/时钟")
+            let (tool, args) = if matches!(input.trim(), "/后台" | "/后台 全部" | "/时钟")
                 && files.as_array().is_some_and(Vec::is_empty)
             {
                 (
                     "process_tick",
-                    json!({"listing":input.trim()=="/后台","finished":self.processes.finished(),"model":model,"link":link}),
+                    json!({"listing":input.trim()!="/时钟","all_jobs":input.trim()=="/后台 全部","finished":self.processes.finished(),"model":model,"link":link}),
                 )
             } else {
                 (
@@ -864,6 +864,12 @@ impl Session {
                             post(json!({"event":"unmount"}));
                         }
                         self.player.begin(data, &self.group)
+                    }
+                    "release_job" => {
+                        let id = op["id"].as_u64().ok_or("缺少后台命令编号")?;
+                        self.processes.release(id)?;
+                        post(json!({"event":"answer","text":r["ok"]["message"],"review":false}));
+                        return Ok(());
                     }
                     "process" => self.processes.begin(op["target"].take()),
                     _ => self.device.begin(data, &self.group),
