@@ -495,3 +495,15 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 `Supervisor@1` 按 `Intent` 和 `Lifetime` 申请 `Claim`，用 `Lease` 核对身份。`Admission` 判断当前单实例登记能否复用。`Progress` 保存序号和 `Phase`，仅接受连续 `Update`。`Recovery` 分开首次启动、重连、核实、交付和已完成。`Budget` 只限制重连，不负责重启。
 
 `Schedule` 按 `Missed` 生成 `Batch`，latest 取最新，skip 跳过错过的槽，bounded 按顺序补跑。持久水位不可回退，操作号跨重试保持稳定。计划计算不注册系统服务。
+
+## 25　`std.gui`
+
+用 `editor` 按 `Theme` 建立独立 `Editor`。每条 `Notice` 携带一个 `Event`，`handle` 返回 `Effect`。菜单和按钮共用 `Command`。用 `frame` 生成 `Frame`，其中每个 `Control` 包含 `Rect` 与 `Role`，编辑区按 `Selection` 表示选区。应用串行调用 `Native@1`，先 present，再按 Effect 请求剪贴板或关闭确认。按窗口编号和帧版本核对答复。参考 spec/examples/notebook.x，无 WebView 依赖。
+
+## 26　`std.web`
+
+`Browser@1` 发送 `Event`。根据宿主 `Source` 的 `Surface` 与 `Document` 用 `connect` 建立 `Gate`。用 `receive` 检查 `Message` 得到 `Decision`。选文件只收 `FileRef`，`finish` 核对当代请求后才交付 `Reply`。失效就 `revoke`。示例见 spec/examples/pages，禁止把网页自报内容当作来源或权限。
+
+## 27　`std.vault`
+
+`Identity@1` 返回 `Principal`、公开 `Certificate` 或系统随机字节。`Reference` 绑定 `Backend`、代际和 `Binding`，不携带秘密。用 `Credentials@1` 的 `open` 获得 `AccessId` 临时资源，通过 `check` 核对，最后 `close`。`Administration@1` 独立授权，以 `ChangeKind` 区分 `Change` 的迁移和轮换。由 `Journal` 的 `Stage` 和 `plan` 决定下一 `Action`，遇 `Failure` 核实结果。见 spec/examples/profile.x。

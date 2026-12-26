@@ -100,6 +100,9 @@
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
 | `std.ipc` | 本地消息与映射，见[接口说明](../../spec/std.md#23stdipc) |
+| `std.vault` | [身份与凭据](../../spec/std.md#27stdvault) 提供受限引用、受控变更和恢复决策，见[配置示例](../../spec/examples/profile.x) |
+| `std.web` | `connect` 只为本地应用主文档建立通道，见[双窗便签](../../spec/examples/pages/pages.x)与[消息合同](../../spec/std.md#26stdweb) |
+| `std.gui` | `editor` 创建独立编辑状态，原生控件、主题、选区与多窗口输入，见[双窗口示例](../../spec/examples/notebook.x)与[事件规则](../../spec/std.md#25stdgui) |
 | `std.jobs` | 单实例任务、恢复和定时补跑，见[调度规则](../../spec/std.md#24stdjobs) |
 | `std.os` | `wide` 创建 Windows `OsString`。用 `strict` 严格转文本、`display` 展示、`path` 取分量、`relative_to` 相对化。`Environment` 只读取授权快照，见[第 19 节](../../spec/std.md#19stdos) |
 | `std.window` | `begin` 用 `WindowId` 和 `Size` 创建 `View`。`receive` 处理输入，`TextFrame` 限定只读预览。真实窗口依赖 `Desktop`，见[窗口规则](../../spec/std.md#20stdwindow) |

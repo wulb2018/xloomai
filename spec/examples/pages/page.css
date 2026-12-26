@@ -1,0 +1,15 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #f3f6fa; color: #152441; font: 1rem/1.6 system-ui, sans-serif }
+main { width: min(42rem, 94%); margin: 6vh auto; padding: clamp(.75rem, 4vw, 2rem); background: white; border-radius: 1rem; box-shadow: 0 8px 32px #1639670e }
+header, nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap }
+header { margin-bottom: 1.5rem }
+header span { font: italic 900 1.6rem system-ui; color: #2058c8; text-decoration: underline #199d96 3px }
+h1 { margin: 0; font-size: 1.15rem }
+label { font-size: .9rem; color: #46546b }
+textarea { display: block; font: inherit; margin: .5rem 0 1rem; resize: none; width: 100%; min-height: 4.75rem; max-height: 45vh; padding: .65rem; border: 1px solid #91a3bf; border-radius: .6rem }
+button { font: inherit; padding: .45rem 1rem; background: #e9eff9; color: inherit; border: 0; border-radius: .6rem }
+button:enabled { cursor: pointer }
+button:disabled { opacity: .6 }
+#send { margin-left: auto; background: #2058c8; color: white }
+:focus-visible { outline: 3px solid #007f79; outline-offset: 3px }
+output { display: block; margin-top: 1.25rem; white-space: pre-wrap; overflow-wrap: anywhere }

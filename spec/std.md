@@ -663,3 +663,56 @@ x run spec/examples/changes.x decide --json '{"pending":{"sequence":4,"first_ms"
 latest 只执行最后一个已到期槽。skip 跳过过去的槽，恰好在边界时执行当前槽。bounded 按最早未处理槽依次给出 1 到 64 项。`Batch.through` 是整批完成后才可提交的水位。中途失败最多保存已连续完成的部分，恢复时按原槽号查登记。时钟回拨不降低水位。未来原点与重复查询均可能给出空批次，空批次不代表失败。
 
 [工作目录助手](examples/workspace_helper/README.md) 用公开接口组合 Changes 和 Supervisor。消费方按完整登记与序号持久去重，保存成功再确认。换线和恢复时保留尚未确认的输出，查询远端进度不会跳过本地尚未处理的事件。
+
+## 25　`std.gui`
+
+[控件与编辑器](../std/x/gui.x) 和 [双窗口临时文本工具](examples/notebook.x) 只依赖原生窗口合同，不需要 WebView。构建用 `x build spec/examples/notebook.x --offline --out target/notebook`。运行时绑定 desktop 到 Native@1，依次调用 open(false)、open(true)，串行调用 step() 至返回 ok(false)。关闭一扇后可单独重新打开。正文只留内存，退出不持久化。部署时另验平台提供方。
+
+### 25.1　Native@1
+
+- open 分配属于当前调用方且不复用的正 WindowId。next 在窗口间公平取 Notice，无事件时到期返回 none。超时单位毫秒，负值拒绝，零为探测。UI 线程持续处理平台消息，不等待 X 调用。原生控件和自绘控件使用相同语义。
+- present 按 id 和递增 revision 原子替换整帧。坐标是客户区逻辑单位，左上包含、右下不含，缩放在平台层做一次。提供方按角色、名称、选区、禁用状态、焦点向辅助技术公开控件。分发一次用户动作只能产生一个语义操作，平台已发 invoke 时不再重复投递同次指针激活或快捷键。剪贴板请求、确认框只能由 perform 处理，拒绝其余效果、未显示帧、错误实例和旧版本。检查真实焦点与授权，不信任应用自报。禁止将读取结果广播给其他窗口。
+- 每窗 sequence 从正数严格递增。按键、输入法和生命周期按序消费，选区、菜单、滚动、粘贴和确认答复必须匹配当前帧。IME 合成文本仅预览，提交一次 commit，换行、删除和替换由平台选择标量区间后提交文字（删除提交空串）。候选期间 Enter 不激活按钮。平台需在 UTF-16 或字节偏移与 Unicode 标量间转换，并避免拆分组合字符。
+- close_requested 仅表示意向。脏窗口等待 confirm_close 的 answer；拒绝则重新显示，确认才请求 close。关闭完成投递 closed，丢弃旧编号后续消息。平台失败返回 SystemErr，调用者停止当前循环并核实窗口状态，不能盲目重放操作。解绑或实例结束回收所属窗口和回调。
+
+### 25.2　Editor
+
+editor 和 handle 在 X 内维护选择、文字、焦点与主题。正文上限 65536 UTF-8 字节，超限不截断。Ctrl+A/C/V 对应全选、复制和粘贴。Tab 依次切换编辑区、菜单、清空按钮。低于 160×96 任一维度只保留编辑区，宽度达到 480 且高度足够时增加逐行预览。失焦清除合成串，过期粘贴不写回。双窗口互不共享正文。
+
+## 26　`std.web`
+
+[消息策略](../std/x/web.x) 与 [双窗便签](examples/pages/pages.x) 共用 Browser@1。构建用 `x build spec/examples/pages --offline --out target/pages`。发布时另附同目录 index.html、page.js 和 page.css，入口相对于只读资源根。绑定 browser，对 Pages 依次调用 open(false)、open(true)，循环串行调用 step()，均关闭时结束。无提供方时只可检查和构建，不应获得系统权限。
+
+### 26.1　文档和消息
+
+- 仅在受信本地应用的顶层文档初始化 `window.xloom`。宿主按部署清单、实际来源、主框架、实例和当前授权生成 Source，禁止从 JSON 反序列化授权。精确匹配资源、禁止跳转和子框架，设置、授权、预览、外站各用隔离存储且不注入此桥。默认拒绝网络、下载、权限请求与任意路径访问。无桌面、无引擎、门户缺失、拒绝与超时各自返回错误，不改用权限更高的路径。
+- 公共 JS 对象提供只读 document、send(packet)、receive(callback)。document 为 {id, generation}，均为 1 至 9007199254740991 的整数。id 是 WindowId 的数值。每次刷新、导航或换线重新签发更大的 generation，编号耗尽时关闭。旧文档销毁时先断开回调、取消选择、撤销引用，再送 refreshed 或 detached。新框架不得读到旧消息。终止或撤权后丢弃 Gate。
+- send 只接收 Message 的六个字段。严格 JSON、UTF-8，整个包最多 512 KiB，拒绝缺失、重复、额外字段和非法类型。版本为 1，number 在同文档内正整数严格递增，范围同 id。一窗至多一项在途。submit 只回显非空白文字，最多 65536 UTF-8 字节；pick 需要用户手势与单独选择授权，payload 为空。取消用原号、action 为 cancel、payload 为空、cancel 为 true。普通请求 cancel 为 false。拒绝不执行操作，取消不承诺已经回滚，业务端不能自动重试。
+- receive 仅交付 Reply，包含 document、number、text 和 file。file 为 null 或 FileRef。选择成功时宿主在内部将不可猜 token 绑定至单个调用方、文档、选择请求和所选只读对象。不得传递绝对路径、原生句柄或访问同目录的权力。示例仅展示结果，不打开文件。取消、失效和迟到结果立即释放。对话框由平台异步发起，不阻塞其他窗口。
+- X 的 Gate 检查消息顺序、内容及身份一致性。系统提供方在入队、系统操作与实际交付时独立核对当前来源及授权，按文档串行调度。deliver 即使通过 X 检查也不能跨代。重复或过期结果不得投递。应用失败时停止分派、撤销本次会话并回收未交付引用。
+
+## 27　`std.vault`
+
+[身份与凭据](../std/x/vault.x) 和 [配置变更示例](examples/profile.x) 只处理公开元数据。普通应用不得接收凭据正文。三个接口独立放行，访问权不蕴含管理权。本文只定义 X 与宿主的边界，系统后端另验。
+
+### 27.1　身份和存储
+
+- Identity.principal 返回当前授权主体及组，authority 标明标识所属的安全域。Windows 和 Linux 使用平台原始标识，不按显示名判断身份。roots 只列出获准存储中的公开证书描述。有效期是 Unix 秒，不代替宿主的信任验证。entropy 一次请求 1 至 65536 字节，使用系统随机源，不能满足精确长度就失败。普通伪随机数不可用作回退。
+- Reference 是配置定位信息，不是持有即授权的令牌。Binding 的 instance、caller、subject、authority、grant、target、purpose 分别绑定实例、调用者、主体、安全域、授权代、精确目标和用途。宿主从真实会话、批准的地址和配置查出这些字段，与请求逐项比对。换用户、委托插件、换地址或重定向时重新核权。旧代一律不再授权。网络请求仍服从 [宿主网络规则](net.md)，本接口没有开放原始连接或注入权限。
+- Credentials.open 只返回临时资源，check 前重新核实权限，close 幂等释放。资源不能逃逸到状态、事件、其他实例或等待后的调用。所有错误、日志和调试信息均排除秘密。引用、日志中的非秘密标识仍需访问控制。
+- 默认平台库受锁、无会话或缺失分别报告 locked、no_session、unavailable。拒绝报告 denied。外部提供方、仅内存和受限文件必须另行明确选择。禁止自动切换。来源是既有宿主配置槽，页面不能指定任意路径。轮换的新秘密由受信宿主获取，不经 X 参数或返回值。
+
+### 27.2　迁移、轮换与中断
+
+Administration.inspect 按稳定操作号返回当前记录。初次检查时核实旧配置、精确目标和权限。返回 original、正 revision、current 等于 prior、无候选。重复操作号对应的意图必须完全相同。transfer 更换存储，rotate 保持存储。每次 advance 由宿主在同一授权下比对 revision 和实际当前代，核实动作合法。并发变更返回 changed，不覆盖。
+
+| 当前阶段 | 正向 | 请求撤销 |
+| --- | --- | --- |
+| original | stage 创建另一个受保护的候选代，旧配置保持有效 | done |
+| copied | verify 由提供方回读并核对 | discard 放弃未激活候选 |
+| verified | switch_to_new 原子切换，保留受保护的恢复来源 | discard |
+| switched | done | restore 以更高新代恢复旧配置，已失效的引用不复活 |
+| restored | inspect，新操作需重新登记 | done |
+| uncertain 或记录不一致 | inspect | inspect |
+
+discard 只撤销本次候选，不清除来源。恢复完成后 current 指向原存储，候选为空。轮换涉及外部发行方时，如旧值已撤销或恢复条件不成立，必须拒绝或报告 uncertain，不能把本地切换当作外部回滚成功。中断后重读权威日志，未确认的变更禁止自动重做。done 和 inspect 不可传给 advance。清理旧来源需要额外授权。
