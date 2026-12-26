@@ -108,6 +108,28 @@ fn (plan: JobPlan) intent(windows: Bool) -> Result[jobs.Intent, ArchiveError] {
     )
 }
 
+/// 由可信主控从当前项目、会话和模型配置取得。仅用不含密钥的稳定标识。
+pub record Recipient {
+    project: String
+    conversation: String
+    provider: String
+    model: String
+}
+
+/// 交付身份覆盖完整登记、目标和终态游标。不同代不得共用确认。
+pub record Notice {
+    recipient: Recipient
+    result: jobs.Progress
+}
+
+/// claimed 必须先保存再交付。review 表示先前认领后未收到业务回执。
+pub choice Handoff {
+    waiting
+    claimed(notice: Notice)
+    review
+    delivered
+}
+
 /// 独占短任务的回执目录。只在受信的 IDE 主控中绑定，不提供给模型。
 strand Archive @1 {
     need receipts: fs.Folder@1
@@ -118,6 +140,105 @@ strand Archive @1 {
     keep pinned: Option[jobs.Lease] = none
 
     keep approved: Option[JobPlan] = none
+
+    var prepared_here: Bool = false
+    keep destination: Option[Recipient] = none
+    keep offered: Option[Notice] = none
+    keep received: Bool = false
+
+    /// 仅允许在已登记而未启动时绑定。重连时只能复核原接收方。
+    tool route(expected: jobs.Lease, recipient: Recipient) -> Result[Bool, ArchiveError] {
+        hold {
+            if not prepared_here or pinned != some(expected) or approved.is_none() {
+                return err(ArchiveError.changed)
+            }
+            for key in [
+                recipient.project,
+                recipient.conversation,
+                recipient.provider,
+                recipient.model,
+            ] {
+                if key.trim().is_empty() or key.bytes().len() > 1024 {
+                    return err(ArchiveError.invalid)
+                }
+            }
+            const saved = read_saved()?
+            const live = verify(saved)?
+            if live.lease != expected {
+                return err(ArchiveError.changed)
+            }
+            if destination.is_some() {
+                return ok(destination == some(recipient))
+            }
+            if live.acknowledged or live.sequence != 0 or live.phase != jobs.Phase.reserved {
+                return ok(false)
+            }
+            set destination = copy(some(recipient))
+            return ok(true)
+        }
+    }
+
+    /// 对同一接收方最多交出一次终态，不自动把命令输出交给模型。
+    tool take_notice(expected: jobs.Lease, recipient: Recipient) -> Result[Handoff, ArchiveError] {
+        hold {
+            if pinned != some(expected) or destination != some(recipient) {
+                return err(ArchiveError.changed)
+            }
+            const saved = read_saved()?
+            const live = verify(saved)?
+            const p = saved.progress
+            if live.lease != expected {
+                return err(ArchiveError.changed)
+            }
+            const notice = Notice { recipient: recipient, result: p }
+            if offered.is_some() {
+                if offered != some(notice) {
+                    return err(ArchiveError.changed)
+                }
+                if received {
+                    return ok(Handoff.delivered)
+                }
+                return ok(Handoff.review)
+            }
+            if live.acknowledged or live.phase == jobs.Phase.uncertain {
+                return ok(Handoff.review)
+            }
+            match p.phase {
+                completed(_) => {}
+                _ => {
+                    return ok(Handoff.waiting)
+                }
+            }
+            if live != p or read_saved()? != saved {
+                return err(ArchiveError.changed)
+            }
+            set offered = copy(some(notice))
+            return ok(Handoff.claimed(notice))
+        }
+    }
+
+    /// 接收端已按完整通知持久入账才可调用。迟到或跨任务回执无效。
+    tool accept_notice(expected: Notice) -> Result[Bool, ArchiveError] {
+        hold {
+            if offered != some(expected) or destination != some(
+                expected.recipient,
+            ) or pinned != some(
+                expected.result.lease,
+            ) {
+                return ok(false)
+            }
+            const saved = read_saved()?
+            const live = verify(saved)?
+            if saved.progress != expected.result or live.sequence != expected.result.sequence or (
+                live.acknowledged
+                and not received
+            ) {
+                return err(ArchiveError.changed)
+            }
+            set received = true
+            return ok(true)
+        }
+    }
 
     fn plan() -> Result[JobPlan, ArchiveError] {
         if receipts.can_write() {
@@ -159,8 +280,10 @@ strand Archive @1 {
     /// 只登记和恢复，不启动。先把初始回执独占写入，再允许显式启动。
     tool prepare(windows: Bool) -> Result[jobs.Progress, DispatchError] uses fire {
         hold {
+            set prepared_here = false
             const answer = fire register(windows)
                 compensate none
+            set prepared_here = answer.is_ok()
             return answer
         }
     }
@@ -286,7 +409,7 @@ strand Archive @1 {
     /// 仅经可信主控明确批准的首次启动。其他阶段均不重放。
     tool begin(expected: jobs.Lease) -> Result[Bool, DispatchError] uses fire {
         hold {
-            if approved.is_none() or pinned != some(expected) {
+            if not prepared_here or approved.is_none() or pinned != some(expected) {
                 return err(DispatchError.conflict)
             }
             const saved = read_saved() else |e| {
@@ -522,6 +645,9 @@ strand Archive @1 {
             const live = verify(saved)?
             if live.sequence != expected.sequence or read_saved()? != saved {
                 return err(ArchiveError.changed)
+            }
+            if destination.is_some() and not received {
+                return ok(false)
             }
             if not live.acknowledged {
                 const ack = fire supervisor.acknowledge(
