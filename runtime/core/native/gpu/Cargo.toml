@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "x_gpu"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+x_runtime = { path = "../.." }
+x_agent = { path = "../../../agent" }
+pollster = "0.4"
+wgpu = { version = "=26.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "dx12"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+panic = "abort"
