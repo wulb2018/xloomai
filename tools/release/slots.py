@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -65,15 +66,37 @@ serde_json = "1"
     return exe
 
 
+def terminate_after_step(d, command, env):
+    marker = d / "completed"
+    step = command[1]
+    with subprocess.Popen(command, cwd=d, env=env, stdin=subprocess.DEVNULL) as child:
+        try:
+            deadline = time.monotonic() + 30
+            while child.poll() is None and time.monotonic() < deadline:
+                if marker.exists() and marker.read_bytes() == step.encode("ascii"):
+                    break
+                time.sleep(0.01)
+            else:
+                raise RuntimeError("missing phase acknowledgement", step, child.poll())
+        finally:
+            child.kill()
+            child.wait(timeout=10)
+        if child.returncode != (1 if EXT else -9):
+            raise RuntimeError("unexpected exit", step, child.returncode)
+    marker.unlink()
+
+
 def exercise(d, exe):
     env = os.environ.copy()
     env["PATH"] = os.path.join(os.environ["SystemRoot"], "System32") if EXT else "/usr/bin:/bin"
-    for case in ("normal", "interrupt"):
+    for case in ("normal", "interrupt", "abrupt"):
         root = d / case
         root.mkdir()
         (root / "user.data").write_bytes(b"private")
 
         def run(step):
+            if case == "abrupt":
+                return terminate_after_step(d, [exe, step, case], env)
             p = subprocess.run([exe, step, case], cwd=d, timeout=30, env=env,
                                stdin=subprocess.DEVNULL)
             if p.returncode != (73 if step == "interrupt" else 0):
@@ -81,7 +104,7 @@ def exercise(d, exe):
 
         for step in ("install", "offer", "confirm", "stage", "backup", "convert"):
             run(step)
-        if case == "normal":
+        if case != "interrupt":
             for step in ("switch", "healthy", "commit"):
                 run(step)
         else:
@@ -92,7 +115,7 @@ def exercise(d, exe):
             raise RuntimeError("lost fixture")
         if (d / (case + ".switches")).read_text() != "newold":
             raise RuntimeError("unexpected switch replay")
-    print("committed rollback and interrupted activation recovered, both uninstalled")
+    print("rollback, interrupted activation and 11 forced exits recovered, all uninstalled")
 
 
 def payload():
