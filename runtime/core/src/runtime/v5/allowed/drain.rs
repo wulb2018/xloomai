@@ -198,6 +198,7 @@ impl Observation {
                 | Kind::Browser
                 | Kind::Diagnostics
                 | Kind::Maintenance
+                | Kind::Discovery
                 | Kind::Inspector
                 | Kind::Launcher
                 | Kind::MediaOutput

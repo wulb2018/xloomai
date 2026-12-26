@@ -1,4 +1,5 @@
 pub(in crate::runtime::v5::allowed) mod admin;
+pub(in crate::runtime::v5::allowed) mod devices;
 pub(in crate::runtime::v5::allowed) mod endpoint;
 pub(in crate::runtime::v5::allowed) mod gui;
 pub(in crate::runtime::v5::allowed) mod ipc;

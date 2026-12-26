@@ -61,6 +61,7 @@ enum Kind {
     Browser,
     Diagnostics,
     Maintenance,
+    Discovery,
     Inspector,
     Launcher,
     MediaOutput,
@@ -101,6 +102,7 @@ pub(super) enum Contract {
     Browser,
     Diagnostics,
     Maintenance,
+    Discovery,
     Inspector,
     Launcher,
     MediaOutput,
@@ -145,6 +147,7 @@ impl Kind {
             Self::Browser => "Browser",
             Self::Diagnostics => "Diagnostics",
             Self::Maintenance => "Maintenance",
+            Self::Discovery => "Discovery",
             Self::Inspector => "Inspector",
             Self::Launcher => "Launcher",
             Self::MediaOutput => "MediaOutput",
@@ -182,6 +185,7 @@ impl Kind {
             Self::Browser => "std.web.Browser@1",
             Self::Diagnostics => "std.admin.Diagnostics@1",
             Self::Maintenance => "std.admin.Maintenance@1",
+            Self::Discovery => "std.devices.Discovery@1",
             Self::Inspector => "std.admin.Inspector@1",
             Self::Launcher => "std.slots.Launcher@1",
             Self::MediaOutput => "std.media.Output@1",
@@ -209,7 +213,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 35] = [
+    const ALL: [Self; 36] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -220,6 +224,7 @@ impl Contract {
         Self::Browser,
         Self::Diagnostics,
         Self::Maintenance,
+        Self::Discovery,
         Self::Inspector,
         Self::Launcher,
         Self::MediaOutput,
@@ -260,6 +265,7 @@ impl Contract {
             Self::Browser => Kind::Browser,
             Self::Diagnostics => Kind::Diagnostics,
             Self::Maintenance => Kind::Maintenance,
+            Self::Discovery => Kind::Discovery,
             Self::Inspector => Kind::Inspector,
             Self::Launcher => Kind::Launcher,
             Self::MediaOutput => Kind::MediaOutput,
@@ -297,6 +303,7 @@ impl Contract {
             Self::Browser => "std.web.Browser",
             Self::Diagnostics => "std.admin.Diagnostics",
             Self::Maintenance => "std.admin.Maintenance",
+            Self::Discovery => "std.devices.Discovery",
             Self::Inspector => "std.admin.Inspector",
             Self::Launcher => "std.slots.Launcher",
             Self::MediaOutput => "std.media.Output",
@@ -343,6 +350,7 @@ impl Contract {
         static MEDIA: OnceLock<Abi> = OnceLock::new();
         static MEDIAOUTPUT: OnceLock<Abi> = OnceLock::new();
         static LAUNCHER: OnceLock<Abi> = OnceLock::new();
+        static DISCOVERY: OnceLock<Abi> = OnceLock::new();
         static INSPECTOR: OnceLock<Abi> = OnceLock::new();
         static MAINTENANCE: OnceLock<Abi> = OnceLock::new();
         static DIAGNOSTICS: OnceLock<Abi> = OnceLock::new();
@@ -375,6 +383,7 @@ impl Contract {
             Self::Browser => (&WEB, include_str!("web-browser.xir")),
             Self::Diagnostics => (&DIAGNOSTICS, include_str!("admin-diagnostics.xir")),
             Self::Maintenance => (&MAINTENANCE, include_str!("admin-maintenance.xir")),
+            Self::Discovery => (&DISCOVERY, include_str!("devices-discovery.xir")),
             Self::Inspector => (&INSPECTOR, include_str!("admin-inspector.xir")),
             Self::Launcher => (&LAUNCHER, include_str!("slots-launcher.xir")),
             Self::MediaOutput => (&MEDIAOUTPUT, include_str!("media-mediaoutput.xir")),
@@ -450,6 +459,7 @@ enum What {
     Browser(Arc<readers::objects::gui::Gui>),
     Diagnostics(Arc<crate::admin::Diagnostics>),
     Maintenance(Arc<crate::admin::Maintenance>),
+    Discovery(Arc<crate::devices::Discovery>),
     Inspector(Arc<crate::admin::View>),
     Launcher(Arc<crate::release::launcher::Launcher>),
     MediaOutput(Arc<readers::objects::media::Outlet>),
@@ -495,6 +505,7 @@ impl What {
             Self::Browser(..) => Kind::Browser,
             Self::Diagnostics(..) => Kind::Diagnostics,
             Self::Maintenance(..) => Kind::Maintenance,
+            Self::Discovery(..) => Kind::Discovery,
             Self::Inspector(..) => Kind::Inspector,
             Self::Launcher(..) => Kind::Launcher,
             Self::MediaOutput(..) => Kind::MediaOutput,
@@ -524,6 +535,7 @@ impl What {
             | Self::Browser(..)
             | Self::Diagnostics(..)
             | Self::Maintenance(..)
+            | Self::Discovery(..)
             | Self::Inspector(..)
             | Self::Launcher(..)
             | Self::MediaOutput(..)
@@ -840,6 +852,7 @@ impl Call<'_> {
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
             Contract::Diagnostics => self.diagnose(site, member, input, mem).await?,
             Contract::Maintenance => self.maintain(site, member, input, mem).await?,
+            Contract::Discovery => self.discover(site, member, input, mem).await?,
             Contract::Inspector => self.inspect(site, member, input, mem).await?,
             Contract::Launcher => self.launcher(site, member, input, mem).await?,
             Contract::MediaOutput => self.media_output(site, member, input, mem).await?,
