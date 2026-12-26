@@ -74,6 +74,15 @@
 - `tools/os6/vault.py`：通过（`bindings=4 reopens=4 locked=denied restored=3 truncated=uncertain`）。
 - `tools/os4/session.py`：通过（`drained_each=524288`、`retained_each=64`、`early=23`、`tree=deadline/signal 9`、`terminal=PTY`）。
 
+## 10. L30 独立 Ubuntu 双身份服务复验（`d45513a` 终验）
+
+- **产物摘要核对**：`L30-1018492/L30.zip` SHA256 = `292059bbf2ded96f90b546e339a1bf48fbe05ce9660afa0928863bb857e7b0f2`（一致）。
+- **复验条件**：解包至自有临时目录并只读绑定至临时单元 `/opt/l30`（`PrivateNetwork=yes`、`PrivateTmp=yes`、`NoNewPrivileges=yes`、`MemoryMax=192M`、`TasksMax=96`、`RuntimeMaxSec=40`），未创建持久账户，未操作物理串口或系统服务配置，退出后已清理临时解包目录。
+- **结果**：
+  - `DynamicUser=yes`（实测 UID `65065`，`CPUQuota=20%`）：`limits="Finite(33554432)/Finite(200)/Finite(16)"`，`admin={commits:1, events:1, report_bytes:74}`，`ports={denied:"permission_denied", missing:"not_found", released:3}`。
+  - `User=nobody`（UID `65534`，`CPUQuota=15%`）：`limits="Finite(33554432)/Finite(150)/Finite(16)"`，`admin={commits:1, events:1, report_bytes:74}`，`ports={denied:"permission_denied", missing:"not_found", released:3}`。
+- **说明**：两次均以低权限临时服务单元执行（不将普通服务当作容器，容器隔离证据见第 9 节 WSL 复验）。
+
 ## 未测项（按范围单单列）
 
 - 公网直连、跨机 UDP、物理断电/掉电、同一日志多写者、原生 Linux 严格进程树（`strict_tree`）、真实桌面/硬件/跨用户真实密钥库等场景均不在本轮云机条件内，单列未测。
