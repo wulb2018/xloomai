@@ -100,6 +100,7 @@
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
 | `std.ipc` | 本地消息与映射，见[接口说明](../../spec/std.md#23stdipc) |
+| `std.voice` | `select` 选设备，`usable` 检查片段，`begin` 启动[听写策略](../../spec/std.md#28stdvoice)，见[听写示例](../../spec/examples/dictation.x) |
 | `std.vault` | [身份与凭据](../../spec/std.md#27stdvault) 提供受限引用、受控变更和恢复决策，见[配置示例](../../spec/examples/profile.x) |
 | `std.web` | `connect` 只为本地应用主文档建立通道，见[双窗便签](../../spec/examples/pages/pages.x)与[消息合同](../../spec/std.md#26stdweb) |
 | `std.gui` | `editor` 创建独立编辑状态，原生控件、主题、选区与多窗口输入，见[双窗口示例](../../spec/examples/notebook.x)与[事件规则](../../spec/std.md#25stdgui) |

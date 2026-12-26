@@ -507,3 +507,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 27　`std.vault`
 
 `Identity@1` 返回 `Principal`、公开 `Certificate` 或系统随机字节。`Reference` 绑定 `Backend`、代际和 `Binding`，不携带秘密。用 `Credentials@1` 的 `open` 获得 `AccessId` 临时资源，通过 `check` 核对，最后 `close`。`Administration@1` 独立授权，以 `ChangeKind` 区分 `Change` 的迁移和轮换。由 `Journal` 的 `Stage` 和 `plan` 决定下一 `Action`，遇 `Failure` 核实结果。见 spec/examples/profile.x。
+
+## 28　`std.voice`
+
+用 `select` 从 `Device` 清单选设备，`Audio@1` 以 `Format` 打开 `StreamId`，区分 `Capture` 的样本、空闲和断开。`usable` 只判断片段格式与非零。`Speech@1` 需要明确的 `Recognizer`。以 `Options` 调用 `begin` 获得 `Session`，按顺序处理 `Signal`，只在 `Step.send` 时提交。`Input@1` 的剪贴板和全局快捷键由 `Controls` 和 `Gesture` 配合平台授权。见 spec/examples/dictation.x。
