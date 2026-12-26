@@ -531,3 +531,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 33　`std.devices`
 
 用 `Discovery@1` 取得 `Inventory` 和 `Power`。按 `Event` 与 `Notice` 更新。`Device` 含 `Kind` 和代际。`Ports@1` 按 `Access`、`Channel` 打开 `PortId`，返回 `Read`。`Camera@1` 用 `Capture` 和 `StreamId` 取 `Frame`。`Printer@1` 用原操作号查询 `PrintState`。
+
+## 34　`std.graphics`
+
+`Graphics@1` 以 `Surface` 打开 `SurfaceId`。按 `Adapter` 与 `Backend` 限定预算，处理 `Event` 和 `Input`。在 `Frame` 里用 `Vertex`、`Draw`、`Pipeline` 和 `Shader` 批量提交，`Queue` 跟踪栅栏。`Compute@1` 单独调度 `Kernel`。
