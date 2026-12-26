@@ -148,16 +148,20 @@ strand Permissions @1 {
         return none
     }
 
-    /// 先废弃上次申请，再交给可信窗口展示。返回完整范围，不持久化未确认申请。
-    /// offer: 宿主已核实的申请与期限
-    tool present(offer: Offer) -> Result[Presentation, String] {
-        set pending_offer = none
+    /// 预览下一次审批，不占用提供方锁。不能直接用于 decide。
+    tool preview(offer: Offer) -> Result[Presentation, String] {
         candidate(offer: offer, now: timestamp())?
         if last_ticket == 9223372036854775807 {
             return err("limit")
         }
+        return ok(Presentation { ticket: last_ticket + 1, offer: offer })
+    }
+
+    /// 重新核对完整申请后产生一次可消费的确认。
+    tool present(offer: Offer) -> Result[Presentation, String] {
+        set pending_offer = none
+        const page = preview(offer)?
         set last_ticket = last_ticket + 1
-        const page = Presentation { ticket: last_ticket, offer: offer }
         set pending_offer = copy(some(page))
         return ok(page)
     }
@@ -245,6 +249,17 @@ strand Permissions @1 {
             return false
         }
         return not item.withdrawal.is_some() and item.approval.matches(proof: proof, now: now)
+    }
+
+    /// 查找最后一次完全相同的授权，不允许回退到曾经的旧决定。
+    tool latest(binding: Binding) -> Option[I64] {
+        var found: Option[I64] = none
+        for item in approvals {
+            if item.binding == binding {
+                set found = some(item.serial)
+            }
+        }
+        return found
     }
 
     /// 仅判断是否可向提供方提出重新打开请求，不签发资源，不更新最后使用时间。

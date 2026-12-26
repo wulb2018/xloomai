@@ -1,6 +1,7 @@
 use std.json
 use std.text
 use std.fs
+use std.os
 use std.process
 use std.encode
 use std.time
@@ -201,6 +202,36 @@ fn system_packet(call: Action, target: json.Value, step: I64) -> Exchange {
         set op.write = "{\"op\":\"call\",\"id\":5,\"strand\":\{json.encode(name)},\"tool\":\"perform\",\"args\":{\"kind\":\{json.encode(call.name)},\"input\":\{json.encode(raw)}},\"limit_ms\":40000}"
     }
     return op
+}
+
+/// 仅允许查看本级普通文件和目录名。实际放行绑定已核验的目录对象。
+strand Listing @1 {
+    need directory: os.Directory@1
+
+    /// 每次放行只列一次，不跟随链接，不读取文件内容。
+    tool names() -> Result[List[String], String] {
+        const entries = directory.entries(os.Relative { names: [] }) else {
+            return err("无法读取目录。")
+        }
+        var items: List[String] = []
+        for entry in entries {
+            const name = entry.name.strict() else {
+                continue
+            }
+            if private_piece(name) {
+                continue
+            }
+            if entry.info.kind == os.NodeKind.directory {
+                items.push("\{name}/")
+            } else if entry.info.kind == os.NodeKind.regular {
+                items.push(name)
+            }
+            if items.len() >= 300 {
+                break
+            }
+        }
+        return ok(items)
+    }
 }
 
 /// 一个操作启动一根独立的线，只拿到用户确认的目录或程序。

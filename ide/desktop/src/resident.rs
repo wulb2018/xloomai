@@ -163,13 +163,15 @@ pub fn worker() -> Result<()> {
     if owner.is_null() || read(&home.join("owner"))? != *owner {
         return Err("归属不符".into());
     }
+    // Acquire the one-shot slot before writing *any* outcome, even a failure.
+    // A second startup must not mark an already completed task as failed.
+    let receipts = home.join("receipts");
+    fs::create_dir(&receipts)?;
     let result = (|| -> Result<()> {
         let work = check(&msg["op"])?;
         if json!(work) != msg["work"] {
             return Err("目录已变更".into());
         }
-        let receipts = home.join("receipts");
-        fs::create_dir(&receipts)?;
         publish(&home, "work", &msg["work"])?;
         // Folder pins a canonical path. PowerShell 5.1 treats its '?' as a wildcard.
         // Read the actual process directory instead of interpolating user path text.
