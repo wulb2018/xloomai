@@ -47,6 +47,33 @@
   - `lost` 与 `finish`：返回终态完全一致。
   - `measure`（1,000 轮顺序换代）：总用时 `26.68 s`，`11,003` 条事件，CPU `27.16 s`，峰值内存 `22,867,968` 字节；轮时 p50 / p95 / p99 / 最大 = `26,632` / `27,310` / `27,599` / `30,584` μs；撤权排空返回 `reason="revoked"`、`signaled(9)`。
 
+## 6. L28 分阶段强退与断网隔离（`b95ec6a` 补验）
+
+- **产物摘要核对**：`L28-exit-b796eb0/L28-exit-linux.pyz` SHA256 = `932d6b31099ec800570201614d189acc531eac05e60b69111e39b34f46f1c2fb`（一致）。
+- **复验条件**：在自有 `0700` 临时目录内经 `unshare --net` 断网命名空间运行（网络接口仅列 `lo:`），执行 `python3 -I -S -B L28-exit-linux.pyz --run`。
+- **结果**：退出码 `0`，输出 `rollback, interrupted activation and 11 forced exits recovered, all uninstalled`；退出后目录仅余原包 `L28-exit-linux.pyz`（已清理）。
+
+## 7. L21 双机控制连接中断与两代并存（`b95ec6a` 补验）
+
+- **复验条件**：复用已校验的 `L21-6d91ba6` 包，在云机两个独立 `0700` 目录分别放置原版与 `next` 镜像（核对两 `.xs` 摘要不同），由本地 Windows 发起专用 SSH 连接。
+- **结果**：
+  - 并行 `create` 后各自新会话 `recover`，与首次输出逐字节一致。
+  - 两个 SSH 进程分别执行 `lost > withheld` 且不回传客户端，确认两份 `withheld` 生成后主动终止两条 SSH 连接。
+  - 按相反顺序（先 `next` 后 `orig`）重连调用 `finish`，两份输出均为 `104` 字节且与各自 `withheld` 逐字节相等，两个目录的 `work/counter` 均仅为单字节 `x`。
+
+## 8. L39 无 Rust 独立 Linux 断网五次（十组）连续复跑（`b95ec6a` 补验）
+
+- **产物摘要核对**：`L39-b796eb0/L39-host-linux.pyz` SHA256 = `b6dc80e43f231de52f9627e0a18acbc6af808105a911b23dda51d03ce8f64530`（一致）。
+- **复验条件**：在自有 `0700` 临时目录内通过 `timeout 120 unshare --net python3 -I -S -B L39-host-linux.pyz` 串行运行 5 次（每次含首次与进程重启 2 组，共 10 组、10,000 轮、100,000 个终态）。
+- **结果**：10 组全部 `baseline_after_each=true`、`final_zero=true`，丢失与重复均为 `0`；每秒终态 `1,662–1,787`，分组轮时 p99 `6.254–6.601 ms`，峰值常驻内存 `20,033,536–20,570,112` 字节。
+
+## 9. 本地 WSL 隔离补验（`b95ec6a`）
+
+- `tools/os4/local.py --identities`：通过（`identities=2`、`foreign_rejected=true`、`partial="unexpected_eof"`）。
+- `tools/os8/observe.py --isolated`：通过（`DynamicUser` 服务 `200` 毫核、容器 `150` 毫核，均 `33554432` 字节 / `16` 任务 / `74` 字节单次报告）。
+- `tools/os6/vault.py`：通过（`bindings=4 reopens=4 locked=denied restored=3 truncated=uncertain`）。
+- `tools/os4/session.py`：通过（`drained_each=524288`、`retained_each=64`、`early=23`、`tree=deadline/signal 9`、`terminal=PTY`）。
+
 ## 未测项（按范围单单列）
 
-- 公网直连、跨机 UDP、物理断电/掉电、双机断线重连与旧新版本同时服务、原生 Linux 严格进程树（`strict_tree`）、真实桌面/硬件/跨用户场景均不在本轮云机条件内，单列未测。
+- 公网直连、跨机 UDP、物理断电/掉电、同一日志多写者、原生 Linux 严格进程树（`strict_tree`）、真实桌面/硬件/跨用户真实密钥库等场景均不在本轮云机条件内，单列未测。
