@@ -38,3 +38,11 @@ Windows 和 Ubuntu WSL 的临时目录验证使用独立 X 调用方枚举目录
 ## 目录审批的边界
 
 旧 DirectoryBook 的持久格式和绑定不变。with_directory 每次只能在已审核的线和键上发起一次根目录 entries，非空相对路径、第二次枚举、独立 metadata、link_target、permissions 和变更操作均拒绝。entries 的既有 ABI 仍向受信调用方返回直属项及随附元数据，桌面的 names 只向页面返回名称。普通 Runtime::allow_directory 不受此限制。
+
+## 已有文件写前备份
+
+可信桌面代理覆盖已有文件时，在上述 WriteFile 的 proof 和 may_request 成功后调用 `book.write_file_backed_up(n, &subject, &leaf, bytes) -> io::Result<PathBuf>`。仍使用同一审批号、主体和 Leaf，不需要读取、枚举或改名授权。审批界面应告知用户旧内容将保存在同目录 X-Recovery。返回值只包含相对路径，禁止把恢复目录授给调用方。CreateFile 继续用 write_file 独占创建。原 write_file 行为不变，备份失败不得回退到该方法。
+
+- 只接受单链接普通文件，新旧字节都受 max_bytes 限制。对已核验对象申请非阻塞排他锁直至写入完成。父路径和 X-Recovery 必须受可信代理控制，不能与不可信用户共享。Windows 使用继承的访问控制，Linux 新建目录 0700、文件 0600。Linux 文件锁是协作锁，其他写者必须遵守。两端均不能靠文件锁阻止映射修改、改名或重新挂载。无法确保独占时停用。
+- 在原目录句柄下逐段打开 X-Recovery，拒绝符号链接或重解析点。独占新建 Unix 毫秒和 128 位随机数命名的 .part，写完并同步文件后用禁止覆盖的改名发布为 .bak。Linux 额外同步两级目录。Windows 普通目录句柄不能保证目录项断电持久化。重新核验旧内容、审批有效性和文件身份后才原位改写并同步。只备份正文，不复制权限、时间等元数据。
+- 备份失败不写原件。若发布后报错，错误文本含备份相对路径。若进程中断或丢失响应，用户在原文件旁的 X-Recovery 按时间查找 .bak，核实后手动恢复。.part 可能不完整，不得当作已发布备份。撤销不能撤回已写的字节，原件可能部分更改。禁止自动清理历史、重试或自动还原。只有成功才记 used。
