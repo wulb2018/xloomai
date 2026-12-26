@@ -1,0 +1,8 @@
+x.lock 1
+flatpack	1.0.0	1.0	path	../flatpack	-	-	-
+flatpack.netstring	1.0.0	1.0	path	../netstring	-	-	-
+flatpack.packbits	1.0.0	1.0	path	../packbits	-	-	-
+netstring	1.0.0	1.0	path	../netstring	-	-	-
+packbits	1.0.0	1.0	path	../packbits	-	-	-
+snapshotdb	1.0.0	1.0	path	../snapshotdb	-	-	-
+snapshotdb.flatpack	1.0.0	1.0	path	../flatpack	-	-	-

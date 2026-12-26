@@ -1,0 +1,3 @@
+pack flatpack @1.0.0
+depend netstring @1.0 from path "../netstring"
+depend packbits @1.0 from path "../packbits"

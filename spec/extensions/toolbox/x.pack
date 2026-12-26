@@ -1,0 +1,5 @@
+pack toolbox @1.0.0
+depend snapshotdb @1.0 from path "../snapshotdb"
+depend flatpack @1.0 from path "../flatpack"
+depend netstring @1.0 from path "../netstring"
+depend packbits @1.0 from path "../packbits"
