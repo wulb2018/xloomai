@@ -31,6 +31,7 @@ struct Shelf {
 
 pub(in crate::runtime) struct Store {
     dir: PathBuf,
+    require_existing: bool,
     inner: Weak<Mutex<Inner>>,
     wakeups: Arc<Wakeups>,
     shelves: Mutex<BTreeMap<String, Shelf>>,
@@ -156,10 +157,17 @@ fn decode(
 }
 
 impl Store {
-    fn open(rt: &Runtime, dir: &Path) -> Result<Self, String> {
-        fs::create_dir_all(dir).map_err(|e| format!("不能建立 {}：{e}", dir.display()))?;
+    fn open(rt: &Runtime, dir: &Path, require_existing: bool) -> Result<Self, String> {
+        if require_existing {
+            if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return Err(format!("缺少原有存盘目录 {}", dir.display()));
+            }
+        } else {
+            fs::create_dir_all(dir).map_err(|e| format!("不能建立 {}：{e}", dir.display()))?;
+        }
         Ok(Self {
             dir: dir.into(),
+            require_existing,
             inner: Arc::downgrade(&rt.inner),
             wakeups: rt.wakeups.clone(),
             shelves: Default::default(),
@@ -192,9 +200,12 @@ impl Store {
         let _turn = self.disk.lock().unwrap();
         let path = self.file(name);
         let failed = |e: String| format!("读不出存过的数据 {}：{e}", path.display());
+        if self.require_existing && !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(failed("需要原有的 keep 文件".into()));
+        }
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound && !self.require_existing => return Ok(None),
             Err(e) => return Err(failed(e.to_string())),
         };
         let (digest, snapshot) = roomy(|| decode(name, &bytes, live)).map_err(failed)?;
@@ -467,13 +478,21 @@ impl Drop for Saver {
 impl Runtime {
     /// 把线的 `keep` 存进这个目录，下次启动时接着用。要在织入以前设置，一个目录只能给一个宿主用。
     pub fn save_to(&mut self, dir: &Path) -> Result<(), String> {
+        self.bind_store(dir, false)
+    }
+    /// 严格恢复专用实例。目录必须存在，每根从磁盘恢复的线都必须有原存档。
+    /// 织入后还要确认实例已激活。此模式不能检测合法旧副本的回滚。
+    pub fn resume_from(&mut self, dir: &Path) -> Result<(), String> {
+        self.bind_store(dir, true)
+    }
+    fn bind_store(&mut self, dir: &Path, require_existing: bool) -> Result<(), String> {
         if self.clock.is_virtual() {
             return Err("虚拟时钟下不能存盘".into());
         }
         if self.saver.is_some() || !self.st().strands.is_empty() {
             return Err("存 keep 的目录要在织入以前设置，而且只能设置一次".into());
         }
-        let store = Arc::new(Store::open(self, dir)?);
+        let store = Arc::new(Store::open(self, dir, require_existing)?);
         self.st().store = Some(store.clone());
         let mine = store.clone();
         let thread = std::thread::Builder::new()

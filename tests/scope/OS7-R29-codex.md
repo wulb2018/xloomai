@@ -15,3 +15,4 @@
 - 分开验证取消、目录撤权和监督撤权。检查 requested 与 revoked、封口、排空、重新授权后读终态、重复确认以及恢复后 done。
 - 仅在临时数据上强退测试服务。恢复同一日志的 running 任务应为 uncertain，客户端报告 review，不启动、不确认。换主体、改计划、目录被替换和损坏记录均不得沿用。
 - Windows 文件可见但目录未同步时保留发布证据，不以回读成功替代持久性证明。
+- create-keep / recover-keep 独占状态目录，原模式不变。缺失、损坏、错误模式和并发打开应拒绝。分别在 route、take_notice、accept_notice 收到 save 成功后强退临时代理，检查收件人不变、review 不重发、delivered 不重复执行。

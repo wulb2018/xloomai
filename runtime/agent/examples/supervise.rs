@@ -17,12 +17,35 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [mode, home, image, name, caller, domain, task, program] = args.as_slice() else {
-        return Err("create|recover HOME IMAGE STRAND CALLER DOMAIN TASK PROGRAM".into());
+        return Err(
+            "create|recover|create-keep|recover-keep HOME IMAGE STRAND CALLER DOMAIN TASK PROGRAM"
+                .into(),
+        );
     };
     let base = Path::new(home).canonicalize()?;
     let receipts = base.join("receipts");
     let work = base.join("work");
-    let log = base.join("journal");
+    let mut log = base.join("journal");
+    let mut rt = Runtime::new()?;
+    let durable = match mode.as_str() {
+        "create" | "recover" => false,
+        "create-keep" => {
+            std::fs::create_dir(&log)?;
+            rt.save_to(&log.join("keep"))?;
+            true
+        }
+        "recover-keep" => {
+            if !log.symlink_metadata()?.is_dir() {
+                return Err("expected private journal directory".into());
+            }
+            rt.resume_from(&log.join("keep"))?;
+            true
+        }
+        _ => return Err("unknown startup mode".into()),
+    };
+    if durable {
+        log.push("jobs");
+    }
     let policy = JobPolicy {
         caller: caller.as_bytes().to_vec(),
         supervisor: domain.as_bytes().to_vec(),
@@ -33,11 +56,9 @@ fn main() -> Result<()> {
         supervised: true,
     };
     let jobs = match mode.as_str() {
-        "create" => JobSupervisor::create(&log, policy)?,
-        "recover" => JobSupervisor::recover(&log, policy)?,
-        _ => return Err("expected create or recover".into()),
+        "create" | "create-keep" => JobSupervisor::create(&log, policy)?,
+        _ => JobSupervisor::recover(&log, policy)?,
     };
-    let rt = Runtime::new()?;
     let folder = |key: &str, dir| {
         rt.allow(
             name,
@@ -64,6 +85,12 @@ fn main() -> Result<()> {
         return Err("activation timeout".into());
     }
     let tools = Tools::bind(&rt, id)?;
+    if rt.strand_name(id).as_deref() != Some(name.as_str()) {
+        return Err("unexpected strand".into());
+    }
+    if durable {
+        rt.save(WAIT)?;
+    }
     let result = serve(&rt, &tools, &jobs, name);
     // The broker owns this pipe. Its loss shuts the service down, even if
     // an I/O failure occurred in the middle of returning a response.
@@ -88,9 +115,17 @@ fn serve(rt: &Runtime, tools: &Tools<'_>, jobs: &JobSupervisor, name: &str) -> R
         if !line.ends_with('\n') {
             return Err("oversized or incomplete request".into());
         }
+        let mut save_failed = false;
         let answer = (|| -> Result<Value> {
             let request: Value = serde_json::from_str(&line)?;
             match request["op"].as_str() {
+                Some("save") if request == json!({"op":"save"}) => {
+                    if let Err(e) = rt.save(WAIT) {
+                        save_failed = true;
+                        return Err(e.into());
+                    }
+                    Ok(json!({"saved":true}))
+                }
                 Some("call") => {
                     let name = request["tool"].as_str().ok_or("tool required")?;
                     let Response::Value(v) =
@@ -117,6 +152,9 @@ fn serve(rt: &Runtime, tools: &Tools<'_>, jobs: &JobSupervisor, name: &str) -> R
         .unwrap_or_else(|e| json!({"broker_error":e.to_string()}));
         writeln!(stdout, "{answer}")?;
         stdout.flush()?;
+        if save_failed {
+            return Err("keep save failed, check storage before resuming".into());
+        }
     }
     Ok(())
 }
