@@ -25,6 +25,32 @@
 | [A] LA16 | 开发工具 | 核对索引及位置、跳转定义、引用与实现查询，修改、删除和重载后旧结果不得污染新版本。 | [I1-intellij](I1-intellij-linux.md)、[I2-code](I2-code-linux.md)、[I3-lookup](I3-lookup-linux.md) |
 | [A] LA17 | 性能与稳定性 | 冻结输入与版本，分开冷暖运行。保存失败种子、边界规模和峰值，观察崩溃、超时及增长趋势。禁止无界长跑。 | [B1-bench](B1-bench-linux.md)、[V1-fuzz](V1-fuzz-linux.md)、[V2-doubling](V2-doubling-linux.md) |
 
+## 本轮新增复验
+
+以下只覆盖 Linux 组独立对照。基线 6b77ace，命令在工作树根目录执行，WSL 用 python3。
+所有原生输入限定本仓库受信示例。Windows 需 x64 MSVC 开发环境。
+
+- [A] LA18 · L33。运行 `python -B tools/os8/native.py`。独立程序与 C 结构大小应一致，
+  Windows 16、Linux 24。默认和标量各 24 次工作线程计算，覆盖 I64 边界、空输出和
+  4 次模块释放。核对持锁 join 和错误原子存储顺序的拒绝原因。记录直接依赖，
+  Windows 5 项、Linux 3 项为本次观察。释放调用成功不证明系统已回收所有页。
+- [A] LA19 · L34。先 `cargo build --locked --offline -p x_agent --example snapshot`，
+  再 `python -B tools/os8/snapshot.py`。缺包、补丁换版旧锁拒绝，新旧构建脱离源码交替读写。
+  四个进程争用同一修订仅一个生效。越界名和写临时文件失败后旧数据不变，恢复后到修订 2。
+  另补归档边界及同步中断。残留文件和目录冲突不能当作物理断电。
+- [A] LA20 · L35–36。按 [图形宿主](../../runtime/core/GRAPHICS.md) 离线构建 present，
+  运行 `python -B tools/os8/replay.py`。WSL 无硬件时明确追加 `--allow-software`。
+  独立构建 Trails 和 Recorder。逐端用当次 60 条输入比较完整世界，检查独立 Replay、
+  本地 Simulation 和授权后回环返回值。未声明监听必须被拒。合法、重复序号、再次合法
+  分别返回 200、422、200。不得跨端比较来自不同计时输入的图像。
+
+| LA20 离屏单轮 | 后 59 个输入间隔中位数 / P95 / 最大值 μs | 输入每秒 | 顶点峰值字节 / 复用次数 | 排空 μs |
+|---|---|---:|---|---:|
+| Windows Intel UHD 770 | 19140 / 26517 / 29918 | 49.50 | 6624 / 56 | 69481 |
+| WSL llvmpipe | 19261 / 21079 / 24894 | 51.08 | 6624 / 55 | 24358 |
+
+与全量回归并行，仅作观测。输入间隔不代表屏幕帧时。仍待独立长跑、分配与资源峰值。
+
 ## 已有用例入口和交付
 
 先查 [A 集成测试](../tester_a/tests/) 和 [原 B 目录](../tester_b/)，保留 P1 的 [B] 文件归属。
