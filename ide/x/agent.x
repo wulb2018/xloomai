@@ -447,6 +447,8 @@ strand Studio @1 {
         set tested_revision = copy("")
         set seen_ui = false
         set tried_ui = false
+        set live_source = copy("")
+        set started_lines = copy([])
         set running = copy(some(surface))
         set operation = copy(intent)
         set events = copy("")
@@ -532,12 +534,17 @@ strand Studio @1 {
             if number(v: value, key: "id") == 9 {
                 return ok(some(raw))
             }
+        } else if event == "active" {
+            started_lines.push(copy(field(v: value, key: "strand")))
         } else if event == "ready" {
             const surface = running else {
                 return err("没有应用。")
             }
-            if not events.contains("\"active\"") {
-                return err("没有激活应用线。请检查依赖。\{events}")
+            if not surface.images.all(|item| started_lines.contains(item.name)) {
+                return err("未能激活全部应用线。请检查依赖。\{events}")
+            }
+            if operation == "show" or operation == "deliver" {
+                set live_source = copy(revision)
             }
             if operation == "run" {
                 set tested_revision = copy(revision)
@@ -550,7 +557,16 @@ strand Studio @1 {
     }
 
     fn next_player(data: String) -> Result[Panel, String] uses fire {
+        if operation == "switch" {
+            const switched = fire switch_result(as_json(data))
+                compensate none
+            return switched
+        }
         const result = player_result(as_json(data))
+        if not result.is_ok() and operation != "page" and operation != "call_tool" {
+            set running = none
+            set live_source = copy("")
+        }
         const output = match result {
             ok(value) => value
             err(why) => some("{\"error\":\{json.encode(why)}}")
@@ -591,11 +607,11 @@ strand Studio @1 {
             }
         }
         if operation == "release" or operation == "deliver" or operation == "show" {
-            const surface = running else {
-                return err("没有应用。")
-            }
             if not result.is_ok() {
                 return err(body)
+            }
+            const surface = running else {
+                return err("没有应用。")
             }
             if operation == "deliver" {
                 set queue = copy([])
@@ -1652,6 +1668,211 @@ strand Studio @1 {
         }
     }
 
+    // 只在刚通过正式启动检查的同一项目上换线，试运行不能成为回退基准。
+    var live_source: String = ""
+    var started_lines: List[String] = []
+    var switch_review: Option[RestoreRequest] = none
+    var switching: Option[LiveSwitch] = none
+
+    fn switching_base() -> Result[Surface, String] {
+        const surface = running else {
+            return err("请用 /启动 打开要换版的项目。")
+        }
+        if active != surface.name or live_source.is_empty() or live_source != revision or desk.read_text(
+            "apps/\{active}.json",
+        ).unwrap_or("") != revision {
+            return err("运行版本与当前项目不一致，请先核对源码并用 /启动 重新打开。")
+        }
+        return ok(surface)
+    }
+
+    fn request_switch(input: String) -> Result[Panel, String] {
+        const surface = switching_base()?
+        const folder = "versions/\{active}"
+        var n = 0
+        if input == "/退回上一版" {
+            const names = version_names(folder)?
+            var current = 0
+            for entry in names {
+                const index = version_number(entry)
+                if index > current and desk.read_text(
+                    "\{folder}/\{entry}",
+                ).unwrap_or("") == live_source {
+                    set current = index
+                }
+            }
+            if current == 0 {
+                return err("当前源码不对应已交付版本。可用 /版本 查看记录，再用 /切换版本 编号。")
+            }
+            for entry in names {
+                const index = version_number(entry)
+                if index > n and index < current {
+                    set n = index
+                }
+            }
+            if n == 0 {
+                return err("没有更早的交付版本。")
+            }
+        } else {
+            const label = text.slice(s: input, start: 5, end: input.len()).trim()
+            set n = text.parse_int(label).unwrap_or(0)
+            if n < 1 or label != "\{n}" {
+                return err("请用 /切换版本 加正整数版本号。")
+            }
+        }
+        const archived = desk.read_text("\{folder}/\{n}.json") else {
+            return err("无法读取第 \{n} 版。")
+        }
+        const old = json.decode[ProjectFiles](live_source) else {
+            return err("无法核对当前源码。")
+        }
+        const next = json.decode[ProjectFiles](archived) else {
+            return err("历史版本不可读。")
+        }
+        const summary = restore_summary(before: old, updated: next)?
+        var access = "无额外授权"
+        if has_access(surface.permissions) {
+            set access = json.pretty(surface.permissions)
+        }
+        set switch_review = copy(
+            some(RestoreRequest { app: active, number: n, before: revision, updated: archived }),
+        )
+        set paused = true
+        return ok(
+            inspection(
+                "将 \{active} 正在运行的应用和项目源码切到第 \{n} 版。\n\{summary}\n先测试、构建，再按 keep 迁移当前数据，不恢复旧数据。新代码将沿用以下运行权限，请核对。\n\{access}\n/确认 切换，/取消 保持原版。",
+            ),
+        )
+    }
+
+    fn verify_switch(change: RestoreRequest) -> Result[Unit, String] {
+        if change.app != active or change.before != revision or desk.read_text(
+            "versions/\{active}/\{change.number}.json",
+        ).unwrap_or("") != change.updated {
+            return err("历史版本或项目已变化，请重新选择。")
+        }
+        return ok(())
+    }
+
+    fn begin_switch(input: String, change: RestoreRequest) -> Result[Panel, String] uses fire {
+        set switch_review = none
+        set paused = false
+        if input != "/确认" {
+            return ok(say("已取消换版。"))
+        }
+        const surface = switching_base()?
+        verify_switch(change)?
+        const source = json.decode[ProjectFiles](change.updated) else {
+            return err("历史版本格式无效。")
+        }
+        set phase = copy("正在测试历史版本")
+        const entries = buildbox.list() else {
+            return err("编译区不可用。")
+        }
+        const synced = fire buildbox.write(sync_sources(files: source.files, entries: entries))
+            compensate none
+        if not synced.is_ok() {
+            return err("准备历史源码失败，未换版。")
+        }
+        const tests = buildbox.run_tests() else {
+            return err("测试未完成，未换版。")
+        }
+        if not tests.is_ok() {
+            return err(diagnostic(tests))
+        }
+        set phase = copy("正在构建历史版本")
+        const built = buildbox.build() else {
+            return err("构建失败，未换版。")
+        }
+        if built.images.is_empty() or project.has_errors(built.problems) {
+            return err("没有可用镜像，未换版。\{built.problems}")
+        }
+        var next = surface_of(built: built, files: source.files)?
+        if next.pages.get("index.html").unwrap_or("").trim().is_empty() {
+            return err("历史版本没有应用界面，未换版。")
+        }
+        if next.images.len() != surface.images.len() or not next.images.all(
+            |item| surface.methods.contains(
+                item.name,
+            ) and safe_path(item.path) and item.path.ends_with(".xs"),
+        ) {
+            return err("应用的线已增减或改名，不能在当前实例直接切换。")
+        }
+        set next.permissions = surface.permissions
+        switching_base()?
+        verify_switch(change)?
+        const folder = compiled.place()
+        const paths = next.images.map(|item| "\{folder}/\{item.path}")
+        const op = preview_io(
+            target: as_json("{}"),
+            start: false,
+            body: "{\"id\":10,\"op\":\"replace\",\"images\":\{json.encode(paths)}}",
+        )
+        set operation = copy("switch")
+        set switching = copy(some(LiveSwitch { request: change, surface: next }))
+        set playing = copy(some(op))
+        set reads = 0
+        set tested_revision = copy("")
+        return ok(transfer(op))
+    }
+
+    fn switch_result(packet: json.Value) -> Result[Panel, String] uses fire {
+        const plan = switching else {
+            return err("没有正在切换的版本。")
+        }
+        const value = as_json(field(v: packet, key: "body"))
+        set reads = reads + 1
+        if number(v: value, key: "id") != 10 and reads < 128 and field(
+            v: packet,
+            key: "error",
+        ).is_empty() and not field(v: value, key: "event").is_empty() {
+            return ok(transfer(preview_io(target: as_json("{}"), start: false, body: "")))
+        }
+        set switching = none
+        set playing = none
+        const why = field(v: value, key: "error")
+        const changed = why.starts_with("新版本已经换上，但是数据没有存好")
+        const ack = json.get[json.Value](value: value, path: "$.ok")
+        if number(v: value, key: "id") != 10 or not field(v: packet, key: "error").is_empty() or (
+            why.is_empty()
+            and (not ack.is_ok() or ack.unwrap_or(json.Value.null) != json.Value.null)
+        ) or (not why.is_empty() and ack.is_ok()) {
+            set running = none
+            set live_source = copy("")
+            return err("换版结果未确认，已停止页面调用。请核对应用数据后重新打开，勿直接重试。")
+        }
+        if not why.is_empty() and not changed {
+            return err("换版未通过，保留原来的源码和页面。\n\{why}")
+        }
+        const request = plan.request
+        set running = copy(some(plan.surface))
+        set live_source = copy(request.updated)
+        set trace = copy("")
+        set steps = copy("")
+        var info = "已切换到 \{request.app} 第 \{request.number} 版。"
+        if changed {
+            set info = "\{info}\n\{why}"
+        }
+        const saved = fire commit_project(before: request.before, updated: request.updated)
+            compensate none
+        match saved {
+            ok(_) => {}
+            err(reason) => {
+                set info = "\{info}\n运行实例已换版，但项目源码未确认同步。请核对后再修改。\{reason}"
+            }
+        }
+        var panel = display_page(surface: plan.surface, info: info)
+        match as_json(panel.screen) {
+            object(fields) => {
+                var page = fields
+                page.insert(key: "switched", value: json.to_value(true))
+                set panel.screen = json.encode(json.Value.object(page))
+            }
+            _ => {}
+        }
+        return ok(panel)
+    }
+
     var restoring: Option[RestoreRequest] = none
 
     fn prepare_restore(input: String) -> Result[Panel, String] {
@@ -1732,6 +1953,14 @@ strand Studio @1 {
     }
 
     fn converse(input: String, link: Connection, model: String) -> Result[Panel, String] uses fire {
+        match switch_review {
+            some(change) => {
+                const panel = fire begin_switch(input: input, change: change)
+                    compensate none
+                return panel
+            }
+            none => {}
+        }
         match restoring {
             some(request) => {
                 const result = fire complete_restore(input: input, request: request)
@@ -2019,6 +2248,9 @@ strand Studio @1 {
             if input == "/应用" {
                 const apps = desk.list("apps").unwrap_or([]).map(|e| e.name())
                 return ok(say("当前应用 · \{active}\n\{json.encode(apps)}\n/打开 应用名"))
+            }
+            if input == "/退回上一版" or input == "/切换版本" or input.starts_with("/切换版本 ") {
+                return request_switch(input)
             }
             if input == "/恢复版本" or input.starts_with("/恢复版本 ") {
                 return prepare_restore(input)

@@ -143,7 +143,7 @@ fn inspection(message: String) -> Panel {
 }
 
 fn studio_help() -> String {
-    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/恢复版本 版本号　/应用凭据\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
+    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/版本　/恢复版本 版本号　/切换版本 版本号　/退回上一版　/应用凭据\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
 }
 
 record RestoreRequest {
@@ -205,4 +205,21 @@ fn next_version(archives: List[String], exports: List[String]) -> Result[I64, St
         return err("版本号已用完，未导出。")
     }
     return ok(last + 1)
+}
+
+record LiveSwitch {
+    request: RestoreRequest
+    surface: Surface
+}
+
+fn version_number(entry: String) -> I64 {
+    if entry.len() <= 5 or not entry.ends_with(".json") {
+        return 0
+    }
+    const stem = text.slice(s: entry, start: 0, end: entry.len() - 5)
+    const index = text.parse_int(stem).unwrap_or(0)
+    if index < 1 or stem != "\{index}" {
+        return 0
+    }
+    return index
 }

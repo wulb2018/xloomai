@@ -280,6 +280,7 @@ function renderSurface(r){
   $('page').src='https://page.x/';
   $('page').title=r.page.name;
   pane('surface');
+  $('appInfo').open=r.page.switched===true;
   refresh();
 }
 window.addEventListener('message',e=>{

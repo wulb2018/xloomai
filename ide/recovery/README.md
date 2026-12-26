@@ -4,7 +4,7 @@
 
 ## 现有入口核查
 
-- [agent.x](../x/agent.x) 的 restore_version 和 undo 从 versions 或 previous 取 ProjectFiles，写入上一版备份和当前源码。play 通过 [player.x](../x/player.x) 组装启动参数，试用和正式状态目录分开。现有操作无法证明运行中的实例已原子切换、数据可逆或故障后能恢复。
+- [agent.x](../x/agent.x) 的 restore_version 和 undo 从 versions 或 previous 取 ProjectFiles，写入上一版备份和当前源码。play 通过 [player.x](../x/player.x) 组装启动参数，试用和正式状态目录分开。另有[显式运行中换版](../x/README.md#运行中退回上一版)，依靠运行时批量换线，成功后再写回源码。与 Versions 的离线演练分开，尚未整合不可变清单、独立试启动、跨进程提交恢复或并行实例。
 - 现有 /放手 只在当前会话放行一部分操作。程序、外部文件和交付仍需确认。配置、偏好或对话里的同意文字均不充当长期授权。
 - [desktop/src/io.rs](../desktop/src/io.rs) 的 Processes 按本进程内的编号持有最多十个 Job。command_output 查询当前句柄表，重启后没有可借此接管的持久身份。定时启动也是独立请求。
 
