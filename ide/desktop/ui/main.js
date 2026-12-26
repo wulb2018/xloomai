@@ -384,9 +384,9 @@ function enter() {
 function restoreQueue() {
   if (queued) { input.value = queued + (input.value ? '\n'+input.value : ''); queued = ''; }
 }
-input.oncompositionstart = () => { hold(); composing = true; };
+input.oncompositionstart = () => { interruptVoice(); composing = true; };
 input.oncompositionend = () => composing = false;
-input.oninput = () => {hold(); refresh();};
+input.oninput = () => {interruptVoice(); refresh();};
 input.onkeydown = e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !composing && e.keyCode !== 229) {
     e.preventDefault(); enter();
@@ -462,17 +462,18 @@ function dictated(r) {
     $('countdown').textContent = '1 秒后发送 · Esc 保留';
     pendingTimer = setTimeout(() => {
       hold();
-      if (state==='idle' && !document.hidden && input.value.trim()===text) enter();
+      if (state==='idle' && !document.hidden && !composing && input.value.trim()===text) enter();
     },1000);
   },1000);
 }
 $('edit').onclick = () => { hold(); input.focus(); };
 document.addEventListener('pointerdown',e => {if (pendingTimer && !e.target.closest('#edit')) hold();}, true);
-window.addEventListener('blur',() => {
+function interruptVoice() {
   if (detector && (state==='recording' || state==='dictating')) detector.interrupted = true;
   hold();
-});
-document.addEventListener('visibilitychange',()=>{if (document.hidden) hold();});
+}
+window.addEventListener('blur',interruptVoice);
+document.addEventListener('visibilitychange',()=>{if (document.hidden) interruptVoice();});
 $('cancelVoice').onclick = stop;
 $('action').onclick = () => {
   hold();
@@ -514,10 +515,13 @@ host.addEventListener('message', ({data:r}) => {
       if (r.token===token && state==='recording') hear(r.ms,r.volume);
       break;
     case 'transcribing':
-      if (r.token===token) {state='dictating'; progress('正在识别语音');}
+      if (r.token===token && state==='recording') {state='dictating'; progress('正在识别语音');}
       break;
     case 'dictated':
-      if (r.token===token) dictated(r);
+      if (r.token===token && (state==='recording' || state==='dictating')) {
+        ++token; // Consume this recording once, including errors.
+        dictated(r);
+      }
       break;
     case 'phase':
       if(topic==='定时任务' && state==='busy')progress(r.text);

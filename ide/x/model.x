@@ -146,6 +146,82 @@ fn base_address(url: String) -> String {
     return base
 }
 
+fn voice_catalog() -> List[Listener] {
+    return [
+        Listener { id: "zhipu", models: ["glm-asr-2512"], seconds: 30, chat: false },
+        Listener { id: "aliyun", models: ["qwen3-asr-flash"], seconds: 230, chat: true },
+        Listener {
+            id: "siliconflow",
+            models: ["FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"],
+            seconds: 300,
+            chat: false,
+        },
+        Listener {
+            id: "openai",
+            models: ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"],
+            seconds: 300,
+            chat: false,
+        },
+        Listener {
+            id: "groq",
+            models: ["whisper-large-v3-turbo", "whisper-large-v3"],
+            seconds: 300,
+            chat: false,
+        },
+    ]
+}
+
+/// 经过设置线核对的非秘密选项。录音秒数和转写方式来自内置清单。
+pub record ModelPolicy {
+    model: String
+    seconds: I64
+    chat_audio: Bool
+    effort: String
+}
+
+/// 按语音与聊天分开验证；列模型时允许空模型名。
+fn model_policy(
+    provider: String,
+    model: String,
+    voice: Bool,
+    anthropic: Bool,
+    effort: String,
+    listing: Bool,
+) -> Result[ModelPolicy, String] {
+    const custom = provider.starts_with("custom-") and provider.len() > 7
+    if not custom and not services().any(|s| s.id == provider) {
+        return err("请选择列表中的厂商。")
+    }
+    const name = model.trim()
+    if not listing and (name.is_empty() or name.len() > 256) {
+        return err("请填写有效的模型名。")
+    }
+    var result = ModelPolicy { model: name, seconds: 300, chat_audio: false, effort: "" }
+    if voice {
+        if anthropic {
+            return err("该厂商没有语音接口。")
+        }
+        if custom {
+            return ok(result)
+        }
+        for item in voice_catalog() {
+            if item.id == provider {
+                set result.seconds = item.seconds
+                set result.chat_audio = item.chat
+                return ok(result)
+            }
+        }
+        return err("该厂商没有语音接口。")
+    }
+    if anthropic {
+        if not ["", "low", "medium", "high", "xhigh", "max"].contains(effort) {
+            return err("请选择思考深度。")
+        }
+        set result.effort = effort
+    }
+    return ok(result)
+}
+
 /// 设置窗口和宿主都从这里取得允许的厂商，不需要授予任何权限。
 strand Settings @1 {
     /// 选择厂商时只放行其中一个地址。
@@ -155,28 +231,41 @@ strand Settings @1 {
 
     /// 语音与大模型独立选择，未选择时由系统本机听写。
     tool listeners() -> List[Listener] {
-        return [
-            Listener { id: "zhipu", models: ["glm-asr-2512"], seconds: 30, chat: false },
-            Listener { id: "aliyun", models: ["qwen3-asr-flash"], seconds: 230, chat: true },
-            Listener {
-                id: "siliconflow",
-                models: ["FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"],
-                seconds: 300,
-                chat: false,
-            },
-            Listener {
-                id: "openai",
-                models: ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"],
-                seconds: 300,
-                chat: false,
-            },
-            Listener {
-                id: "groq",
-                models: ["whisper-large-v3-turbo", "whisper-large-v3"],
-                seconds: 300,
-                chat: false,
-            },
-        ]
+        return voice_catalog()
+    }
+
+    /// 对保存、测试和已配置语音复用同一组校验，不传递密钥。
+    /// provider: 宿主已核实的厂商编号
+    /// model: 当前模型
+    /// voice: 是否用于转写
+    /// anthropic: 宿主核实的协议
+    /// effort: 思考深度
+    /// listing: 只列模型时可传空模型
+    tool policy(
+        provider: String,
+        model: String,
+        voice: Bool,
+        anthropic: Bool,
+        effort: String,
+        listing: Bool,
+    ) -> Result[ModelPolicy, String] {
+        return model_policy(
+            provider: provider,
+            model: model,
+            voice: voice,
+            anthropic: anthropic,
+            effort: effort,
+            listing: listing,
+        )
+    }
+
+    /// 停顿秒数为零时手动结束听写。
+    /// seconds: 配置页的停顿值
+    tool silence(seconds: I64) -> Result[I64, String] {
+        if [0, 3, 5, 8].contains(seconds) {
+            return ok(seconds)
+        }
+        return err("请选择停顿时长。")
     }
 
     /// 按选定接口补齐服务路径。主机和凭据由系统另行检查。

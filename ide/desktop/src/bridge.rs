@@ -203,6 +203,14 @@ impl Settings {
     }
 }
 
+#[derive(Deserialize)]
+struct ModelPolicy {
+    model: String,
+    seconds: u64,
+    chat_audio: bool,
+    effort: String,
+}
+
 struct Session {
     bin: PathBuf,
     root: PathBuf,
@@ -321,19 +329,25 @@ impl Session {
             .cloned()
             .ok_or_else(|| "未知的厂商。".into())
     }
-    fn listener(&self, v: &Vendor) -> Result<(bool, u64)> {
-        if v.id.starts_with("custom-") && !v.anthropic {
-            return Ok((false, 300));
+    fn policy(
+        &self,
+        vendor: &Vendor,
+        model: &str,
+        voice: bool,
+        effort: &str,
+        listing: bool,
+    ) -> Result<ModelPolicy> {
+        let answer = self.settings.call(
+            "policy",
+            json!({
+                "provider": vendor.id, "model": model, "voice": voice,
+                "anthropic": vendor.anthropic, "effort": effort, "listing": listing
+            }),
+        )?;
+        if let Some(e) = answer["err"].as_str() {
+            return Err(e.into());
         }
-        let item = self
-            .listeners
-            .iter()
-            .find(|s| s["id"] == v.id)
-            .ok_or("该厂商没有语音接口。")?;
-        Ok((
-            item["chat"] == true,
-            item["seconds"].as_u64().unwrap_or(300).clamp(1, 300),
-        ))
+        serde_json::from_value(answer["ok"].clone()).map_err(why)
     }
     fn request_vendor(&self, request: &Value) -> Result<Vendor> {
         let id = request["provider"].as_str().ok_or("缺少厂商")?;
@@ -371,16 +385,16 @@ impl Session {
             .and_then(|m| m.first())
             .ok_or("请设置语音模型。")?
             .clone();
-        let (chat_audio, seconds) = self.listener(&vendor)?;
+        let policy = self.policy(&vendor, &model, true, "", false)?;
         let key = vendor.secret(&self.group)?;
         Ok(Some(Service {
             settings: self.settings.clone(),
             vendor,
-            model,
+            model: policy.model,
             key,
-            chat_audio,
-            seconds,
-            effort: String::new(),
+            chat_audio: policy.chat_audio,
+            seconds: policy.seconds,
+            effort: policy.effort,
         }))
     }
     fn persist(&mut self, next: Profiles) -> Result<()> {
@@ -438,10 +452,9 @@ impl Session {
         let voice = request["voice"] == true;
         let mut next = self.config.clone();
         if voice {
-            next.pause = match request["pause"].as_u64() {
-                Some(p @ (0 | 3 | 5 | 8)) => p,
-                _ => return Err("请选择停顿时长。".into()),
-            };
+            let seconds = request["pause"].as_i64().ok_or("请选择停顿时长。")?;
+            let answer = self.settings.call("silence", json!({"seconds":seconds}))?;
+            next.pause = answer["ok"].as_u64().ok_or("请选择停顿时长。")?;
         }
         let probe = request["op"] == "probe";
         let list = request["list"] == true;
@@ -450,29 +463,20 @@ impl Session {
         let mut fresh = None;
         if request["provider"] != "" || probe {
             let v = self.request_vendor(&request)?;
-            let (chat_audio, seconds) = if voice {
-                self.listener(&v)?
-            } else {
-                (false, 300)
-            };
+            let policy = self.policy(
+                &v,
+                request["model"].as_str().unwrap_or(""),
+                voice,
+                request["effort"].as_str().unwrap_or(""),
+                list && probe,
+            )?;
             let (to, _) = v.address()?;
             id = v.id.clone();
             if request["provider"] == "new" {
                 next.custom.push(v.clone());
             }
-            let model = request["model"].as_str().unwrap_or("").trim().to_string();
-            if !list && (model.is_empty() || model.len() > 256) {
-                return Err("请填写有效的模型名。".into());
-            }
-            let effort = request["effort"].as_str().unwrap_or("").to_owned();
             if v.anthropic {
-                if !matches!(
-                    effort.as_str(),
-                    "" | "low" | "medium" | "high" | "xhigh" | "max"
-                ) {
-                    return Err("请选择思考深度。".into());
-                }
-                next.efforts.insert(id.clone(), effort.clone());
+                next.efforts.insert(id.clone(), policy.effort.clone());
             }
             let key = match request["secret"].take() {
                 Value::String(s) if v.keyed && !s.trim().is_empty() => {
@@ -487,11 +491,11 @@ impl Session {
             service = Some(Service {
                 settings: self.settings.clone(),
                 vendor: v,
-                model,
+                model: policy.model,
                 key,
-                seconds,
-                chat_audio,
-                effort: effort.to_owned(),
+                seconds: policy.seconds,
+                chat_audio: policy.chat_audio,
+                effort: policy.effort,
             });
         }
         if probe {

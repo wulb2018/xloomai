@@ -158,7 +158,7 @@ pub fn (var s: Session) accept(id: I64, now: I64, signal: Signal) -> Step {
                     set s.ended = true
                     return Step.cancelled
                 }
-                if s.manual or body.starts_with("/") {
+                if s.manual or body.starts_with("/") or body.starts_with("／") {
                     set s.ended = true
                     return Step.review
                 }
