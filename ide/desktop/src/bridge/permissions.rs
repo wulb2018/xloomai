@@ -1,5 +1,6 @@
 //! Only the trusted desktop may inspect this profile's local approval history.
 //! Paths come from a pending Studio action. The page only returns an opaque ticket.
+mod connector;
 mod program;
 use super::{json, post, why, Host, Result, Session, Value};
 use std::{
@@ -16,10 +17,20 @@ use x_runtime::{
 const STRAND: &str = "recovery.Permissions";
 const IMAGE: &str = "recovery.Permissions.xs";
 
+// A delayed click from a different window or a restarted profile must not
+// match an unrelated approval, even if both windows show their first prompt.
+fn new_ticket() -> Result<String> {
+    Ok(format!(
+        "{:?}",
+        unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(why)?
+    ))
+}
+
 #[derive(Default)]
 pub(super) struct History {
+    connector: Option<connector::Job>,
     running: Option<program::Running>,
-    ticket: u64,
+    ticket: String,
     pending: Option<Pending>,
     visible: Option<(Kind, i64, Value)>,
 }
@@ -54,7 +65,7 @@ impl Session {
         match result {
             Ok(page) => {
                 event["page"] = page;
-                event["ticket"] = json!(self.history.ticket.to_string());
+                event["ticket"] = json!(self.history.ticket.clone());
             }
             Err(why) => event["error"] = json!(why),
         }
@@ -63,14 +74,15 @@ impl Session {
 
     fn history_page(&mut self, request: &Value) -> Result<Value> {
         let visible = self.history.visible.take();
-        let old = self.history.ticket.to_string();
-        self.history.ticket = self.history.ticket.checked_add(1).ok_or("页面编号已用尽")?;
+        let old = self.history.ticket.clone();
+        self.history.ticket = new_ticket()?;
         if !self.history_available() || self.busy.is_some() || self.dictation.is_some() {
             return Err("当前无法查看本地授权记录。".into());
         }
         let stale = "授权记录已变化，请重新查看。";
         let action = request["action"].as_str().unwrap_or("");
         let kind = match request["kind"].as_str() {
+            Some("connector") => Kind::Connector,
             Some("program") => Kind::Program,
             Some("command") => Kind::Command,
             Some("read") => Kind::Read,
@@ -148,6 +160,7 @@ const LIST: &str = "xide.Listing";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Names,
+    Connector,
     Read,
     Create,
     Write,
@@ -165,6 +178,7 @@ impl Kind {
     fn principal(self) -> &'static str {
         match self {
             Self::Names => SPACE,
+            Self::Connector => "xstudio-connector",
             Self::Program => "xstudio-program",
             Self::Command => "xstudio-command",
             Self::Read => "xstudio-read",
@@ -175,6 +189,7 @@ impl Kind {
     fn provider(self) -> &'static str {
         match self {
             Self::Names => "local-directory-v1",
+            Self::Connector => "connector-tool-v1",
             Self::Program => "local-program-v1",
             Self::Command => "local-command-v1",
             Self::Read => "local-read-file-v1",
@@ -207,6 +222,7 @@ impl History {
 impl Session {
     fn permission_host(&self, kind: Kind) -> Result<Host> {
         let dir = self.root.join(match kind {
+            Kind::Connector => "connector-permissions",
             Kind::Program => "program-permissions",
             Kind::Command => "command-permissions",
             Kind::Read => "read-permissions",
@@ -228,6 +244,7 @@ impl Session {
     fn scoped_book(&self, kind: Kind, first: bool) -> Result<Book> {
         let (name, provider) = match kind {
             Kind::Names => return Err(STALE.into()),
+            Kind::Connector => ("connector.book", Provider::Connector),
             Kind::Program => ("program.book", Provider::Program),
             Kind::Command => ("command.book", Provider::Command),
             Kind::Read => ("read.book", Provider::ReadFile),
@@ -259,7 +276,9 @@ impl Session {
         }
         self.history.clear_offer();
         let text = message.as_str().unwrap_or("");
-        let kind = if text.starts_with("请求确认 · run_program\n") {
+        let kind = if text.starts_with("请求确认 · use_connector\n") {
+            Kind::Connector
+        } else if text.starts_with("请求确认 · run_program\n") {
             Kind::Program
         } else if text.starts_with("请求确认 · command\n") {
             Kind::Command
@@ -360,12 +379,24 @@ impl Session {
             "xide.Studio",
             match kind {
                 Kind::Names => "listing_plan",
+                Kind::Connector => "connector_plan",
                 Kind::Program | Kind::Command => "native_plan",
                 Kind::Read => "reading_plan",
                 Kind::Create | Kind::Write => "writing_plan",
             },
             identity.clone(),
         )?;
+        if kind == Kind::Connector {
+            let Some(raw) = plan.as_str() else {
+                return if approved.is_none() {
+                    Ok(Some(Value::Null))
+                } else {
+                    Err(STALE.into())
+                };
+            };
+            let address = v.address()?.0;
+            return self.connector(identity, raw, &address, _config_guard, approved);
+        }
         if (kind.writing() || kind.native()) && plan.is_null() && approved.is_none() {
             return Ok(Some(Value::Null));
         }
@@ -604,8 +635,8 @@ impl Session {
             let page = reply.get_mut("ok").ok_or(STALE)?.take();
             let Some(pending) = approved else {
                 // No directory handle or exclusive book lock is held while the user reads.
-                self.history.ticket = self.history.ticket.checked_add(1).ok_or(STALE)?;
-                let token = self.history.ticket.to_string();
+                self.history.ticket = new_ticket()?;
+                let token = self.history.ticket.clone();
                 self.history.pending = Some(Pending {
                     kind,
                     token: token.clone(),

@@ -20,6 +20,7 @@ x_files = { path = "../../runtime/files" }
 x_pdf = { path = "../../runtime/pdf" }
 x_shell = { path = "../../runtime/shell" }
 x_keys = { path = "../../runtime/keys" }
+x_mcp = { path = "../../runtime/mcp" }
 x_mic = { path = "../../runtime/mic" }
 x_runtime = { path = "../../runtime/core" }
 webview2-com = "0.39.1"

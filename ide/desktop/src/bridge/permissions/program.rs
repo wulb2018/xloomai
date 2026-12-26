@@ -155,6 +155,7 @@ impl Running {
 
 impl Session {
     pub(in crate::bridge) fn stop_native(&mut self) -> Result<()> {
+        self.stop_connector()?;
         self.history.running.take().map_or(Ok(()), Running::cancel)
     }
 

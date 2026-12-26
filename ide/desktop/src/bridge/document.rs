@@ -30,7 +30,7 @@ fn read(path: &PathBuf) -> Result<Option<Vec<u8>>> {
 
 // A save may change only a credential, leaving settings.json byte-identical.
 // Publish a new local generation under settings.lock before changing either store.
-fn rotate(path: &PathBuf) -> Result<String> {
+fn rotate(path: &std::path::Path) -> Result<String> {
     let id = format!(
         "{:?}",
         unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(why)?
@@ -94,10 +94,16 @@ impl Document {
             .map_err(why)?;
         lock.try_lock()
             .map_err(|_| "另一个窗口正在保存设置，稍后再试。")?;
-        let unchanged = read(&self.path)? == self.bytes
-            && read(&self.path.with_extension("generation"))?.as_deref()
-                == Some(self.generation.as_bytes());
+        let unchanged = self.unchanged()?;
         Ok((lock, unchanged))
+    }
+
+    // Re-read before releasing a result. The cooperative lock alone cannot
+    // prevent replacement by an external editor.
+    pub(in crate::bridge) fn unchanged(&self) -> Result<bool> {
+        Ok(read(&self.path)? == self.bytes
+            && read(&self.path.with_extension("generation"))?.as_deref()
+                == Some(self.generation.as_bytes()))
     }
 
     pub(super) fn invalidate(&mut self) -> Result<()> {

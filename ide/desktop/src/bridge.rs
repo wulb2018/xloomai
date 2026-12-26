@@ -972,7 +972,7 @@ impl Session {
     }
 
     fn pump(&mut self) -> Result<()> {
-        if self.poll_native()? {
+        if self.poll_connector()? || self.poll_native()? {
             return Ok(());
         }
         let Some(app) = self.busy else { return Ok(()) };
@@ -1107,6 +1107,7 @@ impl Session {
                             || m.starts_with("请求确认 · read_computer_file\n")
                             || m.starts_with("请求确认 · change_file\n")
                             || m.starts_with("请求确认 · run_program\n")
+                            || m.starts_with("请求确认 · use_connector\n")
                             || m.starts_with("请求确认 · command\n")
                     })
                     && self.listing_review(&r["ok"]["message"])?
