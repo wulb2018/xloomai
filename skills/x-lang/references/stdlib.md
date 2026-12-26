@@ -507,3 +507,19 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 ## 27　`std.vault`
 
 `Identity@1` 返回 `Principal`、公开 `Certificate` 或系统随机字节。`Reference` 绑定 `Backend`、代际和 `Binding`，不携带秘密。用 `Credentials@1` 的 `open` 获得 `AccessId` 临时资源，通过 `check` 核对，最后 `close`。`Administration@1` 独立授权，以 `ChangeKind` 区分 `Change` 的迁移和轮换。由 `Journal` 的 `Stage` 和 `plan` 决定下一 `Action`，遇 `Failure` 核实结果。见 spec/examples/profile.x。
+
+## 28　`std.voice`
+
+用 `select` 从 `Device` 清单选设备，`Audio@1` 以 `Format` 打开 `StreamId`，区分 `Capture` 的样本、空闲和断开。`usable` 只判断片段格式与非零。`Speech@1` 需要明确的 `Recognizer`。以 `Options` 调用 `begin` 获得 `Session`，按顺序处理 `Signal`，只在 `Step.send` 时提交。`Input@1` 的剪贴板和全局快捷键由 `Controls` 和 `Gesture` 配合平台授权。见 spec/examples/dictation.x。
+
+## 29　`std.media`
+
+`Media@1` 按 `Budget` 和 `Extent` 限制 `Codec` 图像与 `Raster`。`PageView` 核对单页。`Style` 产生含 `Glyph` 的 `Layout`。`Output@1` 仅在授权下打印或捕获。`Consent` 指向确切 `Target`，`Shot` 交付前后都要核对。
+
+## 30　`std.release`
+
+`locate` 按构建机和目标 `Platform` 选择唯一 `Tool`。按 `Bundle` 分开应用和工具链。`Manifest` 含带 `Kind` 的 `Entry` 与锁定的 `Dependency`，用 `Limits` 预检，失败返回 `Problem`。
+
+## 31　`std.slots`
+
+`Slot` 和 `Proposal` 指明升级目标。`Launcher@1` 读取 `State`、`Phase` 和受信 `Evidence`，结合 `Health` 得出 `Next`。每步核对版本并重新读取。
