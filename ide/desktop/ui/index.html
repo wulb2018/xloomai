@@ -70,7 +70,7 @@
       <button data-text="/启动">打开应用</button><button data-text="/版本">版本</button>
       <button data-text="/计划">计划进度</button><button data-text="/撤回">撤回修改</button>
       <button data-text="/用量">用量</button><button data-text="/帮助">帮助</button>
-      <button data-text="/退回上一版" title="切换运行版本和源码，保留当前数据">退回上一版</button><button data-text="/后台">后台命令</button>
+      <button data-text="/退回上一版" title="切换运行版本和源码，保留当前数据">退回上一版</button><button data-text="/后台">后台命令</button><button data-text="/常驻任务">常驻任务</button>
       <button data-text="/换版记录">换版记录</button><button id="openPermissions" hidden>授权记录</button>
       <details id="examples">
         <summary>文本项目</summary>
@@ -154,7 +154,7 @@
   <section id="result" hidden>
     <div class="row"><strong id="heading"></strong><button id="copy">复制</button><button id="dismiss">收起</button></div>
     <pre id="report" tabindex="0" role="status"></pre>
-    <div id="review" hidden><button class="primary" data-text="/确认">确认</button><button data-text="/取消">取消</button></div>
+    <div id="review" hidden><button id="approveAction" class="primary" data-text="/确认">确认</button><button data-text="/取消">取消</button></div>
   </section>
   <svg class="threads" viewBox="0 0 460 20" preserveAspectRatio="none" aria-hidden="true">
     <defs>

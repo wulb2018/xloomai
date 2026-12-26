@@ -79,16 +79,28 @@ fn filename(name: String, windows: Bool) -> os.OsString {
 }
 
 fn (plan: JobPlan) intent(windows: Bool) -> Result[jobs.Intent, ArchiveError] {
-    if plan.version != 1 or plan.task.trim().is_empty() or plan.operation.trim().is_empty() or plan.timeout_ms < 1 or plan.timeout_ms > 9223372036854 {
+    if (
+        plan.version != 1
+        and plan.version != 2
+    ) or plan.task.trim().is_empty() or plan.operation.trim().is_empty() or plan.timeout_ms < 1 or plan.timeout_ms > 9223372036854 {
         return err(ArchiveError.invalid)
     }
     var args: List[os.OsString] = []
+    // v2 首项专存 Windows 系统目录，不传给子进程的命令行。v1 仍为空环境。
+    var variables: List[os.Variable] = []
+    if plan.version == 2 and (not windows or plan.args.len() < 2 or plan.args[0].is_empty()) {
+        return err(ArchiveError.invalid)
+    }
     for arg in plan.args {
-        args.push(filename(name: arg, windows: windows))
+        if plan.version == 2 and variables.is_empty() {
+            variables.push(os.Variable { name: os.wide("SystemRoot"), value: some(os.wide(arg)) })
+        } else {
+            args.push(filename(name: arg, windows: windows))
+        }
     }
     const request = os.Spawn {
         args: args,
-        environment: [],
+        environment: variables,
         directory_key: plan.directory_key,
         transport: os.Transport.pipes,
         containment: os.Containment.group,

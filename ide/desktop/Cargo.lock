@@ -1416,6 +1416,17 @@ name = "x_abi"
 version = "0.1.0"
 
 [[package]]
+name = "x_agent"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "x_runtime",
+ "x_xir",
+]
+
+[[package]]
 name = "x_execution"
 version = "0.1.0"
 
@@ -1564,6 +1575,8 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-sys",
+ "x_agent",
+ "x_files",
  "x_keys",
  "x_mic",
  "x_pdf",

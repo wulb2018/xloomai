@@ -606,6 +606,8 @@ host.addEventListener('message', ({data:r}) => {
       break;
     case 'screen': renderSurface(r); break;
     case 'answer':
+      $('approveAction').dataset.text = r.resident ? '/确认常驻' : '/确认';
+      $('approveAction').textContent = r.resident ? '确认常驻' : '确认';
       show(r.text, false, r.review);
       if (queued && $('review').hidden) { const next=queued; queued=''; submit(next); }
       else { restoreQueue(); refresh(); }

@@ -1137,6 +1137,46 @@ strand Studio @1 {
         return ok(json.encode(packet))
     }
 
+    /// 桌面只可转交当前正在等待用户确认的命令。先展示，再核对同一份计划并消费。
+    tool resident_plan(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+    ) -> Result[String, String] {
+        hold {
+            if busy or connecting or not paused or queue.is_empty() or queue[0].name != "command" or requested_by != some(
+                command_owner(link: link, model: model),
+            ) {
+                return err("请在命令等待确认时选择常驻。")
+            }
+            const owner = notice_owner(link: link, model: model, profile: profile) else {
+                return err("请先打开已保存的项目并选择模型。")
+            }
+            const spec = json.decode[Operation](target_json) else {
+                return err("命令已失效。")
+            }
+            if spec.command.is_empty() or spec.stop or spec.id != next_job or next_job >= 9007199254740991 {
+                return err("请重新申请命令。")
+            }
+            const plan = json.encode([json.encode(owner), target_json])
+            if not expected.is_empty() {
+                if expected != plan {
+                    return err("命令或归属已变更，请重新核对。")
+                }
+                set next_job = next_job + 1
+                set requested_by = none
+                set target_json = copy("")
+                set paused = false
+                set queue = copy([])
+                set messages = copy([])
+                set captures = copy([])
+                set interactive = false
+            }
+            return ok(plan)
+        }
+    }
+
     /// 仅允许可信宿主在项目和模型已选择时获取稳定的接收方。
     tool job_recipient(link: Connection, model: String, profile: String) -> Option[JobRecipient] {
         return notice_owner(link: link, model: model, profile: profile)
@@ -1339,7 +1379,7 @@ strand Studio @1 {
             set requested_by = copy(some(owner))
             set target_json = copy(json.encode(spec))
             if call.name == "command" {
-                set hint = "PowerShell · \{spec.folder}\n请检查完整命令。它以当前用户的权限执行，输出会发给所选模型。若转入后台，结束时会自动通知原模型一次并继续对话，读取剩余输出需另行确认。\n"
+                set hint = "PowerShell · \{spec.folder}\n如需关闭 IDE 后继续运行，输入 /常驻 另行核对。\n请检查完整命令。它以当前用户的权限执行，输出会发给所选模型。若转入后台，结束时会自动通知原模型一次并继续对话，读取剩余输出需另行确认。\n"
             }
         }
         if is_pdf(call) {

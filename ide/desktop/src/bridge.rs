@@ -262,6 +262,7 @@ struct Session {
     history: permissions::History,
     profiles: Host,
     revision: i64,
+    resident_review: Option<(String, PathBuf)>,
     studio: Option<Host>,
     app: Option<Host>,
     busy: Option<bool>,
@@ -346,6 +347,7 @@ impl Session {
             history: Default::default(),
             profiles,
             revision,
+            resident_review: None,
             studio: None,
             app: None,
             busy: None,
@@ -777,6 +779,93 @@ impl Session {
                 .and_then(|a| a.first())
                 .map_or("", String::as_str);
             let link = json!({"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)});
+            let text = input.trim();
+            let pending = if text == "/时钟" {
+                None
+            } else {
+                self.resident_review.take()
+            };
+            let action = text.split_whitespace().next().unwrap_or("");
+            if pending.is_some() && text == "/确认" {
+                return Err("常驻命令请使用专用确认按钮，请重新输入 /常驻。".into());
+            }
+            if matches!(
+                action,
+                "/常驻" | "/常驻任务" | "/常驻输出" | "/停止常驻" | "/接续常驻"
+            ) || text == "/确认常驻"
+            {
+                if self._bundle.is_some()
+                    || self.bin.join("release.json").exists()
+                    || !files.as_array().is_some_and(Vec::is_empty)
+                {
+                    return Err("仅开发版支持常驻，请勿附加文件。".into());
+                }
+                let identity = json!({"link":link,"model":model,"profile":json!([self.group,self.revision]).to_string()});
+                let studio = self.studio.as_mut().unwrap();
+                let mut review = false;
+                let message = if matches!(text, "/常驻" | "/确认常驻") {
+                    let mut request = identity.clone();
+                    request["expected"] = json!(if text == "/确认常驻" {
+                        pending.as_ref().ok_or("没有待确认的常驻命令")?.0.as_str()
+                    } else {
+                        ""
+                    });
+                    let plan = studio.query("xide.Studio", "resident_plan", request)?;
+                    let raw = plan["ok"]
+                        .as_str()
+                        .ok_or_else(|| plan["err"].as_str().unwrap_or("无法常驻").to_string())?;
+                    let [owner, operation]: [String; 2] = serde_json::from_str(raw).map_err(why)?;
+                    let recipient: Value = serde_json::from_str(&owner).map_err(why)?;
+                    let op: Value = serde_json::from_str(&operation).map_err(why)?;
+                    if text == "/常驻" {
+                        let work = crate::resident::check(&op).map_err(why)?;
+                        let prompt=format!("确认常驻 · {} · {}\nPowerShell · {}\n{}\n\n以当前用户权限运行，退出 IDE 后仍继续，最长一小时。命令和输出明文保存在本机，请勿包含凭据。接续需手动确认，只发送终态。本轮其余操作将取消。",recipient["project"],recipient["model"],work.display(),op["command"].as_str().unwrap_or(""));
+                        self.resident_review = Some((raw.to_owned(), work));
+                        review = true;
+                        prompt
+                    } else {
+                        let id = crate::resident::start(&recipient, &op, &pending.unwrap().1)
+                            .map_err(why)?;
+                        format!(
+                            "已交给独立监督者 {id}。输入 /常驻任务 查看状态，关闭窗口不会停止它。"
+                        )
+                    }
+                } else {
+                    let owner = studio.query("xide.Studio", "job_recipient", identity.clone())?;
+                    if owner.is_null() {
+                        return Err("请先打开原项目并选择模型。".into());
+                    }
+                    if text == "/常驻任务" {
+                        crate::resident::list(&owner).map_err(why)?
+                    } else {
+                        let id = text[action.len()..].trim();
+                        let mut args = identity;
+                        let (message, notice) =
+                            crate::resident::handle(id, &owner, action, |notice| {
+                                args["notice"] = notice.clone();
+                                let answer =
+                                    studio.query("xide.Studio", "receive_notice", args.clone())?;
+                                if answer["ok"] != true {
+                                    return Err(answer["err"]
+                                        .as_str()
+                                        .unwrap_or("未接收")
+                                        .to_string());
+                                }
+                                Ok(())
+                            })
+                            .map_err(why)?;
+                        if notice.is_some() {
+                            studio.call(1, "xide.Studio", "resume_notice", args, 600000)?;
+                            self.poll = Some(Instant::now());
+                            self.busy = Some(false);
+                            return Ok(());
+                        }
+                        message
+                    }
+                };
+                post(json!({"event":"answer","text":message,"review":review,"resident":review}));
+                return Ok(());
+            }
             let (tool, args) = if matches!(input.trim(), "/后台" | "/后台 全部" | "/时钟")
                 && files.as_array().is_some_and(Vec::is_empty)
             {
@@ -1076,6 +1165,7 @@ impl Session {
             return Err("设置页面已过期，请重新打开设置。".into());
         }
         if op == "stop" {
+            self.resident_review = None;
             self.page_ticket = None;
             self.device = Default::default();
             self.waiting = false;
