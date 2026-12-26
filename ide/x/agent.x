@@ -1878,17 +1878,13 @@ strand Studio @1 {
                     const provider = sending else {
                         return err("模型已切换。")
                     }
-                    var picture = picture_message(png: data, anthropic: provider.anthropic)
-                    if not path.ends_with(".png") {
-                        set picture = as_json(
-                            text.replace(
-                                s: json.encode(picture),
-                                old: "image/png",
-                                new: "image/jpeg",
-                            ),
-                        )
+                    var mime = "image/png"
+                    if not data.starts_with("iVBORw0") {
+                        set mime = "image/jpeg"
                     }
-                    captures.push(copy(picture))
+                    captures.push(
+                        copy(typed_picture(data: data, mime: mime, anthropic: provider.anthropic)),
+                    )
                     return ok(some("已附图片。"))
                 }
                 return ok(some(data))
@@ -1918,7 +1914,20 @@ strand Studio @1 {
         } else if channel_step >= 2 {
             const output = mcp_reply(data: body, id: channel_step)?
             if call.name != "connectors" {
-                return ok(some(json.encode(output)))
+                const provider = sending else {
+                    return err("会话已结束。")
+                }
+                const result = connector_result(
+                    value: output,
+                    anthropic: provider.anthropic,
+                    text_only: text_only,
+                    offset: captures.len(),
+                    remaining: 4194304 - json.encode(captures).bytes().len(),
+                )?
+                for image in result.images {
+                    captures.push(copy(image))
+                }
+                return ok(some(result.summary))
             }
             set tool_bytes = tool_bytes + body.bytes().len()
             if tool_bytes > 1048576 {
@@ -3655,7 +3664,7 @@ strand Studio @1 {
                         json.to_value(
                             Message {
                                 role: "user",
-                                content: "服务没有接受图片。请依据页面文字和 try_ui 返回的内容继续，不能声称看过图片。",
+                                content: "服务没有接受图片。请依据已有文字和工具结果继续，不能声称看过图片。",
                             },
                         ),
                     ),
