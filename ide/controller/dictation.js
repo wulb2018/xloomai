@@ -37,7 +37,7 @@ function dictation({send, editor, render, finish, append, countdown, clear, subm
   function manual() {
     if (active?.phase !== 'listen') return;
     active.phase = 'closing';
-    finish();
+    finish(active.id);
   }
   function schedule(s, ms) {
     countdown(Math.ceil(ms/1000));
@@ -79,7 +79,7 @@ function dictation({send, editor, render, finish, append, countdown, clear, subm
         fail(s.phase === 'result' ? '没有识别到文字，请再试一次。' : '没有检测到持续说话，已停止录音。');
       } else if (step === 'recognize' && s.phase === 'listen') {
         s.phase = 'recognize';
-        finish();
+        finish(s.id);
       } else if (step === 'wait_more' && s.phase === 'listen') {
         render({remaining:ms});
       } else if (step === 'review' || step === 'countdown') {

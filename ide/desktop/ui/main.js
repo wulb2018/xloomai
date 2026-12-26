@@ -442,8 +442,8 @@ const turn = dictation({
     $('elapsed').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
     for(let i=0;i<bars.length;i++) bars[i].style.height=bars[i+1]?.style.height || (4+24*r.volume)+'px';
   },
-  finish() {
-    state='dictating';send('finish');progress('正在识别语音');
+  finish(token) {
+    state='dictating';send('finish',{token});progress('正在识别语音');
   },
   append(text,capped) {
     input.value+=text;

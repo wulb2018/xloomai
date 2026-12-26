@@ -244,7 +244,7 @@ struct Session {
     settings: Settings,
     catalog: Vec<Vendor>,
     listeners: Vec<Value>,
-    mic: Option<Sender<bool>>,
+    mic: Option<(i64, Sender<bool>)>,
     dictation: Option<(i64, Host)>,
     config: Profiles,
     document: document::Document,
@@ -900,7 +900,7 @@ impl Session {
             return Err("本轮录音配置无效".into());
         }
         self.dictation = Some((id, host));
-        self.mic = Some(voice::start(service, token.clone()));
+        self.mic = Some((id, voice::start(service, token.clone())));
         Ok(())
     }
 
@@ -1021,11 +1021,13 @@ impl Session {
                     }
                 }
                 "cancel" | "finish" => {
-                    if op == "cancel" {
-                        self.dictation = None;
-                    }
-                    if let Some(tx) = &self.mic {
-                        let _ = tx.send(op == "finish");
+                    if let Some((id, tx)) = &self.mic {
+                        if request["token"].as_i64() == Some(*id) {
+                            if op == "cancel" {
+                                self.dictation = None;
+                            }
+                            let _ = tx.send(op == "finish");
+                        }
                     }
                 }
                 "submit" => self.submit(
@@ -1062,7 +1064,10 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
         }
         loop {
             let done = match rx.recv_timeout(Duration::from_millis(32)) {
-                Ok(request) if request["op"] == "shutdown" => break,
+                Ok(request) if request["op"] == "shutdown" => {
+                    s.mic.take();
+                    break;
+                }
                 Ok(request) => s.receive(request),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(_) => Ok(()),

@@ -497,7 +497,6 @@ pub fn run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let _ = tx.send(json!({"op":"cancel"}));
         let _ = tx.send(json!({"op":"shutdown"}));
         drop(tx);
         CoUninitialize();

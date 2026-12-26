@@ -1,3 +1,4 @@
+pub mod local;
 use crate::{desktop::post, service::Service};
 use serde_json::{json, Value};
 use std::{
@@ -31,7 +32,10 @@ pub fn start(service: Option<Service>, token: Value) -> Sender<bool> {
                 }
             }
             let mut wav = capture.finish()?;
-            if rx.try_recv() == Ok(false) {
+            if matches!(
+                rx.try_recv(),
+                Ok(false) | Err(mpsc::TryRecvError::Disconnected)
+            ) {
                 return Ok(String::new());
             }
             if wav.len() < 44
@@ -52,7 +56,7 @@ pub fn start(service: Option<Service>, token: Value) -> Sender<bool> {
             post(json!({"event":"transcribing","token":token}));
             match service {
                 Some(s) => s.transcribe(wav),
-                None => x_mic::transcribe(&wav),
+                None => local::recognize(wav, &rx),
             }
         };
         match run() {
