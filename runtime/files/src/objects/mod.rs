@@ -15,6 +15,10 @@ mod os;
 pub mod watch;
 
 pub type Names = Vec<OsString>;
+/// Identity of a host-held file without reopening its name.
+pub fn file_identity(file: &File) -> io::Result<(u64, Vec<u8>)> {
+    os::identity(file)
+}
 type Result<T> = io::Result<T>;
 #[derive(Default, Clone, Copy)]
 pub struct Rights {
@@ -287,6 +291,30 @@ impl Root {
     }
 }
 impl Opened {
+    /// Query the held object, without a second path lookup.
+    pub fn link_count(&self) -> Result<u64> {
+        self.active()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok(self.metadata()?.nlink())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+            };
+            let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+            // SAFETY: handle remains open and Windows fills the buffer on success.
+            if unsafe { GetFileInformationByHandle(self.file.as_raw_handle(), info.as_mut_ptr()) }
+                == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(unsafe { info.assume_init() }.nNumberOfLinks.into())
+        }
+    }
     fn active(&self) -> Result<()> {
         if self.sealed {
             return Err(invalid());

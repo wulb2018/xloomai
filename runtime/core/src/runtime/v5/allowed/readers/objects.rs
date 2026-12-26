@@ -31,7 +31,7 @@ impl Runtime {
         root: Root,
         wait: Duration,
     ) -> Result<(), String> {
-        self.allow_objects(strand, key, root, Kind::Changes, wait)
+        self.allow_objects(strand, key, root, Kind::Changes, wait, None)
     }
     pub fn allow_files(
         &self,
@@ -40,7 +40,7 @@ impl Runtime {
         root: Root,
         wait: Duration,
     ) -> Result<(), String> {
-        self.allow_objects(strand, key, root, Kind::Files, wait)
+        self.allow_objects(strand, key, root, Kind::Files, wait, None)
     }
     pub fn allow_directory(
         &self,
@@ -49,7 +49,23 @@ impl Runtime {
         root: Root,
         wait: Duration,
     ) -> Result<(), String> {
-        self.allow_objects(strand, key, root, Kind::Directory, wait)
+        self.allow_objects(strand, key, root, Kind::Directory, wait, None)
+    }
+    pub(crate) fn allow_listing_once(
+        &self,
+        strand: &str,
+        key: &str,
+        root: Root,
+        wait: Duration,
+    ) -> Result<(), String> {
+        self.allow_objects(
+            strand,
+            key,
+            root,
+            Kind::Directory,
+            wait,
+            Some(Arc::default()),
+        )
     }
     fn allow_objects(
         &self,
@@ -58,6 +74,7 @@ impl Runtime {
         root: Root,
         kind: Kind,
         wait: Duration,
+        listing: Option<Arc<OnceLock<()>>>,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
             return Err("offline：不能放行文件对象".into());
@@ -65,7 +82,7 @@ impl Runtime {
         self.install_allowed(
             strand,
             key,
-            What::Objects(kind, Arc::new(root), OnceLock::new()),
+            What::Objects(kind, Arc::new(root), OnceLock::new(), listing),
             false,
             wait,
         )
@@ -466,9 +483,21 @@ fn operation(root: &Root, f: &mut Opened, index: usize, data: &[u8]) -> (Vec<u8>
     }
 }
 
-fn directory(root: &Root, index: usize, data: &[u8]) -> ResultIo<Vec<u8>> {
+fn directory(
+    root: &Root,
+    index: usize,
+    data: &[u8],
+    listing: Option<&OnceLock<()>>,
+) -> ResultIo<Vec<u8>> {
     let mut input = Input::new(data);
     let p = path(&mut input)?;
+    // A remembered listing is narrower than an ordinary read-only directory.
+    // Claim before I/O so concurrent or failed attempts cannot read twice.
+    if let Some(used) = listing {
+        if index != 0 || !p.is_empty() || used.set(()).is_err() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
     let mut out = Output(vec![0]);
     match index {
         0 => {
@@ -523,7 +552,7 @@ impl Call<'_> {
         input: &Slot,
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
-        let What::Objects(_, root, owner) = &site.what else {
+        let What::Objects(_, root, owner, listing) = &site.what else {
             return Err("对象授权无效".into());
         };
         if *owner.get_or_init(|| self.vm.id) != self.vm.id {
@@ -532,6 +561,7 @@ impl Call<'_> {
         let root = root.clone();
         let data = contract.abi().1.encode(input, mem)?;
         if contract == Contract::Directory {
+            let listing = listing.clone();
             let Some(turn) = self.turn(&site).await else {
                 return Ok(Reply::Cancelled);
             };
@@ -539,7 +569,7 @@ impl Call<'_> {
                 let reply = if turn.stop.stopped() {
                     vec![]
                 } else {
-                    directory(&root, member, &data)
+                    directory(&root, member, &data, listing.as_deref())
                         .unwrap_or_else(|e| problem(DIRECTORY[member], e, None, None))
                 };
                 (turn, reply)

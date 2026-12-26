@@ -523,7 +523,12 @@ enum What {
     Views(ViewPolicy, OnceLock<StrandId>),
     Endpoint(Kind, Arc<Network>, OnceLock<StrandId>),
     Sessions(Arc<crate::program::session::Grant>, OnceLock<StrandId>),
-    Objects(Kind, Arc<x_files::objects::Root>, OnceLock<StrandId>),
+    Objects(
+        Kind,
+        Arc<x_files::objects::Root>,
+        OnceLock<StrandId>,
+        Option<Arc<OnceLock<()>>>,
+    ),
     Console(Arc<streams::Endpoints>),
     Clock(streams::Clock),
     Environment(Arc<Environment>),

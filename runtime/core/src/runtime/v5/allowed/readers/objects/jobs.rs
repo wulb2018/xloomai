@@ -407,7 +407,7 @@ impl JobSupervisor {
         let root = self.root.as_ref().ok_or_else(denied)?;
         match &site.what {
             What::Folder(f) if f.root() == path => {}
-            What::Objects(Kind::Changes, watch, _)
+            What::Objects(Kind::Changes, watch, ..)
                 if watch.directory_identity()? == root.directory_identity()? => {}
             _ => return Err(denied()),
         }
@@ -706,7 +706,7 @@ impl Call<'_> {
             let folder = jobs.policy.directory.as_ref().and_then(|(key, path)| {
                 let strand = st.strands.get(&self.vm.id)?;
                 let requested = st.allowed.find(&strand.name, key)?;
-                if let What::Objects(Kind::Changes, _, owner) = &requested.site.what {
+                if let What::Objects(Kind::Changes, _, owner, ..) = &requested.site.what {
                     return (requested.site.gate.open()
                         && Call::bound(strand, key) == Some(requested.site.id)
                         && *owner.get_or_init(|| self.vm.id) == self.vm.id)
