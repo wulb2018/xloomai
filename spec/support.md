@@ -32,3 +32,11 @@ Linux x86_64 GNU 下对每个可执行文件运行 `readelf -WdV 文件名`。�
 2026-12-26 WSL 调试构建 fcfb295 的 x、xhost、xtest 均要求 GLIBC_2.34。三者的 GLIBC_2.39 版本项及对应的 pidfd_spawnp、pidfd_getpid 都标为 WEAK。xhost、xtest 还直接依赖 libssl.so.3 和 libcrypto.so.3，要求 OPENSSL_3.0.0。x 没有这两项直接依赖。缺少必需版本时请更换匹配的包或在目标环境重新构建。仅满足这些条目仍需检查传递依赖、动态加载的提供方并实际运行。其他构建要重新取证。
 
 [独立无桌面环境](../tests/scope/OS0-L04-L39-linux.md)是 Ubuntu 26.04.1 x86_64、glibc 2.43。该机运行了 WSL 构建的专用客户端和 network.Probe 镜像，与 Windows 做了[双向 TLS 验证](../tests/scope/OS4-L18-pair-linux.md)。连接经 SSH 转发到回环监听。没有在该机编译源码、运行完整命令行工具链或验证桌面依赖。
+
+## 4　离线验收三件套
+
+在可信 Windows x64 或 Linux x86_64 GNU 安装目录旁放一份 [offline.py](../tests/runner/offline.py)，用 Python 3.9 或更新版本运行 `python -B offline.py 工具目录`。目录中需有同批的 x、xhost、xtest 普通文件，Windows 带 .exe。脚本独立运行，无需仓库和 Rust。它会执行指定目录中的程序，应先核对包的来源与摘要。
+
+脚本先记录三个程序的 SHA256，再用 x doctor 检查头部。子进程使用临时工作目录，PATH 仅含指定工具目录，移除 X_ 开头的环境变量。脚本离线编译一条线，调用 xhost 取回 7，再让 x test 通过 xtest 执行一正一反两个断言。第二个断言故意失败，须报第 5 行 expect 且没有跳过项。最后复核程序摘要。整轮成功退出 0 并输出一行 JSON，ok 为 true。失败时查看 stage。doctor.executed 描述头部检查本身。
+
+本检查不隔离网络或系统权限。报告中的平台与 libc 来自 Python 环境，不能推断其他主机、最低兼容版本或整套桌面能力。验收时另记构建提交和运行环境类型。
