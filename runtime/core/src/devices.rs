@@ -5,6 +5,9 @@ use std::sync::{
     Arc, OnceLock,
 };
 use tokio::sync::watch;
+mod port;
+pub(crate) use port::Lease;
+pub use port::{Port, PortDriver, Ports};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -57,6 +60,7 @@ impl State {
 /// One instance per authorization. A host must recheck the underlying device
 /// before calling attach, including after resume or missed notifications.
 pub struct Discovery {
+    leases: port::Leases,
     pub(crate) updates: watch::Sender<State>,
     pub(crate) claimed: AtomicBool,
     pub(crate) owner: OnceLock<crate::runtime::StrandId>,
@@ -67,6 +71,7 @@ fn invalid() -> io::Error {
 impl Discovery {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            leases: Default::default(),
             updates: watch::Sender::new(State {
                 sequence: 0,
                 awake: true,
