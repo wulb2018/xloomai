@@ -1,5 +1,6 @@
 pub(in crate::runtime::v5::allowed) mod admin;
 mod camera;
+mod compute;
 pub(in crate::runtime::v5::allowed) mod devices;
 pub(in crate::runtime::v5::allowed) mod endpoint;
 pub(in crate::runtime::v5::allowed) mod gui;
@@ -344,6 +345,7 @@ fn problem(
                         || op.starts_with("admin.")
                         || op.starts_with("camera.")
                         || op.starts_with("printer.")
+                        || op.starts_with("compute.")
                         || op.starts_with("ports.")
                         || op.starts_with("devices.")
                         || op.starts_with("ipc.")

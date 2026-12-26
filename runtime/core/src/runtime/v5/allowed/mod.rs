@@ -64,6 +64,7 @@ enum Kind {
     Camera,
     Ports,
     Printer,
+    Compute,
     Discovery,
     Inspector,
     Launcher,
@@ -108,6 +109,7 @@ pub(super) enum Contract {
     Camera,
     Ports,
     Printer,
+    Compute,
     Discovery,
     Inspector,
     Launcher,
@@ -156,6 +158,7 @@ impl Kind {
             Self::Camera => "Camera",
             Self::Ports => "Ports",
             Self::Printer => "Printer",
+            Self::Compute => "Compute",
             Self::Discovery => "Discovery",
             Self::Inspector => "Inspector",
             Self::Launcher => "Launcher",
@@ -197,6 +200,7 @@ impl Kind {
             Self::Camera => "std.devices.Camera@1",
             Self::Ports => "std.devices.Ports@1",
             Self::Printer => "std.devices.Printer@1",
+            Self::Compute => "std.graphics.Compute@1",
             Self::Discovery => "std.devices.Discovery@1",
             Self::Inspector => "std.admin.Inspector@1",
             Self::Launcher => "std.slots.Launcher@1",
@@ -225,7 +229,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 39] = [
+    const ALL: [Self; 40] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -239,6 +243,7 @@ impl Contract {
         Self::Camera,
         Self::Ports,
         Self::Printer,
+        Self::Compute,
         Self::Discovery,
         Self::Inspector,
         Self::Launcher,
@@ -283,6 +288,7 @@ impl Contract {
             Self::Camera => Kind::Camera,
             Self::Ports => Kind::Ports,
             Self::Printer => Kind::Printer,
+            Self::Compute => Kind::Compute,
             Self::Discovery => Kind::Discovery,
             Self::Inspector => Kind::Inspector,
             Self::Launcher => Kind::Launcher,
@@ -324,6 +330,7 @@ impl Contract {
             Self::Camera => "std.devices.Camera",
             Self::Ports => "std.devices.Ports",
             Self::Printer => "std.devices.Printer",
+            Self::Compute => "std.graphics.Compute",
             Self::Discovery => "std.devices.Discovery",
             Self::Inspector => "std.admin.Inspector",
             Self::Launcher => "std.slots.Launcher",
@@ -374,6 +381,7 @@ impl Contract {
         static CAMERA: OnceLock<Abi> = OnceLock::new();
         static PORTS: OnceLock<Abi> = OnceLock::new();
         static PRINTER: OnceLock<Abi> = OnceLock::new();
+        static COMPUTE: OnceLock<Abi> = OnceLock::new();
         static DISCOVERY: OnceLock<Abi> = OnceLock::new();
         static INSPECTOR: OnceLock<Abi> = OnceLock::new();
         static MAINTENANCE: OnceLock<Abi> = OnceLock::new();
@@ -410,6 +418,7 @@ impl Contract {
             Self::Camera => (&CAMERA, include_str!("devices-camera.xir")),
             Self::Ports => (&PORTS, include_str!("devices-ports.xir")),
             Self::Printer => (&PRINTER, include_str!("devices-printer.xir")),
+            Self::Compute => (&COMPUTE, include_str!("graphics-compute.xir")),
             Self::Discovery => (&DISCOVERY, include_str!("devices-discovery.xir")),
             Self::Inspector => (&INSPECTOR, include_str!("admin-inspector.xir")),
             Self::Launcher => (&LAUNCHER, include_str!("slots-launcher.xir")),
@@ -489,6 +498,7 @@ enum What {
     Camera(Arc<crate::devices::Camera>),
     Ports(Arc<crate::devices::Ports>),
     Printer(Arc<crate::devices::Printer>),
+    Compute(Arc<crate::graphics::Compute>),
     Discovery(Arc<crate::devices::Discovery>),
     Inspector(Arc<crate::admin::View>),
     Launcher(Arc<crate::release::launcher::Launcher>),
@@ -538,6 +548,7 @@ impl What {
             Self::Camera(..) => Kind::Camera,
             Self::Ports(..) => Kind::Ports,
             Self::Printer(..) => Kind::Printer,
+            Self::Compute(..) => Kind::Compute,
             Self::Discovery(..) => Kind::Discovery,
             Self::Inspector(..) => Kind::Inspector,
             Self::Launcher(..) => Kind::Launcher,
@@ -571,6 +582,7 @@ impl What {
             | Self::Camera(..)
             | Self::Ports(..)
             | Self::Printer(..)
+            | Self::Compute(..)
             | Self::Discovery(..)
             | Self::Inspector(..)
             | Self::Launcher(..)
@@ -891,6 +903,7 @@ impl Call<'_> {
             Contract::Camera => self.channel(site, member, input, mem).await?,
             Contract::Ports => self.channel(site, member, input, mem).await?,
             Contract::Printer => self.printer(site, member, input, mem).await?,
+            Contract::Compute => self.compute(site, member, input, mem).await?,
             Contract::Discovery => self.discover(site, member, input, mem).await?,
             Contract::Inspector => self.inspect(site, member, input, mem).await?,
             Contract::Launcher => self.launcher(site, member, input, mem).await?,
