@@ -22,7 +22,7 @@ xhost --control target/pulse/replay.Replay.xs
 - 状态为 960 × 600 逻辑场地、1 至 32 个运动体、挡板、计数、动画与时钟。方向为 −1、0、1。按微秒积累 60 Hz 相位，每帧最多追赶八步，舍弃的整步计入 skipped。序号必须连续，最多一次交付 600 条。碰撞以整步终点的横坐标判定，侧墙镜像反弹，挡板检测向下穿越。它没有求解运动体之间的碰撞。
 - 每步用 together 对同一只读快照分两批积分，按索引合并。返回前统一更新计分与 12 步闪光。相同输入可比较完整状态。该写法只声明可并行，不承诺运行时一定安排两个系统线程。
 - [stage](pulse/stage/draw.x)验证配色、版本和音频资源，合成 40 ms 双频碰撞音。每帧把网格、记分条、拖尾和挡板打包成一次提交。确认栅栏后才提交下一帧。窗口失效、事件断号、预算不足、设备丢失、着色器出错及超时均结束并关闭。资源为调用内的值和受限句柄，不保存原生地址。
-- Trails 要求 gpu 提供 std.graphics.Graphics@1、sounds 提供 pulse.stage.Sounds@1。一个场景只织入一个声音输出端。device 为 none 时不发声。[Recorder](recorder/main.x)只保留最后一段 PCM，可用 samples 导出。它不读取麦克风。[Playback](playback/main.x)要求单独放行 std.voice.Audio@1 播放，按实际接受帧数前进，最多八次。零进展不忙等。仅请求输出。运行时 2d2efb4 单键加载仍误要求其他语音接口的类型，故该设备路径尚不能独立运行。不要扩大调用方权限。
+- Trails 要求 gpu 提供 std.graphics.Graphics@1、sounds 提供 pulse.stage.Sounds@1。一个场景只织入一个声音输出端。device 为 none 时不发声。[Recorder](recorder/main.x)只保留最后一段 PCM，可用 samples 导出。它不读取麦克风。[Playback](playback/main.x)要求单独放行 std.voice.Audio@1 播放，按实际接受帧数前进，最多八次。零进展不忙等。仅请求输出。运行时 dffa31d 已修复单键加载误要求无关语音类型的问题。Windows 与 WSL 均通过七种接口组合加载。正式 Playback 与 Trails 在模拟提供方上验证了 640 帧分段写入、零进展停止与关闭。真实设备需另验，不要扩大调用方权限。
 - Report.inputs 记录所有进入模拟的输入，frame_us 只记录完成呈现的帧，包括等待时间。presented 不含仅受理但未完成的帧。short_audio 记录未交付整段音频的次数。帧时间受窗口轮询、负载、驱动和设备影响，不等于纯模拟耗时。
 
 ## 已验证的范围

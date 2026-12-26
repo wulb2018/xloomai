@@ -30,9 +30,23 @@
 
 Archive 是独立的第 2 版接收端，直接把输出和进度放在同一份 archive.json，适合短任务。Inbox 仍用原来的 checkpoint.json，供已有外部事务的接收端使用。同一任务只能指定一个接收端。两个组件均未接到默认启动器。
 
-1. 可信主控在独占目录创建 UTF-8 的 JobArchive。version 为 2，events 为空列表，progress 是真实登记、序号零、阶段 reserved、acknowledged 为 false。宿主将同一目录分别以只读 Folder 和可写 Files 绑定给 receipts、files，另绑定原来的 supervisor。禁止对模型、预览或其他写入方开放。首次核对后同一实例只处理这一登记。
+1. 可信主控可以按下一节登记任务，或为已经登记的任务在独占目录创建 UTF-8 的 JobArchive。version 为 2，events 为空列表，progress 是真实登记、序号零、阶段 reserved、acknowledged 为 false。宿主将同一目录分别以只读 Folder 和可写 Files 绑定给 receipts、files，另绑定原来的 supervisor。禁止对模型、预览或其他写入方开放。首次核对后同一实例只处理这一登记。
 2. 调用 advance，windows 只选择文件名编码。每次先从头校验全部历史，再从监督者取得紧邻的一条。写同目录临时文件，复核旧回执，再请求持久替换。最多 128 条，编码后总计最多 1 MiB。超限保留原进度，转交可处理长日志的受信接收端。waiting 稍后再查，review 交给用户核实。
 3. stored 要核对 evidence。publish_failed 也可能目标已改变。核对 visible、file_synced 和 directory_synced，必要时以 snapshot 重读比对。无法确定持久性时暂停确认，交给主控另行保存或核实。不得因目录同步失败就重写或重启。ready 仅表示文件里的终态与监督日志相符。
 4. 可信主控确认业务结果已可靠保存，再用 snapshot 中的 progress 显式 confirm。确认前重新核对每一条输出和终态。done 后监督者可能已回收输出，回执内容依赖本地目录的完整性。进程内的 hold 无法隔离其他写入者，主控须在整个接收期间独占该目录，换任务时换目录和实例。
 
 Windows 临时验证中，5 次发布的文件同步和可见性均为真，目录同步报 Win32 5。每次重读可见的新游标与事件，未覆盖或丢弃输出。测试端显式继续验证确认协议，不据此声称断电安全。真实启动器还需处理上述持久性决策。
+
+## 由 X 登记、启动和取消
+
+主控应先取得针对具体程序、参数和后台存活方式的明确许可，在同一受保护目录写入 UTF-8 的 intent.json。此目录不可作为子程序可写目录。调用者和程序身份由 [JobPolicy](../../runtime/core/jobs.md) 绑定。工具仅供已认证主控调用，不能列入模型或预览工具。禁止在参数、路径及输出中放凭据。
+
+```json
+{"version":1,"task":"build","operation":"build-17","args":["check","src"],"directory_key":null,"timeout_ms":60000}
+```
+
+- prepare(windows) 严格解析不超过 64 KiB 的计划，参数由 X 编成目标系统字符串。固定双管道、进程组、无附加环境和每路 64 KiB 上限。非空 directory_key 需要同键工作目录授权。重复调用依赖监督者对完整意图去重。返回监督日志进度，可能领先于本地 snapshot。
+- 首次登记独占创建 archive.json、同步文件并回读。目录项持久性另验。文件损坏或短写不覆盖。已登记但未落下首份回执时，仅当仍为 reserved 且序号为零才允许补建。其它情况保留监督日志，交给主控核实。
+- 每次启动主控先调用 prepare。只在用户已明确要求启动、计划未变且仍为 reserved 时把返回的 lease 交给 begin。返回 false 说明不应重放。启动异常时核实监督状态，不能换号重试。未决状态没有自动恢复副作用的入口。
+- cancel 只接受本实例登记的 lease，可在启动前取消。运行中返回 true 表示停止请求已提交，继续 advance 直到读到终态。停止原因和退出码分开看。回执写入故障时仍可用同一实例已核对的登记请求停止。
+- Windows 和 WSL 均用四个独立的宿主进程依次登记、启动、恢复确认和复查，子进程只留下一个启动标记。额外两次分别在启动前和运行时取消，前者无启动标记，后者停止原因为 requested，Windows 返回退出码 1，WSL 返回信号 9。这里只重建受控程序完成前后的宿主，未验证运行中监督服务跨系统重启。
