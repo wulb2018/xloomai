@@ -55,3 +55,36 @@ gdkpixbuf、harfbuzz 和 pango 类型库解包到工作树 target 下。保留�
   两端 web.open 退出码 1，均返回 library、no_engine、raw absent、retry no。
 - 离开该环境后执行 `python3 -B tools/os5/native.py --expect-missing-gtk`，
   三项均为 no_desktop。仍缺真实输入法选词、读屏及 WebKit 页面交互验收。
+
+## [A] L23 · 2026-12-26 WebKitGTK 2.52.6 双窗
+
+基线 3a748d3。在 WSL 构建副本按 [WEB.md](../../runtime/core/desktop/WEB.md)
+构建 pages 示例及镜像。用 Ubuntu 软件索引核对 gir1.2-webkit2-4.1 及依赖，
+本机共 76 包。只解包到 target/L23-web/deps，不安装。用私有挂载和断网命名空间
+运行下列步骤。保留 WSLg 的 WAYLAND_DISPLAY 与 XDG_RUNTIME_DIR，WebKit 沙箱开启。
+
+```sh
+# unshare --mount --net --propagation private bash 内
+set -eu
+mount -t overlay overlay -o "lowerdir=$PWD/target/L23-web/deps/usr:/usr" /usr
+export HOME=$(mktemp -d)
+export XDG_CACHE_HOME="$HOME/cache" XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
+unset DBUS_SESSION_BUS_ADDRESS
+set -- target/debug/examples/pages target/L23-pages/pages.Pages.xs runtime/core/desktop/web.py spec/examples/pages --hidden-check
+timeout 55 dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 "$@"
+timeout 55 dbus-run-session -- env -u DISPLAY GDK_BACKEND=wayland "$@"
+```
+
+原版两次均返回 0。再对临时页面及提供方副本复核，副本仅记录 open、pick、
+deliver 的操作名及合成回显，关闭时记录窗口号。不要记录桥密钥和文件标识。
+
+1. 替换临时 page.js，使用 window.xloom.document，向页面添加指向 index.html
+   的 iframe 并尝试 window.open 同页。每代先各发一个错窗和多字段请求，
+   再发正常编号 1 和同号重复。正常 submit 内容为“中文-窗号-代号-编号”。
+2. 收到左窗第 1 代正确答复后刷新。右窗收到正确答复后依次请求 2、3。
+   两端各两次 open、五次 deliver、零次 pick。左窗两代各一次，右窗一代三次。
+3. 再跑一次，在左窗第 2 代交付后通过 GLib.idle_add 调用该页 close，右窗
+   后续请求间隔 400 ms。两端均观察到左窗关闭后右窗三次交付，最后右窗关闭。
+   不固定两窗加载顺序。检查的是提供方交付和后续请求，不断言最后一帧显示。
+
+没有观测到额外桥答复。未据此判定原生弹窗可见性、真实文件拖放、系统选择或取消。

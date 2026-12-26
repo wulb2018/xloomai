@@ -23,3 +23,15 @@ xstudio 共 12 项直接依赖，其中 x_keys、x_mic、x_pdf、x_shell 为本�
 A 在各端对同一提交比较完整 JSON。WSL 若无法识别 Windows worktree 的盘符，
 用本次进程的 GIT_DIR 和 GIT_WORK_TREE 指向对应索引和 Linux 工作树，不要改全局配置。
 没有 .git 的测试副本不能单独作清单证据。另核对 .cmd 和 .ps1 中的构建工具和环境候选行。
+
+## [A] 第七批 X29 联合输入
+
+仅适用于语言分支 74c83ed 的输入。Windows 以该提交独立索引扫描，WSL 使用
+`git -c core.autocrlf=false archive --format=zip 74c83ed -- ide tools/release`
+的 132 个文件重建临时索引。Windows 默认归档会转 CRLF，直接在 WSL 应用 LF
+差异时第 15 行不匹配。重新从提交导出 LF 后，双端整份清单与重扫结果一致。
+
+主控 7、恢复 5、应用 11 份 X 源。主控锁文件随包，桌面直接依赖增加
+x_runtime，程序引用增加 x-dictate。inputs_sha256 为
+`b760b19a7dcf4ba512971567a777fb07fec2f228f6c8e6dc36097d185a8888cd`。
+待语言组与 X29 一起集成后再验实际打包。正式分支输入变化时重新扫描。
