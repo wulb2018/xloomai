@@ -43,7 +43,8 @@ fn local_grant(target: &str) -> Option<&'static str> {
 
 const USAGE: &str = "用法：
   x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试
-  x native <文件.x> --target <目标>      检查受信目标并输出原生操作序列（spec/native.md）
+  x native <文件.x> --target <目标> [--allocator caller]
+                                     检查受信目标并输出原生操作序列（spec/native.md）
   x abi <声明.json> --target <目标> [--emit json|x|c-check|c-header]
                                      输出 C 布局与函数签名、X 声明、C11 校验代码或独立头文件（spec/c-abi.md）
   x abi <声明.json> --target <目标> --bind <请求.json> <库.json>

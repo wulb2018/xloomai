@@ -71,6 +71,7 @@ pub(super) fn check(
     layouts: &BTreeMap<String, Layout>,
     workers: &BTreeMap<String, Option<&str>>,
     shared: Option<&str>,
+    target: Profile,
 ) -> Checked<Vec<Value>> {
     let mut state = State::default();
     for (i, p) in f.sig.params.iter().enumerate() {
@@ -110,6 +111,9 @@ pub(super) fn check(
             }
             _ => ("copy", vec![atom(expr)?]),
         };
+        if !target.allows(op, &args) {
+            return Err(err("无宿主目标不允许此操作或分配器"));
+        }
         let kind = state
             .apply(op, &args, layouts, workers)
             .map_err(|s| err(&s))?;

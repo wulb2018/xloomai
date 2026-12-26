@@ -40,3 +40,18 @@ x native spec/native-examples/threads.x --target x86_64-unknown-linux-gnu
 每项包含 op、args（有序字符串，十进制数字按 I64 读）、line。显式项另含 out（新名字或 null）、result（是否保存返回值）、cleanup（新值对应的清理操作或 null）。返回值先保存，随后执行 implicit 为 true 的逆序清理，完成后才离开。工作线程借来的参数没有清理权。未取回的任务用 join_discard 等待退出并丢弃结果。
 
 后端对成功创建的资源登记 cleanup。正常的 release、unlock、drop、join、join_discard 消耗对应登记，transfer 把登记迁到新名字。操作失败时不登记未创建的值，沿活跃登记逆序收尾，保留首错。已经消费的句柄不能因清理报错再释放。不能证明线程已退出时不得释放仍被借用的对象或卸载代码。外部入口使用目标 C ABI，符号和状态传输由后端包装，失败不得冒充正常 I64。禁止语言异常、系统异常或 panic 跨越边界展开。无法安全恢复的原生故障由进程边界处理。
+
+## 4　无宿主检查目标
+
+```text
+x native spec/native-examples/minimal.x --target x86_64-unknown-none
+x native spec/native-examples/arena.x --target x86_64-unknown-none --allocator caller
+```
+
+这里的目标名约定小端 x86-64 最小环境，不继承编译机器、Windows 或 Linux 的运行库。输出仍是中间描述。构建机上的编译器可使用标准库，目标程序不依赖 xhost、普通线、语言堆、系统线程或操作系统的加载器。
+
+- 只允许一个函数 `pub fn entry() -> I64`，可另有布局记录。字段仅能是定宽整数和已定义记录。整数大小和对齐都是位宽除以 8，记录遵循第 1 节的自然对齐。禁用 CLong、浮点、未声明的调用、线程、原子、TLS、锁、向量和机器指令。
+- 默认无堆。只接受数字常量、复制、整数加减乘、size_of、align_of。[最小程序](native-examples/minimal.x)的四字段偏移 0、2、4、8，每条 16 字节，返回 64。
+- 仅在构建者显式选择 `--allocator caller` 时开放 allocate(caller_heap)、transfer、drop、借用和读写。拒绝 system_heap。分配器由启动环境链接提供，不能由 X 参数传入地址。[分配示例](native-examples/arena.x)分配 64 字节，地址按 16 字节对齐，末八字节写入 42，返回时先结束读借用再归还内存。分配失败不得访问缓冲或尝试系统堆。
+- boot 字段列出 entry、stack_align（16 字节）、red_zone（false）、allocator（none 或 caller）、host（false）。启动器在调用指令前使栈顶 16 字节对齐，预留足够的可写栈，禁止依赖栈顶下方未分配区域。退出把返回值交给启动器。错误经独立失败出口，不得跨入口展开。
+- R37 负责启动代码、链接、分配器实际地址和故障出口。链接期应核查无未声明的导入或隐式库依赖、代码和数据段边界、栈空间和入口。中断及处理器异常由启动环境接管。L37 在隔离环境核对产物、返回值及分配失败。操作序列检查不等于裸机启动或驱动验收。
