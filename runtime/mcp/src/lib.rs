@@ -6,6 +6,8 @@
 //!
 //! 接口都是阻塞的，几个线程可以同时用。丢掉 [`Server`]，或者调用 [`Server::stop`]，就停掉服务。
 
+mod checked;
+pub use checked::{Binding, CheckedError, Snapshot, Transport};
 mod config;
 mod pipe;
 mod process;
@@ -92,6 +94,7 @@ pub struct Server(Arc<Core>);
 
 struct Core {
     name: String,
+    audit: checked::Audit,
     link: Link,
     next: AtomicU64,
     /// 对方是新的一代。
@@ -110,9 +113,22 @@ enum Link {
 impl Server {
     /// 启动或者连上服务，并且问好它有哪些工具。`limit` 要留够：用 `npx` 启动的服务第一次要先下载。
     pub fn start(config: &Config, limit: Duration) -> Result<Self, String> {
+        Self::start_inner(config, limit, None)
+    }
+
+    /// 由可信宿主在启动时绑定不含凭据的目标和配置代。不会授予网络或工具权限。
+    pub fn start_bound(config: &Config, binding: Binding, limit: Duration) -> Result<Self, String> {
+        Self::start_inner(config, limit, Some(binding))
+    }
+
+    fn start_inner(
+        config: &Config,
+        limit: Duration,
+        binding: Option<Binding>,
+    ) -> Result<Self, String> {
         let wrong = |e: String| format!("MCP 服务“{}”连不上：{e}", config.name);
         let (give, changes) = channel();
-        let inbox = Inbox(give);
+        let inbox = Inbox::new(give);
         let link = match &config.how {
             How::Stdio { command, args, env } => {
                 let ready = process::command(command, args, env).map_err(wrong)?;
@@ -122,7 +138,7 @@ impl Server {
                 Web::new(url, headers, inbox.clone()).map_err(wrong)?,
             )),
         };
-        Self::open(&config.name, link, inbox, changes, limit).map_err(wrong)
+        Self::open(&config.name, link, inbox, changes, binding, limit).map_err(wrong)
     }
 
     fn open(
@@ -130,11 +146,13 @@ impl Server {
         link: Link,
         inbox: Inbox,
         changes: Receiver<()>,
+        binding: Option<Binding>,
         limit: Duration,
     ) -> Result<Self, String> {
         // 从这里起，出错返回时会丢掉 server，已经启动的程序跟着停掉。
         let server = Self(Arc::new(Core {
             name: name.into(),
+            audit: checked::Audit::new(binding),
             link,
             next: AtomicU64::new(1),
             new: OnceLock::new(),
@@ -401,6 +419,7 @@ impl Core {
         {
             let _one = lock(&self.renewing);
             if web.session() == before {
+                self.audit.renew();
                 self.shake(until)?;
                 self.inbox.changed();
             }

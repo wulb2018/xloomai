@@ -1,0 +1,46 @@
+# 仅在已核实的会话中调用一次
+
+旧的 Server::tools 和 Server::call 继续使用原策略，包括旧 HTTP 的过期恢复。严格入口使用专用连接。宿主先认证对方并批准启动、访问目标、元数据查询和清理。这里没有增加网络放行，也不会把远端的只读注解当成权限。
+
+## 身份与边界
+
+- start_bound 的 Binding 由可信配置库分配。target 区分实际目标，configuration 随配置、凭据、运行参数、环境或策略更换而变化。两个编号都不是凭据。普通 start 分配本进程临时编号，不能直接持久化为授权。session 是本进程唯一的会话代，table 仅在对应 session 内比较。进程重启后必须重新认证。快照不可由外部构造，不能跨 Server 交付。
+- stdio 固定本次子进程的管道。子进程转交给谁、程序路径和软件来源由宿主验证。HTTP 仅核对未跳转的数字回环目标和非空旧协议会话，逐次新建 TCP，不能证明端口背后的进程身份。域名、代理、无会话 HTTP、初始化跳转、歧义会话头均不用于核验。HTTP 仅接受单个 JSON 答复或单流事件，不回答反向请求，不接续断开的 SSE。无法另外认证端点时拒绝授权。
+- 每次读取所有页，最多 100 页，累计声明及游标预算 32 MiB。拒绝重复名称、无法解析的声明、缺少对象参数模式、重复游标、缺页和超限。声明字节是解析后完整 JSON 的重新编码，包括扩展字段，不能用于校验原始报文签名。远端声明属于不可信输入，不写日志。快照不拼入本地参数、环境、请求头、令牌或密钥。
+- 通知在接收时使旧表失效。核验再次读取全表，在入队或写出前复查已观察到的代。服务端在最后检查后自行换实现、隐瞒变化或重复执行，客户端无法排除。要求服务端原子比较执行或恰好一次语义的操作必须拒绝。
+
+## 对接 scoped::connector
+
+以下为宿主侧接线示意。x_mcp 不依赖 runtime/core。每个 Adapter 只服务一次审批，持有不可变候选快照，另存一份同代执行快照。不能仅凭名称从全局缓存取最新快照。
+
+```rust
+let server = Server::start_bound(&config, Binding { target, configuration }, limit)?;
+let candidate = server.snapshot(name, limit)?;
+let dispatch_ticket = server.snapshot(name, limit)?;
+if candidate != dispatch_ticket { return deny() }
+let ticket = Mutex::new(Some(dispatch_ticket));
+
+// Connector::inspect(name, arguments) 每次重新认证、复核参数风险和宿主策略
+if name != candidate.name() || server.snapshot(name, limit)? != candidate {
+    return deny()
+}
+let expected = Tool {
+    server: authenticated_public_id,
+    credential_generation: credential_epoch,
+    target: verified_target_and_config_id,
+    transport: match candidate.transport() {
+        Transport::Stdio => "stdio", Transport::Http => "http",
+    },
+    name: candidate.name(), declaration: candidate.declaration(),
+    verified: authenticated, sensitive: host_classifies_sensitive(arguments),
+};
+
+// Connector::dispatch(expected, arguments, cancelled) 逐字段比对 inspect 的输出
+if cancelled() || !matches_current_policy_and_tool(expected, arguments) { return deny() }
+let once = ticket.lock().unwrap().take().ok_or_else(denied)?;
+let result = server.call_once(once, arguments.clone(), remaining);
+```
+
+宿主将配置代绑定到公开目标标识，并独立检查 credential_generation。对比完整 Tool 和本次请求参数，拒绝任何变化。调度器在独立线程执行阻塞调用，持有取消回调的线程轮询完成通道，取消时调用同一 Server 的 abort，再等待调用线程退出并丢弃专用 Server。不要跨线程传递没有 Sync 的回调。abort 关闭整个连接，子进程沿用原宽限清理，不能保证远端撤销。正常结束用 stop 或释放。不要在这一连接上混用可续期调用。
+
+NotSent 表示本次未发 tools/call，可能已发 tools/list。MayHaveRun 表示已进入写出或入队阶段，结果不确定。两种失败都不自动重试。成功返回原始 result，仍须检查 isError、内容和输出范围。
