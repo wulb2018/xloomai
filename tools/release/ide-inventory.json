@@ -34,11 +34,11 @@
         57
       ],
       "ide/desktop/ui/main.js": [
-        76,
-        78,
-        79,
-        80,
-        81
+        84,
+        86,
+        87,
+        88,
+        89
       ],
       "ide/dist.sh": [
         10,
@@ -56,9 +56,9 @@
         343
       ],
       "ide/x/computer.x": [
-        115,
-        126,
-        127
+        116,
+        127,
+        128
       ],
       "tools/release/licenses.sh": [
         10,
@@ -90,7 +90,6 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        740,
         741,
         742,
         743,
@@ -101,7 +100,8 @@
         748,
         749,
         750,
-        751
+        751,
+        752
       ],
       "ide/desktop/src/desktop.rs": [
         272,
@@ -151,7 +151,7 @@
       "ide/desktop/src/bridge.rs": [
         31,
         33,
-        307
+        308
       ],
       "ide/desktop/src/desktop.rs": [
         44
@@ -164,9 +164,9 @@
         202
       ],
       "ide/desktop/src/resident.rs": [
-        187,
-        212,
-        219
+        189,
+        214,
+        221
       ],
       "ide/dist.sh": [
         10
@@ -284,12 +284,12 @@
         325,
         344,
         350,
-        417,
         418,
         419,
-        423,
-        430,
-        432
+        420,
+        424,
+        431,
+        433
       ],
       "ide/src/win/mod.rs": [
         1050,
@@ -330,8 +330,8 @@
       "ide/desktop/src/bridge.rs": [
         38,
         96,
-        296,
-        755
+        297,
+        756
       ],
       "ide/desktop/src/io.rs": [
         189
@@ -339,7 +339,7 @@
       "ide/desktop/src/resident.rs": [
         135,
         147,
-        259
+        261
       ],
       "ide/src/agent/mod.rs": [
         799
@@ -640,7 +640,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "7ee28673e643973d293ef53d45a4cd5896a2c6bc9868a0204e8c3700428fae92",
+  "inputs_sha256": "8e62bf0581ba0d63da75835bb1e98060b6df2f604d4ca6d5b45edfa5a0dc6002",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
