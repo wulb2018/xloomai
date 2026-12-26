@@ -7,7 +7,7 @@ mod launch;
 mod leaf;
 pub use connector::{Connector, Tool};
 pub use launch::{Completion, Launch};
-pub use leaf::Leaf;
+pub use leaf::{Leaf, Tree};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
@@ -17,6 +17,8 @@ pub enum Provider {
     ReadFile,
     WriteFile,
     CreateFile,
+    ReadTree,
+    WriteTree,
 }
 impl Provider {
     fn name(self) -> &'static str {
@@ -27,6 +29,8 @@ impl Provider {
             Self::ReadFile => "local-read-file-v1",
             Self::WriteFile => "local-write-file-v1",
             Self::CreateFile => "local-create-file-v1",
+            Self::ReadTree => "local-tree-read-v1",
+            Self::WriteTree => "local-tree-write-v1",
         }
     }
 }
@@ -97,6 +101,8 @@ pub enum Action<'a> {
     ReadFile(&'a Leaf<'a>),
     WriteFile(&'a Leaf<'a>),
     CreateFile(&'a Leaf<'a>),
+    ReadTree(&'a Tree<'a>),
+    WriteTree(&'a Tree<'a>),
 }
 impl Action<'_> {
     fn scope(&self) -> io::Result<Scope> {
@@ -107,6 +113,8 @@ impl Action<'_> {
             Self::ReadFile(l) => l.scope(Provider::ReadFile),
             Self::WriteFile(l) => l.scope(Provider::WriteFile),
             Self::CreateFile(l) => l.scope(Provider::CreateFile),
+            Self::ReadTree(t) => t.scope(Provider::ReadTree),
+            Self::WriteTree(t) => t.scope(Provider::WriteTree),
         }
     }
 }

@@ -218,6 +218,16 @@ impl Root {
         })
     }
 
+    /// Pin an existing descendant without resolving any component by ambient path.
+    pub fn subdirectory(&self, path: &[OsString]) -> Result<Self> {
+        Ok(Self {
+            file: self.walk(path)?,
+            origin: None,
+            single: None,
+            rights: self.rights,
+            serial: self.serial.clone(),
+        })
+    }
     fn walk(&self, path: &[OsString]) -> Result<File> {
         if self.single.is_some() {
             return Err(deny());
