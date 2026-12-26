@@ -272,6 +272,7 @@ struct Session {
     device: crate::io::Device,
     waiting: bool,
     player: crate::io::Device,
+    parallel: crate::io::Device,
     channel: String,
     processes: crate::io::Processes,
     // Drop after all child hosts and their handles.
@@ -355,6 +356,7 @@ impl Session {
             device: Default::default(),
             waiting: false,
             player: Default::default(),
+            parallel: Default::default(),
             channel: String::new(),
             processes: Default::default(),
             _bundle: bundle,
@@ -517,6 +519,7 @@ impl Session {
         if plan.restart {
             self.studio = None;
             self.player = Default::default();
+            self.parallel = Default::default();
             self.processes = Default::default();
         }
         self.config = next;
@@ -620,6 +623,7 @@ impl Session {
             if self.config.chat.selected == id {
                 self.studio = None;
                 self.player = Default::default();
+                self.parallel = Default::default();
                 self.processes = Default::default();
             }
         }
@@ -861,6 +865,7 @@ impl Session {
         if self.waiting {
             let value = match self.channel.as_str() {
                 "player" => self.player.poll(),
+                "parallel" => self.parallel.poll(),
                 "process" => self.processes.poll(),
                 _ => self.device.poll(),
             };
@@ -891,6 +896,7 @@ impl Session {
                 if !app {
                     self.processes = Default::default();
                     self.player = Default::default();
+                    self.parallel = Default::default();
                 }
                 return Err("宿主已经停止。".into());
             }
@@ -914,6 +920,7 @@ impl Session {
                 if !app {
                     self.studio = None;
                     self.player = Default::default();
+                    self.parallel = Default::default();
                     self.processes = Default::default();
                 }
                 self.changing = None;
@@ -925,11 +932,14 @@ impl Session {
                 let mut op = serde_json::from_str::<Value>(data).map_err(why)?;
                 self.channel = op["channel"].as_str().unwrap_or_default().into();
                 match self.channel.as_str() {
+                    "parallel" => self
+                        .parallel
+                        .begin(data, &self.group, &self.bin, &self.root),
                     "player" => {
                         if op["start"] == true {
                             post(json!({"event":"unmount"}));
                         }
-                        self.player.begin(data, &self.group, &self.bin)
+                        self.player.begin(data, &self.group, &self.bin, &self.root)
                     }
                     "release_job" => {
                         let id = op["id"].as_u64().ok_or("缺少后台命令编号")?;
@@ -938,13 +948,17 @@ impl Session {
                         return Ok(());
                     }
                     "process" => self.processes.begin(op["target"].take()),
-                    _ => self.device.begin(data, &self.group, &self.bin),
+                    _ => self.device.begin(data, &self.group, &self.bin, &self.root),
                 }
                 self.busy = Some(false);
                 self.waiting = true;
                 post(json!({"event":"phase","text":"正在等待工具响应"}));
             } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
                 let page: Value = serde_json::from_str(screen).map_err(why)?;
+                if self.channel == "trial" && page["parallel"].as_u64().is_some_and(|n| n > 0) {
+                    // Promote the exact pipe that passed the X health checks.
+                    self.parallel = std::mem::take(&mut self.device);
+                }
                 if page.get("pageTicket").is_some() {
                     self.page_ticket = None;
                 }
@@ -1071,6 +1085,7 @@ impl Session {
             } else {
                 self.studio = None;
                 self.player = Default::default();
+                self.parallel = Default::default();
                 self.processes = Default::default();
             }
             post(json!({"event":"stopped","app":self.app.is_some()}));

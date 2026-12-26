@@ -339,7 +339,9 @@ function renderSurface(r){
   restoreQueue();
   calls=[];
   mounted=true;
-  $('pageName').textContent=r.page.look?.title||r.page.name;
+  $('returnBase').hidden=!r.page.parallel;
+  const title=r.page.look?.title||r.page.name;
+  $('pageName').textContent=r.page.parallel?'并行 · 第 '+r.page.parallel+' 版 · '+title:title;
   $('pageName').title='应用信息 · '+r.text;
   $('releaseInfo').textContent=r.text;
   $('page').src='https://page.x/';

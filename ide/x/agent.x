@@ -479,10 +479,14 @@ strand Studio @1 {
     }
 
     fn interact(name: String, args: json.Value, origin: String) -> Result[Panel, String] {
-        const surface = running else {
+        const base = running else {
             return err("请先试运行应用。")
         }
-        const op = invoke_packet(surface: surface, name: name, args: args)?
+        const surface = alternate.unwrap_or(base)
+        var op = invoke_packet(surface: surface, name: name, args: args)?
+        if alternate.is_some() {
+            set op.channel = "parallel"
+        }
         set operation = copy(origin)
         set reads = 0
         set playing = copy(some(op))
@@ -506,7 +510,7 @@ strand Studio @1 {
             set decision = "approve"
         }
         const body = "{\"id\":9,\"op\":\"\{decision}\",\"draft\":\{id}}"
-        const op = preview_io(target: as_json("{}"), start: false, body: body)
+        const op = page_io(body)
         set reads = 0
         set playing = copy(some(op))
         return transfer(op)
@@ -628,7 +632,35 @@ strand Studio @1 {
         }
     }
 
+    fn page_io(body: String) -> Exchange {
+        var op = preview_io(target: as_json("{}"), start: false, body: body)
+        if alternate.is_some() {
+            set op.channel = "parallel"
+        }
+        return op
+    }
+
     fn next_player(data: String) -> Result[Panel, String] uses fire {
+        if operation == "return_base" {
+            set playing = none
+            set alternate = none
+            const base = running else {
+                return err("原应用不可用。")
+            }
+            const packet = as_json(data)
+            const reply = as_json(field(v: packet, key: "body"))
+            var info = "已返回原版。并行版的数据单独保留。"
+            if json.get[json.Value](
+                value: packet,
+                path: "$.error",
+            ).is_ok() or not field(v: reply, key: "event").is_empty() or classify_replace(
+                value: reply,
+                expected: 13,
+            ) != "applied" {
+                set info = "已返回原版。并行版停止未获确认，最近的数据可能没有保存。"
+            }
+            return ok(version_page(surface: base, info: info, edition: 0))
+        }
         if operation == "trial" {
             const result = trial_result(as_json(data)) else |why| {
                 set switching = none
@@ -667,7 +699,7 @@ strand Studio @1 {
             err(why) => some("{\"error\":\{json.encode(why)}}")
         }
         const body = output else {
-            return ok(transfer(preview_io(target: as_json("{}"), start: false, body: "")))
+            return ok(transfer(page_io("")))
         }
         set playing = none
         var reply = body
@@ -1802,6 +1834,8 @@ strand Studio @1 {
     // 只在刚通过正式启动检查的同一项目上换线，试运行不能成为回退基准。
     var live_source: String = ""
     var started_lines: List[String] = []
+    var parallel_review: Bool = false
+    var alternate: Option[Surface] = none
     var switch_review: Option[RestoreRequest] = none
     var switching: Option[LiveSwitch] = none
 
@@ -2060,6 +2094,7 @@ strand Studio @1 {
         if has_access(surface.permissions) {
             set access = json.pretty(surface.permissions)
         }
+        set parallel_review = input.starts_with("/并行打开 ")
         set switch_review = copy(
             some(
                 RestoreRequest {
@@ -2072,6 +2107,13 @@ strand Studio @1 {
             ),
         )
         set paused = true
+        if parallel_review {
+            return ok(
+                inspection(
+                    "并行打开 \{active} 第 \{n} 版。与当前项目相比：\{summary}\n原应用继续运行，不切换项目源码。此版本单独保存数据，再次打开沿用该份数据。只提供临时只读空目录，不沿用真实授权。\n/确认 打开，/取消 保持原版。",
+                ),
+            )
+        }
         return ok(
             inspection(
                 "将 \{active} 正在运行的应用和项目源码切到第 \{n} 版。\n\{summary}\n先测试、构建，再独立试启动。文件夹用临时只读空目录代替，不传入原授权。通过后按 keep 迁移当前数据，不恢复旧数据。新代码将沿用以下运行权限，请核对。\n\{access}\n/确认 切换，/取消 保持原版。",
@@ -2110,6 +2152,8 @@ strand Studio @1 {
     }
 
     fn begin_switch(input: String, change: RestoreRequest) -> Result[Panel, String] uses fire {
+        const separate = parallel_review
+        set parallel_review = false
         set switch_review = none
         set paused = false
         if input != "/确认" {
@@ -2147,12 +2191,14 @@ strand Studio @1 {
         if next.pages.get("index.html").unwrap_or("").trim().is_empty() {
             return err("历史版本没有应用界面，未换版。")
         }
-        if next.images.len() != surface.images.len() or not next.images.all(
-            |item| surface.methods.contains(
-                item.name,
-            ) and safe_path(item.path) and item.path.ends_with(".xs"),
+        if not next.images.all(|item| safe_path(item.path) and item.path.ends_with(".xs")) {
+            return err("历史版本镜像路径无效。")
+        }
+        if not separate and (
+            next.images.len() != surface.images.len()
+            or not next.images.all(|item| surface.methods.contains(item.name))
         ) {
-            return err("应用的线已增减或改名，不能在当前实例直接切换。")
+            return err("应用的线已增减或改名，不能在当前实例直接切换。可用 /并行打开 \{change.number}。")
         }
         set next.permissions = surface.permissions
         check_delivery(entry: entry, surface: next)?
@@ -2176,21 +2222,48 @@ strand Studio @1 {
         for item in next.images {
             args.push("\{folder}/\{item.path}")
         }
+        var profile = ""
+        if separate {
+            set profile = fingerprint(json.encode([change.app, "\{change.number}", change.receipt]))
+        }
         const spec = TrialSpec {
+            profile: profile,
             command: installed_host(kit.place())?,
             args: args,
             empty_folders: trial_folders(next)?,
         }
         const op = trial_io(target: json.to_value(spec), start: true, body: "", finish: false)
+        if separate {
+            set next.permissions = as_json("{}")
+        }
         set phase = copy("正在独立试启动历史版本")
         set switching = copy(
-            some(LiveSwitch { request: change, surface: next, images: candidates }),
+            some(
+                LiveSwitch {
+                    parallel: separate,
+                    request: change,
+                    surface: next,
+                    images: candidates,
+                },
+            ),
         )
         set operation = copy("trial")
         set started_lines = copy([])
         set playing = copy(some(op))
         set tested_revision = copy("")
         return ok(transfer(op))
+    }
+
+    fn verify_candidate(plan: LiveSwitch) -> Result[Unit, String] {
+        switching_base()?
+        verify_switch(plan.request)?
+        for i in 0..plan.images.len() {
+            const actual = trial_image(plan.surface.images[i])?
+            if plan.images[i] != actual {
+                return err("试启动期间镜像已变化。")
+            }
+        }
+        return ok(())
     }
 
     fn trial_result(packet: json.Value) -> Result[Panel, String] {
@@ -2239,6 +2312,19 @@ strand Studio @1 {
             ) {
                 return err("试启动的工具列表与构建结果不符。")
             }
+            if plan.parallel {
+                verify_candidate(plan)?
+                set alternate = copy(some(plan.surface))
+                set playing = none
+                set switching = none
+                return ok(
+                    version_page(
+                        surface: plan.surface,
+                        info: "并行版使用独立数据。原应用仍在运行。用 /返回原版 结束并行。",
+                        edition: plan.request.number,
+                    ),
+                )
+            }
             const op = trial_io(
                 target: as_json("{}"),
                 start: false,
@@ -2251,14 +2337,7 @@ strand Studio @1 {
         if not event.is_empty() or classify_replace(value: value, expected: 12) != "applied" {
             return err("试启动进程没有确认停止。")
         }
-        switching_base()?
-        verify_switch(plan.request)?
-        for i in 0..plan.images.len() {
-            const actual = trial_image(plan.surface.images[i])?
-            if plan.images[i] != actual {
-                return err("试启动期间镜像已变化。")
-            }
-        }
+        verify_candidate(plan)?
         set phase = copy("正在切换应用版本")
         const folder = compiled.place()
         const paths = plan.surface.images.map(|item| "\{folder}/\{item.path}")
@@ -2308,7 +2387,7 @@ strand Studio @1 {
         if outcome == "rejected" {
             fire advance_switch(journal: journal, stage: "rejected")?
                 compensate none
-            return err("换版未通过，保留原来的源码和页面。\n\{why}")
+            return err("换版未通过，保留原来的源码和页面。\n\{why}\n可用 /并行打开 \{plan.request.number}。")
         }
         const request = plan.request
         set running = copy(some(plan.surface))
@@ -2349,16 +2428,23 @@ strand Studio @1 {
         if not recorded or changed {
             set info = "\{info}\n请用 /换版记录 核对后再启动或换版。"
         }
-        var panel = display_page(surface: plan.surface, info: info)
+        return ok(version_page(surface: plan.surface, info: info, edition: 0))
+    }
+
+    fn version_page(surface: Surface, info: String, edition: I64) -> Panel {
+        var panel = display_page(surface: surface, info: info)
         match as_json(panel.screen) {
             object(fields) => {
                 var page = fields
                 page.insert(key: "switched", value: json.to_value(true))
+                if edition > 0 {
+                    page.insert(key: "parallel", value: json.to_value(edition))
+                }
                 set panel.screen = json.encode(json.Value.object(page))
             }
             _ => {}
         }
-        return ok(panel)
+        return panel
     }
 
     var restoring: Option[RestoreRequest] = none
@@ -2760,7 +2846,9 @@ strand Studio @1 {
                     review: false,
                 )
             }
-            if input == "/退回上一版" or input == "/切换版本" or input.starts_with("/切换版本 ") {
+            if input.starts_with(
+                "/并行打开 ",
+            ) or input == "/退回上一版" or input == "/切换版本" or input.starts_with("/切换版本 ") {
                 return request_switch(input)
             }
             if input == "/恢复版本" or input.starts_with("/恢复版本 ") {
@@ -2998,6 +3086,22 @@ strand Studio @1 {
     fn dispatch(input: String, link: Connection, model: String) -> Panel uses fire {
         if observing or busy or connecting or playing.is_some() or waiting_draft.is_some() {
             return say("上一项工作还没完成。")
+        }
+        if alternate.is_some() {
+            if input.trim() == "/时钟" {
+                return screen_reply("{\"idle\":true}")
+            }
+            if input.trim() != "/返回原版" {
+                return say("正在使用并行版，请先 /返回原版。")
+            }
+            var op = page_io("{\"id\":13,\"op\":\"stop\"}")
+            set op.finish = true
+            set operation = copy("return_base")
+            set playing = copy(some(op))
+            return transfer(op)
+        }
+        if input.trim() == "/返回原版" and not paused {
+            return say("当前没有并行版。")
         }
         set busy = true
         set phase = copy("正在读取项目")

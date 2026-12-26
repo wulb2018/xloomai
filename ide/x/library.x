@@ -351,6 +351,7 @@ record TrialImage {
 }
 
 record LiveSwitch {
+    parallel: Bool
     images: List[TrialImage]
     request: RestoreRequest
     surface: Surface

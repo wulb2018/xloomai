@@ -101,7 +101,7 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 #appInfo summary::after{content:"";border:solid var(--muted);border-width:0 1px 1px 0;width:5px;height:5px;transform:rotate(45deg);margin:0 4px 3px 0;flex-shrink:0}
 #appInfo[open] summary::after{transform:rotate(225deg);margin-top:6px}
 #releaseInfo{position:absolute;top:45px;left:12px;right:12px;z-index:2;border:1px solid var(--line);background:white;border-radius:12px;box-shadow:0 6px 18px #1728581a;padding:12px;font-size:13px;overflow-wrap:anywhere}
-#back{font-size:12px;color:var(--accent);font-weight:600;background:var(--soft);padding:2px 8px;border-radius:6px}
+#returnBase,#back{flex:none;font-size:12px;color:var(--accent);font-weight:600;background:var(--soft);padding:2px 8px;border-radius:6px}
 
 #window[data-inspect] > :not(#surface),#window[data-inspect] #surface > :not(iframe){display:none!important}
 #window[data-inspect] #surface{padding:0;pointer-events:none}

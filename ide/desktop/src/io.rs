@@ -33,6 +33,7 @@ struct Target {
     command: String,
     args: Vec<String>,
     empty_folders: Vec<String>,
+    profile: String,
     env: Dict,
     headers: Dict,
 }
@@ -283,13 +284,13 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn begin(&mut self, raw: &str, group: &str, bin: &Path) {
-        if let Err(e) = self.launch(raw, group, bin) {
+    pub fn begin(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) {
+        if let Err(e) = self.launch(raw, group, bin, root) {
             self.immediate = Some(json!({"error":e}));
             self.finish = true;
         }
     }
-    fn launch(&mut self, raw: &str, group: &str, bin: &Path) -> Result<()> {
+    fn launch(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) -> Result<()> {
         let mut op: Operation = serde_json::from_str(raw).map_err(|_| "读写参数无效")?;
         if op.channel == "trial" && op.start {
             // A trial may only boot the packaged host with candidate images.
@@ -310,7 +311,21 @@ impl Device {
                 .into_os_string()
                 .into_string()
                 .map_err(|_| "试启动宿主路径无效。")?;
-        } else if !op.target.empty_folders.is_empty() {
+            // The trusted strand supplies an opaque version key, never a state path.
+            let key = &op.target.profile;
+            if !key.is_empty() {
+                if key.len() != 64 || !key.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+                    return Err("独立版本标识无效。".into());
+                }
+                let state = root
+                    .join("parallel")
+                    .join(key)
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "独立数据路径无效。")?;
+                op.target.args.splice(1..1, ["--state".into(), state]);
+            }
+        } else if !op.target.empty_folders.is_empty() || !op.target.profile.is_empty() {
             return Err("临时文件夹只能用于独立试启动。".into());
         }
         if !op.credential.is_empty() {

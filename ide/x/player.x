@@ -285,6 +285,7 @@ fn page_reply(ticket: I64, body: String) -> Panel {
 
 // 只把依赖名交给桌面适配层。每个键获得独立的临时只读空目录。
 record TrialSpec {
+    profile: String
     command: String
     args: List[String]
     empty_folders: List[String]
