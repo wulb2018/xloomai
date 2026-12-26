@@ -41,6 +41,16 @@ impl Tree<'_> {
             _ => return Err(deny()),
         };
         let path = self.directory;
+        // Reject UNC and device prefixes before even probing metadata.
+        #[cfg(windows)]
+        {
+            use std::path::{Component, Prefix};
+            if !matches!(path.components().next(), Some(Component::Prefix(p))
+                if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+            {
+                return Err(deny());
+            }
+        }
         if !valid(self.project)
             || !(1..=65536).contains(&self.max_bytes)
             || !path.is_absolute()
