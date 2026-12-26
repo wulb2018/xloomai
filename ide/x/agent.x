@@ -86,6 +86,13 @@ strand Studio @1 {
             compensate none
         fire save(path: "last-chat.txt", body: active)?
             compensate none
+        match active_timer {
+            some(job) => {
+                fire clear_timer(job)?
+                    compensate none
+            }
+            none => {}
+        }
         return ok(())
     }
 
@@ -447,16 +454,29 @@ strand Studio @1 {
         return transfer(op)
     }
 
+    var last_page_ticket: I64 = 0
+
     /// 页面只能调用当前应用公开的工具。
     /// name: 工具名
-    /// data: 一份 JSON 参数
-    tool page_call(name: String, data: String) -> Panel {
-        if busy or connecting or playing.is_some() or waiting_draft.is_some() {
-            return screen_reply("{\"error\":\"正在执行其他操作。\"}")
+    /// data: JSON 对象
+    /// ticket: 外层窗口分配的单调递增调用号
+    tool page_call(name: String, data: String, ticket: I64) -> Panel {
+        if ticket <= last_page_ticket or ticket > 9007199254740991 {
+            return page_error(ticket: ticket, why: "页面请求已过期。")
         }
-        return match interact(name: name, args: as_json(data), origin: "page") {
+        if busy or connecting or playing.is_some() or waiting_draft.is_some() {
+            return page_error(ticket: ticket, why: "正在执行其他操作。")
+        }
+        set last_page_ticket = ticket
+        const args = match as_json(data) {
+            object(fields) => json.Value.object(fields)
+            _ => {
+                return page_error(ticket: ticket, why: "应用工具参数必须是 JSON 对象。")
+            }
+        }
+        return match interact(name: name, args: args, origin: "page") {
             ok(panel) => panel
-            err(why) => screen_reply("{\"error\":\{json.encode(why)}}")
+            err(why) => page_error(ticket: ticket, why: why)
         }
     }
 
@@ -532,7 +552,7 @@ strand Studio @1 {
                 set draft_value = copy("")
             }
             if operation == "page" {
-                return ok(screen_reply(reply))
+                return ok(page_reply(ticket: last_page_ticket, body: reply))
             }
         }
         if operation == "release" or operation == "deliver" or operation == "show" {
@@ -2004,13 +2024,6 @@ strand Studio @1 {
                 set messages = copy([])
                 fire finish_chat(result.reply)?
                     compensate none
-                match active_timer {
-                    some(job) => {
-                        fire clear_timer(job)?
-                            compensate none
-                    }
-                    none => {}
-                }
                 return ok(say(result.reply))
             }
             messages.push(copy(result.wire))

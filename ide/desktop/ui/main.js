@@ -167,25 +167,35 @@ let inspecting, readout, watchdog, pendingPhoto;
 function finishInspection(photo=''){
   if (!inspecting || calls.length || !readout) return;
   if(inspecting==='look' && pendingPhoto===undefined){
-    pendingPhoto=true;
-    send('capture');
+    pendingPhoto=++nextTicket;
+    send('capture',{ticket:pendingPhoto});
     return;
   }
-  clearTimeout(watchdog);
-  inspecting=null;
-  mounted=false;
-  $('window').removeAttribute('data-inspect');
-  $('page').removeAttribute('src');
+  unmountPage();
   progress('正在检查试用结果');
   send('observed',{data:readout,photo});
 }
 let mounted=false;
-let calls=[];
+let calls=[], nextTicket=0, lastId=0;
+function unmountPage(){
+  clearTimeout(watchdog);
+  mounted=false;
+  inspecting=null;
+  pendingPhoto=undefined;
+  calls=[];
+  lastId=0;
+  $('window').removeAttribute('data-inspect');
+  // 旧 WindowProxy 的迟到消息不能通过新页面的来源检查。
+  const old=$('page'), fresh=old.cloneNode(false);
+  old.onload=null;
+  fresh.removeAttribute('src');
+  old.replaceWith(fresh);
+}
 function sendNext(){
-  if (calls.length) send('page', {name:calls[0].name, args:calls[0].args});
+  if (calls.length) send('page', {name:calls[0].name, args:calls[0].args, ticket:calls[0].ticket});
 }
 function resolvePage(result){
-  if(!calls.length) return;
+  if(!mounted || !calls.length || calls[0].ticket!==result.pageTicket) return;
   const {id}=calls.shift();
   $('page').contentWindow.postMessage({id,ok:result.ok,error:result.error}, '*');
   sendNext();
@@ -226,6 +236,9 @@ function renderSurface(r){
     if(queued){const next=queued;queued='';submit(next);}
     return;
   }
+  if(r.page.pageTicket!==undefined){resolvePage(r.page);return;}
+  if(!r.page.check && !r.page.methods)return;
+  unmountPage();
   if(r.page.look){
     resizePage(r.page.look.width,r.page.look.height);
     grip.hidden=!r.page.look.resizable;
@@ -249,7 +262,6 @@ function renderSurface(r){
     },35000);
     return;
   }
-  if(!r.page.methods){ resolvePage(r.page);return; }
   state='idle';
   restoreQueue();
   calls=[];
@@ -271,12 +283,17 @@ window.addEventListener('message',e=>{
     return;
   }
   if(toggle){changeMode();return;}
-  if(!Number.isSafeInteger(id) || typeof name!=='string' || !args || typeof args!=='object')return;
+  if(!Number.isSafeInteger(id) || id<=lastId)return;
+  lastId=id;
+  if(typeof name!=='string' || !args || typeof args!=='object' || Array.isArray(args)){
+    $('page').contentWindow.postMessage({id,error:'应用需要工具名和参数对象。'},'*');
+    return;
+  }
   if((!inspecting && state!=='idle')||$('surface').hidden || calls.length>=24){
     $('page').contentWindow.postMessage({id,error:'应用已切换或有其他操作正在执行。'},'*');
     return;
   }
-  calls.push({id,name,args});
+  calls.push({id,name,args,ticket:++nextTicket});
   if(calls.length===1)sendNext();
 });
 $('back').onclick=()=>{ if(!calls.length)collapse(); };
@@ -531,11 +548,9 @@ host.addEventListener('message', ({data:r}) => {
       if(topic==='定时任务' && state==='busy')progress(r.text);
       else $('phase').textContent = r.text;
       break;
-    case 'captured': if(inspecting==='look' && pendingPhoto)finishInspection(r.data); break;
+    case 'captured': if(inspecting==='look' && pendingPhoto && r.ticket===pendingPhoto)finishInspection(r.data); break;
     case 'unmount':
-      mounted=false;
-      $('page').onload=null;
-      $('page').removeAttribute('src');
+      unmountPage();
       break;
     case 'screen': renderSurface(r); break;
     case 'answer':
@@ -544,16 +559,15 @@ host.addEventListener('message', ({data:r}) => {
       else { restoreQueue(); refresh(); }
       break;
     case 'app':
-      mounted=false;restoreQueue(); hasApp=true; config.last=true; modeTo('app'); break;
+      unmountPage();restoreQueue(); hasApp=true; config.last=true; modeTo('app'); break;
     case 'stopped':
-      mounted=false;
-      clearTimeout(watchdog);inspecting=null;calls=[];$('window').removeAttribute('data-inspect');
+      unmountPage();
       hasApp=r.app;
       if (!hasApp) modeTo('studio');
       show('已停止。已经写入的内容不会自动撤回。');
       break;
     case 'error':
-      if(calls.length){resolvePage({error:r.text}); break;}
+      if(r.pageTicket!==undefined){resolvePage({pageTicket:r.pageTicket,error:r.text}); break;}
       restoreQueue();
       if (!$('setup').hidden) { lockSettings(false); invalidate(); $('formError').textContent=r.text; }
       else show(r.text, true);

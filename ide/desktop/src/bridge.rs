@@ -229,6 +229,7 @@ struct Session {
     studio: Option<Host>,
     app: Option<Host>,
     busy: Option<bool>,
+    page_ticket: Option<u64>,
     poll: Option<Instant>,
     changing: Option<String>,
     last: String,
@@ -292,6 +293,7 @@ impl Session {
             studio: None,
             app: None,
             busy: None,
+            page_ticket: None,
             poll: None,
             changing: None,
             last,
@@ -808,6 +810,9 @@ impl Session {
                 post(json!({"event":"phase","text":"正在等待工具响应"}));
             } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
                 let page: Value = serde_json::from_str(screen).map_err(why)?;
+                if page.get("pageTicket").is_some() {
+                    self.page_ticket = None;
+                }
                 if let Some(slot) = page["vault"].as_str() {
                     let (group, address) = if let Some(app) = page["app"].as_str() {
                         let host = page["host"].as_str().ok_or("缺少应用服务地址")?;
@@ -837,6 +842,7 @@ impl Session {
     fn receive(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
         if op == "stop" {
+            self.page_ticket = None;
             self.device = Default::default();
             self.waiting = false;
             if self.busy.take() == Some(true) {
@@ -894,11 +900,12 @@ impl Session {
                     self.busy = Some(false);
                 }
                 "page" => {
+                    self.page_ticket = request["ticket"].as_u64();
                     self.studio.as_mut().ok_or("请重新打开应用。")?.call(
                         1,
                         "xide.Studio",
                         "page_call",
-                        json!({"name":request["name"],"data":request["args"].to_string()}),
+                        json!({"name":request["name"],"data":request["args"].to_string(),"ticket":request["ticket"]}),
                         60000,
                     )?;
                     self.busy = Some(false);
@@ -958,7 +965,11 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 s.busy = None;
                 s.waiting = false;
                 s.device = Default::default();
-                post(json!({"event":"error","text":e}));
+                let mut report = json!({"event":"error","text":e});
+                if let Some(ticket) = s.page_ticket.take() {
+                    report["pageTicket"] = json!(ticket);
+                }
+                post(report);
             }
         }
     });

@@ -77,7 +77,7 @@ unsafe fn png(stream: &IStream) -> windows::core::Result<String> {
     Ok(BASE64_STANDARD.encode(bytes))
 }
 
-unsafe fn capture() -> windows::core::Result<()> {
+unsafe fn capture(ticket: u64) -> windows::core::Result<()> {
     let (Some(c), Some(stream)) = (VIEW.with(|v| v.borrow().clone()), SHCreateMemStream(None))
     else {
         return Err(windows::core::Error::from_thread());
@@ -85,7 +85,7 @@ unsafe fn capture() -> windows::core::Result<()> {
     let image = stream.clone();
     let complete = CapturePreviewCompletedHandler::create(Box::new(move |status| {
         let data = status.and_then(|_| png(&image)).unwrap_or_default();
-        post(json!({"event":"captured","data":data}));
+        post(json!({"event":"captured","data":data,"ticket":ticket}));
         Ok(())
     }));
     c.CoreWebView2()?.CapturePreview(
@@ -355,7 +355,10 @@ unsafe fn connect(
                     post(json!({"event":"files","paths":paths}));
                 }
                 "capture" => {
-                    capture().unwrap_or_else(|_| post(json!({"event":"captured","data":""})))
+                    let ticket = v["ticket"].as_u64().unwrap_or_default();
+                    capture(ticket).unwrap_or_else(|_| {
+                        post(json!({"event":"captured","data":"","ticket":ticket}))
+                    })
                 }
                 "height" => resize(
                     h,
@@ -380,7 +383,7 @@ unsafe fn connect(
                 }
                 "record" | "finish" | "cancel" | "probe" | "removeModel" | "forget" | "init"
                 | "vault" | "chooseDraft" | "observed" | "page" | "submit" | "stop" | "save"
-                | "resume" => {
+                | "resume" | "rebuildSettings" => {
                     tx.send(v).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });
