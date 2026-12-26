@@ -268,6 +268,8 @@ struct Session {
     app: Option<Host>,
     busy: Option<bool>,
     page_ticket: Option<u64>,
+    draft_serial: u64,
+    draft_pending: Option<String>,
     poll: Option<Instant>,
     changing: Option<String>,
     last: String,
@@ -353,6 +355,8 @@ impl Session {
             app: None,
             busy: None,
             page_ticket: None,
+            draft_serial: 0,
+            draft_pending: None,
             poll: None,
             changing: None,
             last,
@@ -1044,7 +1048,12 @@ impl Session {
                 self.waiting = true;
                 post(json!({"event":"phase","text":"正在等待工具响应"}));
             } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
-                let page: Value = serde_json::from_str(screen).map_err(why)?;
+                let mut page: Value = serde_json::from_str(screen).map_err(why)?;
+                if page["askDraft"] == true {
+                    self.draft_serial = self.draft_serial.checked_add(1).ok_or("审批编号耗尽")?;
+                    self.draft_pending = Some(self.draft_serial.to_string());
+                    page["decision"] = json!(self.draft_pending);
+                }
                 if self.channel == "trial" && page["parallel"].as_u64().is_some_and(|n| n > 0) {
                     // Promote the exact pipe that passed the X health checks.
                     self.parallel = std::mem::take(&mut self.device);
@@ -1180,6 +1189,7 @@ impl Session {
             self.history.clear_offer();
         }
         if op == "stop" {
+            self.draft_pending = None;
             self.resident_review = None;
             self.page_ticket = None;
             self.device = Default::default();
@@ -1219,6 +1229,13 @@ impl Session {
                     post(json!({"event":"answer","text":"已更新系统凭据。"}));
                 }
                 "chooseDraft" => {
+                    let Some(ticket) = self.draft_pending.as_deref() else {
+                        return Ok(());
+                    };
+                    if request["ticket"].as_str() != Some(ticket) {
+                        return Ok(());
+                    }
+                    self.draft_pending = None;
                     self.studio.as_mut().ok_or("应用已停止。")?.call(
                         1,
                         "xide.Studio",
