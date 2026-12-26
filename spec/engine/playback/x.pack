@@ -1,0 +1,2 @@
+pack playback @1.0.0
+depend pulse @1.0 from path "../pulse"
