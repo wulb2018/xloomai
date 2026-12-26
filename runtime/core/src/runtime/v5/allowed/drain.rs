@@ -194,6 +194,7 @@ impl Observation {
                 Kind::Clock => &mut clocks,
                 Kind::Events => &mut events,
                 Kind::Gui
+                | Kind::Browser
                 | Kind::Links
                 | Kind::Views
                 | Kind::Server

@@ -23,7 +23,7 @@ pub use native::NativeAdapter;
 mod readers;
 pub(in crate::runtime) use readers::counts as reader_counts;
 pub use readers::objects::endpoint::{Network, NetworkPort, Service};
-pub use readers::objects::gui::Desktop;
+pub use readers::objects::gui::{Browser, Desktop};
 pub use readers::objects::ipc::{LocalPort, ViewObject, ViewPolicy};
 pub use readers::objects::jobs::{JobPolicy, JobSupervisor};
 pub(super) use readers::{Delivery, Readers};
@@ -51,6 +51,7 @@ enum Kind {
     Links,
     Supervisor,
     Gui,
+    Browser,
     Views,
     Server,
     Tcp,
@@ -78,6 +79,7 @@ pub(super) enum Contract {
     Links,
     Supervisor,
     Gui,
+    Browser,
     Views,
     Server,
     Tcp,
@@ -109,6 +111,7 @@ impl Kind {
             Self::Links => "Links",
             Self::Supervisor => "Supervisor",
             Self::Gui => "Gui",
+            Self::Browser => "Browser",
             Self::Views => "Views",
             Self::Server => "Server",
             Self::Tcp => "Tcp",
@@ -133,6 +136,7 @@ impl Kind {
             Self::Links => "std.ipc.Links@1",
             Self::Supervisor => "std.jobs.Supervisor@1",
             Self::Gui => "std.gui.Native@1",
+            Self::Browser => "std.web.Browser@1",
             Self::Views => "std.ipc.Views@1",
             Self::Server => "std.net.Server@1",
             Self::Tcp => "std.net.Tcp@1",
@@ -150,7 +154,7 @@ impl Kind {
 }
 
 impl Contract {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -158,6 +162,7 @@ impl Contract {
         Self::Links,
         Self::Supervisor,
         Self::Gui,
+        Self::Browser,
         Self::Views,
         Self::Server,
         Self::Tcp,
@@ -185,6 +190,7 @@ impl Contract {
             Self::Links => Kind::Links,
             Self::Supervisor => Kind::Supervisor,
             Self::Gui => Kind::Gui,
+            Self::Browser => Kind::Browser,
             Self::Views => Kind::Views,
             Self::Server => Kind::Server,
             Self::Tcp => Kind::Tcp,
@@ -209,6 +215,7 @@ impl Contract {
             Self::Links => "std.ipc.Links",
             Self::Supervisor => "std.jobs.Supervisor",
             Self::Gui => "std.gui.Native",
+            Self::Browser => "std.web.Browser",
             Self::Views => "std.ipc.Views",
             Self::Server => "std.net.Server",
             Self::Tcp => "std.net.Tcp",
@@ -236,6 +243,7 @@ impl Contract {
         static LINKS: OnceLock<Abi> = OnceLock::new();
         static SUPERVISOR: OnceLock<Abi> = OnceLock::new();
         static GUI: OnceLock<Abi> = OnceLock::new();
+        static WEB: OnceLock<Abi> = OnceLock::new();
         static VIEWS: OnceLock<Abi> = OnceLock::new();
         static SERVER: OnceLock<Abi> = OnceLock::new();
         static TCP: OnceLock<Abi> = OnceLock::new();
@@ -261,6 +269,7 @@ impl Contract {
             Self::Links => (&LINKS, include_str!("ipc-links.xir")),
             Self::Supervisor => (&SUPERVISOR, include_str!("jobs-supervisor.xir")),
             Self::Gui => (&GUI, include_str!("gui-native.xir")),
+            Self::Browser => (&WEB, include_str!("web-browser.xir")),
             Self::Views => (&VIEWS, include_str!("ipc-views.xir")),
             Self::Server => (&SERVER, include_str!("net-server.xir")),
             Self::Tcp => (&TCP, include_str!("net-tcp.xir")),
@@ -323,6 +332,7 @@ enum What {
     Links(LocalPort, OnceLock<StrandId>),
     Supervisor(Arc<JobSupervisor>, OnceLock<StrandId>),
     Gui(Arc<readers::objects::gui::Gui>),
+    Browser(Arc<readers::objects::gui::Gui>),
     Views(ViewPolicy, OnceLock<StrandId>),
     Endpoint(Kind, Arc<Network>, OnceLock<StrandId>),
     Sessions(Arc<crate::program::session::Grant>, OnceLock<StrandId>),
@@ -355,6 +365,7 @@ impl What {
             Self::Links(..) => Kind::Links,
             Self::Supervisor(..) => Kind::Supervisor,
             Self::Gui(..) => Kind::Gui,
+            Self::Browser(..) => Kind::Browser,
             Self::Views(..) => Kind::Views,
             Self::Endpoint(k, ..) | Self::Objects(k, ..) => *k,
             Self::Sessions(..) => Kind::Sessions,
@@ -370,7 +381,7 @@ impl What {
             Self::Folder(f) => f.place(),
             Self::Environment(_) => "std.os.Environment@1".into(),
             Self::Supervisor(..) => self.kind().iface().into(),
-            Self::Gui(..) => self.kind().iface().into(),
+            Self::Gui(..) | Self::Browser(..) => self.kind().iface().into(),
             Self::Links(..) | Self::Views(..) => self.kind().iface().into(),
             Self::Endpoint(k, ..) | Self::Objects(k, ..) => k.iface().into(),
             Self::Sessions(..) => Kind::Sessions.iface().into(),
@@ -674,7 +685,7 @@ impl Call<'_> {
         let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
         let reply = match contract {
             Contract::Supervisor => self.jobs(site, member, input, mem).await?,
-            Contract::Gui => self.gui(site, member, input, mem).await?,
+            Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
             Contract::Links | Contract::Views => {
                 self.ipc(site, contract, member, input, mem).await?
             }
