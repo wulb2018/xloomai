@@ -148,6 +148,7 @@ impl Gate {
             gate: self.clone(),
             stop,
             _permit: permit,
+            output_valid: None,
         })
     }
 }
@@ -195,6 +196,8 @@ impl Observation {
                 Kind::Events => &mut events,
                 Kind::Gui
                 | Kind::Browser
+                | Kind::MediaOutput
+                | Kind::Media
                 | Kind::VoiceInput
                 | Kind::Speech
                 | Kind::Audio
@@ -228,6 +231,7 @@ pub(in crate::runtime::v5) struct Turn {
     gate: Arc<Gate>,
     pub(super) stop: Arc<Stop>,
     _permit: Option<OwnedSemaphorePermit>,
+    pub(super) output_valid: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Drop for Turn {
@@ -243,6 +247,10 @@ impl Drop for Turn {
 impl Turn {
     pub(in crate::runtime::v5) fn accepts(&self, undo: bool) -> bool {
         self.gate.accepts(undo)
+            && self
+                .output_valid
+                .as_ref()
+                .is_none_or(|v| v.load(std::sync::atomic::Ordering::Acquire))
     }
 
     pub(super) fn idle(mut self) -> Self {

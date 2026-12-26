@@ -2,6 +2,7 @@ pub(in crate::runtime::v5::allowed) mod endpoint;
 pub(in crate::runtime::v5::allowed) mod gui;
 pub(in crate::runtime::v5::allowed) mod ipc;
 pub(in crate::runtime::v5::allowed) mod jobs;
+pub(in crate::runtime::v5::allowed) mod media;
 mod sessions;
 pub(in crate::runtime::v5::allowed) mod vault;
 pub(in crate::runtime::v5::allowed) mod voice;
@@ -294,8 +295,11 @@ fn problem(
                 code: c as u32,
             }),
             bytes: amount.map(|n| (Some(n), (!uncertain_write).then_some(0))),
-            outcome_known: !uncertain_write
-                && !matches!(op, "directory.copy_file" | "directory.recycle"),
+            outcome_known: !(uncertain_write
+                || matches!(op, "directory.copy_file" | "directory.recycle")
+                || e.get_ref()
+                    .and_then(|v| v.downcast_ref::<gui::PlatformError>())
+                    .is_some_and(|v| v.0 == "submission_unknown")),
             retry: Retry::No,
         }
         .write(o, |o| {
@@ -315,7 +319,13 @@ fn problem(
                     system::choice(o, 10)
                 }
                 io::ErrorKind::InvalidInput if op.starts_with("web.") => system::choice(o, 10),
-                io::ErrorKind::InvalidInput if op.starts_with("gui.") => system::choice(o, 10),
+                io::ErrorKind::InvalidInput
+                    if op.starts_with("gui.")
+                        || op.starts_with("media.")
+                        || op.starts_with("output.") =>
+                {
+                    system::choice(o, 10)
+                }
                 io::ErrorKind::InvalidData if op == "jobs.next" => system::other(o, "history_gap"),
                 io::ErrorKind::InvalidData if op.starts_with("jobs.") => {
                     system::other(o, "unverified_history")
