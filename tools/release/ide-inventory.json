@@ -15,7 +15,8 @@
         40
       ],
       "ide/desktop/pack.cmd": [
-        17
+        19,
+        21
       ],
       "ide/desktop/ui/frame.js": [
         35,
@@ -89,18 +90,18 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        653,
-        654,
-        655,
-        656,
-        657,
-        658,
-        659,
-        660,
-        661,
-        662,
-        663,
-        664
+        701,
+        702,
+        703,
+        704,
+        705,
+        706,
+        707,
+        708,
+        709,
+        710,
+        711,
+        712
       ],
       "ide/desktop/src/desktop.rs": [
         272,
@@ -109,7 +110,8 @@
         291,
         292,
         293,
-        294
+        294,
+        295
       ],
       "ide/src/agent/mod.rs": [
         62,
@@ -149,7 +151,7 @@
       "ide/desktop/src/bridge.rs": [
         30,
         32,
-        269
+        293
       ],
       "ide/desktop/src/desktop.rs": [
         44
@@ -271,15 +273,15 @@
         247,
         254,
         260,
-        324,
-        343,
-        349,
-        416,
+        325,
+        344,
+        350,
         417,
         418,
-        422,
-        429,
-        431
+        419,
+        423,
+        430,
+        432
       ],
       "ide/src/win/mod.rs": [
         1050,
@@ -319,9 +321,9 @@
     "tool_lookup": {
       "ide/desktop/src/bridge.rs": [
         37,
-        94,
-        258,
-        668
+        95,
+        282,
+        716
       ],
       "ide/desktop/src/io.rs": [
         184
@@ -478,12 +480,26 @@
       "common": {
         "base64": {
           "locked": [
+            "0.22.1",
             "0.23.1"
+          ],
+          "path": null
+        },
+        "bytes": {
+          "locked": [
+            "1.12.2"
+          ],
+          "path": null
+        },
+        "futures-util": {
+          "locked": [
+            "0.3.34"
           ],
           "path": null
         },
         "reqwest": {
           "locked": [
+            "0.12.28",
             "0.13.5"
           ],
           "path": null
@@ -503,6 +519,12 @@
         "tempfile": {
           "locked": [
             "3.27.0"
+          ],
+          "path": null
+        },
+        "tokio": {
+          "locked": [
+            "1.55.0"
           ],
           "path": null
         },
@@ -542,6 +564,12 @@
           ],
           "path": "../../runtime/pdf"
         },
+        "x_runtime": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../../runtime/core"
+        },
         "x_shell": {
           "locked": [
             "0.1.0"
@@ -553,6 +581,7 @@
     "entry": "xstudio",
     "executables": [
       "x",
+      "x-dictate",
       "xhost",
       "xstudio",
       "xtest"
@@ -570,11 +599,11 @@
     ".md": 4,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 50,
+    ".rs": 51,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
-    ".x": 22,
+    ".x": 23,
     ".xaml": 1
   },
   "ide": [
@@ -586,10 +615,10 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "2a960d1d43e8bac49c7f6af5de9e96e8b38839ba387e199725be08370692372c",
+  "inputs_sha256": "b760b19a7dcf4ba512971567a777fb07fec2f228f6c8e6dc36097d185a8888cd",
   "x_packages": {
     "ide/controller": {
-      "sources": 6,
+      "sources": 7,
       "tracked_lock": true
     },
     "ide/recovery": {
