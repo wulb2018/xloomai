@@ -182,3 +182,27 @@ fn restore_summary(before: ProjectFiles, updated: ProjectFiles) -> Result[String
     }
     return ok("新增 \{added} 个文件，修改 \{edited} 个，移除 \{removed} 个。")
 }
+
+fn next_version(archives: List[String], exports: List[String]) -> Result[I64, String] {
+    var last = 0
+    for file in archives {
+        if file.len() <= 5 or not file.lower().ends_with(".json") {
+            continue
+        }
+        const stem = text.slice(s: file, start: 0, end: file.len() - 5)
+        const n = text.parse_int(stem).unwrap_or(0)
+        if n > last {
+            set last = n
+        }
+    }
+    for dir in exports {
+        const n = text.parse_int(dir).unwrap_or(0)
+        if n > last {
+            set last = n
+        }
+    }
+    if last == 9223372036854775807 {
+        return err("版本号已用完，未导出。")
+    }
+    return ok(last + 1)
+}

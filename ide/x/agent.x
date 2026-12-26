@@ -253,6 +253,29 @@ strand Studio @1 {
         return ok(Member { path: key, size: offset })
     }
 
+    fn version_names(path: String) -> Result[List[String], String] {
+        return match desk.list(path) {
+            ok(entries) => ok(entries.map(|e| e.name()))
+            err(missing(_)) => ok([])
+            err(_) => err("无法核对 \{path} 中已有的版本，未导出。")
+        }
+    }
+
+    fn reserve_export(folder: String) -> Result[Unit, String] uses fire {
+        const empty = "\{folder}.reserve"
+        const made = fire desk.make_folder(empty)
+            compensate none
+        if not made.is_ok() or not version_names(empty)?.is_empty() {
+            return err("无法准备空的导出目录。")
+        }
+        const moved = fire desk.rename(path: empty, to: folder)
+            compensate none
+        if not moved.is_ok() {
+            return err("无法取得导出目录，版本可能已被占用。请重试。")
+        }
+        return ok(())
+    }
+
     fn ship(surface: Surface, folder: String) -> Result[String, String] uses fire {
         const platform = installed_platform(kit.place())?
         if not windows_export(platform) {
@@ -602,8 +625,7 @@ strand Studio @1 {
             return ok(grep_sources(files: files, term: field(v: args, key: "text")))
         }
         if kind == "versions" {
-            const list = desk.list(archive).unwrap_or([])
-            return ok(json.encode(list.map(|e| e.name())))
+            return ok(json.encode(version_names(archive)?))
         }
         if ["write_file", "edit_file", "delete_file", "restore_version", "undo"].contains(kind) {
             var next = current
@@ -703,17 +725,28 @@ strand Studio @1 {
         if tested_revision != revision {
             return err("需要先试运行这一版本。")
         }
-        const n = desk.list(archive).unwrap_or([]).len() + 1
-        if desk.about("\{archive}/\{n}.json").is_ok() {
-            return err("版本号已存在。")
+        const exports = "exports/\{active}"
+        const n = next_version(archives: version_names(archive)?, exports: version_names(exports)?)?
+        const folder = "\{exports}/\{n}"
+        const snapshot = "\{archive}/\{n}.json"
+        if desk.read_text(file).unwrap_or("") != loaded {
+            return err("项目已在其他窗口修改，请重新打开后试运行。")
         }
-        const path = fire ship(surface: surface, folder: "exports/\{active}/\{n}")?
+        fire reserve_export(folder)?
             compensate none
+        const path = fire ship(surface: surface, folder: folder)?
+            compensate none
+        const staged = "\{folder}/source.partial"
+        fire save(path: staged, body: loaded)?
+            compensate none
+        const published = fire desk.rename(path: staged, to: snapshot)
+            compensate none
+        if not published.is_ok() {
+            return err("已导出 \{path}，保存历史版本失败。请检查存档目录。")
+        }
         const said = field(v: args, key: "said")
         set report = copy("\{said}\n\{summary} 已导出 \{path}")
         fire start_screen(surface: surface, folder: compiled.place(), intent: "deliver")?
-            compensate none
-        fire save(path: "\{archive}/\{n}.json", body: loaded)?
             compensate none
         return ok("\{summary}保存了 \{active} 第 \{n} 版。")
     }
