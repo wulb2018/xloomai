@@ -39,3 +39,28 @@ service 和 timer，传入不带后缀的名称。启动 timer 表示启用当�
 返回原始退出码、两路有界输出与截断标志。systemctl show 即使退出码为零也应
 检查 LoadState。超时不自动重放。这里不注册、不提权、不更改启动项。
 真实安装、重启、睡眠补跑和卸载需另外获准的环境，当前只测管理器查询。
+
+## 常驻服务与前端分离
+
+[supervise 示例](../agent/examples/supervise.rs)把 Runtime、JobSupervisor 和授权的生命周期绑定到可信代理。使用一个主体、一个程序及一份计划。启动参数来自宿主，代理必须先验证客户端，不能把管理管道交给模型或页面。以 [Archive](../../ide/recovery/archive.x) 为调用方，在仓库根目录执行以下命令，Windows 可在二进制名称后加 .exe。
+
+```sh
+cargo build --offline -p x_agent --example supervise
+target/debug/x build ide/recovery --offline --locked --out target/r29jobs
+target/debug/examples/supervise create HOME target/r29jobs/recovery.Archive.xs recovery.Archive client1 resident build PROGRAM
+```
+
+把 HOME 和 PROGRAM 替换成私有目录与受信任的可执行文件绝对路径。预建 HOME/work 和 HOME/receipts，程序不应能修改 receipts、镜像或 journal。按 [计划格式](../../ide/recovery/README.md) 在 receipts/intent.json 写入任务 build、唯一操作号、directory_key 为 work 的计划。示例不提供系统权限隔离。先审核整个命令和数据，再允许 begin。
+
+代理保持标准输入输出管道常开，每行一个 JSON，请求及响应交替，单请求连换行上限 1 MiB。前端断开时代理继续持有管道，不关闭输入。服务退出后改用 recover 及完全相同的参数，不得重建日志。
+
+```json
+{"op":"call","tool":"prepare","args":{"windows":false}}
+{"op":"heartbeat"}
+{"op":"call","tool":"snapshot","args":{}}
+{"op":"call","tool":"advance","args":{"windows":false}}
+```
+
+Windows 改传 true。首次明确启动用工具 begin，args.expected 取 prepare 的 ok.lease。重连先 prepare 再核对 snapshot，不把较新的监督序号写入本地游标。逐次 advance 并按完整 lease 与连续 sequence 补读，分别拼接 stdout 与 stderr 的 payload。等待时可重试查询。ready 之后核对完整回执和持久性，业务方持久去重后才用 confirm，args.expected 为 snapshot 的 ok.progress。重复确认不会产生新任务。review 必须人工核实，不自动补发。Windows 发布失败若 visible 为真也要保留证据，回读核对并另外确认目录持久性。
+
+取消用 cancel 并传同一 lease。代理可独立发送 `{"op":"revoke","key":"work"}` 或把键改成 supervisor。closed 只代表封口，drained 才代表后台退出。恢复查询须重新认证和授权。代理关闭标准输入时服务主动撤权并等待排空。进程异常退出后仅用 recover 恢复日志。
