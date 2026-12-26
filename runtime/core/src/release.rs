@@ -1,4 +1,5 @@
 //! Signed, uncompressed application and toolchain packages. See RELEASE.md.
+pub mod launcher;
 mod native;
 mod signature;
 pub use native::{inspect, Image};
@@ -134,6 +135,7 @@ pub struct Limits {
 /// Trusted inventory, independent of the archive and of the publisher's claims.
 /// executable roles must be approved in the build ledger. The target probe must
 /// resolve each provided dependency against the actual installation.
+#[derive(Clone)]
 pub struct Policy {
     pub publisher: [u8; 64],
     pub product: String,

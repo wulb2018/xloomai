@@ -2,6 +2,7 @@ pub(in crate::runtime::v5::allowed) mod endpoint;
 pub(in crate::runtime::v5::allowed) mod gui;
 pub(in crate::runtime::v5::allowed) mod ipc;
 pub(in crate::runtime::v5::allowed) mod jobs;
+pub(in crate::runtime::v5::allowed) mod launcher;
 pub(in crate::runtime::v5::allowed) mod media;
 mod sessions;
 pub(in crate::runtime::v5::allowed) mod vault;
@@ -299,7 +300,7 @@ fn problem(
                 || matches!(op, "directory.copy_file" | "directory.recycle")
                 || e.get_ref()
                     .and_then(|v| v.downcast_ref::<gui::PlatformError>())
-                    .is_some_and(|v| v.0 == "submission_unknown")),
+                    .is_some_and(|v| matches!(v.0, "submission_unknown" | "inspect_installation"))),
             retry: Retry::No,
         }
         .write(o, |o| {
