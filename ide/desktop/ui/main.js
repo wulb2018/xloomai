@@ -117,7 +117,7 @@ function pane(id) {
   if (id !== 'setup') $('secret').value = '';
   if(id!=='vault') $('vaultValue').value='';
   input.disabled = id === 'setup' || id === 'vault';
-  $('action').disabled = input.disabled;
+  refreshAction();
   layout();
 }
 function refresh() {
@@ -127,9 +127,15 @@ function refresh() {
   input.placeholder = mode === 'app' ? '输入内容 · F2 修改应用' :
     state === 'busy' ? '输入补充要求，回车排队' : '想做一个什么软件？';
   sizePrompt();
+  refreshAction();
+}
+function refreshAction() {
+  const recording = state === 'recording';
   const action = state !== 'idle' ? 'stop' : input.value.trim() ? 'send' : 'mic';
   $('window').dataset.state = action;
-  $('action').title = recording ? '结束听写' : action === 'stop' ? '停止' : action === 'send' ? '发送' : '语音输入';
+  const waiting = calls.length > 0 && action === 'send';
+  $('action').disabled = input.disabled || waiting;
+  $('action').title = waiting ? '应用处理完后可发送，输入已保留' : recording ? '结束听写' : action === 'stop' ? '停止' : action === 'send' ? '发送' : '语音输入';
   $('action').setAttribute('aria-label', $('action').title);
 }
 function show(message, error = false, review = false) {
@@ -183,6 +189,7 @@ function unmountPage(){
   inspecting=null;
   pendingPhoto=undefined;
   calls=[];
+  refreshAction();
   lastId=0;
   $('window').removeAttribute('data-inspect');
   // 旧 WindowProxy 的迟到消息不能通过新页面的来源检查。
@@ -197,6 +204,7 @@ function sendNext(){
 function resolvePage(result){
   if(!mounted || !calls.length || calls[0].ticket!==result.pageTicket) return;
   const {id}=calls.shift();
+  refreshAction();
   $('page').contentWindow.postMessage({id,ok:result.ok,error:result.error}, '*');
   sendNext();
   if (inspecting && readout) finishInspection();
@@ -294,7 +302,11 @@ window.addEventListener('message',e=>{
     return;
   }
   calls.push({id,name,args,ticket:++nextTicket});
-  if(calls.length===1)sendNext();
+  if(calls.length===1){
+    hold();
+    refreshAction();
+    sendNext();
+  }
 });
 $('back').onclick=()=>{ if(!calls.length)collapse(); };
 function changeMode() {
@@ -392,6 +404,7 @@ function enter() {
     input.value = '';
     $('task').textContent = '已排队 · ' + queued;
   } else if (state === 'idle') {
+    if (calls.length) return;
     const value = input.value;
     input.value = '';
     submit(value);
@@ -431,7 +444,7 @@ for (let i=0; i<24; ++i) $('wave').append(document.createElement('i'));
 const turn = dictation({
   send,
   editor:()=>({text:input.value,safe:!document.hidden && document.hasFocus() && !composing &&
-    !files.length && $('setup').hidden && $('menu').hidden && $('vault').hidden && state!=='busy'}),
+    !files.length && !calls.length && $('setup').hidden && $('menu').hidden && $('vault').hidden && state!=='busy'}),
   render(r) {
     if (r.remaining!==undefined) {
       const seconds=Math.ceil(r.remaining/1000);

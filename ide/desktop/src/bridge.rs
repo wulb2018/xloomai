@@ -938,6 +938,40 @@ impl Session {
 
     fn receive(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
+        // Preview and studio requests share the busy slot. Dictation has its own host
+        // and must keep receiving control messages while that slot is occupied.
+        match op {
+            "record" => {
+                if let Err(error) = self.begin_dictation(&request["token"]) {
+                    post(json!({"event":"dictation","token":request["token"],"error":error}));
+                }
+            }
+            "dictation" => {
+                if let Err(error) = self.update_dictation(&request) {
+                    self.mic.take();
+                    self.dictation = None;
+                    post(json!({"event":"dictation","token":request["token"],"error":error}));
+                }
+            }
+            "cancel" | "finish" => {
+                if let Some((id, tx)) = &self.mic {
+                    if request["token"].as_i64() == Some(*id) {
+                        if op == "cancel" {
+                            self.mic.take();
+                            self.dictation = None;
+                        } else {
+                            tx.finish();
+                        }
+                    }
+                }
+            }
+            _ => return self.receive_task(request),
+        }
+        Ok(())
+    }
+
+    fn receive_task(&mut self, request: Value) -> Result<()> {
+        let op = request["op"].as_str().unwrap_or("");
         if matches!(op, "save" | "removeModel" | "forget" | "rebuildSettings")
             && request["revision"].as_i64() != Some(self.revision)
         {
@@ -1016,30 +1050,6 @@ impl Session {
                 "rebuildSettings" => self.rebuild()?,
                 "save" | "probe" => self.configure(request)?,
                 "removeModel" | "forget" => self.forget(&request)?,
-                "record" => {
-                    if let Err(error) = self.begin_dictation(&request["token"]) {
-                        post(json!({"event":"dictation","token":request["token"],"error":error}));
-                    }
-                }
-                "dictation" => {
-                    if let Err(error) = self.update_dictation(&request) {
-                        self.mic.take();
-                        self.dictation = None;
-                        post(json!({"event":"dictation","token":request["token"],"error":error}));
-                    }
-                }
-                "cancel" | "finish" => {
-                    if let Some((id, tx)) = &self.mic {
-                        if request["token"].as_i64() == Some(*id) {
-                            if op == "cancel" {
-                                self.mic.take();
-                                self.dictation = None;
-                            } else {
-                                tx.finish();
-                            }
-                        }
-                    }
-                }
                 "submit" => self.submit(
                     request["input"].as_str().ok_or("没有输入")?,
                     request["app"] == true,
