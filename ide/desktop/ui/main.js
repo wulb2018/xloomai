@@ -42,6 +42,7 @@ function renderPermission(r){
   const a=item.approval, b=a.binding, s=b.scope;
   permissionTicket=r.ticket;
   const localProvider={
+    'local-program-v1':'xstudio-program','local-command-v1':'xstudio-command',
     'local-directory-v1':'xstudio-local','local-read-file-v1':'xstudio-read',
     'local-create-file-v1':'xstudio-create','local-write-file-v1':'xstudio-write'
   };
@@ -663,7 +664,13 @@ host.addEventListener('message', ({data:r}) => {
       if(listingTicket){
         const {offer}=r.listing.page, b=offer.evidence.binding;
         const expiry=new Date(offer.expires).toLocaleString('zh-CN',{hour12:false});
-        if(['local-create-file-v1','local-write-file-v1'].includes(b.scope.provider)){
+        if(r.listing.native){
+          const n=r.listing.native, command=b.scope.provider==='local-command-v1';
+          $('permissionKind').value=command?'command':'program';
+          const details=JSON.parse(b.scope.limits)[1];
+          const intro=command?'前台命令 · '+n.command:'前台程序';
+          show(b.scope.app+' · '+intro+'\n'+b.purpose+'\n参数 '+JSON.stringify(n.args)+'\n程序 SHA-256 '+details[5]+'\n\n“允许 7 天”只直接运行安装目录中此版本的程序，参数和目录固定，空环境和空输入，限 5 秒，不转后台。运行中停止也会撤销本项。到期时间为 '+expiry+'。\n\n仅这次沿用普通确认方式。\n'+r.text,false,true);
+        }else if(['local-create-file-v1','local-write-file-v1'].includes(b.scope.provider)){
           const create=b.scope.provider==='local-create-file-v1';
           $('permissionKind').value=create?'create':'write';
           const title=create?'新建文件':'改写文件';

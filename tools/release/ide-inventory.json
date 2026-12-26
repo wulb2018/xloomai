@@ -34,11 +34,11 @@
         64
       ],
       "ide/desktop/ui/main.js": [
-        91,
-        93,
+        92,
         94,
         95,
-        96
+        96,
+        97
       ],
       "ide/dist.sh": [
         10,
@@ -624,7 +624,7 @@
     ".md": 4,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 53,
+    ".rs": 54,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
@@ -640,7 +640,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "05e297dc22a8af17121ecacd32f5bb5e9a243e7a0fcd5b6471cd52a3661923e6",
+  "inputs_sha256": "ee1a6f4bc8b8e1cd995f88c8f9fdc82435a4d711da77f2a5a74c3fd293ce873d",
   "x_packages": {
     "ide/controller": {
       "sources": 7,

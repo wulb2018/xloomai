@@ -972,6 +972,9 @@ impl Session {
     }
 
     fn pump(&mut self) -> Result<()> {
+        if self.poll_native()? {
+            return Ok(());
+        }
         let Some(app) = self.busy else { return Ok(()) };
         let host = if app { &mut self.app } else { &mut self.studio };
         let h = host.as_mut().ok_or("宿主未启动")?;
@@ -1103,6 +1106,8 @@ impl Session {
                         m.starts_with("请求确认 · list_folder\n")
                             || m.starts_with("请求确认 · read_computer_file\n")
                             || m.starts_with("请求确认 · change_file\n")
+                            || m.starts_with("请求确认 · run_program\n")
+                            || m.starts_with("请求确认 · command\n")
                     })
                     && self.listing_review(&r["ok"]["message"])?
                 {
@@ -1220,6 +1225,7 @@ impl Session {
             self.history.clear_offer();
         }
         if op == "stop" {
+            let cancelled = self.stop_native();
             self.draft_pending = None;
             self.resident_review = None;
             self.page_ticket = None;
@@ -1234,6 +1240,7 @@ impl Session {
                 self.parallel = Default::default();
                 self.processes = Default::default();
             }
+            cancelled?;
             post(json!({"event":"stopped","app":self.app.is_some()}));
         } else if self.busy.is_none() {
             match op {
@@ -1345,6 +1352,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 Err(_) => Ok(()),
             };
             if let Err(e) = done.and_then(|_| s.pump()) {
+                let _ = s.stop_native();
                 s.busy = None;
                 s.waiting = false;
                 s.device = Default::default();
@@ -1355,6 +1363,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 post(report);
             }
         }
+        let _ = s.stop_native();
     });
     (tx, handle)
 }
