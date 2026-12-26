@@ -579,7 +579,12 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
     let mut lines: VecDeque<String> = VecDeque::new();
     let mut asks: VecDeque<Ask> = VecDeque::new();
     // 一次做一件，结果按写下来的顺序出来。
-    let mut doing: Option<(u64, &Tool)> = None;
+    enum Pending<'a> {
+        Call(&'a Tool),
+        // 批准和放弃也是异步请求。收到对应回执，这行命令才结束。
+        Draft(bool),
+    }
+    let mut doing: Option<(u64, Pending<'_>)> = None;
     let (mut ended, mut leave) = (false, false);
     loop {
         // 输入完了：有网络服务或者常驻工具就接着运行，没有就做完手里的再停。
@@ -601,9 +606,18 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
                     prompt("同意吗？(y/N) ");
                 }
                 let error = j.get("error").map(plain);
-                match doing.take_if(|(id, _)| j.get("id").and_then(Json::u64) == Some(*id)) {
+                let reply = j.get("id").and_then(Json::u64);
+                match doing.take_if(|(id, _)| reply == Some(*id)) {
                     None => error.iter().for_each(|e| eprintln!("{e}")),
-                    Some((_, tool)) => {
+                    Some((_, Pending::Draft(yes))) => {
+                        if let Some(e) = error {
+                            eprintln!("{e}");
+                        } else {
+                            eprintln!("{}", if yes { "同意了" } else { "没有执行" });
+                        }
+                        prompt(if asks.is_empty() { "> " } else { "同意吗？(y/N) " });
+                    }
+                    Some((_, Pending::Call(tool))) => {
                         let ok = j.get("ok").unwrap_or(&Json::Null);
                         match (error, j.get("draft").and_then(Json::u64)) {
                             (Some(e), _) => eprintln!("{e}"),
@@ -631,7 +645,13 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
                 leave = true;
             }
             if let Some(ask) = asks.pop_front() {
-                s.decide(ask, yes);
+                let draft = matches!(ask, Ask::Draft(_));
+                let id = s.decide(ask, yes);
+                if draft {
+                    doing = Some((id, Pending::Draft(yes)));
+                    continue;
+                }
+                // 换线确认可以发生在工具或草稿执行中，不能覆盖原来的等待编号。
             }
             eprintln!("{}", if yes { "同意了" } else { "没有执行" });
             prompt("> ");
@@ -648,7 +668,7 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
                 }
                 Some(name) => match find(tools, name).and_then(|t| Ok((t, arguments(t, &parts[1..])?))) {
                     Ok((t, given)) => {
-                        doing = Some((s.call(t, &given), t));
+                        doing = Some((s.call(t, &given), Pending::Call(t)));
                         break;
                     }
                     Err(why) => eprintln!("{why}"),
