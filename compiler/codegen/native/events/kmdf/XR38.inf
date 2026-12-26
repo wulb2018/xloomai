@@ -1,0 +1,50 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Vendor%
+DriverVer=12/26/2026,1.0.0.0
+CatalogFile=XR38.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Vendor%=Models,NTamd64.10.0...26100
+
+[Models.NTamd64.10.0...26100]
+%Device%=Counter,Root\XloomR38
+
+[Counter.NT]
+CopyFiles=DriverFiles
+
+[DestinationDirs]
+DriverFiles=13
+
+[DriverFiles]
+XR38.sys
+
+[Counter.NT.Services]
+AddService=XR38,0x00000002,Service
+
+[Service]
+DisplayName=%Device%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\XR38.sys
+
+[Counter.NT.Wdf]
+KmdfService=XR38,Framework
+
+[Framework]
+KmdfLibraryVersion=1.35
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+XR38.sys=1
+
+[Strings]
+Vendor="Xloom Lab"
+Device="Xloom R38 Synthetic Counter"
+Disk="Xloom R38 x64"
