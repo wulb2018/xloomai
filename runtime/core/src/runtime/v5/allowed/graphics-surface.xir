@@ -1,0 +1,158 @@
+xir 0.2
+unit "std.graphics" library
+
+type "std.graphics.Adapter" record size 32 align 8 {
+    backend: "std.graphics.Backend" @0
+    upload_bytes: "I64" @8
+    max_pixels: "I64" @16
+    compute: "Bool" @24
+}
+
+type "std.graphics.Backend" choice size 4 align 4 {
+    d3d12
+    vulkan
+    software
+}
+
+type "std.graphics.Draw" record size 48 align 8 {
+    layer: "I64" @0
+    pipeline: "std.graphics.Pipeline" @8
+    first: "I64" @32
+    count: "I64" @40
+}
+
+type "std.graphics.Event" record size 40 align 8 {
+    sequence: "I64" @0
+    input: "std.graphics.Input" @8
+}
+
+type "std.graphics.Frame" record size 104 align 8 {
+    number: "I64" @0
+    size: "std.window.Size" @8
+    clear: "I64" @32
+    vertices: "List[std.graphics.Vertex]" @40
+    texture: "Option[std.media.Raster]" @48
+    draws: "List[std.graphics.Draw]" @96
+}
+
+type "std.graphics.Input" choice size 32 align 8 {
+    resized(size: "std.window.Size" @8)
+    key(name: "String" @8, down: "Bool" @24)
+    minimized
+    restored(size: "std.window.Size" @8)
+    device_lost
+    closed
+}
+
+type "std.graphics.Pipeline" record size 24 align 8 {
+    shader: "std.graphics.Shader" @0
+    depth: "Bool" @16
+    blend: "Bool" @17
+}
+
+type "std.graphics.Shader" choice size 16 align 8 {
+    color
+    textured
+    installed(asset: "I64" @8)
+}
+
+type "std.graphics.Surface" record size 40 align 8 {
+    title: "String" @0
+    size: "std.window.Size" @16
+}
+
+type "std.graphics.SurfaceId" distinct "I64"
+
+type "std.graphics.Vertex" record size 48 align 8 {
+    x: "F64" @0
+    y: "F64" @8
+    z: "F64" @16
+    u: "F64" @24
+    v: "F64" @32
+    rgba: "I64" @40
+}
+
+type "std.media.Extent" record size 16 align 8 {
+    width: "I64" @0
+    height: "I64" @8
+}
+
+type "std.media.Raster" record size 40 align 8 {
+    size: "std.media.Extent" @0
+    stride: "I64" @16
+    data: "Bytes" @24
+}
+
+type "std.system.ErrorKind" choice size 24 align 8 {
+    not_found
+    already_exists
+    bad_path
+    wrong_kind
+    permission_denied
+    busy
+    too_large
+    invalid_length
+    invalid_position
+    invalid_capacity
+    invalid_state
+    invalid_utf8
+    unexpected_eof(available: "Option[I64]" @8)
+    would_block
+    closed
+    broken_pipe
+    timed_out
+    cancelled
+    failed
+    other(name: "String" @8)
+}
+
+type "std.system.Origin" choice size 4 align 4 {
+    os
+    policy
+    library
+    reconstructed
+    unknown
+}
+
+type "std.system.Progress" choice size 40 align 8 {
+    not_applicable
+    unknown
+    bytes(requested: "Option[I64]" @8, completed: "Option[I64]" @24)
+}
+
+type "std.system.RawCode" choice size 32 align 8 {
+    present(domain: "String" @8, code: "I64" @24)
+    absent
+    not_recorded
+}
+
+type "std.system.Retry" choice size 4 align 4 {
+    unknown
+    no
+    when_ready
+}
+
+type "std.system.SystemErr" record size 128 align 8 {
+    operation: "String" @0
+    origin: "std.system.Origin" @16
+    kind: "std.system.ErrorKind" @24
+    raw: "std.system.RawCode" @48
+    progress: "std.system.Progress" @80
+    outcome_known: "Bool" @120
+    retry: "std.system.Retry" @124
+}
+
+type "std.window.Size" record size 24 align 8 {
+    width: "I64" @0
+    height: "I64" @8
+    scale: "I64" @16
+}
+
+iface "std.graphics.Graphics" @1 {
+    fn open(request: "std.graphics.Surface") -> "Result[std.graphics.SurfaceId, std.system.SystemErr]" uses fire
+    fn adapter(id: "std.graphics.SurfaceId") -> "Result[std.graphics.Adapter, std.system.SystemErr]"
+    fn next(id: "std.graphics.SurfaceId", timeout_ms: "I64") -> "Result[Option[std.graphics.Event], std.system.SystemErr]"
+    fn present(id: "std.graphics.SurfaceId", frame: "std.graphics.Frame") -> "Result[Unit, std.system.SystemErr]" uses fire
+    fn fence(id: "std.graphics.SurfaceId", number: "I64", timeout_ms: "I64") -> "Result[Bool, std.system.SystemErr]"
+    fn close(id: "std.graphics.SurfaceId") -> "Unit"
+}
