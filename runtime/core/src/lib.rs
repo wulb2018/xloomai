@@ -34,6 +34,7 @@ pub mod loader;
 pub mod mapper;
 mod plan;
 mod program;
+pub use program::speech::ProcessRecognizer;
 pub mod project;
 pub mod region;
 pub mod runtime;

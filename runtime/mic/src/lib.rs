@@ -6,10 +6,15 @@ mod system;
 
 /// Use the installed local recognizer exclusively, with no network fallback.
 pub fn transcribe_pcm(samples: &[i16]) -> Result<String, String> {
+    transcribe(&dictation_wav(samples)?)
+}
+
+/// Encode a bounded mono 16 kHz recording for a local dictation worker.
+pub fn dictation_wav(samples: &[i16]) -> Result<Vec<u8>, String> {
     if samples.is_empty() || samples.len() > LONGEST {
         return Err("录音长度无效".into());
     }
-    transcribe(&wav(samples))
+    Ok(wav(samples))
 }
 
 /// 语音识别服务通用的格式：16 kHz、单声道、16 位。
