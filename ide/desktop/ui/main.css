@@ -144,3 +144,6 @@ body:has(#askDraft[open]) #window{min-height:300px}
 #permissionReview #confirmWithdrawal{background:white}
 #permissionReview p{font-size:13px;margin:0 0 8px}
 #permissions>.sub{margin-bottom:0}
+#writeHistory{margin:8px 0;color:var(--muted);font-size:13px}
+#writeHistory summary{cursor:pointer}
+#writeReceipts{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;max-height:12em;overflow:auto;user-select:text}

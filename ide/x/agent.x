@@ -1147,6 +1147,114 @@ strand Studio @1 {
         return access_plan(link: link, model: model, profile: profile, kind: "read_computer_file")
     }
 
+    var guarded_write: Bool = false
+    var writing: Option[String] = none
+
+    /// 生成待写入请求。文件内容只在受信桌面与主控间传递，不进入授权历史。
+    tool writing_plan(link: Connection, model: String, profile: String) -> Option[String] {
+        const base = access_plan(
+            link: link,
+            model: model,
+            profile: profile,
+            kind: "change_file",
+        ) else {
+            return none
+        }
+        const args = queue[0].args
+        if field(v: args, key: "action") != "write" {
+            return none
+        }
+        const data = json.get[String](value: args, path: "$.content") else {
+            return none
+        }
+        const path = local_path(field(v: args, key: "path")).lower()
+        if data.bytes().len() > 65536 or data.contains("\u{0}") or path.ends_with(
+            "/agents.md",
+        ) or path.ends_with("/skill.md") {
+            return none
+        }
+        return some(json.encode([base, data]))
+    }
+
+    /// 展示分权选项后禁止退回普通覆盖。执行前再次核对并一次性取走。
+    tool claim_write(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+        execute_now: Bool,
+    ) -> Bool {
+        hold {
+            if writing_plan(link: link, model: model, profile: profile) != some(expected) {
+                return false
+            }
+            set guarded_write = true
+            if execute_now {
+                set writing = copy(some(fingerprint(expected)))
+                set paused = false
+                set busy = true
+                set target_json = copy("")
+                set requested_by = none
+            }
+            return true
+        }
+    }
+
+    /// 只接受本次写入结果。失败或未确认均中断本轮，不自动重试。
+    tool writing_result(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+        confirmed: Bool,
+    ) -> Panel uses fire {
+        if writing != some(fingerprint(expected)) {
+            return say("写入请求已失效，请核对文件。")
+        }
+        set writing = none
+        set guarded_write = false
+        set busy = false
+        if not confirmed or writing_identity(
+            link: link,
+            model: model,
+            profile: profile,
+            expected: expected,
+        ) == false {
+            set queue = copy([])
+            set messages = copy([])
+            set captures = copy([])
+            set interactive = false
+            return say(
+                "写入或记录未确认，本轮已停止。请核对目标文件，可能已写入部分或全部内容。在授权记录中查看本窗口写入详情。旧内容请在同目录 X-Recovery 中查找 .bak，勿使用 .part。",
+            )
+        }
+        set ready_result = copy(some("已写入文件。"))
+        const reply = fire dispatch(input: "", link: link, model: model)
+            compensate none
+        return reply
+    }
+
+    fn writing_identity(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+    ) -> Bool {
+        const owner = notice_owner(link: link, model: model, profile: profile) else {
+            return false
+        }
+        const plan = json.decode[List[String]](expected) else {
+            return false
+        }
+        if plan.len() != 2 or queue.is_empty() {
+            return false
+        }
+        const path = local_path(field(v: queue[0].args, key: "path"))
+        return plan[0] == json.encode(
+            [owner.project, owner.provider, owner.model, path, queue[0].id, fingerprint(revision)],
+        ) and desk.read_text("apps/\{active}.json").unwrap_or("") == revision
+    }
+
     fn access_plan(
         link: Connection,
         model: String,
@@ -1162,7 +1270,10 @@ strand Studio @1 {
             return none
         }
         const path = local_path(field(v: queue[0].args, key: "path"))
-        if kind == "read_computer_file" {
+        if path.lower().split("/").contains("x-recovery") {
+            return none
+        }
+        if kind == "read_computer_file" or kind == "change_file" {
             const name = path.lower()
             if not (name.ends_with(".md") or name.ends_with(".txt")) or [
                 "secret",
@@ -1453,6 +1564,7 @@ strand Studio @1 {
 
     fn authorize(call: Action, link: Connection, model: String) -> Result[Panel, String] {
         var hint = ""
+        set guarded_write = false
         set requested_by = none
         set target_json = copy("")
         if call.name == "use_connector" or (
@@ -1499,7 +1611,7 @@ strand Studio @1 {
             const spec = isolated(call: call, bin: kit.place())?
             set target_json = copy(json.encode(spec))
             set hint = "此操作的结果将发给所选模型。"
-            if call.name == "list_folder" or call.name == "read_computer_file" {
+            if call.name == "list_folder" or call.name == "read_computer_file" or call.name == "change_file" {
                 set requested_by = copy(some(command_owner(link: link, model: model)))
             }
             if call.name == "change_file" {
@@ -2870,6 +2982,7 @@ strand Studio @1 {
             return ok(panel)
         }
         if input == "/取消" {
+            set guarded_write = false
             set captures = copy([])
             set interactive = false
             set target_json = copy("")
@@ -2902,11 +3015,14 @@ strand Studio @1 {
             if call.name == "ask_user" {
                 take_result(output: input, anthropic: link.anthropic)
             } else if input == "/确认" {
+                if guarded_write and call.name == "change_file" {
+                    return err("写入审批已失效，请取消后重新申请。")
+                }
                 if not target_json.is_empty() {
-                    if shell_action(call.name) and requested_by != some(
+                    if (shell_action(call.name) or requested_by.is_some()) and requested_by != some(
                         command_owner(link: link, model: model),
                     ) {
-                        return err("项目或模型已变更，请取消后重新申请命令。")
+                        return err("项目或模型已变更，请取消后重新申请操作。")
                     }
                     if call.name == "command" {
                         if next_job >= 9007199254740991 {

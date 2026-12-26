@@ -19,7 +19,7 @@ const IMAGE: &str = "recovery.Permissions.xs";
 pub(super) struct History {
     ticket: u64,
     pending: Option<Pending>,
-    visible: Option<(bool, i64, Value)>,
+    visible: Option<(Kind, i64, Value)>,
 }
 
 impl Host {
@@ -68,9 +68,11 @@ impl Session {
         }
         let stale = "授权记录已变化，请重新查看。";
         let action = request["action"].as_str().unwrap_or("");
-        let read = match request["kind"].as_str() {
-            Some("read") => true,
-            Some("names") | None => false,
+        let kind = match request["kind"].as_str() {
+            Some("read") => Kind::Read,
+            Some("create") => Kind::Create,
+            Some("write") => Kind::Write,
+            Some("names") | None => Kind::Names,
             _ => return Err(stale.into()),
         };
         let (index, expected) = if action == "open" {
@@ -79,8 +81,8 @@ impl Session {
             if request["ticket"].as_str() != Some(old.as_str()) {
                 return Err(stale.into());
             }
-            let (was_read, index, seen) = visible.ok_or(stale)?;
-            if read != was_read {
+            let (previous_kind, index, seen) = visible.ok_or(stale)?;
+            if kind != previous_kind {
                 return Err(stale.into());
             }
             match action {
@@ -90,24 +92,24 @@ impl Session {
                 _ => return Err(stale.into()),
             }
         };
-        let mut host = self.permission_host(read)?;
+        let mut host = self.permission_host(kind)?;
         if let Some(seen) = expected {
             let uncertain = "本地撤销结果未确认，请重新查看并核对提供方。";
             let scope = &seen["approval"]["binding"]["scope"];
-            if read || scope["provider"] == "local-directory-v1" && scope["principal"] == SPACE {
-                if read
-                    && (scope["provider"] != "local-read-file-v1"
-                        || scope["principal"] != READ_SPACE)
-                {
-                    return Err(stale.into());
-                }
+            let matches =
+                scope["provider"] == kind.provider() && scope["principal"] == kind.principal();
+            // Legacy directory history may also contain local-only decisions.
+            if !matches && kind != Kind::Names {
+                return Err(stale.into());
+            }
+            if matches {
                 let serial = seen["approval"]["serial"].as_i64().ok_or(stale)?;
                 let current = host.query(STRAND, "history", json!({"index":index}))?;
                 if current != seen {
                     return Err(stale.into());
                 }
-                if read {
-                    self.reader(false)?
+                if kind != Kind::Names {
+                    self.file_book(kind, false)?
                         .withdraw(serial)
                         .map_err(|_| uncertain)?;
                 } else {
@@ -129,7 +131,7 @@ impl Session {
         let page = reply.get_mut("ok").ok_or(stale)?;
         if page["record_seen"].is_object() {
             self.history.visible = Some((
-                read,
+                kind,
                 page["index"].as_i64().ok_or(stale)?,
                 page["record_seen"].clone(),
             ));
@@ -139,30 +141,63 @@ impl Session {
 }
 
 const LIST: &str = "xide.Listing";
-const READ_SPACE: &str = "xstudio-read";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Names,
+    Read,
+    Create,
+    Write,
+}
+
+impl Kind {
+    fn writing(self) -> bool {
+        matches!(self, Self::Create | Self::Write)
+    }
+    fn principal(self) -> &'static str {
+        match self {
+            Self::Names => SPACE,
+            Self::Read => "xstudio-read",
+            Self::Create => "xstudio-create",
+            Self::Write => "xstudio-write",
+        }
+    }
+    fn provider(self) -> &'static str {
+        match self {
+            Self::Names => "local-directory-v1",
+            Self::Read => "local-read-file-v1",
+            Self::Create => "local-create-file-v1",
+            Self::Write => "local-write-file-v1",
+        }
+    }
+}
+
 const SPACE: &str = "xstudio-local";
 const STALE: &str = "目标、项目、模型或审批已变化。请重新申请。";
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Pending {
-    read: bool,
+    kind: Kind,
     token: String,
     plan: String,
     shown: Value,
     created: Instant,
 }
 impl History {
+    pub(super) fn write_pending(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.kind.writing())
+    }
     pub(super) fn clear_offer(&mut self) {
         self.pending = None;
     }
 }
 
 impl Session {
-    fn permission_host(&self, read: bool) -> Result<Host> {
-        let dir = self.root.join(if read {
-            "read-permissions"
-        } else {
-            "permissions"
+    fn permission_host(&self, kind: Kind) -> Result<Host> {
+        let dir = self.root.join(match kind {
+            Kind::Read => "read-permissions",
+            Kind::Create => "create-permissions",
+            Kind::Write => "write-permissions",
+            Kind::Names => "permissions",
         });
         Host::start(
             &self.bin,
@@ -175,14 +210,20 @@ impl Session {
         .map_err(|_| "授权记录被占用或无法读取，请稍后重试。".into())
     }
 
-    fn reader(&self, first: bool) -> Result<Book> {
-        let path = self.root.join("read.book");
+    fn file_book(&self, kind: Kind, first: bool) -> Result<Book> {
+        let (name, provider) = match kind {
+            Kind::Names => return Err(STALE.into()),
+            Kind::Read => ("read.book", Provider::ReadFile),
+            Kind::Create => ("create.book", Provider::CreateFile),
+            Kind::Write => ("write.book", Provider::WriteFile),
+        };
+        let path = self.root.join(name);
         if first && !path.try_exists().map_err(why)? {
-            Book::create(&path, READ_SPACE, Provider::ReadFile)
+            Book::create(&path, kind.principal(), provider)
         } else {
-            Book::recover(&path, READ_SPACE, Provider::ReadFile)
+            Book::recover(&path, kind.principal(), provider)
         }
-        .map_err(|_| "文件读取记录不可用，请检查原件或稍后重试。".into())
+        .map_err(|_| "文件授权记录不可用，请检查原件或稍后重试。".into())
     }
 
     fn book(&self, first: bool) -> Result<DirectoryBook> {
@@ -200,14 +241,24 @@ impl Session {
             return Ok(false);
         }
         self.history.clear_offer();
-        let read = message
-            .as_str()
-            .is_some_and(|m| m.starts_with("请求确认 · read_computer_file\n"));
-        match self.listing(read, None) {
+        let text = message.as_str().unwrap_or("");
+        let kind = if text.starts_with("请求确认 · read_computer_file\n") {
+            Kind::Read
+        } else if text.starts_with("请求确认 · change_file\n") {
+            Kind::Create
+        } else {
+            Kind::Names
+        };
+        match self.listing(kind, None, false) {
             Ok(Some(description)) => {
                 post(json!({"event":"answer","text":message,"review":true,"listing":description}));
             }
             Ok(None) => {}
+            Err(e) if kind.writing() => {
+                post(
+                    json!({"event":"answer","text":format!("无法核对写入请求。{e}\n请核对文件并输入 /取消 结束本轮。"),"review":false}),
+                );
+            }
             Err(e) => {
                 post(
                     json!({"event":"answer","text":format!("{}\n仅可单次确认。{e}",message.as_str().unwrap_or("")),"review":true}),
@@ -225,11 +276,45 @@ impl Session {
         {
             return Err(STALE.into());
         }
-        self.listing(pending.read, Some(pending))?;
+        self.listing(pending.kind, Some(pending), false)?;
         Ok(())
     }
 
-    fn listing(&mut self, read: bool, approved: Option<Pending>) -> Result<Option<Value>> {
+    pub(super) fn confirm_write_once(&mut self, request: &Value) -> Result<()> {
+        let pending = self.history.pending.take().ok_or(STALE)?;
+        if request["ticket"].as_str() != Some(pending.token.as_str())
+            || !pending.kind.writing()
+            || pending.created.elapsed() > Duration::from_secs(300)
+            || !self.history_available()
+        {
+            return Err(STALE.into());
+        }
+        self.listing(pending.kind, Some(pending), true)?;
+        Ok(())
+    }
+
+    fn claim_write(&mut self, identity: &Value, plan: &Value, execute_now: bool) -> Result<()> {
+        let mut args = identity.clone();
+        args["expected"] = plan.clone();
+        args["execute_now"] = json!(execute_now);
+        if self
+            .studio
+            .as_mut()
+            .ok_or(STALE)?
+            .query("xide.Studio", "claim_write", args)?
+            != true
+        {
+            return Err(STALE.into());
+        }
+        Ok(())
+    }
+
+    fn listing(
+        &mut self,
+        kind: Kind,
+        approved: Option<Pending>,
+        once: bool,
+    ) -> Result<Option<Value>> {
         self.verify_selection(false)?;
         let (_config_guard, unchanged) = self.document.lock()?;
         if !unchanged {
@@ -252,16 +337,31 @@ impl Session {
         });
         let plan = self.studio.as_mut().ok_or(STALE)?.query(
             "xide.Studio",
-            if read { "reading_plan" } else { "listing_plan" },
+            match kind {
+                Kind::Names => "listing_plan",
+                Kind::Read => "reading_plan",
+                Kind::Create | Kind::Write => "writing_plan",
+            },
             identity.clone(),
         )?;
+        if kind.writing() && plan.is_null() && approved.is_none() {
+            return Ok(Some(Value::Null));
+        }
         let raw = plan
             .as_str()
             .ok_or("仅支持已保存项目的普通目录列名或非敏感 txt、md 正文。")?;
+        if kind.writing() && approved.is_none() {
+            self.claim_write(&identity, &plan, false)?;
+        }
+        let [base, content] = if kind.writing() {
+            serde_json::from_str::<[String; 2]>(raw).map_err(why)?
+        } else {
+            [raw.to_owned(), String::new()]
+        };
         let [app, provider, engine, path, _, source]: [String; 6] =
-            serde_json::from_str(raw).map_err(why)?;
+            serde_json::from_str(&base).map_err(why)?;
         let target = Path::new(&path);
-        let dir = if read {
+        let dir = if kind != Kind::Names {
             target.parent().ok_or(STALE)?
         } else {
             target
@@ -275,23 +375,50 @@ impl Session {
             return Err(STALE.into());
         }
         // Do not persist access through a junction, short alias or the profile itself.
-        for part in target.ancestors() {
+        // Classify only the initial write request. Once displayed, a change
+        // between absent and existing must never change the approved operation.
+        let kind = if kind.writing() && approved.is_none() {
+            match target.symlink_metadata() {
+                Ok(m) if m.is_file() => Kind::Write,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Kind::Create,
+                _ => return Err(STALE.into()),
+            }
+        } else {
+            kind
+        };
+        let checked = if kind == Kind::Create {
+            if !matches!(target.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+            {
+                return Err(STALE.into());
+            }
+            dir
+        } else {
+            target
+        };
+        for part in checked.ancestors() {
             if part.symlink_metadata().map_err(why)?.file_attributes() & 0x400 != 0 {
                 return Err("链接目录不能记住授权。".into());
             }
         }
-        let absolute = target.canonicalize().map_err(why)?;
+        let absolute = checked.canonicalize().map_err(why)?;
         let actual = absolute
             .to_str()
             .and_then(|p| p.strip_prefix(r"\\?\"))
             .ok_or(STALE)?;
-        if !actual.eq_ignore_ascii_case(&path.replace('/', r"\"))
+        if !actual.eq_ignore_ascii_case(&checked.to_str().ok_or(STALE)?.replace('/', r"\"))
             || absolute.starts_with(self.root.canonicalize().map_err(why)?)
         {
             return Err("仅支持普通本地目录。".into());
         }
         let publisher = format!("{source}/{provider}");
-        let purpose = if read {
+        let purpose = if kind == Kind::Create {
+            format!(
+                "允许 {} 的 {engine} 在名称空缺时新建 {path}",
+                v.address()?.0
+            )
+        } else if kind == Kind::Write {
+            format!("允许 {} 的 {engine} 备份并改写 {path}", v.address()?.0)
+        } else if kind == Kind::Read {
             format!("向 {} 的 {engine} 发送 {path} 的文本内容", v.address()?.0)
         } else {
             format!(
@@ -313,12 +440,12 @@ impl Session {
             delegated: false,
             preview: false,
         };
-        let mut host = self.permission_host(read)?;
+        let mut host = self.permission_host(kind)?;
         let last = host.query(STRAND, "browse", json!({"index":-1}))?;
         let total = last["ok"]["total"].as_i64().ok_or(STALE)?;
         let first = total == 0 && approved.is_none();
         let subject = Subject {
-            principal: READ_SPACE,
+            principal: kind.principal(),
             app: &app,
             publisher: &publisher,
             version: &source,
@@ -335,13 +462,20 @@ impl Session {
             name: target.file_name().and_then(|s| s.to_str()).ok_or(STALE)?,
             max_bytes: 65536,
         };
-        let action = Action::ReadFile(&leaf);
+        let action = if kind == Kind::Create {
+            Action::CreateFile(&leaf)
+        } else if kind == Kind::Write {
+            Action::WriteFile(&leaf)
+        } else {
+            Action::ReadFile(&leaf)
+        };
         enum Local {
             Names(DirectoryBook),
             Text(Book),
         }
-        let mut book = if read {
-            Local::Text(self.reader(first)?)
+        let temporary;
+        let mut book = if kind != Kind::Names {
+            Local::Text(self.file_book(kind, first)?)
         } else {
             Local::Names(self.book(first)?)
         };
@@ -385,7 +519,33 @@ impl Session {
                 }
             }
         }
-        let serial = if let Some(n) = existing {
+        // A one-shot approval is scoped to this operation only. It must recheck
+        // the exact same object and never take the ordinary upsert path.
+        let serial = if once {
+            let pending = approved.as_ref().ok_or(STALE)?;
+            let preview = host.query(STRAND, "preview", json!({"offer":value}))?;
+            if preview["ok"] != pending.shown || existing.is_some() {
+                return Err(STALE.into());
+            }
+            temporary = tempfile::tempdir().map_err(why)?;
+            let one = Book::create(
+                &temporary.path().join("once.book"),
+                kind.principal(),
+                if kind == Kind::Create {
+                    Provider::CreateFile
+                } else {
+                    Provider::WriteFile
+                },
+            )
+            .map_err(why)?;
+            let offer = one.offer(&subject, &action, expires).map_err(why)?;
+            if offer.value()["evidence"]["binding"] != value["evidence"]["binding"] {
+                return Err(STALE.into());
+            }
+            let n = one.approve(offer, &subject, &action).map_err(why)?;
+            book = Local::Text(one);
+            n
+        } else if let Some(n) = existing {
             if approved.is_some() {
                 return Err(STALE.into());
             }
@@ -403,7 +563,7 @@ impl Session {
                 self.history.ticket = self.history.ticket.checked_add(1).ok_or(STALE)?;
                 let token = self.history.ticket.to_string();
                 self.history.pending = Some(Pending {
-                    read,
+                    kind,
                     token: token.clone(),
                     plan: raw.to_owned(),
                     shown: page.clone(),
@@ -430,11 +590,55 @@ impl Session {
             serial
         };
         let proof = proof_for(&book, serial).map_err(why)?;
-        if existing.is_none() {
+        if existing.is_none() && !once {
             if host.query(STRAND, "may_request", json!({"proof":proof}))? != true {
                 return Err(STALE.into());
             }
             host.save_history()?;
+        }
+        if kind.writing() {
+            let Local::Text(b) = &book else {
+                return Err(STALE.into());
+            };
+            self.claim_write(&identity, &plan, true)?;
+            let outcome = if kind == Kind::Create {
+                b.write_file(serial, &subject, &leaf, content.as_bytes())
+                    .map(|_| None)
+            } else {
+                b.write_file_backed_up(serial, &subject, &leaf, content.as_bytes())
+                    .map(Some)
+            };
+            let written = outcome.is_ok()
+                && (kind == Kind::Create
+                    || proof_for(&book, serial).is_ok_and(|current| current == proof));
+            // Exclusive creation changes the binding (the name is no longer
+            // vacant). Only the pre-execution proof can record this use.
+            let recorded = once
+                || (written
+                    && host
+                        .query(STRAND, "used", json!({"proof":proof}))
+                        .is_ok_and(|v| v == true)
+                    && host.save_history().is_ok());
+            // Kept in the trusted desktop only. Neither backup names nor system
+            // errors should be replayed to the model as tool instructions.
+            let detail = match outcome {
+                Ok(Some(relative)) => format!("原件备份在 {}", dir.join(relative).display()),
+                Ok(None) => "新建完成".to_owned(),
+                Err(e) => format!("写入未确认，请核对原件和 X-Recovery。{e}"),
+            };
+            post(
+                json!({"event":"writeReceipt","path":path,"confirmed":written && recorded,"detail":detail}),
+            );
+            identity["expected"] = plan;
+            identity["confirmed"] = json!(written && recorded);
+            self.studio
+                .as_mut()
+                .ok_or(STALE)?
+                .call(1, "xide.Studio", "writing_result", identity, 600000)
+                .map_err(|_| "文件可能已写入，请核对后再操作。")?;
+            self.poll = Some(Instant::now());
+            self.busy = Some(false);
+            return Ok(None);
         }
         let result = match &mut book {
             Local::Text(b) => {
@@ -475,11 +679,15 @@ impl Session {
         }
         host.save_history()?;
         identity["expected"] = plan;
-        identity[if read { "content" } else { "names" }] = result;
+        identity[if kind == Kind::Read {
+            "content"
+        } else {
+            "names"
+        }] = result;
         self.studio.as_mut().ok_or(STALE)?.call(
             1,
             "xide.Studio",
-            if read {
+            if kind == Kind::Read {
                 "reading_result"
             } else {
                 "listing_result"

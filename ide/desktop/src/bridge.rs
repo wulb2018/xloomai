@@ -1102,6 +1102,7 @@ impl Session {
                     && r["ok"]["message"].as_str().is_some_and(|m| {
                         m.starts_with("请求确认 · list_folder\n")
                             || m.starts_with("请求确认 · read_computer_file\n")
+                            || m.starts_with("请求确认 · change_file\n")
                     })
                     && self.listing_review(&r["ok"]["message"])?
                 {
@@ -1204,6 +1205,16 @@ impl Session {
         }
         if op == "rememberListing" && self.busy.is_none() {
             return self.remember_listing(&request);
+        }
+        if op == "submit"
+            && self.busy.is_none()
+            && request["input"]
+                .as_str()
+                .is_some_and(|s| s.trim() == "/确认")
+            && request["app"] != true
+            && self.history.write_pending()
+        {
+            return self.confirm_write_once(&request);
         }
         if op != "submit" || request["input"] != "/时钟" {
             self.history.clear_offer();

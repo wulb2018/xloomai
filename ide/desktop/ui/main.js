@@ -8,6 +8,7 @@ let mode = 'studio', state = 'idle', hasApp = false, config;
 let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
 
+const receipts=[];
 let permissionRequest=0, permissionTicket=null, listingTicket=null;
 $('rememberListing').onclick=()=>{
   if(!listingTicket || state!=='idle' || mode!=='studio' || $('review').hidden)return;
@@ -40,7 +41,12 @@ function renderPermission(r){
   if(!item){$('permissionMessage').textContent='当前没有本地长期审批记录。';return;}
   const a=item.approval, b=a.binding, s=b.scope;
   permissionTicket=r.ticket;
-  $('permissionMessage').textContent=item.withdrawal?(((s.provider==='local-directory-v1'&&s.principal==='xstudio-local')||(s.provider==='local-read-file-v1'&&s.principal==='xstudio-read'))?'本机授权已撤销，下次将重新询问。':'已在本地撤销。请另行核对提供方和已打开的资源。'):'';
+  const localProvider={
+    'local-directory-v1':'xstudio-local','local-read-file-v1':'xstudio-read',
+    'local-create-file-v1':'xstudio-create','local-write-file-v1':'xstudio-write'
+  };
+  $('permissionMessage').textContent=item.withdrawal?
+    (localProvider[s.provider]===s.principal?'本机授权已撤销，下次将重新询问。':'已在本地撤销。请另行核对提供方和已打开的资源。'):'';
   $('permissionApp').textContent=s.app;
   $('permissionState').textContent=({withdrawn:'本地已撤销',expired:'已过期',clock:'请核对系统时间',recorded:'已记录'})[page.state]||'待核对';
   const date=ms=>ms==null?'暂无':Number.isSafeInteger(ms)&&Number.isFinite(new Date(ms).valueOf())?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'时间超出显示范围';
@@ -501,7 +507,7 @@ function submit(value) {
   topic = line.slice(0,70);
   progress(mode === 'app' ? '应用正在处理' : line === '/撤回' ? '正在恢复上一版' : '正在读取项目');
   const selected=mode==='studio' && !line.startsWith('/') ? files : [];
-  send('submit', {app:mode === 'app', input:value,files:selected});
+  send('submit', {app:mode === 'app', input:value,files:selected, ticket:line==='/确认'?listingTicket:null});
   if(selected.length){files=[];listAttachments();}
 }
 function enter() {
@@ -604,6 +610,14 @@ $('action').onclick = () => {
 
 host.addEventListener('message', ({data:r}) => {
   switch (r.event) {
+    case 'writeReceipt': {
+      const at=new Date().toLocaleString('zh-CN',{hour12:false});
+      receipts.unshift(at+' · '+(r.confirmed?'已写入':'结果待核对')+'\n'+r.path+'\n'+r.detail);
+      receipts.length=Math.min(receipts.length,20);
+      $('writeReceipts').textContent=receipts.join('\n\n');
+      $('writeHistory').hidden=false;
+      break;
+    }
     case 'permissions': renderPermission(r); break;
     case 'files':
       if(!r.paths.length){show('无法获取文件路径，请选择磁盘中的文件。',true);break;}
@@ -649,7 +663,14 @@ host.addEventListener('message', ({data:r}) => {
       if(listingTicket){
         const {offer}=r.listing.page, b=offer.evidence.binding;
         const expiry=new Date(offer.expires).toLocaleString('zh-CN',{hour12:false});
-        if(b.scope.provider==='local-read-file-v1'){
+        if(['local-create-file-v1','local-write-file-v1'].includes(b.scope.provider)){
+          const create=b.scope.provider==='local-create-file-v1';
+          $('permissionKind').value=create?'create':'write';
+          const title=create?'新建文件':'改写文件';
+          const policy=create?'该名称空缺时可新建文件，不能覆盖已有文件。文件被移走或删除后，可以用不同内容重新创建。':
+            '可多次改写同一个文件，包括你之后的修改。每次先在同目录 X-Recovery 保存旧内容，备份失败不写入。新旧内容均限 64 KiB。';
+          show(b.scope.app+' · '+title+'\n'+b.purpose+'\n\n'+policy+'\n选择“允许 7 天”，同一项目版本和模型以后可写入不同的文本，限 64 KiB。请只授权自己独占的非敏感位置。到期时间为 '+expiry+'，可在授权记录中撤销。\n\n本次请求\n'+r.text.split('\n').slice(2,-1).join('\n'),false,true);
+        }else if(b.scope.provider==='local-read-file-v1'){
           $('permissionKind').value='read';
           show(b.scope.app+' · 读取文件正文\n'+b.purpose+'\n\n仅对自己控制的普通目录中不含敏感信息的文件选择“允许 7 天”。同一项目版本和模型可读取该文件之后的修改，限 64 KiB 的 UTF-8 文本，最多发送 24000 字符。不能读取同目录其他文件。授权到 '+expiry+'，可在授权记录中撤销。',false,true);
         }else{
