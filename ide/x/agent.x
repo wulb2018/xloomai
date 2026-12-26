@@ -6,6 +6,11 @@ use std.process
 use std.text
 use std.time
 
+record ExportSource {
+    entry: fs.Entry
+    image: Bool
+}
+
 /// 窗口只渲染消息。用户要求运行时，另一个无授权宿主打开镜像。
 pub record Panel {
     /// 给用户的文字。
@@ -218,7 +223,10 @@ strand Studio @1 {
         )
     }
 
-    fn export_file(path: String, to: String, image: Bool) -> Result[Member, String] uses fire {
+    fn inspect_export(path: String, image: Bool) -> Result[ExportSource, String] {
+        if not member_path(path) {
+            return err("发行路径无效：\{path}。")
+        }
         const stat = match image {
             true => compiled.about(path)
             false => kit.about(path)
@@ -226,6 +234,23 @@ strand Studio @1 {
         const entry = stat else {
             return err("找不到发行文件 \{path}。")
         }
+        if entry.is_folder or entry.path != path or entry.size < 0 or (
+            entry.size == 0
+            and not path.ends_with(".md")
+        ) {
+            return err("发行文件不可用：\{path}。")
+        }
+        return ok(ExportSource { entry: entry, image: image })
+    }
+
+    fn export_file(
+        source: ExportSource,
+        to: String,
+        first: Bool,
+    ) -> Result[Member, String] uses fire {
+        const entry = source.entry
+        const path = entry.path
+        const image = source.image
         var offset = 0
         while offset < entry.size {
             const part = match image {
@@ -235,10 +260,10 @@ strand Studio @1 {
             const data = part else {
                 return err("无法读取发行文件 \{path}。")
             }
-            if data.len() == 0 {
-                return err("发行文件不完整。")
+            if data.len() == 0 or data.len() > entry.size - offset {
+                return err("发行文件长度已改变。")
             }
-            if offset == 0 and path == "xstudio.exe" {
+            if offset == 0 and first {
                 const written = fire desk.write(path: to, data: data)
                     compensate none
                 if not written.is_ok() {
@@ -293,46 +318,49 @@ strand Studio @1 {
         }
         const path = "\{folder}/\{file_name}"
         const temp = "\{path}.partial"
-        var members: List[Member] = []
-        const first = fire export_file(path: "xstudio.exe", to: temp, image: false)?
-            compensate none
-        members.push(first)
+        if surface.images.is_empty() {
+            return err("请先编译应用镜像。")
+        }
+        const tools = desktop_files(platform)?
+        var sources: List[ExportSource] = []
+        for file in tools {
+            sources.push(inspect_export(path: file, image: false)?)
+        }
         for item in surface.images {
-            const schema = text.replace(s: item.path, old: ".xs", new: ".tools.json")
-            const meta = fire export_file(path: schema, to: temp, image: true)?
-                compensate none
-            members.push(meta)
-            const chunk = fire export_file(path: item.path, to: temp, image: true)?
-                compensate none
-            members.push(chunk)
+            const schema = schema_path(item.path)?
+            sources.push(inspect_export(path: schema, image: true)?)
+            sources.push(inspect_export(path: item.path, image: true)?)
         }
-        for file in [
-            "xhost.exe",
-            "x.exe",
-            "xtest.exe",
-            "xide.Studio.xs",
-            "xide.Settings.xs",
-            "controller.Configuration.xs",
-            "controller.Configuration.tools.json",
-            "controller.Dictate.xs",
-            "controller.Dictate.tools.json",
-            "xide.Settings.tools.json",
-            "xide.Documents.xs",
-            "xide.Documents.tools.json",
-            "xide.Program.xs",
-            "xide.Program.tools.json",
-            "xide.Studio.tools.json",
-            "guide/SKILL.md",
-        ] {
-            const chunk = fire export_file(path: file, to: temp, image: false)?
-                compensate none
-            members.push(chunk)
+        const guides = kit.list("guide/references") else {
+            return err("无法读取发行包的参考目录。")
         }
-        for item in kit.list("guide/references").unwrap_or([]) {
+        for item in guides {
             if item.extension() == "md" {
-                const chunk = fire export_file(path: item.path, to: temp, image: false)?
-                    compensate none
-                members.push(chunk)
+                sources.push(inspect_export(path: item.path, image: false)?)
+            }
+        }
+        var names: Map[String, Bool] = Map.new()
+        for source in sources {
+            var key = source.entry.path.lower()
+            if source.image {
+                set key = "images/\{key}"
+            }
+            if names.get(key).is_some() {
+                return err("发行文件重名：\{key}。")
+            }
+            names.insert(key: key, value: true)
+        }
+        fire reserve_export(folder)?
+            compensate none
+        var members: List[Member] = []
+        for source in sources {
+            const chunk = fire export_file(source: source, to: temp, first: members.len() == 0)?
+                compensate none
+            members.push(chunk)
+        }
+        for source in sources {
+            if inspect_export(path: source.entry.path, image: source.image)? != source {
+                return err("导出期间发行文件已变更，请重新构建。")
             }
         }
         const release_data = json.encode(surface)
@@ -340,6 +368,9 @@ strand Studio @1 {
         members.push(Member { path: "release.json", size: release_data.bytes().len() })
         const index = json.encode(members)
         const length = index.bytes().len()
+        if length > 1048576 {
+            return err("发行清单超过 1 MiB。")
+        }
         const trailer = "\{revision}\{release_data}\{index}\n\{length}XLOOMPK1"
         const ended = fire desk.append(path: temp, data: trailer.bytes())
             compensate none
@@ -756,8 +787,6 @@ strand Studio @1 {
         if desk.read_text(file).unwrap_or("") != loaded {
             return err("项目已在其他窗口修改，请重新打开后试运行。")
         }
-        fire reserve_export(folder)?
-            compensate none
         const path = fire ship(surface: surface, folder: folder)?
             compensate none
         const staged = "\{folder}/source.partial"
