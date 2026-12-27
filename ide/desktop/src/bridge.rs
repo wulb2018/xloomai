@@ -84,6 +84,8 @@ impl Installation {
             "restore_application",
             "begin_application",
             "finish_application",
+            "probe_plan",
+            "model_failure",
         ] {
             if !tools.iter().any(|t| t["name"] == name) {
                 return Err(format!("窗口分派组件缺少 {name}，请检查完整的桌面包。"));

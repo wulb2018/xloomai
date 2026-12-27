@@ -127,6 +127,16 @@ pub struct Clip {
     pub capped: bool,
 }
 impl Clip {
+    /// Synthesize mono PCM without opening an input device.
+    pub fn silence(millis: u64) -> Result<Self, String> {
+        if !(1..=MAX_SECONDS * 1_000).contains(&millis) {
+            return Err("静音时长无效。".into());
+        }
+        Ok(Self {
+            samples: vec![0; (millis * RATE as u64 / 1_000) as usize],
+            capped: false,
+        })
+    }
     pub fn samples(&self) -> &[i16] {
         &self.samples
     }

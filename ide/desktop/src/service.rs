@@ -121,6 +121,13 @@ struct Transport {
     read_as: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbePlan {
+    limit_ms: u64,
+    silence_ms: u64,
+}
+
 pub struct Service {
     pub settings: crate::bridge::Settings,
     pub vendor: Vendor,
@@ -257,20 +264,39 @@ impl Service {
             connect_timeout: Duration::from_secs(10),
             access: Access::Approved,
         };
-        let response = x_transfer::run(request, Instant::now() + timeout, cancel, None).map_err(
-            |e| match e {
-                TransportError::Cancelled => "请求已取消。".to_string(),
-                TransportError::Status(status) => {
-                    format!("服务返回 {status}，请检查凭据、模型和额度。")
-                }
-                TransportError::Limit => "响应过大。".into(),
-                TransportError::Utf8 => "响应不是 UTF-8。".into(),
-                TransportError::Read | TransportError::Incomplete => "响应未读完。".into(),
-                TransportError::Deadline => "模型请求超时。".into(),
-                _ => "连接模型失败，请检查网络与接口地址。".into(),
-            },
-        )?;
+        let response = x_transfer::run(request, Instant::now() + timeout, cancel, None)
+            .map_err(|error| self.failure(error))?;
         self.parse(&plan, response.body)
+    }
+
+    fn failure(&self, error: TransportError) -> String {
+        // StatusCode displays only a number and its canonical reason phrase.
+        // Never pass raw server text or the request to the settings process.
+        let mut status = String::new();
+        let kind = match error {
+            TransportError::Status(code) => {
+                status = code.to_string();
+                "status"
+            }
+            TransportError::Cancelled => "cancelled",
+            TransportError::Limit => "limit",
+            TransportError::Utf8 => "utf8",
+            TransportError::Read => "read",
+            TransportError::Incomplete => "incomplete",
+            TransportError::Deadline => "deadline",
+            TransportError::Address => "address",
+            TransportError::PublicOnly => "public_only",
+            TransportError::Resolution => "resolution",
+            TransportError::Connection => "connection",
+            TransportError::Build => "build",
+        };
+        match self
+            .settings
+            .call("model_failure", json!({"kind":kind,"status":status}))
+        {
+            Ok(Value::String(message)) if !message.is_empty() => message,
+            _ => "传输失败，无法读取错误说明。".into(),
+        }
     }
 
     fn parse(&self, plan: &Transport, data: String) -> Result<Value> {
@@ -298,13 +324,30 @@ impl Service {
         serde_json::from_str(raw).map_err(|_| "无法解码服务响应。".into())
     }
     pub fn probe(&self, list: bool, voice: bool, cancel: oneshot::Receiver<()>) -> Result<Value> {
-        let wav = (voice && !list).then(||{
-            // One second of generated PCM silence. Do not open the microphone.
-            let mut wav=b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\0\x7d\0\0".to_vec();
-            wav.resize(32044, 0);
-            wav
-        });
-        self.transfer(list, voice, wav, Duration::from_secs(90), cancel)
+        let invalid = "模型试用方案无效。";
+        let plan: ProbePlan = serde_json::from_value(
+            self.settings
+                .call("probe_plan", json!({"list":list,"voice":voice}))?,
+        )
+        .map_err(|_| invalid)?;
+        // The original request, not the returned plan, authorizes audio.
+        if !(1..=90_000).contains(&plan.limit_ms)
+            || plan.silence_ms > 1_000
+            || (plan.silence_ms != 0) != (voice && !list)
+        {
+            return Err(invalid.into());
+        }
+        let wav = match plan.silence_ms {
+            0 => None,
+            ms => Some(x_capture::Clip::silence(ms)?.wav()?),
+        };
+        self.transfer(
+            list,
+            voice,
+            wav,
+            Duration::from_millis(plan.limit_ms),
+            cancel,
+        )
     }
     pub fn transcribe(
         &self,

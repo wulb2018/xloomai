@@ -172,6 +172,11 @@ pub record AttachmentPlan {
     text_field: String
 }
 
+record ProbePlan {
+    limit_ms: I64
+    silence_ms: I64
+}
+
 /// 仅传递格式，不向设置线交付原始附件。
 pub record SettingsRequest {
     url: String
@@ -1120,6 +1125,33 @@ strand Settings @1 {
     /// anthropic: 是否为 messages 格式
     tool endpoint(url: String, anthropic: Bool) -> String {
         return service_endpoint(url: url, anthropic: anthropic)
+    }
+
+    /// 试用只用合成静音。获取列表和文字问候无需音频。
+    /// list: 获取模型列表
+    /// voice: 语音识别页
+    tool probe_plan(list: Bool, voice: Bool) -> ProbePlan {
+        var sample_ms = 0
+        if voice and not list {
+            set sample_ms = 1000
+        }
+        return ProbePlan { limit_ms: 90000, silence_ms: sample_ms }
+    }
+
+    /// 只用传输层分类和标准 HTTP 状态描述生成提示，不接收原始错误和响应正文。
+    /// kind: 本机传输层的错误分类
+    /// status: 标准 HTTP 状态，其他错误传空串
+    tool model_failure(kind: String, status: String) -> String {
+        return match kind {
+            "cancelled" => "请求已取消。"
+            "status" => "服务返回 \{status}，请检查凭据、模型和额度。"
+            "limit" => "响应过大。"
+            "utf8" => "响应不是 UTF-8。"
+            "read" => "响应未读完。"
+            "incomplete" => "响应未读完。"
+            "deadline" => "模型请求超时。"
+            _ => "连接模型失败，请检查网络与接口地址。"
+        }
     }
 
     /// 选择模型列表、问候、聊天音频或 multipart 转写。无需接触实际录音。
