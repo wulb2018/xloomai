@@ -249,7 +249,28 @@ struct ModelPolicy {
     effort: String,
 }
 
+// A private build must not block Stop or window shutdown. Child cleanup
+// precedes removal of the temporary directory, even on an early error.
+struct Compiler(Child);
+impl Drop for Compiler {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct PendingBuild {
+    compiler: Compiler,
+    dir: tempfile::TempDir,
+    options: Vec<String>,
+    deadline: Instant,
+    revision: i64,
+    input: String,
+    files: Value,
+}
+
 struct Session {
+    starting: Option<PendingBuild>,
     bin: PathBuf,
     root: PathBuf,
     group: String,
@@ -349,6 +370,7 @@ impl Session {
             revision,
             resident_review: None,
             studio: None,
+            starting: None,
             app: None,
             busy: None,
             page_ticket: None,
@@ -741,8 +763,13 @@ impl Session {
                     "--allow-read".into(),
                     format!("xide.Studio.guide={}", self.bin.join("guide").display()),
                 ];
+                let destination = if id.is_empty() {
+                    String::new()
+                } else {
+                    v.address()?.0
+                };
                 if !id.is_empty() {
-                    options.extend(["--allow-net".into(), v.address()?.0]);
+                    options.extend(["--allow-net".into(), destination.clone()]);
                     if v.keyed {
                         options.extend([
                             "--allow-key".into(),
@@ -752,21 +779,26 @@ impl Session {
                         ]);
                     }
                 }
-                // Never grant a wildcard to the studio. A custom destination gets
-                // its own manifest, built only from the embedded trusted sources.
-                let private_image = if id.starts_with("custom-") {
+                // The trusted settings strand declares requirements. The host
+                // independently binds the verified authority and key above.
+                let result = self.settings.call(
+                    "studio_manifest",
+                    json!({"provider":id, "authority":destination, "keyed":v.keyed}),
+                )?;
+                let manifest = result["ok"].as_str().ok_or_else(|| {
+                    result["err"]
+                        .as_str()
+                        .unwrap_or("无法读取主控配置。")
+                        .to_owned()
+                })?;
+                if !manifest.is_empty() {
                     let dir = tempfile::Builder::new()
                         .prefix("studio-")
                         .tempdir_in(&self.root)
                         .map_err(why)?;
                     let base = dir.path().canonicalize().map_err(why)?;
-                    let (to, _) = v.address()?;
-                    let mut manifest = format!("pack xide @0.1.0\nallow net \"{to}\"\n");
-                    if v.keyed {
-                        manifest.push_str(&format!("allow key \"{id}\"\n"))
-                    }
                     for (name, source) in [
-                        ("x.pack", manifest.as_str()),
+                        ("x.pack", manifest),
                         ("x.lock", include_str!("../../x/x.lock")),
                         ("model.x", include_str!("../../x/model.x")),
                         ("library.x", include_str!("../../x/library.x")),
@@ -784,24 +816,33 @@ impl Session {
                     ] {
                         fs::write(base.join(name), source).map_err(why)?;
                     }
-                    let build = Command::new(self.bin.join("x.exe"))
+                    let child = Command::new(self.bin.join("x.exe"))
                         .current_dir(&base)
                         .args(["build", ".", "--offline", "--locked", "--out", "out"])
                         .creation_flags(0x08000000)
-                        .output()
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
                         .map_err(why)?;
-                    if !build.status.success() {
-                        return Err("无法为自定义厂商构建主控，请检查接口地址和编译器版本。".into());
-                    }
                     options.push(base.join("out/xide.Studio.xs").display().to_string());
-                    Some(dir)
-                } else {
-                    options.push("xide.Studio.xs".into());
-                    None
-                };
-                let mut host = Host::start(&self.bin, &options)?;
-                host.private_image = private_image;
-                self.studio = Some(host);
+                    self.starting = Some(PendingBuild {
+                        compiler: Compiler(child),
+                        dir,
+                        options,
+                        deadline: Instant::now() + Duration::from_secs(120),
+                        revision: self.revision,
+                        input: input.to_owned(),
+                        files,
+                    });
+                    self.busy = Some(false);
+                    post(
+                        json!({"event":"phase","text":"正在为自定义模型编译主控，按 Esc 可停止。"}),
+                    );
+                    return Ok(());
+                }
+                options.push("xide.Studio.xs".into());
+                self.studio = Some(Host::start(&self.bin, &options)?);
             }
             let model = self
                 .config
@@ -1006,7 +1047,35 @@ impl Session {
         Ok(())
     }
 
+    fn resume_build(&mut self, mut pending: PendingBuild) -> Result<()> {
+        if Instant::now() >= pending.deadline {
+            return Err("编译主控超时，已停止，未发送请求。".into());
+        }
+        let Some(status) = pending.compiler.0.try_wait().map_err(why)? else {
+            self.starting = Some(pending);
+            return Ok(());
+        };
+        if !status.success() {
+            return Err("无法为自定义厂商构建主控，请检查接口地址和编译器版本。".into());
+        }
+        // Recheck the exact settings after the wait before activating anything.
+        let (guard, unchanged) = self.document.lock()?;
+        if self.revision != pending.revision || !unchanged {
+            return Err("编译期间模型设置已变化，未发送请求。请重新打开 IDE。".into());
+        }
+        self.verify_selection(false)?;
+        let mut host = Host::start(&self.bin, &pending.options)?;
+        host.private_image = Some(pending.dir);
+        self.studio = Some(host);
+        drop(guard);
+        self.busy = None;
+        self.submit(&pending.input, false, pending.files, None)
+    }
+
     fn pump(&mut self) -> Result<()> {
+        if let Some(pending) = self.starting.take() {
+            return self.resume_build(pending);
+        }
         if self.poll_connector()? || self.poll_native()? {
             return Ok(());
         }
@@ -1262,6 +1331,7 @@ impl Session {
             self.history.clear_offer();
         }
         if op == "stop" {
+            self.starting = None;
             let cancelled = self.stop_native();
             self.draft_pending = None;
             self.resident_review = None;
@@ -1390,6 +1460,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 Err(_) => Ok(()),
             };
             if let Err(e) = done.and_then(|_| s.pump()) {
+                s.starting = None;
                 let _ = s.stop_native();
                 s.busy = None;
                 s.waiting = false;

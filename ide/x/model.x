@@ -379,6 +379,43 @@ strand Settings @1 {
         return err("请选择停顿时长。")
     }
 
+    /// 主控只声明当前自定义连接。内置厂商和离线模式复用随包镜像。
+    /// provider: 经过宿主校验的厂商编号
+    /// authority: 宿主已规范化并核对的主机与端口
+    /// keyed: 该连接是否需要同名凭据
+    tool studio_manifest(
+        provider: String,
+        authority: String,
+        keyed: Bool,
+    ) -> Result[String, String] {
+        if provider.is_empty() or services().any(|service| service.id == provider) {
+            return ok("")
+        }
+        if not provider.starts_with(
+            "custom-",
+        ) or provider.len() <= 7 or provider.len() > 64 or not provider.chars().all(
+            |c| (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '-' or c == '_',
+        ) {
+            return err("自定义厂商编号无效。")
+        }
+        if authority.is_empty() or not authority.contains(":") or not authority.chars().all(
+            |c| (
+                c >= 'a'
+                and c <= 'z'
+            ) or (
+                c >= '0'
+                and c <= '9'
+            ) or c == '-' or c == '.' or c == ':' or c == '[' or c == ']',
+        ) {
+            return err("需要明确的模型地址和端口。")
+        }
+        var declaration = "pack xide @0.1.0\nallow net \{json.encode(authority)}\n"
+        if keyed {
+            set declaration = "\{declaration}allow key \{json.encode(provider)}\n"
+        }
+        return ok(declaration)
+    }
+
     /// 按选定接口补齐服务路径。主机和凭据由系统另行检查。
     /// url: 用户填的地址
     /// anthropic: 是否为 messages 格式
