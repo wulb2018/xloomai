@@ -29,6 +29,8 @@ cargo build --workspace
 cargo run -p xhost -- --help
 ```
 
+给 `--allow-read`、`--allow-write`、`--allow-program`、`--allow-manage`、`--allow-project` 和 `--allow-insert` 传参时，把授权对象和路径放在同一个系统参数中。宿主只按第一个等号拆分，左侧线名及依赖键须是文本，右侧路径保留原始系统单元，包括空格和后续等号。文件夹和程序的提供方仍要求能用文本表示的路径。调用方应直接传原始路径，不能先用显示文本代换无法表示的字符。名字里的合法 U+FFFD 就是该字符本身。
+
 使用同级目录 `../xrt` 中已有的 Rust 源码生成参考镜像。下面的脚本只在 `target/r1-regression` 下生成副本和构建产物。可用 `-Prototype` 指定原型目录，`-Lifecycle` 会适配并运行原有的 44 个用例。正常构建无需原型。
 
 ```powershell
