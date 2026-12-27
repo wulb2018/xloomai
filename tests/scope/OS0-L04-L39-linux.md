@@ -19,3 +19,31 @@
 316503、357454、346433、296134、320195、326923、309079、346432、298661、436839。
 中位数 323559。包含启动、临时证书生成和回环，仅作本次端到端波动记录，
 不能分离调度噪声或估算公网时延。L39 仍缺实机多路径对照和长跑。
+
+## 2026-12-27　b74d57d 增量复核
+
+用 git show ecf7e36:tools/os0/gaps.json 生成临时旧清单，作为 tools/os0/audit.py
+的位置参数。Windows、WSL 均与当前 audit.json 相同，11 对证据，过期 0，
+共有 1170，Windows 独有 71，Linux 独有 179，增删改均空。
+tools/release/ide_inventory.py 两端整份匹配已提交清单，124 个输入，
+inputs_sha256 为 19075aed562e25202d1c2b3750d67a68ff52dd72781a0c052de9a3b11f69ce36。
+相对 ecf7e36，变化字段为 candidates、desktop、files、inputs_sha256。
+
+i7-13700K，同机开发构建，CARGO_PROFILE_DEV_DEBUG=0，tools/os1/reader.py，
+预热 10 次、测 100 次。每格为 p50 / p95，单位 ns。
+
+| 环境及 rustc | Rust | x_files | 公共 X | 新进程 |
+|---|---:|---:|---:|---:|
+| Windows 1.95.0 | 33800 / 39100 | 84000 / 102000 | 411300 / 475500 | 17246600 / 18044000 |
+| WSL 本地卷 1.100.1 | 970 / 999 | 3450 / 3559 | 338564 / 413386 | 5765266 / 6134726 |
+
+两端 cases 各 3 项均与 reader-{windows,linux}.json 相符。usage、restart
+每轮各 1000 次排空、10 次重织、500 次取消和 1 次待决撤权，逐次回基线，
+最终归零。峰值字节首轮和重启分别为 Windows 27279360 / 27148288，
+WSL 27516928 / 27828224。工具链、文件系统不同，有并行负载。
+仅覆盖读取器路径，不能外推发行性能、全部 C01 至 C34 或 IDE 整机长跑。
+
+80a0776 含 1ae807e 的 GTK 修复，再跑上述双端审计。换行统一为 LF 后，
+audit.py 输出 SHA256 为 dd39179fd5f41e6517e6db63202db3fe97d2f68e570febc75c758f0e47d1faa9，
+ide_inventory.py 为 b42712063e33d2043fcfdabcb382d1adabda3f371830aa0c66b6ead6def611fb。
+两端与 b74d57d 本轮结果一致。
