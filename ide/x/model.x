@@ -340,6 +340,18 @@ strand Settings @1 {
         return services()
     }
 
+    /// 未保存模型时的建议值。真实可用性由当前服务及用户账号决定。
+    tool suggestions() -> Map[String, List[String]] {
+        var presets: Map[String, List[String]] = Map.new()
+        presets.insert(
+            key: "minimax",
+            value: ["MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash"],
+        )
+        presets.insert(key: "deepseek", value: ["deepseek-flash"])
+        presets.insert(key: "anthropic", value: ["claude-opus-5-6"])
+        return presets
+    }
+
     /// 语音与大模型独立选择，未选择时由系统本机听写。
     tool listeners() -> List[Listener] {
         return voice_catalog()
@@ -446,13 +458,17 @@ strand Settings @1 {
         const headers = access_headers(req: net.Request.get(link.url), link: link).headers
         const base = base_address(link.url)
         if list {
+            var category = "models"
+            if voice {
+                set category = "voice_models"
+            }
             return SettingsRequest {
                 headers: headers,
                 url: "\{base}/models",
                 format: "get",
                 body: "",
                 audio_pointer: "",
-                read_as: "models",
+                read_as: category,
             }
         }
         if voice {
@@ -498,16 +514,40 @@ strand Settings @1 {
         const v = json.parse(data) else {
             return err("服务未返回有效的 JSON。")
         }
-        if kind == "models" {
+        if kind == "models" or kind == "voice_models" {
             const items = json.get[List[json.Value]](value: v, path: "$.data") else {
                 return err("未找到模型列表，请手动填写。")
             }
+            // 名字只作排序提示，不能据此决定服务能力或丢弃其他选项。
             var names: List[String] = []
+            var others: List[String] = []
+            var seen: Map[String, Bool] = Map.new()
             for item in items.take(2000) {
                 const name = field(v: item, key: "id")
-                if not name.trim().is_empty() and name.len() <= 256 {
-                    names.push(name)
+                if name.trim().is_empty() or name.len() > 256 or seen.contains(name) {
+                    continue
                 }
+                seen.insert(key: name, value: true)
+                const lower = name.lower()
+                const audio = [
+                    "asr",
+                    "whisper",
+                    "transcri",
+                    "speech",
+                    "sensevoice",
+                    "paraformer",
+                    "stt",
+                ].any(
+                    |word| lower.contains(word),
+                )
+                if audio == (kind == "voice_models") {
+                    names.push(name)
+                } else {
+                    others.push(name)
+                }
+            }
+            for name in others {
+                names.push(name)
             }
             if names.is_empty() {
                 return err("列表为空，请手动填写。")

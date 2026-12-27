@@ -203,15 +203,16 @@ impl Service {
     fn transfer(
         &self,
         list: bool,
+        voice: bool,
         wav: Option<Vec<u8>>,
-        cancel: Option<oneshot::Receiver<()>>,
+        cancel: oneshot::Receiver<()>,
     ) -> Result<Value> {
         let plan: Transport = serde_json::from_value(self.settings.call(
             "prepare",
             json!({
                 "link":{"id":self.vendor.id,"url":self.vendor.url,"anthropic":self.vendor.anthropic,
                         "keyed":self.vendor.keyed,"effort":self.effort},
-                "model":self.model,"list":list,"voice":wav.is_some(),"chat":self.chat_audio
+                "model":self.model,"list":list,"voice":voice,"chat":self.chat_audio
             }),
         )?)
         .map_err(|_| "无法读取接口请求。")?;
@@ -232,14 +233,10 @@ impl Service {
         let response = runtime.block_on(async {
             let req = self.request(&plan, endpoint, wav)?;
             let request = self.send(req);
-            if let Some(cancelled) = cancel {
-                tokio::select! {
-                    biased;
-                    _ = cancelled => Err("听写已取消。".into()),
-                    data = request => data,
-                }
-            } else {
-                request.await
+            tokio::select! {
+                biased;
+                _ = cancel => Err("请求已取消。".into()),
+                data = request => data,
             }
         });
         runtime.shutdown_background();
@@ -320,17 +317,17 @@ impl Service {
         }
         serde_json::from_str(raw).map_err(|_| "无法解码服务响应。".into())
     }
-    pub fn probe(&self, list: bool, voice: bool) -> Result<Value> {
+    pub fn probe(&self, list: bool, voice: bool, cancel: oneshot::Receiver<()>) -> Result<Value> {
         let wav = (voice && !list).then(||{
             // One second of generated PCM silence. Do not open the microphone.
             let mut wav=b"RIFF\x24\x7d\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\0\x7d\0\0".to_vec();
             wav.resize(32044, 0);
             wav
         });
-        self.transfer(list, wav, None)
+        self.transfer(list, voice, wav, cancel)
     }
     pub fn transcribe(&self, wav: Vec<u8>, cancel: oneshot::Receiver<()>) -> Result<String> {
-        let response = self.transfer(false, Some(wav), Some(cancel))?;
+        let response = self.transfer(false, true, Some(wav), cancel)?;
         Ok(response["text"]
             .as_str()
             .ok_or("缺少转写结果。")?

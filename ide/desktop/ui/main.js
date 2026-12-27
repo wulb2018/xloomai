@@ -207,6 +207,7 @@ new ResizeObserver(fit).observe($('window'));
 screen.addEventListener('change', layout);
 layout();
 function pane(id) {
+  if (id !== 'setup' && !$('setup').hidden) invalidate();
   if(id!=='permissions' && !$('permissions').hidden){
     send('permissions',{action:'dismiss'});
     clearPermissionPage();

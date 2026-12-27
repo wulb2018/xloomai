@@ -1,14 +1,13 @@
 'use strict';
-let speech = false, ticket = 0, saving = false, confirming = '';
-const suggestions = {
-  minimax: ['MiniMax-M4','MiniMax-M4-Highspeed','MiniMax-M3.1-Flash'],
-  deepseek: ['deepseek-flash'], anthropic: ['claude-opus-5-6']
-};
+let speech = false, ticket = 0, activeProbe = 0, saving = false, confirming = '';
 const vendors = () => [...config.services,...config.custom];
 const vendor = id => vendors().find(v => v.id === id);
 const listener = id => config.listeners.find(l => l.id === id);
 const selection = () => speech ? config.voice : config;
+const presets = id => (speech ? listener(id)?.models : config.suggestions[id]) || [];
 function invalidate() {
+  if (activeProbe) send('cancelProbe', {ticket:activeProbe});
+  activeProbe = 0;
   ++ticket;
   confirming = '';
   $('forget').textContent = '移除厂商';
@@ -45,8 +44,7 @@ function settings(voice = false) {
 function renderNames(extra = []) {
   const id = $('vendor').value;
   const saved = selection().profiles[id] || [];
-  const preset = speech ? listener(id)?.models : suggestions[id];
-  const names = [...new Set([...saved,...(preset || []),...extra])];
+  const names = [...new Set([...saved,...presets(id),...extra])];
   $('choices').replaceChildren(...names.map(n => new Option(n,n)));
   $('saved').replaceChildren();
   for (const name of names.slice(0,Math.max(saved.length,6))) {
@@ -85,7 +83,7 @@ function vendorChanged() {
   $('secret').placeholder = id === 'new' ? '本机服务可留空' : config.keys.includes(id) ? '已保存，留空沿用' : '粘贴厂商提供的 API key';
   const channel = listener(id);
   $('destination').textContent = v ? speech && !channel?.chat ? v.url.replace(/\/chat\/completions$/, '/audio/transcriptions') : v.url : '';
-  $('model').value = selection().profiles[id]?.[0] || (speech ? channel?.models : suggestions[id])?.[0] || '';
+  $('model').value = selection().profiles[id]?.[0] || presets(id)[0] || '';
   renderNames();
   $('notice').textContent = speech
     ? id ? '录音会发给所选识别服务，最长 '+(channel?.seconds || 300)+' 秒。试一下只发送合成静音。' : '录音留在本机。识别文字按上方设置发送，继续说话会重新计时。'
@@ -109,16 +107,16 @@ function probe(list) {
   invalidate();
   $('probe').disabled = $('fetchModels').disabled = true;
   $('feedback').textContent = '正在连接…';
-  send('probe',{...fields(),list,ticket});
+  activeProbe = ticket;
+  send('probe',{...fields(),list,ticket,revision:config.revision});
 }
 function probed(r) {
-  if (r.ticket !== ticket || $('setup').hidden) return;
+  if (!activeProbe || r.ticket !== activeProbe || $('setup').hidden) return;
+  activeProbe = 0;
   invalidate();
   if (r.result.error) $('formError').textContent = r.result.error;
   else if (r.result.models) {
     const list = r.result.models;
-    const audio = /asr|whisper|transcri|speech|sensevoice|paraformer|stt/i;
-    list.sort((a,b) => Number(audio.test(b) === speech)-Number(audio.test(a) === speech));
     renderNames(list);
     $('feedback').textContent = '已获取 '+list.length+' 个模型，可在模型名称中搜索。';
   } else $('feedback').textContent = r.result.status;

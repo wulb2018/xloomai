@@ -2,6 +2,7 @@
 //! arbitrary paths, scripts or raw xhost packets cross the web boundary.
 mod document;
 mod permissions;
+mod probe;
 use crate::{
     desktop::post,
     service::{Service, Vendor},
@@ -326,6 +327,7 @@ struct PendingStudio {
 
 struct Session {
     starting: Option<PendingStudio>,
+    probe: Option<probe::Probe>,
     bin: PathBuf,
     root: PathBuf,
     group: String,
@@ -333,6 +335,7 @@ struct Session {
     settings: Settings,
     catalog: Vec<Vendor>,
     listeners: Vec<Value>,
+    suggestions: Value,
     mic: Option<(i64, voice::Control)>,
     dictation: Option<(i64, Host)>,
     config: Profiles,
@@ -388,6 +391,7 @@ impl Session {
         let mut settings = Host::start(&bin, &["xide.Settings.xs".into()])?;
         let catalog: Vec<Vendor> =
             serde_json::from_value(settings.settings("providers", json!({}))?).map_err(why)?;
+        let suggestions = settings.settings("suggestions", json!({}))?;
         let listeners =
             serde_json::from_value(settings.settings("listeners", json!({}))?).map_err(why)?;
         let file = base().join("settings.json");
@@ -416,6 +420,7 @@ impl Session {
             settings: Settings(std::sync::Arc::new(std::sync::Mutex::new(settings))),
             catalog,
             listeners,
+            suggestions,
             mic: None,
             dictation: None,
             config,
@@ -426,6 +431,7 @@ impl Session {
             resident_review: None,
             studio: None,
             starting: None,
+            probe: None,
             app: None,
             busy: None,
             page_ticket: None,
@@ -452,6 +458,7 @@ impl Session {
         data["damaged"] = json!(self.document.damaged);
         data["services"] = json!(self.catalog);
         data["listeners"] = json!(self.listeners);
+        data["suggestions"] = self.suggestions.clone();
         data["last"] = json!(!self.last.is_empty());
         data["pause"] = json!(self.config.pause());
         let keys = Keys::open(&self.group)
@@ -698,15 +705,7 @@ impl Session {
             });
         }
         if probe {
-            let ticket = request["ticket"].clone();
-            let service = service.ok_or("请先选择厂商。")?;
-            thread::spawn(move || {
-                let result = service
-                    .probe(list, voice)
-                    .unwrap_or_else(|e| json!({"error":e}));
-                post(json!({"event":"probe","ticket":ticket,"result":result}));
-            });
-            return Ok(());
+            return self.start_probe(&request, service.ok_or("请先选择厂商。")?, list, voice);
         }
         let (_guard, plan) = self.prepare(json!({"choose":{
             "provider":id,"model":request["model"].as_str().unwrap_or(""),"voice":voice,
@@ -1151,6 +1150,7 @@ impl Session {
     }
 
     fn pump(&mut self) -> Result<()> {
+        self.poll_probe();
         if let Some(pending) = self.starting.take() {
             return self.resume_startup(pending);
         }
@@ -1354,6 +1354,11 @@ impl Session {
         // Preview and studio requests share the busy slot. Dictation has its own host
         // and must keep receiving control messages while that slot is occupied.
         match op {
+            "cancelProbe" => {
+                if let Some(ticket) = request["ticket"].as_u64() {
+                    self.cancel_probe(Some(ticket));
+                }
+            }
             "permissions" => self.permission_request(&request),
             "record" => {
                 if let Err(error) = self.begin_dictation(&request["token"]) {
@@ -1386,6 +1391,24 @@ impl Session {
 
     fn receive_task(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
+        if matches!(
+            op,
+            "save" | "removeModel" | "forget" | "rebuildSettings" | "stop" | "probe"
+        ) {
+            self.cancel_probe(None);
+        }
+        if op == "probe" {
+            let ticket = request["ticket"].clone();
+            let outcome = if self.busy.is_some() {
+                Err("请等待当前操作结束。".into())
+            } else {
+                self.configure(request)
+            };
+            if let Err(e) = outcome {
+                post(json!({"event":"probe","ticket":ticket,"result":{"error":e}}));
+            }
+            return Ok(());
+        }
         if matches!(op, "save" | "removeModel" | "forget" | "rebuildSettings")
             && request["revision"].as_i64() != Some(self.revision)
         {
@@ -1492,7 +1515,7 @@ impl Session {
                 }
                 "resume" => self.open(&self.last.clone())?,
                 "rebuildSettings" => self.rebuild()?,
-                "save" | "probe" => self.configure(request)?,
+                "save" => self.configure(request)?,
                 "removeModel" | "forget" => self.forget(&request)?,
                 "submit" => self.submit(
                     request["input"].as_str().ok_or("没有输入")?,
@@ -1531,6 +1554,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
             let done = match rx.recv_timeout(Duration::from_millis(32)) {
                 Ok(request) if request["op"] == "shutdown" => {
                     s.mic.take();
+                    s.probe.take();
                     break;
                 }
                 Ok(request) => s.receive(request),

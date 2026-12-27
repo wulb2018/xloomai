@@ -206,6 +206,8 @@ strand Configuration @1 {
     var opened: Bool = false
     var original: Option[Bytes] = none
     var pending: Option[Bytes] = none
+    var probe_serial: I64 = 0
+    var active_probe: Option[I64] = none
 
     fn read() -> Result[Option[Bytes], Problem] {
         if home.can_write() {
@@ -228,6 +230,7 @@ strand Configuration @1 {
     }
 
     fn refresh() -> Result[Draft, Problem] {
+        set active_probe = none
         set opened = false
         set original = none
         set pending = none
@@ -295,6 +298,45 @@ strand Configuration @1 {
         }
     }
 
+    /// 一次只保留一个设置试用。允许测试未保存的草稿，不授予网络或凭据。
+    /// expected: 打开面板时的修订号
+    tool begin_probe(expected: I64) -> Result[I64, Problem] {
+        hold {
+            const raw = checked(expected)?
+            match raw {
+                some(bytes) => {
+                    if decode(bytes).is_none() {
+                        return err(Problem.damaged)
+                    }
+                }
+                none => {}
+            }
+            if probe_serial == 9223372036854775807 {
+                return err(Problem.exhausted)
+            }
+            set probe_serial = probe_serial + 1
+            set active_probe = some(probe_serial)
+            return ok(probe_serial)
+        }
+    }
+
+    /// 旧请求或重复交回不能消费当前试用。取消不要求原文件仍可读。
+    /// expected: 发起时的修订号
+    /// serial: 仅由本线签发，不能用页面编号替代
+    /// deliver: 是否准备把结果交给设置页
+    tool finish_probe(expected: I64, serial: I64, deliver: Bool) -> Result[Bool, Problem] {
+        hold {
+            if expected != revision or active_probe != some(serial) {
+                return err(Problem.stale)
+            }
+            set active_probe = none
+            if deliver {
+                checked(expected)?
+            }
+            return ok(deliver)
+        }
+    }
+
     /// 宿主持有设置写锁后生成一次发布内容，未确认期间禁止继续路由。
     /// expected: 此实例打开时的修订号
     /// change: 已核验的非秘密变更
@@ -305,6 +347,7 @@ strand Configuration @1 {
                 return err(Problem.exhausted)
             }
             const plan = prepare_change(raw: raw, change: change)?
+            set active_probe = none
             set opened = false
             set pending = copy(some(plan.content.bytes()))
             return ok(plan)
