@@ -1,7 +1,6 @@
 //! A second top-level window on the same STA. The untrusted document can only
 //! exchange page packets with the editor, never call the command dispatcher.
 use super::*;
-use std::cell::Cell;
 
 pub(super) const SITE: &str = "https://preview.x/";
 
@@ -11,7 +10,6 @@ struct Window {
     controller: Option<ICoreWebView2Controller>,
 }
 thread_local! {
-    static NEXT: Cell<u64> = const {Cell::new(0)};
     static CURRENT: RefCell<Option<Window>> = const {RefCell::new(None)};
 }
 
@@ -276,11 +274,10 @@ unsafe fn failed(id: u64) {
 }
 
 pub(super) unsafe fn open(owner: HWND, parent: &ICoreWebView2, page: &Value, assets: Value) -> u64 {
-    let id = NEXT.with(|next| {
-        let id = next.get() + 1;
-        next.set(id);
-        id
-    });
+    // Studio reserves 1 for the editor. Its document generations span restarts.
+    let Some(id) = page["document"]["id"].as_u64().filter(|id| *id > 1) else {
+        return 0;
+    };
     if create(owner, parent, id, page, assets).is_err() {
         failed(id);
     }

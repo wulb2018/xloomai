@@ -1,5 +1,7 @@
 use std.json
 use std.project
+use std.web
+use std.window
 
 // 文件内容按顺序连接，尾部为清单、字节数和识别标记。第一个文件自身可以启动。
 record Member {
@@ -269,21 +271,33 @@ fn launch_flags(
     return ok(flags)
 }
 
-fn page_error(ticket: I64, why: String) -> Panel {
-    return screen_reply("{\"pageTicket\":\{ticket},\"error\":\{json.encode(why)}}")
+fn page_document(generation: I64, separate: Bool) -> web.Document {
+    var id: I64 = 1
+    if separate {
+        set id = generation + 1
+    }
+    return web.Document { id: window.WindowId(id), generation: generation }
+}
+
+fn page_error(doc: web.Document, ticket: I64, why: String) -> Panel {
+    return screen_reply(
+        "{\"document\":\{json.encode(doc)},\"pageTicket\":\{ticket},\"error\":\{json.encode(why)}}",
+    )
 }
 
 // 仅交付工具结果。应用数据不能成为桌面事件。
-fn page_reply(ticket: I64, body: String) -> Panel {
+fn page_reply(doc: web.Document, ticket: I64, body: String) -> Panel {
     const packet = as_json(body)
     const reason = field(v: packet, key: "error")
     if not reason.is_empty() {
-        return page_error(ticket: ticket, why: reason)
+        return page_error(doc: doc, ticket: ticket, why: reason)
     }
     const result = json.get[json.Value](value: packet, path: "$.ok") else {
-        return page_error(ticket: ticket, why: "没有收到应用工具结果。")
+        return page_error(doc: doc, ticket: ticket, why: "没有收到应用工具结果。")
     }
-    return screen_reply("{\"pageTicket\":\{ticket},\"ok\":\{json.encode(result)}}")
+    return screen_reply(
+        "{\"document\":\{json.encode(doc)},\"pageTicket\":\{ticket},\"ok\":\{json.encode(result)}}",
+    )
 }
 
 // 只把依赖名交给桌面适配层。每个键获得独立的临时只读空目录。

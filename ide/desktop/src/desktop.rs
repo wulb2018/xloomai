@@ -78,7 +78,7 @@ unsafe fn png(stream: &IStream) -> windows::core::Result<String> {
     Ok(BASE64_STANDARD.encode(bytes))
 }
 
-unsafe fn capture(ticket: u64) -> windows::core::Result<()> {
+unsafe fn capture(ticket: u64, document: Value) -> windows::core::Result<()> {
     let (Some(c), Some(stream)) = (VIEW.with(|v| v.borrow().clone()), SHCreateMemStream(None))
     else {
         return Err(windows::core::Error::from_thread());
@@ -86,7 +86,7 @@ unsafe fn capture(ticket: u64) -> windows::core::Result<()> {
     let image = stream.clone();
     let complete = CapturePreviewCompletedHandler::create(Box::new(move |status| {
         let data = status.and_then(|_| png(&image)).unwrap_or_default();
-        post(json!({"event":"captured","data":data,"ticket":ticket}));
+        post(json!({"event":"captured","data":data,"ticket":ticket,"document":document}));
         Ok(())
     }));
     c.CoreWebView2()?.CapturePreview(
@@ -401,8 +401,8 @@ unsafe fn connect(
                 }
                 "capture" => {
                     let ticket = v["ticket"].as_u64().unwrap_or_default();
-                    capture(ticket).unwrap_or_else(|_| {
-                        post(json!({"event":"captured","data":"","ticket":ticket}))
+                    capture(ticket, v["document"].clone()).unwrap_or_else(|_| {
+                        post(json!({"event":"captured","data":"","ticket":ticket,"document":v["document"]}))
                     })
                 }
                 "height" => resize(
@@ -427,7 +427,7 @@ unsafe fn connect(
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
                 "record" | "finish" | "cancel" | "cancelProbe" | "probe" | "removeModel"
-                | "forget" | "init" | "vault" | "chooseDraft" | "observed" | "page" | "submit"
+                | "forget" | "init" | "vault" | "chooseDraft" | "observed" | "page" | "detachPage" | "submit"
                 | "stop" | "save" | "permissions" | "rememberListing" | "resume"
                 | "rebuildSettings" | "dictation" => {
                     tx.send(v).unwrap_or_else(|_| {
