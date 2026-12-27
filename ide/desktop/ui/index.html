@@ -85,7 +85,7 @@
   </section>
   <section id="permissions" aria-labelledby="permissionsTitle" hidden>
     <div class="row"><strong id="permissionsTitle">本地授权记录</strong><button id="closePermissions">完成</button></div>
-    <label>授权类型<select id="permissionKind"><option value="names">目录名称</option><option value="read">文件正文</option><option value="create">新建文件</option><option value="write">改写文件</option><option value="program">前台程序</option><option value="command">前台命令</option><option value="connector">连接器工具</option></select></label>
+    <label>授权类型<select id="permissionKind"><option value="names">目录名称</option><option value="read">文件正文</option><option value="readTree">目录内读取</option><option value="writeTree">目录内写入</option><option value="create">新建文件</option><option value="write">改写文件</option><option value="program">前台程序</option><option value="command">前台命令</option><option value="connector">连接器工具</option></select></label>
     <details id="writeHistory" hidden><summary>本窗口最近的文件写入</summary><pre id="writeReceipts"></pre></details>
     <p id="permissionMessage" role="status"></p>
     <div id="permissionCard" hidden>
@@ -157,7 +157,7 @@
     <div class="row"><strong id="heading"></strong><button id="copy">复制</button><button id="dismiss">收起</button></div>
     <pre id="report" tabindex="0" role="status"></pre>
     <details id="listingDetails" hidden><summary>查看授权详情</summary><pre id="listingFacts"></pre></details>
-    <div id="review" hidden><button id="rememberListing" hidden>允许 7 天</button><button id="approveAction" class="primary" data-text="/确认">确认</button><button data-text="/取消">取消</button></div>
+    <div id="review" hidden><label id="treeCheck" hidden><input type="checkbox" id="allowTree">包括所有子目录</label><button id="reviewTree" hidden>查看目录授权</button><button id="rememberListing" hidden>允许 7 天</button><button id="approveAction" class="primary" data-text="/确认">确认</button><button data-text="/取消">取消</button></div>
   </section>
   <svg class="threads" viewBox="0 0 460 20" preserveAspectRatio="none" aria-hidden="true">
     <defs>

@@ -9,11 +9,30 @@ let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
 
 const receipts=[];
+let treeChoice=null, treeReview=false;
+$('allowTree').onchange=()=>{$('rememberListing').disabled=!$('allowTree').checked};
+$('reviewTree').onclick=()=>{
+  if(!treeChoice || !listingTicket || treeReview || state!=='idle' || mode!=='studio' || $('review').hidden)return;
+  treeReview=true;
+  $('treeCheck').hidden=false;
+  $('allowTree').checked=false;
+  $('rememberListing').disabled=true;
+  const {root,page,write}=treeChoice;
+  const {expires,evidence:{binding}}=page.offer;
+  const policy=write?'允许新建文件，也允许反复改写已有文件，包括你以后修改的内容。每次改写先备份到 X-Recovery，备份失败不写入。不会授予读取正文的权限。':
+    '允许读取并发送文件正文给模型，每份最多 24000 字符。不会授予写入权限。';
+  $('permissionKind').value=write?'writeTree':'readTree';
+  $('listingFacts').textContent=JSON.stringify(page,null,2);
+  $('reviewTree').hidden=true;
+  $('rememberListing').textContent=write?'允许目录写入 7 天':'允许目录读取 7 天';
+  show(binding.scope.app+' · '+binding.purpose+'\n\n范围包括 '+root+' 及所有子目录中的普通 .txt 和 .md 文本，限 64 KiB。'+policy+'\n仅限同一项目版本与模型，不含删除和执行。请只选择自己独占且不含敏感信息的目录。到期时间为 '+new Date(expires).toLocaleString('zh-CN',{hour12:false})+'，可在授权记录中撤销。\n\n“仅这次”只针对本次文件请求。\n'+treeChoice.request,false,true);
+};
 let permissionRequest=0, permissionTicket=null, listingTicket=null;
 $('rememberListing').onclick=()=>{
   if(!listingTicket || state!=='idle' || mode!=='studio' || $('review').hidden)return;
+  if(treeReview && !$("allowTree").checked)return;
   state='busy';
-  const ticket=listingTicket;
+  const ticket=treeReview?treeChoice.ticket:listingTicket;
   listingTicket=null;
   progress('正在重新核对目标和审批');
   send('rememberListing',{ticket});
@@ -43,6 +62,7 @@ function renderPermission(r){
   permissionTicket=r.ticket;
   const localProvider={
     'connector-tool-v1':'xstudio-connector','local-program-v1':'xstudio-program','local-command-v1':'xstudio-command',
+    'local-tree-read-v1':'xstudio-tree-read','local-tree-write-v1':'xstudio-tree-write',
     'local-directory-v1':'xstudio-local','local-read-file-v1':'xstudio-read',
     'local-create-file-v1':'xstudio-create','local-write-file-v1':'xstudio-write'
   };
@@ -655,6 +675,11 @@ host.addEventListener('message', ({data:r}) => {
     case 'screen': renderSurface(r); break;
     case 'answer':
       listingTicket=r.listing?.ticket??null;
+      treeReview=false;
+      $('treeCheck').hidden=true;
+      $('rememberListing').disabled=false;
+      treeChoice=r.listing?.tree?{...r.listing.tree,request:r.text}:null;
+      $('reviewTree').hidden=!treeChoice;
       $('rememberListing').textContent='允许 7 天';
       $('rememberListing').hidden=!listingTicket;
       $('approveAction').dataset.text = r.resident ? '/确认常驻' : '/确认';

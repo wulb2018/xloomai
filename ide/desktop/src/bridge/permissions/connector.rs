@@ -69,6 +69,7 @@ impl Session {
         let token = self.history.ticket.clone();
         self.history.pending = Some(Pending {
             kind: KIND,
+            tree: None,
             token: token.clone(),
             plan: raw.to_owned(),
             shown: shown.clone(),
