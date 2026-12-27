@@ -37,11 +37,11 @@
         68
       ],
       "ide/desktop/ui/main.js": [
-        112,
-        114,
+        113,
         115,
         116,
-        117
+        117,
+        118
       ],
       "ide/dist.sh": [
         10,
@@ -93,18 +93,19 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        759,
-        760,
-        761,
-        762,
-        763,
-        764,
-        765,
-        766,
-        767,
-        768,
-        769,
-        770
+        773,
+        774,
+        775,
+        776,
+        777,
+        778,
+        779,
+        780,
+        781,
+        782,
+        783,
+        784,
+        785
       ],
       "ide/desktop/src/desktop.rs": [
         291,
@@ -353,7 +354,7 @@
         38,
         96,
         299,
-        774
+        789
       ],
       "ide/desktop/src/desktop.rs": [
         385
@@ -662,7 +663,7 @@
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
-    ".x": 24,
+    ".x": 25,
     ".xaml": 1
   },
   "ide": [
@@ -674,7 +675,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "0cbb14ba65ee84e28653fa382115e1f680020d52a12154d192964f38683bf260",
+  "inputs_sha256": "4fde20185a7000e87938f04e502e5e8b33bf350436ca1a59e186644736be6894",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
@@ -685,7 +686,7 @@
       "tracked_lock": true
     },
     "ide/x": {
-      "sources": 11,
+      "sources": 12,
       "tracked_lock": true
     }
   }
