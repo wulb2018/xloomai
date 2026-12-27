@@ -285,9 +285,64 @@ function finishInspection(photo=''){
 }
 let mounted=false, pagePort=null, inspectionDark=false;
 let calls=[], nextTicket=0, lastId=0;
-function unmountPage(){
+// The application controller owns no IDE controls. Only its current window
+// can supply page packets, and the editor still assigns every tool ticket.
+let separate=null;
+function mountView(id){
+  const view=separate={id,ready:false,closed:false};
+  pagePort={
+    postMessage(reply){
+      if(separate===view && !view.closed)send('viewReply',{windowId:id,reply});
+    },
+    close(){
+      clearTimeout(view.timer);
+      if(!view.closed)send('viewClose',{windowId:id});
+      separate=null;
+    }
+  };
+  view.timer=setTimeout(()=>{
+    if(view===separate && !view.ready){
+      send('viewClose',{windowId:id});
+      viewClosed({windowId:id,failed:true});
+    }
+  },15000);
+}
+function viewClosed(r){
+  if(!separate || separate.id!==r.windowId || separate.closed)return;
+  separate.closed=true;
+  clearTimeout(separate.timer);
+  // Drop the queue. Drain only the already dispatched call, including a
+  // possible draft prompt. Stopping the editor would cancel unrelated work.
+  if(calls.length){
+    calls.length=1;
+    if($('askDraft').open)$('askDraft').close('discard');
+  }else unmountPage(true);
+  if(r.failed && state==='idle' && $('setup').hidden && $('vault').hidden &&
+     $('permissions').hidden && ($('result').hidden || $('review').hidden)){
+    show('未能打开预览窗口。应用可能已经启动，请先核实再重试。',true);
+  }
+}
+function viewPacket({windowId,packet}){
+  if(!separate || separate.id!==windowId || separate.closed || !mounted)return;
+  if(Object.keys(packet||{}).length===1){
+    if(packet.ready===true && !separate.ready){
+      clearTimeout(separate.timer);
+      separate.ready=true;
+    }else if(packet.toggle===true){
+      send('viewEditor',{windowId});
+      if(!input.disabled && !$('askDraft').open)input.focus();
+    }else if(packet.close===true){
+      send('viewClose',{windowId});
+      viewClosed({windowId});
+    }
+    return;
+  }
+  if(separate.ready)pageMessage({data:packet},pagePort);
+}
+function unmountPage(keepParallel=false){
   clearTimeout(watchdog);
   mounted=false;
+  if(!keepParallel)$('parallelBack').hidden=true;
   if(pagePort){pagePort.close();pagePort=null;}
   const draft=$('askDraft');
   if(draft.open){draft.onclose=null;draft.close('discard');}
@@ -308,6 +363,7 @@ function sendNext(){
 }
 function resolvePage(result){
   if(!mounted || !calls.length || calls[0].ticket!==result.pageTicket) return;
+  if(separate?.closed){unmountPage(true);return;}
   const {id}=calls.shift();
   refreshAction();
   pagePort?.postMessage({id,ok:result.ok,error:result.error});
@@ -323,6 +379,11 @@ $('vault').onsubmit=e=>{
 $('forgetVault').onclick=()=>send('vault',{forget:true});
 function renderSurface(r){
   if(r.page.askDraft===true){
+    if(separate?.closed && calls.length){
+      send('chooseDraft',{allow:false,ticket:r.page.decision});
+      return;
+    }
+    if(separate && calls.length)send('viewEditor',{windowId:separate.id});
     const box=$('askDraft');
     $('draftText').textContent=r.page.description;
     clearTimeout(watchdog);
@@ -381,6 +442,18 @@ function renderSurface(r){
   $('pageName').textContent=r.page.parallel?'并行 · 第 '+r.page.parallel+' 版 · '+title:title;
   $('pageName').title='应用信息 · '+r.text;
   $('releaseInfo').textContent=r.text;
+  if(r.page.separate===true){
+    if(!Number.isSafeInteger(r.page.windowId) || r.page.windowId<1){
+      unmountPage();
+      show('无法确认预览窗口。请成套更新 X 桌面。',true);
+      return;
+    }
+    mountView(r.page.windowId);
+    $('parallelBack').hidden=!r.page.parallel;
+    if(r.page.switched)show(r.text);
+    else {collapse();refresh();}
+    return;
+  }
   $('page').src='https://page.x/';
   $('page').title=r.page.name;
   pane('surface');
@@ -388,7 +461,7 @@ function renderSurface(r){
   refresh();
 }
 window.addEventListener('message',e=>{
-  if(!mounted || e.source!==$('page').contentWindow || e.origin!=='null')return;
+  if(!mounted || separate || e.source!==$('page').contentWindow || e.origin!=='null')return;
   // A WindowProxy survives same-frame navigation. Keep the actual document's port.
   if(e.data?.attach!==true || e.ports.length!==1)return;
   const port=e.ports[0];
@@ -418,7 +491,9 @@ function pageMessage(e,port){
     port.postMessage({id,error:'应用需要工具名和参数对象。'});
     return;
   }
-  if((!inspecting && state!=='idle')||$('surface').hidden || calls.length>=24){
+  const unavailable=separate ? separate.closed || !$('setup').hidden || !$('vault').hidden ||
+    !$('permissions').hidden || (!$('result').hidden && !$('review').hidden) : $('surface').hidden;
+  if((!inspecting && state!=='idle') || unavailable || calls.length>=24){
     port.postMessage({id,error:'应用已切换或有其他操作正在执行。'});
     return;
   }
@@ -439,6 +514,13 @@ function pageMessage(e,port){
 $('back').onclick=()=>{ if(!calls.length)collapse(); };
 function changeMode() {
   if (state !== 'idle' || !$('setup').hidden || !$('vault').hidden || !$('permissions').hidden) return;
+  if(separate){
+    if(!separate.closed){
+      if(!$('menu').hidden)collapse();
+      send('viewFocus',{windowId:separate.id});
+    }
+    return;
+  }
   if(mounted && mode==='studio'){
     if (!calls.length){
       if($('surface').hidden)pane('surface');
@@ -668,6 +750,8 @@ host.addEventListener('message', ({data:r}) => {
       if(topic==='定时任务' && state==='busy')progress(r.text);
       else $('phase').textContent = r.text;
       break;
+    case 'viewPacket': viewPacket(r);break;
+    case 'viewClosed': viewClosed(r);break;
     case 'captured': if(inspecting==='look' && pendingPhoto && r.ticket===pendingPhoto)finishInspection(r.data); break;
     case 'unmount':
       unmountPage();

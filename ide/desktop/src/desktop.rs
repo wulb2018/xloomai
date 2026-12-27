@@ -1,4 +1,5 @@
 //! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
+mod preview;
 use crate::bridge;
 use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::{json, Value};
@@ -196,6 +197,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             DestroyWindow(h);
         }
         WM_DESTROY => {
+            preview::dismiss();
             tray(h, NIM_DELETE);
             if let Some(c) = VIEW.take() {
                 let _ = c.Close();
@@ -216,8 +218,20 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 let events = std::mem::take(&mut *EVENTS.lock().unwrap());
                 if let Ok(web) = c.CoreWebView2() {
                     for mut e in events {
+                        if e["event"] == "unmount" {
+                            preview::dismiss();
+                            PAGES.take();
+                        }
                         if e["event"] == "screen" && e["page"]["pages"].is_object() {
-                            PAGES.with(|assets| assets.replace(e["page"]["pages"].take()));
+                            preview::dismiss();
+                            let assets = e["page"]["pages"].take();
+                            if e["page"]["separate"] == true {
+                                PAGES.take();
+                                let id = preview::open(h, &web, &e["page"], assets);
+                                e["page"]["windowId"] = json!(id);
+                            } else {
+                                PAGES.set(assets);
+                            }
                         }
                         let _ = web.PostWebMessageAsJson(&HSTRING::from(e.to_string()));
                     }
@@ -238,13 +252,18 @@ unsafe fn text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> St
     }
 }
 
-unsafe fn connect(
-    h: HWND,
+// Both shells deny navigation, downloads and access to external resources.
+// A separate controller has immutable assets and no route to the IDE bundle.
+unsafe fn restrict(
     env: &ICoreWebView2Environment,
-    c: ICoreWebView2Controller,
-    tx: Sender<Value>,
+    web: &ICoreWebView2,
+    assets: Option<Value>,
 ) -> windows::core::Result<()> {
-    let web = c.CoreWebView2()?;
+    let site = if assets.is_some() {
+        preview::SITE
+    } else {
+        HOME
+    };
     let settings = web.Settings()?;
     settings.SetAreDevToolsEnabled(false)?;
     settings.SetIsStatusBarEnabled(false)?;
@@ -271,7 +290,11 @@ unsafe fn connect(
             let (mime, data)=if name=="__bridge.js"{
                 ("text/javascript",include_str!("../ui/frame.js").to_owned())
             }else{
-                let body=PAGES.with(|assets| assets.borrow()[name].as_str().unwrap_or("").to_owned());
+                let body=if let Some(snapshot)=&assets {
+                    snapshot[name].as_str().unwrap_or("").to_owned()
+                } else {
+                    PAGES.with(|assets| assets.borrow()[name].as_str().unwrap_or("").to_owned())
+                };
                 match name.rsplit('.').next().unwrap_or("") {
                     "html"=>("text/html",format!("<!doctype html><meta charset=utf-8><script src=\"/__bridge.js\"></script>{body}")),
                     "js"=>("text/javascript",body),
@@ -281,28 +304,36 @@ unsafe fn connect(
                     _=>("text/plain",String::new()),
                 }
             };
-            let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src https://page.x data:; style-src https://page.x 'unsafe-inline'; script-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors https://studio.x; sandbox allow-scripts");
+            let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src https://page.x data:; style-src https://page.x 'unsafe-inline'; script-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors {site}; sandbox allow-scripts");
             let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
             return a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data.as_bytes())).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
         }
-        let (mime,data):(&str,&[u8])=match uri.strip_prefix(HOME) {
-            Some("") => ("text/html",include_bytes!("../ui/index.html")),
-            Some("main.css") => ("text/css",include_bytes!("../ui/main.css")),
-            Some("dictation.js") => ("text/javascript",include_bytes!("../../controller/dictation.js")),
-            Some("main.js") => ("text/javascript",include_bytes!("../ui/main.js")),
-            Some("settings.js") => ("text/javascript",include_bytes!("../ui/settings.js")),
-            Some("mark.svg") => ("image/svg+xml",include_bytes!("../mark.svg")),
-            Some("motion.svg") => ("image/svg+xml",include_bytes!("../motion.svg")),
-            _ => ("text/plain",b""),
+        let (mime,data):(&str,&[u8])=if assets.is_some() {
+            match uri.strip_prefix(site) {
+                Some("") => ("text/html",include_bytes!("../ui/preview.html")),
+                Some("preview.js") => ("text/javascript",include_bytes!("../ui/preview.js")),
+                _ => ("text/plain",b""),
+            }
+        } else {
+            match uri.strip_prefix(site) {
+                Some("") => ("text/html",include_bytes!("../ui/index.html")),
+                Some("main.css") => ("text/css",include_bytes!("../ui/main.css")),
+                Some("dictation.js") => ("text/javascript",include_bytes!("../../controller/dictation.js")),
+                Some("main.js") => ("text/javascript",include_bytes!("../ui/main.js")),
+                Some("settings.js") => ("text/javascript",include_bytes!("../ui/settings.js")),
+                Some("mark.svg") => ("image/svg+xml",include_bytes!("../mark.svg")),
+                Some("motion.svg") => ("image/svg+xml",include_bytes!("../motion.svg")),
+                _ => ("text/plain",b""),
+            }
         };
         let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
         a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data)).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
     })),&mut token)?;
     web.add_NavigationStarting(
-        &NavigationStartingEventHandler::create(Box::new(|_, args| {
+        &NavigationStartingEventHandler::create(Box::new(move |_, args| {
             if let Some(a) = args {
-                if text(|p| a.Uri(p)) != HOME {
+                if text(|p| a.Uri(p)) != site {
                     a.SetCancel(true)?;
                 }
             }
@@ -329,6 +360,18 @@ unsafe fn connect(
         })),
         &mut token,
     )?;
+    Ok(())
+}
+
+unsafe fn connect(
+    h: HWND,
+    env: &ICoreWebView2Environment,
+    c: ICoreWebView2Controller,
+    tx: Sender<Value>,
+) -> windows::core::Result<()> {
+    let web = c.CoreWebView2()?;
+    restrict(env, &web, None)?;
+    let mut token = 0;
     web.add_WebMessageReceived(
         &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
             let Some(a) = args else { return Ok(()) };
@@ -339,6 +382,7 @@ unsafe fn connect(
                 return Ok(());
             };
             match v["op"].as_str().unwrap_or("") {
+                "viewReply" | "viewFocus" | "viewEditor" | "viewClose" => preview::command(&v),
                 "files" => {
                     let list = a
                         .cast::<ICoreWebView2WebMessageReceivedEventArgs2>()?

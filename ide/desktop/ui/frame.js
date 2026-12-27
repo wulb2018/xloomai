@@ -2,7 +2,11 @@
 // This document has an opaque origin. All calls go through the parent.
 (() => {
   const {port1:port,port2}=new MessageChannel();
-  parent.postMessage({attach:true}, 'https://studio.x',[port2]);
+  // Both parents are fixed by the response's frame-ancestors policy. The
+  // external preview has its own origin and cannot load the editor's scripts.
+  const parentOrigin = location.ancestorOrigins[0];
+  if(!['https://studio.x','https://preview.x'].includes(parentOrigin))return;
+  parent.postMessage({attach:true},parentOrigin,[port2]);
   let sequence = 0;
   const pending = new Map();
   window.x = Object.freeze({
@@ -31,7 +35,7 @@
   });
   port.start();
   addEventListener('keydown', event => {
-    if (event.key === 'F2') port.postMessage({toggle:true});
+    if (event.isTrusted && !event.isComposing && event.key === 'F2') port.postMessage({toggle:true});
   });
 
   const errors = [];

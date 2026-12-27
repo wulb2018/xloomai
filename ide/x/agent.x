@@ -203,6 +203,9 @@ strand Studio @1 {
     var release_pending: Option[Surface] = none
     var from_build: Bool = false
     var running: Option[Surface] = none
+    // 只在正式启动时改变展示方式。拒绝启动或试启动失败不能改变旧窗口。
+    var want_window: Bool = false
+    var in_window: Bool = false
     var playing: Option[Exchange] = none
     var operation: String = ""
     var events: String = ""
@@ -604,6 +607,7 @@ strand Studio @1 {
         set tried_ui = false
         set live_source = copy("")
         set started_lines = copy([])
+        set in_window = intent == "show" and want_window
         set running = copy(some(surface))
         set operation = copy(intent)
         set events = copy("")
@@ -903,7 +907,7 @@ strand Studio @1 {
                     compensate none
                 return ok(display_page(surface: surface, info: "\{body}\{note}"))
             }
-            return ok(display_page(surface: surface, info: body))
+            return ok(app_panel(surface: surface, info: body, switched: false, edition: 0))
         }
         set ready_result = copy(some(reply))
         const provider = sending else {
@@ -3471,11 +3475,23 @@ strand Studio @1 {
     }
 
     fn version_page(surface: Surface, info: String, edition: I64) -> Panel {
+        return app_panel(surface: surface, info: info, switched: true, edition: edition)
+    }
+
+    fn app_panel(surface: Surface, info: String, switched: Bool, edition: I64) -> Panel {
         var panel = display_page(surface: surface, info: info)
+        if not switched and not in_window {
+            return panel
+        }
         match as_json(panel.screen) {
             object(fields) => {
                 var page = fields
-                page.insert(key: "switched", value: json.to_value(true))
+                if in_window {
+                    page.insert(key: "separate", value: json.to_value(true))
+                }
+                if switched {
+                    page.insert(key: "switched", value: json.to_value(true))
+                }
                 if edition > 0 {
                     page.insert(key: "parallel", value: json.to_value(edition))
                 }
@@ -3978,7 +3994,8 @@ strand Studio @1 {
                     compensate none
                 return ok(opened)
             }
-            if input == "/启动" {
+            if input == "/启动" or input == "/分窗启动" {
+                set want_window = input == "/分窗启动"
                 const summary = fire project_action(
                     Action { name: "show", id: "local", args: as_json("{}") },
                 )?
