@@ -93,22 +93,22 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        933,
-        934,
-        935,
-        936,
-        937,
-        938,
-        939,
-        940,
-        941,
-        942,
-        943,
-        944,
-        945,
-        946,
-        947,
-        948
+        957,
+        958,
+        959,
+        960,
+        961,
+        962,
+        963,
+        964,
+        965,
+        966,
+        967,
+        968,
+        969,
+        970,
+        971,
+        972
       ],
       "ide/desktop/src/desktop.rs": [
         240,
@@ -179,7 +179,7 @@
       "ide/desktop/src/bridge.rs": [
         83,
         85,
-        470
+        492
       ],
       "ide/desktop/src/desktop.rs": [
         43
@@ -402,8 +402,8 @@
         40,
         90,
         153,
-        459,
-        953
+        481,
+        977
       ],
       "ide/desktop/src/desktop.rs": [
         281,
@@ -743,7 +743,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "75ff0aa390179b3290216c178adf621d0a0a32ba81dc2d11cd15805feac17b4f",
+  "inputs_sha256": "e2e8294d0253e80f300f81aabae27b7440d2725d073af79c289e5b24910b37d0",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
