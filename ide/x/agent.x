@@ -2151,6 +2151,8 @@ strand Studio @1 {
     }
 
     fn discard_review() {
+        set results = copy([])
+        set post_check = none
         set helper_pending = none
         set dialogue = none
         set planning = false
@@ -3133,18 +3135,90 @@ strand Studio @1 {
     fn take_result(output: String, anthropic: Bool) {
         const call = queue[0]
         const result = tool_reply(id: call.id, output: output, anthropic: anthropic)
-        if anthropic {
-            results.push(copy(result))
-        } else {
-            messages.push(copy(result))
-        }
+        results.push(copy(result))
         set trace = copy("\{trace}\{call.name} · \{clipped(s: output, limit: 180)}\n")
         set queue = copy(queue.skip(1))
-        if queue.is_empty() and anthropic {
-            messages.push(copy(as_json("{\"role\":\"user\",\"content\":\{json.encode(results)}}")))
-            set results = copy([])
+    }
+
+    var post_check: Option[SourceCheck] = none
+
+    fn after_writes(check: SourceCheck) -> Result[String, String] uses fire {
+        if check.app != active or check.digest != fingerprint(revision) or not command_current() {
+            return err("项目已改变，跳过本批写后检查。")
         }
-        if queue.is_empty() and not captures.is_empty() {
+        const before = copy(revision)
+        const source = json.decode[ProjectFiles](before) else {
+            return err("写后检查无法读取项目。")
+        }
+        var staged = RevisionCheck {
+            files: source.files,
+            seen: Map.new(),
+            changed: 0,
+            preview: Map.new(),
+        }
+        set phase = copy("正在检查本批源码")
+        for attempt in 0..=50 {
+            fire prepare_sources(staged.files)?
+                compensate none
+            const problems = buildbox.check() else |why| {
+                return err("未完成写后检查。\{why}")
+            }
+            var next = staged
+            if attempt < 50 {
+                set next = fix_sources(before: staged, problems: problems)
+            }
+            if next.changed == staged.changed {
+                if revision != before or not command_current() {
+                    return err("检查时项目已改变，未写入编译器修正。")
+                }
+                if staged.changed > 0 {
+                    const updated = json.encode(ProjectFiles { files: staged.files })
+                    fire change_source(before: before, proposed: some(updated))?
+                        compensate none
+                }
+                return ok(checked_message(problems: problems, staged: staged))
+            }
+            set staged = next
+        }
+        return err("未完成写后检查。")
+    }
+
+    fn send_results(anthropic: Bool) uses fire {
+        const pending_check = copy(post_check)
+        set post_check = none
+        match pending_check {
+            some(check) => {
+                if check.index < results.len() {
+                    const review = fire after_writes(check)
+                        compensate none
+                    const feedback_text = match review {
+                        ok(data) => data
+                        err(why) => why
+                    }
+                    const old = clipped(
+                        s: field(v: results[check.index], key: "content"),
+                        limit: 22000,
+                    )
+                    // 多个帮手共用一条工具结果，保留每份报告，再用剩余字符传诊断。
+                    const details = clipped(s: feedback_text, limit: 23960 - old.chars().len())
+                    set results[check.index] = copy(tool_reply(
+                        id: check.id,
+                        output: "\{old}\n\{details}",
+                        anthropic: anthropic,
+                    ))
+                }
+            }
+            none => {}
+        }
+        if anthropic {
+            messages.push(copy(as_json("{\"role\":\"user\",\"content\":\{json.encode(results)}}")))
+        } else {
+            for reply in results {
+                messages.push(copy(reply))
+            }
+        }
+        set results = copy([])
+        if not captures.is_empty() {
             if not text_only {
                 set with_pictures = true
                 messages.push(
@@ -3850,6 +3924,14 @@ strand Studio @1 {
     fn commit_project(before: String, updated: String) -> Result[String, String] uses fire {
         const result = fire change_source(before: before, proposed: some(updated))
             compensate none
+        if result.is_ok() and before != updated and not queue.is_empty() {
+            set post_check = copy(some(SourceCheck {
+                app: active,
+                digest: fingerprint(updated),
+                index: results.len(),
+                id: queue[0].id,
+            }))
+        }
         return result
     }
 
@@ -4414,6 +4496,7 @@ strand Studio @1 {
             set messages = copy([])
             set queue = copy([])
             set results = copy([])
+            set post_check = none
             set rounds = 0
             set with_pictures = false
             set text_only = false
@@ -4534,6 +4617,10 @@ strand Studio @1 {
                     },
                     anthropic: link.anthropic,
                 )
+            }
+            if not results.is_empty() {
+                fire send_results(link.anthropic)
+                    compensate none
             }
             if rounds >= 200 {
                 break

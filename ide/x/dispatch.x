@@ -69,7 +69,7 @@ fn simple_name(name: String) -> Bool {
 }
 
 fn clipped(s: String, limit: I64) -> String {
-    if s.len() <= limit {
+    if s.len() <= limit or s.chars().len() <= limit {
         return s
     }
     return "\{text.slice(s: s, start: 0, end: limit)}\n…（已截短）"

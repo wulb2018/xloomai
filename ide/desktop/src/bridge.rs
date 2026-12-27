@@ -774,6 +774,7 @@ impl Session {
                         ("schedule.x", include_str!("../../x/schedule.x")),
                         ("computer.x", include_str!("../../x/computer.x")),
                         ("code.x", include_str!("../../x/code.x")),
+                        ("checks.x", include_str!("../../x/checks.x")),
                         ("player.x", include_str!("../../x/player.x")),
                         ("dispatch.x", include_str!("../../x/dispatch.x")),
                         ("helpers.x", include_str!("../../x/helpers.x")),
