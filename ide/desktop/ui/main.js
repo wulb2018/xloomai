@@ -932,7 +932,8 @@ windowChannel.receive( ({data:r}) => {
         lockSettings(false);
         if (!$('setup').hidden) {
           settings(speech);
-          $('feedback').textContent = '设置已保存。';
+          const notice = r.savedBackup ? '设置已重建。原文件备份在 ' + r.savedBackup : '设置已保存。';
+          $('feedback').textContent = notice + (r.syncWarning ? ' 目录同步未确认。' : '');
         }
       }
       break;

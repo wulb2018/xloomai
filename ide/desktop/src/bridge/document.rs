@@ -1,10 +1,16 @@
-//! Settings I/O only. Policy and identifier allocation live in xide.Settings.
-use super::{why, Result};
+//! Bind a fresh editor under the same OS lock as the credential change.
+//! The read-only Configuration host never receives the writable Files object.
+use super::{why, PublicationPlan, Result};
+use serde_json::json;
 use std::{
     fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use x_agent::{Response, Tools};
+use x_files::objects::{Rights, Root};
+use x_runtime::{Allow, Runtime, StrandId};
 
 pub(super) struct Document {
     path: PathBuf,
@@ -111,36 +117,128 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn replace(&mut self, bytes: Vec<u8>, backup: bool) -> Result<Option<String>> {
-        let parent = self.path.parent().ok_or("设置目录无效。")?;
-        let mut next = tempfile::NamedTempFile::new_in(parent).map_err(why)?;
-        next.write_all(&bytes).map_err(why)?;
-        next.as_file().sync_all().map_err(why)?;
-        let mut saved = None;
-        if backup {
-            let original = self.bytes.as_ref().ok_or("未找到待备份文件。")?;
-            let mut copy = tempfile::Builder::new()
-                .prefix("settings-")
-                .suffix(".bak")
-                .tempfile_in(parent)
-                .map_err(why)?;
-            copy.write_all(original).map_err(why)?;
-            copy.as_file().sync_all().map_err(why)?;
-            if fs::read(copy.path()).map_err(why)? != *original {
-                return Err("设置备份核对失败，未替换原件。".into());
-            }
-            let (_, path) = copy.keep().map_err(why)?;
-            saved = Some(path.display().to_string());
+    pub(super) fn writer(&self, bin: &Path) -> Result<Writer> {
+        let (lock, unchanged) = self.lock()?;
+        if !unchanged {
+            return Err("另一个窗口已更改设置。请重新打开 IDE，再核对配置。".into());
         }
-        if read(&self.path)? != self.bytes {
+        let home = self.path.parent().ok_or("设置目录无效。")?;
+        let (rt, id) = editor(bin, home)?;
+        Ok(Writer {
+            rt,
+            id,
+            _lock: lock,
+        })
+    }
+
+    pub(super) fn publish(&mut self, writer: &Writer, plan: &PublicationPlan) -> Result<Receipt> {
+        const UNCERTAIN: &str = "设置保存结果未确认，请重新打开 IDE 并核对设置与凭据。";
+        if !self.unchanged()? {
             return Err("设置已更改，请重新打开 IDE。".into());
         }
-        next.persist(&self.path).map_err(why)?;
-        if read(&self.path)?.as_ref() != Some(&bytes) {
-            return Err("设置保存结果未确认，请重新打开 IDE。".into());
+        let number = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(why)?
+                .as_micros(),
+        )
+        .map_err(why)?;
+        let request = json!({"windows":true,"number":number,"plan":plan});
+        let Response::Value(result) = Tools::bind(&writer.rt, writer.id)
+            .map_err(why)?
+            .call_within("publish_locked", &request.to_string(), None, Some(WAIT))
+            .map_err(|_| UNCERTAIN)?
+        else {
+            return Err(UNCERTAIN.into());
+        };
+        let saved = result.get("ok").ok_or(UNCERTAIN)?;
+        let evidence = &saved["evidence"];
+        let warning = match saved.get("warning") {
+            Some(value) if value.is_null() => false,
+            Some(value) if value.is_object() => true,
+            _ => return Err(UNCERTAIN.into()),
+        };
+        let data = plan.proposed.content.as_bytes();
+        if evidence["visible"] != true
+            || evidence["file_synced"] != true
+            || evidence["directory_synced"] != !warning
+            || read(&self.path)?.as_deref() != Some(data)
+            || read(&self.path.with_extension("generation"))?.as_deref()
+                != Some(self.generation.as_bytes())
+        {
+            return Err(UNCERTAIN.into());
         }
-        self.bytes = Some(bytes);
+        let backup = if plan.proposed.backup {
+            let name = format!("settings-{number}.bak");
+            let file = self.path.with_file_name(&name);
+            if saved["backup"] != name || self.bytes.is_none() || read(&file)? != self.bytes {
+                return Err(UNCERTAIN.into());
+            }
+            Some(file.display().to_string())
+        } else if saved.get("backup").is_some_and(|name| name.is_null()) {
+            None
+        } else {
+            return Err(UNCERTAIN.into());
+        };
+        self.bytes = Some(data.to_owned());
         self.damaged = false;
-        Ok(saved)
+        Ok(Receipt { backup, warning })
     }
+}
+
+// Keep the lock through the read-only controller's acknowledgment and any
+// key removal. Drop the runtime before releasing the lock, even on failure.
+pub(super) struct Writer {
+    rt: Runtime,
+    id: StrandId,
+    _lock: fs::File,
+}
+
+pub(super) struct Receipt {
+    pub backup: Option<String>,
+    pub warning: bool,
+}
+
+const EDITOR: &str = "controller.Editor";
+const WAIT: Duration = Duration::from_secs(10);
+
+pub(super) fn check_editor(bin: &Path) -> Result<()> {
+    let temp = tempfile::tempdir().map_err(why)?;
+    editor(bin, temp.path())?;
+    Ok(())
+}
+
+fn editor(bin: &Path, home: &Path) -> Result<(Runtime, StrandId)> {
+    let home = std::path::absolute(home).map_err(why)?;
+    let rt = Runtime::new().map_err(why)?;
+    rt.allow(
+        EDITOR,
+        "home",
+        Allow::Folder {
+            dir: home.clone(),
+            can_write: false,
+        },
+        false,
+        WAIT,
+    )
+    .map_err(why)?;
+    let root = Root::directory(
+        &home,
+        Rights {
+            write: true,
+            ..Default::default()
+        },
+    )
+    .map_err(why)?;
+    rt.allow_files(EDITOR, "files", root, WAIT).map_err(why)?;
+    let id = rt.weave(&bin.join("controller.Editor.xs")).map_err(why)?;
+    if !rt.run_until(WAIT, |r| !r.has_pending())
+        || rt.strand_name(id).as_deref() != Some(EDITOR)
+        || !Tools::bind(&rt, id).map_err(why)?.document()["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["name"] == "publish_locked"))
+    {
+        return Err("设置写入组件无效，请检查完整的桌面包。".into());
+    }
+    Ok((rt, id))
 }

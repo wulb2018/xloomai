@@ -205,6 +205,7 @@ fn installation(bin: String) -> Result[Installation, String] {
         "xide.StudioBuild.xs",
         "xide.TimerView.xs",
         "controller.Configuration.xs",
+        "controller.Editor.xs",
         "guide/SKILL.md",
     ] {
         if not packaged.contains(file) {
@@ -290,6 +291,7 @@ fn desktop_files(target: release.Platform) -> Result[List[String], String] {
         "xide.Program",
         "xide.Pdf",
         "controller.Configuration",
+        "controller.Editor",
         "controller.Dictate",
     ] {
         files.push("\{line}.xs")

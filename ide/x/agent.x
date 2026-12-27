@@ -702,6 +702,12 @@ strand Studio @1 {
         if unit_name == "xide.StudioBuild" and not names.get("build").is_some() {
             return err("主控构建组件缺少 build。请更新完整的桌面包。")
         }
+        if unit_name == "controller.Editor" and not names.get("publish_locked").is_some() {
+            return err("设置写入组件缺少 publish_locked。请更新完整的桌面包。")
+        }
+        if unit_name == "controller.Configuration" and not names.get("prepare_desktop").is_some() {
+            return err("设置读取组件缺少 prepare_desktop。请更新完整的桌面包。")
+        }
         if unit_name == "xide.TimerView" and not names.get("inspect").is_some() {
             return err("定时任务组件缺少 inspect。请更新完整的桌面包。")
         }

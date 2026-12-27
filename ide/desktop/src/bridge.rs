@@ -79,6 +79,7 @@ impl Installation {
         }
         if crate::package::checking_boot() {
             paths.check_builder(bin)?;
+            document::check_editor(bin)?;
         }
         Ok(paths)
     }
@@ -159,7 +160,14 @@ fn empty_profiles() -> Result<Profiles> {
     serde_json::from_value(json!({"selected":"","profiles":{}})).map_err(why)
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
+struct PublicationPlan {
+    source: Option<String>,
+    change: Value,
+    proposed: Prepared,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Prepared {
     content: String,
     backup: bool,
@@ -611,6 +619,16 @@ impl Session {
                 installation.configuration.clone(),
             ],
         )?;
+        if crate::package::checking_boot() {
+            profiles.send(json!({"op":"tools","id":profiles.query_id}))?;
+            let actual = profiles.response()?;
+            if !actual["strands"][0]["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "prepare_desktop"))
+            {
+                return Err("设置读取组件缺少 prepare_desktop，请检查完整的桌面包。".into());
+            }
+        }
         let (document, snapshot) =
             document::Document::load(file, || profiles.profile("snapshot", json!({})))?;
         let revision = snapshot["revision"].as_i64().ok_or("缺少设置版本")?;
@@ -664,8 +682,16 @@ impl Session {
     }
 
     fn info(&self) {
+        self.info_after(None);
+    }
+
+    fn info_after(&self, receipt: Option<&document::Receipt>) {
         let mut data = json!(&self.config);
         data["event"] = json!("settings");
+        if let Some(receipt) = receipt {
+            data["savedBackup"] = json!(receipt.backup);
+            data["syncWarning"] = json!(receipt.warning);
+        }
         data["commands"] = json!(self.commands);
         data["revision"] = json!(self.revision);
         data["permissionHistory"] = json!(self.history_available());
@@ -797,14 +823,14 @@ impl Session {
         ])
         .to_string())
     }
-    fn prepare(&mut self, change: Value) -> Result<(fs::File, Prepared)> {
-        let (guard, unchanged) = self.document.lock()?;
-        if !unchanged {
-            return Err("另一个窗口已更改设置。请重新打开 IDE，再核对配置。".into());
-        }
-        let data = self
-            .profiles
-            .profile("prepare", json!({"expected":self.revision,"change":change}))?;
+    fn prepare(&mut self, change: Value) -> Result<(document::Writer, PublicationPlan)> {
+        // Verify the isolated writer first. Missing components must not
+        // invalidate the current settings or touch a credential.
+        let guard = self.document.writer(&self.bin)?;
+        let data = self.profiles.profile(
+            "prepare_desktop",
+            json!({"expected":self.revision,"change":change}),
+        )?;
         let plan = serde_json::from_value(data).map_err(why)?;
         self.document.invalidate()?;
         // Stop the old recording before replacing a credential or publishing a new route.
@@ -815,18 +841,20 @@ impl Session {
         Ok((guard, plan))
     }
 
-    fn publish(&mut self, plan: Prepared) -> Result<Option<String>> {
-        let next = serde_json::from_str(&plan.content).map_err(why)?;
-        let saved = self
-            .document
-            .replace(plan.content.into_bytes(), plan.backup)?;
+    fn publish(
+        &mut self,
+        writer: &document::Writer,
+        plan: PublicationPlan,
+    ) -> Result<document::Receipt> {
+        let next = serde_json::from_str(&plan.proposed.content).map_err(why)?;
+        let saved = self.document.publish(writer, &plan)?;
         let revision = self
             .profiles
             .profile("published", json!({"expected":self.revision}))?
             .as_i64()
             .ok_or("设置已写入但未能确认，请重新打开 IDE。")?;
         self.revision = revision;
-        if plan.restart {
+        if plan.proposed.restart {
             self.reset_studio();
         }
         self.config = next;
@@ -834,10 +862,10 @@ impl Session {
     }
 
     fn rebuild(&mut self) -> Result<()> {
-        let (_guard, plan) = self.prepare(json!("rebuild"))?;
-        let saved = self.publish(plan)?;
-        post(json!({"event":"rebuilt","path":saved}));
-        self.info();
+        let (writer, plan) = self.prepare(json!("rebuild"))?;
+        let saved = self.publish(&writer, plan)?;
+        post(json!({"event":"rebuilt","path":saved.backup}));
+        self.info_after(Some(&saved));
         Ok(())
     }
 
@@ -931,18 +959,18 @@ impl Session {
                 if op == "removeModel" || (op == "forget" && !v.keyed) => {}
             _ => return Err("凭据操作与请求不符。".into()),
         }
-        let (_guard, plan) = self.prepare(change)?;
+        let (writer, plan) = self.prepare(change)?;
         if let Some((id, to, key, restart)) = store {
             Keys::open(&self.group)?.set(id, &to, &key)?;
             if restart {
                 self.reset_studio();
             }
         }
-        self.publish(plan)?;
+        let receipt = self.publish(&writer, plan)?;
         if let Some(id) = erase {
             Keys::open(&self.group)?.remove(id)?;
         }
-        self.info();
+        self.info_after(Some(&receipt));
         Ok(())
     }
 

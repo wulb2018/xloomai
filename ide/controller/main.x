@@ -199,6 +199,20 @@ fn decode(raw: Bytes) -> Option[Settings] {
     return some(settings)
 }
 
+/// 宿主在同一把设置锁内从 Configuration 交给临时 Editor，不含凭据。
+pub record PublicationPlan {
+    source: Option[String]
+    change: Change
+    proposed: Prepared
+}
+
+fn source_digest(raw: Option[Bytes]) -> Option[String] {
+    const data = raw else {
+        return none
+    }
+    return some(encode.hex(hash.sha256(data)))
+}
+
 /// 只读设置主控。每次打开和实际使用前都读取固定文件。
 strand Configuration @1 {
     need home: fs.Folder@1
@@ -351,6 +365,20 @@ strand Configuration @1 {
             set opened = false
             set pending = copy(some(plan.content.bytes()))
             return ok(plan)
+        }
+    }
+
+    /// 生成桌面发布计划，原件缺失与空文件分别表示。准备成功后仍须 published 确认。
+    tool prepare_desktop(expected: I64, change: Change) -> Result[PublicationPlan, Problem] {
+        hold {
+            const prepared = prepare(expected: expected, change: change)?
+            return ok(
+                PublicationPlan {
+                    source: source_digest(original),
+                    change: change,
+                    proposed: prepared,
+                },
+            )
         }
     }
 

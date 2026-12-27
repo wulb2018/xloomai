@@ -130,6 +130,49 @@ strand Editor @1 {
         }
     }
 
+    /// 仅供持有 settings.lock 的受信配置桥。调用期间由桥保持同一把锁，不再次加锁。
+    /// 每个发布计划使用独立的新实例，核实原件并重新计算完整变更后才能落盘。
+    /// number: 损坏原件的备份编号，已存在时拒绝覆盖
+    tool publish_locked(
+        plan: PublicationPlan,
+        windows: Bool,
+        number: I64 in 1..=9223372036854775807,
+    ) -> Result[Saved, SaveError] uses fire {
+        hold {
+            if revision != 0 or opened {
+                return err(SaveError.stale)
+            }
+            set revision = 1
+            const raw = read() else |reason| {
+                return err(SaveError.read(reason))
+            }
+            if source_digest(raw) != plan.source {
+                return err(SaveError.stale)
+            }
+            const next = prepare_change(raw: raw, change: plan.change) else {
+                return err(SaveError.invalid)
+            }
+            if next != plan.proposed {
+                return err(SaveError.stale)
+            }
+            set original = copy(raw)
+            var backup: Option[String] = none
+            if next.backup {
+                set backup = some("settings-\{number}.bak")
+            }
+            const result = fire replace(
+                windows: windows,
+                data: next.content.bytes(),
+                backup: backup,
+            )
+                compensate none
+            const response = result else |why| {
+                return err(SaveError.host(why))
+            }
+            return response
+        }
+    }
+
     fn transaction(
         windows: Bool,
         data: Bytes,
