@@ -42,3 +42,8 @@ i7-13700K，同机开发构建，CARGO_PROFILE_DEV_DEBUG=0，tools/os1/reader.py
 最终归零。峰值字节首轮和重启分别为 Windows 27279360 / 27148288，
 WSL 27516928 / 27828224。工具链、文件系统不同，有并行负载。
 仅覆盖读取器路径，不能外推发行性能、全部 C01 至 C34 或 IDE 整机长跑。
+
+80a0776 含 1ae807e 的 GTK 修复，再跑上述双端审计。换行统一为 LF 后，
+audit.py 输出 SHA256 为 dd39179fd5f41e6517e6db63202db3fe97d2f68e570febc75c758f0e47d1faa9，
+ide_inventory.py 为 b42712063e33d2043fcfdabcb382d1adabda3f371830aa0c66b6ead6def611fb。
+两端与 b74d57d 本轮结果一致。
