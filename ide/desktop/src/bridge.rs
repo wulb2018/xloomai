@@ -458,7 +458,7 @@ impl Session {
         }
         let exe = env::current_exe().map_err(why)?;
         let bundle = if crate::package::embedded(&exe) {
-            Some(crate::package::unpack(&exe, &root).map_err(why)?)
+            Some(crate::package::unpack(&exe, &root, "xstudio.exe").map_err(why)?)
         } else {
             None
         };

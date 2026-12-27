@@ -1,5 +1,6 @@
 [workspace]
 members = ["document", "capture"]
+exclude = ["bundle"]
 
 [package]
 name = "xstudio"
@@ -8,6 +9,7 @@ edition = "2021"
 description = "X 桌面宿主，加载内置 WebView2 页面和 X 线"
 
 [dependencies]
+x_bundle = { path = "bundle" }
 x_transfer = { path = "transport" }
 x_window_host = { path = "window" }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net"] }

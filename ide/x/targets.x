@@ -269,29 +269,6 @@ fn windows_export(platform: release.Platform) -> Bool {
     return platform == release.Platform.windows_x64
 }
 
-// 与单文件启动器的相对成员名约束保持一致。标题单独处理，可用中文。
-fn member_path(path: String) -> Bool {
-    if path.is_empty() or path.starts_with("/") or path.ends_with("/") {
-        return false
-    }
-    for part in path.split("/") {
-        if part.is_empty() or part.starts_with(".") or part.ends_with(".") {
-            return false
-        }
-        for c in part.chars() {
-            if not (
-                (c >= 'a' and c <= 'z')
-                or (c >= 'A' and c <= 'Z')
-                or (c >= '0' and c <= '9')
-                or "._-".contains("\{c}")
-            ) {
-                return false
-            }
-        }
-    }
-    return true
-}
-
 // 首项必须是可启动的模板。生成目标文件名不代表已有对应平台的启动器。
 fn desktop_files(target: release.Platform) -> Result[List[String], String] {
     var files: List[String] = []
@@ -319,7 +296,7 @@ fn desktop_files(target: release.Platform) -> Result[List[String], String] {
 }
 
 fn schema_path(image: String) -> Result[String, String] {
-    if not image.ends_with(".xs") or not member_path(image) {
+    if not image.ends_with(".xs") or not release.member_path(image) {
         return err("应用镜像路径无效。")
     }
     const stem = text.slice(s: image, start: 0, end: image.chars().len() - 3)

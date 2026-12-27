@@ -1423,6 +1423,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_bundle"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "x_agent",
+ "x_link",
+ "x_runtime",
+]
+
+[[package]]
 name = "x_capture"
 version = "0.1.0"
 dependencies = [
@@ -1621,6 +1633,7 @@ dependencies = [
  "windows",
  "windows-sys",
  "x_agent",
+ "x_bundle",
  "x_capture",
  "x_document",
  "x_files",

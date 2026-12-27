@@ -5,6 +5,7 @@ use std.json
 use std.net
 use std.project
 use std.process
+use std.release
 use std.text
 use std.time
 use std.web
@@ -474,7 +475,7 @@ strand Studio @1 {
     }
 
     fn inspect_export(path: String, image: Bool) -> Result[ExportSource, String] {
-        if not member_path(path) {
+        if not release.member_path(path) {
             return err("发行路径无效：\{path}。")
         }
         const stat = match image {
@@ -497,10 +498,11 @@ strand Studio @1 {
         source: ExportSource,
         to: String,
         first: Bool,
-    ) -> Result[Member, String] uses fire {
+    ) -> Result[release.Member, String] uses fire {
         const entry = source.entry
         const path = entry.path
         const image = source.image
+        var checks: List[String] = []
         var offset = 0
         while offset < entry.size {
             const part = match image {
@@ -513,6 +515,10 @@ strand Studio @1 {
             if data.len() == 0 or data.len() > entry.size - offset {
                 return err("发行文件长度已改变。")
             }
+            if data.len() != 1048576 and offset + data.len() != entry.size {
+                return err("发行文件分块不完整：\{path}。")
+            }
+            checks.push(release.checksum(data))
             if offset == 0 and first {
                 const written = fire desk.write(path: to, data: data)
                     compensate none
@@ -532,7 +538,7 @@ strand Studio @1 {
         if image {
             set key = "images/\{path}"
         }
-        return ok(Member { path: key, size: offset })
+        return ok(release.Member { path: key, size: offset, checks: checks })
     }
 
     fn version_names(path: String) -> Result[List[String], String] {
@@ -778,7 +784,7 @@ strand Studio @1 {
         const sources = export_sources(application)?
         fire reserve_export(folder)?
             compensate none
-        var members: List[Member] = []
+        var members: List[release.Member] = []
         for source in sources {
             const chunk = fire export_file(source: source, to: temp, first: members.len() == 0)?
                 compensate none
@@ -790,14 +796,10 @@ strand Studio @1 {
             }
         }
         const release_data = json.encode(surface)
-        members.push(Member { path: "sources.json", size: revision.bytes().len() })
-        members.push(Member { path: "release.json", size: release_data.bytes().len() })
-        const index = json.encode(members)
-        const length = index.bytes().len()
-        if length > 1048576 {
-            return err("发行清单超过 1 MiB。")
-        }
-        const trailer = "\{revision}\{release_data}\{index}\n\{length}XLOOMPK1"
+        members.push(release.member(path: "sources.json", data: revision.bytes()))
+        members.push(release.member(path: "release.json", data: release_data.bytes()))
+        const tail = release.trailer(template: "xstudio.exe", members: members)?
+        const trailer = "\{revision}\{release_data}\{tail}"
         const ended = fire desk.append(path: temp, data: trailer.bytes())
             compensate none
         if not ended.is_ok() {

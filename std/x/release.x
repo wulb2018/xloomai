@@ -1,3 +1,6 @@
+use std.encode
+use std.hash
+use std.json
 use std.os
 
 /// 支持的成品目标。与构建机平台分别记录。
@@ -221,4 +224,105 @@ pub fn (m: Manifest) validate(
         return err(Problem.dependency)
     }
     return ok(())
+}
+
+/// 单文件应用的一个成员。按文件顺序逐 MiB 记录 SHA-256，最后一段可不足一块。
+pub record Member {
+    path: String
+    size: I64
+    checks: List[String]
+}
+
+/// 单文件应用允许线名中的大写字母，冲突检测按小写进行。
+pub fn member_path(path: String) -> Bool {
+    if path.is_empty() or path.starts_with("/") or path.ends_with("/") or path.contains(
+        "//",
+    ) or path.bytes().len() > 240 {
+        return false
+    }
+    for part in path.split("/") {
+        if not portable(part.lower()) {
+            return false
+        }
+        for c in part.chars() {
+            if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.".contains(
+                "\{c}",
+            ) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+/// 产生一个非空块的校验值。长度和分块边界仍由清单与引导程序核验。
+pub fn checksum(block: Bytes) -> String {
+    return encode.hex(hash.sha256(block))
+}
+
+/// 内容已在内存时使用与流式读取相同的分块规则。
+pub fn member(path: String, data: Bytes) -> Member {
+    var checks: List[String] = []
+    var offset = 0
+    while offset < data.len() {
+        var end = offset + 1048576
+        if end > data.len() {
+            set end = data.len()
+        }
+        checks.push(checksum(data.slice(start: offset, end: end)))
+        set offset = end
+    }
+    return Member { path: path, size: data.len(), checks: checks }
+}
+
+/// 核对可启动模板、成员树和校验值后封口。完整性检查不授予发布者信任。
+pub fn trailer(template: String, members: List[Member]) -> Result[String, String] {
+    if members.len() < 2 or members.len() > 4096 or members[0].path != template or members[0].size <= 0 {
+        return err("单文件应用缺少启动模板或成员数超限。")
+    }
+    var files: Map[String, Bool] = Map.new()
+    var dirs: Map[String, Bool] = Map.new()
+    var left = 536870912
+    for item in members {
+        if item.size < 0 or item.size > left or item.checks.len() != (
+            item.size
+            + 1048575
+        ) / 1048576 {
+            return err("发行文件长度或分块无效：\{item.path}。")
+        }
+        set left = left - item.size
+        for check in item.checks {
+            if check.bytes().len() != 64 or check != check.lower() or encode.from_hex(
+                check,
+            ).is_none() {
+                return err("发行文件校验值无效：\{item.path}。")
+            }
+        }
+        if not member_path(item.path) {
+            return err("发行路径无效：\{item.path}。")
+        }
+        const key = item.path.lower()
+        if files.contains(key) or dirs.contains(key) {
+            return err("发行路径冲突：\{item.path}。")
+        }
+        var prefix = ""
+        for part in key.split("/") {
+            if prefix.is_empty() {
+                set prefix = part
+            } else {
+                if files.contains(prefix) {
+                    return err("发行文件与目录冲突：\{item.path}。")
+                }
+                dirs.insert(key: prefix, value: true)
+                set prefix = "\{prefix}/\{part}"
+            }
+        }
+        files.insert(key: key, value: true)
+    }
+    const index = json.encode(members)
+    const length = index.bytes().len()
+    if length > 1048576 {
+        return err("发行清单超过 1 MiB。")
+    }
+    return ok("\{index}\n\{length}XLOOMPK1")
 }

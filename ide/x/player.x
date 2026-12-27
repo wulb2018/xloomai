@@ -3,12 +3,6 @@ use std.project
 use std.web
 use std.window
 
-// 文件内容按顺序连接，尾部为清单、字节数和识别标记。第一个文件自身可以启动。
-record Member {
-    path: String
-    size: I64
-}
-
 record Appearance {
     title: String
     width: I64

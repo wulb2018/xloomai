@@ -2,11 +2,12 @@
 mod bridge;
 mod desktop;
 mod io;
-mod package;
 mod pdf;
 mod resident;
 mod service;
 mod voice;
+use x_bundle as package;
+
 fn main() {
     let mode = std::env::args_os().nth(1);
     // A stale binding must not open another IDE as a document worker.
