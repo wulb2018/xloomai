@@ -164,11 +164,11 @@
         45
       ],
       "ide/desktop/src/io.rs": [
-        178,
-        180,
-        181,
-        182,
-        188
+        242,
+        244,
+        245,
+        246,
+        252
       ],
       "ide/desktop/src/resident.rs": [
         184,
@@ -364,7 +364,7 @@
         41
       ],
       "ide/desktop/src/io.rs": [
-        175
+        239
       ],
       "ide/desktop/src/resident.rs": [
         130,
@@ -676,7 +676,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "977f2693b42c1cd17aa1ef305e9544118dda98d514a1a63ab09e00aac1314192",
+  "inputs_sha256": "07372e1da5e27f080310f43cee8ebff53561db8d69a9665e0c83123f14b450a1",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
