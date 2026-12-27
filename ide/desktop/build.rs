@@ -6,7 +6,45 @@ const ICON: u16 = 3;
 const GROUP_ICON: u16 = 14;
 const MANIFEST: u16 = 24;
 
+// Keep the built-in X package in the executable. Its files are never
+// discovered relative to a user project or to a writable installation at runtime.
+fn embed_sources() {
+    println!("cargo:rerun-if-changed=../x");
+    let mut files = vec![];
+    for entry in fs::read_dir("../x").expect("内置源码目录") {
+        let entry = entry.expect("内置源码文件");
+        let name = entry.file_name().into_string().expect("源码文件名");
+        if name == ".x" || name != "x.lock" && (!name.ends_with(".x") || name.ends_with("_test.x"))
+        {
+            continue;
+        }
+        assert!(entry.file_type().expect("源码类型").is_file());
+        assert!(
+            name == "x.lock"
+                || name.strip_suffix(".x").is_some_and(|stem| !stem.is_empty()
+                    && name.len() <= 128
+                    && stem
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'))
+        );
+        files.push(name);
+    }
+    files.sort();
+    assert!(files.iter().any(|name| name == "x.lock"));
+    let mut table = String::from("&[\n");
+    for name in files {
+        table.push_str(&format!(
+            r#"("{name}", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x/{name}"))),"#
+        ));
+        table.push('\n');
+    }
+    table.push(']');
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out.join("embedded.rs"), table).expect("内置源码索引");
+}
+
 fn main() {
+    embed_sources();
     println!("cargo:rerun-if-changed=../assets/xide.manifest");
     println!("cargo:rerun-if-changed=../x/X-IDE.ico");
     println!("cargo:rerun-if-changed=build.rs");

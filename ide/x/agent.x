@@ -699,6 +699,9 @@ strand Studio @1 {
             }
             names.insert(key: copy(tool_info.name), value: true)
         }
+        if unit_name == "xide.StudioBuild" and not names.get("build").is_some() {
+            return err("主控构建组件缺少 build。请更新完整的桌面包。")
+        }
         if unit_name == "xide.TimerView" and not names.get("inspect").is_some() {
             return err("定时任务组件缺少 inspect。请更新完整的桌面包。")
         }

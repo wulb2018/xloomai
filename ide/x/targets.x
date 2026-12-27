@@ -192,6 +192,7 @@ pub record Installation {
     compiler: String
     guide: String
     studio: String
+    builder: String
     timer: String
     configuration: String
 }
@@ -201,6 +202,7 @@ fn installation(bin: String) -> Result[Installation, String] {
     const packaged = desktop_files(platform)?
     for file in [
         "xide.Studio.xs",
+        "xide.StudioBuild.xs",
         "xide.TimerView.xs",
         "controller.Configuration.xs",
         "guide/SKILL.md",
@@ -214,6 +216,7 @@ fn installation(bin: String) -> Result[Installation, String] {
         compiler: installed_tool(bin: bin, stem: "x")?,
         guide: "\{bin}/guide",
         studio: "\{bin}/xide.Studio.xs",
+        builder: "\{bin}/xide.StudioBuild.xs",
         timer: "\{bin}/xide.TimerView.xs",
         configuration: "\{bin}/controller.Configuration.xs",
     })
@@ -280,6 +283,7 @@ fn desktop_files(target: release.Platform) -> Result[List[String], String] {
     }
     for line in [
         "xide.Studio",
+        "xide.StudioBuild",
         "xide.Settings",
         "xide.TimerView",
         "xide.Documents",

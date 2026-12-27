@@ -750,32 +750,7 @@ strand Settings @1 {
         authority: String,
         keyed: Bool,
     ) -> Result[String, String] {
-        if provider.is_empty() or services().any(|service| service.id == provider) {
-            return ok("")
-        }
-        if not provider.starts_with(
-            "custom-",
-        ) or provider.len() <= 7 or provider.len() > 64 or not provider.chars().all(
-            |c| (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '-' or c == '_',
-        ) {
-            return err("自定义厂商编号无效。")
-        }
-        if authority.is_empty() or not authority.contains(":") or not authority.chars().all(
-            |c| (
-                c >= 'a'
-                and c <= 'z'
-            ) or (
-                c >= '0'
-                and c <= '9'
-            ) or c == '-' or c == '.' or c == ':' or c == '[' or c == ']',
-        ) {
-            return err("需要明确的模型地址和端口。")
-        }
-        var declaration = "pack xide @0.1.0\nallow net \{json.encode(authority)}\n"
-        if keyed {
-            set declaration = "\{declaration}allow key \{json.encode(provider)}\n"
-        }
-        return ok(declaration)
+        return studio_declaration(provider: provider, authority: authority, keyed: keyed)
     }
 
     /// 按选定接口补齐服务路径。主机和凭据由系统另行检查。

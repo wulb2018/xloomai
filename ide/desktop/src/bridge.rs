@@ -50,6 +50,7 @@ struct Installation {
     compiler: String,
     guide: String,
     studio: String,
+    builder: String,
     timer: String,
     configuration: String,
 }
@@ -68,6 +69,7 @@ impl Installation {
             (&paths.compiler, "x.exe"),
             (&paths.guide, "guide"),
             (&paths.studio, "xide.Studio.xs"),
+            (&paths.builder, "xide.StudioBuild.xs"),
             (&paths.timer, "xide.TimerView.xs"),
             (&paths.configuration, "controller.Configuration.xs"),
         ] {
@@ -75,7 +77,43 @@ impl Installation {
                 return Err(format!("安装目录与组件 {member} 不符，请检查桌面包。"));
             }
         }
+        if crate::package::checking_boot() {
+            paths.check_builder(bin)?;
+        }
         Ok(paths)
+    }
+
+    fn build_args(&self, root: &Path) -> Result<Vec<String>> {
+        Ok(vec![
+            "--allow-write".into(),
+            format!("xide.StudioBuild.workspace={}", path_text(root)?),
+            "--allow-program".into(),
+            format!("xide.StudioBuild.compiler={}", self.compiler),
+            self.builder.clone(),
+        ])
+    }
+
+    // The installation probe binds the real image without calling build.
+    // Discard the isolated host before removing its empty workspace.
+    fn check_builder(&self, bin: &Path) -> Result<()> {
+        let expected: Value = serde_json::from_reader(
+            fs::File::open(bin.join("xide.StudioBuild.tools.json")).map_err(why)?,
+        )
+        .map_err(why)?;
+        if expected["strand"] != "xide.StudioBuild"
+            || expected["version"] != 1
+            || expected["tools"][0]["name"] != "build"
+        {
+            return Err("主控构建工具说明无效。".into());
+        }
+        let dir = tempfile::tempdir().map_err(why)?;
+        let mut host = Host::start(bin, &self.build_args(dir.path())?)?;
+        host.send(json!({"op":"tools","id":host.query_id}))?;
+        let actual = host.response()?;
+        if actual["strands"] != json!([expected]) {
+            return Err("主控构建镜像与说明不匹配。".into());
+        }
+        Ok(())
     }
 }
 
@@ -237,7 +275,10 @@ impl Host {
 
     fn send(&mut self, op: Value) -> Result<()> {
         let pipe = self.child.stdin.as_mut().ok_or("宿主已关闭")?;
-        writeln!(pipe, "{op}").map_err(why)
+        // Avoid a pipe write for each quoted fragment in a large control packet.
+        let mut packet = serde_json::to_vec(&op).map_err(why)?;
+        packet.push(b'\n');
+        pipe.write_all(&packet).map_err(why)
     }
 
     fn call(&mut self, id: i32, strand: &str, tool: &str, args: Value, timeout: u32) -> Result<()> {
@@ -409,21 +450,51 @@ struct BoundService {
     link: Value,
 }
 
-// A private build must not block Stop or window shutdown. Child cleanup
-// precedes removal of the temporary directory, even on an early error.
-struct Compiler(Child);
-impl Drop for Compiler {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
+// This host receives a new empty folder and the package-local compiler.
+// No Studio state, project, key group or network grant is inherited.
 struct PendingBuild {
-    compiler: Compiler,
+    compiler: Host,
+    request: Option<Value>,
     dir: tempfile::TempDir,
     options: Vec<String>,
     deadline: Instant,
+}
+
+impl PendingBuild {
+    fn poll(&mut self) -> Result<bool> {
+        if Instant::now() >= self.deadline {
+            return Err("编译主控超时，已停止，未发送请求。".into());
+        }
+        if !self.compiler.ready(false)? {
+            return Ok(false);
+        }
+        if let Some(mut args) = self.request.take() {
+            const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+            args["sources"] = Value::Object(
+                SOURCES
+                    .iter()
+                    .map(|&(name, source)| (name.to_owned(), Value::String(source.to_owned())))
+                    .collect(),
+            );
+            self.compiler
+                .call(1, "xide.StudioBuild", "build", args, 120000)?;
+            return Ok(false);
+        }
+        match self.compiler.output.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => Ok(false),
+            Err(_) => Err("构建宿主已停止，未发送请求。".into()),
+            Ok(r) if r["id"] == 1 => {
+                if let Some(reason) = r["error"].as_str().or_else(|| r["ok"]["err"].as_str()) {
+                    return Err(reason.to_owned());
+                }
+                if r["ok"]["ok"] != "out/xide.Studio.xs" {
+                    return Err("主控构建结果无效，未加载。".into());
+                }
+                Ok(true)
+            }
+            Ok(_) => Ok(false),
+        }
+    }
 }
 
 enum Startup {
@@ -991,57 +1062,22 @@ impl Session {
         }
         // The trusted settings strand declares requirements. The host
         // independently binds the verified authority and key above.
-        let result = self.settings.call(
-            "studio_manifest",
-            json!({"provider":id, "authority":destination, "keyed":v.keyed}),
-        )?;
-        let manifest = result["ok"].as_str().ok_or_else(|| {
-            result["err"]
-                .as_str()
-                .unwrap_or("无法读取主控配置。")
-                .to_owned()
-        })?;
+        let request = json!({"provider":id,"authority":destination,"keyed":v.keyed});
+        let manifest: String =
+            checked_reply(self.settings.call("studio_manifest", request.clone())?)?;
         let phase = if !manifest.is_empty() {
             let dir = tempfile::Builder::new()
                 .prefix("studio-")
                 .tempdir_in(&self.root)
                 .map_err(why)?;
             let base = dir.path().canonicalize().map_err(why)?;
-            for (name, source) in [
-                ("x.pack", manifest),
-                ("x.lock", include_str!("../../x/x.lock")),
-                ("model.x", include_str!("../../x/model.x")),
-                ("library.x", include_str!("../../x/library.x")),
-                ("connect.x", include_str!("../../x/connect.x")),
-                ("schedule.x", include_str!("../../x/schedule.x")),
-                ("computer.x", include_str!("../../x/computer.x")),
-                ("code.x", include_str!("../../x/code.x")),
-                ("checks.x", include_str!("../../x/checks.x")),
-                ("player.x", include_str!("../../x/player.x")),
-                ("dispatch.x", include_str!("../../x/dispatch.x")),
-                ("helpers.x", include_str!("../../x/helpers.x")),
-                ("agent.x", include_str!("../../x/agent.x")),
-                ("workspace.x", include_str!("../../x/workspace.x")),
-                ("targets.x", include_str!("../../x/targets.x")),
-                ("session.x", include_str!("../../x/session.x")),
-                ("stream.x", include_str!("../../x/stream.x")),
-            ] {
-                fs::write(base.join(name), source).map_err(why)?;
-            }
-            let image = path_text(&base.join("out/xide.Studio.xs"))?.to_owned();
-            let child = Command::new(&self.installation.compiler)
-                .current_dir(&base)
-                .args(["build", ".", "--offline", "--locked", "--out", "out"])
-                .creation_flags(0x08000000)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(why)?;
-            options.push(image);
+            let compiler = Host::launch(&self.bin, &self.installation.build_args(&base)?)?;
+            // Only this preselected image can be loaded, never a returned path.
+            options.push(path_text(&base.join("out/xide.Studio.xs"))?.to_owned());
             post(json!({"event":"phase","text":"正在为自定义模型编译主控，按 Esc 可停止。"}));
             Startup::Build(PendingBuild {
-                compiler: Compiler(child),
+                compiler,
+                request: Some(request),
                 dir,
                 options,
                 deadline: Instant::now() + Duration::from_secs(120),
@@ -1209,21 +1245,15 @@ impl Session {
     fn resume_startup(&mut self, mut pending: PendingStudio) -> Result<()> {
         match pending.phase {
             Startup::Build(mut build) => {
-                if Instant::now() >= build.deadline {
-                    return Err("编译主控超时，已停止，未发送请求。".into());
-                }
-                match build.compiler.0.try_wait().map_err(why)? {
-                    None => pending.phase = Startup::Build(build),
-                    Some(status) if status.success() => {
-                        let _guard = self.check_startup(pending.revision)?;
-                        let mut host = Host::launch(&self.bin, &build.options)?;
-                        host.private_image = Some(build.dir);
-                        pending.phase = Startup::Activate(host);
-                        post(json!({"event":"phase","text":"正在启动主控，按 Esc 可停止。"}));
-                    }
-                    Some(_) => {
-                        return Err("无法为自定义厂商构建主控，请检查接口地址和编译器版本。".into())
-                    }
+                if build.poll()? {
+                    let _guard = self.check_startup(pending.revision)?;
+                    drop(build.compiler);
+                    let mut host = Host::launch(&self.bin, &build.options)?;
+                    host.private_image = Some(build.dir);
+                    pending.phase = Startup::Activate(host);
+                    post(json!({"event":"phase","text":"正在启动主控，按 Esc 可停止。"}));
+                } else {
+                    pending.phase = Startup::Build(build);
                 }
             }
             Startup::Activate(mut host) => {
