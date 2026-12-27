@@ -107,4 +107,4 @@ Windows 三者排除 API Set 后的直接 DLL 名在本机 System32 均可找到
 
 - [文件审批](core/consent.md) 在双端复核已有文件写前备份、碰撞拒绝、嵌套目录读写分权、拒绝越界和撤销排空。写入中断可留完整备份，原件可能部分改变。产品的审批提示、恢复选择和敏感策略仍需单独核验。
 - GTK 3 在 Xvfb 双窗加标题栏，1 倍和 2 倍各跑一轮。内容区两次从放大缩至 540×360，末次稳定在 740×500，重复请求未重复上报，两窗分别关闭。该结果未覆盖真实桌面跨屏。
-- [KMDF](../compiler/codegen/native/events/kmdf/README.md) 采用 Linux 组 214 回单的专用断网 Windows 来宾记录。原版六轮各十次累计 55，排空无挂起，故障版两次在 D0 前失败且未计数，均验证对象销毁和恢复后正常运行。PnP 重启有卸载，未证明同实例重入。仅限该来宾的 Observe 候选仍待在途停止、迟到拒绝和同实例重入证据。未验证生产签名或 Linux 内核。
+- [KMDF](../compiler/codegen/native/events/kmdf/README.md) 采用 Linux 组 214 回单的专用断网 Windows 来宾记录。原版六轮各十次累计 55，排空无挂起，故障版两次在 D0 前失败且未计数，均验证对象销毁和恢复后正常运行。PnP 重启有卸载，未证明同实例重入。217 回单补证 Observe 在另一次断网 Windows 来宾验收中命中首代在途停止、主动迟到拒绝、同实例第二次 D0 进入和最终回收。未验证生产签名。[Linux 模块](../compiler/codegen/native/events/linux/README.md) 另按 218 单在专用来宾验收。

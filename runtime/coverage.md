@@ -37,7 +37,7 @@
 | C31 | Rust 线程、锁、原子和平台 TLS | 异步生产者等待结束，显式与隐式等待，当前线程销毁槽 | [R10](core/native/reverse.md) 双端各千轮交替延迟无串代，R33 共享原子与锁。长期卸载压力未验 |
 | C32 | x64 故障防护、系统 API、受限汇编和向量 | 同进程保护不构成权限隔离，不允许跨原生入口展开 | R33 检查寄存器、栈、SSE2 与标量。任意系统调用与真实处理器异常未验 |
 | C33 | Cranelift、PE、x_pack、原生库及静态扩展包 | 离线锁与发布清单分别核对，静态链接不授予宿主能力 | R03 同摘要、R09 依赖拒绝、R34 补丁换锁。最低系统与跨 SDK 兼容待验 |
-| C34 | [无宿主 ELF](../compiler/codegen/native/bare/README.md)与[计数事件模型](../compiler/codegen/native/events/README.md) | 单独的栈和退出状态，事件先停产再回收，禁止将用户态入口当作驱动 | R37 双端模拟，R38 [Windows 隔离来宾](delivery-status.md) 正常六轮、初始化失败两轮及恢复已验。在途停止、迟到拒绝、同实例重入与 Linux 内核仍待验 |
+| C34 | [无宿主 ELF](../compiler/codegen/native/bare/README.md)与[计数事件模型](../compiler/codegen/native/events/README.md) | 单独的栈和退出状态，事件先停产再回收，禁止将用户态入口当作驱动 | R37 双端模拟，R38 [Windows 隔离来宾](delivery-status.md) 原版、故障和 Observe 已验。[Linux 外部模块](../compiler/codegen/native/events/linux/README.md) 待隔离验证 |
 
 ## 负载与恢复
 
