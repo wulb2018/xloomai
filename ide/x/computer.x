@@ -146,6 +146,33 @@ fn allowed_program(exe: String) -> Bool {
     ].any(|prefix| name.starts_with(prefix)))
 }
 
+record ProgramOptions {
+    folder: String
+    args: List[String]
+}
+
+// 与原版一致，未提供参数列表表示零个参数。明确提供的错误值不能触发默认行为。
+fn program_options(input: json.Value) -> Result[ProgramOptions, String] {
+    const fields = json.get[Map[String, json.Value]](value: input, path: "$") else {
+        return err("程序选项需要 JSON 对象。")
+    }
+    var args: List[String] = []
+    if fields.get("args").is_some() {
+        const values = json.get[List[String]](value: input, path: "$.args") else {
+            return err("需要参数列表。")
+        }
+        set args = values
+    }
+    var folder = ""
+    if fields.get("folder").is_some() {
+        set folder = local_path(field(v: input, key: "folder"))
+        if not file_ok(folder) {
+            return err("请指定普通工作文件夹的完整路径。")
+        }
+    }
+    return ok(ProgramOptions { folder: folder, args: args })
+}
+
 fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
     const path = local_path(field(v: call.args, key: "path"))
     var args = ["--control"]
@@ -162,12 +189,11 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
         }
         args.push("--allow-program")
         args.push("xide.Program.executable=\{exe}")
-        const folder = local_path(field(v: call.args, key: "folder"))
-        if not file_ok(folder) {
-            return err("请指定普通工作文件夹的完整路径。")
+        const options = program_options(call.args)?
+        if not options.folder.is_empty() {
+            args.push("--allow-read")
+            args.push("xide.Program.directory=\{options.folder}")
         }
-        args.push("--allow-read")
-        args.push("xide.Program.directory=\{folder}")
         args.push("\{bin}/xide.Program.xs")
     } else {
         if not file_ok(path) {
@@ -514,7 +540,22 @@ strand Documents @1 {
 /// 只运行指定程序。
 strand Program @1 {
     need executable: process.Program@1
-    need directory: fs.Folder@1
+    need directory: fs.Folder@1 optional
+
+    var working_folder: Option[String] = none
+
+    during directory {
+        do bind_working_folder(directory.place())
+    }
+
+    act bind_working_folder(path: String) {
+        forward {
+            set working_folder = copy(some(path))
+        }
+        backward {
+            set working_folder = none
+        }
+    }
 
     /// 运行获准的程序，参数不经命令行拼接。
     /// kind: 工具类型
@@ -523,11 +564,16 @@ strand Program @1 {
         if kind != "run_program" {
             return "操作无效。"
         }
-        const args = json.get[List[String]](value: as_json(input), path: "$.args") else {
-            return "需要参数列表。"
+        const options = program_options(as_json(input)) else |why| {
+            return why
         }
-        var req = process.Call.of(args)
-        set req.folder = some(directory.place())
+        var req = process.Call.of(options.args)
+        if not options.folder.is_empty() {
+            if working_folder == none {
+                return "工作目录未获放行。"
+            }
+            set req.folder = working_folder
+        }
         set req.limit = 30s
         const ran = fire executable.run(req)
             compensate none

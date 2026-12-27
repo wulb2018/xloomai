@@ -2007,8 +2007,15 @@ strand Studio @1 {
             if local_path(field(v: call.args, key: "program")) != exe {
                 return none
             }
-            set folder = local_path(field(v: call.args, key: "folder"))
-            set args = json.get[List[String]](value: call.args, path: "$.args").unwrap_or([])
+            const options = program_options(call.args) else {
+                return none
+            }
+            // 临时工作目录每次不同，不能据此记忆授权。
+            if options.folder.is_empty() {
+                return none
+            }
+            set folder = options.folder
+            set args = options.args
             if args != ["--version"] and args != ["--help"] and args != ["doctor"] and args != [
                 "doctor",
                 "--json",
@@ -3099,6 +3106,7 @@ strand Studio @1 {
                 return err("没有找到连接器 \{name}。")
             }
             if call.name == "use_connector" {
+                tool_object(call.args)?
                 if connector_serial >= 9007199254740991 {
                     return err("连接器请求编号已用尽。")
                 }
@@ -3157,6 +3165,9 @@ strand Studio @1 {
             }
             if call.name == "run_program" {
                 set hint = "程序将以当前用户的权限运行。"
+                if field(v: call.args, key: "folder").is_empty() {
+                    set hint = "\{hint}未指定工作目录，本次使用空的临时目录。"
+                }
             }
             set hint = "\{hint}\n"
         }
@@ -3773,7 +3784,7 @@ strand Studio @1 {
             const method = field(v: args, key: "tool")
             interact(
                 name: "\{owner}.\{method}",
-                args: object_of(v: args, key: "args"),
+                args: tool_object(args)?,
                 origin: "call_tool",
             )?
             return ok("")

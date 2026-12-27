@@ -79,40 +79,98 @@ fn as_json(s: String) -> json.Value {
     return json.parse(s).unwrap_or(json.Value.null)
 }
 
+// 工具参数可省略。显式 null、数组等不能作为空对象交给应用或连接器。
+fn tool_object(input: json.Value) -> Result[json.Value, String] {
+    const fields = json.get[Map[String, json.Value]](value: input, path: "$") else {
+        return err("工具输入必须是 JSON 对象。")
+    }
+    return match fields.get("args").unwrap_or(as_json("{}")) {
+        object(values) => ok(json.Value.object(values))
+        _ => err("工具参数 args 必须是 JSON 对象。")
+    }
+}
+
+// 两种模型协议使用同一套对象说明。嵌套项也沿用字段名、类型与可省略标记。
+fn input_schema(fields: String) -> String {
+    var props: Map[String, json.Value] = Map.new()
+    var required: List[String] = []
+    for item in fields.split(" ") {
+        if item.is_empty() {
+            continue
+        }
+        const pair = text.replace(s: item, old: "?", new: "").split(":")
+        if not item.ends_with("?") {
+            required.push(pair[0])
+        }
+        const kind = pair.get(1).unwrap_or("string")
+        const members = match kind {
+            "tasks" => "title task writes:boolean?"
+            "steps" => "text done:boolean?"
+            "keys" => "name host why strand?"
+            "background" => "strand tool"
+            "programs" => "need program why strand?"
+            "files" => "need path text strand?"
+            "folders" => "need path write:boolean? strand?"
+            _ => ""
+        }
+        var spec = "{\"type\":\{json.encode(kind)}}"
+        if not members.is_empty() {
+            var bounds = ""
+            if kind == "tasks" or kind == "steps" {
+                const limit = match kind {
+                    "tasks" => 6
+                    _ => 12
+                }
+                set bounds = ",\"minItems\":1,\"maxItems\":\{limit}"
+            }
+            set spec = "{\"type\":\"array\",\"items\":\{input_schema(members)}\{bounds}}"
+        } else if kind == "array" {
+            set spec = "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
+        } else if kind == "wait" {
+            set spec = "{\"type\":\"integer\",\"minimum\":0,\"maximum\":600}"
+        } else if kind.contains(",") {
+            const choices = kind.split(",")
+            set spec = "{\"type\":\"string\",\"enum\":\{json.encode(choices)}}"
+        }
+        props.insert(key: pair[0], value: as_json(spec))
+    }
+    return "{\"type\":\"object\",\"properties\":\{json.encode(props)},\"required\":\{json.encode(required)},\"additionalProperties\":false}"
+}
+
 fn tool_catalog(anthropic: Bool, allowed: List[String]) -> String {
     const definitions =
         \\helpers|并行分派 1 至 6 个独立任务，分别写明 title、完整任务 task，修改项目用 writes=true。帮手可多轮调用受限工具，不共享对话，不能改同一文件|tasks:tasks
-        \\schedule|定时任务 add list remove。只在用户要求后添加|action task? after_minutes:integer? every_minutes:integer? daily_at? id:integer?
+        \\schedule|定时任务 add list remove。只在用户要求后添加|action:add,list,remove task? after_minutes:integer? every_minutes:integer? daily_at? id:integer?
         \\plan|列出当前进度，每步 text、done|steps:steps
         \\propose_plan|请用户批准计划|text
         \\ask_user|向用户提问|question choices:array?
         \\remember|记住用户偏好或移除含该字样的记忆|add? remove?
-        \\read_manual|读 X 手册 apps network stdlib strands files testing diagnostics|name
+        \\read_manual|读 X 手册 apps network stdlib strands files testing diagnostics|name:apps,network,files,stdlib,strands,testing,diagnostics
         \\use_skill|读取技能或技能目录中的参考文件|name file?
         \\save_skill|保存技能|name about text
-        \\connectors|MCP 服务 list 列出，tools 列工具，add 添加，remove 移除。headers 和 env 中的凭据写占位符 ${key}，用户用 /凭据 名称 保存，禁止明文|action name? command? args:array? url? headers:object? env:object? why?
-        \\use_connector|调用一个 MCP 工具|name tool args:object why
-        \\open_app|打开应用，新建时 create 为 true|name create:boolean
+        \\connectors|MCP 服务 list 列出，tools 列工具，add 添加，remove 移除。headers 和 env 中的凭据写占位符 ${key}，用户用 /凭据 名称 保存，禁止明文|action:list,tools,add,remove name? command? args:array? url? headers:object? env:object? why?
+        \\use_connector|调用一个 MCP 工具|name tool args:object? why
+        \\open_app|打开应用，新建时 create 为 true|name create:boolean?
         \\list_folder|列出用户指定的文件夹，完整路径|path
         \\search_folder|在指定的普通文件夹内搜索文本或文件名|path text
         \\read_computer_file|读取普通文本、小型 PNG、JPEG 或 PDF，页码如 3-5，picture 为 true 时读 PDF 页面图|path pages? picture:boolean?
-        \\change_file|更改文档 write folder move bin，覆盖前备份到 X-Recovery，bin 送入系统回收站|action path content? to?
-        \\command|运行获准的 Windows 命令。wait_seconds 为零时在后台运行。禁止运行其他语言的脚本|command why folder? wait_seconds:integer?
-        \\command_output|查看后台进程的新输出或停止进程|id:integer wait_seconds:integer? stop:boolean?
-        \\run_program|运行用户选定的程序，program 和 folder 必须完整路径|program args:array folder why
+        \\change_file|更改文档 write folder move bin，覆盖前备份到 X-Recovery，bin 送入系统回收站|action:write,folder,move,bin path content? to?
+        \\command|运行获准的 Windows 命令。wait_seconds 为零时在后台运行。禁止运行其他语言的脚本|command why folder? wait_seconds:wait?
+        \\command_output|查看后台进程的新输出或停止进程|id:integer wait_seconds:wait? stop:boolean?
+        \\run_program|运行用户选定的程序，program 和指定的 folder 用完整路径。省略 folder 时使用空临时目录|program args:array? folder? why
         \\search_web|搜索公开网页|words
         \\read_web|读取公开网页|url
         \\list_files|列出应用的文件|
         \\read_file|读一个源文件|path
         \\search_files|查找含有原文的代码行|text
-        \\find_code|查询 X 符号的 definition references implementations about 或 outline|action path line:integer? name?
+        \\find_code|查询 X 符号的 definition references implementations about 或 outline|action:definition,references,implementations,about,outline path line:integer? name?
         \\write_file|写整个文件|path content
         \\edit_file|替换唯一一处匹配|path old new
         \\delete_file|删除一个源文件|path
         \\test|运行 X 测试|
         \\check|检查代码|
-        \\run|隔离试运行。权限须用户确认。network 为主机:端口。各项写 strand，folders 写 need path write，files 写 need path text 做样例，programs 写 need program，keys 写 name host，background 写 tool。|network:array? keys:objects? background:objects? programs:objects? files:objects? folders:objects?
-        \\call_tool|调用试运行的应用工具|strand tool args:object
+        \\run|隔离试运行。权限须用户确认。network 为主机:端口。各项写 strand，folders 写 need path write，files 写 need path text 做样例，programs 写 need program why，keys 写 name host why，background 写 tool。|network:array? keys:keys? background:background? programs:programs? files:files? folders:folders?
+        \\call_tool|调用试运行的应用工具|strand tool args:object?
         \\look|查看试运行页面的截图|dark:boolean?
         \\try_ui|试用页面。代码中可写 await ui.click(文字或选择器)，await ui.type(选择器,文字)，await ui.key("Enter")，await ui.wait(毫秒)，return ui.text()|code
         \\app_log|查看试运行的输出|
@@ -125,33 +183,7 @@ fn tool_catalog(anthropic: Bool, allowed: List[String]) -> String {
         if parts.len() < 3 or (not allowed.is_empty() and not allowed.contains(parts[0])) {
             continue
         }
-        var props: Map[String, json.Value] = Map.new()
-        var required: List[String] = []
-        for item in parts[2].split(" ") {
-            if item.is_empty() {
-                continue
-            }
-            const pair = text.replace(s: item, old: "?", new: "").split(":")
-            if not item.ends_with("?") {
-                required.push(pair[0])
-            }
-            const kind = pair.get(1).unwrap_or("string")
-            var spec = "{\"type\":\{json.encode(kind)}}"
-            if kind == "array" {
-                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"
-            }
-            if kind == "objects" {
-                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\"}}"
-            }
-            if kind == "tasks" {
-                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"writes\":{\"type\":\"boolean\"}},\"required\":[\"title\",\"task\"]}}"
-            }
-            if kind == "steps" {
-                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"done\":{\"type\":\"boolean\"}},\"required\":[\"text\",\"done\"]}}"
-            }
-            props.insert(key: pair[0], value: as_json(spec))
-        }
-        const params = "{\"type\":\"object\",\"properties\":\{json.encode(props)},\"required\":\{json.encode(required)}}"
+        const params = input_schema(parts[2])
         const meta = "\"name\":\{json.encode(parts[0])},\"description\":\{json.encode(parts[1])}"
         if anthropic {
             tools.push("{\{meta},\"input_schema\":\{params}}")
