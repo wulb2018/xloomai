@@ -84,7 +84,14 @@ struct Prepared {
     restart: bool,
 }
 
+struct Handshake {
+    errors: Receiver<String>,
+    deadline: Instant,
+    active: bool,
+}
+
 struct Host {
+    opening: Option<Handshake>,
     query_id: i32,
     child: Child,
     output: Receiver<Value>,
@@ -93,6 +100,12 @@ struct Host {
 
 impl Host {
     fn start(bin: &Path, args: &[String]) -> Result<Self> {
+        let mut host = Self::launch(bin, args)?;
+        while !host.ready(true)? {}
+        Ok(host)
+    }
+
+    fn launch(bin: &Path, args: &[String]) -> Result<Self> {
         let mut child = Command::new(bin.join("xhost.exe"))
             .arg("--control")
             .args(args)
@@ -118,35 +131,64 @@ impl Host {
                 }
             }
         });
-        let err = thread::spawn(move || {
-            BufReader::new(errors)
+        let (diagnostic, stderr) = mpsc::channel();
+        thread::spawn(move || {
+            let last = BufReader::new(errors)
                 .lines()
                 .map_while(std::result::Result::ok)
                 .last()
-                .unwrap_or_default()
+                .unwrap_or_default();
+            let _ = diagnostic.send(last);
         });
-        let host = Self {
+        Ok(Self {
+            opening: Some(Handshake {
+                errors: stderr,
+                deadline: Instant::now() + Duration::from_secs(14),
+                active: false,
+            }),
             // Reserve 1 and 2 for asynchronous Studio replies and progress.
             query_id: 2,
             child,
             output,
             private_image: None,
+        })
+    }
+
+    // Consume one event at a time. Progress events never extend the deadline.
+    // The interactive Studio uses nonblocking polls so Stop can interrupt activation.
+    fn ready(&mut self, wait: bool) -> Result<bool> {
+        let Some(handshake) = self.opening.as_mut() else {
+            return Ok(true);
         };
-        let mut active = false;
-        loop {
-            let event = match host.output.recv_timeout(Duration::from_secs(14)) {
-                Ok(v) => v,
-                Err(mpsc::RecvTimeoutError::Timeout) => return Err("宿主启动超时".into()),
-                Err(_) => return Err(format!("宿主没有启动。{}", err.join().unwrap_or_default())),
-            };
-            match event["event"].as_str() {
-                Some("active") => active = true,
-                Some("fault") => return Err(event["reason"].as_str().unwrap_or("织入失败").into()),
-                Some("ready") if active => return Ok(host),
-                Some("ready") => return Err("线未激活，请检查依赖和应用数据。".into()),
-                _ => {}
-            }
+        let remaining = handshake.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("宿主启动超时".into());
         }
+        let limit = if wait { remaining } else { Duration::ZERO };
+        let event = match self.output.recv_timeout(limit) {
+            Ok(v) => v,
+            Err(mpsc::RecvTimeoutError::Timeout) if !wait => return Ok(false),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err("宿主启动超时".into()),
+            Err(_) => {
+                // Do not join a stderr reader if a broken child only closed stdout.
+                let last = handshake
+                    .errors
+                    .recv_timeout(Duration::from_millis(100))
+                    .unwrap_or_default();
+                return Err(format!("宿主没有启动。{last}"));
+            }
+        };
+        match event["event"].as_str() {
+            Some("active") => handshake.active = true,
+            Some("fault") => return Err(event["reason"].as_str().unwrap_or("织入失败").into()),
+            Some("ready") if handshake.active => {
+                self.opening = None;
+                return Ok(true);
+            }
+            Some("ready") => return Err("线未激活，请检查依赖和应用数据。".into()),
+            _ => {}
+        }
+        Ok(false)
     }
 
     fn send(&mut self, op: Value) -> Result<()> {
@@ -209,6 +251,10 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         drop(self.child.stdin.take());
+        if self.opening.is_some() {
+            // No control request has been issued to this child yet.
+            let _ = self.child.kill();
+        }
         let end = Instant::now() + Duration::from_secs(6);
         while let Ok(None) = self.child.try_wait() {
             if Instant::now() >= end {
@@ -264,13 +310,22 @@ struct PendingBuild {
     dir: tempfile::TempDir,
     options: Vec<String>,
     deadline: Instant,
+}
+
+enum Startup {
+    Build(PendingBuild),
+    Activate(Host),
+}
+
+struct PendingStudio {
+    phase: Startup,
     revision: i64,
     input: String,
     files: Value,
 }
 
 struct Session {
-    starting: Option<PendingBuild>,
+    starting: Option<PendingStudio>,
     bin: PathBuf,
     root: PathBuf,
     group: String,
@@ -791,7 +846,7 @@ impl Session {
                         .unwrap_or("无法读取主控配置。")
                         .to_owned()
                 })?;
-                if !manifest.is_empty() {
+                let phase = if !manifest.is_empty() {
                     let dir = tempfile::Builder::new()
                         .prefix("studio-")
                         .tempdir_in(&self.root)
@@ -826,23 +881,27 @@ impl Session {
                         .spawn()
                         .map_err(why)?;
                     options.push(base.join("out/xide.Studio.xs").display().to_string());
-                    self.starting = Some(PendingBuild {
+                    post(
+                        json!({"event":"phase","text":"正在为自定义模型编译主控，按 Esc 可停止。"}),
+                    );
+                    Startup::Build(PendingBuild {
                         compiler: Compiler(child),
                         dir,
                         options,
                         deadline: Instant::now() + Duration::from_secs(120),
-                        revision: self.revision,
-                        input: input.to_owned(),
-                        files,
-                    });
-                    self.busy = Some(false);
-                    post(
-                        json!({"event":"phase","text":"正在为自定义模型编译主控，按 Esc 可停止。"}),
-                    );
-                    return Ok(());
-                }
-                options.push("xide.Studio.xs".into());
-                self.studio = Some(Host::start(&self.bin, &options)?);
+                    })
+                } else {
+                    options.push("xide.Studio.xs".into());
+                    Startup::Activate(Host::launch(&self.bin, &options)?)
+                };
+                self.starting = Some(PendingStudio {
+                    phase,
+                    revision: self.revision,
+                    input: input.to_owned(),
+                    files,
+                });
+                self.busy = Some(false);
+                return Ok(());
             }
             let model = self
                 .config
@@ -1047,34 +1106,53 @@ impl Session {
         Ok(())
     }
 
-    fn resume_build(&mut self, mut pending: PendingBuild) -> Result<()> {
-        if Instant::now() >= pending.deadline {
-            return Err("编译主控超时，已停止，未发送请求。".into());
-        }
-        let Some(status) = pending.compiler.0.try_wait().map_err(why)? else {
-            self.starting = Some(pending);
-            return Ok(());
-        };
-        if !status.success() {
-            return Err("无法为自定义厂商构建主控，请检查接口地址和编译器版本。".into());
-        }
-        // Recheck the exact settings after the wait before activating anything.
+    fn check_startup(&mut self, revision: i64) -> Result<fs::File> {
         let (guard, unchanged) = self.document.lock()?;
-        if self.revision != pending.revision || !unchanged {
-            return Err("编译期间模型设置已变化，未发送请求。请重新打开 IDE。".into());
+        if self.revision != revision || !unchanged {
+            return Err("启动期间模型设置已变化，未发送请求。请重新打开 IDE。".into());
         }
         self.verify_selection(false)?;
-        let mut host = Host::start(&self.bin, &pending.options)?;
-        host.private_image = Some(pending.dir);
-        self.studio = Some(host);
-        drop(guard);
-        self.busy = None;
-        self.submit(&pending.input, false, pending.files, None)
+        Ok(guard)
+    }
+
+    fn resume_startup(&mut self, mut pending: PendingStudio) -> Result<()> {
+        match pending.phase {
+            Startup::Build(mut build) => {
+                if Instant::now() >= build.deadline {
+                    return Err("编译主控超时，已停止，未发送请求。".into());
+                }
+                match build.compiler.0.try_wait().map_err(why)? {
+                    None => pending.phase = Startup::Build(build),
+                    Some(status) if status.success() => {
+                        let _guard = self.check_startup(pending.revision)?;
+                        let mut host = Host::launch(&self.bin, &build.options)?;
+                        host.private_image = Some(build.dir);
+                        pending.phase = Startup::Activate(host);
+                        post(json!({"event":"phase","text":"正在启动主控，按 Esc 可停止。"}));
+                    }
+                    Some(_) => {
+                        return Err("无法为自定义厂商构建主控，请检查接口地址和编译器版本。".into())
+                    }
+                }
+            }
+            Startup::Activate(mut host) => {
+                if host.ready(false)? {
+                    let guard = self.check_startup(pending.revision)?;
+                    self.studio = Some(host);
+                    drop(guard);
+                    self.busy = None;
+                    return self.submit(&pending.input, false, pending.files, None);
+                }
+                pending.phase = Startup::Activate(host);
+            }
+        }
+        self.starting = Some(pending);
+        Ok(())
     }
 
     fn pump(&mut self) -> Result<()> {
         if let Some(pending) = self.starting.take() {
-            return self.resume_build(pending);
+            return self.resume_startup(pending);
         }
         if self.poll_connector()? || self.poll_native()? {
             return Ok(());
