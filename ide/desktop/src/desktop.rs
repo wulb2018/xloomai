@@ -55,7 +55,56 @@ enum Delivery {
 static EVENTS: Mutex<Vec<Delivery>> = Mutex::new(Vec::new());
 thread_local! {
     static PAGES: RefCell<Value> = const {RefCell::new(Value::Null)};
+    static BOOT_BROWSER: RefCell<Option<BootBrowser>> = const {RefCell::new(None)};
     static VIEW: RefCell<Option<ICoreWebView2Controller>> = const {RefCell::new(None)};
+}
+
+// The hidden installer probe owns a fresh profile. Closing its controller can
+// return while WebView2 still holds the cache open. Keep the STA pumping until
+// the browser for this environment has exited, before dropping the profile.
+struct BootBrowser {
+    env: ICoreWebView2Environment5,
+    token: i64,
+    exited: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl BootBrowser {
+    unsafe fn watch(env: &ICoreWebView2Environment) -> windows::core::Result<Self> {
+        let env = env.cast::<ICoreWebView2Environment5>()?;
+        let exited = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = exited.clone();
+        let mut token = 0;
+        env.add_BrowserProcessExited(
+            &webview2_com::BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                flag.set(true);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        Ok(Self { env, token, exited })
+    }
+
+    unsafe fn finish(self) {
+        use std::time::{Duration, Instant};
+        let end = Instant::now() + Duration::from_secs(9);
+        let mut msg = MSG::default();
+        while !self.exited.get() {
+            let ms = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+            if ms == 0 {
+                break;
+            }
+            if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else if !self.exited.get()
+                && MsgWaitForMultipleObjectsEx(0, null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                    != WAIT_OBJECT_0
+            {
+                break;
+            }
+        }
+        let _ = self.env.remove_BrowserProcessExited(self.token);
+    }
 }
 
 pub fn post(event: Value) {
@@ -338,6 +387,11 @@ unsafe fn create(h: HWND, tx: Sender<Value>) -> windows::core::Result<()> {
                 fatal(h, format!("{err:?}"));
                 return Ok(());
             };
+            if x_bundle::checking_boot() {
+                // Older runtimes may lack this notification. The explicit
+                // profile close in boot_check still gates the ready code.
+                BOOT_BROWSER.set(BootBrowser::watch(&env).ok());
+            }
             let e = env.clone();
             let tx = tx.clone();
             let result = env.CreateCoreWebView2Controller(
@@ -424,6 +478,9 @@ pub fn run() {
         }
         let _ = tx.send(json!({"op":"shutdown"}));
         drop(tx);
+        if let Some(browser) = BOOT_BROWSER.take() {
+            browser.finish();
+        }
         CoUninitialize();
         let _ = join.join();
     }

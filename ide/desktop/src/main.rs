@@ -42,7 +42,7 @@ fn boot_check() -> i32 {
     std::env::set_var("X_STUDIO_HIDDEN", "1");
     std::env::set_var("X_STUDIO_KEY_GROUP", home.path().file_name().unwrap());
     desktop::run();
-    if desktop::boot_ready() {
+    if home.close().is_ok() && desktop::boot_ready() {
         i32::from(package::READY)
     } else {
         1
