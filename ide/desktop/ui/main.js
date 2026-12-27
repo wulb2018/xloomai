@@ -18,16 +18,19 @@ $('reviewTree').onclick=()=>{
   $('treeCheck').hidden=false;
   $('allowTree').checked=false;
   $('rememberListing').disabled=true;
-  const {root,page,write}=treeChoice;
-  const {expires,evidence:{binding}}=page.offer;
-  const policy=write?'允许新建文件，也允许反复改写已有文件，包括你以后修改的内容。每次改写先备份到 X-Recovery，备份失败不写入。不会授予读取正文的权限。':
-    '允许读取并发送文件正文给模型，每份最多 24000 字符。不会授予写入权限。';
-  $('permissionKind').value=write?'writeTree':'readTree';
+  const {page,prompt}=treeChoice;
+  $('permissionKind').value=prompt.kind;
   $('listingFacts').textContent=JSON.stringify(page,null,2);
   $('reviewTree').hidden=true;
-  $('rememberListing').textContent=write?'允许目录写入 7 天':'允许目录读取 7 天';
-  show(binding.scope.app+' · '+binding.purpose+'\n\n范围包括 '+root+' 及所有子目录中的普通 .txt 和 .md 文本，限 64 KiB。'+policy+'\n仅限同一项目版本与模型，不含删除和执行。请只选择自己独占且不含敏感信息的目录。到期时间为 '+new Date(expires).toLocaleString('zh-CN',{hour12:false})+'，可在授权记录中撤销。\n\n“仅这次”只针对本次文件请求。\n'+treeChoice.request,false,true);
+  $('rememberListing').textContent=prompt.label;
+  show(approvalText(page,prompt)+'\n\n“仅这次”只针对本次文件请求。\n'+treeChoice.request,false,true);
 };
+function approvalText(page,prompt,extra=''){
+  const {expires,evidence:{binding}}=page.offer;
+  const expiry=new Date(expires).toLocaleString('zh-CN',{hour12:false});
+  return binding.scope.app+' · '+prompt.title+'\n'+binding.purpose+extra+'\n\n'+prompt.policy+
+    '\n到期时间为 '+expiry+'，可在授权记录中撤销。';
+}
 let permissionRequest=0, permissionTicket=null, listingTicket=null;
 $('rememberListing').onclick=()=>{
   if(!listingTicket || state!=='idle' || mode!=='studio' || $('review').hidden)return;
@@ -61,14 +64,7 @@ function renderPermission(r){
   if(!item){$('permissionMessage').textContent='当前没有本地长期审批记录。';return;}
   const a=item.approval, b=a.binding, s=b.scope;
   permissionTicket=r.ticket;
-  const localProvider={
-    'connector-tool-v1':'xstudio-connector','local-program-v1':'xstudio-program','local-command-v1':'xstudio-command',
-    'local-tree-read-v1':'xstudio-tree-read','local-tree-write-v1':'xstudio-tree-write',
-    'local-directory-v1':'xstudio-local','local-read-file-v1':'xstudio-read',
-    'local-create-file-v1':'xstudio-create','local-write-file-v1':'xstudio-write'
-  };
-  $('permissionMessage').textContent=item.withdrawal?
-    (localProvider[s.provider]===s.principal?'本机授权已撤销，下次将重新询问。':'已在本地撤销。请另行核对提供方和已打开的资源。'):'';
+  $('permissionMessage').textContent=page.note;
   $('permissionApp').textContent=s.app;
   $('permissionState').textContent=({withdrawn:'本地已撤销',expired:'已过期',clock:'请核对系统时间',recorded:'已记录'})[page.state]||'待核对';
   const date=ms=>ms==null?'暂无':Number.isSafeInteger(ms)&&Number.isFinite(new Date(ms).valueOf())?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'时间超出显示范围';
@@ -951,37 +947,27 @@ host.addEventListener('message', ({data:r}) => {
       $('listingDetails').open=false;
       $('listingFacts').textContent=listingTicket ? JSON.stringify(r.listing.page,null,2) : '';
       if(listingTicket && r.listing.connector){
-        const {details:d,stage,page,declaration}=r.listing.page;
+        const {details:d,stage,page,declaration,prompt}=r.listing.page;
         const inspect=stage==='inspect';
-        $('permissionKind').value='connector';
-        $('rememberListing').textContent=inspect?'核对工具':'信任并允许 7 天';
+        $('permissionKind').value=prompt.kind;
+        $('rememberListing').textContent=inspect?prompt.title:prompt.label;
         const summary=d.app+' · '+d.server+' / '+d.tool+'\n'+d.command+'\n启动参数 '+JSON.stringify(d.argv)+'\n工具参数 '+JSON.stringify(d.args)+'\n结果发给 '+d.address+' 的 '+d.model;
-        const notice='仅限你已核实的独立、只读、非敏感程序。程序以当前用户权限运行，可读取部分系统环境。不要信任脚本、解释器或依赖可变文件的命令。';
+        const notice=prompt.policy;
         const policy=inspect?'“核对工具”会先启动服务读取声明，不调用工具。':('服务声明只读、无破坏性且不访问外界。请独立核实，声明不保证实际行为。\n允许后，可重复启动此程序并调用同一工具和参数，直到 '+new Date(page.offer.expires).toLocaleString('zh-CN',{hour12:false})+'。停止运行会收回授权。');
         show(summary+'\n\n'+notice+'\n'+policy+'\n“仅这次”按普通方式调用，不保存决定。\n程序 SHA-256 '+d.image+(declaration?'\n声明 SHA-256 '+declaration:''),false,true);
       }else if(listingTicket){
-        const {offer}=r.listing.page, b=offer.evidence.binding;
-        const expiry=new Date(offer.expires).toLocaleString('zh-CN',{hour12:false});
-        if(r.listing.native){
-          const n=r.listing.native, command=b.scope.provider==='local-command-v1';
-          $('permissionKind').value=command?'command':'program';
-          const details=JSON.parse(b.scope.limits)[1];
-          const intro=command?'前台命令 · '+n.command:'前台程序';
-          show(b.scope.app+' · '+intro+'\n'+b.purpose+'\n参数 '+JSON.stringify(n.args)+'\n程序 SHA-256 '+details[5]+'\n\n“允许 7 天”只直接运行安装目录中此版本的程序，参数和目录固定，空环境和空输入，限 5 秒，不转后台。运行中停止也会撤销本项。到期时间为 '+expiry+'。\n\n仅这次沿用普通确认方式。\n'+r.text,false,true);
-        }else if(['local-create-file-v1','local-write-file-v1'].includes(b.scope.provider)){
-          const create=b.scope.provider==='local-create-file-v1';
-          $('permissionKind').value=create?'create':'write';
-          const title=create?'新建文件':'改写文件';
-          const policy=create?'该名称空缺时可新建文件，不能覆盖已有文件。文件被移走或删除后，可以用不同内容重新创建。':
-            '可多次改写同一个文件，包括你之后的修改。每次先在同目录 X-Recovery 保存旧内容，备份失败不写入。新旧内容均限 64 KiB。';
-          show(b.scope.app+' · '+title+'\n'+b.purpose+'\n\n'+policy+'\n选择“允许 7 天”，同一项目版本和模型以后可写入不同的文本，限 64 KiB。请只授权自己独占的非敏感位置。到期时间为 '+expiry+'，可在授权记录中撤销。\n\n本次请求\n'+r.text.split('\n').slice(2,-1).join('\n'),false,true);
-        }else if(b.scope.provider==='local-read-file-v1'){
-          $('permissionKind').value='read';
-          show(b.scope.app+' · 读取文件正文\n'+b.purpose+'\n\n仅对自己控制的普通目录中不含敏感信息的文件选择“允许 7 天”。同一项目版本和模型可读取该文件之后的修改，限 64 KiB 的 UTF-8 文本，最多发送 24000 字符。不能读取同目录其他文件。授权到 '+expiry+'，可在授权记录中撤销。',false,true);
-        }else{
-          $('permissionKind').value='names';
-          show(b.scope.app+' · 列出目录\n'+b.purpose+'\n\n选择“允许 7 天”，同一项目版本和模型可自动获取本层名称，不读取内容。授权到 '+expiry+'，可在授权记录中撤销。仅这次按普通目录请求执行，包含大小和修改时间。',false,true);
+        const {page,prompt,native}=r.listing;
+        $('permissionKind').value=prompt.kind;
+        $('rememberListing').textContent=prompt.label;
+        let extra='',suffix='';
+        if(native){
+          const details=JSON.parse(page.offer.evidence.binding.scope.limits)[1];
+          extra=(native.command?'\n'+native.command:'')+'\n参数 '+JSON.stringify(native.args)+'\n程序 SHA-256 '+details[5];
+          suffix='\n\n仅这次沿用普通确认方式。\n'+r.text;
+        }else if(prompt.kind==='create'||prompt.kind==='write'){
+          suffix='\n\n本次请求\n'+r.text.split('\n').slice(2,-1).join('\n');
         }
+        show(approvalText(page,prompt,extra)+suffix,false,true);
       }else{
         show(r.text, false, r.review);
         if(Array.isArray(r.residentRows) && !r.review)showResidents(r.residentRows);

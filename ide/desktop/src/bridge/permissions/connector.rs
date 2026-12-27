@@ -56,11 +56,19 @@ fn subject<'a>(plan: &'a Plan, purpose: &'a str) -> Subject<'a> {
         preview: false,
     }
 }
-fn purpose(plan: &Plan, declaration: &str) -> Result<String> {
+fn guidance(host: &mut Host, plan: &Plan) -> Result<Value> {
+    let d = &plan.details;
+    host.scope_for(json!({
+        "provider":KIND.provider(),"app":plan.project,"address":d["address"],"model":d["model"],
+        "path":plan.target,"program":d["command"],"server":d["server"],"method":plan.method
+    }))
+}
+
+fn purpose(prefix: &str, declaration: &str) -> Result<String> {
     if declaration.len() != 64 || !declaration.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(STALE.into());
     }
-    Ok(format!("{}{declaration}", plan.purpose))
+    Ok(format!("{prefix}{declaration}"))
 }
 
 impl Session {
@@ -96,6 +104,8 @@ impl Session {
             .filter(|n| (0..=128).contains(n))
             .ok_or(STALE)?;
         let book = self.scoped_book(KIND, total == 0 && approved.is_none())?;
+        let prompt = guidance(&mut host, &plan)?;
+        let prefix = prompt["prefix"].as_str().ok_or(STALE)?;
         let (serial, proof, purpose) = if let Some(pending) = approved {
             if pending.plan != raw || pending.shown["details"] != details {
                 return Err(STALE.into());
@@ -121,7 +131,7 @@ impl Session {
                 return Ok(None);
             }
             let declaration = pending.shown["declaration"].as_str().ok_or(STALE)?;
-            let purpose = purpose(&plan, declaration)?;
+            let purpose = purpose(prefix, declaration)?;
             let s = subject(&plan, &purpose);
             let tool = plan.tool(declaration);
             let action = Action::Tool(&tool);
@@ -129,17 +139,9 @@ impl Session {
                 .as_i64()
                 .ok_or(STALE)?;
             let offer = book.offer(&s, &action, expires).map_err(why)?;
-            let shown = host.query(STRAND, "present", json!({"offer":offer.value()}))?;
-            if shown["ok"] != pending.shown["page"] {
-                return Err(STALE.into());
-            }
-            let decision = host.query(
-                STRAND,
-                "decide",
-                json!({"expected":shown["ok"],"remember":true}),
-            )?;
-            let n = decision["ok"].as_i64().ok_or(STALE)?;
-            host.save_history()?;
+            let value = offer.value();
+            host.approval(&value, Some(&pending.shown["page"]), false)?;
+            let n = value["evidence"]["serial"].as_i64().ok_or(STALE)?;
             if book.approve(offer, &s, &action).map_err(why)? != n {
                 return Err(STALE.into());
             }
@@ -148,20 +150,22 @@ impl Session {
             // The saved digest only supplies a candidate. Both ledgers must agree
             // before even launching the executable. Re-read the live table afterwards.
             let mut found = None;
-            for index in (0..total).rev() {
-                let prior = host.query(STRAND, "history", json!({"index":index}))?;
+            let mut before = total;
+            while before > 0 {
+                let prior=host.query(STRAND,"prior_candidate",json!({
+                    "app":plan.project,"publisher":plan.publisher,"prefix":prefix,"path":"","before":before
+                }))?;
+                if prior.is_null() {
+                    break;
+                }
+                before = prior["index"]
+                    .as_i64()
+                    .filter(|i| (0..before).contains(i))
+                    .ok_or(STALE)?;
                 let a = &prior["approval"];
                 let b = &a["binding"];
-                let Some(p) = b["purpose"].as_str() else {
-                    return Err(STALE.into());
-                };
-                let Some(d) = p.strip_prefix(&plan.purpose) else {
-                    continue;
-                };
-                if b["scope"]["publisher"] != plan.publisher {
-                    continue;
-                }
-                let p = purpose(&plan, d)?;
+                let d = prior["value"].as_str().ok_or(STALE)?;
+                let p = purpose(prefix, d)?;
                 let s = subject(&plan, &p);
                 let tool = plan.tool(d);
                 let action = Action::Tool(&tool);
@@ -178,7 +182,10 @@ impl Session {
             }
             let Some(grant) = found else {
                 return self
-                    .connector_offer(raw, json!({"stage":"inspect","details":details}))
+                    .connector_offer(
+                        raw,
+                        json!({"stage":"inspect","details":details,"prompt":prompt}),
+                    )
                     .map(Some);
             };
             grant
@@ -255,16 +262,16 @@ impl Session {
         let mut host = self.permission_host(KIND)?;
         let book = self.scoped_book(KIND, false)?;
         let expiry = host.offer_expiry()?;
-        let p = purpose(&plan, &d)?;
+        let prompt = guidance(&mut host, &plan)?;
+        let p = purpose(prompt["prefix"].as_str().ok_or(STALE)?, &d)?;
         let tool = plan.tool(&d);
         let offer = book
             .offer(&subject(&plan, &p), &Action::Tool(&tool), expiry)
             .map_err(why)?;
-        let preview = host.query(STRAND, "preview", json!({"offer":offer.value()}))?;
-        let page = preview.get("ok").ok_or(STALE)?;
+        let page = host.approval(&offer.value(), None, false)?;
         self.connector_offer(
             raw,
-            json!({"stage":"approve","details":details,"declaration":d,"page":page}),
+            json!({"stage":"approve","details":details,"declaration":d,"page":page,"prompt":prompt}),
         )
     }
 

@@ -43,6 +43,31 @@ impl Host {
             .ok_or_else(|| "无法核对授权期限，请检查系统时间。".into())
     }
 
+    // The original page is kept by the trusted host. Never build it from a click.
+    fn approval(&mut self, offer: &Value, expected: Option<&Value>, once: bool) -> Result<Value> {
+        let mut reply = self.query(
+            STRAND,
+            "authorize",
+            json!({"offer":offer,"expected":expected,"once":once}),
+        )?;
+        let page = reply.get_mut("ok").ok_or(STALE)?.take();
+        if page["offer"] != *offer || expected.is_some_and(|seen| *seen != page) {
+            return Err(STALE.into());
+        }
+        if expected.is_some() && !once {
+            self.save_history()?;
+        }
+        Ok(page)
+    }
+
+    fn scope_for(&mut self, info: Value) -> Result<Value> {
+        let mut reply = self.query(STRAND, "scope_for", info)?;
+        reply
+            .get_mut("ok")
+            .map(Value::take)
+            .ok_or_else(|| STALE.into())
+    }
+
     fn save_history(&mut self) -> Result<()> {
         self.query_id = self.query_id.checked_add(1).ok_or("调用序号已用尽")?;
         self.send(json!({"id":self.query_id,"op":"save"}))?;
@@ -100,7 +125,7 @@ impl Session {
             Some("names") | None => Kind::Names,
             _ => return Err(stale.into()),
         };
-        let (index, expected) = if action == "open" {
+        let (index, seen) = if action == "open" {
             (-1, None)
         } else {
             if request["ticket"].as_str() != Some(old.as_str()) {
@@ -110,50 +135,63 @@ impl Session {
             if kind != previous_kind {
                 return Err(stale.into());
             }
-            match action {
-                "older" if index > 0 => (index - 1, None),
-                "newer" => (index + 1, None),
-                "withdraw" => (index, Some(seen)),
-                _ => return Err(stale.into()),
-            }
+            (index, Some(seen))
         };
         let mut host = self.permission_host(kind)?;
-        if let Some(seen) = expected {
+        let mut reply = host.query(
+            STRAND,
+            "navigate",
+            json!({
+                "action":action,"index":index,"seen":seen,
+                "provider":kind.provider(),"principal":kind.principal()
+            }),
+        )?;
+        let step = reply.get_mut("ok").ok_or(stale)?;
+        let mut page = step["page"].take();
+        if step["withdraw"] == true {
             let uncertain = "本地撤销结果未确认，请重新查看并核对提供方。";
-            let scope = &seen["approval"]["binding"]["scope"];
-            let matches =
-                scope["provider"] == kind.provider() && scope["principal"] == kind.principal();
-            // Legacy directory history may also contain local-only decisions.
-            if !matches && kind != Kind::Names {
+            let expected = seen.as_ref().ok_or(stale)?;
+            if action != "withdraw" || page["record_seen"] != *expected || page["index"] != index {
                 return Err(stale.into());
             }
-            if matches {
-                let serial = seen["approval"]["serial"].as_i64().ok_or(stale)?;
-                let current = host.query(STRAND, "history", json!({"index":index}))?;
-                if current != seen {
+            let scope = &expected["approval"]["binding"]["scope"];
+            if scope["provider"] == kind.provider() && scope["principal"] == kind.principal() {
+                let serial = expected["approval"]["serial"].as_i64().ok_or(stale)?;
+                if step["provider_serial"] != serial {
                     return Err(stale.into());
                 }
                 if kind != Kind::Names {
-                    self.scoped_book(kind, false)?
-                        .withdraw(serial)
-                        .map_err(|_| uncertain)?;
+                    let book = self.scoped_book(kind, false)?;
+                    book.withdraw(serial).map_err(|_| uncertain)?;
+                    if !book.drain(serial, WAIT).map_err(|_| uncertain)? {
+                        return Err(uncertain.into());
+                    }
                 } else {
                     self.book(false)?.withdraw(serial).map_err(|_| uncertain)?;
                 }
+            } else if kind != Kind::Names || !step["provider_serial"].is_null() {
+                // The original directory history can contain local-only decisions.
+                return Err(stale.into());
             }
             if host
-                .query(STRAND, "withdraw_visible", json!({"expected":seen}))
+                .query(STRAND, "withdraw_visible", json!({"expected":expected}))
                 .map_err(|_| uncertain)?
                 != true
             {
-                return Err(stale.into());
+                return Err(uncertain.into());
             }
             host.save_history().map_err(|_| uncertain)?;
+            let mut current = host
+                .query(STRAND, "browse", json!({"index":index}))
+                .map_err(|_| uncertain)?;
+            page = current.get_mut("ok").ok_or(uncertain)?.take();
+            if page["state"] != "withdrawn" {
+                return Err(uncertain.into());
+            }
+        } else if action == "withdraw" {
+            return Err(stale.into());
         }
-        let mut reply = host
-            .query(STRAND, "browse", json!({"index":index}))
-            .map_err(|_| stale)?;
-        let page = reply.get_mut("ok").ok_or(stale)?;
+        page["note"] = step["note"].take();
         if page["record_seen"].is_object() {
             self.history.visible = Some((
                 kind,
@@ -295,19 +333,20 @@ impl Session {
             return Ok(false);
         }
         self.history.clear_offer();
-        let text = message.as_str().unwrap_or("");
-        let kind = if text.starts_with("请求确认 · use_connector\n") {
-            Kind::Connector
-        } else if text.starts_with("请求确认 · run_program\n") {
-            Kind::Program
-        } else if text.starts_with("请求确认 · command\n") {
-            Kind::Command
-        } else if text.starts_with("请求确认 · read_computer_file\n") {
-            Kind::Read
-        } else if text.starts_with("请求确认 · change_file\n") {
-            Kind::Create
-        } else {
-            Kind::Names
+        let entry =
+            self.studio
+                .as_mut()
+                .ok_or(STALE)?
+                .query("xide.Studio", "approval_kind", json!({}))?;
+        let kind = match entry.as_str() {
+            Some("connector") => Kind::Connector,
+            Some("program") => Kind::Program,
+            Some("command") => Kind::Command,
+            Some("read") => Kind::Read,
+            Some("change") => Kind::Create,
+            Some("names") => Kind::Names,
+            Some("") => return Ok(false),
+            _ => return Err(STALE.into()),
         };
         match self.listing(kind, None, false) {
             Ok(Some(description)) => {
@@ -499,34 +538,20 @@ impl Session {
         {
             return Err("仅支持普通本地目录。".into());
         }
-        let requester = format!("{} · {engine}", v.address()?.0);
+        let address = v.address()?.0;
         let publisher = format!("{source}/{provider}");
-        let purpose = if let Some(info) = &native {
-            format!(
-                "向 {} 的 {engine} 返回 {} 的前台结果，工作目录 {path}",
-                v.address()?.0,
-                info.executable.display()
-            )
-        } else if kind == Kind::Create {
-            format!(
-                "允许 {} 的 {engine} 在名称空缺时新建 {path}",
-                v.address()?.0
-            )
-        } else if kind == Kind::Write {
-            format!("允许 {} 的 {engine} 备份并改写 {path}", v.address()?.0)
-        } else if kind == Kind::Read {
-            format!("向 {} 的 {engine} 发送 {path} 的文本内容", v.address()?.0)
-        } else {
-            format!(
-                "向 {} 的 {engine} 发送 {path} 的本层文件和目录名称",
-                v.address()?.0
-            )
-        };
+        let mut host = self.permission_host(kind)?;
+        let prompt = host.scope_for(json!({
+            "provider":kind.provider(),"app":app,"address":address,"model":engine,
+            "path":path,"program":native.as_ref().map(|info|info.executable.display().to_string()).unwrap_or_default(),
+            "server":"","method":""
+        }))?;
+        let purpose = prompt["purpose"].as_str().ok_or(STALE)?;
         let req = Request {
             principal: SPACE,
             app: &app,
             publisher: &publisher,
-            purpose: &purpose,
+            purpose,
             strand: LIST,
             key: "directory",
             directory: dir,
@@ -536,7 +561,6 @@ impl Session {
             delegated: false,
             preview: false,
         };
-        let mut host = self.permission_host(kind)?;
         let last = host.query(STRAND, "browse", json!({"index":-1}))?;
         let total = last["ok"]["total"].as_i64().ok_or(STALE)?;
         let first = total == 0 && approved.is_none();
@@ -545,7 +569,7 @@ impl Session {
             app: &app,
             publisher: &publisher,
             version: &source,
-            purpose: &purpose,
+            purpose,
             policy_version: 1,
             generation: 1,
             verified: true,
@@ -626,14 +650,14 @@ impl Session {
         {
             if confirmation.is_some()
                 && (existing.is_some()
-                    || host.query(STRAND, "preview", json!({"offer":value}))?["ok"]
-                        != approved.as_ref().ok_or(STALE)?.shown)
+                    || host.approval(&value, None, false)? != approved.as_ref().ok_or(STALE)?.shown)
             {
                 return Err(STALE.into());
             }
             if existing.is_none() {
                 let q = tree::Request {
-                    requester: &requester,
+                    address: &address,
+                    model: &engine,
                     identity: &identity,
                     plan: &plan,
                     kind,
@@ -661,8 +685,8 @@ impl Session {
         // the exact same object and never take the ordinary upsert path.
         let serial = if once {
             let pending = approved.as_ref().ok_or(STALE)?;
-            let preview = host.query(STRAND, "preview", json!({"offer":value}))?;
-            if preview["ok"] != pending.shown || existing.is_some() {
+            host.approval(&value, Some(&pending.shown), true)?;
+            if existing.is_some() {
                 return Err(STALE.into());
             }
             temporary = tempfile::tempdir().map_err(why)?;
@@ -689,14 +713,8 @@ impl Session {
             }
             n
         } else {
-            let operation = if approved.is_some() {
-                "present"
-            } else {
-                "preview"
-            };
-            let mut reply = host.query(STRAND, operation, json!({"offer":value}))?;
-            let page = reply.get_mut("ok").ok_or(STALE)?.take();
-            let Some(pending) = approved else {
+            let page = host.approval(&value, approved.as_ref().map(|p| &p.shown), false)?;
+            if approved.is_none() {
                 // No directory handle or exclusive book lock is held while the user reads.
                 self.history.ticket = new_ticket()?;
                 let token = self.history.ticket.clone();
@@ -710,16 +728,10 @@ impl Session {
                 });
                 let details=native.as_ref().map(|n|json!({"exe":n.executable,"args":n.args,"folder":n.directory,"command":n.command}));
                 return Ok(Some(
-                    json!({"ticket":token,"path":path,"page":page,"native":details,"tree":tree_choice}),
+                    json!({"ticket":token,"path":path,"page":page,"prompt":prompt,"native":details,"tree":tree_choice}),
                 ));
             };
-            if page != pending.shown {
-                return Err(STALE.into());
-            }
-            let decision =
-                host.query(STRAND, "decide", json!({"expected":page,"remember":true}))?;
-            let serial = decision["ok"].as_i64().ok_or(STALE)?;
-            host.save_history()?;
+            let serial = value["evidence"]["serial"].as_i64().ok_or(STALE)?;
             if match &mut book {
                 Local::Scoped(b) => b.approve(offer, &subject, &action),
                 Local::Names(b) => b.approve(offer, &req),

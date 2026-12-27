@@ -1,4 +1,5 @@
 use std.json
+use std.text
 use std.time
 
 /// 宿主核实的审批范围。没有可信发布者时，scope.publisher 绑定本次内容身份。
@@ -85,6 +86,21 @@ pub record ApprovalPage {
     generation_text: String
     policy_text: String
     record_seen: Option[History]
+}
+
+/// 授权页与本次请求的撤销指示。提供方收回且本地保存完成后才显示成功。
+pub record HistoryStep {
+    page: ApprovalPage
+    withdraw: Bool
+    provider_serial: Option[I64]
+    note: String
+}
+
+/// 绑定原始决定的候选。value 是目录根或本地工具的声明摘要。
+pub record ApprovalCandidate {
+    index: I64
+    value: String
+    approval: Approval
 }
 
 /// 每个实例只绑定一个可信提供方和主体。只能由私有宿主调用，无资源放行能力。
@@ -189,6 +205,105 @@ strand Permissions @1 {
         return ok(item.serial)
     }
 
+    /// 使用可信宿主提供的对象和模型信息生成用途和提示。不能据此打开资源。
+    tool scope_for(
+        provider: String,
+        app: String,
+        address: String,
+        model: String,
+        path: String,
+        program: String,
+        server: String,
+        method: String,
+    ) -> Result[PermissionScope, String] {
+        return describe_scope(
+            provider: provider,
+            app: app,
+            address: address,
+            model: model,
+            path: path,
+            program: program,
+            server: server,
+            method: method,
+        )
+    }
+
+    /// 桌面长效申请共用的确认流程。仅这次不登记，不占用展示编号。
+    tool authorize(
+        offer: Offer,
+        expected: Option[Presentation],
+        once: Bool,
+    ) -> Result[Presentation, String] {
+        set pending_offer = none
+        const next = preview(offer)?
+        if offer.evidence.serial != approvals.len() + 1 or offer.expires > watermark + 604800000 {
+            return err("stale")
+        }
+        const seen = expected else {
+            if once {
+                return err("review")
+            }
+            return ok(next)
+        }
+        if seen != next {
+            return err("stale")
+        }
+        if once {
+            const name = offer.evidence.binding.scope.provider
+            if name != "local-write-file-v1" and name != "local-create-file-v1" {
+                return err("review")
+            }
+            return ok(next)
+        }
+        const checked = present(offer)?
+        const serial = decide(expected: seen, remember: true)?
+        if checked != seen or serial != offer.evidence.serial {
+            return err("stale")
+        }
+        return ok(checked)
+    }
+
+    /// 从最近一项向前选出需提供方重新验证的目录或工具。历史文字只能用于定位候选。
+    tool prior_candidate(
+        app: String,
+        publisher: String,
+        prefix: String,
+        path: String,
+        before: I64,
+    ) -> Option[ApprovalCandidate] {
+        if before < 0 or before > approvals.len() or prefix.is_empty() {
+            return none
+        }
+        var index = before
+        while index > 0 {
+            set index = index - 1
+            const a = approvals[index]
+            const b = a.binding
+            if b.scope.app != app or b.scope.publisher != publisher or not b.purpose.starts_with(
+                prefix,
+            ) {
+                continue
+            }
+            const value = text.slice(
+                s: b.purpose,
+                start: prefix.chars().len(),
+                end: b.purpose.chars().len(),
+            )
+            if path.is_empty() {
+                if b.scope.provider != "connector-tool-v1" {
+                    continue
+                }
+            } else if (
+                b.scope.provider != "local-tree-read-v1"
+                and b.scope.provider != "local-tree-write-v1"
+            ) or value.is_empty() or not path.starts_with("\{value}/") {
+                continue
+            }
+            return some(ApprovalCandidate { index: index, value: value, approval: a })
+        }
+        return none
+    }
+
     /// 按登记次序分页，每次返回一项。索引从零开始。
     /// index: 历史记录索引
     tool history(index: I64) -> Option[History] {
@@ -244,6 +359,61 @@ strand Permissions @1 {
         })
     }
 
+    /// 可信宿主提供当前账本的身份与原页面。只在完整记录仍匹配时提出撤销。
+    tool navigate(
+        action: String,
+        index: I64,
+        seen: Option[History],
+        provider: String,
+        principal: String,
+    ) -> Result[HistoryStep, String] {
+        var target = index
+        var revoking = false
+        if action == "open" {
+            set target = -1
+        } else {
+            if index < 0 or index >= approvals.len() or seen.is_none() or history(index) != seen {
+                return err("stale")
+            }
+            if action == "older" and index > 0 {
+                set target = index - 1
+            } else if action == "newer" {
+                set target = index + 1
+            } else if action == "withdraw" {
+                set revoking = true
+            } else {
+                return err("range")
+            }
+        }
+        const page = browse(target)?
+        var result = HistoryStep { page: page, withdraw: false, provider_serial: none, note: "" }
+        const item = page.record_seen else {
+            return ok(result)
+        }
+        const a = item.approval
+        const scope = a.binding.scope
+        const both = scope.principal == principal and scope.provider == provider
+        if revoking {
+            if item.withdrawal.is_some() or (not both and provider != "local-directory-v1") {
+                return err("stale")
+            }
+            set result.withdraw = true
+            if both {
+                set result.provider_serial = some(a.serial)
+            }
+        }
+        if revoking or item.withdrawal.is_some() {
+            if both {
+                set result.note = "本机授权已撤销，下次将重新询问。"
+            } else {
+                set result.note = "已在本地撤销。请另行核对提供方和已打开的资源。"
+            }
+        } else if latest(a.binding) != some(a.serial) {
+            set result.note = "同一范围已有更新的决定，旧记录不能继续使用。"
+        }
+        return ok(result)
+    }
+
     /// 本地撤销前复核用户看到的完整记录，包含最后使用和撤销状态。
     /// expected: 由可信窗口宿主保留，禁止从网页重新构造
     tool withdraw_visible(expected: History) -> Bool {
@@ -254,6 +424,10 @@ strand Permissions @1 {
     }
 
     fn eligible(proof: Evidence, now: I64) -> Bool {
+        // 同一绑定的新决定会取代旧决定。新决定撤销或过期也不能回退。
+        if latest(proof.binding) != some(proof.serial) {
+            return false
+        }
         const item = lookup(proof.serial) else {
             return false
         }

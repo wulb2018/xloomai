@@ -73,7 +73,6 @@ pub(super) struct Plan {
     pub project: String,
     pub publisher: String,
     pub source: String,
-    pub purpose: String,
     pub details: Value,
     pub target: String,
     pub arguments: Value,
@@ -235,9 +234,6 @@ impl Plan {
             .map_err(why)?,
         )?;
         let details = json!({"server":name,"tool":method,"command":command,"argv":argv,"image":image.sum,"args":arguments,"target":target,"model":model,"app":project,"address":address});
-        let purpose = format!(
-            "{project} · {address} 的 {model} 查询 {name}/{method} · {command} · {target} · "
-        );
         let config = Config {
             name,
             how: How::Stdio {
@@ -250,7 +246,6 @@ impl Plan {
             project,
             publisher: format!("{source}/{provider}"),
             source,
-            purpose,
             details,
             target,
             arguments,

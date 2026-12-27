@@ -11,7 +11,8 @@ pub(super) struct Request<'a> {
     pub plan: &'a Value,
     pub kind: Kind,
     pub subject: Subject<'a>,
-    pub requester: &'a str,
+    pub address: &'a str,
+    pub model: &'a str,
     pub path: &'a str,
     pub content: &'a str,
     pub expires: i64,
@@ -67,45 +68,27 @@ impl Session {
             .filter(|n| (0..=128).contains(n))
             .ok_or(STALE)?;
         let book = self.scoped_book(kind, count == 0 && confirmed.is_none())?;
-        // Do not derive authority from a stored display string. It only selects
-        // candidate roots; the provider must prove the binding against the live root.
-        let prefix = if q.kind.writing() {
-            "新建或备份改写目录文本 · "
-        } else {
-            "读取目录文本 · "
-        };
-        let prefix = format!("{} · {prefix}", q.requester);
-        let mut selected = None;
-        for index in (0..count).rev() {
-            let record = host.query(STRAND, "history", json!({"index":index}))?;
-            let approval = &record["approval"];
-            let b = &approval["binding"];
-            if b["scope"]["app"] != q.subject.app || b["scope"]["publisher"] != q.subject.publisher
-            {
-                continue;
-            }
-            let Some(root) = b["purpose"]
-                .as_str()
-                .and_then(|p| p.strip_prefix(prefix.as_str()))
-            else {
-                continue;
-            };
-            if q.path
-                .strip_prefix(root)
-                .is_some_and(|s| s.starts_with('/'))
-            {
-                selected = Some((
-                    root.to_owned(),
-                    approval["serial"].as_i64().ok_or(STALE)?,
-                    b.clone(),
-                ));
-                break;
-            }
-        }
-        // Never widen a new request to a previously approved ancestor.
+        // X chooses a prior scope. Both providers must prove the actual root again.
+        let prompt = host.scope_for(json!({
+            "provider":kind.provider(),"app":q.subject.app,"address":q.address,"model":q.model,
+            "path":parent,"program":"","server":"","method":""
+        }))?;
+        let prefix = prompt["prefix"].as_str().ok_or(STALE)?;
+        let prior = host.query(
+            STRAND,
+            "prior_candidate",
+            json!({
+                "app":q.subject.app,"publisher":q.subject.publisher,
+                "prefix":prefix,"path":q.path,"before":count
+            }),
+        )?;
         let mut roots = Vec::new();
-        if let Some((root, n, binding)) = selected {
-            roots.push((root, Some((n, binding))))
+        if !prior.is_null() {
+            let old = &prior["approval"];
+            roots.push((
+                prior["value"].as_str().ok_or(STALE)?.to_owned(),
+                Some((old["serial"].as_i64().ok_or(STALE)?, old["binding"].clone())),
+            ));
         }
         roots.push((parent, None));
         for (root, previous) in roots {
@@ -165,25 +148,16 @@ impl Session {
                 if value["evidence"]["serial"] != count + 1 {
                     return Err(STALE.into());
                 }
-                let operation = if confirmed.is_some() {
-                    "present"
-                } else {
-                    "preview"
-                };
-                let response = host.query(STRAND, operation, json!({"offer":value}))?;
-                let page = response.get("ok").ok_or(STALE)?;
-                let Some(expected) = confirmed else {
-                    return Ok(Decision::Preview(
-                        json!({"ticket":new_ticket()?,"page":page,"root":root,"write":q.kind.writing()}),
-                    ));
-                };
-                if expected["page"] != *page || expected["root"] != root {
+                if confirmed.is_some_and(|item| item["root"] != root) {
                     return Err(STALE.into());
                 }
-                let saved =
-                    host.query(STRAND, "decide", json!({"expected":page,"remember":true}))?;
-                let n = saved["ok"].as_i64().ok_or(STALE)?;
-                host.save_history()?;
+                let page = host.approval(&value, confirmed.map(|item| &item["page"]), false)?;
+                if confirmed.is_none() {
+                    return Ok(Decision::Preview(
+                        json!({"ticket":new_ticket()?,"page":page,"root":root,"write":q.kind.writing(),"prompt":prompt}),
+                    ));
+                }
+                let n = value["evidence"]["serial"].as_i64().ok_or(STALE)?;
                 if book.approve(offer, &subject, &action).map_err(why)? != n {
                     return Err(STALE.into());
                 }

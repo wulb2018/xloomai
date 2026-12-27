@@ -1619,6 +1619,26 @@ strand Studio @1 {
         return ok(some(json.encode(packet)))
     }
 
+    /// 按待批准动作选择授权入口。普通确认页和模型显示文字不参与分派。
+    tool approval_kind() -> String {
+        if not paused or busy or connecting or queue.is_empty() or requested_by.is_none() {
+            return ""
+        }
+        const call = queue[0]
+        if is_pdf(call) {
+            return ""
+        }
+        return match call.name {
+            "list_folder" => "names"
+            "read_computer_file" => "read"
+            "change_file" => "change"
+            "run_program" => "program"
+            "command" => "command"
+            "use_connector" => "connector"
+            _ => ""
+        }
+    }
+
     /// 只从 X 的待确认请求取路径，页面不提供授权目标。列名与正文不可互换。
     tool listing_plan(link: Connection, model: String, profile: String) -> Option[String] {
         return access_plan(link: link, model: model, profile: profile, kind: "list_folder")
