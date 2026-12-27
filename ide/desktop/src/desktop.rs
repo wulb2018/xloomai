@@ -1,5 +1,6 @@
 //! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
 mod preview;
+mod tray;
 use crate::bridge;
 use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::{json, Value};
@@ -33,7 +34,7 @@ use windows_sys::{
         UI::{HiDpi::*, Input::KeyboardAndMouse::ReleaseCapture, WindowsAndMessaging::*},
     },
 };
-use x_window_host::{fit, window_event, Plan, Shell, Site};
+use x_window_host::{fit, window_event, Plan, Site};
 
 const HOME: &str = "https://studio.x/";
 const DELIVER: u32 = WM_APP + 1;
@@ -48,7 +49,6 @@ enum Delivery {
 }
 static EVENTS: Mutex<Vec<Delivery>> = Mutex::new(Vec::new());
 thread_local! {
-    static SHELL: Shell = Shell::new(WM_APP + 2, 1, "X", hidden());
     static PAGES: RefCell<Value> = const {RefCell::new(Value::Null)};
     static VIEW: RefCell<Option<ICoreWebView2Controller>> = const {RefCell::new(None)};
 }
@@ -161,13 +161,13 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         WM_DESTROY => {
             preview::dismiss();
-            SHELL.with(|shell| shell.remove(h));
+            tray::remove(h);
             if let Some(c) = VIEW.take() {
                 let _ = c.Close();
             }
             PostQuitMessage(0);
         }
-        _ if SHELL.with(|shell| shell.handle(h, msg, w, l)) => {}
+        _ if tray::handle(h, msg, w, l) => {}
         DRAG => {
             ReleaseCapture();
             SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
@@ -179,13 +179,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                     for event in events {
                         let mut e = match event {
                             Delivery::Message(e) => e,
-                            Delivery::Plan(plan, menu) => {
-                                if SHELL.with(|shell| shell.install(plan)) {
-                                    json!({"event":"windowMenu","items":menu})
-                                } else {
-                                    json!({"event":"error","text":"无法安装窗口方案，请重新启动。"})
-                                }
-                            }
+                            Delivery::Plan(plan, menu) => tray::install(plan, menu),
                         };
                         if e["event"] == "unmount" {
                             preview::dismiss();
@@ -278,13 +272,13 @@ unsafe fn connect(
                 "drag" => {
                     PostMessageW(h, DRAG, 0, 0);
                 }
-                name @ ("minimize" | "tray" | "close") => SHELL.with(|shell| shell.command(h, name)),
+                name @ ("minimize" | "tray" | "close") => tray::command(h, name),
                 "record" | "finish" | "cancel" | "cancelProbe" | "probe" | "removeModel"
                 | "forget" | "init" | "vault" | "chooseDraft" | "observed" | "page" | "detachPage" | "submit"
                 | "stop" | "save" | "permissions" | "rememberListing" | "resume"
                 | "rebuildSettings" | "dictation" => {
                     let request = if v["op"] == "init" {
-                        json!({"op":"init", "tray":SHELL.with(Shell::available)})
+                        json!({"op":"init", "tray":tray::available()})
                     } else {
                         v
                     };

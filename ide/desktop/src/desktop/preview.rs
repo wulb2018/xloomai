@@ -32,10 +32,10 @@ pub(super) unsafe fn command(v: &Value) {
         return;
     };
     match v["op"].as_str() {
-        Some(name @ ("viewFocus" | "viewClose")) => SHELL.with(|shell| shell.command(h, name)),
+        Some(name @ ("viewFocus" | "viewClose")) => tray::command(h, name),
         Some("viewEditor") => {
             let owner = WINDOW.load(Ordering::Acquire) as HWND;
-            SHELL.with(|shell| shell.command(owner, "viewEditor"));
+            tray::command(owner, "viewEditor");
         }
         Some("viewReply") => {
             if let Some(c) = controller(h) {
