@@ -13,10 +13,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{BufRead, BufReader, Write},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -82,8 +79,7 @@ impl Installation {
                 fs::File::open(bin.join("xide.Settings.tools.json")).map_err(why)?,
             )
             .map_err(why)?;
-            settings.send(json!({"op":"tools","id":settings.query_id}))?;
-            let actual = settings.response()?;
+            let actual = settings.tools()?;
             if expected["strand"] != "xide.Settings"
                 || expected["version"] != 1
                 || !["begin_studio", "continue_studio", "cancel_studio"]
@@ -128,8 +124,7 @@ impl Installation {
         }
         let dir = tempfile::tempdir().map_err(why)?;
         let mut host = Host::start(bin, &self.build_args(dir.path())?)?;
-        host.send(json!({"op":"tools","id":host.query_id}))?;
-        let actual = host.response()?;
+        let actual = host.tools()?;
         if actual["strands"] != json!([expected]) {
             return Err("主控构建镜像与说明不匹配。".into());
         }
@@ -193,125 +188,38 @@ struct Prepared {
     restart: bool,
 }
 
-struct Handshake {
-    errors: Receiver<String>,
-    deadline: Instant,
-    active: bool,
+// Drop the child before removing the private image from which it was started.
+struct Host {
+    client: x_control_host::Client,
+    private_image: Option<tempfile::TempDir>,
 }
 
-struct Host {
-    opening: Option<Handshake>,
-    query_id: i32,
-    child: Child,
-    output: Receiver<Value>,
-    private_image: Option<tempfile::TempDir>,
+impl std::ops::Deref for Host {
+    type Target = x_control_host::Client;
+    fn deref(&self) -> &Self::Target {
+        &self.client
+    }
+}
+
+impl std::ops::DerefMut for Host {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.client
+    }
 }
 
 impl Host {
     fn start(bin: &Path, args: &[String]) -> Result<Self> {
-        let mut host = Self::launch(bin, args)?;
-        while !host.ready(true)? {}
-        Ok(host)
-    }
-
-    fn launch(bin: &Path, args: &[String]) -> Result<Self> {
-        let mut child = Command::new(bin.join("xhost.exe"))
-            .arg("--control")
-            .args(args)
-            .current_dir(bin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(why)?;
-        let out = child.stdout.take().unwrap();
-        let errors = child.stderr.take().unwrap();
-        let (tx, output) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(out)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if let Ok(packet) = serde_json::from_str(&line) {
-                    if tx.send(packet).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
-        let (diagnostic, stderr) = mpsc::channel();
-        thread::spawn(move || {
-            let last = BufReader::new(errors)
-                .lines()
-                .map_while(std::result::Result::ok)
-                .last()
-                .unwrap_or_default();
-            let _ = diagnostic.send(last);
-        });
         Ok(Self {
-            opening: Some(Handshake {
-                errors: stderr,
-                deadline: Instant::now() + Duration::from_secs(14),
-                active: false,
-            }),
-            // Reserve 1 and 2 for asynchronous Studio replies and progress.
-            query_id: 2,
-            child,
-            output,
+            client: x_control_host::Client::start(bin, args)?,
             private_image: None,
         })
     }
 
-    // Consume one event at a time. Progress events never extend the deadline.
-    // The interactive Studio uses nonblocking polls so Stop can interrupt activation.
-    fn ready(&mut self, wait: bool) -> Result<bool> {
-        let Some(handshake) = self.opening.as_mut() else {
-            return Ok(true);
-        };
-        let remaining = handshake.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("宿主启动超时".into());
-        }
-        let limit = if wait { remaining } else { Duration::ZERO };
-        let event = match self.output.recv_timeout(limit) {
-            Ok(v) => v,
-            Err(mpsc::RecvTimeoutError::Timeout) if !wait => return Ok(false),
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err("宿主启动超时".into()),
-            Err(_) => {
-                // Do not join a stderr reader if a broken child only closed stdout.
-                let last = handshake
-                    .errors
-                    .recv_timeout(Duration::from_millis(100))
-                    .unwrap_or_default();
-                return Err(format!("宿主没有启动。{last}"));
-            }
-        };
-        match event["event"].as_str() {
-            Some("active") => handshake.active = true,
-            Some("fault") => return Err(event["reason"].as_str().unwrap_or("织入失败").into()),
-            Some("ready") if handshake.active => {
-                self.opening = None;
-                return Ok(true);
-            }
-            Some("ready") => return Err("线未激活，请检查依赖和应用数据。".into()),
-            _ => {}
-        }
-        Ok(false)
-    }
-
-    fn send(&mut self, op: Value) -> Result<()> {
-        let pipe = self.child.stdin.as_mut().ok_or("宿主已关闭")?;
-        // Avoid a pipe write for each quoted fragment in a large control packet.
-        let mut packet = serde_json::to_vec(&op).map_err(why)?;
-        packet.push(b'\n');
-        pipe.write_all(&packet).map_err(why)
-    }
-
-    fn call(&mut self, id: i32, strand: &str, tool: &str, args: Value, timeout: u32) -> Result<()> {
-        self.send(
-            json!({"id":id,"op":"call","strand":strand,"tool":tool,"args":args,"limit_ms":timeout}),
-        )
+    fn launch(bin: &Path, args: &[String]) -> Result<Self> {
+        Ok(Self {
+            client: x_control_host::Client::launch(bin, args)?,
+            private_image: None,
+        })
     }
 
     fn profile(&mut self, tool: &str, args: Value) -> Result<Value> {
@@ -330,52 +238,6 @@ impl Host {
     }
     fn settings(&mut self, tool: &str, args: Value) -> Result<Value> {
         self.query("xide.Settings", tool, args)
-    }
-
-    fn query(&mut self, strand: &str, tool: &str, args: Value) -> Result<Value> {
-        self.query_id = self.query_id.checked_add(1).ok_or("调用序号已用尽")?;
-        self.call(self.query_id, strand, tool, args, 5000)?;
-        self.response()
-    }
-
-    fn response(&mut self) -> Result<Value> {
-        loop {
-            let mut r = self
-                .output
-                .recv_timeout(Duration::from_secs(6))
-                .map_err(why)?;
-            if r["id"] == self.query_id {
-                if let Some(e) = r["error"].as_str() {
-                    return Err(e.into());
-                }
-                if r.get("error").is_some() {
-                    return Err("宿主回复无效。".into());
-                }
-                return r
-                    .get_mut("ok")
-                    .map(Value::take)
-                    .ok_or_else(|| "宿主没有返回结果。".into());
-            }
-        }
-    }
-}
-
-impl Drop for Host {
-    fn drop(&mut self) {
-        drop(self.child.stdin.take());
-        if self.opening.is_some() {
-            // No control request has been issued to this child yet.
-            let _ = self.child.kill();
-        }
-        let end = Instant::now() + Duration::from_secs(6);
-        while let Ok(None) = self.child.try_wait() {
-            if Instant::now() >= end {
-                let _ = self.child.kill();
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        let _ = self.child.wait();
     }
 }
 
@@ -560,7 +422,7 @@ impl PendingBuild {
                 .call(1, "xide.StudioBuild", "build", args, remaining as u32)?;
             return Ok(false);
         }
-        match self.compiler.output.try_recv() {
+        match self.compiler.try_recv() {
             Err(mpsc::TryRecvError::Empty) => Ok(false),
             Err(_) => Err("构建宿主已停止，未发送请求。".into()),
             Ok(r) if r["id"] == 1 => {
@@ -676,14 +538,21 @@ impl Session {
                 installation.configuration.clone(),
             ],
         )?;
-        if crate::package::checking_boot() {
-            profiles.send(json!({"op":"tools","id":profiles.query_id}))?;
-            let actual = profiles.response()?;
+        // Mixed packages must fail before a credential or file can be changed.
+        {
+            let actual = profiles.tools()?;
             if !actual["strands"][0]["tools"]
                 .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "prepare_desktop"))
+                .is_some_and(|tools| {
+                    ["prepare_desktop", "desktop_published"]
+                        .iter()
+                        .all(|name| tools.iter().any(|tool| tool["name"] == *name))
+                })
             {
-                return Err("设置读取组件缺少 prepare_desktop，请检查完整的桌面包。".into());
+                return Err(
+                    "设置读取组件缺少 prepare_desktop 或 desktop_published，请检查完整的桌面包。"
+                        .into(),
+                );
             }
         }
         let (document, snapshot) =
@@ -875,7 +744,7 @@ impl Session {
         Ok(json!([
             "profile-v2",
             self.group,
-            self.document.generation,
+            self.document.generation(),
             stamp.as_str().ok_or("设置摘要缺失")?
         ])
         .to_string())
@@ -883,13 +752,13 @@ impl Session {
     fn prepare(&mut self, change: Value) -> Result<(document::Writer, PublicationPlan)> {
         // Verify the isolated writer first. Missing components must not
         // invalidate the current settings or touch a credential.
-        let guard = self.document.writer(&self.bin)?;
+        let mut guard = self.document.writer(&self.bin)?;
         let data = self.profiles.profile(
             "prepare_desktop",
             json!({"expected":self.revision,"change":change}),
         )?;
         let plan = serde_json::from_value(data).map_err(why)?;
-        self.document.invalidate()?;
+        self.document.invalidate(&mut guard)?;
         // Stop the old recording before replacing a credential or publishing a new route.
         self.mic.take();
         if let Some((id, _host)) = self.dictation.take() {
@@ -900,18 +769,15 @@ impl Session {
 
     fn publish(
         &mut self,
-        writer: &document::Writer,
+        writer: &mut document::Writer,
         plan: PublicationPlan,
     ) -> Result<document::Receipt> {
         let next = serde_json::from_str(&plan.proposed.content).map_err(why)?;
-        let saved = self.document.publish(writer, &plan)?;
-        let revision = self
-            .profiles
-            .profile("published", json!({"expected":self.revision}))?
-            .as_i64()
-            .ok_or("设置已写入但未能确认，请重新打开 IDE。")?;
-        self.revision = revision;
-        if plan.proposed.restart {
+        let saved = self
+            .document
+            .publish(writer, &plan, &mut self.profiles, self.revision)?;
+        self.revision = saved.revision;
+        if saved.restart {
             self.reset_studio();
         }
         self.config = next;
@@ -919,8 +785,8 @@ impl Session {
     }
 
     fn rebuild(&mut self) -> Result<()> {
-        let (writer, plan) = self.prepare(json!("rebuild"))?;
-        let saved = self.publish(&writer, plan)?;
+        let (mut writer, plan) = self.prepare(json!("rebuild"))?;
+        let saved = self.publish(&mut writer, plan)?;
         post(json!({"event":"rebuilt","path":saved.backup}));
         self.info_after(Some(&saved));
         Ok(())
@@ -1016,14 +882,14 @@ impl Session {
                 if op == "removeModel" || (op == "forget" && !v.keyed) => {}
             _ => return Err("凭据操作与请求不符。".into()),
         }
-        let (writer, plan) = self.prepare(change)?;
+        let (mut writer, plan) = self.prepare(change)?;
         if let Some((id, to, key, restart)) = store {
             Keys::open(&self.group)?.set(id, &to, &key)?;
             if restart {
                 self.reset_studio();
             }
         }
-        let receipt = self.publish(&writer, plan)?;
+        let receipt = self.publish(&mut writer, plan)?;
         if let Some(id) = erase {
             Keys::open(&self.group)?.remove(id)?;
         }
@@ -1167,7 +1033,7 @@ impl Session {
         let v = &bound.service;
         Ok(StudioOrigin {
             revision: self.revision,
-            generation: self.document.generation.clone(),
+            generation: self.document.generation().to_owned(),
             model: bound.policy.model.clone(),
             provider: v.id.clone(),
             authority: if v.id.is_empty() {
@@ -1379,7 +1245,7 @@ impl Session {
         let file = self.root.join("scratch/build").join(image);
         if let Some(app) = &mut self.app {
             post(json!({"event":"phase","text":"正在换上新版本"}));
-            app.send(json!({"op":"replace","id":3,"images":[file]}))?;
+            app.replace(3, &file)?;
             self.changing = Some(image.into());
             self.busy = Some(true);
             Ok(())
@@ -1525,7 +1391,7 @@ impl Session {
             self.poll = None;
             h.call(2, "xide.Studio", "status", json!({}), 3000)?;
         }
-        let r = match h.output.try_recv() {
+        let r = match h.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(_) => {
                 if app {
@@ -1688,7 +1554,7 @@ impl Session {
             plan,
             service.as_ref(),
             id,
-            self.document.generation.clone(),
+            self.document.generation().to_owned(),
         )?;
         self.mic = Some((id, capture));
         self.dictation = Some((id, host));
@@ -1725,7 +1591,7 @@ impl Session {
             // Recheck the generation under the settings lock before making
             // any recording available to a recognizer, even after a key-only edit.
             let (_guard, bound) = self.active_model(true)?;
-            if generation != self.document.generation {
+            if generation != self.document.generation() {
                 return Err("听写期间设置已更改，本次录音已丢弃。".into());
             }
             let service = self.stored_voice(bound)?;
@@ -1767,7 +1633,7 @@ impl Session {
             let (_guard, unchanged) = self.document.lock()?;
             if !unchanged
                 || !self.mic.as_ref().is_some_and(|(n, control)| {
-                    n == id && control.generation == self.document.generation
+                    n == id && control.generation == self.document.generation()
                 })
             {
                 return Err("听写期间设置已更改，已停止自动发送。".into());

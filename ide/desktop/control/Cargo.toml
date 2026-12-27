@@ -1,0 +1,10 @@
+[package]
+name = "x_control_host"
+version = "0.1.0"
+edition = "2021"
+description = "X 宿主控制通道及本机文件版本核对"
+
+[dependencies]
+serde_json = "1"
+tempfile = "3"
+getrandom = "0.4"

@@ -4,7 +4,6 @@ use super::{why, PublicationPlan, Result};
 use serde_json::json;
 use std::{
     fs,
-    io::{Read, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -12,42 +11,11 @@ use x_agent::{Response, Tools};
 use x_files::objects::{Rights, Root};
 use x_runtime::{Allow, Runtime, StrandId};
 
+use x_control_host::revision::{Guard, Snapshot};
+
 pub(super) struct Document {
-    path: PathBuf,
-    bytes: Option<Vec<u8>>,
-    pub(super) generation: String,
+    version: Snapshot,
     pub(super) damaged: bool,
-}
-
-fn read(path: &PathBuf) -> Result<Option<Vec<u8>>> {
-    match fs::File::open(path) {
-        Ok(file) => {
-            let mut data = Vec::new();
-            file.take(1048577).read_to_end(&mut data).map_err(why)?;
-            if data.len() > 1048576 {
-                return Err("设置文件超过 1 MiB。".into());
-            }
-            Ok(Some(data))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(why(e)),
-    }
-}
-
-// A save may change only a credential, leaving settings.json byte-identical.
-// Publish a new local generation under settings.lock before changing either store.
-fn rotate(path: &std::path::Path) -> Result<String> {
-    let id = format!(
-        "{:?}",
-        unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(why)?
-    );
-    let mut temp =
-        tempfile::NamedTempFile::new_in(path.parent().ok_or("设置目录无效。")?).map_err(why)?;
-    temp.write_all(id.as_bytes()).map_err(why)?;
-    temp.as_file().sync_all().map_err(why)?;
-    temp.persist(path.with_extension("generation"))
-        .map_err(why)?;
-    Ok(id)
 }
 
 impl Document {
@@ -55,83 +23,45 @@ impl Document {
         path: PathBuf,
         read_snapshot: impl FnOnce() -> Result<serde_json::Value>,
     ) -> Result<(Self, serde_json::Value)> {
-        let guard = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.with_extension("lock"))
-            .map_err(why)?;
-        guard
-            .try_lock()
-            .map_err(|_| "另一个窗口正在保存设置，请稍后再试。")?;
-        let generation = match read(&path.with_extension("generation"))? {
-            Some(raw)
-                if raw.len() == 36 && raw.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-') =>
-            {
-                String::from_utf8(raw).map_err(why)?
-            }
-            _ => rotate(&path)?,
-        };
-        let bytes = read(&path)?;
-        let snapshot = read_snapshot()?;
-        if read(&path)? != bytes {
-            return Err("读取期间设置已更改，请重新打开 IDE。".into());
-        }
+        let (version, snapshot) = Snapshot::open(&path, 1048576, read_snapshot)?;
         let damaged = snapshot["state"] == "damaged";
-        Ok((
-            Self {
-                path,
-                generation,
-                bytes,
-                damaged,
-            },
-            snapshot,
-        ))
+        Ok((Self { version, damaged }, snapshot))
+    }
+
+    pub(super) fn generation(&self) -> &str {
+        self.version.generation()
     }
 
     pub(super) fn lock(&self) -> Result<(fs::File, bool)> {
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.path.with_extension("lock"))
-            .map_err(why)?;
-        lock.try_lock()
-            .map_err(|_| "另一个窗口正在保存设置，稍后再试。")?;
-        let unchanged = self.unchanged()?;
-        Ok((lock, unchanged))
+        let (guard, unchanged) = self.version.lock()?;
+        Ok((guard.into_file(), unchanged))
     }
 
-    // Re-read before releasing a result. The cooperative lock alone cannot
-    // prevent replacement by an external editor.
-    pub(in crate::bridge) fn unchanged(&self) -> Result<bool> {
-        Ok(read(&self.path)? == self.bytes
-            && read(&self.path.with_extension("generation"))?.as_deref()
-                == Some(self.generation.as_bytes()))
+    pub(super) fn unchanged(&self) -> Result<bool> {
+        self.version.unchanged()
     }
 
-    pub(super) fn invalidate(&mut self) -> Result<()> {
-        self.generation = rotate(&self.path)?;
-        Ok(())
+    pub(super) fn invalidate(&mut self, writer: &mut Writer) -> Result<()> {
+        self.version.invalidate(&mut writer.lock)
     }
 
     pub(super) fn writer(&self, bin: &Path) -> Result<Writer> {
-        let (lock, unchanged) = self.lock()?;
+        let (lock, unchanged) = self.version.lock()?;
         if !unchanged {
             return Err("另一个窗口已更改设置。请重新打开 IDE，再核对配置。".into());
         }
-        let home = self.path.parent().ok_or("设置目录无效。")?;
+        let home = self.version.path().parent().ok_or("设置目录无效。")?;
         let (rt, id) = editor(bin, home)?;
-        Ok(Writer {
-            rt,
-            id,
-            _lock: lock,
-        })
+        Ok(Writer { rt, id, lock })
     }
 
-    pub(super) fn publish(&mut self, writer: &Writer, plan: &PublicationPlan) -> Result<Receipt> {
+    pub(super) fn publish(
+        &mut self,
+        writer: &mut Writer,
+        plan: &PublicationPlan,
+        profiles: &mut super::Host,
+        revision: i64,
+    ) -> Result<Receipt> {
         const UNCERTAIN: &str = "设置保存结果未确认，请重新打开 IDE 并核对设置与凭据。";
         if !self.unchanged()? {
             return Err("设置已更改，请重新打开 IDE。".into());
@@ -152,37 +82,37 @@ impl Document {
             return Err(UNCERTAIN.into());
         };
         let saved = result.get("ok").ok_or(UNCERTAIN)?;
-        let evidence = &saved["evidence"];
-        let warning = match saved.get("warning") {
-            Some(value) if value.is_null() => false,
-            Some(value) if value.is_object() => true,
-            _ => return Err(UNCERTAIN.into()),
-        };
-        let data = plan.proposed.content.as_bytes();
-        if evidence["visible"] != true
-            || evidence["file_synced"] != true
-            || evidence["directory_synced"] != !warning
-            || read(&self.path)?.as_deref() != Some(data)
-            || read(&self.path.with_extension("generation"))?.as_deref()
-                != Some(self.generation.as_bytes())
-        {
+        let backup = plan.proposed.backup.then(|| {
+            self.version
+                .path()
+                .with_file_name(format!("settings-{number}.bak"))
+        });
+        self.version
+            .confirm(
+                &mut writer.lock,
+                plan.proposed.content.as_bytes(),
+                backup.as_deref(),
+            )
+            .map_err(|_| UNCERTAIN)?;
+        let response = profiles
+            .profile(
+                "desktop_published",
+                json!({
+                    "expected":revision, "number":number, "saved":saved
+                }),
+            )
+            .map_err(|_| UNCERTAIN)?;
+        let ack: Acknowledgement = serde_json::from_value(response).map_err(|_| UNCERTAIN)?;
+        if Some(ack.revision) != revision.checked_add(1) || ack.restart != plan.proposed.restart {
             return Err(UNCERTAIN.into());
         }
-        let backup = if plan.proposed.backup {
-            let name = format!("settings-{number}.bak");
-            let file = self.path.with_file_name(&name);
-            if saved["backup"] != name || self.bytes.is_none() || read(&file)? != self.bytes {
-                return Err(UNCERTAIN.into());
-            }
-            Some(file.display().to_string())
-        } else if saved.get("backup").is_some_and(|name| name.is_null()) {
-            None
-        } else {
-            return Err(UNCERTAIN.into());
-        };
-        self.bytes = Some(data.to_owned());
         self.damaged = false;
-        Ok(Receipt { backup, warning })
+        Ok(Receipt {
+            backup: backup.map(|file| file.display().to_string()),
+            warning: ack.warning,
+            restart: ack.restart,
+            revision: ack.revision,
+        })
     }
 }
 
@@ -191,10 +121,20 @@ impl Document {
 pub(super) struct Writer {
     rt: Runtime,
     id: StrandId,
-    _lock: fs::File,
+    lock: Guard,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Acknowledgement {
+    revision: i64,
+    warning: bool,
+    restart: bool,
 }
 
 pub(super) struct Receipt {
+    pub revision: i64,
+    pub restart: bool,
     pub backup: Option<String>,
     pub warning: bool,
 }

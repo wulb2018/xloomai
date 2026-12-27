@@ -206,6 +206,13 @@ pub record PublicationPlan {
     proposed: Prepared
 }
 
+/// 只有文件与待发布内容一致且回执有效，才能恢复路由和决定是否重启主控。
+pub record DesktopPublication {
+    revision: I64
+    warning: Bool
+    restart: Bool
+}
+
 fn source_digest(raw: Option[Bytes]) -> Option[String] {
     const data = raw else {
         return none
@@ -219,7 +226,7 @@ strand Configuration @1 {
     keep revision: I64 = 0
     var opened: Bool = false
     var original: Option[Bytes] = none
-    var pending: Option[Bytes] = none
+    var pending: Option[Prepared] = none
     var probe_serial: I64 = 0
     var active_probe: Option[I64] = none
 
@@ -363,12 +370,12 @@ strand Configuration @1 {
             const plan = prepare_change(raw: raw, change: change)?
             set active_probe = none
             set opened = false
-            set pending = copy(some(plan.content.bytes()))
+            set pending = copy(some(plan))
             return ok(plan)
         }
     }
 
-    /// 生成桌面发布计划，原件缺失与空文件分别表示。准备成功后仍须 published 确认。
+    /// 生成桌面发布计划，原件缺失与空文件分别表示。准备成功后须用 desktop_published 核对发布回执。
     tool prepare_desktop(expected: I64, change: Change) -> Result[PublicationPlan, Problem] {
         hold {
             const prepared = prepare(expected: expected, change: change)?
@@ -386,10 +393,13 @@ strand Configuration @1 {
     /// expected: 生成内容时的修订号
     tool published(expected: I64) -> Result[I64, Problem] {
         hold {
-            if expected != revision or pending.is_none() {
+            if expected != revision {
                 return err(Problem.stale)
             }
-            const wanted = pending
+            const plan = pending else {
+                return err(Problem.stale)
+            }
+            const wanted = some(plan.content.bytes())
             set pending = none
             const raw = read()?
             if raw != wanted {
@@ -399,6 +409,42 @@ strand Configuration @1 {
             set original = copy(raw)
             set opened = true
             return ok(revision)
+        }
+    }
+
+    /// 可信宿主仍持有写锁，已独立核对原件备份、文件内容和发布代。
+    /// number: 创建备份时使用的本次编号
+    /// saved: 同一次 Editor.publish_locked 返回的完整回执
+    tool desktop_published(
+        expected: I64,
+        number: I64,
+        saved: Saved,
+    ) -> Result[DesktopPublication, Problem] {
+        hold {
+            if expected != revision {
+                return err(Problem.stale)
+            }
+            const plan = pending else {
+                return err(Problem.stale)
+            }
+            var name: Option[String] = none
+            if plan.backup {
+                set name = some("settings-\{number}.bak")
+            }
+            const evidence = saved.evidence
+            const warning = saved.warning.is_some()
+            if number <= 0 or name != saved.backup or evidence.visible != some(
+                true,
+            ) or not evidence.file_synced or evidence.directory_synced == warning {
+                set pending = none
+                return err(Problem.stale)
+            }
+            const next = published(expected)?
+            return ok(DesktopPublication {
+                revision: next,
+                warning: warning,
+                restart: plan.restart,
+            })
         }
     }
 

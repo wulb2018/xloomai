@@ -244,13 +244,7 @@ impl Host {
     }
 
     fn save_history(&mut self) -> Result<()> {
-        self.query_id = self.query_id.checked_add(1).ok_or("调用序号已用尽")?;
-        self.send(json!({"id":self.query_id,"op":"save"}))?;
-        if self.response()?.is_null() {
-            Ok(())
-        } else {
-            Err("保存结果未确认".into())
-        }
+        self.save()
     }
 }
 

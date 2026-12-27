@@ -1444,6 +1444,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_control_host"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "x_document"
 version = "0.1.0"
 dependencies = [
@@ -1636,6 +1645,7 @@ dependencies = [
  "x_agent",
  "x_bundle",
  "x_capture",
+ "x_control_host",
  "x_document",
  "x_files",
  "x_keys",
