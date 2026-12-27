@@ -171,9 +171,9 @@
         257
       ],
       "ide/desktop/src/resident.rs": [
-        184,
-        209,
-        216
+        187,
+        212,
+        219
       ],
       "ide/dist.sh": [
         10
@@ -350,7 +350,7 @@
         236
       ],
       "ide/x/agent.x": [
-        648
+        661
       ]
     },
     "tool_lookup": {
@@ -370,9 +370,9 @@
         244
       ],
       "ide/desktop/src/resident.rs": [
-        130,
-        142,
-        256
+        133,
+        145,
+        259
       ],
       "ide/src/agent/mod.rs": [
         799
@@ -679,7 +679,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "c6906a1f4b379faa0c7050381e81d280f421f4f7fd873d60ba9f414d964377eb",
+  "inputs_sha256": "3b9f0b8760597c68b5370548b8ac83b9f66b3dcb7af03d2056ae4450db947be0",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
