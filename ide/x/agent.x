@@ -563,30 +563,53 @@ strand Studio @1 {
         return ok(())
     }
 
-    fn ship(surface: Surface, folder: String) -> Result[String, String] uses fire {
+    // 核对内置 IDE 的镜像说明。应用线允许无工具，内置的每根线都有调用入口。
+    fn check_desktop_schema(path: String) -> Result[Unit, String] {
+        const raw = kit.read_text(path) else {
+            return err("无法读取内置 IDE 的工具说明 \{path}。")
+        }
+        const data = as_json(raw)
+        const unit_name = field(v: data, key: "strand")
+        const schema = json.get[Catalog](value: data, path: "$") else {
+            return err("内置 IDE 的工具说明损坏：\{path}。")
+        }
+        if path != "\{unit_name}.tools.json" or number(
+            v: data,
+            key: "version",
+        ) != 1 or schema.tools.is_empty() {
+            return err("内置 IDE 的工具说明与组件不符：\{path}。")
+        }
+        var names: Map[String, Bool] = Map.new()
+        for tool_info in schema.tools {
+            if tool_info.name.is_empty() or tool_info.signature.is_empty() or names.get(
+                tool_info.name,
+            ).is_some() {
+                return err("内置 IDE 的工具声明无效或重复：\{path}。")
+            }
+            names.insert(key: copy(tool_info.name), value: true)
+        }
+        if unit_name == "xide.TimerView" and not names.get("inspect").is_some() {
+            return err("定时任务组件缺少 inspect。请更新完整的桌面包。")
+        }
+        return ok(())
+    }
+
+    // 检查、交付确认和最终写包共用一份成员计划。检查期间不占用版本号。
+    fn export_sources(application: List[ExportSource]) -> Result[List[ExportSource], String] {
         const platform = installed_platform(kit.place())?
         if not windows_export(platform) {
             return err("当前导出模板只支持 Windows，不能把它用作 Linux 可执行文件。")
-        }
-        const file_name = artifact_name(target: platform, stem: surface.look.title) else {
-            return err("应用标题不能作为成品文件名。")
-        }
-        const path = "\{folder}/\{file_name}"
-        const temp = "\{path}.partial"
-        if surface.images.is_empty() {
-            return err("请先编译应用镜像。")
         }
         const tools = desktop_files(platform)?
         var sources: List[ExportSource] = []
         for file in tools {
             sources.push(inspect_export(path: file, image: false)?)
-        }
-        for item in surface.images {
-            if not surface.methods.get(item.name).unwrap_or([]).is_empty() {
-                const schema = schema_path(item.path)?
-                sources.push(inspect_export(path: schema, image: true)?)
+            if file.ends_with(".tools.json") {
+                check_desktop_schema(file)?
             }
-            sources.push(inspect_export(path: item.path, image: true)?)
+        }
+        for source in application {
+            sources.push(source)
         }
         const guides = kit.list("guide/references") else {
             return err("无法读取发行包的参考目录。")
@@ -607,6 +630,47 @@ strand Studio @1 {
             }
             names.insert(key: key, value: true)
         }
+        return ok(sources)
+    }
+
+    fn export_summary() -> Result[String, String] {
+        const sources = export_sources([])?
+        var total: I64 = 0
+        for source in sources {
+            if source.entry.size > 9223372036854775807 - total {
+                return err("内置 IDE 的文件总大小超出范围。")
+            }
+            set total = total + source.entry.size
+        }
+        const mib = total / 1048576
+        const tenths = ((total % 1048576) * 10) / 1048576
+        return ok(
+            "Windows x64 · 需 WebView2\n内置 IDE 共 \{sources.len()} 个文件，约 \{mib}.\{tenths} MiB，未计入项目。按 F2 可继续编辑。",
+        )
+    }
+
+    fn ship(surface: Surface, folder: String) -> Result[String, String] uses fire {
+        const platform = installed_platform(kit.place())?
+        if not windows_export(platform) {
+            return err("当前导出模板只支持 Windows，不能把它用作 Linux 可执行文件。")
+        }
+        const file_name = artifact_name(target: platform, stem: surface.look.title) else {
+            return err("应用标题不能作为成品文件名。")
+        }
+        const path = "\{folder}/\{file_name}"
+        const temp = "\{path}.partial"
+        if surface.images.is_empty() {
+            return err("请先编译应用镜像。")
+        }
+        var application: List[ExportSource] = []
+        for item in surface.images {
+            if not surface.methods.get(item.name).unwrap_or([]).is_empty() {
+                const schema = schema_path(item.path)?
+                application.push(inspect_export(path: schema, image: true)?)
+            }
+            application.push(inspect_export(path: item.path, image: true)?)
+        }
+        const sources = export_sources(application)?
         fire reserve_export(folder)?
             compensate none
         var members: List[Member] = []
@@ -2379,7 +2443,8 @@ strand Studio @1 {
             const app_info = running else {
                 return err("请先试运行当前版本。")
             }
-            set hint = "会同时导出项目源码。请核对要随应用保留的权限。\n\{json.pretty(app_info.permissions)}\n"
+            const description = export_summary()?
+            set hint = "\{description}\n会同时导出项目源码。请核对要随应用保留的权限。\n\{json.pretty(app_info.permissions)}\n"
             match edition_review(0) {
                 some(review) => {
                     const numbers = review.retire.map(|entry| entry.edition)
@@ -4313,6 +4378,12 @@ strand Studio @1 {
             set undo_turn = copy(Map.new())
             if input == "/" or input == "/帮助" or input == "/help" {
                 return ok(say(studio_help()))
+            }
+            if input == "/检查导出" {
+                const details = export_summary() else |why| {
+                    return ok(say("导出检查未通过。\n\{why}"))
+                }
+                return ok(say("导出检查通过。\n\{details}\n已核对模板文件元数据和工具说明。交付时再检查项目并生成 EXE。"))
             }
             if input == "/用量" or input == "/usage" {
                 return ok(say("本次启动共发起 \{requests} 次模型请求。智能体累计收到 \{used} 个计量 token（以服务返回为准）。"))

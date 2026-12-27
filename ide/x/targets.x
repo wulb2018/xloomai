@@ -262,6 +262,7 @@ fn desktop_files(target: release.Platform) -> Result[List[String], String] {
     for line in [
         "xide.Studio",
         "xide.Settings",
+        "xide.TimerView",
         "xide.Documents",
         "xide.Program",
         "xide.Pdf",
