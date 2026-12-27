@@ -18,8 +18,21 @@ def initialize():
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
-    global Gtk, Gdk, GLib
+    global Gtk, Gdk, GLib, Content
     from gi.repository import Gtk, Gdk, GLib
+
+    class Content(Gtk.Fixed):
+        # Child rectangles describe the previous frame. They must not set
+        # the minimum size of the next frame when the user shrinks a window.
+        def do_get_request_mode(self):
+            return Gtk.SizeRequestMode.CONSTANT_SIZE
+
+        def do_get_preferred_width(self):
+            return 1, 1
+
+        def do_get_preferred_height(self):
+            return 1, 1
+
     return Gtk.init_check()[0]
 
 
@@ -34,20 +47,22 @@ class Window:
         self.overflow = False
         self.preedit = ""
         self.top = Gtk.Window(title=request["title"])
-        self.area = Gtk.Fixed()
+        self.area = Content()
+        self.last_size = None
+        self.content_size = (request["w"], request["h"])
         self.top.add(self.area)
         self.top.set_default_size(request["w"], request["h"])
         self.top.connect("delete-event", self.request)
         self.top.connect("focus-in-event", lambda *_: self.emit("focus", flag=True))
         self.top.connect("focus-out-event", lambda *_: self.emit("focus", flag=False))
-        self.top.connect("configure-event", lambda _, e: self.resize(e.width, e.height))
-        self.top.connect("notify::scale-factor", lambda *_: self.resize(*self.top.get_size()))
+        self.area.connect("size-allocate", self.allocated)
+        self.top.connect("notify::scale-factor", self.resize)
         self.top.connect("key-press-event", self.key)
         if not config["hidden"]:
             self.top.show_all()
         else:
             self.top.realize()
-        self.resize(request["w"], request["h"])
+            self.resize()
 
     def emit(self, kind, **fields):
         if self.busy or self.closed:
@@ -57,9 +72,19 @@ class Window:
             return
         self.events.append(dict(id=self.id, rev=self.revision, kind=kind, **fields))
 
-    def resize(self, w, h):
-        if w > 0 and h > 0:
-            self.emit("resize", w=w, h=h, scale=self.top.get_scale_factor() * 1000)
+    def allocated(self, _, allocation):
+        if not config["hidden"]:
+            self.content_size = allocation.width, allocation.height
+            self.resize()
+
+    def resize(self, *_):
+        if self.busy or self.closed:
+            return
+        w, h = self.content_size
+        scale = self.top.get_scale_factor() * 1000
+        if w > 0 and h > 0 and self.last_size != (w, h, scale):
+            self.emit("resize", w=w, h=h, scale=scale)
+            self.last_size = w, h, scale
 
     def request(self, *_):
         self.emit("request")
@@ -203,6 +228,7 @@ class Window:
                 focus.grab_focus()
         finally:
             self.busy = False
+            self.resize()
 
     def perform(self, req):
         if config["hidden"] or req["rev"] != self.revision or not self.top.is_active():
