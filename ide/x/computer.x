@@ -187,6 +187,67 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
     return ok(json.to_value(ProcessSpec { command: installed_host(bin)?, args: args }))
 }
 
+// 身份由本机提供方产生，只在当前审批与启动之间传递，不从工具参数解码。
+record FileGuard {
+    path: String
+    stamp: String
+}
+
+record GuardedProcess {
+    command: String
+    args: List[String]
+    file_guard: FileGuard
+}
+
+fn inspect_file(path: String) -> Exchange {
+    return Exchange {
+        channel: "file_metadata",
+        credential: "",
+        target: as_json("{}"),
+        start: true,
+        finish: true,
+        write: path,
+        read: true,
+        headers: Map.new(),
+    }
+}
+
+fn bind_file(call: Action, launch: String, receipt: String) -> Option[String] {
+    const target = pdf_request(call) else {
+        return none
+    }
+    const spec = json.decode[ProcessSpec](launch) else {
+        return none
+    }
+    const packet = as_json(receipt)
+    const stamp = field(v: packet, key: "stamp")
+    if not field(v: packet, key: "error").is_empty() or stamp.is_empty() or stamp.len() > 1024 {
+        return none
+    }
+    return some(json.encode(GuardedProcess {
+        command: spec.command,
+        args: spec.args,
+        file_guard: FileGuard { path: target.path, stamp: stamp },
+    }))
+}
+
+fn review_document(call: Action) -> Panel {
+    const target = pdf_request(call) else |why| {
+        return say(why)
+    }
+    var pages = "第 \{target.first} 页"
+    if target.last != target.first {
+        set pages = "第 \{target.first} 至 \{target.last} 页（最多到末页）"
+    }
+    var content = "文字（最多 30000 个字符，本机提取时可能读取整份文档）"
+    if target.picture {
+        set content = "页面图"
+    }
+    return inspection(
+        "请求确认 · 读取 PDF\n\{target.path}\n将\{pages}的\{content}发给模型。\n已核对文件身份，尚未读取正文。若文件已替换，需要重新申请。\n/确认 执行，/取消 停止。",
+    )
+}
+
 fn system_packet(call: Action, target: json.Value, step: I64) -> Exchange {
     var op = Exchange {
         credential: "",

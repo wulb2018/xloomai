@@ -1250,6 +1250,7 @@ strand Studio @1 {
         return ok("\{summary}保存了 \{active} 第 \{n} 版。")
     }
 
+    var checking_file: Bool = false
     var connecting: Bool = false
     var target_json: String = ""
     var channel_step: I64 = 0
@@ -2407,7 +2408,11 @@ strand Studio @1 {
             set target_json = copy(json.encode(spec))
             set hint = "此操作的结果将发给所选模型。"
             if is_pdf(call) {
-                set hint = "所选的 PDF 内容将发给模型。"
+                const target = pdf_request(call)?
+                set requested_by = copy(some(command_owner(link: link, model: model)))
+                set checking_file = true
+                set connecting = true
+                return ok(transfer(inspect_file(target.path)))
             } else if call.name == "change_file" {
                 set hint = "覆盖前把旧文件移入同目录的 X-Recovery，删除会送入系统回收站。"
             }
@@ -2610,10 +2615,30 @@ strand Studio @1 {
         if not connecting or busy or queue.is_empty() {
             return say("没有待接收的请求。")
         }
+        const call = queue[0]
+        if checking_file {
+            set checking_file = false
+            set connecting = false
+            const guarded = bind_file(call: call, launch: target_json, receipt: data) else {
+                discard_review()
+                return say("无法核对 PDF 文件身份。本轮已取消，请核对本机文件和路径后重新申请。")
+            }
+            set target_json = copy(guarded)
+            set paused = true
+            return review_document(call)
+        }
         const provider = sending else {
             return say("会话已结束。")
         }
-        const call = queue[0]
+        if is_pdf(call) and channel_step == 0 and closing_pipe.is_none() and not field(
+            v: as_json(data),
+            key: "error",
+        ).is_empty() {
+            set connecting = false
+            set sending = none
+            discard_review()
+            return say("文件已变化、被占用或无法启动文档工具，本轮已取消。请核对 PDF 后重新申请。")
+        }
         const mcp = call.name == "connectors" or call.name == "use_connector"
         var output = closing_pipe
         if closing_pipe.is_none() {
@@ -4277,6 +4302,10 @@ strand Studio @1 {
                     anthropic: link.anthropic,
                 )
             } else {
+                // 重画不重新取文件身份，避免把后来替换的文件当作已审核的对象。
+                if is_pdf(call) {
+                    return ok(review_document(call))
+                }
                 return authorize(call: call, link: link, model: model)
             }
             set paused = false

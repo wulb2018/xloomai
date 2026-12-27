@@ -1,5 +1,7 @@
 //! OS primitives for the trusted X strand. No browser message can request these.
 //! Only opaque bytes cross this boundary. The X program owns protocol state.
+mod guard;
+
 use reqwest::{redirect::Policy, Client, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -31,6 +33,7 @@ struct Target {
     command: String,
     args: Vec<String>,
     empty_folders: Vec<String>,
+    file_guard: Option<guard::Evidence>,
     profile: String,
     env: Dict,
     headers: Dict,
@@ -216,6 +219,7 @@ struct Pipe {
     receive: Receiver<String>,
     // Drop runs after the child is reaped, including timeout and cancellation.
     _empty_folders: Vec<tempfile::TempDir>,
+    _file_guard: Option<guard::Pinned>,
 }
 
 impl Drop for Pipe {
@@ -236,6 +240,7 @@ impl Pipe {
         {
             return Err("请指定可直接启动的程序，并检查环境变量。".into());
         }
+        let file_guard = t.file_guard.map(guard::Evidence::pin).transpose()?;
         let mut cmd = Command::new(&t.command);
         cmd.env_clear();
         for key in [
@@ -314,6 +319,7 @@ impl Pipe {
             send,
             receive,
             _empty_folders: empty_folders,
+            _file_guard: file_guard,
         })
     }
 }
@@ -355,6 +361,19 @@ impl Device {
     }
     fn launch(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) -> Result<()> {
         let mut op: Operation = serde_json::from_str(raw).map_err(|_| "读写参数无效")?;
+        if op.target.file_guard.is_some()
+            && (op.channel != "local_tool" || !op.target.url.is_empty())
+        {
+            return Err("文件核对只适用于受管本机工具。".into());
+        }
+        if op.channel == "file_metadata" {
+            if !op.start || !op.finish || !op.read || !op.credential.is_empty() {
+                return Err("文件核对参数无效。".into());
+            }
+            self.finish = true;
+            self.immediate = Some(json!({"stamp":guard::observe(&op.write)?}));
+            return Ok(());
+        }
         if op.channel == "trial" && op.start {
             // A trial may only boot the packaged host with candidate images.
             if !op.credential.is_empty()
