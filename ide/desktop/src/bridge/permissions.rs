@@ -28,15 +28,56 @@ fn new_ticket() -> Result<String> {
     ))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Category {
     kind: Kind,
     title: String,
 }
 
+// The page sees only the category. Paths and identities stay between the
+// trusted policy images and this adapter.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    category: Category,
+    provider: String,
+    principal: String,
+    history: String,
+    book: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderAccess {
+    create: bool,
+    total: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BookUse {
+    Propose,
+    Confirm,
+    Withdraw,
+}
+impl BookUse {
+    fn request(confirmation: bool) -> Self {
+        if confirmation {
+            Self::Confirm
+        } else {
+            Self::Propose
+        }
+    }
+}
+
+enum Local {
+    Names(DirectoryBook),
+    Scoped(Book),
+}
+
 pub(super) struct History {
-    categories: [Category; 9],
+    sources: [Source; 9],
     connector: Option<connector::Job>,
     running: Option<program::Running>,
     ticket: String,
@@ -124,7 +165,7 @@ impl Session {
         // Old windows may omit the category. A malformed value must never
         // redirect a withdrawal to the default book.
         let kind = match request.get("kind") {
-            None => self.history.categories[0].kind,
+            None => self.history.sources[0].category.kind,
             Some(Value::String(name)) => serde_json::from_value(json!(name)).map_err(|_| stale)?,
             _ => return Err(stale.into()),
         };
@@ -140,13 +181,14 @@ impl Session {
             }
             (index, Some(seen))
         };
-        let mut host = self.permission_host(kind)?;
+        let source = self.history.source(kind)?;
+        let mut host = self.permission_host(source)?;
         let mut reply = host.query(
             STRAND,
             "navigate",
             json!({
                 "action":action,"index":index,"seen":seen,
-                "provider":kind.provider(),"principal":kind.principal()
+                "provider":source.provider,"principal":source.principal
             }),
         )?;
         let step = reply.get_mut("ok").ok_or(stale)?;
@@ -158,19 +200,19 @@ impl Session {
                 return Err(stale.into());
             }
             let scope = &expected["approval"]["binding"]["scope"];
-            if scope["provider"] == kind.provider() && scope["principal"] == kind.principal() {
+            if scope["provider"] == source.provider && scope["principal"] == source.principal {
                 let serial = expected["approval"]["serial"].as_i64().ok_or(stale)?;
                 if step["provider_serial"] != serial {
                     return Err(stale.into());
                 }
-                if kind != Kind::Names {
-                    let book = self.scoped_book(kind, false)?;
-                    book.withdraw(serial).map_err(|_| uncertain)?;
-                    if !book.drain(serial, WAIT).map_err(|_| uncertain)? {
-                        return Err(uncertain.into());
+                match self.open_provider(source, &mut host, BookUse::Withdraw)?.0 {
+                    Local::Scoped(book) => {
+                        book.withdraw(serial).map_err(|_| uncertain)?;
+                        if !book.drain(serial, WAIT).map_err(|_| uncertain)? {
+                            return Err(uncertain.into());
+                        }
                     }
-                } else {
-                    self.book(false)?.withdraw(serial).map_err(|_| uncertain)?;
+                    Local::Names(mut book) => book.withdraw(serial).map_err(|_| uncertain)?,
                 }
             } else if kind != Kind::Names || !step["provider_serial"].is_null() {
                 // The original directory history can contain local-only decisions.
@@ -228,35 +270,46 @@ impl Kind {
     fn writing(self) -> bool {
         matches!(self, Self::Create | Self::Write)
     }
-    fn principal(self) -> &'static str {
+    // A profile may only select the matching native capability. These
+    // closed identifiers are also the only admissible local path stems.
+    fn adapter(self) -> (&'static str, Option<Provider>) {
         match self {
-            Self::Names => SPACE,
-            Self::Connector => "xstudio-connector",
-            Self::Program => "xstudio-program",
-            Self::Command => "xstudio-command",
-            Self::ReadTree => "xstudio-tree-read",
-            Self::WriteTree => "xstudio-tree-write",
-            Self::Read => "xstudio-read",
-            Self::Create => "xstudio-create",
-            Self::Write => "xstudio-write",
-        }
-    }
-    fn provider(self) -> &'static str {
-        match self {
-            Self::Names => "local-directory-v1",
-            Self::Connector => "connector-tool-v1",
-            Self::Program => "local-program-v1",
-            Self::Command => "local-command-v1",
-            Self::ReadTree => "local-tree-read-v1",
-            Self::WriteTree => "local-tree-write-v1",
-            Self::Read => "local-read-file-v1",
-            Self::Create => "local-create-file-v1",
-            Self::Write => "local-write-file-v1",
+            Self::Names => ("directory", None),
+            Self::Connector => ("connector", Some(Provider::Connector)),
+            Self::Program => ("program", Some(Provider::Program)),
+            Self::Command => ("command", Some(Provider::Command)),
+            Self::ReadTree => ("tree-read", Some(Provider::ReadTree)),
+            Self::WriteTree => ("tree-write", Some(Provider::WriteTree)),
+            Self::Read => ("read", Some(Provider::ReadFile)),
+            Self::Create => ("create", Some(Provider::CreateFile)),
+            Self::Write => ("write", Some(Provider::WriteFile)),
         }
     }
 }
 
-const SPACE: &str = "xstudio-local";
+impl Source {
+    fn matches_adapter(&self) -> bool {
+        let kind = self.category.kind;
+        let (key, adapter) = kind.adapter();
+        if self.book != format!("{key}.book") {
+            return false;
+        }
+        if adapter.is_none() {
+            return self.history == "permissions"
+                && self.principal == "xstudio-local"
+                && self.provider == "local-directory-v1";
+        }
+        let provider = match kind {
+            Kind::Connector => "connector-tool-v1".to_owned(),
+            Kind::Read | Kind::Write | Kind::Create => format!("local-{key}-file-v1"),
+            _ => format!("local-{key}-v1"),
+        };
+        self.history == format!("{key}-permissions")
+            && self.principal == format!("xstudio-{key}")
+            && self.provider == provider
+    }
+}
+
 const STALE: &str = "目标、项目、模型或审批已变化。请重新申请。";
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -286,22 +339,27 @@ enum DesktopApproval {
 
 impl History {
     pub(super) fn load(settings: &mut Host) -> Result<Self> {
-        let categories: [Category; 9] =
-            serde_json::from_value(settings.settings("approval_catalog", json!({}))?)
+        let sources: [Source; 9] =
+            serde_json::from_value(settings.settings("approval_sources", json!({}))?)
                 .map_err(why)?;
-        for (i, item) in categories.iter().enumerate() {
-            if item.title.trim().is_empty()
+        if sources[0].category.kind != Kind::Names {
+            return Err("本地授权默认分类无效。".into());
+        }
+        for (i, source) in sources.iter().enumerate() {
+            let item = &source.category;
+            if !source.matches_adapter()
+                || item.title.trim().is_empty()
                 || item.title.len() > 128
                 || item.title.contains(char::is_control)
-                || categories[..i]
+                || sources[..i]
                     .iter()
-                    .any(|old| old.kind == item.kind || old.title == item.title)
+                    .any(|old| old.category.kind == item.kind || old.category.title == item.title)
             {
-                return Err("本地授权分类无效。".into());
+                return Err("本地授权分类或提供方无效。".into());
             }
         }
         Ok(Self {
-            categories,
+            sources,
             connector: None,
             running: None,
             ticket: String::new(),
@@ -311,7 +369,14 @@ impl History {
     }
 
     pub(super) fn categories(&self) -> Value {
-        json!(self.categories)
+        json!(self.sources.each_ref().map(|s| &s.category))
+    }
+
+    fn source(&self, kind: Kind) -> Result<&Source> {
+        self.sources
+            .iter()
+            .find(|s| s.category.kind == kind)
+            .ok_or_else(|| STALE.to_owned())
     }
 
     pub(super) fn write_pending(&self) -> bool {
@@ -323,18 +388,8 @@ impl History {
 }
 
 impl Session {
-    fn permission_host(&self, kind: Kind) -> Result<Host> {
-        let dir = self.root.join(match kind {
-            Kind::Connector => "connector-permissions",
-            Kind::Program => "program-permissions",
-            Kind::Command => "command-permissions",
-            Kind::ReadTree => "tree-read-permissions",
-            Kind::WriteTree => "tree-write-permissions",
-            Kind::Read => "read-permissions",
-            Kind::Create => "create-permissions",
-            Kind::Write => "write-permissions",
-            Kind::Names => "permissions",
-        });
+    fn permission_host(&self, source: &Source) -> Result<Host> {
+        let dir = self.root.join(&source.history);
         Host::start(
             &self.bin,
             &[
@@ -346,35 +401,68 @@ impl Session {
         .map_err(|_| "授权记录被占用或无法读取，请稍后重试。".into())
     }
 
-    fn scoped_book(&self, kind: Kind, first: bool) -> Result<Book> {
-        let (name, provider) = match kind {
-            Kind::Names => return Err(STALE.into()),
-            Kind::Connector => ("connector.book", Provider::Connector),
-            Kind::Program => ("program.book", Provider::Program),
-            Kind::Command => ("command.book", Provider::Command),
-            Kind::ReadTree => ("tree-read.book", Provider::ReadTree),
-            Kind::WriteTree => ("tree-write.book", Provider::WriteTree),
-            Kind::Read => ("read.book", Provider::ReadFile),
-            Kind::Create => ("create.book", Provider::CreateFile),
-            Kind::Write => ("write.book", Provider::WriteFile),
+    // Keep the history host alive while checking the private provider file.
+    // Creation is exclusive, and recovery never falls back to creation.
+    fn open_provider(
+        &self,
+        source: &Source,
+        host: &mut Host,
+        purpose: BookUse,
+    ) -> Result<(Local, i64)> {
+        let path = self.root.join(&source.book);
+        let exists = match path.symlink_metadata() {
+            Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            _ => return Err("授权账本无法核对，请检查原件。".into()),
         };
-        let path = self.root.join(name);
-        if first && !path.try_exists().map_err(why)? {
-            Book::create(&path, kind.principal(), provider)
-        } else {
-            Book::recover(&path, kind.principal(), provider)
+        let access: ProviderAccess = super::checked_reply(host.query(
+            STRAND,
+            "provider_access",
+            json!({
+                "provider": source.provider,
+                "principal": source.principal,
+                "purpose": purpose,
+                "exists": exists
+            }),
+        )?)?;
+        if !(0..=128).contains(&access.total)
+            || access.create == exists
+            || (access.create && (purpose != BookUse::Propose || access.total != 0))
+        {
+            return Err(STALE.into());
         }
-        .map_err(|_| "文件授权记录不可用，请检查原件或稍后重试。".into())
+        let principal = &source.principal;
+        let book = match source.category.kind.adapter().1 {
+            None => {
+                let book = if access.create {
+                    DirectoryBook::create(&path, principal)
+                } else {
+                    DirectoryBook::recover(&path, principal)
+                };
+                Local::Names(book.map_err(|_| "目录提供方记录不可用，请检查原件或稍后重试。")?)
+            }
+            Some(provider) => {
+                let book = if access.create {
+                    Book::create(&path, principal, provider)
+                } else {
+                    Book::recover(&path, principal, provider)
+                };
+                Local::Scoped(book.map_err(|_| "提供方记录不可用，请检查原件或稍后重试。")?)
+            }
+        };
+        Ok((book, access.total))
     }
 
-    fn book(&self, first: bool) -> Result<DirectoryBook> {
-        let path = self.root.join("directory.book");
-        if first && !path.try_exists().map_err(why)? {
-            DirectoryBook::create(&path, SPACE)
-        } else {
-            DirectoryBook::recover(&path, SPACE)
+    fn scoped_book(
+        &self,
+        source: &Source,
+        host: &mut Host,
+        purpose: BookUse,
+    ) -> Result<(Book, i64)> {
+        match self.open_provider(source, host, purpose)? {
+            (Local::Scoped(book), total) => Ok((book, total)),
+            _ => Err(STALE.into()),
         }
-        .map_err(|_| "目录提供方记录不可用，请检查原件或稍后重试。".into())
     }
 
     pub(super) fn listing_review(&mut self, message: &Value) -> Result<bool> {
@@ -571,15 +659,16 @@ impl Session {
         }
         let address = v.address()?.0;
         let publisher = format!("{source}/{provider}");
-        let mut host = self.permission_host(kind)?;
+        let binding = self.history.source(kind)?.clone();
+        let mut host = self.permission_host(&binding)?;
         let prompt = host.scope_for(json!({
-            "provider":kind.provider(),"app":app,"address":address,"model":engine,
+            "provider":binding.provider,"app":app,"address":address,"model":engine,
             "path":path,"program":native.as_ref().map(|info|info.executable.display().to_string()).unwrap_or_default(),
             "server":"","method":""
         }))?;
         let purpose = prompt["purpose"].as_str().ok_or(STALE)?;
         let req = Request {
-            principal: SPACE,
+            principal: &binding.principal,
             app: &app,
             publisher: &publisher,
             purpose,
@@ -592,11 +681,10 @@ impl Session {
             delegated: false,
             preview: false,
         };
-        let last = host.query(STRAND, "browse", json!({"index":-1}))?;
-        let total = last["ok"]["total"].as_i64().ok_or(STALE)?;
-        let first = total == 0 && approved.is_none();
+        let (mut book, total) =
+            self.open_provider(&binding, &mut host, BookUse::request(approved.is_some()))?;
         let subject = Subject {
-            principal: kind.principal(),
+            principal: &binding.principal,
             app: &app,
             publisher: &publisher,
             version: &source,
@@ -627,16 +715,7 @@ impl Session {
         } else {
             Action::ReadFile(&leaf)
         };
-        enum Local {
-            Names(DirectoryBook),
-            Scoped(Book),
-        }
         let temporary;
-        let mut book = if kind != Kind::Names {
-            Local::Scoped(self.scoped_book(kind, first)?)
-        } else {
-            Local::Names(self.book(first)?)
-        };
         let proof_for = |book: &Local, n| match book {
             Local::Scoped(b) => b.proof(n, &subject, &action),
             Local::Names(b) => b.proof(n, &req),
@@ -717,7 +796,7 @@ impl Session {
             temporary = tempfile::tempdir().map_err(why)?;
             let one = Book::create(
                 &temporary.path().join("once.book"),
-                kind.principal(),
+                &binding.principal,
                 if kind == Kind::Create {
                     Provider::CreateFile
                 } else {

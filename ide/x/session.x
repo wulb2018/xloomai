@@ -21,6 +21,80 @@ record ApprovalCategory {
     title: String
 }
 
+// 标题可以修改。主体、提供方、历史目录和提供方账本是已保存决定的身份，必须一起保持。
+record ApprovalSource {
+    category: ApprovalCategory
+    principal: String
+    provider: String
+    history: String
+    book: String
+}
+
+fn desktop_source(
+    kind: String,
+    title: String,
+    key: String,
+    provider: String,
+) -> ApprovalSource {
+    return ApprovalSource {
+        category: ApprovalCategory { kind: kind, title: title },
+        principal: "xstudio-\{key}",
+        provider: provider,
+        history: "\{key}-permissions",
+        book: "\{key}.book",
+    }
+}
+
+fn desktop_sources() -> List[ApprovalSource] {
+    return [
+        ApprovalSource {
+            category: ApprovalCategory { kind: "names", title: "目录名称" },
+            principal: "xstudio-local",
+            provider: "local-directory-v1",
+            history: "permissions",
+            book: "directory.book",
+        },
+        desktop_source(kind: "read", title: "文件正文", key: "read", provider: "local-read-file-v1"),
+        desktop_source(
+            kind: "readTree",
+            title: "目录内读取",
+            key: "tree-read",
+            provider: "local-tree-read-v1",
+        ),
+        desktop_source(
+            kind: "writeTree",
+            title: "目录内写入",
+            key: "tree-write",
+            provider: "local-tree-write-v1",
+        ),
+        desktop_source(
+            kind: "create",
+            title: "新建文件",
+            key: "create",
+            provider: "local-create-file-v1",
+        ),
+        desktop_source(kind: "write", title: "改写文件", key: "write", provider: "local-write-file-v1"),
+        desktop_source(
+            kind: "program",
+            title: "前台程序",
+            key: "program",
+            provider: "local-program-v1",
+        ),
+        desktop_source(
+            kind: "command",
+            title: "前台命令",
+            key: "command",
+            provider: "local-command-v1",
+        ),
+        desktop_source(
+            kind: "connector",
+            title: "连接器工具",
+            key: "connector",
+            provider: "connector-tool-v1",
+        ),
+    ]
+}
+
 choice ApprovalStage {
     initial
     exact

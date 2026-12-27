@@ -41,9 +41,9 @@ pub(super) struct Job {
     _settings: File,
 }
 
-fn subject<'a>(plan: &'a Plan, purpose: &'a str) -> Subject<'a> {
+fn subject<'a>(principal: &'a str, plan: &'a Plan, purpose: &'a str) -> Subject<'a> {
     Subject {
-        principal: KIND.principal(),
+        principal,
         publisher: &plan.publisher,
         app: &plan.project,
         version: &plan.source,
@@ -56,10 +56,10 @@ fn subject<'a>(plan: &'a Plan, purpose: &'a str) -> Subject<'a> {
         preview: false,
     }
 }
-fn guidance(host: &mut Host, plan: &Plan) -> Result<Value> {
+fn guidance(host: &mut Host, provider: &str, plan: &Plan) -> Result<Value> {
     let d = &plan.details;
     host.scope_for(json!({
-        "provider":KIND.provider(),"app":plan.project,"address":d["address"],"model":d["model"],
+        "provider":provider,"app":plan.project,"address":d["address"],"model":d["model"],
         "path":plan.target,"program":d["command"],"server":d["server"],"method":plan.method
     }))
 }
@@ -97,14 +97,14 @@ impl Session {
         let plan = Plan::read(&self.root, raw, address)?;
         identity["expected"] = json!(raw);
         let details = plan.details.clone();
-        let mut host = self.permission_host(KIND)?;
-        let last = host.query(STRAND, "browse", json!({"index":-1}))?;
-        let total = last["ok"]["total"]
-            .as_i64()
-            .filter(|n| (0..=128).contains(n))
-            .ok_or(STALE)?;
-        let book = self.scoped_book(KIND, total == 0 && approved.is_none())?;
-        let prompt = guidance(&mut host, &plan)?;
+        let source = self.history.source(KIND)?.clone();
+        let mut host = self.permission_host(&source)?;
+        let (book, total) = self.scoped_book(
+            &source,
+            &mut host,
+            super::BookUse::request(approved.is_some()),
+        )?;
+        let prompt = guidance(&mut host, &source.provider, &plan)?;
         let prefix = prompt["prefix"].as_str().ok_or(STALE)?;
         let (serial, proof, purpose) = if let Some(pending) = approved {
             if pending.plan != raw || pending.shown["details"] != details {
@@ -132,7 +132,7 @@ impl Session {
             }
             let declaration = pending.shown["declaration"].as_str().ok_or(STALE)?;
             let purpose = purpose(prefix, declaration)?;
-            let s = subject(&plan, &purpose);
+            let s = subject(&source.principal, &plan, &purpose);
             let tool = plan.tool(declaration);
             let action = Action::Tool(&tool);
             let expires = pending.shown["page"]["offer"]["expires"]
@@ -166,7 +166,7 @@ impl Session {
                 let b = &a["binding"];
                 let d = prior["value"].as_str().ok_or(STALE)?;
                 let p = purpose(prefix, d)?;
-                let s = subject(&plan, &p);
+                let s = subject(&source.principal, &plan, &p);
                 let tool = plan.tool(d);
                 let action = Action::Tool(&tool);
                 if book.binding(&s, &action).map_err(why)? != *b {
@@ -210,7 +210,7 @@ impl Session {
                 let live = plan.connect()?;
                 let answer = service.call_tool(
                     serial,
-                    &subject(&plan, &purpose),
+                    &subject(&source.principal, &plan, &purpose),
                     &live,
                     &plan.method,
                     &plan.arguments,
@@ -259,14 +259,19 @@ impl Session {
         if plan.details != details {
             return Err(STALE.into());
         }
-        let mut host = self.permission_host(KIND)?;
-        let book = self.scoped_book(KIND, false)?;
+        let source = self.history.source(KIND)?;
+        let mut host = self.permission_host(source)?;
+        let (book, _) = self.scoped_book(source, &mut host, super::BookUse::Confirm)?;
         let expiry = host.offer_expiry()?;
-        let prompt = guidance(&mut host, &plan)?;
+        let prompt = guidance(&mut host, &source.provider, &plan)?;
         let p = purpose(prompt["prefix"].as_str().ok_or(STALE)?, &d)?;
         let tool = plan.tool(&d);
         let offer = book
-            .offer(&subject(&plan, &p), &Action::Tool(&tool), expiry)
+            .offer(
+                &subject(&source.principal, &plan, &p),
+                &Action::Tool(&tool),
+                expiry,
+            )
             .map_err(why)?;
         let page = host.approval(&offer.value(), None, false)?;
         self.connector_offer(

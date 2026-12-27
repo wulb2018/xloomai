@@ -103,6 +103,11 @@ pub record ApprovalCandidate {
     approval: Approval
 }
 
+record ProviderAccess {
+    create: Bool
+    total: I64
+}
+
 /// 每个实例只绑定一个可信提供方和主体。只能由私有宿主调用，无资源放行能力。
 strand Permissions @1 {
     keep approvals: List[Approval] = []
@@ -110,6 +115,40 @@ strand Permissions @1 {
     keep watermark: I64 = 0
     keep last_ticket: I64 = 0
     var pending_offer: Option[Presentation] = none
+
+    /// 仅在首次提出申请、两边都没有记录时允许独占创建。其余情况只恢复已有账本。
+    /// purpose: 首次提出 propose、继续核对 confirm、撤销 withdraw
+    /// exists: 可信宿主观察到同一分类的提供方文件。实际打开仍要由提供方核实。
+    tool provider_access(
+        principal: String,
+        provider: String,
+        purpose: String,
+        exists: Bool,
+    ) -> Result[ProviderAccess, String] {
+        hold {
+            if principal.trim().is_empty() or provider.trim().is_empty() or not [
+                "propose",
+                "confirm",
+                "withdraw",
+            ].contains(purpose) {
+                return err("授权提供方或操作无效。")
+            }
+            const total = approvals.len()
+            if total > 128 or (purpose == "withdraw" and total == 0) {
+                return err("授权历史不完整，请核对记录。")
+            }
+            for previous in approvals {
+                const scope = previous.binding.scope
+                if scope.principal != principal or scope.provider != provider {
+                    return err("授权历史与提供方不一致，请核对记录。")
+                }
+            }
+            if not exists and (purpose != "propose" or total != 0 or not withdrawals.is_empty()) {
+                return err("原授权账本缺失，请核对记录。")
+            }
+            return ok(ProviderAccess { create: not exists, total: total })
+        }
+    }
 
     /// 仅在用户专门确认常驻后，由持有全局任务锁的宿主调用。不查询或保存长期授权。
     /// held: 正在占用任务锁的目录数

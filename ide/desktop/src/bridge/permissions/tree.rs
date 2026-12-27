@@ -61,16 +61,16 @@ impl Session {
         } else {
             Kind::ReadTree
         };
-        let mut host = self.permission_host(kind)?;
-        let last = host.query(STRAND, "browse", json!({"index":-1}))?;
-        let count = last["ok"]["total"]
-            .as_i64()
-            .filter(|n| (0..=128).contains(n))
-            .ok_or(STALE)?;
-        let book = self.scoped_book(kind, count == 0 && confirmed.is_none())?;
+        let binding = self.history.source(kind)?.clone();
+        let mut host = self.permission_host(&binding)?;
+        let (book, count) = self.scoped_book(
+            &binding,
+            &mut host,
+            super::BookUse::request(confirmed.is_some()),
+        )?;
         // X chooses a prior scope. Both providers must prove the actual root again.
         let prompt = host.scope_for(json!({
-            "provider":kind.provider(),"app":q.subject.app,"address":q.address,"model":q.model,
+            "provider":binding.provider,"app":q.subject.app,"address":q.address,"model":q.model,
             "path":parent,"program":"","server":"","method":""
         }))?;
         let prefix = prompt["prefix"].as_str().ok_or(STALE)?;
@@ -107,7 +107,7 @@ impl Session {
             }
             let purpose = format!("{prefix}{root}");
             let subject = Subject {
-                principal: kind.principal(),
+                principal: &binding.principal,
                 purpose: &purpose,
                 ..q.subject
             };
