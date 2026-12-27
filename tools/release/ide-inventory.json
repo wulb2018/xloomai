@@ -283,7 +283,7 @@
     },
     "native_load": {
       "ide/desktop/Cargo.toml": [
-        8
+        9
       ],
       "ide/desktop/src/desktop.rs": [
         17,
@@ -371,10 +371,13 @@
         236
       ],
       "ide/x/agent.x": [
-        753
+        759
       ]
     },
     "tool_lookup": {
+      "ide/desktop/bundle/src/main.rs": [
+        109
+      ],
       "ide/desktop/capture/src/lib.rs": [
         211
       ],
@@ -619,6 +622,12 @@
           ],
           "path": "../../runtime/agent"
         },
+        "x_bundle": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "bundle"
+        },
         "x_capture": {
           "locked": [
             "0.1.0"
@@ -693,16 +702,16 @@
     ".html": 4,
     ".ico": 2,
     ".js": 11,
-    ".lock": 5,
+    ".lock": 8,
     ".manifest": 1,
-    ".md": 8,
-    ".pack": 3,
+    ".md": 9,
+    ".pack": 5,
     ".ps1": 2,
-    ".rs": 71,
+    ".rs": 72,
     ".sh": 4,
     ".svg": 2,
-    ".toml": 6,
-    ".x": 29,
+    ".toml": 7,
+    ".x": 31,
     ".xaml": 1
   },
   "ide": [
@@ -714,10 +723,18 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "86ffdac76bb07fc6fa64bc32a4ff41078f58e74e54700b69fa4d4bef5a01561a",
+  "inputs_sha256": "ae4567c437f69f5a0d8dea5fe393f5056a53055f4997ac9d5558b83d5bde49e3",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
+      "tracked_lock": true
+    },
+    "ide/desktop/bundle/example": {
+      "sources": 1,
+      "tracked_lock": true
+    },
+    "ide/desktop/bundle/plan": {
+      "sources": 1,
       "tracked_lock": true
     },
     "ide/recovery": {
