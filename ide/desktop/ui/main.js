@@ -353,14 +353,18 @@ function finishInspection(photo=''){
   if (!inspecting || calls.length || !readout) return;
   if(inspecting==='look' && pendingPhoto===undefined){
     pendingPhoto=++nextTicket;
-    send('capture',{ticket:pendingPhoto});
+    send('capture',{ticket:pendingPhoto,document:pageDocument});
     return;
   }
+  const source=pageDocument;
   unmountPage();
   progress('正在检查试用结果');
-  send('observed',{data:readout,photo});
+  send('observed',{document:source,data:readout,photo});
 }
-let mounted=false, pagePort=null, inspectionDark=false;
+let mounted=false, pagePort=null, pageDocument=null, inspectionDark=false;
+function currentPage(doc){
+  return pageDocument && doc?.id===pageDocument.id && doc.generation===pageDocument.generation;
+}
 let calls=[], nextTicket=0, lastId=0;
 // The application controller owns no IDE controls. Only its current window
 // can supply page packets, and the editor still assigns every tool ticket.
@@ -419,6 +423,8 @@ function viewPacket({windowId,packet}){
 function unmountPage(keepParallel=false){
   clearTimeout(watchdog);
   mounted=false;
+  if(separate?.closed && pageDocument)send('detachPage',{document:pageDocument});
+  pageDocument=null;
   if(!keepParallel)$('parallelBack').hidden=true;
   if(pagePort){pagePort.close();pagePort=null;}
   const draft=$('askDraft');
@@ -436,10 +442,10 @@ function unmountPage(keepParallel=false){
   old.replaceWith(fresh);
 }
 function sendNext(){
-  if (calls.length) send('page', {name:calls[0].name, args:calls[0].args, ticket:calls[0].ticket});
+  if(calls.length && currentPage(calls[0].message.document))send('page',{message:calls[0].message});
 }
 function resolvePage(result){
-  if(!mounted || !calls.length || calls[0].ticket!==result.pageTicket) return;
+  if(!mounted || !calls.length || !currentPage(result.document) || calls[0].message.number!==result.pageTicket)return;
   if(separate?.closed){unmountPage(true);return;}
   const {id}=calls.shift();
   refreshAction();
@@ -502,8 +508,10 @@ function replyDialogue(current,action,index=-1){
 function renderSurface(r){
   if(r.page.dialogue){showDialogue(r.page.dialogue);return;}
   if(r.page.askDraft===true){
+    const source=r.page.request;
+    if(source ? !currentPage(source.document) || source.number!==calls[0]?.message.number : calls.length)return;
     if(separate?.closed && calls.length){
-      send('chooseDraft',{allow:false,ticket:r.page.decision});
+      send('chooseDraft',{allow:false,ticket:r.page.decision,request:source});
       return;
     }
     if(separate && calls.length)send('viewEditor',{windowId:separate.id});
@@ -513,7 +521,7 @@ function renderSurface(r){
     box.returnValue='discard';
     box.onclose=()=>{
       if(inspecting)watchdog=setTimeout(stop,35000);
-      send('chooseDraft',{allow:box.returnValue==='approve',ticket:r.page.decision});
+      send('chooseDraft',{allow:box.returnValue==='approve',ticket:r.page.decision,request:source});
       layout();
     };
     box.showModal();
@@ -537,6 +545,13 @@ function renderSurface(r){
   if(r.page.pageTicket!==undefined){resolvePage(r.page);return;}
   if(!r.page.check && !r.page.methods)return;
   unmountPage();
+  const doc=r.page.document;
+  if(!Number.isSafeInteger(doc?.generation) || doc.generation<1 || !Number.isSafeInteger(doc.id) ||
+     (r.page.separate===true ? doc.id<2 || doc.id!==r.page.windowId : doc.id!==1)){
+    show('无法确认预览窗口。请成套更新 X 桌面。',true);
+    return;
+  }
+  pageDocument=doc;
   if(r.page.look){
     resizePage(r.page.look.width,r.page.look.height);
     grip.hidden=!r.page.look.resizable;
@@ -567,12 +582,7 @@ function renderSurface(r){
   $('pageName').title='应用信息 · '+r.text;
   $('releaseInfo').textContent=r.text;
   if(r.page.separate===true){
-    if(!Number.isSafeInteger(r.page.windowId) || r.page.windowId<1){
-      unmountPage();
-      show('无法确认预览窗口。请成套更新 X 桌面。',true);
-      return;
-    }
-    mountView(r.page.windowId);
+    mountView(doc.id);
     $('parallelBack').hidden=!r.page.parallel;
     if(r.page.switched)show(r.text);
     else {collapse();refresh();}
@@ -604,6 +614,7 @@ window.addEventListener('message',e=>{
 function pageMessage(e,port){
   const {id,name,args,toggle}=e.data||{};
   if(inspecting && Object.keys(e.data||{}).length===1 && typeof e.data?.observation==='string'){
+    if(readout || pendingPhoto!==undefined)return;
     readout=e.data.observation.slice(0,20000);
     finishInspection();
     return;
@@ -617,18 +628,22 @@ function pageMessage(e,port){
   }
   const unavailable=separate ? dialogue || separate.closed || !$('setup').hidden || !$('vault').hidden ||
     !$('permissions').hidden || (!$('result').hidden && !$('review').hidden) : $('surface').hidden;
-  if((!inspecting && state!=='idle') || unavailable || calls.length>=24){
+  if((inspecting ? !!readout : state!=='idle') || unavailable || calls.length>=24){
     port.postMessage({id,error:'应用已切换或有其他操作正在执行。'});
     return;
   }
+  let payload;
   try {
-    const packet=JSON.stringify({id,name,args});
-    if(new TextEncoder().encode(packet).length>1048576)throw Error();
+    payload=JSON.stringify({name,args});
+    const idLength=('"id":'+id+',').length;
+    if(new TextEncoder().encode(payload).length+idLength>1048576)throw Error();
   } catch {
     port.postMessage({id,error:'应用请求无法编码或超过 1 MiB。'});
     return;
   }
-  calls.push({id,name,args,ticket:++nextTicket});
+  // The untrusted frame supplies only the payload and its local reply id.
+  const message={version:1,document:pageDocument,number:++nextTicket,action:'call',payload,cancel:false};
+  calls.push({id,message});
   if(calls.length===1){
     hold();
     refreshAction();
@@ -901,7 +916,7 @@ host.addEventListener('message', ({data:r}) => {
       break;
     case 'viewPacket': viewPacket(r);break;
     case 'viewClosed': viewClosed(r);break;
-    case 'captured': if(inspecting==='look' && pendingPhoto && r.ticket===pendingPhoto)finishInspection(r.data); break;
+    case 'captured': if(inspecting==='look' && currentPage(r.document) && pendingPhoto && r.ticket===pendingPhoto)finishInspection(r.data); break;
     case 'unmount':
       unmountPage();
       break;
@@ -970,7 +985,7 @@ host.addEventListener('message', ({data:r}) => {
       show('已停止。已写入的内容不会自动撤回，已发出的请求可能仍在处理。');
       break;
     case 'error':
-      if(r.pageTicket!==undefined){resolvePage({pageTicket:r.pageTicket,error:r.text}); break;}
+      if(r.pageTicket!==undefined){resolvePage({document:r.document,pageTicket:r.pageTicket,error:r.text}); break;}
       restoreQueue();
       if (!$('setup').hidden) { lockSettings(false); invalidate(); $('formError').textContent=r.text; }
       else show(r.text, true);

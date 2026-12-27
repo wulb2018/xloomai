@@ -7,6 +7,7 @@ use std.project
 use std.process
 use std.text
 use std.time
+use std.web
 
 /// 受信主控提供的配置代不含密钥。项目当前使用一个持久对话文件。
 pub record JobRecipient {
@@ -787,6 +788,8 @@ strand Studio @1 {
         set live_source = copy("")
         set started_lines = copy([])
         set in_window = intent == "show" and want_window
+        set active_page = none
+        set awaiting_page = none
         set running = copy(some(surface))
         set operation = copy(intent)
         set events = copy("")
@@ -833,29 +836,75 @@ strand Studio @1 {
         return transfer(op)
     }
 
+    // 页面身份只发给受信任的外层，应用不提供窗口号、代次或调用号。
     var last_page_ticket: I64 = 0
+    var page_generation: I64 = 0
+    var awaiting_page: Option[Bool] = none
+    var active_page: Option[web.Document] = none
 
-    /// 页面只能调用当前应用公开的工具。
-    /// name: 工具名
-    /// data: JSON 对象
-    /// ticket: 外层窗口分配的单调递增调用号
-    tool page_call(name: String, data: String, ticket: I64) -> Panel {
-        if ticket <= last_page_ticket or ticket > 9007199254740991 {
-            return page_error(ticket: ticket, why: "页面请求已过期。")
+    fn present(panel: Panel, separate: Bool) -> Panel {
+        set active_page = none
+        set awaiting_page = some(separate)
+        return panel
+    }
+
+    /// 由桌面提供方为刚交付的页面分配一次新代。主窗编号固定，独立窗口不复用。
+    /// generation: 同一宿主内跨主控重启递增的编号
+    tool attach_page(generation: I64) -> Option[web.Document] {
+        const separate = awaiting_page else {
+            return none
+        }
+        if generation <= page_generation or generation >= 9007199254740991 {
+            return none
+        }
+        const doc = page_document(generation: generation, separate: separate)
+        set page_generation = generation
+        set awaiting_page = none
+        set active_page = some(doc)
+        return some(doc)
+    }
+
+    /// 独立窗口关闭时先由外层排空已提交的请求，再撤销这一代。
+    /// document: 已关闭的文档
+    tool detach_page(document: web.Document) -> Bool {
+        if active_page != some(document) or playing.is_some() or waiting_draft.is_some() {
+            return false
+        }
+        set active_page = none
+        return true
+    }
+
+    /// 只接收当前文档的工具调用，不开放文件选取、取消或编辑器命令。
+    /// message: 由受信外层封装的版本一消息
+    tool page_call(message: web.Message) -> Panel {
+        const doc = message.document
+        const ticket = message.number
+        if active_page != some(doc) or ticket <= last_page_ticket or ticket > 9007199254740991 {
+            return page_error(doc: doc, ticket: ticket, why: "页面请求已过期。")
         }
         if busy or connecting or playing.is_some() or waiting_draft.is_some() {
-            return page_error(ticket: ticket, why: "正在执行其他操作。")
+            return page_error(doc: doc, ticket: ticket, why: "正在执行其他操作。")
         }
         set last_page_ticket = ticket
-        const args = match as_json(data) {
+        if message.version != 1 or message.cancel or message.action != "call" or message.payload.bytes().len() > 1048576 {
+            return page_error(doc: doc, ticket: ticket, why: "无效的页面请求。")
+        }
+        const payload = json.decode[Map[String, json.Value]](message.payload) else {
+            return page_error(doc: doc, ticket: ticket, why: "应用需要工具名和参数对象。")
+        }
+        const name = field(v: json.Value.object(payload), key: "name")
+        if payload.len() != 2 or name.is_empty() {
+            return page_error(doc: doc, ticket: ticket, why: "应用需要工具名和参数对象。")
+        }
+        const args = match payload.get("args").unwrap_or(json.Value.null) {
             object(fields) => json.Value.object(fields)
             _ => {
-                return page_error(ticket: ticket, why: "应用工具参数必须是 JSON 对象。")
+                return page_error(doc: doc, ticket: ticket, why: "应用工具参数必须是 JSON 对象。")
             }
         }
         return match interact(name: name, args: args, origin: "page") {
             ok(panel) => panel
-            err(why) => page_error(ticket: ticket, why: why)
+            err(why) => page_error(doc: doc, ticket: ticket, why: why)
         }
     }
 
@@ -1028,11 +1077,18 @@ strand Studio @1 {
                     value: packet,
                     path: "$.ok",
                 ).unwrap_or(json.Value.null)
+                var source = "null"
+                if operation == "page" {
+                    const doc = active_page else {
+                        return err("页面已经关闭。")
+                    }
+                    set source = "{\"document\":\{json.encode(doc)},\"number\":\{last_page_ticket}}"
+                }
                 set draft_value = copy(json.encode(value))
                 set waiting_draft = some(ticket.unwrap_or(0))
                 return ok(
                     screen_reply(
-                        "{\"askDraft\":true,\"description\":\{json.encode(json.pretty(value))}}",
+                        "{\"askDraft\":true,\"request\":\{source},\"description\":\{json.encode(json.pretty(value))}}",
                     ),
                 )
             }
@@ -1047,7 +1103,10 @@ strand Studio @1 {
                 set draft_value = copy("")
             }
             if operation == "page" {
-                return ok(page_reply(ticket: last_page_ticket, body: reply))
+                const doc = active_page else {
+                    return err("页面已经关闭。")
+                }
+                return ok(page_reply(doc: doc, ticket: last_page_ticket, body: reply))
             }
         }
         if operation == "release" or operation == "deliver" or operation == "show" {
@@ -1073,7 +1132,9 @@ strand Studio @1 {
                 set active = copy(surface.name)
                 load_chat()
                 set revision = copy(desk.read_text("apps/\{active}.json").unwrap_or(""))
-                return ok(display_page(surface: surface, info: info))
+                return ok(
+                    present(panel: display_page(surface: surface, info: info), separate: false),
+                )
             }
             if operation == "deliver" {
                 set queue = copy([])
@@ -1084,7 +1145,12 @@ strand Studio @1 {
                     compensate none
                 const note = fire retire_editions()
                     compensate none
-                return ok(display_page(surface: surface, info: "\{body}\{note}"))
+                return ok(
+                    present(
+                        panel: display_page(surface: surface, info: "\{body}\{note}"),
+                        separate: false,
+                    ),
+                )
             }
             return ok(app_panel(surface: surface, info: body, switched: false, edition: 0))
         }
@@ -3189,15 +3255,20 @@ strand Studio @1 {
     var text_only: Bool = false
 
     /// 接收独立试运行页的读数。应用页不能用它发出新指令。
+    /// document: 试运行窗口对应的文档
     /// data: 页面返回值
     /// photo: 只含应用的 PNG
-    tool observed(data: String, photo: String) -> Panel uses fire {
+    tool observed(document: web.Document, data: String, photo: String) -> Panel uses fire {
+        if active_page != some(document) {
+            return say("试用页面已过期。")
+        }
         const provider = sending else {
             return say("试用会话已结束。")
         }
-        if not observing or playing.is_some() or busy or queue.is_empty() {
+        if not observing or playing.is_some() or waiting_draft.is_some() or busy or queue.is_empty() {
             return say("没有待完成的页面操作。")
         }
+        set active_page = none
         set observing = false
         set sending = none
         const errors = json.get[List[json.Value]](value: as_json(data), path: "$.errors")
@@ -3969,7 +4040,7 @@ strand Studio @1 {
     fn app_panel(surface: Surface, info: String, switched: Bool, edition: I64) -> Panel {
         var panel = display_page(surface: surface, info: info)
         if not switched and not in_window {
-            return panel
+            return present(panel: panel, separate: false)
         }
         match as_json(panel.screen) {
             object(fields) => {
@@ -3987,7 +4058,7 @@ strand Studio @1 {
             }
             _ => {}
         }
-        return panel
+        return present(panel: panel, separate: in_window)
     }
 
     var restoring: Option[RestoreRequest] = none
@@ -4721,7 +4792,9 @@ strand Studio @1 {
                     set sending = copy(some(link))
                     set engine = copy(model)
                     set observing = true
-                    return ok(exercise(surface: surface, call: call))
+                    return ok(
+                        present(panel: exercise(surface: surface, call: call), separate: false),
+                    )
                 }
                 if needs_review(call) and not (
                     free_mode

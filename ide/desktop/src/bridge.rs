@@ -347,7 +347,10 @@ struct Session {
     studio: Option<Host>,
     app: Option<Host>,
     busy: Option<bool>,
-    page_ticket: Option<u64>,
+    // Shared by all Studio incarnations behind this editor, including after Esc.
+    page_generation: u64,
+    detach: Option<Value>,
+    page_ticket: Option<(u64, Value)>,
     draft_serial: u64,
     draft_pending: Option<String>,
     poll: Option<Instant>,
@@ -434,6 +437,8 @@ impl Session {
             probe: None,
             app: None,
             busy: None,
+            page_generation: 0,
+            detach: None,
             page_ticket: None,
             draft_serial: 0,
             draft_pending: None,
@@ -1158,7 +1163,12 @@ impl Session {
         if self.poll_connector()? || self.poll_native()? {
             return Ok(());
         }
-        let Some(app) = self.busy else { return Ok(()) };
+        let Some(app) = self.busy else {
+            if let (Some(document), Some(studio)) = (self.detach.take(), self.studio.as_mut()) {
+                studio.query("xide.Studio", "detach_page", json!({"document":document}))?;
+            }
+            return Ok(());
+        };
         let host = if app { &mut self.app } else { &mut self.studio };
         let h = host.as_mut().ok_or("宿主未启动")?;
         if self.waiting {
@@ -1255,6 +1265,9 @@ impl Session {
             } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
                 let mut page: Value = serde_json::from_str(screen).map_err(why)?;
                 if page["askDraft"] == true {
+                    if !Self::draft_matches(&self.page_ticket, &page["request"]) {
+                        return Err("草稿与当前页面请求不符。".into());
+                    }
                     self.draft_serial = self.draft_serial.checked_add(1).ok_or("审批编号耗尽")?;
                     self.draft_pending = Some(self.draft_serial.to_string());
                     page["decision"] = json!(self.draft_pending);
@@ -1263,7 +1276,29 @@ impl Session {
                     // Promote the exact pipe that passed the X health checks.
                     self.parallel = std::mem::take(&mut self.device);
                 }
-                if page.get("pageTicket").is_some() {
+                if page["pages"].is_object() {
+                    // Only a presentation returned by Studio can create a new document.
+                    // Do not expose an attach operation to WebView messages.
+                    self.page_generation =
+                        self.page_generation.checked_add(1).ok_or("文档编号耗尽")?;
+                    let document = h.query(
+                        "xide.Studio",
+                        "attach_page",
+                        json!({"generation":self.page_generation}),
+                    )?;
+                    if document["generation"] != self.page_generation || !document["id"].is_u64() {
+                        return Err("无法绑定应用页面，请重新打开。".into());
+                    }
+                    self.detach = None;
+                    page["document"] = document;
+                }
+                if let Some(number) = page.get("pageTicket") {
+                    let Some((ticket, document)) = &self.page_ticket else {
+                        return Ok(());
+                    };
+                    if number.as_u64() != Some(*ticket) || &page["document"] != document {
+                        return Err("页面回执与请求不符。".into());
+                    }
                     self.page_ticket = None;
                 }
                 if let Some(slot) = page["vault"].as_str() {
@@ -1303,6 +1338,17 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    // Model-initiated drafts have no page. A page draft stays bound until the
+    // final reply, including while the user decides and the worker is idle.
+    fn draft_matches(pending: &Option<(u64, Value)>, source: &Value) -> bool {
+        match pending {
+            Some((number, document)) => {
+                source["number"].as_u64() == Some(*number) && &source["document"] == document
+            }
+            None => source.is_null(),
+        }
     }
 
     fn begin_dictation(&mut self, token: &Value) -> Result<()> {
@@ -1355,6 +1401,26 @@ impl Session {
         // Preview and studio requests share the busy slot. Dictation has its own host
         // and must keep receiving control messages while that slot is occupied.
         match op {
+            "detachPage" => {
+                // A native window may be closed while the IDE is doing unrelated work.
+                // Wait for the shared control pipe to be idle before releasing its page.
+                let document = &request["document"];
+                if document["generation"] == self.page_generation
+                    && document["id"].as_u64().is_some_and(|n| n > 1)
+                {
+                    self.detach = Some(document.clone());
+                }
+            }
+            "page"
+                if self.busy.is_some()
+                    || self.detach.is_some()
+                    || self.page_ticket.is_some()
+                    || self.draft_pending.is_some() =>
+            {
+                let message = &request["message"];
+                post(json!({"event":"error","pageTicket":message["number"],
+                    "document":message["document"],"text":"应用已切换或有其他操作正在执行。"}));
+            }
             "cancelProbe" => {
                 if let Some(ticket) = request["ticket"].as_u64() {
                     self.cancel_probe(Some(ticket));
@@ -1438,6 +1504,7 @@ impl Session {
             self.draft_pending = None;
             self.resident_review = None;
             self.page_ticket = None;
+            self.detach = None;
             self.device = Default::default();
             self.waiting = false;
             if self.busy.take() == Some(true) {
@@ -1479,7 +1546,9 @@ impl Session {
                     let Some(ticket) = self.draft_pending.as_deref() else {
                         return Ok(());
                     };
-                    if request["ticket"].as_str() != Some(ticket) {
+                    if request["ticket"].as_str() != Some(ticket)
+                        || !Self::draft_matches(&self.page_ticket, &request["request"])
+                    {
                         return Ok(());
                     }
                     self.draft_pending = None;
@@ -1497,19 +1566,21 @@ impl Session {
                         1,
                         "xide.Studio",
                         "observed",
-                        json!({"data":request["data"],"photo":request["photo"]}),
+                        json!({"document":request["document"],"data":request["data"],"photo":request["photo"]}),
                         600000,
                     )?;
                     self.poll = Some(Instant::now());
                     self.busy = Some(false);
                 }
                 "page" => {
-                    self.page_ticket = request["ticket"].as_u64();
+                    let message = &request["message"];
+                    let ticket = message["number"].as_u64().ok_or("缺少页面调用编号")?;
+                    self.page_ticket = Some((ticket, message["document"].clone()));
                     self.studio.as_mut().ok_or("请重新打开应用。")?.call(
                         1,
                         "xide.Studio",
                         "page_call",
-                        json!({"name":request["name"],"data":request["args"].to_string(),"ticket":request["ticket"]}),
+                        json!({"message":message}),
                         60000,
                     )?;
                     self.busy = Some(false);
@@ -1569,7 +1640,8 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 s.waiting = false;
                 s.device = Default::default();
                 let mut report = json!({"event":"error","text":e});
-                if let Some(ticket) = s.page_ticket.take() {
+                if let Some((ticket, document)) = s.page_ticket.take() {
+                    report["document"] = document;
                     report["pageTicket"] = json!(ticket);
                 }
                 post(report);
