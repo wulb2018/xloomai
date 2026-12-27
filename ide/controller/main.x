@@ -62,7 +62,7 @@ pub record View {
     pause: I64
 }
 
-/// 返回给可信设置桥，再由 Settings.policy 和宿主分别核查模型、地址和凭据。
+/// 返回给可信设置桥，再由 Settings.bind_model 和宿主分别核查模型、地址和凭据。
 pub record Route {
     chosen: Pick
     custom: Option[Custom]

@@ -296,6 +296,182 @@ fn classify_replace(value: json.Value, expected: I64) -> String {
     return "unknown"
 }
 
+// 已由宿主解析服务地址。只传显式白名单字段，凭据只传本次是否要更新。
+record ModelDraft {
+    operation: String
+    service: Option[Service]
+    creating: Bool
+    voice: Bool
+    model: String
+    pause: I64
+    effort: String
+    listing: Bool
+    replaces_key: Bool
+    current_chat: String
+}
+
+// 同 controller.Change 的具名载荷。试用不会生成变更。
+choice ProfileChange {
+    choose(
+        voice: Bool,
+        provider: String,
+        model: String,
+        pause: I64,
+        custom: Option[Service],
+        effort: Option[String],
+    )
+    remove(voice: Bool, provider: String, model: String)
+    forget(provider: String)
+}
+
+record ModelEdit {
+    change: Option[ProfileChange]
+    policy: Option[ModelPolicy]
+    restart: Bool
+}
+
+fn plan_edit(request: ModelDraft) -> Result[ModelEdit, String] {
+    var edit = ModelEdit { change: none, policy: none, restart: false }
+    const saving = request.operation == "save"
+    const probe = request.operation == "probe"
+    if not saving and not probe {
+        const service = request.service else {
+            return err("请先选择厂商。")
+        }
+        if request.creating or service.id.is_empty() {
+            return err("未知的厂商。")
+        }
+        if request.operation == "forget" {
+            set edit.change = some(ProfileChange.forget(provider: service.id))
+        } else if request.operation == "removeModel" and not request.model.is_empty() {
+            set edit.change = some(
+                ProfileChange.remove(
+                    voice: request.voice,
+                    provider: service.id,
+                    model: request.model,
+                ),
+            )
+        } else {
+            return err("模型操作无效。")
+        }
+        return ok(edit)
+    }
+    if request.voice and not [0, 3, 5, 8].contains(request.pause) {
+        return err("请选择停顿时长。")
+    }
+    const vendor = request.service else {
+        if probe or request.creating {
+            return err("请先选择厂商。")
+        }
+        set edit.change = some(
+            ProfileChange.choose(
+                voice: request.voice,
+                provider: "",
+                model: "",
+                pause: request.pause,
+                custom: none,
+                effort: none,
+            ),
+        )
+        return ok(edit)
+    }
+    if request.creating and not vendor.id.starts_with("custom-") {
+        return err("自定义厂商编号无效。")
+    }
+    const policy = model_policy(
+        provider: vendor.id,
+        model: request.model,
+        voice: request.voice,
+        anthropic: vendor.anthropic,
+        effort: request.effort,
+        listing: probe and request.listing,
+    )?
+    set edit.policy = some(policy)
+    if saving {
+        var extra: Option[Service] = none
+        var effort: Option[String] = none
+        if request.creating {
+            set extra = some(vendor)
+        }
+        if policy.remember_effort {
+            set effort = some(policy.effort)
+        }
+        set edit.restart = request.replaces_key and vendor.keyed and request.current_chat == vendor.id
+        set edit.change = some(
+            ProfileChange.choose(
+                voice: request.voice,
+                provider: vendor.id,
+                model: policy.model,
+                pause: request.pause,
+                custom: extra,
+                effort: effort,
+            ),
+        )
+    }
+    return ok(edit)
+}
+
+// 与 controller.Configuration.route 的输出一致。这里只接收非秘密的设置选择。
+record Pick {
+    provider: String
+    model: String
+}
+
+record Route {
+    chosen: Pick
+    custom: Option[Service]
+    effort: String
+    voice: Bool
+    pause: I64
+}
+
+record BoundService {
+    service: Service
+    policy: ModelPolicy
+    link: Connection
+}
+
+fn bind_service(route: Route) -> Result[BoundService, String] {
+    const id = route.chosen.provider
+    var selected = route.custom
+    if id.starts_with("custom-") {
+        const custom = route.custom else {
+            return err("缺少自定义厂商配置。")
+        }
+        if custom.id != id or custom.url.trim().is_empty() {
+            return err("自定义厂商与设置不符。")
+        }
+    } else {
+        if route.custom.is_some() {
+            return err("内置厂商不能使用自定义配置。")
+        }
+        for service in services() {
+            if service.id == id {
+                set selected = some(service)
+            }
+        }
+    }
+    const vendor = selected else {
+        return err("未知的厂商。")
+    }
+    const policy = model_policy(
+        provider: id,
+        model: route.chosen.model,
+        voice: route.voice,
+        anthropic: vendor.anthropic,
+        effort: route.effort,
+        listing: false,
+    )?
+    const link = Connection {
+        id: id,
+        url: vendor.url,
+        anthropic: vendor.anthropic,
+        keyed: vendor.keyed,
+        effort: policy.effort,
+    }
+    return ok(BoundService { service: vendor, policy: policy, link: link })
+}
+
 // 本地窗口只接收固定的动作。提前把决定交给界面线程，长任务不会挡住退出。
 record WindowPlan {
     menu: Map[String, String]
@@ -342,6 +518,64 @@ strand Settings @1 {
     /// bin: 宿主提供的受信安装目录
     tool installed_paths(bin: String) -> Result[Installation, String] {
         return installation(bin)
+    }
+
+    /// 在桌面选择短命令的接收者。不接收对话正文、附件路径和命令参数。
+    /// head: 斜杠命令名，普通对话为空
+    /// bare: 命令后没有参数
+    /// all_items: 参数恰好是全部
+    /// attached: 是否有附件
+    /// started: 主控已启动
+    /// dialogue: 独立回答当前主控提出的问题
+    tool session_action(
+        head: String,
+        bare: Bool,
+        all_items: Bool,
+        attached: Bool,
+        started: Bool,
+        dialogue: Bool,
+    ) -> SessionAction {
+        return classify_session(
+            head: head,
+            bare: bare,
+            all_items: all_items,
+            attached: attached,
+            started: started,
+            dialogue: dialogue,
+        )
+    }
+
+    /// 区分试用、选用和移除。只为实际保存生成配置变更。
+    /// request: 不含密钥的设置草稿
+    tool edit_model(request: ModelDraft) -> Result[ModelEdit, String] {
+        return plan_edit(request)
+    }
+
+    /// 从配置主控核对的选择生成聊天或听写参数，不授予网络和凭据权限。
+    /// route: 受信设置主控的选择。没有选择时仍能执行本地命令。
+    tool bind_model(route: Option[Route]) -> Result[BoundService, String] {
+        const active = route else {
+            return ok(
+                BoundService {
+                    service: Service { id: "", name: "", url: "", anthropic: false, keyed: false },
+                    policy: ModelPolicy {
+                        model: "",
+                        seconds: 0,
+                        chat_audio: false,
+                        remember_effort: false,
+                        effort: "",
+                    },
+                    link: Connection {
+                        id: "",
+                        url: "",
+                        anthropic: false,
+                        keyed: false,
+                        effort: "",
+                    },
+                },
+            )
+        }
+        return bind_service(active)
     }
 
     /// 选择桌面启动方式、系统事件和窗口命令。只允许受信的本机入口安装这张表。

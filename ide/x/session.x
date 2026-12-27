@@ -1,0 +1,71 @@
+// 只决定交给哪个接收者，主控仍需核对项目、模型和待确认事项。
+// 发行版限制、目录身份、实际运行的进程和已收回的权限由宿主独立检查。
+choice SessionAction {
+    route_launch
+    route_dialogue
+    route_expired
+    route_submit
+    route_timers
+    route_confirm
+    route_clock
+    route_jobs
+    route_all_jobs
+    route_review
+    route_start
+    route_overview
+    route_resident
+}
+
+fn classify_session(
+    head: String,
+    bare: Bool,
+    all_items: Bool,
+    attached: Bool,
+    started: Bool,
+    dialogue: Bool,
+) -> SessionAction {
+    // 问答与已有主控绑定，不能为了接收旧回答而新开会话。
+    if dialogue {
+        if not started or attached or not bare or not head.is_empty() {
+            return SessionAction.route_expired
+        }
+        return SessionAction.route_dialogue
+    }
+    if not started {
+        if not attached and bare and (head == "/定时" or head == "/timers") {
+            return SessionAction.route_timers
+        }
+        return SessionAction.route_launch
+    }
+    if not attached {
+        if bare and head == "/时钟" {
+            return SessionAction.route_clock
+        }
+        if head == "/后台" {
+            if bare {
+                return SessionAction.route_jobs
+            }
+            if all_items {
+                return SessionAction.route_all_jobs
+            }
+        }
+    }
+    if bare {
+        if head == "/确认" {
+            return SessionAction.route_confirm
+        }
+        if head == "/常驻" {
+            return SessionAction.route_review
+        }
+        if head == "/确认常驻" {
+            return SessionAction.route_start
+        }
+        if head == "/常驻任务" {
+            return SessionAction.route_overview
+        }
+    }
+    if ["/常驻", "/常驻任务", "/核实常驻", "/常驻输出", "/停止常驻", "/接续常驻"].contains(head) {
+        return SessionAction.route_resident
+    }
+    return SessionAction.route_submit
+}

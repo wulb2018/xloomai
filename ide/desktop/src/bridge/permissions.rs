@@ -420,26 +420,13 @@ impl Session {
         approved: Option<Pending>,
         once: bool,
     ) -> Result<Option<Value>> {
-        self.verify_selection(false)?;
-        let (_config_guard, unchanged) = self.document.lock()?;
-        if !unchanged {
-            return Err(STALE.into());
+        let (_config_guard, bound) = self.active_model(false)?;
+        let v = bound.service;
+        if v.id.is_empty() {
+            return Err("请先选定模型。".into());
         }
         let profile = self.profile_identity()?;
-        let id = &self.config.chat.selected;
-        let model = self
-            .config
-            .chat
-            .profiles
-            .get(id)
-            .and_then(|v| v.first())
-            .ok_or("请先选定模型。")?;
-        let v = self.vendor(id)?;
-        let mut identity = json!({
-            "link":{"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,
-                "effort":self.config.efforts.get(id).map_or("",String::as_str)},
-            "model":model,"profile":profile
-        });
+        let mut identity = json!({"link":bound.link,"model":bound.policy.model,"profile":profile});
         let plan = self.studio.as_mut().ok_or(STALE)?.query(
             "xide.Studio",
             match kind {

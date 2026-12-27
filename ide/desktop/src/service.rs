@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 use x_keys::{Keys, Secret};
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Vendor {
     pub id: String,
     pub name: String,
@@ -32,16 +32,14 @@ impl Vendor {
             name: name.into(),
             url,
             anthropic,
-            keyed: true,
+            keyed: false,
         };
-        let (_, local) = v.address()?;
+        let (_, local) = v.destination()?;
         v.keyed = !local || !r["secret"].as_str().unwrap_or("").trim().is_empty();
-        if v.keyed && Url::parse(&v.url).is_ok_and(|u| u.scheme() != "https") {
-            return Err("使用 API key 必须通过 HTTPS。本机 HTTP 服务请留空凭据。".into());
-        }
+        v.address()?;
         Ok(v)
     }
-    pub fn address(&self) -> Result<(String, bool)> {
+    fn destination(&self) -> Result<(String, bool)> {
         let u = Url::parse(&self.url).map_err(|_| "请填写完整的接口地址。")?;
         let host = u.host_str().ok_or("地址缺少主机名。")?;
         let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
@@ -53,19 +51,43 @@ impl Vendor {
         {
             return Err("请使用 HTTPS，不要在地址中放入凭据、查询或片段。仅本机可用 HTTP。".into());
         }
+        if self.keyed && u.scheme() != "https" {
+            return Err("使用 API key 必须通过 HTTPS。本机 HTTP 服务请留空凭据。".into());
+        }
         let to = format!(
             "{host}:{}",
             u.port_or_known_default().ok_or("地址缺少端口。")?
         );
         Ok((x_keys::check(&self.id, &to)?, local))
     }
+    pub fn address(&self) -> Result<(String, bool)> {
+        let (to, local) = self.destination()?;
+        if !self.keyed && !local {
+            return Err("远程模型需要绑定凭据，请重新配置。".into());
+        }
+        Ok((to, local))
+    }
     pub fn secret(&self, group: &str) -> Result<Option<Secret>> {
-        let (to, local) = self.address()?;
-        if !self.keyed && local {
-            return Ok(None);
+        Ok(self.credential(group, false, None)?.1)
+    }
+    pub fn credential(
+        &self,
+        group: &str,
+        creating: bool,
+        fresh: Option<Secret>,
+    ) -> Result<(String, Option<Secret>)> {
+        let (to, _) = self.address()?;
+        if !self.keyed {
+            return Ok((to, None));
+        }
+        if let Some(key) = fresh {
+            return Ok((to, Some(key)));
+        }
+        if creating {
+            return Err("请填写新厂商的 API key。".into());
         }
         match Keys::open(group)?.get(&self.id)? {
-            Some((key, bound)) if bound == to => Ok(Some(key)),
+            Some((key, bound)) if bound == to => Ok((to, Some(key))),
             Some(_) => Err("凭据绑定的地址不同，请重新设置。".into()),
             None => Err("请填写这家厂商的 API key。".into()),
         }

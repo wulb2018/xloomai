@@ -120,14 +120,6 @@ struct Profiles {
 fn empty_profiles() -> Result<Profiles> {
     serde_json::from_value(json!({"selected":"","profiles":{}})).map_err(why)
 }
-impl Profiles {
-    fn pause(&self) -> u64 {
-        match self.pause {
-            0 | 3 | 5 | 8 => self.pause,
-            _ => 5,
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct Prepared {
@@ -341,10 +333,42 @@ impl Settings {
 #[derive(Deserialize)]
 struct ModelPolicy {
     model: String,
-    remember_effort: bool,
     seconds: u64,
     chat_audio: bool,
     effort: String,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum SessionAction {
+    RouteLaunch,
+    RouteDialogue,
+    RouteExpired,
+    RouteSubmit,
+    RouteTimers,
+    RouteConfirm,
+    RouteClock,
+    RouteJobs,
+    RouteAllJobs,
+    RouteReview,
+    RouteStart,
+    RouteOverview,
+    RouteResident,
+}
+
+#[derive(Deserialize)]
+struct ModelEdit {
+    change: Value,
+    policy: Option<ModelPolicy>,
+    restart: bool,
+}
+
+// Non-secret output from xide.Settings. Only the host can bind a destination or key.
+#[derive(Deserialize)]
+struct BoundService {
+    service: Vendor,
+    policy: ModelPolicy,
+    link: Value,
 }
 
 // A private build must not block Stop or window shutdown. Child cleanup
@@ -521,7 +545,6 @@ impl Session {
         data["listeners"] = json!(self.listeners);
         data["suggestions"] = self.suggestions.clone();
         data["last"] = json!(!self.last.is_empty());
-        data["pause"] = json!(self.config.pause());
         let keys = Keys::open(&self.group)
             .and_then(|k| k.list())
             .unwrap_or_default();
@@ -540,26 +563,6 @@ impl Session {
             .find(|v| v.id == id)
             .cloned()
             .ok_or_else(|| "未知的厂商。".into())
-    }
-    fn policy(
-        &self,
-        vendor: &Vendor,
-        model: &str,
-        voice: bool,
-        effort: &str,
-        listing: bool,
-    ) -> Result<ModelPolicy> {
-        let answer = self.settings.call(
-            "policy",
-            json!({
-                "provider": vendor.id, "model": model, "voice": voice,
-                "anthropic": vendor.anthropic, "effort": effort, "listing": listing
-            }),
-        )?;
-        if let Some(e) = answer["err"].as_str() {
-            return Err(e.into());
-        }
-        serde_json::from_value(answer["ok"].clone()).map_err(why)
     }
     fn request_vendor(&self, request: &Value) -> Result<Vendor> {
         let id = request["provider"].as_str().ok_or("缺少厂商")?;
@@ -585,19 +588,51 @@ impl Session {
         }
         self.vendor(id)
     }
-    fn stored_voice(&self) -> Result<Option<Service>> {
-        let selected = &self.config.voice;
-        if selected.selected.is_empty() {
+    // Hold the cooperative settings lock through local dispatch, never through
+    // a model response. Saving only a key can leave settings.json byte-identical.
+    fn active_model(&mut self, voice: bool) -> Result<(fs::File, BoundService)> {
+        let (guard, unchanged) = self.document.lock()?;
+        if !unchanged {
+            return Err("模型设置已更改，请重新打开 IDE。".into());
+        }
+        let route = if self.document.damaged {
+            Value::Null
+        } else {
+            self.profiles
+                .profile("route", json!({"expected":self.revision,"voice":voice}))?
+        };
+        if !route.is_null() && route["voice"] != voice {
+            return Err("配置与模型用途不符。".into());
+        }
+        let answer = self.settings.call("bind_model", json!({"route":route}))?;
+        if let Some(reason) = answer["err"].as_str() {
+            return Err(reason.to_owned());
+        }
+        let bound: BoundService = serde_json::from_value(answer["ok"].clone()).map_err(why)?;
+        let v = &bound.service;
+        if (route.is_null() && (!v.id.is_empty() || v.keyed || !v.url.is_empty()))
+            || (!route.is_null()
+                && (route["chosen"]["provider"] != v.id || self.vendor(&v.id)? != *v))
+            || bound.link["id"] != v.id
+            || bound.link["url"] != v.url
+            || bound.link["keyed"] != v.keyed
+            || bound.link["anthropic"] != v.anthropic
+            || !self.document.unchanged()?
+        {
+            return Err("模型设置已经变化，请重新打开 IDE。".into());
+        }
+        Ok((guard, bound))
+    }
+
+    fn stored_voice(&self, bound: BoundService) -> Result<Option<Service>> {
+        let BoundService {
+            service: vendor,
+            policy,
+            ..
+        } = bound;
+        if vendor.id.is_empty() {
             return Ok(None);
         }
-        let vendor = self.vendor(&selected.selected)?;
-        let model = selected
-            .profiles
-            .get(&vendor.id)
-            .and_then(|m| m.first())
-            .ok_or("请设置语音模型。")?
-            .clone();
-        let policy = self.policy(&vendor, &model, true, "", false)?;
         let key = vendor.secret(&self.group)?;
         Ok(Some(Service {
             settings: self.settings.clone(),
@@ -609,6 +644,7 @@ impl Session {
             effort: policy.effort,
         }))
     }
+
     // Only while holding settings.lock. The session revision resets on each open.
     fn profile_identity(&mut self) -> Result<String> {
         let stamp = self
@@ -622,34 +658,6 @@ impl Session {
         ])
         .to_string())
     }
-    fn verify_selection(&mut self, voice: bool) -> Result<()> {
-        let selected = if voice {
-            &self.config.voice
-        } else {
-            &self.config.chat
-        };
-        if self.document.damaged && selected.selected.is_empty() {
-            return Ok(());
-        }
-        let current = self
-            .profiles
-            .profile("route", json!({"expected":self.revision,"voice":voice}))?;
-        if current.is_null() && selected.selected.is_empty() {
-            return Ok(());
-        }
-        if current["chosen"]["provider"] != selected.selected
-            || current["chosen"]["model"].as_str()
-                != selected
-                    .profiles
-                    .get(&selected.selected)
-                    .and_then(|v| v.first())
-                    .map(String::as_str)
-        {
-            return Err("模型设置已经变化，请重新打开 IDE。".into());
-        }
-        Ok(())
-    }
-
     fn prepare(&mut self, change: Value) -> Result<(fs::File, Prepared)> {
         let (guard, unchanged) = self.document.lock()?;
         if !unchanged {
@@ -680,10 +688,7 @@ impl Session {
             .ok_or("设置已写入但未能确认，请重新打开 IDE。")?;
         self.revision = revision;
         if plan.restart {
-            self.studio = None;
-            self.player = Default::default();
-            self.parallel = Default::default();
-            self.processes = Default::default();
+            self.reset_studio();
         }
         self.config = next;
         Ok(saved)
@@ -697,65 +702,51 @@ impl Session {
         Ok(())
     }
 
-    fn forget(&mut self, r: &Value) -> Result<()> {
-        let v = self.vendor(r["provider"].as_str().unwrap_or(""))?;
-        let single = r["op"] == "removeModel";
-        let change = if single {
-            json!({"remove":{"voice":r["voice"]==true,"provider":v.id,"model":r["model"]}})
-        } else {
-            json!({"forget":{"provider":v.id}})
-        };
-        let (_guard, plan) = self.prepare(change)?;
-        self.publish(plan)?;
-        if !single && v.keyed {
-            Keys::open(&self.group)?.remove(&v.id)?;
-        }
-        self.info();
-        Ok(())
+    fn reset_studio(&mut self) {
+        self.studio = None;
+        self.history.clear_offer();
+        self.resident_review = None;
+        self.poll = None;
+        self.player = Default::default();
+        self.parallel = Default::default();
+        self.processes = Default::default();
     }
+
     fn configure(&mut self, mut request: Value) -> Result<()> {
         let voice = request["voice"] == true;
-        let mut pause = self.config.pause();
-        let mut custom = None;
-        let mut effort = None;
-        if voice {
-            let seconds = request["pause"].as_i64().ok_or("请选择停顿时长。")?;
-            let answer = self.settings.call("silence", json!({"seconds":seconds}))?;
-            pause = answer["ok"].as_u64().ok_or("请选择停顿时长。")?;
-        }
-        let probe = request["op"] == "probe";
+        let creating = request["provider"] == "new";
+        let vendor = if request["provider"] == "" {
+            None
+        } else {
+            Some(self.request_vendor(&request)?)
+        };
+        // Never forward the original settings form. The X policy receives no
+        // credential value, even for a new vendor or an unsaved probe.
+        let fresh = match request["secret"].take() {
+            Value::String(s) if !s.trim().is_empty() => Some(Secret::new(s.trim().into())),
+            _ => None,
+        };
+        let op = request["op"].as_str().ok_or("缺少设置操作。")?;
         let list = request["list"] == true;
-        let mut id = String::new();
-        let mut service = None;
-        let mut fresh = None;
-        if request["provider"] != "" || probe {
-            let v = self.request_vendor(&request)?;
-            let policy = self.policy(
-                &v,
-                request["model"].as_str().unwrap_or(""),
-                voice,
-                request["effort"].as_str().unwrap_or(""),
-                list && probe,
-            )?;
-            let (to, _) = v.address()?;
-            id = v.id.clone();
-            if request["provider"] == "new" {
-                custom = Some(v.clone());
+        let answer = self.settings.call("edit_model", json!({"request":{
+            "operation":op, "service":vendor, "creating":creating, "voice":voice,
+            "model":request["model"].as_str().unwrap_or(""),
+            "pause":if voice {request["pause"].as_i64().unwrap_or(-1)} else {self.config.pause as i64},
+            "effort":request["effort"].as_str().unwrap_or(""), "listing":list,
+            "replaces_key":fresh.is_some(), "current_chat":self.config.chat.selected
+        }}))?;
+        if let Some(e) = answer["err"].as_str() {
+            return Err(e.to_owned());
+        }
+        let edit: ModelEdit = serde_json::from_value(answer["ok"].clone()).map_err(why)?;
+        if op == "probe" {
+            let v = vendor.ok_or("请先选择厂商。")?;
+            let policy = edit.policy.ok_or("没有可用的试用方案。")?;
+            if !edit.change.is_null() {
+                return Err("试用不能写入设置。".into());
             }
-            if policy.remember_effort {
-                effort = Some(policy.effort.clone());
-            }
-            let key = match request["secret"].take() {
-                Value::String(s) if v.keyed && !s.trim().is_empty() => {
-                    fresh = Some(to);
-                    Some(Secret::new(s.trim().into()))
-                }
-                _ if request["provider"] == "new" && v.keyed => {
-                    return Err("请填写新厂商的 API key。".into())
-                }
-                _ => v.secret(&self.group)?,
-            };
-            service = Some(Service {
+            let (_, key) = v.credential(&self.group, creating, fresh)?;
+            let service = Service {
                 settings: self.settings.clone(),
                 vendor: v,
                 model: policy.model,
@@ -763,26 +754,35 @@ impl Session {
                 seconds: policy.seconds,
                 chat_audio: policy.chat_audio,
                 effort: policy.effort,
-            });
+            };
+            return self.start_probe(&request, service, list, voice);
         }
-        if probe {
-            return self.start_probe(&request, service.ok_or("请先选择厂商。")?, list, voice);
+        if edit.change.is_null() {
+            return Err("没有可保存的设置。".into());
         }
-        let (_guard, plan) = self.prepare(json!({"choose":{
-            "provider":id,"model":request["model"].as_str().unwrap_or(""),"voice":voice,
-            "pause":pause,"custom":custom,"effort":effort
-        }}))?;
-        if let Some(to) = fresh {
-            let key = service.and_then(|s| s.key).ok_or("缺少凭据。")?;
-            Keys::open(&self.group)?.set(&id, &to, &key)?;
-            if self.config.chat.selected == id {
-                self.studio = None;
-                self.player = Default::default();
-                self.parallel = Default::default();
-                self.processes = Default::default();
+        let mut store = None;
+        if op == "save" {
+            if let Some(v) = &vendor {
+                let replace = fresh.is_some() && v.keyed;
+                let (to, key) = v.credential(&self.group, creating, fresh)?;
+                if replace {
+                    store = Some((&v.id, to, key.ok_or("缺少凭据。")?));
+                }
+            }
+        }
+        let (_guard, plan) = self.prepare(edit.change)?;
+        if let Some((id, to, key)) = store {
+            Keys::open(&self.group)?.set(id, &to, &key)?;
+            if edit.restart {
+                self.reset_studio();
             }
         }
         self.publish(plan)?;
+        if op == "forget" {
+            if let Some(v) = vendor.filter(|v| v.keyed) {
+                Keys::open(&self.group)?.remove(&v.id)?;
+            }
+        }
         self.info();
         Ok(())
     }
@@ -794,12 +794,7 @@ impl Session {
         files: Value,
         dialogue: Option<&Value>,
     ) -> Result<()> {
-        if dialogue.is_some()
-            && (app
-                || !input.is_empty()
-                || !files.as_array().is_some_and(Vec::is_empty)
-                || self.studio.is_none())
-        {
+        if dialogue.is_some() && (app || !input.is_empty()) {
             return Err("请在当前问题中单独回复。".into());
         }
         if app {
@@ -810,10 +805,30 @@ impl Session {
                 json!({"input":input}),
                 30000,
             )?;
-        } else if self.studio.is_none()
-            && matches!(input.trim(), "/定时" | "/timers")
-            && files.as_array().is_some_and(Vec::is_empty)
-        {
+            self.busy = Some(true);
+            return Ok(());
+        }
+        use SessionAction::*;
+        let text = input.trim();
+        let action = text.split_whitespace().next().unwrap_or("");
+        let header = action
+            .starts_with('/')
+            .then_some(action)
+            .filter(|s| s.len() <= 64)
+            .unwrap_or("");
+        let attached = !files.as_array().is_some_and(Vec::is_empty);
+        let route: SessionAction = serde_json::from_value(self.settings.call(
+            "session_action",
+            json!({
+                "head":header, "bare":text==action, "all_items":&text[action.len()..]==" 全部",
+                "attached":attached,"started":self.studio.is_some(),"dialogue":dialogue.is_some()
+            }),
+        )?)
+        .map_err(why)?;
+        if route == RouteExpired {
+            return Err("请在当前问题中单独回复。".into());
+        }
+        if route == RouteTimers {
             let mut reader = Host::start(
                 &self.bin,
                 &[
@@ -833,20 +848,18 @@ impl Session {
             post(json!({"event":"answer","text":message,"review":false}));
             return Ok(());
         } else {
-            self.verify_selection(false)?;
-            let id = &self.config.chat.selected;
-            let v = if id.is_empty() {
-                Vendor {
-                    id: String::new(),
-                    url: String::new(),
-                    name: String::new(),
-                    keyed: false,
-                    anthropic: false,
-                }
-            } else {
-                self.vendor(id)?
-            };
-            if self.studio.is_none() {
+            let (_config_guard, bound) = self.active_model(false)?;
+            let BoundService {
+                service: v,
+                policy,
+                link,
+            } = bound;
+            let id = &v.id;
+            let model = policy.model;
+            if (route == RouteLaunch) != self.studio.is_none() {
+                return Err("主控状态已变化，未发送请求。".into());
+            }
+            if route == RouteLaunch {
                 let mut options = vec![
                     "--state".into(),
                     path_text(&self.root.join("session"))?.to_string(),
@@ -931,6 +944,7 @@ impl Session {
                         ("agent.x", include_str!("../../x/agent.x")),
                         ("workspace.x", include_str!("../../x/workspace.x")),
                         ("targets.x", include_str!("../../x/targets.x")),
+                        ("session.x", include_str!("../../x/session.x")),
                     ] {
                         fs::write(base.join(name), source).map_err(why)?;
                     }
@@ -967,46 +981,31 @@ impl Session {
                 self.busy = Some(false);
                 return Ok(());
             }
-            let model = self
-                .config
-                .chat
-                .profiles
-                .get(id)
-                .and_then(|a| a.first())
-                .map_or("", String::as_str);
-            let link = json!({"id":id,"url":v.url,"anthropic":v.anthropic,"keyed":v.keyed,"effort":self.config.efforts.get(id).map_or("",String::as_str)});
-            let text = input.trim();
-            let pending = if text == "/时钟" {
+            let pending = if route == RouteClock {
                 None
             } else {
                 self.resident_review.take()
             };
-            let action = text.split_whitespace().next().unwrap_or("");
-            if pending.is_some() && text == "/确认" {
+            if pending.is_some() && route == RouteConfirm {
                 return Err("常驻命令请使用专用确认按钮，请重新输入 /常驻。".into());
             }
             if matches!(
-                action,
-                "/常驻" | "/常驻任务" | "/核实常驻" | "/常驻输出" | "/停止常驻" | "/接续常驻"
-            ) || text == "/确认常驻"
-            {
-                if self._bundle.is_some()
-                    || self.bin.join("release.json").exists()
-                    || !files.as_array().is_some_and(Vec::is_empty)
-                {
+                route,
+                RouteReview | RouteStart | RouteOverview | RouteResident
+            ) {
+                if self._bundle.is_some() || self.bin.join("release.json").exists() || attached {
                     return Err("仅开发版支持常驻，请勿附加文件。".into());
-                }
-                let (_guard, unchanged) = self.document.lock()?;
-                if !unchanged {
-                    return Err("模型设置已变化，请重新打开 IDE。".into());
                 }
                 let identity =
                     json!({"link":link,"model":model,"profile":self.profile_identity()?});
                 let studio = self.studio.as_mut().unwrap();
                 let mut review = false;
-                let message = if matches!(text, "/常驻" | "/确认常驻") {
+                let message = if matches!(route, RouteReview | RouteStart) {
                     let mut request = identity.clone();
-                    request["expected"] = json!(if text == "/确认常驻" {
+                    request["expected"] = json!(if route == RouteStart {
+                        if text != "/确认常驻" {
+                            return Err("请重新确认常驻命令。".into());
+                        }
                         pending.as_ref().ok_or("没有待确认的常驻命令")?.0.as_str()
                     } else {
                         ""
@@ -1018,7 +1017,7 @@ impl Session {
                     let [owner, operation]: [String; 2] = serde_json::from_str(raw).map_err(why)?;
                     let recipient: Value = serde_json::from_str(&owner).map_err(why)?;
                     let op: Value = serde_json::from_str(&operation).map_err(why)?;
-                    if text == "/常驻" {
+                    if route == RouteReview {
                         let work = crate::resident::check(&op).map_err(why)?;
                         let mut args = identity;
                         args["plan"] = json!(raw);
@@ -1048,7 +1047,7 @@ impl Session {
                     if owner.is_null() {
                         return Err("请先打开原项目并选择模型。".into());
                     }
-                    if text == "/常驻任务" {
+                    if route == RouteOverview {
                         let items = crate::resident::list(&owner).map_err(why)?;
                         let mut args = identity;
                         args["items"] = Value::Array(items);
@@ -1097,17 +1096,17 @@ impl Session {
                 post(json!({"event":"answer","text":message,"review":review,"resident":review}));
                 return Ok(());
             }
-            let (tool, args) = if let Some(reply) = dialogue {
+            let (tool, args) = if route == RouteDialogue {
+                let reply = dialogue.ok_or("没有当前问题的回答。")?;
                 (
                     "reply_dialogue",
                     json!({"reply":reply,"model":model,"link":link}),
                 )
-            } else if matches!(input.trim(), "/后台" | "/后台 全部" | "/时钟")
-                && files.as_array().is_some_and(Vec::is_empty)
-            {
+            } else if matches!(route, RouteJobs | RouteAllJobs | RouteClock) {
                 (
                     "process_tick",
-                    json!({"listing":input.trim()!="/时钟","all_jobs":input.trim()=="/后台 全部","finished":self.processes.finished(),"model":model,"link":link}),
+                    json!({"listing":route!=RouteClock,"all_jobs":route==RouteAllJobs,
+                      "finished":self.processes.finished(),"model":model,"link":link}),
                 )
             } else {
                 (
@@ -1121,7 +1120,7 @@ impl Session {
                 .call(1, "xide.Studio", tool, args, 600000)?;
             self.poll = Some(Instant::now());
         }
-        self.busy = Some(app);
+        self.busy = Some(false);
         Ok(())
     }
 
@@ -1184,11 +1183,10 @@ impl Session {
     }
 
     fn check_startup(&mut self, revision: i64) -> Result<fs::File> {
-        let (guard, unchanged) = self.document.lock()?;
-        if self.revision != revision || !unchanged {
+        if self.revision != revision {
             return Err("启动期间模型设置已变化，未发送请求。请重新打开 IDE。".into());
         }
-        self.verify_selection(false)?;
+        let (guard, _) = self.active_model(false)?;
         Ok(guard)
     }
 
@@ -1269,15 +1267,12 @@ impl Session {
         let r = match h.output.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(_) => {
-                *host = None;
                 if app {
+                    self.app = None;
                     self.changing = None;
                     post(json!({"event":"stopped","app":false}));
-                }
-                if !app {
-                    self.processes = Default::default();
-                    self.player = Default::default();
-                    self.parallel = Default::default();
+                } else {
+                    self.reset_studio();
                 }
                 return Err("宿主已经停止。".into());
             }
@@ -1299,10 +1294,7 @@ impl Session {
             self.busy = None;
             if let Some(reason) = r["error"].as_str() {
                 if !app {
-                    self.studio = None;
-                    self.player = Default::default();
-                    self.parallel = Default::default();
-                    self.processes = Default::default();
+                    self.reset_studio();
                 }
                 self.changing = None;
                 return Err(reason.into());
@@ -1419,13 +1411,13 @@ impl Session {
 
     fn begin_dictation(&mut self, token: &Value) -> Result<()> {
         let id = token.as_i64().filter(|i| *i > 0).ok_or("录音编号无效")?;
-        self.verify_selection(true)?;
-        let service = self.stored_voice()?;
+        let (_guard, bound) = self.active_model(true)?;
+        let service = self.stored_voice(bound)?;
         let mut host = Host::start(&self.bin, &["controller.Dictate.xs".into()])?;
         let plan: voice::Plan = serde_json::from_value(host.query(
             "controller.Dictate",
             "prepare",
-            json!({"id":id,"pause_ms":self.config.pause()*1000,
+            json!({"id":id,"pause_ms":self.config.pause*1000,
                 "service":service.as_ref().map_or("",|s|s.vendor.id.as_str()),
                 "seconds":service.as_ref().map_or(0,|s|s.seconds)}),
         )?)
@@ -1577,10 +1569,7 @@ impl Session {
                 self.app = None;
                 self.changing = None;
             } else {
-                self.studio = None;
-                self.player = Default::default();
-                self.parallel = Default::default();
-                self.processes = Default::default();
+                self.reset_studio();
             }
             cancelled?;
             post(json!({"event":"stopped","app":self.app.is_some()}));
@@ -1678,8 +1667,7 @@ impl Session {
                 }
                 "resume" => self.open(&self.last.clone())?,
                 "rebuildSettings" => self.rebuild()?,
-                "save" => self.configure(request)?,
-                "removeModel" | "forget" => self.forget(&request)?,
+                "save" | "removeModel" | "forget" => self.configure(request)?,
                 "submit" => self.submit(
                     request["input"].as_str().ok_or("没有输入")?,
                     request["app"] == true,

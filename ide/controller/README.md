@@ -5,15 +5,15 @@
 1. 打开设置或重载时调用 load。fresh 表示没有文件，loaded 表示格式有效，damaged 返回离线空选择并禁用旧代。过大、不可读或放行了写权限均报错。页面只收 View。读取上限 1 MiB。
 2. 兼容 UTF-8 BOM 和只有 selected、profiles 的旧文件，可选 voice、pause、custom、efforts 按旧桌面规则补全。模型列表首项生效。停顿 0、3、5、8 秒有效，其余非负整数回到 5 秒。重复键、重复自定义编号、缺失已选模型、未知字段和无效类型都进入恢复状态，不写回原件。未来配置扩展需同步版本。
 3. 可信主控按当前窗口实例和页面的 revision 调 route(expected, voice)。文件字节有变就作废，恢复相同内容也要重新 load。换实例时还要更换页面通道，序号不能跨实例使用。离线返回 none。route 只给可信设置桥，不能暴露给模型或应用预览。
-4. 调用方仍需用 [xide.Settings](../x/model.x) 的 providers、listeners、policy 验证选择，用宿主核验自定义地址、凭据绑定与授权。这里不会通过配置签发权限。核对后文件仍可能被替换，提交时还需排他锁和再次核对。
+4. 桌面在 settings.lock 内核对打开时的字节和 settings.generation，调 route 和 [xide.Settings.bind_model](../x/model.x)，再复核厂商、连接地址与本地代号。普通对话、冷启动、语音和长期审批都使用这一选择。只轮换密钥也会换代。锁仅覆盖本地分派，不等待模型响应。已经发出的调用不能靠替换设置撤回。
 
 ## 桌面设置的两步发布
 
 [桌面宿主](../desktop/src/bridge.rs) 启动独立的 Configuration。snapshot 返回带修订号的 Draft，损坏时没有 current。只有可信宿主持有完整设置。页面携带 revision 提交意图，不能直接调用这些工具、传路径或覆盖整份内容。发送和录音前再用 route 核对当前选择。
 
-1. 宿主核验厂商、模型和地址策略，持有 settings.lock，核对打开时的文件字节。prepare(expected, change) 再读原件。choose 分开维护聊天和语音历史，最近选择排首位。remove 只删指定列表的一项，forget 同时移除两边记录及自定义厂商和推理配置。损坏时只允许 rebuild，先备份原件。
+1. 桌面先取出凭据。xide.Settings.edit_model 只接收指定字段和有无新凭据的标志，区分试用、列表、选用、移除与忘记。试用和列表不产生变更。宿主独立核验目标和绑定，通过 settings.lock 核对打开时的文件字节与本地代号。prepare(expected, change) 再读原件。choose 分开维护聊天和语音历史，最近选择排首位。remove 只删指定列表的一项，forget 同时移除两边记录及自定义厂商和推理配置。损坏时只允许 rebuild，先备份原件。
 2. 准备成功即暂停路由。宿主按 Prepared 原样发布 UTF-8 内容，在同一把锁下调用 published(expected)。只有读回完全一致的字节才恢复路由并换代。确认只消费一次，失败或中断须重开核对，不能盲目重试。锁只协调守约的写入方。
-3. 凭据不经过 Configuration。系统凭据库与设置文件分别提交，其中一步失败时需分别检查。此路径由桌面宿主完成锁、备份和替换，独立 Editor 另用 Files 权限。
+3. 凭据不经过 Configuration 或 Settings。更新当前聊天使用的凭据也会重启主控，包括从语音设置页更换同厂商的密钥。系统凭据库与设置文件分别提交，其中一步失败时需分别检查。此路径由桌面宿主完成锁、备份和替换，独立 Editor 另用 Files 权限。
 
 ## 写入与备份
 
