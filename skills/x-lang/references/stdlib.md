@@ -446,7 +446,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 
 ## 19　`std.os`
 
-`OsString` 保留 linux(Bytes) 或 windows(List[U16])，`wide` 从文本生成后者。strict 严格转文本，display 只展示，has_zero 检查嵌零。path 返回 `Path`（含 `Prefix`、原始前缀、根、绝对标志和分量）。strip_prefix 和 relative_to 返回可选的原始分量列表，不推导授权。`Environment` 的 snapshot 返回含 `Variable` 的 `Snapshot`，另有 directory、version。须单独提供并放行。
+`OsString` 保留 linux(Bytes) 或 windows(List[U16])，`wide` 从文本生成后者。strict 严格转文本，display 只展示，has_zero 检查嵌零。path 返回 `Path`（含 `Prefix`、原始前缀、根、绝对标志和分量）。strip_prefix 和 relative_to 返回可选的原始分量列表，不推导授权。`parent`、`file_name`、`file_stem`、`extension`、`join` 返回可选的原始字符串，区分没有结果与空值。`os.join_paths(items: paths, windows: win)` 需要目标平台，失败时 `PathListError` 指出第一项错误的下标。`split_paths` 按原值平台拆出各项，保留空项。`Environment` 的 snapshot 返回含 `Variable` 的 `Snapshot`，另有 directory、version。须单独提供并放行。
 
 ## 20　`std.window`
 

@@ -151,10 +151,13 @@ fn piece(data: List[U16], start: I64, end: I64, win: Bool) -> OsString {
     return OsString.linux(Bytes.of(bytes))
 }
 
-/// 分量视图，不解析链接或消除双点。
-pub fn (s: OsString) path() -> Path {
-    const win = s.is_win()
-    const raw = s.units16()
+record ParsedPath {
+    value: Path
+    parent_end: Option[I64]
+    physical_root: Bool
+}
+
+fn parse_path(raw: List[U16], win: Bool) -> ParsedPath {
     const n = raw.len()
     const exact = win and n >= 4 and raw[0] == 92 and raw[1] == 92 and raw[2] == 63 and raw[3] == 92
     var u: List[U16] = []
@@ -179,9 +182,13 @@ pub fn (s: OsString) path() -> Path {
         if exact {
             if n >= 8 and u[4] == 85 and u[5] == 78 and u[6] == 67 and u[7] == 92 {
                 set server = 8
-            } else if disk_at(data: u, at: 4) {
+            } else if disk_at(data: u, at: 4) and (n == 6 or u[6] == 92 or u[6] == 47) {
+                // 逐字盘符允许紧随的根斜线。其后的正斜线保留为数据。
                 set kind = Prefix.verbatim_disk
                 set i = 6
+                if i < n and u[i] == 47 {
+                    set u[i] = 92
+                }
             } else {
                 set kind = Prefix.verbatim
                 set i = edge(data: u, start: 4, sep: sep)
@@ -205,8 +212,14 @@ pub fn (s: OsString) path() -> Path {
         }
     }
     const prefix = piece(data: raw, start: 0, end: i, win: win)
-    const implicit = kind != Prefix.plain and kind != Prefix.disk and kind != Prefix.verbatim_disk
-    const root = implicit or (i < n and u[i] == sep)
+    const physical_root = i < n and u[i] == sep
+    const root = physical_root or (kind != Prefix.plain and kind != Prefix.disk)
+    // 记录原始分量边界，保留父路径内部的拼写，不保留末尾忽略的分隔符和单点。
+    var previous_end = i
+    if physical_root {
+        set previous_end = i + 1
+    }
+    var parent_end: Option[I64] = none
     var parts: List[OsString] = []
     while i < n {
         if u[i] == sep {
@@ -215,17 +228,242 @@ pub fn (s: OsString) path() -> Path {
         }
         const end = edge(data: u, start: i, sep: sep)
         if exact or end != i + 1 or u[i] != 46 or (parts.is_empty() and not root) {
+            // C:. 表示该盘当前目录，不能继续上溯。C:./a 的父路径仍保留 C:.。
+            if not (kind == Prefix.disk and i == 2 and end == 3 and u[i] == 46) {
+                set parent_end = some(previous_end)
+            }
+            set previous_end = end
             parts.push(piece(data: raw, start: i, end: end, win: win))
         }
         set i = end
     }
-    return Path {
+    const value = Path {
         kind: kind,
         prefix: prefix,
         rooted: root,
         absolute: root and (not win or kind != Prefix.plain),
         parts: parts,
     }
+    return ParsedPath { value: value, parent_end: parent_end, physical_root: physical_root }
+}
+
+/// 分量视图，不解析链接或消除双点。
+pub fn (s: OsString) path() -> Path {
+    return parse_path(raw: s.units16(), win: s.is_win()).value
+}
+
+/// 从原始拼写截取上一级。单个相对分量的父路径存在且为空。
+pub fn (s: OsString) parent() -> Option[OsString] {
+    const raw = s.units16()
+    const win = s.is_win()
+    const end = parse_path(raw: raw, win: win).parent_end else {
+        return none
+    }
+    return some(piece(data: raw, start: 0, end: end, win: win))
+}
+
+/// 只取末尾普通分量，不把单点和双点当成文件名。
+pub fn (s: OsString) file_name() -> Option[OsString] {
+    const parts = s.path().parts
+    if parts.is_empty() {
+        return none
+    }
+    const name = parts[parts.len() - 1]
+    const units = name.units16()
+    if units == [46] or units == [46, 46] {
+        return none
+    }
+    return some(name)
+}
+
+fn (s: OsString) name_piece(suffix: Bool) -> Option[OsString] {
+    const name = s.file_name() else {
+        return none
+    }
+    const units = name.units16()
+    var i = units.len() - 1
+    while i > 0 and units[i] != 46 {
+        set i = i - 1
+    }
+    if i == 0 {
+        if suffix {
+            return none
+        }
+        return some(name)
+    }
+    if suffix {
+        return some(piece(data: units, start: i + 1, end: units.len(), win: s.is_win()))
+    }
+    return some(piece(data: units, start: 0, end: i, win: s.is_win()))
+}
+
+/// 去掉文件名最后一个非首位点及其后内容。
+pub fn (s: OsString) file_stem() -> Option[OsString] {
+    return s.name_piece(false)
+}
+
+/// 保留大小写。尾点产生空扩展名，只有开头一点时没有扩展名。
+pub fn (s: OsString) extension() -> Option[OsString] {
+    return s.name_piece(true)
+}
+
+fn verbatim_join(base: Path, tail: Path, physical_root: Bool) -> OsString {
+    var parts = base.parts
+    if tail.rooted {
+        set parts = []
+    }
+    const dot = wide(".")
+    const up = wide("..")
+    for part in tail.parts {
+        if part == up {
+            if not parts.is_empty() {
+                const last = parts[parts.len() - 1]
+                if last != dot and last != up {
+                    parts.pop()
+                }
+            }
+        } else if part != dot {
+            parts.push(part)
+        }
+    }
+    var out = base.prefix.units16()
+    if not parts.is_empty() or tail.rooted or physical_root {
+        out.push(92)
+    }
+    var first = true
+    for part in parts {
+        if not first {
+            out.push(92)
+        }
+        set first = false
+        for u in part.units16() {
+            out.push(u)
+        }
+    }
+    return OsString.windows(out)
+}
+
+/// 同平台词法拼接。右侧可取代基准，结果不保证留在基准下。
+pub fn (base: OsString) join(tail: OsString) -> Option[OsString] {
+    const win = base.is_win()
+    if win != tail.is_win() {
+        return none
+    }
+    var out = base.units16()
+    const units = tail.units16()
+    if out.is_empty() {
+        return some(tail)
+    }
+    if not win {
+        if not units.is_empty() and units[0] == 47 {
+            return some(tail)
+        }
+        if out[out.len() - 1] != 47 {
+            out.push(47)
+        }
+        for unit in units {
+            out.push(unit)
+        }
+        return some(piece(data: out, start: 0, end: out.len(), win: false))
+    }
+    const right = parse_path(raw: units, win: true).value
+    if right.kind != Prefix.plain {
+        return some(tail)
+    }
+    const parsed = parse_path(raw: out, win: true)
+    const left = parsed.value
+    if not units.is_empty() and (
+        left.kind == Prefix.verbatim
+        or left.kind == Prefix.verbatim_disk
+        or left.kind == Prefix.verbatim_share
+    ) {
+        return some(verbatim_join(base: left, tail: right, physical_root: parsed.physical_root))
+    }
+    if right.rooted {
+        set out = left.prefix.units16()
+    } else {
+        const end = out[out.len() - 1]
+        if end != 92 and end != 47 and not (left.kind == Prefix.disk and out.len() == 2) {
+            out.push(92)
+        }
+    }
+    for unit in units {
+        out.push(unit)
+    }
+    return some(OsString.windows(out))
+}
+
+/// 无法无损拼成路径列表的第一项，从零计数。
+pub choice PathListError {
+    wrong_platform(index: I64)
+    separator(index: I64)
+    quote(index: I64)
+}
+
+/// 目标平台必须明确，即使列表为空。无需环境授权。
+pub fn join_paths(items: List[OsString], windows: Bool) -> Result[OsString, PathListError] {
+    var out: List[U16] = []
+    var index = 0
+    var sep: U16 = 58
+    if windows {
+        set sep = 59
+    }
+    for item in items {
+        if item.is_win() != windows {
+            return err(PathListError.wrong_platform(index))
+        }
+        const units = item.units16()
+        var quote = false
+        for unit in units {
+            if windows and unit == 34 {
+                return err(PathListError.quote(index))
+            }
+            if unit == sep {
+                if not windows {
+                    return err(PathListError.separator(index))
+                }
+                set quote = true
+            }
+        }
+        if index > 0 {
+            out.push(sep)
+        }
+        if quote {
+            out.push(34)
+        }
+        for unit in units {
+            out.push(unit)
+        }
+        if quote {
+            out.push(34)
+        }
+        set index = index + 1
+    }
+    return ok(piece(data: out, start: 0, end: out.len(), win: windows))
+}
+
+/// 保留首尾和相邻的空项。Windows 双引号切换分号的含义。
+pub fn (s: OsString) split_paths() -> List[OsString] {
+    const win = s.is_win()
+    var sep: U16 = 58
+    if win {
+        set sep = 59
+    }
+    var out: List[OsString] = []
+    var item: List[U16] = []
+    var quoted = false
+    for unit in s.units16() {
+        if win and unit == 34 {
+            set quoted = not quoted
+        } else if unit == sep and not quoted {
+            out.push(piece(data: item, start: 0, end: item.len(), win: win))
+            set item = []
+        } else {
+            item.push(unit)
+        }
+    }
+    out.push(piece(data: item, start: 0, end: item.len(), win: win))
+    return out
 }
 
 /// 按完整分量去掉基准。成功的空列表与失败分开。

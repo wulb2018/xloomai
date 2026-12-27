@@ -113,7 +113,7 @@
 | `std.web` | `connect` 只为本地应用主文档建立通道，见[双窗便签](../../spec/examples/pages/pages.x)与[消息合同](../../spec/std.md#26stdweb) |
 | `std.gui` | `editor` 创建独立编辑状态，原生控件、主题、选区与多窗口输入，见[双窗口示例](../../spec/examples/notebook.x)与[事件规则](../../spec/std.md#25stdgui) |
 | `std.jobs` | 单实例任务、恢复和定时补跑，见[调度规则](../../spec/std.md#24stdjobs) |
-| `std.os` | `wide` 创建 Windows `OsString`。用 `strict` 严格转文本、`display` 展示、`path` 取分量、`relative_to` 相对化。`Environment` 只读取授权快照，见[第 19 节](../../spec/std.md#19stdos) |
+| `std.os` | `wide` 创建 Windows `OsString`。用 `strict` 严格转文本、`display` 展示、`path` 取分量、`relative_to` 相对化。`parent`、`file_name`、`file_stem`、`extension` 和 `join` 返回可选原值。`join_paths` 和 `split_paths` 按平台处理路径列表，拼接失败返回 `PathListError`。`Environment` 只读取授权快照，见[第 19 节](../../spec/std.md#19stdos) |
 | `std.window` | `begin` 用 `WindowId` 和 `Size` 创建 `View`。`receive` 处理输入，`TextFrame` 限定只读预览。真实窗口依赖 `Desktop`，见[窗口规则](../../spec/std.md#20stdwindow) |
 | `std.system` | `Folder` 返回文件错误 `SystemErr`。`Readers` 使用 `ReaderId` 读取 `ReadChunk`。`Program` 分开报告 `ProcessOutput` 与 `ProcessFailure`。用 `from_cursor`、`from_buffer`、`from_fs`、`from_process` 转换已有错误。`Events` 通过 `ChannelId`、`GroupId` 和 `WaitId` 选择消息，领取一次 `WaitEnd`，见[规则与示例](../../spec/std.md#185events1)。`remaining_bytes` 计算已知差额，`wait_for_ready` 提示等待，`confirmed_not_started` 核对启动失败。三者都不重试 |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
