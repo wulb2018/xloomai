@@ -420,6 +420,93 @@ fn plan_edit(request: ModelDraft) -> Result[ModelEdit, String] {
     return ok(edit)
 }
 
+// 操作和凭据动作分开。只有保存可写入，只有忘记厂商可移除。
+// 试用只返回当次请求策略，不能携带配置变更。
+choice KeyAction {
+    untouched
+    verify_binding
+    replace(restart: Bool)
+    erase
+}
+
+choice ModelAction {
+    probe(policy: ModelPolicy, listing: Bool, voice: Bool)
+    publish(change: ProfileChange, key: KeyAction)
+}
+
+fn model_action(request: ModelDraft) -> Result[ModelAction, String] {
+    const edit = plan_edit(request)?
+    var key = KeyAction.untouched
+    if request.operation == "probe" or request.operation == "save" {
+        match request.service {
+            some(service) => {
+                if request.creating and service.keyed and not request.replaces_key {
+                    return err("请填写新厂商的 API key。")
+                }
+                if request.replaces_key and not service.keyed {
+                    return err("该服务未启用凭据，请清空 API key。")
+                }
+                if request.operation == "probe" {
+                    const policy = edit.policy else {
+                        return err("没有可用的试用方案。")
+                    }
+                    return ok(
+                        ModelAction.probe(
+                            policy: policy,
+                            listing: request.listing,
+                            voice: request.voice,
+                        ),
+                    )
+                }
+                if request.replaces_key {
+                    set key = KeyAction.replace(restart: edit.restart)
+                } else {
+                    set key = KeyAction.verify_binding
+                }
+            }
+            none => {
+                if request.replaces_key {
+                    return err("离线模式不保存凭据。")
+                }
+            }
+        }
+    } else if request.operation == "forget" {
+        const service = request.service else {
+            return err("请先选择厂商。")
+        }
+        if service.keyed {
+            set key = KeyAction.erase
+        }
+    }
+    const change = edit.change else {
+        return err("没有可保存的设置。")
+    }
+    return ok(ModelAction.publish(change: change, key: key))
+}
+
+fn available_id(taken: List[String]) -> String {
+    var used: Map[String, Bool] = Map.new()
+    for name in taken {
+        used.insert(key: name.lower(), value: true)
+    }
+    var n = 1
+    while used.contains("custom-\{n}") {
+        set n = n + 1
+    }
+    return "custom-\{n}"
+}
+
+fn service_endpoint(url: String, anthropic: Bool) -> String {
+    const base = base_address(url)
+    if anthropic {
+        if base.ends_with("/v1") {
+            return "\{base}/messages"
+        }
+        return "\{base}/v1/messages"
+    }
+    return "\{base}/chat/completions"
+}
+
 // 与 controller.Configuration.route 的输出一致。这里只接收非秘密的设置选择。
 record Pick {
     provider: String
@@ -607,6 +694,40 @@ strand Settings @1 {
         return plan_edit(request)
     }
 
+    /// 给受信桌面入口生成互斥的试用或发布计划。不会接收或保存密钥值。
+    /// request: 已确认厂商身份的非秘密表单
+    tool desktop_model(request: ModelDraft) -> Result[ModelAction, String] {
+        return model_action(request)
+    }
+
+    /// 为新厂商分配编号并决定凭据模式。宿主仍需核实目的地址和原始输入一致。
+    /// taken: 配置与凭据存储占用的厂商编号
+    /// name: 显示名称
+    /// url: 已通过宿主检查的服务地址
+    /// anthropic: 是否使用 messages 协议
+    /// local: 宿主核验的本机地址
+    /// supplied: 是否输入新凭据
+    tool custom_service(
+        taken: List[String],
+        name: String,
+        url: String,
+        anthropic: Bool,
+        local: Bool,
+        supplied: Bool,
+    ) -> Result[Service, String] {
+        const label = name.trim()
+        if label.is_empty() or label.bytes().len() > 128 {
+            return err("请填写厂商名。")
+        }
+        return ok(Service {
+            id: available_id(taken),
+            name: label,
+            url: service_endpoint(url: url, anthropic: anthropic),
+            anthropic: anthropic,
+            keyed: not local or supplied,
+        })
+    }
+
     /// 从配置主控核对的选择生成聊天或听写参数，不授予网络和凭据权限。
     /// route: 受信设置主控的选择。没有选择时仍能执行本地命令。
     tool bind_model(route: Option[Route]) -> Result[BoundService, String] {
@@ -674,15 +795,7 @@ strand Settings @1 {
     /// 找到既没有配置也不占用旧凭据的自定义厂商编号。
     /// taken: 已有配置及系统凭据的名称，不含凭据值
     tool custom_id(taken: List[String]) -> String {
-        var used: Map[String, Bool] = Map.new()
-        for name in taken {
-            used.insert(key: name.lower(), value: true)
-        }
-        var n = 1
-        while used.contains("custom-\{n}") {
-            set n = n + 1
-        }
-        return "custom-\{n}"
+        return available_id(taken)
     }
 
     /// 选择厂商时只放行其中一个地址。
@@ -757,14 +870,7 @@ strand Settings @1 {
     /// url: 用户填的地址
     /// anthropic: 是否为 messages 格式
     tool endpoint(url: String, anthropic: Bool) -> String {
-        const base = base_address(url)
-        if anthropic {
-            if base.ends_with("/v1") {
-                return "\{base}/messages"
-            }
-            return "\{base}/v1/messages"
-        }
-        return "\{base}/chat/completions"
+        return service_endpoint(url: url, anthropic: anthropic)
     }
 
     /// 选择模型列表、问候、聊天音频或 multipart 转写。无需接触实际录音。

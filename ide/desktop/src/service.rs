@@ -21,26 +21,10 @@ pub struct Vendor {
 }
 
 impl Vendor {
-    pub fn custom(id: String, r: &Value, url: String) -> Result<Self> {
-        let name = r["name"].as_str().unwrap_or("").trim();
-        if name.is_empty() || name.len() > 128 {
-            return Err("请填写厂商名。".into());
-        }
-        let anthropic = r["anthropic"] == true;
-        let mut v = Self {
-            id,
-            name: name.into(),
-            url,
-            anthropic,
-            keyed: false,
-        };
-        let (_, local) = v.destination()?;
-        v.keyed = !local || !r["secret"].as_str().unwrap_or("").trim().is_empty();
-        v.address()?;
-        Ok(v)
-    }
-    fn destination(&self) -> Result<(String, bool)> {
-        let u = Url::parse(&self.url).map_err(|_| "请填写完整的接口地址。")?;
+    // Validate the original origin before asking X to complete a service path.
+    // Check the resulting URL independently again before any credential lookup.
+    pub fn target(url: &str, keyed: bool) -> Result<(String, bool)> {
+        let u = Url::parse(url).map_err(|_| "请填写完整的接口地址。")?;
         let host = u.host_str().ok_or("地址缺少主机名。")?;
         let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
         if !(u.scheme() == "https" || local && u.scheme() == "http")
@@ -51,22 +35,40 @@ impl Vendor {
         {
             return Err("请使用 HTTPS，不要在地址中放入凭据、查询或片段。仅本机可用 HTTP。".into());
         }
-        if self.keyed && u.scheme() != "https" {
+        if keyed && u.scheme() != "https" {
             return Err("使用 API key 必须通过 HTTPS。本机 HTTP 服务请留空凭据。".into());
         }
         let to = format!(
             "{host}:{}",
             u.port_or_known_default().ok_or("地址缺少端口。")?
         );
-        Ok((x_keys::check(&self.id, &to)?, local))
+        Ok((to, local))
     }
     pub fn address(&self) -> Result<(String, bool)> {
-        let (to, local) = self.destination()?;
+        let (to, local) = Self::target(&self.url, self.keyed)?;
+        let to = x_keys::check(&self.id, &to)?;
         if !self.keyed && !local {
             return Err("远程模型需要绑定凭据，请重新配置。".into());
         }
         Ok((to, local))
     }
+    // Reject malformed input while Configuration still accepts another edit.
+    // The system provider repeats its validation at the actual write.
+    pub fn validate_input(key: &Secret) -> Result<()> {
+        let value = key.expose();
+        if !(x_keys::MIN_KEY..=x_keys::MAX_KEY).contains(&value.len()) {
+            return Err(format!(
+                "key 的长度应为 {} 到 {} 个字符",
+                x_keys::MIN_KEY,
+                x_keys::MAX_KEY
+            ));
+        }
+        if !value.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err("key 里有空格、换行或中文，请检查是不是多复制了内容".into());
+        }
+        Ok(())
+    }
+
     pub fn secret(&self, group: &str) -> Result<Option<Secret>> {
         Ok(self.credential(group, false, None)?.1)
     }

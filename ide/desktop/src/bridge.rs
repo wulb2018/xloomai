@@ -436,10 +436,26 @@ fn checked_reply<T: serde::de::DeserializeOwned>(mut reply: Value) -> Result<T> 
 }
 
 #[derive(Deserialize)]
-struct ModelEdit {
-    change: Value,
-    policy: Option<ModelPolicy>,
-    restart: bool,
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum KeyAction {
+    Untouched,
+    VerifyBinding,
+    Replace { restart: bool },
+    Erase,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ModelAction {
+    Probe {
+        policy: ModelPolicy,
+        listing: bool,
+        voice: bool,
+    },
+    Publish {
+        change: Value,
+        key: KeyAction,
+    },
 }
 
 // Non-secret output from xide.Settings. Only the host can bind a destination or key.
@@ -676,7 +692,7 @@ impl Session {
             .cloned()
             .ok_or_else(|| "未知的厂商。".into())
     }
-    fn request_vendor(&self, request: &Value) -> Result<Vendor> {
+    fn request_vendor(&self, request: &Value, supplied: bool) -> Result<Vendor> {
         let id = request["provider"].as_str().ok_or("缺少厂商")?;
         if id == "new" {
             let mut taken: Vec<_> = self.config.custom.iter().map(|v| v.id.clone()).collect();
@@ -687,16 +703,25 @@ impl Session {
                     .map(|entry| entry.name)
                     .filter(|name| name.to_ascii_lowercase().starts_with("custom-")),
             );
-            let slot = self.settings.call("custom_id", json!({"taken":taken}))?;
-            let url = self.settings.call(
-                "endpoint",
-                json!({"url": request["url"],"anthropic":request["anthropic"]==true}),
-            )?;
-            return Vendor::custom(
-                slot.as_str().ok_or("没有可用的厂商编号。")?.into(),
-                request,
-                url.as_str().ok_or("接口地址为空")?.into(),
-            );
+            let url = request["url"].as_str().unwrap_or("").trim();
+            let (to, local) = Vendor::target(url, supplied)?;
+            let anthropic = request["anthropic"] == true;
+            let v: Vendor = checked_reply(self.settings.call(
+                "custom_service",
+                json!({
+                    "taken":taken, "name":request["name"].as_str().unwrap_or(""),
+                    "url":url, "anthropic":anthropic, "local":local, "supplied":supplied
+                }),
+            )?)?;
+            if !v.id.starts_with("custom-")
+                || taken.iter().any(|id| id.eq_ignore_ascii_case(&v.id))
+                || v.anthropic != anthropic
+                || v.keyed != (!local || supplied)
+                || v.address()?.0 != x_keys::check(&v.id, &to)?
+            {
+                return Err("新厂商与所选目标不符。".into());
+            }
+            return Ok(v);
         }
         self.vendor(id)
     }
@@ -827,73 +852,93 @@ impl Session {
     fn configure(&mut self, mut request: Value) -> Result<()> {
         let voice = request["voice"] == true;
         let creating = request["provider"] == "new";
-        let vendor = if request["provider"] == "" {
-            None
-        } else {
-            Some(self.request_vendor(&request)?)
-        };
         // Never forward the original settings form. The X policy receives no
         // credential value, even for a new vendor or an unsaved probe.
         let fresh = match request["secret"].take() {
-            Value::String(s) if !s.trim().is_empty() => Some(Secret::new(s.trim().into())),
+            Value::String(s) => {
+                let raw = Secret::new(s);
+                let trimmed = raw.expose().trim();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.len() == raw.expose().len() {
+                    Some(raw)
+                } else {
+                    Some(Secret::new(trimmed.into()))
+                }
+            }
             _ => None,
+        };
+        let vendor = if request["provider"] == "" {
+            None
+        } else {
+            Some(self.request_vendor(&request, fresh.is_some())?)
         };
         let op = request["op"].as_str().ok_or("缺少设置操作。")?;
         let list = request["list"] == true;
-        let answer = self.settings.call("edit_model", json!({"request":{
+        let draft = json!({
             "operation":op, "service":vendor, "creating":creating, "voice":voice,
             "model":request["model"].as_str().unwrap_or(""),
             "pause":if voice {request["pause"].as_i64().unwrap_or(-1)} else {self.config.pause as i64},
             "effort":request["effort"].as_str().unwrap_or(""), "listing":list,
             "replaces_key":fresh.is_some(), "current_chat":self.config.chat.selected
-        }}))?;
-        if let Some(e) = answer["err"].as_str() {
-            return Err(e.to_owned());
-        }
-        let edit: ModelEdit = serde_json::from_value(answer["ok"].clone()).map_err(why)?;
-        if op == "probe" {
-            let v = vendor.ok_or("请先选择厂商。")?;
-            let policy = edit.policy.ok_or("没有可用的试用方案。")?;
-            if !edit.change.is_null() {
-                return Err("试用不能写入设置。".into());
+        });
+        let action: ModelAction = checked_reply(
+            self.settings
+                .call("desktop_model", json!({"request":draft}))?,
+        )?;
+        let (change, key) = match action {
+            ModelAction::Probe {
+                policy,
+                listing,
+                voice: speech,
+            } if op == "probe" && listing == list && speech == voice => {
+                let v = vendor.ok_or("请先选择厂商。")?;
+                let (_, key) = v.credential(&self.group, creating, fresh)?;
+                let service = Service {
+                    settings: self.settings.clone(),
+                    vendor: v,
+                    model: policy.model,
+                    key,
+                    seconds: policy.seconds,
+                    chat_audio: policy.chat_audio,
+                    effort: policy.effort,
+                };
+                return self.start_probe(&request, service, listing, speech);
             }
-            let (_, key) = v.credential(&self.group, creating, fresh)?;
-            let service = Service {
-                settings: self.settings.clone(),
-                vendor: v,
-                model: policy.model,
-                key,
-                seconds: policy.seconds,
-                chat_audio: policy.chat_audio,
-                effort: policy.effort,
-            };
-            return self.start_probe(&request, service, list, voice);
-        }
-        if edit.change.is_null() {
-            return Err("没有可保存的设置。".into());
-        }
+            ModelAction::Publish { change, key } if op != "probe" => (change, key),
+            _ => return Err("模型操作与请求不符。".into()),
+        };
+        // Only the original form authorizes key access. Validate the whole
+        // operation before Configuration enters its pending publication state.
+        let mut erase = None;
         let mut store = None;
-        if op == "save" {
-            if let Some(v) = &vendor {
-                let replace = fresh.is_some() && v.keyed;
-                let (to, key) = v.credential(&self.group, creating, fresh)?;
-                if replace {
-                    store = Some((&v.id, to, key.ok_or("缺少凭据。")?));
-                }
+        match (key, vendor.as_ref()) {
+            (KeyAction::VerifyBinding, Some(v)) if op == "save" && fresh.is_none() => {
+                v.credential(&self.group, creating, None)?;
             }
+            (KeyAction::Replace { restart }, Some(v)) if op == "save" && v.keyed => {
+                let key = fresh.ok_or("缺少凭据。")?;
+                Vendor::validate_input(&key)?;
+                store = Some((&v.id, v.address()?.0, key, restart));
+            }
+            (KeyAction::Erase, Some(v)) if op == "forget" && !creating && v.keyed => {
+                erase = Some(&v.id);
+            }
+            (KeyAction::Untouched, None) if op == "save" => {}
+            (KeyAction::Untouched, Some(v))
+                if op == "removeModel" || (op == "forget" && !v.keyed) => {}
+            _ => return Err("凭据操作与请求不符。".into()),
         }
-        let (_guard, plan) = self.prepare(edit.change)?;
-        if let Some((id, to, key)) = store {
+        let (_guard, plan) = self.prepare(change)?;
+        if let Some((id, to, key, restart)) = store {
             Keys::open(&self.group)?.set(id, &to, &key)?;
-            if edit.restart {
+            if restart {
                 self.reset_studio();
             }
         }
         self.publish(plan)?;
-        if op == "forget" {
-            if let Some(v) = vendor.filter(|v| v.keyed) {
-                Keys::open(&self.group)?.remove(&v.id)?;
-            }
+        if let Some(id) = erase {
+            Keys::open(&self.group)?.remove(id)?;
         }
         self.info();
         Ok(())
