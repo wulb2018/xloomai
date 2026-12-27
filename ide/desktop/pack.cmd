@@ -20,7 +20,8 @@ for %%i in (controller.Dictate.xs controller.Dictate.tools.json controller.Confi
 for %%i in (recovery.Permissions.xs recovery.Permissions.tools.json recovery.Archive.xs recovery.Archive.tools.json) do copy /y "target\desktop-recovery\%%i" "%out%\%%i" >nul || goto failed
 cargo build --locked --release -p x_mic --bin x-dictate --target-dir ide\target\desktop || goto failed
 copy /y "ide\target\desktop\release\x-dictate.exe" "%out%\x-dictate.exe" >nul || goto failed
-cargo build --locked --release --manifest-path ide\desktop\Cargo.toml -p xstudio -p x_document --target-dir ide\target\desktop || goto failed
+cargo build --locked --release --manifest-path ide\desktop\Cargo.toml -p xstudio -p x_document -p x_capture --target-dir ide\target\desktop || goto failed
+copy /y "ide\target\desktop\release\x-capture.exe" "%out%\x-capture.exe" >nul || goto failed
 copy /y "ide\target\desktop\release\x-document.exe" "%out%\x-document.exe" >nul || goto failed
 copy /y "ide\target\desktop\release\xstudio.exe" "%out%\xstudio.exe" >nul || goto failed
 copy /y "ide\desktop\App.cmd" "%out%\App.cmd" >nul || goto failed

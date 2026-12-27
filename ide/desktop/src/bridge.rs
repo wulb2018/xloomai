@@ -1227,6 +1227,7 @@ impl Session {
     }
 
     fn pump(&mut self) -> Result<()> {
+        self.poll_recording();
         self.poll_probe();
         if let Some(pending) = self.starting.take() {
             return self.resume_startup(pending);
@@ -1423,10 +1424,64 @@ impl Session {
                 "seconds":service.as_ref().map_or(0,|s|s.seconds)}),
         )?)
         .map_err(why)?;
-        let route = plan.bind(&self.bin, service)?;
+        let capture = voice::Control::start(
+            &self.bin,
+            plan,
+            service.as_ref(),
+            id,
+            self.document.generation.clone(),
+        )?;
+        self.mic = Some((id, capture));
         self.dictation = Some((id, host));
-        self.mic = Some((id, voice::start(route, plan.seconds, token.clone())));
         Ok(())
+    }
+
+    fn poll_recording(&mut self) {
+        let Some((id, control)) = self.mic.as_mut() else {
+            return;
+        };
+        let Some(result) = control.poll() else { return };
+        let id = *id;
+        let generation = control.generation.clone();
+        // Audio stays in memory here. Never give the UI, a model, or the X
+        // control pipe access to the recording or a general dispatch method.
+        let handoff = || -> Result<()> {
+            let clip = result?;
+            let (_, host) = self
+                .dictation
+                .as_mut()
+                .filter(|(n, _)| *n == id)
+                .ok_or("听写已停止。")?;
+            let mut answer = host.query(
+                "controller.Dictate",
+                "captured",
+                json!({
+                    "id": id, "frames": clip.samples().len(), "peak": clip.peak(), "capped": clip.capped
+                }),
+            )?;
+            if let Some(reason) = answer["err"].as_str() {
+                return Err(reason.to_owned());
+            }
+            let permit = serde_json::from_value(answer["ok"].take()).map_err(why)?;
+            // Recheck the generation under the settings lock before making
+            // any recording available to a recognizer, even after a key-only edit.
+            let (_guard, bound) = self.active_model(true)?;
+            if generation != self.document.generation {
+                return Err("听写期间设置已更改，本次录音已丢弃。".into());
+            }
+            let service = self.stored_voice(bound)?;
+            let (_, control) = self
+                .mic
+                .as_mut()
+                .filter(|(n, _)| *n == id)
+                .ok_or("录音已停止。")?;
+            control.recognize(id, &self.bin, clip, permit, service)
+        };
+        if let Err(error) = handoff() {
+            self.mic.take();
+            self.dictation = None;
+            post(json!({"event":"dictation","token":id,"error":error}));
+        }
     }
 
     fn update_dictation(&mut self, request: &Value) -> Result<()> {
@@ -1444,6 +1499,21 @@ impl Session {
                 "input_text":request["input"],"safe":request["safe"]
             }),
         )?;
+        // The recognizer and the countdown may outlive a change from a
+        // second window. Keep any existing draft but never submit it there.
+        if matches!(
+            reply["step"].as_str(),
+            Some("countdown" | "review" | "send")
+        ) {
+            let (_guard, unchanged) = self.document.lock()?;
+            if !unchanged
+                || !self.mic.as_ref().is_some_and(|(n, control)| {
+                    n == id && control.generation == self.document.generation
+                })
+            {
+                return Err("听写期间设置已更改，已停止自动发送。".into());
+            }
+        }
         post(json!({"event":"dictation","token":*id,"reply":reply}));
         if matches!(
             reply["step"].as_str(),

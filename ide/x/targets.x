@@ -295,7 +295,7 @@ fn member_path(path: String) -> Bool {
 // 首项必须是可启动的模板。生成目标文件名不代表已有对应平台的启动器。
 fn desktop_files(target: release.Platform) -> Result[List[String], String] {
     var files: List[String] = []
-    for stem in ["xstudio", "xhost", "x", "xtest", "x-dictate", "x-document"] {
+    for stem in ["xstudio", "xhost", "x", "xtest", "x-dictate", "x-document", "x-capture"] {
         const file = artifact_name(target: target, stem: stem) else {
             return err("无法确定工具文件名。")
         }

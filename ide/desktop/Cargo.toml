@@ -1,5 +1,5 @@
 [workspace]
-members = ["document"]
+members = ["document", "capture"]
 
 [package]
 name = "xstudio"
@@ -21,7 +21,7 @@ x_document = { path = "document" }
 x_shell = { path = "../../runtime/shell" }
 x_keys = { path = "../../runtime/keys" }
 x_mcp = { path = "../../runtime/mcp" }
-x_mic = { path = "../../runtime/mic" }
+x_capture = { path = "capture" }
 x_runtime = { path = "../../runtime/core" }
 webview2-com = "0.39.1"
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }

@@ -1423,6 +1423,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_capture"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+ "x_mic",
+]
+
+[[package]]
 name = "x_document"
 version = "0.1.0"
 dependencies = [
@@ -1613,11 +1621,11 @@ dependencies = [
  "windows",
  "windows-sys",
  "x_agent",
+ "x_capture",
  "x_document",
  "x_files",
  "x_keys",
  "x_mcp",
- "x_mic",
  "x_runtime",
  "x_shell",
  "x_transfer",

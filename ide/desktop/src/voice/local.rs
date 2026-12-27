@@ -1,8 +1,8 @@
 //! Bind the trusted X capture plan to the installed offline provider.
 use std::{
+    cell::RefCell,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, TryRecvError},
     time::Duration,
 };
 use x_runtime::{ProcessRecognizer, Recognizer};
@@ -10,8 +10,8 @@ use x_runtime::{ProcessRecognizer, Recognizer};
 pub struct Local(PathBuf);
 
 impl Local {
-    pub fn open(bin: &Path, engine: &str, seconds: u64) -> Result<Self, String> {
-        if engine != "dictate" || !(1..=300).contains(&seconds) {
+    pub fn open(bin: &Path, engine: &str) -> Result<Self, String> {
+        if engine != "dictate" {
             return Err("本机听写配置无效。".into());
         }
         let path = bin.join("x-dictate.exe");
@@ -21,27 +21,21 @@ impl Local {
         Ok(Self(path))
     }
 
-    pub fn recognize(&self, wav: Vec<u8>, cancel: &Receiver<bool>) -> Result<String, String> {
-        // x_mic supplies canonical mono 16 kHz PCM. Keep a whole utterance together.
-        let pcm = wav
-            .get(44..)
-            .filter(|p| !p.is_empty() && p.len() % 2 == 0 && p.len() <= 9_600_000)
-            .ok_or("本机录音长度无效。")?;
-        let samples: Vec<_> = pcm
-            .chunks_exact(2)
-            .map(|v| i16::from_le_bytes([v[0], v[1]]))
-            .collect();
-        drop(wav);
-        let stopped = || loop {
-            match cancel.try_recv() {
-                Ok(true) => continue,
-                Err(TryRecvError::Empty) => return false,
-                _ => return true,
-            }
+    pub fn recognize(
+        &self,
+        samples: &[i16],
+        cancel: tokio::sync::oneshot::Receiver<()>,
+        limit: Duration,
+    ) -> Result<String, String> {
+        let cancel = RefCell::new(cancel);
+        let stopped = || {
+            !matches!(
+                cancel.borrow_mut().try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            )
         };
-        let limit = Duration::from_secs(25 + samples.len() as u64 / 8000);
         ProcessRecognizer::open(&self.0, limit)?
-            .recognize(16000, &samples, &stopped)
+            .recognize(16000, samples, &stopped)
             .map_err(|e| match e.kind() {
                 ErrorKind::Interrupted => "听写已取消。".into(),
                 ErrorKind::TimedOut => "本机听写超时。".into(),

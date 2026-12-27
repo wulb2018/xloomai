@@ -1,0 +1,15 @@
+[package]
+name = "x_capture"
+version = "0.1.0"
+edition = "2021"
+description = "One-shot PCM input worker and supervised capture API"
+
+[[bin]]
+name = "x-capture"
+path = "src/main.rs"
+
+[dependencies]
+x_mic = { path = "../../../runtime/mic" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_Media_Multimedia"] }

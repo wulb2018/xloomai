@@ -143,7 +143,7 @@ impl PendingHttp {
 // A controlled host cannot launch the requested program until we write its
 // first call. Group it before enabling the writer so closing the pipe also
 // covers a suspended child that the host has not yet assigned to its own job.
-fn control_job(host: &Child) -> std::io::Result<OwnedHandle> {
+pub(crate) fn control_job(host: &Child) -> std::io::Result<OwnedHandle> {
     use windows_sys::Win32::System::JobObjects::*;
     // SAFETY: the unnamed handle is owned here, the child handle is borrowed
     // for this call and the extended limits have the Windows layout and size.

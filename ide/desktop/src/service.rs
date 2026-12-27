@@ -191,6 +191,7 @@ impl Service {
         list: bool,
         voice: bool,
         wav: Option<Vec<u8>>,
+        timeout: Duration,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Value> {
         let plan: Transport = serde_json::from_value(self.settings.call(
@@ -254,23 +255,19 @@ impl Service {
             connect_timeout: Duration::from_secs(10),
             access: Access::Approved,
         };
-        let response = x_transfer::run(
-            request,
-            Instant::now() + Duration::from_secs(90),
-            cancel,
-            None,
-        )
-        .map_err(|e| match e {
-            TransportError::Cancelled => "请求已取消。".to_string(),
-            TransportError::Status(status) => {
-                format!("服务返回 {status}，请检查凭据、模型和额度。")
-            }
-            TransportError::Limit => "响应过大。".into(),
-            TransportError::Utf8 => "响应不是 UTF-8。".into(),
-            TransportError::Read | TransportError::Incomplete => "响应未读完。".into(),
-            TransportError::Deadline => "模型请求超时。".into(),
-            _ => "连接模型失败，请检查网络与接口地址。".into(),
-        })?;
+        let response = x_transfer::run(request, Instant::now() + timeout, cancel, None).map_err(
+            |e| match e {
+                TransportError::Cancelled => "请求已取消。".to_string(),
+                TransportError::Status(status) => {
+                    format!("服务返回 {status}，请检查凭据、模型和额度。")
+                }
+                TransportError::Limit => "响应过大。".into(),
+                TransportError::Utf8 => "响应不是 UTF-8。".into(),
+                TransportError::Read | TransportError::Incomplete => "响应未读完。".into(),
+                TransportError::Deadline => "模型请求超时。".into(),
+                _ => "连接模型失败，请检查网络与接口地址。".into(),
+            },
+        )?;
         self.parse(&plan, response.body)
     }
 
@@ -305,10 +302,15 @@ impl Service {
             wav.resize(32044, 0);
             wav
         });
-        self.transfer(list, voice, wav, cancel)
+        self.transfer(list, voice, wav, Duration::from_secs(90), cancel)
     }
-    pub fn transcribe(&self, wav: Vec<u8>, cancel: oneshot::Receiver<()>) -> Result<String> {
-        let response = self.transfer(false, true, Some(wav), cancel)?;
+    pub fn transcribe(
+        &self,
+        wav: Vec<u8>,
+        cancel: oneshot::Receiver<()>,
+        timeout: Duration,
+    ) -> Result<String> {
+        let response = self.transfer(false, true, Some(wav), timeout, cancel)?;
         Ok(response["text"]
             .as_str()
             .ok_or("缺少转写结果。")?

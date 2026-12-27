@@ -47,6 +47,14 @@ pub record CapturePlan {
     service: String
 }
 
+/// 只有采集完成且核准的录音才可交给这一识别器。时间单位为毫秒。
+pub record Recognition {
+    engine: String
+    service: String
+    timeout_ms: I64
+    capped: Bool
+}
+
 /// 一窗一实例。只决定动作，不持有麦克风、模型或发送权限。
 strand Dictate @1 {
     var active: Option[voice.Session] = none
@@ -56,6 +64,7 @@ strand Dictate @1 {
     var sampled: I64 = -1
     var hits: I64 = 0
     var pending: String = ""
+    var handed: Bool = false
 
     /// 录音开始时由可信桌面绑定已选择的识别策略。
     /// id: 本窗口递增轮号
@@ -106,9 +115,57 @@ strand Dictate @1 {
         set samples = copy([])
         set cursor = 0
         set sampled = -1
+        set handed = false
         set hits = 0
         set pending = copy("")
         return true
+    }
+
+    /// 由受信采集端在设备正常关闭后调用一次，页面没有此入口。
+    /// id: 本轮编号
+    /// frames: 16 kHz 单声道样本数
+    /// peak: 本轮最大绝对样本值
+    /// capped: 是否达到单调时限或帧上限
+    tool captured(id: I64, frames: I64, peak: I64, capped: Bool) -> Result[Recognition, String] {
+        const item = active else {
+            return err("没有进行中的录音。")
+        }
+        if id != latest or item.ended or handed or item.ready.is_some() {
+            return err("本轮录音已结束。")
+        }
+        set handed = true
+        var s = item
+        const limit = s.options.limit_ms * 16
+        if frames < 1 or frames > limit or peak < 64 or peak > 32768 {
+            set s.ended = true
+            set active = copy(some(s))
+            return err("没有录到清晰的声音，请检查默认输入设备或手机连接。")
+        }
+        const cut = capped or frames == limit
+        // 手动结束不要求先达到自动起声门槛。达到上限也只允许预览。
+        if not s.recognizing or cut {
+            set s.manual = true
+        }
+        set s.recognizing = true
+        set active = copy(some(s))
+        match s.options.recognizer {
+            offline(engine) => {
+                return ok(Recognition {
+                    engine: engine,
+                    service: "",
+                    timeout_ms: 25000 + ((frames / 8000) * 1000),
+                    capped: cut,
+                })
+            }
+            remote(service) => {
+                return ok(
+                    Recognition { engine: "", service: service, timeout_ms: 90000, capped: cut },
+                )
+            }
+            local_system => {
+                return err("请使用已安装的独立听写组件。")
+            }
+        }
     }
 
     /// 返回本轮动作。失焦、编辑和撤销倒计时均阻止自动发送。

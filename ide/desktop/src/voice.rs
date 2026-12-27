@@ -1,115 +1,171 @@
+//! The bridge supplies installation paths, session identity and cancellation.
+//! The trusted X controller chooses the recognizer after capture has closed.
 mod local;
 use crate::{desktop::post, service::Service};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
-    sync::mpsc::{self, Sender},
+    path::Path,
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use x_capture::{Clip, Error};
 
-// Dropping the controller closes both the capture channel and the HTTP cancellation signal.
-pub struct Control {
-    capture: Sender<bool>,
-    _cancel: tokio::sync::oneshot::Sender<()>,
-}
-
-impl Control {
-    pub fn finish(&self) {
-        let _ = self.capture.send(true);
-    }
-}
-
-pub enum Route {
-    Local(local::Local),
-    Remote(Service),
-}
+type Result<T> = std::result::Result<T, String>;
 
 #[derive(serde::Deserialize)]
 pub struct Plan {
-    pub seconds: u64,
+    seconds: u64,
     engine: String,
     service: String,
 }
 
+#[derive(serde::Deserialize)]
+pub struct Recognition {
+    engine: String,
+    service: String,
+    timeout_ms: u64,
+    capped: bool,
+}
+
 impl Plan {
-    pub fn bind(&self, bin: &std::path::Path, service: Option<Service>) -> Result<Route, String> {
+    fn check(&self, bin: &Path, service: Option<&Service>) -> Result<()> {
+        if !(1..=300).contains(&self.seconds) {
+            return Err("采集时限无效。".into());
+        }
         match service {
-            None if self.service.is_empty() => {
-                local::Local::open(bin, &self.engine, self.seconds).map(Route::Local)
-            }
+            None if self.service.is_empty() => local::Local::open(bin, &self.engine).map(|_| ()),
             Some(s)
                 if self.engine.is_empty()
                     && !self.service.is_empty()
                     && self.service == s.vendor.id
-                    && (1..=300).contains(&self.seconds)
                     && self.seconds == s.seconds =>
             {
-                Ok(Route::Remote(s))
+                Ok(())
             }
             _ => Err("本轮听写配置无效。".into()),
         }
     }
 }
 
-pub fn start(route: Route, limit: u64, token: Value) -> Control {
-    let (cancel, cancelled) = tokio::sync::oneshot::channel();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut capped = false;
-        let run = || -> Result<String, String> {
-            let capture = x_mic::start()?;
-            let start = Instant::now();
-            loop {
-                match rx.recv_timeout(Duration::from_millis(60)) {
-                    Ok(true) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let ms = start.elapsed().as_millis() as u64;
-                        if ms >= limit * 1000 {
-                            capped = true;
-                            break;
-                        }
-                        post(
-                            json!({"event":"level","token":token,"volume":capture.level(),"ms":ms}),
-                        );
-                    }
-                    _ => return Ok(String::new()),
-                }
-            }
-            let mut wav = capture.finish()?;
-            if matches!(
-                rx.try_recv(),
-                Ok(false) | Err(mpsc::TryRecvError::Disconnected)
-            ) {
-                return Ok(String::new());
-            }
-            if wav.len() < 44
-                || wav[44..]
-                    .chunks_exact(2)
-                    .all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() < 64)
-            {
-                return Err("没有录到声音，请检查默认输入设备或手机连接。".into());
-            }
-            // A callback may have delivered one more block at the provider's cutoff.
-            let max = limit as usize * 32000;
-            if wav.len() > 44 + max {
-                wav.truncate(44 + max);
-                wav[4..8].copy_from_slice(&((max + 36) as u32).to_le_bytes());
-                wav[40..44].copy_from_slice(&(max as u32).to_le_bytes());
-                capped = true;
-            }
-            post(json!({"event":"transcribing","token":token}));
-            match route {
-                Route::Remote(s) => s.transcribe(wav, cancelled),
-                Route::Local(engine) => engine.recognize(wav, &rx),
-            }
-        };
-        match run() {
-            Ok(text) => post(json!({"event":"dictated","token":token,"text":text,"capped":capped})),
-            Err(error) => post(json!({"event":"dictated","token":token,"error":error})),
+pub struct Control {
+    pub generation: String,
+    plan: Plan,
+    finish: Sender<()>,
+    recorded: Option<Receiver<Result<Clip>>>,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Control {
+    pub fn start(
+        bin: &Path,
+        plan: Plan,
+        service: Option<&Service>,
+        id: i64,
+        generation: String,
+    ) -> Result<Self> {
+        plan.check(bin, service)?;
+        let worker = bin.join("x-capture.exe");
+        if !worker.is_file() {
+            return Err("缺少麦克风组件 x-capture.exe，请修复安装。".into());
         }
-    });
-    Control {
-        capture: tx,
-        _cancel: cancel,
+        let seconds = plan.seconds;
+        let (finish, stop) = mpsc::channel();
+        let (done, recorded) = mpsc::channel();
+        thread::Builder::new()
+            .spawn(move || {
+                let result = x_capture::record(
+                    &worker,
+                    seconds,
+                    &stop,
+                    crate::io::control_job,
+                    |ms, volume| {
+                        post(json!({"event":"level","token":id,"volume":volume,"ms":ms}));
+                    },
+                )
+                .map_err(|e| {
+                    match e {
+                        Error::Changed => "输入设备已断开或切换，本次录音已丢弃。请重新开始。",
+                        Error::Denied => "系统拒绝使用麦克风，请检查 Windows 麦克风隐私设置。",
+                        Error::Open => "无法打开默认输入设备，请检查手机连接和麦克风设置。",
+                        Error::Timeout => "麦克风没有及时响应，本次录音已丢弃。",
+                        Error::Cancelled => "录音已取消。",
+                        Error::Interrupted | Error::Invalid => "录音中断或数据无效，请重新开始。",
+                    }
+                    .to_owned()
+                });
+                let _ = done.send(result);
+            })
+            .map_err(|_| "无法开始录音。")?;
+        Ok(Self {
+            generation,
+            plan,
+            finish,
+            recorded: Some(recorded),
+            cancel: None,
+        })
+    }
+
+    pub fn finish(&self) {
+        if self.recorded.is_some() {
+            let _ = self.finish.send(());
+        }
+    }
+
+    pub fn poll(&mut self) -> Option<Result<Clip>> {
+        let result = match self.recorded.as_ref()?.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("录音意外终止。".into()),
+        };
+        self.recorded = None;
+        Some(result)
+    }
+
+    pub fn recognize(
+        &mut self,
+        id: i64,
+        bin: &Path,
+        clip: Clip,
+        permit: Recognition,
+        service: Option<Service>,
+    ) -> Result<()> {
+        self.plan.check(bin, service.as_ref())?;
+        if self.recorded.is_some()
+            || self.cancel.is_some()
+            || permit.engine != self.plan.engine
+            || permit.service != self.plan.service
+            || (clip.capped && !permit.capped)
+            || !(1..=if service.is_some() { 90000 } else { 625000 }).contains(&permit.timeout_ms)
+        {
+            return Err("听写请求与本轮配置不符。".into());
+        }
+        let timeout = Duration::from_millis(permit.timeout_ms);
+        let local = if service.is_none() {
+            Some(local::Local::open(bin, &permit.engine)?)
+        } else {
+            None
+        };
+        let (cancel, stopped) = tokio::sync::oneshot::channel();
+        self.cancel = Some(cancel);
+        post(json!({"event":"transcribing","token":id}));
+        thread::Builder::new()
+            .spawn(move || {
+                let result = match (service, local) {
+                    (Some(remote), None) => clip
+                        .wav()
+                        .and_then(|wav| remote.transcribe(wav, stopped, timeout)),
+                    (None, Some(local)) => local.recognize(clip.samples(), stopped, timeout),
+                    _ => Err("识别器配置无效。".into()),
+                };
+                match result {
+                    Ok(text) => post(
+                        json!({"event":"dictated","token":id,"text":text,"capped":permit.capped}),
+                    ),
+                    Err(error) => post(json!({"event":"dictated","token":id,"error":error})),
+                }
+            })
+            .map_err(|_| "无法开始识别。")?;
+        Ok(())
     }
 }
