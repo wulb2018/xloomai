@@ -99,7 +99,7 @@
 | `agent.x`、`dispatch.x`、`model.x` | 对话、授权、工具编排、OpenAI 与 Anthropic 消息、厂商目录、模型排序与移除、接口地址、模型列表、探测请求、语音转写格式与回答解析。每轮上限 200 次主模型请求，每批至多 24 个工具调用。方案和问题由 X 主控按当前问题编号收取回答 |
 | `checks.x` | 写后诊断和编译器修改，按项目、源码版本与本批工具编号核对 |
 | `helpers.x` | 分派任务、限制工具、隔离草稿、检查冲突及合并帮手结论 |
-| `library.x`、`code.x`、`player.x` | 项目快照、跨文件 LSP 查询（按 UTF-16 码元定位）、应用宿主命令、页面试用和权限参数。项目在 `desk/apps`，撤回记录在 `desk/undo`，单份修改前备份在 `desk/previous`，交付存档在 `desk/versions`，应用状态在 `desk/data` |
+| `library.x`、`code.x`、`player.x` | 项目快照、跨文件 LSP 查询（按 UTF-16 码元定位，按字节读取消息。输出截断、进程异常退出或查询回复重复时报告失败）、应用宿主命令、页面试用和权限参数。项目在 `desk/apps`，撤回记录在 `desk/undo`，单份修改前备份在 `desk/previous`，交付存档在 `desk/versions`，应用状态在 `desk/data` |
 | `connect.x`、`computer.x`、`schedule.x` | MCP 协商、外部文件与程序、网页、命令和定时。定时按本地时间执行，窗口运行、空闲且仍选中登记时的模型才会触发。支持一次、按分钟重复和每天定时 |
 | `workspace.x` | 单线文本项目及其版本，入口 `strand App @1` 的 `tool reply(input: String) -> String`。使用原有的 `app`、`scratch`、`state` 和 `active.txt` |
 | `../desktop/ui` | WebView2 界面、语音交互、应用页隔离、试用操作和窗口布局 |

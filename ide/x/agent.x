@@ -1050,7 +1050,7 @@ strand Studio @1 {
             const output = query else |why| {
                 return err("语言服务器启动失败。\{why}")
             }
-            return decoded_lsp(output.out)
+            return decoded_lsp(output)
         }
         if kind == "check" {
             const checked = buildbox.check() else |why| {

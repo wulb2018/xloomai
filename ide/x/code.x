@@ -136,15 +136,83 @@ fn lookup(
     return ok(req)
 }
 
-fn decoded_lsp(data: Bytes) -> Result[String, String] {
-    for packet in text.decode_lossy(data).split("Content-Length: ") {
-        const raw = packet.split("\r\n\r\n").get(1) else {
-            continue
+// 消息体可以包含任意示例文字，包括另一个 Content-Length。按字节前进。
+fn lsp_size(header: String) -> Result[I64, String] {
+    var size = 0
+    for row in header.split("\r\n") {
+        const colon = text.find(s: row, part: ":") else {
+            return err("语言服务器消息头无效。")
         }
-        const result = as_json(raw)
-        if number(v: result, key: "id") == 2 {
-            return ok(json.encode(result))
+        const key = text.decode(row.bytes().slice(start: 0, end: colon)).unwrap_or("")
+        if key.lower() == "content-length" {
+            const digits = text.decode(
+                row.bytes().slice(start: colon + 1, end: row.len()),
+            ).unwrap_or("").trim()
+            if size != 0 or not digits.chars().all(|c| c >= '0' and c <= '9') {
+                return err("语言服务器消息长度无效。")
+            }
+            set size = text.parse_int(digits).unwrap_or(0)
+            if size <= 0 {
+                return err("语言服务器消息长度无效。")
+            }
         }
     }
-    return err("语言服务器没有返回查询结果。")
+    if size == 0 {
+        return err("语言服务器未提供消息长度。")
+    }
+    return ok(size)
+}
+
+fn decoded_lsp(output: process.Output) -> Result[String, String] {
+    if output.is_cut {
+        return err("语言服务器输出已截断，请缩小查询范围。")
+    }
+    if output.code != 0 {
+        return err("语言服务器异常退出，退出码 \{output.code}。")
+    }
+    const data = output.out
+    var offset = 0
+    var query_reply = ""
+    while offset < data.len() {
+        var boundary = offset
+        while boundary + 4 <= data.len() and boundary - offset < 8192 {
+            if data.get(boundary).unwrap_or(0) == 13 and data.slice(
+                start: boundary,
+                end: boundary + 4,
+            ) == "\r\n\r\n".bytes() {
+                break
+            }
+            set boundary = boundary + 1
+        }
+        if boundary + 4 > data.len() or boundary - offset >= 8192 {
+            return err("语言服务器消息头不完整或过长。")
+        }
+        const header = text.decode(data.slice(start: offset, end: boundary)) else {
+            return err("语言服务器消息头无效。")
+        }
+        const size = lsp_size(header)?
+        const start = boundary + 4
+        if size > data.len() - start {
+            return err("语言服务器消息不完整。")
+        }
+        set offset = start + size
+        const raw = text.decode(data.slice(start: start, end: offset)) else {
+            return err("语言服务器消息不是 UTF-8。")
+        }
+        const packet = json.parse(raw) else {
+            return err("语言服务器消息不是有效的 JSON。")
+        }
+        if number(v: packet, key: "id") == 2 {
+            const success = json.get[json.Value](value: packet, path: "$.result").is_ok()
+            const failure = json.get[json.Value](value: packet, path: "$.error").is_ok()
+            if not query_reply.is_empty() or success == failure {
+                return err("语言服务器查询回复重复或无效。")
+            }
+            set query_reply = json.encode(packet)
+        }
+    }
+    if query_reply.is_empty() {
+        return err("语言服务器没有返回查询结果。")
+    }
+    return ok(query_reply)
 }
