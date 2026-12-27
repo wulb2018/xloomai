@@ -1,6 +1,5 @@
 //! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
 mod preview;
-mod tray;
 use crate::bridge;
 use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::{json, Value};
@@ -14,16 +13,13 @@ use std::{
     },
 };
 use webview2_com::{
-    take_pwstr, CapturePreviewCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    CapturePreviewCompletedHandler, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, Microsoft::Web::WebView2::Win32::*,
 };
 use windows::{
-    core::{Interface, HSTRING, PCWSTR, PWSTR},
+    core::{Interface, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{HWND as Handle, RECT as Bounds},
+        Foundation::HWND as Handle,
         System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET},
         UI::Shell::SHCreateMemStream,
     },
@@ -34,9 +30,10 @@ use windows_sys::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{Com::*, LibraryLoader::GetModuleHandleW},
-        UI::{HiDpi::*, Input::KeyboardAndMouse::ReleaseCapture, Shell::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::ReleaseCapture, WindowsAndMessaging::*},
     },
 };
+use x_window_host::{fit, window_event, Plan, Shell, Site};
 
 const HOME: &str = "https://studio.x/";
 const DELIVER: u32 = WM_APP + 1;
@@ -45,13 +42,28 @@ fn hidden() -> bool {
     std::env::var_os("X_STUDIO_HIDDEN").is_some() && std::env::var_os("X_STUDIO_HOME").is_some()
 }
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
-static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+enum Delivery {
+    Message(Value),
+    Plan(Plan, Value),
+}
+static EVENTS: Mutex<Vec<Delivery>> = Mutex::new(Vec::new());
 thread_local! {
+    static SHELL: Shell = Shell::new(WM_APP + 2, 1, "X", hidden());
     static PAGES: RefCell<Value> = const {RefCell::new(Value::Null)};
     static VIEW: RefCell<Option<ICoreWebView2Controller>> = const {RefCell::new(None)};
 }
 
 pub fn post(event: Value) {
+    enqueue(Delivery::Message(event));
+}
+
+// Only the embedded X controller can supply the native plan. Neither the
+// application's JSON events nor a browser message can install bindings.
+pub fn install(plan: Plan, menu: Value) {
+    enqueue(Delivery::Plan(plan, menu));
+}
+
+fn enqueue(event: Delivery) {
     EVENTS.lock().unwrap().push(event);
     unsafe {
         PostMessageW(WINDOW.load(Ordering::Acquire) as HWND, DELIVER, 0, 0);
@@ -104,22 +116,6 @@ unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
     PostMessageW(h, WM_CLOSE, 0, 0);
 }
 
-unsafe fn activate(h: HWND) {
-    if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
-        ShowWindow(
-            h,
-            if hidden() {
-                SW_SHOWNOACTIVATE
-            } else {
-                SW_RESTORE
-            },
-        );
-    }
-    if !hidden() {
-        SetForegroundWindow(h);
-    }
-}
-
 unsafe fn resize(h: HWND, width: i32, height: i32) {
     let dpi = GetDpiForWindow(h).max(96) as i32;
     let px = |x| (x * dpi + 48) / 96;
@@ -158,53 +154,20 @@ unsafe fn resize(h: HWND, width: i32, height: i32) {
 unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let controller = || VIEW.with_borrow(Clone::clone);
     match msg {
-        WM_SIZE if w != SIZE_MINIMIZED as usize => {
-            if let Some(c) = controller() {
-                let mut r = RECT::default();
-                GetClientRect(h, &mut r);
-                let _ = c.SetBounds(Bounds {
-                    left: 0,
-                    top: 0,
-                    right: r.right,
-                    bottom: r.bottom,
-                });
+        _ if window_event(h, msg, w, l, controller) => {
+            if msg == WM_DPICHANGED {
+                post(json!({"event":"dpi"}));
             }
-        }
-        WM_DPICHANGED => {
-            let r = *(l as *const RECT);
-            SetWindowPos(
-                h,
-                null_mut(),
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            post(json!({"event":"dpi"}));
-        }
-        WM_MOVE => {
-            if let Some(c) = controller() {
-                let _ = c.NotifyParentWindowPositionChanged();
-            }
-        }
-        WM_SETFOCUS => {
-            if let Some(c) = controller() {
-                let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-            }
-        }
-        WM_CLOSE => {
-            DestroyWindow(h);
         }
         WM_DESTROY => {
             preview::dismiss();
-            tray::remove(h);
+            SHELL.with(|shell| shell.remove(h));
             if let Some(c) = VIEW.take() {
                 let _ = c.Close();
             }
             PostQuitMessage(0);
         }
-        _ if tray::handle(h, msg, w, l) => {}
+        _ if SHELL.with(|shell| shell.handle(h, msg, w, l)) => {}
         DRAG => {
             ReleaseCapture();
             SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
@@ -213,7 +176,17 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             if let Some(c) = controller() {
                 let events = std::mem::take(&mut *EVENTS.lock().unwrap());
                 if let Ok(web) = c.CoreWebView2() {
-                    for mut e in events {
+                    for event in events {
+                        let mut e = match event {
+                            Delivery::Message(e) => e,
+                            Delivery::Plan(plan, menu) => {
+                                if SHELL.with(|shell| shell.install(plan)) {
+                                    json!({"event":"windowMenu","items":menu})
+                                } else {
+                                    json!({"event":"error","text":"无法安装窗口方案，请重新启动。"})
+                                }
+                            }
+                        };
                         if e["event"] == "unmount" {
                             preview::dismiss();
                             PAGES.take();
@@ -239,125 +212,40 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     0
 }
 
-unsafe fn text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
-    let mut p = PWSTR::null();
-    if read(&mut p).is_ok() {
-        take_pwstr(p)
-    } else {
-        String::new()
-    }
-}
-
-// Both shells deny navigation, downloads and access to external resources.
-// A separate controller has immutable assets and no route to the IDE bundle.
-unsafe fn restrict(
-    env: &ICoreWebView2Environment,
-    web: &ICoreWebView2,
-    assets: Option<Value>,
-) -> windows::core::Result<()> {
-    let site = if assets.is_some() {
-        preview::SITE
-    } else {
-        HOME
-    };
-    let settings = web.Settings()?;
-    settings.SetAreDevToolsEnabled(false)?;
-    settings.SetIsStatusBarEnabled(false)?;
-    settings.SetIsZoomControlEnabled(false)?;
-    settings.SetAreDefaultScriptDialogsEnabled(false)?;
-    settings.SetIsWebMessageEnabled(true)?;
-    let extended: ICoreWebView2Settings4 = settings.cast()?;
-    extended.SetIsGeneralAutofillEnabled(false)?;
-    extended.SetIsPasswordAutosaveEnabled(false)?;
-    extended.SetAreBrowserAcceleratorKeysEnabled(false)?;
-    let mut token = 0;
-    let env = env.clone();
-    let resources: ICoreWebView2_22 = web.cast()?;
-    resources.AddWebResourceRequestedFilterWithRequestSourceKinds(
-        windows::core::w!("*"),
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-    )?;
-    web.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_,a|{
-        let Some(a)=a else {return Ok(())};
-        let uri=text(|p|a.Request()?.Uri(p));
-        if let Some(path)=uri.strip_prefix("https://page.x/"){
-            let name=if path.is_empty() {"index.html"} else {path};
-            let (mime, data)=if name=="__bridge.js"{
-                ("text/javascript",include_str!("../ui/frame.js").to_owned())
-            }else{
-                let body=if let Some(snapshot)=&assets {
-                    snapshot[name].as_str().unwrap_or("").to_owned()
-                } else {
-                    PAGES.with(|assets| assets.borrow()[name].as_str().unwrap_or("").to_owned())
-                };
-                match name.rsplit('.').next().unwrap_or("") {
-                    "html"=>("text/html",format!("<!doctype html><meta charset=utf-8><script src=\"/__bridge.js\"></script>{body}")),
-                    "js"=>("text/javascript",body),
-                    "css"=>("text/css",body),
-                    "svg"=>("image/svg+xml",body),
-                    "json"=>("application/json",body),
-                    _=>("text/plain",String::new()),
-                }
-            };
-            let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src https://page.x data:; style-src https://page.x 'unsafe-inline'; script-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors {site}; sandbox allow-scripts");
-            let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
-            return a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data.as_bytes())).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
-        }
-        let (mime,data):(&str,&[u8])=if assets.is_some() {
-            match uri.strip_prefix(site) {
-                Some("") => ("text/html",include_bytes!("../ui/preview.html")),
-                Some("preview.js") => ("text/javascript",include_bytes!("../ui/preview.js")),
-                _ => ("text/plain",b""),
-            }
-        } else {
-            match uri.strip_prefix(site) {
-                Some("") => ("text/html",include_bytes!("../ui/index.html")),
-                Some("main.css") => ("text/css",include_bytes!("../ui/main.css")),
-                Some("dictation.js") => ("text/javascript",include_bytes!("../../controller/dictation.js")),
-                Some("main.js") => ("text/javascript",include_bytes!("../ui/main.js")),
-                Some("settings.js") => ("text/javascript",include_bytes!("../ui/settings.js")),
-                Some("mark.svg") => ("image/svg+xml",include_bytes!("../mark.svg")),
-                Some("motion.svg") => ("image/svg+xml",include_bytes!("../motion.svg")),
-                _ => ("text/plain",b""),
-            }
-        };
-        let headers=format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
-        let (status,label)=if data.is_empty(){(404,"Not Found")}else{(200,"OK")};
-        a.SetResponse(&env.CreateWebResourceResponse(SHCreateMemStream(Some(data)).as_ref(),status,&HSTRING::from(label),&HSTRING::from(headers))?)
-    })),&mut token)?;
-    web.add_NavigationStarting(
-        &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-            if let Some(a) = args {
-                if text(|p| a.Uri(p)) != site {
-                    a.SetCancel(true)?;
-                }
-            }
-            Ok(())
-        })),
-        &mut token,
-    )?;
-    web.add_NewWindowRequested(
-        &NewWindowRequestedEventHandler::create(Box::new(|_, a| {
-            a.map_or(Ok(()), |a| a.SetHandled(true))
-        })),
-        &mut token,
-    )?;
-    web.add_PermissionRequested(
-        &PermissionRequestedEventHandler::create(Box::new(|_, a| {
-            a.map_or(Ok(()), |a| a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY))
-        })),
-        &mut token,
-    )?;
-    let browser: ICoreWebView2_4 = web.cast()?;
-    browser.add_DownloadStarting(
-        &DownloadStartingEventHandler::create(Box::new(|_, a| {
-            a.map_or(Ok(()), |a| a.SetCancel(true))
-        })),
-        &mut token,
-    )?;
-    Ok(())
-}
+const SITE_ROOT: Site = Site {
+    origin: HOME,
+    files: &[
+        (
+            "channel.js",
+            "text/javascript",
+            include_bytes!("../ui/channel.js"),
+        ),
+        ("", "text/html", include_bytes!("../ui/index.html")),
+        ("main.css", "text/css", include_bytes!("../ui/main.css")),
+        (
+            "dictation.js",
+            "text/javascript",
+            include_bytes!("../../controller/dictation.js"),
+        ),
+        (
+            "main.js",
+            "text/javascript",
+            include_bytes!("../ui/main.js"),
+        ),
+        (
+            "settings.js",
+            "text/javascript",
+            include_bytes!("../ui/settings.js"),
+        ),
+        ("mark.svg", "image/svg+xml", include_bytes!("../mark.svg")),
+        (
+            "motion.svg",
+            "image/svg+xml",
+            include_bytes!("../motion.svg"),
+        ),
+    ],
+    frame: include_str!("../ui/frame.js"),
+};
 
 unsafe fn connect(
     h: HWND,
@@ -366,33 +254,14 @@ unsafe fn connect(
     tx: Sender<Value>,
 ) -> windows::core::Result<()> {
     let web = c.CoreWebView2()?;
-    restrict(env, &web, None)?;
-    let mut token = 0;
-    web.add_WebMessageReceived(
-        &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-            let Some(a) = args else { return Ok(()) };
-            if text(|p| a.Source(p)) != HOME {
-                return Ok(());
-            }
-            let Ok(v) = serde_json::from_str::<Value>(&text(|p| a.WebMessageAsJson(p))) else {
-                return Ok(());
-            };
+    SITE_ROOT.bind(env, &web,
+        |name|PAGES.with_borrow(|assets| assets[name].as_str().unwrap_or("").to_owned()),
+        move |a, raw| {
+            let Ok(v) = serde_json::from_str::<Value>(&raw) else { return Ok(()) };
             match v["op"].as_str().unwrap_or("") {
                 "viewReply" | "viewFocus" | "viewEditor" | "viewClose" => preview::command(&v),
                 "files" => {
-                    let list = a
-                        .cast::<ICoreWebView2WebMessageReceivedEventArgs2>()?
-                        .AdditionalObjects()?;
-                    let mut count = 0;
-                    list.Count(&mut count)?;
-                    let mut paths = Vec::new();
-                    for i in 0..count.min(16) {
-                        let file = list.GetValueAtIndex(i)?.cast::<ICoreWebView2File>()?;
-                        let path = text(|p| file.Path(p));
-                        if !path.is_empty() {
-                            paths.push(path);
-                        }
-                    }
+                    let paths = x_window_host::file_paths(a, 16)?;
                     post(json!({"event":"files","paths":paths}));
                 }
                 "capture" => {
@@ -409,17 +278,13 @@ unsafe fn connect(
                 "drag" => {
                     PostMessageW(h, DRAG, 0, 0);
                 }
-                "minimize" => tray::minimize(h),
-                "tray" => tray::hide(h),
-                "close" => {
-                    PostMessageW(h, WM_CLOSE, 0, 0);
-                }
+                name @ ("minimize" | "tray" | "close") => SHELL.with(|shell| shell.command(h, name)),
                 "record" | "finish" | "cancel" | "cancelProbe" | "probe" | "removeModel"
                 | "forget" | "init" | "vault" | "chooseDraft" | "observed" | "page" | "detachPage" | "submit"
                 | "stop" | "save" | "permissions" | "rememberListing" | "resume"
                 | "rebuildSettings" | "dictation" => {
                     let request = if v["op"] == "init" {
-                        json!({"op":"init", "tray":tray::available()})
+                        json!({"op":"init", "tray":SHELL.with(Shell::available)})
                     } else {
                         v
                     };
@@ -430,19 +295,10 @@ unsafe fn connect(
                 _ => {}
             }
             Ok(())
-        })),
-        &mut token,
+        },
     )?;
-    // The top-level window may already be 460 x 74. In that case resize()
-    // won't emit WM_SIZE, leaving the controller's initial desktop-sized bounds.
-    let mut client = RECT::default();
-    GetClientRect(h, &mut client);
-    c.SetBounds(Bounds {
-        left: 0,
-        top: 0,
-        right: client.right,
-        bottom: client.bottom,
-    })?;
+    // An unchanged initial size may not generate WM_SIZE.
+    fit(h, &c)?;
     c.SetIsVisible(true)?;
     VIEW.set(Some(c.clone()));
     resize(h, 460, 74);

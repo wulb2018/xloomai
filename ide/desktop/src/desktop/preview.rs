@@ -32,14 +32,10 @@ pub(super) unsafe fn command(v: &Value) {
         return;
     };
     match v["op"].as_str() {
-        Some("viewFocus") => activate(h),
+        Some(name @ ("viewFocus" | "viewClose")) => SHELL.with(|shell| shell.command(h, name)),
         Some("viewEditor") => {
-            let editor = WINDOW.load(Ordering::Acquire) as HWND;
-            tray::remove(editor);
-            activate(editor);
-        }
-        Some("viewClose") => {
-            PostMessageW(h, WM_CLOSE, 0, 0);
+            let owner = WINDOW.load(Ordering::Acquire) as HWND;
+            SHELL.with(|shell| shell.command(owner, "viewEditor"));
         }
         Some("viewReply") => {
             if let Some(c) = controller(h) {
@@ -56,16 +52,23 @@ pub(super) unsafe fn command(v: &Value) {
     }
 }
 
-unsafe fn fit(h: HWND, c: &ICoreWebView2Controller) -> windows::core::Result<()> {
-    let mut r = RECT::default();
-    GetClientRect(h, &mut r);
-    c.SetBounds(Bounds {
-        left: 0,
-        top: 0,
-        right: r.right,
-        bottom: r.bottom,
-    })
-}
+const SITE_ROOT: Site = Site {
+    origin: SITE,
+    files: &[
+        (
+            "channel.js",
+            "text/javascript",
+            include_bytes!("../../ui/channel.js"),
+        ),
+        ("", "text/html", include_bytes!("../../ui/preview.html")),
+        (
+            "preview.js",
+            "text/javascript",
+            include_bytes!("../../ui/preview.js"),
+        ),
+    ],
+    frame: include_str!("../../ui/frame.js"),
+};
 
 unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
@@ -79,33 +82,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 }
             }
         }
-        WM_SIZE if w != SIZE_MINIMIZED as usize => {
-            if let Some(c) = controller(h) {
-                let _ = fit(h, &c);
-            }
-        }
-        WM_MOVE => {
-            if let Some(c) = controller(h) {
-                let _ = c.NotifyParentWindowPositionChanged();
-            }
-        }
-        WM_SETFOCUS => {
-            if let Some(c) = controller(h) {
-                let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-            }
-        }
-        WM_DPICHANGED => {
-            let r = *(l as *const RECT);
-            SetWindowPos(
-                h,
-                null_mut(),
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
+        _ if window_event(h, msg, w, l, || controller(h)) => {}
         _ => return DefWindowProcW(h, msg, w, l),
     }
     0
@@ -119,23 +96,21 @@ unsafe fn attach(
     assets: Value,
 ) -> windows::core::Result<()> {
     let web = c.CoreWebView2()?;
-    restrict(env, &web, Some(assets))?;
-    let mut token = 0;
-    web.add_WebMessageReceived(
-        &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-            let Some(a) = args else { return Ok(()) };
-            if handle(id) != Some(h) || text(|p| a.Source(p)) != SITE {
+    SITE_ROOT.bind(
+        env,
+        &web,
+        move |name| assets[name].as_str().unwrap_or("").to_owned(),
+        move |_, raw| {
+            if handle(id) != Some(h) {
                 return Ok(());
             }
-            let raw = text(|p| a.WebMessageAsJson(p));
             if raw.len() <= 1_048_576 {
                 if let Ok(packet) = serde_json::from_str::<Value>(&raw) {
                     post(json!({"event":"viewPacket","windowId":id,"packet":packet}));
                 }
             }
             Ok(())
-        })),
-        &mut token,
+        },
     )?;
     fit(h, c)?;
     c.SetIsVisible(true)?;
@@ -197,13 +172,7 @@ unsafe fn create(
         (main.left - gap - width).max(work.left)
     };
     let y = main.top.clamp(work.top, work.bottom - height);
-    let title = look["title"].as_str().unwrap_or("应用");
-    let prefix = if page["parallel"].is_number() {
-        "并行预览"
-    } else {
-        "预览"
-    };
-    let label = HSTRING::from(format!("X {prefix} · {title}    F2 返回编辑"));
+    let label = HSTRING::from(page["caption"].as_str().unwrap_or("X"));
     let h = CreateWindowExW(
         WS_EX_APPWINDOW,
         class,

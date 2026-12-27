@@ -4988,6 +4988,14 @@ strand Studio @1 {
                 var page = fields
                 if in_window {
                     page.insert(key: "separate", value: json.to_value(true))
+                    var caption = "预览"
+                    if edition > 0 {
+                        set caption = "并行预览"
+                    }
+                    page.insert(
+                        key: "caption",
+                        value: json.to_value("X \{caption} · \{surface.look.title}    F2 返回编辑"),
+                    )
                 }
                 if switched {
                     page.insert(key: "switched", value: json.to_value(true))

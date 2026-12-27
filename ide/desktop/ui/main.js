@@ -1,7 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const host = window.chrome.webview;
-const send = (op, args = {}) => host.postMessage({op, ...args});
+const send = (op, args = {}) => windowChannel.send({op, ...args});
 const input = $('prompt');
 let dialogue=null;
 const panes = ['dialogue', 'permissions', 'vault', 'surface', 'menu', 'pending', 'setup', 'activity', 'result'];
@@ -117,7 +116,7 @@ function listAttachments(){
 }
 function attach(list){
   if(dialogue||state!=='idle'||mode!=='studio'||!list.length)return;
-  host.postMessageWithAdditionalObjects({op:'files'},Array.from(list));
+  windowChannel.sendFiles({op:'files'},Array.from(list));
 }
 $('chooseFile').onclick=()=>{collapse();$('picker').click();};
 $('picker').onchange=()=>{attach($('picker').files);$('picker').value='';};
@@ -889,7 +888,7 @@ $('action').onclick = () => {
 };
 
 
-host.addEventListener('message', ({data:r}) => {
+windowChannel.receive( ({data:r}) => {
   switch (r.event) {
     case 'writeReceipt': {
       const at=new Date().toLocaleString('zh-CN',{hour12:false});

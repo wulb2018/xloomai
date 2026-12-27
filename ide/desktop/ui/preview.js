@@ -1,11 +1,11 @@
 'use strict';
 // This shell receives no editor state, secrets, paths or host commands.
 (() => {
-  const host=window.chrome.webview, frame=document.querySelector('iframe');
+  const frame=document.querySelector('iframe');
   let port;
-  function close(){host.postMessage({close:true});}
-  function focusEditor(){host.postMessage({toggle:true});}
-  host.addEventListener('message',e=>port?.postMessage(e.data));
+  function close(){windowChannel.send({close:true});}
+  function focusEditor(){windowChannel.send({toggle:true});}
+  windowChannel.receive(e=>port?.postMessage(e.data));
   window.addEventListener('keydown',e=>{
     if(e.isTrusted && e.key==='F2' && !e.isComposing){e.preventDefault();focusEditor();}
   });
@@ -20,12 +20,12 @@
       try {
         const body=JSON.stringify(data);
         if(new TextEncoder().encode(body).length>1048576)throw Error();
-        host.postMessage(JSON.parse(body));
+        windowChannel.send(JSON.parse(body));
       }catch{
         port.postMessage({id:data.id,error:'应用请求无法编码或超过 1 MiB。'});
       }
     };
-    host.postMessage({ready:true});
+    windowChannel.send({ready:true});
   });
   frame.src='https://page.x/';
 })();

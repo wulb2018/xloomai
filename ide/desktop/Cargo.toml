@@ -7,6 +7,7 @@ edition = "2021"
 description = "X 桌面宿主，加载内置 WebView2 页面和 X 线"
 
 [dependencies]
+x_window_host = { path = "window" }
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net"] }

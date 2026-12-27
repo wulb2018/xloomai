@@ -1564,6 +1564,16 @@ name = "x_syntax"
 version = "0.1.0"
 
 [[package]]
+name = "x_window_host"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "webview2-com",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
 name = "x_xir"
 version = "0.1.0"
 dependencies = [
@@ -1593,6 +1603,7 @@ dependencies = [
  "x_pdf",
  "x_runtime",
  "x_shell",
+ "x_window_host",
 ]
 
 [[package]]

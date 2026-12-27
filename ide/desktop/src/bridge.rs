@@ -400,6 +400,7 @@ struct Session {
     app: Option<Host>,
     busy: Option<bool>,
     // Shared by all Studio incarnations behind this editor, including after Esc.
+    window_menu: Option<Value>,
     page_generation: u64,
     detach: Option<Value>,
     page_ticket: Option<(u64, Value)>,
@@ -491,6 +492,7 @@ impl Session {
             probe: None,
             app: None,
             busy: None,
+            window_menu: None,
             page_generation: 0,
             detach: None,
             page_ticket: None,
@@ -1356,7 +1358,11 @@ impl Session {
                         "attach_page",
                         json!({"generation":self.page_generation}),
                     )?;
-                    if document["generation"] != self.page_generation || !document["id"].is_u64() {
+                    let owner = document["id"].as_u64();
+                    if document["generation"] != self.page_generation
+                        || !matches!(owner, Some(1..=9_007_199_254_740_991))
+                        || (owner != Some(1)) != (page["separate"] == true)
+                    {
                         return Err("无法绑定应用页面，请重新打开。".into());
                     }
                     self.detach = None;
@@ -1581,15 +1587,36 @@ impl Session {
         } else if self.busy.is_none() {
             match op {
                 "init" => {
-                    let menu = self
-                        .settings
-                        .call("window_menu", json!({"tray":request["tray"] == true}))?;
-                    post(json!({"event":"windowMenu","items":menu}));
+                    // A second subscription must not restart an installed application.
+                    if let Some(items) = &self.window_menu {
+                        post(json!({"event":"windowMenu","items":items}));
+                        self.info();
+                        return Ok(());
+                    }
+                    let tray = request["tray"] == true;
+                    let installed = self.bin.join("release.json").is_file();
+                    let resume = env::args().nth(1).as_deref() == Some("--app");
+                    let mut reply = self.settings.call(
+                        "window_plan",
+                        json!({
+                            "tray":tray, "installed":installed, "resume":resume,
+                        }),
+                    )?;
+                    let plan: x_window_host::Plan =
+                        serde_json::from_value(reply.clone()).map_err(why)?;
+                    if !plan.valid(tray) || !reply["menu"].is_object() {
+                        return Err("窗口方案无效，请检查安装目录。".into());
+                    }
+                    self.window_menu = Some(reply["menu"].clone());
+                    crate::desktop::install(plan, reply["menu"].take());
                     self.info();
-                    if self.bin.join("release.json").is_file() {
-                        self.submit("/启动发行版", false, json!([]), None)?;
-                    } else if env::args().nth(1).as_deref() == Some("--app") {
-                        self.open(&self.last.clone())?;
+                    match reply["startup"].as_str() {
+                        Some("release") if installed => {
+                            self.submit("/启动发行版", false, json!([]), None)?
+                        }
+                        Some("resume") if resume && !installed => self.open(&self.last.clone())?,
+                        Some("idle") => {}
+                        _ => return Err("无法识别窗口启动请求。".into()),
                     }
                 }
                 "vault" => {

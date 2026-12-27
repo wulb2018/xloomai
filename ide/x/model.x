@@ -296,6 +296,46 @@ fn classify_replace(value: json.Value, expected: I64) -> String {
     return "unknown"
 }
 
+// 本地窗口只接收固定的动作。提前把决定交给界面线程，长任务不会挡住退出。
+record WindowPlan {
+    menu: Map[String, String]
+    bindings: Map[String, String]
+    fallback: String
+    startup: String
+}
+
+fn desktop_plan(tray: Bool, installed: Bool, resume: Bool) -> WindowPlan {
+    var controls: Map[String, String] = Map.new()
+    controls.insert(key: "minimize", value: "最小化")
+    if tray {
+        controls.insert(key: "tray", value: "收进托盘")
+    }
+    controls.insert(key: "close", value: "退出")
+    var bindings: Map[String, String] = Map.new()
+    bindings.insert(key: "minimize", value: "minimize")
+    bindings.insert(key: "close", value: "close")
+    bindings.insert(key: "systemClose", value: "close")
+    bindings.insert(key: "viewEditor", value: "restore")
+    bindings.insert(key: "viewFocus", value: "restore")
+    bindings.insert(key: "viewClose", value: "close")
+    if tray {
+        bindings.insert(key: "tray", value: "tray")
+        bindings.insert(key: "trayClick", value: "restore")
+    }
+    var startup = "idle"
+    if installed {
+        set startup = "release"
+    } else if resume {
+        set startup = "resume"
+    }
+    return WindowPlan {
+        menu: controls,
+        bindings: bindings,
+        fallback: "minimize",
+        startup: startup,
+    }
+}
+
 /// 设置窗口和宿主都从这里取得允许的厂商和窗口菜单，不需要授予任何权限。
 strand Settings @1 {
     /// 根据本机安装目录选择启动文件。结果只描述位置，不授予执行或目录权限。
@@ -304,16 +344,18 @@ strand Settings @1 {
         return installation(bin)
     }
 
+    /// 选择桌面启动方式、系统事件和窗口命令。只允许受信的本机入口安装这张表。
+    /// tray: 本机支持可靠的通知区域恢复
+    /// installed: 启动的是打包应用
+    /// resume: 请求打开上次的应用
+    tool window_plan(tray: Bool, installed: Bool, resume: Bool) -> WindowPlan {
+        return desktop_plan(tray: tray, installed: installed, resume: resume)
+    }
+
     /// 为当前桌面选择可用的窗口操作。没有可靠的恢复入口时只提供最小化和退出。
     /// tray: 宿主能在通知区域重建时重新登记图标
     tool window_menu(tray: Bool) -> Map[String, String] {
-        var controls: Map[String, String] = Map.new()
-        controls.insert(key: "minimize", value: "最小化")
-        if tray {
-            controls.insert(key: "tray", value: "收进托盘")
-        }
-        controls.insert(key: "close", value: "退出")
-        return controls
+        return desktop_plan(tray: tray, installed: false, resume: false).menu
     }
 
     /// 核对文本应用换版回执，不重发请求。
