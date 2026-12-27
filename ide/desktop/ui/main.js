@@ -256,7 +256,10 @@ function show(message, error = false, review = false) {
   refresh();
   input.focus();
 }
+let coveredResult = false;
 function progress(text) {
+  // Several phases can replace one another before an empty timer check returns.
+  if ($('activity').hidden) coveredResult = !$('result').hidden;
   pane('activity');
   $('phase').textContent = text;
   $('task').textContent = topic;
@@ -455,6 +458,7 @@ function renderSurface(r){
   }
   if(r.page.idle){
     state='idle';
+    if (!$('activity').hidden) pane(coveredResult ? 'result' : null);
     refresh();
     if(queued){const next=queued;queued='';submit(next);}
     return;
@@ -655,7 +659,12 @@ function submit(value) {
   }
   if (mode === 'studio' && ['/设置', '/settings'].includes(line)) { settings(); return; }
   state = 'busy';
-  if(line==='/时钟'){ topic='定时任务';send('submit',{input:line,app:false});return; }
+  if (mode === 'studio' && line === '/时钟') {
+    topic = '定时任务';
+    refreshAction();
+    send('submit', {input:line, app:false});
+    return;
+  }
   topic = line.slice(0,70);
   progress(mode === 'app' ? '应用正在处理' : line === '/撤回' ? '正在恢复上一版' : '正在读取项目');
   const selected=mode==='studio' && !line.startsWith('/') ? files : [];
