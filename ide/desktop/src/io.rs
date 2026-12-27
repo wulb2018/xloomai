@@ -16,7 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use x_document as guard;
+mod guard;
 use x_keys::{Keys, Secret};
 use x_transfer::Url;
 
@@ -339,18 +339,9 @@ impl Device {
             return Ok(());
         }
         self.network = None;
-        if op.target.file_guard.is_some()
-            && (op.channel != "local_tool" || !op.target.url.is_empty())
-        {
-            return Err("文件核对只适用于受管本机工具。".into());
-        }
-        if matches!(op.channel.as_str(), "file_metadata" | "file_slot") {
-            if !op.start || !op.finish || !op.read || !op.credential.is_empty() {
-                return Err("文件核对参数无效。".into());
-            }
+        if let Some(receipt) = guard::inspect(&op, bin)? {
             self.finish = true;
-            self.immediate =
-                Some(json!({"stamp":guard::observe(&op.write, op.channel == "file_slot")?}));
+            self.immediate = Some(receipt);
             return Ok(());
         }
         if op.channel == "trial" && op.start {
