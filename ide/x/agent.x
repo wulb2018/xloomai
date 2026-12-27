@@ -2325,7 +2325,6 @@ strand Studio @1 {
             if tasks.any(|task| task.writes) and active.is_empty() {
                 return err("请先打开要修改的项目。")
             }
-            set requested_by = copy(some(command_owner(link: link, model: model)))
             set hint = "将由 \{tasks.len()} 个帮手分别请求当前模型，可多轮读取项目和手册，每个最多 80 轮。只有 writes 为 true 的任务可提交改动，删除另行确认。\n"
         }
         if call.name == "connectors" and ["add", "remove"].contains(
@@ -2344,7 +2343,6 @@ strand Studio @1 {
             } else if config.endpoints.get(name).is_none() {
                 return err("没有这个服务。")
             }
-            set requested_by = copy(some(command_owner(link: link, model: model)))
             set edit_stamp = copy(some(config.stamp))
         }
         if call.name == "use_connector" or (
@@ -2362,7 +2360,6 @@ strand Studio @1 {
                 set connector_serial = connector_serial + 1
             }
             const label = destination(server)?
-            set requested_by = copy(some(command_owner(link: link, model: model)))
             set target_json = copy(json.encode(server))
             set hint = "\{label}\n"
         }
@@ -2393,7 +2390,6 @@ strand Studio @1 {
             ) {
                 return err("当前项目和模型没有这个后台命令。")
             }
-            set requested_by = copy(some(owner))
             set target_json = copy(json.encode(spec))
             if call.name == "command" {
                 set hint = "PowerShell · \{spec.folder}\n如需关闭 IDE 后继续运行，输入 /常驻 另行核对。\n请检查完整命令。它以当前用户的权限执行，输出会发给所选模型。若转入后台，结束时会自动通知原模型一次并继续对话，读取剩余输出需另行确认。\n"
@@ -2406,9 +2402,6 @@ strand Studio @1 {
             const spec = isolated(call: call, bin: kit.place())?
             set target_json = copy(json.encode(spec))
             set hint = "此操作的结果将发给所选模型。"
-            if call.name == "list_folder" or call.name == "read_computer_file" or call.name == "change_file" or call.name == "run_program" {
-                set requested_by = copy(some(command_owner(link: link, model: model)))
-            }
             if call.name == "change_file" {
                 set hint = "覆盖前把旧文件移入同目录的 X-Recovery，删除会送入系统回收站。"
             }
@@ -2422,6 +2415,8 @@ strand Studio @1 {
             set target_json = copy(json.encode(endpoint))
             set hint = "访问 \{json.encode(endpoint)}\n"
         }
+        // 所有待审操作都绑定同一份发起方信息，包括 PDF、外部搜索与无传输的工具。
+        set requested_by = copy(some(command_owner(link: link, model: model)))
         set paused = true
         return ok(
             inspection("请求确认 · \{call.name}\n\{hint}\{json.pretty(call.args)}\n/确认 执行，/取消 停止。"),
@@ -4076,12 +4071,15 @@ strand Studio @1 {
             set ready_result = none
         } else if paused {
             const call = copy(queue[0])
-            if call.name == "helpers" and (
-                requested_by != some(command_owner(link: link, model: model))
-                or not command_current()
-            ) {
+            // 在重新展示或确认之前核对，防止重画确认页时把旧请求交给新的模型。
+            if requested_by != some(command_owner(link: link, model: model)) {
                 discard_review()
-                return ok(say("项目或模型已变化，已取消本批帮手操作。"))
+                return ok(say("项目或模型已变化，本轮已取消。请重新申请。"))
+            }
+            // 已启动命令的结果仍归原发起方。查看或停止不要求工作区保持原样。
+            if call.name != "command_output" and not command_current() {
+                discard_review()
+                return ok(say("项目源码已变化或无法核对，本轮已取消。请重新打开项目。"))
             }
             if helper_pending.is_some() {
                 const batch = helper_pending else {
@@ -4103,12 +4101,6 @@ strand Studio @1 {
                 const page = dialogue else {
                     discard_review()
                     return ok(say("问题已经失效，本轮已取消。"))
-                }
-                if requested_by != some(
-                    command_owner(link: link, model: model),
-                ) or not command_current() {
-                    discard_review()
-                    return ok(say("项目或模型已变化，未提交回答或批准方案。请重新发起。"))
                 }
                 if input.trim().is_empty() {
                     return ok(dialogue_panel(page))
@@ -4141,9 +4133,7 @@ strand Studio @1 {
                         discard_review()
                         return ok(say("连接器配置无法核对，本轮已取消。"))
                     }
-                    if edit_stamp != some(current.stamp) or requested_by != some(
-                        command_owner(link: link, model: model),
-                    ) {
+                    if edit_stamp != some(current.stamp) {
                         discard_review()
                         return ok(say("配置、项目或模型已变化，未修改连接器。请重新申请。"))
                     }
@@ -4152,26 +4142,14 @@ strand Studio @1 {
                     return err("写入审批已失效，请取消后重新申请。")
                 }
                 if not target_json.is_empty() {
-                    if call.name == "connectors" or call.name == "use_connector" {
-                        if requested_by != some(
-                            command_owner(link: link, model: model),
-                        ) or not connector_current(call) {
-                            discard_review()
-                            return ok(say("连接器配置、项目或模型已变化或无法核对。本轮已取消，请重新申请。"))
-                        }
-                    } else if (
-                        shell_action(call.name)
-                        or requested_by.is_some()
-                    ) and requested_by != some(
-                        command_owner(link: link, model: model),
-                    ) {
-                        return err("项目或模型已变更，请取消后重新申请操作。")
+                    if (
+                        call.name == "connectors"
+                        or call.name == "use_connector"
+                    ) and not connector_current(call) {
+                        discard_review()
+                        return ok(say("连接器配置、项目或模型已变化或无法核对。本轮已取消，请重新申请。"))
                     }
                     if call.name == "command" {
-                        if not command_current() {
-                            discard_review()
-                            return ok(say("项目源码已变化或无法核对，本轮已取消。请重新打开项目。"))
-                        }
                         if next_job >= 9007199254740991 {
                             return err("命令编号已耗尽。")
                         }
