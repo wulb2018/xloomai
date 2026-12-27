@@ -324,6 +324,116 @@ strand Studio @1 {
         }
     }
 
+    var reviewed_editions: Option[EditionReview] = none
+    var published_edition: Option[EditionStamp] = none
+
+    // 每次最多回收 20 份。扫描超出预算时整体保留，不以损坏记录凑数。
+    fn edition_review(exclude: I64) -> Option[EditionReview] {
+        const folder = "versions/\{active}"
+        const items = desk.list(folder) else {
+            return none
+        }
+        const numbered = items.filter(
+            |item| not item.is_folder and version_number(
+                item.name(),
+            ) > 0 and version_number(item.name()) != exclude,
+        )
+        if numbered.len() < 20 or numbered.len() > 256 {
+            return none
+        }
+        var budget = 33554432
+        var verified: List[EditionStamp] = []
+        for item in numbered.sorted_by(|item| version_number(item.name())).reversed() {
+            if item.size > budget {
+                return none
+            }
+            set budget = budget - item.size
+            const raw = desk.read_text("\{folder}/\{item.name()}") else {
+                continue
+            }
+            const stamp = edition_stamp(
+                raw: raw,
+                app: active,
+                edition: version_number(item.name()),
+            ) else {
+                continue
+            }
+            verified.push(stamp)
+        }
+        if verified.len() < 20 {
+            return none
+        }
+        return some(EditionReview {
+            app: active,
+            source: fingerprint(revision),
+            retained: verified.take(19),
+            retire: verified.skip(19).reversed().take(20),
+        })
+    }
+
+    fn same_edition(stamp: EditionStamp) -> Bool {
+        const raw = desk.read_text("versions/\{active}/\{stamp.edition}.json") else {
+            return false
+        }
+        return fingerprint(raw) == stamp.digest
+    }
+
+    fn retire_editions() -> String uses fire {
+        hold {
+            const review = reviewed_editions else {
+                return ""
+            }
+            set reviewed_editions = none
+            const latest = published_edition else {
+                return "\n未核实新存档，已保留旧版本。"
+            }
+            set published_edition = none
+            if active != review.app or live_source != revision or desk.read_text(
+                "apps/\{active}.json",
+            ).unwrap_or("") != revision or not same_edition(
+                latest,
+            ) or not switch_clear(active).is_ok() or edition_review(
+                latest.edition,
+            ) != some(review) {
+                return "\n交付记录或项目已改变，已保留旧版本。"
+            }
+            var recycled: List[I64] = []
+            for old in review.retire {
+                if old.edition >= latest.edition or not same_edition(old) {
+                    break
+                }
+                const path = "versions/\{active}/\{old.edition}.json"
+                // 移到不覆盖的独立位置后再检查一次，避免对被调换的原路径执行回收。
+                const stage = "\{path}.retiring"
+                const staged = fire desk.rename(path: path, to: stage)
+                    compensate none
+                if not staged.is_ok() {
+                    break
+                }
+                if fingerprint(
+                    desk.read_text(stage).unwrap_or(""),
+                ) == old.digest and same_edition(latest) and switch_clear(review.app).is_ok() {
+                    const moved = fire desk.remove(stage)
+                        compensate none
+                    if moved.is_ok() and missing_file(stage) {
+                        recycled.push(old.edition)
+                        continue
+                    }
+                }
+                const restored = fire desk.rename(path: stage, to: path)
+                    compensate none
+                if not restored.is_ok() {
+                    return "\n已回收 \{json.encode(recycled)}。请核对 \{path}、\{stage} 和回收站，勿重复操作。"
+                }
+                break
+            }
+            if recycled.len() != review.retire.len() {
+                return "\n旧存档未全部回收。已确认移入回收站的版本号为 \{json.encode(recycled)}，请检查存档和回收站。"
+            }
+            return "\n已将旧源码存档 \{json.encode(recycled)} 移入回收站，导出的程序未动。"
+        }
+    }
+
     fn reserve_export(folder: String) -> Result[Unit, String] uses fire {
         const empty = "\{folder}.reserve"
         const made = fire desk.make_folder(empty)
@@ -780,6 +890,9 @@ strand Studio @1 {
                     compensate none
                 fire finish_chat(body)?
                     compensate none
+                const note = fire retire_editions()
+                    compensate none
+                return ok(display_page(surface: surface, info: "\{body}\{note}"))
             }
             return ok(display_page(surface: surface, info: body))
         }
@@ -860,7 +973,14 @@ strand Studio @1 {
             return ok(grep_sources(files: files, term: field(v: args, key: "text")))
         }
         if kind == "versions" {
-            return ok(json.encode(version_names(archive)?))
+            const names = version_names(archive)?
+            return ok(
+                json.encode(
+                    names.filter(
+                        |name| version_number(name) > 0,
+                    ).sorted_by(|name| version_number(name)),
+                ),
+            )
         }
         if ["write_file", "edit_file", "delete_file", "restore_version"].contains(kind) {
             var next = current
@@ -984,6 +1104,9 @@ strand Studio @1 {
         if not published.is_ok() {
             return err("已导出 \{path}，保存历史版本失败。请检查存档目录。")
         }
+        set published_edition = copy(
+            some(EditionStamp { edition: n, digest: fingerprint(receipt) }),
+        )
         const said = field(v: args, key: "said")
         set report = copy("\{said}\n\{summary} 已导出 \{path}")
         fire start_screen(surface: surface, folder: compiled.place(), intent: "deliver")?
@@ -1748,6 +1871,7 @@ strand Studio @1 {
     var free_mode: Bool = false
 
     fn discard_review() {
+        set reviewed_editions = none
         set edit_stamp = none
         set requested_by = none
         set guarded_write = false
@@ -1907,6 +2031,8 @@ strand Studio @1 {
 
     fn authorize(call: Action, link: Connection, model: String) -> Result[Panel, String] {
         var hint = ""
+        set reviewed_editions = none
+        set published_edition = none
         set guarded_write = false
         set target_json = copy("")
         set requested_by = none
@@ -1957,6 +2083,14 @@ strand Studio @1 {
                 return err("请先试运行当前版本。")
             }
             set hint = "会同时导出项目源码。请核对要随应用保留的权限。\n\{json.pretty(app_info.permissions)}\n"
+            match edition_review(0) {
+                some(review) => {
+                    const numbers = review.retire.map(|entry| entry.edition)
+                    set reviewed_editions = copy(some(review))
+                    set hint = "新版本启动成功后，保留最近 20 份交付存档，将 \{active} 的旧源码存档 \{json.encode(numbers)} 移入回收站。不会移除导出的程序。\n\{hint}"
+                }
+                none => {}
+            }
         }
         if shell_action(call.name) {
             const folder = compiled.place()

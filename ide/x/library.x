@@ -432,3 +432,32 @@ fn undo_position(steps: List[UndoEntry]) -> Result[I64, String] {
     }
     return err("没有可用的撤回位置。")
 }
+
+// 交付历史与撤回栈完全独立。只识别本 IDE 生成的完整交付记录。
+record EditionStamp {
+    edition: I64
+    digest: String
+}
+
+record EditionReview {
+    app: String
+    source: String
+    retained: List[EditionStamp]
+    retire: List[EditionStamp]
+}
+
+fn edition_stamp(raw: String, app: String, edition: I64) -> Option[EditionStamp] {
+    const entry = read_delivery(raw: raw, app: app, edition: edition) else {
+        return none
+    }
+    if entry.format != 1 or raw != json.encode(entry) {
+        return none
+    }
+    const project_files = json.decode_strict[ProjectFiles](entry.source) else {
+        return none
+    }
+    if not project_files.files.contains("x.pack") {
+        return none
+    }
+    return some(EditionStamp { edition: edition, digest: fingerprint(raw) })
+}
