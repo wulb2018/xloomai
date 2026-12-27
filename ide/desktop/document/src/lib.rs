@@ -17,17 +17,20 @@ use x_files::objects::file_identity;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Evidence {
+pub struct Evidence {
     path: String,
     stamp: String,
+    #[serde(default)]
+    change: bool,
 }
 
-pub(super) struct Pinned {
+pub struct Pinned {
     _parents: Vec<File>,
-    _file: File,
+    _file: Option<File>,
+    change: Option<Evidence>,
 }
 
-fn inspect(path: &str, approved: bool) -> io::Result<(String, Pinned)> {
+fn inspect(path: &str, approved: bool, allow_vacant: bool) -> io::Result<(String, Pinned)> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
     // The X path policy supplies canonical separators. Do not normalize an
     // alias, follow a junction, or probe a network drive on a model request.
@@ -66,9 +69,24 @@ fn inspect(path: &str, approved: bool) -> io::Result<(String, Pinned)> {
     } else {
         options.access_mode(FILE_READ_ATTRIBUTES);
     }
-    let file = options
+    let parent = file_identity(parents.last().ok_or_else(invalid)?)?;
+    let file = match options
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(prefix.join(leaf))?;
+        .open(prefix.join(leaf))
+    {
+        Ok(file) => file,
+        Err(e) if allow_vacant && e.kind() == io::ErrorKind::NotFound => {
+            return Ok((
+                serde_json::to_string(&("vacant", parent))?,
+                Pinned {
+                    _parents: parents,
+                    _file: None,
+                    change: None,
+                },
+            ));
+        }
+        Err(e) => return Err(e),
+    };
     let info = file.metadata()?;
     if !info.is_file() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(invalid());
@@ -88,7 +106,7 @@ fn inspect(path: &str, approved: bool) -> io::Result<(String, Pinned)> {
         return Err(io::Error::last_os_error());
     }
     let stamp = serde_json::to_string(&(
-        file_identity(parents.last().ok_or_else(invalid)?)?,
+        parent,
         file_identity(&file)?,
         basic.CreationTime,
         basic.LastWriteTime,
@@ -99,7 +117,8 @@ fn inspect(path: &str, approved: bool) -> io::Result<(String, Pinned)> {
         stamp,
         Pinned {
             _parents: parents,
-            _file: file,
+            _file: Some(file),
+            change: None,
         },
     ))
 }
@@ -111,17 +130,45 @@ fn check_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn observe(path: &str) -> Result<String, String> {
-    inspect(path, false)
+/// Capture local identity without opening the contents. Use forward slashes.
+/// A vacant final name may be reviewed for creation. Its parent must exist.
+pub fn observe(path: &str, allow_vacant: bool) -> Result<String, String> {
+    inspect(path, false, allow_vacant)
         .map(|v| v.0)
         .map_err(|_| "无法取得本机文件身份。".into())
 }
 
 impl Evidence {
-    pub(super) fn pin(self) -> Result<Pinned, String> {
-        match inspect(&self.path, true) {
-            Ok((actual, guard)) if actual == self.stamp => Ok(guard),
+    pub fn pin(self) -> Result<Pinned, String> {
+        match inspect(&self.path, !self.change, self.change) {
+            Ok((actual, mut guard)) if actual == self.stamp => {
+                if self.change {
+                    // Rename and recycle require a movable leaf. Keep parents
+                    // locked, then compare the leaf again at dispatch.
+                    guard.change = Some(self);
+                }
+                Ok(guard)
+            }
             _ => Err("文件已变化或无法锁定，请重新申请。".into()),
         }
     }
+}
+
+impl Pinned {
+    /// Check again after the child has started. A separate writer can still
+    /// race a later path-based OS operation. This is not an atomic replace.
+    pub fn verify(&self) -> Result<(), String> {
+        if let Some(review) = self.change.as_ref() {
+            if observe(&review.path, true)? != review.stamp {
+                return Err("文件已变化，请重新申请。".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Hold a reviewed file and all parents during native decoding. This operation
+/// does not carry out consent checks. The caller owns that decision.
+pub fn pin_for_read(path: &str) -> io::Result<Pinned> {
+    inspect(&path.replace('\\', "/"), true, false).map(|(_, pinned)| pinned)
 }

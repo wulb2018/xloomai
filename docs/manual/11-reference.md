@@ -107,7 +107,7 @@
 | `std.admin` | [系统管理](../../spec/std.md#32stdadmin) 和 [资源查看器](../../spec/examples/service_monitor.x) |
 | `std.devices` | [设备与电源](../../spec/std.md#33stddevices) 和 [外设示例](../../spec/examples/peripherals.x) |
 | `std.graphics` | [图形与计算](../../spec/std.md#34stdgraphics) 和 [经纬场景](../../spec/examples/orbit.x) |
-| `std.media` | [媒体接口](../../spec/std.md#29stdmedia) 和 [单页预览](../../spec/examples/viewer.x) |
+| `std.media` | [媒体接口](../../spec/std.md#29stdmedia)、[单页预览](../../spec/examples/viewer.x)和[独立 PDF 阅读器](../../spec/examples/read_pdf.x)。在调用者已核准路径后用 `PdfRequest.command()` 生成请求，运行受信解码程序，再用原请求的 `read_output` 核对结果 |
 | `std.voice` | `select` 选设备，`usable` 检查片段，`begin` 启动[听写策略](../../spec/std.md#28stdvoice)，见[听写示例](../../spec/examples/dictation.x) |
 | `std.vault` | [身份与凭据](../../spec/std.md#27stdvault) 提供受限引用、受控变更和恢复决策，见[配置示例](../../spec/examples/profile.x) |
 | `std.web` | `connect` 只为本地应用主文档建立通道，见[双窗便签](../../spec/examples/pages/pages.x)与[消息合同](../../spec/std.md#26stdweb) |

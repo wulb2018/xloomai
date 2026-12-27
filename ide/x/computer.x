@@ -1,3 +1,4 @@
+use std.media
 use std.json
 use std.text
 use std.fs
@@ -12,7 +13,10 @@ fn local_path(path: String) -> String {
 
 fn private_piece(item: String) -> Bool {
     const value = item.lower()
-    return value.starts_with(".") or value.starts_with("id_rsa") or value.starts_with(
+    return value.starts_with(".") or (
+        value.starts_with("x-write-")
+        and value.ends_with(".tmp")
+    ) or value.starts_with("id_rsa") or value.starts_with(
         "id_ed25519",
     ) or value.contains("credential") or [
         "appdata",
@@ -147,7 +151,7 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
     var args = ["--control"]
     if is_pdf(call) {
         pdf_request(call)?
-        const exe = installed_tool(bin: bin, stem: "xstudio")?
+        const exe = installed_tool(bin: bin, stem: "x-document")?
         args.push("--allow-program")
         args.push("xide.Pdf.decoder=\{exe}")
         args.push("\{bin}/xide.Pdf.xs")
@@ -191,6 +195,7 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
 record FileGuard {
     path: String
     stamp: String
+    change: Bool
 }
 
 record GuardedProcess {
@@ -199,9 +204,21 @@ record GuardedProcess {
     file_guard: FileGuard
 }
 
-fn inspect_file(path: String) -> Exchange {
+fn guarded_file(call: Action) -> Bool {
+    return call.name == "read_computer_file" or (
+        call.name == "change_file"
+        and ["move", "bin", "write"].contains(field(v: call.args, key: "action"))
+    )
+}
+
+fn inspect_file(call: Action) -> Exchange {
+    const path = local_path(field(v: call.args, key: "path"))
+    var channel = "file_metadata"
+    if call.name == "change_file" and field(v: call.args, key: "action") == "write" {
+        set channel = "file_slot"
+    }
     return Exchange {
-        channel: "file_metadata",
+        channel: channel,
         credential: "",
         target: as_json("{}"),
         start: true,
@@ -213,9 +230,10 @@ fn inspect_file(path: String) -> Exchange {
 }
 
 fn bind_file(call: Action, launch: String, receipt: String) -> Option[String] {
-    const target = pdf_request(call) else {
+    if not guarded_file(call) {
         return none
     }
+    const path = local_path(field(v: call.args, key: "path"))
     const spec = json.decode[ProcessSpec](launch) else {
         return none
     }
@@ -227,11 +245,18 @@ fn bind_file(call: Action, launch: String, receipt: String) -> Option[String] {
     return some(json.encode(GuardedProcess {
         command: spec.command,
         args: spec.args,
-        file_guard: FileGuard { path: target.path, stamp: stamp },
+        file_guard: FileGuard { path: path, stamp: stamp, change: call.name == "change_file" },
     }))
 }
 
 fn review_document(call: Action) -> Panel {
+    if not is_pdf(call) {
+        var hint = "此操作的结果将发给所选模型。"
+        if call.name == "change_file" {
+            set hint = "覆盖前把旧文件移入同目录的 X-Recovery，删除会送入系统回收站。"
+        }
+        return inspection("请求确认 · \{call.name}\n\{hint}\n\{json.pretty(call.args)}\n/确认 执行，/取消 停止。")
+    }
     const target = pdf_request(call) else |why| {
         return say(why)
     }
@@ -310,6 +335,59 @@ strand Listing @1 {
 /// 一个操作启动一根独立的线，只拿到用户确认的目录或程序。
 strand Documents @1 {
     need directory: fs.Folder@1
+
+    // 只把明确的 missing 当成空位。查询被拒绝时不能直接覆盖。
+    fn document_state(name: String) -> Result[Option[fs.Entry], String] {
+        const entry = directory.about(name) else |why| {
+            match why {
+                missing(_) => {
+                    return ok(none)
+                }
+                _ => {
+                    return err("无法核对文件，已停止。")
+                }
+            }
+        }
+        if entry.is_folder {
+            return err("此操作只允许普通文档文件。")
+        }
+        return ok(some(entry))
+    }
+
+    // 单次确认使用的文档写入。先准备完整内容，再用不覆盖的改名发布。
+    fn publish_document(leaf: String, data: Bytes) -> String uses fire {
+        const before = document_state(leaf) else |why| {
+            return why
+        }
+        const key = "\{time.now().unix_ns}-\{time.to_ns(time.monotonic())}"
+        const staged = "X-Write-\{key}.tmp"
+        if document_state(staged) != ok(none) {
+            return "无法准备新文件，已停止。"
+        }
+        const saved = fire directory.write(path: staged, data: data)
+            compensate none
+        if not saved.is_ok() {
+            return "准备写入失败，原文件未移动。请核对 \{staged}。"
+        }
+        if document_state(leaf) != ok(before) {
+            return "文件发生变化，未发布。请核对 \{staged}。"
+        }
+        var backup = ""
+        if before.is_some() {
+            set backup = "X-Recovery/\{key}/\{leaf}"
+            const moved = fire directory.rename(path: leaf, to: backup)
+                compensate none
+            if not moved.is_ok() {
+                return "备份未确认，未发布。请核对原件、\{backup} 和 \{staged}。"
+            }
+        }
+        const published = fire directory.rename(path: staged, to: leaf)
+            compensate none
+        if not published.is_ok() {
+            return "发布未确认，请核对目标、\{staged} 和备份 \{backup}，不要自动重试。"
+        }
+        return json.encode(published)
+    }
 
     /// 执行一次已经获准的文件操作。
     /// kind: 文件工具名
@@ -395,6 +473,14 @@ strand Documents @1 {
         if not editable(leaf) {
             return "只能更改普通文档文件。"
         }
+        if action == "move" or action == "bin" {
+            const current = directory.about(leaf) else {
+                return "找不到要操作的文件。"
+            }
+            if current.is_folder {
+                return "此操作只允许普通文档文件。"
+            }
+        }
         if action == "move" {
             const to = local_path(field(v: args, key: "to"))
             const prefix = "\{file_parent(path)}/"
@@ -414,28 +500,12 @@ strand Documents @1 {
             return json.encode(moved)
         }
         if action == "write" {
-            if not json.get[String](value: args, path: "$.content").is_ok() {
-                return "缺少文件内容。"
-            }
-            if directory.about(leaf).is_ok() {
-                const now = time.unix_ms(time.now())
-                const dir = fire directory.make_folder("X-Recovery/\{now}")
-                    compensate none
-                if not dir.is_ok() {
-                    return "无法保存原文件，已停止。"
-                }
-                const old = fire directory.rename(path: leaf, to: "X-Recovery/\{now}/\{leaf}")
-                    compensate none
-                if not old.is_ok() {
-                    return "移至 X-Recovery/\{now}/\{leaf} 的结果 \{json.encode(old)}"
-                }
-            }
             const data = json.get[String](value: args, path: "$.content") else {
                 return "缺少文件内容。"
             }
-            const result = fire directory.write(path: leaf, data: data.bytes())
+            const report = fire publish_document(leaf: leaf, data: data.bytes())
                 compensate none
-            return json.encode(result)
+            return report
         }
         return "无效操作。"
     }
@@ -508,13 +578,6 @@ fn command_spec(call: Action, serial: I64, default_folder: String) -> Result[Ope
     return ok(Operation { id: id, folder: folder, command: command, seconds: seconds, stop: stop })
 }
 
-record PdfRequest {
-    path: String
-    picture: Bool
-    first: I64
-    last: I64
-}
-
 fn is_pdf(call: Action) -> Bool {
     return call.name == "read_computer_file" and field(
         v: call.args,
@@ -522,7 +585,7 @@ fn is_pdf(call: Action) -> Bool {
     ).trim().lower().ends_with(".pdf")
 }
 
-fn pdf_request(call: Action) -> Result[PdfRequest, String] {
+fn pdf_request(call: Action) -> Result[media.PdfRequest, String] {
     const path = local_path(field(v: call.args, key: "path"))
     if not file_ok(path) {
         return err("PDF 路径不允许。")
@@ -557,7 +620,7 @@ fn pdf_request(call: Action) -> Result[PdfRequest, String] {
     if first < 1 or last < first or last > 1000000 or (picture and last - first >= 5) {
         return err("页码无效，图片一次最多 5 页。")
     }
-    return ok(PdfRequest { path: path, picture: picture, first: first, last: last })
+    return ok(media.PdfRequest { path: path, picture: picture, first: first, last: last })
 }
 
 fn pdf_failure(why: String) -> String {
@@ -579,9 +642,9 @@ strand Pdf @1 {
         const target = pdf_request(call) else |why| {
             return pdf_failure(why)
         }
-        var request = process.Call.of(["--pdf-decode"])
-        set request.input = json.encode(target).bytes()
-        set request.limit = 30s
+        const request = target.command() else |why| {
+            return pdf_failure(why)
+        }
         const result = fire decoder.run(request)
             compensate none
         const output = result else |why| {
@@ -602,68 +665,19 @@ record PdfReply {
     images: List[json.Value]
 }
 
-fn pdf_reply(target: PdfRequest, data: String, anthropic: Bool) -> Result[PdfReply, String] {
-    const packet = as_json(data)
-    if json.get[json.Value](value: packet, path: "$.error").is_ok() {
-        const why = field(v: packet, key: "error")
-        if not why.is_empty() {
-            return err(why)
-        }
-        return err("文档解码回复无效。")
-    }
-    const has_pages = json.get[json.Value](value: packet, path: "$.pages").is_ok()
-    const has_images = json.get[json.Value](value: packet, path: "$.images").is_ok()
-    if has_pages == has_images or has_images != target.picture {
-        return err("PDF 回复内容类型不符。")
-    }
-    const count = number(v: packet, key: "count")
-    if count < target.first or number(v: packet, key: "first") != target.first {
-        return err("PDF 页码与请求不符。")
-    }
-    var end = target.last
-    if count < end {
-        set end = count
-    }
-    const expected = end - target.first + 1
+fn pdf_reply(target: media.PdfRequest, data: String, anthropic: Bool) -> Result[PdfReply, String] {
+    const document = target.read_reply(data)?
     var images: List[json.Value] = []
-    if target.picture {
-        const pictures = json.get[List[String]](value: packet, path: "$.images") else {
-            return err("缺少 PDF 页面图。")
-        }
-        if pictures.len() != expected {
-            return err("PDF 页面图数量不符。")
-        }
-        var bytes = 0
-        for png in pictures {
-            const raw = image_content(data: png, mime: "image/png") else {
-                return err("PDF 页面图格式无效。")
-            }
-            set bytes = bytes + raw.len()
-            if bytes > 600000 {
-                return err("图片过大，请缩小页码范围。")
-            }
-            images.push(
-                typed_picture(data: encode.base64(raw), mime: "image/png", anthropic: anthropic),
-            )
-        }
-        return ok(PdfReply { report: "共 \{count} 页，附 \{images.len()} 张图。", images: images })
+    for raw in document.images {
+        images.push(
+            typed_picture(data: encode.base64(raw), mime: "image/png", anthropic: anthropic),
+        )
     }
-    const pages = json.get[List[String]](value: packet, path: "$.pages") else {
-        return err("缺少 PDF 页文字。")
+    var lines = ["共 \{document.count} 页，附 \{images.len()} 张图。"]
+    for i in 0..document.pages.len() {
+        lines.push("第 \{document.first + i} 页\n\{document.pages[i]}")
     }
-    if pages.is_empty() or pages.len() > expected {
-        return err("PDF 页文字数量不符。")
-    }
-    var lines = ["共 \{count} 页，附 0 张图。"]
-    var chars = 0
-    for i in 0..pages.len() {
-        set chars = chars + pages[i].chars().len()
-        lines.push("第 \{target.first + i} 页\n\{pages[i]}")
-    }
-    if chars > 30000 or (pages.len() < expected and chars < 30000) {
-        return err("PDF 页文字超限或不完整。")
-    }
-    return ok(PdfReply { report: text.join(parts: lines, sep: "\n"), images: [] })
+    return ok(PdfReply { report: text.join(parts: lines, sep: "\n"), images: images })
 }
 
 /// 桌面只报告终态，不在状态检查中读取进程输出。

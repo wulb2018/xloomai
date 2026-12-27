@@ -1423,6 +1423,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_document"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "windows-sys",
+ "x_files",
+ "x_pdf",
+]
+
+[[package]]
 name = "x_execution"
 version = "0.1.0"
 
@@ -1601,11 +1613,11 @@ dependencies = [
  "windows",
  "windows-sys",
  "x_agent",
+ "x_document",
  "x_files",
  "x_keys",
  "x_mcp",
  "x_mic",
- "x_pdf",
  "x_runtime",
  "x_shell",
  "x_transfer",

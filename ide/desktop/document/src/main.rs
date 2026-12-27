@@ -1,17 +1,8 @@
-//! One request per child. The X strand controls consent, limits and delivery.
-//! Keep the Windows PDF filter and renderer out of the desktop process.
+//! One PDF request per process. No window, settings or application callbacks.
 use base64::prelude::{Engine, BASE64_STANDARD};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    fs::File,
-    io::{self, Read, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-};
-use x_files::objects::Root;
+use std::io::{self, Read, Write};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,21 +25,8 @@ fn decode(request: Request) -> Result<Value, String> {
     }
     // The Windows filter and renderer reopen the path for individual pages.
     // Pin ordinary parents and exclude concurrent replacement or writing.
-    let failed = |_| "无法锁定 PDF，请确认路径中没有链接，文件未被写入。";
-    let parent = path.parent().ok_or("PDF 缺少父目录。")?;
-    let _parents = Root::directory(parent, Default::default())
-        .and_then(|dir| dir.working_directory(parent))
-        .map_err(|_| "无法锁定 PDF 所在目录。")?;
-    let file = File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(failed)?;
-    let metadata = file.metadata().map_err(failed)?;
-    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err("需要普通 PDF 文件，不能使用链接。".into());
-    }
+    let _pin = x_document::pin_for_read(&request.path)
+        .map_err(|_| "无法锁定 PDF，请确认目录和文件没有链接，文件未被写入。")?;
     let first = request.first;
     if request.picture {
         let count = x_pdf::pages(path)?;
@@ -84,7 +62,7 @@ fn decode(request: Request) -> Result<Value, String> {
     Ok(json!({"pages":selected,"count":pages.len(),"first":first}))
 }
 
-pub fn worker() -> io::Result<()> {
+fn worker() -> io::Result<()> {
     const MAX_INPUT: u64 = 64 * 1024;
     let mut input = Vec::new();
     io::stdin().take(MAX_INPUT + 1).read_to_end(&mut input)?;
@@ -98,4 +76,11 @@ pub fn worker() -> io::Result<()> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     io::stdout().lock().write_all(&reply)
+}
+
+fn main() -> std::process::ExitCode {
+    if !std::env::args_os().skip(1).eq(["--pdf-decode"]) || worker().is_err() {
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
 }

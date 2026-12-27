@@ -1,6 +1,5 @@
 //! OS primitives for the trusted X strand. No browser message can request these.
 //! Only opaque bytes cross this boundary. The X program owns protocol state.
-mod guard;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,6 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use x_document as guard;
 use x_keys::{Keys, Secret};
 use x_transfer::Url;
 
@@ -176,7 +176,7 @@ struct Pipe {
     receive: Receiver<String>,
     // Drop runs after the child is reaped, including timeout and cancellation.
     _empty_folders: Vec<tempfile::TempDir>,
-    _file_guard: Option<guard::Pinned>,
+    file_guard: Option<guard::Pinned>,
 }
 
 impl Drop for Pipe {
@@ -276,7 +276,7 @@ impl Pipe {
             send,
             receive,
             _empty_folders: empty_folders,
-            _file_guard: file_guard,
+            file_guard,
         })
     }
 }
@@ -344,12 +344,13 @@ impl Device {
         {
             return Err("文件核对只适用于受管本机工具。".into());
         }
-        if op.channel == "file_metadata" {
+        if matches!(op.channel.as_str(), "file_metadata" | "file_slot") {
             if !op.start || !op.finish || !op.read || !op.credential.is_empty() {
                 return Err("文件核对参数无效。".into());
             }
             self.finish = true;
-            self.immediate = Some(json!({"stamp":guard::observe(&op.write)?}));
+            self.immediate =
+                Some(json!({"stamp":guard::observe(&op.write, op.channel == "file_slot")?}));
             return Ok(());
         }
         if op.channel == "trial" && op.start {
@@ -431,6 +432,9 @@ impl Device {
             }
             let pipe = self.pipe.as_ref().ok_or("进程未启动")?;
             if !op.write.is_empty() {
+                if let Some(guard) = &pipe.file_guard {
+                    guard.verify()?;
+                }
                 pipe.send.send(op.write).map_err(|_| "无法写入进程")?;
             }
             if !op.read {

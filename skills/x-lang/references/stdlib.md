@@ -514,6 +514,8 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 
 ## 29　`std.media`
 
+读取已经获准的本机 PDF，可用 `PdfRequest { path, picture, first, last }`，先 `command()`，通过绑定独立解码程序的 `std.process.Program@1` 执行，再用同一请求的 `read_output` 核验 `PdfResult`。页码从 1 开始，文字和 PNG 分别在 pages 和 images。工具只能由受信调用者在用户批准文件后调用。不要让模型直接选择可执行文件或自行放行目录。只需从内存预览时使用下方的 Media。
+
 `Media@1` 按 `Budget` 和 `Extent` 限制 `Codec` 图像与 `Raster`。`PageView` 核对单页。`Style` 产生含 `Glyph` 的 `Layout`。`Output@1` 仅在授权下打印或捕获。`Consent` 指向确切 `Target`，`Shot` 交付前后都要核对。
 
 ## 30　`std.release`

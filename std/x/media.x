@@ -1,3 +1,7 @@
+use std.encode
+use std.json
+use std.process
+use std.text
 use std.system
 use std.window
 
@@ -169,4 +173,127 @@ pub interface Media @1 {
 pub interface Output @1 {
     fn capture(request: Consent, budget: Budget) -> Result[Shot, system.SystemErr] uses fire
     fn print_page(operation: I64, preview: PageView) -> Result[Unit, system.SystemErr] uses fire
+}
+
+/// 通过已获准的独立进程读取 PDF。路径和页码都由调用者选定。
+pub record PdfRequest {
+    path: String
+    picture: Bool
+    first: I64
+    last: I64
+}
+
+/// 文字和 PNG 两者只返回一种。first 从 1 开始，count 是原文档总页数。
+pub record PdfResult {
+    first: I64
+    count: I64
+    pages: List[String]
+    images: List[Bytes]
+}
+
+fn (request: PdfRequest) check_range() -> Result[Unit, String] {
+    if request.first < 1 or request.last < request.first or request.last > 1000000 or (
+        request.picture
+        and request.last - request.first >= 5
+    ) {
+        return err("页码无效，图片一次最多 5 页。")
+    }
+    return ok(())
+}
+
+/// 构造给 x-document 的一次请求。只有受信方能选择程序和准许读取的路径。
+pub fn (request: PdfRequest) command() -> Result[process.Call, String] {
+    request.check_range()?
+    if request.path.contains("\u{0}") or not request.path.lower().ends_with(".pdf") {
+        return err("PDF 路径无效。")
+    }
+    var job = process.Call.of(["--pdf-decode"])
+    set job.input = json.encode(request).bytes()
+    if job.input.len() > 65536 {
+        return err("PDF 请求过长。")
+    }
+    set job.limit = 30s
+    return ok(job)
+}
+
+/// 用原请求核对解码子进程的退出状态、输出和页码。
+pub fn (request: PdfRequest) read_output(output: process.Output) -> Result[PdfResult, String] {
+    if not output.is_ok() or output.is_cut or output.out.len() > 1048576 {
+        return err("文档解码进程失败或输出不完整。")
+    }
+    const raw = text.decode(output.out) else {
+        return err("文档解码回复无效。")
+    }
+    return request.read_reply(raw)
+}
+
+/// 对已由进程提供方核对退出状态的 JSON 回复做同样的检查。
+pub fn (request: PdfRequest) read_reply(data: String) -> Result[PdfResult, String] {
+    request.check_range()?
+    if data.bytes().len() > 1048576 {
+        return err("文档解码回复过长。")
+    }
+    const packet = json.parse(data) else {
+        return err("文档解码回复无效。")
+    }
+    if json.get[json.Value](value: packet, path: "$.error").is_ok() {
+        const why = json.get[String](value: packet, path: "$.error").unwrap_or("")
+        if not why.is_empty() {
+            return err(why)
+        }
+        return err("文档解码回复无效。")
+    }
+    const has_pages = json.get[json.Value](value: packet, path: "$.pages").is_ok()
+    const has_images = json.get[json.Value](value: packet, path: "$.images").is_ok()
+    if has_pages == has_images or has_images != request.picture {
+        return err("PDF 回复内容类型不符。")
+    }
+    const count = json.get[I64](value: packet, path: "$.count").unwrap_or(0)
+    const first = json.get[I64](value: packet, path: "$.first").unwrap_or(0)
+    if count < request.first or first != request.first {
+        return err("PDF 页码与请求不符。")
+    }
+    var end = request.last
+    if count < end {
+        set end = count
+    }
+    const expected = end - first + 1
+    if request.picture {
+        const pictures = json.get[List[String]](value: packet, path: "$.images") else {
+            return err("缺少 PDF 页面图。")
+        }
+        if pictures.len() != expected {
+            return err("PDF 页面图数量不符。")
+        }
+        var total = 0
+        var images: List[Bytes] = []
+        for png in pictures {
+            const raw = encode.from_base64(png) else {
+                return err("PDF 页面图格式无效。")
+            }
+            if raw.len() < 12 or encode.hex(raw.slice(start: 0, end: 8)) != "89504e470d0a1a0a" {
+                return err("PDF 页面图格式无效。")
+            }
+            set total = total + raw.len()
+            if total > 600000 {
+                return err("图片过大，请缩小页码范围。")
+            }
+            images.push(raw)
+        }
+        return ok(PdfResult { first: first, count: count, pages: [], images: images })
+    }
+    const pages = json.get[List[String]](value: packet, path: "$.pages") else {
+        return err("缺少 PDF 页文字。")
+    }
+    if pages.is_empty() or pages.len() > expected {
+        return err("PDF 页文字数量不符。")
+    }
+    var chars = 0
+    for page in pages {
+        set chars = chars + page.chars().len()
+    }
+    if chars > 30000 or (pages.len() < expected and chars < 30000) {
+        return err("PDF 页文字超限或不完整。")
+    }
+    return ok(PdfResult { first: first, count: count, pages: pages, images: [] })
 }
