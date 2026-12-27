@@ -298,6 +298,12 @@ fn classify_replace(value: json.Value, expected: I64) -> String {
 
 /// 设置窗口和宿主都从这里取得允许的厂商和窗口菜单，不需要授予任何权限。
 strand Settings @1 {
+    /// 根据本机安装目录选择启动文件。结果只描述位置，不授予执行或目录权限。
+    /// bin: 宿主提供的受信安装目录
+    tool installed_paths(bin: String) -> Result[Installation, String] {
+        return installation(bin)
+    }
+
     /// 为当前桌面选择可用的窗口操作。没有可靠的恢复入口时只提供最小化和退出。
     /// tray: 宿主能在通知区域重建时重新登记图标
     tool window_menu(tray: Bool) -> Map[String, String] {

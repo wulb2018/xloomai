@@ -28,6 +28,57 @@ fn why(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+// Text messages cannot carry unpaired UTF-16 units. Check before any
+// directory is created, and again at the native-to-text boundary.
+fn path_text(path: &Path) -> Result<&str> {
+    path.to_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "目录无法无损转换为文本。请改用可完整显示的安装和数据目录。".into())
+}
+
+pub fn check_locations() -> Result<()> {
+    let exe = env::current_exe().map_err(why)?;
+    path_text(&exe)?;
+    path_text(&base())?;
+    path_text(&home())?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Installation {
+    host: String,
+    compiler: String,
+    guide: String,
+    studio: String,
+    timer: String,
+    configuration: String,
+}
+
+impl Installation {
+    fn resolve(settings: &mut Host, bin: &Path) -> Result<Self> {
+        let reply = settings.settings("installed_paths", json!({"bin":path_text(bin)?}))?;
+        if let Some(reason) = reply["err"].as_str() {
+            return Err(reason.to_owned());
+        }
+        let paths: Self = serde_json::from_value(reply["ok"].clone()).map_err(why)?;
+        // The bootstrap host only accepts its own package and known roles.
+        // Never turn an arbitrary path from a controller into a new grant.
+        for (actual, member) in [
+            (&paths.host, "xhost.exe"),
+            (&paths.compiler, "x.exe"),
+            (&paths.guide, "guide"),
+            (&paths.studio, "xide.Studio.xs"),
+            (&paths.timer, "xide.TimerView.xs"),
+            (&paths.configuration, "controller.Configuration.xs"),
+        ] {
+            if Path::new(actual) != bin.join(member) {
+                return Err(format!("安装目录与组件 {member} 不符，请检查桌面包。"));
+            }
+        }
+        Ok(paths)
+    }
+}
+
 fn base() -> PathBuf {
     env::var_os("X_STUDIO_HOME")
         .map(PathBuf::from)
@@ -329,6 +380,7 @@ struct Session {
     starting: Option<PendingStudio>,
     probe: Option<probe::Probe>,
     bin: PathBuf,
+    installation: Installation,
     root: PathBuf,
     group: String,
     vault: Option<(String, String, String)>,
@@ -392,6 +444,7 @@ impl Session {
             .to_owned();
         let group = env::var("X_STUDIO_KEY_GROUP").unwrap_or_else(|_| "x-studio".into());
         let mut settings = Host::start(&bin, &["xide.Settings.xs".into()])?;
+        let installation = Installation::resolve(&mut settings, &bin)?;
         let catalog: Vec<Vendor> =
             serde_json::from_value(settings.settings("providers", json!({}))?).map_err(why)?;
         let suggestions = settings.settings("suggestions", json!({}))?;
@@ -402,8 +455,8 @@ impl Session {
             &bin,
             &[
                 "--allow-read".into(),
-                format!("controller.Configuration.home={}", base().display()),
-                "controller.Configuration.xs".into(),
+                format!("controller.Configuration.home={}", path_text(&base())?),
+                installation.configuration.clone(),
             ],
         )?;
         let (document, snapshot) =
@@ -417,6 +470,7 @@ impl Session {
         let last = fs::read_to_string(root.join("active.txt")).unwrap_or_default();
         Ok(Self {
             bin,
+            installation,
             root,
             group,
             vault: None,
@@ -762,8 +816,11 @@ impl Session {
                 &self.bin,
                 &[
                     "--allow-read".into(),
-                    format!("xide.TimerView.desk={}", self.root.join("desk").display()),
-                    "xide.TimerView.xs".into(),
+                    format!(
+                        "xide.TimerView.desk={}",
+                        path_text(&self.root.join("desk"))?
+                    ),
+                    self.installation.timer.clone(),
                 ],
             )?;
             let reply = reader.query("xide.TimerView", "inspect", json!({}))?;
@@ -790,37 +847,37 @@ impl Session {
             if self.studio.is_none() {
                 let mut options = vec![
                     "--state".into(),
-                    self.root.join("session").display().to_string(),
+                    path_text(&self.root.join("session"))?.to_string(),
                     "--allow-project".into(),
-                    format!("xide.Studio.app={}", self.root.join("app").display()),
+                    format!("xide.Studio.app={}", path_text(&self.root.join("app"))?),
                     "--allow-project".into(),
                     format!(
                         "xide.Studio.scratch={}",
-                        self.root.join("scratch").display()
+                        path_text(&self.root.join("scratch"))?
                     ),
                     "--allow-project".into(),
                     format!(
                         "xide.Studio.buildbox={}",
-                        self.root.join("buildbox").display()
+                        path_text(&self.root.join("buildbox"))?
                     ),
                     "--allow-read".into(),
-                    format!("xide.Studio.kit={}", self.bin.display()),
+                    format!("xide.Studio.kit={}", path_text(&self.bin)?),
                     "--allow-read".into(),
                     format!(
                         "xide.Studio.compiled={}",
-                        self.root.join("buildbox/build").display()
+                        path_text(&self.root.join("buildbox/build"))?
                     ),
                     "--allow-program".into(),
-                    format!("xide.Studio.compiler={}", self.bin.join("x.exe").display()),
+                    format!("xide.Studio.compiler={}", self.installation.compiler),
                     "--allow-write".into(),
-                    format!("xide.Studio.desk={}", self.root.join("desk").display()),
+                    format!("xide.Studio.desk={}", path_text(&self.root.join("desk"))?),
                     "--allow-read".into(),
                     format!(
                         "xide.Studio.images={}",
-                        self.root.join("scratch/build").display()
+                        path_text(&self.root.join("scratch/build"))?
                     ),
                     "--allow-read".into(),
-                    format!("xide.Studio.guide={}", self.bin.join("guide").display()),
+                    format!("xide.Studio.guide={}", self.installation.guide),
                 ];
                 let destination = if id.is_empty() {
                     String::new()
@@ -875,7 +932,8 @@ impl Session {
                     ] {
                         fs::write(base.join(name), source).map_err(why)?;
                     }
-                    let child = Command::new(self.bin.join("x.exe"))
+                    let image = path_text(&base.join("out/xide.Studio.xs"))?.to_owned();
+                    let child = Command::new(&self.installation.compiler)
                         .current_dir(&base)
                         .args(["build", ".", "--offline", "--locked", "--out", "out"])
                         .creation_flags(0x08000000)
@@ -884,7 +942,7 @@ impl Session {
                         .stderr(Stdio::null())
                         .spawn()
                         .map_err(why)?;
-                    options.push(base.join("out/xide.Studio.xs").display().to_string());
+                    options.push(image);
                     post(
                         json!({"event":"phase","text":"正在为自定义模型编译主控，按 Esc 可停止。"}),
                     );
@@ -895,7 +953,7 @@ impl Session {
                         deadline: Instant::now() + Duration::from_secs(120),
                     })
                 } else {
-                    options.push("xide.Studio.xs".into());
+                    options.push(self.installation.studio.clone());
                     Startup::Activate(Host::launch(&self.bin, &options)?)
                 };
                 self.starting = Some(PendingStudio {
@@ -1082,8 +1140,8 @@ impl Session {
                 &self.bin,
                 &[
                     "--state".into(),
-                    self.root.join("state").display().to_string(),
-                    file.display().to_string(),
+                    path_text(&self.root.join("state"))?.to_string(),
+                    path_text(&file)?.to_owned(),
                 ],
             )?);
             self.activated(image.into(), String::new());

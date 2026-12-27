@@ -488,6 +488,13 @@ unsafe fn create(h: HWND, tx: Sender<Value>) -> windows::core::Result<()> {
 
 pub fn run() {
     unsafe {
+        if let Err(reason) = bridge::check_locations() {
+            let text: Vec<u16> = format!("无法启动 X 桌面窗口。\n{reason}\0")
+                .encode_utf16()
+                .collect();
+            MessageBoxW(null_mut(), text.as_ptr(), w!("X"), MB_ICONERROR);
+            return;
+        }
         if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
             return;
         }

@@ -186,11 +186,44 @@ fn image_name(name: os.OsString) -> Bool {
     }
 }
 
+/// 供桌面启动器和 X 主控共同定位。输入只使用本机安装目录，不查当前项目或 PATH。
+pub record Installation {
+    host: String
+    compiler: String
+    guide: String
+    studio: String
+    timer: String
+    configuration: String
+}
+
+fn installation(bin: String) -> Result[Installation, String] {
+    const platform = installed_platform(bin)?
+    const packaged = desktop_files(platform)?
+    for file in [
+        "xide.Studio.xs",
+        "xide.TimerView.xs",
+        "controller.Configuration.xs",
+        "guide/SKILL.md",
+    ] {
+        if not packaged.contains(file) {
+            return err("发行清单缺少 \{file}。")
+        }
+    }
+    return ok(Installation {
+        host: installed_host(bin)?,
+        compiler: installed_tool(bin: bin, stem: "x")?,
+        guide: "\{bin}/guide",
+        studio: "\{bin}/xide.Studio.xs",
+        timer: "\{bin}/xide.TimerView.xs",
+        configuration: "\{bin}/controller.Configuration.xs",
+    })
+}
+
 // 兼容 Folder.place 的文本入口。只接受宿主放行的 kit 位置，不从工具请求取目录。
 // 非文本位置不能经此入口往返，留给原始单元启动计划。
 fn installed_platform(bin: String) -> Result[release.Platform, String] {
     if bin.is_empty() or bin.contains("\u{0}") or bin.contains("\u{fffd}") {
-        return err("工具目录无法无损表示。")
+        return err("工具或数据目录无法无损表示，请更换目录。")
     }
     if bin.starts_with("/") {
         const path = os.OsString.linux(bin.bytes()).path()
@@ -208,7 +241,16 @@ fn installed_platform(bin: String) -> Result[release.Platform, String] {
             return ok(release.Platform.windows_x64)
         }
     }
-    return err("需要宿主提供有效的工具目录。")
+    return err("需要宿主提供有效的工具或数据目录。")
+}
+
+// 在追加文件名之前核对各根目录。空的 place 不能被误作 Linux 根目录。
+fn check_roots(bin: String, folder: String, home: String) -> Result[Unit, String] {
+    const platform = installed_platform(bin)?
+    if installed_platform(folder)? != platform or installed_platform(home)? != platform {
+        return err("镜像或数据目录与工具所在系统不一致。")
+    }
+    return ok(())
 }
 
 fn installed_host(bin: String) -> Result[String, String] {

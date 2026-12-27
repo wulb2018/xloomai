@@ -823,6 +823,7 @@ strand Studio @1 {
         folder: String,
         intent: String,
     ) -> Result[Panel, String] uses fire {
+        check_roots(bin: kit.place(), folder: folder, home: desk.place())?
         if surface.images.is_empty() or not unit_label(surface.name) or not surface.images.all(
             |image| safe_path(image.path),
         ) {
@@ -1858,8 +1859,8 @@ strand Studio @1 {
         if revision.is_empty() or desk.read_text("apps/\{active}.json").unwrap_or("") != revision {
             return none
         }
-        const exe = match installed_tool(bin: kit.place(), stem: "x") {
-            ok(location) => local_path(location)
+        const exe = match installation(kit.place()) {
+            ok(paths) => local_path(paths.compiler)
             err(_) => {
                 return none
             }
@@ -4442,6 +4443,7 @@ strand Studio @1 {
             none => {}
         }
         const folder = compiled.place()
+        check_roots(bin: kit.place(), folder: folder, home: desk.place())?
         var args = ["--control"]
         for item in next.images {
             args.push("\{folder}/\{item.path}")
@@ -4697,6 +4699,7 @@ strand Studio @1 {
     }
 
     fn start_copy(plan: LiveSwitch, review: CopyReview) -> Result[Panel, String] uses fire {
+        check_roots(bin: kit.place(), folder: compiled.place(), home: desk.place())?
         const folder = fire stage_copy(plan: plan, review: review)?
             compensate none
         for item in resources(options: plan.surface.permissions, name: "files") {
@@ -4809,7 +4812,9 @@ strand Studio @1 {
         const settings = checkpoint_profile(ticket: journal.ticket, source: plan.request.before)?
         fire install_file(path: "\{folder}/profile.json", body: json.encode(settings))?
             compensate none
-        const path = "\{desk.place()}/\{folder}/state"
+        const home = desk.place()
+        check_roots(bin: kit.place(), folder: compiled.place(), home: home)?
+        const path = "\{home}/\{folder}/state"
         const op = preview_io(
             target: as_json("{}"),
             start: false,
