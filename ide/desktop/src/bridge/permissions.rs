@@ -4,6 +4,7 @@ mod connector;
 mod program;
 mod tree;
 use super::{json, post, why, Host, Result, Session, Value};
+use serde::{Deserialize, Serialize};
 use std::{
     os::windows::fs::MetadataExt,
     path::Path,
@@ -27,8 +28,15 @@ fn new_ticket() -> Result<String> {
     ))
 }
 
-#[derive(Default)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Category {
+    kind: Kind,
+    title: String,
+}
+
 pub(super) struct History {
+    categories: [Category; 9],
     connector: Option<connector::Job>,
     running: Option<program::Running>,
     ticket: String,
@@ -113,16 +121,11 @@ impl Session {
         }
         let stale = "授权记录已变化，请重新查看。";
         let action = request["action"].as_str().unwrap_or("");
-        let kind = match request["kind"].as_str() {
-            Some("connector") => Kind::Connector,
-            Some("program") => Kind::Program,
-            Some("command") => Kind::Command,
-            Some("readTree") => Kind::ReadTree,
-            Some("writeTree") => Kind::WriteTree,
-            Some("read") => Kind::Read,
-            Some("create") => Kind::Create,
-            Some("write") => Kind::Write,
-            Some("names") | None => Kind::Names,
+        // Old windows may omit the category. A malformed value must never
+        // redirect a withdrawal to the default book.
+        let kind = match request.get("kind") {
+            None => self.history.categories[0].kind,
+            Some(Value::String(name)) => serde_json::from_value(json!(name)).map_err(|_| stale)?,
             _ => return Err(stale.into()),
         };
         let (index, seen) = if action == "open" {
@@ -204,7 +207,8 @@ impl Session {
 }
 
 const LIST: &str = "xide.Listing";
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum Kind {
     Names,
     Connector,
@@ -264,7 +268,52 @@ struct Pending {
     shown: Value,
     created: Instant,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Stage {
+    Initial,
+    Exact,
+    Directory,
+    Single,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum DesktopApproval {
+    Ordinary,
+    Scoped { plan: String, tree: bool },
+}
+
 impl History {
+    pub(super) fn load(settings: &mut Host) -> Result<Self> {
+        let categories: [Category; 9] =
+            serde_json::from_value(settings.settings("approval_catalog", json!({}))?)
+                .map_err(why)?;
+        for (i, item) in categories.iter().enumerate() {
+            if item.title.trim().is_empty()
+                || item.title.len() > 128
+                || item.title.contains(char::is_control)
+                || categories[..i]
+                    .iter()
+                    .any(|old| old.kind == item.kind || old.title == item.title)
+            {
+                return Err("本地授权分类无效。".into());
+            }
+        }
+        Ok(Self {
+            categories,
+            connector: None,
+            running: None,
+            ticket: String::new(),
+            pending: None,
+            visible: None,
+        })
+    }
+
+    pub(super) fn categories(&self) -> Value {
+        json!(self.categories)
+    }
+
     pub(super) fn write_pending(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.kind.writing())
     }
@@ -348,7 +397,7 @@ impl Session {
             Some("") => return Ok(false),
             _ => return Err(STALE.into()),
         };
-        match self.listing(kind, None, false) {
+        match self.listing(kind, None, Stage::Initial) {
             Ok(Some(description)) => {
                 post(json!({"event":"answer","text":message,"review":true,"listing":description}));
             }
@@ -370,38 +419,39 @@ impl Session {
         Ok(true)
     }
 
-    pub(super) fn remember_listing(&mut self, request: &Value) -> Result<()> {
-        let mut pending = self.history.pending.take().ok_or(STALE)?;
-        let ticket = request["ticket"].as_str().ok_or(STALE)?;
-        if ticket == pending.token {
-            pending.tree = None
-        } else if pending.tree.as_ref().and_then(|v| v["ticket"].as_str()) != Some(ticket) {
-            return Err(STALE.into());
-        }
-        if pending.created.elapsed() > Duration::from_secs(300) || !self.history_available() {
-            return Err(STALE.into());
-        }
-        self.listing(pending.kind, Some(pending), false)?;
-        Ok(())
-    }
-
-    pub(super) fn confirm_write_once(&mut self, request: &Value) -> Result<()> {
+    pub(super) fn answer_listing(&mut self, request: &Value, once: bool) -> Result<()> {
         let pending = self.history.pending.take().ok_or(STALE)?;
-        if request["ticket"].as_str() != Some(pending.token.as_str())
-            || !pending.kind.writing()
-            || pending.created.elapsed() > Duration::from_secs(300)
-            || !self.history_available()
-        {
+        let ticket = request["ticket"].as_str().ok_or(STALE)?;
+        let exact = ticket == pending.token;
+        let directory = pending.tree.as_ref().and_then(|v| v["ticket"].as_str()) == Some(ticket);
+        let elapsed = pending.created.elapsed();
+        if elapsed > Duration::from_secs(300) || !self.history_available() {
             return Err(STALE.into());
         }
-        self.listing(pending.kind, Some(pending), true)?;
+        // No ticket, target or page data leaves this window. X only receives
+        // the result of matching the two independent receipts and the age.
+        let reply = self.settings.call(
+            "approval_stage",
+            json!({
+                "kind":pending.kind,"once":once,"exact":exact,"directory":directory,
+                "elapsed_ms":elapsed.as_nanos().div_ceil(1_000_000) as u64,
+            }),
+        )?;
+        let stage: Stage = serde_json::from_value(reply).map_err(|_| STALE)?;
+        match stage {
+            Stage::Exact if exact && !directory && !once => {}
+            Stage::Directory if directory && !exact && !once => {}
+            Stage::Single if exact && !directory && once && pending.kind.writing() => {}
+            _ => return Err(STALE.into()),
+        }
+        self.listing(pending.kind, Some(pending), stage)?;
         Ok(())
     }
 
-    fn claim_write(&mut self, identity: &Value, plan: &Value, execute_now: bool) -> Result<()> {
+    fn claim_write(&mut self, identity: &Value, plan: &Value) -> Result<()> {
         let mut args = identity.clone();
         args["expected"] = plan.clone();
-        args["execute_now"] = json!(execute_now);
+        args["execute_now"] = json!(true);
         if self
             .studio
             .as_mut()
@@ -418,7 +468,7 @@ impl Session {
         &mut self,
         kind: Kind,
         approved: Option<Pending>,
-        once: bool,
+        stage: Stage,
     ) -> Result<Option<Value>> {
         let (_config_guard, bound) = self.active_model(false)?;
         let v = bound.service;
@@ -427,37 +477,31 @@ impl Session {
         }
         let profile = self.profile_identity()?;
         let mut identity = json!({"link":bound.link,"model":bound.policy.model,"profile":profile});
-        let plan = self.studio.as_mut().ok_or(STALE)?.query(
-            "xide.Studio",
-            match kind {
-                Kind::Names => "listing_plan",
-                Kind::Connector => "connector_plan",
-                Kind::Program | Kind::Command => "native_plan",
-                Kind::ReadTree | Kind::WriteTree => return Err(STALE.into()),
-                Kind::Read => "reading_plan",
-                Kind::Create | Kind::Write => "writing_plan",
-            },
-            identity.clone(),
-        )?;
+        let mut args = identity.clone();
+        args["kind"] = json!(kind);
+        args["stage"] = json!(stage);
+        let reply =
+            self.studio
+                .as_mut()
+                .ok_or(STALE)?
+                .query("xide.Studio", "desktop_approval", args)?;
+        let (plan, check_tree) = match super::checked_reply::<DesktopApproval>(reply)? {
+            DesktopApproval::Ordinary if approved.is_none() => return Ok(Some(Value::Null)),
+            DesktopApproval::Scoped { plan, tree } => (Value::String(plan), tree),
+            _ => return Err(STALE.into()),
+        };
+        // A scope must never be widened, narrowed or reclassified by a reply.
+        let once = stage == Stage::Single;
+        let raw = plan.as_str().ok_or(STALE)?;
+        if approved.as_ref().is_some_and(|p| p.plan != raw)
+            || (check_tree && !(kind.writing() || kind == Kind::Read))
+            || (approved.is_some() && check_tree != (stage == Stage::Directory))
+        {
+            return Err(STALE.into());
+        }
         if kind == Kind::Connector {
-            let Some(raw) = plan.as_str() else {
-                return if approved.is_none() {
-                    Ok(Some(Value::Null))
-                } else {
-                    Err(STALE.into())
-                };
-            };
             let address = v.address()?.0;
             return self.connector(identity, raw, &address, _config_guard, approved);
-        }
-        if (kind.writing() || kind.native()) && plan.is_null() && approved.is_none() {
-            return Ok(Some(Value::Null));
-        }
-        let raw = plan
-            .as_str()
-            .ok_or("仅支持已保存项目的普通目录列名或非敏感 txt、md 正文。")?;
-        if kind.writing() && approved.is_none() {
-            self.claim_write(&identity, &plan, false)?;
         }
         let [base, content] = if kind.writing() {
             serde_json::from_str::<[String; 2]>(raw).map_err(why)?
@@ -598,9 +642,6 @@ impl Session {
             Local::Names(b) => b.proof(n, &req),
         };
         let expires = if let Some(pending) = &approved {
-            if pending.plan != raw {
-                return Err(STALE.into());
-            }
             pending.shown["offer"]["expires"].as_i64().ok_or(STALE)?
         } else {
             host.offer_expiry()?
@@ -630,11 +671,8 @@ impl Session {
             }
         }
         let mut tree_choice = None;
-        let confirmation = approved.as_ref().and_then(|p| p.tree.as_ref());
-        if !once
-            && (kind.writing() || kind == Kind::Read)
-            && (approved.is_none() || confirmation.is_some())
-        {
+        if check_tree {
+            let confirmation = approved.as_ref().and_then(|p| p.tree.as_ref());
             if confirmation.is_some()
                 && (existing.is_some()
                     || host.approval(&value, None, false)? != approved.as_ref().ok_or(STALE)?.shown)
@@ -759,7 +797,7 @@ impl Session {
             let Local::Scoped(b) = &book else {
                 return Err(STALE.into());
             };
-            self.claim_write(&identity, &plan, true)?;
+            self.claim_write(&identity, &plan)?;
             let outcome = if kind == Kind::Create {
                 b.write_file(serial, &subject, &leaf, content.as_bytes())
                     .map(|_| None)

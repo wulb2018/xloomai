@@ -1820,6 +1820,64 @@ strand Studio @1 {
         }
     }
 
+    /// 根据仍在等待的动作重新计算授权对象。普通确认只在首次展示时可选。
+    /// kind: 首次为宿主预检的分类，确认时为当初展示的实际分类
+    /// stage: 仅来自受信宿主与设置线核实的本次点击
+    tool desktop_approval(
+        link: Connection,
+        model: String,
+        profile: String,
+        kind: String,
+        stage: ApprovalStage,
+    ) -> Result[DesktopApproval, String] {
+        hold {
+            const action = approval_kind()
+            const stale = "目标、项目、模型或审批已变化。请重新申请。"
+            const writing_file = kind == "create" or kind == "write"
+            if action.is_empty() or (writing_file and action != "change") or (
+                not writing_file
+                and (action != kind or action == "change")
+            ) {
+                return err(stale)
+            }
+            const first = stage == ApprovalStage.initial
+            if (stage == ApprovalStage.directory and not approval_file(kind)) or (
+                stage == ApprovalStage.single
+                and not writing_file
+            ) or (writing_file and not first and not guarded_write) {
+                return err(stale)
+            }
+            const candidate = match action {
+                "names" => listing_plan(link: link, model: model, profile: profile)
+                "read" => reading_plan(link: link, model: model, profile: profile)
+                "change" => writing_plan(link: link, model: model, profile: profile)
+                "program" => native_plan(link: link, model: model, profile: profile)
+                "command" => native_plan(link: link, model: model, profile: profile)
+                "connector" => connector_plan(link: link, model: model, profile: profile)
+                _ => none
+            }
+            const plan = candidate else {
+                if not first or (writing_file and guarded_write) {
+                    return err(stale)
+                }
+                if action == "read" or action == "names" {
+                    return err("仅支持已保存项目的普通目录列名或非敏感 txt、md 正文。")
+                }
+                return ok(DesktopApproval.ordinary)
+            }
+            // 与生成计划在同一个 hold 内生效，即便随后展示失败也不能退回普通覆盖。
+            if writing_file {
+                set guarded_write = true
+            }
+            return ok(
+                DesktopApproval.scoped(
+                    plan: plan,
+                    tree: approval_file(kind) and (first or stage == ApprovalStage.directory),
+                ),
+            )
+        }
+    }
+
     /// 只从 X 的待确认请求取路径，页面不提供授权目标。列名与正文不可互换。
     tool listing_plan(link: Connection, model: String, profile: String) -> Option[String] {
         return access_plan(link: link, model: model, profile: profile, kind: "list_folder")

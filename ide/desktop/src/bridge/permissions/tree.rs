@@ -179,7 +179,7 @@ impl Session {
                 host.save_history()
             };
             let tool = if q.kind.writing() {
-                self.claim_write(q.identity, q.plan, true)?;
+                self.claim_write(q.identity, q.plan)?;
                 let outcome = if q.kind == Kind::Create {
                     book.create_tree_file(serial, &subject, &tree, &relative, q.content.as_bytes())
                         .map(|_| "新建完成".to_string())

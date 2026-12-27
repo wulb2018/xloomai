@@ -923,6 +923,9 @@ windowChannel.receive( ({data:r}) => {
     case 'settings': {
       const changed = !!config;
       config = r;
+      const kinds = $('permissionKind'), selected = kinds.value;
+      kinds.replaceChildren(...r.permissionCategories.map(item => new Option(item.title, item.kind)));
+      if (selected) kinds.value = selected;
       refresh();
       if (r.damaged && !changed) show('模型设置损坏，已离线打开。请从 X 菜单进入模型设置，核对后再恢复。',true);
       if (changed) {

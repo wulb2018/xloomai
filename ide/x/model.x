@@ -618,6 +618,51 @@ strand Settings @1 {
         return installation(bin)
     }
 
+    /// 本地授权记录的分类和顺序。首项也是旧页面省略分类时的默认项。
+    tool approval_catalog() -> List[ApprovalCategory] {
+        return [
+            ApprovalCategory { kind: "names", title: "目录名称" },
+            ApprovalCategory { kind: "read", title: "文件正文" },
+            ApprovalCategory { kind: "readTree", title: "目录内读取" },
+            ApprovalCategory { kind: "writeTree", title: "目录内写入" },
+            ApprovalCategory { kind: "create", title: "新建文件" },
+            ApprovalCategory { kind: "write", title: "改写文件" },
+            ApprovalCategory { kind: "program", title: "前台程序" },
+            ApprovalCategory { kind: "command", title: "前台命令" },
+            ApprovalCategory { kind: "connector", title: "连接器工具" },
+        ]
+    }
+
+    /// 只接受本窗口核实的匹配情况。目录票不得改作单次写入或单文件长期授权。
+    /// elapsed_ms: 本窗口用单调时钟量出的经过时间，向上取整
+    tool approval_stage(
+        kind: String,
+        exact: Bool,
+        directory: Bool,
+        once: Bool,
+        elapsed_ms: I64,
+    ) -> Option[ApprovalStage] {
+        if elapsed_ms < 0 or elapsed_ms > 300000 or exact == directory {
+            return none
+        }
+        if once {
+            if exact and (kind == "create" or kind == "write") {
+                return some(ApprovalStage.single)
+            }
+            return none
+        }
+        if directory {
+            if approval_file(kind) {
+                return some(ApprovalStage.directory)
+            }
+            return none
+        }
+        if approval_file(kind) or ["names", "program", "command", "connector"].contains(kind) {
+            return some(ApprovalStage.exact)
+        }
+        return none
+    }
+
     /// 在桌面选择短命令的接收者。不接收对话正文、附件路径和命令参数。
     /// head: 斜杠命令名，普通对话为空
     /// bare: 命令后没有参数

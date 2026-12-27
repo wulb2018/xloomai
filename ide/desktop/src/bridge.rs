@@ -599,6 +599,7 @@ impl Session {
         let catalog: Vec<Vendor> =
             serde_json::from_value(settings.settings("providers", json!({}))?).map_err(why)?;
         let suggestions = settings.settings("suggestions", json!({}))?;
+        let history = permissions::History::load(&mut settings)?;
         let listeners =
             serde_json::from_value(settings.settings("listeners", json!({}))?).map_err(why)?;
         let file = base().join("settings.json");
@@ -633,7 +634,7 @@ impl Session {
             dictation: None,
             config,
             document,
-            history: Default::default(),
+            history,
             profiles,
             revision,
             resident_review: None,
@@ -668,6 +669,7 @@ impl Session {
         data["commands"] = json!(self.commands);
         data["revision"] = json!(self.revision);
         data["permissionHistory"] = json!(self.history_available());
+        data["permissionCategories"] = self.history.categories();
         data["damaged"] = json!(self.document.damaged);
         data["services"] = json!(self.catalog);
         data["listeners"] = json!(self.listeners);
@@ -1701,7 +1703,7 @@ impl Session {
             return Err("设置页面已过期，请重新打开设置。".into());
         }
         if op == "rememberListing" && self.busy.is_none() {
-            return self.remember_listing(&request);
+            return self.answer_listing(&request, false);
         }
         // Only an idle, standalone command from the trusted editor can
         // retain an offer. An app reply and an attachment are never consent.
@@ -1720,7 +1722,7 @@ impl Session {
                 self.history.clear_offer();
                 return Err("写入确认不能附带文件，请重新申请。".into());
             }
-            return self.confirm_write_once(&request);
+            return self.answer_listing(&request, true);
         }
         if !standalone || !command.is_some_and(|(c, s)| s == c.clock) {
             self.history.clear_offer();

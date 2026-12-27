@@ -15,6 +15,29 @@ fn desktop_commands() -> DesktopCommands {
     }
 }
 
+// 界面只看分类与标题。票据、计时起点、提供方账本及实际对象留在受信宿主。
+record ApprovalCategory {
+    kind: String
+    title: String
+}
+
+choice ApprovalStage {
+    initial
+    exact
+    directory
+    single
+}
+
+choice DesktopApproval {
+    ordinary
+    scoped(plan: String, tree: Bool)
+}
+
+// 目录读取和写入只能由单文件申请派生，不能直接请求目录权限。
+fn approval_file(kind: String) -> Bool {
+    return kind == "read" or kind == "create" or kind == "write"
+}
+
 // 只决定交给哪个接收者，主控仍需核对项目、模型和待确认事项。
 // 发行版限制、目录身份、实际运行的进程和已收回的权限由宿主独立检查。
 choice SessionAction {
