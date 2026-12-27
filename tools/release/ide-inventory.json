@@ -8,11 +8,12 @@
         34
       ],
       "ide/desktop/build.rs": [
-        10,
-        11,
         12,
-        38,
-        40
+        48,
+        49,
+        50,
+        76,
+        78
       ],
       "ide/desktop/pack.cmd": [
         21,
@@ -92,23 +93,8 @@
       ]
     },
     "embedded": {
-      "ide/desktop/src/bridge.rs": [
-        1012,
-        1013,
-        1014,
-        1015,
-        1016,
-        1017,
-        1018,
-        1019,
-        1020,
-        1021,
-        1022,
-        1023,
-        1024,
-        1025,
-        1026,
-        1027
+      "ide/desktop/build.rs": [
+        37
       ],
       "ide/desktop/src/desktop.rs": [
         240,
@@ -159,8 +145,9 @@
         32
       ],
       "ide/desktop/build.rs": [
-        13,
-        38
+        42,
+        51,
+        76
       ],
       "ide/desktop/bundle/src/bin/x-install.rs": [
         141,
@@ -177,9 +164,9 @@
         223
       ],
       "ide/desktop/src/bridge.rs": [
-        83,
-        85,
-        509
+        121,
+        123,
+        580
       ],
       "ide/desktop/src/desktop.rs": [
         43
@@ -381,10 +368,13 @@
         236
       ],
       "ide/x/agent.x": [
-        759
+        762
       ]
     },
     "tool_lookup": {
+      "ide/desktop/build.rs": [
+        37
+      ],
       "ide/desktop/bundle/src/bin/x-install.rs": [
         134,
         135,
@@ -400,10 +390,9 @@
       ],
       "ide/desktop/src/bridge.rs": [
         40,
-        90,
-        153,
-        498,
-        1032
+        128,
+        191,
+        569
       ],
       "ide/desktop/src/desktop.rs": [
         281,
@@ -731,7 +720,7 @@
     ".sh": 4,
     ".svg": 2,
     ".toml": 7,
-    ".x": 31,
+    ".x": 32,
     ".xaml": 1
   },
   "ide": [
@@ -743,7 +732,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "e403d38fc52620c7833ab31add19be5ba0b59f4631e793e73830b9e189f982e2",
+  "inputs_sha256": "9536113fd9d14b8ec90845112f983dc78eb1be75fc21acce2db2f22514560fd4",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
@@ -762,7 +751,7 @@
       "tracked_lock": true
     },
     "ide/x": {
-      "sources": 15,
+      "sources": 16,
       "tracked_lock": true
     }
   }
