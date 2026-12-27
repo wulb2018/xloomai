@@ -612,6 +612,18 @@ fn desktop_plan(tray: Bool, installed: Bool, resume: Bool) -> WindowPlan {
 
 /// 设置窗口和宿主都从这里取得允许的厂商和窗口菜单，不需要授予任何权限。
 strand Settings @1 {
+    /// 选择请求接收者以及探测和审批的去留。停止由本机直接执行。
+    /// facts: 受信窗口核实的命令、版本、草稿和忙闲状态
+    tool window_request(facts: WindowFacts) -> WindowDecision {
+        return window_decision(facts)
+    }
+
+    /// 决定主控回执的唯一用途。先绑定页面，成功后才允许接管试运行实例。
+    /// facts: 从内置主控回执提取的标志，不含业务数据
+    tool window_reply(facts: PanelFacts) -> Result[PanelStep, String] {
+        return panel_step(facts)
+    }
+
     /// 根据本机安装目录选择启动文件。结果只描述位置，不授予执行或目录权限。
     /// bin: 宿主提供的受信安装目录
     tool installed_paths(bin: String) -> Result[Installation, String] {

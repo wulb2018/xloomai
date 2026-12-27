@@ -705,6 +705,13 @@ strand Studio @1 {
         if unit_name == "controller.Editor" and not names.get("publish_locked").is_some() {
             return err("设置写入组件缺少 publish_locked。请更新完整的桌面包。")
         }
+        if unit_name == "xide.Settings" {
+            for required in ["window_request", "window_reply"] {
+                if not names.get(required).is_some() {
+                    return err("窗口分派组件缺少 \{required}。请更新完整的桌面包。")
+                }
+            }
+        }
         if unit_name == "controller.Configuration" {
             for required in ["prepare_desktop", "desktop_published"] {
                 if not names.get(required).is_some() {

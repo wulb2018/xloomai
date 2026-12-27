@@ -74,12 +74,20 @@ impl Installation {
                 return Err(format!("安装目录与组件 {member} 不符，请检查桌面包。"));
             }
         }
+        let actual = settings.tools()?;
+        let tools = actual["strands"][0]["tools"]
+            .as_array()
+            .ok_or("无法读取窗口组件。")?;
+        for name in ["window_request", "window_reply"] {
+            if !tools.iter().any(|t| t["name"] == name) {
+                return Err(format!("窗口分派组件缺少 {name}，请检查完整的桌面包。"));
+            }
+        }
         if crate::package::checking_boot() {
             let expected: Value = serde_json::from_reader(
                 fs::File::open(bin.join("xide.Settings.tools.json")).map_err(why)?,
             )
             .map_err(why)?;
-            let actual = settings.tools()?;
             if expected["strand"] != "xide.Settings"
                 || expected["version"] != 1
                 || !["begin_studio", "continue_studio", "cancel_studio"]
@@ -287,6 +295,50 @@ impl DesktopCommands {
                 && !words[..i].contains(word)
         })
     }
+}
+
+// No payloads or capabilities in the decision. X chooses the destination,
+// the host checks it against the original operation and live objects.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowDecision {
+    cancel_probe: bool,
+    clear_offer: bool,
+    task: WindowTask,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum WindowTask {
+    IgnoreRequest,
+    Problem { reason: String },
+    TryModel,
+    ProbeError { reason: String },
+    Approve { once: bool },
+    Subscribe,
+    RepeatMenu,
+    Credential { erase: bool },
+    AnswerDraft,
+    Observation,
+    PageRequest,
+    Reopen,
+    Rebuild,
+    EditModel,
+    SendInput { application: bool },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum PanelStep {
+    InvokeTool { unmount: bool },
+    ReleaseHandle,
+    AskDraft,
+    PresentPages { promote: bool },
+    FinishPage,
+    RequestKey,
+    Paint,
+    OpenImage,
+    ShowAnswer { approval: bool },
 }
 
 // Only these transports are available. The opaque route travels between
@@ -794,6 +846,7 @@ impl Session {
 
     fn reset_studio(&mut self) {
         self.studio = None;
+        self.channel.clear();
         self.history.clear_offer();
         self.resident_review = None;
         self.poll = None;
@@ -1428,100 +1481,135 @@ impl Session {
             }
             if app {
                 post(json!({"event":"answer","text":r["ok"]}));
-            } else if let Some(data) = r["ok"]["io"].as_str().filter(|s| !s.is_empty()) {
-                let op = serde_json::from_str::<Value>(data).map_err(why)?;
+            } else {
+                self.studio_panel(&r["ok"])?;
+            }
+        }
+        Ok(())
+    }
+
+    // Accept only the built-in Studio output. App replies, status messages
+    // and replacement receipts do not enter this protocol.
+    fn studio_panel(&mut self, panel: &Value) -> Result<()> {
+        // Only the very next reply to a trial may transfer this pipe.
+        let from_trial = std::mem::take(&mut self.channel) == "trial";
+        let nonempty = |key: &str| panel[key].as_str().filter(|s| !s.is_empty());
+        let data = nonempty("io");
+        let screen = nonempty("screen");
+        let image = nonempty("image");
+        let decode = |text: &str| serde_json::from_str::<Value>(text).map_err(why);
+        let op = data.map(decode).transpose()?.unwrap_or_default();
+        let mut page = screen.map(decode).transpose()?.unwrap_or_default();
+        let release = op["channel"] == "release_job";
+        let start_player = op["channel"] == "player" && op["start"] == true;
+        let parallel = page["parallel"].as_u64().is_some_and(|n| n > 0);
+        let step: PanelStep = checked_reply(self.settings.call(
+            "window_reply",
+            json!({"facts":{
+                "io":data.is_some(), "screen":screen.is_some(), "image":image.is_some(),
+                "review":panel["review"] == true, "release":release, "start_player":start_player,
+                "asks_draft":page["askDraft"] == true, "pages":page["pages"].is_object(),
+                "receipt":page.get("pageTicket").is_some(), "credential":page["vault"].is_string(),
+                "from_trial":from_trial, "parallel":parallel
+            }}),
+        )?)?;
+        let invalid = "主控回执与窗口动作不符。";
+        let message = &panel["message"];
+        match step {
+            PanelStep::InvokeTool { unmount } if !release && unmount == start_player => {
+                let data = data.ok_or(invalid)?;
                 self.channel = op["channel"].as_str().unwrap_or_default().into();
+                if unmount {
+                    post(json!({"event":"unmount"}));
+                }
                 match self.channel.as_str() {
                     "parallel" => self
                         .parallel
                         .begin(data, &self.group, &self.bin, &self.root),
-                    "player" => {
-                        if op["start"] == true {
-                            post(json!({"event":"unmount"}));
-                        }
-                        self.player.begin(data, &self.group, &self.bin, &self.root)
-                    }
-                    "release_job" => {
-                        let id = op["id"].as_u64().ok_or("缺少后台命令编号")?;
-                        self.processes.release(id)?;
-                        post(json!({"event":"answer","text":r["ok"]["message"],"review":false}));
-                        return Ok(());
-                    }
+                    "player" => self.player.begin(data, &self.group, &self.bin, &self.root),
                     "process" => self.processes.begin(op),
                     _ => self.device.begin(data, &self.group, &self.bin, &self.root),
                 }
                 self.busy = Some(false);
                 self.waiting = true;
                 post(json!({"event":"phase","text":"正在等待工具响应"}));
-            } else if let Some(screen) = r["ok"]["screen"].as_str().filter(|s| !s.is_empty()) {
-                let mut page: Value = serde_json::from_str(screen).map_err(why)?;
-                if page["askDraft"] == true {
-                    if !Self::draft_matches(&self.page_ticket, &page["request"]) {
-                        return Err("草稿与当前页面请求不符。".into());
-                    }
-                    self.draft_serial = self.draft_serial.checked_add(1).ok_or("审批编号耗尽")?;
-                    self.draft_pending = Some(self.draft_serial.to_string());
-                    page["decision"] = json!(self.draft_pending);
+                return Ok(());
+            }
+            PanelStep::ReleaseHandle if release => {
+                let id = op["id"].as_u64().ok_or("缺少后台命令编号")?;
+                self.processes.release(id)?;
+                post(json!({"event":"answer","text":message,"review":false}));
+                return Ok(());
+            }
+            PanelStep::AskDraft if page["askDraft"] == true => {
+                if !Self::draft_matches(&self.page_ticket, &page["request"]) {
+                    return Err("草稿与当前页面请求不符。".into());
                 }
-                if self.channel == "trial" && page["parallel"].as_u64().is_some_and(|n| n > 0) {
-                    // Promote the exact pipe that passed the X health checks.
+                self.draft_serial = self.draft_serial.checked_add(1).ok_or("审批编号耗尽")?;
+                self.draft_pending = Some(self.draft_serial.to_string());
+                page["decision"] = json!(self.draft_pending);
+            }
+            PanelStep::PresentPages { promote }
+                if page["pages"].is_object() && (!promote || (from_trial && parallel)) =>
+            {
+                // A trial pipe is not published until the exact document has
+                // been attached. WebView messages cannot attach documents.
+                self.page_generation = self.page_generation.checked_add(1).ok_or("文档编号耗尽")?;
+                let document = self.studio.as_mut().ok_or("主控未启动")?.query(
+                    "xide.Studio",
+                    "attach_page",
+                    json!({"generation":self.page_generation}),
+                )?;
+                let owner = document["id"].as_u64();
+                if document["generation"] != self.page_generation
+                    || !matches!(owner, Some(1..=9_007_199_254_740_991))
+                    || (owner != Some(1)) != (page["separate"] == true)
+                {
+                    return Err("无法绑定应用页面，请重新打开。".into());
+                }
+                if promote {
                     self.parallel = std::mem::take(&mut self.device);
                 }
-                if page["pages"].is_object() {
-                    // Only a presentation returned by Studio can create a new document.
-                    // Do not expose an attach operation to WebView messages.
-                    self.page_generation =
-                        self.page_generation.checked_add(1).ok_or("文档编号耗尽")?;
-                    let document = h.query(
-                        "xide.Studio",
-                        "attach_page",
-                        json!({"generation":self.page_generation}),
-                    )?;
-                    let owner = document["id"].as_u64();
-                    if document["generation"] != self.page_generation
-                        || !matches!(owner, Some(1..=9_007_199_254_740_991))
-                        || (owner != Some(1)) != (page["separate"] == true)
-                    {
-                        return Err("无法绑定应用页面，请重新打开。".into());
-                    }
-                    self.detach = None;
-                    page["document"] = document;
-                }
-                if let Some(number) = page.get("pageTicket") {
-                    let Some((ticket, document)) = &self.page_ticket else {
-                        return Ok(());
-                    };
-                    if number.as_u64() != Some(*ticket) || &page["document"] != document {
-                        return Err("页面回执与请求不符。".into());
-                    }
-                    self.page_ticket = None;
-                }
-                if let Some(slot) = page["vault"].as_str() {
-                    let (group, address) = if let Some(app) = page["app"].as_str() {
-                        let host = page["host"].as_str().ok_or("缺少应用服务地址")?;
-                        (format!("xapp-{app}"), x_keys::check(slot, host)?)
-                    } else {
-                        (
-                            format!("ext-{}", self.group),
-                            crate::io::binding(slot, page["url"].as_str().unwrap_or_default())?,
-                        )
-                    };
-                    self.vault = Some((slot.to_owned(), address, group));
-                }
-                post(json!({"event":"screen","page":page,"text":r["ok"]["message"]}));
-            } else if let Some(path) = r["ok"]["image"].as_str().filter(|s| !s.is_empty()) {
-                self.device = Default::default();
-                self.open(path)?;
-            } else {
-                self.device = Default::default();
-                if r["ok"]["review"] == true && self.listing_review(&r["ok"]["message"])? {
-                    return Ok(());
-                }
-                post(
-                    json!({"event":"answer","text":r["ok"]["message"],"review":r["ok"]["review"]}),
-                );
+                self.detach = None;
+                page["document"] = document;
             }
+            PanelStep::FinishPage if page.get("pageTicket").is_some() => {
+                let Some((ticket, document)) = &self.page_ticket else {
+                    return Ok(());
+                };
+                if page["pageTicket"].as_u64() != Some(*ticket) || &page["document"] != document {
+                    return Err("页面回执与请求不符。".into());
+                }
+                self.page_ticket = None;
+            }
+            PanelStep::RequestKey => {
+                let slot = page["vault"].as_str().ok_or(invalid)?;
+                let (group, address) = if let Some(app) = page["app"].as_str() {
+                    let host = page["host"].as_str().ok_or("缺少应用服务地址")?;
+                    (format!("xapp-{app}"), x_keys::check(slot, host)?)
+                } else {
+                    (
+                        format!("ext-{}", self.group),
+                        crate::io::binding(slot, page["url"].as_str().unwrap_or_default())?,
+                    )
+                };
+                self.vault = Some((slot.to_owned(), address, group));
+            }
+            PanelStep::Paint if screen.is_some() => {}
+            PanelStep::OpenImage => {
+                self.device = Default::default();
+                return self.open(image.ok_or(invalid)?);
+            }
+            PanelStep::ShowAnswer { approval } if approval == (panel["review"] == true) => {
+                self.device = Default::default();
+                if !approval || !self.listing_review(message)? {
+                    post(json!({"event":"answer","text":message,"review":approval}));
+                }
+                return Ok(());
+            }
+            _ => return Err(invalid.into()),
         }
+        post(json!({"event":"screen","page":page,"text":message}));
         Ok(())
     }
 
@@ -1712,55 +1800,10 @@ impl Session {
 
     fn receive_task(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
-        if matches!(
-            op,
-            "save" | "removeModel" | "forget" | "rebuildSettings" | "stop" | "probe"
-        ) {
-            self.cancel_probe(None);
-        }
-        if op == "probe" {
-            let ticket = request["ticket"].clone();
-            let outcome = if self.busy.is_some() {
-                Err("请等待当前操作结束。".into())
-            } else {
-                self.configure(request)
-            };
-            if let Err(e) = outcome {
-                post(json!({"event":"probe","ticket":ticket,"result":{"error":e}}));
-            }
-            return Ok(());
-        }
-        if matches!(op, "save" | "removeModel" | "forget" | "rebuildSettings")
-            && request["revision"].as_i64() != Some(self.revision)
-        {
-            return Err("设置页面已过期，请重新打开设置。".into());
-        }
-        if op == "rememberListing" && self.busy.is_none() {
-            return self.answer_listing(&request, false);
-        }
-        // Only an idle, standalone command from the trusted editor can
-        // retain an offer. An app reply and an attachment are never consent.
-        let input = request["input"].as_str().filter(|_| {
-            op == "submit"
-                && self.busy.is_none()
-                && request["app"] != true
-                && request.get("dialogue").is_none()
-        });
-        let command = self.commands.as_ref().zip(input);
-        let standalone = request
-            .get("files")
-            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
-        if self.history.write_pending() && command.is_some_and(|(c, s)| s.trim() == c.confirm) {
-            if !standalone {
-                self.history.clear_offer();
-                return Err("写入确认不能附带文件，请重新申请。".into());
-            }
-            return self.answer_listing(&request, true);
-        }
-        if !standalone || !command.is_some_and(|(c, s)| s == c.clock) {
-            self.history.clear_offer();
-        }
+        // Stopping the active work cannot require a successful policy call.
         if op == "stop" {
+            self.cancel_probe(None);
+            self.history.clear_offer();
             self.stop_startup();
             let cancelled = self.stop_native();
             self.draft_pending = None;
@@ -1777,118 +1820,189 @@ impl Session {
             }
             cancelled?;
             post(json!({"event":"stopped","app":self.app.is_some()}));
-        } else if self.busy.is_none() {
-            match op {
-                "init" => {
-                    // A second subscription must not restart an installed application.
-                    if let Some(items) = &self.window_menu {
-                        post(json!({"event":"windowMenu","items":items}));
-                        self.info();
-                        return Ok(());
-                    }
-                    let tray = request["tray"] == true;
-                    let installed = self.bin.join("release.json").is_file();
-                    let resume = env::args().nth(1).as_deref() == Some("--app");
-                    let mut reply = self.settings.call(
-                        "window_plan",
-                        json!({
-                            "tray":tray, "installed":installed, "resume":resume,
-                        }),
-                    )?;
-                    let plan: x_window_host::Plan =
-                        serde_json::from_value(reply.clone()).map_err(why)?;
-                    let commands: DesktopCommands =
-                        serde_json::from_value(reply["commands"].take()).map_err(why)?;
-                    if !plan.valid(tray) || !reply["menu"].is_object() || !commands.valid() {
-                        return Err("窗口方案无效，请检查安装目录。".into());
-                    }
-                    let release = commands.release.clone();
-                    self.commands = Some(commands);
-                    self.window_menu = Some(reply["menu"].clone());
-                    crate::desktop::install(plan, reply["menu"].take());
-                    self.info();
-                    match reply["startup"].as_str() {
-                        Some("release") if installed => {
-                            self.submit(&release, false, vec![], None)?
-                        }
-                        Some("resume") if resume && !installed => self.open(&self.last.clone())?,
-                        Some("idle") => {}
-                        _ => return Err("无法识别窗口启动请求。".into()),
-                    }
+            return Ok(());
+        }
+
+        // Derive command matches here. No user input or files, not even a
+        // slash-prefixed word, enter the request dispatch protocol.
+        let operation = match op {
+            "submit" | "probe" | "save" | "removeModel" | "forget" | "rebuildSettings"
+            | "rememberListing" | "init" | "vault" | "chooseDraft" | "observed" | "page"
+            | "resume" => op,
+            _ => "",
+        };
+        let application = request["app"] == true;
+        let command = self
+            .commands
+            .as_ref()
+            .zip(request["input"].as_str())
+            .filter(|_| op == "submit" && !application && request.get("dialogue").is_none());
+        let attached = request
+            .get("files")
+            .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty));
+        let confirm = command.is_some_and(|(c, s)| s.trim() == c.confirm);
+        let current = request["revision"].as_i64() == Some(self.revision);
+        let matching_draft = op == "chooseDraft"
+            && self.draft_pending.as_deref().is_some_and(|ticket| {
+                request["ticket"].as_str() == Some(ticket)
+                    && Self::draft_matches(&self.page_ticket, &request["request"])
+            });
+        let decision = self
+            .settings
+            .call(
+                "window_request",
+                json!({"facts":{
+                    "operation":operation, "busy":self.busy.is_some(), "current":current,
+                    "subscribed":self.window_menu.is_some(), "writing":self.history.write_pending(),
+                    "confirm":confirm, "clock":command.is_some_and(|(c,s)| s == c.clock),
+                    "attached":attached, "matching_draft":matching_draft,
+                    "application":application, "erase":request["forget"] == true
+                }}),
+            )
+            .and_then(|v| serde_json::from_value::<WindowDecision>(v).map_err(why));
+        let decision = match decision {
+            Ok(d) => d,
+            Err(e) => {
+                self.history.clear_offer();
+                self.cancel_probe(None);
+                if op != "probe" {
+                    return Err(e);
                 }
-                "vault" => {
-                    let (slot, address, group) =
-                        self.vault.as_ref().ok_or("请先选择要设置凭据的服务。")?;
-                    let keys = Keys::open(group)?;
-                    if request["forget"] == true {
-                        keys.remove(slot)?;
-                    } else {
-                        let secret =
-                            Secret::new(request["value"].as_str().unwrap_or("").trim().to_owned());
-                        keys.set(slot, address, &secret)?;
-                    }
-                    self.vault = None;
-                    post(json!({"event":"answer","text":"已更新系统凭据。"}));
+                post(json!({"event":"probe","ticket":request["ticket"],"result":{"error":e}}));
+                return Ok(());
+            }
+        };
+        if decision.cancel_probe {
+            self.cancel_probe(None);
+        }
+        if decision.clear_offer {
+            self.history.clear_offer();
+        }
+        match decision.task {
+            WindowTask::IgnoreRequest => {}
+            WindowTask::Problem { reason } => return Err(reason),
+            WindowTask::ProbeError { reason } if op == "probe" => {
+                post(json!({"event":"probe","ticket":request["ticket"],"result":{"error":reason}}));
+            }
+            _ if self.busy.is_some() => return Err("当前操作尚未结束。".into()),
+            WindowTask::TryModel if op == "probe" => {
+                let ticket = request["ticket"].clone();
+                if let Err(e) = self.configure(request) {
+                    post(json!({"event":"probe","ticket":ticket,"result":{"error":e}}));
                 }
-                "chooseDraft" => {
-                    let Some(ticket) = self.draft_pending.as_deref() else {
-                        return Ok(());
-                    };
-                    if request["ticket"].as_str() != Some(ticket)
-                        || !Self::draft_matches(&self.page_ticket, &request["request"])
-                    {
-                        return Ok(());
-                    }
-                    self.draft_pending = None;
-                    self.studio.as_mut().ok_or("应用已停止。")?.call(
-                        1,
-                        "xide.Studio",
-                        "choose_draft",
-                        json!({"allow":request["allow"] == true}),
-                        60000,
-                    )?;
-                    self.busy = Some(false);
+            }
+            WindowTask::Approve { once: false } if op == "rememberListing" => {
+                self.answer_listing(&request, false)?;
+            }
+            WindowTask::Approve { once: true }
+                if confirm && !attached && self.history.write_pending() =>
+            {
+                self.answer_listing(&request, true)?;
+            }
+            WindowTask::RepeatMenu if op == "init" => {
+                let items = self.window_menu.as_ref().ok_or("窗口还未启动。")?;
+                post(json!({"event":"windowMenu","items":items}));
+                self.info();
+            }
+            WindowTask::Subscribe if op == "init" && self.window_menu.is_none() => {
+                let tray = request["tray"] == true;
+                let installed = self.bin.join("release.json").is_file();
+                let resume = env::args().nth(1).as_deref() == Some("--app");
+                let mut reply = self.settings.call(
+                    "window_plan",
+                    json!({
+                        "tray":tray, "installed":installed, "resume":resume,
+                    }),
+                )?;
+                let plan: x_window_host::Plan =
+                    serde_json::from_value(reply.clone()).map_err(why)?;
+                let commands: DesktopCommands =
+                    serde_json::from_value(reply["commands"].take()).map_err(why)?;
+                if !plan.valid(tray) || !reply["menu"].is_object() || !commands.valid() {
+                    return Err("窗口方案无效，请检查安装目录。".into());
                 }
-                "observed" => {
-                    self.studio.as_mut().ok_or("请重新试运行。")?.call(
+                let release = commands.release.clone();
+                self.commands = Some(commands);
+                self.window_menu = Some(reply["menu"].clone());
+                crate::desktop::install(plan, reply["menu"].take());
+                self.info();
+                match reply["startup"].as_str() {
+                    Some("release") if installed => self.submit(&release, false, vec![], None)?,
+                    Some("resume") if resume && !installed => self.open(&self.last.clone())?,
+                    Some("idle") => {}
+                    _ => return Err("无法识别窗口启动请求。".into()),
+                }
+            }
+            WindowTask::Credential { erase }
+                if op == "vault" && erase == (request["forget"] == true) =>
+            {
+                let (slot, address, group) =
+                    self.vault.as_ref().ok_or("请先选择要设置凭据的服务。")?;
+                let keys = Keys::open(group)?;
+                if erase {
+                    keys.remove(slot)?;
+                } else {
+                    let secret =
+                        Secret::new(request["value"].as_str().unwrap_or("").trim().to_owned());
+                    keys.set(slot, address, &secret)?;
+                }
+                self.vault = None;
+                post(json!({"event":"answer","text":"已更新系统凭据。"}));
+            }
+            WindowTask::AnswerDraft if matching_draft => {
+                self.draft_pending = None;
+                self.studio.as_mut().ok_or("应用已停止。")?.call(
+                    1,
+                    "xide.Studio",
+                    "choose_draft",
+                    json!({"allow":request["allow"] == true}),
+                    60000,
+                )?;
+                self.busy = Some(false);
+            }
+            WindowTask::Observation if op == "observed" => {
+                self.studio.as_mut().ok_or("请重新试运行。")?.call(
                         1,
                         "xide.Studio",
                         "observed",
                         json!({"document":request["document"],"data":request["data"],"photo":request["photo"]}),
                         600000,
                     )?;
-                    self.poll = Some(Instant::now());
-                    self.busy = Some(false);
-                }
-                "page" => {
-                    let message = &request["message"];
-                    let ticket = message["number"].as_u64().ok_or("缺少页面调用编号")?;
-                    self.page_ticket = Some((ticket, message["document"].clone()));
-                    self.studio.as_mut().ok_or("请重新打开应用。")?.call(
-                        1,
-                        "xide.Studio",
-                        "page_call",
-                        json!({"message":message}),
-                        60000,
-                    )?;
-                    self.busy = Some(false);
-                }
-                "resume" => self.open(&self.last.clone())?,
-                "rebuildSettings" => self.rebuild()?,
-                "save" | "removeModel" | "forget" => self.configure(request)?,
-                "submit" => self.submit(
-                    request["input"].as_str().ok_or("没有输入")?,
-                    request["app"] == true,
-                    match request.get("files") {
-                        None => vec![],
-                        Some(value) => {
-                            serde_json::from_value(value.clone()).map_err(|_| "附件列表无效。")?
-                        }
-                    },
-                    request.get("dialogue"),
-                )?,
-                _ => {}
+                self.poll = Some(Instant::now());
+                self.busy = Some(false);
             }
+            WindowTask::PageRequest if op == "page" => {
+                let message = &request["message"];
+                let ticket = message["number"].as_u64().ok_or("缺少页面调用编号")?;
+                self.page_ticket = Some((ticket, message["document"].clone()));
+                self.studio.as_mut().ok_or("请重新打开应用。")?.call(
+                    1,
+                    "xide.Studio",
+                    "page_call",
+                    json!({"message":message}),
+                    60000,
+                )?;
+                self.busy = Some(false);
+            }
+            WindowTask::Reopen if op == "resume" => self.open(&self.last.clone())?,
+            WindowTask::Rebuild if op == "rebuildSettings" && current => self.rebuild()?,
+            WindowTask::EditModel if current && matches!(op, "save" | "removeModel" | "forget") => {
+                self.configure(request)?
+            }
+            WindowTask::SendInput {
+                application: target,
+            } if op == "submit" && target == application => self.submit(
+                request["input"].as_str().ok_or("没有输入")?,
+                target,
+                match request.get("files") {
+                    None => vec![],
+                    Some(value) => {
+                        serde_json::from_value(value.clone()).map_err(|_| "附件列表无效。")?
+                    }
+                },
+                request.get("dialogue"),
+            )?,
+            _ => return Err("窗口动作与当前请求不符。".into()),
         }
         Ok(())
     }
@@ -1928,6 +2042,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 let _ = s.stop_native();
                 s.busy = None;
                 s.waiting = false;
+                s.channel.clear();
                 s.device = Default::default();
                 let mut report = json!({"event":"error","text":e});
                 if let Some((ticket, document)) = s.page_ticket.take() {

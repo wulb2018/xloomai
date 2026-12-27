@@ -15,6 +15,175 @@ fn desktop_commands() -> DesktopCommands {
     }
 }
 
+// 窗口只给设置线已核实的事实。票据、表单、文件路径和输入原文不参与分派。
+record WindowFacts {
+    operation: String
+    busy: Bool
+    current: Bool
+    subscribed: Bool
+    writing: Bool
+    confirm: Bool
+    clock: Bool
+    attached: Bool
+    matching_draft: Bool
+    application: Bool
+    erase: Bool
+}
+
+choice WindowTask {
+    ignore_request
+    problem(reason: String)
+    try_model
+    probe_error(reason: String)
+    approve(once: Bool)
+    subscribe
+    repeat_menu
+    credential(erase: Bool)
+    answer_draft
+    observation
+    page_request
+    reopen
+    rebuild
+    edit_model
+    send_input(application: Bool)
+}
+
+record WindowDecision {
+    cancel_probe: Bool
+    clear_offer: Bool
+    task: WindowTask
+}
+
+fn window_decision(facts: WindowFacts) -> WindowDecision {
+    const op = facts.operation
+    const edit = ["save", "removeModel", "forget", "rebuildSettings"].contains(op)
+    var task = WindowTask.ignore_request
+    var discard = true
+    if op == "probe" {
+        set discard = false
+        set task = WindowTask.try_model
+        if facts.busy {
+            set task = WindowTask.probe_error(reason: "请等待当前操作结束。")
+        }
+    } else if edit and not facts.current {
+        set discard = false
+        set task = WindowTask.problem(reason: "设置页面已过期，请重新打开设置。")
+    } else if not facts.busy {
+        if op == "rememberListing" {
+            set discard = false
+            set task = WindowTask.approve(once: false)
+        } else if op == "submit" {
+            if facts.writing and facts.confirm and not facts.application {
+                if facts.attached {
+                    set task = WindowTask.problem(reason: "写入确认不能附带文件，请重新申请。")
+                } else {
+                    set discard = false
+                    set task = WindowTask.approve(once: true)
+                }
+            } else {
+                set discard = facts.application or facts.attached or not facts.clock
+                set task = WindowTask.send_input(application: facts.application)
+            }
+        } else if op == "init" {
+            set task = WindowTask.subscribe
+            if facts.subscribed {
+                set task = WindowTask.repeat_menu
+            }
+        } else if op == "vault" {
+            set task = WindowTask.credential(erase: facts.erase)
+        } else if op == "chooseDraft" and facts.matching_draft {
+            set task = WindowTask.answer_draft
+        } else if op == "observed" {
+            set task = WindowTask.observation
+        } else if op == "page" {
+            set task = WindowTask.page_request
+        } else if op == "resume" {
+            set task = WindowTask.reopen
+        } else if op == "rebuildSettings" {
+            set task = WindowTask.rebuild
+        } else if edit {
+            set task = WindowTask.edit_model
+        }
+    }
+    return WindowDecision { cancel_probe: edit or op == "probe", clear_offer: discard, task: task }
+}
+
+// 主控回执只有一种用途。没有页面正文、工具参数、程序路径或凭据地址。
+record PanelFacts {
+    io: Bool
+    screen: Bool
+    image: Bool
+    review: Bool
+    release: Bool
+    start_player: Bool
+    asks_draft: Bool
+    pages: Bool
+    receipt: Bool
+    credential: Bool
+    from_trial: Bool
+    parallel: Bool
+}
+
+choice PanelStep {
+    invoke_tool(unmount: Bool)
+    release_handle
+    ask_draft
+    present_pages(promote: Bool)
+    finish_page
+    request_key
+    paint
+    open_image
+    show_answer(approval: Bool)
+}
+
+fn panel_step(facts: PanelFacts) -> Result[PanelStep, String] {
+    const conflict = "主控回执包含冲突操作，请重新打开。"
+    if facts.io {
+        if facts.screen or facts.image or facts.review or (facts.release and facts.start_player) {
+            return err(conflict)
+        }
+        if facts.release {
+            return ok(PanelStep.release_handle)
+        }
+        return ok(PanelStep.invoke_tool(unmount: facts.start_player))
+    }
+    if facts.screen {
+        // 方案对话可同时标记 review，只展示对话，不能据此批准本机操作。
+        if facts.image {
+            return err(conflict)
+        }
+        if facts.asks_draft {
+            if facts.pages or facts.receipt or facts.credential {
+                return err(conflict)
+            }
+            return ok(PanelStep.ask_draft)
+        }
+        if facts.pages {
+            if facts.receipt or facts.credential {
+                return err(conflict)
+            }
+            return ok(PanelStep.present_pages(promote: facts.from_trial and facts.parallel))
+        }
+        if facts.receipt {
+            if facts.credential {
+                return err(conflict)
+            }
+            return ok(PanelStep.finish_page)
+        }
+        if facts.credential {
+            return ok(PanelStep.request_key)
+        }
+        return ok(PanelStep.paint)
+    }
+    if facts.image {
+        if facts.review {
+            return err(conflict)
+        }
+        return ok(PanelStep.open_image)
+    }
+    return ok(PanelStep.show_answer(approval: facts.review))
+}
+
 // 界面只看分类与标题。票据、计时起点、提供方账本及实际对象留在受信宿主。
 record ApprovalCategory {
     kind: String
