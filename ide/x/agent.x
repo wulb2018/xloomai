@@ -90,6 +90,8 @@ strand Studio @1 {
     need buildbox: project.Project@1
     var small: Bool = false
     var conversation: List[Message] = []
+    // 已读对话的内容指纹。空串仅表示尚未开始的匿名会话。
+    var history_stamp: String = ""
     var messages: List[json.Value] = []
     var queue: List[Action] = []
     var results: List[json.Value] = []
@@ -114,12 +116,15 @@ strand Studio @1 {
         return ok(())
     }
 
-    fn read_history(name: String) -> Result[List[Message], String] {
-        var path = "conversation.json"
-        if not name.is_empty() {
-            set path = "chats/\{name}.json"
+    fn history_file(name: String) -> String {
+        if name.is_empty() {
+            return "conversation.json"
         }
-        const raw = desk.read_text(path) else |why| {
+        return "chats/\{name}.json"
+    }
+
+    fn read_history(name: String) -> Result[List[Message], String] {
+        const raw = desk.read_text(history_file(name)) else |why| {
             match why {
                 missing(_) => {
                     return ok([])
@@ -144,13 +149,15 @@ strand Studio @1 {
         return ok(previous)
     }
 
+    fn loaded_chat(history: List[Message]) {
+        set history_stamp = copy(fingerprint(json.encode(history)))
+        set conversation = copy(history)
+    }
+
     fn load_chat() {
-        set conversation = copy([])
         set steps = copy("")
         set trace = copy("")
-        if not active.is_empty() {
-            set conversation = copy(read_history(active).unwrap_or([]))
-        }
+        loaded_chat(read_history(active).unwrap_or([]))
     }
 
     // 所需文件全部有效后再更换当前会话。找不到原项目时不能将副本加载到匿名会话。
@@ -158,10 +165,17 @@ strand Studio @1 {
         hold {
             var name = active
             var source = revision
-            if name.is_empty() {
+            // 已在聊的匿名会话按自身文件刷新。刚打开或主动新建后才查最近位置。
+            if name.is_empty() and conversation.is_empty() {
                 set name = match desk.read_text("last-chat.txt") {
                     ok(last) => last
-                    err(missing(_)) => ""
+                    err(missing(_)) => {
+                        // 旧版也把具名项目复制到 conversation.json，缺少归属时不能猜。
+                        if not read_history("")?.is_empty() {
+                            return err("缺少上次对话的归属记录。请用 /打开 项目名 核对。")
+                        }
+                        return ok(say("还没有保存过对话。"))
+                    }
                     err(_) => {
                         return err("无法确认上次使用的项目。")
                     }
@@ -191,7 +205,7 @@ strand Studio @1 {
                 set trace = copy("")
                 set steps = copy("")
             }
-            set conversation = copy(previous)
+            loaded_chat(previous)
             var lines: List[String] = []
             for line in previous {
                 if line.role == "user" {
@@ -204,34 +218,51 @@ strand Studio @1 {
         }
     }
 
-    fn save_history(history: List[Message]) -> Result[Unit, String] uses fire {
-        // 不以空白会话覆盖因损坏而未能恢复的原对话。
-        read_history(active)?
-        const raw = json.encode(history)
-        if not active.is_empty() {
-            fire save(path: "chats/\{active}.json", body: raw)?
-                compensate none
+    fn check_history() -> Result[Unit, String] {
+        const stamp = fingerprint(json.encode(read_history(active)?))
+        if history_stamp.is_empty() {
+            // 新对话不带入旧内容，但仍要检查等待期间是否出现了另一份回答。
+            set history_stamp = copy(stamp)
+        } else if stamp != history_stamp {
+            return err("保存的对话已变化，未覆盖。请用 /继续 核对。")
         }
-        fire save(path: "conversation.json", body: raw)?
-            compensate none
-        fire save(path: "last-chat.txt", body: active)?
-            compensate none
         return ok(())
     }
 
-    fn finish_chat(answer_text: String) -> Result[Unit, String] uses fire {
-        conversation.push(copy(Message { role: "user", content: goal_text }))
-        conversation.push(copy(Message { role: "assistant", content: answer_text }))
-        fire save_history(conversation)?
+    fn save_history(history: List[Message]) -> Result[String, String] uses fire {
+        check_history()?
+        // 每份历史只写自己的文件。即使下一次写入中断，旧指针也只会指向它原来的项目。
+        fire save(path: history_file(active), body: json.encode(history))?
+            compensate none
+        loaded_chat(history)
+        if desk.read_text("last-chat.txt") == ok(active) {
+            return ok("")
+        }
+        const indexed = fire save(path: "last-chat.txt", body: active)
+            compensate none
+        if not indexed.is_ok() {
+            return ok("\n\n对话已保存，但未能更新上次对话的位置。请先保留当前窗口。")
+        }
+        return ok("")
+    }
+
+    fn finish_chat(answer_text: String) -> Result[String, String] uses fire {
+        var updated = conversation
+        updated.push(Message { role: "user", content: goal_text })
+        updated.push(Message { role: "assistant", content: answer_text })
+        const warning = fire save_history(updated)?
             compensate none
         match active_timer {
             some(job) => {
-                fire clear_timer(job)?
+                const cleared = fire clear_timer(job)
                     compensate none
+                if not cleared.is_ok() {
+                    return ok("\{warning}\n\n对话已保存，定时任务状态请用 /定时 核对。")
+                }
             }
             none => {}
         }
-        return ok(())
+        return ok(warning)
     }
 
     // 手动整理全部对话。自动整理给下一轮保留最后一问一答。
@@ -279,12 +310,11 @@ strand Studio @1 {
             recent.push(item)
         }
         if manual {
-            if read_history(active)? != conversation {
-                return err("保存的对话已变化，未覆盖。请用 /继续 核对。")
-            }
-            fire save_history(recent)?
+            const warning = fire save_history(recent)?
                 compensate none
+            return ok("\{summary.reply}\{warning}")
         }
+        check_history()?
         set conversation = copy(recent)
         return ok(summary.reply)
     }
@@ -1147,13 +1177,13 @@ strand Studio @1 {
                 set messages = copy([])
                 fire save(path: "access/\{active}.json", body: json.encode(surface.permissions))?
                     compensate none
-                fire finish_chat(body)?
+                const warning = fire finish_chat(body)?
                     compensate none
                 const note = fire retire_editions()
                     compensate none
                 return ok(
                     present(
-                        panel: display_page(surface: surface, info: "\{body}\{note}"),
+                        panel: display_page(surface: surface, info: "\{body}\{warning}\{note}"),
                         separate: false,
                     ),
                 )
@@ -4419,6 +4449,7 @@ strand Studio @1 {
             set free_mode = false
             set planning = false
             set conversation = copy([])
+            set history_stamp = copy("")
             set queue = copy([])
             set messages = copy([])
             set paused = false
@@ -4772,6 +4803,7 @@ strand Studio @1 {
                 if model.is_empty() {
                     return ok(say("请先选择模型，未整理对话。"))
                 }
+                check_history()?
                 const result = fire summarize(link: link, model: model, manual: true)
                     compensate none
                 return match result {
@@ -4800,11 +4832,12 @@ strand Studio @1 {
             set with_pictures = false
             set text_only = false
             set trace = copy("")
+            check_history()?
             set goal_text = copy(goal)
             const reduced = fire summarize(link: link, model: model, manual: false)
                 compensate none
             if not reduced.is_ok() {
-                return err("整理历史失败，已保留原对话。可以 /新对话 后重试。")
+                return err("整理历史失败，已保留原对话。可以 /继续 核对或 /新对话 后重试。")
             }
             for line in conversation {
                 messages.push(copy(json.to_value(line)))
@@ -4972,9 +5005,12 @@ strand Studio @1 {
             set used = used + result.tokens
             if result.calls.is_empty() {
                 set messages = copy([])
-                fire finish_chat(result.reply)?
+                const saved = fire finish_chat(result.reply)
                     compensate none
-                return ok(say(result.reply))
+                return match saved {
+                    ok(warning) => ok(say("\{result.reply}\{warning}"))
+                    err(why) => ok(say("\{result.reply}\n\n本轮对话未确认保存。\{why}"))
+                }
             }
             messages.push(copy(result.wire))
             set queue = copy(result.calls)
