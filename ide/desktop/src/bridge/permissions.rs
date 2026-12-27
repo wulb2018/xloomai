@@ -7,7 +7,7 @@ use super::{json, post, why, Host, Result, Session, Value};
 use std::{
     os::windows::fs::MetadataExt,
     path::Path,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use x_agent::{Response, Tools};
 use x_runtime::{
@@ -37,6 +37,12 @@ pub(super) struct History {
 }
 
 impl Host {
+    fn offer_expiry(&mut self) -> Result<i64> {
+        self.query(STRAND, "offer_expiry", json!({}))?
+            .as_i64()
+            .ok_or_else(|| "无法核对授权期限，请检查系统时间。".into())
+    }
+
     fn save_history(&mut self) -> Result<()> {
         self.query_id = self.query_id.checked_add(1).ok_or("调用序号已用尽")?;
         self.send(json!({"id":self.query_id,"op":"save"}))?;
@@ -586,11 +592,7 @@ impl Session {
             }
             pending.shown["offer"]["expires"].as_i64().ok_or(STALE)?
         } else {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(why)?
-                .as_millis() as i64;
-            now + 7 * 24 * 3600 * 1000
+            host.offer_expiry()?
         };
         let offer = match &book {
             Local::Scoped(b) => b.offer(&subject, &action, expires),

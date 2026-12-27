@@ -9,7 +9,7 @@ use std::{
     fs::File,
     sync::Arc,
     thread::{self, JoinHandle},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 const KIND: Kind = Kind::Connector;
@@ -254,11 +254,7 @@ impl Session {
         }
         let mut host = self.permission_host(KIND)?;
         let book = self.scoped_book(KIND, false)?;
-        let expiry = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(why)?
-            .as_millis() as i64
-            + 604800000;
+        let expiry = host.offer_expiry()?;
         let p = purpose(&plan, &d)?;
         let tool = plan.tool(&d);
         let offer = book

@@ -104,6 +104,15 @@ strand Permissions @1 {
         return now
     }
 
+    /// 桌面记忆申请的截止时间。在展示前确定，重新核对与批准沿用原值。
+    tool offer_expiry() -> Option[I64] {
+        const now = timestamp()
+        if now < 0 {
+            return none
+        }
+        return some(now + (7 * 24 * 60 * 60 * 1000))
+    }
+
     fn candidate(offer: Offer, now: I64) -> Result[Approval, String] {
         const proof = offer.evidence
         const binding = proof.binding
