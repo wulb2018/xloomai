@@ -164,9 +164,9 @@
         223
       ],
       "ide/desktop/src/bridge.rs": [
-        141,
-        143,
-        661
+        136,
+        138,
+        523
       ],
       "ide/desktop/src/desktop.rs": [
         43
@@ -369,7 +369,7 @@
         236
       ],
       "ide/x/agent.x": [
-        768
+        772
       ]
     },
     "tool_lookup": {
@@ -389,11 +389,13 @@
       "ide/desktop/capture/src/lib.rs": [
         211
       ],
+      "ide/desktop/control/src/lib.rs": [
+        51
+      ],
       "ide/desktop/src/bridge.rs": [
-        40,
-        148,
-        218,
-        650
+        37,
+        143,
+        512
       ],
       "ide/desktop/src/desktop.rs": [
         281,
@@ -644,6 +646,12 @@
           ],
           "path": "capture"
         },
+        "x_control_host": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "control"
+        },
         "x_document": {
           "locked": [
             "0.1.0"
@@ -714,13 +722,13 @@
     ".js": 11,
     ".lock": 8,
     ".manifest": 1,
-    ".md": 10,
+    ".md": 11,
     ".pack": 5,
     ".ps1": 2,
-    ".rs": 73,
+    ".rs": 75,
     ".sh": 4,
     ".svg": 2,
-    ".toml": 7,
+    ".toml": 8,
     ".x": 33,
     ".xaml": 1
   },
@@ -733,7 +741,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "bb1341605e7a77033bb25058768b5f92fd86774331ff62ed2231e4e637723550",
+  "inputs_sha256": "298cd7730500049bd53e283baeca08db8e4a6d8d05cfff1ec1188ae74122e73c",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
