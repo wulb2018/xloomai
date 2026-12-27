@@ -690,7 +690,7 @@
     ".md": 7,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 66,
+    ".rs": 68,
     ".sh": 4,
     ".svg": 2,
     ".toml": 5,
@@ -706,7 +706,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "e094194d8e6a3776593d98fba795906b29117ccd908558bc1ea4950dd05192e9",
+  "inputs_sha256": "061fbaad6884a4908bd2f3a56215913baa9f1015e8e4c31fdda67dd9c30aa57b",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
