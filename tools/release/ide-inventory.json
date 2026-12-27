@@ -59,9 +59,9 @@
         343
       ],
       "ide/x/computer.x": [
-        122,
-        133,
-        134
+        121,
+        132,
+        133
       ],
       "tools/release/licenses.sh": [
         10,
@@ -676,7 +676,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "d165bf4aed246835d590d1e63555348b8d79ee3928171c7d1623f8f23760f3df",
+  "inputs_sha256": "977f2693b42c1cd17aa1ef305e9544118dda98d514a1a63ab09e00aac1314192",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
