@@ -1,0 +1,46 @@
+* { box-sizing: border-box }
+:root {
+  color-scheme: light dark;
+  --paper: #faf9f5; --card: #fff; --ink: #202d2a; --quiet: #53645e;
+  --rule: #d7ded9; --green: #126551; --accent: #d48a45; --hover: #e6f1ea;
+  font: 15px/1.55 "Microsoft YaHei UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #19201f; --card: #222c2a; --ink: #edf2ee; --quiet: #abc0b8;
+    --rule: #42544d; --green: #98d8ba; --hover: #2a4036;
+  }
+}
+body { margin: 0; background: var(--paper); color: var(--ink) }
+main { margin: auto; padding: clamp(12px, 4vw, 34px); max-width: 850px }
+header, nav, .row, footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+h1 { margin: 0 auto 0 0; font: 700 26px/1.35 Georgia, "Songti SC", SimSun, serif; letter-spacing: .13em }
+h1 span { display: inline-block; width: 16px; height: 23px; background: var(--green); margin-right: 10px; border-top: 4px solid var(--accent); clip-path: polygon(0 0,100% 0,100% 100%,50% 77%,0 100%) }
+small, #status, .empty { color: var(--quiet); font-size: 13px }
+#compose { margin-top: 19px; border: 1px solid var(--rule); border-radius: 12px; background: var(--card); padding: 12px 14px }
+button, input, textarea { color: inherit; background: transparent; font: inherit; border: 0; border-radius: 6px }
+input { padding: 7px; flex: 1; min-width: 90px; width: 100% }
+textarea { width: 100%; resize: vertical; padding: 6px; min-height: 70px; line-height: 1.65 }
+::placeholder { color: var(--quiet) }
+#compose .row { border-top: 1px dashed var(--rule); padding-top: 10px }
+button { cursor: pointer; padding: 6px 10px; font-size: 14px; color: var(--green) }
+button:hover:not(:disabled), button[aria-pressed="true"] { background: var(--hover) }
+button[aria-pressed="true"] { font-weight: bold }
+#save { background: var(--green); color: var(--card); padding: 8px 17px }
+#save:hover:enabled { filter: brightness(.88) }
+button:disabled { opacity: .56; cursor: default }
+:focus-visible { outline: 2px solid var(--green); outline-offset: 2px }
+#status { margin: 6px 3px; min-height: 22px; overflow-wrap: anywhere }
+#search { flex: 0 1 205px; margin-left: auto; background: var(--card); border: 1px solid var(--rule); font-size: 14px }
+nav { padding: 4px 0 12px; border-bottom: 1px solid var(--rule) }
+article { padding: 18px 3px 12px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere }
+blockquote { white-space: pre-wrap; margin: 0 0 9px; font: 17px/1.8 Georgia, "Songti SC", SimSun, serif }
+article small { flex: 1; min-width: 100px }
+.empty { text-align: center; margin: 32px 0 }
+footer { justify-content: center; margin-top: 12px }
+[hidden] { display: none }
+@media (max-width: 450px) {
+  #search { flex-basis: 100%; order: -1 }
+  #capacity { display: none }
+  #compose { padding: 9px }
+}

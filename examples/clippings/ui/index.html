@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>拾页</title>
+  <link rel="stylesheet" href="shelf.css">
+  <script defer src="shelf.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1><span aria-hidden="true"></span>拾页</h1>
+      <small id="capacity">本地摘录簿</small>
+      <button type="button" id="refresh" disabled>刷新</button>
+    </header>
+    <section id="compose" aria-label="新摘录">
+      <textarea id="excerpt" aria-label="摘录正文" placeholder="留下一段想再读的话…" rows="3" required></textarea>
+      <div class="row">
+        <input id="source" aria-label="出处" placeholder="书名、页码或出处（可选）">
+        <button type="button" id="save" disabled>保存摘录</button>
+      </div>
+    </section>
+    <p role="status" id="status">正在打开摘录簿…</p>
+    <nav aria-label="浏览摘录">
+      <button id="inbox" aria-pressed="true" disabled>待回看</button>
+      <button id="archive" aria-pressed="false" disabled>已归档</button>
+      <input id="search" aria-label="搜索摘录" type="search" maxlength="120" placeholder="搜索正文或出处" disabled>
+    </nav>
+    <section id="shelf" aria-label="摘录"></section>
+    <footer id="pager" hidden>
+      <button id="prev">上一页</button>
+      <small id="position"></small>
+      <button id="next">下一页</button>
+    </footer>
+  </main>
+</body>
+</html>
