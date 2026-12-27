@@ -59,9 +59,9 @@
         343
       ],
       "ide/x/computer.x": [
-        121,
-        132,
-        133
+        125,
+        136,
+        137
       ],
       "tools/release/licenses.sh": [
         10,
@@ -279,7 +279,7 @@
     },
     "native_load": {
       "ide/desktop/Cargo.toml": [
-        7
+        8
       ],
       "ide/desktop/src/desktop.rs": [
         17,
@@ -438,6 +438,9 @@
         16,
         23,
         24
+      ],
+      "ide/x/computer.x": [
+        645
       ]
     }
   },
@@ -609,6 +612,12 @@
           ],
           "path": "../../runtime/agent"
         },
+        "x_document": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "document"
+        },
         "x_files": {
           "locked": [
             "0.1.0"
@@ -632,12 +641,6 @@
             "0.1.0"
           ],
           "path": "../../runtime/mic"
-        },
-        "x_pdf": {
-          "locked": [
-            "0.1.0"
-          ],
-          "path": "../../runtime/pdf"
         },
         "x_runtime": {
           "locked": [
@@ -669,6 +672,7 @@
     "executables": [
       "x",
       "x-dictate",
+      "x-document",
       "xhost",
       "xstudio",
       "xtest"
@@ -683,13 +687,13 @@
     ".js": 11,
     ".lock": 5,
     ".manifest": 1,
-    ".md": 6,
+    ".md": 7,
     ".pack": 3,
     ".ps1": 2,
     ".rs": 66,
     ".sh": 4,
     ".svg": 2,
-    ".toml": 4,
+    ".toml": 5,
     ".x": 29,
     ".xaml": 1
   },
@@ -702,7 +706,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "f3f7105135f64315fff25bf92666ecdef4bd77e26d3750105f9c4c7e9a4bc6b1",
+  "inputs_sha256": "e094194d8e6a3776593d98fba795906b29117ccd908558bc1ea4950dd05192e9",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
