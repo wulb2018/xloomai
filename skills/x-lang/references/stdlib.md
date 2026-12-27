@@ -522,6 +522,8 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 
 `locate` 按构建机和目标 `Platform` 选择唯一 `Tool`。按 `Bundle` 分开应用和工具链。`Manifest` 含带 `Kind` 的 `Entry` 与锁定的 `Dependency`，用 `Limits` 预检，失败返回 `Problem`。
 
+单文件应用先用 `member_path` 检查内部路径。用 `member` 从字节生成 `Member`。流式输入每 1 MiB 调用一次 `checksum`，末块按实长，空文件没有块。按实际写入顺序把记录交给 `trailer`，第一项必须是非空的目标机启动模板。最后追加返回的字符串，失败时不发布临时文件。分块摘要只检查损坏，签名和来源由安装端核验。
+
 ## 31　`std.slots`
 
 `Slot` 和 `Proposal` 指明升级目标。`Launcher@1` 读取 `State`、`Phase` 和受信 `Evidence`，结合 `Health` 得出 `Next`。每步核对版本并重新读取。

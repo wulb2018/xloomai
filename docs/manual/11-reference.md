@@ -102,7 +102,7 @@
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
 | `std.ipc` | 本地消息与映射，见[接口说明](../../spec/std.md#23stdipc) |
-| `std.release` | `locate` 查找目标工具，[离线清单](../../spec/std.md#30stdrelease) 约束依赖和预算 |
+| `std.release` | `locate` 查找目标工具，[离线清单](../../spec/std.md#30stdrelease) 约束依赖和预算。单文件应用用 `member_path` 检查路径、`member` 生成成员记录、`checksum` 校验分块、`trailer` 生成清单尾部。见[双端构建](../../ide/desktop/bundle/README.md) |
 | `std.slots` | [应用双槽升级](../../spec/std.md#31stdslots) 和 [安装示例](../../spec/examples/installer.x) |
 | `std.admin` | [系统管理](../../spec/std.md#32stdadmin) 和 [资源查看器](../../spec/examples/service_monitor.x) |
 | `std.devices` | [设备与电源](../../spec/std.md#33stddevices) 和 [外设示例](../../spec/examples/peripherals.x) |
