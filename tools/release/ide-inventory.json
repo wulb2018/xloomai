@@ -107,7 +107,8 @@
         944,
         945,
         946,
-        947
+        947,
+        948
       ],
       "ide/desktop/src/desktop.rs": [
         215,
@@ -366,7 +367,7 @@
         236
       ],
       "ide/x/agent.x": [
-        752
+        753
       ]
     },
     "tool_lookup": {
@@ -375,7 +376,7 @@
         90,
         153,
         459,
-        952
+        953
       ],
       "ide/desktop/src/desktop.rs": [
         256,
@@ -689,7 +690,7 @@
     ".sh": 4,
     ".svg": 2,
     ".toml": 4,
-    ".x": 28,
+    ".x": 29,
     ".xaml": 1
   },
   "ide": [
@@ -701,7 +702,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "fed2e65f133a289772dd23428b8cd80fb2fc2375a0a9b7f3b5b89475e0fc71ac",
+  "inputs_sha256": "f3f7105135f64315fff25bf92666ecdef4bd77e26d3750105f9c4c7e9a4bc6b1",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
@@ -712,7 +713,7 @@
       "tracked_lock": true
     },
     "ide/x": {
-      "sources": 14,
+      "sources": 15,
       "tracked_lock": true
     }
   }
