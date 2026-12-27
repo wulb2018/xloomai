@@ -116,7 +116,16 @@ fn quit_when_unread() {
 }
 
 fn command() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // 先跳过程序自身的系统路径，避免启动目录中的非文本单元导致 args() 崩溃。
+    // 其余参数进入文本命令协议，不能把有损转换后的名字交给文件操作。
+    let mut args = Vec::new();
+    for (index, arg) in std::env::args_os().skip(1).enumerate() {
+        let Ok(text) = arg.into_string() else {
+            eprintln!("x：第 {} 个参数无法无损转换为文本，请改用可表示的参数。", index + 1);
+            return ExitCode::from(2);
+        };
+        args.push(text);
+    }
     let Some(cmd) = args.first() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
