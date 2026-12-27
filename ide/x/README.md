@@ -4,7 +4,7 @@
 
 ## 开始使用
 
-在 Windows x64 上双击 `ide/dist/X-Desktop/xstudio.exe`。需要 WebView2。用 `ide/desktop/pack.cmd` 打包时会一起构建桌面程序和本机听写组件。启动、编译和交付均不要求 PowerShell。明确使用命令工具时会调用 PowerShell。
+在 Windows x64 上双击打包目录里的 `xstudio.exe`。按下文的[优化版命令](#从仓库构建)构建时，目录为 `ide/dist/X-Desktop-release`。需要 WebView2。用 `ide/desktop/pack.cmd` 打包时会一起构建桌面程序和本机听写组件。启动、编译和交付均不要求 PowerShell。明确使用命令工具时会调用 PowerShell。
 
 1. 单击左侧 X 进入模型设置，或输入 `/设置`。选择支持工具调用的大模型。大模型和语音识别分别保存，同一厂商共用系统凭据。输入 `/模型` 打开选择器，`/模型 已保存的名称` 切换。首次启动默认离线。
 2. 在智能体里输入“用 X 做一个待办清单，有添加和完成按钮，先写测试，做完试用再交付”。想先审方案可以用 `/计划` 加需求。输入期间可换行，Enter 发送，Shift+Enter 换行。执行期间可以排队补充要求。Esc 停止，已经发生的网络请求和写入不会撤销。
@@ -127,16 +127,21 @@
 
 ## 从仓库构建
 
-在正式仓库的 Windows 工作目录中执行。新版无需编译旧版 IDE。
+在 Windows 命令提示符（cmd.exe）中切换到正式仓库的工作目录。新版无需编译旧版 IDE。日常使用推荐把编译器、宿主和测试工具一起构建为优化版，特别是使用需要本地编译主控的自定义模型时。
 
 ```bat
-cargo build --locked --bin x --bin xhost --bin xtest
-ide\desktop\pack.cmd target\debug
+cargo build --release --locked -j 2 -p x -p xhost -p xtest --target-dir ide\target\desktop && ide\desktop\pack.cmd ide\target\desktop\release ide\dist\X-Desktop-release
 ```
 
-已有实例占用默认输出目录时，第二个参数可以指定单独的发行目录，例如 `ide\desktop\pack.cmd ide\dist\X ide\dist\X-Desktop-3`。新旧桌面版默认共用 X 版配置，请关闭旧窗口后再使用新版，避免同时修改同一项目。
+运行 `ide\dist\X-Desktop-release\xstudio.exe`。第一步工具构建失败时请先解决构建错误，勿沿用上次生成的工具。依赖已缓存且需要离线构建时，在当前命令提示符先执行 `set CARGO_NET_OFFLINE=true`。打包脚本始终以离线锁定方式编译 X 镜像。
 
-已有同版本的旧版发行目录时可直接运行 `ide\desktop\pack.cmd`。打包脚本只从那里复制三个工具，不使用旧版 xide.exe。`ide/x/pack.ps1` 只用于复现早期 WPF 版本。验收范围见 [I2-X](../../tests/scope/I2-X-claude.md)。
+调试编译器、宿主或测试工具时可以改用下面这组命令。桌面程序和听写组件仍为优化版。
+
+```bat
+cargo build --locked --bin x --bin xhost --bin xtest && ide\desktop\pack.cmd target\debug ide\dist\X-Desktop-debug
+```
+
+`pack.cmd` 的第一个参数是同版本三个工具所在的目录，省略时从 `ide\dist\X` 复制，不使用旧版 xide.exe。第二个参数是输出目录，省略时为 `ide\dist\X-Desktop`。脚本会逐个写入文件。更新时请指定新的输出目录，验证启动后再改用新版本，避免覆盖正在运行的程序或混用不同版本的工具。新旧桌面版默认共用 X 版配置，请先关闭旧窗口。`ide/x/pack.ps1` 只用于复现早期 WPF 版本。验收范围见 [I2-X](../../tests/scope/I2-X-claude.md)。
 
 ## 工具位置与目标平台
 
