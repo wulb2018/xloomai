@@ -2,6 +2,7 @@
 //! Paths come from a pending Studio action. The page only returns an opaque ticket.
 mod connector;
 mod program;
+mod tree;
 use super::{json, post, why, Host, Result, Session, Value};
 use std::{
     os::windows::fs::MetadataExt,
@@ -85,6 +86,8 @@ impl Session {
             Some("connector") => Kind::Connector,
             Some("program") => Kind::Program,
             Some("command") => Kind::Command,
+            Some("readTree") => Kind::ReadTree,
+            Some("writeTree") => Kind::WriteTree,
             Some("read") => Kind::Read,
             Some("create") => Kind::Create,
             Some("write") => Kind::Write,
@@ -162,6 +165,8 @@ enum Kind {
     Names,
     Connector,
     Read,
+    ReadTree,
+    WriteTree,
     Create,
     Write,
     Program,
@@ -181,6 +186,8 @@ impl Kind {
             Self::Connector => "xstudio-connector",
             Self::Program => "xstudio-program",
             Self::Command => "xstudio-command",
+            Self::ReadTree => "xstudio-tree-read",
+            Self::WriteTree => "xstudio-tree-write",
             Self::Read => "xstudio-read",
             Self::Create => "xstudio-create",
             Self::Write => "xstudio-write",
@@ -192,6 +199,8 @@ impl Kind {
             Self::Connector => "connector-tool-v1",
             Self::Program => "local-program-v1",
             Self::Command => "local-command-v1",
+            Self::ReadTree => "local-tree-read-v1",
+            Self::WriteTree => "local-tree-write-v1",
             Self::Read => "local-read-file-v1",
             Self::Create => "local-create-file-v1",
             Self::Write => "local-write-file-v1",
@@ -204,6 +213,7 @@ const STALE: &str = "目标、项目、模型或审批已变化。请重新申�
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Pending {
+    tree: Option<Value>,
     kind: Kind,
     token: String,
     plan: String,
@@ -225,6 +235,8 @@ impl Session {
             Kind::Connector => "connector-permissions",
             Kind::Program => "program-permissions",
             Kind::Command => "command-permissions",
+            Kind::ReadTree => "tree-read-permissions",
+            Kind::WriteTree => "tree-write-permissions",
             Kind::Read => "read-permissions",
             Kind::Create => "create-permissions",
             Kind::Write => "write-permissions",
@@ -247,6 +259,8 @@ impl Session {
             Kind::Connector => ("connector.book", Provider::Connector),
             Kind::Program => ("program.book", Provider::Program),
             Kind::Command => ("command.book", Provider::Command),
+            Kind::ReadTree => ("tree-read.book", Provider::ReadTree),
+            Kind::WriteTree => ("tree-write.book", Provider::WriteTree),
             Kind::Read => ("read.book", Provider::ReadFile),
             Kind::Create => ("create.book", Provider::CreateFile),
             Kind::Write => ("write.book", Provider::WriteFile),
@@ -294,6 +308,9 @@ impl Session {
                 post(json!({"event":"answer","text":message,"review":true,"listing":description}));
             }
             Ok(None) => {}
+            Err(e) if self.studio.is_none() => {
+                post(json!({"event":"answer","text":e,"review":false}))
+            }
             Err(e) if kind.writing() => {
                 post(
                     json!({"event":"answer","text":format!("无法核对写入请求。{e}\n请核对文件并输入 /取消 结束本轮。"),"review":false}),
@@ -309,11 +326,14 @@ impl Session {
     }
 
     pub(super) fn remember_listing(&mut self, request: &Value) -> Result<()> {
-        let pending = self.history.pending.take().ok_or(STALE)?;
-        if request["ticket"].as_str() != Some(pending.token.as_str())
-            || pending.created.elapsed() > Duration::from_secs(300)
-            || !self.history_available()
-        {
+        let mut pending = self.history.pending.take().ok_or(STALE)?;
+        let ticket = request["ticket"].as_str().ok_or(STALE)?;
+        if ticket == pending.token {
+            pending.tree = None
+        } else if pending.tree.as_ref().and_then(|v| v["ticket"].as_str()) != Some(ticket) {
+            return Err(STALE.into());
+        }
+        if pending.created.elapsed() > Duration::from_secs(300) || !self.history_available() {
             return Err(STALE.into());
         }
         self.listing(pending.kind, Some(pending), false)?;
@@ -381,6 +401,7 @@ impl Session {
                 Kind::Names => "listing_plan",
                 Kind::Connector => "connector_plan",
                 Kind::Program | Kind::Command => "native_plan",
+                Kind::ReadTree | Kind::WriteTree => return Err(STALE.into()),
                 Kind::Read => "reading_plan",
                 Kind::Create | Kind::Write => "writing_plan",
             },
@@ -472,6 +493,7 @@ impl Session {
         {
             return Err("仅支持普通本地目录。".into());
         }
+        let requester = format!("{} · {engine}", v.address()?.0);
         let publisher = format!("{source}/{provider}");
         let purpose = if let Some(info) = &native {
             format!(
@@ -594,6 +616,45 @@ impl Session {
                 }
             }
         }
+        let mut tree_choice = None;
+        let confirmation = approved.as_ref().and_then(|p| p.tree.as_ref());
+        if !once
+            && (kind.writing() || kind == Kind::Read)
+            && (approved.is_none() || confirmation.is_some())
+        {
+            if confirmation.is_some()
+                && (existing.is_some()
+                    || host.query(STRAND, "preview", json!({"offer":value}))?["ok"]
+                        != approved.as_ref().ok_or(STALE)?.shown)
+            {
+                return Err(STALE.into());
+            }
+            if existing.is_none() {
+                let q = tree::Request {
+                    requester: &requester,
+                    identity: &identity,
+                    plan: &plan,
+                    kind,
+                    subject,
+                    path: &path,
+                    content: &content,
+                    expires,
+                };
+                match self.tree_access(q, confirmation) {
+                    Ok(tree::Decision::Sent) => return Ok(None),
+                    Ok(tree::Decision::Preview(page)) if confirmation.is_none() => {
+                        tree_choice = Some(page)
+                    }
+                    Ok(tree::Decision::FileOnly) if confirmation.is_none() => {}
+                    _ => {
+                        self.studio = None;
+                        return Err(
+                            "目录授权或操作未确认，本轮已停止。请检查文件和授权记录。".into()
+                        );
+                    }
+                }
+            }
+        }
         // A one-shot approval is scoped to this operation only. It must recheck
         // the exact same object and never take the ordinary upsert path.
         let serial = if once {
@@ -639,6 +700,7 @@ impl Session {
                 let token = self.history.ticket.clone();
                 self.history.pending = Some(Pending {
                     kind,
+                    tree: tree_choice.clone(),
                     token: token.clone(),
                     plan: raw.to_owned(),
                     shown: page.clone(),
@@ -646,7 +708,7 @@ impl Session {
                 });
                 let details=native.as_ref().map(|n|json!({"exe":n.executable,"args":n.args,"folder":n.directory,"command":n.command}));
                 return Ok(Some(
-                    json!({"ticket":token,"path":path,"page":page,"native":details}),
+                    json!({"ticket":token,"path":path,"page":page,"native":details,"tree":tree_choice}),
                 ));
             };
             if page != pending.shown {

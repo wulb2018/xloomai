@@ -1177,6 +1177,54 @@ strand Studio @1 {
         return access_plan(link: link, model: model, profile: profile, kind: "read_computer_file")
     }
 
+    /// 可信宿主核对目录范围。空根只提议本次文件的直属目录，已有根必须逐段匹配。
+    /// root: 仅允许宿主从已批准的记录中选择；不能从模型或网页取根。
+    /// expected: 当前 reading_plan 或 writing_plan 的原文，不写入历史。
+    tool tree_plan(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+        root: String,
+    ) -> Option[String] {
+        if queue.is_empty() {
+            return none
+        }
+        const call = queue[0]
+        var direction = "read"
+        if call.name == "read_computer_file" {
+            if reading_plan(link: link, model: model, profile: profile) != some(expected) {
+                return none
+            }
+        } else if call.name == "change_file" {
+            if writing_plan(link: link, model: model, profile: profile) != some(expected) {
+                return none
+            }
+            set direction = "write"
+        } else {
+            return none
+        }
+        const path = local_path(field(v: call.args, key: "path"))
+        const parts = path.split("/")
+        if parts.len() < 3 or not parts[0].lower().chars().take(1).all(
+            |c| c >= 'a' and c <= 'z',
+        ) {
+            return none
+        }
+        var depth = parts.len() - 1
+        if not root.is_empty() {
+            set depth = root.split("/").len()
+            if depth < 2 or depth >= parts.len() {
+                return none
+            }
+        }
+        const folder = text.join(parts: parts.take(depth), sep: "/")
+        if not root.is_empty() and folder != root {
+            return none
+        }
+        return some(json.encode([direction, folder, text.join(parts: parts.skip(depth), sep: "/")]))
+    }
+
     /// 仅允许已审核的直接前台调用。命令须完整匹配，不解析 shell 字符。
     tool native_plan(link: Connection, model: String, profile: String) -> Option[String] {
         if busy or connecting or not paused or queue.is_empty() or requested_by != some(

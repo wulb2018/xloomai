@@ -19,7 +19,7 @@
         23
       ],
       "ide/desktop/src/bridge/permissions/connector/local.rs": [
-        226
+        176
       ],
       "ide/desktop/ui/frame.js": [
         42,
@@ -37,11 +37,11 @@
         64
       ],
       "ide/desktop/ui/main.js": [
-        92,
-        94,
-        95,
-        96,
-        97
+        112,
+        114,
+        115,
+        116,
+        117
       ],
       "ide/dist.sh": [
         10,
@@ -155,17 +155,6 @@
         31,
         33,
         310
-      ],
-      "ide/desktop/src/bridge/permissions/connector/local.rs": [
-        107,
-        108,
-        109,
-        110,
-        112,
-        118,
-        121,
-        122,
-        147
       ],
       "ide/desktop/src/desktop.rs": [
         44
@@ -644,7 +633,7 @@
     ".md": 4,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 56,
+    ".rs": 57,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
@@ -660,7 +649,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "19075aed562e25202d1c2b3750d67a68ff52dd72781a0c052de9a3b11f69ce36",
+  "inputs_sha256": "6af5510a05adde4b8d8e93d2072245fd554d562bf4f9e9f2a99d282397b6c298",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
