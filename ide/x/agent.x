@@ -3178,15 +3178,33 @@ strand Studio @1 {
 
     fn store_timers(original: TimerBook, updated: TimerBook) -> Result[Unit, String] uses fire {
         hold {
-            const key = "timers"
-            fire begin_edit(key)?
+            const clearing = original.running.is_some() and not updated.running.is_some()
+            fire reserve_timers(original: original, clearing: clearing)?
                 compensate none
             const result = fire write_timers(original: original, updated: updated)
                 compensate none
-            fire end_edit(key)?
+            fire end_edit("timers")?
                 compensate none
             return result
         }
+    }
+
+    // 迟到的领取者可能正占用位置复核旧计划。只在清除标记前重试申请，
+    // 每次都先比较队列，取得位置后也要复核。不重试写入，更不重跑任务。
+    fn reserve_timers(original: TimerBook, clearing: Bool) -> Result[Unit, String] uses fire {
+        var attempts = 0
+        while attempts < 8 {
+            if timers()? != original {
+                return err("定时任务已在其他窗口修改，请重新查看。")
+            }
+            const taken = fire begin_edit("timers")
+                compensate none
+            if taken.is_ok() or not clearing {
+                return taken
+            }
+            set attempts = attempts + 1
+        }
+        return err("定时任务记录仍被占用，未清除。请先核对 /定时。")
     }
 
     fn write_timers(original: TimerBook, updated: TimerBook) -> Result[Unit, String] uses fire {
