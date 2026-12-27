@@ -899,6 +899,109 @@ strand Settings @1 {
         return err("请选择停顿时长。")
     }
 
+    var opening_serial: I64 = 0
+    var opening: Option[StudioAttempt] = none
+
+    /// 在首次启动时确定首条输入的接收者，不把输入重新送回提交入口。
+    /// origin: 由受信宿主持锁核实的模型和配置代号
+    /// head: 仅命令头，普通对话为空
+    tool begin_studio(
+        origin: StudioOrigin,
+        head: String,
+        bare: Bool,
+        all_items: Bool,
+        attached: Bool,
+    ) -> Result[StudioOpening, String] {
+        hold {
+            if origin.revision <= 0 or origin.generation.is_empty() or origin.provider.is_empty() != origin.authority.is_empty() or (
+                origin.provider.is_empty()
+                and origin.keyed
+            ) {
+                return err("启动时的模型设置无效。")
+            }
+            const declaration = studio_declaration(
+                provider: origin.provider,
+                authority: origin.authority,
+                keyed: origin.keyed,
+            )?
+            const target = desktop_input(
+                head: head,
+                bare: bare,
+                all_items: all_items,
+                attached: attached,
+                started: true,
+                dialogue: false,
+                reviewing: false,
+            )?
+            if opening_serial == 9223372036854775807 {
+                return err("本窗口启动编号已用尽，请重新打开 IDE。")
+            }
+            set opening_serial = opening_serial + 1
+            const build = not declaration.is_empty()
+            set opening = copy(
+                some(StudioAttempt {
+                    serial: opening_serial,
+                    origin: origin,
+                    building: build,
+                    target: target,
+                }),
+            )
+            if build {
+                return ok(StudioOpening.assemble(
+                    serial: opening_serial,
+                    timeout_ms: 120000,
+                    message: "正在为自定义模型编译主控，按 Esc 可停止。",
+                ))
+            }
+            return ok(StudioOpening.installed(serial: opening_serial))
+        }
+    }
+
+    /// 编译完成后只能激活，激活完成后只交付一次。旧编号不能消费新请求。
+    /// built: 宿主已确认构建结果时为真，已确认主控就绪时为假
+    tool continue_studio(
+        serial: I64,
+        origin: StudioOrigin,
+        built: Bool,
+    ) -> Result[StudioContinuation, String] {
+        hold {
+            const stale = "主控启动已过期，未发送请求。"
+            const attempt = opening else {
+                return err(stale)
+            }
+            if attempt.serial != serial {
+                return err(stale)
+            }
+            set opening = none
+            if attempt.origin != origin or attempt.building != built {
+                return err(stale)
+            }
+            if built {
+                var waiting = attempt
+                set waiting.building = false
+                set opening = copy(some(waiting))
+                return ok(StudioContinuation.activate_private(
+                    message: "正在启动主控，按 Esc 可停止。",
+                ))
+            }
+            return ok(StudioContinuation.deliver_first(target: attempt.target))
+        }
+    }
+
+    /// 只取消当前启动。已处理的就绪通知和迟到的取消均不重放。
+    tool cancel_studio(serial: I64) -> Bool {
+        hold {
+            const attempt = opening else {
+                return false
+            }
+            if serial != attempt.serial {
+                return false
+            }
+            set opening = none
+            return true
+        }
+    }
+
     /// 主控只声明当前自定义连接。内置厂商和离线模式复用随包镜像。
     /// provider: 经过宿主校验的厂商编号
     /// authority: 宿主已规范化并核对的主机与端口

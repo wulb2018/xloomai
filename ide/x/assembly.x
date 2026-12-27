@@ -2,6 +2,33 @@ use std.fs
 use std.process
 use std.json
 
+// 设置线只保留路由和本窗口的非秘密绑定。正文、附件、密钥和启动路径不进入启动记录。
+record StudioOrigin {
+    revision: I64
+    generation: String
+    model: String
+    provider: String
+    authority: String
+    keyed: Bool
+}
+
+record StudioAttempt {
+    serial: I64
+    origin: StudioOrigin
+    building: Bool
+    target: DesktopInput
+}
+
+choice StudioOpening {
+    installed(serial: I64)
+    assemble(serial: I64, timeout_ms: I64, message: String)
+}
+
+choice StudioContinuation {
+    activate_private(message: String)
+    deliver_first(target: DesktopInput)
+}
+
 // 内置厂商和离线模式直接使用随包镜像。自定义厂商只声明用户选中的目的地。
 // 设置线和独立的构建线复用这份规则，构建线本身不接收密钥或联网授权。
 fn studio_declaration(

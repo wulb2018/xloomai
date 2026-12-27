@@ -78,6 +78,25 @@ impl Installation {
             }
         }
         if crate::package::checking_boot() {
+            let expected: Value = serde_json::from_reader(
+                fs::File::open(bin.join("xide.Settings.tools.json")).map_err(why)?,
+            )
+            .map_err(why)?;
+            settings.send(json!({"op":"tools","id":settings.query_id}))?;
+            let actual = settings.response()?;
+            if expected["strand"] != "xide.Settings"
+                || expected["version"] != 1
+                || !["begin_studio", "continue_studio", "cancel_studio"]
+                    .iter()
+                    .all(|name| {
+                        expected["tools"]
+                            .as_array()
+                            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == *name))
+                    })
+                || actual["strands"] != json!([expected])
+            {
+                return Err("主控启动接口缺失或设置镜像与说明不匹配。".into());
+            }
             paths.check_builder(bin)?;
             document::check_editor(bin)?;
         }
@@ -419,6 +438,36 @@ enum DesktopInput {
     Supervise { route: Value },
 }
 
+#[derive(Serialize, PartialEq)]
+struct StudioOrigin {
+    revision: i64,
+    generation: String,
+    model: String,
+    provider: String,
+    authority: String,
+    keyed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum StudioOpening {
+    Installed {
+        serial: i64,
+    },
+    Assemble {
+        serial: i64,
+        timeout_ms: u32,
+        message: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum StudioContinuation {
+    ActivatePrivate { message: String },
+    DeliverFirst { target: DesktopInput },
+}
+
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ResidentOffer {
@@ -480,7 +529,7 @@ struct PendingBuild {
     compiler: Host,
     request: Option<Value>,
     dir: tempfile::TempDir,
-    options: Vec<String>,
+    image: String,
     deadline: Instant,
 }
 
@@ -500,8 +549,15 @@ impl PendingBuild {
                     .map(|&(name, source)| (name.to_owned(), Value::String(source.to_owned())))
                     .collect(),
             );
+            let remaining = self
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            if remaining == 0 {
+                return Err("编译主控超时，已停止，未发送请求。".into());
+            }
             self.compiler
-                .call(1, "xide.StudioBuild", "build", args, 120000)?;
+                .call(1, "xide.StudioBuild", "build", args, remaining as u32)?;
             return Ok(false);
         }
         match self.compiler.output.try_recv() {
@@ -528,7 +584,8 @@ enum Startup {
 
 struct PendingStudio {
     phase: Startup,
-    revision: i64,
+    serial: i64,
+    origin: StudioOrigin,
     input: String,
     files: Vec<String>,
 }
@@ -1011,14 +1068,15 @@ impl Session {
         } else {
             self.resident_review.take()
         };
-        let target: DesktopInput = checked_reply(self.settings.call(
-            "desktop_input",
-            json!({
-                "head":header, "bare":text==action, "all_items":&text[action.len()..]==" 全部",
-                "attached":attached,"started":self.studio.is_some(),"dialogue":dialogue.is_some(),
-                "reviewing":pending.is_some()
-            }),
-        )?)?;
+        let hints = json!({
+            "head":header, "bare":text==action, "all_items":&text[action.len()..]==" 全部",
+            "attached":attached
+        });
+        let mut args = hints.clone();
+        args["started"] = json!(self.studio.is_some());
+        args["dialogue"] = json!(dialogue.is_some());
+        args["reviewing"] = json!(pending.is_some());
+        let target: DesktopInput = checked_reply(self.settings.call("desktop_input", args)?)?;
         match target {
             DesktopInput::Timers => {
                 if self.studio.is_some() || dialogue.is_some() || attached {
@@ -1044,10 +1102,30 @@ impl Session {
                     return Err("主控状态已变化，未发送请求。".into());
                 }
                 let (_guard, bound) = self.active_model(false)?;
-                self.launch_studio(&bound.service, input, files)?;
+                self.launch_studio(&bound, input, files, hints)?;
             }
-            DesktopInput::Turn { route, exits } => {
+            target => {
                 let (_guard, bound) = self.active_model(false)?;
+                self.deliver(target, bound, input, files, dialogue, pending)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Both a live turn and the one-shot startup handoff keep settings.lock
+    // from binding the model through dispatch to the verified destination.
+    fn deliver(
+        &mut self,
+        target: DesktopInput,
+        bound: BoundService,
+        input: &str,
+        files: Vec<String>,
+        dialogue: Option<&Value>,
+        pending: Option<(ResidentOffer, PathBuf)>,
+    ) -> Result<()> {
+        match target {
+            DesktopInput::Launch | DesktopInput::Timers => return Err("主控交付状态无效。".into()),
+            DesktopInput::Turn { route, exits } => {
                 let finished = if exits {
                     self.processes.finished()
                 } else {
@@ -1070,21 +1148,41 @@ impl Session {
             DesktopInput::Supervise { route } => {
                 if self._bundle.is_some()
                     || self.bin.join("release.json").exists()
-                    || attached
+                    || !files.is_empty()
                     || dialogue.is_some()
                 {
                     return Err("仅开发版支持常驻，请勿附加文件。".into());
                 }
+                let text = input.trim();
+                let action = text.split_whitespace().next().unwrap_or("");
                 let approval =
                     pending.filter(|_| self.commands.as_ref().is_some_and(|c| text == c.resident));
-                self.supervise(route, action, text[action.len()..].trim(), approval)?;
+                self.supervise(bound, route, action, text[action.len()..].trim(), approval)?;
             }
         }
         Ok(())
     }
 
-    fn launch_studio(&mut self, v: &Vendor, input: &str, files: Vec<String>) -> Result<()> {
-        let id = &v.id;
+    fn studio_origin(&self, bound: &BoundService) -> Result<StudioOrigin> {
+        let v = &bound.service;
+        Ok(StudioOrigin {
+            revision: self.revision,
+            generation: self.document.generation.clone(),
+            model: bound.policy.model.clone(),
+            provider: v.id.clone(),
+            authority: if v.id.is_empty() {
+                String::new()
+            } else {
+                v.address()?.0
+            },
+            keyed: v.keyed,
+        })
+    }
+
+    // Bind only native paths and the host-verified origin. Neither settings
+    // nor a build result can supply an executable, grants or a load path.
+    fn studio_host(&self, origin: &StudioOrigin, image: String) -> Result<Host> {
+        let id = &origin.provider;
         let mut options = vec![
             "--state".into(),
             path_text(&self.root.join("session"))?.to_string(),
@@ -1119,14 +1217,9 @@ impl Session {
             "--allow-read".into(),
             format!("xide.Studio.guide={}", self.installation.guide),
         ];
-        let destination = if id.is_empty() {
-            String::new()
-        } else {
-            v.address()?.0
-        };
         if !id.is_empty() {
-            options.extend(["--allow-net".into(), destination.clone()]);
-            if v.keyed {
+            options.extend(["--allow-net".into(), origin.authority.clone()]);
+            if origin.keyed {
                 options.extend([
                     "--allow-key".into(),
                     format!("xide.Studio={id}"),
@@ -1135,35 +1228,65 @@ impl Session {
                 ]);
             }
         }
-        // The trusted settings strand declares requirements. The host
-        // independently binds the verified authority and key above.
-        let request = json!({"provider":id,"authority":destination,"keyed":v.keyed});
-        let manifest: String =
-            checked_reply(self.settings.call("studio_manifest", request.clone())?)?;
-        let phase = if !manifest.is_empty() {
-            let dir = tempfile::Builder::new()
-                .prefix("studio-")
-                .tempdir_in(&self.root)
-                .map_err(why)?;
-            let base = dir.path().canonicalize().map_err(why)?;
-            let compiler = Host::launch(&self.bin, &self.installation.build_args(&base)?)?;
-            // Only this preselected image can be loaded, never a returned path.
-            options.push(path_text(&base.join("out/xide.Studio.xs"))?.to_owned());
-            post(json!({"event":"phase","text":"正在为自定义模型编译主控，按 Esc 可停止。"}));
-            Startup::Build(PendingBuild {
-                compiler,
-                request: Some(request),
-                dir,
-                options,
-                deadline: Instant::now() + Duration::from_secs(120),
-            })
-        } else {
-            options.push(self.installation.studio.clone());
-            Startup::Activate(Host::launch(&self.bin, &options)?)
+        options.push(image);
+        Host::launch(&self.bin, &options)
+    }
+
+    fn start_phase(&self, opening: StudioOpening, origin: &StudioOrigin) -> Result<Startup> {
+        match opening {
+            StudioOpening::Installed { .. } => Ok(Startup::Activate(
+                self.studio_host(origin, self.installation.studio.clone())?,
+            )),
+            StudioOpening::Assemble {
+                timeout_ms,
+                message,
+                ..
+            } => {
+                if !(1..=120000).contains(&timeout_ms) {
+                    return Err("编译主控时限无效。".into());
+                }
+                let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
+                let dir = tempfile::Builder::new()
+                    .prefix("studio-")
+                    .tempdir_in(&self.root)
+                    .map_err(why)?;
+                let base = dir.path().canonicalize().map_err(why)?;
+                let image = path_text(&base.join("out/xide.Studio.xs"))?.to_owned();
+                let compiler = Host::launch(&self.bin, &self.installation.build_args(&base)?)?;
+                post(json!({"event":"phase","text":message}));
+                Ok(Startup::Build(PendingBuild {
+                    compiler,
+                    request: Some(json!({
+                        "provider":origin.provider, "authority":origin.authority, "keyed":origin.keyed
+                    })),
+                    dir,
+                    image,
+                    deadline,
+                }))
+            }
+        }
+    }
+
+    fn launch_studio(
+        &mut self,
+        bound: &BoundService,
+        input: &str,
+        files: Vec<String>,
+        mut hints: Value,
+    ) -> Result<()> {
+        let origin = self.studio_origin(bound)?;
+        hints["origin"] = json!(origin);
+        let opening: StudioOpening = checked_reply(self.settings.call("begin_studio", hints)?)?;
+        let serial = match opening {
+            StudioOpening::Installed { serial } | StudioOpening::Assemble { serial, .. } => serial,
         };
+        let phase = self
+            .start_phase(opening, &origin)
+            .inspect_err(|_| self.cancel_opening(serial))?;
         self.starting = Some(PendingStudio {
             phase,
-            revision: self.revision,
+            serial,
+            origin,
             input: input.to_owned(),
             files,
         });
@@ -1173,12 +1296,12 @@ impl Session {
 
     fn supervise(
         &mut self,
+        bound: BoundService,
         route: Value,
         action: &str,
         id: &str,
         approval: Option<(ResidentOffer, PathBuf)>,
     ) -> Result<()> {
-        let (_guard, bound) = self.active_model(false)?;
         let mut args = json!({"link":bound.link,"model":bound.policy.model,"profile":self.profile_identity()?});
         // Never pass a plan supplied by the page, even if it knows the command word.
         let mut request = args.clone();
@@ -1309,48 +1432,67 @@ impl Session {
         Ok(())
     }
 
-    fn check_startup(&mut self, revision: i64) -> Result<fs::File> {
-        if self.revision != revision {
-            return Err("启动期间模型设置已变化，未发送请求。请重新打开 IDE。".into());
+    fn cancel_opening(&self, serial: i64) {
+        let _ = self
+            .settings
+            .call("cancel_studio", json!({"serial":serial}));
+    }
+
+    fn stop_startup(&mut self) {
+        if let Some(pending) = self.starting.take() {
+            let serial = pending.serial;
+            drop(pending);
+            self.cancel_opening(serial);
         }
-        let (guard, _) = self.active_model(false)?;
-        Ok(guard)
     }
 
     fn resume_startup(&mut self, mut pending: PendingStudio) -> Result<()> {
-        match pending.phase {
-            Startup::Build(mut build) => {
-                if build.poll()? {
-                    let _guard = self.check_startup(pending.revision)?;
-                    drop(build.compiler);
-                    let mut host = Host::launch(&self.bin, &build.options)?;
-                    host.private_image = Some(build.dir);
-                    pending.phase = Startup::Activate(host);
-                    post(json!({"event":"phase","text":"正在启动主控，按 Esc 可停止。"}));
-                } else {
-                    pending.phase = Startup::Build(build);
-                }
-            }
-            Startup::Activate(mut host) => {
-                if host.ready(false)? {
-                    let guard = self.check_startup(pending.revision)?;
-                    self.studio = Some(host);
-                    drop(guard);
-                    self.busy = None;
-                    return self.submit(&pending.input, false, pending.files, None);
-                }
-                pending.phase = Startup::Activate(host);
-            }
+        let ready = match &mut pending.phase {
+            Startup::Build(build) => build.poll()?,
+            Startup::Activate(host) => host.ready(false)?,
+        };
+        if !ready {
+            self.starting = Some(pending);
+            return Ok(());
         }
-        self.starting = Some(pending);
-        Ok(())
+
+        let (_guard, bound) = self.active_model(false)?;
+        let origin = self.studio_origin(&bound)?;
+        if origin != pending.origin {
+            return Err("启动期间模型设置已变化，未发送请求。请重新打开 IDE。".into());
+        }
+        let step: StudioContinuation = checked_reply(self.settings.call(
+            "continue_studio", json!({
+                "serial":pending.serial, "origin":origin, "built":matches!(pending.phase,Startup::Build(_))
+            })
+        )?)?;
+        match (pending.phase, step) {
+            (Startup::Build(build), StudioContinuation::ActivatePrivate { message }) => {
+                drop(build.compiler);
+                let mut host = self.studio_host(&origin, build.image)?;
+                host.private_image = Some(build.dir);
+                pending.phase = Startup::Activate(host);
+                post(json!({"event":"phase","text":message}));
+                self.starting = Some(pending);
+                Ok(())
+            }
+            (Startup::Activate(host), StudioContinuation::DeliverFirst { target }) => {
+                self.studio = Some(host);
+                self.busy = None;
+                self.deliver(target, bound, &pending.input, pending.files, None, None)
+            }
+            _ => Err("主控启动顺序无效，未发送请求。".into()),
+        }
     }
 
     fn pump(&mut self) -> Result<()> {
         self.poll_recording();
         self.poll_probe();
         if let Some(pending) = self.starting.take() {
-            return self.resume_startup(pending);
+            let serial = pending.serial;
+            return self
+                .resume_startup(pending)
+                .inspect_err(|_| self.cancel_opening(serial));
         }
         if self.poll_connector()? || self.poll_native()? {
             return Ok(());
@@ -1756,7 +1898,7 @@ impl Session {
             self.history.clear_offer();
         }
         if op == "stop" {
-            self.starting = None;
+            self.stop_startup();
             let cancelled = self.stop_native();
             self.draft_pending = None;
             self.resident_review = None;
@@ -1919,7 +2061,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 Err(_) => Ok(()),
             };
             if let Err(e) = done.and_then(|_| s.pump()) {
-                s.starting = None;
+                s.stop_startup();
                 let _ = s.stop_native();
                 s.busy = None;
                 s.waiting = false;
