@@ -1255,14 +1255,14 @@ strand Studio @1 {
     var channel_step: I64 = 0
     var session_id: String = ""
     var negotiated: String = ""
-    var closing_connector: Option[String] = none
+    var closing_pipe: Option[String] = none
     var tool_cursors: List[String] = []
     var tool_pages: List[json.Value] = []
     var tool_names: Map[String, Bool] = Map.new()
     var tool_bytes: I64 = 0
 
     fn reset_pages() {
-        set closing_connector = none
+        set closing_pipe = none
         set tool_pages = copy([])
         set tool_names = copy(Map.new())
         set tool_bytes = 0
@@ -2395,14 +2395,13 @@ strand Studio @1 {
                 set hint = "PowerShell · \{spec.folder}\n如需关闭 IDE 后继续运行，输入 /常驻 另行核对。\n请检查完整命令。它以当前用户的权限执行，输出会发给所选模型。若转入后台，结束时会自动通知原模型一次并继续对话，读取剩余输出需另行确认。\n"
             }
         }
-        if is_pdf(call) {
-            set target_json = copy(json.encode(pdf_request(call)?))
-            set hint = "所选的 PDF 内容将发给模型。\n"
-        } else if disk_action(call.name) {
+        if disk_action(call.name) {
             const spec = isolated(call: call, bin: kit.place())?
             set target_json = copy(json.encode(spec))
             set hint = "此操作的结果将发给所选模型。"
-            if call.name == "change_file" {
+            if is_pdf(call) {
+                set hint = "所选的 PDF 内容将发给模型。"
+            } else if call.name == "change_file" {
                 set hint = "覆盖前把旧文件移入同目录的 X-Recovery，删除会送入系统回收站。"
             }
             if call.name == "run_program" {
@@ -2424,20 +2423,6 @@ strand Studio @1 {
     }
 
     fn outgoing() -> Panel {
-        if is_pdf(queue[0]) {
-            return transfer(
-                Exchange {
-                    credential: "",
-                    target: as_json(target_json),
-                    channel: "pdf",
-                    start: true,
-                    finish: true,
-                    write: "",
-                    read: true,
-                    headers: Map.new(),
-                },
-            )
-        }
         if shell_action(queue[0].name) {
             return transfer(
                 Exchange {
@@ -2476,23 +2461,6 @@ strand Studio @1 {
         }
         const body = field(v: packet, key: "body")
         const call = queue[0]
-        if is_pdf(call) {
-            const pages = json.get[List[String]](value: packet, path: "$.pages").unwrap_or([])
-            const pictures = json.get[List[String]](value: packet, path: "$.images").unwrap_or([])
-            const provider = sending else {
-                return err("模型已切换。")
-            }
-            const count = number(v: packet, key: "count")
-            var lines = ["共 \{count} 页，附 \{pictures.len()} 张图。"]
-            for png in pictures {
-                captures.push(copy(picture_message(png: png, anthropic: provider.anthropic)))
-            }
-            const first = pdf_request(call)?.first
-            for i in 0..pages.len() {
-                lines.push("第 \{first + i} 页\n\{pages[i]}")
-            }
-            return ok(some(text.join(parts: lines, sep: "\n")))
-        }
         if shell_action(call.name) {
             return ok(some(command_result(packet)?))
         }
@@ -2506,8 +2474,30 @@ strand Studio @1 {
                 return err("无法启动独立工具。\{body}")
             }
             if number(v: value, key: "id") == 5 {
+                if channel_step < 2 {
+                    return err("工具在调用前返回了回复。")
+                }
                 const data = json.get[String](value: value, path: "$.ok") else {
                     return err("调用失败。\{body}")
+                }
+                if is_pdf(call) {
+                    const provider = sending else {
+                        return err("模型已切换。")
+                    }
+                    const reply = pdf_reply(
+                        target: pdf_request(call)?,
+                        data: data,
+                        anthropic: provider.anthropic,
+                    )?
+                    if reply.images.len() + captures.len() > 16 or json.encode(
+                        reply.images,
+                    ).len() + json.encode(captures).len() > 4194304 {
+                        return err("本轮图片太多，请缩小页码范围。")
+                    }
+                    for image in reply.images {
+                        captures.push(copy(image))
+                    }
+                    return ok(some(reply.report))
                 }
                 const path = field(v: call.args, key: "path").lower()
                 if call.name == "read_computer_file" and (
@@ -2530,6 +2520,9 @@ strand Studio @1 {
                 return ok(some(data))
             }
             if event == "ready" {
+                if channel_step >= 2 {
+                    return err("工具重复就绪，已停止，不会重发请求。")
+                }
                 set channel_step = 2
             } else if channel_step < 2 {
                 set channel_step = 1
@@ -2612,8 +2605,8 @@ strand Studio @1 {
         }
         const call = queue[0]
         const mcp = call.name == "connectors" or call.name == "use_connector"
-        var output = closing_connector
-        if closing_connector.is_none() {
+        var output = closing_pipe
+        if closing_pipe.is_none() {
             if mcp and not connector_current(call) {
                 set output = some("失败。连接器配置已变化，未继续处理。工具可能已执行，请先核对，不要重试。")
             } else {
@@ -2622,15 +2615,16 @@ strand Studio @1 {
                     err(why) => some("失败。\{why}")
                 }
             }
-            // tools/call 的最后一包已随读关闭。协商提前结束和列表结束须显式关管道。
-            if output.is_some() and mcp and (
+            // 本地单次工具在交回模型前释放宿主。MCP 的 tools/call 最后一包已随读关闭。
+            const close_mcp = mcp and (
                 call.name == "connectors"
                 or channel_step < 2
             ) and field(
                 v: as_json(target_json),
                 key: "url",
-            ).is_empty() {
-                set closing_connector = copy(output)
+            ).is_empty()
+            if output.is_some() and (disk_action(call.name) or close_mcp) {
+                set closing_pipe = copy(output)
                 return transfer(Exchange {
                     credential: "",
                     target: as_json("{}"),

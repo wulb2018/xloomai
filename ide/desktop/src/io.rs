@@ -1,6 +1,5 @@
 //! OS primitives for the trusted X strand. No browser message can request these.
 //! Only opaque bytes cross this boundary. The X program owns protocol state.
-use base64::prelude::{Engine, BASE64_STANDARD};
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -8,7 +7,10 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     net::{IpAddr, ToSocketAddrs},
-    os::windows::process::CommandExt,
+    os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
     path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
@@ -25,10 +27,6 @@ type Dict = BTreeMap<String, String>;
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Target {
-    path: String,
-    first: u32,
-    last: u32,
-    picture: bool,
     url: String,
     command: String,
     args: Vec<String>,
@@ -51,49 +49,6 @@ struct Operation {
 }
 
 fn request_bytes(op: Operation) -> Result<Value> {
-    if op.channel == "pdf" {
-        let path = std::path::Path::new(&op.target.path);
-        if !path.is_absolute()
-            || !op.target.path.to_ascii_lowercase().ends_with(".pdf")
-            || op.target.first == 0
-            || op.target.first > op.target.last
-        {
-            return Err("无效的 PDF 或页码".into());
-        }
-        let first = op.target.first;
-        if op.target.picture {
-            let count = x_pdf::pages(path)?;
-            if first > count || op.target.last - first >= 5 {
-                return Err("页码越界".into());
-            }
-            let mut images = Vec::new();
-            let mut bytes = 0;
-            for page in first..=op.target.last.min(count) {
-                let data = x_pdf::draw(path, page, 1000)?;
-                bytes += data.len();
-                if bytes > 600000 {
-                    return Err("图片过大，请缩小页码范围。".into());
-                }
-                images.push(BASE64_STANDARD.encode(data));
-            }
-            return Ok(json!({"images":images,"count":count}));
-        }
-        let pages = x_pdf::text(path)?;
-        if first as usize > pages.len() {
-            return Err("页码越界".into());
-        }
-        let mut selected = Vec::new();
-        let mut available = 30000;
-        for page in &pages[(first - 1) as usize..pages.len().min(op.target.last as usize)] {
-            if available == 0 {
-                break;
-            }
-            let value: String = page.chars().take(available).collect();
-            available -= value.chars().count();
-            selected.push(value);
-        }
-        return Ok(json!({"pages":selected,"count":pages.len()}));
-    }
     let url = Url::parse(&op.target.url).map_err(|_| "地址无效")?;
     let get = op.channel == "get";
     if !url.username().is_empty()
@@ -161,7 +116,37 @@ fn request_bytes(op: Operation) -> Result<Value> {
     Ok(json!({"body":body,"headers":headers}))
 }
 
+// A controlled host cannot launch the requested program until we write its
+// first call. Group it before enabling the writer so closing the pipe also
+// covers a suspended child that the host has not yet assigned to its own job.
+fn control_job(host: &Child) -> std::io::Result<OwnedHandle> {
+    use windows_sys::Win32::System::JobObjects::*;
+    // SAFETY: the unnamed handle is owned here, the child handle is borrowed
+    // for this call and the extended limits have the Windows layout and size.
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            (&raw const info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        ) == 0
+            || AssignProcessToJobObject(raw, host.as_raw_handle()) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
 struct Pipe {
+    job: Option<OwnedHandle>,
     child: Child,
     send: Sender<String>,
     receive: Receiver<String>,
@@ -171,13 +156,14 @@ struct Pipe {
 
 impl Drop for Pipe {
     fn drop(&mut self) {
+        drop(self.job.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
 impl Pipe {
-    fn open(t: Target) -> Result<Self> {
+    fn open(t: Target, controlled: bool) -> Result<Self> {
         let name = t.command.to_ascii_lowercase();
         if name.is_empty()
             || name.ends_with(".bat")
@@ -225,6 +211,18 @@ impl Pipe {
             .creation_flags(0x08000000)
             .spawn()
             .map_err(|e| format!("启动程序失败。{e}"))?;
+        let job = if controlled {
+            match control_job(&child) {
+                Ok(job) => Some(job),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("无法监管工具进程，未开始调用。{e}"));
+                }
+            }
+        } else {
+            None
+        };
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let (send, rx) = mpsc::channel::<String>();
@@ -248,6 +246,7 @@ impl Pipe {
         });
         Ok(Self {
             child,
+            job,
             send,
             receive,
             _empty_folders: empty_folders,
@@ -350,7 +349,7 @@ impl Device {
         }
         self.finish = op.finish;
         self.deadline = Some(Instant::now() + TIMEOUT);
-        if op.channel == "pdf" || !op.target.url.is_empty() {
+        if !op.target.url.is_empty() {
             let (tx, rx) = mpsc::channel();
             self.network = Some(rx);
             thread::spawn(move || {
@@ -359,7 +358,18 @@ impl Device {
         } else {
             if op.start {
                 self.pipe = None;
-                self.pipe = Some(Pipe::open(op.target)?);
+                let controlled = op.channel == "local_tool";
+                if controlled {
+                    if op.target.args.first().map(String::as_str) != Some("--control") {
+                        return Err("缺少受管工具控制通道。".into());
+                    }
+                    op.target.command = bin
+                        .join("xhost.exe")
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| "工具宿主路径无效。")?;
+                }
+                self.pipe = Some(Pipe::open(op.target, controlled)?);
             }
             let pipe = self.pipe.as_ref().ok_or("进程未启动")?;
             if !op.write.is_empty() {

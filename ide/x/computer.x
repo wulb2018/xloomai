@@ -35,6 +35,12 @@ fn file_ok(path: String) -> Bool {
     return safe_path(inner) and not inner.split("/").any(|p| private_piece(p))
 }
 
+// String.len() 按 UTF-8 字节计，text.slice 按字符计。这里按目录段处理。
+fn file_parent(path: String) -> String {
+    const parts = path.split("/")
+    return text.join(parts: parts.take(parts.len() - 1), sep: "/")
+}
+
 fn editable(path: String) -> Bool {
     return [
         ".txt",
@@ -140,7 +146,13 @@ fn allowed_program(exe: String) -> Bool {
 fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
     const path = local_path(field(v: call.args, key: "path"))
     var args = ["--control"]
-    if call.name == "run_program" {
+    if is_pdf(call) {
+        pdf_request(call)?
+        const exe = installed_tool(bin: bin, stem: "xstudio")?
+        args.push("--allow-program")
+        args.push("xide.Pdf.decoder=\{exe}")
+        args.push("\{bin}/xide.Pdf.xs")
+    } else if call.name == "run_program" {
         const exe = local_path(field(v: call.args, key: "program"))
         if not allowed_program(exe) {
             return err("请使用可执行程序的完整路径，不可指定命令行或其他语言工具。")
@@ -160,8 +172,7 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
         }
         var folder = path
         if call.name == "change_file" or call.name == "read_computer_file" {
-            const leaf = path.split("/").last().unwrap_or("")
-            set folder = text.slice(s: path, start: 0, end: path.len() - leaf.len() - 1)
+            set folder = file_parent(path)
             if not file_ok(folder) {
                 return err("不能授权整个磁盘。")
             }
@@ -181,7 +192,7 @@ fn system_packet(call: Action, target: json.Value, step: I64) -> Exchange {
     var op = Exchange {
         credential: "",
         target: target,
-        channel: "external",
+        channel: "local_tool",
         start: step == 0,
         finish: false,
         write: "",
@@ -197,6 +208,8 @@ fn system_packet(call: Action, target: json.Value, step: I64) -> Exchange {
         var name = "xide.Documents"
         if call.name == "run_program" {
             set name = "xide.Program"
+        } else if is_pdf(call) {
+            set name = "xide.Pdf"
         }
         const raw = json.encode(call.args)
         set op.write = "{\"op\":\"call\",\"id\":5,\"strand\":\{json.encode(name)},\"tool\":\"perform\",\"args\":{\"kind\":\{json.encode(call.name)},\"input\":\{json.encode(raw)}},\"limit_ms\":40000}"
@@ -324,13 +337,13 @@ strand Documents @1 {
         }
         if action == "move" {
             const to = local_path(field(v: args, key: "to"))
-            const prefix = text.slice(s: path, start: 0, end: path.len() - leaf.len())
+            const prefix = "\{file_parent(path)}/"
             if not file_ok(to) or not editable(to) or not to.starts_with(prefix) {
                 return "目标必须在当前文件夹内。"
             }
             const moved = fire directory.rename(
                 path: leaf,
-                to: text.slice(s: to, start: prefix.len(), end: to.len()),
+                to: text.join(parts: to.split("/").skip(path.split("/").len() - 1), sep: "/"),
             )
                 compensate none
             return json.encode(moved)
@@ -446,13 +459,25 @@ fn is_pdf(call: Action) -> Bool {
     return call.name == "read_computer_file" and field(
         v: call.args,
         key: "path",
-    ).lower().ends_with(".pdf")
+    ).trim().lower().ends_with(".pdf")
 }
 
 fn pdf_request(call: Action) -> Result[PdfRequest, String] {
     const path = local_path(field(v: call.args, key: "path"))
     if not file_ok(path) {
         return err("PDF 路径不允许。")
+    }
+    if json.get[json.Value](value: call.args, path: "$.pages").is_ok() and json.get[String](
+        value: call.args,
+        path: "$.pages",
+    ).is_err() {
+        return err("请用文字指定 PDF 页码。")
+    }
+    if json.get[json.Value](value: call.args, path: "$.picture").is_ok() and json.get[Bool](
+        value: call.args,
+        path: "$.picture",
+    ).is_err() {
+        return err("PDF 图片选项应为布尔值。")
     }
     const pages = field(v: call.args, key: "pages").trim()
     const picture = json.get[Bool](value: call.args, path: "$.picture").unwrap_or(false)
@@ -473,6 +498,112 @@ fn pdf_request(call: Action) -> Result[PdfRequest, String] {
         return err("页码无效，图片一次最多 5 页。")
     }
     return ok(PdfRequest { path: path, picture: picture, first: first, last: last })
+}
+
+fn pdf_failure(why: String) -> String {
+    return "{\"error\":\{json.encode(why)}}"
+}
+
+/// 仅在批准读取后按需启动，不授予项目和工作目录。
+strand Pdf @1 {
+    need decoder: process.Program@1
+
+    /// 读取指定 PDF 页码的文字或页面图。
+    /// kind: 仅允许 read_computer_file
+    /// input: 原始请求，由本线复核并转换为解码参数
+    tool perform(kind: String, input: String) -> String uses fire {
+        const call = Action { id: "", name: kind, args: as_json(input) }
+        if not is_pdf(call) {
+            return pdf_failure("只支持读取 PDF。")
+        }
+        const target = pdf_request(call) else |why| {
+            return pdf_failure(why)
+        }
+        var request = process.Call.of(["--pdf-decode"])
+        set request.input = json.encode(target).bytes()
+        set request.limit = 30s
+        const result = fire decoder.run(request)
+            compensate none
+        const output = result else |why| {
+            return pdf_failure("文档读取未完成。\{why}")
+        }
+        if not output.is_ok() or output.is_cut or output.out.len() > 1048576 {
+            return pdf_failure("文档解码进程失败或输出不完整。")
+        }
+        const raw = text.decode(output.out) else {
+            return pdf_failure("文档解码回复无效。")
+        }
+        return raw
+    }
+}
+
+record PdfReply {
+    report: String
+    images: List[json.Value]
+}
+
+fn pdf_reply(target: PdfRequest, data: String, anthropic: Bool) -> Result[PdfReply, String] {
+    const packet = as_json(data)
+    if json.get[json.Value](value: packet, path: "$.error").is_ok() {
+        const why = field(v: packet, key: "error")
+        if not why.is_empty() {
+            return err(why)
+        }
+        return err("文档解码回复无效。")
+    }
+    const has_pages = json.get[json.Value](value: packet, path: "$.pages").is_ok()
+    const has_images = json.get[json.Value](value: packet, path: "$.images").is_ok()
+    if has_pages == has_images or has_images != target.picture {
+        return err("PDF 回复内容类型不符。")
+    }
+    const count = number(v: packet, key: "count")
+    if count < target.first or number(v: packet, key: "first") != target.first {
+        return err("PDF 页码与请求不符。")
+    }
+    var end = target.last
+    if count < end {
+        set end = count
+    }
+    const expected = end - target.first + 1
+    var images: List[json.Value] = []
+    if target.picture {
+        const pictures = json.get[List[String]](value: packet, path: "$.images") else {
+            return err("缺少 PDF 页面图。")
+        }
+        if pictures.len() != expected {
+            return err("PDF 页面图数量不符。")
+        }
+        var bytes = 0
+        for png in pictures {
+            const raw = image_content(data: png, mime: "image/png") else {
+                return err("PDF 页面图格式无效。")
+            }
+            set bytes = bytes + raw.len()
+            if bytes > 600000 {
+                return err("图片过大，请缩小页码范围。")
+            }
+            images.push(
+                typed_picture(data: encode.base64(raw), mime: "image/png", anthropic: anthropic),
+            )
+        }
+        return ok(PdfReply { report: "共 \{count} 页，附 \{images.len()} 张图。", images: images })
+    }
+    const pages = json.get[List[String]](value: packet, path: "$.pages") else {
+        return err("缺少 PDF 页文字。")
+    }
+    if pages.is_empty() or pages.len() > expected {
+        return err("PDF 页文字数量不符。")
+    }
+    var lines = ["共 \{count} 页，附 0 张图。"]
+    var chars = 0
+    for i in 0..pages.len() {
+        set chars = chars + pages[i].chars().len()
+        lines.push("第 \{target.first + i} 页\n\{pages[i]}")
+    }
+    if chars > 30000 or (pages.len() < expected and chars < 30000) {
+        return err("PDF 页文字超限或不完整。")
+    }
+    return ok(PdfReply { report: text.join(parts: lines, sep: "\n"), images: [] })
 }
 
 /// 桌面只报告终态，不在状态检查中读取进程输出。

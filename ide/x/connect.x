@@ -157,6 +157,11 @@ record ConnectorResult {
 }
 
 fn connector_image(data: String, mime: String, anthropic: Bool) -> Option[json.Value] {
+    const raw = image_content(data: data, mime: mime)?
+    return some(typed_picture(data: encode.base64(raw), mime: mime, anthropic: anthropic))
+}
+
+fn image_content(data: String, mime: String) -> Option[Bytes] {
     const raw = encode.from_base64(data)?
     if raw.len() < 12 {
         return none
@@ -172,7 +177,7 @@ fn connector_image(data: String, mime: String, anthropic: Bool) -> Option[json.V
     if not matches {
         return none
     }
-    return some(typed_picture(data: encode.base64(raw), mime: mime, anthropic: anthropic))
+    return some(raw)
 }
 
 fn binary_size(data: String) -> String {

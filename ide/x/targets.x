@@ -177,8 +177,12 @@ fn installed_platform(bin: String) -> Result[release.Platform, String] {
 }
 
 fn installed_host(bin: String) -> Result[String, String] {
+    return installed_tool(bin: bin, stem: "xhost")
+}
+
+fn installed_tool(bin: String, stem: String) -> Result[String, String] {
     const platform = installed_platform(bin)?
-    const file = artifact_name(target: platform, stem: "xhost") else {
+    const file = artifact_name(target: platform, stem: stem) else {
         return err("无法确定宿主程序名。")
     }
     return ok("\{bin}/\{file}")
@@ -225,6 +229,7 @@ fn desktop_files(target: release.Platform) -> Result[List[String], String] {
         "xide.Settings",
         "xide.Documents",
         "xide.Program",
+        "xide.Pdf",
         "controller.Configuration",
         "controller.Dictate",
     ] {
