@@ -162,6 +162,10 @@
         13,
         38
       ],
+      "ide/desktop/capture/src/lib.rs": [
+        222,
+        223
+      ],
       "ide/desktop/src/bridge.rs": [
         83,
         85,
@@ -371,6 +375,9 @@
       ]
     },
     "tool_lookup": {
+      "ide/desktop/capture/src/lib.rs": [
+        211
+      ],
       "ide/desktop/src/bridge.rs": [
         40,
         90,
@@ -612,6 +619,12 @@
           ],
           "path": "../../runtime/agent"
         },
+        "x_capture": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "capture"
+        },
         "x_document": {
           "locked": [
             "0.1.0"
@@ -635,12 +648,6 @@
             "0.1.0"
           ],
           "path": "../../runtime/mcp"
-        },
-        "x_mic": {
-          "locked": [
-            "0.1.0"
-          ],
-          "path": "../../runtime/mic"
         },
         "x_runtime": {
           "locked": [
@@ -671,6 +678,7 @@
     "entry": "xstudio",
     "executables": [
       "x",
+      "x-capture",
       "x-dictate",
       "x-document",
       "xhost",
@@ -687,13 +695,13 @@
     ".js": 11,
     ".lock": 5,
     ".manifest": 1,
-    ".md": 7,
+    ".md": 8,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 68,
+    ".rs": 71,
     ".sh": 4,
     ".svg": 2,
-    ".toml": 5,
+    ".toml": 6,
     ".x": 29,
     ".xaml": 1
   },
@@ -706,7 +714,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "061fbaad6884a4908bd2f3a56215913baa9f1015e8e4c31fdda67dd9c30aa57b",
+  "inputs_sha256": "86ffdac76bb07fc6fa64bc32a4ff41078f58e74e54700b69fa4d4bef5a01561a",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
