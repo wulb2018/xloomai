@@ -1,12 +1,12 @@
 //! OS primitives for the trusted X strand. No browser message can request these.
 //! Only opaque bytes cross this boundary. The X program owns protocol state.
-use reqwest::{blocking::Client, redirect::Policy, Url};
+use reqwest::{redirect::Policy, Client, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
-    net::{IpAddr, ToSocketAddrs},
+    net::IpAddr,
     os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
@@ -48,7 +48,53 @@ struct Operation {
     headers: Dict,
 }
 
-fn request_bytes(op: Operation) -> Result<Value> {
+// Each transfer owns its transport. Dropping this handle signals cancellation
+// while waiting for DNS, the response headers or a chunk of the body.
+struct PendingHttp {
+    _cancel: tokio::sync::oneshot::Sender<()>,
+    reply: Receiver<Value>,
+}
+
+impl PendingHttp {
+    fn begin(op: Operation, deadline: Instant) -> Result<Self> {
+        let (cancel, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (tx, reply) = mpsc::channel();
+        thread::Builder::new()
+            .spawn(move || {
+                let result = Self::run(op, deadline, stopped);
+                let _ = tx.send(result.unwrap_or_else(|e| json!({"error":e})));
+            })
+            .map_err(|_| "无法启动网络读写。")?;
+        Ok(Self {
+            _cancel: cancel,
+            reply,
+        })
+    }
+
+    fn run(
+        op: Operation,
+        deadline: Instant,
+        stopped: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<Value> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "无法启动网络连接。")?;
+        let result = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = stopped => Err("网络读写已停止。".into()),
+                _ = tokio::time::sleep_until(deadline.into()) => Err("读写超时".into()),
+                data = request_bytes(op) => data,
+            }
+        });
+        // A pending OS resolver may finish later. No request awaits that result.
+        runtime.shutdown_background();
+        result
+    }
+}
+
+async fn request_bytes(op: Operation) -> Result<Value> {
     let url = Url::parse(&op.target.url).map_err(|_| "地址无效")?;
     let get = op.channel == "get";
     if !url.username().is_empty()
@@ -67,12 +113,26 @@ fn request_bytes(op: Operation) -> Result<Value> {
         if !host.contains('.') || !matches!(port, 80 | 443) {
             return Err("只允许公开的网页地址".into());
         }
-        let address=(host,port).to_socket_addrs().map_err(|_|"找不到网页地址")?
-            .find(|a| matches!(a.ip(),IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_private() && !ip.is_link_local() && !ip.is_documentation() && ip.octets()[0]>0 && ip.octets()[0]<224 && !(ip.octets()[0]==100 && (64..128).contains(&ip.octets()[1]))))
+        let address = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| "找不到网页地址")?
+            .find(|address| match address.ip() {
+                IpAddr::V4(ip) => {
+                    let [first, second, ..] = ip.octets();
+                    !ip.is_loopback()
+                        && !ip.is_private()
+                        && !ip.is_link_local()
+                        && !ip.is_documentation()
+                        && (1..224).contains(&first)
+                        && !(first == 100 && (64..128).contains(&second))
+                }
+                IpAddr::V6(_) => false,
+            })
             .ok_or("没有公开的 IPv4 地址")?;
         builder = builder.no_proxy().resolve(host, address);
     }
     let client = builder
+        .retry(reqwest::retry::never())
         .timeout(TIMEOUT)
         .redirect(Policy::none())
         .build()
@@ -94,7 +154,11 @@ fn request_bytes(op: Operation) -> Result<Value> {
         }
         request = request.header(name, value);
     }
-    let response = request.body(op.write).send().map_err(|_| "网络读写失败")?;
+    let mut response = request
+        .body(op.write)
+        .send()
+        .await
+        .map_err(|_| "网络读写失败")?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status()));
     }
@@ -103,16 +167,16 @@ fn request_bytes(op: Operation) -> Result<Value> {
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
         .collect();
-    let mut body = String::new();
+    let mut bytes = Vec::new();
     if op.read {
-        response
-            .take(MAX + 1)
-            .read_to_string(&mut body)
-            .map_err(|_| "读取回复失败")?;
-        if body.len() as u64 > MAX {
-            return Err("回复超过 2 MiB".into());
+        while let Some(chunk) = response.chunk().await.map_err(|_| "读取回复失败")? {
+            if chunk.len() > MAX as usize - bytes.len() {
+                return Err("回复超过 2 MiB".into());
+            }
+            bytes.extend_from_slice(&chunk);
         }
     }
+    let body = String::from_utf8(bytes).map_err(|_| "读取回复失败")?;
     Ok(json!({"body":body,"headers":headers}))
 }
 
@@ -276,7 +340,7 @@ pub fn binding(slot: &str, endpoint: &str) -> Result<String> {
 pub struct Device {
     secret: Option<Secret>,
     pipe: Option<Pipe>,
-    network: Option<Receiver<Value>>,
+    network: Option<PendingHttp>,
     deadline: Option<Instant>,
     finish: bool,
     immediate: Option<Value>,
@@ -348,13 +412,10 @@ impl Device {
             self.secret = None;
         }
         self.finish = op.finish;
-        self.deadline = Some(Instant::now() + TIMEOUT);
+        let deadline = Instant::now() + TIMEOUT;
+        self.deadline = Some(deadline);
         if !op.target.url.is_empty() {
-            let (tx, rx) = mpsc::channel();
-            self.network = Some(rx);
-            thread::spawn(move || {
-                let _ = tx.send(request_bytes(op).unwrap_or_else(|e| json!({"error":e})));
-            });
+            self.network = Some(PendingHttp::begin(op, deadline)?);
         } else {
             if op.start {
                 self.pipe = None;
@@ -387,7 +448,7 @@ impl Device {
         } else if self.deadline? <= Instant::now() {
             Ok(json!({"error":"读写超时"}))
         } else if let Some(net) = &self.network {
-            net.try_recv()
+            net.reply.try_recv()
         } else {
             self.pipe
                 .as_ref()?

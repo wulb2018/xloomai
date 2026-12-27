@@ -2367,6 +2367,9 @@ strand Studio @1 {
             const label = destination(server)?
             set target_json = copy(json.encode(server))
             set hint = "\{label}\n"
+            if call.name == "use_connector" and not field(v: server, key: "url").is_empty() {
+                set hint = "\{hint}停止等待后，服务端仍可能继续执行。重试前请核对结果。\n"
+            }
         }
         if call.name == "run" {
             set hint = "请核对应用申请的权限。授权的目录、网络与程序在试运行时就可使用。\n"
@@ -2459,12 +2462,15 @@ strand Studio @1 {
     }
 
     fn accept_packet(packet: json.Value) -> Result[Option[String], String] {
+        const call = queue[0]
         const why = field(v: packet, key: "error")
         if not why.is_empty() {
+            if call.name == "use_connector" and channel_step >= 2 {
+                return err("\{why} 工具可能已执行，请先核对结果，不要自动重试。")
+            }
             return err(why)
         }
         const body = field(v: packet, key: "body")
-        const call = queue[0]
         if shell_action(call.name) {
             return ok(some(command_result(packet)?))
         }

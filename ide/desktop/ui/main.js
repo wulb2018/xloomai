@@ -873,7 +873,7 @@ host.addEventListener('message', ({data:r}) => {
       unmountPage();
       hasApp=r.app;
       if (!hasApp) modeTo('studio');
-      show('已停止。已经写入的内容不会自动撤回。');
+      show('已停止。已写入的内容不会自动撤回，已发出的请求可能仍在处理。');
       break;
     case 'error':
       if(r.pageTicket!==undefined){resolvePage({pageTicket:r.pageTicket,error:r.text}); break;}

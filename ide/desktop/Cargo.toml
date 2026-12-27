@@ -9,10 +9,10 @@ description = "X 桌面宿主，加载内置 WebView2 页面和 X 线"
 [dependencies]
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net"] }
 base64 = "0.23"
 tempfile = "3"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "json", "multipart", "system-proxy", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "multipart", "system-proxy", "stream"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 x_agent = { path = "../../runtime/agent" }
