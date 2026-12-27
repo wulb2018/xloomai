@@ -62,6 +62,13 @@ fn lock(home: &Path) -> std::io::Result<File> {
         .custom_flags(0x200000)
         .open(home.join("busy"))
 }
+fn lock_state(home: &Path) -> &'static str {
+    match lock(home) {
+        Ok(_) => "free",
+        Err(e) if e.raw_os_error() == Some(32) => "held", // ERROR_SHARING_VIOLATION
+        Err(_) => "unknown",
+    }
+}
 pub fn list(owner: &Value) -> Result<Vec<Value>> {
     let root = crate::bridge::home().join("resident");
     fs::create_dir_all(&root)?;
@@ -73,11 +80,7 @@ pub fn list(owner: &Value) -> Result<Vec<Value>> {
         if read(&home.join("owner")).ok().as_ref() != Some(owner) {
             continue;
         }
-        let lock_state = match lock(&home) {
-            Ok(_) => "free",
-            Err(e) if e.raw_os_error() == Some(32) => "held", // ERROR_SHARING_VIOLATION
-            Err(_) => "unknown",
-        };
+        let lock_state = lock_state(&home);
         rows.push(json!({
             "task": id,
             "lock_state": lock_state,
@@ -350,8 +353,11 @@ pub fn handle(
         return Err("请切回原项目与模型".into());
     }
     if action == "/停止常驻" {
-        if home.join("notice").exists() || home.join("failed").exists() || lock(&home).is_ok() {
-            return Err("无活动监督者，请核实任务状态".into());
+        if lock_state(&home) != "held"
+            || home.join("notice").try_exists()?
+            || home.join("failed").try_exists()?
+        {
+            return Err("未核实活动监督者，请核实任务状态".into());
         }
         if !home.join("stop").exists() {
             publish(&home, "stop", &json!(true))?

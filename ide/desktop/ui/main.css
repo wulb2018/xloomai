@@ -80,6 +80,16 @@ input,select{display:block;width:100%;padding:8px 10px;margin-top:5px;border-rad
 #setup :is(input,select,button):focus-visible{outline-offset:-2px}
 pre{white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;max-height:315px;scrollbar-width:thin;margin:5px 0 2px;font:14px/1.65 "Microsoft YaHei UI",sans-serif}
 pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
+#residentList{max-height:320px;overflow:auto;scrollbar-width:thin;margin-top:8px}
+.residentItem{padding:10px 3px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.residentItem .row{flex-wrap:wrap;gap:6px}
+.residentItem code{font:13px/1.6 Consolas,monospace}
+.residentItem button{padding:5px 9px}
+.residentItem button:not(.primary){background:var(--soft);color:var(--accent)}
+.residentItem button:not(.primary):enabled:hover{background:#dce4ff;color:#1b299f}
+.residentDecision{margin-top:8px;padding:10px;background:#f6f8ff;border-radius:10px;font-size:13px}
+.residentDecision .row{margin-top:6px;justify-content:flex-end}
+.residentDecision .row>:first-child{margin-right:0}
 #result.error strong{color:#bb2442}
 #listingDetails summary{font-size:13px;cursor:pointer;color:#3347cc;padding:6px 0}
 #listingFacts{max-height:125px;font-size:12px}

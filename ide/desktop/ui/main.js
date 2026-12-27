@@ -207,6 +207,7 @@ new ResizeObserver(fit).observe($('window'));
 screen.addEventListener('change', layout);
 layout();
 function pane(id) {
+  if(id!=='result')$('residentList').querySelector('.residentDecision')?.remove();
   if (id !== 'setup' && !$('setup').hidden) invalidate();
   if(id!=='permissions' && !$('permissions').hidden){
     send('permissions',{action:'dismiss'});
@@ -243,7 +244,76 @@ function refreshAction() {
   $('action').title = waiting ? '应用处理完后可发送，输入已保留' : recording ? '结束听写' : action === 'stop' ? '停止' : action === 'send' ? '发送' : '语音输入';
   $('action').setAttribute('aria-label', $('action').title);
 }
+// Only the host's local task-list reply carries rows. Never parse model text as controls.
+function showResidents(rows) {
+  const list=$('residentList');
+  const operations={
+    output:['查看输出','/常驻输出'],
+    verify:['核实终态','/核实常驻'],
+    resume:['接续','/接续常驻','仅向原模型发送任务终态并继续对话，不发送命令输出。'],
+    stop:['停止','/停止常驻','将请求结束此任务及其子进程。已产生的改动不会撤销。']
+  };
+  const active=()=>mode==='studio' && state==='idle' && !dialogue && !calls.length &&
+    !$('result').hidden && !$('residentBoard').hidden;
+  const button=(label,action)=>{
+    const b=document.createElement('button');
+    b.textContent=label;
+    b.onclick=()=>{if(active() && list.contains(b))action();};
+    return b;
+  };
+  $('heading').textContent='常驻任务 · '+rows.length;
+  $('report').hidden=true;
+  $('residentBoard').hidden=$('refreshResidents').hidden=false;
+  if(!rows.length)list.textContent='暂无常驻任务。命令等待确认时，输入 /常驻 可查看转交说明。';
+  for(const {task,description,actions} of rows){
+    if(!/^task-[a-zA-Z0-9]{12}$/.test(task))continue;
+    const item=document.createElement('div');
+    item.className='residentItem';
+    item.setAttribute('role','listitem');
+    const line=document.createElement('div');
+    line.className='row';
+    const id=document.createElement('code');
+    id.textContent=task;
+    line.append(id);
+    const status=document.createElement('div');
+    status.className='sub';
+    status.textContent=description;
+    item.append(line,status);
+    list.append(item);
+    for(const key of actions){
+      if(!Object.hasOwn(operations,key))continue;
+      const [label,command,note]=operations[key];
+      const run=()=>submit(command+' '+task);
+      const choose=button(label,()=>{
+        list.querySelector('.residentDecision')?.remove();
+        if(!note)return run();
+        const prompt=document.createElement('div');
+        prompt.className='residentDecision';
+        prompt.setAttribute('role','group');
+        prompt.setAttribute('aria-label',label+' '+task);
+        prompt.textContent=note;
+        const buttons=document.createElement('div');
+        buttons.className='row';
+        const cancel=button('取消',()=>{prompt.remove();choose.focus();});
+        const accept=button('确认'+label,run);
+        accept.className='primary';
+        buttons.append(cancel,accept);
+        prompt.append(buttons);
+        item.append(prompt);
+        cancel.focus();
+        prompt.scrollIntoView({block:'nearest'});
+      });
+      choose.setAttribute('aria-label',label+' '+task);
+      line.append(choose);
+    }
+  }
+  list.scrollTop=0;
+  layout();
+}
 function show(message, error = false, review = false) {
+  $('residentBoard').hidden=$('refreshResidents').hidden=true;
+  $('residentList').replaceChildren();
+  $('report').hidden=false;
   state = 'idle';
   pane('result');
   $('result').classList.toggle('error', error);
@@ -625,11 +695,19 @@ function collapse() { pane(dialogue?'dialogue':null); input.focus(); }
 $('cancel').onclick = $('dismiss').onclick = collapse;
 $('copy').onclick = () => {
   const range = document.createRange();
-  range.selectNodeContents($('report'));
+  const tasks=!$('residentBoard').hidden;
+  range.selectNodeContents(tasks ? $('residentList') : $('report'));
   const selection = window.getSelection();
   selection.removeAllRanges();
   selection.addRange(range);
-  const ok = document.execCommand('copy');
+  const copyReport=e=>{
+    e.clipboardData.setData('text/plain',$('report').textContent);
+    e.preventDefault();
+  };
+  if(tasks)document.addEventListener('copy',copyReport);
+  let ok;
+  try{ok=document.execCommand('copy');}
+  finally{document.removeEventListener('copy',copyReport);}
   $('copy').textContent = ok ? '已复制' : '请按 Ctrl+C';
   if (ok) selection.removeAllRanges();
 };
@@ -714,6 +792,9 @@ function stop() {
 }
 document.addEventListener('keydown', e => {
   if($('askDraft').open)return;
+  if(e.key==='Escape' && !$('result').hidden && document.querySelector('.residentDecision')){
+    e.preventDefault();document.querySelector('.residentDecision button').click();return;
+  }
   if(!$('permissions').hidden && e.key==='Escape' && !$('permissionReview').hidden){
     e.preventDefault();$('keepPermission').click();return;
   }
@@ -871,7 +952,10 @@ host.addEventListener('message', ({data:r}) => {
           $('permissionKind').value='names';
           show(b.scope.app+' · 列出目录\n'+b.purpose+'\n\n选择“允许 7 天”，同一项目版本和模型可自动获取本层名称，不读取内容。授权到 '+expiry+'，可在授权记录中撤销。仅这次按普通目录请求执行，包含大小和修改时间。',false,true);
         }
-      }else show(r.text, false, r.review);
+      }else{
+        show(r.text, false, r.review);
+        if(Array.isArray(r.residentRows) && !r.review)showResidents(r.residentRows);
+      }
       if (queued && $('review').hidden) { const next=queued; queued=''; submit(next); }
       else { restoreQueue(); refresh(); }
       break;
@@ -896,6 +980,7 @@ refresh();
 send('init');
 setInterval(()=>{
   if(!dialogue && config?.selected && state==='idle' && mode==='studio' && !calls.length && !input.value &&
-      !composing && !turn.pending() && $('surface').hidden && $('menu').hidden && $('setup').hidden &&
+      !composing && !turn.pending() && ($('result').hidden || !$('residentList').querySelector('.residentDecision')) &&
+      $('surface').hidden && $('menu').hidden && $('setup').hidden &&
       $('permissions').hidden && $('vault').hidden && $('review').hidden && $('activity').hidden) submit('/时钟');
 },30000);

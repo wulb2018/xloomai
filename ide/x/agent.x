@@ -25,6 +25,19 @@ pub record ResidentFact {
     lock_state: String
 }
 
+/// 操作名只描述当前状态下可以申请的操作。实际执行时重新核对任务。
+pub record ResidentRow {
+    task: String
+    description: String
+    actions: List[String]
+}
+
+/// 一次查询同时提供可复制的文字和窗口显示所用的行。
+pub record ResidentPage {
+    report: String
+    rows: List[ResidentRow]
+}
+
 /// 对应 recovery.Notice，只接收结果元数据，不接收输出和命令文本。
 pub record JobNotice {
     recipient: JobRecipient
@@ -1910,28 +1923,49 @@ strand Studio @1 {
 
     /// 显示当前项目和模型的任务，不读命令或输出，不发起操作。
     tool resident_list(items: List[ResidentFact]) -> String {
+        return task_page(items).report
+    }
+
+    /// 只读。目录、锁和通知是分次观察的，不能据此执行命令或交付结果。
+    tool resident_page(items: List[ResidentFact]) -> ResidentPage {
+        return task_page(items)
+    }
+
+    fn task_page(items: List[ResidentFact]) -> ResidentPage {
         var lines: List[String] = []
+        var rows: List[ResidentRow] = []
         for item in items.sorted_by(|item| item.task) {
             var description = "状态待核实，勿重跑"
-            if item.notice {
-                set description = "有终态记录，查看或接续时核对"
-            } else if not item.failed {
-                if item.lock_state == "free" {
-                    set description = "执行状态未知，请先 /核实常驻，勿重跑"
-                } else if item.lock_state == "held" {
-                    set description = "监督中"
-                    if item.stopped {
-                        set description = "已请求停止"
+            var actions: List[String] = []
+            if item.lock_state == "free" {
+                if item.notice and not item.failed {
+                    set description = "有终态记录，查看或接续时核对"
+                    actions.push("output")
+                    actions.push("resume")
+                } else if not item.notice {
+                    if not item.failed {
+                        set description = "执行状态未知，请先 /核实常驻，勿重跑"
                     }
+                    actions.push("verify")
+                }
+            } else if item.lock_state == "held" and not item.failed {
+                if item.notice {
+                    set description = "正在处理记录，稍后刷新"
+                } else if item.stopped {
+                    set description = "已请求停止"
+                } else {
+                    set description = "监督中"
+                    actions.push("stop")
                 }
             }
             lines.push("\{item.task}   \{description}")
+            rows.push(ResidentRow { task: item.task, description: description, actions: actions })
         }
         if lines.is_empty() {
             lines.push("当前项目和模型暂无常驻任务。")
         }
         lines.push("命令等待确认时输入 /常驻。输入 /核实常驻、/停止常驻、/常驻输出 或 /接续常驻，后接空格和任务号。接续仅向原模型发送终态。")
-        return text.join(parts: lines, sep: "\n")
+        return ResidentPage { report: text.join(parts: lines, sep: "\n"), rows: rows }
     }
 
     /// 桌面只可转交当前正在等待用户确认的命令。先展示，再核对同一份计划并消费。
