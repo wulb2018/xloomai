@@ -104,6 +104,47 @@ strand Studio @1 {
     var revision: String = ""
     var trace: String = ""
 
+    // hold 只挡住本主控。不同窗口共享的目录只发布一次，之后只在内部改名。
+    // 初始化也不能直接新建 ready，否则迟到的初始化可能让两个写者同时进入。
+    fn begin_edit(key: String) -> Result[Unit, String] uses fire {
+        const gate = "saves/\{key}"
+        if missing_file(gate) {
+            const seed = "saves/new-\{key}"
+            const prepared = fire desk.make_folder("\{seed}/ready")
+                compensate none
+            if prepared.is_ok() {
+                const published = fire desk.rename(path: seed, to: gate)
+                    compensate none
+                // 另一窗口可能先发布。无论谁创建，下面都必须独占同一个位置。
+                if not published.is_ok() and missing_file(gate) {
+                    return err("无法初始化保存位置 \{gate}，未写入。")
+                }
+            }
+        }
+        const ready = desk.list("\{gate}/ready") else {
+            return err("另一个窗口正在保存或上次保存中断，未写入。请稍后重试，若仍失败请关闭所有窗口并核对 \{gate}。")
+        }
+        if not ready.is_empty() {
+            return err("保存目录 \{gate}/ready 内容异常，未写入。")
+        }
+        const claimed = fire desk.rename(path: "\{gate}/ready", to: "\{gate}/writing")
+            compensate none
+        if not claimed.is_ok() {
+            return err("另一个窗口正在保存或无法占用 \{gate}，未写入。请稍后重试。")
+        }
+        return ok(())
+    }
+
+    fn end_edit(key: String) -> Result[Unit, String] uses fire {
+        const gate = "saves/\{key}"
+        const released = fire desk.rename(path: "\{gate}/writing", to: "\{gate}/ready")
+            compensate none
+        if not released.is_ok() {
+            return err("未能释放保存位置，内容可能已写入。请先核对当前内容和 \{gate}，不要重复执行。")
+        }
+        return ok(())
+    }
+
     fn save(path: String, body: String) -> Result[Unit, String] uses fire {
         const saved = fire desk.write(path: path, data: body.bytes())
             compensate none
@@ -230,6 +271,19 @@ strand Studio @1 {
     }
 
     fn save_history(history: List[Message]) -> Result[String, String] uses fire {
+        hold {
+            const key = "chat-\{active}"
+            fire begin_edit(key)?
+                compensate none
+            const result = fire write_history(history)
+                compensate none
+            fire end_edit(key)?
+                compensate none
+            return result
+        }
+    }
+
+    fn write_history(history: List[Message]) -> Result[String, String] uses fire {
         check_history()?
         // 每份历史只写自己的文件。即使下一次写入中断，旧指针也只会指向它原来的项目。
         fire save(path: history_file(active), body: json.encode(history))?
@@ -1010,6 +1064,22 @@ strand Studio @1 {
     }
 
     fn install_release(surface: Surface) -> Result[Unit, String] uses fire {
+        hold {
+            if not unit_label(surface.name) {
+                return err("发行版项目名无效。")
+            }
+            const key = "project-\{surface.name}"
+            fire begin_edit(key)?
+                compensate none
+            const result = fire import_release(surface)
+                compensate none
+            fire end_edit(key)?
+                compensate none
+            return result
+        }
+    }
+
+    fn import_release(surface: Surface) -> Result[Unit, String] uses fire {
         const path = "apps/\{surface.name}.json"
         const access = "access/\{surface.name}.json"
         if not missing_file(path) or not missing_file(access) {
@@ -1240,6 +1310,31 @@ strand Studio @1 {
         return err("未知的源码查询。")
     }
 
+    fn create_project(name: String) -> Result[Unit, String] uses fire {
+        hold {
+            const key = "project-\{name}"
+            fire begin_edit(key)?
+                compensate none
+            const result = fire write_project(name)
+                compensate none
+            fire end_edit(key)?
+                compensate none
+            return result
+        }
+    }
+
+    fn write_project(name: String) -> Result[Unit, String] uses fire {
+        const file = "apps/\{name}.json"
+        if not missing_file(file) {
+            return err("同名项目已存在。请用 create=false 打开。")
+        }
+        var files: Map[String, String] = Map.new()
+        files.insert(key: "x.pack", value: "pack \{name} @0.1.0\n")
+        fire install_file(path: file, body: json.encode(ProjectFiles { files: files }))?
+            compensate none
+        return ok(())
+    }
+
     fn project_action(call: Action) -> Result[String, String] uses fire {
         const kind = call.name
         const args = call.args
@@ -1252,12 +1347,7 @@ strand Studio @1 {
             const create = json.get[Bool](value: args, path: "$.create").unwrap_or(false)
             if create {
                 switch_clear(name)?
-                if desk.about(file).is_ok() {
-                    return err("同名项目已存在。请用 create=false 打开。")
-                }
-                var files: Map[String, String] = Map.new()
-                files.insert(key: "x.pack", value: "pack \{name} @0.1.0\n")
-                fire save(path: file, body: json.encode(ProjectFiles { files: files }))?
+                fire create_project(name)?
                     compensate none
             }
             const loaded = desk.read_text(file) else {
@@ -3087,6 +3177,19 @@ strand Studio @1 {
     }
 
     fn store_timers(original: TimerBook, updated: TimerBook) -> Result[Unit, String] uses fire {
+        hold {
+            const key = "timers"
+            fire begin_edit(key)?
+                compensate none
+            const result = fire write_timers(original: original, updated: updated)
+                compensate none
+            fire end_edit(key)?
+                compensate none
+            return result
+        }
+    }
+
+    fn write_timers(original: TimerBook, updated: TimerBook) -> Result[Unit, String] uses fire {
         if timers()? != original {
             return err("定时任务已在其他窗口修改，请重新查看。")
         }
@@ -3160,6 +3263,8 @@ strand Studio @1 {
         const job = updated.running else {
             return err("任务状态无效。")
         }
+        // 过期窗口不先占走任务。领取后发请求前仍会重新核对对话。
+        check_history()?
         fire store_timers(original: original, updated: updated)?
             compensate none
         set active_timer = copy(some(job))
@@ -4369,6 +4474,22 @@ strand Studio @1 {
 
     fn change_source(before: String, proposed: Option[String]) -> Result[String, String] uses fire {
         hold {
+            if not unit_label(active) {
+                return err("请先打开项目。")
+            }
+            const key = "project-\{active}"
+            fire begin_edit(key)?
+                compensate none
+            const result = fire write_source(before: before, proposed: proposed)
+                compensate none
+            fire end_edit(key)?
+                compensate none
+            return result
+        }
+    }
+
+    fn write_source(before: String, proposed: Option[String]) -> Result[String, String] uses fire {
+        hold {
             const file = "apps/\{active}.json"
             if not unit_label(
                 active,
@@ -4426,12 +4547,6 @@ strand Studio @1 {
                 }
             } else if not grouped {
                 const position = undo_position(stack)?
-                const snapshot = "\{folder}/\{position}.json"
-                fire save(path: snapshot, body: before)?
-                    compensate none
-                if desk.read_text(snapshot).unwrap_or("") != before {
-                    return err("撤回快照写入未确认，未修改源码。")
-                }
                 var entries = [UndoEntry { position: position, digest: digest }]
                 for entry in stack.take(19) {
                     entries.push(entry)
@@ -4453,6 +4568,13 @@ strand Studio @1 {
             fire save(path: index, body: body)?
                 compensate none
             if not undoing and not grouped {
+                // 先写双向索引，再写备用位。首次保存中断也能从 prior 找回原来的空栈。
+                const snapshot = "\{folder}/\{stack[0].position}.json"
+                fire save(path: snapshot, body: before)?
+                    compensate none
+                if desk.read_text(snapshot).unwrap_or("") != before {
+                    return err("撤回快照写入未确认，未修改源码。")
+                }
                 fire save(path: previous, body: before)?
                     compensate none
             }
