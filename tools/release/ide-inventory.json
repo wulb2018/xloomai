@@ -59,9 +59,9 @@
         343
       ],
       "ide/x/computer.x": [
-        116,
-        127,
-        128
+        122,
+        133,
+        134
       ],
       "tools/release/licenses.sh": [
         10,
@@ -163,11 +163,11 @@
         45
       ],
       "ide/desktop/src/io.rs": [
-        192,
-        194,
-        195,
-        196,
-        202
+        178,
+        180,
+        181,
+        182,
+        188
       ],
       "ide/desktop/src/resident.rs": [
         184,
@@ -363,7 +363,7 @@
         41
       ],
       "ide/desktop/src/io.rs": [
-        189
+        175
       ],
       "ide/desktop/src/resident.rs": [
         130,
@@ -659,7 +659,7 @@
     ".md": 4,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 58,
+    ".rs": 59,
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
@@ -675,7 +675,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "bec33bb3681ec9f5122a23433676033b17aadb6b8838d488f1c86b6743971f9d",
+  "inputs_sha256": "ade7b1bade029c191518f94a57db3d2f0fd1aa9bfe35b6b3a1be8e1eddd1ce1f",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
