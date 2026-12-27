@@ -706,7 +706,13 @@ strand Studio @1 {
             return err("设置写入组件缺少 publish_locked。请更新完整的桌面包。")
         }
         if unit_name == "xide.Settings" {
-            for required in ["window_request", "window_reply"] {
+            for required in [
+                "window_request",
+                "window_reply",
+                "restore_application",
+                "begin_application",
+                "finish_application",
+            ] {
                 if not names.get(required).is_some() {
                     return err("窗口分派组件缺少 \{required}。请更新完整的桌面包。")
                 }

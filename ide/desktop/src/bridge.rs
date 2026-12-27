@@ -78,7 +78,13 @@ impl Installation {
         let tools = actual["strands"][0]["tools"]
             .as_array()
             .ok_or("无法读取窗口组件。")?;
-        for name in ["window_request", "window_reply"] {
+        for name in [
+            "window_request",
+            "window_reply",
+            "restore_application",
+            "begin_application",
+            "finish_application",
+        ] {
             if !tools.iter().any(|t| t["name"] == name) {
                 return Err(format!("窗口分派组件缺少 {name}，请检查完整的桌面包。"));
             }
@@ -247,12 +253,6 @@ impl Host {
     fn settings(&mut self, tool: &str, args: Value) -> Result<Value> {
         self.query("xide.Settings", tool, args)
     }
-}
-
-fn save(file: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, bytes).map_err(why)?;
-    fs::rename(tmp, file).map_err(why)
 }
 
 // Only the built-in settings strand can describe provider requests. No keys or
@@ -504,6 +504,47 @@ struct PendingStudio {
     files: Vec<String>,
 }
 
+// The window retains the requested image and the live process. The private
+// Settings strand owns the last confirmed version and all transition rules.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplicationOpening {
+    serial: u32,
+    image: String,
+    replacing: bool,
+    limit_ms: u64,
+    phase: String,
+}
+
+struct PendingApplication {
+    opening: ApplicationOpening,
+    until: Instant,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ApplicationResult {
+    PublishImage {
+        image: String,
+        warning: String,
+        record_failure: String,
+    },
+    KeepImage {
+        reason: String,
+    },
+    CloseInstance {
+        reason: String,
+    },
+}
+
+// Independently constrain all paths before they enter either host.
+fn valid_image(image: &str) -> bool {
+    image.strip_suffix("/work.App.xs").is_some_and(|id| {
+        id.parse::<u64>()
+            .is_ok_and(|n| n != 0 && n.to_string() == id)
+    })
+}
+
 struct Session {
     starting: Option<PendingStudio>,
     probe: Option<probe::Probe>,
@@ -536,7 +577,7 @@ struct Session {
     draft_serial: u64,
     draft_pending: Option<String>,
     poll: Option<Instant>,
-    changing: Option<String>,
+    changing: Option<PendingApplication>,
     last: String,
     device: crate::io::Device,
     waiting: bool,
@@ -615,7 +656,15 @@ impl Session {
         } else {
             serde_json::from_value(snapshot["current"].clone()).map_err(why)?
         };
-        let last = fs::read_to_string(root.join("active.txt")).unwrap_or_default();
+        let last = x_control_host::revision::read(&root.join("active.txt"), 32)
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|image| valid_image(image))
+            .unwrap_or_default();
+        if settings.settings("restore_application", json!({"image":last}))? != !last.is_empty() {
+            return Err("启动记录与应用组件不符。".into());
+        }
         Ok(Self {
             bin,
             installation,
@@ -1290,20 +1339,35 @@ impl Session {
         Ok(())
     }
 
-    fn open(&mut self, image: &str) -> Result<()> {
-        let number = image.strip_suffix("/work.App.xs").ok_or("镜像路径不正确")?;
-        if number.is_empty() || !number.bytes().all(|c| c.is_ascii_digit()) {
-            return Err("镜像版本不正确".into());
+    fn open(&mut self, candidate: Option<&str>) -> Result<()> {
+        if self.busy.is_some() || self.changing.is_some() {
+            return Err("应用仍有未完成的操作。".into());
         }
-        let file = self.root.join("scratch/build").join(image);
+        if candidate.is_some_and(|name| !valid_image(name)) {
+            return Err("镜像版本不正确。".into());
+        }
+        let opening: ApplicationOpening = checked_reply(self.settings.call(
+            "begin_application",
+            json!({"candidate":candidate,"running":self.app.is_some()}),
+        )?)?;
+        if opening.image != candidate.unwrap_or(&self.last)
+            || !valid_image(&opening.image)
+            || opening.replacing != self.app.is_some()
+            || opening.serial < 2
+            || !(1..=60000).contains(&opening.limit_ms)
+        {
+            return Err("应用启动方案与当前窗口不符。".into());
+        }
+        let file = self.root.join("scratch/build").join(&opening.image);
+        let until = Instant::now() + Duration::from_millis(opening.limit_ms);
         if let Some(app) = &mut self.app {
-            post(json!({"event":"phase","text":"正在换上新版本"}));
-            app.replace(3, &file)?;
-            self.changing = Some(image.into());
-            self.busy = Some(true);
-            Ok(())
+            if let Err(reason) = app.replace(opening.serial, &file) {
+                // A failed pipe write does not prove the command never arrived.
+                self.disconnect_application();
+                return Err(format!("换版请求未确认，已关闭应用。{reason}"));
+            }
         } else {
-            self.app = Some(Host::start(
+            self.app = Some(Host::launch(
                 &self.bin,
                 &[
                     "--state".into(),
@@ -1311,40 +1375,74 @@ impl Session {
                     path_text(&file)?.to_owned(),
                 ],
             )?);
-            self.activated(image.into(), String::new());
-            Ok(())
         }
+        post(json!({"event":"phase","text":opening.phase}));
+        self.changing = Some(PendingApplication { opening, until });
+        self.busy = Some(true);
+        Ok(())
     }
 
-    fn activated(&mut self, image: String, mut warning: String) {
-        self.last = image;
-        if let Err(e) = save(&self.root.join("active.txt"), self.last.as_bytes()) {
-            if !warning.is_empty() {
-                warning.push('\n');
-            }
-            warning.push_str(&format!(
-                "应用已在运行，但未能记录启动版本。下次打开可能仍是旧版。{e}"
-            ));
-        }
-        post(json!({"event":"app","warning":warning}));
+    fn disconnect_application(&mut self) {
+        self.app = None;
+        self.changing = None;
+        self.busy = None;
+        post(json!({"event":"stopped","app":false}));
     }
 
-    fn replaced(&mut self, reply: Value) -> Result<()> {
-        let target = self.changing.take().ok_or("没有待确认的换版。")?;
-        let status = self
-            .settings
-            .call("replacement_status", json!({"packet":reply.to_string()}));
-        let reason = reply["error"].as_str().unwrap_or_default();
-        match status.as_ref().ok().and_then(Value::as_str) {
-            Some("applied") => self.activated(target, String::new()),
-            Some("unsaved") => self.activated(target, reason.into()),
-            Some("rejected") => return Err(reason.into()),
-            _ => {
-                self.app = None;
-                post(json!({"event":"stopped","app":false}));
-                return Err("换版结果未确认，已关闭应用。请核对数据后再打开，勿直接重试。".into());
+    fn poll_application(&mut self) -> Result<()> {
+        let pending = self.changing.as_ref().ok_or("没有待确认的应用。")?;
+        let host = self.app.as_mut().ok_or("应用宿主已停止。")?;
+        // Progress events never extend the deadline. On a lost receipt let X
+        // classify the operation as unconfirmed, without issuing it again.
+        let (started, packet) = if Instant::now() >= pending.until {
+            (false, String::new())
+        } else if pending.opening.replacing {
+            match host.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Ok(v) if v.get("id").is_none() && v["event"].is_string() => return Ok(()),
+                Ok(v) => (false, v.to_string()),
+                Err(_) => (false, String::new()),
             }
+        } else {
+            if !host.ready(false)? {
+                return Ok(());
+            }
+            (true, String::new())
+        };
+        let result: ApplicationResult = checked_reply(self.settings.call(
+            "finish_application",
+            json!({"serial":pending.opening.serial,"started":started,"packet":packet}),
+        )?)?;
+        match result {
+            ApplicationResult::PublishImage {
+                image,
+                warning,
+                record_failure,
+            } if image == pending.opening.image && (started || !packet.is_empty()) => {
+                self.last = image;
+                // State persistence belongs to xhost. Only record the image,
+                // even when the application is live but its state was not saved.
+                let notice = match x_control_host::revision::publish(
+                    &self.root.join("active.txt"),
+                    self.last.as_bytes(),
+                ) {
+                    Ok(()) => warning,
+                    Err(e) => format!("{record_failure}{e}"),
+                };
+                post(json!({"event":"app","warning":notice}));
+            }
+            ApplicationResult::KeepImage { reason }
+                if pending.opening.replacing && !packet.is_empty() =>
+            {
+                self.changing = None;
+                self.busy = None;
+                return Err(reason);
+            }
+            ApplicationResult::CloseInstance { reason } => return Err(reason),
+            _ => return Err("应用回执与当前请求不符。".into()),
         }
+        self.changing = None;
+        self.busy = None;
         Ok(())
     }
 
@@ -1419,6 +1517,9 @@ impl Session {
             }
             return Ok(());
         };
+        if app && self.changing.is_some() {
+            return self.poll_application();
+        }
         let host = if app { &mut self.app } else { &mut self.studio };
         let h = host.as_mut().ok_or("宿主未启动")?;
         if self.waiting {
@@ -1448,9 +1549,7 @@ impl Session {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(_) => {
                 if app {
-                    self.app = None;
-                    self.changing = None;
-                    post(json!({"event":"stopped","app":false}));
+                    self.disconnect_application();
                 } else {
                     self.reset_studio();
                 }
@@ -1458,13 +1557,6 @@ impl Session {
             }
             Ok(v) => v,
         };
-        if app && self.changing.is_some() {
-            if r.get("id").is_none() && r["event"].is_string() {
-                return Ok(());
-            }
-            self.busy = None;
-            return self.replaced(r);
-        }
         if r["id"] == 2 {
             self.poll = Some(Instant::now() + Duration::from_millis(350));
             if r["ok"].as_str().is_some_and(|s| !s.is_empty()) {
@@ -1476,7 +1568,6 @@ impl Session {
                 if !app {
                     self.reset_studio();
                 }
-                self.changing = None;
                 return Err(reason.into());
             }
             if app {
@@ -1598,7 +1689,7 @@ impl Session {
             PanelStep::Paint if screen.is_some() => {}
             PanelStep::OpenImage => {
                 self.device = Default::default();
-                return self.open(image.ok_or(invalid)?);
+                return self.open(Some(image.ok_or(invalid)?));
             }
             PanelStep::ShowAnswer { approval } if approval == (panel["review"] == true) => {
                 self.device = Default::default();
@@ -1928,7 +2019,7 @@ impl Session {
                 self.info();
                 match reply["startup"].as_str() {
                     Some("release") if installed => self.submit(&release, false, vec![], None)?,
-                    Some("resume") if resume && !installed => self.open(&self.last.clone())?,
+                    Some("resume") if resume && !installed => self.open(None)?,
                     Some("idle") => {}
                     _ => return Err("无法识别窗口启动请求。".into()),
                 }
@@ -1984,7 +2075,7 @@ impl Session {
                 )?;
                 self.busy = Some(false);
             }
-            WindowTask::Reopen if op == "resume" => self.open(&self.last.clone())?,
+            WindowTask::Reopen if op == "resume" => self.open(None)?,
             WindowTask::Rebuild if op == "rebuildSettings" && current => self.rebuild()?,
             WindowTask::EditModel if current && matches!(op, "save" | "removeModel" | "forget") => {
                 self.configure(request)?
@@ -2038,6 +2129,12 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 Err(_) => Ok(()),
             };
             if let Err(e) = done.and_then(|_| s.pump()) {
+                // A rejected replacement consumed its receipt and kept the
+                // previous app. All other interrupted transitions are unsafe
+                // to continue, including a failed query to Settings.
+                if s.changing.is_some() {
+                    s.disconnect_application();
+                }
                 s.stop_startup();
                 let _ = s.stop_native();
                 s.busy = None;

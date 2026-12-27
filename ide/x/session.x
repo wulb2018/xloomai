@@ -184,6 +184,42 @@ fn panel_step(facts: PanelFacts) -> Result[PanelStep, String] {
     return ok(PanelStep.show_answer(approval: facts.review))
 }
 
+// 文本应用每个窗口只有一个宿主。保留最后确认的镜像，不保存应用状态。
+record ApplicationOpening {
+    serial: I64
+    image: String
+    replacing: Bool
+    limit_ms: I64
+    phase: String
+}
+
+choice ApplicationResult {
+    publish_image(image: String, warning: String, record_failure: String)
+    keep_image(reason: String)
+    close_instance(reason: String)
+}
+
+// 对应项目构建目录的正十进制 u64 编号。不要把 active.txt 当作任意路径。
+fn application_image(image: String) -> Bool {
+    const parts = image.split("/")
+    if parts.len() != 2 or parts[1] != "work.App.xs" {
+        return false
+    }
+    const serial = parts[0]
+    return not serial.is_empty() and not serial.starts_with("0") and (
+        serial.len() < 20
+        or (serial.len() == 20 and serial <= "18446744073709551615")
+    ) and serial.chars().all(|c| c >= '0' and c <= '9')
+}
+
+fn publish_image(image: String, warning: String) -> ApplicationResult {
+    var failed = "应用已在运行，但未能记录启动版本。下次打开可能仍是旧版。"
+    if not warning.is_empty() {
+        set failed = "\{warning}\n\{failed}"
+    }
+    return ApplicationResult.publish_image(image: image, warning: warning, record_failure: failed)
+}
+
 // 界面只看分类与标题。票据、计时起点、提供方账本及实际对象留在受信宿主。
 record ApprovalCategory {
     kind: String

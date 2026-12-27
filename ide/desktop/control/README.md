@@ -22,6 +22,10 @@ let rows = child.query("clippings.ShelfBook", "browse", serde_json::json!({
 child.save()?;
 ```
 
+## 单文件读写
+
+revision::read 按字节上限读取单个文件。文件不存在、空文件、超限和系统读取失败分别返回。revision::publish 在同目录写临时文件，同步文件后替换指定目标。两者本身不加锁，不建立代际关系。启动记录之类的独立小文件可直接使用。多写入方需另行约定写入顺序，替换成功不保证目录经断电仍然持久。
+
 ## 文件版本
 
 `revision::Snapshot` 用于有大小上限的私有文件。调用方保留同目录同主文件名的 .lock 和 .generation，不与其他文档共享。只支持受控目录和守约的写入方，不能阻止外部程序绕过锁改写文件。版本号用于识别更换，不用于授权。

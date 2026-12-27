@@ -821,7 +821,101 @@ strand Settings @1 {
         return desktop_plan(tray: tray, installed: false, resume: false).menu
     }
 
-    /// 核对文本应用换版回执，不重发请求。
+    var application_serial: I64 = 0
+    var application_pending: Option[ApplicationOpening] = none
+    var application_last: String = ""
+
+    /// 每个窗口启动时只装入一次记录，旧记录不能覆盖本窗口刚确认的版本。
+    /// image: 受信宿主从本窗口的 active.txt 读取的相对镜像名
+    tool restore_application(image: String) -> Bool {
+        hold {
+            if application_serial == 0 {
+                set application_serial = 1
+                if application_image(image) {
+                    set application_last = copy(image)
+                }
+            }
+            return not application_last.is_empty()
+        }
+    }
+
+    /// 首次打开使用独立宿主，已运行时只换版。每次尝试使用新编号。
+    /// candidate: 主控刚构建的镜像，空选项表示重开最后确认的版本
+    /// running: 受信窗口已有正在运行的实例
+    tool begin_application(
+        candidate: Option[String],
+        running: Bool,
+    ) -> Result[ApplicationOpening, String] {
+        hold {
+            if application_serial < 1 or application_serial >= 4294967295 {
+                return err("应用编号不可用，请重新打开 IDE。")
+            }
+            const image = candidate.unwrap_or(application_last)
+            if not application_image(image) {
+                return err("没有有效的启动版本，请重新编译应用。")
+            }
+            // 宿主只在空闲时开始。Esc 已在本机停止前一宿主，不必等设置线回复。
+            set application_serial = application_serial + 1
+            var phase = "正在打开应用"
+            var limit_ms: I64 = 14000
+            if running {
+                set phase = "正在换上新版本"
+                set limit_ms = 60000
+            }
+            const attempt = ApplicationOpening {
+                serial: application_serial,
+                image: image,
+                replacing: running,
+                limit_ms: limit_ms,
+                phase: phase,
+            }
+            set application_pending = copy(some(attempt))
+            return ok(attempt)
+        }
+    }
+
+    /// 首次启动需已激活且就绪。换版只消费一次对应编号的回执。
+    /// serial: 由 begin_application 分配的编号
+    /// started: 独立宿主已就绪
+    /// packet: 换版回执，首次启动或丢失回执时传空串
+    tool finish_application(
+        serial: I64,
+        started: Bool,
+        packet: String,
+    ) -> Result[ApplicationResult, String] {
+        hold {
+            const stale = "应用操作已过期。"
+            const attempt = application_pending else {
+                return err(stale)
+            }
+            if attempt.serial != serial {
+                return err(stale)
+            }
+            set application_pending = none
+            var warning = ""
+            if attempt.replacing {
+                const reply = as_json(packet)
+                const status = classify_replace(value: reply, expected: serial)
+                if started or status == "unknown" {
+                    return ok(ApplicationResult.close_instance(
+                        reason: "换版结果未确认，已关闭应用。请核对数据后再打开，勿直接重试。",
+                    ))
+                }
+                if status == "rejected" {
+                    return ok(ApplicationResult.keep_image(reason: field(v: reply, key: "error")))
+                }
+                if status == "unsaved" {
+                    set warning = field(v: reply, key: "error")
+                }
+            } else if not started or not packet.is_empty() {
+                return ok(ApplicationResult.close_instance(reason: "应用尚未就绪，未更改启动版本。"))
+            }
+            set application_last = copy(attempt.image)
+            return ok(publish_image(image: attempt.image, warning: warning))
+        }
+    }
+
+    /// 兼容旧窗口固定编号 3 的换版核对。新窗口使用 finish_application。
     /// packet: 当前应用宿主返回的控制消息
     tool replacement_status(packet: String) -> String {
         return classify_replace(value: as_json(packet), expected: 3)

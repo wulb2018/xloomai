@@ -46,7 +46,8 @@ fn lock(path: &Path) -> Result<Guard> {
     })
 }
 
-fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
+/// Read one bounded file without creating a lock or generation marker.
+pub fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
     match fs::File::open(path) {
         Ok(file) => {
             let mut data = Vec::new();
@@ -78,6 +79,17 @@ fn marker(path: &Path) -> Result<Option<String>> {
     String::from_utf8(raw).map(Some).map_err(why)
 }
 
+/// Replace one file in a private directory. This syncs the new file but
+/// does not sync the directory or establish a multi-writer transaction.
+pub fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut temp =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or("文件目录无效。")?).map_err(why)?;
+    temp.write_all(bytes).map_err(why)?;
+    temp.as_file().sync_all().map_err(why)?;
+    temp.persist(path).map_err(why)?;
+    Ok(())
+}
+
 fn rotate(path: &Path) -> Result<String> {
     // Preserve the original 36-byte GUID format across platforms.
     let mut raw = [0u8; 16];
@@ -93,12 +105,7 @@ fn rotate(path: &Path) -> Result<String> {
         &hex[16..20],
         &hex[20..]
     );
-    let mut temp =
-        tempfile::NamedTempFile::new_in(path.parent().ok_or("文件目录无效。")?).map_err(why)?;
-    temp.write_all(id.as_bytes()).map_err(why)?;
-    temp.as_file().sync_all().map_err(why)?;
-    temp.persist(path.with_extension("generation"))
-        .map_err(why)?;
+    publish(&path.with_extension("generation"), id.as_bytes())?;
     Ok(id)
 }
 
