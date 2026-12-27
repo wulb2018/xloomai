@@ -109,15 +109,15 @@
         933
       ],
       "ide/desktop/src/desktop.rs": [
-        221,
-        223,
-        224,
-        228,
-        233,
+        215,
+        217,
+        218,
+        222,
+        227,
+        232,
+        234,
         238,
-        240,
-        244,
-        247
+        241
       ],
       "ide/desktop/src/desktop/preview.rs": [
         61,
@@ -166,7 +166,7 @@
         446
       ],
       "ide/desktop/src/desktop.rs": [
-        42
+        43
       ],
       "ide/desktop/src/io.rs": [
         247,
@@ -280,22 +280,22 @@
         7
       ],
       "ide/desktop/src/desktop.rs": [
-        16,
         17,
+        18,
         53,
         104,
         112,
         154,
         178,
-        252,
-        253,
-        256,
+        246,
+        247,
+        250,
+        305,
+        306,
+        307,
         311,
-        312,
-        313,
-        317,
-        324,
-        326
+        318,
+        320
       ],
       "ide/desktop/src/desktop/preview.rs": [
         10,
@@ -377,13 +377,17 @@
         938
       ],
       "ide/desktop/src/desktop.rs": [
-        262,
-        281
+        256,
+        275
       ],
       "ide/desktop/src/desktop/preview.rs": [
         30,
         35,
         38
+      ],
+      "ide/desktop/src/desktop/tray.rs": [
+        29,
+        30
       ],
       "ide/desktop/src/io.rs": [
         244
@@ -693,7 +697,7 @@
     ".md": 5,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 64,
+    ".rs": 65,
     ".sh": 4,
     ".svg": 2,
     ".toml": 3,
@@ -709,7 +713,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "e4b462dc4ca195d8b26d21c6e3038ab035e1558ff24bd870e5704f2b2298d9b3",
+  "inputs_sha256": "31838a3d43a366730e60b76d395a0dd3f4b6aa9c037923791a9295bb4f19fd54",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
