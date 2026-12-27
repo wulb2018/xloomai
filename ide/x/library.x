@@ -145,7 +145,7 @@ fn inspection(message: String) -> Panel {
 }
 
 fn studio_help() -> String {
-    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/检查导出　/版本　/换版记录　/恢复版本 版本号　/切换版本 版本号　/退回上一版　/应用凭据\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
+    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/检查导出　/版本　/换版记录　/恢复备份 编号　/恢复版本 版本号　/切换版本 版本号　/退回上一版　/应用凭据\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
 }
 
 // 本机交付记录。摘要用于一致性检查，不是发布者签名。
@@ -312,15 +312,22 @@ record SwitchCheck {
     receipt: String
 }
 
+fn backup_root(ticket: SwitchTicket) -> String {
+    return "checkpoints/\{ticket.app}/\{ticket.serial}"
+}
+
 fn log_path(journal: SwitchLog) -> String {
     return "switches/\{journal.ticket.app}/\{journal.ticket.serial}.\{journal.stage}.json"
 }
 
 fn needs_check(stage: String) -> Bool {
-    return ["pending", "applied", "unsaved", "unsaved_synced"].contains(stage)
+    return ["backup", "pending", "applied", "unsaved", "unsaved_synced"].contains(stage)
 }
 
 fn switch_stage(stage: String) -> String {
+    if stage == "backup" {
+        return "换版前备份未确认完成，尚未发送换版请求。"
+    }
     if stage == "pending" {
         return "已准备发送换版请求，宿主结果未知。请勿重复发送。"
     }
@@ -349,7 +356,138 @@ record TrialImage {
     tools: List[ToolInfo]
 }
 
+// 仅在本机保存。配置是待审批的声明，不能作为启动授权。
+record BuildStamp {
+    strand_name: String
+    size: I64
+    code: String
+    tools: String
+}
+
+record LocalRelease {
+    format: I64
+    app: String
+    edition: I64
+    source: String
+    receipt: String
+    state_format: String
+    dependencies: String
+    images: List[BuildStamp]
+    methods: Map[String, List[String]]
+    permissions: json.Value
+    access: String
+}
+
+record CopyReview {
+    backup: Bool
+    release: LocalRelease
+    identity: String
+}
+
+record CopySelection {
+    change: RestoreRequest
+    review: CopyReview
+}
+
+fn copy_root(review: CopyReview) -> String {
+    var kind = "version"
+    if review.backup {
+        set kind = "backup"
+    }
+    return "copies/\{review.release.app}/\{kind}-\{review.release.edition}-\{review.identity}"
+}
+
+fn build_stamp(image: TrialImage) -> BuildStamp {
+    return BuildStamp {
+        strand_name: image.name,
+        size: image.file.size,
+        code: fingerprint(json.encode(image.chunks)),
+        tools: fingerprint(json.encode(image.tools)),
+    }
+}
+
+fn dependency_stamp(source: String) -> Result[String, String] {
+    const program = json.decode_strict[ProjectFiles](source) else {
+        return err("无法核对版本的项目清单。")
+    }
+    return ok(fingerprint(json.encode([program.files.get("x.pack"), program.files.get("x.lock")])))
+}
+
+// 只保留用于启动的声明，不保存模型说明和样例正文。
+fn local_permissions(options: json.Value) -> json.Value {
+    var result: Map[String, json.Value] = Map.new()
+    for group in ["network", "keys", "files", "background", "programs", "folders"] {
+        var items: List[json.Value] = []
+        for item in resources(options: options, name: group) {
+            if group == "network" {
+                items.push(item)
+            } else {
+                var values: Map[String, json.Value] = Map.new()
+                const keys = match group {
+                    "keys" => ["strand", "name"]
+                    "background" => ["strand", "tool"]
+                    "folders" => ["strand", "need", "path", "write"]
+                    "programs" => ["strand", "need", "program"]
+                    _ => ["strand", "need"]
+                }
+                for key in keys {
+                    if key == "write" {
+                        if json.get[Bool](value: item, path: "$.write").unwrap_or(false) {
+                            values.insert(key: key, value: json.to_value(true))
+                        }
+                    } else {
+                        const attr = field(v: item, key: key)
+                        if not attr.is_empty() {
+                            values.insert(key: key, value: json.to_value(attr))
+                        }
+                    }
+                }
+                items.push(json.Value.object(values))
+            }
+        }
+        if not items.is_empty() {
+            result.insert(key: group, value: json.to_value(items))
+        }
+    }
+    return json.Value.object(result)
+}
+
+fn describe_build(
+    surface: Surface,
+    images: List[BuildStamp],
+    edition: I64,
+    source: String,
+    receipt: String,
+) -> Result[LocalRelease, String] {
+    const access = access_stamp(surface)?
+    var filtered = surface
+    set filtered.permissions = local_permissions(surface.permissions)
+    if access != access_stamp(filtered)? or images.map(
+        |i| i.strand_name,
+    ) != surface.images.map(|i| i.name) {
+        return err("应用声明与构建不一致。")
+    }
+    return ok(LocalRelease {
+        format: 1,
+        app: surface.name,
+        edition: edition,
+        source: fingerprint(source),
+        receipt: receipt,
+        state_format: "x.keep 1",
+        dependencies: dependency_stamp(source)?,
+        images: images,
+        methods: surface.methods,
+        permissions: filtered.permissions,
+        access: access,
+    })
+}
+
+fn release_profile(app: String, edition: I64) -> String {
+    return "access/\{app}/\{edition}.json"
+}
+
 record LiveSwitch {
+    independent: Option[CopyReview]
     parallel: Bool
     images: List[TrialImage]
     request: RestoreRequest
