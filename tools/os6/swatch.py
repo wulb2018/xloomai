@@ -1,0 +1,212 @@
+"""Opt-in, guest-local ScreenCast check. No desktop fallback or image files."""
+import os
+from pathlib import Path
+import secrets
+import select
+import subprocess
+import sys
+import tempfile
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gio, GLib, Gtk
+
+ROOT = "/org/freedesktop/portal/desktop"
+NAME = "org.freedesktop.portal.Desktop"
+API = "org.freedesktop.portal."
+V = GLib.Variant
+
+
+def token():
+    return "x26" + secrets.token_hex(12)
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Portal:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.sender = self.bus.get_unique_name()[1:].replace(".", "_")
+        self.session = None
+        self.revoked = False
+
+    def close(self, path, kind):
+        self.bus.call_sync(NAME, path, API + kind, "Close", None, None,
+                           Gio.DBusCallFlags.NONE, 3000, None)
+
+    def ask(self, method, args, signature, options):
+        key = token()
+        path = ROOT + "/request/" + self.sender + "/" + key
+        options["handle_token"] = V("s", key)
+        result = []
+        loop = GLib.MainLoop()
+
+        def response(bus, sender, obj, iface, signal, params):
+            result.append(params.unpack())
+            loop.quit()
+
+        sub = self.bus.signal_subscribe(NAME, API + "Request", "Response", path,
+                                        None, Gio.DBusSignalFlags.NONE, response)
+        try:
+            reply = self.bus.call_sync(NAME, ROOT, API + "ScreenCast", method,
+                                       V(signature, args + (options,)), None,
+                                       Gio.DBusCallFlags.NONE, 5000, None)
+            if reply.unpack()[0] != path:
+                raise RuntimeError("unexpected portal request")
+            timer = GLib.timeout_add_seconds(45, loop.quit)
+            loop.run()
+            if not result:
+                self.close(path, "Request")
+                raise TimeoutError(method)
+            GLib.source_remove(timer)
+            code, values = result[0]
+            if code == 1 and method in ("SelectSources", "Start"):
+                raise Cancelled
+            if code:
+                raise RuntimeError(f"{method} failed ({code})")
+            return values
+        finally:
+            self.bus.signal_unsubscribe(sub)
+
+    def select(self):
+        self.session = self.ask("CreateSession", (), "(a{sv})",
+                                {"session_handle_token": V("s", token())})["session_handle"]
+        self.sub = self.bus.signal_subscribe(
+            NAME, API + "Session", "Closed", self.session, None, Gio.DBusSignalFlags.NONE,
+            lambda *_: setattr(self, "revoked", True))
+        self.ask("SelectSources", (self.session,), "(oa{sv})",
+                 {"types": V("u", 2), "multiple": V("b", False), "cursor_mode": V("u", 1)})
+        streams = self.ask("Start", (self.session, ""), "(osa{sv})", {})["streams"]
+        if len(streams) != 1 or streams[0][1].get("source_type") != 2:
+            raise RuntimeError("single window identity unavailable")
+        return streams[0]
+
+    def finish(self):
+        if self.session:
+            self.bus.signal_unsubscribe(self.sub)
+            if not self.revoked:
+                self.close(self.session, "Session")
+            print("Session closed", flush=True)
+
+    def pixel(self, node, props):
+        from gi.repository import Gst
+        size = tuple(props.get("size", ()))
+        if size and size != (432, 272):
+            raise RuntimeError("unexpected window size, refusing frame")
+        reply, fds = self.bus.call_with_unix_fd_list_sync(
+            NAME, ROOT, API + "ScreenCast", "OpenPipeWireRemote",
+            V("(oa{sv})", (self.session, {})), None,
+            Gio.DBusCallFlags.NONE, 5000, None, None)
+        fd = fds.get(reply.unpack()[0])
+        pipe = None
+        try:
+            pipe = Gst.parse_launch(
+                f"pipewiresrc fd={fd} path={int(node)} num-buffers=1 ! "
+                "videoconvert ! video/x-raw,format=RGBA ! appsink name=sample sync=false max-buffers=1")
+            pipe.set_state(Gst.State.PLAYING)
+            sink = pipe.get_by_name("sample")
+            sample = sink.emit("try-pull-sample", 6 * Gst.SECOND)
+            if not sample:
+                raise RuntimeError("no PipeWire frame")
+            caps = sample.get_caps().get_structure(0)
+            w, h = (caps.get_value(k) for k in ("width", "height"))
+            buf = sample.get_buffer()
+            if (w, h) not in ((432, 272), (864, 544)) or buf.get_size() != w*h*4:
+                raise RuntimeError("unexpected window layout")
+            def read(x):
+                return buf.extract_dup(4*((h//2)*w+x), 4)
+            if read(w//8) != b"\xff\x00\xff\xff" or read(7*w//8) != b"\xff\xff\x00\xff":
+                raise RuntimeError("window markers mismatch")
+            return read(w//2)
+        finally:
+            if pipe is not None:
+                pipe.set_state(Gst.State.NULL)
+            os.close(fd)
+
+
+def draw_window():
+    win = Gtk.Window(title="X L26")
+    win.set_decorated(False)
+    win.set_resizable(False)
+    win.set_default_size(432, 272)
+    box = Gtk.Box()
+    win.add(box)
+    for color, width in (("#ff00ff",108),("#00ffff",216),("#ffff00",108)):
+        cell = Gtk.EventBox()
+        css = Gtk.CssProvider()
+        css.load_from_data(("* { background-color: " + color + "; }").encode())
+        cell.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        cell.set_size_request(width, 272)
+        box.pack_start(cell, False, False, 0)
+    win.show_all()
+    return win
+
+
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration_do(False)
+
+
+def run(mode, folder):
+    if mode == "allow":
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst
+        Gst.init(None)
+        for element in ("pipewiresrc", "videoconvert", "appsink"):
+            if not Gst.ElementFactory.find(element):
+                raise RuntimeError("missing " + element)
+    portal = Portal()
+    win = draw_window()
+    pump()
+    with subprocess.Popen(["./swatch",mode], cwd=folder, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as host:
+        try:
+            if not select.select([host.stdout], [], [], 8)[0] or host.stdout.readline() != b"REQUEST\n":
+                raise RuntimeError("no X request")
+            try:
+                node, props = portal.select()
+            except Cancelled:
+                if mode != "cancel":
+                    raise RuntimeError("user cancelled, no frame requested") from None
+                packet = b"D"
+            else:
+                if mode != "allow" or portal.revoked or not win.get_mapped():
+                    raise RuntimeError("no capture requested")
+                packet = b"P" + portal.pixel(node, props)
+            pump()
+            if mode == "allow" and (portal.revoked or not win.get_mapped()):
+                raise RuntimeError("session ended")
+            host.stdin.write(packet)
+            host.stdin.flush()
+            for _ in range(100):
+                pump()
+                if mode == "allow" and (portal.revoked or not win.get_mapped()):
+                    raise RuntimeError("session revoked")
+                if select.select([host.stdout], [], [], .05)[0]:
+                    break
+            else:
+                raise TimeoutError("X delivery")
+            answer = host.stdout.readline()
+            if host.wait(timeout=3) or not answer.startswith(b"X "):
+                raise RuntimeError("X rejected the result")
+            print(answer.decode().strip(), flush=True)
+        finally:
+            if host.poll() is None:
+                host.kill()
+                host.wait()
+            portal.finish()
+            win.destroy()
+            pump()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] not in (["cancel"], ["allow"]):
+        sys.exit("Choose cancel or allow explicitly")
+    import shutil
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("swatch", "swatch.Client.xs", "swatch.Client.tools.json"):
+            shutil.copyfile(Path(__file__).resolve().with_name(name), Path(tmp)/name)
+        (Path(tmp)/"swatch").chmod(0o700)
+        run(sys.argv[1], tmp)

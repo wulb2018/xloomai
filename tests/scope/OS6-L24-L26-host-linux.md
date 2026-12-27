@@ -65,3 +65,19 @@ pypdfium2 5.16.0 和 Pillow 13.0.0，独立解包到 target/L26-pdf-deps。
 
 Windows 和 WSL 相同。成功时核对 256 字节行距和 16384 字节纯白 RGBA。
 只观察解码进程，不推断宿主撤权、打印、屏幕门户或受保护窗口行为。
+
+## L26　专用窗口单帧验收
+
+在 Linux 仓库根目录先 cargo build --workspace --offline，再运行
+`python3 -B tools/os6/build_swatch.py target/XPORT`。将输出目录四个文件
+置于只读介质。需要 GTK 3、PyGObject、GStreamer 1.0、pipewiresrc、
+videoconvert、appsink 和支持单窗口的 ScreenCast 门户。仅限离线测试桌面。
+
+- `python3 run cancel` 在系统选择器取消，期望 X DENIED REPLAY_BLOCKED DRAINED。
+- 经确认后 `python3 run allow` 只选 X L26 洋红、青、黄窗口，找不到就取消。
+  期望 X PIXEL_OK REPLAY_BLOCKED DRAINED。两次均须看到 Session closed。
+- X 发起 capture，宿主桥接一次请求。门户仅请求窗口，不回退桌面。
+  由人确认目标，尺寸和两侧颜色仅作二次校验。提供方最多取一帧，
+  仅传中央像素给 X，X 核对请求和 4 字节预算。重复调用不得再次进入提供方，
+  解除绑定后资源回零。不得保存或上传图像。
+- 用户取消和授权后撤销分开记录。单窗口成功不覆盖跨屏、受保护内容或撤权竞态。
