@@ -111,15 +111,15 @@
         948
       ],
       "ide/desktop/src/desktop.rs": [
-        215,
-        217,
-        218,
-        222,
-        227,
-        232,
-        234,
-        238,
-        241
+        240,
+        242,
+        243,
+        247,
+        252,
+        257,
+        259,
+        263,
+        266
       ],
       "ide/desktop/src/desktop/preview.rs": [
         61,
@@ -161,6 +161,16 @@
       "ide/desktop/build.rs": [
         13,
         38
+      ],
+      "ide/desktop/bundle/src/bin/x-install.rs": [
+        141,
+        146,
+        147,
+        148,
+        154
+      ],
+      "ide/desktop/bundle/src/lib.rs": [
+        17
       ],
       "ide/desktop/capture/src/lib.rs": [
         222,
@@ -288,20 +298,20 @@
       "ide/desktop/src/desktop.rs": [
         17,
         18,
-        53,
-        104,
-        112,
-        154,
-        178,
-        246,
-        247,
-        250,
-        305,
-        306,
-        307,
-        311,
-        318,
-        320
+        58,
+        109,
+        121,
+        163,
+        187,
+        271,
+        272,
+        275,
+        330,
+        331,
+        332,
+        336,
+        343,
+        345
       ],
       "ide/desktop/src/desktop/preview.rs": [
         10,
@@ -375,8 +385,15 @@
       ]
     },
     "tool_lookup": {
+      "ide/desktop/bundle/src/bin/x-install.rs": [
+        134,
+        135,
+        184,
+        349,
+        523
+      ],
       "ide/desktop/bundle/src/main.rs": [
-        109
+        119
       ],
       "ide/desktop/capture/src/lib.rs": [
         211
@@ -389,8 +406,8 @@
         953
       ],
       "ide/desktop/src/desktop.rs": [
-        256,
-        275
+        281,
+        300
       ],
       "ide/desktop/src/desktop/preview.rs": [
         30,
@@ -403,6 +420,9 @@
       ],
       "ide/desktop/src/io.rs": [
         201
+      ],
+      "ide/desktop/src/main.rs": [
+        32
       ],
       "ide/desktop/src/resident.rs": [
         164,
@@ -704,10 +724,10 @@
     ".js": 11,
     ".lock": 8,
     ".manifest": 1,
-    ".md": 9,
+    ".md": 10,
     ".pack": 5,
     ".ps1": 2,
-    ".rs": 72,
+    ".rs": 73,
     ".sh": 4,
     ".svg": 2,
     ".toml": 7,
@@ -723,7 +743,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "ae4567c437f69f5a0d8dea5fe393f5056a53055f4997ac9d5558b83d5bde49e3",
+  "inputs_sha256": "75ff0aa390179b3290216c178adf621d0a0a32ba81dc2d11cd15805feac17b4f",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
