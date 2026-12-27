@@ -193,7 +193,7 @@ impl Session {
         self.studio
             .as_mut()
             .ok_or(STALE)?
-            .call(1, "xide.Studio", "native_result", args, 600000)?;
+            .turn("native_result", args, 600000)?;
         self.poll = Some(Instant::now());
         Ok(true)
     }

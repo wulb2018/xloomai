@@ -3,6 +3,7 @@
 mod document;
 mod permissions;
 mod probe;
+mod turns;
 use crate::{
     desktop::post,
     service::{Service, Vendor},
@@ -86,6 +87,7 @@ impl Installation {
             "finish_application",
             "probe_plan",
             "model_failure",
+            "turn_reply",
         ] {
             if !tools.iter().any(|t| t["name"] == name) {
                 return Err(format!("窗口分派组件缺少 {name}，请检查完整的桌面包。"));
@@ -207,6 +209,7 @@ struct Prepared {
 // Drop the child before removing the private image from which it was started.
 struct Host {
     client: x_control_host::Client,
+    calls: turns::Calls,
     private_image: Option<tempfile::TempDir>,
 }
 
@@ -228,6 +231,7 @@ impl Host {
         Ok(Self {
             client: x_control_host::Client::start(bin, args)?,
             private_image: None,
+            calls: Default::default(),
         })
     }
 
@@ -235,6 +239,7 @@ impl Host {
         Ok(Self {
             client: x_control_host::Client::launch(bin, args)?,
             private_image: None,
+            calls: Default::default(),
         })
     }
 
@@ -1102,9 +1107,7 @@ impl Session {
                     Vec::new()
                 };
                 let studio = self.studio.as_mut().ok_or("主控未启动。")?;
-                studio.call(
-                    1,
-                    "xide.Studio",
+                studio.turn(
                     "desktop_turn",
                     json!({
                         "route":route,"input":input,"files":files,"reply":dialogue,
@@ -1328,7 +1331,7 @@ impl Session {
                 })
                 .map_err(why)?;
                 if notice.is_some() {
-                    studio.call(1, "xide.Studio", "resume_notice", args, 600000)?;
+                    studio.turn("resume_notice", args, 600000)?;
                     self.poll = Some(Instant::now());
                     self.busy = Some(false);
                 } else {
@@ -1533,52 +1536,12 @@ impl Session {
             };
             if let Some(data) = value {
                 self.waiting = false;
-                h.call(
-                    1,
-                    "xide.Studio",
-                    "received",
-                    json!({"data":data.to_string()}),
-                    600000,
-                )?;
+                h.turn("received", json!({"data":data.to_string()}), 600000)?;
+                self.poll = Some(Instant::now());
             }
             return Ok(());
         }
-        if !app && self.poll.is_some_and(|t| t <= Instant::now()) {
-            self.poll = None;
-            h.call(2, "xide.Studio", "status", json!({}), 3000)?;
-        }
-        let r = match h.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => return Ok(()),
-            Err(_) => {
-                if app {
-                    self.disconnect_application();
-                } else {
-                    self.reset_studio();
-                }
-                return Err("宿主已经停止。".into());
-            }
-            Ok(v) => v,
-        };
-        if r["id"] == 2 {
-            self.poll = Some(Instant::now() + Duration::from_millis(350));
-            if r["ok"].as_str().is_some_and(|s| !s.is_empty()) {
-                post(json!({"event":"phase","text":r["ok"]}));
-            }
-        } else if r["id"] == 1 {
-            self.busy = None;
-            if let Some(reason) = r["error"].as_str() {
-                if !app {
-                    self.reset_studio();
-                }
-                return Err(reason.into());
-            }
-            if app {
-                post(json!({"event":"answer","text":r["ok"]}));
-            } else {
-                self.studio_panel(&r["ok"])?;
-            }
-        }
-        Ok(())
+        self.pump_turn(app)
     }
 
     // Accept only the built-in Studio output. App replies, status messages
@@ -2044,9 +2007,7 @@ impl Session {
             }
             WindowTask::AnswerDraft if matching_draft => {
                 self.draft_pending = None;
-                self.studio.as_mut().ok_or("应用已停止。")?.call(
-                    1,
-                    "xide.Studio",
+                self.studio.as_mut().ok_or("应用已停止。")?.turn(
                     "choose_draft",
                     json!({"allow":request["allow"] == true}),
                     60000,
@@ -2054,9 +2015,7 @@ impl Session {
                 self.busy = Some(false);
             }
             WindowTask::Observation if op == "observed" => {
-                self.studio.as_mut().ok_or("请重新试运行。")?.call(
-                        1,
-                        "xide.Studio",
+                self.studio.as_mut().ok_or("请重新试运行。")?.turn(
                         "observed",
                         json!({"document":request["document"],"data":request["data"],"photo":request["photo"]}),
                         600000,
@@ -2068,9 +2027,7 @@ impl Session {
                 let message = &request["message"];
                 let ticket = message["number"].as_u64().ok_or("缺少页面调用编号")?;
                 self.page_ticket = Some((ticket, message["document"].clone()));
-                self.studio.as_mut().ok_or("请重新打开应用。")?.call(
-                    1,
-                    "xide.Studio",
+                self.studio.as_mut().ok_or("请重新打开应用。")?.turn(
                     "page_call",
                     json!({"message":message}),
                     60000,

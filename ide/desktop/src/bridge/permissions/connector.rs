@@ -328,13 +328,10 @@ impl Session {
         } else {
             String::new()
         });
-        self.studio.as_mut().ok_or(STALE)?.call(
-            1,
-            "xide.Studio",
-            "finish_connector",
-            identity,
-            600000,
-        )?;
+        self.studio
+            .as_mut()
+            .ok_or(STALE)?
+            .turn("finish_connector", identity, 600000)?;
         self.poll = Some(Instant::now());
         Ok(true)
     }

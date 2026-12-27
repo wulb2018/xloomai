@@ -1008,7 +1008,7 @@ impl Session {
             self.studio
                 .as_mut()
                 .ok_or(STALE)?
-                .call(1, "xide.Studio", "writing_result", identity, 600000)
+                .turn("writing_result", identity, 600000)
                 .map_err(|_| "文件可能已写入，请核对后再操作。")?;
             self.poll = Some(Instant::now());
             self.busy = Some(false);
@@ -1058,9 +1058,7 @@ impl Session {
         } else {
             "names"
         }] = result;
-        self.studio.as_mut().ok_or(STALE)?.call(
-            1,
-            "xide.Studio",
+        self.studio.as_mut().ok_or(STALE)?.turn(
             if kind == Kind::Read {
                 "reading_result"
             } else {

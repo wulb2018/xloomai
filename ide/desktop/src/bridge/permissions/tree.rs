@@ -223,7 +223,7 @@ impl Session {
             self.studio
                 .as_mut()
                 .ok_or(STALE)?
-                .call(1, "xide.Studio", tool, args, 600000)?;
+                .turn(tool, args, 600000)?;
             self.busy = Some(false);
             self.poll = Some(Instant::now());
             return Ok(Decision::Sent);

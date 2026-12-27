@@ -629,6 +629,14 @@ strand Settings @1 {
         return panel_step(facts)
     }
 
+    /// 根据本机核实的调用与结果类型分派进度、终态和恢复动作。
+    /// role: 当前进度、最终回答、已过期、事件、断开或未知
+    /// outcome: 结果类别，不含正文、凭据和原始错误
+    /// application: 是否来自文本应用
+    tool turn_reply(role: String, outcome: String, application: Bool) -> TurnStep {
+        return turn_step(role: role, outcome: outcome, application: application)
+    }
+
     /// 根据本机安装目录选择启动文件。结果只描述位置，不授予执行或目录权限。
     /// bin: 宿主提供的受信安装目录
     tool installed_paths(bin: String) -> Result[Installation, String] {

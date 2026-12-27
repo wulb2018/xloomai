@@ -184,6 +184,40 @@ fn panel_step(facts: PanelFacts) -> Result[PanelStep, String] {
     return ok(PanelStep.show_answer(approval: facts.review))
 }
 
+// 一次输入可能经过多次工具交付。终态一到，本次查询仍在途的进度全部过期。
+choice TurnStep {
+    skip_packet
+    progress(show: Bool, delay_ms: I64)
+    display_answer
+    deliver_panel
+    report_error(close: Bool)
+    close_channel(reason: String)
+}
+
+fn turn_step(role: String, outcome: String, application: Bool) -> TurnStep {
+    if role == "closed" {
+        return TurnStep.close_channel(reason: "宿主已经停止。")
+    }
+    if role == "old" or role == "event" {
+        return TurnStep.skip_packet
+    }
+    if role == "progress" and not application {
+        return TurnStep.progress(show: outcome == "text", delay_ms: 350)
+    }
+    if role == "result" {
+        if outcome == "error" {
+            return TurnStep.report_error(close: not application)
+        }
+        if application and (outcome == "text" or outcome == "empty") {
+            return TurnStep.display_answer
+        }
+        if not application and outcome == "panel" {
+            return TurnStep.deliver_panel
+        }
+    }
+    return TurnStep.close_channel(reason: "宿主回复与当前调用不符，已停止。")
+}
+
 // 文本应用每个窗口只有一个宿主。保留最后确认的镜像，不保存应用状态。
 record ApplicationOpening {
     serial: I64

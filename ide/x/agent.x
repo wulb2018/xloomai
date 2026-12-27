@@ -714,6 +714,7 @@ strand Studio @1 {
                 "finish_application",
                 "probe_plan",
                 "model_failure",
+                "turn_reply",
             ] {
                 if not names.get(required).is_some() {
                     return err("窗口分派组件缺少 \{required}。请更新完整的桌面包。")
