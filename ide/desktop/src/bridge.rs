@@ -359,22 +359,39 @@ impl DesktopCommands {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum SessionAction {
-    RouteLaunch,
-    RouteDialogue,
-    RouteExpired,
-    RouteSubmit,
-    RouteTimers,
-    RouteConfirm,
-    RouteClock,
-    RouteJobs,
-    RouteAllJobs,
-    RouteReview,
-    RouteStart,
-    RouteOverview,
-    RouteResident,
+// Only these transports are available. The opaque route travels between
+// two trusted images. It is never a method name or a value from the WebView.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum DesktopInput {
+    Launch,
+    Timers,
+    Turn { route: Value, exits: bool },
+    Supervise { route: Value },
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ResidentOffer {
+    plan: String,
+    owner: Value,
+    operation: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SupervisorRequest {
+    Inspect { offer: ResidentOffer },
+    Start { offer: ResidentOffer },
+    Enumerate { owner: Value },
+    Sample { owner: Value },
+}
+
+fn checked_reply<T: serde::de::DeserializeOwned>(mut reply: Value) -> Result<T> {
+    if let Some(reason) = reply["err"].as_str() {
+        return Err(reason.to_owned());
+    }
+    serde_json::from_value(reply["ok"].take()).map_err(why)
 }
 
 #[derive(Deserialize)]
@@ -418,7 +435,7 @@ struct PendingStudio {
     phase: Startup,
     revision: i64,
     input: String,
-    files: Value,
+    files: Vec<String>,
 }
 
 struct Session {
@@ -440,7 +457,7 @@ struct Session {
     history: permissions::History,
     profiles: Host,
     revision: i64,
-    resident_review: Option<(String, PathBuf)>,
+    resident_review: Option<(ResidentOffer, PathBuf)>,
     studio: Option<Host>,
     app: Option<Host>,
     busy: Option<bool>,
@@ -815,7 +832,7 @@ impl Session {
         &mut self,
         input: &str,
         app: bool,
-        files: Value,
+        files: Vec<String>,
         dialogue: Option<&Value>,
     ) -> Result<()> {
         if dialogue.is_some() && (app || !input.is_empty()) {
@@ -832,7 +849,6 @@ impl Session {
             self.busy = Some(true);
             return Ok(());
         }
-        use SessionAction::*;
         let text = input.trim();
         let action = text.split_whitespace().next().unwrap_or("");
         let header = action
@@ -840,312 +856,287 @@ impl Session {
             .then_some(action)
             .filter(|s| s.len() <= 64)
             .unwrap_or("");
-        let attached = !files.as_array().is_some_and(Vec::is_empty);
-        let route: SessionAction = serde_json::from_value(self.settings.call(
-            "session_action",
+        let attached = !files.is_empty();
+        let keep = dialogue.is_none()
+            && !attached
+            && self.commands.as_ref().is_some_and(|c| text == c.clock);
+        let pending = if keep {
+            None
+        } else {
+            self.resident_review.take()
+        };
+        let target: DesktopInput = checked_reply(self.settings.call(
+            "desktop_input",
             json!({
                 "head":header, "bare":text==action, "all_items":&text[action.len()..]==" 全部",
-                "attached":attached,"started":self.studio.is_some(),"dialogue":dialogue.is_some()
+                "attached":attached,"started":self.studio.is_some(),"dialogue":dialogue.is_some(),
+                "reviewing":pending.is_some()
             }),
-        )?)
-        .map_err(why)?;
-        if route == RouteExpired {
-            return Err("请在当前问题中单独回复。".into());
-        }
-        if route == RouteTimers {
-            let mut reader = Host::start(
-                &self.bin,
-                &[
-                    "--allow-read".into(),
-                    format!(
-                        "xide.TimerView.desk={}",
-                        path_text(&self.root.join("desk"))?
-                    ),
-                    self.installation.timer.clone(),
-                ],
-            )?;
-            let reply = reader.query("xide.TimerView", "inspect", json!({}))?;
-            if let Some(message) = reply["err"].as_str() {
-                return Err(message.into());
-            }
-            let message = reply["ok"].as_str().ok_or("无法读取定时任务。")?;
-            post(json!({"event":"answer","text":message,"review":false}));
-            return Ok(());
-        } else {
-            let (_config_guard, bound) = self.active_model(false)?;
-            let BoundService {
-                service: v,
-                policy,
-                link,
-            } = bound;
-            let id = &v.id;
-            let model = policy.model;
-            if (route == RouteLaunch) != self.studio.is_none() {
-                return Err("主控状态已变化，未发送请求。".into());
-            }
-            if route == RouteLaunch {
-                let mut options = vec![
-                    "--state".into(),
-                    path_text(&self.root.join("session"))?.to_string(),
-                    "--allow-project".into(),
-                    format!("xide.Studio.app={}", path_text(&self.root.join("app"))?),
-                    "--allow-project".into(),
-                    format!(
-                        "xide.Studio.scratch={}",
-                        path_text(&self.root.join("scratch"))?
-                    ),
-                    "--allow-project".into(),
-                    format!(
-                        "xide.Studio.buildbox={}",
-                        path_text(&self.root.join("buildbox"))?
-                    ),
-                    "--allow-read".into(),
-                    format!("xide.Studio.kit={}", path_text(&self.bin)?),
-                    "--allow-read".into(),
-                    format!(
-                        "xide.Studio.compiled={}",
-                        path_text(&self.root.join("buildbox/build"))?
-                    ),
-                    "--allow-program".into(),
-                    format!("xide.Studio.compiler={}", self.installation.compiler),
-                    "--allow-write".into(),
-                    format!("xide.Studio.desk={}", path_text(&self.root.join("desk"))?),
-                    "--allow-read".into(),
-                    format!(
-                        "xide.Studio.images={}",
-                        path_text(&self.root.join("scratch/build"))?
-                    ),
-                    "--allow-read".into(),
-                    format!("xide.Studio.guide={}", self.installation.guide),
-                ];
-                let destination = if id.is_empty() {
-                    String::new()
-                } else {
-                    v.address()?.0
-                };
-                if !id.is_empty() {
-                    options.extend(["--allow-net".into(), destination.clone()]);
-                    if v.keyed {
-                        options.extend([
-                            "--allow-key".into(),
-                            format!("xide.Studio={id}"),
-                            "--key-group".into(),
-                            self.group.clone(),
-                        ]);
-                    }
+        )?)?;
+        match target {
+            DesktopInput::Timers => {
+                if self.studio.is_some() || dialogue.is_some() || attached {
+                    return Err("无法读取独立快照。".into());
                 }
-                // The trusted settings strand declares requirements. The host
-                // independently binds the verified authority and key above.
-                let result = self.settings.call(
-                    "studio_manifest",
-                    json!({"provider":id, "authority":destination, "keyed":v.keyed}),
+                let mut reader = Host::start(
+                    &self.bin,
+                    &[
+                        "--allow-read".into(),
+                        format!(
+                            "xide.TimerView.desk={}",
+                            path_text(&self.root.join("desk"))?
+                        ),
+                        self.installation.timer.clone(),
+                    ],
                 )?;
-                let manifest = result["ok"].as_str().ok_or_else(|| {
-                    result["err"]
-                        .as_str()
-                        .unwrap_or("无法读取主控配置。")
-                        .to_owned()
-                })?;
-                let phase = if !manifest.is_empty() {
-                    let dir = tempfile::Builder::new()
-                        .prefix("studio-")
-                        .tempdir_in(&self.root)
-                        .map_err(why)?;
-                    let base = dir.path().canonicalize().map_err(why)?;
-                    for (name, source) in [
-                        ("x.pack", manifest),
-                        ("x.lock", include_str!("../../x/x.lock")),
-                        ("model.x", include_str!("../../x/model.x")),
-                        ("library.x", include_str!("../../x/library.x")),
-                        ("connect.x", include_str!("../../x/connect.x")),
-                        ("schedule.x", include_str!("../../x/schedule.x")),
-                        ("computer.x", include_str!("../../x/computer.x")),
-                        ("code.x", include_str!("../../x/code.x")),
-                        ("checks.x", include_str!("../../x/checks.x")),
-                        ("player.x", include_str!("../../x/player.x")),
-                        ("dispatch.x", include_str!("../../x/dispatch.x")),
-                        ("helpers.x", include_str!("../../x/helpers.x")),
-                        ("agent.x", include_str!("../../x/agent.x")),
-                        ("workspace.x", include_str!("../../x/workspace.x")),
-                        ("targets.x", include_str!("../../x/targets.x")),
-                        ("session.x", include_str!("../../x/session.x")),
-                        ("stream.x", include_str!("../../x/stream.x")),
-                    ] {
-                        fs::write(base.join(name), source).map_err(why)?;
-                    }
-                    let image = path_text(&base.join("out/xide.Studio.xs"))?.to_owned();
-                    let child = Command::new(&self.installation.compiler)
-                        .current_dir(&base)
-                        .args(["build", ".", "--offline", "--locked", "--out", "out"])
-                        .creation_flags(0x08000000)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .map_err(why)?;
-                    options.push(image);
-                    post(
-                        json!({"event":"phase","text":"正在为自定义模型编译主控，按 Esc 可停止。"}),
-                    );
-                    Startup::Build(PendingBuild {
-                        compiler: Compiler(child),
-                        dir,
-                        options,
-                        deadline: Instant::now() + Duration::from_secs(120),
-                    })
+                let message: String =
+                    checked_reply(reader.query("xide.TimerView", "inspect", json!({}))?)?;
+                post(json!({"event":"answer","text":message,"review":false}));
+            }
+            DesktopInput::Launch => {
+                if self.studio.is_some() || dialogue.is_some() {
+                    return Err("主控状态已变化，未发送请求。".into());
+                }
+                let (_guard, bound) = self.active_model(false)?;
+                self.launch_studio(&bound.service, input, files)?;
+            }
+            DesktopInput::Turn { route, exits } => {
+                let (_guard, bound) = self.active_model(false)?;
+                let finished = if exits {
+                    self.processes.finished()
                 } else {
-                    options.push(self.installation.studio.clone());
-                    Startup::Activate(Host::launch(&self.bin, &options)?)
+                    Vec::new()
                 };
-                self.starting = Some(PendingStudio {
-                    phase,
-                    revision: self.revision,
-                    input: input.to_owned(),
-                    files,
-                });
+                let studio = self.studio.as_mut().ok_or("主控未启动。")?;
+                studio.call(
+                    1,
+                    "xide.Studio",
+                    "desktop_turn",
+                    json!({
+                        "route":route,"input":input,"files":files,"reply":dialogue,
+                        "finished":finished,"model":bound.policy.model,"link":bound.link
+                    }),
+                    600000,
+                )?;
+                self.poll = Some(Instant::now());
                 self.busy = Some(false);
-                return Ok(());
             }
-            let pending = if route == RouteClock {
-                None
-            } else {
-                self.resident_review.take()
-            };
-            if pending.is_some() && route == RouteConfirm {
-                return Err("常驻命令请使用专用确认按钮，请重新输入 /常驻。".into());
-            }
-            if matches!(
-                route,
-                RouteReview | RouteStart | RouteOverview | RouteResident
-            ) {
-                if self._bundle.is_some() || self.bin.join("release.json").exists() || attached {
+            DesktopInput::Supervise { route } => {
+                if self._bundle.is_some()
+                    || self.bin.join("release.json").exists()
+                    || attached
+                    || dialogue.is_some()
+                {
                     return Err("仅开发版支持常驻，请勿附加文件。".into());
                 }
-                let identity =
-                    json!({"link":link,"model":model,"profile":self.profile_identity()?});
-                let studio = self.studio.as_mut().unwrap();
-                let mut review = false;
-                let message = if matches!(route, RouteReview | RouteStart) {
-                    let mut request = identity.clone();
-                    request["expected"] = json!(if route == RouteStart {
-                        if !self.commands.as_ref().is_some_and(|c| text == c.resident) {
-                            return Err("请重新确认常驻命令。".into());
-                        }
-                        pending.as_ref().ok_or("没有待确认的常驻命令")?.0.as_str()
-                    } else {
-                        ""
-                    });
-                    let plan = studio.query("xide.Studio", "resident_plan", request)?;
-                    let raw = plan["ok"]
-                        .as_str()
-                        .ok_or_else(|| plan["err"].as_str().unwrap_or("无法常驻").to_string())?;
-                    let [owner, operation]: [String; 2] = serde_json::from_str(raw).map_err(why)?;
-                    let recipient: Value = serde_json::from_str(&owner).map_err(why)?;
-                    let op: Value = serde_json::from_str(&operation).map_err(why)?;
-                    if route == RouteReview {
-                        let work = crate::resident::check(&op).map_err(why)?;
-                        let mut args = identity;
-                        args["plan"] = json!(raw);
-                        args["directory"] = json!(work.to_str().ok_or("命令目录包含无效字符")?);
-                        let view = studio.query("xide.Studio", "resident_prompt", args)?;
-                        let prompt = view["ok"]
-                            .as_str()
-                            .ok_or_else(|| {
-                                view["err"]
-                                    .as_str()
-                                    .unwrap_or("无法核对常驻请求")
-                                    .to_string()
-                            })?
-                            .to_owned();
-                        self.resident_review = Some((raw.to_owned(), work));
-                        review = true;
-                        prompt
-                    } else {
-                        let id = crate::resident::start(&recipient, &op, &pending.unwrap().1)
-                            .map_err(why)?;
-                        format!(
-                            "已交给独立监督者 {id}。输入 /常驻任务 查看状态，关闭窗口不会停止它。"
-                        )
-                    }
-                } else {
-                    let owner = studio.query("xide.Studio", "job_recipient", identity.clone())?;
-                    if owner.is_null() {
-                        return Err("请先打开原项目并选择模型。".into());
-                    }
-                    if route == RouteOverview {
-                        let items = crate::resident::list(&owner).map_err(why)?;
-                        let mut args = identity;
-                        args["items"] = Value::Array(items);
-                        let result = studio.query("xide.Studio", "resident_overview", args)?;
-                        let page = &result["ok"];
-                        let text = page["report"].as_str().ok_or("常驻任务清单无效")?;
-                        let rows = page["rows"].as_array().ok_or("常驻任务清单无效")?;
-                        post(json!({"event":"answer","text":text,"residentRows":rows}));
-                        return Ok(());
-                    } else {
-                        let id = text[action.len()..].trim();
-                        let mut request = identity.clone();
-                        request["command"] = json!(action);
-                        request["item"] = crate::resident::current(id, &owner).map_err(why)?;
-                        let plan = studio.query("xide.Studio", "resident_action", request)?;
-                        let method = plan["ok"].as_str().ok_or_else(|| {
-                            plan["err"]
-                                .as_str()
-                                .unwrap_or("无法核对常驻操作")
-                                .to_string()
-                        })?;
-                        let mut args = identity;
-                        let (message, notice) =
-                            crate::resident::handle(id, &owner, method, |notice| {
-                                args["notice"] = notice.clone();
-                                let answer =
-                                    studio.query("xide.Studio", "receive_notice", args.clone())?;
-                                if answer["ok"] != true {
-                                    return Err(answer["err"]
-                                        .as_str()
-                                        .unwrap_or("未接收")
-                                        .to_string());
-                                }
-                                Ok(())
-                            })
-                            .map_err(why)?;
-                        if notice.is_some() {
-                            studio.call(1, "xide.Studio", "resume_notice", args, 600000)?;
-                            self.poll = Some(Instant::now());
-                            self.busy = Some(false);
-                            return Ok(());
-                        }
-                        message
-                    }
-                };
-                post(json!({"event":"answer","text":message,"review":review,"resident":review}));
+                let approval =
+                    pending.filter(|_| self.commands.as_ref().is_some_and(|c| text == c.resident));
+                self.supervise(route, action, text[action.len()..].trim(), approval)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn launch_studio(&mut self, v: &Vendor, input: &str, files: Vec<String>) -> Result<()> {
+        let id = &v.id;
+        let mut options = vec![
+            "--state".into(),
+            path_text(&self.root.join("session"))?.to_string(),
+            "--allow-project".into(),
+            format!("xide.Studio.app={}", path_text(&self.root.join("app"))?),
+            "--allow-project".into(),
+            format!(
+                "xide.Studio.scratch={}",
+                path_text(&self.root.join("scratch"))?
+            ),
+            "--allow-project".into(),
+            format!(
+                "xide.Studio.buildbox={}",
+                path_text(&self.root.join("buildbox"))?
+            ),
+            "--allow-read".into(),
+            format!("xide.Studio.kit={}", path_text(&self.bin)?),
+            "--allow-read".into(),
+            format!(
+                "xide.Studio.compiled={}",
+                path_text(&self.root.join("buildbox/build"))?
+            ),
+            "--allow-program".into(),
+            format!("xide.Studio.compiler={}", self.installation.compiler),
+            "--allow-write".into(),
+            format!("xide.Studio.desk={}", path_text(&self.root.join("desk"))?),
+            "--allow-read".into(),
+            format!(
+                "xide.Studio.images={}",
+                path_text(&self.root.join("scratch/build"))?
+            ),
+            "--allow-read".into(),
+            format!("xide.Studio.guide={}", self.installation.guide),
+        ];
+        let destination = if id.is_empty() {
+            String::new()
+        } else {
+            v.address()?.0
+        };
+        if !id.is_empty() {
+            options.extend(["--allow-net".into(), destination.clone()]);
+            if v.keyed {
+                options.extend([
+                    "--allow-key".into(),
+                    format!("xide.Studio={id}"),
+                    "--key-group".into(),
+                    self.group.clone(),
+                ]);
+            }
+        }
+        // The trusted settings strand declares requirements. The host
+        // independently binds the verified authority and key above.
+        let result = self.settings.call(
+            "studio_manifest",
+            json!({"provider":id, "authority":destination, "keyed":v.keyed}),
+        )?;
+        let manifest = result["ok"].as_str().ok_or_else(|| {
+            result["err"]
+                .as_str()
+                .unwrap_or("无法读取主控配置。")
+                .to_owned()
+        })?;
+        let phase = if !manifest.is_empty() {
+            let dir = tempfile::Builder::new()
+                .prefix("studio-")
+                .tempdir_in(&self.root)
+                .map_err(why)?;
+            let base = dir.path().canonicalize().map_err(why)?;
+            for (name, source) in [
+                ("x.pack", manifest),
+                ("x.lock", include_str!("../../x/x.lock")),
+                ("model.x", include_str!("../../x/model.x")),
+                ("library.x", include_str!("../../x/library.x")),
+                ("connect.x", include_str!("../../x/connect.x")),
+                ("schedule.x", include_str!("../../x/schedule.x")),
+                ("computer.x", include_str!("../../x/computer.x")),
+                ("code.x", include_str!("../../x/code.x")),
+                ("checks.x", include_str!("../../x/checks.x")),
+                ("player.x", include_str!("../../x/player.x")),
+                ("dispatch.x", include_str!("../../x/dispatch.x")),
+                ("helpers.x", include_str!("../../x/helpers.x")),
+                ("agent.x", include_str!("../../x/agent.x")),
+                ("workspace.x", include_str!("../../x/workspace.x")),
+                ("targets.x", include_str!("../../x/targets.x")),
+                ("session.x", include_str!("../../x/session.x")),
+                ("stream.x", include_str!("../../x/stream.x")),
+            ] {
+                fs::write(base.join(name), source).map_err(why)?;
+            }
+            let image = path_text(&base.join("out/xide.Studio.xs"))?.to_owned();
+            let child = Command::new(&self.installation.compiler)
+                .current_dir(&base)
+                .args(["build", ".", "--offline", "--locked", "--out", "out"])
+                .creation_flags(0x08000000)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(why)?;
+            options.push(image);
+            post(json!({"event":"phase","text":"正在为自定义模型编译主控，按 Esc 可停止。"}));
+            Startup::Build(PendingBuild {
+                compiler: Compiler(child),
+                dir,
+                options,
+                deadline: Instant::now() + Duration::from_secs(120),
+            })
+        } else {
+            options.push(self.installation.studio.clone());
+            Startup::Activate(Host::launch(&self.bin, &options)?)
+        };
+        self.starting = Some(PendingStudio {
+            phase,
+            revision: self.revision,
+            input: input.to_owned(),
+            files,
+        });
+        self.busy = Some(false);
+        Ok(())
+    }
+
+    fn supervise(
+        &mut self,
+        route: Value,
+        action: &str,
+        id: &str,
+        approval: Option<(ResidentOffer, PathBuf)>,
+    ) -> Result<()> {
+        let (_guard, bound) = self.active_model(false)?;
+        let mut args = json!({"link":bound.link,"model":bound.policy.model,"profile":self.profile_identity()?});
+        // Never pass a plan supplied by the page, even if it knows the command word.
+        let mut request = args.clone();
+        request["route"] = route;
+        request["expected"] = json!(approval.as_ref().map_or("", |(o, _)| o.plan.as_str()));
+        let studio = self.studio.as_mut().ok_or("主控未启动。")?;
+        let effect: SupervisorRequest =
+            checked_reply(studio.query("xide.Studio", "desktop_resident", request)?)?;
+        let (message, review) = match effect {
+            SupervisorRequest::Inspect { offer } => {
+                let work = crate::resident::check(&offer.operation).map_err(why)?;
+                args["plan"] = json!(offer.plan);
+                args["directory"] = json!(path_text(&work)?);
+                let prompt: String =
+                    checked_reply(studio.query("xide.Studio", "resident_prompt", args)?)?;
+                self.resident_review = Some((offer, work));
+                (prompt, true)
+            }
+            SupervisorRequest::Start { offer } => {
+                let (approved, work) = approval.ok_or("请重新确认常驻命令。")?;
+                if offer != approved {
+                    return Err("命令或归属已变化，请重新核对。".into());
+                }
+                let id = crate::resident::start(&approved.owner, &approved.operation, &work)
+                    .map_err(why)?;
+                (
+                    format!("已交给独立监督者 {id}。输入 /常驻任务 查看状态，关闭窗口不会停止它。"),
+                    false,
+                )
+            }
+            SupervisorRequest::Enumerate { owner } => {
+                args["items"] = Value::Array(crate::resident::list(&owner).map_err(why)?);
+                let page: Value =
+                    checked_reply(studio.query("xide.Studio", "resident_overview", args)?)?;
+                let text = page["report"].as_str().ok_or("常驻任务清单无效")?;
+                let rows = page["rows"].as_array().ok_or("常驻任务清单无效")?;
+                post(json!({"event":"answer","text":text,"residentRows":rows}));
                 return Ok(());
             }
-            let (tool, args) = if route == RouteDialogue {
-                let reply = dialogue.ok_or("没有当前问题的回答。")?;
-                (
-                    "reply_dialogue",
-                    json!({"reply":reply,"model":model,"link":link}),
-                )
-            } else if matches!(route, RouteJobs | RouteAllJobs | RouteClock) {
-                (
-                    "process_tick",
-                    json!({"listing":route!=RouteClock,"all_jobs":route==RouteAllJobs,
-                      "finished":self.processes.finished(),"model":model,"link":link}),
-                )
-            } else {
-                (
-                    "submit_files",
-                    json!({"input":input,"files":files,"model":model,"link":link}),
-                )
-            };
-            self.studio
-                .as_mut()
-                .unwrap()
-                .call(1, "xide.Studio", tool, args, 600000)?;
-            self.poll = Some(Instant::now());
-        }
-        self.busy = Some(false);
+            SupervisorRequest::Sample { owner } => {
+                let mut request = args.clone();
+                request["command"] = json!(action);
+                request["item"] = crate::resident::current(id, &owner).map_err(why)?;
+                let method: String =
+                    checked_reply(studio.query("xide.Studio", "resident_action", request)?)?;
+                let (message, notice) = crate::resident::handle(id, &owner, &method, |notice| {
+                    args["notice"] = notice.clone();
+                    let accepted: bool = checked_reply(studio.query(
+                        "xide.Studio",
+                        "receive_notice",
+                        args.clone(),
+                    )?)?;
+                    if !accepted {
+                        return Err("未接收".into());
+                    }
+                    Ok(())
+                })
+                .map_err(why)?;
+                if notice.is_some() {
+                    studio.call(1, "xide.Studio", "resume_notice", args, 600000)?;
+                    self.poll = Some(Instant::now());
+                    self.busy = Some(false);
+                } else {
+                    post(json!({"event":"answer","text":message,"review":false,"resident":false}));
+                }
+                return Ok(());
+            }
+        };
+        post(json!({"event":"answer","text":message,"review":review,"resident":review}));
         Ok(())
     }
 
@@ -1708,7 +1699,7 @@ impl Session {
                     self.info();
                     match reply["startup"].as_str() {
                         Some("release") if installed => {
-                            self.submit(&release, false, json!([]), None)?
+                            self.submit(&release, false, vec![], None)?
                         }
                         Some("resume") if resume && !installed => self.open(&self.last.clone())?,
                         Some("idle") => {}
@@ -1778,9 +1769,12 @@ impl Session {
                 "submit" => self.submit(
                     request["input"].as_str().ok_or("没有输入")?,
                     request["app"] == true,
-                    request["files"]
-                        .as_array()
-                        .map_or_else(|| json!([]), |v| json!(v)),
+                    match request.get("files") {
+                        None => vec![],
+                        Some(value) => {
+                            serde_json::from_value(value.clone()).map_err(|_| "附件列表无效。")?
+                        }
+                    },
                     request.get("dialogue"),
                 )?,
                 _ => {}

@@ -86,3 +86,34 @@ fn classify_session(
     }
     return SessionAction.route_submit
 }
+
+// 窗口只识别本机边界。具体会话和任务动作从设置线直接传给主控，
+// 不从浏览器消息或模型生成的 JSON 中取动作。
+choice DesktopInput {
+    launch
+    timers
+    turn(route: SessionAction, exits: Bool)
+    supervise(route: SessionAction)
+}
+
+// 仅这些动作需要采样当前窗口的已退出进程，不读取标准输出。
+fn needs_exits(route: SessionAction) -> Bool {
+    return [
+        SessionAction.route_clock,
+        SessionAction.route_jobs,
+        SessionAction.route_all_jobs,
+    ].contains(route)
+}
+
+record ResidentOffer {
+    plan: String
+    owner: JobRecipient
+    operation: Operation
+}
+
+choice SupervisorRequest {
+    inspect(offer: ResidentOffer)
+    start(offer: ResidentOffer)
+    enumerate(owner: JobRecipient)
+    sample(owner: JobRecipient)
+}

@@ -556,6 +556,51 @@ strand Settings @1 {
         )
     }
 
+    /// 只接受受信编辑器提取的命令头和状态。不接收凭据、附件路径或聊天内容。
+    /// reviewing: 独立监督者启动前正在等待专用确认
+    tool desktop_input(
+        head: String,
+        bare: Bool,
+        all_items: Bool,
+        attached: Bool,
+        started: Bool,
+        dialogue: Bool,
+        reviewing: Bool,
+    ) -> Result[DesktopInput, String] {
+        const route = classify_session(
+            head: head,
+            bare: bare,
+            all_items: all_items,
+            attached: attached,
+            started: started,
+            dialogue: dialogue,
+        )
+        if route == SessionAction.route_launch {
+            return ok(DesktopInput.launch)
+        }
+        if route == SessionAction.route_timers {
+            return ok(DesktopInput.timers)
+        }
+        if route == SessionAction.route_expired {
+            return err("请在当前问题中单独回复。")
+        }
+        if reviewing and route == SessionAction.route_confirm {
+            return err("常驻命令请使用专用确认按钮，请重新输入 /常驻。")
+        }
+        if [
+            SessionAction.route_start,
+            SessionAction.route_review,
+            SessionAction.route_overview,
+            SessionAction.route_resident,
+        ].contains(route) {
+            if attached {
+                return err("常驻操作请勿附加文件。")
+            }
+            return ok(DesktopInput.supervise(route: route))
+        }
+        return ok(DesktopInput.turn(route: route, exits: needs_exits(route)))
+    }
+
     /// 区分试用、选用和移除。只为实际保存生成配置变更。
     /// request: 不含密钥的设置草稿
     tool edit_model(request: ModelDraft) -> Result[ModelEdit, String] {

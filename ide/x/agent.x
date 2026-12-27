@@ -2214,6 +2214,50 @@ strand Studio @1 {
         ).unwrap_or("") == revision
     }
 
+    /// 桌面常驻操作。只有确认时才提交上次由受信宿主保留的计划。
+    /// 返回的是需要核对的本机事实或待执行的已核实操作，不接受来自窗口的命令正文。
+    tool desktop_resident(
+        route: SessionAction,
+        expected: String,
+        link: Connection,
+        model: String,
+        profile: String,
+    ) -> Result[SupervisorRequest, String] {
+        hold {
+            if route == SessionAction.route_review {
+                const offer = resident_request(
+                    link: link,
+                    model: model,
+                    profile: profile,
+                    expected: "",
+                )?
+                return ok(SupervisorRequest.inspect(offer: offer))
+            }
+            if route == SessionAction.route_start {
+                if expected.is_empty() {
+                    return err("没有待确认的常驻命令")
+                }
+                const offer = resident_request(
+                    link: link,
+                    model: model,
+                    profile: profile,
+                    expected: expected,
+                )?
+                return ok(SupervisorRequest.start(offer: offer))
+            }
+            const owner = notice_owner(link: link, model: model, profile: profile) else {
+                return err("请先打开原项目并选择模型。")
+            }
+            if route == SessionAction.route_overview {
+                return ok(SupervisorRequest.enumerate(owner: owner))
+            }
+            if route == SessionAction.route_resident {
+                return ok(SupervisorRequest.sample(owner: owner))
+            }
+            return err("无效的常驻操作。")
+        }
+    }
+
     /// 生成常驻审批文案。核对命令来自仍有效的请求，目录由可信宿主解析。
     tool resident_prompt(
         link: Connection,
@@ -2229,12 +2273,10 @@ strand Studio @1 {
                 profile: profile,
                 expected: "",
             )?
-            if plan != pending_plan or directory.trim().is_empty() {
+            if plan != pending_plan.plan or directory.trim().is_empty() {
                 return err("请求已变化，请重新核对。")
             }
-            const spec = json.decode[Operation](target_json) else {
-                return err("命令已失效。")
-            }
+            const spec = pending_plan.operation
             return ok(
                 "确认常驻 · \{active} · \{json.encode(model)}\nPowerShell · \{directory}\n\{spec.command}\n\n以当前用户权限运行，退出 IDE 后仍继续，最长一小时。命令和输出明文保存在本机，请勿包含凭据。接续需手动确认，只发送终态。本轮其余操作将取消。",
             )
@@ -2412,7 +2454,13 @@ strand Studio @1 {
         expected: String,
     ) -> Result[String, String] {
         hold {
-            return resident_request(link: link, model: model, profile: profile, expected: expected)
+            const offer = resident_request(
+                link: link,
+                model: model,
+                profile: profile,
+                expected: expected,
+            )?
+            return ok(offer.plan)
         }
     }
 
@@ -2421,7 +2469,7 @@ strand Studio @1 {
         model: String,
         profile: String,
         expected: String,
-    ) -> Result[String, String] {
+    ) -> Result[ResidentOffer, String] {
         hold {
             if busy or connecting or not paused or queue.is_empty() or queue[0].name != "command" or requested_by != some(
                 command_owner(link: link, model: model),
@@ -2455,7 +2503,7 @@ strand Studio @1 {
                 set captures = copy([])
                 set interactive = false
             }
-            return ok(plan)
+            return ok(ResidentOffer { plan: plan, owner: owner, operation: spec })
         }
     }
 
@@ -2581,6 +2629,54 @@ strand Studio @1 {
         const result = fire dispatch(input: line, link: link, model: model)
             compensate none
         return result
+    }
+
+    /// 桌面统一提交入口。仅接受设置线选定的会话动作。
+    /// finished: 可信宿主观测到的结束状态，不含输出，不释放句柄
+    /// reply: 只供当前提问或计划使用
+    tool desktop_turn(
+        route: SessionAction,
+        input: String,
+        files: List[String],
+        reply: Option[DialogueReply],
+        finished: List[ProcessExit],
+        link: Connection,
+        model: String,
+    ) -> Panel uses fire {
+        if route == SessionAction.route_dialogue {
+            const response = reply else {
+                return say("没有当前问题的回答。")
+            }
+            if not input.is_empty() or not files.is_empty() {
+                return say("请在当前问题中单独回复。")
+            }
+            const panel = fire reply_dialogue(reply: response, link: link, model: model)
+                compensate none
+            return panel
+        }
+        if reply.is_some() {
+            return say("请在当前问题中单独回复。")
+        }
+        if needs_exits(route) {
+            if not files.is_empty() {
+                return say("请先移除附件，再处理后台命令。")
+            }
+            const panel = fire process_tick(
+                listing: route != SessionAction.route_clock,
+                all_jobs: route == SessionAction.route_all_jobs,
+                finished: finished,
+                link: link,
+                model: model,
+            )
+                compensate none
+            return panel
+        }
+        if route == SessionAction.route_submit or route == SessionAction.route_confirm {
+            const panel = fire submit_files(input: input, files: files, link: link, model: model)
+                compensate none
+            return panel
+        }
+        return say("当前输入不属于会话。")
     }
 
     /// 只接收本实例可信宿主提供的结束状态。输出仍需单独确认。
