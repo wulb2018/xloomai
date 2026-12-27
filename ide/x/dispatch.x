@@ -163,27 +163,13 @@ fn tool_catalog(anthropic: Bool, allowed: List[String]) -> String {
     return "[\{all}]"
 }
 
+// none 为主控的完整工具表，some 只包含明确列出的工具，空清单用于纯文字请求。
 fn prompt(
     link: Connection,
     model: String,
     instructions: String,
     turns: List[json.Value],
-) -> Result[net.Request, String] {
-    return scoped_prompt(
-        link: link,
-        model: model,
-        instructions: instructions,
-        turns: turns,
-        allowed: [],
-    )
-}
-
-fn scoped_prompt(
-    link: Connection,
-    model: String,
-    instructions: String,
-    turns: List[json.Value],
-    allowed: List[String],
+    allowed: Option[List[String]],
 ) -> Result[net.Request, String] {
     var messages = turns
     var extra = ""
@@ -198,7 +184,11 @@ fn scoped_prompt(
             messages.push(turn)
         }
     }
-    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":8192,\"stream\":false,\"messages\":\{json.encode(messages)},\"tools\":\{tool_catalog(anthropic: link.anthropic, allowed: allowed)}\{extra}}"
+    if allowed != some([]) {
+        const tools = tool_catalog(anthropic: link.anthropic, allowed: allowed.unwrap_or([]))
+        set extra = ",\"tools\":\{tools}\{extra}"
+    }
+    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":8192,\"stream\":false,\"messages\":\{json.encode(messages)}\{extra}}"
     return authorized(link: link, body: body)
 }
 
@@ -270,4 +260,31 @@ fn tool_reply(id: String, output: String, anthropic: Bool) -> json.Value {
         )
     }
     return as_json("{\"role\":\"tool\",\"tool_call_id\":\{json.encode(id)},\"content\":\{data}}")
+}
+
+// 摘要不能进入行动队列。即使服务主动附上工具，也不接受这次摘要。
+fn summary_text(response: net.Response, anthropic: Bool) -> Result[Step, String] {
+    const step = understand(response: response, anthropic: anthropic)?
+    if not step.calls.is_empty() {
+        return err("摘要包含工具请求，未执行。")
+    }
+    const data = as_json(response.text())
+    if anthropic {
+        const stop = field(v: data, key: "stop_reason")
+        const blocks = json.get[List[json.Value]](value: data, path: "$.content").unwrap_or([])
+        if not ["", "end_turn", "stop_sequence"].contains(stop) or blocks.any(
+            |b| not ["text", "thinking", "redacted_thinking"].contains(field(v: b, key: "type")),
+        ) {
+            return err("摘要未完整返回或含有其他操作。")
+        }
+    } else {
+        const stop = field(v: data, key: "choices[0].finish_reason")
+        if not ["", "stop"].contains(stop) or json.get[json.Value](
+            value: step.wire,
+            path: "$.function_call.name",
+        ).is_ok() or not field(v: step.wire, key: "refusal").is_empty() {
+            return err("摘要未完整返回或含有其他操作。")
+        }
+    }
+    return ok(step)
 }
