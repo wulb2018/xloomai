@@ -155,9 +155,12 @@ input.addEventListener('paste',async e=>{
   }catch{show('无法粘贴图片，请另存后选择文件。',true);}
 });
 let pageWidth=434, pageHeight=490, dragSize;
+function windowWidth() {
+  if($('surface').hidden)return 460;
+  return pageWidth + ($('window').hasAttribute('data-inspect') ? 2 : 26);
+}
 function fit() {
-  const check=$('window').hasAttribute('data-inspect');
-  const width=$('surface').hidden ? 460 : pageWidth + (check ? 2 : 26);
+  const width=windowWidth();
   send('height', {width,height:Math.ceil($('window').getBoundingClientRect().height)});
 }
 function resizePage(width,height){
@@ -192,6 +195,10 @@ function sizePrompt() {
   input.style.overflowY = '';
 }
 function layout() {
+  // During a DPI change WebView can report new pixel bounds at the previous scale.
+  // Measure wrapping at the intended logical width before sizing the input.
+  const width = windowWidth();
+  $('window').style.width = Math.min(width, screen.availWidth || width) + 'px';
   const height = screen.availHeight;
   $('window').style.setProperty('--work-height', height + 'px');
   const panel = panes.map($).find(el => !el.hidden);
