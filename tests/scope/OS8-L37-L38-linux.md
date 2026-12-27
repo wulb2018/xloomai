@@ -42,3 +42,12 @@ include/generated/utsrelease.h、Module.symvers 和 scripts/sign-file，未见 r
 或 vmlinux。启动配置启用 RUST、MODULES、MODULE_SIG、DEBUG_INFO、KGDB，
 MODULE_SIG_FORCE 未设置。配置不证明当前签名策略或可调试性。仅检查先决条件，
 共享云机不得当成可回滚的驱动测试机。未构建、签名或加载内核模块。
+
+## [A] L38 · Windows 隔离来宾的 R38 验收
+
+2026-12-27，基线 61060dd。仅核对已记录的证据。本轮用户授权限 Linux 组在指定的断网 Windows 11 测试机内操作，不向其他会话转授。不得在宿主加载、测试或签名驱动。
+
+- 对照正常版与 FailAdd 的原始 SHA256、PDB 标识、签名后 SYS/CAT 摘要和来宾 DriverStore 中实际文件。两个 INF 共用 Root\XloomR38 和版本，每次换版均须恢复隔离基线。签名拒绝、安装命令返回值不能证明注入命中。
+- 观察来宾 ETW 中 XR38 数据。正常版每次完整启动产生 1–10 的序号及增量，累计 1、3、6、10、15、21、28、36、45、55，rc、irql 为 0。停止、排空、销毁、卸载分开核实，不能用无设备代替无在途回调。PnP 重启若卸载后再加载，不算同一实例 D0 重入。
+- 故障版工作项创建成功后出现 injected add failure before D0，无 ready 或计数，工作项、锁与设备均销毁，stage=0 且 pending=0。还原后再验正常版，确认没有串用故障包。用事件时间戳复核顺序，不把 ETL 原始文件偏移当时间。
+- 真实设备、提前停止命中在途回调、同一实例的电源转换、生产签名和 Linux 驱动均不由本轮证明。

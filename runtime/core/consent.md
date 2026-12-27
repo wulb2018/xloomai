@@ -46,3 +46,20 @@ Windows 和 Ubuntu WSL 的临时目录验证使用独立 X 调用方枚举目录
 - 只接受单链接普通文件，新旧字节都受 max_bytes 限制。对已核验对象申请非阻塞排他锁直至写入完成。父路径和 X-Recovery 必须受可信代理控制，不能与不可信用户共享。Windows 使用继承的访问控制，Linux 新建目录 0700、文件 0600。Linux 文件锁是协作锁，其他写者必须遵守。两端均不能靠文件锁阻止映射修改、改名或重新挂载。无法确保独占时停用。
 - 在原目录句柄下逐段打开 X-Recovery，拒绝符号链接或重解析点。独占新建 Unix 毫秒和 128 位随机数命名的 .part，写完并同步文件后用禁止覆盖的改名发布为 .bak。Linux 额外同步两级目录。Windows 普通目录句柄不能保证目录项断电持久化。重新核验旧内容、审批有效性和文件身份后才原位改写并同步。只备份正文，不复制权限、时间等元数据。
 - 备份失败不写原件。若发布后报错，错误文本含备份相对路径。若进程中断或丢失响应，用户在原文件旁的 X-Recovery 按时间查找 .bak，核实后手动恢复。.part 可能不完整，不得当作已发布备份。撤销不能撤回已写的字节，原件可能部分更改。禁止自动清理历史、重试或自动还原。只有成功才记 used。
+
+## 项目目录内读写
+
+[Tree](src/consent/scoped/leaf/tree.rs) 将可信项目身份、绝对根路径、根对象及每个文件上限与 Subject 绑定。ReadTree 和 WriteTree 分别使用独立私有账本、独立 Permissions 和 keep。不得沿用单文件或目录枚举的编号。按 204 展示并审批整棵目录的相应权限，桌面每次重新判断目标文件、敏感性和模型策略。示例中的 r 和 w 必须分别通过各自的 proof 和 may_request。
+
+```rust
+let tree = Tree { directory: root, project: verified_project_id, max_bytes: 65536 };
+let read = Action::ReadTree(&tree);
+let write = Action::WriteTree(&tree);
+let bytes = readers.read_tree(r, &subject, &tree, "src/one.txt")?;
+writers.create_tree_file(w, &subject, &tree, "src/two.txt", &bytes)?;
+let backup = writers.write_tree_backed_up(w, &subject, &tree, "src/one.txt", b"updated")?;
+```
+
+- 传入未规范化的 UTF-8 相对名，以正斜杠分隔，最多 4096 字节、256 段。禁止空段、隐藏项、设备名、反斜杠、波浪号、尾点或尾空格、X-Recovery 以及链接。只在已存在的子目录中操作单链接普通文件，不授予列目录、改名、删除、执行或创建目录权限。写审批同时允许独占新建与先备份再覆盖，调用方必须明确选择，不自动切换。上限 1 至 65536 字节，对新旧内容分别检查。
+- 逐层相对已持有的目录句柄定位。目录内换成另一个合法普通文件仍在此范围内。若要锁定具体对象，请用单文件审批。根祖先由可信代理控制，拒绝不可靠文件系统、可切换的挂载、卷别名、并发移动目录或可由其他人创建链接的环境。句柄不能保证目录在操作期间始终挂在原位置，Linux 排他锁仍需其他写者配合。
+- 备份路径相对于审批根，位于目标文件旁的 X-Recovery。沿用 205 的失败恢复要求。操作中断可能已创建文件或写入部分内容，不能自动重放。先 withdraw 再 drain，排空不意味着回滚。只有成功才登记 used。

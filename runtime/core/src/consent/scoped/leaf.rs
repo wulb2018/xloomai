@@ -3,6 +3,8 @@ use std::ffi::OsString;
 use x_files::objects::{Access, Creation, Opened, Options, Rights, Target};
 
 const RECOVERY: &str = "X-Recovery";
+mod tree;
+pub use tree::Tree;
 
 /// Exactly one direct child. No traversal, listing, removal or handle escape.
 #[derive(Clone, Copy)]
@@ -149,6 +151,18 @@ impl Book {
         }
         let p = leaf.prepare(Provider::WriteFile)?;
         let flight = self.enter(n, s, &p.scope)?;
+        self.backed_up(n, s, leaf, data, p, flight, Path::new(""))
+    }
+    fn backed_up(
+        &self,
+        n: i64,
+        s: &Subject<'_>,
+        leaf: &Leaf<'_>,
+        data: &[u8],
+        p: Prepared,
+        flight: Flight<'_>,
+        parent: &Path,
+    ) -> io::Result<PathBuf> {
         let root = p.root;
         let source = [OsString::from(leaf.name)];
         let mut file = p.file.ok_or_else(deny)?;
@@ -167,7 +181,7 @@ impl Book {
         let stem = format!("{}-{nonce}", now()?);
         let stage = [dir[0].clone(), format!("{stem}.part").into()];
         let dest = [dir[0].clone(), format!("{stem}.bak").into()];
-        let relative = PathBuf::from(RECOVERY).join(&dest[1]);
+        let relative = parent.join(RECOVERY).join(&dest[1]);
         // Child walks each component relative to the held root, rejecting
         // symlinks/reparse points. Neither creation nor rename can replace.
         let mut copy = root.open(Options {
