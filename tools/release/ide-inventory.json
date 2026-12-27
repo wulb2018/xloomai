@@ -170,11 +170,11 @@
         43
       ],
       "ide/desktop/src/io.rs": [
-        247,
-        249,
-        250,
-        251,
-        257
+        204,
+        206,
+        207,
+        208,
+        214
       ],
       "ide/desktop/src/resident.rs": [
         218,
@@ -391,7 +391,7 @@
         30
       ],
       "ide/desktop/src/io.rs": [
-        244
+        201
       ],
       "ide/desktop/src/resident.rs": [
         164,
@@ -560,25 +560,6 @@
           ],
           "path": null
         },
-        "bytes": {
-          "locked": [
-            "1.12.2"
-          ],
-          "path": null
-        },
-        "futures-util": {
-          "locked": [
-            "0.3.34"
-          ],
-          "path": null
-        },
-        "reqwest": {
-          "locked": [
-            "0.12.28",
-            "0.13.5"
-          ],
-          "path": null
-        },
         "serde": {
           "locked": [
             "1.0.230"
@@ -669,6 +650,12 @@
           ],
           "path": "../../runtime/shell"
         },
+        "x_transfer": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "transport"
+        },
         "x_window_host": {
           "locked": [
             "0.1.0"
@@ -695,13 +682,13 @@
     ".js": 11,
     ".lock": 5,
     ".manifest": 1,
-    ".md": 5,
+    ".md": 6,
     ".pack": 3,
     ".ps1": 2,
-    ".rs": 65,
+    ".rs": 66,
     ".sh": 4,
     ".svg": 2,
-    ".toml": 3,
+    ".toml": 4,
     ".x": 28,
     ".xaml": 1
   },
@@ -714,7 +701,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "9a8b872aeca6316913577e442783ddc5c1cc2dca008b86caf873df7429cff268",
+  "inputs_sha256": "fed2e65f133a289772dd23428b8cd80fb2fc2375a0a9b7f3b5b89475e0fc71ac",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
