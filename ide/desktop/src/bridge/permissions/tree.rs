@@ -1,7 +1,8 @@
 //! Directory text grants are independent from single files and from directory listing.
 //! Only the Studio plan supplies the target. The page can return a ticket, never a root.
 use super::{
-    json, new_ticket, post, why, Action, Kind, Path, Result, Session, Subject, Value, STALE, STRAND,
+    json, new_ticket, why, Action, Kind, Path, Result, Session, Subject, Value, WriteResult, STALE,
+    STRAND,
 };
 use std::time::Instant;
 use x_runtime::consent::Tree;
@@ -151,7 +152,7 @@ impl Session {
                 if confirmed.is_some_and(|item| item["root"] != root) {
                     return Err(STALE.into());
                 }
-                let page = host.approval(&value, confirmed.map(|item| &item["page"]), false)?;
+                let page = host.approval(&value, confirmed.map(|item| &item["page"]))?;
                 if confirmed.is_none() {
                     return Ok(Decision::Preview(
                         json!({"ticket":new_ticket()?,"page":page,"root":root,"write":q.kind.writing(),"prompt":prompt}),
@@ -170,19 +171,11 @@ impl Session {
             host.save_history()?;
             let mut args = q.identity.clone();
             args["expected"] = q.plan.clone();
-            let record = |host: &mut super::Host| -> Result<()> {
-                if book.proof(serial, &subject, &action).map_err(why)? != proof
-                    || host.query(STRAND, "used", json!({"proof":proof}))? != true
-                {
-                    return Err(STALE.into());
-                }
-                host.save_history()
-            };
             let tool = if q.kind.writing() {
                 self.claim_write(q.identity, q.plan)?;
                 let outcome = if q.kind == Kind::Create {
                     book.create_tree_file(serial, &subject, &tree, &relative, q.content.as_bytes())
-                        .map(|_| "新建完成".to_string())
+                        .map(|_| None)
                 } else {
                     book.write_tree_backed_up(
                         serial,
@@ -191,16 +184,24 @@ impl Session {
                         &relative,
                         q.content.as_bytes(),
                     )
-                    .map(|p| format!("原件备份在 {}", directory.join(p).display()))
+                    .map(Some)
                 };
-                let done = outcome.is_ok() && record(&mut host).is_ok();
-                let detail = outcome.unwrap_or_else(|_| {
-                    "写入未确认，请核对文件和 X-Recovery，不要自动重试。".into()
-                });
-                post(
-                    json!({"event":"writeReceipt","path":q.path,"detail":detail,"confirmed":done}),
-                );
-                args["confirmed"] = json!(done);
+                let verified = outcome.is_ok()
+                    && book
+                        .proof(serial, &subject, &action)
+                        .is_ok_and(|current| current == proof);
+                args["confirmed"] = json!(host.finish_write(
+                    WriteResult {
+                        path: q.path,
+                        kind: q.kind,
+                        provider: &binding.provider,
+                        directory,
+                        once: false,
+                        verified,
+                        outcome,
+                    },
+                    &proof
+                ));
                 "writing_result"
             } else {
                 let bytes = book
@@ -210,7 +211,12 @@ impl Session {
                 if text.contains('\0') {
                     return Err(STALE.into());
                 }
-                record(&mut host)?;
+                if book.proof(serial, &subject, &action).map_err(why)? != proof
+                    || host.query(STRAND, "used", json!({"proof":proof}))? != true
+                {
+                    return Err(STALE.into());
+                }
+                host.save_history()?;
                 args["content"] = json!(text);
                 "reading_result"
             };

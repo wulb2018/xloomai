@@ -103,6 +103,20 @@ pub record ApprovalCandidate {
     approval: Approval
 }
 
+// 每个操作只走一条路径。只有面板核实后的确认才会改变长期决定。
+choice DirectStep {
+    reuse(serial: I64)
+    inspect_tree
+    display(page: Presentation)
+    temporary(page: Presentation)
+    register(page: Presentation)
+}
+
+record WriteReceipt {
+    confirmed: Bool
+    detail: String
+}
+
 record ProviderAccess {
     create: Bool
     total: I64
@@ -329,6 +343,124 @@ strand Permissions @1 {
             return err("stale")
         }
         return ok(checked)
+    }
+
+    /// 本机单对象操作的审批路径。先核对同一对象，再检查目录候选。
+    /// stage: 来自主控和受信窗口共同核实的 initial、directory、single 或 exact
+    /// tree: 本次还需核对父目录。没有可用目录后只能退回同一个单对象申请
+    /// prior: 提供方按最后一个相同绑定重新核实的凭证
+    /// expected: 宿主原先保留的整页，不能根据页面输入构造
+    tool direct_step(
+        offer: Offer,
+        prior: Option[Evidence],
+        expected: Option[Presentation],
+        stage: String,
+        tree: Bool,
+    ) -> Result[DirectStep, String] {
+        hold {
+            const evidence = offer.evidence
+            if not evidence.verified or evidence.sensitive or evidence.delegated or evidence.preview {
+                return err("review")
+            }
+            const scope = evidence.binding.scope
+            const write = ["local-write-file-v1", "local-create-file-v1"].contains(scope.provider)
+            const file = write or scope.provider == "local-read-file-v1"
+            const initial = stage == "initial"
+            if not file and not [
+                "local-directory-v1",
+                "local-program-v1",
+                "local-command-v1",
+            ].contains(scope.provider) {
+                return err("provider")
+            }
+            if offer.evidence.serial != approvals.len() + 1 or initial != expected.is_none() {
+                return err("stale")
+            }
+            if tree and (not file or (not initial and stage != "directory")) {
+                return err("review")
+            }
+            if not initial and stage != "exact" and not (
+                stage == "directory"
+                and tree
+            ) and not (stage == "single" and write) {
+                return err("review")
+            }
+            match prior {
+                none => {}
+                some(proof) => {
+                    if proof.binding != evidence.binding or latest(
+                        proof.binding,
+                    ) != some(proof.serial) {
+                        return err("stale")
+                    }
+                    if may_request(proof) {
+                        if not initial {
+                            return err("stale")
+                        }
+                        return ok(DirectStep.reuse(proof.serial))
+                    }
+                }
+            }
+            if tree {
+                if not initial {
+                    const shown = authorize(offer: offer, expected: none, once: false)?
+                    if expected != some(shown) {
+                        return err("stale")
+                    }
+                }
+                return ok(DirectStep.inspect_tree)
+            }
+            const page = authorize(offer: offer, expected: expected, once: stage == "single")?
+            if initial {
+                return ok(DirectStep.display(page))
+            }
+            if stage == "single" {
+                return ok(DirectStep.temporary(page))
+            }
+            return ok(DirectStep.register(page))
+        }
+    }
+
+    /// 文件和目录写入共用的本机回执。只有 confirmed 可送往主控，detail 留在可信窗口。
+    /// provider: 实际执行写入的提供方；一次性审批只适用于单文件
+    /// verified: 提供方已核实操作对象。独占新建用执行前的空位凭证
+    /// recorded: 长期决定已登记使用并成功保存。仅这次不能登记
+    /// backup: 实际生成的备份位置。覆盖必须有备份，新建不应有备份
+    /// fault: 提供方返回的本机错误。写入可能已经发生
+    tool write_receipt(
+        kind: String,
+        provider: String,
+        once: Bool,
+        verified: Bool,
+        recorded: Bool,
+        backup: Option[String],
+        fault: Option[String],
+    ) -> WriteReceipt {
+        const create = kind == "create"
+        const tree = provider == "local-tree-write-v1"
+        const direct = (create and provider == "local-create-file-v1") or (
+            kind == "write"
+            and provider == "local-write-file-v1"
+        )
+        const scope_ok = direct or (tree and not once and (create or kind == "write"))
+        const location = backup.unwrap_or("")
+        const valid_backup = (create and backup.is_none()) or (
+            not create
+            and not location.trim().is_empty()
+        )
+        const confirmed = scope_ok and verified and recorded != once and valid_backup and fault.is_none()
+        if confirmed and create {
+            return WriteReceipt { confirmed: true, detail: "新建完成" }
+        }
+        var detail = ""
+        if not confirmed {
+            const error = fault.unwrap_or("")
+            set detail = "写入未确认，请核对文件和 X-Recovery，不要自动重试。\{error}"
+        }
+        if not location.trim().is_empty() {
+            set detail = "\{detail}原件备份在 \{location}"
+        }
+        return WriteReceipt { confirmed: confirmed, detail: detail }
     }
 
     /// 从最近一项向前选出需提供方重新验证的目录或工具。历史文字只能用于定位候选。

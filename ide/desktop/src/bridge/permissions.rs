@@ -85,7 +85,133 @@ pub(super) struct History {
     visible: Option<(Kind, i64, Value)>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum DirectStep {
+    Reuse { serial: i64 },
+    InspectTree,
+    Display { page: Value },
+    Temporary { page: Value },
+    Register { page: Value },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriteReceipt {
+    confirmed: bool,
+    detail: String,
+}
+
+struct WriteResult<'a> {
+    path: &'a str,
+    kind: Kind,
+    provider: &'a str,
+    directory: &'a Path,
+    once: bool,
+    verified: bool,
+    outcome: std::io::Result<Option<std::path::PathBuf>>,
+}
+
 impl Host {
+    fn direct_step(
+        &mut self,
+        offer: &Value,
+        prior: Option<&Value>,
+        expected: Option<&Value>,
+        stage: Stage,
+        tree: bool,
+    ) -> Result<DirectStep> {
+        let reply = self.query(
+            STRAND,
+            "direct_step",
+            json!({"offer":offer,"prior":prior,"expected":expected,"stage":stage,"tree":tree}),
+        )?;
+        let step = super::checked_reply::<DirectStep>(reply).map_err(|_| STALE)?;
+        // Validate the adapter action against the original, trusted input. The
+        // policy cannot silently switch from one scope or lifetime to another.
+        let matches = match &step {
+            DirectStep::Reuse { serial } => {
+                stage == Stage::Initial
+                    && prior.is_some_and(|proof| {
+                        proof["serial"] == *serial
+                            && proof["binding"] == offer["evidence"]["binding"]
+                    })
+            }
+            DirectStep::InspectTree => {
+                tree && match stage {
+                    Stage::Initial => expected.is_none(),
+                    Stage::Directory => expected.is_some_and(|p| p["offer"] == *offer),
+                    _ => false,
+                }
+            }
+            DirectStep::Display { page } => {
+                stage == Stage::Initial && !tree && page["offer"] == *offer
+            }
+            DirectStep::Temporary { page } => {
+                stage == Stage::Single && expected == Some(page) && page["offer"] == *offer
+            }
+            DirectStep::Register { page } => {
+                stage == Stage::Exact && expected == Some(page) && page["offer"] == *offer
+            }
+        };
+        if !matches {
+            return Err(STALE.into());
+        }
+        if prior.is_some() || matches!(step, DirectStep::Register { .. }) {
+            self.save_history()?;
+        }
+        Ok(step)
+    }
+
+    // After a write the Studio must receive a result even if recording the
+    // use, persisting the history or obtaining the local receipt fails.
+    fn finish_write(&mut self, result: WriteResult<'_>, proof: &Value) -> bool {
+        let WriteResult {
+            path,
+            kind,
+            provider,
+            directory,
+            once,
+            verified,
+            outcome,
+        } = result;
+        let verified = verified && outcome.is_ok();
+        let recorded = !once
+            && verified
+            && self
+                .query(STRAND, "used", json!({"proof":proof}))
+                .is_ok_and(|v| v == true)
+            && self.save_history().is_ok();
+        let (backup, fault) = match outcome {
+            Ok(relative) => (
+                relative.map(|p| directory.join(p).display().to_string()),
+                None,
+            ),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let args = json!({
+            "kind":kind, "provider":provider, "once":once, "verified":verified,
+            "recorded":recorded, "backup":backup, "fault":fault
+        });
+        let receipt = self
+            .query(STRAND, "write_receipt", args)
+            .ok()
+            .and_then(|value| serde_json::from_value::<WriteReceipt>(value).ok())
+            .filter(|r| {
+                let observed =
+                    verified && (once || recorded) && (backup.is_some() == (kind == Kind::Write));
+                !r.detail.trim().is_empty() && (!r.confirmed || observed)
+            })
+            .unwrap_or_else(|| WriteReceipt {
+                confirmed: false,
+                detail: "写入未确认，请核对文件和 X-Recovery，不要自动重试。".into(),
+            });
+        post(
+            json!({"event":"writeReceipt","path":path,"confirmed":receipt.confirmed,"detail":receipt.detail}),
+        );
+        receipt.confirmed
+    }
+
     fn offer_expiry(&mut self) -> Result<i64> {
         self.query(STRAND, "offer_expiry", json!({}))?
             .as_i64()
@@ -93,17 +219,17 @@ impl Host {
     }
 
     // The original page is kept by the trusted host. Never build it from a click.
-    fn approval(&mut self, offer: &Value, expected: Option<&Value>, once: bool) -> Result<Value> {
+    fn approval(&mut self, offer: &Value, expected: Option<&Value>) -> Result<Value> {
         let mut reply = self.query(
             STRAND,
             "authorize",
-            json!({"offer":offer,"expected":expected,"once":once}),
+            json!({"offer":offer,"expected":expected,"once":false}),
         )?;
         let page = reply.get_mut("ok").ok_or(STALE)?.take();
         if page["offer"] != *offer || expected.is_some_and(|seen| *seen != page) {
             return Err(STALE.into());
         }
-        if expected.is_some() && !once {
+        if expected.is_some() {
             self.save_history()?;
         }
         Ok(page)
@@ -739,86 +865,66 @@ impl Session {
             "latest",
             json!({"binding":value["evidence"]["binding"]}),
         )?;
-        let mut existing = None;
-        if let Some(n) = previous.as_i64() {
-            if let Ok(proof) = proof_for(&book, n) {
-                let ok = host.query(STRAND, "may_request", json!({"proof":proof}))?;
-                host.save_history()?;
-                if ok == true {
-                    existing = Some(n)
-                }
-            }
-        }
+        let prior = previous.as_i64().and_then(|n| proof_for(&book, n).ok());
+        let expected = approved.as_ref().map(|p| &p.shown);
+        let mut step = host.direct_step(&value, prior.as_ref(), expected, stage, check_tree)?;
         let mut tree_choice = None;
-        if check_tree {
+        if matches!(step, DirectStep::InspectTree) {
             let confirmation = approved.as_ref().and_then(|p| p.tree.as_ref());
-            if confirmation.is_some()
-                && (existing.is_some()
-                    || host.approval(&value, None, false)? != approved.as_ref().ok_or(STALE)?.shown)
-            {
+            if confirmation.is_some() != (stage == Stage::Directory) {
                 return Err(STALE.into());
             }
-            if existing.is_none() {
-                let q = tree::Request {
-                    address: &address,
-                    model: &engine,
-                    identity: &identity,
-                    plan: &plan,
-                    kind,
-                    subject,
-                    path: &path,
-                    content: &content,
-                    expires,
-                };
-                match self.tree_access(q, confirmation) {
-                    Ok(tree::Decision::Sent) => return Ok(None),
-                    Ok(tree::Decision::Preview(page)) if confirmation.is_none() => {
-                        tree_choice = Some(page)
-                    }
-                    Ok(tree::Decision::FileOnly) if confirmation.is_none() => {}
-                    _ => {
-                        self.studio = None;
-                        return Err(
-                            "目录授权或操作未确认，本轮已停止。请检查文件和授权记录。".into()
-                        );
-                    }
+            let q = tree::Request {
+                address: &address,
+                model: &engine,
+                identity: &identity,
+                plan: &plan,
+                kind,
+                subject,
+                path: &path,
+                content: &content,
+                expires,
+            };
+            match self.tree_access(q, confirmation) {
+                Ok(tree::Decision::Sent) => return Ok(None),
+                Ok(tree::Decision::Preview(page)) if confirmation.is_none() => {
+                    tree_choice = Some(page)
+                }
+                Ok(tree::Decision::FileOnly) if confirmation.is_none() => {}
+                _ => {
+                    self.studio = None;
+                    return Err("目录授权或操作未确认，本轮已停止。请检查文件和授权记录。".into());
                 }
             }
+            // Only an unconfirmed request can return here. Ask about the
+            // identical file, without looking up the directory a second time.
+            step = host.direct_step(&value, None, None, Stage::Initial, false)?;
         }
-        // A one-shot approval is scoped to this operation only. It must recheck
-        // the exact same object and never take the ordinary upsert path.
-        let serial = if once {
-            let pending = approved.as_ref().ok_or(STALE)?;
-            host.approval(&value, Some(&pending.shown), true)?;
-            if existing.is_some() {
-                return Err(STALE.into());
+        let newly_granted = matches!(step, DirectStep::Register { .. });
+        let serial = match step {
+            DirectStep::InspectTree => return Err(STALE.into()),
+            DirectStep::Reuse { serial } => serial,
+            DirectStep::Temporary { .. } => {
+                temporary = tempfile::tempdir().map_err(why)?;
+                let one = Book::create(
+                    &temporary.path().join("once.book"),
+                    &binding.principal,
+                    if kind == Kind::Create {
+                        Provider::CreateFile
+                    } else {
+                        Provider::WriteFile
+                    },
+                )
+                .map_err(why)?;
+                let offer = one.offer(&subject, &action, expires).map_err(why)?;
+                if offer.value()["evidence"]["binding"] != value["evidence"]["binding"] {
+                    return Err(STALE.into());
+                }
+                let n = one.approve(offer, &subject, &action).map_err(why)?;
+                book = Local::Scoped(one);
+                n
             }
-            temporary = tempfile::tempdir().map_err(why)?;
-            let one = Book::create(
-                &temporary.path().join("once.book"),
-                &binding.principal,
-                if kind == Kind::Create {
-                    Provider::CreateFile
-                } else {
-                    Provider::WriteFile
-                },
-            )
-            .map_err(why)?;
-            let offer = one.offer(&subject, &action, expires).map_err(why)?;
-            if offer.value()["evidence"]["binding"] != value["evidence"]["binding"] {
-                return Err(STALE.into());
-            }
-            let n = one.approve(offer, &subject, &action).map_err(why)?;
-            book = Local::Scoped(one);
-            n
-        } else if let Some(n) = existing {
-            if approved.is_some() {
-                return Err(STALE.into());
-            }
-            n
-        } else {
-            let page = host.approval(&value, approved.as_ref().map(|p| &p.shown), false)?;
-            if approved.is_none() {
+            DirectStep::Display { page } => {
                 // No directory handle or exclusive book lock is held while the user reads.
                 self.history.ticket = new_ticket()?;
                 let token = self.history.ticket.clone();
@@ -834,21 +940,23 @@ impl Session {
                 return Ok(Some(
                     json!({"ticket":token,"path":path,"page":page,"prompt":prompt,"native":details,"tree":tree_choice}),
                 ));
-            };
-            let serial = value["evidence"]["serial"].as_i64().ok_or(STALE)?;
-            if match &mut book {
-                Local::Scoped(b) => b.approve(offer, &subject, &action),
-                Local::Names(b) => b.approve(offer, &req),
             }
-            .map_err(why)?
-                != serial
-            {
-                return Err(STALE.into());
+            DirectStep::Register { .. } => {
+                let serial = value["evidence"]["serial"].as_i64().ok_or(STALE)?;
+                if match &mut book {
+                    Local::Scoped(b) => b.approve(offer, &subject, &action),
+                    Local::Names(b) => b.approve(offer, &req),
+                }
+                .map_err(why)?
+                    != serial
+                {
+                    return Err(STALE.into());
+                }
+                serial
             }
-            serial
         };
         let proof = proof_for(&book, serial).map_err(why)?;
-        if existing.is_none() && !once {
+        if newly_granted {
             if host.query(STRAND, "may_request", json!({"proof":proof}))? != true {
                 return Err(STALE.into());
             }
@@ -884,29 +992,25 @@ impl Session {
                 b.write_file_backed_up(serial, &subject, &leaf, content.as_bytes())
                     .map(Some)
             };
-            let written = outcome.is_ok()
-                && (kind == Kind::Create
-                    || proof_for(&book, serial).is_ok_and(|current| current == proof));
-            // Exclusive creation changes the binding (the name is no longer
-            // vacant). Only the pre-execution proof can record this use.
-            let recorded = once
-                || (written
-                    && host
-                        .query(STRAND, "used", json!({"proof":proof}))
-                        .is_ok_and(|v| v == true)
-                    && host.save_history().is_ok());
-            // Kept in the trusted desktop only. Neither backup names nor system
-            // errors should be replayed to the model as tool instructions.
-            let detail = match outcome {
-                Ok(Some(relative)) => format!("原件备份在 {}", dir.join(relative).display()),
-                Ok(None) => "新建完成".to_owned(),
-                Err(e) => format!("写入未确认，请核对原件和 X-Recovery。{e}"),
-            };
-            post(
-                json!({"event":"writeReceipt","path":path,"confirmed":written && recorded,"detail":detail}),
+            // Exclusive creation consumes the vacant name. Use the original
+            // proof for it, but verify the same object again after an update.
+            let verified = kind == Kind::Create
+                || (outcome.is_ok()
+                    && proof_for(&book, serial).is_ok_and(|current| current == proof));
+            let confirmed = host.finish_write(
+                WriteResult {
+                    path: &path,
+                    kind,
+                    provider: &binding.provider,
+                    directory: dir,
+                    once,
+                    verified,
+                    outcome,
+                },
+                &proof,
             );
             identity["expected"] = plan;
-            identity["confirmed"] = json!(written && recorded);
+            identity["confirmed"] = json!(confirmed);
             self.studio
                 .as_mut()
                 .ok_or(STALE)?

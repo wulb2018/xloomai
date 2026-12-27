@@ -140,7 +140,7 @@ impl Session {
                 .ok_or(STALE)?;
             let offer = book.offer(&s, &action, expires).map_err(why)?;
             let value = offer.value();
-            host.approval(&value, Some(&pending.shown["page"]), false)?;
+            host.approval(&value, Some(&pending.shown["page"]))?;
             let n = value["evidence"]["serial"].as_i64().ok_or(STALE)?;
             if book.approve(offer, &s, &action).map_err(why)? != n {
                 return Err(STALE.into());
@@ -273,7 +273,7 @@ impl Session {
                 expiry,
             )
             .map_err(why)?;
-        let page = host.approval(&offer.value(), None, false)?;
+        let page = host.approval(&offer.value(), None)?;
         self.connector_offer(
             raw,
             json!({"stage":"approve","details":details,"declaration":d,"page":page,"prompt":prompt}),
