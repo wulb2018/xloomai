@@ -164,9 +164,9 @@
         223
       ],
       "ide/desktop/src/bridge.rs": [
-        136,
-        138,
-        523
+        144,
+        146,
+        575
       ],
       "ide/desktop/src/desktop.rs": [
         43
@@ -369,7 +369,7 @@
         236
       ],
       "ide/x/agent.x": [
-        772
+        779
       ]
     },
     "tool_lookup": {
@@ -394,8 +394,8 @@
       ],
       "ide/desktop/src/bridge.rs": [
         37,
-        143,
-        512
+        151,
+        564
       ],
       "ide/desktop/src/desktop.rs": [
         281,
@@ -741,7 +741,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "298cd7730500049bd53e283baeca08db8e4a6d8d05cfff1ec1188ae74122e73c",
+  "inputs_sha256": "a7dc948a9defc5388828f54cc49096da146013d308a9394e6178543726fd5c0f",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
