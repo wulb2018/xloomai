@@ -16,6 +16,15 @@ pub record JobRecipient {
     model: String
 }
 
+/// 可信宿主只列出接收方匹配的目录。锁占用不保证任务已经启动。
+pub record ResidentFact {
+    task: String
+    notice: Bool
+    failed: Bool
+    stopped: Bool
+    lock_state: String
+}
+
 /// 对应 recovery.Notice，只接收结果元数据，不接收输出和命令文本。
 pub record JobNotice {
     recipient: JobRecipient
@@ -1666,8 +1675,83 @@ strand Studio @1 {
         return reply
     }
 
+    fn command_current() -> Bool {
+        if active.is_empty() {
+            return true
+        }
+        return unit_label(
+            active,
+        ) and not revision.is_empty() and switch_clear(active).is_ok() and desk.read_text(
+            "apps/\{active}.json",
+        ).unwrap_or("") == revision
+    }
+
+    /// 生成常驻审批文案。核对命令来自仍有效的请求，目录由可信宿主解析。
+    tool resident_prompt(
+        link: Connection,
+        model: String,
+        profile: String,
+        plan: String,
+        directory: String,
+    ) -> Result[String, String] {
+        hold {
+            const pending_plan = resident_request(
+                link: link,
+                model: model,
+                profile: profile,
+                expected: "",
+            )?
+            if plan != pending_plan or directory.trim().is_empty() {
+                return err("请求已变化，请重新核对。")
+            }
+            const spec = json.decode[Operation](target_json) else {
+                return err("命令已失效。")
+            }
+            return ok(
+                "确认常驻 · \{active} · \{json.encode(model)}\nPowerShell · \{directory}\n\{spec.command}\n\n以当前用户权限运行，退出 IDE 后仍继续，最长一小时。命令和输出明文保存在本机，请勿包含凭据。接续需手动确认，只发送终态。本轮其余操作将取消。",
+            )
+        }
+    }
+
+    /// 显示当前项目和模型的任务，不读命令或输出，不发起操作。
+    tool resident_list(items: List[ResidentFact]) -> String {
+        var lines: List[String] = []
+        for item in items.sorted_by(|item| item.task) {
+            var description = "状态待核实，勿重跑"
+            if item.notice {
+                set description = "有终态记录，查看或接续时核对"
+            } else if not item.failed {
+                if item.lock_state == "free" {
+                    set description = "执行状态未知，请先 /核实常驻，勿重跑"
+                } else if item.lock_state == "held" {
+                    set description = "监督中"
+                    if item.stopped {
+                        set description = "已请求停止"
+                    }
+                }
+            }
+            lines.push("\{item.task}   \{description}")
+        }
+        if lines.is_empty() {
+            lines.push("当前项目和模型暂无常驻任务。")
+        }
+        lines.push("命令等待确认时输入 /常驻。输入 /核实常驻、/停止常驻、/常驻输出 或 /接续常驻，后接空格和任务号。接续仅向原模型发送终态。")
+        return text.join(parts: lines, sep: "\n")
+    }
+
     /// 桌面只可转交当前正在等待用户确认的命令。先展示，再核对同一份计划并消费。
     tool resident_plan(
+        link: Connection,
+        model: String,
+        profile: String,
+        expected: String,
+    ) -> Result[String, String] {
+        hold {
+            return resident_request(link: link, model: model, profile: profile, expected: expected)
+        }
+    }
+
+    fn resident_request(
         link: Connection,
         model: String,
         profile: String,
@@ -1678,6 +1762,10 @@ strand Studio @1 {
                 command_owner(link: link, model: model),
             ) {
                 return err("请在命令等待确认时选择常驻。")
+            }
+            if not command_current() {
+                discard_review()
+                return err("项目源码已变化或无法核对，本轮已取消。请重新打开项目。")
             }
             const owner = notice_owner(link: link, model: model, profile: profile) else {
                 return err("请先打开已保存的项目并选择模型。")
@@ -3714,6 +3802,10 @@ strand Studio @1 {
                         return err("项目或模型已变更，请取消后重新申请操作。")
                     }
                     if call.name == "command" {
+                        if not command_current() {
+                            discard_review()
+                            return ok(say("项目源码已变化或无法核对，本轮已取消。请重新打开项目。"))
+                        }
                         if next_job >= 9007199254740991 {
                             return err("命令编号已耗尽。")
                         }

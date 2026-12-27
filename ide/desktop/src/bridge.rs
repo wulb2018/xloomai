@@ -843,7 +843,14 @@ impl Session {
                     let op: Value = serde_json::from_str(&operation).map_err(why)?;
                     if text == "/常驻" {
                         let work = crate::resident::check(&op).map_err(why)?;
-                        let prompt=format!("确认常驻 · {} · {}\nPowerShell · {}\n{}\n\n以当前用户权限运行，退出 IDE 后仍继续，最长一小时。命令和输出明文保存在本机，请勿包含凭据。接续需手动确认，只发送终态。本轮其余操作将取消。",recipient["project"],recipient["model"],work.display(),op["command"].as_str().unwrap_or(""));
+                        let mut args = identity;
+                        args["plan"] = json!(raw);
+                        args["directory"] = json!(work.to_str().ok_or("命令目录包含无效字符")?);
+                        let view = studio.query("xide.Studio", "resident_prompt", args)?;
+                        let prompt = view["ok"]
+                            .as_str()
+                            .ok_or_else(|| view["err"].as_str().unwrap_or("无法核对常驻请求").to_string())?
+                            .to_owned();
                         self.resident_review = Some((raw.to_owned(), work));
                         review = true;
                         prompt
@@ -860,7 +867,12 @@ impl Session {
                         return Err("请先打开原项目并选择模型。".into());
                     }
                     if text == "/常驻任务" {
-                        crate::resident::list(&owner).map_err(why)?
+                        let items = crate::resident::list(&owner).map_err(why)?;
+                        studio
+                            .query("xide.Studio", "resident_list", json!({"items":items}))?
+                            .as_str()
+                            .ok_or("常驻任务清单无效")?
+                            .to_owned()
                     } else {
                         let id = text[action.len()..].trim();
                         let mut args = identity;

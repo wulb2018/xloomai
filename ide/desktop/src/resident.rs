@@ -62,7 +62,7 @@ fn lock(home: &Path) -> std::io::Result<File> {
         .custom_flags(0x200000)
         .open(home.join("busy"))
 }
-pub fn list(owner: &Value) -> Result<String> {
+pub fn list(owner: &Value) -> Result<Vec<Value>> {
     let root = crate::bridge::home().join("resident");
     fs::create_dir_all(&root)?;
     folder(&root)?;
@@ -73,25 +73,20 @@ pub fn list(owner: &Value) -> Result<String> {
         if read(&home.join("owner")).ok().as_ref() != Some(owner) {
             continue;
         }
-        let status = if home.join("failed").exists() && !home.join("notice").exists() {
-            "状态待核实，勿重跑"
-        } else if home.join("notice").exists() {
-            "有终态记录，查看或接续时核对"
-        } else if lock(&home).is_ok() {
-            "执行状态未知，请先 /核实常驻，勿重跑"
-        } else if home.join("stop").exists() {
-            "已请求停止"
-        } else {
-            "监督中"
+        let lock_state = match lock(&home) {
+            Ok(_) => "free",
+            Err(e) if e.raw_os_error() == Some(32) => "held", // ERROR_SHARING_VIOLATION
+            Err(_) => "unknown",
         };
-        rows.push(format!("{id}   {status}"));
+        rows.push(json!({
+            "task": id,
+            "lock_state": lock_state,
+            "notice": home.join("notice").try_exists()?,
+            "failed": home.join("failed").try_exists()?,
+            "stopped": home.join("stop").try_exists()?,
+        }));
     }
-    rows.sort();
-    if rows.is_empty() {
-        rows.push("当前项目和模型暂无常驻任务。".into());
-    }
-    rows.push("命令等待确认时输入 /常驻。输入 /核实常驻、/停止常驻、/常驻输出 或 /接续常驻，后接空格和任务号。接续仅向原模型发送终态。".into());
-    Ok(rows.join("\n"))
+    Ok(rows)
 }
 pub fn check(op: &Value) -> Result<PathBuf> {
     let cmd = op["command"].as_str().ok_or("无效命令")?;
