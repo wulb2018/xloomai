@@ -42,6 +42,11 @@ const DRAG: u32 = WM_APP + 3;
 fn hidden() -> bool {
     std::env::var_os("X_STUDIO_HIDDEN").is_some() && std::env::var_os("X_STUDIO_HOME").is_some()
 }
+static BOOT_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn boot_ready() -> bool {
+    BOOT_READY.load(Ordering::Acquire)
+}
+
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 enum Delivery {
     Message(Value),
@@ -109,6 +114,10 @@ unsafe fn capture(ticket: u64, document: Value) -> windows::core::Result<()> {
 }
 
 unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
+    if x_bundle::checking_boot() {
+        PostMessageW(h, WM_CLOSE, 0, 0);
+        return;
+    }
     let text: Vec<u16> = format!("无法启动 X 桌面窗口。请检查 WebView2。\n{reason}\0")
         .encode_utf16()
         .collect();
@@ -177,6 +186,22 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 let events = std::mem::take(&mut *EVENTS.lock().unwrap());
                 if let Ok(web) = c.CoreWebView2() {
                     for event in events {
+                        if x_bundle::checking_boot() {
+                            // Only a native Plan event confirms a live page, a valid
+                            // session and a reply from the X window controller.
+                            match event {
+                                Delivery::Plan(_, _) => {
+                                    BOOT_READY.store(true, Ordering::Release);
+                                    PostMessageW(h, WM_CLOSE, 0, 0);
+                                    break;
+                                }
+                                Delivery::Message(v) if v["event"] == "error" => {
+                                    PostMessageW(h, WM_CLOSE, 0, 0);
+                                    break;
+                                }
+                                _ => continue,
+                            }
+                        }
                         let mut e = match event {
                             Delivery::Message(e) => e,
                             Delivery::Plan(plan, menu) => tray::install(plan, menu),
@@ -339,6 +364,9 @@ unsafe fn create(h: HWND, tx: Sender<Value>) -> windows::core::Result<()> {
 pub fn run() {
     unsafe {
         if let Err(reason) = bridge::check_locations() {
+            if x_bundle::checking_boot() {
+                return;
+            }
             let text: Vec<u16> = format!("无法启动 X 桌面窗口。\n{reason}\0")
                 .encode_utf16()
                 .collect();
@@ -383,7 +411,9 @@ pub fn run() {
         WINDOW.store(h as usize, Ordering::Release);
         let (tx, join) = bridge::start();
         resize(h, 460, 74);
-        ShowWindow(h, if hidden() { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        if !x_bundle::checking_boot() {
+            ShowWindow(h, if hidden() { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        }
         if let Err(err) = create(h, tx.clone()) {
             fatal(h, err);
         }

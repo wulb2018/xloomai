@@ -28,6 +28,16 @@ fn invoke(path: &Path, name: &str, args: Value) -> Result<Value> {
             return Err("应用未在时限内激活。".into());
         }
         let tools = Tools::bind(&rt, id)?;
+        if name == "main" && x_bundle::checking_boot() {
+            let info = rt.image_info(id).ok_or("缺少入口说明。")?;
+            if info.tools.get("main").map(String::as_str) != Some("(args: List[String]) -> String")
+                || info.previews.contains("main")
+                || !rt.missing(id).is_empty()
+            {
+                return Err("应用入口签名不符或缺少依赖。".into());
+            }
+            return Ok(Value::Null);
+        }
         let Response::Value(result) =
             tools.call_within(name, &args.to_string(), None, Some(WAIT))?
         else {
@@ -109,6 +119,9 @@ fn run() -> Result<()> {
     let exe = env::current_exe()?;
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     if !x_bundle::embedded(&exe) {
+        if x_bundle::checking_boot() {
+            return Err("未封装应用。".into());
+        }
         if let [cmd, image, out] = args.as_slice() {
             if cmd == "build" && exe.file_name() == Some(TEMPLATE.as_ref()) {
                 return build(&exe, Path::new(image), Path::new(out));
@@ -127,6 +140,9 @@ fn run() -> Result<()> {
         &["app.xs", "app.tools.json"],
     )?;
     let reply = invoke(&dir.path().join("app.xs"), "main", json!({"args":input}))?;
+    if x_bundle::checking_boot() {
+        return Ok(());
+    }
     writeln!(
         std::io::stdout().lock(),
         "{}",
@@ -137,6 +153,7 @@ fn run() -> Result<()> {
 
 fn main() -> ExitCode {
     match run() {
+        Ok(()) if x_bundle::checking_boot() => ExitCode::from(x_bundle::READY),
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("X：{e}");

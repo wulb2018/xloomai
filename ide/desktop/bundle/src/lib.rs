@@ -9,6 +9,14 @@ use std::{
 };
 use tempfile::TempDir;
 
+/// Only a fresh, short-lived launch under the installer's control supplies this flag.
+/// No user command line argument is reserved and no authority is granted by the flag.
+pub const BOOT_CHECK: &str = "X_BUNDLE_BOOT_CHECK";
+pub const READY: u8 = 72;
+pub fn checking_boot() -> bool {
+    std::env::var_os(BOOT_CHECK).as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 const CHUNK: usize = 1 << 20;
 const MAX_SIZE: u64 = 512 << 20;
 const MAGIC: &[u8] = b"XLOOMPK1";
