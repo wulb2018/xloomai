@@ -7,13 +7,43 @@ fn frame(body: String) -> String {
     return "Content-Length: \{body.bytes().len()}\r\n\r\n\{body}"
 }
 
-fn source_uri(root: String, path: String) -> String {
-    const plain = text.replace(s: root, old: "\\", new: "/")
-    const base = text.replace(s: plain, old: "//?/", new: "")
-    const folder = text.slice(s: base, start: 0, end: base.len() - 6)
+// compiled 是项目的 build 子目录。保留原生分隔符给命令，只在构造 URI 时转义。
+fn build_parent(root: String) -> Result[String, String] {
+    if not root.ends_with("/build") and not root.ends_with("\\build") {
+        return err("需要项目的 build 目录。")
+    }
+    const parent = text.slice(s: root, start: 0, end: root.chars().len() - 6)
+    if parent.is_empty() or parent.contains("\u{0}") or parent.contains("\u{fffd}") {
+        return err("项目目录无法无损表示。")
+    }
+    return ok(parent)
+}
+
+fn source_uri(root: String, path: String) -> Result[String, String] {
+    const parent = build_parent(root)?
+    var folder = parent
+    if not folder.starts_with("/") {
+        set folder = text.replace(s: parent, old: "\\", new: "/")
+        if folder.starts_with("//?/UNC/") {
+            set folder = text.replace(s: folder, old: "//?/UNC/", new: "//")
+        } else if folder.starts_with("//?/") {
+            set folder = text.replace(s: folder, old: "//?/", new: "")
+        }
+    }
     const parts = "\{folder}/\{path}".split("/").map(|s| encode.percent(s))
-    const address = text.join(parts: parts, sep: "/")
-    return text.replace(s: "file:///\{address}", old: "%3A", new: ":")
+    const encoded = text.join(parts: parts, sep: "/")
+    if folder.starts_with("//") {
+        return ok("file:\{encoded}")
+    }
+    if folder.starts_with("/") {
+        return ok("file://\{encoded}")
+    }
+    const drive = folder.split("/")[0]
+    if drive.len() != 2 or not drive.ends_with(":") {
+        return err("需要项目的绝对路径。")
+    }
+    const relative = text.join(parts: parts.skip(1), sep: "/")
+    return ok("file:///\{drive}/\{relative}")
 }
 
 fn locate(lines: List[String], at: I64, name: String) -> Result[String, String] {
@@ -33,7 +63,12 @@ fn locate(lines: List[String], at: I64, name: String) -> Result[String, String] 
         if distance < best {
             set best = distance
             const last = name.split(".").last().unwrap_or("")
-            const prefix = text.slice(s: lines[i], start: 0, end: col + name.len() - last.len())
+            // text.find 和 String.len 返回字节偏移，LSP 使用 UTF-16 码元。
+            const prefix = text.decode(
+                lines[i].bytes().slice(start: 0, end: col + name.len() - last.len()),
+            ) else {
+                return err("无法定位源码中的名字。")
+            }
             var units = 0
             for c in prefix.chars() {
                 set units = units + 1
@@ -73,7 +108,7 @@ fn lookup(
     if method.is_empty() {
         return err("查询类型无效。")
     }
-    const uri = source_uri(root: root, path: path)
+    const uri = source_uri(root: root, path: path)?
     var extra = ""
     if method != "documentSymbol" {
         set extra = locate(

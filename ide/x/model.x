@@ -176,13 +176,15 @@ pub record SettingsRequest {
 }
 
 fn base_address(url: String) -> String {
-    var base = url.trim()
-    while base.ends_with("/") {
-        set base = text.slice(s: base, start: 0, end: base.len() - 1)
+    const chars = url.trim().chars()
+    var end = chars.len()
+    while end > 0 and chars[end - 1] == '/' {
+        set end = end - 1
     }
+    const base = text.from_chars(chars.take(end))
     for suffix in ["/chat/completions", "/audio/transcriptions", "/models", "/messages"] {
         if base.ends_with(suffix) {
-            return text.slice(s: base, start: 0, end: base.len() - suffix.len())
+            return text.from_chars(chars.take(end - suffix.chars().len()))
         }
     }
     return base

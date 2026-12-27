@@ -244,6 +244,6 @@ fn schema_path(image: String) -> Result[String, String] {
     if not image.ends_with(".xs") or not member_path(image) {
         return err("应用镜像路径无效。")
     }
-    const stem = text.slice(s: image, start: 0, end: image.len() - 3)
+    const stem = text.slice(s: image, start: 0, end: image.chars().len() - 3)
     return ok("\{stem}.tools.json")
 }

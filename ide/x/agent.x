@@ -2381,8 +2381,7 @@ strand Studio @1 {
             }
         }
         if shell_action(call.name) {
-            const folder = compiled.place()
-            const parent = text.slice(s: folder, start: 0, end: folder.len() - 6)
+            const parent = build_parent(compiled.place())?
             const spec = command_spec(call: call, serial: next_job, default_folder: parent)?
             const owner = command_owner(link: link, model: model)
             if call.name == "command_output" and not commands.any(
