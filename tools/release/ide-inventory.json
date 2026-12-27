@@ -462,7 +462,7 @@
         24
       ],
       "ide/x/computer.x": [
-        645
+        691
       ]
     }
   },
@@ -741,7 +741,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "ff56180a1c8c1300c7a3e16c0bad58ec94c890fc2bfa010be4bdfc3cfcb85632",
+  "inputs_sha256": "24bca9c700e49a8afcc47a811675504d4c0bc30e73f0910526863d5731cf9405",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
