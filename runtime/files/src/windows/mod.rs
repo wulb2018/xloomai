@@ -362,7 +362,15 @@ impl Dir {
     }
 
     pub fn rename(&self, name: &str, into: &Dir, new: &str) -> Res<()> {
-        let file = self.existing(name, DELETE | LOOK)?;
+        // 改名跟随句柄。若共享 DELETE，两个进程可先后移动同一对象，都报告成功。
+        // 从打开源到改名结束只共享读写，遇到占用由上层按原名重新打开。
+        let source = Opening {
+            access: DELETE | LOOK,
+            share: FILE_SHARE_READ | FILE_SHARE_WRITE,
+            how: FILE_OPEN,
+            options: Default::default(),
+        };
+        let file = self.open(name, source)?;
         into.move_here(&file, new, false)
     }
     /// 把打开着的 `file` 移到这个文件夹里。
