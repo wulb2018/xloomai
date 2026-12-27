@@ -160,8 +160,8 @@
         17
       ],
       "ide/desktop/capture/src/lib.rs": [
-        232,
-        233
+        247,
+        248
       ],
       "ide/desktop/src/bridge.rs": [
         154,
@@ -387,7 +387,7 @@
         119
       ],
       "ide/desktop/capture/src/lib.rs": [
-        221
+        236
       ],
       "ide/desktop/control/src/lib.rs": [
         51
@@ -741,7 +741,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "24bca9c700e49a8afcc47a811675504d4c0bc30e73f0910526863d5731cf9405",
+  "inputs_sha256": "7e290abe25cbd076502602151c27066c49373885076cbaff4ff70a5c00dc3fae",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
