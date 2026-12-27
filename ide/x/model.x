@@ -296,8 +296,20 @@ fn classify_replace(value: json.Value, expected: I64) -> String {
     return "unknown"
 }
 
-/// 设置窗口和宿主都从这里取得允许的厂商，不需要授予任何权限。
+/// 设置窗口和宿主都从这里取得允许的厂商和窗口菜单，不需要授予任何权限。
 strand Settings @1 {
+    /// 为当前桌面选择可用的窗口操作。没有可靠的恢复入口时只提供最小化和退出。
+    /// tray: 宿主能在通知区域重建时重新登记图标
+    tool window_menu(tray: Bool) -> Map[String, String] {
+        var controls: Map[String, String] = Map.new()
+        controls.insert(key: "minimize", value: "最小化")
+        if tray {
+            controls.insert(key: "tray", value: "收进托盘")
+        }
+        controls.insert(key: "close", value: "退出")
+        return controls
+    }
+
     /// 核对文本应用换版回执，不重发请求。
     /// packet: 当前应用宿主返回的控制消息
     tool replacement_status(packet: String) -> String {

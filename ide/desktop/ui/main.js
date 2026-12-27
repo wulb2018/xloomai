@@ -890,6 +890,14 @@ host.addEventListener('message', ({data:r}) => {
       if(!r.paths.length){show('无法获取文件路径，请选择磁盘中的文件。',true);break;}
       files=[...new Set([...files,...r.paths])].slice(0,16);listAttachments();input.focus();break;
     case 'dpi': layout(); break;
+    case 'windowMenu':
+      for(const button of $('menu').querySelectorAll('[data-op]')){
+        const label = r.items?.[button.dataset.op];
+        button.hidden = typeof label !== 'string' || !label;
+        if(!button.hidden)button.textContent = label;
+      }
+      if(!$('menu').hidden)layout();
+      break;
     case 'settings': {
       const changed = !!config;
       config = r;

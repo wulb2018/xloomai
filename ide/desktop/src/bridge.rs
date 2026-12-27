@@ -1523,6 +1523,10 @@ impl Session {
         } else if self.busy.is_none() {
             match op {
                 "init" => {
+                    let menu = self
+                        .settings
+                        .call("window_menu", json!({"tray":request["tray"] == true}))?;
+                    post(json!({"event":"windowMenu","items":menu}));
                     self.info();
                     if self.bin.join("release.json").is_file() {
                         self.submit("/启动发行版", false, json!([]), None)?;

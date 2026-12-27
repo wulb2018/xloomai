@@ -1,5 +1,6 @@
 //! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
 mod preview;
+mod tray;
 use crate::bridge;
 use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::{json, Value};
@@ -39,7 +40,6 @@ use windows_sys::{
 
 const HOME: &str = "https://studio.x/";
 const DELIVER: u32 = WM_APP + 1;
-const TRAY: u32 = WM_APP + 2;
 const DRAG: u32 = WM_APP + 3;
 fn hidden() -> bool {
     std::env::var_os("X_STUDIO_HIDDEN").is_some() && std::env::var_os("X_STUDIO_HOME").is_some()
@@ -104,20 +104,20 @@ unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
     PostMessageW(h, WM_CLOSE, 0, 0);
 }
 
-unsafe fn tray(h: HWND, action: u32) -> bool {
-    let mut n = NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: h,
-        uID: 1,
-        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-        uCallbackMessage: TRAY,
-        hIcon: LoadIconW(GetModuleHandleW(null()), 1 as _),
-        ..Default::default()
-    };
-    for (out, c) in n.szTip.iter_mut().zip("X".encode_utf16()) {
-        *out = c;
+unsafe fn activate(h: HWND) {
+    if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
+        ShowWindow(
+            h,
+            if hidden() {
+                SW_SHOWNOACTIVATE
+            } else {
+                SW_RESTORE
+            },
+        );
     }
-    Shell_NotifyIconW(action, &n) != 0
+    if !hidden() {
+        SetForegroundWindow(h);
+    }
 }
 
 unsafe fn resize(h: HWND, width: i32, height: i32) {
@@ -198,17 +198,13 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         WM_DESTROY => {
             preview::dismiss();
-            tray(h, NIM_DELETE);
+            tray::remove(h);
             if let Some(c) = VIEW.take() {
                 let _ = c.Close();
             }
             PostQuitMessage(0);
         }
-        TRAY if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP) => {
-            tray(h, NIM_DELETE);
-            ShowWindow(h, SW_RESTORE);
-            SetForegroundWindow(h);
-        }
+        _ if tray::handle(h, msg, w, l) => {}
         DRAG => {
             ReleaseCapture();
             SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
@@ -413,16 +409,8 @@ unsafe fn connect(
                 "drag" => {
                     PostMessageW(h, DRAG, 0, 0);
                 }
-                "minimize" => {
-                    ShowWindow(h, SW_MINIMIZE);
-                }
-                "tray" => {
-                    if tray(h, NIM_ADD) {
-                        ShowWindow(h, SW_HIDE);
-                    } else {
-                        ShowWindow(h, SW_MINIMIZE);
-                    }
-                }
+                "minimize" => tray::minimize(h),
+                "tray" => tray::hide(h),
                 "close" => {
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
@@ -430,7 +418,12 @@ unsafe fn connect(
                 | "forget" | "init" | "vault" | "chooseDraft" | "observed" | "page" | "detachPage" | "submit"
                 | "stop" | "save" | "permissions" | "rememberListing" | "resume"
                 | "rebuildSettings" | "dictation" => {
-                    tx.send(v).unwrap_or_else(|_| {
+                    let request = if v["op"] == "init" {
+                        json!({"op":"init", "tray":tray::available()})
+                    } else {
+                        v
+                    };
+                    tx.send(request).unwrap_or_else(|_| {
                         post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
                     });
                 }

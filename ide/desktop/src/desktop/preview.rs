@@ -27,15 +27,6 @@ pub(super) unsafe fn dismiss() {
     }
 }
 
-unsafe fn activate(h: HWND) {
-    if !hidden() {
-        if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
-            ShowWindow(h, SW_RESTORE);
-        }
-        SetForegroundWindow(h);
-    }
-}
-
 pub(super) unsafe fn command(v: &Value) {
     let Some(h) = v["windowId"].as_u64().and_then(handle) else {
         return;
@@ -44,7 +35,7 @@ pub(super) unsafe fn command(v: &Value) {
         Some("viewFocus") => activate(h),
         Some("viewEditor") => {
             let editor = WINDOW.load(Ordering::Acquire) as HWND;
-            tray(editor, NIM_DELETE);
+            tray::remove(editor);
             activate(editor);
         }
         Some("viewClose") => {
