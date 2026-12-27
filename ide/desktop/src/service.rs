@@ -1,12 +1,12 @@
 //! Only the desktop process opens credentials and transfers recordings.
 //! Chat with project context goes through the X strand and its xhost grants.
 use base64::prelude::{Engine, BASE64_STANDARD};
-use reqwest::{multipart, redirect::Policy, Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use x_keys::{Keys, Secret};
+use x_transfer::{Access, Error as TransportError, Payload, Request, Url};
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -101,7 +101,16 @@ struct PlannedHeader {
 }
 
 #[derive(Deserialize)]
+struct Attachment {
+    media: String,
+    field: String,
+    filename: String,
+    text_field: String,
+}
+
+#[derive(Deserialize)]
 struct Transport {
+    attachment: Option<Attachment>,
     headers: Vec<PlannedHeader>,
     url: String,
     format: String,
@@ -120,35 +129,12 @@ pub struct Service {
     pub effort: String,
 }
 
-// Yield between chunks so the control task can drop the transport even on fast loopback.
-// Bytes already accepted by the network stack cannot be withdrawn.
-fn upload(data: Vec<u8>) -> reqwest::Body {
-    let chunks = futures_util::stream::unfold(bytes::Bytes::from(data), |mut data| async move {
-        if data.is_empty() {
-            return None;
-        }
-        tokio::task::yield_now().await;
-        let block = data.split_to(data.len().min(16 * 1024));
-        Some((Ok::<_, std::io::Error>(block), data))
-    });
-    reqwest::Body::wrap_stream(chunks)
-}
-
-fn http() -> Result<Client> {
-    Client::builder()
-        .redirect(Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|_| "无法创建模型连接。".into())
-}
 impl Service {
     // The settings strand supplies std.net header templates, never the secret.
     // Restrict the slots independently of the selected protocol and reject an
     // extra or missing credential before sending anything.
-    fn headers(&self, plan: &Transport, endpoint: &Url) -> Result<reqwest::header::HeaderMap> {
-        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    fn headers(&self, plan: &Transport, endpoint: &Url) -> Result<x_transfer::header::HeaderMap> {
+        use x_transfer::header::{HeaderMap, HeaderName, HeaderValue};
         const INVALID: &str = "接口请求头或凭据引用无效。";
         let mut headers = HeaderMap::new();
         let mut filled = false;
@@ -200,28 +186,6 @@ impl Service {
         Ok(headers)
     }
 
-    async fn send(&self, req: RequestBuilder) -> Result<String> {
-        let mut res = req
-            .send()
-            .await
-            .map_err(|_| "连接模型失败，请检查网络与接口地址。")?;
-        if !res.status().is_success() {
-            return Err(format!(
-                "服务返回 {}，请检查凭据、模型和额度。",
-                res.status()
-            ));
-        }
-        let mut body = Vec::new();
-        const LIMIT: usize = 4 * 1024 * 1024;
-        while let Some(chunk) = res.chunk().await.map_err(|_| "响应未读完。")? {
-            if chunk.len() > LIMIT - body.len() {
-                return Err("响应过大。".into());
-            }
-            body.extend_from_slice(&chunk);
-        }
-        String::from_utf8(body).map_err(|_| "响应不是 UTF-8。".into())
-    }
-
     fn transfer(
         &self,
         list: bool,
@@ -247,72 +211,67 @@ impl Service {
             return Err("请求超出已授权地址。".into());
         }
 
-        // One runtime per transfer. Dropping the request also shuts down its connection tasks.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "无法启动模型连接。")?;
-        let response = runtime.block_on(async {
-            let req = self.request(&plan, endpoint, wav)?;
-            let request = self.send(req);
-            tokio::select! {
-                biased;
-                _ = cancel => Err("请求已取消。".into()),
-                data = request => data,
-            }
-        });
-        runtime.shutdown_background();
-        let data = response?;
-        self.parse(&plan, data)
-    }
-
-    fn request(
-        &self,
-        plan: &Transport,
-        endpoint: Url,
-        wav: Option<Vec<u8>>,
-    ) -> Result<RequestBuilder> {
-        let headers = self.headers(plan, &endpoint)?;
-        let client = http()?;
-        let req = match plan.format.as_str() {
-            "get" => client.get(endpoint),
+        let headers = self.headers(&plan, &endpoint)?;
+        let payload = match plan.format.as_str() {
+            "get" if wav.is_none() => Payload::Get,
             "multipart" => {
-                let audio = wav.ok_or("缺少录音数据。")?;
-                let len = audio.len() as u64;
-                let part = multipart::Part::stream_with_length(upload(audio), len)
-                    .file_name("speech.wav")
-                    .mime_str("audio/wav")
-                    .map_err(|_| "音频格式错误。")?;
-                client.post(endpoint).multipart(
-                    multipart::Form::new()
-                        .text("model", plan.body.clone())
-                        .part("file", part),
-                )
+                let part = plan.attachment.as_ref().ok_or("缺少附件格式。")?;
+                Payload::Form {
+                    fields: [(part.text_field.clone(), plan.body.clone())].into(),
+                    name: part.field.clone(),
+                    filename: part.filename.clone(),
+                    media: part.media.clone(),
+                    data: wav.ok_or("缺少录音数据。")?,
+                }
             }
             "json" => {
                 let mut body: Value =
                     serde_json::from_str(&plan.body).map_err(|_| "请求格式错误。")?;
                 if !plan.audio_pointer.is_empty() {
+                    let part = plan.attachment.as_ref().ok_or("缺少附件格式。")?;
                     let field = body
                         .pointer_mut(&plan.audio_pointer)
                         .ok_or("缺少音频位置。")?;
                     *field = Value::String(format!(
-                        "data:audio/wav;base64,{}",
+                        "data:{};base64,{}",
+                        part.media,
                         BASE64_STANDARD.encode(wav.ok_or("缺少录音数据。")?)
                     ));
-                    let encoded = serde_json::to_vec(&body).map_err(|_| "请求编码失败。")?;
-                    client
-                        .post(endpoint)
-                        .header(reqwest::header::CONTENT_TYPE, "application/json")
-                        .header(reqwest::header::CONTENT_LENGTH, encoded.len())
-                        .body(upload(encoded))
-                } else {
-                    client.post(endpoint).json(&body)
+                }
+                Payload::Binary {
+                    data: serde_json::to_vec(&body).map_err(|_| "请求编码失败。")?,
+                    media: "application/json".into(),
                 }
             }
             _ => return Err("不支持的传输格式。".into()),
         };
-        Ok(req.headers(headers))
+        let request = Request {
+            url: endpoint,
+            headers,
+            payload,
+            read: true,
+            max_bytes: 4 * 1024 * 1024,
+            connect_timeout: Duration::from_secs(10),
+            access: Access::Approved,
+        };
+        let response = x_transfer::run(
+            request,
+            Instant::now() + Duration::from_secs(90),
+            cancel,
+            None,
+        )
+        .map_err(|e| match e {
+            TransportError::Cancelled => "请求已取消。".to_string(),
+            TransportError::Status(status) => {
+                format!("服务返回 {status}，请检查凭据、模型和额度。")
+            }
+            TransportError::Limit => "响应过大。".into(),
+            TransportError::Utf8 => "响应不是 UTF-8。".into(),
+            TransportError::Read | TransportError::Incomplete => "响应未读完。".into(),
+            TransportError::Deadline => "模型请求超时。".into(),
+            _ => "连接模型失败，请检查网络与接口地址。".into(),
+        })?;
+        self.parse(&plan, response.body)
     }
 
     fn parse(&self, plan: &Transport, data: String) -> Result<Value> {

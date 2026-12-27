@@ -95,6 +95,24 @@ fn mcp_packet(
     }
 }
 
+// 继续同一次响应，不重复发包或重置截止时间。
+fn event_read(finish: Bool) -> Panel {
+    var channel = "http_next"
+    if finish {
+        set channel = "http_end"
+    }
+    return transfer(Exchange {
+        credential: "",
+        target: as_json("{}"),
+        channel: channel,
+        start: false,
+        write: "",
+        read: not finish,
+        headers: Map.new(),
+        finish: finish,
+    })
+}
+
 fn mcp_reply(data: String, id: I64) -> Result[json.Value, String] {
     var lines = text.lines(data)
     if data.trim().starts_with("{") {

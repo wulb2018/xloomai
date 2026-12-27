@@ -2,13 +2,11 @@
 //! Only opaque bytes cross this boundary. The X program owns protocol state.
 mod guard;
 
-use reqwest::{redirect::Policy, Client, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
-    net::IpAddr,
     os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
@@ -20,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use x_keys::{Keys, Secret};
+use x_transfer::Url;
 
 type Result<T> = std::result::Result<T, String>;
 const MAX: u64 = 2 * 1024 * 1024;
@@ -51,21 +50,57 @@ struct Operation {
     headers: Dict,
 }
 
-// Each transfer owns its transport. Dropping this handle signals cancellation
-// while waiting for DNS, the response headers or a chunk of the body.
+// The receiver owns a single HTTP response. X requests the next group of
+// lines explicitly. Dropping the receiver also stops a blocked producer.
 struct PendingHttp {
     _cancel: tokio::sync::oneshot::Sender<()>,
-    reply: Receiver<Value>,
+    reply: tokio::sync::mpsc::Receiver<x_transfer::Delivery>,
 }
 
 impl PendingHttp {
     fn begin(op: Operation, deadline: Instant) -> Result<Self> {
-        let (cancel, stopped) = tokio::sync::oneshot::channel::<()>();
-        let (tx, reply) = mpsc::channel();
+        use x_transfer::header::{HeaderMap, HeaderName, HeaderValue};
+        use x_transfer::{Access, Payload, Request};
+        let url = Url::parse(&op.target.url).map_err(|_| "地址无效")?;
+        let get = op.channel == "get";
+        let mut headers = HeaderMap::new();
+        for (name, value) in op.target.headers.into_iter().chain(op.headers) {
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "请求头无效")?;
+            if value.contains("${key}") {
+                return Err("未绑定凭据。".into());
+            }
+            let mut value = HeaderValue::from_str(&value).map_err(|_| "请求头无效")?;
+            if !op.credential.is_empty() {
+                value.set_sensitive(true);
+            }
+            headers
+                .try_append(name, value)
+                .map_err(|_| "请求头过多。")?;
+        }
+        let request = Request {
+            url,
+            headers,
+            read: op.read,
+            max_bytes: MAX as usize,
+            connect_timeout: TIMEOUT,
+            access: if get {
+                Access::PublicPage
+            } else {
+                Access::Approved
+            },
+            payload: if get {
+                Payload::Get
+            } else {
+                Payload::Text(op.write)
+            },
+        };
+        let (cancel, stopped) = tokio::sync::oneshot::channel();
+        let (tx, reply) = tokio::sync::mpsc::channel(1);
         thread::Builder::new()
             .spawn(move || {
-                let result = Self::run(op, deadline, stopped);
-                let _ = tx.send(result.unwrap_or_else(|e| json!({"error":e})));
+                let stream = (!get && request.read).then_some(&tx);
+                let result = x_transfer::run(request, deadline, stopped, stream);
+                let _ = tx.blocking_send(result);
             })
             .map_err(|_| "无法启动网络读写。")?;
         Ok(Self {
@@ -74,113 +109,35 @@ impl PendingHttp {
         })
     }
 
-    fn run(
-        op: Operation,
-        deadline: Instant,
-        stopped: tokio::sync::oneshot::Receiver<()>,
-    ) -> Result<Value> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "无法启动网络连接。")?;
-        let result = runtime.block_on(async {
-            tokio::select! {
-                biased;
-                _ = stopped => Err("网络读写已停止。".into()),
-                _ = tokio::time::sleep_until(deadline.into()) => Err("读写超时".into()),
-                data = request_bytes(op) => data,
+    fn poll(&mut self) -> Option<Value> {
+        use x_transfer::Error;
+        let result = match self.reply.try_recv() {
+            Ok(value) => value,
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return None,
+            Err(_) => return Some(json!({"error":"数据通道已关闭"})),
+        };
+        Some(match result {
+            Ok(packet) => {
+                json!({"body":packet.body,"headers":packet.headers,"streaming":packet.streaming,"total":packet.total})
             }
-        });
-        // A pending OS resolver may finish later. No request awaits that result.
-        runtime.shutdown_background();
-        result
-    }
-}
-
-async fn request_bytes(op: Operation) -> Result<Value> {
-    let url = Url::parse(&op.target.url).map_err(|_| "地址无效")?;
-    let get = op.channel == "get";
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || !(url.scheme() == "https"
-            || url.scheme() == "http"
-                && (get || matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))))
-    {
-        return Err("仅允许 HTTPS 或本机 HTTP。".into());
-    }
-    let mut builder = Client::builder();
-    if get {
-        let host = url.host_str().ok_or("缺少主机名")?;
-        let port = url.port_or_known_default().ok_or("端口无效")?;
-        if !host.contains('.') || !matches!(port, 80 | 443) {
-            return Err("只允许公开的网页地址".into());
-        }
-        let address = tokio::net::lookup_host((host, port))
-            .await
-            .map_err(|_| "找不到网页地址")?
-            .find(|address| match address.ip() {
-                IpAddr::V4(ip) => {
-                    let [first, second, ..] = ip.octets();
-                    !ip.is_loopback()
-                        && !ip.is_private()
-                        && !ip.is_link_local()
-                        && !ip.is_documentation()
-                        && (1..224).contains(&first)
-                        && !(first == 100 && (64..128).contains(&second))
-                }
-                IpAddr::V6(_) => false,
-            })
-            .ok_or("没有公开的 IPv4 地址")?;
-        builder = builder.no_proxy().resolve(host, address);
-    }
-    let client = builder
-        .retry(reqwest::retry::never())
-        .timeout(TIMEOUT)
-        .redirect(Policy::none())
-        .build()
-        .map_err(|_| "无法建立网络连接")?;
-    let mut request = if get {
-        client.get(url)
-    } else {
-        client.post(url)
-    };
-    for (name, value) in op.target.headers.into_iter().chain(op.headers) {
-        if matches!(
-            name.to_ascii_lowercase().as_str(),
-            "host" | "content-length" | "transfer-encoding" | "connection"
-        ) {
-            return Err("请求头无效".into());
-        }
-        if value.contains("${key}") {
-            return Err("未绑定凭据。".into());
-        }
-        request = request.header(name, value);
-    }
-    let mut response = request
-        .body(op.write)
-        .send()
-        .await
-        .map_err(|_| "网络读写失败")?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
-    }
-    let headers: Dict = response
-        .headers()
-        .iter()
-        .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
-        .collect();
-    let mut bytes = Vec::new();
-    if op.read {
-        while let Some(chunk) = response.chunk().await.map_err(|_| "读取回复失败")? {
-            if chunk.len() > MAX as usize - bytes.len() {
-                return Err("回复超过 2 MiB".into());
+            Err(e) => {
+                let why = match e {
+                    Error::Status(code) => return Some(json!({"error":format!("HTTP {code}")})),
+                    Error::Address => "仅允许 HTTPS 或本机 HTTP。",
+                    Error::PublicOnly => "只允许公开的网页地址",
+                    Error::Resolution => "找不到网页地址",
+                    Error::Build => "无法建立网络连接",
+                    Error::Connection => "网络读写失败",
+                    Error::Read | Error::Utf8 => "读取回复失败",
+                    Error::Limit => "回复超过 2 MiB",
+                    Error::Deadline => "读写超时",
+                    Error::Cancelled => "网络读写已停止。",
+                    Error::Incomplete => "事件流在请求完成前结束。",
+                };
+                json!({"error":why})
             }
-            bytes.extend_from_slice(&chunk);
-        }
+        })
     }
-    let body = String::from_utf8(bytes).map_err(|_| "读取回复失败")?;
-    Ok(json!({"body":body,"headers":headers}))
 }
 
 // A controlled host cannot launch the requested program until we write its
@@ -361,6 +318,27 @@ impl Device {
     }
     fn launch(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) -> Result<()> {
         let mut op: Operation = serde_json::from_str(raw).map_err(|_| "读写参数无效")?;
+        if op.channel == "http_next" || op.channel == "http_end" {
+            if self.network.is_none()
+                || op.start
+                || !op.credential.is_empty()
+                || !op.write.is_empty()
+                || !op.target.url.is_empty()
+                || !op.target.command.is_empty()
+                || op.target.file_guard.is_some()
+                || !op.headers.is_empty()
+            {
+                return Err("没有可继续的网络读取。".into());
+            }
+            if op.channel == "http_end" {
+                self.network = None;
+                self.secret = None;
+                self.immediate = Some(json!({"body":""}));
+            }
+            // Keep the original deadline. No request or permission is renewed.
+            return Ok(());
+        }
+        self.network = None;
         if op.target.file_guard.is_some()
             && (op.channel != "local_tool" || !op.target.url.is_empty())
         {
@@ -466,8 +444,8 @@ impl Device {
             Ok(v)
         } else if self.deadline? <= Instant::now() {
             Ok(json!({"error":"读写超时"}))
-        } else if let Some(net) = &self.network {
-            net.reply.try_recv()
+        } else if let Some(net) = &mut self.network {
+            Ok(net.poll()?)
         } else {
             self.pipe
                 .as_ref()?
@@ -480,18 +458,29 @@ impl Device {
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(_) => json!({"error":"数据通道已关闭"}),
         };
-        self.deadline = None;
-        self.network = None;
-        if self.finish || value["error"].is_string() {
-            self.pipe = None;
-        }
         if let Some(secret) = &self.secret {
-            if value.to_string().contains(secret.expose())
+            if value["headers"].as_object().is_some_and(|items| {
+                items
+                    .values()
+                    .any(|v| v.as_str().is_some_and(|raw| raw.contains(secret.expose())))
+            }) || value.to_string().contains(secret.expose())
                 || value["body"]
                     .as_str()
                     .is_some_and(|s| s.contains(secret.expose()))
             {
+                self.network = None;
+                self.deadline = None;
+                self.pipe = None;
+                self.secret = None;
                 return Some(json!({"error":"响应包含凭据，已丢弃。"}));
+            }
+        }
+        if value["streaming"] != true {
+            self.deadline = None;
+            self.network = None;
+            self.secret = None;
+            if self.finish || value["error"].is_string() {
+                self.pipe = None;
             }
         }
         Some(value)

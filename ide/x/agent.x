@@ -1590,8 +1590,33 @@ strand Studio @1 {
     var tool_pages: List[json.Value] = []
     var tool_names: Map[String, Bool] = Map.new()
     var tool_bytes: I64 = 0
+    var response_events: Option[net.EventReader] = none
+
+    // 仅在收齐空行分隔的事件后匹配编号。忽略心跳、通知和其他请求的回答。
+    fn event_reply(part: String) -> Option[String] {
+        var reader = response_events.unwrap_or(net.EventReader.new())
+        var expected = channel_step
+        if expected == 0 {
+            set expected = 1
+        }
+        for event in reader.feed(part.bytes()) {
+            if event.name == "message" {
+                const message = as_json(event.data)
+                if field(
+                    v: message,
+                    key: "jsonrpc",
+                ) == "2.0" and number(v: message, key: "id") == expected {
+                    set response_events = none
+                    return some(event.data)
+                }
+            }
+        }
+        set response_events = copy(some(reader))
+        return none
+    }
 
     fn reset_pages() {
+        set response_events = none
         set closing_pipe = none
         set tool_pages = copy([])
         set tool_names = copy(Map.new())
@@ -3001,7 +3026,7 @@ strand Studio @1 {
         )
     }
 
-    fn accept_packet(packet: json.Value) -> Result[Option[String], String] {
+    fn accept_packet(packet: json.Value, body: String) -> Result[Option[String], String] {
         const call = queue[0]
         const why = field(v: packet, key: "error")
         if not why.is_empty() {
@@ -3010,7 +3035,6 @@ strand Studio @1 {
             }
             return err(why)
         }
-        const body = field(v: packet, key: "body")
         if shell_action(call.name) {
             return command_result(packet)
         }
@@ -3102,7 +3126,11 @@ strand Studio @1 {
                 }
                 return ok(some(collect_connector(output: output, anthropic: provider.anthropic)?))
             }
-            set tool_bytes = tool_bytes + body.bytes().len()
+            const received_bytes = json.get[I64](
+                value: packet,
+                path: "$.total",
+            ).unwrap_or(body.bytes().len())
+            set tool_bytes = tool_bytes + received_bytes
             if tool_bytes > 1048576 {
                 return err("MCP 工具表超过 1 MiB。")
             }
@@ -3177,13 +3205,34 @@ strand Studio @1 {
         const mcp = call.name == "connectors" or call.name == "use_connector"
         var output = closing_pipe
         if closing_pipe.is_none() or shell_action(call.name) {
+            const packet = as_json(data)
+            const streaming = mcp and json.get[Bool](
+                value: packet,
+                path: "$.streaming",
+            ).unwrap_or(false)
             if mcp and not connector_current(call) {
                 set output = some("失败。连接器配置已变化，未继续处理。工具可能已执行，请先核对，不要重试。")
+            } else if streaming and call.name == "connectors" and channel_step >= 2 and number(
+                v: packet,
+                key: "total",
+            ) > 1048576 - tool_bytes {
+                set output = some("失败。MCP 工具表超过 1 MiB。")
             } else {
-                set output = match accept_packet(as_json(data)) {
+                var body = field(v: packet, key: "body")
+                if streaming {
+                    const matched = event_reply(body) else {
+                        return event_read(false)
+                    }
+                    set body = matched
+                }
+                set output = match accept_packet(packet: packet, body: body) {
                     ok(value) => value
                     err(why) => some("失败。\{why}")
                 }
+            }
+            if streaming and output.is_some() {
+                set closing_pipe = copy(output)
+                return event_read(true)
             }
             // 本地单次工具在交回模型前释放宿主。MCP 的 tools/call 最后一包已随读关闭。
             const close_mcp = mcp and (

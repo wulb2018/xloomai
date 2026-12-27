@@ -681,8 +681,6 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "rustls-pki-types",
- "serde",
- "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",
@@ -1564,6 +1562,16 @@ name = "x_syntax"
 version = "0.1.0"
 
 [[package]]
+name = "x_transfer"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "reqwest 0.13.5",
+ "tokio",
+]
+
+[[package]]
 name = "x_window_host"
 version = "0.1.0"
 dependencies = [
@@ -1585,9 +1593,6 @@ name = "xstudio"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "bytes",
- "futures-util",
- "reqwest 0.13.5",
  "serde",
  "serde_json",
  "tempfile",
@@ -1603,6 +1608,7 @@ dependencies = [
  "x_pdf",
  "x_runtime",
  "x_shell",
+ "x_transfer",
  "x_window_host",
 ]
 

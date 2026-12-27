@@ -165,12 +165,21 @@ pub record Profiles {
 }
 
 /// 设置线描述传输格式。操作系统适配层核对目标、填入音频字节和凭据。
+pub record AttachmentPlan {
+    media: String
+    field: String
+    filename: String
+    text_field: String
+}
+
+/// 仅传递格式，不向设置线交付原始附件。
 pub record SettingsRequest {
     url: String
     format: String
     body: String
     /// 仅含公开版本信息和 std.net 凭据占位符。宿主核对同源和凭据名后发送。
     headers: List[net.Header]
+    attachment: Option[AttachmentPlan]
     audio_pointer: String
     read_as: String
 }
@@ -761,6 +770,7 @@ strand Settings @1 {
                 url: "\{base}/models",
                 format: "get",
                 body: "",
+                attachment: none,
                 audio_pointer: "",
                 read_as: category,
             }
@@ -773,6 +783,14 @@ strand Settings @1 {
                     url: link.url,
                     format: "json",
                     body: body,
+                    attachment: some(
+                        AttachmentPlan {
+                            media: "audio/wav",
+                            field: "",
+                            filename: "",
+                            text_field: "",
+                        },
+                    ),
                     audio_pointer: "/messages/0/content/0/input_audio/data",
                     read_as: "voice_message",
                 }
@@ -782,6 +800,14 @@ strand Settings @1 {
                 url: "\{base}/audio/transcriptions",
                 format: "multipart",
                 body: model,
+                attachment: some(
+                    AttachmentPlan {
+                        media: "audio/wav",
+                        field: "file",
+                        filename: "speech.wav",
+                        text_field: "model",
+                    },
+                ),
                 audio_pointer: "",
                 read_as: "voice",
             }
@@ -796,6 +822,7 @@ strand Settings @1 {
             url: link.url,
             format: "json",
             body: body,
+            attachment: none,
             audio_pointer: "",
             read_as: "chat",
         }
