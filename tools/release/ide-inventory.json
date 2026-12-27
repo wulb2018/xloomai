@@ -350,7 +350,7 @@
         236
       ],
       "ide/x/agent.x": [
-        698
+        752
       ]
     },
     "tool_lookup": {
@@ -679,7 +679,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "bc708df7e5b60506abea4a99966b9ec7929fb26f848b065e3a2f3a2a83dd942a",
+  "inputs_sha256": "501eff911a03af52917bdf5c3f4068e27b5b17d47e67384fa612ca57f8b64e72",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
