@@ -1,0 +1,2 @@
+obj-m := xr38.o
+xr38-y := source.o event.o
