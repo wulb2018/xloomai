@@ -679,7 +679,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "b5888723c28853c5d29a3320021cc298a573554076fe2f3e6b8915422cee6f9d",
+  "inputs_sha256": "f5f965634e3a644eddf9a86657d48986242c98a963ac3c73f16bc2c189a6366a",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
