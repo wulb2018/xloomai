@@ -73,7 +73,14 @@ impl Vendor {
 }
 
 #[derive(Deserialize)]
+struct PlannedHeader {
+    name: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
 struct Transport {
+    headers: Vec<PlannedHeader>,
     url: String,
     format: String,
     body: String,
@@ -115,17 +122,63 @@ fn http() -> Result<Client> {
         .map_err(|_| "无法创建模型连接。".into())
 }
 impl Service {
-    async fn send(&self, mut req: RequestBuilder) -> Result<String> {
-        if self.vendor.anthropic {
-            req = req.header("anthropic-version", "2023-06-01");
+    // The settings strand supplies std.net header templates, never the secret.
+    // Restrict the slots independently of the selected protocol and reject an
+    // extra or missing credential before sending anything.
+    fn headers(&self, plan: &Transport, endpoint: &Url) -> Result<reqwest::header::HeaderMap> {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+        const INVALID: &str = "接口请求头或凭据引用无效。";
+        let mut headers = HeaderMap::new();
+        let mut filled = false;
+        if plan.headers.len() > 2 || self.key.is_some() != self.vendor.keyed {
+            return Err(INVALID.into());
         }
-        if let Some(key) = &self.key {
-            req = if self.vendor.anthropic {
-                req.header("x-api-key", key.expose())
-            } else {
-                req.bearer_auth(key.expose())
+        for spec in &plan.headers {
+            let name = HeaderName::from_lowercase(spec.name.as_bytes()).map_err(|_| INVALID)?;
+            let value = match spec.name.as_str() {
+                "authorization" | "x-api-key" => {
+                    let prefix = if spec.name == "authorization" {
+                        "Bearer "
+                    } else {
+                        ""
+                    };
+                    if filled
+                        || endpoint.scheme() != "https"
+                        || spec.value != format!("{prefix}\u{1}{}\u{1}", self.vendor.id)
+                    {
+                        return Err(INVALID.into());
+                    }
+                    let key = self.key.as_ref().ok_or(INVALID)?;
+                    let mut value = HeaderValue::from_str(&format!("{prefix}{}", key.expose()))
+                        .map_err(|_| INVALID)?;
+                    value.set_sensitive(true);
+                    filled = true;
+                    value
+                }
+                // No arbitrary routing, framing, proxy, or cookie headers.
+                n if n.strip_suffix("-version").is_some_and(|p| {
+                    !p.is_empty() && p.bytes().all(|c| c.is_ascii_lowercase())
+                }) && (1..=32).contains(&spec.value.len())
+                    && spec
+                        .value
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || c == b'-' || c == b'.') =>
+                {
+                    HeaderValue::from_str(&spec.value).map_err(|_| INVALID)?
+                }
+                _ => return Err(INVALID.into()),
             };
+            if headers.insert(name, value).is_some() {
+                return Err(INVALID.into());
+            }
         }
+        if filled != self.vendor.keyed {
+            return Err(INVALID.into());
+        }
+        Ok(headers)
+    }
+
+    async fn send(&self, req: RequestBuilder) -> Result<String> {
         let mut res = req
             .send()
             .await
@@ -200,6 +253,7 @@ impl Service {
         endpoint: Url,
         wav: Option<Vec<u8>>,
     ) -> Result<RequestBuilder> {
+        let headers = self.headers(plan, &endpoint)?;
         let client = http()?;
         let req = match plan.format.as_str() {
             "get" => client.get(endpoint),
@@ -239,7 +293,7 @@ impl Service {
             }
             _ => return Err("不支持的传输格式。".into()),
         };
-        Ok(req)
+        Ok(req.headers(headers))
     }
 
     fn parse(&self, plan: &Transport, data: String) -> Result<Value> {

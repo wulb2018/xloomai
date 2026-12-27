@@ -3036,18 +3036,14 @@ strand Studio @1 {
     /// provider: 宿主已授权的服务
     /// model: 选定的模型名
     tool submit(input: String, provider: String, model: String) -> Panel uses fire {
-        var url = ""
+        var link = Connection { id: provider, url: "", anthropic: false, keyed: true, effort: "" }
         for service in services() {
             if service.id == provider {
-                set url = service.url
+                set link.url = service.url
+                set link.anthropic = service.anthropic
+                set link.keyed = service.keyed
+                break
             }
-        }
-        const link = Connection {
-            id: provider,
-            url: url,
-            anthropic: provider == "anthropic",
-            keyed: provider != "ollama",
-            effort: "",
         }
         const panel = fire dispatch(input: input, link: link, model: model)
             compensate none

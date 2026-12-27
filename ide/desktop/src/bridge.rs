@@ -243,6 +243,7 @@ impl Settings {
 #[derive(Deserialize)]
 struct ModelPolicy {
     model: String,
+    remember_effort: bool,
     seconds: u64,
     chat_audio: bool,
     effort: String,
@@ -309,12 +310,8 @@ impl Session {
             .to_owned();
         let group = env::var("X_STUDIO_KEY_GROUP").unwrap_or_else(|_| "x-studio".into());
         let mut settings = Host::start(&bin, &["xide.Settings.xs".into()])?;
-        let mut catalog: Vec<Vendor> =
+        let catalog: Vec<Vendor> =
             serde_json::from_value(settings.settings("providers", json!({}))?).map_err(why)?;
-        for v in &mut catalog {
-            v.anthropic = v.id == "anthropic";
-            v.keyed = v.id != "ollama";
-        }
         let listeners =
             serde_json::from_value(settings.settings("listeners", json!({}))?).map_err(why)?;
         let file = base().join("settings.json");
@@ -600,7 +597,7 @@ impl Session {
             if request["provider"] == "new" {
                 custom = Some(v.clone());
             }
-            if v.anthropic {
+            if policy.remember_effort {
                 effort = Some(policy.effort.clone());
             }
             let key = match request["secret"].take() {

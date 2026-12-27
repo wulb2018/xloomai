@@ -63,6 +63,10 @@ pub record Service {
     name: String
     /// 请求的完整地址。
     url: String
+    /// 是否使用 messages 协议。
+    anthropic: Bool
+    /// 是否需要已绑定的凭据。
+    keyed: Bool
 }
 
 fn services() -> List[Service] {
@@ -71,49 +75,85 @@ fn services() -> List[Service] {
             id: "ollama",
             name: "Ollama · 本机",
             url: "http://127.0.0.1:11434/v1/chat/completions",
+            anthropic: false,
+            keyed: false,
         },
         Service {
             id: "deepseek",
             name: "DeepSeek",
             url: "https://api.deepseek.com/chat/completions",
+            anthropic: false,
+            keyed: true,
         },
         Service {
             id: "minimax",
             name: "MiniMax",
             url: "https://api.minimax.cn/v1/chat/completions",
+            anthropic: false,
+            keyed: true,
         },
-        Service { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1/chat/completions" },
-        Service { id: "anthropic", name: "Claude", url: "https://api.anthropic.com/v1/messages" },
+        Service {
+            id: "openai",
+            name: "OpenAI",
+            url: "https://api.openai.com/v1/chat/completions",
+            anthropic: false,
+            keyed: true,
+        },
+        Service {
+            id: "anthropic",
+            name: "Claude",
+            url: "https://api.anthropic.com/v1/messages",
+            anthropic: true,
+            keyed: true,
+        },
         Service {
             id: "zhipu",
             name: "智谱",
             url: "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+            anthropic: false,
+            keyed: true,
         },
-        Service { id: "kimi", name: "Kimi", url: "https://api.moonshot.cn/v1/chat/completions" },
+        Service {
+            id: "kimi",
+            name: "Kimi",
+            url: "https://api.moonshot.cn/v1/chat/completions",
+            anthropic: false,
+            keyed: true,
+        },
         Service {
             id: "aliyun",
             name: "阿里云百炼",
             url: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            anthropic: false,
+            keyed: true,
         },
         Service {
             id: "volcano",
             name: "火山方舟",
             url: "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+            anthropic: false,
+            keyed: true,
         },
         Service {
             id: "siliconflow",
             name: "硅基流动",
             url: "https://api.siliconflow.cn/v1/chat/completions",
+            anthropic: false,
+            keyed: true,
         },
         Service {
             id: "openrouter",
             name: "OpenRouter",
             url: "https://openrouter.ai/api/v1/chat/completions",
+            anthropic: false,
+            keyed: true,
         },
         Service {
             id: "groq",
             name: "Groq",
             url: "https://api.groq.com/openai/v1/chat/completions",
+            anthropic: false,
+            keyed: true,
         },
     ]
 }
@@ -129,6 +169,8 @@ pub record SettingsRequest {
     url: String
     format: String
     body: String
+    /// 仅含公开版本信息和 std.net 凭据占位符。宿主核对同源和凭据名后发送。
+    headers: List[net.Header]
     audio_pointer: String
     read_as: String
 }
@@ -176,6 +218,7 @@ pub record ModelPolicy {
     model: String
     seconds: I64
     chat_audio: Bool
+    remember_effort: Bool
     effort: String
 }
 
@@ -196,7 +239,13 @@ fn model_policy(
     if not listing and (name.is_empty() or name.len() > 256) {
         return err("请填写有效的模型名。")
     }
-    var result = ModelPolicy { model: name, seconds: 300, chat_audio: false, effort: "" }
+    var result = ModelPolicy {
+        model: name,
+        seconds: 300,
+        chat_audio: false,
+        remember_effort: false,
+        effort: "",
+    }
     if voice {
         if anthropic {
             return err("该厂商没有语音接口。")
@@ -217,6 +266,7 @@ fn model_policy(
         if not ["", "low", "medium", "high", "xhigh", "max"].contains(effort) {
             return err("请选择思考深度。")
         }
+        set result.remember_effort = true
         set result.effort = effort
     }
     return ok(result)
@@ -354,9 +404,11 @@ strand Settings @1 {
         voice: Bool,
         chat: Bool,
     ) -> SettingsRequest {
+        const headers = access_headers(req: net.Request.get(link.url), link: link).headers
         const base = base_address(link.url)
         if list {
             return SettingsRequest {
+                headers: headers,
                 url: "\{base}/models",
                 format: "get",
                 body: "",
@@ -368,6 +420,7 @@ strand Settings @1 {
             if chat {
                 const body = "{\"model\":\{json.encode(model)},\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"\"}}]}]}"
                 return SettingsRequest {
+                    headers: headers,
                     url: link.url,
                     format: "json",
                     body: body,
@@ -376,6 +429,7 @@ strand Settings @1 {
                 }
             }
             return SettingsRequest {
+                headers: headers,
                 url: "\{base}/audio/transcriptions",
                 format: "multipart",
                 body: model,
@@ -389,6 +443,7 @@ strand Settings @1 {
         }
         const body = "{\"model\":\{json.encode(model)},\"messages\":[{\"role\":\"user\",\"content\":\"请只回答 OK\"}],\"max_tokens\":256,\"stream\":false\{extra}}"
         return SettingsRequest {
+            headers: headers,
             url: link.url,
             format: "json",
             body: body,
@@ -527,19 +582,24 @@ fn question(
     return authorized(link: link, body: body)
 }
 
-fn authorized(link: Connection, body: String) -> Result[net.Request, String] {
-    const req = net.Request.post(url: link.url, body: body, content_type: "application/json")
+// 两条线共用凭据名和请求头规则。真实密钥只能在核准目的地后由发送端填入。
+fn access_headers(req: net.Request, link: Connection) -> net.Request {
     if link.anthropic {
         const versioned = req.with_header(name: "anthropic-version", value: "2023-06-01")
         if link.keyed {
-            return ok(versioned.with_key(header: "x-api-key", key: link.id))
+            return versioned.with_key(header: "x-api-key", key: link.id)
         }
-        return ok(versioned)
+        return versioned
     }
     if link.keyed {
-        return ok(req.with_bearer(link.id))
+        return req.with_bearer(link.id)
     }
-    return ok(req)
+    return req
+}
+
+fn authorized(link: Connection, body: String) -> Result[net.Request, String] {
+    const req = net.Request.post(url: link.url, body: body, content_type: "application/json")
+    return ok(access_headers(req: req, link: link))
 }
 
 fn answer(anthropic: Bool, response: net.Response) -> Result[Code, String] {
