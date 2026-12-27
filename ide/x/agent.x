@@ -1574,7 +1574,8 @@ strand Studio @1 {
         return text.join(parts: lines, sep: "\n")
     }
 
-    fn command_result(packet: json.Value) -> Result[String, String] {
+    // 已结束的命令分两步交接。先核对输出，再要求宿主归还句柄，最后把结果交给模型。
+    fn command_result(packet: json.Value) -> Result[Option[String], String] {
         const spec = json.decode[Operation](target_json) else {
             return err("命令请求已失效。")
         }
@@ -1584,19 +1585,38 @@ strand Studio @1 {
         if number(v: packet, key: "id") != spec.id {
             return err("命令回复编号不匹配。")
         }
-        const running_now = json.get[Bool](value: packet, path: "$.running").unwrap_or(false)
-        if not running_now {
-            const stopped = json.get[Bool](value: packet, path: "$.stopped").unwrap_or(false)
-            if not stopped and not json.get[I64](value: packet, path: "$.code").is_ok() {
-                return err("没有取得命令终态。")
+        if closing_pipe.is_some() {
+            if not json.get[Bool](value: packet, path: "$.released").unwrap_or(false) {
+                return err("命令已结束，释放回执异常。请核对后台任务，勿重跑。")
             }
             set commands = copy(commands.filter(|job| job.id != spec.id))
-        } else if not spec.command.is_empty() {
+            return ok(closing_pipe)
+        }
+        const stopped = json.get[Bool](value: packet, path: "$.stopped").unwrap_or(false)
+        if stopped != spec.stop {
+            return err("命令停止回执不匹配。")
+        }
+        if stopped {
+            set commands = copy(commands.filter(|job| job.id != spec.id))
+            return ok(some(json.encode(packet)))
+        }
+        const alive = json.get[Bool](value: packet, path: "$.running") else {
+            return err("没有取得命令运行状态。")
+        }
+        const exit = json.get[I64](value: packet, path: "$.code")
+        if alive == exit.is_ok() {
+            return err("命令运行状态与退出码不一致。")
+        }
+        if not alive {
+            set closing_pipe = copy(some(json.encode(packet)))
+            return ok(none)
+        }
+        if not spec.command.is_empty() {
             commands.push(
                 copy(RunningCommand { id: spec.id, owner: owner, exit: none, reported: false }),
             )
         }
-        return ok(json.encode(packet))
+        return ok(some(json.encode(packet)))
     }
 
     /// 只从 X 的待确认请求取路径，页面不提供授权目标。列名与正文不可互换。
@@ -2051,6 +2071,50 @@ strand Studio @1 {
         return ok(task_page(items: items, owner: some(owner)))
     }
 
+    /// 只处理本次用户选择。宿主按当前归属重新采样，并在实际操作时复核锁和记录。
+    tool resident_action(
+        command: String,
+        item: ResidentEntry,
+        link: Connection,
+        model: String,
+        profile: String,
+    ) -> Result[String, String] {
+        const owner = notice_owner(link: link, model: model, profile: profile) else {
+            return err("请先打开原项目并选择模型。")
+        }
+        const fact = item.fact
+        if command == "/停止常驻" {
+            if fact.lock_state != "held" or fact.notice or fact.failed {
+                return err("未核实活动监督者，请核实任务状态。")
+            }
+            return ok("stop")
+        }
+        if fact.lock_state != "free" {
+            return err("任务仍在运行或归档，请稍后核对。")
+        }
+        if command == "/核实常驻" {
+            if not fact.notice and not fact.failed {
+                return ok("restore")
+            }
+            return ok("review")
+        }
+        if not fact.notice or fact.failed {
+            return err("尚未核实终态，请勿重复执行。")
+        }
+        const row = terminal_row(item: item, owner: owner)
+        if command == "/常驻输出" and row.actions.contains("output") {
+            return ok("output")
+        }
+        if command == "/接续常驻" and row.actions.contains("resume") {
+            if resume_busy() {
+                return err("请先处理当前请求，再接续常驻任务。")
+            }
+            check_history()?
+            return ok("resume")
+        }
+        return err(row.description)
+    }
+
     fn terminal_row(item: ResidentEntry, owner: JobRecipient) -> ResidentRow {
         const task = item.fact.task
         var row = ResidentRow {
@@ -2265,6 +2329,10 @@ strand Studio @1 {
         }
     }
 
+    fn resume_busy() -> Bool {
+        return planning or busy or connecting or observing or playing.is_some() or waiting_draft.is_some() or paused or pending.is_some() or ready_result.is_some() or stop_request.is_some() or not captures.is_empty()
+    }
+
     /// 先登记交付尝试。启动后中断或响应不明时，绝不自动重试。
     tool resume_notice(
         notice: JobNotice,
@@ -2272,7 +2340,7 @@ strand Studio @1 {
         model: String,
         profile: String,
     ) -> Panel uses fire {
-        if planning or busy or connecting or observing or playing.is_some() or waiting_draft.is_some() or paused or pending.is_some() or ready_result.is_some() or stop_request.is_some() or not captures.is_empty() {
+        if resume_busy() {
             return screen_reply("{\"idle\":true}")
         }
         const base = notice_path(
@@ -2290,6 +2358,13 @@ strand Studio @1 {
         const marker = "\{base}.attempt"
         if not missing_file(marker) {
             return say("已尝试交付后台结果。请核对会话记录，不会自动重发。")
+        }
+        // 已收件但当前历史已变时，留待刷新后接续，不消耗唯一的交付尝试。
+        match check_history() {
+            err(why) => {
+                return say(why)
+            }
+            ok(_) => {}
         }
         const summary = match notice.result.phase {
             completed(outcome) => json.encode(outcome)
@@ -2350,6 +2425,10 @@ strand Studio @1 {
                 }
             }
             next.push(item)
+        }
+        // 等待用户刷新历史，不能把一次未发出的自动通知标为已送达。
+        if not listing and not updates.is_empty() and not check_history().is_ok() {
+            return screen_reply("{\"idle\":true}")
         }
         set commands = copy(next)
         if listing {
@@ -2716,15 +2795,21 @@ strand Studio @1 {
 
     fn outgoing() -> Panel {
         if shell_action(queue[0].name) {
+            const closing = closing_pipe.is_some()
+            var target = as_json(target_json)
+            if closing {
+                const id = number(v: target, key: "id")
+                set target = as_json("{\"id\":\{id}}")
+            }
             return transfer(
                 Exchange {
                     credential: "",
-                    target: as_json(target_json),
+                    target: target,
                     channel: "process",
-                    start: true,
-                    finish: false,
+                    start: not closing and queue[0].name == "command",
+                    finish: closing,
                     write: "",
-                    read: true,
+                    read: not closing,
                     headers: Map.new(),
                 },
             )
@@ -2757,7 +2842,7 @@ strand Studio @1 {
         }
         const body = field(v: packet, key: "body")
         if shell_action(call.name) {
-            return ok(some(command_result(packet)?))
+            return command_result(packet)
         }
         if web_action(call.name) {
             return ok(some(plain_page(clipped(s: body, limit: 120000))))
@@ -2921,7 +3006,7 @@ strand Studio @1 {
         }
         const mcp = call.name == "connectors" or call.name == "use_connector"
         var output = closing_pipe
-        if closing_pipe.is_none() {
+        if closing_pipe.is_none() or shell_action(call.name) {
             if mcp and not connector_current(call) {
                 set output = some("失败。连接器配置已变化，未继续处理。工具可能已执行，请先核对，不要重试。")
             } else {
@@ -4547,6 +4632,10 @@ strand Studio @1 {
                     if call.name == "command" {
                         if next_job >= 9007199254740991 {
                             return err("命令编号已耗尽。")
+                        }
+                        if commands.len() >= 10 {
+                            discard_review()
+                            return err("本窗口已有十项后台命令。请先用 /后台 全部 查看并释放名额。")
                         }
                         set next_job = next_job + 1
                     }

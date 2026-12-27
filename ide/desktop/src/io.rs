@@ -534,34 +534,53 @@ impl Processes {
             .collect()
     }
 
-    pub fn begin(&mut self, spec: Value) {
-        if let Err(why) = self.start(spec) {
+    pub fn begin(&mut self, request: Value) {
+        if let Err(why) = self.apply(request) {
             self.result = Some(json!({"error":why}));
         }
     }
-    fn start(&mut self, spec: Value) -> Result<()> {
+    fn apply(&mut self, mut request: Value) -> Result<()> {
+        let start = request["start"].as_bool().ok_or("缺少启动指令")?;
+        let finish = request["finish"].as_bool().ok_or("缺少释放指令")?;
+        let spec = request["target"].take();
+        if finish {
+            let id = spec["id"].as_u64().ok_or("缺少进程编号")?;
+            if start
+                || request["read"] != false
+                || self
+                    .handles
+                    .get(&id)
+                    .and_then(|job| job.wait(Duration::ZERO))
+                    .is_none()
+            {
+                return Err("只能释放已结束的进程".into());
+            }
+            self.release(id)?;
+            self.result = Some(json!({"id":id,"released":true}));
+            return Ok(());
+        }
         let op: ProcessOp = serde_json::from_value(spec).map_err(|_| "进程参数无效")?;
-        if !op.command.is_empty() {
+        if start == op.command.is_empty() || op.seconds > 600 || (start && op.stop) {
+            return Err("进程指令不一致".into());
+        }
+        if start {
             if self.handles.contains_key(&op.id) || self.handles.len() >= 10 {
                 return Err("没有空闲的进程槽。".into());
             }
             if let Some(reason) = x_shell::refuse(&op.command) {
                 return Err(reason);
             }
-            let job = x_shell::Job::start(&op.command, std::path::Path::new(&op.folder))?;
+            let job = x_shell::Job::start(&op.command, Path::new(&op.folder))?;
             self.handles.insert(op.id, job);
         }
         if !self.handles.contains_key(&op.id) {
             return Err("没有这个进程。".into());
         }
         if op.stop {
-            self.handles.remove(&op.id);
+            self.release(op.id)?;
             self.result = Some(json!({"id":op.id,"stopped":true}));
         } else {
-            self.current = Some((
-                op.id,
-                Instant::now() + Duration::from_secs(op.seconds.min(600)),
-            ));
+            self.current = Some((op.id, Instant::now() + Duration::from_secs(op.seconds)));
         }
         Ok(())
     }
@@ -576,9 +595,7 @@ impl Processes {
             return None;
         }
         let output = job.read();
-        if code.is_some() {
-            self.handles.remove(&id);
-        }
+        // Keep ownership until the X caller accepts the terminal reply.
         self.current = None;
         Some(json!({"id":id,"running":code.is_none(),"code":code,"output":output}))
     }

@@ -1000,9 +1000,19 @@ impl Session {
                         return Ok(());
                     } else {
                         let id = text[action.len()..].trim();
+                        let mut request = identity.clone();
+                        request["command"] = json!(action);
+                        request["item"] = crate::resident::current(id, &owner).map_err(why)?;
+                        let plan = studio.query("xide.Studio", "resident_action", request)?;
+                        let method = plan["ok"].as_str().ok_or_else(|| {
+                            plan["err"]
+                                .as_str()
+                                .unwrap_or("无法核对常驻操作")
+                                .to_string()
+                        })?;
                         let mut args = identity;
                         let (message, notice) =
-                            crate::resident::handle(id, &owner, action, |notice| {
+                            crate::resident::handle(id, &owner, method, |notice| {
                                 args["notice"] = notice.clone();
                                 let answer =
                                     studio.query("xide.Studio", "receive_notice", args.clone())?;
@@ -1240,7 +1250,7 @@ impl Session {
             if app {
                 post(json!({"event":"answer","text":r["ok"]}));
             } else if let Some(data) = r["ok"]["io"].as_str().filter(|s| !s.is_empty()) {
-                let mut op = serde_json::from_str::<Value>(data).map_err(why)?;
+                let op = serde_json::from_str::<Value>(data).map_err(why)?;
                 self.channel = op["channel"].as_str().unwrap_or_default().into();
                 match self.channel.as_str() {
                     "parallel" => self
@@ -1258,7 +1268,7 @@ impl Session {
                         post(json!({"event":"answer","text":r["ok"]["message"],"review":false}));
                         return Ok(());
                     }
-                    "process" => self.processes.begin(op["target"].take()),
+                    "process" => self.processes.begin(op),
                     _ => self.device.begin(data, &self.group, &self.bin, &self.root),
                 }
                 self.busy = Some(false);

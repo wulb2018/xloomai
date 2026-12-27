@@ -201,6 +201,40 @@ pub choice Handoff {
     delivered
 }
 
+/// 首次登记的监督进程每次只收到等待时间或待保存的通知。
+pub choice WatchStep {
+    poll(after_ms: I64)
+    seal(notice: Notice)
+}
+
+// 只活在本次登记的实例里。重开后不根据磁盘进度推断是否要启动。
+record Watch {
+    windows: Bool
+    elapsed_ms: I64
+    sequence: I64
+    stopping: Bool
+}
+
+fn visible_archive(result: Result[Transfer, ArchiveError]) -> Result[Unit, ArchiveError] {
+    match result {
+        ok(stored(_)) => {}
+        err(publish_failed(issue)) => {
+            // Windows 上目录刷新可能失败。调用方须重读并核对，不能确认删除监督日志。
+            const proof = issue.evidence
+            if proof.visible != some(true) or not proof.file_synced or proof.directory_synced {
+                return err(ArchiveError.publish_failed(issue))
+            }
+        }
+        err(reason) => {
+            return err(reason)
+        }
+        _ => {
+            return err(ArchiveError.changed)
+        }
+    }
+    return ok(())
+}
+
 /// 独占短任务的回执目录。只在受信的 IDE 主控中绑定，不提供给模型。
 strand Archive @1 {
     need receipts: fs.Folder@1
@@ -213,6 +247,7 @@ strand Archive @1 {
     keep approved: Option[JobPlan] = none
 
     var prepared_here: Bool = false
+    var watch: Option[Watch] = none
     keep destination: Option[Recipient] = none
     keep offered: Option[Notice] = none
     keep received: Bool = false
@@ -252,40 +287,44 @@ strand Archive @1 {
     /// 对同一接收方最多交出一次终态，不自动把命令输出交给模型。
     tool take_notice(expected: jobs.Lease, recipient: Recipient) -> Result[Handoff, ArchiveError] {
         hold {
-            if pinned != some(expected) or destination != some(recipient) {
-                return err(ArchiveError.changed)
-            }
-            const saved = read_saved()?
-            const live = verify(saved)?
-            const p = saved.progress
-            if live.lease != expected {
-                return err(ArchiveError.changed)
-            }
-            const notice = Notice { recipient: recipient, result: p }
-            if offered.is_some() {
-                if offered != some(notice) {
-                    return err(ArchiveError.changed)
-                }
-                if received {
-                    return ok(Handoff.delivered)
-                }
-                return ok(Handoff.review)
-            }
-            if live.acknowledged or live.phase == jobs.Phase.uncertain {
-                return ok(Handoff.review)
-            }
-            match p.phase {
-                completed(_) => {}
-                _ => {
-                    return ok(Handoff.waiting)
-                }
-            }
-            if live != p or read_saved()? != saved {
-                return err(ArchiveError.changed)
-            }
-            set offered = copy(some(notice))
-            return ok(Handoff.claimed(notice))
+            return offer_notice(expected: expected, recipient: recipient)
         }
+    }
+
+    fn offer_notice(expected: jobs.Lease, recipient: Recipient) -> Result[Handoff, ArchiveError] {
+        if pinned != some(expected) or destination != some(recipient) {
+            return err(ArchiveError.changed)
+        }
+        const saved = read_saved()?
+        const live = verify(saved)?
+        const p = saved.progress
+        if live.lease != expected {
+            return err(ArchiveError.changed)
+        }
+        const notice = Notice { recipient: recipient, result: p }
+        if offered.is_some() {
+            if offered != some(notice) {
+                return err(ArchiveError.changed)
+            }
+            if received {
+                return ok(Handoff.delivered)
+            }
+            return ok(Handoff.review)
+        }
+        if live.acknowledged or live.phase == jobs.Phase.uncertain {
+            return ok(Handoff.review)
+        }
+        match p.phase {
+            completed(_) => {}
+            _ => {
+                return ok(Handoff.waiting)
+            }
+        }
+        if live != p or read_saved()? != saved {
+            return err(ArchiveError.changed)
+        }
+        set offered = copy(some(notice))
+        return ok(Handoff.claimed(notice))
     }
 
     /// 只核对曾经封存的未交付终态，不领取新通知，不确认收件。
@@ -342,24 +381,7 @@ strand Archive @1 {
                 const complete = catch_up(saved: saved, live: live)?
                 const result = fire store_archive(windows: windows, saved: saved, next: complete)
                     compensate none
-                match result {
-                    ok(stored(_)) => {}
-                    err(publish_failed(issue)) => {
-                        // 目录同步尚未证实时保留监督日志，必须重新读取并逐段核对。
-                        const proof = issue.evidence
-                        if proof.visible != some(
-                            true,
-                        ) or not proof.file_synced or proof.directory_synced {
-                            return err(ArchiveError.publish_failed(issue))
-                        }
-                    }
-                    err(reason) => {
-                        return err(reason)
-                    }
-                    _ => {
-                        return err(ArchiveError.changed)
-                    }
-                }
+                visible_archive(result)?
             }
             const current = read_saved()?
             if current.progress != live or verify(
@@ -618,6 +640,14 @@ strand Archive @1 {
         if approved.is_none() {
             set approved = copy(some(input))
         }
+        if old.is_none() and claim == jobs.Claim.granted(lease) {
+            set watch = copy(some(Watch {
+                windows: windows,
+                elapsed_ms: 0,
+                sequence: -1,
+                stopping: false,
+            }))
+        }
         return ok(latest)
     }
 
@@ -644,39 +674,128 @@ strand Archive @1 {
         return ok(count)
     }
 
+    /// 仅供持有独占任务锁且已保存登记的监督进程驱动。重连不能取得启动资格。
+    /// elapsed_ms: 可信宿主提供的单调经过时间，毫秒
+    /// stop: 宿主在当前任务目录观察到的停止标记
+    tool supervise(
+        expected: jobs.Lease,
+        recipient: Recipient,
+        elapsed_ms: I64,
+        stop: Bool,
+    ) -> Result[WatchStep, DispatchError] uses fire {
+        hold {
+            const current = watch else {
+                return err(DispatchError.conflict)
+            }
+            const input = approved else {
+                return err(DispatchError.conflict)
+            }
+            if not prepared_here or pinned != some(expected) or destination != some(
+                recipient,
+            ) or received or offered.is_some() or elapsed_ms < current.elapsed_ms {
+                return err(DispatchError.conflict)
+            }
+            // 只有每一步确知完成才交还后续执行资格。启动或发布结果不明时不重试。
+            set watch = none
+            var state = current
+            if elapsed_ms > input.timeout_ms + 60000 {
+                return err(DispatchError.conflict)
+            }
+            set state.elapsed_ms = elapsed_ms
+            if state.sequence < 0 {
+                if stop {
+                    return err(DispatchError.conflict)
+                }
+                const started = fire start_once(expected)?
+                    compensate none
+                if not started {
+                    return err(DispatchError.conflict)
+                }
+                set state.sequence = 0
+            } else if stop and not state.stopping {
+                fire request_stop(expected)?
+                    compensate none
+                set state.stopping = true
+            }
+            const result = fire ingest(windows: state.windows, position: some(state.sequence))
+                compensate none
+            match result {
+                ok(waiting) => {
+                    set watch = copy(some(state))
+                    return ok(WatchStep.poll(150))
+                }
+                ok(ready) => {
+                    const receipt = offer_notice(expected: expected, recipient: recipient) else |e| {
+                        return err(DispatchError.archive(e))
+                    }
+                    match receipt {
+                        claimed(notice) => {
+                            return ok(WatchStep.seal(notice))
+                        }
+                        _ => {
+                            return err(DispatchError.conflict)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            match visible_archive(result) {
+                err(why) => {
+                    return err(DispatchError.archive(why))
+                }
+                ok(_) => {}
+            }
+            const next = checked_snapshot() else |e| {
+                return err(DispatchError.archive(e))
+            }
+            if next.progress.lease != expected or next.progress.sequence != state.sequence + 1 {
+                return err(DispatchError.conflict)
+            }
+            set state.sequence = next.progress.sequence
+            set watch = copy(some(state))
+            return ok(WatchStep.poll(0))
+        }
+    }
+
     /// 仅经可信主控明确批准的首次启动。其他阶段均不重放。
     tool begin(expected: jobs.Lease) -> Result[Bool, DispatchError] uses fire {
         hold {
-            if not prepared_here or approved.is_none() or pinned != some(expected) {
-                return err(DispatchError.conflict)
-            }
-            const saved = read_saved() else |e| {
-                return err(DispatchError.archive(e))
-            }
-            if saved.progress.lease != expected {
-                return err(DispatchError.conflict)
-            }
-            const live = verify(saved) else |e| {
-                return err(DispatchError.archive(e))
-            }
-            if live.sequence != 0 or live.phase != jobs.Phase.reserved or live.acknowledged {
-                return ok(false)
-            }
-            const current = plan() else |e| {
-                return err(DispatchError.archive(e))
-            }
-            if approved != some(current) {
-                return err(DispatchError.conflict)
-            }
-            const started = fire supervisor.start(expected)
+            const result = fire start_once(expected)
                 compensate none
-            match started {
-                ok(_) => {
-                    return ok(true)
-                }
-                err(why) => {
-                    return err(DispatchError.start_failed(why))
-                }
+            return result
+        }
+    }
+
+    fn start_once(expected: jobs.Lease) -> Result[Bool, DispatchError] uses fire {
+        if not prepared_here or approved.is_none() or pinned != some(expected) {
+            return err(DispatchError.conflict)
+        }
+        const saved = read_saved() else |e| {
+            return err(DispatchError.archive(e))
+        }
+        if saved.progress.lease != expected {
+            return err(DispatchError.conflict)
+        }
+        const live = verify(saved) else |e| {
+            return err(DispatchError.archive(e))
+        }
+        if live.sequence != 0 or live.phase != jobs.Phase.reserved or live.acknowledged {
+            return ok(false)
+        }
+        const current = plan() else |e| {
+            return err(DispatchError.archive(e))
+        }
+        if approved != some(current) {
+            return err(DispatchError.conflict)
+        }
+        const started = fire supervisor.start(expected)
+            compensate none
+        match started {
+            ok(_) => {
+                return ok(true)
+            }
+            err(why) => {
+                return err(DispatchError.start_failed(why))
             }
         }
     }
@@ -684,33 +803,39 @@ strand Archive @1 {
     /// 向同一登记请求停止。返回 true 只表示已递交，结局仍由 advance 读取。
     tool cancel(expected: jobs.Lease) -> Result[Bool, DispatchError] uses fire {
         hold {
-            if approved.is_none() or pinned != some(expected) {
-                return err(DispatchError.conflict)
-            }
-            const live = supervisor.inspect(expected) else |e| {
-                return err(DispatchError.archive(ArchiveError.host(e)))
-            }
-            if live.lease != expected {
-                return err(DispatchError.conflict)
-            }
-            match live.phase {
-                completed(_) => {
-                    return ok(false)
-                }
-                uncertain => {
-                    return err(DispatchError.conflict)
-                }
-                _ => {}
-            }
-            const stopped = fire supervisor.stop(expected)
+            const result = fire request_stop(expected)
                 compensate none
-            match stopped {
-                ok(_) => {
-                    return ok(true)
-                }
-                err(why) => {
-                    return err(DispatchError.archive(ArchiveError.host(why)))
-                }
+            return result
+        }
+    }
+
+    fn request_stop(expected: jobs.Lease) -> Result[Bool, DispatchError] uses fire {
+        if approved.is_none() or pinned != some(expected) {
+            return err(DispatchError.conflict)
+        }
+        const live = supervisor.inspect(expected) else |e| {
+            return err(DispatchError.archive(ArchiveError.host(e)))
+        }
+        if live.lease != expected {
+            return err(DispatchError.conflict)
+        }
+        match live.phase {
+            completed(_) => {
+                return ok(false)
+            }
+            uncertain => {
+                return err(DispatchError.conflict)
+            }
+            _ => {}
+        }
+        const stopped = fire supervisor.stop(expected)
+            compensate none
+        match stopped {
+            ok(_) => {
+                return ok(true)
+            }
+            err(why) => {
+                return err(DispatchError.archive(ArchiveError.host(why)))
             }
         }
     }
@@ -784,26 +909,33 @@ strand Archive @1 {
     /// 核对当前完整回执，交给可信接收端。确认后只能依赖本地目录的完整性。
     tool snapshot() -> Result[JobArchive, ArchiveError] {
         hold {
-            const saved = read_saved()?
-            verify(saved)?
-            if read_saved()? != saved {
-                return err(ArchiveError.changed)
-            }
-            return ok(saved)
+            return checked_snapshot()
         }
+    }
+
+    fn checked_snapshot() -> Result[JobArchive, ArchiveError] {
+        const saved = read_saved()?
+        verify(saved)?
+        if read_saved()? != saved {
+            return err(ArchiveError.changed)
+        }
+        return ok(saved)
     }
 
     /// 每次至多吸收一个事件，平台参数只决定固定文件名的编码。
     tool advance(windows: Bool) -> Result[Transfer, ArchiveError] uses fire {
         hold {
-            const report = fire ingest(windows)
+            const report = fire ingest(windows: windows, position: none)
                 compensate none
             return report
         }
     }
 
-    fn ingest(windows: Bool) -> Result[Transfer, ArchiveError] uses fire {
+    fn ingest(windows: Bool, position: Option[I64]) -> Result[Transfer, ArchiveError] uses fire {
         const saved = read_saved()?
+        if position.is_some() and position != some(saved.progress.sequence) {
+            return err(ArchiveError.changed)
+        }
         const live = verify(saved)?
         const p = saved.progress
         if live.acknowledged {

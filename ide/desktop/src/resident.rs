@@ -74,42 +74,54 @@ pub fn list(owner: &Value) -> Result<Vec<Value>> {
     fs::create_dir_all(&root)?;
     folder(&root)?;
     let mut rows = vec![];
-    for entry in fs::read_dir(root)? {
-        let id = entry?.file_name().to_string_lossy().into_owned();
+    for child in fs::read_dir(root)? {
+        let id = child?.file_name().to_string_lossy().into_owned();
         let Ok(home) = location(&id) else { continue };
         if read(&home.join("owner")).ok().as_ref() != Some(owner) {
             continue;
         }
-        let lock_state = lock_state(&home);
-        let notice = home.join("notice");
-        let present = match notice.symlink_metadata() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            _ => true,
-        };
-        let failed = home.join("failed").try_exists()?;
-        let body = if present && lock_state == "free" && !failed {
-            read(&notice)
-                .ok()
-                .filter(|n| n["recipient"] == *owner)
-                .map(|n| n.to_string())
-                .filter(|s| s.len() <= 65536)
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        rows.push(json!({
-            "fact": {
-                "task": id,
-                "lock_state": lock_state,
-                "notice": present,
-                "failed": failed,
-                "stopped": home.join("stop").try_exists()?,
-            },
-            "body": body,
-        }));
+        rows.push(entry(&home, &id, owner)?);
     }
     Ok(rows)
 }
+pub fn current(id: &str, owner: &Value) -> Result<Value> {
+    let home = location(id)?;
+    if read(&home.join("owner"))? != *owner {
+        return Err("请切回原项目与模型".into());
+    }
+    entry(&home, id, owner)
+}
+
+fn entry(home: &Path, id: &str, owner: &Value) -> Result<Value> {
+    let lock_state = lock_state(home);
+    let notice = home.join("notice");
+    let present = match notice.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        _ => true,
+    };
+    let failed = home.join("failed").try_exists()?;
+    let body = if present && lock_state == "free" && !failed {
+        read(&notice)
+            .ok()
+            .filter(|n| n["recipient"] == *owner)
+            .map(|n| n.to_string())
+            .filter(|s| s.len() <= 65536)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok(json!({
+        "fact": {
+            "task": id,
+            "lock_state": lock_state,
+            "notice": present,
+            "failed": failed,
+            "stopped": home.join("stop").try_exists()?,
+        },
+        "body": body,
+    }))
+}
+
 pub fn check(op: &Value) -> Result<PathBuf> {
     let cmd = op["command"].as_str().ok_or("无效命令")?;
     if let Some(reason) = x_shell::refuse(cmd) {
@@ -206,9 +218,6 @@ if (-not $?) { exit 1 }
             &json!({"version":2,"task":id,"operation":id,"args":[env::var("SystemRoot")?,"-NoLogo","-NoProfile","-NonInteractive","-Command",command],"directory_key":"work","timeout_ms":3600000}),
         )?;
         let archive = Archive::open(&home, id, owner, true)?;
-        if home.join("stop").exists() {
-            return Err("启动前停止".into());
-        }
         archive.run(&home, owner)
     })();
     if let Err(e) = &result {
@@ -307,58 +316,43 @@ impl Archive {
         if let Some(ok) = v.get_mut("ok") {
             return Ok(ok.take());
         }
-        let evidence = &v["err"]["publish_failed"]["cause"]["evidence"];
-        if name == "advance"
-            && evidence["visible"] == true
-            && evidence["file_synced"] == true
-            && evidence["directory_synced"] == false
-        {
-            return Ok(json!("inspect"));
-        }
         Err(v.to_string().into())
     }
     fn run(&self, home: &Path, owner: &Value) -> Result<()> {
-        let key = json!({"expected":self.lease});
-        if self.call("begin", key.clone())? != true {
-            return Err("任务未启动".into());
-        }
+        // X owns the one-shot transition, cancellation, event cursor and seal.
+        // This process supplies the clock, stop marker and durable publication.
         let start = Instant::now();
-        let mut stopping = false;
-        let mut sequence = 0;
         loop {
-            if start.elapsed() > Duration::from_secs(3660) {
-                return Err("监督超时".into());
-            }
-            if !stopping && home.join("stop").exists() {
-                self.call("cancel", key.clone())?;
-                stopping = true;
-            }
-            let state = self.call("advance", json!({"windows":true}))?;
-            match state.as_str() {
-                Some("waiting") => thread::sleep(Duration::from_millis(150)),
-                Some("ready") => break,
-                _ if state == "inspect" || state.get("stored").is_some() => {
-                    let snap = self.call("snapshot", json!({}))?;
-                    let next = snap["progress"]["sequence"].as_u64().ok_or("缺少进度")?;
-                    if next != sequence + 1 || snap["progress"]["lease"] != self.lease {
-                        return Err("归档进度不连续".into());
-                    }
-                    sequence = next;
+            let step = self.call(
+                "supervise",
+                json!({
+                    "expected": self.lease, "recipient": owner,
+                    "elapsed_ms": start.elapsed().as_millis() as u64,
+                    "stop": home.join("stop").try_exists()?,
+                }),
+            )?;
+            match serde_json::from_value(step)? {
+                WatchStep::Poll { after_ms: 0 } => {}
+                WatchStep::Poll { after_ms } if after_ms <= 1000 => {
+                    thread::sleep(Duration::from_millis(after_ms));
                 }
-                _ => return Err("终态待核实".into()),
+                WatchStep::Seal { notice }
+                    if notice["recipient"] == *owner && notice["result"]["lease"] == self.lease =>
+                {
+                    self.rt.save(WAIT)?;
+                    return publish(home, "notice", &notice);
+                }
+                _ => return Err("监督响应无效".into()),
             }
         }
-        let notice = self.call(
-            "take_notice",
-            json!({"expected":self.lease,"recipient":owner}),
-        )?["claimed"]["notice"]
-            .take();
-        if notice.is_null() {
-            return Err("通知待核实".into());
-        }
-        self.rt.save(WAIT)?;
-        publish(home, "notice", &notice)
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum WatchStep {
+    Poll { after_ms: u64 },
+    Seal { notice: Value },
 }
 
 pub fn handle(
@@ -371,7 +365,7 @@ pub fn handle(
     if read(&home.join("owner"))? != *owner {
         return Err("请切回原项目与模型".into());
     }
-    if action == "/停止常驻" {
+    if action == "stop" {
         if lock_state(&home) != "held"
             || home.join("notice").try_exists()?
             || home.join("failed").try_exists()?
@@ -384,7 +378,7 @@ pub fn handle(
         return Ok(("已请求停止，请用 /常驻任务 核对终态。".into(), None));
     }
     let _guard = lock(&home).map_err(|_| "任务仍在运行或归档，请稍后核对")?;
-    if action == "/核实常驻" {
+    if matches!(action, "restore" | "review") {
         // Only explicit local review may finish an interrupted archive. A notice
         // already on disk is evidence to compare, never a reason to change state.
         let path = home.join("notice");
@@ -396,7 +390,7 @@ pub fn handle(
         let unknown = "未找到可复核的未交付终态。请核实任务记录，不要重跑。";
         let archive = Archive::open(&home, id, owner, false).map_err(|_| unknown)?;
         let key = json!({"expected":archive.lease,"recipient":owner});
-        if before.is_none() && !home.join("failed").try_exists()? {
+        if action == "restore" && before.is_none() && !home.join("failed").try_exists()? {
             let mut request = key.clone();
             request["windows"] = json!(true);
             archive
@@ -425,11 +419,14 @@ pub fn handle(
             None,
         ));
     }
+    if home.join("failed").try_exists()? {
+        return Err("请先核实任务记录，勿重跑。".into());
+    }
     let notice = read(&home.join("notice")).map_err(|_| "尚未核实终态，请勿重复执行")?;
     let archive = Archive::open(&home, id, owner, false)?;
     let output = match action {
-        "/常驻输出" => true,
-        "/接续常驻" => false,
+        "output" => true,
+        "resume" => false,
         _ => return Err("无效请求".into()),
     };
     let view = archive.call(
