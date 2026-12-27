@@ -93,11 +93,6 @@
     },
     "embedded": {
       "ide/desktop/src/bridge.rs": [
-        856,
-        857,
-        858,
-        859,
-        860,
         861,
         862,
         863,
@@ -106,7 +101,12 @@
         866,
         867,
         868,
-        869
+        869,
+        870,
+        871,
+        872,
+        873,
+        874
       ],
       "ide/desktop/src/desktop.rs": [
         291,
@@ -158,7 +158,7 @@
       "ide/desktop/src/bridge.rs": [
         32,
         34,
-        390
+        393
       ],
       "ide/desktop/src/desktop.rs": [
         45
@@ -301,19 +301,19 @@
         477
       ],
       "ide/desktop/src/desktop/preview.rs": [
-        11,
-        21,
-        58,
-        70,
-        81,
-        128,
-        129,
-        132,
-        158,
-        163,
+        10,
+        19,
+        56,
+        68,
+        79,
+        126,
+        127,
+        130,
+        156,
+        161,
+        240,
         242,
-        244,
-        278
+        276
       ],
       "ide/src/win/mod.rs": [
         1050,
@@ -350,21 +350,21 @@
         236
       ],
       "ide/x/agent.x": [
-        661
+        662
       ]
     },
     "tool_lookup": {
       "ide/desktop/src/bridge.rs": [
         39,
         110,
-        379,
-        873
+        382,
+        878
       ],
       "ide/desktop/src/desktop.rs": [
         385
       ],
       "ide/desktop/src/desktop/preview.rs": [
-        41
+        39
       ],
       "ide/desktop/src/io.rs": [
         244
@@ -679,7 +679,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "3b9f0b8760597c68b5370548b8ac83b9f66b3dcb7af03d2056ae4450db947be0",
+  "inputs_sha256": "dd5110ac695f6fa3dad8fe66922c67d4049cbf04fd898997d69d4e39ccfe0ddb",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
