@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([switch]$FailAdd)
+param([switch]$FailAdd, [switch]$Observe)
+if ($FailAdd -and $Observe) { throw 'Select only one variant' }
 $ErrorActionPreference = 'Stop'
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments
@@ -15,7 +16,7 @@ $wdf = "$kit\Lib\wdf\kmdf\x64\1.35"
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $vc = "$vs\VC\Tools\MSVC\$((Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim())"
 $bin = "$vc\bin\Hostx64\x64"
-$variant = if ($FailAdd) { 'fail-add' } else { 'normal' }
+$variant = if ($FailAdd) { 'fail-add' } elseif ($Observe) { 'observe' } else { 'normal' }
 $out = Join-Path "$repo\target\r38\$variant" ([guid]::NewGuid().ToString('N'))
 $package = (New-Item -ItemType Directory -Path "$out\package" -Force).FullName
 Push-Location $out
@@ -23,6 +24,7 @@ try {
     Invoke-Checked python.exe @("$src\emit.py",'--x',"$repo\target\debug\x.exe",'--target','x86_64-pc-windows-msvc','--out','count.h')
     $flags = @('/nologo','/c','/kernel','/TC','/std:c17','/W4','/WX','/O2','/GS','/Z7','/Zl','/D_AMD64_','/DAMD64','/D_WIN64','/D_WIN32_WINNT=0x0A00','/DNTDDI_VERSION=0x0A000010','/DKMDF_VERSION_MAJOR=1','/DKMDF_VERSION_MINOR=35',"/I$out","/I$include\km","/I$include\shared","/I$include\km\crt","/I$vc\include","/I$kit\Include\wdf\kmdf\1.35")
     if ($FailAdd) { $flags += '/DR38_FAIL_ADD' }
+    if ($Observe) { $flags += '/DR38_OBSERVE' }
     Invoke-Checked "$bin\cl.exe" ($flags + @("$src\event.c","$PSScriptRoot\driver.c"))
     Invoke-Checked "$bin\link.exe" @('/nologo','/WX','/driver','/subsystem:native,10.00','/machine:x64','/entry:FxDriverEntry','/nodefaultlib','/incremental:no','/dynamicbase','/nxcompat','/integritycheck','/debug:full','/pdb:XR38.pdb','/map:XR38.map','/out:package\XR38.sys','event.obj','driver.obj',"$wdf\WdfDriverEntry.lib","$wdf\WdfLdr.lib","$lib\ntoskrnl.lib","$lib\hal.lib","$lib\BufferOverflowFastFailK.lib")
     [IO.File]::WriteAllText("$package\XR38.inf",([IO.File]::ReadAllText("$PSScriptRoot\XR38.inf") -replace '\r?\n',"`r`n"),[Text.Encoding]::Unicode)

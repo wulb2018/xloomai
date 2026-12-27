@@ -1,6 +1,6 @@
 # R38 Windows x64 合成计数设备
 
-按 [驱动边界](../../../../../spec/driver-boundary.md) 验证单个根枚举设备。硬件 ID 为 `Root\XloomR38`，服务 XR38，Windows 11 x64 26100 起，KMDF 1.35。仅供授权的可恢复隔离来宾。宿主只构建并静态检查。无设备接口、IOCTL、用户缓冲区、真实硬件或外部事件输入。
+按 [驱动边界](../../../../../spec/driver-boundary.md) 验证单个根枚举设备。硬件 ID 为 `Root\XloomR38`，服务 XR38，Windows 11 x64 26100 起，KMDF 1.35。仅供授权的可恢复隔离来宾。本轮仅 Linux 组在专用断网 Windows 来宾内构建、检查和执行。无设备接口、IOCTL、用户缓冲区、真实硬件或外部事件输入。
 
 ## 从仓库根目录构建
 
@@ -43,4 +43,21 @@ Get-AuthenticodeSignature .\package\XR38.sys
 3. 再启动检查新代重新计数。移除设备检查 work destroyed、lock destroyed、device destroyed（stage=4、pending=0）及 unload。重复启动和移除，核对没有旧代交付。
 4. 在独立还原点复验 FailAdd。确认实际装载的是失败版，观察 injected add failure，子对象销毁、设备 stage=0、pending=0。确认恢复后正常版可再次运行。任何卡住、蓝屏、未排空或证据缺失都记录为未通过，保留调试记录并由隔离环境负责人恢复。
 
-本次只完成目标构建和静态验收。未证明加载、调度、回收、故障恢复或生产签名资格。
+最初交接时只完成目标构建和静态验收。后续证据见下文，未证明生产签名资格。
+
+## 仅隔离验收的 Observe 版本
+
+2026-12-27，Linux 组已在独立断网来宾完成原正常版六轮、初始化失败版两轮与还原复验。PnP 重启时出现 unload，不能证明同一实例重新进入 D0。以下是另一个源码候选，尚未在来宾构建或执行。所有驱动相关构建、签名、检查与运行仅交 Linux 组在专用断网 Windows 来宾中执行，前文构建命令也受此限制。不要在宿主、WSL、云端尝试。缺少本轮授权、工具链、可恢复检查点或调试通道时停下并报告。
+
+在来宾仓库根目录使用上文工具链及可信的 target/debug/x.exe，执行下列命令。与正常版和 FailAdd 版分别隔离，不能混用同名包。记录代码提交、实际签名后摘要、对应 PDB、DriverStore 核对及完整 XR38 时间序列。
+
+```powershell
+& .\compiler\codegen\native\events\kmdf\build.ps1 -Observe
+```
+
+只放一个合成设备。先开始采集再让设备正常启动，保持来宾系统 S0，不主动重启或移除设备。Observe 使用 IdleCannotWakeFromS0，向 KMDF 请求约 1 秒空闲后进入设备 D3。实际时机由系统决定。每次从独立基线开始，首条 ready 后观测 15 秒，最多三次。未命中须记录原因，禁止无限重试或放宽断言。
+
+1. 同一次 add 后首个 entry 的 index=1。首代 Count 只受理增量 1，在 BEGIN 后放锁，armed 后等待通知最多 5 秒。真实 D0Exit 执行 STOP，必须有 pending=1 和 rc=0，随后通知工作项再 flush。gate status=00000000，原票 FINISH 的 seq=1、total=1、rc=0。若 gate 超时 00000102、首回调未受理或停止时 pending=0，不算在途命中。
+2. 第一次 flush 后停止入口显式再投递一次真实工作项，晚于 STOP 且早于 QUIESCED。late enqueue 后只应出现同代 reject rc=1（X_PHASE），第二次 flush 完成后 accepted=1、rejected=1、total=1、pending=0、release=0。这是验收注入的迟到回调，不是系统自然重投。
+3. 首次退出目标必须为设备 D3，不是 D3Final。独立工作项延迟 250 ms，调用 [WdfDeviceStopIdle](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdfdevice/nf-wdfdevice-wdfdevicestopidle) 时 WaitForD0=FALSE。接受成功或 STATUS_PENDING，约 1 秒后配对 ResumeIdle，必须看到 wake balanced。请求成功本身不足以证明重入。第二次 entry 必须 instance 相同、index=2、gen 增大，之间无新 add、销毁或卸载。异步请求的返回日志可能晚于 entry。新代从 1 数至 10，累计 55，排空 accepted=10、rejected=0、pending=0、release=0。不再请求唤醒。
+4. 完成后按批准流程移除，确认 wake drained、工作项和锁销毁、设备 stage=4、pending=0 及 unload。若平台拒绝 S0 idle、未出现第二次 entry、触发 PnP 重建或日志不全，分别记录各项未覆盖。不得手工调用 D0 回调代替电源转换。显式等待有界，框架 flush 仍依赖回调正常结束。外部观测超时不是释放证明，卡住时由隔离环境责任人保存现场并按已有授权恢复。
