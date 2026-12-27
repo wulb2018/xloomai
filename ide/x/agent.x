@@ -919,6 +919,46 @@ strand Studio @1 {
         return ok(response)
     }
 
+    fn prepare_sources(files: Map[String, String]) -> Result[Unit, String] uses fire {
+        const entries = buildbox.list() else |why| {
+            return err("编译区不可用。\{why}")
+        }
+        const changed = fire buildbox.write(sync_sources(files: files, entries: entries))
+            compensate none
+        match changed {
+            ok(_) => ()
+            err(why) => {
+                return err("准备源码失败。\{why}")
+            }
+        }
+        return ok(())
+    }
+
+    fn inspect_sources(
+        files: Map[String, String],
+        kind: String,
+        args: json.Value,
+    ) -> Result[String, String] uses fire {
+        fire prepare_sources(files)?
+            compensate none
+        if kind == "find_code" {
+            const req = lookup(root: compiled.place(), files: files, args: args)?
+            const query = fire compiler.run(req)
+                compensate none
+            const output = query else |why| {
+                return err("语言服务器启动失败。\{why}")
+            }
+            return decoded_lsp(output.out)
+        }
+        if kind == "check" {
+            const checked = buildbox.check() else |why| {
+                return err("检查失败。\{why}")
+            }
+            return ok(json.encode(checked))
+        }
+        return err("未知的源码查询。")
+    }
+
     fn project_action(call: Action) -> Result[String, String] uses fire {
         const kind = call.name
         const args = call.args
@@ -1019,32 +1059,13 @@ strand Studio @1 {
         if not ["check", "test", "run", "deliver", "show", "find_code"].contains(kind) {
             return err("没有这个工具。")
         }
-        const entries = buildbox.list() else |why| {
-            return err("编译区不可用。\{why}")
-        }
-        const changed = fire buildbox.write(sync_sources(files: files, entries: entries))
-            compensate none
-        match changed {
-            ok(_) => ()
-            err(why) => {
-                return err("准备源码失败。\{why}")
-            }
-        }
-        if kind == "find_code" {
-            const req = lookup(root: compiled.place(), files: files, args: args)?
-            const query = fire compiler.run(req)
+        if kind == "check" or kind == "find_code" {
+            const inspected = fire inspect_sources(files: files, kind: kind, args: args)
                 compensate none
-            const output = query else |why| {
-                return err("语言服务器启动失败。\{why}")
-            }
-            return decoded_lsp(output.out)
+            return inspected
         }
-        if kind == "check" {
-            const checked = buildbox.check() else |why| {
-                return err("检查失败。\{why}")
-            }
-            return ok(json.encode(checked))
-        }
+        fire prepare_sources(files)?
+            compensate none
         const tested = buildbox.run_tests() else |why| {
             return err("测试失败。\{why}")
         }
@@ -1866,7 +1887,7 @@ strand Studio @1 {
         model: String,
         profile: String,
     ) -> Panel uses fire {
-        if busy or connecting or observing or playing.is_some() or waiting_draft.is_some() or paused or pending.is_some() or ready_result.is_some() or stop_request.is_some() or not captures.is_empty() {
+        if planning or busy or connecting or observing or playing.is_some() or waiting_draft.is_some() or paused or pending.is_some() or ready_result.is_some() or stop_request.is_some() or not captures.is_empty() {
             return screen_reply("{\"idle\":true}")
         }
         const base = notice_path(
@@ -1926,7 +1947,7 @@ strand Studio @1 {
             }
             return screen_reply("{\"idle\":true}")
         }
-        if not listing and (small or model.is_empty()) {
+        if not listing and (planning or small or model.is_empty()) {
             return screen_reply("{\"idle\":true}")
         }
         const owner = command_owner(link: link, model: model)
@@ -1962,7 +1983,75 @@ strand Studio @1 {
     var planning: Bool = false
     var free_mode: Bool = false
 
+    // 问题编号由本线生成，模型的工具编号不能代替用户看到的这一轮。
+    var dialogue_serial: I64 = 0
+    var dialogue: Option[Dialogue] = none
+
+    fn ask_dialogue(call: Action, link: Connection, model: String) -> Result[Panel, String] {
+        const plan = call.name == "propose_plan"
+        var body = field(v: call.args, key: "question")
+        var options: List[String] = []
+        if plan {
+            set planning = true
+            set body = field(v: call.args, key: "text")
+        } else if json.get[json.Value](value: call.args, path: "$.choices").is_ok() {
+            const items = json.get[List[String]](value: call.args, path: "$.choices") else {
+                return err("choices 只能是文字选项列表。")
+            }
+            if items.any(|item| item.trim().is_empty()) {
+                return err("不能提供空选项。")
+            }
+            set options = items
+        }
+        if body.trim().is_empty() {
+            return err("请写明要确认的方案或要问的问题。")
+        }
+        if dialogue_serial >= 9007199254740991 {
+            return err("提问编号已用尽。")
+        }
+        set dialogue_serial = dialogue_serial + 1
+        const page = Dialogue { serial: dialogue_serial, plan: plan, body: body, choices: options }
+        set dialogue = copy(some(page))
+        set requested_by = copy(some(command_owner(link: link, model: model)))
+        set paused = true
+        return ok(dialogue_panel(page))
+    }
+
+    /// 可信编辑器提交当前问题的答案。选项只传序号，答案原文由本线查回。
+    /// reply: 当前编号和用户的明确操作
+    /// link: 当前模型服务
+    /// model: 当前模型名
+    tool reply_dialogue(reply: DialogueReply, link: Connection, model: String) -> Panel uses fire {
+        const page = dialogue else {
+            return say("此问题已结束，没有提交答案。")
+        }
+        if not paused or busy or queue.is_empty() or page.serial != reply.serial {
+            return dialogue_panel(page)
+        }
+        var line = ""
+        if reply.action == "cancel" {
+            set line = "/取消"
+        } else if reply.action == "approve" and page.plan {
+            set line = "/确认"
+        } else if reply.action == "choice" and not page.plan {
+            const picked = page.choices.get(reply.index) else {
+                return dialogue_panel(page)
+            }
+            set line = "用户选了：\{picked}"
+        } else if reply.action == "text" and not reply.text.trim().is_empty() {
+            set line = "用户说：\{reply.text}"
+        } else {
+            return dialogue_panel(page)
+        }
+        const panel = fire dispatch(input: line, link: link, model: model)
+            compensate none
+        return panel
+    }
+
     fn discard_review() {
+        set helper_pending = none
+        set dialogue = none
+        set planning = false
         set reviewed_editions = none
         set edit_stamp = none
         set requested_by = none
@@ -2129,6 +2218,14 @@ strand Studio @1 {
         set target_json = copy("")
         set requested_by = none
         set edit_stamp = none
+        if call.name == "helpers" {
+            const tasks = assignments(call.args)?
+            if tasks.any(|task| task.writes) and active.is_empty() {
+                return err("请先打开要修改的项目。")
+            }
+            set requested_by = copy(some(command_owner(link: link, model: model)))
+            set hint = "将由 \{tasks.len()} 个帮手分别请求当前模型，可多轮读取项目和手册，每个最多 80 轮。只有 writes 为 true 的任务可提交改动，删除另行确认。\n"
+        }
         if call.name == "connectors" and ["add", "remove"].contains(
             field(v: call.args, key: "action"),
         ) {
@@ -2558,72 +2655,182 @@ strand Studio @1 {
         return ok("此前已确认的定时任务 · \{job.task}")
     }
 
+    var helper_pending: Option[HelperBatch] = none
+
+    fn skill_query(call: Action) -> Result[String, String] {
+        const name = field(v: call.args, key: "name")
+        if call.name == "read_manual" {
+            if not simple_name(name) {
+                return err("手册名无效。")
+            }
+            return skill(name: "x-lang", file: "references/\{name}.md")
+        }
+        const file = json.get[String](value: call.args, path: "$.file").unwrap_or("SKILL.md")
+        return skill(name: name, file: file)
+    }
+
+    // 帮手不能借用主控的工具队列、待审请求、外部程序和连接器。
+    fn helper_step(
+        worker: Helper,
+        step: Step,
+        anthropic: Bool,
+    ) -> Result[Helper, String] uses fire {
+        if step.calls.is_empty() {
+            return helper_finish(worker: worker, reply: step.reply)
+        }
+        var next = worker
+        var answers: List[json.Value] = []
+        next.turns.push(step.wire)
+        for action in step.calls {
+            const kind = action.name
+            const path = field(v: action.args, key: "path")
+            var output = ""
+            if not helper_tools(worker.job.writes).contains(kind) {
+                set output = "没有授权这个工具。"
+            } else if kind == "list_files" {
+                set output = json.encode(next.workspace.files.keys())
+            } else if kind == "read_file" {
+                set output = next.workspace.files.get(path).unwrap_or("没有这个文件。")
+            } else if kind == "search_files" {
+                set output = grep_sources(
+                    files: next.workspace.files,
+                    term: field(v: action.args, key: "text"),
+                )
+            } else if kind == "use_skill" or kind == "read_manual" {
+                set output = match skill_query(action) {
+                    ok(content) => content
+                    err(why) => "失败。\{why}"
+                }
+            } else if kind == "find_code" or kind == "check" {
+                const checked = fire inspect_sources(
+                    files: next.workspace.files,
+                    kind: kind,
+                    args: action.args,
+                )
+                    compensate none
+                set output = match checked {
+                    ok(content) => content
+                    err(why) => "失败。\{why}"
+                }
+            } else if worker.job.writes {
+                match revise(before: next.workspace, call: action) {
+                    ok(changed) => {
+                        set next.workspace = changed
+                        set output = "仅更新了你的草稿。删除需用户另行确认。"
+                    }
+                    err(why) => {
+                        set output = "失败。\{why}"
+                    }
+                }
+            }
+            const result = tool_reply(id: action.id, output: output, anthropic: anthropic)
+            if anthropic {
+                answers.push(result)
+            } else {
+                next.turns.push(result)
+            }
+        }
+        if anthropic {
+            next.turns.push(as_json("{\"role\":\"user\",\"content\":\{json.encode(answers)}}"))
+        }
+        return ok(next)
+    }
+
     fn helpers(call: Action, link: Connection, model: String) -> Result[String, String] uses fire {
-        const tasks = json.get[List[json.Value]](value: call.args, path: "$.tasks").unwrap_or([])
-        if tasks.is_empty() or tasks.len() > 6 {
-            return err("一次可以派 1 到 6 个任务。")
+        const tasks = assignments(call.args)?
+        if tasks.any(|task| task.writes) and active.is_empty() {
+            return err("请先打开要修改的项目。")
+        }
+        if not command_current() {
+            return err("项目已变化或无法核对，未派发帮手。")
         }
         const context = copy(revision)
-        var jobs: List[net.Request] = []
-        for item in tasks {
-            const task = field(v: item, key: "task")
-            const rules =
-                \\独立完成下面的子任务，代码只用 X，界面是 HTML、JS 和 CSS。你不能运行命令或外部工具。只返回 JSON {"summary":"简短结论","files":{"相对路径":"更新后的全文"}}，只读时 files 为空对象。
-            const message = Message { role: "user", content: "\{rules}\n\{task}\n项目快照\n\{context}" }
-            const q = Question {
-                model: model,
-                messages: [message],
-                max_tokens: 8192,
-                stream: false,
-            }
-            jobs.push(authorized(link: link, body: json.encode(q))?)
-        }
-        set requests = requests + tasks.len()
-        const replies = together for job in jobs limit 3 {
-            fire http.send(job)
-                compensate none
-        }
-        var seen: List[String] = []
-        var summaries: List[String] = []
-        var project_files = json.decode[ProjectFiles](context).unwrap_or(
+        const original = json.decode[ProjectFiles](context).unwrap_or(
             ProjectFiles { files: Map.new() },
         )
-        for i in 0..replies.len() {
-            const response = replies[i] else |why| {
-                return err("帮手请求失败，未合入修改。\{why}")
-            }
-            const step = understand(response: response, anthropic: link.anthropic)?
-            set used = used + step.tokens
-            const output = as_json(step.reply)
-            const summary = field(v: output, key: "summary")
-            if summary.is_empty() {
-                return err("帮手没有按约定返回 JSON，未合入修改。")
-            }
-            summaries.push(summary)
-            if not json.get[Bool](value: tasks[i], path: "$.writes").unwrap_or(false) {
-                continue
-            }
-            const updates = json.get[Map[String, String]](value: output, path: "$.files") else {
-                return err("缺少文件内容，未合入修改。")
-            }
-            for path in updates.keys() {
-                if not source_path(path) or seen.contains(path.lower()) {
-                    return err("路径无效或多个帮手同时改了 \{path}，未合入修改。")
+        var workers: List[Helper] = []
+        for task in tasks {
+            workers.push(helper_start(job: task, name: active, files: original))
+        }
+        for cycle in 0..80 {
+            var jobs: List[net.Request] = []
+            var positions: List[I64] = []
+            var titles: List[String] = []
+            for i in 0..workers.len() {
+                const worker = workers[i]
+                if not worker.summary.is_empty() or not worker.error.is_empty() {
+                    continue
                 }
-                seen.push(path.lower())
-                project_files.files.insert(key: path, value: updates.get(path).unwrap_or(""))
+                const req = scoped_prompt(
+                    link: link,
+                    model: model,
+                    instructions: helper_rules(worker.job.writes),
+                    turns: worker.turns,
+                    allowed: helper_tools(worker.job.writes),
+                )?
+                jobs.push(req)
+                positions.push(i)
+                titles.push(clipped(s: worker.job.title, limit: 96))
+            }
+            if jobs.is_empty() {
+                break
+            }
+            const running_titles = text.join(parts: titles, sep: "、")
+            set phase = copy("帮手第 \{cycle + 1} 轮 · \{running_titles}")
+            set requests = requests + jobs.len()
+            const replies = together for job in jobs limit 3 {
+                fire http.send(job)
+                    compensate none
+            }
+            // 网络并行，工具处理按分派顺序。语言服务和编译区不会同时接收两份草稿。
+            for k in 0..replies.len() {
+                const at = positions[k]
+                const response = replies[k] else |why| {
+                    set workers[at].error = "帮手请求失败。\{why}"
+                    continue
+                }
+                const step = understand(response: response, anthropic: link.anthropic) else |why| {
+                    set workers[at].error = why
+                    continue
+                }
+                set used = used + step.tokens
+                set workers[at].tokens = workers[at].tokens + step.tokens
+                if workers[at].tokens > 300000 or (cycle == 79 and not step.calls.is_empty()) {
+                    set workers[at].error = "任务已达上限，请拆小。"
+                    continue
+                }
+                const result = fire helper_step(
+                    worker: workers[at],
+                    step: step,
+                    anthropic: link.anthropic,
+                )
+                    compensate none
+                match result {
+                    ok(finished_worker) => {
+                        set workers[at] = finished_worker
+                    }
+                    err(why) => {
+                        set workers[at].error = why
+                    }
+                }
             }
         }
-        if not seen.is_empty() {
-            const file = "apps/\{active}.json"
-            if active.is_empty() or desk.read_text(file).unwrap_or("") != context {
-                return err("项目已变化或尚未打开，未合入修改。")
-            }
-            const next = json.encode(project_files)
-            fire commit_project(before: context, updated: next)?
-                compensate none
+        const batch = helper_batch(before: original, workers: workers)?
+        if batch.source.is_empty() {
+            return ok(batch.report)
         }
-        return ok(json.encode(summaries))
+        if not command_current() or context != revision {
+            return err("项目已变化，未合入修改。\n\{batch.report}")
+        }
+        if not batch.removed.is_empty() {
+            set helper_pending = copy(some(batch))
+            set requested_by = copy(some(command_owner(link: link, model: model)))
+            set paused = true
+            return ok("")
+        }
+        fire commit_project(before: context, updated: batch.source)?
+            compensate none
+        return ok("已合入本批修改。\n\{batch.report}")
     }
 
     fn execute(call: Action, link: Connection, model: String) -> Result[String, String] uses fire {
@@ -2662,14 +2869,7 @@ strand Studio @1 {
             return result
         }
         if kind == "use_skill" or kind == "read_manual" {
-            if kind == "read_manual" {
-                if not simple_name(name) {
-                    return err("手册名无效。")
-                }
-                return skill(name: "x-lang", file: "references/\{name}.md")
-            }
-            const file = json.get[String](value: args, path: "$.file").unwrap_or("SKILL.md")
-            return skill(name: name, file: file)
+            return skill_query(call)
         }
         if kind == "save_skill" {
             if not simple_name(name) or name.lower() == "x-lang" {
@@ -2713,11 +2913,6 @@ strand Studio @1 {
             }
             set steps = copy(text.join(parts: lines, sep: "\n"))
             return ok(steps)
-        }
-        if kind == "propose_plan" {
-            set planning = false
-            set steps = copy(field(v: args, key: "text"))
-            return ok("用户已同意此计划。")
         }
         const result = fire project_action(call)
             compensate none
@@ -3763,7 +3958,7 @@ strand Studio @1 {
             return ok(say("已停止这轮任务，没有执行待确认的操作。"))
         }
         if input == "/新对话" or input == "/new" {
-            set interactive = false
+            discard_review()
             set free_mode = false
             set planning = false
             set conversation = copy([])
@@ -3783,8 +3978,62 @@ strand Studio @1 {
             set ready_result = none
         } else if paused {
             const call = copy(queue[0])
-            if call.name == "ask_user" {
-                take_result(output: input, anthropic: link.anthropic)
+            if call.name == "helpers" and (
+                requested_by != some(command_owner(link: link, model: model))
+                or not command_current()
+            ) {
+                discard_review()
+                return ok(say("项目或模型已变化，已取消本批帮手操作。"))
+            }
+            if helper_pending.is_some() {
+                const batch = helper_pending else {
+                    return err("没有待确认的修改。")
+                }
+                if input != "/确认" {
+                    return ok(helper_review(batch))
+                }
+                set helper_pending = none
+                set requested_by = none
+                const applied = fire commit_project(before: revision, updated: batch.source)
+                    compensate none
+                const answer_text = match applied {
+                    ok(_) => "已合入本批修改。\n\{batch.report}"
+                    err(why) => "合入失败。\{why}\n\{batch.report}"
+                }
+                take_result(output: answer_text, anthropic: link.anthropic)
+            } else if call.name == "ask_user" or call.name == "propose_plan" {
+                const page = dialogue else {
+                    discard_review()
+                    return ok(say("问题已经失效，本轮已取消。"))
+                }
+                if requested_by != some(
+                    command_owner(link: link, model: model),
+                ) or not command_current() {
+                    discard_review()
+                    return ok(say("项目或模型已变化，未提交回答或批准方案。请重新发起。"))
+                }
+                if input.trim().is_empty() {
+                    return ok(dialogue_panel(page))
+                }
+                set dialogue = none
+                set requested_by = none
+                if not page.plan {
+                    take_result(output: input, anthropic: link.anthropic)
+                } else if input == "/确认" {
+                    set planning = false
+                    set steps = copy(page.body)
+                    take_result(output: "用户已同意此计划。", anthropic: link.anthropic)
+                } else {
+                    set planning = true
+                    take_result(
+                        output: "用户未批准此方案。\{input}\n请修改后重新用 propose_plan 提交。",
+                        anthropic: link.anthropic,
+                    )
+                    // 这一批操作形成于反馈之前。逐个回答以保持模型协议的调用号配对。
+                    while not queue.is_empty() {
+                        take_result(output: "方案已变更，未执行。", anthropic: link.anthropic)
+                    }
+                }
             } else if input == "/确认" {
                 if edit_stamp.is_some() {
                     const current = servers() else {
@@ -3839,6 +4088,12 @@ strand Studio @1 {
                 }
                 const outcome = fire execute(call: call, link: link, model: model)
                     compensate none
+                match helper_pending {
+                    some(batch) => {
+                        return ok(helper_review(batch))
+                    }
+                    none => {}
+                }
                 if playing.is_some() {
                     set paused = false
                     set sending = copy(some(link))
@@ -4079,7 +4334,10 @@ strand Studio @1 {
                 const name = text.slice(s: input, start: 4, end: input.len()).trim()
                 return ok(say(skill(name: name, file: "SKILL.md")?))
             }
-            set planning = input.starts_with("/计划 ") or input.starts_with("/plan ")
+            if input.starts_with("/计划 ") or input.starts_with("/plan ") {
+                set planning = true
+                set steps = copy("")
+            }
             var goal = input
             var extra = ""
             if input == "/整理" or input == "/compact" {
@@ -4132,19 +4390,20 @@ strand Studio @1 {
             while not queue.is_empty() {
                 const call = copy(queue[0])
                 set phase = copy("\{call.name} · \{steps}")
-                if call.name == "ask_user" {
-                    set paused = true
-                    const question_text = field(v: call.args, key: "question")
-                    const choices = json.get[List[String]](
-                        value: call.args,
-                        path: "$.choices",
-                    ).unwrap_or([])
-                    const list = text.join(parts: choices, sep: " · ")
-                    return ok(say("\{question_text}\n\{list}\n输入你的回答，或 /取消。"))
+                if call.name == "ask_user" or call.name == "propose_plan" {
+                    const page = ask_dialogue(call: call, link: link, model: model) else |why| {
+                        take_result(output: why, anthropic: link.anthropic)
+                        continue
+                    }
+                    return ok(page)
                 }
-                if planning and not [
+                const opening = call.name == "open_app" and not json.get[Bool](
+                    value: call.args,
+                    path: "$.create",
+                ).unwrap_or(false)
+                if planning and not opening and not [
                     "plan",
-                    "propose_plan",
+                    "versions",
                     "use_skill",
                     "read_manual",
                     "list_files",
@@ -4199,6 +4458,12 @@ strand Studio @1 {
                 }
                 const outcome = fire execute(call: call, link: link, model: model)
                     compensate none
+                match helper_pending {
+                    some(batch) => {
+                        return ok(helper_review(batch))
+                    }
+                    none => {}
+                }
                 if playing.is_some() {
                     set paused = false
                     set sending = copy(some(link))
@@ -4314,7 +4579,7 @@ strand Studio @1 {
         }
         if line == "/时钟" {
             var task = ""
-            if not paused and not small and not model.is_empty() and not pending.is_some() and not ready_result.is_some() {
+            if not planning and not paused and not small and not model.is_empty() and not pending.is_some() and not ready_result.is_some() {
                 const due = fire due_task(link: link, model: model)
                     compensate none
                 set task = due.unwrap_or("")
@@ -4344,6 +4609,12 @@ strand Studio @1 {
             "/确认",
             "/取消",
         ].contains(line) or line.starts_with("/预览 ") or line.starts_with("/写入")
+        if planning and not paused and line == "/取消" {
+            discard_review()
+            set busy = false
+            set phase = copy("")
+            return say("已结束计划模式。")
+        }
         if not paused and local and not ready_result.is_some() {
             set small = true
         }

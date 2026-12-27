@@ -129,7 +129,6 @@ fn needs_review(call: Action) -> Bool {
     ) or shell_action(name) or disk_action(name) or web_action(name) or [
         "save_skill",
         "helpers",
-        "propose_plan",
         "remember",
         "delete_file",
         "restore_version",

@@ -653,7 +653,21 @@ impl Session {
         Ok(())
     }
 
-    fn submit(&mut self, input: &str, app: bool, files: Value) -> Result<()> {
+    fn submit(
+        &mut self,
+        input: &str,
+        app: bool,
+        files: Value,
+        dialogue: Option<&Value>,
+    ) -> Result<()> {
+        if dialogue.is_some()
+            && (app
+                || !input.is_empty()
+                || !files.as_array().is_some_and(Vec::is_empty)
+                || self.studio.is_none())
+        {
+            return Err("请在当前问题中单独回复。".into());
+        }
         if app {
             self.app.as_mut().ok_or("请先运行应用")?.call(
                 1,
@@ -765,6 +779,7 @@ impl Session {
                         ("code.x", include_str!("../../x/code.x")),
                         ("player.x", include_str!("../../x/player.x")),
                         ("dispatch.x", include_str!("../../x/dispatch.x")),
+                        ("helpers.x", include_str!("../../x/helpers.x")),
                         ("agent.x", include_str!("../../x/agent.x")),
                         ("workspace.x", include_str!("../../x/workspace.x")),
                         ("targets.x", include_str!("../../x/targets.x")),
@@ -849,7 +864,12 @@ impl Session {
                         let view = studio.query("xide.Studio", "resident_prompt", args)?;
                         let prompt = view["ok"]
                             .as_str()
-                            .ok_or_else(|| view["err"].as_str().unwrap_or("无法核对常驻请求").to_string())?
+                            .ok_or_else(|| {
+                                view["err"]
+                                    .as_str()
+                                    .unwrap_or("无法核对常驻请求")
+                                    .to_string()
+                            })?
                             .to_owned();
                         self.resident_review = Some((raw.to_owned(), work));
                         review = true;
@@ -902,7 +922,12 @@ impl Session {
                 post(json!({"event":"answer","text":message,"review":review,"resident":review}));
                 return Ok(());
             }
-            let (tool, args) = if matches!(input.trim(), "/后台" | "/后台 全部" | "/时钟")
+            let (tool, args) = if let Some(reply) = dialogue {
+                (
+                    "reply_dialogue",
+                    json!({"reply":reply,"model":model,"link":link}),
+                )
+            } else if matches!(input.trim(), "/后台" | "/后台 全部" | "/时钟")
                 && files.as_array().is_some_and(Vec::is_empty)
             {
                 (
@@ -1230,6 +1255,7 @@ impl Session {
                 .as_str()
                 .is_some_and(|s| s.trim() == "/确认")
             && request["app"] != true
+            && request.get("dialogue").is_none()
             && self.history.write_pending()
         {
             return self.confirm_write_once(&request);
@@ -1260,7 +1286,7 @@ impl Session {
                 "init" => {
                     self.info();
                     if self.bin.join("release.json").is_file() {
-                        self.submit("/启动发行版", false, json!([]))?;
+                        self.submit("/启动发行版", false, json!([]), None)?;
                     } else if env::args().nth(1).as_deref() == Some("--app") {
                         self.open(&self.last.clone())?;
                     }
@@ -1328,6 +1354,7 @@ impl Session {
                     request["files"]
                         .as_array()
                         .map_or_else(|| json!([]), |v| json!(v)),
+                    request.get("dialogue"),
                 )?,
                 _ => {}
             }

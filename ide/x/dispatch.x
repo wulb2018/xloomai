@@ -9,6 +9,34 @@ record Action {
     args: json.Value
 }
 
+record Dialogue {
+    serial: I64
+    plan: Bool
+    body: String
+    choices: List[String]
+}
+
+/// 编辑器针对当前提问或方案的回答。选项下标从零开始。
+pub record DialogueReply {
+    serial: I64
+    action: String
+    index: I64
+    text: String
+}
+
+fn dialogue_panel(page: Dialogue) -> Panel {
+    var note = text.join(parts: page.choices, sep: " · ")
+    if page.plan {
+        set note = "/确认 照此执行，输入意见修改方案，或 /取消。"
+    } else {
+        set note = "\{note}\n输入你的回答，或 /取消。"
+    }
+    var result = say("\{page.body}\n\{note}")
+    set result.review = page.plan
+    set result.screen = "{\"dialogue\":\{json.encode(page)}}"
+    return result
+}
+
 record Step {
     reply: String
     calls: List[Action]
@@ -51,9 +79,9 @@ fn as_json(s: String) -> json.Value {
     return json.parse(s).unwrap_or(json.Value.null)
 }
 
-fn tool_catalog(anthropic: Bool) -> String {
+fn tool_catalog(anthropic: Bool, allowed: List[String]) -> String {
     const definitions =
-        \\helpers|并行分配独立分析或写不同文件，最多 6 项。每项会发一个模型请求|tasks:tasks
+        \\helpers|并行分派 1 至 6 个独立任务，分别写明 title、完整任务 task，修改项目用 writes=true。帮手可多轮调用受限工具，不共享对话，不能改同一文件|tasks:tasks
         \\schedule|定时任务 add list remove。只在用户要求后添加|action task? after_minutes:integer? every_minutes:integer? daily_at? id:integer?
         \\plan|列出当前进度，每步 text、done|steps:steps
         \\propose_plan|请用户批准计划|text
@@ -94,7 +122,7 @@ fn tool_catalog(anthropic: Bool) -> String {
     var tools: List[String] = []
     for row in text.lines(definitions) {
         const parts = row.split("|")
-        if parts.len() < 3 {
+        if parts.len() < 3 or (not allowed.is_empty() and not allowed.contains(parts[0])) {
             continue
         }
         var props: Map[String, json.Value] = Map.new()
@@ -116,7 +144,7 @@ fn tool_catalog(anthropic: Bool) -> String {
                 set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\"}}"
             }
             if kind == "tasks" {
-                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"writes\":{\"type\":\"boolean\"}},\"required\":[\"title\",\"task\",\"writes\"]}}"
+                set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"task\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"writes\":{\"type\":\"boolean\"}},\"required\":[\"title\",\"task\"]}}"
             }
             if kind == "steps" {
                 set spec = "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"done\":{\"type\":\"boolean\"}},\"required\":[\"text\",\"done\"]}}"
@@ -141,6 +169,22 @@ fn prompt(
     instructions: String,
     turns: List[json.Value],
 ) -> Result[net.Request, String] {
+    return scoped_prompt(
+        link: link,
+        model: model,
+        instructions: instructions,
+        turns: turns,
+        allowed: [],
+    )
+}
+
+fn scoped_prompt(
+    link: Connection,
+    model: String,
+    instructions: String,
+    turns: List[json.Value],
+    allowed: List[String],
+) -> Result[net.Request, String] {
     var messages = turns
     var extra = ""
     if link.anthropic {
@@ -154,7 +198,7 @@ fn prompt(
             messages.push(turn)
         }
     }
-    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":8192,\"stream\":false,\"messages\":\{json.encode(messages)},\"tools\":\{tool_catalog(link.anthropic)}\{extra}}"
+    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":8192,\"stream\":false,\"messages\":\{json.encode(messages)},\"tools\":\{tool_catalog(anthropic: link.anthropic, allowed: allowed)}\{extra}}"
     return authorized(link: link, body: body)
 }
 

@@ -3,7 +3,8 @@ const $ = id => document.getElementById(id);
 const host = window.chrome.webview;
 const send = (op, args = {}) => host.postMessage({op, ...args});
 const input = $('prompt');
-const panes = ['permissions', 'vault', 'surface', 'menu', 'pending', 'setup', 'activity', 'result'];
+let dialogue=null;
+const panes = ['dialogue', 'permissions', 'vault', 'surface', 'menu', 'pending', 'setup', 'activity', 'result'];
 let mode = 'studio', state = 'idle', hasApp = false, config;
 let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
@@ -119,7 +120,7 @@ function listAttachments(){
   layout();
 }
 function attach(list){
-  if(state!=='idle'||mode!=='studio'||!list.length)return;
+  if(dialogue||state!=='idle'||mode!=='studio'||!list.length)return;
   host.postMessageWithAdditionalObjects({op:'files'},Array.from(list));
 }
 $('chooseFile').onclick=()=>{collapse();$('picker').click();};
@@ -130,6 +131,7 @@ input.addEventListener('paste',async e=>{
   const list=e.clipboardData.files;
   if(!list.length)return;
   e.preventDefault();
+  if(dialogue)return;
   const item=list[0];
   if(!item.type.startsWith('image/')){attach(list);return;}
   if(state!=='idle'||mode!=='studio')return;
@@ -146,7 +148,7 @@ input.addEventListener('paste',async e=>{
       factor*=0.75;
     }while(url.length>720000);
     image.close();
-    if(state==='idle' && mode==='studio'){
+    if(!dialogue && state==='idle' && mode==='studio'){
       files=[...files.filter(f=>!f.startsWith('data:image/')).slice(0,15),url];
       listAttachments();
     }
@@ -226,6 +228,7 @@ function refresh() {
   input.hidden = recording;
   $('hearing').hidden = !recording;
   input.placeholder = mode === 'app' ? '输入内容 · F2 修改应用' :
+    dialogue ? (dialogue.page.plan?'输入修改意见':'输入你的回答') :
     state === 'busy' ? '输入补充要求，回车排队' : '想做一个什么软件？';
   sizePrompt();
   refreshAction();
@@ -377,7 +380,53 @@ $('vault').onsubmit=e=>{
   $('vaultValue').value='';
 };
 $('forgetVault').onclick=()=>send('vault',{forget:true});
+function showDialogue(page){
+  // Text typed before the question appeared belongs to the next user turn.
+  restoreQueue();
+  const current=dialogue={page,draft:input.value};
+  input.value='';
+  listingTicket=null;
+  $('review').hidden=true;
+  $('dialogueTitle').textContent=page.plan?'确认计划':'需要你回答';
+  $('dialogueBody').textContent=page.body;
+  $('dialogueHint').textContent=page.plan?'在上方输入修改意见，或批准这份计划。':
+    page.choices.length?'请选择一项，或在上方输入自己的回答。':'请在上方输入回答。';
+  const buttons=$('dialogueActions');
+  buttons.replaceChildren();
+  function add(label,action,index=-1){
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent=label;
+    if(action==='approve')button.className='primary';
+    button.onclick=()=>replyDialogue(current,action,index);
+    buttons.append(button);
+  }
+  if(page.plan)add('照这个做','approve');
+  else page.choices.forEach((label,index)=>add(label,'choice',index));
+  add('取消本轮','cancel');
+  state='idle';
+  pane('dialogue');
+  $('dialogue').scrollTop=0;
+  refresh();
+  input.focus();
+}
+function replyDialogue(current,action,index=-1){
+  if(!current || current!==dialogue || state!=='idle' || composing || calls.length)return;
+  const text=action==='text'?input.value.trim():'';
+  if(action==='text' && !text)return;
+  const {page,draft}=current;
+  dialogue=null;
+  // A choice carries only an index. Never run a label as a slash command.
+  const rest=action==='text'?'':input.value;
+  input.value=[draft,rest].filter(Boolean).join('\n');
+  $('dialogueActions').replaceChildren();
+  topic=page.plan?'计划':'回答';
+  state='busy';
+  progress(action==='cancel'?'正在取消':'正在继续');
+  send('submit',{app:false,input:'',files:[],dialogue:{serial:page.serial,action,index,text}});
+}
 function renderSurface(r){
+  if(r.page.dialogue){showDialogue(r.page.dialogue);return;}
   if(r.page.askDraft===true){
     if(separate?.closed && calls.length){
       send('chooseDraft',{allow:false,ticket:r.page.decision});
@@ -491,7 +540,7 @@ function pageMessage(e,port){
     port.postMessage({id,error:'应用需要工具名和参数对象。'});
     return;
   }
-  const unavailable=separate ? separate.closed || !$('setup').hidden || !$('vault').hidden ||
+  const unavailable=separate ? dialogue || separate.closed || !$('setup').hidden || !$('vault').hidden ||
     !$('permissions').hidden || (!$('result').hidden && !$('review').hidden) : $('surface').hidden;
   if((!inspecting && state!=='idle') || unavailable || calls.length>=24){
     port.postMessage({id,error:'应用已切换或有其他操作正在执行。'});
@@ -513,7 +562,7 @@ function pageMessage(e,port){
 }
 $('back').onclick=()=>{ if(!calls.length)collapse(); };
 function changeMode() {
-  if (state !== 'idle' || !$('setup').hidden || !$('vault').hidden || !$('permissions').hidden) return;
+  if (dialogue || state !== 'idle' || !$('setup').hidden || !$('vault').hidden || !$('permissions').hidden) return;
   if(separate){
     if(!separate.closed){
       if(!$('menu').hidden)collapse();
@@ -535,7 +584,7 @@ function changeMode() {
 }
 
 function menu() {
-  if (state !== 'idle') return;
+  if (dialogue || state !== 'idle') return;
   $('appSetup').hidden = mode !== 'app';
   $('commands').hidden = mode === 'app';
   $('openPermissions').hidden = !config?.permissionHistory;
@@ -567,7 +616,7 @@ document.querySelectorAll('[data-op]').forEach(b => b.onclick = () => {
 document.querySelectorAll('[data-text]').forEach(b => b.onclick = () => submit(b.dataset.text));
 $('toggle').onclick = changeMode;
 
-function collapse() { pane(); input.focus(); }
+function collapse() { pane(dialogue?'dialogue':null); input.focus(); }
 $('cancel').onclick = $('dismiss').onclick = collapse;
 $('copy').onclick = () => {
   const range = document.createRange();
@@ -581,7 +630,7 @@ $('copy').onclick = () => {
 };
 
 function submit(value) {
-  if(calls.length)return;
+  if(dialogue || calls.length)return;
   const line = value.trim();
   if (!line || state !== 'idle') return;
   if(mode==='studio' && /^\/(模型|model)(?:\s|$)/.test(line)){
@@ -621,6 +670,13 @@ function enter() {
     $('task').textContent = '已排队 · ' + queued;
   } else if (state === 'idle') {
     if (calls.length) return;
+    if(dialogue){
+      const line=input.value.trim();
+      const action=line==='/取消'?'cancel':dialogue.page.plan && line==='/确认'?'approve':'text';
+      if(action!=='text')input.value='';
+      replyDialogue(dialogue,action);
+      return;
+    }
     const value = input.value;
     input.value = '';
     submit(value);
@@ -643,7 +699,8 @@ function stop() {
     turn.cancel(); state='idle'; refresh(); collapse();
   } else if (state === 'busy') {
     restoreQueue(); send('stop'); progress('正在停止');
-  } else collapse();
+  } else if(dialogue)replyDialogue(dialogue,'cancel');
+  else collapse();
 }
 document.addEventListener('keydown', e => {
   if($('askDraft').open)return;
@@ -652,7 +709,7 @@ document.addEventListener('keydown', e => {
   }
   if (turn.pending()) hold();
   if (e.isComposing || composing) return;
-  if($('permissions').hidden && $('vault').hidden && e.ctrlKey && e.key.toLowerCase()==='o' && mode==='studio' && state==='idle' && $('setup').hidden){
+  if(!dialogue && $('permissions').hidden && $('vault').hidden && e.ctrlKey && e.key.toLowerCase()==='o' && mode==='studio' && state==='idle' && $('setup').hidden){
     e.preventDefault();$('chooseFile').click();return;
   }
   if (e.key === 'F2') { e.preventDefault(); changeMode(); }
@@ -663,7 +720,7 @@ for (let i=0; i<24; ++i) $('wave').append(document.createElement('i'));
 const turn = dictation({
   send,
   editor:()=>({text:input.value,safe:!document.hidden && document.hasFocus() && !composing &&
-    !files.length && !calls.length && $('setup').hidden && $('menu').hidden && $('vault').hidden && $('permissions').hidden && state!=='busy'}),
+    !dialogue && !files.length && !calls.length && $('setup').hidden && $('menu').hidden && $('vault').hidden && $('permissions').hidden && state!=='busy'}),
   render(r) {
     if (r.remaining!==undefined) {
       const seconds=Math.ceil(r.remaining/1000);
@@ -723,6 +780,7 @@ host.addEventListener('message', ({data:r}) => {
     }
     case 'permissions': renderPermission(r); break;
     case 'files':
+      if(dialogue)break;
       if(!r.paths.length){show('无法获取文件路径，请选择磁盘中的文件。',true);break;}
       files=[...new Set([...files,...r.paths])].slice(0,16);listAttachments();input.focus();break;
     case 'dpi': layout(); break;
@@ -827,7 +885,7 @@ host.addEventListener('message', ({data:r}) => {
 refresh();
 send('init');
 setInterval(()=>{
-  if(config?.selected && state==='idle' && mode==='studio' && !calls.length && !input.value &&
+  if(!dialogue && config?.selected && state==='idle' && mode==='studio' && !calls.length && !input.value &&
       !composing && !turn.pending() && $('surface').hidden && $('menu').hidden && $('setup').hidden &&
       $('permissions').hidden && $('vault').hidden && $('review').hidden && $('activity').hidden) submit('/时钟');
 },30000);

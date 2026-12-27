@@ -86,6 +86,11 @@ pre.code{font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace}
 #result:has(#listingDetails[open]) #report{max-height:150px}
 #treeCheck{display:flex;align-items:center;gap:6px;width:100%;font-size:13px;cursor:pointer}
 #allowTree{width:16px;height:16px;padding:0;margin:0;accent-color:var(--accent)}
+#dialogueActions{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+#dialogueActions button{max-width:100%;overflow-wrap:anywhere}
+#dialogueActions button:not(.primary,:last-child){background:var(--soft);color:var(--accent);text-align:left}
+#dialogueActions button:not(.primary,:last-child):hover{background:#dce4ff}
+#dialogueActions button:last-child{margin-left:auto;color:var(--muted)}
 #review{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:12px}
 @media(prefers-reduced-motion:no-preference){#activity svg{stroke-dasharray:68 22;animation:weave 2.4s linear infinite}@keyframes weave{to{stroke-dashoffset:-90}}}
 @media(forced-colors:active){button,#action{border:1px solid ButtonText}textarea:focus{outline:1px solid Highlight}.threads{display:none}}
