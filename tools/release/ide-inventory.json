@@ -105,7 +105,8 @@
         779,
         780,
         781,
-        782
+        782,
+        783
       ],
       "ide/desktop/src/desktop.rs": [
         291,
@@ -354,7 +355,7 @@
         38,
         96,
         300,
-        786
+        787
       ],
       "ide/desktop/src/desktop.rs": [
         385
@@ -663,7 +664,7 @@
     ".sh": 4,
     ".svg": 2,
     ".toml": 2,
-    ".x": 25,
+    ".x": 26,
     ".xaml": 1
   },
   "ide": [
@@ -675,7 +676,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "ee7098c2b9cf048830fc4fa026b935e3c21f5708a61e4895c7914b0d28ac7bfb",
+  "inputs_sha256": "0f7a7634dd9ce23014e5f4248881520e239c06dfbc61650d5acea6b8c3402750",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
@@ -686,7 +687,7 @@
       "tracked_lock": true
     },
     "ide/x": {
-      "sources": 12,
+      "sources": 13,
       "tracked_lock": true
     }
   }
