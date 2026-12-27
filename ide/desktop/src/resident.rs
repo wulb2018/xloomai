@@ -10,8 +10,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use x_agent::{Response, Tools};
 use x_files::objects::{Rights, Root};
@@ -95,6 +94,15 @@ pub fn current(id: &str, owner: &Value) -> Result<Value> {
     entry(&home, id, owner)
 }
 
+// Only absence is permission to proceed. Even a dangling link is a stop request.
+fn stop_requested(home: &Path) -> std::io::Result<bool> {
+    match home.join("stop").symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn entry(home: &Path, id: &str, owner: &Value) -> Result<Value> {
     let lock_state = lock_state(home);
     let notice = home.join("notice");
@@ -119,7 +127,7 @@ fn entry(home: &Path, id: &str, owner: &Value) -> Result<Value> {
             "lock_state": lock_state,
             "notice": present,
             "failed": failed,
-            "stopped": home.join("stop").try_exists()?,
+            "stopped": stop_requested(home)?,
         },
         "body": body,
     }))
@@ -351,60 +359,38 @@ impl Archive {
             let intent = intent.as_str().ok_or("常驻任务计划无效")?;
             publish_bytes(&receipts, "intent.json", intent.as_bytes())?;
         }
-        let mut archive = Self {
+        let lease = invoke(
+            &rt,
             strand,
-            rt,
-            lease: Value::Null,
-        };
-        archive.lease = archive.call("prepare", json!({"windows":true}))?["lease"].take();
-        if archive.lease.is_null()
-            || archive.call("route", json!({"expected":archive.lease,"recipient":owner}))? != true
-        {
-            return Err("归属已变化".into());
+            "open_task",
+            json!({"windows":true,"recipient":owner,"fresh":start.is_some()}),
+        )?;
+        if lease["task"] != id {
+            return Err("任务登记已变化".into());
         }
         if start.is_some() {
-            archive.rt.save(WAIT)?;
+            rt.save(WAIT)?;
         }
-        Ok(archive)
+        Ok(Self { strand, rt, lease })
     }
     fn call(&self, name: &str, args: Value) -> Result<Value> {
         invoke(&self.rt, self.strand, name, args)
     }
     fn run(&self, home: &Path, owner: &Value) -> Result<()> {
-        // X owns the one-shot transition, cancellation, event cursor and seal.
-        // This process supplies the clock, stop marker and durable publication.
-        let start = Instant::now();
-        loop {
-            let step = self.call(
-                "supervise",
-                json!({
-                    "expected": self.lease, "recipient": owner,
-                    "elapsed_ms": start.elapsed().as_millis() as u64,
-                    "stop": home.join("stop").try_exists()?,
-                }),
-            )?;
-            match serde_json::from_value(step)? {
-                WatchStep::Poll { after_ms: 0 } => {}
-                WatchStep::Poll { after_ms } if after_ms <= 1000 => {
-                    thread::sleep(Duration::from_millis(after_ms));
-                }
-                WatchStep::Seal { notice }
-                    if notice["recipient"] == *owner && notice["result"]["lease"] == self.lease =>
-                {
-                    self.rt.save(WAIT)?;
-                    return publish(home, "notice", &notice);
-                }
-                _ => return Err("监督响应无效".into()),
+        // A turn ends after one event or a bounded wait, releasing its temporary heap.
+        // Only the marker fact crosses the boundary. The archive has no grant on the journal.
+        let notice = loop {
+            let reply = self.call("drive_task", json!({"stop":stop_requested(home)?}))?;
+            if !reply.is_null() {
+                break reply;
             }
+        };
+        if notice["recipient"] != *owner || notice["result"]["lease"] != self.lease {
+            return Err("监督响应无效".into());
         }
+        self.rt.save(WAIT)?;
+        publish(home, "notice", &notice)
     }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum WatchStep {
-    Poll { after_ms: u64 },
-    Seal { notice: Value },
 }
 
 #[derive(serde::Deserialize)]
@@ -446,7 +432,7 @@ pub fn handle(
         {
             return Err("未核实活动监督者，请核实任务状态".into());
         }
-        if !home.join("stop").exists() {
+        if !stop_requested(&home)? {
             publish(&home, "stop", &json!(true))?
         }
         return Ok(("已请求停止，请用 /常驻任务 核对终态。".into(), None));
