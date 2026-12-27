@@ -1325,12 +1325,9 @@ impl Session {
                 if offer != approved {
                     return Err("命令或归属已变化，请重新核对。".into());
                 }
-                let id = crate::resident::start(&approved.owner, &approved.operation, &work)
+                let message = crate::resident::start(&approved.owner, &approved.operation, &work)
                     .map_err(why)?;
-                (
-                    format!("已交给独立监督者 {id}。输入 /常驻任务 查看状态，关闭窗口不会停止它。"),
-                    false,
-                )
+                (message, false)
             }
             SupervisorRequest::Enumerate { owner } => {
                 args["items"] = Value::Array(crate::resident::list(&owner).map_err(why)?);

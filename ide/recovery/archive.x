@@ -627,9 +627,36 @@ strand Archive @1 {
         }
     }
 
+    // 只在新监督进程装配一次。保存仍沿用 approved，恢复不需要新建计划。
+    var staged_order: Option[JobPlan] = none
+
+    /// 从核对过的命令和本机环境独立重建计划。宿主仅将返回文本独占发布至 intent.json。
+    /// fingerprint: 发起窗口核对名额和命令后传来的计划摘要。不能据此授权启动。
+    tool desktop_intent(
+        task: String,
+        command: String,
+        system_root: String,
+        fingerprint: Bytes,
+    ) -> Result[String, String] {
+        hold {
+            if approved.is_some() or pinned.is_some() or prepared_here or staged_order.is_some() {
+                return err("此监督者已绑定任务。")
+            }
+            const order = desktop_order(task: task, command: command, system_root: system_root)?
+            if order.fingerprint != fingerprint {
+                return err("常驻任务计划已变更。")
+            }
+            set staged_order = copy(some(order.plan))
+            return ok(order.encoded)
+        }
+    }
+
     fn register(windows: Bool) -> Result[jobs.Progress, DispatchError] uses fire {
         const input = plan() else |e| {
             return err(DispatchError.archive(e))
+        }
+        if staged_order.is_some() and (not windows or staged_order != some(input)) {
+            return err(DispatchError.conflict)
         }
         const request = input.intent(windows) else |e| {
             return err(DispatchError.archive(e))

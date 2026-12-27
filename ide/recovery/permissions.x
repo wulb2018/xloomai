@@ -111,6 +111,35 @@ strand Permissions @1 {
     keep last_ticket: I64 = 0
     var pending_offer: Option[Presentation] = none
 
+    /// 仅在用户专门确认常驻后，由持有全局任务锁的宿主调用。不查询或保存长期授权。
+    /// held: 正在占用任务锁的目录数
+    /// unknown: 无法确认任务锁状态的目录数
+    /// pending: 锁空闲、尚未建日志且没有失败记录的目录数
+    tool resident_admission(
+        task: String,
+        command: String,
+        system_root: String,
+        held: I64,
+        unknown: I64,
+        pending: I64,
+    ) -> Result[ResidentHandoff, String] {
+        var slots = 10
+        for count in [held, unknown, pending] {
+            if count < 0 {
+                return err("无法核对常驻任务数。")
+            }
+            if count >= slots {
+                return err("已有十项常驻任务，请先检查状态。")
+            }
+            set slots = slots - count
+        }
+        const order = desktop_order(task: task, command: command, system_root: system_root)?
+        return ok(ResidentHandoff {
+            fingerprint: order.fingerprint,
+            message: "已交给独立监督者 \{task}。输入 /常驻任务 查看状态，关闭窗口不会停止它。",
+        })
+    }
+
     fn timestamp() -> I64 {
         const now = time.unix_ms(time.now())
         if now < watermark {

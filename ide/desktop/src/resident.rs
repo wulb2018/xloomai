@@ -15,7 +15,7 @@ use std::{
 };
 use x_agent::{Response, Tools};
 use x_files::objects::{Rights, Root};
-use x_runtime::{Allow, JobPolicy, JobSupervisor, Runtime};
+use x_runtime::{Allow, JobPolicy, JobSupervisor, Runtime, StrandId};
 const NAME: &str = "recovery.Archive";
 const WAIT: Duration = Duration::from_secs(5);
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -34,17 +34,20 @@ fn read(path: &Path) -> Result<Value> {
     Ok(serde_json::from_reader(File::open(path)?.take(2 << 20))?)
 }
 fn publish(home: &Path, key: &str, value: &Value) -> Result<()> {
+    publish_bytes(home, key, &serde_json::to_vec(value)?)
+}
+fn publish_bytes(home: &Path, key: &str, data: &[u8]) -> Result<()> {
     let mut f = tempfile::NamedTempFile::new_in(home)?;
-    serde_json::to_writer(&mut f, value)?;
+    f.write_all(data)?;
     f.as_file().sync_all()?;
     f.persist_noclobber(home.join(key))?;
     Ok(())
 }
+fn task_name(id: &str) -> bool {
+    id.len() == 17 && id.starts_with("task-") && id[5..].bytes().all(|b| b.is_ascii_alphanumeric())
+}
 fn location(id: &str) -> Result<PathBuf> {
-    if id.len() != 17
-        || !id.starts_with("task-")
-        || !id[5..].bytes().all(|b| b.is_ascii_alphanumeric())
-    {
+    if !task_name(id) {
         return Err("无效任务号".into());
     }
     let root = crate::bridge::home().join("resident");
@@ -134,6 +137,52 @@ pub fn check(op: &Value) -> Result<PathBuf> {
     folder(dir)?;
     Ok(dir.canonicalize()?)
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Admission {
+    fingerprint: String,
+    message: String,
+}
+
+// Under the root lock, observe all owners, including newly allocated slots
+// with no worker yet. A directory error must not silently free a slot.
+fn admission(root: &Path, command: &str, id: &str) -> Result<Admission> {
+    let (mut held, mut unknown, mut pending) = (0_i64, 0_i64, 0_i64);
+    for child in fs::read_dir(root)? {
+        let name = child?.file_name();
+        let Some(name) = name.to_str().filter(|s| task_name(s)) else {
+            continue;
+        };
+        let dir = root.join(name);
+        if name == id {
+            continue;
+        }
+        folder(&dir)?;
+        match lock_state(&dir) {
+            "held" => held += 1,
+            "free" => {
+                if !dir.join("journal").try_exists()? && !dir.join("failed").try_exists()? {
+                    pending += 1;
+                }
+            }
+            _ => unknown += 1,
+        }
+    }
+    // This is an isolated call. No approval book, persistent state or grants.
+    let mut rt = Runtime::new()?;
+    let strand = activate(&mut rt, "recovery.Permissions")?;
+    let reply = invoke(
+        &rt,
+        strand,
+        "resident_admission",
+        json!({
+            "task":id,"command":command,"system_root":env::var("SystemRoot")?,
+            "held":held,"unknown":unknown,"pending":pending,
+        }),
+    )?;
+    Ok(serde_json::from_value(reply)?)
+}
+
 pub fn start(owner: &Value, op: &Value, work: &Path) -> Result<String> {
     if check(op)? != work {
         return Err("工作目录已变更".into());
@@ -142,21 +191,15 @@ pub fn start(owner: &Value, op: &Value, work: &Path) -> Result<String> {
     fs::create_dir_all(&root)?;
     folder(&root)?;
     let _gate = lock(&root)?;
-    let live = fs::read_dir(&root)?
-        .flatten()
-        .filter_map(|d| location(&d.file_name().to_string_lossy()).ok())
-        .filter(|p| lock(p).is_err() || !p.join("journal").exists() && !p.join("failed").exists())
-        .take(10)
-        .count();
-    if live >= 10 {
-        return Err("已有十项常驻任务，请先检查状态".into());
-    }
     let dir = tempfile::Builder::new()
         .prefix("task-")
         .rand_bytes(12)
-        .tempdir_in(root)?;
+        .tempdir_in(&root)?;
     let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
-    let request = serde_json::to_vec(&json!({"id":id,"owner":owner,"op":op,"work":work}))?;
+    let permit = admission(&root, op["command"].as_str().ok_or("无效命令")?, &id)?;
+    let request = serde_json::to_vec(&json!({
+        "id":id,"owner":owner,"op":op,"work":work,"fingerprint":permit.fingerprint,
+    }))?;
     if request.len() > 256 * 1024 {
         return Err("命令过长".into());
     }
@@ -170,7 +213,7 @@ pub fn start(owner: &Value, op: &Value, work: &Path) -> Result<String> {
         .spawn()?;
     let _home = dir.keep();
     child.stdin.take().unwrap().write_all(&request)?;
-    Ok(id)
+    Ok(permit.message)
 }
 pub fn worker() -> Result<()> {
     let exe = env::current_exe()?;
@@ -202,22 +245,7 @@ pub fn worker() -> Result<()> {
             return Err("目录已变更".into());
         }
         publish(&home, "work", &msg["work"])?;
-        // Folder pins a canonical path. PowerShell 5.1 treats its '?' as a wildcard.
-        // Read the actual process directory instead of interpolating user path text.
-        let init = r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-& { $d=[Environment]::CurrentDirectory
-if ($d.StartsWith('\\?\UNC\')) { $d='\\'+$d.Substring(8) }
-elseif ($d.StartsWith('\\?\')) { $d=$d.Substring(4) }
-Set-Location -LiteralPath $d -ErrorAction Stop }
-if (-not $?) { exit 1 }
-"#;
-        let command = format!("{init}{}", msg["op"]["command"].as_str().ok_or("无效命令")?);
-        publish(
-            &receipts,
-            "intent.json",
-            &json!({"version":2,"task":id,"operation":id,"args":[env::var("SystemRoot")?,"-NoLogo","-NoProfile","-NonInteractive","-Command",command],"directory_key":"work","timeout_ms":3600000}),
-        )?;
-        let archive = Archive::open(&home, id, owner, true)?;
+        let archive = Archive::open(&home, id, owner, Some(&msg))?;
         archive.run(&home, owner)
     })();
     if let Err(e) = &result {
@@ -225,13 +253,37 @@ if (-not $?) { exit 1 }
     }
     result
 }
+fn activate(rt: &mut Runtime, name: &str) -> Result<StrandId> {
+    let strand = rt.weave(&env::current_exe()?.with_file_name(format!("{name}.xs")))?;
+    if !rt.run_until(WAIT, |r| !r.has_pending()) || rt.strand_name(strand).as_deref() != Some(name)
+    {
+        return Err("常驻任务组件未激活".into());
+    }
+    Ok(strand)
+}
+
+fn invoke(rt: &Runtime, strand: StrandId, name: &str, args: Value) -> Result<Value> {
+    let tools = Tools::bind(rt, strand)?;
+    let Response::Value(mut v) = tools.call_within(name, &args.to_string(), None, Some(WAIT))?
+    else {
+        return Err("无效归档响应".into());
+    };
+    if let Some(ok) = v.get_mut("ok") {
+        return Ok(ok.take());
+    }
+    if let Some(reason) = v["err"].as_str() {
+        return Err(reason.to_owned().into());
+    }
+    Err(v.to_string().into())
+}
+
 struct Archive {
-    strand: x_runtime::StrandId,
+    strand: StrandId,
     rt: Runtime,
     lease: Value,
 }
 impl Archive {
-    fn open(home: &Path, id: &str, owner: &Value, new: bool) -> Result<Self> {
+    fn open(home: &Path, id: &str, owner: &Value, start: Option<&Value>) -> Result<Self> {
         let receipts = home.join("receipts");
         folder(&receipts)?;
         let log = home.join("journal");
@@ -249,7 +301,7 @@ impl Archive {
             supervised: true,
         };
         let mut rt = Runtime::new()?;
-        let jobs = if new {
+        let jobs = if start.is_some() {
             fs::create_dir(&log)?;
             rt.save_to(&log.join("keep"))?;
             JobSupervisor::create(&log.join("jobs"), policy)?
@@ -284,11 +336,20 @@ impl Archive {
             WAIT,
         )?;
         rt.allow_supervisor(NAME, "supervisor", jobs, WAIT)?;
-        let strand = rt.weave(&env::current_exe()?.with_file_name("recovery.Archive.xs"))?;
-        if !rt.run_until(WAIT, |r| !r.has_pending())
-            || rt.strand_name(strand).as_deref() != Some(NAME)
-        {
-            return Err("归档线未激活".into());
+        let strand = activate(&mut rt, NAME)?;
+        if let Some(msg) = start {
+            let intent = invoke(
+                &rt,
+                strand,
+                "desktop_intent",
+                json!({
+                    "task":id,"command":msg["op"]["command"],"system_root":env::var("SystemRoot")?,
+                    "fingerprint":msg["fingerprint"],
+                }),
+            )?;
+            // The X controller re-reads this exact plan before registration.
+            let intent = intent.as_str().ok_or("常驻任务计划无效")?;
+            publish_bytes(&receipts, "intent.json", intent.as_bytes())?;
         }
         let mut archive = Self {
             strand,
@@ -301,22 +362,13 @@ impl Archive {
         {
             return Err("归属已变化".into());
         }
-        if new {
+        if start.is_some() {
             archive.rt.save(WAIT)?;
         }
         Ok(archive)
     }
     fn call(&self, name: &str, args: Value) -> Result<Value> {
-        let tools = Tools::bind(&self.rt, self.strand)?;
-        let Response::Value(mut v) =
-            tools.call_within(name, &args.to_string(), None, Some(WAIT))?
-        else {
-            return Err("无效归档响应".into());
-        };
-        if let Some(ok) = v.get_mut("ok") {
-            return Ok(ok.take());
-        }
-        Err(v.to_string().into())
+        invoke(&self.rt, self.strand, name, args)
     }
     fn run(&self, home: &Path, owner: &Value) -> Result<()> {
         // X owns the one-shot transition, cancellation, event cursor and seal.
@@ -410,7 +462,7 @@ pub fn handle(
     let failed = home.join("failed").try_exists()?;
     let reviewing = matches!(action, "restore" | "review");
     let unknown = "未找到可复核的未交付终态。请核实任务记录，不要重跑。";
-    let archive = Archive::open(&home, id, owner, false).map_err(|_| unknown)?;
+    let archive = Archive::open(&home, id, owner, None).map_err(|_| unknown)?;
     let step: NoticeStep = serde_json::from_value(
         archive
             .call(
