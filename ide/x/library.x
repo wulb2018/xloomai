@@ -368,3 +368,67 @@ fn version_number(entry: String) -> I64 {
     }
     return index
 }
+
+// 只复用当前栈外的一个槽。新索引先于源码发布，两种源码各自指向有效的栈。
+record UndoEntry {
+    position: I64
+    digest: String
+}
+
+record UndoHead {
+    source: String
+    steps: List[UndoEntry]
+}
+
+record UndoTurn {
+    stamp: String
+    original: UndoHead
+}
+
+record UndoIndex {
+    app: String
+    prior: UndoHead
+    next: UndoHead
+    proof: String
+}
+
+fn undo_proof(index: UndoIndex) -> String {
+    return fingerprint("\{index.app}\n\{json.encode(index.prior)}\n\{json.encode(index.next)}")
+}
+
+fn undo_head(raw: String, app: String, source: String) -> Result[UndoHead, String] {
+    const index = json.decode_strict[UndoIndex](raw) else {
+        return err("撤回索引不可读，请检查 undo 目录。")
+    }
+    if index.app != app or index.prior.source == index.next.source or index.proof != undo_proof(
+        index,
+    ) {
+        return err("撤回索引与项目不符。")
+    }
+    var head = index.next
+    if index.prior.source == source {
+        set head = index.prior
+    }
+    if head.source != source or head.steps.len() > 20 {
+        return err("源码与撤回记录不一致，请先核对项目和 undo 目录。")
+    }
+    var occupied: List[I64] = []
+    for step in head.steps {
+        if step.position < 0 or step.position > 20 or occupied.contains(
+            step.position,
+        ) or step.digest.len() != 64 {
+            return err("撤回记录已损坏。")
+        }
+        occupied.push(step.position)
+    }
+    return ok(head)
+}
+
+fn undo_position(steps: List[UndoEntry]) -> Result[I64, String] {
+    for i in 0..21 {
+        if not steps.any(|entry| entry.position == i) {
+            return ok(i)
+        }
+    }
+    return err("没有可用的撤回位置。")
+}

@@ -862,22 +862,15 @@ strand Studio @1 {
         if kind == "versions" {
             return ok(json.encode(version_names(archive)?))
         }
-        if ["write_file", "edit_file", "delete_file", "restore_version", "undo"].contains(kind) {
+        if ["write_file", "edit_file", "delete_file", "restore_version"].contains(kind) {
             var next = current
-            if kind == "restore_version" or kind == "undo" {
+            if kind == "restore_version" {
                 const n = number(v: args, key: "version")
-                var path = "\{archive}/\{n}.json"
-                if kind == "undo" {
-                    set path = "previous/\{active}.json"
-                }
-                const saved = desk.read_text(path) else {
+                const saved = desk.read_text("\{archive}/\{n}.json") else {
                     return err("没有这个历史版本。")
                 }
-                var raw = saved
-                if kind == "restore_version" {
-                    const entry = read_delivery(raw: saved, app: active, edition: n)?
-                    set raw = entry.source
-                }
+                const entry = read_delivery(raw: saved, app: active, edition: n)?
+                const raw = entry.source
                 const old = json.decode[ProjectFiles](raw) else {
                     return err("历史版本不可读。")
                 }
@@ -3332,31 +3325,139 @@ strand Studio @1 {
         return ok(say(changed))
     }
 
+    // 同一请求的工具、帮手和确认续步共用一个起点。不同项目分开。
+    var undo_turn: Map[String, UndoTurn] = Map.new()
+
     fn commit_project(before: String, updated: String) -> Result[String, String] uses fire {
-        const file = "apps/\{active}.json"
-        if not unit_label(
-            active,
-        ) or revision != before or before.is_empty() or desk.read_text(
-            file,
-        ).unwrap_or("") != before {
-            return err("项目已在其他窗口修改。请重新打开。")
-        }
-        if before == updated {
-            return ok("源码没有变化，已保留原撤回记录。")
-        }
-        fire save(path: "previous/\{active}.json", body: before)?
+        const result = fire change_source(before: before, proposed: some(updated))
             compensate none
-        if desk.read_text(file).unwrap_or("") != before {
-            return err("项目已改变，没有覆盖新源码。")
+        return result
+    }
+
+    fn undo_index(path: String) -> Result[Option[String], String] {
+        return match desk.read_text(path) {
+            ok(body) => ok(some(body))
+            err(missing(_)) => ok(none)
+            err(_) => err("无法读取撤回索引。")
         }
-        fire save(path: file, body: updated)?
-            compensate none
-        if desk.read_text(file).unwrap_or("") != updated {
-            return err("写入结果未确认，请重新打开项目。")
+    }
+
+    fn change_source(before: String, proposed: Option[String]) -> Result[String, String] uses fire {
+        hold {
+            const file = "apps/\{active}.json"
+            if not unit_label(
+                active,
+            ) or revision != before or before.is_empty() or desk.read_text(
+                file,
+            ).unwrap_or("") != before {
+                return err("项目已在其他窗口修改。请重新打开。")
+            }
+            if proposed == some(before) {
+                return ok("源码没有变化，已保留原撤回记录。")
+            }
+            const folder = "undo/\{active}"
+            const index = "\{folder}/index.json"
+            const previous = "previous/\{active}.json"
+            const raw = undo_index(index)?
+            const digest = fingerprint(before)
+            var prior = UndoHead { source: digest, steps: [] }
+            if raw.is_some() {
+                set prior = undo_head(raw: raw.unwrap_or(""), app: active, source: digest)?
+            } else if not version_names(folder)?.is_empty() {
+                return err("找到撤回快照但索引缺失，请先核对 undo 目录。")
+            }
+            var stack = prior.steps
+            var updated = proposed.unwrap_or("")
+            const undoing = not proposed.is_some()
+            var original = prior
+            const turn = undo_turn.get(active).unwrap_or(UndoTurn { stamp: "", original: prior })
+            const grouped = not stack.is_empty() and turn.stamp == fingerprint(raw.unwrap_or(""))
+            if grouped {
+                set original = turn.original
+            }
+            if undoing {
+                if stack.is_empty() {
+                    if raw.is_some() {
+                        return err("没有可以撤回的改动。")
+                    }
+                    // 仅兼容本 X 工作区首次升级前的单份备份。
+                    const old = desk.read_text(previous) else {
+                        return err("没有可以撤回的改动。")
+                    }
+                    set updated = old
+                } else {
+                    const top = stack[0]
+                    const body = desk.read_text("\{folder}/\{top.position}.json") else {
+                        return err("撤回快照不可读，未修改源码。")
+                    }
+                    if fingerprint(body) != top.digest {
+                        return err("撤回快照已改变，未修改源码。")
+                    }
+                    set updated = body
+                    set stack = stack.skip(1)
+                }
+                if not json.decode_strict[ProjectFiles](updated).is_ok() or updated == before {
+                    return err("撤回快照无效或与当前源码相同。")
+                }
+            } else if not grouped {
+                const position = undo_position(stack)?
+                const snapshot = "\{folder}/\{position}.json"
+                fire save(path: snapshot, body: before)?
+                    compensate none
+                if desk.read_text(snapshot).unwrap_or("") != before {
+                    return err("撤回快照写入未确认，未修改源码。")
+                }
+                var entries = [UndoEntry { position: position, digest: digest }]
+                for entry in stack.take(19) {
+                    entries.push(entry)
+                }
+                set stack = entries
+            }
+            const target = fingerprint(updated)
+            // 本轮改回原状时恢复整个旧栈（包括满栈时暂时挤出的第二十项）。
+            if grouped and original.source == target {
+                set stack = original.steps
+            }
+            const head = UndoHead { source: target, steps: stack }
+            var transition = UndoIndex { app: active, prior: prior, next: head, proof: "" }
+            set transition.proof = undo_proof(transition)
+            const body = json.encode(transition)
+            if undo_index(index)? != raw or desk.read_text(file).unwrap_or("") != before {
+                return err("项目或撤回记录已改变，没有覆盖新源码。")
+            }
+            fire save(path: index, body: body)?
+                compensate none
+            if not undoing and not grouped {
+                fire save(path: previous, body: before)?
+                    compensate none
+            }
+            if desk.read_text(
+                index,
+            ).unwrap_or("") != body or desk.read_text(file).unwrap_or("") != before {
+                return err("项目或撤回记录已改变，没有覆盖新源码。")
+            }
+            fire save(path: file, body: updated)?
+                compensate none
+            if desk.read_text(file).unwrap_or("") != updated or desk.read_text(
+                index,
+            ).unwrap_or("") != body {
+                return err("写入结果未确认，请重新打开项目。")
+            }
+            set revision = copy(updated)
+            set tested_revision = copy("")
+            if undoing {
+                return ok("已撤回一次源码修改，还能撤回 \{stack.len()} 次。运行中的应用未切换。")
+            }
+            if original.source == target {
+                undo_turn.remove(active)
+            } else {
+                undo_turn.insert(
+                    key: active,
+                    value: copy(UndoTurn { stamp: fingerprint(body), original: original }),
+                )
+            }
+            return ok("已更新 \{active}。")
         }
-        set revision = copy(updated)
-        set tested_revision = copy("")
-        return ok("已更新 \{active}。")
     }
 
     fn converse(input: String, link: Connection, model: String) -> Result[Panel, String] uses fire {
@@ -3520,6 +3621,7 @@ strand Studio @1 {
             }
             set paused = false
         } else {
+            set undo_turn = copy(Map.new())
             if input == "/" or input == "/帮助" or input == "/help" {
                 return ok(say(studio_help()))
             }
@@ -3699,12 +3801,19 @@ strand Studio @1 {
             if input == "/恢复版本" or input.starts_with("/恢复版本 ") {
                 return prepare_restore(input)
             }
-            if input.starts_with("/打开 ") or input == "/版本" or input == "/撤回" {
+            if input == "/撤回" {
+                if active.is_empty() {
+                    return err("请先打开应用。")
+                }
+                switch_clear(active)?
+                const result = fire change_source(before: revision, proposed: none)?
+                    compensate none
+                return ok(say("\{active} · \{result}"))
+            }
+            if input.starts_with("/打开 ") or input == "/版本" {
                 var name = "versions"
                 if input.starts_with("/打开 ") {
                     set name = "open_app"
-                } else if input == "/撤回" {
-                    set name = "undo"
                 }
                 const label = text.slice(s: input, start: 4, end: input.len()).trim()
                 const args = as_json("{\"name\":\{json.encode(label)},\"create\":false}")
