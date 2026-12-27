@@ -166,7 +166,7 @@
       "ide/desktop/src/bridge.rs": [
         121,
         123,
-        580
+        596
       ],
       "ide/desktop/src/desktop.rs": [
         43
@@ -392,7 +392,7 @@
         40,
         128,
         191,
-        569
+        585
       ],
       "ide/desktop/src/desktop.rs": [
         281,
@@ -732,7 +732,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "9536113fd9d14b8ec90845112f983dc78eb1be75fc21acce2db2f22514560fd4",
+  "inputs_sha256": "1e1ddeb4b86e335e0216788b1f7e8391d4a97e3b895f0622a7c8bd9b8f6cf1bf",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
