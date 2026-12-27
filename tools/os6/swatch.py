@@ -15,6 +15,49 @@ ROOT = "/org/freedesktop/portal/desktop"
 NAME = "org.freedesktop.portal.Desktop"
 API = "org.freedesktop.portal."
 V = GLib.Variant
+WINDOW = (432, 272)
+GUEST = (1024, 768)
+
+
+def check_source(win, props):
+    # ScreenCast.size is compositor metadata. Mutter can report the monitor
+    # geometry for a window stream. Never use it to index the image.
+    if props.get("source_type") != 2 or "position" in props or not win.get_mapped():
+        raise RuntimeError("expected a mapped window stream")
+    surface = win.get_window()
+    monitor = win.get_display().get_monitor_at_window(surface)
+    size = tuple(props.get("size", ()))
+    actual = (surface.get_width(), surface.get_height())
+    print(f"Portal {size}, GTK {actual}", flush=True)
+    expected = GUEST if win.guest_mode else WINDOW
+    if win.guest_mode:
+        rect = monitor.get_geometry()
+        if (rect.width, rect.height) != GUEST:
+            raise RuntimeError("guest display changed")
+    frames = {expected}
+    if not win.guest_mode:
+        frames.add((864, 544))
+    if actual != expected or (size and size not in frames):
+        raise RuntimeError("unexpected window geometry, refusing frame")
+    return frames
+
+
+def center_pixel(sample, frames):
+    caps = sample.get_caps()
+    info = caps.get_structure(0)
+    w, h = (info.get_value(k) for k in ("width", "height"))
+    buf = sample.get_buffer()
+    print(f"Frame {w}x{h}", flush=True)
+    if ((w, h) not in frames or info.get_value("format") != "RGBA"
+            or buf.get_size() != w*h*4):
+        raise RuntimeError("unexpected window layout")
+
+    def read(x):
+        return bytes(buf.extract_dup(4*((h//2)*w+x), 4))
+
+    if read(w//8) != b"\xff\x00\xff\xff" or read(7*w//8) != b"\xff\xff\x00\xff":
+        raise RuntimeError("window markers mismatch")
+    return read(w//2)
 
 
 def token():
@@ -90,11 +133,9 @@ class Portal:
                 self.close(self.session, "Session")
             print("Session closed", flush=True)
 
-    def pixel(self, node, props):
+    def pixel(self, node, props, win):
         from gi.repository import Gst
-        size = tuple(props.get("size", ()))
-        if size and size != (432, 272):
-            raise RuntimeError("unexpected window size, refusing frame")
+        frames = check_source(win, props)
         reply, fds = self.bus.call_with_unix_fd_list_sync(
             NAME, ROOT, API + "ScreenCast", "OpenPipeWireRemote",
             V("(oa{sv})", (self.session, {})), None,
@@ -110,36 +151,30 @@ class Portal:
             sample = sink.emit("try-pull-sample", 6 * Gst.SECOND)
             if not sample:
                 raise RuntimeError("no PipeWire frame")
-            caps = sample.get_caps().get_structure(0)
-            w, h = (caps.get_value(k) for k in ("width", "height"))
-            buf = sample.get_buffer()
-            if (w, h) not in ((432, 272), (864, 544)) or buf.get_size() != w*h*4:
-                raise RuntimeError("unexpected window layout")
-            def read(x):
-                return buf.extract_dup(4*((h//2)*w+x), 4)
-            if read(w//8) != b"\xff\x00\xff\xff" or read(7*w//8) != b"\xff\xff\x00\xff":
-                raise RuntimeError("window markers mismatch")
-            return read(w//2)
+            return center_pixel(sample, frames)
         finally:
             if pipe is not None:
                 pipe.set_state(Gst.State.NULL)
             os.close(fd)
 
 
-def draw_window():
+def draw_window(guest_mode=False):
     win = Gtk.Window(title="X L26")
+    win.guest_mode = guest_mode
     win.set_decorated(False)
-    win.set_resizable(False)
-    win.set_default_size(432, 272)
+    win.set_resizable(guest_mode)
+    win.set_default_size(*(GUEST if guest_mode else WINDOW))
+    if guest_mode:
+        win.fullscreen()
     box = Gtk.Box()
+    box.set_homogeneous(True)
     win.add(box)
-    for color, width in (("#ff00ff",108),("#00ffff",216),("#ffff00",108)):
+    for color in ("#ff00ff", "#00ffff", "#00ffff", "#ffff00"):
         cell = Gtk.EventBox()
         css = Gtk.CssProvider()
         css.load_from_data(("* { background-color: " + color + "; }").encode())
         cell.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        cell.set_size_request(width, 272)
-        box.pack_start(cell, False, False, 0)
+        box.pack_start(cell, True, True, 0)
     win.show_all()
     return win
 
@@ -150,7 +185,7 @@ def pump():
 
 
 def run(mode, folder):
-    if mode == "allow":
+    if mode in ("allow", "guest"):
         gi.require_version("Gst", "1.0")
         from gi.repository import Gst
         Gst.init(None)
@@ -158,7 +193,12 @@ def run(mode, folder):
             if not Gst.ElementFactory.find(element):
                 raise RuntimeError("missing " + element)
     portal = Portal()
-    win = draw_window()
+    win = draw_window(mode == "guest")
+    if mode == "guest":
+        mode = "allow"
+        loop = GLib.MainLoop()
+        GLib.timeout_add(500, loop.quit)
+        loop.run()
     pump()
     with subprocess.Popen(["./swatch",mode], cwd=folder, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as host:
@@ -174,7 +214,7 @@ def run(mode, folder):
             else:
                 if mode != "allow" or portal.revoked or not win.get_mapped():
                     raise RuntimeError("no capture requested")
-                packet = b"P" + portal.pixel(node, props)
+                packet = b"P" + portal.pixel(node, props, win)
             pump()
             if mode == "allow" and (portal.revoked or not win.get_mapped()):
                 raise RuntimeError("session ended")
@@ -202,8 +242,8 @@ def run(mode, folder):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["cancel"], ["allow"]):
-        sys.exit("Choose cancel or allow explicitly")
+    if sys.argv[1:] not in (["cancel"], ["allow"], ["guest"]):
+        sys.exit("Choose cancel, allow or guest explicitly")
     import shutil
     with tempfile.TemporaryDirectory() as tmp:
         for name in ("swatch", "swatch.Client.xs", "swatch.Client.tools.json"):
