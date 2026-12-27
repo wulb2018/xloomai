@@ -509,6 +509,13 @@ function replyDialogue(current,action,index=-1){
   send('submit',{app:false,input:'',files:[],dialogue:{serial:page.serial,action,index,text}});
 }
 function renderSurface(r){
+  if(r.page.copyClosed===true){
+    unmountPage();
+    state='idle';
+    restoreQueue();
+    show(r.text);
+    return;
+  }
   if(r.page.dialogue){showDialogue(r.page.dialogue);return;}
   if(r.page.askDraft===true){
     const source=r.page.request;
@@ -581,7 +588,12 @@ function renderSurface(r){
   mounted=true;
   $('returnBase').hidden=!r.page.parallel;
   const title=r.page.look?.title||r.page.name;
-  $('pageName').textContent=r.page.parallel?'并行 · 第 '+r.page.parallel+' 版 · '+title:title;
+  const back=r.page.noBase?'关闭副本':'返回原版';
+  $('returnBase').textContent=back;
+  $('parallelBack').textContent=back;
+  let heading=title;
+  if(r.page.parallel)heading=(r.page.copyLabel||'并行')+' · 第 '+r.page.parallel+(r.page.copyLabel==='恢复副本'?' 次换版前':' 版')+' · '+title;
+  $('pageName').textContent=heading;
   $('pageName').title='应用信息 · '+r.text;
   $('releaseInfo').textContent=r.text;
   if(r.page.separate===true){
