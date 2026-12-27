@@ -3,7 +3,7 @@ mod control;
 mod keys;
 use std::collections::VecDeque;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -103,6 +103,16 @@ fn image(path: OsString) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// 只有授权对象名是文本。路径交给相应提供方原样处理，不能拿显示名选择对象。
+fn path_grant(raw: &OsStr) -> Option<(&str, &OsStr)> {
+    let bytes = raw.as_encoded_bytes();
+    let eq = bytes.iter().position(|&b| b == b'=')?;
+    let target = std::str::from_utf8(&bytes[..eq]).ok()?;
+    // SAFETY: 取自同一个 OsStr，在 ASCII '=' 之后切开，保留到原串末尾。
+    let path = unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[eq + 1..]) };
+    Some((target, path))
+}
+
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action>), String> {
     let mut actions = vec![];
     let mut config = Config::default();
@@ -165,10 +175,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 continue;
             }
             Some("--allow-insert") if actions.is_empty() => {
-                let raw = next()?.to_string_lossy().into_owned();
-                let (strand, dir) = raw
-                    .split_once('=')
-                    .ok_or("--allow-insert 需要 线全名=目录")?;
+                let raw = next()?;
+                let (strand, dir) = path_grant(&raw).ok_or("--allow-insert 需要 线全名=目录")?;
                 config.insert.push((strand.to_owned(), dir.into()));
                 continue;
             }
@@ -184,9 +192,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 flag @ ("--allow-manage" | "--allow-project" | "--allow-read" | "--allow-write"
                 | "--allow-program"),
             ) if actions.is_empty() => {
-                let raw = next()?.to_string_lossy().into_owned();
-                let (strand, key, dir) = raw
-                    .split_once('=')
+                let raw = next()?;
+                let (strand, key, dir) = path_grant(&raw)
                     .and_then(|(who, dir)| who.rsplit_once('.').map(|(s, k)| (s, k, dir)))
                     .ok_or_else(|| {
                         let what = if flag == "--allow-program" {
