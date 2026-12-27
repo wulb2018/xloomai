@@ -85,6 +85,7 @@ strand Studio @1 {
     need guide: fs.Folder@1
     need images: fs.Folder@1
     need http: net.Http@1
+    need live: net.Live@1
 
     need desk: fs.Folder@1
     need buildbox: project.Project@1
@@ -5280,6 +5281,71 @@ strand Studio @1 {
         }
     }
 
+    // 在打开连接的同一次调用内释放它。即使服务保持长连接，终止事件也能完成这一轮。
+    fn model_response(
+        req: net.Request,
+        anthropic: Bool,
+    ) -> Result[net.Response, net.NetErr | String] uses fire {
+        resource opened = fire live.open_send(req)?
+            compensate none
+        const http_code = opened.status
+        if http_code < 200 or http_code >= 300 {
+            live.close(opened.id)
+            return ok(net.Response.empty(http_code))
+        }
+        const content_type = opened.header("content-type").unwrap_or("")
+        const stream = content_type.split(";")[0].trim().lower() == "text/event-stream"
+        var parts: List[Bytes] = []
+        var size_so_far: I64 = 0
+        var reader = net.EventReader.new()
+        var incoming = empty_stream()
+        var done = false
+        var shown: I64 = 0
+        while not done {
+            const next = live.next(opened.id) else |why| {
+                live.close(opened.id)
+                return err("读取模型回答失败。\{why}")
+            }
+            const part = next else {
+                break
+            }
+            set size_so_far = size_so_far + part.len()
+            if size_so_far > 8388608 or parts.len() >= 65536 {
+                live.close(opened.id)
+                return err("模型回答超过限制，未执行本轮工具。")
+            }
+            parts.push(part)
+            if stream {
+                for event in reader.feed(part) {
+                    const stop = incoming.accept(event: event, anthropic: anthropic) else |why| {
+                        live.close(opened.id)
+                        return err(why)
+                    }
+                    if stop {
+                        set done = true
+                        break
+                    }
+                }
+                if not done and incoming.reply.len() != shown {
+                    set shown = incoming.reply.len()
+                    set phase = copy("第 \{rounds} 轮 · 正在回答\n\{incoming.reply}")
+                }
+            }
+        }
+        live.close(opened.id)
+        const body = Bytes.join(parts)
+        if text.decode(body).is_none() {
+            return err("模型回答编码无效，未执行本轮工具。")
+        }
+        if not stream {
+            return ok(net.Response { status: http_code, headers: [], body: body })
+        }
+        if not done {
+            return err("模型回答中断，未执行本轮工具。")
+        }
+        return ok(incoming.finish(anthropic)?)
+    }
+
     fn converse(input: String, link: Connection, model: String) -> Result[Panel, String] uses fire {
         match checking_switch {
             some(stamp) => {
@@ -5880,10 +5946,10 @@ strand Studio @1 {
                 allowed: none,
             )?
             set requests = requests + 1
-            const sent = fire http.send(req)
+            const result_raw = fire model_response(req: req, anthropic: link.anthropic)
                 compensate none
-            const response = sent else |why| {
-                return err("连接模型失败。\{why}")
+            const response = result_raw else |why| {
+                return err("模型请求失败。\{why}")
             }
             if with_pictures and [400, 413, 415, 422].contains(widen(response.status)) {
                 // 工具调用及对应的结果仍然成对保留，不重复执行任何操作。

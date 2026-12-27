@@ -188,7 +188,11 @@ fn prompt(
         const tools = tool_catalog(anthropic: link.anthropic, allowed: allowed.unwrap_or([]))
         set extra = ",\"tools\":\{tools}\{extra}"
     }
-    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":8192,\"stream\":false,\"messages\":\{json.encode(messages)}\{extra}}"
+    const stream = allowed == none
+    if stream and not link.anthropic {
+        set extra = "\{extra},\"stream_options\":{\"include_usage\":true}"
+    }
+    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":8192,\"stream\":\{json.encode(stream)},\"messages\":\{json.encode(messages)}\{extra}}"
     return authorized(link: link, body: body)
 }
 

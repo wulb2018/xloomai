@@ -945,6 +945,7 @@ impl Session {
                         ("workspace.x", include_str!("../../x/workspace.x")),
                         ("targets.x", include_str!("../../x/targets.x")),
                         ("session.x", include_str!("../../x/session.x")),
+                        ("stream.x", include_str!("../../x/stream.x")),
                     ] {
                         fs::write(base.join(name), source).map_err(why)?;
                     }

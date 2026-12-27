@@ -69,6 +69,7 @@ input,select{display:block;width:100%;padding:8px 10px;margin-top:5px;border-rad
 #formError:not(:empty){margin:10px 0;color:#bb2442}
 #activity{display:grid;grid-template-columns:36px 1fr 88px;gap:12px;align-items:center;min-height:74px}
 #activity div{min-width:0}
+#phase{display:block;white-space:pre-wrap;overflow-wrap:anywhere;max-height:7.75em;overflow-y:auto}
 #activity .sub{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #activity svg{stroke:var(--accent);fill:none;stroke-width:2}
 #activity svg path+path{stroke:#00bace}

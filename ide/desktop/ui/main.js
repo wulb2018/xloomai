@@ -330,11 +330,19 @@ function show(message, error = false, review = false) {
   input.focus();
 }
 let coveredResult = false;
+function showPhase(text) {
+  const phase = $('phase');
+  if (phase.textContent === text) return;
+  const follow = phase.scrollHeight - phase.scrollTop - phase.clientHeight < 3;
+  phase.textContent = text;
+  if (follow) phase.scrollTop = phase.scrollHeight;
+  layout();
+}
 function progress(text) {
   // Several phases can replace one another before an empty timer check returns.
   if ($('activity').hidden) coveredResult = !$('result').hidden;
   pane('activity');
-  $('phase').textContent = text;
+  showPhase(text);
   $('task').textContent = topic;
   refresh();
 }
@@ -934,7 +942,7 @@ windowChannel.receive( ({data:r}) => {
       turn.receive(r); break;
     case 'phase':
       if(topic==='定时任务' && state==='busy')progress(r.text);
-      else $('phase').textContent = r.text;
+      else showPhase(r.text);
       break;
     case 'viewPacket': viewPacket(r);break;
     case 'viewClosed': viewClosed(r);break;
@@ -990,12 +998,14 @@ windowChannel.receive( ({data:r}) => {
       unmountPage();restoreQueue(); hasApp=true; config.last=true; modeTo('app');
       if (r.warning) show(r.warning);
       break;
-    case 'stopped':
+    case 'stopped': {
+      const reopen = mode === 'studio' ? '\n如需继续原项目，请输入 /打开 项目名。' : '';
       unmountPage();
       hasApp=r.app;
       if (!hasApp) modeTo('studio');
-      show('已停止。已写入的内容不会自动撤回，已发出的请求可能仍在处理。');
+      show('已停止。已写入的内容不会自动撤回，已发出的请求可能仍在处理。' + reopen);
       break;
+    }
     case 'error':
       if(r.pageTicket!==undefined){resolvePage({document:r.document,pageTicket:r.pageTicket,error:r.text}); break;}
       restoreQueue();
