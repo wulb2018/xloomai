@@ -325,10 +325,15 @@ impl Plan {
     }
 }
 fn reap(server: &Server) -> std::result::Result<(), Failure> {
+    super::post(json!({"event":"phase","text":"正在核对连接器进程及管道是否已退出"}));
     let ticket = server.abort_and_reap();
     loop {
         match ticket.wait(WAIT) {
-            ReapStatus::Pending => continue,
+            ReapStatus::Pending => {
+                super::post(
+                    json!({"event":"phase","text":"连接器仍在清理，暂不交付结果，请勿重复调用"}),
+                );
+            }
             ReapStatus::Reaped(_) => return Ok(()),
             ReapStatus::Uncertain => return Err(Failure::Uncertain),
         }

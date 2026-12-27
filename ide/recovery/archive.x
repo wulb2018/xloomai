@@ -229,6 +229,33 @@ strand Archive @1 {
         }
     }
 
+    /// 只核对曾经封存的未交付终态，不领取新通知，不确认收件。
+    tool review_notice(expected: jobs.Lease, recipient: Recipient) -> Result[Notice, ArchiveError] {
+        hold {
+            if not prepared_here or pinned != some(expected) or destination != some(
+                recipient,
+            ) or received {
+                return err(ArchiveError.changed)
+            }
+            const notice = offered else {
+                return err(ArchiveError.changed)
+            }
+            const saved = read_saved()?
+            const live = verify(saved)?
+            if notice.recipient != recipient or notice.result != saved.progress or live != saved.progress or live.lease != expected or live.acknowledged or read_saved()? != saved {
+                return err(ArchiveError.changed)
+            }
+            match live.phase {
+                completed(_) => {
+                    return ok(notice)
+                }
+                _ => {
+                    return err(ArchiveError.changed)
+                }
+            }
+        }
+    }
+
     /// 接收端已按完整通知持久入账才可调用。迟到或跨任务回执无效。
     tool accept_notice(expected: Notice) -> Result[Bool, ArchiveError] {
         hold {

@@ -333,6 +333,7 @@ impl Session {
 
     pub(super) fn stop_connector(&mut self) -> Result<()> {
         if let Some(mut job) = self.history.connector.take() {
+            post(json!({"event":"phase","text":"正在停止连接器并等待回收"}));
             let withdrawn = job.grant.as_mut().map(Grant::withdraw).transpose();
             let result = job
                 .worker

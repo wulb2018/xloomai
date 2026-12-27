@@ -73,12 +73,12 @@ pub fn list(owner: &Value) -> Result<String> {
         if read(&home.join("owner")).ok().as_ref() != Some(owner) {
             continue;
         }
-        let status = if home.join("failed").exists() {
+        let status = if home.join("failed").exists() && !home.join("notice").exists() {
             "状态待核实，勿重跑"
         } else if home.join("notice").exists() {
-            "已结束，可查看或接续"
+            "有终态记录，查看或接续时核对"
         } else if lock(&home).is_ok() {
-            "执行状态未知，勿重跑"
+            "执行状态未知，请先 /核实常驻，勿重跑"
         } else if home.join("stop").exists() {
             "已请求停止"
         } else {
@@ -90,7 +90,7 @@ pub fn list(owner: &Value) -> Result<String> {
     if rows.is_empty() {
         rows.push("当前项目和模型暂无常驻任务。".into());
     }
-    rows.push("命令等待确认时输入 /常驻。输入 /停止常驻、/常驻输出 或 /接续常驻，后接空格和任务号。接续仅向原模型发送终态。".into());
+    rows.push("命令等待确认时输入 /常驻。输入 /核实常驻、/停止常驻、/常驻输出 或 /接续常驻，后接空格和任务号。接续仅向原模型发送终态。".into());
     Ok(rows.join("\n"))
 }
 pub fn check(op: &Value) -> Result<PathBuf> {
@@ -364,6 +364,43 @@ pub fn handle(
         return Ok(("已请求停止，请用 /常驻任务 核对终态。".into(), None));
     }
     let _guard = lock(&home).map_err(|_| "任务仍在运行或归档，请稍后核对")?;
+    if action == "/核实常驻" {
+        // Never begin a job, claim a notice or contact the recipient here.
+        // Only the X archive can attest to a previously saved, undelivered result.
+        let path = home.join("notice");
+        let before = match path.symlink_metadata() {
+            Ok(_) => Some(read(&path)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let unknown = "未找到可复核的未交付终态。请核实任务记录，不要重跑。";
+        let archive = Archive::open(&home, id, owner, false).map_err(|_| unknown)?;
+        let notice = archive
+            .call(
+                "review_notice",
+                json!({"expected":archive.lease,"recipient":owner}),
+            )
+            .map_err(|_| unknown)?;
+        if notice["recipient"] != *owner || notice["result"]["lease"] != archive.lease {
+            return Err(unknown.into());
+        }
+        let status = if let Some(previous) = before {
+            if previous != notice {
+                return Err("终态不一致，已保留原件。".into());
+            }
+            "终态一致"
+        } else {
+            publish(&home, "notice", &notice)?;
+            "已补回终态"
+        };
+        if read(&path)? != notice {
+            return Err(unknown.into());
+        }
+        return Ok((
+            format!("{id} · {status}。未执行命令，未发送通知。可用 /常驻输出 查看。"),
+            None,
+        ));
+    }
     let notice = read(&home.join("notice")).map_err(|_| "尚未核实终态，请勿重复执行")?;
     let archive = Archive::open(&home, id, owner, false)?;
     let state = archive.call(
