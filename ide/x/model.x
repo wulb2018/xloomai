@@ -483,6 +483,7 @@ fn bind_service(route: Route) -> Result[BoundService, String] {
 
 // 本地窗口只接收固定的动作。提前把决定交给界面线程，长任务不会挡住退出。
 record WindowPlan {
+    commands: DesktopCommands
     menu: Map[String, String]
     bindings: Map[String, String]
     fallback: String
@@ -514,6 +515,7 @@ fn desktop_plan(tray: Bool, installed: Bool, resume: Bool) -> WindowPlan {
         set startup = "resume"
     }
     return WindowPlan {
+        commands: desktop_commands(),
         menu: controls,
         bindings: bindings,
         fallback: "minimize",

@@ -338,6 +338,27 @@ struct ModelPolicy {
     effort: String,
 }
 
+// Loaded once from the trusted Settings image. Never accept these bindings
+// from a browser message, and never allow approval actions to alias each other.
+#[derive(Deserialize, Serialize)]
+struct DesktopCommands {
+    clock: String,
+    confirm: String,
+    resident: String,
+    release: String,
+}
+impl DesktopCommands {
+    fn valid(&self) -> bool {
+        let words = [&self.clock, &self.confirm, &self.resident, &self.release];
+        words.iter().enumerate().all(|(i, word)| {
+            word.starts_with('/')
+                && (2..=64).contains(&word.len())
+                && !word.contains(|c: char| c.is_whitespace() || c.is_control())
+                && !words[..i].contains(word)
+        })
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum SessionAction {
@@ -425,6 +446,7 @@ struct Session {
     busy: Option<bool>,
     // Shared by all Studio incarnations behind this editor, including after Esc.
     window_menu: Option<Value>,
+    commands: Option<DesktopCommands>,
     page_generation: u64,
     detach: Option<Value>,
     page_ticket: Option<(u64, Value)>,
@@ -517,6 +539,7 @@ impl Session {
             app: None,
             busy: None,
             window_menu: None,
+            commands: None,
             page_generation: 0,
             detach: None,
             page_ticket: None,
@@ -538,6 +561,7 @@ impl Session {
     fn info(&self) {
         let mut data = json!(&self.config);
         data["event"] = json!("settings");
+        data["commands"] = json!(self.commands);
         data["revision"] = json!(self.revision);
         data["permissionHistory"] = json!(self.history_available());
         data["damaged"] = json!(self.document.damaged);
@@ -1004,7 +1028,7 @@ impl Session {
                 let message = if matches!(route, RouteReview | RouteStart) {
                     let mut request = identity.clone();
                     request["expected"] = json!(if route == RouteStart {
-                        if text != "/确认常驻" {
+                        if !self.commands.as_ref().is_some_and(|c| text == c.resident) {
                             return Err("请重新确认常驻命令。".into());
                         }
                         pending.as_ref().ok_or("没有待确认的常驻命令")?.0.as_str()
@@ -1613,18 +1637,26 @@ impl Session {
         if op == "rememberListing" && self.busy.is_none() {
             return self.remember_listing(&request);
         }
-        if op == "submit"
-            && self.busy.is_none()
-            && request["input"]
-                .as_str()
-                .is_some_and(|s| s.trim() == "/确认")
-            && request["app"] != true
-            && request.get("dialogue").is_none()
-            && self.history.write_pending()
-        {
+        // Only an idle, standalone command from the trusted editor can
+        // retain an offer. An app reply and an attachment are never consent.
+        let input = request["input"].as_str().filter(|_| {
+            op == "submit"
+                && self.busy.is_none()
+                && request["app"] != true
+                && request.get("dialogue").is_none()
+        });
+        let command = self.commands.as_ref().zip(input);
+        let standalone = request
+            .get("files")
+            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
+        if self.history.write_pending() && command.is_some_and(|(c, s)| s.trim() == c.confirm) {
+            if !standalone {
+                self.history.clear_offer();
+                return Err("写入确认不能附带文件，请重新申请。".into());
+            }
             return self.confirm_write_once(&request);
         }
-        if op != "submit" || request["input"] != "/时钟" {
+        if !standalone || !command.is_some_and(|(c, s)| s == c.clock) {
             self.history.clear_offer();
         }
         if op == "stop" {
@@ -1664,15 +1696,19 @@ impl Session {
                     )?;
                     let plan: x_window_host::Plan =
                         serde_json::from_value(reply.clone()).map_err(why)?;
-                    if !plan.valid(tray) || !reply["menu"].is_object() {
+                    let commands: DesktopCommands =
+                        serde_json::from_value(reply["commands"].take()).map_err(why)?;
+                    if !plan.valid(tray) || !reply["menu"].is_object() || !commands.valid() {
                         return Err("窗口方案无效，请检查安装目录。".into());
                     }
+                    let release = commands.release.clone();
+                    self.commands = Some(commands);
                     self.window_menu = Some(reply["menu"].clone());
                     crate::desktop::install(plan, reply["menu"].take());
                     self.info();
                     match reply["startup"].as_str() {
                         Some("release") if installed => {
-                            self.submit("/启动发行版", false, json!([]), None)?
+                            self.submit(&release, false, json!([]), None)?
                         }
                         Some("resume") if resume && !installed => self.open(&self.last.clone())?,
                         Some("idle") => {}

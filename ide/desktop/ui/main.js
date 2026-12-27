@@ -775,7 +775,7 @@ function submit(value) {
   }
   if (mode === 'studio' && ['/设置', '/settings'].includes(line)) { settings(); return; }
   state = 'busy';
-  if (mode === 'studio' && line === '/时钟') {
+  if (mode === 'studio' && line === config?.commands?.clock) {
     topic = '定时任务';
     refreshAction();
     send('submit', {input:line, app:false});
@@ -784,7 +784,7 @@ function submit(value) {
   topic = line.slice(0,70);
   progress(mode === 'app' ? '应用正在处理' : line === '/撤回' ? '正在恢复上一版' : '正在读取项目');
   const selected=mode==='studio' && !line.startsWith('/') ? files : [];
-  send('submit', {app:mode === 'app', input:value,files:selected, ticket:line==='/确认'?listingTicket:null});
+  send('submit', {app:mode === 'app', input:value,files:selected, ticket:line===config?.commands?.confirm?listingTicket:null});
   if(selected.length){files=[];listAttachments();}
 }
 function enter() {
@@ -797,7 +797,7 @@ function enter() {
     if (calls.length) return;
     if(dialogue){
       const line=input.value.trim();
-      const action=line==='/取消'?'cancel':dialogue.page.plan && line==='/确认'?'approve':'text';
+      const action=line==='/取消'?'cancel':dialogue.page.plan && line===config?.commands?.confirm?'approve':'text';
       if(action!=='text')input.value='';
       replyDialogue(dialogue,action);
       return;
@@ -960,7 +960,9 @@ windowChannel.receive( ({data:r}) => {
       $('reviewTree').hidden=!treeChoice;
       $('rememberListing').textContent='允许 7 天';
       $('rememberListing').hidden=!listingTicket;
-      $('approveAction').dataset.text = r.resident ? '/确认常驻' : '/确认';
+      const approval = r.resident ? config?.commands?.resident : config?.commands?.confirm;
+      $('approveAction').disabled = !approval;
+      $('approveAction').dataset.text = approval || '';
       $('approveAction').textContent = r.resident ? '确认常驻' : listingTicket ? '仅这次' : '确认';
       $('listingDetails').hidden=!listingTicket;
       $('listingDetails').open=false;
@@ -1016,8 +1018,8 @@ windowChannel.receive( ({data:r}) => {
 refresh();
 send('init');
 setInterval(()=>{
-  if(!dialogue && config?.selected && state==='idle' && mode==='studio' && !calls.length && !input.value &&
+  if(!dialogue && config?.selected && config.commands?.clock && state==='idle' && mode==='studio' && !calls.length && !input.value &&
       !composing && !turn.pending() && ($('result').hidden || !$('residentList').querySelector('.residentDecision')) &&
       $('surface').hidden && $('menu').hidden && $('setup').hidden &&
-      $('permissions').hidden && $('vault').hidden && $('review').hidden && $('activity').hidden) submit('/时钟');
+      $('permissions').hidden && $('vault').hidden && $('review').hidden && $('activity').hidden) submit(config.commands.clock);
 },30000);

@@ -1,3 +1,20 @@
+// 命令字由同一份受信 X 源码提供给窗口、分派器和主控。按钮不能自行改变含义。
+record DesktopCommands {
+    clock: String
+    confirm: String
+    resident: String
+    release: String
+}
+
+fn desktop_commands() -> DesktopCommands {
+    return DesktopCommands {
+        clock: "/时钟",
+        confirm: "/确认",
+        resident: "/确认常驻",
+        release: "/启动发行版",
+    }
+}
+
 // 只决定交给哪个接收者，主控仍需核对项目、模型和待确认事项。
 // 发行版限制、目录身份、实际运行的进程和已收回的权限由宿主独立检查。
 choice SessionAction {
@@ -38,7 +55,7 @@ fn classify_session(
         return SessionAction.route_launch
     }
     if not attached {
-        if bare and head == "/时钟" {
+        if bare and head == desktop_commands().clock {
             return SessionAction.route_clock
         }
         if head == "/后台" {
@@ -51,13 +68,13 @@ fn classify_session(
         }
     }
     if bare {
-        if head == "/确认" {
+        if head == desktop_commands().confirm {
             return SessionAction.route_confirm
         }
         if head == "/常驻" {
             return SessionAction.route_review
         }
-        if head == "/确认常驻" {
+        if head == desktop_commands().resident {
             return SessionAction.route_start
         }
         if head == "/常驻任务" {

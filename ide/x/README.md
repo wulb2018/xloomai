@@ -2,6 +2,8 @@
 
 智能体和应用逻辑用 X 写，界面用 HTML、CSS、JavaScript。Windows 宿主在 [desktop](../desktop/)。本版不调用原 IDE 的智能体或 xide.exe。原版 [src](../src/)、[assets](../assets/)、`ide/dist/X/` 和 WPF 试验版分别保留。
 
+窗口启动时从受信的 X 设置镜像读取一次窗口方案。[session.x](session.x) 统一定义普通确认、常驻确认、时钟和发行版启动命令。按钮与主控都使用该定义。宿主拒绝缺字段、重复或含空白的命令。涉及写入时仍要核对原请求、项目和有效期，不能用附件或应用页面的回答代替审批。
+
 ## 开始使用
 
 在 Windows x64 上双击打包目录里的 `xstudio.exe`。按下文的[优化版命令](#从仓库构建)构建时，目录为 `ide/dist/X-Desktop-release`。需要 WebView2。用 `ide/desktop/pack.cmd` 打包时会一起构建桌面程序和本机听写组件。启动、编译和交付均不要求 PowerShell。明确使用命令工具时会调用 PowerShell。

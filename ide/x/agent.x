@@ -1709,7 +1709,7 @@ strand Studio @1 {
                 set stop_request = none
                 return say("已取消，后台命令保持不变。")
             }
-            if line != "/确认" {
+            if line != desktop_commands().confirm {
                 return inspection("正在等待停止后台命令 \{id} 的确认。将终止进程树并丢弃剩余输出。请选择 /确认 或 /取消。")
             }
             set stop_request = none
@@ -2632,7 +2632,7 @@ strand Studio @1 {
         if listing {
             return say(command_list(owner: owner, all_jobs: all_jobs))
         }
-        var line = "/时钟"
+        var line = desktop_commands().clock
         if not updates.is_empty() {
             const notices = text.join(parts: updates, sep: "\n")
             set line = "\{notices}\n如需读取结果请用 command_output，不要重复启动。"
@@ -2694,7 +2694,7 @@ strand Studio @1 {
         if reply.action == "cancel" {
             set line = "/取消"
         } else if reply.action == "approve" and page.plan {
-            set line = "/确认"
+            set line = desktop_commands().confirm
         } else if reply.action == "choice" and not page.plan {
             const picked = page.choices.get(reply.index) else {
                 return dialogue_panel(page)
@@ -4402,7 +4402,7 @@ strand Studio @1 {
         set parallel_review = false
         set switch_review = none
         set paused = false
-        if input != "/确认" {
+        if input != desktop_commands().confirm {
             return ok(say("已取消换版。"))
         }
         match independent {
@@ -5105,7 +5105,7 @@ strand Studio @1 {
     fn complete_restore(input: String, request: RestoreRequest) -> Result[Panel, String] uses fire {
         set restoring = none
         set paused = false
-        if input != "/确认" {
+        if input != desktop_commands().confirm {
             return ok(say("已取消恢复，没有写入项目。"))
         }
         if request.app != active or request.before != revision {
@@ -5352,7 +5352,7 @@ strand Studio @1 {
             some(stamp) => {
                 set checking_switch = none
                 set paused = false
-                if input != "/确认" {
+                if input != desktop_commands().confirm {
                     return ok(say("已取消，仍待核对。"))
                 }
                 const latest = last_switch(active)?
@@ -5390,7 +5390,7 @@ strand Studio @1 {
             }
             set release_pending = none
             set paused = false
-            if input != "/确认" {
+            if input != desktop_commands().confirm {
                 return ok(say("未授权，应用没有启动。"))
             }
             var folder = "\{kit.place()}/images"
@@ -5447,7 +5447,7 @@ strand Studio @1 {
                 const batch = helper_pending else {
                     return err("没有待确认的修改。")
                 }
-                if input != "/确认" {
+                if input != desktop_commands().confirm {
                     return ok(helper_review(batch))
                 }
                 set helper_pending = none
@@ -5469,12 +5469,12 @@ strand Studio @1 {
                 }
                 set dialogue = none
                 set requested_by = none
-                if not page.plan or input != "/确认" {
+                if not page.plan or input != desktop_commands().confirm {
                     set goal_text = copy("\{goal_text}\n本轮补充 · \{input}")
                 }
                 if not page.plan {
                     take_result(output: input, anthropic: link.anthropic)
-                } else if input == "/确认" {
+                } else if input == desktop_commands().confirm {
                     set planning = false
                     set steps = copy(page.body)
                     take_result(output: "用户已同意此计划。", anthropic: link.anthropic)
@@ -5489,7 +5489,7 @@ strand Studio @1 {
                         take_result(output: "方案已变更，未执行。", anthropic: link.anthropic)
                     }
                 }
-            } else if input == "/确认" {
+            } else if input == desktop_commands().confirm {
                 if edit_stamp.is_some() {
                     const current = servers() else {
                         discard_review()
@@ -5650,7 +5650,7 @@ strand Studio @1 {
                 set interactive = true
                 return ok(review)
             }
-            if input == "/启动发行版" {
+            if input == desktop_commands().release {
                 const raw = kit.read_text("release.json") else {
                     return err("没有发行清单。")
                 }
@@ -5997,7 +5997,7 @@ strand Studio @1 {
             return say("上一项工作还没完成。")
         }
         if alternate.is_some() {
-            if input.trim() == "/时钟" {
+            if input.trim() == desktop_commands().clock {
                 return screen_reply("{\"idle\":true}")
             }
             if input.trim() != "/返回原版" {
@@ -6024,7 +6024,7 @@ strand Studio @1 {
         if not paused and not ready_result.is_some() {
             set active_timer = none
         }
-        if line == "/时钟" {
+        if line == desktop_commands().clock {
             var task = ""
             if not planning and not paused and not small and not model.is_empty() and not pending.is_some() and not ready_result.is_some() {
                 const due = fire due_task(link: link, model: model)
@@ -6053,7 +6053,7 @@ strand Studio @1 {
             "/源码",
             "/编译",
             "/运行",
-            "/确认",
+            desktop_commands().confirm,
             "/取消",
         ].contains(line) or line.starts_with("/预览 ") or line.starts_with("/写入")
         if planning and not paused and line == "/取消" {
@@ -6104,7 +6104,7 @@ strand Studio @1 {
             set pending = none
             return ok(say("已丢弃预览。"))
         }
-        if input == "/确认" {
+        if input == desktop_commands().confirm {
             const proposal = pending else {
                 return ok(say("没有待确认的预览。"))
             }
