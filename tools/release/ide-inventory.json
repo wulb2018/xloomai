@@ -179,9 +179,10 @@
         214
       ],
       "ide/desktop/src/resident.rs": [
-        218,
-        240,
-        247
+        179,
+        292,
+        299,
+        346
       ],
       "ide/dist.sh": [
         10
@@ -414,9 +415,9 @@
         32
       ],
       "ide/desktop/src/resident.rs": [
-        164,
-        176,
-        287
+        207,
+        219,
+        257
       ],
       "ide/desktop/window/src/shell.rs": [
         147,
@@ -720,7 +721,7 @@
     ".sh": 4,
     ".svg": 2,
     ".toml": 7,
-    ".x": 32,
+    ".x": 33,
     ".xaml": 1
   },
   "ide": [
@@ -732,7 +733,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "cd70ba3e17c9e0ec113853bf5d2ddf66528c8ccf4846e38d76cd5a93581bd6df",
+  "inputs_sha256": "afdc253e29c780a4623b4e24b1662151e4c99ddb4f5f6d58cf7b6921e4720c07",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
@@ -747,7 +748,7 @@
       "tracked_lock": true
     },
     "ide/recovery": {
-      "sources": 7,
+      "sources": 8,
       "tracked_lock": true
     },
     "ide/x": {
