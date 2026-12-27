@@ -26,6 +26,13 @@ pub struct Recognition {
     service: String,
     timeout_ms: u64,
     capped: bool,
+    // Bundles built before the controller specified a gain sent the original PCM.
+    #[serde(default = "unity")]
+    local_gain: u8,
+}
+
+fn unity() -> u8 {
+    1
 }
 
 impl Plan {
@@ -136,6 +143,7 @@ impl Control {
             || permit.engine != self.plan.engine
             || permit.service != self.plan.service
             || (clip.capped && !permit.capped)
+            || (service.is_some() && permit.local_gain != 1)
             || !(1..=if service.is_some() { 90000 } else { 625000 }).contains(&permit.timeout_ms)
         {
             return Err("听写请求与本轮配置不符。".into());
@@ -155,7 +163,9 @@ impl Control {
                     (Some(remote), None) => clip
                         .wav()
                         .and_then(|wav| remote.transcribe(wav, stopped, timeout)),
-                    (None, Some(local)) => local.recognize(clip.samples(), stopped, timeout),
+                    (None, Some(local)) => clip
+                        .amplified(permit.local_gain)
+                        .and_then(|audio| local.recognize(audio.samples(), stopped, timeout)),
                     _ => Err("识别器配置无效。".into()),
                 };
                 match result {

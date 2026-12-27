@@ -53,6 +53,20 @@ pub record Recognition {
     service: String
     timeout_ms: I64
     capped: Bool
+    local_gain: I64
+}
+
+// 只在本机转写前提升弱声。以整段绝对峰值估算最接近半量程的整数倍数。
+// 不压低强声，不逐块改变增益。此处只接收通过静音检查后的峰值。
+fn gain_for_peak(peak: I64) -> I64 {
+    const gain = (16384 + (peak / 2)) / peak
+    if gain > 8 {
+        return 8
+    }
+    if gain < 1 {
+        return 1
+    }
+    return gain
 }
 
 /// 一窗一实例。只决定动作，不持有麦克风、模型或发送权限。
@@ -155,11 +169,18 @@ strand Dictate @1 {
                     service: "",
                     timeout_ms: 25000 + ((frames / 8000) * 1000),
                     capped: cut,
+                    local_gain: gain_for_peak(peak),
                 })
             }
             remote(service) => {
                 return ok(
-                    Recognition { engine: "", service: service, timeout_ms: 90000, capped: cut },
+                    Recognition {
+                        engine: "",
+                        service: service,
+                        timeout_ms: 90000,
+                        capped: cut,
+                        local_gain: 1,
+                    },
                 )
             }
             local_system => {

@@ -147,6 +147,21 @@ impl Clip {
             .max()
             .unwrap_or(0)
     }
+    /// Apply a fixed integer gain in place, consuming the clip on error.
+    /// A caller cannot observe partially scaled samples or a wrapped value.
+    pub fn amplified(mut self, gain: u8) -> Result<Self, String> {
+        if !(1..=8).contains(&gain) {
+            return Err("录音增益超出范围。".into());
+        }
+        if gain != 1 {
+            for sample in &mut self.samples {
+                *sample = sample
+                    .checked_mul(i16::from(gain))
+                    .ok_or("录音增益会导致削波。")?;
+            }
+        }
+        Ok(self)
+    }
     pub fn wav(&self) -> Result<Vec<u8>, String> {
         x_mic::dictation_wav(&self.samples)
     }
