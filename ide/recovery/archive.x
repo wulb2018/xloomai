@@ -201,6 +201,13 @@ pub choice Handoff {
     delivered
 }
 
+/// 持有任务锁期间核实出的唯一后续操作。接续不携带命令与输出。
+pub choice NoticeStep {
+    show_local(notice: Notice, message: String)
+    post_missing(notice: Notice, message: String, checkpoint: Bool)
+    send_result(notice: Notice)
+}
+
 /// 首次登记的监督进程每次只收到等待时间或待保存的通知。
 pub choice WatchStep {
     poll(after_ms: I64)
@@ -352,47 +359,119 @@ strand Archive @1 {
         windows: Bool,
     ) -> Result[Notice, ArchiveError] uses fire {
         hold {
-            if not prepared_here or received or pinned != some(expected) or destination != some(
-                recipient,
-            ) {
-                return err(ArchiveError.changed)
-            }
-            if offered.is_some() {
-                const checked = terminal_view(
-                    expected: expected,
-                    recipient: recipient,
-                    include_output: false,
-                )?
-                return ok(checked.notice)
-            }
-            const input = plan()?
-            if approved != some(input) {
-                return err(ArchiveError.changed)
-            }
-            const saved = read_saved()?
-            const live = verify(saved)?
-            if live.recover(
-                intent: input.intent(windows)?,
-                current: expected,
-            ) != jobs.Recovery.deliver {
-                return err(ArchiveError.changed)
-            }
-            if saved.progress != live {
-                const complete = catch_up(saved: saved, live: live)?
-                const result = fire store_archive(windows: windows, saved: saved, next: complete)
-                    compensate none
-                visible_archive(result)?
-            }
-            const current = read_saved()?
-            if current.progress != live or verify(
-                current,
-            )? != live or plan()? != input or read_saved()? != current {
-                return err(ArchiveError.changed)
-            }
-            const notice = Notice { recipient: recipient, result: live }
-            set offered = copy(some(notice))
-            return ok(notice)
+            const result = fire restore_seal(
+                expected: expected,
+                recipient: recipient,
+                windows: windows,
+            )
+                compensate none
+            return result
         }
+    }
+
+    /// 受信桌面在任务锁内重新采样。只在明确复核、原件缺失且无失败标记时尝试补档。
+    /// expected: 任务和监督者身份
+    /// recipient: 本次确认的接收方
+    /// action: 由 Studio 核实的 restore、review、output 或 resume
+    /// windows: 按原平台核对任务意图
+    /// present: 外部通知是否存在。宿主仍须逐字段比对原件
+    /// failed: 监督者是否留下失败标记
+    tool desktop_notice(
+        expected: jobs.Lease,
+        recipient: Recipient,
+        action: String,
+        windows: Bool,
+        present: Bool,
+        failed: Bool,
+    ) -> Result[NoticeStep, ArchiveError] uses fire {
+        hold {
+            const review_only = action == "restore" or action == "review"
+            const inspect = action == "output"
+            if not review_only and not inspect and action != "resume" {
+                return err(ArchiveError.invalid)
+            }
+            if (review_only and received) or (not review_only and (not present or failed)) {
+                return err(ArchiveError.changed)
+            }
+            const checkpoint = action == "restore" and not present and not failed
+            if checkpoint {
+                fire restore_seal(expected: expected, recipient: recipient, windows: windows)?
+                    compensate none
+            }
+            const terminal = terminal_view(
+                expected: expected,
+                recipient: recipient,
+                include_output: inspect,
+            )?
+            if inspect {
+                return ok(NoticeStep.show_local(notice: terminal.notice, message: terminal.output))
+            }
+            if action == "resume" {
+                return ok(NoticeStep.send_result(notice: terminal.notice))
+            }
+            const status = match present {
+                true => "终态一致"
+                false => "已补回终态"
+            }
+            const report = "\{expected.task} · \{status}。未执行命令，未发送通知。可用 /常驻输出 查看。"
+            if present {
+                return ok(NoticeStep.show_local(notice: terminal.notice, message: report))
+            }
+            return ok(
+                NoticeStep.post_missing(
+                    notice: terminal.notice,
+                    message: report,
+                    checkpoint: checkpoint,
+                ),
+            )
+        }
+    }
+
+    fn restore_seal(
+        expected: jobs.Lease,
+        recipient: Recipient,
+        windows: Bool,
+    ) -> Result[Notice, ArchiveError] uses fire {
+        if not prepared_here or received or pinned != some(expected) or destination != some(
+            recipient,
+        ) {
+            return err(ArchiveError.changed)
+        }
+        if offered.is_some() {
+            const checked = terminal_view(
+                expected: expected,
+                recipient: recipient,
+                include_output: false,
+            )?
+            return ok(checked.notice)
+        }
+        const input = plan()?
+        if approved != some(input) {
+            return err(ArchiveError.changed)
+        }
+        const saved = read_saved()?
+        const live = verify(saved)?
+        if live.recover(
+            intent: input.intent(windows)?,
+            current: expected,
+        ) != jobs.Recovery.deliver {
+            return err(ArchiveError.changed)
+        }
+        if saved.progress != live {
+            const complete = catch_up(saved: saved, live: live)?
+            const result = fire store_archive(windows: windows, saved: saved, next: complete)
+                compensate none
+            visible_archive(result)?
+        }
+        const current = read_saved()?
+        if current.progress != live or verify(
+            current,
+        )? != live or plan()? != input or read_saved()? != current {
+            return err(ArchiveError.changed)
+        }
+        const notice = Notice { recipient: recipient, result: live }
+        set offered = copy(some(notice))
+        return ok(notice)
     }
 
     // 先核对整段缺失记录，再一次替换短任务回执。中途有缺口时不推进游标。
@@ -725,7 +804,10 @@ strand Archive @1 {
                     return ok(WatchStep.poll(150))
                 }
                 ok(ready) => {
-                    const receipt = offer_notice(expected: expected, recipient: recipient) else |e| {
+                    const receipt = offer_notice(
+                        expected: expected,
+                        recipient: recipient,
+                    ) else |e| {
                         return err(DispatchError.archive(e))
                     }
                     match receipt {

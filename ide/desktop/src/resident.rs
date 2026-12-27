@@ -355,6 +355,23 @@ enum WatchStep {
     Seal { notice: Value },
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum NoticeStep {
+    ShowLocal {
+        notice: Value,
+        message: String,
+    },
+    PostMissing {
+        notice: Value,
+        message: String,
+        checkpoint: bool,
+    },
+    SendResult {
+        notice: Value,
+    },
+}
+
 pub fn handle(
     id: &str,
     owner: &Value,
@@ -362,6 +379,11 @@ pub fn handle(
     mut receive: impl FnMut(&Value) -> std::result::Result<(), String>,
 ) -> Result<(String, Option<Value>)> {
     let home = location(id)?;
+    let _guard = if action == "stop" {
+        None
+    } else {
+        Some(lock(&home).map_err(|_| "任务仍在运行或归档，请稍后核对")?)
+    };
     if read(&home.join("owner"))? != *owner {
         return Err("请切回原项目与模型".into());
     }
@@ -377,68 +399,69 @@ pub fn handle(
         }
         return Ok(("已请求停止，请用 /常驻任务 核对终态。".into(), None));
     }
-    let _guard = lock(&home).map_err(|_| "任务仍在运行或归档，请稍后核对")?;
-    if matches!(action, "restore" | "review") {
-        // Only explicit local review may finish an interrupted archive. A notice
-        // already on disk is evidence to compare, never a reason to change state.
-        let path = home.join("notice");
-        let before = match path.symlink_metadata() {
-            Ok(_) => Some(read(&path)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        let unknown = "未找到可复核的未交付终态。请核实任务记录，不要重跑。";
-        let archive = Archive::open(&home, id, owner, false).map_err(|_| unknown)?;
-        let key = json!({"expected":archive.lease,"recipient":owner});
-        if action == "restore" && before.is_none() && !home.join("failed").try_exists()? {
-            let mut request = key.clone();
-            request["windows"] = json!(true);
-            archive
-                .call("restore_notice", request)
-                .map_err(|_| unknown)?;
+    // Re-sample under the task lock. Keep the external record out of X: it
+    // must match the independently recovered notice in full before delivery.
+    let path = home.join("notice");
+    let before = match path.symlink_metadata() {
+        Ok(_) => Some(read(&path)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let failed = home.join("failed").try_exists()?;
+    let reviewing = matches!(action, "restore" | "review");
+    let unknown = "未找到可复核的未交付终态。请核实任务记录，不要重跑。";
+    let archive = Archive::open(&home, id, owner, false).map_err(|_| unknown)?;
+    let step: NoticeStep = serde_json::from_value(
+        archive
+            .call(
+                "desktop_notice",
+                json!({
+                    "expected":archive.lease, "recipient":owner, "action":action, "windows":true,
+                    "present":before.is_some(), "failed":failed,
+                }),
+            )
+            .map_err(|_| unknown)?,
+    )?;
+    let (notice, message, checkpoint) = match step {
+        NoticeStep::ShowLocal { notice, message }
+            if before.is_some() && (reviewing || (action == "output" && !failed)) =>
+        {
+            (notice, Some(message), false)
+        }
+        NoticeStep::PostMissing {
+            notice,
+            message,
+            checkpoint,
+        } if reviewing && before.is_none() && checkpoint == (action == "restore" && !failed) => {
+            (notice, Some(message), checkpoint)
+        }
+        NoticeStep::SendResult { notice } if action == "resume" && before.is_some() && !failed => {
+            (notice, None, false)
+        }
+        _ => return Err(unknown.into()),
+    };
+    if notice["recipient"] != *owner
+        || notice["result"]["lease"] != archive.lease
+        || read(&home.join("owner"))? != *owner
+        || home.join("failed").try_exists()? != failed
+    {
+        return Err(unknown.into());
+    }
+    if let Some(original) = before {
+        if original != notice {
+            return Err("终态不一致，已保留原件。".into());
+        }
+    } else {
+        if checkpoint {
             archive.rt.save(WAIT).map_err(|_| unknown)?;
         }
-        let notice = archive.call("review_notice", key).map_err(|_| unknown)?;
-        if notice["recipient"] != *owner || notice["result"]["lease"] != archive.lease {
-            return Err(unknown.into());
-        }
-        let status = if let Some(previous) = before {
-            if previous != notice {
-                return Err("终态不一致，已保留原件。".into());
-            }
-            "终态一致"
-        } else {
-            publish(&home, "notice", &notice)?;
-            "已补回终态"
-        };
-        if read(&path)? != notice {
-            return Err(unknown.into());
-        }
-        return Ok((
-            format!("{id} · {status}。未执行命令，未发送通知。可用 /常驻输出 查看。"),
-            None,
-        ));
+        publish(&home, "notice", &notice)?;
     }
-    if home.join("failed").try_exists()? {
-        return Err("请先核实任务记录，勿重跑。".into());
+    if read(&path)? != notice {
+        return Err(unknown.into());
     }
-    let notice = read(&home.join("notice")).map_err(|_| "尚未核实终态，请勿重复执行")?;
-    let archive = Archive::open(&home, id, owner, false)?;
-    let output = match action {
-        "output" => true,
-        "resume" => false,
-        _ => return Err("无效请求".into()),
-    };
-    let view = archive.call(
-        "inspect_notice",
-        json!({"expected":archive.lease,"recipient":owner,"include_output":output}),
-    )?;
-    if notice != view["notice"] {
-        return Err("任务记录不一致".into());
-    }
-    if output {
-        let message = view["output"].as_str().ok_or("任务输出无效")?;
-        return Ok((message.to_owned(), None));
+    if let Some(text) = message {
+        return Ok((text, None));
     }
     receive(&notice)?;
     if archive.call("accept_notice", json!({"expected":notice}))? != true {
