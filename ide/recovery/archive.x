@@ -141,8 +141,13 @@ pub record TerminalView {
 }
 
 fn channel_view(name: String, parts: List[Bytes], cut: Bool) -> String {
-    const raw = Bytes.join(parts)
-    var label = "\{name} · \{raw.len()} 字节"
+    const data = Bytes.join(parts)
+    var raw = data
+    var label = "\{name} · \{data.len()} 字节"
+    if data.len() > 65536 {
+        set raw = data.slice(start: 0, end: 65536)
+        set label = "\{label} · 仅显示前 65536 字节"
+    }
     if cut {
         set label = "\{label} · 已截断"
     }
@@ -155,25 +160,18 @@ fn channel_view(name: String, parts: List[Bytes], cut: Bool) -> String {
 fn terminal_output(saved: JobArchive, exit: os.Completion) -> Result[String, ArchiveError] {
     var out: List[Bytes] = []
     var errors: List[Bytes] = []
-    var written: I64 = 0
-    var reported: I64 = 0
     for event in saved.events {
         match event.channel {
             some(stdout) => {
-                set written = written + event.payload.len()
                 out.push(event.payload)
             }
             some(stderr) => {
-                set reported = reported + event.payload.len()
                 errors.push(event.payload)
             }
             some(terminal) => {
                 return err(ArchiveError.invalid)
             }
             none => {}
-        }
-        if written > 65536 or reported > 65536 {
-            return err(ArchiveError.full)
         }
     }
     const status = match exit.status {
@@ -303,6 +301,111 @@ strand Archive @1 {
             )?
             return ok(checked.notice)
         }
+    }
+
+    /// 原接收方明确核实缺失通知。只补读已完成的监督记录，不启动或确认任务。
+    /// expected: 重新登记时核对过的原任务身份
+    /// recipient: 原项目、会话、配置代和模型
+    /// windows: 按原平台核对意图和文件名
+    tool restore_notice(
+        expected: jobs.Lease,
+        recipient: Recipient,
+        windows: Bool,
+    ) -> Result[Notice, ArchiveError] uses fire {
+        hold {
+            if not prepared_here or received or pinned != some(expected) or destination != some(
+                recipient,
+            ) {
+                return err(ArchiveError.changed)
+            }
+            if offered.is_some() {
+                const checked = terminal_view(
+                    expected: expected,
+                    recipient: recipient,
+                    include_output: false,
+                )?
+                return ok(checked.notice)
+            }
+            const input = plan()?
+            if approved != some(input) {
+                return err(ArchiveError.changed)
+            }
+            const saved = read_saved()?
+            const live = verify(saved)?
+            if live.recover(
+                intent: input.intent(windows)?,
+                current: expected,
+            ) != jobs.Recovery.deliver {
+                return err(ArchiveError.changed)
+            }
+            if saved.progress != live {
+                const complete = catch_up(saved: saved, live: live)?
+                const result = fire store_archive(windows: windows, saved: saved, next: complete)
+                    compensate none
+                match result {
+                    ok(stored(_)) => {}
+                    err(publish_failed(issue)) => {
+                        // 目录同步尚未证实时保留监督日志，必须重新读取并逐段核对。
+                        const proof = issue.evidence
+                        if proof.visible != some(
+                            true,
+                        ) or not proof.file_synced or proof.directory_synced {
+                            return err(ArchiveError.publish_failed(issue))
+                        }
+                    }
+                    err(reason) => {
+                        return err(reason)
+                    }
+                    _ => {
+                        return err(ArchiveError.changed)
+                    }
+                }
+            }
+            const current = read_saved()?
+            if current.progress != live or verify(
+                current,
+            )? != live or plan()? != input or read_saved()? != current {
+                return err(ArchiveError.changed)
+            }
+            const notice = Notice { recipient: recipient, result: live }
+            set offered = copy(some(notice))
+            return ok(notice)
+        }
+    }
+
+    // 先核对整段缺失记录，再一次替换短任务回执。中途有缺口时不推进游标。
+    fn catch_up(saved: JobArchive, live: jobs.Progress) -> Result[JobArchive, ArchiveError] {
+        if live.sequence > 128 {
+            return err(ArchiveError.full)
+        }
+        var cursor = saved.progress
+        var events = saved.events
+        var bytes: I64 = 0
+        while cursor.sequence < live.sequence {
+            const found = supervisor.next(
+                lease: cursor.lease,
+                sequence: cursor.sequence,
+                timeout_ms: 0,
+            ) else |why| {
+                return err(ArchiveError.host(why))
+            }
+            const event = found else {
+                return err(ArchiveError.changed)
+            }
+            set bytes = bytes + event.payload.len()
+            // 每路 64 KiB 是未读缓冲容量，已经消费的多段输出可能更多。
+            if bytes > 1048576 {
+                return err(ArchiveError.full)
+            }
+            if cursor.phase == jobs.Phase.uncertain or not cursor.accept(event) {
+                return err(ArchiveError.changed)
+            }
+            events.push(event)
+        }
+        if cursor != live {
+            return err(ArchiveError.changed)
+        }
+        return ok(JobArchive { version: 2, progress: cursor, events: events })
     }
 
     /// 只读核对已封存的通知。不能用查看操作领取此前未交接的结果。
@@ -741,6 +844,16 @@ strand Archive @1 {
         var events = saved.events
         events.push(update)
         const next = JobArchive { version: 2, progress: cursor, events: events }
+        const result = fire store_archive(windows: windows, saved: saved, next: next)
+            compensate none
+        return result
+    }
+
+    fn store_archive(
+        windows: Bool,
+        saved: JobArchive,
+        next: JobArchive,
+    ) -> Result[Transfer, ArchiveError] uses fire {
         const data = json.encode(next).bytes()
         if data.len() > 1048576 {
             return err(ArchiveError.full)

@@ -385,8 +385,8 @@ pub fn handle(
     }
     let _guard = lock(&home).map_err(|_| "任务仍在运行或归档，请稍后核对")?;
     if action == "/核实常驻" {
-        // Never begin a job, claim a notice or contact the recipient here.
-        // Only the X archive can attest to a previously saved, undelivered result.
+        // Only explicit local review may finish an interrupted archive. A notice
+        // already on disk is evidence to compare, never a reason to change state.
         let path = home.join("notice");
         let before = match path.symlink_metadata() {
             Ok(_) => Some(read(&path)?),
@@ -395,12 +395,16 @@ pub fn handle(
         };
         let unknown = "未找到可复核的未交付终态。请核实任务记录，不要重跑。";
         let archive = Archive::open(&home, id, owner, false).map_err(|_| unknown)?;
-        let notice = archive
-            .call(
-                "review_notice",
-                json!({"expected":archive.lease,"recipient":owner}),
-            )
-            .map_err(|_| unknown)?;
+        let key = json!({"expected":archive.lease,"recipient":owner});
+        if before.is_none() && !home.join("failed").try_exists()? {
+            let mut request = key.clone();
+            request["windows"] = json!(true);
+            archive
+                .call("restore_notice", request)
+                .map_err(|_| unknown)?;
+            archive.rt.save(WAIT).map_err(|_| unknown)?;
+        }
+        let notice = archive.call("review_notice", key).map_err(|_| unknown)?;
         if notice["recipient"] != *owner || notice["result"]["lease"] != archive.lease {
             return Err(unknown.into());
         }
