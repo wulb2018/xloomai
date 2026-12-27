@@ -323,7 +323,7 @@ wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin
 
 ### 7.3　脚本做了什么
 
-- 仓库在 Windows 磁盘上（WSL 里路径以 `/mnt/` 开头）时，脚本先把源码复制到 WSL 自己的磁盘 `~/.cache/xloom-<工作目录的名字>`（例如 `xloom-xloomai.com`），不复制 `target/` 和 `.git/`，然后在那里编译和测试。
+- 仓库在 Windows 磁盘上（WSL 里路径以 `/mnt/` 开头）时，脚本先把源码复制到 WSL 自己的磁盘 `~/.cache/xloom-<工作目录的名字>`（例如 `xloom-xloomai.com`），只同步源码和测试需要的文件，在副本中编译和测试。两种复制方式都会跳过根目录的 .git、target，以及 ide/target、ide/desktop/target、ide/dist、tools/bench/target、tools/fuzz/target。用例中的同名目录照常复制，下文提到的参考镜像单独带入。
 - 这样做有三个原因：WSL 读写 Windows 磁盘很慢；Linux 的编译产物不会混进 Windows 的 `target/`；各个工作目录用各自的副本，几个会话同时跑也互不干扰。
 - 每次运行都会按内容比较，把变了的文件复制过去（装了 `rsync` 时；没有时全部重新复制，编译会慢几分钟），所以 Windows 上刚改的用例会立即生效，删掉的用例也不会残留。副本里的时间是复制的时间，不是 Windows 上的，这样 `cargo` 才不会把改过的源码当作没改。**脚本不会往 Windows 的仓库里写任何东西。**
 - 脚本编译整个工作区，包括 `runtime/`。

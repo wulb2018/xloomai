@@ -70,18 +70,26 @@ case "$ROOT" in
         # cargo 只看文件的时间，不看内容：时间比上次编译早，就当作没有改过。所以不能把 Windows 上的时间带过来，
         # 否则上一轮还在编译时改的源码，下一轮不会重新编译，测的是旧代码。
         # 按内容比较：变了的文件时间写成现在，没变的不动（下次编译更快），Windows 上删掉的这里也删掉，不会误跑。
-        # ide/ 是单独的工作区，这里不编译它；它的编译产物有十几 GB。
+        # 只排除已知工作区的产物，保留示例和用例里同名的 target 目录。
+        # rsync 从传输根匹配，tar 的条目带 ./ 前缀。两条路径共用一份清单。
+        omit=(target .git ide/target ide/desktop/target ide/dist tools/bench/target tools/fuzz/target)
+        rsync_excludes=()
+        tar_excludes=()
+        for path in "${omit[@]}"; do
+            rsync_excludes+=("--exclude=/$path")
+            tar_excludes+=("--exclude=./$path")
+        done
         by_content="$WORK/target/.copied-by-content"
         if ! command -v rsync >/dev/null 2>&1 || [ ! -f "$by_content" ]; then
             # 没有 rsync，或者现有的副本是带着时间复制的，已经编译出来的可能是旧代码：清掉源码（保留 target/），全部重来。
             find "$WORK" -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
         fi
         if command -v rsync >/dev/null 2>&1; then
-            rsync -rlpc --delete --exclude=/target --exclude=/.git --exclude=/ide/target --exclude=/ide/dist "$ROOT/" "$WORK/" || exit 2
+            rsync -rlpc --delete "${rsync_excludes[@]}" "$ROOT/" "$WORK/" || exit 2
             mkdir -p "$WORK/target" && touch "$by_content"
         else
             rm -f "$by_content"
-            tar -C "$ROOT" --exclude=./target --exclude=./.git --exclude=./ide/target --exclude=./ide/dist -cf - . | tar -C "$WORK" -xmf - || exit 2
+            tar -C "$ROOT" "${tar_excludes[@]}" -cf - . | tar -C "$WORK" -xmf - || exit 2
         fi
         # 运行时的测试要用 Rust 写的参考镜像。它们只能在 Windows 上生成（runtime/rebuild-r1.ps1），
         # 两个系统共用同一份，所以把已经生成的带过来。
