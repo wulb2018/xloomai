@@ -1458,9 +1458,7 @@ strand Studio @1 {
         }
         const path = local_path(field(v: call.args, key: "path"))
         const parts = path.split("/")
-        if parts.len() < 3 or not parts[0].lower().chars().take(1).all(
-            |c| c >= 'a' and c <= 'z',
-        ) {
+        if parts.len() < 3 {
             return none
         }
         var depth = parts.len() - 1
@@ -1491,7 +1489,12 @@ strand Studio @1 {
         if revision.is_empty() or desk.read_text("apps/\{active}.json").unwrap_or("") != revision {
             return none
         }
-        const exe = local_path("\{kit.place()}/x.exe")
+        const exe = match installed_tool(bin: kit.place(), stem: "x") {
+            ok(location) => local_path(location)
+            err(_) => {
+                return none
+            }
+        }
         var args: List[String] = []
         var folder = ""
         var request = ""

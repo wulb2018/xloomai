@@ -28,11 +28,10 @@ fn private_piece(item: String) -> Bool {
 }
 
 fn file_ok(path: String) -> Bool {
-    if path.len() < 5 or not path.contains(":/") or text.slice(s: path, start: 1, end: 3) != ":/" {
+    const pieces = disk_parts(path) else {
         return false
     }
-    const inner = text.slice(s: path, start: 3, end: path.len())
-    return safe_path(inner) and not inner.split("/").any(|p| private_piece(p))
+    return not pieces.any(|p| private_piece(p))
 }
 
 // String.len() 按 UTF-8 字节计，text.slice 按字符计。这里按目录段处理。

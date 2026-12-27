@@ -110,6 +110,44 @@ pub fn (kit: Kit) executable(stem: String) -> Option[String] {
     return artifact_name(target: kit.target, stem: stem)
 }
 
+// Windows 将扩展名前的设备名也当成保留名。路径预检不替代宿主核权。
+fn windows_name(item: String) -> Bool {
+    if item.is_empty() or item.trim() != item or item.ends_with(".") {
+        return false
+    }
+    for c in item.chars() {
+        if text.code(c) < 32 or "\\/:*?\u{22}<>|\u{fffd}".contains("\{c}") {
+            return false
+        }
+    }
+    const base = item.lower().split(".")[0].trim()
+    if ["con", "prn", "aux", "nul", "conin$", "conout$"].contains(base) {
+        return false
+    }
+    if base.starts_with("com") or base.starts_with("lpt") {
+        const rest = base.chars().skip(3)
+        return rest.len() != 1 or not "123456789¹²³".contains("\{rest[0]}")
+    }
+    return true
+}
+
+// 来自模型的桌面资源只认本机磁盘。保留原分量，不能在授权前折叠重复分隔符、点或双点。
+fn disk_parts(path: String) -> Option[List[String]] {
+    const raw = os.wide(path)
+    const parsed = raw.path()
+    if not parsed.absolute or parsed.kind != os.Prefix.disk or parsed.parts.is_empty() {
+        return none
+    }
+    const words = path.split("/").skip(1)
+    if words.len() != parsed.parts.len() or not os.Relative { names: parsed.parts }.valid(true) {
+        return none
+    }
+    if not words.all(|item| not item.starts_with(".") and windows_name(item)) {
+        return none
+    }
+    return some(words)
+}
+
 fn artifact_name(target: release.Platform, stem: String) -> Option[String] {
     if stem.trim() != stem or stem.is_empty() or stem.starts_with(
         ".",
@@ -124,10 +162,7 @@ fn artifact_name(target: release.Platform, stem: String) -> Option[String] {
         }
     }
     if target == release.Platform.windows_x64 {
-        const base = stem.lower().split(".")[0]
-        if " con prn aux nul com1 com2 com3 com4 com5 com6 com7 com8 com9 lpt1 lpt2 lpt3 lpt4 lpt5 lpt6 lpt7 lpt8 lpt9 ".contains(
-            " \{base} ",
-        ) {
+        if not windows_name(stem) {
             return none
         }
         return some("\{stem}.exe")
