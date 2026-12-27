@@ -990,8 +990,10 @@ impl Session {
                     }
                     if text == "/常驻任务" {
                         let items = crate::resident::list(&owner).map_err(why)?;
-                        let page =
-                            studio.query("xide.Studio", "resident_page", json!({"items":items}))?;
+                        let mut args = identity;
+                        args["items"] = Value::Array(items);
+                        let result = studio.query("xide.Studio", "resident_overview", args)?;
+                        let page = &result["ok"];
                         let text = page["report"].as_str().ok_or("常驻任务清单无效")?;
                         let rows = page["rows"].as_array().ok_or("常驻任务清单无效")?;
                         post(json!({"event":"answer","text":text,"residentRows":rows}));

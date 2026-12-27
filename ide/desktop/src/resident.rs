@@ -81,12 +81,31 @@ pub fn list(owner: &Value) -> Result<Vec<Value>> {
             continue;
         }
         let lock_state = lock_state(&home);
+        let notice = home.join("notice");
+        let present = match notice.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            _ => true,
+        };
+        let failed = home.join("failed").try_exists()?;
+        let body = if present && lock_state == "free" && !failed {
+            read(&notice)
+                .ok()
+                .filter(|n| n["recipient"] == *owner)
+                .map(|n| n.to_string())
+                .filter(|s| s.len() <= 65536)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         rows.push(json!({
-            "task": id,
-            "lock_state": lock_state,
-            "notice": home.join("notice").try_exists()?,
-            "failed": home.join("failed").try_exists()?,
-            "stopped": home.join("stop").try_exists()?,
+            "fact": {
+                "task": id,
+                "lock_state": lock_state,
+                "notice": present,
+                "failed": failed,
+                "stopped": home.join("stop").try_exists()?,
+            },
+            "body": body,
         }));
     }
     Ok(rows)
@@ -404,38 +423,21 @@ pub fn handle(
     }
     let notice = read(&home.join("notice")).map_err(|_| "尚未核实终态，请勿重复执行")?;
     let archive = Archive::open(&home, id, owner, false)?;
-    let state = archive.call(
-        "take_notice",
-        json!({"expected":archive.lease,"recipient":owner}),
+    let output = match action {
+        "/常驻输出" => true,
+        "/接续常驻" => false,
+        _ => return Err("无效请求".into()),
+    };
+    let view = archive.call(
+        "inspect_notice",
+        json!({"expected":archive.lease,"recipient":owner,"include_output":output}),
     )?;
-    let snap = archive.call("snapshot", json!({}))?;
-    if !matches!(state.as_str(), Some("review" | "delivered"))
-        || notice["recipient"] != *owner
-        || notice["result"] != snap["progress"]
-        || notice["result"]["lease"] != archive.lease
-    {
+    if notice != view["notice"] {
         return Err("任务记录不一致".into());
     }
-    if action == "/常驻输出" {
-        use base64::Engine;
-        let mut message = format!("{} · {}\n", id, snap["progress"]["phase"]);
-        for channel in ["stdout", "stderr"] {
-            let mut bytes = Vec::new();
-            for e in snap["events"].as_array().ok_or("缺少记录")? {
-                if e["channel"] == channel {
-                    bytes.extend(
-                        base64::engine::general_purpose::STANDARD
-                            .decode(e["payload"].as_str().ok_or("输出损坏")?)?,
-                    );
-                }
-            }
-            let body = String::from_utf8_lossy(&bytes);
-            message.push_str(&format!("\n{channel}\n{body}\n"));
-        }
-        return Ok((message, None));
-    }
-    if action != "/接续常驻" {
-        return Err("无效请求".into());
+    if output {
+        let message = view["output"].as_str().ok_or("任务输出无效")?;
+        return Ok((message.to_owned(), None));
     }
     receive(&notice)?;
     if archive.call("accept_notice", json!({"expected":notice}))? != true {

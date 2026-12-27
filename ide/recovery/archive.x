@@ -134,6 +134,67 @@ pub record Notice {
     result: jobs.Progress
 }
 
+/// 查看时只向本机展示双路输出，接续时返回的 output 为空。
+pub record TerminalView {
+    notice: Notice
+    output: String
+}
+
+fn channel_view(name: String, parts: List[Bytes], cut: Bool) -> String {
+    const raw = Bytes.join(parts)
+    var label = "\{name} · \{raw.len()} 字节"
+    if cut {
+        set label = "\{label} · 已截断"
+    }
+    const decoded = text.decode(raw) else {
+        return "\{label} · 非完整 UTF-8，已替换无效字节\n\{text.decode_lossy(raw)}"
+    }
+    return "\{label}\n\{decoded}"
+}
+
+fn terminal_output(saved: JobArchive, exit: os.Completion) -> Result[String, ArchiveError] {
+    var out: List[Bytes] = []
+    var errors: List[Bytes] = []
+    var written: I64 = 0
+    var reported: I64 = 0
+    for event in saved.events {
+        match event.channel {
+            some(stdout) => {
+                set written = written + event.payload.len()
+                out.push(event.payload)
+            }
+            some(stderr) => {
+                set reported = reported + event.payload.len()
+                errors.push(event.payload)
+            }
+            some(terminal) => {
+                return err(ArchiveError.invalid)
+            }
+            none => {}
+        }
+        if written > 65536 or reported > 65536 {
+            return err(ArchiveError.full)
+        }
+    }
+    const status = match exit.status {
+        exited(code) => "退出码 \{code}"
+        signaled(number) => "信号 \{number}"
+        unknown => "退出状态未知"
+    }
+    const reason = match exit.reason {
+        some(requested) => " · 已请求停止"
+        some(deadline) => " · 已超时"
+        some(revoked) => " · 已撤权"
+        some(cancelled) => " · 已取消"
+        some(released) => " · 已释放"
+        some(failed) => " · 监督失败"
+        none => ""
+    }
+    const a = channel_view(name: "stdout", parts: out, cut: exit.out_cut)
+    const b = channel_view(name: "stderr", parts: errors, cut: exit.err_cut)
+    return ok("\{saved.progress.lease.task} · \{status}\{reason}\n\n\{a}\n\n\{b}\n")
+}
+
 /// claimed 必须先保存再交付。review 表示先前认领后未收到业务回执。
 pub choice Handoff {
     waiting
@@ -232,28 +293,63 @@ strand Archive @1 {
     /// 只核对曾经封存的未交付终态，不领取新通知，不确认收件。
     tool review_notice(expected: jobs.Lease, recipient: Recipient) -> Result[Notice, ArchiveError] {
         hold {
-            if not prepared_here or pinned != some(expected) or destination != some(
-                recipient,
-            ) or received {
+            if received {
                 return err(ArchiveError.changed)
             }
-            const notice = offered else {
+            const checked = terminal_view(
+                expected: expected,
+                recipient: recipient,
+                include_output: false,
+            )?
+            return ok(checked.notice)
+        }
+    }
+
+    /// 只读核对已封存的通知。不能用查看操作领取此前未交接的结果。
+    tool inspect_notice(
+        expected: jobs.Lease,
+        recipient: Recipient,
+        include_output: Bool,
+    ) -> Result[TerminalView, ArchiveError] {
+        hold {
+            return terminal_view(
+                expected: expected,
+                recipient: recipient,
+                include_output: include_output,
+            )
+        }
+    }
+
+    fn terminal_view(
+        expected: jobs.Lease,
+        recipient: Recipient,
+        include_output: Bool,
+    ) -> Result[TerminalView, ArchiveError] {
+        if not prepared_here or pinned != some(expected) or destination != some(recipient) {
+            return err(ArchiveError.changed)
+        }
+        const notice = offered else {
+            return err(ArchiveError.changed)
+        }
+        const saved = read_saved()?
+        const live = verify(saved)?
+        if notice.recipient != recipient or notice.result != saved.progress or live.lease != expected or live.sequence != saved.progress.sequence or (
+            live.acknowledged
+            and not received
+        ) or read_saved()? != saved {
+            return err(ArchiveError.changed)
+        }
+        const exit = match saved.progress.phase {
+            completed(result) => result
+            _ => {
                 return err(ArchiveError.changed)
-            }
-            const saved = read_saved()?
-            const live = verify(saved)?
-            if notice.recipient != recipient or notice.result != saved.progress or live != saved.progress or live.lease != expected or live.acknowledged or read_saved()? != saved {
-                return err(ArchiveError.changed)
-            }
-            match live.phase {
-                completed(_) => {
-                    return ok(notice)
-                }
-                _ => {
-                    return err(ArchiveError.changed)
-                }
             }
         }
+        var output = ""
+        if include_output {
+            set output = terminal_output(saved: saved, exit: exit)?
+        }
+        return ok(TerminalView { notice: notice, output: output })
     }
 
     /// 接收端已按完整通知持久入账才可调用。迟到或跨任务回执无效。

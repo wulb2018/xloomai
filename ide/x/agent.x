@@ -26,6 +26,12 @@ pub record ResidentFact {
     lock_state: String
 }
 
+/// 只读清单的补充证据。body 是终态通知，不含命令和输出，读不到时为空。
+pub record ResidentEntry {
+    fact: ResidentFact
+    body: String
+}
+
 /// 操作名只描述当前状态下可以申请的操作。实际执行时重新核对任务。
 pub record ResidentRow {
     task: String
@@ -1989,25 +1995,97 @@ strand Studio @1 {
 
     /// 显示当前项目和模型的任务，不读命令或输出，不发起操作。
     tool resident_list(items: List[ResidentFact]) -> String {
-        return task_page(items).report
+        return fact_page(items).report
     }
 
     /// 只读。目录、锁和通知是分次观察的，不能据此执行命令或交付结果。
     tool resident_page(items: List[ResidentFact]) -> ResidentPage {
-        return task_page(items)
+        return fact_page(items)
     }
 
-    fn task_page(items: List[ResidentFact]) -> ResidentPage {
+    fn fact_page(items: List[ResidentFact]) -> ResidentPage {
+        const entries = items.map(|item| ResidentEntry { fact: item, body: "" })
+        return task_page(items: entries, owner: none)
+    }
+
+    /// 桌面只传匹配当前接收方的条目。列表不认领、不写入、不打开任务输出。
+    tool resident_overview(
+        items: List[ResidentEntry],
+        link: Connection,
+        model: String,
+        profile: String,
+    ) -> Result[ResidentPage, String] {
+        const owner = notice_owner(link: link, model: model, profile: profile) else {
+            return err("请先打开原项目并选择模型。")
+        }
+        return ok(task_page(items: items, owner: some(owner)))
+    }
+
+    fn terminal_row(item: ResidentEntry, owner: JobRecipient) -> ResidentRow {
+        const task = item.fact.task
+        var row = ResidentRow {
+            task: task,
+            description: "终态通知无法核对，请检查原记录，勿重跑",
+            actions: [],
+        }
+        const notice = json.decode[JobNotice](item.body) else {
+            return row
+        }
+        if notice.result.lease.task != task {
+            return row
+        }
+        const base = receipt_key(notice: notice, owner: some(owner)) else {
+            return row
+        }
+        const body = json.encode(notice)
+        if as_json(item.body) != as_json(body) {
+            return row
+        }
+        const receipt = "\{base}.json"
+        const marker = "\{base}.attempt"
+        // 只要未核对成功，就不建议接续。输出有独立的归档核对流程。
+        set row.actions = ["output"]
+        set row.description = "接续记录无法核对，请检查会话，勿重发"
+        if missing_file(receipt) {
+            if missing_file(marker) {
+                set row.description = "有终态记录，待核对接续"
+                set row.actions = ["output", "resume"]
+            }
+            return row
+        }
+        if desk.read_text(receipt).unwrap_or("") != body {
+            return row
+        }
+        if missing_file(marker) {
+            set row.description = "已收件，未见接续记录"
+            set row.actions = ["output", "resume"]
+        } else if desk.read_text(marker).unwrap_or("") == fingerprint(body) {
+            set row.description = "已尝试接续，请核对会话，不会自动重发"
+        }
+        return row
+    }
+
+    fn task_page(items: List[ResidentEntry], owner: Option[JobRecipient]) -> ResidentPage {
         var lines: List[String] = []
         var rows: List[ResidentRow] = []
-        for item in items.sorted_by(|item| item.task) {
+        for entry in items.sorted_by(|r| r.fact.task) {
+            const item = entry.fact
             var description = "状态待核实，勿重跑"
             var actions: List[String] = []
             if item.lock_state == "free" {
                 if item.notice and not item.failed {
-                    set description = "有终态记录，查看或接续时核对"
-                    actions.push("output")
-                    actions.push("resume")
+                    match owner {
+                        some(who) => {
+                            const row = terminal_row(item: entry, owner: who)
+                            set description = row.description
+                            set actions = row.actions
+                        }
+                        none => {
+                            set description = "有终态记录，查看或接续时核对"
+                            actions.push("output")
+                            actions.push("resume")
+                        }
+                    }
                 } else if not item.notice {
                     if not item.failed {
                         set description = "执行状态未知，请先 /核实常驻，勿重跑"
@@ -2114,7 +2192,14 @@ strand Studio @1 {
         model: String,
         profile: String,
     ) -> Result[String, String] {
-        if notice_owner(link: link, model: model, profile: profile) != some(notice.recipient) {
+        return receipt_key(
+            notice: notice,
+            owner: notice_owner(link: link, model: model, profile: profile),
+        )
+    }
+
+    fn receipt_key(notice: JobNotice, owner: Option[JobRecipient]) -> Result[String, String] {
+        if owner != some(notice.recipient) {
             return err("请回到原项目和模型后再接收通知。")
         }
         const result = notice.result
