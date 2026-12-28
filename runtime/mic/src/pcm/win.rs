@@ -79,6 +79,9 @@ fn check(code: u32) -> io::Result<()> {
     }
 }
 const SIZE: u32 = size_of::<WAVEHDR>() as u32;
+// At 16 kHz three more 128 ms blocks can fill while the first awaits a read.
+// Playback still submits one block at a time.
+const INPUT_BLOCKS: usize = 4;
 struct Block {
     header: WAVEHDR,
     samples: [i16; 2048],
@@ -86,12 +89,13 @@ struct Block {
 struct Pcm {
     event: HANDLE,
     handle: HANDLE,
-    block: *mut Block,
+    blocks: Vec<*mut Block>,
+    head: usize,
     record: bool,
     busy: bool,
     queued: std::time::Instant,
 }
-// SAFETY: operation requires an exclusive borrow and the event, block and
+// SAFETY: operation requires an exclusive borrow and the event, blocks and
 // device are owned by this stream. WinMM has no thread-affinity requirement.
 unsafe impl Send for Pcm {}
 impl Device for WinMm {
@@ -145,40 +149,55 @@ impl Device for WinMm {
                 CloseHandle(event);
                 check(code)?;
             }
-            let block = Box::into_raw(Box::new(Block {
-                header: WAVEHDR::default(),
-                samples: [0; 2048],
-            }));
-            (*block).header.lpData = std::ptr::addr_of_mut!((*block).samples).cast();
-            (*block).header.dwBufferLength = 4096;
+            let count = if record { INPUT_BLOCKS } else { 1 };
             let mut pcm = Box::new(Pcm {
                 event,
                 handle,
-                block,
+                blocks: Vec::with_capacity(count),
+                head: 0,
                 record,
                 busy: false,
                 queued: std::time::Instant::now(),
             });
+            for _ in 0..count {
+                let block = Box::into_raw(Box::new(Block {
+                    header: WAVEHDR::default(),
+                    samples: [0; 2048],
+                }));
+                (*block).header.lpData = std::ptr::addr_of_mut!((*block).samples).cast();
+                (*block).header.dwBufferLength = 4096;
+                let header = &raw mut (*block).header;
+                let code = if record {
+                    waveInPrepareHeader(handle, header, SIZE)
+                } else {
+                    waveOutPrepareHeader(handle, header, SIZE)
+                };
+                if let Err(err) = check(code) {
+                    drop(Box::from_raw(block));
+                    return Err(err);
+                }
+                // Drop owns every prepared header, even on a partial open.
+                pcm.blocks.push(block);
+                if record {
+                    pcm.queue(block)?;
+                }
+            }
             if record {
-                check(waveInPrepareHeader(handle, &raw mut (*block).header, SIZE))?;
-                pcm.queue()?;
                 check(waveInStart(handle))?;
-            } else {
-                check(waveOutPrepareHeader(handle, &raw mut (*block).header, SIZE))?;
             }
             Ok(pcm)
         }
     }
 }
 impl Pcm {
-    fn queue(&mut self) -> io::Result<()> {
+    fn queue(&mut self, block: *mut Block) -> io::Result<()> {
         unsafe {
-            ResetEvent(self.event);
-            let header = &raw mut (*self.block).header;
+            let header = &raw mut (*block).header;
             if self.record {
                 (*header).dwBytesRecorded = 0;
                 check(waveInAddBuffer(self.handle, header, SIZE))?
             } else {
+                ResetEvent(self.event);
                 check(waveOutWrite(self.handle, header, SIZE))?
             }
         }
@@ -191,15 +210,21 @@ impl Pcm {
             return Ok(true);
         }
         match unsafe { WaitForSingleObject(self.event, ms) } {
-            WAIT_TIMEOUT if self.queued.elapsed() >= std::time::Duration::from_secs(5) => {
-                return Err(io::ErrorKind::NotConnected.into());
+            // Input notifications can coalesce. The oldest header may already
+            // be complete even if a previous poll consumed the only wakeup.
+            WAIT_TIMEOUT if self.record => {}
+            WAIT_TIMEOUT if self.queued.elapsed() < std::time::Duration::from_secs(5) => {
+                return Ok(false);
             }
-            WAIT_TIMEOUT => return Ok(false),
             WAIT_OBJECT_0 => {}
             _ => return Err(io::ErrorKind::NotConnected.into()),
         }
-        let flags = unsafe { std::ptr::read_unaligned(&raw const (*self.block).header.dwFlags) };
+        let block = self.blocks[self.head];
+        let flags = unsafe { std::ptr::read_unaligned(&raw const (*block).header.dwFlags) };
         self.busy = flags & WHDR_DONE == 0;
+        if self.busy && self.queued.elapsed() >= std::time::Duration::from_secs(5) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         Ok(!self.busy)
     }
 }
@@ -208,16 +233,23 @@ impl Stream for Pcm {
         if !self.record {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        // A previous malformed completion or failed requeue retires the stream.
+        if !self.busy {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         if !self.ready(0)? {
             return Ok(None);
         }
-        let b = unsafe { &*self.block };
-        let n = b.header.dwBytesRecorded as usize / 2;
-        if n == 0 || n > b.samples.len() {
+        let block = self.blocks[self.head];
+        let b = unsafe { &*block };
+        let bytes = b.header.dwBytesRecorded as usize;
+        let n = bytes / 2;
+        if n == 0 || bytes % 2 != 0 || n > b.samples.len() {
             return Err(io::ErrorKind::NotConnected.into());
         }
         let data = b.samples[..n].to_vec();
-        self.queue()?;
+        self.queue(block)?;
+        self.head = (self.head + 1) % self.blocks.len();
         Ok(Some(data))
     }
     fn play(&mut self, data: &[i16]) -> io::Result<usize> {
@@ -227,11 +259,12 @@ impl Stream for Pcm {
         if data.is_empty() || !self.ready(0)? {
             return Ok(0);
         }
-        let b = unsafe { &mut *self.block };
+        let block = self.blocks[0];
+        let b = unsafe { &mut *block };
         let n = data.len().min(b.samples.len());
         b.samples[..n].copy_from_slice(&data[..n]);
         b.header.dwBufferLength = (2 * n) as u32;
-        self.queue()?;
+        self.queue(block)?;
         Ok(n)
     }
 }
@@ -240,25 +273,35 @@ impl Drop for Pcm {
         // SAFETY: reset returns buffers to their owner. If a driver still owns
         // the header, never free its storage or reuse its event.
         unsafe {
-            let header = &raw mut (*self.block).header;
-            let (unprepared, closed) = if self.record {
+            if self.record {
                 waveInReset(self.handle);
-                (
-                    waveInUnprepareHeader(self.handle, header, SIZE),
-                    waveInClose(self.handle),
-                )
             } else {
                 let _ = self.ready(300);
                 waveOutReset(self.handle);
-                (
-                    waveOutUnprepareHeader(self.handle, header, SIZE),
-                    waveOutClose(self.handle),
-                )
-            };
-            if unprepared == 0 || closed == 0 {
-                drop(Box::from_raw(self.block))
             }
+            let handle = self.handle;
+            let record = self.record;
+            self.blocks.retain(|&block| {
+                let header = &raw mut (*block).header;
+                let code = if record {
+                    waveInUnprepareHeader(handle, header, SIZE)
+                } else {
+                    waveOutUnprepareHeader(handle, header, SIZE)
+                };
+                if code == 0 {
+                    drop(Box::from_raw(block));
+                }
+                code != 0
+            });
+            let closed = if record {
+                waveInClose(handle)
+            } else {
+                waveOutClose(handle)
+            };
             if closed == 0 {
+                for block in self.blocks.drain(..) {
+                    drop(Box::from_raw(block));
+                }
                 CloseHandle(self.event);
             }
         }
