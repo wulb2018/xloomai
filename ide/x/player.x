@@ -121,11 +121,18 @@ fn invoke_packet(surface: Surface, name: String, args: json.Value) -> Result[Exc
 }
 
 fn screen_reply(body: String) -> Panel {
-    return Panel { message: "", image: "", review: false, io: "", screen: body }
+    return Panel { meter: "", message: "", image: "", review: false, io: "", screen: body }
 }
 
 fn display_page(surface: Surface, info: String) -> Panel {
-    return Panel { message: info, image: "", review: false, io: "", screen: json.encode(surface) }
+    return Panel {
+        meter: "",
+        message: info,
+        image: "",
+        review: false,
+        io: "",
+        screen: json.encode(surface),
+    }
 }
 
 // 只在独立的试运行页面执行操作。发行包不包含试用脚本。

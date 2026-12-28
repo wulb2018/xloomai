@@ -140,7 +140,14 @@ fn mcp_reply(data: String, id: I64) -> Result[json.Value, String] {
 }
 
 fn transfer(exchange: Exchange) -> Panel {
-    return Panel { message: "", image: "", review: false, screen: "", io: json.encode(exchange) }
+    return Panel {
+        meter: "",
+        message: "",
+        image: "",
+        review: false,
+        screen: "",
+        io: json.encode(exchange),
+    }
 }
 
 fn credential_slot(name: String, target: json.Value) -> String {

@@ -141,7 +141,7 @@ fn needs_review(call: Action) -> Bool {
 }
 
 fn inspection(message: String) -> Panel {
-    return Panel { message: message, image: "", screen: "", io: "", review: true }
+    return Panel { meter: "", message: message, image: "", screen: "", io: "", review: true }
 }
 
 fn studio_help() -> String {

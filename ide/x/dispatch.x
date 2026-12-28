@@ -206,7 +206,7 @@ fn prompt(
     var messages = turns
     var extra = ""
     const stream = allowed == none
-    var output_limit: I64 = 8192
+    const limits = model_limits(provider: link.id, model: model, saved: link.limits)?
     if link.anthropic {
         set extra = ",\"system\":\{json.encode(instructions)}"
         if not link.effort.is_empty() {
@@ -214,10 +214,10 @@ fn prompt(
         }
     } else {
         var guidance = instructions
-        // 只调整已实测的主对话组合。其他兼容接口未必支持独立的思考预算。
-        if stream and link.id == "siliconflow" and model == "deepseek-ai/DeepSeek-V4.1-Flash" {
-            set extra = ",\"thinking_budget\":4096"
-            set output_limit = 16384
+        if limits.thinking > 0 {
+            set extra = ",\"thinking_budget\":\{limits.thinking}"
+        }
+        if stream and limits.thinking > 0 {
             set guidance = "\{instructions}\n生成应用时先实现最小能运行的版本。较长的实现拆分为多个小模块，每轮只写一个完整文件，必要时用 edit_file 分步补充。不要在回答中重复输出工具里的代码。"
         }
         set messages = [json.to_value(Message { role: "system", content: guidance })]
@@ -232,7 +232,11 @@ fn prompt(
     if stream and not link.anthropic {
         set extra = "\{extra},\"stream_options\":{\"include_usage\":true}"
     }
-    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":\{output_limit},\"stream\":\{json.encode(stream)},\"messages\":\{json.encode(messages)}\{extra}}"
+    const body = "{\"model\":\{json.encode(model)},\"max_tokens\":\{limits.output},\"stream\":\{json.encode(stream)},\"messages\":\{json.encode(messages)}\{extra}}"
+    // 主对话先组装完整请求再决定是否整理；纯文字摘要和帮手不得递归整理。
+    if not stream {
+        limits.check_input(estimate_tokens(body.len()))?
+    }
     return authorized(link: link, body: body)
 }
 
@@ -255,6 +259,12 @@ fn understand(response: net.Response, anthropic: Bool) -> Result[Step, String] {
         set tokens = number(v: v, key: "usage.input_tokens") + number(
             v: v,
             key: "usage.output_tokens",
+        ) + number(
+            v: v,
+            key: "usage.cache_read_input_tokens",
+        ) + number(
+            v: v,
+            key: "usage.cache_creation_input_tokens",
         )
         for b in blocks {
             const kind = field(v: b, key: "type")

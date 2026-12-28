@@ -263,6 +263,7 @@ function showResidents(rows) {
     b.onclick=()=>{if(active() && list.contains(b))action();};
     return b;
   };
+  $('contextMeter').hidden=true;
   $('heading').textContent='常驻任务 · '+rows.length;
   $('report').hidden=true;
   $('residentBoard').hidden=$('refreshResidents').hidden=false;
@@ -312,7 +313,9 @@ function showResidents(rows) {
   list.scrollTop=0;
   layout();
 }
-function show(message, error = false, review = false) {
+function show(message, error = false, review = false, meter = '') {
+  $('contextMeter').textContent = meter || '';
+  $('contextMeter').hidden = !meter;
   $('residentBoard').hidden=$('refreshResidents').hidden=true;
   $('residentList').replaceChildren();
   $('report').hidden=false;
@@ -1005,7 +1008,7 @@ windowChannel.receive( ({data:r}) => {
         }
         show(approvalText(page,prompt,extra)+suffix,false,true);
       }else{
-        show(r.text, false, r.review);
+        show(r.text, false, r.review, r.meter);
         if(Array.isArray(r.residentRows) && !r.review)showResidents(r.residentRows);
       }
       if (queued && $('review').hidden) { const next=queued; queued=''; submit(next); }

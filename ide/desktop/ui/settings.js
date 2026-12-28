@@ -52,7 +52,7 @@ function renderNames(extra = []) {
     const pick = document.createElement('button');
     pick.type = 'button'; pick.textContent = pick.title = name;
     pick.classList.toggle('chosen',name === $('model').value);
-    pick.onclick = () => {invalidate(); $('model').value = name; renderNames(extra);};
+    pick.onclick = () => {invalidate(); $('model').value = name; loadBudgets(); renderNames(extra);};
     group.append(pick);
     if (saved.includes(name)) {
       const remove = document.createElement('button');
@@ -84,16 +84,48 @@ function vendorChanged() {
   const channel = listener(id);
   $('destination').textContent = v ? speech && !channel?.chat ? v.url.replace(/\/chat\/completions$/, '/audio/transcriptions') : v.url : '';
   $('model').value = selection().profiles[id]?.[0] || presets(id)[0] || '';
+  loadBudgets();
   renderNames();
   $('notice').textContent = speech
     ? id ? '录音会发给所选识别服务，最长 '+(channel?.seconds || 300)+' 秒。试一下只发送合成静音。' : '录音留在本机。识别文字按上方设置发送，继续说话会重新计时。'
     : id ? '开发时会发送需求、项目源码、测试和诊断。试一下仅发测试问候。' : '输入 /示例 即可在本机制作随手记。';
   if (v?.keyed) $('notice').textContent += ' 同一厂商共用凭据。';
 }
+function budgets() {
+  if ($('budgets').hidden) return null;
+  return {context:$('contextLimit').valueAsNumber,output:$('outputLimit').valueAsNumber,
+    thinking:$('thinkingRow').hidden ? 0 : $('thinkingLimit').valueAsNumber};
+}
+function budgetHint() {
+  const limits=budgets(), hint=$('budgetHint');
+  if (!limits) return;
+  const {context,output,thinking}=limits;
+  const room=context-output-thinking;
+  const valid=[$('contextLimit'),$('outputLimit'),$('thinkingLimit')].every(el=>!el.required || el.validity.valid);
+  hint.classList.toggle('warn',!valid || room<=0);
+  const windowSize=context>=1000 && context%1000===0 ? context/1000+'K' : context.toLocaleString();
+  hint.textContent=!valid ? '请在各项允许的范围内填写整数。' :
+    room<=0 ? '请给输入留出空间，最大输出与思考预算之和必须小于上下文窗口。' :
+    windowSize+' 窗口 · 预留后可输入约 '+room.toLocaleString()+' tokens。接近 90% 时自动整理历史。实际容量以模型为准。';
+}
+function loadBudgets(reset=false) {
+  const id=$('vendor').value, model=$('model').value.trim();
+  const flash=id==='siliconflow' && model==='deepseek-ai/DeepSeek-V4.1-Flash';
+  const saved=reset ? null : config.limits?.[id]?.[model];
+  $('budgets').hidden=speech || !id;
+  $('thinkingRow').hidden=!flash;
+  $('contextLimit').max=flash ? 1048576 : 10000000;
+  for (const [name,value] of [['contextLimit',saved?.context??400000],['outputLimit',saved?.output??(flash?16384:8192)],['thinkingLimit',saved?.thinking??4096]]) {
+    const el=$(name);
+    el.required=!$('budgets').hidden && (name!=='thinkingLimit' || flash);
+    el.value=el.required ? value : '';
+  }
+  budgetHint();
+}
 function fields() {
   return {provider:$('vendor').value,model:$('model').value.trim(),secret:$('secret').value,voice:speech,
     name:$('customName').value.trim(),url:$('base').value.trim(),anthropic:$('kind').value === 'anthropic',
-    effort:$('effort').value,pause:Number($('pause').value)};
+    limits:budgets(),effort:$('effort').value,pause:Number($('pause').value)};
 }
 function lockSettings(lock) {
   saving = lock;
@@ -124,6 +156,9 @@ function probed(r) {
 $('appSetup').onclick = $('chatTab').onclick = () => settings();
 $('voiceTab').onclick = () => settings(true);
 $('vendor').onchange = vendorChanged;
+$('model').oninput = () => loadBudgets();
+$('budgets').oninput = budgetHint;
+$('budgetReset').onclick = () => {invalidate(); loadBudgets(true);};
 $('kind').onchange = () => { $('effortRow').hidden = $('kind').value !== 'anthropic'; };
 $('setup').oninput = invalidate;
 $('probe').onclick = () => probe(false);
@@ -145,4 +180,11 @@ $('rebuild').onclick = () => {
   }
   change('rebuildSettings',{});
 };
-$('setup').onsubmit = e => {e.preventDefault(); if (!config.damaged) change('save',fields());};
+$('setup').onsubmit = e => {
+  e.preventDefault();
+  const limits=budgets();
+  if (limits && limits.output+limits.thinking>=limits.context) {
+    budgetHint(); $('contextLimit').focus(); return;
+  }
+  if (!config.damaged) change('save',fields());
+};

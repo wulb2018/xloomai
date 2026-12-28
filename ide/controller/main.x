@@ -19,7 +19,14 @@ pub record Custom {
     keyed: Bool
 }
 
-/// 旧版 settings.json 的完整格式。
+/// 以 token 为单位。独立思考预算不适用时为零。
+pub record Limits {
+    context: I64
+    output: I64
+    thinking: I64
+}
+
+/// 兼容仅保存厂商与模型的旧版 settings.json。
 pub record Settings {
     selected: String
     profiles: Map[String, List[String]]
@@ -27,6 +34,7 @@ pub record Settings {
     pause: I64
     custom: List[Custom]
     efforts: Map[String, String]
+    limits: Map[String, Map[String, Limits]]
 }
 
 /// 不把文件内容或凭据带入错误报告。
@@ -67,6 +75,7 @@ pub record Route {
     chosen: Pick
     custom: Option[Custom]
     effort: String
+    limits: Option[Limits]
     voice: Bool
     pause: I64
 }
@@ -79,6 +88,7 @@ fn blank() -> Settings {
         pause: 5,
         custom: [],
         efforts: Map.new(),
+        limits: Map.new(),
     }
 }
 
@@ -141,6 +151,9 @@ fn decode(raw: Bytes) -> Option[Settings] {
     if not fields.contains("efforts") {
         fields.insert(key: "efforts", value: json.to_value(defaults.efforts))
     }
+    if not fields.contains("limits") {
+        fields.insert(key: "limits", value: json.to_value(defaults.limits))
+    }
     if not fields.contains("custom") {
         fields.insert(key: "custom", value: json.to_value(defaults.custom))
     }
@@ -192,6 +205,26 @@ fn decode(raw: Bytes) -> Option[Settings] {
         ids: ids,
     ) or settings.pause < 0 {
         return none
+    }
+    for provider in settings.limits.keys() {
+        const names = settings.profiles.get(provider) else {
+            return none
+        }
+        const entries = settings.limits.get(provider) else {
+            return none
+        }
+        for name in entries.keys() {
+            const limits = entries.get(name) else {
+                return none
+            }
+            if not names.contains(name) or not valid_limits(
+                provider: provider,
+                model: name,
+                limits: limits,
+            ) {
+                return none
+            }
+        }
     }
     if not [0, 3, 5, 8].contains(settings.pause) {
         set settings.pause = 5
@@ -478,7 +511,10 @@ fn (config: Settings) route_for(voice: Bool) -> Option[Route] {
         }
     }
     var effort = ""
+    var limits: Option[Limits] = none
     if not voice {
+        const entries = config.limits.get(slot.selected).unwrap_or(Map.new())
+        set limits = entries.get(choice_now.model)
         set effort = config.efforts.get(slot.selected).unwrap_or("")
     }
     return some(
@@ -486,6 +522,7 @@ fn (config: Settings) route_for(voice: Bool) -> Option[Route] {
             chosen: choice_now,
             custom: extra,
             effort: effort,
+            limits: limits,
             voice: voice,
             pause: config.pause,
         },

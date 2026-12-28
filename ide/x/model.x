@@ -39,6 +39,7 @@ pub record Connection {
     anthropic: Bool
     keyed: Bool
     effort: String
+    limits: Option[Limits]
 }
 
 /// 可接收录音的预设服务及其时长上限。
@@ -319,6 +320,7 @@ record ModelDraft {
     model: String
     pause: I64
     effort: String
+    limits: Option[Limits]
     listing: Bool
     replaces_key: Bool
     current_chat: String
@@ -333,6 +335,7 @@ choice ProfileChange {
         pause: I64,
         custom: Option[Service],
         effort: Option[String],
+        limits: Option[Limits],
     )
     remove(voice: Bool, provider: String, model: String)
     forget(provider: String)
@@ -370,6 +373,9 @@ fn plan_edit(request: ModelDraft) -> Result[ModelEdit, String] {
         }
         return ok(edit)
     }
+    if request.limits.is_some() and (request.voice or not request.service.is_some()) {
+        return err("仅在线大模型可设置上下文。")
+    }
     if request.voice and not [0, 3, 5, 8].contains(request.pause) {
         return err("请选择停顿时长。")
     }
@@ -385,6 +391,7 @@ fn plan_edit(request: ModelDraft) -> Result[ModelEdit, String] {
                 pause: request.pause,
                 custom: none,
                 effort: none,
+                limits: none,
             ),
         )
         return ok(edit)
@@ -400,6 +407,9 @@ fn plan_edit(request: ModelDraft) -> Result[ModelEdit, String] {
         effort: request.effort,
         listing: probe and request.listing,
     )?
+    if request.limits.is_some() and not request.listing {
+        model_limits(provider: vendor.id, model: policy.model, saved: request.limits)?
+    }
     set edit.policy = some(policy)
     if saving {
         var extra: Option[Service] = none
@@ -419,6 +429,7 @@ fn plan_edit(request: ModelDraft) -> Result[ModelEdit, String] {
                 pause: request.pause,
                 custom: extra,
                 effort: effort,
+                limits: request.limits,
             ),
         )
     }
@@ -522,6 +533,7 @@ record Route {
     chosen: Pick
     custom: Option[Service]
     effort: String
+    limits: Option[Limits]
     voice: Bool
     pause: I64
 }
@@ -569,6 +581,7 @@ fn bind_service(route: Route) -> Result[BoundService, String] {
         anthropic: vendor.anthropic,
         keyed: vendor.keyed,
         effort: policy.effort,
+        limits: route.limits,
     }
     return ok(BoundService { service: vendor, policy: policy, link: link })
 }
@@ -813,6 +826,7 @@ strand Settings @1 {
                         anthropic: false,
                         keyed: false,
                         effort: "",
+                        limits: none,
                     },
                 },
             )
@@ -1371,6 +1385,7 @@ fn question(
         \\只返回 JSON 对象，键 source 和 tests，值分别为完整 main.x 和 main_test.x 的字符串，不要 Markdown。
         \\包名 work，只有一根 strand App @1，窗口调用 tool reply(input: String) -> String。用中文写 /// 说明，包括 input: 参数。用 keep 保存应用状态。
         \\不要写包清单、外部依赖、网络、文件或进程权限。保留已有功能和有效测试，新功能写能运行的测试。
+    const limits = model_limits(provider: link.id, model: model, saved: link.limits)?
     const request = Question {
         model: model,
         messages: [
@@ -1378,10 +1393,13 @@ fn question(
             Message { role: "assistant", content: "请给我需求和已有代码。" },
             Message { role: "user", content: json.encode(task) },
         ],
-        max_tokens: 8192,
+        max_tokens: limits.output,
         stream: false,
     }
     var body = json.encode(request)
+    if limits.thinking > 0 {
+        set body = "{\"model\":\{json.encode(model)},\"messages\":\{json.encode(request.messages)},\"stream\":false,\"max_tokens\":\{limits.output},\"thinking_budget\":\{limits.thinking}}"
+    }
     if link.anthropic and not link.effort.is_empty() {
         set body = json.encode(
             DeepQuestion {
@@ -1396,6 +1414,7 @@ fn question(
     if link.url.is_empty() or model.trim().is_empty() {
         return err("还没选择模型。先输入 /帮助 查看离线操作和模型设置。")
     }
+    limits.check_input(estimate_tokens(body.len()))?
     return authorized(link: link, body: body)
 }
 

@@ -3,7 +3,7 @@
 `x build ide/controller --offline --out target/controller-images` 生成六个独立镜像。配置入口为只读的 controller.Configuration、独立授权的 controller.Editor 和 controller.Access。将 home 只读绑定到认证用户的设置目录，仅读取 settings.json。测试请用临时目录，不要传入个人配置。Configuration 没有网络、进程、凭据和写权限，单独编译时也不授予 xide.Studio 联网范围。
 
 1. 打开设置或重载时调用 load。fresh 表示没有文件，loaded 表示格式有效，damaged 返回离线空选择并禁用旧代。过大、不可读或放行了写权限均报错。页面只收 View。读取上限 1 MiB。
-2. 兼容 UTF-8 BOM 和只有 selected、profiles 的旧文件，可选 voice、pause、custom、efforts 按旧桌面规则补全。模型列表首项生效。停顿 0、3、5、8 秒有效，其余非负整数回到 5 秒。重复键、重复自定义编号、缺失已选模型、未知字段和无效类型都进入恢复状态，不写回原件。未来配置扩展需同步版本。
+2. 兼容 UTF-8 BOM 和只有 selected、profiles 的旧文件，可选 voice、pause、custom、efforts 按旧桌面规则补全。limits 缺省为空表，按厂商、完整模型名保存 context、output、thinking 三个整数，缺省值由 xide 解析。语音选择不改聊天预算。移除聊天模型或厂商会清理对应记录，单改预算也要重启主控。模型列表首项生效。停顿 0、3、5、8 秒有效，其余非负整数回到 5 秒。重复键、重复自定义编号、缺失已选模型、未知字段和无效类型都进入恢复状态，不写回原件。未来配置扩展需同步版本。
 3. 可信主控按当前窗口实例和页面的 revision 调 route(expected, voice)。文件字节有变就作废，恢复相同内容也要重新 load。换实例时还要更换页面通道，序号不能跨实例使用。离线返回 none。route 只给可信设置桥，不能暴露给模型或应用预览。
 4. 桌面在 settings.lock 内核对打开时的字节和 settings.generation，调 route 和 [xide.Settings.bind_model](../x/model.x)，再复核厂商、连接地址与本地代号。普通对话、冷启动、语音和长期审批都使用这一选择。只轮换密钥也会换代。锁仅覆盖本地分派，不等待模型响应。已经发出的调用不能靠替换设置撤回。
 

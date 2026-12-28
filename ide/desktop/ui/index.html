@@ -135,6 +135,15 @@
       <input id="model" list="choices" maxlength="256" placeholder="选择或输入模型名称" autocomplete="off" spellcheck="false">
       <datalist id="choices"></datalist>
       <div id="saved"></div>
+      <section id="budgets" aria-label="模型用量设置" hidden>
+        <div class="row"><strong>上下文与输出 <small>tokens</small></strong><button type="button" id="budgetReset">恢复默认</button></div>
+        <div class="limits">
+          <label>上下文窗口<input id="contextLimit" type="number" min="1024" max="10000000" step="1" inputmode="numeric" aria-describedby="budgetHint"></label>
+          <label>最大输出<input id="outputLimit" type="number" min="1" max="1048576" step="1" inputmode="numeric" aria-describedby="budgetHint"></label>
+          <label id="thinkingRow">思考预算<input id="thinkingLimit" type="number" min="128" max="32768" step="1" inputmode="numeric" aria-describedby="budgetHint"></label>
+        </div>
+        <div id="budgetHint" class="sub" aria-live="polite"></div>
+      </section>
       <label id="effortRow">思考深度<select id="effort">
         <option value="">模型默认</option><option value="low">低</option><option value="medium">中</option>
         <option value="high">高</option><option value="xhigh">很高</option><option value="max">最高</option>
@@ -161,7 +170,7 @@
     <div id="dialogueActions" role="group" aria-label="回答"></div>
   </section>
   <section id="result" hidden>
-    <div class="row"><strong id="heading"></strong><button id="refreshResidents" data-text="/常驻任务" hidden>刷新</button><button id="copy">复制</button><button id="dismiss">收起</button></div>
+    <div class="row"><strong id="heading"></strong><span id="contextMeter" class="sub" hidden></span><button id="refreshResidents" data-text="/常驻任务" hidden>刷新</button><button id="copy">复制</button><button id="dismiss">收起</button></div>
     <div id="residentBoard" hidden>
       <div class="sub">当前项目和模型 · 查看输出仅在本机进行</div>
       <div id="residentList" role="list" aria-label="常驻任务"></div>

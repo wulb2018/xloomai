@@ -9,6 +9,7 @@ pub choice Change {
         pause: I64,
         custom: Option[Custom],
         effort: Option[String],
+        limits: Option[Limits],
     )
     remove(voice: Bool, provider: String, model: String)
     forget(provider: String)
@@ -51,14 +52,45 @@ fn (slot: Selection) prefer(provider: String, model: String) -> Selection {
     return changed
 }
 
+// 同时约束手工编辑的文件和经编辑器回放的变更。与 xide 的请求策略一致。
+fn valid_limits(provider: String, model: String, limits: Limits) -> Bool {
+    const flash = provider == "siliconflow" and model == "deepseek-ai/DeepSeek-V4.1-Flash"
+    if limits.context < 1024 or limits.context > 10000000 or limits.output < 1 or limits.output > 1048576 {
+        return false
+    }
+    if flash {
+        if limits.context > 1048576 or limits.thinking < 128 or limits.thinking > 32768 {
+            return false
+        }
+    } else if limits.thinking != 0 {
+        return false
+    }
+    return limits.output + limits.thinking < limits.context
+}
+
 fn revise(before: Settings, change: Change) -> Option[Settings] {
     var next = before
     var chat = Selection { selected: before.selected, profiles: before.profiles }
     match change {
-        choose(voice, provider, model, pause, custom, effort) => {
+        choose(voice, provider, model, pause, custom, effort, limits) => {
             const name = model.trim()
             if not provider.is_empty() and (name.is_empty() or name.len() > 256) {
                 return none
+            }
+            match limits {
+                some(value) => {
+                    if voice or provider.is_empty() or not valid_limits(
+                        provider: provider,
+                        model: name,
+                        limits: value,
+                    ) {
+                        return none
+                    }
+                    var entries = next.limits.get(provider).unwrap_or(Map.new())
+                    entries.insert(key: name, value: value)
+                    next.limits.insert(key: provider, value: entries)
+                }
+                none => {}
             }
             match custom {
                 some(vendor) => {
@@ -103,6 +135,13 @@ fn revise(before: Settings, change: Change) -> Option[Settings] {
                 set next.voice = before.voice.without(provider: provider, model: model)
             } else {
                 set chat = chat.without(provider: provider, model: model)
+                var entries = next.limits.get(provider).unwrap_or(Map.new())
+                entries.remove(model)
+                if entries.is_empty() {
+                    next.limits.remove(provider)
+                } else {
+                    next.limits.insert(key: provider, value: entries)
+                }
             }
         }
         forget(provider) => {
@@ -113,6 +152,7 @@ fn revise(before: Settings, change: Change) -> Option[Settings] {
             set next.voice = before.voice.without(provider: provider, model: "")
             set next.custom = before.custom.filter(|v| v.id != provider)
             next.efforts.remove(provider)
+            next.limits.remove(provider)
         }
         rebuild => {
             return none
@@ -149,6 +189,6 @@ fn prepare_change(raw: Option[Bytes], change: Change) -> Result[Prepared, Proble
     if decode(content.bytes()) != some(next) {
         return err(Problem.invalid)
     }
-    const restart = before.selected != next.selected or before.profiles != next.profiles or before.efforts != next.efforts
+    const restart = before.selected != next.selected or before.profiles != next.profiles or before.efforts != next.efforts or before.limits != next.limits
     return ok(Prepared { content: content, backup: false, restart: restart })
 }

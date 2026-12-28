@@ -187,6 +187,8 @@ struct Profiles {
     custom: Vec<Vendor>,
     #[serde(default)]
     efforts: BTreeMap<String, String>,
+    #[serde(default)]
+    limits: BTreeMap<String, BTreeMap<String, Value>>,
 }
 fn empty_profiles() -> Result<Profiles> {
     serde_json::from_value(json!({"selected":"","profiles":{}})).map_err(why)
@@ -942,6 +944,7 @@ impl Session {
             "model":request["model"].as_str().unwrap_or(""),
             "pause":if voice {request["pause"].as_i64().unwrap_or(-1)} else {self.config.pause as i64},
             "effort":request["effort"].as_str().unwrap_or(""), "listing":list,
+            "limits":request["limits"],
             "replaces_key":fresh.is_some(), "current_chat":self.config.chat.selected
         });
         let action: ModelAction = checked_reply(
@@ -1659,7 +1662,9 @@ impl Session {
             PanelStep::ShowAnswer { approval } if approval == (panel["review"] == true) => {
                 self.device = Default::default();
                 if !approval || !self.listing_review(message)? {
-                    post(json!({"event":"answer","text":message,"review":approval}));
+                    post(
+                        json!({"event":"answer","text":message,"review":approval,"meter":panel["meter"]}),
+                    );
                 }
                 return Ok(());
             }
