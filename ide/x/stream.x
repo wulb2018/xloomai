@@ -1,5 +1,34 @@
 use std.json
 use std.net
+use std.text
+
+// SSE 在每个增量中都可能重复模型、请求编号、用量等信息。传输量与合并后的回答分开限额。
+const answer_limit: I64 = 8_388_608
+const stream_limit: I64 = 33_554_432
+const answer_too_large: String = "模型回答内容超过 8 MiB，未执行本轮工具。"
+const bad_answer_encoding: String = "模型回答编码无效，未执行本轮工具。"
+
+// EventReader 允许有损解码，模型工具参数则必须严格校验。只留跨网络块的字尾，
+// 下一块会重新核对这几个字节，结束事件所在块也必须校验完整。
+fn checked_tail(tail: Bytes, part: Bytes) -> Result[Bytes, String] {
+    var data = part
+    if not tail.is_empty() {
+        set data = Bytes.join([tail, part])
+    }
+    if text.decode(data).is_some() {
+        return ok("".bytes())
+    }
+    for n in 1..=3 {
+        const at = data.len() - n
+        const lead = data.get(at) else {
+            break
+        }
+        if lead >= 194 and lead <= 244 and text.decode(data.slice(start: 0, end: at)).is_some() {
+            return ok(data.slice(start: at, end: data.len()))
+        }
+    }
+    return err(bad_answer_encoding)
+}
 
 // 仅在收到明确终态后生成完整消息。进度只显示已经收到的正文。
 record Fragment {
@@ -14,7 +43,8 @@ record Fragment {
 record AnswerStream {
     pieces: List[Fragment]
     reply: String
-    reasoning: String
+    reasoning: List[String]
+    retained: I64
     stop: String
     block_open: Bool
     started: Bool
@@ -26,7 +56,8 @@ fn empty_stream() -> AnswerStream {
     return AnswerStream {
         pieces: [],
         reply: "",
-        reasoning: "",
+        reasoning: [],
+        retained: 0,
         stop: "",
         block_open: false,
         started: false,
@@ -57,8 +88,13 @@ fn (var incoming: AnswerStream) open_delta(message: json.Value) -> Result[Unit, 
     const delta = object_of(v: choice_part, key: "delta")
     const content = field(v: delta, key: "content")
     const reasoning = field(v: delta, key: "reasoning_content")
-    set incoming.reply = "\{incoming.reply}\{content}"
-    set incoming.reasoning = "\{incoming.reasoning}\{reasoning}"
+    set incoming.retained = incoming.retained + content.len() + reasoning.len()
+    if not content.is_empty() {
+        set incoming.reply = "\{incoming.reply}\{content}"
+    }
+    if not reasoning.is_empty() {
+        incoming.reasoning.push(reasoning)
+    }
     const raw = object_of(v: delta, key: "tool_calls")
     var calls: List[json.Value] = []
     if raw != json.Value.null {
@@ -100,19 +136,26 @@ fn (var incoming: AnswerStream) open_delta(message: json.Value) -> Result[Unit, 
             if not slot.id.is_empty() and id != slot.id {
                 return err("同一工具调用的编号发生变化。")
             }
-            set slot.id = id
+            if slot.id.is_empty() {
+                set incoming.retained = incoming.retained + id.len()
+                set slot.id = id
+            }
         }
         if not name.is_empty() {
             if not slot.name.is_empty() and name != slot.name {
                 return err("同一工具调用的名称发生变化。")
             }
-            set slot.name = name
+            if slot.name.is_empty() {
+                set incoming.retained = incoming.retained + name.len()
+                set slot.name = name
+            }
         }
         const argument = object_of(v: piece, key: "function.arguments")
         if argument != json.Value.null and not json.from_value[String](argument).is_ok() {
             return err("工具参数片段格式错误，未执行。")
         }
         const args = field(v: piece, key: "function.arguments")
+        set incoming.retained = incoming.retained + args.len()
         set slot.body = "\{slot.body}\{args}"
         set incoming.pieces[at] = slot
     }
@@ -154,6 +197,7 @@ fn (var incoming: AnswerStream) messages_delta(message: json.Value) -> Result[Bo
     const at = json.get[I64](value: message, path: "$.index").unwrap_or(-1)
     if kind == "content_block_start" and not incoming.block_open and at == incoming.pieces.len() and at < 128 {
         const initial = object_of(v: message, key: "content_block")
+        set incoming.retained = incoming.retained + json.encode(initial).len()
         const tag = field(v: initial, key: "type")
         var body = ""
         if tag == "text" {
@@ -186,6 +230,7 @@ fn (var incoming: AnswerStream) messages_delta(message: json.Value) -> Result[Bo
         return err("模型未完成本轮回答。")
     }
     var part = incoming.pieces[at]
+    const before = part.body.len() + part.signature.len()
     const delta = object_of(v: message, key: "delta")
     const tag = field(v: delta, key: "type")
     if tag == "text_delta" and part.kind == "text" {
@@ -211,11 +256,15 @@ fn (var incoming: AnswerStream) messages_delta(message: json.Value) -> Result[Bo
     } else {
         return err("模型内容块类型不符。")
     }
+    set incoming.retained = incoming.retained + part.body.len() + part.signature.len() - before
     set incoming.pieces[at] = part
     return ok(false)
 }
 
 fn (var incoming: AnswerStream) accept(event: net.Event, anthropic: Bool) -> Result[Bool, String] {
+    if event.data.len() > answer_limit {
+        return err("单条模型事件超过 8 MiB，未执行本轮工具。")
+    }
     const data = event.data.trim()
     if event.name == "error" {
         return err("模型服务中途报错，未执行本轮工具。")
@@ -229,11 +278,16 @@ fn (var incoming: AnswerStream) accept(event: net.Event, anthropic: Bool) -> Res
     const value = json.parse(data) else {
         return err("模型事件不是完整的 JSON。")
     }
+    var done = false
     if anthropic {
-        return incoming.messages_delta(value)
+        set done = incoming.messages_delta(value)?
+    } else {
+        incoming.open_delta(value)?
     }
-    incoming.open_delta(value)?
-    return ok(false)
+    if incoming.retained > answer_limit {
+        return err(answer_too_large)
+    }
+    return ok(done)
 }
 
 // 一个完整的参数对象才可以进入行动队列。只有模型消息带回推理字段和签名。
@@ -307,7 +361,8 @@ fn (incoming: AnswerStream) finish(anthropic: Bool) -> Result[net.Response, Stri
     }
     var extra = ""
     if not incoming.reasoning.is_empty() {
-        set extra = ",\"reasoning_content\":\{json.encode(incoming.reasoning)}"
+        const thought = text.join(parts: incoming.reasoning, sep: "")
+        set extra = ",\"reasoning_content\":\{json.encode(thought)}"
     }
     if not text_only {
         set extra = "\{extra},\"tool_calls\":\{json.encode(contents)}"

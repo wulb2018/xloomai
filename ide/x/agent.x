@@ -5492,6 +5492,9 @@ strand Studio @1 {
         const stream = content_type.split(";")[0].trim().lower() == "text/event-stream"
         var parts: List[Bytes] = []
         var size_so_far: I64 = 0
+        var part_count: I64 = 0
+        var waiting: I64 = 0
+        var tail = "".bytes()
         var reader = net.EventReader.new()
         var incoming = empty_stream()
         var done = false
@@ -5505,40 +5508,70 @@ strand Studio @1 {
                 break
             }
             set size_so_far = size_so_far + part.len()
-            if size_so_far > 8388608 or parts.len() >= 65536 {
-                live.close(opened.id)
-                return err("模型回答超过限制，未执行本轮工具。")
+            set part_count = part_count + 1
+            if not stream {
+                if size_so_far > answer_limit or part_count > 65536 {
+                    live.close(opened.id)
+                    if size_so_far > answer_limit {
+                        return err(answer_too_large)
+                    }
+                    return err("模型 JSON 回答超过 65536 个网络分块，未执行本轮工具。")
+                }
+                parts.push(part)
+                continue
             }
-            parts.push(part)
-            if stream {
-                for event in reader.feed(part) {
-                    const stop = incoming.accept(event: event, anthropic: anthropic) else |why| {
-                        live.close(opened.id)
-                        return err(why)
-                    }
-                    if stop {
-                        set done = true
-                        break
-                    }
+            if size_so_far > stream_limit or part_count > 262144 {
+                live.close(opened.id)
+                if size_so_far > stream_limit {
+                    return err("模型流式传输超过 32 MiB，未执行本轮工具。")
                 }
-                if not done and incoming.reply.len() != shown {
-                    set shown = incoming.reply.len()
-                    set phase = copy("第 \{rounds} 轮 · 正在回答\n\{incoming.reply}")
+                return err("模型流式传输超过 262144 个网络分块，未执行本轮工具。")
+            }
+            const rest = checked_tail(tail: tail, part: part) else |why| {
+                live.close(opened.id)
+                return err(why)
+            }
+            set tail = rest
+            set waiting = waiting + part.len()
+            for event in reader.feed(part) {
+                set waiting = 0
+                const stop = incoming.accept(event: event, anthropic: anthropic) else |why| {
+                    live.close(opened.id)
+                    return err(why)
                 }
+                if stop {
+                    set done = true
+                    break
+                }
+            }
+            if waiting > answer_limit {
+                live.close(opened.id)
+                return err("模型连续传输超过 8 MiB 仍未收到完整事件，未执行本轮工具。")
+            }
+            if not done and incoming.reply.len() != shown {
+                set shown = incoming.reply.len()
+                set phase = copy("第 \{rounds} 轮 · 正在回答\n\{incoming.reply}")
             }
         }
         live.close(opened.id)
-        const body = Bytes.join(parts)
-        if text.decode(body).is_none() {
-            return err("模型回答编码无效，未执行本轮工具。")
-        }
         if not stream {
+            const body = Bytes.join(parts)
+            if text.decode(body).is_none() {
+                return err(bad_answer_encoding)
+            }
             return ok(net.Response { status: http_code, headers: [], body: body })
+        }
+        if not tail.is_empty() {
+            return err(bad_answer_encoding)
         }
         if not done {
             return err("模型回答中断，未执行本轮工具。")
         }
-        return ok(incoming.finish(anthropic)?)
+        const assembled = incoming.finish(anthropic)?
+        if assembled.body.len() > answer_limit {
+            return err(answer_too_large)
+        }
+        return ok(assembled)
     }
 
     fn converse(input: String, link: Connection, model: String) -> Result[Panel, String] uses fire {
