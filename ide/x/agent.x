@@ -5499,6 +5499,8 @@ strand Studio @1 {
         var incoming = empty_stream()
         var done = false
         var shown: I64 = 0
+        var thinking = false
+        var composing = false
         while not done {
             const next = live.next(opened.id) else |why| {
                 live.close(opened.id)
@@ -5551,6 +5553,14 @@ strand Studio @1 {
             if not done and incoming.reply.len() != shown {
                 set shown = incoming.reply.len()
                 set phase = copy("第 \{rounds} 轮 · 正在回答\n\{incoming.reply}")
+            } else if not done and shown == 0 and not anthropic and not composing {
+                if not incoming.pieces.is_empty() {
+                    set composing = true
+                    set phase = copy("第 \{rounds} 轮 · 正在生成工具参数\n\{steps}")
+                } else if not thinking and not incoming.reasoning.is_empty() {
+                    set thinking = true
+                    set phase = copy("第 \{rounds} 轮 · 模型正在思考\n\{steps}")
+                }
             }
         }
         live.close(opened.id)
@@ -5566,6 +5576,11 @@ strand Studio @1 {
         }
         if not done {
             return err("模型回答中断，未执行本轮工具。")
+        }
+        if incoming.stop == "length" or incoming.stop == "max_tokens" {
+            // 即使参数碰巧是合法的 JSON，也不能执行被服务截断的工具调用。
+            set used = used + incoming.tokens + incoming.output
+            return err("模型达到输出长度上限，未执行本轮工具。请让模型分文件、分步骤继续。")
         }
         const assembled = incoming.finish(anthropic)?
         if assembled.body.len() > answer_limit {
