@@ -708,17 +708,28 @@ function menu() {
 }
 let press;
 $('mark').onpointerdown = e => {
-  if (e.button === 0) { press = [e.screenX, e.screenY]; $('mark').setPointerCapture(e.pointerId); }
+  if (e.button !== 0 || !e.isPrimary) return;
+  // Keep the caret and selection in the editor until this is a menu click.
+  e.preventDefault();
+  press = {id:e.pointerId, x:e.screenX, y:e.screenY};
+  e.currentTarget.setPointerCapture(e.pointerId);
 };
 $('mark').onpointermove = e => {
-  if (press && e.buttons === 1 && Math.hypot(e.screenX - press[0], e.screenY - press[1]) > 3) {
+  if (press?.id === e.pointerId && e.buttons === 1 && Math.hypot(e.screenX - press.x, e.screenY - press.y) > 3) {
     press = null;
-    $('mark').releasePointerCapture(e.pointerId);
+    e.currentTarget.releasePointerCapture(e.pointerId);
     send('drag');
   }
 };
-$('mark').onpointerup = () => { if (press) menu(); press = null; };
-$('mark').onpointercancel = () => press = null;
+$('mark').onpointerup = e => {
+  if (press?.id !== e.pointerId) return;
+  press = null;
+  e.currentTarget.focus({preventScroll:true});
+  menu();
+};
+$('mark').onpointercancel = $('mark').onlostpointercapture = e => {
+  if (press?.id === e.pointerId) press = null;
+};
 $('mark').onclick = e => { if (!e.detail) menu(); };
 $('mark').oncontextmenu = e => { e.preventDefault(); menu(); };
 document.querySelectorAll('[data-op]').forEach(b => b.onclick = () => {
