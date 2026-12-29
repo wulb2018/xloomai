@@ -97,15 +97,15 @@
         37
       ],
       "ide/desktop/src/desktop.rs": [
-        289,
-        291,
-        292,
-        296,
-        301,
-        306,
-        308,
-        312,
-        315
+        307,
+        309,
+        310,
+        314,
+        319,
+        324,
+        326,
+        330,
+        333
       ],
       "ide/desktop/src/desktop/preview.rs": [
         61,
@@ -164,19 +164,21 @@
         248
       ],
       "ide/desktop/src/bridge.rs": [
-        154,
-        156,
-        625
+        615
       ],
       "ide/desktop/src/desktop.rs": [
-        43
+        45
       ],
       "ide/desktop/src/io.rs": [
-        204,
-        206,
-        207,
-        208,
-        214
+        218,
+        220,
+        221,
+        222,
+        228
+      ],
+      "ide/desktop/src/place.rs": [
+        43,
+        45
       ],
       "ide/desktop/src/resident.rs": [
         187,
@@ -284,25 +286,25 @@
         9
       ],
       "ide/desktop/src/desktop.rs": [
-        17,
         18,
-        59,
-        66,
-        72,
-        73,
-        158,
-        170,
-        212,
-        236,
-        320,
-        321,
-        324,
-        379,
-        380,
-        381,
-        385,
+        19,
+        61,
+        68,
+        74,
+        75,
+        167,
+        179,
+        220,
+        254,
+        338,
+        339,
+        342,
         397,
-        399
+        398,
+        399,
+        403,
+        415,
+        417
       ],
       "ide/desktop/src/desktop/preview.rs": [
         10,
@@ -396,13 +398,13 @@
         51
       ],
       "ide/desktop/src/bridge.rs": [
-        38,
-        161,
-        614
+        40,
+        604
       ],
       "ide/desktop/src/desktop.rs": [
-        330,
-        349
+        239,
+        348,
+        367
       ],
       "ide/desktop/src/desktop/preview.rs": [
         30,
@@ -413,11 +415,22 @@
         29,
         30
       ],
+      "ide/desktop/src/handoff.rs": [
+        208,
+        309,
+        317,
+        318,
+        326,
+        382
+      ],
       "ide/desktop/src/io.rs": [
-        201
+        215
       ],
       "ide/desktop/src/main.rs": [
-        32
+        34
+      ],
+      "ide/desktop/src/place.rs": [
+        50
       ],
       "ide/desktop/src/resident.rs": [
         215,
@@ -728,7 +741,7 @@
     ".md": 11,
     ".pack": 5,
     ".ps1": 2,
-    ".rs": 76,
+    ".rs": 79,
     ".sh": 4,
     ".svg": 2,
     ".toml": 8,
@@ -744,7 +757,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "7feb609a41cddbc9ee59a5f375f3e671a9886fea08febbcf88245be910946e2c",
+  "inputs_sha256": "72f87accfc1bbc5756aa950b5a2870a29c0f8b5e7d29244da00a81b5e57fa52e",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
