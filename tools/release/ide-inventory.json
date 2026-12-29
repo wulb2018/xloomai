@@ -23,19 +23,19 @@
         175
       ],
       "ide/desktop/ui/frame.js": [
-        46,
-        47,
-        48,
-        50,
-        51,
-        52,
-        58,
-        59,
-        60,
-        65,
+        62,
+        63,
+        64,
         66,
         67,
-        68
+        68,
+        74,
+        75,
+        76,
+        81,
+        82,
+        83,
+        84
       ],
       "ide/desktop/ui/main.js": [
         108,
@@ -164,17 +164,20 @@
         248
       ],
       "ide/desktop/src/bridge.rs": [
-        615
+        618
       ],
       "ide/desktop/src/desktop.rs": [
         45
       ],
+      "ide/desktop/src/handoff.rs": [
+        393
+      ],
       "ide/desktop/src/io.rs": [
-        218,
-        220,
-        221,
-        222,
-        228
+        223,
+        225,
+        226,
+        227,
+        233
       ],
       "ide/desktop/src/place.rs": [
         43,
@@ -231,6 +234,9 @@
       ]
     },
     "fixed_path_candidate": {
+      "ide/desktop/src/handoff.rs": [
+        393
+      ],
       "ide/dist.sh": [
         1
       ],
@@ -332,12 +338,12 @@
         93,
         103,
         104,
-        155,
-        156,
-        158,
-        170,
         176,
-        223
+        177,
+        179,
+        191,
+        197,
+        244
       ],
       "ide/src/win/mod.rs": [
         1050,
@@ -399,7 +405,7 @@
       ],
       "ide/desktop/src/bridge.rs": [
         40,
-        604
+        607
       ],
       "ide/desktop/src/desktop.rs": [
         239,
@@ -416,15 +422,17 @@
         30
       ],
       "ide/desktop/src/handoff.rs": [
-        208,
-        309,
-        317,
-        318,
-        326,
-        382
+        212,
+        313,
+        321,
+        322,
+        330,
+        377,
+        392,
+        427
       ],
       "ide/desktop/src/io.rs": [
-        215
+        220
       ],
       "ide/desktop/src/main.rs": [
         34
@@ -478,7 +486,7 @@
         24
       ],
       "ide/x/computer.x": [
-        691
+        693
       ]
     }
   },
@@ -741,11 +749,11 @@
     ".md": 11,
     ".pack": 5,
     ".ps1": 2,
-    ".rs": 79,
+    ".rs": 80,
     ".sh": 4,
     ".svg": 2,
     ".toml": 8,
-    ".x": 34,
+    ".x": 35,
     ".xaml": 1
   },
   "ide": [
@@ -757,7 +765,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "72f87accfc1bbc5756aa950b5a2870a29c0f8b5e7d29244da00a81b5e57fa52e",
+  "inputs_sha256": "b7352dd2a4dea0176688cf0f53dbe553807328a10c7766514d446c8cfa5bd0ad",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
@@ -776,7 +784,7 @@
       "tracked_lock": true
     },
     "ide/x": {
-      "sources": 17,
+      "sources": 18,
       "tracked_lock": true
     }
   }
