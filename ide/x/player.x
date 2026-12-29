@@ -18,12 +18,12 @@ fn appearance(pages: Map[String, String], name: String) -> Result[Appearance, St
     const title = field(v: v, key: "title").trim()
     const width = number(v: v, key: "width")
     const height = number(v: v, key: "height")
-    if title.is_empty() or title.len() > 20 or title.starts_with(
+    if title.is_empty() or title.chars().len() > 20 or title.starts_with(
         ".",
     ) or title.ends_with(".") or title.chars().any(
         |c| c < ' ' or "\\/:*?\"<>|".contains("\{c}"),
     ) {
-        return err("ui/app.json 的 title 要能用作文件名，长度 1 到 20。")
+        return err("ui/app.json 的 title 要能用作文件名，长度为 1 到 20 个字。")
     }
     if width < 240 or width > 1600 or height < 200 or height > 1100 {
         return err("ui/app.json 的 width 应为 240 到 1600，height 应为 200 到 1100。")
@@ -47,9 +47,12 @@ record Surface {
     methods: Map[String, List[String]]
 }
 
+// copy_data 只用于试运行，写明用哪个应用的数据。宿主把已存的数据复制到临时目录，
+// 应用在副本上运行，结束后删掉。
 record ProcessSpec {
     command: String
     args: List[String]
+    copy_data: String
 }
 
 fn preview_io(target: json.Value, start: Bool, body: String) -> Exchange {
@@ -71,6 +74,7 @@ fn launch_spec(
     folder: String,
     state: String,
     storage: String,
+    copy_data: String,
 ) -> Result[Exchange, String] {
     var args = ["--control"]
     if not state.is_empty() {
@@ -93,7 +97,7 @@ fn launch_spec(
         }
         args.push("\{folder}/\{item.path}")
     }
-    const spec = ProcessSpec { command: installed_host(bin)?, args: args }
+    const spec = ProcessSpec { command: installed_host(bin)?, args: args, copy_data: copy_data }
     return ok(preview_io(target: json.to_value(spec), start: true, body: ""))
 }
 

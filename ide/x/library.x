@@ -145,7 +145,7 @@ fn inspection(message: String) -> Panel {
 }
 
 fn studio_help() -> String {
-    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/检查导出　/版本　/换版记录　/恢复备份 编号　/恢复版本 版本号　/切换版本 版本号　/退回上一版　/应用凭据\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
+    return "直接说需求，或用 /技能名 加任务。\n/技能　/接工具　/记忆　/计划 需求　/放手　/定时　/应用　/检查导出　/版本　/换版记录　/恢复备份 编号　/恢复版本 版本号　/切换版本 版本号　/退回上一版　/应用凭据\n/打开软件 打开已交付的软件　/软件文件夹\n/新对话　/继续　/后台　/后台 全部　/停止后台 编号　/整理　/用量　/模型　/设置\n/文本项目　进入单线应用模式，/智能体 返回。\n/示例　/源码　/编译　/运行　/预览 需求　/撤回\n工具申请需要你确认。历史对话、技能和已读取的文件可能发给选择的模型。"
 }
 
 // 本机交付记录。摘要用于一致性检查，不是发布者签名。
@@ -512,15 +512,28 @@ record HandoffOrder {
 
 // 只说明要做哪一步。真正的位置、归属和启动命令由宿主核对。
 fn handoff(action: String, job: Shipment) -> Exchange {
-    return Exchange {
-        credential: "",
-        target: json.to_value(HandoffOrder {
+    return handoff_order(
+        HandoffOrder {
             action: action,
             app: job.app,
             file: job.file,
             here: job.here,
             limit_ms: 120000,
-        }),
+        },
+    )
+}
+
+// 打开已经交付的软件，或者打开存放它的文件夹。只说应用名，文件由宿主按归属查找。
+fn shelf_order(action: String, app: String) -> Exchange {
+    return handoff_order(
+        HandoffOrder { action: action, app: app, file: "", here: false, limit_ms: 10000 },
+    )
+}
+
+fn handoff_order(order: HandoffOrder) -> Exchange {
+    return Exchange {
+        credential: "",
+        target: json.to_value(order),
         channel: "handoff",
         start: true,
         finish: false,
@@ -667,4 +680,16 @@ fn edition_stamp(raw: String, app: String, edition: I64) -> Option[EditionStamp]
         return none
     }
     return some(EditionStamp { edition: edition, digest: fingerprint(raw) })
+}
+
+record Edition {
+    number: I64
+    source: String
+}
+
+// 成品放在工作资料旁边的“软件”文件夹。只用来告诉模型，实际位置由宿主决定。
+fn shelf_folder(desk: String) -> String {
+    const parts = text.replace(s: desk, old: "/", new: "\\").split("\\")
+    const above = text.join(parts: parts.take(parts.len() - 1), sep: "\\")
+    return "\{above}\\软件\\"
 }

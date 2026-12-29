@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod guard;
+mod practice;
+pub(crate) use practice::sweep;
 use x_keys::{Keys, Secret};
 use x_transfer::Url;
 
@@ -33,6 +35,8 @@ struct Target {
     command: String,
     args: Vec<String>,
     empty_folders: Vec<String>,
+    /// Trial runs work on a copy of what this application has saved.
+    copy_data: String,
     file_guard: Option<guard::Evidence>,
     profile: String,
     env: Dict,
@@ -177,6 +181,7 @@ struct Pipe {
     receive: Receiver<String>,
     // Drop runs after the child is reaped, including timeout and cancellation.
     _empty_folders: Vec<tempfile::TempDir>,
+    _practice: Option<practice::Practice>,
     file_guard: Option<guard::Pinned>,
 }
 
@@ -290,6 +295,7 @@ impl Pipe {
             send: Some(send),
             receive,
             _empty_folders: empty_folders,
+            _practice: None,
             file_guard,
         })
     }
@@ -402,6 +408,15 @@ impl Device {
         } else if !op.target.empty_folders.is_empty() || !op.target.profile.is_empty() {
             return Err("临时文件夹只能用于独立试启动。".into());
         }
+        let copied = std::mem::take(&mut op.target.copy_data);
+        if !copied.is_empty()
+            && (op.channel != "player"
+                || !op.start
+                || op.target.args.first().map(String::as_str) != Some("--control")
+                || op.target.args.iter().any(|arg| arg == "--state"))
+        {
+            return Err("数据副本只能用于试运行。".into());
+        }
         if !op.credential.is_empty() {
             let address = binding(&op.credential, &op.target.url)?;
             let (secret, bound) = Keys::open(&format!("ext-{group}"))?
@@ -434,6 +449,20 @@ impl Device {
                     self.settle();
                 }
                 self.pipe = None;
+                // The previous host has saved by now, so the copy is complete.
+                let practice = if copied.is_empty() {
+                    None
+                } else {
+                    let made = practice::Practice::make(root, &crate::place::here().desk, &copied)?;
+                    let state = made
+                        .state()
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| "数据副本的路径无效。")?;
+                    op.target.args.splice(1..1, ["--state".into(), state]);
+                    self.deadline = Some(Instant::now() + TIMEOUT);
+                    Some(made)
+                };
                 let controlled = op.channel == "local_tool";
                 if controlled {
                     if op.target.args.first().map(String::as_str) != Some("--control") {
@@ -445,7 +474,9 @@ impl Device {
                         .into_string()
                         .map_err(|_| "工具宿主路径无效。")?;
                 }
-                self.pipe = Some(Pipe::open(op.target, controlled)?);
+                let mut pipe = Pipe::open(op.target, controlled)?;
+                pipe._practice = practice;
+                self.pipe = Some(pipe);
             }
             let pipe = self.pipe.as_ref().ok_or("进程未启动")?;
             if !op.write.is_empty() {

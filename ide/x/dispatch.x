@@ -169,7 +169,7 @@ fn tool_catalog(anthropic: Bool, allowed: List[String]) -> String {
         \\delete_file|删除一个源文件|path
         \\test|运行 X 测试|
         \\check|检查代码|
-        \\run|隔离试运行。权限须用户确认。network 为主机:端口。各项写 strand，folders 写 need path write，files 写 need path text 做样例，programs 写 need program why，keys 写 name host why，background 写 tool。|network:array? keys:keys? background:background? programs:programs? files:files? folders:folders?
+        \\run|隔离试运行，用应用现有数据的副本，不写回。权限须用户确认。network 为主机:端口。各项写 strand，folders 写 need path write，files 写 need path text 做样例，programs 写 need program why，keys 写 name host why，background 写 tool。|network:array? keys:keys? background:background? programs:programs? files:files? folders:folders?
         \\call_tool|调用试运行的应用工具|strand tool args:object?
         \\look|查看试运行页面的截图|dark:boolean?
         \\try_ui|试用页面。代码中可写 await ui.click(文字或选择器)，await ui.type(选择器,文字)，await ui.key("Enter")，await ui.wait(毫秒)，return ui.text()|code

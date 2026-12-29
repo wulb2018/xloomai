@@ -418,7 +418,7 @@ function viewClosed(r){
 }
 function viewPacket({windowId,packet}){
   if(!separate || separate.id!==windowId || separate.closed || !mounted)return;
-  if(Object.keys(packet||{}).length===1){
+  if(Object.keys(packet||{}).length===1 && typeof packet.problem!=='string'){
     if(packet.ready===true && !separate.ready){
       clearTimeout(separate.timer);
       separate.ready=true;
@@ -645,6 +645,11 @@ function pageMessage(e,port){
     return;
   }
   if(toggle===true && Object.keys(e.data).length===1){changeMode();return;}
+  if(typeof e.data?.problem==='string' && Object.keys(e.data).length===1){
+    // 试看和试用的报错随读数交回。这里只记用户正在用的页面。
+    if(!inspecting && pageDocument)send('pageError',{document:pageDocument,text:e.data.problem.slice(0,500)});
+    return;
+  }
   if(!Number.isSafeInteger(id) || id<=lastId)return;
   lastId=id;
   if(Object.keys(e.data).length!==3 || typeof name!=='string' || !args || typeof args!=='object' || Array.isArray(args)){

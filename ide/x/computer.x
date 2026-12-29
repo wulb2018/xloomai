@@ -214,7 +214,9 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
         args.push("xide.Documents.directory=\{folder}")
         args.push("\{bin}/xide.Documents.xs")
     }
-    return ok(json.to_value(ProcessSpec { command: installed_host(bin)?, args: args }))
+    return ok(
+        json.to_value(ProcessSpec { command: installed_host(bin)?, args: args, copy_data: "" }),
+    )
 }
 
 // 身份由本机提供方产生，只在当前审批与启动之间传递，不从工具参数解码。

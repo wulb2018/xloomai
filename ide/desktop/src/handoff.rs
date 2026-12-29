@@ -2,7 +2,7 @@
 //! X decides when. Paths, ownership and the start command are settled here, and
 //! a new version that does not open leaves the previous file as it was.
 use crate::{
-    desktop::instance,
+    desktop::{hidden, instance},
     place::{self, Place},
 };
 use serde::Deserialize;
@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::{
     env, fs, io,
     io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -26,12 +27,16 @@ type Result<T> = std::result::Result<T, String>;
 pub const TAKE_OVER: &str = "--take-over";
 const OPENED: &str = "ready";
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Place,
     Launch,
     Undo,
+    /// Start the delivered program again, as if from its icon.
+    Open,
+    /// Show where delivered programs are kept.
+    Reveal,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +65,7 @@ type Outcome = (Result<String>, Option<Placed>);
 #[derive(Default)]
 pub struct Handoff {
     placed: Option<Placed>,
-    work: Option<(mpsc::Receiver<Outcome>, JoinHandle<()>, bool)>,
+    work: Option<(mpsc::Receiver<Outcome>, JoinHandle<()>, Option<Action>)>,
     opened: bool,
 }
 
@@ -70,25 +75,19 @@ impl Handoff {
         let (tx, rx) = mpsc::channel();
         let placed = self.placed.take();
         let order = serde_json::from_value::<Order>(target);
-        let launching = matches!(
-            &order,
-            Ok(Order {
-                action: Action::Launch,
-                ..
-            })
-        );
+        let action = order.as_ref().ok().map(|order| order.action);
         let worker = thread::spawn(move || {
             let _ = tx.send(match order {
                 Ok(order) => run(place::here(), &order, placed),
                 Err(_) => (Err("交付参数无效。".into()), placed),
             });
         });
-        self.work = Some((rx, worker, launching));
+        self.work = Some((rx, worker, action));
     }
 
     pub fn poll(&mut self) -> Option<Value> {
-        let (rx, _, launching) = self.work.as_ref()?;
-        let launching = *launching;
+        let (rx, _, action) = self.work.as_ref()?;
+        let launching = *action == Some(Action::Launch);
         let (result, placed) = match rx.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return None,
@@ -103,8 +102,11 @@ impl Handoff {
         })
     }
 
-    pub fn busy(&self) -> bool {
-        self.work.is_some()
+    /// A program is being put in place or started. Showing one that is already
+    /// there changes nothing and may be interrupted.
+    pub fn delivering(&self) -> bool {
+        matches!(&self.work, Some((_, _, action))
+            if !matches!(action, Some(Action::Open | Action::Reveal)))
     }
 
     /// Only the reply right after a confirmed launch may close this window.
@@ -138,7 +140,7 @@ impl Handoff {
 }
 
 fn run(place: &Place, order: &Order, placed: Option<Placed>) -> Outcome {
-    match (&order.action, placed) {
+    match (order.action, placed) {
         (Action::Place, _) => match put(place, order) {
             Ok(done) => (Ok(done.target.display().to_string()), Some(done)),
             Err(why) => (Err(why), None),
@@ -158,6 +160,8 @@ fn run(place: &Place, order: &Order, placed: Option<Placed>) -> Outcome {
                 .map_err(|e| format!("换不回 {}：{e}", done.target.display())),
             None,
         ),
+        (Action::Open, placed) => (reopen(place, &order.app), placed),
+        (Action::Reveal, placed) => (reveal(place, &order.app), placed),
         (_, placed) => (Err("没有与此请求对应的成品。".into()), placed),
     }
 }
@@ -352,19 +356,60 @@ fn start(exe: &Path, limit: Duration) -> Result<()> {
     Err(why)
 }
 
-/// After a change of title the same program would stay twice on the shelf.
-fn retire(place: &Place, done: &Placed) {
-    let shelf = place.shelf();
-    let names: Vec<_> = fs::read_dir(&shelf)
+/// Programs on the shelf that were made from this project on this desk.
+fn shelved<'a>(place: &'a Place, app: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    fs::read_dir(place.shelf())
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p != &done.target
-                && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-                && ours(p, &done.app, &place.desk)
+        .filter(move |p| {
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                && ours(p, app, &place.desk)
         })
+}
+
+/// A program that is open already comes to the front instead of starting twice.
+fn reopen(place: &Place, app: &str) -> Result<String> {
+    let exe = shelved(place, app)
+        .next()
+        .ok_or("还没有交付过这个应用，或者软件已经被移走。")?;
+    let child = command(&exe)
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("打不开 {}：{e}", exe.display()))?;
+    // SAFETY: only passes the id of the child started above.
+    unsafe { AllowSetForegroundWindow(child.id()) };
+    Ok(exe.display().to_string())
+}
+
+fn reveal(place: &Place, app: &str) -> Result<String> {
+    let shelf = place.shelf();
+    if !shelf.is_dir() {
+        return Err("还没有交付过软件。".into());
+    }
+    let shown = shelved(place, app).next();
+    let mut cmd = Command::new(
+        PathBuf::from(env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+            .join("explorer.exe"),
+    );
+    // Explorer splits its command line itself. A file name cannot hold a quote.
+    match &shown {
+        Some(exe) => cmd.raw_arg(format!("/select,\"{}\"", exe.display())),
+        None => cmd.raw_arg(format!("\"{}\"", shelf.display())),
+    };
+    if !hidden() {
+        cmd.spawn()
+            .map_err(|e| format!("打不开 {}：{e}", shelf.display()))?;
+    }
+    Ok(shown.unwrap_or(shelf).display().to_string())
+}
+
+/// After a change of title the same program would stay twice on the shelf.
+fn retire(place: &Place, done: &Placed) {
+    let shelf = place.shelf();
+    let names: Vec<_> = shelved(place, &done.app)
+        .filter(|p| p != &done.target)
         .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
         .collect();
     if names.is_empty() {

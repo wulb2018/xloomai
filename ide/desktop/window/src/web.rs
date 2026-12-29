@@ -128,7 +128,8 @@ fn frame_asset(path: &str, frame: &str, page: &impl Fn(&str) -> String) -> (&'st
         "html" => (
             "text/html",
             format!(
-                "<!doctype html><meta charset=utf-8><script src=\"/__bridge.js\"></script>{body}"
+                "<!doctype html><meta charset=utf-8><script src=\"/__bridge.js\"></script>{}",
+                open_errors(&body)
             ),
         ),
         "js" => ("text/javascript", body),
@@ -137,6 +138,26 @@ fn frame_asset(path: &str, frame: &str, page: &impl Fn(&str) -> String) -> (&'st
         "json" => ("application/json", body),
         _ => ("text/plain", String::new()),
     }
+}
+
+/// The page has no origin of its own, so its own scripts count as foreign and
+/// their errors arrive as a bare "Script error.". Asking for them openly makes
+/// the browser report the message, file and line to the page itself.
+fn open_errors(html: &str) -> String {
+    const TAG: &str = "<script";
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut done = 0;
+    for (at, _) in lower.match_indices(TAG) {
+        let end = at + TAG.len();
+        if lower[end..].starts_with(|c: char| c.is_ascii_whitespace()) {
+            out.push_str(&html[done..end]);
+            out.push_str(" crossorigin");
+            done = end;
+        }
+    }
+    out.push_str(&html[done..]);
+    out
 }
 
 type Asset = (&'static str, &'static str, &'static [u8]);
@@ -185,7 +206,7 @@ impl Site {
                 let uri = text(|p| a.Request()?.Uri(p));
                 if let Some(path) = uri.strip_prefix("https://page.x/") {
                     let (mime, data) = frame_asset(path, frame, &page);
-                    let headers = format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src https://page.x data:; style-src https://page.x 'unsafe-inline'; script-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors {site}; sandbox allow-scripts");
+                    let headers = format!("Content-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nContent-Security-Policy: default-src 'none'; img-src https://page.x data:; style-src https://page.x 'unsafe-inline'; script-src https://page.x; base-uri 'none'; form-action 'none'; frame-ancestors {site}; sandbox allow-scripts");
                     return respond(&env, &a, data.as_bytes(), &headers);
                 }
                 let (mime, data) = uri.strip_prefix(site)

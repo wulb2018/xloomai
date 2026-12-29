@@ -38,9 +38,25 @@
     if (event.isTrusted && !event.isComposing && event.key === 'F2') port.postMessage({toggle:true});
   });
 
-  const errors = [];
-  addEventListener('error', e=>errors.push(e.message || '资源加载失败'));
-  addEventListener('unhandledrejection', e=>errors.push(String(e.reason)));
+  // 试看和试用时随读数交回，平时用着的界面则留给下一次对话。
+  const errors = [], notes = [], told = new Set();
+  function tell(list, what) {
+    const text = String(what).slice(0,500);
+    if(told.size>=30 || told.has(text))return;
+    told.add(text);
+    list.push(text);
+    port.postMessage({problem:text});
+  }
+  addEventListener('error', e=>{
+    const file=(e.filename || '').split('/').pop();
+    if(e.message)tell(errors, e.message+(file ? '（'+file+':'+e.lineno+'）' : ''));
+    else if(e.target && e.target!==window)tell(errors, '读不到 '+(e.target.src || e.target.href || '一个文件'));
+  }, true);
+  addEventListener('unhandledrejection', e=>tell(errors, (e.reason && e.reason.message) || e.reason));
+  addEventListener('securitypolicyviolation', e=>tell(errors, e.blockedURI==='inline' ?
+    '界面里直接写的脚本不会执行，请放进 ui/ 的 js 文件。' : '界面不能访问 '+e.blockedURI));
+  const log = console.error;
+  console.error = (...all)=>{tell(notes, all.map(String).join(' '));log.apply(console,all);};
   const wait = ms=>new Promise(resolve=>setTimeout(resolve,ms));
   function element(hint) {
     let node;
@@ -78,6 +94,7 @@
       if(event.data.check==='try_ui'){
         await new Promise((resolve,reject)=>{
           const script=document.createElement('script');
+          script.crossOrigin='anonymous';
           script.src='/__exercise.js';
           script.onload=resolve;script.onerror=()=>reject(Error('无法载入试用脚本'));
           document.head.append(script);
@@ -85,7 +102,7 @@
         result=await window.__exercise(ui);
       }
       await wait(300);
-    } catch(e){errors.push(String(e));}
-    port.postMessage({observation:JSON.stringify({text:ui.text(),result,errors})});
+    } catch(e){tell(errors,e);}
+    port.postMessage({observation:JSON.stringify({text:ui.text(),result,errors,...(notes.length ? {console:notes} : {})})});
   });
 })();

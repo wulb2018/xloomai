@@ -41,7 +41,7 @@ const HOME: &str = "https://studio.x/";
 const DELIVER: u32 = WM_APP + 1;
 const DRAG: u32 = WM_APP + 3;
 const SUMMON: u32 = WM_APP + 4;
-fn hidden() -> bool {
+pub fn hidden() -> bool {
     std::env::var_os("X_STUDIO_HIDDEN").is_some() && std::env::var_os("X_STUDIO_HOME").is_some()
 }
 static BOOT_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -366,7 +366,7 @@ unsafe fn connect(
                 }
                 name @ ("minimize" | "tray" | "close") => tray::command(h, name),
                 "record" | "finish" | "cancel" | "cancelProbe" | "probe" | "removeModel"
-                | "forget" | "init" | "vault" | "chooseDraft" | "observed" | "page" | "detachPage" | "submit"
+                | "forget" | "init" | "vault" | "chooseDraft" | "observed" | "page" | "pageError" | "detachPage" | "submit"
                 | "stop" | "save" | "permissions" | "rememberListing" | "resume"
                 | "rebuildSettings" | "dictation" => {
                     let request = if v["op"] == "init" {

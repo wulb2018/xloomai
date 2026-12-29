@@ -588,6 +588,8 @@ struct Session {
     channel: String,
     processes: crate::io::Processes,
     handoff: handoff::Handoff,
+    /// Script errors of the page in use, kept until the next request.
+    page_errors: Vec<String>,
     // Drop after all child hosts and their handles.
     _bundle: Option<tempfile::TempDir>,
 }
@@ -598,6 +600,7 @@ impl Session {
         for sub in ["app", "scratch/build", "session", "state", "buildbox/build"] {
             fs::create_dir_all(root.join(sub)).map_err(why)?;
         }
+        crate::io::sweep(&root);
         let desk = &place::here().desk;
         fs::create_dir_all(desk.join("skills")).map_err(why)?;
         place::mark(desk).map_err(why)?;
@@ -704,6 +707,7 @@ impl Session {
             channel: String::new(),
             processes: Default::default(),
             handoff: Default::default(),
+            page_errors: Vec::new(),
             _bundle: bundle,
         })
     }
@@ -1105,10 +1109,12 @@ impl Session {
                     "desktop_turn",
                     json!({
                         "route":route,"input":input,"files":files,"reply":dialogue,
-                        "finished":finished,"model":bound.policy.model,"link":bound.link
+                        "finished":finished,"model":bound.policy.model,"link":bound.link,
+                        "page_errors":self.page_errors
                     }),
                     600000,
                 )?;
+                self.page_errors.clear();
                 self.poll = Some(Instant::now());
                 self.busy = Some(false);
             }
@@ -1587,7 +1593,7 @@ impl Session {
                 }
                 self.busy = Some(false);
                 self.waiting = true;
-                let phase = if self.handoff.busy() {
+                let phase = if self.handoff.delivering() {
                     "正在交付软件"
                 } else {
                     "正在等待工具响应"
@@ -1833,6 +1839,19 @@ impl Session {
                     self.detach = Some(document.clone());
                 }
             }
+            // Untrusted text from a page. X only ever quotes it to the model.
+            "pageError" => {
+                if let Some(text) = request["text"].as_str() {
+                    let text: String = text.chars().take(500).collect();
+                    if request["document"]["generation"] == self.page_generation
+                        && !text.trim().is_empty()
+                        && self.page_errors.len() < 30
+                        && !self.page_errors.contains(&text)
+                    {
+                        self.page_errors.push(text);
+                    }
+                }
+            }
             "page"
                 if self.busy.is_some()
                     || self.detach.is_some()
@@ -1881,7 +1900,7 @@ impl Session {
     fn receive_task(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
         // Stopping the active work cannot require a successful policy call.
-        if op == "stop" && self.handoff.busy() {
+        if op == "stop" && self.handoff.delivering() {
             // Half a replacement is worse than either version. It has a time limit.
             post(json!({"event":"phase","text":"正在交付软件，完成前不能停止"}));
             return Ok(());

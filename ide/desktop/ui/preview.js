@@ -16,6 +16,10 @@
     port=e.ports[0];
     port.onmessage=({data})=>{
       if(data?.toggle===true && Object.keys(data).length===1){focusEditor();return;}
+      if(typeof data?.problem==='string' && Object.keys(data).length===1){
+        windowChannel.send({problem:data.problem.slice(0,500)});
+        return;
+      }
       if(!Number.isSafeInteger(data?.id) || data.id<1)return;
       try {
         const body=JSON.stringify(data);
