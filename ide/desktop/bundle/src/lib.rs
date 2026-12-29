@@ -199,6 +199,26 @@ pub fn unpack(exe: &Path, parent: &Path, template: &str) -> io::Result<TempDir> 
     extract(exe, parent, template, None)
 }
 
+/// Read one bounded member without unpacking. The whole index is validated first.
+pub fn member(exe: &Path, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+    let mut file = File::open(exe)?;
+    let list = index(&mut file)?;
+    let mut offset = 0;
+    for item in &list {
+        if item.path == name {
+            if item.size > limit {
+                return Err(invalid());
+            }
+            file.seek(SeekFrom::Start(offset))?;
+            let mut bytes = Vec::with_capacity(item.size as usize);
+            copy_checked(&mut file, item, &mut vec![0; CHUNK], &mut bytes)?;
+            return Ok(bytes);
+        }
+        offset += item.size;
+    }
+    Err(io::ErrorKind::NotFound.into())
+}
+
 /// Verify the template without copying it. Require exactly the named payload in order.
 pub fn payload(exe: &Path, parent: &Path, template: &str, names: &[&str]) -> io::Result<TempDir> {
     extract(exe, parent, template, Some(names))

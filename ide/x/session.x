@@ -122,6 +122,8 @@ record PanelFacts {
     credential: Bool
     from_trial: Bool
     parallel: Bool
+    leave: Bool
+    opened: Bool
 }
 
 choice PanelStep {
@@ -134,10 +136,18 @@ choice PanelStep {
     paint
     open_image
     show_answer(approval: Bool)
+    leave_window
 }
 
 fn panel_step(facts: PanelFacts) -> Result[PanelStep, String] {
     const conflict = "主控回执包含冲突操作，请重新打开。"
+    if facts.leave {
+        // 只有宿主刚确认新软件已经打开，才能关掉这个窗口。
+        if not facts.opened or not facts.screen or facts.io or facts.image or facts.review or facts.asks_draft or facts.pages or facts.receipt or facts.credential {
+            return err(conflict)
+        }
+        return ok(PanelStep.leave_window)
+    }
     if facts.io {
         if facts.screen or facts.image or facts.review or (facts.release and facts.start_player) {
             return err(conflict)

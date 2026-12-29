@@ -176,7 +176,7 @@ fn tool_catalog(anthropic: Bool, allowed: List[String]) -> String {
         \\app_log|查看试运行的输出|
         \\versions|列出已保存版本|
         \\restore_version|恢复一个历史版本|version:integer
-        \\deliver|先成功运行、look 和 try_ui。导出应用并保存版本，said 说明用法|said
+        \\deliver|先成功运行、look 和 try_ui。导出并打开软件、保存版本，这轮随之结束。said 告诉用户做好了什么、怎么用|said
     var tools: List[String] = []
     for row in text.lines(definitions) {
         const parts = row.split("|")

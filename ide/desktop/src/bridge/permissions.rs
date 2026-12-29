@@ -3,7 +3,7 @@
 mod connector;
 mod program;
 mod tree;
-use super::{json, post, why, Host, Result, Session, Value};
+use super::{json, place, post, why, Host, Result, Session, Value};
 use serde::{Deserialize, Serialize};
 use std::{
     os::windows::fs::MetadataExt,
@@ -771,7 +771,8 @@ impl Session {
             .and_then(|p| p.strip_prefix(r"\\?\"))
             .ok_or(STALE)?;
         if !actual.eq_ignore_ascii_case(&checked.to_str().ok_or(STALE)?.replace('/', r"\"))
-            || (absolute.starts_with(self.root.canonicalize().map_err(why)?)
+            // A delivered program keeps its session below the folder of the desk.
+            || (absolute.starts_with(place::here().home().canonicalize().map_err(why)?)
                 && !(kind == Kind::Command
                     && absolute == self.root.join("buildbox").canonicalize().map_err(why)?))
         {

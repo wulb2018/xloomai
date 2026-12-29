@@ -486,6 +486,76 @@ fn release_profile(app: String, edition: I64) -> String {
     return "access/\{app}/\{edition}.json"
 }
 
+// 交付给另一个窗口看的说明。source 与软件自带的源码相符时才显示。
+record Handover {
+    source: String
+    message: String
+}
+
+// 一次交付从写好成品到确认打开的依据。
+record Shipment {
+    app: String
+    file: String
+    said: String
+    // 换掉的是正在运行的这个软件自己。
+    here: Bool
+    surface: Surface
+}
+
+record HandoffOrder {
+    action: String
+    app: String
+    file: String
+    here: Bool
+    limit_ms: I64
+}
+
+// 只说明要做哪一步。真正的位置、归属和启动命令由宿主核对。
+fn handoff(action: String, job: Shipment) -> Exchange {
+    return Exchange {
+        credential: "",
+        target: json.to_value(HandoffOrder {
+            action: action,
+            app: job.app,
+            file: job.file,
+            here: job.here,
+            limit_ms: 120000,
+        }),
+        channel: "handoff",
+        start: true,
+        finish: false,
+        write: "",
+        read: false,
+        headers: Map.new(),
+    }
+}
+
+fn handoff_reply(packet: json.Value) -> Result[String, String] {
+    const why = field(v: packet, key: "error")
+    if not why.is_empty() {
+        return err(why)
+    }
+    const place = field(v: packet, key: "body")
+    if place.is_empty() {
+        return err("宿主没有说明结果。")
+    }
+    return ok(place)
+}
+
+// 给页面加上标记，让它一打开就展开应用信息。
+fn announced(panel: Panel) -> Panel {
+    var shown = panel
+    match as_json(panel.screen) {
+        object(fields) => {
+            var page = fields
+            page.insert(key: "notice", value: json.to_value(true))
+            set shown.screen = json.encode(json.Value.object(page))
+        }
+        _ => {}
+    }
+    return shown
+}
+
 record LiveSwitch {
     independent: Option[CopyReview]
     parallel: Bool

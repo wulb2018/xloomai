@@ -616,7 +616,7 @@ function renderSurface(r){
   $('page').src='https://page.x/';
   $('page').title=r.page.name;
   pane('surface');
-  $('appInfo').open=r.page.switched===true;
+  $('appInfo').open=r.page.switched===true||r.page.notice===true;
   refresh();
 }
 window.addEventListener('message',e=>{

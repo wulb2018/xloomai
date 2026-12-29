@@ -94,7 +94,7 @@ impl Session {
         settings: File,
         approved: Option<Pending>,
     ) -> Result<Option<Value>> {
-        let plan = Plan::read(&self.root, raw, address)?;
+        let plan = Plan::read(crate::place::here().home(), raw, address)?;
         identity["expected"] = json!(raw);
         let details = plan.details.clone();
         let source = self.history.source(KIND)?.clone();
@@ -255,7 +255,11 @@ impl Session {
             return Err(STALE.into());
         }
         let raw = raw.as_str().ok_or(STALE)?;
-        let plan = Plan::read(&self.root, raw, details["address"].as_str().ok_or(STALE)?)?;
+        let plan = Plan::read(
+            crate::place::here().home(),
+            raw,
+            details["address"].as_str().ok_or(STALE)?,
+        )?;
         if plan.details != details {
             return Err(STALE.into());
         }

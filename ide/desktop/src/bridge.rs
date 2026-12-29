@@ -6,6 +6,8 @@ mod probe;
 mod turns;
 use crate::{
     desktop::post,
+    handoff,
+    place::{self, base},
     service::{Service, Vendor},
     voice,
 };
@@ -38,7 +40,9 @@ pub fn check_locations() -> Result<()> {
     let exe = env::current_exe().map_err(why)?;
     path_text(&exe)?;
     path_text(&base())?;
-    path_text(&home())?;
+    let place = place::here();
+    path_text(&place.root)?;
+    path_text(&place.desk)?;
     Ok(())
 }
 
@@ -150,20 +154,8 @@ impl Installation {
     }
 }
 
-fn base() -> PathBuf {
-    env::var_os("X_STUDIO_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("xloom-studio"))
-}
-
 pub fn home() -> PathBuf {
-    let root = base();
-    if let Ok(exe) = env::current_exe() {
-        if crate::package::embedded(&exe) || exe.with_file_name("release.json").is_file() {
-            return root.join("installed").join(exe.file_stem().unwrap());
-        }
-    }
-    root
+    place::here().root.clone()
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -348,6 +340,7 @@ enum PanelStep {
     Paint,
     OpenImage,
     ShowAnswer { approval: bool },
+    LeaveWindow,
 }
 
 // Only these transports are available. The opaque route travels between
@@ -594,6 +587,7 @@ struct Session {
     parallel: crate::io::Device,
     channel: String,
     processes: crate::io::Processes,
+    handoff: handoff::Handoff,
     // Drop after all child hosts and their handles.
     _bundle: Option<tempfile::TempDir>,
 }
@@ -601,16 +595,12 @@ struct Session {
 impl Session {
     fn new() -> Result<Self> {
         let root = home();
-        for sub in [
-            "app",
-            "scratch/build",
-            "session",
-            "state",
-            "desk/skills",
-            "buildbox/build",
-        ] {
+        for sub in ["app", "scratch/build", "session", "state", "buildbox/build"] {
             fs::create_dir_all(root.join(sub)).map_err(why)?;
         }
+        let desk = &place::here().desk;
+        fs::create_dir_all(desk.join("skills")).map_err(why)?;
+        place::mark(desk).map_err(why)?;
         let exe = env::current_exe().map_err(why)?;
         let bundle = if crate::package::embedded(&exe) {
             Some(crate::package::unpack(&exe, &root, "xstudio.exe").map_err(why)?)
@@ -713,6 +703,7 @@ impl Session {
             parallel: Default::default(),
             channel: String::new(),
             processes: Default::default(),
+            handoff: Default::default(),
             _bundle: bundle,
         })
     }
@@ -904,6 +895,9 @@ impl Session {
 
     fn reset_studio(&mut self) {
         self.studio = None;
+        if let Err(error) = self.handoff.cancel() {
+            post(json!({"event":"error","text":error}));
+        }
         self.channel.clear();
         self.history.clear_offer();
         self.resident_review = None;
@@ -1064,10 +1058,7 @@ impl Session {
                     &self.bin,
                     &[
                         "--allow-read".into(),
-                        format!(
-                            "xide.TimerView.desk={}",
-                            path_text(&self.root.join("desk"))?
-                        ),
+                        format!("xide.TimerView.desk={}", path_text(&place::here().desk)?),
                         self.installation.timer.clone(),
                     ],
                 )?;
@@ -1184,7 +1175,7 @@ impl Session {
             "--allow-program".into(),
             format!("xide.Studio.compiler={}", self.installation.compiler),
             "--allow-write".into(),
-            format!("xide.Studio.desk={}", path_text(&self.root.join("desk"))?),
+            format!("xide.Studio.desk={}", path_text(&place::here().desk)?),
             "--allow-read".into(),
             format!(
                 "xide.Studio.images={}",
@@ -1535,6 +1526,7 @@ impl Session {
                 "player" => self.player.poll(),
                 "parallel" => self.parallel.poll(),
                 "process" => self.processes.poll(),
+                "handoff" => self.handoff.poll(),
                 _ => self.device.poll(),
             };
             if let Some(data) = value {
@@ -1551,7 +1543,9 @@ impl Session {
     // and replacement receipts do not enter this protocol.
     fn studio_panel(&mut self, panel: &Value) -> Result<()> {
         // Only the very next reply to a trial may transfer this pipe.
-        let from_trial = std::mem::take(&mut self.channel) == "trial";
+        let channel = std::mem::take(&mut self.channel);
+        let from_trial = channel == "trial";
+        let opened = channel == "handoff" && self.handoff.take_opened();
         let nonempty = |key: &str| panel[key].as_str().filter(|s| !s.is_empty());
         let data = nonempty("io");
         let screen = nonempty("screen");
@@ -1569,7 +1563,8 @@ impl Session {
                 "review":panel["review"] == true, "release":release, "start_player":start_player,
                 "asks_draft":page["askDraft"] == true, "pages":page["pages"].is_object(),
                 "receipt":page.get("pageTicket").is_some(), "credential":page["vault"].is_string(),
-                "from_trial":from_trial, "parallel":parallel
+                "from_trial":from_trial, "parallel":parallel,
+                "leave":page["leave"] == true, "opened":opened
             }}),
         )?)?;
         let invalid = "主控回执与窗口动作不符。";
@@ -1587,11 +1582,17 @@ impl Session {
                         .begin(data, &self.group, &self.bin, &self.root),
                     "player" => self.player.begin(data, &self.group, &self.bin, &self.root),
                     "process" => self.processes.begin(op),
+                    "handoff" => self.handoff.begin(op["target"].clone()),
                     _ => self.device.begin(data, &self.group, &self.bin, &self.root),
                 }
                 self.busy = Some(false);
                 self.waiting = true;
-                post(json!({"event":"phase","text":"正在等待工具响应"}));
+                let phase = if self.handoff.busy() {
+                    "正在交付软件"
+                } else {
+                    "正在等待工具响应"
+                };
+                post(json!({"event":"phase","text":phase}));
                 return Ok(());
             }
             PanelStep::ReleaseHandle if release => {
@@ -1661,16 +1662,34 @@ impl Session {
             }
             PanelStep::ShowAnswer { approval } if approval == (panel["review"] == true) => {
                 self.device = Default::default();
+                self.handoff.cancel()?;
                 if !approval || !self.listing_review(message)? {
                     post(
                         json!({"event":"answer","text":message,"review":approval,"meter":panel["meter"]}),
                     );
                 }
+                // A delivered program starts by itself. Asking for its access is
+                // an open window, any other text explains why it did not start.
+                handoff::report(if approval {
+                    Ok(())
+                } else {
+                    Err(message.as_str().unwrap_or_default())
+                });
+                return Ok(());
+            }
+            PanelStep::LeaveWindow if opened && page["leave"] == true => {
+                post(json!({"event":"answer","text":message,"review":false}));
+                crate::desktop::leave();
                 return Ok(());
             }
             _ => return Err(invalid.into()),
         }
+        let presented = page["pages"].is_object();
         post(json!({"event":"screen","page":page,"text":message}));
+        if presented {
+            self.handoff.keep();
+            handoff::report(Ok(()));
+        }
         Ok(())
     }
 
@@ -1862,6 +1881,11 @@ impl Session {
     fn receive_task(&mut self, request: Value) -> Result<()> {
         let op = request["op"].as_str().unwrap_or("");
         // Stopping the active work cannot require a successful policy call.
+        if op == "stop" && self.handoff.busy() {
+            // Half a replacement is worse than either version. It has a time limit.
+            post(json!({"event":"phase","text":"正在交付软件，完成前不能停止"}));
+            return Ok(());
+        }
         if op == "stop" {
             self.cancel_probe(None);
             self.history.clear_offer();
@@ -2074,11 +2098,13 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
         let mut s = match Session::new() {
             Ok(s) => s,
             Err(e) => {
+                handoff::report(Err(&e));
                 post(json!({"event":"error","text":e}));
                 return;
             }
         };
         if let Err(e) = s.receive(first) {
+            handoff::report(Err(&e));
             post(json!({"event":"error","text":e}));
         }
         loop {
@@ -2105,6 +2131,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 s.waiting = false;
                 s.channel.clear();
                 s.device = Default::default();
+                handoff::report(Err(&e));
                 let mut report = json!({"event":"error","text":e});
                 if let Some((ticket, document)) = s.page_ticket.take() {
                     report["document"] = document;
@@ -2114,6 +2141,9 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
             }
         }
         let _ = s.stop_native();
+        s.handoff.finish();
+        s.player.settle();
+        s.parallel.settle();
     });
     (tx, handle)
 }

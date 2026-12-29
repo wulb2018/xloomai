@@ -23,6 +23,7 @@ use x_transfer::Url;
 type Result<T> = std::result::Result<T, String>;
 const MAX: u64 = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
+const SETTLE: Duration = Duration::from_secs(5);
 type Dict = BTreeMap<String, String>;
 
 #[derive(Deserialize, Default)]
@@ -172,11 +173,24 @@ pub(crate) fn control_job(host: &Child) -> std::io::Result<OwnedHandle> {
 struct Pipe {
     job: Option<OwnedHandle>,
     child: Child,
-    send: Sender<String>,
+    send: Option<Sender<String>>,
     receive: Receiver<String>,
     // Drop runs after the child is reaped, including timeout and cancellation.
     _empty_folders: Vec<tempfile::TempDir>,
     file_guard: Option<guard::Pinned>,
+}
+
+impl Pipe {
+    /// Close the input and let an application undo its effects and save.
+    fn settle(&mut self) {
+        self.send = None;
+        let end = Instant::now() + SETTLE;
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < end {
+            // A full output queue must not keep the child from ending.
+            while self.receive.try_recv().is_ok() {}
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Drop for Pipe {
@@ -273,7 +287,7 @@ impl Pipe {
         Ok(Self {
             child,
             job,
-            send,
+            send: Some(send),
             receive,
             _empty_folders: empty_folders,
             file_guard,
@@ -310,6 +324,14 @@ pub struct Device {
 }
 
 impl Device {
+    /// End a running application the way it ends by itself, with a time limit.
+    pub fn settle(&mut self) {
+        if let Some(pipe) = &mut self.pipe {
+            pipe.settle();
+        }
+        self.pipe = None;
+    }
+
     pub fn begin(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) {
         if let Err(e) = self.launch(raw, group, bin, root) {
             self.immediate = Some(json!({"error":e}));
@@ -407,6 +429,10 @@ impl Device {
             self.network = Some(PendingHttp::begin(op, deadline)?);
         } else {
             if op.start {
+                // The next version may open the same saved data.
+                if op.channel == "player" {
+                    self.settle();
+                }
                 self.pipe = None;
                 let controlled = op.channel == "local_tool";
                 if controlled {
@@ -426,7 +452,10 @@ impl Device {
                 if let Some(guard) = &pipe.file_guard {
                     guard.verify()?;
                 }
-                pipe.send.send(op.write).map_err(|_| "无法写入进程")?;
+                pipe.send
+                    .as_ref()
+                    .and_then(|send| send.send(op.write).ok())
+                    .ok_or("无法写入进程")?;
             }
             if !op.read {
                 self.immediate = Some(json!({"body":""}));

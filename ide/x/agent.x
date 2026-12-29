@@ -993,10 +993,15 @@ strand Studio @1 {
             }
         }
         const release_data = json.encode(surface)
+        // 记下成品出自哪一份数据，在本机打开时才能接着用同一份。
+        const origin = desk.read_text("origin.txt") else {
+            return err("无法确认本机数据的归属，请重新打开后再交付。")
+        }
+        members.push(release.member(path: "origin.txt", data: origin.bytes()))
         members.push(release.member(path: "sources.json", data: revision.bytes()))
         members.push(release.member(path: "release.json", data: release_data.bytes()))
         const tail = release.trailer(template: "xstudio.exe", members: members)?
-        const trailer = "\{revision}\{release_data}\{tail}"
+        const trailer = "\{origin}\{revision}\{release_data}\{tail}"
         const ended = fire desk.append(path: temp, data: trailer.bytes())
             compensate none
         if not ended.is_ok() {
@@ -1007,7 +1012,7 @@ strand Studio @1 {
         if not done.is_ok() {
             return err("导出失败，请检查目标是否已存在或正在运行。")
         }
-        return ok("\{desk.place()}/\{path}")
+        return ok(path)
     }
 
     fn fixture_root(surface: Surface, intent: String) -> String {
@@ -1226,6 +1231,11 @@ strand Studio @1 {
         set events = copy(clipped(s: "\{events}\{raw}", limit: 6000))
         set reads = reads + 1
         if event == "fault" or reads > 128 {
+            const reason = field(v: value, key: "reason")
+            const owner = field(v: value, key: "strand")
+            if event == "fault" and not reason.is_empty() {
+                return err("应用启动或运行失败。\{owner} · \{reason}")
+            }
             return err("应用启动或运行失败。\{raw}")
         }
         if operation == "page" or operation == "call_tool" {
@@ -1330,6 +1340,21 @@ strand Studio @1 {
     }
 
     fn next_player(data: String) -> Result[Panel, String] uses fire {
+        if operation == "place" {
+            const next = fire after_place(data)
+                compensate none
+            return next
+        }
+        if operation == "launch" {
+            const ended = fire after_launch(data)
+                compensate none
+            return ended
+        }
+        if operation == "unplace" {
+            const back = fire after_undo(data)
+                compensate none
+            return back
+        }
         if operation == "return_base" {
             set playing = none
             set alternate = none
@@ -1463,15 +1488,29 @@ strand Studio @1 {
                 return ok(page_reply(doc: doc, ticket: last_page_ticket, body: reply))
             }
         }
-        if operation == "release" or operation == "deliver" or operation == "show" {
-            if not result.is_ok() {
+        if operation == "deliver" and not result.is_ok() {
+            const job = shipment else {
                 return err(body)
+            }
+            return ok(put_back(job: job, why: field(v: as_json(body), key: "error")))
+        }
+        if ["release", "deliver", "show", "reopen"].contains(operation) {
+            if not result.is_ok() {
+                const why = field(v: as_json(body), key: "error")
+                if operation == "reopen" {
+                    return err("\{setback}\n原来的版本也没有启动起来。\{why}")
+                }
+                return err(why)
             }
             const surface = running else {
                 return err("没有应用。")
             }
             if operation == "release" {
+                const told = handover(surface.name)
                 var info = body
+                if not told.is_empty() {
+                    set info = told
+                }
                 if first_install {
                     const installed = fire install_release(surface)
                         compensate none
@@ -1486,28 +1525,53 @@ strand Studio @1 {
                 set active = copy(surface.name)
                 load_chat()
                 set revision = copy(desk.read_text("apps/\{active}.json").unwrap_or(""))
+                const page = display_page(surface: surface, info: info)
+                if told.is_empty() {
+                    return ok(present(panel: page, separate: false))
+                }
+                // 只在交付后第一次打开时展开。没能记下已看过，下次会再显示一遍。
+                const seen = fire save(path: "handoff/\{active}.json", body: "{}")
+                    compensate none
+                match seen {
+                    ok(_) => ()
+                    err(_) => ()
+                }
+                return ok(present(panel: announced(page), separate: false))
+            }
+            if operation == "reopen" {
                 return ok(
-                    present(panel: display_page(surface: surface, info: info), separate: false),
+                    present(
+                        panel: announced(display_page(surface: surface, info: setback)),
+                        separate: false,
+                    ),
                 )
             }
             if operation == "deliver" {
-                set queue = copy([])
-                set messages = copy([])
-                fire save(path: "access/\{active}.json", body: json.encode(surface.permissions))?
-                    compensate none
-                const warning = fire finish_chat(body)?
-                    compensate none
-                const note = fire retire_editions()
+                const job = shipment else {
+                    return err("没有待完成的交付。")
+                }
+                set shipment = none
+                set settled = copy(some(surface))
+                const note = fire close_delivery(job)
                     compensate none
                 return ok(
                     present(
-                        panel: display_page(surface: surface, info: "\{body}\{warning}\{note}"),
+                        panel: announced(
+                            display_page(surface: surface, info: "\{parting}\{note}"),
+                        ),
                         separate: false,
                     ),
                 )
             }
             return ok(app_panel(surface: surface, info: body, switched: false, edition: 0))
         }
+        const response = fire hand_back(reply)
+            compensate none
+        return response
+    }
+
+    // 把等到的结果交还给模型，继续这一轮。
+    fn hand_back(reply: String) -> Result[Panel, String] uses fire {
         set ready_result = copy(some(reply))
         const provider = sending else {
             return err("模型已切换。")
@@ -1516,6 +1580,238 @@ strand Studio @1 {
         const response = fire dispatch(input: "", link: provider, model: engine)
             compensate none
         return ok(response)
+    }
+
+    var shipment: Option[Shipment] = none
+    // 在软件里换新后最近一次正常打开的版本。没有时用软件自带的那一版。
+    var settled: Option[Surface] = none
+    // 交付说明。held 是没有存好、因而不能关掉窗口的原因。
+    var parting: String = ""
+    var held: String = ""
+    // 新版没有启动起来的原因，以及换回原来版本后要显示的话。
+    var trouble: String = ""
+    var setback: String = ""
+
+    // 这个窗口是哪个软件。IDE 自己返回空串。
+    fn housed() -> String {
+        const raw = kit.read_text("release.json") else {
+            return ""
+        }
+        const surface = json.decode[Surface](raw) else {
+            return ""
+        }
+        return surface.name
+    }
+
+    fn delivery_plan() -> String {
+        const owner = housed()
+        if owner.is_empty() {
+            return "完成后会打开新软件，并关闭 IDE。"
+        }
+        if owner == active {
+            return "完成后会换掉正在用的这个软件，数据保留。"
+        }
+        return "完成后会打开新软件，这个窗口保留。"
+    }
+
+    // 只显示与自带源码相符的说明，免得把别的版本的话写在这一版上。
+    fn handover(name: String) -> String {
+        const raw = desk.read_text("handoff/\{name}.json") else {
+            return ""
+        }
+        const note = json.decode_strict[Handover](raw) else {
+            return ""
+        }
+        const source = kit.read_text("sources.json") else {
+            return ""
+        }
+        if note.source != fingerprint(source) {
+            return ""
+        }
+        return note.message
+    }
+
+    // 新版本确实打开以后，才更新授权记录并回收旧存档。
+    fn close_delivery(job: Shipment) -> String uses fire {
+        set queue = copy([])
+        set messages = copy([])
+        set sending = none
+        set live_source = copy(revision)
+        var note = ""
+        const kept = fire save(
+            path: "access/\{job.app}.json",
+            body: json.encode(job.surface.permissions),
+        )
+            compensate none
+        match kept {
+            ok(_) => ()
+            err(why) => {
+                set note = "\n\{why}"
+            }
+        }
+        if job.here {
+            const saved = fire finish_chat(parting)
+                compensate none
+            set note = match saved {
+                ok(warning) => "\{note}\{warning}"
+                err(why) => "\{note}\n本轮对话未确认保存。\{why}"
+            }
+        }
+        const retired = fire retire_editions()
+            compensate none
+        return "\{note}\{retired}"
+    }
+
+    fn after_place(data: String) -> Result[Panel, String] uses fire {
+        const job = shipment else {
+            set playing = none
+            return err("没有待完成的交付。")
+        }
+        const target = handoff_reply(as_json(data)) else |why| {
+            set playing = none
+            set shipment = none
+            const next = fire hand_back(
+                "失败。\{why}\n成品留在 \{desk.place()}/\{job.file}，没有打开。",
+            )
+                compensate none
+            return next
+        }
+        set held = copy("")
+        if job.here {
+            set parting = copy("\{job.said}\n\n已换好 \{target}，数据都还在。按 F2 可以继续修改。")
+            const opened = fire start_screen(
+                surface: job.surface,
+                folder: compiled.place(),
+                intent: "deliver",
+            )
+                compensate none
+            return match opened {
+                ok(panel) => ok(panel)
+                err(why) => ok(put_back(job: job, why: why))
+            }
+        }
+        const message = "\{job.said}\n\n软件在 \{target}。按 F2 可以继续修改。"
+        set parting = copy(message)
+        var reasons: List[String] = []
+        // 新软件一打开就要读到这轮对话和说明，所以先存好再启动。
+        const saved = fire finish_chat(message)
+            compensate none
+        match saved {
+            ok(warning) => {
+                if not warning.is_empty() {
+                    reasons.push(warning.trim())
+                }
+            }
+            err(why) => {
+                reasons.push("本轮对话未确认保存，所以没有关闭这个窗口。\{why}")
+            }
+        }
+        const note = Handover { source: fingerprint(revision), message: message }
+        const left = fire save(path: "handoff/\{job.app}.json", body: json.encode(note))
+            compensate none
+        match left {
+            ok(_) => ()
+            err(why) => {
+                reasons.push("新软件里看不到交付说明。\{why}")
+            }
+        }
+        set held = copy(text.join(parts: reasons, sep: "\n"))
+        const op = handoff(action: "launch", job: job)
+        set operation = copy("launch")
+        set playing = copy(some(op))
+        return ok(transfer(op))
+    }
+
+    fn after_launch(data: String) -> Result[Panel, String] uses fire {
+        set playing = none
+        const job = shipment else {
+            return err("没有待完成的交付。")
+        }
+        set shipment = none
+        const target = handoff_reply(as_json(data)) else |why| {
+            set queue = copy([])
+            set messages = copy([])
+            set sending = none
+            const told = "新软件没有打开，所以这个窗口保留。\n\{why}\n成品在 \{desk.place()}/\{job.file}。可以直接说怎么改。"
+            const kept = fire correct_chat(told)
+                compensate none
+            return ok(say("\{told}\{kept}"))
+        }
+        const note = fire close_delivery(job)
+            compensate none
+        if held.is_empty() and housed().is_empty() {
+            var last = screen_reply("{\"leave\":true}")
+            set last.message = "已打开 \{target}。"
+            return ok(last)
+        }
+        return ok(say("\{parting}\n新软件已经打开。\{held}\{note}"))
+    }
+
+    // 启动前存的回答说的是已经交付。没有打开时改成实际结果。
+    fn correct_chat(told: String) -> String uses fire {
+        var updated = conversation
+        if updated.last() == some(Message { role: "assistant", content: parting }) {
+            set updated = updated.take(updated.len() - 1)
+        } else {
+            updated.push(Message { role: "user", content: goal_text })
+        }
+        updated.push(Message { role: "assistant", content: told })
+        const saved = fire save_history(updated)
+            compensate none
+        return match saved {
+            ok(warning) => warning
+            err(why) => "\n\n本轮对话未确认保存。\{why}"
+        }
+    }
+
+    fn put_back(job: Shipment, why: String) -> Panel {
+        set trouble = copy(why)
+        const op = handoff(action: "undo", job: job)
+        set operation = copy("unplace")
+        set playing = copy(some(op))
+        return transfer(op)
+    }
+
+    // 换回旧文件以后，在同一个窗口重新打开原来的版本。
+    fn after_undo(data: String) -> Result[Panel, String] uses fire {
+        set playing = none
+        if shipment.is_none() {
+            return err("没有待完成的交付。")
+        }
+        set shipment = none
+        set queue = copy([])
+        set messages = copy([])
+        set sending = none
+        const told = match handoff_reply(as_json(data)) {
+            ok(_) => "新版没有启动起来，已换回原来的版本。\n\{trouble}"
+            err(why) => "新版没有启动起来。\n\{trouble}\n\{why}"
+        }
+        const saved = fire finish_chat(told)
+            compensate none
+        const shown = match saved {
+            ok(warning) => "\{told}\{warning}"
+            err(why) => "\{told}\n本轮对话未确认保存。\{why}"
+        }
+        set setback = copy(shown)
+        var folder = compiled.place()
+        var previous = settled
+        if previous.is_none() {
+            set folder = "\{kit.place()}/images"
+            const raw = kit.read_text("release.json").unwrap_or("")
+            const first = json.decode[Surface](raw) else {
+                return ok(say(shown))
+            }
+            set previous = some(first)
+        }
+        const surface = previous else {
+            return ok(say(shown))
+        }
+        const opened = fire start_screen(surface: surface, folder: folder, intent: "reopen")
+            compensate none
+        return match opened {
+            ok(panel) => ok(panel)
+            err(why) => ok(say("\{shown}\n原来的版本也没有启动起来。\{why}"))
+        }
     }
 
     fn prepare_sources(files: Map[String, String]) -> Result[Unit, String] uses fire {
@@ -1772,10 +2068,16 @@ strand Studio @1 {
         set published_edition = copy(
             some(EditionStamp { edition: n, digest: fingerprint(receipt) }),
         )
-        const said = field(v: args, key: "said")
-        set report = copy("\{said}\n\{summary} 已导出 \{path}")
-        fire start_screen(surface: surface, folder: compiled.place(), intent: "deliver")?
-            compensate none
+        const job = Shipment {
+            app: active,
+            file: path,
+            said: field(v: args, key: "said").trim(),
+            here: housed() == active,
+            surface: surface,
+        }
+        set shipment = copy(some(job))
+        set operation = copy("place")
+        set playing = copy(some(handoff(action: "place", job: job)))
         return ok("\{summary}保存了 \{active} 第 \{n} 版。")
     }
 
@@ -3295,7 +3597,7 @@ strand Studio @1 {
                 return err("请先试运行当前版本。")
             }
             const description = export_summary()?
-            set hint = "\{description}\n会同时导出项目源码。请核对要随应用保留的权限。\n\{json.pretty(app_info.permissions)}\n"
+            set hint = "\{description}\n会同时导出项目源码。\{delivery_plan()}\n请核对要随应用保留的权限。\n\{json.pretty(app_info.permissions)}\n"
             match edition_review(0) {
                 some(review) => {
                     const numbers = review.retire.map(|entry| entry.edition)
@@ -6090,7 +6392,12 @@ strand Studio @1 {
                     set paused = true
                     set from_build = false
                     set release_pending = copy(some(surface))
-                    return ok(inspection("此应用请求以下权限。确认后才会启动。\n\{json.pretty(surface.permissions)}"))
+                    const told = handover(surface.name)
+                    var lead = "此应用请求以下权限。确认后才会启动。"
+                    if not told.is_empty() {
+                        set lead = "\{told}\n\n\{lead}"
+                    }
+                    return ok(inspection("\{lead}\n\{json.pretty(surface.permissions)}"))
                 }
                 const opened = fire start_screen(
                     surface: surface,

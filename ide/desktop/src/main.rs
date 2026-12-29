@@ -1,8 +1,10 @@
 #![windows_subsystem = "windows"]
 mod bridge;
 mod desktop;
+mod handoff;
 mod io;
 mod pdf;
+mod place;
 mod resident;
 mod service;
 mod voice;

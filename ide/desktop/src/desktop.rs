@@ -1,7 +1,8 @@
 //! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
+pub(crate) mod instance;
 mod preview;
 mod tray;
-use crate::bridge;
+use crate::{bridge, handoff, place};
 use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::{json, Value};
 use std::{
@@ -39,6 +40,7 @@ use x_window_host::{fit, window_event, Plan, Site};
 const HOME: &str = "https://studio.x/";
 const DELIVER: u32 = WM_APP + 1;
 const DRAG: u32 = WM_APP + 3;
+const SUMMON: u32 = WM_APP + 4;
 fn hidden() -> bool {
     std::env::var_os("X_STUDIO_HIDDEN").is_some() && std::env::var_os("X_STUDIO_HOME").is_some()
 }
@@ -117,6 +119,13 @@ pub fn install(plan: Plan, menu: Value) {
     enqueue(Delivery::Plan(plan, menu));
 }
 
+// Leave through the same path as the user's own close, so everything is saved.
+pub fn leave() {
+    unsafe {
+        PostMessageW(WINDOW.load(Ordering::Acquire) as HWND, WM_CLOSE, 0, 0);
+    }
+}
+
 fn enqueue(event: Delivery) {
     EVENTS.lock().unwrap().push(event);
     unsafe {
@@ -167,10 +176,9 @@ unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
         PostMessageW(h, WM_CLOSE, 0, 0);
         return;
     }
-    let text: Vec<u16> = format!("无法启动 X 桌面窗口。请检查 WebView2。\n{reason}\0")
-        .encode_utf16()
-        .collect();
-    MessageBoxW(h, text.as_ptr(), w!("X"), MB_ICONERROR);
+    let text = format!("无法启动 X 桌面窗口。请检查 WebView2。\n{reason}");
+    handoff::report(Err(&text));
+    MessageBoxW(h, instance::wide(&text).as_ptr(), w!("X"), MB_ICONERROR);
     PostMessageW(h, WM_CLOSE, 0, 0);
 }
 
@@ -226,6 +234,16 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             PostQuitMessage(0);
         }
         _ if tray::handle(h, msg, w, l) => {}
+        SUMMON => {
+            // Another start of this program found it already open.
+            tray::command(h, "trayClick");
+            if IsIconic(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
+            }
+            if !hidden() {
+                SetForegroundWindow(h);
+            }
+        }
         DRAG => {
             ReleaseCapture();
             SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
@@ -415,23 +433,64 @@ unsafe fn create(h: HWND, tx: Sender<Value>) -> windows::core::Result<()> {
     )
 }
 
+// A delivered program opens once per desk. The IDE keeps its own session lock.
+fn enter(taken_over: bool) -> bool {
+    let place = place::here();
+    let Some(app) = &place.app else {
+        return true;
+    };
+    let _ = std::fs::create_dir_all(&place.desk);
+    let Some(key) = instance::key(&place.desk, app) else {
+        return true;
+    };
+    match instance::claim(&key, taken_over) {
+        instance::Claim::Mine => {
+            // The window that replaced it may still need the previous file.
+            if !taken_over {
+                handoff::clean(place);
+            }
+            true
+        }
+        instance::Claim::AlreadyOpen => false,
+        instance::Claim::StillOpen => {
+            handoff::report(Err(
+                "同名的旧软件还开着，30 秒内没有退出。请先关掉它再交付。",
+            ));
+            false
+        }
+    }
+}
+
 pub fn run() {
+    let taken_over =
+        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(handoff::TAKE_OVER));
+    if taken_over {
+        handoff::await_report();
+    }
     unsafe {
         if let Err(reason) = bridge::check_locations() {
             if x_bundle::checking_boot() {
                 return;
             }
-            let text: Vec<u16> = format!("无法启动 X 桌面窗口。\n{reason}\0")
-                .encode_utf16()
-                .collect();
-            MessageBoxW(null_mut(), text.as_ptr(), w!("X"), MB_ICONERROR);
+            let text = format!("无法启动 X 桌面窗口。\n{reason}");
+            handoff::report(Err(&text));
+            MessageBoxW(
+                null_mut(),
+                instance::wide(&text).as_ptr(),
+                w!("X"),
+                MB_ICONERROR,
+            );
+            return;
+        }
+        if !enter(taken_over) {
             return;
         }
         if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
             return;
         }
         let module = GetModuleHandleW(null());
-        let class = w!("xloom.studio.desktop");
+        let class = instance::wide(&instance::class(place::here()));
+        let class = class.as_ptr();
         RegisterClassExW(&WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
