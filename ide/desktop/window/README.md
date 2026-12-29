@@ -6,9 +6,9 @@ Windows 上的本地 WebView2 适配库。从独立 Cargo 项目引用本目录�
 
 每个主窗口持有自己的 `Shell`，构造时传入专用回调消息号、图标资源号、提示和是否后台启动。用 `available()` 查询任务栏重建能力。受信的 X 应用按此结果生成一次 `Plan`，通过私有通道安装。不要把网页 JSON 反序列化成方案。
 
-- `bindings` 把应用事件名映射到 `restore`、`minimize`、`tray` 或 `close`。系统关闭 `systemClose` 必须能退出。使用 `tray` 时须有 `trayClick` 恢复入口并支持任务栏重建。
+- `bindings` 把应用事件名映射到 `restore`、`minimize`、`tray`、`tuck` 或 `close`。系统关闭 `systemClose` 必须是 `close` 或 `tuck`。`tuck` 只收起有所有者的窗口，由所有者再次显示，所有者关闭时一起结束。没有所有者时按 `close` 处理。使用 `tray` 时须有 `trayClick` 恢复入口并支持任务栏重建。
 - `fallback` 可选 `minimize` 或 `restore`。只有成功登记图标才隐藏。重建失败时保留可见入口，旧回调按本次编号丢弃。
-- 应用校验事件来源及目标所属实例后调用 `command`。向 `handle` 转交主窗口消息，销毁时调用 `remove`。方案到达前或启动失败时仍可最小化和退出。应用自行负责子窗、文档代、主循环退出及工作线程收尾。
+- 应用校验事件来源及目标所属实例后调用 `command`。向 `handle` 转交主窗口消息，销毁时调用 `remove`。方案到达前或启动失败时仍可最小化和退出，有所有者的窗口则是收起。应用自行负责子窗、文档代、主循环退出及工作线程收尾。
 
 ## 页面
 

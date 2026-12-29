@@ -7,6 +7,16 @@ const panes = ['dialogue', 'permissions', 'vault', 'surface', 'menu', 'pending',
 let mode = 'studio', state = 'idle', hasApp = false, config;
 let topic = '', composing = false, queued = '';
 const drafts = {studio: '', app: ''};
+// Inside a delivered program this window belongs to the program's own window.
+// It comes up when there is something to see and is otherwise put away.
+let editing = false;
+const raise = () => { if(config?.companion)send('raise'); };
+function tellWorking() {
+  if(!config?.companion)return;
+  const asked = !!dialogue || (!$('result').hidden && !$('review').hidden);
+  const now = asked || state === 'busy' && !!topic && topic !== '定时任务';
+  if(now !== editing)send('working', {on: editing = now});
+}
 
 const receipts=[];
 let treeChoice=null, treeReview=false;
@@ -245,6 +255,7 @@ function refreshAction() {
   $('action').disabled = input.disabled || waiting;
   $('action').title = waiting ? '应用处理完后可发送，输入已保留' : recording ? '结束听写' : action === 'stop' ? '停止' : action === 'send' ? '发送' : '语音输入';
   $('action').setAttribute('aria-label', $('action').title);
+  tellWorking();
 }
 // Only the host's local task-list reply carries rows. Never parse model text as controls.
 function showResidents(rows) {
@@ -331,6 +342,7 @@ function show(message, error = false, review = false, meter = '') {
   $('copy').textContent = '复制';
   refresh();
   input.focus();
+  raise();
 }
 let coveredResult = false;
 function showPhase(text) {
@@ -409,7 +421,7 @@ function viewClosed(r){
   // possible draft prompt. Stopping the editor would cancel unrelated work.
   if(calls.length){
     calls.length=1;
-    if($('askDraft').open)$('askDraft').close('discard');
+    if($('askDraft').open && !stageDraft)$('askDraft').close('discard');
   }else unmountPage(true);
   if(r.failed && state==='idle' && $('setup').hidden && $('vault').hidden &&
      $('permissions').hidden && ($('result').hidden || $('review').hidden)){
@@ -441,7 +453,7 @@ function unmountPage(keepParallel=false){
   if(!keepParallel)$('parallelBack').hidden=true;
   if(pagePort){pagePort.close();pagePort=null;}
   const draft=$('askDraft');
-  if(draft.open){draft.onclose=null;draft.close('discard');}
+  if(draft.open && !stageDraft){draft.onclose=null;draft.close('discard');}
   inspecting=null;
   pendingPhoto=undefined;
   calls=[];
@@ -502,6 +514,7 @@ function showDialogue(page){
   $('dialogue').scrollTop=0;
   refresh();
   input.focus();
+  raise();
 }
 function replyDialogue(current,action,index=-1){
   if(!current || current!==dialogue || state!=='idle' || composing || calls.length)return;
@@ -518,6 +531,22 @@ function replyDialogue(current,action,index=-1){
   progress(action==='cancel'?'正在取消':'正在继续');
   send('submit',{app:false,input:'',files:[],dialogue:{serial:page.serial,action,index,text}});
 }
+// A draft of the program in its own window, or null. Its page is not this
+// window's, so nothing that happens to a page here may answer it.
+let stageDraft=null;
+const laterDrafts=[];
+function nextDraft(){
+  layout();
+  if(laterDrafts.length)renderSurface(laterDrafts.shift());
+}
+function draftGone(ticket){
+  const at=laterDrafts.findIndex(r=>r.page.decision===ticket);
+  if(at>=0)laterDrafts.splice(at,1);
+  if(stageDraft!==ticket || !ticket)return;
+  stageDraft=null;
+  $('askDraft').onclose=nextDraft;
+  $('askDraft').close('discard');
+}
 function renderSurface(r){
   if(r.page.copyClosed===true){
     unmountPage();
@@ -528,24 +557,28 @@ function renderSurface(r){
   }
   if(r.page.dialogue){showDialogue(r.page.dialogue);return;}
   if(r.page.askDraft===true){
-    const source=r.page.request;
-    if(source ? !currentPage(source.document) || source.number!==calls[0]?.message.number : calls.length)return;
-    if(separate?.closed && calls.length){
+    const source=r.page.request, own=r.page.stage===true;
+    if($('askDraft').open){laterDrafts.push(r);return;}
+    if(own)stageDraft=r.page.decision;
+    else if(source ? !currentPage(source.document) || source.number!==calls[0]?.message.number : calls.length)return;
+    if(!own && separate?.closed && calls.length){
       send('chooseDraft',{allow:false,ticket:r.page.decision,request:source});
       return;
     }
-    if(separate && calls.length)send('viewEditor',{windowId:separate.id});
+    if(!own && separate && calls.length)send('viewEditor',{windowId:separate.id});
     const box=$('askDraft');
     $('draftText').textContent=r.page.description;
     clearTimeout(watchdog);
     box.returnValue='discard';
     box.onclose=()=>{
+      if(own)stageDraft=null;
       if(inspecting)watchdog=setTimeout(stop,35000);
       send('chooseDraft',{allow:box.returnValue==='approve',ticket:r.page.decision,request:source});
-      layout();
+      nextDraft();
     };
     box.showModal();
     layout();
+    raise();
     return;
   }
   if(r.page.vault){
@@ -553,6 +586,7 @@ function renderSurface(r){
     $('vaultName').textContent=r.page.name;
     $('vaultDetail').textContent=r.page.detail;
     $('vaultValue').focus();
+    raise();
     return;
   }
   if(r.page.idle){
@@ -682,6 +716,7 @@ function pageMessage(e,port){
 }
 $('back').onclick=()=>{ if(!calls.length)collapse(); };
 function changeMode() {
+  if(config?.companion && !separate && !(mounted && state==='idle' && mode==='studio')){send('tuck');return;}
   if (dialogue || state !== 'idle' || !$('setup').hidden || !$('vault').hidden || !$('permissions').hidden) return;
   if(separate){
     if(!separate.closed){
@@ -710,7 +745,7 @@ function menu() {
   $('openPermissions').hidden = !config?.permissionHistory;
   $('chooseFile').hidden=mode==='app';
   $('identity').textContent = mode === 'app' ? '应用' : 'X';
-  $('toggle').hidden = !mounted && !hasApp && !config?.last;
+  $('toggle').hidden = !mounted && (config?.companion || !hasApp && !config?.last);
   $('toggle').textContent = mode === 'app' ? '修改应用 · F2' : (mounted || hasApp) ? '返回应用 · F2' : '打开上次的应用';
   pane($('menu').hidden ? 'menu' : null);
 }
@@ -844,6 +879,7 @@ function stop() {
   } else if (state === 'busy') {
     restoreQueue(); send('stop'); progress('正在停止');
   } else if(dialogue)replyDialogue(dialogue,'cancel');
+  else if(config?.companion && panes.every(id=>$(id).hidden))send('tuck');
   else collapse();
 }
 document.addEventListener('keydown', e => {
@@ -942,6 +978,9 @@ windowChannel.receive( ({data:r}) => {
     case 'settings': {
       const changed = !!config;
       config = r;
+      if(r.companion){
+        for(const id of ['minimize','close']){$(id).title='收起 · F2';$(id).setAttribute('aria-label','收起');}
+      }
       const kinds = $('permissionKind'), selected = kinds.value;
       kinds.replaceChildren(...r.permissionCategories.map(item => new Option(item.title, item.kind)));
       if (selected) kinds.value = selected;
@@ -974,6 +1013,21 @@ windowChannel.receive( ({data:r}) => {
       unmountPage();
       break;
     case 'screen': renderSurface(r); break;
+    case 'draftGone': draftGone(r.ticket); break;
+    case 'stage':
+      // The program opened in its own window. Nothing here shows its page.
+      unmountPage();
+      state='idle';
+      restoreQueue();
+      if(r.notice)show(r.text);
+      else {pane();refresh();}
+      break;
+    case 'stageClosed':
+      // Never cover work, a question or a form. The program's window tells too.
+      if(state==='idle' && !dialogue && ['setup','vault','permissions','surface'].every(id=>$(id).hidden) &&
+         ($('result').hidden || $('review').hidden))show(r.text,true);
+      else raise();
+      break;
     case 'answer':
       listingTicket=r.listing?.ticket??null;
       treeReview=false;

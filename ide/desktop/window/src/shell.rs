@@ -21,6 +21,8 @@ enum Action {
     Minimize,
     Tray,
     Restore,
+    /// Put a window away beside the one that owns it. The owner brings it back.
+    Tuck,
     Close,
 }
 
@@ -40,9 +42,12 @@ pub struct Plan {
 impl Plan {
     pub fn valid(&self, tray: bool) -> bool {
         // Hiding requires a way back. A system close must always be effective.
-        matches!(self.bindings.get("systemClose"), Some(Action::Close))
-            && (!self.bindings.values().any(|v| matches!(v, Action::Tray))
-                || (tray && matches!(self.bindings.get("trayClick"), Some(Action::Restore))))
+        // Tucking away only ever happens beside an owner, see command.
+        matches!(
+            self.bindings.get("systemClose"),
+            Some(Action::Close | Action::Tuck)
+        ) && (!self.bindings.values().any(|v| matches!(v, Action::Tray))
+            || (tray && matches!(self.bindings.get("trayClick"), Some(Action::Restore))))
     }
 }
 
@@ -145,17 +150,31 @@ impl Shell {
     /// # Safety
     /// The target must be a live window owned by this instance on this STA.
     pub unsafe fn command(&self, h: HWND, name: &str) {
+        let owner = GetWindow(h, GW_OWNER);
         let action = if let Some(plan) = self.plan.get() {
             plan.bindings.get(name).copied()
         } else {
             // The application may still be loading, or may have failed to start.
             match name {
+                "systemClose" | "close" | "minimize" if !owner.is_null() => Some(Action::Tuck),
                 "systemClose" | "close" => Some(Action::Close),
                 "minimize" => Some(Action::Minimize),
                 _ => None,
             }
         };
+        // Without an owner nothing could bring the window back, so it closes.
+        let action = match action {
+            Some(Action::Tuck) if owner.is_null() => Some(Action::Close),
+            other => other,
+        };
         match action {
+            Some(Action::Tuck) => {
+                let front = GetForegroundWindow() == h;
+                ShowWindow(h, SW_HIDE);
+                if front && !self.background {
+                    SetForegroundWindow(owner);
+                }
+            }
             Some(Action::Close) if name == "systemClose" => {
                 DestroyWindow(h);
             }

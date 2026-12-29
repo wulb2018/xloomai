@@ -338,6 +338,35 @@ impl Device {
         self.pipe = None;
     }
 
+    /// One more line for the program that is already running.
+    pub fn write(&mut self, line: String, until: Instant) -> Result<()> {
+        self.pipe
+            .as_ref()
+            .and_then(|pipe| pipe.send.as_ref()?.send(line).ok())
+            .ok_or("程序已经停了。")?;
+        self.finish = false;
+        self.immediate = None;
+        self.deadline = Some(until);
+        Ok(())
+    }
+
+    /// Read on after a line that was no answer, within the same limit.
+    pub fn resume(&mut self, until: Instant) {
+        self.deadline = Some(until);
+    }
+
+    /// A line nobody asked for, or an error once the program has ended.
+    pub fn idle(&mut self) -> Option<std::result::Result<String, ()>> {
+        let Some(pipe) = &self.pipe else {
+            return Some(Err(()));
+        };
+        match pipe.receive.try_recv() {
+            Ok(line) => Some(Ok(line)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(())),
+        }
+    }
+
     pub fn begin(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) {
         if let Err(e) = self.launch(raw, group, bin, root) {
             self.immediate = Some(json!({"error":e}));
@@ -445,7 +474,7 @@ impl Device {
         } else {
             if op.start {
                 // The next version may open the same saved data.
-                if op.channel == "player" {
+                if op.channel == "player" || op.channel == "stage" {
                     self.settle();
                 }
                 self.pipe = None;

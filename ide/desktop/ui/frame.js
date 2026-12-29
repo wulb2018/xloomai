@@ -2,10 +2,11 @@
 // This document has an opaque origin. All calls go through the parent.
 (() => {
   const {port1:port,port2}=new MessageChannel();
-  // Both parents are fixed by the response's frame-ancestors policy. The
-  // external preview has its own origin and cannot load the editor's scripts.
+  // Every parent is fixed by the response's frame-ancestors policy. The external
+  // preview and the delivered program's own window have their own origins and
+  // cannot load the editor's scripts.
   const parentOrigin = location.ancestorOrigins[0];
-  if(!['https://studio.x','https://preview.x'].includes(parentOrigin))return;
+  if(!['https://studio.x','https://preview.x','https://app.x'].includes(parentOrigin))return;
   parent.postMessage({attach:true},parentOrigin,[port2]);
   let sequence = 0;
   const pending = new Map();

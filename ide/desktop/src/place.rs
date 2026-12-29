@@ -64,6 +64,17 @@ fn token(bytes: Vec<u8>) -> Option<String> {
         .filter(|s| s.len() == 32 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
 }
 
+/// The release this program carries, packed in or unpacked beside it. None in the IDE.
+pub fn release() -> Option<serde_json::Value> {
+    let exe = env::current_exe().ok()?;
+    let raw = if crate::package::embedded(&exe) {
+        crate::package::member(&exe, "release.json", MANIFEST).ok()?
+    } else {
+        fs::read(exe.with_file_name("release.json")).ok()?
+    };
+    serde_json::from_slice(&raw).ok()
+}
+
 /// Read what a delivered file claims to be. Members are checked against its index.
 pub fn identity(exe: &Path) -> Option<Identity> {
     if !crate::package::embedded(exe) {

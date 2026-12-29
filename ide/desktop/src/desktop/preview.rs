@@ -35,6 +35,7 @@ pub(super) unsafe fn command(v: &Value) {
         Some(name @ ("viewFocus" | "viewClose")) => tray::command(h, name),
         Some("viewEditor") => {
             let owner = WINDOW.load(Ordering::Acquire) as HWND;
+            stage::uncover();
             tray::command(owner, "viewEditor");
         }
         Some("viewReply") => {

@@ -122,6 +122,7 @@ record PanelFacts {
     credential: Bool
     from_trial: Bool
     parallel: Bool
+    stage: Bool
     leave: Bool
     opened: Bool
 }
@@ -131,6 +132,7 @@ choice PanelStep {
     release_handle
     ask_draft
     present_pages(promote: Bool)
+    present_stage
     finish_page
     request_key
     paint
@@ -172,6 +174,12 @@ fn panel_step(facts: PanelFacts) -> Result[PanelStep, String] {
             if facts.receipt or facts.credential {
                 return err(conflict)
             }
+            if facts.stage {
+                if facts.from_trial or facts.parallel {
+                    return err(conflict)
+                }
+                return ok(PanelStep.present_stage)
+            }
             return ok(PanelStep.present_pages(promote: facts.from_trial and facts.parallel))
         }
         if facts.receipt {
@@ -192,6 +200,108 @@ fn panel_step(facts: PanelFacts) -> Result[PanelStep, String] {
         return ok(PanelStep.open_image)
     }
     return ok(PanelStep.show_answer(approval: facts.review))
+}
+
+// 用户正在用的软件报的错。stage 为真时来自软件自己的窗口，否则来自小窗里打开的应用。
+record PageTrouble {
+    stage: Bool
+    kind: String
+    text: String
+}
+
+fn trouble_line(item: PageTrouble, name: String) -> String {
+    if item.kind == "call" {
+        return "用户在软件里点的操作没做成（\{name}）：\{item.text}"
+    }
+    if item.kind == "fault" {
+        return "用户正在用的软件出了问题（\{name}）：\{item.text}"
+    }
+    return "用户正在用的界面有脚本错误（\{name}）：\{item.text}"
+}
+
+// 用户正在用的软件自己发出的调用。智能体忙不忙都一样处理，两边只共用同一条进程管道。
+// 宿主只交来调用号对不对得上和出错的说明，应用的数据留在宿主。
+record StageFacts {
+    matched: Bool
+    event: String
+    fault: String
+    error: String
+    has_ok: Bool
+    asks: Bool
+    decided: Bool
+    allowed: Bool
+}
+
+choice StageStep {
+    keep_waiting
+    note_fault(reason: String)
+    ask_user
+    deliver
+    refuse(reason: String)
+}
+
+fn stage_step(facts: StageFacts) -> StageStep {
+    if not facts.matched {
+        if facts.event == "fault" and not facts.fault.is_empty() {
+            return StageStep.note_fault(reason: facts.fault)
+        }
+        return StageStep.keep_waiting
+    }
+    if not facts.error.is_empty() {
+        return StageStep.refuse(reason: facts.error)
+    }
+    if facts.decided {
+        if facts.allowed {
+            return StageStep.deliver
+        }
+        return StageStep.refuse(reason: "用户拒绝了这次操作，已放弃草稿。")
+    }
+    if facts.asks {
+        return StageStep.ask_user
+    }
+    if facts.has_ok {
+        return StageStep.deliver
+    }
+    return StageStep.refuse(reason: "没有收到应用工具结果。")
+}
+
+// 软件的程序自己停了，就用同一批文件重新启动，页面留着不动。连着停了好几次就不再试。
+// 宿主只转述事件和已经激活的线，正在等结果的那次操作不会重发。
+record WakeFacts {
+    tries: I64
+    event: String
+    trouble: String
+    started: List[String]
+    strands: List[String]
+}
+
+choice WakeStep {
+    start_again
+    keep_waiting
+    back_in_use
+    give_up(reason: String)
+}
+
+fn wake_step(facts: WakeFacts) -> WakeStep {
+    if facts.event == "stopped" {
+        if facts.strands.is_empty() {
+            return WakeStep.give_up(reason: facts.trouble)
+        }
+        if facts.tries > 3 {
+            return WakeStep.give_up(reason: "停了好几次。\{facts.trouble}")
+        }
+        return WakeStep.start_again
+    }
+    if facts.event == "ready" {
+        if facts.strands.all(|name| facts.started.contains(name)) {
+            return WakeStep.back_in_use
+        }
+        return WakeStep.give_up(reason: "没有激活全部应用线。")
+    }
+    if facts.event == "fault" or facts.event == "error" {
+        return WakeStep.give_up(reason: facts.trouble)
+    }
+    return WakeStep.keep_waiting
 }
 
 // 一次输入可能经过多次工具交付。终态一到，本次查询仍在途的进度全部过期。

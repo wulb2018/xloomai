@@ -3,6 +3,7 @@
 mod document;
 mod permissions;
 mod probe;
+mod stage;
 mod turns;
 use crate::{
     desktop::post,
@@ -92,6 +93,10 @@ impl Installation {
             "probe_plan",
             "model_failure",
             "turn_reply",
+            "stage_call",
+            "stage_reply",
+            "stage_wake",
+            "stage_choice",
         ] {
             if !tools.iter().any(|t| t["name"] == name) {
                 return Err(format!("窗口分派组件缺少 {name}，请检查完整的桌面包。"));
@@ -335,6 +340,7 @@ enum PanelStep {
     ReleaseHandle,
     AskDraft,
     PresentPages { promote: bool },
+    PresentStage,
     FinishPage,
     RequestKey,
     Paint,
@@ -585,11 +591,13 @@ struct Session {
     waiting: bool,
     player: crate::io::Device,
     parallel: crate::io::Device,
+    /// The delivered program in its own window. A stopped turn never closes it.
+    stage: stage::Stage,
     channel: String,
     processes: crate::io::Processes,
     handoff: handoff::Handoff,
-    /// Script errors of the page in use, kept until the next request.
-    page_errors: Vec<String>,
+    /// Troubles of the program in use, kept until the next request.
+    page_errors: Vec<Value>,
     // Drop after all child hosts and their handles.
     _bundle: Option<tempfile::TempDir>,
 }
@@ -667,6 +675,7 @@ impl Session {
         if settings.settings("restore_application", json!({"image":last}))? != !last.is_empty() {
             return Err("启动记录与应用组件不符。".into());
         }
+        let installed = bin.join("release.json").is_file();
         Ok(Self {
             bin,
             installation,
@@ -708,8 +717,14 @@ impl Session {
             processes: Default::default(),
             handoff: Default::default(),
             page_errors: Vec::new(),
+            stage: stage::Stage::new(installed),
             _bundle: bundle,
         })
+    }
+
+    /// This is a delivered program, and the editor is the small window beside it.
+    fn installed(&self) -> bool {
+        self.bin.join("release.json").is_file()
     }
 
     fn info(&self) {
@@ -732,6 +747,7 @@ impl Session {
         data["listeners"] = json!(self.listeners);
         data["suggestions"] = self.suggestions.clone();
         data["last"] = json!(!self.last.is_empty());
+        data["companion"] = json!(self.installed());
         let keys = Keys::open(&self.group)
             .and_then(|k| k.list())
             .unwrap_or_default();
@@ -903,6 +919,7 @@ impl Session {
             post(json!({"event":"error","text":error}));
         }
         self.channel.clear();
+        self.stage.abort();
         self.history.clear_offer();
         self.resident_review = None;
         self.poll = None;
@@ -1505,6 +1522,7 @@ impl Session {
     }
 
     fn pump(&mut self) -> Result<()> {
+        self.pump_stage();
         self.poll_recording();
         self.poll_probe();
         if let Some(pending) = self.starting.take() {
@@ -1517,6 +1535,7 @@ impl Session {
             return Ok(());
         }
         let Some(app) = self.busy else {
+            self.stage.rest();
             if let (Some(document), Some(studio)) = (self.detach.take(), self.studio.as_mut()) {
                 studio.query("xide.Studio", "detach_page", json!({"document":document}))?;
             }
@@ -1531,6 +1550,7 @@ impl Session {
             let value = match self.channel.as_str() {
                 "player" => self.player.poll(),
                 "parallel" => self.parallel.poll(),
+                "stage" => self.stage.poll(),
                 "process" => self.processes.poll(),
                 "handoff" => self.handoff.poll(),
                 _ => self.device.poll(),
@@ -1560,7 +1580,12 @@ impl Session {
         let op = data.map(decode).transpose()?.unwrap_or_default();
         let mut page = screen.map(decode).transpose()?.unwrap_or_default();
         let release = op["channel"] == "release_job";
-        let start_player = op["channel"] == "player" && op["start"] == true;
+        // Either way the trial that a page may still show ends first.
+        let start_player =
+            (op["channel"] == "player" || op["channel"] == "stage") && op["start"] == true;
+        if op["channel"] != "stage" {
+            self.stage.release();
+        }
         let parallel = page["parallel"].as_u64().is_some_and(|n| n > 0);
         let step: PanelStep = checked_reply(self.settings.call(
             "window_reply",
@@ -1569,7 +1594,7 @@ impl Session {
                 "review":panel["review"] == true, "release":release, "start_player":start_player,
                 "asks_draft":page["askDraft"] == true, "pages":page["pages"].is_object(),
                 "receipt":page.get("pageTicket").is_some(), "credential":page["vault"].is_string(),
-                "from_trial":from_trial, "parallel":parallel,
+                "from_trial":from_trial, "parallel":parallel, "stage":page["stage"] == true,
                 "leave":page["leave"] == true, "opened":opened
             }}),
         )?)?;
@@ -1587,6 +1612,13 @@ impl Session {
                         .parallel
                         .begin(data, &self.group, &self.bin, &self.root),
                     "player" => self.player.begin(data, &self.group, &self.bin, &self.root),
+                    "stage" => {
+                        if start_player {
+                            self.player.settle();
+                        }
+                        self.stage
+                            .control(data, start_player, &self.group, &self.bin, &self.root)
+                    }
                     "process" => self.processes.begin(op),
                     "handoff" => self.handoff.begin(op["target"].clone()),
                     _ => self.device.begin(data, &self.group, &self.bin, &self.root),
@@ -1639,6 +1671,14 @@ impl Session {
                 self.detach = None;
                 page["document"] = document;
             }
+            PanelStep::PresentStage if channel == "stage" && page["pages"].is_object() => {
+                self.page_generation = self.page_generation.checked_add(1).ok_or("文档编号耗尽")?;
+                self.stage.present(self.page_generation, &mut page);
+                post(json!({"event":"stage","text":message,"notice":page["notice"] == true}));
+                self.handoff.keep();
+                handoff::report(Ok(()));
+                return Ok(());
+            }
             PanelStep::FinishPage if page.get("pageTicket").is_some() => {
                 let Some((ticket, document)) = &self.page_ticket else {
                     return Ok(());
@@ -1661,7 +1701,11 @@ impl Session {
                 };
                 self.vault = Some((slot.to_owned(), address, group));
             }
-            PanelStep::Paint if screen.is_some() => {}
+            PanelStep::Paint if screen.is_some() => {
+                if page["stageLost"] == true {
+                    self.stage.drop_page();
+                }
+            }
             PanelStep::OpenImage => {
                 self.device = Default::default();
                 return self.open(Some(image.ok_or(invalid)?));
@@ -1841,17 +1885,16 @@ impl Session {
             }
             // Untrusted text from a page. X only ever quotes it to the model.
             "pageError" => {
-                if let Some(text) = request["text"].as_str() {
-                    let text: String = text.chars().take(500).collect();
-                    if request["document"]["generation"] == self.page_generation
-                        && !text.trim().is_empty()
-                        && self.page_errors.len() < 30
-                        && !self.page_errors.contains(&text)
-                    {
-                        self.page_errors.push(text);
-                    }
+                if request["document"]["generation"] == self.page_generation {
+                    self.trouble(
+                        false,
+                        "script",
+                        request["text"].as_str().unwrap_or_default(),
+                    );
                 }
             }
+            "stageCall" | "stageError" => self.stage_request(&request),
+            "chooseDraft" if self.choose_stage(&request) => {}
             "page"
                 if self.busy.is_some()
                     || self.detach.is_some()
@@ -2010,7 +2053,7 @@ impl Session {
             }
             WindowTask::Subscribe if op == "init" && self.window_menu.is_none() => {
                 let tray = request["tray"] == true;
-                let installed = self.bin.join("release.json").is_file();
+                let installed = self.installed();
                 let resume = env::args().nth(1).as_deref() == Some("--app");
                 let mut reply = self.settings.call(
                     "window_plan",
@@ -2118,6 +2161,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
             Ok(s) => s,
             Err(e) => {
                 handoff::report(Err(&e));
+                stage::not_open();
                 post(json!({"event":"error","text":e}));
                 return;
             }
@@ -2146,6 +2190,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
                 }
                 s.stop_startup();
                 let _ = s.stop_native();
+                s.stage.abort();
                 s.busy = None;
                 s.waiting = false;
                 s.channel.clear();
@@ -2162,6 +2207,7 @@ pub fn start() -> (Sender<Value>, thread::JoinHandle<()>) {
         let _ = s.stop_native();
         s.handoff.finish();
         s.player.settle();
+        s.stage.settle();
         s.parallel.settle();
     });
     (tx, handle)

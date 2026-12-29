@@ -1,6 +1,6 @@
 //! One window per delivered program and desk. A new version asks the open one
 //! to close, and waits until its process has saved everything and ended.
-use super::{hidden, PostMessageW, HWND, SUMMON, WM_CLOSE};
+use super::{hidden, PostMessageW, HWND, REPLACED, SUMMON, WM_CLOSE};
 use crate::place::Place;
 use std::{
     path::Path,
@@ -89,7 +89,7 @@ pub(crate) fn claim(key: &str, replace: bool) -> Claim {
             // The open one may still be starting and have no window yet.
             let open = find();
             if !open.is_null() && open != asked {
-                PostMessageW(open, WM_CLOSE, 0, 0);
+                PostMessageW(open, WM_CLOSE, REPLACED, 0);
                 asked = open;
             }
             if take(100) {

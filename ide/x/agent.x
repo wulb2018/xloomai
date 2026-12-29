@@ -781,7 +781,7 @@ strand Studio @1 {
                 return "\n未核实新存档，已保留旧版本。"
             }
             set published_edition = none
-            if active != review.app or live_source != revision or desk.read_text(
+            if active != review.app or base_source() != revision or desk.read_text(
                 "apps/\{active}.json",
             ).unwrap_or("") != revision or not same_edition(
                 latest,
@@ -883,6 +883,9 @@ strand Studio @1 {
                 "probe_plan",
                 "model_failure",
                 "turn_reply",
+                "stage_call",
+                "stage_reply",
+                "stage_choice",
             ] {
                 if not names.get(required).is_some() {
                     return err("窗口分派组件缺少 \{required}。请更新完整的桌面包。")
@@ -1084,7 +1087,7 @@ strand Studio @1 {
         } else {
             set state = "\{desk.place()}/data/\{surface.name}"
         }
-        const op = launch_spec(
+        var op = launch_spec(
             surface: surface,
             bin: kit.place(),
             folder: folder,
@@ -1092,25 +1095,99 @@ strand Studio @1 {
             storage: "\{desk.place()}/\{fixture_root(surface: surface, intent: intent)}",
             copy_data: practice,
         )?
+        var stamps: List[BuildStamp] = []
+        if intent == "show" or intent == "deliver" {
+            set stamps = built_images(surface)?
+        }
         set tested_revision = copy("")
         set seen_ui = false
         set tried_ui = false
         set live_source = copy("")
-        if intent == "show" or intent == "deliver" {
-            set live_build = copy(built_images(surface)?)
-        } else {
-            set live_build = copy([])
-        }
+        set live_build = copy([])
         set started_lines = copy([])
-        set in_window = intent == "show" and want_window
         set active_page = none
         set awaiting_page = none
-        set running = copy(some(surface))
+        set opening_stage = intent != "run" and surface.name == housed()
+        set in_window = intent == "show" and want_window and not opening_stage
+        if opening_stage {
+            // 试运行的那一份由宿主先关掉，正在用的软件只留一个。
+            set op.channel = "stage"
+            set running = none
+            set home_app = copy(some(surface))
+            set home_start = copy(some(op))
+            set home_source = copy("")
+            set home_build = copy(stamps)
+        } else {
+            set running = copy(some(surface))
+            set live_build = copy(stamps)
+        }
         set operation = copy(intent)
         set events = copy("")
         set reads = 0
         set playing = copy(some(op))
         return ok(transfer(op))
+    }
+
+    // 做好的软件在自己的窗口里开着，和试运行的那一份是两个独立的进程。
+    var home_app: Option[Surface] = none
+    var home_start: Option[Exchange] = none
+    var home_source: String = ""
+    var home_build: List[BuildStamp] = []
+    var opening_stage: Bool = false
+
+    // 当前项目就是这个软件自己。
+    fn at_home() -> Bool {
+        return not active.is_empty() and active == housed()
+    }
+
+    fn base_app() -> Option[Surface] {
+        if at_home() {
+            return home_app
+        }
+        return running
+    }
+
+    fn base_source() -> String {
+        if at_home() {
+            return home_source
+        }
+        return live_source
+    }
+
+    fn base_build() -> List[BuildStamp] {
+        if at_home() {
+            return home_build
+        }
+        return live_build
+    }
+
+    // 结果不明时不再接受页面调用。软件自己的窗口由宿主按 stageLost 停用。
+    fn lose_base(why: String) -> Result[Panel, String] {
+        if at_home() {
+            set home_app = none
+            set home_source = copy("")
+            var lost = screen_reply("{\"stageLost\":true}")
+            set lost.message = copy(why)
+            return ok(lost)
+        }
+        set running = none
+        set live_source = copy("")
+        return err(why)
+    }
+
+    fn base_io(body: String) -> Exchange {
+        var op = preview_io(target: as_json("{}"), start: false, body: body)
+        if at_home() {
+            set op.channel = "stage"
+        }
+        return op
+    }
+
+    fn opened_app() -> Option[Surface] {
+        if opening_stage {
+            return home_app
+        }
+        return running
     }
 
     fn interact(name: String, args: json.Value, origin: String) -> Result[Panel, String] {
@@ -1266,14 +1343,18 @@ strand Studio @1 {
         } else if event == "active" {
             started_lines.push(copy(field(v: value, key: "strand")))
         } else if event == "ready" {
-            const surface = running else {
+            const surface = opened_app() else {
                 return err("没有应用。")
             }
             if not surface.images.all(|item| started_lines.contains(item.name)) {
                 return err("未能激活全部应用线。请检查依赖。\{events}")
             }
             if operation == "show" or operation == "deliver" {
-                set live_source = copy(revision)
+                if opening_stage {
+                    set home_source = copy(revision)
+                } else {
+                    set live_source = copy(revision)
+                }
             }
             if operation == "run" {
                 set tested_revision = copy(revision)
@@ -1354,7 +1435,9 @@ strand Studio @1 {
 
     fn page_io(body: String) -> Exchange {
         var op = preview_io(target: as_json("{}"), start: false, body: body)
-        if alternate.is_some() {
+        if opening_stage and ["release", "deliver", "show", "reopen"].contains(operation) {
+            set op.channel = "stage"
+        } else if alternate.is_some() {
             set op.channel = "parallel"
         }
         return op
@@ -1399,11 +1482,15 @@ strand Studio @1 {
             if not stopped {
                 set info = "已返回原版。并行版停止未获确认，最近的数据可能没有保存。"
             }
-            const base = running else {
+            var behind = running
+            if at_home() {
+                set behind = none
+            }
+            const base = behind else {
                 set active_page = none
                 set awaiting_page = none
                 var closed = screen_reply("{\"copyClosed\":true}")
-                set closed.message = "已退出独立副本。副本的数据单独保留。"
+                set closed.message = "已关闭副本。副本的数据单独保留。"
                 if not stopped {
                     set closed.message = "关闭副本未获确认，最近的数据可能没有保存。"
                 }
@@ -1466,8 +1553,13 @@ strand Studio @1 {
         }
         const result = player_result(as_json(data))
         if not result.is_ok() and operation != "page" and operation != "call_tool" {
-            set running = none
-            set live_source = copy("")
+            if opening_stage {
+                set home_app = none
+                set home_source = copy("")
+            } else {
+                set running = none
+                set live_source = copy("")
+            }
         }
         const output = match result {
             ok(value) => value
@@ -1537,13 +1629,14 @@ strand Studio @1 {
                 }
                 return err(why)
             }
-            const surface = running else {
+            const surface = opened_app() else {
                 return err("没有应用。")
             }
             if operation == "release" {
                 const told = handover(surface.name)
                 var info = body
-                if not told.is_empty() {
+                var notice = not told.is_empty()
+                if notice {
                     set info = told
                 }
                 if first_install {
@@ -1552,7 +1645,8 @@ strand Studio @1 {
                     match installed {
                         ok(_) => ()
                         err(why) => {
-                            set info = "\{body}\n\{why}"
+                            set info = "\{info}\n\{why}"
+                            set notice = true
                         }
                     }
                 }
@@ -1560,26 +1654,20 @@ strand Studio @1 {
                 set active = copy(surface.name)
                 load_chat()
                 set revision = copy(desk.read_text("apps/\{active}.json").unwrap_or(""))
-                const page = display_page(surface: surface, info: info)
                 if told.is_empty() {
-                    return ok(present(panel: page, separate: false))
+                    return ok(open_page(surface: surface, info: info, notice: notice))
                 }
-                // 只在交付后第一次打开时展开。没能记下已看过，下次会再显示一遍。
+                // 只在交付后第一次打开时显示。没能记下已看过，下次会再显示一遍。
                 const seen = fire save(path: "handoff/\{active}.json", body: "{}")
                     compensate none
                 match seen {
                     ok(_) => ()
                     err(_) => ()
                 }
-                return ok(present(panel: announced(page), separate: false))
+                return ok(open_page(surface: surface, info: info, notice: true))
             }
             if operation == "reopen" {
-                return ok(
-                    present(
-                        panel: announced(display_page(surface: surface, info: setback)),
-                        separate: false,
-                    ),
-                )
+                return ok(open_page(surface: surface, info: setback, notice: true))
             }
             if operation == "deliver" {
                 const job = shipment else {
@@ -1589,20 +1677,25 @@ strand Studio @1 {
                 set settled = copy(some(surface))
                 const note = fire close_delivery(job)
                     compensate none
-                return ok(
-                    present(
-                        panel: announced(
-                            display_page(surface: surface, info: "\{parting}\{note}"),
-                        ),
-                        separate: false,
-                    ),
-                )
+                return ok(open_page(surface: surface, info: "\{parting}\{note}", notice: true))
             }
             return ok(app_panel(surface: surface, info: body, switched: false, edition: 0))
         }
         const response = fire hand_back(reply)
             compensate none
         return response
+    }
+
+    // notice: 有话要让用户看到，不能只留在应用信息里
+    fn open_page(surface: Surface, info: String, notice: Bool) -> Panel {
+        if opening_stage {
+            return stage_page(surface: surface, info: info, notice: notice, start: home_start)
+        }
+        const page = display_page(surface: surface, info: info)
+        if notice {
+            return present(panel: announced(page), separate: false)
+        }
+        return present(panel: page, separate: false)
     }
 
     // 把等到的结果交还给模型，继续这一轮。
@@ -1636,6 +1729,60 @@ strand Studio @1 {
             return ""
         }
         return surface.name
+    }
+
+    // 停止或换模型以后主控会重来。在做好的软件里，接着改的仍是这个软件，对话也接着原来的。
+    var settled_in: Bool = false
+
+    fn settle_in(input: String) {
+        // 开机自动打开软件时不算，没打开成的话下一句再认。
+        if settled_in or input.trim() == desktop_commands().release {
+            return
+        }
+        set settled_in = true
+        const name = housed()
+        if name.is_empty() or not active.is_empty() {
+            return
+        }
+        const source = desk.read_text("apps/\{name}.json") else {
+            return
+        }
+        set active = copy(name)
+        set revision = copy(source)
+        load_chat()
+    }
+
+    // 打开这个窗口自带的软件。
+    fn open_release() -> Result[Panel, String] uses fire {
+        const raw = kit.read_text("release.json") else {
+            return err("没有发行清单。")
+        }
+        const surface = json.decode[Surface](raw) else {
+            return err("发行清单格式不正确。")
+        }
+        if not unit_label(surface.name) {
+            return err("应用名无效。")
+        }
+        set first_install = missing_file("apps/\{surface.name}.json")
+        set report = copy(surface.name)
+        if has_access(surface.permissions) {
+            set paused = true
+            set from_build = false
+            set release_pending = copy(some(surface))
+            const told = handover(surface.name)
+            var lead = "此应用请求以下权限。确认后才会启动。"
+            if not told.is_empty() {
+                set lead = "\{told}\n\n\{lead}"
+            }
+            return ok(inspection("\{lead}\n\{json.pretty(surface.permissions)}"))
+        }
+        const opened = fire start_screen(
+            surface: surface,
+            folder: "\{kit.place()}/images",
+            intent: "release",
+        )?
+            compensate none
+        return ok(opened)
     }
 
     fn delivery_plan() -> String {
@@ -1693,7 +1840,11 @@ strand Studio @1 {
         set queue = copy([])
         set messages = copy([])
         set sending = none
-        set live_source = copy(revision)
+        if at_home() {
+            set home_source = copy(revision)
+        } else {
+            set live_source = copy(revision)
+        }
         var note = ""
         const kept = fire save(
             path: "access/\{job.app}.json",
@@ -1735,7 +1886,7 @@ strand Studio @1 {
         }
         set held = copy("")
         if job.here {
-            set parting = copy("\{job.said}\n\n已换好 \{target}，数据都还在。按 F2 可以继续修改。")
+            set parting = copy("\{job.said}\n\n已换好 \{target}，数据都还在。还想改，点软件最下面那行字（或按 F2）直接说。")
             const opened = fire start_screen(
                 surface: job.surface,
                 folder: compiled.place(),
@@ -1747,7 +1898,7 @@ strand Studio @1 {
                 err(why) => ok(put_back(job: job, why: why))
             }
         }
-        const message = "\{job.said}\n\n软件在 \{target}。按 F2 可以继续修改。"
+        const message = "\{job.said}\n\n软件在 \{target}。以后想改，点软件最下面那行字（或按 F2）直接说。"
         set parting = copy(message)
         var reasons: List[String] = []
         // 新软件一打开就要读到这轮对话和说明，所以先存好再启动。
@@ -3254,7 +3405,7 @@ strand Studio @1 {
 
     /// 桌面统一提交入口。仅接受设置线选定的会话动作。
     /// finished: 可信宿主观测到的结束状态，不含输出，不释放句柄
-    /// page_errors: 用户正在用的页面报的脚本错误，只作资料
+    /// page_errors: 用户正在用的软件报的错，只作资料
     /// reply: 只供当前提问或计划使用
     tool desktop_turn(
         route: SessionAction,
@@ -3262,12 +3413,17 @@ strand Studio @1 {
         files: List[String],
         reply: Option[DialogueReply],
         finished: List[ProcessExit],
-        page_errors: List[String],
+        page_errors: List[PageTrouble],
         link: Connection,
         model: String,
     ) -> Panel uses fire {
+        settle_in(input)
         for item in page_errors.take(30) {
-            note_trouble("用户正在用的界面有脚本错误（\{active}）：\{item}")
+            var name = active
+            if item.stage {
+                set name = housed()
+            }
+            note_trouble(trouble_line(item: item, name: name))
         }
         if route == SessionAction.route_dialogue {
             const response = reply else {
@@ -4966,10 +5122,11 @@ strand Studio @1 {
     }
 
     fn switching_base() -> Result[Surface, String] {
-        const surface = running else {
+        const surface = base_app() else {
             return err("请用 /启动 打开要换版的项目。")
         }
-        if active != surface.name or live_source.is_empty() or live_source != revision or desk.read_text(
+        const source = base_source()
+        if active != surface.name or source.is_empty() or source != revision or desk.read_text(
             "apps/\{active}.json",
         ).unwrap_or("") != revision {
             return err("运行版本与当前项目不一致，请先核对源码并用 /启动 重新打开。")
@@ -5100,7 +5257,7 @@ strand Studio @1 {
             set heading = "恢复第 \{change.number} 次换版前的源码和 keep 数据。首次复制备份，后续打开继续使用恢复副本。"
         }
         var prior = "没有当前实例"
-        match running {
+        match base_app() {
             some(base) => {
                 set prior = json.pretty(local_permissions(base.permissions))
             }
@@ -5156,7 +5313,7 @@ strand Studio @1 {
                     const record_result = read_delivery(raw: raw, app: active, edition: index)
                     if record_result.is_ok() {
                         const match_entry = record_result?
-                        if match_entry.source == live_source and check_delivery(
+                        if match_entry.source == base_source() and check_delivery(
                             entry: match_entry,
                             surface: surface,
                         ).is_ok() {
@@ -5187,7 +5344,7 @@ strand Studio @1 {
         const archived = desk.read_text("\{folder}/\{n}.json") else {
             return err("无法读取第 \{n} 版。")
         }
-        const old = json.decode[ProjectFiles](live_source) else {
+        const old = json.decode[ProjectFiles](base_source()) else {
             return err("无法核对当前源码。")
         }
         const entry = read_delivery(raw: archived, app: active, edition: n)?
@@ -5493,7 +5650,10 @@ strand Studio @1 {
                     object(fields) => {
                         var page = fields
                         page.insert(key: "copyLabel", value: json.to_value(label))
-                        page.insert(key: "noBase", value: json.to_value(not running.is_some()))
+                        page.insert(
+                            key: "noBase",
+                            value: json.to_value(at_home() or not running.is_some()),
+                        )
                         set display.screen = json.encode(json.Value.object(page))
                     }
                     _ => {}
@@ -5703,7 +5863,7 @@ strand Studio @1 {
     fn checkpoint_profile(ticket: SwitchTicket, source: String) -> Result[LocalRelease, String] {
         return describe_build(
             surface: switching_base()?,
-            images: live_build,
+            images: base_build(),
             edition: ticket.serial,
             source: source,
             receipt: fingerprint(json.encode(ticket)),
@@ -5738,11 +5898,7 @@ strand Studio @1 {
         const home = desk.place()
         check_roots(bin: kit.place(), folder: compiled.place(), home: home)?
         const path = "\{home}/\{folder}/state"
-        const op = preview_io(
-            target: as_json("{}"),
-            start: false,
-            body: "{\"id\":14,\"op\":\"save\",\"to\":\{json.encode(path)}}",
-        )
+        const op = base_io("{\"id\":14,\"op\":\"save\",\"to\":\{json.encode(path)}}")
         set phase = copy("正在备份换版前的应用数据")
         set operation = copy("backup")
         set playing = copy(some(op))
@@ -5766,7 +5922,7 @@ strand Studio @1 {
             value: value,
             path: "$.id",
         ).is_ok() and reads < 128 {
-            return ok(transfer(preview_io(target: as_json("{}"), start: false, body: "")))
+            return ok(transfer(base_io("")))
         }
         if json.get[json.Value](
             value: packet,
@@ -5806,11 +5962,7 @@ strand Studio @1 {
         set phase = copy("正在切换应用版本")
         const folder = compiled.place()
         const paths = plan.surface.images.map(|item| "\{folder}/\{item.path}")
-        const op = preview_io(
-            target: as_json("{}"),
-            start: false,
-            body: "{\"id\":10,\"op\":\"replace\",\"images\":\{json.encode(paths)}}",
-        )
+        const op = base_io("{\"id\":10,\"op\":\"replace\",\"images\":\{json.encode(paths)}}")
         set operation = copy("switch")
         set playing = copy(some(op))
         set reads = 0
@@ -5828,16 +5980,14 @@ strand Studio @1 {
             v: packet,
             key: "error",
         ).is_empty() and not field(v: value, key: "event").is_empty() {
-            return ok(transfer(preview_io(target: as_json("{}"), start: false, body: "")))
+            return ok(transfer(base_io("")))
         }
         set switching = none
         set playing = none
         const why = field(v: value, key: "error")
         const outcome = classify_replace(value: value, expected: 10)
         const journal = current_switch else {
-            set running = none
-            set live_source = copy("")
-            return err("换版记录缺失，请核对项目和数据。")
+            return lose_base("换版记录缺失，请核对项目和数据。")
         }
         set current_switch = none
         const changed = outcome == "unsaved"
@@ -5845,9 +5995,7 @@ strand Studio @1 {
             value: packet,
             path: "$.error",
         ).is_ok() or json.get[json.Value](value: value, path: "$.event").is_ok() {
-            set running = none
-            set live_source = copy("")
-            return err("换版结果未确认，已停止页面调用。请查看 /换版记录，勿直接重试。")
+            return lose_base("换版结果未确认，已停止页面调用。请查看 /换版记录，勿直接重试。")
         }
         if outcome == "rejected" {
             fire advance_switch(journal: journal, stage: "rejected")?
@@ -5855,9 +6003,17 @@ strand Studio @1 {
             return err("换版未通过，保留原来的源码和页面。\n\{why}\n可用 /并行打开 \{plan.request.number}。")
         }
         const request = plan.request
-        set running = copy(some(plan.surface))
-        set live_source = copy(request.updated)
-        set live_build = copy(plan.images.map(|image| build_stamp(image)))
+        const stamps = plan.images.map(|image| build_stamp(image))
+        if at_home() {
+            set home_app = copy(some(plan.surface))
+            set home_start = copy(home_launch(plan.surface))
+            set home_source = copy(request.updated)
+            set home_build = copy(stamps)
+        } else {
+            set running = copy(some(plan.surface))
+            set live_source = copy(request.updated)
+            set live_build = copy(stamps)
+        }
         set trace = copy("")
         set steps = copy("")
         var info = "已切换到 \{request.app} 第 \{request.number} 版。换版前的备份在 desk/\{backup_root(journal.ticket)}。"
@@ -5897,11 +6053,35 @@ strand Studio @1 {
         return ok(version_page(surface: plan.surface, info: info, edition: 0))
     }
 
+    // 换版不重启程序，所以另外算出以后重新启动新版要用的指令。
+    fn home_launch(surface: Surface) -> Option[Exchange] {
+        const storage = fixture_root(surface: surface, intent: "show")
+        const spec = launch_spec(
+            surface: surface,
+            bin: kit.place(),
+            folder: compiled.place(),
+            state: "\{desk.place()}/data/\{surface.name}",
+            storage: "\{desk.place()}/\{storage}",
+            copy_data: "",
+        )
+        var op = match spec {
+            ok(value) => value
+            err(_) => {
+                return none
+            }
+        }
+        set op.channel = "stage"
+        return some(op)
+    }
+
     fn version_page(surface: Surface, info: String, edition: I64) -> Panel {
         return app_panel(surface: surface, info: info, switched: true, edition: edition)
     }
 
     fn app_panel(surface: Surface, info: String, switched: Bool, edition: I64) -> Panel {
+        if edition == 0 and surface.name == housed() {
+            return stage_page(surface: surface, info: info, notice: switched, start: home_start)
+        }
         var panel = display_page(surface: surface, info: info)
         if not switched and not in_window {
             return present(panel: panel, separate: false)
@@ -6576,33 +6756,7 @@ strand Studio @1 {
                 return ok(review)
             }
             if input == desktop_commands().release {
-                const raw = kit.read_text("release.json") else {
-                    return err("没有发行清单。")
-                }
-                const surface = json.decode[Surface](raw) else {
-                    return err("发行清单格式不正确。")
-                }
-                if not unit_label(surface.name) {
-                    return err("应用名无效。")
-                }
-                set first_install = missing_file("apps/\{surface.name}.json")
-                set report = copy(surface.name)
-                if has_access(surface.permissions) {
-                    set paused = true
-                    set from_build = false
-                    set release_pending = copy(some(surface))
-                    const told = handover(surface.name)
-                    var lead = "此应用请求以下权限。确认后才会启动。"
-                    if not told.is_empty() {
-                        set lead = "\{told}\n\n\{lead}"
-                    }
-                    return ok(inspection("\{lead}\n\{json.pretty(surface.permissions)}"))
-                }
-                const opened = fire start_screen(
-                    surface: surface,
-                    folder: "\{kit.place()}/images",
-                    intent: "release",
-                )?
+                const opened = fire open_release()?
                     compensate none
                 return ok(opened)
             }
@@ -6611,6 +6765,12 @@ strand Studio @1 {
             }
             if input == "/软件文件夹" {
                 return visit_shelf("reveal")
+            }
+            // 自带的软件头一次就没打开成，源码还没有导入，再打开的仍是它。
+            if input == "/启动" and active.is_empty() and not housed().is_empty() {
+                const again = fire open_release()?
+                    compensate none
+                return ok(again)
             }
             if input == "/启动" or input == "/分窗启动" {
                 set want_window = input == "/分窗启动"

@@ -597,22 +597,28 @@ record WindowPlan {
 
 fn desktop_plan(tray: Bool, installed: Bool, resume: Bool) -> WindowPlan {
     var controls: Map[String, String] = Map.new()
-    controls.insert(key: "minimize", value: "最小化")
-    if tray {
-        controls.insert(key: "tray", value: "收进托盘")
-    }
-    controls.insert(key: "close", value: "退出")
     var bindings: Map[String, String] = Map.new()
-    bindings.insert(key: "minimize", value: "minimize")
-    bindings.insert(key: "close", value: "close")
-    bindings.insert(key: "systemClose", value: "close")
+    if installed {
+        // 软件有自己的窗口，这个小窗附在它上面。怎么关都只是收起，关软件窗口才退出。
+        controls.insert(key: "minimize", value: "收起")
+        bindings.insert(key: "minimize", value: "tuck")
+        bindings.insert(key: "close", value: "tuck")
+        bindings.insert(key: "systemClose", value: "tuck")
+    } else {
+        controls.insert(key: "minimize", value: "最小化")
+        if tray {
+            controls.insert(key: "tray", value: "收进托盘")
+            bindings.insert(key: "tray", value: "tray")
+            bindings.insert(key: "trayClick", value: "restore")
+        }
+        controls.insert(key: "close", value: "退出")
+        bindings.insert(key: "minimize", value: "minimize")
+        bindings.insert(key: "close", value: "close")
+        bindings.insert(key: "systemClose", value: "close")
+    }
     bindings.insert(key: "viewEditor", value: "restore")
     bindings.insert(key: "viewFocus", value: "restore")
     bindings.insert(key: "viewClose", value: "close")
-    if tray {
-        bindings.insert(key: "tray", value: "tray")
-        bindings.insert(key: "trayClick", value: "restore")
-    }
     var startup = "idle"
     if installed {
         set startup = "release"
@@ -640,6 +646,61 @@ strand Settings @1 {
     /// facts: 从内置主控回执提取的标志，不含业务数据
     tool window_reply(facts: PanelFacts) -> Result[PanelStep, String] {
         return panel_step(facts)
+    }
+
+    /// 用户正在用的软件调用自己的工具。只按打开时登记的清单选线，不交给智能体。
+    /// serial: 宿主分配的调用号，不与换版等操作共用
+    /// methods: 当前页面所属版本的工具清单
+    /// payload: 页面给的工具名和参数，JSON 文本
+    tool stage_call(
+        serial: I64,
+        methods: Map[String, List[String]],
+        payload: String,
+    ) -> Result[String, String] {
+        if serial < 1000 or payload.bytes().len() > 1048576 {
+            return err("应用调用无效。")
+        }
+        const request = json.decode[Map[String, json.Value]](payload) else {
+            return err("应用需要工具名和参数对象。")
+        }
+        const name = field(v: json.Value.object(request), key: "name")
+        if request.len() != 2 or name.is_empty() {
+            return err("应用需要工具名和参数对象。")
+        }
+        const args = match request.get("args").unwrap_or(json.Value.null) {
+            object(fields) => json.Value.object(fields)
+            _ => {
+                return err("应用工具参数必须是 JSON 对象。")
+            }
+        }
+        return tool_packet(id: serial, map: methods, name: name, args: args)
+    }
+
+    /// 判断应用回执的去向。草稿须先由用户决定，软件自己报的错另行记下。
+    /// facts: 宿主从回执提取的标志，不含应用数据
+    tool stage_reply(facts: StageFacts) -> StageStep {
+        return stage_step(facts)
+    }
+
+    /// 软件的程序自己停了以后，要不要重新启动，启动得怎样。
+    /// facts: 宿主转述的次数和事件，不含应用数据
+    tool stage_wake(facts: WakeFacts) -> WakeStep {
+        return wake_step(facts)
+    }
+
+    /// 用户对应用草稿的决定。
+    /// serial: 宿主分配的调用号
+    /// ticket: 应用宿主给出的草稿号
+    /// allow: 用户是否许可
+    tool stage_choice(serial: I64, ticket: I64, allow: Bool) -> Result[String, String] {
+        if serial < 1000 or ticket < 0 {
+            return err("应用草稿编号无效。")
+        }
+        var decision = "discard"
+        if allow {
+            set decision = "approve"
+        }
+        return ok("{\"id\":\{serial},\"op\":\"\{decision}\",\"draft\":\{ticket}}")
     }
 
     /// 根据本机核实的调用与结果类型分派进度、终态和恢复动作。
@@ -836,7 +897,7 @@ strand Settings @1 {
 
     /// 选择桌面启动方式、系统事件和窗口命令。只允许受信的本机入口安装这张表。
     /// tray: 本机支持可靠的通知区域恢复
-    /// installed: 启动的是打包应用
+    /// installed: 启动的是交付出的软件，本窗口是附在软件窗口上的小窗
     /// resume: 请求打开上次的应用
     tool window_plan(tray: Bool, installed: Bool, resume: Bool) -> WindowPlan {
         return desktop_plan(tray: tray, installed: installed, resume: resume)

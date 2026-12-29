@@ -102,9 +102,18 @@ fn launch_spec(
 }
 
 fn invoke_packet(surface: Surface, name: String, args: json.Value) -> Result[Exchange, String] {
+    const body = tool_packet(id: 9, map: surface.methods, name: name, args: args)?
+    return ok(preview_io(target: as_json("{}"), start: false, body: body))
+}
+
+fn tool_packet(
+    id: I64,
+    map: Map[String, List[String]],
+    name: String,
+    args: json.Value,
+) -> Result[String, String] {
     var selected = ""
     var method = ""
-    const map = surface.methods
     for owner in map.keys() {
         const short = owner.split(".").last().unwrap_or("")
         for item in map.get(owner).unwrap_or([]) {
@@ -120,8 +129,9 @@ fn invoke_packet(surface: Surface, name: String, args: json.Value) -> Result[Exc
     if selected.is_empty() {
         return err("没有这个应用工具。\{name}")
     }
-    const body = "{\"id\":9,\"op\":\"call\",\"limit_ms\":30000,\"strand\":\{json.encode(selected)},\"tool\":\{json.encode(method)},\"args\":\{json.encode(args)}}"
-    return ok(preview_io(target: as_json("{}"), start: false, body: body))
+    return ok(
+        "{\"id\":\{id},\"op\":\"call\",\"limit_ms\":30000,\"strand\":\{json.encode(selected)},\"tool\":\{json.encode(method)},\"args\":\{json.encode(args)}}",
+    )
 }
 
 fn screen_reply(body: String) -> Panel {
@@ -137,6 +147,32 @@ fn display_page(surface: Surface, info: String) -> Panel {
         io: "",
         screen: json.encode(surface),
     }
+}
+
+// 交付出的软件在自己的窗口里打开，不占用智能体的小窗。notice 表示有话要让用户看到。
+// start 是打开它的那条启动指令，程序自己停了以后宿主照原样再用。
+fn stage_page(surface: Surface, info: String, notice: Bool, start: Option[Exchange]) -> Panel {
+    var panel = display_page(surface: surface, info: info)
+    match as_json(panel.screen) {
+        object(fields) => {
+            var page = fields
+            page.insert(key: "stage", value: json.to_value(true))
+            match start {
+                some(op) => {
+                    page.insert(key: "start", value: json.to_value(json.encode(op)))
+                    const names = surface.images.map(|image| image.name)
+                    page.insert(key: "strands", value: json.to_value(names))
+                }
+                none => {}
+            }
+            if notice {
+                page.insert(key: "notice", value: json.to_value(true))
+            }
+            set panel.screen = json.encode(json.Value.object(page))
+        }
+        _ => {}
+    }
+    return panel
 }
 
 // 只在独立的试运行页面执行操作。发行包不包含试用脚本。

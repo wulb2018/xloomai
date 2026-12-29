@@ -1,6 +1,7 @@
 //! Windows-only adapter. WebView2 stays on the STA. Worker threads only enqueue data.
 pub(crate) mod instance;
 mod preview;
+mod stage;
 mod tray;
 use crate::{bridge, handoff, place};
 use base64::prelude::{Engine, BASE64_STANDARD};
@@ -41,6 +42,9 @@ const HOME: &str = "https://studio.x/";
 const DELIVER: u32 = WM_APP + 1;
 const DRAG: u32 = WM_APP + 3;
 const SUMMON: u32 = WM_APP + 4;
+/// Marks a close that comes from this program or its next version, not from the
+/// user. Nothing is asked then. Older versions read it as an ordinary close.
+const REPLACED: WPARAM = 1;
 pub fn hidden() -> bool {
     std::env::var_os("X_STUDIO_HIDDEN").is_some() && std::env::var_os("X_STUDIO_HOME").is_some()
 }
@@ -52,6 +56,7 @@ pub fn boot_ready() -> bool {
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 enum Delivery {
     Message(Value),
+    Stage(Value),
     Plan(Plan, Value),
 }
 static EVENTS: Mutex<Vec<Delivery>> = Mutex::new(Vec::new());
@@ -119,10 +124,20 @@ pub fn install(plan: Plan, menu: Value) {
     enqueue(Delivery::Plan(plan, menu));
 }
 
+/// To the delivered program's own window. The IDE itself has none.
+pub fn show(event: Value) {
+    enqueue(Delivery::Stage(event));
+}
+
+/// The window that ends the program when it closes.
+fn root() -> HWND {
+    stage::window().unwrap_or(WINDOW.load(Ordering::Acquire) as HWND)
+}
+
 // Leave through the same path as the user's own close, so everything is saved.
 pub fn leave() {
     unsafe {
-        PostMessageW(WINDOW.load(Ordering::Acquire) as HWND, WM_CLOSE, 0, 0);
+        PostMessageW(root(), WM_CLOSE, REPLACED, 0);
     }
 }
 
@@ -176,10 +191,11 @@ unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
         PostMessageW(h, WM_CLOSE, 0, 0);
         return;
     }
+    let h = stage::window().unwrap_or(h);
     let text = format!("无法启动 X 桌面窗口。请检查 WebView2。\n{reason}");
     handoff::report(Err(&text));
     MessageBoxW(h, instance::wide(&text).as_ptr(), w!("X"), MB_ICONERROR);
-    PostMessageW(h, WM_CLOSE, 0, 0);
+    PostMessageW(h, WM_CLOSE, REPLACED, 0);
 }
 
 unsafe fn resize(h: HWND, width: i32, height: i32) {
@@ -202,6 +218,7 @@ unsafe fn resize(h: HWND, width: i32, height: i32) {
         r.left.clamp(area.left, area.right - width)
     };
     let y = r.top.clamp(area.top, area.bottom - height);
+    let (x, y) = stage::beside(width, height).unwrap_or((x, y));
     SetWindowPos(
         h,
         null_mut(),
@@ -231,7 +248,9 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             if let Some(c) = VIEW.take() {
                 let _ = c.Close();
             }
-            PostQuitMessage(0);
+            if stage::window().is_none() {
+                PostQuitMessage(0);
+            }
         }
         _ if tray::handle(h, msg, w, l) => {}
         SUMMON => {
@@ -245,6 +264,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             }
         }
         DRAG => {
+            stage::moved();
             ReleaseCapture();
             SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
         }
@@ -271,6 +291,10 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                         }
                         let mut e = match event {
                             Delivery::Message(e) => e,
+                            Delivery::Stage(e) => {
+                                stage::receive(e);
+                                continue;
+                            }
                             Delivery::Plan(plan, menu) => tray::install(plan, menu),
                         };
                         if e["event"] == "unmount" {
@@ -346,6 +370,9 @@ unsafe fn connect(
             let Ok(v) = serde_json::from_str::<Value>(&raw) else { return Ok(()) };
             match v["op"].as_str().unwrap_or("") {
                 "viewReply" | "viewFocus" | "viewEditor" | "viewClose" => preview::command(&v),
+                "raise" => stage::raise(),
+                "tuck" => stage::tuck(),
+                "working" => stage::working(v["on"] == true),
                 "files" => {
                     let paths = x_window_host::file_paths(a, 16)?;
                     post(json!({"event":"files","paths":paths}));
@@ -388,7 +415,9 @@ unsafe fn connect(
     c.SetIsVisible(true)?;
     VIEW.set(Some(c.clone()));
     resize(h, 460, 74);
-    c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+    if stage::window().is_none() {
+        c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+    }
     web.Navigate(&HSTRING::from(HOME))
 }
 
@@ -410,6 +439,7 @@ unsafe fn create(h: HWND, tx: Sender<Value>) -> windows::core::Result<()> {
                 // profile close in boot_check still gates the ready code.
                 BOOT_BROWSER.set(BootBrowser::watch(&env).ok());
             }
+            stage::create(&env, tx.clone());
             let e = env.clone();
             let tx = tx.clone();
             let result = env.CreateCoreWebView2Controller(
@@ -489,7 +519,18 @@ pub fn run() {
             return;
         }
         let module = GetModuleHandleW(null());
-        let class = instance::wide(&instance::class(place::here()));
+        // A delivered program shows its own window. This one then only comes
+        // up beside it when the user, or something that matters, asks for it.
+        let mut class = instance::wide(&instance::class(place::here()));
+        let mut owner = null_mut();
+        if let Some(release) = place::release() {
+            owner = stage::open(&class, &release["look"]);
+            if owner.is_null() {
+                fatal(owner, std::io::Error::last_os_error());
+                return;
+            }
+            class = instance::wide("xloom.studio.palette");
+        }
         let class = class.as_ptr();
         RegisterClassExW(&WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -504,7 +545,7 @@ pub fn run() {
         let dpi = GetDpiForSystem().max(96) as i32;
         let (width, height) = (460 * dpi / 96, 74 * dpi / 96);
         let h = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            if owner.is_null() { WS_EX_APPWINDOW } else { 0 },
             class,
             w!("X"),
             WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
@@ -512,7 +553,7 @@ pub fn run() {
             (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
             width,
             height,
-            null_mut(),
+            owner,
             null_mut(),
             module,
             null(),
@@ -524,7 +565,7 @@ pub fn run() {
         WINDOW.store(h as usize, Ordering::Release);
         let (tx, join) = bridge::start();
         resize(h, 460, 74);
-        if !x_bundle::checking_boot() {
+        if !x_bundle::checking_boot() && owner.is_null() {
             ShowWindow(h, if hidden() { SW_SHOWNOACTIVATE } else { SW_SHOW });
         }
         if let Err(err) = create(h, tx.clone()) {

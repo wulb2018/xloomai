@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>应用</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden}
+body{display:grid;grid-template-rows:minmax(0,1fr) 30px;font:14px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif;color:#151b3b;background:white}
+iframe{display:block;width:100%;height:100%;border:0}
+#state{display:grid;place-content:center;margin:0;padding:24px;text-align:center;white-space:pre-line;color:#5a6582;background:linear-gradient(white 40%,#f5f8ff)}
+[hidden]{display:none!important}
+#talk{height:30px;margin:0;padding:0 12px;border:0;border-top:1px solid #dce3f6;font:inherit;font-size:13px;line-height:29px;color:#5a6582;background:#f5f8ff;cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#talk:hover{color:#3043ee;background:#edf1ff}
+#talk:focus-visible{outline:2px solid #3043ee;outline-offset:-3px}
+</style>
+<p id="state" role="status">正在打开…</p>
+<iframe title="应用" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
+<button id="talk" type="button" title="F2">想改什么？点这里说</button>
+<script src="/channel.js"></script>
+<script src="/stage.js"></script>
+</html>
