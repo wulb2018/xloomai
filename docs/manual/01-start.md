@@ -21,8 +21,8 @@ X 的安装包是一个压缩包，解开就能用，不用装别的东西：
 
 | 系统 | 安装包 |
 |---|---|
-| Windows 10、11（64 位） | `x-版本-windows-x64.zip` |
-| Linux（x86_64，glibc 2.34 以上：Ubuntu 22.04、Debian 12 以后都行） | `x-版本-linux-x64.tar.gz` |
+| Windows 10、11（64 位） | [`x-0.1.0-beta.1-windows-x64.zip`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-0.1.0-beta.1-windows-x64.zip) |
+| Linux（x86_64，glibc 2.34 以上：Ubuntu 22.04、Debian 12 以后都行） | [`x-0.1.0-beta.1-linux-x64.tar.gz`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-0.1.0-beta.1-linux-x64.tar.gz) |
 
 1. 解开，把里面的文件夹放到一个固定的地方。
 2. 把这个文件夹加进 PATH，然后重新打开终端。包里的 `README.md` 写了怎么加。
@@ -30,7 +30,7 @@ X 的安装包是一个压缩包，解开就能用，不用装别的东西：
 
 在 [Releases](https://github.com/wulb2018/xloomai/releases) 下载。也可以照[仓库说明](../repository.md)从源码编译。
 
-程序没有代码签名，Windows 第一次运行可能提示“未知的发布者”。所以只从上面的地址下载，并且先核对 SHA-256，和 `SHA256SUMS` 里的一样再解开：
+程序没有代码签名，Windows 第一次运行可能提示“未知的发布者”。所以只从上面的地址下载，并且先核对 SHA-256，和 [`SHA256SUMS`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/SHA256SUMS) 里的一样再解开：
 
 ```powershell
 Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
@@ -38,7 +38,7 @@ Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
 
 装好以后运行 `x doctor`，它检查三个程序是不是同一个系统的。
 
-不想写代码，只想说一句话让 AI 做软件，用 **X IDE**（`x-ide-版本-windows-x64.zip`，只有 Windows 版）。它里面已经带了 X，不用另装。
+不想写代码，只想说一句话让 AI 做软件，用 **X IDE**（[`x-ide-0.1.0-beta.1-windows-x64.zip`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-ide-0.1.0-beta.1-windows-x64.zip)，只有 Windows 版）。它里面已经带了 X，不用另装。
 
 文件夹里有三个程序，要放在一起：
 

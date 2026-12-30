@@ -16,5 +16,6 @@ npm run preview
 然后打开 <http://localhost:4173>。
 
 - 侧栏的章名取自每一章的第一行，版本号取自根目录的 `Cargo.toml`，X 的代码颜色取自 `editors/vscode/syntaxes/`。
+- 第 1 章（中文和英文）里安装包的下载链接写着具体版本。发新版以后，等安装包能下载了，再把链接换成新的。
 - 指向手册以外的链接，例如规范和示例，在网页上会打开 GitHub 上 `master` 的文件。
 - 链接指向不存在的页面时，`npm run build` 报错。

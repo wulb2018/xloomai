@@ -21,8 +21,8 @@ X comes as an archive. Unpack it and it is ready. Nothing else needs to be insta
 
 | System | Archive |
 |---|---|
-| Windows 10 and 11 (64-bit) | `x-VERSION-windows-x64.zip` |
-| Linux (x86_64, glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12 and newer) | `x-VERSION-linux-x64.tar.gz` |
+| Windows 10 and 11 (64-bit) | [`x-0.1.0-beta.1-windows-x64.zip`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-0.1.0-beta.1-windows-x64.zip) |
+| Linux (x86_64, glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12 and newer) | [`x-0.1.0-beta.1-linux-x64.tar.gz`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-0.1.0-beta.1-linux-x64.tar.gz) |
 
 1. Unpack it and put the folder somewhere permanent.
 2. Add that folder to PATH and reopen the terminal. The `README.md` in the archive explains how.
@@ -30,7 +30,7 @@ X comes as an archive. Unpack it and it is ready. Nothing else needs to be insta
 
 Download it from [Releases](https://github.com/wulb2018/xloomai/releases). You can also build from source as described in the [repository guide](../../repository.md) (in Chinese).
 
-The programs are not code-signed, so Windows may warn about an unknown publisher the first time. Only download from the address above, and compare the SHA-256 with the one in `SHA256SUMS` before unpacking:
+The programs are not code-signed, so Windows may warn about an unknown publisher the first time. Only download from the address above, and compare the SHA-256 with the one in [`SHA256SUMS`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/SHA256SUMS) before unpacking:
 
 ```powershell
 Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
@@ -38,7 +38,7 @@ Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
 
 After installing, run `x doctor`. It checks that the three programs are built for the same system.
 
-If you would rather describe software in a sentence and have an AI build it, use **X IDE** (`x-ide-VERSION-windows-x64.zip`, Windows only). It already includes X. Its interface is in Chinese for now.
+If you would rather describe software in a sentence and have an AI build it, use **X IDE** ([`x-ide-0.1.0-beta.1-windows-x64.zip`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-ide-0.1.0-beta.1-windows-x64.zip), Windows only). It already includes X. Its interface is in Chinese for now.
 
 The folder contains three programs that must stay together:
 
