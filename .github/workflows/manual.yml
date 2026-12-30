@@ -1,0 +1,55 @@
+# 手册网站：master 上的手册有改动时重新生成，发布到 https://wulb2018.github.io/xloomai/
+# 仓库 Settings → Pages 的来源要选 GitHub Actions。怎样在本机看，见 site/README.md。
+name: 手册网站
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - docs/manual/**
+      - site/**
+      - editors/vscode/syntaxes/**
+      - Cargo.toml
+      - .github/workflows/manual.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 连着推送几次时，做完手上这次再发布最新的。
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: site
+      - run: npm run build
+        working-directory: site
+        env:
+          DOCS_BASE: /${{ github.event.repository.name }}/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
