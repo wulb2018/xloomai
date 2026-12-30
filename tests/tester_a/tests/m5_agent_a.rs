@@ -77,11 +77,17 @@ fn m5_ma1_ma2_tools_json_validation_v5_v6_and_reweave() {
     let bumper_v5 = out_v5.join("counting.Bumper.xs");
 
     // 1. 正常 --tools-json 与 --call-json（v6 和 v5）
+    let mut v6_has_tool_doc_digest = false;
     for (label, c, b) in [("v6", &counter_v6, &bumper_v6), ("v5", &counter_v5, &bumper_v5)] {
         let out = run_xhost(&[c.to_str().unwrap(), b.to_str().unwrap(), "--tools-json"]);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{label} --tools-json 应成功: stderr={stderr}");
+        if label == "v6" {
+            // 234 规则：未写入 TOOL_DOC 摘要的旧镜像会在 stderr 提示“没有记下工具说明的摘要”。
+            // x build 接入 build_with_tools 后，v6 新镜像不再有该提示。
+            v6_has_tool_doc_digest = !stderr.contains("没有记下工具说明的摘要");
+        }
         let doc: Value = serde_json::from_str(&stdout)
             .unwrap_or_else(|e| panic!("{label} --tools-json 不是合法 JSON: {e}\n{stdout}"));
         let strands = doc["strands"].as_array().expect("strands array");
@@ -172,9 +178,41 @@ fn m5_ma1_ma2_tools_json_validation_v5_v6_and_reweave() {
             fs::write(case_dir.join("counting.Counter.tools.json"), text).unwrap();
         }
 
-        // --tools-json 只展示有效的 Bumper，不展示 Counter
+        // --tools-json 只展示有效的 Bumper，不展示 Counter。
+        // 按 234 规则（tests/scope/234-tool-doc-codex.md）：
+        // - missing 始终返回非 0，并在 stderr 指明缺少 counting.Counter.tools.json；
+        // - 另外六种损坏说明：若 v6 镜像已记下摘要，则先判为“不是同一次编译的”并返回非 0；
+        //   若 v6 镜像尚未记摘要（未接入 build_with_tools 的过渡期），则仍返回 0。
         let out = run_xhost(&[c_copy.to_str().unwrap(), b_copy.to_str().unwrap(), "--tools-json"]);
-        assert_eq!(out.status.code(), Some(0), "MA1 {case_name}: --tools-json 应成功");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if case_name == "missing" {
+            assert_ne!(
+                out.status.code(),
+                Some(0),
+                "MA1 missing: 缺工具说明时 --tools-json 应返回非 0\nstderr={stderr}"
+            );
+            assert!(
+                stderr.contains("缺少") && stderr.contains("counting.Counter.tools.json"),
+                "MA1 missing: stderr 应指明缺少 counting.Counter.tools.json:\n{stderr}"
+            );
+        } else if v6_has_tool_doc_digest {
+            assert_ne!(
+                out.status.code(),
+                Some(0),
+                "MA1 {case_name}: 带摘要的 v6 镜像损坏说明应返回非 0\nstderr={stderr}"
+            );
+            assert!(
+                stderr.contains("不是同一次编译的")
+                    && stderr.contains("counting.Counter.tools.json"),
+                "MA1 {case_name}: stderr 应报告不是同一次编译的并带路径:\n{stderr}"
+            );
+        } else {
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "MA1 {case_name}: 未记摘要的镜像 --tools-json 应返回 0\nstderr={stderr}"
+            );
+        }
         let doc: Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
         let strands = doc["strands"].as_array().unwrap();
         assert_eq!(strands.len(), 1, "MA1 {case_name}: 仅 Bumper 应展示: {doc}");
@@ -188,6 +226,13 @@ fn m5_ma1_ma2_tools_json_validation_v5_v6_and_reweave() {
             "1.get={}",
         ]);
         assert_ne!(bad_call.status.code(), Some(0), "MA1 {case_name}: --call-json 应拒绝 Counter");
+        if case_name == "missing" {
+            let bad_err = String::from_utf8_lossy(&bad_call.stderr);
+            assert!(
+                bad_err.contains("缺少") && bad_err.contains("counting.Counter.tools.json"),
+                "MA1 missing: --call-json stderr 应指明缺少工具说明:\n{bad_err}"
+            );
+        }
 
         // 原有整数 --call 不受影响
         let int_call = run_xhost(&[
@@ -201,6 +246,55 @@ fn m5_ma1_ma2_tools_json_validation_v5_v6_and_reweave() {
             Some(0),
             "MA1 {case_name}: 原有 --call 应继续工作:\nstderr={}",
             String::from_utf8_lossy(&int_call.stderr)
+        );
+    }
+
+    // 3b. 不带摘要的旧格式镜像（ABI v5 永不写 TOOL_DOC，见 234 TD1/答疑）：
+    // 继续逐项验证六种损坏 .tools.json 的结构/线名/版本/签名/预览位校验，不因 v6 改用 build_with_tools 而漏测。
+    let v5_bad_cases: Vec<(&str, String)> = vec![
+        ("malformed", "{not json".into()),
+        ("duplicate", serde_json::to_string(&dup_val).unwrap()),
+        ("bad_strand", serde_json::to_string(&bad_name).unwrap()),
+        ("bad_version", serde_json::to_string(&bad_ver).unwrap()),
+        ("bad_sig", serde_json::to_string(&bad_sig).unwrap()),
+        ("bad_preview", serde_json::to_string(&bad_preview).unwrap()),
+    ];
+    for (case_name, text) in v5_bad_cases {
+        let case_dir = dir.join(format!("bad_v5_{case_name}"));
+        fs::create_dir_all(&case_dir).unwrap();
+        let c_copy = case_dir.join("counting.Counter.xs");
+        let b_copy = case_dir.join("counting.Bumper.xs");
+        fs::copy(&counter_v5, &c_copy).unwrap();
+        fs::copy(&bumper_v5, &b_copy).unwrap();
+        fs::copy(
+            out_v5.join("counting.Bumper.tools.json"),
+            case_dir.join("counting.Bumper.tools.json"),
+        )
+        .unwrap();
+        fs::write(case_dir.join("counting.Counter.tools.json"), text).unwrap();
+
+        let out = run_xhost(&[c_copy.to_str().unwrap(), b_copy.to_str().unwrap(), "--tools-json"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "MA1 v5 {case_name}: 不带摘要的 v5 镜像 --tools-json 应返回 0\nstderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let doc: Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
+        let strands = doc["strands"].as_array().unwrap();
+        assert_eq!(strands.len(), 1, "MA1 v5 {case_name}: 仅 Bumper 应展示: {doc}");
+        assert_eq!(strands[0]["strand"], "counting.Bumper");
+
+        let bad_call = run_xhost(&[
+            c_copy.to_str().unwrap(),
+            b_copy.to_str().unwrap(),
+            "--call-json",
+            "1.get={}",
+        ]);
+        assert_ne!(
+            bad_call.status.code(),
+            Some(0),
+            "MA1 v5 {case_name}: --call-json 应拒绝 Counter"
         );
     }
 
