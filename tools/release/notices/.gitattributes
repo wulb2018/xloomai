@@ -1,0 +1,2 @@
+*.txt text eol=lf
+wasmtime.txt whitespace=-blank-at-eof

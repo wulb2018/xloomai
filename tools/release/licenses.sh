@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 写包里的 licenses/：程序里用到的第三方代码、各自的许可证和原文。由 pack.sh、linux.sh 运行。
 #
-#   bash tools/release/licenses.sh <仓库> <包的目录> <编译目标>
+#   bash tools/release/licenses.sh <仓库> <包的目录> <编译目标> [desktop]
 #
-# 哪些依赖编进了程序，由 cargo 照 Cargo.lock 算；原文从已经下载的源码里取。不联网。
+# cargo 按锁文件列出依赖。原文来自本地源码和 notices/，不联网。
 set -euo pipefail
 export LC_ALL=C.UTF-8
 repo="$1" to="$2/licenses" target="$3"
@@ -30,13 +30,48 @@ odd=$(tr -d '\r' < "$work/tree" | awk -F'|' '$0 != "" && $1 !~ /^[^ ]+ v[^ ]+( \
 [ -z "$odd" ] || { printf '不认得这些依赖：\n%s\n' "$odd" >&2; exit 1; }
 [ -s "$work/list" ] || { echo "cargo tree 没有列出依赖" >&2; exit 1; }
 
+notices="$(dirname "$0")/notices"
+check_hash() {
+    local digest
+    digest=$(sha256sum -- "$1")
+    [[ ${digest%% *} == "$2" ]] || { echo "摘要不符，请复核 $1" >&2; exit 1; }
+}
+
+# 将已核对的原文作为单独的目录交给同一个扫描和去重步骤。
+supplement() {
+    local folder="$work/$1" file="$notices/$2"
+    check_hash "$file" "$3"
+    mkdir "$folder"
+    cp "$file" "$folder/LICENSE"
+    printf '%s\n' "$folder"
+}
+
+sdk=0
 while IFS='|' read -r name version license url; do
     dir=
     for s in "${sources[@]}"; do [ ! -d "$s$name-$version" ] || dir="$s$name-$version"; done
     [ -n "$dir" ] || { echo "本机没有 $name $version 的源码" >&2; exit 1; }
     [ -n "$license" ] || { echo "$name $version 没有写许可证" >&2; exit 1; }
-    printf '%s\n' "$dir"
+    case "$name-$version" in
+        cranelift-assembler-x64-0.132.3|cranelift-bitset-0.132.3|wasmtime-internal-core-45.0.3)
+            supplement "$name-$version" wasmtime.txt 268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5 ;;
+        webview2-com-0.39.1|webview2-com-sys-0.39.1|webview2-com-macros-0.8.1)
+            if [[ $name == webview2-com-sys && ${4:-} == desktop ]]; then
+                check_hash "$dir/x64/WebView2LoaderStatic.lib" 89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8
+                sdk=1
+            fi
+            supplement "$name-$version" webview2-rs.txt 0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73 ;;
+        *) printf '%s\n' "$dir" ;;
+    esac
 done < "$work/list" > "$work/dirs"
+
+# WebView2LoaderStatic.lib 由 MSVC 静态链接，不在 cargo tree 里。
+if [[ ${4:-} == desktop ]]; then
+    [[ $target == x86_64-pc-windows-msvc && $sdk == 1 ]] ||
+        { echo '请复核 IDE 使用的 webview2-com-sys 版本和微软 SDK 许可' >&2; exit 1; }
+    echo 'Microsoft WebView2 SDK|1.0.3800.47|BSD-3-Clause|https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47/License' >> "$work/list"
+    supplement sdk microsoft-webview2-sdk.txt 9995174528dba139ca753d02d8667dbec49f65ab17e65c643a914f2b58cfb4a2 >> "$work/dirs"
+fi
 
 # 各个依赖里的许可证文件：依赖|目录|文件。
 tr '\n' '\0' < "$work/dirs" | xargs -0 sh -c 'find "$@" -type f \( -iname "licen[cs]e*" -o -iname "copying*" -o -iname "unlicense*" -o -iname "notice*" -o -iname "copyright*" \) ! -name "*.rs"' find |
@@ -47,7 +82,7 @@ awk -F'|' -v dirs="$work/dirs" -v files="$work/files" -v missing="$work/missing"
     BEGIN {
         printf "" > missing
         while ((getline file < files) > 0) all[++n] = file
-        print "下面是各个依赖自带的许可证原文，内容相同的只放一份。每一份前面写着哪些依赖用它。"
+        print "下面是各个依赖的许可证原文，内容相同的只放一份。每一份前面写着哪些依赖用它。"
     }
     {
         getline dir < dirs
@@ -69,7 +104,13 @@ awk -F'|' -v dirs="$work/dirs" -v files="$work/files" -v missing="$work/missing"
         gsub(/ /, "=", double); gsub(/ /, "-", single)
         for (i = 1; i <= m; i++) printf "\n%s\n%s%s\n\n%s", double, users[order[i]], single, order[i]
         print m + 0 > count
-    }' "$work/list" > "$to/texts.txt"
+    }' "$work/list" > "$work/texts.txt"
+if [[ -s "$work/missing" ]]; then
+    echo '缺少以下依赖的许可证原文，停止打包' >&2
+    cat "$work/missing" >&2
+    exit 1
+fi
+cp "$work/texts.txt" "$to/texts.txt"
 
 rust=$(rustc --print sysroot | tr -d '\r')
 std="$rust/share/doc/rust/COPYRIGHT-library.html"
@@ -85,10 +126,6 @@ rows() { awk -F'|' '{ printf "| %s | %s | `%s` | %s |\n", $1, $2, $3, "<" ($4 !=
         echo "程序里还有 Rust 的标准库（$(rustc --version | cut -d' ' -f2)，\`MIT OR Apache-2.0\`），它的声明在 [rust-std.html](rust-std.html)。"
     else
         echo "程序里还有 Rust 的标准库（$(rustc --version | cut -d' ' -f2)，\`MIT OR Apache-2.0\`，<https://github.com/rust-lang/rust>），打包的电脑上没有找到它的声明。"
-    fi
-    if [ -s "$work/missing" ]; then
-        printf '\n## 没有带许可证原文的\n\n这几个库发布的源码里没有许可证文件，原文请到它们的网址看。\n\n| 库 | 版本 | 许可证 | 网址 |\n|---|---|---|---|\n'
-        rows "$work/missing"
     fi
     printf '\n## 全部\n\n| 库 | 版本 | 许可证 | 网址 |\n|---|---|---|---|\n'
     rows "$work/list"

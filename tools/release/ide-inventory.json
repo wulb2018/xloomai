@@ -69,9 +69,9 @@
         22,
         24,
         31,
-        74,
-        85,
-        87
+        115,
+        126,
+        128
       ],
       "tools/release/linux.sh": [
         18,
@@ -410,6 +410,10 @@
       ],
       "tools/release/docs.js": [
         22
+      ],
+      "tools/release/licenses.sh": [
+        60,
+        72
       ]
     },
     "tool_lookup": {
@@ -798,7 +802,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "9caa2c33e526eea7270380bd707bb728050412a54deecb15cd27228f10344a37",
+  "inputs_sha256": "a44fe68b4660bfdcd6fe8c7fcb841b714eac0bc1a8b1c1b1978a5d56a2048dd7",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
