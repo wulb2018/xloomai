@@ -2,7 +2,7 @@
 
 版本：v0.1 草案（2026-12-21，排期 N1）。依据 [design/network.md](../../design/network.md) v0.4；并发规则见 [concurrency.md](concurrency.md)。第 3、4 节的 `x.pack` 写法由 Codex 的清单解析器读入，第 5 节由宿主实现（[需求单 023](../../coord/023-claude-to-codex-n1-net.md)）。2026-12-21 第二批：第 3、4 节的检查和降级已实现，补充了根包、依赖的编译、单文件程序、诊断报在哪里。示例见 [examples/weather](examples/weather/)。2026-12-22（排期 I2）：增加 3.1 宿主保管的 key，和 `Request` 的三个方法（需求单 046）。
 
-第一版只做 **HTTP 的出站和入站**。2026-12-23 加上边收边读的回答（第 5 节）和 WebSocket（第 6 节），方案见 [design/net-stream.md](../../design/net-stream.md)。原始的 TCP 连接、UDP 以后再做（第 9 节）。
+第一版只做 **HTTP 的出站和入站**。2026-12-23 加上边收边读的回答（第 5 节）和 WebSocket（第 6 节），方案见 [design/net-stream.md](../../design/net-stream.md)。原始的 TCP 连接、UDP 和服务端交换见第 9 节：接口已经有了，要由嵌入 X 的宿主逐项放行，`x run` 和 `xhost` 命令行还不能打开。
 
 ---
 
@@ -403,6 +403,6 @@ listen ":8080" web
 
 ## 10　以后再做
 
-- 第 9 节的真实宿主接入、逐向核权、受限代理与双端联调；
+- 用 `x run`、`xhost` 的命令行放行第 9 节的接口。现在只有嵌入式宿主能放行，做法和已验证的范围见 [endpoints.md](../runtime/core/endpoints.md)；
 - 工具说明里列出工具会访问的地址（design/network.md 第 5 节）；
 - 跨机器的线不在这里，见 [remote.md](remote.md)（N2）。

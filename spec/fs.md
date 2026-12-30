@@ -202,9 +202,11 @@ strand Album @1 {
 
 ## 7　以后再做
 
-- 连续目录观察和快照核对。已有[单批通知扩展示例](abi-examples/watch/README.md)；
-- 一边运行一边读输出，和正在运行的程序对话；
-- 放行单个文件。
+用 `x run`、`xhost` 的命令行放行下面这几样。现在只有嵌入 X 的宿主能放行：
+
+- 观察目录的变化：[changes.md](../runtime/core/changes.md)，一次看一层；
+- 和正在运行的程序对话：第 9 节，做法见 [sessions.md](../runtime/core/sessions.md)；
+- 只放行单个文件：[consent.md](../runtime/core/consent.md)。
 
 ## 8　按对象打开与目录操作
 

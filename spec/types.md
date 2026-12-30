@@ -784,7 +784,6 @@ strand Csv @1 {
 | `<~` 的占用、没写 `commutes` 的 `act` 的独占（`X0820`、`X0821`） | 织入时由运行时检查 |
 | 范围和长度限制里的字面量 | 运行时检查（1.3） |
 | `match` 里永远走不到的分支 | 以后加警告 |
-| 跨等待的"先读后写"（`X0460`）；`together` 的项经由调用的函数修改字段（`X0430`）；lambda 里的等待点（`X0442`）；`hold` 的位置（`X0029`） | W1.6 |
 
 ---
 
@@ -822,7 +821,7 @@ strand Csv @1 {
 
 `xs[i]` 取第 `i` 项（`i` 是 `I64`），越界时断线；不确定是否越界，用 `get`。
 
-`insert` 把新的一项放在第 `index` 项之前，`index` 等于 `len()` 时放在最后；是负数或者大于 `len()` 时断线。`sorted`、`sorted_by` 返回从小到大排好的新列表，相等的项保持原来的先后，原来的列表不变。所以要先按甲、甲相同再按乙排，就先排乙再排甲：`xs.sorted_by(|x| x.乙).sorted_by(|x| x.甲)`。从大到小排：数字用 `sorted_by(|x| -x.amount)`，别的用 `.reversed()`（相等的项也会反过来）。
+`insert` 把新的一项放在第 `index` 项之前，`index` 等于 `len()` 时放在最后；是负数或者大于 `len()` 时断线。`sorted`、`sorted_by` 返回从小到大排好的新列表，相等的项保持原来的先后，原来的列表不变。所以要先按甲、甲相同再按乙排，就先排乙再排甲：`xs.sorted_by(|x| x.second).sorted_by(|x| x.first)`（`first` 是甲，`second` 是乙）。从大到小排：数字用 `sorted_by(|x| -x.amount)`，别的用 `.reversed()`（相等的项也会反过来）。
 
 - `take`、`skip` 的 `n` 小于 0 时当作 0，大于长度时当作长度，不会断线。
 - `min`、`max`、`min_by`、`max_by` 有几项一样时取最前面的；空列表是 `none`。
