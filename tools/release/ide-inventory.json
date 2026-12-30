@@ -287,8 +287,8 @@
         120
       ],
       "tools/release/docs.js": [
-        35,
-        39
+        37,
+        41
       ],
       "tools/release/licenses.sh": [
         1
@@ -802,7 +802,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "a44fe68b4660bfdcd6fe8c7fcb841b714eac0bc1a8b1c1b1978a5d56a2048dd7",
+  "inputs_sha256": "4e09f8029835f9524b21626aa3a6b65c4f20d8edf925f3d7a8fa93d7fa81c882",
   "x_packages": {
     "ide/controller": {
       "sources": 7,

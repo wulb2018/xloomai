@@ -12,9 +12,11 @@ if [[ $(uname -s) == Linux ]]; then
         [[ $(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1) == "$3" ]]
     else
         python3 "$here/batch.py" verify "$out"
+        python3 "$here/check_docs.py" "$out"
     fi
 else
     python -X utf8 "$here/batch.py" verify "$out"
+    python -X utf8 "$here/check_docs.py" "$out"
 fi
 (cd "$out" && sha256sum -c SHA256SUMS)
 
