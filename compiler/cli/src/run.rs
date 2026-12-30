@@ -510,10 +510,11 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
 /// 编译一根线，工具说明照 `x build` 的样子放在旁边（宿主检查参数时要用）。
 fn image(dir: &Path, u: &x_xir::Unit, described: &[x_lower::tools::StrandTools]) -> Result<PathBuf, String> {
     let path = dir.join(format!("{}.xs", u.name));
-    x_codegen::build(u, &path).map_err(|e| format!("{}: 编译失败：{e:#}", u.name))?;
-    if let Some(st) = described.iter().find(|s| s.unit == u.name && s.tools > 0) {
+    let doc = crate::tool_doc(u, described);
+    x_codegen::build_with_tools(u, &path, doc.as_deref().map(str::as_bytes)).map_err(|e| format!("{}: 编译失败：{e:#}", u.name))?;
+    if let Some(doc) = doc {
         let at = dir.join(format!("{}.tools.json", u.name));
-        std::fs::write(&at, &st.json).map_err(|e| format!("{}: 无法写入：{e}", display(&at)))?;
+        std::fs::write(&at, doc).map_err(|e| format!("{}: 无法写入：{e}", display(&at)))?;
     }
     Ok(path)
 }

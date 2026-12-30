@@ -502,7 +502,14 @@ fn tools(paths: &[&str]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `x build`：检查、降级都没有错误时，把每个线单元交给后端（`x_codegen::build`：xir 0.2 生成 ABI v6，0.1 生成 v5）生成镜像
+/// 镜像旁边的工具说明 `单元名.tools.json` 的全部内容；没有工具的线是 `None`。镜像里记着它的摘要
+/// （spec/agent.md 第 1 节），所以写进文件的要和交给 `x_codegen::build_with_tools` 的一字不差。
+fn tool_doc(u: &x_xir::Unit, described: &[x_lower::tools::StrandTools]) -> Option<String> {
+    let st = described.iter().find(|s| s.unit == u.name && s.tools > 0)?;
+    Some(format!("{}\n", st.json))
+}
+
+/// `x build`：检查、降级都没有错误时，把每个线单元交给后端（`x_codegen::build_with_tools`：xir 0.2 生成 ABI v6，0.1 生成 v5）生成镜像
 /// `目录/单元名.xs`。库单元不单独生成：线单元是封闭的，已经带上了用到的函数（spec/xir.md 4.1）。
 /// 降级报了 X1101 也不生成：占位的 `fail` 和用户写的 `fail` 在后端看来一样。
 fn build(args: &[String]) -> ExitCode {
@@ -539,7 +546,8 @@ fn build(args: &[String]) -> ExitCode {
     let described = x_lower::tools::describe_built(&p);
     for u in l.units.iter().filter(|u| !u.library) {
         let path = dir.join(format!("{}.xs", u.name));
-        match x_codegen::build(u, &path) {
+        let doc = tool_doc(u, &described);
+        match x_codegen::build_with_tools(u, &path, doc.as_deref().map(str::as_bytes)) {
             Ok(()) => {
                 images += 1;
                 let mut tools = "null".to_string();
@@ -547,9 +555,9 @@ fn build(args: &[String]) -> ExitCode {
                     println!("{}", display(&path));
                 }
                 // 工具说明（spec/agent.md 第 1 节）放在镜像旁边；没有工具的线不写。
-                if let Some(st) = described.iter().find(|s| s.unit == u.name && s.tools > 0) {
+                if let Some(doc) = &doc {
                     let tp = dir.join(format!("{}.tools.json", u.name));
-                    if let Err(e) = std::fs::write(&tp, format!("{}\n", st.json)) {
+                    if let Err(e) = std::fs::write(&tp, doc) {
                         eprintln!("{}: 无法写入：{e}", display(&tp));
                         return ExitCode::from(2);
                     }

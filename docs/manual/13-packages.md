@@ -98,6 +98,9 @@ x build greeter --out build
 
 每根线得到一个 `.xs` 文件；有工具的，旁边多一份工具说明 `线全名.tools.json`。对方只要有 `xhost` 和这些文件，不用装 `x`。同一份 `.xs` 在 Windows 和 Linux 上都能用。
 
+- `.xs` 和它的 `.tools.json` 是同一次编译出来的一对，要一起复制，也不要改 `.tools.json`。对不上时，`--call-json` 会拒绝，并请你重新运行 `x build`。
+- `xhost` 要和编译用的 `x` 是同一个版本。旧的 `xhost` 会拒绝新编译的 `.xs`。
+
 ```powershell
 xhost --state data build/greeter.Greeter.xs --call-json '1.greet={"name":"小明"}'
 ```

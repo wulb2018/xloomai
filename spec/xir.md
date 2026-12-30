@@ -1109,6 +1109,7 @@ cancelled:
 | `host.together` 的 `snap` | 分支激活链里的 `host.state` 返回它；为空时 `host.state` 断线 |
 | `host.hold`、`host.hold_end` | 新的宿主操作 |
 | `stateless` | 写进描述符 |
+| 工具说明的摘要（agent.md 第 1 节） | 表项 `TOOL_DOC`，最多一项：`单元名.tools.json` 全部字节的 SHA-256，64 个小写十六进制字符。由编译镜像的程序交给后端，不写在 XIR 里；没有工具的单元、`xir 0.1` 的单元不记。以前的宿主不认识这一项，会拒绝镜像，所以宿主和编译器要一起更新 |
 | 7.1 的 `host.owner_call`、`host.free` | 临时主人活到激活结束；线主人名下的内存延迟回收 |
 | 7.1 的 `host.owner_enter`、`owner_next`、`owner_leave`、`owner_keep`、`owner_undo`、`host.fresh` | 新的宿主操作号，追加在末尾；`migrate` 里不能用 `owner_undo`、`fresh` |
 | v5 和 v6 的线互相调用 | 跨线调用都经过宿主，由宿主按双方的版本转接；转接不了的组合在绑定时拒绝，并说明原因，不能按同一个签名直接跳过去 |
@@ -1253,3 +1254,4 @@ expect 0 at "counter/counter_test.x:26:5" "c.count.value() == 3" {
 | v0.2 增补 | 2026-12-23 | 需求单 084：结果是一个数或真假的原生函数不看主人（12.3）。以前的镜像照旧能用 |
 | v0.2 增补 | 2026-12-23 | 排期 K2：一种接口对应几根线，头部的 `many`，`host.many`、`host.many_next`、`host.many_end`、`host.many_call`（7.9） |
 | v0.2 增补 | 2026-12-23 | 排期 T7：字段表 `field`（6.3a），测试宿主报告 `act` 撤销以后的字段、`--undo first`（14.5） |
+| v0.2 增补 | 2026-12-30 | 需求单 234：镜像记下工具说明的摘要（13.11）。XIR 的写法不变；以前的镜像照旧能用，以前的宿主不能用新编译的镜像 |

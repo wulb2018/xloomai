@@ -10,6 +10,17 @@
 
 `x tools <文件或目录>...` 检查源码，没有错误时把每根线的工具说明打印成一个 JSON 对象。`x build` 在有工具的线的镜像旁边另写一份 `单元名.tools.json`，内容是这根线的那一项（下面的 `strands` 数组的一个元素）。
 
+镜像里记着这份文件全部字节的 SHA-256（xir.md 13.11），宿主织入、换线、装插件时用它核对说明和镜像是不是**同一次编译**产生的：
+
+| 情况 | 模型能不能用这根线的工具 |
+|---|---|
+| 相同 | 能 |
+| 不相同，哪怕只差换行 | 不能，宿主说明原因，重新运行 `x build` 就好 |
+| 找不到或者读不了说明 | 不能，宿主说明原因 |
+| 镜像里没有记（以前编译的，或者 `--xir 0.1`） | 能，但是核对不了，只按 `signature` 核对 |
+
+不能用时，线照常织入，别的线通过接口调用它不受影响，也不会沿用旧版本的说明。这不是签名，不能证明镜像从哪里来：能同时改两个文件的人可以重新算一个摘要。
+
 ```json
 {
   "strands": [
@@ -52,7 +63,7 @@
 | `output_schema` | 结果的 JSON Schema。返回 `Preview[T]` 的工具是草稿 `T` 的；没有返回值的工具是 `{"type": "null"}` |
 | `preview` | 返回 `Preview[T]`：先出草稿，凭许可提交（第 4 节） |
 | `effects` | `uses` 写的效应，按 `fire`、`pay`、`reweave` 的顺序；没有时为空数组。宿主可以据此决定要不要先问用户。`reweave` 表示这个工具会把自己或者别的线换成别的代码，或者装拆插件（types.md 8.6 到 8.8） |
-| `signature` | 与 XIR 线头部 `tool` 行相同的签名文本（xir.md 第 6 节）：`(参数: 类型, ...) -> 类型`，类型是规范类型文本。宿主用它核对说明和镜像是否对应 |
+| `signature` | 与 XIR 线头部 `tool` 行相同的签名文本（xir.md 第 6 节）：`(参数: 类型, ...) -> 类型`，类型是规范类型文本。镜像没有记摘要时，宿主只能用它核对说明和镜像是否对应 |
 
 JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`anyOf`、`minimum`、`maximum`、`exclusiveMaximum`、`minLength`、`maxLength`、`minItems`、`maxItems`、`prefixItems`、`pattern`、`contentEncoding`、`description`，以及 X 自己的 `x-minBytes`、`x-maxBytes`（第 3 节）；类型递归时另用 `$defs` 和 `$ref`：`$defs` 只出现在 `input_schema` / `output_schema` 的顶层，键是类型的规范文本；递归的类型第一次出现时照常展开，里面再用到自己时写 `$ref`。
 
@@ -116,4 +127,4 @@ JSON Schema 只用这些关键字：`type`、`properties`、`required`、`additi
 
 ## 5　以后再定
 
-- **说明放进镜像。** 现在说明是镜像旁边的文件，宿主只能用 `signature` 核对；签名不变而限制、文档或效应改了时认不出旧文件。以后把原样的 JSON 作为可选的表项放进镜像，宿主优先读镜像里的，旧镜像仍读旁边的文件。
+- **说明放进镜像。** 现在说明是镜像旁边的文件，镜像里只记摘要（第 1 节），两个文件要一起复制。以后可以把原样的 JSON 也放进镜像，宿主优先读镜像里的，旧镜像仍读旁边的文件。

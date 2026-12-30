@@ -155,7 +155,7 @@ x run reminder --keep-tool serve
 - 返回 `Preview` 的工具先打印草稿，再问同不同意。在脚本里没有人回答，算不同意；加上 `--yes` 才直接执行。
 - 退出码：0 做成了；1 源码有错误、工具返回 `err`、没有同意、启动不了；2 命令写错了。给程序读结果时加 `--json`，标准输出只有结果，日志在标准错误。
 - “缺少依赖 键（接口@版本）”：没有线 `give` 同名的键，或者这个接口宿主没有自带（SKILL.md 第 7 节），或者还没有放行。
-- 要部署编译好的程序时：`x build reminder --out build`，每根线一个 `包名.线名.xs`，再运行 `xhost 选项 build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.serve --serve`。这里放行的选项写在镜像**前面**，工具写成“编号.工具”，编号是镜像的先后。对方只要有 `xhost`，不用装 `x`；同一份 `.xs` 在 Windows 和 Linux 上都能用。
+- 要部署编译好的程序时：`x build reminder --out build`，每根线一个 `包名.线名.xs`，再运行 `xhost 选项 build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.serve --serve`。这里放行的选项写在镜像**前面**，工具写成“编号.工具”，编号是镜像的先后。对方只要有 `xhost`，不用装 `x`；同一份 `.xs` 在 Windows 和 Linux 上都能用。`.xs` 和旁边的 `.tools.json` 是同一次编译的一对：一起复制，不要手改，对不上时宿主拒绝调用工具，重新运行 `x build` 就好。`xhost` 和 `x` 要用同一个版本。
 - **权限默认全部拒绝**，`x.pack` 里写了还不够，启动时要再放行一次。`x run` 会列出还没有放行的。选项：
 
 | 选项 | 放行什么 |

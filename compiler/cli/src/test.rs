@@ -258,13 +258,14 @@ impl Host {
         let described = x_lower::tools::describe_tested(p);
         for u in l.units.iter().filter(|u| !u.library) {
             let path = dir.join(format!("{}.xs", u.name));
-            if let Err(e) = x_codegen::build(u, &path) {
+            let doc = crate::tool_doc(u, &described);
+            if let Err(e) = x_codegen::build_with_tools(u, &path, doc.as_deref().map(str::as_bytes)) {
                 failed.push((u.name.clone(), format!("{e:#}")));
                 continue;
             }
-            if let Some(st) = described.iter().find(|s| s.unit == u.name && s.tools > 0) {
+            if let Some(doc) = doc {
                 let tp = dir.join(format!("{}.tools.json", u.name));
-                std::fs::write(&tp, format!("{}\n", st.json)).map_err(|e| format!("{}: 无法写入：{e}", display(&tp)))?;
+                std::fs::write(&tp, doc).map_err(|e| format!("{}: 无法写入：{e}", display(&tp)))?;
             }
         }
         Ok(Host { xtest, dir, failed })
