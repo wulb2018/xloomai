@@ -106,7 +106,7 @@ function budgetHint() {
   const windowSize=context>=1000 && context%1000===0 ? context/1000+'K' : context.toLocaleString();
   hint.textContent=!valid ? '请在各项允许的范围内填写整数。' :
     room<=0 ? '请给输入留出空间，最大输出与思考预算之和必须小于上下文窗口。' :
-    windowSize+' 窗口 · 预留后可输入约 '+room.toLocaleString()+' tokens。接近 90% 时自动整理历史。实际容量以模型为准。';
+    windowSize+' 窗口 · 预留后可输入约 '+room.toLocaleString()+' tokens。接近 90% 时自动整理历史。有的模型上限更低，服务返回 400 时请调小最大输出。';
 }
 function loadBudgets(reset=false) {
   const id=$('vendor').value, model=$('model').value.trim();
@@ -115,7 +115,7 @@ function loadBudgets(reset=false) {
   $('budgets').hidden=speech || !id;
   $('thinkingRow').hidden=!flash;
   $('contextLimit').max=flash ? 1048576 : 10000000;
-  for (const [name,value] of [['contextLimit',saved?.context??400000],['outputLimit',saved?.output??(flash?16384:8192)],['thinkingLimit',saved?.thinking??4096]]) {
+  for (const [name,value] of [['contextLimit',saved?.context??400000],['outputLimit',saved?.output??32768],['thinkingLimit',saved?.thinking??4096]]) {
     const el=$(name);
     el.required=!$('budgets').hidden && (name!=='thinkingLimit' || flash);
     el.value=el.required ? value : '';

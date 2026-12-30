@@ -1501,6 +1501,9 @@ fn authorized(link: Connection, body: String) -> Result[net.Request, String] {
 
 fn answer(anthropic: Bool, response: net.Response) -> Result[Code, String] {
     if not response.is_ok() {
+        if response.status == 400 {
+            return err("模型服务返回 HTTP 400，请检查模型名和接口。有的模型输出上限较低，可在模型设置中调小最大输出。")
+        }
         return err("模型服务返回 HTTP \{response.status}，请检查模型名、额度和凭据。")
     }
     const value = json.parse(response.text()) else {

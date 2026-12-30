@@ -242,6 +242,9 @@ fn prompt(
 
 fn understand(response: net.Response, anthropic: Bool) -> Result[Step, String] {
     if not response.is_ok() {
+        if response.status == 400 {
+            return err("模型服务返回 HTTP 400。请检查接口、模型和工具调用支持。有的模型输出上限较低，可在模型设置中调小最大输出。")
+        }
         return err("模型服务返回 HTTP \{response.status}。请检查接口、模型和工具调用支持。")
     }
     const v = json.parse(response.text()) else {

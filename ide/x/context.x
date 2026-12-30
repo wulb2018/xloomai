@@ -32,9 +32,8 @@ pub record Limits {
 // 未确认的兼容端点不发送 thinking_budget。窗口是本地预算，不能扩大服务商上限。
 fn model_limits(provider: String, model: String, saved: Option[Limits]) -> Result[Limits, String] {
     const flash = provider == "siliconflow" and model == "deepseek-ai/DeepSeek-V4.1-Flash"
-    var defaults = Limits { context: 400000, output: 8192, thinking: 0 }
+    var defaults = Limits { context: 400000, output: 32768, thinking: 0 }
     if flash {
-        set defaults.output = 16384
         set defaults.thinking = 4096
     }
     const limits = saved.unwrap_or(defaults)
