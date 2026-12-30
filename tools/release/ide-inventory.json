@@ -281,8 +281,8 @@
         120
       ],
       "tools/release/docs.js": [
-        33,
-        37
+        35,
+        39
       ],
       "tools/release/licenses.sh": [
         1
@@ -391,7 +391,7 @@
         956
       ],
       "tools/release/docs.js": [
-        20
+        22
       ]
     },
     "tool_lookup": {
@@ -776,7 +776,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "947a74a16c45c712f5ca428b6e708cb82d02f9fa93f947473912fb6f5f296380",
+  "inputs_sha256": "8b85d1988153e3c1cfca127b0bc76bfaa2f720d4e74e1552e7998b9f891cc0ae",
   "x_packages": {
     "ide/controller": {
       "sources": 7,

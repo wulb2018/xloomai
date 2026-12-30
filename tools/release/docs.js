@@ -8,7 +8,9 @@ const [root, version, commit, system] = process.argv.slice(2);
 const desktop = system === 'ide';
 const windows = system === 'windows' || desktop;
 const archive = windows ? `x-${desktop ? 'ide-' : ''}${version}-windows-x64.zip` : `x-${version}-linux-x64.tar.gz`;
-const check = `这是 beta 版，后续版本不保证兼容。程序没有签名。运行前请从可信渠道取得 SHA256SUMS，在下载目录核对本包的 SHA-256。
+const check = `你用 X 写的程序归你，不要求为 X 署名。分发程序时，请把 licenses/ 中的第三方声明一起带上。
+
+这是 beta 版，后续版本不保证兼容。程序没有签名。运行前请从可信渠道取得 SHA256SUMS，在下载目录核对本包的 SHA-256。
 
 ${windows ? '`Get-FileHash -Algorithm SHA256 .\\' + archive + '`，与 SHA256SUMS 同名条目对照。' :
     '`grep -F "  ' + archive + '" SHA256SUMS | sha256sum -c -`，确认显示 OK。'}`;
