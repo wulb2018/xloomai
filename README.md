@@ -1,6 +1,6 @@
 # X · 为 AI 智能体设计的编程语言
 
-**[English](README.en.md)** · [手册](docs/manual/README.md) · [语言规范](spec/grammar.md) · [更新日志](CHANGELOG.md) · [beta 说明和已知限制](docs/release/0.1.0-beta.1.md)
+**[English](README.en.md)** · [手册](https://wulb2018.github.io/xloomai/) · [语言规范](spec/grammar.md) · [更新日志](CHANGELOG.md) · [beta 说明和已知限制](docs/release/0.1.0-beta.1.md)
 
 > **0.1.0-beta.1 正在准备。** 发布后在 [Releases](https://github.com/wulb2018/xloomai/releases) 下载。现在可以[从源码编译](docs/repository.md)。beta 阶段语法和镜像格式可能会变。
 

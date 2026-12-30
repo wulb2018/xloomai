@@ -226,17 +226,22 @@ fn names(doc: &str) -> Vec<String> {
     code_spans(doc).iter().flat_map(|s| s.split(|c| !is_word(c)).map(str::to_string).collect::<Vec<_>>()).collect()
 }
 
-/// 关键字改了，两份手册都要跟着改。
+/// 中文和英文手册的速查表。
+const REFERENCES: [&str; 2] = ["docs/manual/11-reference.md", "docs/manual/en/11-reference.md"];
+
+/// 关键字改了，几份手册都要跟着改。
 #[test]
 fn keywords_in_manuals_are_current() {
     let mut want: Vec<&str> = x_syntax::token::Kw::ALL.to_vec();
     want.sort_unstable();
 
-    let manual = read("docs/manual/11-reference.md");
-    let part = manual.split("## 关键字").nth(1).and_then(|s| s.split("\n## ").next()).expect("手册有关键字一节");
-    let mut got = code_spans(part);
-    got.sort_unstable();
-    assert_eq!(got, want, "docs/manual/11-reference.md 的关键字");
+    for (path, title) in [(REFERENCES[0], "## 关键字"), (REFERENCES[1], "## Keywords")] {
+        let manual = read(path);
+        let part = manual.split(title).nth(1).and_then(|s| s.split("\n## ").next()).expect("手册有关键字一节");
+        let mut got = code_spans(part);
+        got.sort_unstable();
+        assert_eq!(got, want, "{path} 的关键字");
+    }
 
     let skill = read("skills/x-lang/SKILL.md");
     let line = skill.lines().find(|l| l.contains("是关键字，不能当名字")).expect("skill 有关键字一行");
@@ -252,7 +257,7 @@ fn library_names_in_manuals_are_complete() {
     let mut skill = Vec::new();
     docs(&root().join("skills"), &mut skill);
     let skill: Vec<String> = skill.iter().flat_map(|p| names(&fs::read_to_string(p).expect("能读"))).collect();
-    let manual = names(&read("docs/manual/11-reference.md"));
+    let manuals = REFERENCES.map(|path| (path, names(&read(path))));
     let mut missing = Vec::new();
 
     let mut dir: Vec<PathBuf> = fs::read_dir(root().join("std/x")).expect("std/x").map(|e| e.expect("能列出").path()).collect();
@@ -271,8 +276,10 @@ fn library_names_in_manuals_are_complete() {
             if !skill.contains(&name) {
                 missing.push(format!("skills/x-lang：std.{module} 的 {name}"));
             }
-            if matches!(kind, "fn" | "const") && !manual.contains(&name) {
-                missing.push(format!("docs/manual/11-reference.md：std.{module} 的 {name}"));
+            for (path, manual) in &manuals {
+                if matches!(kind, "fn" | "const") && !manual.contains(&name) {
+                    missing.push(format!("{path}：std.{module} 的 {name}"));
+                }
             }
         }
     }
@@ -281,13 +288,50 @@ fn library_names_in_manuals_are_complete() {
     let builtin = types.split("## 附录 A").nth(1).expect("types.md 有附录 A");
     for span in code_spans(builtin).iter().filter(|s| s.contains('(') && s.starts_with(|c: char| c.is_ascii_lowercase())) {
         let name: String = span.chars().take_while(|c| is_word(*c)).collect();
-        for (doc, found) in [("skills/x-lang", &skill), ("docs/manual/11-reference.md", &manual)] {
+        for (doc, found) in std::iter::once(("skills/x-lang", &skill)).chain(manuals.iter().map(|(p, m)| (*p, m))) {
             if !found.contains(&name) {
                 missing.push(format!("{doc}：内置方法 {name}"));
             }
         }
     }
     assert!(missing.is_empty(), "手册漏写了：\n{}", missing.join("\n"));
+}
+
+/// 英文手册和中文手册一篇对一篇：标题、代码块、表格和列表的行数一样。中文改了、英文漏改时在这里发现。
+#[test]
+fn english_manual_matches_chinese() {
+    let shape = |path: &str| {
+        let doc = read(path);
+        let kinds: Vec<String> = blocks(&doc).into_iter().map(|b| b.info).collect();
+        let (mut fenced, mut heads, mut rows, mut items) = (false, Vec::new(), 0, 0);
+        for l in doc.lines() {
+            if l.starts_with("```") {
+                fenced = !fenced;
+            } else if !fenced {
+                match l.split(' ').next().unwrap_or("") {
+                    h if h.starts_with('#') => heads.push(h.len()),
+                    "|" => rows += 1,
+                    "-" => items += 1,
+                    _ => {}
+                }
+            }
+        }
+        (heads, kinds, format!("表格 {rows} 行，列表 {items} 项"))
+    };
+    let list = |dir: &str| {
+        let mut out: Vec<String> = fs::read_dir(root().join(dir))
+            .expect("手册目录存在")
+            .map(|e| e.expect("能列出").file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".md"))
+            .collect();
+        out.sort();
+        out
+    };
+    let files = list("docs/manual");
+    assert_eq!(files, list("docs/manual/en"), "中文和英文手册的文件");
+    for f in files {
+        assert_eq!(shape(&format!("docs/manual/{f}")), shape(&format!("docs/manual/en/{f}")), "{f}：左边是中文，右边是英文");
+    }
 }
 
 /// 链接到的文件都在。

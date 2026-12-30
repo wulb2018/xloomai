@@ -1,0 +1,217 @@
+# 3. Data
+
+## Records: several values together
+
+```x
+/// A book.
+pub record Book {
+    /// The title.
+    title: String
+    /// The price in cents.
+    price: I64
+    /// The publisher, if known.
+    publisher: Option[String]
+}
+
+/// Applies a discount.
+/// percent: how much of the price to charge, so 80 means 20% off
+pub fn (var b: Book) discount(percent: I64) {
+    set b.price = (b.price * percent) / 100
+}
+
+/// Shows the book on one line.
+pub fn (b: Book) line() -> String {
+    const dollars = b.price / 100
+    return "\{b.title}, \{dollars} dollars"
+}
+
+fn demo() -> String {
+    var b = Book { title: "Walden", price: 4500, publisher: none }
+    b.discount(80)
+    return b.line()
+}
+```
+
+- Creating a record means writing every field. Use `none` for what you do not know (see [chapter 4](04-errors.md)).
+- `fn (b: Book) line()` adds a method to `Book`, called as `b.line()`. A method that modifies the record takes `(var b: Book)`.
+- Assigning a record to another variable gives you a separate copy. Changing one does not affect the other.
+
+## Choices: one of several cases
+
+```x
+/// How a customer pays.
+pub choice Payment {
+    /// Cash.
+    cash
+    /// A bank card.
+    card(last4: String)
+    /// Monthly installments.
+    installment(months: I64, monthly: I64)
+}
+
+fn describe(p: Payment) -> String {
+    return match p {
+        cash => "cash"
+        card(last4) => "card ending in \{last4}"
+        installment(months, monthly) => "\{months} payments of \{monthly} cents"
+    }
+}
+
+fn demo() -> String {
+    const a = Payment.cash
+    const b = Payment.installment(months: 3, monthly: 2000)
+    return "\{describe(a)}; \{describe(b)}"
+}
+```
+
+Each case can carry its own data. Write `Payment.cash` to create one, and just `cash` inside `match`.
+
+## `match`: handling each case
+
+`match` must handle every case. Leaving one out is an error. If you add a case to `Payment` later, the compiler points at every place that needs updating.
+
+```x
+fn size_name(n: I64) -> String {
+    return match n {
+        0 => "none"
+        1 => "one"
+        _ => "many"
+    }
+}
+
+fn report(n: Option[I64]) {
+    match n {
+        some(v) => {
+            log("There is a value")
+            log("It is \{v}")
+        }
+        none => {}
+    }
+}
+```
+
+- `_` stands for all remaining cases.
+- You can match integers, text, characters and `true`/`false`, and nest patterns: `some(ok(n))`, `err(not_found(id))`.
+- Use braces when a case does several things. **A braced block does not produce a value.** To get a value, write a single expression.
+
+## Lists
+
+```x 语句
+var nums = [5, 3, 8]
+nums.push(1)
+const first = nums[0]
+const maybe = nums.get(10)
+const big = nums.filter(|n| n > 2)
+const twice = big.map(|n| n * 2)
+const sorted = twice.sorted()
+log("\{first} \{maybe} \{sorted}, largest \{sorted.last()}")
+set nums[0] = 9
+```
+
+- `nums[0]` takes the first item. If the position does not exist, the program stops. When you are not sure, use `get`, which gives an `Option`.
+- `|n| n > 2` is a small function. It can only be written directly inside the parentheses of list methods such as `map` and `filter`.
+
+With a list of records, these are the usual tools:
+
+```x
+/// One expense.
+pub record Entry {
+    /// The category.
+    kind: String
+    /// The amount.
+    amount: I64
+}
+
+fn report(entries: List[Entry]) -> String {
+    const total = entries.map(|e| e.amount).sum()
+    const top = entries.sorted_by(|e| -e.amount).take(3)
+    const food = entries.find(|e| e.kind == "food")
+    const kinds = entries.group_by(|e| e.kind)
+    return "Total \{total}, top three \{top}, first food entry \{food}, \{kinds.len()} categories"
+}
+```
+
+- `sorted_by` sorts by the value you give, smallest first. A minus sign in front reverses the order.
+- `group_by` gives a map from each category to a list. The next section covers maps.
+- `find` returns the first match, `count` counts matches, and `min_by` and `max_by` return the smallest and largest item.
+- The [reference](11-reference.md) lists every method. Apart from the few marked there as modifying, they return a new result and leave the original list alone.
+- A list is a value, not a reference. After `const old = xs`, changing `xs` does not change `old`. The same goes for lists passed to functions.
+
+## Maps: looking things up by name
+
+```x 语句
+var stock: Map[String, I64] = Map.new()
+stock.insert(key: "apple", value: 3)
+stock.insert(key: "pear", value: 5)
+const pears = stock.get("pear").unwrap_or(0)
+for name in stock.keys() {
+    log("\{name}: \{stock.get(name).unwrap_or(0)} left")
+}
+log("\{pears}")
+```
+
+There is no `stock["pear"]`, because the name might not be there. `keys()` returns names in the order they were added.
+
+## IDs that cannot be mixed up
+
+```x
+/// A user ID.
+pub distinct UserId = U64
+
+/// An order ID.
+pub distinct OrderId = U64
+
+fn owner_line(user: UserId, order: OrderId) -> String {
+    return "Order \{order.value} of user \{user.value}"
+}
+
+fn demo() -> String {
+    return owner_line(user: UserId(7), order: OrderId(1001))
+}
+```
+
+`distinct` defines a new type that still holds a number inside. Take it out with `.value`. Passing an order ID where a user ID is expected is a compile error. Values of the same type can be added, subtracted and compared.
+
+## Limiting range and length
+
+```x
+/// One line of an order.
+pub record Line {
+    title: String len 1..=50
+    count: I64 in 1..=99
+}
+
+fn bigger(line: Line) -> Line {
+    var next = line
+    set next.count = next.count + 1
+    return next
+}
+```
+
+- Numbers use `in`, as in `I64 in 1..=99`, with the smaller bound first. Text and lists use `len`, as in `String len 1..=50` (counted in characters) or `List[Line] len 1..=20`.
+- The limit is checked when the record is created and whenever `set` changes it. Calling `bigger` when `count` is already 99 breaks the strand on the spot, so it never carries on with a wrong number.
+- Limits also work on the types of parameters, return values, `const`, `var` and `keep`.
+- Tool parameters behave differently. An out-of-range value only rejects that one call, and the strand keeps running. The same applies when another strand calls your interface.
+- Data from outside may be out of range. Check it before use, or use `json.decode`, which reports out-of-range values as an ordinary error.
+
+## Functions that work for any type
+
+```x
+fn largest[T: Order](items: List[T]) -> Option[T] {
+    var best = items.first()?
+    for item in items {
+        if item > best {
+            set best = item
+        }
+    }
+    return some(best)
+}
+
+fn demo() -> String {
+    const n = largest([3, 9, 2])
+    const s = largest(["b", "c", "a"])
+    return "\{n} \{s}"
+}
+```
+
+`T` stands for any type, and `: Order` requires that its values can be compared by size. There are only four such requirements: `Eq` for equality, `Order` for ordering, `Hash` for use as a map key, and `Json` for conversion to JSON.

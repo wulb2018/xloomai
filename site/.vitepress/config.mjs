@@ -13,12 +13,19 @@ const grammar = (file, name) => ({
 })
 const version = read('../../Cargo.toml').match(/^version = "(.+)"/m)[1]
 
-/** 侧栏里的一章：名字取自文件的第一行 `# 5　线`，改了手册不用改这里。 */
-const chapter = (file) => ({
-  text: read(`../../docs/manual/${file}.md`).match(/^# (\d+　.+?)\r?$/m)[1],
-  link: `/${file}`,
+/** 侧栏里的一章：名字取自文件的第一行 `# 5　线`、`# 5. Strands`，改了手册不用改这里。 */
+const chapter = (dir, file) => ({
+  text: read(`../../docs/manual/${dir}${file}.md`).match(/^# (\d+.+?)\r?$/m)[1],
+  link: `/${dir}${file}`,
 })
-const group = (text, ...files) => ({ text, items: files.map(chapter) })
+const FILES = [
+  ['01-start', '02-basics', '03-data', '04-errors'],
+  ['05-strands', '06-effects', '07-concurrency', '08-testing'],
+  ['09-network', '10-upgrade', '12-files', '13-packages'],
+  ['11-reference', '14-system'],
+]
+const sidebar = (dir, ...titles) => FILES.map((files, i) => ({ text: titles[i], items: files.map((f) => chapter(dir, f)) }))
+const editLink = (text) => ({ pattern: `${REPO}/edit/master/docs/manual/:path`, text })
 
 /** 手册目录以外的链接（规范、示例）指到 GitHub 上的文件。 */
 function outside(md) {
@@ -26,9 +33,13 @@ function outside(md) {
     for (const block of state.tokens) {
       for (const token of block.children ?? []) {
         const href = token.type === 'link_open' && token.attrGet('href')
-        if (!href || !href.startsWith('../')) continue
+        if (!href || /^[a-z]+:|^#/.test(href)) continue
+        // 手册的 README.md 在网站上是首页。
+        if (/(^|\/)README\.md$/.test(href)) token.attrSet('href', href.replace(/README\.md$/, 'index.md'))
+        if (!href.startsWith('../')) continue
         const [path, hash] = href.split('#')
-        const file = posix.join('docs/manual', path)
+        const file = posix.join('docs/manual', posix.dirname(state.env.relativePath), path)
+        if (file.startsWith('docs/manual/')) continue
         const kind = path.endsWith('/') ? 'tree' : 'blob'
         token.attrSet('href', `${REPO}/${kind}/master/${file}${hash ? `#${hash}` : ''}`)
       }
@@ -48,7 +59,7 @@ function captions(md) {
     if (lang !== 'x' && lang !== 'pack') return fence(tokens, i, ...rest)
     token.info = lang
     const html = fence(tokens, i, ...rest)
-    if (first === '错误') return `<div class="x-code x-wrong"><p>错误的写法 · ${md.utils.escapeHtml(second)}</p>${html}</div>`
+    if (first === '错误') return `<div class="x-code x-wrong"><p>${rest.at(-2).relativePath.startsWith('en/') ? 'Wrong' : '错误的写法'} · ${md.utils.escapeHtml(second)}</p>${html}</div>`
     if (first?.includes('/')) return `<div class="x-code"><p>${md.utils.escapeHtml(first)}</p>${html}</div>`
     return html
   }
@@ -80,15 +91,12 @@ function query(text) {
 }
 
 export default defineConfig({
-  lang: 'zh-CN',
-  title: 'X 语言手册',
-  description: '按学习的顺序讲 X 语言：读完能看懂 AI 写的 X 代码，也能自己写。',
   // 放在网址的子目录下时设 DOCS_BASE，例如 GitHub Pages 用 /xloomai/。
   base: process.env.DOCS_BASE || '/',
   srcDir: '../docs/manual',
   outDir: './dist',
   cacheDir: './.cache',
-  rewrites: { 'README.md': 'index.md' },
+  rewrites: { 'README.md': 'index.md', 'en/README.md': 'en/index.md' },
   cleanUrls: true,
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${process.env.DOCS_BASE || '/'}mark.svg` }]],
   vite: {
@@ -104,47 +112,76 @@ export default defineConfig({
       captions(md)
     },
   },
+  // 两种语言共用的在这里，各自的文字在 locales 里。
   themeConfig: {
     version,
     repo: REPO,
     logo: { src: '/mark.svg', alt: '' },
-    siteTitle: 'X 语言',
-    nav: [
-      { text: '手册', link: '/01-start', activeMatch: '^/(0|1[0235])' },
-      { text: '速查', link: '/11-reference', activeMatch: '^/1[14]' },
-      { text: '语言规范', link: `${REPO}/blob/master/spec/grammar.md` },
-    ],
-    sidebar: [
-      group('入门', '01-start', '02-basics', '03-data', '04-errors'),
-      group('核心概念', '05-strands', '06-effects', '07-concurrency', '08-testing'),
-      group('做应用', '09-network', '10-upgrade', '12-files', '13-packages'),
-      group('参考', '11-reference', '14-system'),
-    ],
     socialLinks: [{ icon: 'github', link: REPO }],
-    editLink: { pattern: `${REPO}/edit/master/docs/manual/:path`, text: '在 GitHub 上修改这一页' },
-    outline: { level: [2, 3], label: '本页内容' },
-    docFooter: { prev: '上一章', next: '下一章' },
-    darkModeSwitchLabel: '外观',
-    lightModeSwitchTitle: '换成浅色',
-    darkModeSwitchTitle: '换成深色',
-    sidebarMenuLabel: '目录',
-    returnToTopLabel: '回到顶部',
-    skipToContentLabel: '跳到正文',
     externalLinkIcon: true,
     search: {
       provider: 'local',
       options: {
         miniSearch: { options: { tokenize }, searchOptions: { tokenize: query, combineWith: 'AND', fuzzy: false, prefix: true } },
-        translations: {
-          button: { buttonText: '搜索', buttonAriaLabel: '搜索手册' },
-          modal: {
-            displayDetails: '显示详细内容',
-            resetButtonTitle: '清空',
-            backButtonTitle: '关闭',
-            noResultsText: '没有找到',
-            footer: { selectText: '打开', navigateText: '选择', closeText: '关闭' },
+        locales: {
+          root: {
+            translations: {
+              button: { buttonText: '搜索', buttonAriaLabel: '搜索手册' },
+              modal: {
+                displayDetails: '显示详细内容',
+                resetButtonTitle: '清空',
+                backButtonTitle: '关闭',
+                noResultsText: '没有找到',
+                footer: { selectText: '打开', navigateText: '选择', closeText: '关闭' },
+              },
+            },
           },
         },
+      },
+    },
+  },
+  locales: {
+    root: {
+      label: '中文',
+      lang: 'zh-CN',
+      title: 'X 语言手册',
+      description: '按学习的顺序讲 X 语言：读完能看懂 AI 写的 X 代码，也能自己写。',
+      themeConfig: {
+        siteTitle: 'X 语言',
+        nav: [
+          { text: '手册', link: '/01-start', activeMatch: '^/(0|1[0235])' },
+          { text: '速查', link: '/11-reference', activeMatch: '^/1[14]' },
+          { text: '语言规范', link: `${REPO}/blob/master/spec/grammar.md` },
+        ],
+        sidebar: sidebar('', '入门', '核心概念', '做应用', '参考'),
+        editLink: editLink('在 GitHub 上修改这一页'),
+        outline: { level: [2, 3], label: '本页内容' },
+        docFooter: { prev: '上一章', next: '下一章' },
+        darkModeSwitchLabel: '外观',
+        lightModeSwitchTitle: '换成浅色',
+        darkModeSwitchTitle: '换成深色',
+        sidebarMenuLabel: '目录',
+        returnToTopLabel: '回到顶部',
+        langMenuLabel: '换语言',
+        skipToContentLabel: '跳到正文',
+      },
+    },
+    en: {
+      label: 'English',
+      lang: 'en',
+      title: 'The X Language Manual',
+      description: 'Learn X step by step: read the X code an AI writes, and write your own.',
+      themeConfig: {
+        siteTitle: 'X Language',
+        nav: [
+          { text: 'Manual', link: '/en/01-start', activeMatch: '^/en/(0|1[0235])' },
+          { text: 'Reference', link: '/en/11-reference', activeMatch: '^/en/1[14]' },
+          { text: 'Specification (Chinese)', link: `${REPO}/blob/master/spec/grammar.md` },
+        ],
+        sidebar: sidebar('en/', 'First steps', 'Core concepts', 'Building applications', 'Reference'),
+        editLink: editLink('Edit this page on GitHub'),
+        outline: { level: [2, 3], label: 'On this page' },
+        docFooter: { prev: 'Previous', next: 'Next' },
       },
     },
   },

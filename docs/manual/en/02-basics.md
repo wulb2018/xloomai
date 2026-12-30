@@ -1,0 +1,187 @@
+# 2. Basics
+
+The examples in this chapter are pieces of code from inside a function, unless they show whole functions.
+
+## Variables
+
+```x 语句
+const name = "Ann"
+var score = 60
+set score = score + 10
+log("\{name} scored \{score}")
+```
+
+- `const` never changes, `var` can. Prefer `const` whenever it works.
+- Changing something requires `set`, so every modification is visible at a glance. There is no `+=` or `++`.
+- `log` writes one line to the log.
+- You rarely need to write types, because the compiler infers them. It cannot infer the type of an empty list or map, so write it out: `var names: List[String] = []`.
+
+**No name may be reused.** A new name cannot match one that is already visible, and defining something you never use is an error too. These two rules catch a lot of careless mistakes.
+
+**Naming.** Variables and functions use lowercase with underscores, such as `total_price`. Types start with a capital letter, such as `OrderItem`. Names are limited to English letters, digits and underscores. Text and comments can be in any language.
+
+## Numbers
+
+| Type | Used for |
+|---|---|
+| `I64` | Integers, the default |
+| `F64` | Decimals, the default |
+| `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `F32` | When you need a specific size |
+
+```x 语句
+const width = 12
+const height = 5
+const area = width * height
+const cost = (area * 3) + 20
+const half = 7 / 2
+const rest = 7 % 2
+const ratio = 7.0 / 2.0
+log("\{area} \{cost} \{half} \{rest} \{ratio}")
+```
+
+- Dividing two integers drops the fraction: `7 / 2` is `3`. `%` gives the remainder.
+- **Mixing addition or subtraction with multiplication or division requires parentheses**: `(area * 3) + 20`. There is no precedence to remember or misread.
+- Integer overflow and division by zero stop the program. You never silently get a wrong result.
+- Numbers of different types cannot be combined directly. Convert them first:
+
+```x 语句
+const small: U8 = 200
+const big: I64 = widen(small)
+const back = narrow[U8](big + 100).unwrap_or(255)
+const whole = round(3.6).unwrap_or(0)
+log("\{big} \{back} \{whole}")
+```
+
+`widen` converts to a larger type, which always fits. `narrow` converts to a type that may be too small, and `unwrap_or(255)` means "use 255 if it does not fit". To turn a decimal into an integer, use `round` (to nearest), `floor`, `ceil` or `trunc`.
+
+`widen` only goes to types that hold every value. `U8` to `I64` works, but `I64` to `F64` does not, because very large integers would lose precision. Use `narrow[F64](x)` there.
+
+Numbers can also be written like this:
+
+```x 语句
+const million = 1_000_000
+const mask = 0xff
+const bits = 0b1010_0001
+const tiny = 1.5e-3
+log("\{million} \{mask} \{bits} \{tiny}")
+```
+
+Durations and token counts have their own notation and types: `100ms`, `1.5s`, `30min`, `2h`, `2000tok`. You can add, subtract and compare values of the same kind, but you cannot mix them with plain numbers. Milliseconds are never mistaken for seconds.
+
+## Text
+
+```x 语句
+const city = "Zürich"
+const line = "City: \{city}, \{city.chars().len()} characters"
+const poem =
+    \\The fog comes
+    \\on little cat feet.
+log("\{line}\n\{poem}")
+```
+
+- `\{...}` puts a value into the text. You cannot write quoted text inside the braces, so store it in a `const` first.
+- Text cannot be joined with `+`. Use `\{...}`. To build up text in a loop, write `set text = "\{text}\{line}\n"`. This stays fast even over tens of thousands of lines.
+- `\n` is a newline, `\t` a tab, `\"` a quote, `\\` a backslash, and `\u{1F600}` a character by its code.
+- Single quotes hold one character: `'x'`, of type `Char`. `chars()` gives you a list of `Char`.
+- For text of several lines, start each line with `\\`. The contents are kept exactly as written.
+- `len()` is the **number of bytes**. `ü` takes 2 bytes and a Chinese character takes 3. For the number of characters, use `chars().len()`.
+
+Any value can go inside `\{...}` without converting it first:
+
+| Value | Shown as |
+|---|---|
+| Decimals | `3.0`, `0.1`; whole values keep the decimal point |
+| Durations | `1500ms`, `2s`, `90min`, in the largest unit that divides evenly |
+| Lists, maps | `[1, 2]`, `["a", "b"]`, `{"a": 1}` |
+| Records, choices | `Point { x: 1, y: 2 }`, `circle(2.0)` |
+| Values that may be missing or failed | `some(5)`, `none`, `ok(1)`, `err(not_found)` |
+| Bytes | `0x00ff10` |
+
+For a fixed number of decimal places, use `text.fixed`, described in [chapter 11](11-reference.md).
+
+Common methods: `trim()` removes surrounding whitespace, `split(",")` splits, and `contains("a")` and `starts_with("a")` test. [Chapter 11](11-reference.md) lists the rest.
+
+## Conditions
+
+```x 语句
+const age = 20
+const member = true
+if age >= 18 and member {
+    log("Come in")
+} else if age >= 18 {
+    log("Please join first")
+} else {
+    log("Sorry")
+}
+const price = match member {
+    true => 80
+    false => 100
+}
+log("\{price} dollars")
+```
+
+- Use the words `and`, `or` and `not`, not symbols. Mixing `and` with `or` requires parentheses.
+- `if` does things but does not produce a value. To pick a value by condition, use `match`.
+- Start a new line after an opening brace. A block cannot be written on one line.
+
+## Loops
+
+```x 语句
+var total = 0
+for i in 1..=10 {
+    if i % 2 == 0 {
+        continue
+    }
+    set total = total + i
+}
+for fruit in ["apple", "pear"] {
+    log(fruit)
+}
+while total > 5 {
+    set total = total - 5
+}
+log("\{total}")
+```
+
+- `1..=10` includes 10, `0..10` does not.
+- `break` ends the loop, `continue` skips to the next round.
+- `for` works on lists, integer ranges, and dependencies marked `many` ([chapter 10](10-upgrade.md)).
+- You may change the list you are looping over. The loop still walks the contents it started with.
+
+## Functions
+
+```x
+/// The price after a discount.
+/// price: the original price
+/// percent: how much of it to charge, so 80 means 20% off
+pub fn discount(price: I64, percent: I64) -> I64 {
+    return (price * percent) / 100
+}
+
+fn total(prices: List[I64]) -> I64 {
+    var sum = 0
+    for p in prices {
+        set sum = sum + discount(price: p, percent: 80)
+    }
+    return sum
+}
+
+fn double(n: I64) -> I64 {
+    return n * 2
+}
+
+fn demo() -> I64 {
+    return double(total([100, 50]))
+}
+```
+
+- **With two or more parameters, the call must name them**: `discount(price: p, percent: 80)`. You cannot swap two numbers by accident. With a single parameter the name is optional.
+- `pub` makes a function available to other modules, and requires a doc comment.
+- In a function that returns a value, every path must `return`.
+- Parameters cannot be modified. Write `var x = parameter` first if you need to.
+- There are no default parameters and no overloads.
+- Functions cannot be stored in variables or passed to functions you write. `|x| ...` can only appear directly inside a list method ([chapter 3](03-data.md)).
+
+## Comments
+
+`//` is a comment for people reading the code. `///` is documentation. It goes above a declaration and shows up in editor hints and tool descriptions. Document a parameter with `/// name: description`.
