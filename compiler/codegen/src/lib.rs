@@ -47,16 +47,23 @@ fn diagnostics(diags: Vec<x::Diag>) -> Result<()> {
 
 /// 编译全部函数，保留尚未链接的原生函数和 v5 宿主适配符号。
 pub fn object(unit: &x::Unit) -> Result<Vec<u8>> {
-    compile(unit, Output::Object)
+    compile(unit, Output::Object, None)
 }
 
-/// 生成 ABI v5 线镜像。
+/// 生成 ABI v5 线镜像。等于不带工具说明的 [`build_with_tools`]。
 pub fn build(unit: &x::Unit, out: &Path) -> Result<()> {
-    x_link::link(&compile(unit, Output::V5)?, out)
+    build_with_tools(unit, out, None)
+}
+
+/// 同 [`build`]，并在镜像里记下工具说明的摘要，宿主织入时用它核对旁边的 `单元名.tools.json`。
+/// `tool_doc` 要和写进那个文件的字节完全一样，包括末尾的换行。写文件由调用方做。
+/// 线没有工具，或者单元是 XIR 0.1（ABI v5 没有这种表项）时不记。
+pub fn build_with_tools(unit: &x::Unit, out: &Path, tool_doc: Option<&[u8]>) -> Result<()> {
+    x_link::link(&compile(unit, Output::V5, tool_doc)?, out)
 }
 
 pub fn build_v4(unit: &x::Unit, out: &Path) -> Result<()> {
-    x_link::link(&compile(unit, Output::V4)?, out)
+    x_link::link(&compile(unit, Output::V4, None)?, out)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -121,7 +128,7 @@ fn strand_header(unit: &x::Unit) -> Result<&x::Strand> {
         .context("库单元只能生成 .obj，不能链接为 .xs")
 }
 
-fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
+fn compile(unit: &x::Unit, output: Output, tool_doc: Option<&[u8]>) -> Result<Vec<u8>> {
     ensure!(
         output != Output::V4 || unit.version == x::Version::V0_1,
         "X1013 XIR 0.2 需要 ABI v6"
@@ -302,7 +309,7 @@ fn compile(unit: &x::Unit, output: Output) -> Result<Vec<u8>> {
         let step = strand.weave.as_ref().context("缺少 weave")?;
         let activate = symbols.funcs[step.func.as_str()];
         let mut ext = (output == Output::V5)
-            .then(|| v5::extension(unit, strand, &symbols))
+            .then(|| v5::extension(unit, strand, &symbols, tool_doc))
             .transpose()?;
         if let Some(ext) = &mut ext {
             ext.rows.extend(table.row(unit)?);

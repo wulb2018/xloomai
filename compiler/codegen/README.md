@@ -50,6 +50,7 @@ cargo run -p x_runtime --example perf_tuner -- target/c1/demo/perf_tuner.PerfTun
 ## 输出与接入
 
 - 前端可将通过 `x_lower` 检查的 `&x_xir::Unit` 交给 `x_codegen::build(unit, path)`。调用前检查前端诊断、降级诊断和 `invalid`，跳过 `unit.library`。仅有单元数据的后端无法区分用户写的断线和降级因 X1101 生成的占位断线。
+- 有工具的线用 `x_codegen::build_with_tools(unit, path, Some(doc))`，`doc` 是要写进 `单元名.tools.json` 的全部字节，镜像里只记它的 SHA-256。写文件由调用方做，两边要用同一份字节，末尾的换行也算。没有工具的线和 XIR 0.1 的单元不记。`build` 等于传 `None`。命令行上写成 `xir-build 输入.xir 输出.xs 工具说明.tools.json`。
 - `x_codegen::read_unit(text)` 读取文本。`x_codegen::object(unit)` 和 `build` 都会执行 XIR 校验。`.obj` 包含函数和常量，保留原生与宿主适配符号，不含线描述符，无法直接织入。
 - XIR v0.1 生成 [ABI v5](../../runtime/abi/src/v5.rs)，v0.2 生成 [ABI v6](../../runtime/abi/src/v6.rs)。唯一导出为 `x_strand_v0`，头部记录状态与帧布局、接口指纹、类型表、端口、工具、during、act 和膜字段。镜像内的适配器把调用转发到宿主，无需解析 DLL 导入。未知 extern 或已知原生函数签名不符会在链接前报错。
 - `x_codegen::build_v4` 和 `xir-build --abi-v4` 保留旧版的无状态子集。v4 不能表示的功能会返回错误。v4 只接受 XIR 0.1。三个版本都可加载，v4 端口只能与 v4 绑定，v5 与 v6 通过宿主互调。

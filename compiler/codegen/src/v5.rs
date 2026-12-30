@@ -3,7 +3,12 @@ use cranelift_codegen::ir::{MemFlags, TrapCode, Value};
 use x_abi::v5::*;
 use x_link::{Extension, Row};
 
-pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Extension> {
+pub(super) fn extension(
+    u: &x::Unit,
+    s: &x::Strand,
+    ids: &Symbols,
+    tool_doc: Option<&[u8]>,
+) -> Result<Extension> {
     let mut rows = vec![];
     if u.version == x::Version::V0_2 {
         use x_abi::v6;
@@ -195,6 +200,17 @@ pub(super) fn extension(u: &x::Unit, s: &x::Strand, ids: &Symbols) -> Result<Ext
             entry: Some(ids.funcs[entry.as_str()]),
             flags: u32::from(apply.is_some()),
             apply,
+            ..Row::default()
+        });
+    }
+    if let Some(doc) = tool_doc.filter(|_| u.version == x::Version::V0_2 && !s.tools.is_empty()) {
+        rows.push(Row {
+            kind: x_abi::v6::TOOL_DOC,
+            key: x_abi::v6::TOOL_DOC_KEY.into(),
+            value: x_native::hash_sha256(doc)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
             ..Row::default()
         });
     }

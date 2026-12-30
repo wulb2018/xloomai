@@ -159,7 +159,22 @@ cargo run --offline -p x_runtime --example till -- target/w1
 
 ## M5 模型工具
 
-`x build` 为有工具的线生成 `单元名.tools.json`。织入、换线时宿主从原始镜像路径旁读取这份说明，并随该版本保存。运行中改文件不会改变已加载的说明。请将镜像与说明作为同一份可信构建产物部署。签名核对能发现接口不匹配，无法识别签名没变但文档或限制已经过期的情况。
+`x build` 为有工具的线生成 `单元名.tools.json`。织入、换线时宿主从原始镜像路径旁读取这份说明，并随该版本保存。运行中改文件不会改变已加载的说明。请将镜像与说明作为同一份可信构建产物部署。
+
+镜像可以记下说明文件的 SHA-256（表项 `TOOL_DOC`，格式见 `x_abi::v6::TOOL_DOC`，由 `x_codegen::build_with_tools` 写入）。宿主把说明读进内存一次，核对和解析用同一份字节。结果在 `Runtime::image_info` 的 `tool_pairing`：
+
+| `ToolPairing` | 什么时候 | 模型工具 |
+|---|---|---|
+| `NoTools` | 镜像里没有工具 | 没有 |
+| `Verified` | 镜像记了摘要，和文件相同 | 能用 |
+| `Mismatched` | 镜像记了摘要，文件不是那一份，哪怕只差换行 | 不能用，请重新运行 `x build` |
+| `Missing` | 有工具，但找不到或者读不了文件 | 不能用 |
+| `Unrecorded` | 镜像没有记摘要：以前编译的，或者是 ABI v5 | 能用，但核对不了。`xhost` 用到它的模型工具时在标准错误提示一次，`--control` 暂不提示 |
+
+- 不能用时，`Tools::bind` 返回 `ImageInfo::tool_document_error` 的原因，`tool_document` 是空的。线照常织入，原生调用和别的线对它的调用都不受影响。换线、装插件也一样，新版本不会沿用旧版本的说明。
+- `--call-json`、`--tools-json` 遇到 `Mismatched`、`Missing` 会写出原因并以非 0 退出。`--tools-json` 仍会先列出其余的线。
+- 这只保证说明和镜像是**同一次编译**产生的，不是签名，不能证明来源：能同时改两个文件的人可以重算摘要。
+- 旧宿主不认识这一项，会拒绝整个镜像，所以宿主要和编译器一起更新。
 
 在仓库根目录使用 PowerShell 7。单引号内是传给程序的完整 JSON 参数。
 
@@ -172,7 +187,7 @@ $bumper = 'target/m5/count/counting.Bumper.xs'
 ./target/debug/xhost.exe $counter $bumper --call-json '2.bump={"by":7}' --call-json '1.get={}'
 ```
 
-单独使用 `--tools-json` 时，标准输出是一份含 `strands` 的 JSON，生命周期事件写到标准错误。目录只显示已激活且通过核对的工具。调用仍按织入编号，跳过某根线不重排编号。说明缺失、无法解析或与镜像不符时，原生 `--tools`、`--call` 和 Rust 接口仍可用。计数器的两次结果均为 1007。
+单独使用 `--tools-json` 时，标准输出是一份含 `strands` 的 JSON，生命周期事件写到标准错误。目录只显示已激活且通过核对的工具。调用仍按织入编号，跳过某根线不重排编号。说明无法解析，或者签名等内容与镜像不符时，这根线不列出，原因写到标准错误。说明不能用时，原生 `--tools`、`--call` 和 Rust 接口仍可用。计数器的两次结果均为 1007。
 
 ```powershell
 ./target/debug/x.exe build spec/examples/acme_canvas --out target/m5/art

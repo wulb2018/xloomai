@@ -5,9 +5,19 @@ use std::{env, fs, path::PathBuf};
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
     let legacy = args.first().is_some_and(|p| p.as_os_str() == "--abi-v4");
-    let [input, output] = &args[usize::from(legacy)..] else {
-        bail!("用法 xir-build [--abi-v4] <输入.xir> <输出.obj|输出.xs>")
+    let (input, output, doc) = match &args[usize::from(legacy)..] {
+        [input, output] => (input, output, None),
+        [input, output, doc] => (input, output, Some(doc)),
+        _ => bail!("用法 xir-build [--abi-v4] <输入.xir> <输出.obj|输出.xs> [工具说明.tools.json]"),
     };
+    ensure!(
+        doc.is_none()
+            || (!legacy
+                && output
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("xs"))),
+        "工具说明只用于 v6 的 .xs 镜像"
+    );
     ensure!(
         input
             .extension()
@@ -29,7 +39,10 @@ fn main() -> Result<()> {
             if legacy {
                 x_codegen::build_v4(&unit, output)?
             } else {
-                x_codegen::build(&unit, output)?
+                let doc = doc
+                    .map(|p| fs::read(p).with_context(|| p.display().to_string()))
+                    .transpose()?;
+                x_codegen::build_with_tools(&unit, output, doc.as_deref())?
             }
         }
         _ => bail!("输出文件必须以 .obj 或 .xs 结尾"),
