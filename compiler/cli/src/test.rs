@@ -3,6 +3,7 @@
 //! 检查、工具说明的快照（6.1）；然后降级出测试单元（xir.md 第 14 节）和各根线，编译成镜像放进临时目录，
 //! 每个测试启动一个测试宿主 `xtest` 的子进程（testing.md 第 8 节），读它最后一行的 JSON。
 //! 通过以后再查 `act` 的撤销（5.1，undone.rs）。找不到 `xtest`、或者代码生成还不支持某个单元时，相应的测试报"跳过"。
+//! 有跳过的测试时退出码是 1：没有运行的测试不能算通过（第 6 节）。
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -194,6 +195,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
+    if let (true, Some(k)) = (cases.is_empty(), &o.filter) {
+        eprintln!("没有说明里含有“{k}”的测试，什么都没有运行");
+    }
+
     // 运行。
     let host = if cases.is_empty() { Err(String::new()) } else { Host::new(&p, &l) };
     let (mut pass, mut fail, mut skip) = (0, 0, 0);
@@ -220,7 +225,10 @@ pub fn run(args: &[String]) -> ExitCode {
         let snaps = if snap_diff > 0 { format!("；快照不同 {snap_diff}") } else { String::new() };
         println!("共 {total} 个测试：通过 {pass}，失败 {fail}{skips}{snaps}");
     }
-    if fail > 0 || snap_diff > 0 {
+    if skip > 0 {
+        eprintln!("有 {skip} 个测试没有运行，不能算通过");
+    }
+    if fail > 0 || skip > 0 || snap_diff > 0 {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
