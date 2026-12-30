@@ -44,6 +44,8 @@ def program(data, windows):
         raise ValueError("invalid PE address")
 
     imports = struct.unpack_from("<I", data, pe + 24 + 120)[0]
+    if imports == 0:  # X images have no direct imports.
+        return
     pos = offset(imports)
     while True:
         name = struct.unpack_from("<I", data, pos + 12)[0]
@@ -84,6 +86,8 @@ def inspect(path, root, names, license_text, windows, ide):
                 require(windows or item.mode & 0o111, full)
                 program(data, windows)
                 programs[name] = sha(data)
+            elif ide and name.endswith(".xs"):
+                program(data, True)
             else:
                 require(not name.lower().endswith((".exe", ".dll")) and not data.startswith((b"MZ", b"\x7fELF")), full)
     require(programs.keys() == names and len(set(programs.values())) == len(names), root)

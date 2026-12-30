@@ -34,7 +34,7 @@ rustc -V > "$stage/linux.rustc"
 s=$'\x1f'
 CARGO_TARGET_DIR="$work/target" \
     CARGO_PROFILE_RELEASE_STRIP=symbols \
-    CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work/source=x${s}--remap-path-prefix=$HOME/.cargo/registry/src=crates${s}--remap-path-prefix=$(rustc --print sysroot)=rust" \
+    CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work/source=x${s}--remap-path-prefix=$work/target=build${s}--remap-path-prefix=$HOME/.cargo/registry/src=crates${s}--remap-path-prefix=$(rustc --print sysroot)=rust" \
     cargo build --release --locked --offline --target x86_64-unknown-linux-gnu -p x -p xhost -p xtest
 
 cp -r "$stage/$name" "$work/pack/"
