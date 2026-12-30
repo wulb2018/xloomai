@@ -1,5 +1,6 @@
 //! One window per delivered program and desk. A new version asks the open one
-//! to close, and waits until its process has saved everything and ended.
+//! to close, and waits until its process has saved everything and ended. A plain
+//! start brings the open window up, or waits the same way when it just closed.
 use super::{hidden, PostMessageW, HWND, REPLACED, SUMMON, WM_CLOSE};
 use crate::place::Place;
 use std::{
@@ -70,26 +71,27 @@ pub(crate) fn claim(key: &str, replace: bool) -> Claim {
         }
         let class = wide(&format!("xloom.app.{key}"));
         let find = || FindWindowW(class.as_ptr(), null());
-        if !replace {
-            let open: HWND = find();
-            if !open.is_null() {
-                let mut owner = 0;
-                GetWindowThreadProcessId(open, &mut owner);
-                if !hidden() {
-                    AllowSetForegroundWindow(owner);
-                }
-                PostMessageW(open, SUMMON, 0, 0);
-            }
-            CloseHandle(held);
-            return Claim::AlreadyOpen;
-        }
         let end = Instant::now() + PATIENCE;
         let mut asked: HWND = std::ptr::null_mut();
         while Instant::now() < end {
-            // The open one may still be starting and have no window yet.
+            // Without a window the open one is still starting, or still saving
+            // after the user closed it. A start must then not vanish silently.
             let open = find();
+            if !replace && !open.is_null() && open == asked {
+                CloseHandle(held);
+                return Claim::AlreadyOpen;
+            }
             if !open.is_null() && open != asked {
-                PostMessageW(open, WM_CLOSE, REPLACED, 0);
+                if replace {
+                    PostMessageW(open, WM_CLOSE, REPLACED, 0);
+                } else {
+                    let mut owner = 0;
+                    GetWindowThreadProcessId(open, &mut owner);
+                    if !hidden() {
+                        AllowSetForegroundWindow(owner);
+                    }
+                    PostMessageW(open, SUMMON, 0, 0);
+                }
                 asked = open;
             }
             if take(100) {

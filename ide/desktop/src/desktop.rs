@@ -482,10 +482,22 @@ fn enter(taken_over: bool) -> bool {
             true
         }
         instance::Claim::AlreadyOpen => false,
-        instance::Claim::StillOpen => {
+        instance::Claim::StillOpen if taken_over => {
             handoff::report(Err(
                 "同名的旧软件还开着，30 秒内没有退出。请先关掉它再交付。",
             ));
+            false
+        }
+        instance::Claim::StillOpen => {
+            // SAFETY: both texts are terminated and no window owns the message.
+            unsafe {
+                MessageBoxW(
+                    null_mut(),
+                    w!("这个软件上次关闭后还没有完全退出，30 秒内没有等到。请稍后再打开。"),
+                    w!("X"),
+                    MB_ICONWARNING,
+                );
+            }
             false
         }
     }
