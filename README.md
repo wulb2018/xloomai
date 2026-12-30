@@ -2,7 +2,7 @@
 
 **[English](README.en.md)** · [手册](https://wulb2018.github.io/xloomai/) · [语言规范](spec/grammar.md) · [更新日志](CHANGELOG.md) · [beta 说明和已知限制](docs/release/0.1.0-beta.1.md)
 
-> **0.1.0-beta.1 正在准备。** 发布后在 [Releases](https://github.com/wulb2018/xloomai/releases) 下载。现在可以[从源码编译](docs/repository.md)。beta 阶段语法和镜像格式可能会变。
+> **第一个 beta 版是 0.1.0-beta.1。** 在 [Releases](https://github.com/wulb2018/xloomai/releases) 下载，也可以[从源码编译](docs/repository.md)。beta 阶段语法和镜像格式可能会变。
 
 AI 会写代码，也会替你操作真实的世界：发邮件、改文件、花钱、升级自己。X 把这些事变成语言的一部分：**哪一步撤不回来、要花多少钱、改之前要不要给人看，代码里都写明，由编译器检查。**
 

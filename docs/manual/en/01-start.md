@@ -28,7 +28,7 @@ X comes as an archive. Unpack it and it is ready. Nothing else needs to be insta
 2. Add that folder to PATH and reopen the terminal. The `README.md` in the archive explains how.
 3. Run `x --version`. If you see a version number, it works.
 
-Download it from [Releases](https://github.com/wulb2018/xloomai/releases). `0.1.0-beta.1` is still being prepared. If it is not there yet, build from source as described in the [repository guide](../../repository.md) (in Chinese).
+Download it from [Releases](https://github.com/wulb2018/xloomai/releases). You can also build from source as described in the [repository guide](../../repository.md) (in Chinese).
 
 The programs are not code-signed, so Windows may warn about an unknown publisher the first time. Only download from the address above, and compare the SHA-256 with the one in `SHA256SUMS` before unpacking:
 

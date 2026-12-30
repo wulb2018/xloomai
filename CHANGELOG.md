@@ -1,6 +1,6 @@
 # 更新日志
 
-## 0.1.0-beta.1（未发布）
+## 0.1.0-beta.1
 
 第一个公开的 beta 版：X 工具链（Windows、Linux）和 X IDE（Windows）。能做什么、不能做什么，见[发布说明](docs/release/0.1.0-beta.1.md)。
 

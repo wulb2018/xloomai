@@ -28,7 +28,7 @@ X 的安装包是一个压缩包，解开就能用，不用装别的东西：
 2. 把这个文件夹加进 PATH，然后重新打开终端。包里的 `README.md` 写了怎么加。
 3. 运行 `x --version`，看到版本号就是装好了。
 
-在 [Releases](https://github.com/wulb2018/xloomai/releases) 下载。`0.1.0-beta.1` 正在准备，那里还没有时，照[仓库说明](../repository.md)从源码编译。
+在 [Releases](https://github.com/wulb2018/xloomai/releases) 下载。也可以照[仓库说明](../repository.md)从源码编译。
 
 程序没有代码签名，Windows 第一次运行可能提示“未知的发布者”。所以只从上面的地址下载，并且先核对 SHA-256，和 `SHA256SUMS` 里的一样再解开：
 
