@@ -27,7 +27,7 @@ bash tools/release/verify.sh all batch
 
 `x`、`xhost`、`xtest`，`docs/manual/`、`skills/x-lang/`、`spec/`，两个编辑器插件，第三方代码的许可声明 `licenses/`，一页 `README.md`。`README.md` 由 `docs.js` 写；文档里指向包外的链接改成普通文字。
 
-`licenses/` 由 `licenses.sh` 写：cargo 照 `Cargo.lock` 算出编进程序的依赖，许可证的原文从已经下载的源码里取，不联网。`README.md` 是清单，`texts.txt` 是原文，`rust-std.html` 是 Rust 标准库的声明。源码里没有许可证文件的依赖，在清单开头单独列出。每个包都在根目录原样保留 X 的 LICENSE（Apache-2.0 附加运行库例外，SPDX 为 `Apache-2.0 WITH Swift-exception`）。IDE 的依赖合并根 Cargo.lock 和 ide/desktop/Cargo.lock 对应的依赖树。
+`licenses/` 由 `licenses.sh` 写：cargo 照 `Cargo.lock` 算出编进程序的依赖，从本地源码和 [notices/](notices/README.md) 离线读取许可原文。`README.md` 是清单，`texts.txt` 是原文，`rust-std.html` 是 Rust 标准库的声明。补充原文只匹配指定版本，校验 SHA-256。Windows IDE 还会核对静态加载库并单列 Microsoft WebView2 SDK。缺少第三方依赖原文或摘要不符时终止整批打包。每个包都在根目录原样保留 X 的 LICENSE（Apache-2.0 附加运行库例外，SPDX 为 `Apache-2.0 WITH Swift-exception`）。IDE 的依赖合并根 Cargo.lock 和 ide/desktop/Cargo.lock 对应的依赖树。
 
 没有放 `membrane/`（控制别的程序用的开发包）：它要用的动态库得另外编译，现在的说明也是照源码目录写的。
 
