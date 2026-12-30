@@ -28,7 +28,7 @@ Two more sources:
 - [`skills/x-lang/`](../../../skills/x-lang/SKILL.md): the same material written for language models. Give it to an AI when you ask it to write X.
 - [`spec/`](../../../spec/grammar.md): the language specification, which settles every detail. Where the manual and the specification disagree, the specification wins.
 
-**What is still Chinese only.** The messages printed by `x`, `xhost` and `xtest`, the specification, the skill and most of the linked examples. Where this manual shows such a message, it explains it in English. Error codes such as `X0102` are the same in every language, so you can look them up in [chapter 11](11-reference.md).
+**What is still Chinese only.** The messages printed by `x`, `xhost` and `xtest`, most of the `README.md` in the archives, the specification, the skill and most of the linked examples. Where this manual shows such a message, it explains it in English. Error codes such as `X0102` are the same in every language, so you can look them up in [chapter 11](11-reference.md).
 
 All X code in this manual is checked automatically, so you can copy it as is.
 
