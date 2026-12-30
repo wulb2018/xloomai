@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # 验证安装包：解到一个新的目录，环境里只有它和系统自带的程序，照手册第 1 篇从头做一遍。
 #
-#   bash tools/release/verify.sh           两个包都验证（Linux 的在 WSL 里）
-#   bash tools/release/verify.sh windows|linux
-#
-# 手册里的文件和命令是直接从包里的 docs/manual/01-start.md 取出来的，所以也顺便验证了手册。
+#   bash tools/release/verify.sh all <batch>
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-out="$here/out"
-if [ -n "${2:-}" ]; then
-    [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || exit 2
-    out="$out/$2"
+cd "$here/../.."
+[[ $# -ge 2 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || exit 2
+out="$here/out/$2"
+if [[ $(uname -s) == Linux ]]; then
+    if [[ $# == 3 && $1 == linux ]]; then
+        [[ $(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1) == "$3" ]]
+    else
+        python3 "$here/batch.py" verify "$out"
+    fi
+else
+    python -X utf8 "$here/batch.py" verify "$out"
 fi
 (cd "$out" && sha256sum -c SHA256SUMS)
 
@@ -74,7 +78,7 @@ no_paths() {
 
 windows() {
     local zip bin base work doc
-    zip=$(ls "$out"/x-*-windows-x64.zip)
+    zip=$(ls "$out"/x-[0-9]*-windows-x64.zip)
     # 名字里有空格和汉字，更容易看出问题。
     base=$(mktemp -d)
     work="$base/新 目录"
@@ -100,6 +104,7 @@ windows() {
         -File "$(cygpath -w "$work/go.ps1")" > output.txt 2>&1 < ../typed.txt || { cat output.txt >&2; return 1; }
     blocks "$doc" text | expect
     same_files "$doc"
+    python -X utf8 "$here/probe.py" "$bin" cli
     echo "Windows：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
     cd "$here"
     rm -rf -- "${base:?}"
@@ -123,21 +128,37 @@ linux() {
     env -i PATH="$bin:/usr/bin:/bin" HOME="$work" sh ../go.sh > output.txt 2>&1 < ../typed.txt || { cat output.txt >&2; return 1; }
     blocks "$doc" text | expect
     same_files "$doc"
+    python3 "$here/probe.py" "$bin" cli
     echo "Linux：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
     cd "$here"
     rm -rf -- "${base:?}"
 }
 
-case "${1:-all}" in
-    windows) windows ;;
-    linux)
-        if [ "$(uname -s)" = Linux ]; then
-            linux
-        else
-            p=$(cygpath -m "$here")
-            MSYS_NO_PATHCONV=1 wsl.exe -d "${X_WSL:-Ubuntu}" -e bash "/mnt/$(echo "${p%%:*}" | tr 'A-Z' 'a-z')${p#*:}/verify.sh" linux "${2:-}"
-        fi
-        ;;
-    all) bash "$0" windows "${2:-}" && bash "$0" linux "${2:-}" ;;
-    *) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+desktop() (
+    base=$(mktemp -d)
+    trap 'cd "$here"; rm -rf -- "$base"' EXIT
+    work="$base/桌面 验证"
+    mkdir -p "$work/独立目录"
+    cd "$work"
+    /c/Windows/System32/tar.exe -xf "$(cygpath -w "$out"/x-ide-*.zip)"
+    bin=$(echo "$work"/x-ide-*)
+    notices "$bin"
+    no_paths "$bin"/*.exe "$bin"/licenses/*
+    grep -q WebView2 "$bin/README.md"
+    cd 独立目录
+    python -X utf8 "$here/probe.py" "$bin" ide
+)
+
+case "$1" in
+    all|windows) windows; desktop ;;
+    linux) ;;
+    *) exit 2 ;;
 esac
+if [[ $1 != windows ]]; then
+    if [[ $(uname -s) == Linux ]]; then
+        linux
+    else
+        p=$(cygpath -m "$here")
+        MSYS_NO_PATHCONV=1 wsl.exe -d "${X_WSL:-Ubuntu}" -e bash "/mnt/$(echo "${p%%:*}" | tr 'A-Z' 'a-z')${p#*:}/verify.sh" linux "$2" "$(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1)"
+    fi
+fi

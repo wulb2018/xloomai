@@ -1,35 +1,33 @@
-# 安装包
+# 在本机打包
 
-把 X 打成压缩包：解开，加进 PATH，不装 Rust 也能用。
+在 Windows Git Bash 的仓库根目录运行。先确保目标提交含非空的根 LICENSE 和本版打包脚本。
 
 ```bash
-bash tools/release/pack.sh        # 打包，两个系统的都打，约 2 分钟
-bash tools/release/verify.sh      # 验证，约 15 秒
+bash tools/release/pack.sh --commit HEAD
+# 把下面的 batch 换成上一步最后打印的批次名
+bash tools/release/verify.sh all batch
 ```
 
-两条都在 Windows 的 Git Bash 里、仓库的任何目录下运行。后面写 `windows` 或 `linux` 只做一个。结果在 `tools/release/out/`，不入库：
+省略 `--commit` 默认取 HEAD。每批使用新的 `tools/release/out/<批次>/`，只在三个包及清单全部生成后放入。失败时不更新旧批次。指定本地批次名仍可用 `pack.sh all 名字`。不会上传、打标签或发布。
 
-| 文件 | 大小 |
-|---|---|
-| `x-<版本>-windows-x64.zip` | 约 7 MB |
-| `x-<版本>-linux-x64.tar.gz` | 约 7 MB |
-| `SHA256SUMS` | 两个包的校验值 |
-
-脚本只在本机做包，不上传。编译时不联网，用的是已经下载过的依赖。
+- `x-<版本>-windows-x64.zip` 和 `x-<版本>-linux-x64.tar.gz` 是工具链。
+- `x-ide-<版本>-windows-x64.zip` 是含同批工具链的 Windows IDE，需要 WebView2。打包时先为 MSVC 目标静态编译四个辅助程序，再按 pack.cmd 约定复制到扁平目录，调用原脚本并逐个比对产物。
+- `release.json` 记录版本、提交、工具链、目标、两份锁文件摘要、插件、包大小、程序摘要和文件清单。两次构建可对照每个包的 files 和 programs。压缩时间戳可能变化。
+- `SHA256SUMS` 覆盖上述四个文件。校验值不能替代可信的来源。只对自己构建的批次运行验证脚本，它会执行包中程序和手册命令。
 
 ## 打包要什么
 
-- Windows：Rust（MSVC）、Git Bash、Node.js 22.2 以上。
-- Linux 版在 WSL 里编译，要装好 Rust、`pkg-config`、`libssl-dev`，和跑 Linux 测试一样。发行版不叫 `Ubuntu` 时用 `X_WSL` 指定。
+- Windows：Rust（MSVC）、Git Bash、Node.js 22.2 以上、Python 3.11 以上、WebView2。
+- Linux 版在 WSL 里编译，要装好 Python 3、Rust、`pkg-config`、`libssl-dev`，和跑 Linux 测试一样。发行版不叫 `Ubuntu` 时用 `X_WSL` 指定。
 - IntelliJ 插件要用一个 2024.1 的 JetBrains IDE 里的库来编译（为了支持这个版本）。脚本到 `C:`、`D:` 的 `Program Files\JetBrains` 里找，装在别处时用 `X_IDE` 指定。找不到时照样出包，只是里面没有这个插件。
 
-文档和 Linux 版的程序用**提交过的**内容，Windows 版的程序用现在的源码。有没提交的改动时脚本会提醒。
+所有构建输入取自同一次 git archive。每端单独使用新的编译目录，Cargo 离线并锁定依赖。编辑器插件使用自己的版本号。
 
 ## 包里有什么
 
 `x`、`xhost`、`xtest`，`docs/manual/`、`skills/x-lang/`、`spec/`，两个编辑器插件，第三方代码的许可声明 `licenses/`，一页 `README.md`。`README.md` 由 `docs.js` 写；文档里指向包外的链接改成普通文字。
 
-`licenses/` 由 `licenses.sh` 写：cargo 照 `Cargo.lock` 算出编进程序的依赖，许可证的原文从已经下载的源码里取，不联网。`README.md` 是清单，`texts.txt` 是原文，`rust-std.html` 是 Rust 标准库的声明。源码里没有许可证文件的依赖，在清单开头单独列出。**X 自己的许可证还没有定**，包里没有写。
+`licenses/` 由 `licenses.sh` 写：cargo 照 `Cargo.lock` 算出编进程序的依赖，许可证的原文从已经下载的源码里取，不联网。`README.md` 是清单，`texts.txt` 是原文，`rust-std.html` 是 Rust 标准库的声明。源码里没有许可证文件的依赖，在清单开头单独列出。每个包都在根目录原样保留 X 的 LICENSE（Apache-2.0 附加运行库例外，SPDX 为 `Apache-2.0 WITH Swift-exception`）。IDE 的依赖合并根 Cargo.lock 和 ide/desktop/Cargo.lock 对应的依赖树。
 
 没有放 `membrane/`（控制别的程序用的开发包）：它要用的动态库得另外编译，现在的说明也是照源码目录写的。
 
@@ -48,5 +46,7 @@ bash tools/release/verify.sh      # 验证，约 15 秒
 2. 手册里写的每一行输出都要出现；
 3. `x new` 建出的三个文件要和手册里印的一样；
 4. 检查程序不需要 C 运行库（Windows），里面没有这台电脑的目录名，第三方代码的许可声明都在。
+5. 复算三包和清单，按提交复核两个锁文件和许可证，检查平台、七个程序及 IDE 内工具链与独立包一致。在隔离目录设置 X_BUNDLE_BOOT_CHECK=1，要求隐藏启动返回 72。
+6. 检查 x test --json 的总数大于零，全部通过且零跳过。暂时移走解压副本中的 xtest 后要求退出码 1。
 
 它验证不了的：在真的没装过任何开发工具的电脑上、在旧的 Linux 发行版上运行。
