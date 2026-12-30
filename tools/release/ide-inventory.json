@@ -66,30 +66,38 @@
       ],
       "tools/release/licenses.sh": [
         10,
-        16,
         22,
-        65,
-        76,
-        78
+        24,
+        31,
+        74,
+        85,
+        87
       ],
       "tools/release/linux.sh": [
         18,
-        36,
-        37
+        33,
+        37,
+        38
       ],
       "tools/release/pack.sh": [
-        12,
-        34,
-        38,
-        54,
-        55,
-        61,
-        62,
-        63,
-        67,
-        68,
-        83,
-        90
+        15,
+        16,
+        22,
+        23,
+        24,
+        29,
+        30,
+        43,
+        44,
+        50,
+        59,
+        71,
+        87,
+        96,
+        100,
+        101,
+        102,
+        108
       ]
     },
     "embedded": {
@@ -229,8 +237,8 @@
         7
       ],
       "tools/release/pack.sh": [
-        12,
-        61
+        22,
+        71
       ]
     },
     "fixed_path_candidate": {
@@ -273,8 +281,8 @@
         120
       ],
       "tools/release/docs.js": [
-        17,
-        21
+        33,
+        37
       ],
       "tools/release/licenses.sh": [
         1
@@ -284,7 +292,7 @@
       ],
       "tools/release/pack.sh": [
         1,
-        91
+        60
       ]
     },
     "native_load": {
@@ -381,6 +389,9 @@
       ],
       "ide/x/agent.x": [
         956
+      ],
+      "tools/release/docs.js": [
+        20
       ]
     },
     "tool_lookup": {
@@ -765,7 +776,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "b7352dd2a4dea0176688cf0f53dbe553807328a10c7766514d446c8cfa5bd0ad",
+  "inputs_sha256": "430c93af302042414b93e368b6ccf2f09ab181cb01a8ce9d6dc442f6ea3e49d5",
   "x_packages": {
     "ide/controller": {
       "sources": 7,

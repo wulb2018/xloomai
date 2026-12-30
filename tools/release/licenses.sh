@@ -13,7 +13,16 @@ trap 'rm -rf -- "${work:?}"' EXIT
 mkdir -p "$to"
 
 # 名字|版本|许可证|网址，每个依赖一行。仓库自己的 crate 后面带着路径，不算。
-(cd "$repo" && cargo tree --offline --locked -p x -p xhost -p xtest -e normal --target "$target" --prefix none -f '{p}|{l}|{r}') > "$work/tree"
+(
+    cd "$repo"
+    args=(--offline --locked -e normal --target "$target" --prefix none -f '{p}|{l}|{r}')
+    programs=(-p x -p xhost -p xtest)
+    if [[ ${4:-} == desktop ]]; then
+        programs+=(-p x_mic)
+        cargo tree "${args[@]}" --manifest-path ide/desktop/Cargo.toml -p xstudio -p x_document -p x_capture
+    fi
+    cargo tree "${args[@]}" "${programs[@]}"
+) > "$work/tree"
 tr -d '\r' < "$work/tree" | sed -E 's/ \(\*\)$//; s/ \(proc-macro\)\|/|/' | sort -u |
     awk -F'|' '$1 ~ /^[^ ]+ v[^ ]+$/ { sub(/ v/, "|", $1); print $1 "|" $2 "|" $3 }' > "$work/list"
 # 仓库自己的 crate 都有路径。别的样子（例如 git 依赖）这里不认得，不能悄悄漏掉。
@@ -70,7 +79,7 @@ rows() { awk -F'|' '{ printf "| %s | %s | `%s` | %s |\n", $1, $2, $3, "<" ($4 !=
 {
     echo '# 第三方代码的许可声明'
     echo
-    echo "\`x\`、\`xhost\`、\`xtest\` 里用到了 $(wc -l < "$work/list" | tr -d ' ') 个第三方库，许可证的原文在 [texts.txt](texts.txt)。许可证写着 \`OR\` 或 \`/\` 的，可以任选一种。"
+    echo "本包程序里用到了 $(wc -l < "$work/list" | tr -d ' ') 个第三方库，许可证的原文在 [texts.txt](texts.txt)。许可证写着 \`OR\` 或 \`/\` 的，可以任选一种。"
     echo
     if [ -f "$to/rust-std.html" ]; then
         echo "程序里还有 Rust 的标准库（$(rustc --version | cut -d' ' -f2)，\`MIT OR Apache-2.0\`），它的声明在 [rust-std.html](rust-std.html)。"

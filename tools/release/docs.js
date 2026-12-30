@@ -1,16 +1,32 @@
 // 写安装包里的 README.md；文档里指向包外的链接改成普通文字。
-// 用法：node tools/release/docs.js <包的目录> <版本> <提交> windows|linux
+// 用法：node tools/release/docs.js <包的目录> <版本> <提交> windows|linux|ide
 'use strict';
 const fs = require('fs');
 const path = require('path');
 
 const [root, version, commit, system] = process.argv.slice(2);
-const windows = system === 'windows';
+const desktop = system === 'ide';
+const windows = system === 'windows' || desktop;
+const archive = windows ? `x-${desktop ? 'ide-' : ''}${version}-windows-x64.zip` : `x-${version}-linux-x64.tar.gz`;
+const check = `这是 beta 版，后续版本不保证兼容。程序没有签名。运行前请从可信渠道取得 SHA256SUMS，在下载目录核对本包的 SHA-256。
+
+${windows ? '`Get-FileHash -Algorithm SHA256 .\\' + archive + '`，与 SHA256SUMS 同名条目对照。' :
+    '`grep -F "  ' + archive + '" SHA256SUMS | sha256sum -c -`，确认显示 OK。'}`;
+
 const intellij = fs.existsSync(path.join(root, 'editors/xlang-intellij.zip'));
 
-const readme = `# X ${version}（${windows ? 'Windows' : 'Linux'}，64 位）
+const readme = desktop ? `# X IDE ${version}（Windows x64）
 
-X 是专门用来写 AI 应用的编程语言。这个包不需要安装别的东西。源码版本：${commit}。
+源码提交 ${commit}。在 Windows 11 x64 上测试。需要 Microsoft Edge WebView2 Runtime，VC 运行库已静态链接。
+
+${check}
+
+解压整个目录，运行 App.cmd。保留相邻的工具链、镜像和 guide 目录。许可见 LICENSE 和 licenses/。
+` : `# X ${version}（${windows ? 'Windows' : 'Linux'}，64 位）
+
+X 是专门用来写 AI 应用的编程语言。源码提交 ${commit}。许可见 LICENSE 和 licenses/。
+
+${check}
 
 ## 放好
 
@@ -25,7 +41,7 @@ ${windows ? `1. 把整个文件夹放到一个固定的地方，例如 \`C:\\x-l
 
 程序没有签名，第一次运行时 Windows 可能会提示“未知的发布者”。
 
-需要 64 位的 Windows 10 或 11。` : `1. 把整个文件夹放到一个固定的地方，例如 \`~/x-lang\`，里面直接就是 \`x\`。
+已在 Windows 11 x64 上测试。Windows 10 x64 应该可以，没有测过。` : `1. 把整个文件夹放到一个固定的地方，例如 \`~/x-lang\`，里面直接就是 \`x\`。
 2. 把它加进 PATH。在 \`~/.bashrc\`（用 zsh 的话是 \`~/.zshrc\`）末尾加一行：
 
 \`\`\`bash
@@ -34,7 +50,7 @@ export PATH="$HOME/x-lang:$PATH"
 
 3. 重新打开终端。
 
-需要 x86_64 的 Linux，glibc 2.34 或更新，OpenSSL 3：Ubuntu 22.04、Debian 12、RHEL 9 以后的都可以。查看 glibc 的版本：\`ldd --version\`。Alpine 不行。`}
+已在 Ubuntu 26.04 x86_64（WSL 2）上测试。需要 glibc 2.34 或更新版本和 OpenSSL 3。满足这些条件的其他发行版应该可以，没有测过。查看 glibc 的版本：\`ldd --version\`。Alpine 不行。`}
 
 三个程序要放在同一个文件夹里：\`x\` 检查、测试、编译，\`xhost\` 运行，\`xtest\` 由 \`x test\` 使用。
 
