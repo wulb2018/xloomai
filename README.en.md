@@ -1,6 +1,6 @@
 # X · A programming language designed for AI agents
 
-[中文](README.md) · [Manual](https://wulb2018.github.io/xloomai/en/) · [Changelog (Chinese)](CHANGELOG.md)
+[中文](README.md) · [Manual](https://wulb2018.github.io/xloomai/en/) · [Release notes and known limitations](docs/release/0.1.0-beta.1.en.md) · [Changelog (Chinese)](CHANGELOG.md)
 
 > **0.1.0-beta.1 is being prepared.** Downloads will appear under [Releases](https://github.com/wulb2018/xloomai/releases). Until then you can [build from source](docs/repository.md). Syntax and image format may change during beta. The [manual](docs/manual/en/README.md) is in English. The specification and the tools' messages are currently in Chinese.
 
