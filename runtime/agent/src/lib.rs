@@ -64,6 +64,9 @@ impl<'r> Tools<'r> {
             return Err("线尚未激活".into());
         }
         let info = rt.image_info(id).ok_or("无工具元数据")?;
+        if let Some(reason) = info.tool_document_error() {
+            return Err(reason);
+        }
         let document = schema::parse(
             info.tool_document
                 .as_deref()
@@ -138,7 +141,7 @@ impl<'r> Tools<'r> {
     }
 
     /// 工具说明里写的效应，例如 `pay`、`fire`。说明缺失或者读不懂时没有这个工具。
-    /// 说明文件不受镜像约束，只能给人看，不能拿来判断权限。
+    /// 只给人看，不能拿来判断权限：核对过的说明也只表示和镜像是同一次编译的。
     pub fn effects(document: &str) -> BTreeMap<String, Vec<String>> {
         let document = schema::parse(document).unwrap_or_default();
         let tools = document["tools"].as_array().into_iter().flatten();

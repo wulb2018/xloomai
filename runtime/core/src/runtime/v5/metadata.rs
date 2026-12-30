@@ -3,6 +3,22 @@ use crate::runtime::membrane::{Declaration, Port};
 use crate::runtime::walks;
 use std::task::Poll;
 
+/// 镜像和旁边的工具说明是不是同一次编译产生的。不证明来源可信：能同时改两个文件的人可以重算摘要。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolPairing {
+    /// 镜像里没有工具。
+    #[default]
+    NoTools,
+    /// 镜像记下了说明的摘要，和旁边的文件相同。
+    Verified,
+    /// 镜像记下了说明的摘要，旁边的文件不是那一份。工具不能用，线照常织入。
+    Mismatched,
+    /// 有工具，但找不到或者读不了说明。工具不能用，线照常织入。
+    Missing,
+    /// 镜像没有记摘要：以前编译的，或者是 ABI v5。说明仍可用，只是核对不了。
+    Unrecorded,
+}
+
 /// 从镜像复制出的说明，不暴露卸载后可能失效的入口地址。
 #[derive(Clone, Debug, Default)]
 pub struct ImageInfo {
@@ -12,7 +28,9 @@ pub struct ImageInfo {
     /// 镜像文件的位置。
     pub path: std::path::PathBuf,
     /// 从源镜像旁读取的原文。模型入口仍须核对每个签名，缺失时不影响原生调用。
+    /// 和镜像不是同一次编译的不放在这里，原因见 [`ImageInfo::tool_document_error`]。
     pub tool_document: Option<Arc<str>>,
+    pub tool_pairing: ToolPairing,
     pub previews: std::collections::BTreeSet<String>,
     pub version: u32,
     pub abi_version: u32,
@@ -29,6 +47,40 @@ pub struct ImageInfo {
     pub listens: BTreeMap<String, String>,
     pub sources: BTreeMap<String, String>,
     pub fields: BTreeMap<String, (String, usize)>,
+}
+
+impl ImageInfo {
+    /// 工具说明应在的位置：和镜像同名，扩展名是 `.tools.json`。
+    pub fn tool_document_path(&self) -> std::path::PathBuf {
+        self.path.with_extension("tools.json")
+    }
+    /// 有工具，但说明不能用时的原因。
+    pub fn tool_document_error(&self) -> Option<String> {
+        let file = self.tool_document_path();
+        match self.tool_pairing {
+            ToolPairing::Mismatched => Some(format!(
+                "工具说明和镜像不是同一次编译的，请重新运行 x build：{}",
+                file.display()
+            )),
+            ToolPairing::Missing => Some(format!("缺少工具说明，或者读不了：{}", file.display())),
+            ToolPairing::NoTools | ToolPairing::Verified | ToolPairing::Unrecorded => None,
+        }
+    }
+    /// 说明只读一次，核对和以后的解析用的是同一份字节。`recorded` 是镜像里记下的摘要。
+    fn pair_tools(&mut self, recorded: Option<&str>) {
+        let bytes = std::fs::read(self.tool_document_path()).ok();
+        let same = |b: &Vec<u8>| recorded.is_none_or(|d| crate::sha256::hex(b) == d);
+        let differs = bytes.as_ref().is_some_and(|b| !same(b));
+        let text = bytes.and_then(|b| String::from_utf8(b).ok());
+        self.tool_pairing = match (&text, recorded) {
+            _ if self.tools.is_empty() => ToolPairing::NoTools,
+            _ if differs => ToolPairing::Mismatched,
+            (None, _) => ToolPairing::Missing,
+            (Some(_), Some(_)) => ToolPairing::Verified,
+            (Some(_), None) => ToolPairing::Unrecorded,
+        };
+        self.tool_document = text.filter(|_| !differs).map(Arc::from);
+    }
 }
 
 #[derive(Default)]
@@ -139,9 +191,6 @@ impl Images {
                 strand: h.name.clone(),
                 digest: source.map_or_else(String::new, |(bytes, _)| crate::sha256::hex(bytes)),
                 path: source.map(|(_, p)| p.into()).unwrap_or_default(),
-                tool_document: source
-                    .and_then(|(_, p)| std::fs::read_to_string(p.with_extension("tools.json")).ok())
-                    .map(Arc::from),
                 version: d.version,
                 abi_version: version,
                 state_size: d.state_size,
@@ -162,6 +211,7 @@ impl Images {
         let mut state = Vec::new();
         let mut test_header = None;
         let mut tests = vec![];
+        let mut tool_doc = None;
         for r in unsafe { lib.table(d.rows, d.count)? } {
             if r.kind == v6::LINES && version == v6::VERSION {
                 if m.places.is_some() {
@@ -324,6 +374,18 @@ impl Images {
                         return Err("many 行重复或含多余内容".into());
                     }
                 }
+                v6::TOOL_DOC if version == v6::VERSION => {
+                    let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+                    if key != v6::TOOL_DOC_KEY || value.len() != 64 || !value.bytes().all(hex) {
+                        return Err("工具说明的摘要无效".into());
+                    }
+                    if r.flags != 0 || r.a != 0 || r.b != 0 || r.entry != 0 || r.apply != 0 {
+                        return Err("工具说明的摘要含非零保留字段".into());
+                    }
+                    if tool_doc.replace(value).is_some() {
+                        return Err("镜像里有两份工具说明的摘要".into());
+                    }
+                }
                 abi::SOURCE => {
                     if !membranes.remove(&key) || value.is_empty() {
                         return Err("无效的膜来源".into());
@@ -466,6 +528,12 @@ impl Images {
                 }
                 _ => return Err("未知的 v5 扩展表项".into()),
             }
+        }
+        if tool_doc.is_some() && m.info.tools.is_empty() {
+            return Err("镜像没有工具，却有工具说明的摘要".into());
+        }
+        if source.is_some() {
+            m.info.pair_tools(tool_doc.as_deref());
         }
         let given = h.gives.iter().zip(&m.many.order);
         m.many.gives = given

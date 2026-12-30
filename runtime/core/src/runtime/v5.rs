@@ -33,7 +33,7 @@ pub use allowed::{JobPolicy, JobSupervisor};
 pub use allowed::{LocalPort, ViewObject, ViewPolicy};
 pub use allowed::{Network, NetworkPort, Service};
 use memory::{copy_out, text, Heap, Temps};
-pub use metadata::ImageInfo;
+pub use metadata::{ImageInfo, ToolPairing};
 pub(crate) use metadata::Metadata;
 pub use net::Listening;
 pub use places::Place;

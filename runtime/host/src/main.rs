@@ -1,7 +1,7 @@
 //! 按命令行顺序操作可信镜像，退出前统一拆出。`--control` 时一直运行，从标准输入收命令。
 mod control;
 mod keys;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use x_agent::{Notice, Resident, Response, Tools};
-use x_runtime::{Allow, Approval, Event, Runtime, State, StrandId};
+use x_runtime::{Allow, Approval, Event, ImageInfo, Runtime, State, StrandId, ToolPairing};
 
 const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
       xhost key ...           存、列出、删除由宿主保管的 key，见 xhost key --help
@@ -43,7 +43,8 @@ const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs>
   --virtual-time          用独立的虚拟时钟运行 v6 镜像，禁止访问外部膜
   --tools                 列出当前 ABI v5/v6 工具
   --call 编号.工具[=整数]  调用零参数或单 I64 参数、返回 I64 的普通工具
-  --tools-json            列出已激活且工具说明与镜像相符的线
+  --tools-json            列出已激活且工具说明与镜像相符的线。有线的说明缺少、或者和镜像不是同一次编译的，
+                          照样列出其余的，最后以非 0 退出
   --call-json 编号.工具=JSON  按工具说明调用，预览工具只生成草稿
   --draft-ms 毫秒         后续草稿的有效期，默认保留到命令结束
   --approve 草稿号        许可并提交指定草稿一次
@@ -389,6 +390,21 @@ fn main() -> ExitCode {
     }
 }
 
+/// 要用到模型工具时说一声：这个镜像没有记下自己的工具说明，核对不了。同一个镜像只说一次。
+/// `--control` 不说：`x run` 靠它运行，在 `x build`、`x run` 写入摘要之前，每次运行都会多出这一行。
+fn note_unrecorded(info: &ImageInfo) {
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if info.tool_pairing == ToolPairing::Unrecorded
+        && SAID.lock().unwrap().insert(info.digest.clone())
+    {
+        eprintln!(
+            "提示：{} 没有记下工具说明的摘要，无法确认 {} 和它是同一次编译的",
+            info.strand,
+            info.tool_document_path().display()
+        );
+    }
+}
+
 /// 替换别的线的请求要更多权限。这时命令正停在发起请求的调用上，所以看它后面写了什么。
 fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
     let upgrade = approval.upgrade();
@@ -397,14 +413,19 @@ fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
         false => "替换",
     };
     eprintln!("{what}请求 {}，由 {} 发起", upgrade.request, upgrade.name);
-    let effects =
-        |i: &x_runtime::ImageInfo| Tools::effects(i.tool_document.as_deref().unwrap_or_default());
+    let effects = |i: &ImageInfo| Tools::effects(i.tool_document.as_deref().unwrap_or_default());
+    let unusable = |i: &ImageInfo| {
+        if let Some(reason) = i.tool_document_error() {
+            eprintln!("    模型工具不能用：{reason}");
+        }
+    };
     for (member, (old, new)) in upgrade.members.iter().zip(approval.images()) {
         eprintln!("  换掉 {} {}", member.key, member.name);
         eprintln!("    旧镜像 {}\n    新镜像 {}", member.before, member.after);
         for added in &member.added {
             eprintln!("    多要的权限：{added}");
         }
+        unusable(new);
         let known = effects(old);
         for (tool, list) in effects(new) {
             let more = |e: &&String| !known.get(&tool).is_some_and(|k| k.contains(e));
@@ -419,6 +440,7 @@ fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
         for added in &line.added {
             eprintln!("    要的权限：{added}");
         }
+        unusable(image);
         for (tool, list) in effects(image) {
             if !list.is_empty() {
                 let list: Vec<_> = list.into_iter().collect();
@@ -713,6 +735,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                 }
                 Action::Keep(i, name, json) => {
                     let id = slots[i].as_ref().unwrap().1;
+                    rt.image_info(now(id)).iter().for_each(note_unrecorded);
                     let label = format!("{}.{name}", i + 1);
                     let notices = notices.clone();
                     let notify = move |notice| {
@@ -761,12 +784,19 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                         return Err("列出工具前等待超时".into());
                     }
                     let mut docs = vec![];
+                    let mut unusable = vec![];
                     for (i, slot) in slots.iter().enumerate() {
                         if let Some((_, id)) = slot {
                             let id = now(*id);
-                            if rt.image_info(id).is_none_or(|i| i.tools.is_empty()) {
+                            let Some(info) = rt.image_info(id).filter(|i| !i.tools.is_empty())
+                            else {
+                                continue;
+                            };
+                            if let Some(reason) = info.tool_document_error() {
+                                unusable.push(format!("线 {} 的模型工具不能用，{reason}", i + 1));
                                 continue;
                             }
+                            note_unrecorded(&info);
                             match Tools::bind(&rt, id) {
                                 Ok(t) => docs.push(t.document().to_string()),
                                 Err(e) => eprintln!("跳过线 {} 的模型工具，{e}", i + 1),
@@ -775,13 +805,18 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     }
                     writeln!(output, "{{\"strands\":[{}]}}", docs.join(","))
                         .map_err(|e| e.to_string())?;
+                    if !unusable.is_empty() {
+                        return Err(unusable.join("\n"));
+                    }
                 }
                 Action::Json(i, name, input) => {
                     let id = slots[i].as_ref().unwrap().1;
                     if !rt.run_until(wait, |rt| ready(rt, id)) {
                         return Err(format!("调用 {}.{name} 前等待超时", i + 1));
                     }
-                    let tools = Tools::bind(&rt, now(slots[i].as_ref().unwrap().1))?;
+                    let id = now(id);
+                    rt.image_info(id).iter().for_each(note_unrecorded);
+                    let tools = Tools::bind(&rt, id)?;
                     match tools.call(&name, &input, ttl)? {
                         Response::Value(v) => writeln!(output, "{}.{name} = {v}", i + 1),
                         Response::Draft(draft) => {

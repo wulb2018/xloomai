@@ -1570,6 +1570,7 @@ dependencies = [
  "cranelift-object",
  "x_abi",
  "x_link",
+ "x_native",
  "x_xir",
 ]
 

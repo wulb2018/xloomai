@@ -413,6 +413,7 @@ dependencies = [
  "cranelift-object",
  "x_abi",
  "x_link",
+ "x_native",
  "x_xir",
 ]
 
@@ -453,6 +454,10 @@ dependencies = [
  "x_syntax",
  "x_xir",
 ]
+
+[[package]]
+name = "x_native"
+version = "0.1.0"
 
 [[package]]
 name = "x_pack"

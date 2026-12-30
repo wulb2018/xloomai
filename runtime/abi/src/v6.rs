@@ -31,6 +31,11 @@ pub const LINES: u32 = 16;
 pub const STATE: u32 = 17;
 /// key 为写了 `many` 的提供键（xir.md 7.9）。写了 `many` 的依赖在 NEED 行的 flags 里是 4。
 pub const MANY: u32 = 18;
+/// 镜像旁边那份工具说明（`单元名.tools.json`）的摘要，最多一项，没有工具的线不写。
+/// key 固定为 [`TOOL_DOC_KEY`]，value 是文件全部原始字节的 SHA-256，64 个小写十六进制字符。
+/// 只用来认出说明和镜像是不是同一次编译产生的，不证明来源可信。
+pub const TOOL_DOC: u32 = 19;
+pub const TOOL_DOC_KEY: &str = "sha256";
 pub const ENTRY: u32 = 1;
 pub const BRANCH: u32 = 2;
 pub const THUNK: u32 = 3;
