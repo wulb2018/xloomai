@@ -185,6 +185,8 @@ test "服务不在时用不了" {
 | `testing.FakeHttp` | `need http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 按网址里的一段准备回答，`slow_down(by)`，`requests()` → `List[net.Request]` |
 | `testing.FakeLive` | `need live: net.Live@1` | `answer(part:, chunks:)` 准备一块一块的正文，`answer_bytes(part:, chunks:)` 用字节准备，`answer_with(part:, res:)` 准备别的状态码，`break_off(part:, chunks:, why:)` 给几块以后断开，`refuse(part:, why:)`，`slow_down(by)` 每块等这么久，`requests()` |
 
+`testing.FakeEvents` 提供 `events: system.Events@1`，用 `advance(delta)` 推进时间，`fail(id:, cause:)` 让一次等待失败。没有 `net.Socket` 的假线，自己写（`network.md` 第 4 节）。
+
 依赖按键的名字配对。被测的线里键叫别的名字，或者要两个文件夹时，织入时换名字：`weave testing.FakeFolder as photos` 提供的就是 `photos`。句柄上调用接口的成员仍写原来的键：`p.folder.read_text("a.txt")`。自己写的假线只有一个 `give` 时也能这样换；没有 `give` 或者有几个时报 X0470。
 
 测 `need files: system.Folder@1` 时，先 `const disk = weave testing.FakeFolder as storage`，再 `const f = weave testing.FakeSystemFolder as files`，最后织入被测线。用 `disk.put`、`disk.content` 准备和查看文件。使用同一 `storage` 的各根假线共享文件。`f.fail_next(why)` 只影响本线，后一次覆盖前一次。`place` 和 `can_write` 不消耗错误。指定的错误原样返回，跳过底层操作。底层自己的错误按 `system.from_fs` 转换。
@@ -340,6 +342,10 @@ test "同意以后才删" {
 `testing.call_json(h: h, name: "工具名", args: "JSON")` 返回 `Result[String, testing.ToolErr]`，成功时是结果的 JSON。用它测“参数超出范围会被拒绝”。直接写 `h.工具(超出范围的值)` 会让测试失败，不会得到 `err`。`ToolErr` 的分支：`bad_args(message)`、`failed(message)`、`no_tool`、`inactive`。
 
 ## 6　失败时怎么看
+
+退出码：0 全部通过；1 有测试没通过、没能运行，或者快照不同；2 命令写错了，或者源码有错误。一个也没选中时也是 0，要看最后一行的总数。`--json` 每个测试输出一行 JSON。一个测试最多运行 10 秒真实时间，`--timeout 秒` 可以改；超时多半是调用了永远不返回的工具。
+
+**快照。** `x test . --update` 把每根线的工具说明存成 `_snapshots/线名.tools.json`，要提交。以后说明变了，测试会列出差别；是有意改的就再运行一次 `--update`，不要手改这个文件。
 
 ```text
 FAIL shop/shop_test.x:46 买到了

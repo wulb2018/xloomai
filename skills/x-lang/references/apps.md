@@ -1,12 +1,12 @@
 # 从头搭一个应用
 
-目录：1 先想清楚 · 2 包的样子 · 3 常驻任务 · 4 编译和运行 · 5 让应用自己改自己 · 6 拆成几个包
+目录：1 先想清楚 · 2 包的样子 · 3 常驻任务 · 4 编译和运行 · 5 让应用自己改自己、装插件 · 6 拆成几个包 · 7 放在两台机器上
 
 ## 1　先想清楚
 
 动手之前回答四个问题：
 
-1. **和外界打什么交道？** 每一种包成一个接口：模型、网站、消息服务。X 只有网络、共享内存和自己的源码三条路能通到外面。读写文件、启动程序、弹窗口都做不到，要如实告诉用户。
+1. **和外界打什么交道？** 每一种包成一个接口：模型、网站、消息服务。能通到外面的有：网络（`net`）、用户放行的文件夹（`fs.Folder`）和程序（`process.Program`）、共享内存（`membrane`）、自己的源码（`project`）。读环境变量、打开任意路径、自己弹窗口都做不到，要如实告诉用户。哪些接口能直接用，见 SKILL.md 第 7 节。
 2. **有几根线？** 一个职责一根。通常是：一根放业务和工具，每种外部服务各一根“适配”的线。纯计算写成普通函数，不要写成线。
 3. **状态放哪里？** 要保留的放 `keep`，临时的放 `var`。启动时写了 `--state 目录`，`keep` 关掉再开还在；没写就没了。一起变的数据放在同一根线里，不放 key、图片和很大的内容。
 4. **给模型和用户哪些工具？** 每个工具做一件事，名字是动词，参数限制好范围，`///` 写清什么时候用、返回什么。
@@ -151,9 +151,11 @@ x run reminder --keep-tool serve
 ```
 
 - 写了工具就调用一次，结果打印到标准输出；没有写就一直运行，从标准输入一行读一个命令（`remind body="喝 水" minutes=1`），写 `exit` 退出。几根线有同名的工具时写 `线名.工具`。
-- 值按参数的类型转换，不用写 JSON：文字原样写，列表和记录写成 JSON（`tags=["a","b"]`）。只有返回 `err`、源码有错误这类情况退出码才是 1。
-- 返回 `Preview` 的工具先打印草稿，加上 `--yes` 才直接执行。
-- 要部署编译好的程序时：`x build reminder --out build`，每根线一个 `包名.线名.xs`，再运行 `xhost 选项 build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.serve --serve`。这里放行的选项写在镜像**前面**，工具写成“编号.工具”，编号是镜像的先后。
+- 值按参数的类型转换，不用写 JSON：文字原样写，列表和记录写成 JSON（`tags=["a","b"]`）。一整个 JSON 对象也行：`remind {"body": "喝水", "minutes": 1}`。
+- 返回 `Preview` 的工具先打印草稿，再问同不同意。在脚本里没有人回答，算不同意；加上 `--yes` 才直接执行。
+- 退出码：0 做成了；1 源码有错误、工具返回 `err`、没有同意、启动不了；2 命令写错了。给程序读结果时加 `--json`，标准输出只有结果，日志在标准错误。
+- “缺少依赖 键（接口@版本）”：没有线 `give` 同名的键，或者这个接口宿主没有自带（SKILL.md 第 7 节），或者还没有放行。
+- 要部署编译好的程序时：`x build reminder --out build`，每根线一个 `包名.线名.xs`，再运行 `xhost 选项 build/reminder.LogNotifier.xs build/reminder.Reminders.xs --keep-tool 2.serve --serve`。这里放行的选项写在镜像**前面**，工具写成“编号.工具”，编号是镜像的先后。对方只要有 `xhost`，不用装 `x`；同一份 `.xs` 在 Windows 和 Linux 上都能用。
 - **权限默认全部拒绝**，`x.pack` 里写了还不够，启动时要再放行一次。`x run` 会列出还没有放行的。选项：
 
 | 选项 | 放行什么 |
@@ -162,10 +164,14 @@ x run reminder --keep-tool serve
 | `--allow-key chat.Anthropic=model` | 哪根线能用哪个 key。key 先由用户自己存：`xhost key set model --to api.anthropic.com` |
 | `--listen 127.0.0.1:8080=127.0.0.1:9000` | 换一个监听地址 |
 | `--allow-read notes.Notes.notes=D:\笔记`、`--allow-write …` | 哪根线的哪个键能看、能改哪个文件夹（`files.md`） |
+| `--allow-program photos.History.git=程序的完整路径` | 哪根线能运行哪个程序（`files.md`） |
+| `--allow-insert 应用的全名=目录` | 装这个目录里的插件（第 5 节） |
 | `--allow-reweave 目录`、`--allow-manage 线全名.键=目录` | 换成新版本 |
 | `--allow-project 线全名.键=项目目录` | 读写这个项目的源码，并检查、测试、编译（第 5 节） |
 
-`--state 目录` 不是放行，是把 `keep` 存在这个目录里：改动以后马上存，下次用同一个目录启动就接着用。改了 `keep` 的类型要写 `migrate`，不然这根线启动不了，存着的数据不动。
+`--state 目录` 不是放行，是把 `keep` 存在这个目录里：改动以后马上存，下次用同一个目录启动就接着用。改了 `keep` 的类型要写 `migrate`，不然这根线启动不了，存着的数据不动。`--versions 文件` 记下换过的版本、装过的插件，下次接着用。
+
+单独用 `xhost` 时还有：`--wait-ms 毫秒` 等线启动；`--tools` 列出工具；`--call-json '1.工具={...}'` 调用；`--approve 草稿号`、`--discard 草稿号`；`--replace 编号 新的.xs`、`--remove 编号`；`--serve-ms 毫秒`。
 
 存 key 要用户自己在终端里做，不要向用户要 key，也不要替用户运行这条命令。
 
@@ -296,6 +302,8 @@ xhost --allow-project evolve.Main.app=项目目录 --allow-manage evolve.Main.wo
 
 ## 6　拆成几个包
 
+**同一个包里先分目录。** 每个直接放着 `.x` 的子目录是一个模块，目录名用小写加下划线。用别的目录里的东西：`use 包名.目录名`，再写 `目录名.名字`，只能用写了 `pub` 的。不能给别的模块的类型加方法。
+
 几个应用共用的代码才值得单独成包。在 `x.pack` 里写依赖，路径相对于本包的目录：
 
 ```text
@@ -303,4 +311,51 @@ depend tools_common @1.0 from path "../tools_common"
 depend web_kit @0.3 from git "https://example.com/web_kit.git" tag "v0.3.0"
 ```
 
-然后 `use tools_common`，用 `tools_common.名字`，只能用写了 `pub` 的。依赖要联网时，根包还要写明授予它：`allow net "api.example.com:443" for tools_common`。
+- `depend` 后面的名字要和那个包 `x.pack` 里的名字一样。git 地址后面可以写 `tag`、`branch` 或 `rev`，选一个。没有公共的包仓库，不要编造包名和地址。
+- `@1.0`：主版本号相同，并且不低于它。主版本号是 0 时，次版本号也要相同。
+- git 依赖由 `x build` 下载并写 `x.lock`；`x check` 不联网，找不到时报 X0151，先运行一次 `x build`。`x.lock` 要提交，`.x/`、`build/` 不提交。
+- 然后 `use tools_common`，用 `tools_common.名字`。
+- 依赖要联网、用 key，由根包授予：`allow net "api.example.com:443" for tools_common`、`allow key "model" for tools_common`。依赖自己写的不生效。
+- `x.pack` 只有 `pack`、`depend`、`allow net`、`allow key`、`listen` 这几种行，`//` 注释要独占一行。
+
+## 7　放在两台机器上
+
+接口的版本号后面写 `remote`，提供它的线就可以在另一台机器上，使用它的线一个字也不用改：
+
+```x
+/// 没查到的原因。
+pub choice FindErr {
+    /// 查询写错了。
+    bad_query(reason: String)
+}
+
+/// 查书的服务。
+pub interface Books @1 remote {
+    /// 书名里带这段文字的书。
+    fn find(word: String len 1..=50) -> Result[List[String], FindErr]
+}
+
+/// 查书的人用的线。
+strand Reader @1 {
+    need books: Books@1
+
+    /// 查书。
+    /// word: 书名里的一段文字
+    tool search(word: String len 1..=50) -> Result[List[String], FindErr] {
+        return books.find(word)
+    }
+}
+```
+
+- 成员只能是 `fn`，可以 `uses fire`，不能是 `act` 或 `uses pay`（X0490）。类型里不能有 `Preview`（X0491）。范围和长度限制只能写在参数的最外层，不能写在返回值、记录的字段、列表的元素上（X0492）；里面的值在提供方的函数里检查，返回 `err`。
+- 连接断开等于依赖离开：正在进行的调用取消，必需它的线停用，连上再激活。**宿主不自动重试**，也不知道对方做没做，所以 `uses fire` 的成员带一个编号参数，让对方去重。远端可能不在时用 `optional` 和 `during`。
+- 不改版本号能做的改动：接口末尾加函数，记录和分支的末尾加 `Option` 字段。
+- 接口和它用到的类型放进一个双方都依赖的包，不要用单文件。
+- 不用写 `allow net`，在哪台机器由部署的人写在命令里。本机试用（两个终端）：
+
+```text
+xhost --rpc-loopback build/library.Shelf.xs --rpc-export 1.books=127.0.0.1:17950 --serve-ms 60000
+xhost --rpc-loopback --wait-ms 2000 build/library.Reader.xs --rpc-connect 1.books=127.0.0.1:17950 --call-json '1.search={"word":"猫"}'
+```
+
+`x run` 没有这几个选项。跨机器时去掉 `--rpc-loopback`，改用 TLS 证书和令牌，怎样配置见[传输说明](../../../runtime/remote/README.md)。证书和令牌由用户自己准备，不要写进源码。

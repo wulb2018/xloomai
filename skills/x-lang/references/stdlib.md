@@ -1,6 +1,6 @@
 # 内置方法和标准库
 
-目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io` · 18 `std.system`
+目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io` · 18 哪些接口能直接用 · 19 `std.system` · 20 `std.os` · 21 `std.jobs` · 22 `std.net` 的底层接口 · 23 界面：`std.window`、`std.gui`、`std.web`、`std.graphics` · 24 声音和媒体：`std.voice`、`std.media` · 25 设备、凭据和本机通信：`std.devices`、`std.vault`、`std.ipc` · 26 发布和维护：`std.release`、`std.slots`、`std.admin` · 27 调用 C 写的库：`x abi`
 
 `std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`，`std.fs`、`std.process` 见 `files.md`。这里没列出的函数就是没有，不要猜名字。
 
@@ -412,17 +412,28 @@ fn read_tag(data: Bytes) -> Result[Option[Bytes], io.BufferErr] {
 }
 ```
 
-## 18　`std.system`
+`std.io.Buffer.read_vectored(lengths)` 每段返回至多指定字节数，`write_vectored(parts)` 返回实际写入的总量。`copy_from(source: c, limit: 4096)` 返回已推进的新游标。只把返回值用于下次复制，避免重复字节。精确读用 `read_exact`，需要全写用 `write_all`。
 
-`Progress.remaining_bytes()` 只按已知有效进度计算差额。`SystemErr.wait_for_ready()` 只提示等待条件变化。`ProcessFailure.confirmed_not_started()` 同时核对阶段、状态及原因。不要自动重放写入或启动。
+## 18　哪些接口能直接用
 
-要对照 C 的结构体，按 [C 声明格式](../../../spec/c-abi.md)提供 JSON，用 `x abi 声明.json --target x86_64-pc-windows-msvc` 或 `--target x86_64-unknown-linux-gnu` 查看字段偏移。加 `--emit x` 生成已检查的普通 X 记录，`--emit c-check` 生成应放在原头文件之后的 C11 断言。两目标的 `long` 宽度不同。X 的 `List` 不能直接当 C 内联数组。生成值类型不授予调用原生库的权限。 `--emit c-header` 生成供 C 客户端使用的独立头文件。同步回调只由调用线程在返回前执行。X 通过值接口交给原生适配器，见[回调与导出](../../../spec/c-abi.md#6c11-头文件回调与反向入口)。
+第 19 节以后的模块里有很多接口。**接口在标准库里，不等于能运行**：
 
-格式 2 需要 `records` 和非空 `functions`。按 C 顺序声明 `value`、`bytes` 或 `bytes_or_null` 和对应 `length`、至多一个 `out`。`--emit x` 生成 `NativeApi@1` 的 `uses fire` 成员，输出参数与 int 状态合成 Result。回调仅可生成 JSON 与 C11 校验头。不要将声明当作已可执行的提供方。
+| 能用吗 | 接口 |
+|---|---|
+| `x run`、`xhost` 自带，放行就能用 | `system.Folder`、`system.Readers`（`--allow-read`、`--allow-write`）、`system.Program`（`--allow-program`），以及 `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`project.Project` |
+| 没有自带，直接运行报“缺少依赖” | 其余的全部，例如 `system.Console`、`os.Files`、`net.Tcp`、`gui.Native`、`voice.Audio` |
+
+- 用户没有说明他的宿主提供这些接口时，不要用第二行的接口写应用。告诉用户做不到，或者换成网页、外部程序、X IDE 里的应用。
+- 这些模块里的普通函数和方法不用提供方，随处能用。
+- 用 `resource` 声明的接口（`Readers`、`Files`、`Sessions`、`Tcp` 等），打开时写 `resource 名字 = 键.open(...)?`，编号只能交回同一个键，最后 `close`。
+
+## 19　`std.system`
 
 宿主支持时，用 `need files: system.Folder@1` 直接接收结构化文件错误，见 [files.md](files.md)。它与 `fs.Folder@1` 是两个接口，成功值相同。
 
 用 `need app: system.Program@1` 区分 `ProcessOutput.status` 和 `ProcessFailure`。前者是 `ExitStatus`，后者包含 `cause: SystemErr`、`phase: ProcessPhase`、`state: ProcessState`。传入 `process.Call`，仍用 `fire` 和补偿。详见 [files.md 第 5.1 节](files.md)。
+
+`Progress.remaining_bytes()` 只按已知有效进度计算差额。`SystemErr.wait_for_ready()` 只提示等待条件变化。`ProcessFailure.confirmed_not_started()` 同时核对阶段、状态及原因。不要自动重放写入或启动。
 
 统一返回 `system.SystemErr` 时可调用 `from_fs(operation: String, error: fs.FsErr)`、`from_process(error: process.ProcessErr)`、`from_cursor(operation: String, error: io.IoErr)` 或 `from_buffer(operation: String, error: io.BufferErr)`。这些纯函数不发起操作。传固定操作名，不传路径、输入或诊断文字。
 
@@ -444,25 +455,25 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 
 用 `system.Events@1` 的 channel、group 创建 `ChannelId`、`GroupId`。send 入队，select(owner, sources, deadline) 登记一次等待，返回 `WaitId`。截止用 now_ms 同域的绝对毫秒。`take` 返回 `Result[Option[WaitEnd], SystemErr]`。`ok(none)` 仍待决，`ok(some(end))` 只交付一次。`WaitEnd` 可为 message、drained、expired、cancelled 或 failed。cancel 单个或 stop 整组后仍要领取已决结果，再 finish。close 后读完才能 release。上限见 spec/std.md 18.5。测试文件里 weave testing.FakeEvents，p.advance(delta) 推动时钟，p.fail(id, cause) 注入故障。当前没有自动绑定的系统事件源。
 
-## 19　`std.os`
-
-`OsString` 保留 linux(Bytes) 或 windows(List[U16])，`wide` 从文本生成后者。strict 严格转文本，display 只展示，has_zero 检查嵌零。path 返回 `Path`（含 `Prefix`、原始前缀、根、绝对标志和分量）。strip_prefix 和 relative_to 返回可选的原始分量列表，不推导授权。`parent`、`file_name`、`file_stem`、`extension`、`join` 返回可选的原始字符串，区分没有结果与空值。`os.join_paths(items: paths, windows: win)` 需要目标平台，失败时 `PathListError` 指出第一项错误的下标。`split_paths` 按原值平台拆出各项，保留空项。`Environment` 的 snapshot 返回含 `Variable` 的 `Snapshot`，另有 directory、version。须单独提供并放行。
-
-## 20　`std.window`
-
-`begin` 从 `WindowId` 和 `Size` 建立 `View`，receive 按窗口和序号处理 `Message` 的 `Input`，返回 `Action`。仅 submit 提交文字。组合串在失焦或关闭时清空。预览用 `TextFrame`，正文只显示文字。`Desktop` 需要单独提供，open、present、close 用 fire，无桌面时保留 no_desktop。
-
-### 离线系统包核对
-
-`x abi 声明.json --target 目标 --bind 请求.json 库.json` 只生成未授权的计划。系统包请求和库清单按 spec/c-abi.md 第 5 节锁定同一发布者、目标、库摘要、权限和调用边界。普通包不能声明 native fn 或访问指针。
-
-### 分段复制、终端与时间
-
-`std.io.Buffer.read_vectored(lengths)` 每段返回至多指定字节数，`write_vectored(parts)` 返回实际写入的总量。`copy_from(source: c, limit: 4096)` 返回已推进的新游标。只把返回值用于下次复制，避免重复字节。精确读用 `read_exact`，需要全写用 `write_all`。
+### 终端与时间
 
 `std.system.Console@1` 的 `info` 区分 `Standard` 三路的 `Endpoint`，`TerminalSize` 用字符格数。输入的 `InputMode.hidden` 只对终端生效，不能回退到普通回显。`read`、`write`、`flush` 需要 fire。`Clock@1` 的 `tick` 与 `sleep_until` 配合 `std.time.deadline` 和 `Deadline.remaining`，不把墙钟时间用于超时。两种接口都需要宿主提供。
 
 `Clock.zone` 返回带版本的 `std.date.ZoneTable`。每条 `Transition` 给出变更时刻与新偏移。用 `offset_at` 查询偏移，用 `resolve` 将本地日历值转成 `Resolution`。明确处理 skipped、unique、repeated 和 `ZoneErr`，不可把范围不足当作跳时。
+
+## 20　`std.os`
+
+`OsString` 保留 linux(Bytes) 或 windows(List[U16])，`wide` 从文本生成后者。strict 严格转文本，display 只展示，has_zero 检查嵌零。path 返回 `Path`（含 `Prefix`、原始前缀、根、绝对标志和分量）。strip_prefix 和 relative_to 返回可选的原始分量列表，不推导授权。`parent`、`file_name`、`file_stem`、`extension`、`join` 返回可选的原始字符串，区分没有结果与空值。`os.join_paths(items: paths, windows: win)` 需要目标平台，失败时 `PathListError` 指出第一项错误的下标。`split_paths` 按原值平台拆出各项，保留空项。`Environment` 的 snapshot 返回含 `Variable` 的 `Snapshot`，另有 directory、version。须单独提供并放行。
+
+```x
+use std.os
+
+/// Windows 路径里不带扩展名的文件名。
+fn title(path: String) -> String {
+    const raw = os.wide(path)
+    return raw.file_stem().unwrap_or(raw).display()
+}
+```
 
 ### 原始文件名与按对象保存
 
@@ -480,64 +491,78 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 
 写入检查实际量，`close_input` 只关闭输入。按 `Channel` 区分 stdout、stderr 和合并的 terminal，`PipeRead` 分开数据、超时和 EOF。`join` 返回 none 只代表这次没有取得终态。`Completion` 保留实际退出状态、`StopReason` 和截断证据。`send_signal` 使用 `Signal` 和 `Recipient`，不接收任意 PID。`stop` 请求停止，`close` 释放会话。使用前需要宿主绑定。
 
-### 按调用方放行网络
+## 21　`std.jobs`
 
-`std.net.Resolver@1` 解析 `Endpoint`，`Family` 指定地址族。`Listener@1` 用 `ListenerId` 等待一次性 `AcceptTicket`，`Tcp@1` 用 `TcpOpen` 和 `Route` 主动连接或取走连接。`TcpId` 上的 `StreamRead` 区分非空数据、超时和结束，`Half` 指定半关闭方向。`Udp@1` 使用 `UdpId`、`Membership` 和 `Datagram`，完整性见 `Integrity`。`Server@1` 用 `ExchangeId` 处理一次入站 HTTP 流式响应或 WebSocket 升级。
+算排期不需要提供方。`due` 的 `through` 是做完的最后一个槽号，从来没做过写 `-1`；`slots` 是这次要做的，全部做完才保存 `Batch.through`。参数不合理时是 `none`。
 
-这些依赖仍需 x.pack 的 `allow net`。发起线的地址范围不包含密钥，不能代替宿主对监听、代理、解析结果、组播和实际目标的逐项放行。新提供方接入前只做编译和离线替身验证。
+```x
+use std.jobs
 
-## 23　`std.ipc`
-
-`Links@1` 按 `Backend` 和 `Role` 取得 `LinkId`，`Peer` 只用于观察。`Received` 区分完整消息、超时和正常结束，`frame_length` 检查四字节小端头与 4 MiB 限额。`Views@1` 按 `Source`、`Region`、`Rights` 和 `Sharing` 打开 `ViewId`。`fits` 和 `subrange` 核对范围，`permits` 判断缩权方向。`Destination` 与 `Ticket` 都要由宿主核验，不能通过发送一个数字取得对象。COM 和 D-Bus 各有目标专用包，不直接传原生指针。
-
-## 24　`std.jobs`
+/// 每分钟一次，电脑睡过去以后只补最近的一次。
+fn next_run(now_ms: I64, done: I64) -> Option[jobs.Batch] {
+    const every_minute = jobs.Schedule {
+        origin_ms: 0,
+        interval_ms: 60_000,
+        policy: jobs.Missed.latest,
+    }
+    return every_minute.due(now_ms: now_ms, through: done)
+}
+```
 
 `Supervisor@1` 按 `Intent` 和 `Lifetime` 申请 `Claim`，用 `Lease` 核对身份。`Admission` 判断当前单实例登记能否复用。`Progress` 保存序号和 `Phase`，仅接受连续 `Update`。`Recovery` 分开首次启动、重连、核实、交付和已完成。`Budget` 只限制重连，不负责重启。
 
 `Schedule` 按 `Missed` 生成 `Batch`，latest 取最新，skip 跳过错过的槽，bounded 按顺序补跑。持久水位不可回退，操作号跨重试保持稳定。计划计算不注册系统服务。
 
-## 25　`std.gui`
+## 22　`std.net` 的底层接口
 
-用 `editor` 按 `Theme` 建立独立 `Editor`。每条 `Notice` 携带一个 `Event`，`handle` 返回 `Effect`。菜单和按钮共用 `Command`。用 `frame` 生成 `Frame`，其中每个 `Control` 包含 `Rect` 与 `Role`，编辑区按 `Selection` 表示选区。应用串行调用 `Native@1`，先 present，再按 Effect 请求剪贴板或关闭确认。按窗口编号和帧版本核对答复。参考 spec/examples/notebook.x，无 WebView 依赖。
+一般的应用用 `Http`、`Live`、`Socket`、`Handler`（`network.md`），不需要这一节。
 
-## 26　`std.web`
+`std.net.Resolver@1` 解析 `Endpoint`，`Family` 指定地址族。`Listener@1` 用 `ListenerId` 等待一次性 `AcceptTicket`，`Tcp@1` 用 `TcpOpen` 和 `Route` 主动连接或取走连接。`TcpId` 上的 `StreamRead` 区分非空数据、超时和结束，`Half` 指定半关闭方向。`Udp@1` 使用 `UdpId`、`Membership` 和 `Datagram`，完整性见 `Integrity`。`Server@1` 用 `ExchangeId` 处理一次入站 HTTP 流式响应或 WebSocket 升级。
 
-`Browser@1` 发送 `Event`。根据宿主 `Source` 的 `Surface` 与 `Document` 用 `connect` 建立 `Gate`。用 `receive` 检查 `Message` 得到 `Decision`。选文件只收 `FileRef`，`finish` 核对当代请求后才交付 `Reply`。失效就 `revoke`。示例见 spec/examples/pages，禁止把网页自报内容当作来源或权限。
+这些依赖仍需 x.pack 的 `allow net`。发起线的地址范围不包含密钥，不能代替宿主对监听、代理、解析结果、组播和实际目标的逐项放行。新提供方接入前只做编译和离线替身验证。
 
-## 27　`std.vault`
+## 23　界面：`std.window`、`std.gui`、`std.web`、`std.graphics`
 
-`Identity@1` 返回 `Principal`、公开 `Certificate` 或系统随机字节。`Reference` 绑定 `Backend`、代际和 `Binding`，不携带秘密。用 `Credentials@1` 的 `open` 获得 `AccessId` 临时资源，通过 `check` 核对，最后 `close`。`Administration@1` 独立授权，以 `ChangeKind` 区分 `Change` 的迁移和轮换。由 `Journal` 的 `Stage` 和 `plan` 决定下一 `Action`，遇 `Failure` 核实结果。见 spec/examples/profile.x。
+**`std.window`**　`begin` 从 `WindowId` 和 `Size` 建立 `View`，receive 按窗口和序号处理 `Message` 的 `Input`，返回 `Action`。仅 submit 提交文字。组合串在失焦或关闭时清空。预览用 `TextFrame`，正文只显示文字。`Desktop` 需要单独提供，open、present、close 用 fire，无桌面时保留 no_desktop。
 
-## 28　`std.voice`
+**`std.gui`**　用 `editor` 按 `Theme` 建立独立 `Editor`。每条 `Notice` 携带一个 `Event`，`handle` 返回 `Effect`。菜单和按钮共用 `Command`。用 `frame` 生成 `Frame`，其中每个 `Control` 包含 `Rect` 与 `Role`，编辑区按 `Selection` 表示选区。应用串行调用 `Native@1`，先 present，再按 Effect 请求剪贴板或关闭确认。按窗口编号和帧版本核对答复。参考 spec/examples/notebook.x，无 WebView 依赖。
 
-用 `select` 从 `Device` 清单选设备，`Audio@1` 以 `Format` 打开 `StreamId`，区分 `Capture` 的样本、空闲和断开。`usable` 只判断片段格式与非零。`Speech@1` 需要明确的 `Recognizer`。以 `Options` 调用 `begin` 获得 `Session`，按顺序处理 `Signal`，只在 `Step.send` 时提交。`Input@1` 的剪贴板和全局快捷键由 `Controls` 和 `Gesture` 配合平台授权。见 spec/examples/dictation.x。
+**`std.web`**　`Browser@1` 发送 `Event`。根据宿主 `Source` 的 `Surface` 与 `Document` 用 `connect` 建立 `Gate`。用 `receive` 检查 `Message` 得到 `Decision`。选文件只收 `FileRef`，`finish` 核对当代请求后才交付 `Reply`。失效就 `revoke`。示例见 spec/examples/pages，禁止把网页自报内容当作来源或权限。
 
-## 29　`std.media`
+**`std.graphics`**　`Graphics@1` 以 `Surface` 打开 `SurfaceId`。按 `Adapter` 与 `Backend` 限定预算，处理 `Event` 和 `Input`。在 `Frame` 里用 `Vertex`、`Draw`、`Pipeline` 和 `Shader` 批量提交，`Queue` 跟踪栅栏。`Compute@1` 单独调度 `Kernel`。
 
-读取已经获准的本机 PDF，可用 `PdfRequest { path, picture, first, last }`，先 `command()`，通过绑定独立解码程序的 `std.process.Program@1` 执行，再用同一请求的 `read_output` 核验 `PdfResult`。页码从 1 开始，文字和 PNG 分别在 pages 和 images。工具只能由受信调用者在用户批准文件后调用。不要让模型直接选择可执行文件或自行放行目录。只需从内存预览时使用下方的 Media。
+## 24　声音和媒体：`std.voice`、`std.media`
+
+**`std.voice`**　用 `select` 从 `Device` 清单选设备，`Audio@1` 以 `Format` 打开 `StreamId`，区分 `Capture` 的样本、空闲和断开。`usable` 只判断片段格式与非零。`Speech@1` 需要明确的 `Recognizer`。以 `Options` 调用 `begin` 获得 `Session`，按顺序处理 `Signal`，只在 `Step.send` 时提交。`Input@1` 的剪贴板和全局快捷键由 `Controls` 和 `Gesture` 配合平台授权。见 spec/examples/dictation.x。
+
+**`std.media`**　读取已经获准的本机 PDF，可用 `PdfRequest { path, picture, first, last }`，先 `command()`，通过绑定独立解码程序的 `std.process.Program@1` 执行，再用同一请求的 `read_output` 核验 `PdfResult`。页码从 1 开始，文字和 PNG 分别在 pages 和 images。工具只能由受信调用者在用户批准文件后调用。不要让模型直接选择可执行文件或自行放行目录。只需从内存预览时使用下方的 Media。
 
 `Media@1` 按 `Budget` 和 `Extent` 限制 `Codec` 图像与 `Raster`。`PageView` 核对单页。`Style` 产生含 `Glyph` 的 `Layout`。`Output@1` 仅在授权下打印或捕获。`Consent` 指向确切 `Target`，`Shot` 交付前后都要核对。
 
-## 30　`std.release`
+## 25　设备、凭据和本机通信：`std.devices`、`std.vault`、`std.ipc`
 
-`locate` 按构建机和目标 `Platform` 选择唯一 `Tool`。按 `Bundle` 分开应用和工具链。`Manifest` 含带 `Kind` 的 `Entry` 与锁定的 `Dependency`，用 `Limits` 预检，失败返回 `Problem`。
+**`std.devices`**　用 `Discovery@1` 取得 `Inventory` 和 `Power`。按 `Event` 与 `Notice` 更新。`Device` 含 `Kind` 和代际。`Ports@1` 按 `Access`、`Channel` 打开 `PortId`，返回 `Read`。`Camera@1` 用 `Capture` 和 `StreamId` 取 `Frame`。`Printer@1` 用原操作号查询 `PrintState`。
+
+**`std.vault`**　`Identity@1` 返回 `Principal`、公开 `Certificate` 或系统随机字节。`Reference` 绑定 `Backend`、代际和 `Binding`，不携带秘密。用 `Credentials@1` 的 `open` 获得 `AccessId` 临时资源，通过 `check` 核对，最后 `close`。`Administration@1` 独立授权，以 `ChangeKind` 区分 `Change` 的迁移和轮换。由 `Journal` 的 `Stage` 和 `plan` 决定下一 `Action`，遇 `Failure` 核实结果。见 spec/examples/profile.x。
+
+**`std.ipc`**　`Links@1` 按 `Backend` 和 `Role` 取得 `LinkId`，`Peer` 只用于观察。`Received` 区分完整消息、超时和正常结束，`frame_length` 检查四字节小端头与 4 MiB 限额。`Views@1` 按 `Source`、`Region`、`Rights` 和 `Sharing` 打开 `ViewId`。`fits` 和 `subrange` 核对范围，`permits` 判断缩权方向。`Destination` 与 `Ticket` 都要由宿主核验，不能通过发送一个数字取得对象。COM 和 D-Bus 各有目标专用包，不直接传原生指针。
+
+## 26　发布和维护：`std.release`、`std.slots`、`std.admin`
+
+**`std.release`**　`locate` 按构建机和目标 `Platform` 选择唯一 `Tool`。按 `Bundle` 分开应用和工具链。`Manifest` 含带 `Kind` 的 `Entry` 与锁定的 `Dependency`，用 `Limits` 预检，失败返回 `Problem`。
 
 单文件应用先用 `member_path` 检查内部路径。用 `member` 从字节生成 `Member`。流式输入每 1 MiB 调用一次 `checksum`，末块按实长，空文件没有块。按实际写入顺序把记录交给 `trailer`，第一项必须是非空的目标机启动模板。最后追加返回的字符串，失败时不发布临时文件。分块摘要只检查损坏，签名和来源由安装端核验。
 
-## 31　`std.slots`
+**`std.slots`**　`Slot` 和 `Proposal` 指明升级目标。`Launcher@1` 读取 `State`、`Phase` 和受信 `Evidence`，结合 `Health` 得出 `Next`。每步核对版本并重新读取。
 
-`Slot` 和 `Proposal` 指明升级目标。`Launcher@1` 读取 `State`、`Phase` 和受信 `Evidence`，结合 `Health` 得出 `Next`。每步核对版本并重新读取。
+**`std.admin`**　只读 `Inspector@1` 按 `Source` 和 `Target` 读取 `Sample`、`Status`、`Limit`。`Cursor` 核对 `Batch` 中每条 `Event` 和 `Activity`。维护用独立的 `Maintenance@1`，结合 `State`、`Value` 和 `Change` 核对回执和撤销条件。`Diagnostics@1` 只返回受控报告编号。
 
-## 32　`std.admin`
+## 27　调用 C 写的库：`x abi`
 
-只读 `Inspector@1` 按 `Source` 和 `Target` 读取 `Sample`、`Status`、`Limit`。`Cursor` 核对 `Batch` 中每条 `Event` 和 `Activity`。维护用独立的 `Maintenance@1`，结合 `State`、`Value` 和 `Change` 核对回执和撤销条件。`Diagnostics@1` 只返回受控报告编号。
+要对照 C 的结构体，按 [C 声明格式](../../../spec/c-abi.md)提供 JSON，用 `x abi 声明.json --target x86_64-pc-windows-msvc` 或 `--target x86_64-unknown-linux-gnu` 查看字段偏移。加 `--emit x` 生成已检查的普通 X 记录，`--emit c-check` 生成应放在原头文件之后的 C11 断言。两目标的 `long` 宽度不同。X 的 `List` 不能直接当 C 内联数组。生成值类型不授予调用原生库的权限。 `--emit c-header` 生成供 C 客户端使用的独立头文件。同步回调只由调用线程在返回前执行。X 通过值接口交给原生适配器，见[回调与导出](../../../spec/c-abi.md#6c11-头文件回调与反向入口)。
 
-## 33　`std.devices`
+格式 2 需要 `records` 和非空 `functions`。按 C 顺序声明 `value`、`bytes` 或 `bytes_or_null` 和对应 `length`、至多一个 `out`。`--emit x` 生成 `NativeApi@1` 的 `uses fire` 成员，输出参数与 int 状态合成 Result。回调仅可生成 JSON 与 C11 校验头。不要将声明当作已可执行的提供方。
 
-用 `Discovery@1` 取得 `Inventory` 和 `Power`。按 `Event` 与 `Notice` 更新。`Device` 含 `Kind` 和代际。`Ports@1` 按 `Access`、`Channel` 打开 `PortId`，返回 `Read`。`Camera@1` 用 `Capture` 和 `StreamId` 取 `Frame`。`Printer@1` 用原操作号查询 `PrintState`。
-
-## 34　`std.graphics`
-
-`Graphics@1` 以 `Surface` 打开 `SurfaceId`。按 `Adapter` 与 `Backend` 限定预算，处理 `Event` 和 `Input`。在 `Frame` 里用 `Vertex`、`Draw`、`Pipeline` 和 `Shader` 批量提交，`Queue` 跟踪栅栏。`Compute@1` 单独调度 `Kernel`。
+`x abi 声明.json --target 目标 --bind 请求.json 库.json` 只生成未授权的计划。系统包请求和库清单按 spec/c-abi.md 第 5 节锁定同一发布者、目标、库摘要、权限和调用边界。普通包不能声明 native fn 或访问指针。
 
 用 `x doctor --json` 核对同目录的 xhost 和 xtest。header_match 只说明头字段通过初筛，不能推断 ABI、版本或授权。见[环境声明](../../../spec/support.md)。

@@ -188,8 +188,9 @@ const poem =
 log(poem)
 ```
 
-- 整数字面量默认 `I64`，小数默认 `F64`；空列表、空表要写类型：`var xs: List[String] = []`、`var m: Map[String, I64] = Map.new()`。
-- 时长和 token 数是单独的类型：`100ms`、`5s`、`2h`、`2000tok`，不能和普通数字混用。
+- 字面量还有 `1_000_000`、`0xff`、`0b1010`、`1.5e-3`、字符 `'x'`（类型 `Char`）。整数字面量默认 `I64`，小数默认 `F64`；空列表、空表要写类型：`var xs: List[String] = []`、`var m: Map[String, I64] = Map.new()`。
+- 时长和 token 数是单独的类型：`100ms`、`1.5s`、`30min`、`2h`、`2000tok`，不能和普通数字混用，也不能乘除。要把毫秒数 `n` 变成时长，写 `time.from_ns(n * 1_000_000)`。
+- 什么值都能直接插值，不用转成文字：小数带小数点（`3.0`），时长是 `1500ms`，列表是 `["a", "b"]`，选择是 `not_found(3)`、`some("x")`。
 - 转义有 `\n \t \r \0 \\ \" \'`、`\u{1F600}` 和插值 `\{...}`。普通的大括号不用转义，所以 JSON 文本里只要转义引号。
 - 循环里接长文字写 `set out = "\{out}\{line}\n"`，把自己写在最前面，几万行也不慢。写成 `"\{line}\{out}"` 每次都要整段复制。
 - 列表、映射、记录都是值：`const a = xs` 以后改 `xs`，`a` 不变；传给函数的、`for` 正在遍历的也一样，不用先复制。
@@ -268,6 +269,7 @@ fn demo() -> String {
 - 造分支时写类型名（`Shape.empty`），在 `match` 里只写分支名（`empty`）。
 - 有返回类型的函数，每条路都要 `return` 或 `fail("原因")`。`while true { ... }` 后面也要补一行 `fail("走不到这里")`。
 - 泛型约束只有 `Eq`、`Order`、`Hash`、`Json`。
+- `use` 写在文件最前面，引入的是模块，不是模块里的名字：`use std.text` 以后写 `text.join(...)`。同一个目录的文件不用引入；子目录写 `use 包名.子目录`，可以加 `as 别名`。
 - 方法只能给本模块自己定义的类型加，不能给 `String`、`List` 加。
 
 ### 出错怎么处理
@@ -333,12 +335,13 @@ fn first_word(s: String) -> String {
 
 - `e?` 出错就从函数返回；函数的错误类型里要包含它。几种错误用 `|` 并列，只能写在 `Result` 的第二个位置。
 - `const x = 可能没有的值 else { ... }`：`else` 块最后必须是 `return`、`fail`、`break` 或 `continue`。`Result` 可以写 `else |e| { ... }`。
+- 返回 `Result` 的函数里不能对 `Option` 用 `?`（X0352），用 `else` 换成自己的错误。`e ? "说明"` 能编译，但是说明不会显示，不要靠它给用户看原因。
 - `match` 要处理所有情况。几种错误有同名的分支时写出类型：`err(net.NetErr.closed)`。分支里要做几件事就写成换行的大括号；**大括号的分支没有值**，要值就写成单个表达式，或者在里面 `return`。
 - `Result` 不能丢着不管（X0353）：用 `?`、`match` 或 `else`。
 
 ## 5　线、接口、工具
 
-线之间不直接互相调用，而是一方 `give` 一个接口，另一方 `need` 它，宿主按接口和版本把它们接起来。测试时换一根假的线就行。
+线之间不直接互相调用，而是一方 `give` 一个接口，另一方 `need` 它，宿主按**键的名字**、接口和版本把它们接起来。测试时换一根假的线就行。
 
 ```x
 use std.time
@@ -407,6 +410,9 @@ strand Wallet @1 {
 
 - **必须写 `///`** 的：`strand`、`interface`、`give`、`tool`、`membrane`、所有 `pub` 声明（X0901）。参数的说明写成 `/// 参数名: 说明`。
 - **存进字段要写 `copy(...)`**（X0710）：把字符串、列表、表或含有它们的记录存进 `var`、`keep` 时用，例如 `set name = copy(input)`、`items.push(copy(item))`。数字、布尔、`none` 不用。
+- **`need` 和 `give` 的键要同名**：`need ledger: Ledger@1` 只会接到 `give ledger: Ledger@1`。名字不同时编译没有错误，运行时说“缺少依赖 …”，线不启动。
+- 工具的参数和结果是 JSON：`Duration` 写 `"8s"`，`Bytes` 是 Base64，`Option` 可以省略，选择是 `"empty"` 或 `{"rect": {"w": 2.0, "h": 3.0}}`。不能有接口、`json.Value`、`Option[Option[T]]`（X0409）。
+- 参数超出范围时，这一次调用被拒绝，线照常；字段、记录、返回值超出范围时整根线断线。
 - 线不能加 `pub`，也不能把依赖当作值传来传去（X0453），只能写 `依赖.成员(...)`。
 - 线里没有构造参数。要配置，就用工具来设置，或者写成常量。
 
@@ -452,15 +458,29 @@ strand Notify @1 {
 - **调用自己写的函数也一样**：函数签名写了 `uses fire`，每次调用它都要写 `fire f()` 换行 `compensate none`，在同一根线里也不例外。
 - 要结果就写 `const id = fire ... compensate ...`。`fire` 是语句，不能写在别的表达式或 `match` 的单行分支里；唯一的例外是可以作 `together` 的一项，用来同时问几次大模型（`references/strands.md` 第 6 节）。
 - `pay` 的结果多一种错误 `OverBudget`，所以类型是 `Result[T, E | OverBudget]`。单独处理就在 `match` 里写 `err(OverBudget) => ...`。
-- `fire`、`pay` 不能写在 `weave`、`during`、`act`、lambda 里（X0442），只能写在工具和函数里。
+- `fire`、`pay` 不能写在 `weave`、`during`、`act`、lambda 里（X0442），只能写在工具和函数里。`draft`、lambda、`migrate`、字段的初值里连 `do` 也不能写；lambda 和 `migrate` 里还不能等待。
+- `pay` 只能用在 `uses pay` 的函数上（X0421）。要给别的等待加时限，包一层：`fn ask_limited(q: String) -> String uses pay`，里面 `return slow.ask(q)`，再 `pay ask_limited(q) within 3s`。
+- `act` 没写 `commutes` 时，同一时刻只能有一根线用它，否则启动报 X0821。要给几根线用，接口和实现都写 `commutes`，`backward` 只撤自己那一份。
+- 还有 `do f(...) undo g(...)` 和 `fire ... after quiet`，见 `references/strands.md` 第 3、10 节。
 - 调用依赖、`wait 5s`、`together` 会让出执行，等待期间别的调用可能改了字段。所以**等待之后重新读字段**，不要用等待之前存下的旧值去写（警告 X0460）。
 
 ## 7　X 里没有的东西
 
 不要编造这些模块，编译不过，或者编译过了也不能运行：
 
-- **环境变量、命令行参数、标准输入**：都没有。外界只能通过接口接触：网络用 `std.net` 的 `Http`、`Live`、`Socket`，用户的文件用 `std.fs` 的 `Folder`（一个依赖就是用户放行的一个文件夹，没有打开任意路径的函数），用户装好的程序用 `std.process` 的 `Program`，改自己的源码用 `std.project` 的 `Project`，和别的程序共享内存用 `membrane`。
-- 标准库有 `math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`io`（内存游标和有界缓冲）、`json`、`net`（含 WebSocket 和流式回答）、`testing`、`upgrade`、`project`、`fs`、`process`。**没有**正则、加密、数据库。
+- **环境变量、命令行参数、标准输入**：`x run` 的程序读不到。配置通过工具或 `keep` 传进来。
+- **没有**正则、加密解密、数据库、压缩、线程和锁、异常、反射、自己写的宏。需要时用外部程序（`process.Program`）或网络服务。
+- 不能打开任意路径、运行任意命令。一个依赖就是用户放行的一个文件夹、一个程序。
+
+标准库里**接口存在，不等于能运行**。写应用时只用第一行的接口：
+
+| | 接口 |
+|---|---|
+| `x run`、`xhost` 自带，放行就能用 | `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`system.Folder`、`system.Readers`、`system.Program`、`project.Project`；网页由自己的线 `give` 一个 `net.Handler` |
+| 只有专门的宿主才提供，直接运行报“缺少依赖” | `system` 的 `Console` `Clock` `Events`；`os` 的 `Environment` `Files` `Directory` `Changes` `Sessions`；`net` 的 `Resolver` `Listener` `Tcp` `Udp` `Server`；`window`、`gui`、`web`、`graphics`、`voice`、`media`、`devices`、`vault`、`ipc`、`admin`、`slots` 的全部接口；`jobs.Supervisor` |
+
+- 随处能用的模块：`math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`io`（内存游标和有界缓冲）、`json`、`testing`、`upgrade`。第二行那些模块里的普通函数也能用，例如 `jobs` 算排期、`os` 拆路径。
+- 做窗口：在 X IDE 里做成应用，或者写成网页（`net.Handler`）。不要用 `gui`、`window` 写一个运行不了的程序交给用户。
 - `keep` 换成新版本时保留。**宿主重启以后还在不在，看启动时有没有写 `--state 目录`**：写了就存在那个目录里，没写就没了。IDE 做出来的软件总是存的。
 - 没有定时任务的语法。要定时做事，写一个一直循环、`wait` 的常驻工具（见 `references/apps.md`）。
 
@@ -474,6 +494,7 @@ strand Notify @1 {
 - 先织入假的提供方，再织入被测的线。假的提供方就是写在测试文件里的普通线。
 - 句柄调用 `uses fire` 的工具照样写 `fire ... compensate none`，写成 `const r = fire h.工具(...)`，再 `expect`。
 - 每个工具至少测一个成功、一个失败的情况。
+- 文件夹、程序、HTTP、流式回答有现成的假线（`testing.FakeFolder` 等），WebSocket 要自己写（`references/network.md` 第 4 节）。
 
 ## 9　需要时再读
 
@@ -483,6 +504,6 @@ strand Notify @1 {
 | 联网、调用大模型、边收边显示、WebSocket、`resource` 局部连接、收发 JSON、对外提供网页 | `references/network.md` |
 | 读写用户的文件、运行用户装好的程序 | `references/files.md` |
 | 用假的提供方写测试、测 JSON 参数、测时间 | `references/testing.md` |
-| `during`、`trial`、`hold`、`together`、草稿与许可、状态迁移、共享内存 | `references/strands.md` |
-| 从头搭一个应用、常驻任务、让应用自己改自己 | `references/apps.md` |
+| `during`、`trial`、`hold`、`together`、草稿与许可、状态迁移、共享内存、`after quiet` | `references/strands.md` |
+| 从头搭一个应用、常驻任务、让应用自己改自己、插件、拆成几个包、放在两台机器上 | `references/apps.md` |
 | 看到一个诊断码不知道怎么改 | `references/diagnostics.md` |

@@ -94,9 +94,9 @@ fn tell(e: fs.FsErr) -> String {
 
 ### 3.1　需要系统错误码
 
-使用 `use std.system` 和 `need files: system.Folder@1`。需要支持此接口的提供方。上表成员名、顺序、参数、`fs.Entry`、成功值、`fire` 和授权规则不变，九个 `Result` 的错误改用 `system.SystemErr`。可直接在返回该错误类型的函数中使用 `?`。`place()`、`can_write()` 仍直接返回。
+使用 `use std.system` 和 `need files: system.Folder@1`。`x run` 和 `xhost` 自带，放行方式和 `fs.Folder` 一样。上表成员名、顺序、参数、`fs.Entry`、成功值、`fire` 和授权规则不变，九个 `Result` 的错误改用 `system.SystemErr`。可直接在返回该错误类型的函数中使用 `?`。`place()`、`can_write()` 仍直接返回。
 
-同一打开对象要多次读取时，要求提供方支持 `need files: system.Readers@1`。用 `resource f = files.open(path)?`，然后用 `files.position(f)`、`files.set_position(id: f, start: p)`、`files.read(id: f, len: n)`、`files.read_at(id: f, start: p, len: n)`，最后单独写 `files.close(f)`。`ReaderId` 只能交回原键。两种读取成功得到 `ReadChunk`，用 `data` 和 `eof`。`read_at` 不推进。读满、零长都不能证明 EOF。取消交付前不推进。无内置提供方时不能用路径重开模拟同一对象。
+同一个打开的文件要分几次读时，用 `need files: system.Readers@1`，`x run` 和 `xhost` 自带，用 `--allow-read` 放行。用 `resource f = files.open(path)?`，然后用 `files.position(f)`、`files.set_position(id: f, start: p)`、`files.read(id: f, len: n)`、`files.read_at(id: f, start: p, len: n)`，最后单独写 `files.close(f)`。`ReaderId` 只能交回原键。两种读取成功得到 `ReadChunk`，用 `data` 和 `eof`。`read_at` 不推进。读满、零长都不能证明 EOF。取消交付前不推进。
 
 按 `kind` 和 `origin` 处理错误。`policy` 与 `os` 都可能给 `permission_denied`。`raw` 为 `present(domain, code)` 时同时保留域和码。不要把 `absent`、`not_recorded` 当作 0。操作结果不确定时不要重发。旧的 `fs.Folder@1` 和 `testing.FakeFolder` 仍给 `fs.FsErr`。`system.from_fs` 只能转换已知字段，不能恢复系统码。
 
@@ -154,7 +154,7 @@ strand History @1 {
 
 ### 5.1　程序的终态和调用失败
 
-支持时，声明 `need app: system.Program@1`，仍用 `fire app.run(process.Call.of(["--version"]))` 和补偿。返回 `Result[system.ProcessOutput, system.ProcessFailure]`。`output.status` 是 `exited(code: I64)`、`signaled(number: I32)` 或 `unknown`。不要把非零退出当作启动失败。`output.is_ok()` 只接受零退出码。`out`、`err` 是字节，`out_cut`、`err_cut` 分别表示超容量截断，`is_cut()` 合并两路。
+声明 `need app: system.Program@1`，`x run` 和 `xhost` 自带，仍用 `fire app.run(process.Call.of(["--version"]))` 和补偿。返回 `Result[system.ProcessOutput, system.ProcessFailure]`。`output.status` 是 `exited(code: I64)`、`signaled(number: I32)` 或 `unknown`。不要把非零退出当作启动失败。`output.is_ok()` 只接受零退出码。`out`、`err` 是字节，`out_cut`、`err_cut` 分别表示超容量截断，`is_cut()` 合并两路。
 
 `ProcessFailure.cause` 是 `system.SystemErr`。`phase` 为 `request`、`directory`、`launch`、`running`、`response` 或 `unknown`。`state` 区分 `not_started`、`started(status)` 和 `unknown`。已启动但未见终态用 `started(system.ExitStatus.unknown)`。不得从时限推测退出码、信号或是否可重试。测试用 `testing.FakeSystemProgram`。旧接口及放行方式不变。
 

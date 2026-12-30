@@ -76,7 +76,15 @@ strand Weather @1 {
 }
 ```
 
-网址里的参数不会自动转义，`std.net` 也没有转义函数。值里可能有空格、中文、`&` 时，优先改用 POST 加 JSON。
+网址里的参数不会自动转义。值里可能有空格、中文、`&` 时，用 `encode.percent` 包一层：
+
+```x
+use std.encode
+
+fn search_url(word: String, page: I64) -> String {
+    return "https://api.example.com/search?q=\{encode.percent(word)}&page=\{page}"
+}
+```
 
 ## 3　调用大模型
 
@@ -724,7 +732,102 @@ test "服务报错时说出原因" {
 
 别的服务一行一个 JSON、不是 SSE 时（回答里没有 `data:`），把收到的 `Bytes` 放进列表，收完再 `text.decode_lossy(Bytes.join(parts))`。
 
-**WebSocket** 用 `need feed: net.Socket@1`：`const id = fire feed.connect(net.Request.get("wss://..."))?` 换行 `compensate none`，得到 `net.SocketId`，然后循环 `feed.next(id)?`。`none` 是对方关了，`some(net.Message.text(body))`、`some(net.Message.bytes(body))` 是一条消息；发消息写 `fire feed.send(id: id, message: net.Message.text(body: s))?` 换行 `compensate none`。`next` 会一直等，所以放在一个单独的工具里，用 `--keep-tool` 让它常驻。只想等几秒时，写 `fn next_paid(id: net.SocketId) -> Result[Option[net.Message], net.NetErr] uses pay`，里面 `return feed.next(id)`，再用 `pay next_paid(id) within 5s`，没有等到是 `err(OverBudget)`，连接还在。没有现成的假线，测试里自己写一根 `give` 它的。
+**WebSocket** 用 `need feed: net.Socket@1`：
+
+```pack hotline/x.pack
+pack hotline @0.1.0
+allow net "feed.example.com:443"
+```
+
+```x hotline/hotline.x
+use std.net
+
+/// 回答一句就挂断的聊天。
+strand Chat @1 {
+    need feed: net.Socket@1
+
+    /// 发一句，返回对方的下一条文字。五秒没有消息就是 `OverBudget`。
+    /// line: 要说的话
+    tool say(line: String) -> Result[Option[String], net.NetErr | OverBudget] uses pay, fire {
+        const id = fire feed.connect(net.Request.get("wss://feed.example.com/chat"))?
+            compensate none
+        fire feed.send(id: id, message: net.Message.text(body: line))?
+            compensate none
+        const got = pay next_limited(id) within 5s
+        feed.close(id)
+        return ok(match got? {
+            some(text(body)) => some(body)
+            some(bytes(_)) => none
+            none => none
+        })
+    }
+
+    /// `next` 自己没有时限，包一层才能写 `pay`。
+    fn next_limited(id: net.SocketId) -> Result[Option[net.Message], net.NetErr] uses pay {
+        return feed.next(id)
+    }
+}
+```
+
+```x hotline/hotline_test.x
+use std.net
+
+/// 假的连接：过一会儿给一条消息。
+strand FakeFeed @1 {
+    /// 连接。
+    give feed: net.Socket@1
+    var delay: Duration = 0s
+    var sent: List[net.Message] = []
+
+    weave {
+        provide feed = self
+    }
+
+    fn connect(req: net.Request) -> Result[net.SocketId, net.NetErr] uses fire {
+        return ok(net.SocketId(1))
+    }
+
+    fn next(id: net.SocketId) -> Result[Option[net.Message], net.NetErr] {
+        wait delay
+        return ok(some(net.Message.text(body: "在")))
+    }
+
+    fn send(id: net.SocketId, message: net.Message) -> Result[Unit, net.NetErr] uses fire {
+        sent.push(copy(message))
+        return ok(())
+    }
+
+    fn close(id: net.SocketId) {}
+
+    /// 每条消息晚多久到。
+    tool slow_down(by: Duration) {
+        set delay = by
+    }
+
+    /// 收到过什么。
+    tool received() -> List[net.Message] {
+        return sent
+    }
+}
+
+test "答得快和答得慢" {
+    const web = weave FakeFeed
+    const chat = weave Chat
+    const quick = fire pay chat.say("在吗") within 1min
+        compensate none
+    expect quick == ok(some("在"))
+    expect web.received() == [net.Message.text(body: "在吗")]
+    web.slow_down(10s)
+    const slow = fire pay chat.say("在吗") within 1min
+        compensate none
+    expect slow.is_err()
+}
+```
+
+- `connect` 得到 `net.SocketId`；`next(id)` 一直等下一条，`none` 是对方关了；消息是 `net.Message.text(body)` 或 `net.Message.bytes(body)`；`close(id)` 挂断。
+- 要一直收，写一个循环 `next` 的工具，用 `--keep-tool` 让它常驻，把最新的消息存进字段给别的工具看。
+- 超时以后连接还在，可以接着 `next`。
+- 没有现成的假线，照上面的 `FakeFeed` 写一根，四个成员都要有。要模拟对方挂断，让 `next` 返回 `ok(none)`。
 
 ## 5　让模型按格式回答
 
@@ -831,5 +934,23 @@ test "留言以后能看到" {
 }
 ```
 
-- 入站请求的 `url` 是路径加查询，例如 `/w?city=beijing`；`req.path()` 只取路径，查询要自己 `split`。
+- 入站请求的 `url` 是路径加查询，例如 `/w?city=beijing`；`req.path()` 只取路径。查询自己拆，值用 `encode.from_percent` 还原：
+
+```x
+use std.encode
+
+/// 取查询里的一个值，例如 `/w?city=beijing` 的 `city`。
+fn query(url: String, name: String) -> Option[String] {
+    const rest = url.split("?").get(1)?
+    for pair in rest.split("&") {
+        const parts = pair.split("=")
+        if parts.first() == some(name) {
+            return some(encode.from_percent(parts.get(1).unwrap_or("")).unwrap_or(""))
+        }
+    }
+    return none
+}
+```
+
+- 端口写在 `x.pack` 里，启动时用 `--listen 原地址=新地址` 换。宿主不处理 HTTPS，放到公网要在前面加反向代理。
 - 一个请求就是一次 `handle` 调用。`handle` 里不能换线（见 `apps.md`）。
