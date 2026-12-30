@@ -6,16 +6,18 @@
 |---|---|
 | `x doctor [--json]` | [检查安装](../../spec/support.md)，只看同目录 xhost 和 xtest 的目标头。未执行，仍要核对来源与版本。Linux 另查[必需动态库和弱引用](../../spec/support.md#3-如何判断现成包能否运行) |
 | `x new 目录` | 建一个新项目 |
-| `x run 目录 工具 名字=值` | 编译并调用一次工具，打印结果。不写工具就一直开着，一行一个命令。`--yes` 直接同意要点头的事，`--json` 原样打印结果，`--keep-tool "工具 名字=值"` 让一个工具常驻，下面写在线前面的选项都能加 |
+| `x run 目录 工具 名字=值` | 编译并调用一次工具，打印结果。不写工具就一直开着，一行一个命令。`--yes` 直接同意要点头的事，`--json` 原样打印结果，`--keep-tool "工具 名字=值"` 让一个工具常驻，下面写在线前面的放行选项都能加。退出码：0 做成了，1 失败，2 命令写错了 |
 | `x check 目录` | 检查，列出错误和警告。加 `--fix` 先把能直接改的改进文件，再列出剩下的 |
 | `x fmt 目录` | 排整齐。加 `--check` 只列出不整齐的文件 |
-| `x test 目录` | 运行测试。`-k 文字` 只运行名字里有这段文字的，`--update` 更新工具说明的快照 |
-| `x build 目录 --out build` | 编译，每根线一个 `.xs` |
+| `x test 目录` | 运行测试。`-k 文字` 只运行名字里有这段文字的，`--update` 更新工具说明的快照，`--timeout 秒` 改一个测试的时限，`--json` 给脚本用 |
+| `x build 目录 --out build` | 编译，每根线一个 `.xs`。`--locked` 不改 `x.lock`，`--offline` 不联网，`--update` 重新选 git 包的版本 |
 | `x native 文件.x --target 目标` | [受信系统目标](../../spec/native.md)单独检查布局和资源生存期，输出操作序列。x86_64-unknown-none 默认无堆，加 `--allocator caller` 使用外部分配器合同。不会执行或放行 |
 | `x abi 声明.json --target x86_64-pc-windows-msvc` | 计算 C 布局。格式 2 另校验有序函数原型。加 `--emit x` 生成 X 记录和 NativeApi 接口声明，`--emit c-check` 生成 C11 断言，`--emit c-header` 生成独立 C11 头。Linux 目标为 `x86_64-unknown-linux-gnu`。见[双端示例](../../spec/c-abi.md) |
 | `x tools 目录` | 打印给大模型看的工具说明 |
+| `x lsp` | 语言服务器，由编辑器启动 |
+| `x parse`、`x lower`、`x xir`、`x cases` | 看语法树和中间表示、跑用例。开发 X 自己时用 |
 | `xhost 选项 线.xs ... 操作` | 运行编译好的线。放行的选项写在线的前面，操作写在后面 |
-| `xhost key set 名字 --to 地址` | 存一个 key，只会发给这个地址。`key list` 列出，`key remove` 删除 |
+| `xhost key set 名字 --to 地址` | 存一个 key，只会发给这个地址。`key list` 列出，`key remove` 删除，`--group 组名` 用另一组 |
 
 `xhost` 常用的选项和操作。线按先后编号，从 1 开始：
 
@@ -23,18 +25,30 @@
 |---|---|
 | `--allow-net 主机:端口` | 放行能连的地址 |
 | `--allow-key 线全名=名字` | 放行这根线用这个 key |
+| `--key-group 组名` | 从另一组里找 key |
+| `--allow-read 线全名.键=文件夹`、`--allow-write …` | 放行一个文件夹，只能看、能看也能改 |
+| `--allow-program 线全名.键=程序的完整路径` | 放行一个程序 |
 | `--allow-reweave 目录` | 允许线换成这个目录里的新版本 |
 | `--allow-insert 线全名=目录` | 允许这根线装这个目录里的插件 |
 | `--allow-manage 线全名.键=目录` | 允许一根线把它依赖的线换成这个目录里的新版本 |
 | `--allow-project 线全名.键=项目目录` | 允许一根线改这个项目的源码，并检查、测试、编译 |
+| `--state 目录` | 把 `keep` 存在这里，下次接着用 |
+| `--versions 文件` | 记下换过的版本、装过的插件，下次接着用 |
+| `--listen 原地址=地址` | 换一个监听地址 |
+| `--wait-ms 毫秒` | 调用前最多等线启动多久 |
+| `--rpc-loopback` | 跨机器的接口在本机试用，不加密 |
+| `--control` | 由别的程序控制，一行一个 JSON，见[宿主说明](../../runtime/README.md) |
 
 | 写在后面的 | 作用 |
 |---|---|
 | `--call-json '编号.工具={参数}'` | 调用一个工具 |
+| `--tools`、`--tools-json` | 列出能调用的工具 |
 | `--approve 草稿号`、`--discard 草稿号` | 同意、放弃一份草稿 |
 | `--replace 编号 新的.xs` | 换成新版本 |
 | `--keep-tool 编号.工具` | 让一个工具常驻 |
-| `--serve` | 一直运行 |
+| `--remove 编号` | 拆出一根线 |
+| `--serve`、`--serve-ms 毫秒` | 一直运行，运行一段时间 |
+| `--rpc-export 编号.键=地址`、`--rpc-connect 编号.键=地址` | 把接口开放给别的机器，用别的机器上的接口，见[第 13 章](13-packages.md) |
 
 ## 关键字
 
@@ -59,6 +73,8 @@
 | `==` `!=` `<` `<=` `>` `>=` | 比较，不能连写 |
 | `and` `or` `not` | 并且、或者、不是。`and` 和 `or` 混用要加括号 |
 | `x?` | 失败就传出去 |
+| `const a = x else { ... }` | 没有、失败时离开。`Result` 可以写 `else \|e\|` |
+| `膜.字段 <~ 值` | 压上一个值，拆出时恢复 |
 | `0..10`、`1..=10` | 范围，不含、含最后一个 |
 
 ## 预置的函数
@@ -94,14 +110,14 @@
 | `std.math` | `pi` `e` `sqrt` `pow` `exp` `ln` `log10` `sin` `cos` `tan` `atan2` `abs` `min` `max` `clamp` `round_to` `floor_to` `ceil_to` `trunc_to` |
 | `std.text` | `join` `repeat` `replace` `find` `lines` `slice` `from_chars` `parse_int` `parse_float` `code` `from_code` `decode` `decode_lossy` `fixed` `thousands` `pad_left` `pad_right` |
 | `std.collections` | `pair` `range` `sum` `zip` `concat` |
-| `std.time` | `now` `since` `unix_ms` `monotonic` `from_ns` `to_ns` |
+| `std.time` | `now` `since` `unix_ms` `monotonic` `from_ns` `to_ns` `deadline` |
 | `std.date` | `now` `of` `from_instant` `parse` `parse_as` `parse_instant` `iso` `days_in_month`；时区 `Zone`；日期 `DateTime` 的 `format` `at` `weekday` `add_days` `add_months` `add` `days_until` `is_before` `to_instant` |
 | `std.random` | `seeded` `system_seed`；生成器 `Random` 的 `int` `float` `pick` `shuffle` |
 | `std.encode` | `base64` `base64_url` `from_base64` `hex` `from_hex` `percent` `from_percent` |
 | `std.hash` | `sha256` `hmac_sha256` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
-| `std.ipc` | 本地消息与映射，见[接口说明](../../spec/std.md#23stdipc) |
+| `std.ipc` | 本地消息与映射，`frame_length` 看一条消息有多长，见[接口说明](../../spec/std.md#23stdipc) |
 | `std.release` | `locate` 查找目标工具，[离线清单](../../spec/std.md#30stdrelease) 约束依赖和预算。单文件应用用 `member_path` 检查路径、`member` 生成成员记录、`checksum` 校验分块、`trailer` 生成清单尾部。见[双端构建](../../ide/desktop/bundle/README.md) |
 | `std.slots` | [应用双槽升级](../../spec/std.md#31stdslots) 和 [安装示例](../../spec/examples/installer.x) |
 | `std.admin` | [系统管理](../../spec/std.md#32stdadmin) 和 [资源查看器](../../spec/examples/service_monitor.x) |
@@ -125,6 +141,8 @@
 | `std.process` | `Program` `Call` `Output` `ProcessErr` |
 
 `std.fs`、`std.process` 用来读写用户放行的文件夹、运行用户放行的程序，写法见[文件](12-files.md)。
+
+表里有的模块带着接口，例如窗口、终端、设备。`x run` 没有全部自带，哪些能直接用见[第 14 章](14-system.md)。模块里的普通函数都能直接用。
 
 ```x
 use std.json
@@ -211,27 +229,6 @@ fn first_line(a: Bytes, b: Bytes) -> Result[Option[String], io.BufferErr] {
 
 这里两块合计最多 4096 字节。持续到达的数据可以边写边读。`write` 返回实际写入量，只重试未写进去的部分。`write_all` 要么全部写入，要么保留原样。读到 `would_block` 表示还需要输入，确认输入结束再调用 `finish`。空行返回 `some("")`，结束且读空才是 `none`。完整示例见[分块读取](../../spec/examples/byte_stream.x)。
 
-### 分清还剩多少和已经读了多少
-
-读取四字节标记时，如果只剩两字节，`read_exact` 会保留这两字节。用 `system.from_cursor` 可以让上层按错误类别处理，不用解析显示文字。
-
-```x
-use std.io
-use std.system
-
-fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
-    var input = io.cursor(data)
-    const tag = input.read_exact(4) else |error| {
-        return err(system.from_cursor(operation: "header.tag", error: error))
-    }
-    return ok(tag)
-}
-```
-
-传入 `"AB".bytes()` 时，`kind` 是 `unexpected_eof`，可读量为 2，`progress` 记录请求 4、完成 0。这个操作只读内存，因此 `raw` 是 `absent`。文件和程序的旧错误没有记录原始码，转换后为 `not_recorded`。不要把这两种情况都记成错误码 0。
-
-操作名用固定的短名称。转换会丢弃旧错误里的路径和原因文本，但会保留传入的操作名。`retry` 只给出建议，无法确定写入量时不要重发整段数据。可运行示例见[解析报文头](../../spec/examples/system_errors.x)。
-
 每个函数的参数和细节，见 [规范的标准库一章](../../spec/std.md)。
 
 ## 常见错误
@@ -247,11 +244,19 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 | X0174 | 定义了没用 | 删掉 |
 | X0201 | 没写参数名 | 写成 `f(a: 1, b: 2)` |
 | X0301 | 混用了运算 | 加括号 |
+| X0321 | 数字装不下这个类型 | 换大一点的类型 |
 | X0310 | `match` 漏了情况 | 补上，或者加 `_ =>` |
 | X0320 | 类型不对 | 看它说需要什么、写的是什么 |
 | X0353 | 没有处理可能的失败 | 用 `?`、`match` 或 `else` |
 | X0411 | 撤不回的操作没写 `fire` | 写 `fire ... compensate ...` |
+| X0420、X0421 | 花钱的操作没写 `pay` 或 `within` | 写 `pay ... within 2000tok, 8s` |
+| X0440 | 可撤销的操作没写 `do` | 写 `do` |
+| X0441 | 签名里没写会有什么后果 | 加上 `uses fire`、`uses pay` 或 `uses reweave` |
+| X0442 | 这里不能写有后果的操作 | 挪到工具里，见[第 6 章](06-effects.md) |
+| X0450 | 接口的函数没写全，或者签名不一样 | 照接口抄 |
 | X0460 | 等待以后用了旧的值（警告） | 等待以后重新读 |
+| X0151 | 依赖的包找不到，或者版本不对 | git 上的包先运行一次 `x build` |
+| X0409 | 工具的参数或结果变不成 JSON | 去掉接口、`json.Value`、`Option[Option[T]]` |
 | X0480 | 没有网络权限 | 在 `x.pack` 里写 `allow net` |
 | X0710 | 存进状态没写 `copy` | 写 `copy(...)` |
 | X0713 | `resource` 的来源或解包方式不对 | 从 `files.open(path)?`、`live.open(req)?`、`fire live.open_send(req)?` 或 `fire feed.connect(req)?` 直接取得 |
@@ -261,41 +266,3 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 | X0901 | 缺说明 | 在上一行写 `/// ...` |
 
 全部编号见 [诊断说明](../../spec/diagnostics.md)。
-
-### 离线核对系统包
-
-已有格式 2 声明时，可以用 `x abi 声明.json --target 目标 --bind 请求.json 库.json` 检查目标、版本、摘要声明、隔离模式和逐项权限。[完整示例](../../spec/c-abi.md#5系统包绑定计划)输出的计划仍需宿主验证实际来源并独立放行。
-
-### 分段复制、终端与时间
-
-`std.io.Buffer.read_vectored(lengths)` 每段返回至多指定字节数，`write_vectored(parts)` 返回实际写入的总量。`copy_from(source: c, limit: 4096)` 返回已推进的新游标。只把返回值用于下次复制，避免重复字节。精确读用 `read_exact`，需要全写用 `write_all`。
-
-`std.system.Console@1` 的 `info` 区分 `Standard` 三路的 `Endpoint`，`TerminalSize` 用字符格数。输入的 `InputMode.hidden` 只对终端生效，不能回退到普通回显。`read`、`write`、`flush` 需要 fire。`Clock@1` 的 `tick` 与 `sleep_until` 配合 `std.time.deadline` 和 `Deadline.remaining`，不把墙钟时间用于超时。两种接口都需要宿主提供。
-
-`Clock.zone` 返回带版本的 `std.date.ZoneTable`。每条 `Transition` 给出变更时刻与新偏移。用 `offset_at` 查询偏移，用 `resolve` 将本地日历值转成 `Resolution`。明确处理 skipped、unique、repeated 和 `ZoneErr`，不可把范围不足当作跳时。
-
-### 原始文件名与按对象保存
-
-`std.os.Relative` 保存各层 `OsString`。它和 `OpenOptions` 的 `valid(windows)` 只做预检。`Files@1` 的 `open` 需要 fire，按 `FileTarget`、`Access`、`Creation` 和 sparse 打开 `FileId`。用 `resource` 限制借用。`FileLock` 控制整文件锁，`Sync` 区分数据和元数据。临时文件完整写入后才用 `Replacement` 发布。`Publication` 和 `PublishFailure` 分别记录可见性与同步证据，报错时不能直接假设文件未变。
-
-`Directory@1` 单独放行，枚举返回 `DirectoryEntry`、`Metadata`、`NodeKind` 和可选 `FileIdentity`。`Permissions` 区分 Unix 模式与 Windows DACL。回收与永久删除各自授权。旧 Folder 不跟随链接。本组接口依赖宿主支持。
-
-### 观察目录与比较快照
-
-`std.os.Changes@1` 用 `WatchId` 取得一次观察期内的 `Listing` 和 `Hint`。把序号和单调时间交给 `Pending.decide`，依照 `Decision` 等待、重扫、报告冲突或停止。列表不完整时不能推断删除。`Listing.compare` 以原始名字生成 `Delta`，同名异对象单列冲突。`ScanError` 区分根变化、缺项、旧序号和无效数据。离线运行 `x run spec/examples/changes.x compare --json` 时传一个含 baseline 和 current 的 JSON 对象。
-
-### 进程会话
-
-`std.os.Sessions@1` 通过 `open(Spawn)` 启动已授权的固定程序。`SessionId` 只在所有者调用内借用，`ChildInfo` 的 pid 只供观察。`Transport` 选管道或伪终端，`Containment` 指定管理范围。需要整树保证时用 strict_tree，不支持就拒绝启动。
-
-写入检查实际量，`close_input` 只关闭输入。按 `Channel` 区分 stdout、stderr 和合并的 terminal，`PipeRead` 分开数据、超时和 EOF。`join` 返回 none 只代表这次没有取得终态。`Completion` 保留实际退出状态、`StopReason` 和截断证据。`send_signal` 使用 `Signal` 和 `Recipient`，不接收任意 PID。`stop` 请求停止，`close` 释放会话。使用前需要宿主绑定。
-
-### 受管本地通信
-
-`Links@1` 按 `Backend` 和 `Role` 取得 `LinkId`，`Peer` 只用于观察。`Received` 区分完整消息、超时和正常结束，`frame_length` 检查四字节小端头与 4 MiB 限额。`Views@1` 按 `Source`、`Region`、`Rights` 和 `Sharing` 打开 `ViewId`。`fits` 和 `subrange` 核对范围，`permits` 判断缩权方向。`Destination` 与 `Ticket` 都要由宿主核验，不能通过发送一个数字取得对象。COM 和 D-Bus 各有目标专用包，不直接传原生指针。
-
-### 按调用方放行网络
-
-`std.net.Resolver@1` 解析 `Endpoint`，`Family` 指定地址族。`Listener@1` 用 `ListenerId` 等待一次性 `AcceptTicket`，`Tcp@1` 用 `TcpOpen` 和 `Route` 主动连接或取走连接。`TcpId` 上的 `StreamRead` 区分非空数据、超时和结束，`Half` 指定半关闭方向。`Udp@1` 使用 `UdpId`、`Membership` 和 `Datagram`，完整性见 `Integrity`。`Server@1` 用 `ExchangeId` 处理一次入站 HTTP 流式响应或 WebSocket 升级。
-
-这些依赖仍需 x.pack 的 `allow net`。发起线的地址范围不包含密钥，不能代替宿主对监听、代理、解析结果、组播和实际目标的逐项放行。新提供方接入前只做编译和离线替身验证。

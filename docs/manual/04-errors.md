@@ -19,11 +19,12 @@ fn first_or_zero(xs: List[I64]) -> I64 {
 }
 ```
 
-三种处理办法：
+四种处理办法：
 
 - `const x = ... else { ... }`：没有时执行大括号里的代码，最后必须离开（`return`、`break`、`continue` 或 `fail`）。
 - `unwrap_or(默认值)`：没有时用默认值。
 - `match`：分开处理 `some(v)` 和 `none`。
+- `?`：没有时，让整个函数也返回 `none`。函数自己的返回类型要是 `Option`。
 
 ## `Result`：可能失败
 
@@ -73,6 +74,26 @@ fn show(a: String, b: String) -> String {
 ```
 
 **`?` 是最常用的写法**：成功就取出结果，失败就让整个函数返回这个失败。一个函数可能有几种失败时，用 `|` 并列：`Result[I64, AgeErr | NetErr]`。两种失败里有同名的分支时，`match` 里写出类型：`err(AgeErr.empty)`。
+
+想先看看原因再离开，写 `else |e|`：
+
+```x
+use std.text
+
+fn count_or_zero(input: String) -> I64 {
+    const n = text.parse_int(input) else |e| {
+        log("数量填得不对：\{e}")
+        return 0
+    }
+    return n
+}
+```
+
+几点补充：
+
+- 返回 `Result` 的函数里，不能对 `Option` 用 `?`，反过来也不行。先用 `else` 换成自己的错误。
+- 两种现成的错误直接写名字：`err(OverBudget)` 是[花钱超了预算](06-effects.md)，`err(RangeErr)` 是数字装不下。
+- `load() ? "读配置"` 这种写法可以在 `?` 后面加一句说明，给看代码的人看。现在运行时不显示它，要让用户看到，就自己定义错误。
 
 `Result` 不能不理：调用了可能失败的函数却不看结果，编译器会报错。
 

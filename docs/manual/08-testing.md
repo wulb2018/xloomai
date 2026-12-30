@@ -134,7 +134,20 @@ test "价格超出范围时不执行" {
 
 依赖齐备时，`weave` 先等织入体第一次执行完。织入体里要等时间，测试时钟会往前走。接着，已经能进入的 `during` 会执行完或停在等时间的地方，期间时钟不再自动前进。比如 `during` 每隔 200 毫秒轮询一次，首次等时间时 `weave` 就能返回。要看下一次轮询，在测试里写 `wait 200ms`。
 
-标准库为文件夹、程序和网络提供了 `testing.FakeFolder`、`testing.FakeSystemFolder`、`testing.FakeProgram`、`testing.FakeSystemProgram`、`testing.FakeHttp` 和 `testing.FakeLive`。下面这根线从文件夹里读说明。
+常用的假线标准库里有现成的：
+
+| 假线 | 代替 | 怎么布置 |
+|---|---|---|
+| `testing.FakeFolder` | `fs.Folder` | `put` 放文件，`content` 看内容，`read_only` 改成只能读 |
+| `testing.FakeProgram` | `process.Program` | `answer`、`answer_failure` 准备结果，`calls` 看收到的参数 |
+| `testing.FakeHttp` | `net.Http` | `answer`、`refuse` 按网址准备回答，`slow_down` 变慢，`requests` 看收到的请求 |
+| `testing.FakeLive` | `net.Live` | `answer` 一块一块地给，`answer_bytes` 用字节给，`answer_with` 换状态码，`break_off` 中途断开 |
+| `testing.FakeSystemFolder`、`testing.FakeSystemProgram` | `system.Folder`、`system.Program` | 见下面 |
+| `testing.FakeEvents` | `system.Events` | `advance` 让时间往前走，`fail` 让一次等待失败 |
+
+它们都有 `fail_next` 或 `refuse` 这样的工具，用来试出错的情况。WebSocket 没有现成的假线，写法见[第 9 章](09-network.md)。
+
+下面这根线从文件夹里读说明。
 
 ```pack notes/x.pack
 pack notes @0.1.0
@@ -316,3 +329,16 @@ FAIL counter/counter_test.x:1 加两次
 ## 工具说明的快照
 
 工具的说明改了，大模型的用法可能跟着变。运行一次 `x test 目录 --update`，把现在的说明存成快照文件；以后说明有变化，`x test` 会列出改了哪里。确认没问题，再运行一次 `--update`。
+
+快照放在模块目录的 `_snapshots` 里，文件名是 `线名.tools.json`，要和源码一起提交。
+
+## 给脚本和 CI 用
+
+- 退出码：0 全部通过；1 有测试没通过、没能运行，或者快照不同；2 命令写错了，或者源码有错误。
+- 一个测试也没选中时，退出码也是 0。自动验收时要再看总数大于 0。
+- `--json` 每个测试输出一行 JSON，最后一行是总数。
+- 一个测试最多运行 10 秒真实的时间，用 `--timeout 秒` 改。假的时钟不算在里面。
+
+## 测不了的
+
+真的网络、文件和程序，共享内存，换新版本（`reweave` 在测试里总是被拒绝）。把其中的计算写成普通函数，单独测；换版本的过程，照[第 10 章](10-upgrade.md)的命令用 `xhost` 试。

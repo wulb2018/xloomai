@@ -15,7 +15,7 @@ allow key "model"
 | `allow net "主机:端口"` | 能连的地址。`"*.example.com"` 表示所有子域名，`"*"` 表示任何地址 |
 | `allow key "名字"` | 能用哪个 key，内容由宿主保管 |
 | `listen "地址" to 线.键` | 把一个端口接到这根线，对外提供网页 |
-| `depend 名字 @版本 from path "目录"` | 用另一个包 |
+| `depend 名字 @版本 from path "目录"` | 用另一个包，见[第 13 章](13-packages.md) |
 
 这只是申请，默认全部拒绝。运行时还要放行一次，选项写在线的前面：`xhost --allow-net api.example.com:443 build/线.xs`。
 
@@ -62,6 +62,16 @@ strand Rate @1 {
 - `http.get` 失败有很多种原因：连不上、超时、没有权限。网站返回 404 不算失败，要自己看 `r.status`。
 - `json.decode[Reply]` 把文字变成 `Reply`。缺字段、类型不对都会得到错误，并说明在哪里。可能没有的字段写成 `Option`。
 - 会改变外界的请求用 `fire http.send(...)`，要写 `fire`。
+- 默认最多等 30 秒，用 `set req.timeout = 2min` 改。回答最大 16 MiB。
+- 网址里的中文、空格、`&` 要转义，用 `std.encode`：
+
+```x
+use std.encode
+
+fn search_url(word: String) -> String {
+    return "https://api.example.com/search?q=\{encode.percent(word)}"
+}
+```
 
 宿主可以在运行中收回联网权限。这时新请求会得到 `denied`，正在等待的请求可能得到 `closed`。如果你在发送订单之类的操作后遇到 `closed`，先核对对方是否已经收到，直接重发可能会重复下单。
 
@@ -226,7 +236,103 @@ test "一段一段地出来" {
 
 接真的大模型的完整写法，两种服务都有，见 [skill 的网络一章](../../skills/x-lang/references/network.md)第 4 节。
 
-对方会主动推消息过来的（行情、聊天室），用 WebSocket：`need feed: net.Socket@1`，`connect` 连上，`next` 等一条，`send` 发一条。写法也在那一节。
+## 对方主动发消息：WebSocket
+
+行情、聊天室这类，连上以后对方随时会发消息过来，用 `net.Socket`：
+
+```pack prices/x.pack
+pack prices @0.1.0
+allow net "feed.example.com:443"
+```
+
+```x prices/prices.x
+use std.net
+
+/// 行情。
+strand Prices @1 {
+    need feed: net.Socket@1
+    var last: String = ""
+
+    /// 一直收，对方关了才返回。由宿主启动。
+    tool follow() -> Result[Unit, net.NetErr] uses fire {
+        resource id = fire feed.connect(net.Request.get("wss://feed.example.com/prices"))?
+            compensate none
+        fire feed.send(id: id, message: net.Message.text(body: "全部"))?
+            compensate none
+        while true {
+            const got = feed.next(id)? else {
+                break
+            }
+            match got {
+                text(body) => {
+                    set last = copy(body)
+                }
+                bytes(_) => {}
+            }
+        }
+        feed.close(id)
+        return ok(())
+    }
+
+    /// 最新的一条。
+    tool latest() -> String {
+        return last
+    }
+}
+```
+
+`next` 会一直等下一条，返回 `none` 就是对方关了。所以把它放在常驻的工具里：`x run prices --keep-tool follow --allow-net feed.example.com:443`。
+
+测试里自己写一根假的，给两条消息，然后关掉：
+
+```x prices/prices_test.x
+use std.net
+
+/// 假的连接。
+strand FakeFeed @1 {
+    /// 连接。
+    give feed: net.Socket@1
+    var given: I64 = 0
+    var sent: List[net.Message] = []
+
+    weave {
+        provide feed = self
+    }
+
+    fn connect(req: net.Request) -> Result[net.SocketId, net.NetErr] uses fire {
+        return ok(net.SocketId(1))
+    }
+
+    fn next(id: net.SocketId) -> Result[Option[net.Message], net.NetErr] {
+        set given = given + 1
+        if given > 2 {
+            return ok(none)
+        }
+        return ok(some(net.Message.text(body: "第 \{given} 条")))
+    }
+
+    fn send(id: net.SocketId, message: net.Message) -> Result[Unit, net.NetErr] uses fire {
+        sent.push(copy(message))
+        return ok(())
+    }
+
+    fn close(id: net.SocketId) {}
+
+    /// 收到过什么。
+    tool received() -> List[net.Message] {
+        return sent
+    }
+}
+
+test "收到两条以后对方关了" {
+    const web = weave FakeFeed
+    const p = weave Prices
+    fire p.follow()?
+        compensate none
+    expect p.latest() == "第 2 条"
+    expect web.received() == [net.Message.text(body: "全部")]
+}
+```
 
 ## 对外提供网页
 

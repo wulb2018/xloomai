@@ -39,6 +39,23 @@ strand Album @1 {
 
 要两个文件夹，就写两个 `need`。
 
+这些都能做，标 * 的会改动文件，要写 `fire`：
+
+| 写法 | 作用 |
+|---|---|
+| `list(路径)` | 列出里面的东西，空文字是文件夹自己 |
+| `about(路径)` | 一个文件的大小和修改时间 |
+| `read_text(路径)` | 读文字，最多 16 MiB |
+| `read(path: p, start: a, len: n)` | 读一段，一次最多 4 MiB |
+| `write(path: p, data: d)` * | 整个换掉，没有就新建 |
+| `append(path: p, data: d)` * | 接在末尾 |
+| `make_folder(路径)` * | 建文件夹 |
+| `rename(path: p, to: q)` * | 移动、改名，不会盖掉已有的 |
+| `remove(路径)` * | 放进回收站 |
+| `place()`、`can_write()` | 它在电脑上的位置，能不能改 |
+
+要盖掉或者删掉用户的东西，先给他看一眼，用[先看草稿](06-effects.md)的办法。
+
 ## 怎样给它
 
 用 IDE 做的软件，点里面的按钮，会弹出系统的选文件夹窗口。标题和按钮写着它要的是"只能看"还是"能看也能改"。你选过以后就记住了，下次打开不用再选；电脑里放密码和系统文件的地方、整个磁盘，选了也不给。
@@ -69,13 +86,13 @@ strand Notes @1 {
 }
 ```
 
-先看 `kind`，例如缺文件是 `not_found`。同样是 `permission_denied`，`origin` 为 `policy` 时应检查放行范围，`os` 时应检查系统权限。只有 `raw` 是 `present` 时才有可读的错误域和数值。不要根据消息文字猜码，也不要因为出现错误就重新追加内容。
+`system.Folder@1` 和下一节的 `system.Readers@1`，`x run` 和 `xhost` 都自带。先看 `kind`，例如缺文件是 `not_found`。同样是 `permission_denied`，`origin` 为 `policy` 时应检查放行范围，`os` 时应检查系统权限。只有 `raw` 是 `present` 时才有可读的错误域和数值。不要根据消息文字猜码，也不要因为出现错误就重新追加内容。
 
-旧项目可继续使用 `fs.Folder@1`。用 `system.from_fs` 转换旧错误时，拿不到之前没有记录的系统码。见[报错字段](11-reference.md)和[可运行示例](../../spec/examples/folder_errors.x)。
+旧项目可继续使用 `fs.Folder@1`。用 `system.from_fs` 转换旧错误时，拿不到之前没有记录的系统码。见[报错字段](14-system.md)和[可运行示例](../../spec/examples/folder_errors.x)。
 
 ## 文件改名后继续读
 
-如果要分段读取一个可能被改名的文件，选择支持 `system.Readers@1` 的提供方。下面先保留本次读取的结果，再关闭读取器。即使读取返回错误也能执行关闭。
+如果要分段读取一个可能被改名的文件，用 `system.Readers@1`。下面先保留本次读取的结果，再关闭读取器。即使读取返回错误也能执行关闭。
 
 ```x
 use std.system
@@ -111,6 +128,10 @@ strand Header @1 {
 ```text
 x run photos --allow-program photos.History.git="C:\Program Files\Git\cmd\git.exe"
 ```
+
+- 参数一项一个，写成列表，里面有空格也不用处理。程序说自己失败了，是结果里的 `code` 不为 0，不是 `err`。
+- 输出每一路最多留 16 MiB。要在某个文件夹里运行，那个文件夹也要放行给同一根线。
+- 名字里有 `KEY`、`TOKEN`、`SECRET`、`PASSWORD` 的环境变量不会传给它。
 
 限定的时间到了、软件关掉了，它启动的程序也一起结束。Windows 上只能给 `.exe` 和 `.com`。
 

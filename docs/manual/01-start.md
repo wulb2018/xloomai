@@ -28,7 +28,17 @@ X 的安装包是一个压缩包，解开就能用，不用装别的东西：
 2. 把这个文件夹加进 PATH，然后重新打开终端。包里的 `README.md` 写了怎么加。
 3. 运行 `x --version`，看到版本号就是装好了。
 
-安装包还没有放到网上，现在要从源码打包，办法见 [`tools/release/`](../../tools/release/README.md)。
+在 [Releases](https://github.com/wulb2018/xloomai/releases) 下载。`0.1.0-beta.1` 正在准备，那里还没有时，照[仓库说明](../repository.md)从源码编译。
+
+程序没有代码签名，Windows 第一次运行可能提示“未知的发布者”。所以只从上面的地址下载，并且先核对 SHA-256，和 `SHA256SUMS` 里的一样再解开：
+
+```powershell
+Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
+```
+
+装好以后运行 `x doctor`，它检查三个程序是不是同一个系统的。
+
+不想写代码，只想说一句话让 AI 做软件，用 **X IDE**（`x-ide-版本-windows-x64.zip`，只有 Windows 版）。它里面已经带了 X，不用另装。
 
 文件夹里有三个程序，要放在一起：
 
@@ -133,7 +143,9 @@ x run hello
 
 关掉以后，次数从头算。要留着，就加上 `--state 目录`，数据存在那个目录里：`x run hello --state data`。
 
-`x run` 每次都重新编译。要把编译好的程序放到别处用，运行 `x build hello --out build`，每根线得到一个 `.xs` 文件，再用 `xhost` 运行它们，见第 [11](11-reference.md) 篇。
+`x run` 每次都重新编译。参数有三种写法：`name=小明`，只写值 `小明`（按声明的顺序），或者一整个 JSON 对象。文字以外的值写成 JSON，例如 `tags=["a","b"]`。
+
+要把编译好的程序放到别处用，运行 `x build hello --out build`，每根线得到一个 `.xs` 文件，再用 `xhost` 运行它们，见第 [13](13-packages.md) 篇。
 
 ## 平常怎么写代码
 
