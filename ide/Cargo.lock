@@ -1644,14 +1644,14 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "x_code"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "x_keys"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "libc",
  "openssl",
@@ -1664,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "x_mcp"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "x_mic"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "libc",
  "windows",
@@ -1685,25 +1685,25 @@ dependencies = [
 
 [[package]]
 name = "x_pdf"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "x_shell"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "x_syntax"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 
 [[package]]
 name = "x_xir"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "x_syntax",
 ]

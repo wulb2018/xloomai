@@ -400,11 +400,11 @@ dependencies = [
 
 [[package]]
 name = "x_abi"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 
 [[package]]
 name = "x_codegen"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "x_fmt"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "x_syntax",
 ]
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "x_link"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "cranelift-module",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "x_lower"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "x_sema",
  "x_syntax",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "x_pack"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "x_syntax",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "x_sema"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "x_pack",
  "x_syntax",
@@ -473,11 +473,11 @@ dependencies = [
 
 [[package]]
 name = "x_syntax"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 
 [[package]]
 name = "x_xir"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "x_syntax",
 ]
