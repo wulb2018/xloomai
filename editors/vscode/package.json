@@ -5,6 +5,7 @@
     "version": "0.1.0",
     "publisher": "xloomai",
     "private": true,
+    "license": "Apache-2.0 WITH Swift-exception",
     "engines": { "vscode": "^1.80.0" },
     "categories": ["Programming Languages", "Formatters"],
     "main": "./extension.js",

@@ -68,4 +68,15 @@ To let an AI write X, give it [`skills/x-lang/`](skills/x-lang/SKILL.md).
 
 [Issues](https://github.com/wulb2018/xloomai/issues) for bugs and ideas. For security problems see [SECURITY.md](SECURITY.md).
 
+## License
+
+Copyright 2026 The X Language Authors. X is licensed under [Apache-2.0 with a runtime library exception](LICENSE).
+
+- **Programs you write in X are yours.** Close the source, sell them, license them as you like.
+- Shipping your program does not require attribution for the parts of X inside it: the standard library, the host `xhost` and the X IDE components.
+- Third-party code in those parts keeps its own licenses. The toolchain archives list it, with the texts, in `licenses/`. Please ship that folder with your program.
+- If you redistribute X itself, modified or not, follow Apache-2.0: include the license and mark the files you changed.
+
+The text in [LICENSE](LICENSE) is authoritative.
+
 The design of undoable effects and composable strands builds on the Cordis paper, *A Programming Paradigm for Spatiotemporal Composability*.

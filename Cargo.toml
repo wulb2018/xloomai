@@ -6,6 +6,7 @@ members = ["compiler/*", "runtime/*", "tests/tester_a", "tests/tester_b"]
 [workspace.package]
 version = "0.1.0-beta.1"
 edition = "2021"
+license = "Apache-2.0 WITH Swift-exception"
 
 # 线（.xs）是 no_std 镜像，不带展开运行库，panic 一律中止。
 [profile.dev]

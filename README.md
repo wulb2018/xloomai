@@ -131,3 +131,14 @@ X 是一台织机，程序是织出来的布：加载叫**织入**，卸载叫**
 - 问题和建议：[Issues](https://github.com/wulb2018/xloomai/issues)
 - 安全问题请不要公开发，见 [SECURITY.md](SECURITY.md)
 - 看源码、自己编译：[仓库结构和开发](docs/repository.md)
+
+## 许可证
+
+Copyright 2026 The X Language Authors。X 使用 [Apache-2.0 许可证，附加运行库例外](LICENSE)：
+
+- **你用 X 写的程序归你。** 可以闭源，可以收费，怎么授权由你决定。
+- 分发你的程序时，里面带着的 X 标准库、宿主 `xhost` 和 X IDE 的组件，不要求你署名或附上 X 的许可证。
+- 其中的第三方代码仍按各自的许可证。工具链压缩包的 `licenses/` 里有清单和原文，分发程序时请一起带上。
+- 要改 X 本身再发布，或者把 X 当作开发工具转发，按 Apache-2.0 的要求做：带上许可证，注明改了哪些文件。
+
+以 [LICENSE](LICENSE) 的英文原文为准。
