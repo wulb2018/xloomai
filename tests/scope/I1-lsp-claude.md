@@ -15,6 +15,7 @@
 | **L6** 参数提示、大纲、格式化 | 第几个参数、写了名字的参数；嵌套的调用提示里面那个；大纲的层次；格式化的结果和 `x fmt` 相同，有语法错误时返回 `null` |
 | **L7** 写到一半 | 第 4 节的三种情形；把 `spec/examples/` 的文件从任意位置截断、删掉任意一段以后发各种请求，进程不退出，每个请求都有回答 |
 | **L8** 高亮文件 | 两个 `.tmLanguage.json` 是有效的 JSON；`grammar.md` 2.4 的每个关键字都出现在 `x.tmLanguage.json` 里 |
+| **L9** 上下文词的补全 | `interface A @1 ` 后面有 `remote`、`resource`；`need b: A@1 ` 后面有 `many`；函数体的行首有 `resource`；`reweave {` 里的行首只有 `replace`、`insert`、`retire`；`replace ` 后面是可选依赖的键；`together for x in xs ` 后面有 `limit`；`String ` 后面有 `len`；膜的 `field a: U64 at 0 read ` 后面有 `layered`。写了一半的词也一样 |
 
 VS Code 插件本身（界面）由开发者手工检查，不用写用例。
 

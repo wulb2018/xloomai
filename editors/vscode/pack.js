@@ -28,6 +28,7 @@ const manifest = `<?xml version="1.0" encoding="utf-8"?>
     <Identity Language="zh-CN" Id="${pkg.name}" Version="${pkg.version}" Publisher="${pkg.publisher}" />
     <DisplayName>${esc(pkg.displayName)}</DisplayName>
     <Description xml:space="preserve">${esc(pkg.description)}</Description>
+    <License>extension/LICENSE.txt</License>
     <Categories>${esc(pkg.categories.join(','))}</Categories>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="${esc(pkg.engines.vscode)}" />
@@ -38,18 +39,20 @@ const manifest = `<?xml version="1.0" encoding="utf-8"?>
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true" />
   </Assets>
 </PackageManifest>
 `;
 
 const types = `<?xml version="1.0" encoding="utf-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="json" ContentType="application/json" /><Default Extension="js" ContentType="application/javascript" /><Default Extension="md" ContentType="text/markdown" /><Default Extension="vsixmanifest" ContentType="text/xml" /></Types>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="json" ContentType="application/json" /><Default Extension="js" ContentType="application/javascript" /><Default Extension="md" ContentType="text/markdown" /><Default Extension="txt" ContentType="text/plain" /><Default Extension="vsixmanifest" ContentType="text/xml" /></Types>
 `;
 
 const entries = [
     ['extension.vsixmanifest', Buffer.from(manifest)],
     ['[Content_Types].xml', Buffer.from(types)],
     ...files.map((f) => [`extension/${f}`, fs.readFileSync(path.join(here, f))]),
+    ['extension/LICENSE.txt', fs.readFileSync(path.join(here, '../../LICENSE'))],
 ];
 
 // zip：每个文件一段本地头加数据，最后是目录。时间写成固定值，同样的内容打出同样的包。

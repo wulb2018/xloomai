@@ -1,5 +1,10 @@
 # 更新日志
 
+## 还没有发布
+
+- 语言服务器 `x lsp`：补全列出 `resource`、`remote`、`many`、`len`、`limit`、`quiet` 等上下文词；`reweave` 的大括号里给出 `replace`、`insert`、`retire`；膜里给出 `at`、`read`、`write`、`layered`、`shared`。
+- 编辑器插件 0.1.1（VS Code、IntelliJ 系列）：高亮跟上现在的语法，见[插件说明](editors/vscode/README.md#版本)。插件单独发布，不用等下一版工具链。
+
 ## 0.1.0-beta.1
 
 第一个公开的 beta 版：X 工具链（Windows、Linux）和 X IDE（Windows）。能做什么、不能做什么，见[发布说明](docs/release/0.1.0-beta.1.md)。

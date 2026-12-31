@@ -1,13 +1,16 @@
 # IntelliJ 系列的插件
 
+[English](#x-language-for-jetbrains-ides)
+
 在 IDEA、GoLand、PyCharm、PhpStorm、RustRover 等 IDE 里编辑 X：语法高亮、诊断、快速修复、悬停、跳转、补全、格式化。
 
 插件里没有任何语言规则：高亮用 [`editors/vscode/`](../vscode/) 里的语法文件，其余都来自语言服务器 [`x lsp`](../../spec/lsp.md)，通过 IDE 自带的官方 LSP 接口连接，不需要再装别的插件。
 
 ## 安装
 
-1. 设置 → 插件 → 齿轮图标 → “从磁盘安装插件…”，选 `xlang-intellij.zip`，然后重启 IDE。
-2. 让插件找到 X 的编译器 `x`，两种办法选一种：
+1. 在 [Releases](https://github.com/wulb2018/xloomai/releases) 下载 `xlang-intellij-版本号.zip`，不用解开。工具链安装包的 `editors/` 里也有一份 `xlang-intellij.zip`，是工具链发布时的版本。
+2. 设置 → 插件 → 齿轮图标 → “从磁盘安装插件…”，选这个文件，然后重启 IDE。
+3. 装好 [X 工具链](https://wulb2018.github.io/xloomai/01-start.html)，让插件找到 X 的编译器 `x`，两种办法选一种：
    - 把 `x` 所在的目录加进环境变量 PATH，再重启 IDE；
    - 设置 → 语言和框架 → X，写明 `x` 的路径，马上生效。
 
@@ -42,6 +45,8 @@
 
 RustRover 2026.3 起，这里用的 LSP 接口有了新的名字，旧的标成了“已过时”，仍然可用。等不再支持 2026.2 以前的版本时再换。
 
+插件的版本号在 `plugin.xml` 里，和 VS Code 插件的一起改。每一版改了什么，见 [VS Code 插件的说明](../vscode/README.md#版本)。
+
 ## 文件
 
 | 文件 | 内容 |
@@ -52,3 +57,15 @@ RustRover 2026.3 起，这里用的 LSP 接口有了新的名字，旧的标成�
 | `src/…/XSettings.java`、`XConfigurable.java` | `x` 的路径和设置页。设置对整个 IDE 生效，项目不能指定要运行哪个程序 |
 | `resources/META-INF/plugin.xml` | 插件清单 |
 | `Build.java` | 构建程序 |
+
+---
+
+# X language for JetBrains IDEs
+
+Syntax highlighting, diagnostics, quick fixes, hover, go to definition, completion and formatting for X in the paid JetBrains IDEs (IDEA, GoLand, PyCharm, PhpStorm, RustRover and others), 2024.1 or later. The open-source editions and Android Studio are not supported, because they lack the official LSP interface.
+
+1. Download `xlang-intellij-<version>.zip` from [Releases](https://github.com/wulb2018/xloomai/releases). Do not unzip it.
+2. Settings → Plugins → gear icon → "Install Plugin from Disk…", pick the file, then restart the IDE.
+3. Install the [X toolchain](https://wulb2018.github.io/xloomai/en/01-start.html). Add its folder to PATH and restart the IDE, or set the path to `x` in Settings → Languages & Frameworks → X.
+
+Open the project as a folder: only files inside the project get diagnostics and completion. Messages are in Chinese for now.

@@ -114,19 +114,7 @@
                     ]
                 },
                 {
-                    "name": "string.quoted.single.x",
-                    "match": "(')(?:(\\\\(?:[nrt0\\\\\\\"']|u\\{[0-9A-Fa-f]+\\}))|[^\\\\'])(')",
-                    "captures": {
-                        "1": {
-                            "name": "punctuation.definition.string.begin.x"
-                        },
-                        "2": {
-                            "name": "constant.character.escape.x"
-                        },
-                        "3": {
-                            "name": "punctuation.definition.string.end.x"
-                        }
-                    }
+                    "include": "#chars"
                 }
             ]
         },
@@ -162,6 +150,9 @@
                     "include": "#braces"
                 },
                 {
+                    "include": "#chars"
+                },
+                {
                     "include": "#numbers"
                 },
                 {
@@ -181,6 +172,9 @@
             "patterns": [
                 {
                     "include": "#braces"
+                },
+                {
+                    "include": "#chars"
                 },
                 {
                     "include": "#numbers"
@@ -228,7 +222,7 @@
             ]
         },
         "versions": {
-            "match": "(@)([0-9]+)\\b(?:\\s+(remote)\\b)?",
+            "match": "(@)\\s*([0-9]+)\\b(?:\\s+(remote|resource|many)\\b(?=\\s*(?:\\{|//|$)))?",
             "captures": {
                 "1": {
                     "name": "punctuation.definition.version.x"
@@ -352,7 +346,7 @@
                     }
                 },
                 {
-                    "match": "\\b(at)\\s+(0x[0-9A-Fa-f_]+|[0-9][0-9_]*)(?:\\s+(read|write|layered))?",
+                    "match": "\\b(at)\\s+(0x[0-9A-Fa-f_]+|[0-9][0-9_]*)\\s+(read|write)\\b(?:\\s+(layered)\\b)?",
                     "captures": {
                         "1": {
                             "name": "keyword.other.x"
@@ -362,6 +356,23 @@
                         },
                         "3": {
                             "name": "storage.modifier.x"
+                        },
+                        "4": {
+                            "name": "storage.modifier.x"
+                        }
+                    }
+                },
+                {
+                    "match": "^\\s*(replace)\\s+(self)\\s+(with)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.control.x"
+                        },
+                        "2": {
+                            "name": "variable.language.self.x"
+                        },
+                        "3": {
+                            "name": "keyword.control.x"
                         }
                     }
                 },
@@ -384,26 +395,6 @@
                     "captures": {
                         "1": {
                             "name": "keyword.control.x"
-                        }
-                    }
-                },
-                {
-                    "match": "^\\s*(need|give)\\s+([a-z_][a-z0-9_]*)\\s*:\\s*([A-Za-z0-9_.]+)\\s*(@)\\s*([0-9]+)\\s+(many)\\b",
-                    "captures": {
-                        "1": {
-                            "name": "storage.modifier.x"
-                        },
-                        "2": {
-                            "name": "variable.other.member.x"
-                        },
-                        "3": {
-                            "name": "entity.name.type.x"
-                        },
-                        "5": {
-                            "name": "constant.numeric.x"
-                        },
-                        "6": {
-                            "name": "storage.modifier.x"
                         }
                     }
                 },
@@ -467,7 +458,40 @@
                 },
                 {
                     "name": "storage.type.x",
-                    "match": "\\b(?:const|var|set|strand|interface|record|choice|distinct|membrane|fn|act|tool)\\b|^\\s*\\bresource\\b(?=\\s+\\w+\\s*=)"
+                    "match": "\\b(?:const|var|set|strand|interface|record|choice|distinct|membrane|fn|act|tool)\\b"
+                },
+                {
+                    "match": "^\\s*(resource)(?=\\s+[a-z_][a-z0-9_]*\\s*=(?!=))",
+                    "captures": {
+                        "1": {
+                            "name": "storage.type.x"
+                        }
+                    }
+                },
+                {
+                    "name": "keyword.operator.word.x",
+                    "match": "(?<=[\\w\\]]\\s)len(?=\\s+-?[0-9][0-9_]*\\s*\\.\\.)"
+                },
+                {
+                    "match": "\\b(together)\\s+(for)\\s+([a-z_][a-z0-9_]*)\\s+(in)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.effect.x"
+                        },
+                        "2": {
+                            "name": "keyword.control.x"
+                        },
+                        "3": {
+                            "name": "variable.other.x"
+                        },
+                        "4": {
+                            "name": "keyword.operator.word.x"
+                        }
+                    }
+                },
+                {
+                    "name": "keyword.other.effect.x",
+                    "match": "(?<=[\\w)\\]]\\s)limit(?=\\s+[\\w(])"
                 }
             ]
         },
@@ -496,6 +520,17 @@
                 {
                     "name": "entity.name.function.x",
                     "match": "\\b[a-z_][a-z0-9_]*(?=\\()"
+                },
+                {
+                    "match": "(\\.)([a-z_][a-z0-9_]*)(?=\\()",
+                    "captures": {
+                        "1": {
+                            "name": "punctuation.accessor.x"
+                        },
+                        "2": {
+                            "name": "entity.name.function.x"
+                        }
+                    }
                 },
                 {
                     "match": "(\\.)([a-z_][a-z0-9_]*)\\b",
@@ -553,6 +588,21 @@
                     "match": "\\."
                 }
             ]
+        },
+        "chars": {
+            "name": "string.quoted.single.x",
+            "match": "(')(?:(\\\\(?:[nrt0\\\\\\\"']|u\\{[0-9A-Fa-f]+\\}))|[^\\\\'])(')",
+            "captures": {
+                "1": {
+                    "name": "punctuation.definition.string.begin.x"
+                },
+                "2": {
+                    "name": "constant.character.escape.x"
+                },
+                "3": {
+                    "name": "punctuation.definition.string.end.x"
+                }
+            }
         }
     }
 }

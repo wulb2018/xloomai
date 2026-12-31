@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.xloomai.xlang</id>
     <name>X Language</name>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
     <vendor>xloomai</vendor>
     <description><![CDATA[
         <p>X 语言：语法高亮、诊断、快速修复、悬停、跳转、补全、格式化。</p>

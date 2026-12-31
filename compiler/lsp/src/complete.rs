@@ -42,6 +42,8 @@ pub enum Place {
     /// 记录字面量。
     Literal,
     Act,
+    /// `reweave` 的大括号里。
+    Reweave,
     Body,
 }
 
@@ -130,7 +132,9 @@ pub fn before(text: &str, at: usize) -> Before {
                     (P::LBrace, _) => {
                         let line = toks[..k].iter().rev().take_while(|t| t.tok != Tok::NL && t.tok != Tok::P(P::LBrace));
                         let last = toks[..k].last().map(|t| &t.tok);
-                        if line.clone().any(|t| t.tok == Tok::Kw(Kw::Match)) && last != Some(&Tok::P(P::FatArrow)) {
+                        if last == Some(&Tok::Kw(Kw::Reweave)) {
+                            Place::Reweave
+                        } else if line.clone().any(|t| t.tok == Tok::Kw(Kw::Match)) && last != Some(&Tok::P(P::FatArrow)) {
                             Place::Match
                         } else if matches!(last, Some(Tok::Ident(n)) if n.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
                             && !matches!(head, Some(Kw::Fn | Kw::Tool | Kw::If | Kw::While | Kw::For))
@@ -262,10 +266,13 @@ const AFTER: &[&str] = &["and", "or", "in", "else", "within", "undo", "after", "
 fn keywords(b: &Before, test: bool) -> Vec<&'static str> {
     if !b.line_start {
         return match b.place {
-            Place::Top => AFTER.to_vec(),
-            // `many` 是上下文词，只写在 `need`、`give` 的接口后面。
-            Place::Strand => [AFTER, &["many"]].concat(),
-            _ => [EXPR, AFTER].concat(),
+            // 引号里的多是上下文词（grammar.md 2.4），只在特定的位置有含义。
+            Place::Top => [AFTER, &["remote", "resource", "len"]].concat(),
+            Place::Strand => [AFTER, &["many", "len"]].concat(),
+            Place::Interface | Place::Data => [AFTER, &["len"]].concat(),
+            Place::Membrane => vec!["shared", "at", "read", "write", "layered"],
+            Place::Reweave => vec!["self", "with"],
+            _ => [EXPR, AFTER, &["limit", "quiet", "len"]].concat(),
         };
     }
     match b.place {
@@ -280,9 +287,10 @@ fn keywords(b: &Before, test: bool) -> Vec<&'static str> {
         Place::Interface => vec!["fn", "act"],
         Place::Membrane => vec!["field", "from"],
         Place::Act => vec!["forward", "backward"],
+        Place::Reweave => vec!["replace", "insert", "retire"],
         Place::Data | Place::Match | Place::Literal => Vec::new(),
         Place::Body => {
-            let mut v = STMT.to_vec();
+            let mut v = [STMT, &["resource"]].concat();
             if test {
                 v.extend(["expect", "weave"]);
             }
