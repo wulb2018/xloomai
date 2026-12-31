@@ -50,6 +50,8 @@ The folder contains three programs that must stay together:
 
 Editor plugins are in `editors/`. They add highlighting, completion and error messages as you type. Use `x-lang.vsix` for VS Code and Cursor, and `xlang-intellij.zip` for the paid JetBrains IDEs such as IDEA, GoLand and PyCharm. The archive's `README.md` explains how to install them.
 
+The plugins are also updated separately. The newer version highlights more of the syntax than the one in the archive, so prefer it: [`x-lang-0.1.1.vsix`](https://github.com/wulb2018/xloomai/releases/download/editors-v0.1.1/x-lang-0.1.1.vsix), [`xlang-intellij-0.1.1.zip`](https://github.com/wulb2018/xloomai/releases/download/editors-v0.1.1/xlang-intellij-0.1.1.zip) ([release notes](https://github.com/wulb2018/xloomai/releases/tag/editors-v0.1.1)).
+
 To work on X itself, install [Rust](https://rustup.rs) and run `cargo build --release -p x -p xhost -p xtest` in the source directory. The programs end up in `target/release`.
 
 ## A first program

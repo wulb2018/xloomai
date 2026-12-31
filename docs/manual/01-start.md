@@ -50,6 +50,8 @@ Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
 
 编辑器插件在 `editors/` 里，装上以后，写代码时就有高亮、补全和错误提示：VS Code 和 Cursor 用 `x-lang.vsix`，IDEA、GoLand、PyCharm 等 JetBrains 的付费版 IDE 用 `xlang-intellij.zip`。装法也在包里的 `README.md`。
 
+插件有单独更新的版本，高亮比包里带的更全，建议装这一版：[`x-lang-0.1.1.vsix`](https://github.com/wulb2018/xloomai/releases/download/editors-v0.1.1/x-lang-0.1.1.vsix)、[`xlang-intellij-0.1.1.zip`](https://github.com/wulb2018/xloomai/releases/download/editors-v0.1.1/xlang-intellij-0.1.1.zip)（[说明](https://github.com/wulb2018/xloomai/releases/tag/editors-v0.1.1)）。
+
 改 X 本身的代码时，要装 [Rust](https://rustup.rs)，在源码目录里运行 `cargo build --release -p x -p xhost -p xtest`，得到的程序在 `target/release` 里。
 
 ## 第一个程序
