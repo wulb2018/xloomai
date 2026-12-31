@@ -32,6 +32,7 @@
 
 - **只管项目目录里的文件。** 这是官方接口定死的。跳进标准库能看到源码和高亮，但在里面不能再悬停、跳转；单独打开一个项目外的 `.x` 文件只有高亮。
 - `x.pack` 只有高亮和诊断，和服务器一致。
+- 编辑器上方可能出现“Plugin supporting \*.x files found”，推荐装 Haskeletor。那是另一个项目的插件，和 X 无关，**不要装**，点“Ignore extension”忽略它。
 
 ## 构建
 
@@ -69,3 +70,5 @@ Syntax highlighting, diagnostics, quick fixes, hover, go to definition, completi
 3. Install the [X toolchain](https://wulb2018.github.io/xloomai/en/01-start.html). Add its folder to PATH and restart the IDE, or set the path to `x` in Settings → Languages & Frameworks → X.
 
 Open the project as a folder: only files inside the project get diagnostics and completion. Messages are in Chinese for now.
+
+If the IDE says "Plugin supporting \*.x files found" and offers Haskeletor, click "Ignore extension". That plugin is unrelated to X.
