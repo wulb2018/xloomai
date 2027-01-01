@@ -7,7 +7,11 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
+
+# 输出接到管道时，Windows 默认用系统编码，编译器的中文报错写不出来。
+sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / "target/debug"
