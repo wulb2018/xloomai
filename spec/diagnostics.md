@@ -45,6 +45,31 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 
 **两级：** 错误使检查失败，`x check` 以非零状态退出，不生成后续产物。警告只提醒，不影响检查结果和生成的代码（`x check` 只有警告时退出码是 0，`x lower`、`x build` 照常进行）；给人看的格式写成 `警告 X0460: …`，最后的汇总写成"没有错误，有 N 个警告"。下表里标"警告"的码是警告，其余都是错误。
 
+### 1.1　文字怎么写
+
+用户 2027-01-01 决定：编译器、宿主、测试器和工具打印的文字一律用英文，包括诊断、提示、断线原因、用法说明和进度。诊断码、JSON 的字段名、退出码都不变，认码的工具不受影响。
+
+- **先说错在哪，再说怎么改。** 说明写出了什么问题，提示写怎么改，用祈使句：说明写 ``missing `}` for the block opened on line 3``，提示写 ``add `}` before line 9``。
+- **小写开头，结尾不加句号。** 有两句话时中间用分号或者句号隔开。源码里的名字和写法放在反引号里。
+- **用短句和常用词**，给不熟悉 X 的人看。不把中文逐字翻过去，按英文的习惯重写。
+- **同一件事只用一个词**，用下表的，和[英文手册](../docs/manual/en/README.md)一致。
+- 程序自己写的文字（`fail "…"`、`log`、错误里的文字）原样打印。
+
+| 中文 | 英文 | 中文 | 英文 |
+|---|---|---|---|
+| 错误、警告、提示 | error, warning, hint | 草稿 | draft |
+| 线 | strand | 许可、放弃草稿 | approve, discard |
+| 织入、拆出 | weave, remove | 放行 | grant |
+| 换线 | replace | 撤回、撤销 | undo |
+| 断线 | break（the strand broke） | 补偿 | compensate |
+| 激活、停用 | activate, deactivate | 工具说明 | tool description |
+| 依赖、依赖键 | dependency, dependency key | 镜像 | image |
+| 提供方、消费方 | provider, consumer | 宿主 | host |
+| 膜 | membrane | 预算 | budget |
+| 选择、分支 | choice, case | 区分类型 | distinct type |
+| 记录、字段 | record, field | 包、包清单 | package, manifest（`x.pack`） |
+| 约束 | constraint | 会等待的函数 | function that waits |
+
 ## 2　诊断码
 
 阶段：**词**＝词法　**布**＝布局　**语**＝语法分析　**包**＝读取包清单和依赖　**义**＝语义分析（阶段 1 的 M2 实现）　**中**＝中间表示 XIR（`x xir`，不出现在 `x check` 对 X 源码的诊断里）　**降**＝降级（`x lower`，同样不出现在 `x check` 里）
@@ -169,6 +194,7 @@ relight.x:9:1: 错误 X0012: 第 9 行的缩进表明第 3 行打开的块应在
 | X0481 | 包 | `listen` 的目标不对：线不存在或不唯一、键不是 `give` 的 `net.Handler@1`，或者同一个地址写了两次（net.md 第 4 节） |
 | X0482 | 包 | **警告**：依赖包里的 `listen` 不生效（只有根包的 `listen` 生效）。报在根包的 `x.pack` 上 |
 | X0483 | 包 | **警告**：依赖包要用某个由宿主保管的 key（`allow key`），根包没有授予它（net.md 3.1）。报在根包的 `x.pack` 上 |
+| X0484 | 包 | `start` 的目标不对：线不存在或不唯一、没有这个工具、参数或返回类型不符合 [run.md](run.md) 第 3 节，或者写了两行 |
 | X0490 | 义 | `remote` 接口的成员不能跨机器：`act`，或者 `uses pay` 的 `fn`（[remote.md](remote.md) 第 2 节） |
 | X0491 | 义 | `remote` 接口的参数或结果的类型里有 `Preview`，或者用到的自己定义的类型超过 256 个（remote.md 第 2 节） |
 | X0492 | 义 | `remote` 接口里，范围、长度限制写在了参数最外层以外的地方（remote.md 第 2 节） |

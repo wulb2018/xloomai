@@ -633,10 +633,11 @@ const answers = together for q in questions limit 3 {
 每个包的根目录下有一个 `x.pack` 文件：
 
 ```
-Pack    = "pack" IDENT "@" SemVer NL { DOC NL } { ( Depend | Allow | Listen ) NL }
+Pack    = "pack" IDENT "@" SemVer NL { DOC NL } { ( Depend | Allow | Listen | Start ) NL }
 Depend  = "depend" IDENT [ "@" VerReq ] "from" Source
 Allow   = "allow" ( "net" | "key" ) STR [ "for" IDENT ]
 Listen  = "listen" STR "to" IDENT "." IDENT
+Start   = "start" IDENT "." IDENT
 Source  = "git" STR [ ( "tag" | "rev" | "branch" ) STR ] | "path" STR
 SemVer  = INT "." INT "." INT
 VerReq  = INT [ "." INT [ "." INT ] ]
@@ -650,7 +651,7 @@ depend acme_canvas @2.1 from git "https://github.com/acme/canvas" tag "v2.1.0"
 depend shapes from path "../shapes"
 ```
 
-`allow net` 是网络权限，`listen` 把端口接到一根线上，含义见 [net.md](net.md) 第 3、4 节（N1）；`allow key` 是可以用哪个由宿主保管的 key，见 net.md 3.1（I2）。
+`allow net` 是网络权限，`listen` 把端口接到一根线上，含义见 [net.md](net.md) 第 3、4 节（N1）；`allow key` 是可以用哪个由宿主保管的 key，见 net.md 3.1（I2）。`start 线名.工具` 写明这个包是命令行程序，从哪个工具开始，最多写一行，见 [run.md](run.md) 第 3 节（F20）。
 
 依赖目前只支持 git 和本地路径。git 依赖不写 `tag`、`branch`、`rev` 时用默认分支的最新提交。`x build` 解析依赖时在根包目录生成 `x.lock`，记录每个 git 依赖实际使用的提交号（[modules.md](modules.md) 1.4）。
 
