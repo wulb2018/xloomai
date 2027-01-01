@@ -8,8 +8,11 @@ import json, os, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
-# 要启动 xhost 的测试。宿主编不过时跳过。
-NEEDS_HOST = {("x", "run")}
+# x 的这些测试要启动 xhost 或 xtest。宿主编不过时跳过。
+NEEDS_HOST = [
+    "new_project_works_at_once", "one_call_prints_its_result", "lines_are_done_in_order",
+    "missing_permissions_are_listed", "code_in_manuals_is_valid", "standard_library_tests_pass",
+]
 
 
 def run(*args):
@@ -23,7 +26,9 @@ def reason(text):
     """第一条报错，和真正编不过的那个 crate。"""
     at = re.search(r"^error(?:\[\w+\])?: (.+)", text, re.M)
     who = re.search(r"could not (?:compile|document) `([^`]+)`", text)
-    return (who[1] if who else ""), (at[1] if at else text.strip().splitlines()[-1])[:200]
+    more = re.search(r"due to (\d+) previous errors", text)
+    first = (at[1] if at else text.strip().splitlines()[-1])[:200]
+    return (who[1] if who else ""), first + (f" ({more[1]} errors)" if more else "")
 
 
 def note(kind, title, text):
@@ -40,11 +45,13 @@ def main():
     packs = {}
     for p in meta["packages"]:
         place = pathlib.Path(p["manifest_path"]).parent.relative_to(ROOT).as_posix()
-        packs[p["name"]] = (place, [t["name"] for t in p["targets"] if "test" in t["kind"]])
-    must = {n for n, (place, _) in packs.items() if place.startswith("compiler/")} | {"x_abi", "x_native"}
+        # 测试员的 crate 只有测试，没有可以单独编译的东西。
+        if not place.startswith("tests/"):
+            packs[p["name"]] = place
+    must = {n for n, place in packs.items() if place.startswith("compiler/")} | {"x_abi", "x_native"}
 
     bad, built, rows = [], set(), ["| crate | folder | builds | first error |", "|---|---|---|---|"]
-    for name, (place, _) in sorted(packs.items(), key=lambda p: (p[0] not in must, p[1][0])):
+    for name, place in sorted(packs.items(), key=lambda p: (p[0] not in must, p[1])):
         code, text = run("cargo", "build", "--locked", "-p", name)
         who, why = ("", "") if code == 0 else reason(text)
         if code == 0:
@@ -59,14 +66,9 @@ def main():
     lines, skipped = [], []
     for name in sorted(must & built):
         args = ["cargo", "test", "--locked", "--no-fail-fast", "-p", name]
-        tests = packs[name][1]
-        if "xhost" not in built and any((name, t) in NEEDS_HOST for t in tests):
-            args += ["--lib", "--bins"] if name != "x" else ["--bins"]
-            for t in tests:
-                if (name, t) in NEEDS_HOST:
-                    skipped.append(f"{name}/{t}")
-                else:
-                    args += ["--test", t]
+        if name == "x" and not {"xhost", "xtest"} <= built:
+            skipped = NEEDS_HOST
+            args += ["--", *(a for test in skipped for a in ("--skip", test))]
         code, text = run(*args)
         ok = sum(map(int, re.findall(r"^test result: .*?(\d+) passed", text, re.M)))
         failed = sorted(set(re.findall(r"^test (.+?) \.\.\. FAILED", text, re.M)))
@@ -82,7 +84,7 @@ def main():
             fails = [l for l in text.splitlines() if l.startswith("FAIL")]
             bad.append(f"{who} cases:\n" + "\n".join(fails)[:3000])
     if skipped:
-        lines.append("skipped, xhost does not build: " + ", ".join(skipped))
+        lines.append("skipped, xhost or xtest does not build: " + ", ".join(skipped))
     note("notice", "compiler tests", "\n".join(lines))
     for b in bad:
         note("error", "failed", b)
