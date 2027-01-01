@@ -234,8 +234,8 @@ fn inserts(u: &x_xir::Unit) -> bool {
     ops.any(|op| matches!(op, x_xir::Op::Host(x_xir::Host::Plug { inserts, .. }) if inserts.contains(&true)))
 }
 
-/// 程序要用、但命令行上没有放行的东西，一行一样。
-fn not_allowed(units: &[&x_xir::Unit], host: &[String], console: &[String]) -> Vec<String> {
+/// 程序要用、但命令行上没有放行的东西，一行一样。`console`：直接得到标准输入输出的依赖；没有 `start` 时谁也得不到，是空。
+fn not_allowed(units: &[&x_xir::Unit], host: &[String], console: Option<&[String]>) -> Vec<String> {
     let has = |flag: &str, start: &str| host.chunks(2).any(|p| p[0] == flag && p[1].starts_with(start));
     let mut out = Vec::new();
     for u in units {
@@ -258,7 +258,7 @@ fn not_allowed(units: &[&x_xir::Unit], host: &[String], console: &[String]) -> V
             // 第一批系统接口（run.md 3.2）。构建清单里没有它们，所以不放进 `local_grant`。
             let plain = format!("{}.{}", u.name, n.key);
             match n.target.as_str() {
-                CONSOLE | TERMINAL if !console.contains(&plain) && !has("--allow-console", &plain) => out.push(format!("--allow-console {plain}")),
+                CONSOLE | TERMINAL if console.is_some_and(|c| !c.contains(&plain)) && !has("--allow-console", &plain) => out.push(format!("--allow-console {plain}")),
                 "std.os.Environment" if !has("--allow-env", &at) => out.push(format!("--allow-env {at}NAME,NAME")),
                 "std.os.Files" | "std.os.Directory" if !has("--allow-read", &at) && !has("--allow-write", &at) => {
                     out.push(format!("--allow-read {at}FOLDER (or --allow-write to change files)"));
@@ -555,7 +555,10 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
     }
     let asked = |at: &String| args.host.chunks(2).any(|p| p[0] == "--allow-console" && p[1] == *at);
     let console: Vec<String> = program.iter().flat_map(|s| &s.console).filter(|at| !asked(at)).cloned().collect();
-    let missing = not_allowed(&units, &args.host, &console);
+    if program.is_none() && args.host.iter().step_by(2).any(|h| h == "--allow-console") {
+        return Err(bad("--allow-console only works for a package with start in x.pack, or with xhost itself: without start the terminal carries the commands (spec/run.md section 3)".into()));
+    }
+    let missing = not_allowed(&units, &args.host, program.is_some().then_some(&console[..]));
     if !missing.is_empty() {
         eprintln!("this program also needs the following, which does not work until it is allowed; to allow it add:");
         missing.iter().for_each(|m| eprintln!("  {m}"));
@@ -801,11 +804,11 @@ mod tests {
         let (unit, ds) = x_xir::check(&src);
         assert!(ds.is_empty(), "{ds:?}");
         let want = format!("--allow-insert {}=FOLDER_WITH_PLUGINS", unit.name);
-        assert_eq!(not_allowed(&[&unit], &[], &[]), [want]);
+        assert_eq!(not_allowed(&[&unit], &[], None), [want]);
         let given = ["--allow-insert".to_string(), format!("{}=D:/plugins", unit.name)];
-        assert!(not_allowed(&[&unit], &given, &[]).is_empty());
+        assert!(not_allowed(&[&unit], &given, None).is_empty());
         let (retire, _) = x_xir::check(&src.replace("[retire, insert]", "[retire, retire]"));
-        assert!(not_allowed(&[&retire], &[], &[]).is_empty());
+        assert!(not_allowed(&[&retire], &[], None).is_empty());
     }
 
     fn args(line: &str) -> Result<String, String> {

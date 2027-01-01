@@ -675,7 +675,7 @@ async fn make_album() {
         "不能启动 python",
         "返回：{\\\"ok\\\":\\\"a\\\\nb\\\\n\\\"}",
         "第 1 次，还没有选",
-        "album.Album：缺少依赖 photos",
+        "album.Album：missing dependency photos",
         "describe 现在用不了，可能要先选好文件夹",
         "第 2 次，album.Album.photos 有 2 个，能改",
         "第 3 次，album.Album.photos 有 3 个，能改",
@@ -1133,7 +1133,7 @@ async fn use_setup() {
             let fill = async {
                 let code = format!(
                     "{HELP}\nawait see('查天气'); await see('a.example.com'); type('key', 'short'); \
-                     if ({given}) {{ await press('存好'); await see('长度'); type('key', '{FAKE}') }} \
+                     if ({given}) {{ await press('存好'); await see('8 to 1280'); type('key', '{FAKE}') }} \
                      setTimeout(() => press('{press}'), 50)"
                 );
                 // 窗口还没建好时先等一下。

@@ -499,7 +499,7 @@ impl Agent {
                 ));
                 format!("已经退回第 {n} 版，数据都在。")
             }
-            Err(why) if why.contains("接不上") => {
+            Err(why) if why.contains(crate::host::SAVED_DATA) => {
                 "新版本改了数据的存法，旧版本读不了现在的数据，所以没有退。\n\n\
                  说一句“改回上一版的样子，数据留着”，我来改。"
                     .into()

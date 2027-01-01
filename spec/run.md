@@ -123,7 +123,7 @@ strand Main @1 {
 
 | 接口 | 怎样才有 |
 |---|---|
-| `cli.Terminal@1` | 程序用 `start` 运行时，根包里的线直接就有。依赖包里的线、别的运行方式要写 `--allow-console 线全名.键` |
+| `cli.Terminal@1` | 程序用 `start` 运行时，根包里的线直接就有，依赖包里的线要写 `--allow-console 线全名.键`。直接运行 `xhost` 时也这样写。第 2 节的两种运行方式不给，因为标准输入输出要用来传命令：写了 `--allow-console` 时退出码是 2 |
 | `system.Console@1` | 同上 |
 | `system.Clock@1`、`system.Events@1` | 直接就有。只计时、只在线内传消息，碰不到外面 |
 | `os.Environment@1` | `--allow-env 线全名.键=名字,名字`。只给列出来的变量，连同参数和当前目录。等号后面空着时只给参数和当前目录 |

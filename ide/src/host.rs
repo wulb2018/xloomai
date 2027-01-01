@@ -250,7 +250,7 @@ impl Host {
         let what = json!({"op": "replace", "images": paths});
         if let Err(why) = self.line.ask(what, Duration::from_secs(120)).await {
             // 这时已经是新版本在运行，数据宿主还会接着存。
-            if !why.starts_with("新版本已经换上") {
+            if !why.starts_with(NOT_SAVED) {
                 return Err(why);
             }
             self.faults.push_str(&why);
@@ -315,6 +315,7 @@ impl Line {
             Err(_) => return Err(format!("等了 {} 秒，还没有结果", limit.as_secs())),
         };
         match v["error"].as_str() {
+            Some(why) if v["code"] == "not_saved" => Err(format!("{NOT_SAVED}：{why}")),
             Some(why) => Err(why.to_string()),
             None => Ok(v),
         }
@@ -456,13 +457,21 @@ fn pick_one(all: &[(String, String)], name: &str) -> Result<usize, bool> {
     }
 }
 
+/// 宿主用 `code` 说明是哪一类，不认它的文字（runtime/README.md）。换好了、但是数据没有存盘。
+const NOT_SAVED: &str = "新版本已经换上，但是数据没有存好";
+/// 镜像接不上以前存的数据。
+pub const SAVED_DATA: &str = "存过的数据接不上";
+
 /// 这条是说缺少依赖。
 fn lacks(v: &Value) -> bool {
-    v["reason"].as_str().is_some_and(|r| r.starts_with("缺少依赖"))
+    v["code"] == "missing_dependency"
 }
 
 fn describe(v: &Value) -> String {
-    let reason = v["reason"].as_str().unwrap_or_default();
+    let mut reason = v["reason"].as_str().unwrap_or_default().to_string();
+    if v["code"] == "saved_data" {
+        reason = format!("{SAVED_DATA}：{reason}");
+    }
     match v["strand"].as_str() {
         Some(strand) => format!("{strand}：{reason}\n"),
         None => format!("{reason}\n"),

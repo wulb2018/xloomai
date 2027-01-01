@@ -300,7 +300,7 @@ fn classify_replace(value: json.Value, expected: I64) -> String {
         if ack.is_ok() or reason.is_empty() {
             return "unknown"
         }
-        if reason.starts_with("新版本已经换上，但是数据没有存好：") {
+        if field(v: value, key: "code") == "not_saved" {
             return "unsaved"
         }
         return "rejected"
