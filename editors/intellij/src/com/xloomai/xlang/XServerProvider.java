@@ -54,11 +54,11 @@ public final class XServerProvider implements LspServerSupportProvider {
         if (path.equals(project.getUserData(WARNED))) return;
         project.putUserData(WARNED, path);
         String text = path.isBlank()
-                ? "PATH 里没有 x。请把 x 所在的目录加进 PATH 再重启 IDE，或者在设置里写明它的路径。"
-                : "设置里的路径不是可以运行的程序：" + path;
+                ? "x is not in PATH. Add its folder to PATH and restart the IDE, or set its path in the settings."
+                : "The path in the settings is not a program that can run: " + path;
         NotificationGroupManager.getInstance().getNotificationGroup("X")
-                .createNotification("找不到 X 的编译器", text, NotificationType.WARNING)
-                .addAction(NotificationAction.createSimpleExpiring("打开设置",
+                .createNotification("X compiler not found", text, NotificationType.WARNING)
+                .addAction(NotificationAction.createSimpleExpiring("Open settings",
                         () -> ShowSettingsUtil.getInstance().showSettingsDialog(project, XConfigurable.class)))
                 .notify(project);
     }

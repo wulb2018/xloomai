@@ -4,8 +4,8 @@
     <version>0.1.1</version>
     <vendor>xloomai</vendor>
     <description><![CDATA[
-        <p>X 语言：语法高亮、诊断、快速修复、悬停、跳转、补全、格式化。</p>
-        <p>需要 X 的编译器 <code>x</code>。默认从 PATH 里找，也可以在“设置 → 语言和框架 → X”里写明路径。</p>
+        <p>Support for the X language: syntax highlighting, diagnostics, quick fixes, hover, go to definition, completion, and formatting.</p>
+        <p>Needs the X compiler <code>x</code>. The plugin looks for it in PATH; you can also set its path in Settings | Languages &amp; Frameworks | X.</p>
     ]]></description>
     <!-- 官方的 LSP 接口从 2024.1 起才有状态栏的入口。 -->
     <idea-version since-build="241"/>

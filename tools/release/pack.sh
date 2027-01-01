@@ -9,7 +9,7 @@ intellij() {
         done
     fi
     if [ -z "$ide" ]; then
-        echo "没有找到 2024.1 的 JetBrains IDE，包里不放 IntelliJ 插件。装在别处时用 X_IDE 指定。" >&2
+        echo "JetBrains IDE 2024.1 not found; the package will not include the IntelliJ plugin. If it is installed elsewhere, set X_IDE." >&2
         return
     fi
     java="$ide/jbr/bin/java.exe"
@@ -67,11 +67,11 @@ main() {
     elif [[ $# == 2 && $1 == all && $2 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; then label=$2
     elif [[ $# != 0 ]]; then echo 'pack.sh [--commit <revision>]' >&2; exit 2; fi
     commit=$(git rev-parse --verify --end-of-options "$ref^{commit}")
-    git cat-file -e "$commit:LICENSE" 2>/dev/null || { echo '缺少 LICENSE，不能出包' >&2; exit 1; }
+    git cat-file -e "$commit:LICENSE" 2>/dev/null || { echo 'LICENSE is missing; cannot build the package' >&2; exit 1; }
     command -v cargo >/dev/null || PATH="$PATH:$(cygpath "$USERPROFILE")/.cargo/bin"
     unset CARGO_BUILD_TARGET CARGO_TARGET_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
     mkdir -p tools/release/out target/dist
-    if [[ -n $label && -e tools/release/out/$label ]]; then echo "批次已存在" >&2; exit 1; fi
+    if [[ -n $label && -e tools/release/out/$label ]]; then echo "this batch already exists" >&2; exit 1; fi
     repo=$PWD
     stage=$(mktemp -d "$repo/target/dist/batch.XXXXXXXX")
     trap 'cd "$repo"; rm -rf -- "${stage:?}"' EXIT
@@ -80,7 +80,7 @@ main() {
     git -c core.autocrlf=false archive "$commit" > "$stage/source.tar"
     tar -xf "$stage/source.tar" -C "$stage/src"
     cd "$stage/src"
-    [[ -s LICENSE && ! -L LICENSE ]] || { echo 'LICENSE 必须是非空文件' >&2; exit 1; }
+    [[ -s LICENSE && ! -L LICENSE ]] || { echo 'LICENSE must be a non-empty file' >&2; exit 1; }
     version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+[-.a-zA-Z0-9]*$ ]]
     local win=x-$version-windows-x64 lin=x-$version-linux-x64 ide=x-ide-$version-windows-x64 name

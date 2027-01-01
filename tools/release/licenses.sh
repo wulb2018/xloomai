@@ -27,14 +27,14 @@ tr -d '\r' < "$work/tree" | sed -E 's/ \(\*\)$//; s/ \(proc-macro\)\|/|/' | sort
     awk -F'|' '$1 ~ /^[^ ]+ v[^ ]+$/ { sub(/ v/, "|", $1); print $1 "|" $2 "|" $3 }' > "$work/list"
 # 仓库自己的 crate 都有路径。别的样子（例如 git 依赖）这里不认得，不能悄悄漏掉。
 odd=$(tr -d '\r' < "$work/tree" | awk -F'|' '$0 != "" && $1 !~ /^[^ ]+ v[^ ]+( \(proc-macro\))?$/ && $1 !~ / \(([A-Za-z]:|\/)[^)]*\)$/' | sort -u)
-[ -z "$odd" ] || { printf '不认得这些依赖：\n%s\n' "$odd" >&2; exit 1; }
-[ -s "$work/list" ] || { echo "cargo tree 没有列出依赖" >&2; exit 1; }
+[ -z "$odd" ] || { printf 'unknown dependencies:\n%s\n' "$odd" >&2; exit 1; }
+[ -s "$work/list" ] || { echo "cargo tree listed no dependencies" >&2; exit 1; }
 
 notices="$(dirname "$0")/notices"
 check_hash() {
     local digest
     digest=$(sha256sum -- "$1")
-    [[ ${digest%% *} == "$2" ]] || { echo "摘要不符，请复核 $1" >&2; exit 1; }
+    [[ ${digest%% *} == "$2" ]] || { echo "digest mismatch; review $1" >&2; exit 1; }
 }
 
 # 将已核对的原文作为单独的目录交给同一个扫描和去重步骤。
@@ -50,8 +50,8 @@ sdk=0
 while IFS='|' read -r name version license url; do
     dir=
     for s in "${sources[@]}"; do [ ! -d "$s$name-$version" ] || dir="$s$name-$version"; done
-    [ -n "$dir" ] || { echo "本机没有 $name $version 的源码" >&2; exit 1; }
-    [ -n "$license" ] || { echo "$name $version 没有写许可证" >&2; exit 1; }
+    [ -n "$dir" ] || { echo "no source for $name $version on this computer" >&2; exit 1; }
+    [ -n "$license" ] || { echo "$name $version does not state a license" >&2; exit 1; }
     case "$name-$version" in
         cranelift-assembler-x64-0.132.3|cranelift-bitset-0.132.3|wasmtime-internal-core-45.0.3)
             supplement "$name-$version" wasmtime.txt 268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5 ;;
@@ -68,7 +68,7 @@ done < "$work/list" > "$work/dirs"
 # WebView2LoaderStatic.lib 由 MSVC 静态链接，不在 cargo tree 里。
 if [[ ${4:-} == desktop ]]; then
     [[ $target == x86_64-pc-windows-msvc && $sdk == 1 ]] ||
-        { echo '请复核 IDE 使用的 webview2-com-sys 版本和微软 SDK 许可' >&2; exit 1; }
+        { echo 'review the webview2-com-sys version used by the IDE and the Microsoft SDK license' >&2; exit 1; }
     echo 'Microsoft WebView2 SDK|1.0.3800.47|BSD-3-Clause|https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47/License' >> "$work/list"
     supplement sdk microsoft-webview2-sdk.txt 9995174528dba139ca753d02d8667dbec49f65ab17e65c643a914f2b58cfb4a2 >> "$work/dirs"
 fi
@@ -92,7 +92,7 @@ awk -F'|' -v dirs="$work/dirs" -v files="$work/files" -v missing="$work/missing"
             found = 1
             text = ""
             while ((ok = (getline line < all[i])) > 0) { sub(/[ \t\r]+$/, "", line); text = text line "\n" }
-            if (ok < 0 || text == "") { print "读不了 " all[i] > "/dev/stderr"; exit 1 }
+            if (ok < 0 || text == "") { print "cannot read " all[i] > "/dev/stderr"; exit 1 }
             close(all[i])
             if (!(text in users)) order[++m] = text
             users[text] = users[text] $1 " " $2 "（" substr(all[i], length(dir) + 2) "）\n"
@@ -106,7 +106,7 @@ awk -F'|' -v dirs="$work/dirs" -v files="$work/files" -v missing="$work/missing"
         print m + 0 > count
     }' "$work/list" > "$work/texts.txt"
 if [[ -s "$work/missing" ]]; then
-    echo '缺少以下依赖的许可证原文，停止打包' >&2
+    echo 'packaging stopped; license text is missing for these dependencies' >&2
     cat "$work/missing" >&2
     exit 1
 fi
@@ -130,4 +130,4 @@ rows() { awk -F'|' '{ printf "| %s | %s | `%s` | %s |\n", $1, $2, $3, "<" ($4 !=
     printf '\n## 全部\n\n| 库 | 版本 | 许可证 | 网址 |\n|---|---|---|---|\n'
     rows "$work/list"
 } > "$to/README.md"
-echo "许可声明：$(wc -l < "$work/list" | tr -d ' ') 个库，$(cat "$work/count") 份原文，没有原文的 $(wc -l < "$work/missing" | tr -d ' ') 个"
+echo "license notices: $(wc -l < "$work/list" | tr -d ' ') libraries, $(cat "$work/count") license texts, $(wc -l < "$work/missing" | tr -d ' ') without a license text"

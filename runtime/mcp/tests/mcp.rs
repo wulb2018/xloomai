@@ -76,7 +76,10 @@ fn names(s: &Server) -> Vec<String> {
 fn soon(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
-        assert!(start.elapsed() < Duration::from_secs(10), "等不到：{what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -120,7 +123,7 @@ fn everything(s: &Server) {
     assert!(s
         .call("echo", json!([1]), LIMIT)
         .unwrap_err()
-        .contains("对象"));
+        .contains("must be an object"));
     // 几个线程同时用，慢的不挡快的，回答不会给错人。
     let begin = Instant::now();
     thread::scope(|scope| {
@@ -144,7 +147,7 @@ fn everything(s: &Server) {
     let late = s
         .call("sleep", json!({"ms": 3000}), Duration::from_millis(300))
         .unwrap_err();
-    assert!(late.contains("还没有结果"), "{late}");
+    assert!(late.contains("gave no result"), "{late}");
     assert!(
         begin.elapsed() < Duration::from_secs(2),
         "{:?}",
@@ -177,13 +180,13 @@ fn an_old_program() {
     let begin = Instant::now();
     let why = s.call("die", json!({}), LIMIT).unwrap_err();
     assert!(
-        why.contains("退出码 3") && why.contains("配置文件坏了"),
+        why.contains("exited with code 3") && why.contains("配置文件坏了"),
         "{why}"
     );
     assert!(s
         .call("echo", json!({}), LIMIT)
         .unwrap_err()
-        .contains("退出码 3"));
+        .contains("exited with code 3"));
     assert!(
         begin.elapsed() < Duration::from_secs(5),
         "{:?}",
@@ -204,7 +207,7 @@ fn a_program_that_is_not_ready() {
         .err()
         .unwrap();
     assert!(
-        why.contains("“假的”") && why.contains("1 秒") && why.contains("正在下载 12%"),
+        why.contains("`假的`") && why.contains("1 seconds") && why.contains("正在下载 12%"),
         "{why}"
     );
     assert!(
@@ -224,7 +227,7 @@ fn a_program_that_stops_reading() {
     assert!(s
         .call("echo", json!({"text": "x".repeat(3_000_000)}), limit)
         .unwrap_err()
-        .contains("还没有结果"));
+        .contains("gave no result"));
     assert!(
         begin.elapsed() < Duration::from_secs(2),
         "{:?}",
@@ -263,7 +266,7 @@ fn gone(one: &mut TcpStream) {
     let timed_out = |k| matches!(k, ErrorKind::WouldBlock | ErrorKind::TimedOut);
     assert!(
         !matches!(&got, Err(e) if timed_out(e.kind())),
-        "还在：{got:?}"
+        "still there: {got:?}"
     );
 }
 
@@ -349,7 +352,10 @@ fn a_program_that_is_not_installed() {
     let why = Server::start(&how("no-such-program-x", &[]), LIMIT)
         .err()
         .unwrap();
-    assert!(why.contains("找不到程序 no-such-program-x"), "{why}");
+    assert!(
+        why.contains("program `no-such-program-x` not found"),
+        "{why}"
+    );
     if cfg!(windows) {
         // 命令行自己的提示是系统的编码，不能变成乱码。
         let why = Server::start(&how("cmd", &["/c", "no-such-program-x"]), LIMIT)
@@ -427,7 +433,7 @@ fn stopping_ends_the_calls() {
             let begin = Instant::now();
             s.stop();
             let (got, end) = call.join().unwrap();
-            assert!(got.unwrap_err().contains("已经停掉了"));
+            assert!(got.unwrap_err().contains("already stopped"));
             assert!(
                 end - begin < Duration::from_millis(500),
                 "{:?}",
@@ -438,7 +444,7 @@ fn stopping_ends_the_calls() {
         assert!(s
             .call("echo", json!({"text": "a"}), LIMIT)
             .unwrap_err()
-            .contains("已经停掉了"));
+            .contains("already stopped"));
     }
 }
 
@@ -451,13 +457,13 @@ fn sites_that_do_not_work() {
             .unwrap()
     };
     for (path, part) in [
-        ("/login", "写进 headers"),
+        ("/login", "put the key in headers"),
         ("/login", "no key"),
-        ("/page", "没有 MCP 服务（404）"),
-        ("/web", "读不懂"),
-        ("/slow", "等了 2 秒"),
-        ("/cut", "断"),
-        ("/away", "https://other.example.com/mcp，"),
+        ("/page", "no MCP server at this URL (404)"),
+        ("/web", "cannot read the server"),
+        ("/slow", "after 2 seconds"),
+        ("/cut", "disconnected"),
+        ("/away", "https://other.example.com/mcp;"),
     ] {
         let begin = Instant::now();
         let why = why(http.url(path), 2);
@@ -478,5 +484,5 @@ fn sites_that_do_not_work() {
         .port();
     // Windows 会重试两秒才说连不上。
     let why = why(format!("http://127.0.0.1:{free}/mcp"), 10);
-    assert!(why.contains("连不上 127.0.0.1"), "{why}");
+    assert!(why.contains("cannot connect to 127.0.0.1"), "{why}");
 }

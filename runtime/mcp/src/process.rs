@@ -93,7 +93,7 @@ impl StdioContext {
     pub(super) fn command(&self, name: &str, args: &[String]) -> Result<Command, String> {
         let path = Path::new(name);
         if !path.is_absolute() {
-            return Err("核验启动需要绝对路径".into());
+            return Err("a verified start needs an absolute path".into());
         }
         #[cfg(windows)]
         if name.as_bytes().get(1) != Some(&b':')
@@ -102,7 +102,9 @@ impl StdioContext {
                 .extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
         {
-            return Err("核验启动需要盘符绝对路径的 exe".into());
+            return Err(
+                "a verified start needs an absolute path to an .exe with a drive letter".into(),
+            );
         }
         let mut c = prepared(path, args);
         c.current_dir(self.cwd());
@@ -144,20 +146,22 @@ pub fn command(name: &str, args: &[String], env: &[(String, String)]) -> Result<
 fn missing(name: &str) -> String {
     let short = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let hint = match short.trim_end_matches(".exe").trim_end_matches(".cmd") {
-        "npx" | "node" | "npm" => "。要先安装 Node.js",
-        "uvx" | "uv" => "。要先安装 uv",
-        "python" | "python3" => "。要先安装 Python",
-        "docker" => "。要先安装 Docker",
-        _ => "，它可能还没有安装，或者不在 PATH 里",
+        "npx" | "node" | "npm" => "; install Node.js first",
+        "uvx" | "uv" => "; install uv first",
+        "python" | "python3" => "; install Python first",
+        "docker" => "; install Docker first",
+        _ => "; it may not be installed, or it is not in PATH",
     };
-    format!("找不到程序 {name}{hint}")
+    format!("program `{name}` not found{hint}")
 }
 
 pub fn failed(name: &str, e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => missing(name),
-        std::io::ErrorKind::InvalidInput => format!("启动不了 {name}：参数里有不能传给它的字符"),
-        _ => format!("启动不了 {name}：{e}"),
+        std::io::ErrorKind::InvalidInput => format!(
+            "cannot start {name}: an argument contains characters that cannot be passed to it"
+        ),
+        _ => format!("cannot start {name}: {e}"),
     }
 }
 

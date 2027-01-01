@@ -45,7 +45,7 @@ fn step<T>(name: &str, bad: &mut Vec<Bad>, f: impl FnOnce() -> T) -> Option<T> {
             if text.contains("kind: Name(\"fs\")") {
                 return None;
             }
-            bad.push(Bad { kind: format!("崩溃 {at}"), detail: format!("{name}：{text}") });
+            bad.push(Bad { kind: format!("crash {at}"), detail: format!("{name}: {text}") });
             None
         }
     }
@@ -67,14 +67,14 @@ fn codes(p: &x_sema::Program) -> Vec<&'static str> {
 fn outside(d: &Diag, lines: &[usize]) -> Option<String> {
     let room = |line: u32| lines.get((line as usize).wrapping_sub(1)).copied();
     match room(d.line) {
-        None => return Some(format!("{} 在第 {} 行，文件只有 {} 行", d.code, d.line, lines.len())),
-        Some(n) if d.col == 0 || d.col as usize > n + 1 => return Some(format!("{} 在第 {} 行第 {} 列，这一行只有 {n} 个字符", d.code, d.line, d.col)),
+        None => return Some(format!("{} is on line {}, but the file has only {} lines", d.code, d.line, lines.len())),
+        Some(n) if d.col == 0 || d.col as usize > n + 1 => return Some(format!("{} is on line {} column {}, but the line has only {n} characters", d.code, d.line, d.col)),
         _ => {}
     }
     let f = d.fix.as_ref()?;
     match room(f.line) {
         Some(n) if f.col > 0 && (f.col - 1 + f.len) as usize <= n => None,
-        _ => Some(format!("{} 的改法在第 {} 行第 {} 列起 {} 个字符，超出了那一行", d.code, f.line, f.col, f.len)),
+        _ => Some(format!("the fix for {} starts on line {} column {} and covers {} characters, past the end of the line", d.code, f.line, f.col, f.len)),
     }
 }
 
@@ -88,7 +88,7 @@ pub fn judge(path: &Path, text: &str, dir: &Path) -> (Vec<Bad>, Reach) {
     let mut bad = vec![];
     let mut reach = Reach::default();
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let Some(loaded) = step("检查", &mut bad, || load(path, text)) else { return (bad, reach) };
+    let Some(loaded) = step("check", &mut bad, || load(path, text)) else { return (bad, reach) };
     // 读不了的包之类，说清楚就行。
     let Ok(program) = loaded else { return (bad, reach) };
 
@@ -97,7 +97,7 @@ pub fn judge(path: &Path, text: &str, dir: &Path) -> (Vec<Bad>, Reach) {
     for d in &program.report.diags {
         if d.path == here {
             if let Some(why) = outside(&d.diag, &size) {
-                bad.push(Bad { kind: format!("位置 {}", d.diag.code), detail: why });
+                bad.push(Bad { kind: format!("position {}", d.diag.code), detail: why });
             }
         }
         let _ = d.diag.render_json(&d.file);
@@ -114,20 +114,20 @@ pub fn judge(path: &Path, text: &str, dir: &Path) -> (Vec<Bad>, Reach) {
         if tests && !x_syntax::is_test_file(&name) {
             continue;
         }
-        let what = if version == x_xir::Version::V0_1 { "降级（0.1）" } else { "降级" };
+        let what = if version == x_xir::Version::V0_1 { "lowering (0.1)" } else { "lowering" };
         let options = x_lower::Options { xir: version, tests };
         let Some(low) = step(what, &mut bad, || x_lower::lower_with(&program, options)) else { continue };
         for (unit, ds) in &low.invalid {
             let Some(d) = ds.first() else { continue };
-            bad.push(Bad { kind: format!("XIR 不对 {}", d.code), detail: format!("{what}，{unit}：{}", d.message) });
+            bad.push(Bad { kind: format!("invalid XIR {}", d.code), detail: format!("{what}, {unit}: {}", d.message) });
         }
         for (f, d) in &low.diags {
             if !d.code.starts_with("X11") {
-                bad.push(Bad { kind: format!("降级的诊断 {}", d.code), detail: d.message.clone() });
+                bad.push(Bad { kind: format!("lowering diagnostic {}", d.code), detail: d.message.clone() });
             }
             if program.world.files[*f].path == here {
                 if let Some(why) = outside(d, &size) {
-                    bad.push(Bad { kind: format!("位置 {}", d.code), detail: why });
+                    bad.push(Bad { kind: format!("position {}", d.code), detail: why });
                 }
             }
         }
@@ -135,14 +135,14 @@ pub fn judge(path: &Path, text: &str, dir: &Path) -> (Vec<Bad>, Reach) {
             continue;
         }
         reach.lowered = true;
-        step("工具说明", &mut bad, || {
+        step("tool descriptions", &mut bad, || {
             x_lower::tools::document(&x_lower::tools::describe(&program));
             x_lower::tools::describe_built(&program);
         });
         // 一个测试也没有的测试单元，`x test` 不编译它。
         for unit in low.units.iter().filter(|u| !u.library && !(u.test && u.tests.is_empty())) {
             let out = dir.join("a.xs");
-            match step("代码生成", &mut bad, || x_codegen::build(unit, &out)) {
+            match step("code generation", &mut bad, || x_codegen::build(unit, &out)) {
                 Some(Ok(())) => reach.images += 1,
                 Some(Err(e)) => {
                     let text = format!("{e:#}");
@@ -152,7 +152,7 @@ pub fn judge(path: &Path, text: &str, dir: &Path) -> (Vec<Bad>, Reach) {
                     }
                     // 名字每个例子都不同，去掉以后才能归类。
                     let kind: String = text.split('`').step_by(2).collect::<String>().chars().filter(|c| !c.is_ascii_digit()).take(60).collect();
-                    bad.push(Bad { kind: format!("编译失败 {kind}"), detail: format!("{what}，{}：{text}", unit.name) });
+                    bad.push(Bad { kind: format!("build failed {kind}"), detail: format!("{what}, {}: {text}", unit.name) });
                 }
                 None => {}
             }
@@ -163,32 +163,32 @@ pub fn judge(path: &Path, text: &str, dir: &Path) -> (Vec<Bad>, Reach) {
 
 /// 排版以后诊断不变，再排一次内容不变。
 fn format(path: &Path, text: &str, program: &x_sema::Program, bad: &mut Vec<Bad>) {
-    let once = match step("排版", bad, || x_fmt::format(text)) {
+    let once = match step("format", bad, || x_fmt::format(text)) {
         Some(Ok(s)) => s,
         Some(Err(x_fmt::Error::Internal(why))) => {
             let kind: String = why.chars().filter(|c| !c.is_ascii_digit()).take(40).collect();
-            return bad.push(Bad { kind: format!("排版出错 {kind}"), detail: why });
+            return bad.push(Bad { kind: format!("format failed {kind}"), detail: why });
         }
         _ => return,
     };
-    match step("再排版", bad, || x_fmt::format(&once)) {
+    match step("format again", bad, || x_fmt::format(&once)) {
         Some(Ok(twice)) if twice == once => {}
         Some(Ok(twice)) => {
-            let line = once.lines().zip(twice.lines()).find(|(a, b)| a != b).map_or(String::new(), |(a, b)| format!("{a:?} 变成 {b:?}"));
-            bad.push(Bad { kind: "排版两次不一样".into(), detail: line });
+            let line = once.lines().zip(twice.lines()).find(|(a, b)| a != b).map_or(String::new(), |(a, b)| format!("{a:?} became {b:?}"));
+            bad.push(Bad { kind: "formatting twice gives different text".into(), detail: line });
         }
-        Some(Err(e)) => bad.push(Bad { kind: "排版以后不能再排".into(), detail: format!("{e:?}") }),
+        Some(Err(e)) => bad.push(Bad { kind: "formatted text cannot be formatted again".into(), detail: format!("{e:?}") }),
         None => {}
     }
     // 制表符、缩进和大括号对不上：排版会改掉它们，后面的检查也就不一样了。
     if once == text || codes(program).iter().any(|c| matches!(*c, "X0010" | "X0012")) {
         return;
     }
-    if let Some(Ok(after)) = step("排版后检查", bad, || load(path, &once)) {
+    if let Some(Ok(after)) = step("check after format", bad, || load(path, &once)) {
         let (a, b) = (codes(program), codes(&after));
         if a != b {
             let first = a.iter().find(|c| a.iter().filter(|x| x == c).count() != b.iter().filter(|x| x == c).count()).or(b.first()).copied().unwrap_or_default();
-            bad.push(Bad { kind: format!("排版后诊断变了 {first}"), detail: format!("{a:?} 变成 {b:?}") });
+            bad.push(Bad { kind: format!("diagnostics changed after format {first}"), detail: format!("{a:?} became {b:?}") });
         }
     }
 }
@@ -197,7 +197,7 @@ fn format(path: &Path, text: &str, program: &x_sema::Program, bad: &mut Vec<Bad>
 pub fn raw(file: &PathBuf, content: &[u8]) -> Vec<Bad> {
     let mut bad = vec![];
     if std::fs::write(file, content).is_ok() {
-        step("读文件", &mut bad, || x_sema::load_program(&[&file.to_string_lossy()]).map(|p| p.report.io_errors.len()));
+        step("read file", &mut bad, || x_sema::load_program(&[&file.to_string_lossy()]).map(|p| p.report.io_errors.len()));
     }
     bad
 }

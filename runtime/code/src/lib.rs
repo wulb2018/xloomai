@@ -39,9 +39,10 @@ impl Code {
             .strip_prefix(r"\\?\")
             .filter(|t| t.as_bytes().get(1) == Some(&b':'));
         let folder = plain.map_or(folder, Path::new);
-        let folder = std::path::absolute(folder).map_err(|e| format!("项目目录不对：{e}"))?;
+        let folder =
+            std::path::absolute(folder).map_err(|e| format!("invalid project folder: {e}"))?;
         if !folder.is_dir() {
-            return Err(format!("没有这个项目目录：{}", folder.display()));
+            return Err(format!("project folder not found: {}", folder.display()));
         }
         let client = Client::start(x)?;
         Ok(Self {
@@ -58,7 +59,7 @@ impl Code {
         self.look(file, line, name, "textDocument/definition", |files, got| {
             self.places(files, got).join("\n")
         })?
-        .ok_or_else(|| format!("找不到 {name} 的定义。内置的名字、注释和字符串里的字没有定义"))
+        .ok_or_else(|| format!("no definition found for `{name}`; built-in names and words in comments or strings have no definition"))
     }
 
     /// 名字在哪些地方用到，包括定义的那一处。
@@ -68,11 +69,11 @@ impl Code {
             let more = all.len().saturating_sub(MOST);
             all.truncate(MOST);
             if more > 0 {
-                all.push(format!("（还有 {more} 处，没有列出来）"));
+                all.push(format!("({more} more not listed)"));
             }
             all.join("\n")
         })?
-        .ok_or_else(|| format!("找不到用到 {name} 的地方。内置的名字、注释和字符串里的字查不了"))
+        .ok_or_else(|| format!("no use of `{name}` found; built-in names and words in comments or strings cannot be looked up"))
     }
 
     /// 哪些线提供这个接口。`name` 是接口的成员时，是那些线里实现它的函数。
@@ -84,7 +85,7 @@ impl Code {
             "textDocument/implementation",
             |files, got| self.places(files, got).join("\n"),
         )?
-        .ok_or_else(|| format!("没有线提供 {name}。只有接口和接口的成员能这样查"))
+        .ok_or_else(|| format!("no strand provides `{name}`; only interfaces and their members can be looked up this way"))
     }
 
     /// 名字的类型和文档。
@@ -92,7 +93,9 @@ impl Code {
         self.look(file, line, name, "textDocument/hover", |_, got| {
             got["contents"]["value"].as_str().unwrap_or("").to_string()
         })?
-        .ok_or_else(|| format!("没有关于 {name} 的说明。它可能在注释或者字符串里，或者名字写错了"))
+        .ok_or_else(|| {
+            format!("nothing known about `{name}`; it may be in a comment or string, or misspelled")
+        })
     }
 
     /// 一个文件里有哪些线、工具、函数、记录。缩进和原文一样，看得出谁在谁里面。
@@ -110,7 +113,9 @@ impl Code {
             .map(|n| self.show(&files, &path, n, false))
             .collect();
         if all.is_empty() {
-            return Err(format!("{file} 里没有声明，或者整个文件都读不懂"));
+            return Err(format!(
+                "no declarations in {file}, or the file cannot be parsed"
+            ));
         }
         Ok(all.join("\n"))
     }
@@ -127,11 +132,11 @@ impl Code {
         let path = self.path(file)?;
         let name = name.trim();
         if name.is_empty() {
-            return Err("没有写要找的名字".into());
+            return Err("missing the name to look up".into());
         }
-        let text = read(&path).ok_or_else(|| format!("读不了 {file}"))?;
+        let text = read(&path).ok_or_else(|| format!("cannot read {file}"))?;
         let (at, columns) =
-            find(&text, line, name).ok_or_else(|| format!("{file} 里没有 {name} 这个名字"))?;
+            find(&text, line, name).ok_or_else(|| format!("no name `{name}` in {file}"))?;
         let mut out: Vec<String> = Vec::new();
         for column in columns {
             let (files, got) = self.ask(&path, method, |uri| {
@@ -153,13 +158,13 @@ impl Code {
         if out.len() > 1 {
             out.insert(
                 0,
-                format!("（这一行有 {} 个不同的 {name}，依次是）", out.len()),
+                format!("({} different `{name}` on this line, in order)", out.len()),
             );
         }
         if at + 1 != line {
             out.insert(
                 0,
-                format!("（第 {line} 行没有 {name}，这是第 {} 行的）", at + 1),
+                format!("(no `{name}` on line {line}; this is line {})", at + 1),
             );
         }
         Ok(Some(out.join("\n")))
@@ -210,14 +215,14 @@ impl Code {
                 Component::ParentDir if path != self.folder => {
                     path.pop();
                 }
-                _ => return Err(format!("{file} 不在项目目录里")),
+                _ => return Err(format!("{file} is not in the project folder")),
             }
         }
         if !is_x(&path) {
-            return Err(format!("只能查 .x 文件，{file} 不是"));
+            return Err(format!("only .x files can be looked up; {file} is not one"));
         }
         if !path.is_file() {
-            return Err(format!("没有这个文件：{file}"));
+            return Err(format!("file not found: {file}"));
         }
         // Windows 上 `Search.x` 和 `search.x` 是同一个文件，语言服务器却分大小写：换成磁盘上的写法。
         if cfg!(windows) {
@@ -241,7 +246,7 @@ impl Code {
             walk(root, &mut files);
         }
         // 不能只靠上面的：它可能在跳过的目录里。
-        let text = read(path).ok_or_else(|| format!("读不了 {}", self.name(path)))?;
+        let text = read(path).ok_or_else(|| format!("cannot read {}", self.name(path)))?;
         files.insert(path.into(), text);
         Ok(files)
     }
@@ -256,7 +261,7 @@ impl Code {
             .and_then(Path::file_name)
             .is_some_and(|d| d.to_string_lossy().starts_with("x-std-"));
         match path.file_stem() {
-            Some(module) if std => format!("标准库 std.{}", module.to_string_lossy()),
+            Some(module) if std => format!("standard library std.{}", module.to_string_lossy()),
             _ => path.to_string_lossy().replace('\\', "/"),
         }
     }

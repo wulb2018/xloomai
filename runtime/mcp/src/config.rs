@@ -16,7 +16,7 @@ type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 fn read_with(text: &str, env: Env) -> Result<Vec<Config>, String> {
     let all: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| {
         format!(
-            "MCP 的设置不是正确的 JSON，第 {} 行第 {} 列附近有错",
+            "the MCP settings are not valid JSON; error near line {} column {}",
             e.line(),
             e.column()
         )
@@ -24,11 +24,12 @@ fn read_with(text: &str, env: Env) -> Result<Vec<Config>, String> {
     let servers = all
         .get("mcpServers")
         .and_then(Value::as_object)
-        .ok_or("MCP 的设置里没有 mcpServers 这一项")?;
+        .ok_or("the MCP settings have no mcpServers")?;
     servers
         .iter()
         .map(|(name, v)| {
-            let how = one(v, env).map_err(|e| format!("MCP 服务“{name}”的设置不对：{e}"))?;
+            let how = one(v, env)
+                .map_err(|e| format!("invalid settings for MCP server `{name}`: {e}"))?;
             Ok(Config {
                 name: name.clone(),
                 how,
@@ -38,12 +39,12 @@ fn read_with(text: &str, env: Env) -> Result<Vec<Config>, String> {
 }
 
 fn one(v: &Value, env: Env) -> Result<How, String> {
-    let v = v.as_object().ok_or("应该是一个对象")?;
+    let v = v.as_object().ok_or("expected an object")?;
     let kind = match v.get("type") {
         None if v.contains_key("command") => "stdio",
         None if v.contains_key("url") => "http",
-        None => return Err("要写 command（启动一个程序），或者写 url（连一个网址）".into()),
-        Some(kind) => kind.as_str().ok_or("type 应该是文字")?,
+        None => return Err("write command (start a program) or url (connect to a URL)".into()),
+        Some(kind) => kind.as_str().ok_or("type must be a string")?,
     };
     match kind {
         "stdio" => {
@@ -52,9 +53,9 @@ fn one(v: &Value, env: Env) -> Result<How, String> {
                 None | Some(Value::Null) => Vec::new(),
                 Some(Value::Array(list)) => list
                     .iter()
-                    .map(|a| plain(a).ok_or("args 里应该都是文字".into()).and_then(|a| fill(&a, env)))
+                    .map(|a| plain(a).ok_or("everything in args must be a string".into()).and_then(|a| fill(&a, env)))
                     .collect::<Result<_, String>>()?,
-                Some(_) => return Err("args 应该是一个列表".into()),
+                Some(_) => return Err("args must be a list".into()),
             };
             Ok(How::Stdio { command, args, env: pairs(v, "env", env)? })
         }
@@ -64,15 +65,15 @@ fn one(v: &Value, env: Env) -> Result<How, String> {
             web::check(&url, &headers)?;
             Ok(How::Http { url, headers })
         }
-        "sse" => Err("sse 是旧的连接方式，已经不用了。看看它的说明里有没有 http 的网址，常见的是把结尾的 /sse 换成 /mcp".into()),
-        other => Err(format!("不认识的 type：{other}，只能是 stdio 或 http")),
+        "sse" => Err("sse is an old connection type that is no longer used; look for an http URL in the server's documentation, often the same URL ending in /mcp instead of /sse".into()),
+        other => Err(format!("unknown type `{other}`; use stdio or http")),
     }
 }
 
 fn text(v: &Map<String, Value>, key: &str, env: Env) -> Result<String, String> {
     match v.get(key).and_then(Value::as_str) {
         Some(s) if !s.trim().is_empty() => fill(s, env),
-        _ => Err(format!("缺少 {key}")),
+        _ => Err(format!("missing {key}")),
     }
 }
 
@@ -82,11 +83,11 @@ fn pairs(v: &Map<String, Value>, key: &str, env: Env) -> Result<Vec<(String, Str
         Some(Value::Object(map)) => map
             .iter()
             .map(|(k, v)| {
-                let v = plain(v).ok_or_else(|| format!("{key} 里的 {k} 应该是文字"))?;
+                let v = plain(v).ok_or_else(|| format!("{k} in {key} must be a string"))?;
                 Ok((k.clone(), fill(&v, env)?))
             })
             .collect(),
-        Some(_) => Err(format!("{key} 应该是一个对象")),
+        Some(_) => Err(format!("{key} must be an object")),
     }
 }
 
@@ -115,7 +116,7 @@ fn fill(text: &str, env: Env) -> Result<String, String> {
         match (env(name), other) {
             (Some(value), _) => out.push_str(&value),
             (None, Some(other)) => out.push_str(other),
-            (None, None) => return Err(format!("用到了环境变量 {name}，但是电脑上没有设置它")),
+            (None, None) => return Err(format!("environment variable {name} is used but not set")),
         }
         rest = &rest[at + len + 1..];
     }
@@ -180,28 +181,28 @@ mod tests {
     #[test]
     fn mistakes_are_explained() {
         for (text, part) in [
-            ("{", "不是正确的 JSON"),
-            ("{}", "没有 mcpServers"),
-            (r#"{"mcpServers": {"a": {}}}"#, "“a”"),
+            ("{", "not valid JSON"),
+            ("{}", "no mcpServers"),
+            (r#"{"mcpServers": {"a": {}}}"#, "`a`"),
             (
                 r#"{"mcpServers": {"a": {"type": "stdio"}}}"#,
-                "缺少 command",
+                "missing command",
             ),
             (
                 r#"{"mcpServers": {"a": {"command": "x", "args": "y"}}}"#,
-                "args 应该是一个列表",
+                "args must be a list",
             ),
             (
                 r#"{"mcpServers": {"a": {"command": "${NOPE}"}}}"#,
-                "环境变量 NOPE",
+                "environment variable NOPE",
             ),
             (
                 r#"{"mcpServers": {"a": {"type": "sse", "url": "https://a.com/sse"}}}"#,
-                "旧的连接方式",
+                "old connection type",
             ),
             (
                 r#"{"mcpServers": {"a": {"type": "ftp", "url": "https://a.com"}}}"#,
-                "不认识的 type",
+                "unknown type",
             ),
             (
                 r#"{"mcpServers": {"a": {"url": "http://example.com/mcp"}}}"#,
@@ -213,11 +214,11 @@ mod tests {
             ),
             (
                 r#"{"mcpServers": {"a": {"url": "https://u:p@a.com/mcp"}}}"#,
-                "用户名",
+                "user name",
             ),
             (
                 r#"{"mcpServers": {"a": {"url": "https://a.com", "headers": {"X": "a\r\nB: c"}}}}"#,
-                "换行",
+                "line breaks",
             ),
             (
                 r#"{"mcpServers": {"a": {"url": "https://a.com", "headers": {"Host": "b.com"}}}}"#,

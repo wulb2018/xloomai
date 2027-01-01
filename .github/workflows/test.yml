@@ -1,0 +1,36 @@
+# 在 macOS 上编译每个 crate，并测试编译器。运行时还不支持 macOS，编不过的只列出来。
+# 结果在运行页面的 Summary 里。只用公开仓库免费的标准机器。
+name: macOS
+
+on:
+  push:
+    branches: [master, claude, codex, linux]
+    paths-ignore:
+      - docs/**
+      - site/**
+      - "**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一条分支连着推送时，只测最新的。
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0
+      - run: python3 tools/ci/crates.py

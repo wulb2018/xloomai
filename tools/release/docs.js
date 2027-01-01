@@ -125,4 +125,4 @@ const walk = (dir) => {
     }
 };
 walk(root);
-console.log(`${path.basename(root)}：${cut} 处指向包外的链接改成了普通文字`);
+console.log(`${path.basename(root)}: changed ${cut} links that point outside the package to plain text`);

@@ -33,7 +33,7 @@ strand Bench @1 {
         }
         const body = json.encode(items)
         const back = json.decode[List[Item]](body) else {
-            return "解码失败"
+            return "cannot decode"
         }
         var ids = 0
         var prices = 0.0

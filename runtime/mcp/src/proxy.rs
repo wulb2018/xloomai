@@ -58,11 +58,11 @@ impl Setup {
         } else {
             format!("http://{proxy}")
         };
-        let bad = || "系统里设的代理地址读不懂".to_string();
+        let bad = || "cannot read the proxy address set in the system".to_string();
         let url = url::Url::parse(&full).map_err(|_| bad())?;
         if url.scheme() != "http" {
             return Err(format!(
-                "系统里设的代理是 {} 的，这里只能用 http 的代理",
+                "the system proxy uses {}; only http proxies are supported",
                 url.scheme()
             ));
         }

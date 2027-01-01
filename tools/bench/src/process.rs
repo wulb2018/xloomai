@@ -13,20 +13,20 @@ pub struct Used {
 pub fn run(c: &mut Command) -> Result<Used, String> {
     let program = c.get_program().to_string_lossy().into_owned();
     let start = Instant::now();
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{program}：{e}"))?;
-    let mut errors = child.stderr.take().expect("刚设成管道");
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{program}: {e}"))?;
+    let mut errors = child.stderr.take().expect("just set to a pipe");
     let errors = std::thread::spawn(move || {
         let mut s = vec![];
         let _ = std::io::Read::read_to_end(&mut errors, &mut s);
         String::from_utf8_lossy(&s).into_owned()
     });
     let mut said = vec![];
-    let _ = std::io::Read::read_to_end(child.stdout.as_mut().expect("刚设成管道"), &mut said);
+    let _ = std::io::Read::read_to_end(child.stdout.as_mut().expect("just set to a pipe"), &mut said);
     let (ok, cpu, memory) = wait(&mut child)?;
     let time = start.elapsed();
     let output = String::from_utf8_lossy(&said).into_owned();
     if !ok {
-        return Err(format!("{program} 失败：{}{}", output, errors.join().unwrap_or_default()));
+        return Err(format!("{program} failed: {}{}", output, errors.join().unwrap_or_default()));
     }
     Ok(Used { time, cpu, memory, output })
 }
@@ -80,9 +80,9 @@ pub fn cpu() -> String {
     if cfg!(windows) {
         let out = Command::new("reg").args(["query", r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "/v", "ProcessorNameString"]).output();
         let out = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        out.split("REG_SZ").nth(1).unwrap_or("不知道").trim().to_string()
+        out.split("REG_SZ").nth(1).unwrap_or("unknown").trim().to_string()
     } else {
         let all = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-        all.lines().find_map(|l| l.strip_prefix("model name").and_then(|l| l.split_once(':'))).map_or("不知道".into(), |(_, v)| v.trim().to_string())
+        all.lines().find_map(|l| l.strip_prefix("model name").and_then(|l| l.split_once(':'))).map_or("unknown".into(), |(_, v)| v.trim().to_string())
     }
 }

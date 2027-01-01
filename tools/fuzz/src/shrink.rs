@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 /// 子进程自己死掉时，是什么问题。
 pub fn death(code: Option<i32>) -> (String, String) {
     match code {
-        Some(super::MEMORY_EXIT) => ("吃光内存".into(), format!("超过 {} MB", super::MEMORY >> 20)),
+        Some(super::MEMORY_EXIT) => ("out of memory".into(), format!("over {} MB", super::MEMORY >> 20)),
         // Windows 的栈溢出；Linux 上是信号，没有退出码。
-        Some(-1073741571) | None => ("栈溢出".into(), "递归太深".into()),
-        Some(c) => (format!("进程结束 {c}"), format!("退出码 {c:#x}")),
+        Some(-1073741571) | None => ("stack overflow".into(), "recursion too deep".into()),
+        Some(c) => (format!("process ended {c}"), format!("exit code {c:#x}")),
     }
 }
 
@@ -42,7 +42,7 @@ fn kinds(path: &Path, text: &str) -> Vec<String> {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = std::fs::remove_file(&out);
-                return Some(vec!["卡住".to_string()]);
+                return Some(vec!["hang".to_string()]);
             }
             std::thread::sleep(Duration::from_millis(1));
         };
