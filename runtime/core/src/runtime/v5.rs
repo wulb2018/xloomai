@@ -292,6 +292,9 @@ thread_local! {
     // TLS 只在 invoke 的动态范围内有效。跨线调用时保存并恢复外层上下文。
     // 最后一个是 invoke 自己的栈帧里的一个地址：线的代码用的栈都在它下面。
     static CURRENT: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+    /// 宿主没有受理回调的原因（`ERR_STACK`、`ERR_BAD_CTX`）。线的代码收到以后马上用非法指令停下，
+    /// 由 invoke 换成真正的原因。栈快用完时不能分配内存，所以只记错误码。
+    static REFUSED: std::cell::Cell<i32> = const { std::cell::Cell::new(OK) };
 }
 
 impl<'a> Call<'a> {
@@ -390,6 +393,7 @@ impl<'a> Call<'a> {
         let ptr = running.host();
         let top = &raw const running as usize;
         let prev = CURRENT.with(|c| c.replace((ptr as usize, self as *mut Self as usize, top)));
+        REFUSED.with(|r| r.set(OK));
         // 调用地址来自已检查的描述符、接口表或登记时检查过的回调。
         let result = guard::call(|| unsafe {
             match args {
@@ -403,6 +407,7 @@ impl<'a> Call<'a> {
             }
         });
         CURRENT.with(|c| c.set(prev));
+        let refused = REFUSED.with(|r| r.replace(OK));
         drop(running);
         if self.cancelled {
             return Err(self.report.clone().unwrap_or_else(|| "the call was cancelled".into()));
@@ -410,7 +415,14 @@ impl<'a> Call<'a> {
         if let Some(msg) = self
             .error
             .take()
-            .or_else(|| result.as_ref().err().map(Fault::describe))
+            .or_else(|| {
+                let fault = result.as_ref().err()?;
+                Some(match refused {
+                    ERR_STACK => "stack overflow".into(),
+                    ERR_BAD_CTX => "the host was called outside a running call".into(),
+                    _ => fault.describe(),
+                })
+            })
         {
             // 镜像还映射着，表可以读。
             let trace = result.as_ref().err().map_or(&[][..], |f| &f.trace);
@@ -431,10 +443,12 @@ extern "win64" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -
             pulse::answered();
             return OK;
         }
+        REFUSED.with(|r| r.set(ERR_STACK));
         return ERR_STACK;
     };
     let (expected, ctx, top) = CURRENT.with(|c| c.get());
     if expected != host as usize || ctx == 0 {
+        REFUSED.with(|r| r.set(ERR_BAD_CTX));
         return ERR_BAD_CTX;
     }
     // 不从线内存读取上下文。传入参数先复制，防止跨越嵌套调用持有线内存借用。
