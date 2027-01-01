@@ -14,7 +14,7 @@ const MAX_FILES: usize = 10_000;
 const CACHE: &str = ".x";
 
 fn failed(what: &str, e: io::Error) -> Failure {
-    Failure::Failed(format!("{what}失败：{e}"))
+    Failure::Failed(format!("cannot {what}: {e}"))
 }
 
 /// 路径里的一段。除了规范写明的，还排除 Windows 上不能用或含义不同的名字，免得项目换个系统就打不开。
@@ -48,7 +48,7 @@ fn read(path: &Path, name: &str) -> Result<Vec<u8>, Failure> {
     let file = File::open(path).and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut data));
     match file {
         Err(e) if e.kind() == ErrorKind::NotFound => Err(Failure::Missing(name.into())),
-        Err(e) => Err(failed(&format!("读取 {name} "), e)),
+        Err(e) => Err(failed(&format!("read {name}"), e)),
         Ok(n) if n as u64 > MAX_FILE => Err(Failure::TooLarge(name.into())),
         Ok(_) => Ok(data),
     }
@@ -91,7 +91,7 @@ impl Opened {
                         Err(bad())
                     }
                 }
-                Err(e) => return Err(failed(&format!("查看 {name} "), e)),
+                Err(e) => return Err(failed(&format!("look up {name}"), e)),
             };
             let wanted = if i + 1 == parts.len() {
                 meta.is_file()
@@ -107,7 +107,7 @@ impl Opened {
         match at.canonicalize() {
             Ok(real) if real == at => Ok((path, true)),
             Ok(_) => Err(bad()),
-            Err(e) => Err(failed(&format!("查看 {name} "), e)),
+            Err(e) => Err(failed(&format!("look up {name}"), e)),
         }
     }
 
@@ -115,7 +115,14 @@ impl Opened {
         let mut found = vec![];
         let mut dirs = vec![(self.root.clone(), String::new())];
         while let Some((dir, prefix)) = dirs.pop() {
-            let what = format!("列出 {} ", if prefix.is_empty() { "项目" } else { &prefix });
+            let what = format!(
+                "list {}",
+                if prefix.is_empty() {
+                    "the project"
+                } else {
+                    &prefix
+                }
+            );
             for entry in fs::read_dir(&dir).map_err(|e| failed(&what, e))? {
                 let entry = entry.map_err(|e| failed(&what, e))?;
                 let name = entry.file_name();
@@ -132,7 +139,7 @@ impl Opened {
                     dirs.push((path, format!("{full}/")));
                 } else if kind.is_file() && source(name) {
                     if found.len() == MAX_FILES {
-                        return Err(Failure::Failed(format!("文件超过 {MAX_FILES} 个")));
+                        return Err(Failure::Failed(format!("more than {MAX_FILES} files")));
                     }
                     // 太大的读不了也改不了，所以没有版本。
                     let (size, rev) = match read(&path, &full) {
@@ -182,7 +189,7 @@ impl Opened {
         if steps.is_empty() {
             return Ok(());
         }
-        let stage = Stage::new(&self.root).map_err(|e| failed("准备写入", e))?;
+        let stage = Stage::new(&self.root).map_err(|e| failed("prepare to write", e))?;
         for (i, step) in steps.iter().enumerate() {
             let save = |kind: &str, data: &Option<Vec<u8>>| match data {
                 Some(data) => stage.save(kind, i, data, &step.path),
@@ -190,7 +197,7 @@ impl Opened {
             };
             save("new", &step.new)
                 .and_then(|_| save("old", &step.old))
-                .map_err(|e| failed(&format!("写入 {} ", step.name), e))?;
+                .map_err(|e| failed(&format!("write {}", step.name), e))?;
         }
         let mut dirs = vec![];
         for (i, step) in steps.iter().enumerate() {
@@ -217,11 +224,11 @@ impl Opened {
             stage.keep();
             let why = match e {
                 Failure::Failed(why) => why,
-                _ => "文件在写入时又变了".into(),
+                _ => "a file changed again while it was being written".into(),
             };
             return Err(Failure::Failed(format!(
-                "{why}，而且 {} 没能恢复，原来的内容在项目的 {CACHE} 目录里",
-                lost.join("、")
+                "{why}, and {} could not be restored; the old content is in the {CACHE} directory of the project",
+                lost.join(", ")
             )));
         }
         Ok(())
@@ -282,7 +289,7 @@ impl Opened {
         } else {
             retry(|| fs::remove_file(&step.path))
         };
-        done.map_err(|e| failed(&format!("写入 {} ", step.name), e))
+        done.map_err(|e| failed(&format!("write {}", step.name), e))
     }
 }
 
@@ -326,7 +333,7 @@ impl Stage {
             Ok(()) => fs::write(cache.join(".gitignore"), "*\n")?,
             Err(e) => match fs::symlink_metadata(&cache) {
                 Ok(meta) if meta.is_dir() => {}
-                Ok(_) => return Err(io::Error::other(format!("{CACHE} 不是目录"))),
+                Ok(_) => return Err(io::Error::other(format!("{CACHE} is not a directory"))),
                 Err(_) => return Err(e),
             },
         }

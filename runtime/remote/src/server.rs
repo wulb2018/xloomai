@@ -27,7 +27,7 @@ pub async fn accept(s: TcpStream, security: &ServerSecurity, iface: &Interface) 
         }
     })
     .await
-    .map_err(|_| "RPC 握手超时")?
+    .map_err(|_| "the RPC handshake timed out")?
 }
 impl Session {
     pub fn consumer(&self) -> &x_xir::wire::Decl {
@@ -90,7 +90,7 @@ where
                 last = id;
                 let quota = bytes.clone().try_acquire_many_owned(f.data.len() as u32);
                 if tasks.len() >= LIMIT || quota.is_err() {
-                    out.reply(Frame::error(FAIL, id, "RPC 提供方繁忙".into()))
+                    out.reply(Frame::error(FAIL, id, "the RPC provider is busy".into()))
                         .await?;
                     continue;
                 }
@@ -101,17 +101,17 @@ where
                     let _quota = quota;
                     let reply = tokio::select! {
                         biased;
-                        _=rx=>Err("RPC 调用已取消".into()),
+                        _=rx=>Err("the RPC call was cancelled".into()),
                         answer=job=>answer,
                     };
                     match reply {
                         Ok(data) if data.len() <= MAX_BODY => Frame::new(RETURN, id, data),
-                        Ok(_) => Frame::error(FAIL, id, "RPC 结果过大".into()),
+                        Ok(_) => Frame::error(FAIL, id, "the RPC result is too large".into()),
                         Err(e) => Frame::error(FAIL, id, e),
                     }
                 });
             }
-            _ => return Err("RPC 请求种类、编号或成员无效".into()),
+            _ => return Err("invalid kind, number or member in an RPC request".into()),
         }
     }
 }

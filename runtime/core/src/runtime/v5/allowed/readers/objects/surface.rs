@@ -12,7 +12,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("离线运行不能打开图形表面".into());
+            return Err("offline: cannot open graphics surfaces".into());
         }
         self.install_allowed(strand, key, What::Graphics(Arc::new(policy)), false, wait)
     }

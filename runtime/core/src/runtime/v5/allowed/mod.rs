@@ -12,7 +12,7 @@ mod streams;
 use drain::Gate;
 pub use drain::LocalDrain;
 pub(super) use drain::Turn;
-pub use streams::{Console, Zone};
+pub use streams::{Console, Stdio, Zone};
 mod environment;
 pub use environment::{Environment, Startup};
 mod events;
@@ -47,6 +47,15 @@ pub enum Allow {
     Folder { dir: PathBuf, can_write: bool },
     /// 一个程序的完整路径。
     Program(PathBuf),
+    /// 同 `Folder`，std.os 的 Files、Directory、Changes 也能用。权限不比 std.fs.Folder 多：
+    /// 不能建链接、改权限、彻底删除。
+    Place { dir: PathBuf, can_write: bool },
+    /// 同 `Program`，std.os.Sessions 也能用，可以发信号。
+    Tool(PathBuf),
+    /// 宿主自己的标准输入输出，给 std.cli.Terminal 和 std.system.Console。
+    Stdio(Arc<Stdio>),
+    /// 启动参数、当前目录和列出来的环境变量。
+    Environment(Environment),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -84,6 +93,7 @@ enum Kind {
     Listener,
     Resolver,
     Console,
+    Terminal,
     Clock,
     Environment,
     Events,
@@ -130,6 +140,7 @@ pub(super) enum Contract {
     Listener,
     Resolver,
     Console,
+    Terminal,
     Clock,
     Environment,
     Events,
@@ -146,11 +157,11 @@ impl Kind {
     }
     fn noun(self) -> &'static str {
         match self {
-            Self::Folder => "文件夹",
-            Self::Files => "文件对象",
-            Self::Directory => "目录项",
-            Self::Changes => "目录观察",
-            Self::Sessions => "进程会话",
+            Self::Folder => "folder",
+            Self::Files => "file object",
+            Self::Directory => "directory entry",
+            Self::Changes => "directory watch",
+            Self::Sessions => "program session",
             Self::Links => "Links",
             Self::Supervisor => "Supervisor",
             Self::Gui => "Gui",
@@ -179,12 +190,13 @@ impl Kind {
             Self::Udp => "Udp",
             Self::Listener => "Listener",
             Self::Resolver => "Resolver",
-            Self::Console => "标准流",
-            Self::Clock => "时钟",
-            Self::Environment => "启动环境",
-            Self::Events => "事件队列",
-            Self::Native => "原生适配器",
-            Self::Program => "程序",
+            Self::Console => "standard stream",
+            Self::Terminal => "terminal",
+            Self::Clock => "clock",
+            Self::Environment => "startup environment",
+            Self::Events => "event queue",
+            Self::Native => "native adapter",
+            Self::Program => "program",
         }
     }
     fn iface(self) -> &'static str {
@@ -223,17 +235,18 @@ impl Kind {
             Self::Listener => "std.net.Listener@1",
             Self::Resolver => "std.net.Resolver@1",
             Self::Console => "std.system.Console@1",
+            Self::Terminal => "std.cli.Terminal@1",
             Self::Clock => "std.system.Clock@1",
             Self::Events => "std.system.Events@1",
             Self::Native => "NativeApi@1",
-            Self::Folder => "std.fs.Folder@1、std.system.Folder@1 或 std.system.Readers@1",
-            Self::Program => "std.process.Program@1 或 std.system.Program@1",
+            Self::Folder => "std.fs.Folder@1, std.system.Folder@1 or std.system.Readers@1",
+            Self::Program => "std.process.Program@1 or std.system.Program@1",
         }
     }
 }
 
 impl Contract {
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 42] = [
         Self::Files,
         Self::Directory,
         Self::Changes,
@@ -268,6 +281,7 @@ impl Contract {
         Self::Resolver,
         Self::Clock,
         Self::Console,
+        Self::Terminal,
         Self::Environment,
         Self::Events,
         Self::Readers,
@@ -314,6 +328,7 @@ impl Contract {
             Self::Resolver => Kind::Resolver,
             Self::Clock => Kind::Clock,
             Self::Console => Kind::Console,
+            Self::Terminal => Kind::Terminal,
             Self::Events => Kind::Events,
             Self::Folder | Self::SystemFolder | Self::Readers => Kind::Folder,
             Self::Program | Self::SystemProgram => Kind::Program,
@@ -356,6 +371,7 @@ impl Contract {
             Self::Listener => "std.net.Listener",
             Self::Resolver => "std.net.Resolver",
             Self::Console => "std.system.Console",
+            Self::Terminal => "std.cli.Terminal",
             Self::Clock => "std.system.Clock",
             Self::Events => "std.system.Events",
             Self::Folder => "std.fs.Folder",
@@ -405,6 +421,7 @@ impl Contract {
         static DIRECTORY: OnceLock<Abi> = OnceLock::new();
         static CLOCK: OnceLock<Abi> = OnceLock::new();
         static CONSOLE: OnceLock<Abi> = OnceLock::new();
+        static TERMINAL: OnceLock<Abi> = OnceLock::new();
         static EVENTS: OnceLock<Abi> = OnceLock::new();
         static FOLDER: OnceLock<Abi> = OnceLock::new();
         static SYSTEM_FOLDER: OnceLock<Abi> = OnceLock::new();
@@ -446,6 +463,7 @@ impl Contract {
             Self::Listener => (&LISTENER, include_str!("net-listener.xir")),
             Self::Resolver => (&RESOLVER, include_str!("net-resolver.xir")),
             Self::Console => (&CONSOLE, include_str!("system-console.xir")),
+            Self::Terminal => (&TERMINAL, include_str!("cli-terminal.xir")),
             Self::Clock => (&CLOCK, include_str!("system-clock.xir")),
             Self::Events => (&EVENTS, include_str!("system-events.xir")),
             Self::Folder => (&FOLDER, include_str!("folder.xir")),
@@ -461,7 +479,10 @@ impl Contract {
                 iface: unit.ifaces[0].clone(),
                 types: unit.types.clone(),
             });
-            (unit, codec.expect("放行的接口布局有误"))
+            (
+                unit,
+                codec.expect("the granted interface has the wrong layout"),
+            )
         })
     }
 }
@@ -476,7 +497,7 @@ pub(super) fn validate(h: &Header, m: &Metadata) -> Result<(), String> {
         };
         let (unit, diags) = parsed.get_or_insert_with(|| x_xir::check(&m.info.types));
         if !diags.is_empty() {
-            return Err(format!("{} 的类型表无效", iface.name));
+            return Err(format!("invalid type table of {}", iface.name));
         }
         same_layout(&contract.abi().0, iface, &unit.types, &[])?;
     }
@@ -491,9 +512,9 @@ pub(in crate::runtime) fn user_given(iface: &IfaceInfo) -> bool {
 /// 这种依赖由人放行，说明时怎么称呼。
 pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str> {
     if iface.major == 1 && iface.name.ends_with(".NativeApi") {
-        return Some("原生适配器");
+        return Some("native adapter");
     }
-    let project = || project::provides(iface).then_some("项目");
+    let project = || project::provides(iface).then_some("project");
     Kind::of(iface).map(Kind::noun).or_else(project)
 }
 
@@ -530,29 +551,67 @@ enum What {
         Option<Arc<OnceLock<()>>>,
     ),
     Console(Arc<streams::Endpoints>),
+    Stdio(Arc<Stdio>),
     Clock(streams::Clock),
     Environment(Arc<Environment>),
     Events(events::Events),
     Native(Arc<NativeAdapter>),
-    Folder(Folder),
-    Program(Arc<Program>),
+    /// 后一个在时，std.os 的文件接口也由它提供。
+    Folder(Folder, Option<Arc<x_files::objects::Root>>),
+    /// 后一个在时，std.os.Sessions 也由它提供。
+    Program(Arc<Program>, Option<Arc<crate::program::session::Grant>>),
 }
 impl What {
     fn matches(&self, iface: &IfaceInfo) -> bool {
         match self {
             Self::Native(n) => n.matches(iface),
-            _ => Kind::of(iface) == Some(self.kind()),
+            _ => Kind::of(iface).is_some_and(|k| k == self.kind() || self.also(k)),
+        }
+    }
+    /// 一次放行能满足几种接口时，`kind` 以外的那些。
+    fn also(&self, kind: Kind) -> bool {
+        match self {
+            Self::Folder(_, root) => {
+                root.is_some() && matches!(kind, Kind::Files | Kind::Directory | Kind::Changes)
+            }
+            Self::Program(_, sessions) => sessions.is_some() && kind == Kind::Sessions,
+            Self::Stdio(_) => kind == Kind::Console,
+            _ => false,
         }
     }
     fn open(allow: Allow) -> Result<Self, String> {
         Ok(match allow {
-            Allow::Folder { dir, can_write } => Self::Folder(Folder::open(&dir, can_write)?),
-            Allow::Program(path) => Self::Program(Arc::new(Program::open(&path)?)),
+            Allow::Folder { dir, can_write } => Self::Folder(Folder::open(&dir, can_write)?, None),
+            Allow::Program(path) => Self::Program(Arc::new(Program::open(&path)?), None),
+            Allow::Place { dir, can_write } => {
+                let folder = Folder::open(&dir, can_write)?;
+                let rights = x_files::objects::Rights {
+                    write: can_write,
+                    recycle: can_write,
+                    ..Default::default()
+                };
+                let root = x_files::objects::Root::directory(folder.root(), rights)
+                    .map_err(|e| format!("cannot open folder {}: {e}", dir.display()))?;
+                Self::Folder(folder, Some(Arc::new(root)))
+            }
+            Allow::Tool(path) => {
+                let grant = crate::program::session::Grant {
+                    program: Program::open(&path)?,
+                    keys: vec![],
+                    signals: true,
+                };
+                Self::Program(Arc::new(Program::open(&path)?), Some(Arc::new(grant)))
+            }
+            Allow::Stdio(stdio) => Self::Stdio(stdio),
+            Allow::Environment(env) => {
+                environment::check(&env)?;
+                Self::Environment(Arc::new(env))
+            }
         })
     }
     fn kind(&self) -> Kind {
         match self {
-            Self::Folder(_) => Kind::Folder,
+            Self::Folder(..) => Kind::Folder,
             Self::Environment(_) => Kind::Environment,
             Self::Links(..) => Kind::Links,
             Self::Supervisor(..) => Kind::Supervisor,
@@ -580,15 +639,16 @@ impl What {
             Self::Endpoint(k, ..) | Self::Objects(k, ..) => *k,
             Self::Sessions(..) => Kind::Sessions,
             Self::Console(_) => Kind::Console,
+            Self::Stdio(_) => Kind::Terminal,
             Self::Clock(_) => Kind::Clock,
             Self::Events(_) => Kind::Events,
             Self::Native(_) => Kind::Native,
-            Self::Program(_) => Kind::Program,
+            Self::Program(..) => Kind::Program,
         }
     }
     fn place(&self) -> String {
         match self {
-            Self::Folder(f) => f.place(),
+            Self::Folder(f, _) => f.place(),
             Self::Environment(_) => "std.os.Environment@1".into(),
             Self::Supervisor(..) => self.kind().iface().into(),
             Self::Gui(..)
@@ -615,10 +675,11 @@ impl What {
             Self::Endpoint(k, ..) | Self::Objects(k, ..) => k.iface().into(),
             Self::Sessions(..) => Kind::Sessions.iface().into(),
             Self::Console(_) => "std.system.Console@1".into(),
+            Self::Stdio(_) => "the standard streams".into(),
             Self::Clock(_) => "std.system.Clock@1".into(),
             Self::Events(_) => "std.system.Events@1".into(),
             Self::Native(n) => n.name().into(),
-            Self::Program(p) => p.place(),
+            Self::Program(p, _) => p.place(),
         }
     }
 }
@@ -626,6 +687,8 @@ impl What {
 struct Grant {
     strand: String,
     key: String,
+    /// 不是人放行的，见 [`Runtime::provide_basics`]。
+    basic: bool,
     site: Arc<Site>,
 }
 
@@ -637,6 +700,15 @@ pub(super) struct Site {
 }
 
 impl Site {
+    fn new(what: What, gate: Arc<Gate>) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 62);
+        Arc::new(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            gate,
+            what,
+            turns: Arc::new(Semaphore::new(AT_ONCE as usize)),
+        })
+    }
     pub(super) fn revoke_endpoint(&self) {
         self.turns.close();
         self.gate.readers.revoke();
@@ -644,11 +716,43 @@ impl Site {
 }
 
 #[derive(Default)]
-pub(in crate::runtime) struct Allowed(Vec<Grant>);
+pub(in crate::runtime) struct Allowed {
+    sites: Vec<Grant>,
+    basics: bool,
+}
 
 impl Allowed {
+    /// 不用放行就有的接口。
+    pub(in crate::runtime) fn basic(&self, iface: &IfaceInfo) -> bool {
+        self.basics && matches!(Kind::of(iface), Some(Kind::Clock | Kind::Events))
+    }
+    /// 线织入时备好它用到的这类接口。换版本以后接着用同一个，计时不会从头开始。
+    pub(in crate::runtime) fn prepare(&mut self, strand: &str, needs: &[Need]) {
+        for need in needs {
+            if !self.basic(&need.iface) || self.find(strand, &need.key).is_some() {
+                continue;
+            }
+            let what = match Kind::of(&need.iface) {
+                Some(Kind::Clock) => What::Clock(streams::Clock::shared()),
+                _ => match events::Events::new() {
+                    Ok((events, _)) => What::Events(events),
+                    Err(_) => continue,
+                },
+            };
+            let gate = Arc::new(Gate::new(what.place()));
+            if let What::Events(events) = &what {
+                events.start(&gate);
+            }
+            self.sites.push(Grant {
+                strand: strand.into(),
+                key: need.key.clone(),
+                basic: true,
+                site: Site::new(what, gate),
+            });
+        }
+    }
     pub(super) fn endpoints(&self) -> Vec<Arc<Site>> {
-        self.0
+        self.sites
             .iter()
             .filter(|g| matches!(g.site.what, What::Endpoint(..)))
             .map(|g| g.site.clone())
@@ -656,10 +760,10 @@ impl Allowed {
     }
     // 只在还有后台工作时保留旧代。外部的复核凭据不影响回收。
     fn prune(&mut self) {
-        self.0.retain(|g| !g.site.gate.drained());
+        self.sites.retain(|g| !g.site.gate.drained());
     }
     fn find(&self, strand: &str, key: &str) -> Option<&Grant> {
-        self.0
+        self.sites
             .iter()
             .find(|g| g.strand == strand && g.key == key && !g.site.gate.closed())
     }
@@ -673,14 +777,18 @@ impl Allowed {
     }
     /// 放行给这根线的文件夹。
     fn folders(&self, strand: &Strand, undo: bool) -> Vec<Arc<Site>> {
-        self.0
+        self.sites
             .iter()
             .filter(|g| {
                 g.strand == strand.name
-                    && matches!(g.site.what, What::Folder(_))
-                    // 只读对象的依赖不能给程序额外提供工作目录。
+                    && matches!(g.site.what, What::Folder(..))
+                    // 只读对象、文件对象的依赖不能给程序额外提供工作目录。
                     && !strand.needs.iter().any(|n| {
-                        n.key == g.key && Contract::of(&n.iface) == Some(Contract::Readers)
+                        n.key == g.key
+                            && !matches!(
+                                Contract::of(&n.iface),
+                                None | Some(Contract::Folder | Contract::SystemFolder)
+                            )
                     })
                     && Call::bound(strand, &g.key).is_none_or(|id| id == g.site.id)
                     && g.site.gate.accepts(undo)
@@ -710,13 +818,14 @@ impl Inner {
         let kind = what.kind();
         let mut all = self.strands.values();
         let f = all.find(|f| !f.retired && f.name == strand);
-        let f = f.ok_or_else(|| Unused::Absent(format!("没有线 {strand}")))?;
+        let f = f.ok_or_else(|| Unused::Absent(format!("there is no strand {strand}")))?;
         let need = f.needs.iter().find(|n| n.key == key);
-        let need = need.ok_or_else(|| Unused::Absent(format!("{strand} 没有依赖 {key}")))?;
+        let need =
+            need.ok_or_else(|| Unused::Absent(format!("{strand} has no dependency {key}")))?;
         let iface = &need.iface;
         if !what.matches(iface) {
             return Err(Unused::Unfit(format!(
-                "{strand} 的依赖 {key} 是 {}@{}，不是{}（{}）",
+                "dependency {key} of {strand} is {}@{}, but the grant is for {} ({})",
                 iface.name,
                 iface.major,
                 kind.noun(),
@@ -725,7 +834,7 @@ impl Inner {
         }
         if !f.waits() {
             return Err(Unused::Unfit(format!(
-                "{strand} 是旧格式的镜像，要重新编译"
+                "the image of {strand} has an old format; build it again"
             )));
         }
         if let (What::Native(adapter), Some(metadata)) = (what, &f.plan.native) {
@@ -738,7 +847,7 @@ impl Inner {
         let mut rest = self.strands.values();
         if !rest.any(|f| !f.retired && f.name == strand) {
             let has = |g: &Grant| needs.iter().any(|n| n.key == g.key);
-            for g in &self.allowed.0 {
+            for g in &self.allowed.sites {
                 if g.strand == strand && !has(g) {
                     g.site.gate.forget_early();
                 }
@@ -768,9 +877,15 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：测试运行时不能放行文件夹和程序，请织入假的提供方".into());
+            return Err("offline: the test runtime cannot grant folders and programs; weave a fake provider instead".into());
         }
         self.install_allowed(strand, key, What::open(allow)?, early, wait)
+    }
+
+    /// 以后织入的线直接能用 std.system 的 Clock 和 Events：只计时、只在线内传消息，碰不到外面。
+    /// 别的线提供了同名的键时用那根线的。测试时钟下没有作用。
+    pub fn provide_basics(&self) {
+        self.st().allowed.basics = !self.clock.is_virtual();
     }
 
     fn install_allowed(
@@ -781,7 +896,6 @@ impl Runtime {
         early: bool,
         wait: Duration,
     ) -> Result<(), String> {
-        static NEXT: AtomicU64 = AtomicU64::new(1 << 62);
         let mut replaced = false;
         loop {
             let mut st = self.st();
@@ -794,7 +908,9 @@ impl Runtime {
             }
             if let Some(g) = st.allowed.find(strand, key) {
                 if replaced || !g.site.gate.leave() {
-                    return Err(format!("{strand}.{key} 正在收回或已被另一次放行替换"));
+                    return Err(format!(
+                        "{strand}.{key} is being revoked or was replaced by another grant"
+                    ));
                 }
                 let site = g.site.clone();
                 drop(st);
@@ -808,15 +924,11 @@ impl Runtime {
             if let What::Events(events) = &what {
                 events.start(&gate);
             }
-            st.allowed.0.push(Grant {
+            st.allowed.sites.push(Grant {
                 strand: strand.into(),
                 key: key.into(),
-                site: Arc::new(Site {
-                    id: NEXT.fetch_add(1, Ordering::Relaxed),
-                    gate,
-                    what,
-                    turns: Arc::new(Semaphore::new(AT_ONCE as usize)),
-                }),
+                basic: false,
+                site: Site::new(what, gate),
             });
             break;
         }
@@ -828,8 +940,8 @@ impl Runtime {
     pub fn unused_allowed(&self, all: bool) -> Vec<(String, String)> {
         let st = self.st();
         let mut unused = vec![];
-        for g in &st.allowed.0 {
-            if !g.site.gate.open() {
+        for g in &st.allowed.sites {
+            if !g.site.gate.open() || g.basic {
                 continue;
             }
             let kind = g.site.what.kind();
@@ -841,7 +953,7 @@ impl Runtime {
                 Err(Unused::Absent(_)) if !all => continue,
                 Err(e) => e.why(),
             };
-            let why = format!("放行的{}没有用上：{why}", kind.noun());
+            let why = format!("unused {} grant: {why}", kind.noun());
             unused.push((g.strand.clone(), why));
         }
         unused
@@ -876,7 +988,7 @@ impl Call<'_> {
         let st = self.vm.st();
         let strand = st.strands.get(&self.vm.id)?;
         let id = Self::bound(strand, key)?;
-        let grant = st.allowed.0.iter().find(|g| g.site.id == id)?;
+        let grant = st.allowed.sites.iter().find(|g| g.site.id == id)?;
         let need = strand.needs.iter().find(|n| n.key == *key)?;
         let site = &grant.site;
         if !site.gate.accepts(self.undo) || !site.what.matches(&need.iface) {
@@ -901,7 +1013,7 @@ impl Call<'_> {
             Binding::Builtin(site, c) => (site, c),
             Binding::Native(site, iface) => {
                 let What::Native(adapter) = &site.what else {
-                    return Err("原生授权不匹配".into());
+                    return Err("the native grant does not match".into());
                 };
                 adapter.check(&iface, &self.vm.spec)?;
                 return self.call_native(&site, member, args, ret, act).await;
@@ -909,9 +1021,9 @@ impl Call<'_> {
         };
         let codec = &contract.abi().1;
         let Some((input, output)) = codec.calls.get(member).filter(|_| !act) else {
-            return Err(format!("{} 没有这个成员", contract.iface()));
+            return Err(format!("{} has no such member", contract.iface()));
         };
-        let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
+        let mem = guard::copy_in(args, input.size).ok_or("invalid argument address")?;
         let reply = match contract {
             Contract::Supervisor => self.jobs(site, member, input, mem).await?,
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
@@ -950,6 +1062,7 @@ impl Call<'_> {
                 self.stream_or_clock(site, contract, member, input, mem)
                     .await?
             }
+            Contract::Terminal => self.terminal(site, member, input, mem).await?,
             Contract::Events => self.events(site, member, input, mem).await?,
             Contract::Readers => self.reader(site, member, input, mem).await?,
             Contract::Folder | Contract::SystemFolder => {
@@ -966,7 +1079,7 @@ impl Call<'_> {
             }
             Reply::Cancelled => Ok(1),
             Reply::Broken(why) => {
-                let why = format!("依赖 {}：{why}", self.vm.spec.needs[port]);
+                let why = format!("dependency {}: {why}", self.vm.spec.needs[port]);
                 self.vm.fault(why.clone());
                 Err(why)
             }

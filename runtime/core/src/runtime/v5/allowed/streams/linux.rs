@@ -4,6 +4,24 @@ use std::{
     os::fd::AsRawFd,
 };
 
+/// 宿主自己的标准输入输出，各复制一份。
+pub(super) fn standard() -> Console {
+    use std::os::fd::{AsFd, BorrowedFd};
+    let copy = |fd: BorrowedFd<'_>| fd.try_clone_to_owned().ok().map(File::from);
+    Console {
+        input: copy(io::stdin().as_fd()),
+        output: copy(io::stdout().as_fd()),
+        diagnostic: copy(io::stderr().as_fd()),
+    }
+}
+/// 终端本来就认 ANSI 控制序列。
+pub(super) struct Ansi;
+impl Ansi {
+    pub fn enable() -> Self {
+        Self
+    }
+    pub fn restore(&mut self) {}
+}
 fn attrs(fd: i32) -> io::Result<libc::termios> {
     let mut attrs = std::mem::MaybeUninit::uninit();
     // SAFETY: tcgetattr initializes this termios on success.

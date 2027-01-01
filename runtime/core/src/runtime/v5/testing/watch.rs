@@ -34,20 +34,20 @@ impl Watch {
     ) -> Result<Self, String> {
         let (unit, diags) = x_xir::check(types);
         if !diags.is_empty() {
-            return Err("字段表用到的类型表无效".into());
+            return Err("invalid type table used by the field table".into());
         }
         let mut layouts = Layouts::new(&unit.types);
         let mut fields: Vec<Field> = Vec::new();
         for (name, ty, at) in rows {
             let layout = layouts
                 .of_text(&ty)
-                .map_err(|_| format!("字段 {name} 的类型无效"))?;
+                .map_err(|_| format!("invalid type of field {name}"))?;
             let end = at.checked_add(layout.size as usize);
             let Some(end) = end.filter(|&end| end <= state_size) else {
-                return Err(format!("字段 {name} 超出状态区"));
+                return Err(format!("field {name} is outside the state"));
             };
             if !at.is_multiple_of(layout.align as usize) || fields.iter().any(|f| f.name == name) {
-                return Err(format!("字段 {name} 没有对齐或重复"));
+                return Err(format!("field {name} is misaligned or duplicated"));
             }
             fields.push(Field {
                 name,

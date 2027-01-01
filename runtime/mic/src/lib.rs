@@ -12,7 +12,7 @@ pub fn transcribe_pcm(samples: &[i16]) -> Result<String, String> {
 /// Encode a bounded mono 16 kHz recording for a local dictation worker.
 pub fn dictation_wav(samples: &[i16]) -> Result<Vec<u8>, String> {
     if samples.is_empty() || samples.len() > LONGEST {
-        return Err("录音长度无效".into());
+        return Err("invalid recording length".into());
     }
     Ok(wav(samples))
 }
@@ -41,7 +41,7 @@ impl Recording {
     pub fn finish(self) -> Result<Vec<u8>, String> {
         let samples = self.0.finish()?;
         if samples.is_empty() {
-            return Err("录音时间太短，没有录到声音".into());
+            return Err("the recording is too short, so there is no sound".into());
         }
         Ok(wav(&samples))
     }
@@ -74,7 +74,7 @@ pub fn transcribe(wav: &[u8]) -> Result<String, String> {
     #[cfg(not(windows))]
     {
         let _ = wav;
-        Err("本机听写目前只支持 Windows".into())
+        Err("dictation on this computer only works on Windows".into())
     }
 }
 

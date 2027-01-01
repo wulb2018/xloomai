@@ -49,7 +49,7 @@ impl Port {
     pub(crate) fn missing(&self) -> Option<String> {
         let source = self.source.as_ref()?;
         (!self.optional && source.present().is_none())
-            .then(|| format!("{}（共享区 {}）", self.key, source.name()))
+            .then(|| format!("{} (shared region {})", self.key, source.name()))
     }
     /// 共享区的名字。由宿主直接提供时为空。
     pub(crate) fn shared(&self) -> Option<&str> {
@@ -70,7 +70,7 @@ impl Port {
         for (name, range) in &self.fields {
             segment
                 .check_range(range.start, range.len())
-                .map_err(|e| format!("膜字段 {name}，{e}"))?
+                .map_err(|e| format!("membrane field {name}: {e}"))?
         }
         Ok(())
     }
@@ -109,14 +109,14 @@ impl Binding {
                 && self.field.same_location(&other.field))
         {
             return Err(format!(
-                "X0820：{name} 要改 {} {:?}，但它已被 {holder} 占用",
+                "X0820: {name} wants to change {} {:?}, but {holder} already holds it",
                 self.source.name(),
                 self.range
             ));
         }
         if !same {
             return Err(format!(
-                "共享区 {} 的重叠字段布局不一致",
+                "overlapping fields in shared region {} have different layouts",
                 self.source.name()
             ));
         }
@@ -157,12 +157,12 @@ fn collect(
                         types,
                         &f.ty,
                         base.checked_add(f.offset as usize)
-                            .ok_or("膜记录偏移溢出")?,
+                            .ok_or("membrane record offset overflow")?,
                         bools,
                     )?
                 }
             }
-            _ => return Err(format!("无效的膜字段类型 {ty}")),
+            _ => return Err(format!("invalid membrane field type {ty}")),
         },
     }
     Ok(())
@@ -222,12 +222,14 @@ impl Registry {
         } = d;
         let layout = Layouts::new(types)
             .of_text(ty)
-            .map_err(|_| format!("未知的膜字段布局 {ty}"))?;
+            .map_err(|_| format!("unknown layout of membrane field type {ty}"))?;
         let width = layout.size as usize;
         if !offset.is_multiple_of(layout.align as usize) {
-            return Err(format!("膜字段 {key} 的大小或对齐无效"));
+            return Err(format!("invalid size or alignment of membrane field {key}"));
         }
-        let end = offset.checked_add(width).ok_or("膜字段偏移溢出")?;
+        let end = offset
+            .checked_add(width)
+            .ok_or("membrane field offset overflow")?;
         let writer = flags & 4 != 0;
         let access = if flags & 2 != 0 {
             Access::Layered
@@ -237,14 +239,16 @@ impl Registry {
         let mut bools = vec![];
         collect(types, ty, 0, &mut bools)?;
         if bools.iter().any(|&i| i >= width) {
-            return Err("膜记录的 Bool 偏移越界".into());
+            return Err("a Bool in a membrane record is out of bounds".into());
         }
         // 显式 Plan 继续支持宿主提供的进程内字段。
         if let Some(f) = p.fields.iter().chain(&p.inputs).find(|f| f.name() == key) {
             if f.width() != width
                 || (writer && (!p.fields.iter().any(|g| g.name() == key) || f.access() != access))
             {
-                return Err(format!("膜字段 {key} 的布局或占用不符"));
+                return Err(format!(
+                    "the layout or access of membrane field {key} does not match"
+                ));
             }
             return Ok(bools);
         }

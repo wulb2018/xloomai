@@ -2,6 +2,7 @@
 mod codec;
 pub mod export;
 pub mod preview;
+pub mod program;
 mod resident;
 mod schema;
 use codec::{Codec, Signature};
@@ -45,7 +46,7 @@ impl<'r> Draft<'r> {
     /// 只能由信任的宿主策略或用户在审阅后调用。
     pub fn permit(self) -> Result<Permit<'r>, String> {
         if !self.valid() {
-            return Err("草稿已失效".into());
+            return Err("the draft is no longer valid".into());
         }
         Ok(Permit(self))
     }
@@ -61,38 +62,42 @@ impl Permit<'_> {
 impl<'r> Tools<'r> {
     pub fn bind(rt: &'r Runtime, id: StrandId) -> Result<Self, String> {
         if rt.state(id) != Some(State::Active) {
-            return Err("线尚未激活".into());
+            return Err("the strand is not active yet".into());
         }
-        let info = rt.image_info(id).ok_or("无工具元数据")?;
+        let info = rt.image_info(id).ok_or("there is no tool metadata")?;
         if let Some(reason) = info.tool_document_error() {
             return Err(reason);
         }
         let document = schema::parse(
             info.tool_document
                 .as_deref()
-                .ok_or("缺少可读的 .tools.json")?,
+                .ok_or("there is no readable .tools.json")?,
         )?;
         if document["strand"] != info.strand
             || document["version"] != info.version
             || !document["description"].is_string()
         {
-            return Err("工具说明的线名、主版本或描述无效".into());
+            return Err(
+                "invalid strand name, major version or description in the tool description".into(),
+            );
         }
         let (unit, diags) = x_xir::check(&info.types);
         if !diags.is_empty() || !unit.library || unit.name != info.strand {
-            return Err("镜像类型表无效".into());
+            return Err("invalid type table in the image".into());
         }
         let mut tools = BTreeMap::new();
-        let descriptions = document["tools"].as_array().ok_or("说明缺少 tools 数组")?;
+        let descriptions = document["tools"]
+            .as_array()
+            .ok_or("the tool description has no `tools` array")?;
         if descriptions.len() != info.tools.len() {
-            return Err("工具数量不符".into());
+            return Err("the number of tools does not match".into());
         }
         for (i, tool) in descriptions.iter().enumerate() {
-            let name = tool["name"].as_str().ok_or("工具名无效")?;
+            let name = tool["name"].as_str().ok_or("invalid tool name")?;
             let sig = info
                 .tools
                 .get(name)
-                .ok_or_else(|| format!("镜像未声明 {name}"))?;
+                .ok_or_else(|| format!("the image does not declare {name}"))?;
             let preview = info.previews.contains(name);
             if tool["signature"] != *sig
                 || tool["preview"] != preview
@@ -103,7 +108,9 @@ impl<'r> Tools<'r> {
                         .all(|e| e == "fire" || e == "pay" || e == "reweave")
                 })
             {
-                return Err(format!("工具 {name} 的签名、预览标记或说明不符"));
+                return Err(format!(
+                    "the signature, preview mark or description of tool {name} does not match"
+                ));
             }
             let signature = Signature::parse(sig, &unit.types)?;
             let input = &tool["input_schema"];
@@ -116,10 +123,12 @@ impl<'r> Tools<'r> {
                 || preview
                     != matches!(&signature.result,x_xir::xtype::XType::Named{name,..} if name=="Preview")
             {
-                return Err(format!("工具 {name} 的参数或结果声明不符"));
+                return Err(format!(
+                    "the arguments or result declared for tool {name} do not match"
+                ));
             }
             if tools.insert(name.to_owned(), (i, signature)).is_some() {
-                return Err(format!("工具 {name} 重复"));
+                return Err(format!("duplicate tool {name}"));
             }
         }
         Ok(Self {
@@ -180,7 +189,7 @@ impl<'r> Tools<'r> {
         let (index, sig) = self
             .tools
             .get(name)
-            .ok_or_else(|| format!("未声明工具 {name}"))?;
+            .ok_or_else(|| format!("undeclared tool {name}"))?;
         let input = schema::parse(json)?;
         schema::validate(&self.document["tools"][*index]["input_schema"], &input)?;
         let mut codec = Codec::new(&self.types, self.read_limit);
@@ -225,13 +234,14 @@ impl x_runtime::TestCodec for TestCodec {
     }
     fn validate(&self, rt: &Runtime, id: StrandId, name: &str, data: &[u8]) -> Result<(), String> {
         let tools = Tools::bind(rt, id)?;
-        let (index, sig) = tools.tools.get(name).ok_or("缺少工具")?;
+        let (index, sig) = tools.tools.get(name).ok_or("missing tool")?;
         let mut codec = Codec::new(&tools.types, tools.read_limit);
         let mut obj = serde_json::Map::new();
         for field in &sig.fields {
             let v = codec.read(
                 &x_xir::xtype::parse(&field.ty)?,
-                data.get(field.offset as usize..).ok_or("参数槽过短")?,
+                data.get(field.offset as usize..)
+                    .ok_or("the argument slot is too short")?,
                 0,
             )?;
             obj.insert(field.name.clone(), v);
@@ -243,13 +253,13 @@ impl x_runtime::TestCodec for TestCodec {
     }
     fn json(&self, rt: &Runtime, id: StrandId, name: &str, args: &str) -> (u64, String) {
         let Some(info) = rt.image_info(id) else {
-            return (4, "线未激活".into());
+            return (4, "the strand is not active".into());
         };
         if !info.tools.contains_key(name) {
             return (3, String::new());
         }
         if info.previews.contains(name) {
-            return (2, "测试里不能调用预览工具".into());
+            return (2, "a test cannot call a preview tool".into());
         }
         let tools = match Tools::bind(rt, id) {
             Ok(t) => t,
@@ -261,7 +271,7 @@ impl x_runtime::TestCodec for TestCodec {
         };
         match tools.execute(name, sig, codec, bytes, None, None) {
             Ok(Response::Value(v)) => (0, v.to_string()),
-            Ok(Response::Draft(_)) => (2, "预览工具".into()),
+            Ok(Response::Draft(_)) => (2, "preview tool".into()),
             Err(e) => (2, e),
         }
     }

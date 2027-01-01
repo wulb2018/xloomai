@@ -24,12 +24,13 @@ impl Call<'_> {
             (_, true) => f.gives.get(index),
             _ => f.gives.get(same),
         };
-        let give = give.ok_or("提供端口序号无效")?;
+        let give = give.ok_or("invalid provided port number")?;
         let given = &f.native.as_ref().unwrap().ports;
         if f.state != State::Loading || given.contains_key(&give.key) {
-            return Err("非织入期或重复提供".into());
+            return Err("provided outside weaving, or provided twice".into());
         }
-        let words = guard::copy_in(ptr, give.iface.fields.len() * 8).ok_or("接口表无法读取")?;
+        let words = guard::copy_in(ptr, give.iface.fields.len() * 8)
+            .ok_or("cannot read the interface table")?;
         let entries: Vec<usize> = words
             .as_chunks::<8>()
             .0
@@ -42,7 +43,7 @@ impl Call<'_> {
                     || self.vm.spec.layout(pc, v6::ENTRY).is_err()
             })
         {
-            return Err("接口表含有无效的函数地址".into());
+            return Err("the interface table has an invalid function address".into());
         }
         let key = give.key.clone();
         f.native
@@ -67,7 +68,12 @@ impl Call<'_> {
         act: bool,
         who: Option<StrandId>,
     ) -> Result<Option<Target>, String> {
-        let key = self.vm.spec.needs.get(port).ok_or("依赖序号无效")?;
+        let key = self
+            .vm
+            .spec
+            .needs
+            .get(port)
+            .ok_or("invalid dependency number")?;
         let (id, caller, queue, this, entry, back, watch) = {
             let st = self.vm.st();
             let f = &st.strands[&self.vm.id];
@@ -75,7 +81,7 @@ impl Call<'_> {
                 Some(_) => self.vm.spec.many(port),
                 None => f.needs.iter().find(|n| n.key == *key),
             };
-            let need = need.ok_or("非接口依赖")?;
+            let need = need.ok_or("this dependency is not an interface")?;
             let iface = &need.iface;
             let (slot, field) = iface
                 .fields
@@ -84,7 +90,7 @@ impl Call<'_> {
                 .skip(1)
                 .filter(|(_, f)| !f.ty.starts_with("backward("))
                 .nth(member)
-                .ok_or("接口成员序号无效")?;
+                .ok_or("invalid interface member number")?;
             if act != field.ty.starts_with("act(")
                 || act
                     && !self
@@ -93,7 +99,7 @@ impl Call<'_> {
                         .acts
                         .contains(&(key.clone(), field.name.clone()))
             {
-                return Err("未声明的 act 或错误的调用种类".into());
+                return Err("undeclared `act` or wrong kind of call".into());
             }
             let bound = who.or_else(|| Self::bound(f, key));
             let Some(id) = bound else { return Ok(None) };
@@ -123,7 +129,7 @@ impl Call<'_> {
                 return Ok(None);
             };
             let back = if act {
-                Some(*table.get(slot + 1).ok_or("缺少 backward")?)
+                Some(*table.get(slot + 1).ok_or("missing `backward`")?)
             } else {
                 None
             };
@@ -134,7 +140,7 @@ impl Call<'_> {
                 f.calls.clone(),
                 provider.calls.clone(),
                 table[0],
-                *table.get(slot).ok_or("缺少入口")?,
+                *table.get(slot).ok_or("missing entry")?,
                 back,
                 watch.map(|w| (w, field.ty.ends_with(" commutes"))),
             )
@@ -176,7 +182,7 @@ impl Call<'_> {
     ) -> Result<u64, String> {
         if let Some(remote) = self.remote_target(port) {
             if act {
-                return Err("远程接口不支持 act".into());
+                return Err("a remote interface does not support `act`".into());
             }
             return self
                 .vm
@@ -256,7 +262,7 @@ impl Call<'_> {
         }
         if let Some(remote) = self.remote_target(port) {
             if act {
-                return Err("远程接口不支持 act".into());
+                return Err("a remote interface does not support `act`".into());
             }
             return self.remote_call(remote, member, args, ret).await;
         }
@@ -276,7 +282,7 @@ impl Call<'_> {
         ret: usize,
     ) -> Result<u64, String> {
         if !self.stop.covers(self.vm.id, port, who) {
-            return Err("要调用的线不在正在进行的遍历里".into());
+            return Err("the strand to call is not in a walk that is in progress".into());
         }
         match self.target(port, member, false, Some(who))? {
             Some(target) => self.visit(target, args, ret, false).await,
@@ -359,20 +365,29 @@ impl Call<'_> {
                 let Some(inner) = weak.upgrade() else { return };
                 let run = async {
                     let _turn = if generation.is_open() {
-                        Some(generation.ticket().await.map_err(|_| "提供方已停止")?)
+                        Some(
+                            generation
+                                .ticket()
+                                .await
+                                .map_err(|_| "the provider has stopped")?,
+                        )
                     } else {
                         None
                     };
                     let _cleanup = if _turn.is_none() {
-                        Some(generation.enter_cleanup().map_err(|_| "提供方已停用")?)
+                        Some(
+                            generation
+                                .enter_cleanup()
+                                .map_err(|_| "the provider was deactivated")?,
+                        )
                     } else {
                         None
                     };
                     {
                         let st = Locked::new(&inner);
-                        let f = st.strands.get(&id).ok_or("提供方已拆出")?;
+                        let f = st.strands.get(&id).ok_or("the provider was removed")?;
                         if !Arc::ptr_eq(&f.calls, &generation) || f.faulted.is_some() {
-                            return Err("提供方已换代或断线".into());
+                            return Err("the provider was replaced or broke".into());
                         }
                     }
                     let mut undo = Call::new(Vm::get(&inner, id)?);
@@ -382,13 +397,13 @@ impl Call<'_> {
                         .await?
                         != 0
                     {
-                        return Err("backward 返回非零".into());
+                        return Err("`backward` returned a value other than zero".into());
                     }
                     Ok::<(), String>(())
                 };
                 if let Err(e) = run.await {
                     if let Ok(caller) = Vm::get(&inner, caller_id) {
-                        caller.log(format!("backward 未完成 {e}"))
+                        caller.log(format!("`backward` was not finished: {e}"))
                     }
                 }
                 drop((kept, did))

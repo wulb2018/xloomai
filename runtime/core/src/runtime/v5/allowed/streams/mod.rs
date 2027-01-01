@@ -9,6 +9,8 @@ use x_files::{RawCode, Retry, Source};
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "linux.rs")]
 mod platform;
+mod terminal;
+pub use terminal::Stdio;
 
 /// An explicitly supplied time-zone table. Times are Unix nanoseconds.
 pub struct Zone {
@@ -34,10 +36,31 @@ pub(super) struct Endpoints {
     serial: [Arc<Semaphore>; 3],
     owner: OnceLock<StrandId>,
 }
+impl Endpoints {
+    fn new(ports: Console) -> Self {
+        Self {
+            files: [ports.input, ports.output, ports.diagnostic],
+            disabled: AtomicBool::new(false),
+            serial: std::array::from_fn(|_| Arc::new(Semaphore::new(1))),
+            owner: OnceLock::new(),
+        }
+    }
+}
 pub(super) struct Clock {
     start: Instant,
     zones: Vec<Zone>,
-    owner: OnceLock<StrandId>,
+    /// 只给第一次用它的那一代。为空时各代都能用。
+    owner: Option<OnceLock<StrandId>>,
+}
+impl Clock {
+    /// 没有时区表，换版本以后接着用。
+    pub(super) fn shared() -> Self {
+        Self {
+            start: Instant::now(),
+            zones: vec![],
+            owner: None,
+        }
+    }
 }
 
 impl Runtime {
@@ -49,7 +72,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行真实时钟".into());
+            return Err("offline: cannot grant the real clock".into());
         }
         let mut seen = std::collections::HashSet::new();
         for z in &zones {
@@ -62,12 +85,12 @@ impl Runtime {
                 || !(-1439..=1439).contains(&z.initial)
                 || z.transitions.len() > 8192
             {
-                return Err("时区规则无效".into());
+                return Err("invalid time zone rules".into());
             }
             let mut last = z.start;
             for &(at, m) in &z.transitions {
                 if at <= last || at >= z.end || !(-1439..=1439).contains(&m) {
-                    return Err("时区转换点无效".into());
+                    return Err("invalid time zone transition".into());
                 }
                 last = at;
             }
@@ -78,7 +101,7 @@ impl Runtime {
             What::Clock(Clock {
                 start: Instant::now(),
                 zones,
-                owner: OnceLock::new(),
+                owner: Some(OnceLock::new()),
             }),
             false,
             wait,
@@ -92,15 +115,10 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行真实标准流".into());
+            return Err("offline: cannot grant the real standard streams".into());
         }
-        let streams = Endpoints {
-            files: [ports.input, ports.output, ports.diagnostic],
-            disabled: AtomicBool::new(false),
-            serial: std::array::from_fn(|_| Arc::new(Semaphore::new(1))),
-            owner: OnceLock::new(),
-        };
-        self.install_allowed(strand, key, What::Console(Arc::new(streams)), false, wait)
+        let streams = Arc::new(Endpoints::new(ports));
+        self.install_allowed(strand, key, What::Console(streams), false, wait)
     }
 }
 fn failure(
@@ -161,8 +179,8 @@ impl Clock {
         let mut out = Output::default();
         match member {
             0 => {
-                let name = input.string().ok_or("时区名无效")?;
-                let year = input.i64().ok_or("年份无效")?;
+                let name = input.string().ok_or("invalid time zone name")?;
+                let year = input.i64().ok_or("invalid year")?;
                 const EDGE: i128 = 1439 * 60_000_000_000;
                 let Some(z) = self.zones.iter().find(|z| {
                     z.name == name
@@ -197,7 +215,7 @@ impl Clock {
                 let deadline = input
                     .bytes()
                     .and_then(|v| Input::new(&v).i64())
-                    .ok_or("截止无效")?;
+                    .ok_or("invalid deadline")?;
                 if deadline < 0 {
                     return Ok(failure("clock.sleep_until", 7, None, None));
                 }
@@ -219,7 +237,7 @@ impl Clock {
                     }
                 }
             }
-            _ => return Err("未知时钟成员".into()),
+            _ => return Err("unknown clock member".into()),
         }
         Ok(out.0)
     }
@@ -380,15 +398,29 @@ impl Call<'_> {
         let mut input = Input::new(&data);
         let (response, turn) = match &site.what {
             What::Clock(clock) => {
-                if *clock.owner.get_or_init(|| self.vm.id) != self.vm.id {
-                    return Err("时钟需要重新授权".into());
+                let owner = clock.owner.as_ref();
+                if owner.is_some_and(|o| *o.get_or_init(|| self.vm.id) != self.vm.id) {
+                    return Err("the clock has to be granted again".into());
                 }
                 (clock.call(member, &mut input, &turn.stop).await?, turn)
             }
-            What::Console(ports) => {
-                if *ports.owner.get_or_init(|| self.vm.id) != self.vm.id {
-                    return Err("标准流需要重新授权".into());
-                }
+            What::Console(_) | What::Stdio(_) => {
+                let ports = match &site.what {
+                    What::Stdio(stdio) => {
+                        // 和 std.cli.Terminal 混着用时，先写的先看到。
+                        if stdio.flush(&turn.stop).await?.is_none() {
+                            return Ok(Reply::Cancelled);
+                        }
+                        &stdio.streams
+                    }
+                    What::Console(ports) => {
+                        if *ports.owner.get_or_init(|| self.vm.id) != self.vm.id {
+                            return Err("the standard streams have to be granted again".into());
+                        }
+                        ports
+                    }
+                    _ => unreachable!(),
+                };
                 match Request::decode(member, &mut input, &ports.files) {
                     Err(err) => (err, turn),
                     Ok(req) => {
@@ -417,7 +449,7 @@ impl Call<'_> {
                     }
                 }
             }
-            _ => return Err("标准流或时钟授权无效".into()),
+            _ => return Err("invalid grant for the standard streams or the clock".into()),
         };
         if turn.stop.stopped() || self.interrupted() || !turn.accepts(self.undo) {
             return Ok(Reply::Cancelled);

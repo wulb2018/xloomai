@@ -1,5 +1,5 @@
 //! 只按镜像内 XIR 类型表计算布局，外部 Schema 不参与指针或大小计算。
-use crate::schema;
+use crate::{program::Exit, schema};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 use x_runtime::guard;
@@ -19,7 +19,7 @@ impl Signature {
         let (params, ret) = sig
             .strip_prefix('(')
             .and_then(|s| s.split_once(") -> "))
-            .ok_or("工具签名格式错误")?;
+            .ok_or("invalid tool signature")?;
         let mut fields = vec![];
         let mut layouts = Layouts::new(types);
         let mut sizes = vec![];
@@ -32,12 +32,16 @@ impl Signature {
         {
             match c {
                 '[' => depth += 1,
-                ']' => depth = depth.checked_sub(1).ok_or("签名括号不匹配")?,
+                ']' => {
+                    depth = depth
+                        .checked_sub(1)
+                        .ok_or("unbalanced brackets in the signature")?
+                }
                 ',' if depth == 0 && !params.is_empty() => {
                     let (name, ty) = params[start..i]
                         .trim()
                         .split_once(": ")
-                        .ok_or("参数签名无效")?;
+                        .ok_or("invalid parameter signature")?;
                     sizes.push(layouts.of_text(ty).map_err(|e| e.to_string())?);
                     fields.push(FieldLayout {
                         name: name.into(),
@@ -50,7 +54,7 @@ impl Signature {
             }
         }
         if depth != 0 {
-            return Err("签名括号不匹配".into());
+            return Err("unbalanced brackets in the signature".into());
         }
         let (offsets, layout) = xtype::record(&sizes);
         for (f, off) in fields.iter_mut().zip(offsets) {
@@ -90,27 +94,28 @@ fn args(t: &XType) -> &[XType] {
 }
 fn put(dst: &mut [u8], b: &[u8]) -> Result<(), String> {
     dst.get_mut(..b.len())
-        .ok_or("参数槽越界")?
+        .ok_or("argument slot out of bounds")?
         .copy_from_slice(b);
     Ok(())
 }
 fn get<const N: usize>(src: &[u8]) -> Result<[u8; N], String> {
     src.get(..N)
-        .ok_or("返回槽越界")?
+        .ok_or("return slot out of bounds")?
         .try_into()
-        .map_err(|_| "返回槽长度错误".into())
+        .map_err(|_| "wrong length of the return slot".into())
 }
 fn one(obj: &Value) -> Result<(&str, &Value), String> {
     let o = obj
         .as_object()
         .filter(|m| m.len() == 1)
-        .ok_or("选择需要一个分支")?;
+        .ok_or("a choice needs exactly one case")?;
     let (k, v) = o.iter().next().unwrap();
     Ok((k, v))
 }
 fn block(n: usize) -> Result<Vec<u8>, String> {
     let mut b = Vec::new();
-    b.try_reserve_exact(n).map_err(|_| "无法分配工具参数")?;
+    b.try_reserve_exact(n)
+        .map_err(|_| "cannot allocate the tool arguments")?;
     b.resize(n, 0);
     Ok(b)
 }
@@ -135,7 +140,7 @@ impl<'a> Codec<'a> {
             .iter()
             .find(|d| d.name == key)
             .map(|d| &d.kind)
-            .ok_or_else(|| format!("类型表缺少 {key}"))
+            .ok_or_else(|| format!("the type table has no {key}"))
     }
     fn layout(&mut self, t: &XType) -> Result<Layout, String> {
         self.layouts.of(t).map_err(|e| e.to_string())
@@ -168,19 +173,20 @@ impl<'a> Codec<'a> {
         dst: &mut [u8],
         d: usize,
     ) -> Result<(), String> {
-        let o = v.as_object().ok_or("需要对象")?;
+        let o = v.as_object().ok_or("expected an object")?;
         if let Some(k) = o.keys().find(|k| !fields.iter().any(|f| f.name == **k)) {
-            return Err(format!("多余字段 {k}"));
+            return Err(format!("unknown field {k}"));
         }
         for f in fields {
             let t = xtype::parse(&f.ty)?;
             if !o.contains_key(&f.name) && name(&t) != "Option" {
-                return Err(format!("缺少字段 {}", f.name));
+                return Err(format!("missing field {}", f.name));
             }
             self.write(
                 &t,
                 &v[&f.name],
-                dst.get_mut(f.offset as usize..).ok_or("字段越界")?,
+                dst.get_mut(f.offset as usize..)
+                    .ok_or("field out of bounds")?,
                 d + 1,
             )
             .map_err(|e| format!("{} {e}", f.name))?;
@@ -189,23 +195,23 @@ impl<'a> Codec<'a> {
     }
     fn write(&mut self, t: &XType, v: &Value, dst: &mut [u8], d: usize) -> Result<(), String> {
         if d > 192 {
-            return Err("参数嵌套过深".into());
+            return Err("the arguments are nested too deeply".into());
         }
         let a = args(t);
         let k = name(t);
-        let string = || v.as_str().ok_or("需要字符串");
+        let string = || v.as_str().ok_or("expected a string");
         macro_rules! int {
             ($ty:ty) => {
                 put(
                     dst,
-                    &<$ty>::try_from(schema::integer(v).ok_or("需要整数")?)
-                        .map_err(|_| "整数超出类型范围")?
+                    &<$ty>::try_from(schema::integer(v).ok_or("expected an integer")?)
+                        .map_err(|_| "the integer is out of range for its type")?
                         .to_le_bytes(),
                 )
             };
         }
         match k {
-            "Bool" => put(dst, &[u8::from(v.as_bool().ok_or("需要布尔值")?)]),
+            "Bool" => put(dst, &[u8::from(v.as_bool().ok_or("expected a boolean")?)]),
             "I8" => int!(i8),
             "I16" => int!(i16),
             "I32" => int!(i32),
@@ -217,21 +223,26 @@ impl<'a> Codec<'a> {
             "Tokens" if v.as_u64().is_some() => int!(i64),
             "Duration" => put(
                 dst,
-                &schema::nanos(string()?).ok_or("无效时长")?.to_le_bytes(),
+                &schema::nanos(string()?)
+                    .ok_or("invalid duration")?
+                    .to_le_bytes(),
             ),
             "Char" => {
                 let mut it = string()?.chars();
-                let c = it.next().ok_or("字符为空")?;
+                let c = it.next().ok_or("the character is empty")?;
                 if it.next().is_some() {
-                    return Err("需要单个字符".into());
+                    return Err("expected a single character".into());
                 }
                 put(dst, &(c as u32).to_le_bytes())
             }
             "F32" | "F64" => {
-                let f = v.as_f64().filter(|n| n.is_finite()).ok_or("需要有限数值")?;
+                let f = v
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or("expected a finite number")?;
                 if k == "F32" {
                     if !(f as f32).is_finite() {
-                        return Err("F32 溢出".into());
+                        return Err("F32 overflow".into());
                     }
                     put(dst, &(f as f32).to_le_bytes())
                 } else {
@@ -243,7 +254,7 @@ impl<'a> Codec<'a> {
                 let bytes = if k == "String" {
                     string()?.as_bytes().to_vec()
                 } else {
-                    STANDARD.decode(string()?).map_err(|_| "Base64 无效")?
+                    STANDARD.decode(string()?).map_err(|_| "invalid Base64")?
                 };
                 let n = bytes.len();
                 put(dst, &self.keep(bytes).to_le_bytes())?;
@@ -263,12 +274,12 @@ impl<'a> Codec<'a> {
                     match key {
                         "ok" => 0,
                         "err" => 1,
-                        _ => return Err("Result 需要 ok 或 err".into()),
+                        _ => return Err("a Result needs `ok` or `err`".into()),
                     }
                 } else {
                     a.iter()
                         .position(|ty| ty.to_string() == key)
-                        .ok_or("错误并集没有这个类型")?
+                        .ok_or("the error union has no such type")?
                 };
                 let p = self.payload(a)?;
                 put(dst, &(i as i32).to_le_bytes())?;
@@ -289,14 +300,14 @@ impl<'a> Codec<'a> {
                         .iter()
                         .enumerate()
                         .find(|(_, x)| x.name == branch)
-                        .ok_or("未知分支")?;
+                        .ok_or("unknown case")?;
                     put(dst, &(i as i32).to_le_bytes())?;
                     match data {
                         None if var.fields.is_empty() => Ok(()),
                         Some(obj) if !var.fields.is_empty() => {
                             self.fields(&var.fields, obj, dst, d)
                         }
-                        _ => Err("分支数据与声明不符".into()),
+                        _ => Err("the case data does not match the declaration".into()),
                     }
                 }
             },
@@ -306,14 +317,14 @@ impl<'a> Codec<'a> {
         let (stride, off) = self.elements(a)?;
         let strings = a.len() == 2 && name(&a[0]) == "String";
         let n = if strings {
-            v.as_object().ok_or("需要对象")?.len()
+            v.as_object().ok_or("expected an object")?.len()
         } else {
-            v.as_array().ok_or("需要数组")?.len()
+            v.as_array().ok_or("expected an array")?.len()
         };
         if n == 0 {
             return Ok(());
         }
-        let mut bytes = block(n.checked_mul(stride).ok_or("列表过长")?)?;
+        let mut bytes = block(n.checked_mul(stride).ok_or("the list is too long")?)?;
         if strings {
             for (i, (k, val)) in v.as_object().unwrap().iter().enumerate() {
                 let slot = &mut bytes[i * stride..];
@@ -330,7 +341,7 @@ impl<'a> Codec<'a> {
                     let pair = x
                         .as_array()
                         .filter(|p| p.len() == 2)
-                        .ok_or("映射项应为键值对")?;
+                        .ok_or("a map entry must be a pair of key and value")?;
                     self.write(&a[0], &pair[0], slot, d + 1)?;
                     self.write(&a[1], &pair[1], &mut slot[off..], d + 1)?
                 }
@@ -348,13 +359,15 @@ impl<'a> Codec<'a> {
         self.remaining = self
             .remaining
             .checked_sub(n)
-            .ok_or("工具返回值超过读取上限")?;
-        guard::copy_in(p, n).ok_or_else(|| "返回数据地址无效".into())
+            .ok_or("the tool result is too large to read")?;
+        guard::copy_in(p, n).ok_or_else(|| "invalid address in the returned data".into())
     }
     fn object(&mut self, fields: &[FieldLayout], src: &[u8], d: usize) -> Result<Value, String> {
         let mut o = Map::new();
         for f in fields {
-            let slot = src.get(f.offset as usize..).ok_or("返回字段越界")?;
+            let slot = src
+                .get(f.offset as usize..)
+                .ok_or("returned field out of bounds")?;
             o.insert(
                 f.name.clone(),
                 self.read(&xtype::parse(&f.ty)?, slot, d + 1)?,
@@ -364,12 +377,12 @@ impl<'a> Codec<'a> {
     }
     pub fn read(&mut self, t: &XType, src: &[u8], d: usize) -> Result<Value, String> {
         if d > 192 {
-            return Err("返回值嵌套过深或有环".into());
+            return Err("the returned value is nested too deeply or has a cycle".into());
         }
         self.remaining = self
             .remaining
             .checked_sub(std::mem::size_of::<Value>())
-            .ok_or("返回值过大")?;
+            .ok_or("the returned value is too large")?;
         let a = args(t);
         let k = name(t);
         macro_rules! num {
@@ -383,7 +396,7 @@ impl<'a> Codec<'a> {
             "Bool" => match num!(u8) {
                 0 => false.into(),
                 1 => true.into(),
-                _ => return Err("布尔返回值无效".into()),
+                _ => return Err("invalid boolean in the returned value".into()),
             },
             "I8" => num!(i8).into(),
             "I16" => num!(i16).into(),
@@ -393,10 +406,12 @@ impl<'a> Codec<'a> {
             "U16" => num!(u16).into(),
             "U32" => num!(u32).into(),
             "U64" => num!(u64).into(),
-            "Tokens" => u64::try_from(num!(i64)).map_err(|_| "负 token 数")?.into(),
+            "Tokens" => u64::try_from(num!(i64))
+                .map_err(|_| "negative number of tokens")?
+                .into(),
             "Duration" => schema::duration(num!(i64)).into(),
             "Char" => char::from_u32(num!(u32))
-                .ok_or("无效 Unicode 标量")?
+                .ok_or("invalid Unicode scalar")?
                 .to_string()
                 .into(),
             "F32" | "F64" => {
@@ -425,7 +440,7 @@ impl<'a> Codec<'a> {
                     STANDARD.encode(data).into()
                 } else {
                     String::from_utf8(data)
-                        .map_err(|_| "返回字符串不是 UTF-8")?
+                        .map_err(|_| "a returned string is not UTF-8")?
                         .into()
                 }
             }
@@ -437,11 +452,11 @@ impl<'a> Codec<'a> {
                     let p = self.payload(a)?;
                     self.read(&a[0], &src[p..], d + 1)?
                 }
-                _ => return Err("Option 标签无效".into()),
+                _ => return Err("invalid Option tag".into()),
             },
             "Result" | "|" => {
                 let i = tag()?;
-                let branch = a.get(i).ok_or("结果标签无效")?;
+                let branch = a.get(i).ok_or("invalid Result tag")?;
                 let key = if k == "Result" {
                     ["ok", "err"][i].to_owned()
                 } else {
@@ -455,7 +470,7 @@ impl<'a> Codec<'a> {
                 TypeKind::Record { fields, .. } => self.object(fields, src, d)?,
                 TypeKind::Distinct { base } => self.read(&xtype::parse(base)?, src, d + 1)?,
                 TypeKind::Choice { variants, .. } => {
-                    let var = variants.get(tag()?).ok_or("选择标签无效")?;
+                    let var = variants.get(tag()?).ok_or("invalid choice tag")?;
                     if var.fields.is_empty() {
                         var.name.clone().into()
                     } else {
@@ -465,20 +480,177 @@ impl<'a> Codec<'a> {
             },
         })
     }
+    /// 程序开头的返回值。签名已经检查过。
+    pub fn exit(&mut self, t: &XType, src: &[u8]) -> Result<Exit, String> {
+        Ok(match (name(t), args(t)) {
+            ("Unit", _) => Exit::Code(0),
+            ("I64", _) => Exit::Code(i64::from_le_bytes(get(src)?)),
+            (_, a) => {
+                let at = self.payload(a)?;
+                let slot = src.get(at..).ok_or("return slot out of bounds")?;
+                match u32::from_le_bytes(get(src)?) {
+                    0 => return self.exit(&a[0], slot),
+                    1 => {
+                        let mut text = String::new();
+                        self.text(&a[1], slot, false, 0, &mut text)?;
+                        Exit::Failed(text)
+                    }
+                    _ => return Err("invalid Result tag".into()),
+                }
+            }
+        })
+    }
+
+    /// 插值的写法（types.md 3.2）。`inner` 表示写在别的值里面，字符串要加引号。
+    fn text(
+        &mut self,
+        t: &XType,
+        src: &[u8],
+        inner: bool,
+        d: usize,
+        out: &mut String,
+    ) -> Result<(), String> {
+        if d > 192 {
+            return Err("the returned value is nested too deeply or has a cycle".into());
+        }
+        let a = args(t);
+        let k = name(t);
+        let at = |offset: usize| src.get(offset..).ok_or("returned field out of bounds");
+        let tag = || get(src).map(u32::from_le_bytes).map(|i| i as usize);
+        // 分支里的值，没有时只写名字。
+        let mut case = |this: &mut Self, name: &str, fields: &[(&XType, usize)]| {
+            out.push_str(name);
+            for (i, (t, offset)) in fields.iter().enumerate() {
+                out.push_str(if i == 0 { "(" } else { ", " });
+                this.text(t, at(*offset)?, true, d + 1, out)?;
+            }
+            if !fields.is_empty() {
+                out.push(')')
+            }
+            Ok::<(), String>(())
+        };
+        match k {
+            "Unit" => out.push_str("()"),
+            "RangeErr" | "OverBudget" => out.push_str(k),
+            // 和 std/native 的 fmt_f32、fmt_f64 一样。
+            "F32" => match f32::from_le_bytes(get(src)?) {
+                x if x.is_nan() => out.push_str("nan"),
+                x => out.push_str(&format!("{x:?}")),
+            },
+            "F64" => match f64::from_le_bytes(get(src)?) {
+                x if x.is_nan() => out.push_str("nan"),
+                x => out.push_str(&format!("{x:?}")),
+            },
+            "Tokens" => out.push_str(&format!("{}tok", i64::from_le_bytes(get(src)?))),
+            "Duration" => match i64::from_le_bytes(get(src)?) {
+                0 => out.push_str("0s"),
+                n => out.push_str(&schema::duration(n)),
+            },
+            "Bytes" => {
+                let data = self.copy(
+                    usize::from_le_bytes(get(src)?),
+                    usize::from_le_bytes(get(at(8)?)?),
+                )?;
+                out.push_str("0x");
+                data.iter().for_each(|b| out.push_str(&format!("{b:02x}")));
+            }
+            "Bool" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "Char"
+            | "String" => match self.read(t, src, d)? {
+                Value::String(s) if inner && k == "String" => out.push_str(&format!("\"{s}\"")),
+                Value::String(s) => out.push_str(&s),
+                v => out.push_str(&v.to_string()),
+            },
+            "List" | "Map" => {
+                let (stride, off) = self.elements(a)?;
+                let (bytes, n) = self.items(usize::from_le_bytes(get(src)?), stride, 1)?;
+                out.push(if a.len() == 1 { '[' } else { '{' });
+                for i in 0..n {
+                    let item = &bytes[i * stride..(i + 1) * stride];
+                    if i != 0 {
+                        out.push_str(", ")
+                    }
+                    self.text(&a[0], item, true, d + 1, out)?;
+                    if let Some(value) = a.get(1) {
+                        out.push_str(": ");
+                        self.text(value, &item[off..], true, d + 1, out)?;
+                    }
+                }
+                out.push(if a.len() == 1 { ']' } else { '}' });
+            }
+            "Preview" => self.text(&a[0], src, inner, d + 1, out)?,
+            "Option" | "Result" => {
+                let p = self.payload(a)?;
+                let (name, value) = match (k, tag()?) {
+                    ("Option", 0) => ("none", None),
+                    ("Option", 1) => ("some", Some(&a[0])),
+                    ("Result", 0) => ("ok", Some(&a[0])),
+                    ("Result", 1) => ("err", Some(&a[1])),
+                    _ => return Err(format!("invalid {k} tag")),
+                };
+                let fields: Vec<_> = value.into_iter().map(|t| (t, p)).collect();
+                case(self, name, &fields)?
+            }
+            "|" => {
+                let p = self.payload(a)?;
+                let branch = a.get(tag()?).ok_or("invalid union tag")?;
+                self.text(branch, at(p)?, inner, d + 1, out)?
+            }
+            _ => match self.kind(t)? {
+                TypeKind::Distinct { base } => {
+                    self.text(&xtype::parse(base)?, src, inner, d + 1, out)?
+                }
+                TypeKind::Record { fields, .. } => {
+                    out.push_str(k.rsplit('.').next().unwrap_or(k));
+                    out.push_str(" { ");
+                    for (i, f) in fields.iter().enumerate() {
+                        if i != 0 {
+                            out.push_str(", ")
+                        }
+                        out.push_str(&f.name);
+                        out.push_str(": ");
+                        let slot = at(f.offset as usize)?;
+                        self.text(&xtype::parse(&f.ty)?, slot, true, d + 1, out)?;
+                    }
+                    out.push_str(" }");
+                }
+                TypeKind::Choice { variants, .. } => {
+                    let v = variants.get(tag()?).ok_or("invalid choice tag")?;
+                    let types = v
+                        .fields
+                        .iter()
+                        .map(|f| Ok((xtype::parse(&f.ty)?, f.offset as usize)))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let fields: Vec<_> = types.iter().map(|(t, o)| (t, *o)).collect();
+                    case(self, &v.name, &fields)?
+                }
+            },
+        }
+        Ok(())
+    }
+
+    /// 列表或映射的各项，连同项数。`cost` 是每项至少占多少预算。
+    fn items(
+        &mut self,
+        ptr: usize,
+        stride: usize,
+        cost: usize,
+    ) -> Result<(Vec<u8>, usize), String> {
+        if ptr == 0 {
+            return Ok((vec![], 0));
+        }
+        let header = self.copy(ptr, 24)?;
+        let n = usize::from_le_bytes(get(&header[8..])?);
+        let cap = usize::from_le_bytes(get(&header[16..])?);
+        if n > cap || n > self.remaining / cost {
+            return Err("invalid list length, or the list is too long".into());
+        }
+        let data = usize::from_le_bytes(get(&header)?);
+        let size = n.checked_mul(stride).ok_or("list length overflow")?;
+        Ok((self.copy(data, size)?, n))
+    }
     fn read_sequence(&mut self, a: &[XType], ptr: usize, d: usize) -> Result<Value, String> {
         let (stride, off) = self.elements(a)?;
-        let (data, n) = if ptr == 0 {
-            (0, 0)
-        } else {
-            let header = self.copy(ptr, 24)?;
-            let n = usize::from_le_bytes(get(&header[8..])?);
-            let cap = usize::from_le_bytes(get(&header[16..])?);
-            if n > cap || n > self.remaining / std::mem::size_of::<Value>() {
-                return Err("列表长度无效或超出上限".into());
-            }
-            (usize::from_le_bytes(get(&header)?), n)
-        };
-        let bytes = self.copy(data, n.checked_mul(stride).ok_or("列表长度溢出")?)?;
+        let (bytes, n) = self.items(ptr, stride, std::mem::size_of::<Value>())?;
         let mut items = vec![];
         let mut map = Map::new();
         let strings = a.len() == 2 && name(&a[0]) == "String";
@@ -492,10 +664,10 @@ impl<'a> Codec<'a> {
             let value = self.read(&a[1], &item[off..], d + 1)?;
             if strings {
                 if map
-                    .insert(key.as_str().ok_or("映射键无效")?.into(), value)
+                    .insert(key.as_str().ok_or("invalid map key")?.into(), value)
                     .is_some()
                 {
-                    return Err("返回映射有重复键".into());
+                    return Err("a returned map has a duplicate key".into());
                 }
             } else {
                 items.push(Value::Array(vec![key, value]))

@@ -129,7 +129,7 @@ impl Field {
         Arc::ptr_eq(&self.state, &other.state)
     }
     pub fn read(&self) -> Vec<u8> {
-        self.try_read().expect("字段读取失败")
+        self.try_read().expect("cannot read the field")
     }
 
     pub fn try_read(&self) -> Result<Vec<u8>, String> {
@@ -167,7 +167,7 @@ impl Field {
             Storage::External(storage) => storage.watchers().cloned(),
         };
         let watching = watchers
-            .ok_or_else(|| format!("字段 {} 不能等待变化", self.name))?
+            .ok_or_else(|| format!("cannot wait for changes of field {}", self.name))?
             .enter();
         poll_fn(|cx| {
             watching.arm(cx.waker());
@@ -184,7 +184,7 @@ impl Field {
 
     fn check_size(&self, bytes: &[u8]) -> Result<(), String> {
         if self.width != bytes.len() || bytes.is_empty() {
-            return Err(format!("字段 {} 的写入宽度无效", self.name));
+            return Err(format!("invalid write width of field {}", self.name));
         }
         Ok(())
     }
@@ -199,7 +199,9 @@ impl Field {
         let mut s = self.state.lock().unwrap();
         self.check_size(bytes)?;
         let id = s.next;
-        s.next = id.checked_add(1).ok_or("字段写入序号耗尽")?;
+        s.next = id
+            .checked_add(1)
+            .ok_or("no more write numbers for the field")?;
         let before = match &mut s.storage {
             Storage::External(storage) => storage.replace(bytes, None)?,
             Storage::Local(value, watchers) => {

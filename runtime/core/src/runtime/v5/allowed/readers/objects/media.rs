@@ -117,7 +117,7 @@ impl Runtime {
                     || v.metadata().map_or(true, |m| m.len() > 67108864)
             })
         {
-            return Err("媒体授权参数或受信路径无效".into());
+            return Err("invalid media grant arguments or trusted path".into());
         }
         self.install_allowed(
             strand,
@@ -336,7 +336,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() || !policy.budget.valid() {
-            return Err("输出授权无效".into());
+            return Err("invalid output grant".into());
         }
         self.install_allowed(
             strand,

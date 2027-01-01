@@ -4,14 +4,15 @@ use std::convert::Infallible;
 use std::path::Path;
 use x_abi::StrandDesc;
 
-const UNSUPPORTED: &str = "系统加载器对照只能在 Windows 上使用，Linux 上请用默认的映射器";
+const UNSUPPORTED: &str =
+    "the system loader is only available on Windows; use the default mapper on Linux";
 
 /// 这个类型在 Linux 上没有值：打开总是失败。
 pub struct Library(Infallible);
 
 impl Library {
     pub fn open(path: &Path) -> Result<Library, String> {
-        Err(format!("加载 {} 失败：{UNSUPPORTED}", path.display()))
+        Err(format!("cannot load {}: {UNSUPPORTED}", path.display()))
     }
 
     pub(crate) fn open_strand(path: &Path) -> Result<Library, String> {

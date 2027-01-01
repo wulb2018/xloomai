@@ -10,7 +10,9 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() || !v.claim(1) {
-            return Err("离线或管理授权已使用，请重新建立视图".into());
+            return Err(
+                "offline, or the management grant was already used; create the view again".into(),
+            );
         }
         self.install_allowed(strand, key, What::Inspector(v), false, wait)
     }
@@ -22,7 +24,9 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() || !v.view.claim(2) {
-            return Err("离线或管理授权已使用，请重新建立视图".into());
+            return Err(
+                "offline, or the management grant was already used; create the view again".into(),
+            );
         }
         self.install_allowed(strand, key, What::Maintenance(v), false, wait)
     }
@@ -34,7 +38,9 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() || !v.view.claim(4) {
-            return Err("离线或管理授权已使用，请重新建立视图".into());
+            return Err(
+                "offline, or the management grant was already used; create the view again".into(),
+            );
         }
         self.install_allowed(strand, key, What::Diagnostics(v), false, wait)
     }
@@ -283,7 +289,7 @@ impl Call<'_> {
             What::Inspector(v) => &v.owners[0],
             What::Maintenance(w) => &w.view.owners[1],
             What::Diagnostics(d) => &d.view.owners[2],
-            _ => return Err("管理接口授权无效".into()),
+            _ => return Err("invalid management interface grant".into()),
         };
         if *owner.get_or_init(|| self.vm.id) != self.vm.id {
             return Ok(Reply::Done(problem(op, denied(), None, None)));

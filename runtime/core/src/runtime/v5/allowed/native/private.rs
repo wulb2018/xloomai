@@ -36,21 +36,21 @@ impl Private {
             return if *id == vm.id {
                 Ok(())
             } else {
-                Err("私有会话不能转交其他实例".into())
+                Err("a private session cannot be passed to another instance".into())
             };
         }
         let release = Arc::new(Notify::new());
         let worker = site
             .gate
             .enter(false, Arc::new(Stop::default()), None)
-            .ok_or("私有会话授权已收回")?;
+            .ok_or("the private session grant was revoked")?;
         {
             let mut state = vm.st();
             let caller = state
                 .strands
                 .get_mut(&vm.id)
                 .filter(|s| !s.retired && s.faulted.is_none())
-                .ok_or("私有会话调用方已退出")?;
+                .ok_or("the caller of the private session is gone")?;
             caller.callbacks.watch(&release);
         }
         *lifetime = Some((vm.id, release.clone()));
@@ -76,11 +76,14 @@ impl Private {
         data: &[u8],
         turn: &Turn,
     ) -> Result<Vec<u8>, String> {
-        let mut slot = self.invoke.lock().map_err(|_| "私有会话异常退出")?;
+        let mut slot = self
+            .invoke
+            .lock()
+            .map_err(|_| "the private session stopped unexpectedly")?;
         if turn.stop.stopped() || !turn.accepts(false) {
-            return Err("私有会话已取消".into());
+            return Err("the private session was cancelled".into());
         }
-        let result = slot.as_mut().ok_or("私有会话已关闭")?(member, data);
+        let result = slot.as_mut().ok_or("the private session is closed")?(member, data);
         if turn.stop.stopped() || result.is_err() {
             let provider = slot.take();
             drop(slot);

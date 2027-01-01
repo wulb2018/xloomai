@@ -23,7 +23,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     let msg = info
         .message()
         .as_str()
-        .unwrap_or("（消息含格式化参数，R1 不展开）");
+        .unwrap_or("(the message has format arguments, which R1 does not expand)");
     unsafe {
         core::arch::asm!(
             "ud2",

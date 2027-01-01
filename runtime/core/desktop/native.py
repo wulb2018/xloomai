@@ -194,7 +194,7 @@ class Window:
                 widget.items = data
                 menu = Gtk.Menu()
                 for cmd in data:
-                    entry = Gtk.MenuItem(label=("全选", "复制", "粘贴", "清空", "关闭")[cmd])
+                    entry = Gtk.MenuItem(label=("Select All", "Copy", "Paste", "Clear", "Close")[cmd])
                     entry.connect("activate", lambda _, c=cmd: self.emit("invoke", cmd=c))
                     menu.append(entry)
                 menu.show_all()
@@ -238,7 +238,7 @@ class Window:
             dialog = Gtk.MessageDialog(transient_for=self.top, modal=True,
                                        message_type=Gtk.MessageType.QUESTION,
                                        buttons=Gtk.ButtonsType.YES_NO,
-                                       text="放弃未保存的更改？")
+                                       text="Discard unsaved changes?")
             dialog.set_default_response(Gtk.ResponseType.NO)
             answer = dialog.run() == Gtk.ResponseType.YES
             dialog.destroy()

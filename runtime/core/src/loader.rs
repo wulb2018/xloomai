@@ -73,7 +73,7 @@ impl Image {
             .and_then(|n| n.checked_sub(1))
             .and_then(|n| (p as usize).checked_add(n));
         if !p.is_aligned() || !self.contains(p as usize) || !end.is_some_and(|a| self.contains(a)) {
-            return Err("镜像描述表越界或未对齐".into());
+            return Err("the image descriptor table is out of bounds or misaligned".into());
         }
         Ok(std::slice::from_raw_parts(p, len))
     }
@@ -82,7 +82,7 @@ impl Image {
         let bytes = unsafe { self.table(s.ptr, s.len)? };
         std::str::from_utf8(bytes)
             .map(str::to_owned)
-            .map_err(|_| "镜像描述含有无效 UTF-8".into())
+            .map_err(|_| "the image descriptor has invalid UTF-8".into())
     }
 
     pub fn base(&self) -> usize {
@@ -112,14 +112,15 @@ impl ShadowDir {
     pub fn new() -> Result<ShadowDir, String> {
         let seq = SHADOW_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("xrt-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("创建影子目录失败：{e}"))?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create the shadow directory: {e}"))?;
         Ok(ShadowDir { dir })
     }
 
     /// 把源镜像复制进影子目录。文件名带上源文件指纹：内容不变就复用，重新编译后得到新路径。
     pub fn stage(&self, src: &Path) -> Result<PathBuf, String> {
-        let meta =
-            std::fs::metadata(src).map_err(|e| format!("找不到线 {}：{e}", src.display()))?;
+        let meta = std::fs::metadata(src)
+            .map_err(|e| format!("cannot find strand {}: {e}", src.display()))?;
         let mut h = DefaultHasher::new();
         src.hash(&mut h);
         meta.len().hash(&mut h);
@@ -132,7 +133,7 @@ impl ShadowDir {
         let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("strand");
         let dst = self.dir.join(format!("{stem}-{:016x}.dll", h.finish()));
         if !dst.exists() {
-            std::fs::copy(src, &dst).map_err(|e| format!("复制线失败：{e}"))?;
+            std::fs::copy(src, &dst).map_err(|e| format!("cannot copy the strand: {e}"))?;
         }
         Ok(dst)
     }

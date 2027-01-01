@@ -375,7 +375,7 @@ async fn carry_out(
     wakeups.notify();
     result
         .await
-        .unwrap_or_else(|_| Err(Refusal::Conflict("宿主正在拆出全部线".into())))
+        .unwrap_or_else(|_| Err(Refusal::Conflict("the host is removing all strands".into())))
 }
 
 /// 把请求交给能决定的人。没有人能决定时为空。
@@ -445,10 +445,10 @@ fn examine(
         let old = st
             .strands
             .get(id)
-            .ok_or_else(|| Refusal::Conflict(format!("{key} 的提供方刚刚离开")))?;
+            .ok_or_else(|| Refusal::Conflict(format!("the provider of {key} just left")))?;
         if new.header.name != old.name {
             return Err(Refusal::Image(format!(
-                "镜像里是线 {}，不是 {}",
+                "the image has strand {}, not {}",
                 new.header.name, old.name
             )));
         }
@@ -584,12 +584,15 @@ impl Inner {
             }
             let mut msg = r.reason;
             let upgrade = &r.order.upgrade;
-            let members = upgrade.members.iter().map(|m| ("旧版本的 ", &m.name));
+            let members = upgrade
+                .members
+                .iter()
+                .map(|m| ("the old version of ", &m.name));
             let names = members.chain(upgrade.removed.iter().map(|m| ("", &m.name)));
             let down = |id| state(id) != Some(State::Active) && !r.lame.contains(id);
             if let Some((what, name)) = names.zip(&r.now).find_map(|(m, id)| down(id).then_some(m))
             {
-                msg += &format!("；{what}{name} 没能重新激活");
+                msg += &format!("; {what}{name} could not be activated again");
             }
             r.order
                 .finish(self, &r.tried, &r.now, Err(Refusal::Failed(msg)));
@@ -608,9 +611,9 @@ impl Inner {
         let mut targets = Vec::with_capacity(changes.len());
         for (key, _) in changes {
             match boss.needs.iter().find(|n| n.key == *key) {
-                None => return conflict(format!("没有名为 {key} 的接口依赖")),
+                None => return conflict(format!("there is no interface dependency named {key}")),
                 Some(n) if !n.optional => {
-                    return conflict(format!("{key} 是必需依赖，换它会让主控线停下"))
+                    return conflict(format!("{key} is a required dependency; replacing it would stop the controlling strand"))
                 }
                 _ => {}
             }
@@ -618,22 +621,26 @@ impl Inner {
                 if self.swapping(key) {
                     return Err(Refusal::Busy);
                 }
-                return conflict(format!("{key} 现在没有线提供"));
+                return conflict(format!("no strand provides {key} now"));
             };
             if self.manage.awaited(id) {
                 return Err(Refusal::Busy);
             }
             let native = self.strands[&id].plan.native.as_ref();
             if native.is_some_and(|m| m.proxy.is_some()) {
-                return conflict(format!("{key} 由远程代理提供，不能替换"));
+                return conflict(format!(
+                    "{key} is provided by a remote proxy and cannot be replaced"
+                ));
             }
             if targets.contains(&id) {
-                return conflict(format!("{key} 和另一个依赖由同一根线提供"));
+                return conflict(format!(
+                    "{key} and another dependency are provided by the same strand"
+                ));
             }
             targets.push(id);
         }
         match self.leans_on(by, &targets) {
-            Some(via) => conflict(format!("主控线经过 {via} 依赖要换的线，换的时候会一起停下")),
+            Some(via) => conflict(format!("the controlling strand depends on the strand to be replaced through {via}, so it would stop too")),
             None => Ok(targets),
         }
     }
@@ -685,12 +692,12 @@ fn widened(old: (&[Need], &Plan), new: (&[Need], &Plan), plug: bool) -> Vec<Stri
         if old.0.iter().any(|o| same(&o)) {
             continue;
         }
-        let what = format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major);
+        let what = format!("{} ({}@{})", n.key, n.iface.name, n.iface.major);
         if !plug && !v5::allowed::user_given(&n.iface) {
-            added.push(format!("新增依赖 {what}"));
+            added.push(format!("new dependency {what}"));
         }
         if let Some(noun) = v5::allowed::granted_noun(&n.iface).filter(|_| plug) {
-            added.push(format!("使用{noun} {what}"));
+            added.push(format!("use {noun} {what}"));
         }
     }
     let empty = v5::ImageInfo::default();
@@ -703,18 +710,18 @@ fn widened(old: (&[Need], &Plan), new: (&[Need], &Plan), plug: bool) -> Vec<Stri
         .iter()
         .filter(|n| !a.nets.iter().any(|o| covers(o, n)))
     {
-        added.push(format!("联网 {net}"));
+        added.push(format!("connect to {net}"));
     }
     for key in b.keys.iter().filter(|k| !a.keys.contains(k)) {
-        added.push(format!("使用 key {key}"));
+        added.push(format!("use key {key}"));
     }
     for addr in b.listens.keys().filter(|k| !a.listens.contains_key(*k)) {
-        added.push(format!("监听 {addr}"));
+        added.push(format!("listen on {addr}"));
     }
     let known: HashSet<_> = old.1.membranes.iter().filter_map(|m| m.shared()).collect();
     for name in new.1.membranes.iter().filter_map(|m| m.shared()) {
         if !known.contains(name) {
-            added.push(format!("共享内存 {name}"));
+            added.push(format!("shared memory {name}"));
         }
     }
     for (field, b) in new.1.shared.iter().filter(|(_, b)| b.writes()) {
@@ -726,7 +733,10 @@ fn widened(old: (&[Need], &Plan), new: (&[Need], &Plan), plug: bool) -> Vec<Stri
             o.writes() && o.source().name() == b.source().name() && held(o)
         };
         if !old.1.shared.values().any(|o| same(&o)) {
-            added.push(format!("写共享内存 {} 的 {field}", b.source().name()));
+            added.push(format!(
+                "write {field} in shared memory {}",
+                b.source().name()
+            ));
         }
     }
     added
@@ -766,7 +776,10 @@ impl Runtime {
     /// 织入镜像等于运行其中的任意机器码，目录的写权限要和宿主程序一样管好。
     pub fn allow_manage(&mut self, strand: &str, key: &str, dir: &Path) -> Result<(), String> {
         if strand.is_empty() || key.is_empty() {
-            return Err("放行要写明主控线的全名和依赖名".into());
+            return Err(
+                "a grant needs the full name of the controlling strand and the dependency name"
+                    .into(),
+            );
         }
         let root = self.replacement_root(dir)?;
         self.st().manage.grants.push(Grant {
@@ -802,7 +815,7 @@ impl Runtime {
             let new = self.images.prepare(image, Arc::default())?;
             let name = &new.header.name;
             if !names.insert(name.clone()) {
-                return Err(format!("有两个镜像都是线 {name}"));
+                return Err(format!("two images both have strand {name}"));
             }
             ready.push(new);
         }
@@ -827,11 +840,11 @@ impl Runtime {
                     .map(|(id, _)| *id);
                 let old = same.next();
                 if same.next().is_some() {
-                    return Err(format!("有几根线都叫 {name}，不知道换哪一根"));
+                    return Err(format!("more than one strand is named {name}, so it is not clear which one to replace"));
                 }
                 let native = old.and_then(|id| st.strands[&id].plan.native.as_ref());
                 if native.is_some_and(|m| m.proxy.is_some()) {
-                    return Err(format!("{name} 是远程代理，不能替换"));
+                    return Err(format!("{name} is a remote proxy and cannot be replaced"));
                 }
                 removed.extend(old);
                 staged.push(Staged {
@@ -847,7 +860,7 @@ impl Runtime {
         while !self.run_until(Duration::from_secs(1), |rt| !unsettled(&rt.st())) {}
         match outcome.get() {
             Some(result) => result.clone(),
-            None => Err("宿主正在拆出全部线".into()),
+            None => Err("the host is removing all strands".into()),
         }
     }
 
@@ -916,7 +929,7 @@ impl Runtime {
                 .iter()
                 .find(|m| managed && !running(&st, m.old))
             {
-                let msg = format!("{} 在等待期间停下或者换过了", gone.name);
+                let msg = format!("{} stopped or was replaced during the wait", gone.name);
                 order.finish(&mut st, &[], &[], Err(Refusal::Conflict(msg)));
                 return true;
             }

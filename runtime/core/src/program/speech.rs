@@ -18,7 +18,9 @@ pub struct ProcessRecognizer {
 impl ProcessRecognizer {
     pub fn open(executable: &Path, limit: Duration) -> Result<Self, String> {
         if limit.is_zero() || limit > super::LONGEST {
-            return Err("识别时限应大于零且不超过一小时".into());
+            return Err(
+                "the recognition time limit must be more than zero and at most one hour".into(),
+            );
         }
         Ok(Self {
             engine: Program::open(executable)?,

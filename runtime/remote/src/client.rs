@@ -35,11 +35,11 @@ impl Client {
                     Ok(s)
                 }
                 REJECT => Err(String::from_utf8_lossy(&ack.data).into_owned()),
-                _ => Err("RPC 服务端未确认接口指纹".to_string()),
+                _ => Err("the RPC server did not confirm the interface fingerprint".to_string()),
             }
         })
         .await
-        .map_err(|_| "RPC 连接或握手超时")??;
+        .map_err(|_| "the RPC connection or handshake timed out")??;
         let (out, rx) = Outbox::new();
         let (close, mut closing) = watch::channel(false);
         let client = Arc::new(State {
@@ -57,7 +57,9 @@ impl Client {
                 _=closing.changed()=>Ok(()),
             };
             if let Some(s) = weak.upgrade() {
-                let reason = result.err().unwrap_or_else(|| "RPC 连接已关闭".to_owned());
+                let reason = result
+                    .err()
+                    .unwrap_or_else(|| "the RPC connection is closed".to_owned());
                 let calls = std::mem::take(&mut s.pending.lock().unwrap().calls);
                 for (_, tx) in calls {
                     let _ = tx.send(Err(reason.clone()));
@@ -68,16 +70,16 @@ impl Client {
     }
     pub async fn call(&self, member: u32, data: Vec<u8>) -> Result<Vec<u8>> {
         if member >= self.0.members || data.len() > MAX_BODY {
-            return Err("RPC 成员或参数长度越界".into());
+            return Err("the RPC member or argument length is out of bounds".into());
         }
         let (tx, rx) = oneshot::channel();
         let id = {
             // 编号分配、发送顺序和注册回答在同一把锁内完成。
             let mut p = self.0.pending.lock().unwrap();
             if p.calls.len() >= LIMIT {
-                return Err("RPC 并发已满".into());
+                return Err("too many RPC calls at the same time".into());
             }
-            let id = p.last.checked_add(1).ok_or("RPC 编号耗尽")?;
+            let id = p.last.checked_add(1).ok_or("no more RPC call numbers")?;
             self.0.out.push(Frame {
                 kind: CALL,
                 id,
@@ -91,7 +93,7 @@ impl Client {
         let mut guard = Cancel(&self.0, id);
         let answer = rx.await;
         guard.1 = 0;
-        answer.map_err(|_| "RPC 连接已断开")?
+        answer.map_err(|_| "the RPC connection was lost")?
     }
     pub fn close(&self) {
         self.0.close.send_replace(true);
@@ -124,7 +126,7 @@ async fn read_loop(mut r: impl AsyncRead + Unpin, client: &Weak<State>) -> Resul
                     .unwrap()
                     .calls
                     .remove(&f.id)
-                    .ok_or("RPC 回答编号无效")?;
+                    .ok_or("invalid number in the RPC reply")?;
                 let answer = if f.kind == RETURN {
                     Ok(f.data)
                 } else {
@@ -132,7 +134,7 @@ async fn read_loop(mut r: impl AsyncRead + Unpin, client: &Weak<State>) -> Resul
                 };
                 let _ = tx.send(answer);
             }
-            _ => return Err("RPC 回答种类无效".into()),
+            _ => return Err("invalid kind of RPC reply".into()),
         }
     }
 }

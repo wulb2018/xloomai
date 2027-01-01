@@ -3,11 +3,11 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use x_keys::{Keys, Secret};
 
 pub const USAGE: &str =
-    "用法：xhost key set 名字 --to 地址    存一个 key，只会发给这个地址（主机 或 主机:端口）
-      xhost key list                列出名字和地址，不显示内容
-      xhost key remove 名字          删除
-  --group 组名             用另一组 key，默认 xloom。测试时用，不碰平常的 key
-set 从键盘读 key，不回显。标准输入是管道时读第一行。";
+    "usage: xhost key set <name> --to <address>   store a key that is only sent to this address (host or host:port)
+       xhost key list                        list names and addresses, without the keys
+       xhost key remove <name>               delete a key
+  --group <name>           use another group of keys, xloom by default; for tests that must not touch everyday keys
+set reads the key from the keyboard without showing it. When standard input is a pipe, it reads the first line.";
 
 enum Command {
     Set(String, String),
@@ -54,7 +54,7 @@ fn execute(keys: &Keys, command: Command) -> Result<(), String> {
         Command::Set(name, to) => {
             x_keys::check(&name, &to)?;
             let known = keys.set(&name, &to, &read(&name)?)?;
-            println!("{} {name}", if known { "已更新" } else { "已保存" });
+            println!("{} {name}", if known { "updated" } else { "saved" });
         }
         Command::List => {
             for e in keys.list()? {
@@ -63,9 +63,9 @@ fn execute(keys: &Keys, command: Command) -> Result<(), String> {
         }
         Command::Remove(name) => {
             if !keys.remove(&name)? {
-                return Err(format!("没有名叫 {name} 的 key"));
+                return Err(format!("there is no key named {name}"));
             }
-            println!("已删除 {name}");
+            println!("removed {name}");
         }
     }
     Ok(())
@@ -73,9 +73,9 @@ fn execute(keys: &Keys, command: Command) -> Result<(), String> {
 
 fn read(name: &str) -> Result<Secret, String> {
     let stdin = io::stdin();
-    let failed = |e: io::Error| format!("读取 key 失败：{e}");
+    let failed = |e: io::Error| format!("cannot read the key: {e}");
     let quiet = if stdin.is_terminal() {
-        eprint!("{name} 的 key（不会显示）：");
+        eprint!("key for {name} (not shown): ");
         io::stderr().flush().map_err(failed)?;
         Some(echo::Off::new().map_err(failed)?)
     } else {

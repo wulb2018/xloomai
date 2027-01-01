@@ -8,7 +8,7 @@ fn main() -> Result<()> {
     let (input, output, doc) = match &args[usize::from(legacy)..] {
         [input, output] => (input, output, None),
         [input, output, doc] => (input, output, Some(doc)),
-        _ => bail!("用法 xir-build [--abi-v4] <输入.xir> <输出.obj|输出.xs> [工具说明.tools.json]"),
+        _ => bail!("usage: xir-build [--abi-v4] <input.xir> <output.obj|output.xs> [tool-description.tools.json]"),
     };
     ensure!(
         doc.is_none()
@@ -16,19 +16,19 @@ fn main() -> Result<()> {
                 && output
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("xs"))),
-        "工具说明只用于 v6 的 .xs 镜像"
+        "a tool description only works with a v6 `.xs` image"
     );
     ensure!(
         input
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("xir")),
-        "输入文件必须以 .xir 结尾"
+        "the input file must end in `.xir`"
     );
     let source = fs::read_to_string(input).with_context(|| input.display().to_string())?;
     let unit = x_codegen::read_unit(&source).with_context(|| input.display().to_string())?;
     match output.extension() {
         Some(ext) if ext.eq_ignore_ascii_case("obj") => {
-            ensure!(!legacy, "--abi-v4 只用于 .xs 镜像");
+            ensure!(!legacy, "`--abi-v4` only works with `.xs` images");
             let bytes = x_codegen::object(&unit)?;
             if let Some(parent) = output.parent() {
                 fs::create_dir_all(parent)?;
@@ -45,7 +45,7 @@ fn main() -> Result<()> {
                 x_codegen::build_with_tools(&unit, output, doc.as_deref())?
             }
         }
-        _ => bail!("输出文件必须以 .obj 或 .xs 结尾"),
+        _ => bail!("the output file must end in `.obj` or `.xs`"),
     }
     Ok(())
 }

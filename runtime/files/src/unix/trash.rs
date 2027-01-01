@@ -9,7 +9,10 @@ pub fn put(dir: &Dir, name: &str) -> Res<()> {
     let above = dir.path()?;
     let path = above.join(name);
     let no_bin = |why: io::Error| {
-        let kind = Legacy::Failed(format!("{} 放不进回收站，没有删除：{why}", path.display()));
+        let kind = Legacy::Failed(format!(
+            "{} cannot be moved to the trash, so it was not deleted: {why}",
+            path.display()
+        ));
         Fault::from(why).remap(kind)
     };
     let (bin, shown) = bin(&above, &path, disk as u64).map_err(no_bin)?;
@@ -69,7 +72,7 @@ fn bin(above: &Path, path: &Path, disk: u64) -> io::Result<(PathBuf, PathBuf)> {
     // 别的磁盘用它自己根上的回收站。
     let on_disk = |p: &&Path| fs::metadata(p).is_ok_and(|m| m.dev() == disk);
     let top = above.ancestors().take_while(on_disk).last();
-    let top = top.ok_or_else(|| io::Error::other("找不到磁盘的根"))?;
+    let top = top.ok_or_else(|| io::Error::other("cannot find the root of the disk"))?;
     let inner = path.strip_prefix(top).unwrap_or(path).to_path_buf();
     let user = unsafe { libc::getuid() };
     let shared = top.join(".Trash");
@@ -82,7 +85,10 @@ fn bin(above: &Path, path: &Path, disk: u64) -> io::Result<(PathBuf, PathBuf)> {
     folder(&own)?;
     let real = fs::symlink_metadata(&own)?;
     if !real.is_dir() || real.uid() != user {
-        return Err(io::Error::other(format!("{} 不是自己的", own.display())));
+        return Err(io::Error::other(format!(
+            "{} belongs to another user",
+            own.display()
+        )));
     }
     Ok((ready(own)?, inner))
 }

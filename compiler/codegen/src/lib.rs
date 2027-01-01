@@ -125,27 +125,30 @@ impl Symbols<'_> {
 fn strand_header(unit: &x::Unit) -> Result<&x::Strand> {
     unit.strand
         .as_ref()
-        .context("库单元只能生成 .obj，不能链接为 .xs")
+        .context("a library unit can only produce `.obj`, not a linked `.xs`")
 }
 
 fn compile(unit: &x::Unit, output: Output, tool_doc: Option<&[u8]>) -> Result<Vec<u8>> {
     ensure!(
         output != Output::V4 || unit.version == x::Version::V0_1,
-        "X1013 XIR 0.2 需要 ABI v6"
+        "X1013 XIR 0.2 needs ABI v6"
     );
     diagnostics(x::verify(unit))?;
     // 测试单元无状态，复用线镜像的装载和重定位。每次只激活一个测试。
     let test_image;
     let image = if unit.test && output == Output::V5 {
-        let first = unit.tests.first().context("测试单元没有入口")?;
+        let first = unit.tests.first().context("the test unit has no entry")?;
         let mut frame = x::Frame { size: 32, align: 8 };
         for t in &unit.tests {
             let f = unit
                 .funcs
                 .iter()
                 .find(|f| f.name == t.func)
-                .context("测试入口缺失")?;
-            let layout = f.kind.step_frame().context("测试入口缺少帧布局")?;
+                .context("missing test entry")?;
+            let layout = f
+                .kind
+                .step_frame()
+                .context("the test entry has no frame layout")?;
             frame.size = frame.size.max(layout.size);
             frame.align = frame.align.max(layout.align);
         }
@@ -190,7 +193,7 @@ fn compile(unit: &x::Unit, output: Output, tool_doc: Option<&[u8]>) -> Result<Ve
         }
         ensure!(
             missing.is_empty(),
-            "当前 ABI v4 不能链接 {}，请先生成 COFF 目标文件",
+            "ABI v4 cannot link {}; generate a COFF object file first",
             missing.join(", ")
         );
         Some(strand)
@@ -252,7 +255,7 @@ fn compile(unit: &x::Unit, output: Output, tool_doc: Option<&[u8]>) -> Result<Ve
                             | "native.hash_sha256"
                             | "native.hash_hmac_sha256"
                     ),
-                "@{} 需要 XIR 0.2",
+                "@{} needs XIR 0.2",
                 f.name
             );
             symbols.funcs.insert(&f.name, v5::native(&mut module, f)?);
@@ -299,14 +302,14 @@ fn compile(unit: &x::Unit, output: Output, tool_doc: Option<&[u8]>) -> Result<Ve
             &mut places,
             &mut ctx.func,
         )
-        .with_context(|| format!("翻译 @{}", f.name))?;
+        .with_context(|| format!("translating @{}", f.name))?;
         module
             .define_function(id, &mut ctx)
-            .with_context(|| format!("生成 @{} 机器码", f.name))?;
+            .with_context(|| format!("generating machine code for @{}", f.name))?;
         table.add(id, &places, &ctx)?;
     }
     if let Some(strand) = image {
-        let step = strand.weave.as_ref().context("缺少 weave")?;
+        let step = strand.weave.as_ref().context("missing `weave`")?;
         let activate = symbols.funcs[step.func.as_str()];
         let mut ext = (output == Output::V5)
             .then(|| v5::extension(unit, strand, &symbols, tool_doc))
@@ -351,7 +354,7 @@ fn entry(
                 .ifaces
                 .iter()
                 .position(|iface| iface.name == n.target)
-                .context("未声明的接口")?;
+                .context("undeclared interface")?;
             Ok(x_link::Port {
                 key: &n.key,
                 optional: n.optional,
@@ -371,7 +374,7 @@ fn entry(
                 .ifaces
                 .iter()
                 .position(|f| f.name == g.iface)
-                .context("提供的接口未声明")?;
+                .context("the provided interface is not declared")?;
             Ok(x_link::Port {
                 key: &g.key,
                 optional: false,

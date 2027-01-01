@@ -50,7 +50,8 @@ impl Resolution {
 
 fn read(dir: &Path) -> Result<Pack> {
     let path = dir.join("x.pack");
-    let src = fs::read_to_string(&path).with_context(|| format!("无法读取 {}", path.display()))?;
+    let src =
+        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
     let (pack, diags) = parse(&src);
     if !diags.is_empty() {
         let messages = diags
@@ -68,7 +69,7 @@ fn read(dir: &Path) -> Result<Pack> {
             .collect::<Vec<_>>();
         bail!("{}", messages.join("\n"))
     }
-    pack.context("X0150 缺少 pack 声明")
+    pack.context("X0150 missing `pack` line")
 }
 
 struct Resolver {
@@ -94,7 +95,7 @@ impl Resolver {
         }
         ensure!(
             self.visiting.insert(root.clone()),
-            "X0152 依赖环 {id} 回到 {}",
+            "X0152 dependency cycle: {id} leads back to {}",
             root.display()
         );
         let manifest = read(&root)?;
@@ -111,7 +112,7 @@ impl Resolver {
                 .edge(&root, &key, d, origin.as_ref())
                 .with_context(|| {
                     format!(
-                        "{}:{}:1 解析依赖 {}",
+                        "{}:{}:1 resolving dependency {}",
                         root.join("x.pack").display(),
                         d.line,
                         key
@@ -141,24 +142,27 @@ impl Resolver {
     ) -> Result<PathBuf> {
         let (path, snapshot) = match &d.source {
             Source::Path(p) => {
-                ensure!(!p.is_empty(), "X0151 路径不能为空");
+                ensure!(!p.is_empty(), "X0151 the path cannot be empty");
                 if origin.is_some() {
                     ensure!(
                         Path::new(p).is_relative(),
-                        "X0151 Git 包的路径依赖必须是相对路径"
+                        "X0151 a path dependency of a Git package must be a relative path"
                     );
                 }
                 let path = parent
                     .join(p)
                     .canonicalize()
-                    .with_context(|| format!("X0151 找不到路径 {p}"))?;
+                    .with_context(|| format!("X0151 cannot find path {p}"))?;
                 if let Some(s) = origin {
                     ensure!(
                         path.starts_with(&s.root),
-                        "X0151 Git 包的路径依赖越过仓库根目录"
+                        "X0151 a path dependency of a Git package leaves the repository"
                     );
                 }
-                ensure!(path.join("x.pack").is_file(), "X0151 {p} 下没有 x.pack");
+                ensure!(
+                    path.join("x.pack").is_file(),
+                    "X0151 there is no `x.pack` in {p}"
+                );
                 (path, origin.cloned())
             }
             Source::Git(url) => {
@@ -169,17 +173,17 @@ impl Resolver {
                 };
                 ensure!(
                     !self.options.locked || pin.is_some(),
-                    "X0151 --locked 缺少匹配的提交号"
+                    "X0151 `--locked` needs a matching commit id"
                 );
                 let source =
-                    git::source(parent, url, origin.is_some()).context("X0151 Git 地址无效")?;
+                    git::source(parent, url, origin.is_some()).context("X0151 invalid Git URL")?;
                 let request = (source.clone(), d.revision.clone(), pin.map(str::to_owned));
                 let (path, commit) = if let Some(item) = self.fetched.get(&request) {
                     item.clone()
                 } else {
                     let result =
                         git::checkout(&self.cache, &source, &d.revision, pin, self.options.offline)
-                            .context("X0151 获取 Git 依赖失败")?;
+                            .context("X0151 cannot fetch the Git dependency")?;
                     self.fetched.insert(request, result.clone());
                     result
                 };
@@ -190,14 +194,14 @@ impl Resolver {
         let dep = &self.packages[&path];
         ensure!(
             dep.manifest.name == d.name,
-            "X0151 需要包 {}，实际为 {}",
+            "X0151 expected package {}, found {}",
             d.name,
             dep.manifest.name
         );
         if let Some(req) = &d.req {
             ensure!(
                 req.accepts(dep.manifest.version),
-                "X0151 需要 @{}，实际版本 {}",
+                "X0151 expected @{}, found version {}",
                 req.text,
                 dep.manifest.version
             );
@@ -220,11 +224,11 @@ impl Resolver {
 pub fn resolve(input: &Path, options: Options) -> Result<Resolution> {
     ensure!(
         !options.update || !(options.locked || options.offline),
-        "--update 不能和 --locked 或 --offline 一起用"
+        "`--update` cannot be used with `--locked` or `--offline`"
     );
     let path = input
         .canonicalize()
-        .with_context(|| format!("找不到 {}", input.display()))?;
+        .with_context(|| format!("cannot find {}", input.display()))?;
     let root = if path.is_file() && path.file_name().is_some_and(|n| n == "x.pack") {
         path.parent().unwrap().to_owned()
     } else {
@@ -232,14 +236,14 @@ pub fn resolve(input: &Path, options: Options) -> Result<Resolution> {
     };
     ensure!(
         root.join("x.pack").is_file(),
-        "{} 下没有 x.pack",
+        "there is no `x.pack` in {}",
         root.display()
     );
     let lock_path = root.join("x.lock");
     let cache = root.join(".x");
     ensure!(
         !cache.is_symlink() && !lock_path.is_symlink(),
-        "包缓存和锁文件不能是符号链接"
+        "the package cache and the lock file cannot be symbolic links"
     );
     // x check 等只读入口无需创建缓存或抢占写锁。缓存目录和锁文件都原子发布。
     let _writer = if options.locked && options.offline {
@@ -249,7 +253,7 @@ pub fn resolve(input: &Path, options: Options) -> Result<Resolution> {
         match fs::create_dir(&cache) {
             Ok(()) => fs::write(cache.join(".gitignore"), "*\n")?,
             Err(_) if cache.is_dir() => {}
-            Err(e) => return Err(e).context("无法创建包缓存目录 .x"),
+            Err(e) => return Err(e).context("cannot create the package cache directory `.x`"),
         }
         let file = fs::File::options()
             .create(true)
@@ -260,17 +264,23 @@ pub fn resolve(input: &Path, options: Options) -> Result<Resolution> {
         match file.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                eprintln!("等待另一个程序解析 {} 的依赖", root.display());
-                file.lock().context("等待依赖解析的锁失败")?;
+                eprintln!(
+                    "waiting for another program to resolve the dependencies of {}",
+                    root.display()
+                );
+                file.lock().context("cannot wait for the dependency lock")?;
             }
             Err(fs::TryLockError::Error(e)) => {
-                return Err(e).context("无法锁住依赖解析");
+                return Err(e).context("cannot lock dependency resolution");
             }
         }
         Some(file)
     };
-    let (old, text) = Lock::read(&lock_path).context("读取 x.lock 失败")?;
-    ensure!(!options.locked || text.is_some(), "--locked 缺少 x.lock");
+    let (old, text) = Lock::read(&lock_path).context("cannot read x.lock")?;
+    ensure!(
+        !options.locked || text.is_some(),
+        "`--locked` needs an x.lock file"
+    );
     let mut resolver = Resolver {
         options,
         cache,

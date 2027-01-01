@@ -119,11 +119,11 @@ impl Plan {
             .iter()
             .any(|d| d.path.is_empty() || d.path.iter().any(String::is_empty))
         {
-            return Err("during 依赖路径不能为空".into());
+            return Err("the dependency path of `during` cannot be empty".into());
         }
         for (i, b) in self.shared.values().enumerate() {
             for other in self.shared.values().take(i) {
-                b.check(other, "当前线", "当前线")?
+                b.check(other, "this strand", "this strand")?
             }
         }
         for (i, f) in self.fields.iter().enumerate() {
@@ -132,7 +132,10 @@ impl Plan {
                     .iter()
                     .any(|other| f.name() == other.name())
             {
-                return Err(format!("字段名为空或指向不同位置：{}", f.name()));
+                return Err(format!(
+                    "a field name is empty or refers to different places: {}",
+                    f.name()
+                ));
             }
         }
         for (i, act) in self.acts.iter().enumerate() {
@@ -142,7 +145,10 @@ impl Plan {
                     a.provider == act.provider && a.name == act.name && a.commutes != act.commutes
                 })
             {
-                return Err(format!("act 声明无效：{}.{}", act.provider, act.name));
+                return Err(format!(
+                    "invalid `act` declaration: {}.{}",
+                    act.provider, act.name
+                ));
             }
         }
         Ok(())
@@ -166,12 +172,15 @@ impl Plan {
             for g in other.fields.iter().filter(|g| g.name() == f.name()) {
                 if f.access() == Access::Exclusive || g.access() == Access::Exclusive {
                     return Err(format!(
-                        "X0820：{name} 要改 {}，但它已被 {holder} 占用",
+                        "X0820: {name} wants to change {}, but {holder} already holds it",
                         f.name()
                     ));
                 }
                 if !f.same_location(g) {
-                    return Err(format!("同名叠加字段 {} 必须共享同一个位置", f.name()));
+                    return Err(format!(
+                        "overlaid field {} must use one shared place",
+                        f.name()
+                    ));
                 }
             }
         }
@@ -228,14 +237,14 @@ impl<'a> Context<'a> {
 
     pub fn write(&mut self, key: &str, bytes: &[u8]) -> Result<(), String> {
         if !self.weaving {
-            return Err("<~ 只能写在织入体和 during 里".into());
+            return Err("`<~` can only be used in the strand body and `during`".into());
         }
         let field = self
             .plan
             .fields
             .iter()
             .find(|f| f.name() == key)
-            .ok_or_else(|| format!("未声明对 {key} 的写占用"))?;
+            .ok_or_else(|| format!("no write on {key} was declared"))?;
         let drift = self.drift.clone();
         let key = key.to_owned();
         field.assign(self.effects, bytes, move || drift(key))
@@ -249,8 +258,9 @@ impl<'a> Context<'a> {
         run: impl Fn(usize, &Branch) -> Result<T, E> + Sync,
     ) -> Result<Vec<T>, GroupError<E>> {
         if let Some(n) = limit.filter(|n| *n <= 0) {
-            self.failure
-                .get_or_insert_with(|| format!("together 的 limit 必须为正数，实际为 {n}"));
+            self.failure.get_or_insert_with(|| {
+                format!("the `limit` of `together` must be positive, found {n}")
+            });
             return Err(if n == 0 {
                 GroupError::ZeroLimit
             } else {

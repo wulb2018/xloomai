@@ -124,12 +124,18 @@ impl Runtime {
             drafts: Default::default(),
         });
         let root = Self::with_clock(LoaderKind::Mapped, clock, Some(run.clone()))?;
-        let id = root.weave(image)?;
+        let id = match root.weave(image) {
+            Ok(id) => id,
+            Err(e) => {
+                run.fail("weave", e);
+                return Ok(std::mem::take(&mut run.report.lock().unwrap()));
+            }
+        };
         let finished = settle_virtual(&root, &run.world);
         let ok = finished && root.state(id) == Some(State::Active);
         run.events(&root);
         if !ok {
-            run.fail("fail", "测试取消或无法继续".into())
+            run.fail("fail", "the test was cancelled or cannot continue".into())
         }
         if let Err(e) = run.reverse(None) {
             run.fail("fail", e)
@@ -147,7 +153,7 @@ impl Runtime {
                 run.fail(
                     "leak",
                     format!(
-                        "残留 {} 根线，{} 字节",
+                        "{} strands and {} bytes are left",
                         w.strand_count(),
                         w.live_region_bytes()
                     ),
@@ -176,10 +182,9 @@ impl Session {
     fn fail(&self, reason: &'static str, message: String) {
         let mut report = self.report.lock().unwrap();
         if report.reason.is_none() {
-            report.reason = Some(if message.contains("offline：") {
-                "offline"
-            } else {
-                reason
+            report.reason = Some(match self.world.clock.went_offline() {
+                true => "offline",
+                false => reason,
             });
             report.message = message;
         }
@@ -189,16 +194,16 @@ impl Session {
             match e {
                 Event::Log { msg, .. } => self.report.lock().unwrap().logs.push(msg),
                 Event::Fault { name, detail, .. } => {
-                    self.fail("fail", format!("{name} 断线，{detail}"))
+                    self.fail("fail", format!("{name} broke: {detail}"))
                 }
                 Event::Failed { name, code, .. } => {
-                    self.fail("fail", format!("{name} 执行失败，返回 {code}"))
+                    self.fail("fail", format!("{name} failed and returned {code}"))
                 }
                 Event::Removed {
                     name,
                     unmapped: Some(false),
                     ..
-                } => self.fail("leak", format!("{name} 未解除映射")),
+                } => self.fail("leak", format!("{name} was not unmapped")),
                 _ => {}
             }
         }
@@ -228,9 +233,12 @@ impl Session {
             };
             let Some(mut a) = action else { break };
             let result = (|| {
-                let (vm, q) = self.world.v6_tool(a.id)?.ok_or("无法撤销非 v6 调用")?;
+                let (vm, q) = self
+                    .world
+                    .v6_tool(a.id)?
+                    .ok_or("only a v6 call can be undone")?;
                 if !Arc::ptr_eq(&q, &a.queue) {
-                    return Err("撤销目标已经换代".to_owned());
+                    return Err("the strand to undo in was replaced".to_owned());
                 }
                 let mut call = Call::new(vm);
                 call.undo = true;
@@ -238,7 +246,7 @@ impl Session {
                     .world
                     .clock
                     .block_on(q.ticket())
-                    .map_err(|_| "撤销目标不可用")?;
+                    .map_err(|_| "the strand to undo in is not available")?;
                 let args = Args::Entry(
                     a.this,
                     a.out.args.as_ptr() as usize,
@@ -250,7 +258,7 @@ impl Session {
                     .block_on(call.drive(a.pc, args, &mut Chain::default()))?
                     != 0
                 {
-                    return Err("backward 调用失败".into());
+                    return Err("the call to `backward` failed".into());
                 }
                 Ok(())
             })();
@@ -277,7 +285,7 @@ impl Session {
                 .and_then(|s| s.native.as_ref())
                 .is_some_and(|n| !n.drafts.lock().unwrap().is_empty())
             {
-                self.fail("leak", format!("线 {id} 仍持有草稿"));
+                self.fail("leak", format!("strand {id} still holds drafts"));
             }
             self.world.unweave(id);
             self.events(&self.world);
@@ -311,7 +319,7 @@ fn signature(params: &[(String, String)], ret: &str) -> String {
     format!("({p}) -> {ret}")
 }
 fn load_string(p: u64) -> Result<String, String> {
-    let b = guard::copy_in(p as usize, 16).ok_or("测试字符串地址无效")?;
+    let b = guard::copy_in(p as usize, 16).ok_or("invalid test string address")?;
     text(
         u64::from_le_bytes(b[..8].try_into().unwrap()),
         u64::from_le_bytes(b[8..].try_into().unwrap()),
@@ -322,7 +330,7 @@ impl Program {
         self.unit
             .targets
             .get(index as usize)
-            .ok_or_else(|| "测试目标越界".into())
+            .ok_or_else(|| "test target out of bounds".into())
     }
     /// `key` 不是空的时，它唯一的 `give` 这一次改叫这个名字。
     fn weave(&self, n: u64, key: String, out: u64) -> Result<(), String> {
@@ -332,18 +340,18 @@ impl Program {
             .split('.')
             .any(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
         {
-            return Err("无效的目标全名".into());
+            return Err("invalid full name of the target".into());
         }
         let rt = &self.run.world;
         let path = self.run.images.join(format!("{name}.xs"));
         let mut p = rt.images.prepare(&path, Arc::default())?;
-        let info = &p.plan.native.as_ref().ok_or("需要 v6 镜像")?.info;
+        let info = &p.plan.native.as_ref().ok_or("expected a v6 image")?.info;
         if info.strand != *name {
-            return Err(format!("目标名不符 {name}"));
+            return Err(format!("the target name does not match {name}"));
         }
         let (types, diags) = x_xir::check(&info.types);
         if !diags.is_empty() {
-            return Err("测试目标类型无效".into());
+            return Err("invalid type of test target".into());
         }
         for ty in &self.unit.types {
             if types
@@ -351,12 +359,18 @@ impl Program {
                 .iter()
                 .any(|a| a.name == ty.name && a.kind != ty.kind)
             {
-                return Err(format!("目标类型 {} 布局不符", ty.name));
+                return Err(format!(
+                    "the layout of target type {} does not match",
+                    ty.name
+                ));
             }
         }
         for tool in &t.tools {
             if info.tools.get(&tool.name) != Some(&signature(&tool.params, &tool.ret)) {
-                return Err(format!("目标工具 {} 签名不符", tool.name));
+                return Err(format!(
+                    "the signature of target tool {} does not match",
+                    tool.name
+                ));
             }
         }
         for g in &t.gives {
@@ -364,8 +378,11 @@ impl Program {
             let given = (p.header.gives.iter())
                 .chain(many)
                 .find(|a| a.key == g.key)
-                .ok_or("目标未提供声明的键")?;
-            let iface = self.unit.iface(&g.iface).ok_or("测试接口未声明")?;
+                .ok_or("the target does not provide the declared key")?;
+            let iface = self
+                .unit
+                .iface(&g.iface)
+                .ok_or("undeclared test interface")?;
             let fields = iface.abi_fields();
             if given.iface.name != g.iface
                 || given.iface.major != g.major
@@ -374,7 +391,10 @@ impl Program {
                     a.name == b.name && a.ty == b.ty && a.offset == b.offset && a.size == b.size
                 })
             {
-                return Err(format!("接口 {} 的指纹不符", g.iface));
+                return Err(format!(
+                    "the fingerprint of interface {} does not match",
+                    g.iface
+                ));
             }
         }
         if !key.is_empty() {
@@ -383,7 +403,11 @@ impl Program {
                 ([give], 0) => give.key = key,
                 // 写了 `many` 的不按名字配对，叫什么都一样。
                 ([], 1) => {}
-                _ => return Err(format!("{name} 不是恰好提供一个接口，不能换名字")),
+                _ => {
+                    return Err(format!(
+                        "{name} does not provide exactly one interface, so it cannot be renamed"
+                    ))
+                }
             }
         }
         let watch = p.plan.native.as_ref().and_then(|m| m.watch.clone());
@@ -399,7 +423,7 @@ impl Program {
         };
         self.run.handles.lock().unwrap().insert(id, n as usize);
         if !settle_weave(rt) || rt.state(id) == Some(State::Failed) {
-            return Err(format!("{name} 织入失败"));
+            return Err(format!("cannot weave {name}"));
         }
         copy_out(out as usize, &id.to_le_bytes())
     }
@@ -409,7 +433,7 @@ impl Program {
             .expects
             .get(num as usize)
             .filter(|e| e.id == num)
-            .ok_or("expect 编号无效")?;
+            .ok_or("invalid `expect` number")?;
         let mut layouts = Layouts::new(&self.unit.types);
         let mut values = Vec::new();
         for s in &e.shows {
@@ -422,7 +446,7 @@ impl Program {
                 let b = guard::copy_in(addr, len)?;
                 self.run.codec.show(&self.unit.types, &s.ty, &b).ok()
             })();
-            values.push(value.unwrap_or_else(|| "\"（不能显示）\"".into()))
+            values.push(value.unwrap_or_else(|| "\"(cannot be shown)\"".into()))
         }
         let mut r = self.run.report.lock().unwrap();
         if r.reason.is_none() {
@@ -435,7 +459,7 @@ impl Program {
     fn inactive(&self, id: StrandId) -> Option<String> {
         let st = self.run.world.st();
         let Some(line) = st.strands.get(&id) else {
-            return Some(format!("句柄 {id} 对应的线已拆出"));
+            return Some(format!("the strand of handle {id} was removed"));
         };
         if line.state == State::Active {
             return None;
@@ -444,12 +468,12 @@ impl Program {
             .needs
             .iter()
             .filter(|n| !n.optional && st.provider_of(&n.key, id).is_none())
-            .map(|n| format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major))
+            .map(|n| format!("{} ({}@{})", n.key, n.iface.name, n.iface.major))
             .collect::<Vec<_>>();
-        let mut message = format!("线 {} 没有激活", line.name);
+        let mut message = format!("strand {} is not active", line.name);
         if !missing.is_empty() {
-            message.push_str("，缺少依赖 ");
-            message.push_str(&missing.join("、"));
+            message.push_str(", missing dependency ");
+            message.push_str(&missing.join(", "));
         }
         Some(message)
     }
@@ -468,14 +492,14 @@ impl Program {
     async fn approve(&self, heap: &Heap, id: u64, ret: u64) -> Result<(), String> {
         let draft = self.run.drafts.lock().unwrap().remove(&id);
         let (status, value) = match draft {
-            None => (4, "这份草稿已经提交过".to_owned()),
+            None => (4, "this draft was already submitted".to_owned()),
             Some((_, Some(draft))) if draft.valid() => match draft.commit(&self.run.world).await {
                 Ok(()) => (0, String::new()),
                 Err(e) => (2, e),
             },
             Some((line, _)) => {
                 self.run.drafts.lock().unwrap().insert(id, (line, None));
-                (4, "这份草稿已经作废，出草稿的线拆出了或者停过".to_owned())
+                (4, "this draft is no longer valid; the strand that made it was removed or has stopped".to_owned())
             }
         };
         answer(heap, status, value, ret)
@@ -506,20 +530,23 @@ impl Program {
             return Err(message);
         }
         if self.run.handles.lock().unwrap().get(&id) != Some(&(n as usize)) {
-            return Err("句柄已经失效或目标不符".into());
+            return Err("the handle is no longer valid or has the wrong target".into());
         }
         let rt = &self.run.world;
-        let (vm, q) = rt.v6_tool(id)?.ok_or("测试需要 v6 入口")?;
+        let (vm, q) = rt.v6_tool(id)?.ok_or("a test needs a v6 entry")?;
         let mut apply = 0;
         let mut commutes = false;
         let (this, pc, back, params, ty) = if serve {
             let give = t
                 .gives
                 .get((idx >> 32) as usize)
-                .ok_or("未声明的 give 键")?;
-            let iface = self.unit.iface(&give.iface).ok_or("未声明的接口")?;
+                .ok_or("undeclared key of `give`")?;
+            let iface = self.unit.iface(&give.iface).ok_or("undeclared interface")?;
             let member = idx as u32 as usize;
-            let m = iface.members.get(member).ok_or("未声明的接口成员")?;
+            let m = iface
+                .members
+                .get(member)
+                .ok_or("undeclared interface member")?;
             commutes = m.commutes;
             let slot = 1
                 + member
@@ -540,7 +567,7 @@ impl Program {
                 .native
                 .as_ref()
                 .and_then(|s| s.ports.get(key))
-                .ok_or("没有提供接口")?;
+                .ok_or("no interface is provided")?;
             (
                 table[0],
                 table[slot],
@@ -549,11 +576,21 @@ impl Program {
                 &m.ret,
             )
         } else {
-            let tool = t.tools.get(idx as usize).ok_or("工具序号越界")?;
-            let (pc, commit) = *vm.spec.tools.get(&tool.name).ok_or("工具不存在")?;
+            let tool = t
+                .tools
+                .get(idx as usize)
+                .ok_or("tool number out of bounds")?;
+            let (pc, commit) = *vm
+                .spec
+                .tools
+                .get(&tool.name)
+                .ok_or("there is no such tool")?;
             apply = commit;
             if (apply != 0) != draft {
-                return Err(format!("工具 {} 的调用方式和它的返回类型不符", tool.name));
+                return Err(format!(
+                    "the way tool {} is called does not match its return type",
+                    tool.name
+                ));
             }
             (vm.state, pc, None, &tool.params, &tool.ret)
         };
@@ -565,9 +602,9 @@ impl Program {
         let size = xtype::record(&fields).1.size as usize;
         let len = layouts.of_text(ty).map_err(|e| e.to_string())?.size as usize;
         if size > MOST || len > MOST {
-            return Err("测试参数或结果过大".into());
+            return Err("the test arguments or result are too large".into());
         }
-        let bytes = guard::copy_in(args as usize, size).ok_or("测试参数无效")?;
+        let bytes = guard::copy_in(args as usize, size).ok_or("invalid test argument")?;
         if !serve {
             self.run
                 .codec
@@ -619,7 +656,7 @@ impl Call<'_> {
             .spec
             .test
             .as_ref()
-            .ok_or("测试操作只能由测试入口发起")?;
+            .ok_or("a test operation can only start from the test entry")?;
         let [x, y, z, w, _, _] = a;
         let result = match op {
             "weave" => text(y, z).and_then(|key| p.weave(x, key, w)),
@@ -628,7 +665,7 @@ impl Call<'_> {
             "approve" => p.approve(&self.temp, x, y).await,
             "tool_json" => p.json(&self.temp, x, y, z, w),
             "expect_fail" => p.expect(x, y as usize),
-            _ => return Err("未知测试操作".into()),
+            _ => return Err("unknown test operation".into()),
         };
         p.run.events(&p.run.world);
         if let Err(e) = result {

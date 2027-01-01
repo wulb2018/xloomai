@@ -406,7 +406,7 @@ impl JobSupervisor {
         let (_, path) = self.policy.directory.as_ref().ok_or_else(denied)?;
         let root = self.root.as_ref().ok_or_else(denied)?;
         match &site.what {
-            What::Folder(f) if f.root() == path => {}
+            What::Folder(f, _) if f.root() == path => {}
             What::Objects(Kind::Changes, watch, ..)
                 if watch.directory_identity()? == root.directory_identity()? => {}
             _ => return Err(denied()),
@@ -671,7 +671,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能启动任务".into());
+            return Err("offline: cannot start jobs".into());
         }
         self.install_allowed(
             strand,
@@ -691,10 +691,10 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Supervisor(jobs, owner) = &site.what else {
-            return Err("监督授权无效".into());
+            return Err("invalid supervisor grant".into());
         };
         if *owner.get_or_init(|| self.vm.id) != self.vm.id {
-            return Err("监督接口需要重新授权".into());
+            return Err("the supervisor interface has to be granted again".into());
         }
         let jobs = jobs.clone();
         let data = Contract::Supervisor.abi().1.encode(input, mem)?;
@@ -713,7 +713,7 @@ impl Call<'_> {
                         .then(|| requested.site.clone());
                 }
                 st.allowed.folders(strand, false).into_iter().find(|s| {
-                    s.id == requested.site.id && matches!(&s.what,What::Folder(f) if f.root()==path)
+                    s.id == requested.site.id && matches!(&s.what,What::Folder(f,_) if f.root()==path)
                 })
             });
             (st.session_slots.clone(), folder)

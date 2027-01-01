@@ -28,7 +28,7 @@ fn local(addr: SocketAddr) -> Result<()> {
     if addr.ip().is_loopback() {
         Ok(())
     } else {
-        Err("明文 RPC 仅限本机回环".into())
+        Err("RPC without encryption only works on the loopback address of this computer".into())
     }
 }
 impl ServerSecurity {
@@ -50,7 +50,7 @@ impl ServerSecurity {
                 let mut given = [0; 32];
                 s.read_exact(&mut given).await.map_err(err)?;
                 if !bool::from(token.ct_eq(&given)) {
-                    return Err("RPC 身份验证失败".into());
+                    return Err("RPC authentication failed".into());
                 }
                 Ok(Box::new(s))
             }
@@ -60,7 +60,7 @@ impl ServerSecurity {
 impl ClientSecurity {
     pub fn tls(dns_name: String, ca_der: Option<&[u8]>, token: [u8; 32]) -> Result<Self> {
         if dns_name.is_empty() {
-            return Err("需要 TLS 服务名".into());
+            return Err("missing TLS server name".into());
         }
         let mut b = native_tls::TlsConnector::builder();
         if let Some(ca) = ca_der {

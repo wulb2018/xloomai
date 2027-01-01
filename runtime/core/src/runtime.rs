@@ -230,6 +230,8 @@ struct Strand {
     swap: swap::Slot,
     /// 最近一次激活失败的原因。
     cause: Option<String>,
+    /// 因为接不上存过的数据而没能激活。
+    misfit: bool,
     native: Option<v5::Instance>,
     plan: Arc<Plan>,
     memory: Arc<Mutex<Owner>>,
@@ -357,6 +359,15 @@ pub enum Health {
     Down(String),
 }
 
+/// 见 [`Runtime::down_code`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownCode {
+    /// 缺少依赖，补上以后就好。
+    MissingDependency,
+    /// 存过的数据和这个版本的 `keep` 接不上。
+    SavedData,
+}
+
 /// 事务里的一项变更。
 pub enum Change<'a> {
     Insert(&'a Path),
@@ -475,7 +486,9 @@ impl Inner {
     }
     /// 没有别的线提供时，宿主会不会向这根线提供这个依赖。线可以还没有织入。
     fn hosted(&self, name: &str, waits: bool, need: &Need) -> bool {
-        self.nets(waits, need) || self.given(name, waits, need).is_some()
+        self.nets(waits, need)
+            || self.given(name, waits, need).is_some()
+            || waits && self.allowed.basic(&need.iface)
     }
 
     /// 目标视图（定义 53）：退役或依赖不满足时为 None。
@@ -627,7 +640,7 @@ impl Inner {
         for m in all.iter().filter_map(|n| n.plan.native.as_ref()) {
             for addr in m.info.listens.keys() {
                 if !addresses.insert(addr) {
-                    return Err(format!("监听地址冲突 {addr}"));
+                    return Err(format!("listen address conflict: {addr}"));
                 }
             }
         }
@@ -643,7 +656,10 @@ impl Inner {
         {
             for act in &a.plan.acts {
                 if !a.keys().any(|k| k == &act.provider) {
-                    return Err(format!("{} 未声明 act 的依赖 {}", a.name, act.provider));
+                    return Err(format!(
+                        "{} does not declare the dependency {} of its `act`",
+                        a.name, act.provider
+                    ));
                 }
                 for b in &all[..i] {
                     for other in &b.plan.acts {
@@ -655,13 +671,13 @@ impl Inner {
                         }
                         if act.name == other.name && act.commutes != other.commutes {
                             return Err(format!(
-                                "{}.{} 的 commutes 声明不一致",
+                                "the `commutes` declarations of {}.{} do not match",
                                 act.provider, act.name
                             ));
                         }
                         if !act.commutes && !other.commutes {
                             return Err(format!(
-                                "X0821：{} 和 {} 不能同时独占提供方 {} 的 act",
+                                "X0821: {} and {} cannot both hold the `act` of provider {} exclusively",
                                 a.name, b.name, act.provider
                             ));
                         }
@@ -687,7 +703,7 @@ impl Inner {
                     .find(|g| b.gives.iter().any(|h| h.key == g.key))
                 {
                     return Err(format!(
-                        "线 {} 提供的 key `{}` 已由 {} 提供",
+                        "strand {} provides key `{}`, but {} already provides it",
                         a.name, g.key, b.name
                     ));
                 }
@@ -699,7 +715,7 @@ impl Inner {
                     if let Some(g) = b.gives.iter().find(|g| g.key == n.key) {
                         if a.plan.native.is_some() != b.plan.native.is_some() {
                             return Err(format!(
-                                "端口 {} 的提供方与消费方使用不同的 ABI 调用约定",
+                                "the provider and the consumer of port {} use different ABI calling conventions",
                                 g.key
                             ));
                         }
@@ -708,7 +724,7 @@ impl Inner {
                         }
                         iface::accepts(&g.iface, &n.iface).map_err(|e| {
                             format!(
-                                "线 {} 依赖的 `{}` 与提供方 {} 的接口不兼容：{e}",
+                                "strand {} needs `{}`, but the interface of provider {} is not compatible: {e}",
                                 a.name, n.key, b.name
                             )
                         })?;
@@ -717,19 +733,19 @@ impl Inner {
                 for g in a.gives {
                     for n in b.needs.iter().filter(|n| n.key == g.key) {
                         let who = if b_new {
-                            "同批的消费方"
+                            "the new consumer"
                         } else {
-                            "已安装的消费方"
+                            "the installed consumer"
                         };
                         if a.plan.native.is_some() != b.plan.native.is_some() {
                             return Err(format!(
-                                "端口 {} 的提供方与消费方使用不同的 ABI 调用约定",
+                                "the provider and the consumer of port {} use different ABI calling conventions",
                                 g.key
                             ));
                         }
                         iface::accepts(&g.iface, &n.iface).map_err(|e| {
                             format!(
-                                "线 {} 提供的 `{}` 与{who} {} 不兼容：{e}",
+                                "strand {} provides `{}`, which is not compatible with {who} {}: {e}",
                                 a.name, g.key, b.name
                             )
                         })?;
@@ -745,7 +761,11 @@ impl Inner {
             while let Some((key, path)) = stack.pop() {
                 let Some(p) = provider(&key) else { continue };
                 if p == me {
-                    return Err(format!("线 {} 会造成依赖环：{}", a.name, path.join(" → ")));
+                    return Err(format!(
+                        "strand {} would create a dependency cycle: {}",
+                        a.name,
+                        path.join(" → ")
+                    ));
                 }
                 if seen.insert(p) {
                     for key in all[p].keys() {
@@ -976,6 +996,9 @@ impl Runtime {
         let Header { name, needs, gives } = header;
         let id = inner.next_id;
         inner.next_id += 1;
+        if plan.waits() {
+            inner.allowed.prepare(&name, &needs);
+        }
         inner.strands.insert(
             id,
             Strand {
@@ -986,6 +1009,7 @@ impl Runtime {
                 lineage: Default::default(),
                 swap: Default::default(),
                 cause: None,
+                misfit: false,
                 native: None,
                 plan,
                 bindings: BTreeMap::new(),
@@ -1050,12 +1074,6 @@ impl Runtime {
     pub fn reweave(&self, old: StrandId, src: &Path) -> Result<StrandId, String> {
         self.transaction(&[Change::Replace(old, src)])
             .map(|ids| ids[0])
-            .map_err(|e| {
-                e.replace("现有配置未受影响", "旧版本未受影响").replace(
-                    "事务中有线未能激活，已整体回滚",
-                    "新版本未能激活，已回滚到旧版本",
-                )
-            })
     }
 
     /// 多线原子变更：一组插入、替换、退役要么全部生效，要么全部不生效。
@@ -1087,21 +1105,25 @@ impl Runtime {
         let mut staged = Vec::with_capacity(changes.len());
         let mut removed = HashSet::new();
         for change in changes {
-            let old =
-                match change {
-                    Change::Replace(id, _) | Change::ReplaceWith(id, _, _) | Change::Retire(id) => {
-                        if self.st().strands.get(id).is_some_and(|s| {
-                            s.plan.native.as_ref().is_some_and(|m| m.proxy.is_some())
-                        }) {
-                            return Err("远程代理不参与镜像事务，请用 unweave 拆出".into());
-                        }
-                        if !self.st().strands.contains_key(id) || !removed.insert(*id) {
-                            return Err(format!("线 {id} 不存在或在事务里出现了两次"));
-                        }
-                        Some(*id)
+            let old = match change {
+                Change::Replace(id, _) | Change::ReplaceWith(id, _, _) | Change::Retire(id) => {
+                    if self
+                        .st()
+                        .strands
+                        .get(id)
+                        .is_some_and(|s| s.plan.native.as_ref().is_some_and(|m| m.proxy.is_some()))
+                    {
+                        return Err("a remote proxy cannot be part of an image transaction; remove it with unweave".into());
                     }
-                    _ => None,
-                };
+                    if !self.st().strands.contains_key(id) || !removed.insert(*id) {
+                        return Err(format!(
+                            "strand {id} does not exist or appears twice in the transaction"
+                        ));
+                    }
+                    Some(*id)
+                }
+                _ => None,
+            };
             let new = match change {
                 Change::Insert(src) | Change::Replace(_, src) => {
                     Some(self.images.prepare(src, Arc::default())?)
@@ -1129,7 +1151,7 @@ impl Runtime {
             .collect();
         let by_host = matches!(origin, manage::Origin::Host);
         let unaffected = |e: String| match by_host {
-            true => format!("{e}；现有配置未受影响"),
+            true => format!("{e}; nothing was changed"),
             false => e,
         };
         let mut fallbacks = BTreeMap::new();
@@ -1141,7 +1163,7 @@ impl Runtime {
             let leaving = inner.depart(removed.iter().copied(), vec![]);
             if !leaving.clear(&self.wakeups.clone().into()) {
                 return Err(unaffected(
-                    "要停下的线正在被别的线遍历，过一会儿再试".into(),
+                    "another strand is walking over a strand to be stopped; try again later".into(),
                 ));
             }
             _leaving = leaving;
@@ -1243,7 +1265,7 @@ impl Runtime {
         // 回滚会移除新编号。事件可被其他线程取走，不能用它判定事务结果。
         let inner = self.st();
         if reason.is_some() || members.iter().any(|id| !inner.strands.contains_key(id)) {
-            Err("事务中有线未能激活，已整体回滚".into())
+            Err("a new strand did not activate, so all changes were rolled back".into())
         } else {
             Ok(members)
         }
@@ -1283,9 +1305,9 @@ impl Runtime {
                         inner.events.push(Event::Log {
                             id: 0,
                             name: "x_runtime".into(),
-                            msg: format!("旧配置无法重新装配：{msg}"),
+                            msg: format!("cannot assemble the old configuration again: {msg}"),
                         });
-                        let msg = format!("旧版本无法重新装配：{msg}");
+                        let msg = format!("cannot assemble the old version again: {msg}");
                         match &t.origin {
                             manage::Origin::Managed(order) => {
                                 let failed = Err(swap::Refusal::Failed(msg));
@@ -1407,16 +1429,19 @@ impl Runtime {
                 let members = inner.txns[i].members.clone();
                 if !matches!(inner.txns[i].origin, manage::Origin::Host) {
                     let mut why = match culprit {
-                        _ if orphaned => "插入它的线已经拆出".into(),
+                        _ if orphaned => "the strand that inserted it was removed".into(),
                         Some(id) if late && !failed => {
                             let what = inner.version(id);
-                            format!("{what} {:?} 内没有激活完", inner.manage.limit())
+                            format!(
+                                "{what} did not finish activating within {:?}",
+                                inner.manage.limit()
+                            )
                         }
                         Some(id) => inner.why_inactive(id),
-                        None => "新版本未能激活".into(),
+                        None => "the new version did not activate".into(),
                     };
                     if let (Some(id), true) = (culprit, members.len() > 1) {
-                        why = format!("{}：{why}", inner.name(id));
+                        why = format!("{}: {why}", inner.name(id));
                     }
                     inner.txns[i].reason = Some(why);
                 }
@@ -1721,7 +1746,10 @@ impl Runtime {
                     .collect();
                 handles
                     .into_iter()
-                    .flat_map(|h| h.join().expect("激活工作线程异常退出"))
+                    .flat_map(|h| {
+                        h.join()
+                            .expect("the activation thread stopped unexpectedly")
+                    })
                     .collect()
             })
         };
@@ -1847,7 +1875,7 @@ impl Runtime {
             f.cause = f.faulted.take();
             let innocent = culprit.is_some_and(|c| c != id) && f.cause.is_none();
             if !innocent && f.cause.is_none() {
-                f.cause = Some(format!("织入失败，返回 {rc}"));
+                f.cause = Some(format!("weaving failed with code {rc}"));
             }
             f.state = if innocent {
                 State::Inactive
@@ -1857,6 +1885,11 @@ impl Runtime {
             let name = f.name.clone();
             inner.events.push(Event::Failed { id, name, code: rc });
         }
+    }
+
+    /// 让正停在 [`Runtime::run_until`] 里的线程马上再看一次它的条件。
+    pub fn nudge(&self) {
+        self.wakeups.notify();
     }
 
     /// 编排线程等待唤醒：反复推进生命周期，直到 `done` 成立或超时。返回 `done` 是否成立。
@@ -1985,6 +2018,31 @@ impl Runtime {
         }
     }
 
+    /// 同 [`Runtime::missing`]，只有依赖，是键和接口的全名，宿主据此说怎样补上。
+    pub fn missing_needs(&self, id: StrandId) -> Vec<(String, String)> {
+        let st = self.st();
+        if !st.strands.contains_key(&id) {
+            return vec![];
+        }
+        let needs = st.lacking(id);
+        needs
+            .map(|n| (n.key.clone(), n.iface.name.clone()))
+            .collect()
+    }
+
+    /// 线现在用不了的原因里，宿主要区别对待的几种，给程序看。
+    pub fn down_code(&self, id: StrandId) -> Option<DownCode> {
+        let st = self.st();
+        let f = st.strands.get(&id)?;
+        match f.state {
+            State::Failed if f.misfit => Some(DownCode::SavedData),
+            State::Inactive if f.faulted.is_none() && !st.missing(id).is_empty() => {
+                Some(DownCode::MissingDependency)
+            }
+            _ => None,
+        }
+    }
+
     // ---------- 查询 ----------
 
     pub fn state(&self, id: StrandId) -> Option<State> {
@@ -2012,7 +2070,9 @@ impl Runtime {
         }
         Some(match f.state {
             State::Active if f.faulted.is_none() && !f.retired => Health::Active,
-            State::Failed => Health::Down(f.cause.clone().unwrap_or_else(|| "没有激活".into())),
+            State::Failed => {
+                Health::Down(f.cause.clone().unwrap_or_else(|| "not activated".into()))
+            }
             State::Inactive => {
                 let missing = st.missing(*id);
                 // 提供方可能马上就好。
@@ -2023,7 +2083,7 @@ impl Runtime {
                 if missing.is_empty() || coming {
                     Health::Busy
                 } else {
-                    Health::Down(format!("缺少依赖 {}", missing.join("、")))
+                    Health::Down(format!("missing dependency {}", missing.join(", ")))
                 }
             }
             _ => Health::Busy,
@@ -2223,7 +2283,7 @@ impl Runtime {
         let f = inner.strands.get_mut(&culprit).unwrap();
         let base = f.lib.as_ref().map_or(0, |l| l.base());
         let detail = format!(
-            "{}；出错指令位于 {}+{:#x}",
+            "{}; the failing instruction is at {}+{:#x}",
             fault.describe(),
             f.name,
             fault.rip.wrapping_sub(base)
@@ -2275,12 +2335,14 @@ unsafe fn read_header(lib: &Image, desc: *const StrandDesc) -> Result<Header, St
     let d = &*desc;
     let name = lib.text(d.name)?;
     if d.frame_size != 0 && (!d.frame_align.is_power_of_two() || d.frame_align > 4096) {
-        return Err(format!("线 {name} 的激活帧对齐无效"));
+        return Err(format!(
+            "the activation frame of strand {name} has an invalid alignment"
+        ));
     }
     let port = |p: &Port| -> Result<(String, IfaceInfo), String> {
         let key = lib.text(p.key)?;
         let info =
-            IfaceInfo::read(lib, p.iface).map_err(|e| format!("线 {name} 的 `{key}`：{e}"))?;
+            IfaceInfo::read(lib, p.iface).map_err(|e| format!("`{key}` of strand {name}: {e}"))?;
         Ok((key, info))
     };
     let mut needs = Vec::new();
@@ -2289,7 +2351,9 @@ unsafe fn read_header(lib: &Image, desc: *const StrandDesc) -> Result<Header, St
         let (key, iface) = port(p)?;
         let base = key.strip_suffix('?').unwrap_or(&key);
         if base.is_empty() || !keys.insert(base.to_owned()) {
-            return Err(format!("线 {name} 的依赖键为空或重复：`{key}`"));
+            return Err(format!(
+                "strand {name} has an empty or duplicate dependency key: `{key}`"
+            ));
         }
         needs.push(match key.strip_suffix('?') {
             Some(k) => Need {
@@ -2309,7 +2373,9 @@ unsafe fn read_header(lib: &Image, desc: *const StrandDesc) -> Result<Header, St
     for p in lib.table(d.gives, d.gives_len)? {
         let (key, iface) = port(p)?;
         if key.is_empty() || !keys.insert(key.clone()) {
-            return Err(format!("线 {name} 的提供键为空或重复：`{key}`"));
+            return Err(format!(
+                "strand {name} has an empty or duplicate provided key: `{key}`"
+            ));
         }
         gives.push(Give { key, iface });
     }
@@ -2343,7 +2409,7 @@ fn violation(rt: &Runtime, id: StrandId, key: &str, code: i32) -> i32 {
     let fatal = matches!(code, ERR_BAD_POINTER | ERR_STACK);
     if let Some(f) = inner.strands.get_mut(&id) {
         if fatal && f.faulted.is_none() {
-            f.faulted = Some(format!("宿主回调收到无效参数：{key}"));
+            f.faulted = Some(format!("a host callback got an invalid argument: {key}"));
         }
     }
     inner.events.push(Event::Violation {
@@ -2385,10 +2451,15 @@ extern "win64" fn host_get(
         Err(e) => return e,
     };
     let Some(key) = read_str(key, MAX_KEY) else {
-        return violation(rt, id, "get: key 指针无效", ERR_BAD_POINTER);
+        return violation(rt, id, "get: invalid key pointer", ERR_BAD_POINTER);
     };
     let Some(want) = iface::probe_chain(want) else {
-        return violation(rt, id, "get: 接口描述指针无效", ERR_BAD_POINTER);
+        return violation(
+            rt,
+            id,
+            "get: invalid interface description pointer",
+            ERR_BAD_POINTER,
+        );
     };
     let found = {
         let inner = rt.st();
@@ -2415,7 +2486,7 @@ extern "win64" fn host_get(
             if unsafe { guard::write_out(out, v) } {
                 OK
             } else {
-                violation(rt, id, "get: out 指针无效", ERR_BAD_POINTER)
+                violation(rt, id, "get: invalid out pointer", ERR_BAD_POINTER)
             }
         }
     }
@@ -2432,10 +2503,15 @@ extern "win64" fn host_provide(
         Err(e) => return e,
     };
     let Some(key) = read_str(key, MAX_KEY) else {
-        return violation(rt, id, "provide: key 指针无效", ERR_BAD_POINTER);
+        return violation(rt, id, "provide: invalid key pointer", ERR_BAD_POINTER);
     };
     let Some(actual) = iface::probe_chain(iface) else {
-        return violation(rt, id, "provide: 接口描述指针无效", ERR_BAD_POINTER);
+        return violation(
+            rt,
+            id,
+            "provide: invalid interface description pointer",
+            ERR_BAD_POINTER,
+        );
     };
     let code = {
         let mut inner = rt.st();
@@ -2473,7 +2549,12 @@ extern "win64" fn host_alloc(ctx: *mut c_void, size: usize, align: usize) -> *mu
 extern "win64" fn host_effect(ctx: *mut c_void, inverse: InverseFn, data: *mut c_void) {
     let Ok((rt, id, _s)) = enter(ctx) else { return };
     if !owns_code(rt, id, inverse as usize) {
-        violation(rt, id, "effect: 逆操作不在线镜像里", ERR_BAD_POINTER);
+        violation(
+            rt,
+            id,
+            "effect: the inverse operation is not in the strand image",
+            ERR_BAD_POINTER,
+        );
         return;
     }
     rt.st()
@@ -2490,10 +2571,15 @@ extern "win64" fn host_tool(ctx: *mut c_void, name: XStr, f: ToolFn, data: *mut 
         Err(e) => return e,
     };
     let Some(name) = read_str(name, MAX_KEY) else {
-        return violation(rt, id, "tool: 名字指针无效", ERR_BAD_POINTER);
+        return violation(rt, id, "tool: invalid name pointer", ERR_BAD_POINTER);
     };
     if !owns_code(rt, id, f as usize) {
-        return violation(rt, id, "tool: 工具函数不在线镜像里", ERR_BAD_POINTER);
+        return violation(
+            rt,
+            id,
+            "tool: the tool function is not in the strand image",
+            ERR_BAD_POINTER,
+        );
     }
     let calls = rt.st().strands[&id].calls.clone();
     if !rt.tools.insert(&name, f, data, id, calls) {
@@ -2520,10 +2606,15 @@ extern "win64" fn host_offer(
         Err(e) => return e,
     };
     let Some(name) = read_str(name, MAX_KEY) else {
-        return violation(rt, id, "offer: 名字指针无效", ERR_BAD_POINTER);
+        return violation(rt, id, "offer: invalid name pointer", ERR_BAD_POINTER);
     };
     if !owns_code(rt, id, draft as usize) || !owns_code(rt, id, apply as usize) {
-        return violation(rt, id, "offer: 函数不在线镜像里", ERR_BAD_POINTER);
+        return violation(
+            rt,
+            id,
+            "offer: the function is not in the strand image",
+            ERR_BAD_POINTER,
+        );
     }
     let calls = rt.st().strands[&id].calls.clone();
     if !rt.tools.insert_offer(&name, draft, apply, data, id, calls) {
@@ -2548,7 +2639,7 @@ extern "win64" fn host_waker(ctx: *mut c_void) -> u64 {
 extern "win64" fn host_log(ctx: *mut c_void, msg: XStr) {
     let Ok((rt, id, _s)) = enter(ctx) else { return };
     let Some(msg) = read_str(msg, 64 * 1024) else {
-        violation(rt, id, "log: 消息指针无效", ERR_BAD_POINTER);
+        violation(rt, id, "log: invalid message pointer", ERR_BAD_POINTER);
         return;
     };
     let mut inner = rt.st();

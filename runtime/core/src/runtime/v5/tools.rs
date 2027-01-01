@@ -34,14 +34,14 @@ impl Runtime {
         }
         let queue = {
             let inner = self.st();
-            let f = inner.strands.get(&id).ok_or("工具已拆出")?;
+            let f = inner.strands.get(&id).ok_or("the tool was removed")?;
             if f.state != State::Active
                 || !f
                     .native
                     .as_ref()
                     .is_some_and(|n| Arc::ptr_eq(&vm.heap, &n.heap))
             {
-                return Err("工具已停用".into());
+                return Err("the tool was deactivated".into());
             }
             f.calls.clone()
         };
@@ -68,7 +68,7 @@ impl Runtime {
         mut output: ToolOutput,
         stop: Stop,
     ) -> Result<scheduler::Job<Result<ToolOutput, String>>, String> {
-        let active = queue.activate().map_err(|_| "工具已停用")?;
+        let active = queue.activate().map_err(|_| "the tool was deactivated")?;
         let wake = self.wakeups.clone();
         let id = vm.id;
         Ok(self.clock.spawn(async move {
@@ -90,7 +90,7 @@ impl Runtime {
                 call.rollback().await;
                 return Err(result
                     .err()
-                    .unwrap_or_else(|| "工具调用失败或已取消".to_owned()));
+                    .unwrap_or_else(|| "the tool call failed or was cancelled".to_owned()));
             }
             let mut effects = call.finish()?;
             let mut inner = vm.st();
@@ -125,7 +125,7 @@ impl Runtime {
         let job = self.start_cancellable(vm, queue, entry, this, output, stop.clone())?;
         let mut result = self.attend(job, limit.map(|l| (l, || stop.cancel())));
         if let (Err(e), Some(limit), true) = (&mut result, limit, stop.stopped()) {
-            *e = format!("超过 {limit:?}，已经取消");
+            *e = format!("cancelled after {limit:?}");
         }
         if self
             .st()
@@ -170,7 +170,7 @@ impl Runtime {
                 .spec
                 .tools
                 .get(name)
-                .ok_or_else(|| format!("未声明的工具 {name}"))?;
+                .ok_or_else(|| format!("undeclared tool {name}"))?;
             let draft = (apply != 0).then(|| Draft {
                 id,
                 generation: queue.clone(),
@@ -188,13 +188,13 @@ impl Runtime {
         self.execute_with(id, |cx| {
             let vm = Vm::get(&self.inner, id)?;
             if vm.spec.info.abi_version != abi::VERSION {
-                return Err("工具已换代".into());
+                return Err("the tool was replaced".into());
             }
             let &(entry, apply) = vm
                 .spec
                 .tools
                 .get(name)
-                .ok_or_else(|| format!("未声明的工具 {name}"))?;
+                .ok_or_else(|| format!("undeclared tool {name}"))?;
             let mut result = vec![0u8; size];
             let mut call = Call::new(vm);
             let temp = call.temp.clone();
@@ -207,7 +207,7 @@ impl Runtime {
                 ),
             )?;
             if rc != 0 {
-                return Err(format!("工具 {name} 返回 {rc}"));
+                return Err(format!("tool {name} returned {rc}"));
             }
             cx.effects.append(call.finish()?);
             let draft = (apply != 0).then(|| Draft {
@@ -223,15 +223,18 @@ impl Runtime {
                 draft,
             })
         })
-        .map_err(|e| format!("工具队列不可用 {e:?}"))?
+        .map_err(|e| format!("the tool queue is not available: {e:?}"))?
     }
 
     /// 同 [`Runtime::apply_v5`]，在异步代码里等它做完。只用于 v6。
     pub(super) async fn apply_v6(&self, mut output: ToolOutput) -> Result<(), String> {
-        let d = output.draft.take().ok_or("这不是可提交的草稿")?;
-        let (vm, queue) = self.v6_tool(d.id)?.ok_or("提交需要 v6 入口")?;
+        let d = output
+            .draft
+            .take()
+            .ok_or("this is not a draft that can be submitted")?;
+        let (vm, queue) = self.v6_tool(d.id)?.ok_or("submitting needs a v6 entry")?;
         if !Arc::ptr_eq(&queue, &d.generation) {
-            return Err("工具已换代".into());
+            return Err("the tool was replaced".into());
         }
         let this = vm.state;
         let job = self.start_entry(vm, queue, d.apply, this, output)?;
@@ -240,16 +243,19 @@ impl Runtime {
 
     /// 提交只能进入创建草稿的那一代。放弃时直接丢弃 ToolOutput 即可。
     pub fn apply_v5(&self, mut output: ToolOutput) -> Result<(), String> {
-        let d = output.draft.take().ok_or("这不是可提交的草稿")?;
+        let d = output
+            .draft
+            .take()
+            .ok_or("this is not a draft that can be submitted")?;
         if let Some((vm, queue)) = self.v6_tool(d.id)? {
             if !Arc::ptr_eq(&queue, &d.generation) {
-                return Err("工具已换代".into());
+                return Err("the tool was replaced".into());
             }
             return self.invoke_v6(vm, queue, d.apply, output, None).map(drop);
         }
         self.execute_with(d.id, |cx| {
             if !Arc::ptr_eq(&self.st().strands[&d.id].calls, &d.generation) {
-                return Err("工具已换代".into());
+                return Err("the tool was replaced".into());
             }
             let mut call = Call::new(Vm::get(&self.inner, d.id)?);
             let rc = call.invoke(
@@ -261,11 +267,11 @@ impl Runtime {
                 ),
             )?;
             if rc != 0 {
-                return Err(format!("提交返回 {rc}"));
+                return Err(format!("submitting returned {rc}"));
             }
             cx.effects.append(call.finish()?);
             Ok(())
         })
-        .map_err(|e| format!("草稿已失效 {e:?}"))?
+        .map_err(|e| format!("the draft is no longer valid: {e:?}"))?
     }
 }

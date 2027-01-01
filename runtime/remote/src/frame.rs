@@ -38,13 +38,13 @@ impl Frame {
             REJECT | FAIL => 4096,
             CALL | RETURN => MAX_BODY,
             CANCEL | PING | PONG => 0,
-            _ => return Err("未知 RPC 帧".into()),
+            _ => return Err("unknown RPC frame".into()),
         };
         if len > cap
             || (self.kind != CALL && self.member != 0)
             || (self.id != 0) != matches!(self.kind, CALL | RETURN | FAIL | CANCEL)
         {
-            return Err("RPC 帧的长度、编号或成员无效".into());
+            return Err("invalid length, number or member in an RPC frame".into());
         }
         Ok(())
     }
@@ -60,24 +60,24 @@ impl Frame {
             while !bytes.is_empty() {
                 let n = timeout(TIMEOUT, w.write(bytes))
                     .await
-                    .map_err(|_| "RPC 发送超时")?
+                    .map_err(|_| "sending over RPC timed out")?
                     .map_err(err)?;
                 if n == 0 {
-                    return Err("RPC 发送中断".into());
+                    return Err("sending over RPC was interrupted".into());
                 }
                 bytes = &bytes[n..];
             }
         }
         timeout(TIMEOUT, w.flush())
             .await
-            .map_err(|_| "RPC 刷新超时")?
+            .map_err(|_| "flushing RPC timed out")?
             .map_err(err)
     }
     pub async fn read(r: &mut (impl AsyncRead + Unpin)) -> Result<Self> {
         let mut h = [0; 24];
         fill(r, &mut h).await?;
         if &h[..5] != b"XRPC\x01" || h[6..8] != [0, 0] {
-            return Err("RPC 帧头或版本不兼容".into());
+            return Err("the RPC frame header or version is not compatible".into());
         }
         let mut f = Self::new(
             h[5],
@@ -101,10 +101,10 @@ async fn fill(r: &mut (impl AsyncRead + Unpin), mut buf: &mut [u8]) -> Result<()
     while !buf.is_empty() {
         let n = timeout(TIMEOUT, r.read(buf))
             .await
-            .map_err(|_| "RPC 心跳或接收超时")?
+            .map_err(|_| "the RPC heartbeat or receive timed out")?
             .map_err(err)?;
         if n == 0 {
-            return Err("RPC 对端已关闭连接".into());
+            return Err("the other side closed the RPC connection".into());
         }
         buf = &mut buf[n..];
     }
@@ -133,7 +133,7 @@ impl Interface {
     }
     pub(crate) fn hello(&self, width: usize) -> Result<Vec<u8>> {
         if width < 2 || width > self.chain.len() {
-            return Err("RPC 接口宽度不兼容".into());
+            return Err("the widths of the RPC interfaces are not compatible".into());
         }
         let fp = self.chain[width - 1];
         let mut b = Vec::new();
@@ -146,7 +146,7 @@ impl Interface {
     pub(crate) fn accept(&self, f: &Frame) -> Result<Decl> {
         let b = &f.data;
         if !matches!(f.kind, HELLO | READY) || b.len() < 20 {
-            return Err("缺少 RPC 握手".into());
+            return Err("missing RPC handshake".into());
         }
         let width = u32::from_be_bytes(b[..4].try_into().unwrap()) as usize;
         let remote = Decl::parse(std::str::from_utf8(&b[20..]).map_err(err)?)?;
@@ -157,7 +157,7 @@ impl Interface {
         };
         compatible(consumer, provider)?;
         if width != consumer.iface.members.len() + 1 || self.hello(width)?[..20] != b[..20] {
-            return Err("RPC 接口前缀指纹不匹配".into());
+            return Err("the fingerprints of the RPC interfaces do not match".into());
         }
         Ok(remote)
     }

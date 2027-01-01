@@ -53,8 +53,8 @@ fn lock(dir: &Path) -> Result<File, String> {
     // 不许别人再打开来写，但是可以读，所以运行时也能复制整个目录。
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
-    let busy = || format!("{} 正被另一个宿主使用", dir.display());
-    let failed = |e| format!("不能使用 {}：{e}", dir.display());
+    let busy = || format!("{} is in use by another host", dir.display());
+    let failed = |e| format!("cannot use {}: {e}", dir.display());
     let try_lock = || -> Result<Option<File>, String> {
         let file = match options.open(&path) {
             Err(e) if cfg!(windows) && e.raw_os_error() == Some(32) => return Ok(None),
@@ -83,14 +83,18 @@ fn part(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend(bytes);
 }
 fn next<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], String> {
-    let (len, tail) = rest.split_first_chunk::<8>().ok_or("内容不完整")?;
+    let (len, tail) = rest
+        .split_first_chunk::<8>()
+        .ok_or("the content is not complete")?;
     let len = usize::try_from(u64::from_le_bytes(*len)).unwrap_or(usize::MAX);
-    let (bytes, tail) = tail.split_at_checked(len).ok_or("内容不完整")?;
+    let (bytes, tail) = tail
+        .split_at_checked(len)
+        .ok_or("the content is not complete")?;
     *rest = tail;
     Ok(bytes)
 }
 fn next_text(rest: &mut &[u8]) -> Result<String, String> {
-    String::from_utf8(next(rest)?.into()).map_err(|_| "不是 UTF-8".into())
+    String::from_utf8(next(rest)?.into()).map_err(|_| "not UTF-8".into())
 }
 
 /// 标题、其余部分的摘要，然后逐段写：线名、类型表，每个 `keep` 的名字、类型、结构、值。
@@ -99,10 +103,10 @@ fn encode(name: &str, snapshot: &Snapshot) -> Result<(String, Vec<u8>), String> 
     part(&mut body, name.as_bytes());
     part(&mut body, snapshot.types.as_bytes());
     for (name, v) in &snapshot.values {
-        let coder = v.coder.as_ref().map_err(|e| format!("keep {name}：{e}"))?;
+        let coder = v.coder.as_ref().map_err(|e| format!("keep {name}: {e}"))?;
         let data = coder
             .encode(v.addr)
-            .map_err(|e| format!("keep {name}：{e}"))?;
+            .map_err(|e| format!("keep {name}: {e}"))?;
         for bytes in [name.as_bytes(), v.ty.as_bytes(), v.shape.as_bytes(), &data] {
             part(&mut body, bytes);
         }
@@ -118,20 +122,22 @@ fn decode(
 ) -> Result<(String, Arc<Snapshot>), String> {
     let rest = file
         .strip_prefix(TITLE)
-        .ok_or("不是 keep 的存盘文件，或者是别的版本的宿主写的")?;
-    let (digest, body) = rest.split_at_checked(64).ok_or("内容不完整")?;
+        .ok_or("this is not a saved `keep` file, or another host version wrote it")?;
+    let (digest, body) = rest
+        .split_at_checked(64)
+        .ok_or("the content is not complete")?;
     if crate::sha256::hex(body).as_bytes() != digest {
-        return Err("内容损坏".into());
+        return Err("the content is damaged".into());
     }
     let mut rest = body;
     let owner = next_text(&mut rest)?;
     if owner != name {
-        return Err(format!("存的是 {owner} 的数据"));
+        return Err(format!("this is the data of {owner}"));
     }
     let types = next_text(&mut rest)?;
     let (unit, errors) = x_xir::check(&types);
     if !errors.is_empty() {
-        return Err("类型表无效".into());
+        return Err("invalid type table".into());
     }
     let mut values = BTreeMap::new();
     while !rest.is_empty() {
@@ -141,7 +147,7 @@ fn decode(
         let coder = Coder::new(&unit.types, &ty)?;
         let addr = coder
             .decode(data.into(), &heap)
-            .map_err(|e| format!("keep {name}：{e}"))?;
+            .map_err(|e| format!("keep {name}: {e}"))?;
         let value = Value {
             shape,
             ty,
@@ -160,10 +166,13 @@ impl Store {
     fn open(rt: &Runtime, dir: &Path, require_existing: bool) -> Result<Self, String> {
         if require_existing {
             if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                return Err(format!("缺少原有存盘目录 {}", dir.display()));
+                return Err(format!(
+                    "the directory of saved data is missing: {}",
+                    dir.display()
+                ));
             }
         } else {
-            fs::create_dir_all(dir).map_err(|e| format!("不能建立 {}：{e}", dir.display()))?;
+            fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         }
         Ok(Self {
             dir: dir.into(),
@@ -199,9 +208,9 @@ impl Store {
         }
         let _turn = self.disk.lock().unwrap();
         let path = self.file(name);
-        let failed = |e: String| format!("读不出存过的数据 {}：{e}", path.display());
+        let failed = |e: String| format!("cannot read the saved data {}: {e}", path.display());
         if self.require_existing && !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            return Err(failed("需要原有的 keep 文件".into()));
+            return Err(failed("expected an existing `keep` file".into()));
         }
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -387,7 +396,7 @@ impl Store {
         let _turn = self.disk.lock().unwrap();
         fs::create_dir_all(to)?;
         if fs::read_dir(to)?.next().is_some() {
-            return Err(std::io::Error::other("目录不是空的"));
+            return Err(std::io::Error::other("the directory is not empty"));
         }
         let mut made = vec![];
         let mut copy = || -> std::io::Result<()> {
@@ -414,7 +423,7 @@ impl Store {
         done
     }
     fn failed(&self, e: std::io::Error) -> String {
-        format!("写入 {} 失败：{e}", self.dir.display())
+        format!("cannot write {}: {e}", self.dir.display())
     }
     fn report(&self, news: Vec<(String, Option<String>)>) {
         let Some(inner) = self.inner.upgrade() else {
@@ -487,10 +496,12 @@ impl Runtime {
     }
     fn bind_store(&mut self, dir: &Path, require_existing: bool) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("虚拟时钟下不能存盘".into());
+            return Err("data cannot be saved with a virtual clock".into());
         }
         if self.saver.is_some() || !self.st().strands.is_empty() {
-            return Err("存 keep 的目录要在织入以前设置，而且只能设置一次".into());
+            return Err(
+                "the directory for saved data must be set before weaving, and only once".into(),
+            );
         }
         let store = Arc::new(Store::open(self, dir, require_existing)?);
         self.st().store = Some(store.clone());
@@ -498,7 +509,7 @@ impl Runtime {
         let thread = std::thread::Builder::new()
             .name("x-keep".into())
             .spawn(move || mine.run())
-            .map_err(|e| format!("开不了存盘的线程：{e}"))?;
+            .map_err(|e| format!("cannot start the thread that saves data: {e}"))?;
         self.saver = Some(Saver {
             store,
             thread: Some(thread),
@@ -510,7 +521,7 @@ impl Runtime {
     pub fn save(&self, timeout: Duration) -> Result<(), String> {
         let store = match &self.saver {
             Some(saver) => &saver.store,
-            None => return Err("宿主没有打开存 keep 的目录".into()),
+            None => return Err("the host did not open a directory for saved data".into()),
         };
         let mut asked = store.ask();
         self.run_until(timeout, |rt| asked.iter().all(|a| store.done(&rt.st(), a)));
@@ -520,7 +531,10 @@ impl Runtime {
         self.flush()?;
         match &asked[..] {
             [] => Ok(()),
-            [a, ..] => Err(format!("{} 一直在执行，{timeout:?} 内没有存成", a.name)),
+            [a, ..] => Err(format!(
+                "{} kept running, so its data was not saved within {timeout:?}",
+                a.name
+            )),
         }
     }
     /// 先存好，再写一份到另一个空目录里，那里可以给别的宿主用。
@@ -528,7 +542,7 @@ impl Runtime {
     pub fn save_copy(&self, to: &Path, timeout: Duration) -> Result<(), String> {
         self.save(timeout)?;
         let copied = self.saver.as_ref().map_or(Ok(()), |s| s.store.copy(to));
-        copied.map_err(|e| format!("写到 {} 失败：{e}", to.display()))
+        copied.map_err(|e| format!("cannot write to {}: {e}", to.display()))
     }
     /// 把已经取出来的都写进文件，不等正在执行的线。全部拆出以后用它确认数据都存好了。
     pub fn flush(&self) -> Result<(), String> {
@@ -539,11 +553,11 @@ impl Runtime {
         if failures.is_empty() {
             return Ok(());
         }
-        let line = |(name, e): (String, String)| format!("{name} 的数据没能存盘：{e}");
+        let line = |(name, e): (String, String)| format!("cannot save the data of {name}: {e}");
         Err(failures
             .into_iter()
             .map(line)
             .collect::<Vec<_>>()
-            .join("；"))
+            .join("; "))
     }
 }

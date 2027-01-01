@@ -15,49 +15,52 @@ fn hex(bytes: &[u8]) -> String {
 
 fn main() {
     let Some(path) = std::env::args().nth(1).map(PathBuf::from) else {
-        eprintln!("用法：xrt-inspect <线.xs>");
+        eprintln!("usage: xrt-inspect <strand.xs>");
         std::process::exit(2);
     };
     let img = match MappedImage::load(&path) {
         Ok(img) => img,
         Err(e) => {
-            eprintln!("映射失败：{e}");
+            eprintln!("mapping failed: {e}");
             std::process::exit(1);
         }
     };
     let info = img.info();
     let base = img.base() as usize;
-    println!("镜像 {}", path.display());
+    println!("image {}", path.display());
     println!(
-        "  文件 {} 字节，映射后 {} 字节",
+        "  {} bytes on disk, {} bytes mapped",
         info.file_size, info.image_size
     );
     println!(
-        "  首选基址 {:#x}，实际基址 {base:#x}，修正重定位 {} 处",
+        "  preferred base {:#x}, actual base {base:#x}, {} relocations applied",
         info.preferred_base, info.relocations
     );
-    println!("  导入的 DLL：无；入口函数：无；TLS：无");
-    println!("  异常展开表 {} 项（已登记）", info.unwind_entries);
-    println!("节：");
+    println!("  imported DLLs: none; entry function: none; TLS: none");
+    println!(
+        "  exception unwind table: {} entries (registered)",
+        info.unwind_entries
+    );
+    println!("sections:");
     for s in &info.sections {
         println!(
-            "  {:<8} RVA {:#07x}  {:>6} 字节  {}",
+            "  {:<8} RVA {:#07x}  {:>6} bytes  {}",
             s.name, s.rva, s.size, s.protect
         );
     }
-    println!("导出：");
+    println!("exports:");
     for (name, rva) in &info.exports {
         println!("  {name:<16} RVA {rva:#07x}");
     }
 
     let desc = unsafe { &*img.desc() };
-    let name = img.name().unwrap_or("<无效线名>");
+    let name = img.name().unwrap_or("<invalid strand name>");
     println!("ABI v{}", desc.abi_version);
     if desc.abi_version >= x_abi::v5::VERSION {
         // MappedImage 已核对扩展头部的范围与对齐，不在这里追踪表内的指针。
         let ext = unsafe { &*img.desc().cast::<x_abi::v5::Descriptor>() };
         println!(
-            "线版本 {}，状态区 {} 字节 / 对齐 {}，激活帧 {} 字节 / 对齐 {}，扩展表 {} 项",
+            "strand version {}, state {} bytes / align {}, activation frame {} bytes / align {}, extension table {} entries",
             ext.version,
             ext.state_size,
             ext.state_align,
@@ -68,7 +71,9 @@ fn main() {
     }
     let activate = desc.activate as usize;
     let rva = activate - base;
-    println!("线 `{name}` 的激活函数位于 RVA {rva:#x}，开头 64 字节 x86-64 机器码：");
+    println!(
+        "activation function of strand `{name}` is at RVA {rva:#x}; first 64 bytes of x86-64 code:"
+    );
     for chunk in img.bytes(rva, 64).chunks(16) {
         println!("  {}", hex(chunk));
     }

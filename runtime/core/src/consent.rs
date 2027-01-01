@@ -329,7 +329,7 @@ impl DirectoryBook {
         if self.clock(current).map_err(|e| e.to_string())?
             >= self.state.items[serial as usize - 1].expires
         {
-            return Err("目录审批已过期".into());
+            return Err("the directory approval has expired".into());
         }
         rt.allow_listing_once(current.strand, current.key, root, wait)?;
         let mut closed = None;
@@ -343,7 +343,7 @@ impl DirectoryBook {
         drop(lease);
         if !closed.is_some_and(|drain| drain.wait(wait)) {
             self.failed = true;
-            return Err("目录未排空，停止沿用".into());
+            return Err("the directory is still in use and cannot be kept".into());
         }
         answer
     }

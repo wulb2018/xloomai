@@ -38,7 +38,9 @@ pub fn pages(file: &Path) -> Result<u32, String> {
 pub fn draw(file: &Path, page: u32, width: u32) -> Result<Vec<u8>, String> {
     let count = pages(file)?;
     if page == 0 || page > count {
-        return Err(format!("没有第 {page} 页，这个 PDF 一共 {count} 页"));
+        return Err(format!(
+            "there is no page {page}; this PDF has {count} pages"
+        ));
     }
     with(file, |name| {
         let page = open(name)?.GetPage(page - 1)?;
@@ -220,13 +222,13 @@ fn with<T: Send>(
     act: impl FnOnce(&HSTRING) -> windows::core::Result<T> + Send,
 ) -> Result<T, String> {
     let shown = file.display();
-    let failed = |e: std::io::Error| format!("打不开 {shown}：{e}");
+    let failed = |e: std::io::Error| format!("cannot open {shown}: {e}");
     // 先看一眼，系统组件给的原因看不出是哪种错。
     let mut start = vec![];
     let opened = File::open(file).map_err(failed)?;
     opened.take(1024).read_to_end(&mut start).map_err(failed)?;
     if !start.windows(5).any(|w| w == b"%PDF-") {
-        return Err(format!("{shown} 不是 PDF"));
+        return Err(format!("{shown} is not a PDF"));
     }
     let name = HSTRING::from(std::path::absolute(file).map_err(failed)?.as_path());
     let done = std::thread::scope(|threads| {
@@ -239,7 +241,12 @@ fn with<T: Send>(
         threads.spawn(work).join().unwrap()
     });
     done.map_err(|e| match e.code() {
-        ERROR_WRONG_PASSWORD | FILTER_E_PASSWORD => format!("{shown} 有密码，打不开"),
-        code => format!("{shown} 读不出来，文件可能坏了（{:#010x}）", code.0),
+        ERROR_WRONG_PASSWORD | FILTER_E_PASSWORD => {
+            format!("{shown} has a password and cannot be opened")
+        }
+        code => format!(
+            "cannot read {shown}; the file may be damaged ({:#010x})",
+            code.0
+        ),
     })
 }

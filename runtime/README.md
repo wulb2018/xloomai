@@ -415,7 +415,7 @@ xhost --allow-insert plugins.App=插件目录 plugins.App.xs --call-json '1.inst
 xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.Web.xs --keep-tool 1.remind --serve
 ```
 
-放行的选项照旧写在镜像前面。镜像后面只能写 `--keep-tool`、`--serve`、`--draft-ms`，别的都用命令。命令要有 `id`（数字或字符串），回答带着同一个 `id`：做成了是 `"ok"`，没做成是 `"error"`，内容是给人看的原因，进程不退出。
+放行的选项照旧写在镜像前面。镜像后面只能写 `--keep-tool`、`--serve`、`--draft-ms`，别的都用命令。命令要有 `id`（数字或字符串），回答带着同一个 `id`：做成了是 `"ok"`，没做成是 `"error"`，内容是给人看的原因，进程不退出。`replace` 换好了但是数据没能存盘时，另有 `"code":"not_saved"`，这时新版本已经在运行。程序要判断是哪种情况时认 `code`，不要认原因里的文字，它随时会改。
 
 | 命令 | `ok` 的内容 |
 |---|---|
@@ -435,7 +435,7 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 |---|---|
 | `{"event":"ready"}` | 每根线都激活了，或者确定起不来（前面有 `fault`）。最多等 `--wait-ms`，默认 10 秒 |
 | `{"event":"active","strand":…}` | 激活了，或者从故障里恢复 |
-| `{"event":"fault","strand":…,"reason":…}` | 断线、没能激活、缺依赖、不能用 key、监听不了、常驻工具出错。`strand` 是 `null` 时表示启动失败，随后退出。断线并且知道位置时另有 `"at":{"file":…,"line":…}` |
+| `{"event":"fault","strand":…,"reason":…}` | 断线、没能激活、缺依赖、不能用 key、监听不了、常驻工具出错。`strand` 是 `null` 时表示启动失败，随后退出。断线并且知道位置时另有 `"at":{"file":…,"line":…}`。缺依赖时另有 `"code":"missing_dependency"`，`--state` 里的数据和这个版本的 `keep` 接不上时另有 `"code":"saved_data"` |
 | `{"event":"listening","strand":…,"address":"127.0.0.1:8080","declared":…}` | 开始监听，要写 `--serve`。`declared` 是 `x.pack` 里的地址。监听全部网卡时 `address` 给本机能打开的地址 |
 | `{"event":"approval","request":1,"by":…,"strands":[{"strand":…,"adds":[…]}]}` | 主控线要换上权限更多的版本，或者要插入一根要权限的线，等 `answer`。`by` 是主控线，`adds` 是多要的权限，新插入的那一项另有 `"insert":true` |
 | `{"event":"returned","strand":…,"tool":…,"value":…}` | 常驻工具自己返回了，不再启动 |
@@ -448,6 +448,41 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 - `--listen 原地址=127.0.0.1:0` 由系统挑一个空的端口，实际端口在 `listening` 里。
 - `--control` 不记 `replace` 换上的版本，下次启动用哪个镜像由启动它的程序决定。数据用 `--state` 留着，见下一节。
 - 嵌入式宿主可以直接用 `Runtime::update`（按名字换，等到结果）、`Runtime::health`（线能不能用、为什么不能）、`Runtime::listen`（给后来才激活的线补上监听）。
+
+## F20 命令行程序：`xhost --start`
+
+一根线的一个工具就是程序的开头，标准输入输出都归它。写法和退出码见 [`spec/run.md`](../spec/run.md) 第 3 节，平常用 `x run 目录 -- 参数` 就行，它会替你写好下面这一行：
+
+```powershell
+xhost --allow-console count.Main.term build/count.Main.xs --start 1.main -- 文件.txt --quiet
+```
+
+- **`--start` 放在最后，** 前面只能有镜像，`--` 后面原样交给程序。不能和 `--control`、`--virtual-time` 合用。不需要 `.tools.json`。
+- **开始以前**等每根线都激活，或者确定起不来，最多等 `--wait-ms`，默认 10 秒。起不来时退出码是 1，缺依赖的话会写出要加的选项。
+- **宿主的话只写标准错误：** 线的日志、断线的原因、监听的地址。线声明了 `listen` 时自动开始监听，不用写 `--serve`。
+- **没有人可以问。** 换线、插线要更多权限的，一律当作不同意。
+- **停下。** 程序返回、断线、读标准输出的一方走了、按 Ctrl-C（Linux 上还有 SIGTERM、SIGHUP），都先拆出全部的线、存好数据再退出。被信号叫停时退出码是 128 加信号编号，Ctrl-C 是 130。再按一次立即退出。拆出超过 5 秒就强行结束。
+
+### `std.cli.Terminal@1` 和 `--allow-console`
+
+`--allow-console 线全名.键` 把宿主自己的标准输入输出给这根线，依赖可以是 `std.cli.Terminal@1`，也可以是 `std.system.Console@1`。换了版本以后仍然有效。命令行里所有的放行共用一份缓冲，混着用两种接口时先写的先看到。
+
+- 没有写 `--start` 时也能用，宿主的事件和线写的东西会交替出现。和 `--control` 不能合用，因为那时标准输入输出是命令通道。
+- 读标准输入的线程一次只按请求读一段。等着读的调用被取消时，读到的内容留给下一次，不会丢。
+- Windows 的终端里由宿主打开 ANSI 控制序列，退出时还原。
+- 嵌入式宿主用 `Stdio::new` 建一份，再用 `Allow::Stdio` 放行给各根线。一个进程只建一份，退出前调用 `Stdio::finish` 和 `Stdio::restore`。
+
+### 系统接口从哪里来
+
+| 接口 | 命令行 |
+|---|---|
+| `std.system.Clock@1`、`std.system.Events@1` | 直接就有。没有时区表，`zone` 返回 `not_found`。虚拟时钟下没有 |
+| `std.os.Environment@1` | `--allow-env 线.键=名字,名字`。值在启动时取一次。没有列出来的变量返回 `permission_denied`，目录和版本也是 |
+| `std.os.Files@1`、`std.os.Directory@1` | `--allow-read`、`--allow-write`。能放进回收站，不能彻底删除、建链接、改权限 |
+| `std.os.Changes@1` | `--allow-read` |
+| `std.os.Sessions@1` | `--allow-program`。可以发信号，不能给子进程设环境变量 |
+
+`--state` 的目录、`--versions` 的文件和名字以点开头的，对这些接口也不开放。别的线提供了同名的键时用那根线。嵌入式宿主用 `Allow::Place`、`Allow::Tool`、`Allow::Environment` 和 `Runtime::provide_basics`；原来的 `Allow::Folder`、`Allow::Program` 仍然只给文件夹和程序接口，不会因为升级而多给权限。
 
 ## 081 内存什么时候放掉
 
@@ -506,7 +541,7 @@ xhost --control --state data build/todo.Todo.xs build/todo.Web.xs
 xhost --allow-write album.Album.photos=D:\照片 album.Album.xs --call-json '1.count={}'
 ```
 
-- **启动时放行**用 `--allow-read`、`--allow-write`。文件夹不存在时 `xhost` 不启动。线或者依赖的名字写错了照常启动，但是会说“放行的文件夹没有用上”（`--control` 时是 `fault` 事件），因为线换过版本以后可能不再要这个依赖。
+- **启动时放行**用 `--allow-read`、`--allow-write`，`std.os` 的文件接口也用它们，见 [F20](#系统接口从哪里来)。文件夹不存在时 `xhost` 不启动。线或者依赖的名字写错了照常启动，但是会说“放行的文件夹没有用上”（`--control` 时是 `fault` 事件），因为线换过版本以后可能不再要这个依赖。
 - **运行中放行和收回**用控制命令 `allow`、`disallow`，嵌入式宿主用 `Runtime::allow`、`Runtime::disallow`。`allow` 等线激活好、`during` 进完才回答，最多等 `--wait-ms`。
 - **收回时**停止接受普通操作，给撤销效应留出使用旧授权的时间。`disallow` 成功表示这一代已封口，登记的后台工作已结束。超时时不恢复授权，旧读写或程序可能仍在收尾。要在同名重新放行后继续确认旧代，嵌入式宿主可用 [Runtime::revoke_local 和 LocalDrain](OS1-resources.md)。
 - 正在读时取消，马上放弃；正在写时取消，写完再停，写好的照常撤销。

@@ -117,7 +117,9 @@ impl SystemError {
 }
 
 pub(super) fn failure(detail: Detail) -> Result<Reply, String> {
-    let cause = detail.failure.ok_or("文件操作失败但没有结构化原因")?;
+    let cause = detail
+        .failure
+        .ok_or("a file operation failed without a structured reason")?;
     let mut out = Output::default();
     out.0.push(1); // Result.err
     SystemError {
@@ -139,7 +141,11 @@ pub(super) fn arguments(
     mem: &[u8],
     limit: usize,
 ) -> Result<Detail, String> {
-    let word = |i, offset| input.word(mem, i, offset).ok_or("文件参数槽不完整");
+    let word = |i, offset| {
+        input
+            .word(mem, i, offset)
+            .ok_or("the file argument slots are not complete")
+    };
     let (operation, unit, requested) = match member {
         2 => ("fs.list", Unit::Entries, None),
         3 => ("fs.about", Unit::Entries, Some(1)),
@@ -150,7 +156,7 @@ pub(super) fn arguments(
         8 => ("fs.make_folder", Unit::Operations, Some(1)),
         9 => ("fs.rename", Unit::Operations, Some(1)),
         10 => ("fs.remove", Unit::Operations, Some(1)),
-        _ => return Err("std.system.Folder 没有这个文件操作".into()),
+        _ => return Err("std.system.Folder has no such file operation".into()),
     };
     let extra = match member {
         5 => 16,

@@ -131,7 +131,9 @@ pub(super) fn extension(
             ..Row::default()
         });
         if n.membrane {
-            let m = u.membrane(&n.target).context("缺少膜声明")?;
+            let m = u
+                .membrane(&n.target)
+                .context("missing membrane declaration")?;
             rows.push(Row {
                 kind: SOURCE,
                 key: n.key.clone(),
@@ -240,8 +242,11 @@ pub(super) fn dispatch(
     operands: &[Value],
     results: &[MType],
 ) -> Result<Vec<Value>> {
-    let opcode = x_abi::v6::opcode(op).with_context(|| format!("未知宿主操作 {op}"))?;
-    ensure!(operands.len() <= 6 && results.len() <= 2, "ABI v5 参数过多");
+    let opcode = x_abi::v6::opcode(op).with_context(|| format!("unknown host operation {op}"))?;
+    ensure!(
+        operands.len() <= 6 && results.len() <= 2,
+        "too many arguments for ABI v5"
+    );
     let flags = MemFlags::new();
     let buf = lower::slot(b, std::mem::size_of::<Args>() as u64, 8)?;
     let zero = b.ins().iconst(I64, 0);
@@ -348,11 +353,11 @@ pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId>
             (&[Ptr], &[I64])
         }
         "native.date_offset_at" => (&[Ptr, I64], &[I64]),
-        _ => bail!("无法链接外部函数 @{}", f.name),
+        _ => bail!("cannot link external function @{}", f.name),
     };
     ensure!(
         f.params == args && f.rets == rets,
-        "原生函数 @{} 签名不匹配",
+        "wrong signature for native function @{}",
         f.name
     );
     let mut ctx = module.make_context();

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_pointer_width = "64"))]
-compile_error!("x_link 要求 64 位构建宿主");
+compile_error!("x_link needs a 64-bit build host");
 
 #[cfg(feature = "descriptor")]
 mod descriptor;

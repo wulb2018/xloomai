@@ -44,10 +44,10 @@ pub(crate) struct Images {
 impl Images {
     pub(super) fn prepare(&self, src: &Path, plan: Arc<Plan>) -> Result<Prepared, String> {
         let bytes =
-            std::fs::read(src).map_err(|e| format!("读取线 {} 失败：{e}", src.display()))?;
+            std::fs::read(src).map_err(|e| format!("cannot read strand {}: {e}", src.display()))?;
         let lib = self
             .open(&bytes, src)
-            .map_err(|e| format!("{}：{e}", src.display()))?;
+            .map_err(|e| format!("{}: {e}", src.display()))?;
         Ok(self.describe(lib, plan, &bytes, src)?)
     }
 

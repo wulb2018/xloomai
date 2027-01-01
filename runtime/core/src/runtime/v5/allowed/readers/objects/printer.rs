@@ -12,7 +12,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() || !policy.bus.contains(&policy.device) {
-            return Err("离线或打印机代际已失效".into());
+            return Err("offline, or the printer changed".into());
         }
         self.install_allowed(strand, key, What::Printer(Arc::new(policy)), false, wait)
     }
@@ -80,7 +80,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Printer(p) = &site.what else {
-            return Err("打印授权无效".into());
+            return Err("invalid print grant".into());
         };
         let op = ["printer.submit", "printer.status", "printer.cancel"][member];
         if *p.owner.get_or_init(|| self.vm.id) != self.vm.id {

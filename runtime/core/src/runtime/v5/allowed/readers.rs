@@ -132,9 +132,9 @@ impl Delivery {
         }
         if let Some(Pending::Borrow(mut loan, Some(next))) = self.0.take() {
             match &mut loan.held.as_mut().unwrap().file {
-                Device::Reader(reader) => {
-                    reader.set_position(next).expect("读取结果和绝对位置已检查")
-                }
+                Device::Reader(reader) => reader
+                    .set_position(next)
+                    .expect("the read result and the absolute position were checked"),
                 Device::Object(file) => file.position = next,
                 Device::Watch(w) => w.accept(next),
                 Device::Session(s) => s.consume(next),
@@ -183,8 +183,8 @@ fn failure(operation: &'static str, tag: u32, len: Option<u64>) -> Reply {
 }
 impl Call<'_> {
     async fn open_file(&mut self, site: Arc<Site>, path: String) -> Result<Reply, String> {
-        let What::Folder(folder) = &site.what else {
-            return Err("读取器需要文件夹".into());
+        let What::Folder(folder, _) = &site.what else {
+            return Err("a reader needs a folder".into());
         };
         let Some(seat) = site.gate.readers.reserve(self.vm.resource_owner()) else {
             return Ok(failure("fs.open_reader", 5, None));
@@ -238,7 +238,7 @@ impl Call<'_> {
         if member == 0
             && input
                 .word(&mem, 0, 8)
-                .ok_or("缺少路径长度")?
+                .ok_or("missing path length")?
                 .saturating_add(4)
                 > codec.byte_limit() as u64
         {
@@ -247,20 +247,24 @@ impl Call<'_> {
         let data = codec.encode(input, mem)?;
         let mut args = Input::new(&data);
         if member == 0 {
-            return self.open_file(site, args.string().ok_or("缺少路径")?).await;
+            return self
+                .open_file(site, args.string().ok_or("missing path")?)
+                .await;
         }
-        let id = args.i64().ok_or("缺少读取器编号")?;
-        let mut number = || args.i64().ok_or("缺少读取器参数");
+        let id = args.i64().ok_or("missing reader number")?;
+        let mut number = || args.i64().ok_or("missing reader argument");
         let (op, start, len) = match member {
             1 => ("fs.reader.read", None, Some(number()?)),
             2 => ("fs.reader.read_at", Some(number()?), Some(number()?)),
             3 => ("fs.reader.position", None, None),
             4 => ("fs.reader.set_position", Some(number()?), None),
             5 => ("fs.reader.close", None, None),
-            _ => return Err("读取器成员无效".into()),
+            _ => return Err("invalid reader member".into()),
         };
         if start.is_some_and(|n| n < 0) || len.is_some_and(|n| n < 0) {
-            return Ok(Reply::Broken(format!("{op} 的位置和长度不能是负数")));
+            return Ok(Reply::Broken(format!(
+                "the position and length of {op} cannot be negative"
+            )));
         }
         let start = start.map(|n| n as u64);
         let len = len.map(|n| n as u64);

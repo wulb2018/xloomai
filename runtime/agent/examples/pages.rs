@@ -16,9 +16,9 @@ fn call(tools: &Tools<'_>, name: &str, args: &str) -> Result<bool, String> {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let image = PathBuf::from(args.next().ok_or("缺少 pages.Pages.xs")?);
-    let provider = std::path::absolute(args.next().ok_or("缺少本地浏览器提供方")?)?;
-    let root = PathBuf::from(args.next().ok_or("缺少本地页面资源目录")?);
+    let image = PathBuf::from(args.next().ok_or("missing pages.Pages.xs")?);
+    let provider = std::path::absolute(args.next().ok_or("missing local browser provider")?)?;
+    let root = PathBuf::from(args.next().ok_or("missing directory of local page files")?);
     let mut assets = std::collections::BTreeMap::new();
     for file in ["index.html", "page.css", "page.js"] {
         assets.insert(file.to_string(), std::fs::read_to_string(root.join(file))?);
@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match flag.to_str() {
             Some("--hidden-check") => policy.hidden = true,
             Some("--pick") => policy.allow_pick = true,
-            _ => return Err("不支持此选项".into()),
+            _ => return Err("this option is not supported".into()),
         }
     }
     let hidden = policy.hidden;
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tools = Tools::bind(&rt, id)?;
     for second in [false, true] {
         if !call(&tools, "open", &format!("{{\"second\":{second}}}"))? {
-            return Err("窗口未打开".into());
+            return Err("the window was not opened".into());
         }
     }
     let mut steps = 0;

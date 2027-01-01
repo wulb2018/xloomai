@@ -56,10 +56,10 @@ impl Outbox {
             .bytes
             .clone()
             .try_acquire_many_owned(f.data.len() as u32)
-            .map_err(|_| "RPC 写队列字节数超限")?;
+            .map_err(|_| "too many bytes in the RPC write queue")?;
         self.send
             .try_send((f, quota))
-            .map_err(|_| "RPC 写队列已关闭或已满".into())
+            .map_err(|_| "the RPC write queue is closed or full".into())
     }
 
     // 结果占满字节配额时，控制消息仍有独立的槽位。单个 Fail 最多 4096 字节。
@@ -72,7 +72,7 @@ impl Outbox {
         let quota = match self.bytes.clone().try_acquire_many_owned(bytes as u32) {
             Ok(quota) => quota,
             Err(_) => {
-                frame = Frame::error(FAIL, frame.id, "RPC 结果队列已满".into());
+                frame = Frame::error(FAIL, frame.id, "the RPC result queue is full".into());
                 self.bytes
                     .clone()
                     .acquire_many_owned(0)

@@ -67,18 +67,18 @@ impl Dir {
         Self(f.into())
     }
     pub fn root(path: &Path) -> Res<Self> {
-        let gone = |why: String| Legacy::Failed(format!("放行的文件夹 {} {why}", shown(path)));
+        let gone = |why: String| Legacy::Failed(format!("granted folder {} {why}", shown(path)));
         let name = text(path.as_os_str().as_bytes())?;
         let dir = open(AT_FDCWD, &name, FOLDER, 0);
         let dir = Self(dir.map_err(|e| {
-            let kind = gone(format!("打不开：{e}"));
+            let kind = gone(format!("cannot be opened: {e}"));
             Fault::from(e).remap(kind)
         })?);
         // 放行以后它上面的某一段可能被换成了链接。
         match dir.path() {
             Ok(real) if real == path => Ok(dir),
-            Ok(_) => Err(Fault::moved(gone("换了位置".into()))),
-            Err(e) => Err(Fault::from(e).remap(gone("换了位置".into()))),
+            Ok(_) => Err(Fault::moved(gone("has moved".into()))),
+            Err(e) => Err(Fault::from(e).remap(gone("has moved".into()))),
         }
     }
     fn path(&self) -> io::Result<PathBuf> {

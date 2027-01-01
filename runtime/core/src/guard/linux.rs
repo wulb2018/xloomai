@@ -67,7 +67,7 @@ pub(super) fn install() {
             let slot = (*PREVIOUS.0.get())[i].as_mut_ptr();
             let ok = libc::sigaction(sig, std::ptr::null(), slot) == 0
                 && libc::sigaction(sig, &act, std::ptr::null_mut()) == 0;
-            assert!(ok, "安装信号 {sig} 的处理函数失败");
+            assert!(ok, "cannot install the handler of signal {sig}");
         }
     }
 }
@@ -88,7 +88,10 @@ pub(super) fn prepare_thread() {
             -1,
             0,
         );
-        assert!(base != libc::MAP_FAILED, "申请备用信号栈失败");
+        assert!(
+            base != libc::MAP_FAILED,
+            "cannot allocate the alternate signal stack"
+        );
         let alt = AltStack { base, size };
         let new = libc::stack_t {
             ss_sp: base.cast::<u8>().add(PAGE).cast(),
@@ -97,7 +100,7 @@ pub(super) fn prepare_thread() {
         };
         let ok = libc::mprotect(base, PAGE, libc::PROT_NONE) == 0
             && libc::sigaltstack(&new, std::ptr::null_mut()) == 0;
-        assert!(ok, "装备用信号栈失败");
+        assert!(ok, "cannot install the alternate signal stack");
         // 线程正在退出、线程局部变量已析构时留不下它，宁可漏掉这一块，也不能释放正在用的栈。
         let mut alt = Some(alt);
         if ALT.try_with(|a| a.set(alt.take())).is_err() {

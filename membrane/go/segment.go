@@ -26,11 +26,11 @@ type Segment struct {
 	waiting sync.WaitGroup
 }
 
-var errClosed = errors.New("共享区已关闭")
+var errClosed = errors.New("the shared region is closed")
 
 func Create(name string, size int) (*Segment, error) {
 	if size <= 0 {
-		return nil, errors.New("共享区容量无效")
+		return nil, errors.New("invalid shared region size")
 	}
 	return connect(name, size, true)
 }
@@ -41,7 +41,7 @@ func Open(name string, writable bool) (*Segment, error) {
 
 func connect(name string, size int, writable bool) (*Segment, error) {
 	if strings.IndexByte(name, 0) >= 0 {
-		return nil, errors.New("共享区名称含空字符")
+		return nil, errors.New("the shared region name has a null character")
 	}
 	key := C.CString(name)
 	defer C.free(unsafe.Pointer(key))
@@ -90,7 +90,7 @@ func (s *Segment) transfer(offset int, b []byte, write bool) error {
 		return errClosed
 	}
 	if offset < 0 || offset > s.size-len(b) {
-		return errors.New("共享区越界")
+		return errors.New("shared region access out of bounds")
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -118,7 +118,7 @@ func (s *Segment) Wait(offset int, old []byte, timeout time.Duration) (bool, err
 	}
 	if offset < 0 || offset > s.size-len(old) {
 		s.mu.Unlock()
-		return false, errors.New("共享区越界")
+		return false, errors.New("shared region access out of bounds")
 	}
 	s.waiting.Add(1)
 	s.mu.Unlock()

@@ -1,10 +1,15 @@
 //! 每个虚拟时钟有自己的就绪队列。单线程宿主在静止点驱动，绝不拨动其他实例的时间。
 use super::*;
-use std::sync::Weak;
+use std::sync::{
+    atomic::{AtomicBool, Ordering::Relaxed},
+    Weak,
+};
 
 pub(super) struct Local {
     origin: Instant,
     state: Mutex<State>,
+    /// 有操作因为要碰真的外界被拒绝过。
+    offline: AtomicBool,
 }
 struct State {
     now: Instant,
@@ -94,10 +99,22 @@ impl Clock {
                 ready: Ready::default(),
                 seq: 0,
             }),
+            offline: Default::default(),
         })))
     }
     pub fn is_virtual(&self) -> bool {
         self.0.is_some()
+    }
+    /// 记下测试想碰真的外界，返回拒绝的原因。
+    pub fn offline(&self, why: impl std::fmt::Display) -> String {
+        if let Some(local) = &self.0 {
+            local.offline.store(true, Relaxed);
+        }
+        format!("offline: {why}")
+    }
+    /// 有没有因为 [`Clock::offline`] 拒绝过。
+    pub fn went_offline(&self) -> bool {
+        self.0.as_ref().is_some_and(|l| l.offline.load(Relaxed))
     }
     pub fn instant(&self) -> Instant {
         self.0

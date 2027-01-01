@@ -48,7 +48,7 @@ pub struct Keys(store::Store);
 impl Keys {
     /// 打开一组 key。组名的规则和 key 的名字相同。
     pub fn open(group: &str) -> Result<Self, String> {
-        check_name(group).map_err(|e| format!("组名有误，{e}"))?;
+        check_name(group).map_err(|e| format!("invalid group name: {e}"))?;
         store::Store::open(group).map(Self)
     }
     /// 存一个 key，已有同名的就换掉。返回原来有没有。
@@ -59,13 +59,13 @@ impl Keys {
     }
     /// 每次用的时候再读，换了 key 马上生效。
     pub fn get(&self, name: &str) -> Result<Option<(Secret, String)>, String> {
-        check_name(name).map_err(|e| format!("key 的名字有误，{e}"))?;
+        check_name(name).map_err(|e| format!("invalid key name: {e}"))?;
         let Some((key, to)) = self.0.get(name)? else {
             return Ok(None);
         };
         // 内容和地址可能是在系统的界面里手工改的，所以再检查一遍。
         let to = content(key.expose()).and_then(|_| address(&to));
-        let to = to.map_err(|e| format!("存着的 {name} 不能用：{e}"))?;
+        let to = to.map_err(|e| format!("the stored {name} cannot be used: {e}"))?;
         Ok(Some((key, to)))
     }
     pub fn list(&self) -> Result<Vec<Entry>, String> {
@@ -75,35 +75,35 @@ impl Keys {
     }
     /// 返回原来有没有。
     pub fn remove(&self, name: &str) -> Result<bool, String> {
-        check_name(name).map_err(|e| format!("key 的名字有误，{e}"))?;
+        check_name(name).map_err(|e| format!("invalid key name: {e}"))?;
         self.0.remove(name)
     }
 }
 
 fn content(key: &str) -> Result<(), String> {
     if !(MIN_KEY..=MAX_KEY).contains(&key.len()) {
-        return Err(format!("key 的长度应为 {MIN_KEY} 到 {MAX_KEY} 个字符"));
+        return Err(format!("a key must have {MIN_KEY} to {MAX_KEY} characters"));
     }
     // 只能放在请求头里，所以只收头部允许的字符。常见的原因是多复制了空格或换行。
     if !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("key 里有空格、换行或中文，请检查是不是多复制了内容".into());
+        return Err("the key has a space, a line break or a non-ASCII character; check whether too much was copied".into());
     }
     Ok(())
 }
 
 /// 检查名字和地址，返回补上端口的地址。让人输入 key 以前先调用，免得白输一遍。
 pub fn check(name: &str, to: &str) -> Result<String, String> {
-    check_name(name).map_err(|e| format!("key 的名字有误，{e}"))?;
+    check_name(name).map_err(|e| format!("invalid key name: {e}"))?;
     address(to)
 }
 
 /// 只收一个确定的主机，不收通配。没写端口时是 443。
 fn address(to: &str) -> Result<String, String> {
     if to.contains('*') {
-        return Err("key 要绑定一个确定的地址，不能用 `*`".into());
+        return Err("a key needs one exact address, without `*`".into());
     }
     x_xir::check_net_pattern(to)
-        .map_err(|e| format!("地址有误，{e}。应写成 `主机` 或 `主机:端口`"))?;
+        .map_err(|e| format!("invalid address: {e}; write `host` or `host:port`"))?;
     let port = match to.rsplit_once(':') {
         Some((host, _)) => !host.starts_with('[') || host.ends_with(']'),
         None => false,

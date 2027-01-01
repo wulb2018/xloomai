@@ -64,7 +64,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行桌面".into());
+            return Err("offline: cannot grant the desktop".into());
         }
         if policy.hidden && (policy.tray || policy.notification.is_some())
             || policy
@@ -72,14 +72,14 @@ impl Runtime {
                 .as_ref()
                 .is_some_and(|v| v.len() > 256 || v.contains('\0'))
         {
-            return Err("桌面通知配置无效".into());
+            return Err("invalid desktop notification configuration".into());
         }
         #[cfg(windows)]
         if policy.notification.is_some() && !policy.tray {
-            return Err("Windows 通知需要系统托盘许可".into());
+            return Err("Windows notifications need permission for the system tray".into());
         }
         if !policy.provider.is_absolute() || !policy.provider.is_file() {
-            return Err("需要受信的桌面提供方绝对路径".into());
+            return Err("expected the absolute path of a trusted desktop provider".into());
         }
         #[cfg(windows)]
         if !policy
@@ -87,7 +87,7 @@ impl Runtime {
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
         {
-            return Err("桌面提供方必须是 exe".into());
+            return Err("the desktop provider must be an exe".into());
         }
         let kind = if browser.is_some() {
             What::Browser
@@ -641,10 +641,10 @@ impl Call<'_> {
         let (gui, contract, ops) = match &site.what {
             What::Gui(g) => (g, Contract::Gui, &OPS[..]),
             What::Browser(g) => (g, Contract::Browser, &web::OPS[..]),
-            _ => return Err("桌面授权无效".into()),
+            _ => return Err("invalid desktop grant".into()),
         };
         if *gui.owner.get_or_init(|| self.vm.id) != self.vm.id {
-            return Err("桌面需要重新授权".into());
+            return Err("the desktop has to be granted again".into());
         }
         let gui = gui.clone();
         let data = contract.abi().1.encode(input, mem)?;

@@ -59,10 +59,10 @@ impl ImageInfo {
         let file = self.tool_document_path();
         match self.tool_pairing {
             ToolPairing::Mismatched => Some(format!(
-                "工具说明和镜像不是同一次编译的，请重新运行 x build：{}",
+                "the tool description and the image are not from the same build; run `x build` again: {}",
                 file.display()
             )),
-            ToolPairing::Missing => Some(format!("缺少工具说明，或者读不了：{}", file.display())),
+            ToolPairing::Missing => Some(format!("the tool description is missing or cannot be read: {}", file.display())),
             ToolPairing::NoTools | ToolPairing::Verified | ToolPairing::Unrecorded => None,
         }
     }
@@ -134,7 +134,9 @@ impl Metadata {
             {
                 Ok(Some((size, align)))
             }
-            _ => Err("v6 入口不在函数表中或帧用途不符".into()),
+            _ => Err(
+                "the v6 entry is not in the function table, or its frame has the wrong use".into(),
+            ),
         }
     }
 }
@@ -144,7 +146,7 @@ fn frame(n: usize, align: usize) -> Result<(), String> {
         || std::alloc::Layout::from_size_align(n, align).is_err()
         || !n.is_multiple_of(align)
     {
-        return Err("v5 状态区或帧布局无效".into());
+        return Err("invalid v5 state or frame layout".into());
     }
     Ok(())
 }
@@ -175,7 +177,7 @@ impl Images {
     ) -> Result<Arc<Plan>, Reject> {
         let version = unsafe { (*desc).abi_version };
         if self.clock.is_virtual() && version != v6::VERSION {
-            return Err("offline：测试只接受 v6 镜像".into());
+            return Err(self.clock.offline("tests only accept v6 images").into());
         }
         if version < abi::VERSION || plan.native.is_some() {
             return Ok(plan);
@@ -184,7 +186,7 @@ impl Images {
         frame(d.state_size, d.state_align)?;
         frame(d.base.frame_size, d.base.frame_align)?;
         if d.base.frame_size < 4 {
-            return Err("v5 激活帧缺少恢复点".into());
+            return Err("the v5 activation frame has no resume point".into());
         }
         let mut m = Metadata {
             info: ImageInfo {
@@ -215,7 +217,7 @@ impl Images {
         for r in unsafe { lib.table(d.rows, d.count)? } {
             if r.kind == v6::LINES && version == v6::VERSION {
                 if m.places.is_some() {
-                    return Err("镜像里有两份源码位置表".into());
+                    return Err("the image has two source location tables".into());
                 }
                 m.places = Some(places::Table::parse(lib, r)?);
                 continue;
@@ -227,7 +229,7 @@ impl Images {
                     .into_iter()
                     .any(|pc| pc != 0 && !lib.owns_code(pc))
             {
-                return Err("v5 扩展表名字或代码地址无效".into());
+                return Err("invalid name or code address in the v5 extension table".into());
             }
             match r.kind {
                 v6::FEATURES if version == v6::VERSION => {
@@ -237,7 +239,7 @@ impl Images {
                         || r.entry != 0
                         || r.apply != 0
                     {
-                        return Err("v6 无状态标记或状态区无效".into());
+                        return Err("invalid v6 stateless mark or state region".into());
                     }
                     m.info.stateless = r.flags == 1;
                     features = true;
@@ -248,7 +250,7 @@ impl Images {
                         v6::STEP_CALL => 32,
                         v6::STEP_BODY => 16,
                         v6::STEP_BRANCH => 24,
-                        _ => return Err("v6 函数用途无效".into()),
+                        _ => return Err("invalid use of a v6 function".into()),
                     };
                     if min != 0 {
                         frame(r.a, r.b)?;
@@ -259,37 +261,42 @@ impl Images {
                         || (min != 0 && (r.a < min || r.b < 8))
                         || m.functions.insert(r.entry, (r.flags, r.a, r.b)).is_some()
                     {
-                        return Err("v6 函数表入口或帧无效".into());
+                        return Err("invalid entry or frame in the v6 function table".into());
                     }
                 }
                 v6::TEST_UNIT if version == v6::VERSION => {
                     if self.testing.is_none() || test_header.is_some() || key != h.name {
-                        return Err("测试镜像只允许通过 xtest 加载".into());
+                        return Err("a test image can only be loaded by xtest".into());
                     }
                     test_header = Some(value);
                 }
                 v6::TEST_ENTRY if version == v6::VERSION => tests.push((key, r.entry)),
                 v6::NET | v6::KEY | v6::LISTEN if version == v6::VERSION => {
                     if r.flags != 0 || r.a != 0 || r.b != 0 || r.entry != 0 || r.apply != 0 {
-                        return Err("网络声明含非零保留字段".into());
+                        return Err(
+                            "a network declaration has a reserved field that is not zero".into(),
+                        );
                     }
                     if r.kind == v6::NET {
                         x_xir::check_net_pattern(&key)?;
                         if !value.is_empty() {
-                            return Err("net 声明不接受目标键".into());
+                            return Err("a `net` declaration cannot have a target key".into());
                         }
                         m.info.nets.push(key);
                     } else if r.kind == v6::KEY {
                         x_xir::check_key_name(&key)
-                            .map_err(|e| format!("镜像里 key 的声明有误，{e}"))?;
+                            .map_err(|e| format!("invalid key declaration in the image: {e}"))?;
                         if !value.is_empty() || m.info.keys.contains(&key) {
-                            return Err(format!("key {key} 的声明重复或含目标键").into());
+                            return Err(format!(
+                                "the declaration of key {key} is duplicated or has a target key"
+                            )
+                            .into());
                         }
                         let client =
                             |n: &Need| x_xir::is_net_client(&n.iface.name) && n.iface.major == 1;
                         if !h.needs.iter().any(client) {
                             return Err(format!(
-                                "声明了 key {key}，但没有需要 std.net.Http、std.net.Live 或 std.net.Socket 的 @1"
+                                "key {key} is declared, but there is no dependency on version 1 of std.net.Http, std.net.Live or std.net.Socket"
                             )
                             .into());
                         }
@@ -302,12 +309,12 @@ impl Images {
                                 && g.iface.major == 1
                         }) {
                             return Err(format!(
-                                "listen {key} 的 {value} 没有提供 std.net.Handler@1"
+                                "{value} in listen {key} does not provide std.net.Handler@1"
                             )
                             .into());
                         }
                         if m.info.listens.insert(key.clone(), value).is_some() {
-                            return Err(format!("listen 地址重复 {key}").into());
+                            return Err(format!("duplicate listen address {key}").into());
                         }
                     }
                 }
@@ -315,7 +322,7 @@ impl Images {
                     if types.is_none() {
                         let (unit, errors) = x_xir::check(&m.info.types);
                         if !errors.is_empty() {
-                            return Err("keep 类型表无效".into());
+                            return Err("invalid `keep` type table".into());
                         }
                         types = Some(unit.types);
                     }
@@ -329,20 +336,20 @@ impl Images {
                 }
                 v6::STATE if version == v6::VERSION => {
                     if r.flags != 0 || r.b != 0 || r.entry != 0 || r.apply != 0 {
-                        return Err("字段表含非零保留字段".into());
+                        return Err("the field table has a reserved field that is not zero".into());
                     }
                     state.push((key, value, r.a));
                 }
                 v6::MIGRATE if version == v6::VERSION => {
                     if r.flags != 0 || r.apply != 0 || r.a != 0 || r.b != 0 || value.is_empty() {
-                        return Err("migrate 行无效".into());
+                        return Err("invalid `migrate` row".into());
                     }
                     migrations.push((key, value, r.entry));
                 }
                 abi::NEED => {
                     let many = r.flags == 4 && version == v6::VERSION;
                     if m.needs.contains(&key) || (r.flags > 3 && !many) {
-                        return Err("v5 依赖重复或标志无效".into());
+                        return Err("duplicate v5 dependency or invalid flags".into());
                     }
                     if r.flags & 2 != 0 {
                         membranes.insert(key.clone());
@@ -350,13 +357,13 @@ impl Images {
                             optional.insert(key.clone());
                         }
                     } else {
-                        let n = interfaces.next().ok_or("v5 多余的接口依赖")?;
+                        let n = interfaces.next().ok_or("extra v5 interface dependency")?;
                         if n.key != key
                             || n.optional != (r.flags & 1 != 0)
                             || n.iface.name != value
                             || n.iface.major as usize != r.a
                         {
-                            return Err("v5 依赖顺序或版本与接口不符".into());
+                            return Err("the order or version of the v5 dependencies does not match the interfaces".into());
                         }
                         if many {
                             m.many.needs.push(n.clone())
@@ -366,39 +373,39 @@ impl Images {
                 }
                 v6::MANY if version == v6::VERSION => {
                     let at = h.gives.iter().position(|g| g.key == key);
-                    let at = at.ok_or("many 写在没有的提供键上")?;
+                    let at = at.ok_or("`many` is on a key that is not provided")?;
                     if m.many.order.is_empty() {
                         m.many.order = vec![false; h.gives.len()]
                     }
                     if std::mem::replace(&mut m.many.order[at], true) || !value.is_empty() {
-                        return Err("many 行重复或含多余内容".into());
+                        return Err("a `many` row is duplicated or has extra content".into());
                     }
                 }
                 v6::TOOL_DOC if version == v6::VERSION => {
                     let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
                     if key != v6::TOOL_DOC_KEY || value.len() != 64 || !value.bytes().all(hex) {
-                        return Err("工具说明的摘要无效".into());
+                        return Err("invalid digest of the tool description".into());
                     }
                     if r.flags != 0 || r.a != 0 || r.b != 0 || r.entry != 0 || r.apply != 0 {
-                        return Err("工具说明的摘要含非零保留字段".into());
+                        return Err("the digest of the tool description has a reserved field that is not zero".into());
                     }
                     if tool_doc.replace(value).is_some() {
-                        return Err("镜像里有两份工具说明的摘要".into());
+                        return Err("the image has two digests of the tool description".into());
                     }
                 }
                 abi::SOURCE => {
                     if !membranes.remove(&key) || value.is_empty() {
-                        return Err("无效的膜来源".into());
+                        return Err("invalid membrane source".into());
                     }
                     m.info.sources.insert(key, value);
                 }
                 abi::FIELD => {
-                    let (port, _) = key.split_once('.').ok_or("膜字段缺少端口")?;
+                    let (port, _) = key.split_once('.').ok_or("a membrane field has no port")?;
                     let i = m
                         .needs
                         .iter()
                         .position(|s| s == port)
-                        .ok_or("膜依赖不存在")?;
+                        .ok_or("a membrane dependency does not exist")?;
                     if !m.info.sources.contains_key(port)
                         || !matches!(r.flags, 0 | 1 | 3 | 5 | 7)
                         || m.fields
@@ -409,21 +416,22 @@ impl Images {
                             .insert(key.clone(), (value.clone(), r.a))
                             .is_some()
                     {
-                        return Err("膜字段声明无效".into());
+                        return Err("invalid membrane field declaration".into());
                     }
                     if types.is_none() {
                         let (unit, errors) = x_xir::check(&m.info.types);
                         if !errors.is_empty() && !m.info.types.is_empty() {
-                            return Err("膜类型表无效".into());
+                            return Err("invalid membrane type table".into());
                         }
                         types = Some(unit.types);
                     }
                     if self.clock.is_virtual()
                         && !p.fields.iter().chain(&p.inputs).any(|f| f.name() == key)
                     {
-                        return Err(
-                            format!("offline：未绑定的膜字段 {key}，拒绝打开真实共享内存").into(),
+                        let why = format!(
+                            "membrane field {key} is not bound; refused to open real shared memory"
                         );
+                        return Err(self.clock.offline(why).into());
                     }
                     let bound = self.membranes.bind(
                         &mut p,
@@ -451,9 +459,9 @@ impl Images {
                                 .iter()
                                 .find(|f| f.name == value && f.ty.starts_with("act("))
                         })
-                        .ok_or("未声明的 act 成员")?;
+                        .ok_or("undeclared `act` member")?;
                     if !m.acts.insert((key.clone(), value.clone())) {
-                        return Err("重复的 act 占用".into());
+                        return Err("duplicate `act` access".into());
                     }
                     p = p.act(&key, &value, field.ty.ends_with(" commutes"));
                 }
@@ -462,7 +470,7 @@ impl Images {
                         || r.flags != u32::from(r.apply != 0)
                         || m.tools.insert(key.clone(), (r.entry, r.apply)).is_some()
                     {
-                        return Err("工具入口无效或重复".into());
+                        return Err("a tool entry is invalid or duplicated".into());
                     }
                     if r.apply != 0 {
                         m.info.previews.insert(key.clone());
@@ -480,7 +488,7 @@ impl Images {
                                 || m.many.needs.iter().any(|n| n.key == *k)
                         })
                     {
-                        return Err("during 路径或入口无效".into());
+                        return Err("invalid path or entry of `during`".into());
                     }
                     let weak = self.inner.clone();
                     let (entry, size, align) = (r.entry, r.a, r.b);
@@ -494,7 +502,7 @@ impl Images {
                         let temp = Heap::new(live.clone());
                         move |cx, w| {
                             let _keep = &heap;
-                            let vm = Vm::get(&weak.upgrade().ok_or("宿主已释放")?, cx.id)?;
+                            let vm = Vm::get(&weak.upgrade().ok_or("the host is gone")?, cx.id)?;
                             if vm.spec.info.abi_version == v6::VERSION {
                                 let ptr = frame.clone()?;
                                 let running = task.get_or_insert_with(|| {
@@ -521,16 +529,16 @@ impl Images {
                                     }
                                     Poll::Pending
                                 }
-                                _ => Poll::Ready(Err(format!("during 返回 {rc}"))),
+                                _ => Poll::Ready(Err(format!("`during` returned {rc}"))),
                             }
                         }
                     });
                 }
-                _ => return Err("未知的 v5 扩展表项".into()),
+                _ => return Err("unknown row in the v5 extension table".into()),
             }
         }
         if tool_doc.is_some() && m.info.tools.is_empty() {
-            return Err("镜像没有工具，却有工具说明的摘要".into());
+            return Err("the image has no tools but has a digest of a tool description".into());
         }
         if source.is_some() {
             m.info.pair_tools(tool_doc.as_deref());
@@ -541,30 +549,30 @@ impl Images {
             .map(|(g, _)| g.clone())
             .collect();
         if interfaces.next().is_some() || !membranes.is_empty() {
-            return Err("v5 依赖表不完整".into());
+            return Err("the v5 dependency table is not complete".into());
         }
         if test_header.is_some() || !tests.is_empty() || self.testing.is_some() {
             let run = self
                 .testing
                 .clone()
-                .ok_or("测试镜像只允许通过 xtest 加载")?;
-            let (unit, diags) = x_xir::text::parse(&test_header.ok_or("xtest 需要测试单元")?);
+                .ok_or("a test image can only be loaded by xtest")?;
+            let (unit, diags) = x_xir::text::parse(&test_header.ok_or("xtest needs a test unit")?);
             if !diags.is_empty()
                 || !unit.test
                 || unit.name != h.name
                 || unit.tests.len() != tests.len()
             {
-                return Err("测试单元头部无效".into());
+                return Err("invalid test unit header".into());
             }
             for (decl, (name, pc)) in unit.tests.iter().zip(&tests) {
                 let (size, align) = m
                     .layout(*pc, v6::ENTRY)?
-                    .ok_or("测试函数必须是 step call")?;
+                    .ok_or("a test function must be a `step` call")?;
                 if decl.func != *name || size > d.base.frame_size || align > d.base.frame_align {
-                    return Err("测试入口或布局不符".into());
+                    return Err("the test entry or layout does not match".into());
                 }
             }
-            let pc = tests.get(run.number).ok_or("测试序号越界")?.1;
+            let pc = tests.get(run.number).ok_or("test number out of bounds")?.1;
             m.test = Some(testing::Program { unit, run, pc });
         }
         for (key, source) in &m.info.sources {
@@ -577,7 +585,7 @@ impl Images {
                 .partition(|(_, b)| b.is_some());
             if let (Some((shared, _)), Some((own, _))) = (bound.first(), given.first()) {
                 return Err(Reject::Assembly(format!(
-                    "膜 {key} 的 {own} 由宿主提供，{shared} 却没有。要么都提供，要么都用共享区"
+                    "the host provides {own} of membrane {key}, but not {shared}; provide both, or use the shared region for both"
                 )));
             }
             // 空膜也有来去。字段都由宿主直接提供的膜不打开共享区。
@@ -586,7 +594,8 @@ impl Images {
             } else if !given.is_empty() {
                 None
             } else if self.clock.is_virtual() {
-                return Err(format!("offline：拒绝打开真实共享区 {source}").into());
+                let why = format!("refused to open the real shared region {source}");
+                return Err(self.clock.offline(why).into());
             } else {
                 Some(self.membranes.source(source).map_err(Reject::Assembly)?)
             };
@@ -607,7 +616,7 @@ impl Images {
         }
         if version == v6::VERSION {
             if !features {
-                return Err("缺少 v6 特性表".into());
+                return Err("missing v6 feature table".into());
             }
             net::validate(h, &m)?;
             project::validate(h, &m)?;
@@ -619,14 +628,14 @@ impl Images {
                     .iter()
                     .filter(|n| !n.optional && x_xir::is_net_client(&n.iface.name))
                 {
-                    let inner = self.inner.upgrade().ok_or("宿主已释放")?;
+                    let inner = self.inner.upgrade().ok_or("the host is gone")?;
                     let provider = Locked::new(&inner).provider_of(&n.key, 0);
                     if provider.is_none() {
-                        return Err(format!(
-                            "offline：请先为 {} 织入假的 {} 提供方",
+                        let why = format!(
+                            "weave a fake provider for {} ({}) first",
                             n.key, n.iface.name
-                        )
-                        .into());
+                        );
+                        return Err(self.clock.offline(why).into());
                     }
                 }
             }

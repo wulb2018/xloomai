@@ -39,7 +39,7 @@ impl Call<'_> {
                 ],
                 Some(&p.owner),
             ),
-            _ => return Err("通道授权无效".into()),
+            _ => return Err("invalid channel grant".into()),
         };
         let close = member == ops.len() - 1;
         if owner.is_some_and(|o| *o.get_or_init(|| self.vm.id) != self.vm.id) {
@@ -109,7 +109,7 @@ impl Call<'_> {
             self.delivery = Some(Delivery(Some(Pending::Open(h))));
             return Ok(Reply::Done(out.0));
         }
-        let id = Input::new(&data).i64().ok_or("缺少流编号")?;
+        let id = Input::new(&data).i64().ok_or("missing stream number")?;
         let found = site
             .gate
             .readers

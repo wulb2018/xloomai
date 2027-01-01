@@ -14,7 +14,7 @@ impl<'de> Deserialize<'de> for Unique {
 impl<'de> Visitor<'de> for Json {
     type Value = Unique;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("JSON 值")
+        f.write_str("a JSON value")
     }
     fn visit_unit<E>(self) -> Result<Unique, E> {
         Ok(Unique(Value::Null))
@@ -45,7 +45,7 @@ impl<'de> Visitor<'de> for Json {
         let mut obj = Map::new();
         while let Some((k, Unique(v))) = map.next_entry::<String, Unique>()? {
             if obj.contains_key(&k) {
-                return Err(A::Error::custom(format!("重复字段 {k}")));
+                return Err(A::Error::custom(format!("duplicate field {k}")));
             }
             obj.insert(k, v);
         }
@@ -83,9 +83,11 @@ pub fn duration(n: i64) -> String {
 fn count(s: &Value, n: usize, lo: &str, hi: &str) -> Result<(), String> {
     for key in [lo, hi] {
         if let Some(limit) = s.get(key) {
-            let bound = limit.as_u64().ok_or("说明中的长度限制无效")? as usize;
+            let bound = limit
+                .as_u64()
+                .ok_or("invalid length limit in the description")? as usize;
             if (key == lo && n < bound) || (key == hi && n > bound) {
-                return Err(format!("长度 {n} 不满足 {key} {bound}"));
+                return Err(format!("length {n} does not satisfy {key} {bound}"));
             }
         }
     }
@@ -96,16 +98,16 @@ pub fn validate(s: &Value, v: &Value) -> Result<(), String> {
 }
 fn check(root: &Value, s: &Value, v: &Value, depth: usize) -> Result<(), String> {
     if depth > 192 {
-        return Err("Schema 引用或输入嵌套过深".into());
+        return Err("the schema references or the input are nested too deeply".into());
     }
     if let Some(r) = s.get("$ref") {
         let name = r
             .as_str()
             .and_then(|r| r.strip_prefix("#/$defs/"))
-            .ok_or("不支持的 Schema 引用")?;
+            .ok_or("unsupported schema reference")?;
         return check(
             root,
-            root["$defs"].get(name).ok_or("缺少类型定义")?,
+            root["$defs"].get(name).ok_or("missing type definition")?,
             v,
             depth + 1,
         );
@@ -118,25 +120,25 @@ fn check(root: &Value, s: &Value, v: &Value, depth: usize) -> Result<(), String>
                 Err(e) => reasons.push(e),
             }
         }
-        return Err(format!("不满足任何分支（{}）", reasons.join("，")));
+        return Err(format!("no case matches ({})", reasons.join(", ")));
     }
     if let Some(c) = s.get("const") {
         return if c == v {
             Ok(())
         } else {
-            Err(format!("需要 {c}"))
+            Err(format!("expected {c}"))
         };
     }
     if s["enum"].as_array().is_some_and(|a| !a.contains(v)) {
-        return Err("无此枚举值".into());
+        return Err("there is no such enum value".into());
     }
-    let ty = s["type"].as_str().ok_or("Schema 缺少类型")?;
+    let ty = s["type"].as_str().ok_or("the schema has no type")?;
     match ty {
         "null" if v.is_null() => {}
         "boolean" if v.is_boolean() => {}
         "number" | "integer" if v.is_number() => {
             if ty == "integer" && integer(v).is_none() {
-                return Err("需要精确的 64 位整数".into());
+                return Err("expected an exact 64-bit integer".into());
             }
             for key in ["minimum", "maximum", "exclusiveMaximum"] {
                 if let Some(bound) = s.get(key) {
@@ -145,15 +147,15 @@ fn check(root: &Value, s: &Value, v: &Value, depth: usize) -> Result<(), String>
                     } else {
                         v.as_f64()
                             .unwrap()
-                            .partial_cmp(&bound.as_f64().ok_or("数值限制无效")?)
-                            .ok_or("无效数值")?
+                            .partial_cmp(&bound.as_f64().ok_or("invalid number limit")?)
+                            .ok_or("invalid number")?
                     };
                     if match key {
                         "minimum" => ord.is_lt(),
                         "maximum" => ord.is_gt(),
                         _ => !ord.is_lt(),
                     } {
-                        return Err(format!("{v} 不满足 {key} {bound}"));
+                        return Err(format!("{v} does not satisfy {key} {bound}"));
                     }
                 }
             }
@@ -164,10 +166,10 @@ fn check(root: &Value, s: &Value, v: &Value, depth: usize) -> Result<(), String>
             if s.get("pattern").is_some()
                 && (s["pattern"] != "^[0-9]+(ns|us|ms|s|min|h)$" || nanos(text).is_none())
             {
-                return Err("时长格式错误或溢出".into());
+                return Err("invalid duration format or overflow".into());
             }
             if s["contentEncoding"] == "base64" {
-                let len = STANDARD.decode(text).map_err(|_| "Base64 无效")?.len();
+                let len = STANDARD.decode(text).map_err(|_| "invalid Base64")?.len();
                 count(s, len, "x-minBytes", "x-maxBytes")?
             }
         }
@@ -178,9 +180,9 @@ fn check(root: &Value, s: &Value, v: &Value, depth: usize) -> Result<(), String>
                 let pair = prefix
                     .as_array()
                     .filter(|a| a.len() == 2)
-                    .ok_or("映射项的 Schema 必须含键和值")?;
+                    .ok_or("the schema of a map entry must have a key and a value")?;
                 if a.len() != 2 {
-                    return Err("映射项需要一对键和值".into());
+                    return Err("a map entry needs a pair of key and value".into());
                 }
                 for (i, (item, x)) in pair.iter().zip(a).enumerate() {
                     check(root, item, x, depth + 1).map_err(|e| format!("[{i}] {e}"))?
@@ -195,21 +197,21 @@ fn check(root: &Value, s: &Value, v: &Value, depth: usize) -> Result<(), String>
             let o = v.as_object().unwrap();
             if let Some(required) = s["required"].as_array() {
                 for key in required {
-                    let k = key.as_str().ok_or("required 项无效")?;
+                    let k = key.as_str().ok_or("invalid item in `required`")?;
                     if !o.contains_key(k) {
-                        return Err(format!("缺少字段 {k}"));
+                        return Err(format!("missing field {k}"));
                     }
                 }
             }
             for (k, x) in o {
                 let field = s["properties"].get(k).unwrap_or(&s["additionalProperties"]);
                 if field == false {
-                    return Err(format!("多余字段 {k}"));
+                    return Err(format!("unknown field {k}"));
                 }
                 check(root, field, x, depth + 1).map_err(|e| format!("{k} {e}"))?
             }
         }
-        _ => return Err(format!("需要 {ty}")),
+        _ => return Err(format!("expected {ty}")),
     }
     Ok(())
 }

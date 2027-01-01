@@ -66,8 +66,8 @@ impl Call<'_> {
         input: &Slot,
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
-        let What::Program(program) = &site.what else {
-            return Err("std.process 的提供方不对".into());
+        let What::Program(program, _) = &site.what else {
+            return Err("wrong provider for std.process".into());
         };
         if member == 0 {
             return Ok(Reply::text(&program.place()));
@@ -97,11 +97,13 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Completion, String> {
         let Ok(data) = codec.encode(input, mem) else {
-            let why = Failure::Failed("给程序的参数和输入太多".into());
+            let why =
+                Failure::Failed("too many arguments and too much input for the program".into());
             let d = Detail::before(Stage::Arguments, Cause::library(Reason::TooLarge));
             return Ok(Completion::Done(d.failed(why)));
         };
-        let Asked { mut call, folder } = request(&data).ok_or("std.process 的参数无效")?;
+        let Asked { mut call, folder } =
+            request(&data).ok_or("invalid argument for std.process")?;
         drop(data);
         let Some(turn) = self.turn(site).await else {
             let d = Detail::before(Stage::Queue, Cause::library(Reason::Cancelled));
@@ -125,15 +127,16 @@ impl Call<'_> {
             if let Some(place) = folder {
                 // 目录检查和整个子进程也占用选中的文件夹授权。
                 let found = folders.iter().find_map(|site| {
-                    let What::Folder(f) = &site.what else {
+                    let What::Folder(f, _) = &site.what else {
                         return None;
                     };
                     let guard = site.gate.enter(undo, turn.stop.clone(), None)?;
                     Some((f.holds(&place)?, guard))
                 });
                 let Some((real, guard)) = found else {
-                    let why =
-                        Failure::Denied(format!("没有把 {place} 放行给这根线，或者没有这个文件夹"));
+                    let why = Failure::Denied(format!(
+                        "{place} is not granted to this strand, or the folder does not exist"
+                    ));
                     return Detail::before(Stage::Directory, Cause::denied()).failed(why);
                 };
                 _directory = guard;
@@ -150,12 +153,12 @@ impl Call<'_> {
                 let _ = send.send(work());
             });
         if let Err(e) = spawned {
-            let why = Failure::Failed(format!("宿主开不了新线程：{e}"));
+            let why = Failure::Failed(format!("the host cannot start a new thread: {e}"));
             return Ok(Completion::Done(
                 Detail::before(Stage::Worker, Cause::io(&e)).failed(why),
             ));
         }
-        let lost = |_| Detail::lost_worker().failed(Failure::Failed("宿主出错".into()));
+        let lost = |_| Detail::lost_worker().failed(Failure::Failed("host error".into()));
         let Some(done) = signal.until(&mut done).await else {
             // 仍按原规则等待回收。取消交付与孩子实际退出状态分别记录。
             let requested = cancel.0.stop_running();

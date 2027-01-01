@@ -134,7 +134,7 @@ impl Dir {
         Self(f.into())
     }
     pub fn root(path: &Path) -> Res<Self> {
-        let gone = |why: String| Legacy::Failed(format!("放行的文件夹 {} {why}", shown(path)));
+        let gone = |why: String| Legacy::Failed(format!("granted folder {} {why}", shown(path)));
         let dir = OpenOptions::new()
             .access_mode(ENTER.0)
             .share_mode(SHARE.0)
@@ -142,7 +142,7 @@ impl Dir {
             .open(path);
         let dir = Self(
             dir.map_err(|e| {
-                let kind = gone(format!("打不开：{e}"));
+                let kind = gone(format!("cannot be opened: {e}"));
                 Fault::from(e).remap(kind)
             })?
             .into(),
@@ -150,8 +150,8 @@ impl Dir {
         // 放行以后它上面的某一段可能被换成了链接。
         match dir.path() {
             Ok(real) if real == path => Ok(dir),
-            Ok(_) => Err(Fault::moved(gone("换了位置".into()))),
-            Err(e) => Err(e.remap(gone("换了位置".into()))),
+            Ok(_) => Err(Fault::moved(gone("has moved".into()))),
+            Err(e) => Err(e.remap(gone("has moved".into()))),
         }
     }
     fn path(&self) -> Res<PathBuf> {
@@ -494,7 +494,7 @@ fn copy_settings(old: &OwnedHandle, new: &File) -> Res<()> {
             );
             done.ok().map_err(|e| {
                 Fault::from(io::Error::from_raw_os_error(done.0 as i32)).remap(Legacy::Failed(
-                    format!("保留不了原来的权限：{}", e.message()),
+                    format!("cannot keep the old permissions: {}", e.message()),
                 ))
             })?;
         }

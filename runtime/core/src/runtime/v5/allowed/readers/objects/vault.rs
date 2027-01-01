@@ -16,7 +16,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行系统身份".into());
+            return Err("offline: cannot grant system identities".into());
         }
         self.install_allowed(strand, key, What::Identity(policy), false, wait)
     }
@@ -76,7 +76,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Identity(policy) = site.what else {
-            return Err("身份授权无效".into());
+            return Err("invalid identity grant".into());
         };
         let args = Contract::Identity.abi().1.encode(input, mem)?;
         let Some(turn) = self.turn(&site).await else {
@@ -123,7 +123,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行凭据".into());
+            return Err("offline: cannot grant credentials".into());
         }
         self.install_allowed(
             strand,
@@ -141,7 +141,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行凭据管理".into());
+            return Err("offline: cannot grant credential management".into());
         }
         self.install_allowed(
             strand,
@@ -246,7 +246,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Administration(access) = &site.what else {
-            return Err("管理授权无效".into());
+            return Err("invalid management grant".into());
         };
         if !access.authorize(self.vm.id) {
             return Ok(Reply::Done(failure_bytes(Failure::Denied)));
@@ -283,7 +283,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Credentials(access) = &site.what else {
-            return Err("凭据授权无效".into());
+            return Err("invalid credential grant".into());
         };
         let denied = || Reply::Done(failure_bytes(Failure::Denied));
         if !access.authorize(self.vm.id) {
@@ -304,7 +304,7 @@ impl Call<'_> {
             };
             (r, Some(seat))
         } else {
-            let id = i.i64().ok_or("缺少借用编号")?;
+            let id = i.i64().ok_or("missing borrow number")?;
             let found = site
                 .gate
                 .readers

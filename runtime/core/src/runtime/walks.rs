@@ -233,10 +233,10 @@ impl Inner {
         let walker = self.name(*walker);
         Err(Refusal::Conflict(match hit {
             Some(id) => format!(
-                "{} 正在被 {walker} 遍历，这次调用是从那次遍历里来的，要等它做完才能动",
+                "{walker} is walking over {}, and this call came from that walk; wait until it is done",
                 self.name(*id)
             ),
-            None => format!("{walker} 正在遍历的线在等这次调用，做完以前不能动"),
+            None => format!("a strand that {walker} is walking over waits for this call; wait until it is done"),
         }))
     }
 
@@ -266,8 +266,14 @@ impl Inner {
 
     /// 开始一次遍历：`port` 是 `by` 的依赖序号。
     pub(super) fn walk(&mut self, by: StrandId, port: usize) -> Result<Walk, String> {
-        let spec = self.strands[&by].plan.native.clone().ok_or("线没有镜像")?;
-        let need = spec.many(port).ok_or("这个依赖没有写 many")?;
+        let spec = self.strands[&by]
+            .plan
+            .native
+            .clone()
+            .ok_or("the strand has no image")?;
+        let need = spec
+            .many(port)
+            .ok_or("this dependency is not declared with `many`")?;
         let mut list = vec![];
         let mut odd = vec![];
         for (id, f) in self.strands.iter().filter(|(id, _)| **id != by) {
@@ -279,7 +285,10 @@ impl Inner {
             }
             match iface::accepts(&give.iface, &need.iface) {
                 Ok(()) => list.push((f.lineage.root(*id), *id)),
-                Err(why) => odd.push((*id, format!("{} 不能给 {}：{why}", f.name, need.key))),
+                Err(why) => odd.push((
+                    *id,
+                    format!("{} cannot be given to {}: {why}", f.name, need.key),
+                )),
             }
         }
         // 换过版本的，位置还是第一次插入时的。

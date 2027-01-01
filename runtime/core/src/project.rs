@@ -52,16 +52,16 @@ impl Project {
     pub(crate) fn open(self) -> Result<Opened, String> {
         let real = |dir: &Path| {
             let found = dir.canonicalize().ok().filter(|d| d.is_dir());
-            found.ok_or_else(|| format!("目录不存在 {}", dir.display()))
+            found.ok_or_else(|| format!("directory does not exist: {}", dir.display()))
         };
-        let root = real(&self.root).map_err(|e| format!("项目{e}"))?;
+        let root = real(&self.root).map_err(|e| format!("project {e}"))?;
         let images = self.images.unwrap_or_else(|| root.join("build"));
         std::fs::create_dir_all(&images)
-            .map_err(|e| format!("无法创建镜像目录 {}：{e}", images.display()))?;
+            .map_err(|e| format!("cannot create image directory {}: {e}", images.display()))?;
         let images = real(&images)?;
         if root.starts_with(&images) {
             return Err(format!(
-                "镜像目录 {} 包含了项目目录",
+                "image directory {} contains the project directory",
                 plain(&images).display()
             ));
         }
@@ -72,7 +72,12 @@ impl Project {
             .canonicalize()
             .ok()
             .filter(|p| p.is_file())
-            .ok_or_else(|| format!("找不到 {name}（{}），检查和编译项目要用它", tool.display()))?;
+            .ok_or_else(|| {
+                format!(
+                    "cannot find {name} ({}), which is needed to check and build the project",
+                    tool.display()
+                )
+            })?;
         Ok(Opened {
             root,
             images,

@@ -16,10 +16,10 @@ pub(super) struct Block {
 impl Block {
     /// 内容都是 0。
     fn new(size: usize, align: usize, live: &Arc<AtomicUsize>) -> Result<Self, String> {
-        let layout = Layout::from_size_align(size.max(1), align).map_err(|_| "分配布局无效")?;
+        let layout = Layout::from_size_align(size.max(1), align).map_err(|_| "invalid allocation layout")?;
         let addr = unsafe { alloc_zeroed(layout) } as usize;
         if addr == 0 {
-            return Err("线内存不足".into());
+            return Err("the strand is out of memory".into());
         }
         live.fetch_add(layout.size(), Ordering::Relaxed);
         Ok(Self {
@@ -189,7 +189,7 @@ impl Heap {
         self.generations.as_ref().map(Generations::enter)
     }
     pub fn free(&self, addr: usize) -> Result<(), String> {
-        const FOREIGN: &str = "释放的值不属于该主人";
+        const FOREIGN: &str = "the released value does not belong to this memory owner";
         if addr == 0 {
             return Ok(());
         }
@@ -283,16 +283,16 @@ fn next_owner() -> u64 {
 }
 
 pub(super) fn copy_out(dst: usize, bytes: &[u8]) -> Result<(), String> {
-    dst.checked_add(bytes.len()).ok_or("写地址溢出")?;
+    dst.checked_add(bytes.len()).ok_or("write address overflow")?;
     if dst == 0 && !bytes.is_empty() {
-        return Err("空输出地址".into());
+        return Err("empty output address".into());
     }
     guard::probe(|| unsafe {
         for (i, &v) in bytes.iter().enumerate() {
             std::ptr::write_volatile((dst + i) as *mut u8, v);
         }
     })
-    .map_err(|_| "输出地址无效".to_string())
+    .map_err(|_| "invalid output address".to_string())
 }
 pub(super) fn text(ptr: u64, len: u64) -> Result<String, String> {
     read_str(
@@ -302,26 +302,26 @@ pub(super) fn text(ptr: u64, len: u64) -> Result<String, String> {
         },
         256 << 20,
     )
-    .ok_or_else(|| "无效的 UTF-8 字符串或长度".into())
+    .ok_or_else(|| "invalid UTF-8 string or length".into())
 }
 
 // std.text 的 String 参数指向两个机器字。先在故障隔离下复制描述符，
 // 再走与其他字符串操作相同的长度、地址和 UTF-8 检查。
 fn string_arg(addr: u64) -> Result<String, String> {
-    let header = guard::copy_in(addr as usize, 16).ok_or("无效的 String 参数地址")?;
+    let header = guard::copy_in(addr as usize, 16).ok_or("invalid String argument address")?;
     let ptr = u64::from_le_bytes(header[..8].try_into().unwrap());
     let len = u64::from_le_bytes(header[8..].try_into().unwrap());
     text(ptr, len)
 }
 
 fn bytes_arg(addr: u64) -> Result<Vec<u8>, String> {
-    let header = guard::copy_in(addr as usize, 16).ok_or("无效的 Bytes 参数地址")?;
+    let header = guard::copy_in(addr as usize, 16).ok_or("invalid Bytes argument address")?;
     let ptr = usize::from_le_bytes(header[..8].try_into().unwrap());
     let len = usize::from_le_bytes(header[8..].try_into().unwrap());
     if len > 256 << 20 || (len > 0 && ptr == 0) {
-        return Err("无效的 Bytes 地址或长度".into());
+        return Err("invalid Bytes address or length".into());
     }
-    guard::copy_in(ptr, len).ok_or_else(|| "无法读取 Bytes".into())
+    guard::copy_in(ptr, len).ok_or_else(|| "cannot read Bytes".into())
 }
 
 impl Call<'_> {
@@ -342,7 +342,7 @@ impl Call<'_> {
                 .unwrap()
                 .get(&id)
                 .cloned()
-                .ok_or_else(|| "未知的内存主人".into()),
+                .ok_or_else(|| "unknown memory owner".into()),
         }
     }
     fn new_heap(&self) -> Arc<Heap> {
@@ -360,7 +360,7 @@ impl Call<'_> {
     /// 离开比 `id` 晚进入的主人，让它成为当前的。
     fn back_to(&mut self, id: u64) -> Result<(), String> {
         if id != self.temps.id && self.temps.find(id).is_none() {
-            return Err("主人没有进入过，或者已经离开".into());
+            return Err("the memory owner was never entered, or it was already left".into());
         }
         while self.temps.id != id {
             (self.temps.id, self.temp) = self.temps.outer.pop().unwrap();
@@ -373,7 +373,7 @@ impl Call<'_> {
         const fn code(name: &str) -> u32 {
             match v6::opcode(name) {
                 Some(n) => n as u32,
-                None => panic!("没有这个宿主操作"),
+                None => panic!("there is no such host operation"),
             }
         }
         const STATE: u32 = code("state");
@@ -423,7 +423,7 @@ impl Call<'_> {
             }
             "owner_free" => {
                 let old = self.vm.owners.lock().unwrap().remove(&x);
-                old.ok_or("主人无效或已经释放")?;
+                old.ok_or("the memory owner is invalid or already released")?;
             }
             "owner_enter" => {
                 let heap = self.new_heap();
@@ -436,7 +436,7 @@ impl Call<'_> {
             "owner_leave" => {
                 self.back_to(x)?;
                 let outer = self.temps.outer.pop();
-                (self.temps.id, self.temp) = outer.ok_or("激活开始时的主人不能离开")?;
+                (self.temps.id, self.temp) = outer.ok_or("the memory owner from the start of the activation cannot be left")?;
             }
             "owner_keep" => a[0] = self.keep(x, y as usize, z as usize)? as u64,
             "owner_undo" => {
@@ -468,13 +468,13 @@ impl Call<'_> {
             (&self.temp, &outer[..])
         } else {
             let at = self.temps.find(owner);
-            let at = at.ok_or("主人没有进入过，或者已经离开")?;
+            let at = at.ok_or("the memory owner was never entered, or it was already left")?;
             (&outer[at].1, &outer[..at])
         };
         if own.holds(p) || earlier.iter().any(|o| o.1.holds(p)) || self.vm.in_image(p) {
             return Ok(p);
         }
-        let bytes = guard::copy_in(p, n).ok_or("要留下的内容无法读取")?;
+        let bytes = guard::copy_in(p, n).ok_or("cannot read the content to keep")?;
         let q = own.alloc(n, 1)?;
         copy_out(q, &bytes)?;
         Ok(q)
@@ -523,7 +523,7 @@ impl Call<'_> {
             "native.str_lower" => x_native::str_lower(&text(a[1], a[2])?),
             "std.fmt.f32" => x_native::fmt_f32(f32::from_bits(a[0] as u32)),
             "std.text.concat3" => text(a[0], a[1])? + &text(a[2], a[3])? + &text(a[4], a[5])?,
-            _ => return Err(format!("未知原生操作 {op}")),
+            _ => return Err(format!("unknown native operation {op}")),
         };
         (a[0], a[1]) = owner.string(value)?;
         Ok(())
@@ -535,7 +535,7 @@ impl Call<'_> {
             "native.text_float_ok" => Some(u64::from(x_native::text_float_ok(&string_arg(a[1])?))),
             "native.text_float_of" => Some(
                 x_native::text_float_of(&string_arg(a[1])?)
-                    .ok_or("无效的浮点数写法")?
+                    .ok_or("invalid float")?
                     .to_bits(),
             ),
             "native.time_now_ns" => Some(self.vm.now_ns() as u64),
@@ -579,7 +579,7 @@ mod tests {
                     let (p, size) = held.remove_entry(&from.copied().unwrap()).unwrap();
                     assert!(heap.holds(p) && heap.holds(p + size - 1));
                     heap.free(p).unwrap();
-                    assert!(heap.free(p).is_err(), "放两次");
+                    assert!(heap.free(p).is_err(), "released twice");
                 }
                 _ => {
                     let most = if below(20) == 0 { 5000 } else { 100 };
@@ -588,14 +588,14 @@ mod tests {
                     let p = heap.alloc(size, align).unwrap();
                     assert!(p.is_multiple_of(align));
                     let bytes = unsafe { std::slice::from_raw_parts_mut(p as *mut u8, size) };
-                    assert!(bytes.iter().all(|&b| b == 0), "内容不是 0");
+                    assert!(bytes.iter().all(|&b| b == 0), "the content is not 0");
                     // 写满：别的块受影响的话，它们的长度就对不上了。
                     bytes.fill(0xFF);
                     let before = held.range(..=p).next_back();
-                    assert!(before.is_none_or(|(q, n)| q + n <= p), "和前一块重叠");
+                    assert!(before.is_none_or(|(q, n)| q + n <= p), "overlaps the previous block");
                     assert!(held.range(p..).next().is_none_or(|(q, _)| p + size <= *q));
                     held.insert(p, size);
-                    assert!(size == 1 || heap.free(p + 1).is_err(), "不是开头");
+                    assert!(size == 1 || heap.free(p + 1).is_err(), "not the start of a block");
                 }
             }
         }
@@ -616,7 +616,7 @@ mod tests {
             }
             heap.alloc(9000, 8).unwrap();
             let now = live.load(Ordering::Relaxed);
-            assert!(round < 5 || now <= most, "每一轮都在涨");
+            assert!(round < 5 || now <= most, "grows in every round");
             most = most.max(now);
             Arc::get_mut(&mut heap).unwrap().clear();
         }

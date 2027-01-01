@@ -647,10 +647,10 @@ impl Call<'_> {
     ) -> Result<Reply, String> {
         let owner = match &site.what {
             What::Links(_, o) | What::Views(_, o) => o,
-            _ => return Err("本机通信授权无效".into()),
+            _ => return Err("invalid grant for local communication".into()),
         };
         if *owner.get_or_init(|| self.vm.id) != self.vm.id {
-            return Err("本机接口需要重新授权".into());
+            return Err("the local communication interface has to be granted again".into());
         }
         let data = contract.abi().1.encode(input, mem)?;
         let op = if contract == Contract::Links {
@@ -737,7 +737,9 @@ impl Call<'_> {
             self.delivery = Some(Delivery(Some(Pending::Open(handle))));
             return Ok(Reply::Done(out.0));
         }
-        let id = Input::new(&data).i64().ok_or("缺少本机资源编号")?;
+        let id = Input::new(&data)
+            .i64()
+            .ok_or("missing local resource number")?;
         let found = site
             .gate
             .readers

@@ -429,7 +429,7 @@ impl Lab {
                     let body = json!({"strand": "soak.Notes", "tool": "churn", "args": {}, "limit_ms": ms});
                     let id = h.send("call", body);
                     let e = h.answer(id).unwrap_err();
-                    assert!(e.contains("已经取消"), "{e}");
+                    assert!(e.contains("cancelled"), "{e}");
                     assert_eq!(h.call("Notes", "broken", json!({})), 0, "内容坏了");
                     1
                 }))

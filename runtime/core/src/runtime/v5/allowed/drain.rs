@@ -159,7 +159,7 @@ pub(in crate::runtime) struct Observation(Vec<(Kind, Arc<Gate>)>);
 impl Allowed {
     pub(in crate::runtime) fn observation(&self) -> Observation {
         Observation(
-            self.0
+            self.sites
                 .iter()
                 .map(|g| (g.site.what.kind(), g.site.gate.clone()))
                 .collect(),
@@ -191,7 +191,7 @@ impl Observation {
                 Kind::Folder | Kind::Files | Kind::Directory | Kind::Changes => &mut folders,
                 Kind::Program | Kind::Sessions | Kind::Supervisor => &mut programs,
                 Kind::Environment => &mut environments,
-                Kind::Console => &mut consoles,
+                Kind::Console | Kind::Terminal => &mut consoles,
                 Kind::Clock => &mut clocks,
                 Kind::Events => &mut events,
                 Kind::Gui
@@ -302,7 +302,7 @@ impl LocalDrain {
             return Ok(());
         };
         Err(format!(
-            "{strand}.{key} 已经收回，但是 {wait:?} 内 {} 还没有用完",
+            "{strand}.{key} was revoked, but {wait:?} later {} is still in use",
             place.place
         ))
     }
@@ -318,7 +318,7 @@ impl Runtime {
             let Some(g) = st.allowed.find(strand, key) else {
                 return LocalDrain(
                     st.allowed
-                        .0
+                        .sites
                         .iter()
                         .filter(|g| g.strand == strand && g.key == key)
                         .map(|g| g.site.gate.clone())

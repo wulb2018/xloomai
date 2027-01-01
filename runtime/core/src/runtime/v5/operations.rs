@@ -18,7 +18,7 @@ fn normalize(bools: &[usize], bytes: &mut [u8]) {
 fn pairs(words: (u64, u64), texts: usize) -> Result<Vec<(String, String)>, String> {
     let words = text(words.0, words.1)?;
     let pair = |(i, word): (usize, &str)| {
-        let slot = guard::copy_in(texts + 16 * i, 16).ok_or("文字的地址无效")?;
+        let slot = guard::copy_in(texts + 16 * i, 16).ok_or("invalid text address")?;
         let (ptr, len) = slot.split_at(8);
         let number = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
         Ok((word.to_owned(), text(number(ptr), number(len))?))
@@ -58,7 +58,7 @@ impl Call<'_> {
             )
             && !op.starts_with("native.")
         {
-            return Err(format!("keep 交接不允许 {op}"));
+            return Err(format!("{op} is not allowed while handing over `keep`"));
         }
         if op.ends_with(".wait") {
             return self.wait_op(op, a);
@@ -90,12 +90,12 @@ impl Call<'_> {
             "state" => {
                 a[0] = match self.snapshot {
                     None => self.vm.state as u64,
-                    Some(0) => return Err("分支读取状态时缺少快照".into()),
+                    Some(0) => return Err("a branch read state without a snapshot".into()),
                     Some(p) => p as u64,
                 }
             }
-            "hold" => self.holds = self.holds.checked_add(1).ok_or("hold 深度溢出")?,
-            "hold_end" => self.holds = self.holds.checked_sub(1).ok_or("hold_end 缺少 hold")?,
+            "hold" => self.holds = self.holds.checked_add(1).ok_or("too many nested `hold`")?,
+            "hold_end" => self.holds = self.holds.checked_sub(1).ok_or("hold_end without hold")?,
             "owner_strand" | "owner_call" | "owner_new" | "owner_free" | "owner_enter"
             | "owner_next" | "owner_leave" | "owner_keep" | "owner_undo" | "fresh" => {
                 self.owners(op, a)?
@@ -125,7 +125,7 @@ impl Call<'_> {
             }
             "many_next" => a[0] = self.many_next()?,
             "many_end" => {
-                self.walks.pop().ok_or("many_end 缺少 many")?;
+                self.walks.pop().ok_or("many_end without many")?;
                 self.stop.walked()
             }
             "many_call" => {
@@ -150,7 +150,7 @@ impl Call<'_> {
                 let token = self.vm.st().strands[&self.vm.id].token;
                 let waker = self.waker.clone();
                 if waker.is_none() && token == 0 {
-                    return Err("timer 缺少激活令牌".into());
+                    return Err("timer without an activation token".into());
                 }
                 let delay = Duration::from_nanos((x as i64).max(0) as u64);
                 let waker = waker.unwrap_or_else(|| Waker::from(Arc::new(steps::Token(token))));
@@ -161,7 +161,7 @@ impl Call<'_> {
                     .strands
                     .get_mut(&self.vm.id)
                     .and_then(|s| s.native.as_mut())
-                    .ok_or("定时器的线已拆出")?;
+                    .ok_or("the strand of the timer was removed")?;
                 v.alarms.retain(|a| a.is_pending());
                 v.alarms.push(alarm);
             }
@@ -209,7 +209,7 @@ impl Call<'_> {
             .chain(&p.inputs)
             .find(|f| f.name() == key)
             .cloned()
-            .ok_or_else(|| "膜字段未绑定".into())
+            .ok_or_else(|| "the membrane field is not bound".into())
     }
 
     /// 等字段和 `old` 处的值不同，新值写进 `dst`。`0` 变了，`1` 被取消，`2` 超时。
@@ -221,9 +221,10 @@ impl Call<'_> {
         dst: usize,
     ) -> Result<u64, String> {
         let spec = self.vm.spec.clone();
-        let (key, _) = spec.fields.get(&(i, j)).ok_or("未知膜字段")?;
+        let (key, _) = spec.fields.get(&(i, j)).ok_or("unknown membrane field")?;
         let field = self.bound_field(key)?;
-        let old = guard::copy_in(old, field.width()).ok_or("膜字段旧值地址无效")?;
+        let old = guard::copy_in(old, field.width())
+            .ok_or("invalid address for the old value of a membrane field")?;
         let result = {
             let change = field.changed(&old, |bytes| normalize(&spec.bools[key], bytes));
             let mut change = std::pin::pin!(change);
@@ -270,7 +271,12 @@ impl Call<'_> {
     }
 
     fn field(&mut self, i: usize, j: usize, ptr: usize, write: bool) -> Result<(), String> {
-        let (key, allowed) = self.vm.spec.fields.get(&(i, j)).ok_or("未知膜字段")?;
+        let (key, allowed) = self
+            .vm
+            .spec
+            .fields
+            .get(&(i, j))
+            .ok_or("unknown membrane field")?;
         let field = self.bound_field(key)?;
         if !write {
             let mut bytes = field.try_read()?;
@@ -278,13 +284,14 @@ impl Call<'_> {
             return copy_out(ptr, &bytes);
         }
         if !allowed {
-            return Err("未取得写占用".into());
+            return Err("no write access was taken".into());
         }
         // 空记录没有要覆盖的字节，也无需登记复原。
         if field.width() == 0 {
             return Ok(());
         }
-        let input = guard::copy_in(ptr, field.width()).ok_or("膜字段源地址无效")?;
+        let input = guard::copy_in(ptr, field.width())
+            .ok_or("invalid source address of a membrane field")?;
         let inner = Arc::downgrade(&self.vm.inner);
         let id = self.vm.id;
         let field_name = key.clone();
@@ -329,7 +336,7 @@ impl Call<'_> {
         let changes = pairs(keys, paths)?;
         let (inner, id, chain) = (self.vm.inner.clone(), self.vm.id, self.stop.walks());
         let run = |wakeups| manage::replace(inner, wakeups, id, chain, changes);
-        self.manage(run, out, retain, "替换别的线").await
+        self.manage(run, out, retain, "replace other strands").await
     }
 
     /// 插入、拆出线（xir.md 7.8）。`kinds` 是用空格隔开的 `insert`、`retire`，`texts` 指向同样多的 `String`。
@@ -347,12 +354,13 @@ impl Call<'_> {
             walks: self.stop.walks(),
         };
         let run = |wakeups| manage::plug(inner, wakeups, id, from, changes);
-        self.manage(run, out, retain, "装拆线").await
+        self.manage(run, out, retain, "insert or retire strands")
+            .await
     }
 
     /// 名单里的下一根，已经断线的跳过，0 是没有了。
     fn many_next(&mut self) -> Result<u64, String> {
-        let walk = self.walks.last_mut().ok_or("many_next 缺少 many")?;
+        let walk = self.walks.last_mut().ok_or("many_next without many")?;
         while let Some(id) = walk.advance() {
             if self.vm.st().strands.get(&id).is_some_and(Strand::up) {
                 return Ok(id);
@@ -373,11 +381,11 @@ impl Call<'_> {
             Some(swap::Refusal::Denied)
         } else if retain {
             // 换线要等本线让出执行权，这里又不让，会互相等下去。
-            let msg = format!("不能在 trial、hold 或撤销里{what}");
+            let msg = format!("cannot {what} in `trial`, `hold` or an undo");
             Some(swap::Refusal::Conflict(msg))
         } else if self.stop.routed() {
             // 换线前要等所有请求做完，包括发起它的这一个。
-            let msg = "正在处理 HTTP 请求或远程调用，做完以后才能换";
+            let msg = "an HTTP request or a remote call is in progress; replace after it is done";
             Some(swap::Refusal::Conflict(msg.into()))
         } else {
             let wakeups = self.vm.st().images.membranes.wakeups().clone();
@@ -447,14 +455,14 @@ impl Call<'_> {
                         Ok(0) => match call.finish() {
                             Ok(mut done) => {
                                 if !done.take_commits().is_empty() {
-                                    vm.fault("撤销和静止点动作里禁止 reweave".into())
+                                    vm.fault("`reweave` is not allowed in an undo or an action at a quiet point".into())
                                 }
                                 effects = done
                             }
                             Err(e) => vm.fault(e),
                         },
-                        Ok(rc) => vm.log(format!("延迟操作返回 {rc}")),
-                        Err(e) => vm.log(format!("延迟操作未完成 {e}")),
+                        Ok(rc) => vm.log(format!("a deferred operation returned {rc}")),
+                        Err(e) => vm.log(format!("a deferred operation was not finished: {e}")),
                     }
                 }
             }
@@ -476,7 +484,7 @@ impl Call<'_> {
 
     fn pay(&mut self, tokens: i64, nanos: i64, func: usize, env: usize) -> Result<u64, String> {
         if tokens < -1 || nanos < -1 {
-            return Err("预算无效".into());
+            return Err("invalid budget".into());
         }
         self.vm.check_code(func)?;
         let mut sub = self.child(self.vm.clone());
@@ -509,7 +517,7 @@ impl Call<'_> {
             return Ok(2);
         }
         if result? != 0 {
-            return Err("pay 回调返回值无效".into());
+            return Err("invalid return value from the `pay` callback".into());
         }
         self.journal.effects.append(sub.finish()?);
         Ok(0)
@@ -538,7 +546,7 @@ impl Call<'_> {
             ));
         }
         if n > isize::MAX as usize || limit > isize::MAX as usize {
-            return Err("分支数量或并行上限无效".into());
+            return Err("invalid number of branches or parallel limit".into());
         }
         let vm = self.vm.clone();
         let temp = self.temp.clone();
@@ -582,7 +590,7 @@ impl Call<'_> {
                             Err(true)
                         }
                         _ => {
-                            branch.fail("branch 返回值无效");
+                            branch.fail("invalid return value from `branch`");
                             Err(true)
                         }
                     }
@@ -594,7 +602,7 @@ impl Call<'_> {
                 error: false,
             }) => Ok(index as u64),
             Err(GroupError::Propagated { error: true, .. }) => Ok((-2_i64) as u64),
-            Err(e) => Err(format!("together 失败 {e:?}")),
+            Err(e) => Err(format!("`together` failed: {e:?}")),
         }
     }
 }

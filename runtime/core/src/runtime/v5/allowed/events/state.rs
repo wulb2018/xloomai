@@ -22,7 +22,7 @@ impl Request {
         let word = |i, at| {
             slot.word(&mem, i, at)
                 .map(|x| x as i64)
-                .ok_or("事件参数槽不完整")
+                .ok_or("the event argument slots are not complete")
         };
         let codec = &Contract::Events.abi().1;
         // 超限时只看槽，保留未知编号和已关闭的拒绝优先级。
@@ -33,7 +33,11 @@ impl Request {
                 let id = word(0, 0)?;
                 let data = if (0..=4096).contains(&word(1, 8)?) {
                     let data = codec.encode(slot, mem)?;
-                    Some(Input::new(&data[8..]).bytes().ok_or("消息编码无效")?)
+                    Some(
+                        Input::new(&data[8..])
+                            .bytes()
+                            .ok_or("invalid message encoding")?,
+                    )
                 } else {
                     None
                 };
@@ -49,18 +53,18 @@ impl Request {
                 // List 槽是表头指针，不能把紧邻的 deadline 当成长度。
                 let head = word(1, 0)? as usize;
                 if head != 0 {
-                    let header = guard::copy_in(head, 24).ok_or("来源列表无效")?;
+                    let header = guard::copy_in(head, 24).ok_or("invalid source list")?;
                     let mut h = Input::new(&header);
-                    let ptr = h.i64().ok_or("来源地址无效")? as usize;
-                    let n = h.i64().ok_or("来源数无效")? as usize;
-                    if n > h.i64().ok_or("来源容量无效")? as usize {
-                        return Err("来源数超过容量".into());
+                    let ptr = h.i64().ok_or("invalid source address")? as usize;
+                    let n = h.i64().ok_or("invalid number of sources")? as usize;
+                    if n > h.i64().ok_or("invalid source capacity")? as usize {
+                        return Err("more sources than the capacity".into());
                     }
                     if (1..=16).contains(&n) {
-                        let ids = guard::copy_in(ptr, 8 * n).ok_or("来源编号无效")?;
+                        let ids = guard::copy_in(ptr, 8 * n).ok_or("invalid source number")?;
                         let mut ids = Input::new(&ids);
                         for _ in 0..n {
-                            sources.push(ids.i64().ok_or("来源编号缺失")?)
+                            sources.push(ids.i64().ok_or("missing source number")?)
                         }
                     }
                 }
@@ -70,7 +74,7 @@ impl Request {
             8 => Self::Cancel(word(0, 0)?),
             9 => Self::Stop(word(0, 0)?),
             10 => Self::Finish(word(0, 0)?),
-            _ => return Err("未知事件操作".into()),
+            _ => return Err("unknown event operation".into()),
         })
     }
 }

@@ -179,10 +179,10 @@ impl Refusal {
     }
     pub(super) fn describe(&self) -> String {
         match self {
-            Self::Denied => "宿主没有放行".into(),
-            Self::Missing => "找不到镜像".into(),
-            Self::Busy => "已经有一个请求在处理".into(),
-            Self::Rejected => "要的权限没有得到同意".into(),
+            Self::Denied => "the host did not allow it".into(),
+            Self::Missing => "cannot find the image".into(),
+            Self::Busy => "another request is already in progress".into(),
+            Self::Rejected => "the requested permissions were not approved".into(),
             Self::Image(msg) | Self::Conflict(msg) | Self::Failed(msg) => msg.clone(),
         }
     }
@@ -194,7 +194,7 @@ pub(super) fn read(images: &Images, file: &Path) -> Result<Prepared, Refusal> {
     std::thread::scope(|s| {
         s.spawn(|| images.prepare_bytes(&bytes, file))
             .join()
-            .unwrap_or_else(|_| Err("镜像校验异常退出".into()))
+            .unwrap_or_else(|_| Err("image verification stopped unexpectedly".into()))
     })
     .map_err(|e| match e {
         Reject::Image(msg) => Refusal::Image(msg),
@@ -243,7 +243,7 @@ pub(super) fn request(
     let prepared = read(&images, &file)?;
     if prepared.header.name != name {
         return Err(Refusal::Image(format!(
-            "镜像里是线 {}，不是 {name}",
+            "the image has strand {}, not {name}",
             prepared.header.name
         )));
     }
@@ -306,40 +306,42 @@ impl Inner {
     pub(super) fn why_inactive(&self, id: StrandId) -> String {
         let what = self.version(id);
         let Some(f) = self.strands.get(&id) else {
-            return format!("{what}在激活完成前被拆出");
+            return format!("{what} was removed before it was activated");
         };
         if let Some(cause) = f.faulted.as_ref().or(f.cause.as_ref()) {
             return cause.clone();
         }
         let missing = self.missing(id);
         if missing.is_empty() {
-            format!("{what}未能激活")
+            format!("{what} did not activate")
         } else {
-            format!("{what}缺少依赖 {}", missing.join("、"))
+            format!("{what} is missing dependency {}", missing.join(", "))
         }
     }
 
     /// 说明原因时怎么称呼它：换上的是新版本，插入的是线。
     pub(super) fn version(&self, id: StrandId) -> &'static str {
         match self.strands.get(&id) {
-            Some(f) if f.lineage.former.is_empty() => "线",
-            _ => "新版本",
+            Some(f) if f.lineage.former.is_empty() => "the strand",
+            _ => "the new version",
         }
     }
 }
 
 impl Inner {
+    /// 还没有着落的必需依赖。
+    pub(super) fn lacking(&self, id: StrandId) -> impl Iterator<Item = &Need> {
+        self.strands[&id].needs.iter().filter(move |n| {
+            !n.optional
+                && self.provider_of(&n.key, id).is_none()
+                && !self.serves_net(id, n)
+                && self.offers(id, n).is_none()
+        })
+    }
     pub(super) fn missing(&self, id: StrandId) -> Vec<String> {
         let f = &self.strands[&id];
-        f.needs
-            .iter()
-            .filter(|n| {
-                !n.optional
-                    && self.provider_of(&n.key, id).is_none()
-                    && !self.serves_net(id, n)
-                    && self.offers(id, n).is_none()
-            })
-            .map(|n| format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major))
+        self.lacking(id)
+            .map(|n| format!("{} ({}@{})", n.key, n.iface.name, n.iface.major))
             .chain(f.plan.membranes.iter().filter_map(|m| m.missing()))
             .collect()
     }
@@ -373,15 +375,22 @@ impl Runtime {
     /// 检查要放行的目录，返回它的真实路径。
     pub(super) fn replacement_root(&self, dir: &Path) -> Result<PathBuf, String> {
         if self.clock.is_virtual() {
-            return Err("offline：测试运行时不能放行换线目录".into());
+            return Err(
+                "offline: the test runtime cannot grant a directory for replacement images".into(),
+            );
         }
         if !self.st().strands.is_empty() {
-            return Err("换线目录须在织入前设置".into());
+            return Err("the directory for replacement images must be set before weaving".into());
         }
         dir.canonicalize()
             .ok()
             .filter(|d| d.is_dir())
-            .ok_or_else(|| format!("换线目录不存在 {}", dir.display()))
+            .ok_or_else(|| {
+                format!(
+                    "the directory for replacement images does not exist: {}",
+                    dir.display()
+                )
+            })
     }
 
     /// 线现在的编号。换线和退回旧版本都会改变编号，`id` 可以是它以前的任何一个编号。

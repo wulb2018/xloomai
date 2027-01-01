@@ -45,7 +45,7 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
     let header = pe::ImageFileHeader::parse(object, &mut offset)?;
     ensure!(
         header.machine.get(LE) == pe::IMAGE_FILE_MACHINE_AMD64,
-        "目标文件不是 x64 的"
+        "the object file is not x64"
     );
     let sections = header.sections(object, offset)?;
     let symbols = header.symbols(object)?;
@@ -82,13 +82,13 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
             ".text" => TEXT,
             ".rdata" => RDATA,
             ".data" | ".bss" => DATA,
-            _ => bail!("目标文件里有不认识的节 {name}"),
+            _ => bail!("the object file has an unknown section {name}"),
         };
         let zero = flags & pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0;
         let wx = pe::IMAGE_SCN_MEM_WRITE | pe::IMAGE_SCN_MEM_EXECUTE;
         ensure!(
             flags & wx == outs[out].flags & wx && (!zero || out == DATA),
-            "节 {name} 的权限和名字不符"
+            "the permissions of section {name} do not match its name"
         );
         order.push((out, zero, tail.to_string(), index, s));
     }
@@ -103,12 +103,15 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
         };
         let at = up(o.size, align)?;
         let len = s.size_of_raw_data.get(LE);
-        o.size = at.checked_add(len).context("镜像太大")?;
+        o.size = at.checked_add(len).context("the image is too large")?;
         if !zero {
             let data = s
                 .coff_data(object)
-                .map_err(|()| anyhow!("目标文件的节数据越界"))?;
-            ensure!(data.len() == len as usize, "目标文件的节数据长度不对");
+                .map_err(|()| anyhow!("section data in the object file is out of bounds"))?;
+            ensure!(
+                data.len() == len as usize,
+                "section data in the object file has the wrong length"
+            );
             o.data.resize(at as usize, fill(o.flags));
             o.data.extend_from_slice(data);
         }
@@ -128,7 +131,10 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
     let mut next = PAGE;
     for o in outs.iter_mut().filter(|o| o.size != 0) {
         o.rva = next;
-        next = up(next.checked_add(o.size).context("镜像太大")?, PAGE)?;
+        next = up(
+            next.checked_add(o.size).context("the image is too large")?,
+            PAGE,
+        )?;
     }
 
     // 一个符号在镜像里的位置。
@@ -137,15 +143,15 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
             .get(section.0.wrapping_sub(1))
             .copied()
             .flatten()
-            .context("符号指向的节没有放进镜像")?;
-        ensure!(value <= p.len, "符号越界");
+            .context("the symbol points to a section that is not in the image")?;
+        ensure!(value <= p.len, "symbol out of bounds");
         Ok(outs[p.out].rva + p.at + value)
     };
     let rva = |index: object::SymbolIndex| -> Result<u32> {
         let s = symbols.symbol(index)?;
         let section = s.section().with_context(|| {
             let name = s.name(symbols.strings()).unwrap_or_default();
-            format!("找不到符号 {}", String::from_utf8_lossy(name))
+            format!("cannot find symbol {}", String::from_utf8_lossy(name))
         })?;
         place(section, s.value())
     };
@@ -170,10 +176,13 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
                 inner
                     .checked_add(len as u32)
                     .is_some_and(|end| end <= p.len),
-                "重定位越界"
+                "relocation out of bounds"
             );
             let at = p.at as usize + inner as usize;
-            let old = outs[p.out].data.get(at..at + len).context("重定位越界")?;
+            let old = outs[p.out]
+                .data
+                .get(at..at + len)
+                .context("relocation out of bounds")?;
             let bytes = match typ {
                 pe::IMAGE_REL_AMD64_ADDR64 => {
                     absolute.push(outs[p.out].rva + at as u32);
@@ -193,11 +202,11 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
                     let extra = i64::from(typ - pe::IMAGE_REL_AMD64_REL32);
                     let far = i64::from(target) + add - i64::from(from) - extra;
                     i32::try_from(far)
-                        .context("跳转的距离太远")?
+                        .context("the jump is too far")?
                         .to_le_bytes()
                         .to_vec()
                 }
-                _ => bail!("不支持的重定位类型 {typ}"),
+                _ => bail!("unsupported relocation type {typ}"),
             };
             patches.push((p.out, at, bytes));
         }
@@ -211,7 +220,7 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
             found = Some(rva(index)?);
         }
     }
-    let entry_rva = found.with_context(|| format!("目标文件没有 {entry}"))?;
+    let entry_rva = found.with_context(|| format!("the object file has no {entry}"))?;
 
     let base = outs[RDATA].rva;
     let mut e = vec![];
@@ -243,7 +252,10 @@ pub(crate) fn image(object: &[u8], entry: &str) -> Result<Vec<u8>> {
     let mut all: Vec<Out> = outs.into_iter().filter(|o| o.size != 0).collect();
     let reloc = relocations(absolute);
     let reloc_dir = (next, reloc.len() as u32);
-    ensure!(!reloc.is_empty(), "线镜像缺少基址重定位");
+    ensure!(
+        !reloc.is_empty(),
+        "the strand image has no base relocations"
+    );
     all.push(Out {
         name: ".reloc",
         flags: read | pe::IMAGE_SCN_MEM_DISCARDABLE,
@@ -272,7 +284,7 @@ fn relocations(mut at: Vec<u32>) -> Vec<u8> {
 }
 
 fn write(sections: &[Out], export: (u32, u32), reloc: (u32, u32)) -> Result<Vec<u8>> {
-    let last = sections.last().context("镜像是空的")?;
+    let last = sections.last().context("the image is empty")?;
     let image_size = up(last.rva + last.size, PAGE)?;
     let raw = |o: &Out| up(o.data.len() as u32, FILE_ALIGN);
     let sum = |flag: u32| -> Result<u32> {
@@ -381,7 +393,8 @@ fn put(b: &mut Vec<u8>, v: u32) {
 }
 
 fn up(v: u32, to: u32) -> Result<u32> {
-    v.checked_next_multiple_of(to).context("镜像太大")
+    v.checked_next_multiple_of(to)
+        .context("the image is too large")
 }
 
 #[cfg(test)]
@@ -497,7 +510,10 @@ mod tests {
 
         let (code, read, write) = (sections[0].1, sections[1].1, sections[2].1);
         assert_eq!(at::<6>(&b, code + 16), [0xe8, 0xeb, 0xff, 0xff, 0xff, 0xc3]);
-        assert_eq!(b[1535], 0xcc, "代码节的末尾填断点指令");
+        assert_eq!(
+            b[1535], 0xcc,
+            "the end of the code section is filled with breakpoints"
+        );
         let pointer = |rva| u64::from_le_bytes(at(&b, rva)) - BASE;
         assert_eq!(pointer(read), u64::from(code + 16));
         assert_eq!(pointer(read + 4088), u64::from(read));
@@ -517,7 +533,7 @@ mod tests {
         assert_eq!(fixed, [0, 4088, 4096, 8200]);
         let exports = f.export_table().unwrap().unwrap().exports().unwrap();
         let ExportTarget::Address(rva) = exports[0].target else {
-            panic!("不该是转发");
+            panic!("expected no forwarding");
         };
         assert_eq!(rva, code + 16);
     }
@@ -527,29 +543,29 @@ mod tests {
         let fail = |o: Object| format!("{:#}", image(&o.write().unwrap(), ENTRY).unwrap_err());
         let mut o = object();
         add(&mut o, StandardSection::Text, "other", &[0xc3], 16);
-        assert_eq!(fail(o), "目标文件没有 x_strand_v0");
+        assert_eq!(fail(o), "the object file has no x_strand_v0");
 
         let mut o = object();
         let text = StandardSection::Text;
         add(&mut o, text, ENTRY, &[0xe8, 0, 0, 0, 0], 16);
         let ceil = symbol(&mut o, "ceil", SymbolSection::Undefined, 0);
         reloc(&mut o, text, 1, ceil, pe::IMAGE_REL_AMD64_REL32);
-        assert_eq!(fail(o), "找不到符号 ceil");
+        assert_eq!(fail(o), "cannot find symbol ceil");
 
         let mut o = object();
         let entry = add(&mut o, text, ENTRY, &[0xe8, 0, 0, 0, 0], 16);
         reloc(&mut o, text, 1, entry, pe::IMAGE_REL_AMD64_SECREL);
-        assert_eq!(fail(o), "不支持的重定位类型 11");
+        assert_eq!(fail(o), "unsupported relocation type 11");
 
         let mut o = object();
         add(&mut o, text, ENTRY, &[0xc3], 16);
         add(&mut o, StandardSection::Tls, "local", &[1; 8], 8);
-        assert_eq!(fail(o), "目标文件里有不认识的节 .tls$");
+        assert_eq!(fail(o), "the object file has an unknown section .tls$");
 
         // 没有一个绝对地址的镜像不可能是线。
         let mut o = object();
         add(&mut o, text, ENTRY, &[0xc3], 16);
-        assert_eq!(fail(o), "线镜像缺少基址重定位");
+        assert_eq!(fail(o), "the strand image has no base relocations");
     }
 
     #[test]
@@ -569,7 +585,7 @@ mod tests {
             .unwrap();
         short[header + 16..header + 20].copy_from_slice(&3u32.to_le_bytes());
         let why = format!("{:#}", image(&short, ENTRY).unwrap_err());
-        assert_eq!(why, "重定位越界");
+        assert_eq!(why, "relocation out of bounds");
         for n in 0..good.len() {
             let _ = image(&good[..n], ENTRY);
             for bit in [1, 0x80, 0xff] {

@@ -62,7 +62,10 @@ struct Builder<'a> {
 }
 impl Limits {
     fn too_long(&self) -> String {
-        format!("数据超过 {} MiB 或不完整", self.bytes.div_ceil(1 << 20))
+        format!(
+            "the data is larger than {} MiB or not complete",
+            self.bytes.div_ceil(1 << 20)
+        )
     }
 }
 impl<'a> Builder<'a> {
@@ -136,13 +139,13 @@ impl<'a> Builder<'a> {
                     arms,
                 }
             }
-            "Preview" => return Err("Preview 不能转成字节".into()),
+            "Preview" => return Err("a Preview cannot be turned into bytes".into()),
             _ if xtype::is_builtin(k) => Kind::Scalar,
             _ => match &self
                 .types
                 .iter()
                 .find(|d| d.name == name)
-                .ok_or("类型表不完整")?
+                .ok_or("the type table is not complete")?
                 .kind
             {
                 TypeKind::Distinct { base } => Kind::Alias(self.id(&xtype::parse(base)?)?),
@@ -210,7 +213,7 @@ impl Codec {
             let args = b.tuple(&args)?;
             let ret = b.tuple(&[xtype::parse(&m.ret)?])?;
             if args.size > MAX_MEMORY || ret.size > MAX_MEMORY {
-                return Err("远程调用槽过大".into());
+                return Err("a remote call slot is too large".into());
             }
             calls.push((args, ret));
         }
@@ -240,7 +243,7 @@ impl Codec {
         };
         self.fields(&slot.fields, &mut mem, &mut io, 0, false)?;
         if io.pos != io.end {
-            return Err("值有多余字节".into());
+            return Err("the value has extra bytes".into());
         }
         Ok(mem)
     }
@@ -260,7 +263,12 @@ impl Codec {
             {
                 continue; // 新版末尾缺失的 Option 保持全零。
             }
-            self.value(id, mem.get_mut(off..).ok_or("字段偏移越界")?, io, depth)?;
+            self.value(
+                id,
+                mem.get_mut(off..).ok_or("field offset out of bounds")?,
+                io,
+                depth,
+            )?;
         }
         Ok(())
     }
@@ -269,7 +277,7 @@ impl Codec {
             id = next
         }
         let node = &self.nodes[id];
-        let mem = mem.get_mut(..node.size).ok_or("槽太小")?;
+        let mem = mem.get_mut(..node.size).ok_or("the slot is too small")?;
         let d = depth + 1;
         if d > self.limits.depth
             && matches!(
@@ -277,18 +285,21 @@ impl Codec {
                 Kind::Tagged { .. } | Kind::Record(_) | Kind::Choice(_) | Kind::Sequence(..)
             )
         {
-            return Err(format!("值嵌套超过 {} 层", self.limits.depth));
+            return Err(format!(
+                "the value is nested more than {} levels deep",
+                self.limits.depth
+            ));
         }
         match &node.kind {
             Kind::Scalar | Kind::Bool | Kind::Char => {
                 io.transfer(mem)?;
                 if matches!(node.kind, Kind::Bool) && mem[0] > 1 {
-                    return Err("Bool 无效".into());
+                    return Err("invalid Bool".into());
                 }
                 if matches!(node.kind, Kind::Char)
                     && char::from_u32(u32::from_le_bytes(mem.try_into().unwrap())).is_none()
                 {
-                    return Err("Char 无效".into());
+                    return Err("invalid Char".into());
                 }
                 Ok(())
             }
@@ -299,7 +310,7 @@ impl Codec {
                 arms,
             } => {
                 let tag = io.tag(mem, *short)?;
-                if let Some(child) = *arms.get(tag).ok_or("标签越界")? {
+                if let Some(child) = *arms.get(tag).ok_or("tag out of bounds")? {
                     self.value(child, &mut mem[*offset..], io, d)?;
                 }
                 Ok(())
@@ -307,7 +318,7 @@ impl Codec {
             Kind::Record(fields) => io.window(|s| self.fields(fields, mem, s, d, true)),
             Kind::Choice(variants) => {
                 let tag = io.tag(mem, false)?;
-                let fields = variants.get(tag).ok_or("选择分支越界")?;
+                let fields = variants.get(tag).ok_or("choice case out of bounds")?;
                 io.window(|s| self.fields(fields, mem, s, d, true))
             }
             Kind::Sequence(stride, fields) => self.sequence(*stride, fields, mem, io, d),
@@ -327,14 +338,17 @@ impl Codec {
             let h = read(head, 24)?;
             let len = word(&h[8..]);
             if len > word(&h[16..]) {
-                return Err("容器长度超过容量".into());
+                return Err("the container length is larger than its capacity".into());
             }
             (word(&h), len)
         } else {
             (0, 0)
         };
         let n = io.length(len)?;
-        io.charge(n.checked_mul(stride.max(1)).ok_or("容器过大")?)?;
+        io.charge(
+            n.checked_mul(stride.max(1))
+                .ok_or("the container is too large")?,
+        )?;
         if n == 0 {
             return Ok(());
         }
@@ -353,7 +367,7 @@ impl Codec {
                     let mut key = Stream::encoder(self.limits);
                     self.value(fields[0].1, row, &mut key, d)?;
                     if !seen.insert(key.data) {
-                        return Err("Map 键重复".into());
+                        return Err("duplicate key in a Map".into());
                     }
                 }
             }
@@ -397,9 +411,9 @@ pub(in crate::runtime::v5) fn roomy<T: Send>(work: impl FnOnce() -> Res<T> + Sen
         std::thread::Builder::new()
             .stack_size(256 << 20)
             .spawn_scoped(s, work)
-            .map_err(|e| format!("开不了线程：{e}"))?
+            .map_err(|e| format!("cannot start a thread: {e}"))?
             .join()
-            .unwrap_or_else(|_| Err("转换值时异常退出".into()))
+            .unwrap_or_else(|_| Err("converting a value stopped unexpectedly".into()))
     })
 }
 
@@ -407,7 +421,7 @@ fn word(d: &[u8]) -> usize {
     usize::from_le_bytes(d[..8].try_into().unwrap())
 }
 fn read(ptr: usize, n: usize) -> Res<Vec<u8>> {
-    guard::copy_in(ptr, n).ok_or_else(|| "无法读取值".into())
+    guard::copy_in(ptr, n).ok_or_else(|| "cannot read the value".into())
 }
 fn store(heap: &Heap, b: &[u8]) -> Res<usize> {
     let p = heap.alloc(b.len(), 8)?;
@@ -435,16 +449,18 @@ impl Stream<'_> {
         }
     }
     fn charge(&mut self, n: usize) -> Res<()> {
-        self.left = self
-            .left
-            .checked_sub(n)
-            .ok_or_else(|| format!("值占用的内存超过 {} MiB", self.limits.memory >> 20))?;
+        self.left = self.left.checked_sub(n).ok_or_else(|| {
+            format!(
+                "the value uses more than {} MiB of memory",
+                self.limits.memory >> 20
+            )
+        })?;
         Ok(())
     }
     fn transfer(&mut self, buf: &mut [u8]) -> Res<()> {
         if buf.len() > self.end - self.pos {
             return Err(match self.heap {
-                Some(_) => "数据不完整".into(),
+                Some(_) => "the data is not complete".into(),
                 None => self.limits.too_long(),
             });
         }
@@ -458,13 +474,15 @@ impl Stream<'_> {
         Ok(())
     }
     fn length(&mut self, n: usize) -> Res<usize> {
-        let mut buf = u32::try_from(n).map_err(|_| "长度溢出")?.to_le_bytes();
+        let mut buf = u32::try_from(n)
+            .map_err(|_| "length overflow")?
+            .to_le_bytes();
         self.transfer(&mut buf)?;
         Ok(u32::from_le_bytes(buf) as usize)
     }
     fn tag(&mut self, m: &mut [u8], short: bool) -> Res<usize> {
         if short && m[1..4] != [0; 3] {
-            return Err("标签越界".into());
+            return Err("tag out of bounds".into());
         }
         self.transfer(&mut m[..if short { 1 } else { 4 }])?;
         Ok(u32::from_le_bytes(m[..4].try_into().unwrap()) as usize)
@@ -478,7 +496,7 @@ impl Stream<'_> {
         if let Some(heap) = self.heap {
             let bytes = &self.data[self.pos..self.pos + n];
             if text {
-                std::str::from_utf8(bytes).map_err(|_| "String 不是 UTF-8")?;
+                std::str::from_utf8(bytes).map_err(|_| "a String is not UTF-8")?;
             }
             let p = if n == 0 { 0 } else { store(heap, bytes)? };
             m[..8].copy_from_slice(&p.to_le_bytes());
@@ -488,7 +506,7 @@ impl Stream<'_> {
         } else {
             let mut bytes = read(word(m), n)?;
             if text {
-                std::str::from_utf8(&bytes).map_err(|_| "String 不是 UTF-8")?;
+                std::str::from_utf8(&bytes).map_err(|_| "a String is not UTF-8")?;
             }
             self.transfer(&mut bytes)
         }
@@ -499,7 +517,7 @@ impl Stream<'_> {
         let end = self.end;
         if self.heap.is_some() {
             if n > end - self.pos {
-                return Err("记录或分支越界".into());
+                return Err("a record or case is out of bounds".into());
             }
             self.end = self.pos + n;
         }

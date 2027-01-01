@@ -219,7 +219,7 @@ class Page:
 
         self.bus.call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
             "org.freedesktop.portal.FileChooser", "OpenFile",
-            GLib.Variant("(ssa{sv})", ("", "选择文件", options)), None,
+            GLib.Variant("(ssa{sv})", ("", "Choose files", options)), None,
             Gio.DBusCallFlags.NONE, 1500, None, opened)
 
     def close(self):

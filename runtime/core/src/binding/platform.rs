@@ -24,7 +24,9 @@ pub(super) fn open(path: &Path) -> std::io::Result<File> {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     if path.symlink_metadata()?.file_type().is_symlink() {
-        return Err(std::io::Error::other("库路径不能是符号链接"));
+        return Err(std::io::Error::other(
+            "the library path cannot be a symbolic link",
+        ));
     }
     options.open(path)
 }
@@ -46,7 +48,7 @@ impl Library {
             unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) }
         };
         if module.is_null() {
-            return Err("绑定库无法装载".into());
+            return Err("cannot load the binding library".into());
         }
         Ok(Self(module))
     }
@@ -58,7 +60,7 @@ impl Library {
         #[cfg(windows)]
         let address = unsafe { crate::win::GetProcAddress(self.0, name.as_ptr().cast()) };
         if address.is_null() {
-            return Err(format!("绑定库缺少符号 {name:?}"));
+            return Err(format!("the binding library has no symbol {name:?}"));
         }
         Ok(address)
     }

@@ -205,7 +205,11 @@ pub(super) async fn connect(
     let http = match scheme.map(|n| req.url.split_at(n)) {
         Some((s, rest)) if s.eq_ignore_ascii_case("ws") => format!("http{rest}"),
         Some((s, rest)) if s.eq_ignore_ascii_case("wss") => format!("https{rest}"),
-        _ => return Err(Failure::Bad("需要以 wss:// 或 ws:// 开头的地址".into())),
+        _ => {
+            return Err(Failure::Bad(
+                "expected an address that starts with wss:// or ws://".into(),
+            ))
+        }
     };
     let limit = req.timeout;
     let headers = std::mem::take(&mut req.headers);

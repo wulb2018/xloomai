@@ -64,7 +64,7 @@ impl Turn {
         let handle =
             unsafe { CreateMutexExW(null(), wide("Local\\xloom-keys").as_ptr(), 0, SYNCHRONIZE) };
         if handle.is_null() {
-            return Err(failed("锁住"));
+            return Err(failed("lock"));
         }
         // SAFETY: 句柄有效。上一个持有者意外退出时也算等到了。
         match unsafe { WaitForSingleObject(handle, 30_000) } {
@@ -72,7 +72,7 @@ impl Turn {
             _ => {
                 // SAFETY: 没有等到，只关闭句柄。
                 unsafe { CloseHandle(handle) };
-                Err("另一个程序一直在改凭据管理器里的 key，请稍后再试".into())
+                Err("another program keeps changing the keys in Credential Manager; try again later".into())
             }
         }
     }
@@ -116,7 +116,7 @@ impl Store {
         let _turn = Turn::wait()?;
         let known = self.raw(name)?.is_some();
         if known && !replace {
-            return Err("候选代已存在".into());
+            return Err("the candidate generation already exists".into());
         }
         let (mut target, mut user) = (self.target(name), wide(to));
         let mut blob: Zeroizing<Vec<u8>> =
@@ -138,7 +138,7 @@ impl Store {
         let write = || {
             // SAFETY: 各指针在调用期间有效，字符串以 0 结尾，长度和内容一致。
             match unsafe { CredWriteW(&credential, 0) } {
-                0 => Err(failed("保存")),
+                0 => Err(failed("save")),
                 _ => Ok(()),
             }
         };
@@ -154,7 +154,7 @@ impl Store {
         let mut out = null_mut();
         // SAFETY: 名字以 0 结尾，成功时系统写入一个有效指针。
         if unsafe { CredReadW(self.target(name).as_ptr(), GENERIC, 0, &mut out) } == 0 {
-            return missing("读取").map(|_| None);
+            return missing("read").map(|_| None);
         }
         Ok(Some(Owned(out)))
     }
@@ -203,7 +203,12 @@ impl Store {
             blob.zeroize();
             (String::from_utf16(&units), text(c.user))
         };
-        let key = key.map_err(|_| format!("凭据 {}/{name} 的内容无法识别", self.0))?;
+        let key = key.map_err(|_| {
+            format!(
+                "cannot understand the content of credential {}/{name}",
+                self.0
+            )
+        })?;
         Ok(Some((Secret::new(key), to)))
     }
     pub(super) fn list(&self) -> Result<Vec<Entry>, String> {
@@ -212,7 +217,7 @@ impl Store {
         let filter = wide(&format!("{}/*", self.0));
         // SAFETY: 同上，成功时得到 count 个指针的数组。
         if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut out) } == 0 {
-            return missing("列出").map(|_| vec![]);
+            return missing("list").map(|_| vec![]);
         }
         let owned = Owned(out);
         let prefix = format!("{}/", self.0);
@@ -236,7 +241,7 @@ impl Store {
         let delete = || {
             // SAFETY: 名字以 0 结尾。
             match unsafe { CredDeleteW(self.target(name).as_ptr(), GENERIC, 0) } {
-                0 => missing("删除"),
+                0 => missing("delete"),
                 _ => Ok(()),
             }
         };
@@ -262,7 +267,7 @@ fn settle(
             }
         }
     }
-    Err("别的程序一直在改凭据管理器，没有改成功，请稍后再试".into())
+    Err("another program keeps changing Credential Manager, so nothing was changed; try again later".into())
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -288,5 +293,5 @@ fn missing(what: &str) -> Result<(), String> {
 
 fn failed(what: &str) -> String {
     let e = std::io::Error::last_os_error();
-    format!("在凭据管理器里{what} key 失败：{e}")
+    format!("cannot {what} keys in Credential Manager: {e}")
 }

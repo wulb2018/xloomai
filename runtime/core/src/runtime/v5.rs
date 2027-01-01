@@ -23,7 +23,7 @@ pub(crate) mod remote;
 pub mod testing;
 mod tools;
 pub use allowed::{
-    Allow, Console, Environment, EventWake, LocalDrain, NativeAdapter, Startup, Zone,
+    Allow, Console, Environment, EventWake, LocalDrain, NativeAdapter, Startup, Stdio, Zone,
 };
 pub use allowed::{Browser, Desktop};
 pub use allowed::Identity;
@@ -46,14 +46,14 @@ type Owners = Arc<Mutex<HashMap<u64, Arc<Heap>>>>;
 /// 先核对接口字段和版本，绑定后再核对完整类型表。
 fn same_interface(host: &x_xir::Unit, iface: &IfaceInfo) -> Result<(), String> {
     let spec = host.ifaces.iter().find(|i| i.name == iface.name);
-    let fields = spec.ok_or("宿主不认识这个接口")?.abi_fields();
+    let fields = spec.ok_or("the host does not know this interface")?.abi_fields();
     if iface.major != 1
         || fields.len() != iface.fields.len()
         || !fields.iter().zip(&iface.fields).all(|(a, b)| {
             a.name == b.name && a.ty == b.ty && a.size == b.size && a.offset == b.offset
         })
     {
-        return Err(format!("{} 接口与宿主 ABI 不符", iface.name));
+        return Err(format!("interface {} does not match the host ABI", iface.name));
     }
     Ok(())
 }
@@ -69,7 +69,7 @@ fn same_layout(
     let used = |t: &&x_xir::TypeDecl| !unused.contains(&t.name.as_str());
     for t in host.types.iter().filter(used) {
         if !types.iter().any(|a| a.name == t.name && a.kind == t.kind) {
-            return Err(format!("{} 布局与宿主 ABI 不符", t.name));
+            return Err(format!("the layout of {} does not match the host ABI", t.name));
         }
     }
     Ok(())
@@ -118,7 +118,7 @@ impl Journal {
     }
     fn end(&mut self, mark: u64, commit: bool) -> Result<(), String> {
         if self.trials.last().map(|t| t.0) != Some(mark) {
-            return Err("trial 撤销点不匹配".into());
+            return Err("the undo points of `trial` do not match".into());
         }
         let (_, mut outer) = self.trials.pop().unwrap();
         if commit {
@@ -172,8 +172,8 @@ impl Vm {
     }
     fn get(inner: &Arc<Mutex<Inner>>, id: StrandId) -> Result<Self, String> {
         let st = Locked::new(inner);
-        let f = st.strands.get(&id).ok_or("线已拆出")?;
-        let v = f.native.as_ref().ok_or("v5 实例未激活")?;
+        let f = st.strands.get(&id).ok_or("the strand was removed")?;
+        let v = f.native.as_ref().ok_or("the v5 instance is not active")?;
         Ok(Self {
             clock: st.clock.clone(),
             inner: inner.clone(),
@@ -181,7 +181,7 @@ impl Vm {
             state: v.state,
             heap: v.heap.clone(),
             owners: v.owners.clone(),
-            spec: f.plan.native.clone().ok_or("没有 v5 描述符")?,
+            spec: f.plan.native.clone().ok_or("there is no v5 descriptor")?,
         })
     }
     fn st(&self) -> Locked<'_, Inner> {
@@ -233,7 +233,7 @@ impl Vm {
         {
             Ok(())
         } else {
-            Err("回调函数地址不在线代码区".into())
+            Err("the callback address is not in the code of the strand".into())
         }
     }
 }
@@ -292,6 +292,9 @@ thread_local! {
     // TLS 只在 invoke 的动态范围内有效。跨线调用时保存并恢复外层上下文。
     // 最后一个是 invoke 自己的栈帧里的一个地址：线的代码用的栈都在它下面。
     static CURRENT: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+    /// 宿主没有受理回调的原因（`ERR_STACK`、`ERR_BAD_CTX`）。线的代码收到以后马上用非法指令停下，
+    /// 由 invoke 换成真正的原因。栈快用完时不能分配内存，所以只记错误码。
+    static REFUSED: std::cell::Cell<i32> = const { std::cell::Cell::new(OK) };
 }
 
 impl<'a> Call<'a> {
@@ -372,16 +375,16 @@ impl<'a> Call<'a> {
     }
     fn finish(mut self) -> Result<Effects, String> {
         if self.holds != 0 {
-            return Err("调用返回时仍有未结束的 hold".into());
+            return Err("a `hold` was still open when the call returned".into());
         }
         if !self.walks.is_empty() {
-            return Err("调用返回时仍有未结束的遍历".into());
+            return Err("a walk over `many` was still open when the call returned".into());
         }
         if !self.journal.trials.is_empty() {
-            return Err("调用返回时仍有未结束的 trial".into());
+            return Err("a `trial` was still open when the call returned".into());
         }
         if !self.temps.closed() {
-            return Err("调用返回时仍有没有离开的主人".into());
+            return Err("a memory owner was still entered when the call returned".into());
         }
         Ok(std::mem::take(&mut self.journal.effects))
     }
@@ -390,6 +393,7 @@ impl<'a> Call<'a> {
         let ptr = running.host();
         let top = &raw const running as usize;
         let prev = CURRENT.with(|c| c.replace((ptr as usize, self as *mut Self as usize, top)));
+        REFUSED.with(|r| r.set(OK));
         // 调用地址来自已检查的描述符、接口表或登记时检查过的回调。
         let result = guard::call(|| unsafe {
             match args {
@@ -403,20 +407,28 @@ impl<'a> Call<'a> {
             }
         });
         CURRENT.with(|c| c.set(prev));
+        let refused = REFUSED.with(|r| r.replace(OK));
         drop(running);
         if self.cancelled {
-            return Err(self.report.clone().unwrap_or_else(|| "调用已取消".into()));
+            return Err(self.report.clone().unwrap_or_else(|| "the call was cancelled".into()));
         }
         if let Some(msg) = self
             .error
             .take()
-            .or_else(|| result.as_ref().err().map(Fault::describe))
+            .or_else(|| {
+                let fault = result.as_ref().err()?;
+                Some(match refused {
+                    ERR_STACK => "stack overflow".into(),
+                    ERR_BAD_CTX => "the host was called outside a running call".into(),
+                    _ => fault.describe(),
+                })
+            })
         {
             // 镜像还映射着，表可以读。
             let trace = result.as_ref().err().map_or(&[][..], |f| &f.trace);
             let places = self.vm.spec.places.as_ref();
             let at = places.and_then(|p| p.find(trace));
-            let msg = at.as_ref().map_or(msg.clone(), |at| format!("{at}：{msg}"));
+            let msg = at.as_ref().map_or(msg.clone(), |at| format!("{at}: {msg}"));
             self.vm.fault_at(msg.clone(), at);
             return Err(msg);
         }
@@ -431,10 +443,12 @@ extern "win64" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -
             pulse::answered();
             return OK;
         }
+        REFUSED.with(|r| r.set(ERR_STACK));
         return ERR_STACK;
     };
     let (expected, ctx, top) = CURRENT.with(|c| c.get());
     if expected != host as usize || ctx == 0 {
+        REFUSED.with(|r| r.set(ERR_BAD_CTX));
         return ERR_BAD_CTX;
     }
     // 不从线内存读取上下文。传入参数先复制，防止跨越嵌套调用持有线内存借用。
@@ -451,21 +465,21 @@ extern "win64" fn dispatch(host: *mut abi::Host, op: u32, buf: *mut abi::Args) -
             }
         }
         let op =
-            v6::operation(call.vm.spec.info.abi_version, op as usize).ok_or("未定义的宿主操作")?;
+            v6::operation(call.vm.spec.info.abi_version, op as usize).ok_or("undefined host operation")?;
         if buf.is_null() || !buf.is_aligned() {
-            return Err("宿主参数地址无效".into());
+            return Err("invalid host argument address".into());
         }
         let mut a = if on_stack {
             unsafe { buf.read() }
         } else {
-            guard::probe(|| unsafe { buf.read_volatile() }).map_err(|_| "不能读取宿主参数")?
+            guard::probe(|| unsafe { buf.read_volatile() }).map_err(|_| "cannot read the host arguments")?
         };
         call.operation(op, &mut a)?;
         call.publish_branch();
         if on_stack {
             unsafe { buf.write(a) }
         } else if !unsafe { guard::write_out(buf, a) } {
-            return Err("不能写入宿主返回值".into());
+            return Err("cannot write the host return value".into());
         }
         Ok(())
     })();
@@ -526,7 +540,7 @@ impl Runtime {
                     (DONE, None)
                 }
                 _ => {
-                    self.fail_host(id, "织入结束时仍有未完成的 trial、fire 或 reweave".into());
+                    self.fail_host(id, "a `trial`, `fire` or `reweave` was not finished when weaving ended".into());
                     (ERR_FAULT, Some(id))
                 }
             },

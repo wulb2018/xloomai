@@ -51,9 +51,9 @@ impl Job {
     pub fn start(command: &str, folder: &Path) -> Result<Self, String> {
         check_length(command)?;
         if !folder.is_dir() {
-            return Err(format!("没有这个文件夹：{}", folder.display()));
+            return Err(format!("there is no such folder: {}", folder.display()));
         }
-        let failed = |e: std::io::Error| format!("运行不了命令：{e}");
+        let failed = |e: std::io::Error| format!("cannot run the command: {e}");
         // 标准输出和错误用同一根管道，先后顺序才不会乱。
         let (mut out, write) = std::io::pipe().map_err(failed)?;
         let mut shell = system::shell(command);
@@ -155,10 +155,10 @@ fn exit_code(status: ExitStatus, command: &str) -> i32 {
 
 fn check_length(command: &str) -> Result<(), String> {
     if command.contains('\0') {
-        return Err("命令里有不能用的字符".into());
+        return Err("the command has a character that cannot be used".into());
     }
     if command.encode_utf16().count() > LONGEST {
-        return Err("命令太长，要写的内容先存成文件".into());
+        return Err("the command is too long; save the content to a file first".into());
     }
     Ok(())
 }

@@ -1,0 +1,11 @@
+xir 0.2
+unit "std.cli" library
+
+iface "std.cli.Terminal" @1 {
+    fn print(s: "String") -> "Unit"
+    fn print_error(s: "String") -> "Unit"
+    fn write(data: "Bytes") -> "Unit"
+    fn read_line() -> "Option[String]"
+    fn read(max: "I64") -> "Bytes"
+    fn is_terminal() -> "Bool"
+}

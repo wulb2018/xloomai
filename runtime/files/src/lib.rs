@@ -164,9 +164,9 @@ impl Fault {
             Legacy::Denied => Error::Denied(path),
             Legacy::Busy => Error::Busy(path),
             Legacy::Io(e) if e.kind() == io::ErrorKind::StorageFull => {
-                Error::Failed(format!("{path}：磁盘满了"))
+                Error::Failed(format!("{path}: the disk is full"))
             }
-            Legacy::Io(e) => Error::Failed(format!("{path}：{e}")),
+            Legacy::Io(e) => Error::Failed(format!("{path}: {e}")),
             Legacy::Failed(why) => Error::Failed(why),
         };
         Failure(legacy, self.cause)
@@ -279,16 +279,20 @@ impl Folder {
     pub fn open(dir: &Path, can_write: bool) -> Result<Self, String> {
         let shown = dir.display();
         let root = dir.canonicalize();
-        let root = root.map_err(|e| format!("打不开文件夹 {shown}：{e}"))?;
+        let root = root.map_err(|e| format!("cannot open folder {shown}: {e}"))?;
         if !root.is_dir() {
-            return Err(format!("{shown} 不是文件夹"));
+            return Err(format!("{shown} is not a folder"));
         }
         if root.to_str().is_none() {
-            return Err(format!("{shown} 的名字里有不能显示的字符"));
+            return Err(format!(
+                "the name of {shown} has characters that cannot be shown"
+            ));
         }
         let folder = Self { root, can_write };
         match folder.perform(Request::List(String::new()), &[]) {
-            Err(Error::Denied(_)) => Err(format!("系统不让看文件夹 {shown}")),
+            Err(Error::Denied(_)) => {
+                Err(format!("the system does not allow reading folder {shown}"))
+            }
             Err(Error::Failed(e)) => Err(e),
             _ => Ok(folder),
         }
@@ -397,7 +401,10 @@ impl Work<'_> {
     }
     /// 走到它所在的文件夹。
     fn beside<'p>(&self, at: &At<'p>, make: bool) -> Res<(Dir, &'p str)> {
-        let (name, above) = at.parts.split_last().expect("空的路径不会到这里");
+        let (name, above) = at
+            .parts
+            .split_last()
+            .expect("an empty path cannot get here");
         let dir = self.enter(above, make).map_err(|e| {
             // 兼容接口把上层非目录报告为缺失。详细信息保留原原因。
             if !make && matches!(e.kind, Legacy::WrongKind) {

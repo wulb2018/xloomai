@@ -181,7 +181,7 @@ impl Effects {
                 }
             }
             for handle in handles {
-                for (index, value) in handle.join().expect("宿主分支异常退出") {
+                for (index, value) in handle.join().expect("a host branch stopped unexpectedly") {
                     values[index] = Some(value);
                 }
             }
@@ -196,7 +196,7 @@ impl Effects {
         self.append(effects);
         Ok(values
             .into_iter()
-            .map(|v| v.expect("分支未返回结果"))
+            .map(|v| v.expect("a branch returned no result"))
             .collect())
     }
 }

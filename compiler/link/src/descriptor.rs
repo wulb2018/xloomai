@@ -25,7 +25,7 @@ impl Interface<'_> {
     pub fn fingerprints(&self) -> Result<Vec<Fingerprint>> {
         ensure!(
             !self.name.is_empty() && !self.fields.is_empty(),
-            "接口名与字段表不能为空"
+            "the interface name and field table cannot be empty"
         );
         let mut names = HashSet::new();
         let mut end = 0;
@@ -35,20 +35,19 @@ impl Interface<'_> {
             .map(|f| {
                 ensure!(
                     !f.name.is_empty() && names.insert(f.name),
-                    "接口 {} 的字段名为空或重复 {}",
+                    "interface {} has an empty or duplicate field name {}",
                     self.name,
                     f.name
                 );
                 ensure!(
                     !f.ty.is_empty() && f.offset >= end && f.size != 0,
-                    "字段 {}.{} 的类型或布局无效",
+                    "field {}.{} has an invalid type or layout",
                     self.name,
                     f.name
                 );
-                end = f
-                    .offset
-                    .checked_add(f.size)
-                    .ok_or_else(|| anyhow::anyhow!("字段 {}.{} 偏移溢出", self.name, f.name))?;
+                end = f.offset.checked_add(f.size).ok_or_else(|| {
+                    anyhow::anyhow!("the offset of field {}.{} overflows", self.name, f.name)
+                })?;
                 h = abi::fp_field(h, f.name, f.ty, f.offset, f.size);
                 Ok(Fingerprint::from_u128(h))
             })
@@ -108,13 +107,13 @@ impl Strand<'_> {
         activate: FuncId,
         ext: Option<&Extension>,
     ) -> Result<DataId> {
-        ensure!(!self.name.is_empty(), "线名不能为空");
+        ensure!(!self.name.is_empty(), "the strand name cannot be empty");
         ensure!(
             (self.frame_size == 0 && self.frame_align == 0)
                 || (self.frame_align <= 4096
                     && std::alloc::Layout::from_size_align(self.frame_size, self.frame_align)
                         .is_ok()),
-            "激活帧大小或对齐无效"
+            "invalid activation frame size or alignment"
         );
         let mut b = Blob::default();
         if let Some(e) = ext {
@@ -188,7 +187,10 @@ impl Blob {
     fn table<T>(&mut self, count: usize) -> Result<usize> {
         let start = self.bytes.len().next_multiple_of(align_of::<T>());
         let end = start.saturating_add(size_of::<T>().saturating_mul(count));
-        ensure!(end <= 256 << 20, "线描述符超过镜像大小上限");
+        ensure!(
+            end <= 256 << 20,
+            "the strand descriptor is larger than the image size limit"
+        );
         self.bytes.resize(end, 0);
         Ok(start)
     }
@@ -222,10 +224,14 @@ impl Blob {
                     && p.key.len() <= 4096
                     && !p.key.ends_with('?')
                     && keys.insert(p.key),
-                "端口键无效或重复 {}",
+                "invalid or duplicate port key {}",
                 p.key
             );
-            ensure!(needs || !p.optional, "提供端口不能标记为可选 {}", p.key);
+            ensure!(
+                needs || !p.optional,
+                "provided port {} cannot be optional",
+                p.key
+            );
             let port = start + i * size_of::<abi::Port>();
             let key = if p.optional {
                 format!("{}?", p.key)
@@ -268,7 +274,7 @@ impl Blob {
     fn define(self, module: &mut impl Module, activate: FuncId) -> Result<DataId> {
         ensure!(
             module.target_config().pointer_bytes() == 8,
-            "线描述符需要 64 位目标"
+            "a strand descriptor needs a 64-bit target"
         );
         let id = module.declare_anonymous_data(false, false)?;
         let mut data = DataDescription::new();
