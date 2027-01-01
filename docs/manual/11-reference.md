@@ -133,6 +133,8 @@
 | `std.random` | `seeded` `system_seed`；生成器 `Random` 的 `int` `float` `pick` `shuffle` |
 | `std.encode` | `base64` `base64_url` `from_base64` `hex` `from_hex` `percent` `from_percent` |
 | `std.hash` | `sha256` `hmac_sha256` |
+| `std.args` | 读命令行参数，自动写帮助：`flag` `value` `number` `input` `command` |
+| `std.cli` | 终端 `Terminal`，颜色 `paint` 和 `Style`，进度 `bar` `progress`，表格 `table`，占几格 `cells` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` 创建内存游标 `Cursor`，定位方式 `SeekFrom`，错误 `IoErr`。`buffer` 创建有界缓冲 `Buffer`，错误 `BufferErr`。可读取、定位或分块收发字节 |
 | `std.ipc` | 本地消息与映射，`frame_length` 看一条消息有多长，见[接口说明](../../spec/std.md#23stdipc) |
@@ -152,7 +154,7 @@
 | `std.system` | `Folder` 返回文件错误 `SystemErr`。`Readers` 使用 `ReaderId` 读取 `ReadChunk`。`Program` 分开报告 `ProcessOutput` 与 `ProcessFailure`。用 `from_cursor`、`from_buffer`、`from_fs`、`from_process` 转换已有错误。`Events` 通过 `ChannelId`、`GroupId` 和 `WaitId` 选择消息，领取一次 `WaitEnd`，见[规则与示例](../../spec/std.md#185events1)。`remaining_bytes` 计算已知差额，`wait_for_ready` 提示等待，`confirmed_not_started` 核对启动失败。三者都不重试 |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`；边收边读 `Live` `Opened` `EventReader` `Event`；WebSocket `Socket` `Message` |
-| `std.testing` | `call_json` `remove`、假的提供方 `FakeFolder` `FakeSystemFolder` `FakeProgram` `FakeSystemProgram` `FakeHttp` `FakeLive` `FakeEvents` |
+| `std.testing` | `call_json` `remove`、假的提供方 `FakeFolder` `FakeSystemFolder` `FakeProgram` `FakeSystemProgram` `FakeHttp` `FakeLive` `FakeEvents` `FakeTerminal` |
 | `std.upgrade` | `Refused` `last_failure` `inserted` |
 | `std.project` | `Project` `Change` `has_errors` |
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |

@@ -1,5 +1,6 @@
 // std.testing：测试用的辅助函数和假的提供方（spec/testing.md 第 4 节）。只能在测试文件里使用。
 
+use std.cli
 use std.fs
 use std.net
 use std.process
@@ -593,6 +594,85 @@ strand FakeProgram @1 {
         return results.remove(0).unwrap_or(
             err(process.ProcessErr.failed("测试没有准备第 \{seen.len()} 次运行的结果")),
         )
+    }
+}
+
+/// 假的终端：输入是事先准备好的字，写出来的都记着。
+/// 被测的线把这个依赖叫 `term` 时，写 `weave testing.FakeTerminal`。
+strand FakeTerminal @1 {
+    /// 这个终端。
+    give term: cli.Terminal@1
+
+    var input: Bytes = Bytes.of([])
+    var shown: List[Bytes] = []
+    var wrong: List[String] = []
+    var is_screen: Bool = false
+
+    weave {
+        provide term = self
+    }
+
+    /// 准备输入，接在已经准备的后面。用完以后再读就是结束。
+    /// s: 输入的字，换行写 `\n`
+    tool type_in(s: String) {
+        set input = copy(Bytes.join([input, s.bytes()]))
+    }
+
+    /// 从现在起，标准输出是终端。
+    tool be_terminal() {
+        set is_screen = true
+    }
+
+    /// 写到标准输出的字，从头到现在。
+    tool output() -> String {
+        return text.decode_lossy(Bytes.join(shown))
+    }
+
+    /// 写到标准输出的字节，从头到现在。
+    tool output_bytes() -> Bytes {
+        return Bytes.join(shown)
+    }
+
+    /// 写到标准错误的字，从头到现在。
+    tool errors() -> String {
+        return text.join(parts: wrong, sep: "")
+    }
+
+    fn print(s: String) {
+        shown.push(copy(s.bytes()))
+    }
+
+    fn print_error(s: String) {
+        wrong.push(copy(s))
+    }
+
+    fn write(data: Bytes) {
+        shown.push(copy(data))
+    }
+
+    fn read_line() -> Option[String] {
+        if input.is_empty() {
+            return none
+        }
+        const at = input.find("\n".bytes()).unwrap_or(input.len())
+        const line = text.decode_lossy(take(at))
+        take(1)
+        return some(text.strip_suffix(s: line, suffix: "\r").unwrap_or(line))
+    }
+
+    fn read(max: I64) -> Bytes {
+        return take(max)
+    }
+
+    fn is_terminal() -> Bool {
+        return is_screen
+    }
+
+    /// 拿走开头的几个字节。
+    fn take(n: I64) -> Bytes {
+        const head = input.slice(start: 0, end: n)
+        set input = copy(input.slice(start: n, end: input.len()))
+        return head
     }
 }
 

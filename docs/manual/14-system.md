@@ -20,6 +20,7 @@
 | 模块 | 接口 |
 |---|---|
 | `std.system` | `Console`（终端）、`Clock`（时区和单调时钟）、`Events`（选择等待） |
+| `std.cli` | `Terminal`（命令行程序的输入输出） |
 | `std.os` | `Environment`（环境变量）、`Files`、`Directory`、`Changes`、`Sessions` |
 | `std.net` | `Resolver`、`Listener`、`Tcp`、`Udp`、`Server` |
 | 界面 | `window.Desktop`、`gui.Native`、`web.Browser`、`graphics.Graphics`、`graphics.Compute` |
@@ -94,6 +95,38 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 传入两个字节时，`kind` 是 `unexpected_eof`，`progress` 记着要 4 个、完成 0 个。操作名写固定的短名字，不要放路径和内容。可运行的例子见[解析报文头](../../spec/examples/system_errors.x)。
 
 另外三个方法帮你判断，都不会替你重试：`remaining_bytes` 算还差多少字节，`wait_for_ready` 说该不该等，`confirmed_not_started` 说程序是不是确定没有启动。
+
+## 命令行参数和终端上的文字
+
+`std.args` 读命令行参数，帮助由它自动写。`std.cli` 给文字加颜色、画进度条、排表格。它们只处理文字，随处能用：
+
+```x
+use std.args
+use std.cli
+
+/// argv: 命令行参数。得到要显示的一行。
+fn greet(argv: List[String], is_terminal: Bool) -> Result[String, args.Stop] {
+    const c = args.command(name: "greet", about: "Says hello.", args: [
+        args.flag(name: "loud", about: "In bold.").short('l'),
+        args.number(name: "times", about: "How many times.").default("1"),
+        args.input(name: "name", about: "Who to greet.").required(),
+    ])
+    const got = c.parse(argv)?
+    const name = got.get("name").unwrap_or("")
+    var out = "Hello, \{name}!"
+    if got.has("loud") {
+        set out = cli.paint(s: out, style: cli.Style.bold, on: is_terminal)
+    }
+    const times = got.number("times").unwrap_or(1)
+    return ok("\{out} x\{times}\n")
+}
+```
+
+- `greet --times 3 -l Ann`、`greet Ann --times=3` 都行。写错了、写了 `--help`，得到 `err(args.Stop)`：显示它的 `message`，用它的 `code` 退出。
+- `args.value` 是后面跟文字的选项，`many()` 让它可以写好几次，`with([...])` 加子命令。全部在[规范第 37 节](../../spec/std.md#37stdargs)。
+- `cli.bar(done: 52, total: 100, width: 10)` 是 `[=====>    ]  52%`；`cli.table(rows)` 把几列对齐，汉字按两格算。
+
+读写终端用 `need term: cli.Terminal@1`，测试时用 `testing.FakeTerminal` 代替它。
 
 ## 终端和时间
 

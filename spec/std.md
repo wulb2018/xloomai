@@ -891,3 +891,48 @@ X 层校验不能代替设备端校验。真实 D3D12、Vulkan、性能与回收
 | `fixed(digits: I64) -> String` | 小数点后正好 `digits` 位，四舍五入，不够的补 0：`12.50` |
 
 末尾的 0 不保留，所以 `1.50` 和 `1.5` 用 `==` 比较是相等的；要固定的位数，写出来时用 `fixed`。
+
+## 37　`std.args`
+
+读命令行参数，帮助由它自动写。它只处理文字，不碰终端，所以能直接测试；和 [run.md](run.md) 第 3 节的 `start` 配合用，也能用在别的地方。
+
+**声明参数**，得到 `Arg`：
+
+| 函数 | 说明 |
+|---|---|
+| `flag(name: String, about: String)` | 开关，后面没有值 |
+| `value(name: String, about: String)` | 后面跟一段文字 |
+| `number(name: String, about: String)` | 后面跟一个 `I64`，别的写法报错 |
+| `input(name: String, about: String)` | 位置参数，按声明的顺序填 |
+
+`Arg` 的方法得到补充过的新值：`short(letter: Char)` 是单个字母的写法，`default(to: String)` 是没有写时用的值，`required()` 一定要写，`many()` 可以写好几次（位置参数收下多出来的全部，给排在后面的位置参数各留一个）。
+
+**声明命令**，得到 `Command`：`command(name: String, about: String, args: List[Arg])`。方法 `version(release: String)` 加上 `--version`；`with(commands: List[Command])` 加上子命令，可以一层套一层。
+
+**读取**：`parse(argv: List[String]) -> Result[Parsed, Stop]`。认得这些写法：
+
+- `--name 值`、`--name=值`；`-n 值`、`-n值`；开关连写 `-abc`，最后一个可以是要值的；`-vvv`。
+- 要值的选项直接拿走下一个词，不管它是不是以 `-` 开头，所以负数可以直接写：`--limit -5`。
+- `--` 后面全是位置参数。单独的 `-`、以数字开头的 `-5` 也是位置参数，除非声明了 `-5` 这个选项。
+- 有子命令时，外层的选项写在子命令的名字前面，后面的全归子命令。
+- `--help` 总是有；没有别的选项用 `-h` 时它也是帮助。自己声明了叫 `help`、`version` 的选项时，用自己的。
+
+`Stop { message, code }` 表示不用往下做了：帮助和版本的 `code` 是 0，写到标准输出；参数写错时是 2，写到标准错误。`message` 末尾已经有换行。文字是英文，名字写错时说出最像的那个。
+
+`Parsed` 的 `command` 是用了哪个子命令，套着的写成 `remote add`，没有子命令时是空的。取值：`has(name) -> Bool`、`count(name) -> I64`、`get(name) -> Option[String]`、`all(name) -> List[String]`、`number(name) -> Option[I64]`。名字没有声明过时断线，因为那是程序写错了。外层和子命令的名字在一起，同名时以子命令的为准。
+
+`help() -> String` 是帮助的全文，不用解析也能拿到。
+
+## 38　`std.cli`
+
+`Terminal@1` 见 [run.md](run.md) 3.1。下面这些是普通的函数，只处理文字：
+
+| 函数 | 说明 |
+|---|---|
+| `paint(s: String, style: Style, on: Bool) -> String` | 加上颜色或粗体。`on` 写 `term.is_terminal()`，是 `false` 时原样返回，管道和文件里就没有控制字符。`Style` 有 `bold` `dim` `italic` `underline` `red` `green` `yellow` `blue` `magenta` `cyan` `gray`，可以套着用 |
+| `bar(done: I64, total: I64, width: I64) -> String` | 一条进度，例如 `[=====>    ]  52%`，往下取整。`done` 超出范围时当作 0 或全部；`total` 不是正数时算做完了 |
+| `progress(label: String, done: I64, total: I64) -> String` | 就地更新的一行：回到行首，写上进度，擦掉后面剩下的。写到标准错误，只在是终端时写，做完以后再写一个换行 |
+| `cells(s: String) -> I64` | 在终端里占几格：汉字、假名、表情占两格，附加符号不占格。按常用的范围算，不查完整的 Unicode 表 |
+| `table(rows: List[List[String]]) -> String` | 一列列对齐的表格，按 `cells` 算宽度，列之间空两格，每行末尾有换行 |
+
+测试用 `testing.FakeTerminal`（[testing.md](testing.md) 4.1）。

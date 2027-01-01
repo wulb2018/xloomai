@@ -580,7 +580,7 @@ pub fn type_name(name: &str) -> Option<(String, Option<&'static str>)> {
         "float" | "Float" | "double" | "Double" | "float64" | "Float64" | "real" => swap("F64"),
         "float32" | "Float32" => swap("F32"),
         "number" | "Number" | "num" | "Num" => say("整数写 `I64`，小数写 `F64`"),
-        "decimal" | "Decimal" => say("没有十进制小数：金额用 `I64` 记最小的单位（例如分），别的用 `F64`"),
+        "decimal" | "Decimal" => say("for exact decimals such as money, `use std.decimal` and write `decimal.parse(\"1.20\")?`"),
         "str" | "Str" | "text" | "Text" | "cstring" => swap("String"),
         "boolean" | "Boolean" => swap("Bool"),
         "rune" | "Rune" | "character" | "Character" => swap("Char"),
