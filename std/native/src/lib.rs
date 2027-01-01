@@ -36,6 +36,42 @@ pub fn str_lower(s: &str) -> String {
     s.to_lowercase()
 }
 
+/// 一个字符的类别。大小写和数字都只看 Unicode 的总类别，所以大写、小写的一定是字母，
+/// 带圈的数字、罗马数字不算数字。空白和 `trim` 一样看 White_Space。
+pub fn text_is(what: &str, c: char) -> Option<bool> {
+    use unicode_properties::{GeneralCategory as Of, GeneralCategoryGroup, UnicodeGeneralCategory};
+    Some(match what {
+        "letter" => c.general_category_group() == GeneralCategoryGroup::Letter,
+        "digit" => c.general_category() == Of::DecimalNumber,
+        "space" => c.is_whitespace(),
+        "upper" => c.general_category() == Of::UppercaseLetter,
+        "lower" => c.general_category() == Of::LowercaseLetter,
+        _ => return None,
+    })
+}
+
+/// 按看得见的一个字切开（扩展字素簇）。表情、国旗、带附加符号的字母、`\r\n` 各算一个。
+pub fn text_graphemes(s: &str) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    s.graphemes(true).map(str::to_owned).collect()
+}
+
+/// `form` 从 0 到 3 依次是 NFC、NFD、NFKC、NFKD，别的是 `None`。
+pub fn text_normalize(s: &str, form: i64) -> Option<String> {
+    use unicode_normalization::UnicodeNormalization;
+    // 多数文字全是 ASCII，四种写法都不变。
+    if (0..4).contains(&form) && s.is_ascii() {
+        return Some(s.to_owned());
+    }
+    Some(match form {
+        0 => s.nfc().collect(),
+        1 => s.nfd().collect(),
+        2 => s.nfkc().collect(),
+        3 => s.nfkd().collect(),
+        _ => return None,
+    })
+}
+
 /// 二元函数保留 X 参数顺序，atan2 的第一个参数是纵坐标。
 pub fn math(name: &str, first: f64, second: f64) -> Option<f64> {
     Some(match name {

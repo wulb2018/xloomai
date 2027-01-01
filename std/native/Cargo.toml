@@ -3,3 +3,8 @@ name = "x_native"
 edition.workspace = true
 version.workspace = true
 description = "X 标准库的原生数学、文本与时钟函数"
+
+[dependencies]
+unicode-normalization = { version = "0.1", default-features = false }
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+unicode-segmentation = "1"

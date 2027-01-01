@@ -349,6 +349,10 @@ pub(super) fn native(module: &mut ObjectModule, f: &x::Extern) -> Result<FuncId>
         "native.hash_hmac_sha256" => (&[Ptr, Ptr, Ptr, Ptr], &[]),
         "native.text_utf8_ok" | "native.text_float_ok" => (&[Ptr, Ptr], &[I8]),
         "native.text_float_of" => (&[Ptr, Ptr], &[F64]),
+        "native.text_is_letter" | "native.text_is_digit" | "native.text_is_space"
+        | "native.text_is_upper" | "native.text_is_lower" => (&[Ptr, I32], &[I8]),
+        "native.text_graphemes" => (&[Ptr, Ptr], &[Ptr]),
+        "native.text_normalize" => (&[Ptr, Ptr, Ptr, I64], &[]),
         "native.time_now_ns" | "native.time_mono_ns" | "native.random_system_seed" => {
             (&[Ptr], &[I64])
         }
