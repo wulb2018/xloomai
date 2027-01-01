@@ -33,6 +33,9 @@ const CASES: &[Case] = &[
     case("calls", "线与线之间的调用", 1_000_000, 200_000),
     case("together", "`together` 并行", 6_000_000, 2_000_000),
     case("tree", "很多小块内存（二叉树）", 100, 20),
+    case("map_list", "映射里的列表，取出、加一项、放回", 20_000, 5_000),
+    case("wrap", "循环里给树包一层", 5_000, 1_500),
+    case("fnv", "1 MB 数据的 FNV 散列（X 用算术代替异或）", 20, 5),
 ];
 
 const USAGE: &str = "\
