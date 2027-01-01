@@ -100,3 +100,35 @@
 - 实际：Linux 上 `tcp.shutdown(Shutdown::Both)` 使阻塞中的读返回 EOF（`Ok(0)`），`follow()` 返回 `Ok(None)`，`ask()` 未先检查 `self.sockets.is_closed()`，直接返回 `MCP 服务“mock162”出错：服务还没有给出结果就断开了`
 - 复现：`wsl.exe bash tests/runner/linux.sh`（或 Linux 上 `cargo test -p tester_a --test os2_abi_and_mcp_162_a i2_162_mcp_deadlines_concurrency_stop_and_errors`）
 - 状态：已修复（`2b69c933` 修复，Linux 复验通过）
+
+## F-A-011　`var` 绑定的 `Bytes` 执行 `set b[0] = 9` 在检查期未报 `X0712`，降级阶段才报 `X1101`
+
+- 基线提交：`ffbd9c1`
+- 用例：`tests/tester_a/tests/r14_language_a.rs`（`r14_f_a_011_ls6_set_bytes_index_x0712`）
+- 范围条目：`R14-language-claude.md` LS6
+- 依据：`spec/types.md` 附录 A 规定 `Bytes` 不可变；`spec/diagnostics.md` 规定 `X0712` 覆盖“`set` 的目标不能修改（...、`Bytes` 的一个字节等）”；`R14-language-claude.md` LS6 要求 `set b[0] = 1` 在编译时报错
+- 期望：`var b = Bytes.of([1, 2]); set b[0] = 9` 在 `x check` 阶段报 `X0712`
+- 实际：`x check` 返回退出码 0、没有任何诊断（`compiler/sema/src/check.rs` 中检查 `self.typed.types.get(&key(base))` 未命中 `Ty::Bytes`）；继续执行 `x lower` 才在第 3 行报 `X1101: 降级暂不支持：这种位置的赋值`
+- 复现：`cargo test -p tester_a --test r14_language_a r14_f_a_011_ls6_set_bytes_index_x0712`
+- 状态：待修
+
+## F-A-012　（范围/规范疑问）`match` 记录模式中未知字段报 `X0170`、重复字段报 `X0172`，与 `R14-language-claude.md` LM5 写明的 `X0311`/`X0314` 不一致
+
+- 基线提交：`ffbd9c1`
+- 用例：`tests/tester_a/tests/r14_language_a.rs`（`r14_lm1_to_lm5_match_patterns_exhaustiveness_and_guards`，当前兼容两种错误码）
+- 范围条目：`R14-language-claude.md` LM5
+- 依据：`R14-language-claude.md` LM5 写“记录里写了没有的字段、重复的字段 → `X0313、X0311、X0314`”；而 `spec/diagnostics.md` 定义 `X0170` 为名字没有定义、`X0172` 为同一处名字重复定义、`X0311` 为模式与类型不符、`X0314` 为空范围或缺字段未写 `..`
+- 期望：明确记录模式中未知字段、重复字段应以 `X0170`/`X0172` 为准（更新范围/规范说明）还是改为 `X0311`/`X0314`
+- 实际：`P { nope: 1, .. }` 报 `X0170`（`记录 P 没有叫 nope 的字段`）；`P { x: 1, x: 2 }` 报 `X0172`（`field x appears twice in this pattern`）
+- 状态：规范疑问（待确认）
+
+## F-A-013　（规范疑问/实现不一致）`a << 1 >> 1` 报 `X0301`，与 `spec/grammar.md` 6.5“移位类 `<< >>`”的分组描述不一致
+
+- 基线提交：`ffbd9c1`
+- 用例：`tests/tester_a/tests/r14_language_a.rs`（`r14_f_a_013_lb3_shift_class_chain`）
+- 范围条目：`R14-language-claude.md` LB3
+- 依据：`spec/grammar.md` 第 6.5 节层级 3 写明“加法类 `+ -`、乘法类 `* / %`，位运算 `&`、`|`、`^`、移位类 `<< >>`”且“同一串里只能用其中一类……位运算每一种各是一类”，按字面 `<<` 与 `>>` 同属“移位类”
+- 期望：若按 `grammar.md` 6.5，`a << 1 >> 1` 属于同一类（移位类）不应报 `X0301`；若有意把 `<<` 与 `>>` 拆成两类，建议在 `grammar.md` 6.5 明确写成“移位 `<<`、`>>` 每种各是一类”
+- 实际：`compiler/syntax/src/expr.rs` 未把 `BinOp::Shr` 归入 `BinOp::Shl`，`a << 1 >> 1` 报 `X0301: >> cannot follow << without parentheses`
+- 复现：`cargo test -p tester_a --test r14_language_a r14_f_a_013_lb3_shift_class_chain`
+- 状态：待修/待答疑

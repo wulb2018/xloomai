@@ -581,3 +581,132 @@ fn i1_l8_textmate_grammars_valid_and_cover_all_keywords() {
         );
     }
 }
+
+// --- L9: 上下文词的补全 ---
+
+#[test]
+fn i1_l9_contextual_keyword_completions() {
+    let dir = temp_dir("l9_ctx");
+    let mut c = LspClient::spawn();
+    c.initialize(&path_to_uri(&dir));
+
+    let cases: &[(&str, &str, u32, u32, &[&str], &[&str])] = &[
+        (
+            "iface.x",
+            "/// 接口。\ninterface A @1 \n",
+            1,
+            15,
+            &["remote", "resource"],
+            &[],
+        ),
+        (
+            "iface_half.x",
+            "/// 接口。\ninterface A @1 re\n",
+            1,
+            17,
+            &["remote", "resource"],
+            &[],
+        ),
+        (
+            "need_many.x",
+            "/// 接口。\ninterface A @1 {\n    fn ping() -> I64\n}\n/// 线。\nstrand S @1 {\n    need b: A@1 \n}\n",
+            6,
+            16,
+            &["many"],
+            &[],
+        ),
+        (
+            "body_resource.x",
+            "fn f() {\n    \n}\n",
+            1,
+            4,
+            &["resource"],
+            &[],
+        ),
+        (
+            "reweave_head.x",
+            "/// 接口。\ninterface A @1 {\n    fn ping() -> I64\n}\n/// 线。\nstrand S @1 {\n    need dep: A@1 optional\n    /// 升级。\n    tool up() uses reweave {\n        const r = reweave {\n            \n        }\n    }\n}\n",
+            10,
+            12,
+            &["replace", "insert", "retire"],
+            &["fn", "strand"],
+        ),
+        (
+            "reweave_replace.x",
+            "/// 接口。\ninterface A @1 {\n    fn ping() -> I64\n}\n/// 线。\nstrand S @1 {\n    need dep_opt: A@1 optional\n    /// 升级。\n    tool up() uses reweave {\n        const r = reweave {\n            replace \n        }\n    }\n}\n",
+            10,
+            20,
+            &["dep_opt"],
+            &[],
+        ),
+        (
+            "together_limit.x",
+            "fn f(xs: List[I64]) -> List[I64] {\n    return together for x in xs \n}\n",
+            1,
+            32,
+            &["limit"],
+            &[],
+        ),
+        (
+            "string_len.x",
+            "/// 线。\nstrand S @1 {\n    /// 工具。\n    tool go(s: String ) -> I64 {\n        return s.len()\n    }\n}\n",
+            3,
+            22,
+            &["len"],
+            &[],
+        ),
+        (
+            "membrane_layered.x",
+            "/// 膜。\nmembrane M @1 {\n    from shared \"m\"\n    field a: U64 at 0 write \n}\n",
+            3,
+            28,
+            &["layered"],
+            &[],
+        ),
+    ];
+
+    for (fname, src, line, ch, must_have, must_not) in cases {
+        let p = dir.join(fname);
+        fs::write(&p, src).unwrap();
+        let uri = path_to_uri(&p);
+        c.notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {"uri": uri, "languageId": "x", "version": 1, "text": src}
+            }),
+        );
+        let _ = c.wait_diagnostics(&uri, Some(1));
+        let comp = c.request(
+            "textDocument/completion",
+            json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": ch}}),
+        );
+        let labels: Vec<String> = comp["result"]
+            .as_array()
+            .or_else(|| comp["result"]["items"].as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|i| i["label"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for want in *must_have {
+            assert!(
+                labels.iter().any(|l| l == want),
+                "L9 {fname} ({line}:{ch}) 补全应含 `{want}`，实际={labels:?}"
+            );
+        }
+        for forbid in *must_not {
+            assert!(
+                !labels.iter().any(|l| l == forbid),
+                "L9 {fname} ({line}:{ch}) 补全不应含 `{forbid}`，实际={labels:?}"
+            );
+        }
+        c.notify(
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri}}),
+        );
+    }
+
+    assert_eq!(c.shutdown_and_exit(), Some(0));
+    let _ = fs::remove_dir_all(&dir);
+}
