@@ -521,7 +521,7 @@ async fn use_computer() {
     for part in [
         "note.x:8 set text",
         "你好\\nx.exe",
-        "不能运行 python",
+        "cannot run python",
         "用户不让运行",
         "接上了，它有这些工具",
         "找一条笔记。",

@@ -120,7 +120,7 @@ impl Agent {
         };
         let private = computer::may_show_secrets(&command);
         let warning = match (warning, private) {
-            (Some(w), _) => Some(w.to_string()),
+            (Some(w), _) => Some(in_chinese(w).to_string()),
             (None, true) => Some("它可能看到存着的密码或者 key。".to_string()),
             (None, false) => None,
         };
@@ -207,5 +207,21 @@ impl Agent {
         let done = self.jobs.all.remove(at);
         let _ = spawn_blocking(move || drop((done, job))).await;
         Ok(finished(code, out))
+    }
+}
+
+/// x_shell 的警告是英文的，窗口现在是中文的。新加的警告没有译文时原样显示。
+fn in_chinese(warning: &str) -> &str {
+    match warning {
+        "erases a disk or a partition" => "会清空磁盘或者分区",
+        "shuts down or restarts the computer, or signs out" => "会关机、重启或者注销",
+        "deletes files" => "会删除文件",
+        "changes the registry" => "会改注册表",
+        "stops other programs or services" => "会停掉别的程序或者服务",
+        "discards changes that are not committed" => "会丢掉没有提交的改动",
+        "installs or uninstalls programs" => "会安装或者卸载程序",
+        "changes system settings" => "会改系统的设置",
+        "runs as administrator" => "会用管理员的身份运行",
+        other => other,
     }
 }
