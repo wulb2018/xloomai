@@ -240,7 +240,7 @@ pub fn read_request(from: &mut impl BufRead) -> Option<Got> {
         };
         assert!(
             headers.insert(k.to_lowercase(), v.to_string()).is_none(),
-            "{k} 发了两次"
+            "{k} was sent twice"
         );
     }
     let mut body = vec![

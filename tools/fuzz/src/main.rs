@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "用法（在仓库根目录）：
-  x_fuzz run [--seconds 秒] [--seed 数] [--jobs 进程数]   随机试，结果放在 target/fuzz/found/
-  x_fuzz case 种子 编号 [--out 文件]                      重放一个例子
-  x_fuzz file 文件                                       判定一个文件
-  x_fuzz shrink 文件 [--out 文件]                        把一个有问题的文件缩到最短";
+const USAGE: &str = "usage (in the repository root):
+  x_fuzz run [--seconds N] [--seed N] [--jobs N]   try random cases, results go to target/fuzz/found/
+  x_fuzz case SEED NUMBER [--out FILE]             replay one case
+  x_fuzz file FILE                                 check one file
+  x_fuzz shrink FILE [--out FILE]                  shrink a file that has a problem";
 
 /// 单个例子最多这么久。
 const LIMIT: Duration = Duration::from_secs(10);
@@ -81,28 +81,28 @@ fn command(args: &[String]) -> ExitCode {
             let out = options.get("out").map_or(root().join("target/fuzz").join(file_name(&c.path)), PathBuf::from);
             let _ = std::fs::create_dir_all(out.parent().unwrap_or(Path::new(".")));
             if let Err(e) = std::fs::write(&out, &c.text) {
-                eprintln!("{}：无法写入：{e}", out.display());
+                eprintln!("{}: cannot write: {e}", out.display());
                 return ExitCode::from(2);
             }
-            println!("由 {} 改成，写在 {}", c.path.display(), out.display());
+            println!("changed from {}, written to {}", c.path.display(), out.display());
             one(&c.path, &c.text)
         }
         (Some("file"), [file], _) => match std::fs::read_to_string(file) {
             // `--as`：当作这个路径上的文件来检查（它属于哪个包）。
             Ok(text) => one(Path::new(options.get("as").unwrap_or(file)), &text),
             Err(e) => {
-                eprintln!("{file}：{e}");
+                eprintln!("{file}: {e}");
                 ExitCode::from(2)
             }
         },
         (Some("shrink"), [file], _) => {
             let Ok(text) = std::fs::read_to_string(file) else {
-                eprintln!("{file}：读不了");
+                eprintln!("{file}: cannot read");
                 return ExitCode::from(2);
             };
             let at = PathBuf::from(options.get("as").unwrap_or(file));
             let Some(kind) = shrink::kind_of(&at, &text) else {
-                println!("这个文件没有问题");
+                println!("no problem in this file");
                 return ExitCode::SUCCESS;
             };
             let small = shrink::shrink(&at, &text, &kind, Duration::from_secs(120));
@@ -110,7 +110,7 @@ fn command(args: &[String]) -> ExitCode {
                 Some(out) => drop(std::fs::write(out, &small)),
                 None => println!("{small}"),
             }
-            eprintln!("{kind}：{} 个字符缩到 {}", text.chars().count(), small.chars().count());
+            eprintln!("{kind}: {} characters reduced to {}", text.chars().count(), small.chars().count());
             ExitCode::SUCCESS
         }
         (Some("worker"), _, [Some(seed), Some(from), Some(step)]) => worker(*seed, *from, *step),
@@ -144,7 +144,7 @@ fn one(path: &Path, text: &str) -> ExitCode {
         println!("{}\t{}", b.kind, b.detail.replace(['\n', '\t'], " "));
     }
     if bad.is_empty() {
-        println!("没有问题（检查{}，降级{}，{} 个镜像）", if reach.checked { "通过" } else { "报了错" }, if reach.lowered { "通过" } else { "没有做完" }, reach.images);
+        println!("no problem (check {}, lowering {}, {} images)", if reach.checked { "passed" } else { "reported errors" }, if reach.lowered { "passed" } else { "not finished" }, reach.images);
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -202,7 +202,7 @@ enum Event {
 
 fn start(seed: u64, from: u64, step: u64) -> std::io::Result<(Child, std::sync::mpsc::Receiver<Event>)> {
     let mut child = Command::new(std::env::current_exe()?).args(["worker", &seed.to_string(), &from.to_string(), &step.to_string()]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let pipe = child.stdout.take().expect("刚设成管道");
+    let pipe = child.stdout.take().expect("just set to a pipe");
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         for line in BufReader::new(pipe).lines().map_while(Result::ok) {
@@ -231,7 +231,7 @@ fn watch(seed: u64, first: u64, step: u64, until: Instant, totals: &std::sync::M
         let (mut child, rx) = match start(seed, from, step) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("起不了子进程：{e}");
+                eprintln!("cannot start a child process: {e}");
                 return;
             }
         };
@@ -262,7 +262,7 @@ fn watch(seed: u64, first: u64, step: u64, until: Instant, totals: &std::sync::M
                 }
                 Err(RecvTimeoutError::Timeout) if began.elapsed() > LIMIT => {
                     let _ = child.kill();
-                    add(now, "卡住".into(), format!("超过 {} 秒", LIMIT.as_secs()));
+                    add(now, "hang".into(), format!("over {} seconds", LIMIT.as_secs()));
                     from = now + step;
                     break;
                 }
@@ -286,10 +286,10 @@ fn progress(begin: Instant, time: Duration, totals: &std::sync::Mutex<Totals>) {
     while next < time {
         std::thread::sleep(next.saturating_sub(begin.elapsed()));
         let t = totals.lock().unwrap();
-        println!("{} 秒：{} 个例子，{} 个镜像，{} 种问题", next.as_secs(), t.cases, t.images, t.found.len());
+        println!("{} s: {} cases, {} images, {} kinds of problems", next.as_secs(), t.cases, t.images, t.found.len());
         for (kind, f) in &t.found {
             if told.insert(kind.clone()) {
-                println!("   {kind}　重放：case <种子> {}", f.n);
+                println!("   {kind}  replay: case SEED {}", f.n);
             }
         }
         next += Duration::from_secs(60);
@@ -300,7 +300,7 @@ fn run(time: Duration, seed: u64, jobs: u64) -> ExitCode {
     let seeds = gen::seeds(&root());
     let begin = Instant::now();
     let totals = std::sync::Mutex::new(Totals::default());
-    println!("{} 个种子文件，{jobs} 个进程，{} 秒，随机种子 {seed}", seeds.len(), time.as_secs());
+    println!("{} seed files, {jobs} processes, {} seconds, random seed {seed}", seeds.len(), time.as_secs());
     std::thread::scope(|s| {
         for j in 0..jobs {
             let (totals, seeds) = (&totals, &seeds);
@@ -309,15 +309,15 @@ fn run(time: Duration, seed: u64, jobs: u64) -> ExitCode {
         s.spawn(|| progress(begin, time, &totals));
     });
     let t = totals.into_inner().unwrap();
-    println!("试了 {} 个例子：{} 个通过检查，{} 个通过降级，编译出 {} 个镜像；最慢的 {} 毫秒（编号 {}）", t.cases, t.checked, t.lowered, t.images, t.slow.0, t.slow.1);
+    println!("tried {} cases: {} passed the check, {} passed lowering, {} images built; slowest {} ms (number {})", t.cases, t.checked, t.lowered, t.images, t.slow.0, t.slow.1);
     let _ = std::fs::remove_dir_all(root().join("target/fuzz/tmp"));
     if t.found.is_empty() {
-        println!("没有发现问题");
+        println!("no problems found");
         return ExitCode::SUCCESS;
     }
     let dir = root().join("target/fuzz/found");
     let _ = std::fs::create_dir_all(&dir);
-    println!("发现 {} 种问题，正在缩短……", t.found.len());
+    println!("found {} kinds of problems, shrinking...", t.found.len());
     let next = std::sync::Mutex::new(t.found.iter().enumerate());
     std::thread::scope(|s| {
         for _ in 0..jobs {
@@ -328,7 +328,7 @@ fn run(time: Duration, seed: u64, jobs: u64) -> ExitCode {
                 let file = dir.join(format!("{seed}_{}_{}", f.n, file_name(&c.path)));
                 let _ = std::fs::write(&file, &small);
                 let shown: String = small.chars().take(400).collect();
-                println!("\n{}. {kind}（{} 次）\n   {}\n   重放：case {seed} {}　原文件：{}\n   缩短后：{}\n{}", i + 1, f.times, f.detail, f.n, c.path.display(), file.display(), shown.trim_end());
+                println!("\n{}. {kind} ({} times)\n   {}\n   replay: case {seed} {}  original file: {}\n   shrunk: {}\n{}", i + 1, f.times, f.detail, f.n, c.path.display(), file.display(), shown.trim_end());
             });
         }
     });

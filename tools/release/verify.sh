@@ -45,7 +45,7 @@ expect() {
     local line bad=0
     while IFS= read -r line; do
         case "$line" in "> "*) continue ;; esac
-        grep -qF -- "$line" output.txt || { echo "输出里没有：$line" >&2; bad=1; }
+        grep -qF -- "$line" output.txt || { echo "missing from the output: $line" >&2; bad=1; }
     done
     if [ "$bad" = 1 ]; then cat output.txt >&2; return 1; fi
 }
@@ -58,13 +58,13 @@ same_files() {
     mkdir ../手册
     (cd ../手册 && mkdir hello && files "$1")
     # 编译会另外写出 x.lock 和 .x 目录，手册里不印；`///` 的说明不要求一样。
-    diff -r --strip-trailing-cr -x x.lock -x .x -I '^ *///' ../手册/hello hello || { echo "x new 建的文件和手册第 1 篇不一样" >&2; return 1; }
+    diff -r --strip-trailing-cr -x x.lock -x .x -I '^ *///' ../手册/hello hello || { echo "the files from x new differ from manual chapter 1" >&2; return 1; }
 }
 
 # 第三方依赖的许可声明要在，原文文件不能是空的。
 notices() {
     grep -q '^| serde_json | ' "$1/licenses/README.md" && grep -q 'Permission is hereby granted' "$1/licenses/texts.txt" ||
-        { echo "包里缺少第三方代码的许可声明" >&2; return 1; }
+        { echo "the package has no license notices for third-party code" >&2; return 1; }
 }
 
 # 程序里不该有这台电脑上的目录名。
@@ -72,7 +72,7 @@ no_paths() {
     local p
     for p in "$@"; do
         if grep -aoE '[A-Za-z]:\\+Users\\+[A-Za-z0-9_.-]+|/root/\.cargo|/home/[a-z]+/|AI_Projects' "$p" | sort | uniq -c | grep .; then
-            echo "$p 里有这台电脑上的目录名" >&2
+            echo "$p contains folder names from this computer" >&2
             return 1
         fi
     done
@@ -88,7 +88,7 @@ windows() {
     (cd "$work" && /c/Windows/System32/tar.exe -xf "$(cygpath -w "$zip")")
     bin=$(echo "$work"/x-*)
     if grep -laiE 'vcruntime140|api-ms-win-crt|msvcp140' "$bin"/*.exe; then
-        echo "这些程序需要 C 运行库，新装的 Windows 上没有" >&2
+        echo "these programs need the C runtime, which a new Windows install does not have" >&2
         return 1
     fi
     no_paths "$bin"/*.exe "$bin"/licenses/*
@@ -107,7 +107,7 @@ windows() {
     blocks "$doc" text | expect
     same_files "$doc"
     python -X utf8 "$here/probe.py" "$bin" cli
-    echo "Windows：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
+    echo "Windows: passed ($(head -1 output.txt), $(du -sm "$bin" | cut -f1) MB unpacked)"
     cd "$here"
     rm -rf -- "${base:?}"
 }
@@ -131,7 +131,7 @@ linux() {
     blocks "$doc" text | expect
     same_files "$doc"
     python3 "$here/probe.py" "$bin" cli
-    echo "Linux：通过（$(head -1 output.txt)，解开后 $(du -sm "$bin" | cut -f1) MB）"
+    echo "Linux: passed ($(head -1 output.txt), $(du -sm "$bin" | cut -f1) MB unpacked)"
     cd "$here"
     rm -rf -- "${base:?}"
 }

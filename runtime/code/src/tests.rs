@@ -11,7 +11,7 @@ fn x() -> PathBuf {
     me.ancestors()
         .map(|d| d.join(&name))
         .find(|p| p.is_file())
-        .expect("先运行 cargo build -p x")
+        .expect("run cargo build -p x first")
 }
 
 /// 一个临时的项目，路径里有空格和中文。
@@ -117,14 +117,14 @@ fn questions_are_answered() {
     // 同一行里的 title，一个是字段，一个是局部的名字，前面还有表情符号。
     assert_eq!(
         c.definition("app/main.x", 11, "title"),
-        ok("（这一行有 2 个不同的 title，依次是）\n\
+        ok("(2 different `title` on this line, in order)\n\
             lib.x:4 title: String\n\
             app/main.x:10 const title = \"猫\"")
     );
     // 行号不准，用最近的。
     assert_eq!(
         c.definition("lib.x", 5, "title"),
-        ok("（第 5 行没有 title，这是第 4 行的）\nlib.x:4 title: String")
+        ok("(no `title` on line 5; this is line 4)\nlib.x:4 title: String")
     );
     assert_eq!(
         c.outline("app/main.x"),
@@ -153,7 +153,7 @@ fn the_disk_is_always_right() {
     p.write("more.x", LIB);
     std::fs::remove_file(p.0.join("lib.x")).unwrap();
     assert_eq!(hit().unwrap(), "more.x:2 pub record Hit {");
-    assert!(c.outline("lib.x").unwrap_err().contains("没有这个文件"));
+    assert!(c.outline("lib.x").unwrap_err().contains("file not found"));
     // 改到一半：一个文件里少了括号，别的声明照样查得到。
     let broken = LIB.replace("List[Hit]\n}", "List[Hit");
     p.write("more.x", &broken);
@@ -225,7 +225,7 @@ fn the_standard_library_is_named() {
     p.write("app/main.x", "use std.json\n\nfn read(text: String) -> Result[json.Json, json.JsonErr] {\n    return json.parse(text)\n}\n");
     let got = p.code().definition("app/main.x", 4, "json.parse").unwrap();
     assert!(
-        got.starts_with("标准库 std.json:") && got.contains("fn parse("),
+        got.starts_with("standard library std.json:") && got.contains("fn parse("),
         "{got}"
     );
 }
@@ -267,7 +267,7 @@ fn implementations_are_listed() {
     );
     for (file, line, name) in [("lib.x", 2, "Hit"), ("app/main.x", 9, "find")] {
         let e = c.implementations(file, line, name).unwrap_err();
-        assert!(e.contains("没有线提供"), "{e}");
+        assert!(e.contains("no strand provides"), "{e}");
     }
 }
 
@@ -277,28 +277,34 @@ fn mistakes_are_explained() {
     p.write("empty.x", "// 只有注释里的 Hit\n");
     let c = p.code();
     for (got, part) in [
-        (c.definition("nope.x", 1, "a"), "没有这个文件"),
-        (c.definition("../a.x", 1, "a"), "不在项目目录里"),
-        (c.definition("app/../../a.x", 1, "a"), "不在项目目录里"),
+        (c.definition("nope.x", 1, "a"), "file not found"),
+        (
+            c.definition("../a.x", 1, "a"),
+            "is not in the project folder",
+        ),
+        (
+            c.definition("app/../../a.x", 1, "a"),
+            "is not in the project folder",
+        ),
         (
             c.definition(if cfg!(windows) { r"C:\a.x" } else { "/a.x" }, 1, "a"),
-            "不在项目目录里",
+            "is not in the project folder",
         ),
-        (c.definition("x.pack", 1, "demo"), "只能查 .x 文件"),
-        (c.definition("lib.x", 1, "Nope"), "没有 Nope 这个名字"),
-        (c.definition("lib.x", 1, " "), "没有写要找的名字"),
-        (c.definition("lib.x", 4, "String"), "没有定义"),
-        (c.definition("empty.x", 1, "Hit"), "没有定义"),
-        (c.references("empty.x", 1, "Hit"), "查不了"),
-        (c.about("empty.x", 1, "Hit"), "没有关于 Hit 的说明"),
-        (c.outline("empty.x"), "没有声明"),
+        (c.definition("x.pack", 1, "demo"), "only .x files"),
+        (c.definition("lib.x", 1, "Nope"), "no name `Nope`"),
+        (c.definition("lib.x", 1, " "), "missing the name"),
+        (c.definition("lib.x", 4, "String"), "have no definition"),
+        (c.definition("empty.x", 1, "Hit"), "have no definition"),
+        (c.references("empty.x", 1, "Hit"), "cannot be looked up"),
+        (c.about("empty.x", 1, "Hit"), "nothing known about `Hit`"),
+        (c.outline("empty.x"), "no declarations"),
         (
             Code::start(&p.0.join("no-x"), &p.0).map(|_| String::new()),
-            "找不到 X 的编译器",
+            "X compiler not found",
         ),
         (
             Code::start(&x(), &p.0.join("no")).map(|_| String::new()),
-            "没有这个项目目录",
+            "project folder not found",
         ),
     ] {
         let e = got.unwrap_err();

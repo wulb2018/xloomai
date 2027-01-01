@@ -116,17 +116,17 @@ fn observe(mode: &'static str, expected: &str) -> Value {
     if mode == "write" {
         assert!(elapsed_ms >= budget_ms as u128 && elapsed_ms < 1800);
     } else {
-        assert!(elapsed_ms < budget_ms as u128 && !error.contains("不再等了"));
+        assert!(elapsed_ms < budget_ms as u128 && !error.contains("stopped waiting"));
     }
     json!({"mode":mode,"category":expected,"budget_ms":budget_ms,"elapsed_ms":elapsed_ms,"peer":peer})
 }
 
 fn main() {
     let rows = [
-        observe("peer_eof", "还没有给出结果就断开了"),
-        observe("partial", "内容没有发完就断开了"),
-        observe("bad_chunk", "分块"),
-        observe("write", "不再等了"),
+        observe("peer_eof", "the server disconnected before giving a result"),
+        observe("partial", "disconnected before all content was sent"),
+        observe("bad_chunk", "invalid chunk length"),
+        observe("write", "stopped waiting"),
     ];
     println!("{}", json!(rows));
 }

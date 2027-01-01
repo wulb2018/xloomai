@@ -29,7 +29,7 @@ impl Fault {
             message: error
                 .get("message")
                 .and_then(Value::as_str)
-                .unwrap_or("没有说原因")
+                .unwrap_or("no reason given")
                 .into(),
         }
     }
@@ -51,8 +51,8 @@ impl std::fmt::Display for Fault {
         match self {
             Self::Refused { message, .. } => write!(f, "{message}"),
             Self::Status(_, text) | Self::Broken(text) => write!(f, "{text}"),
-            Self::Expired => write!(f, "会话过期了"),
-            Self::Late => write!(f, "等到时间还没有回答"),
+            Self::Expired => write!(f, "the session expired"),
+            Self::Late => write!(f, "no answer in time"),
         }
     }
 }

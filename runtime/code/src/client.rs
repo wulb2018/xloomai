@@ -28,7 +28,7 @@ pub enum Fault {
 impl From<Fault> for String {
     fn from(f: Fault) -> Self {
         match f {
-            Fault::Gone => "X 的语言服务器意外退出了".into(),
+            Fault::Gone => "the X language server exited unexpectedly".into(),
             Fault::No(why) => why,
         }
     }
@@ -58,11 +58,11 @@ impl Client {
             command.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = command.spawn().map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => format!("找不到 X 的编译器：{}", x.display()),
-            _ => format!("启动不了 X 的编译器 {}：{e}", x.display()),
+            io::ErrorKind::NotFound => format!("X compiler not found: {}", x.display()),
+            _ => format!("cannot start the X compiler {}: {e}", x.display()),
         })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err("启动不了 X 的语言服务器".into());
+            return Err("cannot start the X language server".into());
         };
         let (give, answers) = channel();
         thread::spawn(move || {
@@ -136,14 +136,14 @@ impl Client {
             {
                 Ok(mut answer) if answer["id"] == id => {
                     return match answer["error"]["message"].as_str() {
-                        Some(why) => Err(Fault::No(format!("X 的语言服务器说：{why}"))),
+                        Some(why) => Err(Fault::No(format!("the X language server said: {why}"))),
                         None => Ok(answer["result"].take()),
                     }
                 }
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(Fault::No(format!(
-                        "X 的语言服务器 {} 秒没有回答",
+                        "no answer from the X language server in {} seconds",
                         LIMIT.as_secs()
                     )))
                 }

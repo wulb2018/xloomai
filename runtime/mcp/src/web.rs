@@ -35,28 +35,37 @@ const HEAD: u64 = 64 << 10;
 
 /// 检查网址和请求头能不能用。
 pub fn check(url: &str, headers: &[(String, String)]) -> Result<Url, String> {
-    let parsed = Url::parse(url).map_err(|_| format!("网址写得不对：{url}"))?;
-    let host = parsed
-        .host()
-        .ok_or_else(|| format!("网址写得不对：{url}"))?;
+    let parsed = Url::parse(url).map_err(|_| format!("invalid URL: {url}"))?;
+    let host = parsed.host().ok_or_else(|| format!("invalid URL: {url}"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("网址里不能写用户名和密码，key 要写进 headers".into());
+        return Err(
+            "the URL cannot contain a user name or password; put the key in headers".into(),
+        );
     }
     match parsed.scheme() {
         "https" => {}
         "http" if is_local(&host) => {}
-        _ => return Err("网址要用 https:// 开头，只有本机的服务可以用 http://".into()),
+        _ => {
+            return Err(
+                "the URL must start with https://; only servers on this computer can use http://"
+                    .into(),
+            )
+        }
     }
     for (name, value) in headers {
         if !is_token(name) {
-            return Err(format!("headers 里的名字写得不对：{name}"));
+            return Err(format!("invalid name in headers: {name}"));
         }
         if value.contains(|c: char| c.is_control() && c != '\t') {
-            return Err(format!("headers 里 {name} 的内容不能有换行这样的字符"));
+            return Err(format!(
+                "the value of {name} in headers cannot contain characters such as line breaks"
+            ));
         }
         let ours = ["host", "content-length", "transfer-encoding", "connection"];
         if ours.iter().any(|o| o.eq_ignore_ascii_case(name)) {
-            return Err(format!("headers 里不能写 {name}，它由程序自己填"));
+            return Err(format!(
+                "headers cannot contain {name}; the program sets it"
+            ));
         }
     }
     Ok(parsed)
@@ -153,7 +162,7 @@ impl Sockets {
     fn hold(self: &Arc<Self>, tcp: &TcpStream, last: bool) -> Result<Held, Fault> {
         let copy = tcp
             .try_clone()
-            .map_err(|e| Fault::Broken(format!("连接出错：{e}")))?;
+            .map_err(|e| Fault::Broken(format!("connection error: {e}")))?;
         let mut open = lock(&self.open);
         if open.closed && !last {
             return Err(stopped());
@@ -180,7 +189,7 @@ impl Sockets {
 }
 
 fn stopped() -> Fault {
-    Fault::Broken("已经停掉了".into())
+    Fault::Broken("already stopped".into())
 }
 
 struct Ask<'a> {
@@ -315,7 +324,7 @@ impl Web {
                 .is_some_and(|v| Some(v) != self.session().as_deref())
         {
             self.unverified.store(true, Ordering::Release);
-            return Err(Fault::Broken("会话不可核实".into()));
+            return Err(Fault::Broken("cannot verify the session".into()));
         }
         // 核验路径只接受单响应，不为服务端的请求另发网络消息。
         let one = |v: Value| {
@@ -385,11 +394,13 @@ impl Web {
                 let bytes =
                     read_all(&mut reply.body, MAX as u64).map_err(|e| self.cut(e, Some(until)))?;
                 let all = serde_json::from_slice(&bytes).map_err(|_| {
-                    Fault::Broken("服务的回答读不懂，这个网址可能不是 MCP 服务".into())
+                    Fault::Broken(
+                        "cannot read the server's answer; this URL may not be an MCP server".into(),
+                    )
                 })?;
-                return self
-                    .sort(all, Some(id))
-                    .ok_or_else(|| Fault::Broken("服务没有给出这次请求的回答".into()));
+                return self.sort(all, Some(id)).ok_or_else(|| {
+                    Fault::Broken("the server gave no answer to this request".into())
+                });
             }
             match self.follow(reply, Some(id), &mut place, Some(until)) {
                 Ok(Some(answer)) => return Ok(answer),
@@ -400,7 +411,11 @@ impl Web {
                 // 旧版允许先断开，过一会儿凭编号接着问。
                 Ok(None) | Err(_)
                     if place.last.is_some() && matches!(mode, Mode::Fresh | Mode::Old { .. }) => {}
-                Ok(None) => return Err(Fault::Broken("服务还没有给出结果就断开了".into())),
+                Ok(None) => {
+                    return Err(Fault::Broken(
+                        "the server disconnected before giving a result".into(),
+                    ))
+                }
                 Err(e) => return Err(e),
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -410,7 +425,9 @@ impl Web {
             let again = self.exchange(&self.get(&place, Some(until)))?;
             reply = self.judge(again, &mode, until)?;
             if !reply.is("text/event-stream") {
-                return Err(Fault::Broken("服务还没有给出结果就断开了".into()));
+                return Err(Fault::Broken(
+                    "the server disconnected before giving a result".into(),
+                ));
             }
         }
     }
@@ -578,22 +595,22 @@ impl Web {
             .filter(|v| v["error"].is_object());
         let why = match status {
             401 => {
-                "服务要登录，或者 key 不对（401）。这里不会网页登录，要 key 的话写进 headers".into()
+                "the server needs a login, or the key is wrong (401); web login is not supported here, put the key in headers".into()
             }
-            403 => "服务不允许访问（403），看看 key 有没有权限".into(),
+            403 => "the server denied access (403); check what the key allows".into(),
             _ if error.is_some() => {
                 return Err(Fault::refused(&error.unwrap_or_default()["error"]))
             }
-            404 => "这个网址上没有 MCP 服务（404），看看网址对不对".into(),
-            405 => "这个网址不是 MCP 服务的（405），看看网址对不对".into(),
-            429 => "请求太多，服务让等一会儿（429）".into(),
-            500.. => format!("服务自己出错了（{status}）"),
-            _ => format!("服务不接受这个请求（{status}）"),
+            404 => "no MCP server at this URL (404); check the URL".into(),
+            405 => "this URL is not for an MCP server (405); check the URL".into(),
+            429 => "too many requests; the server asks to wait (429)".into(),
+            500.. => format!("the server failed ({status})"),
+            _ => format!("the server rejected the request ({status})"),
         };
         let short = text.trim();
         let useful = !reply.is("text/html") && !short.is_empty() && !matches!(status, 404 | 405);
         let more = if useful {
-            format!("。它说：{}", short.chars().take(300).collect::<String>())
+            format!("; it said: {}", short.chars().take(300).collect::<String>())
         } else {
             String::new()
         };
@@ -642,7 +659,7 @@ impl Web {
         } else if until.is_some_and(|t| Instant::now() >= t) {
             Fault::Late
         } else {
-            Fault::Broken(format!("和服务的连接断了：{e}"))
+            Fault::Broken(format!("lost the connection to the server: {e}"))
         }
     }
 
@@ -664,15 +681,21 @@ impl Web {
             self.redirected.store(true, Ordering::Release);
             let to = reply.header("location").and_then(|l| url.join(l).ok());
             let to = to.ok_or_else(|| {
-                Fault::Status(reply.status, "服务要求跳转，但是没有说跳到哪里".into())
+                Fault::Status(
+                    reply.status,
+                    "the server redirects but does not say where".into(),
+                )
             })?;
             if !matches!(reply.status, 307 | 308) || to.origin() != url.origin() {
-                let why = format!("这个网址搬到了 {}，把设置里的网址改成它再试", show(&to));
+                let why = format!(
+                    "this URL has moved to {}; change the URL in the settings and try again",
+                    show(&to)
+                );
                 return Err(Fault::Status(reply.status, why));
             }
             url = to;
         }
-        Err(Fault::Status(310, "服务一直要求跳转".into()))
+        Err(Fault::Status(310, "the server keeps redirecting".into()))
     }
 
     fn once(&self, url: &Url, ask: &Ask) -> Result<Reply, Fault> {
@@ -775,7 +798,7 @@ impl Web {
             .as_ref()
             .map_or((host, port), |p| (p.host.as_str(), p.port));
         let tcp = dial(to, at, ask.until).map_err(|f| match (f, &proxy) {
-            (Fault::Broken(e), Some(_)) => Fault::Broken(format!("系统设了代理，但是{e}")),
+            (Fault::Broken(e), Some(_)) => Fault::Broken(format!("a system proxy is set, but {e}")),
             (f, _) => f,
         })?;
         let held = self.sockets.hold(&tcp, ask.last)?;
@@ -810,7 +833,9 @@ impl Web {
             let (status, _) = read_head(&mut BufReader::with_capacity(1, &mut timed))
                 .map_err(|e| self.cut(e, ask.until))?;
             if !(200..300).contains(&status) {
-                return Err(broken(format!("系统设的代理连不上 {host}（{status}）")));
+                return Err(broken(format!(
+                    "the system proxy cannot connect to {host} ({status})"
+                )));
             }
         }
         if url.scheme() == "http" {
@@ -823,15 +848,17 @@ impl Web {
         }
         let tls = tls
             .build()
-            .map_err(|e| broken(format!("准备加密连接时出错：{e}")))?;
+            .map_err(|e| broken(format!("cannot prepare an encrypted connection: {e}")))?;
         match tls.connect(host, timed) {
             Ok(stream) => Ok((Box::new(stream), held)),
             Err(_) if self.sockets.is_closed() => Err(stopped()),
             Err(_) if ask.until.is_some_and(|t| Instant::now() >= t) => Err(Fault::Late),
-            Err(native_tls::HandshakeError::Failure(e)) => {
-                Err(broken(format!("和 {host} 建立不了加密连接：{e}")))
-            }
-            Err(_) => Err(broken(format!("和 {host} 建立不了加密连接"))),
+            Err(native_tls::HandshakeError::Failure(e)) => Err(broken(format!(
+                "cannot make an encrypted connection to {host}: {e}"
+            ))),
+            Err(_) => Err(broken(format!(
+                "cannot make an encrypted connection to {host}"
+            ))),
         }
     }
 }
@@ -866,12 +893,12 @@ fn dial(host: &str, port: u16, until: Option<Instant>) -> Result<TcpStream, Faul
         Ok(Ok(all)) => all,
         Ok(Err(_)) => {
             return Err(Fault::Broken(format!(
-                "找不到 {host}，看看网址对不对、有没有联网"
+                "cannot find {host}; check the URL and the network connection"
             )))
         }
         Err(_) => return Err(Fault::Late),
     };
-    let mut why = format!("找不到 {host}");
+    let mut why = format!("cannot find {host}");
     for at in all {
         let time = left().min(CONNECT);
         if time.is_zero() {
@@ -879,7 +906,7 @@ fn dial(host: &str, port: u16, until: Option<Instant>) -> Result<TcpStream, Faul
         }
         match TcpStream::connect_timeout(&at, time) {
             Ok(tcp) => return Ok(tcp),
-            Err(e) => why = format!("连不上 {host}:{port}：{e}"),
+            Err(e) => why = format!("cannot connect to {host}:{port}: {e}"),
         }
     }
     Err(if left().is_zero() {
@@ -949,7 +976,7 @@ impl Timed {
 }
 
 fn late() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "等得太久")
+    io::Error::new(io::ErrorKind::TimedOut, "timed out")
 }
 
 /// 到时间以后，Linux 给的是 WouldBlock。加密库看到它会以为可以再试，所以都换成 TimedOut。
@@ -1014,7 +1041,7 @@ fn read_line(from: &mut impl BufRead, most: u64) -> io::Result<Option<String>> {
     let mut line = Vec::new();
     from.by_ref().take(most + 1).read_until(b'\n', &mut line)?;
     if line.len() as u64 > most {
-        return Err(bad("内容太长"));
+        return Err(bad("the content is too long"));
     }
     if line.pop_if(|b| *b == b'\n').is_none() {
         return Ok(None);
@@ -1026,13 +1053,18 @@ fn read_line(from: &mut impl BufRead, most: u64) -> io::Result<Option<String>> {
 type Head = (u16, Vec<(String, String)>);
 
 fn read_head(from: &mut impl BufRead) -> io::Result<Head> {
-    let cut = || io::Error::new(io::ErrorKind::UnexpectedEof, "对方没有回答就断开了");
+    let cut = || {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "disconnected without an answer",
+        )
+    };
     loop {
         let first = read_line(from, HEAD)?.ok_or_else(cut)?;
         let status = first
             .strip_prefix("HTTP/1.")
             .and_then(|l| l.split(' ').nth(1)?.parse::<u16>().ok())
-            .ok_or_else(|| bad("对方说的不是 HTTP"))?;
+            .ok_or_else(|| bad("the answer is not HTTP"))?;
         let mut headers = Vec::new();
         loop {
             let line = read_line(from, HEAD)?.ok_or_else(cut)?;
@@ -1040,7 +1072,7 @@ fn read_head(from: &mut impl BufRead) -> io::Result<Head> {
                 break;
             }
             if headers.len() > 200 {
-                return Err(bad("回答的开头太长"));
+                return Err(bad("the answer headers are too long"));
             }
             if let Some((k, v)) = line.split_once(':') {
                 headers.push((k.trim().to_string(), v.trim().to_string()));
@@ -1068,7 +1100,12 @@ enum Framing {
 
 impl Read for Body {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let cut = || io::Error::new(io::ErrorKind::UnexpectedEof, "内容没有发完就断开了");
+        let cut = || {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "disconnected before all content was sent",
+            )
+        };
         if let Framing::Chunked {
             left: left @ 0,
             first,
@@ -1080,7 +1117,7 @@ impl Read for Body {
             *first = false;
             let size = read_line(&mut self.from, 1024)?.ok_or_else(cut)?;
             let size = size.split(';').next().unwrap_or("").trim();
-            *left = u64::from_str_radix(size, 16).map_err(|_| bad("分块的长度不对"))?;
+            *left = u64::from_str_radix(size, 16).map_err(|_| bad("invalid chunk length"))?;
             if *left == 0 {
                 self.how = Framing::Length(0);
             }
@@ -1107,7 +1144,7 @@ fn read_all(from: &mut impl Read, most: u64) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     from.take(most + 1).read_to_end(&mut out)?;
     if out.len() as u64 > most {
-        return Err(bad("内容太长"));
+        return Err(bad("the content is too long"));
     }
     Ok(out)
 }
@@ -1126,7 +1163,9 @@ fn event(from: &mut impl BufRead, place: &mut Place) -> io::Result<Option<String
         let value = value.strip_prefix(' ').unwrap_or(value);
         match field {
             "data" => match &mut data {
-                Some(data) if data.len() + value.len() > MAX => return Err(bad("内容太长")),
+                Some(data) if data.len() + value.len() > MAX => {
+                    return Err(bad("the content is too long"))
+                }
                 Some(data) => {
                     data.push('\n');
                     data.push_str(value);
@@ -1252,13 +1291,16 @@ mod tests {
             let why = try_site(url, format!("127.0.0.1:{port}"), root)
                 .unwrap_err()
                 .to_string();
-            assert!(why.contains("建立不了加密连接"), "{why}");
+            assert!(why.contains("cannot make an encrypted connection"), "{why}");
         }
         let (port, _) = proxy_and_site(false);
         let why = try_site("https://mcp.test/mcp", format!("127.0.0.1:{port}"), true)
             .unwrap_err()
             .to_string();
-        assert!(why.contains("代理连不上 mcp.test（407）"), "{why}");
+        assert!(
+            why.contains("proxy cannot connect to mcp.test (407)"),
+            "{why}"
+        );
     }
 
     #[test]

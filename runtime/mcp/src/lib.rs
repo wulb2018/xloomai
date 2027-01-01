@@ -133,11 +133,14 @@ impl Server {
         limit: Duration,
     ) -> Result<Self, String> {
         if !matches!(&config.how, How::Stdio { env, .. } if env.is_empty()) {
-            return Err("核验启动只接受无显式环境的 stdio 服务".into());
+            return Err(
+                "a verified start only accepts stdio servers without an explicit environment"
+                    .into(),
+            );
         }
         // 程序可能在握手失败、超时或 stderr 中回显继承值。
         Self::start_inner(config, limit, Some(binding), Some(context))
-            .map_err(|_| "未能按已核验的上下文启动本地 MCP 服务".into())
+            .map_err(|_| "could not start the local MCP server in the verified context".into())
     }
 
     fn start_inner(
@@ -146,7 +149,7 @@ impl Server {
         binding: Option<Binding>,
         context: Option<&StdioContext>,
     ) -> Result<Self, String> {
-        let wrong = |e: String| format!("MCP 服务“{}”连不上：{e}", config.name);
+        let wrong = |e: String| format!("cannot connect to MCP server `{}`: {e}", config.name);
         let (give, changes) = channel();
         let inbox = Inbox::new(give);
         let link = match &config.how {
@@ -193,9 +196,13 @@ impl Server {
         };
         let able: Value = start().map_err(|e| match (e, &core.link) {
             (Fault::Late, Link::Pipe(p)) => {
-                format!("等了 {} 秒还没有准备好{}", limit.as_secs(), p.last_words())
+                format!(
+                    "not ready after {} seconds{}",
+                    limit.as_secs(),
+                    p.last_words()
+                )
             }
-            (Fault::Late, _) => format!("等了 {} 秒还没有回答", limit.as_secs()),
+            (Fault::Late, _) => format!("no answer after {} seconds", limit.as_secs()),
             (e, _) => e.to_string(),
         })?;
         if able["tools"]["listChanged"] == true {
@@ -215,7 +222,7 @@ impl Server {
         let args = match args {
             Value::Null => json!({}),
             Value::Object(_) => args,
-            _ => return Err("工具的参数要写成一个对象".into()),
+            _ => return Err("tool arguments must be an object".into()),
         };
         let extra = lock(&self.0.tools)
             .iter()
@@ -230,11 +237,11 @@ impl Server {
         ) {
             Ok(v) => tools::result(&v),
             Err(Fault::Late) => Err(format!(
-                "{tool} 用了 {} 秒还没有结果，不再等了",
+                "{tool} gave no result in {} seconds; stopped waiting",
                 limit.as_secs()
             )),
-            Err(e @ Fault::Refused { .. }) => Err(format!("{tool} 用不了：{e}")),
-            Err(e) => Err(format!("MCP 服务“{}”出错：{e}", self.0.name)),
+            Err(e @ Fault::Refused { .. }) => Err(format!("{tool} cannot be used: {e}")),
+            Err(e) => Err(format!("MCP server `{}` failed: {e}", self.0.name)),
         }
     }
 
@@ -293,7 +300,7 @@ impl Core {
             Ok(found) => found,
             Err(e) if e.is_new() => {
                 return Err(Fault::Broken(format!(
-                    "协议的版本对不上，这里会 {NEW} 和更早的：{e}"
+                    "protocol version mismatch; this client supports {NEW} and earlier: {e}"
                 )))
             }
             // 两代都不行，第一次的原因更有用。
@@ -303,8 +310,8 @@ impl Core {
             Some(all) if !all.iter().any(|v| v == NEW) => {
                 let all: Vec<_> = all.iter().filter_map(Value::as_str).collect();
                 Err(Fault::Broken(format!(
-                    "它只会 {} 版的协议，这里会 {NEW} 和更早的",
-                    all.join("、")
+                    "the server only supports protocol {}; this client supports {NEW} and earlier",
+                    all.join(", ")
                 )))
             }
             _ => Ok(found["capabilities"].clone()),

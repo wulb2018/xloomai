@@ -32,8 +32,8 @@ public final class XConfigurable implements Configurable {
         });
         JPanel top = new JPanel(new BorderLayout());
         top.add(FormBuilder.createFormBuilder()
-                .addLabeledComponent("x 的路径：", path)
-                .addTooltip("空着时从环境变量 PATH 里找。")
+                .addLabeledComponent("Path to x:", path)
+                .addTooltip("Leave empty to look for it in PATH.")
                 .getPanel(), BorderLayout.NORTH);
         return top;
     }

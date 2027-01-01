@@ -13,19 +13,19 @@ import java.util.zip.ZipOutputStream;
 import javax.tools.ToolProvider;
 
 /**
- * 构建插件：在仓库根目录运行 java editors/intellij/Build.java <IDE 的安装目录> [输出目录]
+ * 构建plugin: 在仓库根目录运行 java editors/intellij/Build.java <IDE 的安装目录> [输出目录]
  *
  * 只用 JDK 17 和 IDE 自带的库，不下载任何东西。用要支持的最老版本（2024.1）来构建。
  */
 public class Build {
     public static void main(String[] args) throws IOException {
         if (args.length < 1) {
-            System.err.println("用法：java editors/intellij/Build.java <IDE 的安装目录> [输出目录]");
+            System.err.println("usage: java editors/intellij/Build.java <IDE install folder> [output folder]");
             System.exit(2);
         }
         Path here = Path.of("editors/intellij").toAbsolutePath();
         if (!Files.isDirectory(here.resolve("src"))) {
-            System.err.println("请在仓库根目录运行");
+            System.err.println("run this in the repository root");
             System.exit(2);
         }
         Path ide = Path.of(args[0]);
@@ -41,7 +41,7 @@ public class Build {
             if (s.contains("/plugins/textmate") && s.endsWith(".jar")) jars.add(p.toString());
         }
         if (jars.isEmpty()) {
-            System.err.println("这里不是 IDE 的安装目录：" + ide);
+            System.err.println("not an IDE install folder: " + ide);
             System.exit(2);
         }
         List<String> cmd = new ArrayList<>(List.of("-encoding", "UTF-8", "-proc:none", "-Xlint:deprecation,removal,unchecked", "--release", "17",
@@ -66,7 +66,7 @@ public class Build {
         tree(vscode.resolve("syntaxes"), "xlang/textmate/syntaxes/", all);
         Path plugin = out.resolve("xlang-intellij.zip");
         zip(plugin, all);
-        System.out.println("插件：" + plugin);
+        System.out.println("plugin: " + plugin);
     }
 
     static List<Path> list(Path dir) throws IOException {

@@ -99,7 +99,9 @@ fn marked(v: &Value) -> bool {
 /// 工具的结果。工具自己说失败时，把它说的原因作为错误。
 pub fn result(v: &Value) -> Result<Vec<Content>, String> {
     if v["resultType"] == "input_required" {
-        return Err("这个工具要先问用户几个问题才能继续，现在还不支持".into());
+        return Err(
+            "this tool must ask the user some questions first, which is not supported yet".into(),
+        );
     }
     let mut out: Vec<_> = v["content"]
         .as_array()
@@ -124,7 +126,7 @@ pub fn result(v: &Value) -> Result<Vec<Content>, String> {
         })
         .collect();
     Err(if why.is_empty() {
-        "工具说它失败了，但是没有说原因".into()
+        "the tool failed but gave no reason".into()
     } else {
         why.join("\n")
     })
@@ -133,17 +135,17 @@ pub fn result(v: &Value) -> Result<Vec<Content>, String> {
 fn content(v: &Value) -> Content {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let size = |data: &str| match data.len() / 4 * 3 {
-        n if n < 1024 => format!("{n} 字节"),
+        n if n < 1024 => format!("{n} bytes"),
         n => format!("{} KB", n / 1024),
     };
     Content::Text(match v["type"].as_str().unwrap_or("") {
         "text" => text(v, "text"),
         "image" => match STANDARD.decode(text(v, "data")) {
             Ok(bytes) => return Content::Picture(bytes),
-            Err(_) => "（一张图片，但是数据坏了）".into(),
+            Err(_) => "(an image, but its data is damaged)".into(),
         },
         "audio" => format!(
-            "（一段声音，{}，{}，听不了）",
+            "(audio, {}, {}; cannot be played)",
             text(v, "mimeType"),
             size(&text(v, "data"))
         ),
@@ -152,23 +154,23 @@ fn content(v: &Value) -> Content {
             let about = if about.is_empty() {
                 about
             } else {
-                format!("，{about}")
+                format!(", {about}")
             };
-            format!("（一个链接：{name}{about}，{}）", text(v, "uri"))
+            format!("(a link: {name}{about}, {})", text(v, "uri"))
         }
         "resource" => {
             let inside = &v["resource"];
             let uri = text(inside, "uri");
             match inside.get("text").and_then(Value::as_str) {
-                Some(words) => format!("{uri}：\n{words}"),
+                Some(words) => format!("{uri}:\n{words}"),
                 None => format!(
-                    "（一个文件：{uri}，{}，{}，看不了）",
+                    "(a file: {uri}, {}, {}; cannot be shown)",
                     text(inside, "mimeType"),
                     size(&text(inside, "blob"))
                 ),
             }
         }
-        other => format!("（一份看不懂的内容，种类是 {other}）"),
+        other => format!("(content of unknown type {other})"),
     })
 }
 
@@ -196,12 +198,12 @@ mod tests {
             [
                 text("你好"),
                 Content::Picture(vec![1, 2, 3]),
-                text("（一张图片，但是数据坏了）"),
-                text("（一段声音，audio/wav，3 字节，听不了）"),
-                text("（一个链接：a.txt，说明，file:///a.txt）"),
-                text("file:///b.txt：\n内容"),
-                text("（一个文件：file:///c.bin，x/y，3 字节，看不了）"),
-                text("（一份看不懂的内容，种类是 new）"),
+                text("(an image, but its data is damaged)"),
+                text("(audio, audio/wav, 3 bytes; cannot be played)"),
+                text("(a link: a.txt, 说明, file:///a.txt)"),
+                text("file:///b.txt:\n内容"),
+                text("(a file: file:///c.bin, x/y, 3 bytes; cannot be shown)"),
+                text("(content of unknown type new)"),
             ]
         );
         assert_eq!(
@@ -214,10 +216,10 @@ mod tests {
         assert_eq!(result(&failed), Err("没有这个文件".into()));
         assert!(result(&json!({"isError": true}))
             .unwrap_err()
-            .contains("没有说原因"));
+            .contains("gave no reason"));
         assert!(result(&json!({"resultType": "input_required"}))
             .unwrap_err()
-            .contains("还不支持"));
+            .contains("not supported yet"));
     }
 
     #[test]

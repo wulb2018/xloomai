@@ -98,7 +98,7 @@ impl Pipe {
         });
         let mut stdin = wait
             .recv()
-            .map_err(|_| "启动时出错".to_string())?
+            .map_err(|_| "failed while starting".to_string())?
             .map_err(|e| process::failed(name, &e))?;
         // 对方不读的时候写会一直卡住，所以单独用一个线程写。
         let writer = thread::spawn(move || {
@@ -155,7 +155,7 @@ impl Pipe {
             }
             Err(RecvTimeoutError::Disconnected) => {
                 let why = lock(&self.0.state).ended.clone();
-                Err(Fault::Broken(why.unwrap_or_else(|| "断开了".into())))
+                Err(Fault::Broken(why.unwrap_or_else(|| "disconnected".into())))
             }
         }
     }
@@ -172,7 +172,7 @@ impl Pipe {
     pub fn close(&self) {
         // 写的线程随着发送端结束，程序的输入就关上了。
         lock(&self.0.lines).take();
-        self.0.end("已经停掉了".into());
+        self.0.end("already stopped".into());
         // 只有首个关闭者拿到 JoinHandle，重复 stop、abort 和 Drop 共享一个结果。
         let Some(workers) = lock(&self.1).take() else {
             return;
@@ -284,7 +284,7 @@ impl Shared {
             {
                 Ok(0) | Err(_) => break,
                 Ok(n) if n > MAX => {
-                    why = Some("它一次发来的内容太大".to_string());
+                    why = Some("it sent too much at once".to_string());
                     break;
                 }
                 Ok(_) => {}
@@ -301,10 +301,13 @@ impl Shared {
         let _ = errors.recv_timeout(Duration::from_millis(300));
         let why = why.unwrap_or_else(|| match &settled {
             Some((status, _)) => match status.code() {
-                Some(code) => format!("它的程序退出了，退出码 {code}{}", self.last_words()),
-                None => format!("它的程序被结束了{}", self.last_words()),
+                Some(code) => format!("its program exited with code {code}{}", self.last_words()),
+                None => format!("its program was terminated{}", self.last_words()),
             },
-            None => format!("未能确认它的程序已经退出{}", self.last_words()),
+            None => format!(
+                "could not confirm that its program exited{}",
+                self.last_words()
+            ),
         });
         self.end(why);
         settled.map(|(status, tree)| Settled {
@@ -375,7 +378,7 @@ impl Shared {
         let text = process::text(&tail[start..]);
         match text.trim() {
             "" => String::new(),
-            text => format!("。它最后写的是：\n{text}"),
+            text => format!("; its last output was:\n{text}"),
         }
     }
 }

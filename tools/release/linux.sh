@@ -48,6 +48,6 @@ for p in x xhost xtest; do install -m 755 "$work/target/x86_64-unknown-linux-gnu
 # README 里写的系统要求要和程序实际需要的一致。
 # 标着 WEAK 的是有就用、没有也行的。
 need=$(for p in x xhost xtest; do readelf -V "$name/$p"; done | grep 'Name: GLIBC_' | grep -v WEAK | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
-grep -q "glibc ${need#GLIBC_} " "$name/README.md" || { echo "程序要 $need，和 README 里写的不一致，请改 tools/release/docs.js" >&2; exit 1; }
+grep -q "glibc ${need#GLIBC_} " "$name/README.md" || { echo "the programs need $need, but the README says otherwise; update tools/release/docs.js" >&2; exit 1; }
 
 tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
