@@ -91,7 +91,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<EventWake, String> {
         if self.clock.is_virtual() {
-            return Err("offline：请使用 FakeEvents".into());
+            return Err("offline: use FakeEvents".into());
         }
         let (tx, rx) = mpsc::channel(AT_ONCE as usize);
         let wake = EventWake::default();
@@ -163,7 +163,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Events(events) = &site.what else {
-            return Err("事件授权无效".into());
+            return Err("invalid event grant".into());
         };
         let Some(turn) = self.turn(&site).await else {
             return Ok(Reply::Cancelled);

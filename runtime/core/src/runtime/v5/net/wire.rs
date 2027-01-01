@@ -30,19 +30,19 @@ fn set(dst: &mut [u8], v: usize) {
 }
 fn read(p: usize, n: usize) -> Result<Vec<u8>, String> {
     if p == 0 && n != 0 {
-        return Err("网络参数为空指针".into());
+        return Err("a network argument is a null pointer".into());
     }
-    guard::copy_in(p, n).ok_or_else(|| "网络参数无法读取".into())
+    guard::copy_in(p, n).ok_or_else(|| "cannot read a network argument".into())
 }
 fn bytes(d: &[u8], max: usize) -> Result<Vec<u8>, String> {
     let n = word(&d[8..]);
     if n > max {
-        return Err("网络字段过长".into());
+        return Err("a network field is too long".into());
     }
     read(word(d), n)
 }
 fn string(d: &[u8]) -> Result<String, String> {
-    String::from_utf8(bytes(d, 65536)?).map_err(|_| "网络字段不是 UTF-8".into())
+    String::from_utf8(bytes(d, 65536)?).map_err(|_| "a network field is not UTF-8".into())
 }
 fn headers(d: &[u8]) -> Result<Headers, String> {
     if word(d) == 0 {
@@ -51,7 +51,7 @@ fn headers(d: &[u8]) -> Result<Headers, String> {
     let h = read(word(d), 24)?;
     let n = word(&h[8..]);
     if n > 1024 || n > word(&h[16..]) {
-        return Err("网络头部数量无效".into());
+        return Err("invalid number of network headers".into());
     }
     read(word(&h), n * 32)?
         .as_chunks::<32>()
@@ -79,7 +79,7 @@ pub(super) fn request(member: usize, args: usize) -> Result<Request, String> {
     }
     let d = read(args, 56)?;
     let tag = u32::from_le_bytes(d[..4].try_into().unwrap());
-    let method = METHODS.get(tag as usize).ok_or("无效的方法")?.clone();
+    let method = METHODS.get(tag as usize).ok_or("invalid method")?.clone();
     Ok(Request {
         method,
         url: string(&d[8..])?,
@@ -178,9 +178,11 @@ pub(super) fn outgoing(args: usize) -> Result<(i64, socket::Message), String> {
     let d = read(args, 32)?;
     let body = bytes(&d[16..], 256 << 20)?;
     let message = match u32::from_le_bytes(d[8..12].try_into().unwrap()) {
-        0 => socket::Message::Text(String::from_utf8(body).map_err(|_| "网络字段不是 UTF-8")?),
+        0 => socket::Message::Text(
+            String::from_utf8(body).map_err(|_| "a network field is not UTF-8")?,
+        ),
         1 => socket::Message::Bytes(body),
-        _ => return Err("无效的消息".into()),
+        _ => return Err("invalid message".into()),
     };
     Ok((word(&d) as i64, message))
 }
@@ -232,7 +234,7 @@ pub(super) fn encode_request(heap: &Heap, r: Request) -> Result<Vec<u8>, String>
     d[0] = METHODS
         .iter()
         .position(|m| *m == r.method)
-        .ok_or("不支持的方法")? as u8;
+        .ok_or("unsupported method")? as u8;
     store(heap, &mut d[8..], r.url.as_bytes())?;
     put_headers(heap, &mut d[24..], &r.headers)?;
     store(heap, &mut d[32..], &r.body)?;

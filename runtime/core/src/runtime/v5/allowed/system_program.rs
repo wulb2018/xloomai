@@ -75,7 +75,9 @@ pub(super) fn failure(d: &Detail, cause: Cause) -> Reply {
 pub(super) fn answer(report: Report, limit: usize) -> Result<Reply, String> {
     let d = report.detail;
     let Ok(result) = report.result else {
-        let cause = d.failure.ok_or("程序调用失败但没有结构化原因")?;
+        let cause = d
+            .failure
+            .ok_or("a program call failed without a structured reason")?;
         return Ok(failure(&d, cause));
     };
     let mut out = Output::default();

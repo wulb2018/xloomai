@@ -11,7 +11,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() || bus.claimed.swap(true, Ordering::AcqRel) {
-            return Err("离线或设备清单授权已使用".into());
+            return Err("offline, or the device list grant was already used".into());
         }
         self.install_allowed(strand, key, What::Discovery(bus), false, wait)
     }
@@ -67,7 +67,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Discovery(bus) = &site.what else {
-            return Err("设备清单授权无效".into());
+            return Err("invalid device list grant".into());
         };
         let op = ["devices.power", "devices.scan", "devices.next"][member];
         if *bus.owner.get_or_init(|| self.vm.id) != self.vm.id {
@@ -82,7 +82,7 @@ impl Call<'_> {
         if member == 2 {
             let mut i = Input::new(&data);
             let (Some(seq), Some(ms)) = (i.i64(), i.i64()) else {
-                return Err("设备游标解码失败".into());
+                return Err("cannot decode the device cursor".into());
             };
             if seq < 0 || ms < 0 || seq > rx.borrow().sequence {
                 return Ok(Reply::Done(problem(op, bad(), None, None)));

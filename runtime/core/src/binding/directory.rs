@@ -38,7 +38,7 @@ fn identity(file: &File) -> io::Result<[u64; 3]> {
         return Err(io::Error::last_os_error());
     }
     if info[1..] == [0, 0] {
-        return Err(io::Error::other("目录缺少文件标识"));
+        return Err(io::Error::other("the directory has no file id"));
     }
     Ok(info)
 }
@@ -47,7 +47,9 @@ pub(crate) struct Cancel(File);
 impl Directory {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         if !path.is_absolute() {
-            return Err(io::Error::other("需要已授权的绝对目录"));
+            return Err(io::Error::other(
+                "expected the absolute path of a granted directory",
+            ));
         }
         let mut opts = File::options();
         #[cfg(windows)]
@@ -60,13 +62,13 @@ impl Directory {
         let file = opts.open(path)?;
         let meta = file.metadata()?;
         if !meta.is_dir() || meta.is_symlink() {
-            return Err(io::Error::other("目录类型无效"));
+            return Err(io::Error::other("invalid directory type"));
         }
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
             if meta.file_attributes() & 0x400 != 0 {
-                return Err(io::Error::other("不能观察重解析点"));
+                return Err(io::Error::other("cannot watch a reparse point"));
             }
         }
         Ok(Self(
@@ -81,7 +83,7 @@ impl Directory {
         {
             let file = Self::open(&self.1)?.0;
             if identity(&file)? != identity(&self.0)? {
-                return Err(io::Error::other("授权目录已被替换"));
+                return Err(io::Error::other("the granted directory was replaced"));
             }
             Ok(file)
         }
@@ -149,7 +151,7 @@ impl<'a> Loan<'a> {
             cancel.0.as_raw_handle() as isize,
         );
         if unsafe { set(pair.0, pair.1) } != 1 {
-            return Err("目录借用冲突".into());
+            return Err("the directory is already borrowed".into());
         }
         Ok(Self {
             _library: lib,

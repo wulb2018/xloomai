@@ -2,7 +2,9 @@
 use std::{env, path::Path, time::Duration};
 use x_runtime::{Access, Field, Plan, Runtime, State};
 fn main() -> Result<(), String> {
-    let path = env::args_os().nth(1).ok_or("需要提供 PerfTuner 镜像")?;
+    let path = env::args_os()
+        .nth(1)
+        .ok_or("expected the PerfTuner image")?;
     let fps = env::args()
         .nth(2)
         .unwrap_or_else(|| "30".into())
@@ -29,7 +31,7 @@ fn main() -> Result<(), String> {
     let state = rt.state(id);
     let show = || {
         println!(
-            "mode {}，lod_bias {}",
+            "mode {}, lod_bias {}",
             mode.read()[0],
             f32::from_le_bytes(lod.read().try_into().unwrap())
         )
@@ -40,9 +42,12 @@ fn main() -> Result<(), String> {
         println!("{e:?}")
     }
     show();
-    println!("拆出后线内存 {} 字节", rt.live_region_bytes());
+    println!(
+        "strand memory after removal: {} bytes",
+        rt.live_region_bytes()
+    );
     if state != Some(State::Active) {
-        return Err(format!("未完成织入 {state:?}"));
+        return Err(format!("weaving did not finish: {state:?}"));
     }
     Ok(())
 }

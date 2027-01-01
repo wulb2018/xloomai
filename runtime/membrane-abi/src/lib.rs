@@ -24,11 +24,11 @@ pub extern "C" fn xm_error() -> *const c_char {
 }
 unsafe fn name<'a>(s: *const c_char) -> Result<&'a str, String> {
     if s.is_null() {
-        return Err("缺少共享区名".into());
+        return Err("missing shared region name".into());
     }
     CStr::from_ptr(s)
         .to_str()
-        .map_err(|_| "共享区名不是 UTF-8".into())
+        .map_err(|_| "the shared region name is not UTF-8".into())
 }
 #[no_mangle]
 pub unsafe extern "C" fn xm_create(s: *const c_char, n: usize) -> *mut Segment {
@@ -64,9 +64,9 @@ unsafe fn check<'a>(
     p: *const u8,
     n: usize,
 ) -> Result<&'a Segment, String> {
-    let m = h.as_ref().ok_or("共享区句柄为空")?;
+    let m = h.as_ref().ok_or("the shared region handle is null")?;
     if p.is_null() && n != 0 {
-        return Err("缓冲区为空".into());
+        return Err("the buffer is null".into());
     }
     m.check_range(off, n)?;
     Ok(m)
@@ -111,7 +111,7 @@ pub unsafe extern "C" fn xm_write(h: *const Segment, off: usize, p: *const u8, n
 pub unsafe extern "C" fn xm_notify(h: *const Segment) -> i32 {
     finish(
         h.as_ref()
-            .ok_or("共享区句柄为空".into())
+            .ok_or("the shared region handle is null".into())
             .and_then(Segment::notify)
             .map(|_| 0),
         -1,

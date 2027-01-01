@@ -70,7 +70,7 @@ impl Source {
             thread::Builder::new()
                 .name("x-membrane".into())
                 .spawn(move || shared.run())
-                .map_err(|e| format!("无法启动膜的监听线程，{e}"))?
+                .map_err(|e| format!("cannot start the membrane listener thread: {e}"))?
         };
         Ok(Self {
             shared,
@@ -92,7 +92,7 @@ impl Source {
         let link = self.shared.link.lock().unwrap();
         link.segment
             .clone()
-            .ok_or_else(|| format!("共享区 {} 不在", self.shared.name))
+            .ok_or_else(|| format!("shared region {} is missing", self.shared.name))
     }
     /// 创建者已经离开，并且没有线再用它，就关掉，好让创建者重新创建。
     pub(super) fn release(&self, used: impl Fn(StrandId) -> bool) {

@@ -47,9 +47,12 @@ impl StoredDraft {
             })
     }
     fn open(&self) -> Result<Saved, String> {
-        let saved = self.key.take().ok_or("草稿已释放或已换代")?;
+        let saved = self
+            .key
+            .take()
+            .ok_or("the draft was discarded or replaced")?;
         if self.deadline.is_some_and(|end| self.clock.instant() >= end) {
-            return Err("草稿已过期".into());
+            return Err("the draft has expired".into());
         }
         Ok(saved)
     }
@@ -78,19 +81,28 @@ impl Runtime {
         timeout: Option<Duration>,
     ) -> Result<StoredDraft, String> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let draft = output.draft.as_ref().ok_or("不是草稿")?;
+        let draft = output.draft.as_ref().ok_or("this is not a draft")?;
         let st = self.st();
-        let f = st.strands.get(&draft.id).ok_or("工具已拆出")?;
+        let f = st.strands.get(&draft.id).ok_or("the tool was removed")?;
         if !Arc::ptr_eq(&draft.generation, &f.calls) || !f.calls.is_open() {
-            return Err("草稿已失效".into());
+            return Err("the draft is no longer valid".into());
         }
-        let store = &f.native.as_ref().ok_or("实例未激活")?.drafts;
+        let store = &f
+            .native
+            .as_ref()
+            .ok_or("the instance is not active")?
+            .drafts;
         let key = Arc::new(Key {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             store: Arc::downgrade(store),
         });
         let deadline = timeout
-            .map(|d| self.clock.instant().checked_add(d).ok_or("草稿有效期过长"))
+            .map(|d| {
+                self.clock
+                    .instant()
+                    .checked_add(d)
+                    .ok_or("the draft lifetime is too long")
+            })
             .transpose()?;
         let mut drafts = store.lock().unwrap();
         let timer = deadline.map(|at| self.clock.notify_at(at, Waker::from(key.clone())));

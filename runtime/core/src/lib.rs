@@ -17,7 +17,7 @@
     all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 )))]
-compile_error!("x_runtime 目前只支持 Windows x64 MSVC 和 Linux x86_64 glibc");
+compile_error!("x_runtime only supports Windows x64 MSVC and Linux x86_64 glibc");
 
 pub mod binding;
 pub mod consent;
@@ -71,7 +71,7 @@ pub use runtime::v5::{JobPolicy, JobSupervisor};
 pub use runtime::v5::{LocalPort, ViewObject, ViewPolicy};
 pub use runtime::v5::{Network, NetworkPort, Service};
 pub use runtime::{
-    Catalog, Change, ConnectionCounts, Event, GrantCounts, Health, ResourceSnapshot, Runtime,
+    Catalog, Change, ConnectionCounts, DownCode, Event, GrantCounts, Health, ResourceSnapshot, Runtime,
     State, StrandId,
 };
 pub use tools::{CallError, ToolRef};

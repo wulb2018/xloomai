@@ -11,7 +11,7 @@ $work = Join-Path $repo 'target/r1-regression'
 $source = Join-Path $Prototype 'capsules'
 $inputs = Get-ChildItem -LiteralPath $source -Directory |
     Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Cargo.toml') }
-if (!$inputs) { throw "未找到阶段 0 的镜像源码 $source" }
+if (!$inputs) { throw "cannot find the stage 0 image sources in $source" }
 
 function Write-R1Source([string]$RelativePath, [string]$Content) {
     $path = Join-Path $work $RelativePath
@@ -59,12 +59,12 @@ if ($Lifecycle) {
     # 这两个用例要用系统 DLL 和系统加载器，只有 Windows 上有。
     foreach ($case in 'mapper_refuses_ordinary_dlls', 'system_loader_runs_the_same_capsules') {
         $head = "fn $case("
-        if (!$suite.Contains($head)) { throw "原型回归里找不到用例 $case" }
+        if (!$suite.Contains($head)) { throw "cannot find case $case in the prototype regression tests" }
         $suite = $suite.Replace($head, "#[cfg(windows)]`n$head")
     }
     # 新版 cargo 改了测试程序的存放位置，所以从它所在的目录逐级向上找镜像。
     $fixed = 'exe.parent().unwrap().parent().unwrap()'
-    if (!$suite.Contains($fixed)) { throw '原型回归里找不到定位镜像的代码' }
+    if (!$suite.Contains($fixed)) { throw 'cannot find the code that locates images in the prototype regression tests' }
     $suite = $suite.Replace($fixed, 'exe.ancestors().skip(1).find(|d| d.join(format!("{name}.xs")).exists()).unwrap_or(&exe)')
     $suite = $suite.Replace('use std::path::{Path, PathBuf};', "#![cfg_attr(not(windows), allow(unused_imports))]`nuse std::path::{Path, PathBuf};")
     Write-R1Source 'tests/lifecycle.rs' $suite
@@ -77,14 +77,14 @@ if ($Release) {
     $profileName = 'release'
 }
 cargo build --workspace @options
-if ($LASTEXITCODE) { throw 'R1 镜像构建失败' }
+if ($LASTEXITCODE) { throw 'cannot build the R1 images' }
 $out = Join-Path $work "target/$profileName"
 foreach ($dir in $inputs) {
     $name = $dir.Name
     Copy-Item -LiteralPath (Join-Path $out "$name.dll") -Destination (Join-Path $out "$name.xs")
 }
-Write-Output "已生成 $($inputs.Count) 份 .xs 镜像，位于 $out"
+Write-Output "built $($inputs.Count) .xs images in $out"
 if ($Lifecycle) {
     cargo test --test lifecycle @options
-    if ($LASTEXITCODE) { throw '原型回归未通过' }
+    if ($LASTEXITCODE) { throw 'the prototype regression tests failed' }
 }

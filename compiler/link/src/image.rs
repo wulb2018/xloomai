@@ -22,17 +22,17 @@ pub fn validate_image(bytes: &[u8]) -> Result<()> {
     ensure!(
         nt.file_header.machine.get(LE) == pe::IMAGE_FILE_MACHINE_AMD64
             && nt.file_header.characteristics.get(LE) & pe::IMAGE_FILE_DLL != 0,
-        "需要 x64 DLL 镜像"
+        "expected an x64 DLL image"
     );
     let opt = &nt.optional_header;
     ensure!(
         opt.address_of_entry_point.get(LE) == 0,
-        "线镜像不允许有 DllMain"
+        "a strand image cannot have a DllMain"
     );
     ensure!(
         opt.section_alignment.get(LE) == 4096
             && (1..=256 << 20).contains(&opt.size_of_image.get(LE)),
-        "镜像节对齐或尺寸无效"
+        "invalid section alignment or size in the image"
     );
     for dir in [
         pe::IMAGE_DIRECTORY_ENTRY_IMPORT,
@@ -43,40 +43,45 @@ pub fn validate_image(bytes: &[u8]) -> Result<()> {
     ] {
         ensure!(
             file.data_directory(dir).is_none(),
-            "线镜像带有宿主不支持的 PE 目录 {dir}"
+            "the strand image has PE directory {dir}, which the host does not support"
         );
     }
     let blocks = file
         .data_directories()
         .relocation_blocks(bytes, &file.section_table())?
-        .context("线镜像缺少基址重定位")?;
+        .context("the strand image has no base relocations")?;
     let mut next = 0;
     for block in blocks {
         let block = block?;
         let page = block.virtual_address();
         ensure!(
             page % 4096 == 0 && page >= next,
-            "基址重定位表损坏，页 {page:#x} 没有对齐或顺序不对"
+            "damaged base relocation table: page {page:#x} is misaligned or out of order"
         );
-        next = page.checked_add(4096).context("重定位页越界")?;
+        next = page
+            .checked_add(4096)
+            .context("relocation page out of bounds")?;
         for r in block {
             ensure!(
                 r.typ == pe::IMAGE_REL_BASED_DIR64
                     && r.virtual_address <= opt.size_of_image.get(LE).saturating_sub(8),
-                "基址重定位表损坏，位置 {:#x}，类型 {}",
+                "damaged base relocation table: position {:#x}, type {}",
                 r.virtual_address,
                 r.typ
             );
         }
     }
-    let exports = file.export_table()?.context("没有导出表")?.exports()?;
+    let exports = file
+        .export_table()?
+        .context("missing export table")?
+        .exports()?;
     ensure!(
         exports.len() == 1 && exports[0].name == Some(entry_symbol().as_bytes()),
-        "线镜像应只导出 {}",
+        "a strand image must export only {}",
         entry_symbol()
     );
     let ExportTarget::Address(rva) = exports[0].target else {
-        bail!("不允许转发导出")
+        bail!("forwarded exports are not allowed")
     };
     let sections = file.section_table();
     let exec = pe::IMAGE_SCN_MEM_EXECUTE;
@@ -84,14 +89,14 @@ pub fn validate_image(bytes: &[u8]) -> Result<()> {
     for s in sections.iter() {
         ensure!(
             s.characteristics.get(LE) & wx != wx,
-            "存在同时可写可执行的节"
+            "a section is both writable and executable"
         );
     }
     ensure!(
         sections
             .section_containing(rva)
             .is_some_and(|s| s.characteristics.get(LE) & exec != 0),
-        "线入口不在代码节中"
+        "the strand entry is not in a code section"
     );
     Ok(())
 }
@@ -144,7 +149,9 @@ fn sort_relocations(object: &mut [u8]) -> Result<()> {
     }
     for (at, len) in tables {
         let (table, _) = pod::slice_from_bytes_mut::<pe::ImageRelocation>(&mut object[at..], len)
-            .map_err(|()| anyhow!("目标文件的重定位表越界"))?;
+            .map_err(|()| {
+            anyhow!("the relocation table of the object file is out of bounds")
+        })?;
         table.sort_by_key(|r| r.virtual_address.get(LE));
     }
     Ok(())
@@ -157,7 +164,7 @@ pub fn link(object: &[u8], out: &Path) -> Result<()> {
     ensure!(
         out.extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("xs")),
-        "输出文件必须以 .xs 结尾"
+        "the output file must end in `.xs`"
     );
     let parent = out
         .parent()
@@ -172,17 +179,17 @@ pub fn link(object: &[u8], out: &Path) -> Result<()> {
             validate_image(&fs::read(&image)?)?;
         }
         None => {
-            let bytes = crate::pe::image(object, entry_symbol()).context("链接失败")?;
+            let bytes = crate::pe::image(object, entry_symbol()).context("linking failed")?;
             validate_image(&bytes)?;
             fs::write(&image, bytes)?;
         }
     }
-    fs::rename(image, out).with_context(|| format!("无法写入 {}", out.display()))
+    fs::rename(image, out).with_context(|| format!("cannot write {}", out.display()))
 }
 
 fn with_lld(object: &[u8], dir: &Path, lld: &Path) -> Result<()> {
     let mut object = object.to_vec();
-    sort_relocations(&mut object).context("目标文件无效")?;
+    sort_relocations(&mut object).context("invalid object file")?;
     fs::write(dir.join("strand.obj"), object)?;
     let result = Command::new(lld)
         .current_dir(dir)
@@ -203,10 +210,10 @@ fn with_lld(object: &[u8], dir: &Path, lld: &Path) -> Result<()> {
         .arg(format!("/export:{}", entry_symbol()))
         .arg("strand.obj")
         .output()
-        .with_context(|| format!("无法启动 {}", lld.display()))?;
+        .with_context(|| format!("cannot start {}", lld.display()))?;
     ensure!(
         result.status.success(),
-        "链接失败 {}{}",
+        "linking failed {}{}",
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );

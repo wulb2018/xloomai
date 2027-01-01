@@ -64,7 +64,7 @@ fn field<const N: usize>(b: &[u8], off: usize) -> Result<[u8; N], String> {
     off.checked_add(N)
         .and_then(|end| b.get(off..end))
         .map(|s| s.try_into().unwrap())
-        .ok_or_else(|| format!("PE 头越界（偏移 {off:#x}）"))
+        .ok_or_else(|| format!("PE header out of bounds (offset {off:#x})"))
 }
 fn u16_at(b: &[u8], off: usize) -> Result<u16, String> {
     Ok(u16::from_le_bytes(field(b, off)?))
@@ -82,32 +82,32 @@ fn align_up(x: usize, a: usize) -> usize {
 
 impl MappedImage {
     pub fn load(path: &Path) -> Result<MappedImage, String> {
-        let bytes =
-            std::fs::read(path).map_err(|e| format!("读取线 {} 失败：{e}", path.display()))?;
-        Self::from_bytes(&bytes).map_err(|e| format!("{}：{e}", path.display()))
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("cannot read strand {}: {e}", path.display()))?;
+        Self::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<MappedImage, String> {
         // ---- 头部校验 ----
         if u16_at(b, 0)? != 0x5A4D {
-            return Err("不是 PE 文件（缺少 MZ 头）".into());
+            return Err("not a PE file (missing MZ header)".into());
         }
         let nt = u32_at(b, 0x3C)? as usize;
         if u32_at(b, nt)? != 0x4550 {
-            return Err("不是 PE 文件（缺少 PE 签名）".into());
+            return Err("not a PE file (missing PE signature)".into());
         }
         let fh = nt + 4;
         if u16_at(b, fh)? != 0x8664 {
-            return Err("只支持 x86-64 镜像".into());
+            return Err("only x86-64 images are supported".into());
         }
         let nsec = u16_at(b, fh + 2)? as usize;
         let opt_size = u16_at(b, fh + 16)? as usize;
         if u16_at(b, fh + 18)? & 0x2000 == 0 {
-            return Err("不是 DLL 镜像".into());
+            return Err("not a DLL image".into());
         }
         let opt = fh + 20;
         if u16_at(b, opt)? != 0x20B {
-            return Err("需要 PE32+ 格式".into());
+            return Err("expected the PE32+ format".into());
         }
         let entry = u32_at(b, opt + 16)?;
         let preferred = u64_at(b, opt + 24)?;
@@ -126,34 +126,36 @@ impl MappedImage {
         for (i, what) in [
             (
                 DIR_IMPORT,
-                "导入表：线不能依赖任何 DLL，外部能力只能经 HostApi 获得",
+                "an import table: a strand cannot depend on any DLL, it reaches the outside only through HostApi",
             ),
-            (DIR_DELAY_IMPORT, "延迟导入表"),
-            (DIR_TLS, "线程局部存储（TLS）"),
+            (DIR_DELAY_IMPORT, "a delay import table"),
+            (DIR_TLS, "thread-local storage (TLS)"),
             (
                 DIR_LOAD_CONFIG,
-                "加载配置（CFG / 安全 cookie，需要 C 运行库）",
+                "a load configuration (CFG / security cookie, which needs the C runtime)",
             ),
-            (DIR_CLR, ".NET 元数据"),
+            (DIR_CLR, ".NET metadata"),
         ] {
             if dir(i)?.1 != 0 {
-                return Err(format!("拒绝映射：镜像带{what}"));
+                return Err(format!("refused to map: the image has {what}"));
             }
         }
         if entry != 0 {
-            return Err("拒绝映射：镜像有入口函数（DllMain），线不允许在加载时执行代码".into());
+            return Err("refused to map: the image has an entry function (DllMain); a strand cannot run code while loading".into());
         }
         if sect_align != PAGE {
-            return Err(format!("节对齐必须是 4 KiB，实际 {sect_align}"));
+            return Err(format!(
+                "section alignment must be 4 KiB, found {sect_align}"
+            ));
         }
         if size == 0 || size > MAX_IMAGE || hdr_size > size || hdr_size > b.len() {
-            return Err("镜像尺寸字段不合理".into());
+            return Err("unreasonable image size field".into());
         }
 
         // ---- 申请地址空间，先全部可读写 ----
         let base = os::map(size);
         if base.is_null() {
-            return Err(format!("申请 {size} 字节地址空间失败"));
+            return Err(format!("cannot reserve {size} bytes of address space"));
         }
         // 从这里起任何错误返回都会经 Drop 归还地址空间。
         let mut img = MappedImage {
@@ -187,12 +189,12 @@ impl MappedImage {
             let mem_size = if vsize == 0 { raw_size } else { vsize };
             let copy = raw_size.min(mem_size);
             if va < hdr_size || va.checked_add(mem_size).is_none_or(|e| e > size) {
-                return Err(format!("节 {name} 超出镜像范围"));
+                return Err(format!("section {name} is outside the image"));
             }
             let src = raw_ptr
                 .checked_add(copy)
                 .and_then(|e| b.get(raw_ptr..e))
-                .ok_or_else(|| format!("节 {name} 的文件数据越界"))?;
+                .ok_or_else(|| format!("the file data of section {name} is out of bounds"))?;
             unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), base.add(va), copy) };
             layout.push((name, va, mem_size, chars));
         }
@@ -203,13 +205,13 @@ impl MappedImage {
         let rend = rrva
             .checked_add(rsize)
             .filter(|e| *e <= size)
-            .ok_or("重定位表越界")?;
+            .ok_or("relocation table out of bounds")?;
         let mut off = rrva;
         while off + 8 <= rend {
             let page = img.rd32(off)? as usize;
             let block = img.rd32(off + 4)? as usize;
             if block < 8 || off + block > rend {
-                return Err("重定位块损坏".into());
+                return Err("damaged relocation block".into());
             }
             for k in 0..(block - 8) / 2 {
                 let e = img.rd16(off + 8 + 2 * k)?;
@@ -218,7 +220,7 @@ impl MappedImage {
                     10 => {
                         let at = page + (e & 0xFFF) as usize;
                         if at + 8 > size {
-                            return Err("重定位目标越界".into());
+                            return Err("relocation target out of bounds".into());
                         }
                         unsafe {
                             let p = base.add(at) as *mut u64;
@@ -226,7 +228,7 @@ impl MappedImage {
                         }
                         img.info.relocations += 1;
                     }
-                    t => return Err(format!("不支持的重定位类型 {t}")),
+                    t => return Err(format!("unsupported relocation type {t}")),
                 }
             }
             off += block;
@@ -235,7 +237,7 @@ impl MappedImage {
         // ---- 导出表：找 x_strand_v0 ----
         let (erva, esize) = dir(DIR_EXPORT)?;
         if esize == 0 {
-            return Err("没有导出表，不是 X 线".into());
+            return Err("no export table, so this is not an X strand".into());
         }
         let nfun = img.rd32(erva + 20)? as usize;
         let nnames = img.rd32(erva + 24)? as usize;
@@ -247,18 +249,21 @@ impl MappedImage {
             let name = img.cstr(img.rd32(anames + 4 * k)? as usize)?;
             let ord = img.rd16(aord + 2 * k)? as usize;
             if ord >= nfun {
-                return Err("导出序号越界".into());
+                return Err("export ordinal out of bounds".into());
             }
             let frva = img.rd32(afun + 4 * ord)?;
             if (frva as usize) >= erva && (frva as usize) < erva + esize {
-                return Err(format!("导出 {name} 是转发项，线不允许转发到别的 DLL"));
+                return Err(format!(
+                    "export {name} is forwarded; a strand cannot forward to another DLL"
+                ));
             }
             if name.as_bytes() == x_abi::ENTRY_SYMBOL.strip_suffix(&[0]).unwrap() {
                 entry_rva = Some(frva as usize);
             }
             img.info.exports.push((name, frva));
         }
-        let entry_rva = entry_rva.ok_or("没有导出 x_strand_v0，不是 X 线")?;
+        let entry_rva =
+            entry_rva.ok_or("x_strand_v0 is not exported, so this is not an X strand")?;
 
         // ---- 页保护：W^X ----
         img.protect(0, hdr_size, Protect::Read)?;
@@ -268,7 +273,11 @@ impl MappedImage {
                 continue;
             }
             let (prot, label) = match (chars & SCN_EXECUTE != 0, chars & SCN_WRITE != 0) {
-                (true, true) => return Err(format!("节 {name} 同时可写可执行，违反 W^X")),
+                (true, true) => {
+                    return Err(format!(
+                        "section {name} is both writable and executable, which breaks W^X"
+                    ))
+                }
                 (true, false) => (Protect::Execute, "r-x"),
                 (false, true) => (Protect::Write, "rw-"),
                 (false, false) => (Protect::Read, "r--"),
@@ -285,7 +294,7 @@ impl MappedImage {
             });
         }
         if !entry_executable {
-            return Err("x_strand_v0 不在可执行节里".into());
+            return Err("x_strand_v0 is not in an executable section".into());
         }
         os::flush_code(base, size);
 
@@ -295,7 +304,7 @@ impl MappedImage {
             let table = unsafe { base.add(xrva) } as *mut c_void;
             let n = (xsize / 12) as u32;
             if !unsafe { os::add_unwind(table, n, base as u64) } {
-                return Err("登记异常展开表失败".into());
+                return Err("cannot register the exception unwind table".into());
             }
             img.unwind = table;
             img.info.unwind_entries = n as usize;
@@ -309,13 +318,13 @@ impl MappedImage {
         let f: extern "win64" fn() -> *const StrandDesc =
             unsafe { std::mem::transmute(base.add(entry_rva)) };
         let desc =
-            guard::call(|| f()).map_err(|e| format!("x_strand_v0 出故障：{}", e.describe()))?;
+            guard::call(|| f()).map_err(|e| format!("x_strand_v0 crashed: {}", e.describe()))?;
         let lo = base as usize;
         if !desc.is_aligned()
             || (desc as usize) < lo
             || (desc as usize - lo) > size.saturating_sub(std::mem::size_of::<StrandDesc>())
         {
-            return Err("x_strand_v0 返回的描述不在镜像内".into());
+            return Err("the descriptor from x_strand_v0 is outside the image".into());
         }
         let version = unsafe { (*desc).abi_version };
         if !matches!(
@@ -323,7 +332,7 @@ impl MappedImage {
             ABI_VERSION | x_abi::v5::VERSION | x_abi::v6::VERSION
         ) {
             return Err(format!(
-                "ABI 版本不符：线 {version}，运行时支持 v4、v5 和 v6"
+                "the ABI version does not match: the strand uses {version}, the runtime supports v4, v5 and v6"
             ));
         }
         // 先以整数检查地址。空指针本身就不能解释成 Rust 的函数指针。
@@ -333,11 +342,11 @@ impl MappedImage {
                 .checked_add(std::mem::size_of::<x_abi::v5::Descriptor>())
                 .is_none_or(|end| end > size)
         {
-            return Err("ABI v5/v6 描述符超出镜像".into());
+            return Err("the ABI v5/v6 descriptor is outside the image".into());
         }
         let activate = unsafe { std::ptr::addr_of!((*desc).activate).cast::<usize>().read() };
         if !img.executable(activate) {
-            return Err("织入函数不在可执行节里".into());
+            return Err("the weave function is not in an executable section".into());
         }
         img.desc = desc;
         Ok(img)
@@ -345,31 +354,31 @@ impl MappedImage {
 
     fn rd16(&self, off: usize) -> Result<u16, String> {
         if off + 2 > self.size {
-            return Err(format!("镜像内读取越界（{off:#x}）"));
+            return Err(format!("image read out of bounds ({off:#x})"));
         }
         Ok(unsafe { (self.base.add(off) as *const u16).read_unaligned() })
     }
 
     fn rd32(&self, off: usize) -> Result<u32, String> {
         if off + 4 > self.size {
-            return Err(format!("镜像内读取越界（{off:#x}）"));
+            return Err(format!("image read out of bounds ({off:#x})"));
         }
         Ok(unsafe { (self.base.add(off) as *const u32).read_unaligned() })
     }
 
     fn cstr(&self, off: usize) -> Result<String, String> {
         if off >= self.size {
-            return Err("导出名越界".into());
+            return Err("export name out of bounds".into());
         }
         let mut end = off;
         while end < self.size && unsafe { *self.base.add(end) } != 0 {
             end += 1;
             if end - off > 256 {
-                return Err("导出名过长".into());
+                return Err("the export name is too long".into());
             }
         }
         if end == self.size {
-            return Err("导出名缺少结束符".into());
+            return Err("the export name has no terminator".into());
         }
         let s = unsafe { std::slice::from_raw_parts(self.base.add(off), end - off) };
         Ok(String::from_utf8_lossy(s).into_owned())
@@ -377,7 +386,7 @@ impl MappedImage {
 
     fn protect(&self, off: usize, len: usize, how: Protect) -> Result<(), String> {
         if !unsafe { os::protect(self.base.add(off), align_up(len, PAGE), how) } {
-            return Err(format!("设置页保护失败（偏移 {off:#x}）"));
+            return Err(format!("cannot set page protection (offset {off:#x})"));
         }
         Ok(())
     }
@@ -391,9 +400,9 @@ impl MappedImage {
         let rva = (name.ptr as usize).wrapping_sub(self.base as usize);
         let bytes = self.bytes(rva, name.len);
         if bytes.len() != name.len {
-            return Err("线名越界".into());
+            return Err("strand name out of bounds".into());
         }
-        std::str::from_utf8(bytes).map_err(|_| "线名含有无效 UTF-8".into())
+        std::str::from_utf8(bytes).map_err(|_| "the strand name has invalid UTF-8".into())
     }
 
     pub fn base(&self) -> *const u8 {

@@ -50,7 +50,7 @@ impl Runtime {
             || b.assets.values().map(String::len).sum::<usize>() > 786432
             || serde_json::to_vec(&b.init()).map_or(true, |s| s.len() > 1048576)
         {
-            return Err("本地页面清单或选择权限无效".into());
+            return Err("invalid local page list or selection permission".into());
         }
         let policy = Desktop {
             provider: b.provider.clone(),

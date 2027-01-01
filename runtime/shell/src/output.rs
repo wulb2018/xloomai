@@ -90,9 +90,9 @@ impl Unread {
             }
             let lines = match self.skipped_lines {
                 0 => String::new(),
-                n => format!("{n} 行，"),
+                n => format!("{n} lines, "),
             };
-            out += &format!("……中间省略了 {lines}{} 个字……\n", self.skipped_chars);
+            out += &format!("... skipped {lines}{} characters ...\n", self.skipped_chars);
         }
         out.extend(self.tail.drain(..).map(|(text, _)| text));
         (self.head_chars, self.tail_chars) = (0, 0);

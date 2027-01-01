@@ -44,11 +44,15 @@ pub fn refuse(command: &str) -> Option<String> {
     };
     if let Some(why) = &found.parsed.error {
         let hint = match command.contains("&&") || command.contains("||") {
-            true if cfg!(windows) => "。这里是 PowerShell 5.1，`a && b` 要写成 `a; if ($?) { b }`",
+            true if cfg!(windows) => {
+                "; this is PowerShell 5.1, so write `a && b` as `a; if ($?) { b }`"
+            }
             _ => "",
         };
         let why = why.trim_end_matches(['。', '.']);
-        return Some(format!("命令的写法不对，没有运行。{why}{hint}"));
+        return Some(format!(
+            "the command is not valid and was not run; {why}{hint}"
+        ));
     }
     let writes = found.parsed.writes.iter().chain(&found.writes);
     let written = writes.filter_map(Word::text).find(|f| is_source(f));
@@ -285,10 +289,10 @@ fn is_source(file: &str) -> bool {
 }
 
 fn no_file(file: &str) -> String {
-    format!("不能写 {file}：应用的代码只能用 X 写")
+    format!("cannot write {file}: application code can only be written in X")
 }
 fn no_code(what: &str) -> String {
-    format!("不能用 {what}：它运行拼出来的代码，看不出会做什么。请直接写要运行的命令")
+    format!("cannot use {what}: it runs code that is put together at run time, so it is not clear what it does; write the command directly")
 }
 
 fn refuse_call(call: &[Word]) -> Option<String> {
@@ -296,14 +300,14 @@ fn refuse_call(call: &[Word]) -> Option<String> {
         (Word::Text(name), args) => (name, args),
         (Word::Unknown(text), _) => {
             return Some(format!(
-                "看不出 {text} 会运行什么程序，请直接写程序的名字或者完整路径"
+                "it is not clear which program {text} runs; write the program name or its full path"
             ))
         }
         _ => return None,
     };
     let only_x = |what: &str| {
         Some(format!(
-            "不能运行 {what}：应用的代码只能用 X 写。要算东西、处理数据，写成 X 的工具，或者用 {} 自己的命令",
+            "cannot run {what}: application code can only be written in X; to compute or process data, write a tool in X or use the built-in commands of {}",
             if cfg!(windows) { "PowerShell" } else { "sh" }
         ))
     };
@@ -316,7 +320,7 @@ fn refuse_call(call: &[Word]) -> Option<String> {
     match program {
         "powershell" | "pwsh" => {
             return Some(format!(
-                "不用再套一层 {name}，命令本来就在 PowerShell 里运行，直接写就行"
+                "remove {name}: the command already runs in PowerShell"
             ))
         }
         "invoke-expression" | "iex" | "eval" | "add-type" => return Some(no_code(name)),
@@ -326,7 +330,7 @@ fn refuse_call(call: &[Word]) -> Option<String> {
             let starts = |t: &str| ["win32_process", "process"].contains(&&*t.to_lowercase());
             if texts().any(starts) && texts().any(|t| t.eq_ignore_ascii_case("create")) {
                 return Some(format!(
-                    "不能用 {name} 启动程序，这样启动的停不下来。请直接写要运行的命令"
+                    "cannot start a program with {name}, because it could not be stopped; write the command directly"
                 ));
             }
         }
@@ -341,7 +345,9 @@ fn refuse_call(call: &[Word]) -> Option<String> {
             return texts().find(|t| is_source(t)).map(no_file);
         }
         "cmd" if after_c(args).is_empty() => {
-            return Some("cmd 要写成 `cmd /c 命令`，不能让它从别处读命令".into())
+            return Some(
+                "write `cmd /c command`; cmd cannot read commands from somewhere else".into(),
+            )
         }
         _ => {}
     }
@@ -439,15 +445,15 @@ enum Warning {
 }
 use Warning::*;
 const WARNINGS: [&str; 9] = [
-    "会清空磁盘或者分区",
-    "会关机、重启或者注销",
-    "会删除文件",
-    "会改注册表",
-    "会停掉别的程序或者服务",
-    "会丢掉没有提交的改动",
-    "会安装或者卸载程序",
-    "会改系统的设置",
-    "会用管理员的身份运行",
+    "erases a disk or a partition",
+    "shuts down or restarts the computer, or signs out",
+    "deletes files",
+    "changes the registry",
+    "stops other programs or services",
+    "discards changes that are not committed",
+    "installs or uninstalls programs",
+    "changes system settings",
+    "runs as administrator",
 ];
 const DANGERS: &[(Warning, &str)] = &[
     (

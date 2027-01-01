@@ -11,7 +11,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行启动器".into());
+            return Err("offline: cannot grant launchers".into());
         }
         self.install_allowed(strand, key, What::Launcher(launcher), false, wait)
     }
@@ -103,7 +103,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Launcher(l) = &site.what else {
-            return Err("启动器授权无效".into());
+            return Err("invalid launcher grant".into());
         };
         let l = l.clone();
         let op = ["launcher.read", "launcher.evidence", "launcher.advance"][member];

@@ -72,7 +72,7 @@ pub fn parse(command: &str) -> Result<Parsed, String> {
     for record in text.split_terminator('\u{1e}') {
         let fields: Vec<_> = record.split('\u{1f}').collect();
         match fields[..] {
-            ["E", line, why] => parsed.error = Some(format!("第 {line} 行：{why}")),
+            ["E", line, why] => parsed.error = Some(format!("line {line}: {why}")),
             ["C", ref words @ ..] => parsed.calls.push(words.iter().map(|w| word(w)).collect()),
             ["M", on, name, ref args @ ..] => parsed.methods.push(Method {
                 on: on.to_lowercase(),
@@ -80,7 +80,7 @@ pub fn parse(command: &str) -> Result<Parsed, String> {
                 args: args.iter().map(|w| word(w)).collect(),
             }),
             ["W", ref files @ ..] => parsed.writes.extend(files.iter().map(|w| word(w))),
-            _ => return Err("检查不了这条命令".into()),
+            _ => return Err("cannot check this command".into()),
         }
     }
     Ok(parsed)

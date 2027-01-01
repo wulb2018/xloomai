@@ -89,7 +89,8 @@ impl Report {
             }
         } else if o.contains_key("snapshot") {
             if self.failures.len() < MAX_FAILURES {
-                self.failures.push(failure("工具说明", "snapshot", 1));
+                self.failures
+                    .push(failure("tool description", "snapshot", 1));
             }
         } else if o.contains_key("image") {
             self.images.push(text(&o, "image"));
@@ -186,7 +187,7 @@ impl Opened {
 
     pub(super) fn build(&self, stop: &Arc<Stop>) -> Result<Answer, Failure> {
         let mut dir = Fresh::new(&self.images)
-            .map_err(|e| Failure::Failed(format!("无法创建放镜像的目录：{e}")))?;
+            .map_err(|e| Failure::Failed(format!("cannot create the image directory: {e}")))?;
         let out = plain(&dir.path);
         let mut args = ["build", ".", "--offline", "--json", "--out"]
             .map(OsStr::new)
@@ -209,15 +210,17 @@ impl Opened {
     }
 
     fn run(&self, args: &[&OsStr], limit: Duration, stop: &Arc<Stop>) -> Result<Report, Failure> {
-        let failed = |what: &str, e: io::Error| Failure::Failed(format!("{what}：{e}"));
+        let failed = |what: &str, e: io::Error| Failure::Failed(format!("{what}: {e}"));
         if !self.root.join("x.pack").is_file() {
-            return Err(Failure::Failed("项目目录里没有 x.pack".into()));
+            return Err(Failure::Failed(
+                "there is no `x.pack` in the project directory".into(),
+            ));
         }
         if let Some(path) = self.outside(&self.root, &mut vec![]) {
             return Err(Failure::Denied(path));
         }
         let end = Instant::now() + limit;
-        let temp = Temp::new().map_err(|e| failed("无法创建临时目录", e))?;
+        let temp = Temp::new().map_err(|e| failed("cannot create a temporary directory", e))?;
         let mut cmd = Command::new(plain(&self.tool));
         cmd.args(args)
             .current_dir(plain(&self.root))
@@ -227,10 +230,10 @@ impl Opened {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let cancelled = || Failure::Failed("已取消".into());
+        let cancelled = || Failure::Failed("cancelled".into());
         let mut child = stop
             .start(&mut cmd)
-            .map_err(|e| failed("无法启动 x", e))?
+            .map_err(|e| failed("cannot start x", e))?
             .ok_or_else(cancelled)?;
         let lines = stream(child.stdout.take().unwrap());
         let notes = tail(child.stderr.take().unwrap());
@@ -252,7 +255,7 @@ impl Opened {
             if status.is_none() {
                 status = stop
                     .settle(&mut child)
-                    .map_err(|e| failed("等待 x 失败", e))?;
+                    .map_err(|e| failed("cannot wait for x", e))?;
             }
         }
         let status = status.filter(|_| !open);
@@ -276,7 +279,7 @@ impl Opened {
                 .unwrap_or_default();
             let notes = Vec::from(notes).join("\n");
             let why = if notes.is_empty() {
-                format!("x 没有说明原因（{status}）")
+                format!("x gave no reason ({status})")
             } else {
                 self.scrub(&notes)
             };

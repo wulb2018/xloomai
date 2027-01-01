@@ -146,11 +146,11 @@ impl Kind {
     }
     fn noun(self) -> &'static str {
         match self {
-            Self::Folder => "文件夹",
-            Self::Files => "文件对象",
-            Self::Directory => "目录项",
-            Self::Changes => "目录观察",
-            Self::Sessions => "进程会话",
+            Self::Folder => "folder",
+            Self::Files => "file object",
+            Self::Directory => "directory entry",
+            Self::Changes => "directory watch",
+            Self::Sessions => "program session",
             Self::Links => "Links",
             Self::Supervisor => "Supervisor",
             Self::Gui => "Gui",
@@ -179,12 +179,12 @@ impl Kind {
             Self::Udp => "Udp",
             Self::Listener => "Listener",
             Self::Resolver => "Resolver",
-            Self::Console => "标准流",
-            Self::Clock => "时钟",
-            Self::Environment => "启动环境",
-            Self::Events => "事件队列",
-            Self::Native => "原生适配器",
-            Self::Program => "程序",
+            Self::Console => "standard stream",
+            Self::Clock => "clock",
+            Self::Environment => "startup environment",
+            Self::Events => "event queue",
+            Self::Native => "native adapter",
+            Self::Program => "program",
         }
     }
     fn iface(self) -> &'static str {
@@ -226,8 +226,8 @@ impl Kind {
             Self::Clock => "std.system.Clock@1",
             Self::Events => "std.system.Events@1",
             Self::Native => "NativeApi@1",
-            Self::Folder => "std.fs.Folder@1、std.system.Folder@1 或 std.system.Readers@1",
-            Self::Program => "std.process.Program@1 或 std.system.Program@1",
+            Self::Folder => "std.fs.Folder@1, std.system.Folder@1 or std.system.Readers@1",
+            Self::Program => "std.process.Program@1 or std.system.Program@1",
         }
     }
 }
@@ -461,7 +461,10 @@ impl Contract {
                 iface: unit.ifaces[0].clone(),
                 types: unit.types.clone(),
             });
-            (unit, codec.expect("放行的接口布局有误"))
+            (
+                unit,
+                codec.expect("the granted interface has the wrong layout"),
+            )
         })
     }
 }
@@ -476,7 +479,7 @@ pub(super) fn validate(h: &Header, m: &Metadata) -> Result<(), String> {
         };
         let (unit, diags) = parsed.get_or_insert_with(|| x_xir::check(&m.info.types));
         if !diags.is_empty() {
-            return Err(format!("{} 的类型表无效", iface.name));
+            return Err(format!("invalid type table of {}", iface.name));
         }
         same_layout(&contract.abi().0, iface, &unit.types, &[])?;
     }
@@ -491,9 +494,9 @@ pub(in crate::runtime) fn user_given(iface: &IfaceInfo) -> bool {
 /// 这种依赖由人放行，说明时怎么称呼。
 pub(in crate::runtime) fn granted_noun(iface: &IfaceInfo) -> Option<&'static str> {
     if iface.major == 1 && iface.name.ends_with(".NativeApi") {
-        return Some("原生适配器");
+        return Some("native adapter");
     }
-    let project = || project::provides(iface).then_some("项目");
+    let project = || project::provides(iface).then_some("project");
     Kind::of(iface).map(Kind::noun).or_else(project)
 }
 
@@ -710,13 +713,14 @@ impl Inner {
         let kind = what.kind();
         let mut all = self.strands.values();
         let f = all.find(|f| !f.retired && f.name == strand);
-        let f = f.ok_or_else(|| Unused::Absent(format!("没有线 {strand}")))?;
+        let f = f.ok_or_else(|| Unused::Absent(format!("there is no strand {strand}")))?;
         let need = f.needs.iter().find(|n| n.key == key);
-        let need = need.ok_or_else(|| Unused::Absent(format!("{strand} 没有依赖 {key}")))?;
+        let need =
+            need.ok_or_else(|| Unused::Absent(format!("{strand} has no dependency {key}")))?;
         let iface = &need.iface;
         if !what.matches(iface) {
             return Err(Unused::Unfit(format!(
-                "{strand} 的依赖 {key} 是 {}@{}，不是{}（{}）",
+                "dependency {key} of {strand} is {}@{}, but the grant is for {} ({})",
                 iface.name,
                 iface.major,
                 kind.noun(),
@@ -725,7 +729,7 @@ impl Inner {
         }
         if !f.waits() {
             return Err(Unused::Unfit(format!(
-                "{strand} 是旧格式的镜像，要重新编译"
+                "the image of {strand} has an old format; build it again"
             )));
         }
         if let (What::Native(adapter), Some(metadata)) = (what, &f.plan.native) {
@@ -768,7 +772,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：测试运行时不能放行文件夹和程序，请织入假的提供方".into());
+            return Err("offline: the test runtime cannot grant folders and programs; weave a fake provider instead".into());
         }
         self.install_allowed(strand, key, What::open(allow)?, early, wait)
     }
@@ -794,7 +798,9 @@ impl Runtime {
             }
             if let Some(g) = st.allowed.find(strand, key) {
                 if replaced || !g.site.gate.leave() {
-                    return Err(format!("{strand}.{key} 正在收回或已被另一次放行替换"));
+                    return Err(format!(
+                        "{strand}.{key} is being revoked or was replaced by another grant"
+                    ));
                 }
                 let site = g.site.clone();
                 drop(st);
@@ -841,7 +847,7 @@ impl Runtime {
                 Err(Unused::Absent(_)) if !all => continue,
                 Err(e) => e.why(),
             };
-            let why = format!("放行的{}没有用上：{why}", kind.noun());
+            let why = format!("unused {} grant: {why}", kind.noun());
             unused.push((g.strand.clone(), why));
         }
         unused
@@ -901,7 +907,7 @@ impl Call<'_> {
             Binding::Builtin(site, c) => (site, c),
             Binding::Native(site, iface) => {
                 let What::Native(adapter) = &site.what else {
-                    return Err("原生授权不匹配".into());
+                    return Err("the native grant does not match".into());
                 };
                 adapter.check(&iface, &self.vm.spec)?;
                 return self.call_native(&site, member, args, ret, act).await;
@@ -909,9 +915,9 @@ impl Call<'_> {
         };
         let codec = &contract.abi().1;
         let Some((input, output)) = codec.calls.get(member).filter(|_| !act) else {
-            return Err(format!("{} 没有这个成员", contract.iface()));
+            return Err(format!("{} has no such member", contract.iface()));
         };
-        let mem = guard::copy_in(args, input.size).ok_or("参数地址无效")?;
+        let mem = guard::copy_in(args, input.size).ok_or("invalid argument address")?;
         let reply = match contract {
             Contract::Supervisor => self.jobs(site, member, input, mem).await?,
             Contract::Gui | Contract::Browser => self.gui(site, member, input, mem).await?,
@@ -966,7 +972,7 @@ impl Call<'_> {
             }
             Reply::Cancelled => Ok(1),
             Reply::Broken(why) => {
-                let why = format!("依赖 {}：{why}", self.vm.spec.needs[port]);
+                let why = format!("dependency {}: {why}", self.vm.spec.needs[port]);
                 self.vm.fault(why.clone());
                 Err(why)
             }

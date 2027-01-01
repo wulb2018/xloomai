@@ -10,19 +10,19 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 // Windows SDK sapi.h 的 SPDFID_WaveFormatEx。
 const WAVE_FORMAT: GUID = GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
 
-const TIMEOUT: &str = "Windows 本机听写超时";
-const EMPTY: &str = "没有识别到语音";
+const TIMEOUT: &str = "Windows dictation timed out";
+const EMPTY: &str = "no speech was recognized";
 
 pub(super) fn transcribe(wav: &[u8]) -> Result<String, String> {
     // 只接受本库生成的固定格式，包括两个长度字段。
     if !(46..=44 + LONGEST * 2).contains(&wav.len()) || !wav.len().is_multiple_of(2) {
-        return Err("录音为空、过长或已损坏".into());
+        return Err("the recording is empty, too long or damaged".into());
     }
     let mut header = super::wav(&[]);
     header[4..8].copy_from_slice(&(wav.len() as u32 - 8).to_le_bytes());
     header[40..44].copy_from_slice(&(wav.len() as u32 - 44).to_le_bytes());
     if wav[..44] != header[..] {
-        return Err("录音损坏或格式不符，需要 16 kHz 单声道 16 位 PCM WAV".into());
+        return Err("the recording is damaged or has the wrong format; expected a 16 kHz mono 16-bit PCM WAV".into());
     }
     let pcm = wav[44..].to_vec();
     if pcm.iter().all(|&b| b == 0) {
@@ -37,10 +37,10 @@ pub(super) fn transcribe(wav: &[u8]) -> Result<String, String> {
         .spawn(move || {
             let _ = tx.send(recognize(&pcm, deadline));
         })
-        .map_err(|e| format!("无法启动听写线程：{e}"))?;
+        .map_err(|e| format!("cannot start the dictation thread: {e}"))?;
     rx.recv_timeout(limit).map_err(|e| match e {
         mpsc::RecvTimeoutError::Timeout => TIMEOUT.to_owned(),
-        mpsc::RecvTimeoutError::Disconnected => "本机听写线程提前退出".into(),
+        mpsc::RecvTimeoutError::Disconnected => "the dictation thread stopped early".into(),
     })?
 }
 
@@ -49,7 +49,7 @@ fn recognize(pcm: &[u8], deadline: Instant) -> Result<String, String> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED)
             .ok()
-            .map_err(|e| format!("无法初始化本机听写：{e}"))?;
+            .map_err(|e| format!("cannot prepare dictation: {e}"))?;
         let result = listen(pcm, deadline);
         CoUninitialize();
         result
@@ -57,10 +57,11 @@ fn recognize(pcm: &[u8], deadline: Instant) -> Result<String, String> {
 }
 
 unsafe fn listen(pcm: &[u8], deadline: Instant) -> Result<String, String> {
-    let fail = |e| format!("Windows 本机听写失败：{e}");
-    let engine =
-        |e| format!("无法使用 Windows 本机听写，请检查是否已安装对应语言的语音识别引擎：{e}");
-    let input = SHCreateMemStream(Some(pcm)).ok_or("无法创建录音流")?;
+    let fail = |e| format!("Windows dictation failed: {e}");
+    let engine = |e| {
+        format!("cannot use Windows dictation; check that the speech recognition engine for this language is installed: {e}")
+    };
+    let input = SHCreateMemStream(Some(pcm)).ok_or("cannot create the audio stream")?;
     let stream: ISpStream =
         CoCreateInstance(&SpStream, None, CLSCTX_INPROC_SERVER).map_err(fail)?;
     let format = WAVEFORMATEX {
@@ -123,7 +124,7 @@ unsafe fn listen(pcm: &[u8], deadline: Instant) -> Result<String, String> {
             if !text.is_null() {
                 let phrase = text.to_string();
                 CoTaskMemFree(Some(text.0.cast()));
-                let phrase = phrase.map_err(|_| "听写结果包含无效文字")?;
+                let phrase = phrase.map_err(|_| "the dictation result has invalid text")?;
                 if !phrase.trim().is_empty() {
                     phrases.push(phrase.trim().to_owned());
                 }

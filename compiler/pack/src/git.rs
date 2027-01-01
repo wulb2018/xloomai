@@ -33,10 +33,10 @@ fn run(cmd: &mut Command) -> Result<Vec<u8>> {
     let output = cmd
         .stdin(Stdio::null())
         .output()
-        .context("无法执行 git，请检查 PATH")?;
+        .context("cannot run `git`; check PATH")?;
     ensure!(
         output.status.success(),
-        "git 执行失败 {}",
+        "git failed: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(output.stdout)
@@ -45,13 +45,13 @@ fn run(cmd: &mut Command) -> Result<Vec<u8>> {
 pub(crate) fn source(parent: &Path, url: &str, remote_parent: bool) -> Result<String> {
     ensure!(
         !url.is_empty() && !url.starts_with('-') && !url.chars().any(char::is_control),
-        "Git 地址无效"
+        "invalid Git URL"
     );
     if let Some((scheme, rest)) = url.split_once("://") {
         if scheme != "file" {
             ensure!(
                 matches!(scheme, "https" | "http" | "ssh" | "git"),
-                "不支持的 Git 协议"
+                "unsupported Git protocol"
             );
             let authority = rest.split('/').next().unwrap_or_default();
             ensure!(
@@ -59,11 +59,14 @@ pub(crate) fn source(parent: &Path, url: &str, remote_parent: bool) -> Result<St
                     && (!authority.contains('@')
                         || (scheme == "ssh"
                             && !authority.split('@').next().unwrap().contains(':'))),
-                "禁止把凭据写入 Git 地址"
+                "credentials are not allowed in a Git URL"
             );
             return Ok(url.into());
         }
-        ensure!(!remote_parent, "Git 包不能引用本地仓库");
+        ensure!(
+            !remote_parent,
+            "a Git package cannot use a local repository"
+        );
         return Ok(url.into());
     }
     if url
@@ -72,7 +75,10 @@ pub(crate) fn source(parent: &Path, url: &str, remote_parent: bool) -> Result<St
     {
         return Ok(url.into());
     }
-    ensure!(!remote_parent, "Git 包不能引用本地仓库");
+    ensure!(
+        !remote_parent,
+        "a Git package cannot use a local repository"
+    );
     let path = parent.join(url);
     Ok(path
         .to_string_lossy()
@@ -88,14 +94,15 @@ fn fetch(repo: &Path, url: &str, rev: &Revision, pin: Option<&str>) -> Result<St
         Revision::Rev(r) => {
             ensure!(
                 (4..=64).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_hexdigit()),
-                "rev 需要十六进制提交号"
+                "`rev` needs a hexadecimal commit id"
             );
             r.to_ascii_lowercase()
         }
     };
     run(git(repo).args(["init", "--bare", "--quiet", "--template="]))?;
     if matches!(rev, Revision::Branch(_) | Revision::Tag(_)) {
-        run(git(repo).args(["check-ref-format", &reference])).context("无效的 Git 分支或标签")?;
+        run(git(repo).args(["check-ref-format", &reference]))
+            .context("invalid Git branch or tag")?;
     }
     let mut cmd = git(repo);
     cmd.args([
@@ -122,7 +129,7 @@ fn fetch(repo: &Path, url: &str, rev: &Revision, pin: Option<&str>) -> Result<St
     let id = std::str::from_utf8(&out)?.trim().to_owned();
     ensure!(
         oid(&id) && pin.is_none_or(|p| p == id),
-        "Git 返回的提交号与锁文件不符"
+        "the commit id from Git does not match the lock file"
     );
     Ok(id)
 }
@@ -140,7 +147,7 @@ fn export(repo: &Path, id: &str, dest: &Path) -> Result<()> {
         for entry in tree.split(|&c| c == 0).filter(|e| !e.is_empty()) {
             let (meta, path) = std::str::from_utf8(entry)?
                 .split_once('\t')
-                .context("无效的 Git 树项")?;
+                .context("invalid Git tree entry")?;
             if !(path.ends_with(".x") || path.rsplit('/').next() == Some("x.pack")) {
                 continue;
             }
@@ -151,17 +158,17 @@ fn export(repo: &Path, id: &str, dest: &Path) -> Result<()> {
                     && !s.contains(['\\', ':'])
                     && !s.ends_with([' ', '.'])
                     && !s.chars().any(char::is_control)),
-                "不安全的依赖文件路径 {path}"
+                "unsafe dependency file path {path}"
             );
             let mut parts = meta.split_whitespace();
             ensure!(
                 matches!(parts.next(), Some("100644" | "100755")) && parts.next() == Some("blob"),
-                "源文件必须是普通文件 {path}"
+                "the source file must be a regular file: {path}"
             );
             let hash = parts
                 .next()
                 .filter(|s| oid(s))
-                .context("Git 树项缺少对象号")?;
+                .context("the Git tree entry has no object id")?;
             writeln!(input, "{hash}")?;
             input.flush()?;
             let mut header = String::new();
@@ -169,24 +176,24 @@ fn export(repo: &Path, id: &str, dest: &Path) -> Result<()> {
             let size: u64 = header
                 .trim_end()
                 .strip_prefix(&format!("{hash} blob "))
-                .context("Git 对象类型无效")?
+                .context("invalid Git object type")?
                 .parse()?;
             let target = dest.join(path);
             fs::create_dir_all(target.parent().unwrap())?;
             let mut file = fs::File::create_new(&target)?;
             ensure!(
                 io::copy(&mut output.by_ref().take(size), &mut file)? == size,
-                "Git 对象不完整"
+                "incomplete Git object"
             );
             let mut end = [0];
             output.read_exact(&mut end)?;
-            ensure!(end == [b'\n'], "Git 对象边界无效");
+            ensure!(end == [b'\n'], "invalid end of Git object");
         }
         Ok(())
     })();
     let status = child.wait()?;
     result?;
-    ensure!(status.success(), "读取 Git 对象失败");
+    ensure!(status.success(), "cannot read Git objects");
     Ok(())
 }
 
@@ -200,7 +207,7 @@ pub(crate) fn checkout(
     if let Revision::Rev(r) = rev {
         ensure!(
             pin.is_none_or(|p| p.starts_with(&r.to_ascii_lowercase())),
-            "锁定提交不匹配 rev"
+            "the locked commit does not match `rev`"
         );
     }
     if let Some(hash) = pin {
@@ -208,12 +215,15 @@ pub(crate) fn checkout(
         if path.join("x.pack").is_file() {
             ensure!(
                 !path.is_symlink() && !path.join("x.pack").is_symlink(),
-                "Git 缓存路径无效"
+                "invalid Git cache path"
             );
             return Ok((path, hash.to_owned()));
         }
     }
-    ensure!(!offline, "离线模式缺少对应的锁定提交或缓存");
+    ensure!(
+        !offline,
+        "the locked commit or its cache is missing in offline mode"
+    );
     let work = cache.join(format!(".fetch-{}", std::process::id()));
     fs::create_dir(&work)?;
     let tmp = Temp(work);
@@ -226,13 +236,13 @@ pub(crate) fn checkout(
         fs::create_dir(&dest)?;
         export(&repo, &id, &dest)?;
         if !dest.join("x.pack").is_file() {
-            bail!("提交 {id} 的根目录没有 x.pack")
+            bail!("there is no `x.pack` at the root of commit {id}")
         }
         fs::rename(dest, &target)?;
     }
     ensure!(
         target.join("x.pack").is_file() && !target.is_symlink(),
-        "提交 {id} 的缓存不完整"
+        "the cache of commit {id} is incomplete"
     );
     Ok((target, id))
 }

@@ -17,7 +17,10 @@ fn host() -> &'static (x_xir::Unit, Codec) {
             iface: unit.ifaces[0].clone(),
             types: unit.types.clone(),
         });
-        (unit, codec.expect("项目接口的布局有误"))
+        (
+            unit,
+            codec.expect("the project interface has the wrong layout"),
+        )
     })
 }
 
@@ -29,7 +32,7 @@ pub(super) fn validate(h: &Header, m: &Metadata) -> Result<(), String> {
     };
     let (unit, diags) = x_xir::check(&m.info.types);
     if !diags.is_empty() {
-        return Err("项目接口的类型表无效".into());
+        return Err("invalid type table of the project interface".into());
     }
     let expected = &host().0;
     std::iter::once(iface)
@@ -77,18 +80,20 @@ impl Runtime {
         project: Project,
     ) -> Result<(), String> {
         if strand.is_empty() || key.is_empty() {
-            return Err("放行项目要写明线的全名和依赖名".into());
+            return Err(
+                "a project grant needs the full name of the strand and the dependency name".into(),
+            );
         }
         if self.clock.is_virtual() {
-            return Err("offline：测试运行时不能改项目".into());
+            return Err("offline: the test runtime cannot change a project".into());
         }
         let project = project.open()?;
         let mut st = self.st();
         if !st.strands.is_empty() {
-            return Err("项目须在织入前放行".into());
+            return Err("a project must be granted before weaving".into());
         }
         if st.projects.find(strand, key).is_some() {
-            return Err(format!("{strand}.{key} 已经对应了一个项目"));
+            return Err(format!("{strand}.{key} already has a project"));
         }
         // 几根线改同一个项目时也要排队。
         let same = st.projects.0.iter().map(|g| &g.site);
@@ -135,15 +140,20 @@ impl Call<'_> {
         act: bool,
     ) -> Result<u64, String> {
         let codec = &host().1;
-        let (input, output) = codec.calls.get(member).ok_or("项目接口的成员越界")?;
+        let (input, output) = codec
+            .calls
+            .get(member)
+            .ok_or("project interface member out of bounds")?;
         if act {
-            return Err("项目接口没有 act 成员".into());
+            return Err("the project interface has no `act` member".into());
         }
-        let mem = guard::copy_in(args, input.size).ok_or("项目接口的参数地址无效")?;
+        let mem = guard::copy_in(args, input.size)
+            .ok_or("invalid argument address for the project interface")?;
         let failed = |why: &str| Err(Failure::Failed(why.into()));
         let answer = match codec.encode(input, mem) {
             Ok(data) => {
-                let request = wire::request(member, &data).ok_or("项目接口的参数无效")?;
+                let request = wire::request(member, &data)
+                    .ok_or("invalid argument for the project interface")?;
                 let Some(turn) = self.stop.until(site.turn.clone().lock_owned()).await else {
                     return Ok(1);
                 };
@@ -159,12 +169,12 @@ impl Call<'_> {
                     let _ = work.await;
                     return Ok(1);
                 };
-                answer.unwrap_or_else(|e| failed(&format!("宿主出错：{e}")))
+                answer.unwrap_or_else(|e| failed(&format!("host error: {e}")))
             }
-            Err(_) => failed("一次改动的内容太多"),
+            Err(_) => failed("too much content in one change"),
         };
         let decode = |answer| codec.decode(output, wire::answer(&answer), &self.temp);
-        let bytes = decode(answer).or_else(|_| decode(failed("结果太大")))?;
+        let bytes = decode(answer).or_else(|_| decode(failed("the result is too large")))?;
         copy_out(ret, &bytes)?;
         Ok(0)
     }

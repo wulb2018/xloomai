@@ -217,7 +217,9 @@ impl Runtime {
             failure: &mut failure,
         });
         if weaving && effects.has_deferred() {
-            failure.get_or_insert_with(|| "织入体和 during 禁止 fire、reweave".into());
+            failure.get_or_insert_with(|| {
+                "`fire` and `reweave` are not allowed in the strand body and `during`".into()
+            });
         }
         if let Some(detail) = failure {
             self.fail_host(id, detail);
@@ -291,7 +293,7 @@ impl Runtime {
         } else if let Ok(turn) = calls.enter_owned() {
             Some(turn)
         } else {
-            self.fail_host(id, "during 无法进入调用队列".into());
+            self.fail_host(id, "`during` cannot enter the call queue".into());
             return;
         };
         let body = (scope.start)();
@@ -384,7 +386,7 @@ impl Runtime {
             None
         } else {
             let Ok(turn) = calls.enter_owned() else {
-                self.fail_host(id, "during 无法退出调用队列".into());
+                self.fail_host(id, "`during` cannot leave the call queue".into());
                 return;
             };
             Some(turn)
@@ -397,7 +399,7 @@ impl Runtime {
                 .acc
                 .iter()
                 .rposition(|inv| matches!(inv, Inverse::Host { scope: Some(n), .. } if *n == index))
-                .expect("已进入的 during 缺少撤销点");
+                .expect("a running `during` has no undo point");
             let Inverse::Host { effects, .. } = f.acc.remove(i) else {
                 unreachable!()
             };

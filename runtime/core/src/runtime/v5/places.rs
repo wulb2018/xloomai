@@ -28,7 +28,7 @@ pub(super) struct Table {
 
 impl Table {
     pub(super) fn parse(lib: &Image, r: &abi::Row) -> Result<Self, String> {
-        let bad = || "镜像里的源码位置表无效".to_owned();
+        let bad = || "invalid source location table in the image".to_owned();
         let (at, len) = (r.value.ptr as usize, r.value.len);
         let bytes = unsafe { lib.table(r.value.ptr, len)? };
         let count = bytes.first_chunk::<4>().ok_or_else(bad)?;

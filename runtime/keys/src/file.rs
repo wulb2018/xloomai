@@ -6,7 +6,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-const TITLE: &str = "# X 宿主保管的 key。请用 xhost key 修改，不要给别人看\n";
+const TITLE: &str =
+    "# Keys kept by the X host. Change them with `xhost key`, and do not show them to others\n";
 
 pub(super) struct Store {
     base: PathBuf,
@@ -24,7 +25,7 @@ impl Store {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .ok_or("找不到用户目录：HOME 必须是绝对路径")?;
+            .ok_or("cannot find the home directory: HOME must be an absolute path")?;
         let base = home.join(".xloom");
         let dir = if group == super::DEFAULT {
             base.clone()
@@ -46,7 +47,7 @@ impl Store {
             if create {
                 match fs::DirBuilder::new().mode(0o700).create(path) {
                     Err(e) if e.kind() != ErrorKind::AlreadyExists => {
-                        return Err(format!("创建 {} 失败：{e}", path.display()));
+                        return Err(format!("cannot create {}: {e}", path.display()));
                     }
                     _ => {}
                 }
@@ -54,7 +55,9 @@ impl Store {
             let meta = fs::symlink_metadata(path);
             match &meta {
                 Err(e) if !create && e.kind() == ErrorKind::NotFound => return Ok(()),
-                Ok(m) if !m.is_dir() => return Err(format!("{} 必须是普通目录", path.display())),
+                Ok(m) if !m.is_dir() => {
+                    return Err(format!("{} must be a regular directory", path.display()))
+                }
                 _ => private(path, &meta, 0o022, "700")?,
             }
         }
@@ -75,11 +78,11 @@ impl Store {
         let mut file = match open {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(text),
-            Err(e) => return Err(format!("打开 {} 失败：{e}", path.display())),
+            Err(e) => return Err(format!("cannot open {}: {e}", path.display())),
         };
         private(&path, &file.metadata(), 0o077, "600")?;
         file.read_to_string(&mut text)
-            .map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         Ok(text)
     }
     fn rows<'a>(&self, text: &'a str) -> Result<Vec<Row<'a>>, String> {
@@ -91,7 +94,11 @@ impl Store {
                 let row = (parts.next(), parts.next(), parts.next(), parts.next());
                 match row {
                     (Some(name), Some(to), Some(key), None) => Ok(Row { name, to, key }),
-                    _ => Err(format!("{} 第 {} 行无效", self.file().display(), i + 1)),
+                    _ => Err(format!(
+                        "{}, line {} is invalid",
+                        self.file().display(),
+                        i + 1
+                    )),
                 }
             })
             .collect()
@@ -102,7 +109,7 @@ impl Store {
         edit: impl for<'a> FnOnce(&mut Vec<Row<'a>>) -> T,
         add: Option<Row<'_>>,
     ) -> Result<T, String> {
-        let failed = |e: std::io::Error| format!("写入 {} 失败：{e}", self.file().display());
+        let failed = |e: std::io::Error| format!("cannot write {}: {e}", self.file().display());
         self.directories(true)?;
         let create = |name: &str| {
             let mut options = OpenOptions::new();
@@ -122,7 +129,7 @@ impl Store {
             .as_ref()
             .is_some_and(|new| rows.iter().any(|r| r.name == new.name))
         {
-            return Err("候选代已存在".into());
+            return Err("the candidate generation already exists".into());
         }
         let mut out = Zeroizing::new(String::from(TITLE));
         for r in rows.iter().chain(&add) {
@@ -188,14 +195,16 @@ fn private(
     let path = path.display();
     let meta = meta
         .as_ref()
-        .map_err(|e| format!("查看 {path} 失败：{e}"))?;
+        .map_err(|e| format!("cannot look up {path}: {e}"))?;
     // SAFETY: 没有参数，也不会失败。
     if meta.uid() != unsafe { libc::geteuid() } {
-        return Err(format!("{path} 不属于当前用户，不能用来存 key"));
+        return Err(format!(
+            "{path} does not belong to the current user, so keys cannot be kept there"
+        ));
     }
     if meta.mode() & others != 0 {
         return Err(format!(
-            "别的用户也能访问 {path}，不能用来存 key。请运行 chmod {want} {path}"
+            "other users can access {path}, so keys cannot be kept there; run `chmod {want} {path}`"
         ));
     }
     Ok(())

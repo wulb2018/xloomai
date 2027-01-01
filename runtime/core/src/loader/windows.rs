@@ -17,7 +17,10 @@ impl Library {
         let handle = unsafe { win::LoadLibraryW(win::wide(path).as_ptr()) };
         if handle.is_null() {
             let code = unsafe { win::GetLastError() };
-            return Err(format!("加载 {} 失败（Win32 错误 {code}）", path.display()));
+            return Err(format!(
+                "cannot load {} (Win32 error {code})",
+                path.display()
+            ));
         }
         // 系统已校验 PE 头，从可选头读取 SizeOfImage。
         let base = handle as usize;
@@ -58,19 +61,19 @@ impl Library {
         let sym = unsafe { win::GetProcAddress(self.handle, ENTRY_SYMBOL.as_ptr()) };
         if sym.is_null() {
             return Err(format!(
-                "{} 没有导出 x_strand_v0，不是 X 线",
+                "{} does not export x_strand_v0, so it is not an X strand",
                 self.path.display()
             ));
         }
         let entry: extern "win64" fn() -> *const StrandDesc = unsafe { std::mem::transmute(sym) };
-        let desc =
-            guard::call(|| entry()).map_err(|e| format!("x_strand_v0 出故障：{}", e.describe()))?;
+        let desc = guard::call(|| entry())
+            .map_err(|e| format!("x_strand_v0 crashed: {}", e.describe()))?;
         let base = self.handle as usize;
         if !desc.is_aligned()
             || (desc as usize).wrapping_sub(base)
                 > self.size.saturating_sub(std::mem::size_of::<StrandDesc>())
         {
-            return Err("x_strand_v0 返回的描述不在镜像内".into());
+            return Err("the descriptor from x_strand_v0 is outside the image".into());
         }
         let version = unsafe { (*desc).abi_version };
         if !matches!(
@@ -78,7 +81,7 @@ impl Library {
             ABI_VERSION | x_abi::v5::VERSION | x_abi::v6::VERSION
         ) {
             return Err(format!(
-                "ABI 版本不符：线 {version}，运行时支持 v4、v5 和 v6"
+                "the ABI version does not match: the strand uses {version}, the runtime supports v4, v5 and v6"
             ));
         }
         if version >= x_abi::v5::VERSION
@@ -87,11 +90,11 @@ impl Library {
                 .checked_add(std::mem::size_of::<x_abi::v5::Descriptor>())
                 .is_none_or(|end| end > self.size)
         {
-            return Err("ABI v5/v6 描述符超出镜像".into());
+            return Err("the ABI v5/v6 descriptor is outside the image".into());
         }
         let activate = unsafe { std::ptr::addr_of!((*desc).activate).cast::<usize>().read() };
         if activate.wrapping_sub(base) >= self.size {
-            return Err("织入函数不在镜像内".into());
+            return Err("the weave function is outside the image".into());
         }
         Ok(desc)
     }

@@ -85,7 +85,9 @@ impl Handle {
             0 => Ok(Guard(self)),
             0x80 => {
                 drop(Guard(self));
-                Err(io::Error::other("共享区上次写入异常中断"))
+                Err(io::Error::other(
+                    "the last write to the shared region was interrupted",
+                ))
             }
             258 => Err(io::ErrorKind::TimedOut.into()),
             _ => Err(io::Error::last_os_error()),
@@ -293,7 +295,9 @@ impl View {
                 return Ok(Listener(event));
             }
         }
-        Err(io::Error::other("同一块共享区最多有 64 个等待同时进行"))
+        Err(io::Error::other(
+            "one shared region can have at most 64 waits at the same time",
+        ))
     }
     pub fn sleep(&self, listener: &Listener, _seen: u32, limit: Duration) -> io::Result<()> {
         let handles = [listener.0 .0, self.stop.0];

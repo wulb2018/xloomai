@@ -82,7 +82,7 @@ impl Ask<'_> {
         permit.check()?;
         let wire = timeout(limit, connect(self.url, permit));
         let wire = wire.await.map_err(|_| Failure::Timeout)??;
-        let bad = |_| Failure::Bad("HTTP 请求格式无效".into());
+        let bad = |_| Failure::Bad("invalid HTTP request".into());
         let mut req = hyper::Request::builder()
             .method(self.method.clone())
             .uri(&self.url[Position::BeforePath..Position::AfterQuery])

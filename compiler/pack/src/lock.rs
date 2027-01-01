@@ -12,7 +12,7 @@ pub(crate) struct Lock {
 fn field(s: &str) -> Result<&str> {
     ensure!(
         !s.is_empty() && !s.chars().any(char::is_control),
-        "锁文件字段为空或含控制字符"
+        "a lock file field is empty or has control characters"
     );
     Ok(s)
 }
@@ -46,12 +46,12 @@ impl Lock {
             Err(e) => return Err(e.into()),
         };
         let mut lines = text.lines();
-        ensure!(lines.next() == Some("x.lock 1"), "未知 x.lock 版本");
+        ensure!(lines.next() == Some("x.lock 1"), "unknown x.lock version");
         let mut lock = Self::default();
         for (i, line) in lines.enumerate() {
             let cols: Vec<_> = line.split('\t').collect();
             let [id, version, req, kind, path, sel, value, commit] = cols.as_slice() else {
-                bail!("x.lock 第 {} 行列数错误", i + 2)
+                bail!("wrong number of columns on line {} of x.lock", i + 2)
             };
             for s in &cols {
                 field(s)?;
@@ -73,13 +73,13 @@ impl Lock {
                                     || (*sel == "-" && *value == "-")),
                         _ => false,
                     },
-                "x.lock 第 {} 行无效",
+                "line {} of x.lock is invalid",
                 i + 2
             );
             let row = format!("{version}\t{req}\t{kind}\t{path}\t{sel}\t{value}\t{commit}");
             ensure!(
                 lock.rows.insert(id.to_string(), row).is_none(),
-                "x.lock 重复依赖 {id}"
+                "duplicate dependency {id} in x.lock"
             );
         }
         Ok((lock, Some(text)))
@@ -113,9 +113,9 @@ impl Lock {
         if old == Some(&out) {
             return Ok(());
         }
-        ensure!(!locked, "--locked 要求 x.lock 与清单及实际依赖完全一致");
+        ensure!(!locked, "`--locked` needs an x.lock that matches the manifest and the actual dependencies exactly");
         let tmp = path.with_file_name(format!(".x.lock.{}.tmp", std::process::id()));
-        let mut file = fs::File::create_new(&tmp).context("无法新建临时锁文件")?;
+        let mut file = fs::File::create_new(&tmp).context("cannot create a temporary lock file")?;
         let result = (|| {
             file.write_all(out.as_bytes())?;
             file.sync_all()?;
@@ -125,6 +125,6 @@ impl Lock {
         if result.is_err() {
             let _ = fs::remove_file(tmp);
         }
-        result.context("写入 x.lock 失败")
+        result.context("cannot write x.lock")
     }
 }

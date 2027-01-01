@@ -35,7 +35,7 @@ fn measure(label: &str, n: usize, mut f: impl FnMut()) {
     let us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
     let after = x_runtime::private_bytes() as f64;
     println!(
-        "{label:<10} {n} 次：私有内存 {:+8.3} MiB，平均每次 {:+7.1} 字节，{us:8.1} µs/次",
+        "{label:<10} {n} times: private memory {:+8.3} MiB, average {:+7.1} bytes each, {us:8.1} µs each",
         (after - before) / 1048576.0,
         (after - before) / n as f64
     );
@@ -53,7 +53,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("sys") {
         let Some(path) = args.get(2).map(PathBuf::from) else {
-            eprintln!("用法：xrt-leakprobe sys <可信 DLL 路径> [次数]");
+            eprintln!("usage: xrt-leakprobe sys <trusted DLL path> [count]");
             std::process::exit(2);
         };
         let n: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20_000);
@@ -61,7 +61,7 @@ fn main() {
             let lib = Library::open(&path).unwrap();
             assert!(
                 lib.close(),
-                "DLL 卸载后仍在映射，换一个没被其他模块引用的 DLL"
+                "the DLL is still mapped after unloading; use a DLL that no other module uses"
             );
         });
         return;
@@ -71,23 +71,23 @@ fn main() {
     if cfg!(windows) {
         let shadow = ShadowDir::new().unwrap();
         let staged = shadow.stage(&strand("counter_v1")).unwrap();
-        measure("系统-裸", n, || {
+        measure("sys-bare", n, || {
             let lib = Library::open(&staged).unwrap();
             assert!(lib.close());
         });
     }
 
     let bytes = std::fs::read(strand("counter_v1")).unwrap();
-    measure("映射-裸", n, || {
+    measure("map-bare", n, || {
         let img = MappedImage::from_bytes(&bytes).unwrap();
         assert!(img.close());
     });
 
     if cfg!(windows) {
         let rt = Runtime::with_loader(LoaderKind::System).unwrap();
-        measure("系统-完整", n, || full(&rt));
+        measure("sys-full", n, || full(&rt));
     }
 
     let rt = Runtime::with_loader(LoaderKind::Mapped).unwrap();
-    measure("映射-完整", n, || full(&rt));
+    measure("map-full", n, || full(&rt));
 }

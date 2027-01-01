@@ -28,8 +28,9 @@ const BAD_DEVICE: u32 = 2;
 const ALLOCATED: u32 = 4;
 const NO_DRIVER: u32 = 6;
 
-const NO_MICROPHONE: &str = "没有找到麦克风，请接上以后再试";
-const LOST: &str = "麦克风没有送来声音，可能已经断开，或者被别的程序占用";
+const NO_MICROPHONE: &str = "no microphone was found; connect one and try again";
+const LOST: &str =
+    "the microphone sends no sound; it may be disconnected or in use by another program";
 
 /// 两个线程共用。事件在有新的一块、或者要停下时触发。
 struct Shared {
@@ -63,14 +64,17 @@ impl Capture {
     pub fn start(longest: usize) -> Result<Self, String> {
         if forbidden() {
             return Err(
-                "系统不允许录音。请打开“设置 → 隐私和安全性 → 麦克风”，把“麦克风访问权限”“让应用访问麦克风”“让桌面应用访问麦克风”都打开，再试一次"
+                "the system does not allow recording; open Settings → Privacy & security → Microphone, turn on \"Microphone access\", \"Let apps access your microphone\" and \"Let desktop apps access your microphone\", then try again"
                     .into(),
             );
         }
         // SAFETY: 参数都是允许的空值，得到自动复位的事件。
         let event = unsafe { CreateEventW(null(), 0, 0, null()) };
         if event.is_null() {
-            return Err(format!("不能开始录音：{}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "cannot start recording: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         let shared = Arc::new(Shared {
             event,
@@ -98,10 +102,10 @@ impl Capture {
                 drop(device);
                 drop(end);
             })
-            .map_err(|e| format!("不能开始录音：{e}"))?;
+            .map_err(|e| format!("cannot start recording: {e}"))?;
         result
             .recv()
-            .unwrap_or_else(|_| Err("录音线程意外结束".into()))?;
+            .unwrap_or_else(|_| Err("the recording thread stopped unexpectedly".into()))?;
         Ok(Self { shared, ended })
     }
     pub fn level(&self) -> f32 {
@@ -312,14 +316,19 @@ fn check(code: u32) -> Result<(), String> {
     match code {
         0 => Ok(()),
         BAD_DEVICE | NO_DRIVER => Err(NO_MICROPHONE.into()),
-        ALLOCATED => Err("麦克风正被别的程序占用，关掉那个程序再试".into()),
+        ALLOCATED => {
+            Err("another program is using the microphone; close that program and try again".into())
+        }
         _ => {
             let mut text = [0u16; 256];
             // SAFETY: 缓冲区长度和传入的一致。
             unsafe { waveInGetErrorTextW(code, text.as_mut_ptr(), text.len() as u32) };
             let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
             let text = String::from_utf16_lossy(&text[..end]);
-            Err(format!("打不开麦克风：{}（{code}）", text.trim()))
+            Err(format!(
+                "cannot open the microphone: {} ({code})",
+                text.trim()
+            ))
         }
     }
 }

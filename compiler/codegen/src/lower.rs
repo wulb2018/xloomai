@@ -174,8 +174,11 @@ pub(super) fn text(module: &mut ObjectModule, b: &mut FunctionBuilder, s: &str) 
 pub(super) fn slot(b: &mut FunctionBuilder, size: u64, align: u64) -> Result<Value> {
     // Win64 栈自然对齐为 16，更高对齐在额外预留的范围内向上取整。
     let extra = if align > 16 { align - 1 } else { 0 };
-    let bytes = size.max(1).checked_add(extra).context("栈槽长度溢出")?;
-    ensure!(bytes <= i32::MAX as u64, "栈槽过大");
+    let bytes = size
+        .max(1)
+        .checked_add(extra)
+        .context("stack slot length overflow")?;
+    ensure!(bytes <= i32::MAX as u64, "stack slot is too large");
     let s = b.create_sized_stack_slot(StackSlotData::new(
         StackSlotKind::ExplicitSlot,
         bytes as u32,
@@ -221,7 +224,7 @@ impl<'u> Body<'_, 'u> {
         // 先翻译支配块，允许源文件把循环体、汇合块写在任意位置。
         let order = regs::order(f);
         self.frame.slots = regs::slots(self.unit, &order);
-        let entry = order.first().context("没有入口块")?;
+        let entry = order.first().context("missing entry block")?;
         let args: Vec<BlockArg> = args.iter().map(|v| (*v).into()).collect();
         b.ins().jump(self.frame.blocks[entry.name.as_str()], &args);
         let place = b.srcloc();
@@ -234,8 +237,11 @@ impl<'u> Body<'_, 'u> {
             for inst in &block.insts {
                 let results = self
                     .instruction(b, inst)
-                    .with_context(|| format!("{} 第 {} 行", block.name, inst.pos.line))?;
-                ensure!(results.len() == inst.results.len(), "指令结果数量不匹配");
+                    .with_context(|| format!("{} line {}", block.name, inst.pos.line))?;
+                ensure!(
+                    results.len() == inst.results.len(),
+                    "wrong number of instruction results"
+                );
                 let results = inst.results.iter().copied().zip(results);
                 self.frame.vals.extend(results);
             }
@@ -302,7 +308,7 @@ impl<'u> Body<'_, 'u> {
         };
         let cells = &self.frame.vars[&s];
         let cell = cells.iter().find(|c| c.0 == at + offset);
-        Ok(Some(cell.context("栈槽里没有这一格")?.2))
+        Ok(Some(cell.context("the stack slot has no such cell")?.2))
     }
 
     /// 从 `ptr` 起 `len` 个字节里的各格，位置从 `ptr` 算起。不在寄存器里时没有。
@@ -347,7 +353,7 @@ impl<'u> Body<'_, 'u> {
 
     /// 宿主要问时才调用它，平时只多读一次内存。
     fn pause(&mut self, b: &mut FunctionBuilder) -> Result<()> {
-        let pause = self.symbols.pause.context("缺少循环的检查")?;
+        let pause = self.symbols.pause.context("missing loop check")?;
         let at = offset_of!(x_abi::v5::Host, tick) as i64;
         let at = b.ins().iadd_imm(self.host, at);
         // 别的线程会写它，每圈都要重新读。
@@ -440,7 +446,7 @@ impl<'u> Body<'_, 'u> {
                         return self.inline(b, f, args);
                     }
                 }
-                let rets = regs::rets(self.unit, func).context("未知函数")?;
+                let rets = regs::rets(self.unit, func).context("unknown function")?;
                 let f = self
                     .module
                     .declare_func_in_func(self.symbols.funcs[func.as_str()], b.func);
@@ -517,7 +523,10 @@ impl<'u> Body<'_, 'u> {
                 let mut seen = HashSet::new();
                 for (n, t) in cases {
                     let pattern = immediate(*n, bits);
-                    ensure!(seen.insert(pattern), "switch 的分支在 {bits} 位截断后重复");
+                    ensure!(
+                        seen.insert(pattern),
+                        "`switch` cases are duplicated after truncation to {bits} bits"
+                    );
                     let (target, args) = self.target(t);
                     let next = b.create_block();
                     let eq = b.ins().icmp_imm(IntCC::Equal, x, pattern);
@@ -551,7 +560,7 @@ impl<'u> Body<'_, 'u> {
             Term::Cancel => {
                 ensure!(
                     self.symbols.output != Output::V4,
-                    "cancel 需要 ABI v5 的非局部出口"
+                    "`cancel` needs the non-local exit of ABI v5"
                 );
                 self.adapter(b, "cancel", &[], &[])?;
                 b.ins().trap(TrapCode::unwrap_user(1));
@@ -633,14 +642,14 @@ impl Body<'_, '_> {
     fn host_call(&mut self, b: &mut FunctionBuilder, h: &Host) -> Result<Vec<Value>> {
         if self.symbols.output == Output::V4 {
             let Host::Log { text, len } = h else {
-                bail!("{} 需要 ABI v5", h.name())
+                bail!("{} needs ABI v5", h.name())
             };
             self.log_v4(b, self.frame.vals[text], self.frame.vals[len])?;
             return Ok(vec![]);
         }
         let mut args = Vec::new();
         let mut index = |n: Option<usize>| -> Result<()> {
-            let id = u32::try_from(n.context("缺少依赖或成员序号")?)?;
+            let id = u32::try_from(n.context("missing dependency or member index")?)?;
             args.push(b.ins().iconst(I32, i64::from(id)));
             Ok(())
         };
@@ -657,12 +666,12 @@ impl Body<'_, '_> {
                     .targets
                     .iter()
                     .position(|t| t.name == target.key)
-                    .context("测试目标未声明")?;
+                    .context("undeclared test target")?;
                 let tools = &self.unit.targets[n].tools;
                 let tool = tools.iter().position(|t| t.name == target.name);
                 if let Host::TestDraft { .. } = h {
                     // 草稿的编号多占一个字，目标和工具的序号就合用一个字。
-                    let tool = u32::try_from(tool.context("测试目标没有这个工具")?)?;
+                    let tool = u32::try_from(tool.context("the test target has no such tool")?)?;
                     let both = (u64::from(tool) << 32) | u64::from(u32::try_from(n)?);
                     args.push(b.ins().iconst(I64, both as i64));
                 } else {
@@ -681,18 +690,18 @@ impl Body<'_, '_> {
                     .targets
                     .iter()
                     .position(|t| t.name == *target)
-                    .context("测试目标未声明")?;
+                    .context("undeclared test target")?;
                 let t = &self.unit.targets[n];
                 let k = t
                     .gives
                     .iter()
                     .position(|g| g.key == *key)
-                    .context("测试目标未提供键")?;
+                    .context("the test target does not provide this key")?;
                 let m = self
                     .unit
                     .iface(&t.gives[k].iface)
                     .and_then(|i| i.member_index(member))
-                    .context("测试成员未声明")?;
+                    .context("undeclared test member")?;
                 index(Some(n))?;
                 // 等待格计入六个字。给定目标内的 give 和成员共用一个字。
                 let packed = (u64::from(u32::try_from(k)?) << 32) | u64::from(u32::try_from(m)?);
@@ -709,7 +718,7 @@ impl Body<'_, '_> {
                 let n = self
                     .unit
                     .need_index(&target.key)
-                    .context("没有声明的依赖")?;
+                    .context("undeclared dependency")?;
                 let need = &strand_header(self.unit)?.needs[n];
                 index(Some(n))?;
                 if need.membrane {

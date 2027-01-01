@@ -16,8 +16,8 @@ fn call(tools: &Tools<'_>, name: &str, args: &str) -> Result<bool, String> {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let image = PathBuf::from(args.next().ok_or("缺少 notebook.Notebook.xs")?);
-    let provider = std::path::absolute(args.next().ok_or("缺少本地桌面提供方")?)?;
+    let image = PathBuf::from(args.next().ok_or("missing notebook.Notebook.xs")?);
+    let provider = std::path::absolute(args.next().ok_or("missing local desktop provider")?)?;
     let mut policy = Desktop {
         provider,
         hidden: false,
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some("--clipboard") => policy.clipboard = true,
             Some("--tray") => policy.tray = true,
             Some("--hidden-check") => policy.hidden = true,
-            _ => return Err("不支持此选项".into()),
+            _ => return Err("this option is not supported".into()),
         }
     }
     let hidden = policy.hidden;
@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tools = Tools::bind(&rt, id)?;
     for second in [false, true] {
         if !call(&tools, "open", &format!("{{\"second\":{second}}}"))? {
-            return Err("窗口未打开".into());
+            return Err("the window was not opened".into());
         }
     }
     let mut steps = 0;

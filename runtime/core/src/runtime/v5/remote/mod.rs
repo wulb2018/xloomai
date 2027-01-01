@@ -19,7 +19,7 @@ pub(super) fn prepare(h: &Header, m: &mut Metadata) -> Result<(), String> {
     }
     let (u, errors) = x_xir::check(&m.info.types);
     if !errors.is_empty() {
-        return Err(format!("RPC 类型表无效 {errors:?}"));
+        return Err(format!("invalid RPC type table: {errors:?}"));
     }
     for i in u.ifaces.iter().filter(|i| i.remote) {
         let protocol = Interface::new(Decl::of(&u, &i.name)?)?;
@@ -31,7 +31,7 @@ pub(super) fn prepare(h: &Header, m: &mut Metadata) -> Result<(), String> {
             .filter(|p| p.name == i.name)
         {
             if port.major != i.major || port.chain != protocol.fingerprints() {
-                return Err(format!("{} 的 remote 声明与镜像接口指纹不符", i.name));
+                return Err(format!("the `remote` declaration of {} does not match the interface fingerprint in the image", i.name));
             }
         }
         let codec = Codec::new(protocol.declaration())?;
@@ -66,7 +66,7 @@ fn contract(plan: &Plan, iface: &IfaceInfo) -> Result<Arc<Contract>, String> {
         .as_ref()
         .and_then(|m| m.remotes.get(&iface.name))
         .cloned()
-        .ok_or_else(|| format!("接口 {} 没有标记 remote", iface.title()))
+        .ok_or_else(|| format!("interface {} is not marked `remote`", iface.title()))
 }
 
 impl Call<'_> {
@@ -96,15 +96,18 @@ impl Call<'_> {
         let temp = self.temp.clone();
         let result = async move {
             let codec = &contract.codec;
-            let (input, output) = codec.calls.get(member).ok_or("远程成员越界")?;
+            let (input, output) = codec
+                .calls
+                .get(member)
+                .ok_or("remote member out of bounds")?;
             let data = codec.encode(
                 input,
-                guard::copy_in(args, input.size).ok_or("远程参数地址无效")?,
+                guard::copy_in(args, input.size).ok_or("invalid remote argument address")?,
             )?;
             let answer = stop
                 .until(client.call(member as u32, data))
                 .await
-                .ok_or("远程等待已取消")??;
+                .ok_or("the remote wait was cancelled")??;
             let bytes = codec.decode(output, answer, &temp)?;
             copy_out(ret, &bytes)
         }
@@ -112,7 +115,7 @@ impl Call<'_> {
         match result {
             Ok(()) => Ok(0),
             Err(e) => {
-                self.vm.log(format!("RPC 调用取消，{e}"));
+                self.vm.log(format!("the RPC call was cancelled: {e}"));
                 Ok(1)
             }
         }
@@ -139,16 +142,19 @@ impl Runtime {
         security: ClientSecurity,
     ) -> Result<StrandId, String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能连接远程接口".into());
+            return Err("offline: cannot connect to a remote interface".into());
         }
         let (iface, contract) = {
             let st = self.st();
-            let f = st.strands.get(&consumer).ok_or("消费方不存在")?;
+            let f = st
+                .strands
+                .get(&consumer)
+                .ok_or("the consumer does not exist")?;
             let n = f
                 .needs
                 .iter()
                 .find(|n| n.key == key)
-                .ok_or("消费方没有这个 need")?;
+                .ok_or("the consumer has no such `need`")?;
             (n.iface.clone(), contract(&f.plan, &n.iface)?)
         };
         let protocol = contract.clone();
@@ -180,7 +186,7 @@ impl Runtime {
         let id = {
             let mut inner = self.st();
             if !inner.strands.contains_key(&consumer) {
-                return Err("握手期间消费方已拆出".into());
+                return Err("the consumer was removed during the handshake".into());
             }
             inner.admit_set(&[header.node(&plan)], &HashSet::new())?;
             Self::install_node(&mut inner, header, plan, None, Default::default())
@@ -206,10 +212,10 @@ impl Runtime {
         security: ServerSecurity,
     ) -> Result<RemoteServer, String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能导出远程接口".into());
+            return Err("offline: cannot export a remote interface".into());
         }
         if matches!(security, ServerSecurity::Loopback) && !addr.ip().is_loopback() {
-            return Err("明文 RPC 只允许回环监听".into());
+            return Err("RPC without encryption can only listen on a loopback address".into());
         }
         let _orch = self.orch.lock();
         let socket = std::net::TcpListener::bind(addr).map_err(|e| e.to_string())?;
@@ -219,15 +225,18 @@ impl Runtime {
         let listener = TcpListener::from_std(socket).map_err(|e| e.to_string())?;
         let rx = {
             let mut st = self.st();
-            let f = st.strands.get_mut(&id).ok_or("提供方不存在")?;
+            let f = st
+                .strands
+                .get_mut(&id)
+                .ok_or("the provider does not exist")?;
             if f.state != State::Active {
-                return Err("提供方未激活".into());
+                return Err("the provider is not active".into());
             }
             let give = f
                 .gives
                 .iter()
                 .find(|g| g.key == key)
-                .ok_or("提供方没有这个 give")?;
+                .ok_or("the provider has no such `give`")?;
             let (tx, rx) = watch::channel(Route {
                 id,
                 contract: contract(&f.plan, &give.iface)?,
@@ -343,15 +352,18 @@ impl Endpoint {
         member: usize,
         body: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
-        let rt = self.rt.upgrade().ok_or("宿主已退出")?;
+        let rt = self.rt.upgrade().ok_or("the host has exited")?;
         // 和 HTTP 共用换线门。切换前让旧调用走完，切换后的第一条请求直接选新实例。
         let _route = rt.gateway.route.read().await;
         let Route { id, contract } = rx.borrow().clone();
         x_xir::wire::compatible(&consumer, contract.protocol.declaration())?;
         let codec = &contract.codec;
-        let (input, output) = codec.calls.get(member).ok_or("远程成员越界")?;
+        let (input, output) = codec
+            .calls
+            .get(member)
+            .ok_or("remote member out of bounds")?;
         let stop = CancelJob(Stop::for_request());
-        let (vm, queue) = rt.v6_tool(id)?.ok_or("需要 v6 提供方")?;
+        let (vm, queue) = rt.v6_tool(id)?.ok_or("expected a v6 provider")?;
         let (this, entry) = {
             let st = rt.st();
             let table = st
@@ -359,8 +371,11 @@ impl Endpoint {
                 .get(&id)
                 .and_then(|f| f.native.as_ref())
                 .and_then(|n| n.ports.get(&self.key))
-                .ok_or("提供方已拆出")?;
-            (table[0], *table.get(member + 1).ok_or("没有这个成员")?)
+                .ok_or("the provider was removed")?;
+            (
+                table[0],
+                *table.get(member + 1).ok_or("there is no such member")?,
+            )
         };
         let heap = Heap::new(vm.heap.live.clone());
         let out = ToolOutput {

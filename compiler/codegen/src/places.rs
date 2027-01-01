@@ -39,7 +39,9 @@ impl Table {
         if places.list.is_empty() {
             return Ok(());
         }
-        let code = ctx.compiled_code().context("函数还没有编译")?;
+        let code = ctx
+            .compiled_code()
+            .context("the function is not compiled yet")?;
         let start = u32::try_from(self.runs.len())?;
         let mut last = Run::default();
         for s in code.buffer.get_srclocs_sorted() {

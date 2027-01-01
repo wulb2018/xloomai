@@ -24,7 +24,7 @@ impl<'a, T> Locked<'a, T> {
         let key = m as *const Mutex<T> as usize;
         HOLDING.with(|h| {
             if h.get() == key {
-                panic!("运行时内部状态锁被同一线程重入（持锁时调用了线代码？）");
+                panic!("the runtime state lock was taken twice by the same thread (was strand code called while holding it?)");
             }
         });
         let guard = m.lock().unwrap_or_else(|e| e.into_inner());

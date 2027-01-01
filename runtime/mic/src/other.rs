@@ -3,7 +3,7 @@ pub enum Capture {}
 
 impl Capture {
     pub fn start(_longest: usize) -> Result<Self, String> {
-        Err("这个系统上还不能录音".into())
+        Err("recording is not supported on this system yet".into())
     }
     pub fn level(&self) -> f32 {
         match *self {}

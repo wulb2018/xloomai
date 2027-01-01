@@ -77,7 +77,7 @@ impl Runtime {
         listing: Option<Arc<OnceLock<()>>>,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行文件对象".into());
+            return Err("offline: cannot grant file objects".into());
         }
         self.install_allowed(
             strand,
@@ -553,10 +553,10 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Objects(_, root, owner, listing) = &site.what else {
-            return Err("对象授权无效".into());
+            return Err("invalid object grant".into());
         };
         if *owner.get_or_init(|| self.vm.id) != self.vm.id {
-            return Err("对象接口需要重新授权".into());
+            return Err("the object interface has to be granted again".into());
         }
         let root = root.clone();
         let data = contract.abi().1.encode(input, mem)?;
@@ -630,7 +630,7 @@ impl Call<'_> {
             self.delivery = Some(Delivery(Some(Pending::Open(handle))));
             return Ok(Reply::Done(out.0));
         }
-        let id = Input::new(&data).i64().ok_or("缺少文件编号")?;
+        let id = Input::new(&data).i64().ok_or("missing file number")?;
         let found = site
             .gate
             .readers

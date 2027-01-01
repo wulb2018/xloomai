@@ -41,17 +41,17 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行网络".into());
+            return Err("offline: cannot grant network access".into());
         }
         if self.st().outbound.revoked() {
-            return Err("此运行时已收回网络许可".into());
+            return Err("this runtime has revoked network access".into());
         }
         if port == NetworkPort::Server && policy.service.is_none() {
-            return Err("缺少宿主监听配置".into());
+            return Err("the host has no listen configuration".into());
         }
         if let Some(s) = &policy.service {
             if port != NetworkPort::Server || (policy.require_tls && s.tls.is_none()) {
-                return Err("监听配置与授权不符".into());
+                return Err("the listen configuration does not match the grant".into());
             }
             s.socket.set_nonblocking(true).map_err(|e| e.to_string())?;
         }
@@ -901,10 +901,10 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Endpoint(_, policy, owner) = &site.what else {
-            return Err("网络授权无效".into());
+            return Err("invalid network grant".into());
         };
         if *owner.get_or_init(|| self.vm.id) != self.vm.id {
-            return Err("网络接口需要重新授权".into());
+            return Err("the network interface has to be granted again".into());
         }
         let op = operation(contract, member);
         let data = contract.abi().1.encode(input, mem)?;
@@ -983,7 +983,7 @@ impl Call<'_> {
             self.delivery = Some(Delivery(Some(Pending::Open(handle))));
             return Ok(Reply::Done(out.0));
         }
-        let id = Input::new(&data).i64().ok_or("缺少网络编号")?;
+        let id = Input::new(&data).i64().ok_or("missing network number")?;
         let found = site
             .gate
             .readers

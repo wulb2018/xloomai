@@ -3,8 +3,8 @@ use super::*;
 use std::io::Write;
 
 const TITLE: &str =
-    "# X 宿主记录的当前版本，每行是线名、启动镜像的摘要、现在镜像的摘要和位置，不要手改
-# 加号开头的是由别的线插入的，依次是第几批、插入它的线、线名、镜像的摘要和位置，按插入的先后";
+    "# Current versions, recorded by the X host: strand name, digest of the image used at startup, digest and path of the current image. Do not edit
+# Lines that start with + are strands inserted by other strands: batch number, inserting strand, strand name, digest and path of the image, in the order of insertion";
 
 /// 由别的线插入的线。
 #[derive(Clone)]
@@ -41,7 +41,12 @@ impl Versions {
         let text = match std::fs::read_to_string(file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("读取版本记录 {} 失败：{e}", file.display())),
+            Err(e) => {
+                return Err(format!(
+                    "cannot read version record {}: {e}",
+                    file.display()
+                ))
+            }
         };
         let mut entries = BTreeMap::new();
         let mut plugins = vec![];
@@ -49,7 +54,13 @@ impl Versions {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let bad = || format!("版本记录 {} 第 {} 行无效", file.display(), i + 1);
+            let bad = || {
+                format!(
+                    "version record {}, line {} is invalid",
+                    file.display(),
+                    i + 1
+                )
+            };
             let planted = line.strip_prefix("+\t");
             let count = if planted.is_some() { 5 } else { 4 };
             let mut parts = planted
@@ -92,9 +103,9 @@ impl Versions {
     /// 先写到旁边再改名，中途断电也不会留下半份。
     fn save(&self) -> Result<(), String> {
         fn plain(path: &Path) -> Result<&str, String> {
-            let path = path.to_str().ok_or("镜像路径不是 Unicode")?;
+            let path = path.to_str().ok_or("the image path is not Unicode")?;
             if path.contains(['\n', '\r']) {
-                return Err("镜像路径里有换行".into());
+                return Err("the image path has a line break".into());
             }
             Ok(path)
         }
@@ -117,7 +128,7 @@ impl Versions {
             drop(f);
             std::fs::rename(&next, &file)
         };
-        write().map_err(|e| format!("写入 {} 失败：{e}", self.file.display()))
+        write().map_err(|e| format!("cannot write {}: {e}", self.file.display()))
     }
 }
 
@@ -158,7 +169,7 @@ impl Inner {
             self.events.push(Event::Log {
                 id: 0,
                 name: "x_runtime".into(),
-                msg: format!("没能记下现在的版本，重启以后会用旧版本。{e}"),
+                msg: format!("cannot record the current version; the old version will be used after a restart. {e}"),
             });
         }
     }
@@ -220,7 +231,7 @@ impl Inner {
 
     fn usable(&self, entry: &Entry, base: &Prepared) -> Result<Saved, String> {
         if entry.start != base.plan.digest() {
-            return Err("启动用的镜像已经换过，以它为准".into());
+            return Err("the image used at startup was replaced, so that one is used".into());
         }
         Ok(Saved {
             path: self.usable_image(&entry.path, None)?,
@@ -230,14 +241,14 @@ impl Inner {
 
     /// 记录里的镜像还能不能用。`owner` 是插入它的线。
     pub(super) fn usable_image(&self, path: &Path, owner: Option<&str>) -> Result<PathBuf, String> {
-        let path = path.canonicalize().map_err(|_| "找不到镜像")?;
+        let path = path.canonicalize().map_err(|_| "cannot find the image")?;
         let mut roots = self.reweave_from.iter();
         let allowed = roots.any(|r| path.starts_with(r))
             || self.manage.permits(&path)
             || owner.is_some_and(|o| self.manage.plugins.permits(o, &path));
         match allowed {
             true => Ok(path),
-            false => Err("镜像不在放行的目录里".into()),
+            false => Err("the image is not in a granted directory".into()),
         }
     }
 }
@@ -247,12 +258,12 @@ impl Runtime {
     /// 能改这个文件的人就能决定运行哪个镜像，它要和宿主程序一样管好。
     pub fn remember_versions(&mut self, file: &Path) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：测试运行时不能记录版本".into());
+            return Err("offline: the test runtime cannot record versions".into());
         }
         let versions = Versions::load(file)?;
         let mut st = self.st();
         if !st.strands.is_empty() {
-            return Err("版本记录须在织入前设置".into());
+            return Err("version records must be set before weaving".into());
         }
         st.versions = Some(versions);
         Ok(())
@@ -269,7 +280,7 @@ impl Runtime {
         let resumed = saved.and_then(|saved| {
             let mut new = swap::read(&self.images, &saved.path).map_err(|e| e.describe())?;
             if new.plan.digest() != saved.digest || new.header.name != name {
-                return Err("镜像在换上以后被改过".into());
+                return Err("the image was changed after it replaced the old one".into());
             }
             new.lineage.start = base.lineage.start.clone();
             let id = self.weave_first(new)?;

@@ -3,7 +3,7 @@ use std::{env, path::PathBuf, time::Duration};
 use x_runtime::Runtime;
 
 fn main() -> Result<(), String> {
-    let dir = PathBuf::from(env::args_os().nth(1).ok_or("需要提供镜像目录")?);
+    let dir = PathBuf::from(env::args_os().nth(1).ok_or("expected an image directory")?);
     let rt = Runtime::new()?;
     rt.weave(&dir.join("clock.xs"))?;
     rt.weave(&dir.join("shop.Prices.xs"))?;
@@ -18,15 +18,15 @@ fn main() -> Result<(), String> {
     let run = || -> Result<(), String> {
         let bought = unsafe { rt.invoke_tool_v5(id, "buy", args.clone(), 8) }?;
         println!(
-            "结算 {}",
+            "settled {}",
             i64::from_le_bytes(bought.bytes().try_into().unwrap())
         );
         let pair = unsafe { rt.invoke_tool_v5(id, "compare", args, 16) }?;
         if pair.bytes()[0] != 0 {
-            return Err("报价超预算".into());
+            return Err("the quote is over budget".into());
         }
         println!(
-            "两份报价加已售金额 {}",
+            "two quotes plus the amount sold: {}",
             i64::from_le_bytes(pair.bytes()[8..].try_into().unwrap())
         );
         Ok(())
@@ -36,6 +36,9 @@ fn main() -> Result<(), String> {
     for event in rt.take_events() {
         println!("{event:?}")
     }
-    println!("拆出后线内存 {} 字节", rt.live_region_bytes());
+    println!(
+        "strand memory after removal: {} bytes",
+        rt.live_region_bytes()
+    );
     result
 }

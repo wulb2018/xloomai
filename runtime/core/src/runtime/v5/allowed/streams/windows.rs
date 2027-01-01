@@ -82,7 +82,7 @@ pub(super) fn transfer(
                 }
                 let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
                 tx.send(handle)
-                    .map_err(|_| io::Error::other("取消通道已关闭"))?;
+                    .map_err(|_| io::Error::other("the cancel channel is closed"))?;
                 if stop.stopped() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
@@ -104,7 +104,8 @@ pub(super) fn transfer(
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            job.join().map_err(|_| io::Error::other("标准流线程异常"))?
+            job.join()
+                .map_err(|_| io::Error::other("the standard stream thread failed"))?
         })
     })();
     (result, saved.and_then(|v| set(f, v).err()))

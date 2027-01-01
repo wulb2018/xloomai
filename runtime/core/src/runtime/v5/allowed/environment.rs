@@ -56,7 +56,7 @@ fn valid(name: &OsStr) -> bool {
 fn check_names<T>(items: &[(OsString, T)]) -> Result<(), String> {
     for (i, (name, _)) in items.iter().enumerate() {
         if !valid(name) || items[..i].iter().any(|(k, _)| same(k, name)) {
-            return Err("环境变量名无效或重复".into());
+            return Err("an environment variable name is invalid or duplicated".into());
         }
     }
     Ok(())
@@ -73,7 +73,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行程序".into());
+            return Err("offline: cannot grant programs".into());
         }
         check_names(&variables)?;
         let program = Program::open(path)?.with_environment(variables)?;
@@ -89,7 +89,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行本机启动信息".into());
+            return Err("offline: cannot grant startup information of this computer".into());
         }
         check_names(&env.variables)?;
         for (i, (name, path)) in env.directories.iter().enumerate() {
@@ -97,11 +97,11 @@ impl Runtime {
                 || env.directories[..i].iter().any(|(k, _)| k == name)
                 || path.as_ref().is_some_and(|p| !p.is_absolute())
             {
-                return Err("授权目录名无效、重复或路径不完整".into());
+                return Err("a granted directory name is invalid or duplicated, or its path is not complete".into());
             }
         }
         if env.startup.as_ref().is_some_and(|s| !s.cwd.is_absolute()) {
-            return Err("启动目录必须为绝对路径".into());
+            return Err("the startup directory must be an absolute path".into());
         }
         self.install_allowed(strand, key, What::Environment(Arc::new(env)), false, wait)
     }
@@ -279,7 +279,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Environment(env) = &site.what else {
-            return Err("环境授权无效".into());
+            return Err("invalid environment grant".into());
         };
         let Some(turn) = self.turn(&site).await else {
             return Ok(Reply::Cancelled);

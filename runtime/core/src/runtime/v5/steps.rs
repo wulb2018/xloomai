@@ -162,8 +162,8 @@ impl Chain {
         let turn = stop
             .until(queue.ticket())
             .await
-            .ok_or("调用已取消")?
-            .map_err(|_| "调用队列已关闭")?;
+            .ok_or("the call was cancelled")?
+            .map_err(|_| "the call queue is closed")?;
         Ok(Self {
             queue: Some(queue),
             turn: Some(turn),
@@ -187,7 +187,11 @@ impl Chain {
     async fn resume(&mut self) -> Result<(), String> {
         if let Some(q) = &self.queue {
             if self.turn.is_none() {
-                self.turn = Some(q.resume().await.map_err(|_| "恢复时线已拆出")?)
+                self.turn = Some(
+                    q.resume()
+                        .await
+                        .map_err(|_| "the strand was removed before it could resume")?,
+                )
             }
         }
         Ok(())
@@ -219,22 +223,22 @@ impl Call<'_> {
                 4
             }
             "together.wait" | "field_wait.wait" | "many_call.wait" => 5,
-            _ => return Err("未知等待操作".into()),
+            _ => return Err("unknown wait operation".into()),
         };
         let cell = args[index] as usize;
         if cell == 0 || !cell.is_multiple_of(8) || cell.checked_add(16).is_none() {
-            return Err("等待格地址或对齐无效".into());
+            return Err("invalid address or alignment of a wait slot".into());
         }
-        let bytes = guard::copy_in(cell, 16).ok_or("无法读取等待格")?;
+        let bytes = guard::copy_in(cell, 16).ok_or("cannot read the wait slot")?;
         if let Some(wait) = self.waiting.take() {
             if cell != wait.cell
                 || op != wait.op
                 || bytes != wait.token
                 || args[..index] != wait.args[..index]
             {
-                return Err("恢复时等待格或参数不匹配".into());
+                return Err("the wait slot or its arguments do not match on resume".into());
             }
-            args[0] = wait.result.ok_or("等待尚未完成")?;
+            args[0] = wait.result.ok_or("the wait is not finished")?;
             if let Some(turn) = self.native_delivery.take() {
                 if self.interrupted() || !turn.accepts(self.undo) {
                     args[0] = 1;
@@ -257,7 +261,7 @@ impl Call<'_> {
             return Ok(());
         }
         if bytes != [0; 16] {
-            return Err("等待格未清零或已经失效".into());
+            return Err("the wait slot was not cleared or is no longer valid".into());
         }
         if self.interrupted() && op != "trial_undo.wait" {
             args[0] = match op {
@@ -331,7 +335,7 @@ impl Call<'_> {
                     }
                     YIELD if self.waiting.is_none() => {
                         if self.stop.stopped() {
-                            return Err("激活已取消".into());
+                            return Err("the activation was cancelled".into());
                         }
                         scheduler::yield_now().await
                     }
@@ -340,7 +344,7 @@ impl Call<'_> {
                             .waiting
                             .as_ref()
                             .filter(|w| w.result.is_none())
-                            .ok_or("PENDING 缺少等待操作")?;
+                            .ok_or("PENDING without a wait operation")?;
                         let (op, [x, y, z, w, s, _]) = (wait.op, wait.args);
                         let retain = self.undo
                             || self.inherited
@@ -431,7 +435,7 @@ impl Call<'_> {
                             }
                             "trial_undo.wait" => {
                                 if self.journal.trials.last().map(|t| t.0) != Some(x) {
-                                    return Err("撤销点不匹配".into());
+                                    return Err("the undo points do not match".into());
                                 }
                                 std::mem::take(&mut self.journal.effects).unwind().await;
                                 self.journal.end(x, false)?;
@@ -443,7 +447,11 @@ impl Call<'_> {
                         self.waiting.as_mut().unwrap().result = Some(result);
                         self.publish_branch();
                     }
-                    _ => return Err(format!("step 返回码 {rc} 与等待状态不一致")),
+                    _ => {
+                        return Err(format!(
+                            "step returned {rc}, which does not match its wait state"
+                        ))
+                    }
                 }
             }
         })
@@ -464,7 +472,7 @@ impl Call<'_> {
         chain: &mut Chain,
     ) -> Result<u64, String> {
         if tokens < -1 || nanos < -1 {
-            return Err("预算无效".into());
+            return Err("invalid budget".into());
         }
         let timeout = u64::try_from(nanos).ok().map(Duration::from_nanos);
         let mut sub = self.child(self.vm.clone());
@@ -508,7 +516,9 @@ impl Call<'_> {
             if sub.cancelled {
                 return Ok(2);
             }
-            return Err(result.err().unwrap_or_else(|| "pay 返回值无效".into()));
+            return Err(result
+                .err()
+                .unwrap_or_else(|| "invalid return value from `pay`".into()));
         }
         self.journal.effects.append(sub.finish()?);
         Ok(0)
@@ -529,7 +539,7 @@ impl Call<'_> {
         retain: bool,
     ) -> Result<u64, String> {
         if n > isize::MAX as usize || limit > isize::MAX as usize {
-            return Err("分支数量无效".into());
+            return Err("invalid number of branches".into());
         }
         self.vm.spec.layout(pc, v6::BRANCH)?;
         if n == 0 {
@@ -542,7 +552,7 @@ impl Call<'_> {
         let received = Arc::new(AtomicBool::new(false));
         let mut jobs = Vec::new();
         let width = if limit == 0 { n } else { n.min(limit) };
-        jobs.try_reserve(width).map_err(|_| "分支数量过大")?;
+        jobs.try_reserve(width).map_err(|_| "too many branches")?;
         for _ in 0..width {
             let vm = self.vm.clone();
             let temp = self.temp.clone();
@@ -590,7 +600,7 @@ impl Call<'_> {
                         Ok(1) => Ok(i as u64),
                         Err(_) if cancelled => Ok((-2i64) as u64),
                         Err(msg) => Err(msg),
-                        _ => Err("分支返回码或 trial 无效".to_owned()),
+                        _ => Err("invalid return code or trial of a branch".to_owned()),
                     };
                     first.lock().unwrap().get_or_insert(status);
                     stop.cancel();
@@ -640,7 +650,11 @@ impl ScopeJob {
             let queue = call.vm.st().strands[&call.vm.id].calls.clone();
             let _heap = during_heap;
             let active = if _heap.is_some() {
-                Some(queue.activate().map_err(|_| "during 队列关闭")?)
+                Some(
+                    queue
+                        .activate()
+                        .map_err(|_| "the queue of `during` is closed")?,
+                )
             } else {
                 None
             };
@@ -657,7 +671,9 @@ impl ScopeJob {
             };
             if child.stopped() || status != Ok(0) {
                 call.rollback().await;
-                return Err(status.err().unwrap_or_else(|| "激活已取消".into()));
+                return Err(status
+                    .err()
+                    .unwrap_or_else(|| "the activation was cancelled".into()));
             }
             call.finish()
         };
@@ -737,9 +753,9 @@ impl Runtime {
             Poll::Ready(result) => {
                 self.fail_host(
                     id,
-                    result
-                        .err()
-                        .unwrap_or_else(|| "织入期间禁止 fire、reweave".into()),
+                    result.err().unwrap_or_else(|| {
+                        "`fire` and `reweave` are not allowed while weaving".into()
+                    }),
                 );
                 (ERR_FAULT, Some(id))
             }

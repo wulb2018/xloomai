@@ -2,7 +2,7 @@
 use std::path::Path;
 
 fn unsupported<T>() -> Result<T, String> {
-    Err("这个系统上还不能看 PDF".into())
+    Err("reading PDF files is not supported on this system yet".into())
 }
 pub fn pages(_file: &Path) -> Result<u32, String> {
     unsupported()

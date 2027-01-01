@@ -27,21 +27,21 @@ impl Field {
         types: &[x_xir::TypeDecl],
         state_size: usize,
     ) -> Result<Self, String> {
-        let (ty, shape) = value.split_once('\0').ok_or("keep 缺少结构")?;
+        let (ty, shape) = value.split_once('\0').ok_or("the `keep` has no shape")?;
         let layout = x_xir::xtype::Layouts::new(types)
             .of_text(ty)
-            .map_err(|_| format!("keep {name} 类型无效"))?;
+            .map_err(|_| format!("invalid type of keep {name}"))?;
         let end = row
             .a
             .checked_add(layout.size as usize)
-            .ok_or("keep 偏移溢出")?;
+            .ok_or("`keep` offset overflow")?;
         if row.flags != 0
             || shape.is_empty()
             || !row.a.is_multiple_of(layout.align as usize)
             || end > state_size
             || row.b >= state_size
         {
-            return Err(format!("keep {name} 的布局无效"));
+            return Err(format!("invalid layout of keep {name}"));
         }
         Ok(Self {
             name,
@@ -62,7 +62,7 @@ impl Field {
         }
         self.migrations.get(shape).copied().ok_or_else(|| {
             format!(
-                "keep {} 的结构已改变，缺少匹配的 migrate。原来是 {shape}，现在是 {}",
+                "the shape of keep {} changed and no `migrate` matches; it was {shape}, now it is {}",
                 self.name, self.shape
             )
         })
@@ -86,7 +86,10 @@ pub(super) fn validate(
                     || (p.range.start.max(k.range.start) < p.range.end.min(k.range.end))
             })
         {
-            return Err(format!("keep {} 的入口、名字或布局冲突", k.name));
+            return Err(format!(
+                "the entry, name or layout of keep {} conflicts",
+                k.name
+            ));
         }
     }
     for (name, shape, pc) in migrations {
@@ -94,9 +97,9 @@ pub(super) fn validate(
             .keeps
             .iter_mut()
             .find(|k| k.name == name)
-            .ok_or("migrate 目标不存在")?;
+            .ok_or("the target of `migrate` does not exist")?;
         if !entry(pc) || k.shape == shape || k.migrations.insert(shape, pc).is_some() {
-            return Err(format!("migrate {name} 的来源或入口无效"));
+            return Err(format!("invalid source or entry of migrate {name}"));
         }
     }
     Ok(())
@@ -117,7 +120,10 @@ pub(in crate::runtime) fn check(old: &Strand, new: &Plan) -> Result<(), String> 
                 if field.shape == prev.shape
                     && (field.range.len() != prev.range.len() || field.align != prev.align)
                 {
-                    return Err(format!("keep {} 的同结构布局不符", field.name));
+                    return Err(format!(
+                        "keep {} has the same shape but another layout",
+                        field.name
+                    ));
                 }
             }
         }
@@ -160,7 +166,7 @@ fn invoke(vm: &Vm, pc: usize, arg: usize, ret: usize, heap: Arc<Heap>) -> Result
     call.transferring = true;
     let rc = call.invoke(pc, Args::Entry(vm.state, arg, ret))?;
     if rc != 0 || call.waiting.is_some() || !call.finish()?.is_empty() {
-        return Err("keep 入口未正常结束".into());
+        return Err("the `keep` entry did not end normally".into());
     }
     Ok(())
 }
@@ -168,14 +174,14 @@ fn invoke(vm: &Vm, pc: usize, arg: usize, ret: usize, heap: Arc<Heap>) -> Result
 fn export(vm: &Vm) -> Result<Arc<Snapshot>, String> {
     let mut values = BTreeMap::new();
     for field in &vm.spec.keeps {
-        let flag = guard::copy_in(vm.state + field.flag, 1).ok_or("无法读取 keep 标志")?;
+        let flag = guard::copy_in(vm.state + field.flag, 1).ok_or("cannot read the `keep` flag")?;
         if flag[0] == 0 {
             continue;
         }
         let heap = Heap::new(vm.heap.live.clone());
         let addr = heap.alloc(field.range.len(), field.align)?;
         invoke(vm, field.out, 0, addr, heap.clone())
-            .map_err(|e| format!("导出 keep {} 失败，{e}", field.name))?;
+            .map_err(|e| format!("cannot export keep {}: {e}", field.name))?;
         values.insert(
             field.name.clone(),
             Value {
@@ -238,7 +244,7 @@ impl Runtime {
                 };
                 let pc = field.receiver(&value.shape)?;
                 invoke(vm, pc, value.addr, 0, Heap::new(vm.heap.live.clone()))
-                    .map_err(|e| format!("导入 keep {} 失败，{e}", field.name))?;
+                    .map_err(|e| format!("cannot import keep {}: {e}", field.name))?;
             }
             Ok(())
         };
@@ -248,7 +254,12 @@ impl Runtime {
             *slot.0.lock().unwrap() = Some(Ok(snapshot));
         }
         restored.map_err(|e| match from_disk {
-            true => format!("存过的数据接不上：{e}"),
+            true => {
+                if let Some(f) = self.st().strands.get_mut(&id) {
+                    f.misfit = true;
+                }
+                format!("the saved data does not fit: {e}")
+            }
             false => e,
         })
     }
@@ -265,7 +276,7 @@ impl Runtime {
                 *other != id && f.name == name && f.native.is_some()
             };
             if st.strands.iter().any(twin) {
-                return Err(format!("有几根线都叫 {name}，它们的数据分不开，不能存盘"));
+                return Err(format!("more than one strand is named {name}, so their data cannot be saved separately"));
             }
             (store, name)
         };

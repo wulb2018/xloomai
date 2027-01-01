@@ -31,7 +31,7 @@ fn pool() -> &'static Pool {
     POOL.get_or_init(|| {
         let count = thread::available_parallelism().map_or(1, usize::from);
         for n in 0..count {
-            work(n.to_string()).expect("无法启动 X 工作线程");
+            work(n.to_string()).expect("cannot start an X worker thread");
         }
         Pool::default()
     })

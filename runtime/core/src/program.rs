@@ -51,33 +51,38 @@ impl Program {
     pub fn open(path: &Path) -> Result<Self, String> {
         let shown = path.display();
         if !path.is_absolute() {
-            return Err(format!("{shown} 不是程序的完整路径"));
+            return Err(format!("{shown} is not the full path of a program"));
         }
         // 不换成链接指向的位置：有的程序看自己是从哪里启动的，例如 Python 的虚拟环境。
-        let path = std::path::absolute(path).map_err(|e| format!("打不开程序 {shown}：{e}"))?;
+        let path =
+            std::path::absolute(path).map_err(|e| format!("cannot open program {shown}: {e}"))?;
         let info = path.metadata();
-        let info = info.map_err(|e| format!("打不开程序 {shown}：{e}"))?;
+        let info = info.map_err(|e| format!("cannot open program {shown}: {e}"))?;
         if !info.is_file() {
-            return Err(format!("{shown} 不是程序"));
+            return Err(format!("{shown} is not a program"));
         }
         if path.to_str().is_none() {
-            return Err(format!("{shown} 的名字里有不能显示的字符"));
+            return Err(format!(
+                "the name of {shown} has characters that cannot be shown"
+            ));
         }
         #[cfg(windows)]
         {
             let kind = path.extension().unwrap_or_default().to_ascii_lowercase();
             if kind == "bat" || kind == "cmd" {
                 return Err(format!(
-                    "{shown} 是批处理文件，参数会被当成命令，不能放行，请放行它运行的那个程序"
+                    "{shown} is a batch file, which would run its arguments as commands; grant the program that it runs instead"
                 ));
             }
             if kind != "exe" && kind != "com" {
-                return Err(format!("{shown} 不是程序，要以 .exe 结尾"));
+                return Err(format!(
+                    "{shown} is not a program; the name must end in .exe"
+                ));
             }
         }
         #[cfg(unix)]
         if std::os::unix::fs::PermissionsExt::mode(&info.permissions()) & 0o111 == 0 {
-            return Err(format!("{shown} 没有运行的权限"));
+            return Err(format!("{shown} has no permission to run"));
         }
         Ok(Self {
             path,
@@ -92,7 +97,7 @@ impl Program {
             .iter()
             .any(|(k, v)| secret_name(k) || v.as_encoded_bytes().contains(&0))
         {
-            return Err("程序环境包含受限名称或无效值".into());
+            return Err("the program environment has a reserved name or an invalid value".into());
         }
         self.environment = Some(values);
         Ok(self)
@@ -114,7 +119,9 @@ impl Program {
         }
         if call.args.iter().any(|a| a.contains('\0')) {
             return Detail::before(Stage::Arguments, Cause::library(Reason::InvalidArgument))
-                .failed(Failure::Failed("参数里不能有编号为 0 的字符".into()));
+                .failed(Failure::Failed(
+                    "arguments cannot contain the character with code 0".into(),
+                ));
         }
         let mut empty = None;
         let folder = match call.folder {
@@ -122,8 +129,9 @@ impl Program {
             None => match Empty::new() {
                 Ok(made) => empty.insert(made).0.clone(),
                 Err(e) => {
-                    return Detail::before(Stage::Temporary, Cause::io(&e))
-                        .failed(Failure::Failed(format!("建不了临时文件夹：{e}")))
+                    return Detail::before(Stage::Temporary, Cause::io(&e)).failed(Failure::Failed(
+                        format!("cannot create a temporary folder: {e}"),
+                    ))
                 }
             },
         };
@@ -154,7 +162,7 @@ impl Program {
             Ok(None) => {
                 return Detail::before(Stage::Start, Cause::library(Reason::Cancelled))
                     .cancelled()
-                    .failed(Failure::Failed("已取消".into()))
+                    .failed(Failure::Failed("cancelled".into()))
             }
             Err(StartError::Spawn(e)) => return self.refused(Stage::Start, &e),
             Err(StartError::Adopt(e, status)) => {
@@ -193,7 +201,10 @@ impl Program {
                     d.stdin = input.map(Writer::snapshot);
                     d.stdout = out.snapshot();
                     d.stderr = err.snapshot();
-                    return d.failed(Failure::Failed(format!("等不到 {}：{e}", self.place())));
+                    return d.failed(Failure::Failed(format!(
+                        "cannot wait for {}: {e}",
+                        self.place()
+                    )));
                 }
                 Ok(None) => {}
             }
@@ -244,12 +255,12 @@ impl Program {
         let blocked = cfg!(windows) && e.raw_os_error().is_some_and(|c| BLOCKED.contains(&c));
         let failure = if e.kind() == ErrorKind::PermissionDenied || blocked {
             cause.reason = Reason::PermissionDenied;
-            Failure::Denied(format!("系统不让运行 {place}：{e}"))
+            Failure::Denied(format!("the system refused to run {place}: {e}"))
         } else if !self.path.is_file() {
             // 仅保留旧错误文本原有的检查，详细原因来自启动操作本身。
-            Failure::Failed(format!("没有这个程序了：{place}"))
+            Failure::Failed(format!("this program no longer exists: {place}"))
         } else {
-            Failure::Failed(format!("运行不了 {place}：{e}"))
+            Failure::Failed(format!("cannot run {place}: {e}"))
         };
         Detail::before(stage, cause).failed(failure)
     }

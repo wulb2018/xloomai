@@ -80,7 +80,7 @@ pub(super) fn validate(h: &Header, m: &Metadata) -> Result<(), String> {
     }
     let (u, d) = x_xir::check(&m.info.types);
     if !d.is_empty() {
-        return Err("网络类型表无效".into());
+        return Err("invalid network type table".into());
     }
     for i in ports {
         wire::validate(i, &u.types)?
@@ -92,14 +92,14 @@ impl Runtime {
     pub fn allow_net(&mut self, pattern: &str) -> Result<(), String> {
         x_xir::check_net_pattern(pattern)?;
         if self.clock.is_virtual() {
-            return Err("offline：测试运行时不能授权网络".into());
+            return Err("offline: the test runtime cannot grant network access".into());
         }
         let mut st = self.st();
         if st.outbound.revoked() {
-            return Err("此运行时已收回网络许可".into());
+            return Err("this runtime has revoked network access".into());
         }
         if !st.strands.is_empty() {
-            return Err("网络策略须在织入前设置".into());
+            return Err("the network policy must be set before weaving".into());
         }
         st.net_allow.push(pattern.to_owned());
         Ok(())
@@ -172,10 +172,11 @@ impl Call<'_> {
         act: bool,
     ) -> Result<u64, String> {
         if self.vm.clock.is_virtual() {
-            return Err(format!("offline：测试未绑定 {iface}"));
+            let why = format!("the test did not bind {iface}");
+            return Err(self.vm.clock.offline(why));
         }
         if act || self.vm.spec.info.abi_version != v6::VERSION {
-            return Err(format!("无效的 {iface} 调用"));
+            return Err(format!("invalid call to {iface}"));
         }
         if matches!((iface, member), (x_xir::NET_LIVE | x_xir::NET_SOCKET, 3)) {
             let id = wire::id(args)?;
@@ -206,7 +207,7 @@ impl Call<'_> {
                 self.refuse(ret, Failure::Denied(url))
             }
             (x_xir::NET_LIVE, 2) | (x_xir::NET_SOCKET, 1 | 2) => self.refuse(ret, Failure::Closed),
-            _ => Err(format!("无效的 {iface} 调用")),
+            _ => Err(format!("invalid call to {iface}")),
         }
     }
     async fn outgoing(
@@ -224,7 +225,7 @@ impl Call<'_> {
             (x_xir::NET_SOCKET, 0) => self.socket_connect(args, ret, permit).await,
             (x_xir::NET_SOCKET, 1) => self.socket_next(args, ret).await,
             (x_xir::NET_SOCKET, 2) => self.socket_send(args, ret).await,
-            _ => Err(format!("无效的 {iface} 调用")),
+            _ => Err(format!("invalid call to {iface}")),
         }
     }
     async fn http(
@@ -392,7 +393,8 @@ impl Call<'_> {
     }
     /// 第二个 `next`，断线。
     fn busy(&self) -> String {
-        let why = "同一个连接上已经有一个 next 在等，不能再等一个";
+        let why =
+            "another `next` is already waiting on this connection; only one can wait at a time";
         self.vm.fault(why.into());
         why.into()
     }
@@ -431,7 +433,7 @@ pub(super) fn io() -> &'static tokio::runtime::Runtime {
             .worker_threads(2)
             .thread_name("x-io")
             .build()
-            .expect("网络调度器初始化失败")
+            .expect("cannot start the network scheduler")
     })
 }
 pub(super) fn allowed(patterns: &[String], url: &Url, host: &str) -> bool {
@@ -473,9 +475,11 @@ fn check(
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(Failure::Bad("需要不含用户信息的 HTTP 或 HTTPS 地址".into()));
+        return Err(Failure::Bad(
+            "expected an HTTP or HTTPS address without user information".into(),
+        ));
     }
-    let bad = || Failure::Bad("无效的 HTTP 地址".into());
+    let bad = || Failure::Bad("invalid HTTP address".into());
     if raw.trim() != raw || raw.chars().any(char::is_control) || raw.contains('\\') {
         return Err(bad());
     }
@@ -580,7 +584,7 @@ impl Allowed<'_> {
         };
         let raw = location
             .to_str()
-            .map_err(|_| Failure::Bad("重定向地址无效".into()))?;
+            .map_err(|_| Failure::Bad("invalid redirect address".into()))?;
         let next = url.join(raw).map_err(|e| Failure::Bad(e.to_string()))?;
         let host = check(&next, raw, Some((url, host)), self)?;
         Ok(Some((next, host)))

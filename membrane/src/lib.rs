@@ -51,7 +51,7 @@ impl Header {
     unsafe fn capacity(this: *const Header) -> io::Result<usize> {
         if (*this).magic != MAGIC {
             return Err(io::Error::other(
-                "说明的格式不符，创建者用的可能是另一版 x_membrane",
+                "the layout description does not match; the creator may use another version of x_membrane",
             ));
         }
         match (*this).size {
@@ -85,7 +85,7 @@ pub fn canonical_name(name: &str) -> Result<String, String> {
         || base.starts_with("xloom.lock.")
         || base.starts_with("xloom.wake.")
     {
-        return Err("共享区名称无效，使用本地名字或 Local\\名字".into());
+        return Err("invalid shared region name; use a local name or Local\\name".into());
     }
     Ok(format!("Local\\{base}"))
 }
@@ -93,7 +93,7 @@ impl Segment {
     /// 新建且清零，同名对象已存在时失败。
     pub fn create(name: &str, size: usize) -> Result<Self, String> {
         if size == 0 || size > isize::MAX as usize {
-            return Err("共享区容量无效".into());
+            return Err("invalid shared region size".into());
         }
         let name = canonical_name(name)?;
         let end = Instant::now() + RELEASE;
@@ -107,7 +107,7 @@ impl Segment {
                 {
                     std::thread::sleep(Duration::from_millis(20))
                 }
-                Err(e) => return Err(format!("共享区 {name} 创建失败，{e}")),
+                Err(e) => return Err(format!("cannot create shared region {name}: {e}")),
             }
         }
     }
@@ -115,7 +115,7 @@ impl Segment {
     pub fn open(name: &str, writable: bool) -> Result<Self, String> {
         let name = canonical_name(name)?;
         let (view, size) = os::View::open(&name, writable, false)
-            .map_err(|e| format!("共享区 {name} 打开失败，{e}"))?;
+            .map_err(|e| format!("cannot open shared region {name}: {e}"))?;
         Ok(Self::new(view, size, writable))
     }
     /// 创建者还在时才打开。`None` 表示还没有创建，或者创建者已经离开。
@@ -124,7 +124,7 @@ impl Segment {
         match os::View::open(&name, writable, true) {
             Ok((view, size)) => Ok(Some(Self::new(view, size, writable))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("共享区 {name} 打开失败，{e}")),
+            Err(e) => Err(format!("cannot open shared region {name}: {e}")),
         }
     }
     fn new(view: os::View, size: usize, writable: bool) -> Self {
@@ -148,7 +148,7 @@ impl Segment {
     pub fn watch(self: &Arc<Self>) -> Result<Watch, String> {
         let listener = self
             .locked(|| (self.view.listen(), None))?
-            .map_err(|e| format!("共享区等待失败，{e}"))?;
+            .map_err(|e| format!("cannot wait on the shared region: {e}"))?;
         Ok(Watch {
             segment: self.clone(),
             listener,
@@ -164,7 +164,7 @@ impl Segment {
     pub fn check_range(&self, offset: usize, len: usize) -> Result<(), String> {
         if offset > self.size || len > self.size - offset {
             return Err(format!(
-                "共享区越界，偏移 {offset}，宽度 {len}，容量 {}",
+                "shared region access out of bounds: offset {offset}, width {len}, size {}",
                 self.size
             ));
         }
@@ -178,7 +178,7 @@ impl Segment {
         body: impl FnOnce(*mut u8) -> T,
     ) -> Result<T, String> {
         if write && !self.writable {
-            return Err("只读共享区不能写入".into());
+            return Err("cannot write to a read-only shared region".into());
         }
         self.check_range(offset, len)?;
         self.locked(|| {
@@ -188,11 +188,14 @@ impl Segment {
     }
     /// 登记和清理等待者都在区锁里做，叫醒放在锁外，免得醒来的一方立刻又被锁挡住。
     fn locked<T>(&self, body: impl FnOnce() -> (T, Option<os::Wake>)) -> Result<T, String> {
-        let gate = self.gate.lock().map_err(|_| "共享区本地锁异常")?;
+        let gate = self
+            .gate
+            .lock()
+            .map_err(|_| "the local lock of the shared region is broken")?;
         let guard = self
             .view
             .lock()
-            .map_err(|e| format!("共享区加锁失败，{e}"))?;
+            .map_err(|e| format!("cannot lock the shared region: {e}"))?;
         let (out, wake) = body();
         drop(guard);
         drop(gate);
@@ -219,7 +222,7 @@ impl Segment {
         expected: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         if expected.is_some_and(|v| v.len() != src.len()) {
-            return Err("比较宽度不符".into());
+            return Err("the compare width does not match".into());
         }
         self.check_range(offset, src.len())?;
         let mut before = vec![0; src.len()];
@@ -231,7 +234,7 @@ impl Segment {
     /// 直接写映射、不经过 `write` 的程序，写完后调用一次。
     pub fn notify(&self) -> Result<(), String> {
         if !self.writable {
-            return Err("只读共享区不能通知".into());
+            return Err("a read-only shared region cannot notify".into());
         }
         self.locked(|| ((), Some(self.view.change())))
     }
@@ -246,7 +249,7 @@ impl Segment {
     ) -> Result<bool, String> {
         self.check_range(offset, old.len())?;
         if old.is_empty() {
-            return Err("要等的字节数不能为 0".into());
+            return Err("the number of bytes to wait on cannot be 0".into());
         }
         let end = timeout.and_then(|t| Instant::now().checked_add(t));
         let mut now = vec![0; old.len()];
@@ -254,7 +257,7 @@ impl Segment {
         loop {
             let seen = self.view.changes();
             if self.stopped.load(SeqCst) {
-                return Err("等待已被取消".into());
+                return Err("the wait was cancelled".into());
             }
             self.read(offset, &mut now)?;
             if now != old {
@@ -268,12 +271,12 @@ impl Segment {
                 Some(l) => self
                     .view
                     .sleep(l, seen, left.min(RECHECK))
-                    .map_err(|e| format!("共享区等待失败，{e}"))?,
+                    .map_err(|e| format!("cannot wait on the shared region: {e}"))?,
                 // 登记之后再比较一次，登记之前的写入由这次比较看到，之后的会叫醒。
                 None => {
                     listener = Some(
                         self.locked(|| (self.view.listen(), None))?
-                            .map_err(|e| format!("共享区等待失败，{e}"))?,
+                            .map_err(|e| format!("cannot wait on the shared region: {e}"))?,
                     )
                 }
             }
@@ -300,7 +303,7 @@ impl Watch {
         }
         s.view
             .sleep(&self.listener, seen, limit)
-            .map_err(|e| format!("共享区等待失败，{e}"))
+            .map_err(|e| format!("cannot wait on the shared region: {e}"))
     }
 }
 

@@ -177,7 +177,7 @@ sealed class Window:Form {
                             while(menu.Items.Count>0)menu.Items[0].Dispose();
                             foreach(object val in (System.Collections.IList)item["data"]){
                                 int cmd=Num(val);
-                                menu.Items.Add(new string[]{"全选","复制","粘贴","清空","关闭"}[cmd],null,(s,e)=>Emit("invoke","cmd",cmd));
+                                menu.Items.Add(new string[]{"Select All","Copy","Paste","Clear","Close"}[cmd],null,(s,e)=>Emit("invoke","cmd",cmd));
                             }
                         }
                     }
@@ -249,7 +249,7 @@ static class Native {
                 if(Encoding.UTF8.GetByteCount(value)>65536)throw new OverflowException();
                 win.Emit("pasted","text",value);
             }else if(action==3&&dialogs){
-                bool discard=MessageBox.Show(win,"放弃未保存的更改？","确认关闭",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;
+                bool discard=MessageBox.Show(win,"Discard unsaved changes?","Close window",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;
                 win.Emit("answer","flag",discard);
             }else throw new InvalidOperationException();
             return true;

@@ -28,7 +28,9 @@ struct Watcher(Arc<Mutex<Outcome>>);
 
 pub fn put(path: &str) -> Res<()> {
     let no_bin = || Fault {
-        kind: Legacy::Failed(format!("{path} 放不进回收站，没有删除")),
+        kind: Legacy::Failed(format!(
+            "{path} cannot be moved to the recycle bin, so it was not deleted"
+        )),
         cause: Cause {
             source: Source::Unknown,
             reason: Reason::Other,
@@ -67,12 +69,12 @@ pub fn put(path: &str) -> Res<()> {
         if !IN_USE.contains(&code) {
             let why = match code {
                 COPYENGINE_E_ACCESS_DENIED_SRC => return Err(failed(Legacy::Denied)),
-                COPYENGINE_E_RECYCLE_PATH_TOO_LONG => "路径太长".into(),
-                COPYENGINE_E_RECYCLE_SIZE_TOO_BIG => "比回收站还大".into(),
-                code => format!("{}（{:#x}）", code.message(), code.0),
+                COPYENGINE_E_RECYCLE_PATH_TOO_LONG => "the path is too long".into(),
+                COPYENGINE_E_RECYCLE_SIZE_TOO_BIG => "it is larger than the recycle bin".into(),
+                code => format!("{} ({:#x})", code.message(), code.0),
             };
             return Err(failed(Legacy::Failed(format!(
-                "{path} 放不进回收站，没有删除：{why}"
+                "{path} cannot be moved to the recycle bin, so it was not deleted: {why}"
             ))));
         }
         if turn == 3 {

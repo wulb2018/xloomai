@@ -13,7 +13,7 @@ fn strand(name: &str) -> PathBuf {
     let p = exe.parent().unwrap().join(format!("{name}.xs"));
     if !p.exists() {
         eprintln!(
-            "找不到 {}，请按 runtime/README.md 准备压测镜像",
+            "cannot find {}; prepare the stress test images as runtime/README.md describes",
             p.display()
         );
         std::process::exit(2);
@@ -27,10 +27,10 @@ fn cycle(rt: &Runtime, check_values: bool) -> Result<(), String> {
     let c = rt.weave(&cp)?;
     let b = rt.weave(&bp)?;
     if rt.state(c) != Some(State::Active) || rt.state(b) != Some(State::Active) {
-        return Err("线没有全部激活".into());
+        return Err("not all strands were activated".into());
     }
     if check_values && rt.call_tool("bump", 1) != Some(1001) {
-        return Err("bump 结果不对".into());
+        return Err("wrong result from bump".into());
     }
     rt.unweave(c);
     rt.unweave(b);
@@ -42,7 +42,7 @@ fn cycle(rt: &Runtime, check_values: bool) -> Result<(), String> {
     };
     match (at("bumper"), at("counter")) {
         (Some(x), Some(y)) if x < y => {}
-        _ => return Err(format!("卸载顺序不对：{ev:?}")),
+        _ => return Err(format!("wrong unload order: {ev:?}")),
     }
     let unmapped = ev
         .iter()
@@ -57,10 +57,10 @@ fn cycle(rt: &Runtime, check_values: bool) -> Result<(), String> {
         })
         .count();
     if unmapped != 2 {
-        return Err(format!("镜像没有全部解除映射：{ev:?}"));
+        return Err(format!("not all images were unmapped: {ev:?}"));
     }
     if rt.strand_count() != 0 || !rt.tools().is_empty() || rt.live_region_bytes() != 0 {
-        return Err("卸载后仍有残留（线、工具或内存区）".into());
+        return Err("something is left after unloading (strands, tools or memory regions)".into());
     }
     rt.clear_events();
     Ok(())
@@ -78,20 +78,20 @@ fn main() {
         Some("system") => LoaderKind::System,
         _ => LoaderKind::Mapped,
     };
-    let rt = Runtime::with_loader(loader).expect("创建运行时失败");
+    let rt = Runtime::with_loader(loader).expect("cannot create the runtime");
     println!(
-        "加载方式：{}",
+        "loader: {}",
         if loader == LoaderKind::Mapped {
-            "自研映射器"
+            "built-in mapper"
         } else {
-            "系统 LoadLibrary"
+            "system LoadLibrary"
         }
     );
 
     // 预热，让分配器、影子目录、系统加载器的缓存都进入稳态后再取基线。
     let warmup = 1000.min(cycles);
     for _ in 0..warmup {
-        cycle(&rt, true).unwrap_or_else(|e| panic!("预热失败：{e}"));
+        cycle(&rt, true).unwrap_or_else(|e| panic!("warm-up failed: {e}"));
     }
     let base = x_runtime::private_bytes() as isize;
 
@@ -99,20 +99,20 @@ fn main() {
     let t = Instant::now();
     for i in 0..cycles {
         if let Err(e) = cycle(&rt, true) {
-            eprintln!("第 {i} 次循环失败：{e}");
+            eprintln!("cycle {i} failed: {e}");
             std::process::exit(1);
         }
     }
     let elapsed = t.elapsed();
     let after = x_runtime::private_bytes() as isize;
-    println!("阶段 A：{cycles} 次加载/卸载循环（每次 2 根线）");
+    println!("phase A: {cycles} load/unload cycles (2 strands each)");
     println!(
-        "  用时 {:.2}s，平均每次 {:.1}µs",
+        "  time {:.2}s, average {:.1}µs each",
         elapsed.as_secs_f64(),
         elapsed.as_secs_f64() * 1e6 / cycles.max(1) as f64
     );
     println!(
-        "  私有内存：基线 {:.2} MiB → 结束 {:.2} MiB（变化 {:+.3} MiB）",
+        "  private memory: {:.2} MiB at the start → {:.2} MiB at the end (change {:+.3} MiB)",
         mib(base),
         mib(after),
         mib(after - base)
@@ -127,7 +127,8 @@ fn main() {
         .together(threads + 1, None, |index, branch| {
             if index == threads {
                 for i in 0..b_cycles {
-                    cycle(&rt, false).map_err(|e| format!("并发阶段第 {i} 次循环失败：{e}"))?;
+                    cycle(&rt, false)
+                        .map_err(|e| format!("cycle {i} of the concurrent phase failed: {e}"))?;
                 }
                 stop.store(true, Ordering::Release);
                 return Ok::<_, String>((0, 0));
@@ -142,18 +143,21 @@ fn main() {
             Ok((hit, miss))
         })
         .unwrap_or_else(|e| {
-            eprintln!("并发压测失败：{e:?}");
+            eprintln!("the concurrent stress test failed: {e:?}");
             std::process::exit(1);
         });
     let (hit, miss) = workers
         .into_iter()
         .fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
     let after_b = x_runtime::private_bytes() as isize;
-    println!("阶段 B：{threads} 个线程并发调用工具，同时 {b_cycles} 次加载/卸载");
+    println!("phase B: {threads} threads call tools while {b_cycles} load/unload cycles run");
     println!(
-        "  用时 {:.2}s；调用命中 {hit} 次，工具不在时被拒 {miss} 次，未发生崩溃",
+        "  time {:.2}s; {hit} calls answered, {miss} refused because the tool was gone, no crash",
         t.elapsed().as_secs_f64()
     );
-    println!("  私有内存相对基线变化 {:+.3} MiB", mib(after_b - base));
-    println!("全部检查通过。");
+    println!(
+        "  private memory changed by {:+.3} MiB from the start",
+        mib(after_b - base)
+    );
+    println!("all checks passed.");
 }

@@ -302,7 +302,7 @@ impl LocalDrain {
             return Ok(());
         };
         Err(format!(
-            "{strand}.{key} 已经收回，但是 {wait:?} 内 {} 还没有用完",
+            "{strand}.{key} was revoked, but {wait:?} later {} is still in use",
             place.place
         ))
     }

@@ -30,10 +30,10 @@ impl NativeAdapter {
     fn parse(xir: &str, invoke: Handler) -> Result<Self, String> {
         let (unit, errors) = x_xir::check(xir);
         if !errors.is_empty() {
-            return Err(format!("原生接口声明无效：{errors:?}"));
+            return Err(format!("invalid native interface declaration: {errors:?}"));
         }
         let [iface] = unit.ifaces.as_slice() else {
-            return Err("原生适配器需要一个接口".into());
+            return Err("a native adapter needs one interface".into());
         };
         let private = matches!(invoke, Handler::Private(_));
         if iface.major != 1
@@ -49,9 +49,9 @@ impl NativeAdapter {
             })
         {
             return Err(if private {
-                "需要独立的本地私有值接口"
+                "expected a separate local private value interface"
             } else {
-                "需要本地 NativeApi@1 同步效应接口"
+                "expected a local, synchronous NativeApi@1 effect interface"
             }
             .into());
         }
@@ -82,15 +82,19 @@ impl NativeAdapter {
                 return Ok(());
             }
             if matches!(self.invoke, Handler::Private(_)) {
-                return Err("私有会话更换调用镜像后需要重新授权".into());
+                return Err(
+                    "the image that calls the private session was replaced; grant it again".into(),
+                );
             }
             if matches!(self.invoke, Handler::Bound(_)) {
-                return Err("动态库更换调用镜像后需要重新授权".into());
+                return Err(
+                    "the image that calls the dynamic library was replaced; grant it again".into(),
+                );
             }
         }
         let (actual, errors) = x_xir::check(&metadata.info.types);
         if !errors.is_empty() {
-            return Err("调用方类型表无效".into());
+            return Err("invalid type table of the caller".into());
         }
         same_layout(&self.abi.0, iface, &actual.types, &[])?;
         *checked = Some(Arc::downgrade(metadata));
@@ -108,7 +112,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行原生适配器".into());
+            return Err("offline: cannot grant native adapters".into());
         }
         self.install_allowed(strand, key, What::Native(Arc::new(adapter)), false, wait)
     }
@@ -124,15 +128,15 @@ impl Call<'_> {
         act: bool,
     ) -> Result<u64, String> {
         let What::Native(adapter) = &site.what else {
-            return Err("原生授权无效".into());
+            return Err("invalid native grant".into());
         };
         let codec = &adapter.abi.1;
         let (input, output) = codec
             .calls
             .get(member)
             .filter(|_| !act)
-            .ok_or("原生成员无效")?;
-        let mem = guard::copy_in(args, input.size).ok_or("原生参数地址无效")?;
+            .ok_or("invalid native member")?;
+        let mem = guard::copy_in(args, input.size).ok_or("invalid native argument address")?;
         let Some(turn) = self.turn(site).await else {
             return Ok(1);
         };
@@ -184,7 +188,7 @@ impl Call<'_> {
             }
             work.await
         }
-        .map_err(|e| format!("原生适配器退出：{e}"))?;
+        .map_err(|e| format!("the native adapter stopped: {e}"))?;
         // 已进入 C 的调用必须等实际返回。撤销或换线不再交付其结果。
         let Some((result, turn)) = result else {
             return Ok(1);

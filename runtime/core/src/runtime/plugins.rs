@@ -257,12 +257,12 @@ impl Inner {
         for (i, p) in images.iter().enumerate() {
             if p.plan.native.is_none() {
                 return Err(Refusal::Image(format!(
-                    "{} 不是 X 编译出来的镜像",
+                    "{} is not an image built by X",
                     names[i]
                 )));
             }
             if names[..i].contains(&names[i]) {
-                return conflict(format!("有两个镜像都是线 {}", names[i]));
+                return conflict(format!("two images both have strand {}", names[i]));
             }
         }
         let mut scene = Scene {
@@ -273,13 +273,15 @@ impl Inner {
         let mut gone = vec![];
         for (i, name) in plug.retire.iter().enumerate() {
             if plug.retire[..i].contains(name) {
-                return conflict(format!("{name} 写了两次 retire"));
+                return conflict(format!("`retire` is written twice for {name}"));
             }
             let mut mine = self.manage.plugins.list.iter();
             let hit =
                 mine.find(|p| p.owner == plug.owner && p.name == *name && self.present(p.root));
             let Some(p) = hit else {
-                return conflict(format!("{name} 不是这根线插入的，或者已经不在了"));
+                return conflict(format!(
+                    "{name} was not inserted by this strand, or it is already gone"
+                ));
             };
             let id = self.still(p.root)?;
             match names.iter().position(|n| *n == name) {
@@ -300,7 +302,7 @@ impl Inner {
                 if f.retired || self.unsettled(*id) {
                     return Err(Refusal::Busy);
                 }
-                return conflict(format!("已经有线 {name} 在运行，要换它先在同一个块里拆掉"));
+                return conflict(format!("strand {name} is already running; to replace it, retire it in the same block first"));
             }
             if self.moving(name) {
                 return Err(Refusal::Busy);
@@ -340,14 +342,14 @@ impl Inner {
         let name = |id: &StrandId| self.strands[id].name.as_str();
         if let Some(from) = targets.iter().find(|id| plug.callers.contains(id)) {
             return conflict(format!(
-                "这次调用是从 {} 里来的，动它会取消这次调用",
+                "this call came from {}, and changing that strand would cancel the call",
                 name(from)
             ));
         }
         if let Some(via) = self.leans_on(plug.by, targets) {
             return conflict(match via == boss {
-                true => "这根线必需的依赖由要拆的线提供，拆的时候会一起停下".into(),
-                false => format!("这根线经过 {via} 依赖要拆的线，拆的时候会一起停下"),
+                true => "a required dependency of this strand is provided by the strand to be removed, so this strand would stop too".into(),
+                false => format!("this strand depends on the strand to be removed through {via}, so it would stop too"),
             });
         }
         let mut leaning = vec![];
@@ -358,12 +360,12 @@ impl Inner {
             let view = f.committed.iter().flat_map(|c| c.values());
             let on: Vec<_> = view.filter(|p| gone.contains(p)).map(name).collect();
             if !on.is_empty() {
-                leaning.push(format!("{} 必需地依赖 {}", f.name, on.join("、")));
+                leaning.push(format!("{} requires {}", f.name, on.join(", ")));
             }
         }
         match leaning.is_empty() {
             true => Ok(()),
-            false => conflict(format!("{}，要一起拆才行", leaning.join("；"))),
+            false => conflict(format!("{}; remove them together", leaning.join("; "))),
         }
     }
 
@@ -377,7 +379,7 @@ impl Inner {
                 if images.iter().any(|p| given(&p.header.gives)) {
                     continue;
                 }
-                let what = format!("{}（{}@{}）", n.key, n.iface.name, n.iface.major);
+                let what = format!("{} ({}@{})", n.key, n.iface.name, n.iface.major);
                 let mut all = self.strands.iter();
                 let hit = all.find(|(id, f)| !leaving.contains(id) && given(&f.gives));
                 if let Some((id, f)) = hit {
@@ -385,16 +387,19 @@ impl Inner {
                         return Err(Refusal::Busy);
                     }
                     if let Some(state) = f.idle(&n.key) {
-                        missing.push(format!("{what}，提供它的 {} {state}", f.name));
+                        missing.push(format!("{what}: its provider {} {state}", f.name));
                     }
                 } else if self.swapping(&n.key) {
                     return Err(Refusal::Busy);
                 } else if !self.hosted(&new.header.name, new.plan.waits(), n) {
                     missing.push(match v5::allowed::granted_noun(&n.iface) {
                         Some(noun) => {
-                            format!("{what}，要人把{noun}放行给 {}", new.header.name)
+                            format!(
+                                "{what}: {noun} access has to be granted to {}",
+                                new.header.name
+                            )
                         }
-                        None => format!("{what}，没有线提供"),
+                        None => format!("{what}: no strand provides it"),
                     });
                 }
             }
@@ -402,7 +407,7 @@ impl Inner {
         }
         match missing.is_empty() {
             true => Ok(()),
-            false => conflict(format!("缺少依赖 {}", missing.join("；"))),
+            false => conflict(format!("missing dependency {}", missing.join("; "))),
         }
     }
 }
@@ -411,12 +416,12 @@ impl Strand {
     /// 现在不能提供 `key` 的原因。
     fn idle(&self, key: &str) -> Option<&'static str> {
         match self.state {
-            _ if self.faulted.is_some() => Some("已经断线"),
+            _ if self.faulted.is_some() => Some("is broken"),
             State::Active if self.table.contains_key(key) => None,
-            State::Active | State::Loading => Some("正在启动"),
-            State::Unloading => Some("正在停下"),
-            State::Failed => Some("已经断线"),
-            State::Inactive => Some("没有激活"),
+            State::Active | State::Loading => Some("is starting"),
+            State::Unloading => Some("is stopping"),
+            State::Failed => Some("is broken"),
+            State::Inactive => Some("is not active"),
         }
     }
 }
@@ -427,13 +432,16 @@ impl Runtime {
     /// 织入镜像等于运行其中的任意机器码，目录的写权限要和宿主程序一样管好。
     pub fn allow_insert(&self, strand: &str, dir: &Path) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：测试运行时不能放行插入线的目录".into());
+            return Err(
+                "offline: the test runtime cannot grant a directory for inserted strands".into(),
+            );
         }
         if strand.is_empty() {
-            return Err("放行要写明线的全名".into());
+            return Err("a grant needs the full name of the strand".into());
         }
         let root = dir.canonicalize().ok().filter(|d| d.is_dir());
-        let root = root.ok_or_else(|| format!("放镜像的目录不存在 {}", dir.display()))?;
+        let root =
+            root.ok_or_else(|| format!("the image directory does not exist: {}", dir.display()))?;
         let mut st = self.st();
         let grants = &mut st.manage.plugins.grants;
         if !grants.iter().any(|g| g.strand == strand && g.root == root) {
@@ -498,23 +506,27 @@ impl Runtime {
 
     /// 核对记录里的一根线，返回插入它的线和读好的镜像。
     fn replant(&self, p: &Planted) -> Result<(StrandId, Prepared), String> {
-        let owner = {
-            let st = self.st();
-            if st.strands.values().any(|f| f.name == p.name) {
-                return Err("已经有同名的线".into());
-            }
-            let mut same = st.strands.iter().filter(|(_, f)| f.name == p.owner);
-            let owner = same.next().map(|(id, f)| f.lineage.root(*id));
-            match (owner, same.next()) {
-                (Some(owner), None) => owner,
-                (None, _) => return Err(format!("插入它的 {} 不在", p.owner)),
-                _ => return Err(format!("有几根线都叫 {}，不知道归哪一根", p.owner)),
-            }
-        };
+        let owner =
+            {
+                let st = self.st();
+                if st.strands.values().any(|f| f.name == p.name) {
+                    return Err("there is already a strand with this name".into());
+                }
+                let mut same = st.strands.iter().filter(|(_, f)| f.name == p.owner);
+                let owner = same.next().map(|(id, f)| f.lineage.root(*id));
+                match (owner, same.next()) {
+                    (Some(owner), None) => owner,
+                    (None, _) => return Err(format!("{}, which inserted it, is missing", p.owner)),
+                    _ => return Err(format!(
+                        "more than one strand is named {}, so it is not clear which one owns it",
+                        p.owner
+                    )),
+                }
+            };
         let file = self.st().usable_image(&p.path, Some(&p.owner))?;
         let new = swap::read(&self.images, &file).map_err(|e| e.describe())?;
         if new.plan.digest() != p.digest || new.header.name != p.name {
-            return Err("镜像在插入以后被改过".into());
+            return Err("the image was changed after it was inserted".into());
         }
         Ok((owner, new))
     }

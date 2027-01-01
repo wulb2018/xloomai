@@ -47,7 +47,7 @@ pub fn shell(command: &str) -> Command {
 
 /// 用 PowerShell 自己的解析器看命令，格式见 `parse.ps1`。
 pub fn parse(command: &str) -> Result<String, String> {
-    let failed = |why: String| format!("检查不了这条命令：{why}");
+    let failed = |why: String| format!("cannot check this command: {why}");
     let done = powershell(include_str!("parse.ps1"))
         .env(COMMAND, command)
         .output()

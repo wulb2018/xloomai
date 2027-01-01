@@ -206,7 +206,7 @@ pub(crate) struct ResumeError(pub u32);
 
 impl std::fmt::Display for ResumeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("启动以后没有运行起来")
+        f.write_str("it did not keep running after it started")
     }
 }
 impl std::error::Error for ResumeError {}

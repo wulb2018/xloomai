@@ -75,16 +75,16 @@ const TRACE: usize = 256;
 impl Fault {
     pub fn describe(&self) -> String {
         if let Some(p) = &self.panic {
-            return format!("panic：{}（{}:{}）", p.message, p.file, p.line);
+            return format!("panic: {} ({}:{})", p.message, p.file, p.line);
         }
         match self.code {
-            EXC_ACCESS_VIOLATION => format!("访问违例：读写地址 {:#x}", self.addr),
-            EXC_ILLEGAL_INSTRUCTION => "非法指令".into(),
-            EXC_INT_DIVIDE_BY_ZERO => "整数除零".into(),
-            EXC_INT_OVERFLOW => "整数溢出".into(),
-            EXC_PRIV_INSTRUCTION => "特权指令".into(),
-            EXC_STACK_OVERFLOW => "栈溢出".into(),
-            c => format!("异常 {c:#x}"),
+            EXC_ACCESS_VIOLATION => format!("access violation at address {:#x}", self.addr),
+            EXC_ILLEGAL_INSTRUCTION => "illegal instruction".into(),
+            EXC_INT_DIVIDE_BY_ZERO => "integer divided by zero".into(),
+            EXC_INT_OVERFLOW => "integer overflow".into(),
+            EXC_PRIV_INSTRUCTION => "privileged instruction".into(),
+            EXC_STACK_OVERFLOW => "stack overflow".into(),
+            c => format!("exception {c:#x}"),
         }
     }
 }
@@ -213,7 +213,9 @@ pub(crate) fn register_image(lo: usize, hi: usize) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err(format!("同时映射的线镜像超过 {SLOTS} 个"))
+    Err(format!(
+        "more than {SLOTS} strand images are mapped at the same time"
+    ))
 }
 
 pub fn unregister_image(lo: usize) {
@@ -308,7 +310,10 @@ fn guarded<F: FnOnce() -> R, R>(f: F, any: bool) -> Result<R, Fault> {
     };
     CURRENT.with(|c| c.set(g.prev));
     if rc == 0 {
-        return Ok(payload.1.take().expect("受保护调用没有产出结果"));
+        return Ok(payload
+            .1
+            .take()
+            .expect("the protected call produced no result"));
     }
     let raw = &g.raw;
     if raw.code == EXC_STACK_OVERFLOW {

@@ -32,7 +32,7 @@ _error = _bind("xm_error", c.c_char_p)
 
 def _key(name):
     if "\0" in name:
-        raise ValueError("共享区名称含空字符")
+        raise ValueError("the shared region name has a null character")
     return name.encode("utf-8")
 
 
@@ -44,7 +44,7 @@ class Segment:
             self._h = _open(_key(name), bool(writable))
         else:
             if not 0 < size <= _size(-1).value:
-                raise ValueError("共享区容量无效")
+                raise ValueError("invalid shared region size")
             self._h = _create(_key(name), size)
         if not self._h:
             raise OSError(_error().decode())
@@ -53,7 +53,7 @@ class Segment:
     @classmethod
     def create(cls, name, size):
         if size is None:
-            raise ValueError("请指定共享区容量")
+            raise ValueError("give the size of the shared region")
         return cls(name, size=size)
 
     @classmethod
@@ -66,9 +66,9 @@ class Segment:
 
     def _check(self, offset, length):
         if not self._h:
-            raise ValueError("共享区已关闭")
+            raise ValueError("the shared region is closed")
         if offset < 0 or length < 0 or offset + length > self.size:
-            raise ValueError("共享区越界")
+            raise ValueError("shared region access out of bounds")
 
     def read(self, offset, length):
         with self._lock:
@@ -137,7 +137,7 @@ class Segment:
         _close(h)
 
     def __copy__(self):
-        raise TypeError("共享区句柄不可复制，请使用 Segment.open")
+        raise TypeError("a shared region handle cannot be copied; use Segment.open")
 
     def __enter__(self):
         return self

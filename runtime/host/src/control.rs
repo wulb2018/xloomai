@@ -9,7 +9,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use x_agent::{Draft, Notice, Resident, Response, Tools};
-use x_runtime::{Allow, Approval, Event, Health, Place, Runtime, StrandId};
+use x_runtime::{Allow, Approval, DownCode, Event, Health, Place, Runtime, StrandId};
 
 /// 主线程隔多久看一次事件和要不要停。
 const TICK: Duration = Duration::from_millis(50);
@@ -58,10 +58,19 @@ impl Console {
         self.line(&event.to_string())
     }
     fn fault(&self, strand: Option<&str>, reason: &str) {
-        self.broke(strand, reason, None)
+        self.broke(strand, reason, None, None)
     }
-    fn broke(&self, strand: Option<&str>, reason: &str, at: Option<Place>) {
+    fn broke(
+        &self,
+        strand: Option<&str>,
+        reason: &str,
+        code: Option<&'static str>,
+        at: Option<Place>,
+    ) {
         let mut event = json!({"event": "fault", "strand": strand, "reason": reason});
+        if let Some(code) = code {
+            event["code"] = code.into()
+        }
         if let Some(at) = at {
             event["at"] = json!({"file": at.file, "line": at.line})
         }
@@ -75,7 +84,10 @@ impl Console {
         let at = e.at.as_ref().map_or(String::new(), |at| {
             format!(",\"at\":{}", json!({"file": at.file, "line": at.line}))
         });
-        self.line(&format!("{{\"id\":{id},\"error\":{reason}{at}}}"))
+        let code = e
+            .code
+            .map_or(String::new(), |c| format!(",\"code\":\"{c}\""));
+        self.line(&format!("{{\"id\":{id},\"error\":{reason}{code}{at}}}"))
     }
     /// 回答 `stop`。
     fn stopped(&self, failure: Option<&str>) {
@@ -122,15 +134,19 @@ impl Request {
     fn parse(line: &[u8]) -> Result<Self, (String, String)> {
         let nobody = |e: String| ("null".to_owned(), e);
         let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
-        let mut fields: BTreeMap<String, Box<RawValue>> = serde_json::from_slice(line)
-            .map_err(|e| nobody(format!("命令应当是一行一个 JSON 对象：{e}")))?;
+        let mut fields: BTreeMap<String, Box<RawValue>> =
+            serde_json::from_slice(line).map_err(|e| {
+                nobody(format!(
+                    "a command must be one JSON object on one line: {e}"
+                ))
+            })?;
         let id = fields.remove("id").map(|id| id.get().to_owned());
         let id = id
             .filter(|id| id.starts_with(|c: char| c == '"' || c == '-' || c.is_ascii_digit()))
-            .ok_or_else(|| nobody("命令要有 id，数字或者字符串".into()))?;
+            .ok_or_else(|| nobody("a command needs an `id`, a number or a string".into()))?;
         match fields.remove("op").map(|op| serde_json::from_str(op.get())) {
             Some(Ok(op)) => Ok(Self { id, op, fields }),
-            _ => Err((id, "命令要有 op，字符串".into())),
+            _ => Err((id, "a command needs an `op`, a string".into())),
         }
     }
     fn raw(&mut self, name: &str) -> Option<Box<RawValue>> {
@@ -143,20 +159,21 @@ impl Request {
     ) -> Result<T, String> {
         let raw = self
             .raw(name)
-            .ok_or_else(|| format!("{} 缺少 {name}", self.op))?;
-        serde_json::from_str(raw.get()).map_err(|_| format!("{} 的 {name} 应当是{what}", self.op))
+            .ok_or_else(|| format!("{} needs `{name}`", self.op))?;
+        serde_json::from_str(raw.get())
+            .map_err(|_| format!("for {}, `{name}` must be {what}", self.op))
     }
     /// 不写就是 false。
     fn flag(&mut self, name: &str) -> Result<bool, String> {
         match self.fields.contains_key(name) {
-            true => self.take(name, " true 或 false"),
+            true => self.take(name, "true or false"),
             false => Ok(false),
         }
     }
     /// 取完要用的字段以后调用，写错名字的字段不能悄悄忽略。
     fn done(&self) -> Result<(), String> {
         match self.fields.keys().next() {
-            Some(name) => Err(format!("{} 没有 {name} 这个字段", self.op)),
+            Some(name) => Err(format!("{} has no field `{name}`", self.op)),
             None => Ok(()),
         }
     }
@@ -165,12 +182,18 @@ impl Request {
 /// 命令没有做成的原因。工具断线时另有位置。
 struct Failure {
     reason: String,
+    /// 给程序看的种类。要区别对待的才有。
+    code: Option<&'static str>,
     at: Option<Place>,
 }
 impl<T: Into<String>> From<T> for Failure {
     fn from(reason: T) -> Self {
         let reason = reason.into();
-        Self { reason, at: None }
+        Self {
+            reason,
+            code: None,
+            at: None,
+        }
     }
 }
 
@@ -206,12 +229,13 @@ impl<'r> Host<'r> {
                 Ok(ok(&self.tools()))
             }
             "call" => {
-                let strand: String = req.take("strand", "线的全名")?;
-                let tool: String = req.take("tool", "工具名")?;
+                let strand: String = req.take("strand", "the full name of a strand")?;
+                let tool: String = req.take("tool", "a tool name")?;
                 let args = req.raw("args");
                 let limit = match req.fields.contains_key("limit_ms") {
                     true => {
-                        let ms: std::num::NonZeroU64 = req.take("limit_ms", "正整数毫秒数")?;
+                        let ms: std::num::NonZeroU64 =
+                            req.take("limit_ms", "a positive number of milliseconds")?;
                         Some(Duration::from_millis(ms.get()))
                     }
                     false => None,
@@ -230,11 +254,11 @@ impl<'r> Host<'r> {
                 }
             }
             "approve" | "discard" => {
-                let id: u64 = req.take("draft", "草稿号")?;
+                let id: u64 = req.take("draft", "a draft number")?;
                 req.done()?;
                 let draft = self.drafts.lock().unwrap().remove(&id);
                 let draft = draft.ok_or_else(|| {
-                    format!("草稿 {id} 不存在、已经处理过，或者因为线停下、换版本、过期而作废")
+                    format!("draft {id} does not exist, was already handled, or is no longer valid because the strand stopped or was replaced or the draft expired")
                 })?;
                 if req.op == "approve" {
                     draft.permit()?.commit()?;
@@ -244,11 +268,12 @@ impl<'r> Host<'r> {
                 Ok(ok(&Value::Null))
             }
             "answer" => {
-                let id: u64 = req.take("request", "请求的序号")?;
-                let allow: bool = req.take("allow", " true 或 false")?;
+                let id: u64 = req.take("request", "a request number")?;
+                let allow: bool = req.take("allow", "true or false")?;
                 req.done()?;
                 let approval = self.console.approvals.lock().unwrap().remove(&id);
-                let approval = approval.ok_or_else(|| format!("没有等着答复的替换请求 {id}"))?;
+                let approval = approval
+                    .ok_or_else(|| format!("no replace request {id} is waiting for an answer"))?;
                 let waiting = if allow {
                     approval.approve()
                 } else {
@@ -256,12 +281,12 @@ impl<'r> Host<'r> {
                 };
                 match waiting {
                     true => Ok(ok(&Value::Null)),
-                    false => Err("发起替换的线已经不等了".into()),
+                    false => Err("the strand that made the request is no longer waiting".into()),
                 }
             }
             "save" => {
                 let to: Option<PathBuf> = match req.fields.contains_key("to") {
-                    true => Some(req.take("to", "目录")?),
+                    true => Some(req.take("to", "a directory")?),
                     false => None,
                 };
                 req.done()?;
@@ -274,25 +299,25 @@ impl<'r> Host<'r> {
                 Ok(ok(&Value::Null))
             }
             "replace" => {
-                let images: Vec<PathBuf> = req.take("images", "镜像路径的数组")?;
+                let images: Vec<PathBuf> = req.take("images", "an array of image paths")?;
                 req.done()?;
                 self.replace(&images)?;
                 Ok(ok(&Value::Null))
             }
             "allow" if req.fields.contains_key("insert") => {
-                let strand: String = req.take("strand", "线的全名")?;
-                let dir: PathBuf = req.take("insert", "放镜像的目录")?;
+                let strand: String = req.take("strand", "the full name of a strand")?;
+                let dir: PathBuf = req.take("insert", "an image directory")?;
                 let early = req.flag("early")?;
                 req.done()?;
                 if !early && self.id(&strand).is_none() {
-                    return Err(format!("没有线 {strand}").into());
+                    return Err(format!("there is no strand {strand}").into());
                 }
                 self.rt.allow_insert(&strand, &dir)?;
                 Ok(ok(&Value::Null))
             }
             "disallow" if req.fields.contains_key("insert") => {
-                let strand: String = req.take("strand", "线的全名")?;
-                let dir: PathBuf = req.take("insert", "放镜像的目录")?;
+                let strand: String = req.take("strand", "the full name of a strand")?;
+                let dir: PathBuf = req.take("insert", "an image directory")?;
                 req.done()?;
                 self.rt.disallow_insert(&strand, Some(&dir));
                 Ok(ok(&Value::Null))
@@ -300,13 +325,13 @@ impl<'r> Host<'r> {
             "allow" => {
                 let (strand, key) = self.dependency(req)?;
                 let allow = if req.fields.contains_key("program") {
-                    Allow::Program(req.take("program", "程序的路径")?)
+                    Allow::Program(req.take("program", "the path of a program")?)
                 } else {
                     if !req.fields.contains_key("folder") {
-                        return Err("allow 要有 folder、program 或者 insert".into());
+                        return Err("`allow` needs `folder`, `program` or `insert`".into());
                     }
                     Allow::Folder {
-                        dir: req.take("folder", "文件夹的路径")?,
+                        dir: req.take("folder", "the path of a folder")?,
                         can_write: req.flag("write")?,
                     }
                 };
@@ -326,12 +351,15 @@ impl<'r> Host<'r> {
                 self.settle(&strand);
                 Ok(ok(&Value::Null))
             }
-            op => Err(format!("没有 {op} 这个命令").into()),
+            op => Err(format!("there is no command `{op}`").into()),
         }
     }
 
     fn dependency(&self, req: &mut Request) -> Result<(String, String), String> {
-        Ok((req.take("strand", "线的全名")?, req.take("key", "依赖名")?))
+        Ok((
+            req.take("strand", "the full name of a strand")?,
+            req.take("key", "a dependency name")?,
+        ))
     }
     /// 依赖来去以后等线安定下来。它一直忙着也不算错。
     fn settle(&self, strand: &str) {
@@ -351,7 +379,9 @@ impl<'r> Host<'r> {
     }
     /// 等线能用，返回现在的编号。它正在激活或者换版本时等一会儿，确定起不来就马上说明原因。
     fn ready(&self, strand: &str) -> Result<StrandId, String> {
-        let id = self.id(strand).ok_or_else(|| format!("没有线 {strand}"))?;
+        let id = self
+            .id(strand)
+            .ok_or_else(|| format!("there is no strand {strand}"))?;
         let settled =
             |rt: &Runtime| self.console.stopping() || !matches!(rt.health(id), Some(Health::Busy));
         let end = Instant::now() + self.wait;
@@ -360,19 +390,19 @@ impl<'r> Host<'r> {
             .run_until(TICK.min(end - Instant::now().min(end)), settled)
         {
             if Instant::now() >= end {
-                return Err(format!("{strand} 还没有激活"));
+                return Err(format!("{strand} is not active yet"));
             }
         }
         if self.console.stopping() {
-            return Err("正在停止".into());
+            return Err("the host is stopping".into());
         }
         match self.rt.health(id) {
             Some(Health::Active) => self.rt.current(id),
-            Some(Health::Down(reason)) => return Err(format!("{strand} 没有激活：{reason}")),
-            Some(Health::Busy) => return Err(format!("{strand} 还没有激活")),
+            Some(Health::Down(reason)) => return Err(format!("{strand} is not active: {reason}")),
+            Some(Health::Busy) => return Err(format!("{strand} is not active yet")),
             None => None,
         }
-        .ok_or_else(|| format!("{strand} 已经拆出"))
+        .ok_or_else(|| format!("{strand} was removed"))
     }
     fn call(
         &self,
@@ -388,11 +418,15 @@ impl<'r> Host<'r> {
             let at = self.rt.fault_place(id, &e);
             let moved = self.rt.current(id) != Some(id);
             let reason = if moved || self.rt.health(id) == Some(Health::Busy) {
-                format!("{e}（{strand} 正在换版本或者停下）")
+                format!("{e} ({strand} is being replaced or is stopping)")
             } else {
                 e
             };
-            Failure { reason, at }
+            Failure {
+                reason,
+                code: None,
+                at,
+            }
         })
     }
     fn tools(&self) -> Value {
@@ -407,7 +441,7 @@ impl<'r> Host<'r> {
                 match Tools::bind(self.rt, id) {
                     Ok(t) => Some(t.document().clone()),
                     Err(e) => {
-                        eprintln!("跳过线 {name} 的工具，{e}");
+                        eprintln!("skipped the tools of strand {name}: {e}");
                         None
                     }
                 }
@@ -415,10 +449,10 @@ impl<'r> Host<'r> {
             .collect();
         json!({ "strands": docs })
     }
-    fn replace(&self, images: &[PathBuf]) -> Result<(), String> {
+    fn replace(&self, images: &[PathBuf]) -> Result<(), Failure> {
         let _turn = self.replacing.lock().unwrap();
         if self.console.stopping() {
-            return Err("正在停止".into());
+            return Err("the host is stopping".into());
         }
         let ids = self.rt.update(images)?;
         // 由别的线插入的，拆出时名字也要跟着去掉，不记在这里。
@@ -438,7 +472,11 @@ impl<'r> Host<'r> {
         // 回答成功时，新结构的数据已经在盘上。
         if self.saves {
             let saved = self.rt.save(self.wait);
-            saved.map_err(|e| format!("新版本已经换上，但是数据没有存好：{e}"))?;
+            saved.map_err(|e| Failure {
+                reason: format!("the new version is in use, but its data was not saved: {e}"),
+                code: Some("not_saved"),
+                at: None,
+            })?;
         }
         Ok(())
     }
@@ -466,7 +504,11 @@ impl<'r> Host<'r> {
                 Health::Down(reason) => {
                     let id = self.rt.current(id).unwrap_or(id);
                     let at = self.rt.fault_place(id, reason);
-                    self.console.broke(Some(&name), reason, at)
+                    let code = self.rt.down_code(id).map(|c| match c {
+                        DownCode::MissingDependency => "missing_dependency",
+                        DownCode::SavedData => "saved_data",
+                    });
+                    self.console.broke(Some(&name), reason, code, at)
                 }
                 _ => self
                     .console
@@ -485,10 +527,10 @@ impl<'r> Host<'r> {
                     name, key, reason, ..
                 } => self
                     .console
-                    .fault(Some(name), &format!("不能用 key {key}：{reason}")),
+                    .fault(Some(name), &format!("cannot use key {key}: {reason}")),
                 Event::Unsaved { name, reason } => self
                     .console
-                    .fault(Some(name), &format!("数据没能存盘：{reason}")),
+                    .fault(Some(name), &format!("cannot save the data: {reason}")),
                 Event::Reinserted {
                     name,
                     owner,
@@ -496,7 +538,9 @@ impl<'r> Host<'r> {
                     ..
                 } => self.console.fault(
                     Some(name),
-                    &format!("上次由 {owner} 插入，这次没有装回来：{e}"),
+                    &format!(
+                        "{owner} inserted it last time, but it could not be inserted again: {e}"
+                    ),
                 ),
                 _ => {}
             }
@@ -531,39 +575,41 @@ impl<'r> Host<'r> {
 /// 日志写到标准错误。正常的织入和拆出不写，免得淹没应用自己的日志。
 fn log(event: &Event) {
     let line = match event {
-        Event::Log { name, msg, .. } => format!("{name}：{msg}"),
-        Event::Fault { name, detail, .. } => format!("{name} 断线：{detail}"),
+        Event::Log { name, msg, .. } => format!("{name}: {msg}"),
+        Event::Fault { name, detail, .. } => format!("{name} broke: {detail}"),
         Event::KeyRefused {
             name, key, reason, ..
-        } => format!("{name} 不能用 key {key}：{reason}"),
-        Event::Unsaved { name, reason } => format!("{name} 的数据没能存盘：{reason}"),
+        } => format!("{name} cannot use key {key}: {reason}"),
+        Event::Unsaved { name, reason } => format!("cannot save the data of {name}: {reason}"),
         Event::Replaced { upgrade, error } => {
-            let done = if error.is_none() { "了" } else { "" };
-            let list = |names: Vec<&str>| (!names.is_empty()).then(|| names.join("、"));
+            let word = |did, would| if error.is_none() { did } else { would };
+            let list = |names: Vec<&str>| (!names.is_empty()).then(|| names.join(", "));
             let members = list(upgrade.members.iter().map(|m| m.name.as_str()).collect());
             let inserted = list(upgrade.inserted.iter().map(|i| i.name.as_str()).collect());
             let removed = list(upgrade.removed.iter().map(|r| r.name.as_str()).collect());
             let what = [
-                members.map(|m| format!("把 {m} 换成{done}新版本")),
-                inserted.map(|i| format!("插入{done} {i}")),
-                removed.map(|r| format!("拆出{done} {r}")),
+                members.map(|m| format!("{} {m}", word("replaced", "replace"))),
+                inserted.map(|i| format!("{} {i}", word("inserted", "insert"))),
+                removed.map(|r| format!("{} {r}", word("removed", "remove"))),
             ];
             let what: Vec<_> = what.into_iter().flatten().collect();
-            let what = what.join("，");
+            let what = what.join(", ");
             match error {
                 None => format!("{} {what}", upgrade.name),
-                Some(e) => format!("{} 没能{what}：{e}", upgrade.name),
+                Some(e) => format!("{} could not {what}: {e}", upgrade.name),
             }
         }
         Event::Reinserted {
             name, owner, error, ..
         } => match error {
-            None => format!("{name} 上次由 {owner} 插入，照样装了回来"),
-            Some(e) => format!("{name} 上次由 {owner} 插入，这次没有装回来：{e}"),
+            None => format!("{name}, inserted by {owner} last time, was inserted again"),
+            Some(e) => {
+                format!("{name}, inserted by {owner} last time, could not be inserted again: {e}")
+            }
         },
         Event::Rewoven { name, error, .. } => match error {
-            None => format!("{name} 换成了新版本"),
-            Some(e) => format!("{name} 没能换成新版本：{e}"),
+            None => format!("{name} was replaced by its new version"),
+            Some(e) => format!("{name} could not be replaced by its new version: {e}"),
         },
         Event::Failed { .. }
         | Event::Violation { .. }
@@ -650,7 +696,7 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
                 }
                 let spawned = thread::Builder::new().spawn_scoped(scope, move || host.handle(req));
                 if let Err(e) = spawned {
-                    console.error(&id, &format!("宿主开不了新线程：{e}"));
+                    console.error(&id, &format!("the host cannot start a new thread: {e}"));
                 }
             }
             console.stopping.store(true, SeqCst);
@@ -692,8 +738,8 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
                 // 停不下来的那次调用不算，它以前的都存好。
                 let _ = host_rt.flush();
                 let reason =
-                    format!("{STOP:?} 内没有停下来，可能有撤销的代码在死循环，已经强行结束");
-                eprintln!("xhost：{reason}");
+                    format!("it did not stop within {STOP:?} and was ended by force; an undo may be in an endless loop");
+                eprintln!("xhost: {reason}");
                 guard.stopped(Some(&reason));
                 std::process::exit(1);
             }
@@ -705,7 +751,7 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
         rt.unweave_all();
         commands
             .map(drop)
-            .map_err(|e| format!("宿主开不了新线程：{e}"))
+            .map_err(|e| format!("the host cannot start a new thread: {e}"))
     });
     // 每个命令都回答过了。
     residents.clear();
@@ -730,7 +776,9 @@ fn start(host: &Host, options: &Options, residents: &mut Vec<Resident>) -> Resul
             .insert(name.clone(), id)
             .is_some()
         {
-            return Err(format!("有几根线都叫 {name}，控制命令分不清是哪一根"));
+            return Err(format!(
+                "more than one strand is named {name}, so control commands cannot tell them apart"
+            ));
         }
         ids.push(id);
     }
@@ -746,7 +794,9 @@ fn start(host: &Host, options: &Options, residents: &mut Vec<Resident>) -> Resul
         .flat_map(BTreeMap::keys)
         .find(|a| !listens(a))
     {
-        return Err(format!("--listen 覆盖了没有声明的监听地址 {addr}"));
+        return Err(format!(
+            "--listen names an undeclared listen address {addr}"
+        ));
     }
     for (i, tool, json) in &options.keeps {
         let (console, name) = (host.console.clone(), tool.clone());
@@ -757,7 +807,7 @@ fn start(host: &Host, options: &Options, residents: &mut Vec<Resident>) -> Resul
             })),
             Notice::Failed(e, pause) => console.fault(
                 Some(&strand),
-                &format!("常驻工具 {name} 出错，{pause:?} 后重新启动：{e}"),
+                &format!("resident tool {name} failed and starts again in {pause:?}: {e}"),
             ),
             Notice::Interrupted | Notice::Gone => {}
         };

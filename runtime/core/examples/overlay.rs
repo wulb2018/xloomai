@@ -33,15 +33,15 @@ fn main() -> Result<(), String> {
                 Event::During { path, entered, .. } => {
                     println!(
                         "{} {}",
-                        if entered { "进入" } else { "退出" },
+                        if entered { "enter" } else { "leave" },
                         path.join(" / ")
                     );
                 }
-                Event::Drift { field, .. } => println!("保留外部设置 {field}"),
+                Event::Drift { field, .. } => println!("kept the outside setting {field}"),
                 _ => {}
             }
         }
-        println!("面板等级 {}", level.read()[0]);
+        println!("panel level {}", level.read()[0]);
     };
 
     rt.weave_with(&images.join("canvas.xs"), &panel)?;
@@ -55,14 +55,14 @@ fn main() -> Result<(), String> {
     rt.execute(counter, |effects| {
         let current = level.clone();
         effects.after_quiet(move || {
-            println!("发布面板等级 {}", current.read()[0]);
-            || println!("撤下公告")
+            println!("published panel level {}", current.read()[0]);
+            || println!("removed the notice")
         });
         Ok::<_, String>(())
     })
-    .map_err(|e| format!("面板不可用 {e:?}"))??;
+    .map_err(|e| format!("the panel is not available: {e:?}"))??;
     if !rt.run_until(Duration::from_secs(2), |rt| !rt.has_pending()) {
-        return Err("等待面板就绪超时".into());
+        return Err("timed out waiting for the panel".into());
     }
     show();
 

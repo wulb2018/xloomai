@@ -133,7 +133,7 @@ fn tokens(line: &str) -> Result<Vec<(Tok, u32)>, (u32, String)> {
             let mut s = String::new();
             loop {
                 match chars.get(i) {
-                    None => return Err((col, "字符串没有结束".into())),
+                    None => return Err((col, "unterminated string".into())),
                     Some('"') => {
                         i += 1;
                         break;
@@ -160,7 +160,7 @@ fn tokens(line: &str) -> Result<Vec<(Tok, u32)>, (u32, String)> {
             }
             out.push((Tok::Word(s), col));
         } else {
-            return Err((col, format!("不认识的字符 `{c}`")));
+            return Err((col, format!("unknown character `{c}`")));
         }
     }
     Ok(out)
@@ -211,12 +211,19 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
             continue;
         }
         if line.contains('\t') {
-            diags.push(err(line_no, 1, "包清单里不能有制表符").hint("用空格代替制表符"));
+            diags.push(
+                err(line_no, 1, "tabs are not allowed in a manifest")
+                    .hint("use spaces instead of tabs"),
+            );
             continue;
         }
         if trimmed.starts_with("///") {
             if !seen_pack_line {
-                diags.push(err(line_no, 1, "文档注释要写在 `pack` 那一行的后面"));
+                diags.push(err(
+                    line_no,
+                    1,
+                    "a doc comment must come after the `pack` line",
+                ));
             }
             continue;
         }
@@ -236,7 +243,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
         match word(0) {
             Some("pack") => {
                 if seen_pack_line {
-                    diags.push(err(line_no, col_of(1), "`pack` 只能写一次"));
+                    diags.push(err(line_no, col_of(1), "`pack` can only be written once"));
                     continue;
                 }
                 seen_pack_line = true;
@@ -244,14 +251,14 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                     diags.push(err(
                         line_no,
                         col_of(1),
-                        "`pack` 必须写在第一行（注释和空行除外）",
+                        "`pack` must be the first line, except for comments and blank lines",
                     ));
                 }
                 let Some(name) = word(1) else {
                     diags.push(err(
                         line_no,
                         col_of(1),
-                        "`pack` 后面要写包名，例如 `pack photo_tools @1.0.0`",
+                        "expected a package name after `pack`, such as `pack photo_tools @1.0.0`",
                     ));
                     continue;
                 };
@@ -259,7 +266,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                     diags.push(err(
                         line_no,
                         col_of(toks[1].1),
-                        format!("包名 `{name}` 必须是 snake_case"),
+                        format!("package name `{name}` must be snake_case"),
                     ));
                 }
                 let ver = match (toks.get(2), word(3)) {
@@ -270,12 +277,16 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                     diags.push(err(
                         line_no,
                         col_of(1),
-                        "包的版本号要写成 `@主.次.修订`，例如 `@1.4.0`",
+                        "write the package version as `@major.minor.patch`, such as `@1.4.0`",
                     ));
                     continue;
                 };
                 if toks.len() > 4 {
-                    diags.push(err(line_no, col_of(toks[4].1), "`pack` 这一行多写了东西"));
+                    diags.push(err(
+                        line_no,
+                        col_of(toks[4].1),
+                        "unexpected text at the end of the `pack` line",
+                    ));
                 }
                 head = Some((
                     name.to_string(),
@@ -291,7 +302,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                     diags.push(err(
                         line_no,
                         col_of(1),
-                        format!("`{kind}` 要写在 `pack` 那一行的后面"),
+                        format!("`{kind}` must come after the `pack` line"),
                     ));
                 }
                 if kind == "allow" {
@@ -326,7 +337,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                     diags.push(err(
                         line_no,
                         col_of(1),
-                        "`depend` 要写在 `pack` 那一行的后面",
+                        "`depend` must come after the `pack` line",
                     ));
                 }
                 match parse_depend(&toks, line_no) {
@@ -335,13 +346,13 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                             diags.push(err(
                                 line_no,
                                 col_of(toks[1].1),
-                                format!("依赖 `{}` 写了两次", d.name),
+                                format!("dependency `{}` is written twice", d.name),
                             ));
                         } else if head.as_ref().is_some_and(|(n, _)| *n == d.name) {
                             diags.push(err(
                                 line_no,
                                 col_of(toks[1].1),
-                                format!("包不能依赖它自己 `{}`", d.name),
+                                format!("package `{}` cannot depend on itself", d.name),
                             ));
                         } else {
                             deps.push(d);
@@ -352,14 +363,17 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
             }
             _ => {
                 diags.push(
-                    err(line_no, col_of(1), "看不懂这一行")
-                        .hint("包清单里只能写 `pack`、`depend`、`allow net`、`allow key`、`listen`、`start`、`///` 文档注释和 `//` 注释"),
+                    err(line_no, col_of(1), "cannot understand this line")
+                        .hint("a manifest can only have `pack`, `depend`, `allow net`, `allow key`, `listen`, `start`, `///` doc comments and `//` comments"),
                 );
             }
         }
     }
     if !seen_pack_line {
-        diags.push(err(1, 1, "包清单缺少 `pack` 那一行").hint("第一行写 `pack 包名 @1.0.0`"));
+        diags.push(
+            err(1, 1, "the manifest has no `pack` line")
+                .hint("write `pack name @1.0.0` on the first line"),
+        );
     }
     let pack = head.map(|(name, version)| Pack {
         name,
@@ -379,19 +393,22 @@ fn parse_depend(toks: &[(Tok, u32)], line: u32) -> Result<Depend, (u32, String)>
         _ => None,
     };
     let col = |i: usize| toks.get(i).map_or(1, |t| t.1);
-    let name = word(1).ok_or((1, "`depend` 后面要写依赖的包名".to_string()))?;
+    let name = word(1).ok_or((1, "expected a package name after `depend`".to_string()))?;
     if !is_snake(name) {
-        return Err((col(1), format!("包名 `{name}` 必须是 snake_case")));
+        return Err((col(1), format!("package name `{name}` must be snake_case")));
     }
     let mut i = 2;
     let mut req = None;
     if matches!(toks.get(i), Some((Tok::At, _))) {
-        let text = word(i + 1).ok_or((col(i), "`@` 后面要写版本要求，例如 `@2.1`".to_string()))?;
+        let text = word(i + 1).ok_or((
+            col(i),
+            "expected a version after `@`, such as `@2.1`".to_string(),
+        ))?;
         let parts = parse_nums(text)
             .filter(|p| (1..=3).contains(&p.len()))
             .ok_or((
                 col(i + 1),
-                format!("版本要求 `{text}` 的格式不对，应为 `主[.次[.修订]]`"),
+                format!("invalid version `{text}`; write `major[.minor[.patch]]`"),
             ))?;
         req = Some(VerReq {
             parts,
@@ -402,7 +419,7 @@ fn parse_depend(toks: &[(Tok, u32)], line: u32) -> Result<Depend, (u32, String)>
     if word(i) != Some("from") {
         return Err((
             col(i),
-            "这里应该写 `from path \"...\"` 或 `from git \"...\"`".into(),
+            "expected `from path \"...\"` or `from git \"...\"`".into(),
         ));
     }
     let kind = word(i + 1);
@@ -411,41 +428,44 @@ fn parse_depend(toks: &[(Tok, u32)], line: u32) -> Result<Depend, (u32, String)>
         _ => {
             return Err((
                 col(i + 2),
-                "`from path` / `from git` 后面要写一个带引号的字符串".into(),
+                "expected a quoted string after `from path` or `from git`".into(),
             ))
         }
     };
     let mut revision = Revision::Head;
-    let source = match kind {
-        Some("path") => {
-            if toks.len() > i + 3 {
-                return Err((col(i + 3), "本地路径依赖后面不能再写别的".into()));
-            }
-            Source::Path(target)
-        }
-        Some("git") => {
-            let rest = &toks[i + 3..];
-            match rest {
-                [] => {}
-                [(Tok::Word(k), _), (Tok::Str(s), _)] if !s.is_empty() => {
-                    revision = match k.as_str() {
-                        "tag" => Revision::Tag(s.clone()),
-                        "branch" => Revision::Branch(s.clone()),
-                        "rev" => Revision::Rev(s.clone()),
-                        _ => return Err((col(i + 3), "未知的 git 选择器".into())),
-                    };
-                }
-                _ => {
+    let source =
+        match kind {
+            Some("path") => {
+                if toks.len() > i + 3 {
                     return Err((
                         col(i + 3),
-                        "git 依赖后面只能写 `tag`、`rev` 或 `branch` 加一个字符串".into(),
-                    ))
+                        "unexpected text after a local path dependency".into(),
+                    ));
                 }
+                Source::Path(target)
             }
-            Source::Git(target)
-        }
-        _ => return Err((col(i + 1), "`from` 后面只能是 `path` 或 `git`".into())),
-    };
+            Some("git") => {
+                let rest = &toks[i + 3..];
+                match rest {
+                    [] => {}
+                    [(Tok::Word(k), _), (Tok::Str(s), _)] if !s.is_empty() => {
+                        revision = match k.as_str() {
+                            "tag" => Revision::Tag(s.clone()),
+                            "branch" => Revision::Branch(s.clone()),
+                            "rev" => Revision::Rev(s.clone()),
+                            _ => return Err((col(i + 3), "unknown git selector".into())),
+                        };
+                    }
+                    _ => return Err((
+                        col(i + 3),
+                        "a git dependency can only end with `tag`, `rev` or `branch` and a string"
+                            .into(),
+                    )),
+                }
+                Source::Git(target)
+            }
+            _ => return Err((col(i + 1), "expected `path` or `git` after `from`".into())),
+        };
     Ok(Depend {
         name: name.to_string(),
         req,
@@ -462,20 +482,23 @@ enum Grant {
 }
 
 fn parse_allow(toks: &[(Tok, u32)], line: u32) -> Result<Grant, (u32, String)> {
-    let usage = "需要 `allow net \"模式\" [for 包名]` 或 `allow key \"名字\" [for 包名]`";
+    let usage =
+        "expected `allow net \"pattern\" [for package]` or `allow key \"name\" [for package]`";
     let [_, (Tok::Word(kind), at), (Tok::Str(text), col), tail @ ..] = toks else {
         return Err((1, usage.into()));
     };
     let what = match kind.as_str() {
         "net" => {
-            x_xir::check_net_pattern(text).map_err(|why| (*col, format!("网络模式有误，{why}")))?;
-            "网络模式"
+            x_xir::check_net_pattern(text)
+                .map_err(|why| (*col, format!("invalid network pattern: {why}")))?;
+            "the network pattern"
         }
         "key" => {
-            x_xir::check_key_name(text).map_err(|why| (*col, format!("key 的名字有误，{why}")))?;
-            "key 的名字"
+            x_xir::check_key_name(text)
+                .map_err(|why| (*col, format!("invalid key name: {why}")))?;
+            "the key name"
         }
-        _ => return Err((*at, "`allow` 后面应写 `net` 或 `key`".into())),
+        _ => return Err((*at, "expected `net` or `key` after `allow`".into())),
     };
     let to = match tail {
         [] => None,
@@ -484,7 +507,12 @@ fn parse_allow(toks: &[(Tok, u32)], line: u32) -> Result<Grant, (u32, String)> {
         {
             Some(name.clone())
         }
-        _ => return Err((tail[0].1, format!("{what}后面只能写 `for 包名`"))),
+        _ => {
+            return Err((
+                tail[0].1,
+                format!("only `for package` can come after {what}"),
+            ))
+        }
     };
     let text = text.clone();
     Ok(match kind.as_str() {
@@ -509,16 +537,17 @@ fn ident(name: &str) -> bool {
 
 fn parse_listen(toks: &[(Tok, u32)], line: u32) -> Result<Listen, (u32, String)> {
     let [_, (Tok::Str(addr), col), (Tok::Word(to), _), target @ ..] = toks else {
-        return Err((1, "需要 `listen \"地址\" to 线名.键`".into()));
+        return Err((1, "expected `listen \"address\" to Strand.key`".into()));
     };
-    x_xir::check_listen_addr(addr).map_err(|why| (*col, format!("监听地址有误，{why}")))?;
+    x_xir::check_listen_addr(addr)
+        .map_err(|why| (*col, format!("invalid listen address: {why}")))?;
     if to != "to" {
-        return Err((toks[2].1, "监听地址后面应写 `to`".into()));
+        return Err((toks[2].1, "expected `to` after the listen address".into()));
     }
     let (strand, key) = dotted(target).ok_or_else(|| {
         (
             target.first().map_or(1, |t| t.1),
-            "要写一个 `线名.键`".to_string(),
+            "expected one `Strand.key`".to_string(),
         )
     })?;
     Ok(Listen {

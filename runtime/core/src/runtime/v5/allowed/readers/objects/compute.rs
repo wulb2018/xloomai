@@ -10,7 +10,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("离线运行不能放行计算队列".into());
+            return Err("offline: cannot grant compute queues".into());
         }
         self.install_allowed(strand, key, What::Compute(Arc::new(compute)), false, wait)
     }
@@ -61,7 +61,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Compute(c) = &site.what else {
-            return Err("计算授权无效".into());
+            return Err("invalid compute grant".into());
         };
         let op = ["compute.probe", "compute.dispatch"][member];
         if *c.owner.get_or_init(|| self.vm.id) != self.vm.id {
@@ -70,7 +70,8 @@ impl Call<'_> {
         let data = Contract::Compute.abi().1.encode(input, mem)?;
         // The timeout is the final i64. A late worker retains its drain registration.
         let deadline = if member == 1 {
-            let ms = i64::from_le_bytes(*data.last_chunk::<8>().ok_or("缺少计算时限")?);
+            let ms =
+                i64::from_le_bytes(*data.last_chunk::<8>().ok_or("missing compute time limit")?);
             if ms <= 0 {
                 let err = if ms == 0 {
                     io::ErrorKind::TimedOut.into()

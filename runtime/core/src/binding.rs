@@ -91,10 +91,11 @@ impl Binding {
         let path = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name(format!("{}.{ext}", self.artifact));
-        let mut f = platform::open(&path).map_err(|e| format!("绑定库不可用：{e}"))?;
+        let mut f =
+            platform::open(&path).map_err(|e| format!("cannot use the binding library: {e}"))?;
         let meta = f.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() > 64 << 20 {
-            return Err("绑定库文件类型或长度无效".into());
+            return Err("invalid file type or length of the binding library".into());
         }
         let mut bytes = Vec::new();
         Read::by_ref(&mut f)
@@ -102,7 +103,7 @@ impl Binding {
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         if bytes.len() as u64 != meta.len() || crate::sha256::hex(&bytes) != self.artifact {
-            return Err("绑定库摘要不符".into());
+            return Err("the digest of the binding library does not match".into());
         }
         Ok((f, path))
     }
@@ -130,13 +131,15 @@ impl Binding {
             || self.digest != approval.digest
             || self.permissions != approval.permissions
         {
-            return Err("绑定身份、权限或隔离方式未获批准".into());
+            return Err(
+                "the identity, permission or isolation of the binding is not approved".into(),
+            );
         }
         if self.symbols.is_empty()
             || self.symbols.len() != self.capacities.len()
             || self.capacities.iter().any(|&c| c > LIMIT)
         {
-            return Err("绑定入口容量无效".into());
+            return Err("invalid binding entry capacity".into());
         }
         self.file()?;
         let directory = match path {
@@ -144,23 +147,28 @@ impl Binding {
                 if self.mode == Mode::Trusted && self.permissions == ["directory.observe"] =>
             {
                 Some(Box::new(
-                    directory::Directory::open(root).map_err(|e| format!("无法授权目录：{e}"))?,
+                    directory::Directory::open(root)
+                        .map_err(|e| format!("cannot grant the directory: {e}"))?,
                 ))
             }
             None if !self.permissions.contains(&"directory.observe") => None,
-            _ => return Err("目录观察需要独立批准和本地目录".into()),
+            _ => {
+                return Err(
+                    "watching a directory needs its own approval and a local directory".into(),
+                )
+            }
         };
         let worker = if self.mode == Mode::Worker {
             if !WORKERS
                 .get()
                 .is_some_and(|entries| entries.contains(&self.digest))
             {
-                return Err("宿主未登记此工作进程入口".into());
+                return Err("the host did not register this worker process entry".into());
             }
             if approval.worker_timeout.is_zero()
                 || approval.worker_timeout > Duration::from_secs(3600)
             {
-                return Err("工作进程时限无效".into());
+                return Err("invalid worker process time limit".into());
             }
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             Some(Program::open(&exe)?.with_environment(Vec::new())?)
@@ -184,9 +192,12 @@ impl Binding {
         input: &[u8],
         scope: Option<(&directory::Directory, &Cancel)>,
     ) -> Result<Vec<u8>, String> {
-        let cap = *self.capacities.get(member).ok_or("未声明的原生成员")?;
+        let cap = *self
+            .capacities
+            .get(member)
+            .ok_or("undeclared native member")?;
         if input.len() > LIMIT || cap > LIMIT {
-            return Err("适配器缓冲超过上限".into());
+            return Err("the adapter buffer is over the limit".into());
         }
         let (file, path) = self.file()?;
         let lib = platform::Library::load(&file, &path)?;
@@ -195,7 +206,7 @@ impl Binding {
             .transpose()?;
         let mut pointers = Vec::new();
         for symbol in self.symbols {
-            let name = CString::new(*symbol).map_err(|_| "无效符号")?;
+            let name = CString::new(*symbol).map_err(|_| "invalid symbol")?;
             pointers.push(lib.symbol(&name)?);
         }
         let mut output = vec![0u8; cap.max(1)];
@@ -211,7 +222,7 @@ impl Binding {
             )
         };
         if n > cap {
-            return Err("原生值布局不符，结果未知".into());
+            return Err("the native value has the wrong layout; the result is unknown".into());
         }
         output.truncate(n);
         Ok(output)
@@ -281,13 +292,13 @@ impl Bound {
         cancel: Option<&Cancel>,
     ) -> Result<Vec<u8>, String> {
         if data.len() > LIMIT {
-            return Err("原生输入超限，未发送".into());
+            return Err("the native input is too large; nothing was sent".into());
         }
         let Some(worker) = &self.worker else {
             let scope = match (&self.directory, cancel) {
                 (Some(root), Some(cancel)) => Some((root.as_ref(), cancel)),
                 (None, None) => None,
-                _ => return Err("目录借用缺少取消对象".into()),
+                _ => return Err("the directory borrow has no cancel object".into()),
             };
             return self.binding.call(member, data, scope);
         };
@@ -295,7 +306,7 @@ impl Bound {
             .binding
             .capacities
             .get(member)
-            .ok_or("未声明的原生成员")?;
+            .ok_or("undeclared native member")?;
         let mut input = (member as u32).to_le_bytes().to_vec();
         input.extend(data);
         let report = worker.run(
@@ -308,9 +319,9 @@ impl Bound {
             stop,
         );
         if report.detail.started == Some(false) {
-            return Err("原生工作进程未启动，未发送".into());
+            return Err("the native worker process did not start; nothing was sent".into());
         }
-        let unknown = "原生工作进程中断或回执无效，结果未知，不可重发";
+        let unknown = "the native worker process stopped or sent an invalid reply; the result is unknown, do not send it again";
         let output = report.result.map_err(|_| unknown)?;
         if output.code != 0
             || output.is_cut

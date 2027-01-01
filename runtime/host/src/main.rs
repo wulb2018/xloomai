@@ -12,50 +12,52 @@ use std::time::Duration;
 use x_agent::{Notice, Resident, Response, Tools};
 use x_runtime::{Allow, Approval, Event, ImageInfo, Runtime, State, StrandId, ToolPairing};
 
-const USAGE: &str = "用法：xhost [--virtual-time] [--wait-ms 毫秒] <线.xs> ... [操作 ...]
-      xhost key ...           存、列出、删除由宿主保管的 key，见 xhost key --help
-      xhost --version         版本号
-按出现顺序织入可信的 x64 镜像，编号从 1 开始。操作可以和镜像交错。
-  --allow-net 模式        在镜像授权内放行，可重复，默认拒绝出站
-  --allow-key 线全名=名字   允许这根线用由宿主保管的 key，可重复，默认不允许。先用 xhost key set 存
-  --key-group 组名         从哪一组读 key，默认 xloom
-  --allow-reweave 目录     允许线换成这个目录里的镜像，可重复，默认不允许
-  --allow-manage 线全名.键=目录  允许这根线把提供该依赖的线换成目录里的镜像，可重复，默认不允许
-  --allow-insert 线全名=目录  允许这根线插入目录里的镜像，拆掉它自己插入的，可重复，默认不允许
-  --allow-project 线全名.键=项目目录  允许这根线通过该依赖改项目里的源码，并检查、测试、编译，可重复，默认不允许
-  --allow-read 线全名.键=文件夹   允许通过 std.fs.Folder@1、std.system.Folder@1 或 std.system.Readers@1 读取，可重复，默认不允许
-  --allow-write 线全名.键=文件夹  同上，Folder 还能写，Readers 仍只读。名字以点开头的，和 --state、--versions 用的，照样不给
-  --allow-program 线全名.键=程序的完整路径  允许这根线通过该依赖（std.process.Program@1 或 std.system.Program@1）运行这个程序，
-                          可重复，默认不允许。运行的程序有你自己的权限，宿主管不到它做什么
-  --project-images 目录    编译出来的镜像放在哪里，默认是项目目录下的 build。要换上它们，
-                          还要用 --allow-manage 或 --allow-reweave 放行这个目录
-  --x 路径                 检查和编译项目用的 x，默认和 xhost 放在一起
-  --listen 原地址=地址     重新指定镜像的监听地址
-  --rpc-export 编号.give=地址  导出 remote 接口，配合 --serve-ms
-  --rpc-connect 编号.need=地址  为该依赖安装代理
-  --rpc-loopback          仅用于本机回环调试，放在镜像前；默认使用 TLS
-  --serve-ms 毫秒         启动监听并服务一段时间，随后继续处理命令
-  --serve                 同上，一直服务到常驻工具都自己返回。没有常驻工具时不会停
-  --keep-tool 编号.工具[=JSON]  常驻工具：线激活着就让它运行，线停下或换了版本以后重新启动，
-                          它自己返回才算结束。配合 --serve 或 --serve-ms
-  --versions 文件         记下线换成了哪个镜像、插入了哪些线，下次启动时接着用
-  --state 目录            把 keep 的数据存在这里，下次启动时接着用。一个目录同时只能给一个 xhost 用
-  --virtual-time          用独立的虚拟时钟运行 v6 镜像，禁止访问外部膜
-  --tools                 列出当前 ABI v5/v6 工具
-  --call 编号.工具[=整数]  调用零参数或单 I64 参数、返回 I64 的普通工具
-  --tools-json            列出已激活且工具说明与镜像相符的线。有线的说明缺少、或者和镜像不是同一次编译的，
-                          照样列出其余的，最后以非 0 退出
-  --call-json 编号.工具=JSON  按工具说明调用，预览工具只生成草稿
-  --draft-ms 毫秒         后续草稿的有效期，默认保留到命令结束
-  --approve 草稿号        许可并提交指定草稿一次
-  --discard 草稿号        放弃指定草稿
-                          替换、插入别的线的请求要更多权限时，也用这两个选项答复，写在发起请求的调用后面，
-                          编号是请求的序号，从 1 开始。没有写就按不同意处理
-  --remove 编号            拆出该线，其他编号保持原样
-  --replace 编号 线.xs     事务式换线，沿用编号。线换掉自己以后编号也不变
-  --control               一直运行，从标准输入收命令，标准输出只写回答和事件，都是一行一个 JSON，
-                          给 IDE 用。写在镜像前面，操作只能再写 --keep-tool、--serve、--draft-ms
-每次调用前和退出前最多等待指定的毫秒数，默认 0，--control 时默认 10000。退出时拆出剩余的线。";
+const USAGE: &str = "usage: xhost [--virtual-time] [--wait-ms <ms>] <strand.xs> ... [operation ...]
+       xhost key ...           store, list and delete keys kept by the host, see xhost key --help
+       xhost --version         show the version
+Weaves trusted x64 images in the order given and numbers them N from 1. Operations can come between images.
+  --allow-net <pattern>    allow network access that the image declares; repeatable, off by default
+  --allow-key Strand=name  let this strand use a key kept by the host; repeatable, off by default. Store it first with xhost key set
+  --key-group <name>       the group to read keys from, xloom by default
+  --allow-reweave <dir>    let strands replace themselves with images in this directory; repeatable, off by default
+  --allow-manage Strand.key=<dir>  let this strand replace the provider of that dependency with images in the directory; repeatable, off by default
+  --allow-insert Strand=<dir>  let this strand insert images from the directory and remove the ones it inserted; repeatable, off by default
+  --allow-project Strand.key=<dir>  let this strand change, check, test and build the project through that dependency; repeatable, off by default
+  --allow-read Strand.key=<dir>   allow reading through std.fs.Folder@1, std.system.Folder@1 or std.system.Readers@1; repeatable, off by default
+  --allow-write Strand.key=<dir>  the same, and Folder can also write while Readers still only reads. Names that start with a dot and
+                           the places used by --state and --versions stay closed
+  --allow-program Strand.key=<full path>  let this strand run the program through that dependency (std.process.Program@1 or
+                           std.system.Program@1); repeatable, off by default. The program runs with your own permissions, and
+                           the host cannot control what it does
+  --project-images <dir>   where built images go, build in the project directory by default. To use them,
+                           also allow this directory with --allow-manage or --allow-reweave
+  --x <path>               the x that checks and builds projects, the one next to xhost by default
+  --listen <declared>=<address>  change a listen address of an image
+  --rpc-export N.give=<address>  export a remote interface, used with --serve-ms
+  --rpc-connect N.need=<address>  install a proxy for this dependency
+  --rpc-loopback           only for debugging on the loopback address, before the images; TLS is used by default
+  --serve-ms <ms>          listen and serve for this long, then go on with the next operation
+  --serve                  the same, until every resident tool has returned. Without resident tools it does not stop
+  --keep-tool N.tool[=JSON]  resident tool: runs while the strand is active and starts again after the strand stops or is replaced,
+                           until it returns by itself. Used with --serve or --serve-ms
+  --versions <file>        record which images strands were replaced with and which strands were inserted, and use them next time
+  --state <dir>            keep the data of `keep` here and use it next time. Only one xhost can use a directory at a time
+  --virtual-time           run v6 images with their own virtual clock, without access to outside membranes
+  --tools                  list the tools of the current ABI v5/v6 strands
+  --call N.tool[=integer]  call a normal tool that takes nothing or one I64 and returns I64
+  --tools-json             list active strands whose tool description matches the image. If a description is missing or from another
+                           build, the others are still listed and the exit code is not 0
+  --call-json N.tool=JSON  call a tool by its description. A preview tool only makes a draft
+  --draft-ms <ms>          lifetime of the drafts that follow, until the command ends by default
+  --approve <draft>        approve and submit this draft once
+  --discard <draft>        discard this draft
+                           These two also answer a request to replace or insert strands that needs more permissions. Write them
+                           after the call that makes the request, with the request number, from 1. Without an answer it is refused
+  --remove N               remove this strand; the other numbers stay the same
+  --replace N <strand.xs>  replace a strand in a transaction and keep its number. The number also stays when a strand replaces itself
+  --control                keep running, read commands from standard input and write only answers and events to standard output,
+                           one JSON object per line, for IDEs. Goes before the images; only --keep-tool, --serve and --draft-ms can follow
+Waits at most the given time before each call and before exit, 0 by default and 10000 with --control. Removes all strands on exit.";
 
 #[derive(Default)]
 struct Config {
@@ -99,7 +101,7 @@ fn image(path: OsString) -> Result<PathBuf, String> {
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("xs"))
     {
-        return Err(format!("需要 .xs 镜像，收到 {}", path.display()));
+        return Err(format!("expected an .xs image, found {}", path.display()));
     }
     Ok(path)
 }
@@ -121,14 +123,14 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
     while let Some(arg) = args.next() {
         let mut next = || {
             args.next()
-                .ok_or_else(|| format!("{} 缺少参数", arg.to_string_lossy()))
+                .ok_or_else(|| format!("{} needs a value", arg.to_string_lossy()))
         };
         let index = |s: &str| {
             s.parse::<usize>()
                 .ok()
                 .and_then(|i| i.checked_sub(1))
                 .filter(|&i| live.get(i) == Some(&true))
-                .ok_or_else(|| format!("无效或已拆出的线编号 {s}"))
+                .ok_or_else(|| format!("invalid or removed strand number {s}"))
         };
         let action = match arg.to_str() {
             Some("--rpc-loopback") if actions.is_empty() => {
@@ -140,13 +142,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 let (target, addr) = raw
                     .to_str()
                     .and_then(|s| s.split_once('='))
-                    .ok_or("需要 编号.键=地址")?;
-                let (slot, key) = target.split_once('.').ok_or("需要 编号.键")?;
+                    .ok_or("expected N.key=address")?;
+                let (slot, key) = target.split_once('.').ok_or("expected N.key")?;
                 Action::Rpc(
                     flag == "--rpc-export",
                     index(slot)?,
                     key.to_owned(),
-                    addr.parse().map_err(|_| "RPC 地址应为 IP:端口")?,
+                    addr.parse().map_err(|_| "an RPC address must be IP:port")?,
                 )
             }
             Some("--virtual-time") if actions.is_empty() && !config.virtual_time => {
@@ -161,7 +163,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 let ms = next()?
                     .to_string_lossy()
                     .parse::<u32>()
-                    .map_err(|_| "--wait-ms 需要非负的 32 位整数")?;
+                    .map_err(|_| "--wait-ms needs a 32-bit integer that is not negative")?;
                 config.wait = Some(Duration::from_millis(ms.into()));
                 continue;
             }
@@ -171,13 +173,14 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
             }
             Some("--allow-key") if actions.is_empty() => {
                 let raw = next()?.to_string_lossy().into_owned();
-                let (strand, key) = raw.split_once('=').ok_or("--allow-key 需要 线全名=名字")?;
+                let (strand, key) = raw.split_once('=').ok_or("--allow-key needs Strand=name")?;
                 config.keys.push((strand.to_owned(), key.to_owned()));
                 continue;
             }
             Some("--allow-insert") if actions.is_empty() => {
                 let raw = next()?;
-                let (strand, dir) = path_grant(&raw).ok_or("--allow-insert 需要 线全名=目录")?;
+                let (strand, dir) =
+                    path_grant(&raw).ok_or("--allow-insert needs Strand=directory")?;
                 config.insert.push((strand.to_owned(), dir.into()));
                 continue;
             }
@@ -198,11 +201,11 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                     .and_then(|(who, dir)| who.rsplit_once('.').map(|(s, k)| (s, k, dir)))
                     .ok_or_else(|| {
                         let what = if flag == "--allow-program" {
-                            "程序的完整路径"
+                            "full path of the program"
                         } else {
-                            "目录"
+                            "directory"
                         };
-                        format!("{flag} 需要 线全名.键={what}")
+                        format!("{flag} needs Strand.key={what}")
                     })?;
                 let (strand, key, dir) = (strand.to_owned(), key.to_owned(), dir.into());
                 match flag {
@@ -210,7 +213,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                     "--allow-project" => config.projects.push((strand, key, dir)),
                     _ => {
                         if config.given.iter().any(|g| g.0 == strand && g.1 == key) {
-                            return Err(format!("{strand}.{key} 放行了两次"));
+                            return Err(format!("{strand}.{key} is granted twice"));
                         }
                         let allow = match flag {
                             "--allow-program" => Allow::Program(dir),
@@ -237,9 +240,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 let (from, to) = raw
                     .to_str()
                     .and_then(|s| s.split_once('='))
-                    .ok_or("--listen 需要 原地址=地址")?;
+                    .ok_or("--listen needs declared-address=address")?;
                 if config.bind.insert(from.to_owned(), to.to_owned()).is_some() {
-                    return Err("监听地址覆盖重复".into());
+                    return Err("a listen address is overridden twice".into());
                 }
                 continue;
             }
@@ -255,7 +258,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 next()?
                     .to_string_lossy()
                     .parse::<u32>()
-                    .map_err(|_| "--serve-ms 需要毫秒数")?
+                    .map_err(|_| "--serve-ms needs a number of milliseconds")?
                     .into(),
             ))),
             Some("--serve") => Action::Serve(None),
@@ -264,10 +267,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 let (slot, tail) = spec
                     .to_str()
                     .and_then(|s| s.split_once('.'))
-                    .ok_or("--keep-tool 需要 编号.工具[=JSON]")?;
+                    .ok_or("--keep-tool needs N.tool[=JSON]")?;
                 let (name, json) = tail.split_once('=').unwrap_or((tail, "{}"));
                 if name.is_empty() {
-                    return Err("缺少工具名".into());
+                    return Err("missing tool name".into());
                 }
                 Action::Keep(index(slot)?, name.to_owned(), json.to_owned())
             }
@@ -277,13 +280,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 next()?
                     .to_string_lossy()
                     .parse()
-                    .map_err(|_| "草稿有效期无效")?,
+                    .map_err(|_| "invalid draft lifetime")?,
             )),
             Some("--approve" | "--discard") => Action::Decide(
                 next()?
                     .to_string_lossy()
                     .parse()
-                    .map_err(|_| "草稿号无效")?,
+                    .map_err(|_| "invalid draft number")?,
                 arg == "--approve",
             ),
             Some("--call-json") => {
@@ -291,11 +294,11 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 let (slot, tail) = spec
                     .to_str()
                     .and_then(|s| s.split_once('.'))
-                    .ok_or("需要 编号.工具=JSON")?;
+                    .ok_or("expected N.tool=JSON")?;
                 let (name, json) = tail
                     .split_once('=')
                     .filter(|(name, _)| !name.is_empty())
-                    .ok_or("需要 工具名=JSON")?;
+                    .ok_or("expected tool=JSON")?;
                 Action::Json(index(slot)?, name.to_owned(), json.to_owned())
             }
             Some("--remove") => {
@@ -311,19 +314,19 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                 let (slot, tool) = spec
                     .to_str()
                     .and_then(|s| s.split_once('.'))
-                    .ok_or("需要 编号.工具[=整数]")?;
+                    .ok_or("expected N.tool[=integer]")?;
                 let (name, value) = match tool.split_once('=') {
                     Some((name, v)) => (
                         name,
                         Some(
                             v.parse::<i64>()
-                                .map_err(|_| "参数超出 I64 范围或格式不对")?,
+                                .map_err(|_| "the argument is not a valid I64")?,
                         ),
                     ),
                     None => (tool, None),
                 };
                 if name.is_empty() {
-                    return Err("缺少工具名".into());
+                    return Err("missing tool name".into());
                 }
                 Action::Call(index(slot)?, name.to_owned(), value)
             }
@@ -335,13 +338,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
         actions.push(action);
     }
     if config.control && config.virtual_time {
-        return Err("--control 不能和 --virtual-time 一起用".into());
+        return Err("--control cannot be used with --virtual-time".into());
     }
     if config.state.is_some() && config.virtual_time {
-        return Err("--state 不能和 --virtual-time 一起用".into());
+        return Err("--state cannot be used with --virtual-time".into());
     }
     if live.is_empty() {
-        return Err("缺少线镜像".into());
+        return Err("missing strand image".into());
     }
     Ok((config, actions))
 }
@@ -365,7 +368,7 @@ fn main() -> ExitCode {
         return match keys::run(args.into_iter()) {
             Some(Ok(())) => ExitCode::SUCCESS,
             Some(Err(e)) => {
-                eprintln!("xhost：{e}");
+                eprintln!("xhost: {e}");
                 ExitCode::FAILURE
             }
             None => {
@@ -384,7 +387,7 @@ fn main() -> ExitCode {
     match run(actions, config) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("xhost：{e}");
+            eprintln!("xhost: {e}");
             ExitCode::FAILURE
         }
     }
@@ -398,7 +401,7 @@ fn note_unrecorded(info: &ImageInfo) {
         && SAID.lock().unwrap().insert(info.digest.clone())
     {
         eprintln!(
-            "提示：{} 没有记下工具说明的摘要，无法确认 {} 和它是同一次编译的",
+            "hint: {} has no digest of its tool description, so it is not known whether {} is from the same build",
             info.strand,
             info.tool_document_path().display()
         );
@@ -409,21 +412,24 @@ fn note_unrecorded(info: &ImageInfo) {
 fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
     let upgrade = approval.upgrade();
     let what = match upgrade.members.is_empty() {
-        true => "装拆",
-        false => "替换",
+        true => "insert or retire",
+        false => "replace",
     };
-    eprintln!("{what}请求 {}，由 {} 发起", upgrade.request, upgrade.name);
+    eprintln!("{what} request {} from {}", upgrade.request, upgrade.name);
     let effects = |i: &ImageInfo| Tools::effects(i.tool_document.as_deref().unwrap_or_default());
     let unusable = |i: &ImageInfo| {
         if let Some(reason) = i.tool_document_error() {
-            eprintln!("    模型工具不能用：{reason}");
+            eprintln!("    cannot use its model tools: {reason}");
         }
     };
     for (member, (old, new)) in upgrade.members.iter().zip(approval.images()) {
-        eprintln!("  换掉 {} {}", member.key, member.name);
-        eprintln!("    旧镜像 {}\n    新镜像 {}", member.before, member.after);
+        eprintln!("  replace {} {}", member.key, member.name);
+        eprintln!(
+            "    old image {}\n    new image {}",
+            member.before, member.after
+        );
         for added in &member.added {
-            eprintln!("    多要的权限：{added}");
+            eprintln!("    new permission: {added}");
         }
         unusable(new);
         let known = effects(old);
@@ -431,38 +437,41 @@ fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
             let more = |e: &&String| !known.get(&tool).is_some_and(|k| k.contains(e));
             let more: Vec<_> = list.iter().filter(more).map(String::as_str).collect();
             if !more.is_empty() {
-                eprintln!("    仅供参考：工具 {tool} 新增 {}", more.join("、"));
+                eprintln!(
+                    "    for reference: tool {tool} now also uses {}",
+                    more.join(", ")
+                );
             }
         }
     }
     for (line, image) in upgrade.inserted.iter().zip(approval.inserted()) {
-        eprintln!("  插入 {}\n    镜像 {}", line.name, line.image);
+        eprintln!("  insert {}\n    image {}", line.name, line.image);
         for added in &line.added {
-            eprintln!("    要的权限：{added}");
+            eprintln!("    permission: {added}");
         }
         unusable(image);
         for (tool, list) in effects(image) {
             if !list.is_empty() {
                 let list: Vec<_> = list.into_iter().collect();
-                eprintln!("    仅供参考：工具 {tool} 会 {}", list.join("、"));
+                eprintln!("    for reference: tool {tool} uses {}", list.join(", "));
             }
         }
     }
     for line in &upgrade.removed {
-        eprintln!("  拆出 {}", line.name);
+        eprintln!("  remove {}", line.name);
     }
     let request = upgrade.request;
     let mut actions = actions.lock().unwrap();
     let agreed = match actions.front() {
         Some(Action::Decide(id, agreed)) if *id == request => *agreed,
         _ => {
-            eprintln!("  后面没有 --approve {request}，按不同意处理");
+            eprintln!("  no --approve {request} follows, so the request is refused");
             approval.reject();
             return;
         }
     };
     actions.pop_front();
-    eprintln!("  {}", if agreed { "已同意" } else { "不同意" });
+    eprintln!("  {}", if agreed { "approved" } else { "refused" });
     if agreed {
         approval.approve();
     } else {
@@ -471,11 +480,13 @@ fn decide(approval: Approval, actions: &Mutex<VecDeque<Action>>) {
 }
 
 fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i64, String> {
-    let info = rt.image_info(id).ok_or("该线没有 v5/v6 工具表")?;
+    let info = rt
+        .image_info(id)
+        .ok_or("this strand has no v5/v6 tool table")?;
     let sig = info
         .tools
         .get(name)
-        .ok_or_else(|| format!("未声明的工具 {name}"))?;
+        .ok_or_else(|| format!("undeclared tool {name}"))?;
     let args = match value {
         None if sig == "() -> I64" => vec![],
         Some(v)
@@ -488,12 +499,17 @@ fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i6
         {
             v.to_le_bytes().to_vec()
         }
-        _ => return Err(format!("参数不匹配或 --call 尚不支持该签名 {name}{sig}")),
+        _ => return Err(format!(
+            "the argument does not match, or --call does not support this signature: {name}{sig}"
+        )),
     };
     // 仅允许上述两个无指针的完整签名。Win64 单个 I64 参数和结果各占 8 字节。
     let output = unsafe { rt.invoke_tool_v5(id, name, args, 8) }?;
     Ok(i64::from_le_bytes(
-        output.bytes().try_into().map_err(|_| "结果长度无效")?,
+        output
+            .bytes()
+            .try_into()
+            .map_err(|_| "invalid result length")?,
     ))
 }
 
@@ -519,26 +535,26 @@ fn control_options(
             Action::Serve(None) => options.serve = Some(bind.clone()),
             Action::DraftTimeout(ttl) => options.draft_ttl = Some(ttl),
             _ => return Err(
-                "--control 后面的操作只能写 --keep-tool、--serve、--draft-ms，别的从标准输入发命令"
+                "only --keep-tool, --serve and --draft-ms can come after --control; send other commands on standard input"
                     .into(),
             ),
         }
     }
     if options.serve.is_none() && !bind.is_empty() {
-        return Err("--listen 要和 --serve 一起写".into());
+        return Err("--listen needs --serve".into());
     }
     Ok(options)
 }
 
 fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     let read_env = |key: &str| -> Result<Vec<u8>, String> {
-        let file = env::var_os(key).ok_or_else(|| format!("请用 {key} 指定文件"))?;
-        std::fs::read(file).map_err(|e| format!("读取 {key} 失败，{e}"))
+        let file = env::var_os(key).ok_or_else(|| format!("set {key} to the path of a file"))?;
+        std::fs::read(file).map_err(|e| format!("cannot read {key}: {e}"))
     };
     let token = || -> Result<[u8; 32], String> {
         read_env("X_RPC_TOKEN_FILE")?
             .try_into()
-            .map_err(|_| "RPC 令牌需要 32 个原始字节".into())
+            .map_err(|_| "an RPC token needs 32 raw bytes".into())
     };
     let mut servers = Vec::new();
     let mut connected = false;
@@ -695,7 +711,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                                 .transpose()?;
                             x_runtime::ClientSecurity::tls(
                                 env::var("X_RPC_SERVER_NAME")
-                                    .map_err(|_| "需要 X_RPC_SERVER_NAME")?,
+                                    .map_err(|_| "set X_RPC_SERVER_NAME")?,
                                 ca.as_deref(),
                                 token()?,
                             )?
@@ -706,7 +722,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                 }
                 Action::Serve(duration) => {
                     if !rt.run_until(wait, |r| !r.has_pending()) {
-                        return Err("启动监听前等待超时".into());
+                        return Err("timed out before listening started".into());
                     }
                     if (servers.is_empty() && !connected && residents.is_empty())
                         || !config.bind.is_empty()
@@ -741,11 +757,11 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     let notify = move |notice| {
                         let _ = notices.send(match notice {
                             Notice::Returned(v) => format!("{label} = {v}"),
-                            Notice::Interrupted => format!("{label} 中断，等线激活后重新启动"),
+                            Notice::Interrupted => format!("{label} was interrupted and starts again when the strand is active"),
                             Notice::Failed(e, pause) => {
-                                format!("{label} 出错，{pause:?} 后重新启动：{e}")
+                                format!("{label} failed and starts again in {pause:?}: {e}")
                             }
-                            Notice::Gone => format!("{label} 所在的线已经拆出"),
+                            Notice::Gone => format!("the strand of {label} was removed"),
                         });
                     };
                     residents.push(Resident::start(rt.clone(), id, name, json, notify)?);
@@ -757,7 +773,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     if !rest.iter().any(|a| matches!(a, Action::Weave(_))) {
                         rt.weave_inserted();
                         for (strand, why) in rt.unused_allowed(true) {
-                            eprintln!("{strand}：{why}");
+                            eprintln!("{strand}: {why}");
                         }
                     }
                 }
@@ -781,7 +797,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                 Action::DraftTimeout(timeout) => ttl = Some(timeout),
                 Action::ToolsJson => {
                     if !rt.run_until(wait, |rt| !rt.has_pending()) {
-                        return Err("列出工具前等待超时".into());
+                        return Err("timed out before listing the tools".into());
                     }
                     let mut docs = vec![];
                     let mut unusable = vec![];
@@ -793,13 +809,18 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                                 continue;
                             };
                             if let Some(reason) = info.tool_document_error() {
-                                unusable.push(format!("线 {} 的模型工具不能用，{reason}", i + 1));
+                                unusable.push(format!(
+                                    "cannot use the model tools of strand {}: {reason}",
+                                    i + 1
+                                ));
                                 continue;
                             }
                             note_unrecorded(&info);
                             match Tools::bind(&rt, id) {
                                 Ok(t) => docs.push(t.document().to_string()),
-                                Err(e) => eprintln!("跳过线 {} 的模型工具，{e}", i + 1),
+                                Err(e) => {
+                                    eprintln!("skipped the model tools of strand {}: {e}", i + 1)
+                                }
                             }
                         }
                     }
@@ -812,7 +833,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                 Action::Json(i, name, input) => {
                     let id = slots[i].as_ref().unwrap().1;
                     if !rt.run_until(wait, |rt| ready(rt, id)) {
-                        return Err(format!("调用 {}.{name} 前等待超时", i + 1));
+                        return Err(format!("timed out before calling {}.{name}", i + 1));
                     }
                     let id = now(id);
                     rt.image_info(id).iter().for_each(note_unrecorded);
@@ -830,12 +851,14 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
                 }
                 Action::Decide(id, approve) => {
-                    let draft = drafts
-                        .remove(&id)
-                        .ok_or_else(|| format!("不存在或已处理的草稿、替换请求 {id}"))?;
+                    let draft = drafts.remove(&id).ok_or_else(|| {
+                        format!(
+                            "draft or replace request {id} does not exist or was already handled"
+                        )
+                    })?;
                     if approve {
                         if !rt.run_until(wait, |rt| !rt.has_pending()) {
-                            return Err("提交前等待超时".into());
+                            return Err("timed out before submitting".into());
                         }
                         draft.permit()?.commit()?;
                         writeln!(output, "draft {id} committed")
@@ -850,11 +873,11 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                     // 阻塞等自己之后才会处理的唤醒，依赖端口也可能处于这种状态。
                     let id = slots[i].as_ref().unwrap().1;
                     if !rt.run_until(wait, |rt| ready(rt, id)) {
-                        return Err(format!("调用 {}.{name} 前等待超时", i + 1));
+                        return Err(format!("timed out before calling {}.{name}", i + 1));
                     }
                     let id = now(id);
                     if rt.state(id) != Some(State::Active) {
-                        return Err(format!("线 {} 尚未生效", i + 1));
+                        return Err(format!("strand {} is not active yet", i + 1));
                     }
                     let v = call(&rt, id, &name, arg)?;
                     report(&mut output)?;
@@ -871,15 +894,23 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
             match rt.state(now(*id)) {
                 Some(State::Active) => continue,
                 Some(State::Inactive) => {
-                    let missing = rt.missing(now(*id)).join("、");
-                    return Err(format!("{} 仍在等待依赖 {missing}", path.display()));
+                    let missing = rt.missing(now(*id)).join(", ");
+                    return Err(format!(
+                        "{} still waits for dependency {missing}",
+                        path.display()
+                    ));
                 }
-                Some(State::Loading) => return Err(format!("{} 仍在等待唤醒", path.display())),
-                _ => return Err(format!("{} 未能生效", path.display())),
+                Some(State::Loading) => {
+                    return Err(format!("{} still waits to be woken", path.display()))
+                }
+                _ => return Err(format!("{} was not activated", path.display())),
             }
         }
         if !settled {
-            return Err("条件块、静止点动作或换线仍在等待".into());
+            return Err(
+                "a conditional block, an action at a quiet point or a replacement is still waiting"
+                    .into(),
+            );
         }
         Ok(())
     })();
@@ -891,7 +922,7 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     result?;
     saved?;
     if leaked || !broken.is_empty() {
-        return Err("运行期间发生故障或镜像未能解除映射".into());
+        return Err("a strand broke or an image could not be unmapped during the run".into());
     }
     Ok(())
 }

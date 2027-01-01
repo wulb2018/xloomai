@@ -44,7 +44,7 @@ impl Resident {
         let thread = std::thread::Builder::new()
             .name(format!("x-keep-{tool}"))
             .spawn(move || run(&rt, id, &tool, &json, &stopped, notify))
-            .map_err(|e| format!("无法启动常驻工具：{e}"))?;
+            .map_err(|e| format!("cannot start the resident tool: {e}"))?;
         Ok(Self {
             stop,
             thread: Some(thread),
@@ -92,7 +92,9 @@ fn run(
         let started = Instant::now();
         let result = Tools::bind(rt, now).and_then(|t| match t.call(tool, json, None)? {
             Response::Value(v) => Ok(v),
-            Response::Draft(_) => Err("预览工具只生成草稿，不能常驻".into()),
+            Response::Draft(_) => {
+                Err("a preview tool only makes drafts and cannot be resident".into())
+            }
         });
         match result {
             Ok(value) => {

@@ -124,6 +124,6 @@ impl Preview {
                 return Some(json!({"id":id,"ok":value}));
             }
         }
-        Some(json!({"id":id,"error":"应用调用未完成"}))
+        Some(json!({"id":id,"error":"the apply call did not finish"}))
     }
 }

@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
     }
     let Some((image, images, n, first)) = arguments() else {
-        eprintln!("用法：xtest <模块.tests.xs> --images <目录> --test <序号> [--undo first]");
+        eprintln!("usage: xtest <module.tests.xs> --images <directory> --test <number> [--undo first]");
         return ExitCode::from(2);
     };
     let out = match Runtime::run_unit_test(&image, &images, n, first, Box::new(x_agent::TestCodec)) {
@@ -59,14 +59,14 @@ fn main() -> ExitCode {
                     report
                         .values
                         .iter()
-                        .map(|s| serde_json::from_str(s).unwrap_or_else(|_| json!("（不能显示）")))
+                        .map(|s| serde_json::from_str(s).unwrap_or_else(|_| json!("(cannot be shown)")))
                         .collect(),
                 )
             }
             out
         }
         Err(e) => {
-            json!({"status":"fail","reason":if e.contains("offline："){"offline"}else{"weave"},"message":e,"logs":[]})
+            json!({"status":"fail","reason":"weave","message":e,"logs":[]})
         }
     };
     println!("{out}");

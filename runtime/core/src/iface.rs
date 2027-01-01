@@ -22,7 +22,7 @@ impl fmt::Display for FieldInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "`{}: {}`（偏移 {}，{} 字节）",
+            "`{}: {}` (offset {}, {} bytes)",
             self.name, self.ty, self.offset, self.size
         )
     }
@@ -48,11 +48,11 @@ impl IfaceInfo {
         p: *const IfaceDesc,
     ) -> Result<IfaceInfo, String> {
         if p.is_null() {
-            return Err("接口描述为空".into());
+            return Err("the interface description is empty".into());
         }
         let d = &lib.table(p, 1)?[0];
         if d.len == 0 || d.fields.is_null() || d.chain.is_null() {
-            return Err("接口描述没有字段".into());
+            return Err("the interface description has no fields".into());
         }
         let name = lib.text(d.name)?;
         let fields = lib
@@ -76,7 +76,7 @@ impl IfaceInfo {
         };
         if info.recompute() != info.chain {
             return Err(format!(
-                "接口 {} 的指纹与字段表对不上（描述损坏或指纹算法不一致）",
+                "the fingerprint of interface {} does not match its field table (the description is damaged or uses another fingerprint algorithm)",
                 info.title()
             ));
         }
@@ -124,21 +124,21 @@ pub fn accepts(wide: &IfaceInfo, narrow: &IfaceInfo) -> Result<(), String> {
     }
     if wide.name == narrow.name && wide.major != narrow.major {
         return Err(format!(
-            "主版本不同：提供的是 {}，需要的是 {}（主版本升级是破坏性变更，提供方和消费方要在同一个事务里一起换）",
+            "major versions differ: {} is provided, {} is needed (a new major version is a breaking change; replace the provider and the consumer in one transaction)",
             wide.title(),
             narrow.title()
         ));
     }
     if wide.name != narrow.name {
         return Err(format!(
-            "接口名义不同：提供的是 {}，需要的是 {}（结构再像也不算同一个接口）",
+            "interface names differ: {} is provided, {} is needed (interfaces with the same shape are still different interfaces)",
             wide.title(),
             narrow.title()
         ));
     }
     if let Some(i) = (0..wide.width().min(n)).find(|&i| wide.chain[i] != narrow.chain[i]) {
         return Err(format!(
-            "同为 {}@{}，但第 {} 个字段不一致：提供方是 {}，消费方要的是 {}（接口漂移）",
+            "both are {}@{}, but field {} differs: the provider has {}, the consumer needs {} (interface drift)",
             wide.name,
             wide.major,
             i + 1,
@@ -151,11 +151,11 @@ pub fn accepts(wide: &IfaceInfo, narrow: &IfaceInfo) -> Result<(), String> {
         .map(|f| f.to_string())
         .collect();
     Err(format!(
-        "提供方 {} 只有 {} 个字段，消费方要 {} 个，缺少 {}",
+        "provider {} has only {} fields, the consumer needs {}; missing {}",
         wide.title(),
         wide.width(),
         n,
-        missing.join("、")
+        missing.join(", ")
     ))
 }
 

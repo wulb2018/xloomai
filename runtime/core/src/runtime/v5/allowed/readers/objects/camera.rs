@@ -10,7 +10,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() || !policy.bus.contains(&policy.device) {
-            return Err("离线或相机代际已失效".into());
+            return Err("offline, or the camera changed".into());
         }
         self.install_allowed(strand, key, What::Camera(Arc::new(policy)), false, wait)
     }

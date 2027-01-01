@@ -46,7 +46,7 @@ fn open_checked(bind: &str) -> Result<TcpListener, String> {
         bind.to_owned()
     };
     let socket =
-        std::net::TcpListener::bind(&bind).map_err(|e| format!("监听 {bind} 失败，{e}"))?;
+        std::net::TcpListener::bind(&bind).map_err(|e| format!("cannot listen on {bind}: {e}"))?;
     socket.set_nonblocking(true).map_err(|e| e.to_string())?;
     let _enter = io().enter();
     TcpListener::from_std(socket).map_err(|e| e.to_string())
@@ -96,18 +96,20 @@ impl Runtime {
         overrides: &BTreeMap<String, String>,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：测试不能启动 HTTP 服务".into());
+            return Err("offline: a test cannot start an HTTP server".into());
         }
         let _orch = self.orch.lock();
         let routes = self.routes(true);
         if routes.is_empty() {
-            return Err("没有已激活的 listen 声明".into());
+            return Err("there is no active `listen` declaration".into());
         }
         let mut listeners = self.gateway.listeners.lock().unwrap();
         let mut pending = vec![];
         for key in overrides.keys() {
             if !routes.contains_key(key) {
-                return Err(format!("覆盖了未声明的监听地址 {key}"));
+                return Err(format!(
+                    "the override names an undeclared listen address {key}"
+                ));
             }
         }
         for addr in routes.keys() {
@@ -161,8 +163,11 @@ impl Runtime {
     }
     async fn handle_http(&self, addr: &str, req: Request) -> Result<Response, String> {
         let _route = self.gateway.route.read().await;
-        let (id, key) = self.routes(true).remove(addr).ok_or("服务未激活")?;
-        let (vm, queue) = self.v6_tool(id)?.ok_or("接口不是 v6")?;
+        let (id, key) = self
+            .routes(true)
+            .remove(addr)
+            .ok_or("the service is not active")?;
+        let (vm, queue) = self.v6_tool(id)?.ok_or("the interface is not v6")?;
         let (this, entry) = {
             let st = self.st();
             let table = st
@@ -170,7 +175,7 @@ impl Runtime {
                 .get(&id)
                 .and_then(|s| s.native.as_ref())
                 .and_then(|n| n.ports.get(&key))
-                .ok_or("提供方已离开")?;
+                .ok_or("the provider is gone")?;
             (table[0], table[1])
         };
         let heap = Heap::new(vm.heap.live.clone());

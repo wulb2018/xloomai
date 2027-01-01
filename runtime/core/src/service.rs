@@ -42,13 +42,13 @@ impl ManagedUnit {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"._-@".contains(&c))
         {
-            return Err("系统单元名称无效".into());
+            return Err("invalid system unit name".into());
         }
         #[cfg(windows)]
         let path = {
             use std::{ffi::OsString, os::windows::ffi::OsStringExt};
             if user {
-                return Err("Windows 不支持 systemd 用户单元".into());
+                return Err("Windows does not support systemd user units".into());
             }
             let mut buf = [0u16; 32768];
             let n = unsafe {
@@ -58,7 +58,7 @@ impl ManagedUnit {
                 )
             } as usize;
             if n == 0 || n >= buf.len() {
-                return Err("找不到系统目录".into());
+                return Err("cannot find the system directory".into());
             }
             PathBuf::from(OsString::from_wide(&buf[..n])).join(if kind == UnitKind::Timer {
                 "schtasks.exe"
@@ -92,10 +92,10 @@ impl ManagedUnit {
     }
     pub fn perform(&self, action: UnitAction, limit: Duration) -> Result<UnitReply, String> {
         if action != UnitAction::Inspect && !self.control {
-            return Err("未授权控制系统单元".into());
+            return Err("no permission to control the system unit".into());
         }
         if limit.is_zero() || limit > Duration::from_secs(60) {
-            return Err("管理时限无效".into());
+            return Err("invalid management time limit".into());
         }
         #[cfg(windows)]
         let args = match self.kind {
@@ -158,7 +158,9 @@ impl ManagedUnit {
                 truncated: o.is_cut,
             }),
             Err(Failure::Denied(s) | Failure::Failed(s)) => Err(s),
-            Err(Failure::Timeout) => Err("管理请求超时，执行状态待核实".into()),
+            Err(Failure::Timeout) => {
+                Err("the management request timed out; check whether it was carried out".into())
+            }
         }
     }
 }

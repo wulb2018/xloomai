@@ -201,7 +201,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行音频".into());
+            return Err("offline: cannot grant audio".into());
         }
         self.install_allowed(strand, key, What::Audio(Arc::new(policy)), false, wait)
     }
@@ -221,7 +221,7 @@ impl Runtime {
                         .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
             })
         {
-            return Err("离线或识别服务名无效".into());
+            return Err("offline, or the name of the recognition service is invalid".into());
         }
         self.install_allowed(strand, key, What::Speech(Arc::new(policy)), false, wait)
     }
@@ -300,7 +300,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Speech(policy) = &site.what else {
-            return Err("识别授权无效".into());
+            return Err("invalid recognition grant".into());
         };
         let data = Contract::Speech.abi().1.encode(input, mem)?;
         let Some(turn) = self.turn(&site).await else {
@@ -375,7 +375,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行桌面输入".into());
+            return Err("offline: cannot grant desktop input".into());
         }
         self.install_allowed(
             strand,
@@ -501,7 +501,7 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::VoiceInput(controls) = &site.what else {
-            return Err("输入授权无效".into());
+            return Err("invalid input grant".into());
         };
         let op = [
             "input.paste",

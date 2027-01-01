@@ -26,7 +26,7 @@ impl Runtime {
         wait: Duration,
     ) -> Result<(), String> {
         if self.clock.is_virtual() {
-            return Err("offline：不能放行程序会话".into());
+            return Err("offline: cannot grant program sessions".into());
         }
         let grant = Grant {
             program: Program::open(program)?,
@@ -176,10 +176,10 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Sessions(grant, owner) = &site.what else {
-            return Err("程序会话授权无效".into());
+            return Err("invalid program session grant".into());
         };
         if *owner.get_or_init(|| self.vm.id) != self.vm.id {
-            return Err("程序会话需要重新授权".into());
+            return Err("program sessions have to be granted again".into());
         }
         let data = Contract::Sessions.abi().1.encode(input, mem)?;
         let op = OPS[member];
@@ -271,7 +271,7 @@ impl Call<'_> {
             self.delivery = Some(Delivery(Some(Pending::Open(handle))));
             return Ok(Reply::Done(out.0));
         }
-        let id = Input::new(&data).i64().ok_or("缺少会话编号")?;
+        let id = Input::new(&data).i64().ok_or("missing session number")?;
         let found = site
             .gate
             .readers

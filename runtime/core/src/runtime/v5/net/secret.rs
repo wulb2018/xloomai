@@ -32,11 +32,11 @@ impl Runtime {
     /// 放行：全名是 `strand` 的线可以用名叫 `key` 的 key，镜像自己也要声明。默认不放行，可以多次调用。
     pub fn allow_key(&mut self, strand: &str, key: &str) -> Result<(), String> {
         if strand.is_empty() {
-            return Err("放行 key 要写明线的全名".into());
+            return Err("a key grant needs the full name of the strand".into());
         }
-        check_key_name(key).map_err(|e| format!("key 的名字有误，{e}"))?;
+        check_key_name(key).map_err(|e| format!("invalid key name: {e}"))?;
         if self.clock.is_virtual() {
-            return Err("offline：测试运行时不能使用 key".into());
+            return Err("offline: the test runtime cannot use keys".into());
         }
         self.st().keys.grants.push((strand.into(), key.into()));
         Ok(())
@@ -67,7 +67,7 @@ impl Access<'_> {
         host: &str,
         permit: &Arc<Permit>,
     ) -> Result<Filled, Failure> {
-        let bad = |_| Failure::Bad("HTTP 请求格式无效".into());
+        let bad = |_| Failure::Bad("invalid HTTP request".into());
         let mut filled = Filled {
             headers: vec![],
             secrets: vec![],
@@ -107,19 +107,19 @@ impl Access<'_> {
     ) -> Result<Secret, String> {
         let has = |list: &[String]| list.iter().any(|k| k == key);
         if !has(self.declared) {
-            return Err("镜像没有声明要用它，请在 x.pack 里写 allow key".into());
+            return Err("the image did not declare it; add `allow key` in `x.pack`".into());
         }
         if !has(&self.granted) {
-            return Err("宿主没有放行".into());
+            return Err("the host did not allow it".into());
         }
         if url.scheme() != "https" {
-            return Err("只能用 https 发送".into());
+            return Err("it can only be sent over https".into());
         }
         // 别的程序正在存 key 时要等它，所以不占用线的线程。
         let (store, name) = (self.store.clone(), key.to_owned());
         let found = io().spawn_blocking(move || {
             if permit.revoked() {
-                return Err("网络许可已收回".to_owned());
+                return Err("network access was revoked".to_owned());
             }
             match store {
                 Some(keys) => keys.get(&name),
@@ -127,9 +127,9 @@ impl Access<'_> {
             }
         });
         let found = found.await.map_err(|e| e.to_string())??;
-        let (secret, to) = found.ok_or("还没有存")?;
+        let (secret, to) = found.ok_or("it is not stored yet")?;
         if !allowed(std::slice::from_ref(&to), url, host) {
-            return Err(format!("它只能发给 {to}"));
+            return Err(format!("it can only be sent to {to}"));
         }
         Ok(secret)
     }
@@ -145,7 +145,7 @@ fn split(value: &str) -> Result<Option<(&str, &str, &str)>, Failure> {
             Ok(Some((before, key, after)))
         }
         _ => Err(Failure::Bad(
-            "请求头里 key 的写法无效，请用 with_key 或 with_bearer".into(),
+            "invalid key in a request header; use `with_key` or `with_bearer`".into(),
         )),
     }
 }

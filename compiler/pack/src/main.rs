@@ -1,9 +1,10 @@
 use std::{env, path::PathBuf, process::ExitCode};
 use x_pack::{resolve, Options};
 
-const USAGE: &str = "用法：x-pack [--locked] [--offline] [--update] [包目录或 x.pack]
-默认解析当前包，将依赖锁定到 x.lock。--locked 禁止改锁，--offline 不访问 Git 源。
---update 重新选择提交，不能和 --offline 或 --locked 同用。";
+const USAGE: &str = "usage: x-pack [--locked] [--offline] [--update] [package directory or x.pack]
+resolves the dependencies of the current package by default and locks them in x.lock.
+--locked does not change the lock file; --offline does not access Git sources.
+--update selects commits again and cannot be used with --offline or --locked.";
 
 fn main() -> ExitCode {
     let mut options = Options::default();
@@ -38,14 +39,14 @@ fn main() -> ExitCode {
                 );
             }
             println!(
-                "{} 个依赖，锁文件 {}",
+                "{} dependencies, lock file {}",
                 graph.packages.len() - 1,
                 graph.root.join("x.lock").display()
             );
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("x-pack：{e:#}");
+            eprintln!("x-pack: {e:#}");
             ExitCode::FAILURE
         }
     }

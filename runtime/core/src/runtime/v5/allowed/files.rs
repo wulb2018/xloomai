@@ -9,7 +9,7 @@ enum Asked {
 }
 
 fn negative(start: i64, len: i64) -> String {
-    format!("read 的 start、len 不能是负数，这里是 {start}、{len}")
+    format!("`start` and `len` of `read` cannot be negative, found {start} and {len}")
 }
 
 /// 外层没有值是参数读不出来，里层的错误是线写错了。
@@ -117,15 +117,15 @@ impl Call<'_> {
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
         let What::Folder(folder) = &site.what else {
-            return Err("std.fs 的提供方不对".into());
+            return Err("wrong provider for std.fs".into());
         };
         let codec = &contract.abi().1;
         let initial = if contract == Contract::SystemFolder && member >= 2 {
             let detail = system::arguments(member, input, &mem, codec.byte_limit())?;
             if detail.failure.is_some() {
                 if member == 5 {
-                    let start = input.word(&mem, 1, 0).ok_or("缺少 read 起点")? as i64;
-                    let len = input.word(&mem, 2, 0).ok_or("缺少 read 长度")? as i64;
+                    let start = input.word(&mem, 1, 0).ok_or("`read` has no start")? as i64;
+                    let len = input.word(&mem, 2, 0).ok_or("`read` has no length")? as i64;
                     if start < 0 || len < 0 {
                         return Ok(Reply::Broken(negative(start, len)));
                     }
@@ -144,7 +144,7 @@ impl Call<'_> {
                 return Ok(Reply::Done(answer(&Err(Error::TooLarge(path)))));
             }
         };
-        let asked = request(member, &data).ok_or("std.fs 的参数无效")?;
+        let asked = request(member, &data).ok_or("invalid argument for std.fs")?;
         drop(data);
         let request = match asked {
             Ok(Asked::Place) => return Ok(Reply::text(&folder.place())),
@@ -180,7 +180,7 @@ impl Call<'_> {
                     return system::worker_failed(detail);
                 }
                 return Ok(Reply::Done(answer(&Err(Error::Failed(format!(
-                    "宿主出错：{e}"
+                    "host error: {e}"
                 ))))));
             }
         };

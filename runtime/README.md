@@ -415,7 +415,7 @@ xhost --allow-insert plugins.App=插件目录 plugins.App.xs --call-json '1.inst
 xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.Web.xs --keep-tool 1.remind --serve
 ```
 
-放行的选项照旧写在镜像前面。镜像后面只能写 `--keep-tool`、`--serve`、`--draft-ms`，别的都用命令。命令要有 `id`（数字或字符串），回答带着同一个 `id`：做成了是 `"ok"`，没做成是 `"error"`，内容是给人看的原因，进程不退出。
+放行的选项照旧写在镜像前面。镜像后面只能写 `--keep-tool`、`--serve`、`--draft-ms`，别的都用命令。命令要有 `id`（数字或字符串），回答带着同一个 `id`：做成了是 `"ok"`，没做成是 `"error"`，内容是给人看的原因，进程不退出。`replace` 换好了但是数据没能存盘时，另有 `"code":"not_saved"`，这时新版本已经在运行。程序要判断是哪种情况时认 `code`，不要认原因里的文字，它随时会改。
 
 | 命令 | `ok` 的内容 |
 |---|---|
@@ -435,7 +435,7 @@ xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.We
 |---|---|
 | `{"event":"ready"}` | 每根线都激活了，或者确定起不来（前面有 `fault`）。最多等 `--wait-ms`，默认 10 秒 |
 | `{"event":"active","strand":…}` | 激活了，或者从故障里恢复 |
-| `{"event":"fault","strand":…,"reason":…}` | 断线、没能激活、缺依赖、不能用 key、监听不了、常驻工具出错。`strand` 是 `null` 时表示启动失败，随后退出。断线并且知道位置时另有 `"at":{"file":…,"line":…}` |
+| `{"event":"fault","strand":…,"reason":…}` | 断线、没能激活、缺依赖、不能用 key、监听不了、常驻工具出错。`strand` 是 `null` 时表示启动失败，随后退出。断线并且知道位置时另有 `"at":{"file":…,"line":…}`。缺依赖时另有 `"code":"missing_dependency"`，`--state` 里的数据和这个版本的 `keep` 接不上时另有 `"code":"saved_data"` |
 | `{"event":"listening","strand":…,"address":"127.0.0.1:8080","declared":…}` | 开始监听，要写 `--serve`。`declared` 是 `x.pack` 里的地址。监听全部网卡时 `address` 给本机能打开的地址 |
 | `{"event":"approval","request":1,"by":…,"strands":[{"strand":…,"adds":[…]}]}` | 主控线要换上权限更多的版本，或者要插入一根要权限的线，等 `answer`。`by` 是主控线，`adds` 是多要的权限，新插入的那一项另有 `"insert":true` |
 | `{"event":"returned","strand":…,"tool":…,"value":…}` | 常驻工具自己返回了，不再启动 |
