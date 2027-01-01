@@ -2,6 +2,10 @@
 
 /// 已经写成的标准库模块：`std.名字` → 源码。
 pub const SOURCES: &[(&str, &str)] = &[
+    ("bigint", include_str!("../../../std/x/bigint.x")),
+    ("args", include_str!("../../../std/x/args.x")),
+    ("cli", include_str!("../../../std/x/cli.x")),
+    ("decimal", include_str!("../../../std/x/decimal.x")),
     ("collections", include_str!("../../../std/x/collections.x")),
     ("csv", include_str!("../../../std/x/csv.x")),
     ("date", include_str!("../../../std/x/date.x")),
@@ -36,7 +40,13 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("window", include_str!("../../../std/x/window.x")),
 ];
 
+/// 预置类型的方法里用 X 写的那一部分：总是读入，不能 `use`。
+pub const METHODS: &str = "methods";
+
 pub fn source(name: &str) -> Option<&'static str> {
+    if name == METHODS {
+        return Some(include_str!("../../../std/x/methods.x"));
+    }
     SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 

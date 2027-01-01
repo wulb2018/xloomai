@@ -121,6 +121,11 @@ impl Parser {
         &self.toks[self.i]
     }
 
+    /// 往后第 `n` 个词法单元。
+    pub(crate) fn peek_at(&self, n: usize) -> &Token {
+        &self.toks[(self.i + n).min(self.toks.len() - 1)]
+    }
+
     pub(crate) fn pos(&self) -> Pos {
         let t = self.cur();
         Pos { line: t.line, col: t.col }

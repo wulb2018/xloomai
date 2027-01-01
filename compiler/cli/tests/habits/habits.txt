@@ -213,13 +213,13 @@ for i in range(3) {
 }
 
 == f.for_enum X0020
-for 只有一个变量：要序号写 `for i in 0..xs.len() {`，用 `xs[i]` 取；遍历映射写 `for k in m.keys() {`，用 `m.get(k)` 取
+`for` takes one name: for positions write `for p in xs.enumerate() {` and use `p.index` and `p.value`; for a map write `for e in m.entries() {` and use `e.key` and `e.value`
 for (i, x) in [1].enumerate() {
     log("\{i}\{x}")
 }
 
 == f.for_pair X0020
-for 只有一个变量：要序号写 `for i in 0..xs.len() {`，用 `xs[i]` 取；遍历映射写 `for k in m.keys() {`，用 `m.get(k)` 取
+`for` takes one name: for positions write `for p in xs.enumerate() {` and use `p.index` and `p.value`; for a map write `for e in m.entries() {` and use `e.key` and `e.value`
 const m: Map[String, I64] = Map.new()
 for k, v in m {
     log("\{k}\{v}")
@@ -395,7 +395,7 @@ const f = |x| x + 1
 log("\{f(1)}")
 
 == f.slice X0324
-要一组数，写成列表，或者在 for 里逐个处理；要列表的一段，写 `xs.skip(a).take(b - a)`
+for numbers, write a list or a `for` loop; for part of a list write `xs.slice(start: a, end: b)`
 const a = [1, 2, 3]
 log("\{a[0..2]}")
 
@@ -466,14 +466,18 @@ if 0 < a < 3 {
 }
 
 == f.pow X0020
-X 没有 `**`：乘方写 `math.pow(base: ..., power: ...)`（`use std.math`），整数的乘方用循环乘
+X has no `**`: for integers write `n.pow(3)`, for F64 write `math.pow(base: ..., power: ...)` (`use std.math`)
 const a = 2 ** 3
 log("\{a}")
 
-== f.bitand X0001
-条件之间的“并且”写作 and；X 没有按位运算
-const a = 7 & 2
+== f.dedup X0330 改
+X 里写作 `unique()`
+const a = [1, 1].dedup()
 log("\{a}")
+
+== f.rstrip X0330 改
+X 里写作 `trim_end()`
+log("a ".rstrip())
 
 == f.pass X0170
 什么都不做就留空，或者写一行注释；匹配的分支写 `_ => {}`

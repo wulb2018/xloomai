@@ -125,6 +125,8 @@ const n: U64 = id.value       // .value 取出里面的值
 | `+` `-` `*` `/` | 同一种整数、小数或数字区分类型 | 同一类型。整数的 `/` 是整除 |
 | `%` | 同一种整数或整数区分类型 | 同一类型 |
 | `+` `-` | 同一种量 | 同一种量 |
+| `&` `\|` `^`，前缀 `~` | 同一种整数或整数区分类型 | 同一类型：按位与、或、异或、取反 |
+| `<<` `>>` | 左边是整数或整数区分类型，右边是任何一种整数 | 左边的类型（3.3） |
 | 前缀 `-` | 有符号整数、小数 | 同一类型 |
 | `==` `!=` | 同一类型，并且能比较相等（3.1） | `Bool` |
 | `<` `<=` `>` `>=` | 同一类型，并且能比较大小（3.1） | `Bool` |
@@ -170,16 +172,25 @@ const n: U64 = id.value       // .value 取出里面的值
 
 小数的写法由标准库的原生部分实现（xir.md 12.3），其余由降级生成。
 
+### 3.3　位运算和绕回
+
+- **移位。** `a << n` 左移，移出去的位丢掉，低位补 0。`a >> n` 右移：有符号整数补符号位，无符号整数补 0。`n` 要在 0 到位宽减 1 之间：字面量超出报 `X0321`，运行时超出就断线。不会按位宽取模，因为各种语言的做法不同，悄悄取模查不出错。
+- **`+` `-` `*` 溢出就断线**，不会绕回。确实要绕回（哈希、校验和、随机数），写 `a.wrapping_add(b)`；想知道有没有溢出，写 `a.checked_add(b)`，得到 `Option`（附录 A）。
+- `~a` 是每一位取反：无符号整数的 `~0` 是最大值，有符号整数的 `~a` 等于 `-a - 1`。
+- 小数、`Bool` 没有位运算，报 `X0322`：`Bool` 用 `and`、`or`、`not`。
+- 换成位数更少的类型、只留低位，用 `wrap[U8](x)`（第 4 节）。
+
 ---
 
 ## 4　类型转换
 
-规则只有一条：**数字的值绝不会被悄悄改变。**
+规则只有一条：**数字的值绝不会被悄悄改变。** 只有名字里写明了的 `wrap`、`wrapping_*` 会丢掉高位。
 
 | 写法 | 含义 | 结果类型 |
 |---|---|---|
 | `widen(x)` | 换成范围更大的类型，一定不丢信息；目标类型由期望的类型决定 | 目标类型 |
 | `narrow[T](x)` | 换成任意数字类型 `T`，装不下或不能精确表示时返回错误 | `Result[T, RangeErr]` |
+| `wrap[T](x)` | 整数换成整数类型 `T`，只留低位，不检查装不装得下；位数变多时，有符号的补符号位，无符号的补 0。用在哈希、二进制格式里 | `T` |
 | `round(x: f)`、`floor`、`ceil`、`trunc` | 小数按指定方式取整，超出范围时返回错误。`round` 是四舍五入，正好一半时远离 0：2.5 得 3，-2.5 得 -3；`[T]` 可以省略，默认由期望的类型决定，都没有就是 `I64` | `Result[T, RangeErr]` |
 | `UserId(x)` / `id.value` | 区分类型包一层 / 取出 | 见 1.2 |
 
@@ -199,6 +210,7 @@ const n: U64 = id.value       // .value 取出里面的值
 
 - **参数名：** 参数名必须是函数真有的参数名。参数可以按任意顺序写。缺少参数报 `X0202`，多出参数或参数名不对报 `X0203`。只有一个参数时可以不写名字（参数多于一个却没写名字的，语法分析时已报 `X0201`）。
 - **泛型：** 泛型参数由参数和期望的返回类型推断，也可以写出来：`first[I64](items)`。推断不出报 `X0323`。
+- **给接收者的泛型参数加要求：** 方法可以在自己的方括号里再写一遍接收者的参数，只给这个方法加上要求：`fn (s: Stack[T]) has[T: Eq](item: T) -> Bool`。这不是新的参数，调用时不用写，也不能写出来；不满足要求的类型只是不能用这个方法（X0360）。
 - **方法：** `值.名字(...)` 先找这个值的类型上用户写的方法，再找内置方法（附录 A）。都没有报 `X0330`。
 - **会修改接收者的方法**（`(var p: Point)`，以及 `push` 等内置方法）只能对可以修改的值调用（第 7 节），否则报 `X0711`。
 - **记录字面量** 必须给出每个字段，正好一次。缺字段或字段重复报 `X0204`。
@@ -243,7 +255,13 @@ const n = text.parse_int(s) else |e| {
 
 - 每个分支的模式必须符合被匹配值的类型，否则报 `X0311`：分支名在被匹配的选择里不存在、带数据的分支没写括号、括号里的个数不对、字面量的类型不对。
 - 单独一个名字（例如 `empty`）：被匹配值的类型有这个不带数据的分支，它就是分支，否则是一个新绑定。
-- **必须处理所有情况**，否则报 `X0310`，诊断里给出一个没处理的例子，例如 `err(bad_line(_))`。选择、`Option`、`Result`、`Bool` 按分支判断；整数、字符串等要有 `_` 或一个绑定兜底。
+- **必须处理所有情况**，否则报 `X0310`，诊断里给出一个没处理的例子，例如 `err(bad_line(_))`、`100..=149`。选择、`Option`、`Result`、`Bool` 按分支判断，整数和字符按取值范围判断，记录看每个字段，列表看长度和各项；字符串、小数要有 `_` 或一个绑定兜底。
+- **走不到的分支**是警告 `X0312`：前面的分支已经接住了它能匹配的全部值。并列的几个里有一个是多余的，也指出来。
+- **条件** `模式 if 条件 => ...`：条件是 `Bool`，里面可以用模式绑定的名字，可以有等待点。不成立就接着看后面的分支，所以带条件的分支不算处理完了它匹配的值。
+- **一段** `1..10`、`'a'..='z'`：只能匹配整数和字符，别的类型报 `X0311`；一个值也没有的（`9..3`）报 `X0314`。
+- **并列** `甲 | 乙`：各个模式要绑定同样的名字，类型也相同，否则报 `X0313`。
+- **记录** `Point { x: 0, y, .. }`：类型要和被匹配的值相同。没写全字段时末尾要写 `..`，否则报 `X0314`：以后给记录加字段，才知道哪里要跟着改。
+- **列表** `[a, b]` 正好两项，`[first, ..]` 至少一项，`[.., last]` 看最后一项。`..rest` 把其余的项绑定成一个新的列表，要复制这些项，所以用它一项一项地走完长列表，时间和长度的平方成正比：遍历用 `for`。
 - 各分支的值类型必须相同。`match` 用作语句时，分支的值不检查类型。
 - `Result` 的错误部分有几个类型并列时，`err(...)` 里可以写其中任何一个选择的分支：`err(not_found(p))`。
   - 几个选择有同名的分支时要写出类型：`err(AskErr.busy)`、`err(net.NetErr.closed)`。不写就分不清，报 `X0311`。
@@ -770,7 +788,7 @@ strand Csv @1 {
 | `log` | `log(text: String)` |
 | `fail` | `fail(reason: String)`：断线，不会返回 |
 | `copy` | `copy[T](value: T) -> T`：见 7.1 |
-| `widen` `narrow` `round` `floor` `ceil` `trunc` | 见第 4 节 |
+| `widen` `narrow` `wrap` `round` `floor` `ceil` `trunc` | 见第 4 节 |
 
 预置类型 `RangeErr`、`OverBudget` 没有可以访问的字段，可以写进插值 `"\{e}"`，也可以用 `==` 比较。
 
@@ -783,13 +801,25 @@ strand Csv @1 {
 | 泛型的单态化 | 降级（M3） |
 | `<~` 的占用、没写 `commutes` 的 `act` 的独占（`X0820`、`X0821`） | 织入时由运行时检查 |
 | 范围和长度限制里的字面量 | 运行时检查（1.3） |
-| `match` 里永远走不到的分支 | 以后加警告 |
 
 ---
 
 ## 附录 A　内置方法
 
 `[var]` 表示会修改接收者。
+
+一部分方法用 X 写在 `std/x/methods.x` 里（`slice`、`chunks`、`entries`、`trim_start`、`ok_or` 等），用起来和别的没有区别。这个模块总是读入，不能 `use`；只有它能给预置类型加方法。
+
+**整数**（下面的 `T` 是这个整数自己的类型）
+
+| 方法 | 结果 |
+|---|---|
+| `wrapping_add(other: T)`、`wrapping_sub(other: T)`、`wrapping_mul(other: T)` | `T`：溢出时绕回，只留低位 |
+| `checked_add(other: T)`、`checked_sub(other: T)`、`checked_mul(other: T)` | `Option[T]`：溢出时是 `none` |
+| `pow(power: I64)` | `T`：乘方。溢出、`power` 是负数时断线；0 的 0 次方是 1 |
+| `abs()`（有符号整数） | `T`：绝对值。最小的那个数没有对应的正数，断线 |
+| `count_ones()`、`leading_zeros()`、`trailing_zeros()` | `I64`：有几位是 1；开头、末尾有几个 0，值是 0 时等于位宽 |
+| `rotate_left(bits: I64)`、`rotate_right(bits: I64)` | `T`：循环移位，移出去的位从另一头补进来；`bits` 可以是任何数，按位宽取模 |
 
 **`List[T]`**
 
@@ -805,9 +835,18 @@ strand Csv @1 {
 | `filter(f)`、`any(f)`、`all(f)`：`f` 是 `\|T\| Bool` | `List[T]`、`Bool`、`Bool` |
 | `find(f)`、`position(f)`、`count(f)`：`f` 是 `\|T\| Bool` | `Option[T]`（第一个符合的）、`Option[I64]`（它的位置）、`I64`（有几个符合） |
 | `take(n: I64)`、`skip(n: I64)` | `List[T]`：前 `n` 项；去掉前 `n` 项以后剩下的 |
+| `filter_map(f)`：`f` 是 `\|T\| Option[U]` | `List[U]`：得到 `some` 的留下里面的值，`none` 的去掉 |
+| `partition(f)`：`f` 是 `\|T\| Bool` | `collections.Partition[T]`：`matched` 是符合的，`rest` 是其余的，各自保持原来的先后 |
+| `slice(start: I64, end: I64)` | `List[T]`：第 `start` 到 `end`（不含）项，超出范围的部分忽略 |
+| `chunks(size: I64)` | `List[List[T]]`：每 `size` 项一块，最后一块可能不满。`size` 小于 1 时断线 |
+| `windows(size: I64)` | `List[List[T]]`：每相邻的 `size` 项，每次往后挪一项；不到 `size` 项时是空的。`size` 小于 1 时断线 |
+| `unique()`（`T: Hash`） | `List[T]`：去掉重复的，留下最先出现的 |
+| `enumerate()` | `List[collections.Indexed[T]]`：每一项的位置 `index` 和值 `value` |
 | `reversed()` | `List[T]` |
 | `sorted()`（`T: Order`） | `List[T]` |
 | `sorted_by(f)`：`f` 是 `\|T\| K`（`K: Order`） | `List[T]`：按 `f` 的结果从小到大排 |
+| `sorted_with(before)`：`before` 是 `\|T, T\| Bool` | `List[T]`：`before` 说第一个该不该排在第二个前面 |
+| `binary_search(item: T)`（`T: Order`） | `Option[I64]`：在从小到大排好的列表里找，得到位置，几项相同时是最前面的。没排好的列表结果不一定对 |
 | `min()`、`max()`（`T: Order`） | `Option[T]` |
 | `min_by(f)`、`max_by(f)`：`f` 是 `\|T\| K`（`K: Order`） | `Option[T]`：`f` 的结果最小、最大的那一项 |
 | `sum()`（`T` 能用 `+` 相加） | `T`：全部加起来，空列表是 0 |
@@ -817,18 +856,21 @@ strand Csv @1 {
 | `pop()` [var] | `Option[T]` |
 | `insert(index: I64, item: T)` [var] | `Unit` |
 | `remove(index: I64)` [var] | `Option[T]` |
+| `extend(items: List[T])` [var] | `Unit`：把各项接在后面 |
+| `swap(a: I64, b: I64)` [var] | `Unit`：交换两项，越界时断线 |
 | `clear()` [var] | `Unit` |
 
 `xs[i]` 取第 `i` 项（`i` 是 `I64`），越界时断线；不确定是否越界，用 `get`。
 
-`insert` 把新的一项放在第 `index` 项之前，`index` 等于 `len()` 时放在最后；是负数或者大于 `len()` 时断线。`sorted`、`sorted_by` 返回从小到大排好的新列表，相等的项保持原来的先后，原来的列表不变。所以要先按甲、甲相同再按乙排，就先排乙再排甲：`xs.sorted_by(|x| x.second).sorted_by(|x| x.first)`（`first` 是甲，`second` 是乙）。从大到小排：数字用 `sorted_by(|x| -x.amount)`，别的用 `.reversed()`（相等的项也会反过来）。
+`insert` 把新的一项放在第 `index` 项之前，`index` 等于 `len()` 时放在最后；是负数或者大于 `len()` 时断线。`sorted`、`sorted_by`、`sorted_with` 返回排好的新列表，相等的项保持原来的先后，原来的列表不变。先按甲、甲相同再按乙排：`xs.sorted_with(|a, b| a.first < b.first or (a.first == b.first and a.second < b.second))`，或者先排乙再排甲：`xs.sorted_by(|x| x.second).sorted_by(|x| x.first)`。从大到小排：数字用 `sorted_by(|x| -x.amount)`，别的用 `.reversed()`（相等的项也会反过来）。
 
 - `take`、`skip` 的 `n` 小于 0 时当作 0，大于长度时当作长度，不会断线。
 - `min`、`max`、`min_by`、`max_by` 有几项一样时取最前面的；空列表是 `none`。
 - `sum` 溢出时断线，和 `+` 一样。合计某个字段：`xs.map(|x| x.amount).sum()`。
 - `group_by` 的键按第一次出现的先后排，每组里保持原来的先后。
 - `fold` 有两个参数，要写名字：`xs.fold(start: "", f: |s, x| "\{s}\{x.name} ")`。
-- `sorted_by`、`min_by`、`max_by`、`group_by` 的 `f` 对每一项正好执行一次；`find`、`position`、`any`、`all` 有了结果就停。
+- `sorted_by`、`min_by`、`max_by`、`group_by` 的 `f` 对每一项正好执行一次；`find`、`position`、`any`、`all` 有了结果就停。`sorted_with` 的 `before` 执行几次、按什么次序都不保证；它要前后一致（甲在乙前、乙在丙前，甲就要在丙前），不一致时结果的次序不确定，但不会出错。
+- 线的字段是列表时，`extend` 的各项会占内存的（文字、列表等）要写 `copy(值)`；整数、小数的列表不用（7.1）。
 
 **`Map[K, V]`**（`K: Hash`）：`Map.new()` 建一个空表，类型由期望的类型决定。
 
@@ -842,6 +884,8 @@ strand Csv @1 {
 | `get(key: K)` | `Option[V]` |
 | `contains(key: K)` | `Bool` |
 | `keys()`、`values()` | `List[K]`、`List[V]` |
+| `entries()` | `List[collections.Entry[K, V]]`：每一项的 `key` 和 `value`，用来遍历：`for e in m.entries() {` |
+| `map_values(f)`：`f` 是 `\|V\| U` | `Map[K, U]`：键不变，值换成 `f` 的结果 |
 | `insert(key: K, value: V)` [var] | `Unit` |
 | `remove(key: K)` [var] | `Option[V]` |
 | `clear()` [var] | `Unit` |
@@ -856,20 +900,39 @@ strand Csv @1 {
 | `bytes()` | `Bytes` |
 | `split(sep: String)` | `List[String]` |
 | `contains(part: String)`、`starts_with(prefix: String)`、`ends_with(suffix: String)` | `Bool` |
-| `trim()`、`upper()`、`lower()` | `String` |
+| `trim()`、`trim_start()`、`trim_end()`、`upper()`、`lower()` | `String`：`trim` 去掉两头的空白，后面两个只去掉开头、末尾的 |
 
 **`Bytes`**：不可变。`Bytes.of(items: List[U8])` 由一个个字节组成，`Bytes.join(parts: List[Bytes])` 把几段接成一段。
 
 | 方法 | 结果 |
 |---|---|
 | `len()`、`is_empty()` | `I64`、`Bool` |
-| `get(index: I64)` | `Option[U8]` |
+| `get(index: I64)` | `Option[U8]`；一定在范围里时写 `b[i]`，得到 `U8`，越界时断线 |
 | `slice(start: I64, end: I64)` | `Bytes`：第 `start` 到 `end`（不含）个字节，超出范围的部分忽略。不复制内容 |
 | `find(part: Bytes)` | `Option[I64]`：第一次出现的位置；找空的一段是 0 |
 | `list()` | `List[U8]` |
 
 拼很长的结果时，先 `push` 进 `List[U8]`，最后 `Bytes.of`；在循环里 `Bytes.join` 每次都要整段复制。和文字互相转换用文字的 `bytes()`，以及 `text.decode`、`text.decode_lossy`（[std.md](std.md)）。
 
-**`Option[T]`**：`is_some()`、`is_none()` → `Bool`；`unwrap_or(default: T)` → `T`。
+**`Option[T]`**
 
-**`Result[T, E]`**：`is_ok()`、`is_err()` → `Bool`；`unwrap_or(default: T)` → `T`。
+| 方法 | 结果 |
+|---|---|
+| `is_some()`、`is_none()` | `Bool` |
+| `unwrap_or(default: T)` | `T` |
+| `map(f)`：`f` 是 `\|T\| U` | `Option[U]`：有值时换成 `f` 的结果 |
+| `and_then(f)`：`f` 是 `\|T\| Option[U]` | `Option[U]`：有值时就是 `f` 的结果 |
+| `ok_or(error: E)` | `Result[T, E]`：没有值时是 `err(error)` |
+
+**`Result[T, E]`**
+
+| 方法 | 结果 |
+|---|---|
+| `is_ok()`、`is_err()` | `Bool` |
+| `unwrap_or(default: T)` | `T` |
+| `map(f)`：`f` 是 `\|T\| U` | `Result[U, E]`：成功时换成 `f` 的结果 |
+| `and_then(f)`：`f` 是 `\|T\| Result[U, E]` | `Result[U, E]`：成功时就是 `f` 的结果 |
+| `map_err(f)`：`f` 是 `\|E\| F` | `Result[T, F]`：失败时换一种原因。后面常接 `?` |
+| `ok()`、`err()` | `Option[T]`、`Option[E]` |
+
+`unwrap_or`、`ok_or` 的参数不管用不用得上都先求出来；要花时间或者会断线时用 `match`。

@@ -20,6 +20,7 @@ In a terminal, `x run` and `xhost` include these. Grant them and they work:
 | Module | Interfaces |
 |---|---|
 | `std.system` | `Console` (terminal), `Clock` (time zones and the monotonic clock), `Events` (waiting for one of several things) |
+| `std.cli` | `Terminal` (input and output of a command-line program) |
 | `std.os` | `Environment` (environment variables), `Files`, `Directory`, `Changes`, `Sessions` |
 | `std.net` | `Resolver`, `Listener`, `Tcp`, `Udp`, `Server` |
 | User interface | `window.Desktop`, `gui.Native`, `web.Browser`, `graphics.Graphics`, `graphics.Compute` |
@@ -94,6 +95,38 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 Given two bytes, `kind` is `unexpected_eof`, and `progress` notes that 4 were wanted and 0 completed. Use a fixed short name for the operation, without paths or contents. For a runnable example, see [parsing a message header](../../../spec/examples/system_errors.x).
 
 Three more methods help you decide, and none of them retries for you. `remaining_bytes` computes how many bytes are still missing, `wait_for_ready` says whether to wait, and `confirmed_not_started` says whether a program definitely did not start.
+
+## Command-line arguments and terminal text
+
+`std.args` reads command-line arguments and writes the help for you. `std.cli` adds color, draws progress bars and lines up tables. Both only work on text, so you can use them anywhere:
+
+```x
+use std.args
+use std.cli
+
+/// argv: the command-line arguments. Returns the line to show.
+fn greet(argv: List[String], is_terminal: Bool) -> Result[String, args.Stop] {
+    const c = args.command(name: "greet", about: "Says hello.", args: [
+        args.flag(name: "loud", about: "In bold.").short('l'),
+        args.number(name: "times", about: "How many times.").default("1"),
+        args.input(name: "name", about: "Who to greet.").required(),
+    ])
+    const got = c.parse(argv)?
+    const name = got.get("name").unwrap_or("")
+    var out = "Hello, \{name}!"
+    if got.has("loud") {
+        set out = cli.paint(s: out, style: cli.Style.bold, on: is_terminal)
+    }
+    const times = got.number("times").unwrap_or(1)
+    return ok("\{out} x\{times}\n")
+}
+```
+
+- `greet --times 3 -l Ann` and `greet Ann --times=3` both work. A mistake or `--help` gives `err(args.Stop)`: show its `message` and exit with its `code`.
+- `args.value` is an option followed by text, `many()` lets it repeat, and `with([...])` adds subcommands. The full list is in [section 37 of the specification](../../../spec/std.md#37stdargs).
+- `cli.bar(done: 52, total: 100, width: 10)` is `[=====>    ]  52%`. `cli.table(rows)` lines up columns and counts a Chinese character as two cells.
+
+To read and write the terminal, use `need term: cli.Terminal@1`. In tests, `testing.FakeTerminal` takes its place.
 
 ## Terminals and time
 

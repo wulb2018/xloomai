@@ -1,5 +1,8 @@
 // 标准库 std.text：字符串（spec/std.md 第 4 节）。String 自带的方法见 types.md 附录 A。
 
+use std.collections
+use std.math
+
 /// 字符串不是合法的数。
 pub choice NumErr {
     /// 是空串。
@@ -277,4 +280,205 @@ pub fn pad_left(s: String, width: I64, fill: Char) -> String {
 pub fn pad_right(s: String, width: I64, fill: Char) -> String {
     const more = repeat(s: "\{fill}", times: width - s.chars().len())
     return "\{s}\{more}"
+}
+
+/// `part` 最后一次出现的位置（字节偏移）；没有时是 `none`。`part` 是空串时是 `s` 的长度。
+pub fn rfind(s: String, part: String) -> Option[I64] {
+    if part.is_empty() {
+        return some(s.len())
+    }
+    const b = s.bytes()
+    const p = part.bytes()
+    var i = b.len() - p.len()
+    while i >= 0 {
+        if b[i] == p[0] and b.slice(start: i, end: i + p.len()) == p {
+            return some(i)
+        }
+        set i = i - 1
+    }
+    return none
+}
+
+/// 在第一个 `sep` 处切成两段，`sep` 不留下。没有 `sep` 时是 `none`。
+pub fn split_once(s: String, sep: String) -> Option[collections.Pair[String, String]] {
+    const at = find(s: s, part: sep)?
+    const b = s.bytes()
+    const left = decode_lossy(b.slice(start: 0, end: at))
+    const right = decode_lossy(b.slice(start: at + sep.len(), end: b.len()))
+    return some(collections.pair(left: left, right: right))
+}
+
+/// 去掉开头的 `prefix`。不是以它开头时是 `none`。
+pub fn strip_prefix(s: String, prefix: String) -> Option[String] {
+    if not s.starts_with(prefix) {
+        return none
+    }
+    const b = s.bytes()
+    return some(decode_lossy(b.slice(start: prefix.len(), end: b.len())))
+}
+
+/// 去掉末尾的 `suffix`。不是以它结尾时是 `none`。
+pub fn strip_suffix(s: String, suffix: String) -> Option[String] {
+    if not s.ends_with(suffix) {
+        return none
+    }
+    const b = s.bytes()
+    return some(decode_lossy(b.slice(start: 0, end: b.len() - suffix.len())))
+}
+
+/// 把整数写成 `base` 进制，字母用小写，负数带 `-`：`to_base(n: 255, base: 16)` 是 `ff`。`base` 不在 2 到 36 之间时断线。
+pub fn to_base(n: I64, base: I64) -> String {
+    if base < 2 or base > 36 {
+        fail("to_base: base must be from 2 to 36")
+    }
+    if n == 0 {
+        return "0"
+    }
+    const digits = "0123456789abcdefghijklmnopqrstuvwxyz".chars()
+    var out: List[Char] = []
+    var rest = n
+    while rest != 0 {
+        // 负数一直按负数算：最小的 I64 没有对应的正数。
+        var d = rest % base
+        if d < 0 {
+            set d = -d
+        }
+        out.push(digits[d])
+        set rest = rest / base
+    }
+    if n < 0 {
+        out.push('-')
+    }
+    return from_chars(out.reversed())
+}
+
+/// 同 `to_base(n: n, base: 16)`。
+pub fn hex(n: I64) -> String {
+    return to_base(n: n, base: 16)
+}
+
+/// 把 `base` 进制的写法转成整数：字母不分大小写，开头可以有一个 `+` 或 `-`，不带 `0x` 这样的开头。`base` 不在 2 到 36 之间时断线。
+pub fn parse_base(s: String, base: I64) -> Result[I64, NumErr] {
+    if base < 2 or base > 36 {
+        fail("parse_base: base must be from 2 to 36")
+    }
+    const b = s.bytes()
+    if b.is_empty() {
+        return err(NumErr.empty)
+    }
+    var i = 0
+    const minus = b[0] == 45
+    if minus or b[0] == 43 {
+        set i = 1
+    }
+    if i == b.len() {
+        return err(NumErr.invalid)
+    }
+    var n: I64 = 0
+    var over = false
+    while i < b.len() {
+        const d = digit(b[i])
+        if d >= base {
+            return err(NumErr.invalid)
+        }
+        // 按负数累加，最小的 I64 才放得下。超出以后还要看完后面的字对不对。
+        if not over {
+            match n.checked_mul(base).and_then(|x| x.checked_sub(d)) {
+                some(x) => {
+                    set n = x
+                }
+                none => {
+                    set over = true
+                }
+            }
+        }
+        set i = i + 1
+    }
+    if over or (not minus and n == math.min_i64) {
+        return err(NumErr.out_of_range)
+    }
+    if minus {
+        return ok(n)
+    }
+    return ok(-n)
+}
+
+/// 一个字节当作数字是几；不是数字、字母时是 99。
+fn digit(c: U8) -> I64 {
+    const n: I64 = widen(c)
+    return match c {
+        48..=57 => n - 48
+        65..=90 => n - 55
+        97..=122 => n - 87
+        _ => 99
+    }
+}
+
+/// 按空白分成词，再排成每行最多 `width` 个字符。一个词比 `width` 长时自己占一行。原来的换行保留，每段分开排。
+pub fn wrap_lines(s: String, width: I64) -> List[String] {
+    var out: List[String] = []
+    for part in lines(s) {
+        var line = ""
+        var used = 0
+        for w in words(part) {
+            const n = w.chars().len()
+            if used == 0 {
+                set line = w
+                set used = n
+            } else if used + 1 + n <= width {
+                set line = "\{line} \{w}"
+                set used = used + 1 + n
+            } else {
+                out.push(line)
+                set line = w
+                set used = n
+            }
+        }
+        out.push(line)
+    }
+    return out
+}
+
+/// 按空白切开，不留空的：`"  a  b "` 是 `["a", "b"]`。
+pub fn words(s: String) -> List[String] {
+    var out: List[String] = []
+    var b: List[Char] = []
+    for c in s.chars() {
+        if "\{c}".trim().is_empty() {
+            if not b.is_empty() {
+                out.push(from_chars(b))
+                b.clear()
+            }
+        } else {
+            b.push(c)
+        }
+    }
+    if not b.is_empty() {
+        out.push(from_chars(b))
+    }
+    return out
+}
+
+/// 每个词的第一个字符变成大写，其余变成小写，空白原样留着。
+pub fn title(s: String) -> String {
+    var out: List[String] = []
+    var start = true
+    for c in s.chars() {
+        const one = "\{c}"
+        if one.trim().is_empty() {
+            out.push(one)
+            set start = true
+        } else if start {
+            out.push(one.upper())
+            set start = false
+        } else {
+            out.push(one.lower())
+        }
+    }
+    return join(parts: out, sep: "")
+}
+
+/// 字符倒过来排。带附加符号的字母、表情会拆散。
+pub fn reverse(s: String) -> String {
+    return from_chars(s.chars().reversed())
 }

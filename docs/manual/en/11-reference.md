@@ -70,12 +70,26 @@ These words have special meanings and cannot be used as names:
 |---|---|
 | `+` `-` | Add, subtract. `+` does not work on text |
 | `*` `/` `%` | Multiply, divide, remainder. Mixing with addition or subtraction needs parentheses |
+| `&` `\|` `^` `~` `<<` `>>` | Bitwise and, or, exclusive or, not, shift left, shift right. Mixing them needs parentheses |
 | `==` `!=` `<` `<=` `>` `>=` | Compare. Comparisons cannot be chained |
 | `and` `or` `not` | Logic. Mixing `and` with `or` needs parentheses |
 | `x?` | Passes a failure on |
 | `const a = x else { ... }` | Leaves when the value is missing or failed. For a `Result` you can write `else \|e\|` |
 | `membrane.field <~ value` | Overlays a value, restored when the strand is taken out |
 | `0..10`, `1..=10` | Ranges, without and with the last number |
+
+Patterns in `match`:
+
+| Form | Matches |
+|---|---|
+| `_`, `name` | Anything. The second gives it a name |
+| `3`, `"yes"`, `'x'`, `true` | That one value |
+| `1..10`, `'a'..='z'` | A range of integers or characters |
+| `some(v)`, `circle(r)` | One case of a choice and its data |
+| `Point { x: 0, y, .. }` | The fields of a record. `..` ignores the others |
+| `[a, b]`, `[first, ..rest]` | The items of a list. `..` stands for the rest |
+| `a \| b` | Any one of them |
+| `pattern if condition` | When the condition is true as well |
 
 ## Predefined functions
 
@@ -86,6 +100,7 @@ These words have special meanings and cannot be used as names:
 | `copy(value)` | Makes a copy, for storing into state |
 | `some(x)`, `none`, `ok(x)`, `err(e)` | Create an `Option` or `Result` |
 | `widen(x)`, `narrow[Type](x)` | Convert numbers |
+| `wrap[Type](x)` | Keeps only the low bits of an integer |
 | `round(x)`, `floor(x)`, `ceil(x)`, `trunc(x)` | Turn a decimal into an integer, as a `Result` |
 
 ## Built-in methods
@@ -94,12 +109,13 @@ Those marked * modify the value itself.
 
 | Type | Methods |
 |---|---|
-| Lists | `len` `is_empty` `get` `first` `last` `contains` `map` `flat_map` `filter` `any` `all` `find` `position` `count` `take` `skip` `reversed` `sorted` `sorted_by` `min` `max` `min_by` `max_by` `sum` `group_by` `fold` `push`* `pop`* `insert`* `remove`* `clear`* |
-| Maps | `len` `is_empty` `get` `contains` `keys` `values` `insert`* `remove`* `clear`* |
-| Text | `len` (in bytes) `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `upper` `lower` |
+| Integers | `pow` `abs` `checked_add` `checked_sub` `checked_mul` `wrapping_add` `wrapping_sub` `wrapping_mul` `count_ones` `leading_zeros` `trailing_zeros` `rotate_left` `rotate_right` |
+| Lists | `len` `is_empty` `get` `first` `last` `contains` `map` `flat_map` `filter` `filter_map` `partition` `any` `all` `find` `position` `count` `take` `skip` `slice` `chunks` `windows` `unique` `enumerate` `binary_search` `reversed` `sorted` `sorted_by` `sorted_with` `min` `max` `min_by` `max_by` `sum` `group_by` `fold` `push`* `pop`* `insert`* `remove`* `extend`* `swap`* `clear`* |
+| Maps | `len` `is_empty` `get` `contains` `keys` `values` `entries` `map_values` `insert`* `remove`* `clear`* |
+| Text | `len` (in bytes) `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `trim_start` `trim_end` `upper` `lower` |
 | Bytes | `len` `is_empty` `get` `slice` `find` `list`. Create them with `Bytes.of(list)`, `Bytes.join(parts)` or `text.bytes()` |
-| `Option` | `is_some` `is_none` `unwrap_or` |
-| `Result` | `is_ok` `is_err` `unwrap_or` |
+| `Option` | `is_some` `is_none` `unwrap_or` `map` `and_then` `ok_or` |
+| `Result` | `is_ok` `is_err` `unwrap_or` `map` `and_then` `map_err` `ok` `err` |
 
 ## Standard library
 
@@ -107,14 +123,18 @@ Write `use std.name` before using a module.
 
 | Module | Contents |
 |---|---|
-| `std.math` | `pi` `e` `sqrt` `pow` `exp` `ln` `log10` `sin` `cos` `tan` `atan2` `abs` `min` `max` `clamp` `round_to` `floor_to` `ceil_to` `trunc_to` |
-| `std.text` | `join` `repeat` `replace` `find` `lines` `slice` `from_chars` `parse_int` `parse_float` `code` `from_code` `decode` `decode_lossy` `fixed` `thousands` `pad_left` `pad_right` |
-| `std.collections` | `pair` `range` `sum` `zip` `concat` |
+| `std.math` | `pi` `e` `sqrt` `pow` `exp` `ln` `log10` `sin` `cos` `tan` `atan2` `abs` `min` `max` `clamp` `round_to` `floor_to` `ceil_to` `trunc_to` `is_nan` `is_infinite` `to_bits` `from_bits` and the integer limits `min_i8` `max_i8` `max_u8` `min_i16` `max_i16` `max_u16` `min_i32` `max_i32` `max_u32` `min_i64` `max_i64` `max_u64` |
+| `std.bigint` | Integers of any size: `of` `parse`. `BigInt` has `add` `sub` `mul` `div` `rem` `div_rem` `neg` `abs` `pow` `pow_mod` `gcd` `compare` `is_zero` `to_i64` `text` |
+| `std.decimal` | Exact decimals, for money: `of` `parse` `of_float` `make`. `Decimal` has `add` `sub` `mul` `div` `round` `round_even` `trunc` `neg` `abs` `compare` `is_zero` `is_negative` `to_i64` `to_float` `text` `fixed` |
+| `std.text` | `join` `repeat` `replace` `find` `rfind` `split_once` `strip_prefix` `strip_suffix` `lines` `words` `wrap_lines` `slice` `title` `reverse` `from_chars` `parse_int` `parse_float` `parse_base` `to_base` `hex` `code` `from_code` `decode` `decode_lossy` `fixed` `thousands` `pad_left` `pad_right` |
+| `std.collections` | `pair` `to_map` `range` `sum` `zip` `concat`; the records `Indexed`, `Entry` and `Partition` returned by `enumerate`, `entries` and `partition` |
 | `std.time` | `now` `since` `unix_ms` `monotonic` `from_ns` `to_ns` `deadline` |
 | `std.date` | `now` `of` `from_instant` `parse` `parse_as` `parse_instant` `iso` `days_in_month`. Time zones: `Zone`. Dates: `DateTime` with `format` `at` `weekday` `add_days` `add_months` `add` `days_until` `is_before` `to_instant` |
 | `std.random` | `seeded` `system_seed`. The generator `Random` has `int` `float` `pick` `shuffle` |
 | `std.encode` | `base64` `base64_url` `from_base64` `hex` `from_hex` `percent` `from_percent` |
 | `std.hash` | `sha256` `hmac_sha256` |
+| `std.args` | Reads command-line arguments and writes the help: `flag` `value` `number` `input` `command` |
+| `std.cli` | The terminal `Terminal`, color with `paint` and `Style`, progress with `bar` and `progress`, tables with `table`, display width with `cells` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` creates an in-memory `Cursor`, positioned with `SeekFrom`, with errors of type `IoErr`. `buffer` creates a bounded `Buffer`, with errors of type `BufferErr`. For reading, seeking, and sending and receiving bytes in pieces |
 | `std.ipc` | Local messages and shared mappings. `frame_length` tells how long a message is. See the [interface description](../../../spec/std.md#23stdipc) |
@@ -134,7 +154,7 @@ Write `use std.name` before using a module.
 | `std.system` | `Folder` returns file errors as `SystemErr`. `Readers` reads a `ReadChunk` using a `ReaderId`. `Program` reports `ProcessOutput` and `ProcessFailure` separately. Convert existing errors with `from_cursor`, `from_buffer`, `from_fs` and `from_process`. `Events` selects messages through `ChannelId`, `GroupId` and `WaitId`, and collects one `WaitEnd`. See the [rules and example](../../../spec/std.md#185events1). `remaining_bytes` computes a known difference, `wait_for_ready` suggests waiting, and `confirmed_not_started` checks for a failed start. None of the three retries |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`. Reading as it arrives: `Live` `Opened` `EventReader` `Event`. WebSocket: `Socket` `Message` |
-| `std.testing` | `call_json` `remove`, and the fakes `FakeFolder` `FakeSystemFolder` `FakeProgram` `FakeSystemProgram` `FakeHttp` `FakeLive` `FakeEvents` |
+| `std.testing` | `call_json` `remove`, and the fakes `FakeFolder` `FakeSystemFolder` `FakeProgram` `FakeSystemProgram` `FakeHttp` `FakeLive` `FakeEvents` `FakeTerminal` |
 | `std.upgrade` | `Refused` `last_failure` `inserted` |
 | `std.project` | `Project` `Change` `has_errors` |
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |
@@ -246,6 +266,9 @@ The parameters and details of every function are in the [standard library chapte
 | X0301 | Mixed operators | Add parentheses |
 | X0321 | The number does not fit this type | Use a larger type |
 | X0310 | `match` misses a case | Add it, or add `_ =>` |
+| X0312 | A line in `match` can never be reached (warning) | Delete it, or move it above the more general one |
+| X0313 | The two sides of `\|` bind different names | Make them the same, with `_` for what you do not use |
+| X0314 | A pattern leaves out fields, or a range is empty | End with `..`. Write the smaller end first |
 | X0320 | Wrong type | See what it needs and what you wrote |
 | X0353 | A possible failure is not handled | Use `?`, `match` or `else` |
 | X0411 | An irreversible action without `fire` | Write `fire ... compensate ...` |

@@ -114,6 +114,8 @@ test "出错的情况" {
 | `x = 2`、`x += 1`、`i++` | `set x = 2`、`set x = x + 1`。没有 `+=`、`++` |
 | `f(1, 2)` | 参数有两个以上时**每个都写名字**：`f(a: 1, b: 2)`；只有一个时可以省 |
 | `a + b * c` | 加减和乘除不能混着写，要加括号：`a + (b * c)` |
+| `a & b \| c`、`1 << n + 1` | 位运算 `&` `\|` `^` `~` `<<` `>>` 都有，混用要加括号：`(a & b) \| c`、`1 << (n + 1)`。没有 `&=`、`<<=` |
+| `a ** 3`、`abs(n)`、依赖溢出绕回 | `a.pow(3)`、`n.abs()`；绕回写 `a.wrapping_add(b)`，只留低位写 `wrap[U8](x)` |
 | `a && b \|\| c`、`!a` | `(a and b) or c`、`not a`。`and` 和 `or` 混用也要加括号 |
 | `"a" + b` | 只能插值：`"a\{b}"` |
 | `"\{m.get("k")}"` | 插值里不能再有字符串，先 `const v = ...` 再插 |
@@ -267,6 +269,27 @@ fn demo() -> String {
 - 记录字面量要写出**全部**字段，`Option` 的字段也要写 `none`。
 - 数的范围写 `I64 in 1..=99`，文字、列表的长度写 `String len 1..=50`、`List[T] len 0..=20`。字段、参数、返回值、`const`/`var`/`keep` 都能写。做值、`set`、`push` 时检查，不满足就断线；外来的数据先判断，或者用 `json.decode`（超出范围返回 `err`）。
 - 造分支时写类型名（`Shape.empty`），在 `match` 里只写分支名（`empty`）。
+- `match` 的模式还有：一段 `1..10`、`'a'..='z'`（只能是整数、字符，两头都写）；并列 `"y" | "yes"`；条件 `n if n > 9 => ...`；记录 `Point { x: 0, y, .. }`（没写全字段就要写 `..`）；列表 `[]`、`[a, b]`、`[first, ..rest]`、`[.., last]`。带条件的分支不算处理完。
+
+```x
+fn classify(c: Char) -> String {
+    return match c {
+        'a'..='z' | 'A'..='Z' | '_' => "word"
+        '0'..='9' => "digit"
+        _ => "other"
+    }
+}
+
+fn command(args: List[String]) -> Result[String, String] {
+    return match args {
+        ["add", name] if not name.is_empty() => ok("add \{name}")
+        ["list", ..rest] => ok("list \{rest.len()}")
+        [] => err("no command")
+        [other, ..] => err("unknown command: \{other}")
+    }
+}
+```
+
 - 有返回类型的函数，每条路都要 `return` 或 `fail("原因")`。`while true { ... }` 后面也要补一行 `fail("走不到这里")`。
 - 泛型约束只有 `Eq`、`Order`、`Hash`、`Json`。
 - `use` 写在文件最前面，引入的是模块，不是模块里的名字：`use std.text` 以后写 `text.join(...)`。同一个目录的文件不用引入；子目录写 `use 包名.子目录`，可以加 `as 别名`。
@@ -477,7 +500,7 @@ strand Notify @1 {
 | | 接口 |
 |---|---|
 | `x run`、`xhost` 自带，放行就能用 | `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`system.Folder`、`system.Readers`、`system.Program`、`project.Project`；网页由自己的线 `give` 一个 `net.Handler` |
-| 只有专门的宿主才提供，直接运行报“缺少依赖” | `system` 的 `Console` `Clock` `Events`；`os` 的 `Environment` `Files` `Directory` `Changes` `Sessions`；`net` 的 `Resolver` `Listener` `Tcp` `Udp` `Server`；`window`、`gui`、`web`、`graphics`、`voice`、`media`、`devices`、`vault`、`ipc`、`admin`、`slots` 的全部接口；`jobs.Supervisor` |
+| 只有专门的宿主才提供，直接运行报“缺少依赖” | `cli.Terminal`；`system` 的 `Console` `Clock` `Events`；`os` 的 `Environment` `Files` `Directory` `Changes` `Sessions`；`net` 的 `Resolver` `Listener` `Tcp` `Udp` `Server`；`window`、`gui`、`web`、`graphics`、`voice`、`media`、`devices`、`vault`、`ipc`、`admin`、`slots` 的全部接口；`jobs.Supervisor` |
 
 - 随处能用的模块：`math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`io`（内存游标和有界缓冲）、`json`、`testing`、`upgrade`。第二行那些模块里的普通函数也能用，例如 `jobs` 算排期、`os` 拆路径。
 - 做窗口：在 X IDE 里做成应用，或者写成网页（`net.Handler`）。不要用 `gui`、`window` 写一个运行不了的程序交给用户。

@@ -191,6 +191,7 @@ pub fn (d: Draft[T]) approve() -> Result[Unit, ApproveErr]
 | `FakeFolder` | `folder: fs.Folder@1` | `put(path:, body:)`、`put_bytes(path:, data:)` 事先放文件；`content(path)` 是现在的内容，`paths()` 是所有文件；`read_only()` 从现在起只放行读；`fail_next(why)` 下一次读写失败 |
 | `FakeSystemFolder` | `folder: system.Folder@1` | `fail_next(why)` 为下一次返回 `Result` 的文件操作指定完整的 `system.SystemErr` |
 | `FakeProgram` | `program: process.Program@1` | `answer(out)`、`answer_failure(code:, message:)`、`fail_next(why)` 依次准备每次运行的结果；`calls()` 是每次收到的 `process.Call` |
+| `FakeTerminal` | `term: cli.Terminal@1` | `type_in(s)` 准备输入，可以多次准备，用完以后再读就是结束；`be_terminal()` 从现在起标准输出是终端，平时不是；`output()`、`output_bytes()` 是写到标准输出的全部内容，`errors()` 是写到标准错误的 |
 | `FakeEvents` | `events: system.Events@1` | 用 `advance(delta)` 推进时间，`fail(id, cause)` 注入故障，见第 4.2 节 |
 | `FakeSystemProgram` | `program: system.Program@1` | `answer(output)` 和 `fail_next(why)` 依次准备 `system.ProcessOutput` 和 `system.ProcessFailure`。`calls()` 是按顺序收到的 `process.Call` |
 | `FakeHttp` | `http: net.Http@1` | `answer(part:, res:)`、`refuse(part:, why:)` 给网址里有 `part` 的请求准备回答，后准备的优先；`slow_down(by)` 每个回答都等这么久；`requests()` 是收到过的请求 |

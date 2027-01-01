@@ -15,7 +15,7 @@ use x_syntax::within_ends;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Plain,
-    /// 一元 `-`。
+    /// 一元 `-`、`~`。
     Unary,
     /// lambda 参数表（以及 `else |e|`）的左、右竖线。
     LambdaOpen,
@@ -312,7 +312,7 @@ fn roles(toks: &[Token]) -> Vec<Role> {
                 now_end = toks.get(i + 1).is_some_and(|n| n.tok == Tok::P(P::LParen)) && !matches!(toks[i - 1].tok, Tok::Ident(_));
             }
             Tok::Kw(Kw::Apply | Kw::Backward) => now_end = true,
-            Tok::P(P::Minus) if !end => out[i] = Role::Unary,
+            Tok::P(P::Minus | P::Tilde) if !end => out[i] = Role::Unary,
             Tok::P(P::Pipe) => {
                 if in_lambda {
                     out[i] = Role::LambdaClose;
@@ -649,7 +649,7 @@ impl Builder<'_> {
         };
         let has = |f: &dyn Fn(&Tok, Role) -> bool| whole.nodes.iter().any(|n| tok(n).is_some_and(|(t, r)| f(t, r)));
         let logic = |t: &Tok, _: Role| matches!(t, Tok::Kw(Kw::And | Kw::Or));
-        let arith = |t: &Tok, r: Role| r != Role::Unary && matches!(t, Tok::P(P::Plus | P::Minus | P::Star | P::Slash | P::Percent));
+        let arith = |t: &Tok, r: Role| r != Role::Unary && matches!(t, Tok::P(P::Plus | P::Minus | P::Star | P::Slash | P::Percent | P::Amp | P::Pipe | P::Caret | P::Shl | P::Shr));
         let other = |t: &Tok, r: Role| {
             r == Role::LambdaOpen
                 || matches!(t, Tok::Kw(Kw::Within))

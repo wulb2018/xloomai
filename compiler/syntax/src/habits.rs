@@ -128,7 +128,7 @@ fn operator(a: &Around) -> Option<Habit> {
     let t = a.t();
     let (p1, p2) = (a.back(1), a.back(2));
     let calc = |x: Option<&Token>| match x.map(|x| &x.tok) {
-        Some(Tok::P(p @ (P::Plus | P::Minus | P::Star | P::Slash | P::Percent))) => Some(p.as_str()),
+        Some(Tok::P(p @ (P::Plus | P::Minus | P::Star | P::Slash | P::Percent | P::Amp | P::Pipe | P::Caret | P::Shl | P::Shr))) => Some(p.as_str()),
         _ => None,
     };
     // `n += 1`
@@ -164,7 +164,7 @@ fn operator(a: &Around) -> Option<Habit> {
         }
     }
     if a.is(P::Star) && a.was(1, P::Star) && touch(p1, Some(t)) {
-        return say("X 没有 `**`：乘方写 `math.pow(base: ..., power: ...)`（`use std.math`），整数的乘方用循环乘");
+        return say("X has no `**`: for integers write `n.pow(3)`, for F64 write `math.pow(base: ..., power: ...)` (`use std.math`)");
     }
     if a.is(P::Pipe) && a.next().is_some_and(|n| n.tok == Tok::P(P::Pipe) && touch(Some(t), Some(n))) {
         return swap("逻辑或写作 or", span(t, a.next()?, "or"));
@@ -486,7 +486,7 @@ fn wanted(a: &Around, want: &str) -> Option<Habit> {
 
 const NO_SELF: &str = "参数里不写 self：线的工具和函数直接用字段的名字；给类型写的方法写成 `fn (p: 类型) 名字(参数: 类型) -> 类型 {`";
 const CONTAINS: &str = "看列表里有没有，写 `xs.contains(x)`；映射写 `m.contains(键)`，数的范围写 `0 <= x and x < 9`";
-const ONE_LOOP_NAME: &str = "for 只有一个变量：要序号写 `for i in 0..xs.len() {`，用 `xs[i]` 取；遍历映射写 `for k in m.keys() {`，用 `m.get(k)` 取";
+const ONE_LOOP_NAME: &str = "`for` takes one name: for positions write `for p in xs.enumerate() {` and use `p.index` and `p.value`; for a map write `for e in m.entries() {` and use `e.key` and `e.value`";
 
 /// 文件最外层。
 fn declaration(a: &Around) -> Option<Habit> {
@@ -580,7 +580,7 @@ pub fn type_name(name: &str) -> Option<(String, Option<&'static str>)> {
         "float" | "Float" | "double" | "Double" | "float64" | "Float64" | "real" => swap("F64"),
         "float32" | "Float32" => swap("F32"),
         "number" | "Number" | "num" | "Num" => say("整数写 `I64`，小数写 `F64`"),
-        "decimal" | "Decimal" => say("没有十进制小数：金额用 `I64` 记最小的单位（例如分），别的用 `F64`"),
+        "decimal" | "Decimal" => say("for exact decimals such as money, `use std.decimal` and write `decimal.parse(\"1.20\")?`"),
         "str" | "Str" | "text" | "Text" | "cstring" => swap("String"),
         "boolean" | "Boolean" => swap("Bool"),
         "rune" | "Rune" | "character" | "Character" => swap("Char"),
@@ -625,8 +625,6 @@ pub(crate) fn symbol(rest: &[char], prev: Option<char>, line_before: &str) -> Op
     let swap = |h: &str, len: u32, to: &str| Some((h.to_string(), Some((len, to.to_string()))));
     let after = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | ')' | ']');
     let last = line_before.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
-    // 夹在两个值之间（可以有空格），是个两边都要的运算符。
-    let binary = line_before.trim_end().ends_with(after);
     match rest[0] {
         '“' | '”' | '＂' | '「' => {
             // 整对引号一起换。
@@ -644,7 +642,6 @@ pub(crate) fn symbol(rest: &[char], prev: Option<char>, line_before: &str) -> Op
         '!' => swap("取反写作 not", 1, "not "),
         '&' if next == Some('&') => swap("逻辑与写作 and", 2, "and"),
         '&' if prev == Some('&') => say("逻辑与写作 and"),
-        '&' if binary => say("条件之间的“并且”写作 and；X 没有按位运算"),
         '&' => {
             let word: String = rest[1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').collect();
             match word.as_str() {
@@ -663,8 +660,8 @@ pub(crate) fn symbol(rest: &[char], prev: Option<char>, line_before: &str) -> Op
         '`' => say("字符串用双引号，插入值写 `\"一共 \\{n} 个\"`；多行文字每行用 `\\\\` 开头"),
         '$' if next == Some('{') => say("插入值写作 `\\{n}`，写在双引号的字符串里"),
         '$' => swap("名字前面不写 `$`", 1, ""),
-        '^' => say("X 没有按位运算；乘方写 `math.pow(base: x, power: y)`（`use std.math`）"),
-        '~' => say("X 没有按位运算；逻辑取反写作 not"),
+        '^' => say("X 没有指针；`^` 是按位异或，两边都要有数：`a ^ b`"),
+        '~' => say("`~` 是按位取反，写在一个数前面：`~a`"),
         '\\' => say("一行写不下时，在圆括号或方括号里换行，行尾不写 `\\`"),
         c => punctuation(c, line_before),
     }

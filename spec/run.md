@@ -106,8 +106,8 @@ strand Main @1 {
 
 | 成员 | 作用 |
 |---|---|
-| `print(text: String)` | 写到标准输出，不自动换行 |
-| `print_error(text: String)` | 写到标准错误，不自动换行 |
+| `print(s: String)` | 写到标准输出，不自动换行 |
+| `print_error(s: String)` | 写到标准错误，不自动换行 |
 | `write(data: Bytes)` | 把字节原样写到标准输出 |
 | `read_line() -> Option[String]` | 读一行，去掉行尾的 `\n` 或 `\r\n`。没有更多内容时是 `none`。不是 UTF-8 的字节换成 U+FFFD |
 | `read(max: I64) -> Bytes` | 最多读 `max` 个字节，有多少给多少。空的表示结束 |
@@ -117,7 +117,7 @@ strand Main @1 {
 - `read_line` 和 `read` 用同一个缓冲，可以混着用。一行最长 4 MiB，再长就断线。
 - 输出攒着写，读之前、程序结束时、满 64 KiB 时送出去。标准输出是终端时每次 `print` 都立即送出。
 - 下游关掉了管道（例如 `| head`）时，程序停下，退出码是 0，不报错。
-- 在 Windows 的终端里按 Unicode 读写，和代码页无关。
+- 在 Windows 的终端里按 Unicode 读写，和代码页无关。标准输出、标准错误是终端时，颜色这样的 ANSI 控制序列直接有效；Windows 上由宿主打开这个功能，退出时还原。
 
 ### 3.2　谁能用
 

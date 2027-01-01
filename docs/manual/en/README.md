@@ -30,6 +30,8 @@ Two more sources:
 
 **What is still Chinese only.** The messages printed by `x`, `xhost` and `xtest`, most of the `README.md` in the archives, the specification, the skill and most of the linked examples. Where this manual shows such a message, it explains it in English. Error codes such as `X0102` are the same in every language, so you can look them up in [chapter 11](11-reference.md).
 
+**Which version this describes.** The manual follows the latest source. Features that are newer than the 0.1.0-beta.1 download include bitwise operators, ranges and conditions in `match`, `std.bigint`, `std.decimal` and many list and text methods. The full list is at the top of the [changelog](../../../CHANGELOG.md), in Chinese. To use them, [build from source](../../repository.md).
+
 All X code in this manual is checked automatically, so you can copy it as is.
 
 X is licensed under [Apache-2.0 with a runtime library exception](../../../LICENSE). Programs you write in X are yours. You may close the source and sell them.

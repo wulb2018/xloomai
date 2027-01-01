@@ -487,25 +487,10 @@ pub fn text(e: &Expr) -> String {
         ExprKind::Unary { op, operand } => match op {
             UnOp::Neg => format!("-{}", text(operand)),
             UnOp::Not => format!("not {}", text(operand)),
+            UnOp::BitNot => format!("~{}", text(operand)),
         },
         ExprKind::Binary { op, lhs, rhs } => {
-            let o = match op {
-                BinOp::And => "and",
-                BinOp::Or => "or",
-                BinOp::Eq => "==",
-                BinOp::Ne => "!=",
-                BinOp::Lt => "<",
-                BinOp::Le => "<=",
-                BinOp::Gt => ">",
-                BinOp::Ge => ">=",
-                BinOp::Range => "..",
-                BinOp::RangeIncl => "..=",
-                BinOp::Add => "+",
-                BinOp::Sub => "-",
-                BinOp::Mul => "*",
-                BinOp::Div => "/",
-                BinOp::Rem => "%",
-            };
+            let o = op.as_str();
             if matches!(op, BinOp::Range | BinOp::RangeIncl) {
                 format!("{}{o}{}", text(lhs), text(rhs))
             } else {

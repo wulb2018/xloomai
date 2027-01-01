@@ -366,6 +366,9 @@ impl<'a> Check<'a, '_> {
                 let mut out = Flow::unreachable();
                 for arm in arms {
                     self.flow = before.clone();
+                    if let Some(g) = &arm.guard {
+                        self.expr(g);
+                    }
                     match &arm.body {
                         ArmBody::Expr(e) => self.statement_expr(e),
                         ArmBody::Block(b) => self.block(b),
@@ -445,6 +448,9 @@ impl<'a> Check<'a, '_> {
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        self.expr(g);
+                    }
                     match &arm.body {
                         ArmBody::Expr(x) => self.expr(x),
                         // 嵌入表达式的块可能被短路，不能在其中关掉外层引用。

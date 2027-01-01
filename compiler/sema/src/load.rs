@@ -228,6 +228,9 @@ impl World {
 
     /// 读入用到的标准库模块（`use std.名字`，名字在 [`crate::stdlib::SOURCES`] 里），包括标准库模块自己用到的。
     pub fn load_std(&mut self) {
+        if !self.files.is_empty() && !self.std_mods.contains_key(crate::stdlib::METHODS) {
+            self.add_std(crate::stdlib::METHODS);
+        }
         let mut i = 0;
         while i < self.files.len() {
             let wanted: Vec<String> = match &self.files[i].ast {
@@ -235,7 +238,7 @@ impl World {
                     .uses
                     .iter()
                     .filter_map(|u| match u.path.as_slice() {
-                        [a, b] if a.name == "std" => Some(b.name.clone()),
+                        [a, b] if a.name == "std" && b.name != crate::stdlib::METHODS => Some(b.name.clone()),
                         _ => None,
                     })
                     // `reweave { replace self ... }` 的结果类型在 std.upgrade 里，没写 `use` 也要读入。

@@ -139,6 +139,7 @@ The standard library has ready-made fakes for common cases:
 | Fake strand | Stands in for | How to set it up |
 |---|---|---|
 | `testing.FakeFolder` | `fs.Folder` | `put` adds a file, `content` shows one, `read_only` makes it read-only |
+| `testing.FakeTerminal` | `cli.Terminal` | `type_in` prepares input, `output` and `errors` show what was written |
 | `testing.FakeProgram` | `process.Program` | `answer` and `answer_failure` prepare results, `calls` shows the arguments received |
 | `testing.FakeHttp` | `net.Http` | `answer` and `refuse` prepare replies by address, `slow_down` adds delay, `requests` shows what was received |
 | `testing.FakeLive` | `net.Live` | `answer` replies piece by piece, `answer_bytes` does so in bytes, `answer_with` sets the status code, `break_off` disconnects midway |

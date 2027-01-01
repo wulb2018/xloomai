@@ -511,7 +511,7 @@
                 },
                 {
                     "name": "support.function.x",
-                    "match": "(?<![.\\w])(?:some|ok|err|log|fail|copy|widen|narrow|round|floor|ceil|trunc)(?=\\s*[(\\[])"
+                    "match": "(?<![.\\w])(?:some|ok|err|log|fail|copy|widen|narrow|wrap|round|floor|ceil|trunc)(?=\\s*[(\\[])"
                 },
                 {
                     "name": "variable.parameter.x",
@@ -564,12 +564,20 @@
                     "match": "\\.\\.=?"
                 },
                 {
+                    "name": "keyword.operator.bitwise.shift.x",
+                    "match": "<<|>>"
+                },
+                {
                     "name": "keyword.operator.comparison.x",
                     "match": "==|!=|<=|>=|<|>"
                 },
                 {
                     "name": "keyword.operator.assignment.x",
                     "match": "="
+                },
+                {
+                    "name": "keyword.operator.bitwise.x",
+                    "match": "[&|^~]"
                 },
                 {
                     "name": "keyword.operator.arithmetic.x",

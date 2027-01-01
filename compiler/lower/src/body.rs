@@ -1622,10 +1622,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let st = self.ty_of(scrutinee);
         let sv = self.expr(scrutinee);
         let sv = V { v: self.settle(sv, &st), place: false, fresh: sv.fresh };
-        let saddr = match self.repr(&st) {
-            Repr::Mem => Some(self.to_mem(sv.v, &st)),
+        let mut sv = sv.v;
+        let mut saddr = match self.repr(&st) {
+            Repr::Mem => Some(self.to_mem(sv, &st)),
             _ => None,
         };
+        // 状态机里条件可能停下来等，等完还要接着看后面的分支：被匹配的值放进帧里，每个分支重新取。
+        let kept = (self.frame.is_some() && arms.iter().any(|a| a.guard.is_some())).then(|| {
+            let l = self.storage(&st);
+            let a = self.local_addr(&l).expect("帧里有地址");
+            self.store_val(a, sv, &st);
+            l
+        });
         let rrepr = result.map(|r| self.repr(r));
         let (end, end_vals) = match rrepr {
             Some(Repr::Scalar(t)) => {
@@ -1646,7 +1654,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         for arm in arms {
             let next = self.b.blk("arm");
             self.push();
-            self.pattern(&arm.pat, sv.v, saddr, &st, next);
+            if let Some(a) = kept.as_ref().and_then(|l| self.local_addr(l)) {
+                sv = self.load_val(a, &st);
+                saddr = saddr.map(|_| a);
+            }
+            self.pattern(&arm.pat, sv, saddr, &st, next);
+            if let Some(g) = &arm.guard {
+                let c = self.cond(g);
+                let ok = self.b.blk("guard");
+                self.b.brif(c, ok, &[], next, &[]);
+                self.b.switch_to(ok);
+            }
             match &arm.body {
                 ArmBody::Expr(x) => match result {
                     Some(r) => {
@@ -1716,6 +1734,98 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.brif(c, ok, &[], fail, &[]);
                 self.b.switch_to(ok);
             }
+            Pattern::Range { lo, hi, incl } => {
+                let (Val::S(x), Val::S(a), Val::S(b)) = (v, self.expr_to(lo, ty).v, self.expr_to(hi, ty).v) else { return };
+                let signed = matches!(self.cx.tys.strip(ty), Ty::Int(k) if k.signed());
+                let (ge, le, lt) = if signed { (IntCC::Sge, IntCC::Sle, IntCC::Slt) } else { (IntCC::Uge, IntCC::Ule, IntCC::Ult) };
+                let low = self.b.icmp(ge, x, a);
+                let high = self.b.icmp(if *incl { le } else { lt }, x, b);
+                let c = self.b.bin(BinaryOp::Band, low, high);
+                let ok = self.b.blk("range");
+                self.b.brif(c, ok, &[], fail, &[]);
+                self.b.switch_to(ok);
+            }
+            Pattern::Record { fields, .. } => {
+                let st = self.cx.tys.strip(ty);
+                let addr = match addr {
+                    Some(a) => a,
+                    None => self.to_mem(v, ty),
+                };
+                let Shape::Record(all) = self.cx.tys.info(&st).shape.clone() else { return };
+                for (n, p) in fields {
+                    let Some(f) = all.iter().find(|f| f.name == n.name) else { continue };
+                    let fa = self.b.padd(addr, f.off as i64);
+                    self.pattern_at(p, fa, &f.ty, fail);
+                }
+            }
+            Pattern::List { items, rest, .. } => {
+                let (Val::S(hdr), Ty::List(et)) = (v, self.cx.tys.strip(ty)) else { return };
+                let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                let n = self.b.i64(items.len() as i128);
+                let c = self.b.icmp(if rest.is_some() { IntCC::Sge } else { IntCC::Eq }, len, n);
+                let ok = self.b.blk("items");
+                self.b.brif(c, ok, &[], fail, &[]);
+                self.b.switch_to(ok);
+                let es = self.size(&et);
+                let es = self.b.i64(i128::from(es));
+                let at = rest.as_ref().map_or(items.len(), |r| r.0);
+                for (k, p) in items.iter().enumerate() {
+                    let i = if k < at {
+                        self.b.i64(k as i128)
+                    } else {
+                        let back = self.b.i64((items.len() - k) as i128);
+                        self.b.bin(BinaryOp::Isub, len, back)
+                    };
+                    let a = self.item_at(hdr, i, es);
+                    self.pattern_at(p, a, &et, fail);
+                }
+                if let Some((_, Some(name))) = rest {
+                    let from = self.b.i64(at as i128);
+                    let m = self.b.bin(BinaryOp::Isub, len, n);
+                    let out = self.part(hdr, from, m, &et);
+                    self.bind_const(&name.name, ty, V::fresh(Val::S(out)));
+                }
+            }
+            Pattern::Or(ps) => {
+                // 各个模式把绑定的值放进同一处，再到一起。
+                let done = self.b.blk("either");
+                let mut ids = Vec::new();
+                self.bound(&ps[0], &mut ids);
+                let names: Vec<(String, Local, Ty)> = ids
+                    .into_iter()
+                    .map(|id| {
+                        let t = self.sub(&self.cx.typed.binds.get(&key(id)).cloned().unwrap_or(Ty::Unknown));
+                        (id.name.clone(), self.storage(&t), t)
+                    })
+                    .collect();
+                for (k, p) in ps.iter().enumerate() {
+                    let other = if k + 1 == ps.len() { fail } else { self.b.blk("or") };
+                    self.push();
+                    self.pattern(p, v, addr, ty, other);
+                    let got = self.scopes.last().cloned().unwrap_or_default();
+                    for (n, l, t) in &names {
+                        let Some(b) = got.iter().find(|b| b.name == *n) else { continue };
+                        let x = match &b.local {
+                            Local::Val(x) => *x,
+                            other => {
+                                let a = self.local_addr(other).expect("有地址");
+                                self.load_val(a, t)
+                            }
+                        };
+                        let a = self.local_addr(l).expect("有地址");
+                        self.store_val(a, x, t);
+                    }
+                    self.pop();
+                    self.b.jump(done, &[]);
+                    if k + 1 < ps.len() {
+                        self.b.switch_to(other);
+                    }
+                }
+                self.b.switch_to(done);
+                for (n, l, t) in names {
+                    self.bind(&n, l, t, false);
+                }
+            }
             Pattern::Name { path, args } => {
                 let pr = self.cx.typed.pats.get(&key(p)).cloned();
                 let last = &path.last().expect("模式至少有一段").name;
@@ -1783,17 +1893,31 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         };
                         for (sp, f) in args.iter().flatten().zip(fields) {
                             let fa = self.b.padd(addr, f.off as i64);
-                            let fv = self.load_val(fa, &f.ty);
-                            let sub_addr = match self.repr(&f.ty) {
-                                Repr::Mem => Some(fa),
-                                _ => None,
-                            };
-                            self.pattern(sp, fv, sub_addr, &f.ty, fail);
+                            self.pattern_at(sp, fa, &f.ty, fail);
                         }
                     }
                 }
             }
         }
+    }
+
+    /// 一个模式绑定的名字。
+    fn bound<'p>(&self, p: &'p Pattern, out: &mut Vec<&'p Ident>) {
+        match p {
+            Pattern::Name { path, args: None } if path.len() == 1 && !matches!(self.cx.typed.pats.get(&key(p)), Some(PatRef::Ctor { .. })) => out.push(&path[0]),
+            Pattern::List { rest: Some((_, Some(id))), .. } => out.push(id),
+            // 各个绑定的名字一样，看第一个就够了。
+            Pattern::Or(ps) => return self.bound(&ps[0], out),
+            _ => {}
+        }
+        p.parts().into_iter().for_each(|x| self.bound(x, out));
+    }
+
+    /// 检查放在 `addr` 的值。
+    fn pattern_at(&mut self, p: &Pattern, addr: Value, ty: &Ty, fail: Bid) {
+        let v = self.load_val(addr, ty);
+        let at = matches!(self.repr(ty), Repr::Mem).then_some(addr);
+        self.pattern(p, v, at, ty, fail);
     }
 
     // ------------------------------------------------------------ 比较

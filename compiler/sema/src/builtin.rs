@@ -1,7 +1,8 @@
 //! 预置类型上的内置方法（spec/types.md 附录 A）。
 
 use crate::check::Signature as Sig;
-use crate::ty::{IntK, Ty};
+use crate::load::ModId;
+use crate::ty::{IntK, Ty, TypeId};
 
 const I64: Ty = Ty::Int(IntK::I64);
 const U8: Ty = Ty::Int(IntK::U8);
@@ -43,8 +44,22 @@ fn by(name: &str, t: &Ty, bound: Option<&str>, ret: impl FnOnce(Ty) -> Ty) -> Si
     s
 }
 
-/// 接收者类型（已解开变量）上名为 `name` 的内置方法。
-pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
+/// 方法在 std/x/methods.x 里用 X 写时，是它的接收者类型的名字。
+pub fn in_x(recv: &Ty, name: &str) -> Option<&'static str> {
+    let (ty, names): (&str, &[&str]) = match recv {
+        Ty::List(_) => ("List", &["slice", "chunks", "windows", "unique", "binary_search", "enumerate", "extend", "swap"]),
+        Ty::Map(..) => ("Map", &["entries"]),
+        Ty::Str => ("String", &["trim_start", "trim_end"]),
+        Ty::Opt(_) => ("Option", &["ok_or"]),
+        Ty::Res(..) => ("Result", &["ok", "err"]),
+        _ => return None,
+    };
+    names.contains(&name).then_some(ty)
+}
+
+/// 接收者类型（已解开变量）上名为 `name` 的内置方法，不含用 X 写的（[`in_x`]）。
+/// `collections` 是 std.collections 的编号：`partition` 的结果类型在那里。
+pub fn method(recv: &Ty, name: &str, collections: Option<ModId>) -> Option<Sig> {
     let s = match recv {
         Ty::List(t) => {
             let t = &**t;
@@ -76,6 +91,16 @@ pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
                 "min" | "max" => needs(sig(name, vec![], Ty::opt(t.clone())), t, "Order"),
                 "sum" => needs(sig(name, vec![], t.clone()), t, ADD),
                 "filter" => sig(name, vec![("f", func(t, Ty::Bool))], Ty::list(t.clone())),
+                "filter_map" => {
+                    let mut s = by(name, t, None, Ty::list);
+                    s.params[0].1 = func(t, Ty::opt(Ty::Param(U.into())));
+                    s
+                }
+                "partition" => {
+                    let ret = collections.map_or(Ty::Unknown, |m| Ty::Adt(TypeId { m, name: "Partition".into() }, vec![t.clone()]));
+                    sig(name, vec![("f", func(t, Ty::Bool))], ret)
+                }
+                "sorted_with" => sig(name, vec![("before", Ty::Func(vec![t.clone(), t.clone()], Box::new(Ty::Bool)))], Ty::list(t.clone())),
                 "any" | "all" => sig(name, vec![("f", func(t, Ty::Bool))], Ty::Bool),
                 "reversed" => sig(name, vec![], Ty::list(t.clone())),
                 "sorted" => needs(sig(name, vec![], Ty::list(t.clone())), t, "Order"),
@@ -96,6 +121,7 @@ pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
                 "contains" => sig(name, vec![("key", k.clone())], Ty::Bool),
                 "keys" => sig(name, vec![], Ty::list(k.clone())),
                 "values" => sig(name, vec![], Ty::list(v.clone())),
+                "map_values" => by(name, v, None, |u| Ty::Map(Box::new(k.clone()), Box::new(u))),
                 "insert" => mutating(sig(name, vec![("key", k.clone()), ("value", v.clone())], Ty::Unit)),
                 "remove" => mutating(sig(name, vec![("key", k.clone())], Ty::opt(v.clone()))),
                 "clear" => mutating(sig(name, vec![], Ty::Unit)),
@@ -126,11 +152,33 @@ pub fn method(recv: &Ty, name: &str) -> Option<Sig> {
         Ty::Opt(t) => match name {
             "is_some" | "is_none" => sig(name, vec![], Ty::Bool),
             "unwrap_or" => sig(name, vec![("default", (**t).clone())], (**t).clone()),
+            "map" => by(name, t, None, Ty::opt),
+            "and_then" => {
+                let mut s = by(name, t, None, Ty::opt);
+                s.params[0].1 = func(t, s.ret.clone());
+                s
+            }
             _ => return None,
         },
-        Ty::Res(t, _) => match name {
+        Ty::Res(t, e) => match name {
             "is_ok" | "is_err" => sig(name, vec![], Ty::Bool),
             "unwrap_or" => sig(name, vec![("default", (**t).clone())], (**t).clone()),
+            "map" => by(name, t, None, |u| Ty::Res(Box::new(u), e.clone())),
+            "and_then" => {
+                let mut s = by(name, t, None, |u| Ty::Res(Box::new(u), e.clone()));
+                s.params[0].1 = func(t, s.ret.clone());
+                s
+            }
+            "map_err" => by(name, e, None, |u| Ty::Res(t.clone(), Box::new(u))),
+            _ => return None,
+        },
+        Ty::Int(k) => match name {
+            "wrapping_add" | "wrapping_sub" | "wrapping_mul" => sig(name, vec![("other", recv.clone())], recv.clone()),
+            "checked_add" | "checked_sub" | "checked_mul" => sig(name, vec![("other", recv.clone())], Ty::opt(recv.clone())),
+            "pow" => sig(name, vec![("power", I64)], recv.clone()),
+            "abs" if k.signed() => sig(name, vec![], recv.clone()),
+            "count_ones" | "leading_zeros" | "trailing_zeros" => sig(name, vec![], I64),
+            "rotate_left" | "rotate_right" => sig(name, vec![("bits", I64)], recv.clone()),
             _ => return None,
         },
         _ => return None,
@@ -144,13 +192,24 @@ pub fn names(recv: &Ty) -> &'static [&'static str] {
         Ty::List(_) => &[
             "len", "is_empty", "get", "first", "last", "contains", "map", "flat_map", "filter", "any", "all", "find", "position", "count",
             "take", "skip", "reversed", "sorted", "sorted_by", "min", "max", "min_by", "max_by", "sum", "group_by", "fold", "push", "pop",
-            "insert", "remove", "clear",
+            "insert", "remove", "clear", "filter_map", "partition", "sorted_with", "slice", "chunks", "windows", "unique", "binary_search",
+            "enumerate", "extend", "swap",
         ],
-        Ty::Map(..) => &["len", "is_empty", "get", "contains", "keys", "values", "insert", "remove", "clear"],
-        Ty::Str => &["len", "is_empty", "chars", "bytes", "split", "contains", "starts_with", "ends_with", "trim", "upper", "lower"],
+        Ty::Map(..) => &["len", "is_empty", "get", "contains", "keys", "values", "insert", "remove", "clear", "entries", "map_values"],
+        Ty::Str => &[
+            "len", "is_empty", "chars", "bytes", "split", "contains", "starts_with", "ends_with", "trim", "trim_start", "trim_end", "upper", "lower",
+        ],
         Ty::Bytes => &["len", "is_empty", "get", "slice", "find", "list"],
-        Ty::Opt(_) => &["is_some", "is_none", "unwrap_or"],
-        Ty::Res(..) => &["is_ok", "is_err", "unwrap_or"],
+        Ty::Opt(_) => &["is_some", "is_none", "unwrap_or", "map", "and_then", "ok_or"],
+        Ty::Res(..) => &["is_ok", "is_err", "unwrap_or", "map", "map_err", "and_then", "ok", "err"],
+        Ty::Int(k) if k.signed() => &[
+            "abs", "pow", "wrapping_add", "wrapping_sub", "wrapping_mul", "checked_add", "checked_sub", "checked_mul", "count_ones", "leading_zeros",
+            "trailing_zeros", "rotate_left", "rotate_right",
+        ],
+        Ty::Int(_) => &[
+            "pow", "wrapping_add", "wrapping_sub", "wrapping_mul", "checked_add", "checked_sub", "checked_mul", "count_ones", "leading_zeros",
+            "trailing_zeros", "rotate_left", "rotate_right",
+        ],
         _ => &[],
     }
 }

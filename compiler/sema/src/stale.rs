@@ -252,10 +252,15 @@ impl<'a> Flow<'a> {
             ExprKind::Lambda { .. } => {}
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
-                let base = self.locals.clone();
+                let mut base = self.locals.clone();
                 let mut states = Vec::new();
                 for a in arms {
                     self.locals = base.clone();
+                    if let Some(g) = &a.guard {
+                        self.expr(g);
+                        // 条件不成立，接着看后面的分支。
+                        base = merge(vec![base, self.locals.clone()]);
+                    }
                     match &a.body {
                         ArmBody::Expr(x) => self.expr(x),
                         ArmBody::Block(b) => self.block(b),
