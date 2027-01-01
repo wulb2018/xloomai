@@ -151,6 +151,7 @@ pub fn index(p: &Program, f: FileId) -> Index {
         m: p.world.files[f].module,
         uses: file_uses(&p.world, f),
         scopes: vec![Vec::new()],
+        or_again: false,
         generics: Vec::new(),
         strand: None,
         calls: Vec::new(),
@@ -171,6 +172,8 @@ struct Walk<'a, 'c> {
     m: ModId,
     uses: HashMap<String, ModId>,
     scopes: Vec<Vec<Local>>,
+    /// 在并列模式的第二个和以后的里面。
+    or_again: bool,
     generics: Vec<Ident>,
     /// 第几项，以及线的语法树。
     strand: Option<(usize, &'a Strand)>,
@@ -398,7 +401,18 @@ pub fn members(p: &Program, base: &Base, from: ModId) -> Vec<(String, Sym)> {
                 }
             }
             Ty::Anon(fs) => out.extend(fs.iter().map(|(n, t)| (n.clone(), Sym::Part(n.clone(), t.clone())))),
-            _ => out.extend(x_sema::builtin::names(t).iter().map(|n| (n.to_string(), Sym::Builtin(t.clone(), n.to_string())))),
+            _ => {
+                // 用 X 写的指向它的声明，说明和跳转都在那里；其余的没有声明。
+                let in_x: Vec<(String, Sym)> = x_sema::builtin::names(t)
+                    .iter()
+                    .filter_map(|n| x_sema::builtin::in_x(t, n))
+                    .next()
+                    .and_then(|ty| Some(methods(*w.std_mods.get(x_sema::stdlib::METHODS)?, ty, false)))
+                    .unwrap_or_default();
+                let names = x_sema::builtin::names(t).iter().filter(|n| !in_x.iter().any(|(x, _)| x == *n));
+                out.extend(names.map(|n| (n.to_string(), Sym::Builtin(t.clone(), n.to_string()))));
+                out.extend(in_x);
+            }
         },
     }
     out
@@ -435,6 +449,12 @@ impl<'a> Walk<'a, '_> {
     fn bind(&mut self, id: &Ident, what: &'static str, ty: Ty) {
         if marked(&id.name) {
             self.catch(Want::NewName);
+            return;
+        }
+        if self.or_again {
+            if let Some(pos) = self.scopes.last().and_then(|s| s.iter().rev().find(|l| l.name == id.name)).map(|l| l.pos) {
+                self.add(id, Sym::Local(self.f, pos), false);
+            }
             return;
         }
         let l = Local { name: id.name.clone(), pos: id.pos, what, ty };
@@ -592,7 +612,9 @@ impl<'a> Walk<'a, '_> {
     fn generics(&mut self, gs: &'a [GenParam]) -> usize {
         let mark = self.generics.len();
         for g in gs {
-            self.add(&g.name, Sym::Local(self.f, g.name.pos), true);
+            // `fn (s: Stack[T]) has[T: Eq](...)`：给接收者的 `T` 加上要求，不是新的参数。
+            let old = self.generics.iter().find(|x| x.name == g.name.name).map(|x| x.pos);
+            self.add(&g.name, Sym::Local(self.f, old.unwrap_or(g.name.pos)), old.is_none());
             for b in &g.bounds {
                 if marked(&b.name) {
                     self.catch(Want::Bound);
@@ -600,7 +622,9 @@ impl<'a> Walk<'a, '_> {
                     self.add(b, Sym::Bound(b.name.clone()), false);
                 }
             }
-            self.generics.push(g.name.clone());
+            if old.is_none() {
+                self.generics.push(g.name.clone());
+            }
         }
         mark
     }
@@ -1036,6 +1060,9 @@ impl<'a> Walk<'a, '_> {
                 for a in arms {
                     self.push();
                     self.pattern(&a.pat, &t);
+                    if let Some(g) = &a.guard {
+                        self.expr(g);
+                    }
                     match &a.body {
                         ArmBody::Expr(x) => self.expr(x),
                         ArmBody::Block(b) => self.block(b),
@@ -1158,7 +1185,7 @@ impl<'a> Walk<'a, '_> {
                 } else if let Some((f, p)) = decl.and_then(|(f, ps)| Some((f, ps.iter().find(|p| p.name.name == n.name)?))) {
                     self.add(n, Sym::Local(f, p.name.pos), false);
                 } else if let Some(Sym::Builtin(t, m)) = &sym {
-                    let ps = x_sema::builtin::method(t, m).map_or(Vec::new(), |s| s.params);
+                    let ps = x_sema::builtin::method(t, m, None).map_or(Vec::new(), |s| s.params);
                     if let Some((_, t)) = ps.into_iter().find(|(p, _)| *p == n.name) {
                         self.add(n, Sym::Part(n.name.clone(), t), false);
                     }
@@ -1174,11 +1201,51 @@ impl<'a> Walk<'a, '_> {
     // ------------------------------------------------------------ 匹配
 
     fn pattern(&mut self, p: &'a Pattern, t: &Ty) {
-        let Pattern::Name { path, args } = p else {
-            if let Pattern::Lit(e) = p {
-                self.expr(e);
+        let (path, args) = match p {
+            Pattern::Name { path, args } => (path, args),
+            Pattern::Record { ty, fields, .. } => {
+                let rec = self.path(ty, false);
+                let types = match t {
+                    Ty::Adt(id, targs) => self.q.record_fields(id, targs),
+                    _ => Vec::new(),
+                };
+                for (n, p) in fields {
+                    if let Some(Sym::Item(f, i)) = rec {
+                        if marked(&n.name) {
+                            let given = fields.iter().map(|(x, _)| x.name.clone()).filter(|x| !marked(x)).collect();
+                            self.catch(Want::RecField { file: f, item: i, given });
+                            continue;
+                        }
+                        // 只写字段名的，那里是新名字。
+                        if let Some(k) = self.record_field(f, i, &n.name).filter(|_| p.pos() != n.pos) {
+                            self.add(n, Sym::Field(f, i, k), false);
+                        }
+                    }
+                    let t = types.iter().find(|(m, _)| *m == n.name).map_or(Ty::Unknown, |x| x.1.clone());
+                    self.pattern(p, &t);
+                }
+                return;
             }
-            return;
+            Pattern::List { items, rest, .. } => {
+                let item = if let Ty::List(x) = t { (**x).clone() } else { Ty::Unknown };
+                items.iter().for_each(|p| self.pattern(p, &item));
+                if let Some((_, Some(id))) = rest {
+                    self.bind(id, "匹配的绑定", t.clone());
+                }
+                return;
+            }
+            Pattern::Or(ps) => {
+                // 第一个里的是新名字，后面的说的是同一个。
+                self.pattern(&ps[0], t);
+                let was = std::mem::replace(&mut self.or_again, true);
+                ps[1..].iter().for_each(|p| self.pattern(p, t));
+                self.or_again = was;
+                return;
+            }
+            Pattern::Wild(_) | Pattern::Lit(_) | Pattern::Range { .. } => {
+                p.lits().into_iter().for_each(|e| self.expr(e));
+                return;
+            }
         };
         let Some(last) = path.last() else { return };
         if marked(&last.name) && path.len() == 1 {

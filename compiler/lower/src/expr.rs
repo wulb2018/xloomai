@@ -267,7 +267,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 !self.cx.typed.refs.contains_key(&key(e)) && self.is_place(base) && !matches!(self.ty_of(base), Ty::Membrane(_))
             }
-            ExprKind::Index { base, .. } => self.is_place(base),
+            // `Bytes` 的内容不可变，只能读。
+            ExprKind::Index { base, .. } => self.is_place(base) && self.ty_of(base) != Ty::Bytes,
             ExprKind::Paren(x) => self.is_place(x),
             _ => false,
         }
@@ -413,8 +414,19 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
         }
         let bv = self.expr(base);
-        let Val::S(hdr) = bv.v else { return self.dummy(ty) };
         let Some(ix) = args.first() else { return self.dummy(ty) };
+        if self.cx.tys.strip(&self.ty_of(base)) == Ty::Bytes {
+            // 临时做一个列表头，越界的检查和列表用同一个。
+            let (p, l) = self.str_parts(bv.v);
+            let Val::S(i) = self.expr(ix).v else { return self.dummy(ty) };
+            let hdr = self.b.slot(24, 8);
+            self.b.store(p, hdr, 0);
+            self.b.store(l, hdr, 8);
+            let one = self.b.i64(1);
+            let a = self.call_rt("x.rt.list_at", &[hdr, i, one], &[MType::Ptr])[0];
+            return V::fresh(self.load_val(a, ty));
+        }
+        let Val::S(hdr) = bv.v else { return self.dummy(ty) };
         let Val::S(i) = self.expr(ix).v else { return self.dummy(ty) };
         let es = self.size(ty);
         let esv = self.b.i64(i128::from(es));
@@ -628,6 +640,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let z = self.b.i8(0);
                 self.b.icmp(IntCC::Eq, a, z)
             }
+            (UnOp::BitNot, _) => {
+                let t = self.b.ty(a).unwrap_or(MType::I64);
+                self.b.op1(Op::Unary { op: UnaryOp::Bnot, a }, t)
+            }
             (UnOp::Neg, Ty::Float(_)) => {
                 let t = self.b.ty(a).unwrap_or(MType::F64);
                 self.b.op1(Op::Unary { op: UnaryOp::Fneg, a }, t)
@@ -681,7 +697,13 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             _ => {}
         }
         let (Val::S(a), Val::S(b)) = (lv.v, rv.v) else { return self.dummy(ty) };
+        if matches!(op, BinOp::Shl | BinOp::Shr) {
+            return self.shift(op, a, &st, r, b);
+        }
         let bop = match (&st, op) {
+            (_, BinOp::BitAnd) => BinaryOp::Band,
+            (_, BinOp::BitOr) => BinaryOp::Bor,
+            (_, BinOp::BitXor) => BinaryOp::Bxor,
             (_, BinOp::Add) => add_op(&st),
             (Ty::Float(_), BinOp::Sub) => BinaryOp::Fsub,
             (Ty::Float(_), BinOp::Mul) => BinaryOp::Fmul,
@@ -698,6 +720,246 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             _ => BinaryOp::Srem,
         };
         V::fresh(Val::S(self.b.bin(bop, a, b)))
+    }
+
+    /// 整数换成另一种宽度：变窄时只留低位，变宽时按原来有没有符号补齐。
+    fn resize(&mut self, x: Value, from: IntK, to: MType) -> Value {
+        match to.bytes() * 8 {
+            b if b < from.bits() => self.b.conv(ConvertOp::Itrunc, to, x),
+            b if b == from.bits() => x,
+            _ => self.b.conv(if from.signed() { ConvertOp::Sext } else { ConvertOp::Uext }, to, x),
+        }
+    }
+
+    /// 移位：位数是负的，或者不小于左边的位宽，就断线。写在源码里的位数检查过了。
+    fn shift(&mut self, op: BinOp, a: Value, st: &Ty, by: &Expr, n: Value) -> V {
+        let Ty::Int(k) = *st else { return V::fresh(Val::S(a)) };
+        let Ty::Int(nk) = self.cx.tys.strip(&self.ty_of(by)) else { return V::fresh(Val::S(a)) };
+        let mut lit = by;
+        while let ExprKind::Paren(x) = &lit.kind {
+            lit = x;
+        }
+        if !matches!(lit.kind, ExprKind::Int(_)) {
+            // 有符号的负数扩展以后按无符号看很大，一次比较就够。
+            let wide = self.resize(n, nk, MType::I64);
+            let bits = self.b.i64(i128::from(k.bits()));
+            let ok = self.b.icmp(IntCC::Ult, wide, bits);
+            let (go, bad) = (self.b.blk("shift"), self.b.blk("shift_bad"));
+            self.b.brif(ok, go, &[], bad, &[]);
+            self.b.switch_to(bad);
+            self.fail_text(&format!("shift amount is not between 0 and {}", k.bits() - 1));
+            self.b.switch_to(go);
+        }
+        let t = self.b.ty(a).unwrap_or(MType::I64);
+        let n = self.resize(n, nk, t);
+        let bop = match op {
+            BinOp::Shl => BinaryOp::Ishl,
+            _ if k.signed() => BinaryOp::Sshr,
+            _ => BinaryOp::Ushr,
+        };
+        V::fresh(Val::S(self.b.bin(bop, a, n)))
+    }
+
+    /// 整数的内置方法（types.md 附录 A）。
+    fn int_method(&mut self, base: &Expr, k: IntK, n: &str, a0: Option<&Expr>, ty: &Ty, pos: Pos) -> V {
+        let bt = self.ty_of(base);
+        let v = self.expr(base);
+        let v = self.steady(v, base, &bt, |me| me.changed_by(a0));
+        let Val::S(x) = v.v else { return self.dummy(ty) };
+        let t = self.b.ty(x).unwrap_or(MType::I64);
+        let zero = self.b.iconst(t, 0);
+        let want = if matches!(n, "pow" | "rotate_left" | "rotate_right") { Ty::Int(IntK::I64) } else { bt.clone() };
+        let arg = match a0 {
+            Some(a) => match self.expr_to(a, &want).v {
+                Val::S(y) => y,
+                _ => return self.dummy(ty),
+            },
+            None => zero,
+        };
+        let one = |s: Value| V::fresh(Val::S(s));
+        match n {
+            "wrapping_add" => one(self.b.bin(BinaryOp::Iadd, x, arg)),
+            "wrapping_sub" => one(self.b.bin(BinaryOp::Isub, x, arg)),
+            "wrapping_mul" => one(self.b.bin(BinaryOp::Imul, x, arg)),
+            "checked_add" | "checked_sub" | "checked_mul" => {
+                let (r, ok) = self.checked(n, k, t, x, arg);
+                let at = self.b.slot(8, 8);
+                self.b.store(r, at, 0);
+                V::fresh(Val::M(self.map_some(ty, ok, |_| at, &bt)))
+            }
+            "abs" => {
+                let neg = self.b.icmp(IntCC::Slt, x, zero);
+                let (end, vs) = self.b.block("abs", &[t]);
+                let flip = self.b.blk("negate");
+                self.b.brif(neg, flip, &[], end, &[x]);
+                self.b.switch_to(flip);
+                let y = self.b.op1(Op::Unary { op: UnaryOp::InegS, a: x }, t);
+                self.b.jump(end, &[y]);
+                self.b.switch_to(end);
+                one(vs[0])
+            }
+            "pow" => one(self.int_pow(k, t, x, arg)),
+            "rotate_left" | "rotate_right" => {
+                // XIR 的移位数按位宽取模，所以 `-n` 就是“位宽 - n”。
+                let by = self.resize(arg, IntK::I64, t);
+                let back = self.b.bin(BinaryOp::Isub, zero, by);
+                let (l, r) = if n == "rotate_left" { (by, back) } else { (back, by) };
+                let hi = self.b.bin(BinaryOp::Ishl, x, l);
+                let lo = self.b.bin(BinaryOp::Ushr, x, r);
+                one(self.b.bin(BinaryOp::Bor, hi, lo))
+            }
+            "count_ones" | "leading_zeros" | "trailing_zeros" => {
+                // 按无符号扩展到 64 位再数。
+                let bits = k.bits();
+                let mut w = if bits < 64 { self.b.conv(ConvertOp::Uext, MType::I64, x) } else { x };
+                if n == "trailing_zeros" {
+                    if bits < 64 {
+                        let stop = self.b.i64(1i128 << bits);
+                        w = self.b.bin(BinaryOp::Bor, w, stop);
+                    }
+                    // 最低的 1 下面的那些位。
+                    let (z, o) = (self.b.i64(0), self.b.i64(1));
+                    let neg = self.b.bin(BinaryOp::Isub, z, w);
+                    let low = self.b.bin(BinaryOp::Band, w, neg);
+                    w = self.b.bin(BinaryOp::Isub, low, o);
+                } else if n == "leading_zeros" {
+                    // 最高的 1 以下全填成 1。
+                    for s in [1, 2, 4, 8, 16, 32] {
+                        let s = self.b.i64(s);
+                        let y = self.b.bin(BinaryOp::Ushr, w, s);
+                        w = self.b.bin(BinaryOp::Bor, w, y);
+                    }
+                }
+                let c = self.ones(w);
+                if n == "leading_zeros" {
+                    let b = self.b.i64(i128::from(bits));
+                    return one(self.b.bin(BinaryOp::Isub, b, c));
+                }
+                one(c)
+            }
+            _ => self.unsupported(pos, &format!("method `{n}`"), ty),
+        }
+    }
+
+    /// 64 位里有几个 1。
+    fn ones(&mut self, x: Value) -> Value {
+        let mask = |me: &mut Self, v: Value, m: u64| {
+            let m = me.b.i64(i128::from(m as i64));
+            me.b.bin(BinaryOp::Band, v, m)
+        };
+        let down = |me: &mut Self, v: Value, n: i128| {
+            let n = me.b.i64(n);
+            me.b.bin(BinaryOp::Ushr, v, n)
+        };
+        let half = down(self, x, 1);
+        let half = mask(self, half, 0x5555_5555_5555_5555);
+        let x = self.b.bin(BinaryOp::Isub, x, half);
+        let (a, b) = (mask(self, x, 0x3333_3333_3333_3333), down(self, x, 2));
+        let b = mask(self, b, 0x3333_3333_3333_3333);
+        let x = self.b.bin(BinaryOp::Iadd, a, b);
+        let y = down(self, x, 4);
+        let x = self.b.bin(BinaryOp::Iadd, x, y);
+        let x = mask(self, x, 0x0f0f_0f0f_0f0f_0f0f);
+        let all = self.b.i64(0x0101_0101_0101_0101);
+        let x = self.b.bin(BinaryOp::Imul, x, all);
+        down(self, x, 56)
+    }
+
+    /// 回绕的结果，和它对不对（`i8`）。
+    fn checked(&mut self, n: &str, k: IntK, t: MType, x: Value, y: Value) -> (Value, Value) {
+        let bits = k.bits();
+        let zero = self.b.iconst(t, 0);
+        match n {
+            "checked_add" | "checked_sub" => {
+                let add = n == "checked_add";
+                let r = self.b.bin(if add { BinaryOp::Iadd } else { BinaryOp::Isub }, x, y);
+                let ok = if k.signed() {
+                    // 加：两个加数同号，结果却变了号，才是溢出；减：两个数异号，结果和被减数不同号。
+                    let a = self.b.bin(BinaryOp::Bxor, x, r);
+                    let b = self.b.bin(BinaryOp::Bxor, if add { y } else { x }, if add { r } else { y });
+                    let both = self.b.bin(BinaryOp::Band, a, b);
+                    self.b.icmp(IntCC::Sge, both, zero)
+                } else if add {
+                    self.b.icmp(IntCC::Uge, r, x)
+                } else {
+                    self.b.icmp(IntCC::Uge, x, y)
+                };
+                (r, ok)
+            }
+            _ if bits < 64 => {
+                // 在 64 位里乘不会溢出：结果换窄再换回来不变就是对的。
+                let ext = if k.signed() { ConvertOp::Sext } else { ConvertOp::Uext };
+                let (a, b) = (self.b.conv(ext, MType::I64, x), self.b.conv(ext, MType::I64, y));
+                let wide = self.b.bin(BinaryOp::Imul, a, b);
+                let r = self.b.conv(ConvertOp::Itrunc, t, wide);
+                let back = self.b.conv(ext, MType::I64, r);
+                let ok = self.b.icmp(IntCC::Eq, back, wide);
+                (r, ok)
+            }
+            _ => {
+                // 64 位：除回去看一样不一样。先排除 0，有符号的再排除 -1（最小值除以 -1 会断线）。
+                let r = self.b.bin(BinaryOp::Imul, x, y);
+                let (end, vs) = self.b.block("mul_ok", &[MType::I8]);
+                let (test, more) = (self.b.blk("mul_test"), self.b.blk("mul_back"));
+                let yes = self.b.i8(1);
+                let z = self.b.icmp(IntCC::Eq, x, zero);
+                self.b.brif(z, end, &[yes], test, &[]);
+                self.b.switch_to(test);
+                if k.signed() {
+                    let minus = self.b.iconst(t, -1);
+                    let least = self.b.iconst(t, k.range().0);
+                    let m = self.b.icmp(IntCC::Eq, x, minus);
+                    let fine = self.b.icmp(IntCC::Ne, y, least);
+                    self.b.brif(m, end, &[fine], more, &[]);
+                } else {
+                    self.b.jump(more, &[]);
+                }
+                self.b.switch_to(more);
+                let q = self.b.bin(if k.signed() { BinaryOp::Sdiv } else { BinaryOp::Udiv }, r, x);
+                let same = self.b.icmp(IntCC::Eq, q, y);
+                self.b.jump(end, &[same]);
+                self.b.switch_to(end);
+                (r, vs[0])
+            }
+        }
+    }
+
+    /// 整数的乘方：反复平方，溢出就断线。指数是负数时断线。
+    fn int_pow(&mut self, k: IntK, t: MType, x: Value, n: Value) -> Value {
+        let mul = if k.signed() { BinaryOp::ImulS } else { BinaryOp::ImulU };
+        let (zero, one, unit) = (self.b.i64(0), self.b.i64(1), self.b.iconst(t, 1));
+        let bad = self.b.blk("pow_bad");
+        let (head, h) = self.b.block("pow", &[MType::I64, t, t]);
+        let (end, out) = self.b.block("pow_end", &[t]);
+        let neg = self.b.icmp(IntCC::Slt, n, zero);
+        self.b.brif(neg, bad, &[], head, &[n, x, unit]);
+        self.b.switch_to(bad);
+        self.fail_text("the power of an integer must not be negative");
+        self.b.switch_to(head);
+        let (left, base, acc) = (h[0], h[1], h[2]);
+        let more = self.b.blk("pow_more");
+        let z = self.b.icmp(IntCC::Eq, left, zero);
+        self.b.brif(z, end, &[acc], more, &[]);
+        self.b.switch_to(more);
+        let odd = self.b.bin(BinaryOp::Band, left, one);
+        let odd = self.b.icmp(IntCC::Ne, odd, zero);
+        let take = self.b.blk("pow_take");
+        let (next, acc2) = self.b.block("pow_next", &[t]);
+        self.b.brif(odd, take, &[], next, &[acc]);
+        self.b.switch_to(take);
+        let a = self.b.bin(mul, acc, base);
+        self.b.jump(next, &[a]);
+        self.b.switch_to(next);
+        let left = self.b.bin(BinaryOp::Ushr, left, one);
+        // 已经乘完就不再平方，免得白白溢出。
+        let square = self.b.blk("pow_square");
+        let z = self.b.icmp(IntCC::Eq, left, zero);
+        self.b.brif(z, end, &[acc2[0]], square, &[]);
+        self.b.switch_to(square);
+        let base = self.b.bin(mul, base, base);
+        self.b.jump(head, &[left, base, acc2[0]]);
+        self.b.switch_to(end);
+        out[0]
     }
 
     /// 比较大小（`i8`）。
@@ -913,6 +1175,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 Some(v) => V::fresh(v.v),
                 None => self.dummy(ty),
             };
+        }
+        // 小数和它的二进制样子。
+        if let ("math", "to_bits" | "from_bits", [V { v: Val::S(x), .. }]) = (short.as_str(), fname.as_str(), vals.as_slice()) {
+            let to = if fname == "to_bits" { MType::I64 } else { MType::F64 };
+            return V::fresh(Val::S(self.b.conv(ConvertOp::Bitcast, to, *x)));
         }
         let name = format!("native.{short}_{fname}");
         let abi = self.abi(&sig);
@@ -1210,6 +1477,13 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     }
                 }
                 self.narrow(r, &from, &t, ty)
+            }
+            "wrap" => {
+                let Some(a) = a0 else { return self.dummy(ty) };
+                let from = self.cx.tys.strip(&self.ty_of(a));
+                let v = self.expr(a);
+                let (Val::S(x), Ty::Int(f), Repr::Scalar(t)) = (v.v, from, self.repr(ty)) else { return self.dummy(ty) };
+                V::fresh(Val::S(self.resize(x, f, t)))
             }
             // 空指针就是空的映射（xir.md 3.1）。
             "Map.new" => V::fresh(Val::S(self.b.null())),
@@ -1527,6 +1801,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             Repr::Zero => V::z(),
                         }
                     }
+                    "map" | "and_then" | "map_err" => self.wrap_map(v, &st, ok, payload, n, a0, ty, pos),
                     _ => self.unsupported(pos, &format!("方法 `{n}`"), ty),
                 }
             }
@@ -1534,8 +1809,70 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let (k, v) = ((**k).clone(), (**v).clone());
                 self.map_method(base, &k, &v, n, args, ty, pos)
             }
+            Ty::Int(k) => self.int_method(base, *k, n, a0, ty, pos),
             _ => self.unsupported(pos, &format!("方法 `{n}`"), ty),
         }
+    }
+
+    /// `Option`、`Result` 的 `map`、`and_then`、`map_err`：只对一边执行 lambda，另一边照原样。
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_map(&mut self, v: V, st: &Ty, ok: Value, payload: Val, n: &str, a0: Option<&Expr>, ty: &Ty, pos: Pos) -> V {
+        let Some(ExprKind::Lambda { params, body }) = a0.map(|a| &a.kind) else {
+            return self.unsupported(pos, &format!("`{n}` 的参数要是 lambda"), ty);
+        };
+        let lam = Some((params.as_slice(), body.as_ref()));
+        let (good, bad) = match st {
+            Ty::Res(t, e) => ((**t).clone(), Some((**e).clone())),
+            _ => (self.inner_of(st), None),
+        };
+        // 结果里两边的类型；成功的标记 `some` 是 1，`ok` 是 0。
+        let (new_good, new_bad) = match ty {
+            Ty::Res(t, e) => ((**t).clone(), Some((**e).clone())),
+            _ => (self.inner_of(ty), None),
+        };
+        let good_tag = i128::from(bad.is_none());
+        let fail = if bad.is_some() { self.payload_err(v, st) } else { Val::Z };
+        let i = self.cx.tys.info(ty);
+        let out = self.b.slot(i.size(), i.align());
+        let (yes, no, end) = (self.b.blk("has_value"), self.b.blk("no_value"), self.b.blk("mapped"));
+        self.b.brif(ok, yes, &[], no, &[]);
+        self.b.switch_to(yes);
+        let item = V { v: payload, place: v.place, fresh: v.fresh };
+        let r = match n {
+            "and_then" => {
+                let r = self.apply(lam, &[(&good, item)], ty);
+                self.owned(r, ty)
+            }
+            "map" => {
+                let r = self.apply(lam, &[(&good, item)], &new_good);
+                let r = self.owned(r, &new_good);
+                self.make_tagged(ty, good_tag, &[(r, new_good)])
+            }
+            _ => {
+                let r = self.owned(item, &good);
+                self.make_tagged(ty, good_tag, &[(r, good)])
+            }
+        };
+        self.store_val(out, r, ty);
+        self.b.jump(end, &[]);
+        self.b.switch_to(no);
+        let r = match (&bad, new_bad) {
+            (Some(e), Some(ne)) => {
+                let item = V { v: fail, place: v.place, fresh: v.fresh };
+                let r = if n == "map_err" {
+                    let r = self.apply(lam, &[(e, item)], &ne);
+                    self.owned(r, &ne)
+                } else {
+                    self.owned(item, e)
+                };
+                self.make_tagged(ty, 1, &[(r, ne)])
+            }
+            _ => self.make_tagged(ty, 0, &[]),
+        };
+        self.store_val(out, r, ty);
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
+        V::fresh(self.load_val(out, ty))
     }
 
     /// `Map` 的方法（types.md 附录 A）；布局和支撑函数见 xir.md 3.6、rt.xir。
@@ -1577,6 +1914,40 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     me.b.padd(a, m.value as i64)
                 }, v);
                 V { v: Val::M(res), place: mv.place, fresh: false }
+            }
+            // 键不变，所以不用再查有没有。
+            "map_values" => {
+                let Ty::Map(_, u) = self.cx.tys.strip(ty) else { return self.dummy(ty) };
+                let lam = args.first().and_then(|a| match &a.value.kind {
+                    ExprKind::Lambda { params, body } => Some((params.as_slice(), body.as_ref())),
+                    _ => None,
+                });
+                if lam.is_none() {
+                    return self.unsupported(pos, "`map_values` 的参数要是 lambda", ty);
+                }
+                let (from, to) = (self.map_parts(k, v), self.map_parts(k, &u));
+                let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
+                let owner = self.owner();
+                let out = self.b.slot(8, 8);
+                // 位置在循环里会再用到，先清空。
+                let null = self.b.null();
+                self.b.store(null, out, 0);
+                self.each(len, |me, i| {
+                    let p = me.item_at(hdr, i, from.size);
+                    let key = me.load_val(p, k);
+                    let key = me.owned(V { v: key, place: mv.place, fresh: false }, k);
+                    let a = me.b.padd(p, from.value as i64);
+                    let x = me.load_val(a, v);
+                    let x = me.apply(lam, &[(v, V { v: x, place: mv.place, fresh: false })], &u);
+                    let x = me.owned(x, &u);
+                    let d = me.call_rt("x.rt.map_slot", &[owner, out, to.size, to.align, to.hash], &[MType::Ptr])[0];
+                    me.store_val(d, key, k);
+                    let a = me.b.padd(d, to.value as i64);
+                    me.store_val(a, x, &u);
+                    let map = me.b.load(MType::Ptr, out, 0);
+                    me.call_rt("x.rt.map_added", &[map, to.size, to.hash], &[]);
+                });
+                V::fresh(Val::S(self.b.load(MType::Ptr, out, 0)))
             }
             // keys、values：按插入的顺序另做一个列表。
             _ => {
@@ -1987,10 +2358,27 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 第 `i` 项的地址。
-    fn item_at(&mut self, hdr: Value, i: Value, size: Value) -> Value {
+    pub(crate) fn item_at(&mut self, hdr: Value, i: Value, size: Value) -> Value {
         let data = self.b.load(MType::Ptr, hdr, 0);
         let off = self.b.bin(BinaryOp::Imul, i, size);
         self.b.paddv(data, off)
+    }
+
+    /// 列表从 `from` 起的 `m` 项，另做一个列表。
+    pub(crate) fn part(&mut self, hdr: Value, from: Value, m: Value, et: &Ty) -> Value {
+        let i = self.cx.tys.info(et);
+        let (es, al) = (self.b.i64(i128::from(i.size())), self.b.i64(i128::from(i.align())));
+        let owner = self.owner();
+        let out = self.call_rt("x.rt.list_new", &[owner, m, es, al], &[MType::Ptr])[0];
+        self.each(m, |me, i| {
+            let j = me.b.bin(BinaryOp::Iadd, from, i);
+            let a = me.item_at(hdr, j, es);
+            let v = me.load_val(a, et);
+            let v = me.owned(V::tmp(v), et);
+            let d = me.item_at(out, i, es);
+            me.store_val(d, v, et);
+        });
+        out
     }
 
     /// 对一项执行 lambda，得到类型是 `want` 的值。
@@ -2194,6 +2582,61 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 });
                 V::fresh(Val::S(self.b.load(MType::Ptr, out, 0)))
             }
+            "filter_map" => {
+                let Ty::List(ut) = self.cx.tys.strip(ty) else { return self.dummy(ty) };
+                let ot = Ty::opt((*ut).clone());
+                let ui = self.cx.tys.info(&ut);
+                let (us, ual) = (self.b.i64(i128::from(ui.size())), self.b.i64(i128::from(ui.align())));
+                let owner = self.owner();
+                let out = self.b.slot(8, 8);
+                let null = self.b.null();
+                self.b.store(null, out, 0);
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let r = me.apply(lam, &[(et, V { v, place, fresh: false })], &ot);
+                    let (has, v, _) = me.unwrap_parts(r, &ot);
+                    let (keep, next) = (me.b.blk("keep"), me.b.blk("next"));
+                    me.b.brif(has, keep, &[], next, &[]);
+                    me.b.switch_to(keep);
+                    let v = me.owned(V { v, place: r.place, fresh: r.fresh }, &ut);
+                    let d = me.call_rt("x.rt.list_push", &[owner, out, us, ual], &[MType::Ptr])[0];
+                    me.store_val(d, v, &ut);
+                    me.b.jump(next, &[]);
+                    me.b.switch_to(next);
+                });
+                V::fresh(Val::S(self.b.load(MType::Ptr, out, 0)))
+            }
+            // 结果是 std.collections 的 `Partition`：两个列表，先是符合的。
+            "partition" => {
+                let info = self.cx.tys.info(ty);
+                let Shape::Record(fs) = &info.shape else { return self.dummy(ty) };
+                let (first, second) = (fs[0].off as i64, fs[1].off as i64);
+                let out = self.b.slot(info.size(), info.align());
+                let null = self.b.null();
+                self.b.store(null, out, first);
+                self.b.store(null, out, second);
+                let owner = self.owner();
+                self.each(len, |me, i| {
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let Val::S(c) = me.apply(lam, &[(et, V { v, place, fresh: false })], &Ty::Bool).v else { return };
+                    let (yes, no) = (me.b.padd(out, first), me.b.padd(out, second));
+                    let to = me.b.select(c, yes, no);
+                    let d = me.call_rt("x.rt.list_push", &[owner, to, es, al], &[MType::Ptr])[0];
+                    let a = me.item_at(hdr, i, es);
+                    let v = me.load_val(a, et);
+                    let v = me.owned(V { v, place, fresh }, et);
+                    me.store_val(d, v, et);
+                });
+                V::fresh(self.load_val(out, ty))
+            }
+            "sorted_with" => {
+                let v = self.owned(lv, ty);
+                let Val::S(h) = v else { return self.dummy(ty) };
+                self.merge_sort(h, len, et, lam);
+                V::fresh(Val::S(h))
+            }
             "group_by" => {
                 let Ty::Map(kt, _) = self.cx.tys.strip(ty) else { return self.dummy(ty) };
                 let m = self.map_parts(&kt, &Ty::list(et.clone()));
@@ -2235,6 +2678,98 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             _ => self.unsupported(pos, &format!("List 的方法 `{n}`"), ty),
         }
+    }
+
+    /// 就地归并排序，`before` 说第一个该不该排在第二个前面；分不出先后的保持原来的顺序。
+    ///
+    /// 自下而上：每一趟把相邻的两段各 `width` 项合成一段，在两块地方之间来回倒。一趟只有一个循环，
+    /// 走到一段的末尾就算出下一段的范围，所以 lambda 只生成一遍。
+    fn merge_sort(&mut self, hdr: Value, len: Value, et: &Ty, before: Option<(&[Ident], &Expr)>) {
+        let ei = self.cx.tys.info(et);
+        let size = ei.size();
+        let (es, al) = (self.b.i64(i128::from(size)), self.b.i64(i128::from(ei.align())));
+        let (zero, one) = (self.b.i64(0), self.b.i64(1));
+        let owner = self.owner();
+        let spare = self.call_rt("x.rt.list_new", &[owner, len, es, al], &[MType::Ptr])[0];
+        let [src, dst, width, i, j, mid, hi] = std::array::from_fn(|_| self.b.slot(8, 8));
+        self.b.store(hdr, src, 0);
+        self.b.store(spare, dst, 0);
+        self.b.store(one, width, 0);
+        let (pass, merge, done) = (self.b.blk("sort_pass"), self.b.blk("sort_merge"), self.b.blk("sort_done"));
+        self.b.jump(pass, &[]);
+        self.b.switch_to(pass);
+        let w = self.b.load(MType::I64, width, 0);
+        let more = self.b.icmp(IntCC::Slt, w, len);
+        self.b.brif(more, merge, &[], done, &[]);
+        self.b.switch_to(merge);
+        self.b.store(zero, hi, 0);
+        let (from, to) = (self.b.load(MType::Ptr, src, 0), self.b.load(MType::Ptr, dst, 0));
+        self.each(len, |me, k| {
+            let (next, pick) = (me.b.blk("sort_next"), me.b.blk("sort_pick"));
+            let h = me.b.load(MType::I64, hi, 0);
+            let at_end = me.b.icmp(IntCC::Eq, k, h);
+            me.b.brif(at_end, next, &[], pick, &[]);
+            me.b.switch_to(next);
+            // 剩下的不到 `width` 项时取到末尾。`width` 小于长度，加起来不会溢出。
+            let upto = |me: &mut Self, x: Value| {
+                let y = me.b.bin(BinaryOp::Iadd, x, w);
+                let over = me.b.icmp(IntCC::Sgt, y, len);
+                me.b.select(over, len, y)
+            };
+            let m = upto(me, k);
+            let h = upto(me, m);
+            me.b.store(k, i, 0);
+            me.b.store(m, j, 0);
+            me.b.store(m, mid, 0);
+            me.b.store(h, hi, 0);
+            me.b.jump(pick, &[]);
+            me.b.switch_to(pick);
+            let (a, b) = (me.b.load(MType::I64, i, 0), me.b.load(MType::I64, j, 0));
+            let (m, h) = (me.b.load(MType::I64, mid, 0), me.b.load(MType::I64, hi, 0));
+            let (left, right) = (me.item_at(from, a, es), me.item_at(from, b, es));
+            let (take, tv) = me.b.block("sort_take", &[MType::I8]);
+            let (has_left, both) = (me.b.blk("sort_has_left"), me.b.blk("sort_both"));
+            let (yes, no) = (me.b.i8(1), me.b.i8(0));
+            let c = me.b.icmp(IntCC::Slt, a, m);
+            me.b.brif(c, has_left, &[], take, &[yes]);
+            me.b.switch_to(has_left);
+            let c = me.b.icmp(IntCC::Slt, b, h);
+            me.b.brif(c, both, &[], take, &[no]);
+            me.b.switch_to(both);
+            // 右边的确实该在前面才取右边的，这样相同的保持原来的顺序。
+            let (x, y) = (me.load_val(right, et), me.load_val(left, et));
+            let r = me.apply(before, &[(et, V { v: x, place: true, fresh: false }), (et, V { v: y, place: true, fresh: false })], &Ty::Bool);
+            let c = match r.v {
+                Val::S(c) => c,
+                _ => no,
+            };
+            me.b.jump(take, &[c]);
+            me.b.switch_to(take);
+            let item = me.b.select(tv[0], right, left);
+            let d = me.item_at(to, k, es);
+            me.b.memcpy(d, item, size);
+            let (a1, b1) = (me.b.bin(BinaryOp::Iadd, a, one), me.b.bin(BinaryOp::Iadd, b, one));
+            let (a2, b2) = (me.b.select(tv[0], a, a1), me.b.select(tv[0], b1, b));
+            me.b.store(a2, i, 0);
+            me.b.store(b2, j, 0);
+        });
+        self.b.store(to, src, 0);
+        self.b.store(from, dst, 0);
+        let twice = self.b.bin(BinaryOp::Iadd, w, w);
+        self.b.store(twice, width, 0);
+        self.b.jump(pass, &[]);
+        self.b.switch_to(done);
+        // 排好的在 `src`：不是 `hdr` 时搬回去。空列表的头是空的，这时两个一样，不会去读。
+        let from = self.b.load(MType::Ptr, src, 0);
+        let (copy, end) = (self.b.blk("sort_copy"), self.b.blk("sort_end"));
+        let same = self.b.icmp(IntCC::Eq, from, hdr);
+        self.b.brif(same, end, &[], copy, &[]);
+        self.b.switch_to(copy);
+        let (data, own) = (self.b.load(MType::Ptr, from, 0), self.b.load(MType::Ptr, hdr, 0));
+        let total = self.b.bin(BinaryOp::Imul, len, es);
+        self.b.memcpyv(own, data, total);
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
     }
 
     /// 从头找，`test` 第一次为真时的位置；都不为真时是 -1。

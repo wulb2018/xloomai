@@ -174,7 +174,7 @@ impl View {
                 shown(n.clone(), "泛型参数的要求".into(), vec![d.into()], Kind::Interface)
             }
             Sym::Builtin(t, n) => {
-                let sig = builtin::method(t, n)?;
+                let sig = builtin::method(t, n, self.p.world.std_mods.get("collections").copied())?;
                 let ps: Vec<String> = sig.params.iter().map(|(n, t)| format!("{n}: {}", plain(t))).collect();
                 let var = if sig.recv_mut { "var " } else { "" };
                 let code = format!("fn ({var}self: {}) {n}({}) -> {}", plain(t), ps.join(", "), plain(&sig.ret));
@@ -333,6 +333,7 @@ fn prelude_doc(n: &str) -> Option<(&'static str, &'static str)> {
         "copy" => ("copy(value: T) -> T", "把值复制进线的内存区，才能存进线的字段。"),
         "widen" => ("widen(x: N) -> M", "换成范围更大的数字类型，不丢信息。目标类型由期望的类型决定。"),
         "narrow" => ("narrow[M](x: N) -> Result[M, RangeErr]", "换成任意数字类型，装不下时返回错误。"),
+        "wrap" => ("wrap[M](x: N) -> M", "换成另一种整数类型，装不下的高位直接去掉。"),
         "round" => ("round(x: F) -> Result[N, RangeErr]", "四舍五入，正好一半时远离 0；超出范围时返回错误。"),
         "floor" => ("floor(x: F) -> Result[N, RangeErr]", "向下取整，超出范围时返回错误。"),
         "ceil" => ("ceil(x: F) -> Result[N, RangeErr]", "向上取整，超出范围时返回错误。"),

@@ -10,7 +10,7 @@ use x_syntax::ast::{self, *};
 use x_syntax::{Diag, Fix};
 
 use crate::builtin;
-use crate::exhaust::{self, Pat};
+use crate::exhaust::{self, Kinds, Pat, Unit};
 use crate::habits;
 use crate::load::{FileId, ModId, World};
 use crate::prelude;
@@ -361,6 +361,17 @@ fn lit_default(e: &Expr) -> Ty {
     }
 }
 
+/// 模式里的整数、字符字面量的值。
+fn lit_value(e: &Expr) -> Option<i128> {
+    match &e.kind {
+        ExprKind::Int(s) => parse_int(s),
+        ExprKind::Char(c) => Some(*c as i128),
+        ExprKind::Unary { operand, .. } => lit_value(operand).map(|v| -v),
+        ExprKind::Paren(x) => lit_value(x),
+        _ => None,
+    }
+}
+
 fn lit_key(e: &Expr) -> String {
     match &e.kind {
         ExprKind::Int(s) | ExprKind::Float(s) => s.clone(),
@@ -488,6 +499,16 @@ struct Bound {
     label: String,
     /// 调用所在函数的泛型参数和它们的约束。
     gens: Vec<(String, Vec<String>)>,
+}
+
+/// 接收者类型的泛型参数，再加上函数自己的。名字相同的是同一个，函数只是给它加上要求：
+/// `fn (s: Stack[T]) has[T: Eq](item: T)`（types.md 第 5 节）。
+fn with_bounds(outer: &[String], own: &[GenParam]) -> Vec<(String, Vec<String>)> {
+    let bounds = |g: &GenParam| g.bounds.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    let mut out: Vec<(String, Vec<String>)> =
+        outer.iter().map(|n| (n.clone(), own.iter().find(|g| g.name.name == *n).map(bounds).unwrap_or_default())).collect();
+    out.extend(own.iter().filter(|g| !outer.contains(&g.name.name)).map(|g| (g.name.name.clone(), bounds(g))));
+    out
 }
 
 /// 签名里的效应，用在诊断里。
@@ -1298,10 +1319,8 @@ impl<'c, 'w> Fx<'c, 'w> {
     // ------------------------------------------------------------ 签名
 
     fn fn_sig(&mut self, file: FileId, s: &FnSig, outer: &[String]) -> Signature {
-        let mut gens: Vec<String> = outer.to_vec();
-        gens.extend(s.generics.iter().map(|g| g.name.name.clone()));
-        let mut generics: Vec<(String, Vec<String>)> = outer.iter().map(|n| (n.clone(), Vec::new())).collect();
-        generics.extend(s.generics.iter().map(|g| (g.name.name.clone(), g.bounds.iter().map(|b| b.name.clone()).collect())));
+        let generics = with_bounds(outer, &s.generics);
+        let gens: Vec<String> = generics.iter().map(|(n, _)| n.clone()).collect();
         let mut params = Vec::new();
         for p in &s.params {
             params.push((p.name.name.clone(), self.conv(file, &p.ty, &gens, false)));
@@ -1517,14 +1536,16 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn fn_decl(&mut self, fd: &'w FnDecl, strand_code: bool) {
         let saved = self.gens.clone();
         let mut recv: Option<(String, Ty, bool)> = None;
+        let rg = match &fd.owner {
+            Some(FnOwner::Receiver { ty, .. }) => self.recv_gens(self.f, ty),
+            _ => Vec::new(),
+        };
+        self.gens.extend(with_bounds(&rg, &fd.sig.generics));
         if let Some(FnOwner::Receiver { name, ty, mutable }) = &fd.owner {
-            let rg = self.recv_gens(self.f, ty);
-            self.gens.extend(rg.into_iter().map(|g| (g, Vec::new())));
             let gn = self.gen_names();
             let rt = self.conv(self.f, ty, &gn, true);
             recv = Some((name.name.clone(), rt, *mutable));
         }
-        self.gens.extend(fd.sig.generics.iter().map(|g| (g.name.name.clone(), g.bounds.iter().map(|b| b.name.clone()).collect())));
         let gn = self.gen_names();
         let mut params = Vec::new();
         for p in &fd.sig.params {
@@ -2287,6 +2308,16 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
         }
         let pt = self.expr(place, None);
+        if let ExprKind::Index { base, .. } = &place.kind {
+            if self.typed.types.get(&key(base)).cloned().is_some_and(|t| self.zonk(&t) == Ty::Bytes) {
+                self.report(
+                    diag("X0712", place.pos, "the contents of a Bytes value cannot be changed")
+                        .hint("collect the bytes in a `List[U8]`, change that, then write `Bytes.of(list)`"),
+                );
+                self.check(value, &pt);
+                return;
+            }
+        }
         let root = self.root(place);
         self.note_write(&root, place);
         self.immutable(&root, place.pos, "X0712", "修改");
@@ -3422,7 +3453,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let mut dg = diag("X0330", name.pos, format!("{t} 没有叫 `{n}` 的字段"));
                 if let Some(h) = suggest(n, &cands) {
                     dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(name, &h));
-                } else if builtin::method(&t, n).is_some() || matches!(&t, Ty::Adt(id, _) if self.cx.methods.get(id).is_some_and(|ms| ms.contains_key(n))) {
+                } else if builtin::names(&t).contains(&n) || matches!(&t, Ty::Adt(id, _) if self.cx.methods.get(id).is_some_and(|ms| ms.contains_key(n))) {
                     dg = dg.hint(format!("`{n}` 是方法，要写成 `{n}()`"));
                 } else if let Some(b) = habits::member(&t, n, false) {
                     let fix = b.replace.map(|m| rename_fix(name, &format!("{m}()")));
@@ -3450,6 +3481,14 @@ impl<'c, 'w> Fx<'c, 'w> {
                     self.expr(a, None);
                 }
                 Ty::Unknown
+            }
+            Ty::Bytes => {
+                if args.len() == 1 {
+                    self.check(&args[0], &I64);
+                } else {
+                    self.report(diag("X0331", base.pos, "Bytes takes one index"));
+                }
+                Ty::Int(IntK::U8)
             }
             Ty::Map(..) => {
                 self.report(diag("X0330", base.pos, "Map 不能用下标取值").hint("取值用 `m.get(键)`，它返回 Option；放进去用 `m.insert(key: 键, value: 值)`"));
@@ -3533,6 +3572,19 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.check(operand, &Ty::Bool);
                 Ty::Bool
             }
+            UnOp::BitNot => {
+                let t = self.expr(operand, exp);
+                let z = self.zonk(&t);
+                if !self.arith_ok(&z, BinOp::BitXor) {
+                    let mut dg = diag("X0322", pos, format!("`~` cannot be applied to {z}"));
+                    if z == Ty::Bool {
+                        dg = dg.hint("write `not` for the opposite of a condition");
+                    }
+                    self.report(dg);
+                    return Ty::Unknown;
+                }
+                z
+            }
             UnOp::Neg => {
                 let inner = strip_paren(operand);
                 if let ExprKind::Int(s) = &inner.kind {
@@ -3601,7 +3653,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn arith_ok(&mut self, t: &Ty, op: BinOp) -> bool {
         match t {
             Ty::Int(_) | Ty::Unknown | Ty::Never => true,
-            Ty::Float(_) => op != BinOp::Rem,
+            Ty::Float(_) => op != BinOp::Rem && !op.is_bit(),
             Ty::Duration | Ty::Tokens => matches!(op, BinOp::Add | BinOp::Sub),
             Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Distinct) => match self.distinct_base(id) {
                 Some(b) if b.is_numeric() => self.arith_ok(&b, op),
@@ -3622,7 +3674,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Range | RangeIncl => {
                 self.operands(l, r, None);
                 self.report(
-                    diag("X0324", pos, "范围 a..b 只能写在 for ... in 后面").hint("要一组数，写成列表，或者在 for 里逐个处理；要列表的一段，写 `xs.skip(a).take(b - a)`"),
+                    diag("X0324", pos, "范围 a..b 只能写在 for ... in 后面").hint("for numbers, write a list or a `for` loop; for part of a list write `xs.slice(start: a, end: b)`"),
                 );
                 Ty::Unknown
             }
@@ -3644,7 +3696,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 Ty::Bool
             }
-            Add | Sub | Mul | Div | Rem => {
+            Shl | Shr => self.shift(op, l, r, exp, pos),
+            Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor => {
                 let hint = exp.map(|t| self.zonk(t)).filter(|t| {
                     matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Duration | Ty::Tokens)
                         || matches!(t, Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Distinct))
@@ -3655,15 +3708,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 let t = self.zonk(&lt);
                 if !self.arith_ok(&t, op) {
-                    let sym = match op {
-                        Add => "+",
-                        Sub => "-",
-                        Mul => "*",
-                        Div => "/",
-                        _ => "%",
-                    };
-                    let mut dg = diag("X0322", pos, format!("{t} 不能做 {sym} 运算"));
+                    let mut dg = diag("X0322", pos, format!("{t} 不能做 {} 运算", op.as_str()));
                     dg = match (&t, op) {
+                        (Ty::Bool, BitAnd) => dg.hint("write `and` between two conditions"),
+                        (Ty::Bool, BitOr) => dg.hint("write `or` between two conditions"),
+                        (Ty::Bool, BitXor) => dg.hint("write `a != b` when exactly one of them is true"),
+                        (Ty::Float(_), BitXor) => dg.hint("`^` works on the bits of integers; for a power write `math.pow(base: a, power: b)`"),
+                        (_, BitAnd | BitOr | BitXor) => dg.hint("bit operations work on integers only"),
                         (Ty::Str, Add) => dg.hint("字符串用插值拼接：\"\\{a}\\{b}\""),
                         (Ty::Duration | Ty::Tokens, _) => dg.hint("量之间只能相加、相减"),
                         (Ty::Float(_), Rem) => dg.hint("% 只能用于整数"),
@@ -3675,6 +3726,33 @@ impl<'c, 'w> Fx<'c, 'w> {
                 t
             }
         }
+    }
+
+    /// 移位：左边是要移的整数，右边是移几位，可以是任何整数类型。
+    fn shift(&mut self, op: BinOp, l: &'w Expr, r: &'w Expr, exp: Option<&Ty>, pos: Pos) -> Ty {
+        let hint = exp.map(|t| self.zonk(t)).filter(|t| matches!(t, Ty::Int(_)) || matches!(t, Ty::Adt(id, _) if self.adt_kind(id) == Some(DefKind::Distinct)));
+        let lt = self.expr(l, hint.as_ref());
+        let rt = self.expr(r, None);
+        let (lz, rz) = (self.zonk(&lt), self.zonk(&rt));
+        if !matches!(rz, Ty::Int(_) | Ty::Unknown | Ty::Never) {
+            self.report(diag("X0322", r.pos, format!("the number of bits to shift must be an integer, this is {rz}")));
+        }
+        if !self.arith_ok(&lz, op) {
+            self.report(diag("X0322", pos, format!("{lz} 不能做 {} 运算", op.as_str())).hint("bit operations work on integers only"));
+            return Ty::Unknown;
+        }
+        let base = match &lz {
+            Ty::Adt(id, _) => self.distinct_base(id).unwrap_or(Ty::Unknown),
+            t => t.clone(),
+        };
+        if let (Ty::Int(k), Some(n)) = (base, self.const_int(r)) {
+            if n < 0 || n >= i128::from(k.bits()) {
+                self.report(
+                    diag("X0321", r.pos, format!("cannot shift {} by {n} bits", k.name())).hint(format!("the number of bits must be from 0 to {}", k.bits() - 1)),
+                );
+            }
+        }
+        lz
     }
 
     // ------------------------------------------------------------ 调用
@@ -3927,7 +4005,15 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             _ => {}
         }
-        if let Some(sig) = builtin::method(&t, n) {
+        if let Some(tname) = builtin::in_x(&t, n) {
+            // 用 X 写的：std/x/methods.x。
+            let m = self.cx.w.std_mods.get(crate::stdlib::METHODS).copied();
+            let at = m.and_then(|m| self.cx.methods.get(&TypeId { m, name: tname.into() })).and_then(|ms| ms.get(n).copied());
+            if let Some((f, i, fd)) = at.and_then(|(f, i)| Some((f, i, self.cx.fn_at(f, i)?))) {
+                return Target::Sig { sig: self.method_sig(f, fd), recv: Some((t.clone(), base)), who: Callee::Item { file: f, item: i, targs: Vec::new() } };
+            }
+        }
+        if let Some(sig) = builtin::method(&t, n, self.cx.w.std_mods.get("collections").copied()) {
             return Target::Sig { sig, recv: Some((t.clone(), base)), who: Callee::Builtin(n.to_string()) };
         }
         let mut cands: Vec<String> = builtin::names(&t).iter().map(|s| s.to_string()).collect();
@@ -3961,7 +4047,14 @@ impl<'c, 'w> Fx<'c, 'w> {
             other => other,
         };
         // `remove` 的参数只用来查找，不存进去。
-        let stores = !matches!(&who, Callee::Builtin(n) if n == "remove");
+        let mut stores = !matches!(&who, Callee::Builtin(n) if n == "remove");
+        if let (Callee::Item { file, .. }, Some((Ty::List(x), _))) = (&who, &recv) {
+            // `extend` 存进去的是列表里的各项，不是列表自己。
+            if self.cx.w.std_mods.get(crate::stdlib::METHODS) == Some(&self.cx.w.files[*file].module) {
+                let x = self.zonk(x);
+                stores = self.heap(&x, &mut HashSet::new());
+            }
+        }
         if matches!(&who, Callee::Item { targs, .. } if !targs.is_empty()) {
             self.typed.sites.push(Site { from: self.owner, at: key(e), pos, call: true });
         }
@@ -4217,6 +4310,28 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 t
             }
+            // 只留下目标类型装得下的低位，不会失败。
+            "wrap" => {
+                let target = targs.first().cloned().or(ez).filter(|t| matches!(t, Ty::Int(_)));
+                if let Some(a) = self.arg1(args, "value", &label, pos) {
+                    let t = self.expr(a, None);
+                    let at = self.zonk(&t);
+                    if !matches!(at, Ty::Int(_) | Ty::Unknown | Ty::Never) {
+                        let mut dg = diag("X0320", a.pos, format!("`wrap` converts integers only, this is {at}"));
+                        if matches!(at, Ty::Float(_)) {
+                            dg = dg.hint("turn a decimal into an integer with `round(x: value)?`, `floor`, `ceil` or `trunc`");
+                        }
+                        self.report(dg);
+                    }
+                }
+                match target {
+                    Some(t) => t,
+                    None => {
+                        self.report(diag("X0323", pos, "`wrap` needs to know the target type").hint("write it, such as `wrap[U8](x)`"));
+                        Ty::Unknown
+                    }
+                }
+            }
             "narrow" => {
                 let target = targs
                     .first()
@@ -4356,15 +4471,62 @@ impl<'c, 'w> Fx<'c, 'w> {
         (out, open)
     }
 
+    /// 一个类型的值可以怎么分（exhaust.rs）。
+    fn kinds(&mut self, t: &Ty) -> Kinds {
+        if let Some(all) = self.ctors(t) {
+            return Kinds::Ctors(all);
+        }
+        match self.zonk(t) {
+            Ty::Int(k) => Kinds::Range(vec![k.range()], Unit::Int),
+            Ty::Char => Kinds::Range(vec![(0, 0xd7ff), (0xe000, 0x10ffff)], Unit::Char),
+            Ty::List(x) => Kinds::List(*x),
+            Ty::Adt(id, args) => self.record_fields(&id, &args).map_or(Kinds::Open, |fs| Kinds::Record(id.name.clone(), fs)),
+            _ => Kinds::Open,
+        }
+    }
+
+    /// 前面的分支已经接住了这个分支（或者并列的其中一个）能匹配的全部值：它走不到（X0312）。
+    fn unreachable(&mut self, rows: &[Pat], arm: &Arm, p: &Pat, ty: &Ty) {
+        let parts: Vec<(Pos, &Pat)> = match (&arm.pat, p) {
+            (Pattern::Or(a), Pat::Or(b)) => a.iter().map(Pattern::pos).zip(b).collect(),
+            _ => vec![(arm.pat.pos(), p)],
+        };
+        let mut seen = rows.to_vec();
+        for (pos, one) in parts {
+            if exhaust::covered(&seen, one, ty, &mut |t| self.kinds(t)) {
+                self.report(
+                    diag("X0312", pos, "this branch can never run: the branches above already handle every value it matches")
+                        .hint("remove it, or move it above the branch that is more general"),
+                );
+            } else {
+                seen.push(one.clone());
+            }
+        }
+    }
+
     fn match_(&mut self, scrutinee: &'w Expr, arms: &'w [Arm], exp: Option<&Ty>, stmt: bool, pos: Pos) -> Ty {
         let st = self.expr(scrutinee, None);
         let stz = self.zonk(&st);
         let mut rows = Vec::new();
         let mut result: Option<Ty> = if stmt { None } else { exp.cloned() };
+        let known = !matches!(stz, Ty::Unknown | Ty::Never);
+        let mut wrong = false;
         for arm in arms {
             self.push();
+            let before = self.diags.len();
             let p = self.pattern(&arm.pat, &stz);
-            rows.push(p);
+            // 写错的模式当作什么都接得住，再往下说“走不到”没有意义。
+            wrong |= self.diags.len() > before;
+            if known && !wrong {
+                self.unreachable(&rows, arm, &p, &stz);
+            }
+            match &arm.guard {
+                // 条件可能不成立：这个分支不算处理完了它匹配的值。
+                Some(g) => {
+                    self.check(g, &Ty::Bool);
+                }
+                None => rows.push(p),
+            }
             match &arm.body {
                 ArmBody::Expr(x) => {
                     if stmt {
@@ -4404,8 +4566,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             self.pop();
         }
-        if !matches!(stz, Ty::Unknown | Ty::Never) {
-            let w = exhaust::missing(&rows, &stz, &mut |t| self.ctors(t));
+        if known {
+            let w = exhaust::missing(&rows, &stz, &mut |t| self.kinds(t));
             if let Some(w) = w {
                 self.report(
                     diag("X0310", pos, format!("match 没有处理 `{w}`"))
@@ -4436,7 +4598,78 @@ impl<'c, 'w> Fx<'c, 'w> {
                     let (a, x) = (self.zonk(&t), self.zonk(ty));
                     self.report(diag("X0311", e.pos, format!("模式的类型是 {a}，被匹配的值是 {x}")));
                 }
-                Pat::Lit(lit_key(e))
+                match (self.zonk(ty), lit_value(e)) {
+                    (Ty::Int(_), Some(v)) => Pat::Range(v, v, Unit::Int),
+                    (Ty::Char, Some(v)) => Pat::Range(v, v, Unit::Char),
+                    _ => Pat::Lit(lit_key(e)),
+                }
+            }
+            Pattern::Range { lo, hi, incl } => {
+                let unit = match self.zonk(ty) {
+                    Ty::Int(_) => Unit::Int,
+                    Ty::Char => Unit::Char,
+                    Ty::Unknown => return Pat::Wild,
+                    t => {
+                        self.report(
+                            diag("X0311", lo.pos, format!("a range pattern matches integers and characters, and this value is {t}"))
+                                .hint("use a condition instead, such as `x if x >= 0.5 and x < 1.0 => ...`"),
+                        );
+                        return Pat::Wild;
+                    }
+                };
+                for e in [lo, hi] {
+                    let t = self.expr(e, Some(ty));
+                    if !self.inf.assign(&t, ty) {
+                        let (a, x) = (self.zonk(&t), self.zonk(ty));
+                        self.report(diag("X0311", e.pos, format!("this end of the range is {a}, and the value is {x}")));
+                        return Pat::Wild;
+                    }
+                }
+                let (Some(a), Some(b)) = (lit_value(lo), lit_value(hi)) else { return Pat::Wild };
+                let b = if *incl { b } else { b - 1 };
+                if a > b {
+                    self.report(diag("X0314", lo.pos, "this range is empty, so the pattern matches nothing").hint("write the smaller end first; `a..b` leaves out `b`, `a..=b` includes it"));
+                    return Pat::Wild;
+                }
+                Pat::Range(a, b, unit)
+            }
+            Pattern::Record { ty: path, fields, rest } => self.record_pattern(path, fields, *rest, ty),
+            Pattern::List { items, rest, pos } => {
+                let tz = self.zonk(ty);
+                let item = match &tz {
+                    Ty::List(x) => (**x).clone(),
+                    Ty::Unknown => Ty::Unknown,
+                    t => {
+                        self.report(diag("X0311", *pos, format!("a list pattern matches a List, and this value is {t}")));
+                        Ty::Unknown
+                    }
+                };
+                let mut all = Vec::new();
+                for (k, p) in items.iter().enumerate() {
+                    self.rest_name(rest, k, &tz);
+                    all.push(self.pattern(p, &item));
+                }
+                self.rest_name(rest, items.len(), &tz);
+                let back = rest.as_ref().map_or(Vec::new(), |(at, _)| all.split_off(*at));
+                if item == Ty::Unknown {
+                    return Pat::Wild;
+                }
+                Pat::List(all, back, rest.is_some())
+            }
+            Pattern::Or(ps) => {
+                let mut out = Vec::new();
+                let mut first: Option<Vec<Local>> = None;
+                for p in ps {
+                    self.push();
+                    out.push(self.pattern(p, ty));
+                    let got = self.scopes.pop().unwrap_or_default();
+                    match &first {
+                        None => first = Some(got),
+                        Some(want) => self.same_names(want, &got, p.pos()),
+                    }
+                }
+                self.scopes.last_mut().expect("至少有一层作用域").extend(first.unwrap_or_default());
+                Pat::Or(out)
             }
             Pattern::Name { path, args } => {
                 let last = path.last().expect("模式的名字至少有一段");
@@ -4536,12 +4769,82 @@ impl<'c, 'w> Fx<'c, 'w> {
                             }
                             return Pat::Wild;
                         }
+                        self.typed.binds.insert(key(last), tz.clone());
                         self.bind(&last.name, tz, false, "匹配里的绑定");
                         Pat::Wild
                     }
                 }
             }
         }
+    }
+}
+
+impl<'w> Fx<'_, 'w> {
+    /// `[first, ..rest]` 里的 `rest`：排在第 `k` 项前面时，绑定成一个列表。
+    fn rest_name(&mut self, rest: &'w Option<(usize, Option<Ident>)>, k: usize, ty: &Ty) {
+        if let Some((at, Some(id))) = rest {
+            if *at == k {
+                self.typed.binds.insert(key(id), ty.clone());
+                self.bind(&id.name, ty.clone(), false, "匹配里的绑定");
+            }
+        }
+    }
+
+    /// 并列的各个模式要绑定同样的名字，类型也一样（X0313）。
+    fn same_names(&mut self, want: &[Local], got: &[Local], pos: Pos) {
+        let hint = "every side of `|` must bind the same names, with the same types; write `_` for a value the branch does not use";
+        for w in want {
+            match got.iter().find(|g| g.name == w.name) {
+                None => self.report(diag("X0313", pos, format!("this side of `|` does not bind `{}`, and the first one does", w.name)).hint(hint)),
+                Some(g) => {
+                    if !self.inf.try_unify(&w.ty, &g.ty) {
+                        let (a, b) = (self.zonk(&g.ty), self.zonk(&w.ty));
+                        self.report(diag("X0313", pos, format!("`{}` is {a} on this side of `|`, and {b} on the first one", w.name)).hint(hint));
+                    }
+                }
+            }
+        }
+        for g in got.iter().filter(|g| !want.iter().any(|w| w.name == g.name)) {
+            self.report(diag("X0313", pos, format!("this side of `|` binds `{}`, and the first one does not", g.name)).hint(hint));
+        }
+    }
+
+    /// `Point { x: 0, y, .. }`。
+    fn record_pattern(&mut self, path: &'w [Ident], fields: &'w [(Ident, Pattern)], rest: bool, ty: &Ty) -> Pat {
+        let (tz, gn) = (self.zonk(ty), self.gen_names());
+        let all = match (&tz, self.head(self.f, path, &gn)) {
+            (Ty::Adt(id, args), Head::Def(m, _)) if id.m == m && id.name == path.last().expect("非空").name => self.record_fields(id, args),
+            // 不是记录的，名字解析已经报过。
+            (Ty::Unknown, _) => None,
+            (_, Head::Def(_, d)) if d.kind != DefKind::Record => None,
+            _ => {
+                let shown = path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
+                self.report(diag("X0311", path[0].pos, format!("the value is {tz}, not {shown}")));
+                None
+            }
+        };
+        let Some(all) = all else {
+            for (_, p) in fields {
+                self.pattern(p, &Ty::Unknown);
+            }
+            return Pat::Wild;
+        };
+        let mut out: Vec<(String, Pat)> = all.iter().map(|(n, _)| (n.clone(), Pat::Wild)).collect();
+        for (n, p) in fields {
+            let at = all.iter().position(|(m, _)| *m == n.name);
+            let got = self.pattern(p, &at.map_or(Ty::Unknown, |k| all[k].1.clone()));
+            if let Some(k) = at {
+                out[k].1 = got;
+            }
+        }
+        let left: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).filter(|n| !fields.iter().any(|(f, _)| f.name == *n)).collect();
+        if !rest && !left.is_empty() {
+            self.report(
+                diag("X0314", path[0].pos, format!("this pattern leaves out {}", left.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")))
+                    .hint("add `..` at the end to ignore the other fields"),
+            );
+        }
+        Pat::Record(path.last().expect("非空").name.clone(), out)
     }
 }
 

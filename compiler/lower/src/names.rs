@@ -49,6 +49,7 @@ impl Walk<'_> {
                 self.expr(scrutinee);
                 for a in arms {
                     self.pat(&a.pat);
+                    self.exprs(a.guard.as_ref());
                     match &a.body {
                         ArmBody::Expr(x) => self.expr(x),
                         ArmBody::Block(b) => self.block(b),
@@ -95,11 +96,8 @@ impl Walk<'_> {
     }
 
     fn pat(&mut self, p: &Pattern) {
-        match p {
-            Pattern::Lit(e) => self.expr(e),
-            Pattern::Name { args: Some(xs), .. } => xs.iter().for_each(|x| self.pat(x)),
-            _ => {}
-        }
+        self.exprs(p.lits());
+        p.parts().into_iter().for_each(|x| self.pat(x));
     }
 
     fn block(&mut self, b: &Block) {

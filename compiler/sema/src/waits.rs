@@ -314,6 +314,9 @@ impl<'a> Scan<'a> {
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for a in arms {
+                    if let Some(g) = &a.guard {
+                        self.expr(g);
+                    }
                     match &a.body {
                         ArmBody::Expr(x) => self.expr(x),
                         ArmBody::Block(b) => self.block(b),

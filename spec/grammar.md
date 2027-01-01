@@ -182,10 +182,11 @@ const query =
 ### 2.6　符号
 
 ```
-{ } ( ) [ ] , : . => -> = == != < <= > >= + - * / % <~ ? | .. ..= @
+{ } ( ) [ ] , : . => -> = == != < <= > >= + - * / % & | ^ ~ << >> <~ ? .. ..= @
 ```
 
 - X 不使用分号。写了 `;`，报 `X0021`。
+- `&`、`^`、`<<`、`>>` 只能跟在一个值后面，`~` 只能写在一个值前面。写成别的语言里的取地址 `&x`、指针 `^T`、`&&`，报 `X0001` 并说明该怎么写。
 
 ---
 
@@ -526,8 +527,8 @@ Apply   = "apply" "(" IDENT ")" Block
 |---|---|---|
 | 1 | `and`、`or` | 左结合。**同一串里只能用其中一种**：`a and b or c` 报 `X0301`，必须写成 `(a and b) or c` |
 | 2 | 比较 `==` `!=` `<` `<=` `>` `>=`，范围 `..` `..=` | **不能连写**：`a < b < c` 报 `X0302` |
-| 3 | 加法类 `+` `-`、乘法类 `*` `/` `%` | 左结合。**同一串里只能用其中一类**：`a + b * c` 报 `X0301`，必须写成 `a + (b * c)`；`a - b + c` 可以 |
-| 4 | 前缀 `-`、`not`、`do`、`pay` | `not` 只作用于紧跟的一项，`not a == b` 报 `X0301`，要写 `not (a == b)` |
+| 3 | 加法类 `+` `-`、乘法类 `*` `/` `%`，位运算 `&`、`\|`、`^`、移位类 `<<` `>>` | 左结合。**同一串里只能用其中一类**：`a + b * c` 报 `X0301`，必须写成 `a + (b * c)`；`a - b + c` 可以。位运算每一种各是一类：`a & b \| c` 报 `X0301`，要写 `(a & b) \| c` |
+| 4 | 前缀 `-`、`~`、`not`、`do`、`pay` | `not` 只作用于紧跟的一项，`not a == b` 报 `X0301`，要写 `not (a == b)` |
 | 5 | 后缀 `.名字`、`(参数)`、`[下标]`、`?`、`? STR` | — |
 
 ```
@@ -536,8 +537,8 @@ Logic    = Cmp { ( "and" | "or" ) Cmp }
 Cmp      = Arith [ ( CmpOp | RangeOp ) Arith ]
 CmpOp    = "==" | "!=" | "<" | "<=" | ">" | ">="
 Arith    = Unary { ArithOp Unary }
-ArithOp  = "+" | "-" | "*" | "/" | "%"
-Unary    = "-" Unary | "not" Unary
+ArithOp  = "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
+Unary    = "-" Unary | "~" Unary | "not" Unary
          | "do" Postfix
          | "pay" Postfix "within" Expr { "," Expr }
          | "wait" Arith "!=" Arith [ "within" Arith ]
@@ -560,7 +561,7 @@ RecordLit = TypePath "{" [ FieldInit { "," FieldInit } [ "," ] ] "}"
 FieldInit = IDENT ":" Expr
 Lambda   = "|" [ IDENT { "," IDENT } ] "|" Expr
 Match    = "match" Expr "{" NL { Arm NL } "}"
-Arm      = Pattern "=>" ( Block | Expr )
+Arm      = Pattern [ "if" Expr ] "=>" ( Block | Expr )
 ```
 
 规则：
@@ -576,10 +577,22 @@ Arm      = Pattern "=>" ( Block | Expr )
 ### 6.6　模式
 
 ```
-Pattern = "_" | INT | STR | CHAR | "true" | "false"
-        | IDENT [ "(" Pattern { "," Pattern } ")" ]
-        | TypePath "." IDENT [ "(" Pattern { "," Pattern } ")" ]
+Pattern  = PatItem { "|" PatItem }                // 几个里任意一个
+PatItem  = "_" | STR | "true" | "false"
+         | PatLit [ ( ".." | "..=" ) PatLit ]     // 一个值，或者一段
+         | IDENT [ "(" Pattern { "," Pattern } ")" ]
+         | TypePath "." IDENT [ "(" Pattern { "," Pattern } ")" ]
+         | TypePath "{" [ PatField { "," PatField } [ "," ] ] "}"
+         | "[" [ PatElem { "," PatElem } [ "," ] ] "]"
+         | "(" Pattern ")"
+PatLit   = [ "-" ] ( INT | FLOAT ) | CHAR
+PatField = IDENT [ ":" Pattern ] | ".."           // ".." 只能写在最后
+PatElem  = Pattern | ".." [ IDENT ]               // 一个列表里最多一个 ".."
 ```
+
+- `Point { x, y: 0 }` 里只写 `x`，就是把这个字段绑定成同名的名字。大括号里可以换行。
+- 一段的两头都要写，少一头报 `X0020`：开口的范围写成条件，`n if n >= 90`。
+- 圆括号只用来分组，里面可以换行，并列的情况很多时用它折行。
 
 单独一个名字，是选择的一个分支（例如 `empty`）还是一个新绑定（例如 `other`），由语义分析根据被匹配值的类型决定。`OverBudget`、`RangeErr` 总是指预置的错误（types.md 6.4）。
 

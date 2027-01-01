@@ -100,10 +100,16 @@ impl Parser {
         Ok(e)
     }
 
-    /// 第 3 层：加法类与乘法类，同一串里只能用一类。
+    /// 现在的 `|` 后面紧跟着另一个 `|`：是别的语言的 `||`，不是按位或。
+    fn at_or_or(&self) -> bool {
+        let (a, b) = (self.cur(), self.peek_at(1));
+        *self.peek_n(1) == Tok::P(P::Pipe) && a.line == b.line && a.end == b.start
+    }
+
+    /// 第 3 层：加减、乘除、每一种位运算各算一类，同一串里只能用一类。
     fn arith(&mut self) -> PResult<Expr> {
         let mut lhs = self.unary()?;
-        let mut group: Option<bool> = None;
+        let mut group: Option<BinOp> = None;
         let mut reported = false;
         loop {
             let op = match self.peek() {
@@ -112,18 +118,31 @@ impl Parser {
                 Tok::P(P::Star) => BinOp::Mul,
                 Tok::P(P::Slash) => BinOp::Div,
                 Tok::P(P::Percent) => BinOp::Rem,
+                Tok::P(P::Amp) => BinOp::BitAnd,
+                Tok::P(P::Pipe) if !self.at_or_or() => BinOp::BitOr,
+                Tok::P(P::Caret) => BinOp::BitXor,
+                Tok::P(P::Shl) => BinOp::Shl,
+                Tok::P(P::Shr) => BinOp::Shr,
                 _ => break,
             };
-            let mul = matches!(op, BinOp::Mul | BinOp::Div | BinOp::Rem);
-            if group.is_some_and(|g| g != mul) && !reported {
+            // 每一类用它的第一个运算符代表。
+            let kind = match op {
+                BinOp::Sub => BinOp::Add,
+                BinOp::Div | BinOp::Rem => BinOp::Mul,
+                _ => op,
+            };
+            if let Some(g) = group.filter(|g| *g != kind && !reported) {
                 reported = true;
                 let pos = self.pos();
-                self.error(
-                    Diag::new("X0301", pos.line, pos.col, "加减和乘除不能混在同一串里")
-                        .hint("用括号写明先算哪部分，例如 a + (b * c)"),
-                );
+                let d = if g.is_bit() || op.is_bit() {
+                    Diag::new("X0301", pos.line, pos.col, format!("`{}` cannot follow `{}` without parentheses", op.as_str(), g.as_str()))
+                        .hint("add parentheses to show which part is computed first, such as (a << 8) | b")
+                } else {
+                    Diag::new("X0301", pos.line, pos.col, "加减和乘除不能混在同一串里").hint("用括号写明先算哪部分，例如 a + (b * c)")
+                };
+                self.error(d);
             }
-            group.get_or_insert(mul);
+            group.get_or_insert(kind);
             self.longer()?;
             self.bump();
             let rhs = self.unary()?;
@@ -132,13 +151,17 @@ impl Parser {
         Ok(lhs)
     }
 
-    /// 第 4 层：前缀 `-`、`not`、`do`、`pay`、`wait`。
+    /// 第 4 层：前缀 `-`、`~`、`not`、`do`、`pay`、`wait`。
     fn unary(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         let kind = match self.peek() {
             Tok::P(P::Minus) => {
                 self.bump();
                 ExprKind::Unary { op: UnOp::Neg, operand: Box::new(self.nested(Self::unary)?) }
+            }
+            Tok::P(P::Tilde) => {
+                self.bump();
+                ExprKind::Unary { op: UnOp::BitNot, operand: Box::new(self.nested(Self::unary)?) }
             }
             Tok::Kw(Kw::Not) => {
                 self.bump();
@@ -433,10 +456,11 @@ impl Parser {
                 break;
             }
             let pat = self.pattern()?;
+            let guard = if self.eat_kw(Kw::If) { Some(self.expr()?) } else { None };
             self.expect_p(P::FatArrow, " `=>`")?;
             let body = if self.at_p(P::LBrace) { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
             self.expect_nl()?;
-            arms.push(Arm { pat, body });
+            arms.push(Arm { pat, guard, body });
         }
         Ok(Expr { kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, pos })
     }
@@ -530,21 +554,124 @@ impl Parser {
         self.nested(Self::pattern_inner)
     }
 
+    /// `甲 | 乙 | 丙`，或者只有一个。
     fn pattern_inner(&mut self) -> PResult<Pattern> {
+        let first = self.pattern_one()?;
+        if !self.at_p(P::Pipe) || self.at_or_or() {
+            return Ok(first);
+        }
+        let mut all = vec![first];
+        while self.at_p(P::Pipe) && !self.at_or_or() {
+            self.longer()?;
+            self.bump();
+            all.push(self.pattern_one()?);
+        }
+        Ok(Pattern::Or(all))
+    }
+
+    /// 一个字面量后面可以接 `..`、`..=` 和另一个字面量，是一段范围。
+    fn pattern_lit(&mut self) -> PResult<Pattern> {
+        let lo = self.unary()?;
+        let incl = match self.peek() {
+            Tok::P(P::DotDot) => false,
+            Tok::P(P::DotDotEq) => true,
+            _ => return Ok(Pattern::Lit(lo)),
+        };
+        let at = self.pos();
+        self.bump();
+        let lit = |t: &Tok| matches!(t, Tok::Int(_) | Tok::Float(_) | Tok::Char(_));
+        if !(lit(self.peek()) || self.at_p(P::Minus) && lit(self.peek_n(1))) {
+            self.error(
+                Diag::new("X0020", at.line, at.col, "a range in a pattern needs both ends")
+                    .hint("write both, such as `1..10` or `'a'..='z'`; for an open range use a condition, such as `n if n >= 90`"),
+            );
+            return Err(());
+        }
+        let hi = self.unary()?;
+        Ok(Pattern::Range { lo, hi, incl })
+    }
+
+    /// `类型 {` 已经读到 `{` 之前。
+    fn pattern_record(&mut self, ty: Vec<Ident>) -> PResult<Pattern> {
+        self.bump();
+        let (mut fields, mut rest): (Vec<(Ident, Pattern)>, bool) = (Vec::new(), false);
+        loop {
+            self.skip_nl();
+            if self.eat_p(P::RBrace) {
+                break;
+            }
+            if rest {
+                return self.fail(" `}`（`..` 要写在最后）");
+            }
+            if self.eat_p(P::DotDot) {
+                rest = true;
+            } else {
+                let name = self.ident("字段名")?;
+                if fields.iter().any(|(n, _)| n.name == name.name) {
+                    self.error(Diag::new("X0172", name.pos.line, name.pos.col, format!("field `{}` appears twice in this pattern", name.name)));
+                }
+                let pat = if self.eat_p(P::Colon) { self.pattern()? } else { Pattern::Name { path: vec![name.clone()], args: None } };
+                fields.push((name, pat));
+            }
+            let more = self.eat_p(P::Comma);
+            self.skip_nl();
+            if !more {
+                self.expect_p(P::RBrace, " `}` 或 `,`")?;
+                break;
+            }
+        }
+        Ok(Pattern::Record { ty, fields, rest })
+    }
+
+    fn pattern_list(&mut self) -> PResult<Pattern> {
+        let pos = self.pos();
+        self.bump();
+        let (mut items, mut rest): (Vec<Pattern>, Option<(usize, Option<Ident>)>) = (Vec::new(), None);
+        while !self.at_p(P::RBracket) {
+            if self.at_p(P::DotDot) {
+                let at = self.pos();
+                self.bump();
+                let name = if matches!(self.peek(), Tok::Ident(n) if n != "_") { Some(self.ident("名字")?) } else { None };
+                if rest.is_some() {
+                    self.error(Diag::new("X0020", at.line, at.col, "a list pattern can have only one `..`").hint("keep one `..`; check the other part inside the branch"));
+                }
+                rest = Some((items.len(), name));
+            } else {
+                items.push(self.pattern()?);
+            }
+            if !self.eat_p(P::Comma) {
+                break;
+            }
+        }
+        self.expect_p(P::RBracket, " `]` 或 `,`")?;
+        Ok(Pattern::List { items, rest, pos })
+    }
+
+    fn pattern_one(&mut self) -> PResult<Pattern> {
         let pos = self.pos();
         match self.peek().clone() {
             Tok::Ident(n) if n == "_" => {
                 self.bump();
                 Ok(Pattern::Wild(pos))
             }
-            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Char(_) | Tok::Kw(Kw::True | Kw::False) => {
-                Ok(Pattern::Lit(self.primary()?))
+            Tok::Str(_) | Tok::Kw(Kw::True | Kw::False) => Ok(Pattern::Lit(self.primary()?)),
+            Tok::Int(_) | Tok::Float(_) | Tok::Char(_) => self.pattern_lit(),
+            Tok::P(P::Minus) if matches!(self.peek_n(1), Tok::Int(_) | Tok::Float(_)) => self.pattern_lit(),
+            Tok::P(P::LBracket) => self.pattern_list(),
+            // 圆括号只用来分组，里面可以换行。
+            Tok::P(P::LParen) => {
+                self.bump();
+                let p = self.pattern()?;
+                self.expect_p(P::RParen, " `)`")?;
+                Ok(p)
             }
-            Tok::P(P::Minus) if matches!(self.peek_n(1), Tok::Int(_) | Tok::Float(_)) => Ok(Pattern::Lit(self.unary()?)),
             Tok::Ident(_) => {
                 let mut path = vec![self.ident("模式")?];
                 while self.eat_p(P::Dot) {
                     path.push(self.ident("分支名")?);
+                }
+                if self.at_p(P::LBrace) && path.last().is_some_and(|p| is_upper_camel(&p.name)) {
+                    return self.pattern_record(path);
                 }
                 let args = if self.eat_p(P::LParen) {
                     let mut ps = Vec::new();

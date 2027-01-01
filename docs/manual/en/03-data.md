@@ -94,6 +94,48 @@ fn report(n: Option[I64]) {
 - You can match integers, text, characters and `true`/`false`, and nest patterns: `some(ok(n))`, `err(not_found(id))`.
 - Use braces when a case does several things. **A braced block does not produce a value.** To get a value, write a single expression.
 
+Patterns can say more: a range, several alternatives, the fields of a record, the items of a list, and a condition.
+
+```x
+record Order {
+    total: I64
+    paid: Bool
+}
+
+fn grade(score: I64) -> String {
+    return match score {
+        90..=100 => "excellent"
+        60..90 => "passed"
+        n if n < 0 or n > 100 => "not a score: \{n}"
+        _ => "failed"
+    }
+}
+
+fn status(o: Order) -> String {
+    return match o {
+        Order { paid: true, .. } => "paid"
+        Order { total: 0, .. } => "nothing to pay"
+        Order { total, .. } => "\{total} to pay"
+    }
+}
+
+fn run(words: List[String]) -> String {
+    return match words {
+        [] | ["help"] => "usage"
+        ["add", name] => "add \{name}"
+        ["remove", ..names] => "remove \{names.len()}"
+        [other, ..] => "unknown: \{other}"
+    }
+}
+```
+
+- `60..90` leaves out 90 and `90..=100` includes 100. Characters work too: `'a'..='z'`.
+- `|` means any one of several patterns. Each of them must bind the same names.
+- A condition follows `if`. When it is false, matching continues with the next line.
+- Writing `total` inside a record takes that field out under the same name. End with `..` when you do not list every field.
+- In a list, `..` stands for any number of items, and `..names` puts them in a new list.
+- The first line that fits is used. The compiler warns when a line can never be reached.
+
 ## Lists
 
 ```x 语句
@@ -133,6 +175,9 @@ fn report(entries: List[Entry]) -> String {
 
 - `sorted_by` sorts by the value you give, smallest first. A minus sign in front reverses the order.
 - `group_by` gives a map from each category to a list. The next section covers maps.
+- `sorted_with(|a, b| ...)` lets you say which item goes first, so you can sort by several things at once.
+- `slice(start: 2, end: 5)` takes part of a list, `chunks(3)` splits it into groups of three, `unique()` removes duplicates, and `partition(|x| ...)` splits it into `matched` and `rest`.
+- To know the position while looping, write `for p in xs.enumerate() {` and use `p.index` and `p.value`.
 - `find` returns the first match, `count` counts matches, and `min_by` and `max_by` return the smallest and largest item.
 - The [reference](11-reference.md) lists every method. Apart from the few marked there as modifying, they return a new result and leave the original list alone.
 - A list is a value, not a reference. After `const old = xs`, changing `xs` does not change `old`. The same goes for lists passed to functions.
@@ -151,6 +196,18 @@ log("\{pears}")
 ```
 
 There is no `stock["pear"]`, because the name might not be there. `keys()` returns names in the order they were added.
+
+When you need both the name and the value, loop over `entries()`. `map_values` replaces every value:
+
+```x 语句
+var stock: Map[String, I64] = Map.new()
+stock.insert(key: "apple", value: 3)
+for e in stock.entries() {
+    log("\{e.key}: \{e.value} left")
+}
+const doubled = stock.map_values(|n| n * 2)
+log("\{doubled}")
+```
 
 ## IDs that cannot be mixed up
 

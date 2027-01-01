@@ -2,6 +2,17 @@
 
 ## 还没有发布
 
+语言和标准库：
+
+- 位运算：`&` `|` `^` `~` `<<` `>>`，整数的 `count_ones`、`leading_zeros`、`trailing_zeros`、`rotate_left`、`rotate_right`，还有 `checked_*`、`wrapping_*` 和 `wrap[U8](x)`。位移和 `&` 这些混着写时要加括号。
+- `match` 可以写范围 `1..=9`、几个值 `1 | 2`、条件 `if`、列表 `[first, ..]`，也能直接对文字、字符和数字用。
+- 列表、表、文字、`Option`、`Result` 多了三十多个方法，例如 `slice`、`chunks`、`enumerate`、`filter_map`、`sorted_with`、`entries`、`trim_start`、`map`、`and_then`、`ok_or`。`Bytes` 可以写 `b[i]`。
+- 带约束的方法：`fn (s: Stack[T]) has[T: Eq](item: T)`。
+- `std.text` 多了 `split_once`、`strip_prefix`、`hex`、`parse_base`、`wrap_lines`、`words` 等；`std.math` 有整数的上下限、`is_nan`、`to_bits`。
+- 新模块 `std.bigint`（多大都放得下的整数）和 `std.decimal`（没有误差的小数，算钱用）。
+
+工具：
+
 - 语言服务器 `x lsp`：补全列出 `resource`、`remote`、`many`、`len`、`limit`、`quiet` 等上下文词；`reweave` 的大括号里给出 `replace`、`insert`、`retire`；膜里给出 `at`、`read`、`write`、`layered`、`shared`。
 - 编辑器插件 0.1.1（VS Code、IntelliJ 系列）：高亮跟上现在的语法，见[插件说明](editors/vscode/README.md#版本)。插件单独发布，不用等下一版工具链。
 

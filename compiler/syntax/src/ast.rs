@@ -414,6 +414,8 @@ pub struct Expr {
 pub enum UnOp {
     Neg,
     Not,
+    /// `~a`：每一位都取反。
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,6 +435,44 @@ pub enum BinOp {
     Mul,
     Div,
     Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+impl BinOp {
+    /// 源码里的写法。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BinOp::And => "and",
+            BinOp::Or => "or",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::Range => "..",
+            BinOp::RangeIncl => "..=",
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+        }
+    }
+
+    /// 按位运算和移位。
+    pub fn is_bit(self) -> bool {
+        matches!(self, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -456,6 +496,8 @@ pub enum ArmBody {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arm {
     pub pat: Pattern,
+    /// `模式 if 条件 => ...`：条件不成立时接着看后面的分支。
+    pub guard: Option<Expr>,
     pub body: ArmBody,
 }
 
@@ -465,6 +507,45 @@ pub enum Pattern {
     Lit(Expr),
     /// 选择的分支或新绑定（由语义分析区分），可带子模式。
     Name { path: Vec<Ident>, args: Option<Vec<Pattern>> },
+    /// `1..10`、`'a'..='z'`：整数或字符的一段。
+    Range { lo: Expr, hi: Expr, incl: bool },
+    /// `Point { x: 0, y, .. }`：只写字段名，就是把它绑定成同名的名字；没写全时要有 `..`。
+    Record { ty: Vec<Ident>, fields: Vec<(Ident, Pattern)>, rest: bool },
+    /// `[first, ..rest]`：`rest` 是 `..` 在第几项，和给中间那段起的名字。
+    List { items: Vec<Pattern>, rest: Option<(usize, Option<Ident>)>, pos: Pos },
+    /// `1 | 2`：几个里任意一个。
+    Or(Vec<Pattern>),
+}
+
+impl Pattern {
+    /// 报错时指的位置。
+    pub fn pos(&self) -> Pos {
+        match self {
+            Pattern::Wild(p) | Pattern::List { pos: p, .. } => *p,
+            Pattern::Lit(e) | Pattern::Range { lo: e, .. } => e.pos,
+            Pattern::Name { path: ids, .. } | Pattern::Record { ty: ids, .. } => ids.first().expect("名字至少有一段").pos,
+            Pattern::Or(ps) => ps.first().expect("至少有一个").pos(),
+        }
+    }
+
+    /// 里面的各个模式（不算自己）。
+    pub fn parts(&self) -> Vec<&Pattern> {
+        match self {
+            Pattern::Wild(_) | Pattern::Lit(_) | Pattern::Range { .. } => Vec::new(),
+            Pattern::Name { args, .. } => args.iter().flatten().collect(),
+            Pattern::Record { fields, .. } => fields.iter().map(|(_, p)| p).collect(),
+            Pattern::List { items: ps, .. } | Pattern::Or(ps) => ps.iter().collect(),
+        }
+    }
+
+    /// 自己直接写着的字面量。
+    pub fn lits(&self) -> Vec<&Expr> {
+        match self {
+            Pattern::Lit(e) => vec![e],
+            Pattern::Range { lo, hi, .. } => vec![lo, hi],
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

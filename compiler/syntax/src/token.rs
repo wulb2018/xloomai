@@ -71,6 +71,11 @@ pub enum P {
     DotDot,
     DotDotEq,
     At,
+    Amp,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
 }
 
 impl P {
@@ -105,6 +110,11 @@ impl P {
             P::DotDot => "..",
             P::DotDotEq => "..=",
             P::At => "@",
+            P::Amp => "&",
+            P::Caret => "^",
+            P::Tilde => "~",
+            P::Shl => "<<",
+            P::Shr => ">>",
         }
     }
 }

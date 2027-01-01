@@ -94,6 +94,48 @@ fn report(n: Option[I64]) {
 - 可以匹配整数、文字、字符、`true`/`false`，也可以一层套一层：`some(ok(n))`、`err(not_found(id))`。
 - 每种情况要做几件事时，用大括号。**大括号里不能得到值**，要得到值就写成一个表达式。
 
+模式可以写得更细：一段数、几种并列、记录的字段、列表的各项，还可以加条件。
+
+```x
+record Order {
+    total: I64
+    paid: Bool
+}
+
+fn grade(score: I64) -> String {
+    return match score {
+        90..=100 => "优"
+        60..90 => "及格"
+        n if n < 0 or n > 100 => "不对：\{n}"
+        _ => "不及格"
+    }
+}
+
+fn status(o: Order) -> String {
+    return match o {
+        Order { paid: true, .. } => "已付款"
+        Order { total: 0, .. } => "不用付"
+        Order { total, .. } => "还差 \{total}"
+    }
+}
+
+fn run(words: List[String]) -> String {
+    return match words {
+        [] | ["help"] => "用法"
+        ["add", name] => "加上 \{name}"
+        ["remove", ..names] => "去掉 \{names.len()} 个"
+        [other, ..] => "不认识 \{other}"
+    }
+}
+```
+
+- `60..90` 不含 90，`90..=100` 含 100。字符也可以：`'a'..='z'`。
+- `|` 表示几种里的任意一种。每一种绑定的名字要一样。
+- `if` 后面是条件。条件不成立，就接着看下面的。
+- 记录里写 `total`，就是把这个字段取出来用。没写全字段时，末尾写 `..`。
+- 列表里 `..` 表示中间随便有几项，`..names` 把它们放进一个新列表。
+- 从上往下找第一个合适的。有一行永远轮不到时，编译器会提醒。
+
 ## 列表
 
 ```x 语句
@@ -133,6 +175,9 @@ fn report(entries: List[Entry]) -> String {
 
 - `sorted_by` 按你说的字段从小到大排。前面加负号，就是从大到小。
 - `group_by` 得到一张表：每个分类对应一个列表。表的用法见下一节。
+- `sorted_with(|a, b| ...)` 自己说谁排在前面，可以按几个条件排。
+- `slice(start: 2, end: 5)` 取一段，`chunks(3)` 每三项一块，`unique()` 去掉重复的，`partition(|x| ...)` 分成符合的 `matched` 和其余的 `rest`。
+- 遍历时要知道是第几项，写 `for p in xs.enumerate() {`，用 `p.index` 和 `p.value`。
 - `find` 找第一个符合的，`count` 数有几个，`min_by`、`max_by` 找最小、最大的一项。
 - 全部方法见[速查表](11-reference.md)。它们都得到新的结果，原来的列表不变。
 - 列表是一份内容，不是一个“指向”：`const old = xs` 以后再改 `xs`，`old` 不变。传给函数的也一样。
@@ -151,6 +196,18 @@ log("\{pears}")
 ```
 
 没有 `stock["梨"]` 这种写法，因为这个名字可能不存在。`keys()` 的顺序就是放进去的顺序。
+
+名字和值都要时，遍历 `entries()`；`map_values` 把每个值换成新的：
+
+```x 语句
+var stock: Map[String, I64] = Map.new()
+stock.insert(key: "苹果", value: 3)
+for e in stock.entries() {
+    log("\{e.key} 有 \{e.value} 个")
+}
+const doubled = stock.map_values(|n| n * 2)
+log("\{doubled}")
+```
 
 ## 不会弄混的编号
 
