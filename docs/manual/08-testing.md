@@ -139,6 +139,7 @@ test "价格超出范围时不执行" {
 | 假线 | 代替 | 怎么布置 |
 |---|---|---|
 | `testing.FakeFolder` | `fs.Folder` | `put` 放文件，`content` 看内容，`read_only` 改成只能读 |
+| `testing.FakeTerminal` | `cli.Terminal` | `type_in` 准备输入，`output`、`errors` 看写出来的 |
 | `testing.FakeProgram` | `process.Program` | `answer`、`answer_failure` 准备结果，`calls` 看收到的参数 |
 | `testing.FakeHttp` | `net.Http` | `answer`、`refuse` 按网址准备回答，`slow_down` 变慢，`requests` 看收到的请求 |
 | `testing.FakeLive` | `net.Live` | `answer` 一块一块地给，`answer_bytes` 用字节给，`answer_with` 换状态码，`break_off` 中途断开 |

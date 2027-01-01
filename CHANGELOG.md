@@ -10,6 +10,7 @@
 - 带约束的方法：`fn (s: Stack[T]) has[T: Eq](item: T)`。
 - `std.text` 多了 `split_once`、`strip_prefix`、`hex`、`parse_base`、`wrap_lines`、`words` 等；`std.math` 有整数的上下限、`is_nan`、`to_bits`。
 - 新模块 `std.bigint`（多大都放得下的整数）和 `std.decimal`（没有误差的小数，算钱用）。
+- 新模块 `std.args`（读命令行参数，自动写帮助）和 `std.cli`（颜色、进度条、表格，终端接口 `Terminal`）。测试用的假终端 `testing.FakeTerminal`。`x run` 和 `xhost` 还没有提供 `cli.Terminal`。
 
 工具：
 

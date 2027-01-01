@@ -1,6 +1,6 @@
 # 内置方法和标准库
 
-目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io` · 18 哪些接口能直接用 · 19 `std.system` · 20 `std.os` · 21 `std.jobs` · 22 `std.net` 的底层接口 · 23 界面：`std.window`、`std.gui`、`std.web`、`std.graphics` · 24 声音和媒体：`std.voice`、`std.media` · 25 设备、凭据和本机通信：`std.devices`、`std.vault`、`std.ipc` · 26 发布和维护：`std.release`、`std.slots`、`std.admin` · 27 调用 C 写的库：`x abi` · 28 `std.bigint`、`std.decimal`
+目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io` · 18 哪些接口能直接用 · 19 `std.system` · 20 `std.os` · 21 `std.jobs` · 22 `std.net` 的底层接口 · 23 界面：`std.window`、`std.gui`、`std.web`、`std.graphics` · 24 声音和媒体：`std.voice`、`std.media` · 25 设备、凭据和本机通信：`std.devices`、`std.vault`、`std.ipc` · 26 发布和维护：`std.release`、`std.slots`、`std.admin` · 27 调用 C 写的库：`x abi` · 28 `std.bigint`、`std.decimal` · 29 `std.args`、`std.cli`
 
 `std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`，`std.fs`、`std.process` 见 `files.md`。这里没列出的函数就是没有，不要猜名字。
 
@@ -623,3 +623,42 @@ fn total(prices: List[String]) -> Result[String, text.NumErr] {
     return ok(sum.fixed(2))
 }
 ```
+
+## 29　`std.args`、`std.cli`
+
+读命令行参数，帮助自动写，不要自己拆 `argv`：
+
+```x
+use std.args
+use std.cli
+
+/// 一个命令和它的子命令。
+fn app() -> args.Command {
+    const out = args.value(name: "output", about: "Where to write.").short('o').default("out.txt")
+    const files = args.input(name: "file", about: "Files to read.").required().many()
+    return args.command(
+        name: "pics",
+        about: "Handles pictures.",
+        args: [args.flag(name: "verbose", about: "Say more.").short('v')],
+    ).version("1.0.0").with([
+        args.command(name: "pack", about: "Packs files.", args: [out, files]),
+        args.command(name: "list", about: "Lists files.", args: []),
+    ])
+}
+
+fn run(argv: List[String], term: Bool) -> Result[String, args.Stop] {
+    const got = app().parse(argv)?
+    const head = cli.paint(s: got.command, style: cli.Style.green, on: term)
+    if got.command != "pack" {
+        return ok("\{head}\n")
+    }
+    const rows = got.all("file").enumerate().map(|f| ["\{f.index + 1}", f.value])
+    return ok("\{head}\n\{cli.table(rows)}")
+}
+```
+
+- 声明，得到 `Arg`：`flag`（开关）、`value`（跟文字）、`number`（跟 `I64`）、`input`（位置参数），补充用 `.short('x')`、`.default("…")`、`.required()`、`.many()`。命令，得到 `Command`：`command(name:, about:, args:)`、`.version("…")`、`.with([子命令])`、`.help()`。
+- 结果 `Parsed`：`.command`（子命令，套着的是 `remote add`）、`has(名字)`、`count(名字)`、`get(名字)` → `Option[String]`、`number(名字)` → `Option[I64]`、`all(名字)` → `List[String]`。没有声明过的名字会断线。
+- `err(Stop)` 有 `.message`、`.code`：`code` 是 0（帮助、版本）时写到标准输出，是 2 时写到标准错误，然后用它退出。
+
+`std.cli`：`paint(s:, style:, on:)`，`Style` 有 `bold` `dim` `italic` `underline` `red` `green` `yellow` `blue` `magenta` `cyan` `gray`；`bar(done:, total:, width:)`；`progress(label:, done:, total:)` 就地更新的一行；`cells(s)` 占几格；`table(rows: List[List[String]])`。`Terminal@1` 的成员：`print(s)`、`print_error(s)`（都不自动换行）、`write(data: Bytes)`、`read_line()` → `Option[String]`、`read(max)` → `Bytes`、`is_terminal()`。测试用 `testing.FakeTerminal`。

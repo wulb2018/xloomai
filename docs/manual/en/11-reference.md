@@ -133,6 +133,8 @@ Write `use std.name` before using a module.
 | `std.random` | `seeded` `system_seed`. The generator `Random` has `int` `float` `pick` `shuffle` |
 | `std.encode` | `base64` `base64_url` `from_base64` `hex` `from_hex` `percent` `from_percent` |
 | `std.hash` | `sha256` `hmac_sha256` |
+| `std.args` | Reads command-line arguments and writes the help: `flag` `value` `number` `input` `command` |
+| `std.cli` | The terminal `Terminal`, color with `paint` and `Style`, progress with `bar` and `progress`, tables with `table`, display width with `cells` |
 | `std.csv` | `parse` `parse_table` `write` `write_table` |
 | `std.io` | `cursor` creates an in-memory `Cursor`, positioned with `SeekFrom`, with errors of type `IoErr`. `buffer` creates a bounded `Buffer`, with errors of type `BufferErr`. For reading, seeking, and sending and receiving bytes in pieces |
 | `std.ipc` | Local messages and shared mappings. `frame_length` tells how long a message is. See the [interface description](../../../spec/std.md#23stdipc) |
@@ -152,7 +154,7 @@ Write `use std.name` before using a module.
 | `std.system` | `Folder` returns file errors as `SystemErr`. `Readers` reads a `ReadChunk` using a `ReaderId`. `Program` reports `ProcessOutput` and `ProcessFailure` separately. Convert existing errors with `from_cursor`, `from_buffer`, `from_fs` and `from_process`. `Events` selects messages through `ChannelId`, `GroupId` and `WaitId`, and collects one `WaitEnd`. See the [rules and example](../../../spec/std.md#185events1). `remaining_bytes` computes a known difference, `wait_for_ready` suggests waiting, and `confirmed_not_started` checks for a failed start. None of the three retries |
 | `std.json` | `decode` `decode_strict` `encode` `pretty` `parse` `get` `to_value` `from_value` |
 | `std.net` | `Http` `Handler` `Request` `Response` `default_timeout`. Reading as it arrives: `Live` `Opened` `EventReader` `Event`. WebSocket: `Socket` `Message` |
-| `std.testing` | `call_json` `remove`, and the fakes `FakeFolder` `FakeSystemFolder` `FakeProgram` `FakeSystemProgram` `FakeHttp` `FakeLive` `FakeEvents` |
+| `std.testing` | `call_json` `remove`, and the fakes `FakeFolder` `FakeSystemFolder` `FakeProgram` `FakeSystemProgram` `FakeHttp` `FakeLive` `FakeEvents` `FakeTerminal` |
 | `std.upgrade` | `Refused` `last_failure` `inserted` |
 | `std.project` | `Project` `Change` `has_errors` |
 | `std.fs` | `Folder` `Entry` `FsErr` `join` |
