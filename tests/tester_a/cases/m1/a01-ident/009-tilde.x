@@ -1,6 +1,6 @@
-// case: 无法识别的字符 ~ 报错 X0001
+// case: 第 14 轮起 ~ 为按位取反运算符，语法合法
 // stage: syntax
-// expect: error X0001 @ 5
+// expect: ok
 fn f(x: I64) {
     const a = ~x
 }
