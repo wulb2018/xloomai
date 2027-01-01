@@ -14,18 +14,23 @@ In a terminal, `x run` and `xhost` include these. Grant them and they work:
 | `system.Readers` | Opens a file and reads it in parts | `--allow-read` |
 | `process.Program`, `system.Program` | Runs a program | `--allow-program` |
 | `project.Project` | Changes source, tests, compiles | `--allow-project` |
-| `cli.Terminal` | Input and output of a command-line program | Packages with `start` have it. Otherwise `--allow-console` |
+| `cli.Terminal`, `system.Console` | Input and output of a command-line program | Only for packages with `start`: the root package has it, dependencies need `--allow-console` |
+| `os.Environment` | Reads environment variables, arguments and the current directory | `--allow-env strand.key=NAME,NAME`, which grants only the variables you list |
+| `os.Files`, `os.Directory` | Read and write files in parts, walk folders | `--allow-read`, `--allow-write` |
+| `os.Changes` | Tells you when something in a folder changes | `--allow-read` |
+| `os.Sessions` | Runs a program and reads and writes it while it runs | `--allow-program` |
+| `system.Clock`, `system.Events` | A monotonic clock, and waiting for one of several things | Always available |
 
 `x run` and `xhost` do **not** include the following. Running them directly reports `missing dependency`. A program that embeds the X runtime has to provide them:
 
 | Module | Interfaces |
 |---|---|
-| `std.system` | `Console` (terminal), `Clock` (time zones and the monotonic clock), `Events` (waiting for one of several things) |
-| `std.os` | `Environment` (environment variables), `Files`, `Directory`, `Changes`, `Sessions` |
 | `std.net` | `Resolver`, `Listener`, `Tcp`, `Udp`, `Server` |
 | User interface | `window.Desktop`, `gui.Native`, `web.Browser`, `graphics.Graphics`, `graphics.Compute` |
 | Sound and media | `voice.Audio`, `voice.Speech`, `voice.Input`, `media.Media`, `media.Output` |
 | Others | `jobs.Supervisor`, `ipc.Links`, `ipc.Views`, several in `devices`, `vault` and `admin`, `slots.Launcher` |
+
+A few things do not work yet and return `permission_denied`: deleting files for good, creating links and changing permissions with `os.Directory` (moving to the recycle bin works), setting environment variables for a program in `os.Sessions`, and `directory` and `version` of `os.Environment`. `system.Clock` has no time zone table, so `zone` always returns `not_found`. Convert time zones with [`std.date`](11-reference.md).
 
 For software with windows and an icon that opens with a double-click, use the X IDE. You do not need to connect these interfaces yourself.
 
@@ -135,7 +140,7 @@ strand Main @1 {
 
 The first tool takes exactly one `List[String]`. With no return type the exit code is 0. An `I64` is the exit code. For a `Result`, an `err` is written to standard error and the exit code is 1. Ctrl-C removes every strand before the program exits. In a package with `start` you can still call a single tool with `x run count tool name=value`.
 
-Read and write the terminal with `cli.Terminal`. Strands in the root package have it right away. Those in dependencies need `--allow-console strand.key`. In tests, `testing.FakeTerminal` takes its place.
+Read and write the terminal with `cli.Terminal`. Strands in the root package have it right away. Those in dependencies need `--allow-console strand.key`. A package without `start` cannot have the terminal, because `x run` reads commands from it. Output to a pipe or a file is buffered, and is sent before waiting for new input and when the program ends. In tests, `testing.FakeTerminal` takes its place. [examples/pick](../../../examples/pick/README.md) is a complete program that picks the lines of standard input that contain a text (its notes are in Chinese).
 
 ## Command-line arguments and terminal text
 

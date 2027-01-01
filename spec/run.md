@@ -115,7 +115,7 @@ strand Main @1 {
 
 - 写和读都会等待，期间别的调用照常进来。读没有时间限制，等到有内容、结束或者线被拆出为止。
 - `read_line` 和 `read` 用同一个缓冲，可以混着用。一行最长 4 MiB，再长就断线。
-- 输出攒着写，读之前、程序结束时、满 64 KiB 时送出去。标准输出是终端时每次 `print` 都立即送出。
+- 输出攒着写，要等新的输入以前、程序结束时、满 64 KiB 时送出去。输入已经在缓冲里、不用等的时候不送，这样一边读一边写的程序才不慢。标准输出是终端时每次 `print` 都立即送出。
 - 下游关掉了管道（例如 `| head`）时，程序停下，退出码是 0，不报错。
 - 在 Windows 的终端里按 Unicode 读写，和代码页无关。标准输出、标准错误是终端时，颜色这样的 ANSI 控制序列直接有效；Windows 上由宿主打开这个功能，退出时还原。
 
@@ -125,10 +125,10 @@ strand Main @1 {
 |---|---|
 | `cli.Terminal@1` | 程序用 `start` 运行时，根包里的线直接就有，依赖包里的线要写 `--allow-console 线全名.键`。直接运行 `xhost` 时也这样写。第 2 节的两种运行方式不给，因为标准输入输出要用来传命令：写了 `--allow-console` 时退出码是 2 |
 | `system.Console@1` | 同上 |
-| `system.Clock@1`、`system.Events@1` | 直接就有。只计时、只在线内传消息，碰不到外面 |
-| `os.Environment@1` | `--allow-env 线全名.键=名字,名字`。只给列出来的变量，连同参数和当前目录。等号后面空着时只给参数和当前目录 |
-| `os.Files@1`、`os.Directory@1` | `--allow-read`、`--allow-write`，和 `fs.Folder@1` 一样 |
+| `system.Clock@1`、`system.Events@1` | 直接就有。只计时、只在线内传消息，碰不到外面。没有时区表，`zone` 返回 `not_found` |
+| `os.Environment@1` | `--allow-env 线全名.键=名字,名字`。只给列出来的变量，连同参数和当前目录。等号后面空着时只给参数和当前目录。`directory`、`version` 返回 `permission_denied` |
+| `os.Files@1`、`os.Directory@1` | `--allow-read`、`--allow-write`，和 `fs.Folder@1` 一样。能放进回收站；彻底删除、建链接、改权限返回 `permission_denied` |
 | `os.Changes@1` | `--allow-read` |
-| `os.Sessions@1` | `--allow-program`，和 `process.Program@1` 一样 |
+| `os.Sessions@1` | `--allow-program`，和 `process.Program@1` 一样。给子进程设环境变量返回 `permission_denied` |
 
 环境变量要逐个写出名字，因为里面常放着密钥。没有放行时，启动信息列出要加的选项。

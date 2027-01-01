@@ -77,3 +77,37 @@ test "按位数取整" {
     expect "\{math.round_to(x: 0.0 / 0.0, digits: 2)}" == "nan"
     expect math.floor_to(x: 1.0 / 0.0, digits: 2) == 1.0 / 0.0
 }
+
+test "字符的类别" {
+    expect "aé汉あªǅ".chars().filter(|c| not text.is_letter(c)).is_empty()
+    expect "1٣²Ⅷ_ 。😀".chars().filter(|c| text.is_letter(c)).is_empty()
+    expect text.from_chars("0９٣²Ⅷ½a".chars().filter(|c| text.is_digit(c))) == "0９٣"
+    expect "\{text.from_code(0x3000).unwrap_or('x')}\{text.from_code(0xa0).unwrap_or('x')}\t\r\n ".chars().filter(
+        |c| not text.is_space(c),
+    ).is_empty()
+    expect not text.is_space('_')
+    expect text.from_chars("aBéÉǅ汉1".chars().filter(|c| text.is_upper(c))) == "BÉ"
+    expect text.from_chars("aBéÉǅ汉1".chars().filter(|c| text.is_lower(c))) == "aé"
+}
+
+test "按看得见的字切开" {
+    expect text.graphemes("") == []
+    expect text.graphemes("a\r\n汉") == ["a", "\r\n", "汉"]
+    const family = "👨‍👩‍👧"
+    const flag = "🇯🇵"
+    const accent = text.nfd("é")
+    expect text.graphemes("\{family}\{flag}\{accent}") == [family, flag, accent]
+    expect family.chars().len() == 5
+    expect text.join(parts: text.graphemes("x\{accent}").reversed(), sep: "") == "\{accent}x"
+}
+
+test "规范化" {
+    expect text.nfd("é").chars().len() == 2
+    expect text.nfc(text.nfd("é")) == "é"
+    expect text.nfc("é") == "é"
+    expect text.nfd("가").chars().len() == 2
+    expect text.nfc("ﬁ１") == "ﬁ１"
+    expect text.nfkc("ﬁ１Ａ") == "fi1A"
+    expect text.nfkd("é１").chars().len() == 3
+    expect text.nfc("") == ""
+}

@@ -172,6 +172,29 @@ weave_counter() {
     echo "织入、换线、拆出正常"
 }
 
+# 命令行程序真的接在管道里跑：输出、退出码、读的一方提前走了。
+pipe_program() {
+    local out rc
+    out="$(printf 'The cat sat.\nA dog ran.\n' | "$X" run examples/pick -- -n dog 2>&1)"
+    rc=$?
+    if [ $rc -ne 0 ] || [ "$out" != "2:A dog ran." ]; then
+        printf '%s\n退出码 %s，应该是 0\n' "$out" "$rc"
+        return 1
+    fi
+    printf 'a\n' | "$X" run examples/pick -- zzz >/dev/null 2>&1
+    rc=$?
+    if [ $rc -ne 1 ]; then
+        echo "没有挑到时退出码是 $rc，应该是 1"
+        return 1
+    fi
+    out="$(seq 100000 | "$X" run examples/pick -- 1 2>&1 | head -n 1)"
+    if [ "$out" != "1" ]; then
+        printf '%s\n' "$out"
+        return 1
+    fi
+    echo "输出、退出码、提前关掉的管道都正常"
+}
+
 step "规范示例 x check spec/examples" last_line "$X" check spec/examples
 step "XIR 示例 x xir spec/xir-examples" last_line "$X" xir spec/xir-examples
 for t in tester_a tester_b; do
@@ -180,6 +203,7 @@ for t in tester_a tester_b; do
     fi
 done
 step "织入计数器 xhost" weave_counter
+step "命令行程序 x run examples/pick" pipe_program
 step "Rust 测试 cargo test" rust_tests
 
 echo

@@ -75,7 +75,20 @@
 | LC4 | `--` 和工具名、`--keep-tool`、`--yes`、`--json` 一起写；没有 `start` 的包写 `--` | 退出码 2，说明原因 |
 | LC5 | `x run 目录 工具 名字=值`，包里有 `start` | 照旧只调用一个工具 |
 | LC6 | 依赖包里的线要 `cli.Terminal` | 启动时列出 `--allow-console 线全名.键`；根包的不用写 |
-| LC7 | 运行时按 Ctrl-C | 程序先撤回再退出，退出码 130，临时目录里的镜像删掉了 |
+| LC7 | 运行时按 Ctrl-C | 程序先撤回再退出，攒着的输出也送出去，退出码 130，临时目录里的镜像删掉了 |
+| LC8 | 没有 `start` 的包、`x run 目录 工具 …`，写 `--allow-console` | 退出码 2，说明原因。没有写时照常运行，只是缺依赖；启动时也不提示加这个选项 |
+| LC9 | `--allow-env` 列出一部分变量，再读没有列出来的 | 列出来的读得到，别的是 `permission_denied` |
+
+## 文字函数（F30）
+
+规则见 [std.md](../../spec/std.md) 第 4 节，原生部分的范围见 [F20-codex.md](F20-codex.md)。
+
+| 编号 | 要测什么 | 应该看到 |
+|---|---|---|
+| LU1 | `is_letter`、`is_digit`、`is_space`、`is_upper`、`is_lower`，各类别的字符 | 和 F20-codex.md 的 CN1 一致 |
+| LU2 | `graphemes` 的结果接起来 | 和原文一样，随机的文字也是 |
+| LU3 | `nfc`、`nfd`、`nfkc`、`nfkd`，各做两次 | 第二次不变 |
+| LU4 | 用了这些函数的源码，`x build --xir 0.1` | 报错说要 XIR 0.2，不崩溃 |
 
 ## 英文报错（F59）
 

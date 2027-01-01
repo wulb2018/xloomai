@@ -152,6 +152,9 @@ fn checksum(data: List[U8]) -> U32 {
 | `lines(s: String)`、`words(s: String)` | `List[String]`；`words` 按空白切，不留空的 |
 | `wrap_lines(s: String, width: I64)` | `List[String]`，按词折行 |
 | `title(s: String)`、`reverse(s: String)` | `String` |
+| `is_letter(c: Char)`、`is_digit`、`is_space`、`is_upper`、`is_lower` | `Bool`，按 Unicode 的类别。`is_digit` 也认别国文字的数字；只要 `0` 到 `9` 就写 `c >= '0' and c <= '9'` |
+| `graphemes(s: String)` | `List[String]`，按看得见的一个字切开，表情和带附加符号的字母不拆散 |
+| `nfc(s: String)`、`nfd`、`nfkc`、`nfkd` | `String`，Unicode 规范化。比较、存用户输入的文字以前用 `nfc`，搜索用 `nfkc` |
 | `slice(s: String, start: I64, end: I64)` | `String`，按**字符**数，不含 `end`，超出的部分忽略 |
 | `from_chars(chars: List[Char])` | `String` |
 | `code(c: Char)`、`from_code(n: U32)` | `U32`、`Option[Char]` |
@@ -455,9 +458,10 @@ fn read_tag(data: Bytes) -> Result[Option[Bytes], io.BufferErr] {
 
 | 能用吗 | 接口 |
 |---|---|
-| `x run`、`xhost` 自带，放行就能用 | `system.Folder`、`system.Readers`（`--allow-read`、`--allow-write`）、`system.Program`（`--allow-program`），以及 `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`project.Project` |
-| 没有自带，直接运行报 `missing dependency` | 其余的全部，例如 `system.Console`、`os.Files`、`net.Tcp`、`gui.Native`、`voice.Audio` |
+| `x run`、`xhost` 自带，放行就能用 | `system.Folder`、`system.Readers`（`--allow-read`、`--allow-write`）、`system.Program`（`--allow-program`），`os.Files`、`os.Directory`（`--allow-read`、`--allow-write`），`os.Changes`（`--allow-read`），`os.Sessions`（`--allow-program`），`os.Environment`（`--allow-env 线.键=名字,名字`），`system.Clock`、`system.Events`（不用放行），`cli.Terminal`、`system.Console`（只给 `x.pack` 写了 `start` 的程序），以及 `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`project.Project` |
+| 没有自带，直接运行报 `missing dependency` | 其余的全部，例如 `net.Tcp`、`window.Desktop`、`gui.Native`、`voice.Audio` |
 
+- 做不到、会得到 `permission_denied` 的：`os.Directory` 彻底删除、建链接、改权限；给 `os.Sessions` 的程序设环境变量；`os.Environment` 的 `directory`、`version`。`system.Clock.zone` 总是 `not_found`。
 - 用户没有说明他的宿主提供这些接口时，不要用第二行的接口写应用。告诉用户做不到，或者换成网页、外部程序、X IDE 里的应用。
 - 这些模块里的普通函数和方法不用提供方，随处能用。
 - 用 `resource` 声明的接口（`Readers`、`Files`、`Sessions`、`Tcp` 等），打开时写 `resource 名字 = 键.open(...)?`，编号只能交回同一个键，最后 `close`。
@@ -492,7 +496,7 @@ fn read_error(problem: fs.FsErr) -> system.SystemErr {
 
 ### 终端与时间
 
-`std.system.Console@1` 的 `info` 区分 `Standard` 三路的 `Endpoint`，`TerminalSize` 用字符格数。输入的 `InputMode.hidden` 只对终端生效，不能回退到普通回显。`read`、`write`、`flush` 需要 fire。`Clock@1` 的 `tick` 与 `sleep_until` 配合 `std.time.deadline` 和 `Deadline.remaining`，不把墙钟时间用于超时。两种接口都需要宿主提供。
+`std.system.Console@1` 的 `info` 区分 `Standard` 三路的 `Endpoint`，`TerminalSize` 用字符格数。输入的 `InputMode.hidden` 只对终端生效，不能回退到普通回显。`read`、`write`、`flush` 需要 fire。`Clock@1` 的 `tick` 与 `sleep_until` 配合 `std.time.deadline` 和 `Deadline.remaining`，不把墙钟时间用于超时。
 
 `Clock.zone` 返回带版本的 `std.date.ZoneTable`。每条 `Transition` 给出变更时刻与新偏移。用 `offset_at` 查询偏移，用 `resolve` 将本地日历值转成 `Resolution`。明确处理 skipped、unique、repeated 和 `ZoneErr`，不可把范围不足当作跳时。
 

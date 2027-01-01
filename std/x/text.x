@@ -444,7 +444,7 @@ pub fn words(s: String) -> List[String] {
     var out: List[String] = []
     var b: List[Char] = []
     for c in s.chars() {
-        if "\{c}".trim().is_empty() {
+        if is_space(c) {
             if not b.is_empty() {
                 out.push(from_chars(b))
                 b.clear()
@@ -465,7 +465,7 @@ pub fn title(s: String) -> String {
     var start = true
     for c in s.chars() {
         const one = "\{c}"
-        if one.trim().is_empty() {
+        if is_space(c) {
             out.push(one)
             set start = true
         } else if start {
@@ -478,7 +478,48 @@ pub fn title(s: String) -> String {
     return join(parts: out, sep: "")
 }
 
-/// 字符倒过来排。带附加符号的字母、表情会拆散。
+/// 字符倒过来排。带附加符号的字母、表情会拆散，不想拆散时把 `graphemes` 的结果倒过来。
 pub fn reverse(s: String) -> String {
     return from_chars(s.chars().reversed())
 }
+
+/// 是不是字母：各国文字的字母、汉字、假名都算，数字、标点、表情不算。
+pub native fn is_letter(c: Char) -> Bool
+
+/// 是不是十进制数字。别国文字的数字（`٣`）也算，`²`、`Ⅷ` 不算；只认 `0` 到 `9` 时自己比较。
+pub native fn is_digit(c: Char) -> Bool
+
+/// 是不是空白，和 `trim` 去掉的一样。换行、全角空格也算。
+pub native fn is_space(c: Char) -> Bool
+
+/// 是不是大写字母。汉字这样不分大小写的，这个和 `is_lower` 都是 false。
+pub native fn is_upper(c: Char) -> Bool
+
+/// 是不是小写字母。
+pub native fn is_lower(c: Char) -> Bool
+
+/// 按看得见的一个字切开：带附加符号的字母、由几个字符拼成的表情不拆散。接起来和 `s` 一样。
+pub native fn graphemes(s: String) -> List[String]
+
+/// 规范化成 NFC：看上去一样的字写成同一种，能合成一个字符的合起来。存文字、比较文字以前用这个。
+pub fn nfc(s: String) -> String {
+    return normalize(s: s, form: 0)
+}
+
+/// 规范化成 NFD：同 `nfc`，但是都拆开，`é` 是 `e` 加一个附加符号。
+pub fn nfd(s: String) -> String {
+    return normalize(s: s, form: 1)
+}
+
+/// 规范化成 NFKC：同 `nfc`，并且把全角字母、连写这样的变体换成普通的写法。搜索时用，会丢掉区别。
+pub fn nfkc(s: String) -> String {
+    return normalize(s: s, form: 2)
+}
+
+/// 规范化成 NFKD：同 `nfkc`，但是都拆开。
+pub fn nfkd(s: String) -> String {
+    return normalize(s: s, form: 3)
+}
+
+/// `form` 是 0 到 3。
+native fn normalize(s: String, form: I64) -> String

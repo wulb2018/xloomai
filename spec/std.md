@@ -60,8 +60,11 @@ v0.1 要原生部分提供的函数：
 | `@native.random_system_seed` | `(ptr) -> (i64)` | 系统给的随机的 64 位，每次不同；`x test` 的测试宿主总是给 1（T6） |
 | `@native.hash_sha256` | `(ptr, ptr, ptr) -> ()` | 结果槽、`Bytes`：SHA-256，结果是 32 个字节的 `Bytes`（T6） |
 | `@native.hash_hmac_sha256` | `(ptr, ptr, ptr, ptr) -> ()` | 结果槽、密钥、内容：HMAC-SHA-256（T6） |
+| `@native.text_is_letter`、`text_is_digit`、`text_is_space`、`text_is_upper`、`text_is_lower` | `(ptr, i32) -> (i8)` | 第 4 节的字符类别（F30） |
+| `@native.text_graphemes` | `(ptr, ptr) -> (ptr)` | 按扩展字形簇切开，结果是 `List[String]`（F30） |
+| `@native.text_normalize` | `(ptr, ptr, ptr, i64) -> ()` | 结果槽、`String`、形式：0 到 3 依次是 NFC、NFD、NFKC、NFKD，别的断线（F30） |
 
-最后四个只用于 `xir 0.2`。
+从 `date_offset_at` 起的都只用于 `xir 0.2`。
 
 ## 3　`std.math`
 
@@ -103,6 +106,9 @@ v0.1 要原生部分提供的函数：
 | `wrap_lines(s: String, width: I64) -> List[String]` | 按空白分成词，排成每行最多 `width` 个字符；比 `width` 长的词自己占一行。原来的换行保留 |
 | `title(s: String) -> String` | 每个词第一个字符大写，其余小写 |
 | `reverse(s: String) -> String` | 字符倒过来排 |
+| `is_letter(c: Char) -> Bool`、`is_digit`、`is_space`、`is_upper`、`is_lower` | 按 Unicode 的总类别：字母是 L 开头的，数字只有 Nd，大写 Lu，小写 Ll。空白看 White_Space，和 `trim` 一样 |
+| `graphemes(s: String) -> List[String]` | 按扩展字形簇（UAX #29）切开，接起来和 `s` 一样；空串没有 |
+| `nfc(s: String) -> String`、`nfd`、`nfkc`、`nfkd` | 四种 Unicode 规范化（UAX #15） |
 | `lines(s: String) -> List[String]` | 按 `\n` 或 `\r\n` 切开；末尾的换行不多出空行；空串没有行 |
 | `slice(s: String, start: I64, end: I64) -> String` | 第 `start` 到 `end`（不含）个字符；超出范围的部分忽略 |
 | `from_chars(chars: List[Char]) -> String` | 把字符连成字符串 |

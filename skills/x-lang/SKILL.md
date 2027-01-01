@@ -491,7 +491,7 @@ strand Notify @1 {
 
 不要编造这些模块，编译不过，或者编译过了也不能运行：
 
-- **环境变量、命令行参数、标准输入**：`x run` 的程序读不到。配置通过工具或 `keep` 传进来。
+- **命令行参数、标准输入**：只有 `x.pack` 里写了 `start` 的命令行程序读得到（`references/stdlib.md` 第 29 节）。**环境变量**用 `os.Environment`，要写 `--allow-env` 列出名字。别的程序，配置通过工具或 `keep` 传进来。
 - **没有**正则、加密解密、数据库、压缩、线程和锁、异常、反射、自己写的宏。需要时用外部程序（`process.Program`）或网络服务。
 - 不能打开任意路径、运行任意命令。一个依赖就是用户放行的一个文件夹、一个程序。
 
@@ -499,8 +499,8 @@ strand Notify @1 {
 
 | | 接口 |
 |---|---|
-| `x run`、`xhost` 自带，放行就能用 | `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`system.Folder`、`system.Readers`、`system.Program`、`project.Project`；命令行程序的 `cli.Terminal`（`x.pack` 里写 `start`，见 `references/stdlib.md` 第 29 节）；网页由自己的线 `give` 一个 `net.Handler` |
-| 只有专门的宿主才提供，直接运行报 `missing dependency` | `system` 的 `Console` `Clock` `Events`；`os` 的 `Environment` `Files` `Directory` `Changes` `Sessions`；`net` 的 `Resolver` `Listener` `Tcp` `Udp` `Server`；`window`、`gui`、`web`、`graphics`、`voice`、`media`、`devices`、`vault`、`ipc`、`admin`、`slots` 的全部接口；`jobs.Supervisor` |
+| `x run`、`xhost` 自带，放行就能用 | `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`system.Folder`、`system.Readers`、`system.Program`、`project.Project`、`os.Environment`、`os.Files`、`os.Directory`、`os.Changes`、`os.Sessions`；`system.Clock`、`system.Events`（不用放行）；命令行程序的 `cli.Terminal`、`system.Console`（`x.pack` 里写 `start`，见 `references/stdlib.md` 第 29 节）；网页由自己的线 `give` 一个 `net.Handler` |
+| 只有专门的宿主才提供，直接运行报 `missing dependency` | `net` 的 `Resolver` `Listener` `Tcp` `Udp` `Server`；`window`、`gui`、`web`、`graphics`、`voice`、`media`、`devices`、`vault`、`ipc`、`admin`、`slots` 的全部接口；`jobs.Supervisor` |
 
 - 随处能用的模块：`math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`io`（内存游标和有界缓冲）、`json`、`testing`、`upgrade`。第二行那些模块里的普通函数也能用，例如 `jobs` 算排期、`os` 拆路径。
 - 做窗口：在 X IDE 里做成应用，或者写成网页（`net.Handler`）。不要用 `gui`、`window` 写一个运行不了的程序交给用户。

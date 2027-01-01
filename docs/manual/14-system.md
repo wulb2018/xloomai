@@ -14,18 +14,23 @@
 | `system.Readers` | 打开一个文件，分几次读 | `--allow-read` |
 | `process.Program`、`system.Program` | 运行一个程序 | `--allow-program` |
 | `project.Project` | 改源码、测试、编译 | `--allow-project` |
-| `cli.Terminal` | 命令行程序的输入输出 | 有 `start` 的包直接有，别的写 `--allow-console` |
+| `cli.Terminal`、`system.Console` | 命令行程序的输入输出 | 只给有 `start` 的包：根包直接有，依赖包写 `--allow-console` |
+| `os.Environment` | 读环境变量、参数和当前目录 | `--allow-env 线.键=名字,名字`，只给列出来的变量 |
+| `os.Files`、`os.Directory` | 分段读写文件、遍历文件夹 | `--allow-read`、`--allow-write` |
+| `os.Changes` | 文件夹里有变动时通知你 | `--allow-read` |
+| `os.Sessions` | 运行一个程序，边跑边读写它 | `--allow-program` |
+| `system.Clock`、`system.Events` | 单调时钟，等几件事里的一件 | 直接有 |
 
-下面这些 `x run` 和 `xhost` **没有自带**。直接运行会说`missing dependency`，要由嵌入 X 运行时的程序来提供：
+下面这些 `x run` 和 `xhost` **没有自带**。直接运行会说 `missing dependency`，要由嵌入 X 运行时的程序来提供：
 
 | 模块 | 接口 |
 |---|---|
-| `std.system` | `Console`（终端）、`Clock`（时区和单调时钟）、`Events`（选择等待） |
-| `std.os` | `Environment`（环境变量）、`Files`、`Directory`、`Changes`、`Sessions` |
 | `std.net` | `Resolver`、`Listener`、`Tcp`、`Udp`、`Server` |
 | 界面 | `window.Desktop`、`gui.Native`、`web.Browser`、`graphics.Graphics`、`graphics.Compute` |
 | 声音和媒体 | `voice.Audio`、`voice.Speech`、`voice.Input`、`media.Media`、`media.Output` |
 | 其他 | `jobs.Supervisor`、`ipc.Links`、`ipc.Views`、`devices` 的几个、`vault` 的几个、`admin` 的几个、`slots.Launcher` |
+
+有几处现在做不到，会得到 `permission_denied`：`os.Directory` 彻底删除文件、建链接、改权限（放进回收站可以），给 `os.Sessions` 的程序设环境变量，`os.Environment` 的 `directory` 和 `version`。`system.Clock` 没有时区表，`zone` 总是 `not_found`，换算时区用 [`std.date`](11-reference.md)。
 
 想要窗口、图标、双击就开的软件，用 X IDE 做，不用自己接这些接口。
 
@@ -135,7 +140,7 @@ strand Main @1 {
 
 开头的工具只有一个 `List[String]` 参数。不写返回类型，退出码是 0；返回 `I64`，就是退出码；返回 `Result`，`err` 时把错误写到标准错误，退出码是 1。按 Ctrl-C 时先拆出全部的线再退出。包里有 `start` 时，仍然可以用 `x run count 工具 名字=值` 单独调用一个工具。
 
-读写终端用 `cli.Terminal`，根包里的线直接就有，依赖包里的要写 `--allow-console 线全名.键`。测试时用 `testing.FakeTerminal` 代替它。
+读写终端用 `cli.Terminal`，根包里的线直接就有，依赖包里的要写 `--allow-console 线全名.键`。没有 `start` 的包拿不到终端，因为 `x run` 要用它来读命令。输出接到管道或文件时会攒着写，等新的输入以前、程序结束时才送出去。测试时用 `testing.FakeTerminal` 代替它。完整的例子见 [examples/pick](../../examples/pick/README.md)，从标准输入里挑出有某段文字的行。
 
 ## 命令行参数和终端上的文字
 
