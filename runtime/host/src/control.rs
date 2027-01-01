@@ -12,15 +12,15 @@ use x_agent::{Draft, Notice, Resident, Response, Tools};
 use x_runtime::{Allow, Approval, DownCode, Event, Health, Place, Runtime, StrandId};
 
 /// 主线程隔多久看一次事件和要不要停。
-const TICK: Duration = Duration::from_millis(50);
+pub(crate) const TICK: Duration = Duration::from_millis(50);
 /// 命令行没有写 `--wait-ms` 时，命令最多等线激活这么久。
-const WAIT: Duration = Duration::from_secs(10);
+pub(crate) const WAIT: Duration = Duration::from_secs(10);
 
 /// 织入体、条件块一直在计算时，等它这么久就先去做别的。
-const PATIENCE: Duration = Duration::from_millis(50);
+pub(crate) const PATIENCE: Duration = Duration::from_millis(50);
 
 /// 停下时最多等这么久。撤销里的死循环、没完没了的递归取消不了，只能连同进程一起结束。
-const STOP: Duration = Duration::from_secs(5);
+pub(crate) const STOP: Duration = Duration::from_secs(5);
 
 /// 要一直运行的常驻工具：第几个镜像、工具名、参数。
 pub type Keep = (usize, String, String);
@@ -325,12 +325,12 @@ impl<'r> Host<'r> {
             "allow" => {
                 let (strand, key) = self.dependency(req)?;
                 let allow = if req.fields.contains_key("program") {
-                    Allow::Program(req.take("program", "the path of a program")?)
+                    Allow::Tool(req.take("program", "the path of a program")?)
                 } else {
                     if !req.fields.contains_key("folder") {
                         return Err("`allow` needs `folder`, `program` or `insert`".into());
                     }
-                    Allow::Folder {
+                    Allow::Place {
                         dir: req.take("folder", "the path of a folder")?,
                         can_write: req.flag("write")?,
                     }
@@ -508,7 +508,9 @@ impl<'r> Host<'r> {
                         DownCode::MissingDependency => "missing_dependency",
                         DownCode::SavedData => "saved_data",
                     });
-                    self.console.broke(Some(&name), reason, code, at)
+                    let hint = crate::hints(self.rt, id, false);
+                    let reason = format!("{reason}{hint}");
+                    self.console.broke(Some(&name), &reason, code, at)
                 }
                 _ => self
                     .console
@@ -573,7 +575,7 @@ impl<'r> Host<'r> {
 }
 
 /// 日志写到标准错误。正常的织入和拆出不写，免得淹没应用自己的日志。
-fn log(event: &Event) {
+pub(crate) fn log(event: &Event) {
     let line = match event {
         Event::Log { name, msg, .. } => format!("{name}: {msg}"),
         Event::Fault { name, detail, .. } => format!("{name} broke: {detail}"),

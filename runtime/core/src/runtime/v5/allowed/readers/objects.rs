@@ -552,16 +552,27 @@ impl Call<'_> {
         input: &Slot,
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
-        let What::Objects(_, root, owner, listing) = &site.what else {
-            return Err("invalid object grant".into());
+        let (root, listing) = match &site.what {
+            What::Objects(_, root, owner, listing) => {
+                if *owner.get_or_init(|| self.vm.id) != self.vm.id {
+                    return Err("the object interface has to be granted again".into());
+                }
+                (root.clone(), listing.clone())
+            }
+            What::Folder(_, Some(root)) => (root.clone(), None),
+            _ => return Err("invalid object grant".into()),
         };
-        if *owner.get_or_init(|| self.vm.id) != self.vm.id {
-            return Err("the object interface has to be granted again".into());
-        }
-        let root = root.clone();
+        // 人放行的文件夹里可能有宿主自己的数据，和 std.fs.Folder 一样不给。
+        let own = match &site.what {
+            What::Folder(..) => self.vm.st().own_places(),
+            _ => vec![],
+        };
+        let protect = move |root: &Root| {
+            let own: Vec<_> = own.iter().filter_map(|p| files::real(p)).collect();
+            root.protect(&own)
+        };
         let data = contract.abi().1.encode(input, mem)?;
         if contract == Contract::Directory {
-            let listing = listing.clone();
             let Some(turn) = self.turn(&site).await else {
                 return Ok(Reply::Cancelled);
             };
@@ -569,6 +580,7 @@ impl Call<'_> {
                 let reply = if turn.stop.stopped() {
                     vec![]
                 } else {
+                    protect(&root);
                     directory(&root, member, &data, listing.as_deref())
                         .unwrap_or_else(|e| problem(DIRECTORY[member], e, None, None))
                 };
@@ -598,6 +610,7 @@ impl Call<'_> {
                 if turn.stop.stopped() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
+                protect(&root);
                 let file = if changes {
                     let mut input = Input::new(&data);
                     let names = path(&mut input)?;
@@ -671,6 +684,7 @@ impl Call<'_> {
             if turn.stop.stopped() || loan.handle.closed() {
                 return None;
             }
+            protect(&root);
             let (reply, next) = match &mut loan.held.as_mut().unwrap().file {
                 Device::Object(file) => operation(&root, file, member, &data[8..]),
                 Device::Watch(w) => observe(&root, w, member, &data[8..], || {

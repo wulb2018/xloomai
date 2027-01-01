@@ -486,7 +486,9 @@ impl Inner {
     }
     /// 没有别的线提供时，宿主会不会向这根线提供这个依赖。线可以还没有织入。
     fn hosted(&self, name: &str, waits: bool, need: &Need) -> bool {
-        self.nets(waits, need) || self.given(name, waits, need).is_some()
+        self.nets(waits, need)
+            || self.given(name, waits, need).is_some()
+            || waits && self.allowed.basic(&need.iface)
     }
 
     /// 目标视图（定义 53）：退役或依赖不满足时为 None。
@@ -994,6 +996,9 @@ impl Runtime {
         let Header { name, needs, gives } = header;
         let id = inner.next_id;
         inner.next_id += 1;
+        if plan.waits() {
+            inner.allowed.prepare(&name, &needs);
+        }
         inner.strands.insert(
             id,
             Strand {
@@ -1882,6 +1887,11 @@ impl Runtime {
         }
     }
 
+    /// 让正停在 [`Runtime::run_until`] 里的线程马上再看一次它的条件。
+    pub fn nudge(&self) {
+        self.wakeups.notify();
+    }
+
     /// 编排线程等待唤醒：反复推进生命周期，直到 `done` 成立或超时。返回 `done` 是否成立。
     pub fn run_until(&self, timeout: Duration, done: impl Fn(&Runtime) -> bool) -> bool {
         let deadline = Instant::now() + timeout;
@@ -2006,6 +2016,18 @@ impl Runtime {
         } else {
             vec![]
         }
+    }
+
+    /// 同 [`Runtime::missing`]，只有依赖，是键和接口的全名，宿主据此说怎样补上。
+    pub fn missing_needs(&self, id: StrandId) -> Vec<(String, String)> {
+        let st = self.st();
+        if !st.strands.contains_key(&id) {
+            return vec![];
+        }
+        let needs = st.lacking(id);
+        needs
+            .map(|n| (n.key.clone(), n.iface.name.clone()))
+            .collect()
     }
 
     /// 线现在用不了的原因里，宿主要区别对待的几种，给程序看。

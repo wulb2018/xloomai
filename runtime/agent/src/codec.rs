@@ -1,5 +1,5 @@
 //! 只按镜像内 XIR 类型表计算布局，外部 Schema 不参与指针或大小计算。
-use crate::schema;
+use crate::{program::Exit, schema};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 use x_runtime::guard;
@@ -480,20 +480,177 @@ impl<'a> Codec<'a> {
             },
         })
     }
+    /// 程序开头的返回值。签名已经检查过。
+    pub fn exit(&mut self, t: &XType, src: &[u8]) -> Result<Exit, String> {
+        Ok(match (name(t), args(t)) {
+            ("Unit", _) => Exit::Code(0),
+            ("I64", _) => Exit::Code(i64::from_le_bytes(get(src)?)),
+            (_, a) => {
+                let at = self.payload(a)?;
+                let slot = src.get(at..).ok_or("return slot out of bounds")?;
+                match u32::from_le_bytes(get(src)?) {
+                    0 => return self.exit(&a[0], slot),
+                    1 => {
+                        let mut text = String::new();
+                        self.text(&a[1], slot, false, 0, &mut text)?;
+                        Exit::Failed(text)
+                    }
+                    _ => return Err("invalid Result tag".into()),
+                }
+            }
+        })
+    }
+
+    /// 插值的写法（types.md 3.2）。`inner` 表示写在别的值里面，字符串要加引号。
+    fn text(
+        &mut self,
+        t: &XType,
+        src: &[u8],
+        inner: bool,
+        d: usize,
+        out: &mut String,
+    ) -> Result<(), String> {
+        if d > 192 {
+            return Err("the returned value is nested too deeply or has a cycle".into());
+        }
+        let a = args(t);
+        let k = name(t);
+        let at = |offset: usize| src.get(offset..).ok_or("returned field out of bounds");
+        let tag = || get(src).map(u32::from_le_bytes).map(|i| i as usize);
+        // 分支里的值，没有时只写名字。
+        let mut case = |this: &mut Self, name: &str, fields: &[(&XType, usize)]| {
+            out.push_str(name);
+            for (i, (t, offset)) in fields.iter().enumerate() {
+                out.push_str(if i == 0 { "(" } else { ", " });
+                this.text(t, at(*offset)?, true, d + 1, out)?;
+            }
+            if !fields.is_empty() {
+                out.push(')')
+            }
+            Ok::<(), String>(())
+        };
+        match k {
+            "Unit" => out.push_str("()"),
+            "RangeErr" | "OverBudget" => out.push_str(k),
+            // 和 std/native 的 fmt_f32、fmt_f64 一样。
+            "F32" => match f32::from_le_bytes(get(src)?) {
+                x if x.is_nan() => out.push_str("nan"),
+                x => out.push_str(&format!("{x:?}")),
+            },
+            "F64" => match f64::from_le_bytes(get(src)?) {
+                x if x.is_nan() => out.push_str("nan"),
+                x => out.push_str(&format!("{x:?}")),
+            },
+            "Tokens" => out.push_str(&format!("{}tok", i64::from_le_bytes(get(src)?))),
+            "Duration" => match i64::from_le_bytes(get(src)?) {
+                0 => out.push_str("0s"),
+                n => out.push_str(&schema::duration(n)),
+            },
+            "Bytes" => {
+                let data = self.copy(
+                    usize::from_le_bytes(get(src)?),
+                    usize::from_le_bytes(get(at(8)?)?),
+                )?;
+                out.push_str("0x");
+                data.iter().for_each(|b| out.push_str(&format!("{b:02x}")));
+            }
+            "Bool" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "Char"
+            | "String" => match self.read(t, src, d)? {
+                Value::String(s) if inner && k == "String" => out.push_str(&format!("\"{s}\"")),
+                Value::String(s) => out.push_str(&s),
+                v => out.push_str(&v.to_string()),
+            },
+            "List" | "Map" => {
+                let (stride, off) = self.elements(a)?;
+                let (bytes, n) = self.items(usize::from_le_bytes(get(src)?), stride, 1)?;
+                out.push(if a.len() == 1 { '[' } else { '{' });
+                for i in 0..n {
+                    let item = &bytes[i * stride..(i + 1) * stride];
+                    if i != 0 {
+                        out.push_str(", ")
+                    }
+                    self.text(&a[0], item, true, d + 1, out)?;
+                    if let Some(value) = a.get(1) {
+                        out.push_str(": ");
+                        self.text(value, &item[off..], true, d + 1, out)?;
+                    }
+                }
+                out.push(if a.len() == 1 { ']' } else { '}' });
+            }
+            "Preview" => self.text(&a[0], src, inner, d + 1, out)?,
+            "Option" | "Result" => {
+                let p = self.payload(a)?;
+                let (name, value) = match (k, tag()?) {
+                    ("Option", 0) => ("none", None),
+                    ("Option", 1) => ("some", Some(&a[0])),
+                    ("Result", 0) => ("ok", Some(&a[0])),
+                    ("Result", 1) => ("err", Some(&a[1])),
+                    _ => return Err(format!("invalid {k} tag")),
+                };
+                let fields: Vec<_> = value.into_iter().map(|t| (t, p)).collect();
+                case(self, name, &fields)?
+            }
+            "|" => {
+                let p = self.payload(a)?;
+                let branch = a.get(tag()?).ok_or("invalid union tag")?;
+                self.text(branch, at(p)?, inner, d + 1, out)?
+            }
+            _ => match self.kind(t)? {
+                TypeKind::Distinct { base } => {
+                    self.text(&xtype::parse(base)?, src, inner, d + 1, out)?
+                }
+                TypeKind::Record { fields, .. } => {
+                    out.push_str(k.rsplit('.').next().unwrap_or(k));
+                    out.push_str(" { ");
+                    for (i, f) in fields.iter().enumerate() {
+                        if i != 0 {
+                            out.push_str(", ")
+                        }
+                        out.push_str(&f.name);
+                        out.push_str(": ");
+                        let slot = at(f.offset as usize)?;
+                        self.text(&xtype::parse(&f.ty)?, slot, true, d + 1, out)?;
+                    }
+                    out.push_str(" }");
+                }
+                TypeKind::Choice { variants, .. } => {
+                    let v = variants.get(tag()?).ok_or("invalid choice tag")?;
+                    let types = v
+                        .fields
+                        .iter()
+                        .map(|f| Ok((xtype::parse(&f.ty)?, f.offset as usize)))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let fields: Vec<_> = types.iter().map(|(t, o)| (t, *o)).collect();
+                    case(self, &v.name, &fields)?
+                }
+            },
+        }
+        Ok(())
+    }
+
+    /// 列表或映射的各项，连同项数。`cost` 是每项至少占多少预算。
+    fn items(
+        &mut self,
+        ptr: usize,
+        stride: usize,
+        cost: usize,
+    ) -> Result<(Vec<u8>, usize), String> {
+        if ptr == 0 {
+            return Ok((vec![], 0));
+        }
+        let header = self.copy(ptr, 24)?;
+        let n = usize::from_le_bytes(get(&header[8..])?);
+        let cap = usize::from_le_bytes(get(&header[16..])?);
+        if n > cap || n > self.remaining / cost {
+            return Err("invalid list length, or the list is too long".into());
+        }
+        let data = usize::from_le_bytes(get(&header)?);
+        let size = n.checked_mul(stride).ok_or("list length overflow")?;
+        Ok((self.copy(data, size)?, n))
+    }
     fn read_sequence(&mut self, a: &[XType], ptr: usize, d: usize) -> Result<Value, String> {
         let (stride, off) = self.elements(a)?;
-        let (data, n) = if ptr == 0 {
-            (0, 0)
-        } else {
-            let header = self.copy(ptr, 24)?;
-            let n = usize::from_le_bytes(get(&header[8..])?);
-            let cap = usize::from_le_bytes(get(&header[16..])?);
-            if n > cap || n > self.remaining / std::mem::size_of::<Value>() {
-                return Err("invalid list length, or the list is too long".into());
-            }
-            (usize::from_le_bytes(get(&header)?), n)
-        };
-        let bytes = self.copy(data, n.checked_mul(stride).ok_or("list length overflow")?)?;
+        let (bytes, n) = self.items(ptr, stride, std::mem::size_of::<Value>())?;
         let mut items = vec![];
         let mut map = Map::new();
         let strings = a.len() == 2 && name(&a[0]) == "String";

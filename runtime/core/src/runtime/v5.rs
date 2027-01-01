@@ -23,7 +23,7 @@ pub(crate) mod remote;
 pub mod testing;
 mod tools;
 pub use allowed::{
-    Allow, Console, Environment, EventWake, LocalDrain, NativeAdapter, Startup, Zone,
+    Allow, Console, Environment, EventWake, LocalDrain, NativeAdapter, Startup, Stdio, Zone,
 };
 pub use allowed::{Browser, Desktop};
 pub use allowed::Identity;

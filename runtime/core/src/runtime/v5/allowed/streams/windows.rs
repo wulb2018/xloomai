@@ -16,6 +16,38 @@ unsafe extern "system" {
     fn GetCurrentThreadId() -> u32;
     fn OpenThread(access: u32, inherit: i32, id: u32) -> *mut c_void;
 }
+/// 宿主自己的标准输入输出，各复制一份。没有接上的为空。
+pub(super) fn standard() -> Console {
+    use std::os::windows::io::{AsHandle, BorrowedHandle};
+    let copy = |h: BorrowedHandle<'_>| h.try_clone_to_owned().ok().map(File::from);
+    Console {
+        input: copy(io::stdin().as_handle()),
+        output: copy(io::stdout().as_handle()),
+        diagnostic: copy(io::stderr().as_handle()),
+    }
+}
+/// 让终端认 ANSI 控制序列。只动原来没有打开的。
+pub(super) struct Ansi(Vec<(File, u32)>);
+impl Ansi {
+    pub fn enable() -> Self {
+        let ports = standard();
+        let found = [ports.output, ports.diagnostic].into_iter().flatten();
+        Self(
+            found
+                .filter_map(|f| {
+                    let mode = get(&f).ok().filter(|m| m & 4 == 0)?;
+                    set(&f, mode | 4).ok()?;
+                    Some((f, mode))
+                })
+                .collect(),
+        )
+    }
+    pub fn restore(&mut self) {
+        for (f, mode) in self.0.drain(..) {
+            let _ = set(&f, mode);
+        }
+    }
+}
 fn get(f: &File) -> io::Result<u32> {
     let mut v = 0;
     // SAFETY: live console handle, writable DWORD.

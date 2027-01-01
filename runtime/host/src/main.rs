@@ -1,6 +1,7 @@
 //! 按命令行顺序操作可信镜像，退出前统一拆出。`--control` 时一直运行，从标准输入收命令。
 mod control;
 mod keys;
+mod start;
 use std::collections::{BTreeSet, VecDeque};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -10,9 +11,13 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use x_agent::{Notice, Resident, Response, Tools};
-use x_runtime::{Allow, Approval, Event, ImageInfo, Runtime, State, StrandId, ToolPairing};
+use x_runtime::{
+    Allow, Approval, Environment, Event, ImageInfo, Runtime, Startup, State, Stdio, StrandId,
+    ToolPairing,
+};
 
 const USAGE: &str = "usage: xhost [--virtual-time] [--wait-ms <ms>] <strand.xs> ... [operation ...]
+       xhost [option ...] <strand.xs> ... --start N.tool [-- argument ...]
        xhost key ...           store, list and delete keys kept by the host, see xhost key --help
        xhost --version         show the version
 Weaves trusted x64 images in the order given and numbers them N from 1. Operations can come between images.
@@ -23,12 +28,17 @@ Weaves trusted x64 images in the order given and numbers them N from 1. Operatio
   --allow-manage Strand.key=<dir>  let this strand replace the provider of that dependency with images in the directory; repeatable, off by default
   --allow-insert Strand=<dir>  let this strand insert images from the directory and remove the ones it inserted; repeatable, off by default
   --allow-project Strand.key=<dir>  let this strand change, check, test and build the project through that dependency; repeatable, off by default
-  --allow-read Strand.key=<dir>   allow reading through std.fs.Folder@1, std.system.Folder@1 or std.system.Readers@1; repeatable, off by default
-  --allow-write Strand.key=<dir>  the same, and Folder can also write while Readers still only reads. Names that start with a dot and
-                           the places used by --state and --versions stay closed
-  --allow-program Strand.key=<full path>  let this strand run the program through that dependency (std.process.Program@1 or
-                           std.system.Program@1); repeatable, off by default. The program runs with your own permissions, and
-                           the host cannot control what it does
+  --allow-read Strand.key=<dir>   allow reading through std.fs.Folder@1, std.system.Folder@1, std.system.Readers@1, std.os.Files@1,
+                           std.os.Directory@1 or std.os.Changes@1; repeatable, off by default
+  --allow-write Strand.key=<dir>  the same, and all but Readers and Changes can also write. Names that start with a dot and the places
+                           used by --state and --versions stay closed
+  --allow-program Strand.key=<full path>  let this strand run the program through that dependency (std.process.Program@1,
+                           std.system.Program@1 or std.os.Sessions@1); repeatable, off by default. The program runs with your own
+                           permissions, and the host cannot control what it does
+  --allow-console Strand.key  let this strand use standard input, output and error through that dependency (std.cli.Terminal@1 or
+                           std.system.Console@1); repeatable, off by default. Cannot be used with --control
+  --allow-env Strand.key=[name,name]  let this strand read these environment variables, the arguments of the program and the current
+                           directory through std.os.Environment@1; repeatable, off by default
   --project-images <dir>   where built images go, build in the project directory by default. To use them,
                            also allow this directory with --allow-manage or --allow-reweave
   --x <path>               the x that checks and builds projects, the one next to xhost by default
@@ -55,6 +65,10 @@ Weaves trusted x64 images in the order given and numbers them N from 1. Operatio
                            after the call that makes the request, with the request number, from 1. Without an answer it is refused
   --remove N               remove this strand; the other numbers stay the same
   --replace N <strand.xs>  replace a strand in a transaction and keep its number. The number also stays when a strand replaces itself
+  --start N.tool [-- argument ...]  run a command line program: this tool takes one List[String] and its result becomes the exit code.
+                           Standard input and output belong to the program, and the host writes only to standard error. Goes last, after
+                           images only; everything after -- goes to the program. Requests that need approval are refused. Waits at
+                           most 10000 ms for the strand to become active by default
   --control                keep running, read commands from standard input and write only answers and events to standard output,
                            one JSON object per line, for IDEs. Goes before the images; only --keep-tool, --serve and --draft-ms can follow
 Waits at most the given time before each call and before exit, 0 by default and 10000 with --control. Removes all strands on exit.";
@@ -73,6 +87,10 @@ struct Config {
     insert: Vec<(String, PathBuf)>,
     projects: Vec<(String, String, PathBuf)>,
     given: Vec<(String, String, Allow)>,
+    consoles: Vec<(String, String)>,
+    environments: Vec<(String, String, Vec<OsString>)>,
+    /// 第几个镜像、工具名、交给程序的参数。
+    start: Option<(usize, String, Vec<String>)>,
     images: Option<PathBuf>,
     x: Option<PathBuf>,
     versions: Option<PathBuf>,
@@ -216,8 +234,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                             return Err(format!("{strand}.{key} is granted twice"));
                         }
                         let allow = match flag {
-                            "--allow-program" => Allow::Program(dir),
-                            _ => Allow::Folder {
+                            "--allow-program" => Allow::Tool(dir),
+                            _ => Allow::Place {
                                 dir,
                                 can_write: flag == "--allow-write",
                             },
@@ -226,6 +244,55 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
                     }
                 }
                 continue;
+            }
+            Some("--allow-console") if actions.is_empty() => {
+                let raw = next()?;
+                let (strand, key) = raw
+                    .to_str()
+                    .and_then(|s| s.rsplit_once('.'))
+                    .filter(|(s, k)| !s.is_empty() && !k.is_empty() && !k.contains('='))
+                    .ok_or("--allow-console needs Strand.key")?;
+                config.consoles.push((strand.to_owned(), key.to_owned()));
+                continue;
+            }
+            Some("--allow-env") if actions.is_empty() => {
+                let raw = next()?;
+                let (strand, key, names) = raw
+                    .to_str()
+                    .and_then(|s| s.split_once('='))
+                    .and_then(|(who, names)| who.rsplit_once('.').map(|(s, k)| (s, k, names)))
+                    .ok_or("--allow-env needs Strand.key=name,name")?;
+                let names = names.split(',').map(str::trim).filter(|n| !n.is_empty());
+                let names = names.map(OsString::from).collect();
+                config
+                    .environments
+                    .push((strand.to_owned(), key.to_owned(), names));
+                continue;
+            }
+            Some("--start") => {
+                let spec = next()?;
+                let (slot, tool) = spec
+                    .to_str()
+                    .and_then(|s| s.split_once('.'))
+                    .filter(|(_, tool)| !tool.is_empty())
+                    .ok_or("--start needs N.tool")?;
+                let slot = index(slot)?;
+                if args.next().is_some_and(|a| a != "--") {
+                    return Err(
+                        "--start goes last; write -- before the arguments of the program".into(),
+                    );
+                }
+                let text = |a: OsString| {
+                    a.into_string().map_err(|a| {
+                        format!(
+                            "the argument {} of the program is not valid Unicode",
+                            a.to_string_lossy()
+                        )
+                    })
+                };
+                let given = args.by_ref().map(text).collect::<Result<_, _>>()?;
+                config.start = Some((slot, tool.to_owned(), given));
+                break;
             }
             Some("--project-images") if actions.is_empty() && config.images.is_none() => {
                 config.images = Some(next()?.into());
@@ -340,6 +407,17 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
     if config.control && config.virtual_time {
         return Err("--control cannot be used with --virtual-time".into());
     }
+    if config.start.is_some() {
+        if config.control || config.virtual_time {
+            return Err("--start cannot be used with --control or --virtual-time".into());
+        }
+        if !actions.iter().all(|a| matches!(a, Action::Weave(_))) {
+            return Err("only images can come before --start".into());
+        }
+    }
+    if config.control && !config.consoles.is_empty() {
+        return Err("--allow-console cannot be used with --control, which uses standard input and output for its commands".into());
+    }
     if config.state.is_some() && config.virtual_time {
         return Err("--state cannot be used with --virtual-time".into());
     }
@@ -385,11 +463,45 @@ fn main() -> ExitCode {
         }
     };
     match run(actions, config) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("xhost: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// 缺的依赖里能由命令行放行的，写出要加的选项，接在原因后面。
+fn hints(rt: &Runtime, id: StrandId, console: bool) -> String {
+    let Some(strand) = rt.strand_name(id) else {
+        return String::new();
+    };
+    let option = |(key, iface): (String, String)| {
+        let at = format!("{strand}.{key}");
+        Some(match iface.as_str() {
+            "std.fs.Folder" | "std.system.Folder" | "std.os.Files" | "std.os.Directory" => {
+                format!("--allow-read {at}=<dir> (or --allow-write to let it change files)")
+            }
+            "std.system.Readers" | "std.os.Changes" => format!("--allow-read {at}=<dir>"),
+            "std.process.Program" | "std.system.Program" | "std.os.Sessions" => {
+                format!("--allow-program {at}=<full path of the program>")
+            }
+            "std.project.Project" => format!("--allow-project {at}=<dir>"),
+            "std.os.Environment" => format!("--allow-env {at}=<name>,<name>"),
+            "std.cli.Terminal" | "std.system.Console" if console => {
+                format!("--allow-console {at}")
+            }
+            _ => return None,
+        })
+    };
+    let options: Vec<_> = rt
+        .missing_needs(id)
+        .into_iter()
+        .filter_map(option)
+        .collect();
+    match options.is_empty() {
+        true => String::new(),
+        false => format!("; to allow it, add {}", options.join(" and ")),
     }
 }
 
@@ -499,9 +611,11 @@ fn call(rt: &Runtime, id: StrandId, name: &str, value: Option<i64>) -> Result<i6
         {
             v.to_le_bytes().to_vec()
         }
-        _ => return Err(format!(
+        _ => {
+            return Err(format!(
             "the argument does not match, or --call does not support this signature: {name}{sig}"
-        )),
+        ))
+        }
     };
     // 仅允许上述两个无指针的完整签名。Win64 单个 I64 参数和结果各占 8 字节。
     let output = unsafe { rt.invoke_tool_v5(id, name, args, 8) }?;
@@ -546,7 +660,7 @@ fn control_options(
     Ok(options)
 }
 
-fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
+fn run(actions: Vec<Action>, config: Config) -> Result<ExitCode, String> {
     let read_env = |key: &str| -> Result<Vec<u8>, String> {
         let file = env::var_os(key).ok_or_else(|| format!("set {key} to the path of a file"))?;
         std::fs::read(file).map_err(|e| format!("cannot read {key}: {e}"))
@@ -587,6 +701,28 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     for (strand, key, allow) in config.given {
         rt.allow(&strand, &key, allow, false, Duration::ZERO)?;
     }
+    let stdio = (config.start.is_some() || !config.consoles.is_empty())
+        .then(|| Stdio::new(config.start.is_some()));
+    for (strand, key) in config.consoles {
+        let allow = Allow::Stdio(stdio.clone().unwrap());
+        rt.allow(&strand, &key, allow, false, Duration::ZERO)?;
+    }
+    for (strand, key, names) in config.environments {
+        let given = config.start.iter().flat_map(|(_, _, args)| args);
+        let startup = Startup {
+            args: given.map(OsString::from).collect(),
+            cwd: env::current_dir()
+                .map_err(|e| format!("cannot find the current directory: {e}"))?,
+        };
+        let variables = names.into_iter().map(|n| (env::var_os(&n), n));
+        let allow = Allow::Environment(Environment {
+            startup: Some(startup),
+            variables: variables.map(|(value, name)| (name, value)).collect(),
+            ..Default::default()
+        });
+        rt.allow(&strand, &key, allow, false, Duration::ZERO)
+            .map_err(|e| format!("--allow-env {strand}.{key}: {e}"))?;
+    }
     for dir in config.reweave {
         rt.allow_reweave(&dir)?;
     }
@@ -602,12 +738,28 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     if let Some(dir) = &config.state {
         rt.save_to(dir)?;
     }
+    rt.provide_basics();
+    if let Some((slot, tool, args)) = config.start {
+        let images = actions.into_iter().filter_map(|a| match a {
+            Action::Weave(image) => Some(image),
+            _ => None,
+        });
+        let options = start::Options {
+            images: images.collect(),
+            slot,
+            tool,
+            args,
+            wait: config.wait,
+            bind: config.bind,
+        };
+        return start::run(rt, &stdio.unwrap(), options);
+    }
     if config.control {
         let options = control_options(actions, config.wait, config.bind, config.state.is_some())?;
         let console = Arc::new(control::Console::default());
         let asked = console.clone();
         rt.approve_with(move |approval| asked.ask(approval));
-        return control::run(Arc::new(rt), &console, options);
+        return control::run(Arc::new(rt), &console, options).map(|()| ExitCode::SUCCESS);
     }
     // JSON 目录可以直接交给解析器。保留旧命令的事件输出约定。
     let json_mode = actions
@@ -623,11 +775,16 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     // 标准输出一直由本线程占着，常驻工具的消息先交过来。
     let (notices, inbox) = std::sync::mpsc::channel::<String>();
     let mut ttl = None;
-    let mut output = io::stdout().lock();
+    // 不一直占着：放行了终端时，线也要写。
+    let mut output = io::stdout();
     let mut leaked = false;
     let mut broken = std::collections::BTreeSet::new();
     let mut rolled = Vec::new();
     let mut report = |output: &mut dyn Write| -> Result<(), String> {
+        // 线写的先送出去，和下面的事件才不会颠倒。
+        if let Some(stdio) = &stdio {
+            stdio.finish(|| false)?;
+        }
         for line in inbox.try_iter() {
             writeln!(output, "{line}").map_err(|e| e.to_string())?;
         }
@@ -895,8 +1052,9 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
                 Some(State::Active) => continue,
                 Some(State::Inactive) => {
                     let missing = rt.missing(now(*id)).join(", ");
+                    let hint = hints(&rt, now(*id), true);
                     return Err(format!(
-                        "{} still waits for dependency {missing}",
+                        "{} still waits for dependency {missing}{hint}",
                         path.display()
                     ));
                 }
@@ -919,10 +1077,13 @@ fn run(actions: Vec<Action>, config: Config) -> Result<(), String> {
     residents.clear();
     let saved = rt.flush();
     report(&mut output)?;
+    if let Some(stdio) = &stdio {
+        stdio.restore();
+    }
     result?;
     saved?;
     if leaked || !broken.is_empty() {
         return Err("a strand broke or an image could not be unmapped during the run".into());
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

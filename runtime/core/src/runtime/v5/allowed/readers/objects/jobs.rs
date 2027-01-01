@@ -406,7 +406,7 @@ impl JobSupervisor {
         let (_, path) = self.policy.directory.as_ref().ok_or_else(denied)?;
         let root = self.root.as_ref().ok_or_else(denied)?;
         match &site.what {
-            What::Folder(f) if f.root() == path => {}
+            What::Folder(f, _) if f.root() == path => {}
             What::Objects(Kind::Changes, watch, ..)
                 if watch.directory_identity()? == root.directory_identity()? => {}
             _ => return Err(denied()),
@@ -713,7 +713,7 @@ impl Call<'_> {
                         .then(|| requested.site.clone());
                 }
                 st.allowed.folders(strand, false).into_iter().find(|s| {
-                    s.id == requested.site.id && matches!(&s.what,What::Folder(f) if f.root()==path)
+                    s.id == requested.site.id && matches!(&s.what,What::Folder(f,_) if f.root()==path)
                 })
             });
             (st.session_slots.clone(), folder)

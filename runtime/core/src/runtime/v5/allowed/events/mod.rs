@@ -93,20 +93,24 @@ impl Runtime {
         if self.clock.is_virtual() {
             return Err("offline: use FakeEvents".into());
         }
-        let (tx, rx) = mpsc::channel(AT_ONCE as usize);
-        let wake = EventWake::default();
-        let events = Events {
-            lane: lane()?,
-            tx,
-            rx: Mutex::new(Some(rx)),
-            wake: wake.clone(),
-        };
+        let (events, wake) = Events::new()?;
         self.install_allowed(strand, key, What::Events(events), false, wait)?;
         Ok(wake)
     }
 }
 
 impl Events {
+    pub(super) fn new() -> Result<(Self, EventWake), String> {
+        let (tx, rx) = mpsc::channel(AT_ONCE as usize);
+        let wake = EventWake::default();
+        let events = Self {
+            lane: lane()?,
+            tx,
+            rx: Mutex::new(Some(rx)),
+            wake: wake.clone(),
+        };
+        Ok((events, wake))
+    }
     pub(super) fn start(&self, gate: &Arc<Gate>) {
         let rx = self.rx.lock().unwrap().take().unwrap();
         let wake = self.wake.clone();

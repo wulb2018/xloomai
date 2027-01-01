@@ -9,6 +9,8 @@ use x_files::{RawCode, Retry, Source};
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "linux.rs")]
 mod platform;
+mod terminal;
+pub use terminal::Stdio;
 
 /// An explicitly supplied time-zone table. Times are Unix nanoseconds.
 pub struct Zone {
@@ -34,10 +36,31 @@ pub(super) struct Endpoints {
     serial: [Arc<Semaphore>; 3],
     owner: OnceLock<StrandId>,
 }
+impl Endpoints {
+    fn new(ports: Console) -> Self {
+        Self {
+            files: [ports.input, ports.output, ports.diagnostic],
+            disabled: AtomicBool::new(false),
+            serial: std::array::from_fn(|_| Arc::new(Semaphore::new(1))),
+            owner: OnceLock::new(),
+        }
+    }
+}
 pub(super) struct Clock {
     start: Instant,
     zones: Vec<Zone>,
-    owner: OnceLock<StrandId>,
+    /// 只给第一次用它的那一代。为空时各代都能用。
+    owner: Option<OnceLock<StrandId>>,
+}
+impl Clock {
+    /// 没有时区表，换版本以后接着用。
+    pub(super) fn shared() -> Self {
+        Self {
+            start: Instant::now(),
+            zones: vec![],
+            owner: None,
+        }
+    }
 }
 
 impl Runtime {
@@ -78,7 +101,7 @@ impl Runtime {
             What::Clock(Clock {
                 start: Instant::now(),
                 zones,
-                owner: OnceLock::new(),
+                owner: Some(OnceLock::new()),
             }),
             false,
             wait,
@@ -94,13 +117,8 @@ impl Runtime {
         if self.clock.is_virtual() {
             return Err("offline: cannot grant the real standard streams".into());
         }
-        let streams = Endpoints {
-            files: [ports.input, ports.output, ports.diagnostic],
-            disabled: AtomicBool::new(false),
-            serial: std::array::from_fn(|_| Arc::new(Semaphore::new(1))),
-            owner: OnceLock::new(),
-        };
-        self.install_allowed(strand, key, What::Console(Arc::new(streams)), false, wait)
+        let streams = Arc::new(Endpoints::new(ports));
+        self.install_allowed(strand, key, What::Console(streams), false, wait)
     }
 }
 fn failure(
@@ -380,15 +398,29 @@ impl Call<'_> {
         let mut input = Input::new(&data);
         let (response, turn) = match &site.what {
             What::Clock(clock) => {
-                if *clock.owner.get_or_init(|| self.vm.id) != self.vm.id {
+                let owner = clock.owner.as_ref();
+                if owner.is_some_and(|o| *o.get_or_init(|| self.vm.id) != self.vm.id) {
                     return Err("the clock has to be granted again".into());
                 }
                 (clock.call(member, &mut input, &turn.stop).await?, turn)
             }
-            What::Console(ports) => {
-                if *ports.owner.get_or_init(|| self.vm.id) != self.vm.id {
-                    return Err("the standard streams have to be granted again".into());
-                }
+            What::Console(_) | What::Stdio(_) => {
+                let ports = match &site.what {
+                    What::Stdio(stdio) => {
+                        // 和 std.cli.Terminal 混着用时，先写的先看到。
+                        if stdio.flush(&turn.stop).await?.is_none() {
+                            return Ok(Reply::Cancelled);
+                        }
+                        &stdio.streams
+                    }
+                    What::Console(ports) => {
+                        if *ports.owner.get_or_init(|| self.vm.id) != self.vm.id {
+                            return Err("the standard streams have to be granted again".into());
+                        }
+                        ports
+                    }
+                    _ => unreachable!(),
+                };
                 match Request::decode(member, &mut input, &ports.files) {
                     Err(err) => (err, turn),
                     Ok(req) => {

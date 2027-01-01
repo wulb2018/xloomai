@@ -66,7 +66,7 @@ impl Call<'_> {
         input: &Slot,
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
-        let What::Program(program) = &site.what else {
+        let What::Program(program, _) = &site.what else {
             return Err("wrong provider for std.process".into());
         };
         if member == 0 {
@@ -127,7 +127,7 @@ impl Call<'_> {
             if let Some(place) = folder {
                 // 目录检查和整个子进程也占用选中的文件夹授权。
                 let found = folders.iter().find_map(|site| {
-                    let What::Folder(f) = &site.what else {
+                    let What::Folder(f, _) = &site.what else {
                         return None;
                     };
                     let guard = site.gate.enter(undo, turn.stop.clone(), None)?;

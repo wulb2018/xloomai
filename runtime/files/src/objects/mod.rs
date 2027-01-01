@@ -59,7 +59,18 @@ pub struct Root {
     single: Option<Access>,
     rights: Rights,
     serial: Arc<Mutex<()>>,
+    own: Mutex<Arc<Own>>,
 }
+/// The host's own files inside a granted directory. Nobody else may touch them.
+/// Names catch the ones that do not exist yet, identities catch other spellings.
+#[derive(Default)]
+struct Own {
+    names: Vec<Names>,
+    nodes: Vec<Identity>,
+    /// Directories that contain one of them. They must not be moved away.
+    above: Vec<Identity>,
+}
+type Identity = (u64, Vec<u8>);
 /// Keep these handles until process creation has consumed the directory.
 pub struct WorkingDirectory {
     path: std::path::PathBuf,
@@ -168,6 +179,12 @@ fn regular(m: &std::fs::Metadata) -> bool {
     }
     m.is_file()
 }
+fn same_name(a: &OsStr, b: &OsStr) -> bool {
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => crate::system::same(a, b),
+        _ => a == b,
+    }
+}
 fn check(name: &OsStr) -> Result<()> {
     if name.is_empty()
         || name == "."
@@ -202,7 +219,55 @@ impl Root {
             origin: Some(path.to_owned()),
             rights,
             serial: Arc::default(),
+            own: Mutex::default(),
         })
+    }
+    /// Keep the host's own files out of reach. `own` holds resolved paths, as for
+    /// [`crate::Folder::perform`]. Call it again before an operation if they may have changed.
+    pub fn protect(&self, own: &[std::path::PathBuf]) {
+        let mut found = Own::default();
+        let Some(origin) = self.origin.as_deref().filter(|_| !own.is_empty()) else {
+            return;
+        };
+        let origin = origin.canonicalize().unwrap_or_else(|_| origin.into());
+        let identity = |p: &Path| {
+            let dir = os::root(p.parent()?, None).ok()?;
+            os::identity(&os::node(&dir, p.file_name()?).ok()?).ok()
+        };
+        for path in own {
+            let Ok(rest) = path.strip_prefix(&origin) else {
+                // The whole grant lies inside a directory of the host.
+                if origin.starts_with(path) {
+                    found.names.push(vec![]);
+                }
+                continue;
+            };
+            found.names.push(rest.iter().map(OsStr::to_owned).collect());
+            found.nodes.extend(identity(path));
+            let above = path.ancestors().skip(1);
+            let above = above.take_while(|p| *p != origin);
+            found.above.extend(above.filter_map(identity));
+        }
+        *self.own.lock().unwrap() = Arc::new(found);
+    }
+    /// `whole`: the operation moves or removes everything below `path` too.
+    fn guard(&self, path: &[OsString], node: Option<&File>, whole: bool) -> Result<()> {
+        let own = self.own.lock().unwrap().clone();
+        if own.names.is_empty() {
+            return Ok(());
+        }
+        let within = |a: &[OsString], b: &[OsString]| {
+            a.len() >= b.len() && a.iter().zip(b).all(|(a, b)| same_name(a, b))
+        };
+        let named = |p: &Names| within(path, p) || whole && within(p, path);
+        let id = node.and_then(|f| os::identity(f).ok());
+        let id = id.as_ref();
+        if own.names.iter().any(named)
+            || id.is_some_and(|i| own.nodes.contains(i) || whole && own.above.contains(i))
+        {
+            return Err(deny());
+        }
+        Ok(())
     }
     pub fn single(path: &Path, access: Access) -> Result<Self> {
         let file = os::root(path, Some(access))?;
@@ -215,6 +280,7 @@ impl Root {
             origin: None,
             rights: Rights::default(),
             serial: Arc::default(),
+            own: Mutex::default(),
         })
     }
 
@@ -226,6 +292,7 @@ impl Root {
             single: None,
             rights: self.rights,
             serial: self.serial.clone(),
+            own: Mutex::default(),
         })
     }
     fn walk(&self, path: &[OsString]) -> Result<File> {
@@ -236,16 +303,27 @@ impl Root {
             return Err(invalid());
         }
         let mut dir = self.file.try_clone()?;
-        for name in path {
+        self.guard(&[], None, false)?;
+        for (i, name) in path.iter().enumerate() {
             check(name)?;
             dir = os::enter(&dir, name)?;
+            self.guard(&path[..=i], Some(&dir), false)?;
         }
         Ok(dir)
     }
     fn parent<'a>(&self, path: &'a [OsString]) -> Result<(File, &'a OsStr)> {
+        self.place(path, false)
+    }
+    /// Like `parent`, for an operation that takes the whole tree along.
+    fn place<'a>(&self, path: &'a [OsString], whole: bool) -> Result<(File, &'a OsStr)> {
         let (last, rest) = path.split_last().ok_or_else(invalid)?;
         check(last)?;
-        Ok((self.walk(rest)?, last))
+        let dir = self.walk(rest)?;
+        if !self.own.lock().unwrap().names.is_empty() {
+            let node = os::node(&dir, last).ok();
+            self.guard(path, node.as_ref(), whole)?;
+        }
+        Ok((dir, last))
     }
     pub fn open(&self, options: Options) -> Result<Opened> {
         let Options {
@@ -462,7 +540,24 @@ impl Root {
     pub fn entries(&self, path: &[OsString]) -> Result<Vec<(OsString, Info)>> {
         let dir = self.walk(path)?;
         let _guard = self.serial.lock().unwrap();
-        Self::list_dir(&dir)
+        Ok(self.visible(path, Self::list_dir(&dir)?))
+    }
+    /// Leave out the host's own files.
+    fn visible(
+        &self,
+        path: &[OsString],
+        mut found: Vec<(OsString, Info)>,
+    ) -> Vec<(OsString, Info)> {
+        if !self.own.lock().unwrap().names.is_empty() {
+            let mut at = path.to_vec();
+            found.retain(|(name, _)| {
+                at.push(name.clone());
+                let shown = self.guard(&at, None, false).is_ok();
+                at.pop();
+                shown
+            });
+        }
+        found
     }
     fn list_dir(dir: &File) -> Result<Vec<(OsString, Info)>> {
         let mut names = os::entries(dir)?;
@@ -501,7 +596,7 @@ impl Root {
     }
     pub fn rename(&self, src: &[OsString], dest: &[OsString]) -> Result<()> {
         self.writable()?;
-        let (p, n) = self.parent(src)?;
+        let (p, n) = self.place(src, true)?;
         let (to, d) = self.parent(dest)?;
         let f = os::node(&p, n)?;
         os::move_to(&p, n, &f, &to, d, false)
@@ -556,7 +651,7 @@ impl Root {
         }) {
             return Err(deny());
         }
-        let (p, n) = self.parent(path)?;
+        let (p, n) = self.place(path, true)?;
         let f = os::node(&p, n)?;
         if recycle {
             // The existing desktop recycling APIs accept text paths only.

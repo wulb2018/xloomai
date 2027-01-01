@@ -2,6 +2,7 @@
 mod codec;
 pub mod export;
 pub mod preview;
+pub mod program;
 mod resident;
 mod schema;
 use codec::{Codec, Signature};

@@ -175,12 +175,16 @@ impl Call<'_> {
         input: &Slot,
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
-        let What::Sessions(grant, owner) = &site.what else {
-            return Err("invalid program session grant".into());
+        let grant = match &site.what {
+            What::Sessions(grant, owner) => {
+                if *owner.get_or_init(|| self.vm.id) != self.vm.id {
+                    return Err("program sessions have to be granted again".into());
+                }
+                grant
+            }
+            What::Program(_, Some(grant)) => grant,
+            _ => return Err("invalid program session grant".into()),
         };
-        if *owner.get_or_init(|| self.vm.id) != self.vm.id {
-            return Err("program sessions have to be granted again".into());
-        }
         let data = Contract::Sessions.abi().1.encode(input, mem)?;
         let op = OPS[member];
         if member == 0 {
@@ -229,7 +233,7 @@ impl Call<'_> {
                 let Some(folder) = allowed else {
                     return Ok(denied());
                 };
-                let What::Folder(f) = &folder.what else {
+                let What::Folder(f, _) = &folder.what else {
                     return Ok(denied());
                 };
                 let Some(guard) = folder.gate.enter(self.undo, turn.stop.clone(), None) else {

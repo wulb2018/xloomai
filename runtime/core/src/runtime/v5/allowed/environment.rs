@@ -62,6 +62,25 @@ fn check_names<T>(items: &[(OsString, T)]) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn check(env: &Environment) -> Result<(), String> {
+    check_names(&env.variables)?;
+    for (i, (name, path)) in env.directories.iter().enumerate() {
+        if !DIRECTORIES.contains(&name.as_str())
+            || env.directories[..i].iter().any(|(k, _)| k == name)
+            || path.as_ref().is_some_and(|p| !p.is_absolute())
+        {
+            return Err(
+                "a granted directory name is invalid or duplicated, or its path is not complete"
+                    .into(),
+            );
+        }
+    }
+    if env.startup.as_ref().is_some_and(|s| !s.cwd.is_absolute()) {
+        return Err("the startup directory must be an absolute path".into());
+    }
+    Ok(())
+}
+
 impl Runtime {
     /// 独立授权子进程环境，替换继承项，不从其他依赖或运行时补值。
     pub fn allow_program_with_environment(
@@ -77,7 +96,13 @@ impl Runtime {
         }
         check_names(&variables)?;
         let program = Program::open(path)?.with_environment(variables)?;
-        self.install_allowed(strand, key, What::Program(Arc::new(program)), false, wait)
+        self.install_allowed(
+            strand,
+            key,
+            What::Program(Arc::new(program), None),
+            false,
+            wait,
+        )
     }
 
     /// 按实例和依赖放行。撤权与同键替换使用本地授权机制。
@@ -91,18 +116,7 @@ impl Runtime {
         if self.clock.is_virtual() {
             return Err("offline: cannot grant startup information of this computer".into());
         }
-        check_names(&env.variables)?;
-        for (i, (name, path)) in env.directories.iter().enumerate() {
-            if !DIRECTORIES.contains(&name.as_str())
-                || env.directories[..i].iter().any(|(k, _)| k == name)
-                || path.as_ref().is_some_and(|p| !p.is_absolute())
-            {
-                return Err("a granted directory name is invalid or duplicated, or its path is not complete".into());
-            }
-        }
-        if env.startup.as_ref().is_some_and(|s| !s.cwd.is_absolute()) {
-            return Err("the startup directory must be an absolute path".into());
-        }
+        check(&env)?;
         self.install_allowed(strand, key, What::Environment(Arc::new(env)), false, wait)
     }
 }

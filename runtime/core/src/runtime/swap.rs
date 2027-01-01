@@ -329,16 +329,18 @@ impl Inner {
 }
 
 impl Inner {
+    /// 还没有着落的必需依赖。
+    pub(super) fn lacking(&self, id: StrandId) -> impl Iterator<Item = &Need> {
+        self.strands[&id].needs.iter().filter(move |n| {
+            !n.optional
+                && self.provider_of(&n.key, id).is_none()
+                && !self.serves_net(id, n)
+                && self.offers(id, n).is_none()
+        })
+    }
     pub(super) fn missing(&self, id: StrandId) -> Vec<String> {
         let f = &self.strands[&id];
-        f.needs
-            .iter()
-            .filter(|n| {
-                !n.optional
-                    && self.provider_of(&n.key, id).is_none()
-                    && !self.serves_net(id, n)
-                    && self.offers(id, n).is_none()
-            })
+        self.lacking(id)
             .map(|n| format!("{} ({}@{})", n.key, n.iface.name, n.iface.major))
             .chain(f.plan.membranes.iter().filter_map(|m| m.missing()))
             .collect()

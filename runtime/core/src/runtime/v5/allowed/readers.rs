@@ -183,7 +183,7 @@ fn failure(operation: &'static str, tag: u32, len: Option<u64>) -> Reply {
 }
 impl Call<'_> {
     async fn open_file(&mut self, site: Arc<Site>, path: String) -> Result<Reply, String> {
-        let What::Folder(folder) = &site.what else {
+        let What::Folder(folder, _) = &site.what else {
             return Err("a reader needs a folder".into());
         };
         let Some(seat) = site.gate.readers.reserve(self.vm.resource_owner()) else {

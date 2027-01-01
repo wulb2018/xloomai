@@ -130,7 +130,7 @@ impl Watch {
         self.pending.clear();
         self.lost = false;
         let result = (|| {
-            let entries = Root::list_dir(&self.dir)?;
+            let entries = root.visible(&self.path, Root::list_dir(&self.dir)?);
             self.pump()?;
             self.verify(root)?;
             Ok(Listing {

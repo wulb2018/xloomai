@@ -60,7 +60,7 @@ pub use runtime::callbacks;
 pub use runtime::manage::{Approval, Insertion, Removal, Replacement, Upgrade};
 pub use runtime::v5::{
     Allow, Console, Environment, EventWake, ImageInfo, Listening, LocalDrain, NativeAdapter, Place,
-    Startup, StoredDraft, ToolOutput, ToolPairing, Zone,
+    Startup, Stdio, StoredDraft, ToolOutput, ToolPairing, Zone,
 };
 pub use runtime::v5::{Browser, Desktop};
 pub use runtime::v5::Identity;

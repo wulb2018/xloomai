@@ -116,7 +116,7 @@ impl Call<'_> {
         input: &Slot,
         mem: Vec<u8>,
     ) -> Result<Reply, String> {
-        let What::Folder(folder) = &site.what else {
+        let What::Folder(folder, _) = &site.what else {
             return Err("wrong provider for std.fs".into());
         };
         let codec = &contract.abi().1;
