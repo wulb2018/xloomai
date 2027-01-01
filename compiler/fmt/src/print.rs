@@ -159,10 +159,17 @@ fn braces(g: &Group) -> bool {
 /// 同一行里相邻的两个词法单元之间要不要空格（spec/format.md 第 4 节）。
 fn space(s: &Source, a: usize, b: usize) -> bool {
     let (ta, tb) = (&s.toks[a].tok, &s.toks[b].tok);
+    if matches!((ta, tb), (Tok::P(P::DotDot), Tok::P(P::RBrace))) {
+        return true;
+    }
     if matches!(ta, Tok::P(P::LParen | P::LBracket | P::Dot | P::At | P::DotDot | P::DotDotEq))
         || matches!(s.role[a], Role::Unary | Role::LambdaOpen)
     {
         return false;
+    }
+    // 模式里的 `[first, ..rest]`、`Point { x, .. }`。
+    if matches!((ta, tb), (Tok::P(P::Comma | P::LBrace), Tok::P(P::DotDot))) {
+        return true;
     }
     match tb {
         Tok::P(P::Comma | P::Colon | P::Dot | P::RParen | P::RBracket | P::DotDot | P::DotDotEq) => false,

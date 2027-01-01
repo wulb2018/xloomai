@@ -8,6 +8,8 @@ AI agents do more than write code. They send mail, edit files, spend money and u
 
 A program is woven from *strands*. Strands can be woven in, taken out or replaced while the program keeps running. X compiles to machine code. There is no virtual machine.
 
+[Watch the demo: Four changes in one minute](https://youtu.be/3KHOFE8aQCU) (YouTube, 72 seconds). What happens when a timer switches to a countdown 26 seconds into its run?
+
 ## Replace part of a running program and keep its state
 
 ```x

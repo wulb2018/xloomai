@@ -19,11 +19,12 @@ fn first_or_zero(xs: List[I64]) -> I64 {
 }
 ```
 
-There are four ways to handle it:
+There are five ways to handle it:
 
 - `const x = ... else { ... }` runs the block when the value is missing. The block must end by leaving, with `return`, `break`, `continue` or `fail`.
 - `unwrap_or(default)` falls back to a default.
 - `match` handles `some(v)` and `none` separately.
+- `map(|v| ...)` changes the value if there is one, and leaves `none` alone.
 - `?` makes the whole function return `none` when the value is missing. The function itself must return an `Option`.
 
 ## `Result`: may fail
@@ -89,9 +90,29 @@ fn count_or_zero(input: String) -> I64 {
 }
 ```
 
+When a function you call fails for a different kind of reason than your own, convert the reason with `map_err` before the `?`:
+
+```x
+use std.text
+
+/// The price could not be read.
+pub choice PriceErr {
+    /// There is no price.
+    missing
+    /// It is not a number.
+    bad(input: String)
+}
+
+fn price(row: Map[String, String]) -> Result[I64, PriceErr] {
+    const raw = row.get("price").ok_or(PriceErr.missing)?
+    const n = text.parse_int(raw).map_err(|e| PriceErr.bad(raw))?
+    return ok(n)
+}
+```
+
 Some details:
 
-- In a function that returns `Result`, you cannot use `?` on an `Option`, or the other way round. Use `else` to turn it into an error of your own first.
+- In a function that returns `Result`, you cannot use `?` on an `Option`, or the other way round. `ok_or(reason)` turns an `Option` into a `Result`, and `ok()` turns a `Result` into an `Option`.
 - Two ready-made errors are written by name alone. `err(OverBudget)` means [a paid action exceeded its budget](06-effects.md), and `err(RangeErr)` means a number did not fit.
 - You can add a note after `?`, as in `load() ? "read the config"`, for people reading the code. It is not shown at run time today. If users should see it, define an error of your own.
 

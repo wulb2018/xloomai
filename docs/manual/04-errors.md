@@ -19,11 +19,12 @@ fn first_or_zero(xs: List[I64]) -> I64 {
 }
 ```
 
-四种处理办法：
+五种处理办法：
 
 - `const x = ... else { ... }`：没有时执行大括号里的代码，最后必须离开（`return`、`break`、`continue` 或 `fail`）。
 - `unwrap_or(默认值)`：没有时用默认值。
 - `match`：分开处理 `some(v)` 和 `none`。
+- `map(|v| ...)`：有值时换成别的，没有时还是没有。
 - `?`：没有时，让整个函数也返回 `none`。函数自己的返回类型要是 `Option`。
 
 ## `Result`：可能失败
@@ -89,9 +90,29 @@ fn count_or_zero(input: String) -> I64 {
 }
 ```
 
+用到的函数失败的原因和自己的不一样时，用 `map_err` 换成自己的，再写 `?`：
+
+```x
+use std.text
+
+/// 读不出价格。
+pub choice PriceErr {
+    /// 没有写。
+    missing
+    /// 写得不对。
+    bad(input: String)
+}
+
+fn price(row: Map[String, String]) -> Result[I64, PriceErr] {
+    const raw = row.get("price").ok_or(PriceErr.missing)?
+    const n = text.parse_int(raw).map_err(|e| PriceErr.bad(raw))?
+    return ok(n)
+}
+```
+
 几点补充：
 
-- 返回 `Result` 的函数里，不能对 `Option` 用 `?`，反过来也不行。先用 `else` 换成自己的错误。
+- 返回 `Result` 的函数里，不能对 `Option` 用 `?`，反过来也不行。用 `ok_or(原因)` 把 `Option` 变成 `Result`，用 `ok()` 把 `Result` 变成 `Option`。
 - 两种现成的错误直接写名字：`err(OverBudget)` 是[花钱超了预算](06-effects.md)，`err(RangeErr)` 是数字装不下。
 - `load() ? "读配置"` 这种写法可以在 `?` 后面加一句说明，给看代码的人看。现在运行时不显示它，要让用户看到，就自己定义错误。
 

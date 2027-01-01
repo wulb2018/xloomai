@@ -103,7 +103,7 @@ use std.collections as coll     // 引入后改叫 coll
 
 ### 3.3　方法与类型上的函数
 
-- 方法和类型上的函数只能给**本模块**定义的 `record`、`choice`、`distinct` 加。所属的类型是别的模块的、或者是预置类型（例如 `String`、`List`），报 `X0140`；是本模块的接口、膜或线，报 `X0175`；根本不存在，报 `X0170`。
+- 方法和类型上的函数只能给**本模块**定义的 `record`、`choice`、`distinct` 加（标准库内部的 `std/x/methods.x` 例外，types.md 附录 A）。所属的类型是别的模块的、或者是预置类型（例如 `String`、`List`），报 `X0140`；是本模块的接口、膜或线，报 `X0175`；根本不存在，报 `X0170`。
 - 同一个类型上，两个方法（或两个类型上的函数）不能同名；类型上的函数也不能和选择的分支同名。否则报 `X0172`。
 - 方法名不能和记录的字段名相同，否则报 `X0141`。
 - 别的模块使用一个类型的方法或类型上的函数时，它也必须写了 `pub`，否则报 `X0171`。
@@ -198,7 +198,7 @@ fn f(count: I64) {
 | 组合类型 | `List[T]` `Map[K, V]` `Option[T]` `Result[T, E]` |
 | 其他类型 | `RangeErr`：`narrow` 和取整函数装不下时的错误；`OverBudget`：`pay` 超出预算时的错误；`Preview[T]`：工具的 `draft` 返回给模型看的预览 |
 | 构造与分支 | `some`、`none`（`Option`），`ok`、`err`（`Result`） |
-| 函数 | `log`：写日志；`fail`：程序出现 bug，这根线断线；`copy`：把值复制进线的内存区；`widen`：不会丢信息的数值转换；`narrow`：可能装不下的数值转换；`round`、`floor`、`ceil`、`trunc`：浮点数取整 |
+| 函数 | `log`：写日志；`fail`：程序出现 bug，这根线断线；`copy`：把值复制进线的内存区；`widen`：不会丢信息的数值转换；`narrow`：可能装不下的数值转换；`wrap`：只留低位的整数转换；`round`、`floor`、`ceil`、`trunc`：浮点数取整 |
 
 各个预置名字的类型和签名见 [types.md](types.md) 第 11 节。
 

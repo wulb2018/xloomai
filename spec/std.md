@@ -38,7 +38,7 @@ NativeFn = [ "pub" ] "native" "fn" IDENT "(" [ Params ] ")" [ "->" Type ] NL
 
   例如 `float_ok(s: String) -> Bool` 是 `extern func @native.text_float_ok(ptr, ptr) -> (i8)`。
 
-- 只换个类型、机器表示不变的几个原生函数由降级直接生成，没有 `extern`：`time.from_ns`、`time.to_ns`（`I64` 与 `Duration` 都是 `i64`），`text.code` 和 `text` 的私有函数 `char_of`（`Char` 与 `U32` 都是 `i32`）。
+- 只换个类型、机器表示不变的几个原生函数由降级直接生成，没有 `extern`：`time.from_ns`、`time.to_ns`（`I64` 与 `Duration` 都是 `i64`），`math.to_bits`、`math.from_bits`（`bitcast`），`text.code` 和 `text` 的私有函数 `char_of`（`Char` 与 `U32` 都是 `i32`）。
 - `text` 的私有函数 `concat`（`join` 用它）降级成固定的辅助函数 `@x.rt.str_join`，先算好总长再一次写好。`repeat`、`slice`、`from_chars` 都通过 `join` 拼接，时间和结果的长度成正比。
 - `std.json` 的原生函数都由降级按实际的类型生成，没有 `extern`（第 9.4 节）。
 - **时钟由宿主提供。** `time` 的私有函数 `now_ns`、`mono_ns` 在 `xir 0.2` 里降级成宿主操作 `host.now`、`host.mono`（xir.md 7.3），不调用原生函数。镜像只有一条读时钟的路径，读到什么由宿主决定：正式运行的宿主读系统时钟，`x test` 的测试宿主给虚拟时钟，`wait`、`within` 的时间预算也用同一个时钟。`xir 0.1` 仍然调用下表的 `@native.time_now_ns`、`@native.time_mono_ns`。
@@ -73,6 +73,9 @@ v0.1 要原生部分提供的函数：
 | `exp(x: F64) -> F64`、`ln(x: F64) -> F64`、`log10(x: F64) -> F64` | 指数、自然对数、常用对数 |
 | `sin`、`cos`、`tan`（`x: F64`，弧度）`-> F64`；`atan2(y: F64, x: F64) -> F64` | 三角函数 |
 | `abs(x: F64) -> F64` | 绝对值 |
+| `is_nan(x: F64) -> Bool`、`is_infinite(x: F64) -> Bool` | 是不是 `nan`；是不是正负无穷 |
+| `to_bits(x: F64) -> U64`、`from_bits(bits: U64) -> F64` | 小数和它在内存里的 64 位（IEEE 754）互换 |
+| `min_i8` `max_i8` `max_u8` …… `min_i64` `max_i64` `max_u64` | 每种整数最小、最大的值，类型就是那种整数（无符号的最小是 0，没有常量） |
 | `min[T: Order](a: T, b: T) -> T`、`max[T: Order](a: T, b: T) -> T` | 较小、较大的一个；相等时是 `a` |
 | `clamp[T: Order](x: T, lo: T, hi: T) -> T` | 限制在 `lo` 到 `hi` 之间；`lo` 大于 `hi` 时断线 |
 | `round_to(x: F64, digits: I64) -> F64` | 四舍五入到小数点后 `digits` 位；0 是取整，负数是取整到十位、百位…… |
@@ -93,12 +96,21 @@ v0.1 要原生部分提供的函数：
 | `repeat(s: String, times: I64) -> String` | 重复；`times` 不是正数时是空串 |
 | `replace(s: String, old: String, new: String) -> String` | 全部替换；`old` 是空串时原样返回 |
 | `find(s: String, part: String) -> Option[I64]` | 第一次出现的字节偏移；`part` 是空串时是 `some(0)` |
+| `rfind(s: String, part: String) -> Option[I64]` | 最后一次出现的字节偏移；`part` 是空串时是 `s` 的长度 |
+| `split_once(s: String, sep: String) -> Option[Pair[String, String]]` | 在第一个 `sep` 处切成 `left`、`right`（`collections.Pair`）；没有 `sep` 时是 `none` |
+| `strip_prefix(s: String, prefix: String) -> Option[String]`、`strip_suffix(s: String, suffix: String)` | 去掉开头、末尾的一段；不是以它开头、结尾时是 `none` |
+| `words(s: String) -> List[String]` | 按空白切开，不留空的 |
+| `wrap_lines(s: String, width: I64) -> List[String]` | 按空白分成词，排成每行最多 `width` 个字符；比 `width` 长的词自己占一行。原来的换行保留 |
+| `title(s: String) -> String` | 每个词第一个字符大写，其余小写 |
+| `reverse(s: String) -> String` | 字符倒过来排 |
 | `lines(s: String) -> List[String]` | 按 `\n` 或 `\r\n` 切开；末尾的换行不多出空行；空串没有行 |
 | `slice(s: String, start: I64, end: I64) -> String` | 第 `start` 到 `end`（不含）个字符；超出范围的部分忽略 |
 | `from_chars(chars: List[Char]) -> String` | 把字符连成字符串 |
 | `code(c: Char) -> U32` | 码点 |
 | `from_code(n: U32) -> Option[Char]` | 码点对应的字符；不是 Unicode 标量值时是 `none` |
 | `parse_int(s: String) -> Result[I64, NumErr]` | 十进制整数，开头可以有一个 `+` 或 `-`，不能有空白、`_`；空串 `empty`，写法不对 `invalid`，超出 `I64` `out_of_range` |
+| `to_base(n: I64, base: I64) -> String`、`hex(n: I64) -> String` | 写成 2 到 36 进制，字母小写，负数带 `-`；`hex` 是 16 进制。`base` 不在范围里时断线 |
+| `parse_base(s: String, base: I64) -> Result[I64, NumErr]` | 反过来：字母不分大小写，开头可以有 `+` 或 `-`，不带 `0x`；错误和 `parse_int` 一样 |
 | `decode(b: Bytes) -> Option[String]` | 按 UTF-8 解码；不合法时是 `none` |
 | `decode_lossy(b: Bytes) -> String` | 按 UTF-8 解码，每一段不合法的字节换成一个 U+FFFD |
 | `parse_float(s: String) -> Result[F64, NumErr]` | `[+-]` 加上 `数字+ [. 数字+] [(e\|E) [+-] 数字+]`，或者 `inf`、`+inf`、`-inf`、`nan`（只认小写；`+nan`、`-nan` 不接受）；太大的数是正负无穷，不算错误 |
@@ -114,6 +126,10 @@ v0.1 要原生部分提供的函数：
 |---|---|
 | `record Pair[A, B] { left: A, right: B }` | 一对值 |
 | `pair[A, B](left: A, right: B) -> Pair[A, B]` | 组成一对 |
+| `record Indexed[T] { index: I64, value: T }` | `List.enumerate()` 得到的一项 |
+| `record Entry[K, V] { key: K, value: V }` | `Map.entries()` 得到的一项 |
+| `record Partition[T] { matched: List[T], rest: List[T] }` | `List.partition(f)` 的结果 |
+| `to_map[K: Hash, V](pairs: List[Pair[K, V]]) -> Map[K, V]` | 把一对对值做成映射，左边是键；键重复时用后面的值 |
 | `range(start: I64, end: I64) -> List[I64]` | `start` 到 `end`（不含）的整数 |
 | `sum(xs: List[I64]) -> I64` | 和；溢出时断线 |
 | `zip[A, B](left: List[A], right: List[B]) -> List[Pair[A, B]]` | 按位置配对，长度取较短的 |
@@ -834,3 +850,44 @@ Manifest 格式 1。application 包的入口为 executable，toolchain 为 compi
 6. `Kernel` 使用一维有符号 32 位整数缓冲，1 至 65536 项，每项上传 4 字节，回读长度相等。内置 square 要求绝对值至多 46340。扩展着色器由提供方检查编号和数据合同。调度有时间和内存上限。异常时保留系统错误、停止使用旧队列，不自动重放。
 
 X 层校验不能代替设备端校验。真实 D3D12、Vulkan、性能与回收验收由 R32、L32 接续。
+
+## 35　`std.bigint`
+
+多大都放得下的整数。`BigInt` 是普通的值，方法都得到新的结果；没有 `+` 这样的写法，用方法。
+
+| 声明 | 说明 |
+|---|---|
+| `of(n: I64) -> BigInt` | 由普通的整数得到 |
+| `parse(s: String) -> Result[BigInt, text.NumErr]` | 读十进制的写法，规则和 `text.parse_int` 一样，没有 `out_of_range` |
+| `add`、`sub`、`mul`（`other: BigInt`）`-> BigInt` | 加、减、乘 |
+| `div`、`rem`（`other: BigInt`）`-> BigInt`；`div_rem(other: BigInt) -> Division` | 商往 0 取整，余数的正负和被除数一样，和 `/`、`%` 相同；`Division { quotient, remainder }` 一次得到两个。除以 0 时断线 |
+| `neg()`、`abs()` | 相反数、绝对值 |
+| `pow(power: I64)` | 乘方；`power` 是负数时断线 |
+| `pow_mod(power: BigInt, modulus: BigInt)` | 乘方再取余数，中间的数不会变得很大；结果不是负数。`power` 是负数、`modulus` 不是正数时断线 |
+| `gcd(other: BigInt)` | 最大公约数，不是负数 |
+| `compare(other: BigInt) -> I64` | 小于、等于、大于时是 -1、0、1。相等也可以用 `==` |
+| `is_zero() -> Bool` | 是不是 0 |
+| `to_i64() -> Option[I64]` | 换成普通的整数；放不下时是 `none` |
+| `text() -> String` | 十进制的写法 |
+
+`BigInt` 的字段只给这个模块用：里面不能有多余的 0，`==` 靠它判断相等。乘法、除法的时间和两边位数之积成正比；几千位以内够用。`pow_mod` 的时间和内容有关，不要用来做加密。
+
+## 36　`std.decimal`
+
+没有二进制误差的小数，算钱用。位数不限；`Decimal` 是普通的值。
+
+| 声明 | 说明 |
+|---|---|
+| `of(n: I64) -> Decimal` | 由整数得到 |
+| `parse(s: String) -> Result[Decimal, text.NumErr]` | `[+-]` 加上 `数字+ [. 数字+] [(e\|E) [+-] 数字+]`；指数超出正负 10000 时是 `out_of_range` |
+| `of_float(x: F64) -> Option[Decimal]` | 按 `x` 写出来的样子：`0.1` 就是 0.1。`nan`、`inf` 是 `none` |
+| `make(units: bigint.BigInt, digits: I64) -> Decimal` | 整数的小数点往左移 `digits` 位；数据库里存分、存厘的数用它换 |
+| `add`、`sub`、`mul`（`other: Decimal`）`-> Decimal` | 加、减、乘，没有误差 |
+| `div(other: Decimal, digits: I64) -> Decimal` | 除，四舍五入到小数点后 `digits` 位；除以 0 时断线 |
+| `round(digits: I64)`、`round_even(digits: I64)`、`trunc(digits: I64)` | 取到小数点后 `digits` 位，负数是十位、百位……：正好一半时远离 0；正好一半时取偶数；直接去掉后面的 |
+| `neg()`、`abs()`、`compare(other: Decimal) -> I64`、`is_zero()`、`is_negative()` | 和 `BigInt` 的一样 |
+| `to_i64() -> Option[I64]`、`to_float() -> F64` | 有小数部分、放不下时是 `none`；最接近的小数 |
+| `text() -> String` | 末尾不带多余的 0：`12.5` |
+| `fixed(digits: I64) -> String` | 小数点后正好 `digits` 位，四舍五入，不够的补 0：`12.50` |
+
+末尾的 0 不保留，所以 `1.50` 和 `1.5` 用 `==` 比较是相等的；要固定的位数，写出来时用 `fixed`。

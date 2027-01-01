@@ -167,6 +167,10 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
             }
             FnOwner::Type(id) => (id, true),
         };
+        if !type_fn && prelude::is_type(&tname.name) && w.std_mods.get(crate::stdlib::METHODS) == Some(&m) {
+            t.methods.entry(tname.name.clone()).or_default().insert(fd.sig.name.name.clone(), MethodDef { public: item.public, type_fn, file: f, pos: fd.sig.name.pos });
+            continue;
+        }
         let what = if type_fn { "类型上的函数" } else { "方法" };
         let Some(def) = t.defs.get(&tname.name).copied() else {
             if prelude::is_type(&tname.name) {
@@ -236,7 +240,7 @@ fn use_target(w: &World, m: ModId, segs: &[&str]) -> Option<ModId> {
         if segs.len() != 2 {
             return None;
         }
-        return w.std_mods.get(segs[1]).copied();
+        return w.std_mods.get(segs[1]).copied().filter(|_| segs[1] != crate::stdlib::METHODS);
     }
     let pk = &w.packages[w.modules[m].pkg?];
     let rest: Vec<String> = segs[1..].iter().map(|s| s.to_string()).collect();
@@ -318,6 +322,8 @@ struct Cx<'w> {
     /// 能直接写的分支，以及它们来自哪些 `use` 的称呼（本模块和预置类型的是空的）。
     variants: HashMap<String, Vec<String>>,
     scopes: Vec<Vec<Local>>,
+    /// 在并列模式的第二个和以后的里面：第一个里有的名字不再登记。
+    or_again: bool,
     generics: Vec<String>,
     strand: Option<HashMap<String, MemberTag>>,
     /// 正在走的语句直接写在线的织入体或 `during` 体里（`during` 只能写在这些地方和线的成员里）。
@@ -371,6 +377,7 @@ pub fn resolve_file(w: &World, tables: &[Option<ModTable>], f: FileId) -> Vec<Di
         uses: HashMap::new(),
         variants: HashMap::new(),
         scopes: Vec::new(),
+        or_again: false,
         generics: Vec::new(),
         strand: None,
         during_top: false,
@@ -572,6 +579,9 @@ impl<'w> Cx<'w> {
     }
 
     fn bind(&mut self, id: &Ident, what: Option<&'static str>) {
+        if self.or_again && self.scopes.last().is_some_and(|s| s.iter().any(|l| l.name == id.name)) {
+            return;
+        }
         if let Some(src) = self.shadowed(&id.name) {
             self.report(
                 diag("X0173", id.pos, format!("新名字 `{}` 与{src}同名", id.name))
@@ -603,7 +613,10 @@ impl<'w> Cx<'w> {
             if !seen.insert(&g.name.name) {
                 self.report(diag("X0172", g.name.pos, format!("泛型参数 `{}` 重复了", g.name.name)));
             }
-            self.generics.push(g.name.name.clone());
+            // `fn (s: Stack[T]) has[T: Eq](...)`：给接收者的 `T` 加上要求，不是新的参数。
+            if !self.generics.contains(&g.name.name) {
+                self.generics.push(g.name.name.clone());
+            }
         }
         mark
     }
@@ -1440,6 +1453,9 @@ impl<'w> Cx<'w> {
                 for arm in arms {
                     self.push();
                     self.pattern(&arm.pat);
+                    if let Some(g) = &arm.guard {
+                        self.expr(g);
+                    }
                     match &arm.body {
                         ArmBody::Expr(x) => self.expr(x),
                         ArmBody::Block(b) => self.block(b),
@@ -1583,6 +1599,11 @@ impl<'w> Cx<'w> {
     }
 
     fn record_lit(&mut self, ty: &[Ident], fields: &[(Ident, Expr)]) {
+        self.record_fields(ty, fields.iter().map(|(id, _)| id));
+    }
+
+    /// `类型 { 字段... }`：类型是不是记录，有没有这些字段。
+    fn record_fields<'i>(&mut self, ty: &[Ident], fields: impl Iterator<Item = &'i Ident>) {
         let Some(target) = self.type_path(ty) else { return };
         let shown = ty.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
         let pos = ty[0].pos;
@@ -1593,7 +1614,7 @@ impl<'w> Cx<'w> {
                     return;
                 };
                 let names: Vec<String> = r.fields.iter().map(|f| f.name.name.clone()).collect();
-                for (id, _) in fields {
+                for id in fields {
                     if !names.contains(&id.name) {
                         let mut dg = diag("X0170", id.pos, format!("记录 `{shown}` 没有叫 `{}` 的字段", id.name));
                         if let Some(h) = suggest(&id.name, &names) {
@@ -1618,6 +1639,38 @@ impl<'w> Cx<'w> {
         match p {
             Pattern::Wild(_) => {}
             Pattern::Lit(e) => self.expr(e),
+            Pattern::Range { lo, hi, .. } => {
+                self.expr(lo);
+                self.expr(hi);
+            }
+            Pattern::Record { ty, fields, .. } => {
+                self.record_fields(ty, fields.iter().map(|(id, _)| id));
+                for (_, p) in fields {
+                    self.pattern(p);
+                }
+            }
+            Pattern::List { items, rest, .. } => {
+                // 中间那段的名字按写的次序登记。
+                for (k, p) in items.iter().enumerate() {
+                    if let Some((at, Some(id))) = rest.as_ref().filter(|(at, _)| *at == k) {
+                        let _ = at;
+                        self.bind(id, Some("匹配里的绑定"));
+                    }
+                    self.pattern(p);
+                }
+                if let Some((_, Some(id))) = rest.as_ref().filter(|(at, _)| *at == items.len()) {
+                    self.bind(id, Some("匹配里的绑定"));
+                }
+            }
+            Pattern::Or(ps) => {
+                // 第一个照常登记名字；后面的只查写法，名字由类型检查对照（X0313）。
+                self.pattern(&ps[0]);
+                let was = std::mem::replace(&mut self.or_again, true);
+                for p in &ps[1..] {
+                    self.pattern(p);
+                }
+                self.or_again = was;
+            }
             Pattern::Name { path, args } => {
                 if path.len() == 1 && args.is_none() && crate::ty::is_prelude_err(&path[0].name) {
                     // 预置的错误：不是新名字。

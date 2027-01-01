@@ -54,6 +54,21 @@ log("\{big} \{back} \{whole}")
 
 `widen` 换成更大的类型，一定装得下。`narrow` 换成可能装不下的类型，`unwrap_or(255)` 表示装不下时用 255。小数取整用 `round`（四舍五入）、`floor`、`ceil`、`trunc`。
 
+`F64` 有很小的误差，`0.1 + 0.2` 不正好是 `0.3`。算钱用 `std.decimal`，它没有误差：
+
+```x
+use std.bigint
+use std.decimal
+
+/// 加上税，留两位小数。
+fn with_tax(price: decimal.Decimal) -> String {
+    const rate = decimal.make(units: bigint.of(108), digits: 2)
+    return price.mul(rate).fixed(2)
+}
+```
+
+整数超过 `I64` 的范围时用 `std.bigint`。
+
 `widen` 只能往大处换：`U8` 到 `I64` 可以，`I64` 到 `F64` 不行，因为很大的整数会变得不准，这时用 `narrow[F64](x)`。
 
 数字还可以这样写：
@@ -65,6 +80,30 @@ const bits = 0b1010_0001
 const tiny = 1.5e-3
 log("\{million} \{mask} \{bits} \{tiny}")
 ```
+
+整数还有几个方法。乘方写 `n.pow(3)`，绝对值写 `n.abs()`。溢出时不想让程序停下，就用 `checked_add`，它得到 `Option`：
+
+```x 语句
+const volume = 12.pow(3)
+const gap = (3 - 10).abs()
+const sum = volume.checked_add(gap).unwrap_or(0)
+log("\{volume} \{gap} \{sum}")
+```
+
+### 按位计算
+
+处理标志位、颜色、文件格式时用得到。平时可以跳过。
+
+```x 语句
+const color: U32 = 0x3366ff
+const red = (color >> 16) & 0xff
+const no_blue = color & ~0xff
+const both = 0b0101 | 0b0010
+log("\{red} \{no_blue} \{both}")
+```
+
+- `&` 与、`|` 或、`^` 异或、`~` 取反、`<<` 左移、`>>` 右移。几种混在一起要加括号。
+- 只留低位用 `wrap[U8](x)`。算哈希时要让结果绕回，用 `a.wrapping_mul(b)`、`a.wrapping_add(b)`。
 
 时长和 token 数有自己的写法和类型：`100ms`、`1.5s`、`30min`、`2h`、`2000tok`。同一种可以加减、比大小，不能和普通数字混用，所以不会把毫秒当成秒。
 

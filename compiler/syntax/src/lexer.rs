@@ -578,6 +578,15 @@ impl Lexer {
     fn punct(&mut self, l: u32, c: u32) {
         let ch = self.peek().unwrap();
         let (a1, a2) = (self.peek_at(1), self.peek_at(2));
+        // 前一个词法单元是值的结尾时，`&`、`^` 是两边都要的运算符；否则是别的语言的写法（`&x`、`&mut`）。
+        let after_value = matches!(
+            self.toks.last().map(|t| &t.tok),
+            Some(
+                Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Qty { .. } | Tok::Str(_) | Tok::Char(_) | Tok::MStr(_)
+                    | Tok::Kw(Kw::True | Kw::False | Kw::SelfKw)
+                    | Tok::P(P::RParen | P::RBracket | P::RBrace | P::Question)
+            )
+        );
         let (p, n) = match (ch, a1, a2) {
             ('.', Some('.'), Some('=')) => (P::DotDotEq, 3),
             ('.', Some('.'), _) => (P::DotDot, 2),
@@ -590,8 +599,10 @@ impl Lexer {
             ('!', Some('='), _) => (P::NotEq, 2),
             ('<', Some('='), _) => (P::Le, 2),
             ('<', Some('~'), _) => (P::RevAssign, 2),
+            ('<', Some('<'), _) => (P::Shl, 2),
             ('<', _, _) => (P::Lt, 1),
             ('>', Some('='), _) => (P::Ge, 2),
+            ('>', Some('>'), _) => (P::Shr, 2),
             ('>', _, _) => (P::Gt, 1),
             ('+', _, _) => (P::Plus, 1),
             ('*', _, _) => (P::Star, 1),
@@ -600,6 +611,15 @@ impl Lexer {
             ('?', _, _) => (P::Question, 1),
             ('|', _, _) => (P::Pipe, 1),
             ('@', _, _) => (P::At, 1),
+            ('&', Some('&'), _) => {
+                let d = self.habit(Diag::new("X0001", l, c, "无法识别的字符 `&`"));
+                self.err(d);
+                self.adv();
+                return;
+            }
+            ('&', _, _) if after_value => (P::Amp, 1),
+            ('^', _, _) if after_value => (P::Caret, 1),
+            ('~', _, _) if !after_value => (P::Tilde, 1),
             ('{', _, _) => (P::LBrace, 1),
             ('}', _, _) => (P::RBrace, 1),
             ('(', _, _) => (P::LParen, 1),

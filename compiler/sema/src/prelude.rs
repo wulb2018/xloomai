@@ -5,13 +5,13 @@ pub const TYPES: &[&str] = &[
     "Duration", "Tokens", "List", "Map", "Option", "Result", "RangeErr", "OverBudget", "Preview",
 ];
 
-pub const VALUES: &[&str] = &["some", "none", "ok", "err", "log", "fail", "copy", "widen", "narrow", "round", "floor", "ceil", "trunc"];
+pub const VALUES: &[&str] = &["some", "none", "ok", "err", "log", "fail", "copy", "widen", "narrow", "wrap", "round", "floor", "ceil", "trunc"];
 
 /// 预置类型 `Option`、`Result` 的分支。
 pub const VARIANTS: &[&str] = &["some", "none", "ok", "err"];
 
 /// 标准库模块的名字，用在提示里。和 stdlib.rs 的表要一致，那里有测试。
-pub const STD_MODULES: &[&str] = &["text", "collections", "math", "fs", "time", "date", "random", "encode", "hash", "csv", "io", "json", "net", "testing", "upgrade", "project", "process", "system", "os", "window", "ipc", "jobs", "gui", "web", "vault", "voice", "release", "slots", "admin", "devices", "graphics", "media"];
+pub const STD_MODULES: &[&str] = &["text", "collections", "math", "bigint", "decimal", "fs", "time", "date", "random", "encode", "hash", "csv", "io", "json", "net", "testing", "upgrade", "project", "process", "system", "os", "window", "ipc", "jobs", "gui", "web", "vault", "voice", "release", "slots", "admin", "devices", "graphics", "media"];
 
 pub fn is_type(name: &str) -> bool {
     TYPES.contains(&name)

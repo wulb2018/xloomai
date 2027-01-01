@@ -1,6 +1,6 @@
 # 内置方法和标准库
 
-目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io` · 18 哪些接口能直接用 · 19 `std.system` · 20 `std.os` · 21 `std.jobs` · 22 `std.net` 的底层接口 · 23 界面：`std.window`、`std.gui`、`std.web`、`std.graphics` · 24 声音和媒体：`std.voice`、`std.media` · 25 设备、凭据和本机通信：`std.devices`、`std.vault`、`std.ipc` · 26 发布和维护：`std.release`、`std.slots`、`std.admin` · 27 调用 C 写的库：`x abi`
+目录：1 预置的函数和类型 · 2 列表 · 3 表 · 4 字符串和字节 · 5 Option 和 Result · 6 数字转换 · 7 `std.math` · 8 `std.text` · 9 `std.collections` · 10 `std.time` · 11 `std.date` · 12 `std.json` · 13 `std.random` · 14 `std.encode`、`std.hash` · 15 `std.csv` · 16 常见任务的写法 · 17 `std.io` · 18 哪些接口能直接用 · 19 `std.system` · 20 `std.os` · 21 `std.jobs` · 22 `std.net` 的底层接口 · 23 界面：`std.window`、`std.gui`、`std.web`、`std.graphics` · 24 声音和媒体：`std.voice`、`std.media` · 25 设备、凭据和本机通信：`std.devices`、`std.vault`、`std.ipc` · 26 发布和维护：`std.release`、`std.slots`、`std.admin` · 27 调用 C 写的库：`x abi` · 28 `std.bigint`、`std.decimal`
 
 `std.net` 见 `network.md`，`std.testing` 见 `testing.md`，`std.upgrade`、`std.project` 见 `apps.md`，`std.fs`、`std.process` 见 `files.md`。这里没列出的函数就是没有，不要猜名字。
 
@@ -31,9 +31,17 @@
 | `filter(f)`、`any(f)`、`all(f)` | `List[T]`、`Bool`、`Bool` |
 | `flat_map(f)`（`f` 得到列表） | `List[U]`，接成一个 |
 | `find(f)`、`position(f)`、`count(f)` | `Option[T]`（第一个符合的）、`Option[I64]`（位置）、`I64` |
-| `take(n: I64)`、`skip(n: I64)` | `List[T]`，超出范围不断线。取一段：`xs.skip(2).take(5)` |
+| `take(n: I64)`、`skip(n: I64)` | `List[T]`，超出范围不断线 |
+| `slice(start: I64, end: I64)` | `List[T]`，第 `start` 到 `end`（不含）项，超出的部分忽略 |
+| `filter_map(f)`（`f` 得到 `Option`） | `List[U]`，`none` 的去掉 |
+| `partition(f)` | `collections.Partition[T]`：`.matched` 是符合的，`.rest` 是其余的 |
+| `chunks(size)`、`windows(size)` | `List[List[T]]`：每 `size` 项一块；每相邻 `size` 项一个窗口 |
+| `unique()` | `List[T]`，去掉重复的，留最先出现的 |
+| `enumerate()` | `List[collections.Indexed[T]]`：`for p in xs.enumerate() {`，用 `p.index`、`p.value` |
 | `reversed()`、`sorted()` | 新的列表；`sorted` 从小到大，元素要能比大小 |
 | `sorted_by(\|x\| x.字段)` | 按字段从小到大，相等的保持先后。从大到小：`\|x\| -x.amount`，文字用 `.reversed()` |
+| `sorted_with(\|a, b\| …)` | 条件成立时 `a` 排在 `b` 前面，用来按几个条件排 |
+| `binary_search(item)` | `Option[I64]`，只用于从小到大排好的列表 |
 | `min()`、`max()`、`min_by(f)`、`max_by(f)` | `Option[T]`，得到的是那一项，不是字段的值 |
 | `sum()` | `T`，只能是数字、时长。合计字段：`xs.map(\|x\| x.amount).sum()` |
 | `group_by(f)` | `Map[K, List[T]]`，键按第一次出现的先后；小数不能当键 |
@@ -42,9 +50,11 @@
 | `pop()` [改] | `Option[T]`，去掉最后一项 |
 | `insert(index: I64, item: T)` [改] | 插到第 `index` 项之前 |
 | `remove(index: I64)` [改] | `Option[T]` |
+| `extend(items: List[T])` [改] | 接上另一个列表 |
+| `swap(a: I64, b: I64)` [改] | 交换两项 |
 | `clear()` [改] | 清空 |
 
-`xs[i]` 直接取，越界会断线；`set xs[i] = v` 直接改。**没有** `reduce`、`slice`、`enumerate`、`sort_by`、`join`、`index_of`、`for_each`：分别用 `fold`、`skip` 加 `take`、`for i in 0..xs.len()`、`sorted_by`、`text.join`、`position`、`for`。
+`xs[i]` 直接取，越界会断线；`set xs[i] = v` 直接改。**没有** `reduce`、`sort_by`、`join`、`index_of`、`for_each`：分别用 `fold`、`sorted_by`、`text.join`、`position`、`for`。
 
 ## 3　表 `Map[K, V]`
 
@@ -54,11 +64,13 @@
 | `len()`、`is_empty()`、`contains(key: K)` | `I64`、`Bool`、`Bool` |
 | `get(key: K)` | `Option[V]` |
 | `keys()`、`values()` | `List[K]`、`List[V]`，按插入的顺序 |
+| `entries()` | 遍历键和值：`for e in m.entries() {`，用 `e.key`、`e.value` |
+| `map_values(f)` | `Map[K, U]`，键不变，值换成 `f` 的结果 |
 | `insert(key: K, value: V)` [改] | 新增或换掉 |
 | `remove(key: K)` [改] | `Option[V]` |
 | `clear()` [改] | 清空 |
 
-不能写 `m[key]`。没有表的字面量，要一项项 `insert`。
+不能写 `m[key]`。没有表的字面量，要一项项 `insert`，或者 `collections.to_map([collections.pair(left: "a", right: 1)])`。
 
 ## 4　字符串 `String` 和字节 `Bytes`
 
@@ -67,16 +79,20 @@
 | `len()` | `I64`，**字节数** |
 | `is_empty()`、`contains(part: String)`、`starts_with(prefix: String)`、`ends_with(suffix: String)` | `Bool` |
 | `split(sep: String)` | `List[String]` |
-| `trim()`、`upper()`、`lower()` | `String` |
+| `trim()`、`trim_start()`、`trim_end()`、`upper()`、`lower()` | `String` |
 | `chars()`、`bytes()` | `List[Char]`、`Bytes` |
 
-`Bytes` 不可变，方法有 `len()`、`is_empty()`、`get(i)` → `Option[U8]`、`slice(start:, end:)` → `Bytes`（超出范围的忽略）、`find(part: Bytes)` → `Option[I64]`、`list()` → `List[U8]`。`Bytes.of(items: List[U8])`、`Bytes.join(parts: List[Bytes])` 造新的。拼很长的：先 `push` 进 `List[U8]`，最后 `Bytes.of`。
+`Bytes` 不可变，方法有 `len()`、`is_empty()`、`get(i)` → `Option[U8]`、`b[i]` → `U8`（越界断线）、`slice(start:, end:)` → `Bytes`（超出范围的忽略）、`find(part: Bytes)` → `Option[I64]`、`list()` → `List[U8]`。`Bytes.of(items: List[U8])`、`Bytes.join(parts: List[Bytes])` 造新的。拼很长的：先 `push` 进 `List[U8]`，最后 `Bytes.of`。
 
 字符串的替换、查找、截取在 `std.text` 里。字符串能用 `==`、`<` 比较，不能用下标取字符。
 
 ## 5　`Option[T]` 和 `Result[T, E]`
 
-`Option`：`is_some()`、`is_none()`、`unwrap_or(default: T)`。`Result`：`is_ok()`、`is_err()`、`unwrap_or(default: T)`。**没有** `unwrap`、`expect`、`map`、`and_then`、`map_err`：用 `?`、`match`、`else`。
+`Option`：`is_some()`、`is_none()`、`unwrap_or(default: T)`、`map(|v| …)`、`and_then(|v| …)`（得到 `Option`）、`ok_or(原因)`（变成 `Result`）。
+
+`Result`：`is_ok()`、`is_err()`、`unwrap_or(default: T)`、`map(|v| …)`、`and_then(|v| …)`、`map_err(|e| …)`、`ok()`、`err()`（变成 `Option`）。
+
+换错误类型再传出去：`load().map_err(|e| AppErr.config(e))?`。**没有** `unwrap`、`expect`：用 `?`、`match`、`else`。
 
 ## 6　数字转换
 
@@ -85,6 +101,7 @@
 | 写法 | 用在 |
 |---|---|
 | `const b: I64 = widen(a)` | 换成更大的类型，一定装得下。目标类型写在变量上。`I64` 不能 `widen` 成 `F64` |
+| `wrap[U8](x)` | 整数只留低位，不检查。只用在哈希、二进制格式里 |
 | `narrow[U8](x)` | 换成任意数字类型，得到 `Result[U8, RangeErr]`。`I64` 换 `F64` 用 `narrow[F64](x)` |
 | `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数换成整数，得到 `Result[I64, RangeErr]`。`round` 四舍五入，正好一半时远离 0。要保留几位小数，用 `text.fixed`（得到文字）或 `math.round_to`（得到小数） |
 
@@ -103,9 +120,21 @@ fn average(xs: List[I64]) -> F64 {
 }
 ```
 
+整数的方法：`pow(power: I64)`、`abs()`（有符号的才有）；溢出时得到 `none` 的 `checked_add`、`checked_sub`、`checked_mul`；溢出时绕回的 `wrapping_add`、`wrapping_sub`、`wrapping_mul`；`count_ones`、`leading_zeros`、`trailing_zeros`；`rotate_left(bits)`、`rotate_right(bits)`。`+` `-` `*` 溢出会断线，移位的位数超出位宽也会断线。
+
+```x
+fn checksum(data: List[U8]) -> U32 {
+    var h: U32 = 2166136261
+    for b in data {
+        set h = (h ^ widen(b)).wrapping_mul(16777619)
+    }
+    return h
+}
+```
+
 ## 7　`std.math`
 
-常量 `pi`、`e`。都是 `F64`：`sqrt(x)`、`pow(base, power)`、`exp(x)`、`ln(x)`、`log10(x)`、`sin(x)`、`cos(x)`、`tan(x)`、`atan2(y, x)`、`abs(x)`。任何能比大小的类型：`min(a, b)`、`max(a, b)`、`clamp(x, lo, hi)`。整数没有 `abs`，自己写 `if`。
+常量 `pi`、`e`。都是 `F64`：`sqrt(x)`、`pow(base, power)`、`exp(x)`、`ln(x)`、`log10(x)`、`sin(x)`、`cos(x)`、`tan(x)`、`atan2(y, x)`、`abs(x)`。任何能比大小的类型：`min(a, b)`、`max(a, b)`、`clamp(x, lo, hi)`。`is_nan(x)`、`is_infinite(x)`；`to_bits(x)`、`from_bits(bits)` 和 `U64` 互换。整数的上下限是常量：`min_i8`、`max_i8`、`max_u8`、`min_i16`、`max_i16`、`max_u16`、`min_i32`、`max_i32`、`max_u32`、`min_i64`、`max_i64`、`max_u64`。整数用自己的方法（第 6 节）。
 
 按位数取整，结果还是小数：`round_to(x, digits)` 四舍五入，`floor_to`、`ceil_to`、`trunc_to` 往小取、往大取、去掉后面的部分。`math.round_to(x: 1.005, digits: 2)` 是 `1.01`；`digits` 是 0 就是取整，-2 是整百。
 
@@ -117,11 +146,17 @@ fn average(xs: List[I64]) -> F64 {
 | `repeat(s: String, times: I64)` | `String` |
 | `replace(s: String, old: String, new: String)` | `String`，全部替换 |
 | `find(s: String, part: String)` | `Option[I64]`，字节位置 |
-| `lines(s: String)` | `List[String]` |
+| `rfind(s: String, part: String)` | `Option[I64]`，最后一次出现的字节位置 |
+| `split_once(s: String, sep: String)` | `Option`，里面有 `.left`、`.right` |
+| `strip_prefix(s: String, prefix: String)`、`strip_suffix(s: String, suffix: String)` | `Option[String]` |
+| `lines(s: String)`、`words(s: String)` | `List[String]`；`words` 按空白切，不留空的 |
+| `wrap_lines(s: String, width: I64)` | `List[String]`，按词折行 |
+| `title(s: String)`、`reverse(s: String)` | `String` |
 | `slice(s: String, start: I64, end: I64)` | `String`，按**字符**数，不含 `end`，超出的部分忽略 |
 | `from_chars(chars: List[Char])` | `String` |
 | `code(c: Char)`、`from_code(n: U32)` | `U32`、`Option[Char]` |
 | `parse_int(s: String)`、`parse_float(s: String)` | `Result[I64, NumErr]`、`Result[F64, NumErr]`，前后不能有空格，先 `trim()` |
+| `to_base(n: I64, base: I64)`、`hex(n: I64)`、`parse_base(s: String, base: I64)` | `String`、`String`、`Result[I64, NumErr]`；2 到 36 进制，不带 `0x` |
 | `decode(b: Bytes)`、`decode_lossy(b: Bytes)` | `Option[String]`、`String` |
 | `fixed(x: F64, digits: I64)` | `String`，固定位数的小数，四舍五入：`12.5` 两位是 `"12.50"` |
 | `thousands(s: String)` | `String`，加千分位的逗号：`thousands("\{n}")`、`thousands(text.fixed(x: price, digits: 2))` |
@@ -131,7 +166,7 @@ fn average(xs: List[I64]) -> F64 {
 
 ## 9　`std.collections`
 
-`use std.collections as coll`：`coll.pair(left: a, right: b)` 得到 `Pair[A, B]`，有 `left`、`right` 两个字段；`coll.range(start: 0, end: n)`；`coll.sum(xs)`（`List[I64]`）；`coll.zip(left: a, right: b)`；`coll.concat(a: xs, b: ys)`。
+`use std.collections as coll`：`coll.pair(left: a, right: b)` 得到 `Pair[A, B]`，有 `left`、`right` 两个字段；`coll.range(start: 0, end: n)`；`coll.sum(xs)`（`List[I64]`）；`coll.zip(left: a, right: b)`；`coll.concat(a: xs, b: ys)`；`coll.to_map(pairs)` 把 `List[Pair[K, V]]` 做成映射。
 
 ## 10　`std.time`
 
@@ -566,3 +601,25 @@ fn next_run(now_ms: I64, done: I64) -> Option[jobs.Batch] {
 `x abi 声明.json --target 目标 --bind 请求.json 库.json` 只生成未授权的计划。系统包请求和库清单按 spec/c-abi.md 第 5 节锁定同一发布者、目标、库摘要、权限和调用边界。普通包不能声明 native fn 或访问指针。
 
 用 `x doctor --json` 核对同目录的 xhost 和 xtest。header_match 只说明头字段通过初筛，不能推断 ABI、版本或授权。见[环境声明](../../../spec/support.md)。
+
+## 28　`std.bigint`、`std.decimal`
+
+算钱用 `Decimal`，不用 `F64`。超出 `I64` 的整数用 `BigInt`。都没有 `+`、`<` 这样的写法，用方法；相等可以用 `==`。
+
+| 模块 | 得到 | 方法 |
+|---|---|---|
+| `std.bigint` | `of(n: I64)`、`parse(s)` → `Result[BigInt, text.NumErr]` | `add` `sub` `mul` `div` `rem`（`other`）；`div_rem(other)` → `Division`，有 `.quotient`、`.remainder`；`neg()` `abs()` `pow(power: I64)` `pow_mod(power:, modulus:)` `gcd(other)` `compare(other)`（-1、0、1）`is_zero()` `to_i64()` → `Option[I64]`、`text()` |
+| `std.decimal` | `of(n: I64)`、`parse(s)` → `Result[Decimal, text.NumErr]`、`of_float(x)` → `Option[Decimal]`、`make(units: BigInt, digits: I64)` | `add` `sub` `mul`（`other`）；`div(other:, digits:)`；`round(digits)` `round_even(digits)` `trunc(digits)`；`neg()` `abs()` `compare(other)` `is_zero()` `is_negative()` `to_i64()` `to_float()`；`text()` 不带多余的 0，`fixed(2)` 正好两位 |
+
+```x
+use std.decimal
+use std.text
+
+fn total(prices: List[String]) -> Result[String, text.NumErr] {
+    var sum = decimal.of(0)
+    for p in prices {
+        set sum = sum.add(decimal.parse(p)?)
+    }
+    return ok(sum.fixed(2))
+}
+```

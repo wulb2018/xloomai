@@ -54,6 +54,21 @@ log("\{big} \{back} \{whole}")
 
 `widen` converts to a larger type, which always fits. `narrow` converts to a type that may be too small, and `unwrap_or(255)` means "use 255 if it does not fit". To turn a decimal into an integer, use `round` (to nearest), `floor`, `ceil` or `trunc`.
 
+`F64` has a tiny error: `0.1 + 0.2` is not exactly `0.3`. For money use `std.decimal`, which is exact:
+
+```x
+use std.bigint
+use std.decimal
+
+/// Adds tax and keeps two decimals.
+fn with_tax(price: decimal.Decimal) -> String {
+    const rate = decimal.make(units: bigint.of(108), digits: 2)
+    return price.mul(rate).fixed(2)
+}
+```
+
+For integers beyond the range of `I64`, use `std.bigint`.
+
 `widen` only goes to types that hold every value. `U8` to `I64` works, but `I64` to `F64` does not, because very large integers would lose precision. Use `narrow[F64](x)` there.
 
 Numbers can also be written like this:
@@ -65,6 +80,30 @@ const bits = 0b1010_0001
 const tiny = 1.5e-3
 log("\{million} \{mask} \{bits} \{tiny}")
 ```
+
+Integers also have a few methods. Write `n.pow(3)` for a power and `n.abs()` for the absolute value. If an overflow should not stop the program, use `checked_add`, which gives an `Option`:
+
+```x 语句
+const volume = 12.pow(3)
+const gap = (3 - 10).abs()
+const sum = volume.checked_add(gap).unwrap_or(0)
+log("\{volume} \{gap} \{sum}")
+```
+
+### Working with bits
+
+Flags, colors and file formats need this. You can skip it for now.
+
+```x 语句
+const color: U32 = 0x3366ff
+const red = (color >> 16) & 0xff
+const no_blue = color & ~0xff
+const both = 0b0101 | 0b0010
+log("\{red} \{no_blue} \{both}")
+```
+
+- `&` is and, `|` is or, `^` is exclusive or, `~` flips every bit, `<<` shifts left and `>>` shifts right. Mixing different ones needs parentheses.
+- `wrap[U8](x)` keeps only the low bits. When a hash should wrap around instead of stopping, use `a.wrapping_mul(b)` and `a.wrapping_add(b)`.
 
 Durations and token counts have their own notation and types: `100ms`, `1.5s`, `30min`, `2h`, `2000tok`. You can add, subtract and compare values of the same kind, but you cannot mix them with plain numbers. Milliseconds are never mistaken for seconds.
 

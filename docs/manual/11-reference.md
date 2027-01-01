@@ -70,12 +70,26 @@
 |---|---|
 | `+` `-` | 加减。文字不能用 `+` |
 | `*` `/` `%` | 乘、除、余数。和加减混用要加括号 |
+| `&` `\|` `^` `~` `<<` `>>` | 按位与、或、异或、取反，左移、右移。混用要加括号 |
 | `==` `!=` `<` `<=` `>` `>=` | 比较，不能连写 |
 | `and` `or` `not` | 并且、或者、不是。`and` 和 `or` 混用要加括号 |
 | `x?` | 失败就传出去 |
 | `const a = x else { ... }` | 没有、失败时离开。`Result` 可以写 `else \|e\|` |
 | `膜.字段 <~ 值` | 压上一个值，拆出时恢复 |
 | `0..10`、`1..=10` | 范围，不含、含最后一个 |
+
+`match` 里的模式：
+
+| 写法 | 匹配 |
+|---|---|
+| `_`、`名字` | 随便什么；后一种取个名字来用 |
+| `3`、`"yes"`、`'x'`、`true` | 这一个值 |
+| `1..10`、`'a'..='z'` | 一段整数、字符 |
+| `some(v)`、`circle(r)` | 选择的一种情况和里面的数据 |
+| `Point { x: 0, y, .. }` | 记录的字段。`..` 表示不管其他字段 |
+| `[a, b]`、`[first, ..rest]` | 列表的各项。`..` 表示其余的项 |
+| `甲 \| 乙` | 任意一种 |
+| `模式 if 条件` | 条件也成立时 |
 
 ## 预置的函数
 
@@ -86,6 +100,7 @@
 | `copy(值)` | 复制一份，存进状态时用 |
 | `some(x)`、`none`、`ok(x)`、`err(e)` | 构造 `Option`、`Result` |
 | `widen(x)`、`narrow[类型](x)` | 转换数字 |
+| `wrap[类型](x)` | 整数只留低位 |
 | `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数取整，得到 `Result` |
 
 ## 内置方法
@@ -94,12 +109,13 @@
 
 | 类型 | 方法 |
 |---|---|
-| 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `flat_map` `filter` `any` `all` `find` `position` `count` `take` `skip` `reversed` `sorted` `sorted_by` `min` `max` `min_by` `max_by` `sum` `group_by` `fold` `push`* `pop`* `insert`* `remove`* `clear`* |
-| 表 | `len` `is_empty` `get` `contains` `keys` `values` `insert`* `remove`* `clear`* |
-| 文字 | `len`（字节数） `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `upper` `lower` |
+| 整数 | `pow` `abs` `checked_add` `checked_sub` `checked_mul` `wrapping_add` `wrapping_sub` `wrapping_mul` `count_ones` `leading_zeros` `trailing_zeros` `rotate_left` `rotate_right` |
+| 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `flat_map` `filter` `filter_map` `partition` `any` `all` `find` `position` `count` `take` `skip` `slice` `chunks` `windows` `unique` `enumerate` `binary_search` `reversed` `sorted` `sorted_by` `sorted_with` `min` `max` `min_by` `max_by` `sum` `group_by` `fold` `push`* `pop`* `insert`* `remove`* `extend`* `swap`* `clear`* |
+| 表 | `len` `is_empty` `get` `contains` `keys` `values` `entries` `map_values` `insert`* `remove`* `clear`* |
+| 文字 | `len`（字节数） `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `trim_start` `trim_end` `upper` `lower` |
 | 字节 | `len` `is_empty` `get` `slice` `find` `list`；用 `Bytes.of(列表)`、`Bytes.join(几段)`、`文字.bytes()` 得到 |
-| `Option` | `is_some` `is_none` `unwrap_or` |
-| `Result` | `is_ok` `is_err` `unwrap_or` |
+| `Option` | `is_some` `is_none` `unwrap_or` `map` `and_then` `ok_or` |
+| `Result` | `is_ok` `is_err` `unwrap_or` `map` `and_then` `map_err` `ok` `err` |
 
 ## 标准库
 
@@ -107,9 +123,11 @@
 
 | 模块 | 有什么 |
 |---|---|
-| `std.math` | `pi` `e` `sqrt` `pow` `exp` `ln` `log10` `sin` `cos` `tan` `atan2` `abs` `min` `max` `clamp` `round_to` `floor_to` `ceil_to` `trunc_to` |
-| `std.text` | `join` `repeat` `replace` `find` `lines` `slice` `from_chars` `parse_int` `parse_float` `code` `from_code` `decode` `decode_lossy` `fixed` `thousands` `pad_left` `pad_right` |
-| `std.collections` | `pair` `range` `sum` `zip` `concat` |
+| `std.math` | `pi` `e` `sqrt` `pow` `exp` `ln` `log10` `sin` `cos` `tan` `atan2` `abs` `min` `max` `clamp` `round_to` `floor_to` `ceil_to` `trunc_to` `is_nan` `is_infinite` `to_bits` `from_bits`；整数的上下限 `min_i8` `max_i8` `max_u8` `min_i16` `max_i16` `max_u16` `min_i32` `max_i32` `max_u32` `min_i64` `max_i64` `max_u64` |
+| `std.bigint` | 多大都放得下的整数：`of` `parse`；`BigInt` 的 `add` `sub` `mul` `div` `rem` `div_rem` `neg` `abs` `pow` `pow_mod` `gcd` `compare` `is_zero` `to_i64` `text` |
+| `std.decimal` | 没有误差的小数，算钱用：`of` `parse` `of_float` `make`；`Decimal` 的 `add` `sub` `mul` `div` `round` `round_even` `trunc` `neg` `abs` `compare` `is_zero` `is_negative` `to_i64` `to_float` `text` `fixed` |
+| `std.text` | `join` `repeat` `replace` `find` `rfind` `split_once` `strip_prefix` `strip_suffix` `lines` `words` `wrap_lines` `slice` `title` `reverse` `from_chars` `parse_int` `parse_float` `parse_base` `to_base` `hex` `code` `from_code` `decode` `decode_lossy` `fixed` `thousands` `pad_left` `pad_right` |
+| `std.collections` | `pair` `to_map` `range` `sum` `zip` `concat`；`enumerate`、`entries`、`partition` 得到的记录 `Indexed`、`Entry`、`Partition` |
 | `std.time` | `now` `since` `unix_ms` `monotonic` `from_ns` `to_ns` `deadline` |
 | `std.date` | `now` `of` `from_instant` `parse` `parse_as` `parse_instant` `iso` `days_in_month`；时区 `Zone`；日期 `DateTime` 的 `format` `at` `weekday` `add_days` `add_months` `add` `days_until` `is_before` `to_instant` |
 | `std.random` | `seeded` `system_seed`；生成器 `Random` 的 `int` `float` `pick` `shuffle` |
@@ -246,6 +264,9 @@ fn first_line(a: Bytes, b: Bytes) -> Result[Option[String], io.BufferErr] {
 | X0301 | 混用了运算 | 加括号 |
 | X0321 | 数字装不下这个类型 | 换大一点的类型 |
 | X0310 | `match` 漏了情况 | 补上，或者加 `_ =>` |
+| X0312 | `match` 有一行轮不到（警告） | 删掉，或者挪到更宽的那一行前面 |
+| X0313 | `\|` 两边绑定的名字不一样 | 改成一样，用不到的写 `_` |
+| X0314 | 模式里没写全字段，或者范围是空的 | 末尾加 `..`；小的写在前面 |
 | X0320 | 类型不对 | 看它说需要什么、写的是什么 |
 | X0353 | 没有处理可能的失败 | 用 `?`、`match` 或 `else` |
 | X0411 | 撤不回的操作没写 `fire` | 写 `fire ... compensate ...` |

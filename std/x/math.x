@@ -8,6 +8,42 @@ pub const pi: F64 = 3.141592653589793
 /// 自然对数的底 e。
 pub const e: F64 = 2.718281828459045
 
+/// 最小的 `I8`。
+pub const min_i8: I8 = -128
+
+/// 最大的 `I8`。
+pub const max_i8: I8 = 127
+
+/// 最大的 `U8`。
+pub const max_u8: U8 = 255
+
+/// 最小的 `I16`。
+pub const min_i16: I16 = -32768
+
+/// 最大的 `I16`。
+pub const max_i16: I16 = 32767
+
+/// 最大的 `U16`。
+pub const max_u16: U16 = 65535
+
+/// 最小的 `I32`。
+pub const min_i32: I32 = -2147483648
+
+/// 最大的 `I32`。
+pub const max_i32: I32 = 2147483647
+
+/// 最大的 `U32`。
+pub const max_u32: U32 = 4294967295
+
+/// 最小的 `I64`。
+pub const min_i64: I64 = -9223372036854775808
+
+/// 最大的 `I64`。
+pub const max_i64: I64 = 9223372036854775807
+
+/// 最大的 `U64`。
+pub const max_u64: U64 = 18446744073709551615
+
 /// 平方根。负数的平方根是 NaN。
 pub native fn sqrt(x: F64) -> F64
 
@@ -104,3 +140,19 @@ pub fn trunc_to(x: F64, digits: I64) -> F64 {
 fn unit(digits: I64) -> F64 {
     return txt.parse_float("1e\{-digits}").unwrap_or(0.0)
 }
+
+/// 是不是 `nan`（不是数：例如 0.0 除以 0.0 的结果）。`nan` 和自己也不相等。
+pub fn is_nan(x: F64) -> Bool {
+    return x != x
+}
+
+/// 是不是正无穷或负无穷。
+pub fn is_infinite(x: F64) -> Bool {
+    return not is_nan(x) and is_nan(x - x)
+}
+
+/// 小数在内存里的 64 位（IEEE 754）。
+pub native fn to_bits(x: F64) -> U64
+
+/// 把 64 位当作小数（IEEE 754），和 `to_bits` 相反。
+pub native fn from_bits(bits: U64) -> F64

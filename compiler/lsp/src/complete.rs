@@ -382,7 +382,7 @@ pub fn items(v: &View, f: FileId, spot: &Spot, b: &Before) -> Vec<Item> {
                     }
                 }
                 if let Sym::Builtin(t, m) = &c.callee {
-                    let ps = x_sema::builtin::method(t, m).map_or(Vec::new(), |s| s.params);
+                    let ps = x_sema::builtin::method(t, m, None).map_or(Vec::new(), |s| s.params);
                     for (n, t) in ps.iter().filter(|(n, _)| ps.len() > 1 && !c.given.iter().any(|x| x == n)) {
                         g.sym(n, &Sym::Part(n.to_string(), t.clone()), 0);
                         g.insert(format!("{n}: "));
