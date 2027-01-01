@@ -89,6 +89,14 @@ pub struct Listen {
     pub line: u32,
 }
 
+/// `start 线名.工具`：这个包是命令行程序，从哪个工具开始（spec/run.md 第 3 节）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    pub strand: String,
+    pub tool: String,
+    pub line: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pack {
     pub name: String,
@@ -97,6 +105,8 @@ pub struct Pack {
     pub allows: Vec<Allow>,
     pub keys: Vec<AllowKey>,
     pub listens: Vec<Listen>,
+    /// 目标对不对由 `x_sema` 检查，这里只看写法。
+    pub start: Option<Start>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +198,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
     let mut allows = Vec::new();
     let mut keys = Vec::new();
     let mut listens = Vec::new();
+    let mut start: Option<Start> = None;
     let mut seen_pack_line = false;
     for (n, raw) in src.lines().enumerate() {
         let line_no = n as u32 + 1;
@@ -275,7 +286,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                     },
                 ));
             }
-            Some(kind @ ("allow" | "listen")) => {
+            Some(kind @ ("allow" | "listen" | "start")) => {
                 if !seen_pack_line {
                     diags.push(err(
                         line_no,
@@ -287,6 +298,20 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
                     match parse_allow(&toks, line_no) {
                         Ok(Grant::Net(a)) => allows.push(a),
                         Ok(Grant::Key(k)) => keys.push(k),
+                        Err((col, msg)) => diags.push(err(line_no, col_of(col), msg)),
+                    }
+                } else if kind == "start" {
+                    match parse_start(&toks, line_no) {
+                        Ok(_) if start.is_some() => diags.push(
+                            Diag::new(
+                                "X0484",
+                                line_no,
+                                col_of(1),
+                                "`start` can only be written once",
+                            )
+                            .hint("keep one `start` line"),
+                        ),
+                        Ok(s) => start = Some(s),
                         Err((col, msg)) => diags.push(err(line_no, col_of(col), msg)),
                     }
                 } else {
@@ -328,7 +353,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
             _ => {
                 diags.push(
                     err(line_no, col_of(1), "看不懂这一行")
-                        .hint("包清单里只能写 `pack`、`depend`、`allow net`、`allow key`、`listen`、`///` 文档注释和 `//` 注释"),
+                        .hint("包清单里只能写 `pack`、`depend`、`allow net`、`allow key`、`listen`、`start`、`///` 文档注释和 `//` 注释"),
                 );
             }
         }
@@ -343,6 +368,7 @@ pub fn parse(src: &str) -> (Option<Pack>, Vec<Diag>) {
         allows,
         keys,
         listens,
+        start,
     });
     (pack, diags)
 }
@@ -489,31 +515,43 @@ fn parse_listen(toks: &[(Tok, u32)], line: u32) -> Result<Listen, (u32, String)>
     if to != "to" {
         return Err((toks[2].1, "监听地址后面应写 `to`".into()));
     }
-    // 版本号和带点的名字共用 Word。允许点号两侧留空格，不能拼接相邻的标识符。
-    let bad = || {
+    let (strand, key) = dotted(target).ok_or_else(|| {
         (
             target.first().map_or(1, |t| t.1),
             "要写一个 `线名.键`".to_string(),
         )
-    };
+    })?;
+    Ok(Listen {
+        addr: addr.clone(),
+        strand,
+        key,
+        line,
+    })
+}
+
+fn parse_start(toks: &[(Tok, u32)], line: u32) -> Result<Start, (u32, String)> {
+    let (strand, tool) = dotted(&toks[1..]).ok_or_else(|| {
+        (
+            toks.get(1).map_or(1, |t| t.1),
+            "expected `start Strand.tool`, such as `start Main.main`".to_string(),
+        )
+    })?;
+    Ok(Start { strand, tool, line })
+}
+
+/// 行末的 `名字.名字`。
+/// 版本号和带点的名字共用 Word。允许点号两侧留空格，不能拼接相邻的标识符。
+fn dotted(toks: &[(Tok, u32)]) -> Option<(String, String)> {
     let mut path = String::new();
-    for (tok, _) in target {
+    for (tok, _) in toks {
         let Tok::Word(w) = tok else {
-            return Err(bad());
+            return None;
         };
         if !path.is_empty() && !path.ends_with('.') && !w.starts_with('.') {
-            return Err(bad());
+            return None;
         }
         path.push_str(w);
     }
-    let (strand, key) = path
-        .split_once('.')
-        .filter(|(s, k)| ident(s) && ident(k))
-        .ok_or_else(bad)?;
-    Ok(Listen {
-        addr: addr.clone(),
-        strand: strand.into(),
-        key: key.into(),
-        line,
-    })
+    let (a, b) = path.split_once('.')?;
+    (ident(a) && ident(b)).then(|| (a.into(), b.into()))
 }
