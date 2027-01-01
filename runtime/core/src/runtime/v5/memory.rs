@@ -490,10 +490,21 @@ impl Call<'_> {
         } else {
             self.owner(a[0])?
         };
+        if op == "native.text_graphemes" {
+            a[0] = owner.strings(x_native::text_graphemes(&string_arg(a[1])?))?;
+            return Ok(());
+        }
         // String 由调用方给出结果槽。只把字节缓冲区分配在指定主人下。
-        if op == "native.text_decode_lossy" {
-            let bytes = bytes_arg(a[2])?;
-            let (ptr, len) = owner.string(x_native::text_decode_lossy(&bytes))?;
+        let text_of = match op {
+            "native.text_decode_lossy" => Some(x_native::text_decode_lossy(&bytes_arg(a[2])?)),
+            "native.text_normalize" => Some(
+                x_native::text_normalize(&string_arg(a[2])?, a[3] as i64)
+                    .ok_or("the normalization form must be from 0 to 3")?,
+            ),
+            _ => None,
+        };
+        if let Some(text) = text_of {
+            let (ptr, len) = owner.string(text)?;
             let mut result = [0u8; 16];
             result[..8].copy_from_slice(&ptr.to_le_bytes());
             result[8..].copy_from_slice(&len.to_le_bytes());
@@ -538,6 +549,14 @@ impl Call<'_> {
                     .ok_or("invalid float")?
                     .to_bits(),
             ),
+            "native.text_is_letter"
+            | "native.text_is_digit"
+            | "native.text_is_space"
+            | "native.text_is_upper"
+            | "native.text_is_lower" => {
+                let c = char::from_u32(a[1] as u32).ok_or("invalid character")?;
+                x_native::text_is(&op["native.text_is_".len()..], c).map(u64::from)
+            }
             "native.time_now_ns" => Some(self.vm.now_ns() as u64),
             "native.time_mono_ns" => Some(self.vm.mono_ns() as u64),
             // 测试里系统给的种子是固定的，本机的时区是 UTC，在哪台机器上跑都一样。

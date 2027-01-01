@@ -254,6 +254,13 @@ fn compile(unit: &x::Unit, output: Output, tool_doc: Option<&[u8]>) -> Result<Ve
                             | "native.random_system_seed"
                             | "native.hash_sha256"
                             | "native.hash_hmac_sha256"
+                            | "native.text_is_letter"
+                            | "native.text_is_digit"
+                            | "native.text_is_space"
+                            | "native.text_is_upper"
+                            | "native.text_is_lower"
+                            | "native.text_graphemes"
+                            | "native.text_normalize"
                     ),
                 "@{} needs XIR 0.2",
                 f.name

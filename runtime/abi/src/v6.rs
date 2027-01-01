@@ -116,6 +116,13 @@ const V6_APPEND: &[&str] = &[
     "many_end",
     "many_call",
     "many_call.wait",
+    "native.text_is_letter",
+    "native.text_is_digit",
+    "native.text_is_space",
+    "native.text_is_upper",
+    "native.text_is_lower",
+    "native.text_graphemes",
+    "native.text_normalize",
 ];
 
 /// 编译时也能算。
