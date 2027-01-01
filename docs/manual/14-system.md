@@ -14,13 +14,13 @@
 | `system.Readers` | 打开一个文件，分几次读 | `--allow-read` |
 | `process.Program`、`system.Program` | 运行一个程序 | `--allow-program` |
 | `project.Project` | 改源码、测试、编译 | `--allow-project` |
+| `cli.Terminal` | 命令行程序的输入输出 | 有 `start` 的包直接有，别的写 `--allow-console` |
 
 下面这些 `x run` 和 `xhost` **没有自带**。直接运行会说“缺少依赖”，要由嵌入 X 运行时的程序来提供：
 
 | 模块 | 接口 |
 |---|---|
 | `std.system` | `Console`（终端）、`Clock`（时区和单调时钟）、`Events`（选择等待） |
-| `std.cli` | `Terminal`（命令行程序的输入输出） |
 | `std.os` | `Environment`（环境变量）、`Files`、`Directory`、`Changes`、`Sessions` |
 | `std.net` | `Resolver`、`Listener`、`Tcp`、`Udp`、`Server` |
 | 界面 | `window.Desktop`、`gui.Native`、`web.Browser`、`graphics.Graphics`、`graphics.Compute` |
@@ -96,6 +96,47 @@ fn read_tag(data: Bytes) -> Result[Bytes, system.SystemErr] {
 
 另外三个方法帮你判断，都不会替你重试：`remaining_bytes` 算还差多少字节，`wait_for_ready` 说该不该等，`confirmed_not_started` 说程序是不是确定没有启动。
 
+## 写一个命令行程序
+
+普通的命令行程序是一根线，`x.pack` 里用 `start` 写明从它的哪个工具开始：
+
+```pack count/x.pack
+pack count @0.1.0
+/// 数标准输入有几行字。
+start Main.main
+```
+
+```x count/count.x
+use std.cli
+
+/// 数标准输入有几行字。
+strand Main @1 {
+    need term: cli.Terminal@1
+
+    /// 程序从这里开始。
+    /// argv: 命令行参数
+    tool main(argv: List[String]) -> I64 {
+        var lines = 0
+        while true {
+            const line = term.read_line() else {
+                break
+            }
+            if not line.is_empty() {
+                set lines = lines + 1
+            }
+        }
+        term.print("\{lines}\n")
+        return 0
+    }
+}
+```
+
+`x run count` 就运行它，`x run count -- 参数...` 把 `--` 后面的原样交给它，宿主的选项写在 `--` 前面。标准输入输出都归程序，所以能接在管道里。
+
+开头的工具只有一个 `List[String]` 参数。不写返回类型，退出码是 0；返回 `I64`，就是退出码；返回 `Result`，`err` 时把错误写到标准错误，退出码是 1。按 Ctrl-C 时先拆出全部的线再退出。包里有 `start` 时，仍然可以用 `x run count 工具 名字=值` 单独调用一个工具。
+
+读写终端用 `cli.Terminal`，根包里的线直接就有，依赖包里的要写 `--allow-console 线全名.键`。测试时用 `testing.FakeTerminal` 代替它。
+
 ## 命令行参数和终端上的文字
 
 `std.args` 读命令行参数，帮助由它自动写。`std.cli` 给文字加颜色、画进度条、排表格。它们只处理文字，随处能用：
@@ -125,8 +166,6 @@ fn greet(argv: List[String], is_terminal: Bool) -> Result[String, args.Stop] {
 - `greet --times 3 -l Ann`、`greet Ann --times=3` 都行。写错了、写了 `--help`，得到 `err(args.Stop)`：显示它的 `message`，用它的 `code` 退出。
 - `args.value` 是后面跟文字的选项，`many()` 让它可以写好几次，`with([...])` 加子命令。全部在[规范第 37 节](../../spec/std.md#37stdargs)。
 - `cli.bar(done: 52, total: 100, width: 10)` 是 `[=====>    ]  52%`；`cli.table(rows)` 把几列对齐，汉字按两格算。
-
-读写终端用 `need term: cli.Terminal@1`，测试时用 `testing.FakeTerminal` 代替它。
 
 ## 终端和时间
 

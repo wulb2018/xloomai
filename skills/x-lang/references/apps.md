@@ -316,7 +316,7 @@ depend web_kit @0.3 from git "https://example.com/web_kit.git" tag "v0.3.0"
 - git 依赖由 `x build` 下载并写 `x.lock`；`x check` 不联网，找不到时报 X0151，先运行一次 `x build`。`x.lock` 要提交，`.x/`、`build/` 不提交。
 - 然后 `use tools_common`，用 `tools_common.名字`。
 - 依赖要联网、用 key，由根包授予：`allow net "api.example.com:443" for tools_common`、`allow key "model" for tools_common`。依赖自己写的不生效。
-- `x.pack` 只有 `pack`、`depend`、`allow net`、`allow key`、`listen` 这几种行，`//` 注释要独占一行。
+- `x.pack` 只有 `pack`、`depend`、`allow net`、`allow key`、`listen`、`start` 这几种行，`//` 注释要独占一行。
 
 ## 7　放在两台机器上
 

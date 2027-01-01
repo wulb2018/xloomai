@@ -7,6 +7,7 @@ pub mod exhaust;
 mod habits;
 pub mod load;
 pub mod netperm;
+pub mod start;
 pub mod pack;
 pub mod prelude;
 pub mod resolve;
@@ -367,6 +368,7 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
         let (fds, pds) = netperm::check(w, &mut check::Query::new(&cx), &checked);
         out.extend(fds);
         pack_out = pds;
+        pack_out.extend(start::check(w, &mut check::Query::new(&cx), &checked));
     }
     for (f, d) in out {
         w.files[f].diags.push(d);

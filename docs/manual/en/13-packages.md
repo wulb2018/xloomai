@@ -86,7 +86,7 @@ allow net "api.example.com:443" for web_kit
 allow key "model" for web_kit
 ```
 
-`x.pack` can only contain the lines `pack`, `depend`, `allow net`, `allow key` and `listen`, plus `//` comments (on their own line) and `///` descriptions.
+`x.pack` can only contain the lines `pack`, `depend`, `allow net`, `allow key`, `listen` and `start`, plus `//` comments (on their own line) and `///` descriptions.
 
 ## Compile and run elsewhere
 

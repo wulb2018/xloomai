@@ -86,7 +86,7 @@ allow net "api.example.com:443" for web_kit
 allow key "model" for web_kit
 ```
 
-`x.pack` 里能写的就是 `pack`、`depend`、`allow net`、`allow key`、`listen` 这几种行，再加 `//` 注释（要独占一行）和 `///` 说明。
+`x.pack` 里能写的就是 `pack`、`depend`、`allow net`、`allow key`、`listen`、`start` 这几种行，再加 `//` 注释（要独占一行）和 `///` 说明。
 
 ## 编译好，放到别处运行
 

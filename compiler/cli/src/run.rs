@@ -15,7 +15,7 @@ use crate::{check_and_lower, display, Show};
 /// 原样交给宿主的选项，每个后面跟一个值。
 const FOR_HOST: &[&str] = &[
     "--allow-net", "--allow-key", "--allow-read", "--allow-write", "--allow-program", "--allow-project",
-    "--allow-manage", "--allow-reweave", "--allow-insert", "--key-group", "--listen", "--state", "--versions", "--wait-ms",
+    "--allow-manage", "--allow-reweave", "--allow-insert", "--allow-console", "--allow-env", "--key-group", "--listen", "--state", "--versions", "--wait-ms",
 ];
 
 #[derive(Default)]
@@ -23,6 +23,8 @@ struct Args {
     path: String,
     tool: Option<String>,
     given: Vec<String>,
+    /// `--` 后面的：交给程序的参数。没有写 `--` 时是 `None`。
+    program: Option<Vec<String>>,
     host: Vec<String>,
     keep: Vec<String>,
     yes: bool,
@@ -47,6 +49,10 @@ fn read_args(args: &[String]) -> Result<Args, String> {
                 out.keep.push(value()?);
                 i += 1;
             }
+            "--" => {
+                out.program = Some(args[i + 1..].to_vec());
+                break;
+            }
             "--yes" => out.yes = true,
             "--json" => out.json = true,
             "--locked" => out.pack.locked = true,
@@ -60,6 +66,14 @@ fn read_args(args: &[String]) -> Result<Args, String> {
     out.path = names.next().ok_or("")?;
     out.tool = names.next();
     out.given = names.collect();
+    if out.program.is_some() {
+        if let Some(tool) = &out.tool {
+            return Err(format!("`{tool}` and `--` cannot be used together: name a tool to call it once, or use `--` to pass arguments to the program"));
+        }
+        if !out.keep.is_empty() {
+            return Err("`--keep-tool` cannot be used with `--`".into());
+        }
+    }
     if out.tool.is_some() && !out.keep.is_empty() {
         return Err("--keep-tool 让工具一直运行，不能和只调用一次的工具一起写".into());
     }
@@ -221,7 +235,7 @@ fn inserts(u: &x_xir::Unit) -> bool {
 }
 
 /// 程序要用、但命令行上没有放行的东西，一行一样。
-fn not_allowed(units: &[&x_xir::Unit], host: &[String]) -> Vec<String> {
+fn not_allowed(units: &[&x_xir::Unit], host: &[String], console: &[String]) -> Vec<String> {
     let has = |flag: &str, start: &str| host.chunks(2).any(|p| p[0] == flag && p[1].starts_with(start));
     let mut out = Vec::new();
     for u in units {
@@ -241,6 +255,18 @@ fn not_allowed(units: &[&x_xir::Unit], host: &[String]) -> Vec<String> {
                 Some("program") if !has("--allow-program", &at) => out.push(format!("--allow-program {at}程序的完整路径")),
                 _ => {}
             }
+            // 第一批系统接口（run.md 3.2）。构建清单里没有它们，所以不放进 `local_grant`。
+            let plain = format!("{}.{}", u.name, n.key);
+            match n.target.as_str() {
+                CONSOLE | TERMINAL if !console.contains(&plain) && !has("--allow-console", &plain) => out.push(format!("--allow-console {plain}")),
+                "std.os.Environment" if !has("--allow-env", &at) => out.push(format!("--allow-env {at}NAME,NAME")),
+                "std.os.Files" | "std.os.Directory" if !has("--allow-read", &at) && !has("--allow-write", &at) => {
+                    out.push(format!("--allow-read {at}文件夹（要能改就写 --allow-write）"));
+                }
+                "std.os.Changes" if !has("--allow-read", &at) => out.push(format!("--allow-read {at}文件夹")),
+                "std.os.Sessions" if !has("--allow-program", &at) => out.push(format!("--allow-program {at}程序的完整路径")),
+                _ => {}
+            }
         }
         let at = format!("{}=", u.name);
         if inserts(u) && !has("--allow-insert", &at) {
@@ -250,6 +276,59 @@ fn not_allowed(units: &[&x_xir::Unit], host: &[String]) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     out.retain(|l| seen.insert(l.clone()));
     out
+}
+
+const TERMINAL: &str = "std.cli.Terminal";
+const CONSOLE: &str = "std.system.Console";
+
+/// 命令行程序：从哪个工具开始，哪些依赖直接得到终端。
+struct Program {
+    /// `编号.工具`，编号从 1 起，是镜像的顺序。
+    at: String,
+    /// `线全名.键`。
+    console: Vec<String>,
+}
+
+/// 根包的 `start`（run.md 第 3 节）。根包自己的线直接得到终端，依赖包里的要用户放行。
+fn program(p: &x_sema::Program, units: &[&x_xir::Unit]) -> Option<Program> {
+    let w = &p.world;
+    let (module, strand, tool) = x_sema::start::target(w)?;
+    let full = format!("{}.{strand}", x_lower::layout::sym(module));
+    let at = format!("{}.{tool}", units.iter().position(|u| u.name == full)? + 1);
+    let own: Vec<String> = w.packages.iter().filter(|pk| pk.is_root).flat_map(|pk| pk.modules.values()).map(|&m| x_lower::layout::sym(&w.modules[m].name)).collect();
+    let mine = units.iter().filter(|u| u.name.rsplit_once('.').is_some_and(|(m, _)| own.iter().any(|o| o == m)));
+    let console = mine.filter_map(|u| Some((u, u.strand.as_ref()?))).flat_map(|(u, s)| {
+        s.needs.iter().filter(|n| matches!(n.target.as_str(), TERMINAL | CONSOLE)).map(|n| format!("{}.{}", u.name, n.key)).collect::<Vec<_>>()
+    });
+    Some(Program { at, console: console.collect() })
+}
+
+/// 程序运行时按 Ctrl-C，由宿主拆出全部的线再退出，这里等它，好删掉临时的镜像、交出它的退出码。
+/// 在启动宿主以后调用，宿主不会继承。
+fn leave_ctrl_c_to_host() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+        }
+        /// 0 是 Ctrl-C，1 是 Ctrl-Break。关窗口、注销照系统的规定退出。
+        unsafe extern "system" fn ignore(event: u32) -> i32 {
+            i32::from(event <= 1)
+        }
+        // SAFETY: 签名照 Windows 的文档，处理函数是静态的，不碰任何数据。
+        unsafe { SetConsoleCtrlHandler(Some(ignore), 1) };
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn signal(number: i32, handler: usize) -> usize;
+        }
+        const SIGINT: i32 = 2;
+        const SIG_IGN: usize = 1;
+        // SAFETY: 只把 SIGINT 设成忽略，不装处理函数。
+        unsafe { signal(SIGINT, SIG_IGN) };
+    }
 }
 
 /// 放镜像的临时目录，用完删掉。
@@ -439,6 +518,13 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
         return Err(bad(format!("{} 里没有线，没有可以运行的", args.path)));
     }
     let described = x_lower::tools::describe_built(&p);
+    let program = if args.tool.is_none() && args.keep.is_empty() { program(&p, &units) } else { None };
+    if args.program.is_some() && program.is_none() {
+        return Err(bad("this is not a command-line program, so it takes no arguments after `--`; add `start Strand.tool` to x.pack (spec/run.md section 3)".into()));
+    }
+    if program.is_some() && (args.yes || args.json) {
+        return Err(bad("`--yes` and `--json` are for calling one tool; write them after `--` if they belong to the program".into()));
+    }
     let tools: Vec<Tool> = described.iter().filter_map(|s| Some(tools_of(&s.unit, &json::parse(&s.json)?))).flatten().collect();
     // 名字和参数写错时，不用等编译完再说。
     let wanted = match &args.tool {
@@ -467,10 +553,23 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
             ExitCode::from(1)
         })?);
     }
-    let missing = not_allowed(&units, &args.host);
+    let asked = |at: &String| args.host.chunks(2).any(|p| p[0] == "--allow-console" && p[1] == *at);
+    let console: Vec<String> = program.iter().flat_map(|s| &s.console).filter(|at| !asked(at)).cloned().collect();
+    let missing = not_allowed(&units, &args.host, &console);
     if !missing.is_empty() {
         eprintln!("这个程序还要用下面这些，没有放行的用不了。要放行就加上：");
         missing.iter().for_each(|m| eprintln!("  {m}"));
+    }
+
+    if let Some(s) = program {
+        let mut cmd = Command::new(xhost);
+        cmd.args(&args.host).args(console.iter().flat_map(|at| ["--allow-console", at]));
+        cmd.args(&paths).args(["--start", &s.at, "--"]).args(args.program.iter().flatten());
+        let mut child = cmd.spawn().map_err(|e| bad(format!("无法启动宿主：{e}")))?;
+        leave_ctrl_c_to_host();
+        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+        drop(images);
+        return Err(ExitCode::from(u8::try_from(code).unwrap_or(1)));
     }
 
     let mut cmd = Command::new(xhost);
@@ -702,11 +801,11 @@ mod tests {
         let (unit, ds) = x_xir::check(&src);
         assert!(ds.is_empty(), "{ds:?}");
         let want = format!("--allow-insert {}=放插件的目录", unit.name);
-        assert_eq!(not_allowed(&[&unit], &[]), [want]);
+        assert_eq!(not_allowed(&[&unit], &[], &[]), [want]);
         let given = ["--allow-insert".to_string(), format!("{}=D:/plugins", unit.name)];
-        assert!(not_allowed(&[&unit], &given).is_empty());
+        assert!(not_allowed(&[&unit], &given, &[]).is_empty());
         let (retire, _) = x_xir::check(&src.replace("[retire, insert]", "[retire, retire]"));
-        assert!(not_allowed(&[&retire], &[]).is_empty());
+        assert!(not_allowed(&[&retire], &[], &[]).is_empty());
     }
 
     fn args(line: &str) -> Result<String, String> {

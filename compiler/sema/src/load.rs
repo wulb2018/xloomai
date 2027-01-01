@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use x_syntax::{ast, Diag};
 
-use crate::pack::{self, Allow, AllowKey, Listen, SemVer, Source};
+use crate::pack::{self, Allow, AllowKey, Listen, SemVer, Source, Start};
 
 pub type FileId = usize;
 pub type ModId = usize;
@@ -55,6 +55,8 @@ pub struct Package {
     pub allows: Vec<Allow>,
     pub keys: Vec<AllowKey>,
     pub listens: Vec<Listen>,
+    /// 清单里的 `start`（run.md 第 3 节）。
+    pub start: Option<Start>,
     /// 根包：命令行给出的包（或者给出的文件所在的包），不是只作为依赖读进来的。
     pub is_root: bool,
 }
@@ -329,9 +331,9 @@ impl World {
             },
         };
         let fallback = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "pack".into());
-        let (name, version, deps, allows, keys, listens) = match &pack {
-            Some(p) => (p.name.clone(), p.version, p.deps.clone(), p.allows.clone(), p.keys.clone(), p.listens.clone()),
-            None => (fallback, SemVer { major: 0, minor: 0, patch: 0 }, Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        let (name, version, deps, allows, keys, listens, start) = match &pack {
+            Some(p) => (p.name.clone(), p.version, p.deps.clone(), p.allows.clone(), p.keys.clone(), p.listens.clone(), p.start.clone()),
+            None => (fallback, SemVer { major: 0, minor: 0, patch: 0 }, Vec::new(), Vec::new(), Vec::new(), Vec::new(), None),
         };
         let id = self.packages.len();
         self.packages.push(Package {
@@ -346,6 +348,7 @@ impl World {
             allows,
             keys,
             listens,
+            start,
             is_root: top,
         });
         self.pkg_by_root.insert(root.to_path_buf(), id);

@@ -6,6 +6,7 @@
 //! x abi <声明.json> --target <目标> [--emit json|x|c-check|c-header] 计算目标 C 布局并校验函数签名
 //! x run <文件或目录> [工具 [名字=值]...]
 //!                                    编译并运行（spec/run.md）
+//! x run <目录> -- [参数]...           运行有 `start` 的命令行程序（spec/run.md 第 3 节）
 //! x check <文件或目录>... [--json]   检查源码（语法与名字解析），报告诊断；有错误时退出码为 1
 //! x parse <文件>                     打印语法树
 //! x fmt [--check] <文件或目录>...    把源码排成规定的格式（spec/format.md）
@@ -57,6 +58,8 @@ const USAGE: &str = "用法：
                                      一行一个命令。--yes 直接同意要人点头的事；
                                      --keep-tool \"工具 名字=值\" 让一个工具一直运行；
                                      --allow-net、--allow-read、--state 等选项交给宿主
+  x run <目录> [宿主的选项] -- [参数]...
+                                     运行 x.pack 里有 start 的命令行程序，-- 后面的都交给它
   x check <文件或目录>... [--fix] [--json]
                                      检查源码，报告诊断；有错误时退出码为 1。
                                      --fix 先把能机械改的直接改进文件，再报告剩下的

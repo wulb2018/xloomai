@@ -158,6 +158,7 @@
 | X0481 | `listen ... to 线名.键`：键要是 `give` 的 `net.Handler@1` |
 | X0482 | 警告：依赖包里的 `listen` 不生效，写到根包的 `x.pack` 里 |
 | X0483 | 在根包写 `allow key "名字" for 依赖包` |
+| X0484 | `start 线名.工具`：本包里唯一的线，工具只有一个 `List[String]` 参数，返回空、`I64`、`Result[Unit, E]` 或 `Result[I64, E]` |
 | X0026、X0027、X0030 | `test`、`expect`、`weave 线名` 只能写在 `_test.x` 里 |
 | X0470 | `weave ... as 键` 的线要正好有一个 `give` |
 | X0473 | `use std.testing` 只能写在 `_test.x` 里 |

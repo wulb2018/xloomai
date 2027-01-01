@@ -662,3 +662,5 @@ fn run(argv: List[String], term: Bool) -> Result[String, args.Stop] {
 - `err(Stop)` 有 `.message`、`.code`：`code` 是 0（帮助、版本）时写到标准输出，是 2 时写到标准错误，然后用它退出。
 
 `std.cli`：`paint(s:, style:, on:)`，`Style` 有 `bold` `dim` `italic` `underline` `red` `green` `yellow` `blue` `magenta` `cyan` `gray`；`bar(done:, total:, width:)`；`progress(label:, done:, total:)` 就地更新的一行；`cells(s)` 占几格；`table(rows: List[List[String]])`。`Terminal@1` 的成员：`print(s)`、`print_error(s)`（都不自动换行）、`write(data: Bytes)`、`read_line()` → `Option[String]`、`read(max)` → `Bytes`、`is_terminal()`。测试用 `testing.FakeTerminal`。
+
+**命令行程序**：`x.pack` 里写一行 `start Main.main`，`Main` 是本包的线，写 `need term: cli.Terminal@1`，`main` 是它的工具，只有一个 `List[String]` 参数，返回 `I64`（退出码）、`Result[Unit, E]`（`err` 写到标准错误，退出码 1）或者什么都不返回。运行：`x run 目录 -- 参数...`。

@@ -19,7 +19,7 @@
                 "2": { "name": "support.constant.x-pack" }
             }
         },
-        { "name": "keyword.control.x-pack", "match": "^\\s*listen\\b" },
+        { "name": "keyword.control.x-pack", "match": "^\\s*(listen|start)\\b" },
         { "name": "keyword.other.x-pack", "match": "\\b(from|git|path|tag|rev|branch|for|to)\\b" },
         {
             "match": "(@)\\s*([0-9]+(?:\\.[0-9]+)*)",

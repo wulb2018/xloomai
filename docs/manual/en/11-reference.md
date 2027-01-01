@@ -7,6 +7,7 @@
 | `x doctor [--json]` | [Checks the installation](../../../spec/support.md). It only reads the target headers of the xhost and xtest in the same directory. It does not run them, so still verify their source and version. On Linux it also checks [required shared libraries and weak references](../../../spec/support.md#3-如何判断现成包能否运行) |
 | `x new directory` | Creates a new project |
 | `x run directory tool name=value` | Compiles, calls a tool once and prints the result. Without a tool it stays open and takes one command per line. `--yes` agrees to anything that needs approval, `--json` prints the raw result, `--keep-tool "tool name=value"` keeps a tool running, and all the granting options listed below work too. Exit codes: 0 success, 1 failure, 2 wrong command |
+| `x run dir -- args...` | Runs a [command-line program](14-system.md#writing-a-command-line-program), a package with `start` in `x.pack`. Everything after `--` goes to it, and it decides the exit code |
 | `x check directory` | Checks the code and lists errors and warnings. `--fix` first corrects what can be corrected automatically, then lists the rest |
 | `x fmt directory` | Formats the code. `--check` only lists files that are not formatted |
 | `x test directory` | Runs tests. `-k text` runs only tests with this text in their name, `--update` updates the snapshots of tool descriptions, `--timeout seconds` changes the time limit per test, `--json` is for scripts |
