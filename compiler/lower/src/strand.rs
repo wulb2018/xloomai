@@ -57,7 +57,7 @@ fn finish_body(fl: &mut Fl, pos: ast::Pos) {
     if matches!(fl.repr(&rt), Repr::Zero) || matches!(fl.ret, RetMode::Zero) {
         fl.emit_return(Val::Z, &rt, pos);
     } else {
-        fl.fail_text("函数走到了结尾却没有返回值");
+        fl.fail_text("the function reached its end without a return value");
     }
 }
 
@@ -88,7 +88,7 @@ fn check_params(fl: &mut Fl, sig: &Signature, w: Written) {
         let Some(v) = fl.lookup(&p.name.name) else { continue };
         let v = fl.read_local(&v);
         let t = fl.sub(t);
-        fl.check_written(v.v, &t, Some(&p.ty), &format!("参数 `{}`", p.name.name));
+        fl.check_written(v.v, &t, Some(&p.ty), &format!("parameter `{}`", p.name.name));
     }
     fl.ret_limit = w.ret.filter(|t| crate::limits::has_refine(t)).cloned();
 }
@@ -157,15 +157,15 @@ fn limits(cx: &mut Cx, m: &MemberKind) -> Vec<Limits> {
     let mut out = Vec::new();
     let name = match m {
         MemberKind::Tool(t) => {
-            out.push(("工具参数", param_limits(&t.params)));
+            out.push(("tool parameter", param_limits(&t.params)));
             &t.name.name
         }
         MemberKind::Fn(fd) => {
-            out.push(("参数", param_limits(&fd.sig.params)));
+            out.push(("parameter", param_limits(&fd.sig.params)));
             &fd.sig.name.name
         }
         MemberKind::Act(a) => {
-            out.push(("参数", param_limits(&a.sig.params)));
+            out.push(("parameter", param_limits(&a.sig.params)));
             &a.sig.name.name
         }
         _ => return out,
@@ -177,7 +177,7 @@ fn limits(cx: &mut Cx, m: &MemberKind) -> Vec<Limits> {
                 ast::Sig::Act(s) => (&s.name.name, &s.params),
             };
             if n == name {
-                out.push(("参数", param_limits(params)));
+                out.push(("parameter", param_limits(params)));
             }
         }
     }
@@ -229,9 +229,9 @@ fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine
         let good = fl.b.blk("limit_ok");
         fl.b.brif(ok, good, &[], bad, &[]);
         fl.b.switch_to(bad);
-        let what = if r.kind == ast::RefineKind::Len { "的长度应在" } else { "应在" };
+        let subject = if r.kind == ast::RefineKind::Len { format!("the length of {who} `{pname}`") } else { format!("{who} `{pname}`") };
         let range = crate::tools::range_text(r);
-        let (p, n) = fl.text(&format!("{who} `{pname}` {what} {range} 之间"));
+        let (p, n) = fl.text(&format!("{subject} must be in {range}"));
         fl.b.op0(Op::Host(Host::Report { text: p, len: n }));
         fl.b.term_dead(Term::Cancel);
         fl.b.switch_to(good);
@@ -289,7 +289,7 @@ fn own_result(fl: &mut Fl, ret: Value, t: &Ty) {
 
 /// v0.2 的状态机收尾：写好入口块的分派，安排跨越等待的值（step.rs），记下帧，加进单元。
 fn finish_step(mut fl: Fl, entry: Bid, start: Bid, k: Value, header: u64, align: u64, purpose: StepUse) -> x_xir::Frame {
-    let st = fl.stepping.take().expect("状态机");
+    let st = fl.stepping.take().expect("a state machine");
     let cases: Vec<(i128, Bid)> = st.resumes.iter().enumerate().map(|(i, b)| (i as i128 + 1, *b)).collect();
     fl.b.set_entry_switch(entry, k, start, &cases);
     let frame = fl.b.stepify(st.frame, header, align, &st.resumes);
@@ -484,7 +484,7 @@ fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, written: Option<&ast:
             let z = fl.b.i32(0);
             fl.b.ret(&[z]);
         } else {
-            fl.fail_text("草稿走到了结尾却没有返回值");
+            fl.fail_text("the draft reached its end without a return value");
         }
     }
     match head {
@@ -498,7 +498,7 @@ fn lower_preview(cx: &mut Cx, name: &str, sig: &Signature, written: Option<&ast:
 /// 状态机：织入体或 `during` 体。返回帧的大小和对齐。
 /// 织入体（`path` 为空）或 `during` 体的状态机。
 fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr, Ty)], path: &[String]) -> x_xir::Frame {
-    let st = cx.st.as_mut().expect("线里");
+    let st = cx.st.as_mut().expect("in a strand");
     st.cur_during = path.to_vec();
     let mine = st.inner_durings.get(path).cloned();
     // 直接写在体里的 `during`：每次执行开始时清掉它们的标记（spec/xir.md 12.4）。
@@ -597,7 +597,7 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
     if v2 {
         return finish_step(fl, entry, start, k, 4, 4, StepUse::Scope);
     }
-    let fr = fl.frame.take().expect("状态机有帧");
+    let fr = fl.frame.take().expect("a state machine has a frame");
     let cases: Vec<(i128, crate::build::Bid)> = fr.resumes.iter().enumerate().map(|(i, b)| (i as i128 + 1, *b)).collect();
     fl.b.set_entry_switch(entry, k, start, &cases);
     add(fl);
@@ -641,7 +641,7 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
         | Job::MemberStep { idx }
         | Job::MemberBwdStep { idx } => {
             let (file, ast) = {
-                let st = cx.st.as_ref().expect("线的成员");
+                let st = cx.st.as_ref().expect("a member of a strand");
                 (st.file, st.ast)
             };
             cx.file = file;
@@ -690,7 +690,7 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
             }
         }
         Job::Migrate { idx } => {
-            let ast = cx.st.as_ref().expect("线的成员").ast;
+            let ast = cx.st.as_ref().expect("a member of a strand").ast;
             if let MemberKind::Migrate(mg) = &ast.members[*idx].kind {
                 lower_local(cx, name, &sig, subst, None, Written::default(), &mg.body);
             }
@@ -737,7 +737,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
     for (i, mem) in s.members.iter().enumerate() {
         let one_of_many = matches!(&mem.kind, MemberKind::Need(ast::Need { many: true, .. }) | MemberKind::Give(ast::Give { many: true, .. }));
         if one_of_many && !cx.v2 {
-            cx.diag("X1101", mem.pos, "降级暂不支持：`many` 要 xir 0.2");
+            cx.diag("X1101", mem.pos, "not supported yet: `many` needs xir 0.2");
         }
         match &mem.kind {
             MemberKind::Var(v) => field_list.push((v.name.name.clone(), cx.tys.q.conv(file, &v.ty, &[]), &v.init)),
@@ -799,7 +799,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
 
     // v0.2：每个 keep 一个字节的标志（xir.md 6.3）。
     if cx.v2 {
-        let st = cx.st.as_mut().expect("刚设置过");
+        let st = cx.st.as_mut().expect("set just now");
         for mem in &s.members {
             if let MemberKind::Keep(k) = &mem.kind {
                 let f = st.hidden(1, 1);
@@ -923,7 +923,7 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
             .map(|l| x_xir::Listen { addr: l.addr.clone(), key: l.key.clone(), pos: x_xir::Pos::default() })
             .collect();
     }
-    let st = cx.st.take().expect("刚设置过");
+    let st = cx.st.take().expect("set just now");
     let kr = |(k, n): (String, String)| x_xir::KeyRef { key: k, name: n, pos: x_xir::Pos::default() };
     cx.unit.types = types;
     cx.unit.ifaces = ifaces.into_values().collect();
@@ -953,18 +953,18 @@ pub fn lower_strand<'w>(cx: &mut Cx<'_, '_, 'w>, file: usize, s: &'w ast::Strand
 
 /// v0.2：keep 表和 migrate 表，以及它们的 `entry` 函数（xir.md 6.3）。返回两张表和要写进类型表的类型。
 fn keep_tables(cx: &mut Cx, s: &ast::Strand) -> (Vec<x_xir::Keep>, Vec<x_xir::Migrate>, Vec<Ty>) {
-    let full = cx.st.as_ref().expect("线里").full.clone();
+    let full = cx.st.as_ref().expect("in a strand").full.clone();
     let mut keeps = Vec::new();
     let mut types = Vec::new();
     let mut shapes: HashMap<String, String> = HashMap::new();
     for mem in &s.members {
         let MemberKind::Keep(k) = &mem.kind else { continue };
         let n = k.name.name.clone();
-        let st = cx.st.as_ref().expect("线里");
+        let st = cx.st.as_ref().expect("in a strand");
         let (Some((off, t)), Some(&flag)) = (st.fields.get(&n).cloned(), st.keep_flags.get(&n)) else { continue };
         let shape = cx.tys.shape(&t);
         if shape.contains('?') {
-            cx.diag("X1101", k.name.pos, format!("降级暂不支持：keep `{n}` 的类型 {} 不能在换线时交接", cx.tys.canon(&t)));
+            cx.diag("X1101", k.name.pos, format!("not supported yet: the type of keep `{n}`, {}, cannot be handed over when the strand is replaced", cx.tys.canon(&t)));
         }
         let lim = match k.ty.terms.as_slice() {
             [one] => one.refine.clone(),
@@ -988,16 +988,16 @@ fn keep_tables(cx: &mut Cx, s: &ast::Strand) -> (Vec<x_xir::Keep>, Vec<x_xir::Mi
         let Some((_, from)) = sig.params.first().cloned() else { continue };
         let shape = cx.tys.shape(&from);
         if shape == keep_shape {
-            cx.diag("X1103", mg.from.pos, format!("migrate `{n}` 的来源 {} 和 keep 现在的类型结构相同，换线时会原样交接，用不到这个 migrate", cx.tys.canon(&from)));
+            cx.diag("X1103", mg.from.pos, format!("the source of migrate `{n}`, {}, has the same structure as the current type of the keep, so the value is handed over as it is and this migrate is never used", cx.tys.canon(&from)));
             continue;
         }
         if migrates.iter().any(|m| m.keep == n && m.shape == shape) {
-            cx.diag("X1103", mg.from.pos, format!("keep `{n}` 有两个来源结构相同的 migrate"));
+            cx.diag("X1103", mg.from.pos, format!("keep `{n}` has two migrates whose sources have the same structure"));
             continue;
         }
         let target = cx.want(job);
         let (off, flag) = {
-            let st = cx.st.as_ref().expect("线里");
+            let st = cx.st.as_ref().expect("in a strand");
             (st.fields[&n].0, st.keep_flags[&n])
         };
         let lim = s.members.iter().find_map(|m| match &m.kind {

@@ -17,79 +17,79 @@ fn say(hint: impl Into<String>) -> Option<Habit> {
 }
 
 fn swap(to: &str) -> Option<Habit> {
-    Some(Habit { hint: format!("X 里写作 `{to}`"), replace: Some(to.to_string()) })
+    Some(Habit { hint: format!("in X this is written `{to}`"), replace: Some(to.to_string()) })
 }
 
 fn std(module: &str, call: &str) -> Option<Habit> {
-    say(format!("写成 `{module}.{call}`，文件开头写 `use std.{module}`"))
+    say(format!("write `{module}.{call}`, with `use std.{module}` at the top of the file"))
 }
 
-const PRINT: &str = "输出一行写 `log(\"文字\")`，插入值写 `log(\"n = \\{n}\")`";
-const TO_TEXT: &str = "变成文字写 `\"\\{值}\"`";
-const NO_ERROR: &str = "X 没有异常：可以预料的失败返回 `err(原因)`，程序写错了用 `fail(\"原因\")`";
+const PRINT: &str = "to print a line write `log(\"text\")`, with a value `log(\"n = \\{n}\")`";
+const TO_TEXT: &str = "to turn it into text write `\"\\{value}\"`";
+const NO_ERROR: &str = "X has no exceptions: for a failure you can expect return `err(reason)`, for a bug in the program use `fail(\"reason\")`";
 
 /// 没有定义的名字（值、变量、函数）。
 pub(crate) fn name(n: &str) -> Option<Habit> {
     match n {
-        "None" | "null" | "nil" | "undefined" | "NULL" | "nullptr" | "Nothing" | "Null" => Some(Habit { hint: "没有值写作 `none`，类型是 `Option[...]`".into(), replace: Some("none".into()) }),
+        "None" | "null" | "nil" | "undefined" | "NULL" | "nullptr" | "Nothing" | "Null" => Some(Habit { hint: "write no value as `none`; the type is `Option[...]`".into(), replace: Some("none".into()) }),
         "Some" | "Just" => swap("some"),
         "Ok" => swap("ok"),
         "Err" => swap("err"),
         "True" | "TRUE" => swap("true"),
         "False" | "FALSE" => swap("false"),
-        "this" => Some(Habit { hint: "线的字段直接写名字，也可以写 `self.名字`".into(), replace: Some("self".into()) }),
+        "this" => Some(Habit { hint: "use the name of the field directly, or `self.name`".into(), replace: Some("self".into()) }),
         "print" | "println" | "puts" | "echo" | "printf" => Some(Habit { hint: PRINT.into(), replace: Some("log".into()) }),
         "console" | "fmt" | "System" | "Console" | "stdout" | "sys" | "logging" | "logger" => say(PRINT),
-        "io" | "os" => say("输出一行写 `log(\"文字\")`；读写文件用 `std.fs` 的 `Folder`，运行别的程序用 `std.process` 的 `Program`"),
+        "io" | "os" => say("to print a line write `log(\"text\")`; for files use `Folder` of `std.fs`, to run programs `Program` of `std.process`"),
         "eprintln" | "eprint" | "debug" | "warn" | "info" | "trace" => say(PRINT),
-        "input" | "readline" | "read_line" | "scanf" | "gets" | "prompt" => say("程序不从键盘读：要的东西写成工具的参数"),
-        "len" | "length" | "size" => say("长度写成 `x.len()`"),
+        "input" | "readline" | "read_line" | "scanf" | "gets" | "prompt" => say("programs do not read from the keyboard: make what you need a parameter of the tool"),
+        "len" | "length" | "size" => say("write the length as `x.len()`"),
         "str" | "string" | "to_string" | "String" | "sprintf" | "format" | "repr" => say(TO_TEXT),
-        "int" | "Int" | "parseInt" | "integer" | "atoi" => say("文字变成整数写 `text.parse_int(s)?`（`use std.text`）；小数取整写 `round(x: 值)?`"),
-        "float" | "Float" | "double" | "parseFloat" | "Number" => say("文字变成小数写 `text.parse_float(s)?`（`use std.text`）；整数变小数写 `narrow[F64](x)?`"),
-        "bool" | "boolean" => say("条件要自己写出比较，例如 `n != 0`、`not s.is_empty()`"),
-        "range" => say("数数写 `for i in 0..n {`（不含 n），含 n 写 `0..=n`"),
-        "enumerate" => say("要序号写 `for i in 0..xs.len() {`，用 `xs[i]` 取"),
+        "int" | "Int" | "parseInt" | "integer" | "atoi" => say("to turn text into a whole number write `text.parse_int(s)?` (`use std.text`); to round a fraction `round(x: value)?`"),
+        "float" | "Float" | "double" | "parseFloat" | "Number" => say("to turn text into a fraction write `text.parse_float(s)?` (`use std.text`); for a whole number `narrow[F64](x)?`"),
+        "bool" | "boolean" => say("a condition must be a comparison, such as `n != 0` or `not s.is_empty()`"),
+        "range" => say("to count write `for i in 0..n {` (without n), or `0..=n` with n"),
+        "enumerate" => say("for the index write `for i in 0..xs.len() {` and take the item with `xs[i]`"),
         "zip" => std("collections", "zip(left: xs, right: ys)"),
         "abs" => std("math", "abs(x)"),
         "sqrt" => std("math", "sqrt(x)"),
         "pow" => std("math", "pow(base: x, power: y)"),
         "exp" | "ln" | "sin" | "cos" | "tan" | "log10" => std("math", &format!("{n}(x)")),
-        "min" | "max" => say(format!("两个数写 `math.{n}(a: x, b: y)`（`use std.math`）；列表里找写 `xs.{n}()`")),
-        "clamp" => std("math", "clamp(x: x, lo: 小, hi: 大)"),
-        "Math" => say("写成 `math.sqrt(x)`，文件开头写 `use std.math`；取整写 `floor(x: 值)?`、`round(x: 值)?`"),
-        "sum" => say("写成 `xs.sum()`"),
-        "sorted" | "sort" => say("写成 `xs.sorted()`、`xs.sorted_by(|x| x.字段)`，得到新的列表"),
-        "reversed" | "reverse" => say("写成 `xs.reversed()`，得到新的列表"),
-        "map" | "filter" | "any" | "all" => say(format!("写成 `xs.{n}(|x| ...)`")),
-        "reduce" | "fold" => say("写成 `xs.fold(start: 初值, f: |sum, x| sum + x)`"),
-        "append" | "push" => say("写成 `xs.push(值)`"),
+        "min" | "max" => say(format!("for two numbers write `math.{n}(a: x, b: y)` (`use std.math`); for a list `xs.{n}()`")),
+        "clamp" => std("math", "clamp(x: x, lo: low, hi: high)"),
+        "Math" => say("write `math.sqrt(x)`, with `use std.math` at the top of the file; to round write `floor(x: value)?` or `round(x: value)?`"),
+        "sum" => say("write `xs.sum()`"),
+        "sorted" | "sort" => say("write `xs.sorted()` or `xs.sorted_by(|x| x.field)`, which return a new list"),
+        "reversed" | "reverse" => say("write `xs.reversed()`, which returns a new list"),
+        "map" | "filter" | "any" | "all" => say(format!("write `xs.{n}(|x| ...)`")),
+        "reduce" | "fold" => say("write `xs.fold(start: initial, f: |sum, x| sum + x)`"),
+        "append" | "push" => say("write `xs.push(value)`"),
         "join" => std("text", "join(parts: xs, sep: \",\")"),
-        "list" | "Vec" | "Array" | "vec" => say("列表直接写 `[1, 2]`，空的写 `const xs: List[I64] = []`"),
-        "dict" | "Dict" | "HashMap" | "BTreeMap" | "Object" | "Dictionary" => say("空的映射写 `var m: Map[String, I64] = Map.new()`"),
-        "set" | "Set" | "HashSet" => say("X 没有集合：用 `Map[值的类型, Bool]`，或者用列表加 `xs.contains(x)`"),
-        "sleep" | "delay" | "setTimeout" | "usleep" | "Thread" | "asyncio" | "tokio" => say("等一会儿写 `wait 1s`"),
-        "now" | "Date" | "datetime" | "Instant" | "DateTime" => say("现在的时间写 `time.now()`（`use std.time`），要年月日写 `date.now(date.Zone.local)`（`use std.date`）"),
-        "rand" | "Random" | "randint" | "randrange" => say("随机数用 `std.random`：先 `var r = random.seeded(random.system_seed())`"),
-        "uuid" | "Uuid" | "UUID" => say("标准库没有 uuid：用 `std.random` 取随机数，或者自己在 `keep` 里数编号"),
-        "JSON" => say("写成 `json.parse(文字)`、`json.encode(值)`，文件开头写 `use std.json`"),
-        "requests" | "axios" | "fetch" | "reqwest" | "urllib" => say("上网要先写依赖 `need http: net.Http@1`（`use std.net`），再 `http.get(网址)?`"),
-        "WebSocket" | "websocket" | "websockets" => say("WebSocket 要先写依赖 `need chat: net.Socket@1`（`use std.net`），再 `fire chat.connect(net.Request.get(网址))? compensate none`"),
-        "EventSource" | "sse" | "SSE" => say("边收边读要先写依赖 `need live: net.Live@1`（`use std.net`），收到的一块块交给 `net.EventReader` 拆成事件"),
-        "open" | "File" | "Path" | "path" | "fopen" => say("读写文件要先写依赖 `need folder: fs.Folder@1`（`use std.fs`），再 `folder.read_text(路径)?`"),
-        "panic" | "unreachable" | "todo" | "unimplemented" | "abort" => Some(Habit { hint: "程序写错了用 `fail(\"原因\")`；可以预料的失败返回 `err(原因)`".into(), replace: Some("fail".into()) }),
+        "list" | "Vec" | "Array" | "vec" => say("write a list as `[1, 2]`, and an empty one as `const xs: List[I64] = []`"),
+        "dict" | "Dict" | "HashMap" | "BTreeMap" | "Object" | "Dictionary" => say("write an empty map as `var m: Map[String, I64] = Map.new()`"),
+        "set" | "Set" | "HashSet" => say("X has no sets: use `Map[Type, Bool]`, or a list with `xs.contains(x)`"),
+        "sleep" | "delay" | "setTimeout" | "usleep" | "Thread" | "asyncio" | "tokio" => say("to wait write `wait 1s`"),
+        "now" | "Date" | "datetime" | "Instant" | "DateTime" => say("for the current time write `time.now()` (`use std.time`), for the date `date.now(date.Zone.local)` (`use std.date`)"),
+        "rand" | "Random" | "randint" | "randrange" => say("for random numbers use `std.random`: start with `var r = random.seeded(random.system_seed())`"),
+        "uuid" | "Uuid" | "UUID" => say("the standard library has no uuid: take random numbers from `std.random`, or count ids in a `keep`"),
+        "JSON" => say("write `json.parse(text)` or `json.encode(value)`, with `use std.json` at the top of the file"),
+        "requests" | "axios" | "fetch" | "reqwest" | "urllib" => say("to use the network, declare the dependency `need http: net.Http@1` (`use std.net`), then call `http.get(url)?`"),
+        "WebSocket" | "websocket" | "websockets" => say("for a WebSocket, declare the dependency `need chat: net.Socket@1` (`use std.net`), then `fire chat.connect(net.Request.get(url))? compensate none`"),
+        "EventSource" | "sse" | "SSE" => say("to read while receiving, declare the dependency `need live: net.Live@1` (`use std.net`), and let `net.EventReader` split the chunks into events"),
+        "open" | "File" | "Path" | "path" | "fopen" => say("to read and write files, declare the dependency `need folder: fs.Folder@1` (`use std.fs`), then call `folder.read_text(path)?`"),
+        "panic" | "unreachable" | "todo" | "unimplemented" | "abort" => Some(Habit { hint: "for a bug in the program use `fail(\"reason\")`; for a failure you can expect return `err(reason)`".into(), replace: Some("fail".into()) }),
         "error" | "Error" | "Exception" | "throw" | "raise" | "ValueError" => say(NO_ERROR),
-        "cancel" | "reject" | "refuse" | "rollback" => say("要拒绝，就让函数返回 `Result`，写 `return err(原因)`；已经用 `do` 做了的事会自动撤回"),
-        "exit" | "quit" => say("程序由外面停止；要停下这根线，用 `fail(\"原因\")`"),
-        "pass" | "noop" => say("什么都不做就留空，或者写一行注释；匹配的分支写 `_ => {}`"),
-        "assert" | "assert_eq" | "assertEquals" | "assertEqual" | "assertTrue" => say("检查写成 `expect 条件`，只能写在测试里；普通代码里条件不成立就 `fail(\"原因\")`"),
-        "typeof" | "type" | "isinstance" | "sizeof" => say("类型在写代码时就确定了，运行时不能问；几种情况之一写成 `choice`，用 `match` 分开"),
-        "super" | "base" => say("X 没有继承：公用的部分写成函数，或者单独一根线，用 `need` 依赖它"),
-        "require" | "import" | "include" => say("引入写在文件开头：`use std.math`"),
-        "spawn" | "go" | "gather" | "Promise" | "async_" => say("几件事同时做，写 `together { ... }`，每件一行"),
-        "clone" | "deepcopy" => say("复制一份直接写 `var b = a`；存进线的字段写 `copy(值)`"),
-        "divmod" => say("分开写：`a / b` 和 `a % b`"),
-        "chr" | "ord" => say("字符和编号互换：`text.code(字符)`、`text.from_code(编号)`（`use std.text`）"),
+        "cancel" | "reject" | "refuse" | "rollback" => say("to refuse, let the function return `Result` and write `return err(reason)`; what was already done with `do` is undone"),
+        "exit" | "quit" => say("programs are stopped from outside; to stop this strand use `fail(\"reason\")`"),
+        "pass" | "noop" => say("to do nothing leave it empty or write a comment; in a match write `_ => {}`"),
+        "assert" | "assert_eq" | "assertEquals" | "assertEqual" | "assertTrue" => say("write a check as `expect condition`, only in tests; in ordinary code use `fail(\"reason\")` when the condition is false"),
+        "typeof" | "type" | "isinstance" | "sizeof" => say("types are fixed when the code is written and cannot be asked for at run time; for one of several write a `choice` and tell them apart with `match`"),
+        "super" | "base" => say("X has no inheritance: put shared code in a function, or in a strand of its own that others `need`"),
+        "require" | "import" | "include" => say("imports go at the top of the file: `use std.math`"),
+        "spawn" | "go" | "gather" | "Promise" | "async_" => say("to do several things at once write `together { ... }`, one per line"),
+        "clone" | "deepcopy" => say("to copy just write `var b = a`; to store into a field of a strand write `copy(value)`"),
+        "divmod" => say("write them separately: `a / b` and `a % b`"),
+        "chr" | "ord" => say("between a character and its number: `text.code(char)` and `text.from_code(number)` (`use std.text`)"),
         _ => None,
     }
 }
@@ -97,19 +97,19 @@ pub(crate) fn name(n: &str) -> Option<Habit> {
 /// 把预置的类型当函数用：`F64(n)`、`String(n)`、`Map()`。
 pub(crate) fn cast(ty: &str) -> Option<String> {
     Some(match ty {
-        "F32" | "F64" => format!("整数变小数写 `narrow[{ty}](x)?`；文字变小数写 `text.parse_float(s)?`（`use std.text`）"),
+        "F32" | "F64" => format!("to turn a whole number into a fraction write `narrow[{ty}](x)?`; for text `text.parse_float(s)?` (`use std.text`)"),
         "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" => {
-            format!("数字换类型：一定装得下写 `widen(x)`，可能装不下写 `narrow[{ty}](x)?`，小数取整写 `round(x: 值)?`；文字变数字写 `text.parse_int(s)?`（`use std.text`）")
+            format!("to change the type of a number: `widen(x)` if it always fits, `narrow[{ty}](x)?` if it may not, `round(x: value)?` to round; for text `text.parse_int(s)?` (`use std.text`)")
         }
         "String" => TO_TEXT.to_string(),
-        "Bool" => "条件要自己写出比较，例如 `n != 0`".to_string(),
-        "Map" => "空的映射写 `Map.new()`，声明时写上类型：`var m: Map[String, I64] = Map.new()`".to_string(),
-        "List" => "列表直接写 `[1, 2]`，空的写 `const xs: List[I64] = []`".to_string(),
-        "Bytes" => "文字变成字节写 `s.bytes()`；由数字列表变来写 `Bytes.of(items: xs)`".to_string(),
-        "Option" => "有值写 `some(值)`，没有写 `none`".to_string(),
-        "Result" => "成功写 `ok(值)`，失败写 `err(原因)`".to_string(),
-        "Duration" => "一段时间写 `5s`、`100ms`；由数字变来写 `time.from_ns(n * 1_000_000_000)`（`use std.time`）".to_string(),
-        "Char" => "字符写成 `'a'`；由编号变来写 `text.from_code(编号)`（`use std.text`）".to_string(),
+        "Bool" => "a condition must be a comparison, such as `n != 0`".to_string(),
+        "Map" => "write an empty map as `Map.new()` and give the type in the declaration: `var m: Map[String, I64] = Map.new()`".to_string(),
+        "List" => "write a list as `[1, 2]`, and an empty one as `const xs: List[I64] = []`".to_string(),
+        "Bytes" => "to turn text into bytes write `s.bytes()`; for a list of numbers `Bytes.of(items: xs)`".to_string(),
+        "Option" => "write a value as `some(value)`, and no value as `none`".to_string(),
+        "Result" => "write success as `ok(value)`, and failure as `err(reason)`".to_string(),
+        "Duration" => "write a length of time as `5s` or `100ms`; from a number `time.from_ns(n * 1_000_000_000)` (`use std.time`)".to_string(),
+        "Char" => "write a character as `'a'`; from its number `text.from_code(number)` (`use std.text`)".to_string(),
         _ => return None,
     })
 }
@@ -117,43 +117,43 @@ pub(crate) fn cast(ty: &str) -> Option<String> {
 /// 模块里没有的名字：`module` 是全名，例如 `std.math`。
 pub(crate) fn in_module(module: &str, n: &str) -> Option<Habit> {
     match (module, n) {
-        ("std.math", "floor" | "ceil" | "round" | "trunc") => say(format!("取整不用引入：`{n}(x: 值)?`；留几位小数写 `math.{}(x: 值, digits: 2)`", if n == "round" { "round_to" } else if n == "floor" { "floor_to" } else if n == "ceil" { "ceil_to" } else { "trunc_to" })),
-        ("std.math", "log" | "log2") => say("自然对数写 `math.ln(x)`，以 10 为底写 `math.log10(x)`"),
+        ("std.math", "floor" | "ceil" | "round" | "trunc") => say(format!("rounding needs no import: `{n}(x: value)?`; to keep some decimals write `math.{}(x: value, digits: 2)`", if n == "round" { "round_to" } else if n == "floor" { "floor_to" } else if n == "ceil" { "ceil_to" } else { "trunc_to" })),
+        ("std.math", "log" | "log2") => say("write the natural logarithm as `math.ln(x)`, and base 10 as `math.log10(x)`"),
         ("std.math", "PI") => swap("pi"),
         ("std.math", "E") => swap("e"),
-        ("std.math", "sum") => say("写成 `xs.sum()`"),
-        ("std.math", "random") => say("随机数用 `std.random`"),
+        ("std.math", "sum") => say("write `xs.sum()`"),
+        ("std.math", "random") => say("for random numbers use `std.random`"),
         ("std.math", "fabs") => swap("abs"),
         ("std.text", "split" | "trim" | "contains" | "starts_with" | "ends_with" | "chars" | "len" | "upper" | "lower" | "bytes" | "is_empty") => {
-            say(format!("这是字符串自己的方法：`s.{n}(...)`"))
+            say(format!("this is a method of the string: `s.{n}(...)`"))
         }
-        ("std.text", "concat") => say("两段接起来写 `a + b`，很多段写 `text.join(parts: xs, sep: \"\")`"),
-        ("std.text", "format") => say("插入值写 `\"一共 \\{n} 个\"`，留几位小数写 `text.fixed(x: 值, digits: 2)`"),
-        ("std.text", "parse") => say("整数写 `text.parse_int(s)?`，小数写 `text.parse_float(s)?`"),
+        ("std.text", "concat") => say("to join two pieces write `a + b`, for many `text.join(parts: xs, sep: \"\")`"),
+        ("std.text", "format") => say("to insert a value write `\"\\{n} in total\"`, to keep some decimals `text.fixed(x: value, digits: 2)`"),
+        ("std.text", "parse") => say("for a whole number write `text.parse_int(s)?`, for a fraction `text.parse_float(s)?`"),
         ("std.text", "index_of" | "indexOf" | "search") => swap("find"),
         ("std.text", "substring" | "substr") => swap("slice"),
-        ("std.json", "loads" | "from_string" | "from_str" | "load") => say("变成自己的类型写 `json.decode[类型](文字)?`；不知道形状时写 `json.parse(文字)?`"),
+        ("std.json", "loads" | "from_string" | "from_str" | "load") => say("to get your own type write `json.decode[Type](text)?`; if the shape is unknown `json.parse(text)?`"),
         ("std.json", "dumps" | "stringify" | "to_string" | "write" | "dump" | "serialize") => swap("encode"),
         ("std.json", "deserialize") => swap("decode"),
         ("std.json", "Json" | "JsonValue") => swap("Value"),
-        ("std.time", "sleep" | "after") => say("等一会儿写 `wait 1s`"),
-        ("std.time", "time" | "timestamp" | "time_ms" | "now_ms") => say("现在的时间写 `time.now()`，变成毫秒数写 `time.unix_ms(time.now())`"),
-        ("std.time", "Duration") => say("`Duration` 不用引入，直接写；一段时间写 `5s`、`100ms`"),
+        ("std.time", "sleep" | "after") => say("to wait write `wait 1s`"),
+        ("std.time", "time" | "timestamp" | "time_ms" | "now_ms") => say("for the current time write `time.now()`, in milliseconds `time.unix_ms(time.now())`"),
+        ("std.time", "Duration") => say("`Duration` needs no import; write a length of time as `5s` or `100ms`"),
         ("std.time", "elapsed") => swap("since"),
         ("std.fs", "open" | "read_file" | "read_to_string" | "readFile" | "readFileSync" | "write_file" | "read_text" | "write" | "exists" | "list" | "read_dir" | "remove" | "mkdir") => {
-            say("文件要通过依赖读写：线里写 `need folder: fs.Folder@1`，再 `folder.read_text(路径)?`；有没有这个文件用 `folder.about(路径)`")
+            say("files are read and written through a dependency: write `need folder: fs.Folder@1` in the strand, then `folder.read_text(path)?`; to see whether a file exists use `folder.about(path)`")
         }
-        ("std.net", "get" | "fetch" | "post" | "request" | "send" | "Client" | "http") => say("上网要通过依赖：线里写 `need http: net.Http@1`，再 `http.get(网址)?`"),
-        ("std.net", "stream" | "Stream" | "EventSource" | "iter_lines" | "iter_content") => say("边收边读要通过依赖：线里写 `need live: net.Live@1`，再 `live.open(请求)?`、`live.next(编号)?`"),
-        ("std.net", "WebSocket" | "websocket" | "connect" | "ws") => say("WebSocket 要通过依赖：线里写 `need chat: net.Socket@1`，再 `fire chat.connect(net.Request.get(网址))? compensate none`"),
+        ("std.net", "get" | "fetch" | "post" | "request" | "send" | "Client" | "http") => say("the network is used through a dependency: write `need http: net.Http@1` in the strand, then `http.get(url)?`"),
+        ("std.net", "stream" | "Stream" | "EventSource" | "iter_lines" | "iter_content") => say("reading while receiving goes through a dependency: write `need live: net.Live@1` in the strand, then `live.open(request)?` and `live.next(id)?`"),
+        ("std.net", "WebSocket" | "websocket" | "connect" | "ws") => say("a WebSocket is used through a dependency: write `need chat: net.Socket@1` in the strand, then `fire chat.connect(net.Request.get(url))? compensate none`"),
         ("std.random", "random" | "randint" | "rand" | "int" | "range" | "choice" | "shuffle" | "below" | "between") => {
-            say("先有一个随机数的来源：`var r = random.seeded(random.system_seed())`，再用它的方法")
+            say("start with a source of random numbers: `var r = random.seeded(random.system_seed())`, then use its methods")
         }
-        ("std.date", "today") => say("写成 `date.now(date.Zone.local)`"),
+        ("std.date", "today") => say("write `date.now(date.Zone.local)`"),
         ("std.date", "Date") => swap("DateTime"),
-        ("std.process", "run" | "exec" | "spawn" | "Command") => say("运行别的程序要通过依赖：线里写 `need program: process.Program@1`，再 `fire program.run(...) compensate none`"),
-        ("std.collections", "HashMap" | "Map" | "OrderedDict" | "defaultdict" | "Counter") => say("映射不用引入：`var m: Map[String, I64] = Map.new()`"),
-        ("std.collections", "Set" | "HashSet") => say("X 没有集合：用 `Map[值的类型, Bool]`，或者用列表加 `xs.contains(x)`"),
+        ("std.process", "run" | "exec" | "spawn" | "Command") => say("other programs are run through a dependency: write `need program: process.Program@1` in the strand, then `fire program.run(...) compensate none`"),
+        ("std.collections", "HashMap" | "Map" | "OrderedDict" | "defaultdict" | "Counter") => say("maps need no import: `var m: Map[String, I64] = Map.new()`"),
+        ("std.collections", "Set" | "HashSet") => say("X has no sets: use `Map[Type, Bool]`, or a list with `xs.contains(x)`"),
         _ => None,
     }
 }
@@ -180,8 +180,8 @@ fn snake(n: &str) -> String {
 pub(crate) fn member(t: &Ty, n: &str, call: bool) -> Option<Habit> {
     let names = builtin::names(t);
     let to = |m: &str| {
-        debug_assert!(names.contains(&m), "{t} 没有方法 {m}");
-        Some(Habit { hint: format!("X 里写作 `{m}()`"), replace: Some(m.to_string()) })
+        debug_assert!(names.contains(&m), "{t} has no method {m}");
+        Some(Habit { hint: format!("in X this is written `{m}()`"), replace: Some(m.to_string()) })
     };
     let low = snake(n);
     // `startsWith` 只是大小写的写法不同。
@@ -193,7 +193,7 @@ pub(crate) fn member(t: &Ty, n: &str, call: bool) -> Option<Habit> {
         return say(TO_TEXT);
     }
     if matches!(low, "clone" | "copy" | "cloned" | "copied" | "dup" | "deepcopy" | "to_owned" | "as_ref" | "as_str" | "borrow" | "iter" | "into_iter" | "iterator" | "stream" | "collect" | "to_list" | "to_vec" | "to_array" | "into" | "await") && !(low == "to_list" && *t == Ty::Bytes) {
-        return say("不用写，直接用这个值：赋值就是复制，存进线的字段才写 `copy(值)`");
+        return say("leave it out and use the value directly: assignment copies; only a value stored into a field of a strand needs `copy(value)`");
     }
     match t {
         Ty::List(_) => match low {
@@ -202,51 +202,51 @@ pub(crate) fn member(t: &Ty, n: &str, call: bool) -> Option<Habit> {
             "add_all" | "append_all" | "push_all" | "extend_from_slice" => to("extend"),
             "concat" => say("write `collections.concat(a: xs, b: ys)` (`use std.collections`); to add to `xs` itself write `xs.extend(ys)`"),
             "sublist" | "sub_list" | "subarray" => to("slice"),
-            "index_of" | "index" | "find_index" | "indexof" => say("找在第几个写 `xs.position(|x| x == 值)`，得到 `Option[I64]`"),
+            "index_of" | "index" | "find_index" | "indexof" => say("to find the position write `xs.position(|x| x == value)`, which returns `Option[I64]`"),
             "includes" | "include" | "has" | "contains_item" => to("contains"),
-            "join" => say("写成 `text.join(parts: xs, sep: \",\")`，文件开头写 `use std.text`"),
-            "sort" => say("写成 `set xs = xs.sorted()`：`sorted` 返回新的列表"),
-            "sort_by" | "sort_by_key" | "order_by" => say("写成 `set xs = xs.sorted_by(|x| x.字段)`：返回新的列表"),
+            "join" => say("write `text.join(parts: xs, sep: \",\")`, with `use std.text` at the top of the file"),
+            "sort" => say("write `set xs = xs.sorted()`: `sorted` returns a new list"),
+            "sort_by" | "sort_by_key" | "order_by" => say("write `set xs = xs.sorted_by(|x| x.field)`, which returns a new list"),
             "sort_with" | "sort_func" | "sort_unstable_by" | "sorted_by_cmp" => say("write `set xs = xs.sorted_with(|a, b| a < b)`: it returns a new list"),
-            "sort_descending" | "sorted_desc" => say("写成 `xs.sorted().reversed()`"),
-            "reverse" => say("写成 `set xs = xs.reversed()`：返回新的列表"),
-            "for_each" | "each" | "foreach" => say("写成 `for x in xs {`"),
-            "reduce" | "inject" | "aggregate" => say("写成 `xs.fold(start: 初值, f: |sum, x| sum + x)`"),
+            "sort_descending" | "sorted_desc" => say("write `xs.sorted().reversed()`"),
+            "reverse" => say("write `set xs = xs.reversed()`, which returns a new list"),
+            "for_each" | "each" | "foreach" => say("write `for x in xs {`"),
+            "reduce" | "inject" | "aggregate" => say("write `xs.fold(start: initial, f: |sum, x| sum + x)`"),
             "with_index" | "each_with_index" | "entries" | "indexed" => to("enumerate"),
             "chunk" | "chunked" | "batched" | "each_slice" => to("chunks"),
             "windowed" | "sliding" | "each_cons" => to("windows"),
             "bsearch" => to("binary_search"),
             "at" | "nth" | "get_or_none" | "element_at" => to("get"),
-            "pop_front" | "shift" | "popleft" | "remove_first" | "dequeue" => say("写成 `xs.remove(0)`，得到 `Option`"),
-            "unshift" | "push_front" | "prepend" | "appendleft" => say("写成 `xs.insert(index: 0, item: 值)`"),
-            "remove_at" | "delete" | "delete_at" | "splice" | "del" | "swap_remove" => say("去掉第 i 个写 `xs.remove(i)`；按条件去掉写 `set xs = xs.filter(|x| 留下的条件)`"),
-            "retain" | "remove_if" | "remove_all" | "where" | "select" | "reject" => say("写成 `set xs = xs.filter(|x| 留下的条件)`：返回新的列表"),
+            "pop_front" | "shift" | "popleft" | "remove_first" | "dequeue" => say("write `xs.remove(0)`, which returns an `Option`"),
+            "unshift" | "push_front" | "prepend" | "appendleft" => say("write `xs.insert(index: 0, item: value)`"),
+            "remove_at" | "delete" | "delete_at" | "splice" | "del" | "swap_remove" => say("to remove item i write `xs.remove(i)`; to remove by a condition `set xs = xs.filter(|x| condition_to_keep)`"),
+            "retain" | "remove_if" | "remove_all" | "where" | "select" | "reject" => say("write `set xs = xs.filter(|x| condition_to_keep)`, which returns a new list"),
             "empty" => to("is_empty"),
             "head" => to("first"),
-            "tail" | "rest" => say("去掉第一个写 `xs.skip(1)`"),
+            "tail" | "rest" => say("to drop the first item write `xs.skip(1)`"),
             "limit" => to("take"),
             "drop" => to("skip"),
-            "avg" | "average" | "mean" => say("没有平均值：用 `xs.sum()` 除以个数，先判断不是空的"),
+            "avg" | "average" | "mean" => say("there is no average: divide `xs.sum()` by the number of items, after checking that the list is not empty"),
             "distinct" | "dedup" | "uniq" => to("unique"),
-            "zip" => say("写成 `collections.zip(left: xs, right: ys)`，文件开头写 `use std.collections`"),
+            "zip" => say("write `collections.zip(left: xs, right: ys)`, with `use std.collections` at the top of the file"),
             "some" | "exists" | "any_match" => to("any"),
             "every" | "all_match" => to("all"),
             "compact_map" | "map_not_null" => to("filter_map"),
-            "flatten" | "flat" => say("写成 `xs.flat_map(|x| x)`"),
+            "flatten" | "flat" => say("write `xs.flat_map(|x| x)`"),
             "find_first" => to("find"),
-            "shuffle" | "sample" | "choice" => say("随机用 `std.random`：`var r = random.seeded(random.system_seed())`，再用它的方法"),
+            "shuffle" | "sample" | "choice" => say("for random numbers use `std.random`: `var r = random.seeded(random.system_seed())`, then its methods"),
             _ => None,
         },
         Ty::Map(..) => match low {
             "length" | "size" | "count" => to("len"),
-            "set" | "put" | "add" | "store" | "upsert" => Some(Habit { hint: "写成 `m.insert(key: 键, value: 值)`，已经有的会换掉".into(), replace: Some("insert".into()) }),
-            "get_or_default" | "get_or" | "setdefault" | "get_or_else" | "get_or_insert" => say("写成 `m.get(键).unwrap_or(默认值)`"),
+            "set" | "put" | "add" | "store" | "upsert" => Some(Habit { hint: "write `m.insert(key: key, value: value)`, which replaces an existing one".into(), replace: Some("insert".into()) }),
+            "get_or_default" | "get_or" | "setdefault" | "get_or_else" | "get_or_insert" => say("write `m.get(key).unwrap_or(default)`"),
             "has" | "contains_key" | "has_key" | "includes" | "exists" | "key_exists" => to("contains"),
             "delete" | "del" | "pop" | "erase" | "discard" | "unset" => to("remove"),
             "items" | "iteritems" | "entry_set" | "pairs" => to("entries"),
             "each" | "for_each" => say("write `for e in m.entries() {` and use `e.key` and `e.value`"),
             "transform_values" | "map" => to("map_values"),
-            "entry" | "update" | "merge" | "compute_if_absent" | "and_modify" => say("先取再放：`m.insert(key: k, value: m.get(k).unwrap_or(0) + 1)`"),
+            "entry" | "update" | "merge" | "compute_if_absent" | "and_modify" => say("take it first, then put it back: `m.insert(key: k, value: m.get(k).unwrap_or(0) + 1)`"),
             "key_set" => to("keys"),
             "empty" => to("is_empty"),
             _ => None,
@@ -261,32 +261,32 @@ pub(crate) fn member(t: &Ty, n: &str, call: bool) -> Option<Habit> {
             "startswith" | "has_prefix" | "starts" => to("starts_with"),
             "endswith" | "has_suffix" | "ends" => to("ends_with"),
             "includes" | "include" | "has" => to("contains"),
-            "substring" | "substr" | "slice" | "sub" | "subsequence" => say("写成 `text.slice(s: s, start: a, end: b)`，文件开头写 `use std.text`"),
-            "index_of" | "find" | "index" | "search" | "position" => say("写成 `text.find(s: s, part: \"要找的\")`，得到 `Option[I64]`，文件开头写 `use std.text`"),
-            "replace" | "replace_all" | "gsub" | "replacen" => say("写成 `text.replace(s: s, old: \"旧\", new: \"新\")`，文件开头写 `use std.text`"),
-            "parse" | "to_int" | "to_i" | "parse_int" | "to_integer" | "as_int" | "to_number" => say("写成 `text.parse_int(s)?`，小数用 `text.parse_float(s)?`，文件开头写 `use std.text`"),
-            "to_float" | "to_double" | "parse_float" | "to_f" => say("写成 `text.parse_float(s)?`，文件开头写 `use std.text`"),
-            "lines" | "splitlines" | "split_lines" => say("写成 `text.lines(s)`，文件开头写 `use std.text`"),
-            "repeat" | "times" => say("写成 `text.repeat(s: s, times: n)`，文件开头写 `use std.text`"),
-            "pad_start" | "pad_left" | "rjust" | "zfill" => say("写成 `text.pad_left(s: s, width: 8, fill: ' ')`，文件开头写 `use std.text`"),
-            "pad_end" | "pad_right" | "ljust" => say("写成 `text.pad_right(s: s, width: 8, fill: ' ')`，文件开头写 `use std.text`"),
-            "char_at" | "at" | "get" | "nth" => say("第 i 个字写 `s.chars()[i]`，可能超出时写 `s.chars().get(i)`"),
-            "split_whitespace" | "words" | "fields" => say("写成 `s.split(\" \").filter(|w| not w.is_empty())`"),
+            "substring" | "substr" | "slice" | "sub" | "subsequence" => say("write `text.slice(s: s, start: a, end: b)`, with `use std.text` at the top of the file"),
+            "index_of" | "find" | "index" | "search" | "position" => say("write `text.find(s: s, part: \"what to find\")`, which returns `Option[I64]`, with `use std.text` at the top of the file"),
+            "replace" | "replace_all" | "gsub" | "replacen" => say("write `text.replace(s: s, old: \"old\", new: \"new\")`, with `use std.text` at the top of the file"),
+            "parse" | "to_int" | "to_i" | "parse_int" | "to_integer" | "as_int" | "to_number" => say("write `text.parse_int(s)?`, or `text.parse_float(s)?` for a fraction, with `use std.text` at the top of the file"),
+            "to_float" | "to_double" | "parse_float" | "to_f" => say("write `text.parse_float(s)?`, with `use std.text` at the top of the file"),
+            "lines" | "splitlines" | "split_lines" => say("write `text.lines(s)`, with `use std.text` at the top of the file"),
+            "repeat" | "times" => say("write `text.repeat(s: s, times: n)`, with `use std.text` at the top of the file"),
+            "pad_start" | "pad_left" | "rjust" | "zfill" => say("write `text.pad_left(s: s, width: 8, fill: ' ')`, with `use std.text` at the top of the file"),
+            "pad_end" | "pad_right" | "ljust" => say("write `text.pad_right(s: s, width: 8, fill: ' ')`, with `use std.text` at the top of the file"),
+            "char_at" | "at" | "get" | "nth" => say("write character i as `s.chars()[i]`, or `s.chars().get(i)` if it may be out of range"),
+            "split_whitespace" | "words" | "fields" => say("write `s.split(\" \").filter(|w| not w.is_empty())`"),
             "encode" | "to_bytes" | "as_bytes" | "get_bytes" => to("bytes"),
-            "format" => say("插入值写 `\"一共 \\{n} 个\"`"),
-            "reverse" | "reversed" => say("写成 `text.from_chars(s.chars().reversed())`，文件开头写 `use std.text`"),
-            "concat" | "append" | "push" | "push_str" => say("接起来写 `set s = s + \"后面的\"`；很多段先放进列表，再用 `text.join`"),
+            "format" => say("to insert a value write `\"\\{n} in total\"`"),
+            "reverse" | "reversed" => say("write `text.from_chars(s.chars().reversed())`, with `use std.text` at the top of the file"),
+            "concat" | "append" | "push" | "push_str" => say("to append write `set s = s + \"more\"`; for many pieces collect them in a list, then use `text.join`"),
             "empty" | "is_blank" => to("is_empty"),
-            "to_string" | "to_str" | "str" | "string" => say("它已经是文字，直接用"),
-            "join" => say("写成 `text.join(parts: xs, sep: \",\")`，文件开头写 `use std.text`"),
-            "first" | "last" => say(format!("写成 `s.chars().{low}()`，得到 `Option[Char]`")),
+            "to_string" | "to_str" | "str" | "string" => say("it is already text, so use it directly"),
+            "join" => say("write `text.join(parts: xs, sep: \",\")`, with `use std.text` at the top of the file"),
+            "first" | "last" => say(format!("write `s.chars().{low}()`, which returns `Option[Char]`")),
             _ => None,
         },
         Ty::Bytes => match low {
             "length" | "size" | "count" => to("len"),
-            "decode" | "to_string" | "to_str" | "as_str" | "string" => say("写成 `text.decode(b)`，不是 UTF-8 时得到 `none`，文件开头写 `use std.text`"),
+            "decode" | "to_string" | "to_str" | "as_str" | "string" => say("write `text.decode(b)`, which returns `none` if it is not UTF-8, with `use std.text` at the top of the file"),
             "to_list" | "to_vec" | "to_array" => to("list"),
-            "hex" | "to_hex" => say("写成 `encode.hex(b)`，文件开头写 `use std.encode`"),
+            "hex" | "to_hex" => say("write `encode.hex(b)`, with `use std.encode` at the top of the file"),
             _ => None,
         },
         Ty::Int(_) | Ty::Float(_) => match low {
@@ -298,19 +298,19 @@ pub(crate) fn member(t: &Ty, n: &str, call: bool) -> Option<Habit> {
             "clz" | "nlz" if matches!(t, Ty::Int(_)) => to("leading_zeros"),
             "ctz" | "ntz" if matches!(t, Ty::Int(_)) => to("trailing_zeros"),
             "add_wrapping" | "overflowing_add" if matches!(t, Ty::Int(_)) => to("wrapping_add"),
-            "sqrt" | "sin" | "cos" | "tan" | "ln" | "exp" | "log10" => say(format!("写成 `math.{low}(x)`，文件开头写 `use std.math`")),
-            "round" | "floor" | "ceil" | "trunc" => say(format!("写成 `{low}(x: 值)?`，得到整数")),
-            "to_fixed" | "fixed" => say("写成 `text.fixed(x: 值, digits: 2)`，文件开头写 `use std.text`"),
-            "to_int" | "as_int" | "int_value" | "to_i64" => say("小数取整写 `round(x: 值)?`；整数换一种写 `narrow[类型](x)?` 或 `widen(x)`"),
-            "to_float" | "as_float" | "to_f64" | "to_double" => say("整数变小数写 `narrow[F64](x)?`"),
-            "min" | "max" => say(format!("写成 `math.{low}(a: x, b: y)`，文件开头写 `use std.math`")),
-            "clamp" => say("写成 `math.clamp(x: x, lo: 小, hi: 大)`，文件开头写 `use std.math`"),
+            "sqrt" | "sin" | "cos" | "tan" | "ln" | "exp" | "log10" => say(format!("write `math.{low}(x)`, with `use std.math` at the top of the file")),
+            "round" | "floor" | "ceil" | "trunc" => say(format!("write `{low}(x: value)?`, which returns a whole number")),
+            "to_fixed" | "fixed" => say("write `text.fixed(x: value, digits: 2)`, with `use std.text` at the top of the file"),
+            "to_int" | "as_int" | "int_value" | "to_i64" => say("to round a fraction write `round(x: value)?`; for another integer type `narrow[Type](x)?` or `widen(x)`"),
+            "to_float" | "as_float" | "to_f64" | "to_double" => say("to turn a whole number into a fraction write `narrow[F64](x)?`"),
+            "min" | "max" => say(format!("write `math.{low}(a: x, b: y)`, with `use std.math` at the top of the file")),
+            "clamp" => say("write `math.clamp(x: x, lo: low, hi: high)`, with `use std.math` at the top of the file"),
             _ => None,
         },
         Ty::Opt(_) | Ty::Res(..) => {
             let opt = matches!(t, Ty::Opt(_));
             match low {
-                "unwrap" | "expect" | "get" | "value" | "force" | "must" => say("取出里面的值：交给调用方处理写 `值?`；自己处理写 `const v = 值 else { return ... }`；有默认值写 `值.unwrap_or(默认值)`"),
+                "unwrap" | "expect" | "get" | "value" | "force" | "must" => say("to take the value inside: `value?` leaves the other case to the caller, `const v = value else { return ... }` handles it here, `value.unwrap_or(default)` uses a default"),
                 "is_present" | "has_value" | "is_defined" | "exists" if opt => to("is_some"),
                 "is_empty" | "is_null" | "is_nil" if opt => to("is_none"),
                 "is_success" | "success" if !opt => to("is_ok"),
@@ -322,13 +322,13 @@ pub(crate) fn member(t: &Ty, n: &str, call: bool) -> Option<Habit> {
                 "to_option" if !opt => to("ok"),
                 "map_error" if !opt => to("map_err"),
                 "filter" | "zip" | "map_or" | "catch" => {
-                    say(if opt { "用 `match` 分开写：`some(v) => ...`、`none => ...`" } else { "用 `match` 分开写：`ok(v) => ...`、`err(e) => ...`" })
+                    say(if opt { "tell the cases apart with `match`: `some(v) => ...`, `none => ...`" } else { "tell the cases apart with `match`: `ok(v) => ...`, `err(e) => ...`" })
                 }
                 _ => None,
             }
         }
         Ty::Duration => match low {
-            "as_secs" | "seconds" | "as_millis" | "ms" | "millis" | "total_seconds" | "as_nanos" | "secs" => say("变成数字写 `time.to_ns(d)`，得到纳秒数，文件开头写 `use std.time`"),
+            "as_secs" | "seconds" | "as_millis" | "ms" | "millis" | "total_seconds" | "as_nanos" | "secs" => say("to get a number write `time.to_ns(d)`, which returns nanoseconds, with `use std.time` at the top of the file"),
             _ => None,
         },
         _ => None,

@@ -239,7 +239,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 表达式的类型（已代入泛型参数）。
     pub fn ty_of(&self, e: &Expr) -> Ty {
         // 漏记的类型会被当成没有内容的值，程序照样编译、结果悄悄变空：测试时当场停下。
-        debug_assert!(self.cx.typed.types.contains_key(&key(e)), "类型检查没有记下这个表达式的类型：{e:?}");
+        debug_assert!(self.cx.typed.types.contains_key(&key(e)), "the type check did not record the type of this expression: {e:?}");
         self.sub(&self.cx.typed.ty(e))
     }
 
@@ -260,8 +260,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 报"降级暂不支持"，并让这里在运行时断线。返回一个占位的值。
     pub fn unsupported(&mut self, pos: Pos, what: &str, ty: &Ty) -> V {
-        self.cx.diag(UNSUPPORTED, pos, format!("降级暂不支持：{what}"));
-        let msg = format!("降级暂不支持：{what}");
+        self.cx.diag(UNSUPPORTED, pos, format!("not supported yet: {what}"));
+        let msg = format!("not supported yet: {what}");
         self.fail_text(&msg);
         // 接着降级后面的代码（实际走不到），好把其他不支持的地方也报出来。
         let c = self.b.blk("after_unsupported");
@@ -338,7 +338,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
         let level = self.rounds.len();
-        self.scopes.last_mut().expect("至少有一层作用域").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false });
+        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false });
     }
 
     /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
@@ -359,7 +359,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Local::Val(_) => None,
             Local::Var(a) => Some(*a),
             Local::Frame(off) => {
-                let fp = self.frame.as_ref().expect("帧里的局部名字只出现在状态机里").ptr;
+                let fp = self.frame.as_ref().expect("local names in a frame only appear in a state machine").ptr;
                 Some(self.b.padd(fp, *off as i64))
             }
             Local::Recv { addr, .. } => Some(*addr),
@@ -371,7 +371,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let val = self.settle(v, ty);
         if self.frame.is_some() {
             let l = self.storage(ty);
-            let a = self.local_addr(&l).expect("帧里有地址");
+            let a = self.local_addr(&l).expect("it has an address in the frame");
             self.store_val(a, val, ty);
             self.bind(name, l, ty.clone(), false);
         } else {
@@ -388,7 +388,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 绑定一个可修改的名字（`var`）。
     pub fn bind_var(&mut self, name: &str, ty: &Ty, v: V) {
         let l = self.storage(ty);
-        let a = self.local_addr(&l).expect("可修改的名字有地址");
+        let a = self.local_addr(&l).expect("a name that can change has an address");
         let val = self.owned(v, ty);
         self.store_val(a, val, ty);
         self.bind(name, l, ty.clone(), true);
@@ -399,7 +399,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         match &b.local {
             Local::Val(v) => V::tmp(*v),
             l => {
-                let a = self.local_addr(l).expect("有地址");
+                let a = self.local_addr(l).expect("it has an address");
                 let v = self.load_val(a, &b.ty);
                 V { v, place: b.mutable, fresh: false }
             }
@@ -524,7 +524,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let mut caps = Vec::new();
         for b in self.captures(&names) {
             let i = self.cx.tys.info(&b.ty);
-            let off = self.cx.st.as_mut().expect("线里").hidden(i.size(), i.align());
+            let off = self.cx.st.as_mut().expect("in a strand").hidden(i.size(), i.align());
             let v = self.read_local(&b);
             let s = self.b.host1(Host::State);
             let a = self.b.padd(s, off as i64);
@@ -540,7 +540,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let s = self.b.host1(Host::State);
         let one = self.b.i32(1);
         self.b.store(one, s, inner.flag as i64);
-        self.cx.st.as_mut().expect("线里").inner_durings.insert(path, crate::cx::InnerDuring { flag: inner.flag, caps });
+        self.cx.st.as_mut().expect("in a strand").inner_durings.insert(path, crate::cx::InnerDuring { flag: inner.flag, caps });
     }
 
     // ------------------------------------------------------------ 块与语句
@@ -645,7 +645,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     self.close(h);
                     self.b.jump(brk, &[]);
                 }
-                None => self.fail_text("break 不在循环里"),
+                None => self.fail_text("break outside a loop"),
             },
             StmtKind::Continue => match self.loops.last() {
                 Some(&(_, cont, h, t)) => {
@@ -653,7 +653,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     self.close(h);
                     self.b.jump(cont, &[]);
                 }
-                None => self.fail_text("continue 不在循环里"),
+                None => self.fail_text("continue outside a loop"),
             },
             StmtKind::Require(e) => {
                 let c = self.cond(e);
@@ -676,7 +676,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         self.b.switch_to(ok);
                     }
                     None => {
-                        self.unsupported(s.pos, "`require` 不在 `trial` 里", &Ty::Unit);
+                        self.unsupported(s.pos, "`require` outside `trial`", &Ty::Unit);
                     }
                 }
             }
@@ -684,7 +684,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 if self.cx.tc.is_some() {
                     self.expect_stmt(e);
                 } else {
-                    self.unsupported(s.pos, "`expect` 写在测试以外", &Ty::Unit);
+                    self.unsupported(s.pos, "`expect` outside a test", &Ty::Unit);
                 }
             }
             StmtKind::Wait(e) => self.wait(e),
@@ -735,7 +735,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.block(&el.body);
                 self.pop();
                 if self.b.live() {
-                    self.fail_text("else 块走到了结尾");
+                    self.fail_text("the else block reached its end");
                 }
                 self.b.switch_to(okb);
                 let inner = self.inner_of(&vt);
@@ -818,7 +818,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 循环变量、循环的进度放在哪里：状态机里放进帧（跨越 `wait`），否则放进栈上的位置。
     fn counter(&mut self, t: &Ty) -> (Local, Value) {
         let l = self.storage(t);
-        let a = self.local_addr(&l).expect("有地址");
+        let a = self.local_addr(&l).expect("it has an address");
         (l, a)
     }
 
@@ -846,8 +846,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let step = self.b.blk("next");
             self.b.jump(head, &[]);
             self.b.switch_to(head);
-            let ia = self.local_addr(&il).expect("有地址");
-            let ha = self.local_addr(&hl).expect("有地址");
+            let ia = self.local_addr(&il).expect("it has an address");
+            let ha = self.local_addr(&hl).expect("it has an address");
             let i = self.b.load(mt, ia, 0);
             let h = self.b.load(mt, ha, 0);
             let cc = match (op, signed) {
@@ -868,8 +868,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.pop();
             self.b.jump(step, &[]);
             self.b.switch_to(step);
-            let ia = self.local_addr(&il).expect("有地址");
-            let ha = self.local_addr(&hl).expect("有地址");
+            let ia = self.local_addr(&il).expect("it has an address");
+            let ha = self.local_addr(&hl).expect("it has an address");
             let i = self.b.load(mt, ia, 0);
             let h = self.b.load(mt, ha, 0);
             // `a..=b` 走到 b 就结束，免得 b 是最大值时加一溢出。
@@ -894,7 +894,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         // 遍历列表：开始时记下表头（遍历中途往列表里加元素不影响这次遍历）。
         let lt = self.ty_of(iter);
         let Ty::List(et) = self.cx.tys.strip(&lt) else {
-            self.unsupported(iter.pos, "for 只能遍历列表或范围", &Ty::Unit);
+            self.unsupported(iter.pos, "for only goes over a list or a range", &Ty::Unit);
             return;
         };
         let et = (*et).clone();
@@ -926,8 +926,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let step = self.b.blk("next");
         self.b.jump(head, &[]);
         self.b.switch_to(head);
-        let ha = self.local_addr(&hl).expect("有地址");
-        let ia = self.local_addr(&il).expect("有地址");
+        let ha = self.local_addr(&hl).expect("it has an address");
+        let ia = self.local_addr(&il).expect("it has an address");
         let hdr = self.b.load(MType::Ptr, ha, 0);
         let i = self.b.load(MType::I64, ia, 0);
         let n = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
@@ -949,7 +949,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.pop();
         self.b.jump(step, &[]);
         self.b.switch_to(step);
-        let ia = self.local_addr(&il).expect("有地址");
+        let ia = self.local_addr(&il).expect("it has an address");
         let i = self.b.load(MType::I64, ia, 0);
         let one = self.b.i64(1);
         let n = self.b.bin(BinaryOp::Iadd, i, one);
@@ -962,7 +962,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 遍历 `many` 的依赖（types.md 9.6，xir.md 7.9）：宿主在开始时定下名单，每一轮取下一根线，离开循环时松开。
     fn for_many(&mut self, var: &Ident, iter: &Expr, k: &str, body: &Block) {
         if !self.cx.v2 {
-            self.unsupported(iter.pos, "`many` 的依赖要 xir 0.2", &Ty::Unit);
+            self.unsupported(iter.pos, "a `many` dependency needs xir 0.2", &Ty::Unit);
             return;
         }
         self.b.op0(Op::Host(Host::Many { key: k.to_string() }));
@@ -1018,7 +1018,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.block(body);
         let error = self.trials.pop().filter(|t| t.broken).and_then(|t| t.error);
         if self.b.live() {
-            let ma = self.local_addr(&ml).expect("有地址");
+            let ma = self.local_addr(&ml).expect("it has an address");
             let m = self.b.load(MType::I64, ma, 0);
             self.b.op0(Op::Host(Host::TrialOk { mark: m }));
             self.b.jump(end, &[]);
@@ -1033,7 +1033,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if let Some(l) = error {
             self.b.switch_to(broke);
             self.undo_trial(&ml, &saved);
-            let a = self.local_addr(&l).expect("有地址");
+            let a = self.local_addr(&l).expect("it has an address");
             self.rethrow(a, pos);
         }
         self.b.switch_to(end);
@@ -1043,7 +1043,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     fn pass_trials(&mut self, from: usize) {
         for i in (from..self.trials.len()).rev() {
             let l = self.trials[i].mark.clone();
-            let a = self.local_addr(&l).expect("有地址");
+            let a = self.local_addr(&l).expect("it has an address");
             let m = self.b.load(MType::I64, a, 0);
             self.b.op0(Op::Host(Host::TrialOk { mark: m }));
         }
@@ -1060,7 +1060,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Some(o) => self.keep_val(o, v, &ct),
             None => v,
         };
-        let a = self.local_addr(&l).expect("有地址");
+        let a = self.local_addr(&l).expect("it has an address");
         self.store_val(a, v, &ct);
         self.close(open);
         self.quit_rounds(level);
@@ -1070,7 +1070,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// `trial` 没做成：撤回里面做过的 `do`，再把留了底的字段放回去。
     fn undo_trial(&mut self, mark: &Local, saved: &[(String, Ty, Local)]) {
-        let ma = self.local_addr(mark).expect("有地址");
+        let ma = self.local_addr(mark).expect("it has an address");
         let m = self.b.load(MType::I64, ma, 0);
         if self.stepping.is_some() {
             // 撤销也可能等待（xir.md 13.6）：全部撤销完返回 0。
@@ -1175,7 +1175,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.check_written(v.v, &pt, Some(&a), &format!("`{}`", crate::limits::place_text(place)));
         }
         let Some(p) = self.place(place) else {
-            self.unsupported(place.pos, "这种位置的赋值", &Ty::Unit);
+            self.unsupported(place.pos, "assigning to this kind of place", &Ty::Unit);
             return;
         };
         if inner.is_some() {
@@ -1203,11 +1203,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn rev_assign(&mut self, place: &Expr, value: &Expr) {
         let ExprKind::Field { base, name } = &place.kind else {
-            self.unsupported(place.pos, "`<~` 的左边要是膜的字段", &Ty::Unit);
+            self.unsupported(place.pos, "the left side of `<~` must be a membrane field", &Ty::Unit);
             return;
         };
         let ExprKind::Name(k) = &base.kind else {
-            self.unsupported(place.pos, "`<~` 的左边要是膜的字段", &Ty::Unit);
+            self.unsupported(place.pos, "the left side of `<~` must be a membrane field", &Ty::Unit);
             return;
         };
         let ft = self.ty_of(place);
@@ -1260,8 +1260,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let bodyb = self.b.blk("each");
         self.b.jump(head, &[]);
         self.b.switch_to(head);
-        let ta = self.local_addr(&tl).expect("有地址");
-        let ia = self.local_addr(&il).expect("有地址");
+        let ta = self.local_addr(&tl).expect("it has an address");
+        let ia = self.local_addr(&il).expect("it has an address");
         let i = self.b.load(MType::I64, ia, 0);
         let n = self.b.load(MType::I64, ta, 8);
         let c = self.b.icmp(IntCC::Slt, i, n);
@@ -1290,7 +1290,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let x = self.expr_to(e, &rt);
                 self.moving.clear();
                 if let Some(a) = self.ret_limit.clone() {
-                    self.check_written(x.v, &rt, Some(&a), "返回值");
+                    self.check_written(x.v, &rt, Some(&a), "the return value");
                 }
                 self.hand_over(x, &rt)
             }
@@ -1376,7 +1376,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                                 _ => self.b.iconst(t, 0),
                             },
                         };
-                        let fp = self.stepping.as_ref().expect("step local 是状态机").frame;
+                        let fp = self.stepping.as_ref().expect("a step local is a state machine").frame;
                         self.b.store(x, fp, off as i64);
                     }
                     (Repr::Mem, v, _) => {
@@ -1389,7 +1389,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.step_done();
             }
             RetMode::Forbidden => {
-                self.unsupported(pos, "together 的各项里写 return", &Ty::Unit);
+                self.unsupported(pos, "return inside an item of together", &Ty::Unit);
             }
         }
     }
@@ -1433,7 +1433,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         let ev = self.payload_err(v, &it);
                         self.format_one(ev, &e)
                     }
-                    _ => self.text("值是 none"),
+                    _ => self.text("the value is none"),
                 };
                 let s = self.b.slot(16, 8);
                 self.b.store(msg.0, s, 0);
@@ -1454,7 +1454,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
             }
             TryMode::Forbidden => {
-                self.unsupported(pos, "在撤销、补偿或 pay 的调用里写 `?`", &Ty::Unit);
+                self.unsupported(pos, "`?` in an undo, a compensate or a pay call", &Ty::Unit);
             }
         }
         self.b.switch_to(okb);
@@ -1477,7 +1477,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             _ => {
                 let rt = rt.clone();
-                self.unsupported(pos, "这里的 `?`", &rt).v
+                self.unsupported(pos, "`?` here", &rt).v
             }
         }
     }
@@ -1630,7 +1630,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         // 状态机里条件可能停下来等，等完还要接着看后面的分支：被匹配的值放进帧里，每个分支重新取。
         let kept = (self.frame.is_some() && arms.iter().any(|a| a.guard.is_some())).then(|| {
             let l = self.storage(&st);
-            let a = self.local_addr(&l).expect("帧里有地址");
+            let a = self.local_addr(&l).expect("it has an address in the frame");
             self.store_val(a, sv, &st);
             l
         });
@@ -1675,7 +1675,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             match (rrepr, val) {
                                 (Some(Repr::Scalar(_)), Val::S(s)) => self.b.jump(end, &[s]),
                                 (Some(Repr::Mem), v) => {
-                                    let rs = rslot.expect("内存里的结果有槽");
+                                    let rs = rslot.expect("a result in memory has a slot");
                                     self.store_val(rs, v, r);
                                     self.b.jump(end, &[]);
                                 }
@@ -1706,7 +1706,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.pop();
             self.b.switch_to(next);
         }
-        self.fail_text("match 没有匹配的分支");
+        self.fail_text("match has no matching case");
         self.b.switch_to(end);
         match (rrepr, rslot) {
             (Some(Repr::Scalar(_)), _) => V { v: Val::S(end_vals[0]), place: false, fresh },
@@ -1808,11 +1808,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         let x = match &b.local {
                             Local::Val(x) => *x,
                             other => {
-                                let a = self.local_addr(other).expect("有地址");
+                                let a = self.local_addr(other).expect("it has an address");
                                 self.load_val(a, t)
                             }
                         };
-                        let a = self.local_addr(l).expect("有地址");
+                        let a = self.local_addr(l).expect("it has an address");
                         self.store_val(a, x, t);
                     }
                     self.pop();
@@ -1828,7 +1828,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             Pattern::Name { path, args } => {
                 let pr = self.cx.typed.pats.get(&key(p)).cloned();
-                let last = &path.last().expect("模式至少有一段").name;
+                let last = &path.last().expect("a pattern has at least one part").name;
                 match pr {
                     Some(PatRef::Bind) | None => {
                         self.bind_const(last, ty, V::tmp(v));

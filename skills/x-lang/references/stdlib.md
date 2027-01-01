@@ -456,7 +456,7 @@ fn read_tag(data: Bytes) -> Result[Option[Bytes], io.BufferErr] {
 | 能用吗 | 接口 |
 |---|---|
 | `x run`、`xhost` 自带，放行就能用 | `system.Folder`、`system.Readers`（`--allow-read`、`--allow-write`）、`system.Program`（`--allow-program`），以及 `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`project.Project` |
-| 没有自带，直接运行报“缺少依赖” | 其余的全部，例如 `system.Console`、`os.Files`、`net.Tcp`、`gui.Native`、`voice.Audio` |
+| 没有自带，直接运行报 `missing dependency` | 其余的全部，例如 `system.Console`、`os.Files`、`net.Tcp`、`gui.Native`、`voice.Audio` |
 
 - 用户没有说明他的宿主提供这些接口时，不要用第二行的接口写应用。告诉用户做不到，或者换成网页、外部程序、X IDE 里的应用。
 - 这些模块里的普通函数和方法不用提供方，随处能用。

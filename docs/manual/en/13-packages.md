@@ -112,7 +112,7 @@ xhost --state data --allow-net api.example.com:443 build/app.Api.xs build/app.We
 ```
 
 - Options that grant permissions go **before** the `.xs` files, actions go after them. Strands are numbered in the order of the `.xs` files, starting from 1.
-- **Strands are paired by name.** `need clock: Clock@1` requires a strand with `give clock: Clock@1`, with the same name, interface and version. Otherwise you get "缺少依赖" (missing dependency).
+- **Strands are paired by name.** `need clock: Clock@1` requires a strand with `give clock: Clock@1`, with the same name, interface and version. Otherwise you get `missing dependency`.
 - `--state directory` stores `keep` data. Only one `xhost` at a time can use a directory. The contents are not encrypted, so do not store passwords there.
 - `--versions file` records replaced versions and installed plugins, and restores them at the next start.
 - `--listen 127.0.0.1:8080=0.0.0.0:80` changes the listening address without recompiling. On the public internet, put a server that handles HTTPS in front.

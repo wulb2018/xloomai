@@ -43,8 +43,8 @@ impl Parser {
                 Some(f) if f != kw && !reported => {
                     reported = true;
                     self.error(
-                        Diag::new("X0301", pos.line, pos.col, "`and` 和 `or` 不能混在同一串里")
-                            .hint("用括号写明先算哪部分，例如 (a and b) or c"),
+                        Diag::new("X0301", pos.line, pos.col, "`and` and `or` cannot be mixed in one chain")
+                            .hint("add parentheses to show which part goes first, such as (a and b) or c"),
                     );
                 }
                 _ => {}
@@ -77,8 +77,8 @@ impl Parser {
         let Some(op) = self.cmp_op() else { return Ok(lhs) };
         if matches!(lhs.kind, ExprKind::Unary { op: UnOp::Not, .. }) {
             self.error(
-                Diag::new("X0301", lhs.pos.line, lhs.pos.col, "`not` 只作用于紧跟的一项，不能直接放在比较前面")
-                    .hint("要对整个比较取反，写成 not (a == b)；或者直接用 !="),
+                Diag::new("X0301", lhs.pos.line, lhs.pos.col, "`not` applies only to the item right after it, so it cannot stand in front of a comparison")
+                    .hint("to negate the whole comparison, write not (a == b), or use !="),
             );
         }
         self.bump();
@@ -87,8 +87,8 @@ impl Parser {
         if self.cmp_op().is_some() {
             let pos = self.pos();
             self.error(
-                Diag::new("X0302", pos.line, pos.col, "比较和范围不能连写")
-                    .hint("拆成两个比较再用 and 连接，例如 a < b and b < c"),
+                Diag::new("X0302", pos.line, pos.col, "comparisons and ranges cannot be chained")
+                    .hint("split it into two comparisons joined with and, such as a < b and b < c"),
             );
             while let Some(op) = self.cmp_op() {
                 self.longer()?;
@@ -138,7 +138,7 @@ impl Parser {
                     Diag::new("X0301", pos.line, pos.col, format!("`{}` cannot follow `{}` without parentheses", op.as_str(), g.as_str()))
                         .hint("add parentheses to show which part is computed first, such as (a << 8) | b")
                 } else {
-                    Diag::new("X0301", pos.line, pos.col, "加减和乘除不能混在同一串里").hint("用括号写明先算哪部分，例如 a + (b * c)")
+                    Diag::new("X0301", pos.line, pos.col, "`+` `-` and `*` `/` `%` cannot be mixed in one chain").hint("add parentheses to show which part goes first, such as a + (b * c)")
                 };
                 self.error(d);
             }
@@ -186,8 +186,8 @@ impl Parser {
                     }
                 } else {
                     self.error(
-                        Diag::new("X0420", pos.line, pos.col, "`pay` 必须带 `within` 写明预算")
-                            .hint("例如 pay model.ask(prompt) within 2000tok, 8s"),
+                        Diag::new("X0420", pos.line, pos.col, "`pay` needs `within` and a budget")
+                            .hint("for example pay model.ask(prompt) within 2000tok, 8s"),
                     );
                 }
                 ExprKind::Pay { call: Box::new(call), within }
@@ -197,8 +197,8 @@ impl Parser {
                 let field = self.arith()?;
                 if !self.eat_p(P::NotEq) {
                     self.error(
-                        Diag::new("X0033", pos.line, pos.col, "`wait` 有结果的写法只有 `wait 膜.字段 != 旧值`")
-                            .hint("等一段时间没有结果，单独写一行：wait 100ms"),
+                        Diag::new("X0033", pos.line, pos.col, "the only form of `wait` with a result is `wait membrane.field != old_value`")
+                            .hint("waiting for some time has no result; write it on its own line: wait 100ms"),
                     );
                     return Ok(field);
                 }
@@ -227,7 +227,7 @@ impl Parser {
             let kind = match self.peek() {
                 Tok::P(P::Dot) => {
                     self.bump();
-                    let name = self.ident("字段或方法名")?;
+                    let name = self.ident("a field or method name")?;
                     ExprKind::Field { base: Box::new(e), name }
                 }
                 Tok::P(P::LParen) => {
@@ -244,7 +244,7 @@ impl Parser {
                         }
                         args.push(self.expr()?);
                     }
-                    self.expect_p(P::RBracket, " `]`")?;
+                    self.expect_p(P::RBracket, "`]`")?;
                     ExprKind::Index { base: Box::new(e), args }
                 }
                 Tok::P(P::Question) => {
@@ -264,7 +264,7 @@ impl Parser {
         if !self.eat_p(P::RParen) {
             loop {
                 let name = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_n(1) == Tok::P(P::Colon) {
-                    let n = self.ident("参数名")?;
+                    let n = self.ident("an argument name")?;
                     self.bump();
                     Some(n)
                 } else {
@@ -280,14 +280,14 @@ impl Parser {
                 }
                 break;
             }
-            self.expect_p(P::RParen, " `)` 或 `,`")?;
+            self.expect_p(P::RParen, "`)` or `,`")?;
         }
         if out.len() >= 2 {
             if let Some(a) = out.iter().find(|a| a.name.is_none()) {
                 let pos = a.value.pos;
                 self.error(
-                    Diag::new("X0201", pos.line, pos.col, format!("有 {} 个参数的调用，每个参数都要写名字", out.len()))
-                        .hint("写成 名字: 值，例如 move(x: 1, y: 2)"),
+                    Diag::new("X0201", pos.line, pos.col, format!("a call with {} arguments must name every one of them", out.len()))
+                        .hint("write name: value, such as move(x: 1, y: 2)"),
                 );
             }
         }
@@ -350,17 +350,17 @@ impl Parser {
             Tok::Kw(Kw::Weave) => {
                 if self.test_depth == 0 {
                     self.error(
-                        Diag::new("X0030", pos.line, pos.col, "`weave 线名` 只能写在 `test` 块里")
-                            .hint("线里的织入体写成 `weave { ... }`；测试里用 `weave 线名` 织入一根线（testing.md 3.1）"),
+                        Diag::new("X0030", pos.line, pos.col, "`weave Strand` can only be used in a `test` block")
+                            .hint("in a strand, the weave block is written `weave { ... }`; in a test, `weave Strand` weaves a strand (testing.md 3.1)"),
                     );
                 }
                 self.bump();
-                let mut path = vec![self.ident("线的名字")?];
+                let mut path = vec![self.ident("the name of a strand")?];
                 while matches!(self.peek(), Tok::P(P::Dot)) {
                     self.bump();
-                    path.push(self.ident("线的名字")?);
+                    path.push(self.ident("the name of a strand")?);
                 }
-                let key = if self.eat_kw(Kw::As) { Some(self.ident("给别的线用的键名")?) } else { None };
+                let key = if self.eat_kw(Kw::As) { Some(self.ident("the key name for the other strand")?) } else { None };
                 ExprKind::Weave { strand: path, key }
             }
             Tok::Ident(name) if name != "_" => {
@@ -376,7 +376,7 @@ impl Parser {
                     return Ok(Expr { kind: ExprKind::Unit, pos });
                 }
                 let e = self.expr()?;
-                self.expect_p(P::RParen, " `)`")?;
+                self.expect_p(P::RParen, "`)`")?;
                 ExprKind::Paren(Box::new(e))
             }
             Tok::P(P::LBracket) => {
@@ -388,7 +388,7 @@ impl Parser {
                         break;
                     }
                 }
-                self.expect_p(P::RBracket, " `]` 或 `,`")?;
+                self.expect_p(P::RBracket, "`]` or `,`")?;
                 ExprKind::List(items)
             }
             Tok::P(P::Pipe) => {
@@ -396,47 +396,47 @@ impl Parser {
                 let mut params = Vec::new();
                 if !self.at_p(P::Pipe) {
                     loop {
-                        params.push(self.value_name("lambda 参数")?);
+                        params.push(self.value_name("lambda parameter")?);
                         if !self.eat_p(P::Comma) {
                             break;
                         }
                     }
                 }
-                self.expect_p(P::Pipe, " `|`")?;
+                self.expect_p(P::Pipe, "`|`")?;
                 let body = self.expr()?;
                 ExprKind::Lambda { params, body: Box::new(body) }
             }
             Tok::Kw(Kw::Match) => return self.match_expr(),
             Tok::Kw(Kw::Together) => return self.together_expr(),
             Tok::Kw(Kw::Fire) => {
-                self.error(Diag::new("X0020", pos.line, pos.col, "期望表达式，遇到关键字 `fire`").hint(
-                    "`fire` 不能写在别的表达式里。要用它的结果，先写 `const 名字 = fire 调用`，下一行写 compensate；要同时做几件，把它写成 `together` 的一项",
+                self.error(Diag::new("X0020", pos.line, pos.col, "expected an expression, found keyword `fire`").hint(
+                    "`fire` cannot be inside another expression. To use its result, write `const name = fire call`, then compensate on the next line; to do several at once, make it an item of `together`",
                 ));
                 return Err(());
             }
-            _ => return self.fail("表达式"),
+            _ => return self.fail("an expression"),
         };
         Ok(Expr { kind, pos })
     }
 
     fn record_lit(&mut self) -> PResult<Expr> {
         let pos = self.pos();
-        let mut ty = vec![self.ident("类型名")?];
+        let mut ty = vec![self.ident("a type name")?];
         while self.eat_p(P::Dot) {
-            ty.push(self.ident("类型名")?);
+            ty.push(self.ident("a type name")?);
         }
-        self.expect_p(P::LBrace, " `{`")?;
+        self.expect_p(P::LBrace, "`{`")?;
         let mut fields = Vec::new();
         self.skip_nl();
         while !self.eat_p(P::RBrace) {
-            let name = self.value_name("字段")?;
-            self.expect_p(P::Colon, " `:`")?;
+            let name = self.value_name("field")?;
+            self.expect_p(P::Colon, "`:`")?;
             let value = self.expr()?;
             fields.push((name, value));
             let more = self.eat_p(P::Comma);
             self.skip_nl();
             if !more {
-                self.expect_p(P::RBrace, " `}` 或 `,`")?;
+                self.expect_p(P::RBrace, "`}` or `,`")?;
                 break;
             }
         }
@@ -447,7 +447,7 @@ impl Parser {
         let pos = self.pos();
         self.bump();
         let scrutinee = self.expr()?;
-        self.expect_p(P::LBrace, " `{`")?;
+        self.expect_p(P::LBrace, "`{`")?;
         self.expect_nl()?;
         let mut arms = Vec::new();
         loop {
@@ -457,7 +457,7 @@ impl Parser {
             }
             let pat = self.pattern()?;
             let guard = if self.eat_kw(Kw::If) { Some(self.expr()?) } else { None };
-            self.expect_p(P::FatArrow, " `=>`")?;
+            self.expect_p(P::FatArrow, "`=>`")?;
             let body = if self.at_p(P::LBrace) { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
             self.expect_nl()?;
             arms.push(Arm { pat, guard, body });
@@ -472,11 +472,11 @@ impl Parser {
             return self.expr();
         }
         let pos = self.pos();
-        let StmtKind::Fire { action, compensate, after_quiet, .. } = self.fire()? else { unreachable!("fire() 只返回 Fire") };
+        let StmtKind::Fire { action, compensate, after_quiet, .. } = self.fire()? else { unreachable!("fire() only returns Fire") };
         if after_quiet {
             self.error(
-                Diag::new("X0031", pos.line, pos.col, "`after quiet` 的 fire 在静止时才执行，没有结果，不能作 `together` 的一项")
-                    .hint("去掉 `after quiet`，或者把这个 fire 单独写一行"),
+                Diag::new("X0031", pos.line, pos.col, "a fire with `after quiet` runs only once the strand is quiet and has no result, so it cannot be an item of `together`")
+                    .hint("remove `after quiet`, or write this fire on a line of its own"),
             );
         }
         let kind = ExprKind::Fire { action: Box::new(action), compensate: compensate.map(Box::new) };
@@ -487,13 +487,13 @@ impl Parser {
         let pos = self.pos();
         if self.block_depth == 0 {
             self.error(
-                Diag::new("X0028", pos.line, pos.col, "`together` 只能写在语句块里（函数体、工具体、织入体等）")
-                    .hint("顶层常量和线的字段初始值里不能同时做几件事；把它移到 weave 块或函数里"),
+                Diag::new("X0028", pos.line, pos.col, "`together` can only be used in a block of statements (the body of a function, tool or weave)")
+                    .hint("constants at the top level and initial values of fields cannot do several things at once; move it into the weave block or a function"),
             );
         }
         self.bump();
         if self.eat_kw(Kw::For) {
-            let var = self.value_name("循环变量")?;
+            let var = self.value_name("loop variable")?;
             self.expect_kw(Kw::In)?;
             let iter = self.expr()?;
             let limit = if self.at_ident("limit") {
@@ -502,19 +502,19 @@ impl Parser {
             } else {
                 None
             };
-            self.expect_p(P::LBrace, " `{`")?;
+            self.expect_p(P::LBrace, "`{`")?;
             self.expect_nl()?;
             self.skip_nl();
             let body = self.branch()?;
             self.expect_nl()?;
             self.skip_nl();
             if !self.eat_p(P::RBrace) {
-                return self.fail(" `}`（together for 的块里只能写一个表达式）");
+                return self.fail("`}` (the block of together for holds exactly one expression)");
             }
             let kind = ExprKind::TogetherFor { var, iter: Box::new(iter), limit, body: Box::new(body) };
             return Ok(Expr { kind, pos });
         }
-        self.expect_p(P::LBrace, " `{` 或 `for`")?;
+        self.expect_p(P::LBrace, "`{` or `for`")?;
         let mut items: Vec<(Ident, Expr)> = Vec::new();
         if !self.at_p(P::RBrace) {
             self.expect_nl()?;
@@ -525,27 +525,27 @@ impl Parser {
                 break;
             }
             if *self.peek() == Tok::Eof {
-                return self.fail(" `}`");
+                return self.fail("`}`");
             }
             if matches!(self.peek(), Tok::Doc(_)) {
                 let d = self.docs();
                 self.dangling_doc(&d);
                 continue;
             }
-            let name = self.value_name("together 的一项")?;
-            self.expect_p(P::Colon, " `:`（together 的每一项写成 名字: 表达式）")?;
+            let name = self.value_name("together item")?;
+            self.expect_p(P::Colon, "`:` (each item of together is written name: expression)")?;
             let value = self.branch()?;
             self.expect_nl()?;
             if items.iter().any(|(n, _)| n.name == name.name) {
                 self.error(
-                    Diag::new("X0431", name.pos.line, name.pos.col, format!("`together` 里已经有一项叫 `{}`", name.name))
-                        .hint("每一项的名字就是结果里的字段名，不能重复"),
+                    Diag::new("X0431", name.pos.line, name.pos.col, format!("`together` already has an item named `{}`", name.name))
+                        .hint("the name of an item becomes a field of the result, so it must be unique"),
                 );
             }
             items.push((name, value));
         }
         if items.is_empty() {
-            self.error(Diag::new("X0020", pos.line, pos.col, "`together` 块里至少要有一项").hint("每一项写成 名字: 表达式"));
+            self.error(Diag::new("X0020", pos.line, pos.col, "a `together` block needs at least one item").hint("write each item as name: expression"));
         }
         Ok(Expr { kind: ExprKind::Together(items), pos })
     }
@@ -601,12 +601,12 @@ impl Parser {
                 break;
             }
             if rest {
-                return self.fail(" `}`（`..` 要写在最后）");
+                return self.fail("`}` (`..` must come last)");
             }
             if self.eat_p(P::DotDot) {
                 rest = true;
             } else {
-                let name = self.ident("字段名")?;
+                let name = self.ident("a field name")?;
                 if fields.iter().any(|(n, _)| n.name == name.name) {
                     self.error(Diag::new("X0172", name.pos.line, name.pos.col, format!("field `{}` appears twice in this pattern", name.name)));
                 }
@@ -616,7 +616,7 @@ impl Parser {
             let more = self.eat_p(P::Comma);
             self.skip_nl();
             if !more {
-                self.expect_p(P::RBrace, " `}` 或 `,`")?;
+                self.expect_p(P::RBrace, "`}` or `,`")?;
                 break;
             }
         }
@@ -631,7 +631,7 @@ impl Parser {
             if self.at_p(P::DotDot) {
                 let at = self.pos();
                 self.bump();
-                let name = if matches!(self.peek(), Tok::Ident(n) if n != "_") { Some(self.ident("名字")?) } else { None };
+                let name = if matches!(self.peek(), Tok::Ident(n) if n != "_") { Some(self.ident("a name")?) } else { None };
                 if rest.is_some() {
                     self.error(Diag::new("X0020", at.line, at.col, "a list pattern can have only one `..`").hint("keep one `..`; check the other part inside the branch"));
                 }
@@ -643,7 +643,7 @@ impl Parser {
                 break;
             }
         }
-        self.expect_p(P::RBracket, " `]` 或 `,`")?;
+        self.expect_p(P::RBracket, "`]` or `,`")?;
         Ok(Pattern::List { items, rest, pos })
     }
 
@@ -662,13 +662,13 @@ impl Parser {
             Tok::P(P::LParen) => {
                 self.bump();
                 let p = self.pattern()?;
-                self.expect_p(P::RParen, " `)`")?;
+                self.expect_p(P::RParen, "`)`")?;
                 Ok(p)
             }
             Tok::Ident(_) => {
-                let mut path = vec![self.ident("模式")?];
+                let mut path = vec![self.ident("a pattern")?];
                 while self.eat_p(P::Dot) {
-                    path.push(self.ident("分支名")?);
+                    path.push(self.ident("a case name")?);
                 }
                 if self.at_p(P::LBrace) && path.last().is_some_and(|p| is_upper_camel(&p.name)) {
                     return self.pattern_record(path);
@@ -683,14 +683,14 @@ impl Parser {
                             }
                         }
                     }
-                    self.expect_p(P::RParen, " `)`")?;
+                    self.expect_p(P::RParen, "`)`")?;
                     Some(ps)
                 } else {
                     None
                 };
                 Ok(Pattern::Name { path, args })
             }
-            _ => self.fail("模式（_、字面量或分支名）"),
+            _ => self.fail("a pattern (_, a literal or a case name)"),
         }
     }
 
@@ -714,14 +714,14 @@ impl Parser {
                     sub.block_depth = self.block_depth;
                     sub.nest = self.nest;
                     if *sub.peek() == Tok::NL || *sub.peek() == Tok::Eof {
-                        self.error(Diag::new("X0006", line, col, "插值 `\\{}` 里没有表达式"));
+                        self.error(Diag::new("X0006", line, col, "the interpolation `\\{}` has no expression"));
                         return Err(());
                     }
                     let e = sub.expr();
                     if e.is_ok() {
                         sub.skip_nl();
                         if *sub.peek() != Tok::Eof {
-                            let _ = sub.fail::<()>("插值的结尾 `}`");
+                            let _ = sub.fail::<()>("the `}` that ends the interpolation");
                         }
                     }
                     self.tall = self.tall.max(sub.tall);

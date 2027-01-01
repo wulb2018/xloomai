@@ -173,7 +173,7 @@ fn load_with(paths: &[&str], level: Level, resolve: Option<x_pack::Options>, ove
             explicit.insert(abs.clone());
             xs.insert(abs);
         } else {
-            return Err(format!("{p}: 文件或目录不存在"));
+            return Err(format!("{p}: no such file or directory"));
         }
     }
 
@@ -181,7 +181,7 @@ fn load_with(paths: &[&str], level: Level, resolve: Option<x_pack::Options>, ove
         let roots: BTreeSet<PathBuf> =
             xs.iter().filter_map(|x| World::find_pack_root(x)).chain(packs.iter().filter_map(|p| p.parent().map(Path::to_path_buf))).collect();
         for root in roots {
-            let res = x_pack::resolve(&root, options).map_err(|e| format!("{}: 解析依赖失败：{e:#}", w.disp(&root)))?;
+            let res = x_pack::resolve(&root, options).map_err(|e| format!("{}: could not resolve the dependencies: {e:#}", w.disp(&root)))?;
             w.resolved.insert(root, std::rc::Rc::new(res));
         }
     }
@@ -391,8 +391,8 @@ fn analyze(w: &mut World, level: Level) -> (Vec<Option<resolve::ModTable>>, type
             .iter()
             .filter(|d| counts[d.pkg] > 0)
             .map(|d| {
-                Diag::new("X0151", d.line, 1, format!("依赖 `{}` 本身有 {} 个错误", d.name, counts[d.pkg]))
-                    .hint(format!("先修好它：x check {}", w.disp(&w.packages[d.pkg].root)))
+                Diag::new("X0151", d.line, 1, format!("dependency `{}` has {} of its own", d.name, x_syntax::many(counts[d.pkg], "error")))
+                    .hint(format!("fix them first: x check {}", w.disp(&w.packages[d.pkg].root)))
             })
             .collect();
         w.packages[p].pack_diags.extend(extra);

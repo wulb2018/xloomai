@@ -114,7 +114,7 @@ fn read(s: String) -> Result[List[Row], CsvErr] {
             set i = i + 1
             while open {
                 if i >= n {
-                    return err(CsvErr.syntax(line: opened, reason: "引号没有结束"))
+                    return err(CsvErr.syntax(line: opened, reason: "the quotes never end"))
                 }
                 const b = bytes[i]
                 if b == 34 {
@@ -135,7 +135,9 @@ fn read(s: String) -> Result[List[Row], CsvErr] {
                 }
             }
             if i < n and not ends_cell(bytes[i]) {
-                return err(CsvErr.syntax(line: line, reason: "引号结束以后还有别的字"))
+                return err(
+                    CsvErr.syntax(line: line, reason: "there is more text after the closing quote"),
+                )
             }
             cells.push(text.join(parts: parts, sep: ""))
         } else {

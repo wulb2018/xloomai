@@ -81,8 +81,8 @@ fn describe_files(p: &Program, files: &[FileId], tests: bool) -> Vec<StrandTools
                     let mut sch = g.schema(ty, Some(ast_ty));
                     let mut d = pdocs.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone());
                     if let (Some(r), Ty::Bytes) = (refine_of(ast_ty), ty) {
-                        let note = format!("（长度 {} 字节）", range_text(r));
-                        d = Some(d.unwrap_or_default() + &note);
+                        let note = format!(" (length in bytes: {})", range_text(r));
+                        d = Some((d.unwrap_or_default() + &note).trim_start().to_string());
                     }
                     if let Some(d) = d {
                         set(&mut sch, "description", J::Str(d));

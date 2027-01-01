@@ -14,7 +14,7 @@ use crate::display;
 use crate::json::{self, Json};
 use crate::undone::{not_undone, order_matters, Acts};
 
-const USAGE: &str = "用法：x test [路径...] [-k 文字] [--json] [--update] [--timeout 秒]";
+const USAGE: &str = "usage: x test [path...] [-k text] [--json] [--update] [--timeout seconds]";
 
 /// 测试里 `log` 的输出最多显示几行（testing.md 6.2）。
 const MAX_LOGS: usize = 50;
@@ -126,7 +126,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
     if errors > 0 {
-        eprintln!("检查发现 {errors} 个错误，没有运行测试");
+        eprintln!("the check found {}, so no tests were run", crate::many(errors, "error"));
         return ExitCode::from(2);
     }
 
@@ -139,11 +139,11 @@ pub fn run(args: &[String]) -> ExitCode {
         if o.update {
             let wrote = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &now));
             if let Err(e) = wrote {
-                eprintln!("{}: 无法写入：{e}", display(&rel(&file)));
+                eprintln!("{}: cannot write: {e}", display(&rel(&file)));
                 return ExitCode::from(2);
             }
             if !o.json {
-                println!("写入 {}", display(&rel(&file)));
+                println!("wrote {}", display(&rel(&file)));
             }
             continue;
         }
@@ -156,14 +156,14 @@ pub fn run(args: &[String]) -> ExitCode {
         let lines = diff(&old, &now);
         if o.json {
             let ls: Vec<String> = lines.iter().map(|l| esc(l)).collect();
-            let text = format!("工具说明和快照不同：\n{}", lines.join("\n"));
+            let text = format!("the tool descriptions differ from the snapshot:\n{}", lines.join("\n"));
             println!("{{\"snapshot\": {}, \"status\": \"differ\", \"diff\": [{}], \"text\": {}}}", esc(&display(&rel(&file))), ls.join(", "), esc(&text));
         } else {
-            println!("SNAP {} 和现在的工具说明不同", display(&rel(&file)));
+            println!("SNAP {} differs from the current tool descriptions", display(&rel(&file)));
             for l in &lines {
                 println!("  {l}");
             }
-            println!("  接受新的说明：x test --update");
+            println!("  to accept the new descriptions: x test --update");
         }
     }
 
@@ -177,11 +177,11 @@ pub fn run(args: &[String]) -> ExitCode {
     for (u, ds) in &l.invalid {
         for d in ds {
             lerr += 1;
-            show(d, &format!("<降级生成的 {u}>"));
+            show(d, &format!("<lowered {u}>"));
         }
     }
     if lerr > 0 {
-        eprintln!("降级发现 {lerr} 个错误，没有运行测试");
+        eprintln!("lowering found {}, so no tests were run", crate::many(lerr, "error"));
         return ExitCode::from(2);
     }
     let mut cases = Vec::new();
@@ -196,7 +196,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 
     if let (true, Some(k)) = (cases.is_empty(), &o.filter) {
-        eprintln!("没有说明里含有“{k}”的测试，什么都没有运行");
+        eprintln!("no test description contains \"{k}\", so nothing was run");
     }
 
     // 运行。
@@ -221,12 +221,12 @@ pub fn run(args: &[String]) -> ExitCode {
     if o.json {
         println!("{{\"summary\": {{\"total\": {total}, \"pass\": {pass}, \"fail\": {fail}, \"skip\": {skip}, \"snapshots\": {snap_diff}}}}}");
     } else {
-        let skips = if skip > 0 { format!("，跳过 {skip}") } else { String::new() };
-        let snaps = if snap_diff > 0 { format!("；快照不同 {snap_diff}") } else { String::new() };
-        println!("共 {total} 个测试：通过 {pass}，失败 {fail}{skips}{snaps}");
+        let skips = if skip > 0 { format!(", {skip} skipped") } else { String::new() };
+        let snaps = if snap_diff > 0 { format!("; {} out of date", crate::many(snap_diff, "snapshot")) } else { String::new() };
+        println!("{}: {pass} passed, {fail} failed{skips}{snaps}", crate::many(total, "test"));
     }
     if skip > 0 {
-        eprintln!("有 {skip} 个测试没有运行，不能算通过");
+        eprintln!("{} did not run, so this does not count as passed", crate::many(skip, "test"));
     }
     if fail > 0 || skip > 0 || snap_diff > 0 {
         ExitCode::from(1)
@@ -250,10 +250,10 @@ impl Host {
         let name = format!("xtest{}", std::env::consts::EXE_SUFFIX);
         let xtest = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file());
         let Some(xtest) = xtest else {
-            return Err(format!("找不到测试宿主 {name}（应当和 x 放在同一个目录，testing.md 第 8 节）"));
+            return Err(format!("cannot find the test host {name} (it should be in the same directory as x, testing.md section 8)"));
         };
         let dir = std::env::temp_dir().join(format!("x-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: 无法创建目录：{e}", display(&dir)))?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: cannot create the directory: {e}", display(&dir)))?;
         let mut failed = Vec::new();
         let described = x_lower::tools::describe_tested(p);
         for u in l.units.iter().filter(|u| !u.library) {
@@ -265,7 +265,7 @@ impl Host {
             }
             if let Some(doc) = doc {
                 let tp = dir.join(format!("{}.tools.json", u.name));
-                std::fs::write(&tp, doc).map_err(|e| format!("{}: 无法写入：{e}", display(&tp)))?;
+                std::fs::write(&tp, doc).map_err(|e| format!("{}: cannot write: {e}", display(&tp)))?;
             }
         }
         Ok(Host { xtest, dir, failed })
@@ -286,8 +286,8 @@ impl Host {
             (Outcome::Pass, Some(other)) => order_matters(acts, &report, &other).map_or(out, |why| failed("commutes", why)),
             // 先做的先撤以后，测试自己都通不过了。超时、宿主出错照原样报。
             (Outcome::Fail(f), _) if !matches!(f.reason.as_str(), "timeout" | "host") => {
-                let why = f.message.as_deref().map(|m| format!("：{m}")).unwrap_or_default();
-                failed("commutes", format!("先做的先撤，这个测试就通不过了，{}{why}", reason_text(&f.reason)))
+                let why = f.message.as_deref().map(|m| format!(": {m}")).unwrap_or_default();
+                failed("commutes", format!("when the first act is undone first, this test no longer passes: {}{why}", reason_text(&f.reason)))
             }
             (other, _) => other,
         }
@@ -299,7 +299,7 @@ impl Host {
         let needs = std::iter::once(c.unit.name.as_str()).chain(c.unit.targets.iter().map(|t| t.strand.as_str()));
         for n in needs {
             if let Some((_, e)) = self.failed.iter().find(|(u, _)| u == n) {
-                return (Outcome::Skip(format!("{n} 编译失败：{e}")), None);
+                return (Outcome::Skip(format!("{n} failed to compile: {e}")), None);
             }
         }
         let image = self.dir.join(format!("{}.xs", c.unit.name));
@@ -316,7 +316,7 @@ impl Host {
             .spawn();
         let mut child = match child {
             Ok(ch) => ch,
-            Err(e) => return (Outcome::Skip(format!("无法启动测试宿主：{e}")), None),
+            Err(e) => return (Outcome::Skip(format!("cannot start the test host: {e}")), None),
         };
         let mut so = child.stdout.take();
         let mut se = child.stderr.take();
@@ -350,16 +350,16 @@ impl Host {
         let stdout = out_t.join().unwrap_or_default();
         let stderr = err_t.join().unwrap_or_default();
         let Some(status) = status else {
-            return (Outcome::Fail(Failure { reason: "timeout".into(), message: Some(format!("超过 {timeout} 秒")), ..Failure::default() }), None);
+            return (Outcome::Fail(Failure { reason: "timeout".into(), message: Some(format!("took more than {timeout} seconds")), ..Failure::default() }), None);
         };
         let last = stdout.lines().rev().find(|l| !l.trim().is_empty()).and_then(json::parse);
         match (status.code(), last) {
             (Some(0 | 1), Some(j)) => (outcome(&j), Some(j)),
             (code, _) => {
-                let code = code.map_or_else(|| "被信号结束".to_string(), |c| format!("退出码 {c}"));
+                let code = code.map_or_else(|| "ended by a signal".to_string(), |c| format!("exit code {c}"));
                 let tail: Vec<&str> = stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
-                let tail = if tail.is_empty() { String::new() } else { format!("：{}", tail.join(" / ")) };
-                (Outcome::Fail(Failure { reason: "host".into(), message: Some(format!("测试宿主出错（{code}）{tail}")), ..Failure::default() }), None)
+                let tail = if tail.is_empty() { String::new() } else { format!(": {}", tail.join(" / ")) };
+                (Outcome::Fail(Failure { reason: "host".into(), message: Some(format!("the test host failed ({code}){tail}")), ..Failure::default() }), None)
             }
         }
     }
@@ -376,7 +376,7 @@ fn outcome(j: &Json) -> Outcome {
             let logs = j.get("logs").map(|v| v.arr().iter().filter_map(|x| x.str().map(str::to_string)).take(MAX_LOGS).collect()).unwrap_or_default();
             Outcome::Fail(Failure { reason, message, expect, logs })
         }
-        _ => Outcome::Fail(Failure { reason: "host".into(), message: Some(format!("测试宿主的输出不对：{}", j.dump())), ..Failure::default() }),
+        _ => Outcome::Fail(Failure { reason: "host".into(), message: Some(format!("the output of the test host is wrong: {}", j.dump())), ..Failure::default() }),
     }
 }
 
@@ -405,16 +405,16 @@ fn platform() -> String {
 /// 失败原因的说明（testing.md 6.2）。
 fn reason_text(r: &str) -> &str {
     match r {
-        "expect" => "expect 不成立",
-        "tool" => "工具调用失败",
-        "weave" => "织入失败",
-        "fail" => "测试失败",
-        "offline" => "碰了真的外界",
-        "leak" => "有残留",
-        "timeout" => "超时",
-        "undo" => "act 撤销以后没有回到原样",
-        "commutes" => "act 写了 commutes，换一种次序撤销，结果不一样",
-        "host" => "测试宿主出错",
+        "expect" => "expect is false",
+        "tool" => "a tool call failed",
+        "weave" => "weaving failed",
+        "fail" => "the test failed",
+        "offline" => "it touched the real world",
+        "leak" => "something was left behind",
+        "timeout" => "timeout",
+        "undo" => "after undoing an act the state is not what it was before",
+        "commutes" => "an act has commutes, but undoing in another order gives another result",
+        "host" => "the test host failed",
         r => r,
     }
 }
@@ -435,11 +435,11 @@ fn report(c: &Case, out: &Outcome, as_json: bool) {
         let mut out = Vec::new();
         match &shown {
             Some((e, _, _, vs)) => {
-                out.push(format!("expect {}  （{}）", e.source, e.at));
+                out.push(format!("expect {}  ({})", e.source, e.at));
                 out.extend(vs.iter().map(|(src, v)| format!("  {src} = {}", v.dump())));
             }
             None => {
-                let m = f.message.as_deref().map(|m| format!("：{m}")).unwrap_or_default();
+                let m = f.message.as_deref().map(|m| format!(": {m}")).unwrap_or_default();
                 out.push(format!("{}{m}", reason_text(&f.reason)));
             }
         }
@@ -450,7 +450,7 @@ fn report(c: &Case, out: &Outcome, as_json: bool) {
         let head = format!("\"test\": {}, \"file\": {}, \"line\": {}", esc(&c.desc), esc(&c.file), c.line);
         match out {
             Outcome::Pass => println!("{{{head}, \"status\": \"pass\"}}"),
-            Outcome::Skip(m) => println!("{{{head}, \"status\": \"skip\", \"message\": {}, \"text\": {}}}", esc(m), esc(&format!("没有运行：{m}"))),
+            Outcome::Skip(m) => println!("{{{head}, \"status\": \"skip\", \"message\": {}, \"text\": {}}}", esc(m), esc(&format!("not run: {m}"))),
             Outcome::Fail(f) => {
                 let mut s = format!("{{{head}, \"status\": \"fail\", \"reason\": {}", esc(&f.reason));
                 if let Some((e, line, col, vs)) = &shown {
@@ -470,13 +470,13 @@ fn report(c: &Case, out: &Outcome, as_json: bool) {
     }
     match out {
         Outcome::Pass => println!("PASS {}:{} {}", c.file, c.line, c.desc),
-        Outcome::Skip(m) => println!("SKIP {}:{} {}（{m}）", c.file, c.line, c.desc),
+        Outcome::Skip(m) => println!("SKIP {}:{} {} ({m})", c.file, c.line, c.desc),
         Outcome::Fail(f) => {
             println!("FAIL {}:{} {}", c.file, c.line, c.desc);
             for l in why(f) {
                 println!("  {l}");
             }
-            println!("  重跑：{rerun}");
+            println!("  run again: {rerun}");
         }
     }
 }

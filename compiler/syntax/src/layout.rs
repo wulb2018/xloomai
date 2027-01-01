@@ -65,20 +65,20 @@ pub fn check(tokens: &[Token]) -> Option<Diag> {
                                     t.line,
                                     t.col,
                                     format!(
-                                        "`{}` 关不上第 {} 行第 {} 列打开的 `{}`",
+                                        "`{0}` does not match the `{3}` opened on line {1}, column {2}",
                                         p.as_str(),
                                         o.line,
                                         o.col,
                                         o.kind.as_str()
                                     ),
                                 )
-                                .hint(format!("第 {} 行的 `{}` 需要用 `{}` 来关", o.line, o.kind.as_str(), closer(o.kind))),
+                                .hint(format!("close the `{1}` on line {0} with `{2}`", o.line, o.kind.as_str(), closer(o.kind))),
                             )
                         }
                         None => {
                             return Some(
-                                Diag::new("X0013", t.line, t.col, format!("多出来的 `{}`：前面没有可以关闭的括号", p.as_str()))
-                                    .hint("删掉它，或者检查前面是否少写了开括号"),
+                                Diag::new("X0013", t.line, t.col, format!("extra `{}`: there is nothing open to close", p.as_str()))
+                                    .hint("remove it, or check for a missing opening bracket before it"),
                             )
                         }
                     }
@@ -88,8 +88,8 @@ pub fn check(tokens: &[Token]) -> Option<Diag> {
         }
     }
     stack.last().map(|o| {
-        Diag::new("X0014", o.line, o.col, format!("第 {} 行打开的 `{}` 到文件结束都没有关上", o.line, o.kind.as_str()))
-            .hint(format!("在它的块结束处补上 `{}`", closer(o.kind)))
+        Diag::new("X0014", o.line, o.col, format!("the `{1}` opened on line {0} is never closed", o.line, o.kind.as_str()))
+            .hint(format!("add `{}` where its block ends", closer(o.kind)))
     })
 }
 
@@ -107,12 +107,12 @@ fn mismatch(line: u32, actual: u32, want: u32, exact: bool, cont: bool, stack: &
             "X0012",
             line,
             1,
-            format!("续接行要比所在的语句多缩进一层：至少 {} 个空格，实际 {} 个", want + 4, actual),
+            format!("a continuation line must be indented one level more than its statement: at least {} spaces, found {}", want + 4, actual),
         )
-        .hint("以 compensate、after、\\\\ 开头的行属于上一行的语句，要再缩进 4 个空格");
+        .hint("a line that starts with compensate, after or \\\\ belongs to the statement above; indent it 4 more spaces");
     }
     if !exact {
-        return Diag::new("X0012", line, 1, format!("括号里折行的缩进不能比所在的块浅：至少 {want} 个空格，实际 {actual} 个"));
+        return Diag::new("X0012", line, 1, format!("a line inside brackets cannot be indented less than its block: at least {want} spaces, found {actual}"));
     }
     if actual < want && actual % 4 == 0 {
         if let Some(o) = stack.iter().rev().find(|o| o.kind == P::LBrace) {
@@ -120,15 +120,15 @@ fn mismatch(line: u32, actual: u32, want: u32, exact: bool, cont: bool, stack: &
                 "X0012",
                 line,
                 1,
-                format!("第 {line} 行的缩进表明第 {} 行打开的块应在此之前结束，但缺少 }}", o.line),
+                format!("the indentation of line {line} says that the block opened on line {} has ended, but its }} is missing", o.line),
             )
-            .hint(format!("在第 {line} 行之前补上 }}，或者把第 {line} 行缩进到 {want} 个空格"));
+            .hint(format!("add }} before line {line}, or indent line {line} to {want} spaces"));
         }
     }
     if actual > want {
-        return Diag::new("X0012", line, 1, format!("第 {line} 行缩进过深：应为 {want} 个空格，实际 {actual} 个"))
-            .hint("是否多写了缩进，或者上面少写了 {？");
+        return Diag::new("X0012", line, 1, format!("line {line} is indented too far: expected {want} spaces, found {actual}"))
+            .hint("remove the extra indentation, or check for a missing { above");
     }
-    Diag::new("X0012", line, 1, format!("第 {line} 行的缩进应为 {want} 个空格，实际 {actual} 个"))
-        .hint("每层缩进 4 个空格，缩进必须与大括号的层数一致")
+    Diag::new("X0012", line, 1, format!("line {line} must be indented {want} spaces, found {actual}"))
+        .hint("indent 4 spaces per level; the indentation must match the nesting of the braces")
 }

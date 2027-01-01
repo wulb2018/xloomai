@@ -163,12 +163,12 @@ impl<'a> Flow<'a> {
         }
         let (what, from) = (place_text(wp), place_text(&t.place));
         let msg = match &t.via {
-            Some(v) => format!("写 `{what}` 用到的 `{v}` 是在等待之前从 `{from}` 读出的"),
-            None => format!("写 `{what}` 用到的 `{from}` 是在等待之前读出的"),
+            Some(v) => format!("`{v}`, used to write `{what}`, was read from `{from}` before waiting"),
+            None => format!("`{from}`, used to write `{what}`, was read before waiting"),
         };
         self.out.push(
             Diag::new("X0460", pos.line, pos.col, msg)
-                .hint("等待期间别的调用可能已经改过它，用旧值算出的结果会冲掉别人的修改：等待之后再读一次，或者把读、等、写放进 `hold { }`"),
+                .hint("other calls may have changed it during the wait, and a result computed from the old value would overwrite their changes: read it again after waiting, or put the read, the wait and the write in `hold { }`"),
         );
     }
 

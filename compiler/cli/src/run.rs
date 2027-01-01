@@ -39,7 +39,7 @@ fn read_args(args: &[String]) -> Result<Args, String> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        let value = || args.get(i + 1).cloned().ok_or(format!("{a} 后面要写一个值"));
+        let value = || args.get(i + 1).cloned().ok_or(format!("{a} needs a value after it"));
         match a {
             _ if FOR_HOST.contains(&a) => {
                 out.host.extend([a.to_string(), value()?]);
@@ -57,7 +57,7 @@ fn read_args(args: &[String]) -> Result<Args, String> {
             "--json" => out.json = true,
             "--locked" => out.pack.locked = true,
             "--offline" => out.pack.offline = true,
-            _ if a.starts_with("--") && names.len() < 2 => return Err(format!("没有 {a} 这个选项")),
+            _ if a.starts_with("--") && names.len() < 2 => return Err(format!("there is no option {a}")),
             _ => names.push(a.to_string()),
         }
         i += 1;
@@ -75,7 +75,7 @@ fn read_args(args: &[String]) -> Result<Args, String> {
         }
     }
     if out.tool.is_some() && !out.keep.is_empty() {
-        return Err("--keep-tool 让工具一直运行，不能和只调用一次的工具一起写".into());
+        return Err("--keep-tool keeps a tool running, so it cannot be used with a tool that is called once".into());
     }
     Ok(out)
 }
@@ -115,12 +115,12 @@ fn find<'a>(tools: &'a [Tool], name: &str) -> Result<&'a Tool, String> {
         Some((s, n)) => n == t.name && (t.strand == s || t.strand.ends_with(&format!(".{s}"))),
     };
     let hits: Vec<&Tool> = tools.iter().filter(fits).collect();
-    let full = |ts: &[&Tool]| ts.iter().map(|t| format!("{}.{}", t.strand, t.name)).collect::<Vec<_>>().join("、");
+    let full = |ts: &[&Tool]| ts.iter().map(|t| format!("{}.{}", t.strand, t.name)).collect::<Vec<_>>().join(", ");
     match hits[..] {
         [one] => Ok(one),
-        [] if tools.is_empty() => Err("这个程序没有工具".into()),
-        [] => Err(format!("没有叫 `{name}` 的工具，有的是：{}", full(&tools.iter().collect::<Vec<_>>()))),
-        _ => Err(format!("几根线都有 `{name}`，写全一点：{}", full(&hits))),
+        [] if tools.is_empty() => Err("this program has no tools".into()),
+        [] => Err(format!("there is no tool named `{name}`; the tools are: {}", full(&tools.iter().collect::<Vec<_>>()))),
+        _ => Err(format!("several strands have `{name}`; write more of the name: {}", full(&hits))),
     }
 }
 
@@ -130,13 +130,13 @@ fn arguments(tool: &Tool, given: &[String]) -> Result<Json, String> {
         if one.trim_start().starts_with('{') {
             return match json::parse(one) {
                 Some(j @ Json::Obj(_)) => Ok(j),
-                _ => Err(format!("参数不是合法的 JSON：{one}")),
+                _ => Err(format!("the arguments are not valid JSON: {one}")),
             };
         }
     }
     let names = || match tool.params.len() {
-        0 => "它没有参数".to_string(),
-        _ => format!("它的参数有：{}", tool.params.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("、")),
+        0 => "it takes no arguments".to_string(),
+        _ => format!("its parameters are: {}", tool.params.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")),
     };
     let mut out: Vec<(String, Json)> = Vec::new();
     for g in given {
@@ -145,20 +145,20 @@ fn arguments(tool: &Tool, given: &[String]) -> Result<Json, String> {
             Some((n, v)) => (n, v),
             None => match tool.params.iter().find(|(n, _)| out.iter().all(|(o, _)| o != n)) {
                 Some((n, _)) => (n.as_str(), g.as_str()),
-                None => return Err(format!("参数 `{g}` 多了，{}", names())),
+                None => return Err(format!("argument `{g}` is one too many; {}", names())),
             },
         };
         let Some((_, schema)) = tool.params.iter().find(|(n, _)| n == name) else {
-            return Err(format!("没有叫 `{name}` 的参数，{}", names()));
+            return Err(format!("there is no parameter named `{name}`; {}", names()));
         };
         if out.iter().any(|(n, _)| n == name) {
-            return Err(format!("参数 `{name}` 写了两次"));
+            return Err(format!("argument `{name}` is given twice"));
         }
         out.push((name.to_string(), value(schema, text)));
     }
     let missing: Vec<&str> = tool.required.iter().filter(|r| out.iter().all(|(n, _)| n != *r)).map(String::as_str).collect();
     if !missing.is_empty() {
-        return Err(format!("还要写参数：{}", missing.join("、")));
+        return Err(format!("missing arguments: {}", missing.join(", ")));
     }
     Ok(Json::Obj(out))
 }
@@ -250,9 +250,9 @@ fn not_allowed(units: &[&x_xir::Unit], host: &[String], console: &[String]) -> V
             let at = format!("{}.{}=", u.name, n.key);
             match crate::local_grant(&n.target) {
                 Some("folder") if !has("--allow-read", &at) && !has("--allow-write", &at) => {
-                    out.push(format!("--allow-read {at}文件夹（要能改就写 --allow-write）"));
+                    out.push(format!("--allow-read {at}FOLDER (or --allow-write to change files)"));
                 }
-                Some("program") if !has("--allow-program", &at) => out.push(format!("--allow-program {at}程序的完整路径")),
+                Some("program") if !has("--allow-program", &at) => out.push(format!("--allow-program {at}FULL_PATH_OF_THE_PROGRAM")),
                 _ => {}
             }
             // 第一批系统接口（run.md 3.2）。构建清单里没有它们，所以不放进 `local_grant`。
@@ -261,16 +261,16 @@ fn not_allowed(units: &[&x_xir::Unit], host: &[String], console: &[String]) -> V
                 CONSOLE | TERMINAL if !console.contains(&plain) && !has("--allow-console", &plain) => out.push(format!("--allow-console {plain}")),
                 "std.os.Environment" if !has("--allow-env", &at) => out.push(format!("--allow-env {at}NAME,NAME")),
                 "std.os.Files" | "std.os.Directory" if !has("--allow-read", &at) && !has("--allow-write", &at) => {
-                    out.push(format!("--allow-read {at}文件夹（要能改就写 --allow-write）"));
+                    out.push(format!("--allow-read {at}FOLDER (or --allow-write to change files)"));
                 }
-                "std.os.Changes" if !has("--allow-read", &at) => out.push(format!("--allow-read {at}文件夹")),
-                "std.os.Sessions" if !has("--allow-program", &at) => out.push(format!("--allow-program {at}程序的完整路径")),
+                "std.os.Changes" if !has("--allow-read", &at) => out.push(format!("--allow-read {at}FOLDER")),
+                "std.os.Sessions" if !has("--allow-program", &at) => out.push(format!("--allow-program {at}FULL_PATH_OF_THE_PROGRAM")),
                 _ => {}
             }
         }
         let at = format!("{}=", u.name);
         if inserts(u) && !has("--allow-insert", &at) {
-            out.push(format!("--allow-insert {at}放插件的目录"));
+            out.push(format!("--allow-insert {at}FOLDER_WITH_PLUGINS"));
         }
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -412,11 +412,11 @@ fn show(tool: &Tool, v: &Json, json: bool) -> bool {
         return failed.is_none();
     }
     if let Some(e) = failed {
-        eprintln!("失败：{}", plain(e));
+        eprintln!("failed: {}", plain(e));
         return false;
     }
     match if tool.fallible { v.get("ok").unwrap_or(v) } else { v } {
-        Json::Null => eprintln!("做完了"),
+        Json::Null => eprintln!("done"),
         v => println!("{}", plain(v)),
     }
     true
@@ -426,16 +426,16 @@ fn show(tool: &Tool, v: &Json, json: bool) -> bool {
 fn event(j: &Json, ready: bool) -> Option<Ask> {
     let text = |k: &str| j.get(k).map_or(String::new(), plain);
     match j.get("event").and_then(Json::str)? {
-        "fault" if j.get("strand").and_then(Json::str).is_none() => eprintln!("启动不了：{}", text("reason")),
-        "fault" => eprintln!("{} 出了问题：{}", text("strand"), text("reason")),
-        "active" if ready => eprintln!("{} 恢复了", text("strand")),
-        "listening" => eprintln!("{} 在 http://{} 等请求", text("strand"), text("address")),
-        "returned" => eprintln!("{}.{} 自己结束了，返回 {}", text("strand"), text("tool"), text("value")),
+        "fault" if j.get("strand").and_then(Json::str).is_none() => eprintln!("cannot start: {}", text("reason")),
+        "fault" => eprintln!("{} has a problem: {}", text("strand"), text("reason")),
+        "active" if ready => eprintln!("{} is running again", text("strand")),
+        "listening" => eprintln!("{} is waiting for requests at http://{}", text("strand"), text("address")),
+        "returned" => eprintln!("{}.{} ended by itself and returned {}", text("strand"), text("tool"), text("value")),
         "approval" => {
-            eprintln!("{} 要换上权限更多的版本：", text("by"));
+            eprintln!("{} wants to switch to a version with more permissions:", text("by"));
             for s in j.get("strands").map_or(&[][..], Json::arr) {
                 let adds: Vec<String> = s.get("adds").map_or(vec![], |a| a.arr().iter().map(plain).collect());
-                eprintln!("  {} 多要：{}", s.get("strand").map_or(String::new(), plain), adds.join("、"));
+                eprintln!("  {} also asks for: {}", s.get("strand").map_or(String::new(), plain), adds.join(", "));
             }
             return j.get("request").and_then(Json::u64).map(Ask::Approval);
         }
@@ -460,7 +460,7 @@ fn ask_now() -> bool {
     if !std::io::stdin().is_terminal() {
         return false;
     }
-    prompt("同意吗？(y/N) ");
+    prompt("approve? (y/N) ");
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).is_ok() && is_yes(&line)
 }
@@ -505,17 +505,17 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
     };
     let name = format!("xhost{}", std::env::consts::EXE_SUFFIX);
     let xhost = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file());
-    let xhost = xhost.ok_or_else(|| bad(format!("找不到宿主 {name}（应当和 x 放在同一个目录）")))?;
+    let xhost = xhost.ok_or_else(|| bad(format!("cannot find the host {name} (it should be in the same directory as x)")))?;
 
     let xir = x_lower::Options { xir: x_xir::Version::V0_2, ..Default::default() };
-    let (p, l, errors) = check_and_lower(&[&args.path], "运行", Some(args.pack), xir, Show::Aside)?;
+    let (p, l, errors) = check_and_lower(&[&args.path], "run", Some(args.pack), xir, Show::Aside)?;
     if errors > 0 {
-        eprintln!("降级发现 {errors} 个错误，没有运行");
+        eprintln!("lowering found {}, so nothing was run", crate::many(errors, "error"));
         return Err(ExitCode::from(1));
     }
     let units: Vec<&x_xir::Unit> = l.units.iter().filter(|u| !u.library).collect();
     if units.is_empty() {
-        return Err(bad(format!("{} 里没有线，没有可以运行的", args.path)));
+        return Err(bad(format!("there are no strands in {}, so there is nothing to run", args.path)));
     }
     let described = x_lower::tools::describe_built(&p);
     let program = if args.tool.is_none() && args.keep.is_empty() { program(&p, &units) } else { None };
@@ -530,7 +530,7 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
     let wanted = match &args.tool {
         Some(name) => {
             let t = find(&tools, name).map_err(bad)?;
-            Some((t, arguments(t, &args.given).map_err(|e| bad(format!("{}：{e}", t.name)))?))
+            Some((t, arguments(t, &args.given).map_err(|e| bad(format!("{}: {e}", t.name)))?))
         }
         None => None,
     };
@@ -538,13 +538,13 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
     for k in &args.keep {
         let parts = split(k);
         let t = find(&tools, parts.first().map_or("", String::as_str)).map_err(bad)?;
-        let given = arguments(t, &parts[1..]).map_err(|e| bad(format!("{}：{e}", t.name)))?;
+        let given = arguments(t, &parts[1..]).map_err(|e| bad(format!("{}: {e}", t.name)))?;
         let at = units.iter().position(|u| u.name == t.strand).unwrap_or(0) + 1;
         keep.extend(["--keep-tool".to_string(), format!("{at}.{}={}", t.name, given.dump())]);
     }
 
     let dir = std::env::temp_dir().join(format!("x-images-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| bad(format!("{}: 无法创建目录：{e}", display(&dir))))?;
+    std::fs::create_dir_all(&dir).map_err(|e| bad(format!("{}: cannot create the directory: {e}", display(&dir))))?;
     let images = Images(dir);
     let mut paths = Vec::new();
     for u in &units {
@@ -557,7 +557,7 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
     let console: Vec<String> = program.iter().flat_map(|s| &s.console).filter(|at| !asked(at)).cloned().collect();
     let missing = not_allowed(&units, &args.host, &console);
     if !missing.is_empty() {
-        eprintln!("这个程序还要用下面这些，没有放行的用不了。要放行就加上：");
+        eprintln!("this program also needs the following, which does not work until it is allowed; to allow it add:");
         missing.iter().for_each(|m| eprintln!("  {m}"));
     }
 
@@ -565,7 +565,7 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
         let mut cmd = Command::new(xhost);
         cmd.args(&args.host).args(console.iter().flat_map(|at| ["--allow-console", at]));
         cmd.args(&paths).args(["--start", &s.at, "--"]).args(args.program.iter().flatten());
-        let mut child = cmd.spawn().map_err(|e| bad(format!("无法启动宿主：{e}")))?;
+        let mut child = cmd.spawn().map_err(|e| bad(format!("cannot start the host: {e}")))?;
         leave_ctrl_c_to_host();
         let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
         drop(images);
@@ -578,7 +578,7 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
     if serves {
         cmd.arg("--serve");
     }
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| bad(format!("无法启动宿主：{e}")))?;
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| bad(format!("cannot start the host: {e}")))?;
     let (Some(to), Some(out)) = (child.stdin.take(), child.stdout.take()) else { return Err(ExitCode::from(2)) };
     let (send, from) = channel();
     read_lines(out, send.clone(), |l| json::parse(&l).map(Msg::Host), Msg::HostEnd);
@@ -610,10 +610,10 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
 fn image(dir: &Path, u: &x_xir::Unit, described: &[x_lower::tools::StrandTools]) -> Result<PathBuf, String> {
     let path = dir.join(format!("{}.xs", u.name));
     let doc = crate::tool_doc(u, described);
-    x_codegen::build_with_tools(u, &path, doc.as_deref().map(str::as_bytes)).map_err(|e| format!("{}: 编译失败：{e:#}", u.name))?;
+    x_codegen::build_with_tools(u, &path, doc.as_deref().map(str::as_bytes)).map_err(|e| format!("{}: compiling failed: {e:#}", u.name))?;
     if let Some(doc) = doc {
         let at = dir.join(format!("{}.tools.json", u.name));
-        std::fs::write(&at, doc).map_err(|e| format!("{}: 无法写入：{e}", display(&at)))?;
+        std::fs::write(&at, doc).map_err(|e| format!("{}: cannot write: {e}", display(&at)))?;
     }
     Ok(path)
 }
@@ -626,7 +626,7 @@ fn once(mut s: Session, tool: &Tool, given: &Json, args: &Args) -> bool {
         let j = match s.from.recv() {
             Ok(Msg::Host(j)) => j,
             _ => {
-                eprintln!("宿主停了，没有得到结果");
+                eprintln!("the host stopped without a result");
                 break false;
             }
         };
@@ -643,15 +643,15 @@ fn once(mut s: Session, tool: &Tool, given: &Json, args: &Args) -> bool {
         }
         if let Some(yes) = deciding {
             if yes {
-                eprintln!("已经执行");
+                eprintln!("done");
             } else {
-                eprintln!("没有执行。要直接同意，加上 --yes");
+                eprintln!("not carried out; to approve directly add --yes");
             }
             break yes;
         }
         let ok = j.get("ok").unwrap_or(&Json::Null);
         let Some(draft) = j.get("draft").and_then(Json::u64) else { break show(tool, ok, args.json) };
-        eprintln!("准备做这件事，同意以后才真的执行：");
+        eprintln!("about to do this, and only after you approve:");
         println!("{}", if args.json { ok.dump() } else { plain(ok) });
         let yes = args.yes || ask_now();
         deciding = Some(yes);
@@ -663,16 +663,16 @@ fn once(mut s: Session, tool: &Tool, given: &Json, args: &Args) -> bool {
 /// 一直运行，一行一个命令。
 fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<Msg>) -> bool {
     if tools.is_empty() {
-        eprintln!("在运行。写 exit 退出。");
+        eprintln!("running; type exit to quit");
     } else {
-        eprintln!("在运行。可以用的工具：");
+        eprintln!("running; the tools are:");
         for t in tools {
             let ps: Vec<String> = t.params.iter().map(|(n, _)| if t.required.contains(n) { n.clone() } else { format!("[{n}]") }).collect();
-            eprintln!("  {} {}　{}", t.name, ps.join(" "), t.about.lines().next().unwrap_or(""));
+            eprintln!("  {} {}  {}", t.name, ps.join(" "), t.about.lines().next().unwrap_or(""));
         }
         let first = &tools[0];
         let ps: Vec<String> = first.params.iter().take(2).map(|(n, _)| format!(" {n}=…")).collect();
-        eprintln!("写工具的名字和参数就调用，例如 {}{}。写 exit 退出。", first.name, ps.concat());
+        eprintln!("to call a tool type its name and arguments, such as {}{}; type exit to quit", first.name, ps.concat());
     }
     read_lines(std::io::stdin(), send, |l| Some(Msg::Line(l)), Msg::InputEnd);
     prompt("> ");
@@ -693,7 +693,7 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
         }
         match s.from.recv() {
             Err(_) | Ok(Msg::HostEnd) => {
-                eprintln!("宿主停了");
+                eprintln!("the host stopped");
                 let _ = s.child.wait();
                 return false;
             }
@@ -703,7 +703,7 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
             Ok(Msg::Host(j)) => {
                 if let Some(ask) = event(&j, true) {
                     asks.push_back(ask);
-                    prompt("同意吗？(y/N) ");
+                    prompt("approve? (y/N) ");
                 }
                 let error = j.get("error").map(plain);
                 let reply = j.get("id").and_then(Json::u64);
@@ -713,9 +713,9 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
                         if let Some(e) = error {
                             eprintln!("{e}");
                         } else {
-                            eprintln!("{}", if yes { "同意了" } else { "没有执行" });
+                            eprintln!("{}", if yes { "approved" } else { "not carried out" });
                         }
-                        prompt(if asks.is_empty() { "> " } else { "同意吗？(y/N) " });
+                        prompt(if asks.is_empty() { "> " } else { "approve? (y/N) " });
                     }
                     Some((_, Pending::Call(tool))) => {
                         let ok = j.get("ok").unwrap_or(&Json::Null);
@@ -725,12 +725,12 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
                                 show(tool, ok, args.json);
                             }
                             (None, Some(d)) => {
-                                eprintln!("准备做这件事，同意以后才真的执行：");
+                                eprintln!("about to do this, and only after you approve:");
                                 println!("{}", if args.json { ok.dump() } else { plain(ok) });
                                 asks.push_back(Ask::Draft(d));
                             }
                         }
-                        prompt(if asks.is_empty() { "> " } else { "同意吗？(y/N) " });
+                        prompt(if asks.is_empty() { "> " } else { "approve? (y/N) " });
                     }
                 }
             }
@@ -753,7 +753,7 @@ fn talk(mut s: Session, tools: &[Tool], args: &Args, serves: bool, send: Sender<
                 }
                 // 换线确认可以发生在工具或草稿执行中，不能覆盖原来的等待编号。
             }
-            eprintln!("{}", if yes { "同意了" } else { "没有执行" });
+            eprintln!("{}", if yes { "approved" } else { "not carried out" });
             prompt("> ");
         }
         while doing.is_none() && asks.is_empty() {
@@ -800,7 +800,7 @@ mod tests {
         let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/xir-examples/plug.xir")).expect("能读文件");
         let (unit, ds) = x_xir::check(&src);
         assert!(ds.is_empty(), "{ds:?}");
-        let want = format!("--allow-insert {}=放插件的目录", unit.name);
+        let want = format!("--allow-insert {}=FOLDER_WITH_PLUGINS", unit.name);
         assert_eq!(not_allowed(&[&unit], &[], &[]), [want]);
         let given = ["--allow-insert".to_string(), format!("{}=D:/plugins", unit.name)];
         assert!(not_allowed(&[&unit], &given, &[]).is_empty());
@@ -826,11 +826,11 @@ mod tests {
 
     #[test]
     fn wrong_arguments_are_explained() {
-        assert_eq!(args("add note=a").unwrap_err(), "还要写参数：amount");
-        assert_eq!(args("add nota=a amount=1").unwrap_err(), "没有叫 `nota` 的参数，它的参数有：note、amount、when、tags");
-        assert_eq!(args("add note=a note=b").unwrap_err(), "参数 `note` 写了两次");
-        assert_eq!(args("add a 1 b [] c").unwrap_err(), "参数 `c` 多了，它的参数有：note、amount、when、tags");
-        assert_eq!(args("add {bad").unwrap_err(), "参数不是合法的 JSON：{bad");
+        assert_eq!(args("add note=a").unwrap_err(), "missing arguments: amount");
+        assert_eq!(args("add nota=a amount=1").unwrap_err(), "there is no parameter named `nota`; its parameters are: note, amount, when, tags");
+        assert_eq!(args("add note=a note=b").unwrap_err(), "argument `note` is given twice");
+        assert_eq!(args("add a 1 b [] c").unwrap_err(), "argument `c` is one too many; its parameters are: note, amount, when, tags");
+        assert_eq!(args("add {bad").unwrap_err(), "the arguments are not valid JSON: {bad");
     }
 
     #[test]
@@ -838,7 +838,7 @@ mod tests {
         let mut two = vec![tool(), tool()];
         two[1].strand = "bank.Ledger".into();
         assert!(find(&two[..1], "add").is_ok() && find(&two, "bank.Ledger.add").is_ok());
-        assert_eq!(find(&two, "Ledger.add").err().unwrap(), "几根线都有 `Ledger.add`，写全一点：ledger.Ledger.add、bank.Ledger.add");
-        assert_eq!(find(&two[..1], "del").err().unwrap(), "没有叫 `del` 的工具，有的是：ledger.Ledger.add");
+        assert_eq!(find(&two, "Ledger.add").err().unwrap(), "several strands have `Ledger.add`; write more of the name: ledger.Ledger.add, bank.Ledger.add");
+        assert_eq!(find(&two[..1], "del").err().unwrap(), "there is no tool named `del`; the tools are: ledger.Ledger.add");
     }
 }

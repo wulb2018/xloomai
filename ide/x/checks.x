@@ -38,7 +38,7 @@ fn fix_sources(
         ) or not source_path(
             path,
         ) or not before.files.get(path).is_some() or problem.hint.unwrap_or("").starts_with(
-            "是不是想写",
+            "did you mean",
         ) {
             continue
         }

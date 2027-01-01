@@ -151,7 +151,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::Paren(x) => self.expr(x),
             ExprKind::List(xs) => self.list_lit(xs, ty),
             ExprKind::Record { fields, .. } => self.record_lit(fields, ty),
-            ExprKind::Lambda { .. } => self.unsupported(e.pos, "lambda 只能作为参数传给列表的内置方法", ty),
+            ExprKind::Lambda { .. } => self.unsupported(e.pos, "a lambda can only be passed to a built-in method of a list", ty),
             ExprKind::Match { scrutinee, arms } => {
                 let r = ty.clone();
                 self.match_(scrutinee, arms, Some(&r))
@@ -212,13 +212,13 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 V::fresh(Val::M(self.b.slot(i.size(), i.align())))
             }
             Some(Ref::Variant { name, .. }) => self.unit_variant(&name, ty),
-            None => self.unsupported(e.pos, &format!("名字 `{n}`"), ty),
+            None => self.unsupported(e.pos, &format!("name `{n}`"), ty),
         }
     }
 
     /// 线的成员当作值：字段、常量；依赖句柄没有值。
     fn member_value(&mut self, m: &str, pos: Pos, ty: &Ty) -> V {
-        let Some(st) = &self.cx.st else { return self.unsupported(pos, "线外面用了线的成员", ty) };
+        let Some(st) = &self.cx.st else { return self.unsupported(pos, "a member of a strand used outside it", ty) };
         if let Some((off, fty)) = st.fields.get(m).cloned() {
             let s = self.b.host1(Host::State);
             let a = self.b.padd(s, off as i64);
@@ -377,7 +377,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         let bt = self.ty_of(base);
         if let Ty::Membrane(_) = bt {
-            let ExprKind::Name(k) = &base.kind else { return self.unsupported(e.pos, "膜的字段要通过依赖键读取", ty) };
+            let ExprKind::Name(k) = &base.kind else { return self.unsupported(e.pos, "a membrane field must be read through its dependency key", ty) };
             let i = self.cx.tys.info(ty);
             let dst = self.b.slot(i.size(), i.align());
             let target = KeyRef { key: k.clone(), name: name.to_string(), pos: x_xir::Pos::default() };
@@ -468,7 +468,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         for (i, f) in fs.iter().enumerate() {
             let Some((_, x)) = fields.iter().find(|(n, _)| n.name == f.name) else { continue };
             let v = self.expr_to(x, &f.ty);
-            self.check_written(v.v, &f.ty, written.get(i), &format!("字段 `{}`", f.name));
+            self.check_written(v.v, &f.ty, written.get(i), &format!("field `{}`", f.name));
             let val = self.owned(v, &f.ty);
             let a = self.b.padd(s, f.off as i64);
             self.store_val(a, val, &f.ty);
@@ -673,7 +673,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.switch_to(end);
                 return V::fresh(Val::S(vs[0]));
             }
-            BinOp::Range | BinOp::RangeIncl => return self.unsupported(pos, "范围只能写在 for 里", ty),
+            BinOp::Range | BinOp::RangeIncl => return self.unsupported(pos, "a range can only be used in for", ty),
             _ => {}
         }
         let ot = self.ty_of(l);
@@ -1039,7 +1039,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.call_job(job, recv, args, ty)
             }
             Some(Callee::Member(i)) => {
-                let st = self.cx.st.as_ref().expect("线的成员");
+                let st = self.cx.st.as_ref().expect("a member of a strand");
                 if matches!(st.member(i), x_syntax::ast::MemberKind::Act(_)) {
                     return self.do_member_act(i, args, ty);
                 }
@@ -1053,7 +1053,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         return self.serve(e, hb, &sid, &gk.name, &iface, &name, args, ty);
                     }
                 }
-                let ExprKind::Name(k) = &base.kind else { return self.unsupported(e.pos, "依赖的成员要通过依赖键调用", ty) };
+                let ExprKind::Name(k) = &base.kind else { return self.unsupported(e.pos, "a member of a dependency must be called through its dependency key", ty) };
                 // 遍历 `many` 依赖的循环变量（types.md 9.6）：键是那个依赖的，调用哪一根由变量说明。
                 let many = self.cx.typed.many.get(&x_sema::typed::key(&**base)).cloned();
                 match many {
@@ -1080,7 +1080,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     let v = match arg_for(args, &params, k) {
                         Some(a) => {
                             let v = self.expr_to(a, pt);
-                            self.check_written(v.v, pt, written.get(k), &format!("`{name}` 的 `{pn}`"));
+                            self.check_written(v.v, pt, written.get(k), &format!("`{pn}` of `{name}`"));
                             self.owned(v, pt)
                         }
                         None => self.dummy(pt).v,
@@ -1094,7 +1094,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     let base = self.cx.tys.strip(ty);
                     let v = self.expr_to(&a.value, &base);
                     let written = self.written_base(ty);
-                    let name = if let Ty::Adt(id, _) = ty { id.name.clone() } else { "值".into() };
+                    let name = if let Ty::Adt(id, _) = ty { id.name.clone() } else { "value".into() };
                     self.check_written(v.v, &base, written.as_ref(), &format!("`{name}`"));
                     v
                 }
@@ -1107,9 +1107,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         _ => format!("`{}`", name.name),
                     },
                     ExprKind::Name(n) => format!("`{n}`"),
-                    _ => "这个调用".into(),
+                    _ => "this".into(),
                 };
-                self.unsupported(e.pos, &format!("调用 {what}"), ty)
+                self.unsupported(e.pos, &format!("calling {what}"), ty)
             }
         }
     }
@@ -1132,7 +1132,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         // 换掉自己（xir.md 7.6）：`{ status: I64 @0, reason: String @8 }`，宿主只写 reason。
         if short == "upgrade" {
             if !self.cx.v2 {
-                let what = if fname == "inserted" { "xir 0.1 里列出装过的插件" } else { "xir 0.1 里换掉自己" };
+                let what = if fname == "inserted" { "listing inserted plugins in xir 0.1" } else { "replacing the strand itself in xir 0.1" };
                 return self.unsupported(pos, what, ty);
             }
             // 这根线插入过、现在还在的线（xir.md 7.8）。
@@ -1212,7 +1212,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// `reweave { replace self with 路径 }`：调用 `std.upgrade` 的 `replace_self`（std/x/upgrade.x）。
     fn reweave_self(&mut self, path: &Expr, ty: &Ty) -> V {
         if !self.cx.v2 {
-            return self.unsupported(path.pos, "xir 0.1 里换掉自己", ty);
+            return self.unsupported(path.pos, "replacing the strand itself in xir 0.1", ty);
         }
         let Some(job) = self.upgrade_fn("replace_self") else { return self.dummy(ty) };
         let v = self.expr_to(path, &Ty::Str);
@@ -1234,12 +1234,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 宿主的回答和 `std.upgrade` 的 `Reply` 布局相同（代码写在清零过的 8 字节的低 4 字节里），交给它的 `outcome` 换成 `Result`。
     fn reweave_now<'e>(&mut self, texts: impl Iterator<Item = &'e Expr>, pos: Pos, ty: &Ty, op: impl FnOnce(Value, Value, Value) -> Host) -> V {
         if !self.cx.v2 {
-            return self.unsupported(pos, "xir 0.1 里用 `reweave` 换线、装插件、拆插件", ty);
+            return self.unsupported(pos, "replacing, inserting or retiring with `reweave` in xir 0.1", ty);
         }
         // 会等待的函数还有一个普通版本，给不是状态机的代码调用。那些地方都不能换别的线（X0442，types.md 8.7），
         // 所以执行不到这里；宿主操作也没有阻塞的写法（xir.md 7.7）。
         if self.stepping.is_none() {
-            self.fail_text("换别的线、装拆插件只能在状态机里做");
+            self.fail_text("other strands can only be replaced, inserted or retired in a state machine");
             return self.dummy(ty);
         }
         let Some(job) = self.upgrade_fn("outcome") else { return self.dummy(ty) };
@@ -1265,7 +1265,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// `wait 膜.字段 != 旧值 [within 时长]`（xir.md 7.4）。宿主把新的值写进 `dst`。
     fn wait_field(&mut self, field: &Expr, old: &Expr, within: Option<&Expr>, ty: &Ty) -> V {
         if !self.cx.v2 {
-            return self.unsupported(field.pos, "xir 0.1 里等膜的字段变化", ty);
+            return self.unsupported(field.pos, "waiting for a membrane field to change in xir 0.1", ty);
         }
         let ft = self.ty_of(field);
         let (ExprKind::Field { base, name }, i) = (&field.kind, self.cx.tys.info(&ft)) else { return self.dummy(ty) };
@@ -1515,7 +1515,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 V::fresh(Val::M(self.sb_string(sb)))
             }
-            _ => self.unsupported(pos, &format!("预置函数 `{n}`"), ty),
+            _ => self.unsupported(pos, &format!("prelude function `{n}`"), ty),
         }
     }
 
@@ -1749,7 +1749,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         self.b.store(r[1], s, 8);
                         V::fresh(Val::M(s))
                     }
-                    _ => self.unsupported(pos, &format!("String 的方法 `{n}`"), ty),
+                    _ => self.unsupported(pos, &format!("String method `{n}`"), ty),
                 }
             }
             Ty::Opt(_) | Ty::Res(..) => {
@@ -1802,7 +1802,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         }
                     }
                     "map" | "and_then" | "map_err" => self.wrap_map(v, &st, ok, payload, n, a0, ty, pos),
-                    _ => self.unsupported(pos, &format!("方法 `{n}`"), ty),
+                    _ => self.unsupported(pos, &format!("method `{n}`"), ty),
                 }
             }
             Ty::Map(k, v) => {
@@ -1810,7 +1810,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.map_method(base, &k, &v, n, args, ty, pos)
             }
             Ty::Int(k) => self.int_method(base, *k, n, a0, ty, pos),
-            _ => self.unsupported(pos, &format!("方法 `{n}`"), ty),
+            _ => self.unsupported(pos, &format!("method `{n}`"), ty),
         }
     }
 
@@ -1818,7 +1818,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     #[allow(clippy::too_many_arguments)]
     fn wrap_map(&mut self, v: V, st: &Ty, ok: Value, payload: Val, n: &str, a0: Option<&Expr>, ty: &Ty, pos: Pos) -> V {
         let Some(ExprKind::Lambda { params, body }) = a0.map(|a| &a.kind) else {
-            return self.unsupported(pos, &format!("`{n}` 的参数要是 lambda"), ty);
+            return self.unsupported(pos, &format!("the argument of `{n}` must be a lambda"), ty);
         };
         let lam = Some((params.as_slice(), body.as_ref()));
         let (good, bad) = match st {
@@ -1923,7 +1923,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     _ => None,
                 });
                 if lam.is_none() {
-                    return self.unsupported(pos, "`map_values` 的参数要是 lambda", ty);
+                    return self.unsupported(pos, "the argument of `map_values` must be a lambda", ty);
                 }
                 let (from, to) = (self.map_parts(k, v), self.map_parts(k, &u));
                 let len = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
@@ -2056,7 +2056,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     #[allow(clippy::too_many_arguments)]
     fn map_mutate(&mut self, base: &Expr, k: &Ty, v: &Ty, n: &str, args: [Option<&Expr>; 2], ty: &Ty, written: Option<(&Type, String)>, pos: Pos) -> V {
         if n == "clear" {
-            let Some(p) = self.place(base) else { return self.unsupported(pos, "修改不是变量的映射", ty) };
+            let Some(p) = self.place(base) else { return self.unsupported(pos, "changing a map that is not in a variable", ty) };
             let hdr = self.b.load(MType::Ptr, p.addr, 0);
             let m = self.map_parts(k, v);
             self.drop_items(p, &m.pair);
@@ -2071,10 +2071,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Some(a) if n == "insert" => Some(self.expr_to(a, v)),
             _ => None,
         };
-        let Some(p) = self.place_at(base, &mut at.into_iter()) else { return self.unsupported(pos, "修改不是变量的映射", ty) };
+        let Some(p) = self.place_at(base, &mut at.into_iter()) else { return self.unsupported(pos, "changing a map that is not in a variable", ty) };
         if let (Some((a, what)), Some(value)) = (&written, &value) {
-            self.check_written(key.v, k, arg_of(Some(a), "Map", 0), &format!("放进 `{what}` 的键"));
-            self.check_written(value.v, v, arg_of(Some(a), "Map", 1), &format!("放进 `{what}` 的值"));
+            self.check_written(key.v, k, arg_of(Some(a), "Map", 0), &format!("the key put into `{what}`"));
+            self.check_written(value.v, v, arg_of(Some(a), "Map", 1), &format!("the value put into `{what}`"));
         }
         let kp = self.to_mem(key.v, k);
         let m = self.map_parts(k, v);
@@ -2142,7 +2142,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let a = self.written_place(base);
             let what = place_text(base);
             let Some((r, addr)) = self.list_mutate(base, et, n, a0, item, ty, a.as_ref().map(|a| (a, what.as_str()))) else {
-                return self.unsupported(pos, "修改不是变量的列表", ty);
+                return self.unsupported(pos, "changing a list that is not in a variable", ty);
             };
             let Some(a) = a else { return r };
             if let (Some(limit), true) = (refine_of(&a), self.b.live()) {
@@ -2211,7 +2211,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.list_loop(hdr, len, et, |me, ev| me.equal(ev, item, et), true)
             }
             "any" | "all" => {
-                let Some(ExprKind::Lambda { params, body }) = a0.map(|a| &a.kind) else { return self.unsupported(pos, "any / all 的参数要是 lambda", ty) };
+                let Some(ExprKind::Lambda { params, body }) = a0.map(|a| &a.kind) else { return self.unsupported(pos, "the argument of any / all must be a lambda", ty) };
                 let pn = params.first().map(|p| p.name.clone()).unwrap_or_default();
                 let place = lv.place;
                 self.list_loop(
@@ -2253,19 +2253,19 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     _ => None,
                 };
                 if n != "reversed" && lam.is_none() {
-                    return self.unsupported(pos, "map / filter 的参数要是 lambda", ty);
+                    return self.unsupported(pos, "the argument of map / filter must be a lambda", ty);
                 }
                 let place = lv.place;
                 let head = self.b.blk("each");
                 let body_b = self.b.blk("item");
                 let exit = self.b.blk("done");
                 let ia_l = self.storage(&Ty::Int(IntK::I64));
-                let iaddr = self.local_addr(&ia_l).expect("有地址");
+                let iaddr = self.local_addr(&ia_l).expect("it has an address");
                 let z = self.b.i64(0);
                 self.b.store(z, iaddr, 0);
                 self.b.jump(head, &[]);
                 self.b.switch_to(head);
-                let iaddr = self.local_addr(&ia_l).expect("有地址");
+                let iaddr = self.local_addr(&ia_l).expect("it has an address");
                 let i = self.b.load(MType::I64, iaddr, 0);
                 let c = self.b.icmp(IntCC::Slt, i, len);
                 self.b.brif(c, body_b, &[], exit, &[]);
@@ -2277,7 +2277,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let ev = self.load_val(ea, et);
                 match n {
                     "map" => {
-                        let (pn, body) = lam.expect("刚检查过");
+                        let (pn, body) = lam.expect("checked just before");
                         self.push();
                         self.bind_const(&pn, et, V { v: ev, place, fresh: false });
                         let r = self.expr_to(body, &rt);
@@ -2285,7 +2285,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         self.pop();
                         let h = self.b.load(MType::Ptr, out, 0);
                         let d = self.b.load(MType::Ptr, h, 0);
-                        let iaddr = self.local_addr(&ia_l).expect("有地址");
+                        let iaddr = self.local_addr(&ia_l).expect("it has an address");
                         let i = self.b.load(MType::I64, iaddr, 0);
                         let rsv = self.b.i64(i128::from(ri.size()));
                         let o = self.b.bin(BinaryOp::Imul, i, rsv);
@@ -2293,7 +2293,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         self.store_val(da, r, &rt);
                     }
                     "filter" => {
-                        let (pn, body) = lam.expect("刚检查过");
+                        let (pn, body) = lam.expect("checked just before");
                         self.push();
                         self.bind_const(&pn, et, V { v: ev, place, fresh: false });
                         let keep = self.cond(body);
@@ -2304,7 +2304,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         self.b.switch_to(yes);
                         let owner = self.owner();
                         let slot = self.call_rt("x.rt.list_push", &[owner, out, sz, al], &[MType::Ptr])[0];
-                        let iaddr = self.local_addr(&ia_l).expect("有地址");
+                        let iaddr = self.local_addr(&ia_l).expect("it has an address");
                         let i = self.b.load(MType::I64, iaddr, 0);
                         let data = self.b.load(MType::Ptr, hdr, 0);
                         let esv = self.b.i64(i128::from(es));
@@ -2323,7 +2323,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         let d = self.b.load(MType::Ptr, h, 0);
                         let one = self.b.i64(1);
                         let last = self.b.bin(BinaryOp::Isub, len, one);
-                        let iaddr = self.local_addr(&ia_l).expect("有地址");
+                        let iaddr = self.local_addr(&ia_l).expect("it has an address");
                         let i = self.b.load(MType::I64, iaddr, 0);
                         let j = self.b.bin(BinaryOp::Isub, last, i);
                         let esv = self.b.i64(i128::from(es));
@@ -2332,7 +2332,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         self.store_val(da, ev, et);
                     }
                 }
-                let iaddr = self.local_addr(&ia_l).expect("有地址");
+                let iaddr = self.local_addr(&ia_l).expect("it has an address");
                 let i = self.b.load(MType::I64, iaddr, 0);
                 let one = self.b.i64(1);
                 let i2 = self.b.bin(BinaryOp::Iadd, i, one);
@@ -2406,7 +2406,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             _ => None,
         });
         if lam.is_none() && !matches!(n, "take" | "skip" | "min" | "max" | "sum") {
-            return self.unsupported(pos, &format!("`{n}` 的参数要是 lambda"), ty);
+            return self.unsupported(pos, &format!("the argument of `{n}` must be a lambda"), ty);
         }
         match n {
             "find" | "position" => {
@@ -2676,7 +2676,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 });
                 V::fresh(Val::S(self.b.load(MType::Ptr, out, 0)))
             }
-            _ => self.unsupported(pos, &format!("List 的方法 `{n}`"), ty),
+            _ => self.unsupported(pos, &format!("List method `{n}`"), ty),
         }
     }
 
@@ -2832,7 +2832,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         // 放进来的一项满足列表的类型上写的限制。
         let check = |me: &mut Self, v: Val| {
             if let Some((a, what)) = written {
-                me.check_written(v, et, arg_of(Some(a), "List", 0), &format!("放进 `{what}` 的项"));
+                me.check_written(v, et, arg_of(Some(a), "List", 0), &format!("the item put into `{what}`"));
             }
         };
         let ei = self.cx.tys.info(et);

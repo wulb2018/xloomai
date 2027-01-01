@@ -16,7 +16,7 @@ In a terminal, `x run` and `xhost` include these. Grant them and they work:
 | `project.Project` | Changes source, tests, compiles | `--allow-project` |
 | `cli.Terminal` | Input and output of a command-line program | Packages with `start` have it. Otherwise `--allow-console` |
 
-`x run` and `xhost` do **not** include the following. Running them directly reports "缺少依赖" (missing dependency). A program that embeds the X runtime has to provide them:
+`x run` and `xhost` do **not** include the following. Running them directly reports `missing dependency`. A program that embeds the X runtime has to provide them:
 
 | Module | Interfaces |
 |---|---|

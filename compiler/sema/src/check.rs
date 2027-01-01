@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use x_syntax::ast::{self, *};
-use x_syntax::{Diag, Fix};
+use x_syntax::{many, Diag, Fix};
 
 use crate::builtin;
 use crate::exhaust::{self, Kinds, Pat, Unit};
@@ -27,8 +27,8 @@ const I64: Ty = Ty::Int(IntK::I64);
 
 /// 函数、方法、可撤销操作、工具的签名。
 
-const DRAFT_VALUE: &str = "这是一份草稿：内容写 `.value`，提交写 `.approve()`（testing.md 3.3）";
-const MIGRATE_HINT: &str = "migrate 在新线织入之前执行，只能用 `old`、线的常量和模块里的函数（types.md 9.5）";
+const DRAFT_VALUE: &str = "this is a draft: read its content with `.value` and submit it with `.approve()` (testing.md 3.3)";
+const MIGRATE_HINT: &str = "migrate runs before the new strand is woven, so it can only use `old`, the constants of the strand and functions of the module (types.md 9.5)";
 
 #[derive(Debug, Clone, Default)]
 pub struct Signature {
@@ -108,7 +108,7 @@ impl<'w> Ctx<'w> {
     }
 
     fn item(&self, d: &Def) -> &'w ItemKind {
-        &self.w.files[d.file].ast.as_ref().expect("有名字表的文件一定有语法树").items[d.item].kind
+        &self.w.files[d.file].ast.as_ref().expect("a file with a name table has a syntax tree").items[d.item].kind
     }
 
     fn fn_at(&self, f: FileId, i: usize) -> Option<&'w FnDecl> {
@@ -515,7 +515,7 @@ fn with_bounds(outer: &[String], own: &[GenParam]) -> Vec<(String, Vec<String>)>
 fn uses_text(s: &Signature) -> String {
     let on: Vec<&str> = [(s.pay, "pay"), (s.fire, "fire"), (s.reweave, "reweave")].iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect();
     if on.is_empty() {
-        return "不写 uses".into();
+        return "no uses".into();
     }
     format!("uses {}", on.join(", "))
 }
@@ -570,7 +570,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     fn bind(&mut self, name: &str, ty: Ty, mutable: bool, what: &'static str) {
-        self.scopes.last_mut().expect("至少有一层作用域").push(Local { name: name.to_string(), ty, mutable, what, many: None });
+        self.scopes.last_mut().expect("at least one scope").push(Local { name: name.to_string(), ty, mutable, what, many: None });
     }
 
     fn local(&self, n: &str) -> Option<(usize, &Local)> {
@@ -626,7 +626,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         if t.terms.len() > 1 {
             if report {
                 self.report(
-                    diag("X0325", t.pos, "`|` 只能写在 Result 的错误部分").hint("例如 `Result[Config, ReadErr | ParseErr]`"),
+                    diag("X0325", t.pos, "`|` can only be used in the error part of a Result").hint("such as `Result[Config, ReadErr | ParseErr]`"),
                 );
             }
             return Ty::Unknown;
@@ -647,9 +647,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             return;
         }
         let msg = if want == 0 {
-            format!("`{shown}` 不带类型参数")
+            format!("`{shown}` takes no type arguments")
         } else {
-            format!("`{shown}` 要 {want} 个类型参数，这里写了 {got} 个")
+            format!("`{shown}` needs {}, but has {got} here", many(want, "type argument"))
         };
         self.report(diag("X0325", pos, msg));
     }
@@ -678,30 +678,30 @@ impl<'c, 'w> Fx<'c, 'w> {
         let (msg, hint) = match (&base, r.kind) {
             (Ty::Unknown | Ty::Param(_), _) => return,
             (Ty::Int(k), RefineKind::In) => match whole_bounds(r) {
-                None => (format!("`{t} {shown}` 的边界不是整数"), "整数类型的范围两头都写整数"),
+                None => (format!("the bounds of `{t} {shown}` are not whole numbers"), "both ends of the range of an integer type are whole numbers"),
                 Some((lo, hi)) => {
                     let (min, max) = k.range();
                     if lo.max(min) <= hi.min(max) {
                         return;
                     }
-                    (format!("`{t} {shown}` 里一个数也没有"), "小的写在前面，并且要在这个类型装得下的数里面")
+                    (format!("there is no number in `{t} {shown}`"), "put the smaller number first, and use numbers that fit in this type")
                 }
             },
             (Ty::Float(_), RefineKind::In) => {
                 let num = |s: &str| s.replace('_', "").parse::<f64>().ok();
                 match (num(&r.lo), num(&r.hi)) {
                     (Some(lo), Some(hi)) if lo < hi || lo == hi && r.inclusive => return,
-                    (Some(_), Some(_)) => (format!("`{t} {shown}` 里一个数也没有"), "小的写在前面"),
-                    _ => (format!("`{t} {shown}` 的边界要写成十进制的数"), "例如 `F64 in 0.5..=2.5`"),
+                    (Some(_), Some(_)) => (format!("there is no number in `{t} {shown}`"), "put the smaller number first"),
+                    _ => (format!("the bounds of `{t} {shown}` must be decimal numbers"), "such as `F64 in 0.5..=2.5`"),
                 }
             }
             (Ty::Str | Ty::Bytes | Ty::List(_), RefineKind::Len) => match whole_bounds(r) {
-                None => (format!("`{t} {shown}` 的边界不是整数"), "长度两头都写整数"),
+                None => (format!("the bounds of `{t} {shown}` are not whole numbers"), "both ends of a length are whole numbers"),
                 Some((lo, hi)) if lo.max(0) <= hi => return,
-                Some(_) => (format!("`{t} {shown}` 里一个长度也没有"), "小的写在前面，长度不会是负数"),
+                Some(_) => (format!("there is no length in `{t} {shown}`"), "put the smaller number first; a length is never negative"),
             },
-            (_, RefineKind::In) => (format!("{t} 后面不能写 `{shown}`"), "`in` 只能写在整数和小数后面；限制 String、Bytes、List 的长度写 `len`"),
-            (_, RefineKind::Len) => (format!("{t} 后面不能写 `{shown}`"), "`len` 只能写在 String、Bytes、List 后面；限制数的大小写 `in`"),
+            (_, RefineKind::In) => (format!("`{shown}` cannot follow {t}"), "`in` only works for integers and floats; to limit the length of String, Bytes or List write `len`"),
+            (_, RefineKind::Len) => (format!("`{shown}` cannot follow {t}"), "`len` only works for String, Bytes and List; to limit the value of a number write `in`"),
         };
         self.report(diag("X0328", pos, msg).hint(hint));
     }
@@ -752,8 +752,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                         if report && !self.has(&a0, Ab::Hash) {
                             let a = self.zonk(&a0);
                             self.report(
-                                diag("X0360", tt.args[0].pos, format!("Map 的键 {a} 不能哈希"))
-                                    .hint("键可以是整数、Bool、Char、String、Bytes，或者只含这些的记录、选择；泛型参数要写 [K: Hash]"),
+                                diag("X0360", tt.args[0].pos, format!("{a} cannot be the key of a Map, because it cannot be hashed"))
+                                    .hint("a key can be an integer, Bool, Char, String, Bytes, or a record or choice of only these; a type parameter needs [K: Hash]"),
                             );
                         }
                         Ty::Map(Box::new(a0), Box::new(v))
@@ -766,7 +766,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
             }
             Head::Def(m, d) => {
-                let id = TypeId { m, name: tt.path.last().expect("类型路径至少有一段").name.clone() };
+                let id = TypeId { m, name: tt.path.last().expect("a type path has at least one part").name.clone() };
                 if d.kind == DefKind::Distinct && id.name == "Handle" && self.cx.w.std_mods.get("testing") == Some(&m) {
                     return Ty::Handle(TypeId { m, name: String::new() });
                 }
@@ -789,8 +789,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     k => {
                         if report {
                             self.report(
-                                diag("X0325", pos, format!("`{shown}` 是{}，只能写在 need / give 后面", k.label()))
-                                    .hint("线之间通过 need 拿到依赖，不能把接口、膜或线当作参数、字段的类型"),
+                                diag("X0325", pos, format!("`{shown}` is {}, which can only follow need / give", k.a_label()))
+                                    .hint("strands get their dependencies through need; an interface, a membrane or a strand cannot be the type of a parameter or field"),
                             );
                         }
                         Ty::Unknown
@@ -804,7 +804,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn iface_ty(&self, r: &IfaceRef) -> Ty {
         match self.head(self.f, &r.path, &[]) {
             Head::Def(m, d) => {
-                let id = TypeId { m, name: r.path.last().expect("接口路径至少有一段").name.clone() };
+                let id = TypeId { m, name: r.path.last().expect("an interface path has at least one part").name.clone() };
                 match d.kind {
                     DefKind::Interface => Ty::Iface(id),
                     DefKind::Membrane => Ty::Membrane(id),
@@ -903,14 +903,14 @@ impl<'c, 'w> Fx<'c, 'w> {
         match t {
             Ty::Param(n) => {
                 let ok = self.gens.iter().any(|(g, bs)| g == n && bs.iter().any(|b| b == "Json"));
-                (!ok).then(|| format!("泛型参数 `{n}` 没有 Json 约束"))
+                (!ok).then(|| format!("type parameter `{n}` has no Json constraint"))
             }
-            Ty::Range(_) | Ty::Handle(_) => Some(format!("`{t}` 不是能保存的值")),
-            Ty::Iface(_) => Some(format!("`{t}` 是接口")),
-            Ty::Membrane(_) => Some(format!("`{t}` 是膜")),
-            Ty::Strand(_) => Some(format!("`{t}` 是线")),
-            Ty::Func(..) => Some("函数不能编码".into()),
-            Ty::Opt(x) if self.json_null(x) => Some(format!("`{t}` 的 none 和里面的值都编码成 null，分不清")),
+            Ty::Range(_) | Ty::Handle(_) => Some(format!("`{t}` is not a value that can be stored")),
+            Ty::Iface(_) => Some(format!("`{t}` is an interface")),
+            Ty::Membrane(_) => Some(format!("`{t}` is a membrane")),
+            Ty::Strand(_) => Some(format!("`{t}` is a strand")),
+            Ty::Func(..) => Some("a function cannot be encoded".into()),
+            Ty::Opt(x) if self.json_null(x) => Some(format!("in `{t}`, none and the value inside are both encoded as null, so they cannot be told apart")),
             Ty::List(x) | Ty::Opt(x) | Ty::Preview(x) => self.json_bad(x, seen),
             Ty::Map(k, v) | Ty::Res(k, v) => {
                 let (k, v) = (k.clone(), v.clone());
@@ -929,7 +929,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     Some(DefKind::Distinct) => self.distinct_base(id).into_iter().collect(),
                     _ => Vec::new(),
                 };
-                inner.iter().find_map(|x| self.json_bad(x, seen)).map(|why| format!("`{t}` 里{}{why}", if why.starts_with('`') { " " } else { "" }))
+                inner.iter().find_map(|x| self.json_bad(x, seen)).map(|why| format!("in `{t}`, {why}"))
             }
             _ => None,
         }
@@ -966,10 +966,10 @@ impl<'c, 'w> Fx<'c, 'w> {
         if !self.holds(t, &id, &mut Vec::new()) {
             return false;
         }
-        let what = part.map_or("它".to_string(), |p| format!(" `{}` ", p.name));
+        let what = part.map_or("it".to_string(), |p| format!("`{}`", p.name));
         self.report(
-            diag("X0326", pos, format!("`{}` 里面又放着一个 `{}`，这样的值没有尽头", name.name, name.name))
-                .hint(format!("把{what}换成列表，例如 `List[{}]`：没有的时候是空列表，有一个时就放一项", name.name)),
+            diag("X0326", pos, format!("`{}` contains another `{}`, so a value would never end", name.name, name.name))
+                .hint(format!("make {what} a list, such as `List[{}]`: an empty list when there is none, one item when there is one", name.name)),
         );
         true
     }
@@ -981,7 +981,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             return Some(why);
         }
         seen.iter().any(|ty| matches!(ty, Ty::Adt(id, _) if self.is_json_value(id)))
-            .then(|| "宿主还不认识 `json.Value`".into())
+            .then(|| "the host does not know `json.Value` yet".into())
     }
 
     /// 接口的成员：不能带泛型参数；写了 `remote` 时，成员和类型要能跨机器（remote.md 第 2 节）。
@@ -997,16 +997,16 @@ impl<'c, 'w> Fx<'c, 'w> {
             };
             if let Some(g) = generics.first() {
                 self.report(
-                    diag("X0454", g.name.pos, format!("接口的成员 `{}` 不能带泛型参数", name.name))
-                        .hint("接口两边的线分开编译，不知道对方会用哪些类型；写成具体的类型，或者给每种类型写一个成员"),
+                    diag("X0454", g.name.pos, format!("interface member `{}` cannot have type parameters", name.name))
+                        .hint("the strands on both sides of an interface are compiled separately and do not know which types the other side uses; write the actual type, or a member for each type"),
                 );
                 continue;
             }
             if let ast::Sig::Fn(s) = &im.sig {
                 if s.uses.contains(&Effect::Reweave) {
                     self.report(
-                        diag("X0443", name.pos, format!("接口 `{}` 的成员 `{}` 不能写 uses reweave", i.name.name, name.name))
-                            .hint("换掉自己只能由线自己的工具发起；别的线要触发时，让它的使用者调用那个工具"),
+                        diag("X0443", name.pos, format!("member `{1}` of interface `{0}` cannot have uses reweave", i.name.name, name.name))
+                            .hint("only a tool of the strand itself can start replacing it; if another strand should trigger it, let the user of this strand call that tool"),
                     );
                     continue;
                 }
@@ -1015,33 +1015,33 @@ impl<'c, 'w> Fx<'c, 'w> {
                 continue;
             }
             let bad = match &im.sig {
-                ast::Sig::Act(_) => Some(("是 act：对方断开时撤销做不完", "写成 fn；需要撤销时，另写一个取消用的 fn，由调用方在 `undo` 里调用")),
-                ast::Sig::Fn(s) if s.uses.contains(&Effect::Pay) => Some(("写了 uses pay：预算只在本机有效", "去掉 uses pay，由提供方自己控制花费")),
+                ast::Sig::Act(_) => Some(("is an act, and an undo cannot finish once the other side disconnects", "write a fn; if it has to be undone, write another fn that cancels it, and let the caller call that one in `undo`")),
+                ast::Sig::Fn(s) if s.uses.contains(&Effect::Pay) => Some(("has uses pay, but a budget only works on this machine", "remove uses pay and let the provider control the cost itself")),
                 _ => None,
             };
             if let Some((why, hint)) = bad {
-                self.report(diag("X0490", name.pos, format!("remote 接口 `{}` 的成员 `{}` {why}", i.name.name, name.name)).hint(hint));
+                self.report(diag("X0490", name.pos, format!("member `{1}` of remote interface `{0}` {why}", i.name.name, name.name)).hint(hint));
                 continue;
             }
             // 参数最外层的限制由提供方的入口检查，别处的限制没有人检查。
             let inner = |t: &Type| t.terms.iter().flat_map(|tt| &tt.args).any(has_refine);
-            let tys = params.iter().map(|p| (&p.ty, format!("参数 `{}` ", p.name.name), inner(&p.ty))).chain(ret.iter().map(|r| (r, "结果".to_string(), has_refine(r))));
+            let tys = params.iter().map(|p| (&p.ty, format!("parameter `{}`", p.name.name), inner(&p.ty))).chain(ret.iter().map(|r| (r, "the result".to_string(), has_refine(r))));
             for (ty, what, refined) in tys {
                 let t = self.conv(self.f, ty, &[], false);
-                let problem = if refined { Some(("X0492", "带范围或长度限制".to_string())) } else { self.wire_bad(&t, &mut Vec::new(), &mut used) };
+                let problem = if refined { Some(("X0492", "it has a range or length limit".to_string())) } else { self.wire_bad(&t, &mut Vec::new(), &mut used) };
                 let Some((code, why)) = problem else { continue };
                 let hint = if code == "X0492" {
-                    "限制只能写在参数的最外层，由提供方的入口检查；里面的值在函数里检查，不合格时返回错误（remote.md 第 2 节）"
+                    "a limit can only be on the outside of a parameter, where the entry of the provider checks it; check values inside in the function, and return an error if they do not fit (remote.md section 2)"
                 } else {
-                    "Preview 是工具交给模型看的草稿，只在本机有意义；直接写里面的类型（remote.md 第 2 节）"
+                    "Preview is a draft that a tool shows to the model and only makes sense on this machine; write the type inside directly (remote.md section 2)"
                 };
-                self.report(diag(code, ty.pos, format!("remote 接口 `{}` 的成员 `{}` 的{what}不能跨机器：{why}", i.name.name, name.name)).hint(hint));
+                self.report(diag(code, ty.pos, format!("{what} of member `{1}` of remote interface `{0}` cannot go to another machine: {why}", i.name.name, name.name)).hint(hint));
             }
         }
         if used.len() > MAX_REMOTE_TYPES {
             self.report(
-                diag("X0491", i.name.pos, format!("remote 接口 `{}` 用到了 {} 个自己定义的类型，最多 {MAX_REMOTE_TYPES} 个", i.name.name, used.len()))
-                    .hint("把接口拆成几个"),
+                diag("X0491", i.name.pos, format!("remote interface `{}` uses {} types of your own, and at most {MAX_REMOTE_TYPES} are allowed", i.name.name, used.len()))
+                    .hint("split the interface into several"),
             );
         }
     }
@@ -1049,7 +1049,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     /// 类型 `t` 不能跨机器时，给出诊断码和原因。接口、膜、线本来就不能写成参数的类型（X0325）。`seen` 是这次已经看过的类型，`used` 收集用到的自己定义的类型。
     fn wire_bad(&mut self, t: &Ty, seen: &mut Vec<Ty>, used: &mut Vec<Ty>) -> Option<(&'static str, String)> {
         match t {
-            Ty::Preview(_) => Some(("X0491", format!("`{t}` 是工具的草稿"))),
+            Ty::Preview(_) => Some(("X0491", format!("`{t}` is the draft of a tool"))),
             Ty::List(x) | Ty::Opt(x) => self.wire_bad(x, seen, used),
             Ty::Map(k, v) | Ty::Res(k, v) => self.wire_bad(k, seen, used).or_else(|| self.wire_bad(v, seen, used)),
             Ty::Union(ms) => ms.iter().find_map(|m| self.wire_bad(m, seen, used)),
@@ -1063,16 +1063,16 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 let d = self.cx.def(id.m, &id.name)?;
                 let limited = match self.cx.item(&d) {
-                    ItemKind::Record(r) => r.fields.iter().find(|f| has_refine(&f.ty)).map(|f| format!("字段 `{}` ", f.name.name)),
+                    ItemKind::Record(r) => r.fields.iter().find(|f| has_refine(&f.ty)).map(|f| format!("field `{}`", f.name.name)),
                     ItemKind::Choice(c) => c
                         .variants
                         .iter()
-                        .find_map(|v| v.fields.iter().flatten().find(|p| has_refine(&p.ty)).map(|p| format!("分支 `{}` 的字段 `{}` ", v.name.name, p.name.name))),
-                    ItemKind::Distinct(x) if has_refine(&x.ty) => Some("底层类型".into()),
+                        .find_map(|v| v.fields.iter().flatten().find(|p| has_refine(&p.ty)).map(|p| format!("field `{1}` of case `{0}`", v.name.name, p.name.name))),
+                    ItemKind::Distinct(x) if has_refine(&x.ty) => Some("the underlying type".into()),
                     _ => None,
                 };
                 if let Some(at) = limited {
-                    return Some(("X0492", format!("`{t}` 的{at}带范围或长度限制")));
+                    return Some(("X0492", format!("{at} of `{t}` has a range or length limit")));
                 }
                 let inner: Vec<Ty> = match d.kind {
                     DefKind::Record => self.record_fields(id, args).unwrap_or_default().into_iter().map(|(_, x)| x).collect(),
@@ -1080,7 +1080,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     DefKind::Distinct => self.distinct_base(id).into_iter().collect(),
                     _ => Vec::new(),
                 };
-                inner.iter().find_map(|x| self.wire_bad(x, seen, used)).map(|(c, why)| (c, format!("`{t}` 里的 {why}")))
+                inner.iter().find_map(|x| self.wire_bad(x, seen, used)).map(|(c, why)| (c, format!("in `{t}`, {why}")))
             }
             _ => None,
         }
@@ -1088,42 +1088,42 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// 膜的字段（types.md 9.3）：类型能放进共享内存，偏移按类型对齐，字段之间不重叠。
     fn membrane_decl(&mut self, mb: &'w Membrane) {
-        let hint = "膜的字段只能是 Bool、整数、F32、F64，底层是它们的区分类型，以及字段都是这些类型的记录（types.md 9.3）";
+        let hint = "a field of a membrane can only be Bool, an integer, F32, F64, a distinct type of these, or a record whose fields are all of these types (types.md 9.3)";
         let mut spans: Vec<(u64, u64, &str)> = Vec::new();
         for fl in &mb.fields {
             let t = self.conv(self.f, &fl.ty, &[], true);
             if fl.ty.terms.iter().any(|tt| tt.refine.is_some()) {
                 self.report(
-                    diag("X0612", fl.ty.pos, format!("膜的字段 `{}` 的类型不能带范围或长度限制", fl.name.name))
-                        .hint("限制只在 X 里检查，开放这块内存的程序不知道它；需要时读出来以后自己检查"),
+                    diag("X0612", fl.ty.pos, format!("the type of membrane field `{}` cannot have a range or length limit", fl.name.name))
+                        .hint("limits are only checked in X, and the program that shares this memory does not know about them; check the value yourself after reading it"),
                 );
                 continue;
             }
             let lay = match self.shm_layout(&t, &mut HashMap::new()) {
                 Some(Ok(l)) => l,
                 Some(Err(why)) => {
-                    self.report(diag("X0612", fl.ty.pos, format!("膜的字段 `{}` 不能放进共享内存：{why}", fl.name.name)).hint(hint));
+                    self.report(diag("X0612", fl.ty.pos, format!("membrane field `{}` cannot be in shared memory: {why}", fl.name.name)).hint(hint));
                     continue;
                 }
                 None => continue,
             };
             let Some(at) = offset_value(&fl.offset) else {
-                self.report(diag("X0613", fl.name.pos, format!("膜的字段 `{}` 的偏移 {} 太大", fl.name.name, fl.offset)));
+                self.report(diag("X0613", fl.name.pos, format!("the offset of membrane field `{}`, {}, is too large", fl.name.name, fl.offset)));
                 continue;
             };
             let (size, align) = lay;
             if at % align != 0 {
                 self.report(
-                    diag("X0613", fl.name.pos, format!("膜的字段 `{}` 的偏移 {} 没有按 `{t}` 的对齐（{align} 字节）放", fl.name.name, fl.offset))
-                        .hint(format!("偏移要是 {align} 的整数倍；和对方程序里这个字段的实际位置核对一下")),
+                    diag("X0613", fl.name.pos, format!("the offset of membrane field `{}`, {}, does not fit the alignment of `{t}` ({align} bytes)", fl.name.name, fl.offset))
+                        .hint(format!("the offset must be a multiple of {align}; compare it with the actual position of this field in the other program")),
                 );
                 continue;
             }
             let end = at.saturating_add(size);
             if let Some(&(_, _, other)) = spans.iter().find(|(a, b, _)| at < *b && *a < end && size > 0) {
                 self.report(
-                    diag("X0614", fl.name.pos, format!("膜的字段 `{}`（{} 起 {size} 字节）和 `{other}` 重叠", fl.name.name, fl.offset))
-                        .hint("每个字节只能属于一个字段"),
+                    diag("X0614", fl.name.pos, format!("membrane field `{}` ({size} bytes from {}) overlaps `{other}`", fl.name.name, fl.offset))
+                        .hint("each byte can only belong to one field"),
                 );
                 continue;
             }
@@ -1140,7 +1140,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Int(k) => ok(u64::from(k.bits() / 8)),
             Ty::Float(FloatK::F32) => ok(4),
             Ty::Float(FloatK::F64) => ok(8),
-            Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Map(..) => Some(Err(format!("`{t}` 的内容在 X 的内存里，别的程序读不到"))),
+            Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Map(..) => Some(Err(format!("the contents of `{t}` are in the memory of X, where other programs cannot read them"))),
             Ty::Adt(id, args) => {
                 // None 只代表当前递归路径上的类型。兄弟字段复用已经算完的布局。
                 if let Some(layout) = seen.get(t) {
@@ -1153,7 +1153,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                             matches!(self.cx.item(&d), ItemKind::Distinct(dd) if dd.ty.terms.iter().any(|tt| tt.refine.is_some()))
                         });
                         if refined {
-                            return Some(Err(format!("区分类型 `{t}` 带范围或长度限制")));
+                            return Some(Err(format!("distinct type `{t}` has a range or length limit")));
                         }
                         let b = self.distinct_base(id)?;
                         self.shm_layout(&b, seen)
@@ -1165,25 +1165,25 @@ impl<'c, 'w> Fx<'c, 'w> {
                             match self.shm_layout(&ft, seen)? {
                                 Ok((sz, al)) => {
                                     let Some(end) = off.div_ceil(al).checked_mul(al).and_then(|start| start.checked_add(sz)) else {
-                                        return Some(Err(format!("记录 `{t}` 的大小超出范围")));
+                                        return Some(Err(format!("the size of record `{t}` is out of range")));
                                     };
                                     off = end;
                                     align = align.max(al);
                                 }
-                                Err(why) => return Some(Err(format!("记录 `{t}` 的字段 `{fname}`：{why}"))),
+                                Err(why) => return Some(Err(format!("field `{fname}` of record `{t}`: {why}"))),
                             }
                         }
                         Some(off.div_ceil(align).checked_mul(align).map(|size| (size, align))
-                            .ok_or_else(|| format!("记录 `{t}` 的大小超出范围")))
+                            .ok_or_else(|| format!("the size of record `{t}` is out of range")))
                     }
-                    _ => Some(Err(format!("`{t}` 的布局由 X 决定（带标签），别的程序不该按字节读写"))),
+                    _ => Some(Err(format!("X decides the layout of `{t}` (it has a tag), so other programs should not read or write its bytes"))),
                 };
                 if let Some(Ok(dimensions)) = layout {
                     seen.insert(t.clone(), Some(dimensions));
                 }
                 layout
             }
-            _ => Some(Err(format!("`{t}` 不是共享内存支持的类型"))),
+            _ => Some(Err(format!("`{t}` is not a type that shared memory supports"))),
         }
     }
 
@@ -1373,7 +1373,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             None => Ty::Unit,
         };
         Signature {
-            label: format!("工具 `{}`", t.name.name),
+            label: format!("tool `{}`", t.name.name),
             params,
             ret,
             pay: t.uses.contains(&Effect::Pay),
@@ -1404,7 +1404,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let all: Vec<String> = s.generics.iter().map(|(n, _)| n.clone()).collect();
                 s.recv = Some(self.conv(file, ty, &all, false));
                 s.recv_mut = *mutable;
-                s.label = format!("方法 `{}`", fd.sig.name.name);
+                s.label = format!("method `{}`", fd.sig.name.name);
                 s
             }
             _ => self.fn_sig(file, &fd.sig, &[]),
@@ -1528,8 +1528,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             return;
         }
         self.report(
-            diag("X0340", name.pos, format!("{what} `{}` 要返回 {ret}，但可能走到结尾也没有 return", name.name))
-                .hint("在每条路径的最后写 `return 值`；确实走不到的地方写 `fail(\"原因\")`"),
+            diag("X0340", name.pos, format!("{what} `{}` must return {ret}, but it may reach the end without a return", name.name))
+                .hint("end every path with `return value`; where the code can never get to, write `fail(\"reason\")`"),
         );
     }
 
@@ -1565,7 +1565,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.loops = 0;
         self.push();
         if let Some((n, t, m)) = recv {
-            self.bind(&n, t, m, "接收者");
+            self.bind(&n, t, m, "the receiver");
         }
         if fd.native {
             // 原生函数只有签名（std.md 第 1 节）。
@@ -1573,22 +1573,22 @@ impl<'c, 'w> Fx<'c, 'w> {
             let pos = fd.sig.name.pos;
             if !self.cx.w.is_std(self.m) {
                 self.report(
-                    diag("X0164", pos, format!("`native fn {}` 只能写在标准库里", fd.sig.name.name))
-                        .hint("原生函数由标准库的原生部分实现；自己的代码请写成带函数体的 fn"),
+                    diag("X0164", pos, format!("`native fn {}` can only be used in the standard library", fd.sig.name.name))
+                        .hint("native functions are implemented by the native part of the standard library; in your own code write a fn with a body"),
                 );
             } else if (!fd.sig.generics.is_empty() && self.cx.w.std_mods.get("json") != Some(&self.m)) || !fd.sig.uses.is_empty() {
                 // `std.json` 的几个由降级按实际的类型生成（std.md 第 9 节）。
-                self.report(diag("X0164", pos, "native fn 不能有泛型参数，也不能写 uses"));
+                self.report(diag("X0164", pos, "a native fn cannot have type parameters or uses"));
             }
             self.gens = saved;
             return;
         }
         for (n, t) in params {
-            self.bind(&n, t, false, "参数");
+            self.bind(&n, t, false, "a parameter");
         }
         self.block(&fd.body);
         self.pop();
-        self.missing_return(&ret, &fd.body, &fd.sig.name, "函数");
+        self.missing_return(&ret, &fd.body, &fd.sig.name, "function");
         self.gens = saved;
     }
 
@@ -1608,7 +1608,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.loops = 0;
         self.push();
         for (n, t) in &params {
-            self.bind(n, t.clone(), false, "参数");
+            self.bind(n, t.clone(), false, "a parameter");
         }
         self.block(&a.forward);
         self.pop();
@@ -1616,10 +1616,10 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.body = Body { strand_code, ..Body::new(Kind::ActBwd, Ty::Unit) };
         self.push();
         for (n, t) in params {
-            self.bind(&n, t, false, "参数");
+            self.bind(&n, t, false, "a parameter");
         }
         if let Some(b) = &a.backward_arg {
-            self.bind(&b.name, ret, false, "backward 的绑定");
+            self.bind(&b.name, ret, false, "a backward binding");
         }
         self.block(&a.backward);
         self.pop();
@@ -1643,25 +1643,25 @@ impl<'c, 'w> Fx<'c, 'w> {
         let has_apply = t.body.stmts.iter().any(|s| matches!(s.kind, StmtKind::Apply { .. }));
         if has_draft && preview.is_none() {
             self.report(
-                diag("X0407", t.name.pos, format!("工具 `{}` 有 draft，返回类型要写成 Preview[草稿的类型]", t.name.name))
-                    .hint("例如 `-> Preview[Snapshot[Gray8]]`"),
+                diag("X0407", t.name.pos, format!("tool `{}` has a draft, so its return type must be Preview[type of the draft]", t.name.name))
+                    .hint("such as `-> Preview[Snapshot[Gray8]]`"),
             );
         }
         if preview.is_some() && !(has_draft && has_apply) {
             self.report(
-                diag("X0407", t.name.pos, format!("工具 `{}` 返回 Preview，要写 draft 和 apply", t.name.name))
-                    .hint("draft 里用 return 交出草稿，apply(草稿) 里提交"),
+                diag("X0407", t.name.pos, format!("tool `{}` returns Preview, so it needs draft and apply", t.name.name))
+                    .hint("hand over the draft with return in draft, and submit it in apply(draft)"),
             );
         }
-        let hint = "模型用 JSON 传参数、看结果（agent.md 第 2 节）；接口、膜、线、函数编码不了，Option 里面的值也不能是会编码成 null 的类型（Unit、RangeErr、OverBudget、Option）；任意的 JSON 写成 String，在工具里用 json.parse 解析";
+        let hint = "the model sends arguments and reads results as JSON (agent.md section 2); interfaces, membranes, strands and functions cannot be encoded, and the value in an Option cannot be a type that may be encoded as null (Unit, RangeErr, OverBudget, Option); for JSON of any shape use String and parse it in the tool with json.parse";
         for (p, (_, ty)) in t.params.iter().zip(&params) {
             if let Some(why) = self.tool_json_bad(ty) {
-                self.report(diag("X0409", p.ty.pos, format!("工具 `{}` 的参数 `{}` 不能编码成 JSON：{why}", t.name.name, p.name.name)).hint(hint));
+                self.report(diag("X0409", p.ty.pos, format!("parameter `{1}` of tool `{0}` cannot be encoded as JSON: {why}", t.name.name, p.name.name)).hint(hint));
             }
         }
         if let Some(r) = &t.ret {
             if let Some(why) = self.tool_json_bad(&ret) {
-                self.report(diag("X0409", r.pos, format!("工具 `{}` 的结果不能编码成 JSON：{why}", t.name.name)).hint(hint));
+                self.report(diag("X0409", r.pos, format!("the result of tool `{}` cannot be encoded as JSON: {why}", t.name.name)).hint(hint));
             }
         }
         self.body = Body {
@@ -1675,12 +1675,12 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.loops = 0;
         self.push();
         for (n, ty) in params {
-            self.bind(&n, ty, false, "参数");
+            self.bind(&n, ty, false, "a parameter");
         }
         self.block(&t.body);
         self.pop();
         if preview.is_none() && !has_draft {
-            self.missing_return(&ret, &t.body, &t.name, "工具");
+            self.missing_return(&ret, &t.body, &t.name, "tool");
         }
     }
 
@@ -1750,10 +1750,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             Some(k) => self.conv(self.f, &k.ty, &[], false),
             None => {
                 let dg = if is_var {
-                    diag("X0412", mg.keep.pos, format!("`{n}` 是 var，换线时不交接，不能写 migrate"))
-                        .hint(format!("要在换线时保留它，把它改成 `keep {n}: ...`"))
+                    diag("X0412", mg.keep.pos, format!("`{n}` is a var, which is not handed over when the strand is replaced, so it cannot have a migrate"))
+                        .hint(format!("to preserve it when the strand is replaced, change it to `keep {n}: ...`"))
                 } else {
-                    diag("X0412", mg.keep.pos, format!("这根线没有叫 `{n}` 的 keep"))
+                    diag("X0412", mg.keep.pos, format!("this strand has no keep named `{n}`"))
                 };
                 self.report(dg);
                 Ty::Unknown
@@ -1762,8 +1762,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         if keep.is_some() && !matches!(from, Ty::Unknown) {
             if from == ret {
                 self.report(
-                    diag("X0413", mg.from.pos, format!("迁移的来源和 keep `{n}` 现在的类型相同，这个 migrate 不会被用到"))
-                        .hint("类型没变时换线会原样带过去；from 后面写旧版本的类型"),
+                    diag("X0413", mg.from.pos, format!("the type this migrate comes from is the same as the current type of keep `{n}`, so the migrate would never be used"))
+                        .hint("a value whose type has not changed is carried over as it is; after from write the type of the old version"),
                 );
             } else {
                 // 同一个 keep 的、来源类型相同的 migrate 只能有一个。
@@ -1771,7 +1771,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 for mm in earlier {
                     if let MemberKind::Migrate(o) = &mm.kind {
                         if o.keep.name == *n && self.conv(self.f, &o.from, &[], false) == from {
-                            self.report(diag("X0413", mg.from.pos, format!("keep `{n}` 已经有一个来源是 {from} 的 migrate")));
+                            self.report(diag("X0413", mg.from.pos, format!("keep `{n}` already has a migrate from {from}")));
                             break;
                         }
                     }
@@ -1781,7 +1781,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.body = Body::new(Kind::Migrate, ret.clone());
         self.migrating = true;
         self.push();
-        self.bind(&mg.binding.name, from, false, "migrate 的绑定");
+        self.bind(&mg.binding.name, from, false, "a migrate binding");
         self.block(&mg.body);
         self.pop();
         self.migrating = false;
@@ -1793,7 +1793,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         if !self.migrating || matches!(mb, Member::Const(_)) {
             return false;
         }
-        self.report(diag("X0414", pos, format!("migrate 里不能用线的成员 `{n}`")).hint(MIGRATE_HINT));
+        self.report(diag("X0414", pos, format!("migrate cannot use `{n}`, a member of the strand")).hint(MIGRATE_HINT));
         true
     }
 
@@ -1803,8 +1803,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         let n = &d.dep.name;
         if matches!(self.member(n), Some(Member::Need { many: true, .. })) {
             self.report(
-                diag("X0455", d.dep.pos, format!("`{n}` 可能对应几根线，不能写 `during {n}`"))
-                    .hint("要在某一根来去时做事，让那根线自己在织入体里调用你提供的接口，用 act 登记，走的时候自动撤销"),
+                diag("X0455", d.dep.pos, format!("`{n}` may stand for several strands, so `during {n}` is not possible"))
+                    .hint("to act when one of them comes or goes, let that strand call an interface you provide in its weave block and register with an act, which is undone when it leaves"),
             );
         }
         self.during.push(n.clone());
@@ -1863,8 +1863,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         // 报过太长的类型当作不知道，用到它的也推断不出来。
         if self.long != Some(self.owner) {
             self.report(
-                diag("X0323", name.pos, format!("推断不出 `{}` 的类型", name.name))
-                    .hint("写出类型，例如 `var xs: List[I64] = []`、`const r: Result[I64, ParseErr] = ok(1)`"),
+                diag("X0323", name.pos, format!("cannot infer the type of `{}`", name.name))
+                    .hint("write the type, such as `var xs: List[I64] = []` or `const r: Result[I64, ParseErr] = ok(1)`"),
             );
         }
         z.map(&|x| matches!(x, Ty::Var(_)).then_some(Ty::Unknown))
@@ -1922,7 +1922,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             self.long_const(c);
             if self.cx.consts.borrow().loops.contains(&key(c)) {
                 self.report(
-                    diag("X0327", c.name.pos, format!("常量 `{}` 的值绕了一圈又用到它自己，算不出来", c.name.name)).hint("把其中一个常量写成具体的值"),
+                    diag("X0327", c.name.pos, format!("the value of constant `{}` uses the constant itself in a circle, so it cannot be computed", c.name.name)).hint("write one of these constants as an actual value"),
                 );
             }
         }
@@ -1944,34 +1944,34 @@ impl<'c, 'w> Fx<'c, 'w> {
                     Ty::Unknown | Ty::Never => (Ty::Unknown, Some(Ty::Unknown)),
                     other => {
                         self.report(
-                            diag("X0351", c.value.pos, format!("else 只能用于 Option 或 Result，这里是 {other}"))
-                                .hint("值一定存在时直接写 `const x = 值`"),
+                            diag("X0351", c.value.pos, format!("else only works for Option or Result, this is {other}"))
+                                .hint("when there is always a value, write just `const x = value`"),
                         );
                         (Ty::Unknown, Some(Ty::Unknown))
                     }
                 };
                 if let (Some(b), None) = (&el.binding, &errt) {
                     self.report(
-                        diag("X0351", b.pos, format!("Option 没有错误值，else 后面不能写 `|{}|`", b.name)).hint("删掉 `|...|`，写成 `else { ... }`"),
+                        diag("X0351", b.pos, format!("an Option has no error value, so `|{}|` cannot follow else", b.name)).hint("remove `|...|` and write `else { ... }`"),
                     );
                 }
                 self.push();
                 if let Some(b) = &el.binding {
-                    self.bind(&b.name, errt.clone().unwrap_or(Ty::Unknown), false, "else 的绑定");
+                    self.bind(&b.name, errt.clone().unwrap_or(Ty::Unknown), false, "an else binding");
                 }
                 self.block(&el.body);
                 self.pop();
                 if !Self::diverges(&el.body) {
                     self.report(
-                        diag("X0341", el.body.pos, format!("else 块走到结尾后会继续往下执行，这时 `{}` 没有值", c.name.name))
-                            .hint("else 块的最后要写 return、fail(...)、break 或 continue"),
+                        diag("X0341", el.body.pos, format!("after the end of the else block the code would go on, but `{}` has no value then", c.name.name))
+                            .hint("end the else block with return, fail(...), break or continue"),
                     );
                 }
                 match &declared {
                     Some(d) => {
                         if !self.inf.assign(&inner, d) {
                             let (a, x) = (self.zonk(&inner), self.zonk(d));
-                            self.report(diag("X0320", c.value.pos, format!("这里需要 {x}，else 前面的值取出来是 {a}")));
+                            self.report(diag("X0320", c.value.pos, format!("expected {x}, but the value taken out before else is {a}")));
                         }
                         d.clone()
                     }
@@ -1982,7 +1982,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         let t = self.settle(t, &c.name);
         self.typed.binds.insert(key(&c.name), t.clone());
         if local {
-            self.bind(&c.name.name, t, false, "常量");
+            self.bind(&c.name.name, t, false, "a constant");
         }
     }
 
@@ -2001,7 +2001,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 };
                 let t = self.settle(t, name);
                 self.typed.binds.insert(key(name), t.clone());
-                self.bind(&name.name, t, true, "变量");
+                self.bind(&name.name, t, true, "a variable");
             }
             StmtKind::Set { place, value } => self.set(place, value),
             StmtKind::RevAssign { place, value } => self.rev_assign(place, value, s.pos),
@@ -2033,7 +2033,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             StmtKind::Break | StmtKind::Continue => {
                 if self.loops == 0 {
                     let kw = if matches!(s.kind, StmtKind::Break) { "break" } else { "continue" };
-                    self.report(diag("X0342", s.pos, format!("`{kw}` 只能写在 for / while 里")).hint("要结束函数用 return"));
+                    self.report(diag("X0342", s.pos, format!("`{kw}` can only be used in for / while")).hint("to end the function use return"));
                 }
             }
             StmtKind::Require(e) | StmtKind::Expect(e) => {
@@ -2044,8 +2044,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     self.expr(lhs, None);
                     self.expr(rhs, None);
                     self.report(
-                        diag("X0615", e.pos, "`wait` 后面只能写时长，或者 `膜.字段 != 旧值`")
-                            .hint("等别的条件：先读一次 `var now = ide.seq`，再循环 `while now < 3 { set now = wait ide.seq != now }`"),
+                        diag("X0615", e.pos, "`wait` can only be followed by a length of time or by `membrane.field != old_value`")
+                            .hint("to wait for another condition, read it once with `var now = ide.seq`, then loop: `while now < 3 { set now = wait ide.seq != now }`"),
                     );
                 }
                 _ => {
@@ -2057,7 +2057,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let it = self.fire(action, compensate.as_ref(), bind.is_some(), *after_quiet, s.pos);
                 if let Some(b) = bind {
                     self.typed.binds.insert(key(b), it.clone());
-                    self.bind(&b.name, it, false, "常量");
+                    self.bind(&b.name, it, false, "a constant");
                 }
             }
             StmtKind::Draft(b) => {
@@ -2068,7 +2068,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.loops = 0;
                 self.block(b);
                 if !matches!(t, Ty::Unknown | Ty::Unit) && !Self::diverges(b) {
-                    self.report(diag("X0340", s.pos, format!("draft 要用 return 交出草稿（{t}）")).hint("在 draft 的最后写 `return 草稿`"));
+                    self.report(diag("X0340", s.pos, format!("draft must hand over the draft with return ({t})")).hint("end draft with `return draft_value`"));
                 }
                 self.loops = loops;
                 self.body = saved;
@@ -2078,7 +2078,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let t = saved.preview.clone().unwrap_or(Ty::Unknown);
                 self.body = Body { pay: saved.pay, fire: saved.fire, reweave: saved.reweave, strand_code: saved.strand_code, ..Body::new(Kind::Apply, Ty::Unit) };
                 self.push();
-                self.bind(&binding.name, t, false, "apply 的绑定");
+                self.bind(&binding.name, t, false, "an apply binding");
                 self.block(body);
                 self.pop();
                 self.body = saved;
@@ -2113,8 +2113,8 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn unhandled(&mut self, t: &Ty, pos: Pos) {
         if matches!(self.zonk(t), Ty::Res(..)) {
             self.report(
-                diag("X0353", pos, "这个 Result 没有处理：出错时错误会被悄悄丢掉")
-                    .hint("用 `?` 交给调用方，用 `match` 分别处理，或者写成 `const x = ... else { ... }`"),
+                diag("X0353", pos, "this Result is not handled: if it fails, the error is silently lost")
+                    .hint("pass it to the caller with `?`, handle the cases with `match`, or write `const x = ... else { ... }`"),
             );
         }
     }
@@ -2124,11 +2124,11 @@ impl<'c, 'w> Fx<'c, 'w> {
         match (v, &ret) {
             (None, Ty::Unit | Ty::Unknown) => {}
             (None, r) => {
-                self.report(diag("X0320", pos, format!("这里要返回一个 {r}")).hint("写成 `return 值`"));
+                self.report(diag("X0320", pos, format!("this must return {r}")).hint("write `return value`"));
             }
             (Some(e), Ty::Unit) => {
                 self.expr(e, None);
-                self.report(diag("X0320", e.pos, "这里没有返回值，return 后面不能带值").hint("要返回值，先在签名里写 `-> 类型`"));
+                self.report(diag("X0320", e.pos, "there is no return value here, so return cannot have a value").hint("to return a value, first write `-> Type` in the signature"));
             }
             (Some(e), r) => {
                 let r = r.clone();
@@ -2143,12 +2143,12 @@ impl<'c, 'w> Fx<'c, 'w> {
         let n = &k.name;
         let std = |m: ModId| self.cx.w.std_mods.values().any(|&x| x == m);
         let dg = match &ty {
-            Ty::Membrane(_) => diag("X0455", k.pos, format!("`{n}` 是膜，不能写 many")).hint("many 只用在接口上：几根线提供同一个接口"),
+            Ty::Membrane(_) => diag("X0455", k.pos, format!("`{n}` is a membrane, so it cannot be many")).hint("many is only for interfaces: several strands that provide the same interface"),
             Ty::Iface(id) if std(id.m) => {
-                diag("X0455", k.pos, format!("标准库的接口 `{}` 不能写 many", id.name)).hint("它由宿主提供，只有一份：去掉 many")
+                diag("X0455", k.pos, format!("`{}`, an interface of the standard library, cannot be many", id.name)).hint("the host provides it, and there is only one: remove many")
             }
             Ty::Iface(_) if optional => {
-                diag("X0455", k.pos, format!("`{n}` 写了 many，不能再写 optional")).hint("many 的依赖一个都没有时也照常运行，循环一次都不执行：去掉 optional")
+                diag("X0455", k.pos, format!("`{n}` is many, so it cannot be optional as well")).hint("a many dependency also works when there are none, and the loop then does nothing: remove optional")
             }
             _ => return,
         };
@@ -2164,8 +2164,8 @@ impl<'c, 'w> Fx<'c, 'w> {
     /// 不能用在 `for ... in` 以外的 `many` 依赖。
     fn many_misuse(&mut self, n: &str, pos: Pos) {
         self.report(
-            diag("X0455", pos, format!("`{n}` 可能对应几根线，只能写在 `for ... in {n}` 里"))
-                .hint(format!("挨个调用：`for one in {n} {{ one.成员(...) }}`；一根都没有时循环一次都不执行（types.md 9.6）")),
+            diag("X0455", pos, format!("`{n}` may stand for several strands, so it can only be used in `for ... in {n}`"))
+                .hint(format!("call them one by one: `for one in {n} {{ one.member(...) }}`; when there are none, the loop does nothing (types.md 9.6)")),
         );
     }
 
@@ -2181,7 +2181,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 if self.same(&l, &r, iter.pos) {
                     let z = self.zonk(&l);
                     if !matches!(z, Ty::Int(_) | Ty::Unknown) {
-                        self.report(diag("X0320", iter.pos, format!("范围的两端要是整数，这里是 {z}")));
+                        self.report(diag("X0320", iter.pos, format!("both ends of a range must be integers, this is {z}")));
                     }
                     z
                 } else {
@@ -2195,15 +2195,15 @@ impl<'c, 'w> Fx<'c, 'w> {
                     t @ Ty::Iface(_) if many.is_some() => t,
                     Ty::Unknown | Ty::Never => Ty::Unknown,
                     Ty::Map(..) => {
-                        self.report(diag("X0320", iter.pos, "for 不能直接遍历 Map").hint("遍历 `m.keys()` 或 `m.values()`"));
+                        self.report(diag("X0320", iter.pos, "for cannot go over a Map directly").hint("go over `m.keys()` or `m.values()`"));
                         Ty::Unknown
                     }
                     Ty::Str => {
-                        self.report(diag("X0320", iter.pos, "for 不能直接遍历 String").hint("遍历字符用 `s.chars()`"));
+                        self.report(diag("X0320", iter.pos, "for cannot go over a String directly").hint("to go over the characters use `s.chars()`"));
                         Ty::Unknown
                     }
                     other => {
-                        self.report(diag("X0320", iter.pos, format!("for 只能遍历 List 或范围（a..b），这里是 {other}")));
+                        self.report(diag("X0320", iter.pos, format!("for can only go over a List or a range (a..b), this is {other}")));
                         Ty::Unknown
                     }
                 }
@@ -2211,7 +2211,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         };
         self.loops += 1;
         self.push();
-        self.bind(&var.name, vt, false, "for 变量");
+        self.bind(&var.name, vt, false, "a for variable");
         if let Some(l) = self.scopes.last_mut().and_then(|s| s.last_mut()) {
             l.many = many;
         }
@@ -2230,16 +2230,16 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 if let Some(mb) = self.member(n) {
                     let (mutable, what) = match mb {
-                        Member::Var(_) => (true, "线的字段"),
-                        Member::Keep(_) => (true, "线的 keep 状态"),
-                        Member::Const(_) => (false, "线的常量"),
-                        Member::Need { .. } => (false, "依赖"),
+                        Member::Var(_) => (true, "a field of the strand"),
+                        Member::Keep(_) => (true, "a keep state of the strand"),
+                        Member::Const(_) => (false, "a constant of the strand"),
+                        Member::Need { .. } => (false, "a dependency"),
                         Member::Give(_) => (false, "give"),
-                        Member::Callable(_) => (false, "函数"),
+                        Member::Callable(_) => (false, "a function"),
                     };
                     return Root::Member { name: n.clone(), mutable, what };
                 }
-                Root::Fixed { name: n.clone(), what: "顶层常量" }
+                Root::Fixed { name: n.clone(), what: "a top-level constant" }
             }
             ExprKind::Field { base, name } => {
                 if matches!(base.kind, ExprKind::SelfRef) {
@@ -2270,8 +2270,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             _ => return,
         };
         self.report(
-            diag("X0430", pos, format!("together 的各项同时进行，不能修改块外的 `{name}`"))
-                .hint("让每一项只返回结果，等 together 结束后再统一修改"),
+            diag("X0430", pos, format!("the items of together run at the same time, so they cannot change `{name}` outside the block"))
+                .hint("let every item only return its result, and make the changes after together"),
         );
     }
 
@@ -2280,18 +2280,18 @@ impl<'c, 'w> Fx<'c, 'w> {
             Root::Local { mutable: false, what, name, .. } => (name, *what),
             Root::Member { mutable: false, what, name } | Root::Fixed { what, name } => (name, *what),
             Root::Member { mutable: true, name, .. } if self.body.kind == Kind::Draft => {
-                let msg = format!("草稿是只读的，draft 里不能修改线的字段 `{name}`");
-                self.report(diag("X0712", pos, msg).hint("修改放到 apply 里"));
+                let msg = format!("a draft is read-only, so draft cannot change `{name}`, a field of the strand");
+                self.report(diag("X0712", pos, msg).hint("make the change in apply"));
                 return;
             }
             _ => return,
         };
         let hint = match what {
-            "接收者" => "要修改接收者，写成 `(var 名字: 类型)`".to_string(),
-            "常量" | "变量" => "要修改就把它声明成 var".to_string(),
-            _ => format!("{what}不能修改；需要可变的值就另外声明一个 var"),
+            "the receiver" => "to change the receiver write `(var name: Type)`".to_string(),
+            "a constant" | "a variable" => "to change it, declare it with var".to_string(),
+            _ => format!("{what} cannot be changed; if you need a value that changes, declare another var"),
         };
-        self.report(diag(code, pos, format!("`{name}` 是{what}，不能{what_op}")).hint(hint));
+        self.report(diag(code, pos, format!("`{name}` is {what}, so it cannot be {what_op}")).hint(hint));
     }
 
     fn set(&mut self, place: &'w Expr, value: &'w Expr) {
@@ -2301,7 +2301,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     self.expr(place, None);
                     self.expr(value, None);
                     self.report(
-                        diag("X0611", place.pos, "膜的字段要用 <~ 修改，不能用 set").hint("写成 `字段 <~ 值`，拆出时会自动复原"),
+                        diag("X0611", place.pos, "a membrane field is changed with <~, not with set").hint("write `field <~ value`; it is restored when the strand is removed"),
                     );
                     return;
                 }
@@ -2320,7 +2320,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
         let root = self.root(place);
         self.note_write(&root, place);
-        self.immutable(&root, place.pos, "X0712", "修改");
+        self.immutable(&root, place.pos, "X0712", "changed");
         self.outer_change(&root, place.pos);
         let vt = self.check(value, &pt);
         if matches!(root, Root::Member { mutable: true, .. }) && self.body.strand_code {
@@ -2339,8 +2339,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             return;
         }
         self.report(
-            diag("X0710", value.pos, "这个值在这次调用结束后就会被回收，存进线里要写 copy(...)")
-                .hint("写成 `copy(值)`，把它复制进线的内存区（types.md 7.1）"),
+            diag("X0710", value.pos, "this value is freed at the end of this call; to store it in the strand write copy(...)")
+                .hint("write `copy(value)` to copy it into the memory of the strand (types.md 7.1)"),
         );
     }
 
@@ -2356,13 +2356,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         };
         if !on_membrane {
             self.report(
-                diag("X0615", field.pos, "`wait ... != ...` 的左边要是膜的一个字段")
-                    .hint("例如 `wait ide.seq != last`；只有膜的字段会通知变化。别的条件写成循环：`while a == b { wait 50ms }`"),
+                diag("X0615", field.pos, "the left side of `wait ... != ...` must be a field of a membrane")
+                    .hint("such as `wait ide.seq != last`; only membrane fields report changes. For another condition write a loop: `while a == b { wait 50ms }`"),
             );
         } else if !matches!(ft, Ty::Unknown) && !self.scalar(&ft) {
             self.report(
-                diag("X0615", field.pos, format!("只能等整数、小数、Bool 字段，`{ft}` 不行"))
-                    .hint("记录可能只写了一半；让对方写完以后把一个序号字段加一，等那个序号"),
+                diag("X0615", field.pos, format!("only fields of an integer, a float or Bool can be waited for, not {ft}"))
+                    .hint("a record may be only half written; let the other side add one to a sequence field when it has finished, and wait for that field"),
             );
         }
         self.check(old, &ft);
@@ -2393,14 +2393,14 @@ impl<'c, 'w> Fx<'c, 'w> {
                     _ => None,
                 });
                 let Some((file, fl)) = found else {
-                    self.report(diag("X0330", name.pos, format!("膜 `{}` 没有叫 `{}` 的字段", id.name, name.name)));
+                    self.report(diag("X0330", name.pos, format!("membrane `{}` has no field named `{}`", id.name, name.name)));
                     self.expr(value, None);
                     return;
                 };
                 if fl.access == Access::Read {
                     self.report(
-                        diag("X0610", name.pos, format!("膜的字段 `{}` 是只读的（read），不能用 <~ 修改", name.name))
-                            .hint("只能读取它；要修改，得由膜的提供方把字段改成 write"),
+                        diag("X0610", name.pos, format!("membrane field `{}` is read-only (read), so it cannot be changed with <~", name.name))
+                            .hint("it can only be read; to change it, the provider of the membrane has to make the field write"),
                     );
                 }
                 let ft = self.conv(file, &fl.ty, &[], false);
@@ -2419,11 +2419,11 @@ impl<'c, 'w> Fx<'c, 'w> {
         let inner = !std::ptr::eq(root, place)
             && matches!(&root.kind, ExprKind::Name(n) if matches!(self.member(n), Some(Member::Need { ty: Ty::Membrane(_), .. })));
         let hint = if inner {
-            "<~ 一次写整个膜字段：先读出整个字段，改好再写回，例如 `e.pos <~ Vec2 { x: 1.0, y: e.pos.y }`"
+            "<~ writes a whole membrane field: read the field, change the value, then write it back, such as `e.pos <~ Vec2 { x: 1.0, y: e.pos.y }`"
         } else {
-            "线自己的变量用 set 修改；<~ 只用于膜的字段，拆出时会自动复原"
+            "change a variable of the strand with set; <~ is only for membrane fields, which are restored when the strand is removed"
         };
-        self.report(diag("X0611", place.pos, "<~ 的目标要是膜的可写字段").hint(hint));
+        self.report(diag("X0611", place.pos, "the target of <~ must be a writable field of a membrane").hint(hint));
         self.expr(value, None);
     }
 
@@ -2446,40 +2446,40 @@ impl<'c, 'w> Fx<'c, 'w> {
         };
         if banned {
             let place = match k {
-                Weave => "织入体",
-                During => "during 块",
-                ActFwd | ActBwd => "act 的 forward / backward",
-                Draft => "draft（草稿是只读的）",
-                Lambda => "lambda",
-                Init => "常量和字段的初始值",
+                Weave => "a weave block",
+                During => "a during block",
+                ActFwd | ActBwd => "the forward or backward of an act",
+                Draft => "draft (a draft is read-only)",
+                Lambda => "a lambda",
+                Init => "the initial value of a constant or field",
                 Migrate => "migrate",
-                Fn => "函数",
-                Tool => "工具",
+                Fn => "a function",
+                Tool => "a tool",
                 Apply => "apply",
-                Test => "test",
+                Test => "a test",
             };
             let hint = match (eff, k) {
-                (Eff::Rev, _) => "<~ 只能写在织入体和 during 里，拆出时自动复原",
-                (_, Weave | During | ActFwd | ActBwd) => "这里的效应要能完整撤销；不可撤销的动作写到线的 fn 或 tool 里",
-                _ => "把它移到函数或工具里",
+                (Eff::Rev, _) => "<~ can only be used in a weave block and in during; it is restored when the strand is removed",
+                (_, Weave | During | ActFwd | ActBwd) => "everything here must be fully undoable; do what cannot be undone in a fn or tool of the strand",
+                _ => "move it to a function or a tool",
             };
-            self.report(diag("X0442", pos, format!("{place}里不能写 {kw}")).hint(hint));
+            self.report(diag("X0442", pos, format!("{kw} cannot be used in {place}")).hint(hint));
             return;
         }
         // 换自己要记在这次调用上：同时进行的分支里分不清先后，撤销、静止时的动作又在调用结束以后才执行。
         // 换别的线还不能写在 `trial`、`hold`、`pay` 里，要连着调用的函数一起看，在 waits.rs 里查。
         if eff == Eff::Reweave {
             let place = if self.together.is_some() {
-                Some("together 的各项")
+                Some("an item of together")
             } else if self.implicit {
-                Some("undo、compensate 后面的动作")
+                Some("the action after undo or compensate")
             } else if self.quiet {
-                Some("after quiet 的动作")
+                Some("the action of after quiet")
             } else {
                 None
             };
             if let Some(p) = place {
-                self.report(diag("X0442", pos, format!("{p}里不能写 reweave")).hint("换线写在工具或函数里，单独一行"));
+                self.report(diag("X0442", pos, format!("reweave cannot be used in {p}")).hint("replace strands in a tool or function, in a statement of its own"));
                 return;
             }
         }
@@ -2494,8 +2494,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         };
         if missing {
             self.report(
-                diag("X0441", pos, format!("用了 {kw}，签名却没写 uses {kw}"))
-                    .hint(format!("在签名的返回类型后面加上 `uses {kw}`（几种都有就用逗号隔开，例如 `uses pay, fire`）")),
+                diag("X0441", pos, format!("{kw} is used, but the signature does not have uses {kw}"))
+                    .hint(format!("add `uses {kw}` after the return type in the signature (separate several with commas, such as `uses pay, fire`)")),
             );
         }
     }
@@ -2514,16 +2514,16 @@ impl<'c, 'w> Fx<'c, 'w> {
         let n = &k.name;
         if many {
             self.report(
-                diag("X0444", k.pos, format!("`{n}` 可能有好几根线，不能按键换")).hint("写出要换的那根线的全名：同一个块里 `retire 全名`、`insert 路径`（types.md 8.8）"),
+                diag("X0444", k.pos, format!("`{n}` may be several strands, so they cannot be replaced by key")).hint("write the full name of the strand to replace: `retire full_name` and `insert path` in the same block (types.md 8.8)"),
             );
             return;
         }
         if matches!(ty, Ty::Membrane(_)) {
-            self.report(diag("X0444", k.pos, format!("`{n}` 是膜，不能换")).hint("能换的是提供接口的线：写接口依赖的键"));
+            self.report(diag("X0444", k.pos, format!("`{n}` is a membrane, so it cannot be replaced")).hint("only a strand that provides an interface can be replaced: write the key of an interface dependency"));
         } else if !optional {
             self.report(
-                diag("X0444", k.pos, format!("必需的依赖 `{n}` 不能在这里换：换的时候这根线自己也要停，等不到结果"))
-                    .hint(format!("把 `need {n}` 改成 `optional`，用 `during {n} {{ ... }}` 使用它")),
+                diag("X0444", k.pos, format!("the required dependency `{n}` cannot be replaced here: this strand would stop as well and never get the result"))
+                    .hint(format!("change `need {n}` to `optional`, and use it with `during {n} {{ ... }}`")),
             );
         }
     }
@@ -2535,8 +2535,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             return false;
         }
         self.report(
-            diag("X0320", x.pos, format!("`retire` 后面要写线的全名（String），`{n}` 是依赖的键"))
-                .hint("写成 `retire \"模块.线名\"`；能拆的只有这根线自己插入的，`upgrade.inserted()` 列得出来"),
+            diag("X0320", x.pos, format!("expected the full name of a strand (String) after `retire`, but `{n}` is the key of a dependency"))
+                .hint("write `retire \"module.Strand\"`; only strands that this strand inserted can be removed, and `upgrade.inserted()` lists them"),
         );
         true
     }
@@ -2548,42 +2548,42 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
         if wraps.undo {
             if sig.act {
-                self.report(diag("X0440", pos, format!("{l} 是 act，自带撤销，不用再写 undo")).hint("删掉 undo 部分，写成 `do 调用`"));
+                self.report(diag("X0440", pos, format!("{l} is an act and brings its own undo, so undo is not needed")).hint("remove the undo part and write `do call`"));
             } else if sig.pay || sig.fire || sig.reweave {
-                self.report(diag("X0440", pos, format!("do ... undo 只能用于普通函数，{l} 带 {}", uses_text(sig))));
+                self.report(diag("X0440", pos, format!("do ... undo only works for an ordinary function, but {l} has {}", uses_text(sig))));
             }
             return;
         }
         if sig.act && !wraps.do_ && !self.implicit {
             self.report(
-                diag("X0440", pos, format!("调用可撤销操作 {l} 要写 do"))
-                    .hint("写成 `do 调用`，拆出时会自动撤销")
+                diag("X0440", pos, format!("a call to act {l} needs do"))
+                    .hint("write `do call`; it is undone when the strand is removed")
                     .fix(Fix { line: pos.line, col: pos.col, len: 0, replace: "do ".into() }),
             );
         }
         if wraps.do_ && !sig.act {
             self.report(
-                diag("X0440", pos, format!("{l} 不是可撤销操作（act），不能直接写 do"))
-                    .hint("普通函数需要撤销时，写成 `do 调用 undo 撤销动作`"),
+                diag("X0440", pos, format!("{l} is not an act, so do alone is not possible"))
+                    .hint("to make an ordinary function undoable write `do call undo undo_action`"),
             );
         }
         if sig.fire && !wraps.fire && !self.implicit {
             self.report(
-                diag("X0411", pos, format!("{l} 是不可撤销的动作（uses fire），调用要写 fire ... compensate ..."))
-                    .hint("写成 `fire 调用 compensate 补救动作`；确实没有补救办法就写 `compensate none`"),
+                diag("X0411", pos, format!("{l} cannot be undone (uses fire), so a call needs fire ... compensate ..."))
+                    .hint("write `fire call compensate remedy`; if there really is no remedy write `compensate none`"),
             );
         }
         if wraps.fire && !sig.fire {
-            self.report(diag("X0411", pos, format!("{l} 没有声明 uses fire，不能写 fire")));
+            self.report(diag("X0411", pos, format!("{l} does not declare uses fire, so fire is not possible")));
         }
         if sig.pay && !wraps.pay && !self.implicit {
             self.report(
-                diag("X0421", pos, format!("{l} 会花钱（uses pay），调用要写 pay ... within 预算"))
-                    .hint("写成 `pay 调用 within 2000tok, 8s`"),
+                diag("X0421", pos, format!("{l} costs money (uses pay), so a call needs pay ... within budget"))
+                    .hint("write `pay call within 2000tok, 8s`"),
             );
         }
         if wraps.pay && !sig.pay {
-            self.report(diag("X0421", pos, format!("{l} 没有声明 uses pay，不能写 pay")));
+            self.report(diag("X0421", pos, format!("{l} does not declare uses pay, so pay is not possible")));
         }
     }
 
@@ -2592,13 +2592,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         for x in xs {
             let t = self.expr(x, None);
             match self.zonk(&t) {
-                Ty::Tokens if tok => self.report(diag("X0422", x.pos, "预算里的 token 数写了两次")),
+                Ty::Tokens if tok => self.report(diag("X0422", x.pos, "the budget gives the number of tokens twice")),
                 Ty::Tokens => tok = true,
-                Ty::Duration if dur => self.report(diag("X0422", x.pos, "预算里的时间写了两次")),
+                Ty::Duration if dur => self.report(diag("X0422", x.pos, "the budget gives the time twice")),
                 Ty::Duration => dur = true,
                 Ty::Unknown | Ty::Never => {}
                 other => self.report(
-                    diag("X0422", x.pos, format!("预算只能是 Tokens 或 Duration，这里是 {other}")).hint("例如 `within 2000tok, 8s`"),
+                    diag("X0422", x.pos, format!("a budget can only be Tokens or Duration, this is {other}")).hint("such as `within 2000tok, 8s`"),
                 ),
             }
         }
@@ -2618,7 +2618,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         let t = match &call.kind {
             ExprKind::Call { .. } => self.call(call, None, Wraps { pay: true, fire, ..Wraps::default() }),
             _ => {
-                self.report(diag("X0421", call.pos, "pay 后面要是一个 uses pay 函数的调用"));
+                self.report(diag("X0421", call.pos, "pay must be followed by a call to a uses pay function"));
                 self.expr(call, None)
             }
         };
@@ -2638,7 +2638,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Pay { call, within } => self.pay(call, within, a.pos, true),
             ExprKind::Call { .. } => self.call(a, None, Wraps { fire: true, ..Wraps::default() }),
             _ => {
-                self.report(diag("X0411", a.pos, "fire 后面要是一个 uses fire 函数的调用"));
+                self.report(diag("X0411", a.pos, "fire must be followed by a call to a uses fire function"));
                 self.expr(a, None)
             }
         };
@@ -2657,7 +2657,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.typed.types.insert(key(action), it.clone());
         if let Some(c) = compensate {
             self.push();
-            self.bind("it", self.zonk(&it), false, "fire 的结果");
+            self.bind("it", self.zonk(&it), false, "the result of fire");
             let saved = self.implicit;
             self.implicit = true;
             self.expr(c, None);
@@ -2672,7 +2672,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn provide(&mut self, key: &'w Ident, value: &'w Expr) {
         if !matches!(value.kind, ExprKind::SelfRef) {
             self.expr(value, None);
-            self.report(diag("X0450", value.pos, "provide 右边只能写 self").hint("provide 交出的是这根线本身"));
+            self.report(diag("X0450", value.pos, "only self can be on the right of provide").hint("provide hands over this strand itself"));
             return;
         }
         let Some(st) = &self.strand else { return };
@@ -2693,29 +2693,29 @@ impl<'c, 'w> Fx<'c, 'w> {
                 _ => false,
             });
             let Some(i) = got else {
-                problems.push(format!("缺少 {} `{name}`", if is_act { "act" } else { "fn" }));
+                problems.push(format!("{} `{name}` is missing", if is_act { "act" } else { "fn" }));
                 continue;
             };
             self.typed.served.insert(crate::typed::key(&sast.members[i]));
             let have = self.member_sig(i);
             let show = |s: &Signature| s.params.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ");
             if want.params != have.params {
-                problems.push(format!("`{name}` 的参数应该是 ({})，这里是 ({})", show(&want), show(&have)));
+                problems.push(format!("the parameters of `{name}` should be ({}), but are ({})", show(&want), show(&have)));
             }
             if want.ret != have.ret {
-                problems.push(format!("`{name}` 应该返回 {}，这里返回 {}", want.ret, have.ret));
+                problems.push(format!("`{name}` should return {}, but returns {}", want.ret, have.ret));
             }
             if (want.pay, want.fire, want.reweave) != (have.pay, have.fire, have.reweave) {
-                problems.push(format!("`{name}` 应该{}，这里是{}", uses_text(&want), uses_text(&have)));
+                problems.push(format!("`{name}` should have {}, but has {}", uses_text(&want), uses_text(&have)));
             }
             if want.commutes != have.commutes {
-                problems.push(format!("`{name}` {}写 commutes", if want.commutes { "应该" } else { "不应该" }));
+                problems.push(format!("`{name}` {} have commutes", if want.commutes { "should" } else { "should not" }));
             }
         }
         if !problems.is_empty() {
             self.report(
-                diag("X0450", value.pos, format!("线 `{sname}` 没有按接口 `{}` 实现：{}", iid.name, problems.join("；")))
-                    .hint("线里的成员要和接口声明的名字、参数、返回类型、uses、commutes 完全一致"),
+                diag("X0450", value.pos, format!("strand `{sname}` does not implement interface `{}`: {}", iid.name, problems.join("; ")))
+                    .hint("a member of the strand must match the name, parameters, return type, uses and commutes of the interface exactly"),
             );
         }
     }
@@ -2730,7 +2730,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             return t;
         }
         let (a, x) = (self.zonk(&t), self.zonk(exp));
-        let mut dg = diag("X0320", e.pos, format!("这里需要 {x}，写的是 {a}"));
+        let mut dg = diag("X0320", e.pos, format!("expected {x}, found {a}"));
         if let Some(h) = self.mismatch_hint(&a, &x) {
             dg = dg.hint(h);
         }
@@ -2753,34 +2753,34 @@ impl<'c, 'w> Fx<'c, 'w> {
         };
         if let Some((n, b)) = distinct(self, x) {
             if &b == a || (a.is_numeric() && b.is_numeric()) {
-                return Some(format!("`{n}` 是区分类型，要包一层：`{n}(值)`"));
+                return Some(format!("`{n}` is a distinct type, so wrap the value: `{n}(value)`"));
             }
         }
         if let Some((n, _)) = distinct(self, a) {
-            return Some(format!("`{n}` 是区分类型，取出里面的值用 `.value`"));
+            return Some(format!("`{n}` is a distinct type; take out the value inside with `.value`"));
         }
         Some(
             match (a, x) {
                 (Ty::Int(_) | Ty::Float(_), Ty::Int(_) | Ty::Float(_)) => {
-                    "数字类型之间不会自动转换：不丢信息用 widen(x)，可能装不下用 narrow[T](x)，小数取整用 round(x: ...)"
+                    "number types are not converted automatically: use widen(x) when nothing is lost, narrow[T](x) when it may not fit, and round(x: ...) to round a fraction"
                 }
-                (Ty::Int(_) | Ty::Float(_), Ty::Duration) => "时间要带单位，例如 100ms、8s",
-                (Ty::Int(_), Ty::Tokens) => "token 数要带单位，例如 2000tok",
-                (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Duration, Ty::Str) => "变成文字写 `\"\\{值}\"`；和别的文字接在一起，直接写进一个字符串：`\"一共 \\{n} 个\"`",
-                (Ty::List(_), Ty::Str) => "列表接成文字用 `text.join(parts: xs, sep: \",\")`（`use std.text`），或者写 `\"\\{xs}\"`",
-                (Ty::Bytes, Ty::Str) => "字节变成文字用 `text.decode(b)`（`use std.text`），不是 UTF-8 时得到 none",
-                (Ty::Str, Ty::Bytes) => "文字变成字节写 `s.bytes()`",
-                (Ty::Str, Ty::Char) => "一个字符用单引号：'a'",
-                (Ty::Str, Ty::Int(_)) => "文字变成整数用 `text.parse_int(s)?`（`use std.text`）",
-                (Ty::Str, Ty::Float(_)) => "文字变成小数用 `text.parse_float(s)?`（`use std.text`）",
-                (Ty::Int(_) | Ty::Float(_), Ty::Bool) => "条件要写出比较，例如 `n != 0`",
-                (Ty::Str | Ty::List(_) | Ty::Map(..), Ty::Bool) => "条件要写出判断，例如 `not x.is_empty()`",
-                (Ty::Opt(_), Ty::Bool) => "有没有值写 `x.is_some()`；要用里面的值，写 match 或者 `const v = x else { ... }`",
-                (Ty::Res(..), Ty::Bool) => "成功没有写 `r.is_ok()`；要用里面的值，用 ? 或 match",
-                (Ty::Opt(_), _) => "这个值可能是 none：先用 else、match 或 ? 取出里面的值",
-                (Ty::Res(..), _) => "这个值可能是错误：先用 ?、else 或 match 取出里面的值",
-                (_, Ty::Res(..)) if !matches!(a, Ty::Res(..)) => "要返回成功的值，写成 ok(值)",
-                (_, Ty::Opt(_)) => "要表示\"有值\"，写成 some(值)",
+                (Ty::Int(_) | Ty::Float(_), Ty::Duration) => "a length of time needs a unit, such as 100ms or 8s",
+                (Ty::Int(_), Ty::Tokens) => "a number of tokens needs its unit, such as 2000tok",
+                (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Duration, Ty::Str) => "to turn it into text write `\"\\{value}\"`; to join it with other text, put it in one string: `\"\\{n} in total\"`",
+                (Ty::List(_), Ty::Str) => "to join a list into text use `text.join(parts: xs, sep: \",\")` (`use std.text`), or write `\"\\{xs}\"`",
+                (Ty::Bytes, Ty::Str) => "to turn bytes into text use `text.decode(b)` (`use std.text`), which returns none if they are not UTF-8",
+                (Ty::Str, Ty::Bytes) => "to turn text into bytes write `s.bytes()`",
+                (Ty::Str, Ty::Char) => "write a single character in single quotes: 'a'",
+                (Ty::Str, Ty::Int(_)) => "to turn text into a whole number use `text.parse_int(s)?` (`use std.text`)",
+                (Ty::Str, Ty::Float(_)) => "to turn text into a fraction use `text.parse_float(s)?` (`use std.text`)",
+                (Ty::Int(_) | Ty::Float(_), Ty::Bool) => "a condition must be a comparison, such as `n != 0`",
+                (Ty::Str | Ty::List(_) | Ty::Map(..), Ty::Bool) => "a condition must be a test, such as `not x.is_empty()`",
+                (Ty::Opt(_), Ty::Bool) => "to test whether there is a value write `x.is_some()`; to use the value, write match or `const v = x else { ... }`",
+                (Ty::Res(..), Ty::Bool) => "to test for success write `r.is_ok()`; to use the value, use ? or match",
+                (Ty::Opt(_), _) => "this value may be none: first take out the value with else, match or ?",
+                (Ty::Res(..), _) => "this value may be an error: first take out the value with ?, else or match",
+                (_, Ty::Res(..)) if !matches!(a, Ty::Res(..)) => "to return a successful value write ok(value)",
+                (_, Ty::Opt(_)) => "for a value that is there write some(value)",
                 _ => return None,
             }
             .to_string(),
@@ -2800,12 +2800,12 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Float(s) => self.lit_float(s, exp, e.pos),
             ExprKind::Qty { num, unit } => {
                 if qty(num, unit).is_none() {
-                    let most = if unit == "tok" { "9223372036854775807tok" } else { "2562047h，大约 292 年" };
-                    self.report(diag("X0321", e.pos, format!("`{num}{unit}` 太大了（最多 {most}）")));
+                    let most = if unit == "tok" { "9223372036854775807tok" } else { "2562047h, about 292 years" };
+                    self.report(diag("X0321", e.pos, format!("`{num}{unit}` is too large (at most {most})")));
                 }
                 if unit == "tok" {
                     if num.contains('.') {
-                        self.report(diag("X0321", e.pos, "token 数只能是整数"));
+                        self.report(diag("X0321", e.pos, "a number of tokens must be a whole number"));
                     }
                     Ty::Tokens
                 } else {
@@ -2821,7 +2821,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                         // 没有文本写法的值不能写进插值（types.md 3.2）。
                         let z = self.zonk(&t);
                         if matches!(z, Ty::Func(..) | Ty::Iface(_) | Ty::Membrane(_) | Ty::Strand(_) | Ty::Anon(_)) {
-                            self.report(diag("X0322", x.pos, format!("{z} 不能写进插值")));
+                            self.report(diag("X0322", x.pos, format!("{z} cannot be inserted into a string")));
                         }
                     }
                 }
@@ -2831,7 +2831,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Unit => Ty::Unit,
             ExprKind::SelfRef if self.migrating => {
-                self.report(diag("X0414", e.pos, "migrate 里不能用 `self`").hint(MIGRATE_HINT));
+                self.report(diag("X0414", e.pos, "migrate cannot use `self`").hint(MIGRATE_HINT));
                 Ty::Unknown
             }
             ExprKind::SelfRef => match &self.strand {
@@ -2863,7 +2863,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             ExprKind::Weave { strand: path, key } => match self.head(self.f, path, &[]) {
                 // 不是线的，名字解析已经报过 X0470。
                 Head::Def(m, d) if d.kind == DefKind::Strand => {
-                    let id = TypeId { m, name: path.last().expect("线的路径至少有一段").name.clone() };
+                    let id = TypeId { m, name: path.last().expect("a strand path has at least one part").name.clone() };
                     if let Some(key) = key {
                         self.weave_as(&id, key);
                     }
@@ -2907,7 +2907,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 match &x.kind {
                     ExprKind::Call { .. } => self.call(x, exp, Wraps { do_: true, ..Wraps::default() }),
                     _ => {
-                        self.report(diag("X0440", x.pos, "do 后面要是一个 act 的调用"));
+                        self.report(diag("X0440", x.pos, "do must be followed by a call to an act"));
                         self.expr(x, None)
                     }
                 }
@@ -2938,7 +2938,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     Ty::List(x) => *x,
                     Ty::Unknown | Ty::Never => Ty::Unknown,
                     other => {
-                        self.report(diag("X0320", iter.pos, format!("together for 只能遍历 List，这里是 {other}")));
+                        self.report(diag("X0320", iter.pos, format!("together for can only go over a List, this is {other}")));
                         Ty::Unknown
                     }
                 };
@@ -2946,13 +2946,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                     let lt = self.expr(l, None);
                     match self.zonk(&lt) {
                         Ty::Int(_) | Ty::Unknown => {}
-                        other => self.report(diag("X0320", l.pos, format!("limit 要是整数，这里是 {other}"))),
+                        other => self.report(diag("X0320", l.pos, format!("limit must be an integer, this is {other}"))),
                     }
                     if let Some(v) = self.const_int(l) {
                         if v <= 0 {
                             self.report(
-                                diag("X0432", l.pos, format!("limit 是最多同时进行的项数，要是正数，这里是 {v}"))
-                                    .hint("不限制就不写 limit"),
+                                diag("X0432", l.pos, format!("limit is how many items run at the same time at most, so it must be positive, this is {v}"))
+                                    .hint("for no limit leave out limit"),
                             );
                         }
                     }
@@ -2960,7 +2960,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let saved = self.together;
                 self.together = Some(self.scopes.len());
                 self.push();
-                self.bind(&var.name, elem, false, "循环变量");
+                self.bind(&var.name, elem, false, "a loop variable");
                 let want = match exp.map(|t| self.zonk(t)) {
                     Some(Ty::List(x)) => Some(*x),
                     _ => None,
@@ -2997,11 +2997,11 @@ impl<'c, 'w> Fx<'c, 'w> {
         let fits = v.is_some_and(|v| v >= lo && v <= hi);
         if !fits {
             let shown = v.map(|v| v.to_string()).unwrap_or_else(|| text.to_string());
-            let mut dg = diag("X0321", pos, format!("{shown} 装不下 {}（范围是 {lo} 到 {hi}）", k.name()));
+            let mut dg = diag("X0321", pos, format!("{shown} does not fit in {} (from {lo} to {hi})", k.name()));
             if v.is_some_and(|v| v < 0) && !k.signed() {
-                dg = dg.hint("无符号整数不能是负数；需要负数就用有符号类型，例如 I64");
+                dg = dg.hint("an unsigned integer cannot be negative; if you need negative numbers use a signed type such as I64");
             } else {
-                dg = dg.hint("换一个范围更大的类型");
+                dg = dg.hint("use a type with a larger range");
             }
             self.report(dg);
         }
@@ -3013,8 +3013,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             Some(Ty::Float(k)) => Ty::Float(k),
             Some(Ty::Int(k)) => {
                 self.report(
-                    diag("X0321", pos, format!("这里需要整数 {}，写的是小数", k.name()))
-                        .hint("需要整数就写整数；要把小数变成整数，用 round(x: ...) 等取整函数"),
+                    diag("X0321", pos, format!("expected the integer {}, found a fraction", k.name()))
+                        .hint("write a whole number if you need one; to turn a fraction into a whole number use a rounding function such as round(x: ...)"),
                 );
                 Ty::Int(k)
             }
@@ -3032,7 +3032,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             _ => (plain.parse::<f64>().is_ok_and(f64::is_infinite), "F64", "1.79e308"),
         };
         if big {
-            self.report(diag("X0321", pos, format!("{text} 装不下 {name}（最大约 {most}）")));
+            self.report(diag("X0321", pos, format!("{text} does not fit in {name} (at most about {most})")));
         }
         t
     }
@@ -3053,8 +3053,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.typed.many.insert(key(e), k);
                 if !self.handles.contains(&key(e)) {
                     self.report(
-                        diag("X0453", pos, format!("`{n}` 只能用来调用成员，不能当作值"))
-                            .hint(format!("写成 `{n}.成员(...)`；循环做完它就不能用了，不能存起来、传给别处（types.md 9.6）")),
+                        diag("X0453", pos, format!("`{n}` can only be used to call members, not as a value"))
+                            .hint(format!("write `{n}.member(...)`; it is no longer valid after the loop, so it cannot be stored or passed on (types.md 9.6)")),
                     );
                     return Ty::Unknown;
                 }
@@ -3077,14 +3077,14 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Member::Need { ty, optional, .. } => {
                     if optional && !self.during.iter().any(|d| d == n) {
                         self.report(
-                            diag("X0451", pos, format!("可选依赖 `{n}` 只能在 `during {n} {{ }}` 里使用"))
-                                .hint(format!("它可能不在；写成 `during {n} {{ ... }}`，依赖在时才执行")),
+                            diag("X0451", pos, format!("the optional dependency `{n}` can only be used in `during {n} {{ }}`"))
+                                .hint(format!("it may be absent; in `during {n} {{ ... }}` the code only runs while it is there")),
                         );
                     }
                     if !self.handles.contains(&key(e)) {
                         self.report(
-                            diag("X0453", pos, format!("依赖 `{n}` 只能用来访问成员和字段，不能当作值"))
-                                .hint(format!("写成 `{n}.成员(...)` 或 `{n}.字段`；依赖的句柄不能存起来、传给别处（types.md 9.1）")),
+                            diag("X0453", pos, format!("the dependency `{n}` can only be used for its members and fields, not as a value"))
+                                .hint(format!("write `{n}.member(...)` or `{n}.field`; the handle of a dependency cannot be stored or passed on (types.md 9.1)")),
                         );
                         // 已经报过，不再因为类型不符另报一次。
                         return Ty::Unknown;
@@ -3095,7 +3095,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Member::Keep(t) | Member::Var(t) => t,
                 Member::Const(c) => self.strand_const(c),
                 Member::Callable(_) => {
-                    self.report(diag("X0331", pos, format!("`{n}` 是函数，不能当作值")).hint(format!("要调用它就写 `{n}(...)`")));
+                    self.report(diag("X0331", pos, format!("`{n}` is a function, so it cannot be used as a value")).hint(format!("to call it write `{n}(...)`")));
                     Ty::Unknown
                 }
             };
@@ -3113,7 +3113,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             return Ty::opt(inner);
         }
         if prelude::is_value(n) {
-            self.report(diag("X0331", pos, format!("`{n}` 是函数，不能当作值")).hint(format!("要调用它就写 `{n}(...)`")));
+            self.report(diag("X0331", pos, format!("`{n}` is a function, so it cannot be used as a value")).hint(format!("to call it write `{n}(...)`")));
         }
         Ty::Unknown
     }
@@ -3125,7 +3125,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 _ => Ty::Unknown,
             },
             DefKind::Fn | DefKind::Act => {
-                self.report(diag("X0331", pos, format!("`{n}` 是函数，不能当作值")).hint(format!("要调用它就写 `{n}(...)`")));
+                self.report(diag("X0331", pos, format!("`{n}` is a function, so it cannot be used as a value")).hint(format!("to call it write `{n}(...)`")));
                 Ty::Unknown
             }
             // 类型写在了需要值的地方：名字解析已经报过。
@@ -3175,7 +3175,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
         };
         let _ = d;
-        let id = TypeId { m, name: ty.last().expect("类型路径至少有一段").name.clone() };
+        let id = TypeId { m, name: ty.last().expect("a type path has at least one part").name.clone() };
         let n = self.adt_generics(&id).len();
         let args: Vec<Ty> = (0..n).map(|_| self.inf.fresh()).collect();
         let me = Ty::Adt(id.clone(), args.clone());
@@ -3186,7 +3186,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         let mut seen: Vec<&str> = Vec::new();
         for (fid, v) in fields {
             if seen.contains(&fid.name.as_str()) {
-                self.report(diag("X0204", fid.pos, format!("字段 `{}` 写了两次", fid.name)));
+                self.report(diag("X0204", fid.pos, format!("field `{}` is given twice", fid.name)));
                 self.expr(v, None);
                 continue;
             }
@@ -3204,8 +3204,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         let missing: Vec<&str> = decl.iter().filter(|(n, _)| !seen.contains(&n.as_str())).map(|(n, _)| n.as_str()).collect();
         if !missing.is_empty() {
             self.report(
-                diag("X0204", pos, format!("记录 `{}` 缺少字段 {}", id.name, missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join("、")))
-                    .hint("记录的每个字段都要给出值"),
+                diag("X0204", pos, format!("record `{}` is missing {}", id.name, missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ")))
+                    .hint("every field of a record needs a value"),
             );
         }
         self.zonk(&me)
@@ -3216,12 +3216,12 @@ impl<'c, 'w> Fx<'c, 'w> {
         let (ps, r) = match want {
             Some(Ty::Func(ps, r)) if ps.len() == params.len() => (ps, *r),
             Some(Ty::Func(ps, _)) => {
-                self.report(diag("X0320", pos, format!("这里的 lambda 要有 {} 个参数，写了 {} 个", ps.len(), params.len())));
+                self.report(diag("X0320", pos, format!("this lambda needs {}, but has {}", many(ps.len(), "parameter"), params.len())));
                 return Ty::Unknown;
             }
             _ => {
                 self.report(
-                    diag("X0331", pos, "lambda 只能直接作为参数传给内置方法").hint("例如 `items.map(|x| x * 2)`；要复用就写成一个 fn"),
+                    diag("X0331", pos, "a lambda can only be passed directly to a built-in method").hint("such as `items.map(|x| x * 2)`; to use it again write a fn"),
                 );
                 return Ty::Unknown;
             }
@@ -3232,7 +3232,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         self.loops = 0;
         self.push();
         for (p, t) in params.iter().zip(&ps) {
-            self.bind(&p.name, t.clone(), false, "lambda 的参数");
+            self.bind(&p.name, t.clone(), false, "a lambda parameter");
         }
         self.check(body, &r);
         self.pop();
@@ -3302,20 +3302,20 @@ impl<'c, 'w> Fx<'c, 'w> {
             s.members.iter().filter_map(|m| if let MemberKind::Give(g) = &m.kind { Some(g.key.name.as_str()) } else { None }).collect();
         let why = match gives.as_slice() {
             [_] => return,
-            [] => "没有 `give`".to_string(),
-            many => format!("有 {} 个 `give`（{}）", many.len(), many.join("、")),
+            [] => "has no `give`".to_string(),
+            many => format!("has {} `give` keys ({})", many.len(), many.join(", ")),
         };
         self.report(
-            diag("X0470", key.pos, format!("`{}` {why}，不能用 `as` 换名字", id.name))
-                .hint("`as` 给只有一个 `give` 的线换一个键名（testing.md 3.1）"),
+            diag("X0470", key.pos, format!("`{}` {why}, so `as` cannot rename one", id.name))
+                .hint("`as` gives another key to a strand that has exactly one `give` (testing.md 3.1)"),
         );
     }
 
     fn no_part(&mut self, id: &TypeId, name: &Ident) {
         let n = &name.name;
-        let mut dg = diag("X0471", name.pos, format!("线 `{}` 没有叫 `{n}` 的工具或 give 键", id.name));
+        let mut dg = diag("X0471", name.pos, format!("strand `{}` has no tool or give key named `{n}`", id.name));
         if let Some(h) = suggest(n, &self.strand_parts(id)) {
-            dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(name, &h));
+            dg = dg.hint(format!("did you mean `{h}`?")).fix(rename_fix(name, &h));
         }
         self.report(dg);
     }
@@ -3328,18 +3328,18 @@ impl<'c, 'w> Fx<'c, 'w> {
                 if self.handles.contains(&key(e)) {
                     return match self.head(file, &r.path, &[]) {
                         Head::Def(m, d) if d.kind == DefKind::Interface => {
-                            Ty::Iface(TypeId { m, name: r.path.last().expect("接口路径至少有一段").name.clone() })
+                            Ty::Iface(TypeId { m, name: r.path.last().expect("an interface path has at least one part").name.clone() })
                         }
                         _ => Ty::Unknown,
                     };
                 }
                 self.report(
-                    diag("X0471", name.pos, format!("`{n}` 是线 `{}` 提供的接口，不能当作值", id.name))
-                        .hint(format!("写成 `.{n}.成员(...)`，调用它的成员（testing.md 3.2）")),
+                    diag("X0471", name.pos, format!("`{n}` is an interface provided by strand `{}`, so it cannot be used as a value", id.name))
+                        .hint(format!("call a member of it: `.{n}.member(...)` (testing.md 3.2)")),
                 );
             }
             Some(Part::Tool(..)) => {
-                self.report(diag("X0471", name.pos, format!("`{n}` 是工具，要调用：写成 `.{n}(...)`")));
+                self.report(diag("X0471", name.pos, format!("`{n}` is a tool, so call it: `.{n}(...)`")));
             }
             None => self.no_part(id, name),
         }
@@ -3352,9 +3352,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             if let Head::Prelude(p) = &head {
                 // 自己定义的类型由名字解析报告；预置的类型那边不查。
                 self.report(if prelude_fn(p, &name.name) {
-                    diag("X0331", name.pos, format!("`{p}.{}` 是函数，不能当作值", name.name)).hint(format!("要调用它就写 `{p}.{}(...)`", name.name))
+                    diag("X0331", name.pos, format!("`{p}.{}` is a function, so it cannot be used as a value", name.name)).hint(format!("to call it write `{p}.{}(...)`", name.name))
                 } else {
-                    diag("X0330", name.pos, format!("`{p}` 上没有叫 `{}` 的值", name.name))
+                    diag("X0330", name.pos, format!("`{p}` has no value named `{}`", name.name))
                 });
             }
             return Ty::Unknown;
@@ -3371,7 +3371,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Some((_, None)) => return self.zonk(&me),
                 Some((_, Some(_))) => {
                     self.report(
-                        diag("X0331", name.pos, format!("分支 `{}` 带数据，要写成 `{tname}.{}(...)`", name.name, name.name)),
+                        diag("X0331", name.pos, format!("case `{}` carries data, so write `{tname}.{}(...)`", name.name, name.name)),
                     );
                     return Ty::Unknown;
                 }
@@ -3380,7 +3380,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
         if self.cx.methods.get(&id).is_some_and(|ms| ms.contains_key(&name.name)) {
             self.report(
-                diag("X0331", name.pos, format!("`{tname}.{}` 是函数，不能当作值", name.name)).hint(format!("要调用它就写 `{tname}.{}(...)`", name.name)),
+                diag("X0331", name.pos, format!("`{tname}.{}` is a function, so it cannot be used as a value", name.name)).hint(format!("to call it write `{tname}.{}(...)`", name.name)),
             );
         }
         Ty::Unknown
@@ -3408,8 +3408,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 Some(DefKind::Choice) => {
                     self.report(
-                        diag("X0330", name.pos, format!("选择 {t} 没有字段，要用 match 取出分支里的值"))
-                            .hint("例如 `match x { circle(radius) => ... }`"),
+                        diag("X0330", name.pos, format!("choice {t} has no fields; take the value out of a case with match"))
+                            .hint("such as `match x { circle(radius) => ... }`"),
                     );
                     return Ty::Unknown;
                 }
@@ -3442,7 +3442,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     .unwrap_or_default()),
             },
             Ty::Iface(_) => {
-                self.report(diag("X0330", name.pos, format!("接口的成员要调用，写成 `.{n}(...)`")));
+                self.report(diag("X0330", name.pos, format!("call the member of the interface: `.{n}(...)`")));
                 return Ty::Unknown;
             }
             _ => Err(Vec::new()),
@@ -3450,11 +3450,11 @@ impl<'c, 'w> Fx<'c, 'w> {
         match found {
             Ok(ft) => ft,
             Err(cands) => {
-                let mut dg = diag("X0330", name.pos, format!("{t} 没有叫 `{n}` 的字段"));
+                let mut dg = diag("X0330", name.pos, format!("{t} has no field named `{n}`"));
                 if let Some(h) = suggest(n, &cands) {
-                    dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(name, &h));
+                    dg = dg.hint(format!("did you mean `{h}`?")).fix(rename_fix(name, &h));
                 } else if builtin::names(&t).contains(&n) || matches!(&t, Ty::Adt(id, _) if self.cx.methods.get(id).is_some_and(|ms| ms.contains_key(n))) {
-                    dg = dg.hint(format!("`{n}` 是方法，要写成 `{n}()`"));
+                    dg = dg.hint(format!("`{n}` is a method, so write `{n}()`"));
                 } else if let Some(b) = habits::member(&t, n, false) {
                     let fix = b.replace.map(|m| rename_fix(name, &format!("{m}()")));
                     dg = Diag { fix, ..dg.hint(b.hint) };
@@ -3472,7 +3472,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 if args.len() == 1 {
                     self.check(&args[0], &I64);
                 } else {
-                    self.report(diag("X0331", base.pos, "列表的下标只能写一个"));
+                    self.report(diag("X0331", base.pos, "a list takes exactly one index"));
                 }
                 *x
             }
@@ -3491,11 +3491,11 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Ty::Int(IntK::U8)
             }
             Ty::Map(..) => {
-                self.report(diag("X0330", base.pos, "Map 不能用下标取值").hint("取值用 `m.get(键)`，它返回 Option；放进去用 `m.insert(key: 键, value: 值)`"));
+                self.report(diag("X0330", base.pos, "a Map has no index").hint("get a value with `m.get(key)`, which returns an Option, and put one in with `m.insert(key: key, value: value)`"));
                 Ty::Unknown
             }
             other => {
-                self.report(diag("X0330", base.pos, format!("{other} 不能用下标")));
+                self.report(diag("X0330", base.pos, format!("{other} has no index")));
                 Ty::Unknown
             }
         }
@@ -3512,7 +3512,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             Ty::Opt(v) => {
                 if context.is_some() {
-                    self.report(diag("X0351", pos, "`? \"说明\"` 只能用于 Result").hint("Option 没有错误值，去掉说明，写成 `?`"));
+                    self.report(diag("X0351", pos, "`? \"note\"` only works for Result").hint("an Option has no error value, so remove the note and write `?`"));
                 }
                 self.try_target(None, pos);
                 *v
@@ -3520,7 +3520,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Unknown | Ty::Var(_) => Ty::Unknown,
             Ty::Never => Ty::Never,
             other => {
-                self.report(diag("X0351", pos, format!("`?` 只能用于 Option 或 Result，这里是 {other}")).hint("值一定存在时不用写 `?`"));
+                self.report(diag("X0351", pos, format!("`?` only works for Option or Result, this is {other}")).hint("there is always a value here, so `?` is not needed"));
                 Ty::Unknown
             }
         }
@@ -3531,7 +3531,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             return;
         }
         if self.body.kind == Kind::Lambda {
-            self.report(diag("X0352", pos, "lambda 里不能用 `?`").hint("先在 lambda 外面处理好错误，或者写成一个 fn"));
+            self.report(diag("X0352", pos, "`?` cannot be used in a lambda").hint("handle the error outside the lambda first, or write a fn"));
             return;
         }
         let ret = self.zonk(&self.body.ret);
@@ -3543,24 +3543,24 @@ impl<'c, 'w> Fx<'c, 'w> {
                 if !missing.is_empty() {
                     let ms = missing.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(" | ");
                     self.report(
-                        diag("X0350", pos, format!("`?` 会传出 {ms}，但函数签名的错误类型只有 {f}"))
-                            .hint(format!("在返回类型的错误部分加上它：`Result[..., {f} | {ms}]`；或者用 match / else 就地处理")),
+                        diag("X0350", pos, format!("`?` may pass on {ms}, but the error type in the signature is only {f}"))
+                            .hint(format!("add it to the error part of the return type: `Result[..., {f} | {ms}]`, or handle it here with match / else")),
                     );
                 }
             }
             (None, Ty::Opt(_)) => {}
             (Some(_), Ty::Opt(_)) => {
-                self.report(diag("X0352", pos, "函数返回 Option，不能用 `?` 传出 Result 的错误").hint("用 match 或 else 处理错误"));
+                self.report(diag("X0352", pos, "the function returns Option, so `?` cannot pass on the error of a Result").hint("handle the error with match or else"));
             }
             (None, Ty::Res(..)) => {
                 self.report(
-                    diag("X0352", pos, "函数返回 Result，对 Option 用 `?` 传不出错误").hint("写成 `const x = 值 else { return err(...) }`"),
+                    diag("X0352", pos, "the function returns Result, so `?` on an Option has no error to pass on").hint("write `const x = value else { return err(...) }`"),
                 );
             }
             (_, r) => {
                 self.report(
-                    diag("X0352", pos, format!("所在函数返回 {r}，接不住 `?` 传出的错误"))
-                        .hint("把返回类型改成 Result[...] 或 Option[...]，或者用 match / else 就地处理"),
+                    diag("X0352", pos, format!("the function around this returns {r}, which cannot carry the error that `?` passes on"))
+                        .hint("change the return type to Result[...] or Option[...], or handle it here with match / else"),
                 );
             }
         }
@@ -3604,9 +3604,9 @@ impl<'c, 'w> Fx<'c, 'w> {
                     _ => false,
                 };
                 if !ok {
-                    let mut dg = diag("X0322", pos, format!("前缀 - 不能用于 {z}"));
+                    let mut dg = diag("X0322", pos, format!("`-` in front does not work on {z}"));
                     if matches!(z, Ty::Int(_)) {
-                        dg = dg.hint("无符号整数不能取负；需要负数就用有符号类型，例如 I64");
+                        dg = dg.hint("an unsigned integer cannot be negated; if you need negative numbers use a signed type such as I64");
                     }
                     self.report(dg);
                     return Ty::Unknown;
@@ -3633,9 +3633,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             return true;
         }
         let (a, b) = (self.zonk(a), self.zonk(b));
-        let mut dg = diag("X0322", pos, format!("运算两边的类型不同：{a} 和 {b}"));
+        let mut dg = diag("X0322", pos, format!("the two sides have different types: {a} and {b}"));
         if a.is_numeric() && b.is_numeric() {
-            dg = dg.hint("数字类型之间不会自动转换：先用 widen(x) 或 narrow[T](x) 换成同一种");
+            dg = dg.hint("number types are not converted automatically: first make them the same with widen(x) or narrow[T](x)");
         } else if self.is_draft(&a) || self.is_draft(&b) {
             dg = dg.hint(DRAFT_VALUE);
         } else if let Some(h) = match (&a, &b) {
@@ -3674,7 +3674,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Range | RangeIncl => {
                 self.operands(l, r, None);
                 self.report(
-                    diag("X0324", pos, "范围 a..b 只能写在 for ... in 后面").hint("for numbers, write a list or a `for` loop; for part of a list write `xs.slice(start: a, end: b)`"),
+                    diag("X0324", pos, "a range a..b can only follow for ... in").hint("for numbers, write a list or a `for` loop; for part of a list write `xs.slice(start: a, end: b)`"),
                 );
                 Ty::Unknown
             }
@@ -3686,11 +3686,11 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let ab = if matches!(op, Eq | Ne) { Ab::Eq } else { Ab::Order };
                 if !self.has(&lt, ab) {
                     let z = self.zonk(&lt);
-                    let what = if ab == Ab::Eq { "判断相等" } else { "比较大小" };
-                    let mut dg = diag("X0322", pos, format!("{z} 不能{what}"));
+                    let what = if ab == Ab::Eq { "compared for equality" } else { "ordered" };
+                    let mut dg = diag("X0322", pos, format!("{z} cannot be {what}"));
                     if let Ty::Param(p) = &z {
                         let b = if ab == Ab::Eq { "Eq" } else { "Order" };
-                        dg = dg.hint(format!("给泛型参数加上约束：`[{p}: {b}]`"));
+                        dg = dg.hint(format!("add a constraint to the type parameter: `[{p}: {b}]`"));
                     }
                     self.report(dg);
                 }
@@ -3708,16 +3708,16 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 let t = self.zonk(&lt);
                 if !self.arith_ok(&t, op) {
-                    let mut dg = diag("X0322", pos, format!("{t} 不能做 {} 运算", op.as_str()));
+                    let mut dg = diag("X0322", pos, format!("`{}` does not work on {t}", op.as_str()));
                     dg = match (&t, op) {
                         (Ty::Bool, BitAnd) => dg.hint("write `and` between two conditions"),
                         (Ty::Bool, BitOr) => dg.hint("write `or` between two conditions"),
                         (Ty::Bool, BitXor) => dg.hint("write `a != b` when exactly one of them is true"),
                         (Ty::Float(_), BitXor) => dg.hint("`^` works on the bits of integers; for a power write `math.pow(base: a, power: b)`"),
                         (_, BitAnd | BitOr | BitXor) => dg.hint("bit operations work on integers only"),
-                        (Ty::Str, Add) => dg.hint("字符串用插值拼接：\"\\{a}\\{b}\""),
-                        (Ty::Duration | Ty::Tokens, _) => dg.hint("量之间只能相加、相减"),
-                        (Ty::Float(_), Rem) => dg.hint("% 只能用于整数"),
+                        (Ty::Str, Add) => dg.hint("join strings by inserting them: \"\\{a}\\{b}\""),
+                        (Ty::Duration | Ty::Tokens, _) => dg.hint("quantities can only be added and subtracted"),
+                        (Ty::Float(_), Rem) => dg.hint("% only works for integers"),
                         _ => dg,
                     };
                     self.report(dg);
@@ -3738,7 +3738,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             self.report(diag("X0322", r.pos, format!("the number of bits to shift must be an integer, this is {rz}")));
         }
         if !self.arith_ok(&lz, op) {
-            self.report(diag("X0322", pos, format!("{lz} 不能做 {} 运算", op.as_str())).hint("bit operations work on integers only"));
+            self.report(diag("X0322", pos, format!("`{}` does not work on {lz}", op.as_str())).hint("bit operations work on integers only"));
             return Ty::Unknown;
         }
         let base = match &lz {
@@ -3748,7 +3748,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         if let (Ty::Int(k), Some(n)) = (base, self.const_int(r)) {
             if n < 0 || n >= i128::from(k.bits()) {
                 self.report(
-                    diag("X0321", r.pos, format!("cannot shift {} by {n} bits", k.name())).hint(format!("the number of bits must be from 0 to {}", k.bits() - 1)),
+                    diag("X0321", r.pos, format!("cannot shift {} by {n}", k.name())).hint(format!("the number of bits must be from 0 to {}", k.bits() - 1)),
                 );
             }
         }
@@ -3762,7 +3762,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         match expr_type(e) {
             Some(t) => self.conv(self.f, &t, &gn, true),
             None => {
-                self.report(diag("X0325", e.pos, "方括号里要写类型"));
+                self.report(diag("X0325", e.pos, "expected a type in the square brackets"));
                 Ty::Unknown
             }
         }
@@ -3795,7 +3795,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Target::Variant { id, name, fields, gens } => {
                 self.typed.calls.insert(key(e), Callee::Variant { ty: id.clone(), name: name.clone() });
                 if wraps.do_ || wraps.pay || wraps.fire {
-                    self.report(diag("X0440", e.pos, format!("分支 `{name}` 不是 act，不能写 do / pay / fire")));
+                    self.report(diag("X0440", e.pos, format!("case `{name}` is not an act, so do / pay / fire are not possible")));
                 }
                 let map: HashMap<String, Ty> = gens.iter().map(|g| (g.clone(), self.inf.fresh())).collect();
                 let me = Ty::Adt(id.clone(), gens.iter().map(|g| map[g].clone()).collect());
@@ -3805,10 +3805,10 @@ impl<'c, 'w> Fx<'c, 'w> {
                 match fields {
                     Some(fs) => {
                         let params: Vec<(String, Ty)> = fs.iter().map(|(n, t)| (n.clone(), t.subst(&map))).collect();
-                        self.args(&params, args, &format!("分支 `{name}`"), e.pos, false);
+                        self.args(&params, args, &format!("case `{name}`"), e.pos, false);
                     }
                     None => {
-                        self.report(diag("X0331", e.pos, format!("分支 `{name}` 不带数据，不用写括号")).hint(format!("写成 `{}.{name}`", id.name)));
+                        self.report(diag("X0331", e.pos, format!("case `{name}` carries no data, so leave out the parentheses")).hint(format!("write `{}.{name}`", id.name)));
                         for a in args {
                             self.expr(&a.value, None);
                         }
@@ -3837,7 +3837,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         match &c.kind {
             ExprKind::Name(n) => {
                 if self.local(n).is_some() {
-                    self.report(diag("X0331", c.pos, format!("`{n}` 不是函数，不能调用")));
+                    self.report(diag("X0331", c.pos, format!("`{n}` is not a function, so it cannot be called")));
                     return Target::Loose;
                 }
                 if let Some(mb) = self.member(n) {
@@ -3847,7 +3847,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     return match mb {
                         Member::Callable(i) => Target::Sig { sig: self.member_sig(i), recv: None, who: Callee::Member(i) },
                         _ => {
-                            self.report(diag("X0331", c.pos, format!("`{n}` 不是函数，不能调用")));
+                            self.report(diag("X0331", c.pos, format!("`{n}` is not a function, so it cannot be called")));
                             Target::Loose
                         }
                     };
@@ -3876,7 +3876,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             _ => {
                 let t = self.expr(c, None);
                 if !matches!(self.zonk(&t), Ty::Unknown) {
-                    self.report(diag("X0331", c.pos, "这里不能调用"));
+                    self.report(diag("X0331", c.pos, "this cannot be called"));
                 }
                 Target::Loose
             }
@@ -3889,7 +3889,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             (DefKind::Act, ItemKind::Act(a)) => Target::Sig { sig: self.act_sig(d.file, &a.sig), recv: None, who: Callee::Item { file: d.file, item: d.item, targs: Vec::new() } },
             (DefKind::Distinct, _) => Target::Distinct(TypeId { m, name: n.to_string() }),
             (DefKind::Const, _) => {
-                self.report(diag("X0331", pos, format!("`{n}` 是常量，不能调用")));
+                self.report(diag("X0331", pos, format!("`{n}` is a constant, so it cannot be called")));
                 Target::Loose
             }
             _ => Target::Loose,
@@ -3920,7 +3920,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             Head::Prelude(p) if prelude_fn(&p, &name.name) => Target::Prelude(format!("{p}.{}", name.name)),
             Head::Prelude(p) => {
-                self.report(diag("X0330", name.pos, format!("`{p}` 上没有叫 `{}` 的函数", name.name)));
+                self.report(diag("X0330", name.pos, format!("`{p}` has no function named `{}`", name.name)));
                 Target::Loose
             }
             _ => Target::Loose,
@@ -3941,13 +3941,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                             let Some(&m) = self.cx.w.std_mods.get("testing") else { return Target::Loose };
                             sig.ret = Ty::Adt(TypeId { m, name: "Draft".into() }, vec![*t]);
                         }
-                        sig.label = format!("工具 `{n}`");
+                        sig.label = format!("tool `{n}`");
                         return Target::Sig { sig, recv: None, who: Callee::Tool { strand: id.clone(), name: n.to_string() } };
                     }
                     Some(Part::Give(..)) => {
                         self.report(
-                            diag("X0471", name.pos, format!("`{n}` 是线 `{}` 提供的接口，不是工具", id.name))
-                                .hint(format!("调用接口的成员：写成 `.{n}.成员(...)`")),
+                            diag("X0471", name.pos, format!("`{n}` is an interface provided by strand `{}`, not a tool", id.name))
+                                .hint(format!("call a member of the interface: `.{n}.member(...)`")),
                         );
                     }
                     None => self.no_part(id, name),
@@ -3961,8 +3961,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                             return Target::Sig { sig: self.method_sig(f, fd), recv: Some((t.clone(), base)), who: Callee::Item { file: f, item: i, targs: Vec::new() } };
                         }
                         self.report(
-                            diag("X0330", name.pos, format!("`{n}` 是 `{}` 上的函数，不是方法", id.name))
-                                .hint(format!("写成 `{}.{n}(...)`", id.name)),
+                            diag("X0330", name.pos, format!("`{n}` is a function on `{}`, not a method", id.name))
+                                .hint(format!("write `{}.{n}(...)`", id.name)),
                         );
                         return Target::Loose;
                     }
@@ -3973,8 +3973,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     sig.label = format!("`{}.{n}`", id.name);
                     if sig.act && self.typed.many.contains_key(&key(base)) {
                         self.report(
-                            diag("X0455", name.pos, format!("不能通过 many 的依赖调用 act `{n}`"))
-                                .hint("撤销它的时候那根线可能已经拆掉了：接口里换成普通的 fn（types.md 9.6）"),
+                            diag("X0455", name.pos, format!("the act `{n}` cannot be called through a many dependency"))
+                                .hint("the strand may be gone when it has to be undone: make it an ordinary fn in the interface (types.md 9.6)"),
                         );
                         return Target::Loose;
                     }
@@ -3991,9 +3991,9 @@ impl<'c, 'w> Fx<'c, 'w> {
                         .collect(),
                     _ => Vec::new(),
                 };
-                let mut dg = diag("X0330", name.pos, format!("接口 `{}` 没有叫 `{n}` 的成员", id.name));
+                let mut dg = diag("X0330", name.pos, format!("interface `{}` has no member named `{n}`", id.name));
                 if let Some(h) = suggest(n, &cands) {
-                    dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(name, &h));
+                    dg = dg.hint(format!("did you mean `{h}`?")).fix(rename_fix(name, &h));
                 }
                 self.report(dg);
                 return Target::Loose;
@@ -4022,15 +4022,15 @@ impl<'c, 'w> Fx<'c, 'w> {
                 cands.extend(ms.keys().cloned());
             }
         }
-        let mut dg = diag("X0330", name.pos, format!("{t} 没有叫 `{n}` 的方法"));
+        let mut dg = diag("X0330", name.pos, format!("{t} has no method named `{n}`"));
         if let Some(b) = habits::member(&t, n, true) {
             let fix = b.replace.map(|m| rename_fix(name, &m));
             dg = Diag { fix, ..dg.hint(b.hint) };
         } else if let Some(h) = suggest(n, &cands) {
-            dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(name, &h));
+            dg = dg.hint(format!("did you mean `{h}`?")).fix(rename_fix(name, &h));
         } else if let Ty::Adt(id, args) = &t {
             if self.record_fields(id, args).unwrap_or_default().iter().any(|(f, _)| f == n) {
-                dg = dg.hint(format!("`{n}` 是字段，不用加括号"));
+                dg = dg.hint(format!("`{n}` is a field, so leave out the parentheses"));
             }
         }
         self.report(dg);
@@ -4062,7 +4062,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         if !targs.is_empty() {
             let own: Vec<&String> = sig.generics[sig.outer..].iter().map(|(n, _)| n).collect();
             if own.len() != targs.len() {
-                self.report(diag("X0325", pos, format!("{} 有 {} 个类型参数，这里写了 {} 个", sig.label, own.len(), targs.len())));
+                self.report(diag("X0325", pos, format!("{} has {}, but {} here", sig.label, many(own.len(), "type parameter"), many(targs.len(), "type argument"))));
             } else {
                 for (g, t) in own.iter().zip(targs) {
                     let v = map[*g].clone();
@@ -4078,7 +4078,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             if sig.recv_mut {
                 let root = self.root(rexpr);
                 self.note_write(&root, rexpr);
-                self.immutable(&root, rexpr.pos, "X0711", &format!("调用会修改它的{}", sig.label));
+                self.immutable(&root, rexpr.pos, "X0711", &format!("changed by calling {}", sig.label));
                 self.outer_change(&root, rexpr.pos);
                 copy = stores && matches!(root, Root::Member { mutable: true, .. }) && self.body.strand_code;
             }
@@ -4100,16 +4100,16 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     fn need_ab(&mut self, t: &Ty, b: &str, pos: Pos, label: &str) {
         let (ab, what) = match b {
-            "Eq" => (Ab::Eq, "判断相等"),
-            "Order" => (Ab::Order, "比较大小"),
-            "Hash" => (Ab::Hash, "哈希"),
-            "Json" => (Ab::Json, "编码成 JSON"),
+            "Eq" => (Ab::Eq, "compared for equality"),
+            "Order" => (Ab::Order, "ordered"),
+            "Hash" => (Ab::Hash, "hashed"),
+            "Json" => (Ab::Json, "encoded as JSON"),
             builtin::ADD => {
                 let z = self.zonk(t);
                 if z.has_var() {
                     self.pending.push(Bound { ty: z, name: b.to_string(), pos, label: label.to_string(), gens: self.gens.clone() });
                 } else if !self.arith_ok(&z, BinOp::Add) {
-                    self.report(diag("X0360", pos, format!("{label} 要求类型能用 `+` 相加，{z} 不能")).hint(if z == Ty::Str { "把文字接起来用 `text.join`" } else { "先取出数字再加，例如 `xs.map(|x| x.amount).sum()`" }));
+                    self.report(diag("X0360", pos, format!("{label} needs a type that works with `+`, and {z} does not")).hint(if z == Ty::Str { "to join text use `text.join`" } else { "take out the number first, such as `xs.map(|x| x.amount).sum()`" }));
                 }
                 return;
             }
@@ -4123,15 +4123,15 @@ impl<'c, 'w> Fx<'c, 'w> {
         if self.has(&z, ab) {
             return;
         }
-        let mut dg = diag("X0360", pos, format!("{label} 要求类型能{what}（{b}），{z} 不能"));
+        let mut dg = diag("X0360", pos, format!("{label} needs a type that can be {what} ({b}), and {z} cannot"));
         let by = [("`sorted`", "sorted_by"), ("`min`", "min_by"), ("`max`", "max_by")].into_iter().find(|(m, _)| label.ends_with(m));
         if let Ty::Param(p) = &z {
-            dg = dg.hint(format!("给泛型参数加上约束：`[{p}: {b}]`"));
+            dg = dg.hint(format!("add a constraint to the type parameter: `[{p}: {b}]`"));
         } else if let (Some((_, by)), Ty::Adt(..)) = (by, &z) {
-            dg = dg.hint(format!("说明按什么比较，例如 `{by}(|x| x.字段)`"));
+            dg = dg.hint(format!("say what to compare, such as `{by}(|x| x.field)`"));
         } else if ab == Ab::Json {
             if let Some(why) = self.json_bad(&z, &mut Vec::new()) {
-                dg = dg.hint(format!("{why}（编码规则见 agent.md 第 2 节）"));
+                dg = dg.hint(format!("{why} (the rules for encoding are in agent.md section 2)"));
             }
         }
         self.report(dg);
@@ -4147,8 +4147,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.need_ab(&z, &b.name, b.pos, &b.label);
             } else if b.name == "Json" && !self.diags.iter().any(|d| d.code == "X0323" && d.line == b.pos.line) {
                 self.report(
-                    diag("X0323", b.pos, format!("{} 要知道是什么类型，这里推断不出", b.label))
-                        .hint("写出类型，例如 `const c: Config = json.decode(s)?`，或者 `json.decode[Config](s)`"),
+                    diag("X0323", b.pos, format!("{} needs to know the type, which cannot be inferred here", b.label))
+                        .hint("write the type, such as `const c: Config = json.decode(s)?` or `json.decode[Config](s)`"),
                 );
             }
         }
@@ -4174,24 +4174,24 @@ impl<'c, 'w> Fx<'c, 'w> {
                     }
                 }
                 Some(i) => {
-                    self.report(diag("X0203", a.value.pos, format!("参数 `{}` 写了两次", params[i].0)));
+                    self.report(diag("X0203", a.value.pos, format!("argument `{}` is given twice", params[i].0)));
                     self.expr(&a.value, None);
                 }
                 None => {
                     let names: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
                     let mut dg = match &a.name {
                         Some(n) => {
-                            let mut d = diag("X0203", n.pos, format!("{label} 没有叫 `{}` 的参数", n.name));
+                            let mut d = diag("X0203", n.pos, format!("{label} has no parameter named `{}`", n.name));
                             if let Some(h) = suggest(&n.name, &names) {
-                                d = d.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(n, &h));
+                                d = d.hint(format!("did you mean `{h}`?")).fix(rename_fix(n, &h));
                             }
                             d
                         }
-                        None => diag("X0203", a.value.pos, format!("{label} {}", if params.is_empty() { "不需要参数" } else { "多出了参数" })),
+                        None => diag("X0203", a.value.pos, format!("{label} {}", if params.is_empty() { "takes no arguments" } else { "has too many arguments" })),
                     };
-                    let all = if names.is_empty() { "删掉这个参数".to_string() } else { format!("参数有：{}", names.join("、")) };
+                    let all = if names.is_empty() { "remove this argument".to_string() } else { format!("the parameters are: {}", names.join(", ")) };
                     dg = match dg.hint.take() {
-                        Some(guess) => dg.hint(format!("{guess}{all}")),
+                        Some(guess) => dg.hint(format!("{guess} {all}")),
                         None => dg.hint(all),
                     };
                     self.report(dg);
@@ -4202,8 +4202,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         let missing: Vec<&str> = params.iter().zip(&used).filter(|(_, u)| !**u).map(|((n, _), _)| n.as_str()).collect();
         if !missing.is_empty() {
             self.report(
-                diag("X0202", pos, format!("调用 {label} 缺少参数 {}", missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join("、")))
-                    .hint("写成 `名字: 值`"),
+                diag("X0202", pos, format!("the call to {label} is missing {}", missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ")))
+                    .hint("write `name: value`"),
             );
         }
     }
@@ -4211,16 +4211,16 @@ impl<'c, 'w> Fx<'c, 'w> {
     /// 只有一个参数的预置函数、区分类型：取出那个参数。
     fn arg1(&mut self, args: &'w [Arg], pname: &str, label: &str, pos: Pos) -> Option<&'w Expr> {
         let Some(first) = args.first() else {
-            self.report(diag("X0202", pos, format!("调用 {label} 缺少参数 `{pname}`")));
+            self.report(diag("X0202", pos, format!("the call to {label} is missing `{pname}`")));
             return None;
         };
         for a in &args[1..] {
-            self.report(diag("X0203", a.value.pos, format!("{label} 只有一个参数 `{pname}`")));
+            self.report(diag("X0203", a.value.pos, format!("{label} has only one parameter, `{pname}`")));
             self.expr(&a.value, None);
         }
         if let Some(n) = &first.name {
             if n.name != pname {
-                self.report(diag("X0203", n.pos, format!("{label} 的参数叫 `{pname}`，不叫 `{}`", n.name)).fix(rename_fix(n, pname)));
+                self.report(diag("X0203", n.pos, format!("the parameter of {label} is named `{pname}`, not `{}`", n.name)).fix(rename_fix(n, pname)));
             }
         }
         Some(&first.value)
@@ -4229,13 +4229,13 @@ impl<'c, 'w> Fx<'c, 'w> {
     #[allow(clippy::too_many_arguments)]
     fn call_prelude(&mut self, n: &str, targs: &[Ty], args: &'w [Arg], exp: Option<&Ty>, wraps: Wraps, pos: Pos) -> Ty {
         if wraps.do_ {
-            self.report(diag("X0440", pos, format!("`{n}` 不是可撤销操作（act），不能写 do")));
+            self.report(diag("X0440", pos, format!("`{n}` is not an act, so do is not possible")));
         }
         if wraps.pay {
-            self.report(diag("X0421", pos, format!("`{n}` 没有声明 uses pay，不能写 pay")));
+            self.report(diag("X0421", pos, format!("`{n}` does not declare uses pay, so pay is not possible")));
         }
         if wraps.fire {
-            self.report(diag("X0411", pos, format!("`{n}` 没有声明 uses fire，不能写 fire")));
+            self.report(diag("X0411", pos, format!("`{n}` does not declare uses fire, so fire is not possible")));
         }
         let ez = exp.map(|t| self.zonk(t));
         let label = format!("`{n}`");
@@ -4264,8 +4264,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     if !self.inf.assign(&at, &e) {
                         let (a2, e2) = (self.zonk(&at), self.zonk(&e));
                         self.report(
-                            diag("X0320", a.pos, format!("这里的错误类型应该是 {e2}，写的是 {a2}"))
-                                .hint(format!("在返回类型的错误部分加上 {a2}：`Result[..., {}]`", union(vec![e2.clone(), a2.clone()]))),
+                            diag("X0320", a.pos, format!("expected the error type {e2}, found {a2}"))
+                                .hint(format!("add {a2} to the error part of the return type: `Result[..., {}]`", union(vec![e2.clone(), a2.clone()]))),
                         );
                     }
                 }
@@ -4295,18 +4295,18 @@ impl<'c, 'w> Fx<'c, 'w> {
                     None => Ty::Unknown,
                 };
                 let Some(t) = target else {
-                    self.report(diag("X0323", pos, "widen 要知道换成什么类型").hint("写出目标类型，例如 `const x: I64 = widen(y)`"));
+                    self.report(diag("X0323", pos, "widen needs to know the target type").hint("write the target type, such as `const x: I64 = widen(y)`"));
                     return Ty::Unknown;
                 };
                 if at.is_numeric() {
                     if !lossless(&at, &t) {
                         self.report(
-                            diag("X0130", pos, format!("{at} 换成 {t} 可能丢失信息，不能用 widen"))
-                                .hint(format!("改用 `narrow[{t}](x)`，装不下时它返回错误")),
+                            diag("X0130", pos, format!("turning {at} into {t} may lose information, so widen is not possible"))
+                                .hint(format!("use `narrow[{t}](x)`, which returns an error if it does not fit")),
                         );
                     }
                 } else if at != Ty::Unknown {
-                    self.report(diag("X0320", pos, format!("widen 只能转换数字，这里是 {at}")));
+                    self.report(diag("X0320", pos, format!("widen only converts numbers, this is {at}")));
                 }
                 t
             }
@@ -4345,13 +4345,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                     let t = self.expr(a, None);
                     let at = self.zonk(&t);
                     if !at.is_numeric() && at != Ty::Unknown {
-                        self.report(diag("X0320", a.pos, format!("narrow 只能转换数字，这里是 {at}")));
+                        self.report(diag("X0320", a.pos, format!("narrow only converts numbers, this is {at}")));
                     }
                 }
                 match target {
                     Some(t) => Ty::res(t, Ty::RangeErr),
                     None => {
-                        self.report(diag("X0323", pos, "narrow 要知道换成什么类型").hint("写成 `narrow[U8](x)`"));
+                        self.report(diag("X0323", pos, "narrow needs to know the target type").hint("write `narrow[U8](x)`"));
                         Ty::Unknown
                     }
                 }
@@ -4366,21 +4366,21 @@ impl<'c, 'w> Fx<'c, 'w> {
                     })
                     .unwrap_or(I64);
                 if !matches!(target, Ty::Int(_) | Ty::Unknown) {
-                    self.report(diag("X0320", pos, format!("取整的结果要是整数类型，这里是 {target}")));
+                    self.report(diag("X0320", pos, format!("the result of rounding must be an integer type, this is {target}")));
                 }
                 if let Some(a) = self.arg1(args, "x", &label, pos) {
                     let t = self.expr(a, None);
                     match self.zonk(&t) {
                         Ty::Float(_) | Ty::Unknown => {}
-                        Ty::Int(_) => self.report(diag("X0320", a.pos, "整数不用取整").hint("整数之间的转换用 widen 或 narrow")),
-                        other => self.report(diag("X0320", a.pos, format!("取整只能用于小数，这里是 {other}"))),
+                        Ty::Int(_) => self.report(diag("X0320", a.pos, "an integer needs no rounding").hint("convert between integers with widen or narrow")),
+                        other => self.report(diag("X0320", a.pos, format!("only a fraction can be rounded, this is {other}"))),
                     }
                 }
                 Ty::res(target, Ty::RangeErr)
             }
             "Map.new" => {
                 for a in args {
-                    self.report(diag("X0203", a.value.pos, "Map.new 不需要参数"));
+                    self.report(diag("X0203", a.value.pos, "Map.new takes no arguments"));
                     self.expr(&a.value, None);
                 }
                 match ez {
@@ -4396,7 +4396,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 Ty::Bytes
             }
             "none" => {
-                self.report(diag("X0331", pos, "none 不用加括号"));
+                self.report(diag("X0331", pos, "write none without parentheses"));
                 Ty::Unknown
             }
             _ => {
@@ -4554,8 +4554,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                                 if !self.inf.assign(&Ty::Unit, &r) {
                                     let r = self.zonk(&r);
                                     self.report(
-                                        diag("X0320", b.pos, format!("这个分支是一个块，没有值；需要 {r}"))
-                                            .hint("块里用 return 返回，或者把分支写成一个表达式"),
+                                        diag("X0320", b.pos, format!("this case is a block, which has no value; expected {r}"))
+                                            .hint("return in the block, or write the case as an expression"),
                                     );
                                 }
                             }
@@ -4570,8 +4570,8 @@ impl<'c, 'w> Fx<'c, 'w> {
             let w = exhaust::missing(&rows, &stz, &mut |t| self.kinds(t));
             if let Some(w) = w {
                 self.report(
-                    diag("X0310", pos, format!("match 没有处理 `{w}`"))
-                        .hint(format!("加上一个分支 `{w} => ...`，或者用 `_ => ...` 兜底")),
+                    diag("X0310", pos, format!("match does not handle `{w}`"))
+                        .hint(if matches!(w, Pat::Wild) { "add a case `_ => ...` for the rest".to_string() } else { format!("add a case `{w} => ...`, or cover the rest with `_ => ...`") }),
                 );
             }
         }
@@ -4589,14 +4589,14 @@ impl<'c, 'w> Fx<'c, 'w> {
                 if let ExprKind::Bool(b) = &e.kind {
                     if !self.inf.try_unify(ty, &Ty::Bool) {
                         let t = self.zonk(ty);
-                        self.report(diag("X0311", e.pos, format!("被匹配的值是 {t}，不能用 {b} 匹配")));
+                        self.report(diag("X0311", e.pos, format!("the value is {t}, which cannot be matched with {b}")));
                     }
                     return Pat::Ctor(b.to_string(), Vec::new());
                 }
                 let t = self.expr(e, Some(ty));
                 if !self.inf.assign(&t, ty) {
                     let (a, x) = (self.zonk(&t), self.zonk(ty));
-                    self.report(diag("X0311", e.pos, format!("模式的类型是 {a}，被匹配的值是 {x}")));
+                    self.report(diag("X0311", e.pos, format!("the pattern is {a}, but the value is {x}")));
                 }
                 match (self.zonk(ty), lit_value(e)) {
                     (Ty::Int(_), Some(v)) => Pat::Range(v, v, Unit::Int),
@@ -4668,11 +4668,11 @@ impl<'c, 'w> Fx<'c, 'w> {
                         Some(want) => self.same_names(want, &got, p.pos()),
                     }
                 }
-                self.scopes.last_mut().expect("至少有一层作用域").extend(first.unwrap_or_default());
+                self.scopes.last_mut().expect("at least one scope").extend(first.unwrap_or_default());
                 Pat::Or(out)
             }
             Pattern::Name { path, args } => {
-                let last = path.last().expect("模式的名字至少有一段");
+                let last = path.last().expect("a pattern name has at least one part");
                 let qual = &path[..path.len() - 1];
                 let tz = self.zonk(ty);
                 let qid = if qual.is_empty() {
@@ -4680,7 +4680,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 } else {
                     let gn = self.gen_names();
                     match self.head(self.f, qual, &gn) {
-                        Head::Def(m, _) => Some(TypeId { m, name: qual.last().expect("非空").name.clone() }),
+                        Head::Def(m, _) => Some(TypeId { m, name: qual.last().expect("not empty").name.clone() }),
                         _ => None,
                     }
                 };
@@ -4700,7 +4700,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 if !qual.is_empty() {
                     let gn = self.gen_names();
                     if let Head::Def(m, _) = self.head(self.f, qual, &gn) {
-                        let qid = TypeId { m, name: qual.last().expect("刚检查过非空").name.clone() };
+                        let qid = TypeId { m, name: qual.last().expect("checked just before that it is not empty").name.clone() };
                         let ok = match &tz {
                             Ty::Adt(id, _) => *id == qid,
                             Ty::Union(ms) => ms.iter().any(|x| matches!(x, Ty::Adt(id, _) if *id == qid)),
@@ -4708,7 +4708,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                             _ => false,
                         };
                         if !ok {
-                            self.report(diag("X0311", qual[0].pos, format!("被匹配的值是 {tz}，不是 {}", qid.name)));
+                            self.report(diag("X0311", qual[0].pos, format!("the value is {tz}, not {}", qid.name)));
                             for sp in args.iter().flatten() {
                                 self.pattern(sp, &Ty::Unknown);
                             }
@@ -4718,14 +4718,14 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 if qual.is_empty() && same.len() > 1 {
                     let names: Vec<String> = same.iter().map(|b| format!("`{}`", b.full)).collect();
-                    self.report(diag("X0311", last.pos, format!("几种错误都有分支 `{}`，分不清是哪一个", last.name)).hint(format!("写成 {}", names.join(" 或者 "))));
+                    self.report(diag("X0311", last.pos, format!("several errors have a case `{}`, so it is not clear which one is meant", last.name)).hint(format!("write {}", names.join(" or "))));
                 }
                 match (found, args) {
                     (Some((n, payload)), Some(sub)) => {
                         if sub.len() != payload.len() {
                             self.report(
-                                diag("X0311", last.pos, format!("分支 `{n}` 带 {} 个值，这里写了 {} 个", payload.len(), sub.len()))
-                                    .hint("不需要的值写 `_`"),
+                                diag("X0311", last.pos, format!("case `{n}` carries {}, but the pattern has {}", many(payload.len(), "value"), sub.len()))
+                                    .hint("write `_` for a value you do not need"),
                             );
                         }
                         let mut pats = Vec::new();
@@ -4738,8 +4738,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     (Some((n, payload)), None) => {
                         if !payload.is_empty() {
                             self.report(
-                                diag("X0311", last.pos, format!("分支 `{n}` 带数据，要写成 `{n}(...)`")).hint(format!(
-                                    "不需要里面的值就写 `{n}({})`",
+                                diag("X0311", last.pos, format!("case `{n}` carries data, so write `{n}(...)`")).hint(format!(
+                                    "if you do not need the values inside write `{n}({})`",
                                     vec!["_"; payload.len()].join(", ")
                                 )),
                             );
@@ -4749,11 +4749,11 @@ impl<'c, 'w> Fx<'c, 'w> {
                     (None, Some(sub)) => {
                         if tz != Ty::Unknown {
                             let names: Vec<String> = cs.unwrap_or_default().into_iter().map(|(n, _)| n).filter(|n| n != "_").collect();
-                            let mut dg = diag("X0311", last.pos, format!("{tz} 没有叫 `{}` 的分支", last.name));
+                            let mut dg = diag("X0311", last.pos, format!("{tz} has no case named `{}`", last.name));
                             if let Some(h) = suggest(&last.name, &names) {
-                                dg = dg.hint(format!("是不是想写 `{h}`？")).fix(rename_fix(last, &h));
+                                dg = dg.hint(format!("did you mean `{h}`?")).fix(rename_fix(last, &h));
                             } else if !names.is_empty() {
-                                dg = dg.hint(format!("分支有：{}", names.join("、")));
+                                dg = dg.hint(format!("the cases are: {}", names.join(", ")));
                             }
                             self.report(dg);
                         }
@@ -4765,12 +4765,12 @@ impl<'c, 'w> Fx<'c, 'w> {
                     (None, None) => {
                         if !bind {
                             if tz != Ty::Unknown {
-                                self.report(diag("X0311", last.pos, format!("{tz} 没有叫 `{}` 的分支", last.name)));
+                                self.report(diag("X0311", last.pos, format!("{tz} has no case named `{}`", last.name)));
                             }
                             return Pat::Wild;
                         }
                         self.typed.binds.insert(key(last), tz.clone());
-                        self.bind(&last.name, tz, false, "匹配里的绑定");
+                        self.bind(&last.name, tz, false, "a match binding");
                         Pat::Wild
                     }
                 }
@@ -4785,7 +4785,7 @@ impl<'w> Fx<'_, 'w> {
         if let Some((at, Some(id))) = rest {
             if *at == k {
                 self.typed.binds.insert(key(id), ty.clone());
-                self.bind(&id.name, ty.clone(), false, "匹配里的绑定");
+                self.bind(&id.name, ty.clone(), false, "a match binding");
             }
         }
     }
@@ -4813,7 +4813,7 @@ impl<'w> Fx<'_, 'w> {
     fn record_pattern(&mut self, path: &'w [Ident], fields: &'w [(Ident, Pattern)], rest: bool, ty: &Ty) -> Pat {
         let (tz, gn) = (self.zonk(ty), self.gen_names());
         let all = match (&tz, self.head(self.f, path, &gn)) {
-            (Ty::Adt(id, args), Head::Def(m, _)) if id.m == m && id.name == path.last().expect("非空").name => self.record_fields(id, args),
+            (Ty::Adt(id, args), Head::Def(m, _)) if id.m == m && id.name == path.last().expect("not empty").name => self.record_fields(id, args),
             // 不是记录的，名字解析已经报过。
             (Ty::Unknown, _) => None,
             (_, Head::Def(_, d)) if d.kind != DefKind::Record => None,
@@ -4844,7 +4844,7 @@ impl<'w> Fx<'_, 'w> {
                     .hint("add `..` at the end to ignore the other fields"),
             );
         }
-        Pat::Record(path.last().expect("非空").name.clone(), out)
+        Pat::Record(path.last().expect("not empty").name.clone(), out)
     }
 }
 

@@ -62,7 +62,7 @@ To work on X itself, install [Rust](https://rustup.rs) and run `cargo build --re
 x new hello
 ```
 
-The `hello` directory contains three files. The text inside them is in Chinese for now, so this chapter shows the same project in English. To follow along, replace the contents of `hello.x` and `hello_test.x` with the versions below.
+The `hello` directory contains three files.
 
 `x.pack` says that this is a package, with its name and version:
 
@@ -73,12 +73,12 @@ pack hello @0.1.0
 `hello.x` is the program:
 
 ```x hello/hello.x
-/// Greets people.
+/// Greetings.
 strand Hello @1 {
     keep count: I64 = 0
 
-    /// Says hello to someone.
-    /// name: the person's name
+    /// Greet a person.
+    /// name: the name of the person
     tool greet(name: String len 1..=20) -> String {
         set count = count + 1
         return "Hello, \{name}! This is greeting number \{count}."
@@ -89,16 +89,16 @@ strand Hello @1 {
 `hello_test.x` is the test:
 
 ```x hello/hello_test.x
-test "remembers how often it greeted" {
+test "counts the greetings" {
     const h = weave Hello
-    expect h.greet("Ann") == "Hello, Ann! This is greeting number 1."
-    expect h.greet("Ben") == "Hello, Ben! This is greeting number 2."
+    expect h.greet("Ada") == "Hello, Ada! This is greeting number 1."
+    expect h.greet("Alan") == "Hello, Alan! This is greeting number 2."
 }
 ```
 
 Line by line, `hello.x` says:
 
-- `/// Greets people.` is a doc comment. Strands and tools must have one, because models rely on it to decide when to use them.
+- `/// Greetings.` is a doc comment. Strands and tools must have one, because models rely on it to decide when to use them.
 - `strand Hello @1` is a strand named `Hello`, version 1.
 - `keep count: I64 = 0` is the strand's state: an integer that starts at 0.
 - `tool greet(...)` is a tool that users and models can call. `name` is text of 1 to 20 characters. Outside that range the tool does not run.
@@ -112,20 +112,18 @@ x test hello
 ```
 
 ```text
-PASS hello/hello_test.x:1 remembers how often it greeted
-共 1 个测试：通过 1，失败 0
+PASS hello/hello_test.x:1 counts the greetings
+1 test: 1 passed, 0 failed
 ```
-
-The last line says: 1 test, 1 passed, 0 failed.
 
 Call a tool once:
 
 ```powershell
-x run hello greet name=Ann
+x run hello greet name=Ada
 ```
 
 ```text
-Hello, Ann! This is greeting number 1.
+Hello, Ada! This is greeting number 1.
 ```
 
 Without a tool, the program stays open and waits for commands, one per line:
@@ -135,21 +133,19 @@ x run hello
 ```
 
 ```text
-在运行。可以用的工具：
-  greet name　Says hello to someone.
-写工具的名字和参数就调用，例如 greet name=…。写 exit 退出。
-> greet Ann
-Hello, Ann! This is greeting number 1.
-> greet Ben
-Hello, Ben! This is greeting number 2.
+running; the tools are:
+  greet name  Greet a person.
+to call a tool type its name and arguments, such as greet name=…; type exit to quit
+> greet Ada
+Hello, Ada! This is greeting number 1.
+> greet Alan
+Hello, Alan! This is greeting number 2.
 > exit
 ```
 
-The Chinese lines say that the program is running, list the tools you can use, and explain that you type a tool name with its parameters to call it, or `exit` to quit.
-
 After closing, the count starts over. To keep it, add `--state directory` and the data is stored there: `x run hello --state data`.
 
-`x run` compiles again every time. Parameters can be given in three ways: `name=Ann`, just the value `Ann` (in the declared order), or a whole JSON object. Values other than text are written as JSON, such as `tags=["a","b"]`.
+`x run` compiles again every time. Parameters can be given in three ways: `name=Ada`, just the value `Ada` (in the declared order), or a whole JSON object. Values other than text are written as JSON, such as `tags=["a","b"]`.
 
 To use the compiled program elsewhere, run `x build hello --out build`. Each strand becomes one `.xs` file, which you run with `xhost`. See chapter [13](13-packages.md).
 
@@ -162,8 +158,8 @@ write a little → x fmt dir → x check dir → fix what it reports → x test 
 `x fmt` tidies the code and `x check` finds errors. Every error has a line number and a code, and most say how to fix it. If you slip into another language's habits (`let`, `+=`, `print`), it tells you how X writes it. With `--fix`, it corrects the ones that can be corrected automatically:
 
 ```text
-hello/hello.x:8:9: 错误 X0102: 修改变量要写 `set`
-  提示: 在这一行开头加上 set，例如 set count = count + 1；声明新变量用 const 或 var
+hello/hello.x:8:9: error X0102: changing a variable needs `set`
+  hint: start the line with set, such as set count = count + 1; to declare a new variable use const or var
 ```
 
-This one reads: "Error X0102: modifying a variable requires `set`. Hint: add `set` at the start of this line, for example `set count = count + 1`. To declare a new variable, use `const` or `var`." Look up any code in [chapter 11](11-reference.md#common-errors).
+Look up any code in [chapter 11](11-reference.md#common-errors).

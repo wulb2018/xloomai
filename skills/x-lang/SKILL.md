@@ -433,7 +433,7 @@ strand Wallet @1 {
 
 - **必须写 `///`** 的：`strand`、`interface`、`give`、`tool`、`membrane`、所有 `pub` 声明（X0901）。参数的说明写成 `/// 参数名: 说明`。
 - **存进字段要写 `copy(...)`**（X0710）：把字符串、列表、表或含有它们的记录存进 `var`、`keep` 时用，例如 `set name = copy(input)`、`items.push(copy(item))`。数字、布尔、`none` 不用。
-- **`need` 和 `give` 的键要同名**：`need ledger: Ledger@1` 只会接到 `give ledger: Ledger@1`。名字不同时编译没有错误，运行时说“缺少依赖 …”，线不启动。
+- **`need` 和 `give` 的键要同名**：`need ledger: Ledger@1` 只会接到 `give ledger: Ledger@1`。名字不同时编译没有错误，运行时说 `missing dependency …`，线不启动。
 - 工具的参数和结果是 JSON：`Duration` 写 `"8s"`，`Bytes` 是 Base64，`Option` 可以省略，选择是 `"empty"` 或 `{"rect": {"w": 2.0, "h": 3.0}}`。不能有接口、`json.Value`、`Option[Option[T]]`（X0409）。
 - 参数超出范围时，这一次调用被拒绝，线照常；字段、记录、返回值超出范围时整根线断线。
 - 线不能加 `pub`，也不能把依赖当作值传来传去（X0453），只能写 `依赖.成员(...)`。
@@ -500,7 +500,7 @@ strand Notify @1 {
 | | 接口 |
 |---|---|
 | `x run`、`xhost` 自带，放行就能用 | `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`system.Folder`、`system.Readers`、`system.Program`、`project.Project`；命令行程序的 `cli.Terminal`（`x.pack` 里写 `start`，见 `references/stdlib.md` 第 29 节）；网页由自己的线 `give` 一个 `net.Handler` |
-| 只有专门的宿主才提供，直接运行报“缺少依赖” | `system` 的 `Console` `Clock` `Events`；`os` 的 `Environment` `Files` `Directory` `Changes` `Sessions`；`net` 的 `Resolver` `Listener` `Tcp` `Udp` `Server`；`window`、`gui`、`web`、`graphics`、`voice`、`media`、`devices`、`vault`、`ipc`、`admin`、`slots` 的全部接口；`jobs.Supervisor` |
+| 只有专门的宿主才提供，直接运行报 `missing dependency` | `system` 的 `Console` `Clock` `Events`；`os` 的 `Environment` `Files` `Directory` `Changes` `Sessions`；`net` 的 `Resolver` `Listener` `Tcp` `Udp` `Server`；`window`、`gui`、`web`、`graphics`、`voice`、`media`、`devices`、`vault`、`ipc`、`admin`、`slots` 的全部接口；`jobs.Supervisor` |
 
 - 随处能用的模块：`math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`io`（内存游标和有界缓冲）、`json`、`testing`、`upgrade`。第二行那些模块里的普通函数也能用，例如 `jobs` 算排期、`os` 拆路径。
 - 做窗口：在 X IDE 里做成应用，或者写成网页（`net.Handler`）。不要用 `gui`、`window` 写一个运行不了的程序交给用户。

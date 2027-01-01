@@ -53,4 +53,4 @@ Syntax highlighting, plus diagnostics, hover, go to definition, find references,
 2. Download `x-lang-<version>.vsix` from [Releases](https://github.com/wulb2018/xloomai/releases).
 3. In the Extensions view, choose "…" → "Install from VSIX…" and pick the file, or run `code --install-extension <file>` (`cursor --install-extension <file>` for Cursor).
 
-Completion and diagnostics come from `x`, so they are updated when you update `x`. Messages are in Chinese for now.
+Completion and diagnostics come from `x`, so they are updated when you update `x`. Since the version after 0.1.0-beta.1, messages are in English.

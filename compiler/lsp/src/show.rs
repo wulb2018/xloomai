@@ -62,7 +62,7 @@ impl View {
     }
 
     fn module(&self, f: FileId) -> String {
-        format!("模块 `{}`", self.p.world.modules[self.p.world.files[f].module].name)
+        format!("module `{}`", self.p.world.modules[self.p.world.files[f].module].name)
     }
 
     /// 声明的名字在哪里。内置和预置的名字没有声明。
@@ -135,33 +135,33 @@ impl View {
                     MemberKind::Need(_) | MemberKind::Give(_) => (Stop::Whole, Kind::Interface),
                     _ => (Stop::Whole, Kind::Variable),
                 };
-                shown(cap(self.src(*f).decl(m.pos, stop)), format!("线 `{}`", x.name.name), doc(&m.doc), kind)
+                shown(cap(self.src(*f).decl(m.pos, stop)), format!("strand `{}`", x.name.name), doc(&m.doc), kind)
             }
             Sym::IfaceMember(f, i, k) => {
                 let ItemKind::Interface(x) = &self.item(*f, *i)?.kind else { return None };
                 let m = x.members.get(*k)?;
-                shown(self.src(*f).decl(m.pos, Stop::Whole), format!("接口 `{}`", x.name.name), doc(&m.doc), Kind::Method)
+                shown(self.src(*f).decl(m.pos, Stop::Whole), format!("interface `{}`", x.name.name), doc(&m.doc), Kind::Method)
             }
             Sym::Field(f, i, k) => {
                 let ItemKind::Record(x) = &self.item(*f, *i)?.kind else { return None };
                 let m = x.fields.get(*k)?;
-                shown(self.src(*f).decl(m.name.pos, Stop::Part), format!("记录 `{}`", x.name.name), doc(&m.doc), Kind::Field)
+                shown(self.src(*f).decl(m.name.pos, Stop::Part), format!("record `{}`", x.name.name), doc(&m.doc), Kind::Field)
             }
             Sym::Variant(f, i, k) => {
                 let ItemKind::Choice(x) = &self.item(*f, *i)?.kind else { return None };
                 let m = x.variants.get(*k)?;
                 let code = format!("{}.{}", x.name.name, self.src(*f).decl(m.name.pos, Stop::Part));
-                shown(code, format!("选择 `{}`", x.name.name), doc(&m.doc), Kind::EnumMember)
+                shown(code, format!("choice `{}`", x.name.name), doc(&m.doc), Kind::EnumMember)
             }
             Sym::MemField(f, i, k) => {
                 let ItemKind::Membrane(x) = &self.item(*f, *i)?.kind else { return None };
                 let m = x.fields.get(*k)?;
-                shown(format!("field {}", self.src(*f).decl(m.name.pos, Stop::Part)), format!("膜 `{}`", x.name.name), doc(&m.doc), Kind::Field)
+                shown(format!("field {}", self.src(*f).decl(m.name.pos, Stop::Part)), format!("membrane `{}`", x.name.name), doc(&m.doc), Kind::Field)
             }
             Sym::Local(f, pos) => {
                 let (code, kind) = match local {
                     Some(l) if matches!(l.what, "const" | "var") => (typed(&format!("{} {}", l.what, l.name), &l.ty), Kind::Variable),
-                    Some(l) if l.what != "参数" => (typed(&l.name, &l.ty), Kind::Variable),
+                    Some(l) if l.what != "parameter" => (typed(&l.name, &l.ty), Kind::Variable),
                     // 参数、泛型参数、分支带的数据：照声明的原文，范围限制也看得见。
                     _ => (self.src(*f).decl(*pos, Stop::Part), Kind::Variable),
                 };
@@ -171,14 +171,14 @@ impl View {
             Sym::Part(n, t) => shown(typed(n, t), String::new(), Vec::new(), Kind::Field),
             Sym::Bound(n) => {
                 let d = BOUNDS.iter().find(|(b, _)| b == n)?.1;
-                shown(n.clone(), "泛型参数的要求".into(), vec![d.into()], Kind::Interface)
+                shown(n.clone(), "constraint on a type parameter".into(), vec![d.into()], Kind::Interface)
             }
             Sym::Builtin(t, n) => {
                 let sig = builtin::method(t, n, self.p.world.std_mods.get("collections").copied())?;
                 let ps: Vec<String> = sig.params.iter().map(|(n, t)| format!("{n}: {}", plain(t))).collect();
                 let var = if sig.recv_mut { "var " } else { "" };
                 let code = format!("fn ({var}self: {}) {n}({}) -> {}", plain(t), ps.join(", "), plain(&sig.ret));
-                Some(Shown { code, place: "内置方法".into(), doc: Vec::new(), kind: Kind::Method, params: Some(ps) })
+                Some(Shown { code, place: "built-in method".into(), doc: Vec::new(), kind: Kind::Method, params: Some(ps) })
             }
             Sym::Prelude(n) => {
                 let (code, d) = prelude_doc(n)?;
@@ -271,10 +271,10 @@ impl View {
 
 /// 泛型参数能写的要求（spec/types.md）。
 pub const BOUNDS: &[(&str, &str)] = &[
-    ("Eq", "能用 `==`、`!=` 比较是否相等。"),
-    ("Order", "能比较大小，也能比较是否相等。"),
-    ("Hash", "能作 `Map` 的键。"),
-    ("Json", "能编码成 JSON、从 JSON 解码。"),
+    ("Eq", "Can be compared with `==` and `!=`."),
+    ("Order", "Can be ordered, and compared for equality."),
+    ("Hash", "Can be a key of a `Map`."),
+    ("Json", "Can be encoded as JSON and decoded from JSON."),
 ];
 
 fn plain(t: &Ty) -> String {
@@ -300,48 +300,48 @@ fn cap(s: String) -> String {
 /// 预置名字的写法和说明（spec/modules.md 第 5 节，types.md 第 4、11 节）。
 fn prelude_doc(n: &str) -> Option<(&'static str, &'static str)> {
     Some(match n {
-        "Bool" => ("Bool", "`true` 或 `false`。"),
-        "I8" => ("I8", "8 位有符号整数。"),
-        "I16" => ("I16", "16 位有符号整数。"),
-        "I32" => ("I32", "32 位有符号整数。"),
-        "I64" => ("I64", "64 位有符号整数。没有写明类型的整数就是它。"),
-        "U8" => ("U8", "8 位无符号整数。"),
-        "U16" => ("U16", "16 位无符号整数。"),
-        "U32" => ("U32", "32 位无符号整数。"),
-        "U64" => ("U64", "64 位无符号整数。"),
-        "F32" => ("F32", "32 位浮点数。"),
-        "F64" => ("F64", "64 位浮点数。没有写明类型的小数就是它。"),
-        "Char" => ("Char", "一个 Unicode 字符。"),
-        "String" => ("String", "UTF-8 文本。插值写 `\"\\{值}\"`。"),
-        "Bytes" => ("Bytes", "一串字节。用 `Bytes.of(列表)`、`Bytes.join(几段)` 或者 `文字.bytes()` 得到。"),
-        "Unit" => ("Unit", "没有内容的值，写作 `()`。"),
-        "Duration" => ("Duration", "一段时间，例如 `100ms`、`8s`。"),
-        "Tokens" => ("Tokens", "token 数，例如 `2000tok`。"),
-        "List" => ("List[T]", "列表。`xs[i]` 越界时断线，不确定时用 `get`。"),
-        "Map" => ("Map[K, V]", "映射，各项按插入的顺序排列。用 `Map.new()` 建一个空的。"),
-        "Option" => ("Option[T]", "`some(值)` 或 `none`。"),
-        "Result" => ("Result[T, E]", "`ok(值)` 或 `err(错误)`。"),
-        "RangeErr" => ("RangeErr", "`narrow` 和取整函数装不下时的错误。"),
-        "OverBudget" => ("OverBudget", "超出 `within` 预算时的错误。"),
-        "Preview" => ("Preview[T]", "工具的 `draft` 返回给模型看的预览。"),
-        "some" => ("some(value: T) -> Option[T]", "有值。"),
-        "none" => ("none", "没有值。"),
-        "ok" => ("ok(value: T) -> Result[T, E]", "成功。"),
-        "err" => ("err(error: E) -> Result[T, E]", "失败。"),
-        "log" => ("log(text: String)", "写一条日志。"),
-        "fail" => ("fail(reason: String)", "程序出现 bug：这根线断线。能预料的失败用 `Result`。"),
-        "copy" => ("copy(value: T) -> T", "把值复制进线的内存区，才能存进线的字段。"),
-        "widen" => ("widen(x: N) -> M", "换成范围更大的数字类型，不丢信息。目标类型由期望的类型决定。"),
-        "narrow" => ("narrow[M](x: N) -> Result[M, RangeErr]", "换成任意数字类型，装不下时返回错误。"),
-        "wrap" => ("wrap[M](x: N) -> M", "换成另一种整数类型，装不下的高位直接去掉。"),
-        "round" => ("round(x: F) -> Result[N, RangeErr]", "四舍五入，正好一半时远离 0；超出范围时返回错误。"),
-        "floor" => ("floor(x: F) -> Result[N, RangeErr]", "向下取整，超出范围时返回错误。"),
-        "ceil" => ("ceil(x: F) -> Result[N, RangeErr]", "向上取整，超出范围时返回错误。"),
-        "trunc" => ("trunc(x: F) -> Result[N, RangeErr]", "去掉小数部分，超出范围时返回错误。"),
-        "Map.new" => ("Map.new() -> Map[K, V]", "建一个空的映射，类型由期望的类型决定。"),
-        "Bytes.of" => ("Bytes.of(items: List[U8]) -> Bytes", "由一个个字节组成。"),
-        "Bytes.join" => ("Bytes.join(parts: List[Bytes]) -> Bytes", "把几段接成一段。"),
-        "distinct.value" => ("value", "取出区分类型里面的值。"),
+        "Bool" => ("Bool", "`true` or `false`."),
+        "I8" => ("I8", "A signed 8-bit integer."),
+        "I16" => ("I16", "A signed 16-bit integer."),
+        "I32" => ("I32", "A signed 32-bit integer."),
+        "I64" => ("I64", "A signed 64-bit integer, the type of a whole number when no type is given."),
+        "U8" => ("U8", "An unsigned 8-bit integer."),
+        "U16" => ("U16", "An unsigned 16-bit integer."),
+        "U32" => ("U32", "An unsigned 32-bit integer."),
+        "U64" => ("U64", "An unsigned 64-bit integer."),
+        "F32" => ("F32", "A 32-bit float."),
+        "F64" => ("F64", "A 64-bit float, the type of a fraction when no type is given."),
+        "Char" => ("Char", "A Unicode character."),
+        "String" => ("String", "UTF-8 text. Insert a value with `\"\\{value}\"`."),
+        "Bytes" => ("Bytes", "A sequence of bytes. Get one with `Bytes.of(list)`, `Bytes.join(parts)` or `text.bytes()`."),
+        "Unit" => ("Unit", "A value with no content, written `()`."),
+        "Duration" => ("Duration", "A length of time, such as `100ms` or `8s`."),
+        "Tokens" => ("Tokens", "A number of tokens, such as `2000tok`."),
+        "List" => ("List[T]", "A list. `xs[i]` breaks the strand when i is out of range; use `get` when you are not sure."),
+        "Map" => ("Map[K, V]", "A map, in the order the items were inserted. Make an empty one with `Map.new()`."),
+        "Option" => ("Option[T]", "`some(value)` or `none`."),
+        "Result" => ("Result[T, E]", "`ok(value)` or `err(error)`."),
+        "RangeErr" => ("RangeErr", "The error of `narrow` and the rounding functions when the value does not fit."),
+        "OverBudget" => ("OverBudget", "The error when the `within` budget is exceeded."),
+        "Preview" => ("Preview[T]", "The preview that the `draft` of a tool shows to the model."),
+        "some" => ("some(value: T) -> Option[T]", "There is a value."),
+        "none" => ("none", "There is no value."),
+        "ok" => ("ok(value: T) -> Result[T, E]", "Success."),
+        "err" => ("err(error: E) -> Result[T, E]", "Failure."),
+        "log" => ("log(text: String)", "Writes a line to the log."),
+        "fail" => ("fail(reason: String)", "For a bug in the program: this strand breaks. For failures you can expect use `Result`."),
+        "copy" => ("copy(value: T) -> T", "Copies a value into the memory of the strand, so that it can be stored in a field of the strand."),
+        "widen" => ("widen(x: N) -> M", "Converts to a number type with a larger range, without losing anything. The expected type decides the target."),
+        "narrow" => ("narrow[M](x: N) -> Result[M, RangeErr]", "Converts to any number type, and returns an error if the value does not fit."),
+        "wrap" => ("wrap[M](x: N) -> M", "Converts to another integer type and drops the high bits that do not fit."),
+        "round" => ("round(x: F) -> Result[N, RangeErr]", "Rounds to the nearest whole number, and halves away from 0; returns an error if the result is out of range."),
+        "floor" => ("floor(x: F) -> Result[N, RangeErr]", "Rounds down; returns an error if the result is out of range."),
+        "ceil" => ("ceil(x: F) -> Result[N, RangeErr]", "Rounds up; returns an error if the result is out of range."),
+        "trunc" => ("trunc(x: F) -> Result[N, RangeErr]", "Drops the fraction; returns an error if the result is out of range."),
+        "Map.new" => ("Map.new() -> Map[K, V]", "Makes an empty map. The expected type decides its type."),
+        "Bytes.of" => ("Bytes.of(items: List[U8]) -> Bytes", "Made of the given bytes."),
+        "Bytes.join" => ("Bytes.join(parts: List[Bytes]) -> Bytes", "Joins several pieces into one."),
+        "distinct.value" => ("value", "Takes the value out of a distinct type."),
         _ => return None,
     })
 }

@@ -62,7 +62,7 @@ Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
 x new hello
 ```
 
-目录 `hello` 里有三个文件。
+目录 `hello` 里有三个文件。里面的文字是英文的，写成中文也一样。
 
 `x.pack` 说明这是一个包，叫什么、第几版：
 
@@ -73,15 +73,15 @@ pack hello @0.1.0
 `hello.x` 是程序：
 
 ```x hello/hello.x
-/// 问候。
+/// Greetings.
 strand Hello @1 {
     keep count: I64 = 0
 
-    /// 向一个人问好。
-    /// name: 对方的名字
+    /// Greet a person.
+    /// name: the name of the person
     tool greet(name: String len 1..=20) -> String {
         set count = count + 1
-        return "你好，\{name}！这是第 \{count} 次问候。"
+        return "Hello, \{name}! This is greeting number \{count}."
     }
 }
 ```
@@ -89,16 +89,16 @@ strand Hello @1 {
 `hello_test.x` 是测试：
 
 ```x hello/hello_test.x
-test "记得问候过几次" {
+test "counts the greetings" {
     const h = weave Hello
-    expect h.greet("小明") == "你好，小明！这是第 1 次问候。"
-    expect h.greet("小红") == "你好，小红！这是第 2 次问候。"
+    expect h.greet("Ada") == "Hello, Ada! This is greeting number 1."
+    expect h.greet("Alan") == "Hello, Alan! This is greeting number 2."
 }
 ```
 
 逐行看 `hello.x`：
 
-- `/// 问候。` 是说明。线和工具必须写说明，因为大模型要靠它判断什么时候用。
+- `/// Greetings.` 是说明。线和工具必须写说明，因为大模型要靠它判断什么时候用。
 - `strand Hello @1` 是一根线，名字叫 `Hello`，第 1 版。
 - `keep count: I64 = 0` 是这根线的状态：一个整数，从 0 开始。
 - `tool greet(...)` 是一个工具，用户和大模型都能调用。`name` 是文字，长度 1 到 20 个字，超出范围时不会执行。
@@ -112,18 +112,18 @@ x test hello
 ```
 
 ```text
-PASS hello/hello_test.x:1 记得问候过几次
-共 1 个测试：通过 1，失败 0
+PASS hello/hello_test.x:1 counts the greetings
+1 test: 1 passed, 0 failed
 ```
 
 调用一次工具：
 
 ```powershell
-x run hello greet name=小明
+x run hello greet name=Ada
 ```
 
 ```text
-你好，小明！这是第 1 次问候。
+Hello, Ada! This is greeting number 1.
 ```
 
 不写工具，程序就一直开着，等你一行一行地写命令：
@@ -133,19 +133,19 @@ x run hello
 ```
 
 ```text
-在运行。可以用的工具：
-  greet name　向一个人问好。
-写工具的名字和参数就调用，例如 greet name=…。写 exit 退出。
-> greet 小明
-你好，小明！这是第 1 次问候。
-> greet 小红
-你好，小红！这是第 2 次问候。
+running; the tools are:
+  greet name  Greet a person.
+to call a tool type its name and arguments, such as greet name=…; type exit to quit
+> greet Ada
+Hello, Ada! This is greeting number 1.
+> greet Alan
+Hello, Alan! This is greeting number 2.
 > exit
 ```
 
 关掉以后，次数从头算。要留着，就加上 `--state 目录`，数据存在那个目录里：`x run hello --state data`。
 
-`x run` 每次都重新编译。参数有三种写法：`name=小明`，只写值 `小明`（按声明的顺序），或者一整个 JSON 对象。文字以外的值写成 JSON，例如 `tags=["a","b"]`。
+`x run` 每次都重新编译。参数有三种写法：`name=Ada`，只写值 `Ada`（按声明的顺序），或者一整个 JSON 对象。文字以外的值写成 JSON，例如 `tags=["a","b"]`。
 
 要把编译好的程序放到别处用，运行 `x build hello --out build`，每根线得到一个 `.xs` 文件，再用 `xhost` 运行它们，见第 [13](13-packages.md) 篇。
 
@@ -158,6 +158,6 @@ x run hello
 `x fmt` 把代码排整齐，`x check` 找错误。每个错误都有行号和编号，多数还告诉你怎么改。照别的语言的习惯写错了（`let`、`+=`、`print`、中文标点），它会说出 X 里怎么写；加上 `--fix`，这类能直接改的它就替你改好：
 
 ```text
-hello/hello.x:8:9: 错误 X0102: 修改变量要写 `set`
-  提示: 在这一行开头加上 set，例如 set count = count + 1；声明新变量用 const 或 var
+hello/hello.x:8:9: error X0102: changing a variable needs `set`
+  hint: start the line with set, such as set count = count + 1; to declare a new variable use const or var
 ```

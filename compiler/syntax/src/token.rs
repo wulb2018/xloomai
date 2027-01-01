@@ -151,17 +151,17 @@ impl Tok {
     /// 诊断里用来描述"遇到了什么"。
     pub fn describe(&self) -> String {
         match self {
-            Tok::Ident(s) => format!("名字 `{s}`"),
-            Tok::Kw(k) => format!("关键字 `{}`", k.as_str()),
-            Tok::Int(s) | Tok::Float(s) => format!("数字 `{s}`"),
-            Tok::Qty { num, unit } => format!("量 `{num}{unit}`"),
-            Tok::Str(_) => "字符串".into(),
-            Tok::Char(_) => "字符".into(),
-            Tok::MStr(_) => "多行字符串".into(),
-            Tok::Doc(_) => "文档注释".into(),
+            Tok::Ident(s) => format!("name `{s}`"),
+            Tok::Kw(k) => format!("keyword `{}`", k.as_str()),
+            Tok::Int(s) | Tok::Float(s) => format!("number `{s}`"),
+            Tok::Qty { num, unit } => format!("quantity `{num}{unit}`"),
+            Tok::Str(_) => "a string".into(),
+            Tok::Char(_) => "a character".into(),
+            Tok::MStr(_) => "a multi-line string".into(),
+            Tok::Doc(_) => "a doc comment".into(),
             Tok::P(p) => format!("`{}`", p.as_str()),
-            Tok::NL => "换行".into(),
-            Tok::Eof => "文件结尾".into(),
+            Tok::NL => "the end of the line".into(),
+            Tok::Eof => "the end of the file".into(),
         }
     }
 }

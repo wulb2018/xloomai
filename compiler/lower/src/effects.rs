@@ -148,7 +148,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.op0(Op::Host(Host::Report { text: p, len: n }));
                 self.b.term_dead(Term::Cancel);
             }
-            TryMode::Forbidden => self.fail_text("together 的分支传出了错误"),
+            TryMode::Forbidden => self.fail_text("a branch of together returned an error"),
         }
     }
 
@@ -325,7 +325,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let bad = self.b.blk("limit_bad");
                 self.b.brif(pos_ok, okb, &[], bad, &[]);
                 self.b.switch_to(bad);
-                self.fail_text("together for 的 limit 要是正数");
+                self.fail_text("the limit of together for must be positive");
                 self.b.switch_to(okb);
                 x
             }
@@ -402,11 +402,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         // 宿主用 -1 表示不限（xir.md 7.3），所以算出来是负数的预算在这里就断线，不能当成不限。
         let tokens = match tokens {
-            Some(x) => self.non_negative(x, "pay 的 token 预算不能是负数"),
+            Some(x) => self.non_negative(x, "the token budget of pay cannot be negative"),
             None => self.b.i64(-1),
         };
         let nanos = match nanos {
-            Some(x) => self.non_negative(x, "pay 的时间预算不能是负数"),
+            Some(x) => self.non_negative(x, "the time budget of pay cannot be negative"),
             None => self.b.i64(-1),
         };
         let ct = self.ty_of(call);
@@ -618,7 +618,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 它是 `step body`，调用 backward 的 `step local` 版本（xir.md 13.6）。
     fn act_undo_thunk(&mut self, bwd: Job, sig: &Signature) -> String {
         let step = self.cx.may_wait(&bwd);
-        let bwd = if step { bwd.stepped().expect("backward 有 step 版本") } else { bwd };
+        let bwd = if step { bwd.stepped().expect("backward has a step version") } else { bwd };
         let bname = self.cx.want(bwd);
         let name = format!("{bname}.undo");
         if !self.cx.helpers.insert(name.clone()) {

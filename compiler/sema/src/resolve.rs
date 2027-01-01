@@ -32,16 +32,22 @@ impl DefKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            DefKind::Record => "记录",
-            DefKind::Choice => "选择",
-            DefKind::Distinct => "区分类型",
-            DefKind::Interface => "接口",
-            DefKind::Membrane => "膜",
-            DefKind::Strand => "线",
-            DefKind::Fn => "函数",
-            DefKind::Act => "可撤销操作",
-            DefKind::Const => "常量",
+            DefKind::Record => "record",
+            DefKind::Choice => "choice",
+            DefKind::Distinct => "distinct type",
+            DefKind::Interface => "interface",
+            DefKind::Membrane => "membrane",
+            DefKind::Strand => "strand",
+            DefKind::Fn => "function",
+            DefKind::Act => "act",
+            DefKind::Const => "constant",
         }
+    }
+
+    /// 带冠词：`a record`、`an interface`。
+    pub fn a_label(self) -> String {
+        let l = self.label();
+        format!("{} {l}", if l.starts_with(['a', 'i']) { "an" } else { "a" })
     }
 }
 
@@ -89,7 +95,7 @@ fn item_name(k: &ItemKind) -> Option<(&Ident, DefKind)> {
 }
 
 fn item_of<'a>(w: &'a World, d: &Def) -> &'a ItemKind {
-    &w.files[d.file].ast.as_ref().expect("有名字表的文件一定有语法树").items[d.item].kind
+    &w.files[d.file].ast.as_ref().expect("a file with a name table has a syntax tree").items[d.item].kind
 }
 
 fn loc(w: &World, file: FileId, pos: Pos) -> String {
@@ -113,8 +119,8 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
                 if let Some(&(pf, pp)) = tests.get(td.desc.as_str()) {
                     out.push((
                         f,
-                        diag("X0172", item.pos, format!("本模块里已经有说明为 \"{}\" 的测试", td.desc))
-                            .hint(format!("第一次出现在 {}；给这个测试换一个说明", loc(w, pf, pp))),
+                        diag("X0172", item.pos, format!("this module already has a test described as \"{}\"", td.desc))
+                            .hint(format!("the first one is at {}; describe this test differently", loc(w, pf, pp))),
                     ));
                 } else {
                     tests.insert(&td.desc, (f, item.pos));
@@ -131,16 +137,16 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
             if prelude::contains(&name.name) {
                 out.push((
                     f,
-                    diag("X0173", name.pos, format!("`{}` 是预置名字，不能再声明一次", name.name))
-                        .hint("换一个名字；预置名字见 spec/modules.md 第 5 节"),
+                    diag("X0173", name.pos, format!("`{}` is a prelude name and cannot be declared again", name.name))
+                        .hint("choose another name; the prelude names are in spec/modules.md section 5"),
                 ));
                 continue;
             }
             if let Some(prev) = t.defs.get(&name.name) {
                 out.push((
                     f,
-                    diag("X0172", name.pos, format!("本模块里已经有叫 `{}` 的{}", name.name, prev.kind.label()))
-                        .hint(format!("第一次定义在 {}；同一个模块的各个文件共用一张名字表", loc(w, prev.file, prev.pos))),
+                    diag("X0172", name.pos, format!("this module already has {1} `{0}`", name.name, prev.kind.label()))
+                        .hint(format!("first defined at {}; all files of a module share one table of names", loc(w, prev.file, prev.pos))),
                 ));
                 continue;
             }
@@ -151,15 +157,15 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
         }
     }
     for (f, item, fd) in methods {
-        let (tname, type_fn) = match fd.owner.as_ref().expect("只收集了带所属类型的函数") {
+        let (tname, type_fn) = match fd.owner.as_ref().expect("only functions with an owner type are collected") {
             FnOwner::Receiver { ty, .. } => {
                 let path = &ty.terms[0].path;
                 if path.len() > 1 {
                     let full: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
                     out.push((
                         f,
-                        diag("X0140", path[0].pos, format!("`{}` 是别的模块的类型，不能给它加方法", full.join(".")))
-                            .hint("只能给本模块定义的类型加方法；需要的话写一个普通函数"),
+                        diag("X0140", path[0].pos, format!("`{}` is a type of another module, so no method can be added to it", full.join(".")))
+                            .hint("methods can only be added to types of this module; write an ordinary function instead"),
                     ));
                     continue;
                 }
@@ -171,16 +177,16 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
             t.methods.entry(tname.name.clone()).or_default().insert(fd.sig.name.name.clone(), MethodDef { public: item.public, type_fn, file: f, pos: fd.sig.name.pos });
             continue;
         }
-        let what = if type_fn { "类型上的函数" } else { "方法" };
+        let what = if type_fn { "function" } else { "method" };
         let Some(def) = t.defs.get(&tname.name).copied() else {
             if prelude::is_type(&tname.name) {
                 out.push((
                     f,
-                    diag("X0140", tname.pos, format!("`{}` 是预置类型，不能给它加{what}", tname.name))
-                        .hint("只能给本模块定义的类型加方法；需要的话写一个普通函数"),
+                    diag("X0140", tname.pos, format!("`{}` is a prelude type, so no {what} can be added to it", tname.name))
+                        .hint("methods can only be added to types of this module; write an ordinary function instead"),
                 ));
             } else {
-                out.push((f, diag("X0170", tname.pos, format!("本模块里没有叫 `{}` 的类型", tname.name))));
+                out.push((f, diag("X0170", tname.pos, format!("this module has no type named `{}`", tname.name))));
             }
             continue;
         };
@@ -189,8 +195,8 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
             k => {
                 out.push((
                     f,
-                    diag("X0175", tname.pos, format!("`{}` 是{}，不能给它加{what}", tname.name, k.label()))
-                        .hint("方法只能加在记录、选择和区分类型上"),
+                    diag("X0175", tname.pos, format!("no {what} can be added to {1} `{0}`", tname.name, k.label()))
+                        .hint("methods can only be added to records, choices and distinct types"),
                 ));
                 continue;
             }
@@ -202,8 +208,8 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
                 if r.fields.iter().any(|x| x.name.name == mname.name) {
                     out.push((
                         f,
-                        diag("X0141", mname.pos, format!("记录 `{}` 已经有叫 `{}` 的字段，方法不能和字段同名", tname.name, mname.name))
-                            .hint("给方法换一个名字"),
+                        diag("X0141", mname.pos, format!("record `{}` already has a field named `{}`; a method cannot have the same name as a field", tname.name, mname.name))
+                            .hint("give the method another name"),
                     ));
                     continue;
                 }
@@ -212,18 +218,18 @@ pub fn build_table(w: &World, m: ModId, out: &mut Vec<(FileId, Diag)>) -> ModTab
             if c.variants.iter().any(|v| v.name.name == mname.name) {
                 out.push((
                     f,
-                    diag("X0172", mname.pos, format!("选择 `{}` 已经有叫 `{}` 的分支，类型上的函数不能和分支同名", tname.name, mname.name)),
+                    diag("X0172", mname.pos, format!("choice `{}` already has a case named `{}`; a function on the type cannot have the same name as a case", tname.name, mname.name)),
                 ));
                 continue;
             }
         }
         let entry = t.methods.entry(tname.name.clone()).or_default();
         if let Some(prev) = entry.get(&mname.name) {
-            let prev_what = if prev.type_fn { "类型上的函数" } else { "方法" };
+            let prev_what = if prev.type_fn { "function" } else { "method" };
             out.push((
                 f,
-                diag("X0172", mname.pos, format!("类型 `{}` 上已经有叫 `{}` 的{prev_what}", tname.name, mname.name))
-                    .hint(format!("第一次定义在 {}", loc(w, prev.file, prev.pos))),
+                diag("X0172", mname.pos, format!("type `{}` already has {prev_what} `{1}`", tname.name, mname.name))
+                    .hint(format!("first defined at {}", loc(w, prev.file, prev.pos))),
             ));
             continue;
         }
@@ -259,7 +265,7 @@ pub fn file_uses(w: &World, f: FileId) -> HashMap<String, ModId> {
     let Some(ast) = &file.ast else { return out };
     for u in &ast.uses {
         let segs: Vec<&str> = u.path.iter().map(|p| p.name.as_str()).collect();
-        let bind = u.alias.as_ref().unwrap_or_else(|| u.path.last().expect("模块路径至少有一段"));
+        let bind = u.alias.as_ref().unwrap_or_else(|| u.path.last().expect("a module path has at least one part"));
         if let Some(t) = use_target(w, file.module, &segs) {
             out.entry(bind.name.clone()).or_insert(t);
         }
@@ -396,7 +402,7 @@ pub fn resolve_file(w: &World, tables: &[Option<ModTable>], f: FileId) -> Vec<Di
     let unused: Vec<Diag> = unused
         .into_iter()
         .map(|(name, u)| {
-            diag("X0162", u.pos, format!("引入了模块 `{}`（称呼 `{name}`），却没有用到", u.path)).hint("删掉这一行 `use`")
+            diag("X0162", u.pos, format!("module `{}` is imported as `{name}` but never used", u.path)).hint("delete this `use` line")
         })
         .collect();
     cx.diags.extend(unused);
@@ -422,35 +428,35 @@ impl<'w> Cx<'w> {
         for u in uses {
             let segs: Vec<&str> = u.path.iter().map(|p| p.name.as_str()).collect();
             let full = segs.join(".");
-            let bind = u.alias.as_ref().unwrap_or_else(|| u.path.last().expect("模块路径至少有一段"));
+            let bind = u.alias.as_ref().unwrap_or_else(|| u.path.last().expect("a module path has at least one part"));
             let Some(target) = use_target(self.w, self.m, &segs) else {
                 self.failed_uses.insert(bind.name.clone());
                 let hint = self.use_hint(segs[0]);
-                self.report(diag("X0160", u.path[0].pos, format!("找不到模块 `{full}`")).hint(hint));
+                self.report(diag("X0160", u.path[0].pos, format!("there is no module `{full}`")).hint(hint));
                 continue;
             };
             if segs == ["std", "testing"] && !self.test {
                 self.report(
-                    diag("X0473", u.path[0].pos, "`std.testing` 只能在测试文件里使用")
-                        .hint("测试文件的名字以 `_test.x` 结尾（testing.md 第 4 节）"),
+                    diag("X0473", u.path[0].pos, "`std.testing` can only be used in test files")
+                        .hint("the name of a test file ends in `_test.x` (testing.md section 4)"),
                 );
                 continue;
             }
             if target == self.m {
                 self.report(
-                    diag("X0163", u.path[0].pos, format!("`{full}` 就是本文件所在的模块"))
-                        .hint("同一个模块（同一个目录）里的声明可以直接使用，删掉这一行 `use`"),
+                    diag("X0163", u.path[0].pos, format!("`{full}` is the module of this file"))
+                        .hint("declarations of the same module (the same directory) can be used directly; delete this `use` line"),
                 );
                 continue;
             }
             if let Some(prev) = self.uses.get(&bind.name) {
-                let msg = format!("称呼 `{}` 已经被第 {} 行的 `use {}` 用了", bind.name, prev.pos.line, prev.path);
-                self.report(diag("X0161", bind.pos, msg).hint("用 `as` 给其中一个换个称呼"));
+                let msg = format!("the name `{}` is already taken by `use {2}` on line {1}", bind.name, prev.pos.line, prev.path);
+                self.report(diag("X0161", bind.pos, msg).hint("give one of them another name with `as`"));
                 continue;
             }
             if let Some(d) = self.own_def(&bind.name) {
-                let msg = format!("称呼 `{}` 与本模块的{} `{}` 同名", bind.name, d.kind.label(), bind.name);
-                self.report(diag("X0161", bind.pos, msg).hint("用 `as` 给模块换个称呼"));
+                let msg = format!("the name `{}` is also the name of {} `{}` in this module", bind.name, d.kind.label(), bind.name);
+                self.report(diag("X0161", bind.pos, msg).hint("give the module another name with `as`"));
                 continue;
             }
             self.uses.insert(bind.name.clone(), UseB { target, pos: u.pos, path: full, used: false });
@@ -462,9 +468,9 @@ impl<'w> Cx<'w> {
         match w.modules[self.m].pkg {
             None => {
                 if first == "std" {
-                    format!("标准库目前有：{}", prelude::STD_MODULES.iter().map(|s| format!("std.{s}")).collect::<Vec<_>>().join("、"))
+                    format!("the standard library has: {}", prelude::STD_MODULES.iter().map(|s| format!("std.{s}")).collect::<Vec<_>>().join(", "))
                 } else {
-                    "这个文件不在任何包里（往上找不到 x.pack），只能 use 标准库；要使用别的模块，先建一个包（spec/modules.md 1.1）".into()
+                    "this file is not in a package (there is no x.pack in any directory above it), so it can only use the standard library; to use other modules, create a package first (spec/modules.md 1.1)".into()
                 }
             }
             Some(p) => {
@@ -476,11 +482,11 @@ impl<'w> Cx<'w> {
                     .collect();
                 mods.sort();
                 let deps: Vec<&str> = pk.deps.iter().map(|d| d.name.as_str()).collect();
-                let mut s = format!("本包的模块有：{}", mods.join("、"));
+                let mut s = format!("the modules of this package are: {}", mods.join(", "));
                 if !deps.is_empty() {
-                    s.push_str(&format!("；依赖的包有：{}", deps.join("、")));
+                    s.push_str(&format!("; the packages it depends on: {}", deps.join(", ")));
                 }
-                s.push_str("；标准库以 std. 开头。用到别的包，要先在 x.pack 里写 depend");
+                s.push_str("; the standard library starts with std. To use another package, first add a depend line to x.pack");
                 s
             }
         }
@@ -533,16 +539,16 @@ impl<'w> Cx<'w> {
             if l.reads == 0 {
                 if let Some(what) = l.what {
                     let hint = match what {
-                        "匹配里的绑定" => "不需要这个值就写 `_`",
-                        "else 的绑定" => "不需要错误的值，就把 `|...|` 去掉",
-                        _ => "删掉它；只想执行右边的表达式，就直接把表达式写成一行",
+                        "match binding" => "if you do not need the value, write `_`",
+                        "else binding" => "if you do not need the error, remove the `|...|`",
+                        _ => "delete it; to only run the expression on the right, write the expression on its own line",
                     };
                     // `"{n}"` 忘了反斜杠：字符串里写着这个名字，却没有用到它。
                     let hint = match self.src.contains(&format!("{{{}}}", l.name)) {
-                        true => format!("字符串里插入值要写反斜杠：`\\{{{}}}`；确实不用它就删掉", l.name),
+                        true => format!("a value in a string needs a backslash: `\\{{{}}}`; if you really do not need it, delete it", l.name),
                         false => hint.to_string(),
                     };
-                    self.report(diag("X0174", l.pos, format!("{what} `{}` 声明了却没有用到", l.name)).hint(hint));
+                    self.report(diag("X0174", l.pos, format!("{what} `{}` is never used", l.name)).hint(hint));
                 }
             }
         }
@@ -560,20 +566,20 @@ impl<'w> Cx<'w> {
     fn shadowed(&self, name: &str) -> Option<String> {
         for scope in self.scopes.iter().rev() {
             if let Some(l) = scope.iter().rev().find(|l| l.name == name) {
-                return Some(format!("第 {} 行的局部名字 `{name}`", l.pos.line));
+                return Some(format!("the local name `{name}` on line {}", l.pos.line));
             }
         }
         if self.strand.as_ref().is_some_and(|s| s.contains_key(name)) {
-            return Some(format!("线的成员 `{name}`"));
+            return Some(format!("member `{name}` of the strand"));
         }
         if let Some(d) = self.own_def(name) {
-            return Some(format!("本模块的{} `{name}`（{}）", d.kind.label(), loc(self.w, d.file, d.pos)));
+            return Some(format!("{} `{name}` of this module ({})", d.kind.label(), loc(self.w, d.file, d.pos)));
         }
         if self.uses.contains_key(name) {
-            return Some(format!("use 引入的模块称呼 `{name}`"));
+            return Some(format!("the module name `{name}` from use"));
         }
         if prelude::is_value(name) {
-            return Some(format!("预置名字 `{name}`"));
+            return Some(format!("the prelude name `{name}`"));
         }
         None
     }
@@ -584,8 +590,8 @@ impl<'w> Cx<'w> {
         }
         if let Some(src) = self.shadowed(&id.name) {
             self.report(
-                diag("X0173", id.pos, format!("新名字 `{}` 与{src}同名", id.name))
-                    .hint("换一个名字；X 不允许新名字遮蔽已经可见的名字"),
+                diag("X0173", id.pos, format!("the new name `{}` is the same as {src}", id.name))
+                    .hint("choose another name; in X a new name cannot hide one that is already visible"),
             );
         }
         let l = Local { name: id.name.clone(), pos: id.pos, what, reads: 0 };
@@ -599,7 +605,7 @@ impl<'w> Cx<'w> {
         let mut seen: HashSet<&str> = HashSet::new();
         for p in params {
             if !seen.insert(&p.name.name) {
-                self.report(diag("X0172", p.name.pos, format!("参数 `{}` 重复了", p.name.name)));
+                self.report(diag("X0172", p.name.pos, format!("duplicate parameter `{}`", p.name.name)));
                 continue;
             }
             self.bind(&p.name, None);
@@ -611,7 +617,7 @@ impl<'w> Cx<'w> {
         let mut seen: HashSet<&str> = HashSet::new();
         for g in gs {
             if !seen.insert(&g.name.name) {
-                self.report(diag("X0172", g.name.pos, format!("泛型参数 `{}` 重复了", g.name.name)));
+                self.report(diag("X0172", g.name.pos, format!("duplicate type parameter `{}`", g.name.name)));
             }
             // `fn (s: Stack[T]) has[T: Eq](...)`：给接收者的 `T` 加上要求，不是新的参数。
             if !self.generics.contains(&g.name.name) {
@@ -660,7 +666,7 @@ impl<'w> Cx<'w> {
         });
         let (choice, _) = found.next()?;
         let to = format!("{choice}.{name}");
-        let hint = format!("选择的分支要写上类型：`{to}`；只有 `match` 里可以直接写 `{name}`");
+        let hint = format!("a case of a choice needs its type: `{to}`; only `match` can use `{name}` alone");
         // 几个选择都有这个分支时，不知道是哪一个。
         Some(habits::Habit { hint, replace: found.next().is_none().then_some(to) })
     }
@@ -688,26 +694,26 @@ impl<'w> Cx<'w> {
             l.reads += 1;
         }
         let habit = match what {
-            "类型" => x_syntax::habits::type_name(name).map(|(hint, to)| habits::Habit { hint, replace: to.map(str::to_string) }),
-            "名字" => self.variant_of(name).or_else(|| habits::name(name)),
+            "type" => x_syntax::habits::type_name(name).map(|(hint, to)| habits::Habit { hint, replace: to.map(str::to_string) }),
+            "name" => self.variant_of(name).or_else(|| habits::name(name)),
             _ => None,
         };
         cands.extend(prelude::VALUES.iter().chain(prelude::TYPES).map(|s| s.to_string()));
         let fix = |to: String| Fix { line: pos.line, col: pos.col, len: name.chars().count() as u32, replace: to };
-        let mut d = diag("X0170", pos, format!("没有叫 `{name}` 的{what}"));
+        let mut d = diag("X0170", pos, format!("unknown {what} `{name}`"));
         if let Some(b) = habit {
             // 两种都说得通时都写上，不给改法。
             d = match (own, b.replace) {
-                (Some(o), _) => d.hint(format!("是不是想写 `{o}`？也可能是：{}", b.hint)),
+                (Some(o), _) => d.hint(format!("did you mean `{o}`? It could also be: {}", b.hint)),
                 (None, Some(to)) => d.hint(b.hint).fix(fix(to)),
                 (None, None) => d.hint(b.hint),
             };
         } else if let Some(h) = suggest(name, &cands) {
-            d = d.hint(format!("是不是想写 `{h}`？")).fix(fix(h));
+            d = d.hint(format!("did you mean `{h}`?")).fix(fix(h));
         } else if prelude::STD_MODULES.contains(&name) {
-            d = d.hint(format!("要先在文件开头写 `use std.{name}`"));
+            d = d.hint(format!("write `use std.{name}` at the top of the file first"));
         } else if let Some(m) = self.module_named(name) {
-            d = d.hint(format!("要先在文件开头写 `use {m}`"));
+            d = d.hint(format!("write `use {m}` at the top of the file first"));
         }
         self.report(d);
     }
@@ -717,9 +723,9 @@ impl<'w> Cx<'w> {
         match self.strand.as_ref().map(|s| s.get(&t.name).copied()) {
             Some(Some(MemberTag::Need)) => {}
             Some(_) => self.report(
-                diag("X0170", t.pos, format!("这根线没有叫 `{}` 的依赖", t.name)).hint("写本线某个 `need` 的键，指提供它的那根线；换自己写 `replace self with 路径`"),
+                diag("X0170", t.pos, format!("this strand has no dependency named `{}`", t.name)).hint("write the key of a `need` of this strand, for the strand that provides it; to replace the strand itself write `replace self with path`"),
             ),
-            None => self.report(diag("X0170", t.pos, "`reweave` 只能写在线里")),
+            None => self.report(diag("X0170", t.pos, "`reweave` can only be used in a strand")),
         }
     }
 
@@ -752,27 +758,27 @@ impl<'w> Cx<'w> {
                         return Some(*d);
                     }
                     self.report(
-                        diag("X0171", id.pos, format!("模块 `{modname}` 的线 `{}` 不能直接用", id.name))
-                            .hint("线通过 `need`、`give` 互相使用；只有测试文件里能写 `weave 模块.线名`"),
+                        diag("X0171", id.pos, format!("strand `{}` of module `{modname}` cannot be used directly", id.name))
+                            .hint("strands use each other through `need` and `give`; only a test file can write `weave module.Strand`"),
                     );
                     return None;
                 }
                 if !d.public {
                     let at = loc(self.w, d.file, d.pos);
                     self.report(
-                        diag("X0171", id.pos, format!("模块 `{modname}` 的{} `{}` 没有写 `pub`，别的模块不能用", d.kind.label(), id.name))
-                            .hint(format!("在 {at} 的声明前面加上 `pub`")),
+                        diag("X0171", id.pos, format!("{} `{}` of module `{modname}` is not `pub`, so other modules cannot use it", d.kind.label(), id.name))
+                            .hint(format!("add `pub` in front of the declaration at {at}")),
                     );
                     return None;
                 }
                 Some(*d)
             }
             _ => {
-                let mut d = diag("X0170", id.pos, format!("模块 `{modname}` 里没有叫 `{}` 的声明", id.name));
+                let mut d = diag("X0170", id.pos, format!("module `{modname}` has nothing named `{}`", id.name));
                 let shown = |d: &Def| (d.public || d.kind == DefKind::Strand && self.test) && !d.test_only;
                 let cands: Vec<String> = t.defs.iter().filter(|(_, d)| shown(d)).map(|(n, _)| n.clone()).collect();
                 if let Some(h) = suggest(&id.name, &cands) {
-                    d = d.hint(format!("是不是想写 `{h}`？")).fix(Fix {
+                    d = d.hint(format!("did you mean `{h}`?")).fix(Fix {
                         line: id.pos.line,
                         col: id.pos.col,
                         len: id.name.chars().count() as u32,
@@ -795,8 +801,8 @@ impl<'w> Cx<'w> {
         let first = &path[0];
         if path.len() > 2 {
             self.report(
-                diag("X0170", path[1].pos, format!("`{}` 写不出来", path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".")))
-                    .hint("模块里的类型写成 `模块称呼.类型名`；子模块要单独 use"),
+                diag("X0170", path[1].pos, format!("`{}` cannot be written here", path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".")))
+                    .hint("write a type of a module as `module.Type`; a submodule needs a use of its own"),
             );
             return None;
         }
@@ -807,21 +813,21 @@ impl<'w> Cx<'w> {
                     let modname = self.w.modules[m].name.clone();
                     let d = self.foreign_def(m, last, &modname)?;
                     if !d.kind.is_type() {
-                        self.report(diag("X0175", last.pos, format!("`{}.{}` 是{}，不是类型", first.name, last.name, d.kind.label())));
+                        self.report(diag("X0175", last.pos, format!("expected a type, found {2} `{0}.{1}`", first.name, last.name, d.kind.label())));
                         return None;
                     }
                     return Some(TypeTarget::Def(m, d));
                 }
                 Some(Found::Def(d)) if d.kind.is_type() => {
-                    self.report(diag("X0170", last.pos, format!("{} `{}` 里不能再嵌套类型 `{}`", d.kind.label(), first.name, last.name)));
+                    self.report(diag("X0170", last.pos, format!("{} `{}` cannot contain a type `{}`", d.kind.label(), first.name, last.name)));
                     return None;
                 }
                 Some(_) => {
-                    self.report(diag("X0175", first.pos, format!("`{}` 不是用 use 引入的模块", first.name)));
+                    self.report(diag("X0175", first.pos, format!("`{}` is not a module imported with use", first.name)));
                     return None;
                 }
                 None => {
-                    self.undefined(&first.name, first.pos, "模块");
+                    self.undefined(&first.name, first.pos, "module");
                     return None;
                 }
             }
@@ -832,22 +838,22 @@ impl<'w> Cx<'w> {
         match self.lookup(&first.name, true) {
             Some(Found::Def(d)) if d.kind.is_type() => Some(TypeTarget::Def(self.m, d)),
             Some(Found::Def(d)) => {
-                self.report(diag("X0175", first.pos, format!("`{}` 是{}，不是类型", first.name, d.kind.label())));
+                self.report(diag("X0175", first.pos, format!("expected a type, found {1} `{0}`", first.name, d.kind.label())));
                 None
             }
             Some(Found::PreludeType) => Some(TypeTarget::Prelude),
             Some(Found::Module(_)) => {
                 self.report(
-                    diag("X0175", first.pos, format!("`{}` 是模块，不是类型", first.name)).hint(format!("写成 `{}.类型名`", first.name)),
+                    diag("X0175", first.pos, format!("expected a type, found module `{}`", first.name)).hint(format!("write `{}.Type`", first.name)),
                 );
                 None
             }
             Some(_) => {
-                self.report(diag("X0175", first.pos, format!("`{}` 是一个值，不是类型", first.name)));
+                self.report(diag("X0175", first.pos, format!("expected a type, found the value `{}`", first.name)));
                 None
             }
             None => {
-                self.undefined(&first.name, first.pos, "类型");
+                self.undefined(&first.name, first.pos, "type");
                 None
             }
         }
@@ -873,19 +879,19 @@ impl<'w> Cx<'w> {
                     ItemKind::Membrane(m) => m.version,
                     _ => {
                         self.report(
-                            diag("X0175", pos, format!("`{shown}` 是{}，`need` / `give` 后面必须是接口或膜", d.kind.label())),
+                            diag("X0175", pos, format!("expected an interface or a membrane after `need` / `give`, found {} `{shown}`", d.kind.label())),
                         );
                         return;
                     }
                 };
                 if declared != r.major {
                     self.report(
-                        diag("X0176", pos, format!("`{shown}` 声明的是第 {declared} 版，这里写的是第 {} 版", r.major))
-                            .hint(format!("改成 `{shown}@{declared}`")),
+                        diag("X0176", pos, format!("`{shown}` is declared as version {declared}, but version {} is written here", r.major))
+                            .hint(format!("write `{shown}@{declared}`")),
                     );
                 }
             }
-            _ => self.report(diag("X0175", pos, format!("`{shown}` 不是接口或膜，不能写在 `need` / `give` 后面"))),
+            _ => self.report(diag("X0175", pos, format!("`{shown}` is not an interface or a membrane, so it cannot follow `need` / `give`"))),
         }
     }
 
@@ -898,7 +904,7 @@ impl<'w> Cx<'w> {
                 let mut seen: HashSet<&str> = HashSet::new();
                 for fd in &r.fields {
                     if !seen.insert(&fd.name.name) {
-                        self.report(diag("X0172", fd.name.pos, format!("记录 `{}` 的字段 `{}` 重复了", r.name.name, fd.name.name)));
+                        self.report(diag("X0172", fd.name.pos, format!("record `{}` has a duplicate field `{}`", r.name.name, fd.name.name)));
                     }
                     self.ty(&fd.ty);
                 }
@@ -909,13 +915,13 @@ impl<'w> Cx<'w> {
                 let mut seen: HashSet<&str> = HashSet::new();
                 for v in &c.variants {
                     if !seen.insert(&v.name.name) {
-                        self.report(diag("X0172", v.name.pos, format!("选择 `{}` 的分支 `{}` 重复了", c.name.name, v.name.name)));
+                        self.report(diag("X0172", v.name.pos, format!("choice `{}` has a duplicate case `{}`", c.name.name, v.name.name)));
                     }
                     if let Some(fields) = &v.fields {
                         let mut fs: HashSet<&str> = HashSet::new();
                         for p in fields {
                             if !fs.insert(&p.name.name) {
-                                self.report(diag("X0172", p.name.pos, format!("分支 `{}` 的字段 `{}` 重复了", v.name.name, p.name.name)));
+                                self.report(diag("X0172", p.name.pos, format!("case `{}` has a duplicate field `{}`", v.name.name, p.name.name)));
                             }
                             self.ty(&p.ty);
                         }
@@ -932,13 +938,13 @@ impl<'w> Cx<'w> {
                         Sig::Act(s) => (&s.name, &s.generics, &s.params, &s.ret),
                     };
                     if !seen.insert(&name.name) {
-                        self.report(diag("X0172", name.pos, format!("接口 `{}` 的成员 `{}` 重复了", i.name.name, name.name)));
+                        self.report(diag("X0172", name.pos, format!("interface `{}` has a duplicate member `{}`", i.name.name, name.name)));
                     }
                     let mark = self.push_generics(generics);
                     let mut ps: HashSet<&str> = HashSet::new();
                     for p in params {
                         if !ps.insert(&p.name.name) {
-                            self.report(diag("X0172", p.name.pos, format!("参数 `{}` 重复了", p.name.name)));
+                            self.report(diag("X0172", p.name.pos, format!("duplicate parameter `{}`", p.name.name)));
                         }
                         self.ty(&p.ty);
                     }
@@ -952,7 +958,7 @@ impl<'w> Cx<'w> {
                 let mut seen: HashSet<&str> = HashSet::new();
                 for fd in &mb.fields {
                     if !seen.insert(&fd.name.name) {
-                        self.report(diag("X0172", fd.name.pos, format!("膜 `{}` 的字段 `{}` 重复了", mb.name.name, fd.name.name)));
+                        self.report(diag("X0172", fd.name.pos, format!("membrane `{}` has a duplicate field `{}`", mb.name.name, fd.name.name)));
                     }
                     self.ty(&fd.ty);
                 }
@@ -1001,7 +1007,7 @@ impl<'w> Cx<'w> {
         self.in_body(|cx| {
             if let Some(FnOwner::Receiver { name, .. }) = &fd.owner {
                 if fd.sig.params.iter().any(|p| p.name.name == name.name) {
-                    cx.report(diag("X0172", name.pos, format!("接收者 `{}` 与参数同名", name.name)));
+                    cx.report(diag("X0172", name.pos, format!("receiver `{}` has the same name as a parameter", name.name)));
                 }
                 cx.bind(name, None);
             }
@@ -1047,7 +1053,7 @@ impl<'w> Cx<'w> {
                 MemberKind::Weave(_) | MemberKind::During(_) | MemberKind::Migrate(_) => continue,
             };
             if members.contains_key(&id.name) {
-                self.report(diag("X0172", id.pos, format!("线 `{}` 里已经有叫 `{}` 的成员", s.name.name, id.name)));
+                self.report(diag("X0172", id.pos, format!("strand `{}` already has a member named `{}`", s.name.name, id.name)));
                 continue;
             }
             members.insert(id.name.clone(), tag);
@@ -1105,22 +1111,22 @@ impl<'w> Cx<'w> {
         match self.strand.as_ref().map(|s| s.get(&d.dep.name).copied()) {
             Some(Some(MemberTag::Need)) => {}
             Some(_) => self.report(
-                diag("X0170", d.dep.pos, format!("这根线没有叫 `{}` 的依赖", d.dep.name)).hint("`during` 后面要写本线某个 `need` 的名字"),
+                diag("X0170", d.dep.pos, format!("this strand has no dependency named `{}`", d.dep.name)).hint("`during` must be followed by the name of a `need` of this strand"),
             ),
-            None => self.report(diag("X0170", d.dep.pos, format!("`during {}` 只能写在线里", d.dep.name))),
+            None => self.report(diag("X0170", d.dep.pos, format!("`during {}` can only be used in a strand", d.dep.name))),
         }
         self.during_path.push(d.dep.name.clone());
         if self.strand.is_some() && placed {
             let path = self.during_path.clone();
             if path[..path.len() - 1].contains(&d.dep.name) {
                 self.report(
-                    diag("X0452", d.dep.pos, format!("`during {}` 写在了同一个键的 `during` 里面", d.dep.name))
-                        .hint("外层的 `during` 已经保证这个依赖在了，直接在外层里写"),
+                    diag("X0452", d.dep.pos, format!("`during {}` is inside another `during` for the same key", d.dep.name))
+                        .hint("the outer `during` already makes sure that the dependency is there; write the code directly in it"),
                 );
             } else if !self.during_seen.insert(path.clone()) {
                 self.report(
-                    diag("X0452", d.dep.pos, format!("依赖路径 `{}` 的 `during` 写了两个", path.join(" ")))
-                        .hint("合并成一个 `during` 块"),
+                    diag("X0452", d.dep.pos, format!("the dependency path `{}` has two `during` blocks", path.join(" ")))
+                        .hint("merge them into one `during` block"),
                 );
             }
         }
@@ -1162,19 +1168,19 @@ impl<'w> Cx<'w> {
                 if let Some(e) = &c.else_ {
                     self.push();
                     if let Some(b) = &e.binding {
-                        self.bind(b, Some("else 的绑定"));
+                        self.bind(b, Some("else binding"));
                     }
                     self.block(&e.body);
                     self.pop();
                 }
-                self.bind(&c.name, Some("常量"));
+                self.bind(&c.name, Some("constant"));
             }
             StmtKind::Var { name, ty, value } => {
                 if let Some(t) = ty {
                     self.ty(t);
                 }
                 self.expr(value);
-                self.bind(name, Some("变量"));
+                self.bind(name, Some("variable"));
             }
             StmtKind::Set { place, value } | StmtKind::RevAssign { place, value } => {
                 self.expr(value);
@@ -1209,8 +1215,8 @@ impl<'w> Cx<'w> {
             StmtKind::Hold(b) => {
                 if self.strand.is_none() {
                     self.report(
-                        diag("X0029", s.pos, "`hold` 只能写在线里")
-                            .hint("`hold` 让这根线在等待时也不让别的调用进来；文件顶层的函数、测试不属于哪根线，没有可保留的执行权"),
+                        diag("X0029", s.pos, "`hold` can only be used in a strand")
+                            .hint("`hold` keeps other calls out of this strand while it waits; top-level functions and tests do not belong to a strand, so there is nothing to hold"),
                     );
                 }
                 self.block(b);
@@ -1219,8 +1225,8 @@ impl<'w> Cx<'w> {
                 let placed = self.strand.is_none() || self.during_top;
                 if !placed {
                     self.report(
-                        diag("X0452", d.dep.pos, format!("`during {}` 写错了位置", d.dep.name))
-                            .hint("`during` 只能写成线的成员，或者直接写在织入体、另一个 `during` 体里（不能放进 if、循环、函数等里面）"),
+                        diag("X0452", d.dep.pos, format!("misplaced `during {}`", d.dep.name))
+                            .hint("`during` is a member of a strand, or stands directly in a weave block or another `during`; it cannot be inside an if, a loop, a function or anything else"),
                     );
                 }
                 let top = std::mem::replace(&mut self.during_top, false);
@@ -1242,16 +1248,16 @@ impl<'w> Cx<'w> {
                 match self.strand.as_ref().map(|s| s.get(&key.name).copied()) {
                     Some(Some(MemberTag::Give)) => {}
                     Some(_) => self.report(
-                        diag("X0170", key.pos, format!("这根线没有叫 `{}` 的 give", key.name)).hint("`provide` 后面要写本线某个 `give` 的名字"),
+                        diag("X0170", key.pos, format!("this strand has no give named `{}`", key.name)).hint("`provide` must be followed by the name of a `give` of this strand"),
                     ),
-                    None => self.report(diag("X0170", key.pos, format!("`provide {}` 只能写在线里", key.name))),
+                    None => self.report(diag("X0170", key.pos, format!("`provide {}` can only be used in a strand", key.name))),
                 }
                 self.expr(value);
             }
             StmtKind::Fire { action, compensate, bind, .. } => {
                 self.fire(action, compensate.as_ref());
                 if let Some(b) = bind {
-                    self.bind(b, Some("常量"));
+                    self.bind(b, Some("constant"));
                 }
             }
             StmtKind::Draft(b) => self.block(b),
@@ -1275,8 +1281,8 @@ impl<'w> Cx<'w> {
         if let ExprKind::Name(n) = &e.kind {
             match self.lookup(n, false) {
                 Some(Found::Local | Found::Member) => {}
-                Some(_) => self.report(diag("X0175", e.pos, format!("`{n}` 不是变量，不能赋值"))),
-                None => self.undefined(n, e.pos, "变量"),
+                Some(_) => self.report(diag("X0175", e.pos, format!("`{n}` is not a variable, so it cannot be assigned"))),
+                None => self.undefined(n, e.pos, "variable"),
             }
         } else {
             self.expr(e);
@@ -1298,7 +1304,7 @@ impl<'w> Cx<'w> {
                     if self.generics.iter().any(|g| g == n) {
                         return Ref::Type(TypeTarget::Generic);
                     }
-                    self.undefined(n, e.pos, "名字");
+                    self.undefined(n, e.pos, "name");
                     Ref::Error
                 }
             },
@@ -1343,8 +1349,8 @@ impl<'w> Cx<'w> {
                 if m != self.m && !md.public {
                     let at = loc(w, md.file, md.pos);
                     self.report(
-                        diag("X0171", name.pos, format!("`{tname}.{}` 没有写 `pub`，别的模块不能用", name.name))
-                            .hint(format!("在 {at} 的声明前面加上 `pub`")),
+                        diag("X0171", name.pos, format!("`{tname}.{}` is not `pub`, so other modules cannot use it", name.name))
+                            .hint(format!("add `pub` in front of the declaration at {at}")),
                     );
                     return Ref::Error;
                 }
@@ -1352,13 +1358,13 @@ impl<'w> Cx<'w> {
             }
             Some(_) => {
                 self.report(
-                    diag("X0170", name.pos, format!("`{}` 是 `{tname}` 的方法，要对一个值调用", name.name))
-                        .hint(format!("写成 `某个值.{}(...)`；`{tname}.名字` 只能用于类型上的函数和选择的分支", name.name)),
+                    diag("X0170", name.pos, format!("`{}` is a method of `{tname}`; call it on a value", name.name))
+                        .hint(format!("write `value.{}(...)`; `{tname}.name` only works for functions on the type and cases of a choice", name.name)),
                 );
                 Ref::Error
             }
             None => {
-                let what = if d.kind == DefKind::Choice { "分支或类型上的函数" } else { "类型上的函数" };
+                let what = if d.kind == DefKind::Choice { "case or function" } else { "function" };
                 let mut cands: Vec<String> = Vec::new();
                 if let ItemKind::Choice(c) = item_of(w, &d) {
                     cands.extend(c.variants.iter().map(|v| v.name.name.clone()));
@@ -1366,9 +1372,9 @@ impl<'w> Cx<'w> {
                 if let Some(ms) = self.table(m).and_then(|t| t.methods.get(&tname)) {
                     cands.extend(ms.iter().filter(|(_, x)| x.type_fn).map(|(n, _)| n.clone()));
                 }
-                let mut dg = diag("X0170", name.pos, format!("{} `{tname}` 上没有叫 `{}` 的{what}", d.kind.label(), name.name));
+                let mut dg = diag("X0170", name.pos, format!("{} `{tname}` has no {what} named `{}`", d.kind.label(), name.name));
                 if let Some(h) = suggest(&name.name, &cands) {
-                    dg = dg.hint(format!("是不是想写 `{h}`？")).fix(Fix {
+                    dg = dg.hint(format!("did you mean `{h}`?")).fix(Fix {
                         line: name.pos.line,
                         col: name.pos.col,
                         len: name.name.chars().count() as u32,
@@ -1407,7 +1413,7 @@ impl<'w> Cx<'w> {
             }
             ExprKind::SelfRef => {
                 if self.strand.is_none() {
-                    self.report(diag("X0177", e.pos, "`self` 只能写在线里").hint("`self` 指所在的线；线以外没有 `self`"));
+                    self.report(diag("X0177", e.pos, "`self` can only be used in a strand").hint("`self` is the strand around it; outside a strand there is no `self`"));
                 }
             }
             ExprKind::Name(_) | ExprKind::Field { .. } => self.value_path(e, false),
@@ -1425,13 +1431,13 @@ impl<'w> Cx<'w> {
             ExprKind::Weave { strand: path, .. } => {
                 let what = match self.type_path(path) {
                     Some(TypeTarget::Def(_, d)) if d.kind != DefKind::Strand => d.kind.label(),
-                    Some(TypeTarget::Prelude | TypeTarget::Generic) => "类型",
+                    Some(TypeTarget::Prelude | TypeTarget::Generic) => "type",
                     _ => return,
                 };
                 let shown = path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(".");
                 self.report(
-                    diag("X0470", path[0].pos, format!("`{shown}` 是{what}，`weave` 后面要写线的名字"))
-                        .hint("测试里用 `weave 线名` 织入一根线（testing.md 3.1）"),
+                    diag("X0470", path[0].pos, format!("expected a strand after `weave`, found {what} `{shown}`"))
+                        .hint("a test weaves a strand with `weave Strand` (testing.md 3.1)"),
                 );
             }
             ExprKind::Record { ty, fields } => {
@@ -1482,14 +1488,14 @@ impl<'w> Cx<'w> {
             ExprKind::Reweave(path) => {
                 if self.strand.is_none() {
                     self.report(
-                        diag("X0170", e.pos, "`replace self` 只能写在线里：这里没有 `self`").hint("写到线的工具或函数里；文件顶层的函数和测试不属于任何一根线"),
+                        diag("X0170", e.pos, "`replace self` can only be used in a strand: there is no `self` here").hint("write it in a tool or function of a strand; top-level functions and tests do not belong to a strand"),
                     );
                 }
                 self.expr(path);
             }
             ExprKind::Replace(deps) => {
                 if self.strand.is_none() {
-                    self.report(diag("X0170", e.pos, "`reweave` 只能写在线里").hint("写到线的工具或函数里；文件顶层的函数和测试不属于任何一根线"));
+                    self.report(diag("X0170", e.pos, "`reweave` can only be used in a strand").hint("write it in a tool or function of a strand; top-level functions and tests do not belong to a strand"));
                 }
                 for (k, path) in deps {
                     if self.strand.is_some() {
@@ -1500,7 +1506,7 @@ impl<'w> Cx<'w> {
             }
             ExprKind::Plug(ops) => {
                 if self.strand.is_none() {
-                    self.report(diag("X0170", e.pos, "`reweave` 只能写在线里").hint("写到线的工具或函数里；文件顶层的函数和测试不属于任何一根线"));
+                    self.report(diag("X0170", e.pos, "`reweave` can only be used in a strand").hint("write it in a tool or function of a strand; top-level functions and tests do not belong to a strand"));
                 }
                 ops.iter().for_each(|(_, x)| self.expr(x));
             }
@@ -1583,17 +1589,17 @@ impl<'w> Cx<'w> {
                 let hint = match t {
                     TypeTarget::Prelude if callee => habits::cast(name),
                     TypeTarget::Def(_, d) if callee && d.kind == DefKind::Record && !name.is_empty() => {
-                        Some(format!("记录用花括号写，每个字段写名字：`{name} {{ 字段: 值 }}`"))
+                        Some(format!("write a record with braces and the name of each field: `{name} {{ field: value }}`"))
                     }
                     _ => None,
                 };
                 self.report(
-                    diag("X0175", e.pos, "这里需要一个值，写的却是类型")
-                        .hint(hint.unwrap_or_else(|| "记录要写成 `类型 { 字段: 值 }`；选择的分支写成 `类型.分支`；区分类型写成 `类型(值)`".into())),
+                    diag("X0175", e.pos, "expected a value, found a type")
+                        .hint(hint.unwrap_or_else(|| "write a record as `Type { field: value }`, a case of a choice as `Type.case`, and a distinct type as `Type(value)`".into())),
                 );
             }
             Ref::Module(_) => {
-                self.report(diag("X0175", e.pos, "这里需要一个值，写的却是模块").hint("模块里的声明写成 `模块称呼.名字`"));
+                self.report(diag("X0175", e.pos, "expected a value, found a module").hint("write a declaration of a module as `module.name`"));
             }
         }
     }
@@ -1610,15 +1616,15 @@ impl<'w> Cx<'w> {
         match target {
             TypeTarget::Def(_, d) => {
                 let ItemKind::Record(r) = item_of(self.w, &d) else {
-                    self.report(diag("X0175", pos, format!("`{shown}` 是{}，不是记录，不能写成 `{shown} {{ ... }}`", d.kind.label())));
+                    self.report(diag("X0175", pos, format!("expected a record, found {} `{shown}`, so `{shown} {{ ... }}` is not possible", d.kind.label())));
                     return;
                 };
                 let names: Vec<String> = r.fields.iter().map(|f| f.name.name.clone()).collect();
                 for id in fields {
                     if !names.contains(&id.name) {
-                        let mut dg = diag("X0170", id.pos, format!("记录 `{shown}` 没有叫 `{}` 的字段", id.name));
+                        let mut dg = diag("X0170", id.pos, format!("record `{shown}` has no field named `{}`", id.name));
                         if let Some(h) = suggest(&id.name, &names) {
-                            dg = dg.hint(format!("是不是想写 `{h}`？")).fix(Fix {
+                            dg = dg.hint(format!("did you mean `{h}`?")).fix(Fix {
                                 line: id.pos.line,
                                 col: id.pos.col,
                                 len: id.name.chars().count() as u32,
@@ -1630,7 +1636,7 @@ impl<'w> Cx<'w> {
                 }
             }
             TypeTarget::Prelude | TypeTarget::Generic => {
-                self.report(diag("X0175", pos, format!("`{shown}` 不是记录，不能写成 `{shown} {{ ... }}`")));
+                self.report(diag("X0175", pos, format!("`{shown}` is not a record, so `{shown} {{ ... }}` is not possible")));
             }
         }
     }
@@ -1654,12 +1660,12 @@ impl<'w> Cx<'w> {
                 for (k, p) in items.iter().enumerate() {
                     if let Some((at, Some(id))) = rest.as_ref().filter(|(at, _)| *at == k) {
                         let _ = at;
-                        self.bind(id, Some("匹配里的绑定"));
+                        self.bind(id, Some("match binding"));
                     }
                     self.pattern(p);
                 }
                 if let Some((_, Some(id))) = rest.as_ref().filter(|(at, _)| *at == items.len()) {
-                    self.bind(id, Some("匹配里的绑定"));
+                    self.bind(id, Some("match binding"));
                 }
             }
             Pattern::Or(ps) => {
@@ -1686,9 +1692,9 @@ impl<'w> Cx<'w> {
                         }
                         if from.is_none() {
                             let cands: Vec<String> = self.variants.keys().cloned().collect();
-                            let mut dg = diag("X0170", id.pos, format!("没有叫 `{}` 的分支", id.name));
+                            let mut dg = diag("X0170", id.pos, format!("there is no case named `{}`", id.name));
                             if let Some(h) = suggest(&id.name, &cands) {
-                                dg = dg.hint(format!("是不是想写 `{h}`？")).fix(Fix {
+                                dg = dg.hint(format!("did you mean `{h}`?")).fix(Fix {
                                     line: id.pos.line,
                                     col: id.pos.col,
                                     len: id.name.chars().count() as u32,
@@ -1698,7 +1704,7 @@ impl<'w> Cx<'w> {
                             self.report(dg);
                         }
                     } else {
-                        self.bind(id, Some("匹配里的绑定"));
+                        self.bind(id, Some("match binding"));
                     }
                 } else {
                     let (ty, last) = path.split_at(path.len() - 1);
@@ -1709,12 +1715,12 @@ impl<'w> Cx<'w> {
                             TypeTarget::Def(_, d) => match item_of(self.w, &d) {
                                 ItemKind::Choice(c) => {
                                     if !c.variants.iter().any(|v| v.name.name == last.name) {
-                                        self.report(diag("X0170", last.pos, format!("选择 `{shown}` 没有叫 `{}` 的分支", last.name)));
+                                        self.report(diag("X0170", last.pos, format!("choice `{shown}` has no case named `{}`", last.name)));
                                     }
                                 }
-                                _ => self.report(diag("X0175", ty[0].pos, format!("`{shown}` 不是选择，没有分支"))),
+                                _ => self.report(diag("X0175", ty[0].pos, format!("`{shown}` is not a choice, so it has no cases"))),
                             },
-                            TypeTarget::Generic => self.report(diag("X0175", ty[0].pos, format!("`{shown}` 不是选择，没有分支"))),
+                            TypeTarget::Generic => self.report(diag("X0175", ty[0].pos, format!("`{shown}` is not a choice, so it has no cases"))),
                             TypeTarget::Prelude => {}
                         }
                     }

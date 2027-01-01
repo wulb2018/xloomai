@@ -129,7 +129,7 @@ strand Morning @1 {
 - `give 名字: 接口@版本` 表示提供它。线里要写出接口的每个函数，参数的名字和类型都要一样。
 - `weave { }` 是线启动时执行的代码，`provide messenger = self` 表示“用我自己提供它”。
 - `need 名字: 接口@版本` 表示需要它。没有别的线提供时，这根线先等着。
-- **两边的名字要一样。** 上面都叫 `messenger`，所以配得上。一边叫 `messenger`、一边叫 `sender`，就会说“缺少依赖”。
+- **两边的名字要一样。** 上面都叫 `messenger`，所以配得上。一边叫 `messenger`、一边叫 `sender`，就会说`missing dependency`。
 
 这样做的好处：把 `LogMessenger` 换成发微信的线，`Morning` 一个字也不用改；测试时换成假的线，就不会真的发出去。
 

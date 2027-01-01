@@ -214,7 +214,7 @@ pub fn parse(s: String) -> Result[DateTime, DateErr] {
     var c = Cursor { chars: s.chars(), at: 0 }
     const d = c.date_time()?
     if c.sees_zone() {
-        return err(c.wrong("后面有时区，要用 parse_instant 来读"))
+        return err(c.wrong("a time zone follows; use parse_instant to read it"))
     }
     c.finish()?
     return ok(d)
@@ -424,7 +424,7 @@ fn pieces(pattern: String) -> List[Piece] {
                 set i = i + 1
             }
             if i == chars.len() {
-                fail("std.date：格式 `\{pattern}` 里的方括号没有结束")
+                fail("std.date: the square bracket in the format `\{pattern}` never ends")
             }
             out.push(
                 Piece { body: txt.slice(s: pattern, start: begin + 1, end: i), is_field: false },
@@ -443,7 +443,7 @@ fn pieces(pattern: String) -> List[Piece] {
         const body = txt.slice(s: pattern, start: begin, end: i)
         if not " YYYY YY MM M DD D HH H mm m ss s SSS ".contains(" \{body} ") {
             fail(
-                "std.date：格式 `\{pattern}` 里的 `\{body}` 看不懂。能用的有 YYYY YY MM M DD D HH H mm m ss s SSS，别的字母放在方括号里",
+                "std.date: unknown `\{body}` in the format `\{pattern}`; use YYYY YY MM M DD D HH H mm m ss s SSS, and put other letters in square brackets",
             )
         }
         out.push(Piece { body: body, is_field: true })
@@ -493,7 +493,7 @@ fn (var c: Cursor) take(want: Char) -> Bool {
 fn (var c: Cursor) exact(body: String) -> Result[Unit, DateErr] {
     for want in body.chars() {
         if not c.take(want) {
-            return err(c.wrong("这里要是 `\{want}`"))
+            return err(c.wrong("expected `\{want}`"))
         }
     }
     return ok(())
@@ -516,7 +516,7 @@ fn (var c: Cursor) digits(least: I64, most: I64) -> Result[I64, DateErr] {
         set c.at = c.at + 1
     }
     if count < least {
-        return err(c.wrong("这里要是数字，一共 \{least} 位"))
+        return err(c.wrong("expected a number of \{least} digits"))
     }
     return ok(n)
 }
@@ -524,7 +524,7 @@ fn (var c: Cursor) digits(least: I64, most: I64) -> Result[I64, DateErr] {
 /// 后面没有别的了。
 fn (c: Cursor) finish() -> Result[Unit, DateErr] {
     if c.at < c.chars.len() {
-        return err(c.wrong("后面有多余的内容"))
+        return err(c.wrong("there is extra text at the end"))
     }
     return ok(())
 }

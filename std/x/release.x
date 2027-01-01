@@ -278,7 +278,7 @@ pub fn member(path: String, data: Bytes) -> Member {
 /// 核对可启动模板、成员树和校验值后封口。完整性检查不授予发布者信任。
 pub fn trailer(template: String, members: List[Member]) -> Result[String, String] {
     if members.len() < 2 or members.len() > 4096 or members[0].path != template or members[0].size <= 0 {
-        return err("单文件应用缺少启动模板或成员数超限。")
+        return err("a single-file app has no launch template, or too many members")
     }
     var files: Map[String, Bool] = Map.new()
     var dirs: Map[String, Bool] = Map.new()
@@ -288,22 +288,22 @@ pub fn trailer(template: String, members: List[Member]) -> Result[String, String
             item.size
             + 1048575
         ) / 1048576 {
-            return err("发行文件长度或分块无效：\{item.path}。")
+            return err("invalid length or chunks of release file: \{item.path}")
         }
         set left = left - item.size
         for check in item.checks {
             if check.bytes().len() != 64 or check != check.lower() or encode.from_hex(
                 check,
             ).is_none() {
-                return err("发行文件校验值无效：\{item.path}。")
+                return err("invalid checksum of release file: \{item.path}")
             }
         }
         if not member_path(item.path) {
-            return err("发行路径无效：\{item.path}。")
+            return err("invalid release path: \{item.path}")
         }
         const key = item.path.lower()
         if files.contains(key) or dirs.contains(key) {
-            return err("发行路径冲突：\{item.path}。")
+            return err("release paths clash: \{item.path}")
         }
         var prefix = ""
         for part in key.split("/") {
@@ -311,7 +311,7 @@ pub fn trailer(template: String, members: List[Member]) -> Result[String, String
                 set prefix = part
             } else {
                 if files.contains(prefix) {
-                    return err("发行文件与目录冲突：\{item.path}。")
+                    return err("a release file clashes with a directory: \{item.path}")
                 }
                 dirs.insert(key: prefix, value: true)
                 set prefix = "\{prefix}/\{part}"
@@ -322,7 +322,7 @@ pub fn trailer(template: String, members: List[Member]) -> Result[String, String
     const index = json.encode(members)
     const length = index.bytes().len()
     if length > 1048576 {
-        return err("发行清单超过 1 MiB。")
+        return err("the release manifest is larger than 1 MiB")
     }
     return ok("\{index}\n\{length}XLOOMPK1")
 }

@@ -1,6 +1,6 @@
 # 诊断码怎么改
 
-`x check --json` 每条一行，有 `code`、`line`、`col`、`message`、`hint`；`fix` 不是 `null` 时可以照它直接替换，`x check --fix` 会替你做（提示以“是不是想写”开头的是猜的，不会自动改）。先看 `hint`，它多半已经写着 X 的写法，再查这里。
+`x check --json` 每条一行，有 `code`、`line`、`col`、`message`、`hint`；`fix` 不是 `null` 时可以照它直接替换，`x check --fix` 会替你做（提示以 `did you mean` 开头的是猜的，不会自动改）。先看 `hint`，它多半已经写着 X 的写法，再查这里。
 
 目录：1 改的顺序 · 2 写法 · 3 名字 · 4 类型 · 5 出错处理 · 6 效应 · 7 线 · 8 包、网络和测试 · 9 容易误判的几个
 

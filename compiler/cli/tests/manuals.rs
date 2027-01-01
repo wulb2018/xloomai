@@ -178,15 +178,15 @@ fn code_in_manuals_is_valid() {
     }
     let o = x(&["lower", "."], &good);
     if !o.status.success() {
-        let lines: String = named(text(&o)).lines().filter(|l| l.contains(": 错误 ")).map(|l| format!("\n    {l}")).collect();
+        let lines: String = named(text(&o)).lines().filter(|l| l.contains(": error ")).map(|l| format!("\n    {l}")).collect();
         problems.push(format!("不能降级：{lines}"));
     }
     for (dir, place) in &packs {
         for args in [&["check", "."][..], &["fmt", "--check", "."], &["lower", "."], &["test", "."]] {
             let o = x(args, dir);
             let shown = text(&o);
-            if !o.status.success() || (args[0] == "check" && shown.contains(": 警告 ")) {
-                let shown: String = shown.lines().filter(|l| args[0] != "lower" || l.contains(": 错误 ")).map(|l| format!("\n    {l}")).collect();
+            if !o.status.success() || (args[0] == "check" && shown.contains(": warning ")) {
+                let shown: String = shown.lines().filter(|l| args[0] != "lower" || l.contains(": error ")).map(|l| format!("\n    {l}")).collect();
                 problems.push(format!("{place} 起的包 {}：x {} 不通过{shown}", dir.file_name().expect("有名字").to_string_lossy(), args.join(" ")));
             }
         }

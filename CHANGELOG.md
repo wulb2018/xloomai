@@ -15,6 +15,7 @@
 
 工具：
 
+- 报错、提示、用法说明和 `x new` 生成的文字都改成英文。编号、`--json` 的字段名和退出码不变。
 - 语言服务器 `x lsp`：补全列出 `resource`、`remote`、`many`、`len`、`limit`、`quiet` 等上下文词；`reweave` 的大括号里给出 `replace`、`insert`、`retire`；膜里给出 `at`、`read`、`write`、`layered`、`shared`。
 - 编辑器插件 0.1.1（VS Code、IntelliJ 系列）：高亮跟上现在的语法，见[插件说明](editors/vscode/README.md#版本)。插件单独发布，不用等下一版工具链。
 

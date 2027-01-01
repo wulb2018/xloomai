@@ -198,8 +198,8 @@ impl Parser {
         if self.nest >= MAX_NEST {
             let pos = self.pos();
             return self.give_up(
-                Diag::new("X0034", pos.line, pos.col, format!("嵌套太深，超过了 {MAX_NEST} 层"))
-                    .hint("把里面的部分拆出来，放进 const 或者单独的函数"),
+                Diag::new("X0034", pos.line, pos.col, format!("nested too deeply, more than {MAX_NEST} levels"))
+                    .hint("move the inner part into a const or a function of its own"),
             );
         }
         self.nest += 1;
@@ -216,8 +216,8 @@ impl Parser {
         if self.tall > MAX_CHAIN {
             let pos = self.pos();
             return self.give_up(
-                Diag::new("X0034", pos.line, pos.col, format!("连着写得太长，超过了 {MAX_CHAIN} 项"))
-                    .hint("分成几段，中间的结果放进 const"),
+                Diag::new("X0034", pos.line, pos.col, format!("the chain is too long, more than {MAX_CHAIN} items"))
+                    .hint("split it, and keep the intermediate results in consts"),
             );
         }
         Ok(())
@@ -226,9 +226,9 @@ impl Parser {
     /// 报"期望……，遇到……"。
     pub(crate) fn fail<T>(&mut self, want: &str) -> PResult<T> {
         let t = self.cur().clone();
-        let mut d = Diag::new("X0020", t.line, t.col, format!("期望{want}，遇到{}", t.tok.describe()));
+        let mut d = Diag::new("X0020", t.line, t.col, format!("expected {want}, found {}", t.tok.describe()));
         if t.tok == Tok::NL {
-            d = d.hint("这一行还没写完就换行了；只有在圆括号或方括号里才能折行");
+            d = d.hint("this line ends before the statement is complete; only lines inside ( ) or [ ] can be broken");
         }
         self.error(self.habit(d, want));
         Err(())
@@ -254,7 +254,7 @@ impl Parser {
         if self.eat_kw(k) {
             Ok(())
         } else {
-            self.fail(&format!(" `{}`", k.as_str()))
+            self.fail(&format!("`{}`", k.as_str()))
         }
     }
 
@@ -263,7 +263,7 @@ impl Parser {
             self.bump();
             Ok(())
         } else {
-            self.fail(&format!(" `{w}`"))
+            self.fail(&format!("`{w}`"))
         }
     }
 
@@ -280,21 +280,21 @@ impl Parser {
 
     /// 值类名字：必须是 snake_case。
     pub(crate) fn value_name(&mut self, what: &str) -> PResult<Ident> {
-        let id = self.ident(&format!("{what}的名字"))?;
+        let id = self.ident(&format!("the {what} name"))?;
         if !is_snake(&id.name) {
-            let d = Diag::new("X0103", id.pos.line, id.pos.col, format!("{what}的名字 `{}` 必须是 snake_case", id.name));
+            let d = Diag::new("X0103", id.pos.line, id.pos.col, format!("{what} name `{}` must be snake_case", id.name));
             let good = to_snake(&id.name);
             // `circle(F64)`：只写了类型，没有写名字。
-            if what == "参数" && !self.at_p(P::Colon) && is_upper_camel(&id.name) {
-                self.error(d.hint(format!("每一项都要先起名字，再写类型：`名字: {}`", id.name)));
+            if what == "parameter" && !self.at_p(P::Colon) && is_upper_camel(&id.name) {
+                self.error(d.hint(format!("every item needs a name before its type: `name: {}`", id.name)));
                 return Ok(id);
             }
             // 改完还不能用的（`_1`、改成关键字的）不给，免得照着改又报一次。
             self.error(if is_snake(&good) && Kw::from_str(&good).is_none() {
-                d.hint(format!("改成 `{good}`"))
+                d.hint(format!("write `{good}`"))
                     .fix(Fix { line: id.pos.line, col: id.pos.col, len: id.name.chars().count() as u32, replace: good })
             } else {
-                d.hint("以小写字母开头，后面用小写字母、数字、下划线，不能是关键字".to_string())
+                d.hint("start with a lowercase letter, then use lowercase letters, digits and underscores; it cannot be a keyword".to_string())
             });
         }
         Ok(id)
@@ -302,11 +302,11 @@ impl Parser {
 
     /// 类型类名字：必须是 UpperCamel。
     pub(crate) fn type_name(&mut self, what: &str) -> PResult<Ident> {
-        let id = self.ident(&format!("{what}的名字"))?;
+        let id = self.ident(&format!("the {what} name"))?;
         if !is_upper_camel(&id.name) {
             self.error(
-                Diag::new("X0101", id.pos.line, id.pos.col, format!("{what}的名字 `{}` 必须是 UpperCamel", id.name))
-                    .hint(format!("改成 `{}`", to_camel(&id.name)))
+                Diag::new("X0101", id.pos.line, id.pos.col, format!("{what} name `{}` must be UpperCamel", id.name))
+                    .hint(format!("write `{}`", to_camel(&id.name)))
                     .fix(Fix { line: id.pos.line, col: id.pos.col, len: id.name.chars().count() as u32, replace: to_camel(&id.name) }),
             );
         }
@@ -322,9 +322,9 @@ impl Parser {
             Tok::Eof => Ok(()),
             _ => {
                 let t = self.cur().clone();
-                let d = Diag::new("X0020", t.line, t.col, format!("期望换行，遇到{}", t.tok.describe()))
-                    .hint("X 规定一行只写一件事：前面的语句到这里应该结束了");
-                self.error(self.habit(d, "换行"));
+                let d = Diag::new("X0020", t.line, t.col, format!("expected the end of the line, found {}", t.tok.describe()))
+                    .hint("write one thing per line; the statement should have ended here");
+                self.error(self.habit(d, "the end of the line"));
                 Err(())
             }
         }
@@ -374,8 +374,8 @@ impl Parser {
     }
 
     fn version(&mut self) -> PResult<u64> {
-        self.expect_p(P::At, "版本号 `@N`")?;
-        self.int_value("版本号（整数）")
+        self.expect_p(P::At, "a version `@N`")?;
+        self.int_value("a version (a whole number)")
     }
 
     // ---------- 文档注释 ----------
@@ -397,8 +397,8 @@ impl Parser {
     pub(crate) fn dangling_doc(&mut self, doc: &Option<Doc>) {
         if let Some(d) = doc {
             self.error(
-                Diag::new("X0903", d.pos.line, d.pos.col, "文档注释后面必须紧跟一个声明")
-                    .hint("把它移到要说明的声明上一行；只给人看的说明用 `//`"),
+                Diag::new("X0903", d.pos.line, d.pos.col, "a doc comment must be followed directly by a declaration")
+                    .hint("move it to the line above the declaration it describes; for a note to readers only, use `//`"),
             );
         }
     }
@@ -406,8 +406,8 @@ impl Parser {
     fn require_doc(&mut self, doc: &Option<Doc>, pos: Pos, what: &str) {
         if doc.is_none() {
             self.error(
-                Diag::new("X0901", pos.line, pos.col, format!("{what}缺少文档注释"))
-                    .hint("在它上一行写 `/// 说明`；文档注释会成为给模型看的说明"),
+                Diag::new("X0901", pos.line, pos.col, format!("{what} has no doc comment"))
+                    .hint("write `/// description` on the line above it; doc comments become the descriptions that models read"),
             );
         }
     }
@@ -426,8 +426,8 @@ impl Parser {
         for (line, name) in bad {
             let names: Vec<&str> = params.iter().map(|p| p.name.name.as_str()).collect();
             self.error(
-                Diag::new("X0902", line, d.pos.col, format!("文档注释说明了参数 `{name}`，但没有这个参数"))
-                    .hint(if names.is_empty() { "这个声明没有参数".to_string() } else { format!("现有参数：{}", names.join("、")) }),
+                Diag::new("X0902", line, d.pos.col, format!("the doc comment describes a parameter `{name}`, but there is no such parameter"))
+                    .hint(if names.is_empty() { "this declaration has no parameters".to_string() } else { format!("the parameters are {}", names.join(", ")) }),
             );
         }
     }
@@ -450,7 +450,7 @@ impl Parser {
             if self.at_kw(Kw::Use) {
                 if !items.is_empty() {
                     let pos = self.pos();
-                    self.error(Diag::new("X0022", pos.line, pos.col, "`use` 必须写在文件开头，所有声明之前"));
+                    self.error(Diag::new("X0022", pos.line, pos.col, "`use` must come first in the file, before every declaration"));
                 }
                 self.dangling_doc(&doc);
                 let start = self.i;
@@ -480,11 +480,11 @@ impl Parser {
     fn use_decl(&mut self) -> PResult<Use> {
         let pos = self.pos();
         self.bump();
-        let mut path = vec![self.value_name("模块")?];
+        let mut path = vec![self.value_name("module")?];
         while self.eat_p(P::Dot) {
-            path.push(self.value_name("模块")?);
+            path.push(self.value_name("module")?);
         }
-        let alias = if self.eat_kw(Kw::As) { Some(self.value_name("模块别名")?) } else { None };
+        let alias = if self.eat_kw(Kw::As) { Some(self.value_name("module alias")?) } else { None };
         self.expect_nl()?;
         Ok(Use { path, alias, pos })
     }
@@ -495,7 +495,7 @@ impl Parser {
         let kind = match self.peek() {
             Tok::Kw(Kw::Strand) => {
                 if public {
-                    self.error(Diag::new("X0023", pos.line, pos.col, "线不能加 `pub`").hint("线通过 need / give 被使用，不通过 use"));
+                    self.error(Diag::new("X0023", pos.line, pos.col, "a strand cannot be `pub`").hint("strands are used through need and give, not through use"));
                 }
                 ItemKind::Strand(self.strand()?)
             }
@@ -514,34 +514,34 @@ impl Parser {
             Tok::Kw(Kw::Const) => ItemKind::Const(self.const_decl(false)?),
             Tok::Kw(Kw::Test) => {
                 if public {
-                    self.error(Diag::new("X0020", pos.line, pos.col, "`test` 前面不能加 `pub`").hint("测试不对外公开，去掉 pub"));
+                    self.error(Diag::new("X0020", pos.line, pos.col, "`test` cannot be `pub`").hint("tests are never public; remove pub"));
                 }
                 if !self.test_file {
                     let t = self.pos();
                     self.error(
-                        Diag::new("X0026", t.line, t.col, "`test` 只能写在测试文件里")
-                            .hint("测试文件的文件名以 _test.x 结尾，例如 shapes_test.x"),
+                        Diag::new("X0026", t.line, t.col, "`test` can only be written in a test file")
+                            .hint("the name of a test file ends in _test.x, such as shapes_test.x"),
                     );
                 }
                 ItemKind::Test(self.test_decl()?)
             }
-            _ => return self.fail("声明（strand、interface、record、choice、distinct、membrane、fn、act、const、test）"),
+            _ => return self.fail("a declaration (strand, interface, record, choice, distinct, membrane, fn, act, const or test)"),
         };
         self.expect_nl()?;
         let (label, must) = match &kind {
-            ItemKind::Strand(s) => (format!("线 {} ", s.name.name), true),
-            ItemKind::Interface(x) => (format!("接口 {} ", x.name.name), true),
-            ItemKind::Membrane(x) => (format!("膜 {} ", x.name.name), true),
-            ItemKind::Record(x) => (format!("公开的记录 {} ", x.name.name), public),
-            ItemKind::Choice(x) => (format!("公开的选择 {} ", x.name.name), public),
-            ItemKind::Distinct(x) => (format!("公开的类型 {} ", x.name.name), public),
+            ItemKind::Strand(s) => (format!("strand `{}`", s.name.name), true),
+            ItemKind::Interface(x) => (format!("interface `{}`", x.name.name), true),
+            ItemKind::Membrane(x) => (format!("membrane `{}`", x.name.name), true),
+            ItemKind::Record(x) => (format!("public record `{}`", x.name.name), public),
+            ItemKind::Choice(x) => (format!("public choice `{}`", x.name.name), public),
+            ItemKind::Distinct(x) => (format!("public type `{}`", x.name.name), public),
             ItemKind::Fn(x) => match &x.owner {
-                Some(FnOwner::Receiver { ty, .. }) => (format!("公开的方法 {}.{} ", type_label(ty), x.sig.name.name), public),
-                Some(FnOwner::Type(t)) => (format!("公开的函数 {}.{} ", t.name, x.sig.name.name), public),
-                None => (format!("公开的函数 {} ", x.sig.name.name), public),
+                Some(FnOwner::Receiver { ty, .. }) => (format!("public method `{}.{}`", type_label(ty), x.sig.name.name), public),
+                Some(FnOwner::Type(t)) => (format!("public function `{}.{}`", t.name, x.sig.name.name), public),
+                None => (format!("public function `{}`", x.sig.name.name), public),
             },
-            ItemKind::Act(x) => (format!("公开的操作 {} ", x.sig.name.name), public),
-            ItemKind::Const(x) => (format!("公开的常量 {} ", x.name.name), public),
+            ItemKind::Act(x) => (format!("public act `{}`", x.sig.name.name), public),
+            ItemKind::Const(x) => (format!("public constant `{}`", x.name.name), public),
             ItemKind::Test(_) => (String::new(), false),
         };
         if must {
@@ -563,7 +563,7 @@ impl Parser {
 
     /// 读 `{` 和其后的换行。返回 false 表示是空块 `{}`，已经读完。
     fn body_open(&mut self) -> PResult<bool> {
-        self.expect_p(P::LBrace, " `{`")?;
+        self.expect_p(P::LBrace, "`{`")?;
         if self.eat_p(P::RBrace) {
             return Ok(false);
         }
@@ -578,14 +578,14 @@ impl Parser {
             return Ok(true);
         }
         if *self.peek() == Tok::Eof {
-            return self.fail(" `}`");
+            return self.fail("`}`");
         }
         Ok(false)
     }
 
     fn strand(&mut self) -> PResult<Strand> {
         self.bump();
-        let name = self.type_name("线")?;
+        let name = self.type_name("strand")?;
         let version = self.version()?;
         let mut members = Vec::new();
         let mut weaves = 0;
@@ -616,12 +616,12 @@ impl Parser {
     }
 
     fn iface_ref(&mut self) -> PResult<IfaceRef> {
-        let mut path = vec![self.ident("接口名")?];
+        let mut path = vec![self.ident("an interface name")?];
         while self.eat_p(P::Dot) {
-            path.push(self.ident("接口名")?);
+            path.push(self.ident("an interface name")?);
         }
-        self.expect_p(P::At, "接口的主版本号 `@N`")?;
-        let major = self.int_value("主版本号（整数）")?;
+        self.expect_p(P::At, "the major version of the interface `@N`")?;
+        let major = self.int_value("a major version (a whole number)")?;
         Ok(IfaceRef { path, major })
     }
 
@@ -630,8 +630,8 @@ impl Parser {
         let kind = match self.peek().clone() {
             Tok::Kw(Kw::Need) => {
                 self.bump();
-                let key = self.value_name("依赖键")?;
-                self.expect_p(P::Colon, " `:`")?;
+                let key = self.value_name("dependency key")?;
+                self.expect_p(P::Colon, "`:`")?;
                 let iface = self.iface_ref()?;
                 // 两个都写的由类型检查报（X0455）。
                 let mut optional = self.eat_kw(Kw::Optional);
@@ -641,28 +641,28 @@ impl Parser {
             }
             Tok::Kw(Kw::Give) => {
                 self.bump();
-                let key = self.value_name("提供的键")?;
-                self.expect_p(P::Colon, " `:`")?;
+                let key = self.value_name("provided key")?;
+                self.expect_p(P::Colon, "`:`")?;
                 let iface = self.iface_ref()?;
-                self.require_doc(&doc, pos, &format!("提供 `{}` ", key.name));
+                self.require_doc(&doc, pos, &format!("provided key `{}`", key.name));
                 let many = self.eat_many();
                 MemberKind::Give(Give { key, iface, many })
             }
             Tok::Kw(Kw::Keep) => {
                 self.bump();
-                let name = self.value_name("保留状态")?;
-                self.expect_p(P::Colon, " `:`")?;
+                let name = self.value_name("keep")?;
+                self.expect_p(P::Colon, "`:`")?;
                 let ty = self.type_()?;
-                self.expect_p(P::Eq, " `=`")?;
+                self.expect_p(P::Eq, "`=`")?;
                 let init = self.expr()?;
                 MemberKind::Keep(Keep { name, ty, init })
             }
             Tok::Kw(Kw::Var) => {
                 self.bump();
-                let name = self.value_name("字段")?;
-                self.expect_p(P::Colon, " `:`（线的字段必须写出类型）")?;
+                let name = self.value_name("field")?;
+                self.expect_p(P::Colon, "`:` (a field of a strand must have a type)")?;
                 let ty = self.type_()?;
-                self.expect_p(P::Eq, " `=`")?;
+                self.expect_p(P::Eq, "`=`")?;
                 let init = self.expr()?;
                 MemberKind::Var(FieldVar { name, ty, init })
             }
@@ -671,7 +671,7 @@ impl Parser {
                 self.bump();
                 *weaves += 1;
                 if *weaves > 1 {
-                    self.error(Diag::new("X0408", pos.line, pos.col, "一根线只能有一个 `weave` 块").hint("把两段织入体合并成一个"));
+                    self.error(Diag::new("X0408", pos.line, pos.col, "a strand can only have one `weave` block").hint("merge the two blocks into one"));
                 }
                 MemberKind::Weave(self.block()?)
             }
@@ -680,8 +680,8 @@ impl Parser {
                 let f = self.fn_decl()?;
                 if f.owner.is_some() {
                     self.error(
-                        Diag::new("X0025", pos.line, pos.col, "方法和类型上的函数只能写在文件顶层，不能写在线里")
-                            .hint("线里的 fn 本来就属于这根线，去掉接收者；要给类型加方法，移到文件顶层"),
+                        Diag::new("X0025", pos.line, pos.col, "methods and functions on a type belong at the top level of the file, not in a strand")
+                            .hint("a fn in a strand already belongs to it, so remove the receiver; to add a method to a type, move it to the top level"),
                     );
                 }
                 self.check_param_docs(&doc, &f.sig.params);
@@ -694,7 +694,7 @@ impl Parser {
             }
             Tok::Kw(Kw::Tool) => {
                 let t = self.tool()?;
-                self.require_doc(&doc, pos, &format!("工具 {} ", t.name.name));
+                self.require_doc(&doc, pos, &format!("tool `{}`", t.name.name));
                 self.check_param_docs(&doc, &t.params);
                 MemberKind::Tool(t)
             }
@@ -703,34 +703,34 @@ impl Parser {
                 if *self.peek() == Tok::Kw(Kw::From) {
                     let p = self.pos();
                     self.error(
-                        Diag::new("X0020", p.line, p.col, "`migrate` 后面要先写迁移哪个 keep")
-                            .hint("写成 `migrate 名字 from 旧类型 as old { ... }`（types.md 9.5）"),
+                        Diag::new("X0020", p.line, p.col, "`migrate` must be followed by the keep to migrate")
+                            .hint("write `migrate name from OldType as old { ... }` (types.md 9.5)"),
                     );
                     return Err(());
                 }
-                let keep = self.value_name("要迁移的 keep")?;
+                let keep = self.value_name("migrated keep")?;
                 self.expect_kw(Kw::From)?;
                 let from = self.type_()?;
                 self.expect_kw(Kw::As)?;
-                let binding = self.value_name("旧状态")?;
+                let binding = self.value_name("old state")?;
                 let body = self.block()?;
                 MemberKind::Migrate(Migrate { keep, from, binding, body })
             }
             Tok::Kw(Kw::Test) => {
                 self.error(
-                    Diag::new("X0026", pos.line, pos.col, "`test` 只能写在测试文件的顶层，不能写在线里")
-                        .hint("把它移到文件名以 _test.x 结尾的文件里，写在最外层"),
+                    Diag::new("X0026", pos.line, pos.col, "`test` belongs at the top level of a test file, not in a strand")
+                        .hint("move it to the top level of a file whose name ends in _test.x"),
                 );
                 return Err(());
             }
             Tok::Kw(Kw::Pub) => {
                 self.error(
-                    Diag::new("X0020", pos.line, pos.col, "线的成员不写 `pub`")
-                        .hint("去掉 `pub`：工具本来就对外公开；要给别的线用的函数，声明在接口里，再用 `give` 提供"),
+                    Diag::new("X0020", pos.line, pos.col, "members of a strand are not marked `pub`")
+                        .hint("remove `pub`: tools are already public; to let other strands call a function, declare it in an interface and provide it with `give`"),
                 );
                 return Err(());
             }
-            _ => return self.fail("线的成员（need、give、keep、var、const、weave、during、fn、act、tool、migrate）"),
+            _ => return self.fail("a member of a strand (need, give, keep, var, const, weave, during, fn, act, tool or migrate)"),
         };
         self.expect_nl()?;
         Ok(Member { doc, kind, pos })
@@ -738,7 +738,7 @@ impl Parser {
 
     fn interface(&mut self) -> PResult<Interface> {
         self.bump();
-        let name = self.type_name("接口")?;
+        let name = self.type_name("interface")?;
         let version = self.version()?;
         let remote = self.at_ident("remote");
         if remote {
@@ -764,8 +764,8 @@ impl Parser {
                         match self.fn_owner() {
                             Ok(Some(_)) => {
                                 self.error(
-                                    Diag::new("X0025", pos.line, pos.col, "接口里只能写函数签名，不能写方法或类型上的函数")
-                                        .hint("去掉 fn 后面的接收者或类型名"),
+                                    Diag::new("X0025", pos.line, pos.col, "an interface can only contain function signatures, not methods or functions on a type")
+                                        .hint("remove the receiver or type name after fn"),
                                 );
                                 self.fn_sig_rest().map(Sig::Fn)
                             }
@@ -774,7 +774,7 @@ impl Parser {
                         }
                     }
                     Tok::Kw(Kw::Act) => self.act_sig().map(Sig::Act),
-                    _ => self.fail("接口成员（fn 或 act 的签名）"),
+                    _ => self.fail("a member of an interface (the signature of a fn or act)"),
                 };
                 let sig = match sig.and_then(|s| self.expect_nl().map(|_| s)) {
                     Ok(s) => s,
@@ -796,7 +796,7 @@ impl Parser {
 
     fn record(&mut self) -> PResult<Record> {
         self.bump();
-        let name = self.type_name("记录")?;
+        let name = self.type_name("record")?;
         let generics = self.generics()?;
         let version = if self.at_p(P::At) { Some(self.version()?) } else { None };
         let mut fields = Vec::new();
@@ -809,8 +809,8 @@ impl Parser {
                 }
                 let start = self.i;
                 let f = (|| -> PResult<RecField> {
-                    let name = self.value_name("字段")?;
-                    self.expect_p(P::Colon, " `:`")?;
+                    let name = self.value_name("field")?;
+                    self.expect_p(P::Colon, "`:`")?;
                     let ty = self.type_()?;
                     self.expect_nl()?;
                     Ok(RecField { doc, name, ty })
@@ -826,7 +826,7 @@ impl Parser {
 
     fn choice(&mut self) -> PResult<Choice> {
         self.bump();
-        let name = self.type_name("选择")?;
+        let name = self.type_name("choice")?;
         let generics = self.generics()?;
         let mut variants = Vec::new();
         if self.body_open()? {
@@ -838,7 +838,7 @@ impl Parser {
                 }
                 let start = self.i;
                 let v = (|| -> PResult<Variant> {
-                    let name = self.value_name("分支")?;
+                    let name = self.value_name("case")?;
                     let fields = if self.at_p(P::LParen) { Some(self.params()?) } else { None };
                     self.expect_nl()?;
                     Ok(Variant { doc, name, fields })
@@ -854,17 +854,17 @@ impl Parser {
 
     fn distinct(&mut self) -> PResult<Distinct> {
         self.bump();
-        let name = self.type_name("区分类型")?;
-        self.expect_p(P::Eq, " `=`")?;
+        let name = self.type_name("distinct type")?;
+        self.expect_p(P::Eq, "`=`")?;
         let ty = self.type_()?;
         Ok(Distinct { name, ty })
     }
 
     fn membrane(&mut self) -> PResult<Membrane> {
         self.bump();
-        let name = self.type_name("膜")?;
+        let name = self.type_name("membrane")?;
         let version = self.version()?;
-        self.expect_p(P::LBrace, " `{`")?;
+        self.expect_p(P::LBrace, "`{`")?;
         self.expect_nl()?;
         self.skip_nl();
         self.expect_kw(Kw::From)?;
@@ -878,12 +878,12 @@ impl Parser {
                 [] | [crate::token::StrPart::Lit(_)] => {
                     let p = self.pos();
                     self.bump();
-                    self.error(Diag::new("X0020", p.line, p.col, "共享内存的名字不能是空的").hint("写那个程序开放这块内存时用的名字，例如 `from shared \"Local\\\\my_game\"`"));
+                    self.error(Diag::new("X0020", p.line, p.col, "the name of shared memory cannot be empty").hint("write the name under which the other program shares the memory, such as `from shared \"Local\\\\my_game\"`"));
                     String::new()
                 }
-                _ => return self.fail("不含插值的字符串"),
+                _ => return self.fail("a string without interpolation"),
             },
-            _ => return self.fail("共享内存的名字（字符串）"),
+            _ => return self.fail("the name of the shared memory (a string)"),
         };
         self.expect_nl()?;
         let mut fields = Vec::new();
@@ -896,8 +896,8 @@ impl Parser {
             let start = self.i;
             let f = (|| -> PResult<MemField> {
                 self.expect_word("field")?;
-                let name = self.value_name("字段")?;
-                self.expect_p(P::Colon, " `:`")?;
+                let name = self.value_name("field")?;
+                self.expect_p(P::Colon, "`:`")?;
                 let ty = self.type_()?;
                 self.expect_word("at")?;
                 let offset = match self.peek().clone() {
@@ -905,7 +905,7 @@ impl Parser {
                         self.bump();
                         s
                     }
-                    _ => return self.fail("字段的偏移（整数）"),
+                    _ => return self.fail("the offset of the field (a whole number)"),
                 };
                 let access = if self.at_ident("read") {
                     self.bump();
@@ -919,7 +919,7 @@ impl Parser {
                         Access::Write
                     }
                 } else {
-                    return self.fail(" `read`、`write` 或 `write layered`");
+                    return self.fail("`read`, `write` or `write layered`");
                 };
                 self.expect_nl()?;
                 Ok(MemField { doc, name, ty, offset, access })
@@ -940,15 +940,15 @@ impl Parser {
             return Ok(out);
         }
         loop {
-            let name = self.type_name("泛型参数")?;
+            let name = self.type_name("type parameter")?;
             let mut bounds = Vec::new();
             if self.eat_p(P::Colon) {
                 loop {
-                    let b = self.ident("泛型约束")?;
+                    let b = self.ident("constraint")?;
                     if !matches!(b.name.as_str(), "Eq" | "Order" | "Hash" | "Json") {
                         self.error(
-                            Diag::new("X0120", b.pos.line, b.pos.col, format!("泛型约束 `{}` 不存在", b.name))
-                                .hint("目前只能用 Eq、Order、Hash、Json"),
+                            Diag::new("X0120", b.pos.line, b.pos.col, format!("there is no constraint `{}`", b.name))
+                                .hint("the constraints are Eq, Order, Hash and Json"),
                         );
                     }
                     bounds.push(b);
@@ -962,19 +962,19 @@ impl Parser {
                 break;
             }
         }
-        self.expect_p(P::RBracket, " `]`")?;
+        self.expect_p(P::RBracket, "`]`")?;
         Ok(out)
     }
 
     pub(crate) fn params(&mut self) -> PResult<Vec<Param>> {
-        self.expect_p(P::LParen, " `(`")?;
+        self.expect_p(P::LParen, "`(`")?;
         let mut out = Vec::new();
         if self.eat_p(P::RParen) {
             return Ok(out);
         }
         loop {
-            let name = self.value_name("参数")?;
-            self.expect_p(P::Colon, " `:`（参数必须写类型）")?;
+            let name = self.value_name("parameter")?;
+            self.expect_p(P::Colon, "`:` (a parameter must have a type)")?;
             let ty = self.type_()?;
             out.push(Param { name, ty });
             if self.eat_p(P::Comma) {
@@ -985,7 +985,7 @@ impl Parser {
             }
             break;
         }
-        self.expect_p(P::RParen, " `)` 或 `,`")?;
+        self.expect_p(P::RParen, "`)` or `,`")?;
         Ok(out)
     }
 
@@ -1002,7 +1002,7 @@ impl Parser {
             } else if self.eat_kw(Kw::Reweave) {
                 out.push(Effect::Reweave);
             } else {
-                return self.fail("效应 `pay`、`fire` 或 `reweave`");
+                return self.fail("an effect: `pay`, `fire` or `reweave`");
             }
             if !self.eat_p(P::Comma) {
                 break;
@@ -1023,14 +1023,14 @@ impl Parser {
     fn fn_owner(&mut self) -> PResult<Option<FnOwner>> {
         if self.eat_p(P::LParen) {
             let mutable = self.eat_kw(Kw::Var);
-            let name = self.value_name("接收者")?;
-            self.expect_p(P::Colon, " `:`（接收者必须写类型）")?;
+            let name = self.value_name("receiver")?;
+            self.expect_p(P::Colon, "`:` (a receiver must have a type)")?;
             let ty = self.type_()?;
-            self.expect_p(P::RParen, " `)`")?;
+            self.expect_p(P::RParen, "`)`")?;
             return Ok(Some(FnOwner::Receiver { name, ty, mutable }));
         }
         if matches!(self.peek(), Tok::Ident(_)) && *self.peek_n(1) == Tok::P(P::Dot) {
-            let ty = self.type_name("类型")?;
+            let ty = self.type_name("type")?;
             self.bump();
             return Ok(Some(FnOwner::Type(ty)));
         }
@@ -1039,7 +1039,7 @@ impl Parser {
 
     /// 函数签名中函数名及其后的部分（`fn` 和所属类型已经读过）。
     fn fn_sig_rest(&mut self) -> PResult<FnSig> {
-        let name = self.value_name("函数")?;
+        let name = self.value_name("function")?;
         let generics = self.generics()?;
         let params = self.params()?;
         let ret = self.ret()?;
@@ -1061,12 +1061,12 @@ impl Parser {
         self.bump();
         let owner = self.fn_owner()?;
         if owner.is_some() {
-            self.error(Diag::new("X0020", pos.line, pos.col, "`native fn` 不能是方法或类型上的函数").hint("写成普通函数：native fn 名字(参数) -> 类型"));
+            self.error(Diag::new("X0020", pos.line, pos.col, "`native fn` cannot be a method or a function on a type").hint("write an ordinary function: native fn name(parameters) -> Type"));
         }
         let sig = self.fn_sig_rest()?;
         if *self.peek() == Tok::P(P::LBrace) {
             let b = self.pos();
-            self.error(Diag::new("X0020", b.line, b.col, "`native fn` 没有函数体").hint("函数体由标准库的原生部分提供；要用 X 写就去掉 native"));
+            self.error(Diag::new("X0020", b.line, b.col, "`native fn` has no body").hint("the native part of the standard library provides the body; to write it in X, remove native"));
             self.block()?;
         }
         Ok(FnDecl { owner, sig, native: true, body: Block { stmts: Vec::new(), pos } })
@@ -1082,19 +1082,19 @@ impl Parser {
                     match part {
                         crate::token::StrPart::Lit(x) => s.push_str(x),
                         crate::token::StrPart::Interp { .. } => {
-                            self.error(Diag::new("X0020", t.line, t.col, "测试的说明不能含插值").hint("写成普通的字符串"));
+                            self.error(Diag::new("X0020", t.line, t.col, "the description of a test cannot contain an interpolation").hint("write an ordinary string"));
                             return Err(());
                         }
                     }
                 }
                 if s.is_empty() {
-                    self.error(Diag::new("X0020", t.line, t.col, "测试的说明不能为空").hint("用一句话说明这个测试检查什么"));
+                    self.error(Diag::new("X0020", t.line, t.col, "the description of a test cannot be empty").hint("say in one sentence what the test checks"));
                     return Err(());
                 }
                 self.bump();
                 s
             }
-            _ => return self.fail("测试的说明（字符串）"),
+            _ => return self.fail("the description of the test (a string)"),
         };
         self.test_depth += 1;
         let body = self.block();
@@ -1104,7 +1104,7 @@ impl Parser {
 
     fn act_sig(&mut self) -> PResult<ActSig> {
         self.bump();
-        let name = self.value_name("可撤销操作")?;
+        let name = self.value_name("act")?;
         let generics = self.generics()?;
         let params = self.params()?;
         let ret = self.ret()?;
@@ -1114,7 +1114,7 @@ impl Parser {
 
     fn act_decl(&mut self) -> PResult<ActDecl> {
         let sig = self.act_sig()?;
-        self.expect_p(P::LBrace, " `{`")?;
+        self.expect_p(P::LBrace, "`{`")?;
         self.expect_nl()?;
         self.skip_nl();
         self.expect_kw(Kw::Forward)?;
@@ -1123,8 +1123,8 @@ impl Parser {
         self.skip_nl();
         self.expect_kw(Kw::Backward)?;
         let backward_arg = if self.eat_p(P::LParen) {
-            let a = self.value_name("backward 的参数")?;
-            self.expect_p(P::RParen, " `)`")?;
+            let a = self.value_name("backward parameter")?;
+            self.expect_p(P::RParen, "`)`")?;
             Some(a)
         } else {
             None
@@ -1132,14 +1132,14 @@ impl Parser {
         let backward = self.block()?;
         self.expect_nl()?;
         self.skip_nl();
-        self.expect_p(P::RBrace, " `}`（act 只能包含 forward 和 backward 两部分）")?;
+        self.expect_p(P::RBrace, "`}` (an act only contains forward and backward)")?;
         Ok(ActDecl { sig, forward, backward_arg, backward })
     }
 
     fn tool(&mut self) -> PResult<Tool> {
         let pos = self.pos();
         self.bump();
-        let name = self.value_name("工具")?;
+        let name = self.value_name("tool")?;
         let params = self.params()?;
         let ret = self.ret()?;
         let uses = self.uses()?;
@@ -1148,8 +1148,8 @@ impl Parser {
         let applies = body.stmts.iter().filter(|s| matches!(s.kind, StmtKind::Apply { .. })).count();
         if drafts > 1 || applies > 1 || (applies == 1 && drafts == 0) {
             self.error(
-                Diag::new("X0406", pos.line, pos.col, format!("工具 {} 的 draft / apply 不对：draft {} 个，apply {} 个", name.name, drafts, applies))
-                    .hint("一个工具最多一个 draft 和一个 apply；有 apply 就必须有 draft"),
+                Diag::new("X0406", pos.line, pos.col, format!("tool `{}` has a wrong number of draft or apply blocks: {} draft, {} apply", name.name, drafts, applies))
+                    .hint("a tool has at most one draft and one apply, and apply needs a draft"),
             );
         }
         Ok(Tool { name, params, ret, uses, body })
@@ -1157,19 +1157,19 @@ impl Parser {
 
     fn const_decl(&mut self, allow_else: bool) -> PResult<ConstDecl> {
         self.bump();
-        let name = self.value_name("常量")?;
+        let name = self.value_name("constant")?;
         let ty = if self.eat_p(P::Colon) { Some(self.type_()?) } else { None };
-        self.expect_p(P::Eq, " `=`")?;
+        self.expect_p(P::Eq, "`=`")?;
         let value = self.expr()?;
         let else_ = if self.at_kw(Kw::Else) {
             let pos = self.pos();
             if !allow_else {
-                self.error(Diag::new("X0020", pos.line, pos.col, "只有函数体里的 const 才能带 else"));
+                self.error(Diag::new("X0020", pos.line, pos.col, "only a const inside a function can have else"));
             }
             self.bump();
             let binding = if self.eat_p(P::Pipe) {
-                let b = self.value_name("错误")?;
-                self.expect_p(P::Pipe, " `|`")?;
+                let b = self.value_name("error")?;
+                self.expect_p(P::Pipe, "`|`")?;
                 Some(b)
             } else {
                 None
@@ -1198,19 +1198,19 @@ impl Parser {
 
     fn type_term(&mut self) -> PResult<TypeTerm> {
         let view = self.eat_kw(Kw::View);
-        let mut path = vec![self.ident("类型")?];
+        let mut path = vec![self.ident("a type")?];
         while self.eat_p(P::Dot) {
-            path.push(self.ident("类型")?);
+            path.push(self.ident("a type")?);
         }
         // 类型路径的最后一段是类型名，必须是 UpperCamel（5.10）；前面几段是模块名。
-        let last = path.last().expect("路径至少有一段");
+        let last = path.last().expect("a path has at least one part");
         if !is_upper_camel(&last.name) {
             let (name, pos) = (last.name.clone(), last.pos);
             let (hint, to) = match crate::habits::type_name(&name).filter(|_| path.len() == 1) {
                 Some((h, to)) => (h, to.map(str::to_string)),
-                None => (format!("改成 `{}`；类型路径的最后一段是类型名，前面几段是模块名", to_camel(&name)), Some(to_camel(&name))),
+                None => (format!("write `{}`; the last part of a type path is the type name, the parts before it are the module", to_camel(&name)), Some(to_camel(&name))),
             };
-            let d = Diag::new("X0101", pos.line, pos.col, format!("类型名 `{name}` 必须是 UpperCamel")).hint(hint);
+            let d = Diag::new("X0101", pos.line, pos.col, format!("type name `{name}` must be UpperCamel")).hint(hint);
             let len = name.chars().count() as u32;
             self.error(Diag { fix: to.map(|replace| Fix { line: pos.line, col: pos.col, len, replace }), ..d });
         }
@@ -1226,7 +1226,7 @@ impl Parser {
                 }
                 break;
             }
-            self.expect_p(P::RBracket, " `]`")?;
+            self.expect_p(P::RBracket, "`]`")?;
         }
         let version = if self.at_p(P::At) { Some(self.version()?) } else { None };
         let refine = if self.eat_kw(Kw::In) {
@@ -1247,7 +1247,7 @@ impl Parser {
                 self.bump();
                 s
             }
-            _ => return self.fail("范围的边界（数字）"),
+            _ => return self.fail("the bound of a range (a number)"),
         };
         Ok(if neg { format!("-{s}") } else { s })
     }
@@ -1259,7 +1259,7 @@ impl Parser {
         } else if self.eat_p(P::DotDot) {
             false
         } else {
-            return self.fail(" `..` 或 `..=`");
+            return self.fail("`..` or `..=`");
         };
         let hi = self.signed_lit()?;
         Ok(Refine { kind, lo, hi, inclusive })
@@ -1301,7 +1301,7 @@ impl Parser {
 
     fn during(&mut self) -> PResult<During> {
         self.bump();
-        let dep = self.value_name("依赖键")?;
+        let dep = self.value_name("dependency key")?;
         let body = self.block()?;
         Ok(During { dep, body })
     }
@@ -1326,13 +1326,13 @@ impl Parser {
                     && matches!(self.peek_n(3), Tok::Kw(Kw::Fire)) =>
             {
                 self.bump();
-                let name = self.value_name("常量")?;
-                self.expect_p(P::Eq, " `=`")?;
-                let StmtKind::Fire { action, compensate, after_quiet, .. } = self.fire()? else { unreachable!("fire() 只返回 Fire") };
+                let name = self.value_name("constant")?;
+                self.expect_p(P::Eq, "`=`")?;
+                let StmtKind::Fire { action, compensate, after_quiet, .. } = self.fire()? else { unreachable!("fire() only returns Fire") };
                 if after_quiet {
                     self.error(
-                        Diag::new("X0031", name.pos.line, name.pos.col, "`after quiet` 的 fire 在静止时才执行，不能取结果")
-                            .hint("去掉 `const 名字 =`，或者去掉 `after quiet`"),
+                        Diag::new("X0031", name.pos.line, name.pos.col, "a fire with `after quiet` runs only once the strand is quiet, so its result cannot be used")
+                            .hint("remove `const name =`, or remove `after quiet`"),
                     );
                 }
                 StmtKind::Fire { action, compensate, after_quiet, bind: Some(name) }
@@ -1340,9 +1340,9 @@ impl Parser {
             Tok::Kw(Kw::Const) => StmtKind::Const(self.const_decl(true)?),
             Tok::Kw(Kw::Var) => {
                 self.bump();
-                let name = self.value_name("变量")?;
+                let name = self.value_name("variable")?;
                 let ty = if self.eat_p(P::Colon) { Some(self.type_()?) } else { None };
-                self.expect_p(P::Eq, " `=`")?;
+                self.expect_p(P::Eq, "`=`")?;
                 let value = self.expr()?;
                 StmtKind::Var { name, ty, value }
             }
@@ -1350,16 +1350,16 @@ impl Parser {
                 self.bump();
                 let place = self.expr()?;
                 if !is_place(&place) {
-                    self.error(Diag::new("X0020", place.pos.line, place.pos.col, "`set` 的左边必须是变量、字段或下标"));
+                    self.error(Diag::new("X0020", place.pos.line, place.pos.col, "the left side of `set` must be a variable, a field or an index"));
                 }
-                self.expect_p(P::Eq, " `=`")?;
+                self.expect_p(P::Eq, "`=`")?;
                 let value = self.expr()?;
                 StmtKind::Set { place, value }
             }
             Tok::Kw(Kw::If) => self.if_stmt()?,
             Tok::Kw(Kw::For) => {
                 self.bump();
-                let var = self.value_name("循环变量")?;
+                let var = self.value_name("loop variable")?;
                 self.expect_kw(Kw::In)?;
                 let iter = self.expr()?;
                 let body = self.block()?;
@@ -1408,7 +1408,7 @@ impl Parser {
             }
             Tok::Kw(Kw::Require) => {
                 if self.trial_depth == 0 {
-                    self.error(Diag::new("X0404", pos.line, pos.col, "`require` 只能写在 `trial` 块里").hint("普通的条件检查用 if；程序 bug 用 assert"));
+                    self.error(Diag::new("X0404", pos.line, pos.col, "`require` can only be used in a `trial` block").hint("for an ordinary condition use if; for a bug in the program use assert"));
                 }
                 self.bump();
                 StmtKind::Require(self.expr()?)
@@ -1416,8 +1416,8 @@ impl Parser {
             Tok::Kw(Kw::Expect) => {
                 if self.test_depth == 0 {
                     self.error(
-                        Diag::new("X0027", pos.line, pos.col, "`expect` 只能写在 `test` 块里")
-                            .hint("普通代码里的检查用 if；trial 块里用 require"),
+                        Diag::new("X0027", pos.line, pos.col, "`expect` can only be used in a `test` block")
+                            .hint("in ordinary code check with if; in a trial block use require"),
                     );
                 }
                 self.bump();
@@ -1437,34 +1437,34 @@ impl Parser {
             }
             Tok::Kw(Kw::Provide) => {
                 self.bump();
-                let key = self.value_name("提供的键")?;
-                self.expect_p(P::Eq, " `=`")?;
+                let key = self.value_name("provided key")?;
+                self.expect_p(P::Eq, "`=`")?;
                 let value = self.expr()?;
                 StmtKind::Provide { key, value }
             }
             Tok::Kw(Kw::Fire) => self.fire()?,
             Tok::Kw(Kw::Draft) => {
                 if !tool_top {
-                    self.error(Diag::new("X0403", pos.line, pos.col, "`draft` 只能直接写在工具体里"));
+                    self.error(Diag::new("X0403", pos.line, pos.col, "`draft` must be written directly in the body of a tool"));
                 }
                 self.bump();
                 StmtKind::Draft(self.block()?)
             }
             Tok::Kw(Kw::Apply) => {
                 if !tool_top {
-                    self.error(Diag::new("X0403", pos.line, pos.col, "`apply` 只能直接写在工具体里"));
+                    self.error(Diag::new("X0403", pos.line, pos.col, "`apply` must be written directly in the body of a tool"));
                 }
                 self.bump();
-                self.expect_p(P::LParen, " `(`")?;
-                let binding = self.value_name("草稿结果")?;
-                self.expect_p(P::RParen, " `)`")?;
+                self.expect_p(P::LParen, "`(`")?;
+                let binding = self.value_name("draft result")?;
+                self.expect_p(P::RParen, "`)`")?;
                 let body = self.block()?;
                 StmtKind::Apply { binding, body }
             }
             Tok::Kw(k @ (Kw::Else | Kw::Otherwise)) => {
                 self.error(
-                    Diag::new("X0024", pos.line, pos.col, format!("`{}` 要和前面的 `}}` 写在同一行", k.as_str()))
-                        .hint(format!("写成 `}} {} {{`", k.as_str())),
+                    Diag::new("X0024", pos.line, pos.col, format!("`{}` must be on the same line as the `}}` before it", k.as_str()))
+                        .hint(format!("write `}} {} {{`", k.as_str())),
                 );
                 return Err(());
             }
@@ -1514,7 +1514,7 @@ impl Parser {
                     let me = matches!(self.peek_n(1), Tok::Kw(Kw::SelfKw));
                     if (own.is_some() || me && lines > 1) && !std::mem::replace(&mut mixed, true) {
                         self.error(
-                            Diag::new("X0032", p.line, p.col, "`replace self` 要单独写一个 `reweave` 块").hint("把别的操作写到另一个 `reweave` 块里"),
+                            Diag::new("X0032", p.line, p.col, "`replace self` needs a `reweave` block of its own").hint("move the other operations to another `reweave` block"),
                         );
                     }
                     if !plugs.is_empty() && !std::mem::replace(&mut mixed, true) {
@@ -1525,15 +1525,15 @@ impl Parser {
                         self.bump();
                         None
                     } else {
-                        Some(self.value_name("要替换的线")?)
+                        Some(self.value_name("dependency key")?)
                     };
                     self.expect_word("with")?;
                     let path = self.expr()?;
                     match key {
                         None => own = Some(path),
                         Some(key) if deps.iter().any(|(k, _)| k.name == key.name) => self.error(
-                            Diag::new("X0032", key.pos.line, key.pos.col, format!("`{}` 在这个 `reweave` 块里已经换过一次", key.name))
-                                .hint("一根线只写一行"),
+                            Diag::new("X0032", key.pos.line, key.pos.col, format!("`{}` is already replaced in this `reweave` block", key.name))
+                                .hint("write one line per strand"),
                         ),
                         Some(key) => deps.push((key, path)),
                     }
@@ -1545,15 +1545,15 @@ impl Parser {
                     self.bump();
                     plugs.push((op, self.expr()?));
                 } else {
-                    return self.fail(" `replace`、`insert` 或 `retire`");
+                    return self.fail("`replace`, `insert` or `retire`");
                 }
                 self.expect_nl()?;
             }
         }
         if lines == 0 {
             self.error(
-                Diag::new("X0020", start.line, start.col, "`reweave` 块是空的")
-                    .hint("换新版本写 `replace self with 路径` 或 `replace 键 with 路径`，装插件写 `insert 路径`，拆插件写 `retire 全名`"),
+                Diag::new("X0020", start.line, start.col, "the `reweave` block is empty")
+                    .hint("to install a new version write `replace self with path` or `replace key with path`; to add a plugin `insert path`; to remove one `retire full.name`"),
             );
         }
         Ok(match own {
@@ -1564,7 +1564,7 @@ impl Parser {
     }
 
     fn replace_apart(&mut self, p: Pos) {
-        self.error(Diag::new("X0032", p.line, p.col, "`replace` 不能和 `insert`、`retire` 写在同一个 `reweave` 块里").hint("分开写成两个 `reweave` 块"));
+        self.error(Diag::new("X0032", p.line, p.col, "`replace` cannot be in the same `reweave` block as `insert` or `retire`").hint("write two `reweave` blocks"));
     }
 
     pub(crate) fn fire(&mut self) -> PResult<StmtKind> {
@@ -1580,8 +1580,8 @@ impl Parser {
             }
         } else {
             self.error(
-                Diag::new("X0410", pos.line, pos.col, "`fire` 必须写 `compensate`")
-                    .hint("写出回滚时的补救动作；确实没有补救办法就写 compensate none"),
+                Diag::new("X0410", pos.line, pos.col, "`fire` needs `compensate`")
+                    .hint("write what makes up for it when the work is rolled back; if nothing can, write compensate none"),
             );
             None
         };
@@ -1598,8 +1598,8 @@ impl Parser {
         let e = self.expr()?;
         if self.at_p(P::Eq) {
             self.error(
-                Diag::new("X0102", e.pos.line, e.pos.col, "修改变量要写 `set`")
-                    .hint("在这一行开头加上 set，例如 set count = count + 1；声明新变量用 const 或 var")
+                Diag::new("X0102", e.pos.line, e.pos.col, "changing a variable needs `set`")
+                    .hint("start the line with set, such as set count = count + 1; to declare a new variable use const or var")
                     .fix(Fix { line: e.pos.line, col: e.pos.col, len: 0, replace: "set ".into() }),
             );
             self.bump();
@@ -1608,7 +1608,7 @@ impl Parser {
         }
         if self.at_p(P::RevAssign) {
             if !is_place(&e) {
-                self.error(Diag::new("X0405", e.pos.line, e.pos.col, "`<~` 的左边必须是变量、字段或下标"));
+                self.error(Diag::new("X0405", e.pos.line, e.pos.col, "the left side of `<~` must be a variable, a field or an index"));
             }
             self.bump();
             let value = self.expr()?;
@@ -1618,8 +1618,8 @@ impl Parser {
             let pos = self.pos();
             if !matches!(e.kind, ExprKind::Do(_)) {
                 self.error(
-                    Diag::new("X0402", pos.line, pos.col, "`undo` 只能跟在以 `do` 开头的调用后面")
-                        .hint("写成 do 调用 undo 逆操作"),
+                    Diag::new("X0402", pos.line, pos.col, "`undo` can only follow a call that starts with `do`")
+                        .hint("write do call undo inverse_operation"),
                 );
             }
             self.bump();

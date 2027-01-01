@@ -76,3 +76,17 @@
 | LC5 | `x run 目录 工具 名字=值`，包里有 `start` | 照旧只调用一个工具 |
 | LC6 | 依赖包里的线要 `cli.Terminal` | 启动时列出 `--allow-console 线全名.键`；根包的不用写 |
 | LC7 | 运行时按 Ctrl-C | 程序先撤回再退出，退出码 130，临时目录里的镜像删掉了 |
+
+## 英文报错（F59）
+
+写法见 [diagnostics.md](../../spec/diagnostics.md) 第 1.1 节。编号、位置、`--json` 的字段名、退出码都没有变。
+
+| 编号 | 要测什么 | 应该看到 |
+|---|---|---|
+| LE1 | 把 `tests/` 里所有报错的用例用 `x check`、`x check --json` 各跑一遍 | 说明和提示里没有中文。源码里自己写的文字、文件名原样出现 |
+| LE2 | `x` 的每个子命令：不带参数、参数写错、文件不存在 | 用法和原因都是英文，退出码和以前一样 |
+| LE3 | `x check --fix`：会自动改的和猜名字的各几处 | 提示以 `did you mean` 开头的不自动改 |
+| LE4 | 0 个、1 个、2 个错误和警告，1 个、2 个测试 | `no errors`、`1 error`、`2 errors, 1 warning`、`1 test: …` |
+| LE5 | `x new` 建的项目 | 文字是英文的；`x test`、`x run 目录 greet name=Ada` 都通过 |
+| LE6 | 标准库给出的原因：JSON、CSV、日期的格式错误，`math.clamp`、`json.to_value` 断线 | 都是英文 |
+| LE7 | 编辑器里看诊断 | 第一行是说明，第二行以 `hint: ` 开头 |

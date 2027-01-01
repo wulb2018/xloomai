@@ -196,7 +196,7 @@ fn (request: PdfRequest) check_range() -> Result[Unit, String] {
         request.picture
         and request.last - request.first >= 5
     ) {
-        return err("页码无效，图片一次最多 5 页。")
+        return err("invalid page numbers; at most 5 pages of images at a time")
     }
     return ok(())
 }
@@ -205,12 +205,12 @@ fn (request: PdfRequest) check_range() -> Result[Unit, String] {
 pub fn (request: PdfRequest) command() -> Result[process.Call, String] {
     request.check_range()?
     if request.path.contains("\u{0}") or not request.path.lower().ends_with(".pdf") {
-        return err("PDF 路径无效。")
+        return err("invalid PDF path")
     }
     var job = process.Call.of(["--pdf-decode"])
     set job.input = json.encode(request).bytes()
     if job.input.len() > 65536 {
-        return err("PDF 请求过长。")
+        return err("the PDF request is too long")
     }
     set job.limit = 30s
     return ok(job)
@@ -219,10 +219,10 @@ pub fn (request: PdfRequest) command() -> Result[process.Call, String] {
 /// 用原请求核对解码子进程的退出状态、输出和页码。
 pub fn (request: PdfRequest) read_output(output: process.Output) -> Result[PdfResult, String] {
     if not output.is_ok() or output.is_cut or output.out.len() > 1048576 {
-        return err("文档解码进程失败或输出不完整。")
+        return err("the process that decodes documents failed, or its output is incomplete")
     }
     const raw = text.decode(output.out) else {
-        return err("文档解码回复无效。")
+        return err("the reply of the document decoder is invalid")
     }
     return request.read_reply(raw)
 }
@@ -231,27 +231,27 @@ pub fn (request: PdfRequest) read_output(output: process.Output) -> Result[PdfRe
 pub fn (request: PdfRequest) read_reply(data: String) -> Result[PdfResult, String] {
     request.check_range()?
     if data.bytes().len() > 1048576 {
-        return err("文档解码回复过长。")
+        return err("the reply of the document decoder is too long")
     }
     const packet = json.parse(data) else {
-        return err("文档解码回复无效。")
+        return err("the reply of the document decoder is invalid")
     }
     if json.get[json.Value](value: packet, path: "$.error").is_ok() {
         const why = json.get[String](value: packet, path: "$.error").unwrap_or("")
         if not why.is_empty() {
             return err(why)
         }
-        return err("文档解码回复无效。")
+        return err("the reply of the document decoder is invalid")
     }
     const has_pages = json.get[json.Value](value: packet, path: "$.pages").is_ok()
     const has_images = json.get[json.Value](value: packet, path: "$.images").is_ok()
     if has_pages == has_images or has_images != request.picture {
-        return err("PDF 回复内容类型不符。")
+        return err("the PDF reply has another content type")
     }
     const count = json.get[I64](value: packet, path: "$.count").unwrap_or(0)
     const first = json.get[I64](value: packet, path: "$.first").unwrap_or(0)
     if count < request.first or first != request.first {
-        return err("PDF 页码与请求不符。")
+        return err("the PDF page numbers differ from the request")
     }
     var end = request.last
     if count < end {
@@ -260,40 +260,40 @@ pub fn (request: PdfRequest) read_reply(data: String) -> Result[PdfResult, Strin
     const expected = end - first + 1
     if request.picture {
         const pictures = json.get[List[String]](value: packet, path: "$.images") else {
-            return err("缺少 PDF 页面图。")
+            return err("the PDF page images are missing")
         }
         if pictures.len() != expected {
-            return err("PDF 页面图数量不符。")
+            return err("the number of PDF page images is wrong")
         }
         var total = 0
         var images: List[Bytes] = []
         for png in pictures {
             const raw = encode.from_base64(png) else {
-                return err("PDF 页面图格式无效。")
+                return err("a PDF page image is malformed")
             }
             if raw.len() < 12 or encode.hex(raw.slice(start: 0, end: 8)) != "89504e470d0a1a0a" {
-                return err("PDF 页面图格式无效。")
+                return err("a PDF page image is malformed")
             }
             set total = total + raw.len()
             if total > 600000 {
-                return err("图片过大，请缩小页码范围。")
+                return err("the images are too large; ask for fewer pages")
             }
             images.push(raw)
         }
         return ok(PdfResult { first: first, count: count, pages: [], images: images })
     }
     const pages = json.get[List[String]](value: packet, path: "$.pages") else {
-        return err("缺少 PDF 页文字。")
+        return err("the text of the PDF pages is missing")
     }
     if pages.is_empty() or pages.len() > expected {
-        return err("PDF 页文字数量不符。")
+        return err("the number of PDF page texts is wrong")
     }
     var chars = 0
     for page in pages {
         set chars = chars + page.chars().len()
     }
     if chars > 30000 or (pages.len() < expected and chars < 30000) {
-        return err("PDF 页文字超限或不完整。")
+        return err("the text of the PDF pages is too long or incomplete")
     }
     return ok(PdfResult { first: first, count: count, pages: pages, images: [] })
 }

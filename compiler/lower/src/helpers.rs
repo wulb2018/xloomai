@@ -24,7 +24,7 @@ fn rt_unit() -> &'static Unit {
     static RT: OnceLock<Unit> = OnceLock::new();
     RT.get_or_init(|| {
         let (u, d) = x_xir::parse(crate::RT);
-        assert!(d.is_empty(), "rt.xir 有错：{d:?}");
+        assert!(d.is_empty(), "rt.xir has an error: {d:?}");
         u
     })
 }
@@ -105,7 +105,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
         f(&mut fl, &ps);
         if let Some((fp, k, entry, start, purpose)) = head {
-            let st = fl.stepping.take().expect("状态机");
+            let st = fl.stepping.take().expect("a state machine");
             let cases: Vec<(i128, crate::build::Bid)> = st.resumes.iter().enumerate().map(|(i, b)| (i as i128 + 1, *b)).collect();
             fl.b.set_entry_switch(entry, k, start, &cases);
             let header = if purpose == StepUse::Branch { 24 } else { 16 };

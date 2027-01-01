@@ -201,8 +201,8 @@ impl World {
     fn add_file(&mut self, abs: PathBuf, module: ModId) -> FileId {
         let disp = self.disp(&abs);
         let src = match self.read(&abs) {
-            Err(e) => Err(format!("{disp}: 无法读取：{e}")),
-            Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("{disp}: 不是有效的 UTF-8 文本")),
+            Err(e) => Err(format!("{disp}: cannot read: {e}")),
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("{disp}: not valid UTF-8 text")),
         };
         self.add_source(abs, disp, src, module)
     }
@@ -324,9 +324,9 @@ impl World {
         let pack_path = root.join("x.pack");
         let pack_disp = self.disp(&pack_path);
         let (pack, mut pack_diags) = match self.read(&pack_path) {
-            Err(e) => (None, vec![Diag::new("X0150", 1, 1, format!("无法读取包清单：{e}"))]),
+            Err(e) => (None, vec![Diag::new("X0150", 1, 1, format!("cannot read the manifest: {e}"))]),
             Ok(bytes) => match String::from_utf8(bytes) {
-                Err(_) => (None, vec![Diag::new("X0150", 1, 1, "包清单不是有效的 UTF-8 文本")]),
+                Err(_) => (None, vec![Diag::new("X0150", 1, 1, "the manifest is not valid UTF-8 text")]),
                 Ok(src) => pack::parse(&src),
             },
         };
@@ -362,8 +362,8 @@ impl World {
                     Ok(r) => (url.clone(), r),
                     Err(why) => {
                         pack_diags.push(
-                            Diag::new("X0151", d.line, 1, format!("依赖 `{}` 来自 git（{url}），{why}", d.name))
-                                .hint("先在根包的目录执行 `x build` 或 `x-pack`，下载依赖并写好 x.lock"),
+                            Diag::new("X0151", d.line, 1, format!("dependency `{}` comes from git ({url}), but {why}", d.name))
+                                .hint("run `x build` or `x-pack` in the directory of the root package to download dependencies and write x.lock"),
                         );
                         continue;
                     }
@@ -372,15 +372,15 @@ impl World {
             };
             if !dep_root.join("x.pack").is_file() {
                 pack_diags.push(
-                    Diag::new("X0151", d.line, 1, format!("依赖 `{}` 的路径 `{path}` 下没有 x.pack", d.name))
-                        .hint("路径相对于本包的根目录（x.pack 所在的目录）"),
+                    Diag::new("X0151", d.line, 1, format!("dependency `{}`: there is no x.pack in `{path}`", d.name))
+                        .hint("the path is relative to the root of this package, the directory with x.pack"),
                 );
                 continue;
             }
             let Some(dep) = self.load_package(&dep_root) else {
                 pack_diags.push(
-                    Diag::new("X0152", d.line, 1, format!("依赖 `{}` 又直接或间接地依赖了本包，形成了循环", d.name))
-                        .hint("把两个包共同需要的部分拆成第三个包"),
+                    Diag::new("X0152", d.line, 1, format!("dependency `{}` depends on this package again, directly or through others, which makes a cycle", d.name))
+                        .hint("move what both packages need into a third package"),
                 );
                 continue;
             };
@@ -390,7 +390,7 @@ impl World {
                     "X0151",
                     d.line,
                     1,
-                    format!("路径 `{path}` 下的包叫 `{}`，不是 `{}`", dp.name, d.name),
+                    format!("the package in `{path}` is named `{}`, not `{}`", dp.name, d.name),
                 ));
                 continue;
             }
@@ -400,7 +400,7 @@ impl World {
                         "X0151",
                         d.line,
                         1,
-                        format!("依赖 `{}` 要求版本 @{}，但找到的是 {}", d.name, req.text, dp.version),
+                        format!("dependency `{}` needs version @{}, but {} was found", d.name, req.text, dp.version),
                     ));
                     continue;
                 }
@@ -420,16 +420,16 @@ impl World {
             let root = self.cur_root.clone();
             self.cur_res = Some(if root.join("x.lock").is_file() {
                 let local = x_pack::Options { offline: true, locked: true, ..Default::default() };
-                x_pack::resolve(&root, local).map(Rc::new).map_err(|e| format!("读不到已锁定的版本：{e:#}"))
+                x_pack::resolve(&root, local).map(Rc::new).map_err(|e| format!("the locked version cannot be read: {e:#}"))
             } else {
-                Err("还没有下载（根包没有 x.lock）".into())
+                Err("it is not downloaded yet (the root package has no x.lock)".into())
             });
         }
-        match self.cur_res.as_ref().expect("刚设置过") {
+        match self.cur_res.as_ref().expect("set just now") {
             Err(why) => Err(why.clone()),
             Ok(res) => match res.dependency(parent, name) {
                 Some(p) => Ok(normalize(&plain(p))),
-                None => Err("依赖图里没有它（x.lock 过期了？）".into()),
+                None => Err("it is not in the dependency graph (is x.lock out of date?)".into()),
             },
         }
     }
@@ -452,8 +452,8 @@ impl World {
             if let Some(bad) = rel.iter().find(|s| !is_snake(s)) {
                 let first = self.modules[m].files[0];
                 self.files[first].diags.push(
-                    Diag::new("X0153", 1, 1, format!("目录名 `{bad}` 不是 snake_case，不能当模块名"))
-                        .hint("模块的目录名只能用小写字母、数字和下划线，并以小写字母开头"),
+                    Diag::new("X0153", 1, 1, format!("directory name `{bad}` is not snake_case, so it cannot be a module name"))
+                        .hint("the directory of a module can only use lowercase letters, digits and underscores, and starts with a lowercase letter"),
                 );
             }
             self.packages[pkg].modules.insert(rel.clone(), m);

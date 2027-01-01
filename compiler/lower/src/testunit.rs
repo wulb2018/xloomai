@@ -138,7 +138,7 @@ impl Fl<'_, '_, '_, '_> {
         if self.cx.tc.is_some() {
             return None;
         }
-        Some(self.unsupported(e.pos, &format!("{what}只能写在测试里（testing.md 第 3 节）"), ty))
+        Some(self.unsupported(e.pos, &format!("{what} can only be used in a test (testing.md section 3)"), ty))
     }
 
     /// `weave 线 [as 键]`：`host.weave`，结果是句柄。
@@ -158,7 +158,7 @@ impl Fl<'_, '_, '_, '_> {
     /// `h.工具(参数)`：参数记录同工具的入口（xir.md 8.2），`host.tool`。返回 `Preview` 的工具只出草稿，
     /// `host.draft`，结果是 `testing.Draft[T]`。
     pub fn call_tool(&mut self, e: &Expr, callee: &Expr, strand: &TypeId, name: &str, args: &[Arg], ty: &Ty) -> V {
-        if let Some(v) = self.not_test(e, "用句柄调用工具", ty) {
+        if let Some(v) = self.not_test(e, "calling a tool through a handle", ty) {
             return v;
         }
         let ExprKind::Field { base, .. } = &callee.kind else { return self.dummy(ty) };
@@ -206,7 +206,7 @@ impl Fl<'_, '_, '_, '_> {
     /// `h.键.成员(参数)`：`host.serve`。`act` 的参数记录和返回槽放在测试的临时主人名下，宿主撤销时还要用。
     #[allow(clippy::too_many_arguments)]
     pub fn serve(&mut self, e: &Expr, hb: &Expr, strand: &TypeId, give_key: &str, iface: &TypeId, name: &str, args: &[Arg], ty: &Ty) -> V {
-        if let Some(v) = self.not_test(e, "`h.键.成员(...)`", ty) {
+        if let Some(v) = self.not_test(e, "`h.key.member(...)`", ty) {
             return v;
         }
         let Some(t) = self.cx.target_give(strand, give_key) else { return self.dummy(ty) };
@@ -241,7 +241,7 @@ impl Fl<'_, '_, '_, '_> {
     /// `approve_raw` 是 `host.approve`。
     pub fn testing_native(&mut self, e_pos: x_syntax::ast::Pos, fname: &str, vals: Vec<V>, ty: &Ty) -> V {
         if self.cx.tc.is_none() {
-            return self.unsupported(e_pos, "`std.testing` 只能用在测试里", ty);
+            return self.unsupported(e_pos, "`std.testing` can only be used in a test", ty);
         }
         match (fname, vals.as_slice()) {
             ("remove", [h]) => {

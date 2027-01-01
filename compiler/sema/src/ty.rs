@@ -245,7 +245,7 @@ pub fn union(xs: Vec<Ty>) -> Ty {
     }
     out.sort_by_key(|t| t.to_string());
     if out.len() == 1 {
-        out.pop().expect("刚检查过长度")
+        out.pop().expect("length checked just before")
     } else {
         Ty::Union(out)
     }
@@ -268,7 +268,7 @@ impl fmt::Display for Ty {
         }
         match self {
             Ty::Unknown | Ty::Var(_) => write!(f, "?"),
-            Ty::Never => write!(f, "（不返回）"),
+            Ty::Never => write!(f, "(never returns)"),
             Ty::Unit => write!(f, "Unit"),
             Ty::Bool => write!(f, "Bool"),
             Ty::Int(k) => write!(f, "{}", k.name()),
@@ -294,7 +294,7 @@ impl fmt::Display for Ty {
                 Ok(())
             }
             Ty::Preview(a) => write!(f, "Preview[{a}]"),
-            Ty::Range(a) => write!(f, "{a} 的范围"),
+            Ty::Range(a) => write!(f, "range of {a}"),
             Ty::Adt(id, xs) => {
                 write!(f, "{}", id.name)?;
                 args(f, xs)

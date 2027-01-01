@@ -175,7 +175,7 @@ pub fn (p: Problem) text() -> String {
     const hint = p.hint else {
         return head
     }
-    return "\{head}\n  提示: \{hint}"
+    return "\{head}\n  hint: \{hint}"
 }
 
 /// 测试全部通过。
@@ -196,7 +196,7 @@ pub fn (b: Built) image(name: String) -> Option[String] {
 
 fn level(warning: Bool) -> String {
     if warning {
-        return "警告"
+        return "warning"
     }
-    return "错误"
+    return "error"
 }

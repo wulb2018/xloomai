@@ -16,7 +16,7 @@ impl FromStr for Target {
         match s {
             "x86_64-pc-windows-msvc" => Ok(Self::WindowsX64),
             "x86_64-unknown-linux-gnu" => Ok(Self::LinuxX64),
-            _ => Err(format!("不支持 C 目标 {s}")),
+            _ => Err(format!("unsupported C target {s}")),
         }
     }
 }
@@ -62,12 +62,12 @@ pub struct Layout {
     pub align: u64,
 }
 
-const TOO_LARGE: &str = "C 对象过大，大小不能超过有符号 64 位范围";
+const TOO_LARGE: &str = "the C object is too large; its size must fit in a signed 64-bit integer";
 
 impl Layout {
     fn validate(self) -> Result<(), &'static str> {
         if self.size == 0 || !self.align.is_power_of_two() || self.align > 8 || !self.size.is_multiple_of(self.align) {
-            return Err("不是受支持的 C 类型布局");
+            return Err("not a supported C type layout");
         }
         Ok(())
     }
@@ -76,7 +76,7 @@ impl Layout {
     pub fn array(self, count: u64) -> Result<Self, &'static str> {
         self.validate()?;
         if count == 0 {
-            return Err("固定数组长度须大于零");
+            return Err("the length of a fixed array must be greater than zero");
         }
         let size = self
             .size
@@ -100,7 +100,7 @@ pub fn record(fields: &[Layout]) -> Result<(Layout, Vec<u64>), &'static str> {
     let mut size = 0;
     let mut align = 1;
     if fields.is_empty() {
-        return Err("C 结构体至少需要一个字段");
+        return Err("a C struct needs at least one field");
     }
     let mut offsets = Vec::with_capacity(fields.len());
     for &field in fields {

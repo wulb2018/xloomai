@@ -256,10 +256,10 @@ test "同意以后才删" {
 
 ```text
 FAIL shop/shop_test.x:40 买到了，按满减以后的价格收
-  expect r == ok("A1")  （shop/shop_test.x:45:12）
+  expect r == ok("A1")  (shop/shop_test.x:45:12)
     r = {"err": "declined"}
     ok("A1") = {"ok": "A1"}
-  重跑：x test shop/shop_test.x -k "买到了，按满减以后的价格收"
+  run again: x test shop/shop_test.x -k "买到了，按满减以后的价格收"
 ```
 
 会显示哪一行不成立、当时的值，以及只重跑这一个的命令。
@@ -320,7 +320,7 @@ test "加两次" {
 
 ```text
 FAIL counter/counter_test.x:1 加两次
-  act 撤销以后没有回到原样：counter.Count 的 total 原来是 0，撤销以后是 -2
+  after undoing an act the state is not what it was before: total of counter.Count was 0, and is -2 after the undo
 ```
 
 写了 `commutes`（几次之间换个次序撤销也一样）的，做两次以上时还会换一种次序再撤一遍。常见的错是记下旧值、撤销时整个写回去，这样会把别人后来的改动也盖掉。

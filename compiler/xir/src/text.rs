@@ -94,14 +94,14 @@ fn lex(src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                                 s.push(ch);
                                 i = j + 1;
                             }
-                            _ => diags.push(diag("X1001", pos, "字符串里的 \\u{...} 不是有效的码点")),
+                            _ => diags.push(diag("X1001", pos, "\\u{...} in the string is not a valid code point")),
                         }
                     }
-                    _ => diags.push(diag("X1001", pos, "字符串里有不认识的转义")),
+                    _ => diags.push(diag("X1001", pos, "unknown escape in the string")),
                 }
             }
             if !closed {
-                diags.push(diag("X1001", pos, "字符串没有结束"));
+                diags.push(diag("X1001", pos, "the string never ends"));
             }
             Tok::Str(s)
         } else if c == '@' {
@@ -111,7 +111,7 @@ fn lex(src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
             }
             let name: String = cs[start + 1..i].iter().collect();
             if name.is_empty() {
-                diags.push(diag("X1001", pos, "`@` 后面缺少名字"));
+                diags.push(diag("X1001", pos, "a name is missing after `@`"));
             }
             Tok::At(name)
         } else if c == '-' && cs.get(i + 1) == Some(&'>') {
@@ -136,7 +136,7 @@ fn lex(src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
             i += 1;
             Tok::P(c)
         } else {
-            diags.push(diag("X1001", pos, format!("不认识的字符 `{c}`")));
+            diags.push(diag("X1001", pos, format!("unknown character `{c}`")));
             i += 1;
             col += 1;
             continue;
@@ -160,7 +160,7 @@ fn parse_int(text: &str) -> Result<i128, String> {
     } else {
         body.parse::<i128>()
     }
-    .map_err(|_| format!("`{text}` 不是整数，或者太大"))?;
+    .map_err(|_| format!("`{text}` is not an integer, or it is too large"))?;
     Ok(if neg { -v } else { v })
 }
 
@@ -213,15 +213,15 @@ impl Parser {
         let shown = match self.peek() {
             Tok::Ident(s) => format!(" `{s}`"),
             Tok::At(s) => format!(" `@{s}`"),
-            Tok::Str(_) => "字符串".into(),
+            Tok::Str(_) => " a string".into(),
             Tok::Num(s) => format!(" `{s}`"),
             Tok::P(c) => format!(" `{c}`"),
             Tok::Arrow => " `->`".into(),
-            Tok::Nl => "行尾".into(),
-            Tok::Eof => "文件结尾".into(),
+            Tok::Nl => " the end of the line".into(),
+            Tok::Eof => " the end of the file".into(),
         };
         let pos = self.pos();
-        self.err(pos, format!("这里应该是{what}，遇到了{shown}"))
+        self.err(pos, format!("expected {what}, found{shown}"))
     }
 
     fn skip_nl(&mut self) {
@@ -246,7 +246,7 @@ impl Parser {
                 Ok(())
             }
             Tok::Eof => Ok(()),
-            _ => self.err_here("行尾"),
+            _ => self.err_here("the end of the line"),
         }
     }
 
@@ -304,7 +304,7 @@ impl Parser {
                 self.bump();
                 Ok(s)
             }
-            _ => self.err_here("名字"),
+            _ => self.err_here("a name"),
         }
     }
 
@@ -314,7 +314,7 @@ impl Parser {
                 self.bump();
                 Ok(s)
             }
-            _ => self.err_here("以 @ 开头的名字"),
+            _ => self.err_here("a name starting with @"),
         }
     }
 
@@ -324,7 +324,7 @@ impl Parser {
                 self.bump();
                 Ok(s)
             }
-            _ => self.err_here("字符串"),
+            _ => self.err_here("a string"),
         }
     }
 
@@ -341,7 +341,7 @@ impl Parser {
                     }
                 }
             }
-            _ => self.err_here("整数"),
+            _ => self.err_here("an integer"),
         }
     }
 
@@ -349,13 +349,13 @@ impl Parser {
     fn uint(&mut self) -> R<u64> {
         let pos = self.pos();
         let v = self.int()?;
-        u64::try_from(v).map_err(|_| self.diags.push(diag("X1012", pos, format!("{v} 不能是负数"))))
+        u64::try_from(v).map_err(|_| self.diags.push(diag("X1012", pos, format!("{v} cannot be negative"))))
     }
 
     fn uint_text(&mut self, s: &str, pos: Pos) -> R<u64> {
         match parse_int(s).ok().and_then(|v| u64::try_from(v).ok()) {
             Some(v) => Ok(v),
-            None => self.err(pos, format!("`{s}` 不是非负整数")),
+            None => self.err(pos, format!("`{s}` is not a non-negative integer")),
         }
     }
 
@@ -367,10 +367,10 @@ impl Parser {
                 self.bump();
                 match s.parse::<u32>() {
                     Ok(v) => Ok(v),
-                    Err(_) => self.err(pos, format!("`@{s}` 不是版本号，应为 @ 加整数")),
+                    Err(_) => self.err(pos, format!("`@{s}` is not a version; write @ followed by an integer")),
                 }
             }
-            _ => self.err_here("版本号（例如 @1）"),
+            _ => self.err_here("a version (such as @1)"),
         }
     }
 
@@ -382,7 +382,7 @@ impl Parser {
                 self.bump();
                 self.uint_text(&s, pos)
             }
-            _ => self.err_here("偏移（例如 @8）"),
+            _ => self.err_here("an offset (such as @8)"),
         }
     }
 
@@ -391,7 +391,7 @@ impl Parser {
         let s = self.ident()?;
         match MType::from_name(&s) {
             Some(t) => Ok(t),
-            None => self.err(pos, format!("`{s}` 不是机器类型，应为 i8 i16 i32 i64 f32 f64 ptr 之一")),
+            None => self.err(pos, format!("`{s}` is not a machine type; use one of i8 i16 i32 i64 f32 f64 ptr")),
         }
     }
 
@@ -418,9 +418,9 @@ impl Parser {
                     self.bump();
                     Ok(v)
                 }
-                None => self.err(pos, format!("`{s}` 不是值，值写成 v 加数字，例如 v3")),
+                None => self.err(pos, format!("`{s}` is not a value; a value is v followed by a number, such as v3")),
             },
-            _ => self.err_here("值（例如 v3）"),
+            _ => self.err_here("a value (such as v3)"),
         }
     }
 
@@ -447,7 +447,7 @@ impl Parser {
             Some((k, n)) if !k.is_empty() && !n.is_empty() && !n.contains('.') => {
                 Ok(KeyRef { key: k.to_string(), name: n.to_string(), pos })
             }
-            _ => self.err(pos, format!("`{s}` 应写成 `依赖键.名字`")),
+            _ => self.err(pos, format!("write `{s}` as `dependency_key.name`")),
         }
     }
 
@@ -496,7 +496,7 @@ impl Parser {
             }
             if *self.peek() == Tok::Eof || self.at_top_decl() {
                 let pos = self.pos();
-                let _ = self.err::<()>(pos, "缺少 `}`");
+                let _ = self.err::<()>(pos, "missing `}`");
                 return;
             }
             if line(self).is_err() {
@@ -520,13 +520,13 @@ impl Parser {
                 match Version::from_text(&v) {
                     Some(ver) => u.version = ver,
                     None => {
-                        self.diags.push(diag("X1013", pos, format!("不支持 XIR {v}，这里支持 0.1 和 0.2")));
+                        self.diags.push(diag("X1013", pos, format!("XIR {v} is not supported; 0.1 and 0.2 are supported")));
                         return u;
                     }
                 }
             }
             _ => {
-                let _ = self.err_here::<()>("版本号（例如 0.1）");
+                let _ = self.err_here::<()>("a version (such as 0.1)");
                 return u;
             }
         }
@@ -558,7 +558,7 @@ impl Parser {
                 Tok::Eof => break,
                 Tok::Ident(s) => s.clone(),
                 _ => {
-                    let _ = self.err_here::<()>("声明（source、type、iface、membrane、data、extern、strand、func）");
+                    let _ = self.err_here::<()>("a declaration (source, type, iface, membrane, data, extern, strand, func)");
                     self.skip_line();
                     continue;
                 }
@@ -573,7 +573,7 @@ impl Parser {
                 "strand" => {
                     let s = self.strand();
                     if u.strand.is_some() {
-                        self.diags.push(diag("X1011", pos, "一个单元只能有一个 strand"));
+                        self.diags.push(diag("X1011", pos, "a unit can have only one strand"));
                     } else if let Ok(s) = s {
                         u.strand = Some(s);
                     }
@@ -583,7 +583,7 @@ impl Parser {
                 "target" => self.test_target().map(|t| u.targets.push(t)),
                 "test" => self.test_decl().map(|t| u.tests.push(t)),
                 "expect" => self.expect_decl().map(|e| u.expects.push(e)),
-                _ => self.err_here("声明（source、type、iface、membrane、data、extern、strand、func；测试单元还有 target、test、expect）"),
+                _ => self.err_here("a declaration (source, type, iface, membrane, data, extern, strand, func; a test unit also has target, test, expect)"),
             };
             if r.is_err() {
                 self.skip_line();
@@ -598,7 +598,7 @@ impl Parser {
         self.kw("source")?;
         let n = self.uint()?;
         if n != next as u64 {
-            return self.err(pos, format!("源文件的编号要从 0 连续：这里应当是 {next}"));
+            return self.err(pos, format!("source files are numbered from 0 without gaps: expected {next} here"));
         }
         Ok(Source { path: self.string()?, pos })
     }
@@ -626,7 +626,7 @@ impl Parser {
                     let major = p.version()?;
                     t.gives.push(Give { key, iface, major, many: false, pos: lpos });
                 }
-                other => return p.err(lpos, format!("`{other}` 不能写在 target 块里，应为 tool 或 give")),
+                other => return p.err(lpos, format!("`{other}` cannot be in a target block; use tool or give")),
             }
             p.end_line()
         });
@@ -712,7 +712,7 @@ impl Parser {
                     TypeKind::Choice { size, align, variants }
                 }
             }
-            other => return self.err(kind_pos, format!("`{other}` 不是类型的种类，应为 record、choice 或 distinct")),
+            other => return self.err(kind_pos, format!("`{other}` is not a kind of type; use record, choice or distinct")),
         };
         Ok(TypeDecl { name, kind, pos })
     }
@@ -740,7 +740,7 @@ impl Parser {
             let kind = match p.ident()?.as_str() {
                 "fn" => MemberKind::Fn,
                 "act" => MemberKind::Act,
-                other => return p.err(mpos, format!("`{other}` 不是接口成员，应为 fn 或 act")),
+                other => return p.err(mpos, format!("`{other}` is not an interface member; use fn or act")),
             };
             let name = p.ident()?;
             let params = p.named_params()?;
@@ -754,7 +754,7 @@ impl Parser {
                     match p.ident()?.as_str() {
                         "pay" => pay = true,
                         "fire" => fire = true,
-                        other => return p.err(epos, format!("`{other}` 不是效应，应为 pay 或 fire")),
+                        other => return p.err(epos, format!("`{other}` is not an effect; use pay or fire")),
                     }
                     if !p.eat(',') {
                         break;
@@ -766,10 +766,10 @@ impl Parser {
                 commutes = true;
             }
             if kind == MemberKind::Act && (pay || fire) {
-                return p.err(mpos, "act 成员不写 uses：可撤销是 act 本身的含义");
+                return p.err(mpos, "an act member has no uses: being undoable is what act means");
             }
             if kind == MemberKind::Fn && commutes {
-                return p.err(mpos, "只有 act 成员能写 commutes");
+                return p.err(mpos, "only an act member can have commutes");
             }
             members.push(IfaceMember { kind, name, params, ret, pay, fire, commutes, pos: mpos });
             p.end_line()
@@ -808,11 +808,11 @@ impl Parser {
                                 Access::Write
                             }
                         }
-                        other => return p.err(apos, format!("`{other}` 不是权限，应为 read、write 或 write layered")),
+                        other => return p.err(apos, format!("`{other}` is not an access; use read, write or write layered")),
                     };
                     fields.push(MembraneField { name, ty, offset, access, pos: lpos });
                 }
-                other => return p.err(lpos, format!("`{other}` 不能写在膜里，应为 from 或 field")),
+                other => return p.err(lpos, format!("`{other}` cannot be in a membrane; use from or field")),
             }
             p.end_line()
         });
@@ -830,11 +830,11 @@ impl Parser {
             let hex = self.string()?;
             let clean: Vec<char> = hex.chars().filter(|c| *c != ' ').collect();
             if !clean.len().is_multiple_of(2) || !clean.iter().all(|c| c.is_ascii_hexdigit()) {
-                return self.err(hpos, "bytes 后面要写偶数个十六进制数字");
+                return self.err(hpos, "bytes must be followed by an even number of hexadecimal digits");
             }
             let bytes = clean
                 .chunks(2)
-                .map(|p| u8::from_str_radix(&p.iter().collect::<String>(), 16).expect("刚检查过是十六进制"))
+                .map(|p| u8::from_str_radix(&p.iter().collect::<String>(), 16).expect("checked just before that it is hexadecimal"))
                 .collect();
             Data { name, bytes, text: false, pos }
         } else {
@@ -910,7 +910,7 @@ impl Parser {
                     p.kw("align")?;
                     let align = p.uint()?;
                     if have_state {
-                        p.diags.push(diag("X1011", lpos, "state 写了两次"));
+                        p.diags.push(diag("X1011", lpos, "state is given twice"));
                     }
                     have_state = true;
                     s.state = Frame { size, align };
@@ -941,7 +941,7 @@ impl Parser {
                     let func = p.at()?;
                     let frame = p.frame()?;
                     if s.weave.is_some() {
-                        p.diags.push(diag("X1011", lpos, "weave 写了两次"));
+                        p.diags.push(diag("X1011", lpos, "weave is given twice"));
                     } else {
                         s.weave = Some(Step { func, frame, pos: lpos });
                     }
@@ -953,7 +953,7 @@ impl Parser {
                         path.push(k);
                     }
                     if path.is_empty() {
-                        return p.err_here("依赖键");
+                        return p.err_here("a dependency key");
                     }
                     let func = p.at()?;
                     let frame = p.frame()?;
@@ -972,7 +972,7 @@ impl Parser {
                             p.kw("apply")?;
                             ToolImpl::Preview { draft, apply: p.at()? }
                         }
-                        other => return p.err(ipos, format!("`{other}` 不对，工具后面应写 `entry @函数` 或 `draft @函数 apply @函数`")),
+                        other => return p.err(ipos, format!("`{other}` is wrong here; after a tool write `entry @function` or `draft @function apply @function`")),
                     };
                     s.tools.push(Tool { name, params, ret, imp, pos: lpos });
                 }
@@ -1028,18 +1028,18 @@ impl Parser {
                 }
                 "stateless" => {
                     if s.stateless {
-                        p.diags.push(diag("X1011", lpos, "stateless 写了两次"));
+                        p.diags.push(diag("X1011", lpos, "stateless is given twice"));
                     }
                     s.stateless = true;
                 }
                 other => {
-                    return p.err(lpos, format!("`{other}` 不能写在线的头部，应为 state、stateless、need、give、weave、during、tool、act、write、keep、migrate、field、net、listen"))
+                    return p.err(lpos, format!("`{other}` cannot be in the strand header; use state, stateless, need, give, weave, during, tool, act, write, keep, migrate, field, net or listen"))
                 }
             }
             p.end_line()
         });
         if !have_state {
-            self.diags.push(diag("X1011", pos, "线的头部缺少 `state size ... align ...`"));
+            self.diags.push(diag("X1011", pos, "the strand header needs `state size ... align ...`"));
         }
         Ok(s)
     }
@@ -1063,7 +1063,7 @@ impl Parser {
                 "step" => self.step_spec()?,
                 "branch" => FuncKind::Branch,
                 "thunk" => FuncKind::Thunk,
-                other => return self.err(kpos, format!("`{other}` 不是函数的种类，应为 entry、step、branch、thunk")),
+                other => return self.err(kpos, format!("`{other}` is not a kind of function; use entry, step, branch or thunk")),
             };
         }
         let mut blocks: Vec<Block> = Vec::new();
@@ -1094,7 +1094,7 @@ impl Parser {
                 p.p(':')?;
                 if !bname.starts_with(|c: char| c.is_ascii_lowercase()) || bname.contains('.') {
                     lost = true;
-                    return p.err(bpos, format!("`{bname}` 不能作块名：块名是小写字母开头的标识符，不带 `.`"));
+                    return p.err(bpos, format!("`{bname}` cannot be a block name: a block name is an identifier that starts with a lowercase letter and has no `.`"));
                 }
                 lost = false;
                 open = Some((Block { name: bname, params, insts: Vec::new(), term: Term::Cancel, pos: bpos, term_pos: bpos }, false));
@@ -1106,10 +1106,10 @@ impl Parser {
                     // 块标签本身有错，已经报过了。
                     return Err(());
                 }
-                return p.err(lpos, "指令前面缺少块标签（例如 `b0(v0: ptr):`）");
+                return p.err(lpos, "a block label is missing before the instruction (such as `b0(v0: ptr):`)");
             };
             if *done {
-                p.diags.push(diag("X1007", lpos, format!("块 `{}` 的终结指令后面还有指令", b.name)));
+                p.diags.push(diag("X1007", lpos, format!("block `{}` has an instruction after its terminator", b.name)));
                 return Err(());
             }
             match p.line()? {
@@ -1130,7 +1130,7 @@ impl Parser {
 
     fn close_block(&mut self, b: Block, done: bool) -> Block {
         if !done {
-            self.diags.push(diag("X1007", b.pos, format!("块 `{}` 没有以终结指令结尾", b.name)));
+            self.diags.push(diag("X1007", b.pos, format!("block `{}` does not end with a terminator", b.name)));
         }
         b
     }
@@ -1170,7 +1170,7 @@ impl Parser {
         let name = self.ident()?;
         if let Some(t) = self.term(&name)? {
             if !results.is_empty() {
-                return self.err(pos, format!("终结指令 `{name}` 没有结果"));
+                return self.err(pos, format!("terminator `{name}` has no result"));
             }
             return Ok(Line::Term(t));
         }
@@ -1268,12 +1268,12 @@ impl Parser {
         let need_ty = |p: &mut Self| -> R<MType> {
             match ty {
                 Some(t) => Ok(t),
-                None => p.err(pos, format!("`{base}` 要写类型后缀，例如 `{base}.i64`")),
+                None => p.err(pos, format!("`{base}` needs a type suffix, such as `{base}.i64`")),
             }
         };
         let no_ty = |p: &mut Self| -> R<()> {
             if ty.is_some() {
-                p.err(pos, format!("`{base}` 不带类型后缀"))
+                p.err(pos, format!("`{base}` has no type suffix"))
             } else {
                 Ok(())
             }
@@ -1296,7 +1296,7 @@ impl Parser {
                         self.bump();
                         match s.replace('_', "").parse::<f64>() {
                             Ok(v) => v,
-                            Err(_) => return self.err(vpos, format!("`{s}` 不是小数")),
+                            Err(_) => return self.err(vpos, format!("`{s}` is not a float")),
                         }
                     }
                     Tok::Ident(s) if s == "inf" => {
@@ -1307,7 +1307,7 @@ impl Parser {
                         self.bump();
                         f64::NAN
                     }
-                    _ => return self.err_here("小数"),
+                    _ => return self.err_here("a float"),
                 };
                 Ok(Op::Fconst { ty, value: if neg { -v } else { v } })
             }
@@ -1334,7 +1334,7 @@ impl Parser {
                 let mut small = || -> R<u32> {
                     let pos = self.pos();
                     let n = self.uint()?;
-                    u32::try_from(n).or_else(|_| self.err(pos, format!("{n} 太大")))
+                    u32::try_from(n).or_else(|_| self.err(pos, format!("{n} is too large")))
                 };
                 let file = small()?;
                 Ok(Op::At { file, line: small()? })
@@ -1382,14 +1382,14 @@ impl Parser {
                 let callee = self.value()?;
                 Ok(Op::CallPtr { params, rets, callee, args: self.values_in_parens()? })
             }
-            _ => self.err(pos, format!("不认识的指令 `{name}`")),
+            _ => self.err(pos, format!("unknown instruction `{name}`")),
         }
     }
 
     fn offset(&mut self) -> R<i64> {
         let pos = self.pos();
         let v = self.int()?;
-        i64::try_from(v).map_err(|_| self.diags.push(diag("X1012", pos, format!("偏移 {v} 超出 i64 的范围"))))
+        i64::try_from(v).map_err(|_| self.diags.push(diag("X1012", pos, format!("offset {v} does not fit in i64"))))
     }
 
     fn host(&mut self, name: &str, pos: Pos) -> R<Host> {
@@ -1467,7 +1467,7 @@ impl Parser {
                     inserts.push(match self.ident()?.as_str() {
                         "insert" => true,
                         "retire" => false,
-                        other => return self.err(pos, format!("`host.plug` 里只能写 `insert`、`retire`，不能写 `{other}`（7.8）")),
+                        other => return self.err(pos, format!("`host.plug` can only contain `insert` and `retire`, not `{other}` (7.8)")),
                     });
                     if !self.eat(',') {
                         break;
@@ -1567,9 +1567,9 @@ impl Parser {
                 let rpos = self.pos();
                 let s = self.ident()?;
                 let parts: Vec<&str> = s.split('.').collect();
-                let [t, k, m] = parts[..] else { return self.err(rpos, format!("`{s}` 应写成 `tN.键.成员`")) };
+                let [t, k, m] = parts[..] else { return self.err(rpos, format!("write `{s}` as `tN.key.member`")) };
                 if t.is_empty() || k.is_empty() || m.is_empty() {
-                    return self.err(rpos, format!("`{s}` 应写成 `tN.键.成员`"));
+                    return self.err(rpos, format!("write `{s}` as `tN.key.member`"));
                 }
                 let (target, key, member) = (t.to_string(), k.to_string(), m.to_string());
                 let handle = self.comma_value()?;
@@ -1604,7 +1604,7 @@ impl Parser {
                     Host::FieldWrite { target, src: v }
                 }
             }
-            _ => return self.err(pos, format!("不认识的宿主操作 `host.{name}`")),
+            _ => return self.err(pos, format!("unknown host operation `host.{name}`")),
         })
     }
 }

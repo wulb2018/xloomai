@@ -28,9 +28,9 @@ pub struct Decl {
 impl Decl {
     /// 从单元里取出一个接口的描述。
     pub fn of(unit: &Unit, name: &str) -> Result<Decl, String> {
-        let iface = unit.ifaces.iter().find(|i| i.name == name).ok_or_else(|| format!("单元里没有接口 `{name}`"))?;
+        let iface = unit.ifaces.iter().find(|i| i.name == name).ok_or_else(|| format!("the unit has no interface `{name}`"))?;
         if !iface.remote {
-            return Err(format!("接口 `{name}` 没有写 remote，不能跨机器使用"));
+            return Err(format!("interface `{name}` is not remote, so it cannot be used from another machine"));
         }
         let used = check(iface, &unit.types).map_err(|(_, m)| m)?;
         let types = unit.types.iter().filter(|t| used.contains(t.name.as_str())).cloned().collect();
@@ -52,13 +52,13 @@ impl Decl {
     /// 读对方发来的描述。文本不可信：先检查上限，再校验。
     pub fn parse(text: &str) -> Result<Decl, String> {
         if text.len() > MAX_TEXT {
-            return Err(format!("接口描述有 {} 字节，最多 {MAX_TEXT}", text.len()));
+            return Err(format!("the interface description has {} bytes, and at most {MAX_TEXT} are allowed", text.len()));
         }
         let first = |ds: Vec<crate::Diag>| match ds.into_iter().next() {
             Some(d) => {
                 // 诊断会引用原文，截短以后再给出。
                 let msg: String = d.message.chars().take(200).collect();
-                Err(format!("接口描述第 {} 行有误（{}）：{msg}", d.line, d.code))
+                Err(format!("line {} of the interface description is wrong ({}): {msg}", d.line, d.code))
             }
             None => Ok(()),
         };
@@ -66,7 +66,7 @@ impl Decl {
         first(diags)?;
         // 校验按类型的引用递归，先限制个数，免得很长的引用链用光栈。
         if unit.types.len() > MAX_TYPES {
-            return Err(format!("接口描述里有 {} 个类型，最多 {MAX_TYPES}", unit.types.len()));
+            return Err(format!("the interface description has {} types, and at most {MAX_TYPES} are allowed", unit.types.len()));
         }
         let only = Unit {
             version: unit.version,
@@ -77,7 +77,7 @@ impl Decl {
             ..Unit::default()
         };
         if unit.version != Version::V0_2 || unit != only || unit.ifaces.len() != 1 {
-            return Err("接口描述应当是 xir 0.2 的库单元，里面只有类型表和一个接口".into());
+            return Err("an interface description must be a library unit of xir 0.2 with only a type table and one interface".into());
         }
         first(crate::verify(&unit))?;
         Decl::of(&unit, &unit.ifaces[0].name)
@@ -91,16 +91,16 @@ pub(crate) fn check<'a>(i: &'a Iface, types: &'a [TypeDecl]) -> Result<HashSet<&
     let mut used = HashSet::new();
     for m in &i.members {
         if m.kind == MemberKind::Act {
-            return Err((m.pos, format!("remote 接口 `{}` 的成员 `{}` 是 act，不能跨机器", i.name, m.name)));
+            return Err((m.pos, format!("member `{1}` of remote interface `{0}` is an act, so it cannot be used from another machine", i.name, m.name)));
         }
         if m.pay {
-            return Err((m.pos, format!("remote 接口 `{}` 的成员 `{}` 写了 uses pay，不能跨机器", i.name, m.name)));
+            return Err((m.pos, format!("member `{1}` of remote interface `{0}` has uses pay, so it cannot be used from another machine", i.name, m.name)));
         }
         let mut todo: Vec<&str> = m.params.iter().map(|(_, t)| t.as_str()).chain([m.ret.as_str()]).collect();
         while let Some(text) = todo.pop() {
             let Ok(t) = xtype::parse(text) else { continue };
             if has_preview(&t) {
-                return Err((m.pos, format!("remote 接口 `{}` 的成员 `{}` 用到了 Preview，不能跨机器", i.name, m.name)));
+                return Err((m.pos, format!("member `{1}` of remote interface `{0}` uses Preview, so it cannot be used from another machine", i.name, m.name)));
             }
             let mut names = Vec::new();
             xtype::user_types(&t, &mut names);
@@ -113,7 +113,7 @@ pub(crate) fn check<'a>(i: &'a Iface, types: &'a [TypeDecl]) -> Result<HashSet<&
         }
     }
     if used.len() > MAX_TYPES {
-        return Err((i.pos, format!("remote 接口 `{}` 用到了 {} 个自己定义的类型，最多 {MAX_TYPES}", i.name, used.len())));
+        return Err((i.pos, format!("remote interface `{}` uses {} types of your own, and at most {MAX_TYPES} are allowed", i.name, used.len())));
     }
     Ok(used)
 }
@@ -138,11 +138,11 @@ fn texts(d: &TypeDecl) -> Vec<&str> {
 pub fn compatible(consumer: &Decl, provider: &Decl) -> Result<(), String> {
     let (c, p) = (&consumer.iface, &provider.iface);
     if c.name != p.name || c.major != p.major {
-        return Err(format!("调用方要的是 `{}`@{}，提供方是 `{}`@{}", c.name, c.major, p.name, p.major));
+        return Err(format!("the consumer needs `{}`@{}, but the provider has `{}`@{}", c.name, c.major, p.name, p.major));
     }
     if c.members.len() > p.members.len() {
         let m = &c.members[p.members.len()];
-        return Err(format!("提供方的 `{}` 没有成员 `{}`，它的版本较旧", p.name, m.name));
+        return Err(format!("`{}` of the provider has no member `{}`; it is an older version", p.name, m.name));
     }
     let ct: HashMap<&str, &TypeDecl> = consumer.types.iter().map(|t| (t.name.as_str(), t)).collect();
     let pt: HashMap<&str, &TypeDecl> = provider.types.iter().map(|t| (t.name.as_str(), t)).collect();
@@ -157,7 +157,7 @@ pub fn compatible(consumer: &Decl, provider: &Decl) -> Result<(), String> {
     };
     for (a, b) in c.members.iter().zip(&p.members) {
         if !same_member(a, b) {
-            return Err(format!("成员 `{}` 不同：调用方是 {}，提供方是 {}", a.name, show(a), show(b)));
+            return Err(format!("member `{}` differs: the consumer has {}, the provider has {}", a.name, show(a), show(b)));
         }
         for (_, t) in &a.params {
             push(t, &mut todo);
@@ -167,12 +167,12 @@ pub fn compatible(consumer: &Decl, provider: &Decl) -> Result<(), String> {
     // 只比较双方都有的部分；一方多出的字段用到的类型，另一方不会读到。
     while let Some(name) = todo.pop() {
         let (Some(a), Some(b)) = (ct.get(name.as_str()), pt.get(name.as_str())) else {
-            return Err(format!("接口描述里缺少类型 `{name}`"));
+            return Err(format!("the interface description has no type `{name}`"));
         };
         match (&a.kind, &b.kind) {
             (TypeKind::Distinct { base: x }, TypeKind::Distinct { base: y }) => {
                 if x != y {
-                    return Err(format!("`{name}` 的底层类型不同：调用方是 {x}，提供方是 {y}"));
+                    return Err(format!("the underlying type of `{name}` differs: the consumer has {x}, the provider has {y}"));
                 }
                 push(x, &mut todo);
             }
@@ -183,13 +183,13 @@ pub fn compatible(consumer: &Decl, provider: &Decl) -> Result<(), String> {
             (TypeKind::Choice { variants: x, .. }, TypeKind::Choice { variants: y, .. }) => {
                 for (k, (v, w)) in x.iter().zip(y).enumerate() {
                     if v.name != w.name {
-                        return Err(format!("`{name}` 的第 {} 个分支不同：调用方是 `{}`，提供方是 `{}`", k + 1, v.name, w.name));
+                        return Err(format!("case {} of `{name}` differs: the consumer has `{}`, the provider has `{}`", k + 1, v.name, w.name));
                     }
-                    fields(&v.fields, &w.fields, &format!("`{name}` 的分支 `{}`", v.name))?;
+                    fields(&v.fields, &w.fields, &format!("case `{}` of `{name}`", v.name))?;
                     v.fields.iter().zip(&w.fields).for_each(|(f, _)| push(&f.ty, &mut todo));
                 }
             }
-            _ => return Err(format!("`{name}` 的种类不同（记录、选择、区分类型）")),
+            _ => return Err(format!("`{name}` is a different kind of type (record, choice, distinct type)")),
         }
     }
     Ok(())
@@ -199,14 +199,14 @@ pub fn compatible(consumer: &Decl, provider: &Decl) -> Result<(), String> {
 fn fields(c: &[FieldLayout], p: &[FieldLayout], what: &str) -> Result<(), String> {
     for (k, (x, y)) in c.iter().zip(p).enumerate() {
         if x.name != y.name || x.ty != y.ty {
-            return Err(format!("{what}的第 {} 个字段不同：调用方是 {}: {}，提供方是 {}: {}", k + 1, x.name, x.ty, y.name, y.ty));
+            return Err(format!("field {} of {what} differs: the consumer has {}: {}, the provider has {}: {}", k + 1, x.name, x.ty, y.name, y.ty));
         }
     }
     let n = c.len().min(p.len());
-    for (side, more) in [("调用方", &c[n..]), ("提供方", &p[n..])] {
+    for (side, more) in [("the consumer", &c[n..]), ("the provider", &p[n..])] {
         for f in more {
             if !matches!(xtype::parse(&f.ty), Ok(XType::Named { name, .. }) if name == "Option") {
-                return Err(format!("{what}：{side}多出字段 `{}: {}`，新加的字段只能是 Option", f.name, f.ty));
+                return Err(format!("{what}: {side} has the extra field `{}: {}`, but an added field must be an Option", f.name, f.ty));
             }
         }
     }
@@ -280,27 +280,27 @@ iface \"s.Search\" @1 remote {
         let (old, new) = (decl(BASE), decl(NEWER));
         assert_eq!(compatible(&old, &old), Ok(()));
         assert_eq!(compatible(&old, &new), Ok(()));
-        assert!(compatible(&new, &old).unwrap_err().contains("没有成员 `count`"));
+        assert!(compatible(&new, &old).unwrap_err().contains("has no member `count`"));
         let bad = |from: &str, to: &str| {
             assert!(BASE.contains(from));
             compatible(&old, &decl(&BASE.replace(from, to))).unwrap_err()
         };
-        assert!(bad("score: \"F64\"", "score: \"I64\"").contains("第 2 个字段不同"));
-        assert!(bad("    not_ready\n", "    later\n").contains("第 1 个分支不同"));
-        assert!(bad("limit: \"U8\"", "limit: \"U16\"").contains("成员 `query` 不同"));
+        assert!(bad("score: \"F64\"", "score: \"I64\"").contains("field 2 of"));
+        assert!(bad("    not_ready\n", "    later\n").contains("case 1 of"));
+        assert!(bad("limit: \"U8\"", "limit: \"U16\"").contains("member `query` differs"));
         // 新字段不是 Option。
         let extra = BASE.replace("size 24 align 8 {\n    title", "size 32 align 8 {\n    title").replace("\"F64\" @16\n", "\"F64\" @16\n    rank: \"I64\" @24\n");
-        assert!(compatible(&old, &decl(&extra)).unwrap_err().contains("新加的字段只能是 Option"));
+        assert!(compatible(&old, &decl(&extra)).unwrap_err().contains("an added field must be an Option"));
     }
 
     #[test]
     fn rejects() {
         let e = |s: &str| Decl::parse(s).unwrap_err();
-        assert!(e(&BASE.replace(" remote", "")).contains("没有写 remote"));
-        assert!(e(&BASE.replace("xir 0.2", "xir 0.1")).contains("应当是 xir 0.2"));
+        assert!(e(&BASE.replace(" remote", "")).contains("is not remote"));
+        assert!(e(&BASE.replace("xir 0.2", "xir 0.1")).contains("must be a library unit of xir 0.2"));
         assert!(e(&BASE.replace("-> \"Result", "-> \"Preview[I64]\" uses pay\n    fn r() -> \"Result")).contains("X1015"));
-        assert!(e(&format!("{BASE}\ndata @a = \"x\"\n")).contains("只有类型表和一个接口"));
-        assert!(e(&"x".repeat(MAX_TEXT + 1)).contains("字节"));
+        assert!(e(&format!("{BASE}\ndata @a = \"x\"\n")).contains("only a type table and one interface"));
+        assert!(e(&"x".repeat(MAX_TEXT + 1)).contains("bytes"));
         // 很深的类型文本、很大的类型都只得到一个错误。
         let deep = format!("{}I64{}", "List[".repeat(9000), "]".repeat(9000));
         assert!(e(&BASE.replace("\"F64\"", &format!("\"{deep}\""))).contains("X1001"));

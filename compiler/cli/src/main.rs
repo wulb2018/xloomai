@@ -23,6 +23,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+pub(crate) use x_syntax::many;
+
 mod abi;
 mod cases;
 mod doctor;
@@ -44,47 +46,53 @@ fn local_grant(target: &str) -> Option<&'static str> {
     }
 }
 
-const USAGE: &str = "用法：
-  x doctor [--json]                 检查同目录 xhost 和 xtest 的目标头（spec/support.md）
-  x new <目录>                       建一个新项目，里面是一根能运行的线和它的测试
-  x native <文件.x> --target <目标> [--allocator caller]
-                                     检查受信目标并输出原生操作序列（spec/native.md）
-  x abi <声明.json> --target <目标> [--emit json|x|c-check|c-header]
-                                     输出 C 布局与函数签名、X 声明、C11 校验代码或独立头文件（spec/c-abi.md）
-  x abi <声明.json> --target <目标> --bind <请求.json> <库.json>
-                                     离线核对系统包与原生库，不装载或放行
-  x run <文件或目录> [工具 [名字=值]...] [--yes] [--json] [宿主的选项]
-                                     编译并运行（spec/run.md）。写了工具就调用一次，打印结果；不写就一直运行，
-                                     一行一个命令。--yes 直接同意要人点头的事；
-                                     --keep-tool \"工具 名字=值\" 让一个工具一直运行；
-                                     --allow-net、--allow-read、--state 等选项交给宿主
-  x run <目录> [宿主的选项] -- [参数]...
-                                     运行 x.pack 里有 start 的命令行程序，-- 后面的都交给它
-  x check <文件或目录>... [--fix] [--json]
-                                     检查源码，报告诊断；有错误时退出码为 1。
-                                     --fix 先把能机械改的直接改进文件，再报告剩下的
-  x parse <文件>                     打印语法树
-  x fmt [--check] <文件或目录>...    把源码排成规定的格式（spec/format.md），直接改写文件；
-                                     --check 只列出需要整理的文件，有的话退出码为 1；x fmt - 从标准输入读
-  x cases <文件或目录>...            运行用例（格式见 tests/README.md）
-  x xir <文件或目录>... [--json]     读入并校验 XIR 文本（spec/xir.md）；有错误时退出码为 1
-  x xir --print <文件>               校验 XIR 文本，再按规范的格式打印出来
-  x lower <文件或目录>... [--out 目录] [--xir 0.1] [--tests]
-                                     把源码降级成 XIR；不写 --out 时打印出来。默认产出 xir 0.2：
-                                     会等待的代码编译成可以停下的状态机；--xir 0.1 产出旧版（等待都阻塞）。
-                                     --tests 再降级测试文件里的线和每个模块的测试单元（xir.md 第 14 节）
-  x build <文件或目录>... [--out 目录] [--locked] [--offline] [--update] [--json] [--xir 0.1]
-                                     先解析包的依赖（下载 git 依赖、写 x.lock），再检查、降级，
-                                     把每根线编译成可织入的镜像 .xs（默认放在 build 目录）
-                                     --locked 不改 x.lock；--offline 不联网；--update 重新选 git 依赖的版本
-                                     xir 0.2 生成 ABI v6 镜像，--xir 0.1 生成 ABI v5 镜像；
-                                     有工具的线另写一份工具说明 单元名.tools.json（spec/agent.md）
-  x tools <文件或目录>...            检查源码，把每根线的工具说明打印成 JSON（spec/agent.md 第 1 节）
-  x test [路径...] [-k 文字] [--json] [--update] [--timeout 秒]
-                                     运行 _test.x 里的测试，比较工具说明的快照（spec/testing.md）；
-                                     -k 只运行说明里含这段文字的测试，--update 更新快照
-  x lsp                              语言服务器，由编辑器启动（spec/lsp.md）
-  x --version                        版本号";
+const USAGE: &str = "usage:
+  x doctor [--json]                 check the target headers of xhost and xtest in the same directory (spec/support.md)
+  x new <directory>                 create a new project: a strand that runs, and its test
+  x native <file.x> --target <target> [--allocator caller]
+                                     check a trusted target and print the native operations (spec/native.md)
+  x abi <declaration.json> --target <target> [--emit json|x|c-check|c-header]
+                                     print the C layout and function signatures, the X declarations,
+                                     C11 check code or a stand-alone header (spec/c-abi.md)
+  x abi <declaration.json> --target <target> --bind <request.json> <library.json>
+                                     compare a system package with a native library offline, without loading or allowing it
+  x run <file or directory> [tool [name=value]...] [--yes] [--json] [host options]
+                                     compile and run (spec/run.md). With a tool, call it once and print the result;
+                                     without one, keep running and read a command per line. --yes approves everything
+                                     that needs approval; --keep-tool \"tool name=value\" keeps a tool running;
+                                     --allow-net, --allow-read, --state and others go to the host
+  x run <directory> [host options] -- [argument]...
+                                     run a command-line program with start in x.pack; everything after -- goes to it
+  x check <file or directory>... [--fix] [--json]
+                                     check the source and report diagnostics; the exit code is 1 if there are errors.
+                                     --fix first writes the changes that can be made automatically to the files
+  x parse <file>                    print the syntax tree
+  x fmt [--check] <file or directory>...
+                                     format the source (spec/format.md) in place; --check only lists the files
+                                     that need it, and the exit code is then 1; x fmt - reads standard input
+  x cases <file or directory>...    run test cases (the format is in tests/README.md)
+  x xir <file or directory>... [--json]
+                                     read and verify XIR text (spec/xir.md); the exit code is 1 if there are errors
+  x xir --print <file>              verify XIR text and print it in the canonical form
+  x lower <file or directory>... [--out directory] [--xir 0.1] [--tests]
+                                     lower the source to XIR, and print it without --out. The default is xir 0.2,
+                                     where code that waits becomes a state machine that can stop; --xir 0.1 makes
+                                     the old version, where every wait blocks. --tests also lowers the strands in
+                                     test files and the test unit of each module (xir.md section 14)
+  x build <file or directory>... [--out directory] [--locked] [--offline] [--update] [--json] [--xir 0.1]
+                                     resolve the dependencies of the package (download git dependencies, write x.lock),
+                                     check, lower and compile each strand to an image .xs (in build by default)
+                                     --locked keeps x.lock; --offline uses no network; --update picks git versions again
+                                     xir 0.2 makes images of ABI v6, --xir 0.1 those of ABI v5;
+                                     a strand with tools also gets unit_name.tools.json (spec/agent.md)
+  x tools <file or directory>...    check the source and print the tool descriptions of each strand as JSON
+                                     (spec/agent.md section 1)
+  x test [path...] [-k text] [--json] [--update] [--timeout seconds]
+                                     run the tests in _test.x and compare the snapshots of tool descriptions
+                                     (spec/testing.md); -k only runs tests whose description contains the text,
+                                     --update updates the snapshots
+  x lsp                             the language server, started by an editor (spec/lsp.md)
+  x --version                       print the version";
 
 /// 分析和降级按语法树递归，嵌套很深的源码需要比主线程默认（Windows 上 1 MB）更大的栈。只是预留地址，用到才占内存。
 const STACK: usize = 256 << 20;
@@ -96,7 +104,7 @@ fn main() -> ExitCode {
         // 原因已经由 panic 自己写出来了。
         Ok(Err(_)) => ExitCode::from(101),
         Err(e) => {
-            eprintln!("x 启动不了，可能是内存不够：{e}");
+            eprintln!("x cannot start, maybe there is not enough memory: {e}");
             ExitCode::from(101)
         }
     }
@@ -112,7 +120,7 @@ fn quit_when_unread() {
         // Linux 是 32；Windows 是 232（管道正在关闭）或 109（管道已经结束）。
         let closed = ["(os error 32)", "(os error 232)", "(os error 109)"].iter().any(|e| why.contains(e));
         if !closed {
-            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("写不出结果：{why}\n"));
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("cannot write the output: {why}\n"));
         }
         std::process::exit(1);
     }));
@@ -124,7 +132,7 @@ fn command() -> ExitCode {
     let mut args = Vec::new();
     for (index, arg) in std::env::args_os().skip(1).enumerate() {
         let Ok(text) = arg.into_string() else {
-            eprintln!("x：第 {} 个参数无法无损转换为文本，请改用可表示的参数。", index + 1);
+            eprintln!("x: argument {} cannot be turned into text without loss; use another one", index + 1);
             return ExitCode::from(2);
         };
         args.push(text);
@@ -177,7 +185,7 @@ fn command() -> ExitCode {
 /// 把参数里的文件和目录展开成扩展名为 `ext` 的文件列表（目录递归查找，结果排序）。
 pub fn collect(paths: &[&str], ext: &str) -> Result<Vec<PathBuf>, String> {
     fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<(), String> {
-        let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: 无法读取目录：{e}", dir.display()))?;
+        let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: cannot read the directory: {e}", dir.display()))?;
         for entry in rd {
             let p = entry.map_err(|e| e.to_string())?.path();
             if p.is_dir() {
@@ -196,7 +204,7 @@ pub fn collect(paths: &[&str], ext: &str) -> Result<Vec<PathBuf>, String> {
         } else if path.is_file() {
             out.push(path.to_path_buf());
         } else {
-            return Err(format!("{p}: 文件或目录不存在"));
+            return Err(format!("{p}: no such file or directory"));
         }
     }
     out.sort();
@@ -204,8 +212,8 @@ pub fn collect(paths: &[&str], ext: &str) -> Result<Vec<PathBuf>, String> {
 }
 
 pub fn read(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: 无法读取：{e}", path.display()))?;
-    String::from_utf8(bytes).map_err(|_| format!("{}: 不是有效的 UTF-8 文本", path.display()))
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: cannot read: {e}", path.display()))?;
+    String::from_utf8(bytes).map_err(|_| format!("{}: not valid UTF-8 text", path.display()))
 }
 
 pub fn display(path: &Path) -> String {
@@ -221,7 +229,7 @@ fn check(paths: &[&str], json: bool, fix: bool) -> ExitCode {
                         let (file, text) = (x_syntax::diag::json_str(&f.file), x_syntax::diag::json_str(&f.text));
                         println!("{{\"file\":{file},\"line\":{},\"fixed\":\"{}\",\"text\":{text}}}", f.line, f.code);
                     } else {
-                        println!("{}:{}: 已改 {}: {}", f.file, f.line, f.code, f.text);
+                        println!("{}:{}: fixed {}: {}", f.file, f.line, f.code, f.text);
                     }
                 }
             }
@@ -256,7 +264,7 @@ fn check(paths: &[&str], json: bool, fix: bool) -> ExitCode {
         }
     }
     if !json {
-        eprintln!("检查了 {} 个文件，{}", report.files, tally(errors, warnings));
+        eprintln!("checked {}, {}", many(report.files, "file"), tally(errors, warnings));
     }
     if errors == 0 {
         ExitCode::SUCCESS
@@ -265,13 +273,13 @@ fn check(paths: &[&str], json: bool, fix: bool) -> ExitCode {
     }
 }
 
-/// "没有错误"、"共 2 个错误"、"没有错误，有 1 个警告"、"共 2 个错误、1 个警告"。
+/// `no errors`、`2 errors`、`no errors, 1 warning`、`2 errors, 1 warning`。
 fn tally(errors: usize, warnings: usize) -> String {
     match (errors, warnings) {
-        (0, 0) => "没有错误".to_string(),
-        (0, w) => format!("没有错误，有 {w} 个警告"),
-        (e, 0) => format!("共 {e} 个错误"),
-        (e, w) => format!("共 {e} 个错误、{w} 个警告"),
+        (0, 0) => "no errors".to_string(),
+        (0, w) => format!("no errors, {}", many(w, "warning")),
+        (e, 0) => many(e, "error"),
+        (e, w) => format!("{}, {}", many(e, "error"), many(w, "warning")),
     }
 }
 
@@ -327,9 +335,9 @@ fn xir(paths: &[&str], json: bool) -> ExitCode {
     }
     if !json {
         if errors == 0 {
-            eprintln!("检查了 {} 个 XIR 文件，没有错误", files.len());
+            eprintln!("checked {}, no errors", many(files.len(), "XIR file"));
         } else {
-            eprintln!("检查了 {} 个 XIR 文件，共 {errors} 个错误", files.len());
+            eprintln!("checked {}, {}", many(files.len(), "XIR file"), many(errors, "error"));
         }
     }
     if errors == 0 {
@@ -456,7 +464,7 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>,
         }
     }
     if errors > 0 {
-        eprintln!("检查发现 {errors} 个错误，没有{what}");
+        eprintln!("the check found {}, so nothing was {what}", many(errors, "error"));
         return Err(ExitCode::from(1));
     }
     let l = x_lower::lower_with(&p, opts);
@@ -467,7 +475,7 @@ fn check_and_lower(paths: &[&str], what: &str, resolve: Option<x_pack::Options>,
     for (u, ds) in &l.invalid {
         for d in ds {
             errors += 1;
-            show(d, &format!("<降级生成的 {u}>"));
+            show(d, &format!("<lowered {u}>"));
         }
     }
     Ok((p, l, errors))
@@ -498,7 +506,7 @@ fn tools(paths: &[&str]) -> ExitCode {
         }
     }
     if errors > 0 {
-        eprintln!("检查发现 {errors} 个错误，没有生成工具说明");
+        eprintln!("the check found {}, so no tool descriptions were made", many(errors, "error"));
         return ExitCode::from(1);
     }
     print!("{}", x_lower::tools::document(&x_lower::tools::describe(&p)));
@@ -531,17 +539,17 @@ fn build(args: &[String]) -> ExitCode {
         update: seen.contains(&"--update"),
     };
     let json = seen.contains(&"--json");
-    let (p, l, errors) = match check_and_lower(&paths, "编译", Some(options), xir, if json { Show::Json } else { Show::Text }) {
+    let (p, l, errors) = match check_and_lower(&paths, "compiled", Some(options), xir, if json { Show::Json } else { Show::Text }) {
         Ok(r) => r,
         Err(code) => return code,
     };
     if errors > 0 {
-        eprintln!("降级发现 {errors} 个错误，没有生成镜像");
+        eprintln!("lowering found {}, so no images were made", many(errors, "error"));
         return ExitCode::from(1);
     }
     let dir = Path::new(out.unwrap_or("build"));
     if let Err(e) = std::fs::create_dir_all(dir) {
-        eprintln!("{}: 无法创建目录：{e}", display(dir));
+        eprintln!("{}: cannot create the directory: {e}", display(dir));
         return ExitCode::from(2);
     }
     let mut images = 0;
@@ -561,7 +569,7 @@ fn build(args: &[String]) -> ExitCode {
                 if let Some(doc) = &doc {
                     let tp = dir.join(format!("{}.tools.json", u.name));
                     if let Err(e) = std::fs::write(&tp, doc) {
-                        eprintln!("{}: 无法写入：{e}", display(&tp));
+                        eprintln!("{}: cannot write: {e}", display(&tp));
                         return ExitCode::from(2);
                     }
                     tools = test::esc(&display(&tp));
@@ -595,19 +603,19 @@ fn build(args: &[String]) -> ExitCode {
                 if json {
                     println!("{{\"failed\": {}, \"message\": {}}}", test::esc(&u.name), test::esc(&format!("{e:#}")));
                 } else {
-                    println!("{}: 编译失败：{e:#}", u.name);
+                    println!("{}: compiling failed: {e:#}", u.name);
                 }
             }
         }
     }
     if failed > 0 {
-        eprintln!("生成了 {images} 个镜像，{failed} 根线编译失败");
+        eprintln!("made {}, {} failed to compile", many(images, "image"), many(failed, "strand"));
         return ExitCode::from(1);
     }
     if images == 0 {
-        eprintln!("没有线，没有生成镜像");
+        eprintln!("there are no strands, so no images were made");
     } else {
-        eprintln!("生成了 {images} 个镜像，放在 {}", display(dir));
+        eprintln!("made {} in {}", many(images, "image"), display(dir));
     }
     ExitCode::SUCCESS
 }
@@ -622,20 +630,20 @@ fn lower(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let (_, l, errors) = match check_and_lower(&paths, "降级", None, xir, Show::Text) {
+    let (_, l, errors) = match check_and_lower(&paths, "lowered", None, xir, Show::Text) {
         Ok(r) => r,
         Err(code) => return code,
     };
     match out {
         Some(dir) => {
             if let Err(e) = std::fs::create_dir_all(dir) {
-                eprintln!("{dir}: 无法创建目录：{e}");
+                eprintln!("{dir}: cannot create the directory: {e}");
                 return ExitCode::from(2);
             }
             for u in &l.units {
                 let path = Path::new(dir).join(format!("{}.xir", u.name));
                 if let Err(e) = std::fs::write(&path, x_xir::print(u)) {
-                    eprintln!("{}: 无法写入：{e}", display(&path));
+                    eprintln!("{}: cannot write: {e}", display(&path));
                     return ExitCode::from(2);
                 }
             }
@@ -650,10 +658,10 @@ fn lower(args: &[String]) -> ExitCode {
         }
     }
     if errors == 0 {
-        eprintln!("降级成 {} 个 XIR 单元，没有错误", l.units.len());
+        eprintln!("lowered to {}, no errors", many(l.units.len(), "XIR unit"));
         ExitCode::SUCCESS
     } else {
-        eprintln!("降级成 {} 个 XIR 单元，共 {errors} 个错误", l.units.len());
+        eprintln!("lowered to {}, {}", many(l.units.len(), "XIR unit"), many(errors, "error"));
         ExitCode::from(1)
     }
 }

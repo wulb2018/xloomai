@@ -313,7 +313,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
             | Job::Apply { idx }
             | Job::MemberStep { idx }
             | Job::MemberBwdStep { idx } => {
-                let st = self.st.as_ref().expect("线的成员只在线的单元里降级");
+                let st = self.st.as_ref().expect("members of a strand are only lowered in the unit of the strand");
                 let name = match st.member(*idx) {
                     MemberKind::Fn(fd) => fd.sig.name.name.clone(),
                     MemberKind::Act(a) => a.sig.name.name.clone(),
@@ -333,7 +333,7 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
                 }
             }
             Job::Migrate { idx } => {
-                let st = self.st.as_ref().expect("migrate 只在线的单元里降级");
+                let st = self.st.as_ref().expect("migrate is only lowered in the unit of the strand");
                 let keep = match st.member(*idx) {
                     MemberKind::Migrate(mg) => mg.keep.name.clone(),
                     _ => String::new(),
@@ -369,13 +369,13 @@ impl<'a, 'c, 'w> Cx<'a, 'c, 'w> {
             | Job::Apply { idx }
             | Job::MemberStep { idx }
             | Job::MemberBwdStep { idx } => {
-                let st = self.st.as_ref().expect("线的成员只在线的单元里降级");
+                let st = self.st.as_ref().expect("members of a strand are only lowered in the unit of the strand");
                 let (file, ast) = (st.file, st.ast);
                 let sig = self.tys.q.member_sig(file, &ast.members[*idx].kind);
                 (sig, HashMap::new())
             }
             Job::Migrate { idx } => {
-                let st = self.st.as_ref().expect("migrate 只在线的单元里降级");
+                let st = self.st.as_ref().expect("migrate is only lowered in the unit of the strand");
                 let (file, ast) = (st.file, st.ast);
                 let MemberKind::Migrate(mg) = &ast.members[*idx].kind else { return (Signature::default(), HashMap::new()) };
                 let ret = st.fields.get(&mg.keep.name).map(|(_, t)| t.clone()).unwrap_or(Ty::Unknown);

@@ -348,7 +348,7 @@ pub fn items(v: &View, f: FileId, spot: &Spot, b: &Before) -> Vec<Item> {
         Want::Pattern(t) => g.patterns(t),
         Want::Type => {
             for n in &spot.generics {
-                g.plain(n, Kind::TypeParameter, "泛型参数", 1);
+                g.plain(n, Kind::TypeParameter, "type parameter", 1);
             }
             g.defs(|d| matches!(d.kind, DefKind::Record | DefKind::Choice | DefKind::Distinct) || test && d.kind == DefKind::Strand);
             g.uses();
@@ -399,7 +399,7 @@ pub fn items(v: &View, f: FileId, spot: &Spot, b: &Before) -> Vec<Item> {
                 }
             }
             for n in &spot.generics {
-                g.plain(n, Kind::TypeParameter, "泛型参数", 3);
+                g.plain(n, Kind::TypeParameter, "type parameter", 3);
             }
             g.defs(|d| !matches!(d.kind, DefKind::Interface | DefKind::Membrane | DefKind::Strand));
             g.uses();
@@ -484,7 +484,7 @@ impl Gen<'_> {
         for m in members {
             self.branches(m, &twice);
         }
-        self.plain("_", Kind::Keyword, "其余的情况", 5);
+        self.plain("_", Kind::Keyword, "all other cases", 5);
     }
 
     fn branches(&mut self, t: &Ty, twice: &[String]) {

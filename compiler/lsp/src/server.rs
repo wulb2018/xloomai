@@ -114,10 +114,10 @@ pub fn run() -> u8 {
                 stopping = true;
                 rpc::reply(id, Value::Null);
             }
-            _ if stopping => rpc::fail(id, -32600, "已经收到 shutdown"),
+            _ if stopping => rpc::fail(id, -32600, "shutdown was already received"),
             _ => match st.request(method, p) {
                 Some(v) => rpc::reply(id, v),
-                None => rpc::fail(id, -32601, &format!("不支持 {method}")),
+                None => rpc::fail(id, -32601, &format!("{method} is not supported")),
             },
         }
     }
@@ -603,9 +603,9 @@ impl State {
             let Some(f) = &d.fix else { continue };
             let r = range(&src, Pos { line: f.line, col: f.col }, f.len);
             let title = match (f.len, f.replace.trim()) {
-                (_, "") => "删掉多余的部分".to_string(),
-                (0, t) => format!("加上 `{t}`"),
-                (_, t) => format!("改成 `{t}`"),
+                (_, "") => "remove the extra part".to_string(),
+                (0, t) => format!("add `{t}`"),
+                (_, t) => format!("change to `{t}`"),
             };
             let changes = HashMap::from([(uri.clone(), json!([{ "range": r, "newText": f.replace }]))]);
             out.push(json!({ "title": title, "kind": "quickfix", "isPreferred": true, "diagnostics": [diag(&src, d)], "edit": { "changes": changes } }));
@@ -623,7 +623,7 @@ fn diag(src: &Src, d: &Diag) -> Value {
     let len = src.end_col(p).saturating_sub(d.col);
     let mut msg = d.message.clone();
     if let Some(h) = &d.hint {
-        msg.push_str("\n提示：");
+        msg.push_str("\nhint: ");
         msg.push_str(h);
     }
     json!({ "range": range(src, p, len), "severity": if d.is_warning() { 2 } else { 1 }, "code": d.code, "source": "x", "message": msg })

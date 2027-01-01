@@ -106,7 +106,7 @@ fn one_call_prints_its_result() {
     assert_eq!(two(x(&["add", r#"{"amount": 5}"#, "--json"])), ok("{\"ok\": 5}\n"));
     // 失败的写到标准错误。
     let (code, out, err) = x(&["add", "1", "坏"]);
-    assert_eq!((code, out.as_str(), err.as_str()), (1, "", "失败：不收\n"));
+    assert_eq!((code, out.as_str(), err.as_str()), (1, "", "failed: 不收\n"));
     assert_eq!(x(&["add", "amount=101"]).0, 1);
     assert_eq!(x(&["add"]).0, 2);
     assert_eq!(x(&["sub"]).0, 2);
@@ -126,11 +126,11 @@ fn lines_are_done_in_order() {
     let lines = "add 1\nadd amount=2 note=\"a b\"\nadd\nclear\nn\nclear\ny\nadd 4\nexit\nadd 5\n";
     let (code, out, err) = d.x(&["run", "desk.x"], lines);
     assert_eq!((code, out.as_str()), (0, "1\n3\n要清掉 3\n要清掉 3\n4\n"), "{err}");
-    assert!(err.contains("还要写参数：amount"), "{err}");
+    assert!(err.contains("missing arguments: amount"), "{err}");
     // 输入完了，做完就停；要点头的事没有人回答，当作不同意。
     let (code, out, err) = d.x(&["run", "desk.x"], "clear");
     assert_eq!((code, out.as_str()), (0, "要清掉 0\n"), "{err}");
-    assert!(err.contains("没有执行"), "{err}");
+    assert!(err.contains("not carried out"), "{err}");
 }
 
 #[test]

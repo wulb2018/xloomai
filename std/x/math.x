@@ -93,7 +93,7 @@ pub fn max[T: Order](a: T, b: T) -> T {
 /// 把 `x` 限制在 `lo` 到 `hi` 之间（含两端）。`lo` 大于 `hi` 是程序的 bug，这根线断线。
 pub fn clamp[T: Order](x: T, lo: T, hi: T) -> T {
     if hi < lo {
-        fail("math.clamp：lo 大于 hi")
+        fail("math.clamp: lo is larger than hi")
     }
     if x < lo {
         return lo

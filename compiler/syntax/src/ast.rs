@@ -523,8 +523,8 @@ impl Pattern {
         match self {
             Pattern::Wild(p) | Pattern::List { pos: p, .. } => *p,
             Pattern::Lit(e) | Pattern::Range { lo: e, .. } => e.pos,
-            Pattern::Name { path: ids, .. } | Pattern::Record { ty: ids, .. } => ids.first().expect("名字至少有一段").pos,
-            Pattern::Or(ps) => ps.first().expect("至少有一个").pos(),
+            Pattern::Name { path: ids, .. } | Pattern::Record { ty: ids, .. } => ids.first().expect("a name has at least one part").pos,
+            Pattern::Or(ps) => ps.first().expect("there is at least one").pos(),
         }
     }
 

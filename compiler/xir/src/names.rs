@@ -82,5 +82,5 @@ pub fn lookup<T: Copy>(table: &[(&'static str, T)], name: &str) -> Option<T> {
 }
 
 pub fn name_of<T: PartialEq>(table: &[(&'static str, T)], v: &T) -> &'static str {
-    table.iter().find(|(_, x)| x == v).map(|(n, _)| *n).expect("每个枚举值都在表里")
+    table.iter().find(|(_, x)| x == v).map(|(n, _)| *n).expect("every enum value is in the table")
 }

@@ -79,7 +79,7 @@ fn fix_frames(cx: &mut Cx) {
         .collect();
     for (caller, v, callee) in std::mem::take(&mut cx.frame_fixups) {
         // 被调用的函数总是由同一个单元降级（`want` 排进队列）；找不到是降级的缺陷。
-        let size = frames.get(&callee).unwrap_or_else(|| panic!("降级的缺陷：{caller} 调用的 step local 函数 {callee} 不在单元里")).size.max(8);
+        let size = frames.get(&callee).unwrap_or_else(|| panic!("bug in lowering: the step local function {callee}, called by {caller}, is not in the unit")).size.max(8);
         let Some(f) = cx.unit.funcs.iter_mut().find(|f| f.name == caller) else { continue };
         for inst in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
             if inst.results == [v] {
@@ -125,10 +125,10 @@ fn name_clash(w: &x_sema::load::World, out: &mut Lowered) -> bool {
         let other = &w.modules[first].name;
         for (this, that) in [(m, other.as_str()), (first, md.name.as_str())] {
             if let Some(&f) = w.modules[this].files.first() {
-                let msg = format!("模块 `{}` 和 `{that}` 转写后都是 `{s}`，XIR 里的名字会重复", w.modules[this].name);
+                let msg = format!("modules `{}` and `{that}` both become `{s}`, so names in the XIR would clash", w.modules[this].name);
                 out.diags.push((
                     f,
-                    Diag::new("X1102", 1, 1, msg).hint("给其中一个模块改名（例如去掉名字里的 `-`），或者不要把它们放在一起编译（spec/xir.md 3.4）"),
+                    Diag::new("X1102", 1, 1, msg).hint("rename one of the modules (for example, leave out the `-`), or do not compile them together (spec/xir.md 3.4)"),
                 ));
             }
         }
@@ -410,8 +410,8 @@ strand Main @1 {
         assert!(prog.report.diags.is_empty(), "{:?}", prog.report.diags);
         let found: Vec<_> = crate::lower(&prog).diags.iter().map(|(f, d)| (f.clone(), d.line, d.message.clone())).collect();
         assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found[0].1 == 7 && found[0].2.contains("列出装过的插件"), "{found:?}");
-        assert!(found[1].1 == 13 && found[1].2.contains("换掉自己"), "{found:?}");
+        assert!(found[0].1 == 7 && found[0].2.contains("listing inserted plugins"), "{found:?}");
+        assert!(found[1].1 == 13 && found[1].2.contains("replacing the strand itself"), "{found:?}");
         assert!(found.iter().all(|(f, ..)| prog.world.files[*f].path.ends_with("x-lower-inserted.x")), "{found:?}");
     }
 

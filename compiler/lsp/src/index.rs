@@ -117,7 +117,7 @@ pub struct Spot {
 pub const MARK: &str = "zzxlspmark";
 
 /// `compensate` 里的 `it`：没有声明的地方，看得见，但不能跳转。
-const IT: &str = "fire 的结果";
+const IT: &str = "result of fire";
 
 fn marked(s: &str) -> bool {
     s.ends_with(MARK)
@@ -633,7 +633,7 @@ impl<'a> Walk<'a, '_> {
         for p in ps {
             self.ty(&p.ty);
             let t = self.conv(&p.ty);
-            self.bind(&p.name, "参数", t);
+            self.bind(&p.name, "parameter", t);
         }
     }
 
@@ -756,7 +756,7 @@ impl<'a> Walk<'a, '_> {
                 }
                 self.ty(ty);
                 let t = self.conv(ty);
-                self.bind(name, "接收者", t);
+                self.bind(name, "receiver", t);
             }
             Some(FnOwner::Type(id)) => {
                 if let Some(s) = self.lookup(&id.name) {
@@ -789,7 +789,7 @@ impl<'a> Walk<'a, '_> {
         self.block(&a.forward);
         self.push();
         if let Some(b) = &a.backward_arg {
-            self.bind(b, "forward 的结果", ret);
+            self.bind(b, "result of forward", ret);
         }
         self.block(&a.backward);
         self.pop();
@@ -844,7 +844,7 @@ impl<'a> Walk<'a, '_> {
                 self.ty(&x.from);
                 let t = self.conv(&x.from);
                 self.push();
-                self.bind(&x.binding, "旧版本的值", t);
+                self.bind(&x.binding, "value of the old version", t);
                 self.block(&x.body);
                 self.pop();
             }
@@ -896,7 +896,7 @@ impl<'a> Walk<'a, '_> {
                         } else {
                             t
                         };
-                        self.bind(b, "错误", t);
+                        self.bind(b, "error", t);
                     }
                     self.block(&e.body);
                     self.pop();
@@ -929,7 +929,7 @@ impl<'a> Walk<'a, '_> {
                 self.expr(iter);
                 self.push();
                 let t = elem(&self.ty_of(iter));
-                self.bind(var, "循环变量", t);
+                self.bind(var, "loop variable", t);
                 self.block(body);
                 self.pop();
             }
@@ -967,7 +967,7 @@ impl<'a> Walk<'a, '_> {
             StmtKind::Apply { binding, body } => {
                 self.push();
                 let t = self.bind_ty(binding);
-                self.bind(binding, "草稿的结果", t);
+                self.bind(binding, "result of the draft", t);
                 self.block(body);
                 self.pop();
             }
@@ -1049,7 +1049,7 @@ impl<'a> Walk<'a, '_> {
                 };
                 self.push();
                 for (k, p) in params.iter().enumerate() {
-                    self.bind(p, "lambda 的参数", ts.get(k).cloned().unwrap_or(Ty::Unknown));
+                    self.bind(p, "lambda parameter", ts.get(k).cloned().unwrap_or(Ty::Unknown));
                 }
                 self.expr(body);
                 self.pop();
@@ -1127,7 +1127,7 @@ impl<'a> Walk<'a, '_> {
                 }
                 self.push();
                 let t = elem(&self.ty_of(iter));
-                self.bind(var, "循环变量", t);
+                self.bind(var, "loop variable", t);
                 self.expr(body);
                 self.pop();
             }
@@ -1230,7 +1230,7 @@ impl<'a> Walk<'a, '_> {
                 let item = if let Ty::List(x) = t { (**x).clone() } else { Ty::Unknown };
                 items.iter().for_each(|p| self.pattern(p, &item));
                 if let Some((_, Some(id))) = rest {
-                    self.bind(id, "匹配的绑定", t.clone());
+                    self.bind(id, "match binding", t.clone());
                 }
                 return;
             }
@@ -1294,7 +1294,7 @@ impl<'a> Walk<'a, '_> {
         } else if (prelude::VARIANTS.contains(&last.name.as_str()) || is_prelude_err(&last.name)) && !matches!(self.p.typed.pats.get(&key(p)), Some(PatRef::Bind)) {
             self.add(last, Sym::Prelude(last.name.clone()), false);
         } else if path.len() == 1 && args.is_none() {
-            self.bind(last, "匹配的绑定", t.clone());
+            self.bind(last, "match binding", t.clone());
         }
         for (k, a) in args.iter().flatten().enumerate() {
             self.pattern(a, inner.get(k).unwrap_or(&Ty::Unknown));

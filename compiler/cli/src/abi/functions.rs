@@ -87,10 +87,10 @@ impl Function {
     ) -> Result<Prototype<'a>, String> {
         let name = &self.name;
         if self.abi != "c" {
-            return Err(format!("{name}: 仅支持目标默认的 C 调用约定 c"));
+            return Err(format!("{name}: only the default C calling convention of the target, c, is supported"));
         }
         if target.scalar(name).is_some() {
-            return Err(format!("{name}: 函数与 C 标量重名"));
+            return Err(format!("{name}: the function has the same name as a C scalar"));
         }
         validate_names(
             self.params.iter().map(|p| (p.name.as_str(), p.x_name())),
@@ -101,7 +101,7 @@ impl Function {
                 .scalar(ty)
                 .map(|(_, x)| x)
                 .or_else(|| records.get(ty).map(|r| r.x_name()))
-                .ok_or_else(|| format!("{name}: 未声明或不支持的按值类型 {ty:?}"))
+                .ok_or_else(|| format!("{name}: undeclared or unsupported by-value type {ty:?}"))
         };
         let ret = if self.returns == "void" {
             "Unit"
@@ -119,7 +119,7 @@ impl Function {
             let ty = p.ty.as_str();
             let xn = p.x_name();
             if p.length.is_some() && !matches!(p.mode, Mode::Bytes | Mode::BytesOrNull) {
-                return Err(err("仅字节输入能指定 length"));
+                return Err(err("only a byte input can have length"));
             }
             match p.mode {
                 Mode::Value => {
@@ -133,7 +133,7 @@ impl Function {
                         })
                     {
                         return Err(err(
-                            "字节输入的类型须为 uint8_t，length 须指向紧随其后的长度参数",
+                            "a byte input must be of type uint8_t, and length must point to the length parameter right after it",
                         ));
                     }
                     c.push("const uint8_t *".into());
@@ -141,13 +141,13 @@ impl Function {
                 }
                 Mode::Length => {
                     if ty != "size_t" || !matches!(prev, Some(Mode::Bytes | Mode::BytesOrNull)) {
-                        return Err(err("长度参数须为紧随字节输入的 size_t"));
+                        return Err(err("the length parameter must be a size_t right after the byte input"));
                     }
                     c.push("size_t".into());
                 }
                 Mode::Out => {
                     if output.is_some() || self.returns != "int" {
-                        return Err(err("只支持一个输出参数和 int 状态码，零为成功"));
+                        return Err(err("only one output parameter and an int status code are supported, where zero means success"));
                     }
                     output = Some(value(ty)?);
                     c.push(format!("{ty} *"));
@@ -157,14 +157,14 @@ impl Function {
                         || callback
                         || !next.is_some_and(|n| n.mode == Mode::Context)
                     {
-                        return Err(err("只支持一对同步 byte_callback 和 context"));
+                        return Err(err("only one pair of synchronous byte_callback and context is supported"));
                     }
                     callback = true;
                     c.push("uint32_t (*)(void *, uint8_t)".into());
                 }
                 Mode::Context => {
                     if ty != "void" || prev != Some(Mode::Callback) {
-                        return Err(err("context 必须紧随回调，类型写 void"));
+                        return Err(err("context must come right after the callback and have the type void"));
                     }
                     c.push("void *".into());
                 }

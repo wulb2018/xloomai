@@ -1,6 +1,6 @@
 {
     "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
-    "name": "X 包清单",
+    "name": "X manifest",
     "scopeName": "source.x-pack",
     "patterns": [
         { "name": "comment.line.documentation.x-pack", "match": "^\\s*///(?!/).*$" },

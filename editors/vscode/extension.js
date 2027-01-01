@@ -87,7 +87,7 @@ async function start() {
         capabilities: { general: { positionEncodings: ['utf-16'] } },
     });
     if (!init) return;
-    output.appendLine(`语言服务器已启动：${config.path}（${init.serverInfo.version}）`);
+    output.appendLine(`language server started: ${config.path} (${init.serverInfo.version})`);
     c.notify('initialized', {});
     for (const doc of vscode.workspace.textDocuments) opened(doc);
 }
@@ -99,8 +99,8 @@ function exited(c, error) {
     if (!error) return;
     output.appendLine(error.message);
     if (error.code === 'ENOENT') {
-        const pick = '打开设置';
-        vscode.window.showErrorMessage(`找不到 X 的编译器 \`${config.path}\`。请把 x 所在的目录加进 PATH，或者在设置里写明 x.path。`, pick).then((p) => {
+        const pick = 'Open settings';
+        vscode.window.showErrorMessage(`Cannot find the X compiler \`${config.path}\`. Add the directory of x to PATH, or set x.path in the settings.`, pick).then((p) => {
             if (p === pick) vscode.commands.executeCommand('workbench.action.openSettings', 'x.path');
         });
         return;
@@ -109,8 +109,8 @@ function exited(c, error) {
     exits = exits.filter((t) => now - t < WINDOW);
     exits.push(now);
     if (exits.length > RESTARTS) {
-        const pick = '看日志';
-        vscode.window.showErrorMessage('X 的语言服务器反复退出，已经停用。可以用命令“X: 重新启动语言服务器”再试。', pick).then((p) => {
+        const pick = 'Show log';
+        vscode.window.showErrorMessage('The X language server keeps stopping, so it was turned off. To try again run the command "X: Restart language server".', pick).then((p) => {
             if (p === pick) output.show();
         });
         return;

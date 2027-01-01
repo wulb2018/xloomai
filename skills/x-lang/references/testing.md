@@ -350,17 +350,17 @@ test "同意以后才删" {
 
 ```text
 FAIL shop/shop_test.x:46 买到了
-  expect shop.sold() == 1  （shop/shop_test.x:52:12）
+  expect shop.sold() == 1  (shop/shop_test.x:52:12)
     shop.sold() = 0
-  重跑：x test shop/shop_test.x -k "买到了"
+  run again: x test shop/shop_test.x -k "买到了"
 ```
 
 `expect` 会显示比较两边的值，所以写成 `expect r == ok(3)`，不要写成 `expect r.is_ok()`，失败时才看得到原因。被测的线 `fail` 或越界时测试总是失败，这是程序缺陷，不能当作预期的结果。
 
 **`act` 的撤销会自动检查**，不用写代码：测试直接 `do h.键.成员(...)`、或者别的线调用过的 `act`，通过以后 `x test` 再看撤销得对不对。
 
-- “act 撤销以后没有回到原样：… 原来是 0，撤销以后是 -2”：`backward` 撤多了、撤少了或者加减写反了，改 `backward`，不要改测试。
-- “act 写了 commutes，换一种次序撤销，结果不一样”：多半是 `backward(old)` 把旧值整个写回去，盖掉了后来的改动。改成只撤自己那一份（`set total = total - n`）；做不到就去掉 `commutes`。
+- `after undoing an act the state is not what it was before`：`backward` 撤多了、撤少了或者加减写反了，改 `backward`，不要改测试。
+- `an act has commutes, but undoing in another order gives another result`：多半是 `backward(old)` 把旧值整个写回去，盖掉了后来的改动。改成只撤自己那一份（`set total = total - n`）；做不到就去掉 `commutes`。
 - 查不出来的：`backward` 里没有提到的字段，线 `do` 自己的 `act`。写了 `act` 就写一个测试，从外面调用它两次以上。
 
 ## 7　不能测的

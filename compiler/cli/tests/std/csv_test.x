@@ -30,9 +30,9 @@ test "读" {
 }
 
 test "读不出" {
-    expect csv.parse("a\n\"b") == err(csv.CsvErr.syntax(line: 2, reason: "引号没有结束"))
-    expect csv.parse("\"a\nb\nc") == err(csv.CsvErr.syntax(line: 1, reason: "引号没有结束"))
-    expect csv.parse("\"a\r\nb\rc\nd\"e") == err(csv.CsvErr.syntax(line: 4, reason: "引号结束以后还有别的字"))
+    expect csv.parse("a\n\"b") == err(csv.CsvErr.syntax(line: 2, reason: "the quotes never end"))
+    expect csv.parse("\"a\nb\nc") == err(csv.CsvErr.syntax(line: 1, reason: "the quotes never end"))
+    expect csv.parse("\"a\r\nb\rc\nd\"e") == err(csv.CsvErr.syntax(line: 4, reason: "there is more text after the closing quote"))
     expect csv.parse("\"a\" ,b").is_err()
     expect csv.parse("\"").is_err()
     expect csv.parse("\"\"\"").is_err()

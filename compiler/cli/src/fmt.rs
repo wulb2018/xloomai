@@ -22,11 +22,11 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
 fn stdin() -> ExitCode {
     let mut bytes = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut bytes) {
-        eprintln!("无法读取标准输入：{e}");
+        eprintln!("cannot read standard input: {e}");
         return ExitCode::from(1);
     }
     let Ok(src) = String::from_utf8(bytes) else {
-        eprintln!("标准输入不是有效的 UTF-8 文本");
+        eprintln!("standard input is not valid UTF-8 text");
         return ExitCode::from(1);
     };
     match x_fmt::format(&src) {
@@ -35,7 +35,7 @@ fn stdin() -> ExitCode {
             Err(_) => ExitCode::from(1),
         },
         Err(e) => {
-            report("<标准输入>", &e);
+            report("<stdin>", &e);
             ExitCode::from(1)
         }
     }
@@ -60,11 +60,11 @@ fn files(paths: &[&str], check: bool) -> ExitCode {
             Err(()) => failed += 1,
         }
     }
-    let rest = if failed > 0 { format!("，{failed} 个整理不了") } else { String::new() };
+    let rest = if failed > 0 { format!(", {failed} could not be formatted") } else { String::new() };
     if check {
-        eprintln!("检查了 {} 个文件，{changed} 个需要整理{rest}", files.len());
+        eprintln!("checked {}, {changed} to format{rest}", crate::many(files.len(), "file"));
     } else {
-        eprintln!("检查了 {} 个文件，整理了 {changed} 个{rest}", files.len());
+        eprintln!("checked {}, formatted {changed}{rest}", crate::many(files.len(), "file"));
     }
     if failed > 0 || (check && changed > 0) {
         ExitCode::from(1)
@@ -81,7 +81,7 @@ fn one(path: &Path, check: bool) -> Result<bool, ()> {
         return Ok(false);
     }
     if !check {
-        std::fs::write(path, out).map_err(|e| eprintln!("{}: 无法写入：{e}", display(path)))?;
+        std::fs::write(path, out).map_err(|e| eprintln!("{}: cannot write: {e}", display(path)))?;
     }
     Ok(true)
 }
@@ -94,7 +94,7 @@ fn report(name: &str, e: &x_fmt::Error) {
             }
         }
         x_fmt::Error::Internal(why) => {
-            eprintln!("{name}: 格式化器的缺陷，文件没有改动：{why}。请把这个文件报告给 X 的开发者");
+            eprintln!("{name}: bug in the formatter, the file was not changed: {why}; please send this file to the developers of X");
         }
     }
 }

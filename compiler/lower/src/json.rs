@@ -94,8 +94,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// `std.json` 里 X 写的函数；`owner` 是方法所属的类型。
     fn json_fn(&self, owner: Option<&str>, name: &str) -> Job {
         let w = self.cx.w;
-        let file = w.std_mods.get("json").and_then(|&m| w.modules[m].files.first().copied()).expect("用到 std.json 时它已经读入");
-        let items = &w.files[file].ast.as_ref().expect("标准库没有语法错误").items;
+        let file = w.std_mods.get("json").and_then(|&m| w.modules[m].files.first().copied()).expect("std.json is loaded when it is used");
+        let items = &w.files[file].ast.as_ref().expect("the standard library has no syntax errors").items;
         let item = items.iter().position(|i| {
             let ItemKind::Fn(f) = &i.kind else { return false };
             let of = match &f.owner {
@@ -105,7 +105,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             };
             f.sig.name.name == name && of == owner
         });
-        Job::Item { file, item: item.unwrap_or_else(|| panic!("std/x/json.x 里没有 {name}")), targs: Vec::new() }
+        Job::Item { file, item: item.unwrap_or_else(|| panic!("std/x/json.x has no {name}")), targs: Vec::new() }
     }
 
     fn json_call(&mut self, name: &str, vals: &[V]) -> V {
@@ -145,7 +145,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     fn error_at(&mut self) -> (u64, u64, u64) {
         let m = *self.cx.w.std_mods.get("json").expect("std.json");
         let cur = self.cx.tys.info(&Ty::Adt(TypeId { m, name: "Cursor".into() }, Vec::new()));
-        let Shape::Record(fs) = &cur.shape else { unreachable!("Cursor 是记录") };
+        let Shape::Record(fs) = &cur.shape else { unreachable!("Cursor is a record") };
         let f = fs.iter().find(|f| f.name == "error").expect("Cursor.error").clone();
         let p = self.payload_off(&f.ty);
         let n = self.size(&Ty::Adt(TypeId { m, name: "JsonErr".into() }, Vec::new()));
@@ -250,7 +250,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let x = self.b.icmp(IntCC::Sge, n, lo);
         let y = self.b.icmp(IntCC::Sle, n, hi);
         let ok = self.b.bin(BinaryOp::Band, x, y);
-        self.within(d, ok, &format!("长度 {}", range_text(r)));
+        self.within(d, ok, &format!("length {}", range_text(r)));
     }
 
     fn jdec(&mut self, d: &mut Dec, out: Value, t: &Ty, a: Option<&'w Type>) {
@@ -343,17 +343,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let vs = self.tagged_fields(t);
                 let asts = [arg_of(a, "Result", 0), arg_of(a, "Result", 1)];
                 let vs = vs.into_iter().zip(asts).map(|((n, mut fs), a)| (n, Inner::One((fs.remove(0), a)))).collect();
-                self.jdec_keyed(d, out, vs, "{\"ok\": …} 或 {\"err\": …}");
+                self.jdec_keyed(d, out, vs, "{\"ok\": …} or {\"err\": …}");
             }
             Ty::Union(_) => {
                 let vs = self.tagged_fields(t);
-                let want = vs.iter().map(|(n, _)| format!("{{\"{n}\": …}}")).collect::<Vec<_>>().join("、");
+                let want = vs.iter().map(|(n, _)| format!("{{\"{n}\": …}}")).collect::<Vec<_>>().join(", ");
                 let vs = vs.into_iter().map(|(n, mut fs)| (n, Inner::One((fs.remove(0), None)))).collect();
                 self.jdec_keyed(d, out, vs, &want);
             }
             Ty::Adt(id, _) => self.jdec_adt(d, out, t, id),
             // `Json` 约束已经排除了编码不了的类型。
-            _ => self.fail_text("这个类型不能从 JSON 解码"),
+            _ => self.fail_text("this type cannot be decoded from JSON"),
         }
     }
 
@@ -414,7 +414,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.store(nul, out, 0);
         let i = self.cx.tys.info(x);
         let (c, owner) = (d.c, d.owner);
-        self.each_item(d, b'[', "数组", |me| {
+        self.each_item(d, b'[', "an array", |me| {
             let hdr = me.b.load(MType::Ptr, out, 0);
             let n = me.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
             let (sz, al) = (me.b.i64(i128::from(i.size())), me.b.i64(i128::from(i.align())));
@@ -432,8 +432,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let object = *k == Ty::Str;
         let ki = self.cx.tys.info(k);
         let count = self.b.slot(8, 8);
-        let pair_want = "[键, 值]";
-        let (brace, want) = if object { (b'{', "对象") } else { (b'[', "数组，每项是 [键, 值]") };
+        let pair_want = "[key, value]";
+        let (brace, want) = if object { (b'{', "an object") } else { (b'[', "an array of [key, value] items") };
         self.each_item(d, brace, want, |me| {
             let m = me.map_parts(k, v);
             let eq = me.map_eq(k);
@@ -453,7 +453,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     me.b.brif(has, bad, &[], good, &[]);
                 }
                 me.b.switch_to(bad);
-                let (w, g) = (me.const_text(pair_want), me.const_text("项数不是 2 的数组"));
+                let (w, g) = (me.const_text(pair_want), me.const_text("an array without exactly 2 items"));
                 me.cur(c, "mismatch", &[w, g]);
                 me.cur(c, "in_index", &[index]);
                 me.b.jump(d.bad, &[]);
@@ -537,7 +537,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     fn jdec_fields(&mut self, d: &Dec, base: Value, fs: &[FieldOf<'w>]) {
         let c = d.c;
         let seen = self.b.slot(fs.len() as u64, 1);
-        self.each_item(d, b'{', "对象", |me| {
+        self.each_item(d, b'{', "an object", |me| {
             let key = me.cur(c, "key", &[]);
             me.guard(d);
             let kp = me.to_mem(key.v, &Ty::Str);
@@ -625,7 +625,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     tag(self, i);
                     self.b.jump(done, &[]);
                 } else {
-                    wrong(self, &format!("{{\"{n}\": {{…}}}}（这个分支带数据）"), V::tmp(Val::M(sp)));
+                    wrong(self, &format!("{{\"{n}\": {{…}}}} (this case carries data)"), V::tmp(Val::M(sp)));
                 }
             }
             self.b.switch_to(object);
@@ -647,7 +647,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let empty = self.b.blk("no_key");
         self.b.brif(more, one, &[], empty, &[]);
         self.b.switch_to(empty);
-        let g = self.const_text("空的对象");
+        let g = self.const_text("an empty object");
         wrong(self, want, g);
         self.b.switch_to(one);
         let key = self.cur(c, "key", &[]);
@@ -662,8 +662,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             tag(self, i);
             match inner {
                 Inner::Fields(fs) if fs.is_empty() => {
-                    let g = self.const_text("对象");
-                    wrong(self, &format!("\"{n}\"（这个分支不带数据）"), g);
+                    let g = self.const_text("an object");
+                    wrong(self, &format!("\"{n}\" (this case carries no data)"), g);
                     continue;
                 }
                 Inner::Fields(fs) => {
@@ -690,7 +690,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let many = self.b.blk("many_keys");
         self.b.brif(more, many, &[], done, &[]);
         self.b.switch_to(many);
-        let g = self.const_text("不止一个键的对象");
+        let g = self.const_text("an object with more than one key");
         wrong(self, want, g);
         self.b.switch_to(done);
     }
@@ -726,9 +726,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 let names: Vec<String> =
                     variants.iter().map(|(n, fs)| if fs.is_empty() { format!("\"{n}\"") } else { format!("{{\"{n}\": {{…}}}}") }).collect();
-                self.jdec_keyed(d, out, vs, &names.join("、"));
+                self.jdec_keyed(d, out, vs, &names.join(", "));
             }
-            _ => self.fail_text("这个类型不能从 JSON 解码"),
+            _ => self.fail_text("this type cannot be decoded from JSON"),
         }
     }
 
@@ -742,7 +742,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let b = self.cur_s(d.c, "peek", &[]);
         let end = self.b.blk("value_done");
         for (brace, name) in [(b'{', "object"), (b'[', "list")] {
-            let i = vs.iter().position(|(n, _)| n == name).expect("json.Value 的分支");
+            let i = vs.iter().position(|(n, _)| n == name).expect("a case of json.Value");
             let q = self.b.i64(i128::from(brace));
             let is = self.b.icmp(IntCC::Eq, b, q);
             let yes = self.b.blk(name);
@@ -938,7 +938,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
             }
             // `Json` 约束已经排除了编码不了的类型。
-            _ => self.fail_text("这个类型不能编码成 JSON"),
+            _ => self.fail_text("this type cannot be encoded as JSON"),
         }
     }
 

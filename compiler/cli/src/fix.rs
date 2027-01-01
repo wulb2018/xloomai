@@ -1,6 +1,6 @@
 //! `x check --fix`：把诊断里能机械套用的改法直接写回文件，改到没有可改的为止。
 //!
-//! 只套用有把握的：猜名字的（"是不是想写"）不套用，猜错了会变成另一个意思。
+//! 只套用有把握的：猜名字的（`did you mean`）不套用，猜错了会变成另一个意思。
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -39,10 +39,10 @@ pub fn apply(paths: &[&str]) -> Result<Vec<Applied>, String> {
             break;
         }
         for (path, (file, fixes)) in files {
-            let bytes = fs::read(&path).map_err(|e| format!("{file}: 无法读取：{e}"))?;
-            let text = String::from_utf8(bytes).map_err(|_| format!("{file}: 不是有效的 UTF-8 文本"))?;
+            let bytes = fs::read(&path).map_err(|e| format!("{file}: cannot read: {e}"))?;
+            let text = String::from_utf8(bytes).map_err(|_| format!("{file}: not valid UTF-8 text"))?;
             let (new, lines) = edit(&text, fixes);
-            fs::write(&path, new).map_err(|e| format!("{file}: 无法写入：{e}"))?;
+            fs::write(&path, new).map_err(|e| format!("{file}: cannot write: {e}"))?;
             done.extend(lines.into_iter().map(|(line, code, text)| Applied { file: file.clone(), line, code, text }));
         }
     }

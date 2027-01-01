@@ -256,13 +256,13 @@ The clock in tests is fake. When all code is waiting, the clock jumps straight t
 
 ```text
 FAIL shop/shop_test.x:40 charges the discounted price
-  expect r == ok("A1")  （shop/shop_test.x:45:12）
+  expect r == ok("A1")  (shop/shop_test.x:45:12)
     r = {"err": "declined"}
     ok("A1") = {"ok": "A1"}
-  重跑：x test shop/shop_test.x -k "charges the discounted price"
+  run again: x test shop/shop_test.x -k "charges the discounted price"
 ```
 
-You see which line did not hold, the values at that moment, and after "重跑" (rerun) the command that runs only this test.
+You see which line did not hold, the values at that moment, and the command that runs only this test.
 
 ## Undo is checked for you
 
@@ -320,10 +320,8 @@ If `backward` said `total - n - 1`, the test would fail:
 
 ```text
 FAIL counter/counter_test.x:1 adds twice
-  act 撤销以后没有回到原样：counter.Count 的 total 原来是 0，撤销以后是 -2
+  after undoing an act the state is not what it was before: total of counter.Count was 0, and is -2 after the undo
 ```
-
-This says that undoing the `act` did not restore the original state: `total` in `counter.Count` was 0, and is -2 after the undo.
 
 For an `act` marked `commutes` that was used at least twice, `x test` also undoes in a different order. The usual mistake is to remember the old value and write it all back, which overwrites changes others made later.
 

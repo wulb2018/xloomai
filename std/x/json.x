@@ -69,7 +69,7 @@ pub fn pretty[T: Json](value: T) -> String {
 /// value: 要转换的值
 pub fn to_value[T: Json](value: T) -> Value {
     const v = parse(encode(value)) else |e| {
-        fail("json.to_value：\{e}")
+        fail("json.to_value: \{e}")
     }
     return v
 }
@@ -100,7 +100,11 @@ pub fn get[T: Json](value: Value, path: String) -> Result[T, JsonErr] {
 // ------------------------------------------------------------ 路径
 
 fn bad_path(path: String, at: I64) -> JsonErr {
-    return JsonErr.syntax(line: 1, column: at + 1, reason: "json.get 的路径写错了：\{path}")
+    return JsonErr.syntax(
+        line: 1,
+        column: at + 1,
+        reason: "the path of json.get is written wrong: \{path}",
+    )
 }
 
 /// 路径里的一步。
@@ -290,27 +294,27 @@ fn (var c: Cursor) syntax(reason: String) {
 fn (var c: Cursor) wrong(want: String) {
     const b = c.peek()
     if b == -1 {
-        c.syntax("文本到这里就结束了，还缺一个值")
+        c.syntax("the text ends here, but a value is missing")
         return
     }
     var got = ""
     if b == 34 {
-        set got = "字符串"
+        set got = "a string"
     } else if b == 123 {
-        set got = "对象"
+        set got = "an object"
     } else if b == 91 {
-        set got = "数组"
+        set got = "an array"
     } else if b == 116 or b == 102 {
         c.bool()
-        set got = "布尔值"
+        set got = "a boolean"
     } else if b == 110 {
         c.null()
         set got = "null"
     } else {
         const n = c.number()
-        set got = "小数"
+        set got = "a fraction"
         if n.whole {
-            set got = "整数"
+            set got = "an integer"
         }
     }
     c.mismatch(want: want, got: got)
@@ -363,7 +367,7 @@ fn (var c: Cursor) inside(step: String) {
 /// 读完了：后面只能有空白。有错误时补上路径开头的 `$`。
 fn (var c: Cursor) done() {
     if not c.failed() and c.peek() != -1 {
-        c.syntax("值已经结束，后面还有多余的内容")
+        c.syntax("there is extra text after the value")
     }
     c.inside("$")
 }
@@ -375,7 +379,7 @@ fn (var c: Cursor) word(w: String) {
         set c.at = end
         return
     }
-    c.syntax("这里不是合法的 JSON 值")
+    c.syntax("this is not a valid JSON value")
 }
 
 /// 下一个值是 `null` 时读掉它。
@@ -403,7 +407,7 @@ fn (var c: Cursor) bool() -> Bool {
     if b == 102 {
         c.word("false")
     } else {
-        c.wrong("布尔值")
+        c.wrong("a boolean")
     }
     return false
 }
@@ -438,18 +442,18 @@ fn (var c: Cursor) number() -> Num {
     const n = c.digits()
     if zero and n > 0 {
         set c.at = begin
-        c.syntax("数的开头不能是多余的 0")
+        c.syntax("a number cannot start with an extra 0")
     } else if not zero and n == 0 {
         if neg {
-            c.syntax("负号后面要是数字")
+            c.syntax("expected a digit after the minus sign")
         } else {
-            c.syntax("这里不是合法的 JSON 值")
+            c.syntax("this is not a valid JSON value")
         }
     }
     if c.take(46) {
         set whole = false
         if c.digits() == 0 {
-            c.syntax("小数点后面要有数字")
+            c.syntax("expected a digit after the decimal point")
         }
     }
     if c.take(101) or c.take(69) {
@@ -458,7 +462,7 @@ fn (var c: Cursor) number() -> Num {
             c.take(45)
         }
         if c.digits() == 0 {
-            c.syntax("指数里要有数字")
+            c.syntax("expected a digit in the exponent")
         }
     }
     return Num { text: cut(s: c.text, start: begin, end: c.at), whole: whole }
@@ -471,7 +475,7 @@ fn number_next(b: I64) -> Bool {
 /// 读一个整数的写法；不是整数时记下错误，返回空串。
 fn (var c: Cursor) whole() -> String {
     if not number_next(c.peek()) {
-        c.wrong("整数")
+        c.wrong("an integer")
         return ""
     }
     const n = c.number()
@@ -479,7 +483,7 @@ fn (var c: Cursor) whole() -> String {
         return ""
     }
     if not n.whole {
-        c.mismatch(want: "整数", got: "小数")
+        c.mismatch(want: "an integer", got: "a fraction")
         return ""
     }
     return n.text
@@ -621,11 +625,11 @@ fn (var c: Cursor) float() -> F64 {
         if s == "-Infinity" {
             return txt.parse_float("-inf").unwrap_or(0.0)
         }
-        c.mismatch(want: "数", got: "字符串")
+        c.mismatch(want: "a number", got: "a string")
         return 0.0
     }
     if not number_next(b) {
-        c.wrong("数")
+        c.wrong("a number")
         return 0.0
     }
     const n = c.number()
@@ -642,7 +646,7 @@ fn (var c: Cursor) float() -> F64 {
 /// 一个字符串。
 fn (var c: Cursor) str() -> String {
     if c.peek() != 34 {
-        c.wrong("字符串")
+        c.wrong("a string")
         return ""
     }
     set c.at = c.at + 1
@@ -653,11 +657,11 @@ fn (var c: Cursor) str() -> String {
     var parts = [first]
     while not c.take(34) {
         if c.at >= c.text.len() {
-            c.syntax("字符串没有结束的引号")
+            c.syntax("the string has no closing quote")
             return ""
         }
         if not c.take(92) {
-            c.syntax("字符串里的控制字符要写成 \\n、\\t、\\u00XX")
+            c.syntax("write a control character in a string as \\n, \\t or \\u00XX")
             return ""
         }
         parts.push(c.escape())
@@ -712,7 +716,7 @@ fn (var c: Cursor) escape() -> String {
         return "\u{c}"
     }
     if not c.take(117) {
-        c.syntax("不认识的转义，只能用 \\\" \\\\ \\/ \\b \\f \\n \\r \\t \\uXXXX")
+        c.syntax("unknown escape; use \\\" \\\\ \\/ \\b \\f \\n \\r \\t \\uXXXX")
         return ""
     }
     const begin = c.at - 2
@@ -721,20 +725,20 @@ fn (var c: Cursor) escape() -> String {
     if high >= 0xD800 and high <= 0xDBFF {
         if not (c.take(92) and c.take(117)) {
             set c.at = begin
-            c.syntax("\\uD800 到 \\uDBFF 后面要接 \\uDC00 到 \\uDFFF")
+            c.syntax("\\uD800 to \\uDBFF must be followed by \\uDC00 to \\uDFFF")
             return ""
         }
         const low = c.hex4()
         if low < 0xDC00 or low > 0xDFFF {
             set c.at = begin
-            c.syntax("\\uD800 到 \\uDBFF 后面要接 \\uDC00 到 \\uDFFF")
+            c.syntax("\\uD800 to \\uDBFF must be followed by \\uDC00 to \\uDFFF")
             return ""
         }
         set code = 0x10000 + ((high - 0xD800) * 0x400) + (low - 0xDC00)
     }
     const ch = txt.from_code(code) else {
         set c.at = begin
-        c.syntax("\\uDC00 到 \\uDFFF 不能单独出现")
+        c.syntax("\\uDC00 to \\uDFFF cannot stand alone")
         return ""
     }
     return "\{ch}"
@@ -745,7 +749,7 @@ fn (var c: Cursor) hex4() -> U32 {
     var v: U32 = 0
     for i in 0..4 {
         if c.at >= c.text.len() {
-            c.syntax("\\u 后面要有四位十六进制数字")
+            c.syntax("expected four hexadecimal digits after \\u")
             return 0
         }
         const b = byte_at(s: c.text, at: c.at)
@@ -757,7 +761,7 @@ fn (var c: Cursor) hex4() -> U32 {
         } else if b >= 65 and b <= 70 {
             set d = b - 55
         } else {
-            c.syntax("\\u 后面要有四位十六进制数字")
+            c.syntax("expected four hexadecimal digits after \\u")
             return 0
         }
         const w: U32 = widen(d)
@@ -775,7 +779,7 @@ fn (var c: Cursor) char() -> Char {
     }
     const cs = s.chars()
     if cs.len() != 1 {
-        c.mismatch(want: "只有一个字符的字符串", got: "\{cs.len()} 个字符")
+        c.mismatch(want: "a string with exactly one character", got: "\{cs.len()} characters")
         return ' '
     }
     return cs[0]
@@ -811,16 +815,16 @@ fn (var c: Cursor) duration() -> Duration {
     }
     const digits = cut(s: s, start: 0, end: i)
     if scale == 0 or i == 0 or digits == "-" {
-        c.mismatch(want: "时长，例如 250ms", got: "字符串")
+        c.mismatch(want: "a length of time, such as 250ms", got: "a string")
         return 0ns
     }
     const limit = 9223372036854775807 / scale
     const n = small(digits) else {
-        c.out_of_range("时长的范围")
+        c.out_of_range("the range of a length of time")
         return 0ns
     }
     if n > limit or n < -limit {
-        c.out_of_range("时长的范围")
+        c.out_of_range("the range of a length of time")
         return 0ns
     }
     return time.from_ns(n * scale)
@@ -868,7 +872,7 @@ fn (var c: Cursor) bytes() -> Bytes {
         set i = i + 4
     }
     if not good {
-        c.mismatch(want: "Base64（标准字母表，带填充）", got: "字符串")
+        c.mismatch(want: "Base64 (standard alphabet, with padding)", got: "a string")
     }
     return as_bytes(out)
 }
@@ -902,7 +906,7 @@ fn (var c: Cursor) open(brace: U8, want: String) -> Bool {
     }
     set c.depth = c.depth + 1
     if c.depth > 128 {
-        c.syntax("嵌套超过 128 层")
+        c.syntax("nested more than 128 levels deep")
         return false
     }
     set c.fresh = true
@@ -928,15 +932,15 @@ fn (var c: Cursor) more(close: U8) -> Bool {
         set c.at = c.at + 1
         c.peek()
         if c.at < c.text.len() and byte_at(s: c.text, at: c.at) == close {
-            c.syntax("最后一项后面不能有逗号")
+            c.syntax("there cannot be a comma after the last item")
             return false
         }
         return true
     }
     if close == 93 {
-        c.syntax("数组里这里要是 , 或 ]")
+        c.syntax("expected , or ] in the array")
     } else {
-        c.syntax("对象里这里要是 , 或 }")
+        c.syntax("expected , or } in the object")
     }
     return false
 }
@@ -944,7 +948,7 @@ fn (var c: Cursor) more(close: U8) -> Bool {
 /// 对象的一个键，连同后面的冒号。
 fn (var c: Cursor) key() -> String {
     if c.peek() != 34 {
-        c.syntax("对象的键要是带双引号的字符串")
+        c.syntax("an object key must be a string in double quotes")
         return ""
     }
     const k = c.str()
@@ -952,7 +956,7 @@ fn (var c: Cursor) key() -> String {
         return ""
     }
     if c.peek() != 58 {
-        c.syntax("键后面要是冒号")
+        c.syntax("expected a colon after the key")
         return ""
     }
     set c.at = c.at + 1
@@ -1003,7 +1007,7 @@ fn (var c: Cursor) scalar() -> Value {
         return Value.null
     }
     if b == -1 {
-        c.syntax("文本到这里就结束了，还缺一个值")
+        c.syntax("the text ends here, but a value is missing")
         return Value.null
     }
     match c.short() {
@@ -1036,7 +1040,7 @@ fn raw(digits: String) -> String {
     var c = cursor(text: digits, strict: false)
     c.number()
     if c.failed() or c.at != digits.len() {
-        fail("json.Value.big 里要是一个数，现在是 \{digits}")
+        fail("json.Value.big must hold a number, this is \{digits}")
     }
     return digits
 }

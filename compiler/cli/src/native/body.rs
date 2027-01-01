@@ -38,7 +38,7 @@ struct State {
 impl State {
     fn bind(&mut self, id: &Ident, k: Kind) -> Checked<()> {
         if !self.declared.insert(id.name.clone()) {
-            return Err((id.pos, "局部名字不能重复或复用".into()));
+            return Err((id.pos, "a local name cannot be repeated or used again".into()));
         }
         self.order.push(id.name.clone());
         self.live.insert(id.name.clone(), k);
@@ -91,7 +91,7 @@ pub(super) fn check(
     for (index, stmt) in f.body.stmts.iter().enumerate() {
         let err = |s: &str| (stmt.pos, s.to_owned());
         if stmt.resource {
-            return Err(err("系统目标按所有权析构，不使用线资源"));
+            return Err(err("a native target frees things by ownership and does not use strand resources"));
         }
         let (out, expr, ret) = match &stmt.kind {
             StmtKind::Const(d) if d.ty.is_none() && d.else_.is_none() => {
@@ -99,20 +99,20 @@ pub(super) fn check(
             }
             StmtKind::Expr { expr, undo: None } => (None, expr, false),
             StmtKind::Return(Some(expr)) if index + 1 == f.body.stmts.len() => (None, expr, true),
-            StmtKind::Wait(_) => return Err(err("系统目标不允许线等待，持锁不得跨等待")),
-            _ => return Err(err("只允许顺序 const、操作和末尾 return")),
+            StmtKind::Wait(_) => return Err(err("a native target does not allow strands to wait, and a lock cannot be held across a wait")),
+            _ => return Err(err("only const statements in sequence, operations and a return at the end are allowed")),
         };
         let (op, args) = match &expr.kind {
             ExprKind::Call { callee, args } => {
                 let ExprKind::Name(op) = &callee.kind else {
-                    return Err(err("需要具名系统操作"));
+                    return Err(err("expected a named system operation"));
                 };
                 (op.as_str(), arguments(op, args, expr.pos)?)
             }
             _ => ("copy", vec![atom(expr)?]),
         };
         if !target.allows(op, &args) {
-            return Err(err("无宿主目标不允许此操作或分配器"));
+            return Err(err("a target without a host does not allow this operation or an allocator"));
         }
         let kind = state
             .apply(op, &args, layouts, workers)
@@ -120,13 +120,13 @@ pub(super) fn check(
         let cleanup = kind.as_ref().and_then(Kind::cleanup);
         if ret {
             if kind != Some(Word) {
-                return Err(err("返回值必须是 I64，借用和资源不得逃逸"));
+                return Err(err("the return value must be I64; borrows and resources cannot leave the function"));
             }
         } else {
             match (out, kind) {
                 (Some(id), Some(k)) => state.bind(id, k)?,
                 (None, None) => {}
-                _ => return Err(err("操作结果必须用 const 接收，无值操作不得绑定")),
+                _ => return Err(err("the result of an operation must go into a const, and an operation without a value cannot be bound")),
             }
         }
         let line = stmt.pos.line;
@@ -138,7 +138,7 @@ pub(super) fn check(
             return Ok(state.ops);
         }
     }
-    Err((f.body.pos, "函数末尾缺少 return".into()))
+    Err((f.body.pos, "the function has no return at the end".into()))
 }
 fn atom(expr: &Expr) -> Checked<String> {
     match &expr.kind {
@@ -146,10 +146,10 @@ fn atom(expr: &Expr) -> Checked<String> {
         ExprKind::Int(s) if s.bytes().all(|b| b.is_ascii_digit()) => s
             .parse::<i64>()
             .map(|n| n.to_string())
-            .map_err(|_| (expr.pos, "超出 I64".into())),
+            .map_err(|_| (expr.pos, "it does not fit in I64".into())),
         _ => Err((
             expr.pos,
-            "参数须为名字或非负十进制 I64，嵌套操作请先绑定".into(),
+            "an argument must be a name or a non-negative decimal I64; bind a nested operation to a name first".into(),
         )),
     }
 }
@@ -175,10 +175,10 @@ fn arguments(op: &str, args: &[Arg], pos: Pos) -> Checked<Vec<String>> {
         "machine" => &["instruction"],
         "size_of" | "align_of" => &["type_name"],
         "copy" | "atomic_new" | "mutex_new" | "tls_new" | "splat" => &["value"],
-        _ => return Err((pos, format!("未知系统操作 {op}"))),
+        _ => return Err((pos, format!("unknown system operation {op}"))),
     };
     if args.len() != labels.len() {
-        return Err((pos, format!("{op} 要求参数 {}", labels.join(", "))));
+        return Err((pos, format!("{op} needs the arguments {}", labels.join(", "))));
     }
     labels
         .iter()
@@ -190,7 +190,7 @@ fn arguments(op: &str, args: &[Arg], pos: Pos) -> Checked<Vec<String>> {
                         .as_ref()
                         .map_or(args.len() == 1, |n| n.name == *label)
                 })
-                .ok_or((pos, format!("缺少参数 {label}")))?;
+                .ok_or((pos, format!("argument {label} is missing")))?;
             atom(&a.value)
         })
         .collect()
@@ -214,11 +214,11 @@ impl State {
                 "allocate" | "drop" | "mutex_new" | "atomic_new" | "tls_new"
             )
         {
-            return Err("持锁期间不能创建或析构外部资源".into());
+            return Err("an outer resource cannot be created or freed while a lock is held".into());
         }
         let value = match op {
             "transfer" if matches!(first, Some(Buffer(_))) && !self.borrowed(x, true) => {
-                self.live.remove(x).expect("经检查的拥有者")
+                self.live.remove(x).expect("an owner that was checked")
             }
             "copy" if word(x) => Word,
             "add" | "sub" | "mul" if word(x) && word(&a[1]) => Word,
@@ -231,31 +231,31 @@ impl State {
                     || !(8..=4096).contains(&align)
                     || !align.is_power_of_two()
                 {
-                    return Err("分配器、字节数或对齐非法".into());
+                    return Err("the allocator, number of bytes or alignment is invalid".into());
                 }
                 Buffer(n)
             }
             "borrow" | "borrow_mut" if matches!(first, Some(Buffer(_))) => {
                 let write = op == "borrow_mut";
                 if self.borrowed(x, write) {
-                    return Err("可写借用必须独占".into());
+                    return Err("a writable borrow must be the only one".into());
                 }
                 Slice(x.clone(), write)
             }
             "load" | "store" => {
                 let Some(Slice(base, write)) = first else {
-                    return Err("需要有效借用".into());
+                    return Err("expected a valid borrow".into());
                 };
                 let Some(Buffer(n)) = self.live.get(base) else {
-                    return Err("所有者已失效".into());
+                    return Err("the owner is no longer valid".into());
                 };
-                let offset = a[1].parse::<u64>().map_err(|_| "偏移须为常数")?;
+                let offset = a[1].parse::<u64>().map_err(|_| "the offset must be a constant")?;
                 if offset % 8 != 0 || offset > n - 8 {
-                    return Err("I64 偏移未对齐或越界".into());
+                    return Err("the I64 offset is not aligned or out of range".into());
                 }
                 if op == "store" {
                     if !write || !word(&a[2]) {
-                        return Err("写入需要独占借用和 I64".into());
+                        return Err("writing needs an exclusive borrow and an I64".into());
                     }
                     return Ok(None);
                 }
@@ -268,7 +268,7 @@ impl State {
                     (Some(Some("SharedAtomic")), Some(Atomic))
                         | (Some(Some("SharedMutex")), Some(Mutex))
                 ) {
-                    return Err("工作函数和共享对象类型不匹配".into());
+                    return Err("the worker function and the shared object have different types".into());
                 }
                 Task(Some(a[2].clone()))
             }
@@ -277,7 +277,7 @@ impl State {
                 Word
             }
             "join" | "spawn" | "spawn_shared" if self.locked() => {
-                return Err("持锁不得启动或等待线程".into())
+                return Err("a thread cannot be started or waited for while a lock is held".into())
             }
             "mutex_new" if word(x) => Mutex,
             "lock" if first == Some(&Mutex) && !self.locked() => Guard(x.clone()),
@@ -316,7 +316,7 @@ impl State {
                         .values()
                         .any(|k| matches!(k,Task(Some(base)) if base==x))
                 {
-                    return Err("工作线程借用的同步对象不能销毁".into());
+                    return Err("a synchronization object borrowed by a worker thread cannot be destroyed".into());
                 }
                 match (op, first) {
                     ("drop", Some(Buffer(_))) if !self.borrowed(x, true) => {}
@@ -325,12 +325,12 @@ impl State {
                     | ("release", Some(Slice(..))) => {}
                     ("drop", Some(Mutex))
                         if !self.live.values().any(|v| matches!(v,Guard(m) if m==x)) => {}
-                    _ => return Err("对象仍在使用、已失效或释放方式错误".into()),
+                    _ => return Err("the object is still in use, no longer valid, or freed in the wrong way".into()),
                 }
                 self.live.remove(x);
                 return Ok(None);
             }
-            _ => return Err(format!("{op} 的类型、生命周期或操作选项不合法")),
+            _ => return Err(format!("the type, lifetime or options of {op} are not valid")),
         };
         Ok(Some(value))
     }

@@ -16,7 +16,7 @@
 | `project.Project` | 改源码、测试、编译 | `--allow-project` |
 | `cli.Terminal` | 命令行程序的输入输出 | 有 `start` 的包直接有，别的写 `--allow-console` |
 
-下面这些 `x run` 和 `xhost` **没有自带**。直接运行会说“缺少依赖”，要由嵌入 X 运行时的程序来提供：
+下面这些 `x run` 和 `xhost` **没有自带**。直接运行会说`missing dependency`，要由嵌入 X 运行时的程序来提供：
 
 | 模块 | 接口 |
 |---|---|

@@ -19,7 +19,7 @@ class Client {
         this.proc.on('error', (e) => this.close(e));
         // 'close' 在输出都读完以后才来，最后的错误信息不会丢。
         this.proc.on('close', (code, signal) => {
-            this.close(this.stopping ? null : new Error(`语言服务器退出了（${signal || `退出码 ${code}`}）`));
+            this.close(this.stopping ? null : new Error(`the language server stopped (${signal || `exit code ${code}`})`));
         });
         this.proc.stdin.on('error', () => {});
         this.proc.stdout.on('data', (d) => this.read(d));
@@ -41,7 +41,7 @@ class Client {
             if (head < 0) return;
             const m = /content-length:\s*(\d+)/i.exec(this.buf.toString('ascii', 0, head));
             if (!m) {
-                this.host.log('语言服务器发来的消息没有长度，已停止');
+                this.host.log('a message from the language server has no length; stopped');
                 this.proc.kill();
                 return;
             }
@@ -57,7 +57,7 @@ class Client {
     handle(msg) {
         if (msg.method !== undefined) {
             if (msg.id === undefined) this.host.onNotify(msg.method, msg.params);
-            else this.send({ id: msg.id, error: { code: -32601, message: `不支持 ${msg.method}` } });
+            else this.send({ id: msg.id, error: { code: -32601, message: `${msg.method} is not supported` } });
             return;
         }
         const w = this.waiting.get(msg.id);

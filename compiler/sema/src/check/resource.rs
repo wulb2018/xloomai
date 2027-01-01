@@ -12,7 +12,7 @@ impl Fx<'_, '_> {
         let mut methods = Vec::new();
         for member in &iface.members {
             let Sig::Fn(f) = &member.sig else {
-                self.report(diag("X0716", member.pos, "资源接口只接受 fn 成员"));
+                self.report(diag("X0716", member.pos, "a resource interface can only have fn members"));
                 return;
             };
             let sig = self.fn_sig(self.f, f, &[]);
@@ -26,11 +26,11 @@ impl Fx<'_, '_> {
             _ => None,
         });
         let Some(id) = handle else {
-            self.report(diag("X0716", iface.name.pos, "资源接口需要 open 返回 Result[编号, 错误]，编号须为 distinct I64"));
+            self.report(diag("X0716", iface.name.pos, "in a resource interface, open must return Result[Id, Error], where Id is a distinct I64"));
             return;
         };
         if !methods.iter().any(|(f, _)| f.name.name == "close") {
-            self.report(diag("X0716", iface.name.pos, "资源接口需要 fn close(id: 编号)"));
+            self.report(diag("X0716", iface.name.pos, "a resource interface needs fn close(id: Id)"));
         }
         let mut seen = HashSet::new();
         for (f, s) in &methods {
@@ -39,16 +39,16 @@ impl Fx<'_, '_> {
                 (&s.params[..], err.as_ref())
             } else {
                 if !matches!(s.params.first(), Some((n, Ty::Adt(t, _))) if n == "id" && t == id) {
-                    self.report(diag("X0716", f.name.pos, "资源操作的首个参数应为 id，类型与 open 返回的编号一致"));
+                    self.report(diag("X0716", f.name.pos, "the first parameter of a resource operation must be id, with the same type that open returns"));
                     continue;
                 }
                 if f.name.name == "close" && (s.params.len() != 1 || s.ret != Ty::Unit || !f.uses.is_empty()) {
-                    self.report(diag("X0716", f.name.pos, "close 只接收 id，返回 Unit，不能声明效应"));
+                    self.report(diag("X0716", f.name.pos, "close takes only id, returns Unit and cannot declare effects"));
                 }
                 (&s.params[1..], &s.ret)
             };
             if extra.iter().any(|(_, ty)| self.contains_handle(ty, id, &mut seen)) || self.contains_handle(result, id, &mut seen) {
-                self.report(diag("X0716", f.name.pos, "资源编号只能出现在 open 的成功值和其它操作的 id 参数中"));
+                self.report(diag("X0716", f.name.pos, "the resource id can only appear in the success value of open and in the id parameter of the other operations"));
                 // 后续成员也可能经过同一种包装类型泄漏编号。
                 seen.clear();
             }
@@ -195,8 +195,8 @@ impl<'a> Check<'a, '_> {
             }
         }
         self.diags.push(
-            diag("X0713", value.pos, "resource 要直接从资源接口或标准网络依赖取得资源")
-                .hint("用 `resource s = live.open(req)?`、`resource f = files.open(path)?` 或带 else 的写法。open_send 和 connect 要用 fire、? 和 compensate。普通值用 const"),
+            diag("X0713", value.pos, "resource must take the resource directly from a resource interface or a standard network dependency")
+                .hint("write `resource s = live.open(req)?`, `resource f = files.open(path)?` or a form with else. open_send and connect need fire, ? and compensate. For an ordinary value use const"),
         );
     }
 
@@ -212,11 +212,11 @@ impl<'a> Check<'a, '_> {
         let n = &r.binding.name;
         let id = key(r.binding);
         if i < self.fence {
-            self.diags.push(diag("X0714", pos, format!("这里不能捕获外层的资源 `{n}`")).hint("在原调用中使用资源。需要跨作用域的数据，请先取出普通值"));
+            self.diags.push(diag("X0714", pos, format!("the outer resource `{n}` cannot be captured here")).hint("use the resource in the call that opened it. If another scope needs data from it, take out an ordinary value first"));
         } else if let Some(at) = self.flow.closed.get(&id) {
             self.diags.push(
-                diag("X0715", pos, format!("资源 `{n}` 在到达这里的路径上可能已关闭"))
-                    .hint(format!("第 {} 行关闭了它。把使用移到 close 之前，或让已关闭的分支提前返回", at.line)),
+                diag("X0715", pos, format!("resource `{n}` may already be closed on a path that leads here"))
+                    .hint(format!("line {} closes it. Use it before close, or return early from the branch that closed it", at.line)),
             );
         } else if close {
             self.flow.closed.insert(id, pos);
@@ -252,8 +252,8 @@ impl<'a> Check<'a, '_> {
             let id = key(r.binding);
             if let Some(&at) = repeats.closed.get(&id).filter(|_| !exit.closed.contains_key(&id)) {
                 self.diags.push(
-                    diag("X0715", at, format!("下一轮循环可能再次使用已关闭的资源 `{}`", r.binding.name))
-                        .hint("把 close 放在循环之后，或在关闭的分支里 break 或 return"),
+                    diag("X0715", at, format!("the next round of the loop may use resource `{}` after it is closed", r.binding.name))
+                        .hint("put close after the loop, or break or return in the branch that closes it"),
                 );
             }
         }
@@ -398,13 +398,13 @@ impl<'a> Check<'a, '_> {
                 let r = self.bindings[i];
                 let pos = a.value.pos;
                 if r.provider != provider || r.kind != kind {
-                    self.diags.push(diag("X0714", pos, format!("资源 `{}` 只能交回打开它的依赖 `{}`", r.binding.name, r.provider)));
+                    self.diags.push(diag("X0714", pos, format!("resource `{}` can only go back to `{}`, the dependency that opened it", r.binding.name, r.provider)));
                     continue;
                 }
                 match verb {
                     _ if kind.borrows(verb) => self.access(i, pos, false),
                     "close" if statement => self.access(i, pos, true),
-                    "close" => self.diags.push(diag("X0714", pos, "关闭资源要单独写成一条语句")),
+                    "close" => self.diags.push(diag("X0714", pos, "closing a resource must be a statement of its own")),
                     _ => self.expr(&a.value),
                 }
             } else {
@@ -417,11 +417,11 @@ impl<'a> Check<'a, '_> {
         match &e.kind {
             ExprKind::Name(n) => {
                 if self.resource_it && n == "it" {
-                    self.diags.push(diag("X0714", e.pos, "不能在 compensate 中捕获刚打开的资源 it"));
+                    self.diags.push(diag("X0714", e.pos, "compensate cannot capture the resource it, which has just been opened"));
                 } else if self.lookup(e).is_some() {
                     self.diags.push(
-                        diag("X0714", e.pos, format!("资源 `{n}` 不能作为普通值使用"))
-                            .hint("不能复制、保存、返回或提取编号。把它借给原依赖的操作，取出普通数据再传递"),
+                        diag("X0714", e.pos, format!("resource `{n}` cannot be used as an ordinary value"))
+                            .hint("its id cannot be copied, stored, returned or taken out. Lend it to operations of the same dependency, and pass on the ordinary data you get"),
                     );
                 }
             }

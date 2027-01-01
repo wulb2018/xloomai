@@ -15,7 +15,7 @@ pub const ADD: &str = "#Add";
 
 fn sig(name: &str, params: Vec<(&str, Ty)>, ret: Ty) -> Sig {
     Sig {
-        label: format!("方法 `{name}`"),
+        label: format!("method `{name}`"),
         params: params.into_iter().map(|(n, t)| (n.to_string(), t)).collect(),
         ret,
         ..Sig::default()

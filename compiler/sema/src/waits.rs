@@ -58,7 +58,7 @@ fn field_of(e: &Expr) -> Option<&str> {
 type Found = (HashSet<FnKey>, HashMap<Key, Vec<String>>, HashMap<FnKey, Touched>, Vec<(FileId, Diag)>);
 
 /// 遍历 `many` 依赖的循环，写进诊断里（[`Scan::held`]）。
-const EACH: &str = "遍历 many 依赖的循环";
+const EACH: &str = "a loop over a many dependency";
 
 struct Scan<'a> {
     typed: &'a Typed,
@@ -105,7 +105,7 @@ impl<'a> Scan<'a> {
             file,
             strand,
             lambda: 0,
-            ctx: "lambda",
+            ctx: "a lambda",
             quiet: 0,
             together: 0,
             facts: Facts::default(),
@@ -232,13 +232,13 @@ impl<'a> Scan<'a> {
             StmtKind::Trial { body, otherwise } => {
                 self.open.push(self.trials.len());
                 self.trials.push(TrialSite { block: key(body), fields: BTreeSet::new(), callees: Vec::new() });
-                self.held("trial 块", |s| s.block(body));
+                self.held("a trial block", |s| s.block(body));
                 self.open.pop();
                 if let Some(b) = otherwise {
                     self.block(b);
                 }
             }
-            StmtKind::Hold(b) => self.held("hold 块", |s| s.block(b)),
+            StmtKind::Hold(b) => self.held("a hold block", |s| s.block(b)),
             StmtKind::Draft(b) | StmtKind::Apply { body: b, .. } => self.block(b),
             StmtKind::During(d) => self.deferred(|s| s.block(&d.body)),
             StmtKind::Return(e) => {
@@ -293,7 +293,7 @@ impl<'a> Scan<'a> {
                 if self.together > 0 {
                     self.together_weaves.push(e.pos);
                 }
-                self.wait(e.pos, "织入线");
+                self.wait(e.pos, "weaving a strand");
             }
             ExprKind::Str(segs) => {
                 for seg in segs {
@@ -327,8 +327,8 @@ impl<'a> Scan<'a> {
                 self.expr(callee);
                 args.iter().for_each(|a| self.expr(&a.value));
                 match self.typed.calls.get(&key(e)) {
-                    Some(Callee::Iface { .. }) => self.wait(e.pos, "调用依赖的成员"),
-                    Some(Callee::Tool { .. }) => self.wait(e.pos, "调用工具"),
+                    Some(Callee::Iface { .. }) => self.wait(e.pos, "calling a member of a dependency"),
+                    Some(Callee::Tool { .. }) => self.wait(e.pos, "calling a tool"),
                     Some(Callee::Item { file, item, .. }) => self.call(e.pos, FnKey::Item { file: *file, item: *item }),
                     Some(Callee::Member(m)) => {
                         if let Some(strand) = self.strand {
@@ -379,7 +379,7 @@ impl<'a> Scan<'a> {
             // lambda 里的 `pay` 类型检查已经报过 X0442。
             ExprKind::Pay { call, within } => {
                 self.quiet_in_lambda(|s| {
-                    s.held("pay 的调用", |s| s.expr(call));
+                    s.held("a pay call", |s| s.expr(call));
                     within.iter().for_each(|x| s.expr(x));
                     s.wait(e.pos, "pay");
                 });
@@ -501,7 +501,7 @@ pub fn changes(touched: &HashMap<FnKey, Touched>) -> HashMap<FnKey, BTreeSet<Str
             let more: Vec<String> = t.calls.iter().filter_map(|(c, _)| out.get(c)).flatten().filter(|n| !out[k].contains(*n)).cloned().collect();
             if !more.is_empty() {
                 grown = true;
-                out.get_mut(k).expect("刚放进去").extend(more);
+                out.get_mut(k).expect("just pushed").extend(more);
             }
         }
         if !grown {
@@ -595,7 +595,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
                                 ms.lambda += 1;
                                 ms.block(&mg.body);
                                 ms.lambda -= 1;
-                                ms.ctx = "lambda";
+                                ms.ctx = "a lambda";
                                 false
                             }
                             MemberKind::Need(_) | MemberKind::Give(_) => false,
@@ -636,50 +636,50 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
     let mut diags = Vec::new();
     for (f, pos, site) in sites {
         let msg = match site {
-            Site::Wait(what, ctx) => (format!("{ctx} 里不能有等待点（{what}）"), ctx),
-            Site::Call(k, ctx) if may.contains(&k) => (format!("{ctx} 里调用了会等待的函数 `{}`", fn_name(w, k)), ctx),
+            Site::Wait(what, ctx) => (format!("{ctx} cannot wait ({what})"), ctx),
+            Site::Call(k, ctx) if may.contains(&k) => (format!("{ctx} calls `{}`, a function that waits", fn_name(w, k)), ctx),
             Site::Call(..) => continue,
             Site::Late(n) => {
                 diags.push((
                     f,
-                    Diag::new("X0455", pos.line, pos.col, format!("`{n}` 不能用在以后才执行的代码里（undo、compensate、after quiet）"))
-                        .hint("那时循环已经做完，这根线可能已经拆掉了：在循环里当场调用，把结果留下来用（types.md 9.6）"),
+                    Diag::new("X0455", pos.line, pos.col, format!("`{n}` cannot be used in code that runs later (undo, compensate, after quiet)"))
+                        .hint("by then the loop has finished and the strand may be gone: call it now, inside the loop, and keep the result (types.md 9.6)"),
                 ));
                 continue;
             }
         };
         let (msg, ctx) = msg;
         let hint = if ctx == "migrate" {
-            "migrate 在换线的过程中执行，不能停下来等（types.md 9.5）"
+            "migrate runs while the strand is being replaced, so it cannot stop and wait (types.md 9.5)"
         } else {
-            "通过函数值调用时不会停下来等（concurrency.md 第 3 节）：把这段写成一个 fn 直接调用，或者先在外面算好再传进 lambda"
+            "a call through a function value never stops to wait (concurrency.md section 3): put this part in a fn and call it directly, or compute the value first and pass it into the lambda"
         };
         diags.push((f, Diag::new("X0442", pos.line, pos.col, msg).hint(hint)));
     }
     for (f, pos, place, k) in held_sites {
         let msg = match k {
-            None => format!("{place}里不能换别的线"),
-            Some(k) if replaces.contains(&k) => format!("{place}里不能调用会换别的线的 `{}`", fn_name(w, k)),
+            None => format!("{place} cannot replace other strands"),
+            Some(k) if replaces.contains(&k) => format!("{place} cannot call `{}`, which replaces other strands", fn_name(w, k)),
             Some(_) => continue,
         };
         let hint = if place == EACH {
-            "正在遍历的线要等循环做完才能拆、才能换，会互相等死（types.md 9.6）：先在循环里记下要换的，循环做完再换"
+            "a strand in the loop can only be removed or replaced after the loop ends, so they would wait for each other forever (types.md 9.6): note what to replace in the loop, and replace it afterwards"
         } else {
-            "这里等待时不让出执行权，换线又要等它让出，会互相等死（types.md 8.7）：移到外面"
+            "while this waits it does not let others run, and the replacement waits for exactly that, so they would wait for each other forever (types.md 8.7): move it outside"
         };
         diags.push((f, Diag::new("X0442", pos.line, pos.col, msg).hint(hint)));
     }
     // 测试按顺序装配（xir.md 14.2）：together 的项里不能织入、拆出线。
     let x0474 = |pos: Pos, what: &str| {
-        Diag::new("X0474", pos.line, pos.col, format!("together 的各项同时进行，不能在里面{what}"))
-            .hint("测试按顺序装配：先在外面织入、拆出，together 里只调用工具和接口（testing.md 3.1）")
+        Diag::new("X0474", pos.line, pos.col, format!("the items of together run at the same time, so they cannot {what}"))
+            .hint("a test sets things up in order: weave and remove outside, and only call tools and interfaces in together (testing.md 3.1)")
     };
     for (f, pos) in together_weaves {
-        diags.push((f, x0474(pos, "织入线（weave）")));
+        diags.push((f, x0474(pos, "weave a strand (weave)")));
     }
     for (f, pos, k) in &together_calls {
         if Some(*k) == testing_remove {
-            diags.push((*f, x0474(*pos, "拆出线（testing.remove）")));
+            diags.push((*f, x0474(*pos, "remove a strand (testing.remove)")));
         }
     }
     // 直接写在项里的修改类型检查已经报过；这里报经由调用的。
@@ -687,8 +687,8 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
         if writes.contains(&k) {
             diags.push((
                 f,
-                Diag::new("X0430", pos.line, pos.col, format!("together 的各项同时进行，不能调用会修改线的字段的 `{}`", fn_name(w, k)))
-                    .hint("让每一项只返回结果，等 together 结束后再统一修改"),
+                Diag::new("X0430", pos.line, pos.col, format!("the items of together run at the same time, so they cannot call `{}`, which changes fields of the strand", fn_name(w, k)))
+                    .hint("let every item only return its result, and make the changes after together"),
             ));
         }
     }

@@ -13,7 +13,7 @@ mod functions;
 use functions::{Function, Prototype};
 
 const USAGE: &str =
-    "用法：x abi <声明.json> --target <x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu> [--emit json|x|c-check|c-header | --bind <请求.json> <库.json>]";
+    "usage: x abi <declaration.json> --target <x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu> [--emit json|x|c-check|c-header | --bind <request.json> <library.json>]";
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut path = None;
@@ -85,7 +85,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let parsed: Result<Object<Manifest>, _> =
         serde_json::from_str(text.trim_start_matches('\u{feff}'));
     match parsed
-        .map_err(|e| format!("C 声明格式有误，{e}"))
+        .map_err(|e| format!("the C declaration is malformed: {e}"))
         .and_then(|Object(m)| generate(m, target, emit.unwrap_or("json"), inputs))
     {
         Ok(output) => {
@@ -108,7 +108,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
         impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
             type Value = Object<T>;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON 对象")
+                f.write_str("a JSON object")
             }
             fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
                 T::deserialize(MapAccessDeserializer::new(map)).map(Object)
@@ -192,13 +192,13 @@ fn validate_names<'a>(
     let mut x_seen = HashSet::new();
     for (c, x) in names {
         if !identifier(c) || C_KEYWORDS.split_whitespace().any(|k| k == c) {
-            return Err(format!("{at}: 无效的 C 名字 {c:?}"));
+            return Err(format!("{at}: invalid C name {c:?}"));
         }
         if !identifier(x) || x_syntax::token::Kw::from_str(x).is_some() {
-            return Err(format!("{at}.{c}: 无效的 X 名字 {x:?}，可指定 x_name"));
+            return Err(format!("{at}.{c}: invalid X name {x:?}; give another one with x_name"));
         }
         if !c_seen.insert(c) || !x_seen.insert(x) {
-            return Err(format!("{at}: C 名字 {c} 或 X 名字 {x} 重复"));
+            return Err(format!("{at}: duplicate C name {c} or X name {x}"));
         }
     }
     Ok(())
@@ -230,9 +230,9 @@ fn resolve<'a>(
         return Ok(());
     }
     if !visiting.insert(&r.name) {
-        return Err(format!("结构体 {} 存在按值循环引用", r.name));
+        return Err(format!("struct {} contains itself by value", r.name));
     }
-    let deep = || format!("结构体 {} 嵌套超过 50 层", r.name);
+    let deep = || format!("struct {} is nested more than 50 levels deep", r.name);
     if visiting.len() > 50 {
         return Err(deep());
     }
@@ -245,7 +245,7 @@ fn resolve<'a>(
         } else {
             let child = records
                 .get(f.ty.as_str())
-                .ok_or_else(|| format!("{}: 未声明或不支持的 C 类型 {:?}", at(), f.ty))?;
+                .ok_or_else(|| format!("{}: undeclared or unsupported C type {:?}", at(), f.ty))?;
             resolve(child, target, records, done, visiting)?;
             let resolved = &done[f.ty.as_str()];
             depth = depth.max(resolved.depth + 1);
@@ -285,14 +285,14 @@ fn generate(
 ) -> Result<String, String> {
     let funcs = match (m.version, m.functions.as_deref()) {
         (1, None) if !m.records.is_empty() => &[][..],
-        (1, None) => return Err("records 不能为空".into()),
-        (1, Some(_)) => return Err("函数声明需要版本 2".into()),
+        (1, None) => return Err("records cannot be empty".into()),
+        (1, Some(_)) => return Err("function declarations need version 2".into()),
         (2, Some(fs)) if !fs.is_empty() => fs,
-        (2, _) => return Err("版本 2 要求非空的 functions 数组".into()),
-        _ => return Err(format!("不支持声明版本 {}", m.version)),
+        (2, _) => return Err("version 2 needs a functions array that is not empty".into()),
+        _ => return Err(format!("declaration version {} is not supported", m.version)),
     };
     if !funcs.is_empty() && m.records.iter().any(|r| r.x_name() == "NativeApi") {
-        return Err("结构体与生成的接口 NativeApi 重名，请指定 x_name".into());
+        return Err("a struct has the same name as the generated interface NativeApi; give another one with x_name".into());
     }
     let names = m.records.iter().map(|r| (r.name.as_str(), r.x_name()));
     validate_names(
@@ -302,7 +302,7 @@ fn generate(
     let mut records = HashMap::new();
     for r in &m.records {
         if target.scalar(&r.name).is_some() || x_sema::prelude::contains(r.x_name()) {
-            return Err(format!("{} 与内置类型或名字冲突", r.name));
+            return Err(format!("{} clashes with a built-in type or name", r.name));
         }
         validate_names(
             r.fields.iter().map(|f| (f.name.as_str(), f.x_name())),
@@ -387,14 +387,14 @@ fn x_records(
     signatures: &[Prototype<'_>],
 ) -> Result<String, String> {
     let mut out = format!(
-        "// {} 的 X 值类型，跨 C 边界须逐字段转换。\n",
+        "// X value type of {}. Convert it field by field across the C boundary.\n",
         target.triple()
     );
     for r in records {
         let item = &table[r.name.as_str()];
         writeln!(
             out,
-            "\n/// C 结构体 {}，大小 {} 字节，对齐 {} 字节。",
+            "\n/// C struct {}, size {} bytes, alignment {} bytes.",
             r.name, item.layout.size, item.layout.align
         )
         .unwrap();
@@ -402,7 +402,7 @@ fn x_records(
         for (i, (field, member)) in r.fields.iter().zip(&item.members).enumerate() {
             writeln!(
                 out,
-                "    /// C 字段 {}，偏移 {} 字节，大小 {} 字节。",
+                "    /// C field {}, offset {} bytes, size {} bytes.",
                 field.name, item.offsets[i], member.layout.size
             )
             .unwrap();
@@ -412,16 +412,16 @@ fn x_records(
     }
     if !signatures.is_empty() {
         out.push_str(
-            "\n/// 本地 C 适配器的接口，使用前须单独绑定并放行。\npub interface NativeApi @1 {\n",
+            "\n/// Interface of the local C adapter. It must be bound and allowed separately before use.\npub interface NativeApi @1 {\n",
         );
         for f in signatures {
             let Some(sig) = &f.x_signature else {
                 return Err(format!(
-                    "{} 含回调，只能生成布局和 C11 校验，尚无 X 回调适配",
+                    "{} has a callback, so only its layout and the C11 check can be generated; X callbacks are not supported yet",
                     f.name
                 ));
             };
-            writeln!(out, "    /// 调用 C 函数 {}。\n    {sig}", f.name).unwrap();
+            writeln!(out, "    /// Call the C function {}.\n    {sig}", f.name).unwrap();
         }
         out.push_str("}\n");
     }
@@ -430,11 +430,11 @@ fn x_records(
         .find(|d| !d.is_warning())
     {
         return Err(format!(
-            "生成的 X 第 {} 行未通过检查，{} {}",
+            "line {} of the generated X does not pass the check: {} {}",
             d.line, d.code, d.message
         ));
     }
-    x_fmt::format(&out).map_err(|e| format!("整理 X 记录失败，{e:?}"))
+    x_fmt::format(&out).map_err(|e| format!("could not format the X records: {e:?}"))
 }
 
 // 输出独立的 C11 声明头。导出符号由适配器实现，不是 X 线的入口地址。

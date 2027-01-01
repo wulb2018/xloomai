@@ -28,7 +28,7 @@ Two more sources:
 - [`skills/x-lang/`](../../../skills/x-lang/SKILL.md): the same material written for language models. Give it to an AI when you ask it to write X.
 - [`spec/`](../../../spec/grammar.md): the language specification, which settles every detail. Where the manual and the specification disagree, the specification wins.
 
-**What is still Chinese only.** The messages printed by `x`, `xhost` and `xtest`, most of the `README.md` in the archives, the specification, the skill and most of the linked examples. Where this manual shows such a message, it explains it in English. Error codes such as `X0102` are the same in every language, so you can look them up in [chapter 11](11-reference.md).
+**What is still Chinese only.** The specification, the skill, most of the linked examples, X IDE, and most of the `README.md` in the archives. Messages are in English in the latest source; the 0.1.0-beta.1 download still prints them in Chinese. Error codes such as `X0102` are the same in both, so you can look them up in [chapter 11](11-reference.md).
 
 **Which version this describes.** The manual follows the latest source. Features that are newer than the 0.1.0-beta.1 download include bitwise operators, ranges and conditions in `match`, `std.bigint`, `std.decimal` and many list and text methods. The full list is at the top of the [changelog](../../../CHANGELOG.md), in Chinese. To use them, [build from source](../../repository.md).
 

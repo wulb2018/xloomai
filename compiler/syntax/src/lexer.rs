@@ -162,15 +162,15 @@ impl Lexer {
                 }
                 '\t' => {
                     let (l, c) = (self.line, self.col);
-                    self.err(Diag::new("X0010", l, c, "字符串和注释以外不能出现制表符").hint("缩进和间隔都用空格"));
+                    self.err(Diag::new("X0010", l, c, "tabs are only allowed inside strings and comments").hint("use spaces for indentation and spacing"));
                     self.adv();
                 }
                 '/' if self.peek_at(1) == Some('/') => {
                     if self.peek_at(2) == Some('/') && self.peek_at(3) != Some('/') {
                         let (l, c) = (self.line, self.col);
                         self.err(
-                            Diag::new("X0007", l, c, "文档注释 `///` 必须独占一行")
-                                .hint("把 `///` 移到它所说明的声明的上一行；行尾注释用 `//`"),
+                            Diag::new("X0007", l, c, "a doc comment `///` must be on a line of its own")
+                                .hint("move the `///` to the line above the declaration it describes; for a comment at the end of a line use `//`"),
                         );
                     }
                     let (line, col, own_line) = (self.line, self.col, self.line_first);
@@ -198,7 +198,7 @@ impl Lexer {
                 }
                 Some('\t') => {
                     let (l, c) = (self.line, self.col);
-                    self.err(Diag::new("X0010", l, c, "缩进里不能有制表符").hint("缩进只用空格，每层 4 个"));
+                    self.err(Diag::new("X0010", l, c, "indentation cannot contain tabs").hint("indent with spaces only, 4 per level"));
                     self.adv();
                     n += 4;
                 }
@@ -267,8 +267,8 @@ impl Lexer {
         } else if ch == '\'' {
             self.char_lit(l, c);
         } else if !ch.is_ascii() {
-            let d = Diag::new("X0001", l, c, format!("字符串和注释以外不能出现非 ASCII 字符 `{ch}`"))
-                .hint("名字只能用英文字母、数字和下划线；中文请写在字符串或注释里");
+            let d = Diag::new("X0001", l, c, format!("non-ASCII character `{ch}` outside a string or comment"))
+                .hint("names can only use English letters, digits and underscores; write other languages in strings or comments");
             let d = self.habit(d);
             self.err(d);
             self.adv();
@@ -295,14 +295,14 @@ impl Lexer {
             let p = if radix == 16 { "0x" } else { "0b" };
             if digits.is_empty() || raw.ends_with('_') || raw.starts_with('_') {
                 self.err(
-                    Diag::new("X0004", l, c, format!("`{p}` 后面的数字格式不对"))
-                        .hint(format!("`{p}` 后面要紧跟数字；下划线只能夹在两个数字之间")),
+                    Diag::new("X0004", l, c, format!("the number after `{p}` is not valid"))
+                        .hint(format!("digits must follow `{p}` directly; an underscore can only stand between two digits")),
                 );
                 self.skip_ident_chars();
                 return;
             }
             if radix == 2 && self.peek().is_some_and(|x| x.is_ascii_digit()) {
-                self.err(Diag::new("X0004", l, c, "二进制数只能包含 0 和 1").hint("其他数字请用十进制或十六进制书写"));
+                self.err(Diag::new("X0004", l, c, "a binary number can only contain 0 and 1").hint("write other numbers in decimal or hexadecimal"));
                 self.skip_ident_chars();
                 return;
             }
@@ -312,7 +312,7 @@ impl Lexer {
                     suf.push(x);
                     self.adv();
                 }
-                self.err(Diag::new("X0005", l, c, format!("数字后面不能跟 `{suf}`")).hint("十六进制和二进制数不能带单位"));
+                self.err(Diag::new("X0005", l, c, format!("a number cannot be followed by `{suf}`")).hint("hexadecimal and binary numbers cannot have a unit"));
                 return;
             }
             self.push(Tok::Int(format!("{p}{digits}")), l, c);
@@ -343,8 +343,8 @@ impl Lexer {
                 }
                 let raw: String = self.c[start..self.i].iter().collect();
                 self.err(
-                    Diag::new("X0004", l, c, format!("数字 `{raw}` 的指数缺少数字"))
-                        .hint("指数写成 e 加数字，例如 1e3、1.5e-3"),
+                    Diag::new("X0004", l, c, format!("the exponent of `{raw}` has no digits"))
+                        .hint("write the exponent as e followed by a number, such as 1e3 or 1.5e-3"),
                 );
                 self.skip_ident_chars();
                 return;
@@ -362,7 +362,7 @@ impl Lexer {
         }
         let raw: String = self.c[start..self.i].iter().collect();
         if raw.ends_with('_') || raw.contains("_.") || raw.contains("._") || raw.contains("_e") || raw.contains("_E") {
-            self.err(Diag::new("X0004", l, c, format!("数字 `{raw}` 的下划线位置不对")).hint("下划线只能夹在两个数字之间"));
+            self.err(Diag::new("X0004", l, c, format!("misplaced underscore in the number `{raw}`")).hint("an underscore can only stand between two digits"));
             return;
         }
         let text: String = raw.chars().filter(|x| *x != '_').collect();
@@ -376,8 +376,8 @@ impl Lexer {
                 self.push(Tok::Qty { num: text, unit: suf }, l, c);
             } else {
                 self.err(
-                    Diag::new("X0005", l, c, format!("数字后面不能跟 `{suf}`"))
-                        .hint("量的单位只能是 ns、us、ms、s、min、h、tok，并且要紧跟在数字后面"),
+                    Diag::new("X0005", l, c, format!("a number cannot be followed by `{suf}`"))
+                        .hint("the units are ns, us, ms, s, min, h and tok, written directly after the number"),
                 );
             }
             return;
@@ -400,7 +400,7 @@ impl Lexer {
             'u' => {
                 self.adv();
                 if self.peek() != Some('{') {
-                    self.err(Diag::new("X0003", l, c, "`\\u` 后面要写 `{码点}`，例如 `\\u{1F600}`"));
+                    self.err(Diag::new("X0003", l, c, "`\\u` must be followed by `{code point}`, such as `\\u{1F600}`"));
                     return None;
                 }
                 self.adv();
@@ -410,14 +410,14 @@ impl Lexer {
                     self.adv();
                 }
                 if self.peek() != Some('}') {
-                    self.err(Diag::new("X0003", l, c, "`\\u{...}` 没有结束"));
+                    self.err(Diag::new("X0003", l, c, "`\\u{...}` is not closed"));
                     return None;
                 }
                 self.adv();
                 return match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
                     Some(x) => Some(x),
                     None => {
-                        self.err(Diag::new("X0003", l, c, format!("`\\u{{{hex}}}` 不是有效的 Unicode 码点")));
+                        self.err(Diag::new("X0003", l, c, format!("`\\u{{{hex}}}` is not a valid Unicode code point")));
                         None
                     }
                 };
@@ -425,8 +425,8 @@ impl Lexer {
             other => {
                 self.adv();
                 self.err(
-                    Diag::new("X0003", l, c, format!("不认识的转义 `\\{other}`"))
-                        .hint("可用的转义：\\n \\r \\t \\0 \\\\ \\\" \\' \\u{码点}，插值写作 \\{表达式}"),
+                    Diag::new("X0003", l, c, format!("unknown escape `\\{other}`"))
+                        .hint("the escapes are \\n \\r \\t \\0 \\\\ \\\" \\' \\u{code point}; to insert a value write \\{expression}"),
                 );
                 return None;
             }
@@ -442,7 +442,7 @@ impl Lexer {
         loop {
             match self.peek() {
                 None | Some('\n') => {
-                    self.err(Diag::new("X0002", l, c, "字符串没有结束").hint("字符串只能写在一行里；多行文字请用 `\\\\` 开头的多行字符串"));
+                    self.err(Diag::new("X0002", l, c, "the string is not closed").hint("a string must fit on one line; for several lines of text, start each line with `\\\\`"));
                     return;
                 }
                 Some('"') => {
@@ -459,11 +459,11 @@ impl Lexer {
                         loop {
                             match self.peek() {
                                 None | Some('\n') => {
-                                    self.err(Diag::new("X0006", il, ic, "插值 `\\{...}` 没有结束"));
+                                    self.err(Diag::new("X0006", il, ic, "the interpolation `\\{...}` is not closed"));
                                     return;
                                 }
                                 Some('"') => {
-                                    self.err(Diag::new("X0006", il, ic, "插值里不能写字符串字面量").hint("先把字符串放进一个 const，再插入它"));
+                                    self.err(Diag::new("X0006", il, ic, "an interpolation cannot contain a string literal").hint("put the string in a const first, then insert the const"));
                                     // 这一行剩下的引号已无法配对，跳过，免得引出一串连锁错误。
                                     self.rest_of_line();
                                     return;
@@ -508,8 +508,8 @@ impl Lexer {
                 self.adv();
                 if self.peek() == Some('{') {
                     self.err(
-                        Diag::new("X0003", self.line, self.col.saturating_sub(1), "字符字面量里不能插值")
-                            .hint("插值 \\{...} 只能用在双引号字符串里"),
+                        Diag::new("X0003", self.line, self.col.saturating_sub(1), "a character literal cannot contain an interpolation")
+                            .hint("\\{...} only works in double-quoted strings"),
                     );
                     self.adv();
                     escape_failed = true;
@@ -540,7 +540,7 @@ impl Lexer {
                 }
                 return;
             }
-            let mut d = Diag::new("X0002", l, c, "字符字面量没有结束，或者不是恰好一个字符").hint("字符用单引号括起一个字符，例如 'x'；多个字符请用双引号写成字符串");
+            let mut d = Diag::new("X0002", l, c, "the character literal is not closed, or does not hold exactly one character").hint("a character is one character in single quotes, such as 'x'; for more than one, write a string in double quotes");
             // `'abc'`：整个换成双引号。里面有 `\`、`"` 的不动，换了意思可能变。
             let body: Vec<char> = self.c[self.tok_start + 1..].iter().copied().take_while(|x| !matches!(x, '\'' | '\n')).collect();
             let closed = self.c.get(self.tok_start + 1 + body.len()) == Some(&'\'');
@@ -612,7 +612,7 @@ impl Lexer {
             ('|', _, _) => (P::Pipe, 1),
             ('@', _, _) => (P::At, 1),
             ('&', Some('&'), _) => {
-                let d = self.habit(Diag::new("X0001", l, c, "无法识别的字符 `&`"));
+                let d = self.habit(Diag::new("X0001", l, c, "unexpected character `&`"));
                 self.err(d);
                 self.adv();
                 return;
@@ -631,14 +631,14 @@ impl Lexer {
             (';', _, _) => {
                 self.adv();
                 self.err(
-                    Diag::new("X0021", l, c, "X 不使用分号")
-                        .hint("一行只写一件事，换行就是语句的结束")
+                    Diag::new("X0021", l, c, "X does not use semicolons")
+                        .hint("write one thing per line; the end of the line ends the statement")
                         .fix(Fix { line: l, col: c, len: 1, replace: String::new() }),
                 );
                 return;
             }
             (other, _, _) => {
-                let d = self.habit(Diag::new("X0001", l, c, format!("无法识别的字符 `{other}`")).hint("这个字符不是 X 的符号"));
+                let d = self.habit(Diag::new("X0001", l, c, format!("unexpected character `{other}`")).hint("this character has no meaning in X"));
                 self.err(d);
                 self.adv();
                 return;

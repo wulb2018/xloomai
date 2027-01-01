@@ -48,7 +48,7 @@ pub native fn system_seed() -> I64
 /// 从 `lo` 到 `hi` 的整数，两头都算，每个数的机会一样。`lo` 大于 `hi` 时断线。
 pub fn (var r: Random) int(lo: I64, hi: I64) -> I64 {
     if lo > hi {
-        fail("random 的 int：lo（\{lo}）比 hi（\{hi}）大")
+        fail("int of random: lo (\{lo}) is larger than hi (\{hi})")
     }
     // 一共有几个数，I64 装不下：直接在全部 I64 里抽，抽到范围外就重来。
     if lo <= 0 and hi >= most + lo {

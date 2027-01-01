@@ -55,9 +55,9 @@ impl Size {
     /// 写进诊断里：什么太大了。
     fn why(&self) -> String {
         if self.bytes > MAX_VALUE {
-            format!("的一个值直接占 {} 字节，太大了（最多 {MAX_VALUE}）", self.bytes)
+            format!(" takes {} bytes per value, which is too large (at most {MAX_VALUE})", self.bytes)
         } else {
-            format!("的一个值拆开以后有 {} 个部分，太多了（最多 {MAX_PARTS}）", self.parts)
+            format!(" has {} parts per value, which is too many (at most {MAX_PARTS})", self.parts)
         }
     }
 }
@@ -146,16 +146,16 @@ fn shown(t: &Ty) -> String {
     if s.chars().count() <= 60 {
         format!("`{s}`")
     } else {
-        "这个类型".into()
+        "this type".into()
     }
 }
 
-const SMALLER: &str = "把里面大的部分放进 `List`：列表的内容放在别处，不算在这个值里";
+const SMALLER: &str = "put the large part in a `List`: the contents of a list are stored elsewhere and do not count";
 
-const NAMED: &str = "声明一个记录，把中间的结果放进去再往下传：记录的名字只算一项";
+const NAMED: &str = "declare a record, put the intermediate result in it and pass that on: the name of a record counts as one item";
 
 fn too_long(what: &str) -> String {
-    format!("{what}太长：写出来超过 {MAX_TERMS} 项，或者套了 {MAX_DEPTH} 层以上")
+    format!("{what} is too long: more than {MAX_TERMS} items when written out, or nested more than {MAX_DEPTH} levels")
 }
 
 impl<'c, 'w> Fx<'c, 'w> {
@@ -267,7 +267,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn long_type(&mut self, pos: Pos, hint: &str) {
         if self.long != Some(self.owner) {
             self.long = Some(self.owner);
-            self.report(diag("X0329", pos, too_long("这个类型")).hint(hint));
+            self.report(diag("X0329", pos, too_long("this type")).hint(hint));
         }
     }
 
@@ -289,13 +289,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         if self.cx.sizes.borrow().rings.contains(&id) {
             // 绕的圈太大，`endless` 没有找到底。
             self.report(
-                diag("X0326", name.pos, format!("`{}` 的值里面绕了一圈又放着它自己，这样的值没有尽头", name.name)).hint("把其中一处换成列表，例如 `List[T]`"),
+                diag("X0326", name.pos, format!("a value of `{}` contains itself in a circle, so it would never end", name.name)).hint("make one of them a list, such as `List[T]`"),
             );
         } else if let Some(again) = self.unfolds(&t) {
             if again {
                 self.report(
-                    diag("X0329", name.pos, format!("`{}` 里面又用到它自己，每次换一种更长的类型参数，要用到的类型没有尽头", name.name))
-                        .hint("里面用到自己时，类型参数和声明的一样，例如 `record Node[T] { next: List[Node[T]] }`"),
+                    diag("X0329", name.pos, format!("`{}` uses itself with a longer type argument each time, so the types it needs never end", name.name))
+                        .hint("when a type uses itself, give it the same type arguments as in its declaration, such as `record Node[T] { next: List[Node[T]] }`"),
                 );
             } else {
                 // 里面用到的类型自己就太长时，在声明它的地方报。
@@ -303,7 +303,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 parts.iter().for_each(|p| p.walk(&mut |x| if let Ty::Adt(i, _) = x { used.push(i.clone()) }));
                 let own = |me: &Self, i: &TypeId| Ty::Adt(i.clone(), me.adt_generics(i).into_iter().map(Ty::Param).collect());
                 if !used.iter().any(|i| self.unfolds(&own(self, i)).is_some()) {
-                    self.report(diag("X0329", name.pos, too_long(&format!("`{}` 里面用到的类型", name.name))).hint(NAMED));
+                    self.report(diag("X0329", name.pos, too_long(&format!("a type used in `{}`", name.name))).hint(NAMED));
                 }
             }
         } else if big && !parts.iter().any(|p| self.too_big(p)) {
@@ -404,8 +404,8 @@ impl<'c, 'w> Fx<'c, 'w> {
         let n = self.cx.consts.borrow().long.get(&key(c)).copied();
         if let Some(Some(n)) = n {
             self.report(
-                diag("X0329", c.name.pos, format!("常量 `{}` 太长：把它用到的常量代进去，一共有 {n} 个式子（最多 {MAX_CONST}）", c.name.name))
-                    .hint("常量在用到的地方现算，一层套一层会翻倍；把中间的一个写成算好的值"),
+                diag("X0329", c.name.pos, format!("constant `{}` is too long: with the constants it uses filled in, it has {n} expressions (at most {MAX_CONST})", c.name.name))
+                    .hint("a constant is computed where it is used, so constants built on constants double each time; write one of those in the middle as a finished value"),
             );
         }
     }
@@ -475,12 +475,12 @@ pub fn check_instances(cx: &Ctx, typed: &Typed) -> Vec<(FileId, Diag)> {
             if !s.call {
                 let Some(t) = typed.types.get(&s.at) else { continue };
                 if fx.span_with(&spans, t).too_long() {
-                    say(diag("X0329", here.1, too_long("泛型展开以后，这个类型")).hint(NAMED));
+                    say(diag("X0329", here.1, too_long("with its type arguments filled in, this type")).hint(NAMED));
                     continue;
                 }
                 let t = t.subst(&map);
                 if let Some(n) = fx.first_too_big(&t) {
-                    say(diag("X0329", here.1, format!("泛型展开以后，{}{}", shown(&t), n.why())).hint(SMALLER));
+                    say(diag("X0329", here.1, format!("with its type arguments filled in, {}{}", shown(&t), n.why())).hint(SMALLER));
                 }
                 continue;
             }
@@ -492,8 +492,8 @@ pub fn check_instances(cx: &Ctx, typed: &Typed) -> Vec<(FileId, Diag)> {
                 _ => continue,
             };
             if targs.iter().any(|t| fx.span_with(&spans, t).too_long()) {
-                say(diag("X0329", here.1, format!("泛型展开以后，`{name}` 的类型参数一层比一层长，超过了 {MAX_TERMS} 项，或者套了 {MAX_DEPTH} 层以上"))
-                    .hint("每次调用都把参数再包一层时，要为每一层各做一份函数；让它一直用同一种类型，例如把各层放进一个 `List`"));
+                say(diag("X0329", here.1, format!("with the type arguments filled in, those of `{name}` get longer at every level, with more than {MAX_TERMS} items or {MAX_DEPTH} levels"))
+                    .hint("when each call wraps its argument once more, every level needs its own copy of the function; always use the same type, for example keep the levels in a `List`"));
                 continue;
             }
             let next = (to, targs.iter().map(|t| t.subst(&map)).collect());
@@ -504,7 +504,7 @@ pub fn check_instances(cx: &Ctx, typed: &Typed) -> Vec<(FileId, Diag)> {
             *n += 1;
             if *n > MAX_INSTANCES {
                 if *n == MAX_INSTANCES + 1 {
-                    say(diag("X0329", here.1, format!("`{name}` 用在 {MAX_INSTANCES} 种以上的类型上，太多了")).hint("看看是不是每次调用都换了一种类型参数"));
+                    say(diag("X0329", here.1, format!("`{name}` is used with more than {MAX_INSTANCES} different types, which is too many")).hint("check whether every call uses a new type argument"));
                 }
                 continue;
             }

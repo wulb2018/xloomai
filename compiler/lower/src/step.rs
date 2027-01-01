@@ -295,13 +295,13 @@ impl FB {
 
 impl Fl<'_, '_, '_, '_> {
     fn frame_ptr(&self) -> Value {
-        self.stepping.as_ref().expect("只在状态机里").frame
+        self.stepping.as_ref().expect("only in a state machine").frame
     }
 
     /// 登记一个恢复点，返回它的编号。
     fn resume_point(&mut self, b: Bid) -> usize {
         self.b.pin(b);
-        let st = self.stepping.as_mut().expect("只在状态机里");
+        let st = self.stepping.as_mut().expect("only in a state machine");
         st.resumes.push(b);
         st.resumes.len()
     }

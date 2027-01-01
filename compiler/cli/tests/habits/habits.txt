@@ -3,172 +3,172 @@
 # 名字以 f. 开头的代码写在函数里，以 t. 开头的写在文件最外层。
 
 == f.plus_eq X0020 改
-X 没有 `+=`：写成 `set n = n + ...`
+X has no `+=`: write `set n = n + ...`
 var n = 1
 n += 1
 log("\{n}")
 
 == f.set_plus_eq X0020 改
-X 没有 `+=`：写成 `set n = n + ...`
+X has no `+=`: write `set n = n + ...`
 var n = 1
 set n += 1
 log("\{n}")
 
 == f.incr X0020 改
-X 没有 `++`：写成 `set n = n + 1`
+X has no `++`: write `set n = n + 1`
 var n = 1
 n++
 log("\{n}")
 
 == f.let X0020 改
-声明写 `const 名字 = 值`；以后要改的写 `var`
+declare with `const name = value`, or `var` if it changes later
 let n = 1
 log("\{n}")
 
 == f.let_mut X0020 改
-以后要改的写 `var 名字 = 值`
+for a value that changes write `var name = value`
 let mut n = 1
 set n = 2
 log("\{n}")
 
 == f.type_int X0170 改
-X 里写作 `I64`
+in X this is written `I64`
 const n: Int = 1
 log("\{n}")
 
 == f.type_i32low X0101 改
-改成 `I32`；类型路径的最后一段是类型名，前面几段是模块名
+write `I32`; the last part of a type path is the type name, the parts before it are the module
 const n: i32 = 1
 log("\{n}")
 
 == f.type_i64low X0101 改
-改成 `I64`；类型路径的最后一段是类型名，前面几段是模块名
+write `I64`; the last part of a type path is the type name, the parts before it are the module
 const n: i64 = 1
 log("\{n}")
 
 == f.type_str X0101 改
-X 里写作 `String`
+in X this is written `String`
 const s: str = "a"
 log(s)
 
 == f.type_string X0101 改
-改成 `String`；类型路径的最后一段是类型名，前面几段是模块名
+write `String`; the last part of a type path is the type name, the parts before it are the module
 const s: string = "a"
 log(s)
 
 == f.type_float X0101 改
-X 里写作 `F64`
+in X this is written `F64`
 const s: float = 1.0
 log("\{s}")
 
 == f.type_number X0170
-整数写 `I64`，小数写 `F64`
+write a whole number as `I64` and a fractional one as `F64`
 const s: Number = 1.0
 log("\{s}")
 
 == f.type_boolean X0101 改
-X 里写作 `Bool`
+in X this is written `Bool`
 const s: boolean = true
 log("\{s}")
 
 == f.type_usize X0101 改
-X 里写作 `I64`
+in X this is written `I64`
 const s: usize = 1
 log("\{s}")
 
 == f.type_vec X0170 改
-列表写作 `List[类型]`
+write a list as `List[Type]`
 const s: Vec[I64] = [1]
 log("\{s}")
 
 == f.type_array X0170 改
-列表写作 `List[类型]`
+write a list as `List[Type]`
 const s: Array[I64] = [1]
 log("\{s}")
 
 == f.type_list_angle X0020 改
-类型参数写在方括号里：`List[I64]`、`fn 名字[T](...)`
+type parameters go in square brackets: `List[I64]`, `fn name[T](...)`
 const s: List<I64> = [1]
 log("\{s}")
 
 == f.type_brackets X0020 改
-列表的类型写作 `List[类型]`
+a list type is written `List[Type]`
 const s: [I64] = [1]
 log("\{s}")
 
 == f.type_postfix X0020 改
-列表的类型写作 `List[类型]`
+a list type is written `List[Type]`
 const s: I64[] = [1]
 log("\{s}")
 
 == f.type_dict X0170 改
-映射写作 `Map[键, 值]`；有固定字段的写一个 `record`
+write a map as `Map[Key, Value]`; for fixed fields write a `record`
 const s: Dict[String, I64] = Map.new()
 log("\{s}")
 
 == f.type_optional_q X0020 改
-可能没有值的类型写作 `Option[I64]`
+a type that may have no value is written `Option[I64]`
 const s: I64? = none
 log("\{s}")
 
 == f.type_none X0170 改
-没有值写作 `none`，类型是 `Option[...]`
+write no value as `none`; the type is `Option[...]`
 const s: Option[I64] = None
 log("\{s}")
 
 == f.type_some X0170 改
-X 里写作 `some`
+in X this is written `some`
 const s: Option[I64] = Some(1)
 log("\{s}")
 
 == f.null X0170 改
-没有值写作 `none`，类型是 `Option[...]`
+write no value as `none`; the type is `Option[...]`
 const s: Option[I64] = null
 log("\{s}")
 
 == f.nil X0170 改
-没有值写作 `none`，类型是 `Option[...]`
+write no value as `none`; the type is `Option[...]`
 const s: Option[I64] = nil
 log("\{s}")
 
 == f.True X0170 改
-X 里写作 `true`
+in X this is written `true`
 const s = True
 log("\{s}")
 
 == f.and_amp X0001 改
-逻辑与写作 and
+write logical and as and
 const s = true && false
 log("\{s}")
 
 == f.or_pipe X0020 改
-逻辑或写作 or
+write logical or as or
 const s = true || false
 log("\{s}")
 
 == f.not_bang X0001 改
-取反写作 not
+write negation as not
 const s = !true
 log("\{s}")
 
 == f.ternary X0020
-按条件选一个值用 `match`：`const x = match 条件 {`，下面各占一行写 `true => 甲`、`false => 乙`，最后 `}`
+to choose a value by a condition use `match`: `const x = match condition {`, then `true => a` and `false => b` on lines of their own, then `}`
 const a = true
 const s = a ? 1 : 2
 log("\{s}")
 
 == f.if_expr X0020
-按条件选一个值用 `match`：`const x = match 条件 {`，下面各占一行写 `true => 甲`、`false => 乙`，最后 `}`
+to choose a value by a condition use `match`: `const x = match condition {`, then `true => a` and `false => b` on lines of their own, then `}`
 const s = if true { 1 } else { 2 }
 log("\{s}")
 
 == f.if_colon X0012
-块用花括号：把上一行末尾的 `:` 换成 `{`，块结束时另起一行写 `}`
+blocks use braces: change the `:` at the end of the line above to `{`, and close the block with `}` on a new line
 if 1 < 2:
     log("a")
 
 == f.elif X0020 改
-写成 `} else if 条件 {`
+write `} else if condition {`
 if 1 < 2 {
     log("a")
 } elif 2 < 3 {
@@ -176,7 +176,7 @@ if 1 < 2 {
 }
 
 == f.else_newline X0024
-写成 `} else {`
+write `} else {`
 if 1 < 2 {
     log("a")
 }
@@ -185,29 +185,29 @@ else {
 }
 
 == f.one_line_if X0020
-`{` 后面要换行，里面的语句各占一行，`}` 再另起一行
+start a new line after `{`, put each statement on its own line, and put `}` on a new line
 if 1 < 2 { log("a") }
 
 == f.while_true X0020 改
-一直循环写 `while true {`，用 `break` 离开
+to loop forever write `while true {`, and leave with `break`
 loop {
     break
 }
 
 == f.for_c X0021
-一行只写一件事，换行就是语句的结束
+write one thing per line; the end of the line ends the statement
 for (var i = 0; i < 3; i++) {
     log("\{i}")
 }
 
 == f.for_of X0020 改
-循环变量不用声明：`for x in 列表 {`
+the loop variable needs no declaration: `for x in list {`
 for const i of [1] {
     log("\{i}")
 }
 
 == f.for_range_fn X0170
-数数写 `for i in 0..n {`（不含 n），含 n 写 `0..=n`
+to count write `for i in 0..n {` (without n), or `0..=n` with n
 for i in range(3) {
     log("\{i}")
 }
@@ -226,104 +226,104 @@ for k, v in m {
 }
 
 == f.semicolon X0021 改
-一行只写一件事，换行就是语句的结束
+write one thing per line; the end of the line ends the statement
 const a = 1;
 log("\{a}");
 
 == f.print X0170 改
-输出一行写 `log("文字")`，插入值写 `log("n = \{n}")`
+to print a line write `log("text")`, with a value `log("n = \{n}")`
 print("a")
 
 == f.println X0001
-输出一行写 `log("文字")`，插入值写 `log("n = \{n}")`
+to print a line write `log("text")`, with a value `log("n = \{n}")`
 println!("a")
 
 == f.console X0170
-输出一行写 `log("文字")`，插入值写 `log("n = \{n}")`
+to print a line write `log("text")`, with a value `log("n = \{n}")`
 console.log("a")
 
 == f.fmt X0170
-输出一行写 `log("文字")`，插入值写 `log("n = \{n}")`
+to print a line write `log("text")`, with a value `log("n = \{n}")`
 fmt.Println("a")
 
 == f.loginfo X0331
-要调用它就写 `log(...)`
+to call it write `log(...)`
 log.info("a")
 
 == f.dollar_interp X0001
-字符串用双引号，插入值写 `"一共 \{n} 个"`；多行文字每行用 `\\` 开头
+strings use double quotes, with values as `"\{n} in total"`; for several lines of text start each line with `\\`
 const a = 1
 log(`${a}`)
 
 == f.brace_interp X0174
-字符串里插入值要写反斜杠：`\{a}`；确实不用它就删掉
+a value in a string needs a backslash: `\{a}`; if you really do not need it, delete it
 const a = 1
 log("{a}")
 
 == f.fstring X0020
-字符串前面不写 f：插值写在普通的字符串里，`"一共 \{n} 个"`
+no f before a string: interpolation works in ordinary strings, `"\{n} in total"`
 const a = 1
 log(f"{a}")
 
 == f.concat_num X0322
-变成文字写 `"\{值}"`；和别的文字接在一起，直接写进一个字符串：`"一共 \{n} 个"`
+to turn it into text write `"\{value}"`; to join it with other text, put it in one string: `"\{n} in total"`
 const a = 1
 log("a" + a)
 
 == f.tostring X0330
-变成文字写 `"\{值}"`
+to turn it into text write `"\{value}"`
 const a = 1
 log(a.to_string())
 
 == f.str_fn X0170
-变成文字写 `"\{值}"`
+to turn it into text write `"\{value}"`
 const a = 1
 log(str(a))
 
 == f.length X0330 改
-X 里写作 `len()`
+in X this is written `len()`
 log("\{[1].length}")
 
 == f.len_fn X0170
-长度写成 `x.len()`
+write the length as `x.len()`
 log("\{len([1])}")
 
 == f.size X0330 改
-X 里写作 `len()`
+in X this is written `len()`
 log("\{[1].size()}")
 
 == f.append X0330 改
-X 里写作 `push()`
+in X this is written `push()`
 var a = [1]
 a.append(2)
 log("\{a}")
 
 == f.single_quote X0002 改
-字符用单引号括起一个字符，例如 'x'；多个字符请用双引号写成字符串
+a character is one character in single quotes, such as 'x'; for more than one, write a string in double quotes
 log('abc')
 
 == f.hash_comment X0001 改
-注释写 `//`
+write a comment with `//`
 # 注释
 log("a")
 
 == f.block_comment X0001
-注释写 `//`，每行都要写；X 没有 `/* ... */`
+write a comment with `//` on every line; X has no `/* ... */`
 /* 注释 */
 log("a")
 
 == f.tuple X0020
-X 没有元组：几个值写成一个 `record`，或者同一种类型的写成列表 `[1, 2]`
+X has no tuples: put the values in a `record`, or in a list `[1, 2]` if they have the same type
 const a = (1, 2)
 log("\{a}")
 
 == f.destruct X0020
-一次只能声明一个名字：先 `const p = 值`，再用 `p.字段` 或 `p[0]` 取出每一个
+declare one name at a time: write `const p = value`, then take each part with `p.field` or `p[0]`
 const (a, b) = (1, 2)
 log("\{a}\{b}")
 
 == f.try_catch X0020
-X 没有异常：会失败的函数返回 `Result`，用 `?` 交给调用方，或者用 `match`、`else |e| { ... }` 处理
+X has no exceptions: a function that can fail returns `Result`; pass the failure to the caller with `?`, or handle it with `match` or `else |e| { ... }`
 try {
     log("a")
 } catch e {
@@ -331,66 +331,66 @@ try {
 }
 
 == f.throw X0020
-X 没有异常：返回 `err(原因)`，函数的返回类型写 `Result[类型, 错误的类型]`；程序写错了才用 `fail("原因")`
+X has no exceptions: return `err(reason)` and give the function the return type `Result[Type, ErrorType]`; use `fail("reason")` only for a bug in the program
 throw "a"
 
 == f.panic X0170 改
-程序写错了用 `fail("原因")`；可以预料的失败返回 `err(原因)`
+for a bug in the program use `fail("reason")`; for a failure you can expect return `err(reason)`
 panic("a")
 
 == f.raise X0020
-X 没有异常：返回 `err(原因)`，函数的返回类型写 `Result[类型, 错误的类型]`；程序写错了才用 `fail("原因")`
+X has no exceptions: return `err(reason)` and give the function the return type `Result[Type, ErrorType]`; use `fail("reason")` only for a bug in the program
 raise "a"
 
 == f.unwrap X0330
-取出里面的值：交给调用方处理写 `值?`；自己处理写 `const v = 值 else { return ... }`；有默认值写 `值.unwrap_or(默认值)`
+to take the value inside: `value?` leaves the other case to the caller, `const v = value else { return ... }` handles it here, `value.unwrap_or(default)` uses a default
 const a: Option[I64] = some(1)
 log("\{a.unwrap()}")
 
 == f.bang_unwrap X0001
-取出可能没有的值，不写 `!`：交给调用方处理写 `值?`，有默认值写 `值.unwrap_or(默认值)`
+to take a value that may be missing, do not write `!`: to pass the problem to the caller write `value?`, for a default `value.unwrap_or(default)`
 const a: Option[I64] = some(1)
 log("\{a!}")
 
 == f.coalesce X0020
-X 没有 `??`：没有值时用默认值，写 `值.unwrap_or(默认值)`
+X has no `??`: to use a default when there is no value, write `value.unwrap_or(default)`
 const a: Option[I64] = some(1)
 log("\{a ?? 0}")
 
 == f.opt_chain X0351
-值一定存在时不用写 `?`
+there is always a value here, so `?` is not needed
 const a = "x"
 log("\{a?.len()}")
 
 == f.if_let X0020
-X 没有 `if let`：写 `const x = 值 else { return ... }`，或者用 `match 值 {`，下面写 `some(x) => ...`、`none => ...`
+X has no `if let`: write `const x = value else { return ... }`, or `match value {` with `some(x) => ...` and `none => ...`
 const a: Option[I64] = some(1)
 if let some(x) = a {
     log("\{x}")
 }
 
 == f.closure_arrow X0020 改
-lambda 写成 `|x| 式子`
+write a lambda as `|x| expression`
 const a = [1].map(x => x + 1)
 log("\{a}")
 
 == f.closure_paren X0020 改
-lambda 写成 `|x| 式子`
+write a lambda as `|x| expression`
 const a = [1].map((x) => x + 1)
 log("\{a}")
 
 == f.closure_block X0020
-lambda 的主体只能是一个式子，不能是 `{ ... }`：先写一个 fn，再写 `|x| 名字(x)`
+the body of a lambda is one expression, not `{ ... }`: write a fn first, then `|x| name(x)`
 const a = [1].map(|x| { return x + 1 })
 log("\{a}")
 
 == f.closure_lambda X0020
-lambda 写成 `|x| 式子`
+write a lambda as `|x| expression`
 const a = [1].map(lambda x: x + 1)
 log("\{a}")
 
 == f.closure_var X0331
-例如 `items.map(|x| x * 2)`；要复用就写成一个 fn
+such as `items.map(|x| x * 2)`; to use it again write a fn
 const f = |x| x + 1
 log("\{f(1)}")
 
@@ -400,66 +400,66 @@ const a = [1, 2, 3]
 log("\{a[0..2]}")
 
 == f.as_cast X0020
-X 没有 `as` 转换：数字用 `widen(x)`（不会丢信息）或 `narrow[类型](x)?`，小数取整用 `round(x: 值)?`，变成文字写 `"\{x}"`
+X has no `as` conversion: for numbers use `widen(x)` (loses nothing) or `narrow[Type](x)?`, to round use `round(x: value)?`, for text write `"\{x}"`
 const a = 1
 const b = a as F64
 log("\{b}")
 
 == f.call_cast X0175
-整数变小数写 `narrow[F64](x)?`；文字变小数写 `text.parse_float(s)?`（`use std.text`）
+to turn a whole number into a fraction write `narrow[F64](x)?`; for text `text.parse_float(s)?` (`use std.text`)
 const a = 1
 const b = F64(a)
 log("\{b}")
 
 == f.int_fn X0170
-文字变成整数写 `text.parse_int(s)?`（`use std.text`）；小数取整写 `round(x: 值)?`
+to turn text into a whole number write `text.parse_int(s)?` (`use std.text`); to round a fraction `round(x: value)?`
 const b = int("1")
 log("\{b}")
 
 == f.parse X0330
-写成 `text.parse_int(s)?`，小数用 `text.parse_float(s)?`，文件开头写 `use std.text`
+write `text.parse_int(s)?`, or `text.parse_float(s)?` for a fraction, with `use std.text` at the top of the file
 const b = "1".parse()
 log("\{b}")
 
 == f.map_lit X0020
-X 没有映射的字面量：先写 `var m: Map[String, I64] = Map.new()`，再 `m.insert(key: ..., value: ...)`；记录写成 `类型 { 字段: 值 }`
+X has no map literals: write `var m: Map[String, I64] = Map.new()`, then `m.insert(key: ..., value: ...)`; write a record as `Type { field: value }`
 const m = {"a": 1}
 log("\{m}")
 
 == f.map_get_idx X0006
-先把字符串放进一个 const，再插入它
+put the string in a const first, then insert the const
 const m: Map[String, I64] = Map.new()
 log("\{m["a"]}")
 
 == f.map_set_idx X0330
-取值用 `m.get(键)`，它返回 Option；放进去用 `m.insert(key: 键, value: 值)`
+get a value with `m.get(key)`, which returns an Option, and put one in with `m.insert(key: key, value: value)`
 var m: Map[String, I64] = Map.new()
 set m["a"] = 1
 log("\{m}")
 
 == f.map_ctor X0175
-空的映射写 `Map.new()`，声明时写上类型：`var m: Map[String, I64] = Map.new()`
+write an empty map as `Map.new()` and give the type in the declaration: `var m: Map[String, I64] = Map.new()`
 var m = Map()
 m.insert(key: "a", value: 1)
 log("\{m}")
 
 == f.await X0020 改
-X 不写 await：直接调用，需要等的时候自己会等
+X has no await: call the function directly; it waits by itself when it has to
 const a = await 1
 log("\{a}")
 
 == f.sleep X0170
-等一会儿写 `wait 1s`
+to wait write `wait 1s`
 sleep(1)
 
 == f.in_op X0020
-看列表里有没有，写 `xs.contains(x)`；映射写 `m.contains(键)`，数的范围写 `0 <= x and x < 9`
+to look for an item in a list write `xs.contains(x)`, in a map `m.contains(key)`, in a range of numbers `0 <= x and x < 9`
 if 1 in [1] {
     log("a")
 }
 
 == f.chain_cmp X0302
-拆成两个比较再用 and 连接，例如 a < b and b < c
+split it into two comparisons joined with and, such as a < b and b < c
 const a = 1
 if 0 < a < 3 {
     log("a")
@@ -471,78 +471,78 @@ const a = 2 ** 3
 log("\{a}")
 
 == f.dedup X0330 改
-X 里写作 `unique()`
+in X this is written `unique()`
 const a = [1, 1].dedup()
 log("\{a}")
 
 == f.rstrip X0330 改
-X 里写作 `trim_end()`
+in X this is written `trim_end()`
 log("a ".rstrip())
 
 == f.pass X0170
-什么都不做就留空，或者写一行注释；匹配的分支写 `_ => {}`
+to do nothing leave it empty or write a comment; in a match write `_ => {}`
 pass
 
 == f.var_colon_eq X0020 改
-声明写 `const 名字 = 值`；以后要改的写 `var`
+declare with `const name = value`, or `var` if it changes later
 a := 1
 log("\{a}")
 
 == f.typed_first X0020 改
-类型写在名字后面：`const 名字: 类型 = 值`，以后要改的写 `var`
+the type goes after the name: `const name: Type = value`, or `var` if it changes later
 I64 a = 1
 log("\{a}")
 
 == f.positional X0201
-写成 名字: 值，例如 move(x: 1, y: 2)
+write name: value, such as move(x: 1, y: 2)
 const m = clampit(1, 2)
 log("\{m}")
 
 == f.kwargs_eq X0020 改
-参数写成 `名字: 值`
+write an argument as `name: value`
 const m = clampit(a=1, b=2)
 log("\{m}")
 
 == f.record_paren X0175
-记录用花括号写，每个字段写名字：`P { 字段: 值 }`
+write a record with braces and the name of each field: `P { field: value }`
 const p = P(x: 1)
 log("\{p}")
 
 == f.record_new X0020
-X 没有 new：记录写成 `类型 { 字段: 值 }`，空的映射写 `Map.new()`
+X has no new: write a record as `Type { field: value }` and an empty map as `Map.new()`
 const p = new P()
 log("\{p}")
 
 == f.record_eq X0020 改
-字段写成 `名字: 值`
+write a field as `name: value`
 const p = P { x = 1 }
 log("\{p}")
 
 == f.record_spread X0020
-X 没有 `..其余字段`：先 `var 新的 = 旧的`，再 `set 新的.字段 = 值`；记录按值复制，旧的不变
+X has no `..rest`: write `var new = old`, then `set new.field = value`; records are copied by value, so the old one stays the same
 const q = P { x: 1 }
 const p = P { ..q, x: 2 }
 log("\{p}")
 
 == f.choice_colons X0020 改
-X 用点：`模块.名字`、`类型.分支`
+X uses a dot: `module.name`, `Type.case`
 const c = C::red
 log("\{c}")
 
 == f.choice_bare X0170 改
-选择的分支要写上类型：`C.red`；只有 `match` 里可以直接写 `red`
+a case of a choice needs its type: `C.red`; only `match` can use `red` alone
 const c = red
 log("\{c}")
 
 == f.switch X0012
-块用花括号：把上一行末尾的 `:` 换成 `{`，块结束时另起一行写 `}`
+blocks use braces: change the `:` at the end of the line above to `{`, and close the block with `}` on a new line
 switch 1 {
     case 1:
         log("a")
 }
 
 == f.match_case X0020 改
-分支前面不写 case：`分支 => 式子`
+no case before a case: `case => expression`
 const c = C.red
 match c {
     case red => log("a")
@@ -550,7 +550,7 @@ match c {
 }
 
 == f.match_comma X0020 改
-字段、分支各占一行，行尾不写逗号
+put each field or case on a line of its own, with no comma at the end
 const c = C.red
 match c {
     red => log("a"),
@@ -558,7 +558,7 @@ match c {
 }
 
 == f.match_brace1 X0020
-`{` 后面要换行，语句各占一行；只有一个式子时不写花括号：`分支 => 式子`
+start a new line after `{` and put each statement on its own line; for a single expression leave out the braces: `case => expression`
 const c = C.red
 match c {
     red => { log("a") }
@@ -566,205 +566,205 @@ match c {
 }
 
 == f.return_paren X0021 改
-一行只写一件事，换行就是语句的结束
+write one thing per line; the end of the line ends the statement
 return;
 
 == f.do_while X0020
-`do` 后面是一个可撤销的调用，不是循环：循环写 `while 条件 {`
+`do` is followed by an undoable call, it is not a loop: write a loop as `while condition {`
 do {
     log("a")
 } while true
 
 == f.del X0020
-从列表里去掉第 i 项写 `xs.remove(i)`，从映射里去掉写 `m.remove(键)`
+to remove item i from a list write `xs.remove(i)`, from a map `m.remove(key)`
 var a = [1]
 del a[0]
 log("\{a}")
 
 == f.multi_assign X0020
-一行只能声明一个名字，分成几行写
+declare one name per line; split this into several lines
 var a, b = 1, 2
 log("\{a}\{b}")
 
 == f.const_reassign X0712
-要修改就把它声明成 var
+to change it, declare it with var
 const a = 1
 set a = 2
 log("\{a}")
 
 == f.no_set X0102 改
-在这一行开头加上 set，例如 set count = count + 1；声明新变量用 const 或 var
+start the line with set, such as set count = count + 1; to declare a new variable use const or var
 var a = 1
 a = 2
 log("\{a}")
 
 == f.field_no_set X0102 改
-在这一行开头加上 set，例如 set count = count + 1；声明新变量用 const 或 var
+start the line with set, such as set count = count + 1; to declare a new variable use const or var
 var p = P { x: 1 }
 p.x = 2
 log("\{p}")
 
 == f.eqeqeq X0020 改
-相等写作 `==`
+write equality as `==`
 if 1 === 1 {
     log("a")
 }
 
 == f.triple_quote X0002
-字符串只能写在一行里；多行文字请用 `\\` 开头的多行字符串
+a string must fit on one line; for several lines of text, start each line with `\\`
 const s = """a
 b"""
 log(s)
 
 == f.min_fn X0201
-写成 名字: 值，例如 move(x: 1, y: 2)
+write name: value, such as move(x: 1, y: 2)
 log("\{min(1, 2)}")
 
 == f.abs_fn X0170
-写成 `math.abs(x)`，文件开头写 `use std.math`
+write `math.abs(x)`, with `use std.math` at the top of the file
 log("\{abs(1)}")
 
 == f.upper X0330 改
-X 里写作 `upper()`
+in X this is written `upper()`
 log("a".toUpperCase())
 
 == f.trim_ X0330 改
-X 里写作 `trim()`
+in X this is written `trim()`
 log("a".strip())
 
 == f.includes X0006
-先把字符串放进一个 const，再插入它
+put the string in a const first, then insert the const
 log("\{"a".includes("a")}")
 
 == f.substr X0201
-写成 名字: 值，例如 move(x: 1, y: 2)
+write name: value, such as move(x: 1, y: 2)
 log("abc".substring(0, 1))
 
 == f.indexof X0006
-先把字符串放进一个 const，再插入它
+put the string in a const first, then insert the const
 log("\{"abc".indexOf("b")}")
 
 == f.replace_ X0201
-写成 名字: 值，例如 move(x: 1, y: 2)
+write name: value, such as move(x: 1, y: 2)
 log("abc".replace("a", "b"))
 
 == f.startswith X0006
-先把字符串放进一个 const，再插入它
+put the string in a const first, then insert the const
 log("\{"abc".startsWith("a")}")
 
 == t.func X0020 改
-函数写作 `fn 名字(参数: 类型) -> 类型 {`
+write a function as `fn name(param: Type) -> Type {`
 func f() -> I64 {
     return 1
 }
 
 == t.def X0020 改
-函数写作 `fn 名字(参数: 类型) -> 类型 {`
+write a function as `fn name(param: Type) -> Type {`
 def f() -> I64 {
     return 1
 }
 
 == t.function X0020 改
-函数写作 `fn 名字(参数: 类型) -> 类型 {`
+write a function as `fn name(param: Type) -> Type {`
 function f() {
     log("a")
 }
 
 == t.fn_colon_ret X0020 改
-返回类型写作 `-> 类型`
+write the return type as `-> Type`
 fn f(): I64 {
     return 1
 }
 
 == t.fn_eq X0020
-函数体写在花括号里：`{` 换行，`return 值` 换行，`}`
+the body of a function goes in braces: `{`, a new line, `return value`, a new line, `}`
 fn f() -> I64 = 1
 
 == t.fn_noparamtype X0020
-写成 `名字: 类型`，例如 `count: I64`
+write `name: Type`, such as `count: I64`
 fn f(a) {
     log("\{a}")
 }
 
 == t.fn_implicit_ret X0340
-在每条路径的最后写 `return 值`；确实走不到的地方写 `fail("原因")`
+end every path with `return value`; where the code can never get to, write `fail("reason")`
 fn f() -> I64 {
     1
 }
 
 == t.fn_default X0020
-参数没有默认值：把参数写成 `Option[类型]`，在函数里用 `unwrap_or`；或者另写一个参数少的函数
+parameters have no default values: make the parameter an `Option[Type]` and use `unwrap_or` in the function, or write another function with fewer parameters
 fn f(a: I64 = 1) {
     log("\{a}")
 }
 
 == t.fn_void X0101 改
-没有返回值时不写 `-> 类型`；在 `Result`、`Option` 里写 `Unit`
+for no return value leave out `-> Type`; inside `Result` and `Option` write `Unit`
 fn f() -> void {
     log("a")
 }
 
 == t.fn_mut X0020 改
-参数不能改，直接写 `名字: 类型`；要改就先 `var 新名字 = 参数`
+parameters cannot be changed, so write just `name: Type`; to change it, start with `var new_name = param`
 fn f(mut a: I64) {
     log("\{a}")
 }
 
 == t.fn_ref X0001 改
-X 没有引用，直接写后面的名字
+X has no references; write just the name after it
 fn f(a: &String) {
     log(a)
 }
 
 == t.fn_async X0020 改
-X 不分 async：普通的函数就能等，直接写 `fn`
+X has no async: ordinary functions can wait, so write just `fn`
 async fn f() {
     log("a")
 }
 
 == t.fn_generic X0020 改
-类型参数写在方括号里：`List[I64]`、`fn 名字[T](...)`
+type parameters go in square brackets: `List[I64]`, `fn name[T](...)`
 fn f<T>(a: T) {
     log("a")
 }
 
 == t.fn_func X0020
-函数不能当作参数、不能存起来：lambda 只能直接传给内置方法，例如 `xs.map(|x| x * 2)`。要按情况做不同的事，用一个 `choice` 和 `match`
+a function cannot be a parameter or be stored: a lambda can only be passed directly to a built-in method, such as `xs.map(|x| x * 2)`. To do different things in different cases use a `choice` and `match`
 fn f(g: fn(I64) -> I64) -> I64 {
     return g(1)
 }
 
 == t.struct X0020 改
-有几个字段的类型写作 `record`，上一行写 `///` 说明
+write a type with several fields as `record`, with a `///` description on the line above
 struct A {
     x: I64
 }
 
 == t.class X0020
-X 没有类：只有数据的写作 `record`；有状态、有操作的写作 `strand 名字 @1 {`
+X has no classes: for data only write `record`; for state and operations write `strand Name @1 {`
 class A {
     x: I64
 }
 
 == t.type X0020
-X 没有类型别名：要一种不会混用的新类型，写 `distinct UserId = I64`
+X has no type aliases: for a new type that cannot be mixed up write `distinct UserId = I64`
 type A = I64
 
 == t.enum X0020 改
-几种情况之一写作 `choice`，每个分支一行
+write one of several alternatives as `choice`, one case per line
 enum A {
     b
     c
 }
 
 == t.trait X0020
-接口写作 `interface 名字 @1 {`
+write an interface as `interface Name @1 {`
 trait A {
     fn f()
 }
 
 == t.impl X0020
-方法一个一个写，不放在一起：`fn (p: 类型) 名字(参数: 类型) -> 类型 {`；线提供的接口写在线里，用 `give`
+write methods one by one, not in a group: `fn (p: Type) name(param: Type) -> Type {`; an interface that a strand provides goes in the strand, with `give`
 /// a
 record A {
     x: I64
@@ -776,39 +776,39 @@ impl A {
 }
 
 == t.import X0020
-引入写作 `use std.math`，用的时候写 `math.max(...)`
+write an import as `use std.math`, then use `math.max(...)`
 import std.math
 
 == t.from_import X0020
-写成 `use std.math`，用的时候写 `math.max(...)`
+write `use std.math`, then `math.max(...)`
 from std import math
 
 == t.use_colons X0020
-X 用点：`模块.名字`、`类型.分支`
+X uses a dot: `module.name`, `Type.case`
 use std::math
 
 == t.use_brace X0020
-一个模块写一行 `use`，不能一次引入几个，也不能只引入其中的名字：`use std.math`，用的时候写 `math.max(...)`
+write one `use` line per module; you cannot import several at once or only some of its names: `use std.math`, then `math.max(...)`
 use std.{math, text}
 
 == t.use_str X0020
-模块的名字不加引号，用点隔开：`use std.math`
+a module name has no quotes, and its parts are joined with dots: `use std.math`
 use "std/math"
 
 == t.export X0020
-让别的模块能用，写作 `pub`
+to let other modules use it write `pub`
 export fn f() {
     log("a")
 }
 
 == t.public X0020
-让别的模块能用，写作 `pub`
+to let other modules use it write `pub`
 public fn f() {
     log("a")
 }
 
 == t.rec_comma X0020 改
-字段、分支各占一行，行尾不写逗号
+put each field or case on a line of its own, with no comma at the end
 /// a
 record A {
     x: I64,
@@ -816,26 +816,26 @@ record A {
 }
 
 == t.rec_nocolon X0020 改
-字段写成 `名字: 类型`
+write a field as `name: Type`
 /// a
 record A {
     x I64
 }
 
 == t.rec_default X0020
-记录的字段没有默认值：写一个函数来做这个记录，默认值写在函数里
+fields of a record have no default values: write a function that makes the record and put the defaults there
 /// a
 record A {
     x: I64 = 1
 }
 
 == t.choice_pipe X0020
-写成 `choice 名字 {`（几种情况）或 `record 名字 {`（几个字段），每个分支、字段一行
+write `choice Name {` for alternatives or `record Name {` for fields, with each case or field on its own line
 /// a
 choice A = b | c
 
 == t.choice_comma X0020 改
-字段、分支各占一行，行尾不写逗号
+put each field or case on a line of its own, with no comma at the end
 /// a
 choice A {
     b,
@@ -843,39 +843,39 @@ choice A {
 }
 
 == t.choice_paren X0103
-每一项都要先起名字，再写类型：`名字: I64`
+every item needs a name before its type: `name: I64`
 /// a
 choice A {
     b(I64)
 }
 
 == t.let_top X0020 改
-文件最外层的常量写作 `const`
+write a constant at the top level of a file as `const`
 let A = 1
 
 == t.var_top X0020
-文件最外层只能写 `const`：会变的值写在线里，用 `var` 或 `keep`
+only `const` is allowed at the top level of a file: keep changing values in a strand, with `var` or `keep`
 var a = 1
 
 == t.decor X0020
-X 没有装饰器：给大模型用的工具写成线里的 `tool`，说明写在上一行的 `///` 里
+X has no decorators: write a tool for the model as `tool` in a strand, with its description in `///` on the line above
 @tool
 fn f() {
     log("a")
 }
 
 == t.actor X0020
-有状态、能单独换掉的一部分写作 `strand 名字 @1 {`
+write a part that has state and can be replaced on its own as `strand Name @1 {`
 actor A {
 }
 
 == t.service X0020
-有状态、能单独换掉的一部分写作 `strand 名字 @1 {`
+write a part that has state and can be replaced on its own as `strand Name @1 {`
 service A {
 }
 
 == t.s_nover X0020 改
-线、接口、膜都要写版本：`A @1 {`
+strands, interfaces and membranes need a version: `A @1 {`
 /// a
 strand A {
     /// b
@@ -885,7 +885,7 @@ strand A {
 }
 
 == t.s_nodoc X0901
-在它上一行写 `/// 说明`；文档注释会成为给模型看的说明
+write `/// description` on the line above it; doc comments become the descriptions that models read
 /// a
 strand A @1 {
     tool f() -> I64 {
@@ -894,7 +894,7 @@ strand A @1 {
 }
 
 == t.s_this X0170 改
-线的字段直接写名字，也可以写 `self.名字`
+use the name of the field directly, or `self.name`
 /// a
 strand A @1 {
     var n: I64 = 0
@@ -905,7 +905,7 @@ strand A @1 {
 }
 
 == t.s_pub X0023
-线通过 need / give 被使用，不通过 use
+strands are used through need and give, not through use
 /// a
 pub strand A @1 {
     /// b
@@ -915,7 +915,7 @@ pub strand A @1 {
 }
 
 == t.s_async X0020 改
-X 不分 async：直接写 `tool` 或 `fn`
+X has no async: write just `tool` or `fn`
 /// a
 strand A @1 {
     /// b
@@ -925,7 +925,7 @@ strand A @1 {
 }
 
 == t.s_init X0020
-声明时就要写初值，例如 `var n: I64 = 0`；还没有值的写成 `Option`，初值是 `none`
+a declaration needs an initial value, such as `var n: I64 = 0`; if there is no value yet, make it an `Option` and start with `none`
 /// a
 strand A @1 {
     var n: I64
@@ -935,7 +935,7 @@ strand A @1 {
 }
 
 == t.s_impl X0020
-不用另写一块：在 `weave { ... }` 里写 `provide 键 = self`，再在线里直接写接口的 `fn` 和 `act`
+no separate block is needed: write `provide key = self` in `weave { ... }`, then the `fn` and `act` of the interface directly in the strand
 /// a
 strand A @1 {
     impl X {
@@ -943,7 +943,7 @@ strand A @1 {
 }
 
 == t.s_need_nover X0020
-写上接口的版本：`Http@1`
+add the version of the interface: `Http@1`
 use std.net
 /// a
 strand A @1 {
@@ -955,7 +955,7 @@ strand A @1 {
 }
 
 == t.s_cancel X0170
-要拒绝，就让函数返回 `Result`，写 `return err(原因)`；已经用 `do` 做了的事会自动撤回
+to refuse, let the function return `Result` and write `return err(reason)`; what was already done with `do` is undone
 /// a
 strand A @1 {
     /// b
@@ -966,7 +966,7 @@ strand A @1 {
 }
 
 == t.s_nofire X0411
-写成 `fire 调用 compensate 补救动作`；确实没有补救办法就写 `compensate none`
+write `fire call compensate remedy`; if there really is no remedy write `compensate none`
 use std.fs
 /// a
 strand A @1 {
@@ -978,7 +978,7 @@ strand A @1 {
 }
 
 == t.s_storeref X0710
-写成 `copy(值)`，把它复制进线的内存区（types.md 7.1）
+write `copy(value)` to copy it into the memory of the strand (types.md 7.1)
 /// a
 strand A @1 {
     keep n: List[String] = []
@@ -989,19 +989,19 @@ strand A @1 {
 }
 
 == t.s_test X0020
-检查写成 `expect 条件`，只能写在测试里；普通代码里条件不成立就 `fail("原因")`
+write a check as `expect condition`, only in tests; in ordinary code use `fail("reason")` when the condition is false
 test "a" {
     assert 1 == 1
 }
 
 == t.s_test2 X0201
-写成 名字: 值，例如 move(x: 1, y: 2)
+write name: value, such as move(x: 1, y: 2)
 test "a" {
     assert_eq(1, 1)
 }
 
 == t.s_during_else X0451
-它可能不在；写成 `during folder { ... }`，依赖在时才执行
+it may be absent; in `during folder { ... }` the code only runs while it is there
 use std.fs
 /// a
 strand A @1 {
@@ -1012,40 +1012,40 @@ strand A @1 {
     }
 }
 == f.cn_comma X0001 改
-这不是英文的符号，换成 `,`
+this is not an ASCII symbol; use `,`
 const xs = [1，2]
 log("\{xs}")
 
 == f.cn_quotes X0001 改
-字符串用英文的双引号 `"`
+write strings with the plain double quote `"`
 log(“abc”)
 
 == f.cn_paren X0001 改
-这不是英文的符号，换成 `(`
+this is not an ASCII symbol; use `(`
 log（"a"）
 
 == f.ge X0001 改
-这不是英文的符号，换成 `>=`
+this is not an ASCII symbol; use `>=`
 if 2 ≥ 1 {
     log("a")
 }
 
 == f.own_first X0170 改
-是不是想写 `total`？
+did you mean `total`?
 const total = 1
 log("\{totla}")
 
 == f.own_and_habit X0170
-是不是想写 `sizes`？也可能是：长度写成 `x.len()`
+did you mean `sizes`? It could also be: write the length as `x.len()`
 const sizes = [1]
 log("\{size}")
 
 == f.sleep_1s X0170
-等一会儿写 `wait 1s`
+to wait write `wait 1s`
 sleep(1s)
 
 == t.std_floor X0170
-取整不用引入：`floor(x: 值)?`；留几位小数写 `math.floor_to(x: 值, digits: 2)`
+rounding needs no import: `floor(x: value)?`; to keep some decimals write `math.floor_to(x: value, digits: 2)`
 use std.math
 
 fn f() -> F64 {
@@ -1053,7 +1053,7 @@ fn f() -> F64 {
 }
 
 == t.std_json X0170 改
-X 里写作 `encode`
+in X this is written `encode`
 use std.json
 
 fn f() -> String {
@@ -1061,7 +1061,7 @@ fn f() -> String {
 }
 
 == t.std_read X0170
-文件要通过依赖读写：线里写 `need folder: fs.Folder@1`，再 `folder.read_text(路径)?`；有没有这个文件用 `folder.about(路径)`
+files are read and written through a dependency: write `need folder: fs.Folder@1` in the strand, then `folder.read_text(path)?`; to see whether a file exists use `folder.about(path)`
 use std.fs
 
 fn f() -> String {
@@ -1069,7 +1069,7 @@ fn f() -> String {
 }
 
 == t.py_method X0020 改
-参数里不写 self：线的工具和函数直接用字段的名字；给类型写的方法写成 `fn (p: 类型) 名字(参数: 类型) -> 类型 {`
+leave out self: tools and functions of a strand use the names of its fields directly; write a method of a type as `fn (p: Type) name(param: Type) -> Type {`
 /// 甲。
 strand A @1 {
     /// 乙。
@@ -1079,7 +1079,7 @@ strand A @1 {
 }
 
 == t.opt_bool X0320
-有没有值写 `x.is_some()`；要用里面的值，写 match 或者 `const v = x else { ... }`
+to test whether there is a value write `x.is_some()`; to use the value, write match or `const v = x else { ... }`
 fn f(xs: List[I64]) {
     if xs.first() {
         log("a")
@@ -1087,11 +1087,11 @@ fn f(xs: List[I64]) {
 }
 
 == f.web_socket X0170
-WebSocket 要先写依赖 `need chat: net.Socket@1`（`use std.net`），再 `fire chat.connect(net.Request.get(网址))? compensate none`
+for a WebSocket, declare the dependency `need chat: net.Socket@1` (`use std.net`), then `fire chat.connect(net.Request.get(url))? compensate none`
 const ws = WebSocket("wss://example.com")
 log("\{ws}")
 
 == f.event_source X0170
-边收边读要先写依赖 `need live: net.Live@1`（`use std.net`），收到的一块块交给 `net.EventReader` 拆成事件
+to read while receiving, declare the dependency `need live: net.Live@1` (`use std.net`), and let `net.EventReader` split the chunks into events
 const s = EventSource("https://example.com")
 log("\{s}")

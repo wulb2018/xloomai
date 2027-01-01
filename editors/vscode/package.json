@@ -1,7 +1,7 @@
 {
     "name": "x-lang",
-    "displayName": "X 语言",
-    "description": "X 语言：语法高亮、诊断、悬停、跳转、补全、参数提示、大纲、格式化",
+    "displayName": "X Language",
+    "description": "X Language: syntax highlighting, diagnostics, hover, go to definition, completion, parameter hints, outline and formatting",
     "version": "0.1.1",
     "publisher": "xloomai",
     "private": true,
@@ -16,7 +16,7 @@
     "capabilities": {
         "untrustedWorkspaces": {
             "supported": "limited",
-            "description": "不受信任的工作区不能指定要运行哪个 `x` 程序。",
+            "description": "An untrusted workspace cannot choose which `x` program to run.",
             "restrictedConfigurations": ["x.path"]
         },
         "virtualWorkspaces": false
@@ -31,7 +31,7 @@
             },
             {
                 "id": "x-pack",
-                "aliases": ["X 包清单"],
+                "aliases": ["X manifest"],
                 "filenames": ["x.pack"],
                 "configuration": "./pack-language-configuration.json"
             }
@@ -55,12 +55,12 @@
                     "type": "string",
                     "default": "x",
                     "scope": "machine-overridable",
-                    "description": "`x` 程序的路径。只写 `x` 时从环境变量 PATH 里找。"
+                    "description": "Path of the `x` program. With just `x`, it is found through PATH."
                 },
                 "x.trace": {
                     "type": "boolean",
                     "default": false,
-                    "description": "把和语言服务器之间的消息写进“输出”面板的 X 一栏，排查问题时用。"
+                    "description": "Write the messages to and from the language server to the X channel of the Output panel, for troubleshooting."
                 }
             }
         },
@@ -72,7 +72,7 @@
             }
         },
         "commands": [
-            { "command": "x.restartServer", "title": "X: 重新启动语言服务器" }
+            { "command": "x.restartServer", "title": "X: Restart language server" }
         ]
     }
 }

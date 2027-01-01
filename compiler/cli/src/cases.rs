@@ -84,22 +84,22 @@ fn parse_header(src: &str) -> Result<Header, String> {
                     let rest = rest.trim();
                     let (code, line) = match rest.split_once('@') {
                         Some((c, l)) => {
-                            let l = l.trim().parse::<u32>().map_err(|_| format!("`expect: {value}` 里的行号不是整数"))?;
+                            let l = l.trim().parse::<u32>().map_err(|_| format!("the line number in `expect: {value}` is not an integer"))?;
                             (c.trim(), Some(l))
                         }
                         None => (rest, None),
                     };
                     let valid = code.len() == 5 && code.starts_with('X') && code[1..].chars().all(|c| c.is_ascii_digit());
                     if !valid {
-                        return Err(format!("`expect: {value}` 里的错误码格式不对，应为 X 加 4 位数字"));
+                        return Err(format!("the error code in `expect: {value}` is malformed; write X followed by 4 digits"));
                     }
                     if x_syntax::diag::WARNINGS.contains(&code) != warning {
-                        let (is, want) = if warning { ("错误", "error") } else { ("警告", "warning") };
-                        return Err(format!("`expect: {value}`：{code} 是{is}，应写成 `expect: {want} {code}`"));
+                        let (is, want) = if warning { ("an error", "error") } else { ("a warning", "warning") };
+                        return Err(format!("`expect: {value}`: {code} is {is}, so write `expect: {want} {code}`"));
                     }
                     h.errors.push(Expected { code: code.to_string(), line });
                 } else {
-                    return Err(format!("看不懂 `expect: {value}`；应为 `ok`、`error XNNNN [@ 行号]` 或 `warning XNNNN [@ 行号]`"));
+                    return Err(format!("cannot read `expect: {value}`; write `ok`, `error XNNNN [@ line]` or `warning XNNNN [@ line]`"));
                 }
             }
             _ => {}
@@ -121,18 +121,18 @@ fn compare(expected: &[Expected], diags: &[Diag]) -> Vec<String> {
         let found = diags.iter().any(|d| d.code == e.code && e.line.map_or(true, |l| d.line == l));
         if !found {
             match e.line {
-                Some(l) => problems.push(format!("期望第 {l} 行报 {}，但没有报", e.code)),
-                None => problems.push(format!("期望报 {}，但没有报", e.code)),
+                Some(l) => problems.push(format!("expected {} on line {l}, but it was not reported", e.code)),
+                None => problems.push(format!("expected {}, but it was not reported", e.code)),
             }
         }
     }
     for d in diags {
         if !expected.iter().any(|e| e.code == d.code) {
-            problems.push(format!("意外的诊断 {}:{}: {} {}", d.line, d.col, d.code, d.message));
+            problems.push(format!("unexpected diagnostic {}:{}: {} {}", d.line, d.col, d.code, d.message));
         }
     }
     if !problems.is_empty() && !diags.is_empty() {
-        problems.push("实际诊断：".into());
+        problems.push("actual diagnostics:".into());
         for d in diags {
             problems.push(format!("  {}:{}: {} {}", d.line, d.col, d.code, d.message));
         }
@@ -148,7 +148,7 @@ fn stage_of(h: &Header) -> Result<String, Outcome> {
     if STAGES.contains(&stage.as_str()) {
         Ok(stage)
     } else {
-        Err(Outcome::Skip(format!("阶段 `{stage}` 尚未实现")))
+        Err(Outcome::Skip(format!("stage `{stage}` is not implemented yet")))
     }
 }
 
@@ -159,16 +159,16 @@ fn run_file_case(path: &Path) -> Outcome {
     };
     let h = match parse_header(&src) {
         Ok(h) => h,
-        Err(e) => return Outcome::Fail(vec![format!("用例头格式错误：{e}")]),
+        Err(e) => return Outcome::Fail(vec![format!("the case header is malformed: {e}")]),
     };
     if !h.has_case {
-        return Outcome::Fail(vec!["用例头格式错误：缺少 `// case: 说明`".into()]);
+        return Outcome::Fail(vec!["the case header is malformed: `// case: description` is missing".into()]);
     }
     if h.ok == !h.errors.is_empty() {
         return Outcome::Fail(vec![if h.ok {
-            "用例头格式错误：`expect: ok` 不能和 `expect: error` 同时出现".into()
+            "the case header is malformed: `expect: ok` and `expect: error` cannot be used together".into()
         } else {
-            "用例头格式错误：缺少 `// expect: ...`".into()
+            "the case header is malformed: `// expect: ...` is missing".into()
         }]);
     }
     if path.extension().is_some_and(|e| e == "xir") {
@@ -240,16 +240,16 @@ fn lower_diags(name: &str) -> Result<LowerResult, String> {
         }
         for (u, ds) in &l.invalid {
             for d in ds {
-                problems.push(format!("降级生成的单元 {u}（xir {tag}）没有通过 XIR 校验：{} {}", d.code, d.message));
+                problems.push(format!("the lowered unit {u} (xir {tag}) does not pass the XIR check: {} {}", d.code, d.message));
             }
         }
         for u in &l.units {
             let first = x_xir::print(u);
             let (again, more) = x_xir::check(&first);
             if let Some(d) = more.first() {
-                problems.push(format!("降级生成的单元 {}（xir {tag}）打印后再读入时报错：{}:{}: {} {}", u.name, d.line, d.col, d.code, d.message));
+                problems.push(format!("the lowered unit {} (xir {tag}) fails when it is printed and read again: {}:{}: {} {}", u.name, d.line, d.col, d.code, d.message));
             } else if x_xir::print(&again) != first {
-                problems.push(format!("降级生成的单元 {}（xir {tag}）打印后再读入、再打印，结果不同", u.name));
+                problems.push(format!("the lowered unit {} (xir {tag}) differs when it is printed, read and printed again", u.name));
             }
         }
     }
@@ -261,14 +261,14 @@ fn lower_diags(name: &str) -> Result<LowerResult, String> {
 fn run_fmt_case(path: &Path, h: &Header, src: &str) -> Outcome {
     let out = match x_fmt::format(src) {
         Ok(s) => s,
-        Err(x_fmt::Error::Internal(e)) => return Outcome::Fail(vec![format!("格式化器的缺陷：{e}")]),
+        Err(x_fmt::Error::Internal(e)) => return Outcome::Fail(vec![format!("bug in the formatter: {e}")]),
         Err(x_fmt::Error::Source(diags)) => {
             let problems = compare(&h.errors, &diags);
             return if problems.is_empty() { Outcome::Pass } else { Outcome::Fail(problems) };
         }
     };
     if !h.ok {
-        return Outcome::Fail(vec!["期望整理不了，但整理成功了".into()]);
+        return Outcome::Fail(vec!["formatting should have failed, but it succeeded".into()]);
     }
     let mut want_path = path.as_os_str().to_owned();
     want_path.push(".fmt");
@@ -289,10 +289,10 @@ fn run_fmt_case(path: &Path, h: &Header, src: &str) -> Outcome {
         loop {
             let (a, b) = (g.next(), w.next());
             if a != b {
-                let show = |s: Option<&str>| s.map_or("（文件到这里已经结束）".to_string(), |s| format!("`{s}`"));
-                problems.push(format!("整理的结果从第 {line} 行起和期望不同"));
-                problems.push(format!("  期望：{}", show(b)));
-                problems.push(format!("  实际：{}", show(a)));
+                let show = |s: Option<&str>| s.map_or("(the file ends here)".to_string(), |s| format!("`{s}`"));
+                problems.push(format!("the formatted text differs from the expected one from line {line} on"));
+                problems.push(format!("  expected: {}", show(b)));
+                problems.push(format!("  actual: {}", show(a)));
                 break;
             }
             line += 1;
@@ -300,8 +300,8 @@ fn run_fmt_case(path: &Path, h: &Header, src: &str) -> Outcome {
     }
     match x_fmt::format(&out) {
         Ok(again) if again == out => {}
-        Ok(_) => problems.push("把结果再整理一次，又有变化".into()),
-        Err(_) => problems.push("整理的结果自己整理不了".into()),
+        Ok(_) => problems.push("formatting the result again changes it".into()),
+        Err(_) => problems.push("the formatter cannot format its own result".into()),
     }
     if problems.is_empty() {
         Outcome::Pass
@@ -312,7 +312,7 @@ fn run_fmt_case(path: &Path, h: &Header, src: &str) -> Outcome {
 
 fn run_xir_case(h: &Header, src: &str) -> Outcome {
     if let Some(s) = h.stage.as_deref().filter(|s| *s != "xir") {
-        return Outcome::Fail(vec![format!("用例头格式错误：.xir 用例的阶段只能是 `xir`，这里是 `{s}`")]);
+        return Outcome::Fail(vec![format!("the case header is malformed: the stage of a .xir case can only be `xir`, this is `{s}`")]);
     }
     let (unit, diags) = x_xir::check(src);
     let mut problems = compare(&h.errors, &diags);
@@ -320,9 +320,9 @@ fn run_xir_case(h: &Header, src: &str) -> Outcome {
         let first = x_xir::print(&unit);
         let (again, more) = x_xir::check(&first);
         if let Some(d) = more.first() {
-            problems.push(format!("打印的结果再读入时报错：{}:{}: {} {}", d.line, d.col, d.code, d.message));
+            problems.push(format!("the printed result fails when it is read again: {}:{}: {} {}", d.line, d.col, d.code, d.message));
         } else if x_xir::print(&again) != first {
-            problems.push("打印的结果再读入、再打印，与第一次打印的不同".into());
+            problems.push("printing the result after reading it again gives different text".into());
         }
     }
     if problems.is_empty() {
@@ -350,7 +350,7 @@ fn run_pack_case(dir: &Path) -> Outcome {
     let pack = dir.join("x.pack");
     let root = match read(&pack).and_then(|s| parse_header(&s)) {
         Ok(h) => h,
-        Err(e) => return Outcome::Fail(vec![format!("x.pack 的用例头格式错误：{e}")]),
+        Err(e) => return Outcome::Fail(vec![format!("the case header of x.pack is malformed: {e}")]),
     };
     let mut files = Vec::new();
     files_under(dir, &mut files);
@@ -358,11 +358,11 @@ fn run_pack_case(dir: &Path) -> Outcome {
     for f in &files {
         let h = match read(f).and_then(|s| parse_header(&s)) {
             Ok(h) => h,
-            Err(e) => return Outcome::Fail(vec![format!("{}：用例头格式错误：{e}", rel(dir, f))]),
+            Err(e) => return Outcome::Fail(vec![format!("{}: the case header is malformed: {e}", rel(dir, f))]),
         };
         if f != &pack && (h.ok || h.has_case) {
             return Outcome::Fail(vec![format!(
-                "{}：`case:` 和 `expect: ok` 只能写在 x.pack 里，其他文件只写 `expect: error`",
+                "{}: `case:` and `expect: ok` only go in x.pack; other files only have `expect: error`",
                 rel(dir, f)
             )]);
         }
@@ -371,9 +371,9 @@ fn run_pack_case(dir: &Path) -> Outcome {
     let any_error = expected.iter().any(|(_, e)| !e.is_empty());
     if root.ok == any_error {
         return Outcome::Fail(vec![if root.ok {
-            "用例头格式错误：写了 `expect: ok`，又有文件写了 `expect: error`".into()
+            "the case header is malformed: there is `expect: ok`, but a file has `expect: error`".into()
         } else {
-            "用例头格式错误：x.pack 里要写 `// expect: ok`，或者在某个文件里写 `// expect: error ...`".into()
+            "the case header is malformed: write `// expect: ok` in x.pack, or `// expect: error ...` in one of the files".into()
         }]);
     }
     let stage = match stage_of(&root) {
@@ -381,7 +381,7 @@ fn run_pack_case(dir: &Path) -> Outcome {
         Err(o) => return o,
     };
     if stage == "fmt" {
-        return Outcome::Fail(vec!["用例头格式错误：阶段 `fmt` 只用于单文件用例".into()]);
+        return Outcome::Fail(vec!["the case header is malformed: stage `fmt` only works for single-file cases".into()]);
     }
     let mut actual: HashMap<PathBuf, Vec<Diag>> = HashMap::new();
     let mut problems = Vec::new();
@@ -422,7 +422,7 @@ fn run_pack_case(dir: &Path) -> Outcome {
     for (f, exp) in &expected {
         let got = actual.remove(&x_sema::abs_path(f)).unwrap_or_default();
         for p in compare(exp, &got) {
-            problems.push(format!("{}：{p}", rel(dir, f)));
+            problems.push(format!("{}: {p}", rel(dir, f)));
         }
     }
     if problems.is_empty() {
@@ -460,7 +460,7 @@ fn collect_cases(paths: &[&str]) -> Result<Vec<Case>, String> {
             out.push(Case::Pack(dir.to_path_buf()));
             return Ok(());
         }
-        let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: 无法读取目录：{e}", dir.display()))?;
+        let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: cannot read the directory: {e}", dir.display()))?;
         for entry in rd {
             let p = entry.map_err(|e| e.to_string())?.path();
             if p.is_dir() {
@@ -479,7 +479,7 @@ fn collect_cases(paths: &[&str]) -> Result<Vec<Case>, String> {
         } else if path.is_file() {
             out.push(Case::File(path.to_path_buf()));
         } else {
-            return Err(format!("{p}: 文件或目录不存在"));
+            return Err(format!("{p}: no such file or directory"));
         }
     }
     out.sort_by(|a, b| a.path().cmp(b.path()));
@@ -498,7 +498,7 @@ pub fn run(paths: &[&str]) -> ExitCode {
     for c in &cases {
         let (name, outcome) = match c {
             Case::File(p) => (display(p), run_file_case(p)),
-            Case::Pack(d) => (format!("{}/（包用例）", display(d)), run_pack_case(d)),
+            Case::Pack(d) => (format!("{}/ (package case)", display(d)), run_pack_case(d)),
         };
         match outcome {
             Outcome::Pass => {
@@ -507,7 +507,7 @@ pub fn run(paths: &[&str]) -> ExitCode {
             }
             Outcome::Skip(why) => {
                 skip += 1;
-                println!("SKIP {name}（{why}）");
+                println!("SKIP {name} ({why})");
             }
             Outcome::Fail(problems) => {
                 fail += 1;
@@ -518,7 +518,7 @@ pub fn run(paths: &[&str]) -> ExitCode {
             }
         }
     }
-    println!("\n共 {} 个用例：通过 {pass}，失败 {fail}，跳过 {skip}", cases.len());
+    println!("\n{}: {pass} passed, {fail} failed, {skip} skipped", crate::many(cases.len(), "case"));
     if fail == 0 {
         ExitCode::SUCCESS
     } else {

@@ -30,7 +30,7 @@ pub fn format(src: &str) -> Result<String, Error> {
     let tokens = lexed.tokens.clone();
     let chars: Vec<char> = body.chars().collect();
     let source = tree::Source::new(lexed, &chars);
-    let file = source.file().ok_or_else(|| Error::Internal("读不懂括号的结构".into()))?;
+    let file = source.file().ok_or_else(|| Error::Internal("cannot make sense of the brackets".into()))?;
     let mut out = print::block(&source, &file, 0);
     if !out.is_empty() {
         out.push('\n');
@@ -38,17 +38,17 @@ pub fn format(src: &str) -> Result<String, Error> {
 
     let again = lex(&out);
     if let Some(d) = again.diags.first().cloned().or_else(|| layout::check(&again.tokens)) {
-        return Err(Error::Internal(format!("整理后的第 {} 行报 {}：{}", d.line, d.code, d.message)));
+        return Err(Error::Internal(format!("line {} of the formatted text has {}: {}", d.line, d.code, d.message)));
     }
     if !again.comments.iter().map(|c| &c.text).eq(comments.iter().map(|c| &c.text)) {
-        return Err(Error::Internal("整理后的注释和原来不同".into()));
+        return Err(Error::Internal("the comments of the formatted text differ from the original".into()));
     }
     if !same_tokens(&tokens, &again.tokens) {
-        return Err(Error::Internal("整理后的词法单元和原来不同".into()));
+        return Err(Error::Internal("the tokens of the formatted text differ from the original".into()));
     }
     match parse(&again) {
         Ok((_, after)) if after == before => {}
-        _ => return Err(Error::Internal("整理后的语法树和原来不同".into())),
+        _ => return Err(Error::Internal("the syntax tree of the formatted text differs from the original".into())),
     }
 
     let crlf = body.find('\n').is_some_and(|i| body[..i].ends_with('\r'));

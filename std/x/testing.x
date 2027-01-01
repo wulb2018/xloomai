@@ -152,7 +152,7 @@ strand FakeFolder @1 {
     fn put_file(path: String, data: Bytes) {
         match store(path: path, data: data) {
             ok(_) => {}
-            err(e) => fail("假的文件夹里放不进 \{path}：\{e}")
+            err(e) => fail("cannot put \{path} into the fake folder: \{e}")
         }
     }
 
@@ -251,7 +251,7 @@ strand FakeFolder @1 {
     }
 
     fn place() -> String {
-        return "C:\\假的文件夹"
+        return "C:\\fake-folder"
     }
 
     fn can_write() -> Bool {
@@ -300,7 +300,7 @@ strand FakeFolder @1 {
 
     fn read(path: String, start: I64, len: I64) -> Result[Bytes, fs.FsErr] {
         if start < 0 or len < 0 {
-            fail("读 \{path} 的 start、len 不能是负数")
+            fail("start and len cannot be negative when reading \{path}")
         }
         const data = bytes_of(path)?
         if len > max_part {
@@ -484,7 +484,7 @@ strand FakeSystemFolder @1 {
 
     fn read(path: String, start: I64, len: I64) -> Result[Bytes, system.SystemErr] {
         if start < 0 or len < 0 {
-            fail("读 \{path} 的 start、len 不能是负数")
+            fail("start and len cannot be negative when reading \{path}")
         }
         planned()?
         const result = storage.read(path: path, start: start, len: len)
@@ -586,13 +586,13 @@ strand FakeProgram @1 {
     }
 
     fn place() -> String {
-        return "C:\\假的程序.exe"
+        return "C:\\fake-program.exe"
     }
 
     fn run(call: process.Call) -> Result[process.Output, process.ProcessErr] uses fire {
         seen.push(copy(call))
         return results.remove(0).unwrap_or(
-            err(process.ProcessErr.failed("测试没有准备第 \{seen.len()} 次运行的结果")),
+            err(process.ProcessErr.failed("the test has no result ready for run \{seen.len()}")),
         )
     }
 }

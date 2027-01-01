@@ -80,7 +80,7 @@ fn inspect(dir: &Path, tool: &str) -> &'static str {
 
 pub fn run(args: &[String]) -> ExitCode {
     if !args.is_empty() && args != ["--json"] {
-        eprintln!("用法：x doctor [--json]");
+        eprintln!("usage: x doctor [--json]");
         return ExitCode::from(2);
     }
     let exe = std::env::current_exe();
@@ -92,9 +92,9 @@ pub fn run(args: &[String]) -> ExitCode {
     let host = check("xhost");
     let test = check("xtest");
     if args.is_empty() {
-        println!("编译目标  {}", target().unwrap_or("unknown"));
+        println!("compile target  {}", target().unwrap_or("unknown"));
         println!("x run     xhost  {host}\nx test    xtest  {test}");
-        println!("仅检查同目录文件和目标头。未运行工具，未验证来源、ABI 或系统版本。");
+        println!("only the files in this directory and their target headers were checked; no tool was run, and their origin, ABI and the system version were not verified");
     } else {
         println!(
             "{}",

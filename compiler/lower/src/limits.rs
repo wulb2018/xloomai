@@ -25,7 +25,7 @@ pub fn place_text(e: &Expr) -> String {
         ExprKind::Field { base, name } => format!("{}.{}", place_text(base), name.name),
         ExprKind::Index { base, .. } => format!("{}[…]", place_text(base)),
         ExprKind::Paren(x) => place_text(x),
-        _ => "这个值".into(),
+        _ => "this value".into(),
     }
 }
 
@@ -98,9 +98,8 @@ impl Fl<'_, '_, '_, '_> {
         let bad = self.b.blk("limit_bad");
         self.b.brif(ok, good, &[], bad, &[]);
         self.b.switch_to(bad);
-        let of = if r.kind == RefineKind::Len { "的长度" } else { "" };
-        let gap = if what.ends_with('`') { " " } else { "" };
-        self.fail_text(&format!("{what}{gap}{of}应在 {} 之间", range_text(r)));
+        let what = if r.kind == RefineKind::Len { format!("the length of {what}") } else { what.to_string() };
+        self.fail_text(&format!("{what} must be in {}", range_text(r)));
         self.b.switch_to(good);
     }
 
@@ -161,7 +160,7 @@ impl Fl<'_, '_, '_, '_> {
     fn check_each(&mut self, header: Value, stride: u64, parts: &[(u64, &Ty, Option<&Type>)], what: &str) {
         let name = format!("x.limit.{}", self.cx.fresh_id());
         let parts: Vec<(u64, Ty, Type)> = parts.iter().filter_map(|(o, t, a)| Some((*o, (*t).clone(), (*a)?.clone()))).collect();
-        let each = format!("{what}里的项").replace("`里", "` 里");
+        let each = format!("an item in {what}");
         self.sub_fn(&name, FuncKind::Local, vec![MType::Ptr], vec![], None, move |fl, ps| {
             let n = fl.call_rt("x.rt.list_len", &[ps[0]], &[MType::I64])[0];
             let (head, i) = fl.b.block("limit_next", &[MType::I64]);

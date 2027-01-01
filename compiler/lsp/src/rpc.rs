@@ -27,10 +27,10 @@ pub fn read(r: &mut impl BufRead) -> io::Result<Option<Value>> {
             }
         }
     }
-    let n = len.filter(|n| *n <= MAX).ok_or_else(|| bad("消息头里没有有效的 Content-Length"))?;
+    let n = len.filter(|n| *n <= MAX).ok_or_else(|| bad("the message header has no valid Content-Length"))?;
     let mut body = vec![0; n];
     r.read_exact(&mut body)?;
-    serde_json::from_slice(&body).map(Some).map_err(|e| bad(&format!("消息不是有效的 JSON：{e}")))
+    serde_json::from_slice(&body).map(Some).map_err(|e| bad(&format!("the message is not valid JSON: {e}")))
 }
 
 fn send(v: &Value) {

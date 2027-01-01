@@ -237,7 +237,7 @@ test "假程序：按顺序给结果，记下参数" {
     expect c == err(process.ProcessErr.timeout)
     const d = fire r.go([])
         compensate none
-    expect d == err(process.ProcessErr.failed("测试没有准备第 4 次运行的结果"))
+    expect d == err(process.ProcessErr.failed("the test has no result ready for run 4"))
     expect p.calls().len() == 4
     expect p.calls()[0].args == ["log", "-5"]
 }

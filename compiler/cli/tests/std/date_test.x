@@ -112,7 +112,7 @@ test "读入" {
     expect date.parse("2026-02-03 ").is_err()
     expect date.parse("2026-02-03 09").is_err()
     expect date.parse("2026-02-03 09:05:30.").is_err()
-    expect date.parse("2026-02-03x") == err(date.DateErr.syntax(column: 11, reason: "后面有多余的内容"))
+    expect date.parse("2026-02-03x") == err(date.DateErr.syntax(column: 11, reason: "there is extra text at the end"))
     expect date.parse("2026-02-03T09:05Z").is_err()
     expect date.parse("２０２６-02-03").is_err()
 }

@@ -50,7 +50,7 @@ pub fn parse(s: &str) -> Result<XType, String> {
     let t = union(&cs, &mut i, 0)?;
     skip_ws(&cs, &mut i);
     if i != cs.len() {
-        return Err(format!("类型 `{s}` 在第 {} 个字符处多出了内容", i + 1));
+        return Err(format!("type `{s}` has extra text at character {}", i + 1));
     }
     Ok(t)
 }
@@ -66,7 +66,7 @@ const MAX_NEST: usize = 64;
 
 fn union(cs: &[char], i: &mut usize, depth: usize) -> Result<XType, String> {
     if depth > MAX_NEST {
-        return Err(format!("嵌套太深，最多 {MAX_NEST} 层"));
+        return Err(format!("nested too deeply, at most {MAX_NEST} levels are allowed"));
     }
     let mut ms = vec![atom(cs, i, depth)?];
     loop {
@@ -78,7 +78,7 @@ fn union(cs: &[char], i: &mut usize, depth: usize) -> Result<XType, String> {
             break;
         }
     }
-    Ok(if ms.len() == 1 { ms.pop().expect("刚放进去一个") } else { XType::Union(ms) })
+    Ok(if ms.len() == 1 { ms.pop().expect("just pushed one") } else { XType::Union(ms) })
 }
 
 fn atom(cs: &[char], i: &mut usize, depth: usize) -> Result<XType, String> {
@@ -94,7 +94,7 @@ fn atom(cs: &[char], i: &mut usize, depth: usize) -> Result<XType, String> {
         && segs.iter().all(|seg| !seg.is_empty())
         && segs.last().and_then(|seg| seg.chars().next()).is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     if !ok {
-        return Err(if name.is_empty() { "缺少类型名".into() } else { format!("`{name}` 不是类型名") });
+        return Err(if name.is_empty() { "the type name is missing".into() } else { format!("`{name}` is not a type name") });
     }
     let mut args = Vec::new();
     skip_ws(cs, i);
@@ -109,7 +109,7 @@ fn atom(cs: &[char], i: &mut usize, depth: usize) -> Result<XType, String> {
                     *i += 1;
                     break;
                 }
-                _ => return Err(format!("`{name}[` 后面缺少 `]`")),
+                _ => return Err(format!("missing `]` after `{name}[`")),
             }
         }
     }
@@ -129,7 +129,7 @@ pub fn canonical(t: &XType) -> Result<XType, String> {
             }
             XType::Union(ms) => {
                 if !union_ok {
-                    return Err("`|` 只能写在 Result 的错误部分".into());
+                    return Err("`|` can only be used in the error part of a Result".into());
                 }
                 let mut out = Vec::new();
                 for m in ms {
@@ -137,7 +137,7 @@ pub fn canonical(t: &XType) -> Result<XType, String> {
                 }
                 out.sort_by_key(|m| m.to_string());
                 out.dedup();
-                Ok(if out.len() == 1 { out.pop().expect("至少一个") } else { XType::Union(out) })
+                Ok(if out.len() == 1 { out.pop().expect("at least one") } else { XType::Union(out) })
             }
         }
     }
@@ -227,9 +227,9 @@ pub enum LayoutErr {
 impl fmt::Display for LayoutErr {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            LayoutErr::Missing(n) => write!(f, "类型表里没有 `{n}`"),
+            LayoutErr::Missing(n) => write!(f, "the type table has no `{n}`"),
             LayoutErr::Bad(m) => f.write_str(m),
-            LayoutErr::Cycle(n) => write!(f, "类型 `{n}` 直接或间接包含自己，大小无法确定"),
+            LayoutErr::Cycle(n) => write!(f, "type `{n}` contains itself, directly or through others, so its size cannot be known"),
         }
     }
 }
@@ -263,7 +263,7 @@ impl<'a> Layouts<'a> {
 
     pub fn of(&mut self, t: &XType) -> Result<Layout, LayoutErr> {
         if self.depth >= MAX_EXPAND {
-            return Err(LayoutErr::Bad(format!("类型一层套一层超过了 {MAX_EXPAND} 层")));
+            return Err(LayoutErr::Bad(format!("types are nested more than {MAX_EXPAND} levels deep")));
         }
         self.depth += 1;
         let r = self.expand(t);
@@ -283,13 +283,13 @@ impl<'a> Layouts<'a> {
             XType::Named { name, args } => {
                 if let Some((_, l)) = SCALARS.iter().find(|(n, _)| n == name) {
                     if !args.is_empty() {
-                        return Err(LayoutErr::Bad(format!("`{name}` 不带类型参数")));
+                        return Err(LayoutErr::Bad(format!("`{name}` takes no type arguments")));
                     }
                     return Ok(*l);
                 }
                 if let Some((_, want)) = GENERIC.iter().find(|(n, _)| n == name) {
                     if args.len() != *want {
-                        return Err(LayoutErr::Bad(format!("`{name}` 要 {want} 个类型参数，这里有 {} 个", args.len())));
+                        return Err(LayoutErr::Bad(format!("`{name}` needs {}, but has {} here", x_syntax::many(*want, "type argument"), args.len())));
                     }
                     return match name.as_str() {
                         "List" | "Map" => {

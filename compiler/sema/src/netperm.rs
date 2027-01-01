@@ -106,15 +106,15 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
                 match w.modules[file.module].pkg {
                     None => fds.push((
                         f,
-                        Diag::new("X0480", m.pos.line, m.pos.col, format!("线 `{sname}` 要联网（need net.{what}），单文件程序没有网络权限"))
-                            .hint("在这个目录建 x.pack（第一行 `pack 名字 @0.1.0`），再写 `allow net \"主机:端口\"`；任何地址写 `allow net \"*\"`（net.md 第 3 节）"),
+                        Diag::new("X0480", m.pos.line, m.pos.col, format!("strand `{sname}` uses the network (need net.{what}), but a single-file program has no network permission"))
+                            .hint("create x.pack in this directory (first line `pack name @0.1.0`), then add `allow net \"host:port\"`, or `allow net \"*\"` for any address (net.md section 3)"),
                     )),
                     Some(p) if w.packages[p].is_root => {
                         if scope(w, p).is_empty() {
                             fds.push((
                                 f,
-                                Diag::new("X0480", m.pos.line, m.pos.col, format!("线 `{sname}` 要联网（need net.{what}），包 `{}` 却没有网络权限", w.packages[p].name))
-                                    .hint("在 x.pack 里写 `allow net \"主机:端口\"`，任何地址写 `allow net \"*\"`（net.md 第 3 节）"),
+                                Diag::new("X0480", m.pos.line, m.pos.col, format!("strand `{sname}` uses the network (need net.{what}), but package `{}` has no network permission", w.packages[p].name))
+                                    .hint("add `allow net \"host:port\"` to x.pack, or `allow net \"*\"` for any address (net.md section 3)"),
                             ));
                         }
                     }
@@ -143,14 +143,14 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
                     let names: Vec<&str> = strands.iter().map(|(s, _)| s.as_str()).collect();
                     let asked: Vec<&str> = pk.allows.iter().filter(|a| a.to.is_none()).map(|a| a.pattern.as_str()).collect();
                     let hint = if asked.is_empty() {
-                        format!("在根包的 x.pack 里写 `allow net \"主机:端口\" for {}`（net.md 第 3 节）", pk.name)
+                        format!("add `allow net \"host:port\" for {}` to the x.pack of the root package (net.md section 3)", pk.name)
                     } else {
                         let lines: Vec<String> = asked.iter().map(|a| format!("`allow net \"{a}\" for {}`", pk.name)).collect();
-                        format!("`{}` 自己请求的范围是 {}；同意的话在根包的 x.pack 里写 {}", pk.name, asked.join("、"), lines.join("、"))
+                        format!("`{}` asks for {}; if you agree, add {} to the x.pack of the root package", pk.name, asked.join(", "), lines.join(", "))
                     };
                     pds.push((
                         r,
-                        Diag::new("X0480", line, 1, format!("依赖 `{}` 的线 `{}` 要联网（need net.{}），根包没有授予它网络权限", pk.name, names.join("`、`"), strands[0].1)).hint(hint),
+                        Diag::new("X0480", line, 1, format!("strands of dependency `{}` use the network: `{}` (need net.{}), but the root package has not granted it permission", pk.name, names.join("`, `"), strands[0].1)).hint(hint),
                     ));
                 }
             }
@@ -162,8 +162,8 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
                     let lines: Vec<String> = missing.iter().map(|k| format!("`allow key \"{k}\" for {}`", pk.name)).collect();
                     pds.push((
                         r,
-                        Diag::new("X0483", line, 1, format!("依赖 `{}` 要用 key `{}`，根包没有授予", pk.name, missing.join("`、`")))
-                            .hint(format!("同意的话在根包的 x.pack 里写 {}；不同意就不用管，用到时它会得到 NetErr.denied（net.md 3.1）", lines.join("、"))),
+                        Diag::new("X0483", line, 1, format!("dependency `{}` uses the key `{}`, which the root package has not granted", pk.name, missing.join("`, `")))
+                            .hint(format!("if you agree, add {} to the x.pack of the root package; if not, leave it, and the dependency gets NetErr.denied when it uses the key (net.md 3.1)", lines.join(", "))),
                     ));
                 }
             }
@@ -171,8 +171,8 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
             for l in &pk.listens {
                 pds.push((
                     r,
-                    Diag::new("X0482", line, 1, format!("依赖 `{}` 的 x.pack 第 {} 行写了 `listen \"{}\"`，不生效：只有根包的 listen 生效", pk.name, l.line, l.addr))
-                        .hint("要对外提供服务，在根包里写一根 give net.Handler@1 的线，在根包的 x.pack 里 listen 它（net.md 第 4 节）"),
+                    Diag::new("X0482", line, 1, format!("dependency `{}` has `listen \"{2}\"` on line {1} of its x.pack, which has no effect: only the listen lines of the root package count", pk.name, l.line, l.addr))
+                        .hint("to offer a service, write a strand with give net.Handler@1 in the root package and listen to it in the x.pack of the root package (net.md section 4)"),
                 ));
             }
         }
@@ -182,15 +182,15 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
             let Some(to) = to else { continue };
             if !deps.keys().any(|&p| w.packages[p].name == *to) {
                 let names: Vec<&str> = deps.keys().map(|&p| w.packages[p].name.as_str()).collect();
-                let hint = if names.is_empty() { "这个包没有依赖；授予自己的不写 `for`".to_string() } else { format!("依赖图里的包：{}", names.join("、")) };
-                pds.push((r, Diag::new("X0150", at, 1, format!("`allow {what} \"{text}\" for {to}`：依赖图里没有包 `{to}`")).hint(hint)));
+                let hint = if names.is_empty() { "this package has no dependencies; to grant it to the package itself leave out `for`".to_string() } else { format!("the packages in the dependency graph are: {}", names.join(", ")) };
+                pds.push((r, Diag::new("X0150", at, 1, format!("`allow {what} \"{text}\" for {to}`: there is no package `{to}` in the dependency graph")).hint(hint)));
             }
         }
         // listen：地址不重复；`to 线名.键` 是根包里唯一的线 give 的 net.Handler@1。
         let mut seen: BTreeMap<&str, u32> = BTreeMap::new();
         for l in &rp.listens {
             if let Some(first) = seen.get(l.addr.as_str()) {
-                pds.push((r, Diag::new("X0481", l.line, 1, format!("地址 `{}` 在第 {first} 行已经 listen 了", l.addr)).hint("同一个地址只能接一根线")));
+                pds.push((r, Diag::new("X0481", l.line, 1, format!("address `{}` already has a listen on line {first}", l.addr)).hint("an address can only lead to one strand")));
                 continue;
             }
             seen.insert(&l.addr, l.line);
@@ -212,7 +212,7 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
             }
             let bad = |msg: String| Diag::new("X0481", l.line, 1, msg);
             match found.as_slice() {
-                [] => pds.push((r, bad(format!("`listen \"{}\" to {}.{}`：根包里没有线 `{}`", l.addr, l.strand, l.key, l.strand)).hint("listen 只能接根包自己的线（net.md 第 4 节）"))),
+                [] => pds.push((r, bad(format!("`listen \"{}\" to {}.{}`: the root package has no strand `{}`", l.addr, l.strand, l.key, l.strand)).hint("listen only works for strands of the root package itself (net.md section 4)"))),
                 [(f, s, _)] => {
                     let give = s.members.iter().find_map(|m| match &m.kind {
                         MemberKind::Give(g) if g.key.name == l.key => Some(g),
@@ -221,8 +221,8 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
                     match give {
                         None => {
                             let keys: Vec<&str> = s.members.iter().filter_map(|m| if let MemberKind::Give(g) = &m.kind { Some(g.key.name.as_str()) } else { None }).collect();
-                            let hint = if keys.is_empty() { format!("`{}` 没有 give；写 `give {}: net.Handler@1`", l.strand, l.key) } else { format!("`{}` give 的键：{}", l.strand, keys.join("、")) };
-                            pds.push((r, bad(format!("`listen \"{}\" to {}.{}`：线 `{}` 没有 give 键 `{}`", l.addr, l.strand, l.key, l.strand, l.key)).hint(hint)));
+                            let hint = if keys.is_empty() { format!("`{}` has no give; add `give {}: net.Handler@1`", l.strand, l.key) } else { format!("the give keys of `{}` are: {}", l.strand, keys.join(", ")) };
+                            pds.push((r, bad(format!("`listen \"{}\" to {}.{}`: strand `{}` has no give key `{}`", l.addr, l.strand, l.key, l.strand, l.key)).hint(hint)));
                         }
                         Some(g) if checked.contains(f) => {
                             let t = q.iface_ref(*f, &g.iface);
@@ -230,8 +230,8 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
                                 let what = g.iface.path.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(".");
                                 pds.push((
                                     r,
-                                    bad(format!("`listen \"{}\" to {}.{}`：键 `{}` 提供的是 {what}@{}，不是 net.Handler@1", l.addr, l.strand, l.key, l.key, g.iface.major))
-                                        .hint("入站的请求变成 net.Handler@1 的 handle 调用（net.md 第 4 节）"),
+                                    bad(format!("`listen \"{}\" to {}.{}`: key `{}` provides {what}@{}, not net.Handler@1", l.addr, l.strand, l.key, l.key, g.iface.major))
+                                        .hint("incoming requests become calls of handle in net.Handler@1 (net.md section 4)"),
                                 ));
                             }
                         }
@@ -240,7 +240,7 @@ pub fn check(w: &World, q: &mut Query, checked: &[FileId]) -> (Vec<(FileId, Diag
                 }
                 many => {
                     let mods: Vec<&str> = many.iter().map(|(_, _, m)| w.modules[*m].name.as_str()).collect();
-                    pds.push((r, bad(format!("`listen \"{}\" to {}.{}`：根包里有 {} 根线叫 `{}`（模块 {}）", l.addr, l.strand, l.key, many.len(), l.strand, mods.join("、"))).hint("给要接的那根线换个不重复的名字")));
+                    pds.push((r, bad(format!("`listen \"{}\" to {}.{}`: the root package has {} strands named `{}` (modules {})", l.addr, l.strand, l.key, many.len(), l.strand, mods.join(", "))).hint("give the strand to connect a name of its own")));
                 }
             }
         }

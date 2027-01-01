@@ -3,23 +3,23 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-const CODE: &str = r#"/// 问候。
+const CODE: &str = r#"/// Greetings.
 strand STRAND @1 {
     keep count: I64 = 0
 
-    /// 向一个人问好。
-    /// name: 对方的名字
+    /// Greet a person.
+    /// name: the name of the person
     tool greet(name: String len 1..=20) -> String {
         set count = count + 1
-        return "你好，\{name}！这是第 \{count} 次问候。"
+        return "Hello, \{name}! This is greeting number \{count}."
     }
 }
 "#;
 
-const TEST: &str = r#"test "记得问候过几次" {
+const TEST: &str = r#"test "counts the greetings" {
     const h = weave STRAND
-    expect h.greet("小明") == "你好，小明！这是第 1 次问候。"
-    expect h.greet("小红") == "你好，小红！这是第 2 次问候。"
+    expect h.greet("Ada") == "Hello, Ada! This is greeting number 1."
+    expect h.greet("Alan") == "Hello, Alan! This is greeting number 2."
 }
 "#;
 
@@ -29,7 +29,7 @@ pub fn run(path: &str) -> ExitCode {
     match make(dir, name) {
         Ok(()) => {
             let at = crate::display(dir);
-            println!("建好了 {at}。接下来：\n  x test {at}\n  x run {at} greet name=小明\n  x run {at}");
+            println!("created {at}; next:\n  x test {at}\n  x run {at} greet name=Ada\n  x run {at}");
             ExitCode::SUCCESS
         }
         Err(why) => {
@@ -42,15 +42,15 @@ pub fn run(path: &str) -> ExitCode {
 fn make(dir: &Path, name: &str) -> Result<(), String> {
     let plain = name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
     if !plain {
-        return Err(format!("`{name}` 不能当包名：要用小写字母开头，后面是小写字母、数字、下划线，例如 my_app"));
+        return Err(format!("`{name}` cannot be a package name: start with a lowercase letter, followed by lowercase letters, digits and underscores, such as my_app"));
     }
     if x_syntax::token::Kw::from_str(name).is_some() {
-        return Err(format!("`{name}` 是关键字，不能当包名，换一个"));
+        return Err(format!("`{name}` is a keyword, so it cannot be a package name; choose another one"));
     }
-    let wrong = |e: std::io::Error| format!("{}: 写不进去：{e}", crate::display(dir));
+    let wrong = |e: std::io::Error| format!("{}: cannot write: {e}", crate::display(dir));
     std::fs::create_dir_all(dir).map_err(wrong)?;
     if std::fs::read_dir(dir).map_err(wrong)?.next().is_some() {
-        return Err(format!("{} 里已经有东西了，换一个名字，或者先清空它", crate::display(dir)));
+        return Err(format!("{} is not empty; choose another name or empty it first", crate::display(dir)));
     }
     let strand = strand_name(name);
     let files = [

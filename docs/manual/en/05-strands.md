@@ -129,7 +129,7 @@ strand Morning @1 {
 - `give name: Interface@version` declares that the strand provides it. The strand must implement every function in the interface, with the same parameter names and types.
 - `weave { }` runs when the strand starts. `provide messenger = self` means "I provide it myself".
 - `need name: Interface@version` declares a dependency. Until some strand provides it, this strand waits.
-- **The names on both sides must match.** Both say `messenger` above, so they are paired. If one said `messenger` and the other `sender`, you would get "缺少依赖" (missing dependency).
+- **The names on both sides must match.** Both say `messenger` above, so they are paired. If one said `messenger` and the other `sender`, you would get `missing dependency`.
 
 What you gain: replace `LogMessenger` with a strand that sends chat messages and `Morning` does not change at all. In tests, use a fake strand and nothing is really sent.
 

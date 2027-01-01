@@ -22,6 +22,11 @@ pub struct Parsed {
     pub diags: Vec<Diag>,
 }
 
+/// 数目和单位：`1 error`、`2 errors`。
+pub fn many(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 /// 文件名以 `_test.x` 结尾的是测试文件，只有测试文件里能写 `test` 块。
 pub fn is_test_file(name: &str) -> bool {
     name.ends_with("_test.x")

@@ -112,7 +112,7 @@ xhost --state data --allow-net api.example.com:443 build/app.Api.xs build/app.We
 ```
 
 - 放行的选项写在 `.xs` **前面**，操作写在后面。编号是 `.xs` 的先后，从 1 开始。
-- **线之间靠名字配对**：`need clock: Clock@1` 要有一根线 `give clock: Clock@1`，名字、接口、版本都一样。对不上时会说“缺少依赖”。
+- **线之间靠名字配对**：`need clock: Clock@1` 要有一根线 `give clock: Clock@1`，名字、接口、版本都一样。对不上时会说`missing dependency`。
 - `--state 目录` 存 `keep` 的数据，一个目录同一时刻只能给一个 `xhost` 用。内容不加密，不要放密码。
 - `--versions 文件` 记下换过的新版本、装过的插件，下次启动接着用。
 - `--listen 127.0.0.1:8080=0.0.0.0:80` 换一个监听地址，不用重新编译。放到公网上时，前面要有处理 HTTPS 的服务器。

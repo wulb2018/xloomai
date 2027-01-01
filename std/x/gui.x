@@ -180,7 +180,7 @@ pub fn (e: Editor) frame() -> Frame {
     if h >= 96 and w >= 160 {
         controls.push(Control {
             id: 2,
-            name: "编辑",
+            name: "Edit",
             bounds: Rect { x: 0, y: 0, width: w - 80, height: 32 },
             role: Role.menu(
                 [
@@ -195,7 +195,7 @@ pub fn (e: Editor) frame() -> Frame {
         })
         controls.push(Control {
             id: 3,
-            name: "清空",
+            name: "Clear",
             bounds: Rect { x: w - 80, y: 0, width: 80, height: 32 },
             role: Role.button(Command.clear),
             enabled: true,
@@ -207,7 +207,7 @@ pub fn (e: Editor) frame() -> Frame {
     }
     controls.push(Control {
         id: 1,
-        name: "正文",
+        name: "Text",
         bounds: Rect { x: 0, y: top, width: width, height: h - top },
         role: Role.editor(
             value: e.value,
@@ -219,7 +219,7 @@ pub fn (e: Editor) frame() -> Frame {
     if width < w {
         controls.push(Control {
             id: 4,
-            name: "逐行预览",
+            name: "Line preview",
             bounds: Rect { x: width, y: top, width: w - width, height: h - top },
             role: Role.lines(items: text.lines(e.value), first: e.first),
             enabled: true,

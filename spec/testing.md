@@ -288,13 +288,14 @@ x test [路径...] [-k 文字] [--json] [--update] [--timeout 秒]
 ```
 PASS counter/counter_test.x:22 加一以后能读到
 FAIL counter/counter_test.x:29 加到上限
-  expect c.count.value() == 100  （counter/counter_test.x:32:5）
+  expect c.count.value() == 100  (counter/counter_test.x:32:5)
     c.count.value() = 99
-  重跑：x test counter/counter_test.x -k "加到上限"
-SNAP counter/_snapshots/Counter.tools.json 和现在的工具说明不同
+  run again: x test counter/counter_test.x -k "加到上限"
+SNAP counter/_snapshots/Counter.tools.json differs from the current tool descriptions
   - "description": "增加计数",
   + "description": "增加计数。by 是增加多少",
-共 2 个测试：通过 1，失败 1；快照不同 1
+  to accept the new descriptions: x test --update
+2 tests: 1 passed, 1 failed; 1 snapshot out of date
 ```
 
 `--json` 每个测试一行：
@@ -303,7 +304,7 @@ SNAP counter/_snapshots/Counter.tools.json 和现在的工具说明不同
 {"test": "加到上限", "file": "counter/counter_test.x", "line": 29, "status": "fail",
  "reason": "expect", "expect": {"line": 32, "col": 5, "source": "c.count.value() == 100",
  "values": [{"source": "c.count.value()", "value": 99}]},
- "text": "expect c.count.value() == 100  （counter/counter_test.x:32:5）\n  c.count.value() = 99",
+ "text": "expect c.count.value() == 100  (counter/counter_test.x:32:5)\n  c.count.value() = 99",
  "logs": ["…"], "rerun": "x test counter/counter_test.x -k \"加到上限\"", "platform": "windows-x64"}
 ```
 

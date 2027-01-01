@@ -43,7 +43,7 @@ impl Diag {
 
     /// 改法是猜的：换成一个长得像的名字。`x check --fix` 不套用这样的。
     pub fn is_guess(&self) -> bool {
-        self.hint.as_ref().is_some_and(|h| h.starts_with("是不是想写"))
+        self.hint.as_ref().is_some_and(|h| h.starts_with("did you mean"))
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -58,10 +58,10 @@ impl Diag {
 
     /// 给人看的格式。
     pub fn render(&self, file: &str) -> String {
-        let level = if self.is_warning() { "警告" } else { "错误" };
+        let level = if self.is_warning() { "warning" } else { "error" };
         let mut s = format!("{file}:{}:{}: {level} {}: {}", self.line, self.col, self.code, self.message);
         if let Some(h) = &self.hint {
-            s.push_str("\n  提示: ");
+            s.push_str("\n  hint: ");
             s.push_str(h);
         }
         s

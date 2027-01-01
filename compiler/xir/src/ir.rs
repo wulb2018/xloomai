@@ -474,16 +474,16 @@ pub fn is_net_client(iface: &str) -> bool {
 /// 检查 key 的名字（net.md 3.1）：1 到 64 个字符，只有小写字母、数字、`-`、`_`，第一个是字母或数字。错误时返回原因。
 pub fn check_key_name(s: &str) -> Result<(), String> {
     if s.is_empty() {
-        return Err("名字是空的".into());
+        return Err("the name is empty".into());
     }
     if s.len() > 64 {
-        return Err("名字最多 64 个字符".into());
+        return Err("a name has at most 64 characters".into());
     }
     if let Some(c) = s.chars().find(|c| !matches!(c, 'a'..='z' | '0'..='9' | '-' | '_')) {
-        return Err(format!("名字里不能有 `{}`，只能用小写字母、数字、`-`、`_`", c.escape_debug()));
+        return Err(format!("the name contains `{}`, but only lowercase letters, digits, `-` and `_` are allowed", c.escape_debug()));
     }
     if s.starts_with(['-', '_']) {
-        return Err("名字要以小写字母或数字开头".into());
+        return Err("a name starts with a lowercase letter or a digit".into());
     }
     Ok(())
 }
@@ -496,7 +496,7 @@ pub fn check_net_pattern(p: &str) -> Result<(), String> {
     let (host, port) = split_port(p)?;
     let host = host.strip_prefix("*.").unwrap_or(host);
     if host.contains('*') {
-        return Err("`*` 只能单独写，或者写在开头（`*.example.com`）".into());
+        return Err("`*` can only stand alone or at the start (`*.example.com`)".into());
     }
     check_host(host)?;
     if let Some(port) = port {
@@ -508,7 +508,7 @@ pub fn check_net_pattern(p: &str) -> Result<(), String> {
 /// 检查 `listen` 的地址（net.md 第 4 节）：`主机:端口` 或 `:端口`。错误时返回原因。
 pub fn check_listen_addr(a: &str) -> Result<(), String> {
     let (host, port) = split_port(a)?;
-    let Some(port) = port else { return Err("要写端口，例如 `:8080`".into()) };
+    let Some(port) = port else { return Err("it needs a port, such as `:8080`".into()) };
     if !host.is_empty() {
         check_host(host)?;
     }
@@ -518,18 +518,18 @@ pub fn check_listen_addr(a: &str) -> Result<(), String> {
 /// 拆成主机和端口。`[::1]:80` 这种 IPv6 地址带方括号。
 fn split_port(s: &str) -> Result<(&str, Option<&str>), String> {
     if s.is_empty() {
-        return Err("是空的".into());
+        return Err("it is empty".into());
     }
     if s.contains(['/', '?', '#', '@', ' ']) || s.contains("://") {
-        return Err("只写主机和端口，不写协议、路径".into());
+        return Err("write only the host and port, without a protocol or path".into());
     }
     if let Some(rest) = s.strip_prefix('[') {
-        let Some(end) = rest.find(']') else { return Err("`[` 没有配对的 `]`".into()) };
+        let Some(end) = rest.find(']') else { return Err("`[` has no matching `]`".into()) };
         let after = &rest[end + 1..];
         return match after.strip_prefix(':') {
             Some(port) => Ok((&s[..end + 2], Some(port))),
             None if after.is_empty() => Ok((s, None)),
-            None => Err(format!("`]` 后面应是 `:端口`，写的是 `{after}`")),
+            None => Err(format!("expected `:port` after `]`, found `{after}`")),
         };
     }
     Ok(match s.rsplit_once(':') {
@@ -543,15 +543,15 @@ fn check_host(h: &str) -> Result<(), String> {
         return if !ip6.is_empty() && ip6.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
             Ok(())
         } else {
-            Err(format!("`{h}` 不是 IPv6 地址"))
+            Err(format!("`{h}` is not an IPv6 address"))
         };
     }
     if h.is_empty() {
-        return Err("缺少主机".into());
+        return Err("the host is missing".into());
     }
     for label in h.split('.') {
         if label.is_empty() || label.len() > 63 || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            return Err(format!("`{h}` 不是合法的主机名"));
+            return Err(format!("`{h}` is not a valid host name"));
         }
     }
     Ok(())
@@ -560,7 +560,7 @@ fn check_host(h: &str) -> Result<(), String> {
 fn check_port(p: &str) -> Result<(), String> {
     match p.parse::<u32>() {
         Ok(n) if (1..=65535).contains(&n) && !p.starts_with('+') => Ok(()),
-        _ => Err(format!("端口 `{p}` 应是 1 到 65535 的整数")),
+        _ => Err(format!("port `{p}` must be a whole number from 1 to 65535")),
     }
 }
 

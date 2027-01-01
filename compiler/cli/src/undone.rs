@@ -25,11 +25,11 @@ pub fn not_undone(acts: &Acts, report: &Json) -> Option<String> {
     for (name, start, end) in strands(report) {
         for p in acts.get(name).iter().flat_map(|a| &a.undo) {
             if let Some((a, b)) = differ(p, start, end) {
-                out.push(format!("{name} 的 {p} 原来是 {a}，撤销以后是 {b}"));
+                out.push(format!("{p} of {name} was {a}, and is {b} after the undo"));
             }
         }
     }
-    (!out.is_empty()).then(|| out.join("；"))
+    (!out.is_empty()).then(|| out.join("; "))
 }
 
 /// 交换检查：两种次序留下的值不一样的字段。
@@ -38,11 +38,11 @@ pub fn order_matters(acts: &Acts, last_first: &Json, first_first: &Json) -> Opti
     for ((name, _, one), (other, _, two)) in strands(last_first).zip(strands(first_first)) {
         for p in acts.get(name).filter(|_| name == other).iter().flat_map(|a| &a.swap) {
             if let Some((a, b)) = differ(p, one, two) {
-                out.push(format!("{name} 的 {p}：后做的先撤，留下 {a}；先做的先撤，留下 {b}"));
+                out.push(format!("{p} of {name}: undoing the last act first leaves {a}, undoing the first act first leaves {b}"));
             }
         }
     }
-    (!out.is_empty()).then(|| out.join("；"))
+    (!out.is_empty()).then(|| out.join("; "))
 }
 
 /// 两份字段里同一处的值不一样时，返回两边的写法。有一边没有这个值（不能写成 JSON）时不比。
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn undone_fields_are_compared() {
         let r = report(r#"{"st": {"value": 0, "hits": 0}}"#, r#"{"st": {"value": 3, "hits": 2}}"#);
-        assert_eq!(not_undone(&acts(&["st.value"], &[]), &r).unwrap(), "m.S 的 st.value 原来是 0，撤销以后是 3");
+        assert_eq!(not_undone(&acts(&["st.value"], &[]), &r).unwrap(), "st.value of m.S was 0, and is 3 after the undo");
         assert_eq!(not_undone(&acts(&[], &["st.value"]), &r), None);
         // 宿主没有写的字段（不能写成 JSON）、没有要比较的线都跳过。
         assert_eq!(not_undone(&acts(&["other"], &[]), &r), None);
@@ -137,7 +137,7 @@ mod tests {
         let (one, two) = (r(r#"[{"n": 1, "k": 5}, {"n": 2, "k": 6}]"#), r(r#"[{"n": 1, "k": 7}, {"n": 2, "k": 8}]"#));
         assert_eq!(order_matters(&a, &one, &two), None);
         let two = r(r#"[{"n": 2, "k": 5}, {"n": 1, "k": 6}]"#);
-        assert_eq!(order_matters(&a, &one, &two).unwrap(), "m.S 的 xs[].n：后做的先撤，留下 [1, 2]；先做的先撤，留下 [2, 1]");
+        assert_eq!(order_matters(&a, &one, &two).unwrap(), "xs[].n of m.S: undoing the last act first leaves [1, 2], undoing the first act first leaves [2, 1]");
     }
 
     #[test]
