@@ -223,6 +223,8 @@ log("\{counts[name]}")
 
 `set m[k] = v` adds or replaces an entry. Reading `m[k]` requires the key to exist. Use `m.get(k)` if it might be absent. You can change an existing value in place, as in `lists[name].push(3)`. For nested assignments, only the final key can be new. `update` applies the function to the old value or to `start` if the key is missing.
 
+To append to a list in a map, use `m[k].push(v)`. Fetching the list, editing it and putting it back with `insert` copies the entire list each time. That gets slow as the list grows.
+
 ## Functions
 
 Recursion depth depends on how much stack space each call uses. Each thread gets 16 MiB by default. If you see `stack overflow`, add `--stack 64m` before `--` in `x run` to raise the stack size to 64 MiB per thread.

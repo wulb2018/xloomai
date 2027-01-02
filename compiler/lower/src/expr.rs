@@ -138,7 +138,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if self.cx.tys.has_heap(ty) && self.ty_of(e) == *ty && self.want_of(e).is_none_or(|w| w == *ty) {
             let was = self.mark(e.pos);
             let v = match &e.kind {
-                ExprKind::Name(n) if self.passing.as_ref().is_some_and(|(name, o)| name == n && *o == own) => {
+                ExprKind::Name(n) if self.passing.as_ref().is_some_and(|(name, o, _)| name == n && *o == own) => {
+                    let flag = self.passing.as_ref().unwrap().2.clone();
+                    self.set_flag(&flag, true);
                     Some(self.name(e, n, ty).v)
                 }
                 ExprKind::Paren(x) => Some(self.value_in(own, x, ty)),
@@ -2216,7 +2218,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.check_written(value.v, v, arg_of(Some(a), "Map", 1), &format!("the value put into `{what}`"));
         }
         if let Some(value) = value {
-            self.map_put(p, key, value, k, v, dest.is_some());
+            self.map_put(base, p, key, value, k, v, dest.is_some());
             return V::z();
         }
         let hdr = self.b.load(MType::Ptr, p.addr, 0);
@@ -2267,7 +2269,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 整项赋值、insert 和 update 共用。换值时保留原来的键和插入顺序。
-    pub fn map_put(&mut self, p: PlaceV, key: V, value: V, k: &Ty, v: &Ty, built: bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn map_put(&mut self, base: &Expr, p: PlaceV, key: V, value: V, k: &Ty, v: &Ty, built: bool) {
         let hdr = self.b.load(MType::Ptr, p.addr, 0);
         let (m, i, has) = self.map_lookup(hdr, key, k, v);
         // insert：键已经在时只换值，位置不变。
@@ -2282,6 +2285,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let off = self.b.bin(BinaryOp::Imul, i, m.size);
         let a = self.b.paddv(data, off);
         let a = self.b.padd(a, m.value as i64);
+        self.free_item(base, a, v);
         self.drop_at(p.own, a, v);
         self.store_val(a, val, v);
         self.b.jump(end, &[]);
@@ -2338,7 +2342,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.check_written(key.v, k, arg_of(Some(&a), "Map", 0), &format!("the key put into `{what}`"));
             self.check_written(result.v, v, arg_of(Some(&a), "Map", 1), &format!("the value put into `{what}`"));
         }
-        self.map_put(p, key, result, k, v, false);
+        self.map_put(base, p, key, result, k, v, false);
         V::z()
     }
 

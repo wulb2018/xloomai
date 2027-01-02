@@ -85,6 +85,8 @@ pub struct Bind {
     pub once: bool,
     /// 模式绑定或迭代元素仍借着哪个位置。
     pub loan: Option<String>,
+    /// 运行时标志。可变部分确实归本局部的主人时才允许主动归还。
+    pub mine: Option<Local>,
 }
 
 /// `return` 怎么交出值。
@@ -203,7 +205,7 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     /// 正在求 `return` 的值，这些名字可以直接交出去（moves.rs）。
     pub moving: HashSet<String>,
     /// 整个换值时，右侧可以直接接收的局部名字及其主人。
-    pub passing: Option<(String, Own)>,
+    pub passing: Option<(String, Own, Local)>,
     /// 正在降级的函数体里，只用一次的 `const`（names.rs）。
     pub once: Option<HashSet<String>>,
 }
@@ -344,7 +346,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
         let level = self.rounds.len();
-        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false, loan: None });
+        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false, loan: None, mine: None });
     }
 
     /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
@@ -392,12 +394,26 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 绑定一个可修改的名字（`var`）。
-    pub fn bind_var(&mut self, name: &str, ty: &Ty, v: V) {
+    pub fn bind_var(&mut self, name: &str, ty: &Ty, v: V, value: &Expr) {
         let l = self.storage(ty);
         let a = self.local_addr(&l).expect("a name that can change has an address");
         let val = self.owned(v, ty);
         self.store_val(a, val, ty);
         self.bind(name, l, ty.clone(), true);
+        if self.cx.v2 && self.cx.tys.has_mut_heap(ty) {
+            // owned 复制过的值和直接构造的容器归自己。仅凭 fresh 不能判断主人。
+            let mine = self.flag(!v.fresh || self.local_constructor(value));
+            self.scopes.last_mut().unwrap().last_mut().unwrap().mine = Some(mine);
+        }
+    }
+
+    fn local_constructor(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Paren(x) => self.local_constructor(x),
+            ExprKind::List(xs) => xs.iter().all(|x| self.local_constructor(x)),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Bool(_) => true,
+            _ => matches!(self.cx.typed.calls.get(&key(value)), Some(Callee::Prelude(n)) if n == "Map.new" || n == "copy"),
+        }
     }
 
     /// 读一个局部名字。
@@ -605,7 +621,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let v = self.expr_to(value, &ty);
                 let limit = written.as_ref().filter(|t| crate::limits::has_refine(t));
                 self.check_written(v.v, &ty, limit, &format!("`{}`", name.name));
-                self.bind_var(&name.name, &ty, v);
+                self.bind_var(&name.name, &ty, v, value);
                 if let (Some(t), Some(b)) = (limit, self.scopes.last_mut().and_then(|s| s.last_mut())) {
                     b.limit = Some(std::rc::Rc::new(t.clone()));
                 }
@@ -1338,12 +1354,15 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Name(n) if n == "copy") && args.len() == 1 => Some(&args[0].value),
             _ => None,
         };
-        let dest = self.outer_local(place).map(|b| self.level_own(b.level));
+        let outer = self.outer_local(place);
+        let dest = outer.as_ref().map(|b| self.level_own(b.level));
+        let mut passed = None;
         let v = if let Some(own) = dest {
-            let passing = self.transfer(place, value, own).map(|n| (n, own));
+            let passing = self.cx.tys.has_mut_heap(&pt).then(|| self.transfer(place, value, own)).flatten()
+                .map(|n| (n, own, self.flag(false)));
             let saved = std::mem::replace(&mut self.passing, passing);
             let v = self.towards(dest, value, &pt);
-            self.passing = saved;
+            passed = std::mem::replace(&mut self.passing, saved).map(|(_, _, flag)| flag);
             v
         } else {
             self.expr_to(inner.unwrap_or(value), &pt)
@@ -1377,7 +1396,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             self.check_written(key.v, &k, crate::tools::arg_of(Some(&a), "Map", 0),
                                 &format!("the key put into `{}`", crate::limits::place_text(base)));
                         }
-                        self.map_put(p, key, v, &k, &val, dest.is_some());
+                        self.map_put(base, p, key, v, &k, &val, dest.is_some());
                         return;
                     }
                 }
@@ -1389,9 +1408,19 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.unsupported(place.pos, "assigning to this kind of place", &Ty::Unit);
             return;
         };
-        if dest.is_some() {
-            self.store_val(p.addr, v.v, &pt);
+        if let Some(root) = outer {
+            if matches!(target.kind, ExprKind::Name(_)) {
+                self.replace_local(&root, p.addr, v.v, passed);
+            } else {
+                self.free_item(target, p.addr, &pt);
+                self.store_val(p.addr, v.v, &pt);
+            }
             return;
+        }
+        if let ExprKind::Name(n) = &target.kind {
+            if let Some(mine) = self.lookup(n).and_then(|b| b.mine) {
+                self.set_flag(&mine, !v.fresh || inner.is_some() || self.local_constructor(value));
+            }
         }
         if inner.is_some() {
             let src = self.to_mem(v.v, &pt);

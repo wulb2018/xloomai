@@ -192,6 +192,7 @@ log(poem)
 - 循环里接长文字写 `set out = "\{out}\{line}\n"`，把自己写在最前面，几万行也不慢。写成 `"\{line}\{out}"` 每次都要整段复制。
 - 列表、映射、记录都是值：`const a = xs` 以后改 `xs`，`a` 不变；传给函数的、`for` 正在遍历的也一样，不用先复制。
 - `set m[k] = v` 新增或替换，已有项可直接 `m[k].push(x)`。计数用 `m.update(key: k, start: 0, f: |n| n + 1)`。会等待的 `var` 方法不能直接改线字段集合中的项，先等再改。
+- 往映射里的列表加东西，直接写 `m[k].push(v)`。取出来、改好、再 `insert` 回去，每次都要复制整个列表，列表长了会很慢。
 - `for i, x in xs` 从 0 编号，`for k, v in m` 按插入顺序遍历原表。不需要的名字写 `_`。`(0..10).reversed() step 2` 依次取 9、7、5、3、1，步长必须为正。`outer: for` 和 `outer: while` 里可以 `break outer` 或 `continue outer`。`xs[i]` 越界会让程序停下，拿不准用 `xs.get(i)`。
 - `String.len()` 是**字节数**，一个汉字 3 个字节；要字符数用 `s.chars().len()`。
 

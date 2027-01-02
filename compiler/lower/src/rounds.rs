@@ -10,10 +10,10 @@
 use std::collections::{HashMap, HashSet};
 
 use x_sema::ty::Ty;
-use x_syntax::ast::Block;
+use x_syntax::ast::{Block, Expr};
 use x_xir::{Func, Host, IntCC, MType, Op, Unit, Value};
 
-use crate::body::{Fl, Local, Own, PlaceV, Val, V};
+use crate::body::{Bind, Fl, Local, Own, PlaceV, TryMode, Val, V};
 
 /// 正在降级的一层循环。
 pub struct Round {
@@ -186,11 +186,78 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
     }
 
+    /// 局部字符串和 Bytes 的内容可能仍由别的名字使用。
+    pub fn drop_needed(&mut self, ty: &Ty, local: bool) -> bool {
+        if local { self.cx.tys.has_mut_heap(ty) } else { self.cx.tys.has_heap(ty) }
+    }
+
+    pub fn flag(&mut self, initial: bool) -> Local {
+        let slot = self.storage(&Ty::Bool);
+        self.set_flag(&slot, initial);
+        slot
+    }
+
+    pub fn set_flag(&mut self, slot: &Local, value: bool) {
+        let a = self.local_addr(slot).unwrap();
+        let bit = self.b.i8(i128::from(value));
+        self.b.store(bit, a, 0);
+    }
+
+    fn free_local(&mut self, root: &Bind, at: Value, ty: &Ty) {
+        let Some(mine) = &root.mine else { return };
+        if !self.trials.is_empty() || matches!(self.try_, TryMode::Report | TryMode::Branch { .. })
+            || self.borrowed(&root.name) || !self.cx.tys.has_mut_heap(ty) {
+            return;
+        }
+        let a = self.local_addr(mine).unwrap();
+        let owned = self.b.load(MType::I8, a, 0);
+        self.when(owned, |me| {
+            let owner = me.own_value(me.level_own(root.level));
+            let f = me.helper_release(ty, true);
+            me.b.call(&f, &[owner, at], &[]);
+        });
+    }
+
+    /// 整体替换先写回，再处理旧槽。转交分支继承旧标志，不触碰交出去的值。
+    pub fn replace_local(&mut self, root: &Bind, addr: Value, val: Val, passed: Option<Local>) {
+        let ty = &root.ty;
+        let Some(mine) = &root.mine else {
+            self.store_val(addr, val, ty);
+            return;
+        };
+        let info = self.cx.tys.info(ty);
+        let old = self.b.slot(info.size(), info.align());
+        self.b.memcpy(old, addr, info.size());
+        self.store_val(addr, val, ty);
+        let replace = |me: &mut Self| {
+            me.free_local(root, old, ty);
+            me.set_flag(mine, true);
+        };
+        if let Some(flag) = passed {
+            let addr = self.local_addr(&flag).unwrap();
+            let moved = self.b.load(MType::I8, addr, 0);
+            let zero = self.b.i8(0);
+            let unused = self.b.icmp(IntCC::Eq, moved, zero);
+            self.when(unused, replace);
+        } else {
+            replace(self);
+        }
+    }
+
+    /// 替换容器中的一项时，新值已经另造好，旧项还在原位。
+    pub fn free_item(&mut self, base: &Expr, addr: Value, ty: &Ty) {
+        if self.cx.tys.has_mut_heap(ty) {
+            if let Some(root) = self.outer_local(base) {
+                self.free_local(&root, addr, ty);
+            }
+        }
+    }
+
     /// 位置在线的内存里时，放掉 `addr` 处的值占的内存。值本身不动，接着就要被盖掉或者去掉。
     pub fn drop_at(&mut self, own: Own, addr: Value, ty: &Ty) {
         if self.cx.tys.has_heap(ty) {
             self.if_strand(own, |me, o| {
-                let f = me.helper_drop(ty);
+                let f = me.helper_release(ty, false);
                 me.b.call(&f, &[o, addr], &[]);
             });
         }
@@ -205,7 +272,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.if_strand(p.own, |me, o| {
             let hdr = me.b.load(MType::Ptr, p.addr, 0);
             let f = me.helper("x.drop_items", item, vec![MType::Ptr, MType::Ptr], |fl, ps, ty| {
-                fl.drop_each(ps[0], ps[1], ty);
+                fl.drop_each(ps[0], ps[1], ty, false);
                 fl.b.ret(&[]);
             });
             me.b.call(&f, &[o, hdr], &[]);
@@ -230,9 +297,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// `x.drop.T(owner, at)`：放掉 `at` 处的值在 `owner` 名下的每一块。
-    pub fn helper_drop(&mut self, ty: &Ty) -> String {
-        self.helper("x.drop", ty, vec![MType::Ptr, MType::Ptr], move |fl, ps, ty| {
-            fl.drop_body(ps[0], ps[1], ty);
+    pub fn helper_release(&mut self, ty: &Ty, local: bool) -> String {
+        let name = if local { "x.free" } else { "x.drop" };
+        self.helper(name, ty, vec![MType::Ptr, MType::Ptr], move |fl, ps, ty| {
+            fl.drop_body(ps[0], ps[1], ty, local);
             fl.b.ret(&[]);
         })
     }
