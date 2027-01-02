@@ -1,5 +1,4 @@
 # 测试程序名、测试名、环境限制原因，用制表符分隔。先跑完测试再对照。
-r1_runtime_a	r1_a1_both_loaders_accept_valid_v4_image	Missing R1 reference image (target/r1-regression)
 r1_runtime_a	r1_a1_mapper_rejects_malformed_images_and_recovers	Missing R1 reference image (target/r1-regression)
 r1_runtime_a	r1_a2_dependency_order_reactivation_and_reverse_deactivation	Missing R1 reference image (target/r1-regression)
 r1_runtime_a	r1_a2_optional_dependency_and_hard_cycle	Missing R1 reference image (target/r1-regression)
