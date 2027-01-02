@@ -252,9 +252,16 @@ pub struct Record {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecField {
     pub doc: Option<Doc>,
+    pub private: Option<Pos>,
     pub name: Ident,
     pub ty: Type,
     pub default: Option<Expr>,
+}
+
+impl RecField {
+    pub fn visible(&self, same_module: bool) -> bool {
+        same_module || self.private.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

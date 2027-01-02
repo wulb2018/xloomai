@@ -228,7 +228,7 @@ pub fn load(text: String) -> Result[Config, json.JsonErr] {
 
 ### 9.2　约束 `Json`
 
-泛型参数写 `[T: Json]`，要求实际的类型能编码成 JSON：agent.md 第 2 节说的能编码的类型，加上 `Value`。不满足时报 `X0360`，提示里说明是哪一部分编码不了。`Option[Value]` 不能编码，因为 `Value` 本身可以是 `null`。
+泛型参数写 `[T: Json]`，要求实际的类型能编码成 JSON：agent.md 第 2 节说的能编码的类型，加上 `Value`。不满足时报 `X0360`，提示里说明是哪一部分编码不了。`Option[Value]` 不能编码，因为 `Value` 本身可以是 `null`。有 `private` 字段的记录也没有 `Json`。
 
 `Value` 目前**不能**用在工具的参数和结果里（报 `X0409`）：宿主按类型表编码，还不认识它。要收任意的 JSON 时，参数写 `String`，在工具里用 `json.parse`。
 

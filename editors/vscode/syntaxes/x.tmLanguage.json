@@ -452,6 +452,10 @@
                     }
                 },
                 {
+                    "name": "storage.modifier.x",
+                    "match": "^\\s*\\bprivate\\b(?=\\s+[a-z_][a-z0-9_]*\\s*:)"
+                },
+                {
                     "begin": "\\b(for)\\b(?=\\s+[a-z_][a-z0-9_]*\\s+in\\s+.*\\.\\.)",
                     "beginCaptures": {
                         "1": {

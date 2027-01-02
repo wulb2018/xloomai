@@ -705,6 +705,138 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
     }
 
+    // 先登记再生成函数体，递归列表中的同类型只会生成一次。
+    pub(crate) fn helper_cmp(&mut self, ty: &Ty) -> String {
+        let name = format!("x.cmp.{}", mangle(&self.cx.tys.canon(ty)));
+        if self.cx.helpers.insert(name.clone()) {
+            let ty = ty.clone();
+            self.sub_fn(&name, FuncKind::Local, vec![MType::Ptr, MType::Ptr], vec![MType::I32], None, move |fl, ps| {
+                fl.cmp_body(ps[0], ps[1], &ty);
+            });
+        }
+        name
+    }
+
+    fn cmp_sign(&mut self, gt: Value, lt: Value) -> Value {
+        let hi = self.b.conv(ConvertOp::Uext, MType::I32, gt);
+        let lo = self.b.conv(ConvertOp::Uext, MType::I32, lt);
+        self.b.bin(BinaryOp::Isub, hi, lo)
+    }
+
+    fn cmp_int(&mut self, a: Value, b: Value, signed: bool) -> Value {
+        let gt = self.b.icmp(if signed { IntCC::Sgt } else { IntCC::Ugt }, a, b);
+        let lt = self.b.icmp(if signed { IntCC::Slt } else { IntCC::Ult }, a, b);
+        self.cmp_sign(gt, lt)
+    }
+
+    fn cmp_next(&mut self, cmp: Value) {
+        let z = self.b.i32(0);
+        let same = self.b.icmp(IntCC::Eq, cmp, z);
+        let next = self.b.blk("same");
+        let done = self.b.blk("different");
+        self.b.brif(same, next, &[], done, &[]);
+        self.b.switch_to(done);
+        self.b.ret(&[cmp]);
+        self.b.switch_to(next);
+    }
+
+    fn cmp_at(&mut self, a: Value, b: Value, ty: &Ty) {
+        let st = self.cx.tys.strip(ty);
+        let f = self.helper_cmp(&st);
+        let cmp = self.b.call(&f, &[a, b], &[MType::I32])[0];
+        self.cmp_next(cmp);
+    }
+
+    fn cmp_fields(&mut self, a: Value, b: Value, fs: &[crate::layout::Field]) {
+        for f in fs {
+            let x = self.b.padd(a, f.off as i64);
+            let y = self.b.padd(b, f.off as i64);
+            self.cmp_at(x, y, &f.ty);
+        }
+        let z = self.b.i32(0);
+        self.b.ret(&[z]);
+    }
+
+    fn cmp_body(&mut self, a: Value, b: Value, ty: &Ty) {
+        let info = self.cx.tys.info(ty);
+        match &info.shape {
+            Shape::Record(fs) => self.cmp_fields(a, b, fs),
+            Shape::Tagged { variants, .. } => {
+                let x = self.b.load(MType::I32, a, 0);
+                let y = self.b.load(MType::I32, b, 0);
+                let cmp = self.cmp_int(x, y, false);
+                self.cmp_next(cmp);
+                let cases: Vec<_> = variants.iter().enumerate().filter(|(_, (_, fs))| !fs.is_empty())
+                    .map(|(k, _)| (k as i128, self.b.blk("case"))).collect();
+                let empty = self.b.blk("empty");
+                self.b.switch(x, empty, &cases);
+                self.b.switch_to(empty);
+                self.cmp_fields(a, b, &[]);
+                for (k, block) in cases {
+                    self.b.switch_to(block);
+                    self.cmp_fields(a, b, &variants[k as usize].1);
+                }
+            }
+            Shape::List(et) => {
+                let x = self.b.load(MType::Ptr, a, 0);
+                let y = self.b.load(MType::Ptr, b, 0);
+                let m = self.call_rt("x.rt.list_len", &[x], &[MType::I64])[0];
+                let n = self.call_rt("x.rt.list_len", &[y], &[MType::I64])[0];
+                let shorter = self.b.icmp(IntCC::Slt, m, n);
+                let limit = self.b.select(shorter, m, n);
+                let (head, args) = self.b.block("each", &[MType::I64]);
+                let zero = self.b.i64(0);
+                self.b.jump(head, &[zero]);
+                self.b.switch_to(head);
+                let more = self.b.icmp(IntCC::Slt, args[0], limit);
+                let item = self.b.blk("item");
+                let end = self.b.blk("length");
+                self.b.brif(more, item, &[], end, &[]);
+                self.b.switch_to(item);
+                let size = self.size(et);
+                let step = self.b.i64(i128::from(size));
+                let off = self.b.bin(BinaryOp::Imul, args[0], step);
+                let dx = self.b.load(MType::Ptr, x, 0);
+                let dy = self.b.load(MType::Ptr, y, 0);
+                let px = self.b.paddv(dx, off);
+                let py = self.b.paddv(dy, off);
+                self.cmp_at(px, py, et);
+                let one = self.b.i64(1);
+                let i = self.b.bin(BinaryOp::Iadd, args[0], one);
+                self.b.jump(head, &[i]);
+                self.b.switch_to(end);
+                let cmp = self.cmp_int(m, n, true);
+                self.b.ret(&[cmp]);
+            }
+            Shape::Str => {
+                let x = self.b.load(MType::Ptr, a, 0);
+                let m = self.b.load(MType::I64, a, 8);
+                let y = self.b.load(MType::Ptr, b, 0);
+                let n = self.b.load(MType::I64, b, 8);
+                let cmp = self.call_rt("x.rt.str_cmp", &[x, m, y, n], &[MType::I32])[0];
+                self.b.ret(&[cmp]);
+            }
+            _ => {
+                let Repr::Scalar(mt) = info.repr else { unreachable!("没有 Order 的类型") };
+                let x = self.b.load(mt, a, 0);
+                let y = self.b.load(mt, b, 0);
+                let cmp = if mt.is_float() {
+                    let gt = self.b.op1(Op::Fcmp { cond: FloatCC::Gt, a: x, b: y }, MType::I8);
+                    let lt = self.b.op1(Op::Fcmp { cond: FloatCC::Lt, a: x, b: y }, MType::I8);
+                    let cmp = self.cmp_sign(gt, lt);
+                    self.cmp_next(cmp);
+                    let nx = self.b.op1(Op::Fcmp { cond: FloatCC::Ne, a: x, b: x }, MType::I8);
+                    let ny = self.b.op1(Op::Fcmp { cond: FloatCC::Ne, a: y, b: y }, MType::I8);
+                    self.cmp_sign(nx, ny)
+                } else {
+                    let signed = match ty { Ty::Int(k) => k.signed(), Ty::Char | Ty::Bool => false, _ => true };
+                    self.cmp_int(x, y, signed)
+                };
+                self.b.ret(&[cmp]);
+            }
+        }
+    }
+
     /// `x.lt.T(a, b) -> i8`：`a` 处的值是否小于 `b` 处的（`List.sorted`）。
     pub fn helper_lt(&mut self, ty: &Ty) -> String {
         let canon = self.cx.tys.canon(ty);

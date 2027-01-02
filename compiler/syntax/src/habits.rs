@@ -11,6 +11,11 @@ pub(crate) struct Habit {
     pub fix: Option<Fix>,
 }
 
+pub(crate) fn field_modifier(t: &Tok, next: &Tok) -> bool {
+    matches!(next, Tok::Ident(_))
+        && (matches!(t, Tok::Kw(Kw::Pub)) || matches!(t, Tok::Ident(s) if s == "public" || s == "priv"))
+}
+
 fn say(hint: impl Into<String>) -> Option<Habit> {
     Some(Habit { hint: hint.into(), fix: None })
 }

@@ -261,6 +261,8 @@ fn demo() -> String {
 }
 ```
 
+- `private balance: I64` 只允许声明记录的模块读写和构造。外面用函数拿值，用 `Account { name, .. }` 取公开字段。插值仍会显示，不保密。这种记录没有 `Json`，不用作工具参数、结果或远程接口数据。
+- `Color.all()` 按声明次序列出无泛型、各分支都不带数据的选择，分支名 `all` 优先。每一部分都有 `Order` 时，记录逐字段比，选择先比分支，再比内容。列表和字节串逐项比。`false < true`，`none` 在前，复合值中的 NaN 在后。`BigInt`、`Decimal` 用 `a.compare(b) < 0`。
 - `record R` 中写 `n: I64 = 1` 后，`R {}` 可以省略 `n`。没有默认值的字段仍要写全，包括 `Option`。泛型参数参与字段类型时，默认值限 `none`、`[]`、`Map.new()`。
 - `Style { width: 2.0, ..old }` 先取同类型旧值，再按声明次序算明写的字段，其余沿用旧值。函数体内用 `const Style { color, width: w, .. } = style` 拆开。可能匹配失败时用 `match`。
 - `json.decode`、`json.decode_strict` 在字段缺失时用默认值，显式 `null` 不算缺失。智能体传给工具的记录仍要写出有默认值的字段。

@@ -330,6 +330,13 @@ pub fn items(v: &View, f: FileId, spot: &Spot, b: &Before) -> Vec<Item> {
             for (n, s) in members(&v.p, base, m) {
                 g.sym(&n, &s, 1);
             }
+            if let crate::index::Base::Type(file, item) = base {
+                if let Some(ItemKind::Choice(c)) = v.item(*file, *item).map(|x| &x.kind) {
+                    if c.generics.is_empty() && c.variants.iter().all(|x| x.fields.is_none()) && !g.out.iter().any(|x| x.label == "all") {
+                        g.plain("all", Kind::Function, &format!("fn {}.all() -> List[{}]", c.name.name, c.name.name), 1);
+                    }
+                }
+            }
         }
         Want::Bound => {
             for (n, d) in crate::show::BOUNDS {
@@ -344,7 +351,7 @@ pub fn items(v: &View, f: FileId, spot: &Spot, b: &Before) -> Vec<Item> {
         Want::Use(done) => g.modules(done),
         Want::RecField { file, item, given, literal } => {
             if let Some(ItemKind::Record(r)) = v.item(*file, *item).map(|x| &x.kind) {
-                for (k, x) in r.fields.iter().enumerate().filter(|(_, x)| !given.contains(&x.name.name)) {
+                for (k, x) in r.fields.iter().enumerate().filter(|(_, x)| x.visible(v.p.world.files[*file].module == m) && !given.contains(&x.name.name)) {
                     let group = if *literal && x.default.is_some() { 2 } else { 1 };
                     g.sym(&x.name.name, &Sym::Field(*file, *item, k), group);
                     g.insert(format!("{}: ", x.name.name));

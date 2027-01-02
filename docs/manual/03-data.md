@@ -60,6 +60,31 @@ fn label() -> String {
 - 在函数体里用 `const` 拆开。可以嵌套记录，用 `_` 忽略某个字段。需要匹配特定的值时用 `match`。
 - `json.decode` 和 `json.decode_strict` 在缺字段时才补默认值。写了 `null` 就按字段类型读。智能体调用工具时，参数里的记录仍要写全有默认值的字段。
 
+### 不公开的字段和排序
+
+```x
+record Account {
+    name: String
+    private balance: I64 = 0
+}
+
+choice Level {
+    low
+    middle
+    high
+}
+
+fn levels() -> List[Level] {
+    return Level.all().reversed().sorted()
+}
+```
+
+`private` 把读写限制在声明记录的模块内。别的模块要通过函数取得记录，不能直接构造或用 `..old` 更新。用 `Account { name, .. }` 仍能取公开字段。`private: Bool` 只是名叫 `private` 的字段。插值仍显示所有字段，所以这只能防止误改，不能保密。有不公开字段的记录不能用于 JSON、工具参数或结果、远程接口。
+
+`Level.all()` 每次按声明顺序列出所有分支。只有不带类型参数、分支都不带数据的选择才有这个函数。自己声明了 `all` 分支时用自己的。
+
+各部分都能排序时，记录按声明次序逐字段比较，选择先比分支次序再比内容。列表和字节串从头开始比，前缀相同时短的小。`false` 小于 `true`，`none` 小于 `some`。放在复合值里的 NaN 排最后，两个 NaN 排序时视作相同。大整数和十进制数请用 `a.compare(b) < 0`。
+
 ## 选择：几种情况里的一种
 
 ```x

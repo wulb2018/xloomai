@@ -809,12 +809,25 @@ impl Parser {
                 }
                 let start = self.i;
                 let f = (|| -> PResult<RecField> {
+                    let private = if self.at_ident("private") && matches!(self.peek_n(1), Tok::Ident(_)) {
+                        let pos = self.pos();
+                        self.bump();
+                        Some(pos)
+                    } else {
+                        if crate::habits::field_modifier(self.peek(), self.peek_n(1)) {
+                            let p = self.pos();
+                            self.error(Diag::new("X0020", p.line, p.col, "unexpected field modifier")
+                                .hint("fields are public by default; to hide a field write `private` before its name"));
+                            self.bump();
+                        }
+                        None
+                    };
                     let name = self.value_name("field")?;
                     self.expect_p(P::Colon, "`:`")?;
                     let ty = self.type_()?;
                     let default = if self.eat_p(P::Eq) { Some(self.expr()?) } else { None };
                     self.expect_nl()?;
-                    Ok(RecField { doc, name, ty, default })
+                    Ok(RecField { doc, private, name, ty, default })
                 })();
                 match f {
                     Ok(f) => fields.push(f),

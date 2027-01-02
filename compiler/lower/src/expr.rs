@@ -446,19 +446,23 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     // ------------------------------------------------------------ 字面量：列表、记录、字符串
 
     fn list_lit(&mut self, xs: &[Expr], ty: &Ty) -> V {
+        self.new_list(xs.len(), ty, |fl, k, et| fl.expr_to(&xs[k], et))
+    }
+
+    fn new_list(&mut self, len: usize, ty: &Ty, mut item: impl FnMut(&mut Self, usize, &Ty) -> V) -> V {
         let Ty::List(et) = self.cx.tys.strip(ty) else { return V::z() };
         let et = (*et).clone();
-        if xs.is_empty() {
+        if len == 0 {
             return V::fresh(Val::S(self.b.null()));
         }
         let i = self.cx.tys.info(&et);
         let owner = self.owner();
-        let n = self.b.i64(xs.len() as i128);
+        let n = self.b.i64(len as i128);
         let sz = self.b.i64(i128::from(i.size()));
         let al = self.b.i64(i128::from(i.align()));
         let hdr = self.call_rt("x.rt.list_new", &[owner, n, sz, al], &[MType::Ptr])[0];
-        for (k, x) in xs.iter().enumerate() {
-            let v = self.expr_to(x, &et);
+        for k in 0..len {
+            let v = item(self, k, &et);
             let val = self.owned(v, &et);
             let data = self.b.load(MType::Ptr, hdr, 0);
             let a = self.b.padd(data, (k as u64 * i.size()) as i64);
@@ -1004,6 +1008,20 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 比较大小（`i8`）。
     pub(crate) fn order(&mut self, op: BinOp, a: Val, b: Val, st: &Ty) -> Value {
         match (st, a, b) {
+            (Ty::Adt(..) | Ty::Opt(_) | Ty::List(_) | Ty::Bytes | Ty::Bool, x, y) => {
+                let f = self.helper_cmp(st);
+                let ap = self.to_mem(x, st);
+                let bp = self.to_mem(y, st);
+                let c = self.b.call(&f, &[ap, bp], &[MType::I32])[0];
+                let z = self.b.i32(0);
+                let cc = match op {
+                    BinOp::Lt => IntCC::Slt,
+                    BinOp::Le => IntCC::Sle,
+                    BinOp::Gt => IntCC::Sgt,
+                    _ => IntCC::Sge,
+                };
+                self.b.icmp(cc, c, z)
+            }
             (Ty::Float(_), Val::S(x), Val::S(y)) => {
                 let cond = match op {
                     BinOp::Lt => FloatCC::Lt,
@@ -1433,6 +1451,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     fn prelude(&mut self, n: &str, args: &[Arg], ty: &Ty, pos: Pos) -> V {
         let a0 = args.first().map(|a| &a.value);
         match n {
+            "choice.all" => {
+                let Ty::List(et) = ty else { return self.dummy(ty) };
+                let info = self.cx.tys.info(et);
+                let Shape::Tagged { variants, .. } = &info.shape else { return self.dummy(ty) };
+                self.new_list(variants.len(), ty, |fl, k, et| V::fresh(fl.make_tagged(et, k as i128, &[])))
+            }
             "some" => {
                 let Ty::Opt(x) = ty else { return self.dummy(ty) };
                 let x = (**x).clone();

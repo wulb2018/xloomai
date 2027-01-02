@@ -145,7 +145,7 @@ impl View {
             Sym::Field(f, i, k) => {
                 let ItemKind::Record(x) = &self.item(*f, *i)?.kind else { return None };
                 let m = x.fields.get(*k)?;
-                shown(self.src(*f).decl(m.name.pos, Stop::Part), format!("record `{}`", x.name.name), doc(&m.doc), Kind::Field)
+                shown(self.src(*f).decl(m.private.unwrap_or(m.name.pos), Stop::Part), format!("record `{}`", x.name.name), doc(&m.doc), Kind::Field)
             }
             Sym::Variant(f, i, k) => {
                 let ItemKind::Choice(x) = &self.item(*f, *i)?.kind else { return None };

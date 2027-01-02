@@ -374,7 +374,7 @@ pub fn members(p: &Program, base: &Base, from: ModId) -> Vec<(String, Sym)> {
                 let Some(d) = def(id) else { return out };
                 match &items(d.file)[d.item].kind {
                     ItemKind::Record(r) => {
-                        out.extend(r.fields.iter().enumerate().map(|(k, x)| (x.name.name.clone(), Sym::Field(d.file, d.item, k))));
+                        out.extend(r.fields.iter().enumerate().filter(|(_, x)| x.visible(id.m == from)).map(|(k, x)| (x.name.name.clone(), Sym::Field(d.file, d.item, k))));
                     }
                     ItemKind::Distinct(_) => out.push(("value".into(), Sym::Prelude("distinct.value".into()))),
                     _ => {}

@@ -262,6 +262,7 @@ enum Target<'a> {
     Sig { sig: Signature, recv: Option<(Ty, &'a Expr)>, who: Callee },
     Prelude(String),
     Variant { id: TypeId, name: String, fields: Option<Vec<(String, Ty)>>, gens: Vec<String> },
+    All(TypeId),
     Distinct(TypeId),
     /// 出过错的调用：只检查参数本身。
     Loose,
@@ -838,6 +839,28 @@ impl<'c, 'w> Fx<'c, 'w> {
         gens.iter().enumerate().map(|(i, g)| (g.clone(), args.get(i).cloned().unwrap_or(Ty::Unknown))).collect()
     }
 
+    fn record_decl(&self, id: &TypeId) -> Option<&'w ast::Record> {
+        let d = self.cx.def(id.m, &id.name)?;
+        let ItemKind::Record(r) = self.cx.item(&d) else { return None };
+        Some(r)
+    }
+
+    fn private_field(&self, id: &TypeId) -> Option<&'w str> {
+        Some(&self.record_decl(id)?.fields.iter().find(|f| f.private.is_some())?.name.name)
+    }
+
+    fn sees(&self, id: &TypeId, field: &str) -> bool {
+        let same = id.m == self.cx.w.files[self.f].module;
+        self.record_decl(id).and_then(|r| r.fields.iter().find(|f| f.name.name == field)).is_none_or(|f| f.visible(same))
+    }
+
+    fn check_access(&mut self, id: &TypeId, field: &Ident) {
+        if !self.sees(id, &field.name) {
+            let module = self.cx.w.modules[id.m].name.rsplit('.').next().unwrap_or_default();
+            self.report(diag("X0171", field.pos, format!("field `{}` of `{}` is private to module `{module}`", field.name, id.name)));
+        }
+    }
+
     fn record_fields(&mut self, id: &TypeId, args: &[Ty]) -> Option<Vec<(String, Ty)>> {
         let d = self.cx.def(id.m, &id.name)?;
         let ItemKind::Record(r) = self.cx.item(&d) else { return None };
@@ -921,6 +944,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             Ty::Union(ms) => ms.clone().iter().find_map(|m| self.json_bad(m, seen)),
             Ty::Adt(id, args) => {
+                if let Some(field) = self.private_field(id) {
+                    return Some(format!("`{}` has the private field `{field}`", id.name));
+                }
                 // 显示名省略模块，不能拿来区分同名类型或泛型实参。
                 if seen.contains(t) {
                     return None;
@@ -1061,6 +1087,9 @@ impl<'c, 'w> Fx<'c, 'w> {
                     return None;
                 }
                 seen.push(t.clone());
+                if let Some(field) = self.private_field(id) {
+                    return Some(("X0492", format!("`{}` has the private field `{field}`", id.name)));
+                }
                 if !used.contains(t) {
                     used.push(t.clone());
                 }
@@ -1192,7 +1221,60 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     // ------------------------------------------------------------ 能力：相等、大小、哈希
 
+    // 展开复合类型，按完整类型记忆，不能把 Box[Box[Map[...]]] 内层的 Box 当成递归。
+    // 返回不能排序的原因，以及是否需要显式调用数值比较。
+    fn order_issue(&mut self, t: &Ty) -> Option<(String, bool)> {
+        let mut todo = vec![(self.zonk(t), None::<String>)];
+        let mut seen = HashSet::new();
+        while let Some((t, field)) = todo.pop() {
+            if !seen.insert(t.clone()) {
+                continue;
+            }
+            let prefix = || field.as_ref().map(|f| format!("field `{f}` is a ")).unwrap_or_default();
+            match &t {
+                Ty::List(x) | Ty::Opt(x) => todo.push(((**x).clone(), field)),
+                Ty::Bool | Ty::Bytes => {}
+                Ty::Adt(id, args) => {
+                    // 第 16 轮允许类型自己定义比较后移除。符号和低位在前，存储次序不是数值次序。
+                    if [("bigint", "BigInt"), ("decimal", "Decimal")].iter()
+                        .any(|&(m, name)| id.name == name && self.cx.w.std_mods.get(m) == Some(&id.m))
+                    {
+                        return Some((format!("{}{t}, which has no order; compare them with `a.compare(b) < 0`", prefix()), true));
+                    }
+                    if self.oversized_type(&t) {
+                        continue; // 增长不止的泛型由 X0329 报告。
+                    }
+                    match self.adt_kind(id) {
+                        Some(DefKind::Record) => {
+                            for (n, x) in self.record_fields(id, args)?.into_iter().rev() {
+                                todo.push((x, Some(n)));
+                            }
+                        }
+                        Some(DefKind::Choice) => {
+                            for (_, fs) in self.variants(id, args)?.into_iter().rev() {
+                                for (n, x) in fs.unwrap_or_default().into_iter().rev() {
+                                    todo.push((x, Some(n)));
+                                }
+                            }
+                        }
+                        Some(DefKind::Distinct) => todo.push((self.distinct_base(id)?, field)),
+                        _ => return Some((format!("{}{t}, which has no order", prefix()), false)),
+                    }
+                }
+                _ if !self.has_in(&t, Ab::Order, &mut HashSet::new()) => {
+                    let shown = if matches!(t, Ty::Map(..)) { "Map".to_string() } else { t.to_string() };
+                    return Some((format!("{}{shown}, which has no order", prefix()), false));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn has(&mut self, t: &Ty, ab: Ab) -> bool {
+        if ab == Ab::Order {
+            return self.order_issue(t).is_none();
+        }
         let mut seen = HashSet::new();
         self.has_in(t, ab, &mut seen)
     }
@@ -3311,6 +3393,12 @@ impl<'c, 'w> Fx<'c, 'w> {
         if let Some(old) = rest {
             self.check(old, &me);
         }
+        let hidden = self.private_field(&id).is_some_and(|field| !self.sees(&id, field));
+        if hidden {
+            let module = self.cx.w.modules[m].name.rsplit('.').next().unwrap_or_default();
+            self.report(diag("X0171", pos, format!("`{}` has private fields, so only module `{module}` can build it", id.name))
+                .hint(format!("call a function of that module that returns an `{}`", id.name)));
+        }
         let decl = self.record_fields(&id, &args).unwrap_or_default();
         let mut seen: Vec<&str> = Vec::new();
         for (fid, v) in fields {
@@ -3329,6 +3417,9 @@ impl<'c, 'w> Fx<'c, 'w> {
                     self.expr(v, None);
                 }
             }
+        }
+        if hidden {
+            return self.zonk(&me);
         }
         if let Some(old) = rest {
             if record.fields.iter().all(|f| seen.contains(&f.name.name.as_str())) {
@@ -3527,7 +3618,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 None => {}
             }
         }
-        if self.cx.methods.get(&id).is_some_and(|ms| ms.contains_key(&name.name)) {
+        if (d.kind == DefKind::Choice && name.name == "all") || self.cx.methods.get(&id).is_some_and(|ms| ms.contains_key(&name.name)) {
             self.report(
                 diag("X0331", name.pos, format!("`{tname}.{}` is a function, so it cannot be used as a value", name.name)).hint(format!("to call it write `{tname}.{}(...)`", name.name)),
             );
@@ -3542,10 +3633,11 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Unknown | Ty::Var(_) | Ty::Never => return Ty::Unknown,
             Ty::Adt(id, args) => match self.adt_kind(id) {
                 Some(DefKind::Record) => {
+                    self.check_access(id, name);
                     let fs = self.record_fields(id, args).unwrap_or_default();
                     match fs.iter().find(|(f, _)| f == n) {
                         Some((_, ft)) => Ok(ft.clone()),
-                        None => Err(fs.into_iter().map(|(f, _)| f).collect()),
+                        None => Err(fs.into_iter().map(|(f, _)| f).filter(|f| self.sees(id, f)).collect()),
                     }
                 }
                 Some(DefKind::Distinct) => {
@@ -3840,6 +3932,10 @@ impl<'c, 'w> Fx<'c, 'w> {
                     if let Ty::Param(p) = &z {
                         let b = if ab == Ab::Eq { "Eq" } else { "Order" };
                         dg = dg.hint(format!("add a constraint to the type parameter: `[{p}: {b}]`"));
+                    } else if ab == Ab::Order {
+                        if let Some((why, _)) = self.order_issue(&z) {
+                            dg = dg.hint(why);
+                        }
                     }
                     self.report(dg);
                 }
@@ -3940,6 +4036,17 @@ impl<'c, 'w> Fx<'c, 'w> {
             Target::Prelude(n) => {
                 self.typed.calls.insert(key(e), Callee::Prelude(n.clone()));
                 self.call_prelude(&n, &targs, args, exp, wraps, e.pos)
+            }
+            Target::All(id) => {
+                self.typed.calls.insert(key(e), Callee::Prelude("choice.all".into()));
+                if wraps.do_ || wraps.pay || wraps.fire {
+                    self.report(diag("X0440", e.pos, "`all` is not an act, so do / pay / fire are not possible"));
+                }
+                if !targs.is_empty() {
+                    self.report(diag("X0325", e.pos, "`all` has no type parameters"));
+                }
+                self.args(&[], args, "`all`", e.pos, false);
+                Ty::List(Box::new(Ty::Adt(id, vec![])))
             }
             Target::Variant { id, name, fields, gens } => {
                 self.typed.calls.insert(key(e), Callee::Variant { ty: id.clone(), name: name.clone() });
@@ -4062,6 +4169,17 @@ impl<'c, 'w> Fx<'c, 'w> {
                             let mut sig = self.method_sig(f, fd);
                             sig.label = format!("`{tname}.{}`", name.name);
                             return Target::Sig { sig, recv: None, who: Callee::Item { file: f, item: i, targs: Vec::new() } };
+                        }
+                    }
+                }
+                if d.kind == DefKind::Choice && name.name == "all" && !self.cx.methods.get(&id).is_some_and(|ms| ms.contains_key("all")) {
+                    if let ItemKind::Choice(c) = self.cx.item(&d) {
+                        if !c.generics.is_empty() {
+                            self.report(diag("X0330", name.pos, format!("`{tname}.all()` needs a choice with no type parameters")));
+                        } else if let Some(v) = c.variants.iter().find(|v| v.fields.is_some()) {
+                            self.report(diag("X0330", name.pos, format!("`{tname}.all()` needs every case to have no data, but `{}` has", v.name.name)));
+                        } else {
+                            return Target::All(id);
                         }
                     }
                 }
@@ -4271,6 +4389,13 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
         if self.has(&z, ab) {
             return;
+        }
+        if ab == Ab::Order && !matches!(z, Ty::Param(_)) {
+            if let Some((why, custom)) = self.order_issue(&z) {
+                let code = if custom { "X0322" } else { "X0360" };
+                self.report(diag(code, pos, format!("{label} needs a type that can be ordered (Order), and {z} cannot")).hint(why));
+                return;
+            }
         }
         let mut dg = diag("X0360", pos, format!("{label} needs a type that can be {what} ({b}), and {z} cannot"));
         let by = [("`sorted`", "sorted_by"), ("`min`", "min_by"), ("`max`", "max_by")].into_iter().find(|(m, _)| label.ends_with(m));
@@ -4981,6 +5106,9 @@ impl<'w> Fx<'_, 'w> {
         };
         let mut out: Vec<(String, Pat)> = all.iter().map(|(n, _)| (n.clone(), Pat::Wild)).collect();
         for (n, p) in fields {
+            if let Ty::Adt(id, _) = &tz {
+                self.check_access(id, n);
+            }
             let at = all.iter().position(|(m, _)| *m == n.name);
             let got = self.pattern(p, &at.map_or(Ty::Unknown, |k| all[k].1.clone()));
             if let Some(k) = at {
@@ -4989,8 +5117,13 @@ impl<'w> Fx<'_, 'w> {
         }
         let left: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).filter(|n| !fields.iter().any(|(f, _)| f.name == *n)).collect();
         if !rest && !left.is_empty() {
+            let mut names = left.iter().filter(|n| matches!(&tz, Ty::Adt(id, _) if self.sees(id, n)))
+                .map(|n| format!("`{n}`")).collect::<Vec<_>>();
+            if names.len() < left.len() {
+                names.push("private fields".into());
+            }
             self.report(
-                diag("X0314", path[0].pos, format!("this pattern leaves out {}", left.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")))
+                diag("X0314", path[0].pos, format!("this pattern leaves out {}", names.join(", ")))
                     .hint("add `..` at the end to ignore the other fields"),
             );
         }

@@ -293,11 +293,13 @@ IfaceMember = FnSig NL | ActSig NL
 
 ```
 Record    = "record" IDENT [ Generics ] [ Version ] Body(RecField)
-RecField  = IDENT ":" Type [ "=" Expr ] NL
+RecField  = [ "private" ] IDENT ":" Type [ "=" Expr ] NL
 Choice    = "choice" IDENT [ Generics ] Body(Variant)
 Variant   = IDENT [ "(" [ Params ] ")" ] NL
 Distinct  = "distinct" IDENT "=" Type NL
 ```
+
+`private` 不是关键字，只在字段名前面有特别的意思。这个字段只有声明它的模块能读、写、填（types.md 1.7）。
 
 选择的各个分支用 `snake_case` 命名，例如 `not_found(path: String)`。区分类型的值写成 `UserId(7)`，取出里面的值写 `id.value`（types.md 1.2）。
 
