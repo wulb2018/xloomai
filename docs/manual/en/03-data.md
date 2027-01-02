@@ -32,9 +32,33 @@ fn demo() -> String {
 }
 ```
 
-- Creating a record means writing every field. Use `none` for what you do not know (see [chapter 4](04-errors.md)).
+- Supply each field that has no default. Use `none` for an unknown optional value (see [chapter 4](04-errors.md)).
 - `fn (b: Book) line()` adds a method to `Book`, called as `b.line()`. A method that modifies the record takes `(var b: Book)`.
 - Assigning a record to another variable gives you a separate copy. Changing one does not affect the other.
+
+### Defaults, updates and unpacking
+
+```x
+record Style {
+    color: String = "black"
+    width: F64 = 1.0
+    name: String
+}
+
+fn label() -> String {
+    const a = Style { name: "axis" }
+    const b = Style { width: 2.0, ..a }
+    const Style { color, width: w, .. } = b
+    return "\{color} \{w}"
+}
+```
+
+`a` uses both defaults. `b` changes the width and leaves `a` intact. The last `const` binds the color to `color` and the width to `w`. The final `..` ignores the remaining fields.
+
+- Defaults follow the rules for top-level constants and run each time you create a record. A field whose type uses a type parameter can only default to `none`, `[]` or `Map.new()`.
+- Put `..a` last. It must have the same type and type arguments. X evaluates `a` first, then the explicit fields in declaration order. All other fields come from `a`.
+- Unpack with `const` in a function body. You can nest records and ignore a field with `_`. Use `match` to test for a specific value.
+- `json.decode` and `json.decode_strict` use defaults for missing fields. An explicit `null` is a value and must fit the field type. Agents passing a record to a tool still need to supply fields with defaults.
 
 ## Choices: one of several cases
 

@@ -342,10 +342,11 @@ pub fn items(v: &View, f: FileId, spot: &Spot, b: &Before) -> Vec<Item> {
             }
         }
         Want::Use(done) => g.modules(done),
-        Want::RecField { file, item, given } => {
+        Want::RecField { file, item, given, literal } => {
             if let Some(ItemKind::Record(r)) = v.item(*file, *item).map(|x| &x.kind) {
                 for (k, x) in r.fields.iter().enumerate().filter(|(_, x)| !given.contains(&x.name.name)) {
-                    g.sym(&x.name.name, &Sym::Field(*file, *item, k), 1);
+                    let group = if *literal && x.default.is_some() { 2 } else { 1 };
+                    g.sym(&x.name.name, &Sym::Field(*file, *item, k), group);
                     g.insert(format!("{}: ", x.name.name));
                 }
             }

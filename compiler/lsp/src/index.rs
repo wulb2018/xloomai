@@ -78,7 +78,7 @@ pub enum Want {
     /// `need x: ` 后面的接口或膜。
     Iface,
     /// 记录字面量的字段；已经写了的不再列出。
-    RecField { file: FileId, item: usize, given: Vec<String> },
+    RecField { file: FileId, item: usize, given: Vec<String>, literal: bool },
     /// `use a.b.`：已经写出的几段。
     Use(Vec<String>),
     /// 匹配的分支。
@@ -700,6 +700,9 @@ impl<'a> Walk<'a, '_> {
                 for (k, x) in r.fields.iter().enumerate() {
                     self.add(&x.name, Sym::Field(self.f, i, k), true);
                     self.ty(&x.ty);
+                    if let Some(e) = &x.default {
+                        self.expr(e);
+                    }
                 }
             }
             ItemKind::Choice(c) => {
@@ -907,6 +910,10 @@ impl<'a> Walk<'a, '_> {
 
     fn stmt(&mut self, s: &'a Stmt) {
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                self.expr(value);
+                self.pattern(pat, &self.ty_of(value));
+            }
             StmtKind::Const(c) => {
                 if let Some(t) = &c.ty {
                     self.ty(t);
@@ -1080,13 +1087,21 @@ impl<'a> Walk<'a, '_> {
                 }
             }
             ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| self.expr(x)),
-            ExprKind::Record { ty, fields } => {
+            ExprKind::Record { ty, fields, rest } => {
                 let rec = self.path(ty, false);
+                if let Some(old) = rest {
+                    if matches!(&old.kind, ExprKind::Name(n) if marked(n)) {
+                        let t = self.ty_of(e);
+                        let names = self.scopes.iter().flatten().filter(|l| l.ty == t && t != Ty::Unknown).map(|l| l.name.clone()).collect();
+                        self.catch(Want::Key(names));
+                    }
+                    self.expr(old);
+                }
                 for (n, v) in fields {
                     if let Some(Sym::Item(f, i)) = rec {
                         if marked(&n.name) {
                             let given = fields.iter().map(|(x, _)| x.name.clone()).filter(|x| !marked(x)).collect();
-                            self.catch(Want::RecField { file: f, item: i, given });
+                            self.catch(Want::RecField { file: f, item: i, given, literal: true });
                         } else if let Some(k) = self.record_field(f, i, &n.name) {
                             self.add(n, Sym::Field(f, i, k), false);
                         }
@@ -1274,7 +1289,7 @@ impl<'a> Walk<'a, '_> {
                     if let Some(Sym::Item(f, i)) = rec {
                         if marked(&n.name) {
                             let given = fields.iter().map(|(x, _)| x.name.clone()).filter(|x| !marked(x)).collect();
-                            self.catch(Want::RecField { file: f, item: i, given });
+                            self.catch(Want::RecField { file: f, item: i, given, literal: false });
                             continue;
                         }
                         // 只写字段名的，那里是新名字。

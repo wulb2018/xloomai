@@ -915,6 +915,29 @@ mod tests {
     }
 
     #[test]
+    fn record_defaults_and_update() {
+        let src = "record R {\n    a: I64 = 7\n    z: String\n}\nfn f(old: R, other: String) -> R {\n    return R { z: other, ..old }\n}\n";
+        let pack = Pack::new("defaults", &[("v/v.x", src)]);
+        let mut st = State::default();
+        let path = normalize(&pack.0.join("v/v.x"));
+        let uri = uri::from_path(&path);
+        let q = |line: usize, character: usize| json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+        st.set(path.clone(), &uri, src.to_string(), 0);
+        let hover = st.request("textDocument/hover", &q(1, 4)).unwrap().to_string();
+        assert!(hover.contains("a: I64 = 7"), "{hover}");
+        st.set(path.clone(), &uri, src.replace("..old", ".."), 1);
+        let got = st.request("textDocument/completion", &q(5, "    return R { z: other, ..".len())).unwrap();
+        let items = got["items"].as_array().unwrap();
+        assert_eq!(items.iter().map(|i| &i["label"]).collect::<Vec<_>>(), ["old"], "{got}");
+        st.set(path, &uri, src.replace("z: other, ..old", ""), 2);
+        let got = st.request("textDocument/completion", &q(5, "    return R { ".len())).unwrap();
+        let items = got["items"].as_array().unwrap();
+        let field = |n| items.iter().find(|i| i["label"] == n).unwrap();
+        assert_eq!(field("a")["detail"], "a: I64 = 7");
+        assert!(field("z")["sortText"].as_str().unwrap() < field("a")["sortText"].as_str().unwrap());
+    }
+
+    #[test]
     fn loop_labels_and_pairs() {
         let src = "fn visit(xs: List[String]) {\n    outer: for outer, x in xs {\n        inner: while true {\n            if outer == 0 {\n                break inner\n            }\n            continue outer\n        }\n    }\n}\n";
         let pack = Pack::new("labels", &[("v/v.x", src)]);

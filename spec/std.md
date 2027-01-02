@@ -220,6 +220,8 @@ pub fn load(text: String) -> Result[Config, json.JsonErr] {
 | `choice Value` | 任意的 JSON：`null`、`bool`、`int(I64)`、`float(F64)`、`big(String)`、`string`、`list`、`object` |
 | `choice JsonErr` | 失败的原因，见 9.3 |
 
+解码记录时，`decode` 和 `decode_strict` 按声明顺序补缺失字段的默认值。没有默认值的 `Option` 字段取 `none`，其余缺失字段报 `missing`。明写 `null` 不算缺失。工具参数仍按宿主原有规则检查。
+
 事先知道结构时直接用 `decode`，不需要 `Value`。`T` 由期望的类型决定，或者写出来：`json.decode[Config](text)`；都没有时报 `X0323`。
 
 `Value.big` 是 `I64`、`F64` 都放不下的数（`18446744073709551615`、`1e999`），保留原来的写法，再编码时原样写出。`Value` 编码成它表示的 JSON 本身，不写分支名。`object` 保持键的先后顺序。

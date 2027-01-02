@@ -32,9 +32,33 @@ fn demo() -> String {
 }
 ```
 
-- 创建一个记录要写出全部字段。不知道的写 `none`（见 [第 4 章](04-errors.md)）。
+- 创建记录时，没设默认值的字段要写全。可选字段的值不知道时写 `none`（见 [第 4 章](04-errors.md)）。
 - `fn (b: Book) line()` 是给 `Book` 加的方法，用 `b.line()` 调用。会修改它的写 `(var b: Book)`。
 - 把记录赋给另一个变量，得到的是独立的一份，改一个不影响另一个。
+
+### 默认值、更新和拆开
+
+```x
+record Style {
+    color: String = "black"
+    width: F64 = 1.0
+    name: String
+}
+
+fn label() -> String {
+    const a = Style { name: "axis" }
+    const b = Style { width: 2.0, ..a }
+    const Style { color, width: w, .. } = b
+    return "\{color} \{w}"
+}
+```
+
+`a` 省略了颜色和宽度。`b` 只换了宽度，`a` 仍是原样。最后一行 `const` 把颜色取到 `color`，宽度取到 `w`，`..` 忽略剩下的字段。
+
+- 默认值和顶层常量能写的式子一样，每次创建记录重新求值。字段类型用到类型参数时，只能默认成 `none`、`[]` 或 `Map.new()`。
+- `..a` 写在最后，类型和类型参数都要相同。先求 `a`，再按声明次序算写出的字段，其他字段全部来自 `a`。
+- 在函数体里用 `const` 拆开。可以嵌套记录，用 `_` 忽略某个字段。需要匹配特定的值时用 `match`。
+- `json.decode` 和 `json.decode_strict` 在缺字段时才补默认值。写了 `null` 就按字段类型读。智能体调用工具时，参数里的记录仍要写全有默认值的字段。
 
 ## 选择：几种情况里的一种
 

@@ -583,6 +583,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn stmt_inner(&mut self, s: &Stmt) {
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                let t = self.ty_of(value);
+                let v = self.expr(value);
+                let v = self.settle(v, &t);
+                let here = self.b.cur();
+                let fail = self.b.blk("bad_unpack");
+                self.b.switch_to(fail);
+                self.fail_text("unreachable record pattern");
+                self.b.switch_to(here);
+                self.pattern(pat, v, None, &t, fail);
+            }
             StmtKind::Const(c) => self.const_decl(c),
             StmtKind::Var { name, ty: written, value } => {
                 let ty = self.sub(&self.cx.typed.binds.get(&key(name)).cloned().unwrap_or_else(|| self.cx.typed.ty(value)));

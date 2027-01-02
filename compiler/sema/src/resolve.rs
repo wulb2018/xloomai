@@ -909,6 +909,9 @@ impl<'w> Cx<'w> {
                         self.report(diag("X0172", fd.name.pos, format!("record `{}` has a duplicate field `{}`", r.name.name, fd.name.name)));
                     }
                     self.ty(&fd.ty);
+                    if let Some(value) = &fd.default {
+                        self.in_body(|cx| cx.expr(value));
+                    }
                 }
                 self.generics.truncate(mark);
             }
@@ -1189,6 +1192,10 @@ impl<'w> Cx<'w> {
 
     fn stmt(&mut self, s: &'w Stmt) {
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                self.expr(value);
+                self.pattern(pat);
+            }
             StmtKind::Const(c) => {
                 if let Some(t) = &c.ty {
                     self.ty(t);
@@ -1491,7 +1498,10 @@ impl<'w> Cx<'w> {
                         .hint("a test weaves a strand with `weave Strand` (testing.md 3.1)"),
                 );
             }
-            ExprKind::Record { ty, fields } => {
+            ExprKind::Record { ty, fields, rest } => {
+                if let Some(old) = rest {
+                    self.expr(old);
+                }
                 self.record_lit(ty, fields);
                 for (_, v) in fields {
                     self.expr(v);

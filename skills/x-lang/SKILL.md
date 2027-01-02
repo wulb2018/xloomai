@@ -260,7 +260,9 @@ fn demo() -> String {
 }
 ```
 
-- 记录字面量要写出**全部**字段，`Option` 的字段也要写 `none`。
+- `record R` 中写 `n: I64 = 1` 后，`R {}` 可以省略 `n`。没有默认值的字段仍要写全，包括 `Option`。泛型参数参与字段类型时，默认值限 `none`、`[]`、`Map.new()`。
+- `Style { width: 2.0, ..old }` 先取同类型旧值，再按声明次序算明写的字段，其余沿用旧值。函数体内用 `const Style { color, width: w, .. } = style` 拆开。可能匹配失败时用 `match`。
+- `json.decode`、`json.decode_strict` 在字段缺失时用默认值，显式 `null` 不算缺失。智能体传给工具的记录仍要写出有默认值的字段。
 - 数的范围写 `I64 in 1..=99`，文字、列表的长度写 `String len 1..=50`、`List[T] len 0..=20`。字段、参数、返回值、`const`/`var`/`keep` 都能写。做值、`set`、`push` 时检查，不满足就断线；外来的数据先判断，或者用 `json.decode`（超出范围返回 `err`）。
 - 造分支时写类型名（`Shape.empty`），在 `match` 里只写分支名（`empty`）。
 - `match` 的模式还有：一段 `1..10`、`'a'..='z'`（只能是整数、字符，两头都写）；并列 `"y" | "yes"`；条件 `n if n > 9 => ...`；记录 `Point { x: 0, y, .. }`（没写全字段就要写 `..`）；列表 `[]`、`[a, b]`、`[first, ..rest]`、`[.., last]`。带条件的分支不算处理完。

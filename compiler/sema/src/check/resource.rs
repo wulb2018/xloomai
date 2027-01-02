@@ -344,7 +344,7 @@ impl<'a> Check<'a, '_> {
                 self.expr(place);
                 self.expr(value);
             }
-            StmtKind::Var { value, .. } | StmtKind::Provide { value, .. } | StmtKind::Wait(value) | StmtKind::Require(value) | StmtKind::Expect(value) => {
+            StmtKind::Unpack { value, .. } | StmtKind::Var { value, .. } | StmtKind::Provide { value, .. } | StmtKind::Wait(value) | StmtKind::Require(value) | StmtKind::Expect(value) => {
                 self.expr(value)
             }
             StmtKind::Hold(b) => self.block(b),
@@ -463,7 +463,13 @@ impl<'a> Check<'a, '_> {
                 }
             }
             ExprKind::List(xs) => xs.iter().for_each(|x| self.expr(x)),
-            ExprKind::Record { fields, .. } | ExprKind::Replace(fields) => fields.iter().for_each(|(_, x)| self.expr(x)),
+            ExprKind::Record { fields, rest, .. } => {
+                if let Some(old) = rest {
+                    self.expr(old);
+                }
+                fields.iter().for_each(|(_, x)| self.expr(x));
+            }
+            ExprKind::Replace(fields) => fields.iter().for_each(|(_, x)| self.expr(x)),
             ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| self.expr(x)),
             ExprKind::If { arms, else_ } => {
                 for (c, x) in arms {

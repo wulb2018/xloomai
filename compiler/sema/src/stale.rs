@@ -247,7 +247,12 @@ impl<'a> Flow<'a> {
             }
             ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } | ExprKind::Field { base: x, .. } | ExprKind::Do(x) => self.expr(x),
             ExprKind::List(xs) => xs.iter().for_each(|x| self.expr(x)),
-            ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, x)| self.expr(x)),
+            ExprKind::Record { fields, rest, .. } => {
+                if let Some(old) = rest {
+                    self.expr(old);
+                }
+                fields.iter().for_each(|(_, x)| self.expr(x));
+            }
             // lambda 里不能等待（X0442），里面读的字段也不跟踪。
             ExprKind::Lambda { .. } => {}
             ExprKind::If { arms, else_ } => {
@@ -405,6 +410,16 @@ impl<'a> Flow<'a> {
     fn stmt(&mut self, s: &'a Stmt) {
         let m = self.temps.len();
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                let ts = self.value(value);
+                let mut todo = vec![pat];
+                while let Some(p) = todo.pop() {
+                    if let Pattern::Name { path, .. } = p {
+                        self.locals.insert(path[0].name.clone(), ts.clone());
+                    }
+                    todo.extend(p.parts());
+                }
+            }
             StmtKind::Const(c) => {
                 let ts = self.value(&c.value);
                 if let Some(e) = &c.else_ {

@@ -298,10 +298,6 @@ fn line_end(a: &Around) -> Option<Habit> {
         let (ty, name) = (word(Some(first)), word(Some(t)));
         return swap("the type goes after the name: `const name: Type = value`, or `var` if it changes later", span(first, t, format!("const {name}: {ty}")));
     }
-    // 记录的字段：`x: I64 = 1`
-    if a.is(P::Eq) && !word(Some(first)).is_empty() && a.head(1).is_some_and(|x| x.tok == Tok::P(P::Colon)) {
-        return say("fields of a record have no default values: write a function that makes the record and put the defaults there");
-    }
     if let (Tok::Str(_), "f" | "r" | "b" | "s") = (&t.tok, word(p1)) {
         return fstring();
     }
@@ -375,7 +371,7 @@ fn wanted(a: &Around, want: &str) -> Option<Habit> {
         },
         "`)` or `,`" => {
             if a.is(P::Eq) && a.in_signature() && !line(Kw::Const) {
-                return say("parameters have no default values: make the parameter an `Option[Type]` and use `unwrap_or` in the function, or write another function with fewer parameters");
+                return say("parameters have no default values: make the parameter an `Option[Type]` and use `unwrap_or` in the function, or write another function with fewer parameters, or use a record with field defaults");
             }
             if a.is(P::Eq) && !word(p1).is_empty() {
                 let next = a.next();
@@ -457,7 +453,6 @@ fn wanted(a: &Around, want: &str) -> Option<Habit> {
             "mut" | "ref" | "inout" => swap("parameters cannot be changed, so write just `name: Type`; to change it, start with `var new_name = param`", before(p1?, t)),
             _ => say("write `name: Type`, such as `count: I64`"),
         },
-        "the field name" if a.is(P::DotDot) => say("X has no `..rest`: write `var new = old`, then `set new.field = value`; records are copied by value, so the old one stays the same"),
         "the constant name" | "the variable name" if a.is(P::LParen) || a.is(P::LBracket) || a.is(P::LBrace) => {
             say("declare one name at a time: write `const p = value`, then take each part with `p.field` or `p[0]`")
         }

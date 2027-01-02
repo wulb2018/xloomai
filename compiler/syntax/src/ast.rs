@@ -254,6 +254,7 @@ pub struct RecField {
     pub doc: Option<Doc>,
     pub name: Ident,
     pub ty: Type,
+    pub default: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -427,6 +428,7 @@ pub fn for_range(iter: &Expr) -> Option<ForRange<'_>> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     Const(ConstDecl),
+    Unpack { pat: Pattern, value: Expr },
     Var { name: Ident, ty: Option<Type>, value: Expr },
     Set { place: Expr, value: Expr },
     /// `位置 <~ 值`：可撤销赋值。
@@ -623,7 +625,7 @@ pub enum ExprKind {
     Name(String),
     Paren(Box<Expr>),
     List(Vec<Expr>),
-    Record { ty: Vec<Ident>, fields: Vec<(Ident, Expr)> },
+    Record { ty: Vec<Ident>, fields: Vec<(Ident, Expr)>, rest: Option<Box<Expr>> },
     Lambda { params: Vec<Ident>, body: Box<Expr> },
     Match { scrutinee: Box<Expr>, arms: Vec<Arm> },
     If { arms: Vec<(Cond, Expr)>, else_: Box<Expr> },

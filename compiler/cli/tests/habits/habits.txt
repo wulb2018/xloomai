@@ -538,7 +538,7 @@ const p = P { x = 1 }
 log("\{p}")
 
 == f.record_spread X0020
-X has no `..rest`: write `var new = old`, then `set new.field = value`; records are copied by value, so the old one stays the same
+write changed fields first, then `..old`
 const q = P { x: 1 }
 const p = P { ..q, x: 2 }
 log("\{p}")
@@ -712,7 +712,7 @@ fn f() -> I64 {
 }
 
 == t.fn_default X0020
-parameters have no default values: make the parameter an `Option[Type]` and use `unwrap_or` in the function, or write another function with fewer parameters
+parameters have no default values: make the parameter an `Option[Type]` and use `unwrap_or` in the function, or write another function with fewer parameters, or use a record with field defaults
 fn f(a: I64 = 1) {
     log("\{a}")
 }
@@ -841,11 +841,16 @@ record A {
     x I64
 }
 
-== t.rec_default X0020
-fields of a record have no default values: write a function that makes the record and put the defaults there
+== t.rec_update X0020 改
+write `..old` with two dots
 /// a
 record A {
     x: I64 = 1
+    y: I64 = 0
+}
+
+fn update(old: A) -> A {
+    return A { y: 2, ...old }
 }
 
 == t.choice_pipe X0020

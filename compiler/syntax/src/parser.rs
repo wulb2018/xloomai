@@ -812,8 +812,9 @@ impl Parser {
                     let name = self.value_name("field")?;
                     self.expect_p(P::Colon, "`:`")?;
                     let ty = self.type_()?;
+                    let default = if self.eat_p(P::Eq) { Some(self.expr()?) } else { None };
                     self.expect_nl()?;
-                    Ok(RecField { doc, name, ty })
+                    Ok(RecField { doc, name, ty, default })
                 })();
                 match f {
                     Ok(f) => fields.push(f),
@@ -1157,6 +1158,9 @@ impl Parser {
 
     fn const_decl(&mut self, allow_else: bool) -> PResult<ConstDecl> {
         self.bump();
+        if !allow_else && self.at_record_lit(0) {
+            return self.fail("a constant name (only a local `const` can take a record apart)");
+        }
         let name = self.value_name("constant")?;
         let ty = if self.eat_p(P::Colon) { Some(self.type_()?) } else { None };
         self.expect_p(P::Eq, "`=`")?;
@@ -1354,6 +1358,20 @@ impl Parser {
                     );
                 }
                 StmtKind::Fire { action, compensate, after_quiet, bind: Some(name) }
+            }
+            Tok::Kw(Kw::Const | Kw::Var) if self.at_record_lit(1) => {
+                if self.at_kw(Kw::Var) {
+                    self.error(Diag::new("X0020", pos.line, pos.col, "only `const` can take a record apart")
+                        .hint("take the parts with `const`, then copy the one that changes into a `var`"));
+                }
+                self.bump();
+                let pat = self.pattern()?;
+                if !matches!(pat, Pattern::Record { .. }) {
+                    return self.fail("a record pattern");
+                }
+                self.expect_p(P::Eq, "`=`")?;
+                let value = self.expr()?;
+                StmtKind::Unpack { pat, value }
             }
             Tok::Kw(Kw::Const) => StmtKind::Const(self.const_decl(true)?),
             Tok::Kw(Kw::Var) => {

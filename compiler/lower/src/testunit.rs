@@ -458,9 +458,9 @@ pub fn text(e: &Expr) -> String {
         ExprKind::Name(n) => n.clone(),
         ExprKind::Paren(x) => format!("({})", text(x)),
         ExprKind::List(xs) => format!("[{}]", list(xs)),
-        ExprKind::Record { ty, fields } => {
+        ExprKind::Record { ty, fields, rest } => {
             let ty = ty.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(".");
-            let fs = fields.iter().map(|(n, x)| format!("{}: {}", n.name, text(x))).collect::<Vec<_>>().join(", ");
+            let fs = fields.iter().map(|(n, x)| format!("{}: {}", n.name, text(x))).chain(rest.iter().map(|x| format!("..{}", text(x)))).collect::<Vec<_>>().join(", ");
             format!("{ty} {{ {fs} }}")
         }
         ExprKind::Lambda { params, body } => {
