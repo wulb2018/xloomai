@@ -34,19 +34,24 @@ def results(text):
         name, doc, body = sections[i:i+3]
         program = name or f"doc:{doc}"
         outcomes = re.findall(r"^test (.+?) \.\.\. (ok|FAILED)\s*$", body, re.M)
+        summaries = re.findall(r"^test result: \S+ (\d+) passed; (\d+) failed;", body, re.M)
+        # 多进程测试会用 --ignored 启动辅助测试，子进程也打印结果。父进程最后汇总，
+        # 它标为 ignored 的辅助项不能再算作它的通过行。失败行仍全部核对。
+        if len(summaries) > 1:
+            ignored = set(re.findall(r"^test (.+?) \.\.\. ignored(?:, .*)?$", body, re.M))
+            outcomes = [(t, status) for t, status in outcomes if status != "ok" or t not in ignored]
         ok = [(program, test) for test, outcome in outcomes if outcome == "ok"]
         for test, outcome in outcomes:
             if outcome == "FAILED":
                 detail = body.partition(f"---- {test} stdout ----")[2]
                 failed[program, test] = detail.split("\n---- ")[0].split("\nfailures:")[0].strip()
-        summary = re.search(r"^test result: \S+ (\d+) passed; (\d+) failed;", body, re.M)
-        if not summary:
+        if not summaries:
             failed[program, "(crashed)"] = body[-1800:].strip()
             unhealthy += 1
             passed.extend(ok)
             continue
         # 按段计数，同名测试不能去重。漏掉 ok 只提示，失败必须逐项认出。
-        good, bad = map(int, summary.groups())
+        good, bad = map(int, summaries[-1])
         passed.extend(ok[:good])
         if good > len(ok):
             lost[program] = lost.get(program, 0) + good - len(ok)

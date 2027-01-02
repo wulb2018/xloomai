@@ -81,7 +81,10 @@ def same(files, package):
     with tarfile.open(package, "r:gz") as tar:
         for member in tar:
             folder, _, name = member.name.partition("/")
-            if folder in ("", ".", "..") or (root is not None and root != folder):
+            # 防止 root/./x 或 root//x 被当成另一个文件，解包后却覆盖 x。
+            if any(part in ("", ".", "..") for part in member.name.split("/")):
+                raise ValueError(f"non-canonical path: {member.name}")
+            if root is not None and root != folder:
                 raise ValueError(f"unexpected directory: {member.name}")
             root = folder
             if name not in PROGRAMS and name not in LICENSES:
