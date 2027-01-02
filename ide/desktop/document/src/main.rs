@@ -79,8 +79,18 @@ fn worker() -> io::Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
-    x_ide_text::set(x_ide_text::system());
-    if !std::env::args_os().skip(1).eq(["--pdf-decode"]) || worker().is_err() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--pdf-decode")) {
+        return std::process::ExitCode::FAILURE;
+    }
+    let lang = match args.next() {
+        None => x_ide_text::system(),
+        Some(arg) if arg == "zh-CN" => x_ide_text::Lang::Zh,
+        Some(arg) if arg == "en" => x_ide_text::Lang::En,
+        _ => return std::process::ExitCode::FAILURE,
+    };
+    x_ide_text::set(lang);
+    if args.next().is_some() || worker().is_err() {
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS

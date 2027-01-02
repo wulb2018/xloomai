@@ -9,9 +9,6 @@ use std::{
 };
 use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 
-/// lang-12 做完以前，发布版只有中文。
-pub const ENGLISH: bool = cfg!(debug_assertions);
-
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
 enum Choice {
@@ -69,12 +66,11 @@ struct Session {
 impl Session {
     fn start(base: &Path, locale: &str) -> Self {
         let selected = read(base).unwrap_or(Choice::Auto);
-        let english = ENGLISH
-            && match selected {
-                Choice::En => true,
-                Choice::Zh => false,
-                Choice::Auto => !locale.to_ascii_lowercase().starts_with("zh"),
-            };
+        let english = match selected {
+            Choice::En => true,
+            Choice::Zh => false,
+            Choice::Auto => !locale.to_ascii_lowercase().starts_with("zh"),
+        };
         Self {
             english,
             saved: Mutex::new(selected),
@@ -84,13 +80,13 @@ impl Session {
     fn message(&self, base: &Path, change: Option<&Value>) -> Value {
         let mut saved = self.saved.lock().unwrap();
         let mut failed = false;
-        if let Some(value) = change.filter(|_| ENGLISH) {
+        if let Some(value) = change {
             match serde_json::from_value::<Choice>(value.clone()) {
                 Ok(v) if write(base, v).is_ok() => *saved = v,
                 _ => failed = true,
             }
         }
-        json!({"event":"language","enabled":ENGLISH,"language":*saved,"failed":failed})
+        json!({"event":"language","enabled":true,"language":*saved,"failed":failed})
     }
 }
 
@@ -101,18 +97,25 @@ fn session() -> &'static Session {
 
 pub fn english() -> bool {
     static EN: OnceLock<bool> = OnceLock::new();
-    *EN.get_or_init(|| session().english && std::env::current_exe().is_ok_and(|exe| {
-        const FILE: &str = "en/xide.Settings.xs";
-        if crate::package::embedded(&exe) {
-            crate::package::member(&exe, FILE, 64 << 20).is_ok()
-        } else {
-            exe.with_file_name(FILE).is_file()
-        }
-    }))
+    *EN.get_or_init(|| {
+        session().english
+            && std::env::current_exe().is_ok_and(|exe| {
+                const FILE: &str = "en/xide.Settings.xs";
+                if crate::package::embedded(&exe) {
+                    crate::package::member(&exe, FILE, 64 << 20).is_ok()
+                } else {
+                    exe.with_file_name(FILE).is_file()
+                }
+            })
+    })
 }
 
 pub fn image(bin: &Path, name: &str) -> std::path::PathBuf {
-    if english() { bin.join("en").join(name) } else { bin.join(name) }
+    if english() {
+        bin.join("en").join(name)
+    } else {
+        bin.join(name)
+    }
 }
 
 pub fn message(change: Option<&Value>) -> Value {
@@ -145,7 +148,7 @@ mod tests {
             if let Some(s) = bytes {
                 fs::write(&data, s).unwrap();
             }
-            for (lang, expected) in [("zh-Hans", false), ("en-GB", ENGLISH)] {
+            for (lang, expected) in [("zh-Hans", false), ("en-GB", true)] {
                 let s = Session::start(base, lang);
                 assert_eq!(s.english, expected);
                 assert_eq!(s.message(base, None)["language"], "auto");
@@ -154,21 +157,16 @@ mod tests {
         }
         write(base, Choice::En).unwrap();
         let s = Session::start(base, "zh-CN");
-        assert_eq!(s.english, ENGLISH);
-        assert_eq!(s.message(base, None)["enabled"], ENGLISH);
+        assert!(s.english);
+        assert_eq!(s.message(base, None)["enabled"], true);
         let msg = s.message(base, Some(&json!("zh")));
-        assert_eq!(msg["enabled"], ENGLISH);
-        assert_eq!(s.english, ENGLISH);
-        assert_eq!(
-            read(base),
-            Some(if ENGLISH { Choice::Zh } else { Choice::En })
-        );
+        assert_eq!(msg["enabled"], true);
+        assert!(s.english);
+        assert_eq!(read(base), Some(Choice::Zh));
         assert!(!Session::start(base, "en-US").english);
-        if ENGLISH {
-            assert_eq!(s.message(base, Some(&json!("fr")))["failed"], true);
-            assert_eq!(s.message(base, Some(&json!("auto")))["language"], "auto");
-            assert!(Session::start(base, "en-US").english);
-        }
+        assert_eq!(s.message(base, Some(&json!("fr")))["failed"], true);
+        assert_eq!(s.message(base, Some(&json!("auto")))["language"], "auto");
+        assert!(Session::start(base, "en-US").english);
         assert_eq!(fs::read(base.join("settings.json")).unwrap(), original);
     }
 

@@ -302,17 +302,44 @@ struct Controller {
     rt: Runtime,
     id: x_runtime::StrandId,
 }
+fn controller_image(dir: &Path, english: bool) -> PathBuf {
+    let en = dir.join("en/controller.Updates.xs");
+    if english && en.is_file() {
+        en
+    } else {
+        dir.join("controller.Updates.xs")
+    }
+}
+
+#[test]
+fn installer_language() {
+    let en_ui = std::env::var("X_TEST_INSTALL_LANGUAGE").as_deref() == Ok("en");
+    x_ide_text::set(if en_ui { x_ide_text::Lang::En } else { x_ide_text::Lang::Zh });
+    let error = unhex::<1>("Z").unwrap_err().to_string();
+    assert_eq!(error, if en_ui {
+        "Invalid lowercase hexadecimal registration value"
+    } else {
+        "无效的小写十六进制登记值"
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let zh = dir.join("controller.Updates.xs");
+    let en = dir.join("en/controller.Updates.xs");
+    assert_eq!(controller_image(dir, true), zh);
+    std::fs::create_dir(dir.join("en")).unwrap();
+    std::fs::write(&en, []).unwrap();
+    assert_eq!(controller_image(dir, false), zh);
+    assert_eq!(controller_image(dir, x_ide_text::english()), if en_ui { en.clone() } else { zh });
+    assert_eq!(controller_image(dir, true), en);
+}
+
 impl Controller {
     fn new(dir: &Path, app: Arc<Launcher>) -> Result<Self> {
         let rt = Runtime::new().map_err(anyhow::Error::msg)?;
         rt.allow_launcher(NAME, "launcher", app, WAIT)
             .map_err(anyhow::Error::msg)?;
         let id = rt
-            .weave(&if x_ide_text::english() && dir.join("en/controller.Updates.xs").is_file() {
-                dir.join("en/controller.Updates.xs")
-            } else {
-                dir.join("controller.Updates.xs")
-            })
+            .weave(&controller_image(dir, x_ide_text::english()))
             .map_err(anyhow::Error::msg)?;
         ensure!(
             rt.run_until(WAIT, |r| !r.has_pending()) && rt.strand_name(id).as_deref() == Some(NAME),

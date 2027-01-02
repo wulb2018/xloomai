@@ -690,9 +690,12 @@ strand Pdf @1 {
         const target = pdf_request(call) else |why| {
             return pdf_failure(why)
         }
-        const request = target.command() else |why| {
+        const job = target.command() else |why| {
             return pdf_failure(why)
         }
+        // 解码进程没有桌面配置。错误文字跟随当前镜像，不影响独立的 PDF 调用。
+        var request = job
+        request.args.push(image_edition)
         const result = fire decoder.run(request)
             compensate none
         const output = result else |why| {

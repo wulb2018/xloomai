@@ -411,7 +411,7 @@ mod tests {
             std::str::from_utf8(data).unwrap()
         };
         assert!(site("zh").contains("lang=\"zh-CN\""));
-        assert!(site("en").contains(if crate::language::ENGLISH { "lang=\"en\"" } else { "lang=\"zh-CN\"" }));
+        assert!(site("en").contains("lang=\"en\""));
         assert!(site("en").contains("id=\"languageRow\" hidden"));
     }
 }
