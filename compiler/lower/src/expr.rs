@@ -1478,7 +1478,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 }
                 self.narrow(r, &from, &t, ty)
             }
-            "wrap" => {
+            "wrap_to" => {
                 let Some(a) = a0 else { return self.dummy(ty) };
                 let from = self.cx.tys.strip(&self.ty_of(a));
                 let v = self.expr(a);

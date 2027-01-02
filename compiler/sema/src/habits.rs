@@ -31,6 +31,7 @@ const NO_ERROR: &str = "X has no exceptions: for a failure you can expect return
 /// 没有定义的名字（值、变量、函数）。
 pub(crate) fn name(n: &str) -> Option<Habit> {
     match n {
+        "wrap" => Some(Habit { hint: "did you mean `wrap_to`?".into(), replace: Some("wrap_to".into()) }),
         "None" | "null" | "nil" | "undefined" | "NULL" | "nullptr" | "Nothing" | "Null" => Some(Habit { hint: "write no value as `none`; the type is `Option[...]`".into(), replace: Some("none".into()) }),
         "Some" | "Just" => swap("some"),
         "Ok" => swap("ok"),

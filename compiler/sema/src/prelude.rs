@@ -5,7 +5,7 @@ pub const TYPES: &[&str] = &[
     "Duration", "Tokens", "List", "Map", "Option", "Result", "RangeErr", "OverBudget", "Preview",
 ];
 
-pub const VALUES: &[&str] = &["some", "none", "ok", "err", "log", "fail", "copy", "widen", "narrow", "wrap", "round", "floor", "ceil", "trunc"];
+pub const VALUES: &[&str] = &["some", "none", "ok", "err", "log", "fail", "copy", "widen", "narrow", "wrap_to", "round", "floor", "ceil", "trunc"];
 
 /// 预置类型 `Option`、`Result` 的分支。
 pub const VARIANTS: &[&str] = &["some", "none", "ok", "err"];
