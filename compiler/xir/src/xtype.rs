@@ -306,7 +306,7 @@ pub struct Layouts<'a> {
     /// 盒子指向的记录或选择。透明的区分类型也记在这里。
     boxed: Vec<Option<usize>>,
     ready: bool,
-    visiting: Vec<bool>,
+    check_elements: bool,
     depth: usize,
 }
 
@@ -318,7 +318,7 @@ impl<'a> Layouts<'a> {
         for (i, t) in types.iter().enumerate() {
             table.entry(t.name.as_str()).or_insert(i);
         }
-        Layouts { types, table, cache: vec![None; types.len()], boxed: vec![None; types.len()], ready: false, visiting: vec![false; types.len()], depth: 0 }
+        Layouts { types, table, cache: vec![None; types.len()], boxed: vec![None; types.len()], ready: false, check_elements: false, depth: 0 }
     }
 
     fn id(&self, t: &XType) -> Option<usize> {
@@ -383,11 +383,24 @@ impl<'a> Layouts<'a> {
                 self.boxed[i] = self.boxed[j];
             }
         }
+        // 先只排值本身。列表和映射只放表头指针，元素的布局不参与这一步。
         for i in order {
-            if self.boxed[i].is_none_or(|j| j == i) {
-                // 直接放置的依赖已在前面算完。间接引用仍按原规则检查元素。
-                let _ = self.user(i);
+            if !bad[i] && self.boxed[i].is_none_or(|j| j == i) {
+                self.cache[i] = Some(self.expected_offsets(&self.types[i]).map(|(layout, _)| layout));
             }
+        }
+        // 再用同一份结果检查每个声明的间接引用。整遍结束才记错，避免依赖声明次序。
+        self.check_elements = true;
+        let mut errors = Vec::new();
+        for (i, decl) in self.types.iter().enumerate() {
+            if let Err(e) = self.expected_offsets(decl) {
+                if !bad[i] {
+                    errors.push((i, e));
+                }
+            }
+        }
+        for (i, err) in errors {
+            self.cache[i] = Some(Err(err));
         }
     }
 
@@ -469,33 +482,15 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    fn user(&mut self, i: usize) -> Result<Layout, LayoutErr> {
-        if let Some(l) = &self.cache[i] {
-            return l.clone();
-        }
-        if self.visiting[i] {
-            return Err(LayoutErr::Cycle(self.types[i].name.clone()));
-        }
-        self.visiting[i] = true;
-        let r = self.expected_offsets(&self.types[i]).map(|(l, _)| l);
-        self.visiting[i] = false;
-        // 经列表或映射回到了尚未排完的声明时，等它排完再计算这一项。
-        // 区分类型自身的死循环在 prepare 中已经单独标记。
-        if !matches!(r, Err(LayoutErr::Cycle(_))) {
-            self.cache[i] = Some(r.clone());
-        }
-        r
+    fn user(&self, i: usize) -> Result<Layout, LayoutErr> {
+        self.cache[i].clone().unwrap_or_else(|| Err(LayoutErr::Cycle(self.types[i].name.clone())))
     }
 
-    // 间接存放的元素按值本身检查。可经 List、Map 引用自身。
     fn check_elem(&mut self, t: &XType) -> Result<(), LayoutErr> {
-        if self.id(t).is_some_and(|i| self.visiting[self.boxed[i].unwrap_or(i)]) {
-            return Ok(());
+        if self.check_elements {
+            self.of(t)?;
         }
-        match self.of(t) {
-            Err(LayoutErr::Cycle(name)) if self.table.get(name.as_str()).is_some_and(|&j| self.visiting[j]) => Ok(()),
-            r => r.map(|_| ()),
-        }
+        Ok(())
     }
 
     /// 按规则算出一个类型声明应有的偏移：记录返回各字段的偏移；
@@ -644,6 +639,62 @@ mod tests {
                 eprintln!("100000 -> {last}: {:?}", start.elapsed());
             }
         }).unwrap().join().unwrap();
+    }
+
+    // 每种图正、反两种顺序各算一次。只计布局时间，机器忙时不按挂钟误判。
+    fn check_indirect(mut ts: Vec<TypeDecl>, size: impl Fn(&str) -> u64) {
+        for reverse in [false, true] {
+            let start = std::time::Instant::now();
+            let mut l = Layouts::new(&ts);
+            l.prepare();
+            eprintln!("{} declarations, reversed={reverse}: {:?}", ts.len(), start.elapsed());
+            for (i, decl) in ts.iter().enumerate() {
+                assert_eq!(l.boxed[i], None);
+                assert_eq!(l.of_text(&decl.name), Ok(Layout::new(size(&decl.name), 8)));
+            }
+            ts.reverse();
+        }
+    }
+
+    #[test]
+    fn indirect_graphs() {
+        std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
+            let refs: Vec<_> = (0..200).map(|i| format!("List[A{i}]")).collect();
+            let mut ts = vec![rec("Root", &refs.iter().map(String::as_str).collect::<Vec<_>>())];
+            for i in 0..refs.len() {
+                let mut fields: Vec<_> = refs.iter().enumerate().filter(|(j, _)| i != *j).map(|(_, s)| s.as_str()).collect();
+                fields.push("Root");
+                ts.push(rec(&format!("A{i}"), &fields));
+            }
+            check_indirect(ts, |name| if name == "Root" { 1600 } else { 199 * 8 + 1600 });
+
+            let mut ts = vec![rec("Root", &["List[A0]"])];
+            for i in 0..10_000 {
+                let next = format!("List[A{}]", (i + 1) % 10_000);
+                ts.push(rec(&format!("A{i}"), &[&next, &next, "Root"]));
+            }
+            check_indirect(ts, |name| if name == "Root" { 8 } else { 24 });
+
+            let ts = (0..100_000).map(|i| {
+                let next = if i == 99_999 { "List[I64]".into() } else { format!("List[A{}]", i + 1) };
+                rec(&format!("A{i}"), &[&next])
+            }).collect();
+            check_indirect(ts, |_| 8);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn indirect_errors() {
+        let mut ts = [rec("A", &["List[B]"]), rec("B", &["List[Absent]"]), rec("C", &["Map[I64, D]"]),
+            distinct("D", "Option[D]"), rec("Valid", &["List[Valid]"])];
+        for _ in 0..2 {
+            let mut l = Layouts::new(&ts);
+            assert_eq!(l.of_text("B"), Err(LayoutErr::Missing("Absent".into())));
+            assert_eq!(l.of_text("C"), Err(LayoutErr::Cycle("D".into())));
+            assert_eq!(l.of_text("A"), Ok(Layout::new(8, 8)));
+            assert_eq!(l.of_text("Valid"), Ok(Layout::new(8, 8)));
+            ts.reverse();
+        }
     }
 
     #[test]

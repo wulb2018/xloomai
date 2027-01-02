@@ -313,6 +313,9 @@ iface \"s.Search\" @1 remote {
         }
         chain += "\niface \"s.S\" @1 remote {\n    fn f() -> \"s.T0\"\n}\n";
         assert!(chain.len() < MAX_TEXT);
+        // 深度限制只算同一段类型文本。跨声明的长链应能完整解析，末端的错误仍须检出。
+        assert_eq!(Decl::parse(&chain).unwrap().types.len(), n);
+        let chain = chain.replace("I64", "s.Missing");
         assert!(e(&chain).contains("X1010"));
     }
 }
