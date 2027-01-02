@@ -434,8 +434,8 @@ test "L1 list methods" {
     let r_ov = run_x(&["test", dir.to_str().unwrap(), "-k", "L1 sum overflow"], None);
     assert_eq!(r_ov.status.code(), Some(1), "LS4 U8 sum 溢出应断线失败");
     assert!(
-        String::from_utf8_lossy(&r_ov.stdout).contains("整数溢出"),
-        "LS4 溢出原因应含整数溢出:\n{}",
+        String::from_utf8_lossy(&r_ov.stdout).contains("integer overflow"),
+        "LS4 溢出原因应含 integer overflow:\n{}",
         String::from_utf8_lossy(&r_ov.stdout)
     );
 

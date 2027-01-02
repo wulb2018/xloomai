@@ -174,7 +174,7 @@ fn r1_a2_optional_dependency_and_hard_cycle() {
     // 硬依赖环：cyc_a 与 cyc_b 互相必需，织入第二个时拒绝依赖环
     let _a = rt.weave(&image("cyc_a.xs")).unwrap();
     let b_err = rt.weave(&image("cyc_b.xs")).unwrap_err();
-    assert!(b_err.contains("依赖环"), "应拒绝硬依赖环，实际: {b_err}");
+    assert!(b_err.contains("dependency cycle"), "应拒绝硬依赖环，实际: {b_err}");
 
     rt.unweave_all();
 }
@@ -201,7 +201,7 @@ fn r1_a3_interface_width_subtyping_drift_and_liar() {
         let c = rt.weave(&image("counter_v1.xs")).unwrap();
         assert_eq!(rt.state(c), Some(State::Active));
         let err = rt.weave(&image("resetter.xs")).unwrap_err();
-        assert!(err.contains("不兼容"), "更窄接口应被拒绝，实际: {err}");
+        assert!(err.contains("is not compatible"), "更窄接口应被拒绝，实际: {err}");
         rt.unweave_all();
     }
 
@@ -211,7 +211,7 @@ fn r1_a3_interface_width_subtyping_drift_and_liar() {
         let c = rt.weave(&image("counter_drift.xs")).unwrap();
         assert_eq!(rt.state(c), Some(State::Active));
         let err = rt.weave(&image("bumper.xs")).unwrap_err();
-        assert!(err.contains("不兼容"), "接口漂移应被拒绝，实际: {err}");
+        assert!(err.contains("is not compatible"), "接口漂移应被拒绝，实际: {err}");
         rt.unweave_all();
     }
 

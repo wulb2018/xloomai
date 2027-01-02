@@ -5,12 +5,12 @@
 fn i2_mic_platform_and_recording_checks() {
     #[cfg(not(windows))]
     {
-        // MC5: Linux 上能编译，start 返回“这个系统上还不能录音”
+        // MC5: Linux 上能编译，start 返回英文提示
         let err = x_mic::start()
             .err()
             .expect("非 Windows 系统 start 应返回错误");
         assert!(
-            err.contains("这个系统上还不能录音"),
+            err.contains("recording is not supported on this system yet"),
             "非 Windows 错误信息不符: {err}"
         );
     }
@@ -23,7 +23,7 @@ fn i2_mic_platform_and_recording_checks() {
         // 无麦克风的机器按范围要求跳过并打印说明
         let rec = match x_mic::start() {
             Ok(r) => r,
-            Err(e) if e.contains("没有找到麦克风") || e.contains("不允许") => {
+            Err(e) if e.contains("no microphone was found") || e.contains("does not allow recording") => {
                 eprintln!("[SKIP MC1-MC3] {e}");
                 return;
             }

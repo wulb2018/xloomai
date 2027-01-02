@@ -301,7 +301,7 @@ fn b4_v4_rejects_v5_features_and_link_errors_keep_old_image() {
     let native = unit(NATIVE);
     let err = x_codegen::build_v4(&native, &dir.join("native.xs")).unwrap_err();
     let msg = format!("{err:#}");
-    assert!(msg.contains("v4") || msg.contains("extern") || msg.contains("原生"), "{msg}");
+    assert!(msg.contains("v4") || msg.contains("extern") || msg.contains("native"), "{msg}");
 
     let keep = dir.join("keep.xs");
     std::fs::write(&keep, b"OLD-IMAGE").unwrap();

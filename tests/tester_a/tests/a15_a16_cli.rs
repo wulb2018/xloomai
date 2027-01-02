@@ -105,13 +105,13 @@ fn a16_human_format_and_exit_code_1() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    // 期望格式: 文件:行:列: 错误 X0021: 说明
+    // 期望格式: 文件:行:列: error X0021: 说明
     assert!(
-        combined.contains(":2:16: 错误 X0021:"),
+        combined.contains(":2:16: error X0021:"),
         "人读格式不符合规范，实际输出:\n{combined}"
     );
     assert!(
-        combined.contains("提示:"),
+        combined.contains("hint:"),
         "人读格式应包含提示行，实际输出:\n{combined}"
     );
 }
