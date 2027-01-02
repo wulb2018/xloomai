@@ -35,9 +35,9 @@ function settings(voice = false) {
   const choices = vendors().filter(v => !voice || listener(v.id) || (v.id.startsWith('custom-') && !v.anthropic));
   const local = voice ? 'Windows dictation' : 'Offline';
   $('vendorLabel').textContent = voice ? 'Speech service' : 'Model provider';
-  $('vendor').replaceChildren(new Option(local,''),...choices.map(v => new Option(v.name,v.id)),new Option('＋ Custom provider','new'));
+  $('vendor').replaceChildren(new Option(local,''),...choices.map(v => new Option(v.name,v.id)),new Option('+ Custom provider','new'));
   const {selected, profiles} = selection();
-  $('using').textContent = `In use　${selected ? (vendor(selected)?.name || selected) + ' · ' + profiles[selected]?.[0] : local}`;
+  $('using').textContent = `In use ${selected ? (vendor(selected)?.name || selected) + ' · ' + profiles[selected]?.[0] : local}`;
   $('vendor').value = selected;
   $('pauseRow').hidden = !voice;
   $('pause').value = config.pause;

@@ -50,7 +50,7 @@
   }
   addEventListener('error', e=>{
     const file=(e.filename || '').split('/').pop();
-    if(e.message)tell(errors, e.message+(file ? '（'+file+':'+e.lineno+'）' : ''));
+    if(e.message)tell(errors, e.message+(file ? '('+file+':'+e.lineno+')' : ''));
     else if(e.target && e.target!==window)tell(errors, `Cannot read ${e.target.src || e.target.href || 'a file'}`);
   }, true);
   addEventListener('unhandledrejection', e=>tell(errors, (e.reason && e.reason.message) || e.reason));

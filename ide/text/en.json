@@ -1,6 +1,7 @@
 {
   " 同一厂商共用凭据。": " Credentials are shared across this provider.",
   " 目录同步未确认。": " Directory sync unconfirmed.",
+  "+ 自定义厂商": "+ Custom provider",
   "/停止常驻": "/stop-job",
   "/分窗启动": "/launch-window",
   "/取消": "/cancel",
@@ -213,7 +214,7 @@
   "模型设置": "Model settings",
   "模型设置损坏，已离线打开。请从 X 菜单进入模型设置，核对后再恢复。": "Model settings are damaged. Opened offline. Review Model settings in the X menu before restoring.",
   "模型默认": "Model default",
-  "正在使用　{1}": "In use　{1}",
+  "正在使用 {1}": "In use {1}",
   "正在保存本地撤销记录…": "Saving local revocation…",
   "正在停止": "Stopping",
   "正在取消": "Canceling",
@@ -311,6 +312,5 @@
   "需要你回答": "Your input needed",
   "页面没有 {1}": "Page is missing {1}",
   "页面试用超时。": "Page trial timed out.",
-  "高": "High",
-  "＋ 自定义厂商": "＋ Custom provider"
+  "高": "High"
 }

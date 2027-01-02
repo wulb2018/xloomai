@@ -12,6 +12,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / 'ide/desktop/ui'
 HAN = re.compile(r'[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]')
+FULL = re.compile(r'[\u3000-\u3002\u3008-\u3011\u3014-\u301b\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]')
+ZH_COMMAND = re.compile(r'(?<![\w/])/[\u3400-\u9fff]+')
+EN_COMMAND = re.compile(r'(?<![\w/])/[a-z][a-z0-9_-]*')
 SLOT = re.compile(r'\{([1-9][0-9]*)\}')
 ATTRS = {'title', 'placeholder', 'aria-label', 'alt', 'data-text'}
 
@@ -24,7 +27,7 @@ class Translate:
         self.source = ''
 
     def lookup(self, key, parts=(), quote=''):
-        if not HAN.search(key):
+        if not (HAN.search(key) or FULL.search(key)):
             return SLOT.sub(lambda m: parts[int(m[1])-1], key) if parts else key
         self.keys.add(key)
         text = self.table.get(key, key)
@@ -62,7 +65,7 @@ class Scanner:
                 key = ''.join(chunks)
                 if change:
                     key = self.tr.lookup(key, parts, quote)
-                    if js and key == 'zh-CN':
+                    if self.kind in ('js', 'x') and key == 'zh-CN':
                         key = self.tr.lang
                 return quote + key + quote, i+len(quote)
             if (js and quote == '`' and s.startswith('${', i)) or (self.kind == 'x' and s.startswith('\\{', i)):
@@ -106,6 +109,13 @@ class Scanner:
             if c.isspace():
                 i += 1
                 continue
+            if self.kind == 'x' and s.startswith('\\\\', i):
+                end = s.find('\n', i)
+                i += 2
+                end = len(s) if end < 0 else end
+                out.extend((s[start:i], self.tr.lookup(s[i:end])))
+                start = i = end
+                continue
             if s.startswith('//', i):
                 end = s.find('\n', i)
                 i = len(s) if end < 0 else end+1
@@ -121,7 +131,9 @@ class Scanner:
                 continue
             if c in ('"', "'") or js and c == '`':
                 q = '"""' if self.kind == 'x' and s.startswith('"""', i) else c
-                change = self.kind != 'rust' or re.search(r'\bt!\s*\(\s*$', s[:i])
+                change = self.kind != 'x' or c != "'"
+                if self.kind == 'rust':
+                    change = re.search(r'\bt!\s*\(\s*$', s[:i])
                 out.append(s[start:i])
                 value, start = self.string(i, q, change)
                 out.append(value)
@@ -183,7 +195,7 @@ class Page(HTMLParser):
             key = unescape(src[a:b])
             if name == 'lang' and key == 'zh-CN':
                 text = self.tr.lang
-            elif not HAN.search(key):
+            elif not (HAN.search(key) or FULL.search(key)):
                 continue
             elif name in ATTRS:
                 text = escape(self.tr.lookup(key))
@@ -206,6 +218,23 @@ def generate(tr):
         yield path.name, src
 
 
+def command_issues(table):
+    names = {}
+    errors = []
+    for key, text in sorted(table.items(), key=lambda pair: len(pair[0])):
+        commands = ZH_COMMAND.findall(key)
+        if not commands:
+            continue
+        translated = EN_COMMAND.findall(text)
+        if len(commands) != len(translated):
+            errors.append('命令数量不一致 ' + key)
+            continue
+        for zh, en in zip(commands, translated):
+            if names.setdefault(zh, en) != en:
+                errors.append(f'{zh} 应写成 {names[zh]}，实际是 {en}：{key}')
+    return errors
+
+
 def run(command, lang, dest):
     path = ROOT / f'ide/text/{lang}.json'
     table = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
@@ -215,8 +244,9 @@ def run(command, lang, dest):
         tr.issues.append('缺译 ' + key)
     for key in sorted(table.keys() - tr.keys):
         tr.issues.append('多余 ' + key)
+    tr.issues.extend(command_issues(table))
     for key, text in table.items():
-        if not text.strip() or HAN.search(text):
+        if not text.strip() or HAN.search(text) or FULL.search(text):
             tr.issues.append('无效译文 ' + key)
     if command == 'check':
         folder = UI/lang
@@ -272,6 +302,29 @@ const n = f(x) / 2 / y; /* "收起" */ const r = /x\/"y/; // '收起'
         self.assertEqual(self.tr.code(r'"第 \{n} 页，共 \{total} 页"', 'x'), r'"\{total} pages, page \{n}"')
         self.assertEqual(self.tr.code('"""说话"""', 'x'), '"""Speak"""')
         self.assertEqual(self.tr.code('t!("收起"); let s = "收起";', 'rust'), 't!("Collapse"); let s = "收起";')
+
+    def test_x_raw_and_char(self):
+        raw = r"""    \\说话
+    \\script "收起" \{n}
+    '一' "zh-CN" // 说话
+"""
+        self.tr.table[r'script "收起" \{n}'] = r'script "Collapse" \{n}'
+        self.assertEqual(self.tr.code(raw, 'x'), raw.replace('说话', 'Speak', 1).replace('收起', 'Collapse').replace('zh-CN','en'))
+        self.assertNotIn('一', self.tr.keys)
+
+    def test_commands(self):
+        table = {'/撤回': '/undo', '请 /撤回 或 /打开 项目': 'Try /undo or /open demo', '先 /打开': 'First /open'}
+        self.assertEqual(command_issues(table), [])
+        table['先 /打开'] = 'First /open-app'
+        self.assertTrue(command_issues(table))
+        table['请 /撤回 或 /打开 项目'] = 'Try /undo-more or /open-app demo'
+        self.assertTrue(command_issues(table))
+
+    def test_punctuation(self):
+        self.tr.code(r"""// （）
+const s = "（file）";""")
+        self.assertIn('（file）', self.tr.keys)
+        self.assertNotIn('（）', self.tr.keys)
 
     def test_slots(self):
         self.tr.table['型号{1}'] = 'Model {2}'
