@@ -2904,9 +2904,10 @@ strand Studio @1 {
                 "api_key",
                 "api-key",
                 "private",
-                "密钥",
-                "密码",
-                "口令",
+                // 密钥、密码、口令拿去和路径比较，不翻。
+                "\u{5bc6}\u{94a5}",
+                "\u{5bc6}\u{7801}",
+                "\u{53e3}\u{4ee4}",
             ].any(|part| name.contains(part)) {
                 return none
             }

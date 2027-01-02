@@ -362,6 +362,17 @@ const n = f(x) / 2 / y; /* "收起" */ const r = /x\/"y/; // '收起'
         self.assertEqual(self.tr.code(raw, 'x'), raw.replace('说话', 'Speak', 1).replace('收起', 'Collapse').replace('zh-CN','en'))
         self.assertNotIn('一', self.tr.keys)
 
+    def test_paths(self):
+        tr = Translate('en', json.loads((ROOT/'ide/text/en.json').read_text(encoding='utf-8')))
+        for name, begin, end, terms in [
+            ('agent', '    fn access_plan(', '        if not file_ok(path)', ['密钥', '密码', '口令']),
+            ('library', 'fn shelf_folder(', '\n}', ['软件']),
+        ]:
+            body = (ROOT/f'ide/x/{name}.x').read_text(encoding='utf-8').split(begin, 1)[1].split(end, 1)[0]
+            self.assertEqual(tr.code(body, 'x'), body)
+            for word in terms:
+                self.assertIn(''.join(r'\u{%x}' % ord(c) for c in word), body)
+
     def test_commands(self):
         table = {'/撤回': '/undo', '请 /撤回 或 /打开 项目': 'Try /undo or /open demo', '先 /打开': 'First /open'}
         self.assertEqual(command_issues(table), [])
