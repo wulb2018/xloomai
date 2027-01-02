@@ -1,5 +1,6 @@
 //! 规范类型文本（3.4）与数据布局（第 3 节）。
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -298,13 +299,41 @@ fn unpreview(mut t: &XType) -> &XType {
     t
 }
 
-/// 按类型表计算布局。用户类型的布局按字段重新计算，不采信类型表里写的大小。
-pub struct Layouts<'a> {
-    types: &'a [TypeDecl],
-    table: HashMap<&'a str, usize>,
+#[derive(Clone)]
+struct Computed {
+    table: HashMap<String, usize>,
     cache: Vec<Option<Result<Layout, LayoutErr>>>,
     /// 盒子指向的记录或选择。透明的区分类型也记在这里。
     boxed: Vec<Option<usize>>,
+}
+
+/// 一张类型表和算好的布局。建好以后不变，可以给多个线程一起用。
+pub struct TypeTable {
+    types: Vec<TypeDecl>,
+    data: Computed,
+}
+
+impl TypeTable {
+    pub fn new(types: Vec<TypeDecl>) -> Self {
+        let mut layouts = Layouts::new(&types);
+        layouts.prepare();
+        let data = layouts.data.into_owned();
+        Self { types, data }
+    }
+
+    pub fn types(&self) -> &[TypeDecl] {
+        &self.types
+    }
+
+    pub fn layouts(&self) -> Layouts<'_> {
+        Layouts { types: &self.types, data: Cow::Borrowed(&self.data), ready: true, check_elements: true, depth: 0 }
+    }
+}
+
+/// 按类型表计算布局。用户类型的布局按字段重新计算，不采信类型表里写的大小。
+pub struct Layouts<'a> {
+    types: &'a [TypeDecl],
+    data: Cow<'a, Computed>,
     ready: bool,
     check_elements: bool,
     depth: usize,
@@ -316,15 +345,20 @@ impl<'a> Layouts<'a> {
     pub fn new(types: &'a [TypeDecl]) -> Layouts<'a> {
         let mut table = HashMap::with_capacity(types.len());
         for (i, t) in types.iter().enumerate() {
-            table.entry(t.name.as_str()).or_insert(i);
+            table.entry(t.name.clone()).or_insert(i);
         }
-        Layouts { types, table, cache: vec![None; types.len()], boxed: vec![None; types.len()], ready: false, check_elements: false, depth: 0 }
+        let data = Computed { table, cache: vec![None; types.len()], boxed: vec![None; types.len()] };
+        Layouts { types, data: Cow::Owned(data), ready: false, check_elements: false, depth: 0 }
+    }
+
+    pub fn decl(&self, name: &str) -> Option<&'a TypeDecl> {
+        self.data.table.get(name).map(|&i| &self.types[i])
     }
 
     fn id(&self, t: &XType) -> Option<usize> {
         match t {
-            XType::Named { name, args } if args.is_empty() => self.table.get(name.as_str()).copied(),
-            XType::Named { .. } => self.table.get(t.to_string().as_str()).copied(),
+            XType::Named { name, args } if args.is_empty() => self.data.table.get(name.as_str()).copied(),
+            XType::Named { .. } => self.data.table.get(t.to_string().as_str()).copied(),
             XType::Union(_) => None,
         }
     }
@@ -367,26 +401,26 @@ impl<'a> Layouts<'a> {
         let (cyclic, _) = components(&edges);
         for (i, d) in self.types.iter().enumerate() {
             if cyclic[i] && !matches!(d.kind, TypeKind::Distinct { .. }) {
-                self.boxed[i] = Some(i);
+                self.data.to_mut().boxed[i] = Some(i);
             }
         }
         // 只删掉指向递归记录、选择的边就足够了。其余记录、选择本来就不在环上，
         // 保留它们可以同时得到求布局的次序，避免沿很长的声明链递归调用。
         for row in &mut edges {
-            row.retain(|&j| self.boxed[j].is_none());
+            row.retain(|&j| self.data.boxed[j].is_none());
         }
         let (bad, order) = components(&edges);
         for &i in &order {
             if bad[i] {
-                self.cache[i] = Some(Err(LayoutErr::Cycle(self.types[i].name.clone())));
+                self.data.to_mut().cache[i] = Some(Err(LayoutErr::Cycle(self.types[i].name.clone())));
             } else if let Some(j) = aliases[i] {
-                self.boxed[i] = self.boxed[j];
+                self.data.to_mut().boxed[i] = self.data.boxed[j];
             }
         }
         // 先只排值本身。列表和映射只放表头指针，元素的布局不参与这一步。
         for i in order {
-            if !bad[i] && self.boxed[i].is_none_or(|j| j == i) {
-                self.cache[i] = Some(self.expected_offsets(&self.types[i]).map(|(layout, _)| layout));
+            if !bad[i] && self.data.boxed[i].is_none_or(|j| j == i) {
+                self.data.to_mut().cache[i] = Some(self.expected_offsets(&self.types[i]).map(|(layout, _)| layout));
             }
         }
         // 再用同一份结果检查每个声明的间接引用。整遍结束才记错，避免依赖声明次序。
@@ -400,14 +434,14 @@ impl<'a> Layouts<'a> {
             }
         }
         for (i, err) in errors {
-            self.cache[i] = Some(Err(err));
+            self.data.to_mut().cache[i] = Some(Err(err));
         }
     }
 
     /// 放进字段或带标签的值时实际占用的布局，以及是否只放一个指针。
     pub fn part(&mut self, t: &XType) -> Result<(Layout, bool), LayoutErr> {
         self.prepare();
-        if self.id(unpreview(t)).is_some_and(|i| self.boxed[i].is_some()) {
+        if self.id(unpreview(t)).is_some_and(|i| self.data.boxed[i].is_some()) {
             return Ok((Layout::new(8, 8), true));
         }
         Ok((self.of(t)?, false))
@@ -476,14 +510,14 @@ impl<'a> Layouts<'a> {
                     };
                 }
                 let i = self.id(t).ok_or_else(|| LayoutErr::Missing(t.to_string()))?;
-                let root = self.boxed[i].unwrap_or(i);
+                let root = self.data.boxed[i].unwrap_or(i);
                 self.user(root)
             }
         }
     }
 
     fn user(&self, i: usize) -> Result<Layout, LayoutErr> {
-        self.cache[i].clone().unwrap_or_else(|| Err(LayoutErr::Cycle(self.types[i].name.clone())))
+        self.data.cache[i].clone().unwrap_or_else(|| Err(LayoutErr::Cycle(self.types[i].name.clone())))
     }
 
     fn check_elem(&mut self, t: &XType) -> Result<(), LayoutErr> {
@@ -561,6 +595,30 @@ mod tests {
 
     fn distinct(name: &str, base: &str) -> TypeDecl {
         TypeDecl { name: name.into(), kind: TypeKind::Distinct { base: base.into() }, pos: Default::default() }
+    }
+
+    #[test]
+    fn shared_layouts_match_fresh_layouts() {
+        let table = TypeTable::new(vec![
+            rec("Node", &["I64", "Option[Node]"]), distinct("Link", "Node"),
+            rec("Tree", &["List[Tree]"]), rec("Missing", &["Absent"]),
+            distinct("A", "B"), distinct("B", "A"),
+        ]);
+        let mut fresh = Layouts::new(table.types());
+        for decl in table.types() {
+            let mut shared = table.layouts();
+            assert_eq!(shared.decl(&decl.name), Some(decl));
+            assert_eq!(shared.decl("Absent"), None);
+            for ty in [decl.name.clone(), format!("Option[{}]", decl.name)] {
+                let t = parse(&ty).unwrap();
+                assert_eq!(shared.of(&t), fresh.of(&t));
+                assert_eq!(shared.part(&t), fresh.part(&t));
+                let wrapper = rec("Wrapper", &[&ty]);
+                assert_eq!(shared.expected_offsets(&wrapper), fresh.expected_offsets(&wrapper));
+            }
+            assert_eq!(shared.expected_offsets(decl), fresh.expected_offsets(decl));
+            assert!(matches!(shared.data, Cow::Borrowed(_)));
+        }
     }
 
     #[test]
@@ -649,7 +707,7 @@ mod tests {
             l.prepare();
             eprintln!("{} declarations, reversed={reverse}: {:?}", ts.len(), start.elapsed());
             for (i, decl) in ts.iter().enumerate() {
-                assert_eq!(l.boxed[i], None);
+                assert_eq!(l.data.boxed[i], None);
                 assert_eq!(l.of_text(&decl.name), Ok(Layout::new(size(&decl.name), 8)));
             }
             ts.reverse();

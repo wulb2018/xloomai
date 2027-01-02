@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use x_runtime::guard;
 use x_xir::{
     xtype::{self, Layout, Layouts, XType},
-    FieldLayout, TypeDecl, TypeKind,
+    FieldLayout, TypeKind,
 };
 
 pub struct Signature {
@@ -15,13 +15,12 @@ pub struct Signature {
     pub result_size: usize,
 }
 impl Signature {
-    pub fn parse(sig: &str, types: &[TypeDecl]) -> Result<Self, String> {
+    pub fn parse(sig: &str, layouts: &mut Layouts<'_>) -> Result<Self, String> {
         let (params, ret) = sig
             .strip_prefix('(')
             .and_then(|s| s.split_once(") -> "))
             .ok_or("invalid tool signature")?;
         let mut fields = vec![];
-        let mut layouts = Layouts::new(types);
         let mut sizes = vec![];
         let mut depth = 0usize;
         let mut start = 0;
@@ -75,7 +74,6 @@ impl Signature {
 }
 
 pub struct Codec<'a> {
-    types: &'a [TypeDecl],
     layouts: Layouts<'a>,
     pub inputs: Vec<Box<[u8]>>,
     remaining: usize,
@@ -120,10 +118,9 @@ fn block(n: usize) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 impl<'a> Codec<'a> {
-    pub fn new(types: &'a [TypeDecl], remaining: usize) -> Self {
+    pub fn new(layouts: Layouts<'a>, remaining: usize) -> Self {
         Self {
-            types,
-            layouts: Layouts::new(types),
+            layouts,
             inputs: vec![],
             remaining,
         }
@@ -136,9 +133,8 @@ impl<'a> Codec<'a> {
     }
     fn kind(&self, t: &XType) -> Result<&'a TypeKind, String> {
         let key = t.to_string();
-        self.types
-            .iter()
-            .find(|d| d.name == key)
+        self.layouts
+            .decl(&key)
             .map(|d| &d.kind)
             .ok_or_else(|| format!("the type table has no {key}"))
     }

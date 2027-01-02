@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use x_execution::{FieldStorage, Watchers};
-use x_xir::{xtype::Layouts, TypeDecl, TypeKind};
+use x_xir::{xtype::{self, Layouts}, TypeKind};
 mod source;
 pub(crate) use source::{Source, HOST};
 
@@ -141,20 +141,25 @@ pub(super) struct Declaration<'a> {
 
 // 只收集值内部的 Bool，读时规范化副本，撤销时仍使用原始字节。
 fn collect(
-    types: &[TypeDecl],
+    layouts: &mut Layouts<'_>,
     ty: &str,
     base: usize,
     bools: &mut Vec<usize>,
 ) -> Result<(), String> {
+    let invalid = || format!("invalid membrane field type {ty}");
+    let t = xtype::parse(ty).map_err(|_| invalid())?;
+    if layouts.part(&t).map_err(|_| invalid())?.1 {
+        return Err(invalid());
+    }
     match ty {
         "Bool" => bools.push(base),
         "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "F32" | "F64" => {}
-        _ => match types.iter().find(|t| t.name == ty).map(|t| &t.kind) {
-            Some(TypeKind::Distinct { base: inner }) => collect(types, inner, base, bools)?,
+        _ => match layouts.decl(ty).map(|t| &t.kind) {
+            Some(TypeKind::Distinct { base: inner }) => collect(layouts, inner, base, bools)?,
             Some(TypeKind::Record { fields, .. }) => {
                 for f in fields {
                     collect(
-                        types,
+                        layouts,
                         &f.ty,
                         base.checked_add(f.offset as usize)
                             .ok_or("membrane record offset overflow")?,
@@ -162,7 +167,7 @@ fn collect(
                     )?
                 }
             }
-            _ => return Err(format!("invalid membrane field type {ty}")),
+            _ => return Err(invalid()),
         },
     }
     Ok(())
@@ -210,7 +215,7 @@ impl Registry {
     pub(super) fn bind(
         &self,
         p: &mut Plan,
-        types: &[TypeDecl],
+        mut layouts: Layouts<'_>,
         d: Declaration<'_>,
     ) -> Result<Vec<usize>, String> {
         let Declaration {
@@ -220,7 +225,7 @@ impl Registry {
             ty,
             flags,
         } = d;
-        let layout = Layouts::new(types)
+        let layout = layouts
             .of_text(ty)
             .map_err(|_| format!("unknown layout of membrane field type {ty}"))?;
         let width = layout.size as usize;
@@ -237,7 +242,7 @@ impl Registry {
             Access::Exclusive
         };
         let mut bools = vec![];
-        collect(types, ty, 0, &mut bools)?;
+        collect(&mut layouts, ty, 0, &mut bools)?;
         if bools.iter().any(|&i| i >= width) {
             return Err("a Bool in a membrane record is out of bounds".into());
         }
@@ -284,5 +289,36 @@ impl Registry {
         fields.push(binding.field.alias(key));
         p.shared.insert(key.to_owned(), binding);
         Ok(bools)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x_xir::{FieldLayout, TypeDecl, TypeTable};
+
+    #[test]
+    fn membrane_rejects_recursive_fields() {
+        let record = |name: &str, ty: &str| TypeDecl {
+            name: name.into(), pos: Default::default(),
+            kind: TypeKind::Record { size: 8, align: 8, fields: vec![
+                FieldLayout { name: "x".into(), ty: ty.into(), offset: 0 },
+            ] },
+        };
+        let table = TypeTable::new(vec![
+            record("R", "R"), record("A", "B"), record("B", "A"),
+            TypeDecl { name: "Link".into(), pos: Default::default(),
+                kind: TypeKind::Distinct { base: "R".into() } },
+            record("Count", "I64"), record("Flag", "Bool"),
+        ]);
+        let mut layouts = table.layouts();
+        let mut flags = vec![];
+        for t in ["R", "A", "B", "Link"] {
+            assert_eq!(collect(&mut layouts, t, 0, &mut flags),
+                       Err(format!("invalid membrane field type {t}")));
+        }
+        collect(&mut layouts, "Count", 0, &mut flags).unwrap();
+        collect(&mut layouts, "Flag", 8, &mut flags).unwrap();
+        assert_eq!(flags, [8]);
     }
 }

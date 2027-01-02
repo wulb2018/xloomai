@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use x_xir::{
     wire::{Decl, MAX_BYTES, MAX_DEPTH, MAX_MEMORY},
     xtype::{self, Layout, Layouts, XType},
-    FieldLayout, TypeDecl, TypeKind,
+    FieldLayout, TypeKind,
 };
 
 type Res<T> = Result<T, String>;
@@ -55,7 +55,6 @@ struct Node {
     kind: Kind,
 }
 struct Builder<'a> {
-    types: &'a [TypeDecl],
     layouts: Layouts<'a>,
     index: HashMap<String, usize>,
     nodes: Vec<Node>,
@@ -69,10 +68,9 @@ impl Limits {
     }
 }
 impl<'a> Builder<'a> {
-    fn new(types: &'a [TypeDecl]) -> Self {
+    fn new(layouts: Layouts<'a>) -> Self {
         Self {
-            types,
-            layouts: Layouts::new(types),
+            layouts,
             index: HashMap::new(),
             nodes: vec![],
         }
@@ -142,9 +140,8 @@ impl<'a> Builder<'a> {
             "Preview" => return Err("a Preview cannot be turned into bytes".into()),
             _ if xtype::is_builtin(k) => Kind::Scalar,
             _ => match &self
-                .types
-                .iter()
-                .find(|d| d.name == name)
+                .layouts
+                .decl(&name)
                 .ok_or("the type table is not complete")?
                 .kind
             {
@@ -202,7 +199,7 @@ impl Codec {
         })
     }
     pub fn new(decl: &Decl) -> Res<Self> {
-        let mut b = Builder::new(&decl.types);
+        let mut b = Builder::new(Layouts::new(&decl.types));
         let mut calls = vec![];
         for m in &decl.iface.members {
             let args = m
@@ -387,8 +384,8 @@ pub(in crate::runtime::v5) struct Coder {
     slot: Slot,
 }
 impl Coder {
-    pub fn new(types: &[TypeDecl], ty: &str) -> Res<Self> {
-        let mut b = Builder::new(types);
+    pub fn new(layouts: Layouts<'_>, ty: &str) -> Res<Self> {
+        let mut b = Builder::new(layouts);
         let slot = b.tuple(&[xtype::parse(ty)?])?;
         let codec = Codec {
             limits: STORED,
