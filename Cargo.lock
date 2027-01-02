@@ -1556,6 +1556,7 @@ dependencies = [
  "x_lower",
  "x_lsp",
  "x_pack",
+ "x_seal",
  "x_sema",
  "x_syntax",
  "x_xir",

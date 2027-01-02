@@ -33,6 +33,7 @@ mod fmt;
 mod json;
 mod native;
 mod new;
+mod exe;
 mod run;
 mod test;
 mod undone;
@@ -85,6 +86,9 @@ const USAGE: &str = "usage:
                                      --locked keeps x.lock; --offline uses no network; --update picks git versions again
                                      xir 0.2 makes images of ABI v6, --xir 0.1 those of ABI v5;
                                      a strand with tools also gets unit_name.tools.json (spec/agent.md)
+  x build <directory> --exe <file> [host options]
+                                     make one file that runs without X, from a package with start in x.pack
+                                     (spec/run.md section 4). The host options are fixed in the file
   x tools <file or directory>...    check the source and print the tool descriptions of each strand as JSON
                                      (spec/agent.md section 1)
   x test [path...] [-k text] [--json] [--update] [--timeout seconds]
@@ -524,6 +528,9 @@ fn tool_doc(u: &x_xir::Unit, described: &[x_lower::tools::StrandTools]) -> Optio
 /// `目录/单元名.xs`。库单元不单独生成：线单元是封闭的，已经带上了用到的函数（spec/xir.md 4.1）。
 /// 降级报了 X1101 也不生成：占位的 `fail` 和用户写的 `fail` 在后端看来一样。
 fn build(args: &[String]) -> ExitCode {
+    if let Some(code) = exe::build(args) {
+        return code;
+    }
     let mut seen = Vec::new();
     let Some((args, xir)) = xir_arg(args) else {
         eprintln!("{USAGE}");
