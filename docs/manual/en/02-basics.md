@@ -152,16 +152,13 @@ if age >= 18 and member {
 } else {
     log("Sorry")
 }
-const price = match member {
-    true => 80
-    false => 100
-}
+const price = if member { 80 } else { 100 }
 log("\{price} dollars")
 ```
 
 - Use the words `and`, `or` and `not`, not symbols. Mixing `and` with `or` requires parentheses.
-- `if` does things but does not produce a value. To pick a value by condition, use `match`.
-- Start a new line after an opening brace. A block cannot be written on one line.
+- An `if` at the start of a statement runs a block of statements. Start the block on a new line.
+- To choose a value, include an `else` and write one expression in each branch. You can use line breaks. All branches must produce the same type.
 
 ## Loops
 

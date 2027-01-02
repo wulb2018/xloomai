@@ -19,7 +19,18 @@ fn first_or_zero(xs: List[I64]) -> I64 {
 }
 ```
 
-五种处理办法：
+```x 语句
+var jobs = [1, 2]
+const first = if const n = jobs.first() { n } else { 0 }
+log("\{first}")
+while const job = jobs.pop() {
+    log("\{job}")
+}
+```
+
+`if const` 和 `while const` 从 `Option` 中取值。遇到 `some` 才进入分支，名字只在该分支里可用，不能修改。循环每次重新求值，遇到 `none` 就结束。
+
+还可以这样处理：
 
 - `const x = ... else { ... }`：没有时执行大括号里的代码，最后必须离开（`return`、`break`、`continue` 或 `fail`）。
 - `unwrap_or(默认值)`：没有时用默认值。
