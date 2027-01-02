@@ -1,26 +1,26 @@
 # 测试规则
 
-开发者（Claude、Codex）不写测试用例，只写**测试范围**；测试员 A 按测试范围写用例。协作总规则见 [../AGENTS.md](../AGENTS.md)。
+编码会话不写测试员的用例，只写**测试范围**。测试员照需求单的验收和规范写用例。协作总规则见 [../AGENTS.md](../AGENTS.md)。
 
 ## 1　目录
 
 ```
 tests/
-├── README.md          本文件（Claude 维护）
-├── scope/             测试范围：<里程碑>-<claude|codex>.md，由开发者写
-├── runner/            运行测试的脚本（Claude 维护），例如 Linux 测试脚本 linux.sh（第 7 节）
+├── README.md          本文件（语言区域维护）
+├── scope/             测试范围，文件名为 <任务号>.md，旧文件保留原名
+├── runner/            运行测试的脚本（语言区域维护），例如 Linux 测试脚本 linux.sh（第 7 节）
 ├── tester_a/          测试员专用，别人不碰
 │   ├── cases/         X 源码用例（.x）和 XIR 用例（.xir），用 x cases 运行
 │   ├── tests/         Rust 集成测试（可选），用 cargo test 运行
 │   └── FINDINGS.md    发现的问题
-└── tester_b/          也归测试员 A，放范围里分给"测试员 B"的用例，结构同上
+└── tester_b/          也归测试员，保留原测试员 B 的用例，结构同上
 ```
 
-**测试员只能在这两个目录里新建、修改文件。** 不改源码，不改测试范围。在 `xloomai.com/`（`test` 分支）里工作，每一轮怎么开始、怎么合回去，见 [../AGENTS.md](../AGENTS.md) 0.2。
+**测试员只能在这两个目录里新建、修改文件。** 不改源码，不改测试范围。在 `xloomai.com/`（`test` 分支）里工作。开工和合入步骤见工作目录外的 `../team/roles/test.md`。
 
 ## 2　领任务
 
-1. 打开 `scope/` 下当前里程碑的范围文件，只做标了自己字母（**[A]** 或 **[B]**）的条目。
+1. 在工作目录运行 `python ../team/team.py status test`，照列出的需求单写用例。
 2. 以 `spec/grammar.md` 和 `spec/diagnostics.md` 为准。实现和规范不一致时，规范是对的，实现的行为记为发现。
 3. 规范本身有歧义或矛盾时，同样记进 `FINDINGS.md`，标明"规范疑问"。
 
@@ -346,3 +346,18 @@ wsl.exe bash tests/runner/linux.sh check tests/tester_a/cases/m1/a03-int/012-bin
 现有的运行时测试里还有这样写的文件，脚本最后会提示有几个没测到。怎么改见 [P1-linux.md](scope/P1-linux.md) 的"先做"一节，由测试员改。
 
 在 Windows 上通过、在 Linux 上失败（或者反过来）的用例，照样记进 `FINDINGS.md`，在"实际"一行写明平台，例如"Linux（WSL）上第 5 行报 X0002，Windows 上正常"。
+
+## 8　合入以前还要跑什么
+
+`cargo test` 不运行下面两组源码用例。每次合入前都要在仓库根目录另跑这两条命令。
+
+```
+cargo run -p x -- cases tests/tester_a/cases
+cargo run -p x -- cases tests/tester_b/cases
+```
+
+## 9　macOS 自动测试
+
+`.github/workflows/test.yml` 调用 `tools/ci/crates.py`。推送到 `master`、`claude`、`codex`、`linux` 时自动运行，通常需要 6 到 12 分钟。只改 `docs/`、`site/` 或 `*.md` 时不运行。打开 [macOS 测试记录](https://github.com/wulb2018/xloomai/actions/workflows/test.yml)，选一次运行，看 Summary 表。
+
+编译器的 crate 编不过、测试或源码用例失败，都会显示失败。运行时的 crate 编不过只列出结果，不阻止合入。macOS 上还没有 `xhost` 或 `xtest`，暂时跳过 `x` 中依赖它们的 6 个测试。

@@ -103,7 +103,7 @@ log("\{red} \{no_blue} \{both}")
 ```
 
 - `&` is and, `|` is or, `^` is exclusive or, `~` flips every bit, `<<` shifts left and `>>` shifts right. Mixing different ones needs parentheses.
-- `wrap[U8](x)` keeps only the low bits. When a hash should wrap around instead of stopping, use `a.wrapping_mul(b)` and `a.wrapping_add(b)`.
+- `wrap_to[U8](x)` keeps only the low bits. When a hash should wrap around instead of stopping, use `a.wrapping_mul(b)` and `a.wrapping_add(b)`.
 
 Durations and token counts have their own notation and types: `100ms`, `1.5s`, `30min`, `2h`, `2000tok`. You can add, subtract and compare values of the same kind, but you cannot mix them with plain numbers. Milliseconds are never mistaken for seconds.
 

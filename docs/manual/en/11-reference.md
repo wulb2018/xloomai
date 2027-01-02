@@ -101,7 +101,7 @@ Patterns in `match`:
 | `copy(value)` | Makes a copy, for storing into state |
 | `some(x)`, `none`, `ok(x)`, `err(e)` | Create an `Option` or `Result` |
 | `widen(x)`, `narrow[Type](x)` | Convert numbers |
-| `wrap[Type](x)` | Keeps only the low bits of an integer |
+| `wrap_to[Type](x)` | Keeps only the low bits of an integer |
 | `round(x)`, `floor(x)`, `ceil(x)`, `trunc(x)` | Turn a decimal into an integer, as a `Result` |
 
 ## Built-in methods

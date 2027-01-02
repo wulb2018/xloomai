@@ -4311,13 +4311,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                 t
             }
             // 只留下目标类型装得下的低位，不会失败。
-            "wrap" => {
+            "wrap_to" => {
                 let target = targs.first().cloned().or(ez).filter(|t| matches!(t, Ty::Int(_)));
                 if let Some(a) = self.arg1(args, "value", &label, pos) {
                     let t = self.expr(a, None);
                     let at = self.zonk(&t);
                     if !matches!(at, Ty::Int(_) | Ty::Unknown | Ty::Never) {
-                        let mut dg = diag("X0320", a.pos, format!("`wrap` converts integers only, this is {at}"));
+                        let mut dg = diag("X0320", a.pos, format!("`wrap_to` converts integers only, this is {at}"));
                         if matches!(at, Ty::Float(_)) {
                             dg = dg.hint("turn a decimal into an integer with `round(x: value)?`, `floor`, `ceil` or `trunc`");
                         }
@@ -4327,7 +4327,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                 match target {
                     Some(t) => t,
                     None => {
-                        self.report(diag("X0323", pos, "`wrap` needs to know the target type").hint("write it, such as `wrap[U8](x)`"));
+                        self.report(diag("X0323", pos, "`wrap_to` needs to know the target type").hint("write it, such as `wrap_to[U8](x)`"));
                         Ty::Unknown
                     }
                 }
