@@ -84,19 +84,26 @@ def compare(code, text, known):
            f"{len(expected)} known failures, {len(new)} unexpected")
     if lost:
         report("notice", "Lines not recognized", "\n".join(f"{p}: {n}" for p, n in lost.items()))
+    # 同一原因只展示一次正文，断言位置跟随各自的测试名，不参与归并。
+    labels, evidence = {}, {}
+    for key in sorted(new):
+        label = " ".join(key)
+        detail = failed[key]
+        if detail:
+            header, _, body = detail.partition("\n")
+            location = re.fullmatch(r"thread .+ panicked at (.+:\d+):\d+:\r?", header)
+            if location:
+                label += f" ({location[1]})"
+                detail = body
+            evidence.setdefault(detail, []).append(label)
+        labels[key] = label
     for keys, kind, title in [(new, "error", "Unexpected failures"),
                               (expected, "notice", "Known failures"),
                               (fixed, "warning", "Passed: remove from linux-known.txt")]:
         if keys:
-            lines = [f"{p} {t} {known.get((p, t), '')}".rstrip() for p, t in sorted(keys)]
+            lines = [labels.get((p, t), f"{p} {t} {known.get((p, t), '')}".rstrip())
+                     for p, t in sorted(keys)]
             report(kind, title, "\n".join(lines))
-    # 同一原因可能影响几十个测试。将证据合并，公开注解保留每个名字。
-    evidence = {}
-    for key in sorted(new):
-        detail = failed[key]
-        if detail:
-            detail = re.sub(r"^thread .+ panicked at [^\n]*\n", "", detail)
-            evidence.setdefault(detail, []).append(" ".join(key))
     for detail, names in evidence.items():
         report("error", "Test output", "\n".join(names) + "\n" + detail)
     # Running 标题也可能粘在上一行后面。用 cargo 末尾的目标数兜底。
