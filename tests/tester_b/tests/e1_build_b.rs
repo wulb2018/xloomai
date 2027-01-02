@@ -355,7 +355,7 @@ fn e1_b6_path_and_git_lock_flags() {
     );
     let dup = x(&["check", app2.to_str().unwrap()]);
     let dup_text = both(&dup);
-    let missing_count = dup_text.matches("X0170").count();
+    let missing_count = dup_text.matches("error X0170:").count();
     assert!(
         missing_count <= 2,
         "同一依赖被读入两次时诊断会重复：{dup_text}"

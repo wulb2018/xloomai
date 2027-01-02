@@ -351,13 +351,16 @@ strand ProgTest @1 {
     fs::write(allowed_dir.join("b.txt"), "hello-b").unwrap();
     fs::write(outside_dir.join("secret.txt"), "TOP-SECRET").unwrap();
 
-    // 建一个目录联接指向 outside_secret（FH10）
+    // 建一个目录联接/符号链接指向 outside_secret（FH10）
     let junc = allowed_dir.join("escape_link");
-    let mk = Command::new("cmd")
+    #[cfg(windows)]
+    let has_junction = Command::new("cmd")
         .args(["/C", "mklink", "/J", junc.to_str().unwrap(), outside_dir.to_str().unwrap()])
         .output()
-        .unwrap();
-    let has_junction = mk.status.success();
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    #[cfg(unix)]
+    let has_junction = std::os::unix::fs::symlink(&outside_dir, &junc).is_ok();
 
     // FH2: 放行不存在的文件夹时不启动
     let bad_start = Command::new(bin_path("xhost"))
@@ -372,20 +375,27 @@ strand ProgTest @1 {
         .unwrap();
     assert_ne!(bad_start.status.code(), Some(0), "FH2 不存在的文件夹应拒绝启动");
 
-    // FH27: --allow-program 拒绝 .bat 文件
-    let bat = dir.join("bad.bat");
-    fs::write(&bat, "@echo hi\r\n").unwrap();
+    // FH27: --allow-program 拒绝 .bat 文件（Windows）或不可执行文本文件（Linux）
+    let bad_prog = if cfg!(windows) {
+        let p = dir.join("bad.bat");
+        fs::write(&p, "@echo hi\r\n").unwrap();
+        p
+    } else {
+        let p = dir.join("not_exec.txt");
+        fs::write(&p, "hello\n").unwrap();
+        p
+    };
     let bad_bat = Command::new(bin_path("xhost"))
         .args([
             "--allow-program",
-            &format!("t5b4.ProgTest.prog={}", bat.to_string_lossy()),
+            &format!("t5b4.ProgTest.prog={}", bad_prog.to_string_lossy()),
             out.join("t5b4.ProgTest.xs").to_str().unwrap(),
             "--call-json",
             r#"1.run_it={"args":[],"zero_timeout":false}"#,
         ])
         .output()
         .unwrap();
-    assert_ne!(bad_bat.status.code(), Some(0), "FH27 Windows 上应拒绝 .bat 程序");
+    assert_ne!(bad_bat.status.code(), Some(0), "FH27 应拒绝非法/不可执行程序");
 
     // 用 --control 跑 FH4, FH8, FH10, FH16, FH19, FH22
     let mut host = ControlHost::spawn(&[

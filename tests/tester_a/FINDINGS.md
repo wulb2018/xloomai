@@ -110,7 +110,7 @@
 - 期望：`var b = Bytes.of([1, 2]); set b[0] = 9` 在 `x check` 阶段报 `X0712`
 - 实际：`x check` 返回退出码 0、没有任何诊断（`compiler/sema/src/check.rs` 中检查 `self.typed.types.get(&key(base))` 未命中 `Ty::Bytes`）；继续执行 `x lower` 才在第 3 行报 `X1101: 降级暂不支持：这种位置的赋值`
 - 复现：`cargo test -p tester_a --test r14_language_a r14_f_a_011_ls6_set_bytes_index_x0712`
-- 状态：待修
+- 状态：已修复（`lang-14` / `7a288b7` 修复，复验通过）
 
 ## F-A-012　（范围/规范疑问）`match` 记录模式中未知字段报 `X0170`、重复字段报 `X0172`，与 `R14-language-claude.md` LM5 写明的 `X0311`/`X0314` 不一致
 
@@ -131,4 +131,4 @@
 - 期望：若按 `grammar.md` 6.5，`a << 1 >> 1` 属于同一类（移位类）不应报 `X0301`；若有意把 `<<` 与 `>>` 拆成两类，建议在 `grammar.md` 6.5 明确写成“移位 `<<`、`>>` 每种各是一类”
 - 实际：`compiler/syntax/src/expr.rs` 未把 `BinOp::Shr` 归入 `BinOp::Shl`，`a << 1 >> 1` 报 `X0301: >> cannot follow << without parentheses`
 - 复现：`cargo test -p tester_a --test r14_language_a r14_f_a_013_lb3_shift_class_chain`
-- 状态：待修/待答疑
+- 状态：已修复（`lang-14` / `7a288b7` 修复，复验通过）
