@@ -177,7 +177,7 @@ fn report(entries: List[Entry]) -> String {
 - `group_by` 得到一张表：每个分类对应一个列表。表的用法见下一节。
 - `sorted_with(|a, b| ...)` 自己说谁排在前面，可以按几个条件排。
 - `slice(start: 2, end: 5)` 取一段，`chunks(3)` 每三项一块，`unique()` 去掉重复的，`partition(|x| ...)` 分成符合的 `matched` 和其余的 `rest`。
-- 遍历时要知道是第几项，写 `for p in xs.enumerate() {`，用 `p.index` 和 `p.value`。
+- 用 `for i, x in xs {` 同时取序号和值。`for i, c in s.chars() {` 按字符编号，从 0 开始。
 - `find` 找第一个符合的，`count` 数有几个，`min_by`、`max_by` 找最小、最大的一项。
 - 全部方法见[速查表](11-reference.md)。它们都得到新的结果，原来的列表不变。
 - 列表是一份内容，不是一个“指向”：`const old = xs` 以后再改 `xs`，`old` 不变。传给函数的也一样。
@@ -197,13 +197,13 @@ log("\{pears}")
 
 没有 `stock["梨"]` 这种写法，因为这个名字可能不存在。`keys()` 的顺序就是放进去的顺序。
 
-名字和值都要时，遍历 `entries()`；`map_values` 把每个值换成新的：
+两个名字分别接收键和值。循环按插入顺序遍历开始时的表，途中增删改都不影响这一遍。`map_values` 把每个值换成新的。
 
 ```x 语句
 var stock: Map[String, I64] = Map.new()
 stock.insert(key: "苹果", value: 3)
-for e in stock.entries() {
-    log("\{e.key} 有 \{e.value} 个")
+for name, count in stock {
+    log("\{name} 有 \{count} 个")
 }
 const doubled = stock.map_values(|n| n * 2)
 log("\{doubled}")

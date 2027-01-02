@@ -181,8 +181,29 @@ log("\{total}")
 
 - `1..=10` includes 10, `0..10` does not.
 - `break` ends the loop, `continue` skips to the next round.
-- `for` works on lists, integer ranges, and dependencies marked `many` ([chapter 10](10-upgrade.md)).
+- `for` works on lists, maps, integer ranges, and dependencies marked `many` ([chapter 10](10-upgrade.md)).
 - You may change the list you are looping over. The loop still walks the contents it started with.
+
+```x 语句
+outer: for row in [[1, 0, 2], [3, -1]] {
+    for i, value in row {
+        if value < 0 {
+            break outer
+        }
+        if value == 0 {
+            continue outer
+        }
+        log("\{i}: \{value}")
+    }
+}
+for i in (0..10).reversed() step 2 {
+    log("\{i}")
+}
+```
+
+The first loop prints `0: 1` and `0: 3`. The index starts at zero for each row. A zero skips to the next row and a negative value ends both loops. You can also label a `while` loop. Write `_` for an item you do not need.
+
+The second loop prints 9, 7, 5, 3, 1. Reverse the range first, then take every second number. A step must be positive and have the same integer type as the bounds.
 
 ## Functions
 

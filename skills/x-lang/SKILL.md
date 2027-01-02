@@ -123,7 +123,7 @@ test "出错的情况" {
 | `if let`、`while let` | 对 `Option` 写 `if const x = value {` 或 `while const x = xs.pop() {`，块里用只读的 `x` |
 | `if a { return 1 }` 写一行 | 一行只写一件事，大括号里必须换行 |
 | `s`（换行）`.trim()` | 不能在 `.` 前换行。拆成几个 `const`，或写在一行里 |
-| `for k, v in map`、`map[k]` | `for k in m.keys()`，取值用 `m.get(k)`，得到 `Option` |
+| `map[k]` | 遍历用 `for k, v in m`，取单个值用 `m.get(k)`，得到 `Option` |
 | `null`、`undefined` | `Option[T]`：`some(x)`、`none` |
 | `throw`、`try/catch` | `Result[T, E]`：`ok(x)`、`err(e)`，用 `?` 往外传 |
 | 元组 `(a, b)` | 没有。定义一个 `record` |
@@ -190,7 +190,7 @@ log(poem)
 - 转义有 `\n \t \r \0 \\ \" \'`、`\u{1F600}` 和插值 `\{...}`。普通的大括号不用转义，所以 JSON 文本里只要转义引号。
 - 循环里接长文字写 `set out = "\{out}\{line}\n"`，把自己写在最前面，几万行也不慢。写成 `"\{line}\{out}"` 每次都要整段复制。
 - 列表、映射、记录都是值：`const a = xs` 以后改 `xs`，`a` 不变；传给函数的、`for` 正在遍历的也一样，不用先复制。
-- `for` 只能遍历列表或整数范围。`xs[i]` 越界会让程序停下，拿不准用 `xs.get(i)`。
+- `for i, x in xs` 从 0 编号，`for k, v in m` 按插入顺序遍历原表。不需要的名字写 `_`。`(0..10).reversed() step 2` 依次取 9、7、5、3、1，步长必须为正。`outer: for` 和 `outer: while` 里可以 `break outer` 或 `continue outer`。`xs[i]` 越界会让程序停下，拿不准用 `xs.get(i)`。
 - `String.len()` 是**字节数**，一个汉字 3 个字节；要字符数用 `s.chars().len()`。
 
 ### 函数、记录、选择
