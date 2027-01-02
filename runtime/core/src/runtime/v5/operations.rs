@@ -446,6 +446,7 @@ impl Call<'_> {
                     if !generation.ptr_eq(&Arc::downgrade(&vm.heap)) {
                         return effects;
                     }
+                    let _undoing = undo.then(|| vm.heap.live.undoing());
                     let mut call = Call::new(vm.clone());
                     call.undo = undo;
                     match call

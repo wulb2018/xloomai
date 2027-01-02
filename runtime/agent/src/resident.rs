@@ -41,8 +41,7 @@ impl Resident {
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let thread = std::thread::Builder::new()
-            .name(format!("x-keep-{tool}"))
+        let thread = x_runtime::thread(format!("x-keep-{tool}"))
             .spawn(move || run(&rt, id, &tool, &json, &stopped, notify))
             .map_err(|e| format!("cannot start the resident tool: {e}"))?;
         Ok(Self {

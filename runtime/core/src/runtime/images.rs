@@ -44,7 +44,7 @@ pub(crate) struct Images {
     pub(super) clock: x_execution::scheduler::Clock,
     pub(super) membranes: membrane::Registry,
     pub(super) testing: Option<Arc<v5::testing::Session>>,
-    pub(super) live_region_bytes: Arc<AtomicUsize>,
+    pub(super) live_region_bytes: Arc<Meter>,
     /// Inner 持有本对象，反向只能持弱引用。
     pub(super) inner: Weak<Mutex<Inner>>,
 }

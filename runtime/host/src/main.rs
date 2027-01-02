@@ -22,6 +22,8 @@ const USAGE: &str = "usage: xhost [--virtual-time] [--wait-ms <ms>] <strand.xs> 
        xhost key ...           store, list and delete keys kept by the host, see xhost key --help
        xhost --version         show the version
 Weaves trusted x64 images in the order given and numbers them N from 1. Operations can come between images.
+  --stack <size>           stack per thread running strands, from 1m to 1g (default 16m)
+  --memory <size>          total memory for all strands, at least 1m (unlimited by default). Use k, m or g in units of 1024
   --allow-net <pattern>    allow network access that the image declares; repeatable, off by default
   --allow-key Strand=name  let this strand use a key kept by the host; repeatable, off by default. Store it first with xhost key set
   --key-group <name>       the group to read keys from, xloom by default
@@ -76,6 +78,8 @@ Waits at most the given time before each call and before exit, 0 by default and 
 
 #[derive(Default)]
 struct Config {
+    stack: Option<usize>,
+    memory: Option<usize>,
     loopback: bool,
     control: bool,
     wait: Option<Duration>,
@@ -179,6 +183,16 @@ fn parse(
             }
             Some("--control") if actions.is_empty() && !config.control => {
                 config.control = true;
+                continue;
+            }
+            Some(flag @ ("--stack" | "--memory")) if actions.is_empty() => {
+                let raw = args.next().unwrap_or_default();
+                let bytes = x_seal::size(flag, raw.to_str().unwrap_or_default())?;
+                if flag == "--stack" {
+                    config.stack = Some(bytes);
+                } else {
+                    config.memory = Some(bytes);
+                }
                 continue;
             }
             Some("--wait-ms") if actions.is_empty() => {
@@ -490,9 +504,20 @@ fn main() -> ExitCode {
 }
 
 fn launch(actions: Vec<Action>, config: Config, inside: Vec<start::Woven>) -> ExitCode {
-    match run(actions, config, inside) {
-        Ok(code) => code,
+    if let Some(bytes) = config.stack {
+        x_runtime::set_stack(bytes);
+    }
+    let main = match x_runtime::thread("x-main").spawn(move || run(actions, config, inside)) {
+        Ok(main) => main,
         Err(e) => {
+            eprintln!("{}: cannot start the main thread: {e}", name());
+            return ExitCode::FAILURE;
+        }
+    };
+    match main.join() {
+        Err(_) => ExitCode::from(101),
+        Ok(Ok(code)) => code,
+        Ok(Err(e)) => {
             eprintln!("{}: {e}", name());
             ExitCode::FAILURE
         }
@@ -713,6 +738,9 @@ fn run(
     } else {
         Runtime::new()?
     };
+    if let Some(bytes) = config.memory {
+        rt.limit_memory(bytes);
+    }
     for pattern in config.allow {
         rt.allow_net(&pattern)?;
     }

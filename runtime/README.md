@@ -147,6 +147,14 @@ cargo run --offline -p x_runtime --example till -- target/w1
 - 没有循环、一直调用自己的递归。它很快用完栈，这根线断线；调用次数很多但是不深的，要等它做完。
 - 这次改动以前编译的镜像，重新编译就好。新镜像不能放到旧宿主上，旧宿主会拒绝。
 
+## 栈和内存上限
+
+`xhost` 在镜像前接受 `--stack` 和 `--memory`，`x run` 可在 `--` 前写这两项，`x build --exe` 会把它们写进程序文件。大小用数字加小写的 `k`、`m` 或 `g`，每级相差 1024 倍。例如在仓库根目录运行 `x run examples/pick --stack 64m --memory 512m -- --help`。
+
+- 每个执行线代码的线程默认用 16 MiB 栈，允许从 1m 到 1g。递归用完栈时线断开，报 `stack overflow` 和源码位置。
+- `--memory` 限制一个运行时内各根线合用的内存，最少 1m，默认不限。申请新块超过上限时，那根线断开。释放后，其他线可以继续申请。镜像、栈、宿主缓冲和存盘时复制的数据不占这份额度，迁移数据时线用的临时内存仍受限。撤销做过的事时，同一运行时里的所有线都只计用量，暂不受上限约束。最后一个撤销结束后，上限恢复。
+- 嵌入时，在第一次运行前用 `x_runtime::set_stack` 设置新线程的栈字节数，用 `x_runtime::thread` 建线程。用 `Runtime::limit_memory` 设置内存上限。Rust 宿主的 `Owner` 自身只计数，它占用的字节会减少线的可用额度。`Runtime::live_region_bytes` 也统计存盘副本，读数可能高于上限。
+
 ## Q2 断线说出在哪一行
 
 断线的原因前面带着位置，例如 `ledger.x:42：列表的下标越界`。规则见 [`spec/xir.md`](../spec/xir.md) 13.12：从断线的地方往调用者找，取第一个知道位置、又不在标准库里的；都在标准库里时取最里面的。
@@ -491,7 +499,7 @@ xhost --allow-console count.Main.term build/count.Main.xs --start 1.main -- 文�
 
 启动时从内存织入镜像，不解到临时目录。程序拿到全部参数，包括 `--help`、`--version`、`key` 和 `--`。标准输入输出、退出码、Ctrl-C 和退出时的拆出都和 `xhost --start` 一样。宿主的错误用实际文件名开头，去掉末尾的 `.exe`。缺少授权要重新制作程序文件，运行时加选项无效。
 
-清单中可以写 `--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-console`、`--allow-env`、`--key-group`、`--listen`、`--state`、`--wait-ms`。每个选项带一个值。
+清单中可以写 `--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-console`、`--allow-env`、`--key-group`、`--listen`、`--state`、`--wait-ms`、`--stack`、`--memory`。每个选项带一个值。
 
 `--allow-read`、`--allow-write`、`--allow-program` 在等号后面的路径，以及 `--state` 的值，可以用两个记号开头。记号后面要么没有内容，要么以 `/` 或 `\` 开头。
 

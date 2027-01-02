@@ -146,7 +146,7 @@ impl Runtime {
             id,
             providers,
             scope,
-            &mut Owner::new(self.live_region_bytes.clone()),
+            &mut Owner::new(self.live_region_bytes.counter()),
             body,
         )
     }
@@ -318,7 +318,7 @@ impl Runtime {
                 index,
                 body,
                 _turn: turn,
-                temporary: Owner::new(self.live_region_bytes.clone()),
+                temporary: Owner::new(self.live_region_bytes.counter()),
                 _reader: reader,
                 signal: Arc::new(Signal {
                     ready: AtomicBool::new(false),

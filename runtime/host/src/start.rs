@@ -187,8 +187,7 @@ impl Host<'_> {
             let _ = send.send(program::start(&run, now, &tool, &args));
             run.nudge();
         };
-        let thread = thread::Builder::new()
-            .name("x-program".into())
+        let thread = x_runtime::thread("x-program")
             .spawn(work)
             .map_err(|e| format!("the host cannot start a new thread: {e}"))?;
         *call = Some(thread);

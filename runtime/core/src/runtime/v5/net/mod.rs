@@ -431,6 +431,7 @@ pub(super) fn io() -> &'static tokio::runtime::Runtime {
             .enable_io()
             .enable_time()
             .worker_threads(2)
+            .thread_stack_size(x_execution::stack())
             .thread_name("x-io")
             .build()
             .expect("cannot start the network scheduler")

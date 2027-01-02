@@ -154,7 +154,7 @@ impl Effects {
                     break;
                 };
                 let (branch, run, fail) = (&branch, &run, &fail);
-                let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                let worker = crate::thread("x-branch").spawn_scoped(scope, move || {
                     let mut done = Vec::new();
                     let mut next = Some(first);
                     while let Some(index) = next {
