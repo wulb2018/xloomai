@@ -101,11 +101,11 @@ fn standing_rules(limits: Limits) -> String {
 
 fn local_clock() -> String {
     const now = date.now(date.Zone.local)
-    const names = ["一", "二", "三", "四", "五", "六", "日"]
+    const names = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
     const day = names.get(now.weekday() - 1).unwrap_or("")
     const stamp = now.format("YYYY-MM-DD")
     const hour = now.format("HH:mm")
-    return "现在是 \{stamp} 星期\{day} \{hour}。"
+    return "现在是 \{stamp} \{day} \{hour}。"
 }
 
 // NOTES.md 和以往的要求也是资料，只截取一部分。
