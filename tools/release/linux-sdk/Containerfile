@@ -1,0 +1,18 @@
+# 编译 Linux 安装包用的环境：glibc 2.28、固定版本的 Rust 和静态 OpenSSL。理由见 ../README.md。
+FROM quay.io/pypa/manylinux_2_28_x86_64@sha256:25f75f7332e4b98ba5076ee23a4214d7e4234a558dd926fc547dac0b6f7400be
+RUN dnf -y install perl-core perl-IPC-Cmd perl-Time-Piece && dnf clean all
+RUN set -eu; cd /tmp; \
+    curl -fsSLo rust.tar.xz https://static.rust-lang.org/dist/rust-1.95.0-x86_64-unknown-linux-gnu.tar.xz; \
+    echo '2e0338f18ecbaa4a0f631b9e80e8b8e26bb6fe77dd5454fba8a70cf96c1e84a1  rust.tar.xz' | sha256sum -c -; \
+    mkdir rust; tar -xJf rust.tar.xz -C rust --strip-components=1; \
+    ./rust/install.sh --prefix=/opt/rust --disable-ldconfig --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu; \
+    rm -rf rust rust.tar.xz
+RUN set -eu; cd /tmp; \
+    curl -fsSLo openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz; \
+    echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl.tar.gz' | sha256sum -c -; \
+    mkdir openssl; tar -xzf openssl.tar.gz -C openssl --strip-components=1; cd openssl; \
+    ./Configure linux-x86_64 --prefix=/opt/openssl --libdir=lib --openssldir=/etc/ssl \
+        no-shared no-module no-autoload-config no-tests no-docs no-apps -fPIC; \
+    make -j"$(nproc)"; make install_sw; cp LICENSE.txt /opt/openssl/; \
+    cd /tmp; rm -rf openssl openssl.tar.gz
+ENV PATH=/opt/rust/bin:$PATH OPENSSL_DIR=/opt/openssl OPENSSL_STATIC=1

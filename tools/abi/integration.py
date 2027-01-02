@@ -96,7 +96,7 @@ def directory():
     report = json.loads(run(ABI / "observer.py")[-1])
     lines = report.pop("lines")
     for line in ['zero {"ok":"timeout"}', 'invalid {"err":-1}', 'loss 17 {"ok":"rescan"}',
-                 'loss 18 {"ok":"rescan"}', "drain true", 'revoked Err("调用已取消")', EMPTY]:
+                 'loss 18 {"ok":"rescan"}', "drain true", 'revoked Err("the call was cancelled")', EMPTY]:
         check(lines.count(line) == 1, lines)
     changes = []
     for i in range(3):

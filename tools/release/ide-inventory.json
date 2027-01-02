@@ -69,15 +69,13 @@
         22,
         24,
         31,
-        115,
-        126,
-        128
+        121,
+        132,
+        134
       ],
       "tools/release/linux.sh": [
-        18,
-        33,
         37,
-        38
+        48
       ],
       "tools/release/pack.sh": [
         15,
@@ -91,13 +89,13 @@
         44,
         50,
         59,
-        71,
-        87,
-        96,
-        100,
-        101,
-        102,
-        108
+        75,
+        91,
+        103,
+        107,
+        108,
+        109,
+        116
       ]
     },
     "embedded": {
@@ -244,7 +242,7 @@
       ],
       "tools/release/pack.sh": [
         22,
-        71
+        75
       ]
     },
     "fixed_path_candidate": {
@@ -294,7 +292,8 @@
         1
       ],
       "tools/release/linux.sh": [
-        1
+        1,
+        48
       ],
       "tools/release/pack.sh": [
         1,
@@ -802,7 +801,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "1148cd60f50be7aa6361945da5c184f3059cabda6bddef9314b0072dcb72976c",
+  "inputs_sha256": "cd416146f2a04b6549b3d1c67edfd2cd7f8c41a588660fde15bd3ca9a6ee2613",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
