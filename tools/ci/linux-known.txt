@@ -33,3 +33,4 @@ r2_runtime_a	r2_a2_fault_disables_strand_and_rejects_subsequent_calls	Missing R1
 r2_runtime_a	r2_a2_reweave_rejects_old_handle_and_new_generation_works	Missing R1 reference image (target/r1-regression)
 r2_runtime_a	r2_a2_unweave_rejects_queued_and_waits_for_inflight_before_undo	Missing R1 reference image (target/r1-regression)
 r2_runtime_a	r2_a3_execute_nested_trial_rollback_unweave_and_reactivate_no_double_undo	Missing R1 reference image (target/r1-regression)
+r14_language_a	r14_lb1_to_lb5_bitwise_and_integers	Temporary check for the removal warning
