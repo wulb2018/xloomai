@@ -101,7 +101,7 @@
 | `copy(值)` | 复制一份，存进状态时用 |
 | `some(x)`、`none`、`ok(x)`、`err(e)` | 构造 `Option`、`Result` |
 | `widen(x)`、`narrow[类型](x)` | 转换数字 |
-| `wrap[类型](x)` | 整数只留低位 |
+| `wrap_to[类型](x)` | 整数只留低位 |
 | `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数取整，得到 `Result` |
 
 ## 内置方法
