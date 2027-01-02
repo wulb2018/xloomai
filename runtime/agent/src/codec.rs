@@ -2,6 +2,7 @@
 use crate::{program::Exit, schema};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use x_runtime::guard;
 use x_xir::{
     xtype::{self, Layout, Layouts, XType},
@@ -128,6 +129,7 @@ impl<'a> Codec<'a> {
     fn keep(&mut self, bytes: Vec<u8>) -> usize {
         let buf = bytes.into_boxed_slice();
         let addr = buf.as_ptr() as usize;
+        debug_assert!(buf.is_empty() || addr.is_multiple_of(8));
         self.inputs.push(buf);
         addr
     }
@@ -141,10 +143,28 @@ impl<'a> Codec<'a> {
     fn layout(&mut self, t: &XType) -> Result<Layout, String> {
         self.layouts.of(t).map_err(|e| e.to_string())
     }
+    fn boxed(&mut self, t: &XType) -> Result<bool, String> {
+        self.layouts.part(t).map(|(_, boxed)| boxed).map_err(|e| e.to_string())
+    }
+    fn write_part(&mut self, t: &XType, v: &Value, dst: &mut [u8], d: usize) -> Result<(), String> {
+        if !self.boxed(t)? {
+            return self.write(t, v, dst, d);
+        }
+        let mut inner = block(self.layout(t)?.size as usize)?;
+        self.write(t, v, &mut inner, d)?;
+        put(dst, &self.keep(inner).to_le_bytes())
+    }
+    fn part<'b>(&mut self, t: &XType, src: &'b [u8]) -> Result<Cow<'b, [u8]>, String> {
+        if !self.boxed(t)? {
+            return Ok(Cow::Borrowed(src));
+        }
+        let size = self.layout(t)?.size as usize;
+        self.copy(usize::from_le_bytes(get(src)?), size).map(Cow::Owned)
+    }
     fn payload(&mut self, types: &[XType]) -> Result<usize, String> {
         let ls = types
             .iter()
-            .map(|t| self.layout(t))
+            .map(|t| self.layouts.part(t).map(|(l, _)| l).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(xtype::tagged(&ls).0 as usize)
     }
@@ -159,7 +179,7 @@ impl<'a> Codec<'a> {
     }
     pub fn encode(&mut self, sig: &Signature, v: &Value) -> Result<Vec<u8>, String> {
         let mut dst = block(sig.size)?;
-        self.fields(&sig.fields, v, &mut dst, 0)?;
+        self.fields(&sig.fields, v, &mut dst, 0, false)?;
         Ok(dst)
     }
     fn fields(
@@ -168,7 +188,10 @@ impl<'a> Codec<'a> {
         v: &Value,
         dst: &mut [u8],
         d: usize,
+        members: bool,
     ) -> Result<(), String> {
+        // 参数槽里放完整值，只有记录和选择的字段按成员布局写。
+        let write = if members { Self::write_part } else { Self::write };
         let o = v.as_object().ok_or("expected an object")?;
         if let Some(k) = o.keys().find(|k| !fields.iter().any(|f| f.name == **k)) {
             return Err(format!("unknown field {k}"));
@@ -178,7 +201,8 @@ impl<'a> Codec<'a> {
             if !o.contains_key(&f.name) && name(&t) != "Option" {
                 return Err(format!("missing field {}", f.name));
             }
-            self.write(
+            write(
+                self,
                 &t,
                 &v[&f.name],
                 dst.get_mut(f.offset as usize..)
@@ -262,7 +286,7 @@ impl<'a> Codec<'a> {
                 }
                 put(dst, &1i32.to_le_bytes())?;
                 let p = self.payload(a)?;
-                self.write(&a[0], v, &mut dst[p..], d + 1)
+                self.write_part(&a[0], v, &mut dst[p..], d + 1)
             }
             "Result" | "|" => {
                 let (key, value) = one(v)?;
@@ -279,12 +303,12 @@ impl<'a> Codec<'a> {
                 };
                 let p = self.payload(a)?;
                 put(dst, &(i as i32).to_le_bytes())?;
-                self.write(&a[i], value, &mut dst[p..], d + 1)
+                self.write_part(&a[i], value, &mut dst[p..], d + 1)
             }
             "List" | "Map" => self.sequence(a, v, dst, d),
             _ => match self.kind(t)? {
                 TypeKind::Distinct { base } => self.write(&xtype::parse(base)?, v, dst, d + 1),
-                TypeKind::Record { fields, .. } => self.fields(fields, v, dst, d),
+                TypeKind::Record { fields, .. } => self.fields(fields, v, dst, d, true),
                 TypeKind::Choice { variants, .. } => {
                     let (branch, data) = if let Some(s) = v.as_str() {
                         (s, None)
@@ -301,7 +325,7 @@ impl<'a> Codec<'a> {
                     match data {
                         None if var.fields.is_empty() => Ok(()),
                         Some(obj) if !var.fields.is_empty() => {
-                            self.fields(&var.fields, obj, dst, d)
+                            self.fields(&var.fields, obj, dst, d, true)
                         }
                         _ => Err("the case data does not match the declaration".into()),
                     }
@@ -356,6 +380,9 @@ impl<'a> Codec<'a> {
             .remaining
             .checked_sub(n)
             .ok_or("the tool result is too large to read")?;
+        if p == 0 && n != 0 {
+            return Err("invalid address in the returned data".into());
+        }
         guard::copy_in(p, n).ok_or_else(|| "invalid address in the returned data".into())
     }
     fn object(&mut self, fields: &[FieldLayout], src: &[u8], d: usize) -> Result<Value, String> {
@@ -364,10 +391,9 @@ impl<'a> Codec<'a> {
             let slot = src
                 .get(f.offset as usize..)
                 .ok_or("returned field out of bounds")?;
-            o.insert(
-                f.name.clone(),
-                self.read(&xtype::parse(&f.ty)?, slot, d + 1)?,
-            );
+            let ty = xtype::parse(&f.ty)?;
+            let data = self.part(&ty, slot)?;
+            o.insert(f.name.clone(), self.read(&ty, &data, d + 1)?);
         }
         Ok(Value::Object(o))
     }
@@ -446,7 +472,8 @@ impl<'a> Codec<'a> {
                 0 => Value::Null,
                 1 => {
                     let p = self.payload(a)?;
-                    self.read(&a[0], &src[p..], d + 1)?
+                    let data = self.part(&a[0], &src[p..])?;
+                    self.read(&a[0], &data, d + 1)?
                 }
                 _ => return Err("invalid Option tag".into()),
             },
@@ -459,7 +486,8 @@ impl<'a> Codec<'a> {
                     branch.to_string()
                 };
                 let p = self.payload(a)?;
-                let value = self.read(branch, &src[p..], d + 1)?;
+                let data = self.part(branch, &src[p..])?;
+                let value = self.read(branch, &data, d + 1)?;
                 json!({(key):value})
             }
             _ => match self.kind(t)? {
@@ -485,10 +513,14 @@ impl<'a> Codec<'a> {
                 let at = self.payload(a)?;
                 let slot = src.get(at..).ok_or("return slot out of bounds")?;
                 match u32::from_le_bytes(get(src)?) {
-                    0 => return self.exit(&a[0], slot),
+                    0 => {
+                        let data = self.part(&a[0], slot)?;
+                        return self.exit(&a[0], &data);
+                    }
                     1 => {
                         let mut text = String::new();
-                        self.text(&a[1], slot, false, 0, &mut text)?;
+                        let data = self.part(&a[1], slot)?;
+                        self.text(&a[1], &data, false, 0, &mut text)?;
                         Exit::Failed(text)
                     }
                     _ => return Err("invalid Result tag".into()),
@@ -518,7 +550,8 @@ impl<'a> Codec<'a> {
             out.push_str(name);
             for (i, (t, offset)) in fields.iter().enumerate() {
                 out.push_str(if i == 0 { "(" } else { ", " });
-                this.text(t, at(*offset)?, true, d + 1, out)?;
+                let data = this.part(t, at(*offset)?)?;
+                this.text(t, &data, true, d + 1, out)?;
             }
             if !fields.is_empty() {
                 out.push(')')
@@ -589,7 +622,8 @@ impl<'a> Codec<'a> {
             "|" => {
                 let p = self.payload(a)?;
                 let branch = a.get(tag()?).ok_or("invalid union tag")?;
-                self.text(branch, at(p)?, inner, d + 1, out)?
+                let data = self.part(branch, at(p)?)?;
+                self.text(branch, &data, inner, d + 1, out)?
             }
             _ => match self.kind(t)? {
                 TypeKind::Distinct { base } => {
@@ -605,7 +639,9 @@ impl<'a> Codec<'a> {
                         out.push_str(&f.name);
                         out.push_str(": ");
                         let slot = at(f.offset as usize)?;
-                        self.text(&xtype::parse(&f.ty)?, slot, true, d + 1, out)?;
+                        let ty = xtype::parse(&f.ty)?;
+                        let data = self.part(&ty, slot)?;
+                        self.text(&ty, &data, true, d + 1, out)?;
                     }
                     out.push_str(" }");
                 }
@@ -674,5 +710,122 @@ impl<'a> Codec<'a> {
         } else {
             Value::Array(items)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use x_xir::{TypeDecl, TypeTable, Variant};
+
+    fn field(name: &str, ty: &str, offset: u64) -> FieldLayout {
+        FieldLayout { name: name.into(), ty: ty.into(), offset }
+    }
+    fn record(name: &str, size: u64, fields: Vec<FieldLayout>) -> TypeDecl {
+        TypeDecl { name: name.into(), pos: Default::default(), kind: TypeKind::Record { size, align: 8, fields } }
+    }
+    fn sample() -> TypeTable {
+        TypeTable::new(vec![
+            record("Node", 24, vec![field("value", "I64", 0), field("next", "Option[Node]", 8)]),
+            TypeDecl {
+                name: "Expr".into(), pos: Default::default(),
+                kind: TypeKind::Choice { size: 24, align: 8, variants: vec![
+                    Variant { name: "num".into(), fields: vec![field("value", "I64", 8)] },
+                    Variant { name: "add".into(), fields: vec![field("left", "Expr", 8), field("right", "Expr", 16)] },
+                ] },
+            },
+            record("Doc", 24, vec![field("root", "Expr", 0), field("name", "String", 8)]),
+            record("A", 16, vec![field("b", "Option[B]", 0)]),
+            record("B", 16, vec![field("a", "Option[A]", 0)]),
+            record("Tree", 8, vec![field("kids", "List[Tree]", 0)]),
+            TypeDecl { name: "Link".into(), kind: TypeKind::Distinct { base: "Node".into() }, pos: Default::default() },
+            record("Holder", 8, vec![field("link", "Link", 0)]),
+        ])
+    }
+
+    fn slot(codec: &mut Codec, ty: &str, value: &Value) -> Vec<u8> {
+        let sig = Signature::parse(&format!("(x: {ty}) -> {ty}"), &mut codec.layouts).unwrap();
+        let data = codec.encode(&sig, &json!({"x":value})).unwrap();
+        assert_eq!(data.len(), sig.result_size);
+        assert_eq!(&codec.read(&sig.result, &data, 0).unwrap(), value);
+        data
+    }
+
+    #[test]
+    fn recursive_arguments_and_results() {
+        let table = sample();
+        let mut c = Codec::new(table.layouts(), 1 << 20);
+        let node = json!({"value":1, "next":{"value":2, "next":null}});
+        let expr = json!({"add":{"left":{"num":{"value":3}}, "right":{"num":{"value":4}}}});
+        let doc = json!({"root":expr, "name":"xy"});
+        let tail = [2u64, 0, 0];
+        let head = [1u64, 1, tail.as_ptr() as u64];
+        let (left, right) = ([0u64, 3, 0], [0u64, 4, 0]);
+        let sum = [1u64, left.as_ptr() as u64, right.as_ptr() as u64];
+        let root = [sum.as_ptr() as u64, b"xy".as_ptr() as u64, 2];
+        for (ty, data, want) in [("Node", &head, &node), ("Expr", &sum, &expr), ("Doc", &root, &doc)] {
+            let bytes = data.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
+            assert_eq!(&c.read(&xtype::parse(ty).unwrap(), &bytes, 0).unwrap(), want);
+        }
+
+        let words = |b: &[u8]| b.chunks_exact(8).map(|s| u64::from_le_bytes(get(s).unwrap())).collect::<Vec<_>>();
+        let indirect = |p: u64| words(&guard::copy_in(p as usize, 24).unwrap());
+        let n = slot(&mut c, "Node", &node);
+        assert_eq!(n.len(), 24);
+        assert_eq!(&words(&n)[..2], &[1, 1]);
+        assert_eq!(indirect(words(&n)[2]), tail);
+        let mut text = String::new();
+        c.text(&xtype::parse("Node").unwrap(), &n, false, 0, &mut text).unwrap();
+        assert_eq!(text, "Node { value: 1, next: some(Node { value: 2, next: none }) }");
+        let e = words(&slot(&mut c, "Expr", &expr));
+        let d = words(&slot(&mut c, "Doc", &doc));
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[2], 2);
+        assert_eq!(guard::copy_in(d[1] as usize, 2).unwrap(), b"xy");
+        for value in [e, indirect(d[0])] {
+            assert_eq!(value.len(), 3);
+            assert_eq!(value[0], 1);
+            assert_eq!(indirect(value[1]), left);
+            assert_eq!(indirect(value[2]), right);
+        }
+        let list = slot(&mut c, "List[Node]", &json!([node, node]));
+        let header = indirect(words(&list)[0]);
+        let rows = guard::copy_in(header[0] as usize, 48).unwrap();
+        assert_eq!(words(&rows)[3], 1);
+        for (ty, value) in [
+            ("A", json!({"b":{"a":null}})), ("B", json!({"a":{"b":null}})),
+            ("Tree", json!({"kids":[{"kids":[]}]})), ("Holder", json!({"link":node})),
+            ("Map[String, Node]", json!({"a":node})),
+            ("Result[Node, I64]", json!({"ok":node})),
+        ] {
+            slot(&mut c, ty, &value);
+        }
+        let union = slot(&mut c, "Node | I64", &json!({"Node":node}));
+        let mut shown = String::new();
+        c.text(&xtype::parse("Node | I64").unwrap(), &union, false, 0, &mut shown).unwrap();
+        assert_eq!(shown, text);
+        let result = "Result[I64, Node]";
+        let data = slot(&mut c, result, &json!({"err":node}));
+        assert_eq!(c.exit(&xtype::parse(result).unwrap(), &data).unwrap(), Exit::Failed(text));
+    }
+
+    #[test]
+    fn invalid_box_addresses_and_cycle() {
+        x_runtime::thread("read-cycle").spawn(|| {
+            let table = sample();
+            let mut c = Codec::new(table.layouts(), 1 << 20);
+            let t = xtype::parse("Node").unwrap();
+            let mut data = [0; 24];
+            data[8] = 1;
+            for p in [0usize, 8] {
+                data[16..].copy_from_slice(&p.to_le_bytes());
+                assert_eq!(c.read(&t, &data, 0).unwrap_err(), "invalid address in the returned data");
+            }
+            let p = data.as_ptr() as usize;
+            data[16..].copy_from_slice(&p.to_le_bytes());
+            assert_eq!(c.read(&t, &data, 0).unwrap_err(), "the returned value is nested too deeply or has a cycle");
+            c.remaining = 23;
+            assert_eq!(c.part(&t, &data[16..]).unwrap_err(), "the tool result is too large to read");
+        }).unwrap().join().unwrap();
     }
 }
