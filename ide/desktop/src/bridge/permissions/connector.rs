@@ -1,7 +1,7 @@
 //! Local MCP approval. Inspection and execution are distinct user decisions.
 mod local;
 use super::{
-    json, post, why, Action, Book, Host, Kind, Pending, Result, Session, Subject, Value, STALE,
+    json, post, why, Action, Book, Host, Kind, Pending, Result, Session, Subject, Value, stale_message,
     STRAND, WAIT,
 };
 use local::{Failure, Plan};
@@ -26,7 +26,7 @@ impl Grant {
             .host
             .query(STRAND, "withdraw", json!({"serial":self.serial}))?;
         if local != true {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         self.host.save_history()?;
         provider.map_err(why)
@@ -66,7 +66,7 @@ fn guidance(host: &mut Host, provider: &str, plan: &Plan) -> Result<Value> {
 
 fn purpose(prefix: &str, declaration: &str) -> Result<String> {
     if declaration.len() != 64 || !declaration.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(STALE.into());
+        return Err(stale_message().into());
     }
     Ok(format!("{prefix}{declaration}"))
 }
@@ -105,10 +105,10 @@ impl Session {
             super::BookUse::request(approved.is_some()),
         )?;
         let prompt = guidance(&mut host, &source.provider, &plan)?;
-        let prefix = prompt["prefix"].as_str().ok_or(STALE)?;
+        let prefix = prompt["prefix"].as_str().ok_or(stale_message())?;
         let (serial, proof, purpose) = if let Some(pending) = approved {
             if pending.plan != raw || pending.shown["details"] != details {
-                return Err(STALE.into());
+                return Err(stale_message().into());
             }
             if pending.shown["stage"] == "inspect" {
                 let worker = thread::Builder::new()
@@ -130,20 +130,20 @@ impl Session {
                 self.busy = Some(false);
                 return Ok(None);
             }
-            let declaration = pending.shown["declaration"].as_str().ok_or(STALE)?;
+            let declaration = pending.shown["declaration"].as_str().ok_or(stale_message())?;
             let purpose = purpose(prefix, declaration)?;
             let s = subject(&source.principal, &plan, &purpose);
             let tool = plan.tool(declaration);
             let action = Action::Tool(&tool);
             let expires = pending.shown["page"]["offer"]["expires"]
                 .as_i64()
-                .ok_or(STALE)?;
+                .ok_or(stale_message())?;
             let offer = book.offer(&s, &action, expires).map_err(why)?;
             let value = offer.value();
             host.approval(&value, Some(&pending.shown["page"]))?;
-            let n = value["evidence"]["serial"].as_i64().ok_or(STALE)?;
+            let n = value["evidence"]["serial"].as_i64().ok_or(stale_message())?;
             if book.approve(offer, &s, &action).map_err(why)? != n {
-                return Err(STALE.into());
+                return Err(stale_message().into());
             }
             (n, book.proof(n, &s, &action).map_err(why)?, purpose)
         } else {
@@ -161,10 +161,10 @@ impl Session {
                 before = prior["index"]
                     .as_i64()
                     .filter(|i| (0..before).contains(i))
-                    .ok_or(STALE)?;
+                    .ok_or(stale_message())?;
                 let a = &prior["approval"];
                 let b = &a["binding"];
-                let d = prior["value"].as_str().ok_or(STALE)?;
+                let d = prior["value"].as_str().ok_or(stale_message())?;
                 let p = purpose(prefix, d)?;
                 let s = subject(&source.principal, &plan, &p);
                 let tool = plan.tool(d);
@@ -172,7 +172,7 @@ impl Session {
                 if book.binding(&s, &action).map_err(why)? != *b {
                     continue;
                 }
-                let n = a["serial"].as_i64().ok_or(STALE)?;
+                let n = a["serial"].as_i64().ok_or(stale_message())?;
                 if let Ok(proof) = book.proof(n, &s, &action) {
                     if host.query(STRAND, "latest", json!({"binding":b}))? == n {
                         found = Some((n, proof, p));
@@ -191,16 +191,16 @@ impl Session {
             grant
         };
         if host.query(STRAND, "may_request", json!({"proof":proof}))? != true {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         host.save_history()?;
-        if self.studio.as_mut().ok_or(STALE)?.query(
+        if self.studio.as_mut().ok_or(stale_message())?.query(
             "xide.Studio",
             "claim_connector",
             identity.clone(),
         )? != true
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let book = Arc::new(book);
         let service = book.clone();
@@ -244,31 +244,31 @@ impl Session {
 
     fn checked_offer(&mut self, mut identity: Value, details: Value, d: String) -> Result<Value> {
         let raw = identity["expected"].take();
-        identity.as_object_mut().ok_or(STALE)?.remove("expected");
+        identity.as_object_mut().ok_or(stale_message())?.remove("expected");
         if self
             .studio
             .as_mut()
-            .ok_or(STALE)?
+            .ok_or(stale_message())?
             .query("xide.Studio", "connector_plan", identity)?
             != raw
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
-        let raw = raw.as_str().ok_or(STALE)?;
+        let raw = raw.as_str().ok_or(stale_message())?;
         let plan = Plan::read(
             crate::place::here().home(),
             raw,
-            details["address"].as_str().ok_or(STALE)?,
+            details["address"].as_str().ok_or(stale_message())?,
         )?;
         if plan.details != details {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let source = self.history.source(KIND)?;
         let mut host = self.permission_host(source)?;
         let (book, _) = self.scoped_book(source, &mut host, super::BookUse::Confirm)?;
         let expiry = host.offer_expiry()?;
         let prompt = guidance(&mut host, &source.provider, &plan)?;
-        let p = purpose(prompt["prefix"].as_str().ok_or(STALE)?, &d)?;
+        let p = purpose(prompt["prefix"].as_str().ok_or(stale_message())?, &d)?;
         let tool = plan.tool(&d);
         let offer = book
             .offer(
@@ -297,11 +297,11 @@ impl Session {
             mut identity,
             details,
             _settings,
-        } = self.history.connector.take().ok_or(STALE)?;
+        } = self.history.connector.take().ok_or(stale_message())?;
         let reply = worker
             .join()
             .unwrap_or(Err(Failure::Uncertain))
-            .map_err(|_| STALE.to_string());
+            .map_err(|_| stale_message().to_string());
         let Some(mut g) = grant else {
             self.busy = None;
             let listing = reply.and_then(|d| self.checked_offer(identity, details, d));
@@ -310,7 +310,7 @@ impl Session {
                 Err(_) => {
                     self.studio = None;
                     return Err(
-                        "未能核实只读声明、配置或服务退出。没有调用工具，已停止本轮。".into(),
+                        x_ide_text::t!("未能核实只读声明、配置或服务退出。没有调用工具，已停止本轮。").into(),
                     );
                 }
             }
@@ -324,7 +324,7 @@ impl Session {
             && g.host.save_history().is_ok();
         if !confirmed && g.withdraw().is_err() {
             self.studio = None;
-            return Err("服务执行和撤权未确认，请检查授权记录和工具状态。".into());
+            return Err(x_ide_text::t!("服务执行和撤权未确认，请检查授权记录和工具状态。").into());
         }
         identity["confirmed"] = json!(confirmed);
         identity["output"] = json!(if confirmed {
@@ -334,7 +334,7 @@ impl Session {
         });
         self.studio
             .as_mut()
-            .ok_or(STALE)?
+            .ok_or(stale_message())?
             .turn("finish_connector", identity, 600000)?;
         self.poll = Some(Instant::now());
         Ok(true)
@@ -342,19 +342,19 @@ impl Session {
 
     pub(super) fn stop_connector(&mut self) -> Result<()> {
         if let Some(mut job) = self.history.connector.take() {
-            post(json!({"event":"phase","text":"正在停止连接器并等待回收"}));
+            post(json!({"event":"phase","text":x_ide_text::t!("正在停止连接器并等待回收")}));
             let withdrawn = job.grant.as_mut().map(Grant::withdraw).transpose();
             let result = job
                 .worker
                 .join()
-                .map_err(|_| "连接器线程异常退出，请核对进程。")?;
+                .map_err(|_| x_ide_text::t!("连接器线程异常退出，请核对进程。"))?;
             withdrawn?;
             if matches!(result, Err(Failure::Uncertain)) {
-                return Err("连接器进程退出未确认，请检查本机进程。".into());
+                return Err(x_ide_text::t!("连接器进程退出未确认，请检查本机进程。").into());
             }
             if let Some(g) = job.grant {
                 if !g.book.drain(g.serial, WAIT).unwrap_or(false) {
-                    return Err(STALE.into());
+                    return Err(stale_message().into());
                 }
             }
         }

@@ -21,14 +21,14 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn folder(p: &Path) -> Result<()> {
     let m = p.symlink_metadata()?;
     if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
-        return Err("任务目录无效".into());
+        return Err(x_ide_text::t!("任务目录无效").into());
     }
     Ok(())
 }
 fn read(path: &Path) -> Result<Value> {
     let m = path.symlink_metadata()?;
     if !m.is_file() || m.file_attributes() & 0x400 != 0 || m.len() > 2 << 20 {
-        return Err("任务记录无效".into());
+        return Err(x_ide_text::t!("任务记录无效").into());
     }
     Ok(serde_json::from_reader(File::open(path)?.take(2 << 20))?)
 }
@@ -47,7 +47,7 @@ fn task_name(id: &str) -> bool {
 }
 fn location(id: &str) -> Result<PathBuf> {
     if !task_name(id) {
-        return Err("无效任务号".into());
+        return Err(x_ide_text::t!("无效任务号").into());
     }
     let root = crate::bridge::home().join("resident");
     folder(&root)?;
@@ -89,7 +89,7 @@ pub fn list(owner: &Value) -> Result<Vec<Value>> {
 pub fn current(id: &str, owner: &Value) -> Result<Value> {
     let home = location(id)?;
     if read(&home.join("owner"))? != *owner {
-        return Err("请切回原项目与模型".into());
+        return Err(x_ide_text::t!("请切回原项目与模型").into());
     }
     entry(&home, id, owner)
 }
@@ -134,13 +134,13 @@ fn entry(home: &Path, id: &str, owner: &Value) -> Result<Value> {
 }
 
 pub fn check(op: &Value) -> Result<PathBuf> {
-    let cmd = op["command"].as_str().ok_or("无效命令")?;
+    let cmd = op["command"].as_str().ok_or(x_ide_text::t!("无效命令"))?;
     if let Some(reason) = x_shell::refuse(cmd) {
         return Err(reason.into());
     }
-    let dir = Path::new(op["folder"].as_str().ok_or("无效目录")?);
+    let dir = Path::new(op["folder"].as_str().ok_or(x_ide_text::t!("无效目录"))?);
     if !dir.is_absolute() {
-        return Err("常驻需要绝对工作目录".into());
+        return Err(x_ide_text::t!("常驻需要绝对工作目录").into());
     }
     folder(dir)?;
     Ok(dir.canonicalize()?)
@@ -193,7 +193,7 @@ fn admission(root: &Path, command: &str, id: &str) -> Result<Admission> {
 
 pub fn start(owner: &Value, op: &Value, work: &Path) -> Result<String> {
     if check(op)? != work {
-        return Err("工作目录已变更".into());
+        return Err(x_ide_text::t!("工作目录已变更").into());
     }
     let root = crate::bridge::home().join("resident");
     fs::create_dir_all(&root)?;
@@ -204,12 +204,12 @@ pub fn start(owner: &Value, op: &Value, work: &Path) -> Result<String> {
         .rand_bytes(12)
         .tempdir_in(&root)?;
     let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
-    let permit = admission(&root, op["command"].as_str().ok_or("无效命令")?, &id)?;
+    let permit = admission(&root, op["command"].as_str().ok_or(x_ide_text::t!("无效命令"))?, &id)?;
     let request = serde_json::to_vec(&json!({
         "id":id,"owner":owner,"op":op,"work":work,"fingerprint":permit.fingerprint,
     }))?;
     if request.len() > 256 * 1024 {
-        return Err("命令过长".into());
+        return Err(x_ide_text::t!("命令过长").into());
     }
     publish(dir.path(), "owner", owner)?;
     let mut child = Command::new(env::current_exe()?)
@@ -226,22 +226,22 @@ pub fn start(owner: &Value, op: &Value, work: &Path) -> Result<String> {
 pub fn worker() -> Result<()> {
     let exe = env::current_exe()?;
     if crate::package::embedded(&exe) || exe.with_file_name("release.json").exists() {
-        return Err("仅开发版支持".into());
+        return Err(x_ide_text::t!("仅开发版支持").into());
     }
     let mut body = Vec::new();
     std::io::stdin()
         .take(256 * 1024 + 1)
         .read_to_end(&mut body)?;
     if body.len() > 256 * 1024 {
-        return Err("请求过长".into());
+        return Err(x_ide_text::t!("请求过长").into());
     }
     let msg: Value = serde_json::from_slice(&body)?;
-    let id = msg["id"].as_str().ok_or("缺少任务号")?;
+    let id = msg["id"].as_str().ok_or(x_ide_text::t!("缺少任务号"))?;
     let home = location(id)?;
     let _guard = lock(&home)?;
     let owner = &msg["owner"];
     if owner.is_null() || read(&home.join("owner"))? != *owner {
-        return Err("归属不符".into());
+        return Err(x_ide_text::t!("归属不符").into());
     }
     // Acquire the one-shot slot before writing *any* outcome, even a failure.
     // A second startup must not mark an already completed task as failed.
@@ -250,7 +250,7 @@ pub fn worker() -> Result<()> {
     let result = (|| -> Result<()> {
         let work = check(&msg["op"])?;
         if json!(work) != msg["work"] {
-            return Err("目录已变更".into());
+            return Err(x_ide_text::t!("目录已变更").into());
         }
         publish(&home, "work", &msg["work"])?;
         let archive = Archive::open(&home, id, owner, Some(&msg))?;
@@ -265,7 +265,7 @@ fn activate(rt: &mut Runtime, name: &str) -> Result<StrandId> {
     let strand = rt.weave(&env::current_exe()?.with_file_name(format!("{name}.xs")))?;
     if !rt.run_until(WAIT, |r| !r.has_pending()) || rt.strand_name(strand).as_deref() != Some(name)
     {
-        return Err("常驻任务组件未激活".into());
+        return Err(x_ide_text::t!("常驻任务组件未激活").into());
     }
     Ok(strand)
 }
@@ -274,7 +274,7 @@ fn invoke(rt: &Runtime, strand: StrandId, name: &str, args: Value) -> Result<Val
     let tools = Tools::bind(rt, strand)?;
     let Response::Value(mut v) = tools.call_within(name, &args.to_string(), None, Some(WAIT))?
     else {
-        return Err("无效归档响应".into());
+        return Err(x_ide_text::t!("无效归档响应").into());
     };
     if let Some(ok) = v.get_mut("ok") {
         return Ok(ok.take());
@@ -297,7 +297,7 @@ impl Archive {
         let log = home.join("journal");
         let work: PathBuf = serde_json::from_value(read(&home.join("work"))?)?;
         // Windows PowerShell 5.1 fails during .NET startup with a verbatim executable path.
-        let program = PathBuf::from(env::var_os("SystemRoot").ok_or("无系统目录")?)
+        let program = PathBuf::from(env::var_os("SystemRoot").ok_or(x_ide_text::t!("无系统目录"))?)
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let policy = JobPolicy {
             caller: serde_json::to_vec(owner)?,
@@ -356,7 +356,7 @@ impl Archive {
                 }),
             )?;
             // The X controller re-reads this exact plan before registration.
-            let intent = intent.as_str().ok_or("常驻任务计划无效")?;
+            let intent = intent.as_str().ok_or(x_ide_text::t!("常驻任务计划无效"))?;
             publish_bytes(&receipts, "intent.json", intent.as_bytes())?;
         }
         let lease = invoke(
@@ -366,7 +366,7 @@ impl Archive {
             json!({"windows":true,"recipient":owner,"fresh":start.is_some()}),
         )?;
         if lease["task"] != id {
-            return Err("任务登记已变化".into());
+            return Err(x_ide_text::t!("任务登记已变化").into());
         }
         if start.is_some() {
             rt.save(WAIT)?;
@@ -386,7 +386,7 @@ impl Archive {
             }
         };
         if notice["recipient"] != *owner || notice["result"]["lease"] != self.lease {
-            return Err("监督响应无效".into());
+            return Err(x_ide_text::t!("监督响应无效").into());
         }
         self.rt.save(WAIT)?;
         publish(home, "notice", &notice)
@@ -420,22 +420,22 @@ pub fn handle(
     let _guard = if action == "stop" {
         None
     } else {
-        Some(lock(&home).map_err(|_| "任务仍在运行或归档，请稍后核对")?)
+        Some(lock(&home).map_err(|_| x_ide_text::t!("任务仍在运行或归档，请稍后核对"))?)
     };
     if read(&home.join("owner"))? != *owner {
-        return Err("请切回原项目与模型".into());
+        return Err(x_ide_text::t!("请切回原项目与模型").into());
     }
     if action == "stop" {
         if lock_state(&home) != "held"
             || home.join("notice").try_exists()?
             || home.join("failed").try_exists()?
         {
-            return Err("未核实活动监督者，请核实任务状态".into());
+            return Err(x_ide_text::t!("未核实活动监督者，请核实任务状态").into());
         }
         if !stop_requested(&home)? {
             publish(&home, "stop", &json!(true))?
         }
-        return Ok(("已请求停止，请用 /常驻任务 核对终态。".into(), None));
+        return Ok((x_ide_text::t!("已请求停止，请用 /常驻任务 核对终态。").into(), None));
     }
     // Re-sample under the task lock. Keep the external record out of X: it
     // must match the independently recovered notice in full before delivery.
@@ -447,7 +447,7 @@ pub fn handle(
     };
     let failed = home.join("failed").try_exists()?;
     let reviewing = matches!(action, "restore" | "review");
-    let unknown = "未找到可复核的未交付终态。请核实任务记录，不要重跑。";
+    let unknown = x_ide_text::t!("未找到可复核的未交付终态。请核实任务记录，不要重跑。");
     let archive = Archive::open(&home, id, owner, None).map_err(|_| unknown)?;
     let step: NoticeStep = serde_json::from_value(
         archive
@@ -487,7 +487,7 @@ pub fn handle(
     }
     if let Some(original) = before {
         if original != notice {
-            return Err("终态不一致，已保留原件。".into());
+            return Err(x_ide_text::t!("终态不一致，已保留原件。").into());
         }
     } else {
         if checkpoint {
@@ -503,7 +503,7 @@ pub fn handle(
     }
     receive(&notice)?;
     if archive.call("accept_notice", json!({"expected":notice}))? != true {
-        return Err("接收回执不一致".into());
+        return Err(x_ide_text::t!("接收回执不一致").into());
     }
     archive.rt.save(WAIT)?;
     Ok((String::new(), Some(notice)))

@@ -34,7 +34,7 @@ fn why(e: impl std::fmt::Display) -> String {
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "目录无法无损转换为文本。请改用可完整显示的安装和数据目录。".into())
+        .ok_or_else(|| x_ide_text::t!("目录无法无损转换为文本。请改用可完整显示的安装和数据目录。").into())
 }
 
 pub fn check_locations() -> Result<()> {
@@ -77,13 +77,13 @@ impl Installation {
             (&paths.configuration, "controller.Configuration.xs"),
         ] {
             if Path::new(actual) != bin.join(member) {
-                return Err(format!("安装目录与组件 {member} 不符，请检查桌面包。"));
+                return Err(x_ide_text::t!("安装目录与组件 {1} 不符，请检查桌面包。", member));
             }
         }
         let actual = settings.tools()?;
         let tools = actual["strands"][0]["tools"]
             .as_array()
-            .ok_or("无法读取窗口组件。")?;
+            .ok_or(x_ide_text::t!("无法读取窗口组件。"))?;
         for name in [
             "window_request",
             "window_reply",
@@ -99,7 +99,7 @@ impl Installation {
             "stage_choice",
         ] {
             if !tools.iter().any(|t| t["name"] == name) {
-                return Err(format!("窗口分派组件缺少 {name}，请检查完整的桌面包。"));
+                return Err(x_ide_text::t!("窗口分派组件缺少 {1}，请检查完整的桌面包。", name));
             }
         }
         if crate::package::checking_boot() {
@@ -118,7 +118,7 @@ impl Installation {
                     })
                 || actual["strands"] != json!([expected])
             {
-                return Err("主控启动接口缺失或设置镜像与说明不匹配。".into());
+                return Err(x_ide_text::t!("主控启动接口缺失或设置镜像与说明不匹配。").into());
             }
             paths.check_builder(bin)?;
             document::check_editor(bin)?;
@@ -147,13 +147,13 @@ impl Installation {
             || expected["version"] != 1
             || expected["tools"][0]["name"] != "build"
         {
-            return Err("主控构建工具说明无效。".into());
+            return Err(x_ide_text::t!("主控构建工具说明无效。").into());
         }
         let dir = tempfile::tempdir().map_err(why)?;
         let mut host = Host::start(bin, &self.build_args(dir.path())?)?;
         let actual = host.tools()?;
         if actual["strands"] != json!([expected]) {
-            return Err("主控构建镜像与说明不匹配。".into());
+            return Err(x_ide_text::t!("主控构建镜像与说明不匹配。").into());
         }
         Ok(())
     }
@@ -248,11 +248,11 @@ impl Host {
             return Ok(value.take());
         }
         Err(match reply["err"].as_str() {
-            Some("damaged") => "请先备份并重建损坏的设置。",
-            Some("invalid") => "设置内容无效，请核对厂商和模型。",
-            Some("large") => "设置文件超出 1 MiB。",
-            Some("stale") => "设置已更改或保存结果未确认，请重新打开 IDE。",
-            _ => "无法核对设置，请重新打开 IDE。",
+            Some("damaged") => x_ide_text::t!("请先备份并重建损坏的设置。"),
+            Some("invalid") => x_ide_text::t!("设置内容无效，请核对厂商和模型。"),
+            Some("large") => x_ide_text::t!("设置文件超出 1 MiB。"),
+            Some("stale") => x_ide_text::t!("设置已更改或保存结果未确认，请重新打开 IDE。"),
+            _ => x_ide_text::t!("无法核对设置，请重新打开 IDE。"),
         }
         .into())
     }
@@ -269,7 +269,7 @@ impl Settings {
     pub(crate) fn call(&self, tool: &str, args: Value) -> Result<Value> {
         self.0
             .lock()
-            .map_err(|_| "设置进程不可用")?
+            .map_err(|_| x_ide_text::t!("设置进程不可用"))?
             .settings(tool, args)
     }
 }
@@ -458,7 +458,7 @@ struct PendingBuild {
 impl PendingBuild {
     fn poll(&mut self) -> Result<bool> {
         if Instant::now() >= self.deadline {
-            return Err("编译主控超时，已停止，未发送请求。".into());
+            return Err(x_ide_text::t!("编译主控超时，已停止，未发送请求。").into());
         }
         if !self.compiler.ready(false)? {
             return Ok(false);
@@ -476,7 +476,7 @@ impl PendingBuild {
                 .saturating_duration_since(Instant::now())
                 .as_millis();
             if remaining == 0 {
-                return Err("编译主控超时，已停止，未发送请求。".into());
+                return Err(x_ide_text::t!("编译主控超时，已停止，未发送请求。").into());
             }
             self.compiler
                 .call(1, "xide.StudioBuild", "build", args, remaining as u32)?;
@@ -484,13 +484,13 @@ impl PendingBuild {
         }
         match self.compiler.try_recv() {
             Err(mpsc::TryRecvError::Empty) => Ok(false),
-            Err(_) => Err("构建宿主已停止，未发送请求。".into()),
+            Err(_) => Err(x_ide_text::t!("构建宿主已停止，未发送请求。").into()),
             Ok(r) if r["id"] == 1 => {
                 if let Some(reason) = r["error"].as_str().or_else(|| r["ok"]["err"].as_str()) {
                     return Err(reason.to_owned());
                 }
                 if r["ok"]["ok"] != "out/xide.Studio.xs" {
-                    return Err("主控构建结果无效，未加载。".into());
+                    return Err(x_ide_text::t!("主控构建结果无效，未加载。").into());
                 }
                 Ok(true)
             }
@@ -653,14 +653,14 @@ impl Session {
                 })
             {
                 return Err(
-                    "设置读取组件缺少 prepare_desktop 或 desktop_published，请检查完整的桌面包。"
+                    x_ide_text::t!("设置读取组件缺少 prepare_desktop 或 desktop_published，请检查完整的桌面包。")
                         .into(),
                 );
             }
         }
         let (document, snapshot) =
             document::Document::load(file, || profiles.profile("snapshot", json!({})))?;
-        let revision = snapshot["revision"].as_i64().ok_or("缺少设置版本")?;
+        let revision = snapshot["revision"].as_i64().ok_or(x_ide_text::t!("缺少设置版本"))?;
         let config = if document.damaged {
             empty_profiles()?
         } else {
@@ -673,7 +673,7 @@ impl Session {
             .filter(|image| valid_image(image))
             .unwrap_or_default();
         if settings.settings("restore_application", json!({"image":last}))? != !last.is_empty() {
-            return Err("启动记录与应用组件不符。".into());
+            return Err(x_ide_text::t!("启动记录与应用组件不符。").into());
         }
         let installed = bin.join("release.json").is_file();
         Ok(Self {
@@ -765,10 +765,10 @@ impl Session {
             .chain(&self.config.custom)
             .find(|v| v.id == id)
             .cloned()
-            .ok_or_else(|| "未知的厂商。".into())
+            .ok_or_else(|| x_ide_text::t!("未知的厂商。").into())
     }
     fn request_vendor(&self, request: &Value, supplied: bool) -> Result<Vendor> {
-        let id = request["provider"].as_str().ok_or("缺少厂商")?;
+        let id = request["provider"].as_str().ok_or(x_ide_text::t!("缺少厂商"))?;
         if id == "new" {
             let mut taken: Vec<_> = self.config.custom.iter().map(|v| v.id.clone()).collect();
             taken.extend(
@@ -794,7 +794,7 @@ impl Session {
                 || v.keyed != (!local || supplied)
                 || v.address()?.0 != x_keys::check(&v.id, &to)?
             {
-                return Err("新厂商与所选目标不符。".into());
+                return Err(x_ide_text::t!("新厂商与所选目标不符。").into());
             }
             return Ok(v);
         }
@@ -805,7 +805,7 @@ impl Session {
     fn active_model(&mut self, voice: bool) -> Result<(fs::File, BoundService)> {
         let (guard, unchanged) = self.document.lock()?;
         if !unchanged {
-            return Err("模型设置已更改，请重新打开 IDE。".into());
+            return Err(x_ide_text::t!("模型设置已更改，请重新打开 IDE。").into());
         }
         let route = if self.document.damaged {
             Value::Null
@@ -814,7 +814,7 @@ impl Session {
                 .profile("route", json!({"expected":self.revision,"voice":voice}))?
         };
         if !route.is_null() && route["voice"] != voice {
-            return Err("配置与模型用途不符。".into());
+            return Err(x_ide_text::t!("配置与模型用途不符。").into());
         }
         let answer = self.settings.call("bind_model", json!({"route":route}))?;
         if let Some(reason) = answer["err"].as_str() {
@@ -831,7 +831,7 @@ impl Session {
             || bound.link["anthropic"] != v.anthropic
             || !self.document.unchanged()?
         {
-            return Err("模型设置已经变化，请重新打开 IDE。".into());
+            return Err(x_ide_text::t!("模型设置已经变化，请重新打开 IDE。").into());
         }
         Ok((guard, bound))
     }
@@ -866,7 +866,7 @@ impl Session {
             "profile-v2",
             self.group,
             self.document.generation(),
-            stamp.as_str().ok_or("设置摘要缺失")?
+            stamp.as_str().ok_or(x_ide_text::t!("设置摘要缺失"))?
         ])
         .to_string())
     }
@@ -883,7 +883,7 @@ impl Session {
         // Stop the old recording before replacing a credential or publishing a new route.
         self.mic.take();
         if let Some((id, _host)) = self.dictation.take() {
-            post(json!({"event":"dictation","token":id,"error":"设置已更改，本轮听写已停止。"}));
+            post(json!({"event":"dictation","token":id,"error":x_ide_text::t!("设置已更改，本轮听写已停止。")}));
         }
         Ok((guard, plan))
     }
@@ -952,7 +952,7 @@ impl Session {
         } else {
             Some(self.request_vendor(&request, fresh.is_some())?)
         };
-        let op = request["op"].as_str().ok_or("缺少设置操作。")?;
+        let op = request["op"].as_str().ok_or(x_ide_text::t!("缺少设置操作。"))?;
         let list = request["list"] == true;
         let draft = json!({
             "operation":op, "service":vendor, "creating":creating, "voice":voice,
@@ -972,7 +972,7 @@ impl Session {
                 listing,
                 voice: speech,
             } if op == "probe" && listing == list && speech == voice => {
-                let v = vendor.ok_or("请先选择厂商。")?;
+                let v = vendor.ok_or(x_ide_text::t!("请先选择厂商。"))?;
                 let (_, key) = v.credential(&self.group, creating, fresh)?;
                 let service = Service {
                     settings: self.settings.clone(),
@@ -986,7 +986,7 @@ impl Session {
                 return self.start_probe(&request, service, listing, speech);
             }
             ModelAction::Publish { change, key } if op != "probe" => (change, key),
-            _ => return Err("模型操作与请求不符。".into()),
+            _ => return Err(x_ide_text::t!("模型操作与请求不符。").into()),
         };
         // Only the original form authorizes key access. Validate the whole
         // operation before Configuration enters its pending publication state.
@@ -997,7 +997,7 @@ impl Session {
                 v.credential(&self.group, creating, None)?;
             }
             (KeyAction::Replace { restart }, Some(v)) if op == "save" && v.keyed => {
-                let key = fresh.ok_or("缺少凭据。")?;
+                let key = fresh.ok_or(x_ide_text::t!("缺少凭据。"))?;
                 Vendor::validate_input(&key)?;
                 store = Some((&v.id, v.address()?.0, key, restart));
             }
@@ -1007,7 +1007,7 @@ impl Session {
             (KeyAction::Untouched, None) if op == "save" => {}
             (KeyAction::Untouched, Some(v))
                 if op == "removeModel" || (op == "forget" && !v.keyed) => {}
-            _ => return Err("凭据操作与请求不符。".into()),
+            _ => return Err(x_ide_text::t!("凭据操作与请求不符。").into()),
         }
         let (mut writer, plan) = self.prepare(change)?;
         if let Some((id, to, key, restart)) = store {
@@ -1032,10 +1032,10 @@ impl Session {
         dialogue: Option<&Value>,
     ) -> Result<()> {
         if dialogue.is_some() && (app || !input.is_empty()) {
-            return Err("请在当前问题中单独回复。".into());
+            return Err(x_ide_text::t!("请在当前问题中单独回复。").into());
         }
         if app {
-            self.app.as_mut().ok_or("请先运行应用")?.call(
+            self.app.as_mut().ok_or(x_ide_text::t!("请先运行应用"))?.call(
                 1,
                 "work.App",
                 "reply",
@@ -1062,7 +1062,7 @@ impl Session {
             self.resident_review.take()
         };
         let hints = json!({
-            "head":header, "bare":text==action, "all_items":&text[action.len()..]==" 全部",
+            "head":header, "bare":text==action, "all_items":&text[action.len()..]==x_ide_text::t!(" 全部"),
             "attached":attached
         });
         let mut args = hints.clone();
@@ -1073,7 +1073,7 @@ impl Session {
         match target {
             DesktopInput::Timers => {
                 if self.studio.is_some() || dialogue.is_some() || attached {
-                    return Err("无法读取独立快照。".into());
+                    return Err(x_ide_text::t!("无法读取独立快照。").into());
                 }
                 let mut reader = Host::start(
                     &self.bin,
@@ -1089,7 +1089,7 @@ impl Session {
             }
             DesktopInput::Launch => {
                 if self.studio.is_some() || dialogue.is_some() {
-                    return Err("主控状态已变化，未发送请求。".into());
+                    return Err(x_ide_text::t!("主控状态已变化，未发送请求。").into());
                 }
                 let (_guard, bound) = self.active_model(false)?;
                 self.launch_studio(&bound, input, files, hints)?;
@@ -1114,14 +1114,14 @@ impl Session {
         pending: Option<(ResidentOffer, PathBuf)>,
     ) -> Result<()> {
         match target {
-            DesktopInput::Launch | DesktopInput::Timers => return Err("主控交付状态无效。".into()),
+            DesktopInput::Launch | DesktopInput::Timers => return Err(x_ide_text::t!("主控交付状态无效。").into()),
             DesktopInput::Turn { route, exits } => {
                 let finished = if exits {
                     self.processes.finished()
                 } else {
                     Vec::new()
                 };
-                let studio = self.studio.as_mut().ok_or("主控未启动。")?;
+                let studio = self.studio.as_mut().ok_or(x_ide_text::t!("主控未启动。"))?;
                 studio.turn(
                     "desktop_turn",
                     json!({
@@ -1141,7 +1141,7 @@ impl Session {
                     || !files.is_empty()
                     || dialogue.is_some()
                 {
-                    return Err("仅开发版支持常驻，请勿附加文件。".into());
+                    return Err(x_ide_text::t!("仅开发版支持常驻，请勿附加文件。").into());
                 }
                 let text = input.trim();
                 let action = text.split_whitespace().next().unwrap_or("");
@@ -1233,7 +1233,7 @@ impl Session {
                 ..
             } => {
                 if !(1..=120000).contains(&timeout_ms) {
-                    return Err("编译主控时限无效。".into());
+                    return Err(x_ide_text::t!("编译主控时限无效。").into());
                 }
                 let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
                 let dir = tempfile::Builder::new()
@@ -1297,7 +1297,7 @@ impl Session {
         let mut request = args.clone();
         request["route"] = route;
         request["expected"] = json!(approval.as_ref().map_or("", |(o, _)| o.plan.as_str()));
-        let studio = self.studio.as_mut().ok_or("主控未启动。")?;
+        let studio = self.studio.as_mut().ok_or(x_ide_text::t!("主控未启动。"))?;
         let effect: SupervisorRequest =
             checked_reply(studio.query("xide.Studio", "desktop_resident", request)?)?;
         let (message, review) = match effect {
@@ -1311,9 +1311,9 @@ impl Session {
                 (prompt, true)
             }
             SupervisorRequest::Start { offer } => {
-                let (approved, work) = approval.ok_or("请重新确认常驻命令。")?;
+                let (approved, work) = approval.ok_or(x_ide_text::t!("请重新确认常驻命令。"))?;
                 if offer != approved {
-                    return Err("命令或归属已变化，请重新核对。".into());
+                    return Err(x_ide_text::t!("命令或归属已变化，请重新核对。").into());
                 }
                 let message = crate::resident::start(&approved.owner, &approved.operation, &work)
                     .map_err(why)?;
@@ -1323,8 +1323,8 @@ impl Session {
                 args["items"] = Value::Array(crate::resident::list(&owner).map_err(why)?);
                 let page: Value =
                     checked_reply(studio.query("xide.Studio", "resident_overview", args)?)?;
-                let text = page["report"].as_str().ok_or("常驻任务清单无效")?;
-                let rows = page["rows"].as_array().ok_or("常驻任务清单无效")?;
+                let text = page["report"].as_str().ok_or(x_ide_text::t!("常驻任务清单无效"))?;
+                let rows = page["rows"].as_array().ok_or(x_ide_text::t!("常驻任务清单无效"))?;
                 post(json!({"event":"answer","text":text,"residentRows":rows}));
                 return Ok(());
             }
@@ -1342,7 +1342,7 @@ impl Session {
                         args.clone(),
                     )?)?;
                     if !accepted {
-                        return Err("未接收".into());
+                        return Err(x_ide_text::t!("未接收").into());
                     }
                     Ok(())
                 })
@@ -1363,10 +1363,10 @@ impl Session {
 
     fn open(&mut self, candidate: Option<&str>) -> Result<()> {
         if self.busy.is_some() || self.changing.is_some() {
-            return Err("应用仍有未完成的操作。".into());
+            return Err(x_ide_text::t!("应用仍有未完成的操作。").into());
         }
         if candidate.is_some_and(|name| !valid_image(name)) {
-            return Err("镜像版本不正确。".into());
+            return Err(x_ide_text::t!("镜像版本不正确。").into());
         }
         let opening: ApplicationOpening = checked_reply(self.settings.call(
             "begin_application",
@@ -1378,7 +1378,7 @@ impl Session {
             || opening.serial < 2
             || !(1..=60000).contains(&opening.limit_ms)
         {
-            return Err("应用启动方案与当前窗口不符。".into());
+            return Err(x_ide_text::t!("应用启动方案与当前窗口不符。").into());
         }
         let file = self.root.join("scratch/build").join(&opening.image);
         let until = Instant::now() + Duration::from_millis(opening.limit_ms);
@@ -1386,7 +1386,7 @@ impl Session {
             if let Err(reason) = app.replace(opening.serial, &file) {
                 // A failed pipe write does not prove the command never arrived.
                 self.disconnect_application();
-                return Err(format!("换版请求未确认，已关闭应用。{reason}"));
+                return Err(x_ide_text::t!("换版请求未确认，已关闭应用。{1}", reason));
             }
         } else {
             self.app = Some(Host::launch(
@@ -1412,8 +1412,8 @@ impl Session {
     }
 
     fn poll_application(&mut self) -> Result<()> {
-        let pending = self.changing.as_ref().ok_or("没有待确认的应用。")?;
-        let host = self.app.as_mut().ok_or("应用宿主已停止。")?;
+        let pending = self.changing.as_ref().ok_or(x_ide_text::t!("没有待确认的应用。"))?;
+        let host = self.app.as_mut().ok_or(x_ide_text::t!("应用宿主已停止。"))?;
         // Progress events never extend the deadline. On a lost receipt let X
         // classify the operation as unconfirmed, without issuing it again.
         let (started, packet) = if Instant::now() >= pending.until {
@@ -1461,7 +1461,7 @@ impl Session {
                 return Err(reason);
             }
             ApplicationResult::CloseInstance { reason } => return Err(reason),
-            _ => return Err("应用回执与当前请求不符。".into()),
+            _ => return Err(x_ide_text::t!("应用回执与当前请求不符。").into()),
         }
         self.changing = None;
         self.busy = None;
@@ -1495,7 +1495,7 @@ impl Session {
         let (_guard, bound) = self.active_model(false)?;
         let origin = self.studio_origin(&bound)?;
         if origin != pending.origin {
-            return Err("启动期间模型设置已变化，未发送请求。请重新打开 IDE。".into());
+            return Err(x_ide_text::t!("启动期间模型设置已变化，未发送请求。请重新打开 IDE。").into());
         }
         let step: StudioContinuation = checked_reply(self.settings.call(
             "continue_studio", json!({
@@ -1517,7 +1517,7 @@ impl Session {
                 self.busy = None;
                 self.deliver(target, bound, &pending.input, pending.files, None, None)
             }
-            _ => Err("主控启动顺序无效，未发送请求。".into()),
+            _ => Err(x_ide_text::t!("主控启动顺序无效，未发送请求。").into()),
         }
     }
 
@@ -1545,7 +1545,7 @@ impl Session {
             return self.poll_application();
         }
         let host = if app { &mut self.app } else { &mut self.studio };
-        let h = host.as_mut().ok_or("宿主未启动")?;
+        let h = host.as_mut().ok_or(x_ide_text::t!("宿主未启动"))?;
         if self.waiting {
             let value = match self.channel.as_str() {
                 "player" => self.player.poll(),
@@ -1598,7 +1598,7 @@ impl Session {
                 "leave":page["leave"] == true, "opened":opened
             }}),
         )?)?;
-        let invalid = "主控回执与窗口动作不符。";
+        let invalid = x_ide_text::t!("主控回执与窗口动作不符。");
         let message = &panel["message"];
         match step {
             PanelStep::InvokeTool { unmount } if !release && unmount == start_player => {
@@ -1626,24 +1626,24 @@ impl Session {
                 self.busy = Some(false);
                 self.waiting = true;
                 let phase = if self.handoff.delivering() {
-                    "正在交付软件"
+                    x_ide_text::t!("正在交付软件")
                 } else {
-                    "正在等待工具响应"
+                    x_ide_text::t!("正在等待工具响应")
                 };
                 post(json!({"event":"phase","text":phase}));
                 return Ok(());
             }
             PanelStep::ReleaseHandle if release => {
-                let id = op["id"].as_u64().ok_or("缺少后台命令编号")?;
+                let id = op["id"].as_u64().ok_or(x_ide_text::t!("缺少后台命令编号"))?;
                 self.processes.release(id)?;
                 post(json!({"event":"answer","text":message,"review":false}));
                 return Ok(());
             }
             PanelStep::AskDraft if page["askDraft"] == true => {
                 if !Self::draft_matches(&self.page_ticket, &page["request"]) {
-                    return Err("草稿与当前页面请求不符。".into());
+                    return Err(x_ide_text::t!("草稿与当前页面请求不符。").into());
                 }
-                self.draft_serial = self.draft_serial.checked_add(1).ok_or("审批编号耗尽")?;
+                self.draft_serial = self.draft_serial.checked_add(1).ok_or(x_ide_text::t!("审批编号耗尽"))?;
                 self.draft_pending = Some(self.draft_serial.to_string());
                 page["decision"] = json!(self.draft_pending);
             }
@@ -1652,8 +1652,8 @@ impl Session {
             {
                 // A trial pipe is not published until the exact document has
                 // been attached. WebView messages cannot attach documents.
-                self.page_generation = self.page_generation.checked_add(1).ok_or("文档编号耗尽")?;
-                let document = self.studio.as_mut().ok_or("主控未启动")?.query(
+                self.page_generation = self.page_generation.checked_add(1).ok_or(x_ide_text::t!("文档编号耗尽"))?;
+                let document = self.studio.as_mut().ok_or(x_ide_text::t!("主控未启动"))?.query(
                     "xide.Studio",
                     "attach_page",
                     json!({"generation":self.page_generation}),
@@ -1663,7 +1663,7 @@ impl Session {
                     || !matches!(owner, Some(1..=9_007_199_254_740_991))
                     || (owner != Some(1)) != (page["separate"] == true)
                 {
-                    return Err("无法绑定应用页面，请重新打开。".into());
+                    return Err(x_ide_text::t!("无法绑定应用页面，请重新打开。").into());
                 }
                 if promote {
                     self.parallel = std::mem::take(&mut self.device);
@@ -1672,7 +1672,7 @@ impl Session {
                 page["document"] = document;
             }
             PanelStep::PresentStage if channel == "stage" && page["pages"].is_object() => {
-                self.page_generation = self.page_generation.checked_add(1).ok_or("文档编号耗尽")?;
+                self.page_generation = self.page_generation.checked_add(1).ok_or(x_ide_text::t!("文档编号耗尽"))?;
                 self.stage.present(self.page_generation, &mut page);
                 post(json!({"event":"stage","text":message,"notice":page["notice"] == true}));
                 self.handoff.keep();
@@ -1684,14 +1684,14 @@ impl Session {
                     return Ok(());
                 };
                 if page["pageTicket"].as_u64() != Some(*ticket) || &page["document"] != document {
-                    return Err("页面回执与请求不符。".into());
+                    return Err(x_ide_text::t!("页面回执与请求不符。").into());
                 }
                 self.page_ticket = None;
             }
             PanelStep::RequestKey => {
                 let slot = page["vault"].as_str().ok_or(invalid)?;
                 let (group, address) = if let Some(app) = page["app"].as_str() {
-                    let host = page["host"].as_str().ok_or("缺少应用服务地址")?;
+                    let host = page["host"].as_str().ok_or(x_ide_text::t!("缺少应用服务地址"))?;
                     (format!("xapp-{app}"), x_keys::check(slot, host)?)
                 } else {
                     (
@@ -1755,7 +1755,7 @@ impl Session {
     }
 
     fn begin_dictation(&mut self, token: &Value) -> Result<()> {
-        let id = token.as_i64().filter(|i| *i > 0).ok_or("录音编号无效")?;
+        let id = token.as_i64().filter(|i| *i > 0).ok_or(x_ide_text::t!("录音编号无效"))?;
         let (_guard, bound) = self.active_model(true)?;
         let service = self.stored_voice(bound)?;
         let mut host = Host::start(&self.bin, &["controller.Dictate.xs".into()])?;
@@ -1794,7 +1794,7 @@ impl Session {
                 .dictation
                 .as_mut()
                 .filter(|(n, _)| *n == id)
-                .ok_or("听写已停止。")?;
+                .ok_or(x_ide_text::t!("听写已停止。"))?;
             let mut answer = host.query(
                 "controller.Dictate",
                 "captured",
@@ -1810,14 +1810,14 @@ impl Session {
             // any recording available to a recognizer, even after a key-only edit.
             let (_guard, bound) = self.active_model(true)?;
             if generation != self.document.generation() {
-                return Err("听写期间设置已更改，本次录音已丢弃。".into());
+                return Err(x_ide_text::t!("听写期间设置已更改，本次录音已丢弃。").into());
             }
             let service = self.stored_voice(bound)?;
             let (_, control) = self
                 .mic
                 .as_mut()
                 .filter(|(n, _)| *n == id)
-                .ok_or("录音已停止。")?;
+                .ok_or(x_ide_text::t!("录音已停止。"))?;
             control.recognize(id, &self.bin, clip, permit, service)
         };
         if let Err(error) = handoff() {
@@ -1854,7 +1854,7 @@ impl Session {
                     n == id && control.generation == self.document.generation()
                 })
             {
-                return Err("听写期间设置已更改，已停止自动发送。".into());
+                return Err(x_ide_text::t!("听写期间设置已更改，已停止自动发送。").into());
             }
         }
         post(json!({"event":"dictation","token":*id,"reply":reply}));
@@ -1903,7 +1903,7 @@ impl Session {
             {
                 let message = &request["message"];
                 post(json!({"event":"error","pageTicket":message["number"],
-                    "document":message["document"],"text":"应用已切换或有其他操作正在执行。"}));
+                    "document":message["document"],"text":x_ide_text::t!("应用已切换或有其他操作正在执行。")}));
             }
             "cancelProbe" => {
                 if let Some(ticket) = request["ticket"].as_u64() {
@@ -1945,7 +1945,7 @@ impl Session {
         // Stopping the active work cannot require a successful policy call.
         if op == "stop" && self.handoff.delivering() {
             // Half a replacement is worse than either version. It has a time limit.
-            post(json!({"event":"phase","text":"正在交付软件，完成前不能停止"}));
+            post(json!({"event":"phase","text":x_ide_text::t!("正在交付软件，完成前不能停止")}));
             return Ok(());
         }
         if op == "stop" {
@@ -2031,7 +2031,7 @@ impl Session {
             WindowTask::ProbeError { reason } if op == "probe" => {
                 post(json!({"event":"probe","ticket":request["ticket"],"result":{"error":reason}}));
             }
-            _ if self.busy.is_some() => return Err("当前操作尚未结束。".into()),
+            _ if self.busy.is_some() => return Err(x_ide_text::t!("当前操作尚未结束。").into()),
             WindowTask::TryModel if op == "probe" => {
                 let ticket = request["ticket"].clone();
                 if let Err(e) = self.configure(request) {
@@ -2047,7 +2047,7 @@ impl Session {
                 self.answer_listing(&request, true)?;
             }
             WindowTask::RepeatMenu if op == "init" => {
-                let items = self.window_menu.as_ref().ok_or("窗口还未启动。")?;
+                let items = self.window_menu.as_ref().ok_or(x_ide_text::t!("窗口还未启动。"))?;
                 post(json!({"event":"windowMenu","items":items}));
                 self.info();
             }
@@ -2066,7 +2066,7 @@ impl Session {
                 let commands: DesktopCommands =
                     serde_json::from_value(reply["commands"].take()).map_err(why)?;
                 if !plan.valid(tray) || !reply["menu"].is_object() || !commands.valid() {
-                    return Err("窗口方案无效，请检查安装目录。".into());
+                    return Err(x_ide_text::t!("窗口方案无效，请检查安装目录。").into());
                 }
                 let release = commands.release.clone();
                 self.commands = Some(commands);
@@ -2077,14 +2077,14 @@ impl Session {
                     Some("release") if installed => self.submit(&release, false, vec![], None)?,
                     Some("resume") if resume && !installed => self.open(None)?,
                     Some("idle") => {}
-                    _ => return Err("无法识别窗口启动请求。".into()),
+                    _ => return Err(x_ide_text::t!("无法识别窗口启动请求。").into()),
                 }
             }
             WindowTask::Credential { erase }
                 if op == "vault" && erase == (request["forget"] == true) =>
             {
                 let (slot, address, group) =
-                    self.vault.as_ref().ok_or("请先选择要设置凭据的服务。")?;
+                    self.vault.as_ref().ok_or(x_ide_text::t!("请先选择要设置凭据的服务。"))?;
                 let keys = Keys::open(group)?;
                 if erase {
                     keys.remove(slot)?;
@@ -2094,11 +2094,11 @@ impl Session {
                     keys.set(slot, address, &secret)?;
                 }
                 self.vault = None;
-                post(json!({"event":"answer","text":"已更新系统凭据。"}));
+                post(json!({"event":"answer","text":x_ide_text::t!("已更新系统凭据。")}));
             }
             WindowTask::AnswerDraft if matching_draft => {
                 self.draft_pending = None;
-                self.studio.as_mut().ok_or("应用已停止。")?.turn(
+                self.studio.as_mut().ok_or(x_ide_text::t!("应用已停止。"))?.turn(
                     "choose_draft",
                     json!({"allow":request["allow"] == true}),
                     60000,
@@ -2106,7 +2106,7 @@ impl Session {
                 self.busy = Some(false);
             }
             WindowTask::Observation if op == "observed" => {
-                self.studio.as_mut().ok_or("请重新试运行。")?.turn(
+                self.studio.as_mut().ok_or(x_ide_text::t!("请重新试运行。"))?.turn(
                         "observed",
                         json!({"document":request["document"],"data":request["data"],"photo":request["photo"]}),
                         600000,
@@ -2116,9 +2116,9 @@ impl Session {
             }
             WindowTask::PageRequest if op == "page" => {
                 let message = &request["message"];
-                let ticket = message["number"].as_u64().ok_or("缺少页面调用编号")?;
+                let ticket = message["number"].as_u64().ok_or(x_ide_text::t!("缺少页面调用编号"))?;
                 self.page_ticket = Some((ticket, message["document"].clone()));
-                self.studio.as_mut().ok_or("请重新打开应用。")?.turn(
+                self.studio.as_mut().ok_or(x_ide_text::t!("请重新打开应用。"))?.turn(
                     "page_call",
                     json!({"message":message}),
                     60000,
@@ -2133,17 +2133,17 @@ impl Session {
             WindowTask::SendInput {
                 application: target,
             } if op == "submit" && target == application => self.submit(
-                request["input"].as_str().ok_or("没有输入")?,
+                request["input"].as_str().ok_or(x_ide_text::t!("没有输入"))?,
                 target,
                 match request.get("files") {
                     None => vec![],
                     Some(value) => {
-                        serde_json::from_value(value.clone()).map_err(|_| "附件列表无效。")?
+                        serde_json::from_value(value.clone()).map_err(|_| x_ide_text::t!("附件列表无效。"))?
                     }
                 },
                 request.get("dialogue"),
             )?,
-            _ => return Err("窗口动作与当前请求不符。".into()),
+            _ => return Err(x_ide_text::t!("窗口动作与当前请求不符。").into()),
         }
         Ok(())
     }

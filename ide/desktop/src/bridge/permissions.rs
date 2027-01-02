@@ -126,7 +126,7 @@ impl Host {
             "direct_step",
             json!({"offer":offer,"prior":prior,"expected":expected,"stage":stage,"tree":tree}),
         )?;
-        let step = super::checked_reply::<DirectStep>(reply).map_err(|_| STALE)?;
+        let step = super::checked_reply::<DirectStep>(reply).map_err(|_| stale_message())?;
         // Validate the adapter action against the original, trusted input. The
         // policy cannot silently switch from one scope or lifetime to another.
         let matches = match &step {
@@ -155,7 +155,7 @@ impl Host {
             }
         };
         if !matches {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         if prior.is_some() || matches!(step, DirectStep::Register { .. }) {
             self.save_history()?;
@@ -204,7 +204,7 @@ impl Host {
             })
             .unwrap_or_else(|| WriteReceipt {
                 confirmed: false,
-                detail: "写入未确认，请核对文件和 X-Recovery，不要自动重试。".into(),
+                detail: x_ide_text::t!("写入未确认，请核对文件和 X-Recovery，不要自动重试。").into(),
             });
         post(
             json!({"event":"writeReceipt","path":path,"confirmed":receipt.confirmed,"detail":receipt.detail}),
@@ -215,7 +215,7 @@ impl Host {
     fn offer_expiry(&mut self) -> Result<i64> {
         self.query(STRAND, "offer_expiry", json!({}))?
             .as_i64()
-            .ok_or_else(|| "无法核对授权期限，请检查系统时间。".into())
+            .ok_or_else(|| x_ide_text::t!("无法核对授权期限，请检查系统时间。").into())
     }
 
     // The original page is kept by the trusted host. Never build it from a click.
@@ -225,9 +225,9 @@ impl Host {
             "authorize",
             json!({"offer":offer,"expected":expected,"once":false}),
         )?;
-        let page = reply.get_mut("ok").ok_or(STALE)?.take();
+        let page = reply.get_mut("ok").ok_or(stale_message())?.take();
         if page["offer"] != *offer || expected.is_some_and(|seen| *seen != page) {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         if expected.is_some() {
             self.save_history()?;
@@ -240,7 +240,7 @@ impl Host {
         reply
             .get_mut("ok")
             .map(Value::take)
-            .ok_or_else(|| STALE.into())
+            .ok_or_else(|| stale_message().into())
     }
 
     fn save_history(&mut self) -> Result<()> {
@@ -278,9 +278,9 @@ impl Session {
         let old = self.history.ticket.clone();
         self.history.ticket = new_ticket()?;
         if !self.history_available() || self.busy.is_some() || self.dictation.is_some() {
-            return Err("当前无法查看本地授权记录。".into());
+            return Err(x_ide_text::t!("当前无法查看本地授权记录。").into());
         }
-        let stale = "授权记录已变化，请重新查看。";
+        let stale = x_ide_text::t!("授权记录已变化，请重新查看。");
         let action = request["action"].as_str().unwrap_or("");
         // Old windows may omit the category. A malformed value must never
         // redirect a withdrawal to the default book.
@@ -314,7 +314,7 @@ impl Session {
         let step = reply.get_mut("ok").ok_or(stale)?;
         let mut page = step["page"].take();
         if step["withdraw"] == true {
-            let uncertain = "本地撤销结果未确认，请重新查看并核对提供方。";
+            let uncertain = x_ide_text::t!("本地撤销结果未确认，请重新查看并核对提供方。");
             let expected = seen.as_ref().ok_or(stale)?;
             if action != "withdraw" || page["record_seen"] != *expected || page["index"] != index {
                 return Err(stale.into());
@@ -430,7 +430,7 @@ impl Source {
     }
 }
 
-const STALE: &str = "目标、项目、模型或审批已变化。请重新申请。";
+fn stale_message() -> &'static str { x_ide_text::t!("目标、项目、模型或审批已变化。请重新申请。") }
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Pending {
@@ -463,7 +463,7 @@ impl History {
             serde_json::from_value(settings.settings("approval_sources", json!({}))?)
                 .map_err(why)?;
         if sources[0].category.kind != Kind::Names {
-            return Err("本地授权默认分类无效。".into());
+            return Err(x_ide_text::t!("本地授权默认分类无效。").into());
         }
         for (i, source) in sources.iter().enumerate() {
             let item = &source.category;
@@ -475,7 +475,7 @@ impl History {
                     .iter()
                     .any(|old| old.category.kind == item.kind || old.category.title == item.title)
             {
-                return Err("本地授权分类或提供方无效。".into());
+                return Err(x_ide_text::t!("本地授权分类或提供方无效。").into());
             }
         }
         Ok(Self {
@@ -496,7 +496,7 @@ impl History {
         self.sources
             .iter()
             .find(|s| s.category.kind == kind)
-            .ok_or_else(|| STALE.to_owned())
+            .ok_or_else(|| stale_message().to_owned())
     }
 
     pub(super) fn write_pending(&self) -> bool {
@@ -514,11 +514,11 @@ impl Session {
             &self.bin,
             &[
                 "--state".into(),
-                dir.to_str().ok_or("授权目录路径无法表示")?.into(),
+                dir.to_str().ok_or(x_ide_text::t!("授权目录路径无法表示"))?.into(),
                 IMAGE.into(),
             ],
         )
-        .map_err(|_| "授权记录被占用或无法读取，请稍后重试。".into())
+        .map_err(|_| x_ide_text::t!("授权记录被占用或无法读取，请稍后重试。").into())
     }
 
     // Keep the history host alive while checking the private provider file.
@@ -533,7 +533,7 @@ impl Session {
         let exists = match path.symlink_metadata() {
             Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            _ => return Err("授权账本无法核对，请检查原件。".into()),
+            _ => return Err(x_ide_text::t!("授权账本无法核对，请检查原件。").into()),
         };
         let access: ProviderAccess = super::checked_reply(host.query(
             STRAND,
@@ -549,7 +549,7 @@ impl Session {
             || access.create == exists
             || (access.create && (purpose != BookUse::Propose || access.total != 0))
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let principal = &source.principal;
         let book = match source.category.kind.adapter().1 {
@@ -559,7 +559,7 @@ impl Session {
                 } else {
                     DirectoryBook::recover(&path, principal)
                 };
-                Local::Names(book.map_err(|_| "目录提供方记录不可用，请检查原件或稍后重试。")?)
+                Local::Names(book.map_err(|_| x_ide_text::t!("目录提供方记录不可用，请检查原件或稍后重试。"))?)
             }
             Some(provider) => {
                 let book = if access.create {
@@ -567,7 +567,7 @@ impl Session {
                 } else {
                     Book::recover(&path, principal, provider)
                 };
-                Local::Scoped(book.map_err(|_| "提供方记录不可用，请检查原件或稍后重试。")?)
+                Local::Scoped(book.map_err(|_| x_ide_text::t!("提供方记录不可用，请检查原件或稍后重试。"))?)
             }
         };
         Ok((book, access.total))
@@ -581,7 +581,7 @@ impl Session {
     ) -> Result<(Book, i64)> {
         match self.open_provider(source, host, purpose)? {
             (Local::Scoped(book), total) => Ok((book, total)),
-            _ => Err(STALE.into()),
+            _ => Err(stale_message().into()),
         }
     }
 
@@ -593,7 +593,7 @@ impl Session {
         let entry =
             self.studio
                 .as_mut()
-                .ok_or(STALE)?
+                .ok_or(stale_message())?
                 .query("xide.Studio", "approval_kind", json!({}))?;
         let kind = match entry.as_str() {
             Some("connector") => Kind::Connector,
@@ -603,7 +603,7 @@ impl Session {
             Some("change") => Kind::Create,
             Some("names") => Kind::Names,
             Some("") => return Ok(false),
-            _ => return Err(STALE.into()),
+            _ => return Err(stale_message().into()),
         };
         match self.listing(kind, None, Stage::Initial) {
             Ok(Some(description)) => {
@@ -615,12 +615,12 @@ impl Session {
             }
             Err(e) if kind.writing() => {
                 post(
-                    json!({"event":"answer","text":format!("无法核对写入请求。{e}\n请核对文件并输入 /取消 结束本轮。"),"review":false}),
+                    json!({"event":"answer","text":x_ide_text::t!("无法核对写入请求。{1}\n请核对文件并输入 /取消 结束本轮。", e),"review":false}),
                 );
             }
             Err(e) => {
                 post(
-                    json!({"event":"answer","text":format!("{}\n仅可单次确认。{e}",message.as_str().unwrap_or("")),"review":true}),
+                    json!({"event":"answer","text":x_ide_text::t!("{1}\n仅可单次确认。{2}", message.as_str().unwrap_or(""), e),"review":true}),
                 );
             }
         }
@@ -628,13 +628,13 @@ impl Session {
     }
 
     pub(super) fn answer_listing(&mut self, request: &Value, once: bool) -> Result<()> {
-        let pending = self.history.pending.take().ok_or(STALE)?;
-        let ticket = request["ticket"].as_str().ok_or(STALE)?;
+        let pending = self.history.pending.take().ok_or(stale_message())?;
+        let ticket = request["ticket"].as_str().ok_or(stale_message())?;
         let exact = ticket == pending.token;
         let directory = pending.tree.as_ref().and_then(|v| v["ticket"].as_str()) == Some(ticket);
         let elapsed = pending.created.elapsed();
         if elapsed > Duration::from_secs(300) || !self.history_available() {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         // No ticket, target or page data leaves this window. X only receives
         // the result of matching the two independent receipts and the age.
@@ -645,12 +645,12 @@ impl Session {
                 "elapsed_ms":elapsed.as_nanos().div_ceil(1_000_000) as u64,
             }),
         )?;
-        let stage: Stage = serde_json::from_value(reply).map_err(|_| STALE)?;
+        let stage: Stage = serde_json::from_value(reply).map_err(|_| stale_message())?;
         match stage {
             Stage::Exact if exact && !directory && !once => {}
             Stage::Directory if directory && !exact && !once => {}
             Stage::Single if exact && !directory && once && pending.kind.writing() => {}
-            _ => return Err(STALE.into()),
+            _ => return Err(stale_message().into()),
         }
         self.listing(pending.kind, Some(pending), stage)?;
         Ok(())
@@ -663,11 +663,11 @@ impl Session {
         if self
             .studio
             .as_mut()
-            .ok_or(STALE)?
+            .ok_or(stale_message())?
             .query("xide.Studio", "claim_write", args)?
             != true
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         Ok(())
     }
@@ -681,7 +681,7 @@ impl Session {
         let (_config_guard, bound) = self.active_model(false)?;
         let v = bound.service;
         if v.id.is_empty() {
-            return Err("请先选定模型。".into());
+            return Err(x_ide_text::t!("请先选定模型。").into());
         }
         let profile = self.profile_identity()?;
         let mut identity = json!({"link":bound.link,"model":bound.policy.model,"profile":profile});
@@ -691,21 +691,21 @@ impl Session {
         let reply =
             self.studio
                 .as_mut()
-                .ok_or(STALE)?
+                .ok_or(stale_message())?
                 .query("xide.Studio", "desktop_approval", args)?;
         let (plan, check_tree) = match super::checked_reply::<DesktopApproval>(reply)? {
             DesktopApproval::Ordinary if approved.is_none() => return Ok(Some(Value::Null)),
             DesktopApproval::Scoped { plan, tree } => (Value::String(plan), tree),
-            _ => return Err(STALE.into()),
+            _ => return Err(stale_message().into()),
         };
         // A scope must never be widened, narrowed or reclassified by a reply.
         let once = stage == Stage::Single;
-        let raw = plan.as_str().ok_or(STALE)?;
+        let raw = plan.as_str().ok_or(stale_message())?;
         if approved.as_ref().is_some_and(|p| p.plan != raw)
             || (check_tree && !(kind.writing() || kind == Kind::Read))
             || (approved.is_some() && check_tree != (stage == Stage::Directory))
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         if kind == Kind::Connector {
             let address = v.address()?.0;
@@ -727,7 +727,7 @@ impl Session {
         };
         let target = Path::new(&path);
         let dir = if kind != Kind::Names && !kind.native() {
-            target.parent().ok_or(STALE)?
+            target.parent().ok_or(stale_message())?
         } else {
             target
         };
@@ -737,7 +737,7 @@ impl Session {
                 c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
             })
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         // Do not persist access through a junction, short alias or the profile itself.
         // Classify only the initial write request. Once displayed, a change
@@ -746,7 +746,7 @@ impl Session {
             match target.symlink_metadata() {
                 Ok(m) if m.is_file() => Kind::Write,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Kind::Create,
-                _ => return Err(STALE.into()),
+                _ => return Err(stale_message().into()),
             }
         } else {
             kind
@@ -754,7 +754,7 @@ impl Session {
         let checked = if kind == Kind::Create {
             if !matches!(target.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
             {
-                return Err(STALE.into());
+                return Err(stale_message().into());
             }
             dir
         } else {
@@ -762,21 +762,21 @@ impl Session {
         };
         for part in checked.ancestors() {
             if part.symlink_metadata().map_err(why)?.file_attributes() & 0x400 != 0 {
-                return Err("链接目录不能记住授权。".into());
+                return Err(x_ide_text::t!("链接目录不能记住授权。").into());
             }
         }
         let absolute = checked.canonicalize().map_err(why)?;
         let actual = absolute
             .to_str()
             .and_then(|p| p.strip_prefix(r"\\?\"))
-            .ok_or(STALE)?;
-        if !actual.eq_ignore_ascii_case(&checked.to_str().ok_or(STALE)?.replace('/', r"\"))
+            .ok_or(stale_message())?;
+        if !actual.eq_ignore_ascii_case(&checked.to_str().ok_or(stale_message())?.replace('/', r"\"))
             // A delivered program keeps its session below the folder of the desk.
             || (absolute.starts_with(place::here().home().canonicalize().map_err(why)?)
                 && !(kind == Kind::Command
                     && absolute == self.root.join("buildbox").canonicalize().map_err(why)?))
         {
-            return Err("仅支持普通本地目录。".into());
+            return Err(x_ide_text::t!("仅支持普通本地目录。").into());
         }
         let address = v.address()?.0;
         let publisher = format!("{source}/{provider}");
@@ -787,7 +787,7 @@ impl Session {
             "path":path,"program":native.as_ref().map(|info|info.executable.display().to_string()).unwrap_or_default(),
             "server":"","method":""
         }))?;
-        let purpose = prompt["purpose"].as_str().ok_or(STALE)?;
+        let purpose = prompt["purpose"].as_str().ok_or(stale_message())?;
         let req = Request {
             principal: &binding.principal,
             app: &app,
@@ -819,7 +819,7 @@ impl Session {
         };
         let leaf = Leaf {
             directory: dir,
-            name: target.file_name().and_then(|s| s.to_str()).ok_or(STALE)?,
+            name: target.file_name().and_then(|s| s.to_str()).ok_or(stale_message())?,
             max_bytes: 65536,
         };
         let launch = native.as_ref().map(program::Plan::launch);
@@ -842,7 +842,7 @@ impl Session {
             Local::Names(b) => b.proof(n, &req),
         };
         let expires = if let Some(pending) = &approved {
-            pending.shown["offer"]["expires"].as_i64().ok_or(STALE)?
+            pending.shown["offer"]["expires"].as_i64().ok_or(stale_message())?
         } else {
             host.offer_expiry()?
         };
@@ -853,7 +853,7 @@ impl Session {
         .map_err(why)?;
         let value = offer.value();
         if value["evidence"]["serial"] != total + 1 {
-            return Err("审批双方记录不一致，请核对。".into());
+            return Err(x_ide_text::t!("审批双方记录不一致，请核对。").into());
         }
         let previous = host.query(
             STRAND,
@@ -867,7 +867,7 @@ impl Session {
         if matches!(step, DirectStep::InspectTree) {
             let confirmation = approved.as_ref().and_then(|p| p.tree.as_ref());
             if confirmation.is_some() != (stage == Stage::Directory) {
-                return Err(STALE.into());
+                return Err(stale_message().into());
             }
             let q = tree::Request {
                 address: &address,
@@ -888,7 +888,7 @@ impl Session {
                 Ok(tree::Decision::FileOnly) if confirmation.is_none() => {}
                 _ => {
                     self.studio = None;
-                    return Err("目录授权或操作未确认，本轮已停止。请检查文件和授权记录。".into());
+                    return Err(x_ide_text::t!("目录授权或操作未确认，本轮已停止。请检查文件和授权记录。").into());
                 }
             }
             // Only an unconfirmed request can return here. Ask about the
@@ -897,7 +897,7 @@ impl Session {
         }
         let newly_granted = matches!(step, DirectStep::Register { .. });
         let serial = match step {
-            DirectStep::InspectTree => return Err(STALE.into()),
+            DirectStep::InspectTree => return Err(stale_message().into()),
             DirectStep::Reuse { serial } => serial,
             DirectStep::Temporary { .. } => {
                 temporary = tempfile::tempdir().map_err(why)?;
@@ -913,7 +913,7 @@ impl Session {
                 .map_err(why)?;
                 let offer = one.offer(&subject, &action, expires).map_err(why)?;
                 if offer.value()["evidence"]["binding"] != value["evidence"]["binding"] {
-                    return Err(STALE.into());
+                    return Err(stale_message().into());
                 }
                 let n = one.approve(offer, &subject, &action).map_err(why)?;
                 book = Local::Scoped(one);
@@ -937,7 +937,7 @@ impl Session {
                 ));
             }
             DirectStep::Register { .. } => {
-                let serial = value["evidence"]["serial"].as_i64().ok_or(STALE)?;
+                let serial = value["evidence"]["serial"].as_i64().ok_or(stale_message())?;
                 if match &mut book {
                     Local::Scoped(b) => b.approve(offer, &subject, &action),
                     Local::Names(b) => b.approve(offer, &req),
@@ -945,7 +945,7 @@ impl Session {
                 .map_err(why)?
                     != serial
                 {
-                    return Err(STALE.into());
+                    return Err(stale_message().into());
                 }
                 serial
             }
@@ -953,13 +953,13 @@ impl Session {
         let proof = proof_for(&book, serial).map_err(why)?;
         if newly_granted {
             if host.query(STRAND, "may_request", json!({"proof":proof}))? != true {
-                return Err(STALE.into());
+                return Err(stale_message().into());
             }
             host.save_history()?;
         }
         if let Some(native) = native {
             let Local::Scoped(b) = book else {
-                return Err(STALE.into());
+                return Err(stale_message().into());
             };
             identity["expected"] = plan;
             self.history.running = Some(program::Running::start(
@@ -977,7 +977,7 @@ impl Session {
         }
         if kind.writing() {
             let Local::Scoped(b) = &book else {
-                return Err(STALE.into());
+                return Err(stale_message().into());
             };
             self.claim_write(&identity, &plan)?;
             let outcome = if kind == Kind::Create {
@@ -1008,9 +1008,9 @@ impl Session {
             identity["confirmed"] = json!(confirmed);
             self.studio
                 .as_mut()
-                .ok_or(STALE)?
+                .ok_or(stale_message())?
                 .turn("writing_result", identity, 600000)
-                .map_err(|_| "文件可能已写入，请核对后再操作。")?;
+                .map_err(|_| x_ide_text::t!("文件可能已写入，请核对后再操作。"))?;
             self.poll = Some(Instant::now());
             self.busy = Some(false);
             return Ok(None);
@@ -1019,10 +1019,10 @@ impl Session {
             Local::Scoped(b) => {
                 let bytes = b
                     .read_file(serial, &subject, &leaf)
-                    .map_err(|_| "无法读取该文件或超过 64 KiB。")?;
-                let content = String::from_utf8(bytes).map_err(|_| "仅允许 UTF-8 文本。")?;
+                    .map_err(|_| x_ide_text::t!("无法读取该文件或超过 64 KiB。"))?;
+                let content = String::from_utf8(bytes).map_err(|_| x_ide_text::t!("仅允许 UTF-8 文本。"))?;
                 if content.contains('\0') {
-                    return Err("不允许二进制数据。".into());
+                    return Err(x_ide_text::t!("不允许二进制数据。").into());
                 }
                 json!(content)
             }
@@ -1033,24 +1033,24 @@ impl Session {
                     if !rt.run_until(WAIT, |r| !r.has_pending())
                         || rt.strand_name(strand).as_deref() != Some(LIST)
                     {
-                        return Err(STALE.into());
+                        return Err(stale_message().into());
                     }
                     let Response::Value(mut response) =
                         Tools::bind(&rt, strand)?.call_within("names", "{}", None, Some(WAIT))?
                     else {
-                        return Err(STALE.into());
+                        return Err(stale_message().into());
                     };
                     response
                         .get_mut("ok")
                         .map(Value::take)
-                        .ok_or_else(|| "无法列出目录。".into())
+                        .ok_or_else(|| x_ide_text::t!("无法列出目录。").into())
                 })?
             }
         };
         if proof_for(&book, serial).map_err(why)? != proof
             || host.query(STRAND, "used", json!({"proof":proof}))? != true
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         host.save_history()?;
         identity["expected"] = plan;
@@ -1059,7 +1059,7 @@ impl Session {
         } else {
             "names"
         }] = result;
-        self.studio.as_mut().ok_or(STALE)?.turn(
+        self.studio.as_mut().ok_or(stale_message())?.turn(
             if kind == Kind::Read {
                 "reading_result"
             } else {

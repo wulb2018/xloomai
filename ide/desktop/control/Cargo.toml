@@ -5,6 +5,7 @@ edition = "2021"
 description = "X 宿主控制通道及本机文件版本核对"
 
 [dependencies]
+x_ide_text = { path = "../../text" }
 serde_json = "1"
 tempfile = "3"
 getrandom = "0.4"

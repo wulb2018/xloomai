@@ -48,9 +48,9 @@ impl Document {
     pub(super) fn writer(&self, bin: &Path) -> Result<Writer> {
         let (lock, unchanged) = self.version.lock()?;
         if !unchanged {
-            return Err("另一个窗口已更改设置。请重新打开 IDE，再核对配置。".into());
+            return Err(x_ide_text::t!("另一个窗口已更改设置。请重新打开 IDE，再核对配置。").into());
         }
-        let home = self.version.path().parent().ok_or("设置目录无效。")?;
+        let home = self.version.path().parent().ok_or(x_ide_text::t!("设置目录无效。"))?;
         let (rt, id) = editor(bin, home)?;
         Ok(Writer { rt, id, lock })
     }
@@ -62,9 +62,9 @@ impl Document {
         profiles: &mut super::Host,
         revision: i64,
     ) -> Result<Receipt> {
-        const UNCERTAIN: &str = "设置保存结果未确认，请重新打开 IDE 并核对设置与凭据。";
+        let uncertain: &str = x_ide_text::t!("设置保存结果未确认，请重新打开 IDE 并核对设置与凭据。");
         if !self.unchanged()? {
-            return Err("设置已更改，请重新打开 IDE。".into());
+            return Err(x_ide_text::t!("设置已更改，请重新打开 IDE。").into());
         }
         let number = i64::try_from(
             SystemTime::now()
@@ -77,11 +77,11 @@ impl Document {
         let Response::Value(result) = Tools::bind(&writer.rt, writer.id)
             .map_err(why)?
             .call_within("publish_locked", &request.to_string(), None, Some(WAIT))
-            .map_err(|_| UNCERTAIN)?
+            .map_err(|_| uncertain)?
         else {
-            return Err(UNCERTAIN.into());
+            return Err(uncertain.into());
         };
-        let saved = result.get("ok").ok_or(UNCERTAIN)?;
+        let saved = result.get("ok").ok_or(uncertain)?;
         let backup = plan.proposed.backup.then(|| {
             self.version
                 .path()
@@ -93,7 +93,7 @@ impl Document {
                 plan.proposed.content.as_bytes(),
                 backup.as_deref(),
             )
-            .map_err(|_| UNCERTAIN)?;
+            .map_err(|_| uncertain)?;
         let response = profiles
             .profile(
                 "desktop_published",
@@ -101,10 +101,10 @@ impl Document {
                     "expected":revision, "number":number, "saved":saved
                 }),
             )
-            .map_err(|_| UNCERTAIN)?;
-        let ack: Acknowledgement = serde_json::from_value(response).map_err(|_| UNCERTAIN)?;
+            .map_err(|_| uncertain)?;
+        let ack: Acknowledgement = serde_json::from_value(response).map_err(|_| uncertain)?;
         if Some(ack.revision) != revision.checked_add(1) || ack.restart != plan.proposed.restart {
-            return Err(UNCERTAIN.into());
+            return Err(uncertain.into());
         }
         self.damaged = false;
         Ok(Receipt {
@@ -178,7 +178,7 @@ fn editor(bin: &Path, home: &Path) -> Result<(Runtime, StrandId)> {
             .as_array()
             .is_some_and(|tools| tools.iter().any(|t| t["name"] == "publish_locked"))
     {
-        return Err("设置写入组件无效，请检查完整的桌面包。".into());
+        return Err(x_ide_text::t!("设置写入组件无效，请检查完整的桌面包。").into());
     }
     Ok((rt, id))
 }

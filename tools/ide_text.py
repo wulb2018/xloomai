@@ -64,6 +64,8 @@ class Scanner:
             if s.startswith(quote, i):
                 key = ''.join(chunks)
                 if change:
+                    if self.kind == 'rust':
+                        key = json.loads('"' + key + '"')
                     key = self.tr.lookup(key, parts, quote)
                     if self.kind in ('js', 'x') and key == 'zh-CN':
                         key = self.tr.lang
@@ -125,6 +127,10 @@ class Scanner:
                 continue
             if js and c == '/' and expr:
                 i, prev, expr = self.regex(i), '/', False
+                continue
+            if self.kind == 'rust' and c == 'r' and (raw := re.match(r'r(#*)"', s[i:])):
+                stop = '"' + raw[1]
+                i = s.index(stop, i + len(raw[0])) + len(stop)
                 continue
             if self.kind == 'rust' and c == "'" and re.match(r"'\w+\b(?!')", s[i:]):
                 i += 1  # 生命周期
@@ -240,6 +246,10 @@ def run(command, lang, dest):
     table = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     tr = Translate(lang, table)
     files = dict(generate(tr))
+    for folder in [ROOT/'ide/desktop/src', *(ROOT/'ide/desktop').glob('*/src')]:
+        for rust in folder.rglob('*.rs'):
+            tr.source = str(rust)
+            tr.code(rust.read_text(encoding='utf-8'), 'rust')
     for key in sorted(tr.keys - table.keys()):
         tr.issues.append('缺译 ' + key)
     for key in sorted(table.keys() - tr.keys):

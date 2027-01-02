@@ -1,5 +1,5 @@
 //! Native foreground queries. Only a reviewed, bundled CLI can be remembered.
-use super::{json, why, Host, Kind, Result, Session, Value, STALE, STRAND, WAIT};
+use super::{json, why, Host, Kind, Result, Session, Value, stale_message, STRAND, WAIT};
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -34,14 +34,14 @@ impl Plan {
             ["--version"] => "x --version",
             ["doctor"] => "x doctor",
             ["doctor", "--json"] => "x doctor --json",
-            _ => return Err(STALE.into()),
+            _ => return Err(stale_message().into()),
         };
         if Path::new(&exe) != path
             || !path.is_absolute()
             || !matches!(kind,Kind::Command if tool=="command" && command==audited)
                 && !matches!(kind,Kind::Program if tool=="run_program" && command.is_empty())
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let directory = PathBuf::from(&folder);
         Ok((
@@ -139,7 +139,7 @@ impl Running {
                 if ok == true {
                     self.host.save_history()
                 } else {
-                    Err(STALE.into())
+                    Err(stale_message().into())
                 }
             });
         let _ = self.worker.join();
@@ -147,7 +147,7 @@ impl Running {
             || !self.book.drain(self.serial, WAIT).unwrap_or(false)
             || saved.is_err()
         {
-            return Err("停止后撤销结果未确认，请核对授权记录。".into());
+            return Err(x_ide_text::t!("停止后撤销结果未确认，请核对授权记录。").into());
         }
         Ok(())
     }
@@ -167,7 +167,7 @@ impl Session {
             return Ok(true);
         }
         let Some(mut job) = self.history.running.take() else {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         };
         let result = job.worker.join().ok().and_then(Result::ok);
         let mut args = job.identity;
@@ -192,7 +192,7 @@ impl Session {
         }
         self.studio
             .as_mut()
-            .ok_or(STALE)?
+            .ok_or(stale_message())?
             .turn("native_result", args, 600000)?;
         self.poll = Some(Instant::now());
         Ok(true)

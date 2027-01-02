@@ -66,21 +66,21 @@ impl PendingHttp {
     fn begin(op: Operation, deadline: Instant) -> Result<Self> {
         use x_transfer::header::{HeaderMap, HeaderName, HeaderValue};
         use x_transfer::{Access, Payload, Request};
-        let url = Url::parse(&op.target.url).map_err(|_| "地址无效")?;
+        let url = Url::parse(&op.target.url).map_err(|_| x_ide_text::t!("地址无效"))?;
         let get = op.channel == "get";
         let mut headers = HeaderMap::new();
         for (name, value) in op.target.headers.into_iter().chain(op.headers) {
-            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "请求头无效")?;
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| x_ide_text::t!("请求头无效"))?;
             if value.contains("${key}") {
-                return Err("未绑定凭据。".into());
+                return Err(x_ide_text::t!("未绑定凭据。").into());
             }
-            let mut value = HeaderValue::from_str(&value).map_err(|_| "请求头无效")?;
+            let mut value = HeaderValue::from_str(&value).map_err(|_| x_ide_text::t!("请求头无效"))?;
             if !op.credential.is_empty() {
                 value.set_sensitive(true);
             }
             headers
                 .try_append(name, value)
-                .map_err(|_| "请求头过多。")?;
+                .map_err(|_| x_ide_text::t!("请求头过多。"))?;
         }
         let request = Request {
             url,
@@ -107,7 +107,7 @@ impl PendingHttp {
                 let result = x_transfer::run(request, deadline, stopped, stream);
                 let _ = tx.blocking_send(result);
             })
-            .map_err(|_| "无法启动网络读写。")?;
+            .map_err(|_| x_ide_text::t!("无法启动网络读写。"))?;
         Ok(Self {
             _cancel: cancel,
             reply,
@@ -119,7 +119,7 @@ impl PendingHttp {
         let result = match self.reply.try_recv() {
             Ok(value) => value,
             Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return None,
-            Err(_) => return Some(json!({"error":"数据通道已关闭"})),
+            Err(_) => return Some(json!({"error":x_ide_text::t!("数据通道已关闭")})),
         };
         Some(match result {
             Ok(packet) => {
@@ -128,16 +128,16 @@ impl PendingHttp {
             Err(e) => {
                 let why = match e {
                     Error::Status(code) => return Some(json!({"error":format!("HTTP {code}")})),
-                    Error::Address => "仅允许 HTTPS 或本机 HTTP。",
-                    Error::PublicOnly => "只允许公开的网页地址",
-                    Error::Resolution => "找不到网页地址",
-                    Error::Build => "无法建立网络连接",
-                    Error::Connection => "网络读写失败",
-                    Error::Read | Error::Utf8 => "读取回复失败",
-                    Error::Limit => "回复超过 2 MiB",
-                    Error::Deadline => "读写超时",
-                    Error::Cancelled => "网络读写已停止。",
-                    Error::Incomplete => "事件流在请求完成前结束。",
+                    Error::Address => x_ide_text::t!("仅允许 HTTPS 或本机 HTTP。"),
+                    Error::PublicOnly => x_ide_text::t!("只允许公开的网页地址"),
+                    Error::Resolution => x_ide_text::t!("找不到网页地址"),
+                    Error::Build => x_ide_text::t!("无法建立网络连接"),
+                    Error::Connection => x_ide_text::t!("网络读写失败"),
+                    Error::Read | Error::Utf8 => x_ide_text::t!("读取回复失败"),
+                    Error::Limit => x_ide_text::t!("回复超过 2 MiB"),
+                    Error::Deadline => x_ide_text::t!("读写超时"),
+                    Error::Cancelled => x_ide_text::t!("网络读写已停止。"),
+                    Error::Incomplete => x_ide_text::t!("事件流在请求完成前结束。"),
                 };
                 json!({"error":why})
             }
@@ -214,7 +214,7 @@ impl Pipe {
             || name.ends_with(".cmd")
             || t.env.values().any(|v| v.contains("${key}"))
         {
-            return Err("请指定可直接启动的程序，并检查环境变量。".into());
+            return Err(x_ide_text::t!("请指定可直接启动的程序，并检查环境变量。").into());
         }
         let file_guard = t.file_guard.map(guard::Evidence::pin).transpose()?;
         let mut cmd = Command::new(&t.command);
@@ -237,13 +237,13 @@ impl Pipe {
         let mut empty_folders = Vec::new();
         for key in &t.empty_folders {
             if key.is_empty() || key.contains(['=', '\0']) {
-                return Err("试启动文件夹依赖名无效。".into());
+                return Err(x_ide_text::t!("试启动文件夹依赖名无效。").into());
             }
             let folder = tempfile::Builder::new()
                 .prefix("x-trial-")
                 .tempdir()
-                .map_err(|e| format!("无法创建试启动目录。{e}"))?;
-            let path = folder.path().to_str().ok_or("试启动目录路径无效。")?;
+                .map_err(|e| x_ide_text::t!("无法创建试启动目录。{1}", e))?;
+            let path = folder.path().to_str().ok_or(x_ide_text::t!("试启动目录路径无效。"))?;
             cmd.arg("--allow-read").arg(format!("{key}={path}"));
             empty_folders.push(folder);
         }
@@ -255,14 +255,14 @@ impl Pipe {
             .stderr(Stdio::null())
             .creation_flags(0x08000000)
             .spawn()
-            .map_err(|e| format!("启动程序失败。{e}"))?;
+            .map_err(|e| x_ide_text::t!("启动程序失败。{1}", e))?;
         let job = if controlled {
             match control_job(&child) {
                 Ok(job) => Some(job),
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("无法监管工具进程，未开始调用。{e}"));
+                    return Err(x_ide_text::t!("无法监管工具进程，未开始调用。{1}", e));
                 }
             }
         } else {
@@ -305,15 +305,15 @@ pub fn binding(slot: &str, endpoint: &str) -> Result<String> {
     if endpoint.is_empty() {
         return x_keys::check(slot, "local-process.invalid");
     }
-    let url = Url::parse(endpoint).map_err(|_| "服务地址无效")?;
+    let url = Url::parse(endpoint).map_err(|_| x_ide_text::t!("服务地址无效"))?;
     if url.scheme() != "https" {
-        return Err("带凭据的接口须使用 HTTPS。".into());
+        return Err(x_ide_text::t!("带凭据的接口须使用 HTTPS。").into());
     }
     x_keys::check(
         slot,
         &format!(
             "{}:{}",
-            url.host_str().ok_or("缺少主机名")?,
+            url.host_str().ok_or(x_ide_text::t!("缺少主机名"))?,
             url.port().unwrap_or(443)
         ),
     )
@@ -343,7 +343,7 @@ impl Device {
         self.pipe
             .as_ref()
             .and_then(|pipe| pipe.send.as_ref()?.send(line).ok())
-            .ok_or("程序已经停了。")?;
+            .ok_or(x_ide_text::t!("程序已经停了。"))?;
         self.finish = false;
         self.immediate = None;
         self.deadline = Some(until);
@@ -374,7 +374,7 @@ impl Device {
         }
     }
     fn launch(&mut self, raw: &str, group: &str, bin: &Path, root: &Path) -> Result<()> {
-        let mut op: Operation = serde_json::from_str(raw).map_err(|_| "读写参数无效")?;
+        let mut op: Operation = serde_json::from_str(raw).map_err(|_| x_ide_text::t!("读写参数无效"))?;
         if op.channel == "http_next" || op.channel == "http_end" {
             if self.network.is_none()
                 || op.start
@@ -385,7 +385,7 @@ impl Device {
                 || op.target.file_guard.is_some()
                 || !op.headers.is_empty()
             {
-                return Err("没有可继续的网络读取。".into());
+                return Err(x_ide_text::t!("没有可继续的网络读取。").into());
             }
             if op.channel == "http_end" {
                 self.network = None;
@@ -413,29 +413,29 @@ impl Device {
                     .iter()
                     .any(|arg| !Path::new(arg).is_absolute() || !arg.ends_with(".xs"))
             {
-                return Err("试启动参数无效。".into());
+                return Err(x_ide_text::t!("试启动参数无效。").into());
             }
             op.target.command = bin
                 .join("xhost.exe")
                 .into_os_string()
                 .into_string()
-                .map_err(|_| "试启动宿主路径无效。")?;
+                .map_err(|_| x_ide_text::t!("试启动宿主路径无效。"))?;
             // The trusted strand supplies an opaque version key, never a state path.
             let key = &op.target.profile;
             if !key.is_empty() {
                 if key.len() != 64 || !key.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
-                    return Err("独立版本标识无效。".into());
+                    return Err(x_ide_text::t!("独立版本标识无效。").into());
                 }
                 let state = root
                     .join("parallel")
                     .join(key)
                     .into_os_string()
                     .into_string()
-                    .map_err(|_| "独立数据路径无效。")?;
+                    .map_err(|_| x_ide_text::t!("独立数据路径无效。"))?;
                 op.target.args.splice(1..1, ["--state".into(), state]);
             }
         } else if !op.target.empty_folders.is_empty() || !op.target.profile.is_empty() {
-            return Err("临时文件夹只能用于独立试启动。".into());
+            return Err(x_ide_text::t!("临时文件夹只能用于独立试启动。").into());
         }
         let copied = std::mem::take(&mut op.target.copy_data);
         if !copied.is_empty()
@@ -444,15 +444,15 @@ impl Device {
                 || op.target.args.first().map(String::as_str) != Some("--control")
                 || op.target.args.iter().any(|arg| arg == "--state"))
         {
-            return Err("数据副本只能用于试运行。".into());
+            return Err(x_ide_text::t!("数据副本只能用于试运行。").into());
         }
         if !op.credential.is_empty() {
             let address = binding(&op.credential, &op.target.url)?;
             let (secret, bound) = Keys::open(&format!("ext-{group}"))?
                 .get(&op.credential)?
-                .ok_or("请先用 /凭据 名称 保存连接器密钥。")?;
+                .ok_or(x_ide_text::t!("请先用 /凭据 名称 保存连接器密钥。"))?;
             if address != bound {
-                return Err("凭据绑定的地址已变化。".into());
+                return Err(x_ide_text::t!("凭据绑定的地址已变化。").into());
             }
             for value in op
                 .target
@@ -487,7 +487,7 @@ impl Device {
                         .state()
                         .into_os_string()
                         .into_string()
-                        .map_err(|_| "数据副本的路径无效。")?;
+                        .map_err(|_| x_ide_text::t!("数据副本的路径无效。"))?;
                     op.target.args.splice(1..1, ["--state".into(), state]);
                     self.deadline = Some(Instant::now() + TIMEOUT);
                     Some(made)
@@ -495,19 +495,19 @@ impl Device {
                 let controlled = op.channel == "local_tool";
                 if controlled {
                     if op.target.args.first().map(String::as_str) != Some("--control") {
-                        return Err("缺少受管工具控制通道。".into());
+                        return Err(x_ide_text::t!("缺少受管工具控制通道。").into());
                     }
                     op.target.command = bin
                         .join("xhost.exe")
                         .into_os_string()
                         .into_string()
-                        .map_err(|_| "工具宿主路径无效。")?;
+                        .map_err(|_| x_ide_text::t!("工具宿主路径无效。"))?;
                 }
                 let mut pipe = Pipe::open(op.target, controlled)?;
                 pipe._practice = practice;
                 self.pipe = Some(pipe);
             }
-            let pipe = self.pipe.as_ref().ok_or("进程未启动")?;
+            let pipe = self.pipe.as_ref().ok_or(x_ide_text::t!("进程未启动"))?;
             if !op.write.is_empty() {
                 if let Some(guard) = &pipe.file_guard {
                     guard.verify()?;
@@ -515,7 +515,7 @@ impl Device {
                 pipe.send
                     .as_ref()
                     .and_then(|send| send.send(op.write).ok())
-                    .ok_or("无法写入进程")?;
+                    .ok_or(x_ide_text::t!("无法写入进程"))?;
             }
             if !op.read {
                 self.immediate = Some(json!({"body":""}));
@@ -527,7 +527,7 @@ impl Device {
         let result = if let Some(v) = self.immediate.take() {
             Ok(v)
         } else if self.deadline? <= Instant::now() {
-            Ok(json!({"error":"读写超时"}))
+            Ok(json!({"error":x_ide_text::t!("读写超时")}))
         } else if let Some(net) = &mut self.network {
             Ok(net.poll()?)
         } else {
@@ -540,7 +540,7 @@ impl Device {
         let value = match result {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(_) => json!({"error":"数据通道已关闭"}),
+            Err(_) => json!({"error":x_ide_text::t!("数据通道已关闭")}),
         };
         if let Some(secret) = &self.secret {
             if value["headers"].as_object().is_some_and(|items| {
@@ -556,7 +556,7 @@ impl Device {
                 self.deadline = None;
                 self.pipe = None;
                 self.secret = None;
-                return Some(json!({"error":"响应包含凭据，已丢弃。"}));
+                return Some(json!({"error":x_ide_text::t!("响应包含凭据，已丢弃。")}));
             }
         }
         if value["streaming"] != true {
@@ -591,7 +591,7 @@ struct ProcessOp {
 
 impl Processes {
     pub fn release(&mut self, id: u64) -> Result<()> {
-        let job = self.handles.remove(&id).ok_or("没有这个后台命令")?;
+        let job = self.handles.remove(&id).ok_or(x_ide_text::t!("没有这个后台命令"))?;
         drop(job);
         Ok(())
     }
@@ -613,11 +613,11 @@ impl Processes {
         }
     }
     fn apply(&mut self, mut request: Value) -> Result<()> {
-        let start = request["start"].as_bool().ok_or("缺少启动指令")?;
-        let finish = request["finish"].as_bool().ok_or("缺少释放指令")?;
+        let start = request["start"].as_bool().ok_or(x_ide_text::t!("缺少启动指令"))?;
+        let finish = request["finish"].as_bool().ok_or(x_ide_text::t!("缺少释放指令"))?;
         let spec = request["target"].take();
         if finish {
-            let id = spec["id"].as_u64().ok_or("缺少进程编号")?;
+            let id = spec["id"].as_u64().ok_or(x_ide_text::t!("缺少进程编号"))?;
             if start
                 || request["read"] != false
                 || self
@@ -626,19 +626,19 @@ impl Processes {
                     .and_then(|job| job.wait(Duration::ZERO))
                     .is_none()
             {
-                return Err("只能释放已结束的进程".into());
+                return Err(x_ide_text::t!("只能释放已结束的进程").into());
             }
             self.release(id)?;
             self.result = Some(json!({"id":id,"released":true}));
             return Ok(());
         }
-        let op: ProcessOp = serde_json::from_value(spec).map_err(|_| "进程参数无效")?;
+        let op: ProcessOp = serde_json::from_value(spec).map_err(|_| x_ide_text::t!("进程参数无效"))?;
         if start == op.command.is_empty() || op.seconds > 600 || (start && op.stop) {
-            return Err("进程指令不一致".into());
+            return Err(x_ide_text::t!("进程指令不一致").into());
         }
         if start {
             if self.handles.contains_key(&op.id) || self.handles.len() >= 10 {
-                return Err("没有空闲的进程槽。".into());
+                return Err(x_ide_text::t!("没有空闲的进程槽。").into());
             }
             if let Some(reason) = x_shell::refuse(&op.command) {
                 return Err(reason);
@@ -647,7 +647,7 @@ impl Processes {
             self.handles.insert(op.id, job);
         }
         if !self.handles.contains_key(&op.id) {
-            return Err("没有这个进程。".into());
+            return Err(x_ide_text::t!("没有这个进程。").into());
         }
         if op.stop {
             self.release(op.id)?;

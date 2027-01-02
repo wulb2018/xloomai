@@ -15,6 +15,7 @@ fn main() {
     if package::checking_boot() {
         std::process::exit(boot_check());
     }
+    x_ide_text::set(if language::english() { x_ide_text::Lang::En } else { x_ide_text::Lang::Zh });
     let mode = std::env::args_os().nth(1);
     // A stale binding must not open another IDE as a document worker.
     if mode.as_deref() == Some(std::ffi::OsStr::new("--pdf-decode")) {

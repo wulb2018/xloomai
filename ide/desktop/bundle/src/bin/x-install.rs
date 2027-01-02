@@ -56,7 +56,7 @@ fn unhex<const N: usize>(s: &str) -> Result<[u8; N]> {
         s.len() == N * 2
             && s.bytes()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-        "无效的小写十六进制登记值"
+        x_ide_text::t!("无效的小写十六进制登记值")
     );
     let mut out = [0; N];
     for (i, v) in out.iter_mut().enumerate() {
@@ -67,16 +67,16 @@ fn unhex<const N: usize>(s: &str) -> Result<[u8; N]> {
 fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let meta = path
         .symlink_metadata()
-        .with_context(|| format!("无法读取 {}", path.display()))?;
+        .with_context(|| x_ide_text::t!("无法读取 {1}", path.display()))?;
     ensure!(
         meta.is_file() && meta.len() <= limit as u64,
-        "文件类型或大小不符"
+        x_ide_text::t!("文件类型或大小不符")
     );
     let mut b = Vec::new();
     File::open(path)?
         .take(limit as u64 + 1)
         .read_to_end(&mut b)?;
-    ensure!(b.len() as u64 == meta.len(), "读取时文件大小发生变化");
+    ensure!(b.len() as u64 == meta.len(), x_ide_text::t!("读取时文件大小发生变化"));
     Ok(b)
 }
 impl Registry {
@@ -86,7 +86,7 @@ impl Registry {
         for v in &self.editions {
             ensure!(
                 ids.insert(&v.version) && archives.insert(unhex::<32>(&v.archive)?),
-                "登记版本或成品重复"
+                x_ide_text::t!("登记版本或成品重复")
             );
         }
         let mut roles = BTreeMap::new();
@@ -112,7 +112,7 @@ impl Registry {
         self.editions
             .iter()
             .find(|e| e.version == version)
-            .context("版本未在受信目录登记")
+            .context(x_ide_text::t!("版本未在受信目录登记"))
     }
     fn check(&self, p: &Proposal) -> Result<()> {
         let old = self.find(&p.from_version)?;
@@ -122,7 +122,7 @@ impl Registry {
                 && self.product == p.product
                 && new.archive == hex(&p.digest)
                 && permissions(new)? == p.permissions,
-            "更新提案和受信目录不一致"
+            x_ide_text::t!("更新提案和受信目录不一致")
         );
         Ok(())
     }
@@ -165,14 +165,14 @@ fn work_dir(store: &Path) -> Result<PathBuf> {
         Err(e) => return Err(e.into()),
     }
     let meta = work.symlink_metadata()?;
-    ensure!(meta.is_dir(), "应用工作目录无效");
+    ensure!(meta.is_dir(), x_ide_text::t!("应用工作目录无效"));
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         ensure!(
             meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "工作目录不能重定向"
+            x_ide_text::t!("工作目录不能重定向")
         );
     }
     Ok(work)
@@ -187,14 +187,14 @@ fn probe(path: &Path) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("无法启动本机健康检查，请核对入口和系统依赖")?;
+        .context(x_ide_text::t!("无法启动本机健康检查，请核对入口和系统依赖"))?;
     let end = Instant::now() + Duration::from_secs(25);
     while Instant::now() < end {
         match child.try_wait() {
             Ok(Some(status)) => {
                 ensure!(
                     status.code() == Some(x_bundle::READY.into()),
-                    "应用未就绪，请核对本机依赖与应用入口（{status}）"
+                    x_ide_text::t!("应用未就绪，请核对本机依赖与应用入口（{1}）", status)
                 );
                 return Ok(());
             }
@@ -204,7 +204,7 @@ fn probe(path: &Path) -> Result<()> {
     }
     let _ = child.kill();
     let _ = child.wait();
-    bail!("未能在时限内核实应用启动")
+    bail!("{}", x_ide_text::t!("未能在时限内核实应用启动"))
 }
 struct Grant {
     proposal: Proposal,
@@ -224,7 +224,7 @@ impl Host {
             product == self.registry.product
                 && installed == version
                 && archive == self.registry.find(version)?.archive,
-            "安装身份与登记不符"
+            x_ide_text::t!("安装身份与登记不符")
         );
         Ok(origin)
     }
@@ -237,7 +237,7 @@ impl Host {
             match app.read(&op) {
                 Ok(s) => ensure!(
                     s.phase == Phase::Committed && s.proposal.to_version == launch.version,
-                    "候选启动尚未提交，请核对更新并回退"
+                    x_ide_text::t!("候选启动尚未提交，请核对更新并回退")
                 ),
                 Err(e) if e.to_string() == "unknown operation" => {}
                 Err(e) => return Err(e),
@@ -259,9 +259,9 @@ impl Supervisor for Host {
         self.grant.get().is_some_and(|g| g.proposal == *p) && self.trusted(p)
     }
     fn convert(&self, p: &Proposal, snapshot: &[u8]) -> Result<Vec<u8>> {
-        ensure!(self.approved(p), "更新未经确认");
+        ensure!(self.approved(p), x_ide_text::t!("更新未经确认"));
         self.configured(snapshot, &p.from_version)?;
-        Ok(self.grant.get().context("缺少确认")?.config.clone())
+        Ok(self.grant.get().context(x_ide_text::t!("缺少确认"))?.config.clone())
     }
     fn switch(&self, p: &Proposal, l: &Launch, restoring: bool) -> Result<()> {
         let expected = if restoring {
@@ -269,18 +269,18 @@ impl Supervisor for Host {
         } else {
             &p.to_version
         };
-        ensure!(&l.version == expected, "切换版本不符");
+        ensure!(&l.version == expected, x_ide_text::t!("切换版本不符"));
         let origin = self.configured(&read(&l.config, 65536)?, expected)?;
         ensure!(
             restoring || origin == p.operation,
-            "启动配置未绑定到本次更新"
+            x_ide_text::t!("启动配置未绑定到本次更新")
         );
         if let Err(e) = probe(&l.path) {
             let _ = self.failure.set(format!("{e:#}"));
             return Err(e);
         }
         if !restoring {
-            ensure!(self.healthy.set(p.clone()).is_ok(), "重复启动候选");
+            ensure!(self.healthy.set(p.clone()).is_ok(), x_ide_text::t!("重复启动候选"));
         }
         Ok(())
     }
@@ -294,7 +294,7 @@ impl Supervisor for Host {
         })
     }
     fn stop(&self, _: &Launch) -> Result<()> {
-        bail!("前台安装器不提供服务管理")
+        bail!("{}", x_ide_text::t!("前台安装器不提供服务管理"))
     }
 }
 
@@ -312,7 +312,7 @@ impl Controller {
             .map_err(anyhow::Error::msg)?;
         ensure!(
             rt.run_until(WAIT, |r| !r.has_pending()) && rt.strand_name(id).as_deref() == Some(NAME),
-            "安装控制器未就绪"
+            x_ide_text::t!("安装控制器未就绪")
         );
         Ok(Self { rt, id })
     }
@@ -322,12 +322,11 @@ impl Controller {
             .call_within(name, &args.to_string(), None, Some(WAIT))
             .map_err(anyhow::Error::msg)?
         else {
-            bail!("安装器响应类型无效")
+            bail!("{}", x_ide_text::t!("安装器响应类型无效"))
         };
         ensure!(
             v.get("ok").is_some(),
-            "X 安装控制器拒绝操作，请重新核对：{}",
-            v["err"]
+            x_ide_text::t!("X 安装控制器拒绝操作，请重新核对：{1}", v["err"])
         );
         Ok(v["ok"].take())
     }
@@ -347,7 +346,7 @@ struct Session {
 impl Session {
     fn open() -> Result<Self> {
         let exe = env::current_exe()?;
-        let dir = exe.parent().context("缺少稳定目录")?;
+        let dir = exe.parent().context(x_ide_text::t!("缺少稳定目录"))?;
         let store = dir.join("store");
         let registry: Registry =
             serde_json::from_slice(&read(&dir.join("product.json"), 1 << 20)?)?;
@@ -378,7 +377,7 @@ impl Session {
         let edition = self.host.registry.find(&verified.manifest().version)?;
         ensure!(
             edition.archive == hex(&verified.archive_digest()),
-            "签名包与独立登记不符"
+            x_ide_text::t!("签名包与独立登记不符")
         );
         Ok(verified)
     }
@@ -401,13 +400,13 @@ impl Session {
             review["proposal"] = json!(hex(&digest(&serde_json::to_vec(s)?)?));
         }
         let consent = self.control.call("consent", json!({"review":review}))?;
-        let ticket = consent["ticket"].as_str().context("缺少确认摘要")?;
+        let ticket = consent["ticket"].as_str().context(x_ide_text::t!("缺少确认摘要"))?;
         if let Some(given) = answer {
-            ensure!(ticket == given, "确认对象已改变，请重新查看");
+            ensure!(ticket == given, x_ide_text::t!("确认对象已改变，请重新查看"));
             return Ok(Some(
                 consent["config"]
                     .as_str()
-                    .context("缺少安装配置")?
+                    .context(x_ide_text::t!("缺少安装配置"))?
                     .as_bytes()
                     .to_vec(),
             ));
@@ -426,7 +425,7 @@ impl Session {
             // Probe the signed candidate before publishing even the first head.
             ensure!(
                 !self.store.join("head").try_exists()?,
-                "已有安装，请使用更新"
+                x_ide_text::t!("已有安装，请使用更新")
             );
             let temp = tempfile::Builder::new()
                 .prefix("check-")
@@ -462,7 +461,7 @@ impl Session {
         };
         ensure!(
             !matches!(s.phase, Phase::Restored) && (rollback || s.phase != Phase::Committed),
-            "操作已经结束"
+            x_ide_text::t!("操作已经结束")
         );
         self.host
             .grant
@@ -471,19 +470,19 @@ impl Session {
                 rollback,
                 config,
             })
-            .map_err(|_| anyhow::anyhow!("重复确认"))?;
+            .map_err(|_| anyhow::anyhow!(x_ide_text::t!("重复确认")))?;
         let outcome = self.control.call(
             "execute",
             json!({"operation":op,"revision":s.revision,"rollback":rollback}),
         );
         if let Some(why) = self.host.failure.get() {
-            eprintln!("启动检查：{why}");
+            eprintln!("{}", x_ide_text::t!("启动检查：{1}", why));
         }
-        let journey = outcome.context("结果未确认，请重新查看操作，勿重复提交")?;
+        let journey = outcome.context(x_ide_text::t!("结果未确认，请重新查看操作，勿重复提交"))?;
         let actual = self.app.read(op)?;
         ensure!(
             actual.proposal == *p && journey["state"]["revision"] == actual.revision,
-            "更新回执已过期"
+            x_ide_text::t!("更新回执已过期")
         );
         let current = self.host.current(&self.app)?;
         println!(
@@ -491,7 +490,7 @@ impl Session {
             json!({"phase":actual.phase,"revision":actual.revision,"actions":journey["actions"],"version":current.version})
         );
         if !rollback && actual.phase == Phase::Restored {
-            bail!("候选版本未能启用，已恢复版本 {}", current.version);
+            bail!("{}", x_ide_text::t!("候选版本未能启用，已恢复版本 {1}", current.version));
         }
         ensure!(
             actual.phase
@@ -500,7 +499,7 @@ impl Session {
                 } else {
                     Phase::Committed
                 },
-            "未提交目标版本，请查看当前状态"
+            x_ide_text::t!("未提交目标版本，请查看当前状态")
         );
         Ok(())
     }
@@ -508,14 +507,12 @@ impl Session {
 
 fn run() -> Result<ExitCode> {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
-    const HELP: &str = "x-install inspect FILE | install FILE TICKET | current | run [ARGS...]
-x-install offer OP FILE | review OP [rollback] | apply OP TICKET | rollback OP TICKET
-先核对 inspect、offer 或 review 的输出，确认后再传入对应的 ticket。";
+    let help: &str = x_ide_text::t!("x-install inspect FILE | install FILE TICKET | current | run [ARGS...]\nx-install offer OP FILE | review OP [rollback] | apply OP TICKET | rollback OP TICKET\n先核对 inspect、offer 或 review 的输出，确认后再传入对应的 ticket。");
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
-        println!("{HELP}");
+        println!("{help}");
         return Ok(ExitCode::SUCCESS);
     }
-    ensure!(!args.is_empty(), "{HELP}");
+    ensure!(!args.is_empty(), "{help}");
     let app = Session::open()?;
     if let Some((cmd, rest)) = args.split_first() {
         if cmd == "run" {
@@ -524,15 +521,15 @@ x-install offer OP FILE | review OP [rollback] | apply OP TICKET | rollback OP T
                 .args(rest)
                 .status()?
                 .code()
-                .context("应用异常终止")?;
+                .context(x_ide_text::t!("应用异常终止"))?;
             return Ok(ExitCode::from(
-                u8::try_from(code).context("应用返回码超出范围")?,
+                u8::try_from(code).context(x_ide_text::t!("应用返回码超出范围"))?,
             ));
         }
     }
     let args: Vec<_> = args
         .iter()
-        .map(|a| a.to_str().context("需要 Unicode 参数"))
+        .map(|a| a.to_str().context(x_ide_text::t!("需要 Unicode 参数")))
         .collect::<Result<_>>()?;
     match args.as_slice() {
         ["inspect", path] => app.install(Path::new(path), None)?,
@@ -546,15 +543,16 @@ x-install offer OP FILE | review OP [rollback] | apply OP TICKET | rollback OP T
             let l = app.host.current(&app.app)?;
             println!("{}", json!({"version":l.version, "slot":l.slot}));
         }
-        _ => bail!("{HELP}"),
+        _ => bail!("{help}"),
     }
     Ok(ExitCode::SUCCESS)
 }
 fn main() -> ExitCode {
+    x_ide_text::set(x_ide_text::system());
     match run() {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("X 安装：{e:#}");
+            eprintln!("{}", x_ide_text::t!("X 安装：{1}", format!("{e:#}")));
             ExitCode::FAILURE
         }
     }

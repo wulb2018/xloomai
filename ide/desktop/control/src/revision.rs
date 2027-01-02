@@ -38,7 +38,7 @@ fn lock(path: &Path) -> Result<Guard> {
         .open(path.with_extension("lock"))
         .map_err(why)?;
     file.try_lock()
-        .map_err(|_| "无法取得文件锁，请稍后再试。")?;
+        .map_err(|_| x_ide_text::t!("无法取得文件锁，请稍后再试。"))?;
     Ok(Guard {
         file,
         publication: None,
@@ -55,7 +55,7 @@ pub fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
                 .read_to_end(&mut data)
                 .map_err(why)?;
             if data.len() > limit {
-                return Err("文件大小超出读取上限。".into());
+                return Err(x_ide_text::t!("文件大小超出读取上限。").into());
             }
             Ok(Some(data))
         }
@@ -83,7 +83,7 @@ fn marker(path: &Path) -> Result<Option<String>> {
 /// does not sync the directory or establish a multi-writer transaction.
 pub fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut temp =
-        tempfile::NamedTempFile::new_in(path.parent().ok_or("文件目录无效。")?).map_err(why)?;
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(x_ide_text::t!("文件目录无效。"))?).map_err(why)?;
     temp.write_all(bytes).map_err(why)?;
     temp.as_file().sync_all().map_err(why)?;
     temp.persist(path).map_err(why)?;
@@ -123,7 +123,7 @@ impl Snapshot {
                 e.eq_ignore_ascii_case("lock") || e.eq_ignore_ascii_case("generation")
             })
         {
-            return Err("文件与版本记录路径冲突。".into());
+            return Err(x_ide_text::t!("文件与版本记录路径冲突。").into());
         }
         let _guard = lock(&path)?;
         let generation = match marker(&path)? {
@@ -139,7 +139,7 @@ impl Snapshot {
         };
         let result = inspect()?;
         if !state.unchanged()? {
-            return Err("读取期间文件或版本已更改，请重新打开。".into());
+            return Err(x_ide_text::t!("读取期间文件或版本已更改，请重新打开。").into());
         }
         Ok((state, result))
     }
@@ -165,7 +165,7 @@ impl Snapshot {
     /// Publish a fresh marker before changing either the file or related state.
     pub fn invalidate(&mut self, guard: &mut Guard) -> Result<()> {
         if guard.path != self.path || guard.publication.is_some() || !self.unchanged()? {
-            return Err("文件或版本已更改，不能发布。".into());
+            return Err(x_ide_text::t!("文件或版本已更改，不能发布。").into());
         }
         self.generation = rotate(&self.path)?;
         guard.publication = Some(self.generation.clone());
@@ -179,7 +179,7 @@ impl Snapshot {
             || guard.publication.take().as_deref() != Some(self.generation())
             || data.len() > self.limit
         {
-            return Err("发布与文件锁或大小限制不符。".into());
+            return Err(x_ide_text::t!("发布与文件锁或大小限制不符。").into());
         }
         if let Some(file) = backup {
             if file.parent() != self.path.parent()
@@ -187,13 +187,13 @@ impl Snapshot {
                 || self.bytes.is_none()
                 || read(file, self.limit)? != self.bytes
             {
-                return Err("无法核对备份。".into());
+                return Err(x_ide_text::t!("无法核对备份。").into());
             }
         }
         if read(&self.path, self.limit)?.as_deref() != Some(data)
             || marker(&self.path)?.as_deref() != Some(self.generation())
         {
-            return Err("文件发布结果未确认。".into());
+            return Err(x_ide_text::t!("文件发布结果未确认。").into());
         }
         self.bytes = Some(data.to_owned());
         Ok(())

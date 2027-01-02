@@ -30,7 +30,7 @@ pub struct Member {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "发行包的文件清单无效。")
+    io::Error::new(io::ErrorKind::InvalidData, x_ide_text::t!("发行包的文件清单无效。"))
 }
 
 fn segment(part: &str) -> bool {
@@ -151,7 +151,7 @@ pub fn append(
         left -= block.len() as u64;
     }
     if src.read(&mut bytes[..1])? != 0 {
-        return Err(io::Error::other(format!("构建期间内容长度已变更：{path}")));
+        return Err(io::Error::other(x_ide_text::t!("构建期间内容长度已变更：{1}", path)));
     }
     Ok(Member {
         path: path.into(),
@@ -173,7 +173,7 @@ fn copy_checked(
         if &checksum(block)? != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("发行文件校验失败：{}", item.path),
+                x_ide_text::t!("发行文件校验失败：{1}", item.path),
             ));
         }
         out.write_all(block)?;

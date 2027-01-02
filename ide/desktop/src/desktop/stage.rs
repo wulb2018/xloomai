@@ -313,7 +313,7 @@ unsafe fn message(raw: &str, tx: &Sender<Value>) {
             if tx.send(request).is_err() {
                 receive(json!({
                     "event":"reply", "generation":v["generation"],
-                    "reply":{"id":v["number"],"error":"桌面服务已经停止，请重新打开软件。"}
+                    "reply":{"id":v["number"],"error":x_ide_text::t!("桌面服务已经停止，请重新打开软件。")}
                 }));
             }
         }
@@ -343,8 +343,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 }
                 let answer = MessageBoxW(
                     h,
-                    w!("正在改这个软件，现在关掉就停在一半，下次可以接着说。要关掉吗？"),
-                    w!("还没有改完"),
+                    instance::wide(x_ide_text::t!("正在改这个软件，现在关掉就停在一半，下次可以接着说。要关掉吗？")).as_ptr(),
+                    instance::wide(x_ide_text::t!("还没有改完")).as_ptr(),
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
                 );
                 ASKED.set(false);

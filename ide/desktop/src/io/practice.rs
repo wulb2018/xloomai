@@ -25,9 +25,9 @@ type Stamp = Vec<(PathBuf, u64, SystemTime)>;
 impl Practice {
     pub(super) fn make(root: &Path, desk: &Path, app: &str) -> Result<Self> {
         if !place::label(app) {
-            return Err("应用名无效，没有复制数据。".into());
+            return Err(x_ide_text::t!("应用名无效，没有复制数据。").into());
         }
-        let failed = |e: io::Error| format!("无法复制应用数据，没有试运行。{e}");
+        let failed = |e: io::Error| x_ide_text::t!("无法复制应用数据，没有试运行。{1}", e);
         sweep(root);
         let base = root.join("trial");
         fs::create_dir_all(&base).map_err(failed)?;
@@ -67,7 +67,7 @@ impl Practice {
                 _ => thread::sleep(Duration::from_millis(60)),
             }
         }
-        Err(io::Error::other("数据一直在变化，请稍后再试。"))
+        Err(io::Error::other(x_ide_text::t!("数据一直在变化，请稍后再试。")))
     }
 }
 

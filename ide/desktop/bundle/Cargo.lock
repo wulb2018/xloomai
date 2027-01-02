@@ -1249,6 +1249,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "x_agent",
+ "x_ide_text",
  "x_link",
  "x_runtime",
 ]
@@ -1265,6 +1266,13 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "x_ide_text"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

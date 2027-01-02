@@ -25,23 +25,23 @@ fn invoke(path: &Path, name: &str, args: Value) -> Result<Value> {
     let id = rt.weave(path)?;
     let call = || -> Result<Value> {
         if !rt.run_until(WAIT, |r| !r.has_pending()) {
-            return Err("应用未在时限内激活。".into());
+            return Err(x_ide_text::t!("应用未在时限内激活。").into());
         }
         let tools = Tools::bind(&rt, id)?;
         if name == "main" && x_bundle::checking_boot() {
-            let info = rt.image_info(id).ok_or("缺少入口说明。")?;
+            let info = rt.image_info(id).ok_or(x_ide_text::t!("缺少入口说明。"))?;
             if info.tools.get("main").map(String::as_str) != Some("(args: List[String]) -> String")
                 || info.previews.contains("main")
                 || !rt.missing(id).is_empty()
             {
-                return Err("应用入口签名不符或缺少依赖。".into());
+                return Err(x_ide_text::t!("应用入口签名不符或缺少依赖。").into());
             }
             return Ok(Value::Null);
         }
         let Response::Value(result) =
             tools.call_within(name, &args.to_string(), None, Some(WAIT))?
         else {
-            return Err("独立入口不能提交预览。".into());
+            return Err(x_ide_text::t!("独立入口不能提交预览。").into());
         };
         Ok(result)
     };
@@ -52,27 +52,27 @@ fn invoke(path: &Path, name: &str, args: Value) -> Result<Value> {
 
 fn source(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let meta =
-        fs::symlink_metadata(path).map_err(|e| format!("缺少构建输入 {}：{e}", path.display()))?;
+        fs::symlink_metadata(path).map_err(|e| x_ide_text::t!("缺少构建输入 {1}：{2}", path.display(), e))?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
-        return Err(format!("构建输入无效或过大：{}", path.display()).into());
+        return Err(x_ide_text::t!("构建输入无效或过大：{1}", path.display()).into());
     }
     let mut bytes = Vec::new();
     File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != meta.len() {
-        return Err("读取时构建输入长度改变。".into());
+        return Err(x_ide_text::t!("读取时构建输入长度改变。").into());
     }
     Ok(bytes)
 }
 
 fn build(template: &Path, image: &Path, output: &Path) -> Result<()> {
     if image.extension().is_none_or(|ext| ext != "xs") {
-        return Err("请指定 x build 生成的 .xs 镜像。".into());
+        return Err(x_ide_text::t!("请指定 x build 生成的 .xs 镜像。").into());
     }
     let plan = template.with_file_name("delivery.Builder.xs");
     let data = source(image, 128 << 20)?;
-    x_link::validate_image(&data).map_err(|e| format!("应用镜像无效：{e}"))?;
+    x_link::validate_image(&data).map_err(|e| x_ide_text::t!("应用镜像无效：{1}", e))?;
     let schema = String::from_utf8(source(&image.with_extension("tools.json"), 1 << 20)?)?;
-    let parent = output.parent().ok_or("缺少成品目录。")?;
+    let parent = output.parent().ok_or(x_ide_text::t!("缺少成品目录。"))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     let mut budget = 512 << 20;
     let boot = File::open(template)?;
@@ -94,11 +94,11 @@ fn build(template: &Path, image: &Path, output: &Path) -> Result<()> {
         "seal",
         json!({"windows":cfg!(windows),"schema":schema,"members":parts}),
     )
-    .map_err(|e| format!("无法执行 X 交付计划 {}：{e}", plan.display()))?;
+    .map_err(|e| x_ide_text::t!("无法执行 X 交付计划 {1}：{2}", plan.display(), e))?;
     let tail = decision["ok"].as_str().ok_or_else(|| {
         decision["err"]
             .as_str()
-            .unwrap_or("未收到完整清单。")
+            .unwrap_or(x_ide_text::t!("未收到完整清单。"))
             .to_owned()
     })?;
     f.write_all(tail.as_bytes())?;
@@ -111,7 +111,7 @@ fn build(template: &Path, image: &Path, output: &Path) -> Result<()> {
     f.sync_all()?;
     staged
         .persist_noclobber(output)
-        .map_err(|e| format!("无法发布 {}，未覆盖已有文件：{}", output.display(), e.error))?;
+        .map_err(|e| x_ide_text::t!("无法发布 {1}，未覆盖已有文件：{2}", output.display(), e.error))?;
     Ok(())
 }
 
@@ -120,18 +120,18 @@ fn run() -> Result<()> {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     if !x_bundle::embedded(&exe) {
         if x_bundle::checking_boot() {
-            return Err("未封装应用。".into());
+            return Err(x_ide_text::t!("未封装应用。").into());
         }
         if let [cmd, image, out] = args.as_slice() {
             if cmd == "build" && exe.file_name() == Some(TEMPLATE.as_ref()) {
                 return build(&exe, Path::new(image), Path::new(out));
             }
         }
-        return Err("缺少应用清单。用法：x-launch build <应用.xs> <新成品路径>".into());
+        return Err(x_ide_text::t!("缺少应用清单。用法：x-launch build <应用.xs> <新成品路径>").into());
     }
     let input = args
         .into_iter()
-        .map(|arg| arg.into_string().map_err(|_| "参数须为 Unicode 文本。"))
+        .map(|arg| arg.into_string().map_err(|_| x_ide_text::t!("参数须为 Unicode 文本。")))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let dir = x_bundle::payload(
         &exe,
@@ -146,12 +146,13 @@ fn run() -> Result<()> {
     writeln!(
         std::io::stdout().lock(),
         "{}",
-        reply.as_str().ok_or("应用入口必须返回 String。")?
+        reply.as_str().ok_or(x_ide_text::t!("应用入口必须返回 String。"))?
     )?;
     Ok(())
 }
 
 fn main() -> ExitCode {
+    x_ide_text::set(x_ide_text::system());
     match run() {
         Ok(()) if x_bundle::checking_boot() => ExitCode::from(x_bundle::READY),
         Ok(()) => ExitCode::SUCCESS,

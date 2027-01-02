@@ -24,8 +24,8 @@ impl Vendor {
     // Validate the original origin before asking X to complete a service path.
     // Check the resulting URL independently again before any credential lookup.
     pub fn target(url: &str, keyed: bool) -> Result<(String, bool)> {
-        let u = Url::parse(url).map_err(|_| "请填写完整的接口地址。")?;
-        let host = u.host_str().ok_or("地址缺少主机名。")?;
+        let u = Url::parse(url).map_err(|_| x_ide_text::t!("请填写完整的接口地址。"))?;
+        let host = u.host_str().ok_or(x_ide_text::t!("地址缺少主机名。"))?;
         let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
         if !(u.scheme() == "https" || local && u.scheme() == "http")
             || !u.username().is_empty()
@@ -33,14 +33,14 @@ impl Vendor {
             || u.query().is_some()
             || u.fragment().is_some()
         {
-            return Err("请使用 HTTPS，不要在地址中放入凭据、查询或片段。仅本机可用 HTTP。".into());
+            return Err(x_ide_text::t!("请使用 HTTPS，不要在地址中放入凭据、查询或片段。仅本机可用 HTTP。").into());
         }
         if keyed && u.scheme() != "https" {
-            return Err("使用 API key 必须通过 HTTPS。本机 HTTP 服务请留空凭据。".into());
+            return Err(x_ide_text::t!("使用 API key 必须通过 HTTPS。本机 HTTP 服务请留空凭据。").into());
         }
         let to = format!(
             "{host}:{}",
-            u.port_or_known_default().ok_or("地址缺少端口。")?
+            u.port_or_known_default().ok_or(x_ide_text::t!("地址缺少端口。"))?
         );
         Ok((to, local))
     }
@@ -48,7 +48,7 @@ impl Vendor {
         let (to, local) = Self::target(&self.url, self.keyed)?;
         let to = x_keys::check(&self.id, &to)?;
         if !self.keyed && !local {
-            return Err("远程模型需要绑定凭据，请重新配置。".into());
+            return Err(x_ide_text::t!("远程模型需要绑定凭据，请重新配置。").into());
         }
         Ok((to, local))
     }
@@ -57,14 +57,10 @@ impl Vendor {
     pub fn validate_input(key: &Secret) -> Result<()> {
         let value = key.expose();
         if !(x_keys::MIN_KEY..=x_keys::MAX_KEY).contains(&value.len()) {
-            return Err(format!(
-                "key 的长度应为 {} 到 {} 个字符",
-                x_keys::MIN_KEY,
-                x_keys::MAX_KEY
-            ));
+            return Err(x_ide_text::t!("key 的长度应为 {1} 到 {2} 个字符", x_keys::MIN_KEY, x_keys::MAX_KEY));
         }
         if !value.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("key 里有空格、换行或中文，请检查是不是多复制了内容".into());
+            return Err(x_ide_text::t!("key 里有空格、换行或中文，请检查是不是多复制了内容").into());
         }
         Ok(())
     }
@@ -86,12 +82,12 @@ impl Vendor {
             return Ok((to, Some(key)));
         }
         if creating {
-            return Err("请填写新厂商的 API key。".into());
+            return Err(x_ide_text::t!("请填写新厂商的 API key。").into());
         }
         match Keys::open(group)?.get(&self.id)? {
             Some((key, bound)) if bound == to => Ok((to, Some(key))),
-            Some(_) => Err("凭据绑定的地址不同，请重新设置。".into()),
-            None => Err("请填写这家厂商的 API key。".into()),
+            Some(_) => Err(x_ide_text::t!("凭据绑定的地址不同，请重新设置。").into()),
+            None => Err(x_ide_text::t!("请填写这家厂商的 API key。").into()),
         }
     }
 }
@@ -144,14 +140,14 @@ impl Service {
     // extra or missing credential before sending anything.
     fn headers(&self, plan: &Transport, endpoint: &Url) -> Result<x_transfer::header::HeaderMap> {
         use x_transfer::header::{HeaderMap, HeaderName, HeaderValue};
-        const INVALID: &str = "接口请求头或凭据引用无效。";
+        let invalid: &str = x_ide_text::t!("接口请求头或凭据引用无效。");
         let mut headers = HeaderMap::new();
         let mut filled = false;
         if plan.headers.len() > 2 || self.key.is_some() != self.vendor.keyed {
-            return Err(INVALID.into());
+            return Err(invalid.into());
         }
         for spec in &plan.headers {
-            let name = HeaderName::from_lowercase(spec.name.as_bytes()).map_err(|_| INVALID)?;
+            let name = HeaderName::from_lowercase(spec.name.as_bytes()).map_err(|_| invalid)?;
             let value = match spec.name.as_str() {
                 "authorization" | "x-api-key" => {
                     let prefix = if spec.name == "authorization" {
@@ -163,11 +159,11 @@ impl Service {
                         || endpoint.scheme() != "https"
                         || spec.value != format!("{prefix}\u{1}{}\u{1}", self.vendor.id)
                     {
-                        return Err(INVALID.into());
+                        return Err(invalid.into());
                     }
-                    let key = self.key.as_ref().ok_or(INVALID)?;
+                    let key = self.key.as_ref().ok_or(invalid)?;
                     let mut value = HeaderValue::from_str(&format!("{prefix}{}", key.expose()))
-                        .map_err(|_| INVALID)?;
+                        .map_err(|_| invalid)?;
                     value.set_sensitive(true);
                     filled = true;
                     value
@@ -181,16 +177,16 @@ impl Service {
                         .bytes()
                         .all(|c| c.is_ascii_digit() || c == b'-' || c == b'.') =>
                 {
-                    HeaderValue::from_str(&spec.value).map_err(|_| INVALID)?
+                    HeaderValue::from_str(&spec.value).map_err(|_| invalid)?
                 }
-                _ => return Err(INVALID.into()),
+                _ => return Err(invalid.into()),
             };
             if headers.insert(name, value).is_some() {
-                return Err(INVALID.into());
+                return Err(invalid.into());
             }
         }
         if filled != self.vendor.keyed {
-            return Err(INVALID.into());
+            return Err(invalid.into());
         }
         Ok(headers)
     }
@@ -211,49 +207,49 @@ impl Service {
                 "model":self.model,"list":list,"voice":voice,"chat":self.chat_audio
             }),
         )?)
-        .map_err(|_| "无法读取接口请求。")?;
+        .map_err(|_| x_ide_text::t!("无法读取接口请求。"))?;
 
         let mut target = self.vendor.clone();
         target.url.clone_from(&plan.url);
-        let original = Url::parse(&self.vendor.url).map_err(|_| "接口地址无效")?;
-        let endpoint = Url::parse(&target.url).map_err(|_| "接口地址无效")?;
+        let original = Url::parse(&self.vendor.url).map_err(|_| x_ide_text::t!("接口地址无效"))?;
+        let endpoint = Url::parse(&target.url).map_err(|_| x_ide_text::t!("接口地址无效"))?;
         if original.origin() != endpoint.origin() || self.vendor.address()? != target.address()? {
-            return Err("请求超出已授权地址。".into());
+            return Err(x_ide_text::t!("请求超出已授权地址。").into());
         }
 
         let headers = self.headers(&plan, &endpoint)?;
         let payload = match plan.format.as_str() {
             "get" if wav.is_none() => Payload::Get,
             "multipart" => {
-                let part = plan.attachment.as_ref().ok_or("缺少附件格式。")?;
+                let part = plan.attachment.as_ref().ok_or(x_ide_text::t!("缺少附件格式。"))?;
                 Payload::Form {
                     fields: [(part.text_field.clone(), plan.body.clone())].into(),
                     name: part.field.clone(),
                     filename: part.filename.clone(),
                     media: part.media.clone(),
-                    data: wav.ok_or("缺少录音数据。")?,
+                    data: wav.ok_or(x_ide_text::t!("缺少录音数据。"))?,
                 }
             }
             "json" => {
                 let mut body: Value =
-                    serde_json::from_str(&plan.body).map_err(|_| "请求格式错误。")?;
+                    serde_json::from_str(&plan.body).map_err(|_| x_ide_text::t!("请求格式错误。"))?;
                 if !plan.audio_pointer.is_empty() {
-                    let part = plan.attachment.as_ref().ok_or("缺少附件格式。")?;
+                    let part = plan.attachment.as_ref().ok_or(x_ide_text::t!("缺少附件格式。"))?;
                     let field = body
                         .pointer_mut(&plan.audio_pointer)
-                        .ok_or("缺少音频位置。")?;
+                        .ok_or(x_ide_text::t!("缺少音频位置。"))?;
                     *field = Value::String(format!(
                         "data:{};base64,{}",
                         part.media,
-                        BASE64_STANDARD.encode(wav.ok_or("缺少录音数据。")?)
+                        BASE64_STANDARD.encode(wav.ok_or(x_ide_text::t!("缺少录音数据。"))?)
                     ));
                 }
                 Payload::Binary {
-                    data: serde_json::to_vec(&body).map_err(|_| "请求编码失败。")?,
+                    data: serde_json::to_vec(&body).map_err(|_| x_ide_text::t!("请求编码失败。"))?,
                     media: "application/json".into(),
                 }
             }
-            _ => return Err("不支持的传输格式。".into()),
+            _ => return Err(x_ide_text::t!("不支持的传输格式。").into()),
         };
         let request = Request {
             url: endpoint,
@@ -295,7 +291,7 @@ impl Service {
             .call("model_failure", json!({"kind":kind,"status":status}))
         {
             Ok(Value::String(message)) if !message.is_empty() => message,
-            _ => "传输失败，无法读取错误说明。".into(),
+            _ => x_ide_text::t!("传输失败，无法读取错误说明。").into(),
         }
     }
 
@@ -305,7 +301,7 @@ impl Service {
             .as_ref()
             .is_some_and(|key| data.contains(key.expose()))
         {
-            return Err("服务意外返回了凭据，已丢弃响应。".into());
+            return Err(x_ide_text::t!("服务意外返回了凭据，已丢弃响应。").into());
         }
         let reply = self
             .settings
@@ -313,18 +309,18 @@ impl Service {
         if let Some(reason) = reply["err"].as_str() {
             return Err(reason.into());
         }
-        let raw = reply["ok"].as_str().ok_or("无法读取服务响应。")?;
+        let raw = reply["ok"].as_str().ok_or(x_ide_text::t!("无法读取服务响应。"))?;
         if self
             .key
             .as_ref()
             .is_some_and(|key| raw.contains(key.expose()))
         {
-            return Err("服务意外返回了凭据，已丢弃响应。".into());
+            return Err(x_ide_text::t!("服务意外返回了凭据，已丢弃响应。").into());
         }
-        serde_json::from_str(raw).map_err(|_| "无法解码服务响应。".into())
+        serde_json::from_str(raw).map_err(|_| x_ide_text::t!("无法解码服务响应。").into())
     }
     pub fn probe(&self, list: bool, voice: bool, cancel: oneshot::Receiver<()>) -> Result<Value> {
-        let invalid = "模型试用方案无效。";
+        let invalid = x_ide_text::t!("模型试用方案无效。");
         let plan: ProbePlan = serde_json::from_value(
             self.settings
                 .call("probe_plan", json!({"list":list,"voice":voice}))?,
@@ -358,7 +354,7 @@ impl Service {
         let response = self.transfer(false, true, Some(wav), timeout, cancel)?;
         Ok(response["text"]
             .as_str()
-            .ok_or("缺少转写结果。")?
+            .ok_or(x_ide_text::t!("缺少转写结果。"))?
             .to_owned())
     }
 }

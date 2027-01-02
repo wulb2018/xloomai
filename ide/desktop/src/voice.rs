@@ -38,7 +38,7 @@ fn unity() -> u8 {
 impl Plan {
     fn check(&self, bin: &Path, service: Option<&Service>) -> Result<()> {
         if !(1..=300).contains(&self.seconds) {
-            return Err("采集时限无效。".into());
+            return Err(x_ide_text::t!("采集时限无效。").into());
         }
         match service {
             None if self.service.is_empty() => local::Local::open(bin, &self.engine).map(|_| ()),
@@ -50,7 +50,7 @@ impl Plan {
             {
                 Ok(())
             }
-            _ => Err("本轮听写配置无效。".into()),
+            _ => Err(x_ide_text::t!("本轮听写配置无效。").into()),
         }
     }
 }
@@ -74,7 +74,7 @@ impl Control {
         plan.check(bin, service)?;
         let worker = bin.join("x-capture.exe");
         if !worker.is_file() {
-            return Err("缺少麦克风组件 x-capture.exe，请修复安装。".into());
+            return Err(x_ide_text::t!("缺少麦克风组件 x-capture.exe，请修复安装。").into());
         }
         let seconds = plan.seconds;
         let (finish, stop) = mpsc::channel();
@@ -92,18 +92,18 @@ impl Control {
                 )
                 .map_err(|e| {
                     match e {
-                        Error::Changed => "输入设备已断开或切换，本次录音已丢弃。请重新开始。",
-                        Error::Denied => "系统拒绝使用麦克风，请检查 Windows 麦克风隐私设置。",
-                        Error::Open => "无法打开默认输入设备，请检查手机连接和麦克风设置。",
-                        Error::Timeout => "麦克风没有及时响应，本次录音已丢弃。",
-                        Error::Cancelled => "录音已取消。",
-                        Error::Interrupted | Error::Invalid => "录音中断或数据无效，请重新开始。",
+                        Error::Changed => x_ide_text::t!("输入设备已断开或切换，本次录音已丢弃。请重新开始。"),
+                        Error::Denied => x_ide_text::t!("系统拒绝使用麦克风，请检查 Windows 麦克风隐私设置。"),
+                        Error::Open => x_ide_text::t!("无法打开默认输入设备，请检查手机连接和麦克风设置。"),
+                        Error::Timeout => x_ide_text::t!("麦克风没有及时响应，本次录音已丢弃。"),
+                        Error::Cancelled => x_ide_text::t!("录音已取消。"),
+                        Error::Interrupted | Error::Invalid => x_ide_text::t!("录音中断或数据无效，请重新开始。"),
                     }
                     .to_owned()
                 });
                 let _ = done.send(result);
             })
-            .map_err(|_| "无法开始录音。")?;
+            .map_err(|_| x_ide_text::t!("无法开始录音。"))?;
         Ok(Self {
             generation,
             plan,
@@ -123,7 +123,7 @@ impl Control {
         let result = match self.recorded.as_ref()?.try_recv() {
             Ok(value) => value,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err("录音意外终止。".into()),
+            Err(TryRecvError::Disconnected) => Err(x_ide_text::t!("录音意外终止。").into()),
         };
         self.recorded = None;
         Some(result)
@@ -146,7 +146,7 @@ impl Control {
             || (service.is_some() && permit.local_gain != 1)
             || !(1..=if service.is_some() { 90000 } else { 625000 }).contains(&permit.timeout_ms)
         {
-            return Err("听写请求与本轮配置不符。".into());
+            return Err(x_ide_text::t!("听写请求与本轮配置不符。").into());
         }
         let timeout = Duration::from_millis(permit.timeout_ms);
         let local = if service.is_none() {
@@ -166,7 +166,7 @@ impl Control {
                     (None, Some(local)) => clip
                         .amplified(permit.local_gain)
                         .and_then(|audio| local.recognize(audio.samples(), stopped, timeout)),
-                    _ => Err("识别器配置无效。".into()),
+                    _ => Err(x_ide_text::t!("识别器配置无效。").into()),
                 };
                 match result {
                     Ok(text) => post(
@@ -175,7 +175,7 @@ impl Control {
                     Err(error) => post(json!({"event":"dictated","token":id,"error":error})),
                 }
             })
-            .map_err(|_| "无法开始识别。")?;
+            .map_err(|_| x_ide_text::t!("无法开始识别。"))?;
         Ok(())
     }
 }

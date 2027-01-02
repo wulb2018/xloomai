@@ -12,11 +12,11 @@ pub struct Local(PathBuf);
 impl Local {
     pub fn open(bin: &Path, engine: &str) -> Result<Self, String> {
         if engine != "dictate" {
-            return Err("本机听写配置无效。".into());
+            return Err(x_ide_text::t!("本机听写配置无效。").into());
         }
         let path = bin.join("x-dictate.exe");
         if !path.is_file() {
-            return Err("缺少本机听写组件 x-dictate.exe，请修复安装。".into());
+            return Err(x_ide_text::t!("缺少本机听写组件 x-dictate.exe，请修复安装。").into());
         }
         Ok(Self(path))
     }
@@ -37,10 +37,10 @@ impl Local {
         ProcessRecognizer::open(&self.0, limit)?
             .recognize(16000, samples, &stopped)
             .map_err(|e| match e.kind() {
-                ErrorKind::Interrupted => "听写已取消。".into(),
-                ErrorKind::TimedOut => "本机听写超时。".into(),
-                ErrorKind::InvalidData => "本机听写返回的文字无效。".into(),
-                _ => format!("本机听写失败，请检查系统语音识别组件。{e}"),
+                ErrorKind::Interrupted => x_ide_text::t!("听写已取消。").into(),
+                ErrorKind::TimedOut => x_ide_text::t!("本机听写超时。").into(),
+                ErrorKind::InvalidData => x_ide_text::t!("本机听写返回的文字无效。").into(),
+                _ => x_ide_text::t!("本机听写失败，请检查系统语音识别组件。{1}", e),
             })
     }
 }

@@ -192,7 +192,7 @@ unsafe fn fatal(h: HWND, reason: impl std::fmt::Display) {
         return;
     }
     let h = stage::window().unwrap_or(h);
-    let text = format!("无法启动 X 桌面窗口。请检查 WebView2。\n{reason}");
+    let text = x_ide_text::t!("无法启动 X 桌面窗口。请检查 WebView2。\n{1}", reason);
     handoff::report(Err(&text));
     MessageBoxW(h, instance::wide(&text).as_ptr(), w!("X"), MB_ICONERROR);
     PostMessageW(h, WM_CLOSE, REPLACED, 0);
@@ -464,7 +464,7 @@ unsafe fn connect(
                         v
                     };
                     tx.send(request).unwrap_or_else(|_| {
-                        post(json!({"event":"error","text":"桌面服务已经停止，请检查安装目录。"}))
+                        post(json!({"event":"error","text":x_ide_text::t!("桌面服务已经停止，请检查安装目录。")}))
                     });
                 }
                 _ => {}
@@ -546,7 +546,7 @@ fn enter(taken_over: bool) -> bool {
         instance::Claim::AlreadyOpen => false,
         instance::Claim::StillOpen if taken_over => {
             handoff::report(Err(
-                "同名的旧软件还开着，30 秒内没有退出。请先关掉它再交付。",
+                x_ide_text::t!("同名的旧软件还开着，30 秒内没有退出。请先关掉它再交付。"),
             ));
             false
         }
@@ -555,7 +555,7 @@ fn enter(taken_over: bool) -> bool {
             unsafe {
                 MessageBoxW(
                     null_mut(),
-                    w!("这个软件上次关闭后还没有完全退出，30 秒内没有等到。请稍后再打开。"),
+                    instance::wide(x_ide_text::t!("这个软件上次关闭后还没有完全退出，30 秒内没有等到。请稍后再打开。")).as_ptr(),
                     w!("X"),
                     MB_ICONWARNING,
                 );
@@ -576,7 +576,7 @@ pub fn run() {
             if x_bundle::checking_boot() {
                 return;
             }
-            let text = format!("无法启动 X 桌面窗口。\n{reason}");
+            let text = x_ide_text::t!("无法启动 X 桌面窗口。\n{1}", reason);
             handoff::report(Err(&text));
             MessageBoxW(
                 null_mut(),

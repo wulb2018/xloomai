@@ -11,7 +11,7 @@ pub(super) struct Calls {
 
 impl Calls {
     fn next(&mut self) -> Result<u32> {
-        self.issued = self.issued.checked_add(1).ok_or("主控调用编号已用尽。")?;
+        self.issued = self.issued.checked_add(1).ok_or(x_ide_text::t!("主控调用编号已用尽。"))?;
         Ok(self.issued)
     }
 
@@ -88,7 +88,7 @@ enum TurnStep {
 impl Session {
     pub(super) fn pump_turn(&mut self, app: bool) -> Result<()> {
         let host = if app { &mut self.app } else { &mut self.studio };
-        let h = host.as_mut().ok_or("宿主未启动")?;
+        let h = host.as_mut().ok_or(x_ide_text::t!("宿主未启动"))?;
         if !app && self.poll.is_some_and(|t| t <= Instant::now()) {
             self.poll = None;
             if let Err(error) = h.request_progress() {
@@ -151,7 +151,7 @@ impl Session {
             }
             Ok(TurnStep::CloseChannel { reason }) => reason,
             Err(reason) => reason,
-            _ => "窗口回复与当前调用不符。".into(),
+            _ => x_ide_text::t!("窗口回复与当前调用不符。").into(),
         };
         if app {
             self.disconnect_application();

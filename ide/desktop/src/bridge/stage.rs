@@ -103,7 +103,7 @@ fn fault_text(packet: &Value) -> String {
 }
 
 pub(super) fn not_open() {
-    show(json!({"event":"state","text":"软件还没有打开。\n原因在下面的小窗里。"}));
+    show(json!({"event":"state","text":x_ide_text::t!("软件还没有打开。\n原因在下面的小窗里。")}));
 }
 
 impl Stage {
@@ -137,9 +137,9 @@ impl Stage {
     pub(super) fn control(&mut self, raw: &str, start: bool, group: &str, bin: &Path, root: &Path) {
         self.held = true;
         if start {
-            self.close("软件正在重新打开。");
+            self.close(x_ide_text::t!("软件正在重新打开。"));
             self.opening = true;
-            show(json!({"event":"state","text":"正在打开…"}));
+            show(json!({"event":"state","text":x_ide_text::t!("正在打开…")}));
         }
         let waits = self
             .active
@@ -168,7 +168,7 @@ impl Stage {
     pub(super) fn abort(&mut self) {
         if self.held {
             self.release();
-            self.close("软件已关闭。");
+            self.close(x_ide_text::t!("软件已关闭。"));
             self.device.settle();
             self.opening = true;
         }
@@ -179,7 +179,7 @@ impl Stage {
     }
 
     pub(super) fn present(&mut self, generation: u64, page: &mut Value) {
-        self.close("界面已经换成新的版本。");
+        self.close(x_ide_text::t!("界面已经换成新的版本。"));
         self.release();
         self.opening = false;
         self.open = Some((generation, page["methods"].clone()));
@@ -199,7 +199,7 @@ impl Stage {
     }
 
     pub(super) fn drop_page(&mut self) {
-        self.close("软件的状态需要核对，已停止操作。");
+        self.close(x_ide_text::t!("软件的状态需要核对，已停止操作。"));
         self.opening = true;
     }
 
@@ -241,9 +241,9 @@ impl Session {
             payload: request["payload"].as_str().unwrap_or_default().to_owned(),
         };
         if !current {
-            answer(&call, Err("软件还没有打开。"));
+            answer(&call, Err(x_ide_text::t!("软件还没有打开。")));
         } else if self.stage.calls.len() >= QUEUE {
-            answer(&call, Err("同时进行的操作太多，请稍后再试。"));
+            answer(&call, Err(x_ide_text::t!("同时进行的操作太多，请稍后再试。")));
         } else {
             self.stage.calls.push_back(call);
         }
@@ -336,7 +336,7 @@ impl Session {
                     }
                 }
                 Some(Err(())) => {
-                    self.lose("程序自己停了。");
+                    self.lose(x_ide_text::t!("程序自己停了。"));
                     return;
                 }
             }
@@ -350,7 +350,7 @@ impl Session {
             .as_ref()
             .filter(|(n, _)| *n == call.generation)
         else {
-            answer(&call, Err("界面已经换成新的版本。"));
+            answer(&call, Err(x_ide_text::t!("界面已经换成新的版本。")));
             return;
         };
         let methods = methods.clone();
@@ -454,7 +454,7 @@ impl Session {
     /// The process is gone. The strand decides whether to start it again.
     fn lose(&mut self, why: &str) {
         self.stage.device = Device::default();
-        self.stage.drop_active("软件停了，这次操作没有结果。");
+        self.stage.drop_active(x_ide_text::t!("软件停了，这次操作没有结果。"));
         self.trouble(true, "fault", why);
         self.stage.tries += 1;
         match self.wake("stopped", why, &[]) {
@@ -514,11 +514,11 @@ impl Session {
     /// The window stays and says how to go on.
     fn give_up(&mut self, why: &str) {
         self.stage.device = Device::default();
-        self.stage.close("软件停了，这次操作没有结果。");
+        self.stage.close(x_ide_text::t!("软件停了，这次操作没有结果。"));
         self.stage.opening = false;
-        show(json!({"event":"state","text":"软件停了。\n原因和办法在下面的小窗里。"}));
+        show(json!({"event":"state","text":x_ide_text::t!("软件停了。\n原因和办法在下面的小窗里。")}));
         post(
-            json!({"event":"stageClosed","text":format!("软件停了，没有重新启动起来，已保存的数据还在。{why}\n可以说一句“修好它”，也可以输入 /启动 再试一次。")}),
+            json!({"event":"stageClosed","text":x_ide_text::t!("软件停了，没有重新启动起来，已保存的数据还在。{1}\n可以说一句“修好它”，也可以输入 /启动 再试一次。", why)}),
         );
     }
 }

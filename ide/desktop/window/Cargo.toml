@@ -5,6 +5,7 @@ edition = "2021"
 description = "Windows 窗口与受限本机 WebView2 适配"
 
 [dependencies]
+x_ide_text = { path = "../../text" }
 serde = { version = "1", features = ["derive"] }
 webview2-com = "0.39.1"
 windows = { version = "0.62", features = ["Win32_UI_Shell"] }
