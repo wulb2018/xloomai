@@ -454,7 +454,7 @@
         24
       ],
       "ide/x/agent.x": [
-        962
+        968
       ],
       "tools/release/docs.js": [
         22
@@ -863,7 +863,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "d9c4c3ecd1b39c839360d3276c16152755ed1344132b758fc121fff2525130e4",
+  "inputs_sha256": "1859051f7cfcc547a1fb86c2c6da2924d0a79ad94b95ab07609873631853df62",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
