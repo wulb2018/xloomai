@@ -624,7 +624,105 @@ with tarfile.open(out1, "r:gz") as tf:
 (stage / "README.md").write_text("Needs glibc 2.34 or newer\n", encoding="utf-8")
 rp_bad = run_lp("pack", good, commit, stage, tmp / "bad.tar.gz")
 assert rp_bad.returncode != 0, "A5 README with glibc 2.34 should fail pack"
-print("LINUX02_PY_OK")
+
+# --- linux-06 A4: linux_package.py same 正反例 ---
+rs_ok = run_lp("same", good, commit, out1)
+assert rs_ok.returncode == 0, f"linux-06 A4 valid same failed: {rs_ok.stderr}"
+
+def mutate_pkg(dst: pathlib.Path, mode: str):
+    with tarfile.open(out1, "r:gz") as src, tarfile.open(dst, "w:gz") as out:
+        for m in src.getmembers():
+            data = src.extractfile(m).read() if m.isfile() else None
+            rel = m.name.split("/", 1)[1] if "/" in m.name else ""
+            if mode == "omit_xtest" and rel == "xtest":
+                continue
+            if mode == "tamper_xhost" and rel == "xhost":
+                data = bytearray(data)
+                data[-1] ^= 0x01
+                data = bytes(data)
+                m.size = len(data)
+            if mode == "tamper_license" and rel == "licenses/texts.txt":
+                data = b"TAMPERED\n"
+                m.size = len(data)
+            if mode == "noexec_x" and rel == "x":
+                m.mode = 0o644
+            if mode == "symlink_license" and rel == "licenses/README.md":
+                m.type = tarfile.SYMTYPE
+                m.linkname = "texts.txt"
+                m.size = 0
+                data = None
+            out.addfile(m, io.BytesIO(data) if data is not None else None)
+            if mode == "dup_xhost" and rel == "xhost":
+                ti = tarfile.TarInfo(m.name)
+                ti.mode = 0o755
+                ti.size = len(data)
+                out.addfile(ti, io.BytesIO(data))
+            if mode == "dot_xhost" and rel == "xhost":
+                ti = tarfile.TarInfo("x-0.0.0-linux-x64/./xhost")
+                ti.mode = 0o755
+                ti.size = len(data)
+                out.addfile(ti, io.BytesIO(data))
+        if mode == "second_root":
+            ti = tarfile.TarInfo("other/extra.txt")
+            ti.size = 1
+            out.addfile(ti, io.BytesIO(b"x"))
+
+for mode, want_err in [
+    ("tamper_xhost", "content mismatch"),
+    ("tamper_license", "content mismatch"),
+    ("omit_xtest", "missing files"),
+    ("noexec_x", "not executable"),
+    ("dup_xhost", "duplicate or non-regular"),
+    ("dot_xhost", "non-canonical path"),
+    ("symlink_license", "duplicate or non-regular"),
+    ("second_root", "unexpected directory"),
+]:
+    mp = tmp / f"same_{mode}.tar.gz"
+    mutate_pkg(mp, mode)
+    rm = run_lp("same", good, commit, mp)
+    assert rm.returncode == 2, f"linux-06 A4 {mode} expected exit 2, got {rm.returncode}: {rm.stderr}"
+    assert want_err in rm.stderr, f"linux-06 A4 {mode} missing `{want_err}`: {rm.stderr}"
+
+rs_bad_commit = run_lp("same", good, "0" * 40, out1)
+assert rs_bad_commit.returncode == 2, f"linux-06 A4 wrong commit should exit 2: {rs_bad_commit.stderr}"
+
+# --- linux-06 A2: tools/ci/linux.py compare 不漏看崩溃、目标数不符与未识别通过行 ---
+import importlib.util, os
+os.environ.pop("GITHUB_STEP_SUMMARY", None)
+sys.path.insert(0, str(root / "tools" / "ci"))
+spec = importlib.util.spec_from_file_location("ci_linux", root / "tools" / "ci" / "linux.py")
+ci_linux = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci_linux)
+notes = []
+ci_linux.note = lambda *a: notes.append(a)
+# 1) 正常通过 + 已知失败 -> True
+ok_log = (
+    "     Running tests/sample.rs (target/debug/deps/sample-1)\n"
+    "running 2 tests\n"
+    "test good_case ... ok\n"
+    "test missing ... FAILED\n"
+    "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    "error: 1 target failed:\n"
+    "    `-p a --test sample`\n"
+)
+assert ci_linux.compare(101, ok_log, {("sample", "missing"): "known"}) is True, "linux-06 A2 known failure should pass"
+# 2) 崩溃（无 test result 汇总） -> False
+crash_log = (
+    "     Running tests/broken.rs (target/debug/deps/broken-1)\n"
+    "running 1 test\n"
+)
+assert ci_linux.compare(101, crash_log, {}) is False, "linux-06 A2 crash without summary must fail"
+# 3) cargo 报告 2 个失败目标但日志仅见 1 个 -> False
+mismatch_log = (
+    "     Running tests/sample.rs (target/debug/deps/sample-1)\n"
+    "running 1 test\n"
+    "test missing ... FAILED\n"
+    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    "error: 2 targets failed:\n"
+    "    `-p a --test sample`\n"
+)
+assert ci_linux.compare(101, mismatch_log, {("sample", "missing"): "known"}) is False, "linux-06 A2 failed target count mismatch must fail"
+print("LINUX02_AND_06_PY_OK")
 "##;
     let r_lp = Command::new(py_cmd)
         .arg("-X")
