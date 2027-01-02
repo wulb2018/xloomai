@@ -494,7 +494,15 @@ if hits:
     );
 
     // --- linux-02 A2–A5: linux_package.py check & pack 全部正反例 ---
-    let commit = "191b8344c7939a1fe0014fe8b222fb30789a386b";
+    // 使用当前仓库 HEAD，确保在浅克隆（如 GitHub Actions fetch-depth: 1）下 git show 可查到提交时间。
+    let rev = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(rev.status.success(), "git rev-parse HEAD 失败");
+    let commit_owned = String::from_utf8_lossy(&rev.stdout).trim().to_string();
+    let commit = commit_owned.as_str();
     let lp_script = root.join("tools").join("release").join("linux_package.py");
     let py_driver = r##"
 import hashlib, io, json, pathlib, subprocess, sys, tarfile
