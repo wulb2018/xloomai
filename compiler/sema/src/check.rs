@@ -1546,7 +1546,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     }
                     parts.push(t);
                 }
-                self.fit_declared(&r.name, &parts, r.fields.first().map(|f| &f.name));
+                self.fit_declared(&r.name, &parts, r.fields.iter().map(|f| &f.name));
             }
             ItemKind::Choice(c) => {
                 let g: Vec<String> = c.generics.iter().map(|g| g.name.name.clone()).collect();
@@ -1557,11 +1557,11 @@ impl<'c, 'w> Fx<'c, 'w> {
                         parts.push(t);
                     }
                 }
-                self.fit_declared(&c.name, &parts, c.variants.iter().flat_map(|v| v.fields.iter().flatten()).next().map(|p| &p.name));
+                self.fit_declared(&c.name, &parts, c.variants.iter().flat_map(|v| v.fields.iter().flatten()).map(|p| &p.name));
             }
             ItemKind::Distinct(d) => {
                 let t = self.conv(self.f, &d.ty, &[], true);
-                self.fit_declared(&d.name, &[t], None);
+                self.fit_declared(&d.name, &[t], std::iter::empty());
             }
             ItemKind::Membrane(mb) => self.membrane_decl(mb),
             ItemKind::Fn(fd) => self.fn_decl(fd, false),
@@ -5425,7 +5425,7 @@ mod tests {
             "record Node {\n    next: Node\n}\nrecord Uses {\n    bad: Node\n}\n",
             "choice Loop {\n    a(next: Loop)\n    b(other: Loop)\n}\n",
             "record Box[T] {\n    v: T\n}\n\nrecord C {\n    c: Box[Box[C]]\n}\n",
-
+            "record Many[T] {\n    item: T\n    next: Many[I64]\n}\n",
             "distinct D = Option[D]\n",
         ];
         for (i, text) in bad.iter().enumerate() {
@@ -5433,6 +5433,8 @@ mod tests {
         }
         let pair = "record A {\n    b: Option[B]\n}\n\nrecord B {\n    a: A\n}\n";
         assert!(codes("endless_pair", pair).is_empty());
+        let cycle = "record A {\n    b: B\n}\nrecord B {\n    a: A\n}\nrecord Uses {\n    a: A\n}\n";
+        assert_eq!(codes("required_pair", cycle), ["X0326", "X0326"]);
         let deep = "record Deep[T] {\n    d: Result[Deep[List[T]], String]\n}\n\nrecord Uses {\n    d: Deep[I64]\n}\n";
         assert_eq!(codes("growing", deep), ["X0329"]);
         let good = "record Tree {\n    kids: List[Tree]\n    named: Map[String, Tree]\n    pair: Pair[Pair[I64]]\n}\n\nrecord Pair[T] {\n    a: T\n    b: Option[T]\n}\n";

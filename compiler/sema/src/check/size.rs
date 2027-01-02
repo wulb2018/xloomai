@@ -400,13 +400,13 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     /// 只找构造时必经的边，经过 Option、List 或 Map 的路径不构成这种环。
-    fn required_cycle(&mut self, start: &TypeId) -> bool {
-        let mut todo = vec![Ty::Adt(start.clone(), Vec::new())];
+    fn required_cycle(&mut self, start: &TypeId, part: &Ty) -> bool {
+        let mut todo = vec![part.clone()];
         let mut visited = HashSet::new();
         while let Some(t) = todo.pop() {
             match t {
                 Ty::Adt(id, args) => {
-                    if &id == start && !visited.is_empty() { return true }
+                    if &id == start { return true }
                     todo.extend(args);
                     if !visited.insert(id.clone()) { continue }
                     let args = self.adt_generics(&id).into_iter().map(Ty::Param).collect::<Vec<_>>();
@@ -427,29 +427,31 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     /// 只有绕回自己的声明才报错，单纯用到了坏类型的不跟报。
-    pub(super) fn uninhabited(&mut self, name: &Ident, part: Option<&Ident>, pos: Pos) -> bool {
+    fn uninhabited<'p>(&mut self, name: &Ident, parts: &[Ty], mut fields: impl Iterator<Item = &'p Ident>) -> bool {
+        let pos = name.pos;
         let id = TypeId { m: self.m, name: name.name.clone() };
         let t = Ty::Adt(id.clone(), self.adt_generics(&id).into_iter().map(Ty::Param).collect());
-        if !self.boxed(&t) { return false }
+        // 构造性看声明，不看布局。例如 N[T] 必须先有 N[I64]，只有后者本身会装盒。
         let mut make = std::mem::take(&mut self.cx.sizes.borrow_mut().make);
         let ok = make.solve(self, &t);
         self.cx.sizes.borrow_mut().make = make;
         match ok {
             Some(true) => return false,
-            Some(false) if !self.required_cycle(&id) => return false,
             None => self.report(diag("X0329", pos, format!("`{}` needs more than {MAX_INSTANCES} combinations of type arguments", name.name)).hint(SMALLER)),
             Some(false) => {
                 let n = &name.name;
-                let field = part.map_or("next", |p| &p.name);
+                let Some(i) = parts.iter().position(|part| self.required_cycle(&id, part)) else { return false };
+                let field = fields.nth(i).map_or("next", |p| &p.name);
+                let ty = &parts[i];
                 self.report(diag("X0326", pos, format!("no value of `{n}` can ever be made: making one needs another `{n}` first"))
-                    .hint(format!("make it optional, such as `{field}: Option[{n}]`, or use a list")));
+                    .hint(format!("make it optional, such as `{field}: Option[{ty}]`, or use a list")));
             }
         }
         true
     }
 
     /// 声明的记录、选择、区分类型，不看类型参数会是什么。`parts`：各个字段的类型。
-    pub(super) fn fit_declared(&mut self, name: &Ident, parts: &[Ty], field: Option<&Ident>) {
+    pub(super) fn fit_declared<'p>(&mut self, name: &Ident, parts: &[Ty], fields: impl Iterator<Item = &'p Ident>) {
         let id = TypeId { m: self.m, name: name.name.clone() };
         let t = Ty::Adt(id.clone(), self.adt_generics(&id).into_iter().map(Ty::Param).collect());
         if let Some(again) = self.unfolds(&t) {
@@ -473,7 +475,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         if self.cx.sizes.borrow().rings.contains(&id) {
             self.report(diag("X0326", name.pos, format!("`{}` contains another `{}`, so a value would never end", name.name, name.name))
                 .hint("make one of them a list, such as `List[T]`"));
-        } else if !self.uninhabited(name, field, name.pos) && big && !parts.iter().any(|p| self.too_big(p)) {
+        } else if !self.uninhabited(name, parts, fields) && big && !parts.iter().any(|p| self.too_big(p)) {
             let why = self.size(&t).why();
             self.report(diag("X0329", name.pos, format!("`{}` {why}", name.name)).hint(SMALLER));
         }
