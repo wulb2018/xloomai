@@ -1758,9 +1758,11 @@ impl Runtime {
                 let handles: Vec<_> = ids
                     .chunks(chunk)
                     .map(|part| {
-                        sc.spawn(move || {
-                            part.iter().map(|id| self.run_step(*id)).collect::<Vec<_>>()
-                        })
+                        x_execution::thread("x-activate")
+                            .spawn_scoped(sc, move || {
+                                part.iter().map(|id| self.run_step(*id)).collect::<Vec<_>>()
+                            })
+                            .expect("the host cannot start a new thread")
                     })
                     .collect();
                 handles

@@ -490,9 +490,17 @@ fn main() -> ExitCode {
 }
 
 fn launch(actions: Vec<Action>, config: Config, inside: Vec<start::Woven>) -> ExitCode {
-    match run(actions, config, inside) {
-        Ok(code) => code,
+    let main = match x_runtime::thread("x-main").spawn(move || run(actions, config, inside)) {
+        Ok(main) => main,
         Err(e) => {
+            eprintln!("{}: cannot start the main thread: {e}", name());
+            return ExitCode::FAILURE;
+        }
+    };
+    match main.join() {
+        Err(_) => ExitCode::from(101),
+        Ok(Ok(code)) => code,
+        Ok(Err(e)) => {
             eprintln!("{}: {e}", name());
             ExitCode::FAILURE
         }

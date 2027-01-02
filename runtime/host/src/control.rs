@@ -676,7 +676,7 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
     let started = thread::scope(|scope| {
         let host = &host;
         // 换线、启动和报告都可能要等，所以收命令不能放在主线程上。
-        let commands = thread::Builder::new().spawn_scoped(scope, move || {
+        let commands = x_runtime::thread("x-control").spawn_scoped(scope, move || {
             let lines = read_lines();
             while !console.stopping() {
                 let line = match lines.recv_timeout(TICK) {
@@ -700,7 +700,7 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
                     *console.stop.lock().unwrap() = Some(id);
                     break;
                 }
-                let spawned = thread::Builder::new().spawn_scoped(scope, move || host.handle(req));
+                let spawned = x_runtime::thread("x-request").spawn_scoped(scope, move || host.handle(req));
                 if let Err(e) = spawned {
                     console.error(&id, &format!("the host cannot start a new thread: {e}"));
                 }

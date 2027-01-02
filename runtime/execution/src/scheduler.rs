@@ -46,7 +46,7 @@ fn work(name: String) -> std::io::Result<()> {
         }
         SPARE.fetch_add(1, Ordering::Relaxed);
     };
-    let thread = thread::Builder::new().name(format!("x-worker-{name}"));
+    let thread = crate::thread(format!("x-worker-{name}"));
     thread.spawn(work).map(drop)
 }
 

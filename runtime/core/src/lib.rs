@@ -76,6 +76,7 @@ pub use runtime::{
 };
 pub use tools::{CallError, ToolRef};
 pub use x_execution::{
+    set_stack, stack, thread,
     Access, Branch, Budget, Effects, Field, GroupError, OverBudget, Owner, QueueError, ValueId,
 };
 
