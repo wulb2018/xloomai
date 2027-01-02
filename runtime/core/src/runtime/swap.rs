@@ -192,7 +192,9 @@ impl Refusal {
 pub(super) fn read(images: &Images, file: &Path) -> Result<Prepared, Refusal> {
     let bytes = std::fs::read(file).map_err(|_| Refusal::Missing)?;
     std::thread::scope(|s| {
-        s.spawn(|| images.prepare_bytes(&bytes, file))
+        x_execution::thread("x-image")
+            .spawn_scoped(s, || images.prepare_bytes(&bytes, file))
+            .map_err(|e| Reject::Image(format!("the host cannot start a new thread: {e}")))?
             .join()
             .unwrap_or_else(|_| Err("image verification stopped unexpectedly".into()))
     })

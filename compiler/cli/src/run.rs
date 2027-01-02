@@ -14,6 +14,7 @@ use crate::{check_and_lower, display, Show};
 
 /// 原样交给宿主的选项，每个后面跟一个值。
 pub(crate) const FOR_HOST: &[&str] = &[
+    "--stack", "--memory",
     "--allow-net", "--allow-key", "--allow-read", "--allow-write", "--allow-program", "--allow-project",
     "--allow-manage", "--allow-reweave", "--allow-insert", "--allow-console", "--allow-env", "--key-group", "--listen", "--state", "--versions", "--wait-ms",
 ];
@@ -42,6 +43,9 @@ fn read_args(args: &[String]) -> Result<Args, String> {
         let value = || args.get(i + 1).cloned().ok_or(format!("{a} needs a value after it"));
         match a {
             _ if FOR_HOST.contains(&a) => {
+                if matches!(a, "--stack" | "--memory") {
+                    x_seal::size(a, args.get(i + 1).map_or("", String::as_str))?;
+                }
                 out.host.extend([a.to_string(), value()?]);
                 i += 1;
             }

@@ -469,7 +469,8 @@ if hits:
     print('\n'.join(hits))
     sys.exit(1)
 "#;
-    let r_scan = Command::new("python")
+    let py_cmd = if cfg!(windows) { "python" } else { "python3" };
+    let r_scan = Command::new(py_cmd)
         .arg("-X")
         .arg("utf8")
         .arg("-c")
@@ -617,7 +618,7 @@ rp_bad = run_lp("pack", good, commit, stage, tmp / "bad.tar.gz")
 assert rp_bad.returncode != 0, "A5 README with glibc 2.34 should fail pack"
 print("LINUX02_PY_OK")
 "##;
-    let r_lp = Command::new("python")
+    let r_lp = Command::new(py_cmd)
         .arg("-X")
         .arg("utf8")
         .arg("-c")

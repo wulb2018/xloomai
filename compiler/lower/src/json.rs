@@ -534,7 +534,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 一个对象，字段写进以 `base` 开头的值。
-    fn jdec_fields(&mut self, d: &Dec, base: Value, fs: &[FieldOf<'w>]) {
+    fn jdec_fields(&mut self, d: &Dec, base: Value, fs: &[FieldOf<'w>], record: Option<&Ty>) {
         let c = d.c;
         let seen = self.b.slot(fs.len() as u64, 1);
         self.each_item(d, b'{', "an object", |me| {
@@ -571,14 +571,20 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             me.b.switch_to(next);
         });
-        // 没有写的字段：Option 是 none，别的报错。
+        // 缺字段先补默认值，显式的 null 已在读键时处理。
         for (i, (f, _)) in fs.iter().enumerate() {
             let has = self.b.load(MType::I8, seen, i as i64);
             let absent = self.b.blk("absent");
             let next = self.b.blk("present");
             self.b.brif(has, next, &[], absent, &[]);
             self.b.switch_to(absent);
-            if matches!(f.ty, Ty::Opt(_)) {
+            if let Some(v) = record.and_then(|t| self.field_default(t, i, &f.ty)) {
+                self.check_written(v.v, &f.ty, fs[i].1, &format!("field `{}`", f.name));
+                let val = self.owned(v, &f.ty);
+                let a = self.b.padd(base, f.off as i64);
+                self.store_val(a, val, &f.ty);
+                self.b.jump(next, &[]);
+            } else if matches!(f.ty, Ty::Opt(_)) {
                 let z = self.b.i32(0);
                 self.b.store(z, base, f.off as i64);
                 self.b.jump(next, &[]);
@@ -698,7 +704,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 在当前函数里读一个对象的字段，失败时跳到单独的块。返回（失败的块，成功的块）。
     fn fields_fn(&mut self, base: Value, d: &Dec, fs: &[FieldOf<'w>]) -> (Bid, Bid) {
         let inner = Dec { owner: d.owner, c: d.c, bad: self.b.blk("branch_bad") };
-        self.jdec_fields(&inner, base, fs);
+        self.jdec_fields(&inner, base, fs, None);
         let ok = self.b.blk("branch_ok");
         self.b.jump(ok, &[]);
         (inner.bad, ok)
@@ -715,7 +721,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             (Some(DefKind::Record), Shape::Record(fs), Some(ItemKind::Record(r))) => {
                 let fs: Vec<FieldOf<'w>> = fs.iter().cloned().zip(r.fields.iter().map(|f| Some(&f.ty))).collect();
-                self.jdec_fields(d, out, &fs);
+                self.jdec_fields(d, out, &fs, Some(t));
             }
             _ if self.is_json_value(id) => self.jdec_value(d, out, t),
             (Some(DefKind::Choice), Shape::Tagged { variants, .. }, Some(ItemKind::Choice(c))) => {

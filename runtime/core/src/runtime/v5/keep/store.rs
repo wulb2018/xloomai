@@ -118,7 +118,7 @@ fn encode(name: &str, snapshot: &Snapshot) -> Result<(String, Vec<u8>), String> 
 fn decode(
     name: &str,
     file: &[u8],
-    live: &Arc<AtomicUsize>,
+    live: &Arc<Meter>,
 ) -> Result<(String, Arc<Snapshot>), String> {
     let rest = file
         .strip_prefix(TITLE)
@@ -143,7 +143,7 @@ fn decode(
     while !rest.is_empty() {
         let (name, ty) = (next_text(&mut rest)?, next_text(&mut rest)?);
         let (shape, data) = (next_text(&mut rest)?, next(&mut rest)?);
-        let heap = Heap::new(live.clone());
+        let heap = Heap::new(live.copies());
         let coder = Coder::new(&unit.types, &ty)?;
         let addr = coder
             .decode(data.into(), &heap)
@@ -199,7 +199,7 @@ impl Store {
     pub(super) fn load(
         &self,
         name: &str,
-        live: &Arc<AtomicUsize>,
+        live: &Arc<Meter>,
     ) -> Result<Option<Arc<Snapshot>>, String> {
         let fresh = |s: &BTreeMap<String, Shelf>| s.get(name)?.fresh.clone();
         // 刚取出来还没写的更新。

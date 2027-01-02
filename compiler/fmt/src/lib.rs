@@ -197,6 +197,14 @@ mod tests {
 
     /// 折开参数表时，lambda 参数之间和 `within` 预算里的逗号不隔开各项。
     #[test]
+    fn labelled_for_with_step() {
+        let src = "fn f(xs:List[I64]){\n    outer :for i,x in xs{\n        for _ in (0..i).reversed() step 2{\n            continue outer\n        }\n    }\n}\n";
+        let out = fmt(src);
+        assert!(out.contains("outer: for i, x in xs {\n        for _ in (0..i).reversed() step 2 {\n            continue outer\n"));
+        assert_eq!(fmt(&out), out);
+    }
+
+    #[test]
     fn inner_commas_do_not_split_items() {
         let src = "fn f() {\n    g(\n        f: |a, b| a + b,\n        c: pay h() within 1s, 5tok,\n    )\n}\n";
         assert_eq!(fmt(src), src);

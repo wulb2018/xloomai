@@ -459,6 +459,8 @@ struct Fx<'c, 'w> {
     m: ModId,
     inf: Infer,
     scopes: Vec<Vec<Local>>,
+    /// 当前式子中实际省略的字段，每次使用都计入展开长度。
+    defaults: Vec<Key>,
     /// 只对含 resource 声明的最外层语句块做一次控制流检查。
     block_depth: usize,
     has_resources: bool,
@@ -529,6 +531,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             m: cx.w.files.get(f).map_or(0, |x| x.module),
             inf: Infer::default(),
             scopes: vec![Vec::new()],
+            defaults: Vec::new(),
             block_depth: 0,
             has_resources: false,
             gens: Vec::new(),
@@ -1474,6 +1477,28 @@ impl<'c, 'w> Fx<'c, 'w> {
                 let mut endless = false;
                 for fl in &r.fields {
                     let t = self.conv(self.f, &fl.ty, &g, true);
+                    if let Some(value) = &fl.default {
+                        self.const_expr(self.f, key(value), value, Some(t.clone()), None);
+                        self.long_const(key(value), &fl.name, true);
+                        if self.cx.consts.borrow().loops.contains(&key(value)) {
+                            self.report(diag("X0327", fl.name.pos, format!("the default of field `{}` uses itself in a circle, so it cannot be computed", fl.name.name))
+                                .hint("write one of these defaults as an actual value"));
+                        }
+                        let mut generic = false;
+                        t.walk(&mut |part| generic |= matches!(part, Ty::Param(_)));
+                        let empty = match &strip_paren(value).kind {
+                            ExprKind::Name(n) => n == "none",
+                            ExprKind::List(items) => items.is_empty(),
+                            ExprKind::Call { callee, args } if args.is_empty() => path_of(callee)
+                                .is_some_and(|p| p.len() == 2 && p[0].name == "Map" && p[1].name == "new"),
+                            _ => false,
+                        };
+                        if generic && !empty {
+                            self.report(diag("X0320", value.pos, "a field whose type uses a type parameter can only default to `none`, `[]` or `Map.new()`"));
+                        } else {
+                            self.check(value, &t);
+                        }
+                    }
                     endless |= self.endless(&r.name, Some(&fl.name), &t, fl.ty.pos);
                     parts.push(t);
                 }
@@ -1855,7 +1880,7 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     fn diverges(b: &Block) -> bool {
         b.stmts.iter().any(|s| match &s.kind {
-            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
+            StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) => true,
             StmtKind::Expr { expr, undo: None } => Self::expr_diverges(expr),
             StmtKind::Hold(body) => Self::diverges(body),
             StmtKind::If { arms, else_: Some(e) } => arms.iter().all(|(_, b)| Self::diverges(b)) && Self::diverges(e),
@@ -1898,12 +1923,16 @@ impl<'c, 'w> Fx<'c, 'w> {
     /// 模块（第 `file` 个文件里的）或这根线的常量的类型。没写类型就看值；值里可以用到别的常量。
     fn const_ty(&mut self, file: FileId, c: &'w ConstDecl, strand: Option<StrandCx<'w>>) -> Ty {
         let declared = c.ty.as_ref().map(|t| self.conv(file, t, &[], false));
-        let lit = lit_default(&c.value);
+        self.const_expr(file, key(c), &c.value, declared, strand)
+    }
+
+    /// 顶层常量和字段默认值共用展开栈。默认值按声明处的表达式记，不按实例记。
+    fn const_expr(&mut self, file: FileId, k: Key, value: &'w Expr, declared: Option<Ty>, strand: Option<StrandCx<'w>>) -> Ty {
+        let lit = lit_default(value);
         if lit != Ty::Unknown {
             return declared.unwrap_or(lit);
         }
         let cx = self.cx;
-        let k = key(c);
         {
             let mut cs = cx.consts.borrow_mut();
             if let Some(t) = cs.done.get(&k) {
@@ -1921,15 +1950,15 @@ impl<'c, 'w> Fx<'c, 'w> {
         fx.strand = strand;
         let t = match declared {
             Some(d) => {
-                fx.check(&c.value, &d);
+                fx.check(value, &d);
                 d
             }
             None => {
-                let t = fx.expr(&c.value, None);
+                let t = fx.expr(value, None);
                 fx.zonk(&t).map(&|x| matches!(x, Ty::Var(_)).then_some(Ty::Unknown))
             }
         };
-        fx.const_len(c);
+        fx.const_len(k);
         let mut cs = cx.consts.borrow_mut();
         cs.doing.pop();
         cs.done.insert(k, t.clone());
@@ -1944,7 +1973,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     fn const_decl(&mut self, c: &'w ConstDecl, local: bool) {
         if !local {
             self.strand_const(c);
-            self.long_const(c);
+            self.long_const(key(c), &c.name, false);
             if self.cx.consts.borrow().loops.contains(&key(c)) {
                 self.report(
                     diag("X0327", c.name.pos, format!("the value of constant `{}` uses the constant itself in a circle, so it cannot be computed", c.name.name)).hint("write one of these constants as an actual value"),
@@ -2013,6 +2042,28 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     fn stmt(&mut self, s: &'w Stmt) {
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                let t = self.expr(value, None);
+                let t = self.zonk(&t);
+                let before = self.diags.len();
+                let checked = self.pattern(pat, &t);
+                if self.diags.len() == before && !matches!(t, Ty::Unknown | Ty::Never) {
+                    let mut todo = vec![pat];
+                    while let Some(p) = todo.pop() {
+                        match p {
+                            Pattern::Record { .. } => todo.extend(p.parts()),
+                            Pattern::Wild(_) => {}
+                            Pattern::Name { .. } if matches!(self.typed.pats.get(&key(p)), Some(PatRef::Bind)) => {}
+                            _ => {
+                                let w = exhaust::missing(&[checked], &t, &mut |t| self.kinds(t)).unwrap_or(Pat::Wild);
+                                self.report(diag("X0310", p.pos(), format!("match does not handle `{w}`"))
+                                    .hint("use `match` when the value may not fit"));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             StmtKind::Const(c) => self.const_decl(c, true),
             StmtKind::Var { name, ty, value } => {
                 let gn = self.gen_names();
@@ -2041,8 +2092,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     self.block(b);
                 }
             }
-            StmtKind::For { var, iter, body } => self.for_(var, iter, body),
-            StmtKind::While { cond, body } => {
+            StmtKind::For(f) => self.for_(f),
+            StmtKind::While { cond, body, .. } => {
                 self.push();
                 self.cond(cond);
                 self.loops += 1;
@@ -2059,9 +2110,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             StmtKind::Hold(b) => self.block(b),
             StmtKind::During(d) => self.during_block(d),
             StmtKind::Return(v) => self.ret(v.as_ref(), s.pos),
-            StmtKind::Break | StmtKind::Continue => {
-                if self.loops == 0 {
-                    let kw = if matches!(s.kind, StmtKind::Break) { "break" } else { "continue" };
+            StmtKind::Break(label) | StmtKind::Continue(label) => {
+                if label.is_none() && self.loops == 0 {
+                    let kw = if matches!(s.kind, StmtKind::Break(_)) { "break" } else { "continue" };
                     self.report(diag("X0342", s.pos, format!("`{kw}` can only be used in for / while")).hint("to end the function use return"));
                 }
             }
@@ -2108,7 +2159,9 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.body = Body { pay: saved.pay, fire: saved.fire, reweave: saved.reweave, strand_code: saved.strand_code, ..Body::new(Kind::Apply, Ty::Unit) };
                 self.push();
                 self.bind(&binding.name, t, false, "an apply binding");
+                let saved_loops = std::mem::take(&mut self.loops);
                 self.block(body);
+                self.loops = saved_loops;
                 self.pop();
                 self.body = saved;
             }
@@ -2198,51 +2251,84 @@ impl<'c, 'w> Fx<'c, 'w> {
         );
     }
 
-    fn for_(&mut self, var: &'w Ident, iter: &'w Expr, body: &'w Block) {
+    fn for_(&mut self, f: &'w ForLoop) {
+        let iter = &f.iter;
+        let body = &f.body;
         let many = self.many_iter(iter);
         if let Some(k) = &many {
             self.typed.many.insert(key(iter), k.clone());
             self.handle_base(iter);
         }
-        let vt = match &iter.kind {
-            ExprKind::Binary { op: BinOp::Range | BinOp::RangeIncl, lhs, rhs } => {
-                let (l, r) = self.operands(lhs, rhs, None);
-                if self.same(&l, &r, iter.pos) {
-                    let z = self.zonk(&l);
-                    if !matches!(z, Ty::Int(_) | Ty::Unknown) {
-                        self.report(diag("X0320", iter.pos, format!("both ends of a range must be integers, this is {z}")));
+        let mut second = Ty::Unknown;
+        let range = for_range(iter);
+        let vt = if let Some(ForRange { lo: lhs, hi: rhs, .. }) = range {
+            if f.second.is_some() {
+                self.report(diag("X0320", iter.pos, "a range gives one value at a time, so it takes one name"));
+            }
+            let (l, r) = self.operands(lhs, rhs, None);
+            if self.same(&l, &r, iter.pos) {
+                let z = self.zonk(&l);
+                if !matches!(z, Ty::Int(_) | Ty::Unknown) {
+                    self.report(diag("X0320", iter.pos, format!("both ends of a range must be integers, this is {z}")));
+                }
+                z
+            } else {
+                Ty::Unknown
+            }
+        } else {
+            let t = self.expr(iter, None);
+            match self.zonk(&t) {
+                Ty::List(x) if f.second.is_some() => {
+                    second = *x;
+                    I64
+                }
+                Ty::List(x) => *x,
+                Ty::Map(k, v) if f.second.is_some() => {
+                    second = *v;
+                    *k
+                }
+                t @ Ty::Iface(_) if many.is_some() => {
+                    if f.second.is_some() {
+                        self.report(diag("X0320", iter.pos, "a dependency with many strands takes one name"));
                     }
-                    z
-                } else {
+                    t
+                }
+                Ty::Unknown | Ty::Never => Ty::Unknown,
+                Ty::Map(..) => {
+                    self.report(diag("X0320", iter.pos, "for cannot go over a Map directly").hint("write `for key, value in m`, or go over `m.keys()` or `m.values()`"));
+                    Ty::Unknown
+                }
+                Ty::Str => {
+                    self.report(diag("X0320", iter.pos, "for cannot go over a String directly").hint("to go over the characters use `s.chars()`"));
+                    Ty::Unknown
+                }
+                other => {
+                    self.report(diag("X0320", iter.pos, format!("for can only go over a List, a Map or a range (a..b), this is {other}")));
                     Ty::Unknown
                 }
             }
-            _ => {
-                let t = self.expr(iter, None);
-                match self.zonk(&t) {
-                    Ty::List(x) => *x,
-                    t @ Ty::Iface(_) if many.is_some() => t,
-                    Ty::Unknown | Ty::Never => Ty::Unknown,
-                    Ty::Map(..) => {
-                        self.report(diag("X0320", iter.pos, "for cannot go over a Map directly").hint("go over `m.keys()` or `m.values()`"));
-                        Ty::Unknown
-                    }
-                    Ty::Str => {
-                        self.report(diag("X0320", iter.pos, "for cannot go over a String directly").hint("to go over the characters use `s.chars()`"));
-                        Ty::Unknown
-                    }
-                    other => {
-                        self.report(diag("X0320", iter.pos, format!("for can only go over a List or a range (a..b), this is {other}")));
-                        Ty::Unknown
-                    }
+        };
+        if let Some(step) = &f.step {
+            if range.is_none() {
+                self.report(diag("X0320", step.pos, "`step` only works on a range"));
+                self.expr(step, None);
+            } else {
+                self.check(step, &vt);
+                if lit_value(step).is_some_and(|n| n <= 0) {
+                    self.report(diag("X0320", step.pos, "`step` must be greater than 0"));
                 }
             }
-        };
+        }
         self.loops += 1;
         self.push();
-        self.bind(&var.name, vt, false, "a for variable");
-        if let Some(l) = self.scopes.last_mut().and_then(|s| s.last_mut()) {
-            l.many = many;
+        if let Some(var) = &f.first {
+            self.bind(&var.name, vt, false, "a for variable");
+            if let Some(l) = self.scopes.last_mut().and_then(|s| s.last_mut()) {
+                l.many = many;
+            }
+        }
+        if let Some(Some(var)) = &f.second {
+            self.bind(&var.name, second, false, "a for variable");
         }
         self.block(body);
         self.pop();
@@ -2338,7 +2424,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
         let pt = self.expr(place, None);
         if let ExprKind::Index { base, .. } = &place.kind {
-            if self.typed.types.get(&key(base)).cloned().is_some_and(|t| self.zonk(&t) == Ty::Bytes) {
+            if self.typed.types.get(&key(&**base)).cloned().is_some_and(|t| self.zonk(&t) == Ty::Bytes) {
                 self.report(
                     diag("X0712", place.pos, "the contents of a Bytes value cannot be changed")
                         .hint("collect the bytes in a `List[U8]`, change that, then write `Bytes.of(list)`"),
@@ -2885,7 +2971,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     t => Ty::list(t),
                 }
             }
-            ExprKind::Record { ty, fields } => self.record(ty, fields, exp, e.pos),
+            ExprKind::Record { ty, fields, rest } => self.record(ty, fields, rest.as_deref(), exp, e.pos),
             ExprKind::Lambda { params, body } => self.lambda(params, body, exp, e.pos),
             ExprKind::If { arms, else_ } => {
                 let mut result = exp.cloned();
@@ -3203,7 +3289,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
-    fn record(&mut self, ty: &'w [Ident], fields: &'w [(Ident, Expr)], exp: Option<&Ty>, pos: Pos) -> Ty {
+    fn record(&mut self, ty: &'w [Ident], fields: &'w [(Ident, Expr)], rest: Option<&'w Expr>, exp: Option<&Ty>, pos: Pos) -> Ty {
         let gn = self.gen_names();
         let (m, d) = match self.head(self.f, ty, &gn) {
             Head::Def(m, d) if d.kind == DefKind::Record => (m, d),
@@ -3214,13 +3300,16 @@ impl<'c, 'w> Fx<'c, 'w> {
                 return Ty::Unknown;
             }
         };
-        let _ = d;
+        let ItemKind::Record(record) = self.cx.item(&d) else { return Ty::Unknown };
         let id = TypeId { m, name: ty.last().expect("a type path has at least one part").name.clone() };
         let n = self.adt_generics(&id).len();
         let args: Vec<Ty> = (0..n).map(|_| self.inf.fresh()).collect();
         let me = Ty::Adt(id.clone(), args.clone());
         if let Some(x) = exp {
             self.inf.try_unify(&me, x);
+        }
+        if let Some(old) = rest {
+            self.check(old, &me);
         }
         let decl = self.record_fields(&id, &args).unwrap_or_default();
         let mut seen: Vec<&str> = Vec::new();
@@ -3241,7 +3330,27 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
             }
         }
-        let missing: Vec<&str> = decl.iter().filter(|(n, _)| !seen.contains(&n.as_str())).map(|(n, _)| n.as_str()).collect();
+        if let Some(old) = rest {
+            if record.fields.iter().all(|f| seen.contains(&f.name.name.as_str())) {
+                self.report(diag("X0204", old.pos, "every field is given, so `..` adds nothing"));
+            }
+            return self.zonk(&me);
+        }
+        let mut missing = Vec::new();
+        for field in &record.fields {
+            if seen.contains(&field.name.name.as_str()) {
+                continue;
+            }
+            if let Some(default) = &field.default {
+                if !self.cx.consts.borrow().doing.is_empty() {
+                    let ty = self.conv(d.file, &field.ty, &self.adt_generics(&id), false);
+                    self.const_expr(d.file, key(default), default, Some(ty), None);
+                    self.defaults.push(key(default));
+                }
+            } else {
+                missing.push(field.name.name.as_str());
+            }
+        }
         if !missing.is_empty() {
             self.report(
                 diag("X0204", pos, format!("record `{}` is missing {}", id.name, missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ")))

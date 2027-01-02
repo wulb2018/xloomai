@@ -32,9 +32,33 @@ fn demo() -> String {
 }
 ```
 
-- 创建一个记录要写出全部字段。不知道的写 `none`（见 [第 4 章](04-errors.md)）。
+- 创建记录时，没设默认值的字段要写全。可选字段的值不知道时写 `none`（见 [第 4 章](04-errors.md)）。
 - `fn (b: Book) line()` 是给 `Book` 加的方法，用 `b.line()` 调用。会修改它的写 `(var b: Book)`。
 - 把记录赋给另一个变量，得到的是独立的一份，改一个不影响另一个。
+
+### 默认值、更新和拆开
+
+```x
+record Style {
+    color: String = "black"
+    width: F64 = 1.0
+    name: String
+}
+
+fn label() -> String {
+    const a = Style { name: "axis" }
+    const b = Style { width: 2.0, ..a }
+    const Style { color, width: w, .. } = b
+    return "\{color} \{w}"
+}
+```
+
+`a` 省略了颜色和宽度。`b` 只换了宽度，`a` 仍是原样。最后一行 `const` 把颜色取到 `color`，宽度取到 `w`，`..` 忽略剩下的字段。
+
+- 默认值和顶层常量能写的式子一样，每次创建记录重新求值。字段类型用到类型参数时，只能默认成 `none`、`[]` 或 `Map.new()`。
+- `..a` 写在最后，类型和类型参数都要相同。先求 `a`，再按声明次序算写出的字段，其他字段全部来自 `a`。
+- 在函数体里用 `const` 拆开。可以嵌套记录，用 `_` 忽略某个字段。需要匹配特定的值时用 `match`。
+- `json.decode` 和 `json.decode_strict` 在缺字段时才补默认值。写了 `null` 就按字段类型读。智能体调用工具时，参数里的记录仍要写全有默认值的字段。
 
 ## 选择：几种情况里的一种
 
@@ -177,7 +201,7 @@ fn report(entries: List[Entry]) -> String {
 - `group_by` 得到一张表：每个分类对应一个列表。表的用法见下一节。
 - `sorted_with(|a, b| ...)` 自己说谁排在前面，可以按几个条件排。
 - `slice(start: 2, end: 5)` 取一段，`chunks(3)` 每三项一块，`unique()` 去掉重复的，`partition(|x| ...)` 分成符合的 `matched` 和其余的 `rest`。
-- 遍历时要知道是第几项，写 `for p in xs.enumerate() {`，用 `p.index` 和 `p.value`。
+- 用 `for i, x in xs {` 同时取序号和值。`for i, c in s.chars() {` 按字符编号，从 0 开始。
 - `find` 找第一个符合的，`count` 数有几个，`min_by`、`max_by` 找最小、最大的一项。
 - 全部方法见[速查表](11-reference.md)。它们都得到新的结果，原来的列表不变。
 - 列表是一份内容，不是一个“指向”：`const old = xs` 以后再改 `xs`，`old` 不变。传给函数的也一样。
@@ -197,13 +221,13 @@ log("\{pears}")
 
 没有 `stock["梨"]` 这种写法，因为这个名字可能不存在。`keys()` 的顺序就是放进去的顺序。
 
-名字和值都要时，遍历 `entries()`；`map_values` 把每个值换成新的：
+两个名字分别接收键和值。循环按插入顺序遍历开始时的表，途中增删改都不影响这一遍。`map_values` 把每个值换成新的。
 
 ```x 语句
 var stock: Map[String, I64] = Map.new()
 stock.insert(key: "苹果", value: 3)
-for e in stock.entries() {
-    log("\{e.key} 有 \{e.value} 个")
+for name, count in stock {
+    log("\{name} 有 \{count} 个")
 }
 const doubled = stock.map_values(|n| n * 2)
 log("\{doubled}")

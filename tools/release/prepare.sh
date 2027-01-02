@@ -8,7 +8,7 @@ fi
 dest=$1
 mkdir -p "$dest/editors" "$dest/docs" "$dest/skills"
 cp LICENSE "$dest/"
-cp -r docs/manual "$dest/docs/"
+cp -r docs/manual docs/errors "$dest/docs/"
 cp -r skills/x-lang "$dest/skills/"
 cp -r spec "$dest/"
 node editors/vscode/pack.js "$dest/editors/x-lang.vsix"

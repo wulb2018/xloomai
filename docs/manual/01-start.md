@@ -155,6 +155,8 @@ Hello, Alan! This is greeting number 2.
 写一点 → x fmt 目录 → x check 目录 → 照提示改 → x test 目录 → x run 目录
 ```
 
+输入 `x explain X0320` 查看这个诊断的英文说明和修改示例，输入 `x explain` 列出所有编号。
+
 `x fmt` 把代码排整齐，`x check` 找错误。每个错误都有行号和编号，多数还告诉你怎么改。照别的语言的习惯写错了（`let`、`+=`、`print`、中文标点），它会说出 X 里怎么写；加上 `--fix`，这类能直接改的它就替你改好：
 
 ```text

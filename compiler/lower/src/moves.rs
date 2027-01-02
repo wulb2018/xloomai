@@ -84,6 +84,7 @@ impl<'w> Cx<'_, '_, 'w> {
             // 位置里读出来的，`return` 时会复制一份。
             ExprKind::Field { base, .. } if matches!(base.kind, ExprKind::SelfRef) => true,
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => new(self, base),
+            ExprKind::Record { .. } => true,
             ExprKind::Name(n) => {
                 if f.vars.contains(n.as_str()) {
                     return true;
@@ -179,12 +180,13 @@ impl<'w> Found<'w> {
                     self.block(&e.body);
                 }
             }
-            StmtKind::Set { value: e, .. } | StmtKind::Expr { expr: e, .. } => self.arms(e),
+            StmtKind::Unpack { value: e, .. } | StmtKind::Set { value: e, .. } | StmtKind::Expr { expr: e, .. } => self.arms(e),
             StmtKind::If { arms, else_ } => {
                 arms.iter().for_each(|(_, b)| self.block(b));
                 else_.iter().for_each(|b| self.block(b));
             }
-            StmtKind::For { body, .. } | StmtKind::While { body, .. } | StmtKind::Hold(body) => self.block(body),
+            StmtKind::For(f) => self.block(&f.body),
+            StmtKind::While { body, .. } | StmtKind::Hold(body) => self.block(body),
             StmtKind::Trial { body, otherwise } => {
                 self.block(body);
                 otherwise.iter().for_each(|b| self.block(b));

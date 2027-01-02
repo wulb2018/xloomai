@@ -32,9 +32,33 @@ fn demo() -> String {
 }
 ```
 
-- Creating a record means writing every field. Use `none` for what you do not know (see [chapter 4](04-errors.md)).
+- Supply each field that has no default. Use `none` for an unknown optional value (see [chapter 4](04-errors.md)).
 - `fn (b: Book) line()` adds a method to `Book`, called as `b.line()`. A method that modifies the record takes `(var b: Book)`.
 - Assigning a record to another variable gives you a separate copy. Changing one does not affect the other.
+
+### Defaults, updates and unpacking
+
+```x
+record Style {
+    color: String = "black"
+    width: F64 = 1.0
+    name: String
+}
+
+fn label() -> String {
+    const a = Style { name: "axis" }
+    const b = Style { width: 2.0, ..a }
+    const Style { color, width: w, .. } = b
+    return "\{color} \{w}"
+}
+```
+
+`a` uses both defaults. `b` changes the width and leaves `a` intact. The last `const` binds the color to `color` and the width to `w`. The final `..` ignores the remaining fields.
+
+- Defaults follow the rules for top-level constants and run each time you create a record. A field whose type uses a type parameter can only default to `none`, `[]` or `Map.new()`.
+- Put `..a` last. It must have the same type and type arguments. X evaluates `a` first, then the explicit fields in declaration order. All other fields come from `a`.
+- Unpack with `const` in a function body. You can nest records and ignore a field with `_`. Use `match` to test for a specific value.
+- `json.decode` and `json.decode_strict` use defaults for missing fields. An explicit `null` is a value and must fit the field type. Agents passing a record to a tool still need to supply fields with defaults.
 
 ## Choices: one of several cases
 
@@ -177,7 +201,7 @@ fn report(entries: List[Entry]) -> String {
 - `group_by` gives a map from each category to a list. The next section covers maps.
 - `sorted_with(|a, b| ...)` lets you say which item goes first, so you can sort by several things at once.
 - `slice(start: 2, end: 5)` takes part of a list, `chunks(3)` splits it into groups of three, `unique()` removes duplicates, and `partition(|x| ...)` splits it into `matched` and `rest`.
-- To know the position while looping, write `for p in xs.enumerate() {` and use `p.index` and `p.value`.
+- Write `for i, x in xs {` for the index and value. In `for i, c in s.chars() {` the index counts characters, starting at zero.
 - `find` returns the first match, `count` counts matches, and `min_by` and `max_by` return the smallest and largest item.
 - The [reference](11-reference.md) lists every method. Apart from the few marked there as modifying, they return a new result and leave the original list alone.
 - A list is a value, not a reference. After `const old = xs`, changing `xs` does not change `old`. The same goes for lists passed to functions.
@@ -197,13 +221,13 @@ log("\{pears}")
 
 There is no `stock["pear"]`, because the name might not be there. `keys()` returns names in the order they were added.
 
-When you need both the name and the value, loop over `entries()`. `map_values` replaces every value:
+To get both the name and the value, use two names. The loop visits the original entries in insertion order, even if the body changes the map. `map_values` replaces each value.
 
 ```x 语句
 var stock: Map[String, I64] = Map.new()
 stock.insert(key: "apple", value: 3)
-for e in stock.entries() {
-    log("\{e.key}: \{e.value} left")
+for name, count in stock {
+    log("\{name}: \{count} left")
 }
 const doubled = stock.map_values(|n| n * 2)
 log("\{doubled}")

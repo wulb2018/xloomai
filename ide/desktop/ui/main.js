@@ -38,7 +38,7 @@ function approvalText(page,prompt,extra=''){
   const {expires,evidence:{binding}}=page.offer;
   const expiry=new Date(expires).toLocaleString('zh-CN',{hour12:false});
   return binding.scope.app+' · '+prompt.title+'\n'+binding.purpose+extra+'\n\n'+prompt.policy+
-    '\n到期时间为 '+expiry+'，可在授权记录中撤销。';
+    `\n到期时间为 ${expiry}，可在授权记录中撤销。`;
 }
 let permissionRequest=0, permissionTicket=null, listingTicket=null;
 $('rememberListing').onclick=()=>{
@@ -275,7 +275,7 @@ function showResidents(rows) {
     return b;
   };
   $('contextMeter').hidden=true;
-  $('heading').textContent='常驻任务 · '+rows.length;
+  $('heading').textContent=`常驻任务 · ${rows.length}`;
   $('report').hidden=true;
   $('residentBoard').hidden=$('refreshResidents').hidden=false;
   if(!rows.length)list.textContent='暂无常驻任务。命令等待确认时，输入 /常驻 可查看转交说明。';
@@ -309,7 +309,7 @@ function showResidents(rows) {
         const buttons=document.createElement('div');
         buttons.className='row';
         const cancel=button('取消',()=>{prompt.remove();choose.focus();});
-        const accept=button('确认'+label,run);
+        const accept=button(`确认${label}`,run);
         accept.className='primary';
         buttons.append(cancel,accept);
         prompt.append(buttons);
@@ -636,9 +636,12 @@ function renderSurface(r){
   $('returnBase').textContent=back;
   $('parallelBack').textContent=back;
   let heading=title;
-  if(r.page.parallel)heading=(r.page.copyLabel||'并行')+' · 第 '+r.page.parallel+(r.page.copyLabel==='恢复副本'?' 次换版前':' 版')+' · '+title;
+  if(r.page.parallel){
+    const version=r.page.copyLabel==='恢复副本'?`第 ${r.page.parallel} 次换版前`:`第 ${r.page.parallel} 版`;
+    heading=(r.page.copyLabel||'并行')+' · '+version+' · '+title;
+  }
   $('pageName').textContent=heading;
-  $('pageName').title='应用信息 · '+r.text;
+  $('pageName').title=`应用信息 · ${r.text}`;
   $('releaseInfo').textContent=r.text;
   if(r.page.separate===true){
     mountView(doc.id);
@@ -803,12 +806,14 @@ $('copy').onclick = () => {
   if (ok) selection.removeAllRanges();
 };
 
+const modelNames = '模型|model';
+const modelCommand = new RegExp('^/(' + modelNames + ')(?=\\s|$)');
 function submit(value) {
   if(dialogue || calls.length)return;
   const line = value.trim();
   if (!line || state !== 'idle') return;
-  if(mode==='studio' && /^\/(模型|model)(?:\s|$)/.test(line)){
-    const name=line.replace(/^\/(模型|model)/,'').trim();
+  if(mode==='studio' && modelCommand.test(line)){
+    const name=line.replace(modelCommand,'').trim();
     settings();
     if(!name)return;
     const matches=Object.entries(config.profiles).filter(([,models])=>models.includes(name));
@@ -846,7 +851,7 @@ function enter() {
   if (state === 'busy' && mode === 'studio' && !input.value.trim().startsWith('/')) {
     queued += (queued ? '\n' : '') + input.value;
     input.value = '';
-    $('task').textContent = '已排队 · ' + queued;
+    $('task').textContent = `已排队 · ${queued}`;
   } else if (state === 'idle') {
     if (calls.length) return;
     if(dialogue){
@@ -907,7 +912,7 @@ const turn = dictation({
   render(r) {
     if (r.remaining!==undefined) {
       const seconds=Math.ceil(r.remaining/1000);
-      $('listening').textContent=seconds && seconds<=Math.min(3,config.pause-1) ? seconds+' 秒后结束' : '正在听';
+      $('listening').textContent=seconds && seconds<=Math.min(3,config.pause-1) ? `${seconds} 秒后结束` : '正在听';
       return;
     }
     const seconds=Math.floor(r.ms/1000), bars=$('wave').children;
@@ -923,7 +928,7 @@ const turn = dictation({
     if(capped)show('已到录音时长上限，请确认文字后发送。');
   },
   countdown(seconds) {
-    pane('pending');$('countdown').textContent=seconds+' 秒后发送 · Esc 保留';
+    pane('pending');$('countdown').textContent=`${seconds} 秒后发送 · Esc 保留`;
   },
   clear() { if(!$('pending').hidden)pane(); },
   submit:()=>enter(),
@@ -953,6 +958,12 @@ $('action').onclick = () => {
 
 windowChannel.receive( ({data:r}) => {
   switch (r.event) {
+    case 'language':
+      $('languageRow').hidden = !r.enabled;
+      $('language').disabled = false;
+      $('language').value = r.language;
+      $('languageHint').textContent = r.failed ? '无法保存语言设置，请重试。' : '重开 IDE 后生效。';
+      break;
     case 'writeReceipt': {
       const at=new Date().toLocaleString('zh-CN',{hour12:false});
       receipts.unshift(at+' · '+(r.confirmed?'已写入':'结果待核对')+'\n'+r.path+'\n'+r.detail);
@@ -990,14 +1001,14 @@ windowChannel.receive( ({data:r}) => {
         lockSettings(false);
         if (!$('setup').hidden) {
           settings(speech);
-          const notice = r.savedBackup ? '设置已重建。原文件备份在 ' + r.savedBackup : '设置已保存。';
+          const notice = r.savedBackup ? `设置已重建。原文件备份在 ${r.savedBackup}` : '设置已保存。';
           $('feedback').textContent = notice + (r.syncWarning ? ' 目录同步未确认。' : '');
         }
       }
       break;
     }
     case 'rebuilt':
-      $('feedback').textContent = '设置已重建。原文件备份在 ' + r.path;
+      $('feedback').textContent = `设置已重建。原文件备份在 ${r.path}`;
       break;
     case 'probe': probed(r); break;
     case 'level': case 'transcribing': case 'dictated': case 'dictation':
@@ -1049,9 +1060,9 @@ windowChannel.receive( ({data:r}) => {
         const inspect=stage==='inspect';
         $('permissionKind').value=prompt.kind;
         $('rememberListing').textContent=inspect?prompt.title:prompt.label;
-        const summary=d.app+' · '+d.server+' / '+d.tool+'\n'+d.command+'\n启动参数 '+JSON.stringify(d.argv)+'\n工具参数 '+JSON.stringify(d.args)+'\n结果发给 '+d.address+' 的 '+d.model;
+        const summary=d.app+' · '+d.server+' / '+d.tool+'\n'+d.command+`\n启动参数 ${JSON.stringify(d.argv)}\n工具参数 ${JSON.stringify(d.args)}\n结果发给 ${d.address} 的 ${d.model}`;
         const notice=prompt.policy;
-        const policy=inspect?'“核对工具”会先启动服务读取声明，不调用工具。':('服务声明只读、无破坏性且不访问外界。请独立核实，声明不保证实际行为。\n允许后，可重复启动此程序并调用同一工具和参数，直到 '+new Date(page.offer.expires).toLocaleString('zh-CN',{hour12:false})+'。停止运行会收回授权。');
+        const policy=inspect?'“核对工具”会先启动服务读取声明，不调用工具。':(`服务声明只读、无破坏性且不访问外界。请独立核实，声明不保证实际行为。\n允许后，可重复启动此程序并调用同一工具和参数，直到 ${new Date(page.offer.expires).toLocaleString('zh-CN',{hour12:false})}。停止运行会收回授权。`);
         show(summary+'\n\n'+notice+'\n'+policy+'\n“仅这次”按普通方式调用，不保存决定。\n程序 SHA-256 '+d.image+(declaration?'\n声明 SHA-256 '+declaration:''),false,true);
       }else if(listingTicket){
         const {page,prompt,native}=r.listing;

@@ -18,7 +18,7 @@ fn bad(message: impl std::fmt::Display) -> ExitCode {
 
 /// 普通构建继续走原来的参数解析。不要把 --out 的值认成选项。
 pub(crate) fn build(args: &[String]) -> Option<ExitCode> {
-    let mut flags = args.iter();
+    let mut flags = args.iter().peekable();
     let mut exe = false;
     let mut first = None;
     while let Some(arg) = flags.next() {
@@ -32,7 +32,9 @@ pub(crate) fn build(args: &[String]) -> Option<ExitCode> {
             }
             option if run::FOR_HOST.contains(&option) => {
                 first.get_or_insert(option);
-                flags.next();
+                if !flags.peek().is_some_and(|s| s.starts_with("--")) {
+                    flags.next();
+                }
             }
             _ => {}
         }
@@ -78,7 +80,14 @@ fn make(args: &[String]) -> Result<(), ExitCode> {
                         "{arg} cannot be used in a program file: it needs images on disk"
                     )));
                 }
-                options.extend([arg.clone(), value()?.clone()]);
+                let raw = if matches!(flag, "--stack" | "--memory") {
+                    let raw = args.next().map_or("", String::as_str);
+                    x_seal::size(flag, raw).map_err(bad)?;
+                    raw.to_owned()
+                } else {
+                    value()?.clone()
+                };
+                options.extend([arg.clone(), raw]);
             }
             flag if flag.starts_with("--") => return Err(bad(crate::USAGE)),
             dir if input.is_none() && Path::new(dir).is_dir() => input = Some(dir),

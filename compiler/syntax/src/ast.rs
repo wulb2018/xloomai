@@ -254,6 +254,7 @@ pub struct RecField {
     pub doc: Option<Doc>,
     pub name: Ident,
     pub ty: Type,
+    pub default: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -379,22 +380,69 @@ impl Cond {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ForLoop {
+    pub label: Option<Ident>,
+    /// 一个或两个名字；`_` 是 `None`。
+    pub first: Option<Ident>,
+    pub second: Option<Option<Ident>>,   // 写了第二个名字才是 `Some`
+    pub iter: Expr,
+    pub step: Option<Expr>,
+    pub body: Block,
+}
+
+impl ForLoop {
+    pub fn names(&self) -> impl Iterator<Item = &Ident> {
+        self.first.iter().chain(self.second.iter().flatten())
+    }
+}
+
+pub struct ForRange<'a> {
+    pub op: BinOp,
+    pub lo: &'a Expr,
+    pub hi: &'a Expr,
+    pub reversed: bool,
+}
+
+/// 只认范围本身或直接写在范围上的 reversed()，不改变普通方法调用的意义。
+pub fn for_range(iter: &Expr) -> Option<ForRange<'_>> {
+    fn inner(mut e: &Expr) -> &Expr {
+        while let ExprKind::Paren(x) = &e.kind {
+            e = x;
+        }
+        e
+    }
+    let (range, reversed) = match &inner(iter).kind {
+        ExprKind::Call { callee, args } if args.is_empty() => {
+            let ExprKind::Field { base, name } = &callee.kind else { return None };
+            if name.name != "reversed" {
+                return None;
+            }
+            (inner(base), true)
+        }
+        _ => (inner(iter), false),
+    };
+    let ExprKind::Binary { op: op @ (BinOp::Range | BinOp::RangeIncl), lhs, rhs } = &range.kind else { return None };
+    Some(ForRange { op: *op, lo: lhs, hi: rhs, reversed })
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     Const(ConstDecl),
+    Unpack { pat: Pattern, value: Expr },
     Var { name: Ident, ty: Option<Type>, value: Expr },
     Set { place: Expr, value: Expr },
     /// `位置 <~ 值`：可撤销赋值。
     RevAssign { place: Expr, value: Expr },
     If { arms: Vec<(Cond, Block)>, else_: Option<Block> },
-    For { var: Ident, iter: Expr, body: Block },
-    While { cond: Cond, body: Block },
+    For(Box<ForLoop>),
+    While { label: Option<Ident>, cond: Cond, body: Block },
     Trial { body: Block, otherwise: Option<Block> },
     /// `hold` 块：块里等待时不交出执行权（concurrency.md 第 5 节）。
     Hold(Block),
     During(During),
     Return(Option<Expr>),
-    Break,
-    Continue,
+    Break(Option<Ident>),
+    Continue(Option<Ident>),
     Require(Expr),
     /// `expect 条件`：只能写在 `test` 块里。
     Expect(Expr),
@@ -577,7 +625,7 @@ pub enum ExprKind {
     Name(String),
     Paren(Box<Expr>),
     List(Vec<Expr>),
-    Record { ty: Vec<Ident>, fields: Vec<(Ident, Expr)> },
+    Record { ty: Vec<Ident>, fields: Vec<(Ident, Expr)>, rest: Option<Box<Expr>> },
     Lambda { params: Vec<Ident>, body: Box<Expr> },
     Match { scrutinee: Box<Expr>, arms: Vec<Arm> },
     If { arms: Vec<(Cond, Expr)>, else_: Box<Expr> },

@@ -1,12 +1,10 @@
-// case: 类型直接包含自己报 X1010
+// case: 独立类型直接或经容器循环包含自己报 X1010（lang-08 起 record/choice 递归合法，distinct 自环仍拒）
 // stage: xir
 // expect: error X1010
 xir 0.1
 unit "m.S"
 
-type "m.Loop" record size 8 align 8 {
-    next: "m.Loop" @0
-}
+type "m.Loop" distinct "Option[m.Loop]"
 
 strand "m.S" @1 {
     state size 0 align 1

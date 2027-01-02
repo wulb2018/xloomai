@@ -22,6 +22,28 @@
       "ide/desktop/src/bridge/permissions/connector/local.rs": [
         175
       ],
+      "ide/desktop/ui/en/frame.js": [
+        63,
+        64,
+        65,
+        67,
+        68,
+        69,
+        75,
+        76,
+        77,
+        82,
+        83,
+        84,
+        85
+      ],
+      "ide/desktop/ui/en/main.js": [
+        118,
+        120,
+        121,
+        122,
+        123
+      ],
       "ide/desktop/ui/frame.js": [
         63,
         64,
@@ -110,19 +132,36 @@
         348,
         350,
         354,
-        357
+        357,
+        366,
+        368,
+        369,
+        373,
+        378,
+        383,
+        385,
+        389,
+        392
       ],
       "ide/desktop/src/desktop/preview.rs": [
         62,
         64,
         68,
-        71
+        71,
+        80,
+        82,
+        86,
+        89
       ],
       "ide/desktop/src/desktop/stage.rs": [
         389,
         391,
         395,
-        398
+        398,
+        407,
+        409,
+        413,
+        416
       ],
       "ide/src/agent/mod.rs": [
         62,
@@ -314,41 +353,41 @@
         195,
         237,
         274,
-        362,
-        363,
-        366,
-        426,
-        427,
-        428,
-        432,
-        445,
-        447
+        421,
+        422,
+        425,
+        488,
+        489,
+        490,
+        494,
+        507,
+        509
       ],
       "ide/desktop/src/desktop/preview.rs": [
         10,
         19,
         44,
-        74,
-        95,
-        96,
-        99,
-        123,
-        128,
-        201,
-        203,
-        237
+        92,
+        113,
+        114,
+        117,
+        142,
+        147,
+        220,
+        222,
+        256
       ],
       "ide/desktop/src/desktop/stage.rs": [
         48,
         68,
         290,
         328,
-        403,
-        404,
-        407,
-        427,
-        432,
-        434
+        421,
+        422,
+        425,
+        446,
+        451,
+        453
       ],
       "ide/desktop/window/Cargo.toml": [
         5
@@ -440,8 +479,8 @@
       ],
       "ide/desktop/src/desktop.rs": [
         258,
-        372,
-        394
+        432,
+        455
       ],
       "ide/desktop/src/desktop/preview.rs": [
         30,
@@ -468,8 +507,12 @@
       "ide/desktop/src/io.rs": [
         220
       ],
+      "ide/desktop/src/language.rs": [
+        166,
+        168
+      ],
       "ide/desktop/src/main.rs": [
-        34
+        35
       ],
       "ide/desktop/src/place.rs": [
         50,
@@ -775,17 +818,17 @@
   "files": {
     "": 1,
     ".cmd": 3,
-    ".css": 2,
-    ".html": 5,
+    ".css": 3,
+    ".html": 8,
     ".ico": 2,
-    ".js": 12,
+    ".js": 19,
     ".lock": 8,
     ".manifest": 1,
     ".md": 11,
     ".pack": 5,
     ".ps1": 2,
-    ".rs": 82,
-    ".sh": 4,
+    ".rs": 83,
+    ".sh": 6,
     ".svg": 2,
     ".toml": 8,
     ".x": 35,
@@ -800,7 +843,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "85c88d1bec2aa5ff6f1c66a3a8364351eab06688da0cbc70bdc6aaed2d5a11f3",
+  "inputs_sha256": "d0c3215b6004f1e9494fe4724dff68b4718647b818714e99992d0a6c3b1d4fc7",
   "x_packages": {
     "ide/controller": {
       "sources": 7,

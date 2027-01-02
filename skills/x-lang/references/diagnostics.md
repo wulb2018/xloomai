@@ -94,7 +94,7 @@
 | 码 | 怎么改 |
 |---|---|
 | X0341 | `else` 块最后写 `return`、`fail`、`break` 或 `continue` |
-| X0342 | `break`、`continue` 只能写在循环里 |
+| X0342 | `break`、`continue` 只能写在循环里，写了标签就要有这个标签的外层循环 |
 | X0350 | 把这种错误加进签名：`Result[T, A \| B]`；或者用 `match` 换成自己的错误 |
 | X0351 | 这个值不是 `Option` 或 `Result`，去掉 `?` 或 `else` |
 | X0352 | 函数要返回 `Result` 才能对 `Result` 用 `?`，返回 `Option` 才能对 `Option` 用 `?` |

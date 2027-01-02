@@ -43,6 +43,8 @@
 | `--locked`、`--offline` | 同 `x build` |
 | `--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-project`、`--allow-manage`、`--allow-reweave`、`--allow-insert`、`--key-group`、`--listen`、`--state`、`--versions`、`--wait-ms` | 每个后面一个值，原样交给宿主，写在哪里都行 |
 
+- `--stack 大小`、`--memory 大小`：每个线程的栈（1m 到 1g，默认 16m），所有线一共能用的内存（默认不限）。大小写成数字加 `k`、`m`、`g`，按 1024 算。栈用完时断线，原因是 `stack overflow`；内存超过上限时要内存的那根线断线。`--memory` 不算宿主自己的缓冲、栈和存盘时复制的那一份。撤销做过的事时不受这个上限管。
+
 程序声明了要用、命令行上没有放行的网址、key、文件夹、程序，还有装插件的目录（`reweave { insert ... }`），启动时列出来，连同要加的选项。
 
 **退出码**：0 做成了；1 源码有错误、工具失败、没有同意、启动不了；2 命令写错了。
@@ -140,6 +142,6 @@ strand Main @1 {
 - 命令行上的参数全部交给程序，包括以 `--` 开头的。标准输入输出、退出码和 Ctrl-C 同第 3 节。
 - 放行在做文件时写定，写法同第 2 节。运行的人看不到提示，也不能增减。只放行程序真正要用的。
 - `--allow-read`、`--allow-write`、`--allow-program`、`--state` 的路径开头可以写 `{exe}`（这个文件所在的目录）或 `{data}`（运行的人自己的数据目录里，以包的名字命名的目录，没有就建好）。别的相对路径从运行时的当前目录算。
-- 可以写进去的选项：`--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-console`、`--allow-env`、`--key-group`、`--listen`、`--state`、`--wait-ms`。换线、插件和改项目要用磁盘上的镜像，不支持。
+- 可以写进去的选项：`--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-console`、`--allow-env`、`--key-group`、`--listen`、`--state`、`--wait-ms`、`--stack`、`--memory`。换线、插件和改项目要用磁盘上的镜像，不支持。
 - key 的内容不会写进文件。程序照旧到运行的人自己的电脑上取，要先在那里用 `xhost key set` 存好。那台电脑没有装 X 时，把安装包里的 `xhost` 一起给他，只用它存 key。
 - 运行时不往磁盘上解出文件。文件坏了时不运行，退出码是 2。

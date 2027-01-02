@@ -78,7 +78,7 @@ pub enum Want {
     /// `need x: ` 后面的接口或膜。
     Iface,
     /// 记录字面量的字段；已经写了的不再列出。
-    RecField { file: FileId, item: usize, given: Vec<String> },
+    RecField { file: FileId, item: usize, given: Vec<String>, literal: bool },
     /// `use a.b.`：已经写出的几段。
     Use(Vec<String>),
     /// 匹配的分支。
@@ -128,6 +128,7 @@ pub struct Index {
     pub occs: Vec<Occ>,
     pub locals: Vec<Local>,
     pub spot: Option<Spot>,
+    pub nested_labels: Vec<(Pos, Pos)>,
 }
 
 impl Index {
@@ -151,6 +152,7 @@ pub fn index(p: &Program, f: FileId) -> Index {
         m: p.world.files[f].module,
         uses: file_uses(&p.world, f),
         scopes: vec![Vec::new()],
+        labels: Vec::new(),
         or_again: false,
         generics: Vec::new(),
         strand: None,
@@ -172,6 +174,7 @@ struct Walk<'a, 'c> {
     m: ModId,
     uses: HashMap<String, ModId>,
     scopes: Vec<Vec<Local>>,
+    labels: Vec<Local>,
     /// 在并列模式的第二个和以后的里面。
     or_again: bool,
     generics: Vec<Ident>,
@@ -697,6 +700,9 @@ impl<'a> Walk<'a, '_> {
                 for (k, x) in r.fields.iter().enumerate() {
                     self.add(&x.name, Sym::Field(self.f, i, k), true);
                     self.ty(&x.ty);
+                    if let Some(e) = &x.default {
+                        self.expr(e);
+                    }
                 }
             }
             ItemKind::Choice(c) => {
@@ -885,8 +891,29 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
+    fn loop_body(&mut self, label: &Option<Ident>, body: &'a Block) {
+        let Some(id) = label else { return self.block(body) };
+        let l = Local { name: id.name.clone(), pos: id.pos, what: "loop label", ty: Ty::Unknown };
+        self.add(id, Sym::Local(self.f, id.pos), true);
+        self.out.nested_labels.extend(self.labels.iter().map(|outer| (outer.pos, id.pos)));
+        self.out.locals.push(l.clone());
+        self.labels.push(l);
+        self.block(body);
+        self.labels.pop();
+    }
+
+    fn separate_labels(&mut self, f: impl FnOnce(&mut Self)) {
+        let saved = std::mem::take(&mut self.labels);
+        f(self);
+        self.labels = saved;
+    }
+
     fn stmt(&mut self, s: &'a Stmt) {
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                self.expr(value);
+                self.pattern(pat, &self.ty_of(value));
+            }
             StmtKind::Const(c) => {
                 if let Some(t) = &c.ty {
                     self.ty(t);
@@ -934,18 +961,30 @@ impl<'a> Walk<'a, '_> {
                     self.block(b);
                 }
             }
-            StmtKind::For { var, iter, body } => {
-                self.expr(iter);
+            StmtKind::For(f) => {
+                self.expr(&f.iter);
+                if let Some(step) = &f.step {
+                    self.expr(step);
+                }
                 self.push();
-                let t = elem(&self.ty_of(iter));
-                self.bind(var, "loop variable", t);
-                self.block(body);
+                let (first, second) = match self.ty_of(&f.iter) {
+                    Ty::Map(k, v) => (*k, *v),
+                    Ty::List(t) if f.second.is_some() => (Ty::Int(x_sema::ty::IntK::I64), *t),
+                    t => (for_range(&f.iter).map_or_else(|| elem(&t), |r| self.ty_of(r.lo)), Ty::Unknown),
+                };
+                if let Some(id) = &f.first {
+                    self.bind(id, "loop variable", first);
+                }
+                if let Some(Some(id)) = &f.second {
+                    self.bind(id, "loop variable", second);
+                }
+                self.loop_body(&f.label, &f.body);
                 self.pop();
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { label, cond, body } => {
                 self.push();
                 self.cond(cond);
-                self.block(body);
+                self.loop_body(label, body);
                 self.pop();
             }
             StmtKind::Trial { body, otherwise } => {
@@ -954,14 +993,23 @@ impl<'a> Walk<'a, '_> {
                     self.block(b);
                 }
             }
-            StmtKind::Hold(b) | StmtKind::Draft(b) => self.block(b),
-            StmtKind::During(d) => self.during(d),
+            StmtKind::Hold(b) => self.block(b),
+            StmtKind::Draft(b) => self.separate_labels(|cx| cx.block(b)),
+            StmtKind::During(d) => self.separate_labels(|cx| cx.during(d)),
             StmtKind::Return(e) => {
                 if let Some(e) = e {
                     self.expr(e);
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break(label) | StmtKind::Continue(label) => {
+                if let Some(id) = label {
+                    if marked(&id.name) {
+                        self.catch(Want::Key(self.labels.iter().rev().map(|l| l.name.clone()).collect()));
+                    } else if let Some(l) = self.labels.iter().rev().find(|l| l.name == id.name) {
+                        self.add(id, Sym::Local(self.f, l.pos), false);
+                    }
+                }
+            }
             StmtKind::Require(e) | StmtKind::Expect(e) | StmtKind::Wait(e) => self.expr(e),
             StmtKind::Provide { key, value } => {
                 self.key(key, |k| matches!(k, MemberKind::Give(_)));
@@ -979,7 +1027,7 @@ impl<'a> Walk<'a, '_> {
                 self.push();
                 let t = self.bind_ty(binding);
                 self.bind(binding, "result of the draft", t);
-                self.block(body);
+                self.separate_labels(|cx| cx.block(body));
                 self.pop();
             }
             StmtKind::Expr { expr, undo } => {
@@ -1039,13 +1087,21 @@ impl<'a> Walk<'a, '_> {
                 }
             }
             ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| self.expr(x)),
-            ExprKind::Record { ty, fields } => {
+            ExprKind::Record { ty, fields, rest } => {
                 let rec = self.path(ty, false);
+                if let Some(old) = rest {
+                    if matches!(&old.kind, ExprKind::Name(n) if marked(n)) {
+                        let t = self.ty_of(e);
+                        let names = self.scopes.iter().flatten().filter(|l| l.ty == t && t != Ty::Unknown).map(|l| l.name.clone()).collect();
+                        self.catch(Want::Key(names));
+                    }
+                    self.expr(old);
+                }
                 for (n, v) in fields {
                     if let Some(Sym::Item(f, i)) = rec {
                         if marked(&n.name) {
                             let given = fields.iter().map(|(x, _)| x.name.clone()).filter(|x| !marked(x)).collect();
-                            self.catch(Want::RecField { file: f, item: i, given });
+                            self.catch(Want::RecField { file: f, item: i, given, literal: true });
                         } else if let Some(k) = self.record_field(f, i, &n.name) {
                             self.add(n, Sym::Field(f, i, k), false);
                         }
@@ -1062,7 +1118,7 @@ impl<'a> Walk<'a, '_> {
                 for (k, p) in params.iter().enumerate() {
                     self.bind(p, "lambda parameter", ts.get(k).cloned().unwrap_or(Ty::Unknown));
                 }
-                self.expr(body);
+                self.separate_labels(|cx| cx.expr(body));
                 self.pop();
             }
             ExprKind::If { arms, else_ } => {
@@ -1233,7 +1289,7 @@ impl<'a> Walk<'a, '_> {
                     if let Some(Sym::Item(f, i)) = rec {
                         if marked(&n.name) {
                             let given = fields.iter().map(|(x, _)| x.name.clone()).filter(|x| !marked(x)).collect();
-                            self.catch(Want::RecField { file: f, item: i, given });
+                            self.catch(Want::RecField { file: f, item: i, given, literal: false });
                             continue;
                         }
                         // 只写字段名的，那里是新名字。

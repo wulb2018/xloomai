@@ -38,6 +38,16 @@ fn main() -> ExitCode {
         eprintln!("usage: xtest <module.tests.xs> --images <directory> --test <number> [--undo first]");
         return ExitCode::from(2);
     };
+    match x_runtime::thread("x-main").spawn(move || run(image, images, n, first)) {
+        Ok(main) => main.join().unwrap_or_else(|_| ExitCode::from(101)),
+        Err(e) => {
+            eprintln!("xtest: cannot start the main thread: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(image: PathBuf, images: PathBuf, n: usize, first: bool) -> ExitCode {
     let out = match Runtime::run_unit_test(&image, &images, n, first, Box::new(x_agent::TestCodec)) {
         Ok(report) => {
             let mut out =

@@ -1,6 +1,6 @@
 //! 规范类型文本（3.4）与数据布局（第 3 节）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::ir::{TypeDecl, TypeKind};
@@ -220,7 +220,7 @@ pub enum LayoutErr {
     Missing(String),
     /// 类型参数个数不对等写法问题。
     Bad(String),
-    /// 类型直接或间接包含自己。
+    /// 区分类型之间有无法确定大小的循环。
     Cycle(String),
 }
 
@@ -234,25 +234,188 @@ impl fmt::Display for LayoutErr {
     }
 }
 
-/// 按类型表计算布局。用户类型的布局按字段重新计算，不采信类型表里写的大小（是否一致由校验检查）。
+/// 用显式的搜索栈求强连通分量。返回每个点是否在环上，以及出栈次序（依赖在前）。
+fn components(edges: &[Vec<usize>]) -> (Vec<bool>, Vec<usize>) {
+    let n = edges.len();
+    let mut index = vec![0; n];
+    let mut low = vec![0; n];
+    let mut active = vec![false; n];
+    let mut cyclic = vec![false; n];
+    let mut stack = Vec::new();
+    let mut frames = Vec::new();
+    let mut order = Vec::with_capacity(n);
+    let mut clock = 0;
+    for start in 0..n {
+        if index[start] != 0 {
+            continue;
+        }
+        frames.push((start, 0));
+        while let Some(&mut (v, ref mut next)) = frames.last_mut() {
+            if index[v] == 0 {
+                clock += 1;
+                index[v] = clock;
+                low[v] = clock;
+                stack.push(v);
+                active[v] = true;
+            }
+            if let Some(&w) = edges[v].get(*next) {
+                *next += 1;
+                if index[w] == 0 {
+                    frames.push((w, 0));
+                } else if active[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            frames.pop();
+            if let Some(&(parent, _)) = frames.last() {
+                low[parent] = low[parent].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let cycle = stack.last() != Some(&v) || edges[v].contains(&v);
+                loop {
+                    let w = stack.pop().expect("component root is on the stack");
+                    active[w] = false;
+                    cyclic[w] = cycle;
+                    order.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (cyclic, order)
+}
+
+fn unpreview(mut t: &XType) -> &XType {
+    while let XType::Named { name, args } = t {
+        if name != "Preview" || args.len() != 1 {
+            break;
+        }
+        t = &args[0];
+    }
+    t
+}
+
+/// 按类型表计算布局。用户类型的布局按字段重新计算，不采信类型表里写的大小。
 pub struct Layouts<'a> {
-    table: HashMap<&'a str, &'a TypeDecl>,
-    cache: HashMap<String, Layout>,
-    visiting: HashSet<String>,
-    /// 正在展开的层数。
+    types: &'a [TypeDecl],
+    table: HashMap<&'a str, usize>,
+    cache: Vec<Option<Result<Layout, LayoutErr>>>,
+    /// 盒子指向的记录或选择。透明的区分类型也记在这里。
+    boxed: Vec<Option<usize>>,
+    ready: bool,
+    check_elements: bool,
     depth: usize,
 }
 
-/// 计算布局时最多展开多少层（类型套类型，连同经类型表的引用）。类型表可能来自别的机器（remote.md）。
 const MAX_EXPAND: usize = 512;
 
 impl<'a> Layouts<'a> {
     pub fn new(types: &'a [TypeDecl]) -> Layouts<'a> {
-        let mut table = HashMap::new();
-        for t in types {
-            table.entry(t.name.as_str()).or_insert(t);
+        let mut table = HashMap::with_capacity(types.len());
+        for (i, t) in types.iter().enumerate() {
+            table.entry(t.name.as_str()).or_insert(i);
         }
-        Layouts { table, cache: HashMap::new(), visiting: HashSet::new(), depth: 0 }
+        Layouts { types, table, cache: vec![None; types.len()], boxed: vec![None; types.len()], ready: false, check_elements: false, depth: 0 }
+    }
+
+    fn id(&self, t: &XType) -> Option<usize> {
+        match t {
+            XType::Named { name, args } if args.is_empty() => self.table.get(name.as_str()).copied(),
+            XType::Named { .. } => self.table.get(t.to_string().as_str()).copied(),
+            XType::Union(_) => None,
+        }
+    }
+
+    fn prepare(&mut self) {
+        if self.ready {
+            return;
+        }
+        self.ready = true;
+        let n = self.types.len();
+        let mut edges = vec![Vec::new(); n];
+        let mut aliases = vec![None; n];
+        for (i, decl) in self.types.iter().enumerate() {
+            let mut add = |text: &str| {
+                // 无效的文本仍由实际求布局时报告，不妨碍无关的类型。
+                let Ok(t) = parse(text) else { return };
+                if matches!(decl.kind, TypeKind::Distinct { .. }) {
+                    aliases[i] = self.id(unpreview(&t));
+                }
+                let mut todo = vec![&t];
+                while let Some(at) = todo.pop() {
+                    match at {
+                        XType::Union(ms) => todo.extend(ms),
+                        XType::Named { name, args } if matches!(name.as_str(), "Option" | "Result" | "Preview") => todo.extend(args),
+                        XType::Named { name, .. } if !is_builtin(name) => {
+                            if let Some(j) = self.id(at) {
+                                edges[i].push(j);
+                            }
+                        }
+                        XType::Named { .. } => {}
+                    }
+                }
+            };
+            match &decl.kind {
+                TypeKind::Distinct { base } => add(base),
+                TypeKind::Record { fields, .. } => fields.iter().for_each(|f| add(&f.ty)),
+                TypeKind::Choice { variants, .. } => variants.iter().flat_map(|v| &v.fields).for_each(|f| add(&f.ty)),
+            }
+        }
+        let (cyclic, _) = components(&edges);
+        for (i, d) in self.types.iter().enumerate() {
+            if cyclic[i] && !matches!(d.kind, TypeKind::Distinct { .. }) {
+                self.boxed[i] = Some(i);
+            }
+        }
+        // 只删掉指向递归记录、选择的边就足够了。其余记录、选择本来就不在环上，
+        // 保留它们可以同时得到求布局的次序，避免沿很长的声明链递归调用。
+        for row in &mut edges {
+            row.retain(|&j| self.boxed[j].is_none());
+        }
+        let (bad, order) = components(&edges);
+        for &i in &order {
+            if bad[i] {
+                self.cache[i] = Some(Err(LayoutErr::Cycle(self.types[i].name.clone())));
+            } else if let Some(j) = aliases[i] {
+                self.boxed[i] = self.boxed[j];
+            }
+        }
+        // 先只排值本身。列表和映射只放表头指针，元素的布局不参与这一步。
+        for i in order {
+            if !bad[i] && self.boxed[i].is_none_or(|j| j == i) {
+                self.cache[i] = Some(self.expected_offsets(&self.types[i]).map(|(layout, _)| layout));
+            }
+        }
+        // 再用同一份结果检查每个声明的间接引用。整遍结束才记错，避免依赖声明次序。
+        self.check_elements = true;
+        let mut errors = Vec::new();
+        for (i, decl) in self.types.iter().enumerate() {
+            if let Err(e) = self.expected_offsets(decl) {
+                if !bad[i] {
+                    errors.push((i, e));
+                }
+            }
+        }
+        for (i, err) in errors {
+            self.cache[i] = Some(Err(err));
+        }
+    }
+
+    /// 放进字段或带标签的值时实际占用的布局，以及是否只放一个指针。
+    pub fn part(&mut self, t: &XType) -> Result<(Layout, bool), LayoutErr> {
+        self.prepare();
+        if self.id(unpreview(t)).is_some_and(|i| self.boxed[i].is_some()) {
+            return Ok((Layout::new(8, 8), true));
+        }
+        Ok((self.of(t)?, false))
+    }
+
+    fn field(&mut self, text: &str) -> Result<Layout, LayoutErr> {
+        let t = parse(text).map_err(LayoutErr::Bad)?;
+        self.part(&t).map(|(l, _)| l)
     }
 
     /// 类型文本的布局。
@@ -262,6 +425,7 @@ impl<'a> Layouts<'a> {
     }
 
     pub fn of(&mut self, t: &XType) -> Result<Layout, LayoutErr> {
+        self.prepare();
         if self.depth >= MAX_EXPAND {
             return Err(LayoutErr::Bad(format!("types are nested more than {MAX_EXPAND} levels deep")));
         }
@@ -276,7 +440,7 @@ impl<'a> Layouts<'a> {
             XType::Union(ms) => {
                 let mut ls = Vec::new();
                 for m in ms {
-                    ls.push(self.of(m)?);
+                    ls.push(self.part(m)?.0);
                 }
                 Ok(tagged(&ls).1)
             }
@@ -301,78 +465,44 @@ impl<'a> Layouts<'a> {
                         }
                         "Preview" => self.of(&args[0]),
                         "Option" => {
-                            let l = self.of(&args[0])?;
+                            let l = self.part(&args[0])?.0;
                             Ok(tagged(&[Layout::new(0, 1), l]).1)
                         }
                         _ => {
-                            let a = self.of(&args[0])?;
-                            let b = self.of(&args[1])?;
+                            let a = self.part(&args[0])?.0;
+                            let b = self.part(&args[1])?.0;
                             Ok(tagged(&[a, b]).1)
                         }
                     };
                 }
-                let key = t.to_string();
-                if let Some(l) = self.cache.get(&key) {
-                    return Ok(*l);
-                }
-                if !self.visiting.insert(key.clone()) {
-                    return Err(LayoutErr::Cycle(key));
-                }
-                let r = self.user(&key);
-                self.visiting.remove(&key);
-                let l = r?;
-                self.cache.insert(key, l);
-                Ok(l)
+                let i = self.id(t).ok_or_else(|| LayoutErr::Missing(t.to_string()))?;
+                let root = self.boxed[i].unwrap_or(i);
+                self.user(root)
             }
         }
     }
 
-    /// `List`、`Map` 的元素：经指针间接存放，允许递归引用自己。
+    fn user(&self, i: usize) -> Result<Layout, LayoutErr> {
+        self.cache[i].clone().unwrap_or_else(|| Err(LayoutErr::Cycle(self.types[i].name.clone())))
+    }
+
     fn check_elem(&mut self, t: &XType) -> Result<(), LayoutErr> {
-        if let XType::Named { .. } = t {
-            if self.visiting.contains(&t.to_string()) {
-                return Ok(());
-            }
+        if self.check_elements {
+            self.of(t)?;
         }
-        self.of(t).map(|_| ())
-    }
-
-    fn user(&mut self, key: &str) -> Result<Layout, LayoutErr> {
-        let Some(decl) = self.table.get(key).copied() else {
-            return Err(LayoutErr::Missing(key.to_string()));
-        };
-        match &decl.kind {
-            TypeKind::Distinct { base } => self.of_text(base),
-            TypeKind::Record { fields, .. } => {
-                let mut ls = Vec::new();
-                for f in fields {
-                    ls.push(self.of_text(&f.ty)?);
-                }
-                Ok(record(&ls).1)
-            }
-            TypeKind::Choice { variants, .. } => {
-                let mut ls = Vec::new();
-                for v in variants {
-                    let mut fs = Vec::new();
-                    for f in &v.fields {
-                        fs.push(self.of_text(&f.ty)?);
-                    }
-                    ls.push(record(&fs).1);
-                }
-                Ok(tagged(&ls).1)
-            }
-        }
+        Ok(())
     }
 
     /// 按规则算出一个类型声明应有的偏移：记录返回各字段的偏移；
     /// 选择返回每个分支各字段（从值的开头算起）的偏移。
     pub fn expected_offsets(&mut self, decl: &TypeDecl) -> Result<(Layout, Vec<Vec<u64>>), LayoutErr> {
+        self.prepare();
         match &decl.kind {
             TypeKind::Distinct { base } => Ok((self.of_text(base)?, Vec::new())),
             TypeKind::Record { fields, .. } => {
                 let mut ls = Vec::new();
                 for f in fields {
-                    ls.push(self.of_text(&f.ty)?);
+                    ls.push(self.field(&f.ty)?);
                 }
                 let (offs, l) = record(&ls);
                 Ok((l, vec![offs]))
@@ -383,7 +513,7 @@ impl<'a> Layouts<'a> {
                 for v in variants {
                     let mut fs = Vec::new();
                     for f in &v.fields {
-                        fs.push(self.of_text(&f.ty)?);
+                        fs.push(self.field(&f.ty)?);
                     }
                     let (offs, l) = record(&fs);
                     recs.push(offs);
@@ -418,6 +548,154 @@ pub fn user_types(t: &XType, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::ir::{FieldLayout, Variant};
+
+    fn fields(types: &[&str]) -> Vec<FieldLayout> {
+        types.iter().enumerate().map(|(i, t)| FieldLayout { name: i.to_string(), ty: t.to_string(), offset: 0 }).collect()
+    }
+
+    fn rec(name: &str, ts: &[&str]) -> TypeDecl {
+        TypeDecl { name: name.into(), kind: TypeKind::Record { size: 0, align: 1, fields: fields(ts) }, pos: Default::default() }
+    }
+
+    fn distinct(name: &str, base: &str) -> TypeDecl {
+        TypeDecl { name: name.into(), kind: TypeKind::Distinct { base: base.into() }, pos: Default::default() }
+    }
+
+    #[test]
+    fn boxed_parts() {
+        let expr = TypeDecl {
+            name: "Expr".into(),
+            kind: TypeKind::Choice {
+                size: 0, align: 1, variants: vec![
+                    Variant { name: "num".into(), fields: fields(&["I64"]) },
+                    Variant { name: "add".into(), fields: fields(&["Expr", "Expr"]) },
+                ],
+            },
+            pos: Default::default(),
+        };
+        let ts = [
+            rec("Node", &["I64", "Option[Node]"]), expr, rec("Doc", &["Expr", "String"]),
+            rec("Box_Node", &["Node"]), rec("A", &["B"]), rec("B", &["A"]),
+            rec("C", &["D"]), rec("D", &["E"]), rec("E", &["C"]),
+            rec("F", &["G"]), distinct("G", "Preview[F]"),
+            rec("Nested", &["Option[Option[Nested]]"]), rec("Fallible", &["Result[Fallible, RangeErr]"]),
+            rec("Indirect", &["List[Indirect]", "Map[I64, Indirect]"]),
+            rec("Union", &["Result[I64, Union | RangeErr]"]),
+            rec("Via", &["Link"]), distinct("Link", "Option[Via]"),
+        ];
+        let mut l = Layouts::new(&ts);
+        let full = Layout::new(24, 8);
+        let ptr = Layout::new(8, 8);
+        assert_eq!(l.expected_offsets(&ts[0]), Ok((full, vec![vec![0, 8]])));
+        assert_eq!(l.expected_offsets(&ts[1]), Ok((full, vec![vec![8], vec![8, 16]])));
+        assert_eq!(l.expected_offsets(&ts[2]), Ok((full, vec![vec![0, 8]])));
+        assert_eq!(l.expected_offsets(&ts[3]), Ok((ptr, vec![vec![0]])));
+        assert_eq!(l.of_text("List[Node]"), Ok(ptr));
+        assert_eq!(l.of_text("Node"), Ok(full));
+        for name in ["Node", "Expr", "A", "B", "C", "D", "E", "F", "G", "Preview[G]", "Nested", "Fallible", "Union", "Via"] {
+            assert_eq!(l.part(&parse(name).unwrap()), Ok((ptr, true)), "{name}");
+        }
+        for (name, size) in [("Doc", 24), ("Box_Node", 8), ("Option[Node]", 16), ("Link", 16), ("Indirect", 16)] {
+            assert_eq!(l.part(&parse(name).unwrap()), Ok((Layout::new(size, 8), false)), "{name}");
+        }
+        assert_eq!(l.of_text("Nested"), Ok(full));
+        assert_eq!(l.of_text("Union"), Ok(full));
+        assert_eq!(l.of_text("Fallible"), Ok(Layout::new(16, 8)));
+    }
+
+    #[test]
+    fn indirect_back_edge() {
+        let mut ts = [rec("A", &["B"]), rec("B", &["List[A]"])];
+        for _ in 0..2 {
+            let mut l = Layouts::new(&ts);
+            assert_eq!(l.part(&parse("A").unwrap()), Ok((Layout::new(8, 8), false)));
+            assert_eq!(l.part(&parse("B").unwrap()), Ok((Layout::new(8, 8), false)));
+            ts.reverse();
+        }
+    }
+
+    #[test]
+    fn distinct_cycles() {
+        let ts = [distinct("A", "Option[A]"), distinct("D", "Result[D, R]"), rec("R", &["D"])];
+        let mut l = Layouts::new(&ts);
+        for name in ["A", "D"] {
+            assert_eq!(l.of_text(name), Err(LayoutErr::Cycle(name.into())));
+        }
+        assert_eq!(l.of_text("R"), Err(LayoutErr::Cycle("D".into())));
+    }
+
+    #[test]
+    fn long_chain_and_ring() {
+        std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
+            let mut ts: Vec<_> = (0..100_000).map(|i| rec(&format!("T{i}"), &[&format!("T{}", i + 1)])).collect();
+            for last in ["I64", "T0"] {
+                ts[99_999] = rec("T99999", &[last]);
+                let start = std::time::Instant::now();
+                let mut l = Layouts::new(&ts);
+                assert_eq!(l.of_text("T0"), Ok(Layout::new(8, 8)));
+                assert_eq!(l.part(&parse("T0").unwrap()), Ok((Layout::new(8, 8), last == "T0")));
+                eprintln!("100000 -> {last}: {:?}", start.elapsed());
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    // 每种图正、反两种顺序各算一次。只计布局时间，机器忙时不按挂钟误判。
+    fn check_indirect(mut ts: Vec<TypeDecl>, size: impl Fn(&str) -> u64) {
+        for reverse in [false, true] {
+            let start = std::time::Instant::now();
+            let mut l = Layouts::new(&ts);
+            l.prepare();
+            eprintln!("{} declarations, reversed={reverse}: {:?}", ts.len(), start.elapsed());
+            for (i, decl) in ts.iter().enumerate() {
+                assert_eq!(l.boxed[i], None);
+                assert_eq!(l.of_text(&decl.name), Ok(Layout::new(size(&decl.name), 8)));
+            }
+            ts.reverse();
+        }
+    }
+
+    #[test]
+    fn indirect_graphs() {
+        std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
+            let refs: Vec<_> = (0..200).map(|i| format!("List[A{i}]")).collect();
+            let mut ts = vec![rec("Root", &refs.iter().map(String::as_str).collect::<Vec<_>>())];
+            for i in 0..refs.len() {
+                let mut fields: Vec<_> = refs.iter().enumerate().filter(|(j, _)| i != *j).map(|(_, s)| s.as_str()).collect();
+                fields.push("Root");
+                ts.push(rec(&format!("A{i}"), &fields));
+            }
+            check_indirect(ts, |name| if name == "Root" { 1600 } else { 199 * 8 + 1600 });
+
+            let mut ts = vec![rec("Root", &["List[A0]"])];
+            for i in 0..10_000 {
+                let next = format!("List[A{}]", (i + 1) % 10_000);
+                ts.push(rec(&format!("A{i}"), &[&next, &next, "Root"]));
+            }
+            check_indirect(ts, |name| if name == "Root" { 8 } else { 24 });
+
+            let ts = (0..100_000).map(|i| {
+                let next = if i == 99_999 { "List[I64]".into() } else { format!("List[A{}]", i + 1) };
+                rec(&format!("A{i}"), &[&next])
+            }).collect();
+            check_indirect(ts, |_| 8);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn indirect_errors() {
+        let mut ts = [rec("A", &["List[B]"]), rec("B", &["List[Absent]"]), rec("C", &["Map[I64, D]"]),
+            distinct("D", "Option[D]"), rec("Valid", &["List[Valid]"])];
+        for _ in 0..2 {
+            let mut l = Layouts::new(&ts);
+            assert_eq!(l.of_text("B"), Err(LayoutErr::Missing("Absent".into())));
+            assert_eq!(l.of_text("C"), Err(LayoutErr::Cycle("D".into())));
+            assert_eq!(l.of_text("A"), Ok(Layout::new(8, 8)));
+            assert_eq!(l.of_text("Valid"), Ok(Layout::new(8, 8)));
+            ts.reverse();
+        }
+    }
 
     #[test]
     fn canonical_union() {

@@ -636,11 +636,17 @@ strand Main @1 {
     assert_eq!(dir_entries(&arg_dir), before_prog);
     assert_eq!(dir_entries(&iso_tmp), before_tmp);
 
-    // A12: TMP、TEMP 指向不存在的盘也能照常运行
+    // A12: TMP、TEMP（以及 Linux 上的 TMPDIR）指向不存在的路径也能照常运行
+    let bad_tmp = if cfg!(windows) {
+        r"Q:\nonexistent_x_tmp_dir"
+    } else {
+        "/nonexistent_x_tmp_dir/sub"
+    };
     let o_a12 = Command::new(&arg_exe)
         .arg("hello")
-        .env("TMP", r"Q:\nonexistent_x_tmp_dir")
-        .env("TEMP", r"Q:\nonexistent_x_tmp_dir")
+        .env("TMP", bad_tmp)
+        .env("TEMP", bad_tmp)
+        .env("TMPDIR", bad_tmp)
         .output()
         .unwrap();
     assert_eq!(
@@ -653,6 +659,7 @@ strand Main @1 {
 
     // 3) A4 & A5: 改坏内容（校验和错）、改坏 size（尾部无效）、版本改 2（版本太新），均退出 2 且不退回普通 xhost
     let raw_bytes = fs::read(&hello_exe).unwrap();
+    let exe_perms = fs::metadata(&hello_exe).unwrap().permissions();
     let len = raw_bytes.len();
     assert!(len > 256);
 
@@ -662,6 +669,7 @@ strand Main @1 {
     let bad_cs_path = dir.join("bad_cs").join(format!("hello{exe_suffix}"));
     fs::create_dir_all(bad_cs_path.parent().unwrap()).unwrap();
     fs::write(&bad_cs_path, &bad_cs).unwrap();
+    fs::set_permissions(&bad_cs_path, exe_perms.clone()).unwrap();
     let o_a4 = Command::new(&bad_cs_path).arg("--version").output().unwrap();
     assert_eq!(o_a4.status.code(), Some(2), "rt-02 A4 应退出 2");
     let err_a4 = String::from_utf8_lossy(&o_a4.stderr);
@@ -676,6 +684,7 @@ strand Main @1 {
     let bad_sz_path = dir.join("bad_sz").join(format!("hello{exe_suffix}"));
     fs::create_dir_all(bad_sz_path.parent().unwrap()).unwrap();
     fs::write(&bad_sz_path, &bad_sz).unwrap();
+    fs::set_permissions(&bad_sz_path, exe_perms.clone()).unwrap();
     let o_a5a = Command::new(&bad_sz_path).arg("--version").output().unwrap();
     assert_eq!(o_a5a.status.code(), Some(2), "rt-02 A5(size) 应退出 2");
     let err_a5a = String::from_utf8_lossy(&o_a5a.stderr);
@@ -700,6 +709,7 @@ strand Main @1 {
     let bad_ver_path = dir.join("bad_ver").join(format!("hello{exe_suffix}"));
     fs::create_dir_all(bad_ver_path.parent().unwrap()).unwrap();
     fs::write(&bad_ver_path, &bad_ver).unwrap();
+    fs::set_permissions(&bad_ver_path, exe_perms).unwrap();
     let o_a5b = Command::new(&bad_ver_path).arg("--version").output().unwrap();
     assert_eq!(o_a5b.status.code(), Some(2), "rt-02 A5(ver) 应退出 2");
     let err_a5b = String::from_utf8_lossy(&o_a5b.stderr);
@@ -708,7 +718,7 @@ strand Main @1 {
         "rt-02 A5(ver) 报错不对: {err_a5b}"
     );
 
-    // 4) A6: --state {data} 与 keep 两次运行 + 缺失 LOCALAPPDATA 报退出 1
+    // 4) A6: --state {data} 与 keep 两次运行 + 缺失数据目录环境变量报退出 1
     let state_pkg = dir.join("state_pkg");
     fs::create_dir_all(&state_pkg).unwrap();
     fs::write(state_pkg.join("x.pack"), "pack keepdemo @1.0.0\nstart Main.run\n").unwrap();
@@ -748,29 +758,35 @@ strand Main @1 {
 
     let fake_appdata = dir.join("fake_localappdata");
     fs::create_dir_all(&fake_appdata).unwrap();
+    let data_env_key = if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_DATA_HOME" };
     let r_st1 = Command::new(&state_exe)
-        .env("LOCALAPPDATA", &fake_appdata)
+        .env(data_env_key, &fake_appdata)
         .output()
         .unwrap();
     assert_eq!(r_st1.status.code(), Some(1), "rt-02 A6 首次应返回 1: stderr={}", String::from_utf8_lossy(&r_st1.stderr));
     let r_st2 = Command::new(&state_exe)
-        .env("LOCALAPPDATA", &fake_appdata)
+        .env(data_env_key, &fake_appdata)
         .output()
         .unwrap();
     assert_eq!(r_st2.status.code(), Some(2), "rt-02 A6 第二次应接续返回 2: stderr={}", String::from_utf8_lossy(&r_st2.stderr));
     assert!(
         fake_appdata.join("keepdemo").is_dir(),
-        "rt-02 A6 应在 LOCALAPPDATA 下以清单名建目录"
+        "rt-02 A6 应在 {data_env_key} 下以清单名建目录"
     );
 
-    let r_noenv = Command::new(&state_exe)
-        .env_remove("LOCALAPPDATA")
-        .output()
-        .unwrap();
-    assert_eq!(r_noenv.status.code(), Some(1), "rt-02 A6 缺 LOCALAPPDATA 应退出 1");
+    let mut noenv_cmd = Command::new(&state_exe);
+    let expected_missing = if cfg!(windows) {
+        noenv_cmd.env_remove("LOCALAPPDATA");
+        "LOCALAPPDATA is not set"
+    } else {
+        noenv_cmd.env_remove("XDG_DATA_HOME").env_remove("HOME");
+        "HOME is not set"
+    };
+    let r_noenv = noenv_cmd.output().unwrap();
+    assert_eq!(r_noenv.status.code(), Some(1), "rt-02 A6 缺数据目录环境变量应退出 1");
     assert!(
-        String::from_utf8_lossy(&r_noenv.stderr).contains("LOCALAPPDATA is not set"),
-        "rt-02 A6 缺 LOCALAPPDATA 错误文字不对: {}",
+        String::from_utf8_lossy(&r_noenv.stderr).contains(expected_missing),
+        "rt-02 A6 缺环境变量错误文字不对: {}",
         String::from_utf8_lossy(&r_noenv.stderr)
     );
 
@@ -1018,7 +1034,7 @@ fn r15_rt03_build_exe_options_errors_json_licenses_and_paths() {
         .output()
         .unwrap();
     assert_eq!(r_b2.status.code(), Some(0));
-    // 运行中覆盖（Windows 锁住可执行文件）
+    // 运行中覆盖（Windows 锁住可执行文件；Linux/Unix 用 rename 替换，旧进程继续跑完）
     let mut running = Command::new(&busy_exe)
         .arg("cat")
         .stdin(Stdio::piped())
@@ -1031,9 +1047,18 @@ fn r15_rt03_build_exe_options_errors_json_licenses_and_paths() {
         .args(["build", pick_dir.to_str().unwrap(), "--exe", busy_exe.to_str().unwrap()])
         .output()
         .unwrap();
-    assert_eq!(r_busy.status.code(), Some(2), "rt-03 A3 运行中覆盖应退出 2");
-    let err_busy = String::from_utf8_lossy(&r_busy.stderr);
-    assert!(err_busy.contains("cannot write"), "rt-03 A3 应报 cannot write: {err_busy}");
+    if cfg!(windows) {
+        assert_eq!(r_busy.status.code(), Some(2), "rt-03 A3 Windows 运行中覆盖应退出 2");
+        let err_busy = String::from_utf8_lossy(&r_busy.stderr);
+        assert!(err_busy.contains("cannot write"), "rt-03 A3 应报 cannot write: {err_busy}");
+    } else {
+        assert_eq!(
+            r_busy.status.code(),
+            Some(0),
+            "linux-03 A6 Linux 运行中替换应退出 0: stderr={}",
+            String::from_utf8_lossy(&r_busy.stderr)
+        );
+    }
     {
         let mut s = running.stdin.take().unwrap();
         s.write_all(b"cat ok\n").unwrap();
@@ -1041,7 +1066,24 @@ fn r15_rt03_build_exe_options_errors_json_licenses_and_paths() {
     let out_run = running.wait_with_output().unwrap();
     assert_eq!(out_run.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&out_run.stdout), "cat ok\n");
-    assert_eq!(fs::read(&busy_exe).unwrap(), before_bytes, "rt-03 A3 写入失败后旧文件必须完好");
+    if cfg!(windows) {
+        assert_eq!(fs::read(&busy_exe).unwrap(), before_bytes, "rt-03 A3 写入失败后旧文件必须完好");
+    } else {
+        let mut after_run = Command::new(&busy_exe)
+            .arg("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut s = after_run.stdin.take().unwrap();
+            s.write_all(b"new ok\n").unwrap();
+        }
+        let out_after = after_run.wait_with_output().unwrap();
+        assert_eq!(out_after.status.code(), Some(0));
+        assert_eq!(String::from_utf8_lossy(&out_after.stdout), "new ok\n");
+    }
 
     // --- A4: 读目录包：未放行提示 / {exe}/data 无绝对路径提醒 / 绝对路径提醒 ---
     let rf_pkg = dir.join("rf_pkg");
