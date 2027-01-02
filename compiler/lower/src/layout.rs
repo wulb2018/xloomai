@@ -337,6 +337,16 @@ impl<'c, 'w> Types<'c, 'w> {
         }
     }
 
+    /// 根或内联字段中含递归盒子。遇到容器就停，不沿着元素类型绕回来。
+    pub fn has_box(&mut self, t: &Ty) -> bool {
+        let i = self.info(t);
+        match &i.shape {
+            Shape::Record(fs) => fs.iter().any(|f| f.boxed || self.has_box(&f.ty)),
+            Shape::Tagged { variants, .. } => variants.iter().any(|(_, fs)| fs.iter().any(|f| f.boxed || self.has_box(&f.ty))),
+            _ => false,
+        }
+    }
+
     /// 类型里有没有可以就地修改的堆上部分（列表、映射）：放进可修改的位置时要复制，免得两个名字指向同一份数据。
     pub fn has_mut_heap(&mut self, t: &Ty) -> bool {
         let i = self.info(t);

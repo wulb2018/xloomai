@@ -94,7 +94,7 @@ fn check_params(fl: &mut Fl, sig: &Signature, w: Written) {
 }
 
 /// 降级一个 `local` 函数：普通函数、方法、`act` 的 forward、线里的 `fn`、普通工具。
-fn lower_local(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, Ty>, recv: Option<&str>, w: Written, body: &Block) {
+fn lower_local(cx: &mut Cx, name: &str, tool: bool, sig: &Signature, subst: HashMap<String, Ty>, recv: Option<&str>, w: Written, body: &Block) {
     let abi = abi_of(&mut cx.tys, sig);
     let (b, ps) = FB::new(name, FuncKind::Local, abi.params.clone(), abi.rets.clone());
     let mut i = 0;
@@ -117,6 +117,9 @@ fn lower_local(cx: &mut Cx, name: &str, sig: &Signature, subst: HashMap<String, 
     }
     bind_params(&mut fl, &sig.params, &ps[i..]);
     check_params(&mut fl, sig, w);
+    if tool {
+        fl.top = Some(fl.scopes.len() + 1);
+    }
     fl.block(body);
     finish_body(&mut fl, body.pos);
     add(fl);
@@ -240,6 +243,7 @@ fn check_limits(fl: &mut Fl, params: &[(String, Ty)], lims: &[Option<ast::Refine
 
 /// 宿主调用的入口：从参数记录取出参数，调用 `local` 函数，结果写进返回槽。
 fn lower_entry(cx: &mut Cx, name: &str, sig: &Signature, target: &str, bwd: bool, lims: &[Limits]) {
+    cx.entries.insert(name.to_string());
     let (b, ps) = FB::new(name, FuncKind::Entry, vec![MType::Ptr, MType::Ptr, MType::Ptr], vec![MType::I32]);
     let (args, ret) = (ps[1], ps[2]);
     let mut fl = Fl::new(cx, b, sig.ret.clone(), RetMode::Slot { ptr: ret }, Own::Call);
@@ -622,12 +626,12 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
                     if matches!(job, Job::ItemStep { .. }) {
                         lower_local_step(cx, name, &sig, subst, recv, Written::of(&fd.sig.params, &fd.sig.ret), &fd.body);
                     } else {
-                        lower_local(cx, name, &sig, subst, recv, Written::of(&fd.sig.params, &fd.sig.ret), &fd.body);
+                        lower_local(cx, name, false, &sig, subst, recv, Written::of(&fd.sig.params, &fd.sig.ret), &fd.body);
                     }
                 }
                 (ItemKind::Act(a), Job::ItemStep { .. }) => lower_local_step(cx, name, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
                 (ItemKind::Act(a), Job::ItemBwdStep { .. }) => lower_backward_step(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
-                (ItemKind::Act(a), Job::Item { .. }) => lower_local(cx, name, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
+                (ItemKind::Act(a), Job::Item { .. }) => lower_local(cx, name, false, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
                 (ItemKind::Act(a), _) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 _ => {}
             }
@@ -650,10 +654,10 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
             match (m, job) {
                 (MemberKind::Fn(fd), Job::Member { .. }) => {
                     let w = Written::of(&fd.sig.params, &fd.sig.ret);
-                    lower_local(cx, name, &sig, subst, None, w, &fd.body);
+                    lower_local(cx, name, false, &sig, subst, None, w, &fd.body);
                 }
-                (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, Written::of(&t.params, &t.ret), &t.body),
-                (MemberKind::Act(a), Job::Member { .. }) => lower_local(cx, name, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
+                (MemberKind::Tool(t), Job::Member { .. }) => lower_local(cx, name, true, &sig, subst, None, Written::of(&t.params, &t.ret), &t.body),
+                (MemberKind::Act(a), Job::Member { .. }) => lower_local(cx, name, false, &sig, subst, None, Written::of(&a.sig.params, &a.sig.ret), &a.forward),
                 (MemberKind::Act(a), Job::MemberBwd { .. }) => lower_backward(cx, name, &sig, subst, a.backward_arg.as_ref(), &a.backward),
                 (MemberKind::Fn(fd), Job::MemberStep { .. }) => {
                     let w = Written::of(&fd.sig.params, &fd.sig.ret);
@@ -692,7 +696,7 @@ pub fn lower_job<'w>(cx: &mut Cx<'_, '_, 'w>, name: &str, job: &Job) {
         Job::Migrate { idx } => {
             let ast = cx.st.as_ref().expect("a member of a strand").ast;
             if let MemberKind::Migrate(mg) = &ast.members[*idx].kind {
-                lower_local(cx, name, &sig, subst, None, Written::default(), &mg.body);
+                lower_local(cx, name, false, &sig, subst, None, Written::default(), &mg.body);
             }
         }
     }
