@@ -185,6 +185,37 @@ fn run(words: List[String]) -> String {
 - In a list, `..` stands for any number of items, and `..names` puts them in a new list.
 - The first line that fits is used. The compiler warns when a line can never be reached.
 
+## Recursive types
+
+Represent `-(2 + 3)` as a tree. Addition has two children, negation has one, and a number is a leaf.
+
+```x
+choice Expr {
+    num(value: F64)
+    add(left: Expr, right: Expr)
+    neg(inner: Expr)
+}
+
+fn eval(e: Expr) -> F64 {
+    return match e {
+        num(value) => value
+        add(left, right) => eval(e: left) + eval(e: right)
+        neg(inner) => -eval(e: inner)
+    }
+}
+
+fn example() -> F64 {
+    const sum = Expr.add(left: Expr.num(2.0), right: Expr.num(3.0))
+    return eval(e: Expr.neg(sum))
+}
+```
+
+`example()` returns `-5.0`. Each call to `eval` descends one level until it reaches a number. A record can also contain itself. In `record Node { next: Option[Node] }`, `none` marks the end of the chain. Two types can contain each other. Changing a copy leaves the original tree intact.
+
+With `record Node { next: Node }` you could never construct the last node, so the compiler reports `X0326`. For a long sequence of items, a `List` is faster and uses less memory.
+
+Saved data supports up to 10,000 levels of nesting. Remote calls allow 100 levels. JSON tool arguments typically fit about 60 to 90 levels, depending on their shape. Comparing or formatting a very deep value can exhaust the stack and disconnect the strand.
+
 ## Lists
 
 ```x 语句

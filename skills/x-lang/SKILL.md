@@ -296,6 +296,22 @@ fn command(args: List[String]) -> Result[String, String] {
 - `use` 写在文件最前面，引入的是模块，不是模块里的名字：`use std.text` 以后写 `text.join(...)`。同一个目录的文件不用引入；子目录写 `use 包名.子目录`，可以加 `as 别名`。
 - 方法只能给本模块自己定义的类型加，不能给 `String`、`List` 加。
 
+### 包含自己的类型
+
+```x
+record Node {
+    value: I64
+    next: Option[Node]
+}
+
+fn pair() -> Node {
+    const last = Node { value: 2, next: none }
+    return Node { value: 1, next: some(last) }
+}
+```
+
+记录和选择都能包含自己，也能互相包含。必须有办法结束，例如上面的 `none`、没有子树的数字分支或空列表。要求一直有下一个节点会报 X0326。仍按值复制。长序列优先用 `List`。线字段按声明顺序求初值，直接或通过函数用到自己或后面的字段会报 X0332。
+
 ### 出错怎么处理
 
 ```x

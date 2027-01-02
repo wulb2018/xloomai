@@ -185,6 +185,37 @@ fn run(words: List[String]) -> String {
 - 列表里 `..` 表示中间随便有几项，`..names` 把它们放进一个新列表。
 - 从上往下找第一个合适的。有一行永远轮不到时，编译器会提醒。
 
+## 包含自己的类型
+
+把 `-(2 + 3)` 写成一棵树。加法有两个子表达式，取负只有一个，数字就是树的末端。
+
+```x
+choice Expr {
+    num(value: F64)
+    add(left: Expr, right: Expr)
+    neg(inner: Expr)
+}
+
+fn eval(e: Expr) -> F64 {
+    return match e {
+        num(value) => value
+        add(left, right) => eval(e: left) + eval(e: right)
+        neg(inner) => -eval(e: inner)
+    }
+}
+
+fn example() -> F64 {
+    const sum = Expr.add(left: Expr.num(2.0), right: Expr.num(3.0))
+    return eval(e: Expr.neg(sum))
+}
+```
+
+`example()` 返回 `-5.0`。每次匹配都往下走一层，遇到 `num` 就有了答案。记录也能这样写，例如 `record Node { next: Option[Node] }` 用 `none` 表示末尾。两种类型可以互相包含。复制以后改其中一棵，另一棵保持原样。
+
+如果写成 `record Node { next: Node }`，连最后一个节点都造不出来，编译器报 `X0326`。需要连续存很多项时，用 `List` 更快也更省空间。
+
+深度按嵌套的层数计算。存盘最多 10,000 层，跨机器最多 100 层，工具参数的 JSON 通常能放约 60 到 90 层，取决于每层的写法。比较、转成文字时嵌套过深，可能用光栈而断线。
+
 ## 列表
 
 ```x 语句
