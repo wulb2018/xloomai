@@ -62,6 +62,8 @@ const USAGE: &str = "usage:
                                      without one, keep running and read a command per line. --yes approves everything
                                      that needs approval; --keep-tool \"tool name=value\" keeps a tool running;
                                      --allow-net, --allow-read, --state and others go to the host
+                                     --stack sets the stack per thread (1m to 1g, default 16m)
+                                     --memory limits memory for all strands together (at least 1m, unlimited by default)
   x run <directory> [host options] -- [argument]...
                                      run a command-line program with start in x.pack; everything after -- goes to it
   x check <file or directory>... [--fix] [--json]
