@@ -35,11 +35,12 @@ def results(text):
         program = name or f"doc:{doc}"
         outcomes = re.findall(r"^test (.+?) \.\.\. (ok|FAILED)\s*$", body, re.M)
         summaries = re.findall(r"^test result: \S+ (\d+) passed; (\d+) failed;", body, re.M)
-        # 多进程测试会用 --ignored 启动辅助测试，子进程也打印结果。父进程最后汇总，
-        # 它标为 ignored 的辅助项不能再算作它的通过行。失败行仍全部核对。
-        if len(summaries) > 1:
-            ignored = set(re.findall(r"^test (.+?) \.\.\. ignored(?:, .*)?$", body, re.M))
-            outcomes = [(t, status) for t, status in outcomes if status != "ok" or t not in ignored]
+        # --ignored 子进程的通过行和汇总会彼此粘连，可能只剩父进程最后的汇总。
+        # 汇总行也可能接上 test … ok。只认完整的通过行，排除父进程忽略的辅助项，保留全部失败。
+        ignored = set(re.findall(r"^test (.+?) \.\.\. ignored(?:, .*)?\s*$", body, re.M))
+        outcomes = [(t, status) for t, status in outcomes
+                    if status != "ok" or (t not in ignored and " ... " not in t
+                                          and not t.startswith("result: "))]
         ok = [(program, test) for test, outcome in outcomes if outcome == "ok"]
         for test, outcome in outcomes:
             if outcome == "FAILED":
@@ -57,7 +58,9 @@ def results(text):
             lost[program] = lost.get(program, 0) + good - len(ok)
         mismatch = bad != len(outcomes) - len(ok) or good < len(ok)
         if mismatch:
-            failed[program, "(unparsed results)"] = body[-1800:].strip()
+            failed[program, "(unparsed results)"] = (
+                f"expected {good} passed, {bad} failed; recognized {len(ok)} passed, "
+                f"{len(outcomes) - len(ok)} failed\n{str(outcomes)[:600]}\n{body[-1200:].strip()}")
         if bad or mismatch:
             unhealthy += 1
     return passed, failed, unhealthy, lost
