@@ -12,6 +12,7 @@
 | `x fmt 目录` | 排整齐。加 `--check` 只列出不整齐的文件 |
 | `x test 目录` | 运行测试。`-k 文字` 只运行名字里有这段文字的，`--update` 更新工具说明的快照，`--timeout 秒` 改一个测试的时限，`--json` 给脚本用 |
 | `x build 目录 --out build` | 编译，每根线一个 `.xs`。`--locked` 不改 `x.lock`，`--offline` 不联网，`--update` 重新选 git 包的版本 |
+| `x build 目录 --exe 文件` | 在 Windows 上把有 `start` 的包做成独立程序，放行选项在编译时写定 |
 | `x native 文件.x --target 目标` | [受信系统目标](../../spec/native.md)单独检查布局和资源生存期，输出操作序列。x86_64-unknown-none 默认无堆，加 `--allocator caller` 使用外部分配器合同。不会执行或放行 |
 | `x abi 声明.json --target x86_64-pc-windows-msvc` | 计算 C 布局。格式 2 另校验有序函数原型。加 `--emit x` 生成 X 记录和 NativeApi 接口声明，`--emit c-check` 生成 C11 断言，`--emit c-header` 生成独立 C11 头。Linux 目标为 `x86_64-unknown-linux-gnu`。见[双端示例](../../spec/c-abi.md) |
 | `x tools 目录` | 打印给大模型看的工具说明 |
@@ -101,7 +102,7 @@
 | `copy(值)` | 复制一份，存进状态时用 |
 | `some(x)`、`none`、`ok(x)`、`err(e)` | 构造 `Option`、`Result` |
 | `widen(x)`、`narrow[类型](x)` | 转换数字 |
-| `wrap[类型](x)` | 整数只留低位 |
+| `wrap_to[类型](x)` | 整数只留低位 |
 | `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数取整，得到 `Result` |
 
 ## 内置方法

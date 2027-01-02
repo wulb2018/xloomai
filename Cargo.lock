@@ -1556,6 +1556,7 @@ dependencies = [
  "x_lower",
  "x_lsp",
  "x_pack",
+ "x_seal",
  "x_sema",
  "x_syntax",
  "x_xir",
@@ -1769,6 +1770,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_seal"
+version = "0.1.0-beta.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "x_native",
+]
+
+[[package]]
 name = "x_sema"
 version = "0.1.0-beta.1"
 dependencies = [
@@ -1812,6 +1822,7 @@ dependencies = [
  "x_agent",
  "x_keys",
  "x_runtime",
+ "x_seal",
 ]
 
 [[package]]

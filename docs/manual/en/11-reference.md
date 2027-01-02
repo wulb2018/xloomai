@@ -12,6 +12,7 @@
 | `x fmt directory` | Formats the code. `--check` only lists files that are not formatted |
 | `x test directory` | Runs tests. `-k text` runs only tests with this text in their name, `--update` updates the snapshots of tool descriptions, `--timeout seconds` changes the time limit per test, `--json` is for scripts |
 | `x build directory --out build` | Compiles, one `.xs` per strand. `--locked` leaves `x.lock` alone, `--offline` stays off the network, `--update` picks versions of git packages again |
+| `x build directory --exe file` | Makes a standalone program on Windows from a package with `start`. Host permissions are fixed at build time |
 | `x native file.x --target target` | Checks layout and resource lifetimes for a [trusted system target](../../../spec/native.md) and prints the sequence of operations. x86_64-unknown-none has no heap by default. `--allocator caller` uses the contract for an external allocator. Nothing is run or granted |
 | `x abi declaration.json --target x86_64-pc-windows-msvc` | Computes C layouts. Format 2 also checks ordered function prototypes. `--emit x` generates X records and NativeApi interface declarations, `--emit c-check` generates C11 assertions, `--emit c-header` generates a standalone C11 header. The Linux target is `x86_64-unknown-linux-gnu`. See the [example for both systems](../../../spec/c-abi.md) |
 | `x tools directory` | Prints the tool descriptions a model sees |
@@ -101,7 +102,7 @@ Patterns in `match`:
 | `copy(value)` | Makes a copy, for storing into state |
 | `some(x)`, `none`, `ok(x)`, `err(e)` | Create an `Option` or `Result` |
 | `widen(x)`, `narrow[Type](x)` | Convert numbers |
-| `wrap[Type](x)` | Keeps only the low bits of an integer |
+| `wrap_to[Type](x)` | Keeps only the low bits of an integer |
 | `round(x)`, `floor(x)`, `ceil(x)`, `trunc(x)` | Turn a decimal into an integer, as a `Result` |
 
 ## Built-in methods

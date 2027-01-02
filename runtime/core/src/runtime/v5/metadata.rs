@@ -27,7 +27,7 @@ pub struct ImageInfo {
     pub digest: String,
     /// 镜像文件的位置。
     pub path: std::path::PathBuf,
-    /// 从源镜像旁读取的原文。模型入口仍须核对每个签名，缺失时不影响原生调用。
+    /// 随镜像提供的原文。模型入口仍须核对每个签名，缺失时不影响原生调用。
     /// 和镜像不是同一次编译的不放在这里，原因见 [`ImageInfo::tool_document_error`]。
     pub tool_document: Option<Arc<str>>,
     pub tool_pairing: ToolPairing,
@@ -67,11 +67,19 @@ impl ImageInfo {
         }
     }
     /// 说明只读一次，核对和以后的解析用的是同一份字节。`recorded` 是镜像里记下的摘要。
-    fn pair_tools(&mut self, recorded: Option<&str>) {
-        let bytes = std::fs::read(self.tool_document_path()).ok();
-        let same = |b: &Vec<u8>| recorded.is_none_or(|d| crate::sha256::hex(b) == d);
-        let differs = bytes.as_ref().is_some_and(|b| !same(b));
-        let text = bytes.and_then(|b| String::from_utf8(b).ok());
+    fn pair_tools(&mut self, recorded: Option<&str>, doc: Doc<'_>) {
+        let file;
+        let bytes = match doc {
+            Doc::Beside => {
+                file = std::fs::read(self.tool_document_path()).ok();
+                file.as_deref()
+            }
+            Doc::Given(bytes) => bytes,
+        };
+        let differs = bytes
+            .zip(recorded)
+            .is_some_and(|(b, d)| crate::sha256::hex(b) != d);
+        let text = bytes.and_then(|b| std::str::from_utf8(b).ok());
         self.tool_pairing = match (&text, recorded) {
             _ if self.tools.is_empty() => ToolPairing::NoTools,
             _ if differs => ToolPairing::Mismatched,
@@ -173,7 +181,7 @@ impl Images {
         desc: *const StrandDesc,
         h: &Header,
         plan: Arc<Plan>,
-        source: Option<(&[u8], &std::path::Path)>,
+        source: Option<(&[u8], &std::path::Path, Doc<'_>)>,
     ) -> Result<Arc<Plan>, Reject> {
         let version = unsafe { (*desc).abi_version };
         if self.clock.is_virtual() && version != v6::VERSION {
@@ -191,8 +199,8 @@ impl Images {
         let mut m = Metadata {
             info: ImageInfo {
                 strand: h.name.clone(),
-                digest: source.map_or_else(String::new, |(bytes, _)| crate::sha256::hex(bytes)),
-                path: source.map(|(_, p)| p.into()).unwrap_or_default(),
+                digest: source.map_or_else(String::new, |(bytes, _, _)| crate::sha256::hex(bytes)),
+                path: source.map(|(_, p, _)| p.into()).unwrap_or_default(),
                 version: d.version,
                 abi_version: version,
                 state_size: d.state_size,
@@ -540,8 +548,8 @@ impl Images {
         if tool_doc.is_some() && m.info.tools.is_empty() {
             return Err("the image has no tools but has a digest of a tool description".into());
         }
-        if source.is_some() {
-            m.info.pair_tools(tool_doc.as_deref());
+        if let Some((_, _, doc)) = source {
+            m.info.pair_tools(tool_doc.as_deref(), doc);
         }
         let given = h.gives.iter().zip(&m.many.order);
         m.many.gives = given

@@ -4,7 +4,7 @@
 
 语言和标准库：
 
-- 位运算：`&` `|` `^` `~` `<<` `>>`，整数的 `count_ones`、`leading_zeros`、`trailing_zeros`、`rotate_left`、`rotate_right`，还有 `checked_*`、`wrapping_*` 和 `wrap[U8](x)`。位移和 `&` 这些混着写时要加括号。
+- 位运算：`&` `|` `^` `~` `<<` `>>`，整数的 `count_ones`、`leading_zeros`、`trailing_zeros`、`rotate_left`、`rotate_right`，还有 `checked_*`、`wrapping_*` 和 `wrap_to[U8](x)`。位移和 `&` 这些混着写时要加括号。
 - `match` 可以写范围 `1..=9`、几个值 `1 | 2`、条件 `if`、列表 `[first, ..]`，也能直接对文字、字符和数字用。
 - 列表、表、文字、`Option`、`Result` 多了三十多个方法，例如 `slice`、`chunks`、`enumerate`、`filter_map`、`sorted_with`、`entries`、`trim_start`、`map`、`and_then`、`ok_or`。`Bytes` 可以写 `b[i]`。
 - 带约束的方法：`fn (s: Stack[T]) has[T: Eq](item: T)`。
@@ -12,11 +12,15 @@
 - 新模块 `std.bigint`（多大都放得下的整数）和 `std.decimal`（没有误差的小数，算钱用）。
 - 新模块 `std.args`（读命令行参数，自动写帮助）和 `std.cli`（颜色、进度条、表格，终端接口 `Terminal`）。测试用的假终端 `testing.FakeTerminal`。
 - 命令行程序：`x.pack` 里写 `start 线名.工具`，用 `x run 目录 -- 参数...` 运行。示例 [pick](examples/pick/README.md) 从标准输入里挑出有某段文字的行。
+- `cli.Terminal` 从缓冲里读取时不再逐行送出输出，处理大文件更快。等输入前仍会送出提示语。
+- `xhost` 能直接运行自带镜像的程序文件，启动时不用解到临时目录。嵌入式宿主可用 `Runtime::weave_bytes` 织入内存中的镜像。
 - `x run` 和 `xhost` 能提供更多系统接口：`cli.Terminal`、`system.Console`、`system.Clock`、`system.Events`、`os.Environment`、`os.Files`、`os.Directory`、`os.Changes`、`os.Sessions`。要新加的选项 `--allow-console`、`--allow-env`，或者原来的 `--allow-read` 这些放行。用了 `std.text` 新函数的镜像，旧的 `xhost` 运行不了。
 
 工具：
 
 - Linux x86_64 安装包最低要求调整为内核 4.18、glibc 2.28，内置 OpenSSL。Windows x64 安装包最低要求为 Windows 10 1809 或 Windows Server 2019。
+- 命令行程序能做成一个文件：`x build 目录 --exe 文件`。发给别人就能运行，对方不用装 X。现在只能在 Windows 上做。
+
 - 栈快用完时报 `stack overflow`，不再报成非法指令。
 - 报错、提示、用法说明和 `x new` 生成的文字都改成英文。编号、`--json` 的字段名和退出码不变。
 - 语言服务器 `x lsp`：补全列出 `resource`、`remote`、`many`、`len`、`limit`、`quiet` 等上下文词；`reweave` 的大括号里给出 `replace`、`insert`、`retire`；膜里给出 `at`、`read`、`write`、`layered`、`shared`。

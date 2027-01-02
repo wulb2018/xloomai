@@ -115,7 +115,7 @@ test "出错的情况" {
 | `f(1, 2)` | 参数有两个以上时**每个都写名字**：`f(a: 1, b: 2)`；只有一个时可以省 |
 | `a + b * c` | 加减和乘除不能混着写，要加括号：`a + (b * c)` |
 | `a & b \| c`、`1 << n + 1` | 位运算 `&` `\|` `^` `~` `<<` `>>` 都有，混用要加括号：`(a & b) \| c`、`1 << (n + 1)`。没有 `&=`、`<<=` |
-| `a ** 3`、`abs(n)`、依赖溢出绕回 | `a.pow(3)`、`n.abs()`；绕回写 `a.wrapping_add(b)`，只留低位写 `wrap[U8](x)` |
+| `a ** 3`、`abs(n)`、依赖溢出绕回 | `a.pow(3)`、`n.abs()`；绕回写 `a.wrapping_add(b)`，只留低位写 `wrap_to[U8](x)` |
 | `a && b \|\| c`、`!a` | `(a and b) or c`、`not a`。`and` 和 `or` 混用也要加括号 |
 | `"a" + b` | 只能插值：`"a\{b}"` |
 | `"\{m.get("k")}"` | 插值里不能再有字符串，先 `const v = ...` 再插 |
@@ -499,7 +499,7 @@ strand Notify @1 {
 
 | | 接口 |
 |---|---|
-| `x run`、`xhost` 自带，放行就能用 | `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`system.Folder`、`system.Readers`、`system.Program`、`project.Project`、`os.Environment`、`os.Files`、`os.Directory`、`os.Changes`、`os.Sessions`；`system.Clock`、`system.Events`（不用放行）；命令行程序的 `cli.Terminal`、`system.Console`（`x.pack` 里写 `start`，见 `references/stdlib.md` 第 29 节）；网页由自己的线 `give` 一个 `net.Handler` |
+| `x run`、`xhost` 自带，放行就能用 | `net.Http`、`net.Live`、`net.Socket`、`fs.Folder`、`process.Program`、`system.Folder`、`system.Readers`、`system.Program`、`project.Project`、`os.Environment`、`os.Files`、`os.Directory`、`os.Changes`、`os.Sessions`；`system.Clock`、`system.Events`（不用放行）；命令行程序的 `cli.Terminal`、`system.Console`（`x.pack` 里写 `start`，Windows 上用 `x build 目录 --exe 文件` 做成独立程序，放行在编译时写定，见 `references/stdlib.md` 第 29 节）；网页由自己的线 `give` 一个 `net.Handler` |
 | 只有专门的宿主才提供，直接运行报 `missing dependency` | `net` 的 `Resolver` `Listener` `Tcp` `Udp` `Server`；`window`、`gui`、`web`、`graphics`、`voice`、`media`、`devices`、`vault`、`ipc`、`admin`、`slots` 的全部接口；`jobs.Supervisor` |
 
 - 随处能用的模块：`math`、`text`、`collections`、`time`、`date`、`random`、`encode`（base64、十六进制、网址的 `%`）、`hash`（SHA-256、HMAC）、`csv`、`io`（内存游标和有界缓冲）、`json`、`testing`、`upgrade`。第二行那些模块里的普通函数也能用，例如 `jobs` 算排期、`os` 拆路径。

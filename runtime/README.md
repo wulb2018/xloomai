@@ -415,7 +415,7 @@ xhost --allow-insert plugins.App=插件目录 plugins.App.xs --call-json '1.inst
 xhost --control --allow-net api.example.com:443 build/todo.Todo.xs build/todo.Web.xs --keep-tool 1.remind --serve
 ```
 
-放行的选项照旧写在镜像前面。镜像后面只能写 `--keep-tool`、`--serve`、`--draft-ms`，别的都用命令。命令要有 `id`（数字或字符串），回答带着同一个 `id`：做成了是 `"ok"`，没做成是 `"error"`，内容是给人看的原因，进程不退出。`replace` 换好了但是数据没能存盘时，另有 `"code":"not_saved"`，这时新版本已经在运行。程序要判断是哪种情况时认 `code`，不要认原因里的文字，它随时会改。
+放行的选项照旧写在镜像前面。镜像后面只能写 `--keep-tool`、`--serve`、`--draft-ms`，别的都用命令。命令要有 `id`（数字或字符串），回答带着同一个 `id`：做成了是 `"ok"`，没做成是 `"error"`，内容是给人看的原因，进程不退出。`replace` 换好了但是数据没有保存时，另有 `"code":"not_saved"`，这时新版本已经在运行。程序要判断是哪种情况时认 `code`，不要认原因里的文字，它随时会改。
 
 | 命令 | `ok` 的内容 |
 |---|---|
@@ -469,6 +469,7 @@ xhost --allow-console count.Main.term build/count.Main.xs --start 1.main -- 文�
 
 - 没有写 `--start` 时也能用，宿主的事件和线写的东西会交替出现。和 `--control` 不能合用，因为那时标准输入输出是命令通道。
 - 读标准输入的线程一次只按请求读一段。等着读的调用被取消时，读到的内容留给下一次，不会丢。
+- `Terminal` 的 `read_line` 和 `read` 在等新输入或等别的调用读完以前，先送出攒着的输出。缓冲里已有一整行或所需的字节、已知输入结束、调用 `read(0)` 时都不用等。写到终端仍然立即送出，写到文件或管道还会在攒满 64 KiB 或程序结束时送出。
 - Windows 的终端里由宿主打开 ANSI 控制序列，退出时还原。
 - 嵌入式宿主用 `Stdio::new` 建一份，再用 `Allow::Stdio` 放行给各根线。一个进程只建一份，退出前调用 `Stdio::finish` 和 `Stdio::restore`。
 
@@ -483,6 +484,22 @@ xhost --allow-console count.Main.term build/count.Main.xs --start 1.main -- 文�
 | `std.os.Sessions@1` | `--allow-program`。可以发信号，不能给子进程设环境变量 |
 
 `--state` 的目录、`--versions` 的文件和名字以点开头的，对这些接口也不开放。别的线提供了同名的键时用那根线。嵌入式宿主用 `Allow::Place`、`Allow::Tool`、`Allow::Environment` 和 `Runtime::provide_basics`；原来的 `Allow::Folder`、`Allow::Program` 仍然只给文件夹和程序接口，不会因为升级而多给权限。
+
+## F21 程序文件
+
+程序文件把 `xhost`、镜像、工具说明、启动选项和入口工具装在一起。只需把这一个文件复制到同一系统的另一台电脑。文件格式见 [runtime/seal/src/lib.rs 开头](seal/src/lib.rs)。
+
+启动时从内存织入镜像，不解到临时目录。程序拿到全部参数，包括 `--help`、`--version`、`key` 和 `--`。标准输入输出、退出码、Ctrl-C 和退出时的拆出都和 `xhost --start` 一样。宿主的错误用实际文件名开头，去掉末尾的 `.exe`。缺少授权要重新制作程序文件，运行时加选项无效。
+
+清单中可以写 `--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-console`、`--allow-env`、`--key-group`、`--listen`、`--state`、`--wait-ms`。每个选项带一个值。
+
+`--allow-read`、`--allow-write`、`--allow-program` 在等号后面的路径，以及 `--state` 的值，可以用两个记号开头。记号后面要么没有内容，要么以 `/` 或 `\` 开头。
+
+- `{exe}` 指程序文件所在的目录。例如 `--allow-read pick.Main.files={exe}/data` 总是读程序旁边的 data 目录。
+- `{data}` 指当前用户的数据目录下以清单里的包名命名的目录，用到时自动创建。Windows 在 `%LOCALAPPDATA%` 下，Linux 在 `$XDG_DATA_HOME` 下，没设时用 `$HOME/.local/share`。例如 `--state {data}` 让改过文件名的程序仍能接着用原来的数据。
+- 其他相对路径从启动程序时的当前目录算。
+
+宿主读不到自己的文件或尾部，或者没有程序标记时，按普通 `xhost` 启动。读到标记后如果发现损坏，会提示换一份程序文件并以 2 退出。摘要只检查内容是否损坏，不证明来源。
 
 ## 081 内存什么时候放掉
 
@@ -516,14 +533,14 @@ xhost --control --state data build/todo.Todo.xs build/todo.Web.xs
 
 | `reason` 的开头 | 意思 | 怎么办 |
 |---|---|---|
-| `读不出存过的数据 …：` | 文件坏了，或者是更新的宿主写的 | 用备份的文件换掉它。确定不要了才删掉它 |
-| `存过的数据接不上：` | 镜像和数据的结构不同，又没有 `migrate`；或者值超出新的范围 | 换上能接的镜像。用 `replace` 就行，不用重启 |
+| `cannot read the saved data …:` | 文件坏了，或者是更新的宿主写的 | 用备份的文件换掉它。确定不要了才删掉它 |
+| `the saved data does not fit:` | 镜像和数据的结构不同，又没有 `migrate`；或者值超出新的范围 | 换上能接的镜像。用 `replace` 就行，不用重启 |
 
 **进程被强行结束或者断电**，目录里总有一份完整的：先写到旁边（`….keep.new`）并落盘，再改名。一次要存几根线时，先全部写到旁边再一起改名。
 
-**存不进去**（磁盘满了、没有权限）时应用照常运行，发一次 `fault`“数据没能存盘：…”，每 2 秒再试。
+**存不进去**（磁盘满了、没有权限）时应用照常运行，发一次 `fault` `cannot save the data of …: …`，每 2 秒再试。
 
-**一个目录同时只能给一个 `xhost` 用**，第二个启动失败：“… 正被另一个宿主使用”。上一个刚回答完 `stop`、还没退出时，新的会等它最多 2 秒。锁是 `lock` 文件上的占用，不跟着文件走，复制出来的目录可以直接用。
+**一个目录同时只能给一个 `xhost` 用**，第二个启动失败，提示 `… is in use by another host`。上一个刚回答完 `stop`、还没退出时，新的会等它最多 2 秒。锁是 `lock` 文件上的占用，不跟着文件走，复制出来的目录可以直接用。
 
 **要一份副本**（试新版本、换之前留底）：发 `{"op":"save","to":"空目录"}`，得到的一定是完整的，可以马上给另一个 `xhost` 用。自己复制也行，先 `save`，再复制 `.keep` 文件，`lock` 和 `….keep.new` 不用复制；复制时又有调用的话，几根线之间可能差一次。Windows 上复制时会短暂挡住存盘，宿主会再试。
 

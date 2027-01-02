@@ -101,7 +101,7 @@
 | 写法 | 用在 |
 |---|---|
 | `const b: I64 = widen(a)` | 换成更大的类型，一定装得下。目标类型写在变量上。`I64` 不能 `widen` 成 `F64` |
-| `wrap[U8](x)` | 整数只留低位，不检查。只用在哈希、二进制格式里 |
+| `wrap_to[U8](x)` | 整数只留低位，不检查。只用在哈希、二进制格式里 |
 | `narrow[U8](x)` | 换成任意数字类型，得到 `Result[U8, RangeErr]`。`I64` 换 `F64` 用 `narrow[F64](x)` |
 | `round(x)`、`floor(x)`、`ceil(x)`、`trunc(x)` | 小数换成整数，得到 `Result[I64, RangeErr]`。`round` 四舍五入，正好一半时远离 0。要保留几位小数，用 `text.fixed`（得到文字）或 `math.round_to`（得到小数） |
 

@@ -333,7 +333,7 @@ fn prelude_doc(n: &str) -> Option<(&'static str, &'static str)> {
         "copy" => ("copy(value: T) -> T", "Copies a value into the memory of the strand, so that it can be stored in a field of the strand."),
         "widen" => ("widen(x: N) -> M", "Converts to a number type with a larger range, without losing anything. The expected type decides the target."),
         "narrow" => ("narrow[M](x: N) -> Result[M, RangeErr]", "Converts to any number type, and returns an error if the value does not fit."),
-        "wrap" => ("wrap[M](x: N) -> M", "Converts to another integer type and drops the high bits that do not fit."),
+        "wrap_to" => ("wrap_to[M](x: N) -> M", "Converts to another integer type and drops the high bits that do not fit."),
         "round" => ("round(x: F) -> Result[N, RangeErr]", "Rounds to the nearest whole number, and halves away from 0; returns an error if the result is out of range."),
         "floor" => ("floor(x: F) -> Result[N, RangeErr]", "Rounds down; returns an error if the result is out of range."),
         "ceil" => ("ceil(x: F) -> Result[N, RangeErr]", "Rounds up; returns an error if the result is out of range."),
